@@ -5,6 +5,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Approval, type Delegation, type DelegationStatus, type EngineId, type Session, type Turn } from '../shared/contracts';
 import { uiLocale, type UiLanguage } from '../shared/i18n/core';
 import { originLabel } from './engine-names';
+import { recordPath } from './path-compare';
 import { exportText, type ExportTextKey } from './export-text';
 import { t as commonText } from '../shared/i18n/common';
 import { t as resultText } from '../shared/i18n/result';
@@ -75,7 +76,7 @@ function approvalLines(approval: Approval, language: UiLanguage): string[] {
 /** Read full archived delegation instructions. Without a reader use the recorded task, which may be a preview. */
 export type DelegationTaskOf = (item: Delegation) => string | undefined;
 
-function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, taskOf?: DelegationTaskOf): string[] {
+function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, taskOf?: DelegationTaskOf, home?: string): string[] {
   const lines: string[] = [];
   const locale = uiLocale(language);
   const engine = engineName(turn.execution?.engine ?? session.engine, language);
@@ -86,7 +87,7 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
   if (turn.prompt.trim()) lines.push(block(asyncReplyDisplay(turn.prompt, language)), '');
   if (turn.attachments?.length) {
     lines.push(exportText.in(language, 'exportDoc.attachments'));
-    for (const file of turn.attachments) lines.push(`- ${file.name} (${code(file.path)}${file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : ''})`);
+    for (const file of turn.attachments) lines.push(`- ${file.name} (${code(recordPath(file, home))}${file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : ''})`);
     lines.push('');
   }
   if (turn.steers?.length) {
@@ -150,7 +151,7 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
 }
 
 /** Single-conversation Markdown. now is export time. Append a final section only for existing conversation-scoped memories. language selects fixed document text. */
-export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf): string {
+export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf, home?: string): string {
   const pending = (session.queue ?? []).length;
   const lines = [
     `# ${firstLine(session.title, 300) || exportText.in(language, 'exportDoc.untitled')}`, '',
@@ -162,7 +163,7 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
     exportText.in(language, 'exportDoc.head.excluded', { pending: pending ? exportText.in(language, 'exportDoc.head.pending', { count: pending }) : '' }),
     '',
   ];
-  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, taskOf)));
+  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, taskOf, home)));
   if (memories.length) lines.push('---', '', exportText.in(language, 'exportDoc.memories'), '', ...memories.map(text => `- ${firstLine(text, 1000)}`), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }

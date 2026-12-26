@@ -137,7 +137,7 @@ export function createExportRequests(deps: ExportDeps) {
       throw new WireError(wire('wireWork.export.targetAgain'), undefined, SAVE_REFUSED);
     }
     deps.setExporting(true);
-    try { return await deps.exportText(destination, sessionMarkdown(session, new Date(), deps.sessionMemories?.(session.id) ?? [], deps.screenLanguage(), item => deps.delegationView?.(session.id, item).task), saveTarget); }
+    try { return await deps.exportText(destination, sessionMarkdown(session, new Date(), deps.sessionMemories?.(session.id) ?? [], deps.screenLanguage(), item => deps.delegationView?.(session.id, item).task, session.temporary ? undefined : deps.storeDirectory()), saveTarget); }
     finally { deps.setExporting(false); }
   }
 

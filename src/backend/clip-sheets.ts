@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { BOARD_CLIP_SHEET_CELLS } from '../shared/board-video';
 import type { Attachment } from '../shared/contracts';
 import { stamp } from './clip-notice';
-import { recordPath } from './path-compare';
+import { keptPath, recordPath } from './path-compare';
 
 const CELLS_PER_SHEET = BOARD_CLIP_SHEET_CELLS;
 const IDLE_MS = 30_000;
@@ -135,11 +135,14 @@ async function sheetsOf(frames: SceneAttachment[]): Promise<Attachment[]> {
 /**
  * Replace outgoing scene attachments grouped by clipId with contact sheets at each group's first position.
  * Preserve other attachments and their order. Log failures once and send individual frames for that video without blocking delivery.
- * Every engine call takes its list from here, so attachment copies also get the path that is on disk.
+ * Every engine call takes its list from here, so attachment copies and their source videos also get the path that is on disk.
  * Return the original input when there is nothing to change.
  */
 export async function sheetAttachments(input: Attachment[] | undefined, home: string | undefined): Promise<Attachment[] | undefined> {
-  const located = input?.map(file => { const path = recordPath(file, home); return path === file.path ? file : { ...file, path }; });
+  const located = input?.map(file => {
+    const path = recordPath(file, home), video = file.scene?.video && keptPath(file.scene.video, home, 'boards', 3);
+    return path === file.path && video === file.scene?.video ? file : { ...file, path, ...(video ? { scene: { ...file.scene!, video } } : {}) };
+  });
   const attachments = located?.some((file, index) => file !== input![index]) ? located : input;
   if (!attachments?.some(file => file.scene)) return attachments;
   const groups = new Map<string, SceneAttachment[]>();

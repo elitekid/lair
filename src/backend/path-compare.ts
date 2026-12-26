@@ -37,14 +37,21 @@ export function nativePath(path: string): string {
 }
 
 /**
+ * A file the app keeps in folder below the data folder, at home, from the last parts of a recorded path. A restored backup keeps records with
+ * the folder or computer it was made on. Without home, or when the record points elsewhere, the recorded path is used.
+ */
+export function keptPath(path: string, home: string | undefined, folder: 'attachments' | 'boards', parts: number): string {
+  const tail = path.split(/[\\/]/).slice(-parts);
+  return home !== undefined && tail[0] === folder ? join(home, ...tail) : path;
+}
+
+/**
  * The path to hand out or compare for an attachment or document record. Only stored copies differ from the record.
- * A copy is kept in attachments/<chat>/<attachment>/<name> under the folder that stores the chat's files now. A restored backup keeps records
- * with the folder or computer it was made on, so only those last parts are taken from the record. Without home the recorded folder is used.
+ * A copy is kept in attachments/<chat>/<attachment>/<name> under the folder that stores the chat's files now.
  */
 export function recordPath(record: { mode?: string; path: string }, home: string | undefined): string {
   if (record.mode !== 'copy') return record.path;
-  const tail = record.path.split(/[\\/]/).slice(-4);
-  return copyOnDisk(home !== undefined && tail[0] === 'attachments' ? join(home, ...tail) : record.path);
+  return copyOnDisk(keptPath(record.path, home, 'attachments', 4));
 }
 
 /** Normalize only equivalent Windows spellings. Return null for incomparable paths such as drive-relative paths or other device namespaces. */
