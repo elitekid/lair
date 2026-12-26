@@ -42,11 +42,11 @@ async function writeAt(handle: FileHandle, buffer: Buffer, position: number): Pr
 /**
  * Write a folder's package to destination, which must not exist. Reject intermediate links. bytes is 0 when the folder or its
  * header is over the limit and nothing was written; scan then holds per-subfolder sizes so the UI can offer a selection.
- * open is the manifest JSON before the folder. Throw on interruption or error and leave cleanup to the caller.
+ * prefix is the manifest JSON before the folder. Throw on interruption or error and leave cleanup to the caller.
  */
-export async function writeFolderPackage(workRoot: string, path: string, options: FolderScanOptions, destination: string, open_: string, headerLimit: number): Promise<{ bytes: number; itemCount: number; scan: TransferFolderScan }> {
-  const { scan: found, header, items } = await exportFolderNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED, destination, open_, headerLimit);
-  const { rootName, subfolders, excluded, gitBytes } = found;
+export async function writeFolderPackage(workRoot: string, path: string, options: FolderScanOptions, destination: string, prefix: string, headerLimit: number): Promise<{ bytes: number; itemCount: number; scan: TransferFolderScan }> {
+  const { scan: found, header, items } = await exportFolderNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED, destination, prefix, headerLimit);
+  const { rootName, subfolders, gitBytes } = found;
   const scan: TransferFolderScan = {
     rootName, totalBytes: found.total, fileCount: found.count, limitBytes: options.limitBytes, subfolders,
     rootFiles: { bytes: found.rootBytes, files: found.rootFiles }, gitBytes: gitBytes < 0 ? null : gitBytes,

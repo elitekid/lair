@@ -86,6 +86,8 @@ export async function exportFolderNative(root: string, path: string, options: Fo
   let cancel = () => {};
   const stopped = new Promise<never>((_, reject) => { cancel = () => { flag.cancel(); reject(new Error('cancelled')); }; });
   signal?.addEventListener('abort', cancel, { once: true });
+  // The signal can abort before this call, while the caller was still preparing.
+  if (signal?.aborted) cancel();
   try {
     const pending = api.tfExportFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
