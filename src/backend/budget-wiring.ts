@@ -679,6 +679,13 @@ export class BudgetWiring {
     this.budgets.forgetSession(sessionId);
   }
 
+  /** A chat back from the trash missed the lenders removed while it was there. */
+  restored(session: Session): Session {
+    const lenders = new Set((session.queue ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
+    for (const lenderId of lenders) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
+    return session;
+  }
+
   /**
    * The chat that lent budgets is removed. Borrowed work still under way moves to this chat's budget, so it is counted,
    * halted and ended there. Held items stay as they are, and those a limit halt held stop offering the removed budget.

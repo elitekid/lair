@@ -1098,7 +1098,7 @@ export class SessionService {
       refuseRestore: () => this.refuseTrashRestore(),
       aiCall: () => aiCallScope.active(),
       forget: session => this.forgetRemovedSession(session),
-      adopt: session => this.adoptRestoredSession(session),
+      adopt: session => this.adoptRestoredSession(this.budget.restored(session)),
       cleanup: this.removalCleanup,
       goodCopy: (location, sha) => goodCopy(autoBackupFolder(store.directory), `packs/${location}`, sha),
       changed: () => this.changed(), snapshot: () => this.snapshot(),
