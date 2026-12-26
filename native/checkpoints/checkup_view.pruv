@@ -297,19 +297,17 @@ fn cw_files(ask: CwAsk, rows: CwRows, states: [u8], count: i64, limit: i64, inou
   out.files_more = if total > len(out.files) { total-len(out.files) } else { 0 };
 }
 
-// false when a .mcp.json cannot be read or parsed.
-fn cw_shared_names(path: str, inout names: HashMap<String, bool>) -> bool ! fs, alloc {
-  let read: CwText = cw_read(path,16777216);
-  if read.state == 1 { return true; }
-  if read.state != 0 { return false; }
-  let view: ref str = read.text;
-  let input: ref [u8] = str_bytes(view);
-  if cw_bom(input) { return false; }
+// false when a .mcp.json cannot be read or parsed. It may hold up to 16 MiB, so it is scanned in chunks like
+// .claude.json: reading it whole left that much in the allocator after every check.
+fn cw_shared_names(flag: Stop, path: str, inout names: HashMap<String, bool>) -> bool ! fs, alloc {
+  let info: CwStat = cw_stat(path);
+  if info.code == 3 { return true; }
+  if info.code != 0 || info.kind != 1 || info.size > 16777216 { return false; }
+  let from: String = if len(info.real) > 0 { string_from(info.real) } else { string_from(path) };
   // The top mcpServers names are what the .claude.json scan keeps as the user's.
-  let mut scan: CwLex = cw_lex_new();
-  let mut found: CwNames = cw_names_state(0);
-  let ok: bool = cw_scan_all(inout scan,inout found,input);
-  if !ok { return false; }
+  let seed: CwNames = cw_names_state(0);
+  let found: CwNames = cw_names_scan(flag,from,true,move seed);
+  if found.state != 0 { return false; }
   for i in 0..len(found.user) {
     if len(names) >= MAX_LEN { break; }
     let key: String = string_from(vec_get::<String>(found.user,i));
@@ -318,7 +316,7 @@ fn cw_shared_names(path: str, inout names: HashMap<String, bool>) -> bool ! fs, 
   return true;
 }
 
-fn cw_claude_mcp(ask: CwAsk, chain: CwChain, inout out: CwOut) -> () ! fs, alloc {
+fn cw_claude_mcp(ask: CwAsk, flag: Stop, chain: CwChain, inout out: CwOut) -> () ! fs, alloc {
   let win: bool = is_windows();
   let mut names: HashMap<String, bool> = map_new::<String, bool>();
   let mut failed: bool = ask.claude_failed;
@@ -330,7 +328,7 @@ fn cw_claude_mcp(ask: CwAsk, chain: CwChain, inout out: CwOut) -> () ! fs, alloc
   for i in 0..len(chain.chain) {
     if !(i == 0 || (chain.git > 0 && i == chain.git)) { continue; }
     let path: String = join(win,vec_get::<String>(chain.chain,i),".mcp.json");
-    if !cw_shared_names(path,inout names) { failed = true; }
+    if !cw_shared_names(flag,path,inout names) { failed = true; }
   }
   out.claude_failed = failed;
   out.claude_servers = len(names);
@@ -394,7 +392,7 @@ pub fn cw_check(flag: Stop, take ask: CwAsk) -> CwOut ! fs, alloc {
   if ask.mode == 1 { return move out; }
   cw_collect_user(ask,flag,inout rows,mode);
   cw_files(ask,rows,states,count,40,inout out);
-  if claude_on { cw_claude_mcp(ask,chain,inout out); }
+  if claude_on { cw_claude_mcp(ask,flag,chain,inout out); }
   let repo: Vec<String> = cw_repo(chain);
   let found: CwExtras = cw_extras(ask,flag,move repo,claude_on,settings,codex_on,codex);
   let mut lines: CwExtras = move found;
