@@ -158,7 +158,12 @@ export function createWorkRules(deps: WorkRulesDeps) {
     if (!targets.ran) return { plans: [], problems: [], more: false };
     const allow = targets.paths.map(path => allowed(path));
     const secret = targets.paths.map((path, at) => allow[at] === true && targets.checks[at] === true && deps.sensitive(path));
-    const built = await native.wrPlan(state, new native.PruvCancel(), ask, collected.files, collected.problemTools, collected.problemPaths, allow, secret);
+    // Files cross in pages with a turn between them, as the plans do on the way back.
+    for (let at = 0; at < collected.files.length; at += PLAN_PAGE) {
+      if (at > 0) await new Promise(resolve => setImmediate(resolve));
+      native.wrFiles(state, collected.files.slice(at, at + PLAN_PAGE));
+    }
+    const built = await native.wrPlan(state, new native.PruvCancel(), ask, collected.problemTools, collected.problemPaths, allow, secret);
     if (built.failed) {
       // Report the same file system error as inspecting the entry again.
       await lstat(built.failed);

@@ -43,12 +43,12 @@ pub struct WrRead {
   path: String, present: bool, real: String, problem: i64, fail: String, path_ok: bool, real_ok: bool, real_sensitive: bool, check: bool,
   size: i64, has_size: bool, text: String, has_text: bool, version: String, has_version: bool
 }
-// Only the resolved targets are kept between the two calls. The input and the collected files come with each call.
+// The resolved targets and the files from wr_files are kept until wr_plan. The input comes with each call.
 // plans stay here until wr_take moves them out, or until work_rules_apply.pruv takes them over (keep).
-pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64>, plans: Vec<WrPlan> }
+pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64>, files: Vec<OtFile>, plans: Vec<WrPlan> }
 
 pub fn wr_new() -> WrState ! alloc {
-  return WrState { ran: false, real_folder: string_new(), reads: vec_new::<WrRead>(), at: map_new::<String, i64>(), plans: vec_new::<WrPlan>() };
+  return WrState { ran: false, real_folder: string_new(), reads: vec_new::<WrRead>(), at: map_new::<String, i64>(), files: vec_new::<OtFile>(), plans: vec_new::<WrPlan>() };
 }
 
 // ---- Text
@@ -1304,8 +1304,18 @@ pub fn wr_gather(inout s: WrState, flag: Stop, ask: WrAsk, project: bool) -> WrP
   return WrPaths { ran: true, paths: move paths, checks: move checks };
 }
 
+// The collected files arrive in pages, in order: converting all of their text at once would hold the main thread.
+pub fn wr_files(inout s: WrState, take page: Vec<OtFile>) -> () ! alloc {
+  let mut rest: Vec<OtFile> = move page;
+  vec_reverse::<OtFile>(inout rest);
+  while len(s.files) < MAX_LEN decreases MAX_LEN - len(s.files) {
+    let Some(file) = vec_pop::<OtFile>(inout rest) else { break; };
+    s.files = vec_push::<OtFile>(move s.files,move file);
+  }
+}
+
 // Second call: allowed and sensitive answer the paths of wr_gather. Read the targets and build the plans.
-pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, problem_tools: Vec<String>, problem_paths: Vec<String>, allowed: Vec<bool>, sensitive: Vec<bool>) -> WrResult ! fs, alloc {
+pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, problem_tools: Vec<String>, problem_paths: Vec<String>, allowed: Vec<bool>, sensitive: Vec<bool>) -> WrResult ! fs, alloc {
   for i in 0..len(s.reads) {
     let p: i64 = if i <= 549755813887 { 2*i } else { 0 };
     let path_ok: bool = p >= 0 && p < len(allowed) && vec_get::<bool>(allowed,p);
@@ -1319,6 +1329,7 @@ pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, pro
     }
   }
   let mut failed: String = string_new();
+  let files: Vec<OtFile> = replace(inout s.files,vec_new::<OtFile>());
   let mut plans: Vec<WrPlan> = wr_plans(s,ask,files,inout failed);
   // wr_take pops from the end.
   if !ask.keep { vec_reverse::<WrPlan>(inout plans); }

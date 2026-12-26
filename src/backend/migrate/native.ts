@@ -134,7 +134,8 @@ interface Native {
   otRulesStep(state: NativeRules, flag: Stop, allowed: boolean[], sensitive: boolean[]): Promise<NativeRulesStep>;
   wrNew(): NativeRulePlanner;
   wrGather(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, project: boolean): Promise<NativeRulePaths>;
-  wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, files: NativeRuleFile[], problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
+  wrFiles(state: NativeRulePlanner, page: NativeRuleFile[]): void;
+  wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
   wrTake(state: NativeRulePlanner, count: number): NativeRulePlan[];
   wrApplyStart(state: NativeRulePlanner, keys: string[], requested: string[], enabled: string[]): NativeRuleRun;
   wrApplyFirst(run: NativeRuleRun): NativeRuleAction;
