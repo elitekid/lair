@@ -426,6 +426,34 @@ fn summary_sample(real_home: str, path: str, fallback: str, time: f64, inout out
   }
 }
 
+/// Windows opens a handle for each stat. Fewer paths than this are read on the step's own thread, as all are elsewhere.
+const SPREAD: i64 = 32;
+/// The time of a path that is not a regular file.
+const NO_FILE: f64 = -1.0e300;
+
+fn file_time(paths: Vec<String>, i: i64) -> f64 ! fs
+  requires 0 <= i && i < len(paths)
+{
+  let Some(info) = look(vec_get::<String>(paths, i)) else { return NO_FILE; };
+  if info.kind != 1 { return NO_FILE; }
+  return info.time;
+}
+
+// One stat per file. A folder of thousands of conversations reads them four at a time, as Node's thread pool did.
+fn file_times(paths: Vec<String>) -> [f64] ! fs, alloc {
+  let count: i64 = len(paths);
+  let mut times: [f64] = alloc(count, NO_FILE);
+  if count >= SPREAD && windows() {
+    par for i in 0..count workers 4 { times[i] = file_time(paths, i); }
+  } else {
+    for i in 0..count {
+      if i >= len(times) { break; }
+      times[i] = file_time(paths, i);
+    }
+  }
+  return move times;
+}
+
 fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
   let grok: bool = string_eq(s.engine, "grok");
   if !w.started {
@@ -434,6 +462,8 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
   }
   let mut out: Step = blank();
   let mut n: i64 = 0;
+  let mut paths: Vec<String> = vec_new::<String>();
+  let first: i64 = w.at;
   while n < CHUNK && w.at >= 0 && w.at < len(w.ends)
     invariant 0 <= n && n <= CHUNK
     decreases CHUNK - n
@@ -447,13 +477,24 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
       let inner: String = join(path, "summary.json");
       path = move inner;
     }
-    let Some(info) = look(path) else { continue; };
-    if info.kind != 1 { continue; }
+    if len(paths) < MAX { paths = vec_push::<String>(move paths, move path); }
+  }
+  let count: i64 = len(paths);
+  let mut times: [f64] = file_times(paths);
+  for i in 0..count {
+    if i >= len(times) || i >= len(paths) { break; }
+    let time: f64 = times[i];
+    if time <= NO_FILE { continue; }
+    if first < 0 || first >= len(w.ends) { break; }
+    let at: i64 = first + i;
+    if at < 0 || at >= len(w.ends) { break; }
+    let name: String = listed(w, at);
     if w.total >= 0 && w.total < MAX { w.total = w.total + 1; }
     let thread: String = if grok { string_from(name) } else { stem(name) };
     let key: String = key_of(s.engine, thread);
     if holds(s, key) && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
-    keep(inout w.newest, move path, info.time);
+    let path: String = string_from(vec_get::<String>(paths, i));
+    keep(inout w.newest, move path, time);
   }
   out.used = n;
   if w.at >= 0 && w.at < len(w.ends) {
