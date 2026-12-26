@@ -620,11 +620,13 @@ export function steerOf(item: Steer): Json {
 }
 
 function steerBaseOf(item: Steer): Json {
-  // Delegation result batches lack text. Include the count in text and summary for older clients; note only an unconfirmed delivery.
+  // Delegation result batches lack text. Include the count in text and summary for older clients; note only a cancellation or an unconfirmed delivery.
   if (item.delivery?.length) {
-    const text = `위임 결과 ${item.delivery.length}건${item.status === 'unknown' ? ' · 전달 여부 확인 못 함' : ''}`;
+    const status = item.cancelled ? 'cancelled' : item.status;
+    const note = item.cancelled ? /* i18n-keep: Fixed legacy phone summary note like the adjacent line. */ ' · 중단하며 취소됨' : status === 'unknown' ? ' · 전달 여부 확인 못 함' : '';
+    const text = `위임 결과 ${item.delivery.length}건${note}`;
     // Include the delegation ID array. Older phones ignore the unknown field.
-    return { id: item.id, text, createdAt: item.createdAt, status: item.status, summary: cut(text), delivery: [...item.delivery] };
+    return { id: item.id, text, createdAt: item.createdAt, status, summary: cut(text), delivery: [...item.delivery] };
   }
   const line = firstLine(asyncReplyDisplay(item.text), 150);
   // Map accepted instructions cancelled on engine stop to cancelled. Older phones display the summary for unfamiliar statuses.

@@ -5,6 +5,11 @@
         "kind": "fixed",
         "ko": "화면 작업이 도는 동안 맡긴 대화에 아무 표시가 없던 문제를 고쳤습니다. 이제 위임처럼 작업 중 목록에 남고, 경과 시간과 '화면 작업 N개 진행 중'이 보입니다.",
         "en": "Fixed a chat showing nothing while its screen tasks were running. Like a delegation, it now stays under Working now with the elapsed time and \"N screen tasks running\"."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 대화를 중단해 취소된 위임 결과 전달이 휴대폰에는 취소로 보이지 않던 문제를 고쳤습니다.",
+        "en": "Fixed the phone not showing a delegation result delivery as cancelled after stopping an Antigravity chat."
       }
     ]
   },
