@@ -1,5 +1,6 @@
 // Export every request in one conversation to a single readable Markdown file.
 // State in the header that file contents, progress logs, full delegation results, handoff text and compaction summaries are omitted.
+import { existsSync } from 'node:fs';
 import { splitReply, visibleReply } from '../logic/reply-blocks';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Approval, type Delegation, type DelegationStatus, type EngineId, type Session, type Turn } from '../shared/contracts';
@@ -87,7 +88,11 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
   if (turn.prompt.trim()) lines.push(block(asyncReplyDisplay(turn.prompt, language)), '');
   if (turn.attachments?.length) {
     lines.push(exportText.in(language, 'exportDoc.attachments'));
-    for (const file of turn.attachments) lines.push(`- ${file.name} (${code(recordPath(file, home))}${file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : ''})`);
+    for (const file of turn.attachments) {
+      const path = recordPath(file, home), copy = file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : '';
+      // A stored copy can be away, as in an archived conversation. Do not name a path that holds no file.
+      lines.push(file.mode === 'copy' && !existsSync(path) ? `- ${file.name}${copy}` : `- ${file.name} (${code(path)}${copy})`);
+    }
     lines.push('');
   }
   if (turn.steers?.length) {

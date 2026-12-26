@@ -75,6 +75,11 @@
        "kind": "fixed",
        "ko": "백업을 복원한 뒤 새로 시작 창과 파일 툴팁에 예전 저장 위치가 보이던 문제를 고쳤습니다. 저장 사본의 첨부 칩 툴팁에는 이름만 보입니다.",
        "en": "Fixed the start-fresh window and file tooltips showing the old folder after a restore. Saved-copy attachment tooltips now show the name only."
+      },
+      {
+       "kind": "fixed",
+       "ko": "보관한 대화를 내보내면 파일이 없는 첨부 경로가 문서에 적히던 문제를 고쳤습니다. 이런 첨부는 이름만 적힙니다.",
+       "en": "Fixed exports of archived chats naming attachment paths that hold no file. Such attachments are now listed by name."
       }
     ]
   },
