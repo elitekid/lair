@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "휴지통에 있는 동안 예산을 빌려준 대화에서 예산을 늘리거나 끝낸 뒤 대화를 되살리면, 멈춰 둔 결과에 고를 수 없는 '늘려서 계속' 안내가 남던 문제를 고쳤습니다.",
+        "en": "Fixed results in a chat restored from the trash still offering to raise or end a budget that the lending chat had already raised or ended."
+      },
+      {
+        "kind": "fixed",
         "ko": "Windows나 Linux 설정에서 로그인 항목을 꺼도 원격 설정의 '로그인할 때 켜기'가 켜진 것으로 보이던 문제를 고쳤습니다.",
         "en": "Fixed Remote settings still showing \"Open at login\" as on after it was turned off in Windows or Linux settings."
       },

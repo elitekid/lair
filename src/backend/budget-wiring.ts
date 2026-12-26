@@ -55,8 +55,11 @@ const HOLD_REASON = wireKo(HOLD_I18N);
 /** Use budget.held.ended for late results on ended or replaced budgets to distinguish them from limit halts. */
 const ENDED_I18N: WireText = wire('budget.held.ended');
 const ENDED_REASON = wireKo(ENDED_I18N);
-/** Items a limit halt held on a borrowed budget whose chat has been removed. The text stays true if that chat is restored. */
+/** Items a limit halt held on a borrowed budget that offers nothing to decide anymore. The text stays true if it does again. */
 const LENDER_GONE_I18N: WireText = wire('budget.held.lenderGone');
+function noteUndecidable(items: QueuedRequest[]): void {
+  for (const item of items) { item.heldReason = wireKo(LENDER_GONE_I18N); item.heldReasonI18n = LENDER_GONE_I18N; }
+}
 /** Main Activity.kind values counted as tool executions. */
 const TOOL_KINDS: ReadonlySet<string> = new Set(['command', 'file-change', 'tool', 'web-search', 'agent']);
 
@@ -679,10 +682,16 @@ export class BudgetWiring {
     this.budgets.forgetSession(sessionId);
   }
 
-  /** A chat back from the trash missed the lenders removed while it was there. */
+  /** A chat back from the trash missed what happened to the budgets it borrowed while it was there. */
   restored(session: Session): Session {
-    const lenders = new Set((session.queue ?? []).flatMap(item => item.budget && item.budget.sessionId !== session.id ? [item.budget.sessionId] : []));
-    for (const lenderId of lenders) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
+    const borrowed = (session.queue ?? []).filter(item => item.budget && item.budget.sessionId !== session.id);
+    for (const lenderId of new Set(borrowed.map(item => item.budget!.sessionId))) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
+    // A lender still here may have raised, ended or replaced its budget. The items stay held for the user to resume or cancel.
+    const stale = borrowed.filter(item => item.state === 'held' && item.heldReasonI18n?.key === HOLD_I18N.key && !this.budgets.isHalted(item.budget!));
+    if (!stale.length) return session;
+    noteUndecidable(stale);
+    this.host.save(session);
+    this.host.changed();
     return session;
   }
 
@@ -701,7 +710,7 @@ export class BudgetWiring {
     const active = delegations.filter(item => item.status === 'running');
     const moving = running.length > 0 || items.length > 0 || active.length > 0;
     if (!halted.length && !moving) return;
-    for (const item of halted) { item.heldReason = wireKo(LENDER_GONE_I18N); item.heldReasonI18n = LENDER_GONE_I18N; }
+    noteUndecidable(halted);
     if (moving) {
       const ref = this.budgets.attach(session, 'release');
       const resume = (from: string, runKey: string) => {
