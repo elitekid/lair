@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import type { TransferBlob, TransferChoice, TransferFolderExcluded, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolderEntry } from '../../shared/requests/transfer-package';
 import { checkpoints, platformCode, writeIoError } from '../checkpoint-native';
@@ -81,13 +82,17 @@ export async function exportFolderNative(root: string, path: string, options: Fo
   const api = folderNative();
   const flag = new api.PruvCancel();
   const { signal } = options;
-  const cancel = () => flag.cancel();
+  // An abort rejects at once. The native call stops at its next entry or chunk, and what it wrote is removed then.
+  let cancel = () => {};
+  const stopped = new Promise<never>((_, reject) => { cancel = () => { flag.cancel(); reject(new Error('cancelled')); }; });
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const result = await api.tfExportFolder(flag, {
+    const pending = api.tfExportFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
     }, destination, open, headerLimit, options.limitBytes);
+    void pending.finally(() => signal?.aborted ? rm(destination, { force: true }) : undefined).catch(() => {});
+    const result = await Promise.race([pending, stopped]);
     const { scan } = result;
     if (scan.code === -1) throw new Error('transfer-invalid-path');
     if (scan.code === -2 || result.code === -8) throw new Error('cancelled');
@@ -202,16 +207,9 @@ export function checkPackage({ code, why }: Status, destination?: string): void 
 }
 
 /** Write the header and then the file contents to a new file. Returns 64 hex sha256 characters per file. */
-export async function writeBlobsNative(path: string, header: Buffer, files: readonly { abs: string; blob: TransferBlob }[], signal?: AbortSignal): Promise<string> {
+export async function writeBlobsNative(path: string, header: Buffer, files: readonly { abs: string; blob: TransferBlob }[]): Promise<string> {
   const api = packageNative();
-  const flag = new api.PruvCancel();
-  const cancel = () => flag.cancel();
-  signal?.addEventListener('abort', cancel, { once: true });
-  if (signal?.aborted) cancel();
-  try {
-    const result = await api.tfWriteBlobs(flag, path, header, files.map(file => file.abs), files.map(file => file.blob.bytes));
-    if (result.code === -8) throw new Error('cancelled');
-    checkPackage(result);
-    return result.shas;
-  } finally { signal?.removeEventListener('abort', cancel); }
+  const result = await api.tfWriteBlobs(new api.PruvCancel(), path, header, files.map(file => file.abs), files.map(file => file.blob.bytes));
+  checkPackage(result);
+  return result.shas;
 }

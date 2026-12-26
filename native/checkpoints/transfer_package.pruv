@@ -529,6 +529,8 @@ pub fn tf_export_folder(flag: Stop, q: TfScanRequest, path: str, open: str, head
     text = add_text(move text,"}");
   }
   text = add_text(move text,"]},\"blobs\":[");
+  // The caller reads only the sizes from scan.
+  out.scan.excluded = vec_new::<TfExcluded>();
   let base: i64 = len(text);
   text = add_text(move text,listed.blobs);
   text = add_text(move text,"],\"needsValue\":[]}");

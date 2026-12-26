@@ -113,7 +113,12 @@ export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>
   try {
     written = await writeFolderPackage(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, signal }, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER);
     if (written.bytes && signal?.aborted) throw new Error('cancelled');
-  } catch (error) { await rm(staging, { force: true }); throw error; }
+  } catch (error) {
+    // A cancelled export answers first and removes its file afterwards.
+    const remove = () => rm(staging, { force: true }).catch(() => {});
+    if (signal?.aborted) setImmediate(remove); else await remove();
+    throw error;
+  }
   const { bytes, itemCount, scan } = written;
   if (!bytes) return { packageId: '', bytes: 0, itemCount: 0, scan };
   await rename(staging, path);

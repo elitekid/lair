@@ -59,11 +59,11 @@ export async function writeFolderPackage(workRoot: string, path: string, options
 
 /**
  * Write the header bytes from render(), append file contents in order and rewrite the header in place with sha256 values.
- * Fixed 64-character hashes preserve header length and allow a single read. Throw on interruption or error and leave cleanup to the caller.
+ * Fixed 64-character hashes preserve header length and allow a single read. Throw on error and leave cleanup to the caller.
  */
-export async function writeFolderBlobs(destination: string, files: FolderBlobFile[], render: () => Buffer, signal?: AbortSignal): Promise<void> {
+export async function writeFolderBlobs(destination: string, files: FolderBlobFile[], render: () => Buffer): Promise<void> {
   const first = render();
-  const shas = await writeBlobsNative(destination, first, files, signal);
+  const shas = await writeBlobsNative(destination, first, files);
   files.forEach(({ blob }, index) => { blob.sha256 = shas.slice(index * 64, index * 64 + 64); });
   const last = render();
   if (last.length !== first.length) throw new Error('transfer-invalid-header');
