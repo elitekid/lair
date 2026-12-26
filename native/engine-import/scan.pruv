@@ -1,0 +1,967 @@
+// Discover earlier work in other engines' histories. The host keeps timers,
+// budgets and lifetime; a walk does one bounded slice of filesystem work per
+// step so pausing and cancelling stay prompt.
+
+trusted rust struct Look { kind: i64, size: i64, time: f64 } = "::pruv_str::io::Look";
+trusted rust fn look(path: str) -> Option<Look> ! fs ensures true = "::pruv_str::io::look";
+trusted rust fn follows(path: str) -> bool ! fs ensures true = "::pruv_str::io::follows";
+trusted rust fn children(path: str, inout err: i64) -> Vec<String> ! fs, alloc ensures true = "::pruv_str::io::children";
+trusted rust fn slurp(path: str, max: i64) -> Option<[u8]> ! fs, alloc ensures true = "::pruv_str::io::slurp";
+trusted rust fn resolve(a: str, b: str) -> String ! fs, alloc ensures true = "::pruv_str::io::resolve";
+trusted rust fn basename(s: str) -> String ! alloc ensures true = "::pruv_str::io::basename";
+trusted rust fn parent(s: str) -> String ! alloc ensures true = "::pruv_str::io::parent";
+trusted rust fn join(a: str, b: str) -> String ! alloc ensures true = "::pruv_str::io::join";
+trusted rust fn absolute(s: str) -> bool ensures true = "::pruv_str::io::absolute";
+trusted rust fn windows() -> bool ensures true = "::pruv_str::io::windows";
+trusted rust fn lower(s: str) -> String ! alloc ensures true = "::pruv_str::io::lower";
+trusted rust fn cancelled() -> bool ! fs ensures true = "::pruv_str::io::cancelled";
+
+/// Recent files sampled per folder.
+const NEWEST: i64 = 8;
+/// Directory entries examined per step.
+const CHUNK: i64 = 128;
+/// Rollout files read per step.
+const READS: i64 = 4;
+const ROLLOUT: i64 = 16384;
+const SUMMARY: i64 = 65536;
+const SMALL: i64 = 4096;
+const CACHE: i64 = 262144;
+const KEYS: i64 = 50;
+const RECORDS: i64 = 200;
+const MAX: i64 = 1099511627776;
+
+// Bound conversation keys, sorted for lookup.
+pub struct Scanner { engine: String, home: String, bound: Vec<String>, edge: i64 }
+
+/// Folder counts for the board. A folder may appear repeatedly.
+pub struct Add { folder: String, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool }
+
+pub struct Step { used: i64, done: bool, names: Vec<String>, adds: Vec<Add> }
+
+pub struct Stamp { name: String, time: f64 }
+pub struct Pick { path: String, time: f64 }
+pub struct Sample { cwd: String, has_cwd: bool, human: bool, time: f64 }
+
+pub struct Walk {
+  kind: String, name: String, started: bool,
+  dir: String, real_home: String, names: Vec<String>, at: i64, stride: i64,
+  found: Vec<Stamp>, total: i64, lair: i64, newest: Vec<Pick>,
+  hits: Vec<Hit>
+}
+
+/// One conversation before counting by folder.
+pub struct Hit { folder: String, lair: bool, human: bool, time: f64 }
+
+fn ordered(a: String, b: String) -> i64 { return str_cmp(a, b); }
+
+pub fn scanner(take engine: String, take home: String, bound: Vec<String>, edge: i64) -> Scanner ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  for i in 0..len(bound) {
+    if len(keys) < MAX { keys = vec_push::<String>(move keys, string_from(vec_get::<String>(bound, i))); }
+  }
+  vec_sort_by::<String>(inout keys, ordered);
+  return Scanner { engine: move engine, home: move home, bound: move keys, edge: edge };
+}
+
+fn holds(keys: Vec<String>, key: str) -> bool {
+  let mut lo: i64 = 0;
+  let mut hi: i64 = len(keys);
+  while lo >= 0 && lo < hi && hi <= len(keys)
+    decreases hi - lo
+  {
+    let mid: i64 = lo + (hi - lo) / 2;
+    let order: i64 = str_cmp(vec_get::<String>(keys, mid), key);
+    if order == 0 { return true; }
+    if order < 0 { lo = mid + 1; } else { hi = mid; }
+  }
+  return false;
+}
+
+/// Kinds are folders, folder, days and day. The name is the folder or day.
+/// A day walk reads every stride-th rollout from first, so several can share one day.
+pub fn walk(kind: str, name: str, first: i64, stride: i64) -> Walk ! alloc {
+  return Walk { kind: string_from(kind), name: string_from(name), started: false,
+    dir: string_new(), real_home: string_new(), names: vec_new::<String>(), at: first, stride: stride,
+    found: vec_new::<Stamp>(), total: 0, lair: 0, newest: vec_new::<Pick>(),
+    hits: vec_new::<Hit>() };
+}
+
+// The name of a listed directory, without its marker. Empty for other entries.
+fn dir_name(entry: str) -> ref str from(entry) {
+  if len(entry) > 1 && entry[len(entry) - 1] == 47 && is_char_boundary(entry, len(entry) - 1) { return subview(entry, 0, len(entry) - 1); }
+  return subview(entry, 0, 0);
+}
+
+// The name of any listed entry.
+fn entry_name(entry: str) -> ref str from(entry) {
+  if len(entry) > 0 && entry[len(entry) - 1] == 47 && is_char_boundary(entry, len(entry) - 1) { return subview(entry, 0, len(entry) - 1); }
+  return subview(entry, 0, len(entry));
+}
+
+fn blank() -> Step ! alloc {
+  return Step { used: 0, done: true, names: vec_new::<String>(), adds: vec_new::<Add>() };
+}
+
+fn key_of(engine: str, thread: str) -> String ! alloc {
+  let mut key: String = string_from(engine);
+  if len(key) < 64 && len(thread) < 65536 {
+    key = string_push_str(move key, ":");
+    key = string_push_str(move key, thread);
+  }
+  return move key;
+}
+
+fn valid(thread: str) -> bool { return len(thread) <= 128 && crate::data::valid(thread); }
+
+fn has_at(s: str, i: i64, lit: str) -> bool
+  requires 0 <= i && i <= len(s)
+{
+  if len(lit) > len(s) - i { return false; }
+  return eq_range(str_bytes(s), i, str_bytes(lit), 0, len(lit));
+}
+
+fn find(s: str, lit: str) -> i64
+  ensures -1 <= result && result <= len(s)
+{
+  if len(lit) == 0 { return -1; }
+  let first: i64 = lit[0];
+  for i in 0..len(s) {
+    if s[i] == first && has_at(s, i, lit) { return i; }
+  }
+  return -1;
+}
+
+// ---- project folders, newest first ----
+
+fn newer(a: Stamp, b: Stamp) -> i64 {
+  if a.time > b.time { return -1; }
+  if a.time < b.time { return 1; }
+  return 0;
+}
+
+fn step_folders(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
+  let claude_like: bool = string_eq(s.engine, "claude") || string_eq(s.engine, "qwen");
+  if !w.started {
+    w.started = true;
+    let root: String = join(s.home, if claude_like { "projects" } else { "sessions" });
+    if !crate::files::dir(root) { return blank(); }
+    if len(crate::files::real(s.home)) == 0 { return blank(); }
+    let mut err: i64 = 0;
+    let list: Vec<String> = children(root, inout err);
+    w.dir = move root;
+    if err == 0 {
+      for i in 0..len(list) {
+        let name: ref str = dir_name(vec_get::<String>(list, i));
+        if len(name) > 0 && len(w.names) < MAX { w.names = vec_push::<String>(move w.names, string_from(name)); }
+      }
+    }
+  }
+  let mut out: Step = blank();
+  let mut n: i64 = 0;
+  while n < CHUNK && w.at >= 0 && w.at < len(w.names)
+    invariant 0 <= n && n <= CHUNK
+    decreases CHUNK - n
+  {
+    if cancelled() { break; }
+    let name: String = string_from(vec_get::<String>(w.names, w.at));
+    let path: String = join(w.dir, name);
+    let mut time: f64 = 0.0;
+    if let Some(info) = look(path) { time = info.time; }
+    if len(w.found) < MAX { w.found = vec_push::<Stamp>(move w.found, Stamp { name: move name, time: time }); }
+    w.at = w.at + 1;
+    n = n + 1;
+  }
+  out.used = n;
+  if w.at >= 0 && w.at < len(w.names) {
+    out.done = false;
+    return move out;
+  }
+  vec_sort_by::<Stamp>(inout w.found, newer);
+  for i in 0..len(w.found) {
+    let stamp: ref Stamp = vec_get::<Stamp>(w.found, i);
+    if len(out.names) < MAX { out.names = vec_push::<String>(move out.names, string_from(stamp.name)); }
+  }
+  return move out;
+}
+
+// ---- one project folder ----
+
+// A thread id from its .jsonl file name.
+fn stem(name: str) -> String ! alloc {
+  if len(name) >= 6 && is_char_boundary(name, len(name) - 6) { return string_from(subview(name, 0, len(name) - 6)); }
+  return string_from(name);
+}
+
+fn latest(a: Pick, b: Pick) -> i64 {
+  if a.time > b.time { return -1; }
+  if a.time < b.time { return 1; }
+  return 0;
+}
+
+fn keep(inout list: Vec<Pick>, take path: String, time: f64) -> () ! alloc {
+  if len(list) >= NEWEST && NEWEST > 0 {
+    let last: ref Pick = vec_get::<Pick>(list, len(list) - 1);
+    if !(time > last.time) { return; }
+  }
+  if len(list) < MAX { list = vec_push::<Pick>(move list, Pick { path: move path, time: time }); }
+  vec_sort_by::<Pick>(inout list, latest);
+  if len(list) > NEWEST {
+    let dropped: Option<Pick> = vec_pop::<Pick>(inout list);
+  }
+}
+
+// Math.round(total * weight / sum) for non-negative whole numbers.
+fn rounded(total: i64, weight: i64, sum: i64) -> i64
+  requires 0 <= total && total <= MAX && 0 <= weight && weight <= 8 && 0 < sum && sum <= MAX
+  ensures 0 <= result
+{
+  return (2 * total * weight + sum) / (2 * sum);
+}
+
+pub struct Group { cwd: String, samples: i64, human: i64, last: f64 }
+
+fn count_in(total: i64, groups: Vec<Group>, sum: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  let mut given: i64 = 0;
+  for i in 0..len(groups)
+    invariant 0 <= given && len(out) <= i
+  {
+    let group: ref Group = vec_get::<Group>(groups, i);
+    let mut part: i64 = 0;
+    if total >= 0 && total <= MAX && given <= total {
+      let left: i64 = total - given;
+      if i == len(groups) - 1 { part = left; }
+      else if group.samples >= 0 && group.samples <= 8 && sum > 0 && sum <= MAX {
+        let share: i64 = rounded(total, group.samples, sum);
+        part = if share < left { share } else { left };
+      }
+    }
+    if len(out) < MAX { out = vec_push::<i64>(move out, part); }
+    if part >= 0 && given <= MAX && part <= MAX { given = given + part; }
+  }
+  return move out;
+}
+
+fn at_or(list: Vec<i64>, i: i64) -> i64
+  requires 0 <= i
+{
+  if i < len(list) { return vec_get::<i64>(list, i); }
+  return 0;
+}
+
+// Distribute totals by sampled cwd. Without any cwd send everything to the fallback folder.
+fn add_sampled(fallback: str, total: i64, lair: i64, samples: Vec<Sample>, approx: bool, inout out: Vec<Add>) -> () ! alloc {
+  let mut groups: Vec<Group> = vec_new::<Group>();
+  let mut sum: i64 = 0;
+  for i in 0..len(samples)
+    invariant 0 <= sum && sum <= i
+  {
+    let sample: ref Sample = vec_get::<Sample>(samples, i);
+    if !sample.has_cwd { continue; }
+    sum = sum + 1;
+    let mut found: i64 = -1;
+    for j in 0..len(groups)
+      invariant -1 <= found && found < j
+    {
+      let group: ref Group = vec_get::<Group>(groups, j);
+      if string_eq(group.cwd, sample.cwd) { found = j; }
+    }
+    if found < 0 {
+      if len(groups) < MAX {
+        groups = vec_push::<Group>(move groups, Group { cwd: string_from(sample.cwd), samples: 0, human: 0, last: 0.0 });
+        found = len(groups) - 1;
+      }
+    }
+    match vec_at_mut::<Group>(inout groups, found) {
+      Some(group) => {
+        if group.samples >= 0 && group.samples < 8 { group.samples = group.samples + 1; }
+        if sample.human && group.human >= 0 && group.human < 8 { group.human = group.human + 1; }
+        if sample.time > group.last { group.last = sample.time; }
+      }
+      None => {}
+    }
+  }
+  if len(groups) == 0 {
+    let mut newest: f64 = 0.0;
+    let mut human: i64 = 0;
+    for i in 0..len(samples)
+      invariant 0 <= human && human <= i
+    {
+      let sample: ref Sample = vec_get::<Sample>(samples, i);
+      if sample.time > newest { newest = sample.time; }
+      if sample.human { human = human + 1; }
+    }
+    if len(out) < MAX {
+      out = vec_push::<Add>(move out, Add { folder: string_from(fallback), count: total, approx: approx,
+        lair: lair, human: human, last: newest, has_last: newest > 0.0 });
+    }
+    return;
+  }
+  let counts: Vec<i64> = count_in(total, groups, sum);
+  let lairs: Vec<i64> = count_in(lair, groups, sum);
+  for i in 0..len(groups) {
+    let group: ref Group = vec_get::<Group>(groups, i);
+    let count: i64 = at_or(counts, i);
+    let bound: i64 = at_or(lairs, i);
+    // Independent rounding can put lair above count. Clamp without redistributing.
+    if len(out) < MAX {
+      out = vec_push::<Add>(move out, Add { folder: string_from(group.cwd), count: count, approx: approx,
+        lair: if bound < count { bound } else { count }, human: group.human, last: group.last, has_last: true });
+    }
+  }
+}
+
+fn hex(c: i64) -> i64
+  ensures -1 <= result && result <= 15
+{
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  return -1;
+}
+
+// decodeURIComponent, keeping the name unchanged when it would throw.
+fn decoded(name: str) -> String ! alloc {
+  let mut raw: [u8] = alloc(0, 0);
+  let mut skip: i64 = 0;
+  for i in 0..len(name)
+    invariant len(raw) <= i
+  {
+    if i < skip { continue; }
+    if name[i] != 37 { arr_push(inout raw, name[i]); continue; }
+    if i + 2 >= len(name) { return string_from(name); }
+    let a: i64 = hex(name[i + 1]);
+    let b: i64 = hex(name[i + 2]);
+    if a < 0 || b < 0 { return string_from(name); }
+    arr_push(inout raw, a * 16 + b);
+    skip = i + 3;
+  }
+  if !utf8_valid(raw) { return string_from(name); }
+  return string_from_utf8_lossy(raw);
+}
+
+fn start_folder(s: Scanner, inout w: Walk) -> () ! fs, alloc {
+  let grok: bool = string_eq(s.engine, "grok");
+  let root: String = join(s.home, if grok { "sessions" } else { "projects" });
+  w.dir = join(root, w.name);
+  if string_eq(s.engine, "qwen") {
+    let chats: String = join(w.dir, "chats");
+    w.dir = move chats;
+  }
+  w.real_home = crate::files::real(s.home);
+  let mut err: i64 = 0;
+  let list: Vec<String> = children(w.dir, inout err);
+  if err != 0 { return; }
+  for i in 0..len(list) {
+    if len(w.names) >= MAX { break; }
+    let entry: ref str = vec_get::<String>(list, i);
+    if grok {
+      let name: ref str = dir_name(entry);
+      if len(name) > 0 && valid(name) { w.names = vec_push::<String>(move w.names, string_from(name)); }
+    } else {
+      let name: ref str = entry_name(entry);
+      if len(name) >= 6 && name.ends_with(".jsonl") && is_char_boundary(name, len(name) - 6) && valid(subview(name, 0, len(name) - 6)) {
+        w.names = vec_push::<String>(move w.names, string_from(name));
+      }
+    }
+  }
+}
+
+fn project_sample(s: Scanner, real_home: str, path: str, time: f64, inout out: Vec<Sample>) -> () ! fs, alloc
+  requires s.edge > 0 && s.edge < 1000000000
+{
+  let Some(info) = crate::files::checked(real_home, path) else { return; };
+  let Some(b) = crate::files::read(path, info.id, s.edge + 1, 0) else { return; };
+  let qwen: bool = string_eq(s.engine, "qwen");
+  let head: crate::window::Edge = crate::window::edge(b, qwen, false, s.edge);
+  let mut human: bool = len(head.title) > 0;
+  if !qwen { human = !(head.has_entry && head.entry.starts_with("sdk")); }
+  if len(out) < MAX {
+    out = vec_push::<Sample>(move out, Sample { cwd: string_from(head.cwd), has_cwd: head.has_cwd, human: human, time: time });
+  }
+}
+
+fn summary_sample(real_home: str, path: str, fallback: str, time: f64, inout out: Vec<Sample>) -> () ! fs, alloc {
+  let Some(b) = crate::files::small(real_home, path, SUMMARY) else { return; };
+  if len(b) == 0 { return; }
+  let text: str = string_into_str(string_from_utf8_lossy(b));
+  match crate::parse::parse_json(str_bytes(text)) {
+    crate::json::JsonParse::Failed(e) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::data::kind(d, 0) != 6 { return; }
+      let info: i64 = crate::data::field(d, 0, "info");
+      let at: i64 = if crate::data::kind(d, info) == 6 { crate::data::field(d, info, "cwd") } else { -1 };
+      let cwd: String = if crate::data::kind(d, at) == 4 { crate::data::text(d, at) } else { string_from(fallback) };
+      if len(out) < MAX {
+        out = vec_push::<Sample>(move out, Sample { cwd: move cwd, has_cwd: true, human: true, time: time });
+      }
+    }
+  }
+}
+
+fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
+  let grok: bool = string_eq(s.engine, "grok");
+  if !w.started {
+    w.started = true;
+    start_folder(s, inout w);
+  }
+  let mut out: Step = blank();
+  let mut n: i64 = 0;
+  while n < CHUNK && w.at >= 0 && w.at < len(w.names)
+    invariant 0 <= n && n <= CHUNK
+    decreases CHUNK - n
+  {
+    if cancelled() { break; }
+    let name: String = string_from(vec_get::<String>(w.names, w.at));
+    w.at = w.at + 1;
+    n = n + 1;
+    let mut path: String = join(w.dir, name);
+    if grok {
+      let inner: String = join(path, "summary.json");
+      path = move inner;
+    }
+    let Some(info) = look(path) else { continue; };
+    if info.kind != 1 { continue; }
+    if w.total >= 0 && w.total < MAX { w.total = w.total + 1; }
+    let thread: String = if grok { string_from(name) } else { stem(name) };
+    let key: String = key_of(s.engine, thread);
+    if holds(s.bound, key) && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
+    keep(inout w.newest, move path, info.time);
+  }
+  out.used = n;
+  if w.at >= 0 && w.at < len(w.names) {
+    out.done = false;
+    return move out;
+  }
+  if w.total <= 0 || cancelled() { return move out; }
+  let fallback: String = if grok { decoded(w.name) } else { string_from(w.name) };
+  let mut samples: Vec<Sample> = vec_new::<Sample>();
+  for i in 0..len(w.newest) {
+    if cancelled() { break; }
+    let pick: ref Pick = vec_get::<Pick>(w.newest, i);
+    if grok { summary_sample(w.real_home, pick.path, fallback, pick.time, inout samples); }
+    else if s.edge > 0 && s.edge < 1000000000 { project_sample(s, w.real_home, pick.path, pick.time, inout samples); }
+  }
+  let approx: bool = !grok || w.total > len(samples);
+  add_sampled(fallback, w.total, w.lair, samples, approx, inout out.adds);
+  return move out;
+}
+
+// ---- Codex rollout files ----
+
+fn digits(s: str, count: i64) -> bool {
+  if len(s) != count { return false; }
+  for i in 0..len(s) { if s[i] < 48 || s[i] > 57 { return false; } }
+  return true;
+}
+
+// Folders whose names are exactly count digits, newest name first.
+fn numbered(dir: str, count: i64) -> Vec<String> ! fs, alloc {
+  let mut err: i64 = 0;
+  let list: Vec<String> = children(dir, inout err);
+  let mut out: Vec<String> = vec_new::<String>();
+  if err != 0 { return move out; }
+  let mut i: i64 = len(list);
+  while i > 0
+    invariant 0 <= i && i <= len(list)
+    decreases i
+  {
+    i = i - 1;
+    let name: ref str = dir_name(vec_get::<String>(list, i));
+    if len(name) > 0 && digits(name, count) && len(out) < MAX {
+      out = vec_push::<String>(move out, join(dir, name));
+    }
+  }
+  return move out;
+}
+
+fn step_days(s: Scanner) -> Step ! fs, alloc {
+  let mut out: Step = blank();
+  let root: String = join(s.home, "sessions");
+  if !crate::files::dir(root) { return move out; }
+  let years: Vec<String> = numbered(root, 4);
+  for y in 0..len(years) {
+    if cancelled() { break; }
+    let months: Vec<String> = numbered(vec_get::<String>(years, y), 2);
+    for m in 0..len(months) {
+      if cancelled() { break; }
+      let days: Vec<String> = numbered(vec_get::<String>(months, m), 2);
+      for d in 0..len(days) {
+        if len(out.names) < MAX { out.names = vec_push::<String>(move out.names, string_from(vec_get::<String>(days, d))); }
+      }
+    }
+  }
+  return move out;
+}
+
+// The first quoted value of a key near the start of a line, decoded like JSON.
+fn head_field(head: str, key: str) -> Option<String> ! alloc {
+  if len(key) > 64 { return None::<String>; }
+  let mut lit: String = string_from("\"");
+  lit = string_push_str(move lit, key);
+  lit = string_push_str(move lit, "\":\"");
+  let size: i64 = len(lit);
+  for i in 0..len(head) {
+    if head[i] != 34 || !has_at(head, i, lit) { continue; }
+    if size < 1 || size > len(head) - i { continue; }
+    let open: i64 = i + size - 1;
+    let mut j: i64 = open + 1;
+    while j >= 0 && j < len(head)
+      invariant 0 <= open && open < j
+      decreases len(head) - j
+    {
+      let c: i64 = head[j];
+      if c == 34 {
+        if !is_char_boundary(head, open) || !is_char_boundary(head, j + 1) { return None::<String>; }
+        return literal(subview(head, open, j + 1));
+      }
+      if c == 92 {
+        if j + 1 >= len(head) { break; }
+        let next: i64 = head[j + 1];
+        if next == 10 || next == 13 { break; }
+        if next == 226 && j + 3 < len(head) && head[j + 2] == 128 && (head[j + 3] == 168 || head[j + 3] == 169) { break; }
+        j = j + 2;
+      } else { j = j + 1; }
+    }
+  }
+  return None::<String>;
+}
+
+fn literal(text: str) -> Option<String> ! alloc {
+  match crate::parse::parse_json(str_bytes(text)) {
+    crate::json::JsonParse::Failed(e) => { return None::<String>; }
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::data::kind(d, 0) != 4 { return None::<String>; }
+      return Some(crate::data::text(d, 0));
+    }
+  }
+}
+
+// Object sources are recognised by "source": followed by an opening brace.
+fn object_source(head: str) -> bool ! alloc {
+  let lit: str = string_into_str(string_from("\"source\":"));
+  for i in 0..len(head) {
+    if head[i] != 34 || !has_at(head, i, lit) { continue; }
+    if len(lit) > len(head) - i { continue; }
+    let mut at: i64 = i + len(lit);
+    while at >= 0 && at < len(head) && is_char_boundary(head, at)
+      decreases len(head) - at
+    {
+      let w: i64 = crate::text::space_len(head, at);
+      if w <= 0 || w > len(head) - at { break; }
+      at = at + w;
+    }
+    if at >= 0 && at < len(head) && head[at] == 123 { return true; }
+  }
+  return false;
+}
+
+fn automated(originator: str, source: str, has_source: bool, other: bool) -> bool {
+  if originator.starts_with("lair") { return true; }
+  if has_source && string_eq(source, "exec") { return true; }
+  return other;
+}
+
+fn tally(inout list: Vec<Add>, inout index: HashMap<String, i64>, folder: str, lair: bool, human: bool, last: f64) -> () ! alloc {
+  let mut at: i64 = -1;
+  if let Some(found) = map_get::<String, i64>(index, folder) { at = found; }
+  if at < 0 || at >= len(list) {
+    if len(list) >= MAX || len(index) >= MAX { return; }
+    at = len(list);
+    index = map_insert::<String, i64>(move index, string_from(folder), at);
+    list = vec_push::<Add>(move list, Add { folder: string_from(folder), count: 0, approx: false, lair: 0, human: 0, last: 0.0, has_last: false });
+  }
+  match vec_at_mut::<Add>(inout list, at) {
+    Some(entry) => {
+      if entry.count >= 0 && entry.count < MAX { entry.count = entry.count + 1; }
+      if lair && entry.lair >= 0 && entry.lair < MAX { entry.lair = entry.lair + 1; }
+      if human && entry.human >= 0 && entry.human < MAX { entry.human = entry.human + 1; }
+      if last > entry.last { entry.last = last; }
+      entry.has_last = entry.last > 0.0;
+    }
+    None => {}
+  }
+}
+
+// Count hits by folder, in order of first appearance.
+fn by_folder(hits: Vec<Hit>) -> Vec<Add> ! alloc {
+  let mut out: Vec<Add> = vec_new::<Add>();
+  let mut index: HashMap<String, i64> = map_new::<String, i64>();
+  for i in 0..len(hits) {
+    let hit: ref Hit = vec_get::<Hit>(hits, i);
+    tally(inout out, inout index, hit.folder, hit.lair, hit.human, hit.time);
+  }
+  return move out;
+}
+
+fn rollout(s: Scanner, inout w: Walk, path: str) -> () ! fs, alloc {
+  let Some(m) = crate::files::info(path) else { return; };
+  if m.kind != 1 || len(m.id) == 0 { return; }
+  let Some(b) = crate::files::read(path, m.id, ROLLOUT, 0) else { return; };
+  let mut end: i64 = 0;
+  while end < len(b) && b[end] != 10
+    invariant 0 <= end && end <= len(b)
+    decreases len(b) - end
+  { end = end + 1; }
+  let bytes: ref [u8] = subview(b, 0, end);
+  let head: str = string_into_str(string_from_utf8_lossy(bytes));
+  if len(head) == 0 { return; }
+  let id: Option<String> = head_field(head, "id");
+  let cwd: Option<String> = head_field(head, "cwd");
+  if find(head, "\"type\":\"session_meta\"") < 0 { return; }
+  let Some(thread) = id else { return; };
+  let Some(folder) = cwd else { return; };
+  if len(thread) == 0 || !valid(thread) || len(folder) == 0 { return; }
+  let mut has_source: bool = false;
+  let mut source: String = string_new();
+  let other: bool = object_source(head);
+  if !other {
+    if let Some(value) = head_field(head, "source") {
+      has_source = true;
+      source = move value;
+    }
+  }
+  let mut originator: String = string_new();
+  if let Some(value) = head_field(head, "originator") { originator = move value; }
+  let human: bool = !automated(originator, source, has_source, other);
+  let key: String = key_of("codex", thread);
+  let lair: bool = holds(s.bound, key);
+  if len(w.hits) < MAX { w.hits = vec_push::<Hit>(move w.hits, Hit { folder: move folder, lair: lair, human: human, time: m.time }); }
+}
+
+fn step_day(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
+  if !w.started {
+    w.started = true;
+    w.dir = string_from(w.name);
+    let mut err: i64 = 0;
+    let list: Vec<String> = children(w.dir, inout err);
+    if err == 0 {
+      for i in 0..len(list) {
+        let name: ref str = entry_name(vec_get::<String>(list, i));
+        if name.ends_with(".jsonl") && len(w.names) < MAX { w.names = vec_push::<String>(move w.names, string_from(name)); }
+      }
+    }
+  }
+  let mut out: Step = blank();
+  let mut n: i64 = 0;
+  while n < READS && w.at >= 0 && w.at < len(w.names)
+    invariant 0 <= n && n <= READS
+    decreases READS - n
+  {
+    if cancelled() { break; }
+    let path: String = join(w.dir, vec_get::<String>(w.names, w.at));
+    w.at = w.at + (if w.stride > 0 && w.stride <= READS { w.stride } else { 1 });
+    n = n + 1;
+    rollout(s, inout w, path);
+  }
+  out.used = n;
+  if w.at >= 0 && w.at < len(w.names) {
+    out.done = false;
+    return move out;
+  }
+  let finished: Vec<Add> = by_folder(w.hits);
+  out.adds = move finished;
+  return move out;
+}
+
+pub fn step(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
+  if string_eq(w.kind, "folders") { return step_folders(s, inout w); }
+  if string_eq(w.kind, "folder") { return step_folder(s, inout w); }
+  if string_eq(w.kind, "days") { return step_days(s); }
+  if string_eq(w.kind, "day") { return step_day(s, inout w); }
+  return blank();
+}
+
+// ---- rows already read by the app server or a database ----
+
+/// A thread row from the Codex app server.
+pub struct Thread {
+  id: String, cwd: String, ephemeral: bool, time: f64, originator: String,
+  source: String, has_source: bool, other: bool
+}
+
+pub fn tally_threads(s: Scanner, rows: Vec<Thread>) -> Vec<Add> ! alloc {
+  let mut out: Vec<Add> = vec_new::<Add>();
+  let mut index: HashMap<String, i64> = map_new::<String, i64>();
+  for i in 0..len(rows) {
+    let row: ref Thread = vec_get::<Thread>(rows, i);
+    if row.ephemeral || len(row.id) == 0 || !valid(row.id) || len(row.cwd) == 0 { continue; }
+    let human: bool = !automated(row.originator, row.source, row.has_source, row.other);
+    let key: String = key_of("codex", row.id);
+    let lair: bool = holds(s.bound, key);
+    tally(inout out, inout index, row.cwd, lair, human, row.time);
+  }
+  return move out;
+}
+
+/// A conversation row from an engine database. Every row counts as opened by a person.
+pub struct Conversation { id: String, folder: String, time: f64 }
+
+pub fn group(s: Scanner, rows: Vec<Conversation>) -> Vec<Add> ! fs, alloc {
+  let mut out: Vec<Add> = vec_new::<Add>();
+  let mut index: HashMap<String, i64> = map_new::<String, i64>();
+  for i in 0..len(rows) {
+    if cancelled() { break; }
+    let row: ref Conversation = vec_get::<Conversation>(rows, i);
+    let key: String = key_of(s.engine, row.id);
+    let lair: bool = holds(s.bound, key);
+    tally(inout out, inout index, row.folder, lair, true, row.time);
+  }
+  return move out;
+}
+
+// ---- guidance and suggestions ----
+
+pub struct Guides { kiro: bool, keys: Vec<String> }
+
+// Look for one nonempty record among the first names.
+fn has_record(dir: str, ext: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let list: Vec<String> = children(dir, inout err);
+  if err != 0 { return false; }
+  let mut seen: i64 = 0;
+  for i in 0..len(list)
+    invariant 0 <= seen && seen <= RECORDS
+  {
+    if seen >= RECORDS || cancelled() { break; }
+    let name: ref str = entry_name(vec_get::<String>(list, i));
+    if !name.ends_with(ext) { continue; }
+    seen = seen + 1;
+    let path: String = join(dir, name);
+    if let Some(info) = look(path) {
+      if info.kind == 1 && info.size > 0 { return true; }
+    }
+  }
+  return false;
+}
+
+// Array index keys come first in Object.keys, so they use up slots ahead of paths.
+fn index_key(s: str) -> bool {
+  if len(s) == 0 || len(s) > 10 || (len(s) > 1 && s[0] == 48) { return false; }
+  let mut n: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= n && n <= 9999999999
+  {
+    if s[i] < 48 || s[i] > 57 { return false; }
+    if n <= 999999999 { n = n * 10 + (s[i] - 48); }
+  }
+  return n <= 4294967294;
+}
+
+// The first KEYS object keys in Object.keys order that are not array indices.
+// Array index keys come first there, so they use up slots ahead of paths.
+fn first_keys(d: crate::json::JsonDocument) -> Vec<String> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut paths: Vec<String> = vec_new::<String>();
+  let stop: i64 = crate::access::members_end(d, 0);
+  if stop < 0 { return move paths; }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut indexed: i64 = 0;
+  let mut j: i64 = 1;
+  while j < stop
+    invariant 1 <= j && 0 <= indexed && indexed <= KEYS && len(paths) <= KEYS
+    invariant j <= stop ==> crate::access::member_at(d, 0, j, stop)
+    decreases stop - j
+  {
+    let key: String = member_key(d, j);
+    j = crate::access::member_next(d, 0, j, stop);
+    if len(seen) >= MAX { continue; }
+    let added: bool = insert_key(inout seen, key);
+    if !added { continue; }
+    if index_key(key) {
+      if indexed < KEYS { indexed = indexed + 1; }
+    } else if len(paths) < KEYS {
+      paths = vec_push::<String>(move paths, move key);
+    }
+  }
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(paths)
+    invariant len(out) <= i
+  {
+    if i >= KEYS - indexed { break; }
+    out = vec_push::<String>(move out, string_from(vec_get::<String>(paths, i)));
+  }
+  return move out;
+}
+
+// Key records are not string values, so their text is decoded from the source span.
+fn member_key(d: crate::json::JsonDocument, j: i64) -> String ! alloc {
+  if j < 0 || j >= len(d.tape) / 6 { return string_new(); }
+  match crate::jstr::string_text_owned(d.source, d.tape[6 * j + 1], d.tape[6 * j + 2]) {
+    crate::jstr::Text::Decoded(v) => { return string_from(v); }
+    crate::jstr::Text::InternalInvariant(e) => { return string_new(); }
+  }
+}
+
+fn insert_key(inout seen: HashSet<String>, key: str) -> bool ! alloc
+  requires len(seen) < MAX
+{
+  return set_insert::<String>(inout seen, string_from(key));
+}
+
+// Absolute real folders among the first cache keys.
+fn suggestions(home: str) -> Vec<String> ! fs, alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let gemini: String = join(home, ".gemini");
+  let cli: String = join(gemini, "antigravity-cli");
+  let cache: String = join(cli, "cache");
+  let file: String = join(cache, "last_conversations.json");
+  let Some(info) = look(file) else { return move out; };
+  if info.kind != 1 || info.size > CACHE || cancelled() { return move out; }
+  let Some(b) = slurp(file, CACHE) else { return move out; };
+  let text: str = string_into_str(string_from_utf8_lossy(b));
+  match crate::parse::parse_json(str_bytes(text)) {
+    crate::json::JsonParse::Failed(e) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let paths: Vec<String> = first_keys(d);
+      for i in 0..len(paths) {
+        if cancelled() { break; }
+        let path: ref str = vec_get::<String>(paths, i);
+        if !absolute(path) { continue; }
+        if let Some(target) = look(path) {
+          if target.kind == 2 && len(out) < KEYS { out = vec_push::<String>(move out, string_from(path)); }
+        }
+      }
+    }
+  }
+  return move out;
+}
+
+pub fn guides(home: str, kiro: str) -> Guides ! fs, alloc {
+  let mut base: String = string_from(crate::text::trim(kiro));
+  if len(base) == 0 { base = join(home, ".kiro"); }
+  let sessions: String = join(base, "sessions");
+  let records: String = join(sessions, "cli");
+  let found: bool = has_record(records, ".jsonl");
+  return Guides { kiro: found, keys: suggestions(home) };
+}
+
+// ---- folder facts ----
+
+pub struct Facts { other: String, branch: String, repo: bool, key: String, root: String, label: String }
+
+fn plain_facts(other: str) -> Facts ! alloc {
+  return Facts { other: string_from(other), branch: string_new(), repo: false, key: string_new(), root: string_new(), label: string_new() };
+}
+
+// The first line of a small regular file, trimmed. Empty when unavailable.
+fn first_line(path: str) -> String ! fs, alloc {
+  let Some(info) = look(path) else { return string_new(); };
+  if info.kind != 1 || info.size > SMALL { return string_new(); }
+  let Some(b) = slurp(path, SMALL) else { return string_new(); };
+  let mut end: i64 = 0;
+  while end < len(b) && b[end] != 10
+    invariant 0 <= end && end <= len(b)
+    decreases len(b) - end
+  { end = end + 1; }
+  if end < len(b) && end > 0 && b[end - 1] == 13 { end = end - 1; }
+  let bytes: ref [u8] = subview(b, 0, end);
+  let line: str = string_into_str(string_from_utf8_lossy(bytes));
+  return string_from(crate::text::trim(line));
+}
+
+// gitdir: <path>, where the rest holds no line terminator after its first non-space.
+fn gitdir_of(line: str) -> String ! alloc {
+  if !line.starts_with("gitdir:") || len(line) < 7 || !is_char_boundary(line, 7) { return string_new(); }
+  let value: ref str = crate::text::trim(subview(line, 7, len(line)));
+  for i in 0..len(value) {
+    if value[i] == 13 { return string_new(); }
+    if value[i] == 226 && i + 2 < len(value) && value[i + 1] == 128 && (value[i + 2] == 168 || value[i + 2] == 169) { return string_new(); }
+  }
+  return string_from(value);
+}
+
+fn branch_of(gitdir: str) -> String ! fs, alloc {
+  let file: String = join(gitdir, "HEAD");
+  let head: str = string_into_str(first_line(file));
+  if len(head) == 0 { return string_new(); }
+  if head.starts_with("ref:") && len(head) >= 4 && is_char_boundary(head, 4) {
+    let name: ref str = crate::text::trim(subview(head, 4, len(head)));
+    if name.starts_with("refs/heads/") && len(name) >= 11 && is_char_boundary(name, 11) {
+      return string_from(subview(name, 11, len(name)));
+    }
+    return string_from(name);
+  }
+  if len(head) < 40 { return string_new(); }
+  for i in 0..len(head) {
+    if hex(head[i]) < 0 { return string_new(); }
+  }
+  if !is_char_boundary(head, 7) { return string_new(); }
+  return string_from(subview(head, 0, 7));
+}
+
+fn repo_of(common: str, inout out: Facts) -> () ! fs, alloc {
+  let path: String = resolve(common, "");
+  let root: String = if string_eq(basename(path), ".git") { parent(path) } else { string_from(path) };
+  let base: str = string_into_str(basename(root));
+  let mut label: String = string_new();
+  if base.ends_with(".git") && len(base) >= 4 && is_char_boundary(base, len(base) - 4) {
+    label = string_from(subview(base, 0, len(base) - 4));
+  } else {
+    label = string_from(base);
+  }
+  out.repo = true;
+  if windows() {
+    out.key = lower(path);
+  } else {
+    out.key = move path;
+  }
+  out.root = move root;
+  out.label = move label;
+}
+
+// Only the .git directly inside the folder. Worktrees group by their shared directory.
+fn git_facts(folder: str) -> Facts ! fs, alloc {
+  let mut out: Facts = plain_facts("");
+  let dot: String = join(folder, ".git");
+  let Some(info) = look(dot) else { return move out; };
+  if info.kind == 2 {
+    out.branch = branch_of(dot);
+    repo_of(dot, inout out);
+    return move out;
+  }
+  if info.kind != 1 { return move out; }
+  let pointed: String = first_line(dot);
+  let linked: String = gitdir_of(pointed);
+  if len(linked) == 0 { return move out; }
+  let gitdir: String = resolve(folder, linked);
+  let pointer: String = join(gitdir, "commondir");
+  let shared: String = first_line(pointer);
+  out.branch = branch_of(gitdir);
+  if len(shared) > 0 {
+    let common: String = resolve(gitdir, shared);
+    repo_of(common, inout out);
+  }
+  else { repo_of(gitdir, inout out); }
+  return move out;
+}
+
+// Both paths are resolved. Windows compares without case, like path.relative.
+fn within(root: str, path: str) -> bool {
+  if len(root) == 0 || !path.starts_with(root) { return false; }
+  if len(path) == len(root) { return true; }
+  if len(root) > len(path) { return false; }
+  let last: i64 = root[len(root) - 1];
+  let next: i64 = path[len(root)];
+  return last == 47 || next == 47 || (windows() && (last == 92 || next == 92));
+}
+
+/// Classify nonabsolute paths as unknown, then temporary and missing folders.
+pub fn inspect(folder: str, roots: Vec<String>) -> Facts ! fs, alloc {
+  if !absolute(folder) { return plain_facts("unknown"); }
+  let mut path: String = resolve(folder, "");
+  if windows() {
+    let folded: String = lower(path);
+    path = move folded;
+  }
+  for i in 0..len(roots) {
+    let root: ref str = vec_get::<String>(roots, i);
+    if windows() {
+      let folded: String = lower(root);
+      if within(folded, path) { return plain_facts("temporary"); }
+    } else if within(root, path) { return plain_facts("temporary"); }
+  }
+  if !follows(folder) { return plain_facts("missing"); }
+  return git_facts(folder);
+}

@@ -67,8 +67,6 @@ export interface OpencodeRun {
   tempRoot: string;
 }
 
-export interface OpencodeRow { id: string; directory: string; title: string; updatedMs: number }
-
 export interface ImportReadOptions {
   signal: AbortSignal;
   codex?: CodexRunDeps;
@@ -105,10 +103,6 @@ export function claudeProjectName(folder: string, env: NodeJS.ProcessEnv): strin
 export function qwenGlobalDir(env: NodeJS.ProcessEnv, home: string): string;
 export function qwenRuntimeDir(env: NodeJS.ProcessEnv, home: string): string;
 export function qwenProjectName(folder: string, platform: NodeJS.Platform): string;
-export function readOpencodeRows(home: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<OpencodeRow[]>;
-/** Top-level agy conversation_summaries.db conversations with transcript.jsonl. Decode the workspace URI for the folder path. */
-export function readAgyRows(home: string, signal?: AbortSignal): Promise<OpencodeRow[]>;
-export function readSmallJson(homeReal: string, path: string): Promise<Record<string, unknown> | undefined>;
 export interface CodexScanRow {
   id: string;
   cwd: string;
@@ -125,9 +119,80 @@ export function isoOf(value: unknown): string | undefined;
 export function str(value: unknown): string | undefined;
 export function record(value: unknown): Record<string, unknown> | undefined;
 export function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]>;
-export function plainDir(home: string): Promise<boolean>;
-export function plainFileIn(homeReal: string, path: string): Promise<{ size: number; identity: string } | undefined>;
-export function readEdge(engine: 'claude' | 'qwen', path: string, identity: string): Promise<{
-  title?: string; cwd?: string; entrypoint?: string; lastAt?: string;
-}>;
-export function readRollout(path: string, signal: AbortSignal): Promise<{ sample?: string; mtimeMs?: number }>;
+
+// Previous-work scan. Walk steps run on worker threads; rows stay in the native board.
+/** Folder counts for the board. A folder may appear repeatedly. */
+export interface ScanAdd {
+  folder: string;
+  count: number;
+  approx: boolean;
+  /** Count already bound to Lair conversations. */
+  lair: number;
+  /** Count classified as opened by a person. */
+  human: number;
+  lastMs?: number;
+}
+/** One bounded slice of a walk. spent counts entries examined, for the budget. */
+export interface ScanSlice { spent: number; done: boolean; names: string[]; adds: ScanAdd[] }
+export interface ScanWalk { step(): Promise<ScanSlice> }
+/** A Codex app server thread reduced to the fields counted. */
+export interface ScanThread {
+  id: string;
+  cwd: string;
+  ephemeral: boolean;
+  time: number;
+  originator?: string;
+  source?: string;
+  /** A source value that is not a string. */
+  other: boolean;
+}
+export interface Scanner {
+  handle: unknown;
+  /** Newest project folders, one folder, Codex day folders or one day. A day walk can be split into parts. */
+  walk(kind: 'folders' | 'folder' | 'days' | 'day', name: string, part?: number, parts?: number): ScanWalk;
+  /** Tally app server rows straight into the board. */
+  threads(rows: ScanThread[], board: ScanBoard, suggested: Suggested): ScanBatch;
+  /** Stop every walk at its next entry. */
+  cancel(): void;
+}
+/** bound holds the engine:thread keys of Lair conversations. */
+export function createScanner(engine: EngineImportEngine, home: string, bound: Iterable<string>): Scanner;
+/** agy and OpenCode databases, counted by folder. count is the number of rows read. */
+export function scanRows(
+  source: ImportSource, scanner: Scanner, env: NodeJS.ProcessEnv, signal: AbortSignal,
+): Promise<{ count: number; adds: ScanAdd[] }>;
+
+export interface ScanRepo { key: string; root: string; name: string }
+export interface ScanFacts { other?: 'unknown' | 'temporary' | 'missing'; branch?: string; repo?: ScanRepo }
+/** Classify a folder and read the .git directly inside it. roots are the resolved temporary folders. */
+export function inspectFolder(folder: string, roots: readonly string[]): Promise<ScanFacts>;
+export function readScanGuides(home: string, kiroHome: string): Promise<{ kiro: boolean; folders: string[] }>;
+
+export interface ScanRow {
+  id: string;
+  folder: string;
+  name: string;
+  lastMs?: number;
+  engines: Array<{ engine: EngineImportEngine; count: number; approx: boolean }>;
+  lairCount: number;
+  branch?: string;
+  repo?: ScanRepo;
+  other?: 'unknown' | 'temporary' | 'missing' | 'automated';
+  broad?: true;
+}
+export interface ScanPage { rows: ScanRow[]; end: number; more: boolean; total: number; folded: number }
+/** New lines to inspect and the totals after a batch. conversations is absent when nothing was added. */
+export interface ScanBatch { fresh: number[]; folders: number; conversations?: number }
+export interface ScanBoard {
+  addAll(engine: EngineImportEngine, adds: readonly ScanAdd[], suggested: Suggested): ScanBatch;
+  inspected(line: number, other: string | undefined, branch: string | undefined, repo: ScanRepo | undefined, broad: boolean, suggested: Suggested): void;
+  folderOf(line: number): string;
+  page(offset: number): ScanPage;
+  mainPage(offset: number): ScanPage;
+  /** The row after inspection only. */
+  lineOf(id: number): ScanRow | null;
+}
+export function createScanBoard(): ScanBoard;
+/** Folders suggested as projects, by comparison key, oldest evicted first. */
+export interface Suggested { remember(folder: string): void; has(folder: string): boolean }
+export function createSuggested(): Suggested;

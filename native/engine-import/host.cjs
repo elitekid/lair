@@ -227,7 +227,7 @@ exports.createHost = ({
   async function fileJob(request, signal) {
     let result;
     try {
-      result = await historyReader().fileJob({ ...request, limit: IMPORT_LIMITS.list }, signal);
+      result = await historyReader().fileJob({ ...request, limit: IMPORT_LIMITS.list }, signal, request.scanner);
     } catch (error) {
       signal?.throwIfAborted();
       throw new EngineImportError('read-failed', undefined, { cause: error });
@@ -237,26 +237,8 @@ exports.createHost = ({
     return result;
   }
 
-  /** Use the same link and file identity checks for scanning and listing. */
-  async function plainDir(home) {
-    return !!(await fileJob({ op: 'directory', home })).path;
-  }
-
-  /** Candidate file for scanning previous work. The worker rechecks even large inode numbers without rounding. */
-  async function plainFileIn(homeReal, path) {
-    const { size, identity } = await fileJob({ op: 'probe', home: homeReal, path });
-    if (identity && size !== undefined) return { size, identity };
-  }
-
   function folderKey(folder) {
     return historyReader().folderKey(folder);
-  }
-
-  async function readSmallJson(homeReal, path) {
-    try {
-      const { sample } = await fileJob({ op: 'sample', home: homeReal, path });
-      if (sample) return record(JSON.parse(sample));
-    } catch { return; }
   }
 
   function boundSessionIndex(sessions, isTemporary, target) {
@@ -367,7 +349,7 @@ exports.createHost = ({
   // File work runs off the JS thread. Only launch a child when the kernel requests
   // it. In particular a failed lookup must never run OpenCode in the project.
   async function run({ engine, home }, op, folder, thread, options, onPage) {
-    const { signal, env = process.env, codex, opencode, grok } = options;
+    const { signal, env = process.env, codex, opencode, grok, scanner } = options;
     try {
       const reader = historyReader();
       const action = reader.route(engine, op, thread, !!codex);
@@ -392,10 +374,10 @@ exports.createHost = ({
         case 'scan': {
           const result = await fileJob({
             op: action, engine, home, folder, thread, prefix: NAME_PREFIX,
-            fixed: env.CLAUDE_CODE_PROJECT_DIR_NAME, db: env.OPENCODE_DB,
+            fixed: env.CLAUDE_CODE_PROJECT_DIR_NAME, db: env.OPENCODE_DB, scanner,
           }, signal);
           if (action === 'list') return result.list;
-          if (action === 'scan') return result.rows;
+          if (action === 'scan') return scanner ? { count: result.count, adds: result.adds } : result.rows;
           return result.history;
         }
         default: throw new EngineImportError(action);
@@ -444,17 +426,20 @@ exports.createHost = ({
     copyGrokSession, removeGrokCopy,
     grokLoadCheck: (grok, home, folder, thread, signal) => run({ engine: 'grok', home }, 'grok', folder, thread, { signal, grok }),
     scanCodexPages: (options, onPage) => run({ engine: 'codex' }, 'scan', '', '', options, onPage),
-    readOpencodeRows: (home, env, signal) => run({ engine: 'opencode', home }, 'scan', '', '', { env, signal }),
-    readAgyRows: (home, signal) => run({ engine: 'agy', home }, 'scan', '', '', { signal }),
+    createScanner: (engine, home, bound) => historyReader().createScanner(engine, home, Array.from(bound)),
+    /** Count an agy or OpenCode database by folder on the worker. */
+    scanRows: ({ engine, home }, scanner, env, signal) => run({ engine, home }, 'scan', '', '', { env, signal, scanner: scanner.handle }),
+    createScanBoard: () => historyReader().createBoard(),
+    createSuggested: () => historyReader().createSuggested(),
+    readScanGuides: (home, kiro) => historyReader().scanGuides(home, kiro),
+    inspectFolder: (folder, roots) => historyReader().inspectFolder(folder, roots),
     opencodeDataDir: env => historyReader().home('opencode', homedir(), env),
-    readEdge: (engine, path, identity) => fileJob({ op: 'head', engine, path, identity }),
-    readRollout: (path, signal) => fileJob({ op: 'rollout', path }, signal),
     claudeProjectName: (folder, env) => historyReader().projectName(folder, env.CLAUDE_CODE_PROJECT_DIR_NAME ?? ''),
     qwenGlobalDir: (env, root) => historyReader().home('qwen-global', root, env),
     qwenRuntimeDir: (env, root) => historyReader().home('qwen', root, env),
     qwenProjectName: (folder, platform) => historyReader().qwenProjectName(folder, platform === 'win32'),
     validThread: thread => historyReader().validThread(thread),
     folderKey, isoOf: value => historyReader().isoOf(value),
-    readSmallJson, plainDir, plainFileIn, mapLimit, record, str,
+    mapLimit, record, str,
   };
 };

@@ -43,7 +43,7 @@ pub fn file_job(b: [u8], edge: i64, window: i64, export_max: i64, lim: crate::Li
   requires crate::limits::ok(lim)
 {
   let mut out: crate::files::Output = crate::files::run(b,edge,window,export_max);
-  let title: String = if len(out.title)==0 { string_from(out.head.title) } else { string_from(out.title) };
+  let title: String = string_from(out.title);
   let mut history: Option<crate::data::Record> = None::<crate::data::Record>;
   if len(out.engine)>0 {
     let mut record: crate::data::Record = crate::data::fail("read-failed");
@@ -190,3 +190,40 @@ pub fn work(inout s: crate::rpc::Dialogue) -> crate::rpc::Step ! alloc
 }
 
 pub fn cancel(inout s: crate::rpc::Dialogue) -> () { crate::rpc::cancel(inout s); }
+
+// Previous-work scan entry points. The logic lives in scan.pruv and board.pruv.
+pub fn scan_scanner(take engine: String, take home: String, bound: Vec<String>, edge: i64) -> crate::scan::Scanner ! alloc {
+  return crate::scan::scanner(move engine, move home, bound, edge);
+}
+pub fn scan_walk(kind: str, name: str, first: i64, stride: i64) -> crate::scan::Walk ! alloc { return crate::scan::walk(kind, name, first, stride); }
+pub fn scan_step(inout w: crate::scan::Walk, s: crate::scan::Scanner) -> crate::scan::Step ! fs, alloc {
+  return crate::scan::step(s, inout w);
+}
+pub fn scan_threads(s: crate::scan::Scanner, rows: Vec<crate::scan::Thread>) -> Vec<crate::scan::Add> ! alloc {
+  return crate::scan::tally_threads(s, rows);
+}
+pub fn scan_conversations(s: crate::scan::Scanner, rows: Vec<crate::scan::Conversation>) -> Vec<crate::scan::Add> ! fs, alloc {
+  return crate::scan::group(s, rows);
+}
+pub fn scan_guides(home: str, kiro: str) -> crate::scan::Guides ! fs, alloc { return crate::scan::guides(home, kiro); }
+pub fn scan_inspect(folder: str, roots: Vec<String>) -> crate::scan::Facts ! fs, alloc { return crate::scan::inspect(folder, roots); }
+
+pub fn board_new() -> crate::board::Board ! alloc { return crate::board::board(); }
+pub fn board_keys() -> crate::board::Keys ! alloc { return crate::board::keys(); }
+pub fn board_size_of(b: crate::board::Board) -> i64 { return crate::board::line_count(b); }
+pub fn board_place(inout keys: crate::board::Keys, folder: str, next: i64) -> i64 ! alloc {
+  return crate::board::place(inout keys, folder, next);
+}
+pub fn board_add(inout b: crate::board::Board, place: i64, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> crate::board::Added ! alloc {
+  return crate::board::add(inout b, place, folder, engine, count, approx, lair, human, last, has_last);
+}
+pub fn board_inspected(inout b: crate::board::Board, i: i64, other: str, branch: str, repo: bool, key: str, root: str, label: str, broad: bool) -> bool ! alloc {
+  return crate::board::inspected(inout b, i, other, branch, repo, key, root, label, broad);
+}
+pub fn board_folder_of(b: crate::board::Board, i: i64) -> String ! alloc { return crate::board::folder_of(b, i); }
+pub fn board_page(inout b: crate::board::Board, offset: i64) -> crate::board::Page ! alloc { return crate::board::page(inout b, offset); }
+pub fn board_main_page(b: crate::board::Board, offset: i64) -> crate::board::Page ! alloc { return crate::board::main_page(b, offset); }
+pub fn board_line_of(b: crate::board::Board, id: i64) -> Vec<crate::board::Row> ! alloc { return crate::board::line_of(b, id); }
+pub fn suggested_new() -> crate::board::Suggested ! alloc { return crate::board::suggested(); }
+pub fn suggested_remember(inout s: crate::board::Suggested, folder: str) -> () ! alloc { crate::board::remember(inout s, folder); }
+pub fn suggested_has(s: crate::board::Suggested, folder: str) -> bool ! alloc { return crate::board::has_suggested(s, folder); }

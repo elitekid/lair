@@ -357,3 +357,96 @@ pub fn remove_tree(s: &str) -> bool {
 pub fn take_input() -> Option<Vec<u8>> {
     current(|s| s.data.take())
 }
+
+// The previous-work scan sees links, times and listings the way Node does.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub kind: i64,
+    pub size: i64,
+    pub time: f64,
+}
+#[cfg(unix)]
+fn modified(m: &fs::Metadata) -> f64 {
+    use std::os::unix::fs::MetadataExt;
+    m.mtime() as f64 * 1000. + m.mtime_nsec() as f64 / 1e6
+}
+#[cfg(windows)]
+fn modified(m: &fs::Metadata) -> f64 {
+    use std::os::windows::fs::MetadataExt;
+    (m.last_write_time() as i128 - 116444736000000000) as f64 / 10000.
+}
+/// lstat. Kind 1 is a file, 2 a folder, 3 a link or another object.
+pub fn look(s: &str) -> Option<Look> {
+    let m = fs::symlink_metadata(s).ok()?;
+    Some(Look {
+        kind: if m.is_file() {
+            1
+        } else if m.is_dir() {
+            2
+        } else {
+            3
+        },
+        size: m.len() as i64,
+        time: modified(&m),
+    })
+}
+/// stat succeeds, following links.
+pub fn follows(s: &str) -> bool {
+    fs::metadata(s).is_ok()
+}
+/// Names in byte order. Dirent.isDirectory adds a trailing slash, which no name holds.
+/// Names that are not UTF-8 are empty.
+pub fn children(s: &str, err: &mut i64) -> Vec<String> {
+    let r = fs::read_dir(s).and_then(|dir| {
+        dir.map(|e| {
+            e.map(|v| {
+                #[cfg(unix)]
+                let dir = v.file_type().is_ok_and(|t| t.is_dir());
+                // Every reparse point is a link to Dirent. The attributes come with the listing.
+                #[cfg(windows)]
+                let dir = {
+                    use std::os::windows::fs::MetadataExt;
+                    v.metadata().is_ok_and(|m| m.file_attributes() & 0x410 == 0x10)
+                };
+                (v.file_name().into_string().unwrap_or_default(), dir)
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()
+    });
+    let mut names = output(r, err).unwrap_or_default();
+    names.sort_unstable();
+    names
+        .into_iter()
+        .map(|(mut name, dir)| {
+            if dir && !name.is_empty() {
+                name.push('/');
+            }
+            name
+        })
+        .collect()
+}
+/// A regular file of at most max bytes, or nothing.
+pub fn slurp(s: &str, max: i64) -> Option<Vec<u8>> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(current(|c| c.flags));
+    }
+    let file = o.open(s).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let max = usize::try_from(max).ok()?;
+    let mut data = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut data).ok()?;
+    (data.len() <= max).then_some(data)
+}
+pub fn resolve(a: &str, b: &str) -> String {
+    let mut err = 0;
+    path::resolve(WIN, a, b, &mut err)
+}
+pub fn basename(s: &str) -> String {
+    path::basename(WIN, s)
+}

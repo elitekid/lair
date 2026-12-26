@@ -13,9 +13,9 @@ import { systemTaskkillPath } from './windows-system';
 export const {
   EngineImportError, IMPORT_LIMITS, NAME_PREFIX, importSources, findSource, makeCodexRunDeps,
   boundSessionIndex, boundThreadIndex, listExternal, readExternal, copyGrokSession, grokLoadCheck,
-  removeGrokCopy, scanCodexPages, readOpencodeRows, readAgyRows, readEdge, readRollout, claudeProjectName,
-  qwenGlobalDir, qwenRuntimeDir, qwenProjectName, validThread, folderKey, isoOf,
-  readSmallJson, plainDir, plainFileIn, mapLimit, record, str,
+  removeGrokCopy, scanCodexPages, claudeProjectName,
+  qwenGlobalDir, qwenRuntimeDir, qwenProjectName, validThread, folderKey, isoOf, mapLimit, record, str,
+  createScanner, scanRows, createScanBoard, createSuggested, readScanGuides, inspectFolder,
 } = createHost({
   load: () => require(join(__dirname, '../documents/engine-import.cjs')),
   planLimits: LAST_PLAN_LIMITS, homedir, accountHome, childEnvironment, findCodex,

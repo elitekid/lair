@@ -39,3 +39,15 @@ pub fn mkdir(s: &str, parents: bool) -> bool { unreachable!() }
 pub fn move_path(a: &str, b: &str) -> i64 { unreachable!() }
 pub fn remove_tree(s: &str) -> bool { unreachable!() }
 pub fn take_input() -> Option<Vec<u8>> { unreachable!() }
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub kind: i64,
+    pub size: i64,
+    pub time: f64,
+}
+pub fn look(s: &str) -> Option<Look> { unreachable!() }
+pub fn follows(s: &str) -> bool { unreachable!() }
+pub fn children(s: &str, err: &mut i64) -> Vec<String> { unreachable!() }
+pub fn slurp(s: &str, max: i64) -> Option<Vec<u8>> { unreachable!() }
+pub fn resolve(a: &str, b: &str) -> String { unreachable!() }
+pub fn basename(s: &str) -> String { unreachable!() }

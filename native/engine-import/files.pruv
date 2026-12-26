@@ -1,6 +1,6 @@
 // Synchronous filesystem primitives run only inside the native file job.
 // Identity is the full device/inode pair, never rounded through a JS number.
-trusted rust struct Meta { kind: i64, size: i64, time: f64, id: String } = "::pruv_str::io::Meta";
+pub trusted rust struct Meta { kind: i64, size: i64, time: f64, id: String } = "::pruv_str::io::Meta";
 trusted rust fn stat(path: str) -> Option<Meta> ! fs, alloc ensures true = "::pruv_str::io::stat";
 trusted rust fn entries(path: str, inout err: i64) -> Vec<String> ! fs, alloc ensures true = "::pruv_str::io::entries";
 trusted rust fn canonical(path: str) -> String ! fs, alloc ensures true = "::pruv_str::io::canonical";
@@ -28,9 +28,8 @@ pub struct Listing {
   entry: String, size: i64, messages: f64, open: bool
 }
 pub struct Output {
-  head: crate::window::Edge, sample: String, mtime: f64,
   error: String, list: Vec<Listing>, title: String, model: String,
-  path: String, identity: String, size: i64, skipped: i64, omitted: bool,
+  path: String, identity: String, skipped: i64, omitted: bool,
   // The caller must take back path and identity to undo this job, even when aborted.
   owned: bool,
   // Set only when this job read a conversation for the parser.
@@ -38,15 +37,12 @@ pub struct Output {
 }
 
 fn empty(code: str) -> Output ! alloc ensures len(result.list) == 0 {
-  let head: crate::window::Edge = crate::window::Edge {
-    cwd: string_new(), has_cwd: false, entry: string_new(), has_entry: false, title: string_new(), at: string_new()
-  };
-  return Output { head: move head, sample: string_new(), mtime: 0.0, error: string_from(code), list: vec_new::<Listing>(), title: string_new(),
-    model: string_new(), path: string_new(), identity: string_new(), size: -1, skipped: 0, omitted: false, owned: false, engine: string_new() };
+  return Output { error: string_from(code), list: vec_new::<Listing>(), title: string_new(),
+    model: string_new(), path: string_new(), identity: string_new(), skipped: 0, omitted: false, owned: false, engine: string_new() };
 }
 
 // Windows canonical paths carry a verbatim prefix. Drop it where a plain form exists.
-fn real(path: str) -> String ! fs, alloc {
+pub fn real(path: str) -> String ! fs, alloc {
   let full: String = canonical(path);
   if !windows() || !full.starts_with("\\\\?\\") { return move full; }
   if full.starts_with("\\\\?\\UNC\\") && len(full) >= 8 && is_char_boundary(full,8) {
@@ -96,7 +92,7 @@ fn load(path: str, id: str, head: i64, tail: i64, whole: bool) -> i64 ! fs, allo
   return 0;
 }
 
-fn read(path: str, id: str, head: i64, tail: i64) -> Option<[u8]> ! fs, alloc {
+pub fn read(path: str, id: str, head: i64, tail: i64) -> Option<[u8]> ! fs, alloc {
   if load(path, id, head, tail, false) != 1 { return None; }
   return take_input();
 }
@@ -129,12 +125,14 @@ fn remove(path: str, id: str) -> bool ! fs, alloc {
   return m.kind == 2 && string_eq(m.id, id) && remove_tree(path);
 }
 
-fn dir(path: str) -> bool ! fs, alloc {
+pub fn info(path: str) -> Option<Meta> ! fs, alloc { return stat(path); }
+
+pub fn dir(path: str) -> bool ! fs, alloc {
   let Some(m) = stat(path) else { return false; };
   return m.kind == 2;
 }
 
-fn checked(home: str, path: str) -> Option<Meta> ! fs, alloc {
+pub fn checked(home: str, path: str) -> Option<Meta> ! fs, alloc {
   let Some(m) = stat(path) else { return None; };
   if m.kind != 1 || m.size < 0 || len(m.id) == 0 { return None; }
   let actual: String = real(path);
@@ -142,7 +140,7 @@ fn checked(home: str, path: str) -> Option<Meta> ! fs, alloc {
   return Some(move m);
 }
 
-fn small(home: str, path: str, limit: i64) -> Option<[u8]> ! fs, alloc {
+pub fn small(home: str, path: str, limit: i64) -> Option<[u8]> ! fs, alloc {
   let Some(m) = checked(home, path) else { return None; };
   if m.size > limit || limit < 0 || limit >= 1000000000 { return None; }
   let Some(b) = read(path, m.id, limit + 1, 0) else { return None; };
@@ -738,51 +736,6 @@ fn job(d: crate::json::JsonDocument, span: i64, window: i64, export_max: i64) ->
   let dest: String = crate::data::get(d, 0, "dest");
   let limit: i64 = crate::data::num(d, crate::data::field(d, 0, "limit"), 0);
   let listing: bool = string_eq(op, "list");
-  if string_eq(op, "directory") {
-    if !dir(home) { return empty(""); }
-    let mut out: Output = empty("");
-    out.path = string_from(home);
-    return move out;
-  }
-  if string_eq(op, "rollout") {
-    let path: String = crate::data::get(d, 0, "path");
-    let Some(m) = stat(path) else { return empty(""); };
-    if m.kind != 1 || len(m.id)==0 { return empty(""); }
-    let Some(b) = read(path, m.id, 16384, 0) else { return empty(""); };
-    let mut end: i64 = 0;
-    while end < len(b) && b[end] != 10
-      invariant 0 <= end && end <= len(b)
-      decreases len(b)-end
-    { end = end+1; }
-    let mut out: Output = empty("");
-    out.mtime = m.time;
-    out.sample = decode_sample(subview(b,0,end));
-    return move out;
-  }
-  if string_eq(op, "probe") {
-    let path: String = crate::data::get(d, 0, "path");
-    let Some(m) = checked(home, path) else { return empty(""); };
-    let mut out: Output = empty("");
-    out.identity = string_from(m.id);
-    out.size = m.size;
-    return move out;
-  }
-  if string_eq(op, "sample") {
-    let path: String = crate::data::get(d, 0, "path");
-    let mut out: Output = empty("");
-    let Some(b) = small(home, path, SUMMARY_MAX) else { return move out; };
-    out.sample = string_from_utf8_lossy(b);
-    return move out;
-  }
-  if string_eq(op, "head") {
-    let path: String = crate::data::get(d, 0, "path");
-    let owner: String = crate::data::get(d, 0, "identity");
-    if len(owner) == 0 { return empty("read-failed"); }
-    let Some(b) = read(path, owner, span, 0) else { return empty("read-failed"); };
-    let mut out: Output = empty("");
-    out.head = crate::window::edge(b, string_eq(engine, "qwen"), false, span - 1);
-    return move out;
-  }
   if string_eq(op, "export") {
     let path: String = crate::data::get(d, 0, "path");
     let Some(m) = stat(path) else { return empty("read-failed"); };

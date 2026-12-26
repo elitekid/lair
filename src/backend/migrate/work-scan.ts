@@ -1,26 +1,28 @@
-// Manage prior work scan lifetime, budgets and row merging.
-// Keep scans in an in-memory Map only. work-scan-engines.ts scans engines and git-info.ts detects branches.
+// Manage prior work scan lifetime and budgets.
+// Keep scans in an in-memory Map only. Rows, folder inspection and history reads are native (engine-import).
 // Depend only on WorkScanDeps and keep UI wording elsewhere.
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { EngineImportEngine } from '../../shared/engine-import';
 import type {
-  WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanOther, WorkScanRepo, WorkScanRow, WorkScanState, WorkScanView,
+  WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanRow, WorkScanState, WorkScanView,
 } from '../../shared/requests/migrate';
 import { isBroadRoot } from '../broad-scope';
 import { findClaudeBinary } from '../claude-engine';
 import { findCodex } from '../codex-engine';
 import { locateAcp } from '../engine-locate';
-import { importSources, type ImportSource, type ImportSourceDeps, boundThreadIndex, folderKey, mapLimit } from '../engine-import';
+import {
+  importSources, type ImportSource, type ImportSourceDeps, boundThreadIndex, mapLimit,
+  createScanBoard, createSuggested, inspectFolder, type ScanBatch, type ScanFacts, type ScanRow, type Suggested,
+} from '../engine-import';
 import { findGrokBinary } from '../grok-engine';
 import type { EngineImportDeps } from '../requests/engine-import';
 import { findAgyBinary } from '../agy-home';
 import { isPublicEngine } from '../../logic/engines';
-import { readGitInfo } from './git-info';
 import { scanGuides } from './work-scan-guides';
-import { WORK_SCAN_ENGINES, type WorkScanAdd, type WorkScanBudget } from './work-scan-engines';
+import { WORK_SCAN_ENGINES, type WorkScanBudget, type WorkScanSink } from './work-scan-engines';
 
 /** Inputs for source listing, conversation listing and temporary folder checks. */
 export type WorkScanDeps = ImportSourceDeps & Pick<EngineImportDeps, 'sessionList' | 'isTemporary'>;
@@ -30,14 +32,8 @@ export const WORK_SCAN_BUDGET = { stats: 200_000, ms: 60_000 } as const;
 
 /** Cancel and remove scans idle for this long. */
 const IDLE_MS = 120_000;
-/** Maximum suggested folders, evicting oldest first. */
-const SUGGESTABLE_MAX = 500;
 /** Concurrent scan limit. */
 const SCANS_MAX = 2;
-/** Maximum rows per read. */
-const READ_ROWS_MAX = 200;
-/** Rows per main listing request (migrate-scan-main). */
-const MAIN_ROWS_MAX = 40;
 /** Concurrent source scans. */
 const SOURCES_PARALLEL = 4;
 /** Concurrent folder inspections. */
@@ -118,24 +114,6 @@ class ScanBudget implements WorkScanBudget {
   }
 }
 
-interface Line {
-  id: string;
-  folder: string;
-  /** Most recent log position for this row. */
-  logAt?: number;
-  lastMs?: number;
-  engines: Map<EngineImportEngine, { count: number; approx: boolean }>;
-  lair: number;
-  human: number;
-  inspected: boolean;
-  other?: WorkScanOther;
-  branch?: string;
-  repo?: WorkScanRepo;
-  broad?: true;
-}
-
-interface Inspected { other?: WorkScanOther; branch?: string; repo?: WorkScanRepo }
-
 /** Temporary folders include os.tmpdir and its realpath, /tmp variants and app data. */
 async function temporaryRoots(dataDir: string): Promise<string[]> {
   const roots = [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders', dataDir];
@@ -144,34 +122,21 @@ async function temporaryRoots(dataDir: string): Promise<string[]> {
   return roots.map(root => resolve(root));
 }
 
-function insideRoot(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
-/** Classify nonabsolute paths as unknown first, then temporary and missing folders. Otherwise collect Git information. */
-async function inspectFolder(folder: string, roots: readonly string[]): Promise<Inspected> {
-  if (!isAbsolute(folder)) return { other: 'unknown' };
-  const path = resolve(folder);
-  if (roots.some(root => insideRoot(root, path))) return { other: 'temporary' };
-  const info = await stat(folder).catch(() => undefined);
-  if (!info) return { other: 'missing' };
-  return readGitInfo(folder);
-}
-
-function toRow(line: Line): WorkScanRow {
-  const other = line.other ?? (line.lair === 0 && line.human === 0 ? 'automated' : undefined);
+function toRow(row: ScanRow): WorkScanRow {
   return {
-    id: line.id, folder: line.folder, name: basename(line.folder) || line.folder,
-    ...(line.lastMs !== undefined ? { lastAt: new Date(line.lastMs).toISOString() } : {}),
-    engines: [...line.engines].map(([engine, entry]) => ({ engine, count: entry.count, approx: entry.approx })),
-    lairCount: line.lair,
-    ...(line.branch ? { branch: line.branch } : {}),
-    ...(line.repo ? { repo: { ...line.repo } } : {}),
-    ...(other ? { other } : {}),
-    ...(line.broad ? { broad: true as const } : {}),
+    id: row.id, folder: row.folder, name: row.name,
+    ...(row.lastMs !== undefined ? { lastAt: new Date(row.lastMs).toISOString() } : {}),
+    engines: row.engines,
+    lairCount: row.lairCount,
+    ...(row.branch ? { branch: row.branch } : {}),
+    ...(row.repo ? { repo: row.repo } : {}),
+    ...(row.other ? { other: row.other } : {}),
+    ...(row.broad ? { broad: true as const } : {}),
   };
 }
+
+/** A page offset as a whole number the board can clamp. */
+const whole = (offset: number): number => Number.isFinite(offset) ? Math.min(Math.max(0, Math.floor(offset)), Number.MAX_SAFE_INTEGER) : 0;
 
 /** One scan. */
 class WorkScan {
@@ -181,13 +146,7 @@ class WorkScan {
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly controller = new AbortController();
   private readonly budget: ScanBudget;
-  private readonly lines = new Map<string, Line>();
-  private readonly byId = new Map<string, Line>();
-  /** Row ID change log. Append only when a row changes. */
-  private readonly log: string[] = [];
-  /** Farthest end read by page. Earlier rows have already been delivered. */
-  private consumed = 0;
-  private seq = 0;
+  private readonly board = createScanBoard();
   private folders = 0;
   private conversations = 0;
   // Assume installed until probeInstalled finishes to avoid flashing an installation prompt. Then use the actual result.
@@ -196,7 +155,8 @@ class WorkScan {
   private guides: WorkScanGuideEngine[] = [];
   /** Folders to suggest as projects from Antigravity cache keys, determined once at scan start. */
   private suggest: string[] = [];
-  private readonly queue: Line[] = [];
+  /** Board lines waiting for inspection. */
+  private readonly queue: number[] = [];
   private head = 0;
   private active = 0;
   private idleWaiters: Array<() => void> = [];
@@ -206,8 +166,8 @@ class WorkScan {
     private readonly deps: WorkScanDeps,
     private readonly bound: ReadonlySet<string>,
     private readonly onExpire: (scan: WorkScan) => void,
-    /** Retain a suggested folder in the manager even after scan removal. */
-    private readonly remember: (folder: string) => void,
+    /** Held by the manager so suggestions outlive the scan. */
+    private readonly suggested: Suggested,
   ) {
     this.budget = new ScanBudget(
       this.controller.signal,
@@ -263,43 +223,26 @@ class WorkScan {
     return this.view([], 0, false);
   }
 
-  /** Slice up to 200 log entries from offset. rows.length always equals nextOffset - offset. */
+  /** Slice up to 200 change log entries from offset. rows.length always equals nextOffset - offset. */
   page(offset: number): WorkScanView {
-    const at = Math.min(Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0), this.log.length);
-    const end = Math.min(at + READ_ROWS_MAX, this.log.length);
-    const rows: WorkScanRow[] = [];
-    for (let i = at; i < end; i++) {
-      const line = this.byId.get(this.log[i]);
-      if (line) rows.push(toRow(line));
-    }
-    if (end > this.consumed) this.consumed = end;
-    return this.view(rows, end, end < this.log.length);
+    const page = this.board.page(whole(offset));
+    return this.view(page.rows.map(toRow), page.end, page.more);
   }
 
   /** Find a row by ID for folder revalidation during execution. Return undefined if absent. */
   lineOf(rowId: string): WorkScanRow | undefined {
-    const line = this.byId.get(rowId);
-    return line?.inspected ? toRow(line) : undefined;
+    const row = /^[1-9]\d{0,14}$/.test(rowId) ? this.board.lineOf(Number(rowId)) : null;
+    return row ? toRow(row) : undefined;
   }
 
-  /** Return up to MAIN_ROWS_MAX inspected rows outside other history, newest first from offset. rows.length always equals nextOffset - offset. */
+  /** Return up to 40 inspected rows outside other history, newest first from offset. rows.length always equals nextOffset - offset. */
   mainPage(offset: number): WorkScanMainView {
-    const main: WorkScanRow[] = [];
-    let folded = 0;
-    for (const line of this.byId.values()) {
-      if (!line.inspected) continue;
-      const row = toRow(line);
-      if (row.other) folded++;
-      else main.push(row);
-    }
-    main.sort((a, b) => (b.lastAt ?? '').localeCompare(a.lastAt ?? '') || Number(a.id) - Number(b.id));
-    const at = Math.min(Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0), main.length);
-    const end = Math.min(at + MAIN_ROWS_MAX, main.length);
-    const rows = main.slice(at, end).map((row): WorkScanMainRow => ({
+    const page = this.board.mainPage(whole(offset));
+    const rows = page.rows.map(toRow).map((row): WorkScanMainRow => ({
       id: row.id, folder: row.folder, name: row.name, ...(row.lastAt ? { lastAt: row.lastAt } : {}),
       engines: row.engines, lairCount: row.lairCount, ...(row.branch ? { branch: row.branch } : {}),
     }));
-    return { id: this.id, state: this.state, rows, nextOffset: end, more: end < main.length, total: main.length, folded, conversations: this.conversations, guideEngines: [...this.guides] };
+    return { id: this.id, state: this.state, rows, nextOffset: page.end, more: page.more, total: page.total, folded: page.folded, conversations: this.conversations, guideEngines: [...this.guides] };
   }
 
   private view(rows: WorkScanRow[], nextOffset: number, more: boolean): WorkScanView {
@@ -310,41 +253,13 @@ class WorkScan {
     };
   }
 
-  /** Add scanner counts to the folder row. Create and inspect new folders. */
-  private add(entry: WorkScanAdd): void {
-    if (!entry.folder || this.controller.signal.aborted) return;
-    const key = folderKey(entry.folder);
-    let line = this.lines.get(key);
-    if (!line) {
-      line = { id: String(++this.seq), folder: entry.folder, engines: new Map(), lair: 0, human: 0, inspected: false };
-      this.lines.set(key, line);
-      this.byId.set(line.id, line);
-      this.folders++;
-      this.queue.push(line);
-      this.pump();
-    }
-    const slot = line.engines.get(entry.engine) ?? { count: 0, approx: false };
-    slot.count += entry.count;
-    slot.approx = slot.approx || entry.approx;
-    line.engines.set(entry.engine, slot);
-    line.lair += entry.lair;
-    line.human += entry.human;
-    if (entry.lastMs !== undefined && (line.lastMs === undefined || entry.lastMs > line.lastMs)) line.lastMs = entry.lastMs;
-    this.conversations += entry.count;
-    if (line.inspected) this.publish(line);
-  }
-
-  /**
-   * Log changed rows unless already unread (logAt >= consumed), in which case a read will deliver the latest value.
-   * Reappend consumed rows so incremental reads retain later changes. page() slices the log directly.
-   */
-  private publish(line: Line): void {
-    // Remember main row folders as suggestions, excluding other history and broad roots.
-    const row = toRow(line);
-    if (!row.other && !row.broad) this.remember(line.folder);
-    if (line.logAt !== undefined && line.logAt >= this.consumed) return;
-    line.logAt = this.log.length;
-    this.log.push(line.id);
+  /** Take the totals of an added batch and inspect its new folders. The board remembers suggestions itself. */
+  private add(batch: ScanBatch): boolean {
+    this.folders = batch.folders;
+    this.conversations = batch.conversations ?? this.conversations;
+    for (const line of batch.fresh) this.queue.push(line);
+    this.pump();
+    return batch.conversations !== undefined;
   }
 
   private pump(): void {
@@ -356,19 +271,16 @@ class WorkScan {
     if (this.head >= this.queue.length) { this.queue.length = 0; this.head = 0; }
   }
 
-  private async inspect(line: Line): Promise<void> {
-    let result: Inspected = {};
+  private async inspect(line: number): Promise<void> {
+    const folder = this.board.folderOf(line);
+    let facts: ScanFacts = {};
     try {
       await this.budget.spend(1);
-      result = await inspectFolder(line.folder, await this.roots);
+      facts = await inspectFolder(folder, await this.roots);
     } catch { /* Leave facts unset on cancellation or inspection failure. */ }
     if (this.controller.signal.aborted) return;
-    line.inspected = true;
-    if (result.other) line.other = result.other;
-    if (result.branch) line.branch = result.branch;
-    if (result.repo) line.repo = result.repo;
-    if (isAbsolute(line.folder) && isBroadRoot(line.folder)) line.broad = true;
-    this.publish(line);
+    const broad = isAbsolute(folder) && isBroadRoot(folder);
+    this.board.inspected(line, facts.other, facts.branch, facts.repo, broad, this.suggested);
   }
 
   private settled(): Promise<void> {
@@ -397,7 +309,10 @@ class WorkScan {
       for (const source of sources) remaining.set(source.engine, (remaining.get(source.engine) ?? 0) + 1);
       const statusOf = (engine: EngineImportEngine): WorkScanEngineStatus | undefined => this.engines.find(entry => entry.engine === engine);
       const installs = Promise.all(ENGINE_ORDER.map(engine => this.probeInstalled(engine)));
-      const sink = { add: (entry: WorkScanAdd) => this.add(entry) };
+      const sink: WorkScanSink = {
+        add: (engine, adds) => { if (!signal.aborted) this.add(this.board.addAll(engine, adds, this.suggested)); },
+        threads: (scanner, rows) => !signal.aborted && this.add(scanner.threads(rows, this.board, this.suggested)),
+      };
       const scanning = mapLimit(sources, SOURCES_PARALLEL, async source => {
         const status = statusOf(source.engine);
         try {
@@ -416,7 +331,7 @@ class WorkScan {
         this.guides = found.engines.filter(isPublicEngine);
         this.suggest = found.folders;
         // Add suggestions already filtered for broad roots by work-scan-guides.ts.
-        for (const folder of found.folders) this.remember(folder);
+        for (const folder of found.folders) this.suggested.remember(folder);
       }, () => undefined);
       await Promise.all([installs, scanning, guiding]);
       await this.settled();
@@ -441,20 +356,8 @@ function goneView(id: string, offset: number): WorkScanView {
 /** Manage prior work scans in an in-memory Map without persistence. */
 export function createWorkScans(deps: WorkScanDeps) {
   const scans = new Map<string, WorkScan>();
-  // Keep suggestions by comparison key for the process lifetime across cancellation and expiry. Evict oldest first.
-  const suggestable = new Map<string, string>();
-  const remember = (folder: string): void => {
-    if (!folder || !isAbsolute(folder)) return;
-    const key = folderKey(folder);
-    // Move revisited folders to the newest position.
-    suggestable.delete(key);
-    suggestable.set(key, folder);
-    while (suggestable.size > SUGGESTABLE_MAX) {
-      const oldest = suggestable.keys().next();
-      if (oldest.done) break;
-      suggestable.delete(oldest.value);
-    }
-  };
+  // Keep suggestions for the process lifetime across cancellation and expiry. Load the native module only when used.
+  let suggested: Suggested | undefined;
 
   const remove = (scan: WorkScan): void => {
     scan.dispose();
@@ -465,7 +368,7 @@ export function createWorkScans(deps: WorkScanDeps) {
     /** Start a scan. If two already exist, cancel and remove the oldest. */
     start(): WorkScanView {
       for (let oldest = scans.values().next().value; oldest && scans.size >= SCANS_MAX; oldest = scans.values().next().value) remove(oldest);
-      const scan = new WorkScan(deps, boundThreadIndex(deps.sessionList(), deps.isTemporary), remove, remember);
+      const scan = new WorkScan(deps, boundThreadIndex(deps.sessionList(), deps.isTemporary), remove, suggested ??= createSuggested());
       scans.set(scan.id, scan);
       scan.begin();
       return scan.status();
@@ -498,7 +401,7 @@ export function createWorkScans(deps: WorkScanDeps) {
     },
     /** Check backend-discovered suggestions for first-run registration. Entries survive scan completion and removal for the process lifetime. */
     suggestable(folder: string): boolean {
-      return suggestable.has(folderKey(folder));
+      return suggested?.has(folder) ?? false;
     },
     /** Resume a scan paused at its budget limit. */
     continueScan(id: string): WorkScanView {

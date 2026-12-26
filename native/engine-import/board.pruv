@@ -1,0 +1,309 @@
+// Folder rows of one previous-work scan, and the folders it has suggested.
+// The host owns ids' lifetime, timers and the folder inspections.
+
+trusted rust fn basename(s: str) -> String ! alloc ensures true = "::pruv_str::io::basename";
+trusted rust fn absolute(s: str) -> bool ensures true = "::pruv_str::io::absolute";
+
+const MAX: i64 = 1099511627776;
+/// Maximum rows per read.
+const READ: i64 = 200;
+/// Rows per main listing request.
+const MAIN: i64 = 40;
+/// Maximum suggested folders, evicting oldest first.
+const SUGGESTED: i64 = 500;
+
+pub struct Use { engine: String, count: i64, approx: bool }
+
+pub struct Line {
+  folder: String, log_at: i64, last: f64, has_last: bool, uses: Vec<Use>,
+  lair: i64, human: i64, inspected: bool, broad: bool,
+  other: String, branch: String, repo: bool, key: String, root: String, label: String
+}
+
+pub struct Board { lines: Vec<Line>, log: Vec<i64>, consumed: i64, conversations: i64 }
+
+/// Folder comparison key to line. Kept apart from the board so both can cross to the host.
+pub struct Keys { at: HashMap<String, i64> }
+
+pub struct Row {
+  id: i64, folder: String, name: String, last: f64, has_last: bool, uses: Vec<Use>,
+  lair: i64, branch: String, repo: bool, key: String, root: String, label: String,
+  other: String, broad: bool
+}
+
+pub struct Added { line: i64, fresh: bool, suggest: bool, conversations: i64 }
+
+pub struct Page { rows: Vec<Row>, end: i64, more: bool, total: i64, folded: i64 }
+
+pub fn board() -> Board ! alloc {
+  return Board { lines: vec_new::<Line>(), log: vec_new::<i64>(), consumed: 0, conversations: 0 };
+}
+
+pub fn keys() -> Keys ! alloc {
+  return Keys { at: map_new::<String, i64>() };
+}
+
+fn blank(take folder: String) -> Line ! alloc {
+  return Line { folder: move folder, log_at: -1, last: 0.0, has_last: false, uses: vec_new::<Use>(),
+    lair: 0, human: 0, inspected: false, broad: false, other: string_new(), branch: string_new(),
+    repo: false, key: string_new(), root: string_new(), label: string_new() };
+}
+
+fn sum(a: i64, b: i64) -> i64 {
+  if a >= 0 && a <= MAX && b >= 0 && b <= MAX { return a + b; }
+  return a;
+}
+
+// The other-history reason shown for a row. Automated means nobody opened any of it.
+fn reason(line: Line) -> String ! alloc {
+  if len(line.other) > 0 { return string_from(line.other); }
+  if line.lair == 0 && line.human == 0 { return string_from("automated"); }
+  return string_new();
+}
+
+// Log a changed row unless an unread entry already covers it.
+fn publish(inout b: Board, i: i64) -> bool ! alloc
+  requires 0 <= i
+{
+  if i >= len(b.lines) { return false; }
+  let line: ref Line = vec_get::<Line>(b.lines, i);
+  let other: String = reason(line);
+  let suggest: bool = len(other) == 0 && !line.broad;
+  if line.log_at >= 0 && line.log_at >= b.consumed { return suggest; }
+  if len(b.log) < MAX {
+    let entry: i64 = len(b.log);
+    match vec_at_mut::<Line>(inout b.lines, i) { Some(slot) => { slot.log_at = entry; } None => {} }
+    b.log = vec_push::<i64>(move b.log, i);
+  }
+  return suggest;
+}
+
+pub fn line_count(b: Board) -> i64 { return len(b.lines); }
+
+/// The line of a folder, or next for a folder not seen yet. -1 refuses it.
+pub fn place(inout keys: Keys, folder: str, next: i64) -> i64 ! alloc {
+  if len(folder) == 0 { return -1; }
+  let key: String = crate::files::key(folder);
+  if let Some(found) = map_get::<String, i64>(keys.at, key) { return found; }
+  if next < 0 || next >= MAX || len(keys.at) >= MAX { return -1; }
+  keys.at = map_insert::<String, i64>(move keys.at, move key, next);
+  return next;
+}
+
+/// Add scanner counts to the folder row at the placed line.
+pub fn add(inout b: Board, place: i64, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> Added ! alloc {
+  let at: i64 = place;
+  if at < 0 || at > len(b.lines) { return Added { line: -1, fresh: false, suggest: false, conversations: b.conversations }; }
+  let mut fresh: bool = false;
+  if at == len(b.lines) {
+    if len(b.lines) >= MAX { return Added { line: -1, fresh: false, suggest: false, conversations: b.conversations }; }
+    b.lines = vec_push::<Line>(move b.lines, blank(string_from(folder)));
+    fresh = true;
+  }
+  let mut inspected: bool = false;
+  match vec_at_mut::<Line>(inout b.lines, at) { Some(line) => {
+    let mut slot: i64 = -1;
+    for i in 0..len(line.uses)
+      invariant -1 <= slot && slot < i
+    {
+      let used: ref Use = vec_get::<Use>(line.uses, i);
+      if string_eq(used.engine, engine) { slot = i; }
+    }
+    if slot < 0 {
+      if len(line.uses) < MAX { line.uses = vec_push::<Use>(move line.uses, Use { engine: string_from(engine), count: count, approx: approx }); }
+    } else {
+      match vec_at_mut::<Use>(inout line.uses, slot) {
+        Some(used) => {
+          used.count = sum(used.count, count);
+          used.approx = used.approx || approx;
+        }
+        None => {}
+      }
+    }
+    line.lair = sum(line.lair, lair);
+    line.human = sum(line.human, human);
+    if has_last && (!line.has_last || last > line.last) {
+      line.last = last;
+      line.has_last = true;
+    }
+    inspected = line.inspected;
+  } None => {} }
+  b.conversations = sum(b.conversations, count);
+  let mut suggest: bool = false;
+  if inspected && at >= 0 { suggest = publish(inout b, at); }
+  return Added { line: at, fresh: fresh, suggest: suggest, conversations: b.conversations };
+}
+
+/// Record the facts of an inspected folder. Returns whether to suggest it.
+pub fn inspected(inout b: Board, i: i64, other: str, branch: str, repo: bool, key: str, root: str, label: str, broad: bool) -> bool ! alloc {
+  if i < 0 || i >= len(b.lines) { return false; }
+  match vec_at_mut::<Line>(inout b.lines, i) { Some(line) => {
+    line.inspected = true;
+    if len(other) > 0 { line.other = string_from(other); }
+    if len(branch) > 0 { line.branch = string_from(branch); }
+    if repo {
+      line.repo = true;
+      line.key = string_from(key);
+      line.root = string_from(root);
+      line.label = string_from(label);
+    }
+    if broad { line.broad = true; }
+  } None => {} }
+  return publish(inout b, i);
+}
+
+pub fn folder_of(b: Board, i: i64) -> String ! alloc {
+  if i < 0 || i >= len(b.lines) { return string_new(); }
+  let line: ref Line = vec_get::<Line>(b.lines, i);
+  return string_from(line.folder);
+}
+
+fn row(b: Board, i: i64) -> Row ! alloc
+  requires 0 <= i && i < len(b.lines) && len(b.lines) <= MAX
+{
+  let line: ref Line = vec_get::<Line>(b.lines, i);
+  let mut name: String = basename(line.folder);
+  if len(name) == 0 { name = string_from(line.folder); }
+  let mut uses: Vec<Use> = vec_new::<Use>();
+  for j in 0..len(line.uses) {
+    let used: ref Use = vec_get::<Use>(line.uses, j);
+    if len(uses) < MAX { uses = vec_push::<Use>(move uses, Use { engine: string_from(used.engine), count: used.count, approx: used.approx }); }
+  }
+  return Row { id: i + 1, folder: string_from(line.folder), name: move name, last: line.last, has_last: line.has_last,
+    uses: move uses, lair: line.lair, branch: string_from(line.branch), repo: line.repo,
+    key: string_from(line.key), root: string_from(line.root), label: string_from(line.label),
+    other: reason(line), broad: line.broad };
+}
+
+fn clamp(value: i64, top: i64) -> i64
+  requires 0 <= top
+  ensures 0 <= result && result <= top
+{
+  if value < 0 { return 0; }
+  if value > top { return top; }
+  return value;
+}
+
+/// Slice the change log from offset.
+pub fn page(inout b: Board, offset: i64) -> Page ! alloc {
+  let at: i64 = clamp(offset, len(b.log));
+  let end: i64 = if len(b.log) - at > READ { at + READ } else { len(b.log) };
+  let mut rows: Vec<Row> = vec_new::<Row>();
+  for i in at..end
+    invariant len(rows) <= i - at
+  {
+    if i >= len(b.log) { break; }
+    let line: i64 = vec_get::<i64>(b.log, i);
+    if line >= 0 && line < len(b.lines) && len(b.lines) <= MAX { rows = vec_push::<Row>(move rows, row(b, line)); }
+  }
+  if end > b.consumed { b.consumed = end; }
+  return Page { rows: move rows, end: end, more: end < len(b.log), total: 0, folded: 0 };
+}
+
+/// The row by id, only after inspection. Zero or one row.
+pub fn line_of(b: Board, id: i64) -> Vec<Row> ! alloc {
+  let mut rows: Vec<Row> = vec_new::<Row>();
+  if id < 1 || id > len(b.lines) || len(b.lines) > MAX { return move rows; }
+  let line: ref Line = vec_get::<Line>(b.lines, id - 1);
+  if line.inspected { rows = vec_push::<Row>(move rows, row(b, id - 1)); }
+  return move rows;
+}
+
+pub struct Order { line: i64, time: i64, dated: bool }
+
+fn later(a: Order, b: Order) -> i64 {
+  if a.dated && !b.dated { return -1; }
+  if !a.dated && b.dated { return 1; }
+  if a.time > b.time { return -1; }
+  if a.time < b.time { return 1; }
+  return 0;
+}
+
+// Dates truncate to whole milliseconds, as new Date does.
+fn millis(value: f64) -> i64 {
+  if value >= -8640000000000000.0 && value <= 8640000000000000.0 { return i64(value); }
+  return 0;
+}
+
+/// Inspected rows outside other history, newest first, from offset.
+pub fn main_page(b: Board, offset: i64) -> Page ! alloc {
+  let mut order: Vec<Order> = vec_new::<Order>();
+  let mut folded: i64 = 0;
+  for i in 0..len(b.lines)
+    invariant 0 <= folded && folded <= i
+  {
+    let line: ref Line = vec_get::<Line>(b.lines, i);
+    if !line.inspected { continue; }
+    let other: String = reason(line);
+    if len(other) > 0 { folded = folded + 1; }
+    else if len(order) < MAX {
+      order = vec_push::<Order>(move order, Order { line: i, time: if line.has_last { millis(line.last) } else { 0 }, dated: line.has_last });
+    }
+  }
+  vec_sort_by::<Order>(inout order, later);
+  let at: i64 = clamp(offset, len(order));
+  let end: i64 = if len(order) - at > MAIN { at + MAIN } else { len(order) };
+  let mut rows: Vec<Row> = vec_new::<Row>();
+  for i in at..end
+    invariant len(rows) <= i - at
+  {
+    if i >= len(order) { break; }
+    let entry: ref Order = vec_get::<Order>(order, i);
+    if entry.line >= 0 && entry.line < len(b.lines) && len(b.lines) <= MAX { rows = vec_push::<Row>(move rows, row(b, entry.line)); }
+  }
+  return Page { rows: move rows, end: end, more: end < len(order), total: len(order), folded: folded };
+}
+
+// ---- folders suggested as projects ----
+
+pub struct Slot { key: String, seq: i64 }
+
+/// Comparison key to folder order, evicting the oldest first.
+pub struct Suggested { live: HashMap<String, i64>, queue: Vec<Slot>, head: i64, count: i64, next: i64 }
+
+pub fn suggested() -> Suggested ! alloc {
+  return Suggested { live: map_new::<String, i64>(), queue: vec_new::<Slot>(), head: 0, count: 0, next: 0 };
+}
+
+/// Move a revisited folder to the newest position.
+pub fn remember(inout s: Suggested, folder: str) -> () ! alloc {
+  if !absolute(folder) { return; }
+  let key: String = crate::files::key(folder);
+  if s.next < 0 || s.next >= MAX || len(s.queue) >= MAX || len(s.live) >= MAX { return; }
+  s.next = s.next + 1;
+  if !map_contains::<String, i64>(s.live, key) && s.count >= 0 && s.count < MAX { s.count = s.count + 1; }
+  let stamp: i64 = s.next;
+  s.live = map_insert::<String, i64>(move s.live, string_from(key), stamp);
+  s.queue = vec_push::<Slot>(move s.queue, Slot { key: string_from(key), seq: stamp });
+  while s.count > SUGGESTED && s.head >= 0 && s.head < len(s.queue)
+    decreases len(s.queue) - s.head
+  {
+    let slot: ref Slot = vec_get::<Slot>(s.queue, s.head);
+    let oldest: String = string_from(slot.key);
+    let mut live: bool = false;
+    if let Some(seq) = map_get::<String, i64>(s.live, oldest) { live = seq == slot.seq; }
+    s.head = s.head + 1;
+    if live {
+      let removed: bool = map_remove::<String, i64>(inout s.live, oldest);
+      s.count = s.count - 1;
+    }
+  }
+  // Drop superseded slots once they outnumber the live ones.
+  if len(s.queue) > 4 * SUGGESTED {
+    let mut queue: Vec<Slot> = vec_new::<Slot>();
+    for i in 0..len(s.queue) {
+      if i < s.head { continue; }
+      let slot: ref Slot = vec_get::<Slot>(s.queue, i);
+      let mut live: bool = false;
+      if let Some(seq) = map_get::<String, i64>(s.live, slot.key) { live = seq == slot.seq; }
+      if live && len(queue) < MAX { queue = vec_push::<Slot>(move queue, Slot { key: string_from(slot.key), seq: slot.seq }); }
+    }
+    s.queue = move queue;
+    s.head = 0;
+  }
+}
+
+pub fn has_suggested(s: Suggested, folder: str) -> bool ! alloc {
+  let key: String = crate::files::key(folder);
+  return map_contains::<String, i64>(s.live, key);
+}

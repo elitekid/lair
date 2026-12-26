@@ -21,14 +21,15 @@ function nativeControl(native) {
   };
 }
 
-async function nativeFile(native, bytes, signal) {
+const openFlags = () => (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+async function nativeFile(native, bytes, signal, scanner) {
   signal?.throwIfAborted();
   const job = native.createJob();
   const abort = () => job.cancel();
   signal?.addEventListener('abort', abort, { once: true });
   try {
-    const flags = (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    return await job.run(bytes, flags);
+    return await job.run(bytes, openFlags(), scanner);
   } finally {
     signal?.removeEventListener('abort', abort);
   }
@@ -59,9 +60,26 @@ exports.createReader = (limits, ImportError) => {
     shorten: native.shorten,
     createDialogue: (mode, jsonrpc, folder, thread, limit) =>
       native.createDialogue(mode, jsonrpc, folder, thread, limit, windows),
-    fileJob(request, signal) {
-      const bytes = Buffer.from(JSON.stringify({ ...request, win: windows, now: Date.now() }));
-      return nativeFile(native, bytes, signal);
+    fileJob(request, signal, scanner) {
+      const bytes = Buffer.from(JSON.stringify({ ...request, scanner: undefined, win: windows, now: Date.now() }));
+      return nativeFile(native, bytes, signal, scanner);
     },
+    // Previous-work scan. Each walk step is one bounded slice on a worker thread.
+    createScanner(engine, home, bound) {
+      const scanner = native.createScanner(engine, home, bound);
+      return {
+        handle: scanner,
+        walk(kind, name, part = 0, parts = 1) {
+          const walk = scanner.walk(kind, name, part, parts);
+          return { step: () => walk.step(openFlags()) };
+        },
+        threads: (rows, board, suggested) => scanner.threads(rows, board, suggested),
+        cancel: () => scanner.cancel(),
+      };
+    },
+    createBoard: native.createBoard,
+    createSuggested: native.createSuggested,
+    scanGuides: (home, kiro) => native.scanGuides(home, kiro, openFlags()),
+    inspectFolder: (folder, roots) => native.inspectFolder(folder, roots, openFlags()),
   };
 };
