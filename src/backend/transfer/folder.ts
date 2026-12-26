@@ -1,7 +1,7 @@
 // Folder packages support sender scans and writing plus receiver assessment, extraction and undo.
 // Keep this module independent of notes, boards, package.ts and requests.ts for reuse by skills and MCP.
 // Worker scans and asynchronous writes use lstat and lexical resolution to avoid following links.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -9,13 +9,12 @@ import { posix, win32 } from 'node:path';
 import type { TransferBlob, TransferChoice, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolder, TransferFolderEntry, TransferManifest } from '../../shared/requests/transfer-package';
 import { piecePlanNative, platformCode, restoreLocationNative } from '../checkpoint-native';
-import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, visitScanned, type FolderPlanItem, type FolderScanOptions } from './native';
+import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, visitScanned, writeBlobsNative, type FolderPlanItem, type FolderScanOptions } from './native';
 export type { FolderPlanItem, FolderScanOptions };
 
 /** Default exclusions omit directories with these names at any depth. */
 export const FOLDER_DEFAULT_EXCLUDED: readonly string[] = ['node_modules', '.lair-worktrees', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', '__pycache__', '.venv', 'target', '.gradle', 'DerivedData'];
 const PLACEHOLDER_SHA = '0'.repeat(64);
-const CHUNK = 1024 * 1024;
 const WINDOWS_PATH_LIMIT = 260;
 const apiOf = (platform: NodeJS.Platform) => (platform === 'win32' ? win32 : posix);
 const COMPUTER_NAME_LIMIT = 64;
@@ -40,7 +39,6 @@ export function linkInside(dir: string, target: string, windows: boolean): boole
   return true;
 }
 
-const cancelled = (signal?: AbortSignal): void => { if (signal?.aborted) throw new Error('cancelled'); };
 export interface FolderScanResult {
   folder: TransferFolder; scan: TransferFolderScan;
   /** File to include. writeFolderBlobs replaces the blob's sha256 placeholder during writing. */
@@ -74,36 +72,13 @@ async function writeAt(handle: FileHandle, buffer: Buffer, position: number): Pr
  * Fixed 64-character hashes preserve header length and allow a single read. Throw on interruption or error and leave cleanup to the caller.
  */
 export async function writeFolderBlobs(destination: string, files: FolderScanResult['files'], render: () => Buffer, signal?: AbortSignal): Promise<void> {
-  const output = await open(destination, 'wx', 0o600);
-  try {
-    const first = render();
-    await writeAt(output, first, 0);
-    let position = first.length;
-    const buffer = Buffer.alloc(CHUNK);
-    for (const { abs, blob } of files) {
-      cancelled(signal);
-      const input = await open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      try {
-        const info = await input.stat();
-        if (!info.isFile() || info.size < blob.bytes) throw new Error('missing-file');
-        const hash = createHash('sha256');
-        for (let done = 0; done < blob.bytes;) {
-          cancelled(signal);
-          const { bytesRead } = await input.read(buffer, 0, Math.min(CHUNK, blob.bytes - done), done);
-          if (!bytesRead) throw new Error('missing-file');
-          const chunk = buffer.subarray(0, bytesRead);
-          hash.update(chunk);
-          await writeAt(output, chunk, position);
-          position += bytesRead;
-          done += bytesRead;
-        }
-        blob.sha256 = hash.digest('hex');
-      } finally { await input.close(); }
-    }
-    const last = render();
-    if (last.length !== first.length) throw new Error('transfer-invalid-header');
-    await writeAt(output, last, 0);
-  } finally { await output.close(); }
+  const first = render();
+  const shas = await writeBlobsNative(destination, first, files, signal);
+  files.forEach(({ blob }, index) => { blob.sha256 = shas.slice(index * 64, index * 64 + 64); });
+  const last = render();
+  if (last.length !== first.length) throw new Error('transfer-invalid-header');
+  const output = await open(destination, 'r+');
+  try { await writeAt(output, last, 0); } finally { await output.close(); }
 }
 
 /* Receiver package validation */

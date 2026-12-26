@@ -190,6 +190,8 @@ interface PackageNative {
   tfStageSmall(path: string, base: number, blobs: TransferBlob[], dir: string): Status & { outcomes: number[] };
   tfHashSmall(files: string[], limit: number): Status & { total: number; blobs: PackagePart[] };
   tfWriteSmall(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Status | null;
+  tfWriteBlobs(flag: Stop, path: string, header: Buffer, files: string[], sizes: number[]): Promise<Status & { shas: string }>;
+  PruvCancel: new () => Stop;
 }
 /**
  * Packages up to this size and file count are handled on the calling thread. Windows file calls block for tens of
@@ -214,4 +216,19 @@ export function checkPackage({ code, why }: Status, destination?: string): void 
     Object.assign(error, { dest: destination });
   }
   throw error;
+}
+
+/** Write the header and then the file contents to a new file. Returns 64 hex sha256 characters per file. */
+export async function writeBlobsNative(path: string, header: Buffer, files: readonly { abs: string; blob: TransferBlob }[], signal?: AbortSignal): Promise<string> {
+  const api = packageNative();
+  const flag = new api.PruvCancel();
+  const cancel = () => flag.cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  try {
+    const result = await api.tfWriteBlobs(flag, path, header, files.map(file => file.abs), files.map(file => file.blob.bytes));
+    if (result.code === -8) throw new Error('cancelled');
+    checkPackage(result);
+    return result.shas;
+  } finally { signal?.removeEventListener('abort', cancel); }
 }

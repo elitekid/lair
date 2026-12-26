@@ -7,6 +7,7 @@ const TF_SIZE: i64 = -4;
 const TF_HEADER: i64 = -5;
 const TF_LARGE: i64 = -6;
 const TF_DIRECTORY: i64 = -7;
+const TF_CANCELLED: i64 = -8;
 const TF_CHUNK: i64 = 1048576;
 
 fn tf_read(inout file: ReadFile, start: i64, inout buf: [u8], n: i64, inout why: FileFault) -> i64 ! fs, alloc {
@@ -167,6 +168,68 @@ fn tf_source_stream(path: str, bytes: i64, inout dest: TfOutput, inout sha: Stri
   let Some(opened) = tf_source(path,inout code,inout why) else { return code; };
   let mut file: CopyOpen = move opened;
   return tf_stream(inout file.file,0,bytes,inout dest,inout sha,inout why);
+}
+
+// Folder, skill and theme packages learn each hash while writing, so the caller rewrites the header afterwards.
+// shas holds 64 hex characters per file, in order.
+pub struct TfCopied { code: i64, why: FileFault, shas: String }
+
+// tf_stream that stops between chunks when the export is cancelled.
+fn tf_copy_source(flag: Stop, path: str, bytes: i64, inout dest: TfOutput, inout out: TfCopied) -> i64 ! fs, alloc {
+  let mut code: i64 = 0;
+  let Some(opened) = tf_source(path,inout code,inout out.why) else { return if code == TF_FILE { TF_MISSING } else { code }; };
+  let mut file: CopyOpen = move opened;
+  if bytes < 0 || bytes > 9007199254740991 || file.info.size < bytes { return TF_MISSING; }
+  let room: i64 = minimum(bytes,TF_CHUNK);
+  let mut buf: [u8] = alloc(room,0);
+  let mut hash: WDigest = w_begin();
+  let mut done: i64 = 0;
+  while done < bytes invariant 0 <= done && done <= bytes && len(buf) == room decreases bytes-done {
+    if cancelled(flag) { code = TF_CANCELLED; break; }
+    let n: i64 = minimum(room,bytes-done);
+    if n <= 0 { code = TF_MISSING; break; }
+    code = tf_read(inout file.file,done,inout buf,n,inout out.why);
+    if code != 0 { break; }
+    let part: ref [u8] = subview(buf,0,n);
+    w_update(inout hash,part);
+    let mut failed: i64 = 0;
+    if let Some(output) = inout dest.file {
+      write_all(inout output,part,inout failed);
+    }
+    if failed != 0 { code = c_fail(inout out.why,"write","",failed); break; }
+    done = done+n;
+  }
+  let sha: String = w_hex(move hash);
+  if code == 0 { out.shas = add_text(move out.shas,sha); }
+  return code;
+}
+
+pub fn tf_write_blobs(flag: Stop, path: str, header: [u8], files: Vec<String>, sizes: Vec<i64>) -> TfCopied ! fs, alloc {
+  let mut out: TfCopied = TfCopied { code: 0, why: c_fault(), shas: string_new() };
+  if len(files) != len(sizes) { out.code = TF_HEADER; return move out; }
+  let mut err: i64 = 0;
+  let Some(made) = tf_create(path,inout err) else {
+    let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad;
+    return move out;
+  };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let mut code: i64 = 0;
+  if let Some(output) = inout dest.file {
+    write_all(inout output,header,inout err);
+  }
+  if err != 0 { code = c_fail(inout out.why,"write","",err); }
+  if code == 0 {
+    for i in 0..len(files) {
+      if cancelled(flag) { code = TF_CANCELLED; break; }
+      let source: ref str = vec_get::<String>(files,i);
+      code = tf_copy_source(flag,source,vec_get::<i64>(sizes,i),inout dest,inout out);
+      if code != 0 { break; }
+    }
+  }
+  tf_finish(move dest,inout err);
+  if err != 0 && code == 0 { code = c_fail(inout out.why,"close","",err); }
+  out.code = code;
+  return move out;
 }
 
 // Finish the size pass before reading content, as in the store collector.
