@@ -1517,14 +1517,19 @@ function keepBody(value: RemoteStatus): Node[] {
     switchInput('remote-sleep-toggle', t('remote.keep.sleepTitle'), env.preventSleep, false, checked => { void run({ kind: 'host-options', preventSleep: checked }); })));
   const state = (entry: 'on' | 'off' | 'unknown') => entry === 'on' ? t('remote.keep.on') : entry === 'off' ? t('remote.keep.off') : t('remote.keep.unknown');
   let restart: { desc: string; tag: HTMLElement; ok?: boolean };
+  // Automatic login only signs the user in. Without open at login nothing starts the app again.
+  const signedInTag = () => env.openAtLogin ? badge(t('remote.keep.unattended'), 'ok') : badge(t('remote.keep.off'), 'warn');
   if (mac()) {
     const ready = env.fileVault === 'off' && env.autoLogin === 'on';
     const unknown = env.fileVault === 'unknown' || env.autoLogin === 'unknown';
     restart = { desc: `${t('remote.keep.autoLoginMac', { fileVault: state(env.fileVault), autoLogin: state(env.autoLogin) })}${ready && !env.openAtLogin ? t('remote.keep.enableLogin') : ''}`,
       ok: ready && env.openAtLogin,
-      tag: ready ? badge(t('remote.keep.unattended'), 'ok') : unknown ? badge(t('remote.keep.unknown'), 'muted') : badge(t('remote.keep.needLogin'), 'warn') };
+      tag: ready ? signedInTag() : unknown ? badge(t('remote.keep.unknown'), 'muted') : badge(t('remote.keep.needLogin'), 'warn') };
   } else if (window.lair.platform === 'win32') {
-    restart = { desc: t('remote.keep.autoLogonWin', { autoLogin: state(env.autoLogin) }), ok: env.autoLogin === 'on', tag: env.autoLogin === 'on' ? badge(t('remote.keep.unattended'), 'ok') : env.autoLogin === 'off' ? badge(t('remote.keep.needLogin'), 'warn') : badge(t('remote.keep.unknown'), 'muted') };
+    const ready = env.autoLogin === 'on';
+    restart = { desc: `${t('remote.keep.autoLogonWin', { autoLogin: state(env.autoLogin) })}${ready && !env.openAtLogin ? t('remote.keep.enableLogin') : ''}`,
+      ok: ready && env.openAtLogin,
+      tag: ready ? signedInTag() : env.autoLogin === 'off' ? badge(t('remote.keep.needLogin'), 'warn') : badge(t('remote.keep.unknown'), 'muted') };
   } else restart = { desc: t('remote.keep.cannotCheck'), tag: badge(t('remote.keep.unknown'), 'muted') };
   restart.tag.title = restart.desc;
   // Say why in the row when it will not come back by itself; a tooltip alone cannot be read on touch screens.

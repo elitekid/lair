@@ -3,6 +3,21 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "'로그인할 때 켜기'가 꺼져 있는데도 원격 설정에 '자동으로 다시 실행됨'이 표시되던 문제를 고쳤습니다.",
+        "en": "Fixed Remote settings showing \"Returns unattended\" while \"Open at login\" was off."
+      },
+      {
+        "kind": "fixed",
+        "ko": "문제 있는 보관 대화가 200개를 넘으면 설정에 개수가 적게 표시되던 문제를 고쳤습니다.",
+        "en": "Fixed Settings undercounting archived chats with problems beyond the first 200."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows에서 대체 방식으로 엔진을 설치하다 실패하면 화면에 진단 안내가 빠지던 문제를 고쳤습니다.",
+        "en": "Fixed a failed engine install through the Windows fallback method leaving its diagnostic note off the screen."
+      },
+      {
+        "kind": "fixed",
         "ko": "다른 대화에서 빌린 요청 예산이 사라진 뒤에 온 위임 결과가, 이 대화의 예산이 멈춰 있을 때 '늘려서 계속'·'여기서 끝내기'에 반응하지 않던 문제를 고쳤습니다.",
         "en": "Fixed delegation results that arrived after a budget borrowed from another chat was gone not responding to raising or ending this chat's stopped budget."
       },

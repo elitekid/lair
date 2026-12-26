@@ -474,10 +474,17 @@ export function createEngineRequests(input: EngineRequestDeps) {
       try {
         if (deps.closing()) return;
         const note = (detail: string) => outcome.jobFallback && !detail.includes(outcome.jobFallback) ? `${detail} ${outcome.jobFallback}`.trim() : detail;
+        // The screen renders the key instead of detail, so the fallback note has to be part of the key's text.
+        const notedWire = (reason: WireText): WireText => {
+          if (!outcome.jobFallback) return reason;
+          const render = (language: 'ko' | 'en') => `${wireLocal(reason, '', language)} ${wireLocal(wire('wireSetup.install.jobFallback'), '', language)}`;
+          // The engine row picks failures by key prefix and leaves out cancellations.
+          const key = reason.key.startsWith('wireEngine.install.fail.cancel') ? 'wireEngine.install.fail.cancelJobFallback' : 'wireEngine.install.fail.jobFallback';
+          return wire(key, { text: render('ko'), textEn: render('en') } as { text: string });
+        };
         if (!outcome.ok) {
           const failedInfo: EngineInfo = { ...deps.engineInfo(id), detail: note(outcome.detail) };
-          // Omit key and arguments after appending text because the message no longer matches.
-          if (outcome.detailI18n && note(outcome.detail) === outcome.detail) failedInfo.detailI18n = outcome.detailI18n; else delete failedInfo.detailI18n;
+          if (outcome.detailI18n) failedInfo.detailI18n = notedWire(outcome.detailI18n); else delete failedInfo.detailI18n;
           deps.setEngineInfo(id, failedInfo);
           return;
         }
@@ -492,8 +499,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
           const locate = info.locate ? { ...info.locate, reveal: true } : { searched: '', lines: [], reveal: true };
           const notFound = notFoundDetail(id, outcome.tail);
           const notFoundInfo: EngineInfo = { ...info, detail: note(notFound), locate };
-          // Keep the key with any appended fallback note so the engine row can still say why.
-          notFoundInfo.detailI18n = notFoundWire(id, outcome.tail);
+          notFoundInfo.detailI18n = notedWire(notFoundWire(id, outcome.tail));
           deps.setEngineInfo(id, notFoundInfo);
         }
       } finally {

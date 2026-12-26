@@ -195,7 +195,8 @@ function listRows(): HTMLElement[] {
   sizes ??= sizesFold();
   sizes.meta.textContent = backupText('backup.data.sizeMeta', { n: total.count, size: sizeText(total.bytes) });
   // The list is folded, so a damaged or unreachable archive has to show on the closed row.
-  const problems = chats.filter(chat => chat.problem).length;
+  // Counted over every conversation. An older connected computer sends no count, so count what it listed.
+  const problems = total.problems ?? chats.filter(chat => chat.problem).length;
   if (problems) sizes.meta.append(' · ', node('span', 'is-warn', t('settings.archive.problemCount', { n: problems })));
   sizes.body.replaceChildren(...made);
   return [sizes.fold];
