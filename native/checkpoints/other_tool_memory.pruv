@@ -296,13 +296,16 @@ fn om_section(text: str, title: str) -> OmSection ! alloc {
 
 // A link to another .md file in an index line, looking at 300 units after each ](.
 fn om_links(line: [u8]) -> bool ! alloc {
-  for at in 0..len(line) {
+  // The first ")" at or after the latest ](, kept across hits so a line of many ]( stays linear.
+  let mut close: i64 = 0;
+  for at in 0..len(line) invariant 0 <= close && close <= len(line) {
     if line[at] != 93 || at > len(line)-2 || line[at+1] != 40 { continue; }
     let from: i64 = at+2;
-    let limit: i64 = ms_cut(line,from,len(line),300);
-    let mut end: i64 = -1;
-    for k in from..limit { if line[k] == 41 { end = k; break; } }
-    if end < from || end > len(line) { continue; }
+    if close < from { close = find_byte(line,41,from,len(line)); }
+    let end: i64 = close;
+    if end >= len(line) { break; }
+    // A UTF-16 unit is at most 3 bytes and never less than 1, so only a span in between needs counting.
+    if end < from || end-from >= 900 || (end-from >= 300 && end >= ms_cut(line,from,len(line),300)) { continue; }
     let mut stop: i64 = end;
     for k in from..end { if line[k] == 35 { stop = k; break; } }
     if stop < from || stop > len(line) { continue; }

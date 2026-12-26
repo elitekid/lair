@@ -465,8 +465,12 @@ fn cw_import(b: [u8], first: str, second: str) -> bool {
   return false;
 }
 
+// "\r" means the input is already the answer (no fence and no carriage return), so it is not converted back.
+// A real answer never holds a carriage return.
 pub fn cw_outside(text: str) -> String ! alloc {
-  return lossy(cw_outside_fences(str_bytes(text)));
+  let b: ref [u8] = str_bytes(text);
+  if !ms_has(b,"\r") && !ms_has(b,"```") && !ms_has(b,"~~~") { return string_from("\r"); }
+  return lossy(cw_outside_fences(b));
 }
 
 // Does the Claude file at rel import this folder's AGENTS.md?
