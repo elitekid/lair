@@ -35,7 +35,7 @@ export interface RequestBudgetDeps {
   carryHeld(owner: BudgetSession, old: RequestBudget, newRef: BudgetRef): void;
   /** Queue a continuation with the extended counter (reason) and usage/limit. Wake if requested. A null reason only wakes without adding text. */
   queueContinue(session: BudgetSession, budgetId: string, reason: BudgetCounter | null, wake: boolean): void;
-  /** Delete held items for this budget. */
+  /** Delete held items for this budget and hold its results still waiting to run. */
   dropHeld(session: BudgetSession, budgetId: string): void;
   /** Cancel scheduled recovery (session.recovery). */
   cancelRecovery(session: BudgetSession): void;

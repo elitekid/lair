@@ -267,6 +267,13 @@ export class DeliveryBatches {
     }
   }
 
+  /** The user ended the request of these results, which is later than any resume of them. Entries the end held
+   * are reported like other held ones: a waiting one has no run whose end would report to the parent. */
+  ended(session: Session, ids: ReadonlySet<string>, heldItems: string[]): void {
+    for (const id of ids) this.resumed.delete(id);
+    for (const itemId of heldItems) this.announceHeld(session, itemId);
+  }
+
   /** Mark a finished delegation and check its batch. The calling finish function handles persistence, notification, steering and new requests after queueing. */
   settle(session: Session, id: string): void {
     const item = session.delegations?.find(entry => entry.id === id);

@@ -42,6 +42,8 @@ export interface BudgetHost {
   /** Budget reference for the request being prepared in this chat, or undefined outside preparation. */
   preparingBudget(sessionId: string): BudgetRef | undefined;
   announce(session: Session, event: Omit<AttentionEvent, 'sessionId' | 'title'>): void;
+  /** An end covers these delegations; heldItems are the queue items it held (delivery-batch.ts). */
+  resultsEnded(session: Session, ids: ReadonlySet<string>, heldItems: string[]): void;
   /** Human-readable queued continuation and rejection text. */
   textLanguageOf(session: Session): InstructionLanguage;
   /** Model-facing tool descriptions, results, rejections and follow-up instructions to finish. */
@@ -247,15 +249,26 @@ export class BudgetWiring {
     if (wake) this.host.drain(session);
   }
 
-  /** Clear held items across chats sharing the budget reference, and note the end on what other chats delegated under it. */
+  /**
+   * Clear held items across chats sharing the budget reference, and note the end on what other chats delegated under it.
+   * Its results still waiting to run, as after a resume, are held: the end came later. Those the running engine
+   * has not taken yet are judged again if they come back.
+   */
   private dropHeld(owner: Session, budgetId: string): void {
     for (const session of this.host.sessions()) {
-      const borrowed = session.id === owner.id ? [] : (session.delegations ?? []).filter(item => item.budgetId === budgetId && delegationBudgetRef(session, item)?.sessionId === owner.id);
+      const under = (session.delegations ?? []).filter(item => item.budgetId === budgetId && delegationBudgetRef(session, item)?.sessionId === owner.id);
+      const borrowed = session.id === owner.id ? [] : under;
       const held = (session.queue ?? []).some(item => heldBy(item, budgetId));
-      if (!held && !borrowed.length) continue;
+      // By delegation, as a returned steer comes back without a budget of its own.
+      const ids = new Set(under.map(item => item.id));
+      const waiting = (session.queue ?? []).filter(item => item.state !== 'held' && !item.text && !item.attachments?.length && item.delivery?.some(id => ids.has(id)));
+      this.host.resultsEnded(session, ids, waiting.map(item => item.id));
+      if (!held && !borrowed.length && !waiting.length) continue;
       for (const item of borrowed) item.budgetEnded = true;
+      for (const item of waiting) { Object.assign(item, { state: 'held', heldReason: ENDED_REASON, heldReasonI18n: ENDED_I18N }); delete item.waitingFor; }
       if (held) {
-        session.queue = (session.queue ?? []).filter(item => !heldBy(item, budgetId));
+        // Not those just held above: they stay for the user to resume or cancel.
+        session.queue = (session.queue ?? []).filter(item => waiting.includes(item) || !heldBy(item, budgetId));
         if (!session.queue.length) delete session.queue;
       }
       this.host.save(session);

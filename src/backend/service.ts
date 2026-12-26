@@ -1498,7 +1498,7 @@ export class SessionService {
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
-      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session),
+      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
       cancelRecovery: session => { this.dropRecovery(session, 'cancelled'); },
       busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id),
       preparingBudget: id => this.sendPreparing.get(id)?.budget,
