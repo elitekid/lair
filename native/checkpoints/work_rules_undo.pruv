@@ -1,0 +1,604 @@
+// Undoing rule files and shared rules written by rule imports (migrate/work-rules-undo.ts). This judges the
+// ledger items and decides the order of reads, restores, shared rule saves and undo records. TS reads and
+// changes files, runs the ledger and shared rule calls and holds the bytes.
+
+// One rule ledger item. file is a rule file, otherwise a shared rule. after_hash and before_hash are empty when
+// the record has none, has_before marks a text in a file record and before_rev is 0 without a shared setting.
+pub struct WuItem {
+  seq: i64, file: bool, link: bool, has_path: bool, existed: bool, undoing: bool, after_hash: String,
+  before_hash: String, has_before: bool, has_after_rev: bool, after_rev: i64, before_rev: i64, sources: Vec<i64>,
+  pairs: Vec<i64>
+}
+// op: 0 done, 1 read the file of item, 2 read the shared rules, 3 compare the last read file outside its blocks
+// with the item's before text, 4 ask whether to stop, 5 write an undo record, 6 replace the file at hash with
+// the before bytes, 7 remove the file at hash, 8 save the previous shared rules. mark: 1 skipped (code, and
+// undoing when it was marked), 2 undone, 3 undoing.
+pub struct WuAction { op: i64, item: i64, hash: String, code: String, mark: i64, undoing: bool, undone: i64, skipped: i64 }
+pub struct WuVerdict { seq: i64, code: String }
+pub struct WuSlot { code: String, handled: bool, undoing: bool }
+pub struct WuStaged { item: i64, hash: String, restored: bool }
+
+// commons and order are item indexes from the last ledger number to the first. sources, group, firsts and live
+// are the lists of the shared rule or move pair being handled.
+pub struct WuRules {
+  items: Vec<WuItem>, slots: Vec<WuSlot>, files: HashMap<i64, i64>, commons: Vec<i64>, order: Vec<i64>,
+  judge_only: bool, stage: i64, ret: i64, at: i64, common_at: i64, file_at: i64, pos: i64, cur: i64,
+  sources: Vec<i64>, group: Vec<i64>, firsts: Vec<i64>, live: Vec<i64>, staged: Vec<WuStaged>,
+  result: String, hash: String, undone: i64, skipped: i64, resumed: bool
+}
+
+fn wu_int(inout out: Vec<i64>, n: i64) -> () ! alloc {
+  if len(out) < MAX_LEN { out = vec_push::<i64>(move out,n); }
+}
+
+fn wu_get(list: Vec<i64>, i: i64) -> i64 {
+  return if i >= 0 && i < len(list) { vec_get::<i64>(list,i) } else { -1 };
+}
+
+fn wu_up(n: i64) -> i64 {
+  return if n >= 0 && n < MAX_LEN { n+1 } else { n };
+}
+
+// items are the rule items in ledger number order.
+pub fn wu_rules_start(take items: Vec<WuItem>, judge_only: bool) -> WuRules ! alloc {
+  let mut slots: Vec<WuSlot> = vec_new::<WuSlot>();
+  let mut files: HashMap<i64, i64> = map_new::<i64, i64>();
+  for i in 0..len(items) {
+    if len(slots) >= MAX_LEN { break; }
+    slots = vec_push::<WuSlot>(move slots,WuSlot { code: string_new(), handled: false, undoing: false });
+    let item: ref WuItem = vec_get::<WuItem>(items,i);
+    if item.file && len(files) < MAX_LEN { files = map_insert::<i64, i64>(move files,item.seq,i); }
+  }
+  let mut commons: Vec<i64> = vec_new::<i64>();
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for back in 0..len(items) {
+    let i: i64 = len(items)-1-back;
+    if vec_get::<WuItem>(items,i).file { wu_int(inout order,i); } else { wu_int(inout commons,i); }
+  }
+  return WuRules {
+    items: move items, slots: move slots, files: move files, commons: move commons, order: move order,
+    judge_only: judge_only, stage: 0, ret: 0, at: 0, common_at: 0, file_at: 0, pos: 0, cur: -1,
+    sources: vec_new::<i64>(), group: vec_new::<i64>(), firsts: vec_new::<i64>(), live: vec_new::<i64>(),
+    staged: vec_new::<WuStaged>(), result: string_new(), hash: string_new(), undone: 0, skipped: 0, resumed: false
+  };
+}
+
+pub fn wu_rules_verdicts(s: WuRules) -> Vec<WuVerdict> ! alloc {
+  let mut out: Vec<WuVerdict> = vec_new::<WuVerdict>();
+  for i in 0..len(s.items) {
+    if len(out) >= MAX_LEN || i >= len(s.slots) { break; }
+    out = vec_push::<WuVerdict>(move out,WuVerdict { seq: vec_get::<WuItem>(s.items,i).seq, code: string_from(vec_get::<WuSlot>(s.slots,i).code) });
+  }
+  return move out;
+}
+
+// Whether the current text outside managed blocks matches the before text: 0 same, 1 different, 2 a broken block.
+pub fn wu_outside(now: str, before: str) -> i64 ! alloc {
+  let one: RuleRemoval = rules_remove_if(now);
+  if one.code > 0 { return 2; }
+  let two: RuleRemoval = rules_remove_if(before);
+  if two.code > 0 { return 2; }
+  let left: String = normalize_body(one.text);
+  let right: String = normalize_body(two.text);
+  return if string_eq(left,right) { 0 } else { 1 };
+}
+
+fn wu_has_code(s: WuRules, i: i64) -> bool {
+  return i >= 0 && i < len(s.slots) && len(vec_get::<WuSlot>(s.slots,i).code) > 0;
+}
+
+fn wu_code_of(s: WuRules, i: i64) -> String ! alloc {
+  return if i >= 0 && i < len(s.slots) { string_from(vec_get::<WuSlot>(s.slots,i).code) } else { string_new() };
+}
+
+fn wu_set_code(inout s: WuRules, i: i64, code: str) -> () ! alloc {
+  if let Some(slot) = vec_at_mut::<WuSlot>(inout s.slots,i) { slot.code = string_from(code); }
+}
+
+fn wu_handled(s: WuRules, i: i64) -> bool {
+  return i >= 0 && i < len(s.slots) && vec_get::<WuSlot>(s.slots,i).handled;
+}
+
+fn wu_handle(inout s: WuRules, i: i64) -> () {
+  if let Some(slot) = vec_at_mut::<WuSlot>(inout s.slots,i) { slot.handled = true; }
+}
+
+fn wu_file_at(s: WuRules, seq: i64) -> i64 {
+  let mut found: i64 = -1;
+  if let Some(at) = map_get::<i64, i64>(s.files,seq) { found = at; }
+  return found;
+}
+
+fn wu_files_of(s: WuRules, seqs: Vec<i64>) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(seqs) {
+    let at: i64 = wu_file_at(s,vec_get::<i64>(seqs,i));
+    if at >= 0 { wu_int(inout out,at); }
+  }
+  return move out;
+}
+
+fn wu_sources_of(s: WuRules, common: i64) -> Vec<i64> ! alloc {
+  if common < 0 || common >= len(s.items) { return vec_new::<i64>(); }
+  return wu_files_of(s,vec_get::<WuItem>(s.items,common).sources);
+}
+
+fn wu_pairs_of(s: WuRules, file: i64) -> Vec<i64> ! alloc {
+  if file < 0 || file >= len(s.items) { return vec_new::<i64>(); }
+  return wu_files_of(s,vec_get::<WuItem>(s.items,file).pairs);
+}
+
+// Move pairs fail together. A shared rule keeps a copy: it fails with a source that already lost its text, and
+// its sources fail with it.
+fn wu_spread(inout s: WuRules) -> () ! alloc {
+  let n: i64 = len(s.items);
+  for f in 0..n {
+    if f >= len(s.items) || !vec_get::<WuItem>(s.items,f).file { continue; }
+    let pairs: Vec<i64> = wu_pairs_of(s,f);
+    if len(pairs) == 0 { continue; }
+    let mut bad: String = wu_code_of(s,f);
+    for i in 0..len(pairs) {
+      if len(bad) == 0 { bad = wu_code_of(s,vec_get::<i64>(pairs,i)); }
+    }
+    if len(bad) == 0 { continue; }
+    if !wu_has_code(s,f) { wu_set_code(inout s,f,bad); }
+    for i in 0..len(pairs) {
+      let other: i64 = vec_get::<i64>(pairs,i);
+      if !wu_has_code(s,other) { wu_set_code(inout s,other,bad); }
+    }
+  }
+  for c in 0..n {
+    if c >= len(s.items) || vec_get::<WuItem>(s.items,c).file { continue; }
+    let sources: Vec<i64> = wu_sources_of(s,c);
+    for i in 0..len(sources) {
+      let f: i64 = vec_get::<i64>(sources,i);
+      if f < 0 || f >= len(s.items) || !wu_has_code(s,f) || wu_has_code(s,c) { continue; }
+      if len(vec_get::<WuItem>(s.items,f).after_hash) == 0 { continue; }
+      let code: String = wu_code_of(s,f);
+      wu_set_code(inout s,c,code);
+    }
+  }
+  for c in 0..n {
+    if c >= len(s.items) || vec_get::<WuItem>(s.items,c).file || !wu_has_code(s,c) { continue; }
+    let code: String = wu_code_of(s,c);
+    let sources: Vec<i64> = wu_sources_of(s,c);
+    for i in 0..len(sources) {
+      let f: i64 = vec_get::<i64>(sources,i);
+      if !wu_has_code(s,f) { wu_set_code(inout s,f,code); }
+    }
+  }
+}
+
+fn wu_act(op: i64, item: i64) -> WuAction ! alloc {
+  return WuAction { op: op, item: item, hash: string_new(), code: string_new(), mark: 0, undoing: false, undone: 0, skipped: 0 };
+}
+
+fn wu_change(op: i64, item: i64, hash: str) -> WuAction ! alloc {
+  let mut a: WuAction = wu_act(op,item);
+  a.hash = string_from(hash);
+  return move a;
+}
+
+fn wu_end(s: WuRules) -> WuAction ! alloc {
+  let mut a: WuAction = wu_act(0,-1);
+  a.undone = s.undone;
+  a.skipped = s.skipped;
+  return move a;
+}
+
+fn wu_skip(inout s: WuRules, item: i64, code: str) -> WuAction ! alloc {
+  s.skipped = wu_up(s.skipped);
+  let mut a: WuAction = wu_act(5,item);
+  a.mark = 1;
+  a.code = string_from(code);
+  a.undoing = item >= 0 && item < len(s.slots) && vec_get::<WuSlot>(s.slots,item).undoing;
+  return move a;
+}
+
+fn wu_restored(inout s: WuRules, item: i64) -> WuAction ! alloc {
+  s.undone = wu_up(s.undone);
+  let mut a: WuAction = wu_act(5,item);
+  a.mark = 2;
+  return move a;
+}
+
+// The verdict of one item after its file or the shared rules were read.
+fn wu_judged(inout s: WuRules, code: str) -> () ! alloc {
+  let at: i64 = s.at;
+  if len(code) > 0 { wu_set_code(inout s,at,code); }
+  s.at = wu_up(s.at);
+  s.stage = 0;
+}
+
+// Restore one file: stage 30 returns to ret with the reason in result.
+fn wu_fail_file(inout s: WuRules, code: str) -> WuAction ! alloc {
+  s.result = string_from(code);
+  s.stage = 30;
+  let cur: i64 = s.cur;
+  return wu_skip(inout s,cur,code);
+}
+
+fn wu_call_file(inout s: WuRules, file: i64, ret: i64) -> () {
+  s.cur = file;
+  s.ret = ret;
+  s.stage = 29;
+}
+
+// Skip the shared rule (stage 60) and then every live source (stage 61).
+fn wu_skip_all(inout s: WuRules, code: str) -> () ! alloc {
+  s.result = string_from(code);
+  s.stage = 60;
+}
+
+fn wu_common_index(s: WuRules) -> i64 {
+  return wu_get(s.commons,s.common_at);
+}
+
+fn wu_next_common(inout s: WuRules) -> () {
+  s.common_at = wu_up(s.common_at);
+  s.stage = 19;
+}
+
+fn wu_next_file(inout s: WuRules) -> () {
+  s.file_at = wu_up(s.file_at);
+  s.stage = 39;
+}
+
+// The reason an item cannot be undone, empty when it can, after its file (stage 1), its text comparison
+// (stage 2) or the shared rules (stage 3).
+fn wu_verdict(s: WuRules, at: i64, stage: i64, status: i64, revision: i64, hash: str, inout compare: bool) -> String ! alloc {
+  if at < 0 || at >= len(s.items) { return string_from("unknown"); }
+  let item: ref WuItem = vec_get::<WuItem>(s.items,at);
+  if stage == 2 { return string_from(if status == 0 { "" } else { "rule-changed" }); }
+  if status == 2 { return string_from("unknown"); }
+  if stage == 1 {
+    if status == 1 { return string_from(if item.existed { "rule-changed" } else { "gone" }); }
+    if len(item.after_hash) > 0 && string_eq(hash,item.after_hash) { return string_new(); }
+    if item.undoing && item.has_before { compare = true; return string_new(); }
+    // Without the after hash the source never lost its text and needs no undo.
+    return string_from(if len(item.before_hash) > 0 && string_eq(hash,item.before_hash) { "gone" } else { "rule-changed" });
+  }
+  if item.has_after_rev && revision == item.after_rev { return string_new(); }
+  if item.undoing {
+    // An interrupted undo may have saved the shared rules once.
+    if item.has_after_rev && item.after_rev < MAX_LEN && revision == wu_up(item.after_rev) { return string_new(); }
+    return string_from("common-changed");
+  }
+  return string_from(if revision == item.before_rev { "gone" } else { "common-changed" });
+}
+
+// status answers the previous action. Reads answer 0 present, 1 absent or 2 failed, changes 0 done, 1 refused
+// by a version conflict or 2 failed, and a compare is the wu_outside result. revision and hash come with reads,
+// and matches tells whether the current shared rules equal the previous ones.
+pub fn wu_rules_next(inout s: WuRules, status: i64, revision: i64, hash: str, matches: bool) -> WuAction ! alloc {
+  for turn in 0..MAX_LEN {
+    let stage: i64 = s.stage;
+    // Judging: 0 next item, 1 its file, 2 its text outside blocks, 3 the shared rules.
+    if stage == 0 {
+      let at: i64 = s.at;
+      if at < 0 || at >= len(s.items) {
+        wu_spread(inout s);
+        if s.judge_only { return wu_end(s); }
+        s.stage = 19;
+        continue;
+      }
+      let file: bool = vec_get::<WuItem>(s.items,at).file;
+      let has_path: bool = vec_get::<WuItem>(s.items,at).has_path;
+      if !file {
+        s.stage = 3;
+        return wu_act(2,at);
+      }
+      if !has_path { wu_judged(inout s,"unknown"); continue; }
+      s.stage = 1;
+      return wu_act(1,at);
+    }
+    if stage == 1 || stage == 2 || stage == 3 {
+      let at: i64 = s.at;
+      if at < 0 || at >= len(s.items) { s.stage = 0; continue; }
+      let mut compare: bool = false;
+      let code: String = wu_verdict(s,at,stage,status,revision,hash,inout compare);
+      // An interrupted undo may match neither hash: compare the text outside the blocks.
+      if compare { s.stage = 2; return wu_act(3,at); }
+      wu_judged(inout s,code);
+      continue;
+    }
+    // Shared rules from the last: 19 next, 20 stop or start, 21 skipped, 22 the sources of a skipped one.
+    if stage == 19 {
+      if wu_common_index(s) < 0 { s.stage = 39; continue; }
+      s.stage = 20;
+      return wu_act(4,-1);
+    }
+    if stage == 20 {
+      if status != 0 { return wu_end(s); }
+      let c: i64 = wu_common_index(s);
+      wu_handle(inout s,c);
+      let sources: Vec<i64> = wu_sources_of(s,c);
+      s.sources = move sources;
+      s.pos = 0;
+      if wu_has_code(s,c) {
+        let code: String = wu_code_of(s,c);
+        s.stage = 22;
+        return wu_skip(inout s,c,code);
+      }
+      s.live = vec_new::<i64>();
+      s.stage = 50;
+      continue;
+    }
+    if stage == 22 {
+      let file: i64 = wu_get(s.sources,s.pos);
+      if file < 0 { wu_next_common(inout s); continue; }
+      s.pos = wu_up(s.pos);
+      wu_call_file(inout s,file,22);
+      continue;
+    }
+    // Restore one file: 29 start, 30 return, 31 read, 32 written.
+    if stage == 29 {
+      let cur: i64 = s.cur;
+      wu_handle(inout s,cur);
+      s.result = string_new();
+      if wu_has_code(s,cur) {
+        let code: String = wu_code_of(s,cur);
+        return wu_fail_file(inout s,code);
+      }
+      if cur < 0 || cur >= len(s.items) || !vec_get::<WuItem>(s.items,cur).has_path { return wu_fail_file(inout s,"unknown"); }
+      s.stage = 31;
+      return wu_act(1,cur);
+    }
+    if stage == 30 { s.stage = s.ret; continue; }
+    if stage == 31 {
+      let cur: i64 = s.cur;
+      if cur < 0 || cur >= len(s.items) { s.stage = 30; continue; }
+      let existed: bool = vec_get::<WuItem>(s.items,cur).existed;
+      let has_before: bool = vec_get::<WuItem>(s.items,cur).has_before;
+      let same: bool = len(vec_get::<WuItem>(s.items,cur).after_hash) > 0 && string_eq(hash,vec_get::<WuItem>(s.items,cur).after_hash);
+      if status == 2 { return wu_fail_file(inout s,"unknown"); }
+      if status == 1 {
+        let gone: String = string_from(if existed { "rule-changed" } else { "gone" });
+        return wu_fail_file(inout s,gone);
+      }
+      if !same { return wu_fail_file(inout s,"rule-changed"); }
+      if existed && !has_before { return wu_fail_file(inout s,"unknown"); }
+      let op: i64 = if existed { 6 } else { 7 };
+      s.stage = 32;
+      return wu_change(op,cur,hash);
+    }
+    if stage == 32 {
+      if status == 1 { return wu_fail_file(inout s,"rule-changed"); }
+      if status != 0 { return wu_fail_file(inout s,"unknown"); }
+      s.stage = 30;
+      let cur: i64 = s.cur;
+      return wu_restored(inout s,cur);
+    }
+    // Remaining files from the last: 39 next, 40 stop or start, 41 done, 42 a source of a move pair restored,
+    // 43 skip the rest of a failed pair, 44 restore the rest of the pair, 45 next source of the pair.
+    if stage == 39 {
+      let file: i64 = wu_get(s.order,s.file_at);
+      if file < 0 { return wu_end(s); }
+      if wu_handled(s,file) { wu_next_file(inout s); continue; }
+      s.stage = 40;
+      return wu_act(4,-1);
+    }
+    if stage == 40 {
+      if status != 0 { return wu_end(s); }
+      let file: i64 = wu_get(s.order,s.file_at);
+      let pairs: Vec<i64> = wu_pairs_of(s,file);
+      let mut group: Vec<i64> = vec_new::<i64>();
+      wu_int(inout group,file);
+      for i in 0..len(pairs) {
+        let other: i64 = vec_get::<i64>(pairs,i);
+        if !wu_handled(s,other) { wu_int(inout group,other); }
+      }
+      if len(group) <= 1 { wu_call_file(inout s,file,41); continue; }
+      // The source replaced by a link comes back first and the AGENTS.md copy stays when that fails.
+      let mut firsts: Vec<i64> = vec_new::<i64>();
+      for i in 0..len(group) {
+        let at: i64 = vec_get::<i64>(group,i);
+        if at >= 0 && at < len(s.items) && vec_get::<WuItem>(s.items,at).link { wu_int(inout firsts,at); }
+      }
+      s.group = move group;
+      s.firsts = move firsts;
+      s.pos = 0;
+      s.result = string_new();
+      s.stage = 45;
+      continue;
+    }
+    if stage == 41 { wu_next_file(inout s); continue; }
+    if stage == 45 {
+      let first: i64 = wu_get(s.firsts,s.pos);
+      if first < 0 { s.pos = 0; s.stage = 44; continue; }
+      s.pos = wu_up(s.pos);
+      wu_call_file(inout s,first,42);
+      continue;
+    }
+    if stage == 42 {
+      if len(s.result) == 0 { s.stage = 45; continue; }
+      s.pos = 0;
+      s.stage = 43;
+      continue;
+    }
+    if stage == 43 || stage == 44 {
+      let at: i64 = wu_get(s.group,s.pos);
+      if at < 0 { wu_next_file(inout s); continue; }
+      s.pos = wu_up(s.pos);
+      if wu_handled(s,at) { continue; }
+      if stage == 44 { wu_call_file(inout s,at,44); continue; }
+      wu_handle(inout s,at);
+      let code: String = string_from(s.result);
+      return wu_skip(inout s,at,code);
+    }
+    // A shared rule with its sources: 50 drop failed sources, 51 the shared rules were read.
+    if stage == 50 {
+      let file: i64 = wu_get(s.sources,s.pos);
+      if file < 0 {
+        s.stage = 51;
+        let c: i64 = wu_common_index(s);
+        return wu_act(2,c);
+      }
+      s.pos = wu_up(s.pos);
+      if wu_has_code(s,file) {
+        wu_handle(inout s,file);
+        let code: String = wu_code_of(s,file);
+        return wu_skip(inout s,file,code);
+      }
+      wu_int(inout s.live,file);
+      continue;
+    }
+    if stage == 51 {
+      let c: i64 = wu_common_index(s);
+      if c < 0 || c >= len(s.items) { wu_next_common(inout s); continue; }
+      if status == 2 { wu_skip_all(inout s,"unknown"); continue; }
+      let undoing: bool = vec_get::<WuItem>(s.items,c).undoing;
+      let has_after: bool = vec_get::<WuItem>(s.items,c).has_after_rev;
+      let after: i64 = vec_get::<WuItem>(s.items,c).after_rev;
+      let resumed: bool = undoing && has_after && after < MAX_LEN && revision == wu_up(after) && matches;
+      let moved: bool = has_after && revision != after;
+      if !resumed && moved { wu_skip_all(inout s,"common-changed"); continue; }
+      s.resumed = resumed;
+      s.staged = vec_new::<WuStaged>();
+      s.pos = 0;
+      s.stage = 52;
+      continue;
+    }
+    // Before writing, every source needs its before text and the after version: 52 next, 53 read, 54 compared.
+    if stage == 52 {
+      let file: i64 = wu_get(s.live,s.pos);
+      if file < 0 || file >= len(s.items) { s.pos = 0; s.stage = 55; continue; }
+      let ready: bool = vec_get::<WuItem>(s.items,file).has_path && vec_get::<WuItem>(s.items,file).has_before;
+      if !ready { wu_skip_all(inout s,"unknown"); continue; }
+      s.stage = 53;
+      return wu_act(1,file);
+    }
+    if stage == 53 || stage == 54 {
+      let file: i64 = wu_get(s.live,s.pos);
+      if file < 0 || file >= len(s.items) { s.stage = 52; continue; }
+      let undoing: bool = vec_get::<WuItem>(s.items,file).undoing;
+      let same: bool = len(vec_get::<WuItem>(s.items,file).after_hash) > 0 && string_eq(hash,vec_get::<WuItem>(s.items,file).after_hash);
+      // A resumed undo that already matches outside the blocks ran this restore.
+      let mut restored: bool = false;
+      if stage == 53 {
+        if status != 0 { wu_skip_all(inout s,"rule-changed"); continue; }
+        s.hash = string_from(hash);
+        if !same {
+          if !undoing { wu_skip_all(inout s,"rule-changed"); continue; }
+          s.stage = 54;
+          return wu_act(3,file);
+        }
+      } else {
+        if status != 0 { wu_skip_all(inout s,"rule-changed"); continue; }
+        restored = true;
+      }
+      if len(s.staged) < MAX_LEN {
+        let seen: String = string_from(s.hash);
+        s.staged = vec_push::<WuStaged>(move s.staged,WuStaged { item: file, hash: move seen, restored: restored });
+      }
+      s.pos = wu_up(s.pos);
+      s.stage = 52;
+      continue;
+    }
+    // Mark the shared rule and its sources as undoing: 55 next, 56 written.
+    if stage == 55 {
+      let mut entry: i64 = -1;
+      if s.pos == 0 { entry = wu_common_index(s); }
+      else if s.pos > 0 && s.pos <= len(s.staged) { entry = vec_get::<WuStaged>(s.staged,s.pos-1).item; }
+      if entry < 0 { s.pos = 0; s.stage = 57; continue; }
+      s.cur = entry;
+      s.stage = 56;
+      let mut a: WuAction = wu_act(5,entry);
+      a.mark = 3;
+      return move a;
+    }
+    if stage == 56 {
+      if status != 0 { wu_skip_all(inout s,"unknown"); continue; }
+      let cur: i64 = s.cur;
+      if let Some(slot) = vec_at_mut::<WuSlot>(inout s.slots,cur) { slot.undoing = true; }
+      s.pos = wu_up(s.pos);
+      s.stage = 55;
+      continue;
+    }
+    // Restore the source texts before the shared rules change: 57 next, 58 written, 59 shared rules saved.
+    if stage == 57 {
+      if s.pos < 0 || s.pos >= len(s.staged) {
+        if s.resumed { s.pos = 0; s.stage = 63; continue; }
+        s.stage = 59;
+        let c: i64 = wu_common_index(s);
+        return wu_act(8,c);
+      }
+      let done: bool = vec_get::<WuStaged>(s.staged,s.pos).restored;
+      if done { s.pos = wu_up(s.pos); continue; }
+      let item: i64 = vec_get::<WuStaged>(s.staged,s.pos).item;
+      let seen: String = string_from(vec_get::<WuStaged>(s.staged,s.pos).hash);
+      s.stage = 58;
+      return wu_change(6,item,seen);
+    }
+    if stage == 58 {
+      if status != 0 { wu_skip_all(inout s,"rule-changed"); continue; }
+      s.pos = wu_up(s.pos);
+      s.stage = 57;
+      continue;
+    }
+    if stage == 59 {
+      // The files stay restored after a failed save: two copies, no loss.
+      if status != 0 { wu_skip_all(inout s,"common-changed"); continue; }
+      s.pos = 0;
+      s.stage = 63;
+      continue;
+    }
+    if stage == 60 {
+      let c: i64 = wu_common_index(s);
+      let code: String = string_from(s.result);
+      s.pos = 0;
+      s.stage = 61;
+      return wu_skip(inout s,c,code);
+    }
+    if stage == 61 {
+      let file: i64 = wu_get(s.live,s.pos);
+      if file < 0 { wu_next_common(inout s); continue; }
+      s.pos = wu_up(s.pos);
+      wu_handle(inout s,file);
+      let code: String = string_from(s.result);
+      return wu_skip(inout s,file,code);
+    }
+    // Put the before bytes back once the text outside blocks matches: 63 next, 64 read, 65 compared, 66
+    // written, 67 the shared rule is recorded.
+    if stage == 63 {
+      if s.pos < 0 || s.pos >= len(s.staged) {
+        s.stage = 67;
+        let c: i64 = wu_common_index(s);
+        return wu_restored(inout s,c);
+      }
+      let file: i64 = vec_get::<WuStaged>(s.staged,s.pos).item;
+      wu_handle(inout s,file);
+      s.cur = file;
+      s.stage = 64;
+      return wu_act(1,file);
+    }
+    if stage == 64 || stage == 65 || stage == 66 {
+      let cur: i64 = s.cur;
+      let mut code: String = string_new();
+      if stage == 64 {
+        if status == 0 {
+          s.hash = string_from(hash);
+          s.stage = 65;
+          return wu_act(3,cur);
+        }
+        code = string_from(if status == 1 { "rule-changed" } else { "unknown" });
+      } else if stage == 65 {
+        if status == 0 {
+          s.stage = 66;
+          let seen: String = string_from(s.hash);
+          return wu_change(6,cur,seen);
+        }
+        code = string_from(if status == 1 { "rule-changed" } else { "unknown" });
+      } else if status != 0 {
+        code = string_from(if status == 1 { "rule-changed" } else { "unknown" });
+      }
+      s.pos = wu_up(s.pos);
+      s.stage = 63;
+      if len(code) > 0 { return wu_skip(inout s,cur,code); }
+      return wu_restored(inout s,cur);
+    }
+    if stage == 67 { wu_next_common(inout s); continue; }
+    return wu_end(s);
+  }
+  return wu_end(s);
+}

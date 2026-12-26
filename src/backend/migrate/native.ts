@@ -114,6 +114,14 @@ export interface NativeClaudeNames {
   state: number; unchanged: boolean; mtime: number; size: number; user: string[]; projects: string[]; names: string[]; ends: number[];
 }
 
+export interface NativeUndoItem {
+  seq: number; file: boolean; link: boolean; hasPath: boolean; existed: boolean; undoing: boolean; afterHash: string;
+  beforeHash: string; hasBefore: boolean; hasAfterRev: boolean; afterRev: number; beforeRev: number; sources: number[]; pairs: number[];
+}
+export interface NativeUndoAction { op: number; item: number; hash: string; code: string; mark: number; undoing: boolean; undone: number; skipped: number }
+export interface NativeUndoRules { readonly __wuRules: unique symbol }
+export interface NativeUndoRow { kind: string; created: boolean; undone: boolean; gone: boolean }
+
 interface Native {
   PruvCancel: new () => Stop;
   cwCheck(flag: Stop, ask: NativeCheckAsk): Promise<NativeCheckOut>;
@@ -141,6 +149,13 @@ interface Native {
   wmPasteItems(salt: string, app: string, text: string, pasteLimit: number, limit: number): Array<{ key: string; text: string; section: string; noise: boolean }>;
   wmApplyNew(items: NativeMemoryApplyItem[], projects: string[], shortLimit: number): NativeMemoryApply;
   wmApplyNext(state: NativeMemoryApply, status: number, value: string): NativeMemoryAction;
+  wuRulesStart(items: NativeUndoItem[], judgeOnly: boolean): NativeUndoRules;
+  wuRulesNext(state: NativeUndoRules, status: number, revision: number, hash: string, matches: boolean): NativeUndoAction;
+  wuRulesVerdicts(state: NativeUndoRules): Array<{ seq: number; code: string }>;
+  wuOutside(now: string, before: string): number;
+  wuSelect(rows: NativeUndoRow[], preview: boolean): { ordered: number[]; rules: number[] };
+  wuPreviewOrder(rows: Array<{ kind: string; skip: boolean }>): { order: number[]; undo: number[]; skip: number[] };
+  wuJudge(kind: number, stage: number, answer: number): number;
 }
 
 export const migrateNative = () => checkpoints() as unknown as Native;

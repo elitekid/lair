@@ -1,0 +1,142 @@
+// Undoing a migration run (migrate/work-undo.ts): which ledger items take part, the order they are handled in,
+// the checks that keep a conversation, MCP server, memory, project or default folder, and the preview order.
+// TS reads the app state one fact at a time and deletes what passes.
+
+// kind is the ledger kind. created, undone and gone come from the undo record.
+pub struct WuRow { kind: String, created: bool, undone: bool, gone: bool }
+// Item indexes: ordered holds the items judged one by one and rules the rule items.
+pub struct WuSelect { ordered: Vec<i64>, rules: Vec<i64> }
+
+fn wu_rule_kind(kind: str) -> bool {
+  return string_eq(kind,"rule-file") || string_eq(kind,"common-rule");
+}
+
+fn wu_group(rows: Vec<WuRow>, kind: str, preview: bool, inout out: Vec<i64>) -> () ! alloc {
+  for back in 0..len(rows) {
+    let i: i64 = len(rows)-1-back;
+    let row: ref WuRow = vec_get::<WuRow>(rows,i);
+    // The preview also shows items recorded as gone, which a run leaves out.
+    if string_eq(row.kind,kind) && row.created && !row.undone && (preview || !row.gone) { wu_int(inout out,i); }
+  }
+}
+
+// rows are in ledger number order. Memories go first, then MCP servers, conversations and projects, each from
+// the last number. A preview takes the open items and a run only those not recorded as gone.
+pub fn wu_select(rows: Vec<WuRow>, preview: bool) -> WuSelect ! alloc {
+  let mut ordered: Vec<i64> = vec_new::<i64>();
+  wu_group(rows,"memory",preview,inout ordered);
+  wu_group(rows,"mcp",preview,inout ordered);
+  wu_group(rows,"thread",preview,inout ordered);
+  wu_group(rows,"project",preview,inout ordered);
+  let mut rules: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows) {
+    let row: ref WuRow = vec_get::<WuRow>(rows,i);
+    if wu_rule_kind(row.kind) && row.created && !row.undone && (preview || !row.gone) { wu_int(inout rules,i); }
+  }
+  return WuSelect { ordered: move ordered, rules: move rules };
+}
+
+pub struct WuMark { kind: String, skip: bool }
+// counts and skips hold projects, conversations, MCP servers, rules and memories.
+pub struct WuRows { order: Vec<i64>, undo: Vec<i64>, skip: Vec<i64> }
+
+fn wu_slot(kind: str) -> i64 ensures 0 <= result && result < 5 {
+  if string_eq(kind,"thread") { return 1; }
+  if string_eq(kind,"mcp") { return 2; }
+  if wu_rule_kind(kind) { return 3; }
+  if string_eq(kind,"memory") { return 4; }
+  return 0;
+}
+
+// rows are in ledger number order: the skipped rows come first, then the rows to undo.
+pub fn wu_preview_order(rows: Vec<WuMark>) -> WuRows ! alloc {
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows) { if vec_get::<WuMark>(rows,i).skip { wu_int(inout order,i); } }
+  for i in 0..len(rows) { if !vec_get::<WuMark>(rows,i).skip { wu_int(inout order,i); } }
+  let mut undo: Vec<i64> = vec_new::<i64>();
+  let mut skip: Vec<i64> = vec_new::<i64>();
+  for k in 0..5 {
+    let mut kept: i64 = 0;
+    let mut left: i64 = 0;
+    for i in 0..len(rows) {
+      let row: ref WuMark = vec_get::<WuMark>(rows,i);
+      if wu_slot(row.kind) != k { continue; }
+      if row.skip { left = wu_up(left); } else { kept = wu_up(kept); }
+    }
+    wu_int(inout undo,kept);
+    wu_int(inout skip,left);
+  }
+  return WuRows { order: move order, undo: move undo, skip: move skip };
+}
+
+// The next fact to read for one item, or the outcome: a positive number asks for that fact, 0 means the item
+// passes and a negative number is a reason: -1 gone, -2 running, -3 thread-requests, -4 thread-draft,
+// -5 thread-attachments, -6 thread-changed, -7 unknown, -8 thread-linked, -9 mcp-applied, -10 mcp-called,
+// -11 mcp-changed, -12 memory-changed, -13 project-existed, -14 project-chats, -15 project-sources,
+// -16 project-folders, -17 project-rules, -18 project-changed, -19 project-linked. A default folder only
+// answers 0 (remove) or -1 (keep).
+// kind: 0 conversation, 1 MCP server, 2 memory, 3 project, 4 default folder. stage is the fact just read and
+// answer its value. At stage 0 answer 1 means an earlier item of this preview already takes the target.
+pub fn wu_judge(kind: i64, stage: i64, answer: i64) -> i64 {
+  let yes: bool = answer == 1;
+  if kind == 0 {
+    // 1 found, 2 deletion blocked, 3 requests after the import, 4 draft, 5 other fields (bit 1 attachments,
+    // bit 2 changes), 6 settings as imported, 7 source known, 8 origin, 9 folder, 10 engine thread,
+    // 11 referenced, 12 shared memory.
+    if stage == 0 { return if yes { -1 } else { 1 }; }
+    if stage == 1 { return if yes { 2 } else { -1 }; }
+    if stage == 2 { return if yes { -2 } else { 3 }; }
+    if stage == 3 { return if yes { -3 } else { 4 }; }
+    if stage == 4 { return if yes { -4 } else { 5 }; }
+    if stage == 5 { return if answer == 1 || answer == 3 { -5 } else if answer == 2 { -6 } else { 6 }; }
+    if stage == 6 { return if yes { 7 } else { -6 }; }
+    if stage == 7 { return if yes { 8 } else { -7 }; }
+    if stage == 8 { return if yes { 9 } else { -6 }; }
+    if stage == 9 { return if yes { 10 } else { -6 }; }
+    if stage == 10 { return if yes { 11 } else { -6 }; }
+    if stage == 11 { return if yes { -8 } else { 12 }; }
+    return if yes { -8 } else { 0 };
+  }
+  if kind == 1 {
+    // 1 found, 2 applied to an engine, 3 called, 4 settings as imported, 5 tools, 6 added secrets, 7 added
+    // OAuth secrets, 8 OAuth token.
+    if stage == 0 { return if yes { -1 } else { 1 }; }
+    if stage == 1 { return if yes { 2 } else { -1 }; }
+    if stage == 2 { return if yes { -9 } else { 3 }; }
+    if stage == 3 { return if yes { -10 } else { 4 }; }
+    if stage == 4 { return if yes { 5 } else { -11 }; }
+    if stage == 5 { return if yes { -11 } else { 6 }; }
+    if stage == 6 { return if yes { -11 } else { 7 }; }
+    if stage == 7 { return if yes { -11 } else { 8 }; }
+    return if yes { -11 } else { 0 };
+  }
+  if kind == 2 {
+    // 1 found, 2 version as imported.
+    if stage == 0 { return if yes { -1 } else { 1 }; }
+    if stage == 1 { return if yes { 2 } else { -1 }; }
+    return if yes { 0 } else { -12 };
+  }
+  if kind == 3 {
+    // 1 found, 2 registered before the run, 3 other conversations, 4 sources, 5 folders, 6 project rule files
+    // (0 unchanged, 1 changed, 2 unreadable), 7 project edited, 8 linked work, 9 project settings or memory,
+    // 10 the rule file state again.
+    if stage == 0 { return if yes { -1 } else { 1 }; }
+    if stage == 1 { return if yes { 2 } else { -1 }; }
+    if stage == 2 { return if yes { -13 } else { 3 }; }
+    if stage == 3 { return if yes { -14 } else { 4 }; }
+    if stage == 4 { return if yes { -15 } else { 5 }; }
+    if stage == 5 { return if yes { -16 } else { 6 }; }
+    if stage == 6 { return if yes { -17 } else { 7 }; }
+    if stage == 7 { return if yes { -18 } else { 8 }; }
+    if stage == 8 { return if yes { -19 } else { 9 }; }
+    if stage == 9 { return if yes { -19 } else { 10 }; }
+    return if answer == 2 { -7 } else { 0 };
+  }
+  // A default folder: 1 automatic and made with the project, 2 original name and path, 3 used by a
+  // conversation, 4 used by another project.
+  if stage == 0 { return 1; }
+  if stage == 1 { return if yes { 2 } else { -1 }; }
+  if stage == 2 { return if yes { 3 } else { -1 }; }
+  if stage == 3 { return if yes { -1 } else { 4 }; }
+  return if yes { -1 } else { 0 };
+}
