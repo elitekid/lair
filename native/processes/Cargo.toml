@@ -13,10 +13,10 @@ napi-derive = "=3.8.0"
 getrandom = "=0.4.4"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "try_close"] }
+rustix = { version = "=1.1.6", features = ["fs", "net", "try_close"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
 
 [build-dependencies]
 napi-build = "=2.7.0"

@@ -66,7 +66,7 @@ fn tf_skill_secret(rel: str) -> bool {
 // bytewise follows the order of Node's readdir on POSIX. Otherwise use JS string order.
 fn tf_skill_children(abs: str, rel: str, win: bool, bytewise: bool, inout stack: Vec<TfPending>, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let mut names: Vec<DirItem> = tf_names(abs,inout err);
+  let mut names: Vec<DirItem> = tf_readdir(abs,inout err);
   if err != 0 { return c_fail(inout why,"scandir",abs,err); }
   if bytewise { vec_sort_unstable_by::<DirItem>(inout names,item_order); }
   else { vec_sort_unstable_by::<DirItem>(inout names,entry_u16_order); }
@@ -100,7 +100,7 @@ fn tf_skill_hash_walk(root: str, limit: f64, max: i64, inout lines: Vec<TfSkillL
     let path: ref str = child.rel;
     let abs: ref str = child.abs;
     let mut err: i64 = 0;
-    let Some(info) = tf_lstat(abs,inout err) else { continue; };
+    let Some(info) = lstat(abs,inout err) else { continue; };
     if info.kind == 3 { continue; }
     // The limit is checked before the kind, so a special file also exceeds a full list.
     if len(lines) >= max || len(lines) >= MAX_LEN { return -1; }
@@ -155,7 +155,7 @@ pub fn tf_skill_hash(root: str, limit: f64, max: i64) -> String ! fs, alloc {
 // rows holds three NUL-terminated fields per entry in walk order: kind, relative path and size.
 // Kinds are d folder, f file, x executable file, l outside link, s secret file and p special file.
 // code is 0 on success, -1 above a limit and positive for a folder read failure.
-pub struct TfSkillRows { code: i64, why: FileFault, rows: String }
+struct TfSkillRows { code: i64, why: FileFault, rows: String }
 
 fn tf_skill_row(inout rows: String, kind: str, path: str, bytes: i64) -> () ! alloc {
   rows = add_text(move rows,kind);
@@ -180,7 +180,7 @@ fn tf_skill_collect_walk(root: str, used: f64, limit: f64, max: i64, inout out: 
     let path: ref str = child.rel;
     let abs: ref str = child.abs;
     let mut err: i64 = 0;
-    let Some(info) = tf_lstat(abs,inout err) else { continue; };
+    let Some(info) = lstat(abs,inout err) else { continue; };
     // Excluded items count toward the entry limit.
     if count >= max { return -1; }
     count = count+1;
@@ -200,10 +200,48 @@ fn tf_skill_collect_walk(root: str, used: f64, limit: f64, max: i64, inout out: 
   return -1;
 }
 
-pub fn tf_skill_collect(root: str, used: f64, limit: f64, max: i64) -> TfSkillRows ! fs, alloc {
+fn tf_skill_collect(root: str, used: f64, limit: f64, max: i64) -> TfSkillRows ! fs, alloc {
   let mut out: TfSkillRows = TfSkillRows { code: 0, why: c_fault(), rows: string_new() };
   let code: i64 = tf_skill_collect_walk(root,used,limit,max,inout out);
   out.code = code;
   if code != 0 { out.rows = string_new(); }
   return move out;
 }
+
+trusted rust fn text_nfkd(text: str) -> String ! alloc ensures true = "::pruv_text::nfkd";
+
+// The copy name before any number: '<name>-from-<safe sender>', as in planSkills.
+pub fn tf_skill_copy_stem(folder: str, computer: str) -> String ! alloc {
+  let folded: String = text_nfkd(computer);
+  let wide: ref str = folded;
+  let mut safe: String = string_new();
+  let mut gap: bool = false;
+  for ch in wide.chars() {
+    let c: i64 = i64(ch);
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45 {
+      safe = sa_addc(move safe,c);
+      gap = false;
+    } else if !gap {
+      safe = sa_addc(move safe,45);
+      gap = true;
+    }
+  }
+  let all: ref str = safe;
+  let mut from: i64 = 0;
+  while from < len(all) && tf_skill_mark(all[from]) invariant 0 <= from && from <= len(all) decreases len(all)-from { from = from+1; }
+  let mut to: i64 = len(all);
+  while to > from && tf_skill_mark(all[to-1]) invariant from <= to && to <= len(all) decreases to { to = to-1; }
+  // Only ASCII remains, so byte offsets are character offsets.
+  if to-from > 32 { to = from+32; }
+  while to > from && tf_skill_mark(all[to-1]) invariant from <= to && to <= len(all) decreases to { to = to-1; }
+  let mut suffix: String = string_from("-from-");
+  if to > from { suffix = add_text(move suffix,path_view(all,from,to)); } else { suffix = add_text(move suffix,"computer"); }
+  // Folder names are ASCII (SKILL_FOLDER_NAME).
+  let mut end: i64 = maximum(0,128-len(suffix)-4);
+  if end > len(folder) { end = len(folder); }
+  while end > 0 && (folder[end-1] == 46 || folder[end-1] == 32) invariant 0 <= end && end <= len(folder) decreases end { end = end-1; }
+  let mut out: String = string_from(path_view(folder,0,end));
+  return add_text(move out,suffix);
+}
+
+fn tf_skill_mark(c: i64) -> bool { return c == 45 || c == 46 || c == 95; }

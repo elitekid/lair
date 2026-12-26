@@ -14,9 +14,10 @@ pub use crypto::{
     sha256_update,
 };
 pub use filesystem::{
-    Cancel, CancelScope, Entry, Info, WriteFile, access, cancelled, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
+    Cancel, CancelScope, Entry, Info, WriteFile, access, cancelled, share_cancel, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
     interrupted, is_windows, join, leave_cancel, lstat, lstat_many, new_cancel, open_read, pread, pread_into,
     basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
+    chmod, same_file, set_mtime, symlink, temp_suffix, write_at,
 };
 // proc_exec (github.pruv) waits on these when a call is canceled.
 #[cfg(unix)]
@@ -25,7 +26,7 @@ pub use filesystem::cancel_wake_fd;
 pub use filesystem::cancel_wake_handle;
 // As in assets, jstr resolves pruv_str::interrupted to the file bridge's interrupted. Synchronous calls have no cancellation scope.
 pub use strings::{utf8_error_at, utf8_to_string};
-pub use unicode::{lowercase, nfc, nfc_same, url_parts};
+pub use unicode::{lowercase, nfc, nfc_same, nfkd, url_parts};
 pub use host::{LocalZone, local_zone, offset_minutes, release_zone, ZDeflate, zlib_deflate, zlib_deflate_begin, zlib_deflate_end, zlib_deflate_reset, ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
 #[allow(warnings)]
 mod generated {

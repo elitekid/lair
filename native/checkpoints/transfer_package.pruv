@@ -8,6 +8,7 @@ const TF_HEADER: i64 = -5;
 const TF_LARGE: i64 = -6;
 const TF_DIRECTORY: i64 = -7;
 const TF_CANCELLED: i64 = -8;
+const TF_SKILL: i64 = -9;
 const TF_CHUNK: i64 = 1048576;
 
 fn tf_read(inout file: ReadFile, start: i64, inout buf: [u8], n: i64, inout why: FileFault) -> i64 ! fs, alloc {
@@ -30,14 +31,20 @@ fn tf_read(inout file: ReadFile, start: i64, inout buf: [u8], n: i64, inout why:
   return 0;
 }
 
+trusted rust fn write_at(inout f: WriteFile, offset: i64, data: [u8], inout err: i64) -> () ! fs
+  requires offset >= 0
+  ensures true = "::pruv_fs::write_at";
+trusted rust fn new_cancel(after: i64) -> Stop ensures true = "::pruv_fs::new_cancel";
+trusted rust fn drop_stop(take flag: Stop) -> () ensures true = "::std::mem::drop";
+
 // The two theme readers used O_NONBLOCK. A stable FIFO must not wait for
 // a writer. Still perform the no-follow open and handle check for files.
 fn tf_fifo(path: str) -> bool ! fs, alloc {
   if is_windows() { return false; }
   let mut err: i64 = 0;
-  let Some(info) = tf_lstat(path,inout err) else { return false; };
+  let Some(info) = lstat(path,inout err) else { return false; };
   if info.kind != 4 || (info.mode & 61440) != 4096 { return false; }
-  return tf_access(path,4,inout err);
+  return path_access(path,4,inout err);
 }
 
 pub struct TfLegacy { code: i64, why: FileFault, legacy: bool }
@@ -57,7 +64,7 @@ pub fn tf_legacy_theme(path: str) -> TfLegacy ! fs, alloc {
   let mut out: TfLegacy = TfLegacy { code: 0, why: c_fault(), legacy: false };
   if tf_fifo(path) { return move out; }
   let mut err: i64 = 0;
-  let Some(opened) = tf_open(path,inout err) else {
+  let Some(opened) = open_read(path,inout err) else {
     if err != 1 { let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad; }
     return move out;
   };
@@ -91,7 +98,7 @@ fn tf_finish(take dest: TfOutput, inout err: i64) -> () ! fs {
 
 // Hash exactly the declared range. A file growing after collection contributes
 // no extra bytes. A short final chunk fails before any part of it is written.
-fn tf_stream(inout file: ReadFile, start: i64, bytes: i64, inout dest: TfOutput,
+fn tf_stream(flag: Stop, inout file: ReadFile, start: i64, bytes: i64, inout dest: TfOutput,
              inout digest: String, inout why: FileFault) -> i64 ! fs, alloc {
   if start < 0 || start > 9007199254740991 || bytes < 0 || bytes > 9007199254740991 { return TF_MISSING; }
   let room: i64 = minimum(bytes,TF_CHUNK);
@@ -100,6 +107,7 @@ fn tf_stream(inout file: ReadFile, start: i64, bytes: i64, inout dest: TfOutput,
   let mut done: i64 = 0;
   let mut code: i64 = 0;
   while done < bytes invariant 0 <= done && done <= bytes && len(buf) == room decreases bytes-done {
+    if cancelled(flag) { code = TF_CANCELLED; break; }
     let n: i64 = minimum(room,bytes-done);
     if n <= 0 { code = TF_MISSING; break; }
     code = tf_read(inout file,start+done,inout buf,n,inout why);
@@ -125,7 +133,9 @@ fn tf_extract_part(inout file: TfInput, base: i64, blob: TfPart, path: str, stag
   let mut code: i64 = TF_MISSING;
   if base >= 0 && base <= 9007199254740991 && blob.offset >= 0 && blob.offset <= 9007199254740991 {
     if let Some(input) = inout file.file {
-      code = tf_stream(inout input,base+blob.offset,blob.bytes,inout dest,inout sha,inout why);
+      let never: Stop = new_cancel(-1);
+      code = tf_stream(never,inout input,base+blob.offset,blob.bytes,inout dest,inout sha,inout why);
+      drop_stop(move never);
     }
   }
   if stage && code != 0 { code = TF_MISSING; }
@@ -140,7 +150,7 @@ pub fn tf_stage_package(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> T
   let mut out: TfStage = TfStage { code: 0, why: c_fault(), outcomes: vec_new::<i64>() };
   if len(blobs) == 0 { return move out; }
   let mut err: i64 = 0;
-  let mut file: TfInput = TfInput { file: tf_open(path,inout err) };
+  let mut file: TfInput = TfInput { file: open_read(path,inout err) };
   for i in 0..len(blobs) {
     let name: String = string_push_int(string_new(),i);
     let dest: String = join(is_windows(),dir,name);
@@ -157,17 +167,17 @@ pub struct TfHashes { code: i64, why: FileFault, total: i64, blobs: Vec<TfHashed
 
 fn tf_source(path: str, inout code: i64, inout why: FileFault) -> Option<CopyOpen> ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(file) = tf_open(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
+  let Some(file) = open_read(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
   let Some(info) = stat(file,inout err) else { code = c_fail(inout why,"fstat","",err); return None; };
   if info.kind != 1 { code = TF_FILE; return None; }
   return Some(CopyOpen { file: move file, info: info });
 }
 
-fn tf_source_stream(path: str, bytes: i64, inout dest: TfOutput, inout sha: String, inout why: FileFault) -> i64 ! fs, alloc {
+fn tf_source_stream(flag: Stop, path: str, bytes: i64, inout dest: TfOutput, inout sha: String, inout why: FileFault) -> i64 ! fs, alloc {
   let mut code: i64 = 0;
   let Some(opened) = tf_source(path,inout code,inout why) else { return code; };
   let mut file: CopyOpen = move opened;
-  return tf_stream(inout file.file,0,bytes,inout dest,inout sha,inout why);
+  return tf_stream(flag,inout file.file,0,bytes,inout dest,inout sha,inout why);
 }
 
 // Folder, skill and theme packages learn each hash while writing, so the caller rewrites the header afterwards.
@@ -204,7 +214,45 @@ fn tf_copy_source(flag: Stop, path: str, bytes: i64, inout dest: TfOutput, inout
   return code;
 }
 
-pub fn tf_write_blobs(flag: Stop, path: str, header: [u8], files: Vec<String>, sizes: Vec<i64>) -> TfCopied ! fs, alloc {
+// Writes the header and then the files to a new file. The caller patches the header at offset 0
+// while the handle stays open.
+fn tf_blobs_into(flag: Stop, inout dest: TfOutput, header: [u8], files: Vec<String>, sizes: Vec<i64>, inout out: TfCopied) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(output) = inout dest.file {
+    write_all(inout output,header,inout err);
+  }
+  if err != 0 { return c_fail(inout out.why,"write","",err); }
+  for i in 0..len(files) {
+    if cancelled(flag) { return TF_CANCELLED; }
+    if i >= len(sizes) { return TF_HEADER; }
+    let source: ref str = vec_get::<String>(files,i);
+    let code: i64 = tf_copy_source(flag,source,vec_get::<i64>(sizes,i),inout dest,inout out);
+    if code != 0 { return code; }
+  }
+  return 0;
+}
+
+fn tf_patch_head(inout dest: TfOutput, data: [u8], inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(output) = inout dest.file {
+    write_at(inout output,0,data,inout err);
+  }
+  if err != 0 { return c_fail(inout why,"write","",err); }
+  return 0;
+}
+
+// True where the unescaped key "sha256" opens a value of 64 zeros. Quotes inside a JSON string are escaped,
+// so only a blob row has these bytes.
+fn tf_sha_slot(header: [u8], at: i64) -> bool {
+  let key: str = "\"sha256\":\"";
+  if at < 0 || at > len(header) || len(header)-at < len(key)+65 || !r_tag(header,at,key) { return false; }
+  let first: i64 = at+len(key);
+  for k in 0..64 { if header[first+k] != 48 { return false; } }
+  return header[first+64] == 34;
+}
+
+// Folder-free packages with a fixed-length header: theme packages learn each hash while writing.
+pub fn tf_write_patched(flag: Stop, path: str, header: [u8], files: Vec<String>, sizes: Vec<i64>) -> TfCopied ! fs, alloc {
   let mut out: TfCopied = TfCopied { code: 0, why: c_fault(), shas: string_new() };
   if len(files) != len(sizes) { out.code = TF_HEADER; return move out; }
   let mut err: i64 = 0;
@@ -213,18 +261,23 @@ pub fn tf_write_blobs(flag: Stop, path: str, header: [u8], files: Vec<String>, s
     return move out;
   };
   let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
-  let mut code: i64 = 0;
-  if let Some(output) = inout dest.file {
-    write_all(inout output,header,inout err);
-  }
-  if err != 0 { code = c_fail(inout out.why,"write","",err); }
+  let mut code: i64 = tf_blobs_into(flag,inout dest,header,files,sizes,inout out);
   if code == 0 {
-    for i in 0..len(files) {
-      if cancelled(flag) { code = TF_CANCELLED; break; }
-      let source: ref str = vec_get::<String>(files,i);
-      code = tf_copy_source(flag,source,vec_get::<i64>(sizes,i),inout dest,inout out);
-      if code != 0 { break; }
+    let mut data: [u8] = alloc(len(header),0);
+    copy_range(inout data,0,header,0,len(header));
+    let shas: ref str = out.shas;
+    let hex: ref [u8] = str_bytes(shas);
+    let mut at: i64 = 0;
+    let mut slot: i64 = 0;
+    while at < len(data) invariant 0 <= at && at <= len(data) && 0 <= slot && slot <= at decreases len(data)-at {
+      if slot <= MAX_LEN && slot < len(files) && tf_sha_slot(header,at) {
+        if len(hex) >= 64 && slot <= (len(hex)-64)/64 && at <= len(data)-75 { copy_range(inout data,at+10,hex,slot*64,64); }
+        slot = slot+1;
+        at = at+1;
+      } else { at = at+1; }
     }
+    if slot != len(files) { code = TF_HEADER; }
+    else { code = tf_patch_head(inout dest,data,inout out.why); }
   }
   tf_finish(move dest,inout err);
   if err != 0 && code == 0 { code = c_fail(inout out.why,"close","",err); }
@@ -233,7 +286,7 @@ pub fn tf_write_blobs(flag: Stop, path: str, header: [u8], files: Vec<String>, s
 }
 
 // Finish the size pass before reading content, as in the store collector.
-pub fn tf_hash_sources(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
+pub fn tf_hash_sources(flag: Stop, files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
   let mut out: TfHashes = TfHashes { code: 0, why: c_fault(), total: 0, blobs: vec_new::<TfHashed>() };
   let mut sizes: [i64] = alloc(0,0);
   let mut total: i64 = 0;
@@ -253,7 +306,7 @@ pub fn tf_hash_sources(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
     if n < 0 || n > 9007199254740991-offset { out.code = TF_LARGE; return move out; }
     let path: ref str = vec_get::<String>(files,i);
     let mut sha: String = string_new();
-    let code: i64 = tf_source_stream(path,n,inout dest,inout sha,inout out.why);
+    let code: i64 = tf_source_stream(flag,path,n,inout dest,inout sha,inout out.why);
     if code != 0 { out.code = code; return move out; }
     out.blobs = vec_push::<TfHashed>(move out.blobs,TfHashed { offset: offset, bytes: n, sha256: move sha });
     offset = offset+n;
@@ -262,7 +315,7 @@ pub fn tf_hash_sources(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
   return move out;
 }
 
-fn tf_write_body(inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: Vec<TfPart>, inout why: FileFault) -> i64 ! fs, alloc {
+fn tf_write_body(flag: Stop, inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: Vec<TfPart>, inout why: FileFault) -> i64 ! fs, alloc {
   let n: i64 = len(header);
   if n > 4294967295 || len(files) != len(blobs) { return TF_HEADER; }
   let mut prefix: [u8] = alloc(12,0);
@@ -279,7 +332,7 @@ fn tf_write_body(inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: 
     let path: ref str = vec_get::<String>(files,i);
     let blob: ref TfPart = vec_get::<TfPart>(blobs,i);
     let mut sha: String = string_new();
-    let code: i64 = tf_source_stream(path,blob.bytes,inout dest,inout sha,inout why);
+    let code: i64 = tf_source_stream(flag,path,blob.bytes,inout dest,inout sha,inout why);
     if code != 0 { return code; }
     if !string_eq(sha,blob.sha256) { return TF_MISMATCH; }
   }
@@ -289,7 +342,7 @@ fn tf_write_body(inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: 
 // write-through of rename_replace. Unix keeps rename_replace: some file systems have no exclusive rename.
 trusted rust fn tf_rename_new(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::rename_exclusive";
 
-pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
+pub fn tf_write_package(flag: Stop, path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
   let mut why: FileFault = c_fault();
   let temp: String = add_text(string_from(path),".part");
   let mut err: i64 = 0;
@@ -298,20 +351,18 @@ pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<
     return TfExtraction { code: bad, why: move why };
   };
   let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
-  let mut code: i64 = tf_write_body(inout dest,header,files,blobs,inout why);
+  let mut code: i64 = tf_write_body(flag,inout dest,header,files,blobs,inout why);
   tf_finish(move dest,inout err);
   if err != 0 { code = c_fail(inout why,"close","",err); }
   if code == 0 {
     if is_windows() {
-      let from: String = tf_os(temp);
-      let to: String = tf_os(path);
-      tf_rename_new(from,to,inout err);
+      tf_rename_new(temp,path,inout err);
     }
     else { w_rename(temp,path,inout err); }
     if err != 0 { code = c_fail(inout why,"rename",temp,err); }
   }
   if code != 0 {
-    tf_unlink(temp,inout err);
+    w_unlink(temp,inout err);
     if err != 0 && err != 1 { code = c_fail(inout why,"unlink",temp,err); }
   }
   return TfExtraction { code: code, why: move why };
@@ -323,11 +374,16 @@ pub fn tf_stage_small(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> TfS
   return tf_stage_package(path,base,blobs,dir);
 }
 pub fn tf_hash_small(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
-  return tf_hash_sources(files,limit);
+  let never: Stop = new_cancel(-1);
+  let out: TfHashes = tf_hash_sources(never,files,limit);
+  drop_stop(move never);
+  return move out;
 }
 // Success returns null, so a small package builds no result objects.
 pub fn tf_write_small(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> Option<TfExtraction> ! fs, alloc {
-  let done: TfExtraction = tf_write_package(path,header,files,blobs);
+  let never: Stop = new_cancel(-1);
+  let done: TfExtraction = tf_write_package(never,path,header,files,blobs);
+  drop_stop(move never);
   if done.code == 0 { return None; }
   return Some(move done);
 }
@@ -338,7 +394,7 @@ fn tf_sweep_dir(path: str, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   tf_mkdirs(path,inout err);
   if err != 0 { return c_fail(inout why,"mkdir",path,err); }
-  let Some(info) = tf_lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
   if info.kind != 2 { return TF_DIRECTORY; }
   return 0;
 }
@@ -348,13 +404,13 @@ fn tf_expired(info: Info, keep: i64) -> bool ! fs {
 }
 fn tf_sweep_stage(path: str, keep: i64, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let mut items: Vec<DirItem> = tf_names(path,inout err);
+  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
   if err != 0 { return c_fail(inout why,"scandir",path,err); }
   vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
   for i in 0..len(items) {
     let name: ref str = vec_get::<DirItem>(items,i).name;
     let child: String = join(is_windows(),path,name);
-    let Some(info) = tf_lstat(child,inout err) else { break; };
+    let Some(info) = lstat(child,inout err) else { break; };
     if tf_expired(info,keep) {
       tf_remove(child,inout err);
       if err != 0 { break; }
@@ -367,25 +423,25 @@ fn tf_sweep_side(transfer: str, side: str, keep: i64, inout why: FileFault) -> i
   let mut err: i64 = 0;
   let themes: bool = side == "theme-staging";
   if themes {
-    let present: bool = tf_access(path,0,inout err);
+    let present: bool = path_access(path,0,inout err);
     if !present { return 0; }
   }
   let parent: i64 = tf_sweep_dir(transfer,inout why);
   if parent != 0 { return parent; }
   let child: i64 = tf_sweep_dir(path,inout why);
   if child != 0 { return child; }
-  let mut items: Vec<DirItem> = tf_names(path,inout err);
+  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
   if err != 0 { return c_fail(inout why,"scandir",path,err); }
   vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
   for i in 0..len(items) {
     let name: ref str = vec_get::<DirItem>(items,i).name;
     let file: String = join(is_windows(),path,name);
-    let Some(info) = tf_lstat(file,inout err) else { continue; };
+    let Some(info) = lstat(file,inout err) else { continue; };
     // Ignore errors for individual packages. Retry them at the next startup.
     if themes {
       if tf_expired(info,keep) { tf_remove(file,inout err); }
     } else if info.kind == 1 {
-      if tf_expired(info,keep) { tf_unlink(file,inout err); }
+      if tf_expired(info,keep) { w_unlink(file,inout err); }
     } else if info.kind == 2 && side == "in" && name == "stage" {
       let ignored: i64 = tf_sweep_stage(file,keep,inout why);
     }
@@ -501,15 +557,14 @@ fn tf_listed(rows: str) -> TfListed ! alloc {
 }
 
 // One call scans a folder, builds the package header and writes the package, so no per-entry
-// object crosses to JavaScript. header is the preamble and header with the hashes filled in;
-// the caller rewrites it at offset 0. code is a package code, scan.code a scan code.
-fn tf_no_bytes() -> [u8] ! alloc { return alloc(0,0); }
-pub struct TfExport { scan: TfScan, code: i64, why: FileFault, header: [u8], items: i64 }
+// object crosses to JavaScript. bytes is the size of the written package, 0 when the folder or its header
+// is over the limit. code is a package code, scan.code a scan code.
+pub struct TfExport { scan: TfScan, code: i64, why: FileFault, bytes: f64, items: i64 }
 
 pub fn tf_export_folder(flag: Stop, q: TfScanRequest, path: str, open: str, header_limit: i64, byte_limit: f64) -> TfExport ! fs, alloc {
   let git: bool = q.git;
   let scanned: TfScan = tf_scan_folder(flag,q);
-  let mut out: TfExport = TfExport { scan: move scanned, code: 0, why: c_fault(), header: tf_no_bytes(), items: 0 };
+  let mut out: TfExport = TfExport { scan: move scanned, code: 0, why: c_fault(), bytes: 0.0, items: 0 };
   if out.scan.code != 0 || out.scan.over { return move out; }
   let listed: TfListed = tf_listed(out.scan.entries);
   out.scan.entries = string_new();
@@ -547,20 +602,260 @@ pub fn tf_export_folder(flag: Stop, q: TfScanRequest, path: str, open: str, head
   data[10] = (n/256)%256;
   data[11] = n%256;
   copy_range(inout data,12,header,0,n);
-  let copied: TfCopied = tf_write_blobs(flag,path,data,listed.files,listed.sizes);
-  if copied.code != 0 {
-    out.code = copied.code;
+  if len(listed.files) != len(listed.sizes) { out.code = TF_HEADER; return move out; }
+  let mut err: i64 = 0;
+  let Some(made) = tf_create(path,inout err) else {
+    let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad;
+    return move out;
+  };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let mut copied: TfCopied = TfCopied { code: 0, why: c_fault(), shas: string_new() };
+  let mut code: i64 = tf_blobs_into(flag,inout dest,data,listed.files,listed.sizes,inout copied);
+  if code == 0 {
+    let hashed: ref str = copied.shas;
+    let shas: ref [u8] = str_bytes(hashed);
+    for i in 0..len(listed.marks) {
+      let mark: i64 = vec_get::<i64>(listed.marks,i);
+      if mark < 0 || mark > n || base > n-mark || 12+base+mark > n+12-64 || i > (len(shas)-64)/64 || len(shas) < 64 { code = TF_HEADER; break; }
+      copy_range(inout data,12+base+mark,shas,i*64,64);
+    }
+  }
+  if code == 0 { code = tf_patch_head(inout dest,data,inout copied.why); }
+  tf_finish(move dest,inout err);
+  if err != 0 && code == 0 { code = c_fail(inout copied.why,"close","",err); }
+  if code != 0 {
+    out.code = code;
     out.why = FileFault { call: string_from(copied.why.call), at: string_from(copied.why.at) };
     return move out;
   }
-  let hashed: ref str = copied.shas;
-  let shas: ref [u8] = str_bytes(hashed);
-  for i in 0..len(listed.marks) {
-    let mark: i64 = vec_get::<i64>(listed.marks,i);
-    if mark < 0 || mark > n || base > n-mark || 12+base+mark > n+12-64 || i > (len(shas)-64)/64 || len(shas) < 64 { out.code = TF_HEADER; return move out; }
-    copy_range(inout data,12+base+mark,shas,i*64,64);
-  }
-  out.header = move data;
+  out.bytes = f64(n+12)+out.scan.total;
   out.items = listed.items;
+  return move out;
+}
+
+// One call walks the selected skill folders, builds the package header and writes the package, as
+// tf_export_folder does for a folder. names are the SKILL.md names, owners the project names or empty.
+pub struct TfSkillExport { code: i64, why: FileFault, bytes: f64, items: i64 }
+// One skill's hashed entries. file is the index of the copied file, or -1 for a folder.
+struct TfSkillEntry { path: String, bytes: i64, file: i64 }
+struct TfSkillMark { at: i64, first: i64, count: i64 }
+
+struct TfSkillBuild {
+  json: String, blobs: String, files: Vec<String>, sizes: Vec<i64>, marks: Vec<i64>,
+  entries: Vec<TfSkillEntry>, hashes: Vec<TfSkillMark>, total: f64, offset: i64,
+}
+
+
+fn tf_skill_folder(inout out: TfSkillBuild, index: i64, root: str, rows: str, name: str, folder: str, owner: str) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000";
+  let mut entries: String = string_new();
+  let mut excluded: String = string_new();
+  let mut manual: bool = false;
+  let first: i64 = len(out.entries);
+  let mut listed: bool = false;
+  let mut skipped: bool = false;
+  let mut copied: i64 = 0;
+  let mut at: i64 = 0;
+  for row in 0..MAX_LEN invariant 0 <= at && at <= len(rows) && 0 <= copied && copied <= row {
+    let a: i64 = tf_field_end(rows,at);
+    if a >= len(rows) { break; }
+    let b: i64 = tf_field_end(rows,a+1);
+    if b >= len(rows) { break; }
+    let c: i64 = tf_field_end(rows,b+1);
+    if c >= len(rows) { break; }
+    let kind: ref str = path_view(rows,at,a);
+    let path: ref str = path_view(rows,a+1,b);
+    let digits: ref str = path_view(rows,b+1,c);
+    at = c+1;
+    if string_eq(kind,"l") || string_eq(kind,"s") || string_eq(kind,"p") {
+      if skipped { excluded = add_text(move excluded,","); }
+      excluded = add_text(move excluded,"{\"path\":");
+      excluded = tf_json(move excluded,path);
+      excluded = add_text(move excluded,if string_eq(kind,"l") { ",\"reason\":\"outside-link\"}" } else if string_eq(kind,"s") { ",\"reason\":\"secret\"}" } else { ",\"reason\":\"special\"}" });
+      skipped = true;
+      continue;
+    }
+    if listed { entries = add_text(move entries,","); }
+    listed = true;
+    entries = add_text(move entries,"{\"path\":");
+    entries = tf_json(move entries,path);
+    if len(out.entries) >= MAX_LEN { return TF_LARGE; }
+    if string_eq(kind,"d") {
+      entries = add_text(move entries,",\"type\":\"dir\",\"bytes\":0,\"executable\":false}");
+      out.entries = vec_push::<TfSkillEntry>(move out.entries,TfSkillEntry { path: string_from(path), bytes: 0, file: -1 });
+      continue;
+    }
+    let mut size: i64 = 0;
+    for k in 0..len(digits) {
+      let digit: i64 = i64(digits[k])-48;
+      if size >= 0 && size <= 900719925474098 && digit >= 0 && digit <= 9 { size = size*10+digit; }
+    }
+    if out.offset < 0 || out.offset > 9007199254740991 || size < 0 || size > 9007199254740991-out.offset { return TF_LARGE; }
+    if string_eq(path,"SKILL.md") { manual = true; }
+    let mut blob: String = string_from("s");
+    blob = string_push_int(move blob,index);
+    blob = add_text(move blob,"f");
+    if len(blob) > 64 { return TF_LARGE; }
+    blob = string_push_int(move blob,copied);
+    copied = copied+1;
+    entries = add_text(move entries,",\"type\":\"file\",\"bytes\":");
+    entries = add_text(move entries,digits);
+    entries = add_text(move entries,if string_eq(kind,"x") { ",\"executable\":true,\"blob\":\"" } else { ",\"executable\":false,\"blob\":\"" });
+    entries = add_text(move entries,blob);
+    entries = add_text(move entries,"\"}");
+    if len(out.files) >= MAX_LEN || len(out.sizes) >= MAX_LEN || len(out.marks) >= MAX_LEN { return TF_LARGE; }
+    if len(out.files) > 0 { out.blobs = add_text(move out.blobs,","); }
+    out.blobs = add_text(move out.blobs,"{\"name\":\"");
+    out.blobs = add_text(move out.blobs,blob);
+    out.blobs = add_text(move out.blobs,"\",\"offset\":");
+    let offset: String = string_push_int(string_new(),out.offset);
+    out.blobs = add_text(move out.blobs,offset);
+    out.blobs = add_text(move out.blobs,",\"bytes\":");
+    out.blobs = add_text(move out.blobs,digits);
+    out.blobs = add_text(move out.blobs,",\"sha256\":\"");
+    let slot: i64 = len(out.blobs);
+    out.marks = vec_push::<i64>(move out.marks,slot);
+    out.blobs = add_text(move out.blobs,zeros);
+    out.blobs = add_text(move out.blobs,"\"}");
+    let number: i64 = len(out.files);
+    out.entries = vec_push::<TfSkillEntry>(move out.entries,TfSkillEntry { path: string_from(path), bytes: size, file: number });
+    out.files = vec_push::<String>(move out.files,join(win,root,path));
+    out.sizes = vec_push::<i64>(move out.sizes,size);
+    out.offset = out.offset+size;
+  }
+  if !manual { return TF_SKILL; }
+  if index > 0 { out.json = add_text(move out.json,","); }
+  out.json = add_text(move out.json,"{\"name\":");
+  out.json = tf_json(move out.json,name);
+  out.json = add_text(move out.json,",\"folderName\":");
+  out.json = tf_json(move out.json,folder);
+  if len(owner) > 0 {
+    out.json = add_text(move out.json,",\"projectName\":");
+    out.json = tf_json(move out.json,owner);
+  }
+  out.json = add_text(move out.json,",\"contentHash\":\"");
+  if len(out.hashes) >= MAX_LEN { return TF_LARGE; }
+  let spot: i64 = len(out.json);
+  let rows_listed: i64 = len(out.entries)-first;
+  out.hashes = vec_push::<TfSkillMark>(move out.hashes,TfSkillMark { at: spot, first: first, count: rows_listed });
+  out.json = add_text(move out.json,zeros);
+  out.json = add_text(move out.json,"\",\"entries\":[");
+  out.json = add_text(move out.json,entries);
+  out.json = add_text(move out.json,"],\"excluded\":[");
+  out.json = add_text(move out.json,excluded);
+  out.json = add_text(move out.json,"]}");
+  return 0;
+}
+
+struct TfSkillKey { path: String, at: i64 }
+fn tf_skill_key_order(a: TfSkillKey, b: TfSkillKey) -> i64 {
+  let x: ref str = a.path;
+  let y: ref str = b.path;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+
+// skillContentHash in skills.ts over the copied files' hashes.
+fn tf_skill_content(entries: Vec<TfSkillEntry>, mark: TfSkillMark, shas: [u8]) -> String ! alloc {
+  let mut order: Vec<TfSkillKey> = vec_new::<TfSkillKey>();
+  if mark.first < 0 || mark.first > MAX_LEN || mark.count < 0 || mark.count > MAX_LEN { return string_new(); }
+  for i in mark.first..mark.first+mark.count {
+    if i < 0 || i >= len(entries) || len(order) >= MAX_LEN { break; }
+    order = vec_push::<TfSkillKey>(move order,TfSkillKey { path: string_from(vec_get::<TfSkillEntry>(entries,i).path), at: i });
+  }
+  vec_sort_unstable_by::<TfSkillKey>(inout order,tf_skill_key_order);
+  let mut hash: WDigest = w_begin();
+  for i in 0..len(order) {
+    let at: i64 = vec_get::<TfSkillKey>(order,i).at;
+    if at < 0 || at >= len(entries) { break; }
+    let entry: ref TfSkillEntry = vec_get::<TfSkillEntry>(entries,at);
+    if entry.file < 0 { w_update(inout hash,str_bytes("dir\0")); }
+    else { w_update(inout hash,str_bytes("file\0")); }
+    let path: ref str = entry.path;
+    w_update(inout hash,str_bytes(path));
+    w_update(inout hash,str_bytes("\0"));
+    let digits: String = string_push_int(string_new(),entry.bytes);
+    let size: ref str = digits;
+    w_update(inout hash,str_bytes(size));
+    w_update(inout hash,str_bytes("\0"));
+    if entry.file >= 0 && len(shas) >= 64 && entry.file <= (len(shas)-64)/64 {
+      let mut hex: [u8] = alloc(64,0);
+      copy_range(inout hex,0,shas,entry.file*64,64);
+      w_update(inout hash,hex);
+    }
+    w_update(inout hash,str_bytes("\n"));
+  }
+  return w_hex(move hash);
+}
+
+pub fn tf_export_skills(flag: Stop, roots: Vec<String>, names: Vec<String>, folders: Vec<String>, owners: Vec<String>, path: str, open: str, header_limit: i64, byte_limit: f64, max: i64) -> TfSkillExport ! fs, alloc {
+  let mut out: TfSkillExport = TfSkillExport { code: 0, why: c_fault(), bytes: 0.0, items: 0 };
+  if len(names) != len(roots) || len(folders) != len(roots) || len(owners) != len(roots) { out.code = TF_HEADER; return move out; }
+  let mut built: TfSkillBuild = TfSkillBuild { json: string_new(), blobs: string_new(), files: vec_new::<String>(), sizes: vec_new::<i64>(),
+    marks: vec_new::<i64>(), entries: vec_new::<TfSkillEntry>(), hashes: vec_new::<TfSkillMark>(), total: 0.0, offset: 0 };
+  for i in 0..len(roots) {
+    if cancelled(flag) { out.code = TF_CANCELLED; return move out; }
+    let root: ref str = vec_get::<String>(roots,i);
+    let found: TfSkillRows = tf_skill_collect(root,f64(built.offset),byte_limit,max);
+    if found.code != 0 {
+      out.code = if found.code < 0 { TF_LARGE } else { found.code };
+      out.why = FileFault { call: string_from(found.why.call), at: string_from(found.why.at) };
+      return move out;
+    }
+    let code: i64 = tf_skill_folder(inout built,i,root,found.rows,vec_get::<String>(names,i),vec_get::<String>(folders,i),vec_get::<String>(owners,i));
+    if code != 0 { out.code = code; return move out; }
+  }
+  let mut text: String = string_from(open);
+  text = add_text(move text,",\"skills\":[");
+  let skills_at: i64 = len(text);
+  text = add_text(move text,built.json);
+  text = add_text(move text,"],\"blobs\":[");
+  let blobs_at: i64 = len(text);
+  text = add_text(move text,built.blobs);
+  text = add_text(move text,"],\"needsValue\":[]}");
+  let n: i64 = len(text);
+  if n < 0 || n > header_limit || n > 2147483647 || f64(n+12)+f64(built.offset) > byte_limit { out.code = TF_LARGE; return move out; }
+  let body: ref str = text;
+  let header: ref [u8] = str_bytes(body);
+  if len(header) != n { out.code = TF_HEADER; return move out; }
+  let mut data: [u8] = alloc(n+12,0);
+  copy_range(inout data,0,str_bytes("LAIRPKG1"),0,8);
+  store_be(inout data,8,n,4);
+  copy_range(inout data,12,header,0,n);
+  let mut err: i64 = 0;
+  let Some(made) = tf_create(path,inout err) else {
+    let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad;
+    return move out;
+  };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let mut copied: TfCopied = TfCopied { code: 0, why: c_fault(), shas: string_new() };
+  let mut code: i64 = tf_blobs_into(flag,inout dest,data,built.files,built.sizes,inout copied);
+  if code == 0 {
+    let hashed: ref str = copied.shas;
+    let shas: ref [u8] = str_bytes(hashed);
+    for i in 0..len(built.marks) {
+      let mark: i64 = vec_get::<i64>(built.marks,i);
+      if mark < 0 || mark > n || blobs_at > n-mark || 12+blobs_at+mark > n+12-64 || len(shas) < 64 || i > (len(shas)-64)/64 { code = TF_HEADER; break; }
+      copy_range(inout data,12+blobs_at+mark,shas,i*64,64);
+    }
+    for i in 0..len(built.hashes) {
+      if code != 0 { break; }
+      let mark: ref TfSkillMark = vec_get::<TfSkillMark>(built.hashes,i);
+      let sum: String = tf_skill_content(built.entries,mark,shas);
+      let hex: ref str = sum;
+      if mark.at < 0 || mark.at > n || skills_at > n-mark.at || 12+skills_at+mark.at > n+12-64 || len(hex) != 64 { code = TF_HEADER; break; }
+      copy_range(inout data,12+skills_at+mark.at,str_bytes(hex),0,64);
+    }
+  }
+  if code == 0 { code = tf_patch_head(inout dest,data,inout copied.why); }
+  tf_finish(move dest,inout err);
+  if err != 0 && code == 0 { code = c_fail(inout copied.why,"close","",err); }
+  if code != 0 {
+    out.code = code;
+    out.why = FileFault { call: string_from(copied.why.call), at: string_from(copied.why.at) };
+    return move out;
+  }
+  out.bytes = f64(n+12)+f64(built.offset);
+  out.items = len(roots);
   return move out;
 }

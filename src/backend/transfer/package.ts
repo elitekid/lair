@@ -12,9 +12,9 @@ import { BOARD_FILE_VARIANTS } from '../../shared/board-video';
 import type { SessionStore } from '../store';
 import { validateFolder, writeFolderBlobs, writeFolderPackage } from './folder';
 import { validateMcp } from './mcp';
-import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName } from './schema';
-import { checkPackage, packageNative, SMALL_PACKAGE } from './native';
-import { collectSkills, finalizeSkillHashes, validateSkills, type TransferSkillDeps } from './skills';
+import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName, SKILL_ENTRIES_MAX } from './schema';
+import { checkPackage, exportSkillsNative, hashSourcesNative, packageNative, SMALL_PACKAGE, writePackageNative } from './native';
+import { skillSources, validateSkills, type TransferSkillDeps } from './skills';
 
 const MAGIC = 'LAIRPKG1';
 export { MAX_BYTES };
@@ -126,29 +126,19 @@ export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>
 }
 /**
  * Stream skills like folders. Require real directories containing SKILL.md and throw 'transfer-too-large' above 2 GiB total.
- * After filling file sha256 values, recompute each skill's content hash and rewrite the fixed-length header in place.
+ * The native call fills file sha256 values and each skill's content hash into the fixed-length header.
  */
 export async function exportSkillsPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'skills' }>, deps: Pick<TransferSkillDeps, 'projects'>): Promise<TransferExportResult> {
-  const { skills, files, totalBytes } = await collectSkills(deps, selection, MAX_BYTES);
-  const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'skills', source: await sourceOf(store.directory),
-    skills, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = (): Buffer => {
-    finalizeSkillHashes(skills, manifest.blobs);
-    const header = Buffer.from(JSON.stringify(manifest));
-    const preamble = Buffer.alloc(12);
-    preamble.write(MAGIC);
-    preamble.writeUInt32BE(header.length, 8);
-    return Buffer.concat([preamble, header]);
-  };
-  const head = render().length;
-  if (head - 12 > MAX_HEADER || head + totalBytes > MAX_BYTES) throw new Error('transfer-too-large');
+  const sources = await skillSources(deps, selection);
+  const manifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'skills', source: await sourceOf(store.directory) };
   const packageId = randomUUID();
   const path = packagePath(store.directory, 'out', packageId);
   const staging = `${path}.part`;
-  try { await writeFolderBlobs(staging, files, render); }
+  let written: Awaited<ReturnType<typeof exportSkillsNative>>;
+  try { written = await exportSkillsNative(sources, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER, MAX_BYTES, SKILL_ENTRIES_MAX); }
   catch (error) { await rm(staging, { force: true }); throw error; }
   await rename(staging, path);
-  return { packageId, bytes: head + totalBytes, itemCount: skills.length };
+  return { packageId, bytes: written.bytes, itemCount: written.items };
 }
 /** Session package from collectSessions in sessions.ts. files holds blob names and paths to physical copies under app data. */
 export interface CollectedSessions { sessions: TransferSession[]; files: Array<{ name: string; path: string }> }
@@ -221,20 +211,17 @@ export async function exportThemesPackage(root: string, packageId: string, desti
   }
   const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'themes',
     source: await sourceOf(root), themes, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = () => {
-    const header = Buffer.from(JSON.stringify(manifest));
-    const prefix = Buffer.alloc(12);
-    prefix.write(MAGIC);
-    prefix.writeUInt32BE(header.length, 8);
-    return Buffer.concat([prefix, header]);
-  };
-  const head = render().length;
+  const header = Buffer.from(JSON.stringify(manifest));
+  const prefix = Buffer.alloc(12);
+  prefix.write(MAGIC);
+  prefix.writeUInt32BE(header.length, 8);
+  const head = 12 + header.length;
   if (head - 12 > THEME_PACKAGE.manifestBytes || head + offset > MAX_BYTES) {
     throw Object.assign(new Error('transfer-too-large'), { code: 'too-large' });
   }
   const staging = destination + '.part';
   try {
-    await writeFolderBlobs(staging, files, render);
+    await writeFolderBlobs(staging, files, Buffer.concat([prefix, header]));
     await rename(staging, destination);
   } finally { await rm(staging, { force: true }); }
   return { packageId, bytes: head + offset, itemCount: themes.length };
@@ -293,7 +280,7 @@ async function writePackage(root: string, packageId: string, manifest: TransferM
   let hashed = !paths.length ? { code: 0, why: { call: '', at: '' }, total: 0, blobs: [] }
     : paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
   const small = hashed !== undefined && hashed.code !== -6;
-  if (!hashed || !small) hashed = await api.tfHashSources(paths, MAX_BYTES);
+  if (!hashed || !small) hashed = await hashSourcesNative(paths, MAX_BYTES);
   checkPackage(hashed);
   const offset = hashed.total;
   // Keep the sender's JSON property order and number/string encoding on disk.
@@ -302,7 +289,7 @@ async function writePackage(root: string, packageId: string, manifest: TransferM
   if (header.length > MAX_HEADER || 12 + header.length + offset > MAX_BYTES) throw new Error('transfer-too-large');
   const path = packagePath(root, 'out', packageId);
   const written = small && header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
-    : await api.tfWritePackage(path, header, paths, manifest.blobs);
+    : await writePackageNative(path, header, paths, manifest.blobs);
   if (written) checkPackage(written, path);
   return { packageId, bytes: 12 + header.length + offset, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
     ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) };

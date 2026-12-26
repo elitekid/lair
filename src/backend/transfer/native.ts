@@ -10,6 +10,16 @@ export interface FolderPlanItem { index: number; entry: TransferFolderEntry; des
 const UNNAMED_FOLDER = 'folder';
 
 interface Stop { cancel(): void }
+
+/** Flags of native copies still running. Process exit waits for them, so shutdown cancels them first. */
+const copying = new Set<Stop>();
+export function stopTransferCopies(): void {
+  for (const flag of copying) flag.cancel();
+}
+async function whileCopying<T>(flag: Stop, call: Promise<T>): Promise<T> {
+  copying.add(flag);
+  try { return await call; } finally { copying.delete(flag); }
+}
 interface Status { code: number; why: { call: string; at: string } }
 interface ScanRequest {
   root: string; path: string; platform: number; git: boolean; selected: boolean; aborted: boolean;
@@ -23,17 +33,25 @@ interface Target {
   path: string; defaultPath: string; present: boolean; problem: NonNullable<TransferFolderTarget['problem']> | ''; base: string;
 }
 interface PlanRequest {
-  root: string; platform: number; insensitive: boolean; computer: string; template: string; nameLimit: number; pathLimit: number; unnamed: string;
+  root: string; platform: number; insensitive: boolean; probe: boolean; computer: string; template: string; nameLimit: number; pathLimit: number; unnamed: string;
 }
+export interface ApplyItem {
+  dest: string; copyName: string; link: boolean; target: string; choice: string; blob: boolean; offset: number; bytes: number;
+  sha256: string; mtime: number; executable: boolean;
+}
+type ApplyJob = object;
+interface ApplyStep { kind: number; index: number; path: string; mtime: number; mode: number; results: string; overwritten: boolean }
 interface FolderNative {
   PruvCancel: new () => Stop;
   tfSafeComputerName(name: string, limit: number, unnamed: string): string;
   tfCopyFileName(name: string, computer: string, template: string, limit: number, unnamed: string): string;
-  tfCopyDestinationBad(root: string, dest: string, platform: number, limit: number): boolean;
-  tfExportFolder(flag: Stop, request: ScanRequest, path: string, open: string, headerLimit: number, byteLimit: number): Promise<Status & { scan: Scan; header: Buffer; items: number }>;
+  tfExportFolder(flag: Stop, request: ScanRequest, path: string, open: string, headerLimit: number, byteLimit: number): Promise<Status & { scan: Scan; bytes: number; items: number }>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
   tfPlanFolder(flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { items: string; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
+  tfApplyBegin(workRoot: string, root: string, platform: number, pathLimit: number, source: string, blobStart: number, dirs: string[], items: ApplyItem[]): ApplyJob;
+  tfApplyStep(job: ApplyJob, flag: Stop, undo: string, fail: boolean): Promise<ApplyStep>;
+  tfRestoreFile(workRoot: string, undo: string, path: string, backup: string, mtime: number, mode: number, platform: number): Promise<number>;
 }
 
 /** Read NUL-terminated fields of a native result in place, so no intermediate rows are held. */
@@ -76,7 +94,7 @@ function checkIo({ code, why }: Status): void {
 
 /**
  * Scan a folder and write its package in one native call, so no per-entry object reaches this thread. open is the manifest
- * JSON before the folder. header is the finished preamble and header, empty when the folder or header is over its limit.
+ * JSON before the folder. bytes is the written size, 0 when the folder or header is over its limit.
  */
 export async function exportFolderNative(root: string, path: string, options: FolderScanOptions, skip: readonly string[], destination: string, open: string, headerLimit: number) {
   const api = folderNative();
@@ -89,10 +107,10 @@ export async function exportFolderNative(root: string, path: string, options: Fo
   // The signal can abort before this call, while the caller was still preparing.
   if (signal?.aborted) cancel();
   try {
-    const pending = api.tfExportFolder(flag, {
+    const pending = whileCopying(flag, api.tfExportFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
-    }, destination, open, headerLimit, options.limitBytes);
+    }, destination, open, headerLimit, options.limitBytes));
     void pending.finally(() => signal?.aborted ? rm(destination, { force: true }) : undefined).catch(() => {});
     const result = await Promise.race([pending, stopped]);
     const { scan } = result;
@@ -139,6 +157,50 @@ export async function planNative(request: PlanRequest, entries: TransferFolderEn
   return { items, dirs: result.dirs };
 }
 
+export interface ApplyHost {
+  undoDirectory(): string;
+  backup(index: number, record: { path: string; backup: string; mtime: number; mode: number }): void;
+  unbackup(index: number): void;
+}
+
+/**
+ * Write the assessed entries natively. The walk returns after each backup copy so its undo row is saved before the file
+ * is overwritten. Returns '' or an error code and the destination for each item.
+ */
+export async function applyNative(request: { workRoot: string; root: string; platform: number; pathLimit: number; source: string; blobStart: number; dirs: string[]; items: ApplyItem[] }, host: ApplyHost) {
+  const api = folderNative();
+  const flag = new api.PruvCancel();
+  const job = api.tfApplyBegin(request.workRoot, request.root, request.platform, request.pathLimit, request.source, request.blobStart, request.dirs, request.items);
+  let undo = '', fail = false;
+  for (;;) {
+    const step = await whileCopying(flag, api.tfApplyStep(job, flag, undo, fail));
+    fail = false;
+    if (step.kind === 0) {
+      const { more, next: field } = fieldReader(step.results);
+      const results: { code: string; dest: string }[] = [];
+      while (more()) results.push({ code: field(), dest: field() });
+      return { results, overwritten: step.overwritten };
+    }
+    if (step.kind === 4) throw new Error('write-failed');
+    if (step.kind === 5) throw new Error('cancelled');
+    try {
+      if (step.kind === 1) host.backup(step.index, { path: step.path, backup: `file-${step.index}`, mtime: step.mtime, mode: step.mode });
+      else if (step.kind === 2) undo = host.undoDirectory();
+      else host.unbackup(step.index);
+    } catch (error) {
+      if (step.kind === 3) throw error;
+      fail = true;
+    }
+  }
+}
+
+export async function restoreNative(workRoot: string, undo: string, path: string, backup: string, mtime: number, mode: number, platform: NodeJS.Platform): Promise<void> {
+  const code = await folderNative().tfRestoreFile(workRoot, undo, path, backup, mtime, mode, platformCode(platform));
+  if (code === 1) throw new Error('transfer-invalid-path');
+  if (code === 2) throw new Error('missing-file');
+  if (code) throw new Error('write-failed');
+}
+
 export async function extractNative(source: string, start: number, bytes: number, sha256: string, dest: string): Promise<void> {
   const result = await folderNative().tfExtractBlob({ source, start, bytes, sha256, dest });
   if (result.code === -1) throw new Error('missing-file');
@@ -146,11 +208,11 @@ export async function extractNative(source: string, start: number, bytes: number
   checkIo(result);
 }
 
-/** d folder, f file, x executable file, l outside link, s secret file, p special file. */
-export type SkillRow = 'd' | 'f' | 'x' | 'l' | 's' | 'p';
 interface SkillNative {
+  tfSkillCopyStem(folder: string, computer: string): string;
   tfSkillHash(root: string, limit: number, max: number): Promise<string>;
-  tfSkillCollect(root: string, used: number, limit: number, max: number): Promise<Status & { rows: string }>;
+  tfExportSkills(flag: Stop, roots: string[], names: string[], folders: string[], owners: string[], path: string, open: string,
+    headerLimit: number, byteLimit: number, max: number): Promise<Status & { bytes: number; items: number }>;
 }
 const skillNative = (): SkillNative => checkpoints() as unknown as SkillNative;
 
@@ -159,33 +221,33 @@ export async function skillHashNative(root: string, limitBytes: number, maxEntri
   try { return await skillNative().tfSkillHash(root, limitBytes, maxEntries) || null; } catch { return null; }
 }
 
-const SKILL_SLICE_ROWS = 250;
+export const skillCopyStem = (folder: string, computer: string): string => skillNative().tfSkillCopyStem(folder, computer);
 
-/** Visit the entries of one skill folder in walk order. used is the file size total of the folders already read. */
-export async function skillRowsNative(root: string, used: number, limitBytes: number, maxEntries: number,
-  visit: (kind: SkillRow, path: string, bytes: number) => void): Promise<void> {
-  const result = await skillNative().tfSkillCollect(root, used, limitBytes, maxEntries);
-  if (result.code === -1) throw new Error('transfer-too-large');
-  checkIo(result);
-  // Three NUL-terminated fields per entry. Yield between slices so a large skill does not hold the main thread.
-  const { more, next: field } = fieldReader(result.rows);
-  for (let row = 1; more(); row++) {
-    visit(field() as SkillRow, field(), Number(field()));
-    if (row % SKILL_SLICE_ROWS === 0 && more()) await new Promise<void>(resolve => setImmediate(resolve));
-  }
+/** Selected skill folders in order. names are the SKILL.md names, owners the project names or ''. */
+export interface SkillSources { roots: string[]; names: string[]; folders: string[]; owners: string[] }
+
+/** Walk the folders and write their package in one native call. open is the manifest JSON before the skills. */
+export async function exportSkillsNative(sources: SkillSources, destination: string, open: string, headerLimit: number, byteLimit: number, maxEntries: number) {
+  const api = packageNative();
+  const flag = new api.PruvCancel();
+  const { roots, names, folders, owners } = sources;
+  const result = await whileCopying(flag, skillNative().tfExportSkills(flag, roots, names, folders, owners, destination, open, headerLimit, byteLimit, maxEntries));
+  if (result.code === -9) throw new Error('transfer-invalid-skill');
+  checkPackage(result);
+  return result;
 }
 
 type PackagePart = Omit<TransferBlob, 'name'>;
 interface PackageNative {
   tfStagePackage(path: string, base: number, blobs: TransferBlob[], dir: string): Promise<Status & { outcomes: number[] }>;
   tfLegacyTheme(path: string): Promise<Status & { legacy: boolean }>;
-  tfHashSources(files: string[], limit: number): Promise<Status & { total: number; blobs: PackagePart[] }>;
-  tfWritePackage(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status>;
+  tfHashSources(flag: Stop, files: string[], limit: number): Promise<Status & { total: number; blobs: PackagePart[] }>;
+  tfWritePackage(flag: Stop, path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status>;
   tfSweepPackages(root: string, keep: number): Status;
   tfStageSmall(path: string, base: number, blobs: TransferBlob[], dir: string): Status & { outcomes: number[] };
   tfHashSmall(files: string[], limit: number): Status & { total: number; blobs: PackagePart[] };
   tfWriteSmall(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Status | null;
-  tfWriteBlobs(flag: Stop, path: string, header: Buffer, files: string[], sizes: number[]): Promise<Status & { shas: string }>;
+  tfWritePatched(flag: Stop, path: string, header: Buffer, files: string[], sizes: number[]): Promise<Status & { shas: string }>;
   PruvCancel: new () => Stop;
 }
 /**
@@ -196,7 +258,7 @@ export const SMALL_PACKAGE = { bytes: 1024 * 1024, files: process.platform === '
 export const packageNative = (): PackageNative => checkpoints() as unknown as PackageNative;
 
 const PACKAGE_ERRORS = ['', 'missing-file', 'hash-mismatch', 'transfer-invalid-file', 'transfer-invalid-size',
-  'transfer-invalid-header', 'transfer-too-large', 'transfer-invalid-directory'];
+  'transfer-invalid-header', 'transfer-too-large', 'transfer-invalid-directory', 'cancelled'];
 /** Negative codes are package rules. Positive codes are file errors worded like Node's. */
 export function checkPackage({ code, why }: Status, destination?: string): void {
   if (!code) return;
@@ -213,10 +275,28 @@ export function checkPackage({ code, why }: Status, destination?: string): void 
   throw error;
 }
 
-/** Write the header and then the file contents to a new file. Returns 64 hex sha256 characters per file. */
-export async function writeBlobsNative(path: string, header: Buffer, files: readonly { abs: string; blob: TransferBlob }[]): Promise<string> {
+/**
+ * Write the header and the file contents to a new file, then fill each sha256 placeholder of the header in place.
+ * Returns 64 hex sha256 characters per file.
+ */
+export async function writePatchedNative(path: string, header: Buffer, files: readonly { abs: string; blob: TransferBlob }[]): Promise<string> {
   const api = packageNative();
-  const result = await api.tfWriteBlobs(new api.PruvCancel(), path, header, files.map(file => file.abs), files.map(file => file.blob.bytes));
+  const flag = new api.PruvCancel();
+  const result = await whileCopying(flag, api.tfWritePatched(flag, path, header, files.map(file => file.abs), files.map(file => file.blob.bytes)));
   checkPackage(result);
   return result.shas;
+}
+
+/** Hash package sources on the thread pool. */
+export async function hashSourcesNative(files: string[], limit: number) {
+  const api = packageNative();
+  const flag = new api.PruvCancel();
+  return whileCopying(flag, api.tfHashSources(flag, files, limit));
+}
+
+/** Write a finished package on the thread pool. */
+export async function writePackageNative(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status> {
+  const api = packageNative();
+  const flag = new api.PruvCancel();
+  return whileCopying(flag, api.tfWritePackage(flag, path, header, files, blobs));
 }

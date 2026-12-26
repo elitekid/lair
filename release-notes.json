@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "내보내기 중에 앱을 끝내도 남은 복사가 끝나길 기다리지 않고 바로 종료합니다.",
+        "en": "Quitting during an export no longer waits for the rest of the copy."
+      }
+    ]
   },
   "versions": [
     {

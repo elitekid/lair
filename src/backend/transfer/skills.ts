@@ -14,7 +14,7 @@ import { withinPath } from '../path-compare';
 import { matchesQuery } from '../requests/ai-result';
 import type { SkillRequests } from '../requests/skills';
 import { entryPathValid, extractBlob } from './folder';
-import { skillHashNative, skillRowsNative } from './native';
+import { skillCopyStem, skillHashNative, type SkillSources } from './native';
 import { plainFileName, SKILL_ENTRIES_MAX, SKILLS_MAX } from './schema';
 
 export type TransferSkillEngine = 'claude' | 'codex';
@@ -34,7 +34,6 @@ export interface TransferSkillDeps {
   homes?: { claude: string; codex: string };
 }
 
-const PLACEHOLDER_SHA = '0'.repeat(64);
 const SKILL_NAME_HEAD = 16 * 1024;
 
 /* Hashing */
@@ -48,12 +47,6 @@ export function skillContentHash(entries: readonly TransferSkillEntry[], shaOf: 
   return hash.digest('hex');
 }
 
-/** Sender render recomputes each skill's contentHash after blob sha256 values are available. */
-export function finalizeSkillHashes(skills: readonly TransferSkill[], blobs: readonly TransferBlob[]): void {
-  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
-  for (const skill of skills) skill.contentHash = skillContentHash(skill.entries, name => sha.get(name) ?? '');
-}
-
 /**
  * Hash destination folders, skipping links and special files as on the sender. Return null for oversized folders and treat them as different.
  * The native walk hashes the same lines as skillContentHash.
@@ -61,13 +54,6 @@ export function finalizeSkillHashes(skills: readonly TransferSkill[], blobs: rea
 const folderHash = (root: string, limitBytes: number): Promise<string | null> => skillHashNative(root, limitBytes, SKILL_ENTRIES_MAX);
 
 /* Sender */
-
-export interface CollectedSkills {
-  skills: TransferSkill[];
-  /** File to include. writeFolderBlobs fills the blob's sha256 placeholder. */
-  files: Array<{ abs: string; blob: TransferBlob }>;
-  totalBytes: number;
-}
 
 /** Read the name line from SKILL.md front matter or use the folder name if missing or unreadable. */
 async function skillName(skillMd: string, fallback: string): Promise<string> {
@@ -88,19 +74,15 @@ async function skillName(skillMd: string, fallback: string): Promise<string> {
 }
 
 /**
- * Recursively read selected skill folders one at a time. Require real directories containing SKILL.md directly under a parent named skills
- * to prevent arbitrary remote folder reads. Exclude links as outside-link and devices or sockets as special. Throw above limitBytes.
- * Login and secret filenames are excluded at every depth by the native walk, which lists names without reading values.
+ * Check the selected skill folders for export. Require real directories containing SKILL.md directly under a parent named skills
+ * to prevent arbitrary remote folder reads. The native walk reads them.
  */
-export async function collectSkills(deps: Pick<TransferSkillDeps, 'projects'>, selection: Extract<TransferSelection, { kind: 'skills' }>, limitBytes: number): Promise<CollectedSkills> {
+export async function skillSources(deps: Pick<TransferSkillDeps, 'projects'>, selection: Extract<TransferSelection, { kind: 'skills' }>): Promise<SkillSources> {
   const folders = [...new Set(selection.folders)];
   if (!folders.length || folders.length > SKILLS_MAX) throw new Error('transfer-invalid-skill');
-  const skills: TransferSkill[] = [];
-  const files: CollectedSkills['files'] = [];
+  const sources: SkillSources = { roots: [], names: [], folders: [], owners: [] };
   const names = new Set<string>();
-  let offset = 0;
-  let total = 0;
-  for (const [index, given] of folders.entries()) {
+  for (const given of folders) {
     if (typeof given !== 'string' || given.includes('\0') || !isAbsolute(given)) throw new Error('transfer-invalid-skill');
     const path = resolve(given);
     const folderName = basename(path);
@@ -108,27 +90,15 @@ export async function collectSkills(deps: Pick<TransferSkillDeps, 'projects'>, s
     names.add(folderName.toLowerCase());
     const root = await lstat(path).catch(() => null);
     if (!root?.isDirectory() || root.isSymbolicLink()) throw new Error('transfer-invalid-skill');
-    const entries: TransferSkillEntry[] = [];
-    const excluded: TransferSkill['excluded'] = [];
-    let count = 0;
-    await skillRowsNative(path, total, limitBytes, SKILL_ENTRIES_MAX, (kind, rel, bytes) => {
-      if (kind === 'd') entries.push({ path: rel, type: 'dir', bytes: 0, executable: false });
-      else if (kind === 'l') excluded.push({ path: rel, reason: 'outside-link' });
-      else if (kind === 's') excluded.push({ path: rel, reason: 'secret' });
-      else if (kind === 'p') excluded.push({ path: rel, reason: 'special' });
-      else {
-        total += bytes;
-        const blob: TransferBlob = { name: `s${index}f${count++}`, offset, bytes, sha256: PLACEHOLDER_SHA };
-        offset += bytes;
-        files.push({ abs: join(path, rel), blob });
-        entries.push({ path: rel, type: 'file', bytes, executable: kind === 'x', blob: blob.name });
-      }
-    });
-    if (!entries.some(entry => entry.path === 'SKILL.md' && entry.type === 'file')) throw new Error('transfer-invalid-skill');
     const owner = deps.projects().filter(project => withinPath(project.path, path, false)).sort((a, b) => b.path.length - a.path.length)[0];
-    skills.push({ name: await skillName(join(path, 'SKILL.md'), folderName), folderName, ...(owner ? { projectName: owner.name } : {}), contentHash: PLACEHOLDER_SHA, entries, excluded });
+    sources.roots.push(path);
+    sources.folders.push(folderName);
+    // Only a regular file is opened: a FIFO would block, and the native walk rejects such a folder afterwards.
+    const manual = join(path, 'SKILL.md');
+    sources.names.push((await lstat(manual).catch(() => null))?.isFile() ? await skillName(manual, folderName) : folderName);
+    sources.owners.push(owner?.name ?? '');
   }
-  return { skills, files, totalBytes: total };
+  return sources;
 }
 
 /** Maximum candidate skill folders to read. */
@@ -242,11 +212,9 @@ function registeredName(deps: Pick<TransferSkillDeps, 'projects'> & Partial<Pick
 
 /** Use '<name>-from-<safe sender>' with up to 32 ASCII letters, digits, dots, underscores or hyphens for the sender. Append numbers for collisions and limit the result to 128 characters. */
 export function copySkillFolderName(folderName: string, computer: string, taken: (name: string) => boolean): string {
-  const safe = computer.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 32).replace(/[-._]+$/, '') || 'computer';
-  const suffix = `-from-${safe}`;
-  const base = folderName.slice(0, 128 - suffix.length - 4).replace(/[. ]+$/, '');
-  let name = `${base}${suffix}`;
-  for (let n = 2; taken(name) && n < 100; n++) name = `${base}${suffix}-${n}`;
+  const stem = skillCopyStem(folderName, computer);
+  let name = stem;
+  for (let n = 2; taken(name) && n < 100; n++) name = `${stem}-${n}`;
   return name;
 }
 

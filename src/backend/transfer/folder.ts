@@ -1,21 +1,15 @@
 // Folder packages support sender scans and writing plus receiver assessment, extraction and undo.
 // Keep this module independent of notes, boards, package.ts and requests.ts for reuse by skills and MCP.
 // Worker scans and asynchronous writes use lstat and lexical resolution to avoid following links.
-import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
-import type { FileHandle } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
 import type { TransferBlob, TransferChoice, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolder, TransferFolderEntry, TransferManifest } from '../../shared/requests/transfer-package';
-import { piecePlanNative, platformCode, restoreLocationNative } from '../checkpoint-native';
-import { copyTemplate, exportFolderNative, extractNative, folderNative, planNative, resolveNative, writeBlobsNative, type FolderPlanItem, type FolderScanOptions } from './native';
+import { platformCode } from '../checkpoint-native';
+import { applyNative, copyTemplate, exportFolderNative, extractNative, folderNative, planNative, resolveNative, restoreNative, writePatchedNative, type FolderPlanItem, type FolderScanOptions } from './native';
 export type { FolderPlanItem, FolderScanOptions };
 
 /** Default exclusions omit directories with these names at any depth. */
 export const FOLDER_DEFAULT_EXCLUDED: readonly string[] = ['node_modules', '.lair-worktrees', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', '__pycache__', '.venv', 'target', '.gradle', 'DerivedData'];
 const WINDOWS_PATH_LIMIT = 260;
-const apiOf = (platform: NodeJS.Platform) => (platform === 'win32' ? win32 : posix);
 const COMPUTER_NAME_LIMIT = 64;
 const UNNAMED_COMPUTER = 'computer';
 
@@ -35,40 +29,28 @@ export function linkInside(dir: string, target: string, windows: boolean): boole
 /** File to include. writeFolderBlobs replaces the blob's sha256 placeholder during writing. */
 export type FolderBlobFile = { abs: string; blob: TransferBlob };
 
-async function writeAt(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
-  for (let done = 0; done < buffer.length;) done += (await handle.write(buffer, done, buffer.length - done, position + done)).bytesWritten;
-}
-
 /**
  * Write a folder's package to destination, which must not exist. Reject intermediate links. bytes is 0 when the folder or its
  * header is over the limit and nothing was written; scan then holds per-subfolder sizes so the UI can offer a selection.
  * prefix is the manifest JSON before the folder. Throw on interruption or error and leave cleanup to the caller.
  */
 export async function writeFolderPackage(workRoot: string, path: string, options: FolderScanOptions, destination: string, prefix: string, headerLimit: number): Promise<{ bytes: number; itemCount: number; scan: TransferFolderScan }> {
-  const { scan: found, header, items } = await exportFolderNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED, destination, prefix, headerLimit);
+  const { scan: found, bytes, items } = await exportFolderNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED, destination, prefix, headerLimit);
   const { rootName, subfolders, gitBytes } = found;
   const scan: TransferFolderScan = {
     rootName, totalBytes: found.total, fileCount: found.count, limitBytes: options.limitBytes, subfolders,
     rootFiles: { bytes: found.rootBytes, files: found.rootFiles }, gitBytes: gitBytes < 0 ? null : gitBytes,
   };
-  if (!header.length) return { bytes: 0, itemCount: 0, scan };
-  const output = await open(destination, 'r+');
-  try { await writeAt(output, header, 0); } finally { await output.close(); }
-  return { bytes: header.length + found.total, itemCount: items, scan };
+  return { bytes, itemCount: bytes ? items : 0, scan };
 }
 
 /**
- * Write the header bytes from render(), append file contents in order and rewrite the header in place with sha256 values.
+ * Write the header, append file contents in order and fill the header's sha256 placeholders in place.
  * Fixed 64-character hashes preserve header length and allow a single read. Throw on error and leave cleanup to the caller.
  */
-export async function writeFolderBlobs(destination: string, files: FolderBlobFile[], render: () => Buffer): Promise<void> {
-  const first = render();
-  const shas = await writeBlobsNative(destination, first, files);
+export async function writeFolderBlobs(destination: string, files: FolderBlobFile[], header: Buffer): Promise<void> {
+  const shas = await writePatchedNative(destination, header, files);
   files.forEach(({ blob }, index) => { blob.sha256 = shas.slice(index * 64, index * 64 + 64); });
-  const last = render();
-  if (last.length !== first.length) throw new Error('transfer-invalid-header');
-  const output = await open(destination, 'r+');
-  try { await writeAt(output, last, 0); } finally { await output.close(); }
 }
 
 /* Receiver package validation */
@@ -130,47 +112,6 @@ export function copyFileName(name: string, computer: string, language: string): 
   return folderNative().tfCopyFileName(name, computer, copyTemplate(language), COMPUTER_NAME_LIMIT, UNNAMED_COMPUTER);
 }
 
-function copyDestinationBad(root: string, dest: string, platform: NodeJS.Platform): boolean {
-  return folderNative().tfCopyDestinationBad(root, dest, platformCode(platform), WINDOWS_PATH_LIMIT);
-}
-
-/**
- * Detect case insensitivity by changing the case of a name in the nearest existing folder and comparing lstat dev and ino in that folder.
- * If no suitable entry exists, try a temporary file. Fall back to OS defaults if unknown. Simulated OS checks skip the real filesystem.
- */
-async function caseInsensitiveAt(start: string, platform: NodeJS.Platform): Promise<boolean> {
-  const fallback = platform === 'darwin' || platform === 'win32';
-  if (platform !== process.platform) return fallback;
-  const api = apiOf(platform);
-  let dir = start;
-  let own = await lstat(dir).catch(() => null);
-  while (!own) {
-    const up = api.dirname(dir);
-    if (up === dir) return fallback;
-    dir = up;
-    own = await lstat(dir).catch(() => null);
-  }
-  if (!own.isDirectory()) return fallback;
-  const swap = (text: string) => text.replace(/\p{L}/gu, ch => { const other = ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase(); return other.length === ch.length ? other : ch; });
-  // Probe inside dir because it may be a volume root with different filesystem behavior from its parent.
-  for (const name of await readdir(dir).catch(() => [] as string[])) {
-    const swapped = swap(name);
-    if (swapped === name) continue;
-    const first = await lstat(api.join(dir, name)).catch(() => null);
-    if (!first) continue;
-    const other = await lstat(api.join(dir, swapped)).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : undefined));
-    if (other === undefined) return fallback;
-    return other !== null && other.ino !== 0 && other.dev === first.dev && other.ino === first.ino;
-  }
-  const stem = randomUUID().slice(0, 8);
-  const probe = api.join(dir, `.lair-case-${stem}`);
-  try {
-    await (await open(probe, 'wx', 0o600)).close();
-    try { return (await lstat(api.join(dir, `.LAIR-CASE-${stem.toUpperCase()}`)).catch(() => null)) !== null; }
-    finally { await rm(probe, { force: true }).catch(() => undefined); }
-  } catch { return fallback; }
-}
-
 /**
  * Assess without writing. Include files, links and blocked empty directories in items. Create eligible directories during extraction.
  * For a destination problem show statuses against a valid default location when available. requests blocks extraction.
@@ -181,9 +122,9 @@ export async function planFolder(manifest: TransferManifest, input: FolderPlanIn
   const platform = input.platform ?? process.platform;
   const { target, base } = await resolveNative(input.workRoot, input.target, folder.rootName, platform, true);
   if (base === null) return { target, items: [], dirs: [], base };
-  const insensitive = await caseInsensitiveAt(base, platform);
+  // The native planner probes case sensitivity unless another OS is simulated.
   const { items, dirs } = await planNative({
-    root: base, platform: platformCode(platform), insensitive, computer: input.computerName, template: copyTemplate(input.language),
+    root: base, platform: platformCode(platform), insensitive: false, probe: platform === process.platform, computer: input.computerName, template: copyTemplate(input.language),
     nameLimit: COMPUTER_NAME_LIMIT, pathLimit: WINDOWS_PATH_LIMIT, unnamed: UNNAMED_COMPUTER,
   }, folder.entries, manifest.blobs);
   return { target, items, dirs, base };
@@ -214,106 +155,32 @@ export interface FolderApplyResult {
   overwritten: boolean;
 }
 
-/** Create directories below the destination. Existing components must be directories without links. */
-async function ensureDirectory(root: string, path: string, platform: NodeJS.Platform, made: Set<string>): Promise<void> {
-  if (made.has(path)) return;
-  const plan = piecePlanNative(path, root, platform);
-  if (!plan.valid) throw new Error('write-failed');
-  // Trust root and its ancestors. Check and create only descendants.
-  for (const piece of plan.pieces) {
-    if (made.has(piece)) continue;
-    const found = await lstat(piece).catch(() => null);
-    if (!found) await mkdir(piece, { mode: 0o755 });
-    else if (!found.isDirectory()) throw new Error('write-failed');
-    made.add(piece);
-  }
-}
-
 /** Apply assessed entries using choices keyed by preview key, defaulting when absent. Continue after individual failures. */
 export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, choices: Map<string, TransferChoice>, input: FolderApplyInput): Promise<FolderApplyResult> {
   const platform = input.platform ?? process.platform;
-  const api = apiOf(platform);
   if (!plan.base || plan.target.problem) throw new Error('transfer-invalid-target');
-  const root = plan.base;
   const blobs = new Map(manifest.blobs.map(blob => [blob.name, blob]));
-  const result: FolderApplyResult = { counts: { create: 0, copy: 0, skip: 0, overwrite: 0, append: 0 }, items: [], overwritten: false };
-  const made = new Set<string>();
-  let backups = 0;
-  await ensureDirectory(input.workRoot, root, platform, made);
-  // Fail before writing files if empty folder creation fails. Retain the package for retry.
-  for (const dir of plan.dirs) { await ensureDirectory(root, dir, platform, made); result.counts.create++; }
-  for (const item of plan.items) {
-    const { preview, entry } = item;
+  const result: FolderApplyResult = { counts: { create: plan.dirs.length, copy: 0, skip: 0, overwrite: 0, append: 0 }, items: [], overwritten: false };
+  const chosen: TransferChoice[] = [];
+  const items = plan.items.map(({ preview, entry, dest, copyName }) => {
     const choice = choices.get(preview.key) ?? preview.defaultChoice;
-    if (choice === 'skip') { result.counts.skip++; result.items.push({ key: preview.key, choice, localId: null }); continue; }
-    let temp: string | undefined;
-    let backupIndex: number | undefined;
-    let backupPath: string | undefined;
-    try {
-      let dest = item.dest;
-      const directory = api.dirname(dest);
-      await ensureDirectory(root, directory, platform, made);
-      if (choice === 'copy') {
-        const stem = (name: string, n: number) => { const dot = name.lastIndexOf('.'); const at = dot > 0 ? dot : name.length; return `${name.slice(0, at)} ${n}${name.slice(at)}`; };
-        dest = api.join(directory, item.copyName);
-        if (copyDestinationBad(root, dest, platform)) throw new Error('write-failed');
-        for (let n = 2; await lstat(dest).catch(() => null); n++) {
-          dest = api.join(directory, stem(item.copyName, n));
-          if (copyDestinationBad(root, dest, platform)) throw new Error('write-failed');
-        }
-      }
-      if (entry.type === 'link') {
-        if (platform === 'win32' || await lstat(dest).catch(() => null)) throw new Error('write-failed');
-        await symlink(entry.linkTarget ?? '', dest);
-      } else {
-        const blob = blobs.get(entry.blob ?? '');
-        if (!blob) throw new Error('missing-file');
-        const previous = choice === 'overwrite' ? await lstat(dest).catch(() => null) : null;
-        if (choice === 'overwrite' && previous && !previous.isFile()) throw new Error('write-failed');
-        if (choice !== 'overwrite' && await lstat(dest).catch(() => null)) throw new Error('write-failed');
-        if (previous) {
-          backupIndex = ++backups;
-          const name = `file-${backupIndex}`;
-          backupPath = api.join(input.undoDirectory(), name);
-          await copyFile(dest, backupPath, constants.COPYFILE_EXCL);
-          input.backup(backupIndex, { path: dest, backup: name, mtime: Math.floor(previous.mtimeMs), mode: previous.mode & 0o777 });
-        }
-        temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
-        await extractBlob(input.packageFile, input.blobStart + blob.offset, blob.bytes, blob.sha256, temp);
-        if (platform !== 'win32') await chmod(temp, entry.executable ? 0o755 : 0o644);
-        await utimes(temp, entry.mtime / 1000, entry.mtime / 1000);
-        await rename(temp, dest);
-        temp = undefined;
-        if (previous) result.overwritten = true;
-      }
-      result.counts[choice]++;
-      result.items.push({ key: preview.key, choice, localId: dest });
-    } catch (error) {
-      if (temp) await rm(temp, { force: true }).catch(() => undefined);
-      if (backupIndex !== undefined) { input.unbackup(backupIndex); if (backupPath) await rm(backupPath, { force: true }).catch(() => undefined); }
-      const code = error instanceof Error ? error.message : '';
-      result.items.push({ key: preview.key, choice, localId: null, errorCode: code === 'hash-mismatch' || code === 'missing-file' ? code : 'write-failed' });
-    }
-  }
+    chosen.push(choice);
+    const blob = entry.blob ? blobs.get(entry.blob) : undefined;
+    return { dest, copyName, choice, link: entry.type === 'link', target: entry.linkTarget ?? '', blob: blob !== undefined,
+      offset: blob?.offset ?? 0, bytes: blob?.bytes ?? 0, sha256: blob?.sha256 ?? '', mtime: Math.floor(entry.mtime), executable: entry.executable ?? false };
+  });
+  const done = await applyNative({ workRoot: input.workRoot, root: plan.base, platform: platformCode(platform), pathLimit: WINDOWS_PATH_LIMIT,
+    source: input.packageFile, blobStart: input.blobStart, dirs: plan.dirs, items }, input);
+  done.results.forEach(({ code, dest }, index) => {
+    const choice = chosen[index], key = plan.items[index].preview.key;
+    if (code) result.items.push({ key, choice, localId: null, errorCode: code as 'missing-file' | 'hash-mismatch' | 'write-failed' });
+    else { result.counts[choice]++; result.items.push({ key, choice, localId: choice === 'skip' ? null : dest }); }
+  });
+  result.overwritten = done.overwritten;
   return result;
 }
 
 /** Restore one overwritten file from backup. Reject recorded paths outside the working root or through links. Preserve newly created files. */
 export async function restoreFolderFile(workRoot: string, undoDirectory: string, record: FolderUndoRecord, platform: NodeJS.Platform = process.platform): Promise<void> {
-  const api = apiOf(platform);
-  if (!restoreLocationNative(workRoot, record.path, record.backup, platform)) throw new Error('transfer-invalid-path');
-  const source = api.join(undoDirectory, record.backup);
-  if (!(await lstat(source).catch(() => null))?.isFile()) throw new Error('missing-file');
-  const directory = api.dirname(record.path);
-  await ensureDirectory(workRoot, directory, platform, new Set());
-  const current = await lstat(record.path).catch(() => null);
-  if (current && !current.isFile()) throw new Error('transfer-invalid-path');
-  const temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
-  try {
-    await copyFile(source, temp, constants.COPYFILE_EXCL);
-    if (platform !== 'win32') await chmod(temp, record.mode);
-    await utimes(temp, record.mtime / 1000, record.mtime / 1000);
-    await rename(temp, record.path);
-  } catch (error) { await rm(temp, { force: true }).catch(() => undefined); throw error; }
-  await rm(source, { force: true });
+  return restoreNative(workRoot, undoDirectory, record.path, record.backup, Math.floor(record.mtime), record.mode, platform);
 }

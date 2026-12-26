@@ -10,7 +10,7 @@ mod path {
 }
 pub use crypto::{Sha256, sha256_begin, sha256_finish, sha256_update};
 pub use filesystem::{
-    Cancel, Entry, Info, WriteFile, basename, cancelled, close_write, create_new_mode, dirname, interrupted,
+    Cancel, Entry, Info, WriteFile, basename, cancelled, share_cancel, close_write, create_new_mode, dirname, interrupted,
     is_windows, join, last_os_error, lstat, mkdir_mode, new_cancel, open_read, pread_into, read_next, readdir, realpath,
     rename_replace, resolve, stat, temp_suffix, write_all,
 };
