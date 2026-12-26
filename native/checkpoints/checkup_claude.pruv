@@ -17,12 +17,12 @@ fn cw_names_state(state: i64) -> CwNames ! alloc {
 // mode: 0 value, 1 value or ], 2 key or }, 3 key, 4 colon, 5 comma or close, 6 after the top value.
 // token: 0 none, 1 string, 2 escape, 3 \u digits, 4 literal (word 0 true, 1 false, 2 null), 5 number.
 // stack holds role * 2 + 1 for an open object and role * 2 for an open array.
-struct CwLex { role: i64, mode: i64, token: i64, step: i64, word: i64, is_key: bool, keep: bool, stack: [u8], key: [u8], folder: String, found: Vec<String>, listed: HashMap<String, bool> }
+struct CwLex { role: i64, mode: i64, token: i64, step: i64, word: i64, is_key: bool, keep: bool, stack: [u8], key: [u8], folder: String, found: Vec<String>, listed: HashMap<String, bool>, seen_user: HashMap<String, bool>, seen_found: HashMap<String, bool> }
 
 fn cw_lex_new() -> CwLex ! alloc {
   let stack: [u8] = alloc(0,0);
   let key: [u8] = alloc(0,0);
-  return CwLex { role: 1, mode: 0, token: 0, step: 0, word: 0, is_key: false, keep: false, stack: move stack, key: move key, folder: string_new(), found: vec_new::<String>(), listed: map_new::<String, bool>() };
+  return CwLex { role: 1, mode: 0, token: 0, step: 0, word: 0, is_key: false, keep: false, stack: move stack, key: move key, folder: string_new(), found: vec_new::<String>(), listed: map_new::<String, bool>(), seen_user: map_new::<String, bool>(), seen_found: map_new::<String, bool>() };
 }
 
 fn cw_top_role(s: CwLex) -> i64 {
@@ -59,6 +59,16 @@ fn cw_commit(inout s: CwLex, inout out: CwNames) -> () ! alloc {
   if len(out.ends) < MAX_LEN { out.ends = vec_push::<i64>(move out.ends,end); }
 }
 
+// Callers count distinct names, so a repeated one is not stored again.
+fn cw_unique(inout seen: HashMap<String, bool>, inout list: Vec<String>, name: str) -> () ! alloc {
+  if let Some(found) = map_get::<String, bool>(seen,name) { return; }
+  if len(seen) < MAX_LEN {
+    let key: String = string_from(name);
+    seen = map_insert::<String, bool>(move seen,move key,true);
+  }
+  cw_push(inout list,string_from(name));
+}
+
 fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
   s.token = 0;
   s.mode = 4;
@@ -78,6 +88,7 @@ fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
   if parent == 1 {
     if string_eq(name,"mcpServers") {
       out.user = vec_new::<String>();
+      s.seen_user = map_new::<String, bool>();
       s.role = 2;
     } else if string_eq(name,"projects") {
       out.projects = vec_new::<String>();
@@ -87,18 +98,20 @@ fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
       s.role = 3;
     }
   } else if parent == 2 {
-    cw_push(inout out.user,move name);
+    cw_unique(inout s.seen_user,inout out.user,name);
   } else if parent == 3 {
     s.folder = move name;
     s.found = vec_new::<String>();
+    s.seen_found = map_new::<String, bool>();
     s.role = 4;
   } else if parent == 4 {
     if string_eq(name,"mcpServers") {
       s.found = vec_new::<String>();
+      s.seen_found = map_new::<String, bool>();
       s.role = 5;
     }
   } else if parent == 5 {
-    cw_push(inout s.found,move name);
+    cw_unique(inout s.seen_found,inout s.found,name);
   }
 }
 

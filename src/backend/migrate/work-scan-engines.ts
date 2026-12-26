@@ -47,16 +47,18 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
   try { await work(scanner); } finally { context.signal.removeEventListener('abort', abort); }
 }
 
-/** Walk steps share libuv's thread pool with the app's own file work. Leave one of its four threads to that work. */
-const STEPS_PARALLEL = 3;
-let stepping = 0;
+/** Walk steps and folder inspections of every scan share libuv's thread pool with the app's own file work. Together they leave one of its four threads to that work. */
+const POOL_SLOTS = 3;
+let pooling = 0;
 const waiting: Array<() => void> = [];
 
-async function step(walk: ScanWalk): Promise<ScanSlice> {
-  while (stepping >= STEPS_PARALLEL) await new Promise<void>(resolve => { waiting.push(resolve); });
-  stepping++;
-  try { return await walk.step(); } finally { stepping--; waiting.shift()?.(); }
+export async function pooled<T>(job: () => Promise<T>): Promise<T> {
+  while (pooling >= POOL_SLOTS) await new Promise<void>(resolve => { waiting.push(resolve); });
+  pooling++;
+  try { return await job(); } finally { pooling--; waiting.shift()?.(); }
 }
+
+const step = (walk: ScanWalk): Promise<ScanSlice> => pooled(() => walk.step());
 
 /** Run a walk to its end, charging each slice to the budget before using it. */
 async function drain(walk: ScanWalk, context: ScanContext): Promise<string[]> {
