@@ -253,7 +253,7 @@ function waitingOf(session: Session, turnId?: string): Delegation[] {
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Delegations whose held result the user resumed, in memory only. A run that ends without taking it must not hold it again,
-   * also when a returned steer has put it back as a new queue item. */
+   * also when a returned steer has put it back as a new queue item. A new registration ends the mark. */
   private readonly resumed = new Set<string>();
 
   constructor(private readonly deps: BatchDeps) {}
@@ -272,6 +272,12 @@ export class DeliveryBatches {
   ended(session: Session, ids: ReadonlySet<string>, heldItems: string[]): void {
     for (const id of ids) this.resumed.delete(id);
     for (const itemId of heldItems) this.announceHeld(session, itemId);
+  }
+
+  /** Queue a delegation again with news, such as a correction. A resume of the earlier entry does not cover it. */
+  queueNews(session: Session, id: string, state: QueuedState, reason?: string, i18n?: WireText): void {
+    this.resumed.delete(id);
+    queueDelivery(session, [id], state, reason, i18n);
   }
 
   /** Mark a finished delegation and check its batch. The calling finish function handles persistence, notification, steering and new requests after queueing. */
@@ -387,7 +393,7 @@ export class DeliveryBatches {
     // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
     const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
     const hold = budgetHold ?? (ended ? queueHoldAfter(ended, waiting) : undefined);
-    for (const item of items) delete item.deliveryWait;
+    for (const item of items) { delete item.deliveryWait; this.resumed.delete(item.id); }
     const before = session.queue?.length ?? 0;
     queueDelivery(session, items.map(item => item.id), hold ? 'held' : 'pending', hold?.text, hold?.i18n, !budgetHold && waiting ? ended?.recovery?.origin ?? ended?.id : undefined);
     // Notify only for newly created held entries. Already queued IDs add no entry.

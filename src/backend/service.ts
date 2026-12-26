@@ -2885,7 +2885,7 @@ export class SessionService {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
     if (item.status === 'interrupted') item.restartNotice = true;
     const running = Boolean(this.steering(session));
-    queueDelivery(session, [item.id], running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
+    this.deliveryBatches.queueNews(session, item.id, running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
     return running;
   }
