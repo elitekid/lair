@@ -248,7 +248,8 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
           if (request.kind === 'runner-register') {
             if (typeof request.on !== 'boolean') throw new WireError(wire('wireWork.schedule.runnerOnInvalid'));
             await host.handle({ kind: 'host-options', openAtLogin: request.on });
-          }
+          // The cached status still has the login item switch from before the user changed it in the OS settings.
+          } else await host.handle({ kind: 'status' });
           const { openAtLogin, loginMethod } = host.status.host;
           return { openAtLogin, loginMethod,
             ...(request.kind === 'runner-register' && openAtLogin !== request.on ? { outcome: 'failed' } : {}) };
