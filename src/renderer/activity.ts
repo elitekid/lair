@@ -62,6 +62,17 @@ function hiddenEntry(turn: Turn, entry: Activity): boolean {
 }
 const approvalSuffix = (status: 'pending' | 'accepted' | 'declined' | 'expired') => t(`workGit.act.approval.${status}`);
 
+/** Older Antigravity records keep "call_mcp_tool server.tool". Show them as new records without rewriting them. */
+function unwrapped(activity: Activity): Activity {
+  const called = activity.kind === 'tool' ? /^call_mcp_tool (\S+)$/.exec(activity.title)?.[1] : undefined;
+  if (!called) return activity;
+  const tool = /^lair_app\.([a-z_]+)$/.exec(called)?.[1];
+  const key = `wireWork.activity.appTool.${tool}`;
+  const names = { suffixKo: '', suffixEn: '' };
+  const titleI18n = tool === 'run_app_action' ? wire('wireWork.activity.runAppAction', names) : tool && wireText.has(key) ? { key } : undefined;
+  return { ...activity, title: called, ...(titleI18n ? { titleI18n } : {}) };
+}
+
 /** Show only the browser tool name. Use the same transport dictionary for older entries without keys. */
 function browserToolName(activity: Activity): string | undefined {
   if (activity.kind !== 'tool') return undefined;
@@ -239,7 +250,8 @@ export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undef
     const text = agents.length === 1 ? t('workGit.act.live.subOne', { recent }) : t('workGit.act.live.subMany', { n: agents.length, recent });
     return result(text);
   }
-  const running = [...list].reverse().find(entry => TOOL_KINDS.has(entry.kind) && activityOutcome(entry) === 'running');
+  const latest = [...list].reverse().find(entry => TOOL_KINDS.has(entry.kind) && activityOutcome(entry) === 'running');
+  const running = latest && unwrapped(latest);
   if (running && simple && noFolder) return result(simpleProgressLabel(running, list));
   if (running?.kind === 'command' && simple) return result(simpleToolLabel(running));
   if (running) {
@@ -450,7 +462,7 @@ function agentMark(agent: NativeAgent): 'ok' | 'failed' | 'running' {
 function toolRow(sessionId: string, turn: Turn, activity: Activity, finished: boolean, state: OpenState | undefined, key: string, preview = false, file?: FileRow): HTMLElement {
   // Use the same predicate for row color. Empty searches are successful. Show MCP errors and denials directly here.
   // The last call (file.last === activity) supplies file row status, approval and body together.
-  const representative = activity;
+  const representative = unwrapped(activity);
   const outcome: ActivityOutcome = activityOutcome(representative);
   const unsettled = finished && outcome === 'running';
   const rowClass = unsettled ? 'unknown' : outcome === 'running' ? 'running' : outcome === 'ok' ? 'done'
@@ -466,13 +478,13 @@ function toolRow(sessionId: string, turn: Turn, activity: Activity, finished: bo
   const suffix = [shellDelegated ? t('workGit.act.shellDelegation', { name: activity.shellDelegation! }) : '', approval && !(approval.auto && approval.status === 'accepted') ? approvalSuffix(approval.status) : '', unsettled ? t('workGit.act.unsettled') : outcome === 'no-result' ? t('workGit.act.noResult') : representative.status === 'declined' && !approval ? t('workGit.act.declined') : '']
     .filter(Boolean).join(' · ');
   if (suffix) row.classList.add('has-suffix');
-  const browser = browserToolName(activity);
-  const name = browser ?? toolLabel(activity);
+  const browser = browserToolName(representative);
+  const name = browser ?? toolLabel(representative);
   const label = node('span', 'tool-item-label', suffix ? `${name} · ${suffix}` : name);
   if (shellDelegated) label.title = t('workGit.act.shellDelegationTip');
   header.append(label);
   const { short, full } = file ? { short: basename(file.path), full: file.path }
-    : browser ? { short: '', full: '' } : shortInput(activity);
+    : browser ? { short: '', full: '' } : shortInput(representative);
   if (short) {
     const input = node('span', 'tool-item-input', short);
     input.title = full;

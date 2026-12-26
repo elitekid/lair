@@ -2,6 +2,7 @@
 // agy-login.ts reads the agy sign-in screen in a hidden PTY.
 import { dirname, relative, isAbsolute, sep } from 'node:path';
 import { APP_MCP_SERVER } from './app-tool-names';
+import { appToolActivityTitle } from './app-action-descriptions';
 import { startAppMcpHttp } from './app-mcp-http';
 import { mkdir, realpath } from 'node:fs/promises';
 import { runCollectedCommand } from './engine-command';
@@ -372,12 +373,14 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
             reply += event.delta;
             input.onEvent({ kind: 'reply', text: reply });
           } else if (event.kind === 'tool') {
-            const title = `${event.name}${event.target ? ` ${event.target}` : ''}`.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+            // agy reaches every MCP tool through call_mcp_tool. Record the called server.tool and label app tools as other engines do.
+            const called = event.name === 'call_mcp_tool' ? event.target : undefined;
+            const title = (called ?? `${event.name}${event.target ? ` ${event.target}` : ''}`).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
             const previous = seen.get(event.id);
             // Keep declined tools marked as such even if agy 1.6.1 later reports ERROR.
             if (previous?.status === 'declined') return;
             const status = event.state === 'done' ? 'completed' : event.state === 'error' ? 'failed' : 'running';
-            emit({ id: event.id, kind: 'tool', status, title, startedAt: previous?.startedAt ?? new Date().toISOString(),
+            emit({ id: event.id, kind: 'tool', status, title, ...appToolActivityTitle(called), startedAt: previous?.startedAt ?? new Date().toISOString(),
               ...(status !== 'running' ? { completedAt: new Date().toISOString() } : {}) });
             if (declinePending && !previous && status === 'running') { declinePending = false; closeDeclined(); }
           }

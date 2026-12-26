@@ -58,7 +58,7 @@ const PROGRESS_STATE: Readonly<Record<string, ProgressState>> = {
   running: 'running', 'waiting-approval': 'running', stopping: 'running', completed: 'done', failed: 'failed', unknown: 'failed', interrupted: 'stopped',
 };
 /** Fields from the last remote-open turn used for progress pushes. */
-export interface ProgressTurn { id: string; status: string; createdAt: string; completedAt?: string; activity?: Array<{ title: string; status: string }>; activityDropped?: number }
+export interface ProgressTurn { id: string; status: string; createdAt: string; completedAt?: string; activity?: Array<{ title: string; titleI18n?: unknown; status: string }>; activityDropped?: number }
 /** Main process PC status. Treat unavailable status (null) as inactive. */
 export interface PcState { windowInFront: boolean; locked: boolean; idleSeconds: number; observedAt: number }
 
@@ -185,7 +185,7 @@ export function buildProgressMessage(input: ProgressInput): Json {
 }
 
 /** Derive progress from the last turn or return null for unknown states. step is the one-line title of the running or last activity. */
-function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState; startedAt: string; updatedAt: string; steps?: number; step?: string } | null {
+function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState; startedAt: string; updatedAt: string; steps?: number; step?: string; stepI18n?: unknown } | null {
   const state = PROGRESS_STATE[turn.status];
   if (!state) return null;
   const list = turn.activity;
@@ -193,7 +193,7 @@ function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState;
   for (let at = (list?.length ?? 0) - 1; at >= 0; at--) if (list![at]!.status === 'running') { current = list![at]; break; }
   const now = new Date().toISOString();
   return { turnId: turn.id, state, startedAt: turn.createdAt, updatedAt: state === 'running' ? now : turn.completedAt ?? now,
-    ...(list ? { steps: list.length + (turn.activityDropped ?? 0) } : {}), ...(current?.title ? { step: clip(current.title) } : {}) };
+    ...(list ? { steps: list.length + (turn.activityDropped ?? 0) } : {}), ...(current?.title ? { step: current.title, stepI18n: current.titleI18n } : {}) };
 }
 
 export interface PushTarget { sessionId: string; turnId?: string; queueItemId?: string; approvalId?: string; delegationId?: string; terminal?: boolean; checksNumber?: number }
@@ -968,7 +968,8 @@ export function createPush(host: PushHost) {
       ? buildProgressMessage({ token, hostId, sessionId, turnId: info.turnId, state: info.state, startedAt: info.startedAt, updatedAt: info.updatedAt,
         ...(info.steps !== undefined ? { steps: info.steps } : {}),
         // Share the current activity title only when content is beyond kind and titles are enabled.
-        ...(info.step && entry.prefs.content !== 'kind' && entry.includeTitle ? { step: info.step } : {}) })
+        // Recorded titles can be raw tool IDs, so render the display key in the device language.
+        ...(info.step && entry.prefs.content !== 'kind' && entry.includeTitle ? { step: clip(wireLocal(info.stepI18n, info.step, entry.language ?? 'ko')) } : {}) })
       : null }) : 0;
     host.log(/* i18n-keep: PC log */ `폰 진행 푸시 · 상태 ${info.state} · 대상 ${to.length}대 · 성공 ${sent}`);
   }
