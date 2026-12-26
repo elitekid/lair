@@ -420,14 +420,17 @@ function httpWire(launch: McpLaunch, url: string): Wire {
       while (!found) {
         const { done, value } = await reader.read();
         if (done) break;
-        text += decoder.decode(value, { stream: true });
-        if (text.length > MAX_LINE * 2) throw new McpFailure('connect', '서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
-        for (let at = text.search(/\r\n|\n|\r/); at >= 0; at = text.search(/\r\n|\n|\r/)) {
-          const sep = text.startsWith('\r\n', at) ? 2 : 1;
-          eat(text.slice(0, at));
-          text = text.slice(at + sep);
+        // text never holds a line break, so only the new chunk has to be searched.
+        let chunk = decoder.decode(value, { stream: true });
+        if (text.length + chunk.length > MAX_LINE * 2) throw new McpFailure('connect', '서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
+        for (let at = chunk.search(/\r\n|\n|\r/); at >= 0; at = chunk.search(/\r\n|\n|\r/)) {
+          const sep = chunk.startsWith('\r\n', at) ? 2 : 1;
+          eat(text + chunk.slice(0, at));
+          text = '';
+          chunk = chunk.slice(at + sep);
           if (found) break;
         }
+        text += chunk;
       }
       if (!found) { eat(text); dispatch(); }
     } catch (error) {

@@ -25,6 +25,11 @@
         "kind": "fixed",
         "ko": "소스에서 직접 만든 Lair 서버 꾸러미에서 'lair host update'와 AI의 앱 기능 검색이 실패하던 문제를 고쳤습니다.",
         "en": "Fixed 'lair host update' and the AI's app-action search failing in Lair server packages built from source."
+      },
+      {
+        "kind": "fixed",
+        "ko": "HTTP로 연결한 MCP 서버의 아주 큰 응답을 읽는 데 오래 걸리던 문제를 고쳤습니다.",
+        "en": "Fixed very large responses from MCP servers connected over HTTP taking a long time to read."
       }
     ]
   },
