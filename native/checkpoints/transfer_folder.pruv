@@ -841,11 +841,23 @@ pub struct TfApplyJob {
 // results holds two NUL-terminated fields per item: '', 'hash-mismatch', 'missing-file' or 'write-failed', and the destination.
 pub struct TfApplyStep { kind: i64, index: i64, path: String, mtime: f64, mode: i64, results: String, overwritten: bool }
 
-pub fn tf_apply_begin(work_root: str, root: str, platform: i64, path_limit: i64, package: str, blob_start: i64, take dirs: Vec<String>, take items: Vec<TfApplyItem>) -> TfApplyJob ! alloc {
+pub fn tf_apply_begin(work_root: str, root: str, platform: i64, path_limit: i64, package: str, blob_start: i64, take dirs: Vec<String>) -> TfApplyJob ! alloc {
   return TfApplyJob { work_root: string_from(work_root), root: string_from(root), platform: platform, path_limit: path_limit,
-    package: string_from(package), blob_start: blob_start, dirs: move dirs, items: move items, made: set_new::<String>(),
+    package: string_from(package), blob_start: blob_start, dirs: move dirs, items: vec_new::<TfApplyItem>(), made: set_new::<String>(),
     at: 0, ready: false, backups: 0, pending: false, pending_dest: string_new(), pending_backup: string_new(),
     codes: string_new(), dests: string_new(), overwritten: false };
+}
+
+// Items arrive in slices, so converting a large folder never holds the calling thread for long.
+pub fn tf_apply_add(inout job: TfApplyJob, take items: Vec<TfApplyItem>) -> i64 ! alloc {
+  for i in 0..len(items) {
+    if i >= len(items) || len(job.items) >= MAX_LEN { break; }
+    let item: ref TfApplyItem = vec_get::<TfApplyItem>(items,i);
+    job.items = vec_push::<TfApplyItem>(move job.items,TfApplyItem { dest: string_from(item.dest), copy_name: string_from(item.copy_name),
+      link: item.link, target: string_from(item.target), choice: string_from(item.choice), blob: item.blob, offset: item.offset,
+      bytes: item.bytes, sha256: string_from(item.sha256), mtime: item.mtime, executable: item.executable });
+  }
+  return len(job.items);
 }
 
 // Creates directories below root. Existing components must be directories without links.

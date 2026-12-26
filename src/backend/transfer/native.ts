@@ -49,7 +49,8 @@ interface FolderNative {
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
   tfPlanFolder(flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { items: string; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
-  tfApplyBegin(workRoot: string, root: string, platform: number, pathLimit: number, source: string, blobStart: number, dirs: string[], items: ApplyItem[]): ApplyJob;
+  tfApplyBegin(workRoot: string, root: string, platform: number, pathLimit: number, source: string, blobStart: number, dirs: string[]): ApplyJob;
+  tfApplyAdd(job: ApplyJob, items: ApplyItem[]): number;
   tfApplyStep(job: ApplyJob, flag: Stop, undo: string, fail: boolean): Promise<ApplyStep>;
   tfRestoreFile(workRoot: string, undo: string, path: string, backup: string, mtime: number, mode: number, platform: number): Promise<number>;
 }
@@ -163,6 +164,8 @@ export interface ApplyHost {
   unbackup(index: number): void;
 }
 
+const APPLY_SLICE = 500;
+
 /**
  * Write the assessed entries natively. The walk returns after each backup copy so its undo row is saved before the file
  * is overwritten. Returns '' or an error code and the destination for each item.
@@ -170,28 +173,36 @@ export interface ApplyHost {
 export async function applyNative(request: { workRoot: string; root: string; platform: number; pathLimit: number; source: string; blobStart: number; dirs: string[]; items: ApplyItem[] }, host: ApplyHost) {
   const api = folderNative();
   const flag = new api.PruvCancel();
-  const job = api.tfApplyBegin(request.workRoot, request.root, request.platform, request.pathLimit, request.source, request.blobStart, request.dirs, request.items);
-  let undo = '', fail = false;
-  for (;;) {
-    const step = await whileCopying(flag, api.tfApplyStep(job, flag, undo, fail));
-    fail = false;
-    if (step.kind === 0) {
-      const { more, next: field } = fieldReader(step.results);
-      const results: { code: string; dest: string }[] = [];
-      while (more()) results.push({ code: field(), dest: field() });
-      return { results, overwritten: step.overwritten };
+  const job = api.tfApplyBegin(request.workRoot, request.root, request.platform, request.pathLimit, request.source, request.blobStart, request.dirs);
+  // Registered for the whole import: a quit between the slices must still cancel the first step.
+  copying.add(flag);
+  try {
+    for (let at = 0; at < request.items.length; at += APPLY_SLICE) {
+      if (at) await new Promise<void>(resolve => setImmediate(resolve));
+      api.tfApplyAdd(job, request.items.slice(at, at + APPLY_SLICE));
     }
-    if (step.kind === 4) throw new Error('write-failed');
-    if (step.kind === 5) throw new Error('cancelled');
-    try {
-      if (step.kind === 1) host.backup(step.index, { path: step.path, backup: `file-${step.index}`, mtime: step.mtime, mode: step.mode });
-      else if (step.kind === 2) undo = host.undoDirectory();
-      else host.unbackup(step.index);
-    } catch (error) {
-      if (step.kind === 3) throw error;
-      fail = true;
+    let undo = '', fail = false;
+    for (;;) {
+      const step = await api.tfApplyStep(job, flag, undo, fail);
+      fail = false;
+      if (step.kind === 0) {
+        const { more, next: field } = fieldReader(step.results);
+        const results: { code: string; dest: string }[] = [];
+        while (more()) results.push({ code: field(), dest: field() });
+        return { results, overwritten: step.overwritten };
+      }
+      if (step.kind === 4) throw new Error('write-failed');
+      if (step.kind === 5) throw new Error('cancelled');
+      try {
+        if (step.kind === 1) host.backup(step.index, { path: step.path, backup: `file-${step.index}`, mtime: step.mtime, mode: step.mode });
+        else if (step.kind === 2) undo = host.undoDirectory();
+        else host.unbackup(step.index);
+      } catch (error) {
+        if (step.kind === 3) throw error;
+        fail = true;
+      }
     }
-  }
+  } finally { copying.delete(flag); }
 }
 
 export async function restoreNative(workRoot: string, undo: string, path: string, backup: string, mtime: number, mode: number, platform: NodeJS.Platform): Promise<void> {
