@@ -1,5 +1,4 @@
-// Check eligibility before deleting projects and imported conversations created by a migration run. The order of
-// items and checks is in native/checkpoints/work_undo.pruv; this reads the app state one fact at a time.
+// Check eligibility before deleting projects and imported conversations created by a migration run.
 // Remove only items created by that run without later user activity. Skip uncertain cases and preserve original terminal history.
 // Depend only on WorkUndoDeps and return codes without UI text.
 // Avoid await between evaluation and deletion. Build reference sets and inspect rule files via lstatSync
@@ -18,8 +17,7 @@ import type { SessionStore } from '../store';
 import type { MigrateItemRow, MigrateLedger, MigrateRunRow } from '../store-migrate';
 import { mcpBaseline, type WorkMcpPort } from './work-mcp';
 import type { WorkRulesPort } from './work-rules';
-import { createRulesUndo } from './work-rules-undo';
-import { migrateNative } from './native';
+import { createRulesUndo, isRuleItem } from './work-rules-undo';
 
 
 /** Items per yield and reference set rebuild. */
@@ -94,46 +92,21 @@ const yieldNow = (): Promise<void> => new Promise<void>(resolve => setImmediate(
 function undoRecord(item: MigrateItemRow): Record<string, unknown> {
   return typeof item.undo === 'object' && item.undo !== null && !Array.isArray(item.undo) ? item.undo as Record<string, unknown> : {};
 }
+/** Items created by this run and still pending undo. */
+const isOpen = (item: MigrateItemRow): boolean => undoRecord(item).created === true && undoRecord(item).undoneAt === undefined;
+/** Exclude items already marked as having lost their target from undo execution. */
+const isTarget = (item: MigrateItemRow): boolean => isOpen(item) && undoRecord(item).skipped !== 'gone';
 
-/** Ledger kinds as the native item bytes number them; other kinds are 0. */
-const KINDS: ReadonlyMap<string, number> = new Map([['memory', 1], ['mcp', 2], ['thread', 3], ['project', 4], ['rule-file', 5], ['common-rule', 6]]);
-
-/** Items this run created and has not undone, in the order they are handled. A run leaves out items recorded as gone. */
-function selectItems(items: MigrateItemRow[], preview: boolean) {
-  const rows = new Uint8Array(items.length);
-  items.forEach((item, index) => {
-    const record = undoRecord(item);
-    rows[index] = (KINDS.get(item.kind) ?? 0) * 8 + (record.created === true ? 1 : 0) + (record.undoneAt !== undefined ? 2 : 0) + (record.skipped === 'gone' ? 4 : 0);
-  });
-  const picked = migrateNative().wuSelect(rows, preview);
-  const at = (index: number): MigrateItemRow => items[index] as MigrateItemRow;
-  return { ordered: picked.ordered.map(at), ruleItems: picked.rules.map(at) };
+/** Process memories, MCP servers, conversations and finally projects, each in descending seq order. */
+function orderOf(items: MigrateItemRow[]): MigrateItemRow[] {
+  const down = (a: MigrateItemRow, b: MigrateItemRow): number => b.seq - a.seq;
+  return [
+    ...items.filter(item => item.kind === 'memory').sort(down),
+    ...items.filter(item => item.kind === 'mcp').sort(down),
+    ...items.filter(item => item.kind === 'thread').sort(down),
+    ...items.filter(item => item.kind === 'project').sort(down),
+  ];
 }
-
-/** Reason codes in the order of the native judgment numbers. */
-const CODES: ReadonlyArray<MigrateUndoCode | undefined> = [
-  undefined, 'gone', 'running', 'thread-requests', 'thread-draft', 'thread-attachments', 'thread-changed', 'unknown', 'thread-linked',
-  'mcp-applied', 'mcp-called', 'mcp-changed', 'memory-changed', 'project-existed', 'project-chats', 'project-sources', 'project-folders',
-  'project-rules', 'project-changed', 'project-linked',
-];
-
-/** The native checks of each kind, read once. */
-const checks: Array<ReturnType<ReturnType<typeof migrateNative>['wuChecks']> | undefined> = [];
-
-/** Read the facts in the order of the native checks until one keeps the item. */
-function decide(kind: number, fact: (check: number) => boolean, taken = false): MigrateUndoCode | undefined {
-  for (const check of (checks[kind] ??= migrateNative().wuChecks(kind))) {
-    if ((check.fact === 0 ? taken : fact(check.fact)) === check.fails) return CODES[check.code];
-  }
-  return undefined;
-}
-
-/** The same judgment where a failed read means the state is unknown. */
-function judged(kind: number, fact: (check: number) => boolean, taken: boolean): MigrateUndoCode | undefined {
-  try { return decide(kind, fact, taken); } catch { return 'unknown'; }
-}
-
-const isRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function emptyValue(value: unknown): boolean {
   if (value === undefined || value === null || value === false || value === '') return true;
@@ -176,133 +149,120 @@ function projectRulesState(project: Project): 'rules' | 'unknown' | undefined {
 }
 
 /** Return undefined for eligible conversations, a reason code for skips and unknown on exceptions. */
-export function judgeThread(item: MigrateItemRow, ctx: UndoCtx, taken = false): MigrateUndoCode | undefined {
-  const { deps } = ctx;
-  let session: Session | undefined;
-  let thread = '';
-  let folder = '';
-  let fields = 0;
-  return judged(0, stage => {
-    if (stage === 1) { session = item.targetRef ? deps.session(item.targetRef) : undefined; return session !== undefined; }
-    const found = session as Session;
-    if (stage === 2) return deps.deleteBlocked(found);
+export function judgeThread(item: MigrateItemRow, ctx: UndoCtx): MigrateUndoCode | undefined {
+  try {
+    const { deps } = ctx;
+    const session = item.targetRef ? deps.session(item.targetRef) : undefined;
+    if (!session) return 'gone';
+    if (deps.deleteBlocked(session)) return 'running';
     // The turn skeleton retains imported and status. Only three heavy fields are stored separately, so skip body reads.
-    if (stage === 3) return found.turns.some(turn => !turn.imported || turn.status !== 'completed');
-    if (stage === 4) return deps.store.readDraft(found.id).text.trim() !== '';
-    if (stage === 5) {
-      for (const [key, value] of Object.entries(found)) {
-        if (THREAD_ALLOWED.has(key) || emptyValue(value)) continue;
-        fields |= key === 'pendingAttachments' || key === 'excludedScenes' ? 1 : 2;
-      }
-      return (fields & 1) !== 0;
+    if (session.turns.some(turn => !turn.imported || turn.status !== 'completed')) return 'thread-requests';
+    if (deps.store.readDraft(session.id).text.trim()) return 'thread-draft';
+    let attachments = false;
+    let changed = false;
+    for (const [key, value] of Object.entries(session)) {
+      if (THREAD_ALLOWED.has(key) || emptyValue(value)) continue;
+      if (key === 'pendingAttachments' || key === 'excludedScenes') attachments = true; else changed = true;
     }
-    if (stage === 6) return (fields & 2) !== 0;
+    if (attachments) return 'thread-attachments';
+    if (changed) return 'thread-changed';
     // Without a baseline, keep the item because edits cannot be detected.
-    if (stage === 7) { const baseline = undoRecord(item).baseline; return isRecord(baseline) && JSON.stringify(baseline) === JSON.stringify(threadBaseline(found)); }
-    if (stage === 8) {
-      const split = item.sourceRef.indexOf('\n');
-      thread = split < 0 ? '' : item.sourceRef.slice(split + 1);
-      folder = typeof item.detail.folder === 'string' ? item.detail.folder : '';
-      return thread !== '' && folder !== '';
-    }
+    const baseline = undoRecord(item).baseline;
+    if (typeof baseline !== 'object' || baseline === null || Array.isArray(baseline)) return 'thread-changed';
+    if (JSON.stringify(baseline) !== JSON.stringify(threadBaseline(session))) return 'thread-changed';
+    const split = item.sourceRef.indexOf('\n');
+    const thread = split < 0 ? '' : item.sourceRef.slice(split + 1);
+    const folder = typeof item.detail.folder === 'string' ? item.detail.folder : '';
+    if (!thread || !folder) return 'unknown';
+    const origin = session.externalThread;
     // Conversations with importedAt before run start belong to an earlier operation.
-    if (stage === 9) { const origin = found.externalThread; return origin !== undefined && origin.thread === thread && !(origin.importedAt < ctx.startedAt); }
-    if (stage === 10) return samePath(found.projectPath, folder);
-    if (stage === 11) {
-      const slots = Object.values(found.engineThreads ?? {});
-      const slot = slots[0];
-      return slots.length === 1 && slot !== undefined && slot.threadId === thread && slot.lastTurnId === found.turns.at(-1)?.id;
-    }
-    if (stage === 12) return ctx.sessionRefs.has(found.id) || ctx.scheduleRefs.has(found.id);
-    return deps.store.commonMemory.listSession(found.id).length > 0;
-  }, taken);
+    if (!origin || origin.thread !== thread || origin.importedAt < ctx.startedAt) return 'thread-changed';
+    if (!samePath(session.projectPath, folder)) return 'thread-changed';
+    const slots = Object.values(session.engineThreads ?? {});
+    const slot = slots[0];
+    if (slots.length !== 1 || !slot || slot.threadId !== thread || slot.lastTurnId !== session.turns.at(-1)?.id) return 'thread-changed';
+    const id = session.id;
+    if (ctx.sessionRefs.has(id) || ctx.scheduleRefs.has(id)) return 'thread-linked';
+    if (deps.store.commonMemory.listSession(id).length) return 'thread-linked';
+    return undefined;
+  } catch { return 'unknown'; }
 }
 
 /** Return undefined for eligible MCP servers, a reason code for skips and unknown on exceptions. Ignore the latest connection test (lastCheck). */
-export function judgeMcp(item: MigrateItemRow, ctx: UndoCtx, taken = false): MigrateUndoCode | undefined {
-  const { deps } = ctx;
-  let server: ReturnType<WorkUndoDeps['mcp']['mcpServerList']>[number] | undefined;
-  let own = new Set<string>();
-  /** A secret or login the import did not create. */
-  const added = (key: string): boolean => !own.has(key) && deps.mcp.mcpHasSecret(key);
-  return judged(1, stage => {
-    if (stage === 1) { server = item.targetRef ? deps.mcp.mcpServerList().find(entry => entry.id === item.targetRef) : undefined; return server !== undefined; }
-    const found = server as NonNullable<typeof server>;
-    if (stage === 2) return Object.values(found.engines).some(on => on) || found.engineApplied === true;
-    if (stage === 3) return deps.store.mcpCallExists(found.id);
-    if (stage === 4) { const baseline = undoRecord(item).baseline; return isRecord(baseline) && JSON.stringify(baseline) === JSON.stringify(mcpBaseline(found)); }
-    if (stage === 5) return Object.keys(found.tools).length > 0;
-    if (stage === 6) {
-      const keys = undoRecord(item).secretKeys;
-      own = new Set(Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : []);
-      // Preserve secrets and logins added after import.
-      return mcpSecretKeysOf(found).some(added);
-    }
+export function judgeMcp(item: MigrateItemRow, ctx: UndoCtx): MigrateUndoCode | undefined {
+  try {
+    const { deps } = ctx;
+    const server = item.targetRef ? deps.mcp.mcpServerList().find(entry => entry.id === item.targetRef) : undefined;
+    if (!server) return 'gone';
+    if (Object.values(server.engines).some(on => on) || server.engineApplied === true) return 'mcp-applied';
+    if (deps.store.mcpCallExists(server.id)) return 'mcp-called';
+    const record = undoRecord(item);
+    const baseline = record.baseline;
+    if (typeof baseline !== 'object' || baseline === null || Array.isArray(baseline)) return 'mcp-changed';
+    if (JSON.stringify(baseline) !== JSON.stringify(mcpBaseline(server))) return 'mcp-changed';
+    if (Object.keys(server.tools).length > 0) return 'mcp-changed';
+    const own = new Set(Array.isArray(record.secretKeys) ? record.secretKeys.filter((key): key is string => typeof key === 'string') : []);
+    // Preserve secrets and logins added after import.
+    if (mcpSecretKeysOf(server).some(key => !own.has(key) && deps.mcp.mcpHasSecret(key))) return 'mcp-changed';
     // Preserve OAuth secrets (client-secret and client) supplied by users after import.
-    if (stage === 7) return (['client-secret', 'client'] as const).some(part => added(mcpOAuthSecretKey(found.id, part)));
-    return deps.mcp.mcpHasSecret(mcpOAuthSecretKey(found.id, 'token'));
-  }, taken);
+    for (const part of ['client-secret', 'client'] as const) {
+      const key = mcpOAuthSecretKey(server.id, part);
+      if (!own.has(key) && deps.mcp.mcpHasSecret(key)) return 'mcp-changed';
+    }
+    if (deps.mcp.mcpHasSecret(mcpOAuthSecretKey(server.id, 'token'))) return 'mcp-changed';
+    return undefined;
+  } catch { return 'unknown'; }
 }
 
 /** Check memory synchronously for immediate deletion. Return undefined on success, gone if missing or memory-changed on version mismatch. Edits and moves both advance the version. */
-export function judgeMemory(item: MigrateItemRow, ctx: UndoCtx, taken = false): MigrateUndoCode | undefined {
-  let memory: ReturnType<WorkUndoDeps['store']['commonMemory']['get']> | undefined;
-  return judged(2, stage => {
-    if (stage === 1) { memory = item.targetRef ? ctx.deps.store.commonMemory.get(item.targetRef) : undefined; return Boolean(memory); }
+export function judgeMemory(item: MigrateItemRow, ctx: UndoCtx): MigrateUndoCode | undefined {
+  try {
+    const memory = item.targetRef ? ctx.deps.store.commonMemory.get(item.targetRef) : undefined;
+    if (!memory) return 'gone';
     const rev = undoRecord(item).rev;
-    return typeof rev === 'number' && memory?.rev === rev;
-  }, taken);
+    return typeof rev === 'number' && memory.rev === rev ? undefined : 'memory-changed';
+  } catch { return 'unknown'; }
 }
 
 /** Check project eligibility. willGo contains conversation IDs being deleted together. */
-export function judgeProject(item: MigrateItemRow, ctx: UndoCtx, willGo: ReadonlySet<string>, taken = false): MigrateUndoCode | undefined {
-  const { deps } = ctx;
-  let project: Project | undefined;
-  let scope: ReturnType<typeof relocateScope> | undefined;
-  let rules: ReturnType<typeof projectRulesState>;
-  return judged(3, stage => {
-    if (stage === 1) { project = item.targetRef ? deps.project(item.targetRef) : undefined; return project !== undefined; }
-    const found = project as Project;
-    if (stage === 2) return found.createdAt < ctx.startedAt;
-    if (stage === 3) { scope = relocateScope(deps.relocate, found, found.path); return scope.sessionIds.some(id => !willGo.has(id)); }
-    if (stage === 4) return deps.store.readProjectSources(found.id).length > 0;
-    if (stage === 5) return Boolean(found.folders?.length);
-    if (stage === 6) { rules = projectRulesState(found); return rules === 'rules'; }
-    if (stage === 7) {
-      const registered = undoRecord(item).path;
-      return foreignField(found, PROJECT_ALLOWED) !== undefined || found.name !== deps.projectName(found.path)
-        || (typeof registered === 'string' && registered !== found.path);
-    }
-    if (stage === 8) {
-      const counts = (scope as ReturnType<typeof relocateScope>).counts;
-      return counts.worktrees > 0 || counts.schedules > 0 || counts.browserKeys > 0 || counts.checkpoints > 0 || counts.githubPrs > 0
-        || counts.ruleTargets > 0 || counts.delegations > 0;
-    }
-    if (stage === 9) {
-      const settings = deps.settings();
-      return ctx.memoryProjects.has(found.id)
-        || (settings.mcpServers ?? []).some(server => server.scope.kind === 'project' && server.scope.projectId === found.id)
-        || (settings.lairCustomSkills ?? []).some(skill => skill.projectId === found.id);
-    }
-    return rules === 'unknown';
-  }, taken);
+export function judgeProject(item: MigrateItemRow, ctx: UndoCtx, willGo: ReadonlySet<string>): MigrateUndoCode | undefined {
+  try {
+    const { deps } = ctx;
+    const project = item.targetRef ? deps.project(item.targetRef) : undefined;
+    if (!project) return 'gone';
+    if (project.createdAt < ctx.startedAt) return 'project-existed';
+    const scope = relocateScope(deps.relocate, project, project.path);
+    if (scope.sessionIds.some(id => !willGo.has(id))) return 'project-chats';
+    if (deps.store.readProjectSources(project.id).length) return 'project-sources';
+    if (project.folders?.length) return 'project-folders';
+    const rules = projectRulesState(project);
+    if (rules === 'rules') return 'project-rules';
+    const registered = undoRecord(item).path;
+    if (foreignField(project, PROJECT_ALLOWED) !== undefined || project.name !== deps.projectName(project.path)
+      || (typeof registered === 'string' && registered !== project.path)) return 'project-changed';
+    const counts = scope.counts;
+    if (counts.worktrees > 0 || counts.schedules > 0 || counts.browserKeys > 0 || counts.checkpoints > 0 || counts.githubPrs > 0
+      || counts.ruleTargets > 0 || counts.delegations > 0) return 'project-linked';
+    const settings = deps.settings();
+    if (ctx.memoryProjects.has(project.id)
+      || (settings.mcpServers ?? []).some(server => server.scope.kind === 'project' && server.scope.projectId === project.id)
+      || (settings.lairCustomSkills ?? []).some(skill => skill.projectId === project.id)) return 'project-linked';
+    if (rules === 'unknown') return 'unknown';
+    return undefined;
+  } catch { return 'unknown'; }
 }
 
 /** After project deletion remove the default organizational folder only if eligible. */
 function removeDefaultFolder(deps: WorkUndoDeps, project: Project): void {
   const id = project.defaultFolderId;
   if (!id) return;
-  let folder: SessionFolder | undefined;
-  const kept = decide(4, stage => {
-    if (stage === 1) { folder = deps.folder(id); return folder !== undefined && folder.auto === true && !(folder.createdAt < project.createdAt); }
-    const found = folder as SessionFolder;
-    // Require the original default name and path to preserve folders edited by users.
-    if (stage === 2) return found.name === defaultFolderName(project.name) && found.path === project.path;
-    if (stage === 3) { for (const session of deps.sessionList()) if (session.folderId === id) return true; return false; }
-    for (const other of deps.projectList()) if (other.defaultFolderId === id) return true;
-    return false;
-  });
-  if (kept === undefined) deps.removeFolder(id);
+  const folder = deps.folder(id);
+  if (!folder || folder.auto !== true || folder.createdAt < project.createdAt) return;
+  // Require the original default name and path to preserve folders edited by users.
+  if (folder.name !== defaultFolderName(project.name) || folder.path !== project.path) return;
+  for (const session of deps.sessionList()) if (session.folderId === id) return;
+  for (const other of deps.projectList()) if (other.defaultFolderId === id) return;
+  deps.removeFolder(id);
 }
 
 export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
@@ -362,8 +322,9 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
       const kept = offset !== 0 && cached?.runId === runId ? cached : undefined;
       if (kept) return pageOf(base, kept, offset);
       cached = undefined;
-      const items = ledger.undoItems(runId);
-      const { ordered, ruleItems } = selectItems(items, true);
+      const open = ledger.undoItems(runId).filter(isOpen);
+      const ordered = orderOf(open);
+      const ruleItems = open.filter(isRuleItem);
       const verdicts = new Map<number, MigrateUndoCode | undefined>();
       const willGo = new Set<string>();
       const passed = new Set<string>();
@@ -374,10 +335,12 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
         const ctx = await batchCtx(run);
         for (const item of batch) {
           // A second item pointing to the same ID loses its target when the first deletes it.
-          const taken = item.targetRef !== undefined && passed.has(item.targetRef);
-          const code = item.kind === 'mcp' ? judgeMcp(item, ctx, taken) : item.kind === 'thread' ? judgeThread(item, ctx, taken)
-            : item.kind === 'memory' ? judgeMemory(item, ctx, taken) : judgeProject(item, ctx, willGo, taken);
-          if (code === undefined && item.targetRef) { passed.add(item.targetRef); if (item.kind === 'thread') willGo.add(item.targetRef); }
+          let code: MigrateUndoCode | undefined;
+          if (item.targetRef && passed.has(item.targetRef)) code = 'gone';
+          else {
+            code = item.kind === 'mcp' ? judgeMcp(item, ctx) : item.kind === 'thread' ? judgeThread(item, ctx) : item.kind === 'memory' ? judgeMemory(item, ctx) : judgeProject(item, ctx, willGo);
+            if (code === undefined && item.targetRef) { passed.add(item.targetRef); if (item.kind === 'thread') willGo.add(item.targetRef); }
+          }
           verdicts.set(item.seq, code);
         }
       }
@@ -388,10 +351,8 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
         for (const [seq, code] of await rulesUndo.judge(ruleItems)) verdicts.set(seq, code);
         if (disposed) return { ...base, refused: 'busy' };
       }
-      // Every selected item has a verdict. Rows keep the ledger order, skipped ones listed before undoable ones.
       const rows: MigrateUndoPreviewItem[] = [];
-      for (const item of items) {
-        if (!verdicts.has(item.seq)) continue;
+      for (const item of [...ordered, ...ruleItems].sort((a, b) => a.seq - b.seq)) {
         const code = verdicts.get(item.seq);
         const kind = item.kind === 'mcp' ? 'mcp' : item.kind === 'thread' ? 'thread' : item.kind === 'rule-file' ? 'rule-file' : item.kind === 'common-rule' ? 'common-rule' : item.kind === 'memory' ? 'memory' : 'project';
         const engine = ENGINE_IMPORT_ENGINES.find(candidate => candidate === text(item.detail.engine));
@@ -401,13 +362,12 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
           ...(engine ? { engine } : {}),
           verdict: code ? 'skip' : 'undo', ...(code ? { code } : {}),
         });
+        const side = code ? base.skip : base.undo;
+        if (kind === 'mcp') side.mcps++; else if (kind === 'thread') side.threads++; else if (kind === 'rule-file' || kind === 'common-rule') side.rules++; else if (kind === 'memory') side.memories++; else side.projects++;
       }
-      const marks = new Uint8Array(rows.length);
-      rows.forEach((row, index) => { marks[index] = (KINDS.get(row.kind) ?? 0) * 2 + (row.verdict === 'skip' ? 1 : 0); });
-      const sorted = migrateNative().wuPreviewOrder(marks);
-      const count = (values: number[]): MigrateUndoPreview['undo'] => ({ projects: values[0] ?? 0, threads: values[1] ?? 0, mcps: values[2] ?? 0, rules: values[3] ?? 0, memories: values[4] ?? 0 });
-      const all = sorted.order.map(index => rows[index] as MigrateUndoPreviewItem);
-      const fresh = { runId, undo: count(sorted.undo), skip: count(sorted.skip), alreadyKept: ledger.alreadyProjects(runId), rows: all };
+      // List skipped items before undoable ones, each in seq order.
+      const all = [...rows.filter(row => row.verdict === 'skip'), ...rows.filter(row => row.verdict === 'undo')];
+      const fresh = { runId, undo: base.undo, skip: base.skip, alreadyKept: ledger.alreadyProjects(runId), rows: all };
       const result = pageOf(base, fresh, offset);
       cached = result.more ? fresh : undefined;
       return result;
@@ -420,7 +380,9 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
       const run = ledger.readRun(runId);
       if (!run) return { refused: 'gone' };
       if (run.state === 'running') return { refused: 'running' };
-      const { ordered, ruleItems } = selectItems(ledger.undoItems(runId), false);
+      const targets = ledger.undoItems(runId).filter(isTarget);
+      const ordered = orderOf(targets);
+      const ruleItems = targets.filter(isRuleItem);
       if (!ordered.length && !ruleItems.length) return { refused: 'nothing' };
       going = true;
       cached = undefined;

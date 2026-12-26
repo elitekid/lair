@@ -19,7 +19,7 @@ export interface RulesUndoDeps {
 
 export type RulesUndoVerdicts = Map<number, MigrateUndoCode | undefined>;
 
-const isRuleItem = (item: MigrateItemRow): boolean => item.kind === 'rule-file' || item.kind === 'common-rule';
+export const isRuleItem = (item: MigrateItemRow): boolean => item.kind === 'rule-file' || item.kind === 'common-rule';
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 

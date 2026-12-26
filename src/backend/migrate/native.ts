@@ -153,9 +153,6 @@ interface Native {
   wuRulesNext(state: NativeUndoRules, status: number, revision: number, hash: string, matches: boolean): NativeUndoAction;
   wuRulesVerdicts(state: NativeUndoRules): Array<{ seq: number; code: string }>;
   wuOutside(now: string, before: string): number;
-  wuSelect(rows: Uint8Array, preview: boolean): { ordered: number[]; rules: number[] };
-  wuPreviewOrder(rows: Uint8Array): { order: number[]; undo: number[]; skip: number[] };
-  wuChecks(kind: number): Array<{ fact: number; fails: boolean; code: number }>;
 }
 
 export const migrateNative = () => checkpoints() as unknown as Native;
