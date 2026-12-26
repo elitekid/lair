@@ -2,7 +2,8 @@
 // Normalize only for comparison. Preserve the path used to open the file. Equal normalized paths cannot rule out links.
 // Check each component separately with lstat. Node reports both symlinks and Windows junctions via isSymbolicLink.
 import { piecePlanNative, pathStateMemoNative, pathStateNative, pathStatesNative, pathStateSyncNative, writeIoError, type PathMemo } from './checkpoint-native';
-import { posix, win32 } from 'node:path';
+import { existsSync } from 'node:fs';
+import { posix, toNamespacedPath, win32 } from 'node:path';
 
 export type { PathMemo };
 
@@ -16,9 +17,23 @@ export const CASE_MESSAGE = '경로의 대소문자가 실제 이름과 달라 �
 
 const DRIVE_RELATIVE = /^[A-Za-z]:(?![\\/])/;
 
-/** The path or file name an attachment copy has on disk. Windows dropped the trailing dots and spaces of some earlier copies, while their records keep them. */
-export function copyOnDisk(path: string): string {
+/**
+ * Windows dropped the trailing dots and spaces of some earlier attachment copies, while their records keep them. This is the path or name
+ * without that tail. Try it against a list of what exists only after the name as recorded.
+ */
+export function cutName(path: string): string {
   return process.platform === 'win32' ? path.replace(/[. ]+$/, '') : path;
+}
+
+/** Where an attachment copy is, from its full path. The path as recorded wins when something is there. Only names with such a tail are looked up. */
+export function copyOnDisk(path: string): string {
+  const cut = cutName(path);
+  return cut === path || existsSync(path) ? path : cut;
+}
+
+/** The form of a copy path for native file calls. Windows drops such a tail there unless the path is in its \\?\ form. */
+export function nativePath(path: string): string {
+  return cutName(path) === path ? path : toNamespacedPath(path);
 }
 
 /** The path to hand out or compare for an attachment or document record. Only stored copies differ from the record. */

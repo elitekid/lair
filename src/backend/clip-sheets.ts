@@ -139,8 +139,8 @@ async function sheetsOf(frames: SceneAttachment[]): Promise<Attachment[]> {
  * Return the original input when there is nothing to change.
  */
 export async function sheetAttachments(input: Attachment[] | undefined): Promise<Attachment[] | undefined> {
-  const moved = (file: Attachment) => recordPath(file) !== file.path;
-  const attachments = input?.some(moved) ? input.map(file => moved(file) ? { ...file, path: recordPath(file) } : file) : input;
+  const located = input?.map(file => { const path = recordPath(file); return path === file.path ? file : { ...file, path }; });
+  const attachments = located?.some((file, index) => file !== input![index]) ? located : input;
   if (!attachments?.some(file => file.scene)) return attachments;
   const groups = new Map<string, SceneAttachment[]>();
   for (const file of attachments) {

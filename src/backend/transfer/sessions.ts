@@ -200,8 +200,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
       // Sanitize local-only names containing characters such as ?, * or : for other operating systems. Read files using original names.
       const sent = transferFileName(attachment.name);
       const name = `${session.id}/${attachment.id}/${sent}`;
-      const stored = copyOnDisk(attachment.name);
-      const path = deps.copyPath?.(session.id, attachment.id, stored) ?? join(store.directory, 'attachments', session.id, attachment.id, stored);
+      const path = deps.copyPath?.(session.id, attachment.id, attachment.name) ?? copyOnDisk(join(store.directory, 'attachments', session.id, attachment.id, attachment.name));
       if (!ID.test(session.id) || !ID.test(attachment.id) || !plainFileName(sent) || attachment.name.length > 255 || attachment.name.includes('/')
         || (nameOf.get(attachment.id) ?? sent) !== sent || (!fileNames.has(name) && !existsSync(path))) {
         attachment.mode = 'reference';

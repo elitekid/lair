@@ -26,7 +26,11 @@ function allAttachments(session: Pick<Session, 'pendingAttachments' | 'queue' | 
 export function createUploadAttachmentFinder(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>, resolve: (attachment: Attachment) => Promise<string>): UploadAttachmentFinder {
   return async paths => {
     const wanted = paths.slice(0, FIND_LIMIT);
-    const matched = allAttachments(session).filter(item => typeof item.path === 'string' && wanted.some(path => samePath(recordPath(item), path)));
+    const matched = allAttachments(session).filter(item => {
+      if (typeof item.path !== 'string') return false;
+      const at = recordPath(item);
+      return wanted.some(path => samePath(at, path));
+    });
     return Promise.all(matched.map(async record => ({ record, real: await resolve(record).catch(() => null) })));
   };
 }

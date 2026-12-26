@@ -11,6 +11,7 @@ import { hasOpenWait } from './browser-wait';
 import { chosenRoot, packRoot, rootAnswers } from './pack-root';
 import { PackUnreadable, type PackPlace } from './pack-reader';
 import type { Packing } from './packing';
+import { cutName } from './path-compare';
 import { hasPreview, previewOf } from './session-preview';
 import type { SessionStore } from './store';
 import { fileLocation } from './trash-files';
@@ -298,7 +299,7 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
       }
       files = packedCopies.get(place);
     }
-    const sha = files?.get(`${attachmentId}/${name}`);
+    const sha = files?.get(`${attachmentId}/${name}`) ?? files?.get(`${attachmentId}/${cutName(name)}`);
     return sha && join(packRoot(store.directory, place.root).path, fileLocation(sha));
   }
 

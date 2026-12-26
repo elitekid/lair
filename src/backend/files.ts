@@ -4,13 +4,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readlinkSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import type { Attachment, FileExport, FileInfo, FilePreview, MemoryFileItem, RuleFileView, ThumbnailSource, UnusedCleanup } from '../shared/contracts';
 import { OFFICE_THUMBNAIL_EXTENSIONS, fileKind } from '../shared/file-types';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from './input-limits';
 import { redactProviderKeys } from './provider-accounts';
-import { copyOnDisk, pathState, samePath, withinPath } from './path-compare';
+import { copyOnDisk, cutName, nativePath, pathState, samePath, withinPath } from './path-compare';
 import { abandonPending, assertNotSource, commitPending, openPending, parseSaveTarget, refusedBeforeWrite, SAVE_REFUSED, SAVE_VERIFY_FAILED, sameFile, saveBytes } from './save-commit';
 import { isToolResultFile, sensitivePath, SENSITIVE_MESSAGE } from './sensitive-paths';
 import { svgCandidateHead, svgImage, SVG_LIMIT } from './svg-image';
@@ -476,7 +476,7 @@ export class FileAccess {
       let reply: Awaited<ReturnType<typeof attachCopyNative>>;
       try {
         const { path } = await this.locate(root, fromSessionId, attachment);
-        reply = await attachCopyNative(this.store, target, path, { size: attachment.size, sha256: attachment.sha256! });
+        reply = await attachCopyNative(this.store, target, nativePath(path), { size: attachment.size, sha256: attachment.sha256! });
         if (reply.code && !reply.opened) throw fileError(reply);
       } catch (error) { if (wireOf(error)?.key === 'wireWork.file.storageMoved') throw error; return '읽지 못함'; }
       // Preserve video grouping metadata (scene) in branch and rewind copies.
@@ -578,7 +578,9 @@ export class FileAccess {
   async removeCopy(sessionId: string, attachmentId: string, name: string | null, dropSession: boolean): Promise<'removed' | 'missing'> {
     requireId(sessionId);
     requireId(attachmentId);
-    const reply = await attachRemoveNative(this.store, sessionId, attachmentId, name, dropSession);
+    // A copy that keeps such a tail on disk is reached only through the \\?\ form of the store.
+    const store = name !== null && cutName(name) !== name ? { ...this.store, storage: toNamespacedPath(this.store.storage) } : this.store;
+    const reply = await attachRemoveNative(store, sessionId, attachmentId, name, dropSession);
     if (reply.code <= 1) return reply.code ? 'missing' : 'removed';
     if (!reply.why.call) switch (reply.code) {
       case FILE_CODE.extra: throw new WireError(wire('wireWork.unused.extraFiles'));
@@ -625,17 +627,16 @@ export class FileAccess {
     } else throw new WireError(wire('wireWork.file.storageModeUnknown'));
     // Open stored copies relative to the current data directory. Recheck contents with SHA-256 below.
     // A packed copy is named by its hash. Name and type still come from the attachment record.
-    const stored = copyOnDisk(attachment.name);
-    const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, stored) : undefined;
+    const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, attachment.name) : undefined;
     return { outside, path: packed ? await packed : attachment.mode === 'copy'
-      ? join(this.directory, 'attachments', sessionId, attachment.id, stored) : attachment.path };
+      ? copyOnDisk(join(this.directory, 'attachments', sessionId, attachment.id, attachment.name)) : attachment.path };
   }
 
   /** Open and check one attachment in a single native read. A stored copy must match its record unless check is off. */
   private async readAttachment(root: string, sessionId: string, attachment: Attachment, options: FileReadOptions = {}, check = true, view = false): Promise<FileContent & { path: string; outside: boolean }> {
     const place = await this.locate(root, sessionId, attachment, view);
     const copy = attachment.mode === 'copy';
-    const read = await readFile(place.path, { ...options, ...(copy ? { store: this.store } : {}),
+    const read = await readFile(copy ? nativePath(place.path) : place.path, { ...options, ...(copy ? { store: this.store } : {}),
       ...(copy && check ? { hash: true, expected: { size: attachment.size, sha256: attachment.sha256! } } : {}) });
     sessionPathWithin(root, root);
     return { ...read, ...place };
@@ -722,7 +723,7 @@ export class FileAccess {
   private async openSource(root: string, sessionId: string | null, target: Attachment | { path: string }): Promise<OpenFile> {
     if ('id' in target) {
       const { path, outside } = await this.readTarget(root, sessionId, target);
-      const file = await openRegular(path);
+      const file = await openRegular(target.mode === 'copy' ? nativePath(path) : path);
       return outside ? { ...file, outside: true } : file;
     }
     sessionPathWithin(root, root);

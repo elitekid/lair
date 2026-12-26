@@ -14,7 +14,7 @@ import type { SessionStore } from './store';
 import type { TrashRow } from './store-trash';
 import { fileLocation } from './trash-files';
 import { within } from './workspace';
-import { copyOnDisk } from './path-compare';
+import { copyOnDisk, cutName } from './path-compare';
 
 const CHUNK = 256 * 1024;
 /**
@@ -119,7 +119,8 @@ export async function matchingBackupFile(root: string, path: string, sha256: str
     file = join(file, part);
     if (!(await lstat(file)).isDirectory()) return null;
   }
-  file = join(file, parts[parts.length - 1]!);
+  // A backup made on Windows may hold the copy without the trailing dots and spaces of the listed name.
+  file = copyOnDisk(join(file, parts[parts.length - 1]!));
   const info = await lstat(file);
   if (!info.isFile() || await realpath(file) !== file) return null;
   const digest = await copyFile(file, undefined, job);
@@ -580,9 +581,13 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     throw error;
   }
   const copy = await check;
-  // Compare each recorded copy under the name the walk found. Windows dropped the tail of some earlier copies, not of all.
+  // Compare each recorded copy under the name the walk found. A copy the walk found under neither name keeps the recorded one,
+  // so that pruning can still look it up both ways in older backups.
   const walked = new Set(files.map(file => file.path));
-  copy.copies = copy.copies.map(item => walked.has(attachmentPath(item)) ? item : { ...item, name: copyOnDisk(item.name) });
+  copy.copies = copy.copies.map(item => {
+    const cut = { ...item, name: cutName(item.name) };
+    return !walked.has(attachmentPath(item)) && walked.has(attachmentPath(cut)) ? cut : item;
+  });
   const hashes = new Map(files.map(file => [file.path, file.sha256]));
   const absent = expected.filter(file => !file.sha256 || hashes.get(file.path) !== file.sha256);
   const packs = { referenced: expected.length, verified: expected.length - absent.length, missing: absent.map(file => file.path), recovered };
