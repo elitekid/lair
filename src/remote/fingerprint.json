@@ -1,6 +1,6 @@
 {
   "version": 70,
-  "fingerprint": "68876009d075048a",
+  "fingerprint": "a3a6daeb5dd8e47d",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/evidence-types.ts",
