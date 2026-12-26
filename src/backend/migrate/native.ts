@@ -127,6 +127,7 @@ interface Native {
   cwFolderState(flag: Stop, folder: string, platform: number, keys: string[]): Promise<number>;
   cwFolderFiles(flag: Stop, folder: string): Promise<{ paths: string[]; rels: string[] }>;
   cwClaudeNames(flag: Stop, path: string, cached: boolean, mtime: number, size: number): Promise<NativeClaudeNames>;
+  /** "\r" means the input itself is the answer. Call it through outsideFences. */
   cwOutside(text: string): string;
   cwAgentsLink(text: string, rel: string): boolean;
   otRulesNew(ask: NativeRulesAsk): NativeRules;

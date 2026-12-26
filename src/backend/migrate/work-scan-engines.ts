@@ -47,8 +47,8 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
   try { await work(scanner); } finally { context.signal.removeEventListener('abort', abort); }
 }
 
-/** Walk steps share libuv's thread pool with the app's own file work. Queue no more steps than its four threads. */
-const STEPS_PARALLEL = 4;
+/** Walk steps share libuv's thread pool with the app's own file work. Leave one of its four threads to that work. */
+const STEPS_PARALLEL = 3;
 let stepping = 0;
 const waiting: Array<() => void> = [];
 
