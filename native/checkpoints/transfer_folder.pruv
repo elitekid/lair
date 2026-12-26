@@ -185,14 +185,14 @@ fn tf_tree_bytes(flag: Stop, path: str) -> f64 ! fs, alloc {
   for step in 0..MAX_LEN {
     let Some(dir) = vec_pop::<String>(inout stack) else { break; };
     let mut err: i64 = 0;
-    let names: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+    let names: Vec<DirItem> = tf_list(dir,flag,inout err);
     if err != 0 { continue; }
     for i in 0..len(names) {
       if cancelled(flag) { return total; }
       let name: ref str = vec_get::<DirItem>(names,i).name;
       let Some(abs) = child_path(dir,false,name) else { continue; };
       err = 0;
-      let Some(info) = lstat(abs,inout err) else { continue; };
+      let Some(info) = tf_lstat(abs,inout err) else { continue; };
       if info.kind == 2 && len(stack) < MAX_LEN {
         stack = vec_push::<String>(move stack,move abs);
       } else if info.kind == 1 { total = total+f64(info.size); }
@@ -217,7 +217,7 @@ struct TfPending { abs: String, rel: String }
 
 fn tf_children(flag: Stop, abs: str, rel: str, win: bool, inout stack: Vec<TfPending>, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let mut names: Vec<DirItem> = readdir_cancel(abs,flag,inout err);
+  let mut names: Vec<DirItem> = tf_list(abs,flag,inout err);
   if err != 0 {
     if cancelled(flag) { return -2; }
     return c_fail(inout why,"scandir",abs,err);
@@ -239,9 +239,42 @@ fn tf_exclude(inout out: TfScan, path: str, reason: str) -> () ! alloc {
   out.excluded = vec_push::<TfExcluded>(move out.excluded,TfExcluded { path: string_from(path), reason: string_from(reason) });
 }
 
+// Windows drops trailing dots and spaces and refuses long names unless a path is verbatim. Node adds the
+// prefix in its own file calls and the bridge does not, so file calls here take their path from this.
+fn tf_os(path: str) -> String ! alloc {
+  if !is_windows() { return string_from(path); }
+  let full: String = join(true,path,"");
+  let text: ref str = full;
+  if text.starts_with("\\\\?\\") || text.starts_with("\\\\.\\") { return move full; }
+  if text.starts_with("\\\\") {
+    let mut share: String = string_from("\\\\?\\UNC");
+    let mut at: i64 = 0;
+    for part in text.split("\\") {
+      if at >= 2 {
+        share = add_text(move share,"\\");
+        share = add_text(move share,part);
+      }
+      if at < 2 { at = at+1; }
+    }
+    return move share;
+  }
+  let b: ref [u8] = str_bytes(text);
+  if len(b) > 2 && b[1] == 58 && b[2] == 92 { return add_text(string_from("\\\\?\\"),full); }
+  return move full;
+}
+
+fn tf_lstat(path: str, inout err: i64) -> Option<Info> ! fs, alloc { let full: String = tf_os(path); return lstat(full,inout err); }
+fn tf_open(path: str, inout err: i64) -> Option<ReadFile> ! fs, alloc { let full: String = tf_os(path); return open_read(full,inout err); }
+fn tf_create(path: str, inout err: i64) -> Option<WriteFile> ! fs, alloc { let full: String = tf_os(path); return create_new_mode(full,384,inout err); }
+fn tf_list(path: str, flag: Stop, inout err: i64) -> Vec<DirItem> ! fs, alloc { let full: String = tf_os(path); return readdir_cancel(full,flag,inout err); }
+fn tf_readlink(path: str, inout err: i64) -> String ! fs, alloc { let full: String = tf_os(path); return w_target(full,inout err); }
+fn tf_unlink(path: str, inout err: i64) -> () ! fs, alloc { let full: String = tf_os(path); w_unlink(full,inout err); }
+fn tf_remove(path: str, inout err: i64) -> () ! fs, alloc { let full: String = tf_os(path); w_remove(full,true,inout err); }
+fn tf_mkdirs(path: str, inout err: i64) -> () ! fs, alloc { let full: String = tf_os(path); mkdir_mode(full,true,448,inout err); }
+
 fn tf_link_text(path: str, win: bool) -> String ! fs, alloc {
   let mut err: i64 = 0;
-  let raw: String = w_target(path,inout err);
+  let raw: String = tf_readlink(path,inout err);
   if err != 0 { return string_new(); }
   if !win { return move raw; }
   let text: ref str = raw;
@@ -250,8 +283,8 @@ fn tf_link_text(path: str, win: bool) -> String ! fs, alloc {
 
 fn tf_git_size(flag: Stop, path: str, info: Info) -> f64 ! fs, alloc {
   if info.kind == 2 { return tf_tree_bytes(flag,path); }
-  // The bridge reports zero for symlinks. Unix lstat counts the bytes of the stored target.
-  if info.kind == 3 && !is_windows() {
+  // The bridge reports zero for symlinks. Node's lstat counts the bytes of the stored target.
+  if info.kind == 3 {
     let raw: String = tf_link_text(path,false);
     return f64(len(raw));
   }
@@ -300,7 +333,7 @@ fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
     let root: bool = slash < 0;
     let name: ref str = path_view(path,slash+1,len(path));
     let mut err: i64 = 0;
-    let Some(info) = lstat(abs,inout err) else { continue; };
+    let Some(info) = tf_lstat(abs,inout err) else { continue; };
     let dir: bool = info.kind == 2;
     if dir && skip_name(q.skip,name) { tf_exclude(inout out,path,"default"); continue; }
     if !q.git && string_eq(name,".git") {
@@ -369,7 +402,7 @@ fn tf_scan_root(q: TfScanRequest, inout why: FileFault) -> i64 ! fs, alloc {
     return state%PIECE;
   }
   let mut err: i64 = 0;
-  let Some(info) = lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
+  let Some(info) = tf_lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
   if info.kind != 2 { return -1; }
   return 0;
 }
@@ -429,7 +462,7 @@ fn tf_inspect_target(root: str, path: str, platform: i64, inout present: bool) -
   for i in 0..len(plan.ends) {
     let piece: String = tf_piece_path(plan,i,path);
     let mut err: i64 = 0;
-    let Some(info) = lstat(piece,inout err) else { return string_new(); };
+    let Some(info) = tf_lstat(piece,inout err) else { return string_new(); };
     if info.kind == 3 { present = true; return string_from("link"); }
     if info.kind != 2 { present = true; return string_from("not-folder"); }
   }
@@ -474,7 +507,7 @@ fn tf_hash_run(inout file: ReadFile, inout hash: WDigest, path: str, size: i64, 
 
 fn tf_file_sha(path: str, size: i64, inout sha: String, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(opened) = open_read(path,inout err) else { return c_fail(inout why,"open",path,err); };
+  let Some(opened) = tf_open(path,inout err) else { return c_fail(inout why,"open",path,err); };
   let mut file: ReadFile = move opened;
   let mut hash: WDigest = w_begin();
   let code: i64 = tf_hash_run(inout file,inout hash,path,size,inout why);
@@ -489,7 +522,7 @@ fn tf_copy_range(q: TfRange, inout dest: WriteFile, inout hash: WDigest, inout w
   if q.bytes == 0 { return 0; }
   if q.start < 0 || q.start > 9007199254740991 || q.bytes < 0 || q.bytes > 9007199254740991 { return -1; }
   let mut err: i64 = 0;
-  let Some(opened) = open_read(q.source,inout err) else { return c_fail(inout why,"open",q.source,err); };
+  let Some(opened) = tf_open(q.source,inout err) else { return c_fail(inout why,"open",q.source,err); };
   let mut file: ReadFile = move opened;
   let room: i64 = minimum(maximum(q.bytes,1),1048576);
   let mut buf: [u8] = alloc(room,0);
@@ -511,7 +544,7 @@ fn tf_copy_range(q: TfRange, inout dest: WriteFile, inout hash: WDigest, inout w
 pub fn tf_extract_blob(q: TfRange) -> TfExtraction ! fs, alloc {
   let mut why: FileFault = c_fault();
   let mut err: i64 = 0;
-  let Some(made) = create_new_mode(q.dest,384,inout err) else {
+  let Some(made) = tf_create(q.dest,inout err) else {
     let code: i64 = c_fail(inout why,"open",q.dest,err);
     return TfExtraction { code: code, why: move why };
   };
@@ -609,7 +642,7 @@ fn tf_stat(path: str, inout cache: TfCache) -> TfStat ! fs, alloc {
   }
   let mut err: i64 = 0;
   let mut found: TfStat = tf_missing();
-  if let Some(info) = lstat(path,inout err) {
+  if let Some(info) = tf_lstat(path,inout err) {
     found = TfStat { kind: info.kind, size: info.size, stamp: f64_floor(info.mtime_ms) };
   }
   if len(cache.indices) < MAX_LEN && len(cache.stats) < MAX_LEN {
@@ -625,7 +658,7 @@ fn tf_case_conflict(flag: Stop, dir: str, part: str, inout cache: TfCache) -> bo
   if !set_contains::<String>(cache.listed,dir) && len(cache.listed) < MAX_LEN {
     let listed: bool = set_insert::<String>(inout cache.listed,dir);
     let mut err: i64 = 0;
-    let items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+    let items: Vec<DirItem> = tf_list(dir,flag,inout err);
     if err == 0 {
       for i in 0..len(items) {
         let name: ref str = vec_get::<DirItem>(items,i).name;
@@ -702,7 +735,7 @@ fn tf_assess(q: TfPlanRequest, entry: TfEntry, found: TfStat,
     if link {
       let mut err: i64 = 0;
       if found.kind == 3 {
-        let target: String = w_target(item.dest,inout err);
+        let target: String = tf_readlink(item.dest,inout err);
         if err == 0 && string_eq(target,entry.target) { item.state = string_from("identical"); }
         else { item.blocked = string_from("type-conflict"); }
       } else { item.blocked = string_from("type-conflict"); }

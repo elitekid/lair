@@ -31,10 +31,10 @@ fn tf_read(inout file: ReadFile, start: i64, inout buf: [u8], n: i64, inout why:
 
 // The two theme readers used O_NONBLOCK. A stable FIFO must not wait for
 // a writer. Still perform the no-follow open and handle check for files.
-fn tf_fifo(path: str) -> bool ! fs {
+fn tf_fifo(path: str) -> bool ! fs, alloc {
   if is_windows() { return false; }
   let mut err: i64 = 0;
-  let Some(info) = lstat(path,inout err) else { return false; };
+  let Some(info) = tf_lstat(path,inout err) else { return false; };
   if info.kind != 4 || (info.mode & 61440) != 4096 { return false; }
   return path_access(path,4,inout err);
 }
@@ -56,7 +56,7 @@ pub fn tf_legacy_theme(path: str) -> TfLegacy ! fs, alloc {
   let mut out: TfLegacy = TfLegacy { code: 0, why: c_fault(), legacy: false };
   if tf_fifo(path) { return move out; }
   let mut err: i64 = 0;
-  let Some(opened) = open_read(path,inout err) else {
+  let Some(opened) = tf_open(path,inout err) else {
     if err != 1 { let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad; }
     return move out;
   };
@@ -118,7 +118,7 @@ fn tf_stream(inout file: ReadFile, start: i64, bytes: i64, inout dest: TfOutput,
 
 fn tf_extract_part(inout file: TfInput, base: i64, blob: TfPart, path: str, stage: bool, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(made) = create_new_mode(path,384,inout err) else { return c_fail(inout why,"open",path,err); };
+  let Some(made) = tf_create(path,inout err) else { return c_fail(inout why,"open",path,err); };
   let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
   let mut sha: String = string_new();
   let mut code: i64 = TF_MISSING;
@@ -139,7 +139,7 @@ pub fn tf_stage_package(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> T
   let mut out: TfStage = TfStage { code: 0, why: c_fault(), outcomes: vec_new::<i64>() };
   if len(blobs) == 0 { return move out; }
   let mut err: i64 = 0;
-  let mut file: TfInput = TfInput { file: open_read(path,inout err) };
+  let mut file: TfInput = TfInput { file: tf_open(path,inout err) };
   for i in 0..len(blobs) {
     let name: String = string_push_int(string_new(),i);
     let dest: String = join(is_windows(),dir,name);
@@ -156,7 +156,7 @@ pub struct TfHashes { code: i64, why: FileFault, total: i64, blobs: Vec<TfHashed
 
 fn tf_source(path: str, inout code: i64, inout why: FileFault) -> Option<CopyOpen> ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(file) = open_read(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
+  let Some(file) = tf_open(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
   let Some(info) = stat(file,inout err) else { code = c_fail(inout why,"fstat","",err); return None; };
   if info.kind != 1 { code = TF_FILE; return None; }
   return Some(CopyOpen { file: move file, info: info });
@@ -230,7 +230,7 @@ pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<
   let mut why: FileFault = c_fault();
   let temp: String = add_text(string_from(path),".part");
   let mut err: i64 = 0;
-  let Some(made) = create_new_mode(temp,384,inout err) else {
+  let Some(made) = tf_create(temp,inout err) else {
     let bad: i64 = c_fail(inout why,"open",temp,err);
     return TfExtraction { code: bad, why: move why };
   };
@@ -239,12 +239,16 @@ pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<
   tf_finish(move dest,inout err);
   if err != 0 { code = c_fail(inout why,"close","",err); }
   if code == 0 {
-    if is_windows() { tf_rename_new(temp,path,inout err); }
+    if is_windows() {
+      let from: String = tf_os(temp);
+      let to: String = tf_os(path);
+      tf_rename_new(from,to,inout err);
+    }
     else { w_rename(temp,path,inout err); }
     if err != 0 { code = c_fail(inout why,"rename",temp,err); }
   }
   if code != 0 {
-    w_unlink(temp,inout err);
+    tf_unlink(temp,inout err);
     if err != 0 && err != 1 { code = c_fail(inout why,"unlink",temp,err); }
   }
   return TfExtraction { code: code, why: move why };
@@ -269,9 +273,9 @@ trusted rust fn tf_readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, allo
 
 fn tf_sweep_dir(path: str, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  mkdir_mode(path,true,448,inout err);
+  tf_mkdirs(path,inout err);
   if err != 0 { return c_fail(inout why,"mkdir",path,err); }
-  let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  let Some(info) = tf_lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
   if info.kind != 2 { return TF_DIRECTORY; }
   return 0;
 }
@@ -287,9 +291,9 @@ fn tf_sweep_stage(path: str, keep: i64, inout why: FileFault) -> i64 ! fs, alloc
   for i in 0..len(items) {
     let name: ref str = vec_get::<DirItem>(items,i).name;
     let child: String = join(is_windows(),path,name);
-    let Some(info) = lstat(child,inout err) else { break; };
+    let Some(info) = tf_lstat(child,inout err) else { break; };
     if tf_expired(info,keep) {
-      w_remove(child,true,inout err);
+      tf_remove(child,inout err);
       if err != 0 { break; }
     }
   }
@@ -313,12 +317,12 @@ fn tf_sweep_side(transfer: str, side: str, keep: i64, inout why: FileFault) -> i
   for i in 0..len(items) {
     let name: ref str = vec_get::<DirItem>(items,i).name;
     let file: String = join(is_windows(),path,name);
-    let Some(info) = lstat(file,inout err) else { continue; };
+    let Some(info) = tf_lstat(file,inout err) else { continue; };
     // Ignore errors for individual packages. Retry them at the next startup.
     if themes {
-      if tf_expired(info,keep) { w_remove(file,true,inout err); }
+      if tf_expired(info,keep) { tf_remove(file,inout err); }
     } else if info.kind == 1 {
-      if tf_expired(info,keep) { w_unlink(file,inout err); }
+      if tf_expired(info,keep) { tf_unlink(file,inout err); }
     } else if info.kind == 2 && side == "in" && name == "stage" {
       let ignored: i64 = tf_sweep_stage(file,keep,inout why);
     }

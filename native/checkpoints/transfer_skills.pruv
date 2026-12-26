@@ -100,7 +100,7 @@ fn tf_skill_hash_walk(root: str, limit: f64, max: i64, inout lines: Vec<TfSkillL
     let path: ref str = child.rel;
     let abs: ref str = child.abs;
     let mut err: i64 = 0;
-    let Some(info) = lstat(abs,inout err) else { continue; };
+    let Some(info) = tf_lstat(abs,inout err) else { continue; };
     if info.kind == 3 { continue; }
     // The limit is checked before the kind, so a special file also exceeds a full list.
     if len(lines) >= max || len(lines) >= MAX_LEN { return -1; }
@@ -180,7 +180,7 @@ fn tf_skill_collect_walk(root: str, used: f64, limit: f64, max: i64, inout out: 
     let path: ref str = child.rel;
     let abs: ref str = child.abs;
     let mut err: i64 = 0;
-    let Some(info) = lstat(abs,inout err) else { continue; };
+    let Some(info) = tf_lstat(abs,inout err) else { continue; };
     // Excluded items count toward the entry limit.
     if count >= max { return -1; }
     count = count+1;
