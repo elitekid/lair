@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Windows나 Linux 설정에서 로그인 항목을 꺼도 원격 설정의 '로그인할 때 켜기'가 켜진 것으로 보이던 문제를 고쳤습니다.",
+        "en": "Fixed Remote settings still showing \"Open at login\" as on after it was turned off in Windows or Linux settings."
+      },
+      {
+        "kind": "fixed",
         "ko": "'로그인할 때 켜기'가 꺼져 있는데도 원격 설정에 '자동으로 다시 실행됨'이 표시되던 문제를 고쳤습니다.",
         "en": "Fixed Remote settings showing \"Returns unattended\" while \"Open at login\" was off."
       },
