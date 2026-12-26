@@ -1,7 +1,7 @@
 /* Keyboard, Git and browser settings pages. Shared section, card and row styles live in settings-v2-layout.css. */
 
 /* Keyboard: one-line rows with the key column aligned on the right. Warnings wrap under the row. */
-#settings-panel .sv-page[data-page="keyboard"] .kb-row { min-height: 44px; padding: 6px 16px; gap: 8px 16px; }
+#settings-panel .sv-page[data-page="keyboard"] .cv-card .sp-row.kb-row { min-height: 44px; padding: 6px 16px; gap: 8px 16px; }
 #settings-panel .sv-page[data-page="keyboard"] .kb-row .kb-side { margin-left: auto; }
 .sv-page[data-page="keyboard"] .kb-row.is-filtered { display: none; }
 .sv-page[data-page="keyboard"] .kb-section .cv-card > * + *,

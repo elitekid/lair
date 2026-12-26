@@ -13,7 +13,7 @@
 /* Sections */
 #settings-panel .sv-page .cv-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; }
 #settings-panel .sv-page .cv-section + .cv-section { margin-top: 28px; }
-#settings-panel :is(.sv-page, .sv-more-body) > .cv-section + .cv-section { margin-top: 0; }
+#settings-panel :is(.sv-page, .sv-more-body, .ms-page) > .cv-section + .cv-section { margin-top: 0; }
 #settings-panel .sv-page .cv-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 30px; margin: 0; }
 #settings-panel .sv-page .cv-section-head h3 { margin: 0; font-size: var(--ux-fs-md); font-weight: 700; line-height: 1.4; color: var(--text-primary); }
 #settings-panel .sv-page .cv-note { margin: 0; font-size: var(--ux-fs-sm); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; word-break: keep-all; }
@@ -127,7 +127,7 @@
 #settings-panel .sv-page .sb-projects > .cv-section + .cv-section { margin-top: 10px; }
 
 /* About: the logo and the version share one line, and the update row has no status dot. */
-#settings-panel .sv-page #row-about .sp-label { flex-direction: row; align-items: center; gap: 16px; }
+#settings-panel .sv-page #row-about .sp-label { flex-direction: row; align-items: center; justify-content: flex-start; gap: 16px; }
 #settings-panel .sv-page[data-page="data-about"] #upd-dot { display: none; }
 
 /* AI instructions: an empty memory group lines up with the rows of the other groups. */
