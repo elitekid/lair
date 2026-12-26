@@ -409,7 +409,7 @@ fn tf_scan_root(q: TfScanRequest, inout why: FileFault) -> i64 ! fs, alloc {
   return 0;
 }
 
-pub fn tf_scan_folder(flag: Stop, q: TfScanRequest) -> TfScan ! fs, alloc {
+fn tf_scan_folder(flag: Stop, q: TfScanRequest) -> TfScan ! fs, alloc {
   let mut name: String = basename(q.platform == 2,q.path);
   if len(name) == 0 { name = string_from(q.unnamed); }
   let mut out: TfScan = TfScan { code: 0, why: c_fault(), root_name: move name, total: 0.0, count: 0, over: false,

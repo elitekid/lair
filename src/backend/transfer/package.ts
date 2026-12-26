@@ -10,7 +10,7 @@ import type { TransferManifest, TransferMcpServer, TransferPaneSet, TransferSess
 import { TRANSFER_PACKAGE_MAX_BYTES as MAX_BYTES, TRANSFER_PACKAGE_VERSION } from '../../shared/requests/transfer';
 import { BOARD_FILE_VARIANTS } from '../../shared/board-video';
 import type { SessionStore } from '../store';
-import { FolderTooLargeError, scanFolder, validateFolder, writeFolderBlobs } from './folder';
+import { validateFolder, writeFolderBlobs, writeFolderPackage } from './folder';
 import { validateMcp } from './mcp';
 import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName } from './schema';
 import { checkPackage, packageNative, SMALL_PACKAGE } from './native';
@@ -105,28 +105,19 @@ type ExportStore = Pick<SessionStore, 'directory' | 'readNote' | 'listNotes' | '
  * Return a value because remote lair:request loses error structure. The coordinator interprets scan as too-large.
  */
 export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, signal?: AbortSignal): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
-  let scanned: Awaited<ReturnType<typeof scanFolder>>;
-  try { scanned = await scanFolder(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, signal }); }
-  catch (error) { if (error instanceof FolderTooLargeError) return { packageId: '', bytes: 0, itemCount: 0, scan: error.scan }; throw error; }
-  const { folder, scan, files } = scanned;
-  const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'folder', source: await sourceOf(store.directory),
-    folder, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = (): Buffer => {
-    const header = Buffer.from(JSON.stringify(manifest));
-    const preamble = Buffer.alloc(12);
-    preamble.write(MAGIC);
-    preamble.writeUInt32BE(header.length, 8);
-    return Buffer.concat([preamble, header]);
-  };
-  const head = render().length;
-  if (head - 12 > MAX_HEADER || head + scan.totalBytes > MAX_BYTES) return { packageId: '', bytes: 0, itemCount: 0, scan };
+  const manifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'folder', source: await sourceOf(store.directory) };
   const packageId = randomUUID();
   const path = packagePath(store.directory, 'out', packageId);
   const staging = `${path}.part`;
-  try { await writeFolderBlobs(staging, files, render, signal); if (signal?.aborted) throw new Error('cancelled'); }
-  catch (error) { await rm(staging, { force: true }); throw error; }
+  let written: Awaited<ReturnType<typeof writeFolderPackage>>;
+  try {
+    written = await writeFolderPackage(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, signal }, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER);
+    if (written.bytes && signal?.aborted) throw new Error('cancelled');
+  } catch (error) { await rm(staging, { force: true }); throw error; }
+  const { bytes, itemCount, scan } = written;
+  if (!bytes) return { packageId: '', bytes: 0, itemCount: 0, scan };
   await rename(staging, path);
-  return { packageId, bytes: head + scan.totalBytes, itemCount: folder.entries.filter(entry => entry.type !== 'dir').length };
+  return { packageId, bytes, itemCount };
 }
 /**
  * Stream skills like folders. Require real directories containing SKILL.md and throw 'transfer-too-large' above 2 GiB total.

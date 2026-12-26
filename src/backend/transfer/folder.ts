@@ -9,22 +9,15 @@ import { posix, win32 } from 'node:path';
 import type { TransferBlob, TransferChoice, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolder, TransferFolderEntry, TransferManifest } from '../../shared/requests/transfer-package';
 import { piecePlanNative, platformCode, restoreLocationNative } from '../checkpoint-native';
-import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, visitScanned, writeBlobsNative, type FolderPlanItem, type FolderScanOptions } from './native';
+import { copyTemplate, exportFolderNative, extractNative, folderNative, planNative, resolveNative, writeBlobsNative, type FolderPlanItem, type FolderScanOptions } from './native';
 export type { FolderPlanItem, FolderScanOptions };
 
 /** Default exclusions omit directories with these names at any depth. */
 export const FOLDER_DEFAULT_EXCLUDED: readonly string[] = ['node_modules', '.lair-worktrees', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', '__pycache__', '.venv', 'target', '.gradle', 'DerivedData'];
-const PLACEHOLDER_SHA = '0'.repeat(64);
 const WINDOWS_PATH_LIMIT = 260;
 const apiOf = (platform: NodeJS.Platform) => (platform === 'win32' ? win32 : posix);
 const COMPUTER_NAME_LIMIT = 64;
 const UNNAMED_COMPUTER = 'computer';
-
-/** Size limit exceeded. Return per-subfolder sizes in scan so the UI can offer subfolder selection. */
-export class FolderTooLargeError extends Error {
-  readonly code = 'too-large';
-  constructor(readonly scan: TransferFolderScan) { super('transfer-too-large'); }
-}
 
 /* Sender */
 
@@ -39,39 +32,36 @@ export function linkInside(dir: string, target: string, windows: boolean): boole
   return true;
 }
 
-export interface FolderScanResult {
-  folder: TransferFolder; scan: TransferFolderScan;
-  /** File to include. writeFolderBlobs replaces the blob's sha256 placeholder during writing. */
-  files: { abs: string; blob: TransferBlob }[];
-}
-
-/** Scan a folder inside the working root. Reject intermediate links and throw FolderTooLargeError above the limit. */
-export async function scanFolder(workRoot: string, path: string, options: FolderScanOptions): Promise<FolderScanResult> {
-  const result = await scanNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED);
-  const { rootName, subfolders, excluded, gitBytes } = result;
-  const scan: TransferFolderScan = {
-    rootName, totalBytes: result.total, fileCount: result.count, limitBytes: options.limitBytes, subfolders,
-    rootFiles: { bytes: result.rootBytes, files: result.rootFiles }, gitBytes: gitBytes < 0 ? null : gitBytes,
-  };
-  if (result.over) throw new FolderTooLargeError(scan);
-  const files: FolderScanResult['files'] = [];
-  const entries: TransferFolderEntry[] = [];
-  await visitScanned(result.entries, (entry, abs, offset) => {
-    entries.push(entry);
-    if (entry.blob !== undefined) files.push({ abs, blob: { name: entry.blob, offset, bytes: entry.bytes, sha256: PLACEHOLDER_SHA } });
-  }, options.signal);
-  return { folder: { rootName, git: options.git, entries, excluded }, scan, files };
-}
+/** File to include. writeFolderBlobs replaces the blob's sha256 placeholder during writing. */
+export type FolderBlobFile = { abs: string; blob: TransferBlob };
 
 async function writeAt(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
   for (let done = 0; done < buffer.length;) done += (await handle.write(buffer, done, buffer.length - done, position + done)).bytesWritten;
 }
 
 /**
+ * Write a folder's package to destination, which must not exist. Reject intermediate links. bytes is 0 when the folder or its
+ * header is over the limit and nothing was written; scan then holds per-subfolder sizes so the UI can offer a selection.
+ * open is the manifest JSON before the folder. Throw on interruption or error and leave cleanup to the caller.
+ */
+export async function writeFolderPackage(workRoot: string, path: string, options: FolderScanOptions, destination: string, open_: string, headerLimit: number): Promise<{ bytes: number; itemCount: number; scan: TransferFolderScan }> {
+  const { scan: found, header, items } = await exportFolderNative(workRoot, path, options, FOLDER_DEFAULT_EXCLUDED, destination, open_, headerLimit);
+  const { rootName, subfolders, excluded, gitBytes } = found;
+  const scan: TransferFolderScan = {
+    rootName, totalBytes: found.total, fileCount: found.count, limitBytes: options.limitBytes, subfolders,
+    rootFiles: { bytes: found.rootBytes, files: found.rootFiles }, gitBytes: gitBytes < 0 ? null : gitBytes,
+  };
+  if (!header.length) return { bytes: 0, itemCount: 0, scan };
+  const output = await open(destination, 'r+');
+  try { await writeAt(output, header, 0); } finally { await output.close(); }
+  return { bytes: header.length + found.total, itemCount: items, scan };
+}
+
+/**
  * Write the header bytes from render(), append file contents in order and rewrite the header in place with sha256 values.
  * Fixed 64-character hashes preserve header length and allow a single read. Throw on interruption or error and leave cleanup to the caller.
  */
-export async function writeFolderBlobs(destination: string, files: FolderScanResult['files'], render: () => Buffer, signal?: AbortSignal): Promise<void> {
+export async function writeFolderBlobs(destination: string, files: FolderBlobFile[], render: () => Buffer, signal?: AbortSignal): Promise<void> {
   const first = render();
   const shas = await writeBlobsNative(destination, first, files, signal);
   files.forEach(({ blob }, index) => { blob.sha256 = shas.slice(index * 64, index * 64 + 64); });

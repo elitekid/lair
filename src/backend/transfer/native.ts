@@ -17,7 +17,6 @@ interface ScanRequest {
 interface Scan extends Status {
   rootName: string; total: number; count: number; over: boolean; rootBytes: number; rootFiles: number; gitBytes: number;
   subfolders: TransferFolderScan['subfolders']; excluded: TransferFolderExcluded[];
-  entries: string;
 }
 interface Target {
   path: string; defaultPath: string; present: boolean; problem: NonNullable<TransferFolderTarget['problem']> | ''; base: string;
@@ -30,7 +29,7 @@ interface FolderNative {
   tfSafeComputerName(name: string, limit: number, unnamed: string): string;
   tfCopyFileName(name: string, computer: string, template: string, limit: number, unnamed: string): string;
   tfCopyDestinationBad(root: string, dest: string, platform: number, limit: number): boolean;
-  tfScanFolder(flag: Stop, request: ScanRequest): Promise<Scan>;
+  tfExportFolder(flag: Stop, request: ScanRequest, path: string, open: string, headerLimit: number, byteLimit: number): Promise<Status & { scan: Scan; header: Buffer; items: number }>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
   tfPlanFolder(flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { items: string; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
@@ -49,9 +48,6 @@ function fieldReader(text: string) {
     },
   };
 }
-/** A large scan becomes objects in slices, so the main thread keeps serving other work between them. */
-const SLICE_ROWS = 2000;
-const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
 export const folderNative = (): FolderNative => checkpoints() as unknown as FolderNative;
 export const copyTemplate = (language: string) => copyTitle('\0', '\x01', language);
 /**
@@ -77,42 +73,29 @@ function checkIo({ code, why }: Status): void {
   if (code) throw writeIoError(code, why.call, why.at);
 }
 
-export async function scanNative(root: string, path: string, options: FolderScanOptions, skip: readonly string[]) {
+/**
+ * Scan a folder and write its package in one native call, so no per-entry object reaches this thread. open is the manifest
+ * JSON before the folder. header is the finished preamble and header, empty when the folder or header is over its limit.
+ */
+export async function exportFolderNative(root: string, path: string, options: FolderScanOptions, skip: readonly string[], destination: string, open: string, headerLimit: number) {
   const api = folderNative();
   const flag = new api.PruvCancel();
   const { signal } = options;
-  // The scan only reads, so an abort rejects at once while the native walk stops at its next entry.
-  let cancel = () => {};
-  const stopped = new Promise<never>((_, reject) => { cancel = () => { flag.cancel(); reject(new Error('cancelled')); }; });
+  const cancel = () => flag.cancel();
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const result = await Promise.race([api.tfScanFolder(flag, {
+    const result = await api.tfExportFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
-    }), stopped]);
-    if (result.code === -1) throw new Error('transfer-invalid-path');
-    if (result.code === -2) throw new Error('cancelled');
-    checkIo(result);
+    }, destination, open, headerLimit, options.limitBytes);
+    const { scan } = result;
+    if (scan.code === -1) throw new Error('transfer-invalid-path');
+    if (scan.code === -2 || result.code === -8) throw new Error('cancelled');
+    checkIo(scan);
+    if (result.code !== -6) checkPackage(result);
     return result;
   } finally {
     signal?.removeEventListener('abort', cancel);
-  }
-}
-
-/** Visit scanned entries in walk order: nine NUL-terminated fields each. An abort between slices stops the conversion. */
-export async function visitScanned(entries: string, visit: (entry: TransferFolderEntry, abs: string, offset: number) => void, signal?: AbortSignal): Promise<void> {
-  const { more, next: field } = fieldReader(entries);
-  for (let row = 1; more(); row++) {
-    const path = field(), type = field() as TransferFolderEntry['type'], bytes = Number(field()), mtime = Number(field());
-    const executable = field() === '1', target = field(), blob = field(), abs = field(), offset = Number(field());
-    const entry: TransferFolderEntry = { path, type, bytes, mtime, executable };
-    if (type === 'link') entry.linkTarget = target;
-    if (type === 'file') entry.blob = blob;
-    visit(entry, abs, offset);
-    if (row % SLICE_ROWS === 0 && more()) {
-      await breathe();
-      if (signal?.aborted) throw new Error('cancelled');
-    }
   }
 }
 

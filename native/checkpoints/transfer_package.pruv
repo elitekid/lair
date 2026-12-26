@@ -400,3 +400,165 @@ pub fn tf_sweep_packages(root: str, keep: i64) -> TfExtraction ! fs, alloc {
   if code == 0 { code = tf_sweep_side(transfer,"out",keep,inout why); }
   return TfExtraction { code: code, why: move why };
 }
+
+// JSON string literal, escaped the way JSON.stringify escapes valid UTF-8.
+fn tf_json(take out: String, text: str) -> String ! alloc {
+  let mut next: String = add_text(move out,"\"");
+  let raw: ref [u8] = str_bytes(text);
+  let hex: str = "0123456789abcdef";
+  let mut from: i64 = 0;
+  for i in 0..len(raw) invariant 0 <= from && from <= i && len(raw) == len(text) {
+    let c: i64 = i64(raw[i]);
+    if c != 34 && c != 92 && c >= 32 { continue; }
+    next = add_text(move next,path_view(text,from,i));
+    if c == 34 { next = add_text(move next,"\\\""); }
+    else if c == 92 { next = add_text(move next,"\\\\"); }
+    else if c == 8 { next = add_text(move next,"\\b"); }
+    else if c == 9 { next = add_text(move next,"\\t"); }
+    else if c == 10 { next = add_text(move next,"\\n"); }
+    else if c == 12 { next = add_text(move next,"\\f"); }
+    else if c == 13 { next = add_text(move next,"\\r"); }
+    else {
+      next = add_text(move next,if c < 16 { "\\u000" } else { "\\u001" });
+      next = add_text(move next,path_view(hex,c%16,c%16+1));
+    }
+    from = i+1;
+  }
+  next = add_text(move next,path_view(text,from,len(text)));
+  return add_text(move next,"\"");
+}
+
+// The manifest lists built from the scan rows, plus the files to copy. marks are the
+// positions in blobs of each sha256 placeholder.
+struct TfListed { entries: String, blobs: String, files: Vec<String>, sizes: Vec<i64>, marks: Vec<i64>, items: i64 }
+
+fn tf_listed(rows: str) -> TfListed ! alloc {
+  let mut out: TfListed = TfListed { entries: string_new(), blobs: string_new(), files: vec_new::<String>(),
+    sizes: vec_new::<i64>(), marks: vec_new::<i64>(), items: 0 };
+  let mut at: i64 = 0;
+  for row in 0..MAX_LEN invariant 0 <= at && at <= len(rows) {
+    let a: i64 = tf_field_end(rows,at);
+    if a >= len(rows) { break; }
+    let b: i64 = tf_field_end(rows,a+1);
+    if b >= len(rows) { break; }
+    let c: i64 = tf_field_end(rows,b+1);
+    if c >= len(rows) { break; }
+    let d: i64 = tf_field_end(rows,c+1);
+    if d >= len(rows) { break; }
+    let e: i64 = tf_field_end(rows,d+1);
+    if e >= len(rows) { break; }
+    let f: i64 = tf_field_end(rows,e+1);
+    if f >= len(rows) { break; }
+    let g: i64 = tf_field_end(rows,f+1);
+    if g >= len(rows) { break; }
+    let h: i64 = tf_field_end(rows,g+1);
+    if h >= len(rows) { break; }
+    let i: i64 = tf_field_end(rows,h+1);
+    if i >= len(rows) { break; }
+    let kind: ref str = path_view(rows,a+1,b);
+    let bytes: ref str = path_view(rows,b+1,c);
+    if row > 0 { out.entries = add_text(move out.entries,","); }
+    out.entries = add_text(move out.entries,"{\"path\":");
+    out.entries = tf_json(move out.entries,path_view(rows,at,a));
+    out.entries = add_text(move out.entries,",\"type\":\"");
+    out.entries = add_text(move out.entries,kind);
+    out.entries = add_text(move out.entries,"\",\"bytes\":");
+    out.entries = add_text(move out.entries,bytes);
+    out.entries = add_text(move out.entries,",\"mtime\":");
+    out.entries = add_text(move out.entries,path_view(rows,c+1,d));
+    out.entries = add_text(move out.entries,if string_eq(path_view(rows,d+1,e),"1") { ",\"executable\":true" } else { ",\"executable\":false" });
+    if string_eq(kind,"link") {
+      out.entries = add_text(move out.entries,",\"linkTarget\":");
+      out.entries = tf_json(move out.entries,path_view(rows,e+1,f));
+    }
+    if string_eq(kind,"file") {
+      let name: ref str = path_view(rows,f+1,g);
+      out.entries = add_text(move out.entries,",\"blob\":\"");
+      out.entries = add_text(move out.entries,name);
+      out.entries = add_text(move out.entries,"\"");
+      if len(out.files) >= MAX_LEN || len(out.sizes) >= MAX_LEN || len(out.marks) >= MAX_LEN { break; }
+      if len(out.files) > 0 { out.blobs = add_text(move out.blobs,","); }
+      out.blobs = add_text(move out.blobs,"{\"name\":\"");
+      out.blobs = add_text(move out.blobs,name);
+      out.blobs = add_text(move out.blobs,"\",\"offset\":");
+      out.blobs = add_text(move out.blobs,path_view(rows,h+1,i));
+      out.blobs = add_text(move out.blobs,",\"bytes\":");
+      out.blobs = add_text(move out.blobs,bytes);
+      out.blobs = add_text(move out.blobs,",\"sha256\":\"");
+      let mark: i64 = len(out.blobs);
+      out.marks = vec_push::<i64>(move out.marks,mark);
+      out.blobs = add_text(move out.blobs,"0000000000000000000000000000000000000000000000000000000000000000\"}");
+      let mut size: i64 = 0;
+      if let Some(value) = str_parse_i64(bytes) { size = value; }
+      out.sizes = vec_push::<i64>(move out.sizes,size);
+      out.files = vec_push::<String>(move out.files,string_from(path_view(rows,g+1,h)));
+    }
+    out.entries = add_text(move out.entries,"}");
+    if !string_eq(kind,"dir") && out.items >= 0 && out.items < MAX_LEN { out.items = out.items+1; }
+    at = i+1;
+  }
+  return move out;
+}
+
+// One call scans a folder, builds the package header and writes the package, so no per-entry
+// object crosses to JavaScript. header is the preamble and header with the hashes filled in;
+// the caller rewrites it at offset 0. code is a package code, scan.code a scan code.
+fn tf_no_bytes() -> [u8] ! alloc { return alloc(0,0); }
+pub struct TfExport { scan: TfScan, code: i64, why: FileFault, header: [u8], items: i64 }
+
+pub fn tf_export_folder(flag: Stop, q: TfScanRequest, path: str, open: str, header_limit: i64, byte_limit: f64) -> TfExport ! fs, alloc {
+  let git: bool = q.git;
+  let scanned: TfScan = tf_scan_folder(flag,q);
+  let mut out: TfExport = TfExport { scan: move scanned, code: 0, why: c_fault(), header: tf_no_bytes(), items: 0 };
+  if out.scan.code != 0 || out.scan.over { return move out; }
+  let listed: TfListed = tf_listed(out.scan.entries);
+  out.scan.entries = string_new();
+  let mut text: String = string_from(open);
+  text = add_text(move text,",\"folder\":{\"rootName\":");
+  text = tf_json(move text,out.scan.root_name);
+  text = add_text(move text,if git { ",\"git\":true,\"entries\":[" } else { ",\"git\":false,\"entries\":[" });
+  text = add_text(move text,listed.entries);
+  text = add_text(move text,"],\"excluded\":[");
+  for i in 0..len(out.scan.excluded) {
+    let skipped: ref TfExcluded = vec_get::<TfExcluded>(out.scan.excluded,i);
+    if i > 0 { text = add_text(move text,","); }
+    text = add_text(move text,"{\"path\":");
+    text = tf_json(move text,skipped.path);
+    text = add_text(move text,",\"reason\":");
+    text = tf_json(move text,skipped.reason);
+    text = add_text(move text,"}");
+  }
+  text = add_text(move text,"]},\"blobs\":[");
+  let base: i64 = len(text);
+  text = add_text(move text,listed.blobs);
+  text = add_text(move text,"],\"needsValue\":[]}");
+  let n: i64 = len(text);
+  if n < 0 || n > header_limit || n > 2147483647 || f64(n+12)+out.scan.total > byte_limit { out.code = TF_LARGE; return move out; }
+  let mut data: [u8] = alloc(n+12,0);
+  let magic: ref [u8] = str_bytes("LAIRPKG1");
+  let body: ref str = text;
+  let header: ref [u8] = str_bytes(body);
+  if len(magic) != 8 || len(header) != n { out.code = TF_HEADER; return move out; }
+  copy_range(inout data,0,magic,0,8);
+  data[8] = n/16777216;
+  data[9] = (n/65536)%256;
+  data[10] = (n/256)%256;
+  data[11] = n%256;
+  copy_range(inout data,12,header,0,n);
+  let copied: TfCopied = tf_write_blobs(flag,path,data,listed.files,listed.sizes);
+  if copied.code != 0 {
+    out.code = copied.code;
+    out.why = FileFault { call: string_from(copied.why.call), at: string_from(copied.why.at) };
+    return move out;
+  }
+  let hashed: ref str = copied.shas;
+  let shas: ref [u8] = str_bytes(hashed);
+  for i in 0..len(listed.marks) {
+    let mark: i64 = vec_get::<i64>(listed.marks,i);
+    if mark < 0 || mark > n || base > n-mark || 12+base+mark > n+12-64 || i > (len(shas)-64)/64 || len(shas) < 64 { out.code = TF_HEADER; return move out; }
+    copy_range(inout data,12+base+mark,shas,i*64,64);
+  }
+  out.header = move data;
+  out.items = listed.items;
+  return move out;
+}
