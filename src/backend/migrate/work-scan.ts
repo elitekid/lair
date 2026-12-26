@@ -36,8 +36,8 @@ const IDLE_MS = 120_000;
 const SCANS_MAX = 2;
 /** Concurrent source scans. */
 const SOURCES_PARALLEL = 4;
-/** Concurrent folder inspections. */
-const INSPECT_PARALLEL = 4;
+/** Concurrent folder inspections. Each is one job on libuv's four threads, so one is left to the app's file work. */
+const INSPECT_PARALLEL = 3;
 
 const ENGINE_ORDER = (Object.keys(WORK_SCAN_ENGINES) as EngineImportEngine[]).filter(isPublicEngine);
 /** Use ACP's locateAcp for OpenCode and Qwen. Throw if missing. */
