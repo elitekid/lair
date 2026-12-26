@@ -994,6 +994,9 @@ pub fn inspect(folder: str, roots: Vec<String>) -> Facts ! fs, alloc {
       if within(folded, path) { return plain_facts("temporary"); }
     } else if within(root, path) { return plain_facts("temporary"); }
   }
-  if !follows(folder) { return plain_facts("missing"); }
+  // Node inspects the resolved form on Windows, where "//" names the current drive's root.
+  let mut seen: String = string_from(folder);
+  if windows() { seen = resolve(folder, ""); }
+  if !follows(seen) { return plain_facts("missing"); }
   return git_facts(folder);
 }
