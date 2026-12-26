@@ -42,7 +42,7 @@ export interface NativeRulePlan {
 }
 /** ran is false when the folder itself cannot be resolved. paths holds two entries per target. */
 export interface NativeRulePaths { ran: boolean; paths: string[]; checks: boolean[] }
-export interface NativeRulePlanResult { plans: NativeRulePlan[]; problems: Array<{ tool: string; display: string }>; failed: string }
+export interface NativeRulePlanResult { problems: Array<{ tool: string; display: string }>; failed: string }
 export interface NativeRulePlanner { readonly __wrState: unique symbol }
 
 export interface NativeMemoryAsk {
@@ -135,6 +135,7 @@ interface Native {
   wrNew(): NativeRulePlanner;
   wrGather(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, project: boolean): Promise<NativeRulePaths>;
   wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, files: NativeRuleFile[], problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
+  wrTake(state: NativeRulePlanner, count: number): NativeRulePlan[];
   wrApplyStart(state: NativeRulePlanner, keys: string[], requested: string[], enabled: string[]): NativeRuleRun;
   wrApplyFirst(run: NativeRuleRun): NativeRuleAction;
   wrApplyRead(run: NativeRuleRun, present: boolean, real: boolean, size: number, hash: string, text: string, textOk: boolean, bom: boolean, limit: number): NativeRuleAction;

@@ -22,6 +22,8 @@ import type { CheckupRulesFacts } from './work-checkup';
 
 /** Per-process salt for candidate stamps. Restarting the app invalidates old keys. */
 const SALT = randomBytes(8).toString('hex');
+/** Plans converted per turn of the main thread. */
+const PLAN_PAGE = 32;
 /** Convert code point ranges to regex character ranges. */
 const span = (from: number, to: number): string => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`;
 
@@ -169,8 +171,16 @@ export function createWorkRules(deps: WorkRulesDeps) {
         targets: commonView.targets.map(item => ({ engine: item.engine, path: item.path, realPath: item.realPath, exists: item.exists, state: item.state, consented: item.consented })),
       }
       : undefined;
+    // Plans cross in pages with a turn between them. Apply leaves them in the state.
+    const plans: Plan[] = [];
+    while (!want.keep) {
+      const page = native.wrTake(state, PLAN_PAGE);
+      for (const plan of page) plans.push(planOf(plan, revision));
+      if (page.length < PLAN_PAGE) break;
+      await new Promise(resolve => setImmediate(resolve));
+    }
     return {
-      plans: built.plans.map(plan => planOf(plan, revision)), more: collected.more, ...(common ? { common } : {}), ...(want.keep ? { state } : {}),
+      plans, more: collected.more, ...(common ? { common } : {}), ...(want.keep ? { state } : {}),
       problems: built.problems.map(item => ({ tool: item.tool as RuleToolId, display: item.display, code: 'unreadable' as const })),
     };
   }

@@ -34,7 +34,7 @@ pub struct WrPlan {
 pub struct WrProblem { tool: String, display: String }
 // ran is false when the folder itself cannot be resolved. failed names a target whose entry could not be inspected.
 pub struct WrPaths { ran: bool, paths: Vec<String>, checks: Vec<bool> }
-pub struct WrResult { plans: Vec<WrPlan>, problems: Vec<WrProblem>, failed: String }
+pub struct WrResult { problems: Vec<WrProblem>, failed: String }
 
 // ---- State
 
@@ -44,7 +44,7 @@ pub struct WrRead {
   size: i64, has_size: bool, text: String, has_text: bool, version: String, has_version: bool
 }
 // Only the resolved targets are kept between the two calls. The input and the collected files come with each call.
-// plans are kept only for apply, which work_rules_apply.pruv takes over.
+// plans stay here until wr_take moves them out, or until work_rules_apply.pruv takes them over (keep).
 pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64>, plans: Vec<WrPlan> }
 
 pub fn wr_new() -> WrState ! alloc {
@@ -1320,10 +1320,9 @@ pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, pro
   }
   let mut failed: String = string_new();
   let mut plans: Vec<WrPlan> = wr_plans(s,ask,files,inout failed);
-  if ask.keep {
-    s.plans = move plans;
-    plans = vec_new::<WrPlan>();
-  }
+  // wr_take pops from the end.
+  if !ask.keep { vec_reverse::<WrPlan>(inout plans); }
+  s.plans = move plans;
   let mut problems: Vec<WrProblem> = vec_new::<WrProblem>();
   for i in 0..len(problem_tools) {
     if i >= len(problem_paths) || len(problems) >= MAX_LEN { break; }
@@ -1331,5 +1330,16 @@ pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, pro
     let user: bool = !wr_starts(path,ask.folder);
     problems = vec_push::<WrProblem>(move problems,WrProblem { tool: string_from(vec_get::<String>(problem_tools,i)), display: wr_display(path,ask.folder,ask.home,user) });
   }
-  return WrResult { plans: move plans, problems: move problems, failed: move failed };
+  return WrResult { problems: move problems, failed: move failed };
+}
+
+// Move the next plans out, at most count of them. Fewer than count means none are left. Converting every plan
+// to a host object at once would hold the main thread.
+pub fn wr_take(inout s: WrState, count: i64) -> Vec<WrPlan> ! alloc {
+  let mut page: Vec<WrPlan> = vec_new::<WrPlan>();
+  while len(page) < count && len(page) < MAX_LEN decreases count - len(page) {
+    let Some(plan) = vec_pop::<WrPlan>(inout s.plans) else { break; };
+    page = vec_push::<WrPlan>(move page,move plan);
+  }
+  return move page;
 }
