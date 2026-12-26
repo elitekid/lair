@@ -90,8 +90,8 @@ export async function scanNative(root: string, path: string, options: FolderScan
   }
 }
 
-/** Visit scanned entries in walk order: nine NUL-terminated fields each. */
-export async function visitScanned(entries: string, visit: (entry: TransferFolderEntry, abs: string, offset: number) => void): Promise<void> {
+/** Visit scanned entries in walk order: nine NUL-terminated fields each. An abort between slices stops the conversion. */
+export async function visitScanned(entries: string, visit: (entry: TransferFolderEntry, abs: string, offset: number) => void, signal?: AbortSignal): Promise<void> {
   const { more, next: field } = fieldReader(entries);
   for (let row = 1; more(); row++) {
     const path = field(), type = field() as TransferFolderEntry['type'], bytes = Number(field()), mtime = Number(field());
@@ -100,7 +100,10 @@ export async function visitScanned(entries: string, visit: (entry: TransferFolde
     if (type === 'link') entry.linkTarget = target;
     if (type === 'file') entry.blob = blob;
     visit(entry, abs, offset);
-    if (row % SLICE_ROWS === 0 && more()) await breathe();
+    if (row % SLICE_ROWS === 0 && more()) {
+      await breathe();
+      if (signal?.aborted) throw new Error('cancelled');
+    }
   }
 }
 

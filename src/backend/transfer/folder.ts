@@ -61,7 +61,7 @@ export async function scanFolder(workRoot: string, path: string, options: Folder
   await visitScanned(result.entries, (entry, abs, offset) => {
     entries.push(entry);
     if (entry.blob !== undefined) files.push({ abs, blob: { name: entry.blob, offset, bytes: entry.bytes, sha256: PLACEHOLDER_SHA } });
-  });
+  }, options.signal);
   return { folder: { rootName, git: options.git, entries, excluded }, scan, files };
 }
 
