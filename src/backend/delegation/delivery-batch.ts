@@ -252,7 +252,8 @@ function waitingOf(session: Session, turnId?: string): Delegation[] {
  */
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Items the user resumed, in memory only. A run that ends without taking one must not hold it again. */
+  /** Delegations whose held result the user resumed, in memory only. A run that ends without taking it must not hold it again,
+   * also when a returned steer has put it back as a new queue item. */
   private readonly resumed = new Set<string>();
 
   constructor(private readonly deps: BatchDeps) {}
@@ -262,7 +263,7 @@ export class DeliveryBatches {
     for (const item of queue) if (item.state === 'held') {
       item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
       if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
-      this.resumed.add(item.id);
+      for (const id of item.delivery ?? []) this.resumed.add(id);
     }
   }
 
@@ -278,6 +279,7 @@ export class DeliveryBatches {
   queueApplied(session: Session, id: string): void {
     const item = session.delegations?.find(entry => entry.id === id);
     if (!item) return;
+    this.resumed.delete(id); // The apply outcome is new, so it is judged again.
     const hold = this.deps.steering(session) ? undefined : this.deps.budgetHold?.(session, item, true);
     const before = session.queue?.length ?? 0;
     queueDelivery(session, [id], hold ? 'held' : 'pending', hold?.text, hold?.i18n);
@@ -307,7 +309,7 @@ export class DeliveryBatches {
   /** Results queued for the finished request but not taken by it follow the idle rule again: hold those of a paused or ended budget. */
   private holdLeftOver(session: Session): void {
     for (const item of session.queue ?? []) {
-      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length || this.resumed.has(item.id)) continue;
+      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length || item.delivery.every(id => this.resumed.has(id))) continue;
       const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
       item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
