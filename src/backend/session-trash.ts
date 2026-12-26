@@ -89,7 +89,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     };
   }
 
-  async function restoreOne(sessionId: string): Promise<Session> {
+  async function restoreOne(sessionId: string): Promise<void> {
     deps.refuseRestore();
     if (!trash.sessions.has(sessionId)) throw new WireError(wire('wireWork.undo.expired'));
     const session = await trash.restore(sessionId);
@@ -104,7 +104,6 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     const origin = originOf(session);
     if (origin) removedImports.delete(origin);
     if (detached) store.saveHead(session, false);
-    return session;
   }
 
   /** Delegated screen work that went to the trash along with a conversation. What was deleted earlier by itself is left out. */
@@ -151,14 +150,16 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     /** Delegated screen work that went to the trash along with the conversation comes back with it. */
     async restore(sessionId: string): Promise<Snapshot> {
       const together = trashedWith()(sessionId);
-      const back = [await restoreOne(sessionId)];
+      await restoreOne(sessionId);
+      const back = [sessionId];
       for (const { id } of together) {
         // What cannot come back stays in the trash, where it can be restored by itself.
-        try { if (trash.sessions.has(id)) back.push(await restoreOne(id)); }
+        try { if (trash.sessions.has(id)) { await restoreOne(id); back.push(id); } }
         catch (error) { logLine('backend', `trash: screen work not restored with its conversation: ${error}`); }
       }
       // Only now, so a chat coming back with the one it borrowed from does not take it for removed.
-      for (const session of back) deps.adopt(session);
+      // Read each again because a request started in the meantime replaces the object.
+      for (const id of back) { const session = sessions.get(id); if (session) deps.adopt(session); }
       deps.changed();
       return deps.snapshot();
     },
