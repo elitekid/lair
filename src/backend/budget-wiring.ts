@@ -692,10 +692,14 @@ export class BudgetWiring {
 
   /** A chat back from the trash missed what happened to the budgets it borrowed while it was there. */
   restored(session: Session): Session {
-    // An end that happened meanwhile is noted now, before the lender's next request replaces that budget.
+    // An end that happened meanwhile is noted now, before the lender's next request replaces that budget. Once replaced,
+    // how it ended is gone too: the request of a result still held here is over, so what comes later for it is held as well.
+    const held = new Set((session.queue ?? []).flatMap(item => item.state === 'held' ? item.delivery ?? [] : []));
     const ended = (session.delegations ?? []).filter(item => {
       const ref = delegationBudgetRef(session, item);
-      return !item.budgetEnded && ref !== undefined && ref.sessionId !== session.id && this.budgets.current(ref)?.ended?.how === 'user-end';
+      if (item.budgetEnded || ref === undefined || ref.sessionId === session.id || !this.host.session(ref.sessionId)) return false;
+      const budget = this.budgets.current(ref);
+      return budget ? budget.ended?.how === 'user-end' : held.has(item.id);
     });
     for (const item of ended) item.budgetEnded = true;
     if (ended.length) this.host.save(session);
