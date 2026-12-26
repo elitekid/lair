@@ -532,8 +532,6 @@ function steerMessage(sessionId: string, turnId: string, steer: Steer, running: 
   const steerContent = node('div', 'message-content');
   appendPromptText(steerContent, steer.text);
   steerContent.dataset.requestLabel = convoText('convo.request');
-  const state = steerProgress(steer, running);
-  if (state) steerContent.dataset.stateLabel = state;
   // Use request chips for attachments injected into the current run. Chips alone keep the bubble visible.
   const lifted = thumb ? bubbleMedia(sessionId, turnId, steer.attachments || [], bubbleMediaHost(sessionId, turnId, undefined, () => undefined)) : null;
   for (const holder of bubbleAttachmentHolders(sessionId, turnId, lifted ? lifted.rest : steer.attachments || [], attachment => attachmentChip(sessionId, attachment, turnId, undefined, undefined, thumb))) steerContent.append(holder);
@@ -544,13 +542,6 @@ function steerMessage(sessionId: string, turnId: string, steer: Steer, running: 
   const time = timeElement(steer.createdAt);
   if (time) message.append(time);
   return message;
-}
-
-/** How far a mid-run message got: on its way, given to the engine, or read by it. Shown only while the request runs. */
-function steerProgress(steer: Steer, running: boolean): string {
-  if (steer.status === 'sending') return chatText('chat.queue.delivering');
-  if (!running || steer.cancelled) return '';
-  return steer.status === 'accepted' ? chatText('chat.queue.accepted') : steer.status === 'delivered' ? chatText('chat.queue.read') : '';
 }
 
 function steerStatusNote(steer: Steer, running: boolean, engine: string): HTMLElement | undefined {
@@ -1593,7 +1584,6 @@ function steerNode(pane: Pane, session: Session, turn: Turn, steer: Steer, ids: 
     const status = steerStatusNote(steer, running, engine);
     if (status) card.append(status);
     else if (ids.length && !steer.cancelled) card.append(node('p', 'lair-inline-note', deliveryLabel(session, ids, 'steer', steerStateText(steer.status))));
-    else if (steerProgress(steer, running)) card.append(node('p', 'lair-inline-note', steerProgress(steer, running)));
     if (cancel) nodes.push(cancelOnlyActions(session, { turnId: turn.id, steerId: steer.id }, running));
     if (steer.attachments?.length) {
       const attachments = steerMessage(session.id, turn.id, { ...steer, text: '' }, running, engine, true);

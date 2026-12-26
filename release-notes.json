@@ -35,8 +35,8 @@
         },
         {
           "kind": "improved",
-          "ko": "실행 중에 보낸 글(다른 대화·예약·휴대폰 글 포함)이 바로 엔진에 전달되고 전달·읽음 상태가 보입니다. 작업 중 앱이 꺼져도 '확인 완료' 없이 새 글을 보낼 수 있습니다.",
-          "en": "Messages sent during a request, even from chats, schedules or your phone, reach the engine at once and show their status. If Lair closes mid-request, send without Mark as checked."
+          "ko": "실행 중에 보낸 글(다른 대화·예약·휴대폰 글 포함)이 바로 엔진에 전달됩니다. 작업 중 앱이 꺼져도 '확인 완료' 없이 새 글을 보낼 수 있습니다.",
+          "en": "Messages sent during a request, even from chats, schedules or your phone, reach the engine at once. If Lair closes mid-request, send without Mark as checked."
         },
         {
           "kind": "improved",

@@ -1485,10 +1485,8 @@ button.fl-crumb:focus-visible { outline: 2px solid var(--ux-focus-ring); outline
 }
 .message-queue .queue-item-edit:hover, .message-queue .queue-item-send:hover { color: var(--text-primary); }
 .message-queue .queue-item-edit:disabled, .message-queue .queue-item-send:disabled, .message-queue .queue-item-cancel:disabled { opacity: 0.4; cursor: default; }
-/* Replace the hardcoded Korean sending label from lair/css/06-chat.css with the current translation. */
-.message.user.queued-delivering .message-content[data-state-label]::after { content: attr(data-state-label); }
-/* Once the engine has read the message the bubble looks settled and keeps only the label. */
-.message.user:not(.queued-delivering) .message-content[data-state-label]::after { content: attr(data-state-label); display: block; margin-top: 6px; font-size: 0.72rem; text-align: right; opacity: 0.85; }
+/* The dashed bubble alone marks delivery in progress. Drop the label hardcoded in lair/css/06-chat.css. */
+.message.user.queued-delivering .message-content::after { content: none; }
 /* Use translations from pane-drag.ts for hardcoded Korean swap badges and hints in lair/css/06-chat.css. */
 .pane-grid.is-split .pane-host.pane-swap-source[data-swap-source-label]::before { content: attr(data-swap-source-label); }
 .pane-grid.is-split .pane-host.pane-swap-target[data-swap-hint]::before { content: attr(data-swap-from) " ↔ " attr(data-swap-to) "\A" attr(data-swap-hint); }
