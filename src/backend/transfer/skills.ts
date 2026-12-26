@@ -111,7 +111,7 @@ export async function collectSkills(deps: Pick<TransferSkillDeps, 'projects'>, s
     const entries: TransferSkillEntry[] = [];
     const excluded: TransferSkill['excluded'] = [];
     let count = 0;
-    for (const { kind, path: rel, bytes } of await skillRowsNative(path, total, limitBytes, SKILL_ENTRIES_MAX)) {
+    await skillRowsNative(path, total, limitBytes, SKILL_ENTRIES_MAX, (kind, rel, bytes) => {
       if (kind === 'd') entries.push({ path: rel, type: 'dir', bytes: 0, executable: false });
       else if (kind === 'l') excluded.push({ path: rel, reason: 'outside-link' });
       else if (kind === 's') excluded.push({ path: rel, reason: 'secret' });
@@ -123,7 +123,7 @@ export async function collectSkills(deps: Pick<TransferSkillDeps, 'projects'>, s
         files.push({ abs: join(path, rel), blob });
         entries.push({ path: rel, type: 'file', bytes, executable: kind === 'x', blob: blob.name });
       }
-    }
+    });
     if (!entries.some(entry => entry.path === 'SKILL.md' && entry.type === 'file')) throw new Error('transfer-invalid-skill');
     const owner = deps.projects().filter(project => withinPath(project.path, path, false)).sort((a, b) => b.path.length - a.path.length)[0];
     skills.push({ name: await skillName(join(path, 'SKILL.md'), folderName), folderName, ...(owner ? { projectName: owner.name } : {}), contentHash: PLACEHOLDER_SHA, entries, excluded });

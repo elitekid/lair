@@ -291,8 +291,10 @@ export async function openThemesPackage(file: string) {
 async function writePackage(root: string, packageId: string, manifest: TransferManifest, files: CollectedSessions['files']): Promise<TransferExportResult> {
   const api = packageNative();
   const paths = files.map(file => file.path);
+  // A package without files, such as a notes export, has nothing to hash.
   // A small result above the small limit (-6) is hashed again on the thread pool with the real limit.
-  let hashed = paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
+  let hashed = !paths.length ? { code: 0, why: { call: '', at: '' }, total: 0, blobs: [] }
+    : paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
   const small = hashed !== undefined && hashed.code !== -6;
   if (!hashed || !small) hashed = await api.tfHashSources(paths, MAX_BYTES);
   checkPackage(hashed);

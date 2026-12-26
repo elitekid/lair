@@ -43,33 +43,35 @@ pub struct TfEntry { path: String, kind: String, bytes: f64, mtime: f64, sha: St
 fn tf_field_end(rows: str, at: i64) -> i64 requires 0 <= at && at <= len(rows) ensures at <= result && result <= len(rows) {
   return find_byte(rows,0,at,len(rows));
 }
-fn tf_rows(rows: str) -> Vec<TfEntry> ! alloc {
-  let mut entries: Vec<TfEntry> = vec_new::<TfEntry>();
-  let mut at: i64 = 0;
-  while at < len(rows) invariant 0 <= at && at <= len(rows) decreases len(rows)-at {
-    let a: i64 = tf_field_end(rows,at);
-    if a >= len(rows) { break; }
-    let b: i64 = tf_field_end(rows,a+1);
-    if b >= len(rows) { break; }
-    let c: i64 = tf_field_end(rows,b+1);
-    if c >= len(rows) { break; }
-    let d: i64 = tf_field_end(rows,c+1);
-    if d >= len(rows) { break; }
-    let e: i64 = tf_field_end(rows,d+1);
-    if e >= len(rows) { break; }
-    let f: i64 = tf_field_end(rows,e+1);
-    if f >= len(rows) || len(entries) >= MAX_LEN { break; }
-    let parsed_bytes: Option<i64> = str_parse_i64(path_view(rows,b+1,c));
-    let parsed_mtime: Option<i64> = str_parse_i64(path_view(rows,c+1,d));
-    let mut bytes: i64 = 0;
-    if let Some(value) = parsed_bytes { bytes = value; }
-    let mut mtime: i64 = 0;
-    if let Some(value) = parsed_mtime { mtime = value; }
-    entries = vec_push::<TfEntry>(move entries,TfEntry { path: string_from(path_view(rows,at,a)), kind: string_from(path_view(rows,a+1,b)),
-      bytes: f64(bytes), mtime: f64(mtime), sha: string_from(path_view(rows,d+1,e)), target: string_from(path_view(rows,e+1,f)) });
-    at = f+1;
-  }
-  return move entries;
+// Read the row at `at` into entry. Rows are read one at a time, so a large folder is never held twice.
+// Returns the start of the next row, or -1 at an incomplete row.
+fn tf_row(rows: str, at: i64, inout entry: TfEntry) -> i64 ! alloc
+  requires 0 <= at && at <= len(rows) ensures result == -1 || (at < result && result <= len(rows))
+{
+  let a: i64 = tf_field_end(rows,at);
+  if a >= len(rows) { return -1; }
+  let b: i64 = tf_field_end(rows,a+1);
+  if b >= len(rows) { return -1; }
+  let c: i64 = tf_field_end(rows,b+1);
+  if c >= len(rows) { return -1; }
+  let d: i64 = tf_field_end(rows,c+1);
+  if d >= len(rows) { return -1; }
+  let e: i64 = tf_field_end(rows,d+1);
+  if e >= len(rows) { return -1; }
+  let f: i64 = tf_field_end(rows,e+1);
+  if f >= len(rows) { return -1; }
+  let parsed_bytes: Option<i64> = str_parse_i64(path_view(rows,b+1,c));
+  let parsed_mtime: Option<i64> = str_parse_i64(path_view(rows,c+1,d));
+  let mut bytes: i64 = 0;
+  if let Some(value) = parsed_bytes { bytes = value; }
+  let mut mtime: i64 = 0;
+  if let Some(value) = parsed_mtime { mtime = value; }
+  entry = TfEntry { path: string_from(path_view(rows,at,a)), kind: string_from(path_view(rows,a+1,b)),
+    bytes: f64(bytes), mtime: f64(mtime), sha: string_from(path_view(rows,d+1,e)), target: string_from(path_view(rows,e+1,f)) };
+  return f+1;
+}
+fn tf_blank_entry() -> TfEntry ! alloc {
+  return TfEntry { path: string_new(), kind: string_new(), bytes: 0.0, mtime: 0.0, sha: string_new(), target: string_new() };
 }
 
 fn tf_windows_char(c: i64) -> bool {
@@ -157,16 +159,14 @@ pub struct TfScanRequest {
   root: String, path: String, platform: i64, git: bool, selected: bool, aborted: bool,
   include: Vec<String>, skip: Vec<String>, limit: f64, unnamed: String
 }
-pub struct TfScanned {
-  path: String, kind: String, bytes: f64, mtime: f64, executable: bool,
-  target: String, blob: String, abs: String, offset: f64
-}
 pub struct TfExcluded { path: String, reason: String }
 pub struct TfSubfolder { path: String, bytes: f64, files: f64 }
+// entries holds nine NUL-terminated fields per entry in walk order: path, kind, size, mtime, executable (0 or 1),
+// link target, blob name, absolute path and blob offset. One string is freed at once when a scan is cancelled.
 pub struct TfScan {
   code: i64, why: FileFault, root_name: String, total: f64, count: i64, over: bool,
   root_bytes: f64, root_files: f64, git_bytes: f64, subfolders: Vec<TfSubfolder>,
-  entries: Vec<TfScanned>, excluded: Vec<TfExcluded>
+  entries: String, excluded: Vec<TfExcluded>
 }
 
 fn tf_tree_bytes(flag: Stop, path: str) -> f64 ! fs, alloc {
@@ -248,6 +248,32 @@ fn tf_git_size(flag: Stop, path: str, info: Info) -> f64 ! fs, alloc {
   return f64(info.size);
 }
 
+fn tf_put(inout out: String, text: str) -> () ! alloc {
+  out = add_text(move out,text);
+  out = add_text(move out,"\0");
+}
+fn tf_put_number(inout out: String, value: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),value);
+  tf_put(inout out,digits);
+}
+fn tf_scan_entry(inout out: String, path: str, kind: str, bytes: i64, mtime: i64, executable: bool, target: str) -> () ! alloc {
+  tf_put(inout out,path);
+  tf_put(inout out,kind);
+  tf_put_number(inout out,bytes);
+  tf_put_number(inout out,mtime);
+  tf_put(inout out,if executable { "1" } else { "0" });
+  tf_put(inout out,target);
+}
+// Files are named f<count> in walk order; other entries send empty blob fields.
+fn tf_scan_blob(inout out: String, count: i64, abs: str, offset: i64) -> () ! alloc {
+  if count >= 0 {
+    out = add_text(move out,"f");
+    tf_put_number(inout out,count);
+  } else { tf_put(inout out,""); }
+  tf_put(inout out,abs);
+  tf_put_number(inout out,offset);
+}
+
 fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
   let win: bool = q.platform == 2;
   let chosen: HashSet<String> = tf_selected(q.include);
@@ -277,16 +303,15 @@ fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
       continue;
     }
     let mut stamp: f64 = f64_floor(info.mtime_ms);
-    if stamp < 0.0 { stamp = 0.0; }
-    let mut row: TfScanned = TfScanned { path: string_from(path), kind: string_new(), bytes: 0.0, mtime: stamp,
-      executable: false, target: string_new(), blob: string_new(), abs: string_new(), offset: 0.0 };
+    if !(stamp >= 0.0 && stamp <= 9007199254740991.0) { stamp = 0.0; }
     if info.kind == 3 {
       let target: String = tf_link_text(abs,win);
       if !tf_link_inside(tf_parent(path),target,win) { tf_exclude(inout out,path,"outside-link"); continue; }
-      row.kind = string_from("link");
-      row.target = move target;
+      tf_scan_entry(inout out.entries,path,"link",0,i64(stamp),false,target);
+      tf_scan_blob(inout out.entries,-1,"",0);
     } else if dir {
-      row.kind = string_from("dir");
+      tf_scan_entry(inout out.entries,path,"dir",0,i64(stamp),false,"");
+      tf_scan_blob(inout out.entries,-1,"",0);
       if root {
         if len(out.subfolders) >= MAX_LEN { return -1; }
         out.subfolders = vec_push::<TfSubfolder>(move out.subfolders,TfSubfolder { path: string_from(name), bytes: 0.0, files: 0.0 });
@@ -296,12 +321,9 @@ fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
     } else if info.kind == 1 {
       if out.count < 0 || out.count >= MAX_LEN { return -1; }
       let size: f64 = f64(info.size);
-      row.kind = string_from("file");
-      row.bytes = size;
-      row.executable = !win && (info.mode & 73) != 0;
-      row.blob = string_push_int(string_from("f"),out.count);
-      row.abs = string_from(abs);
-      row.offset = out.total;
+      if !(out.total >= 0.0 && out.total <= 9007199254740991.0) { return -1; }
+      tf_scan_entry(inout out.entries,path,"file",info.size,i64(stamp),!win && (info.mode & 73) != 0,"");
+      tf_scan_blob(inout out.entries,out.count,abs,i64(out.total));
       out.count = out.count+1;
       out.total = out.total+size;
       if root {
@@ -319,8 +341,6 @@ fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
       }
     } else { tf_exclude(inout out,path,"special"); continue; }
     if string_eq(path,".git") { out.git_bytes = 0.0; }
-    if len(out.entries) >= MAX_LEN { return -1; }
-    out.entries = vec_push::<TfScanned>(move out.entries,move row);
   }
   return -1;
 }
@@ -349,7 +369,7 @@ pub fn tf_scan_folder(flag: Stop, q: TfScanRequest) -> TfScan ! fs, alloc {
   if len(name) == 0 { name = string_from(q.unnamed); }
   let mut out: TfScan = TfScan { code: 0, why: c_fault(), root_name: move name, total: 0.0, count: 0, over: false,
     root_bytes: 0.0, root_files: 0.0, git_bytes: -1.0, subfolders: vec_new::<TfSubfolder>(),
-    entries: vec_new::<TfScanned>(), excluded: vec_new::<TfExcluded>() };
+    entries: string_new(), excluded: vec_new::<TfExcluded>() };
   let root: i64 = tf_scan_root(q,inout out.why);
   if root != 0 { out.code = root; return move out; }
   let scope: CancelScope = enter_cancel(flag);
@@ -358,9 +378,11 @@ pub fn tf_scan_folder(flag: Stop, q: TfScanRequest) -> TfScan ! fs, alloc {
   out.code = if cancelled(flag) { -2 } else { code };
   out.over = out.total > q.limit;
   if out.over || out.code != 0 {
-    out.entries = vec_new::<TfScanned>();
+    out.entries = string_new();
     out.excluded = vec_new::<TfExcluded>();
   }
+  // A failed or cancelled scan throws, so nothing else is converted. An oversized one still lists subfolders.
+  if out.code != 0 { out.subfolders = vec_new::<TfSubfolder>(); }
   return move out;
 }
 
@@ -392,7 +414,8 @@ fn tf_inspect_target(root: str, path: str, platform: i64, inout present: bool) -
   let req: PieceRequest = PieceRequest { path: string_from(path), below: string_from(root), platform: platform, absolute: true, at: 0 };
   let plan: PiecePlan = piece_plan(req);
   present = false;
-  if !plan.valid { return string_from("outside-root"); }
+  // A NUL would split the planner's NUL-terminated result, and no file can be written there anyway.
+  if !plan.valid || !target_clean(path) { return string_from("outside-root"); }
   for i in 0..len(plan.ends) {
     let piece: String = tf_piece_path(plan,i,path);
     let mut err: i64 = 0;
@@ -499,7 +522,9 @@ pub struct TfItem {
   index: i64, dest: String, copy_name: String, copy_title: String, state: String,
   choices: Vec<String>, blocked: String, existing: bool, stamp: f64
 }
-pub struct TfPlan { code: i64, why: FileFault, items: Vec<TfItem>, dirs: Vec<String> }
+// items holds eight NUL-terminated fields per item: entry index, destination, copy name, copy title, state,
+// comma separated choices, blocked reason and the existing file's mtime (empty when nothing exists).
+pub struct TfPlan { code: i64, why: FileFault, items: String, dirs: Vec<String> }
 
 struct TfPaths { parents: HashSet<String>, clashes: HashSet<String> }
 struct TfStat { kind: i64, size: i64, stamp: f64 }
@@ -513,12 +538,19 @@ fn tf_fold_path(path: str) -> String ! alloc {
   return text_lower(normalized);
 }
 
-fn tf_paths(entries: Vec<TfEntry>, insensitive: bool) -> TfPaths ! alloc {
+fn tf_paths(rows: str, insensitive: bool) -> TfPaths ! alloc {
+  // Each folded path remembers where its first row starts.
   let mut seen: HashMap<String,i64> = map_new::<String,i64>();
   let mut clashes: HashSet<String> = set_new::<String>();
   let mut parents: HashSet<String> = set_new::<String>();
-  for i in 0..len(entries) {
-    let path: ref str = vec_get::<TfEntry>(entries,i).path;
+  let mut entry: TfEntry = tf_blank_entry();
+  let mut at: i64 = 0;
+  while at < len(rows) invariant 0 <= at && at <= len(rows) decreases len(rows)-at {
+    let next: i64 = tf_row(rows,at,inout entry);
+    if next < 0 { break; }
+    let row: i64 = at;
+    at = next;
+    let path: ref str = entry.path;
     for k in 0..len(path) {
       if path[k] == 47 && len(parents) < MAX_LEN {
         let added: bool = set_insert::<String>(inout parents,string_from(path_view(path,0,k)));
@@ -526,14 +558,14 @@ fn tf_paths(entries: Vec<TfEntry>, insensitive: bool) -> TfPaths ! alloc {
     }
     if !insensitive { continue; }
     let key: String = tf_fold_path(path);
-    if let Some(at) = map_get::<String,i64>(seen,key) {
-      if at >= 0 && at < len(entries) && !string_eq(vec_get::<TfEntry>(entries,at).path,path) && len(clashes) < MAX_LEN {
+    if let Some(first) = map_get::<String,i64>(seen,key) {
+      if first >= 0 && first < len(rows) && !string_eq(path_view(rows,first,tf_field_end(rows,first)),path) && len(clashes) < MAX_LEN {
         let added: bool = set_insert::<String>(inout clashes,move key);
       }
       continue;
     }
     if len(seen) < MAX_LEN {
-      seen = map_insert::<String,i64>(move seen,move key,i);
+      seen = map_insert::<String,i64>(move seen,move key,row);
     }
   }
   return TfPaths { parents: move parents, clashes: move clashes };
@@ -690,14 +722,41 @@ fn tf_assess(q: TfPlanRequest, entry: TfEntry, found: TfStat,
   return 0;
 }
 
-fn tf_plan_rows(flag: Stop, q: TfPlanRequest, entries: Vec<TfEntry>, inout out: TfPlan) -> i64 ! fs, alloc {
-  let paths: TfPaths = tf_paths(entries,q.insensitive);
+fn tf_plan_item(inout out: String, item: TfItem) -> () ! alloc {
+  tf_put_number(inout out,item.index);
+  tf_put(inout out,item.dest);
+  tf_put(inout out,item.copy_name);
+  tf_put(inout out,item.copy_title);
+  tf_put(inout out,item.state);
+  for i in 0..len(item.choices) {
+    if i > 0 { out = add_text(move out,","); }
+    let choice: ref str = vec_get::<String>(item.choices,i);
+    out = add_text(move out,choice);
+  }
+  out = add_text(move out,"\0");
+  tf_put(inout out,item.blocked);
+  if item.existing && item.stamp >= -9007199254740991.0 && item.stamp <= 9007199254740991.0 {
+    tf_put_number(inout out,i64(item.stamp));
+  } else {
+    tf_put(inout out,if item.existing { "0" } else { "" });
+  }
+}
+
+fn tf_plan_rows(flag: Stop, q: TfPlanRequest, rows: str, inout out: TfPlan) -> i64 ! fs, alloc {
+  let paths: TfPaths = tf_paths(rows,q.insensitive);
   let safe: String = tf_safe_computer_name(q.computer,q.name_limit,q.unnamed);
   let mut cache: TfCache = TfCache { indices: map_new::<String,i64>(), stats: vec_new::<TfStat>(),
     listed: set_new::<String>(), exact: set_new::<String>(), folded: set_new::<String>() };
   let Some(root_key) = inside_key(q.root,q.platform) else { return -1; };
-  for i in 0..len(entries) {
-    let entry: ref TfEntry = vec_get::<TfEntry>(entries,i);
+  let mut entry: TfEntry = tf_blank_entry();
+  let mut at: i64 = 0;
+  let mut i: i64 = 0;
+  while at < len(rows) invariant 0 <= at && at <= len(rows) && 0 <= i && i <= at decreases len(rows)-at {
+    let next: i64 = tf_row(rows,at,inout entry);
+    if next < 0 { break; }
+    at = next;
+    let index: i64 = i;
+    i = i+1;
     let path: ref str = entry.path;
     let dest: String = join(q.platform == 2,q.root,path);
     let Some(key) = inside_key(dest,q.platform) else { return -1; };
@@ -720,20 +779,18 @@ fn tf_plan_rows(flag: Stop, q: TfPlanRequest, entries: Vec<TfEntry>, inout out: 
     if !dir { name = tf_copy_name(leaf,safe,q.template); }
     let prefix: String = string_from(path_view(path,0,slash+1));
     let title: String = add_text(move prefix,name);
-    let mut item: TfItem = TfItem { index: i, dest: move dest, copy_name: move name, copy_title: move title,
+    let mut item: TfItem = TfItem { index: index, dest: move dest, copy_name: move name, copy_title: move title,
       state: string_from("new"), choices: vec_new::<String>(), blocked: move blocked, existing: false, stamp: 0.0 };
     let code: i64 = tf_assess(q,entry,found,inout item,inout out.why);
     if code != 0 { return code; }
-    if len(out.items) >= MAX_LEN { return -1; }
-    out.items = vec_push::<TfItem>(move out.items,move item);
+    tf_plan_item(inout out.items,item);
   }
   return 0;
 }
 
 pub fn tf_plan_folder(flag: Stop, q: TfPlanRequest, rows: str) -> TfPlan ! fs, alloc {
-  let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), items: vec_new::<TfItem>(), dirs: vec_new::<String>() };
-  let entries: Vec<TfEntry> = tf_rows(rows);
-  let code: i64 = tf_plan_rows(flag,q,entries,inout out);
+  let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), items: string_new(), dirs: vec_new::<String>() };
+  let code: i64 = tf_plan_rows(flag,q,rows,inout out);
   out.code = code;
   return move out;
 }

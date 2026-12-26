@@ -9,7 +9,7 @@ import { posix, win32 } from 'node:path';
 import type { TransferBlob, TransferChoice, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolder, TransferFolderEntry, TransferManifest } from '../../shared/requests/transfer-package';
 import { piecePlanNative, platformCode, restoreLocationNative } from '../checkpoint-native';
-import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, type FolderPlanItem, type FolderScanOptions } from './native';
+import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, visitScanned, type FolderPlanItem, type FolderScanOptions } from './native';
 export type { FolderPlanItem, FolderScanOptions };
 
 /** Default exclusions omit directories with these names at any depth. */
@@ -57,14 +57,10 @@ export async function scanFolder(workRoot: string, path: string, options: Folder
   };
   if (result.over) throw new FolderTooLargeError(scan);
   const files: FolderScanResult['files'] = [];
-  const entries = result.entries.map(({ path, kind, bytes, mtime, executable, target, blob, abs, offset }): TransferFolderEntry => {
-    const entry: TransferFolderEntry = { path, type: kind, bytes, mtime, executable };
-    if (kind === 'link') entry.linkTarget = target;
-    if (kind === 'file') {
-      entry.blob = blob;
-      files.push({ abs, blob: { name: blob, offset, bytes, sha256: PLACEHOLDER_SHA } });
-    }
-    return entry;
+  const entries: TransferFolderEntry[] = [];
+  await visitScanned(result.entries, (entry, abs, offset) => {
+    entries.push(entry);
+    if (entry.blob !== undefined) files.push({ abs, blob: { name: entry.blob, offset, bytes: entry.bytes, sha256: PLACEHOLDER_SHA } });
   });
   return { folder: { rootName, git: options.git, entries, excluded }, scan, files };
 }

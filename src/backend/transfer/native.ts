@@ -10,9 +10,6 @@ const UNNAMED_FOLDER = 'folder';
 
 interface Stop { cancel(): void }
 interface Status { code: number; why: { call: string; at: string } }
-interface Entry {
-  path: string; kind: TransferFolderEntry['type']; bytes: number; mtime: number; target: string; blob: string;
-}
 interface ScanRequest {
   root: string; path: string; platform: number; git: boolean; selected: boolean; aborted: boolean;
   include: string[]; skip: readonly string[]; limit: number; unnamed: string;
@@ -20,17 +17,13 @@ interface ScanRequest {
 interface Scan extends Status {
   rootName: string; total: number; count: number; over: boolean; rootBytes: number; rootFiles: number; gitBytes: number;
   subfolders: TransferFolderScan['subfolders']; excluded: TransferFolderExcluded[];
-  entries: (Entry & { executable: boolean; abs: string; offset: number })[];
+  entries: string;
 }
 interface Target {
   path: string; defaultPath: string; present: boolean; problem: NonNullable<TransferFolderTarget['problem']> | ''; base: string;
 }
 interface PlanRequest {
   root: string; platform: number; insensitive: boolean; computer: string; template: string; nameLimit: number; pathLimit: number; unnamed: string;
-}
-interface Item {
-  index: number; dest: string; copyName: string; copyTitle: string; state: TransferPreviewItem['state'];
-  choices: TransferChoice[]; blocked: NonNullable<TransferPreviewItem['blocked']> | ''; existing: boolean; stamp: number;
 }
 interface FolderNative {
   PruvCancel: new () => Stop;
@@ -39,10 +32,26 @@ interface FolderNative {
   tfCopyDestinationBad(root: string, dest: string, platform: number, limit: number): boolean;
   tfScanFolder(flag: Stop, request: ScanRequest): Promise<Scan>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
-  tfPlanFolder(flag: Stop, request: PlanRequest, rows: string): Promise<Status & { items: Item[]; dirs: string[] }>;
+  tfPlanFolder(flag: Stop, request: PlanRequest, rows: string): Promise<Status & { items: string; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
 }
 
+/** Read NUL-terminated fields of a native result in place, so no intermediate rows are held. */
+function fieldReader(text: string) {
+  let at = 0;
+  return {
+    more: (): boolean => at < text.length,
+    next: (): string => {
+      const end = text.indexOf('\0', at);
+      const value = text.slice(at, end);
+      at = end + 1;
+      return value;
+    },
+  };
+}
+/** A large scan becomes objects in slices, so the main thread keeps serving other work between them. */
+const SLICE_ROWS = 2000;
+const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
 export const folderNative = (): FolderNative => checkpoints() as unknown as FolderNative;
 export const copyTemplate = (language: string) => copyTitle('\0', '\x01', language);
 /**
@@ -63,19 +72,35 @@ export async function scanNative(root: string, path: string, options: FolderScan
   const api = folderNative();
   const flag = new api.PruvCancel();
   const { signal } = options;
-  const cancel = () => flag.cancel();
+  // The scan only reads, so an abort rejects at once while the native walk stops at its next entry.
+  let cancel = () => {};
+  const stopped = new Promise<never>((_, reject) => { cancel = () => { flag.cancel(); reject(new Error('cancelled')); }; });
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const result = await api.tfScanFolder(flag, {
+    const result = await Promise.race([api.tfScanFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
-    });
+    }), stopped]);
     if (result.code === -1) throw new Error('transfer-invalid-path');
     if (result.code === -2) throw new Error('cancelled');
     checkIo(result);
     return result;
   } finally {
     signal?.removeEventListener('abort', cancel);
+  }
+}
+
+/** Visit scanned entries in walk order: nine NUL-terminated fields each. */
+export async function visitScanned(entries: string, visit: (entry: TransferFolderEntry, abs: string, offset: number) => void): Promise<void> {
+  const { more, next: field } = fieldReader(entries);
+  for (let row = 1; more(); row++) {
+    const path = field(), type = field() as TransferFolderEntry['type'], bytes = Number(field()), mtime = Number(field());
+    const executable = field() === '1', target = field(), blob = field(), abs = field(), offset = Number(field());
+    const entry: TransferFolderEntry = { path, type, bytes, mtime, executable };
+    if (type === 'link') entry.linkTarget = target;
+    if (type === 'file') entry.blob = blob;
+    visit(entry, abs, offset);
+    if (row % SLICE_ROWS === 0 && more()) await breathe();
   }
 }
 
@@ -91,16 +116,24 @@ export async function planNative(request: PlanRequest, entries: TransferFolderEn
   const result = await api.tfPlanFolder(new api.PruvCancel(), request, planRows(entries, blobs));
   if (result.code === -1) throw new Error('transfer-invalid-folder');
   checkIo(result);
-  const items = result.items.map(({ index, dest, copyName, copyTitle, state, choices, blocked, existing, stamp }): FolderPlanItem => {
+  // Eight NUL-terminated fields per item.
+  const { more, next: field } = fieldReader(result.items);
+  const items: FolderPlanItem[] = [];
+  while (more()) {
+    const index = Number(field()), dest = field(), copyName = field(), copyTitle = field();
+    const state = field() as TransferPreviewItem['state'];
+    const choices = field().split(',') as TransferChoice[];
+    const blocked = field() as NonNullable<TransferPreviewItem['blocked']> | '';
+    const stamp = field();
     const entry = entries[index];
     const { type, path } = entry;
-    return { index, entry, dest, copyName, preview: {
+    items.push({ index, entry, dest, copyName, preview: {
       key: type + ':' + index, itemKind: type, title: path, bytes: type === 'dir' ? 0 : entry.bytes, updatedAt: entry.mtime,
       state, defaultChoice: choices[0], choices, copyTitle,
-      ...(existing ? { existing: { id: path, title: path, updatedAt: stamp } } : {}),
+      ...(stamp ? { existing: { id: path, title: path, updatedAt: Number(stamp) } } : {}),
       ...(blocked ? { blocked } : {}),
-    } };
-  });
+    } });
+  }
   return { items, dirs: result.dirs };
 }
 
@@ -112,7 +145,7 @@ export async function extractNative(source: string, start: number, bytes: number
 }
 
 /** d folder, f file, x executable file, l outside link, s secret file, p special file. */
-export interface SkillRow { kind: 'd' | 'f' | 'x' | 'l' | 's' | 'p'; path: string; bytes: number }
+export type SkillRow = 'd' | 'f' | 'x' | 'l' | 's' | 'p';
 interface SkillNative {
   tfSkillHash(root: string, limit: number, max: number): Promise<string>;
   tfSkillCollect(root: string, used: number, limit: number, max: number): Promise<Status & { rows: string }>;
@@ -124,15 +157,15 @@ export async function skillHashNative(root: string, limitBytes: number, maxEntri
   try { return await skillNative().tfSkillHash(root, limitBytes, maxEntries) || null; } catch { return null; }
 }
 
-/** Entries of one skill folder in walk order. used is the file size total of the folders already read. */
-export async function skillRowsNative(root: string, used: number, limitBytes: number, maxEntries: number): Promise<SkillRow[]> {
+/** Visit the entries of one skill folder in walk order. used is the file size total of the folders already read. */
+export async function skillRowsNative(root: string, used: number, limitBytes: number, maxEntries: number,
+  visit: (kind: SkillRow, path: string, bytes: number) => void): Promise<void> {
   const result = await skillNative().tfSkillCollect(root, used, limitBytes, maxEntries);
   if (result.code === -1) throw new Error('transfer-too-large');
   checkIo(result);
-  const fields = result.rows.split('\0');
-  const rows: SkillRow[] = [];
-  for (let i = 0; i + 2 < fields.length; i += 3) rows.push({ kind: fields[i] as SkillRow['kind'], path: fields[i + 1], bytes: Number(fields[i + 2]) });
-  return rows;
+  // Three NUL-terminated fields per entry.
+  const { more, next: field } = fieldReader(result.rows);
+  while (more()) visit(field() as SkillRow, field(), Number(field()));
 }
 
 type PackagePart = Omit<TransferBlob, 'name'>;
