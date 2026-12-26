@@ -8,17 +8,8 @@ export function appActionName(action: string): string | undefined {
   return t.plain(`appActions.name.${action}`) ?? t.plain(`appActions.name.${action.slice(action.lastIndexOf('.') + 1)}`) ?? undefined;
 }
 
-/** Does the view request change only @ mention types (mentionHidden)? Check payload keys, requiring that field alone without document change indicators or empty pane settings. Ignore wording. */
-function mentionOnly(parts: Array<string | { key: string }> | undefined): boolean {
-  const keys = (parts ?? []).map(part => (typeof part === 'string' ? '' : part.key));
-  return keys.includes('wireWork.appActionChange.viewMentionLabel')
-    && !keys.includes('wireWork.appActionChange.viewMarksLabel') && !keys.includes('wireWork.appActionChange.viewPaneLabel');
-}
-
 export function knownLabel(approval: Pick<Approval, 'appAction'>): string | undefined {
-  const info = approval.appAction;
-  if (info?.action === 'request.set-view-options' && mentionOnly(info.change?.toI18n)) return t('appActions.card.titleMentionHidden');
-  return appActionName(info?.action ?? '');
+  return appActionName(approval.appAction?.action ?? '');
 }
 
 /**

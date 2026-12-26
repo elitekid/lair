@@ -1,21 +1,13 @@
-// Choose system, light or dark theme and main or line style for this device. Main handles persistence and window colors.
+// Choose system, light or dark theme for this device. Main handles persistence and window colors.
 // Preload marks the document root with the theme. Render only button state and the current selection here.
-import type { UiStyle, UiThemePreference, UiThemeState } from '../shared/contracts.js';
+import type { UiThemePreference, UiThemeState } from '../shared/contracts.js';
 import { CONVERSATION_COLOR_STYLES, DEFAULT_CONVERSATION_COLOR_STRENGTH, type ConversationColorStrength, type ConversationColorStyle } from '../shared/conversation-color.js';
-import { t } from '../shared/i18n/settings.js';
 import type { ThemeMotionMode, ThemeMotionSettings } from '../shared/theme-catalog.js';
 import { saveThemeMotionSettings, THEME_MOTION_STORAGE_KEY, themeMotionSettings } from './theme-motion.js';
-
-const modeLabel = (mode: 'light' | 'dark') => t(mode === 'light' ? 'settings.theme.light' : 'settings.theme.dark');
 
 function show(theme: UiThemeState): void {
   document.querySelectorAll<HTMLButtonElement>('[data-ui-theme]').forEach(button => {
     const on = button.dataset.uiTheme === theme.preference;
-    button.classList.toggle('active', on);
-    button.setAttribute('aria-pressed', String(on));
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-ui-style-choice]').forEach(button => {
-    const on = button.dataset.uiStyleChoice === (theme.style ?? 'main');
     button.classList.toggle('active', on);
     button.setAttribute('aria-pressed', String(on));
   });
@@ -33,8 +25,6 @@ function show(theme: UiThemeState): void {
   });
   const strengthRow = document.getElementById('row-conv-color-strength');
   if (strengthRow) strengthRow.hidden = display.style !== 'background';
-  const note = document.getElementById('ui-theme-state');
-  if (note) note.textContent = theme.preference === 'system' ? t('settings.theme.followNote', { mode: modeLabel(theme.effective) }) : '';
 }
 
 let stopMotionFollow: (() => void) | null = null;
@@ -77,10 +67,6 @@ export function wireThemePicker(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-ui-theme]').forEach(button => button.addEventListener('click', () => {
     const preference = button.dataset.uiTheme as UiThemePreference;
     void window.lair.theme.set(preference).then(show, () => undefined);
-  }));
-  document.querySelectorAll<HTMLButtonElement>('[data-ui-style-choice]').forEach(button => button.addEventListener('click', () => {
-    const style = button.dataset.uiStyleChoice as UiStyle;
-    void window.lair.theme.setStyle(style).then(show, () => undefined);
   }));
   // When changing one button, send the other current value unchanged from active button states.
   const chosen = <T extends string>(attribute: 'convColorStyle' | 'convColorStrength', fallback: T): T => {

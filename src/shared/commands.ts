@@ -211,8 +211,6 @@ export const COMMAND_TABLE = [
   { id: 'theme-custom-off', group: 'view', runs: screen, target: win, web: true, ai: closed },
   { id: 'theme-custom-next', group: 'view', runs: screen, target: win, web: true, ai: closed },
   { id: 'theme-custom-undo', group: 'view', runs: screen, target: win, web: true, ai: closed },
-  { id: 'style-main', group: 'view', runs: screen, target: win, web: true, ai: setting },
-  { id: 'style-line', group: 'view', runs: screen, target: win, web: true, ai: setting },
   { id: 'files-folder-view', group: 'view', runs: screen, target: win, web: true, ai: view },
   { id: 'files-package-view', group: 'view', runs: screen, target: win, web: true, ai: view },
   { id: 'status-bar', group: 'view', runs: screen, target: win, web: true, ai: setting },

@@ -23,6 +23,7 @@ interface Native {
   sgCompleteItem(db: SessionDb, args: string): StoreResult;
   sgReadRun(db: SessionDb, args: string): StoreResult;
   sgListRuns(db: SessionDb, args: string): StoreResult;
+  sgMovedSessionIds(db: SessionDb, args: string): StoreResult;
   sgReadItems(db: SessionDb, args: string): StoreResult;
   sgPlannedItems(db: SessionDb, args: string): StoreResult;
   sgUndoItems(db: SessionDb, args: string): StoreResult;
@@ -107,6 +108,7 @@ export const calls = {
   completeItem: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgCompleteItem(db, JSON.stringify(args))),
   readRun: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgReadRun(db, JSON.stringify(args))),
   listRuns: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgListRuns(db, JSON.stringify(args))),
+  movedSessionIds: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgMovedSessionIds(db, JSON.stringify(args))),
   readItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgReadItems(db, JSON.stringify(args))),
   plannedItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgPlannedItems(db, JSON.stringify(args))),
   undoItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgUndoItems(db, JSON.stringify(args))),

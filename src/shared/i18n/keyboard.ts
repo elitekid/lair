@@ -5,7 +5,6 @@ import { defineKo, defineEn, makeText } from './core';
 const ko = defineKo({
   // Page header and search index
   'keyboard.title': '단축키',
-  'keyboard.desc': '이 기기에만 적용됩니다. 다른 컴퓨터에 접속해 있어도 이 기기의 키를 씁니다.',
   'keyboard.search.title': '단축키',
   'keyboard.search.words': '단축키 키보드 키 바꾸기 shortcut shortcuts keybinding keybindings hotkey keyboard keys',
   // Toolbar
@@ -25,9 +24,15 @@ const ko = defineKo({
   // Global shortcuts
   'keyboard.group.outside': '앱 밖',
   'keyboard.outside.name': '앱 밖 캡처',
-  'keyboard.outside.desc': '다른 앱을 쓰는 중에도 받는 키입니다.',
-  'keyboard.outside.change': '일반 설정에서 바꾸기',
-  'keyboard.outside.overlap': (p: { name: string }) => `Lair의 '${p.name}' 단축키와 같은 키입니다. 캡처가 먼저 받아 이 명령은 키로 열리지 않습니다.`,
+  'keyboard.outside.record': '앱 밖 영상 녹화',
+  'keyboard.outside.turnOn': '켜기',
+  'keyboard.outside.turnOff': '끄기',
+  // Numbered commands folded into one row
+  'keyboard.group.projects': '작업 공간: 프로젝트 1–7',
+  'keyboard.group.sets': '1–8번 세트로 이동',
+  'keyboard.group.assigned': (p: { n: number }) => `${p.n}개 지정`,
+  'keyboard.group.open': '번호별 키 펼치기',
+  'keyboard.group.close': '접기',
   // Rows
   'keyboard.row.fixed': '바꿀 수 없는 키입니다.',
   'keyboard.row.browser': '웹에서는 이 키를 쓰면 브라우저 기능 하나를 사용할 수 없습니다.',
@@ -39,7 +44,6 @@ const ko = defineKo({
   'keyboard.chip.aria': (p: { name: string; key: string }) => `${p.name} 키 ${p.key} 바꾸기`,
   'keyboard.chip.remove': '키 빼기',
   'keyboard.chip.removeAria': (p: { name: string; key: string }) => `${p.name}에서 ${p.key} 빼기`,
-  'keyboard.add': '+ 키 추가',
   'keyboard.add.aria': (p: { name: string }) => `${p.name}에 키 추가`,
   'keyboard.add.title': '키 추가',
   'keyboard.recording': '키를 누르세요 · Esc 취소',
@@ -78,7 +82,6 @@ const ko = defineKo({
   // Single keys following the pane leader, shared by the hint bar, overview and settings rows
   'keyboard.leader.name': '칸 명령 키(리더 키)',
   'keyboard.leader.row.name': '칸 명령 키 뒤 한 글자',
-  'keyboard.leader.row.desc': '칸 명령 키(리더 키)를 누른 뒤 한 글자를 누릅니다. 여기에는 바꿀 수 없는 글자만 보이며, 세트 동작의 글자는 각 명령 행의 \'리더 뒤\'에서 바꿉니다.',
   'keyboard.leader.after': '리더 뒤',
   'keyboard.leader.chip.aria': (p: { name: string; key: string }) => `${p.name} 리더 뒤 키 ${p.key} 바꾸기`,
   'keyboard.leader.recording': '리더 뒤에 사용할 키를 누르세요 · Esc 취소',
@@ -117,7 +120,6 @@ const ko = defineKo({
 
 const en = defineEn(ko, {
   'keyboard.title': 'Keyboard shortcuts',
-  'keyboard.desc': 'Applies to this device only. Even when connected to another computer, the keys of this device are used.',
   'keyboard.search.title': 'Keyboard shortcuts',
   'keyboard.search.words': '단축키 키보드 키 바꾸기 shortcut shortcuts keybinding keybindings hotkey keyboard keys',
   'keyboard.find.placeholder': 'Find a command or key',
@@ -135,12 +137,16 @@ const en = defineEn(ko, {
   'keyboard.empty': 'No shortcuts match.',
   'keyboard.group.outside': 'Outside the app',
   'keyboard.outside.name': 'Capture from outside the app',
-  'keyboard.outside.desc': 'This key works even while you use another app.',
-  'keyboard.outside.change': 'Change in General settings',
-  'keyboard.outside.overlap': (p: { name: string }) => `Same key as the Lair shortcut '${p.name}'. Capture takes it first, so this command will not open with the key.`,
+  'keyboard.outside.record': 'Screen recording from outside the app',
+  'keyboard.outside.turnOn': 'Turn on',
+  'keyboard.outside.turnOff': 'Turn off',
+  'keyboard.group.projects': 'Workspace: projects 1–7',
+  'keyboard.group.sets': 'Go to sets 1–8',
+  'keyboard.group.assigned': (p: { n: number }) => `${p.n} assigned`,
+  'keyboard.group.open': 'Show each number',
+  'keyboard.group.close': 'Collapse',
   'keyboard.leader.name': 'Pane leader key',
   'keyboard.leader.row.name': 'One key after the pane leader key',
-  'keyboard.leader.row.desc': 'Press the pane leader key, then one more key. Only keys that cannot be changed are listed here; change the set action keys under "After leader" in each command row.',
   'keyboard.leader.after': 'After leader',
   'keyboard.leader.chip.aria': (p: { name: string; key: string }) => `Change the key after the leader for ${p.name}, now ${p.key}`,
   'keyboard.leader.recording': 'Press the key to use after the leader · Esc to cancel',
@@ -184,7 +190,6 @@ const en = defineEn(ko, {
   'keyboard.chip.aria': (p: { name: string; key: string }) => `Change key ${p.key} of ${p.name}`,
   'keyboard.chip.remove': 'Remove key',
   'keyboard.chip.removeAria': (p: { name: string; key: string }) => `Remove ${p.key} from ${p.name}`,
-  'keyboard.add': '+ Add key',
   'keyboard.add.aria': (p: { name: string }) => `Add a key to ${p.name}`,
   'keyboard.add.title': 'Add key',
   'keyboard.recording': 'Press a key · Esc to cancel',

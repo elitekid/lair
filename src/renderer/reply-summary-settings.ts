@@ -72,9 +72,6 @@ export function renderReplySummarySettings(): void {
   const name = $('rs-model-name');
   const nameText = t('replySummary.settings.label');
   if (name && name.textContent !== nameText) name.textContent = nameText;
-  const desc = $('rs-model-desc');
-  const descText = t('replySummary.settings.desc');
-  if (desc && desc.textContent !== descText) desc.textContent = descText;
   const setCount = ENGINE_IDS.filter(id => isPublicEngine(id) && Boolean(models[id])).length;
   const state = $('rs-model-state');
   const stateText = setCount ? t('replySummary.settings.someSet', { n: setCount }) : t('replySummary.settings.allAuto');
@@ -118,8 +115,35 @@ export function renderReplySummarySettings(): void {
  */
 export function reloadReplySummarySettings(): void { if (!$('row-reply-summary-model')?.hidden || !loaded) void load(true); }
 
+/** Lay the row out as name, current state with one button, and the per-engine selectors that the button opens below. */
+function buildRow(): void {
+  const row = $('row-reply-summary-model');
+  const label = $('rs-model-name')?.closest<HTMLElement>('.sp-label');
+  const list = $('reply-summary-models');
+  const state = $('rs-model-state');
+  const note = $('rs-model-status');
+  if (!row || !label || !list || !state || !note) return;
+  const below = node('div', 'cv-below');
+  below.hidden = true;
+  const expand = node('button', 'btn btn-ghost');
+  expand.type = 'button';
+  expand.id = 'rs-model-expand';
+  expand.setAttribute('aria-controls', 'reply-summary-models');
+  expand.setAttribute('aria-expanded', 'false');
+  expand.addEventListener('click', () => {
+    below.hidden = !below.hidden;
+    expand.setAttribute('aria-expanded', String(!below.hidden));
+  });
+  state.classList.add('cv-value');
+  const side = node('div', 'cv-side');
+  side.append(state, expand);
+  below.append(list, note);
+  row.replaceChildren(label, side, below);
+}
+
 /** Bind events once on the list container so selection row rerenders cannot accumulate listeners. */
 export function wireReplySummarySettings(): void {
+  buildRow();
   $('reply-summary-models')?.addEventListener('change', event => {
     const select = event.target;
     if (!(select instanceof HTMLSelectElement) || !select.dataset.engine) return;

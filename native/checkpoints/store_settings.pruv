@@ -207,6 +207,14 @@ pub fn sg_undo_items(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   return move out;
 }
 
+pub fn sg_moved_session_ids(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT i.target_ref item FROM migrate_items i JOIN migrate_runs r ON r.id=i.run_id WHERE r.kind='work' AND r.state<>'undone' AND i.kind='thread' AND i.state='done' AND i.outcome='imported' AND i.target_ref IS NOT NULL AND CASE WHEN json_valid(i.undo_json) THEN i.undo_json->>'undoneAt' IS NULL ELSE 1 END GROUP BY i.target_ref ORDER BY max(r.started_at) DESC, max(i.rowid) DESC)",args,0,false,true);
+  return move out;
+}
+
 pub fn sg_running_runs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);

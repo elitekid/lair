@@ -1,0 +1,140 @@
+/* One layout for every settings page: page head, sections, one card per section, name-left/control-right rows,
+   folds and the advanced group. Everything is scoped to #settings-panel so startup connection rows stay as they are.
+   Page-specific settings-v2-*.css files load after this file. Colors come from app and --sv2-* variables. */
+
+/* Page and head */
+#settings-panel .sv-page { gap: 28px; min-width: 0; }
+#settings-panel .sv-page > .sv-page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 32px; margin: 0 0 -8px; }
+#settings-panel .sv-page.is-detail > .sv-page-head { display: none; }
+#settings-panel .sv-page-head > .sv-page-title { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+#settings-panel .cv-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; margin: 0 0 0 auto; }
+#settings-panel .cv-actions > .btn { margin: 0; }
+
+/* Sections */
+#settings-panel .sv-page .cv-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; }
+#settings-panel .sv-page .cv-section + .cv-section { margin-top: 28px; }
+#settings-panel :is(.sv-page, .sv-more-body) > .cv-section + .cv-section { margin-top: 0; }
+#settings-panel .sv-page .cv-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 30px; margin: 0; }
+#settings-panel .sv-page .cv-section-head h3 { margin: 0; font-size: var(--ux-fs-md); font-weight: 700; line-height: 1.4; color: var(--text-primary); }
+#settings-panel .sv-page .cv-note { margin: 0; font-size: var(--ux-fs-sm); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; word-break: keep-all; }
+
+/* One card per section */
+#settings-panel .sv-page .sp-card.cv-card { box-sizing: border-box; margin: 0; padding: 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); overflow: hidden; }
+#settings-panel .sv-page .sp-card.cv-card:not(:has(> :not([hidden]))) { display: none; }
+
+/* Rows: name on the left, control on the right, anything wide below. Engine lines keep their own file. */
+#settings-panel .sv-page .cv-card .sp-row:not(.eng-line) { box-sizing: border-box; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 8px; min-height: 52px; margin: 0; padding: 10px 16px; border: 0; border-radius: 0; background: transparent; }
+#settings-panel .sv-page .cv-card .sp-row:not(.eng-line):not(.sp-stack) { flex-direction: row; }
+#settings-panel .sv-page .cv-card .sp-row.sp-stack:not(.eng-line) { align-items: stretch; }
+#settings-panel .sv-page .cv-card .sp-row:not(.sp-stack) > :is(.cv-lead, .cv-side, .lair-setup-side, .toggle) { align-self: center; }
+/* Separators follow visible siblings so a hidden first row leaves no double line. */
+#settings-panel .sv-page .sp-card.cv-card > :not([hidden]) ~ :not([hidden]),
+#settings-panel .sv-page .sp-card.cv-card > div:not(.sp-row):not([class*="cv-"]) > :not([hidden]) ~ .sp-row:not([hidden]),
+#settings-panel .sv-page .sp-card.cv-card .cv-fold-body > :not([hidden]) ~ :not([hidden]) { border-top: 1px solid var(--sv2-line); }
+
+#settings-panel .sv-page .sp-row > .cv-lead { display: flex; flex: none; align-items: center; justify-content: center; min-width: 28px; }
+#settings-panel .sv-page .cv-card .sp-row > .sp-label { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: flex-start; justify-content: center; gap: 2px; flex: 1 1 180px; min-width: 0; margin: 0; font-size: var(--ux-fs-md); line-height: 1.45; }
+#settings-panel .sv-page .cv-card .sp-row > .cv-lead + .sp-label { flex-basis: 120px; }
+#settings-panel .sv-page .cv-card .sp-row.sp-stack > .sp-label { flex: none; }
+#settings-panel .sv-page .cv-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; font-size: var(--ux-fs-md); font-weight: 500; color: var(--text-primary); overflow-wrap: anywhere; }
+#settings-panel .sv-page :is(.cv-desc, .cv-card .sp-label > .sp-desc) { display: block; flex: none; max-width: 100%; margin: 0; font-size: var(--ux-fs-sm); font-weight: 400; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; word-break: keep-all; }
+#settings-panel .sv-page .cv-desc .sp-desc { font-size: inherit; line-height: inherit; color: inherit; }
+#settings-panel .sv-page :is(.cv-desc, .sp-desc):empty { display: none; }
+#settings-panel .sv-page .cv-card .sp-label > :is(.cv-desc, .sp-desc).is-bad { color: var(--danger); }
+#settings-panel .sv-page .cv-card .sp-label > :is(.cv-desc, .sp-desc).is-warn { color: var(--warn); }
+#settings-panel .sv-page :is(.cv-value, .cv-empty) { min-width: 0; font-size: var(--ux-fs-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
+
+#settings-panel .sv-page .sp-row > :is(.cv-side, .lair-setup-side) { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; margin: 0 0 0 auto; }
+#settings-panel .sv-page .sp-row > .cv-below { flex: 1 0 100%; min-width: 0; max-width: 100%; margin: 0; }
+#settings-panel .sv-page .cv-below > * + * { margin-top: 8px; }
+#settings-panel .sv-page .cv-below:is(:empty, :has(> [hidden]:only-child)) { display: none; }
+
+/* Controls: one height, one width per kind. :where keeps page-specific files free to override. */
+#settings-panel :where(.sv-page .sp-row > .cv-side) select,
+#settings-panel :where(.sv-page .sp-row > .lair-setup-side) > select { box-sizing: border-box; flex: none; width: auto; min-width: 220px; max-width: min(100%, 360px); height: 30px; margin: 0; padding: 0 8px; font-size: var(--ux-fs-md); }
+#settings-panel :where(.sv-page .sp-row) input.lair-input { box-sizing: border-box; width: 280px; max-width: 100%; height: 30px; margin: 0; padding: 0 10px; }
+#settings-panel :where(.sv-page .sp-row) input.lair-input[type="number"] { width: 110px; }
+#settings-panel :where(.sv-page .sp-row) textarea { box-sizing: border-box; width: 100%; min-height: 96px; margin: 0; }
+#settings-panel .sv-page :is(.sp-row, .cv-actions) .btn:not(.btn-icon):not(.toggle):not(.se-opt):not(.sv2-btn) { box-sizing: border-box; min-height: 30px; height: 30px; margin: 0; padding: 0 12px; font-size: var(--ux-fs-md); white-space: nowrap; }
+#settings-panel .sv-page .sp-row :is(.sp-seg, .ux-seg) { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; margin: 0; }
+#settings-panel .sv-page .sp-row .toggle { flex: none; margin: 0; }
+#settings-panel .sv-page .sp-row > .sp-label + .toggle { margin-left: auto; }
+
+/* Folds: closed by default, rows stay in the DOM so search can open them. */
+#settings-panel .sv-page details.cv-fold { margin: 0; padding: 0; border-width: 0; border-radius: 0; background: none; }
+#settings-panel .sv-page .cv-card details.cv-fold > summary.sp-row { flex-wrap: nowrap; list-style: none; cursor: pointer; }
+#settings-panel .sv-page details.cv-fold > summary::-webkit-details-marker { display: none; }
+#settings-panel .sv-page .cv-chev { flex: none; width: 7px; height: 7px; margin: 0 4px 0 auto; border-right: 1.5px solid var(--text-secondary); border-bottom: 1.5px solid var(--text-secondary); transform: rotate(-45deg); }
+#settings-panel .sv-page details[open] > summary > .cv-chev { transform: rotate(45deg); }
+#settings-panel .sv-page .cv-fold-body { border-top: 1px solid var(--sv2-line); }
+
+/* Advanced group: a plain heading without a box. */
+#settings-panel .sv-page details.sv-more.sv-advanced { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+#settings-panel .sv-page details.sv-advanced > summary { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0; list-style: none; cursor: pointer; font-size: var(--ux-fs-md); font-weight: 700; color: var(--text-secondary); }
+#settings-panel .sv-page details.sv-advanced > summary::before { content: none; }
+#settings-panel .sv-page details.sv-advanced > summary::after { content: ''; flex: 1; border-top: 1px solid var(--sv2-line); }
+#settings-panel .sv-page details.sv-advanced > summary > .cv-chev { margin: 0; }
+#settings-panel .sv-page details.sv-advanced > .sv-more-body { display: flex; flex-direction: column; gap: 28px; padding: 16px 0 0; }
+
+/* Page title with the device tag beside it */
+#settings-panel .sv-page-head > .cv-head-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+#settings-panel .sv-page-head .cv-scope-chip { display: inline-block; width: auto; margin: 0; }
+#settings-panel .sv-page-head .cv-scope-chip[hidden] { display: none; }
+
+/* Chat defaults: the custom token field sits beside its choices; model ranges open in a fold. */
+#settings-panel .sv-page #row-auto-compact .budget-field { display: flex; align-items: center; margin: 0; }
+#settings-panel .sv-page #row-auto-compact input.lair-input { width: 110px; }
+#settings-panel .sv-page #auto-compact-range-list { padding: 10px 16px; font-size: var(--ux-fs-sm); color: var(--text-secondary); }
+
+/* General: theme row and the video row */
+#settings-panel .sv-page #row-theme .sv-theme-file-actions { margin: 0; }
+#settings-panel .sv-page #row-theme-video .sv-theme-video { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; width: auto; }
+
+/* Working folder: current folder and notices above the path field, buttons on the right. */
+#settings-panel .sv-page[data-page="workspace"] #row-workspace :is(#workspace-current, #workspace-inside-app, #workspace-status) { margin: 0; font-size: var(--ux-fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace #workspace-inside-app { color: var(--warn); }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace #workspace-status { color: var(--text-secondary); white-space: pre-line; }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace .lair-folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; margin: 0; }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace .lair-folder-row > .lair-input { flex: 1 1 220px; width: auto; min-width: 0; }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace .lair-settings-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 8px 0 0; }
+#settings-panel .sv-page[data-page="workspace"] #row-workspace .lair-settings-actions:not(:has(> :not([hidden]))) { display: none; }
+/* Saved locations: the path reads under the name and its buttons stay at the right. */
+#settings-panel .sv-page[data-page="workspace"] :is(#row-output-root, #row-folder-root, #row-worktree-root) { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: auto; column-gap: 8px; row-gap: 2px; align-items: center; }
+#settings-panel .sv-page[data-page="workspace"] :is(#row-output-root, #row-folder-root, #row-worktree-root) > .sp-label { grid-area: 1 / 1; }
+#settings-panel .sv-page[data-page="workspace"] :is(#row-output-root, #row-folder-root, #row-worktree-root) :is(.cv-below, .lair-folder-row) { display: contents; }
+#settings-panel .sv-page[data-page="workspace"] :is(#row-output-root, #row-folder-root, #row-worktree-root) .lair-folder-path { grid-area: 2 / 1; min-width: 0; }
+#settings-panel .sv-page[data-page="workspace"] :is(#row-output-root, #row-folder-root, #row-worktree-root) .lair-folder-row > button { grid-row: 1 / span 2; }
+#settings-panel .sv-page[data-page="workspace"] .cv-mono,
+#settings-panel .sv-page[data-page="workspace"] .lair-folder-path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+#settings-panel .sv-page[data-page="workspace"] .lair-folder-path { flex: 1 1 220px; min-width: 0; }
+
+/* Terminal color sample under the row name */
+#settings-panel .sv-page .sp-label > .terminal-theme-swatch { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; margin-top: 4px; }
+#settings-panel .sv-page .terminal-theme-sample { border-color: var(--sv2-line); }
+
+/* Speech: microphone, meter and test on one row; unused cards stay out of the page. */
+#settings-panel .sv-page[data-page="speech"] .cv-section:has(> #speech-card[hidden]) { display: none; }
+#settings-panel .sv-page[data-page="speech"] .cv-section:has(> #read-card):not(:has(> #read-card > .sp-row:not([hidden]))):not(:has(> #read-state:not(:empty))) { display: none; }
+#settings-panel .sv-page[data-page="speech"] .speech-mic-test { display: flex; flex: none; align-items: center; gap: 8px; margin: 0; }
+#settings-panel .sv-page[data-page="speech"] .speech-mic-meter { flex: none; width: 80px; }
+#settings-panel .sv-page[data-page="speech"] #speech-state { white-space: pre-line; }
+#settings-panel .sv-page[data-page="speech"] #read-state:empty { display: none; }
+
+/* Data and about */
+#settings-panel .sv-page[data-page="data-about"] #row-diag-items .lair-diag-option { font-size: var(--ux-fs-md); }
+
+/* Browser advanced groups keep the same distance as other sections (their wrapper already has an 18px gap). */
+#settings-panel .sv-page .sb-projects > .cv-section + .cv-section { margin-top: 10px; }
+
+/* About: the logo and the version share one line, and the update row has no status dot. */
+#settings-panel .sv-page #row-about .sp-label { flex-direction: row; align-items: center; gap: 16px; }
+#settings-panel .sv-page[data-page="data-about"] #upd-dot { display: none; }
+
+/* AI instructions: an empty memory group lines up with the rows of the other groups. */
+#settings-panel .sv-page .pk-grp > .lair-preview-notice { margin: 0; padding: 10px 16px; font-size: var(--ux-fs-md); }
+
+/* A row's error line stays red where the row description color is set more specifically. */
+#settings-panel .sv-page .sp-row .cv-desc.lair-setup-error { color: var(--danger); }
+
+/* A problem count on a closed list reads as a warning. */
+#settings-panel .sv-page .cv-desc > .is-warn { color: var(--warn); }

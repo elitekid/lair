@@ -167,7 +167,8 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
       if (packed) archived++;
       chats.push({ id: session.id, title: session.title, bytes: size, ...(packed ? { archivedAt: packed.at } : {}), ...(problem ? { problem } : {}) });
     }
-    chats.sort((a, b) => b.bytes - a.bytes);
+    // A chat with a problem stays in the list even when it is small.
+    chats.sort((a, b) => Number(!!b.problem) - Number(!!a.problem) || b.bytes - a.bytes);
     return { afterDays, compress, folder, folderMissing, archived, chats: chats.slice(0, ARCHIVE_CHATS_MAX), total: { count: chats.length, bytes } };
   }
 

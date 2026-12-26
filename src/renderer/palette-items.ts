@@ -47,7 +47,7 @@ const commands: Record<CommandId, string> = {
   'board-capture-browser': 'camera', 'board-capture-browser-area': 'camera', 'board-record-area': 'video-camera',
   'board-record-window': 'video-camera', 'board-record-display': 'video-camera', 'board-new': 'plus', 'board-add-text': 'text-aa',
   'theme-light': 'sun', 'theme-dark': 'moon', 'theme-system': 'circle-half-tilt', 'theme-custom-off': 'palette',
-  'theme-custom-next': 'paint-brush', 'theme-custom-undo': 'arrow-counter-clockwise', 'style-main': 'layout', 'style-line': 'rows',
+  'theme-custom-next': 'paint-brush', 'theme-custom-undo': 'arrow-counter-clockwise',
   'files-folder-view': 'folder', 'files-package-view': 'package', 'status-bar': 'chart-bar', 'open-resources': 'cpu',
   'md-change-next': 'arrow-down', 'md-change-previous': 'arrow-up', 'md-change-marks': 'file-text',
   'zoom-in': 'magnifying-glass-plus', 'zoom-out': 'magnifying-glass-minus', 'zoom-reset': 'corners-in',

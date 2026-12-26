@@ -295,7 +295,6 @@ const ko = defineKo({
   'start.memory.title': '기억',
   'start.memory.loading': '기억을 불러오는 중…',
   'start.memory.openFailed': '기억을 열지 못했습니다. 다시 시도하세요. {reason}',
-  'start.memory.notice': (p: { claude: string }) => `고른 엔진의 요청에 Lair가 붙이는 글입니다. 고치면 다음 요청부터 적용됩니다. ${p.claude} 자동 기억처럼 엔진이 스스로 적는 기억과는 별개입니다.`,
   'start.memory.empty': '아직 없습니다.',
   'start.memory.scope.global': '공통',
   'start.memory.scope.project': '프로젝트',
@@ -425,6 +424,17 @@ const ko = defineKo({
   'start.delivery.loading': '전달한 내용을 불러오는 중…',
   'start.delivery.failed': '전달한 내용을 불러오지 못했습니다. 다시 시도하세요. {reason}',
   'start.delivery.deletedItem': '삭제된 기억',
+  // ---- AI instructions settings page ----
+  'start.ai.previewChat': '미리 볼 대화',
+  'start.ai.chat': '대화',
+  'start.ai.sent': '함께 보내는 내용',
+  'start.ai.thousandTokens': (p: { n: string }) => `약 ${p.n}천 토큰`,
+  'start.ai.thisChat': '이 대화에 들어가는 지시',
+  'start.ai.count': (p: { n: number }) => `${p.n}개`,
+  'start.memory.menu.edit': '수정',
+  'start.memory.detailShort': (p: { rev: number; created: string; updated: string }) => `버전 ${p.rev} · 만든 시각 ${p.created} · 수정한 시각 ${p.updated}`,
+  'start.memory.onlyEngine': (p: { name: string }) => `${p.name}만`,
+  'start.expiry.untilDay': (p: { date: string }) => `${p.date}까지`,
 });
 
 const en = defineEn(ko, {
@@ -718,7 +728,6 @@ const en = defineEn(ko, {
   'start.memory.title': 'Memory',
   'start.memory.loading': 'Loading memory…',
   'start.memory.openFailed': 'We couldn\'t open memory. Try again. {reason}',
-  'start.memory.notice': (p: { claude: string }) => `Lair adds this text to requests for the engines you choose. Changes apply from your next request. It's separate from memory an engine writes on its own, like ${p.claude} auto memory.`,
   'start.memory.empty': 'Nothing here yet.',
   'start.memory.scope.global': 'Everywhere',
   'start.memory.scope.project': 'Project',
@@ -848,6 +857,17 @@ const en = defineEn(ko, {
   'start.delivery.loading': 'Loading what was sent…',
   'start.delivery.failed': "We couldn't load what was sent. Try again. {reason}",
   'start.delivery.deletedItem': 'Deleted memory',
+  // ---- AI instructions settings page ----
+  'start.ai.previewChat': 'Chat to preview',
+  'start.ai.chat': 'Chat',
+  'start.ai.sent': 'Sent along',
+  'start.ai.thousandTokens': (p: { n: string }) => `~${p.n}k tokens`,
+  'start.ai.thisChat': 'Instructions for this chat',
+  'start.ai.count': (p: { n: number }) => `${p.n} ${p.n === 1 ? 'item' : 'items'}`,
+  'start.memory.menu.edit': 'Edit',
+  'start.memory.detailShort': (p: { rev: number; created: string; updated: string }) => `revision ${p.rev} · created ${p.created} · edited ${p.updated}`,
+  'start.memory.onlyEngine': (p: { name: string }) => `${p.name} only`,
+  'start.expiry.untilDay': (p: { date: string }) => `Until ${p.date}`,
 });
 
 export const t = makeText(ko, en);

@@ -7,6 +7,7 @@ import { wireLocal } from '../shared/i18n/wire.js';
 import { t as hubText } from '../shared/i18n/engines.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import { t as panelText } from '../shared/i18n/settings-panels.js';
+import { t as modelsText } from '../shared/i18n/models.js';
 import { accountSummary, accountsV2, watchLoginRecheck } from './accounts-view.js';
 import { engineBrand, engineMarkColor } from './brand.js';
 import { isEngineOn, isPublicEngine, managedDefaultAccount } from '../logic/engines.js';
@@ -15,8 +16,8 @@ import { screenCodeOf } from '../shared/i18n/wire.js';
 import { closeContextMenuIn } from './context-menu.js';
 import { engineDisplayDetail, engineStateBadgeFor } from './first-run.js';
 import {
-  engineCommandRow, engineGuideBox, engineInstallBlock, engineInstallHasLog, engineInstallStartKey, engineInstallStep, enginePathOutside, engineUpdateButton,
-  engineUpdateResult, engineVersionTitle, manualInstallCommand, refreshEngineLog, remoteToolsOpen, startEngineUpdate,
+  engineCommandRow, engineDiagnosticLines, engineGuideBox, engineInstallBlock, engineInstallButton, engineInstallHasLog, engineInstallStartKey, engineInstallStep,
+  engineManualInstall, enginePathOutside, enginePathRow, engineUpdateButton, engineUpdateResult, manualInstallCommand, refreshEngineLog, remoteToolsOpen, startEngineUpdate,
 } from './engine-install-view.js';
 import { dropEngineUpdatePopover, engineUpdatePopover, engineUpdatePopoverKey, engineUpdatePopoverOpen, toggleEngineUpdatePopover } from './engine-update-popover.js';
 import { hostSupports } from './host-features.js';
@@ -37,10 +38,10 @@ function rowEngineIds(): EngineId[] {
 let providersKey = '';
 let moreKey = '';
 let busy = false;
-/** Track individual rechecks only to prevent duplicates. Rows have no recheck button. Show progress in the version text or at the end of the provider section. */
+/** Track the local provider recheck to prevent duplicates and show progress at the end of that section. */
 const checkBusy = createBusyGroup({
   delay: SLOW_CHECK_DELAY,
-  status: from => from.closest<HTMLElement>('.lpv-providers') ?? from.closest<HTMLElement>('.eng-entry'),
+  status: from => from.closest<HTMLElement>('.lpv-providers'),
 });
 let draftKind: LocalProviderKind = 'ollama';
 let draftAddress = '';
@@ -64,7 +65,7 @@ function button(label: string, action: () => void, busyKey?: string): HTMLButton
   return result;
 }
 
-type AcpSettingsRequest = Extract<AppRequest, { kind: 'check-engine' | 'set-local-providers' | 'check-local-providers' }>;
+type AcpSettingsRequest = Extract<AppRequest, { kind: 'set-local-providers' | 'check-local-providers' }>;
 
 /** Apply the response snapshot immediately without refetching everything. Clear progress before unlocking and rendering. */
 async function request(request: AcpSettingsRequest, busyKey?: string): Promise<void> {
@@ -257,10 +258,13 @@ function compareOf(info: EngineInfo): 'newer' | 'same' | 'older' | 'unknown' {
 
 /** Keep status labels stable across renders and apply only sv2-status styling. */
 const STATUS_CHIP: Record<string, string> = { connected: '', pending: ' is-neutral', disconnected: ' is-neutral', expired: ' is-warn', error: ' is-danger' };
-function stateBadge(id: EngineId, info: EngineInfo | undefined): HTMLElement {
+/** A badge only when something needs attention. Ready engines have none, and checks and installs are reported by the progress text. */
+function stateBadge(id: EngineId, info: EngineInfo | undefined): HTMLElement | null {
+  if (!app.backendUnavailable && (!info || info.state === 'checking' || info.install)) return null;
   // Even without engine login, show the default new-chat account's status if signed into Lair to avoid a false login prompt.
   const managed = managedDefaultAccount(info, app.snapshot?.newChatDefault.accounts?.[id]);
-  const badge: [string, string] = app.backendUnavailable ? ['error', shellText('shell.engineBackendDown')] : !info ? ['pending', shellText('shell.engineState')] : engineStateBadgeFor(managed ? { ...info, state: managed.state } : info);
+  const badge: [string, string] = app.backendUnavailable || !info ? ['error', shellText('shell.engineBackendDown')] : engineStateBadgeFor(managed ? { ...info, state: managed.state } : info);
+  if (badge[0] === 'connected') return null;
   return node('span', `sv2-status${STATUS_CHIP[badge[0]] ?? ' is-neutral'}`, badge[1]);
 }
 
@@ -280,36 +284,11 @@ function updateChip(id: EngineId): HTMLButtonElement {
   return chip;
 }
 
-/**
- * Right-side version text follows data in this order, without comparing backend messages.
- * Checking, queued in batch, installing/updating, manual update chip, failed, updated, new version, current, unknown.
- */
-function versionCell(id: EngineId, info: EngineInfo | undefined): HTMLElement {
-  const cell = versionBase(id, info);
-  const busyShown = !info || info.state === 'checking' || info.state === 'missing' || Boolean(info.install) || checkBusy.running(`check:${id}`) || batchItem(id) !== undefined;
-  if (app.backendUnavailable || busyShown) return cell;
-  const sub = autoUpdateLine(id);
-  if (sub) cell.append(sub);
-  return cell;
-}
-
-/** Show hours and minutes for today's automatic updates. Include the date otherwise. */
-function autoClock(at: number): string {
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return '';
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay ? date.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString(uiLocale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-/** Automatic update line below the version, based only on state and code. Return null if absent. */
+/** Waiting, held or failed automatic update, based only on state and code. Return null if absent. */
 function autoUpdateLine(id: EngineId): HTMLElement | null {
-  const auto = app.snapshot?.engineUpdates?.auto;
-  if (!auto) return null;
-  const line = (text: string, tone = ''): HTMLElement => node('div', `eng-ver-sub${tone}`, text);
-  if (auto.on && auto.engines[id] === false) return line(hubText('engines.auto.excluded'));
-  const item = auto.items[id];
+  const item = app.snapshot?.engineUpdates?.auto?.items[id];
   if (!item) return null;
+  const line = (text: string, tone = ''): HTMLElement => node('div', `eng-ver-sub${tone}`, text);
   if (item.state === 'waiting') {
     if (item.waitReason === 'other-update') return line(hubText('engines.auto.waitingOther'));
     // Use the active count for older hosts without waitReason.
@@ -321,17 +300,20 @@ function autoUpdateLine(id: EngineId): HTMLElement | null {
     const reason = item.note ? wireLocal(item.note.textI18n, item.note.text) : '';
     return line(reason ? `${hubText('engines.auto.failed')} · ${reason}` : hubText('engines.auto.failed'), ' is-fail');
   }
-  if (item.state === 'done') return line(hubText('engines.auto.done', { time: item.at ? autoClock(item.at) : '' }), ' is-ok');
   return null;
 }
 
-function versionBase(id: EngineId, info: EngineInfo | undefined): HTMLElement {
+/**
+ * Progress and pending update state beside the row, without version numbers. Return null when there is nothing to report.
+ * Order: checking, queued in batch, installing/updating, failed, manual update chip, then the automatic update line.
+ */
+function progressCell(id: EngineId, info: EngineInfo | undefined): HTMLElement | null {
+  if (app.backendUnavailable) return null;
   const cell = node('div', 'eng-ver');
-  if (app.backendUnavailable) return cell;
   const line = node('div', 'eng-ver-line');
   cell.append(line);
   const say = (value: string, tone = ''): void => { line.append(node('span', `eng-ver-text${tone}`, value)); };
-  if (!info || info.state === 'checking' || checkBusy.running(`check:${id}`)) {
+  if (!info || info.state === 'checking') {
     line.append(spinner());
     say(t('acp.checking'));
     return cell;
@@ -345,38 +327,22 @@ function versionBase(id: EngineId, info: EngineInfo | undefined): HTMLElement {
     return cell;
   }
   if (item?.state === 'running') { say(hubText('engines.row.updating')); return cell; }
-  if (info.state === 'missing') return cell;
-  const title = engineVersionTitle(info);
-  if (title) cell.title = title;
-  const shown = info.version ?? info.versionFull ?? hubText('engines.hub.verUnknown');
-  const update = info.source?.update;
-  if (update?.by === 'guide') {
-    say(shown);
-    line.append(updateChip(id));
-    return cell;
-  }
-  const compare = compareOf(info);
-  // Avoid repeating completed automatic update results already shown in autoUpdateLine below.
+  if (info.state === 'missing') return null;
+  // A failed automatic update reports itself in the line below, and a later success makes an older failure stale.
   const autoState = app.snapshot?.engineUpdates?.auto?.items[id]?.state;
-  const autoResult = autoState === 'done' || autoState === 'failed';
-  if (!autoResult && (info.update?.code === 'failed' || failedBatchItem(id))) { say(hubText('engines.row.updateFailed'), ' is-fail'); return cell; }
-  if (!autoResult && info.update?.code === 'updated' && compare !== 'newer') { say(hubText('engines.row.updated', { version: info.update.to ?? shown }), ' is-ok'); return cell; }
-  if (update?.by === 'app') {
-    const latest = info.latest?.version;
-    if (compare === 'newer' && latest) { line.append(dot()); say(hubText('engines.row.newer', { current: shown, version: latest })); }
-    else if (compare === 'same') say(hubText('engines.hub.verCurrent', { version: shown }));
-    else if (compare === 'older' || compare === 'newer') say(shown);
-    else say(hubText('engines.row.unknownLatest', { version: shown }));
-    return cell;
-  }
-  say(shown);
-  return cell;
+  if (autoState !== 'done' && autoState !== 'failed' && (info.update?.code === 'failed' || failedBatchItem(id))) say(hubText('engines.row.updateFailed'), ' is-fail');
+  // Installations the app does not update show the chip only while there is something to do, or while its popover is open.
+  else if (info.source?.update?.by === 'guide' && (compareOf(info) === 'newer' || info.state === 'unsupported-version' || engineUpdatePopoverOpen(id))) line.append(updateChip(id));
+  if (!line.childElementCount) line.remove();
+  const sub = autoUpdateLine(id);
+  if (sub) cell.append(sub);
+  return cell.childElementCount ? cell : null;
 }
 
 function setExpanded(id: EngineId, open: boolean): void {
   if (open) expanded.add(`row:${id}`); else expanded.delete(`row:${id}`);
   const row = rowElement(id);
-  row?.setAttribute('aria-expanded', String(open));
+  if (row?.hasAttribute('aria-expanded')) row.setAttribute('aria-expanded', String(open));
   const fold = row?.closest('.eng-entry')?.querySelector<HTMLElement>(':scope > .eng-fold');
   if (fold) fold.hidden = !open;
 }
@@ -385,10 +351,10 @@ function rowElement(id: EngineId): HTMLElement | null {
   return document.querySelector<HTMLElement>(`#eng-main [data-engine-row="${id}"]`);
 }
 
-/** One row button or null while busy or unavailable. Priority is login, recheck unreadable status, installation help, update unsupported or outdated version, retry. */
+/** One row button or null while busy or unavailable. Priority is login, install, update unsupported or outdated version, retry. */
 function rowAction(id: EngineId, info: EngineInfo): HTMLButtonElement | null {
   const turn = batchItem(id)?.state;
-  if (app.backendUnavailable || info.install || info.state === 'checking' || turn === 'queued' || turn === 'running' || checkBusy.running(`check:${id}`)) return null;
+  if (app.backendUnavailable || info.install || info.state === 'checking' || turn === 'queued' || turn === 'running') return null;
   const small = (label: string, run: () => void): HTMLButtonElement => {
     const action = node('button', 'btn btn-ghost lair-engine-recheck', label);
     action.type = 'button';
@@ -408,9 +374,11 @@ function rowAction(id: EngineId, info: EngineInfo): HTMLButtonElement | null {
       } else setExpanded(id, true);
     });
   }
-  // Allow rechecking unreadable engine status even when input is blocked because this is read-only.
-  if (info.state === 'unknown') return small(hubText('engines.acct2.cli.recheck'), () => recheckEngine(id));
-  if (info.state === 'missing') return small(hubText('engines.row.btn.install'), () => { if (isMain(id)) openEngineDetail(id); else setExpanded(id, true); });
+  if (info.state === 'missing') {
+    const install = engineInstallButton(id, info, 'btn btn-ghost lair-engine-recheck');
+    if (install) install.dataset.engFocus = `act-${id}`;
+    return install;
+  }
   const byApp = info.source?.update?.by === 'app';
   if (!byApp || openBatch() || !updateOpen()) return null;
   const failed = info.update?.code === 'failed' || Boolean(failedBatchItem(id));
@@ -419,12 +387,12 @@ function rowAction(id: EngineId, info: EngineInfo): HTMLButtonElement | null {
   return engineUpdateButton(id, label, 'btn btn-ghost lair-engine-recheck');
 }
 
-/** Primary engine subtitle retains the default account and account count summary. */
-function mainSub(id: EngineId): HTMLElement {
-  const summary = accountSummary(id);
+/** Primary engine subtitle: the account count when there is more than one. */
+function mainSub(id: EngineId): HTMLElement | null {
+  const { count } = accountSummary(id);
+  if (count <= 1) return null;
   const sub = node('span', 'eng-sub');
-  sub.append(node('span', 'eng-default', summary.name === null ? hubText('engines.hub.defaultNone') : hubText('engines.hub.default', { name: summary.name })),
-    node('span', 'eng-count', hubText('engines.hub.accountCount', { n: summary.count })));
+  sub.append(node('span', 'eng-count', hubText('engines.hub.accountCount', { n: count })));
   return sub;
 }
 
@@ -499,11 +467,6 @@ function loginBlock(id: EngineId, info: EngineInfo): HTMLElement | null {
   return login;
 }
 
-/** Show the executable line below the row if missing or if the specified path failed. */
-function pathNeeded(info: EngineInfo): boolean {
-  return info.state === 'missing' || (info.binaryPath?.from === 'setting' && Boolean(info.locate?.explicitUnusable));
-}
-
 function pathBox(parts: HTMLElement[]): HTMLElement | null {
   if (!parts.length) return null;
   const box = node('div', 'lair-engine-install-block eng-below-block');
@@ -511,20 +474,21 @@ function pathBox(parts: HTMLElement[]): HTMLElement | null {
   return box;
 }
 
-/** Below primary rows show installation/update progress with logs and cancellation, quarantine guidance and installation controls. Show the executable only if missing or the chosen path failed. Return null if empty. */
+/** Below primary rows show installation/update progress with logs and cancellation and isolation guidance. The install command and executable choice live in the advanced section. Return null if empty. */
 function mainBelow(id: EngineId, info: EngineInfo): HTMLElement | null {
-  const children = [engineInstallBlock(id, info, 'row'), pathNeeded(info) ? pathBox(enginePathOutside(id, info)) : null].filter((part): part is HTMLElement => part !== null);
-  if (!children.length) return null;
+  const block = engineInstallBlock(id, info, 'progress');
+  if (!block) return null;
   const below = node('div', 'eng-below');
-  below.append(...children);
+  below.append(block);
   return below;
 }
 
-/** Other engine disclosures retain all previous controls for installation path, overrides, restoring autodetection, diagnostics, installation, login and manual update guidance. */
+/** Other engine disclosures retain the controls for installation path, overrides, restoring autodetection, diagnostics, login and manual update guidance. The install button stays on the row. */
 function otherFold(id: EngineId, info: EngineInfo | undefined): HTMLElement | null {
   if (!info) return null;
   const children = [
-    engineInstallBlock(id, info, 'row'),
+    id === 'gemini' ? node('p', 'sp-desc lair-wrap', t('acp.login.geminiHint')) : null,
+    engineInstallBlock(id, info, 'row', true),
     engineGuideBox(info),
     pathBox(enginePathOutside(id, info)),
     engineInstallBlock(id, info, 'paths'),
@@ -535,6 +499,18 @@ function otherFold(id: EngineId, info: EngineInfo | undefined): HTMLElement | nu
   fold.hidden = !expanded.has(`row:${id}`);
   fold.append(...children);
   return fold;
+}
+
+/** A failed install leaves only its reason on the engine, so show it under the row that offers to install again. */
+function installFailure(info: EngineInfo): HTMLElement | null {
+  const key = info.detailI18n?.key;
+  if (info.install || info.state !== 'missing' || !key) return null;
+  if (key !== 'wireEngine.install.notFound' && !key.startsWith('wireEngine.install.fail.')) return null;
+  const below = node('div', 'eng-below');
+  const text = node('p', 'lair-setup-error lair-wrap', engineDisplayDetail(info));
+  text.setAttribute('role', 'alert');
+  below.append(text);
+  return below;
 }
 
 /** Read resolved enablement from the snapshot without duplicating defaults in the view. */
@@ -592,10 +568,10 @@ function engineEntry(id: EngineId, info: EngineInfo | undefined): HTMLElement {
   const row = node('div', 'sp-row eng-line');
   row.dataset.engineRow = id;
   row.dataset.engFocus = `row-${id}`;
-  // Disabled secondary rows have nothing to expand. Omit role, tabIndex, aria-expanded and arrow.
-  const inert = off && !main;
-  if (!inert) { row.tabIndex = 0; row.setAttribute('role', 'button'); }
   const fold = main || off ? null : otherFold(id, info);
+  // Secondary rows without anything to expand omit role, tabIndex, aria-expanded and arrow.
+  const inert = !main && !fold;
+  if (!inert) { row.tabIndex = 0; row.setAttribute('role', 'button'); }
   if (main) {
     // Restore focus here on return from settings details.
     row.dataset.engManage = id;
@@ -605,18 +581,16 @@ function engineEntry(id: EngineId, info: EngineInfo | undefined): HTMLElement {
   const name = node('div', 'eng-id');
   const head = node('span', 'eng-id-head');
   head.append(node('span', 'eng-name', ENGINE_LABELS[id]));
-  if (off) head.append(node('span', 'sv2-status is-neutral', t('acp.engine.off')));
-  else head.append(stateBadge(id, info));
   name.append(head);
-  const sub = off ? null : main ? mainSub(id) : otherSub(info);
+  const badge = off ? node('span', 'sv2-status is-neutral', t('acp.engine.off')) : stateBadge(id, info);
+  const sub = off ? null : main ? (badge ? null : mainSub(id)) : otherSub(info);
   if (sub) name.append(sub);
-  if (id === 'gemini') name.append(node('span', 'eng-sub lair-wrap', t('acp.login.geminiHint')));
   const side = node('div', 'eng-side');
-  if (!off) {
-    side.append(versionCell(id, info));
-    const action = info ? rowAction(id, info) : null;
-    if (action) side.append(action);
-  }
+  const progress = off ? null : progressCell(id, info);
+  if (progress) side.append(progress);
+  if (badge) side.append(badge);
+  const action = !off && info ? rowAction(id, info) : null;
+  if (action) side.append(action);
   side.append(engineSwitch(id));
   // Reserve chevron space even on nonexpandable rows to align switches.
   side.append(icon('caret-right', inert ? 'eng-chev eng-chev-blank' : 'eng-chev'));
@@ -629,7 +603,7 @@ function engineEntry(id: EngineId, info: EngineInfo | undefined): HTMLElement {
   if (failed) entry.append(failed);
   if (off) return entry;
   if (main) {
-    const below = info ? mainBelow(id, info) : null;
+    const below = info ? mainBelow(id, info) ?? installFailure(info) : null;
     if (below) entry.append(below);
   } else if (fold) entry.append(fold);
   return entry;
@@ -641,7 +615,7 @@ function activateRow(id: EngineId): void {
     if (infoOf(id)?.capabilities?.accounts) openEngineDetail(id);
     return;
   }
-  if (!engineOn(id)) return;
+  if (!engineOn(id) || !rowElement(id)?.hasAttribute('aria-expanded')) return;
   setExpanded(id, !expanded.has(`row:${id}`));
 }
 
@@ -690,7 +664,7 @@ function rowState(id: EngineId): unknown {
     info.sandbox ? [info.sandbox.state, info.sandbox.cause, info.sandbox.text, remoteWindow() ? [] : info.sandbox.commands ?? []] : null,
     info.binaryPath ? [info.binaryPath.path, info.binaryPath.from] : null,
     locate ? [locate.searched, locate.lines, locate.explicitUnusable ?? false, locate.hideInstall ?? false, locate.reveal ?? false] : null,
-    engineInstallStartKey(id), checkBusy.running(`check:${id}`), batchItem(id)?.state ?? '', failedBatchItem(id) ? failedBatchItem(id)?.errorI18n ?? 'failed' : '', accountSummary(id),
+    engineInstallStartKey(id), batchItem(id)?.state ?? '', failedBatchItem(id) ? failedBatchItem(id)?.errorI18n ?? 'failed' : '', accountSummary(id),
     autoRowKey(id),
   ];
 }
@@ -863,7 +837,7 @@ function renderHead(): void {
     });
     const control = node('span', 'toggle');
     control.append(input, node('span', 'toggle-slider'));
-    toggle.append(control, hubText('engines.auto.label'));
+    toggle.append(hubText('engines.auto.label'), control);
     actions.prepend(toggle);
   }
   const guide = view && view.eligible.length > 0 ? view.guide : [];
@@ -876,38 +850,77 @@ function shownApproval() {
   return app.snapshot && approvalUnchosen(app.snapshot) ? null : app.snapshot?.newChatDefault.approval;
 }
 
-/** Collapsed details show capabilities, permissions, descriptions, installation paths and diagnostics for the primary four, versions and capabilities for the other three. */
+/** A card row in the advanced section: name and description on the left, control on the right and long content below. */
+function moreRow(name: string, desc: string[] = [], control: HTMLElement[] = [], below: HTMLElement[] = []): HTMLElement {
+  const row = node('div', 'sp-row');
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', name), ...desc.filter(Boolean).map(text => node('span', 'cv-desc', text)));
+  row.append(label);
+  if (control.length) { const side = node('div', 'cv-side'); side.append(...control); row.append(side); }
+  if (below.length) { const box = node('div', 'cv-below'); box.append(...below); row.append(box); }
+  return row;
+}
+
+/** One fold per engine: features, version and account, install path and diagnostics, install command and executable choice. */
+function engineMoreFold(id: EngineId): HTMLElement {
+  const info = infoOf(id);
+  const key = `more:${id}`;
+  const fold = node('details', 'cv-fold');
+  fold.open = expanded.has(key);
+  const summary = node('summary', 'sp-row');
+  summary.dataset.engFocus = `more-${id}`;
+  // click also fires for keyboard activation and runs before the open state flips. Unlike toggle it never fires when the fold is rebuilt.
+  summary.addEventListener('click', () => { if (fold.open) expanded.delete(key); else expanded.add(key); });
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', ENGINE_LABELS[id]));
+  summary.append(label, node('span', 'cv-chev'));
+  const body = node('div', 'cv-fold-body');
+  const rows: HTMLElement[] = [];
+  // capabilityText reads "Supported: ... / Not yet: ...". The row name already says supported features.
+  const prefix = modelsText('models.cap.supported', { list: '' });
+  const features = capabilityText(id, shownApproval());
+  const shownFeatures = features.startsWith(prefix) ? features.slice(prefix.length) : features;
+  const hint = id === 'gemini' ? t('acp.login.geminiHint') : '';
+  if (shownFeatures || hint) rows.push(moreRow(hubText('engines.more.features'), [shownFeatures, hint]));
+  const detail = info ? engineDisplayDetail(info) : '';
+  const about = isMain(id)
+    ? detail || panelText(id === 'codex' ? 'settingsPanels.engine.codexDetail' : id === 'claude' ? 'settingsPanels.engine.claudeDetail' : id === 'agy' ? 'settingsPanels.engine.agyDetail' : 'settingsPanels.engine.grokDetail')
+    : detail || (info?.version ? t('acp.version', { version: info.version }) : '');
+  if (about) rows.push(moreRow(hubText('engines.more.versionAccount'), [about]));
+  if (info) {
+    const lines = engineDiagnosticLines(info);
+    if (lines.length) {
+      const list = node('div', 'eng-mono-list');
+      list.append(...lines.map(text => node('div', '', text)));
+      rows.push(moreRow(hubText('engines.hub.pathsTitle'), [], [], [list]));
+    }
+    const manual = engineManualInstall(id, info, false);
+    if (manual) rows.push(moreRow(hubText('engines.install.manual'), [], [], [manual]));
+    const path = enginePathRow(id, info);
+    if (path) rows.push(moreRow(hubText('engines.more.pickExecutable'), path.desc, path.control));
+  }
+  body.append(...rows);
+  fold.append(summary, body);
+  return fold;
+}
+
+/** Folded advanced section: capabilities, install paths and diagnostics by engine. */
 function renderMoreLines(): void {
   const host = document.getElementById('eng-more-lines');
-  const caps = document.getElementById('acp-engine-caps');
-  if (!host || !caps) return;
-  host.replaceChildren(...MAIN_ENGINE_IDS.map(id => {
-    const info = infoOf(id);
-    const block = node('div', 'eng-more-engine');
-    const line = node('p', 'sv-more-line');
-    line.append(node('span', 'sv-more-name', ENGINE_LABELS[id]), document.createTextNode(' '), node('span', 'sp-desc', capabilityText(id, shownApproval())));
-    block.append(line);
-    const fallback = panelText(id === 'codex' ? 'settingsPanels.engine.codexDetail' : id === 'claude' ? 'settingsPanels.engine.claudeDetail' : id === 'agy' ? 'settingsPanels.engine.agyDetail' : 'settingsPanels.engine.grokDetail');
-    block.append(node('p', 'sp-desc', (info ? engineDisplayDetail(info) : '') || fallback));
-    const paths = info ? engineInstallBlock(id, info, 'paths') : null;
-    if (paths) block.append(node('p', 'eng-more-title', hubText('engines.hub.pathsTitle')), paths);
-    return block;
-  }));
-  caps.replaceChildren(...rowEngineIds().map(id => {
-    const info = app.snapshot?.engines?.[id];
-    const cap = node('p', 'sv-more-line');
-    cap.append(node('span', 'sv-more-name', ENGINE_LABELS[id]), document.createTextNode(' '),
-      node('span', 'sp-desc', [info?.version ? t('acp.version', { version: info.version }) : '', capabilityText(id, shownApproval())].filter(Boolean).join(' · ')));
-    if (id === 'gemini') cap.append(document.createTextNode(' '), node('span', 'sp-desc', t('acp.login.geminiHint')));
-    return cap;
-  }));
+  const others = document.getElementById('acp-engine-caps');
+  if (!host || !others) return;
+  const section = document.getElementById('more-engines');
+  const focused = document.activeElement instanceof HTMLElement && section?.contains(document.activeElement) ? document.activeElement.dataset.engFocus : undefined;
+  host.replaceChildren(...MAIN_ENGINE_IDS.map(engineMoreFold));
+  others.replaceChildren(...rowEngineIds().map(engineMoreFold));
+  if (focused) section?.querySelector<HTMLElement>(`[data-eng-focus="${focused}"]:not(:disabled)`)?.focus();
 }
 
 /** Two independent disclosures below the card for local providers (when OpenCode is installed) and details. */
 function renderExtras(): void {
   const approval = app.snapshot?.newChatDefault.approval;
   const rowIds = rowEngineIds();
-  const moreNow = JSON.stringify([[...MAIN_ENGINE_IDS, ...rowIds].map(rowState), approval, app.snapshot?.approvalConsented, remoteWindow(), uiLocale()]);
+  const moreNow = JSON.stringify([[...MAIN_ENGINE_IDS, ...rowIds].map(rowState), approval, app.snapshot?.approvalConsented, remoteWindow(), permissionKey(), uiLocale()]);
   if (moreNow !== moreKey) { moreKey = moreNow; renderMoreLines(); }
   const host = document.getElementById('eng-providers');
   if (!host) return;
@@ -920,9 +933,53 @@ function renderExtras(): void {
   host.replaceChildren(...(shown ? [renderProviders()] : []));
 }
 
-/** Convert details to sv2-collapse once. */
+/**
+ * Turn the static details into the advanced section once: a title-only summary, a card of engine folds and a permissions card.
+ * The markup in index.html and work.html stays; existing elements are moved so their ids and translations keep working.
+ */
 function decorateStatic(): void {
-  document.getElementById('more-engines')?.classList.add('sv2-collapse');
+  const details = document.getElementById('more-engines');
+  const summary = details?.querySelector<HTMLElement>(':scope > summary');
+  if (!details || !summary) return;
+  if (summary.querySelector('[data-i18n]')) {
+    summary.removeAttribute('data-i18n');
+    summary.replaceChildren(node('span'), node('span', 'cv-chev'));
+    const body = details.querySelector<HTMLElement>(':scope > .sv-more-body');
+    const lines = document.getElementById('eng-more-lines');
+    const others = document.getElementById('acp-engine-caps');
+    if (body && lines && others) {
+      const section = (head: HTMLElement, ...cardContent: HTMLElement[]): HTMLElement => {
+        const result = node('section', 'cv-section');
+        const headBox = node('div', 'cv-section-head');
+        headBox.append(head);
+        const card = node('div', 'sp-card cv-card');
+        card.append(...cardContent);
+        result.append(headBox, card);
+        return result;
+      };
+      const enginesTitle = node('h3');
+      enginesTitle.dataset.moreTitle = 'engines';
+      const sections = [section(enginesTitle, lines, others)];
+      const name = body.querySelector<HTMLElement>('[data-i18n="shell.moreEngines.moreName"]');
+      const desc = body.querySelector<HTMLElement>('[data-i18n="shell.moreEngines.spDesc"]');
+      if (name && desc) {
+        const old = name.closest('p');
+        const title = node('h3');
+        title.append(name);
+        const row = node('div', 'sp-row');
+        const label = node('div', 'sp-label');
+        desc.className = 'cv-desc';
+        label.append(desc);
+        row.append(label);
+        sections.push(section(title, row));
+        old?.remove();
+      }
+      body.prepend(...sections);
+    }
+  }
+  const set = (element: Element | null, text: string): void => { if (element && element.textContent !== text) element.textContent = text; };
+  set(summary.firstElementChild, hubText('engines.more.title'));
+  set(details.querySelector('[data-more-title="engines"]'), hubText('engines.more.byEngine'));
 }
 
 export function renderAcpEngines(): void {
@@ -942,22 +999,16 @@ export function openEngineEntry(id: EngineId): void {
   row?.focus();
 }
 
-/** Recheck only this engine (check-engine). Show progress in its version text. */
-export function recheckEngine(id: EngineId): void {
-  void request({ kind: 'check-engine', engine: id }, `check:${id}`);
-}
-
 /** Update one engine through the existing engine-update path. */
 export function updateEngine(id: EngineId): void {
   startEngineUpdate(id);
 }
 
 /** Lightweight synchronous context menu enablement check reading only app.snapshot in memory. */
-export function engineMenuState(id: EngineId): { canRecheck: boolean; canUpdate: boolean; copyCommand?: string } {
+export function engineMenuState(id: EngineId): { canUpdate: boolean; copyCommand?: string } {
   const info = infoOf(id);
   const update = info?.source?.update;
   const state = {
-    canRecheck: !info?.install && toolsOpen(),
     canUpdate: update?.by === 'app' && !info?.install && !openBatch() && updateOpen(),
   };
   const command = update?.by === 'guide' ? ENGINE_COMMANDS[id].update ?? update.command

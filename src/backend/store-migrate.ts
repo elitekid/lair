@@ -42,6 +42,8 @@ export interface MigrateLedger {
   readRun(id: string): MigrateRunRow | undefined;
   readItems(runId: string, offset: number, limit: number): MigrateItemRow[];
   listRuns(offset: number, limit: number): MigrateRunRow[];
+  /** Distinct targets of completed work imports, excluding reverted items, newest first. */
+  movedSessionIds(): string[];
   runningRuns(): string[];
   plannedItems(runId: string): MigrateItemRow[];
   /** Items with undo results in undo_json ordered by seq */
@@ -82,6 +84,9 @@ export function createMigrateLedger(db: SessionDb): MigrateLedger {
     },
     listRuns(offset, limit) {
       return calls.listRuns<MigrateRunRow[]>(db, { offset, limit });
+    },
+    movedSessionIds() {
+      return calls.movedSessionIds<string[]>(db, {});
     },
     runningRuns() {
       return calls.runningRuns<string[]>(db, {});

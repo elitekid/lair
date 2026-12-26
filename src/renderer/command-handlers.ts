@@ -275,11 +275,6 @@ const themeCustomHandlers: Record<'theme-custom-off' | 'theme-custom-next' | 'th
   'theme-custom-next': themeCustomHandler(switchToNextTheme, name => themeText('settings.themeList.toast.switched', { name: name ?? '' })),
   'theme-custom-undo': themeCustomHandler(undoTheme, name => themeText('settings.themeList.toast.undone', { name: name ?? '' })),
 };
-const styleHandler = (value: 'main' | 'line'): Handler => ({
-  run: () => { void window.lair.theme.setStyle(value).catch(() => undefined); },
-  checked: () => Boolean(document.querySelector(`[data-ui-style-choice="${value}"].active`)),
-});
-
 const engineTerminal = (engine: EngineId): Handler => ({
   run: () => { if (!inputOpen()) { toast(inputBlockReason(), 4000); return; } void openEngineTerminal(engine, undefined, undefined, { peek: true }); },
   visible: () => {
@@ -548,8 +543,6 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   'theme-dark': themeHandler('dark'),
   'theme-system': themeHandler('system'),
   ...themeCustomHandlers,
-  'style-main': styleHandler('main'),
-  'style-line': styleHandler('line'),
   'files-folder-view': { run: () => setPackageView(false), checked: () => !packageViewOn() },
   'files-package-view': { run: () => setPackageView(true), checked: packageViewOn },
   // Toggle resources via the visible status bar button to avoid importing the status bar, as with the status bar toggle. Hide the command if the cell is hidden or the bar disabled.

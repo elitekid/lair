@@ -1,34 +1,14 @@
-// Terminal appearance controls fonts, line spacing, cursor, pane padding and cards. UI styling unifies active pane indicators.
-// app.css applies padding and cards via html[data-terminal-look]. Choose colors independently or use the appearance preset's default palette.
-// After the Latin font, Lair Hangul scales D2Coding to two Latin cells. xterm.js measures cells using W in the first font
-// and leaves wide glyphs unstretched, creating gaps to the right of undersized Korean glyphs.
 import type { ITheme } from '@xterm/xterm';
 import { t } from '../shared/i18n/settings.js';
-import type { TERMINAL_LOOKS as PhoneLooks, TERMINAL_THEMES as PhoneThemes } from '../remote/phone-contract.js';
+import type { TERMINAL_THEMES as PhoneThemes } from '../remote/phone-contract.js';
 
 // The phone contract defines the canonical list. Use import type to exclude the contract from the bundle.
-export type TerminalLookId = (typeof PhoneLooks)[number];
-/** auto selects the appearance default. */
+/** auto follows the app colors. */
 export type TerminalThemeId = (typeof PhoneThemes)[number];
 export type TerminalColorId = Exclude<TerminalThemeId, 'auto'>;
 
 /** Check coverage of every contract ID at compile time. Missing IDs cause type errors. */
 type MustCover<T extends never> = T;
-
-export interface TerminalLook {
-  id: TerminalLookId;
-  /** Getter looks up the localized name on each read. Descriptions use shell.terminalLookNote.*. */
-  label: string;
-  font(windows: boolean): string;
-  /** Bundled fonts to preload before cell measurement with font names and probe characters. */
-  webFonts: [family: string, sample: string][];
-  lineHeight: number;
-  /** Offset added to configured font size. */
-  sizeOffset: number;
-  cursor: 'block' | 'bar' | 'underline';
-  /** Palette used for the default appearance colors. */
-  colors: TerminalColorId;
-}
 
 export interface TerminalColorTheme {
   id: TerminalColorId;
@@ -41,29 +21,8 @@ export interface TerminalColorTheme {
 
 /** Probe font readiness with Hangul syllable GA constructed by character code to avoid literal Hangul in source. */
 const HANGUL_SAMPLE = String.fromCharCode(0xac00);
-const JETBRAINS: TerminalLook['webFonts'] = [['JetBrains Mono', 'W'], ['Lair Hangul', HANGUL_SAMPLE]];
-const JETBRAINS_FONT = () => "'JetBrains Mono', 'Lair Hangul', monospace";
-const SYSTEM_HANGUL: TerminalLook['webFonts'] = [['Lair Hangul', HANGUL_SAMPLE], ['Lair Hangul Narrow', HANGUL_SAMPLE]];
-/** System monospace fonts. Consolas Latin width is 0.55em so use less Hangul enlargement. */
-const MENLO_OR_CONSOLAS = (windows: boolean) => windows ? "Consolas, 'Lair Hangul Narrow', monospace" : "Menlo, Monaco, 'Lair Hangul', monospace";
-
-const lookRows = [
-  { id: 'lair', label: 'Lair',
-    font: JETBRAINS_FONT, webFonts: JETBRAINS, lineHeight: 1, sizeOffset: 0, cursor: 'block', colors: 'app' },
-  { id: 'editor', get label() { return t('settings.terminal.look.editor'); },
-    font: MENLO_OR_CONSOLAS, webFonts: SYSTEM_HANGUL, lineHeight: 1, sizeOffset: 0, cursor: 'block', colors: 'vscode' },
-  { id: 'card', get label() { return t('settings.terminal.look.card'); },
-    font: JETBRAINS_FONT, webFonts: JETBRAINS, lineHeight: 1, sizeOffset: 1, cursor: 'bar', colors: 'tokyo' },
-  { id: 'minimal', get label() { return t('settings.terminal.look.minimal'); },
-    font: JETBRAINS_FONT, webFonts: JETBRAINS, lineHeight: 1, sizeOffset: 0, cursor: 'block', colors: 'catppuccin' },
-  { id: 'wt', get label() { return t('settings.terminal.look.wt'); },
-    font: windows => windows ? "'Cascadia Mono', Consolas, 'Lair Hangul Narrow', monospace" : "Menlo, Monaco, 'Lair Hangul', monospace",
-    webFonts: SYSTEM_HANGUL, lineHeight: 1, sizeOffset: 0, cursor: 'bar', colors: 'campbell' },
-  { id: 'd2coding', get label() { return t('settings.terminal.look.d2coding'); },
-    font: () => "'D2Coding', monospace", webFonts: [['D2Coding', `W${HANGUL_SAMPLE}`]], lineHeight: 1.1, sizeOffset: 0, cursor: 'block', colors: 'app' },
-] satisfies TerminalLook[];
-type LookCoverage = MustCover<Exclude<TerminalLookId, (typeof lookRows)[number]['id']>>;
-export const TERMINAL_LOOKS: TerminalLook[] = lookRows;
+export const TERMINAL_FONT = "'JetBrains Mono', 'Lair Hangul', monospace";
+export const TERMINAL_WEB_FONTS = [['JetBrains Mono', 'W'], ['Lair Hangul', HANGUL_SAMPLE]] as const;
 
 /** Convert #rrggbb to rgba with alpha a. Preserve other formats. */
 function rgba(hex: string, alpha: number): string {
@@ -137,19 +96,12 @@ const colorRows = [
 type ColorCoverage = MustCover<Exclude<TerminalColorId, (typeof colorRows)[number]['id']>>;
 export const TERMINAL_COLOR_THEMES: TerminalColorTheme[] = colorRows;
 
-export const DEFAULT_TERMINAL_LOOK: TerminalLookId = 'lair';
-
-export function terminalLook(id: string | undefined): TerminalLook {
-  return TERMINAL_LOOKS.find(look => look.id === id) ?? TERMINAL_LOOKS.find(look => look.id === DEFAULT_TERMINAL_LOOK)!;
-}
-
 export function colorTheme(id: string | undefined): TerminalColorTheme | undefined {
   return TERMINAL_COLOR_THEMES.find(theme => theme.id === id);
 }
 
-/** Resolve the color setting and appearance, using preset colors for the default. */
-export function effectiveColorTheme(lookId: string | undefined, themeId: string | undefined): TerminalColorTheme {
-  return colorTheme(themeId) ?? colorTheme(terminalLook(lookId).colors)!;
+export function effectiveColorTheme(themeId: string | undefined): TerminalColorTheme {
+  return colorTheme(themeId) ?? colorTheme('app')!;
 }
 
 /**

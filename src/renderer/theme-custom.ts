@@ -10,7 +10,7 @@ import { buildThemeApply, THEME_APPLY_VAR_NAMES } from '../logic/theme-apply.js'
 import { isFontId, isFontName, isThemeId, themeAssetUrl } from '../logic/theme-values.js';
 import { type ThemeApplyList, type ThemeFile, type ThemeSnapshot } from '../shared/theme-catalog.js';
 import type { UiThemeBridge } from '../shared/ui-theme-types.js';
-import { applyFileIcons, applyIconPack, applyIconScale, applyIconSet } from './icon-render.js';
+import { applyFileIcons, applyIconPack, applyIconScale } from './icon-render.js';
 import { setThemeTerminalFont } from './terminal.js';
 import { applyThemeScene, disposeThemeMotion, themeSceneColorsChanged } from './theme-motion.js';
 import { receiveTargets } from './theme-targets.js';
@@ -40,11 +40,7 @@ const SETTINGS_COLOR_VARS: ReadonlySet<string> = new Set(['--area-chat-bg', '--t
 let appliedColorKey = '';
 /** One <style> per font with ID lair-theme-font-<font ID>. Leave identical rules untouched and remove only missing fonts. */
 const fontStyles = new Map<string, { css: string; el: HTMLStyleElement }>();
-/** Currently rendered icon set. Initial icons use regular (icons.ts). */
-let appliedIconSet = 'regular';
-/** Latest applyIconSet promise used by themeIconsReady before first paint. */
-let iconLoad: Promise<void> | null = null;
-/** Current imported icon pack URL or null and latest applyIconPack promise. */
+/** Current imported icon pack URL or null and latest applyIconPack promise used by themeIconsReady before first paint. */
 let appliedIconPack: string | null = null;
 let iconPackLoad: Promise<void> | null = null;
 /** One startup snapshot read promise awaited by themeIconsReady. */
@@ -144,14 +140,8 @@ function render(list: ThemeApplyList, reason: 'list' | 'scheme'): void {
     appliedTerminalFont = font;
     setThemeTerminalFont(font);
   }
-  // Switch icon sets only on weight changes from the initial regular set. icon-render.ts retains the current set on load failure.
-  const iconSet = typeof list.iconSet === 'string' ? list.iconSet : 'regular';
-  if (iconSet !== appliedIconSet) {
-    appliedIconSet = iconSet;
-    iconLoad = applyIconSet(list.iconSet).catch(() => undefined);
-  }
   // Track theme icon overrides to cut out overlaps with header number badges in app.css.
-  root().toggleAttribute('data-theme-icons', iconSet !== 'regular' || typeof list.iconPack?.url === 'string');
+  root().toggleAttribute('data-theme-icons', typeof list.iconPack?.url === 'string');
   applyIconScale(typeof list.iconScale === 'number' ? list.iconScale : null);
   applyFileIcons(list.fileIcons ?? {}, list.fileLabel !== false);
   // Load imported icons only on pack URL changes. Older maps lack this field. Skip pack reads for themes without imports.
@@ -169,13 +159,13 @@ function render(list: ThemeApplyList, reason: 'list' | 'scheme'): void {
  * app.ts waits before openFirstScreen. Resolve immediately for regular icons without imports.
  */
 export function themeIconsReady(): Promise<void> {
-  if (!firstRead && !iconLoad && !iconPackLoad) return Promise.resolve();
+  if (!firstRead && !iconPackLoad) return Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<void>(resolve => { timer = setTimeout(resolve, ICON_WAIT_MS); });
   // Wait first for the initial read applying target backgrounds and font faces, then for icon loads it starts. Share one 300 ms limit.
   const work = (async () => {
     await firstRead;
-    await Promise.all([iconLoad, iconPackLoad].filter((item): item is Promise<void> => item !== null));
+    await iconPackLoad;
   })().catch(() => undefined);
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }

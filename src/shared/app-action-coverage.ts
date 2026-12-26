@@ -280,7 +280,7 @@ export const IPC_AI = {
   'lair:keybindings-get': 'open',
   'lair:keybindings-set': 'open',
   'lair:ui-theme': 'open', // app.ui-theme reads the theme.
-  'lair:set-ui-theme': 'open', // Use screen.theme-* commands.
+  'lair:set-ui-theme': 'open', // Use screen.theme-* and screen.set-conv-color-display.
   'lair:theme-read': 'open', // screen.theme-read reads theme settings including motion.speed.
   'lair:theme-request': 'open', // Theme writes use screen.theme-set, theme-scene, theme-background, theme-target-background, theme-icons, theme-undo, theme-reset, theme-create, theme-switch, theme-rename and theme-delete. Images use assetId from app.theme-asset-stage.
   'lair:theme-export-file': 'open', // app.theme-export-file
@@ -288,7 +288,6 @@ export const IPC_AI = {
   'lair:theme-import-file': 'open', // app.theme-import-file
   'lair:theme-import-file-discard': 'internal',
   'lair:theme-video-pick': 'open', // For window background videos, stage .mp4 or .webm via app.theme-asset-stage and pass assetId to screen.theme-background with scope window and media video.
-  'lair:set-ui-style': 'open', // Use screen.style-* commands.
   'lair:close-behavior': 'open', // app.close-behavior reads the setting.
   'lair:set-close-behavior': 'open', // app.set-close-behavior shows a change card.
 

@@ -11,7 +11,8 @@ export { openInstructions } from './panels.js';
 import { openListedSession } from './sidebar.js';
 import { app, scheduleRender, sessionExists } from './state.js';
 import { messageOf, node } from './util.js';
-import { afterTyping, armExpiryTimer, clearExpiryTimer, noteHostNow, sweepFeatureWatches, typingInForm, expirySupported, expiredFold, expiryField, expiryRequestValue, extendBox, isExpired, isTimed, newExpiryState, rowTitle, searchText, untilText, type ExpiryState, type MemoryGroup } from './expiry-ui.js';
+import { isPublicEngine } from '../logic/engines.js';
+import { afterTyping, armExpiryTimer, clearExpiryTimer, noteHostNow, sweepFeatureWatches, typingInForm, expirySupported, expiredFold, expiryField, expiryRequestValue, extendBox, isExpired, isTimed, monthDay, newExpiryState, rowTitle, searchText, untilDay, untilText, type ExpiryState, type MemoryGroup } from './expiry-ui.js';
 import { engineNames, memoryOptionFields, memoryOptionsSupported, newMemoryOptions, sameEngines, type MemoryOptions } from './memory-fields.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as commonText } from '../shared/i18n/common.js';
@@ -31,8 +32,18 @@ const HOW_KEY = { manual: 'start.memory.how.manual', candidate: 'start.memory.ho
 const ACTION_KEY = { add: 'start.memory.action.add', edit: 'start.memory.action.edit', move: 'start.memory.action.move', delete: 'start.memory.action.delete' } as const;
 /** Failure text categories used to build failure and limit message keys. */
 type What = 'save' | 'move' | 'delete' | 'undo';
-/** Engine product names stay outside the UI dictionary. */
-const CLAUDE_NAME = 'Claude';
+/** Character counts appear only once usage reaches 80% of the limit. */
+const nearLimit = (used: number, limit: number) => used * 100 >= limit * 80;
+/** Editor counter, empty while far from the item limit. */
+const counterText = (used: number, max: number) => nearLimit(used, max) ? startText('start.memory.counter', { used: count(used), max: count(max) }) : '';
+/** Date and time without seconds. */
+const shortTime = (value: string) => new Date(value).toLocaleString(uiLocale(), { dateStyle: 'medium', timeStyle: 'short' });
+/** Engine note for a memory limited to some engines. */
+function engineLimit(engines: CommonMemory['engines']): string | null {
+  const names = engineNames(engines);
+  if (!names) return null;
+  return engines!.filter(isPublicEngine).length === 1 ? startText('start.memory.onlyEngine', { name: names }) : names;
+}
 
 function button(label: string, className = 'lair-handoff-open'): HTMLButtonElement {
   const b = node('button', className, label) as HTMLButtonElement;
@@ -119,6 +130,27 @@ export function unmountMemory() {
   addDraft = '';
   addOptions = newMemoryOptions();
   replaceContent();
+  titleAction()?.remove();
+}
+
+/** The section title row around the list, when the page has one. */
+const titleRow = () => content().parentElement?.querySelector<HTMLElement>(':scope > .cv-section-head');
+const titleAction = () => titleRow()?.querySelector<HTMLElement>(':scope > [data-memory-actions]');
+
+/** Keep the add button on the title row, outside the redrawn list, and refresh its label. */
+function showTitleAction() {
+  const head = titleRow();
+  if (!head) return;
+  let box = titleAction();
+  if (!box) {
+    box = node('div', 'cv-actions');
+    box.dataset.memoryActions = '';
+    const add = button('', 'btn sv2-btn is-small');
+    add.addEventListener('click', toggleAdd);
+    box.append(add);
+    head.append(box);
+  }
+  box.firstElementChild!.textContent = startText('start.memory.add');
 }
 
 export async function mountMemory(opener: HTMLElement, sessionId?: string, status?: string, toSession?: boolean, projectId?: string) {
@@ -140,6 +172,7 @@ export async function mountMemory(opener: HTMLElement, sessionId?: string, statu
   if (toSession) { memoryView.seg = 'session'; memoryView.query = ''; }
   const ticket = ++sequence;
   replaceContent(node('p', 'lair-preview-notice', startText('start.memory.loading')));
+  showTitleAction();
   openPanel = { opener, projectId, ...(sessionId ? { sessionId } : {}), ticket, ...(status ? { status } : {}), ...(toSession ? { toSession } : {}) };
   // Install the leave hook first to release openPanel and its opener even before the first list arrives.
   armPanel([], ticket);
@@ -164,7 +197,6 @@ function focusSpot(): { selector: string; start: number | null; end: number | nu
     else if (active.classList.contains('lair-cm-name')) selector = `${head}.lair-cm-name`;
     else if (active.classList.contains('cron-card-toggle')) selector = `${head}.cron-card-toggle`;
     else if (active.classList.contains('pk-more')) selector = `${head}.pk-more`;
-    else if (active.classList.contains('pk-act')) selector = `${head}.pk-act:not(.pk-more)`;
     else selector = `${head}.pk-main`;
   } else if (active.closest('.pk-nav')) {
     if (active.classList.contains('fl-search')) selector = '.pk-nav .fl-search';
@@ -252,6 +284,7 @@ async function paint(opener: HTMLElement, sessionId: string | undefined, ticket:
     // Rerendered rows reattach controls. Release edit and extension DOM for removed rows.
     releaseDom(false);
     replaceContent(...panelNodes(ctx, openPanel?.ticket === ticket ? openPanel.status : undefined));
+    showTitleAction();
     sweepFeatureWatches();
     restoreFocus(spot);
     // Reset one timer per render for the nearest expiration or display boundary.
@@ -318,7 +351,8 @@ function panelNodes(ctx: PanelCtx, status?: string): HTMLElement[] {
   const makeGroup = (seg: MemoryGroup['seg'], title: string, used: number, items: CommonMemory[]): MemoryGroup => {
     const el = node('div', 'pk-grp');
     const head = node('div', 'pk-group');
-    head.append(node('span', '', title), node('span', 'pk-usage', startText('start.memory.usage', { used: count(used), max: count(data.limits.scope) })));
+    head.append(node('span', '', title));
+    if (nearLimit(used, data.limits.scope)) head.append(node('span', 'pk-usage', startText('start.memory.usage', { used: count(used), max: count(data.limits.scope) })));
     el.append(head);
     const rows = items.map(item => ({ item, text: searchKey(searchText(item)) }));
     if (!items.length) {
@@ -356,7 +390,8 @@ function panelNodes(ctx: PanelCtx, status?: string): HTMLElement[] {
   const folds: MemoryFold[] = [];
   const addFold = (key: MemoryFold['key'], title: string, lead: HTMLElement[], members: Array<{ title: string; id: string }>) => {
     const inner = members.map(member => makeGroup('project', member.title, data.usage.projects[member.id] ?? 0, of(member.id)));
-    const el = folded(title, [...lead, ...inner.map(group => group.el)]);
+    const total = members.reduce((sum, member) => sum + of(member.id).length, 0);
+    const el = folded(title, [...lead, ...inner.map(group => group.el)], false, startText('start.ai.count', { n: total }));
     folds.push({ el, key, groups: inner });
   };
   const others = data.projects.filter(item => item.registered && item.id !== current?.id && of(item.id).length);
@@ -461,26 +496,28 @@ function panelNodes(ctx: PanelCtx, status?: string): HTMLElement[] {
     seg: { label: startText('start.memory.segLabel'), value: memoryView.seg, options: segOptions, onChange: value => { memoryView.seg = value as MemorySeg; apply(); } },
   });
   showView = seg => { memoryView.query = ''; memoryView.seg = seg; nav.setQuery(''); nav.setSeg(seg); apply(); };
-  const add = button(startText('start.memory.add'), 'sv2-link');
-  add.addEventListener('click', toggleAdd);
-  const tools = node('div', 'sv2-foot');
-  tools.append(node('span', '', startText('start.memory.notice', { claude: CLAUDE_NAME })), add);
-  const limits = settingsText('settings.ai.limits', { item: count(data.limits.item), scope: count(data.limits.scope) });
-  const nodes: HTMLElement[] = [nav.el, node('p', 'lair-rules-note', limits), tools];
   // Keep the status line mounted but hidden when empty for in-place results.
   const line = node('p', 'lair-rule-status', status ?? '');
   line.setAttribute('role', 'status');
   line.hidden = !status;
-  nodes.push(line);
-  nodes.push(addForm(ctx), body, log, emptyState, noMatch);
+  const card = node('div', 'sp-card cv-card lair-cm-card');
+  card.append(nav.el, line, addForm(ctx), body, log, emptyState, noMatch);
   apply();
-  return nodes;
+  return [card];
 }
 
-function folded(title: string, body: HTMLElement[], open = false): HTMLDetailsElement {
-  const box = node('details', 'lair-cm-fold') as HTMLDetailsElement;
+/** A fold row inside the memory card. Its content lives in the last child. */
+function folded(title: string, body: HTMLElement[], open = false, meta?: string): HTMLDetailsElement {
+  const box = node('details', 'cv-fold lair-cm-fold') as HTMLDetailsElement;
   box.open = open;
-  box.append(node('summary', 'lair-rules-heading', title), ...body);
+  const head = node('summary', 'sp-row');
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', title));
+  if (meta) label.append(node('span', 'cv-desc', meta));
+  head.append(label, node('span', 'cv-chev'));
+  const inner = node('div', 'cv-fold-body');
+  inner.append(...body);
+  box.append(head, inner);
   return box;
 }
 
@@ -530,7 +567,7 @@ function addForm(ctx: PanelCtx): HTMLElement {
   const save = button(startText('start.memory.addButton'), 'btn btn-primary');
   const sync = () => {
     const trimmed = text.value.trim();
-    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(ctx.data.limits.item) });
+    length.textContent = counterText(memoryChars(text.value), ctx.data.limits.item);
     length.classList.toggle('is-over', memoryChars(text.value) > ctx.data.limits.item);
     save.disabled = addSaving !== undefined || !trimmed || memoryChars(text.value) > ctx.data.limits.item || !until.valid() || !options.valid();
   };
@@ -625,7 +662,7 @@ export function memoryRowMenuGroups(row: Element, copy: (text: string) => void):
   const entry = rowMenus.get(row);
   if (!entry) return null;
   return [
-    [{ label: commonText('common.edit'), icon: 'pencil-simple', run: entry.edit }, { label: commonText('common.copy'), icon: 'copy', run: () => copy(entry.text) }],
+    [{ label: startText('start.memory.menu.edit'), icon: 'pencil-simple', run: entry.edit },{ label: commonText('common.copy'), icon: 'copy', run: () => copy(entry.text) }],
     entry.moves.map(move => ({ label: startText(move.label), run: move.run })),
     ...(() => { const own = entry.expiry(); return own.length ? [own.map(item => ({ label: item.label, run: item.run }))] : []; })(),
     [{ label: `${commonText('common.delete')}…`, icon: 'trash', danger: true, run: entry.remove }],
@@ -641,12 +678,14 @@ function memoryRow(ctx: PanelCtx, item: CommonMemory, currentProjectId: string |
   const wasOpen = openRows.has(item.id);
   // Expand inline for details and source buttons. Offer view, move and delete only in the menu.
   const detail = node('div', `lair-cm-detail pk-open${wasOpen ? '' : ' hidden'}`);
-  detail.append(node('p', 'lair-rules-note', startText('start.memory.detail', { chars: count(memoryChars(item.text)), rev: item.rev, created: new Date(item.createdAt).toLocaleString(uiLocale()), updated: new Date(item.updatedAt).toLocaleString(uiLocale()) })));
+  const times = { rev: item.rev, created: shortTime(item.createdAt), updated: shortTime(item.updatedAt) };
+  const chars = memoryChars(item.text);
+  detail.append(node('p', 'lair-rules-note', nearLimit(chars, data.limits.item) ? startText('start.memory.detail', { chars: count(chars), ...times }) : startText('start.memory.detailShort', times)));
   const from = sourceButton(item.source?.sessionId);
   if (from) detail.append(from);
   // One text-only source line for imported memory from the import ledger
   const origin = item.how === 'imported' ? data.origins?.[item.id] : undefined;
-  if (origin) detail.append(node('p', 'lair-rules-note', startText('start.memory.origin', { from: originText(origin), at: new Date(origin.at).toLocaleString(uiLocale()) })));
+  if (origin) detail.append(node('p', 'lair-rules-note', startText('start.memory.origin', { from: originText(origin), at: shortTime(origin.at) })));
   const beginEdit = () => {
     if (editing.has(item.id)) {
       // If already editing, just focus without overwriting the draft.
@@ -661,17 +700,17 @@ function memoryRow(ctx: PanelCtx, item: CommonMemory, currentProjectId: string |
     if (open) openRows.add(item.id); else openRows.delete(item.id);
     setRowOpen(target, open);
   };
-  const only = engineNames(item.engines);
-  const notes = [only, item.place === 'workspace' && !item.projectId ? startText('start.memory.workFolderOnly') : null].filter(note => note !== null);
+  // Manual entry is the normal case, so only other origins are named.
+  const origins = item.source?.turnId && (item.how === 'manual' || item.how === 'auto')
+    ? settingsText('settings.ai.byAi', { chat: sessionTitleOf(item.source.sessionId) || item.source.sessionId })
+    : item.how === 'manual' ? null : startText(HOW_KEY[item.how]);
+  const notes = [origins, engineLimit(item.engines), item.place === 'workspace' && !item.projectId ? startText('start.memory.workFolderOnly') : null].filter(note => note !== null);
   const row = panelRow({
     tag: 'li',
     cls: `lair-rules-file lair-cm-row${item.enabled === false ? ' is-off' : ''}`,
     key: item.id,
     title: rowTitle(item),
-    meta: [item.source?.turnId && (item.how === 'manual' || item.how === 'auto')
-      ? settingsText('settings.ai.byAi', { chat: sessionTitleOf(item.source.sessionId) || item.source.sessionId })
-      : startText(HOW_KEY[item.how]), ...notes].join(' · '),
-    primary: { icon: 'pencil-simple', label: startText('start.memory.editAria'), run: beginEdit },
+    meta: notes.join(' · '),
     ...(memoryOptionsSupported() && !isExpired(item) ? { control: enabledSwitch(ctx, item) } : {}),
     onOpen: toggleOpen,
     expanded: wasOpen,
@@ -838,7 +877,7 @@ function showEditor(ctx: PanelCtx, row: HTMLElement, item: CommonMemory) {
     const changed = text.value !== item.text || untilState.key !== 'keep' || Object.keys(optionEdits()).length > 0;
     entry.changed = changed;
     dirty.textContent = changed ? startText('start.memory.unsaved') : '';
-    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(ctx.data.limits.item) });
+    length.textContent = counterText(memoryChars(text.value), ctx.data.limits.item);
     length.classList.toggle('is-over', memoryChars(text.value) > ctx.data.limits.item);
     save.disabled = entry.saving !== undefined || !changed || !text.value.trim() || memoryChars(text.value) > ctx.data.limits.item || !until.valid() || !options.valid();
   };
@@ -905,18 +944,18 @@ function logSection(ctx: PanelCtx): { el: HTMLElement; show: () => void } {
       if (!box.isConnected) { loaded = false; return; }
       if (!result.ok || result.kind !== 'list-log') {
         if (logCache === cache) logCache = undefined;
-        box.lastElementChild?.replaceWith(node('p', 'lair-inline-error', startText('start.memory.logFailed', { reason: result.ok ? '' : reasonOf(result) }).trim()));
+        box.lastElementChild?.replaceChildren(node('p', 'lair-inline-error', startText('start.memory.logFailed', { reason: result.ok ? '' : reasonOf(result) }).trim()));
         return;
       }
       if (!cache.list || cache.session !== session) {
         cache.list = result.entries.length ? logList(ctx.data, result.entries) : node('p', 'lair-preview-notice', startText('start.memory.logEmpty'));
         cache.session = session;
       } else renameLogRows(cache.list);
-      box.lastElementChild?.replaceWith(cache.list);
+      box.lastElementChild?.replaceChildren(cache.list);
     } catch (reason) {
       loaded = false;
       if (logCache === cache) logCache = undefined;
-      box.lastElementChild?.replaceWith(node('p', 'lair-inline-error', startText('start.memory.logFailed', { reason: messageOf(reason) })));
+      box.lastElementChild?.replaceChildren(node('p', 'lair-inline-error', startText('start.memory.logFailed', { reason: messageOf(reason) })));
     }
   };
   box.addEventListener('toggle', () => { logOpen = (box as HTMLDetailsElement).open; void load(); });
@@ -924,7 +963,7 @@ function logSection(ctx: PanelCtx): { el: HTMLElement; show: () => void } {
 }
 
 function logList(data: Listed, entries: CommonMemoryLogEntry[]): HTMLElement {
-  const list = node('ul', 'lair-rules-files');
+  const list = node('ul', 'lair-rules-files lair-cm-log-list');
   // Build the conversation ID to title map once to avoid per-row scans.
   const titles = new Map((app.snapshot?.sessions ?? []).map(item => [item.id, item.title] as const));
   // Walk the newest-first list backward tracking each memory's previous expiration to detect versions removing limits.
@@ -936,23 +975,37 @@ function logList(data: Listed, entries: CommonMemoryLogEntry[]): HTMLElement {
     lastEnd.set(entry.memoryId, entry.expiresAt);
   }
   for (const entry of entries) {
-    const row = node('li', 'lair-rules-file lair-cm-row lair-cm-log');
-    // Mark other conversation-scoped history as another conversation and append its title only if known.
+    const row = node('li', 'sp-row lair-cm-log');
+    const label = node('div', 'sp-label');
+    label.append(node('span', `cv-name lair-cm-text${entry.text === undefined ? ' is-dim' : ''}`, entry.text ?? startText('start.memory.logRemoved')));
+    const when = node('span', '', monthDay(new Date(entry.at)));
+    when.title = shortTime(entry.at);
+    const parts = [when, node('span', '', startText(ACTION_KEY[entry.action]))];
+    // The shared scope is the normal case. Other conversations keep their title in the tooltip.
     const other = entry.scope === 'session' && entry.sessionId && entry.sessionId !== data.session?.id ? entry.sessionId : undefined;
-    const title = other ? titles.get(other) ?? '' : '';
-    const scope = other ? otherSessionName(title) : scopeName(data, entry.scope, entry.projectId);
-    const scopeEl = node('span', 'lair-rules-kind', scope);
-    if (other) scopeEl.dataset.other = other;
-    row.append(node('span', 'lair-rules-tokens', new Date(entry.at).toLocaleString(uiLocale())), node('span', 'lair-rules-kind', startText(ACTION_KEY[entry.action])),
-      scopeEl, node('span', 'lair-rules-tokens', startText(HOW_KEY[entry.how])),
-      node('span', `lair-cm-text${entry.text === undefined ? ' is-dim' : ''}`, entry.text ?? startText('start.memory.logRemoved')));
-    const engines = engineNames(entry.engines);
-    if (engines) row.append(node('span', 'lair-rules-tokens', engines));
+    if (other) {
+      const scope = node('span', '', startText('start.memory.scope.otherSession'));
+      scope.dataset.other = other;
+      scope.title = otherSessionName(titles.get(other) ?? '');
+      parts.push(scope);
+    } else if (entry.scope !== 'global') parts.push(node('span', '', scopeName(data, entry.scope, entry.projectId)));
+    if (entry.how !== 'manual') parts.push(node('span', '', startText(HOW_KEY[entry.how])));
+    const engines = engineLimit(entry.engines);
+    if (engines) parts.push(node('span', '', engines));
     // Show expiration recorded in that version or indicate removal in the version that cleared it.
-    const until = entry.expiresAt ? untilText(entry.expiresAt) : cleared.has(entry) ? startText('start.expiry.logCleared') : null;
-    if (until) row.append(node('span', 'lair-cm-expiry', until));
+    const until = entry.expiresAt ? untilDay(entry.expiresAt) : cleared.has(entry) ? startText('start.expiry.logCleared') : null;
+    if (until) parts.push(node('span', '', until));
+    const meta = node('span', 'cv-desc');
+    meta.append(...parts.flatMap<Node | string>((part, index) => index ? [' · ', part] : [part]));
+    label.append(meta);
+    row.append(label);
     const from = sourceButton(entry.source?.sessionId);
-    if (from) { from.dataset.source = entry.source!.sessionId!; row.append(from); }
+    if (from) {
+      from.dataset.source = entry.source!.sessionId!;
+      const side = node('div', 'cv-side');
+      side.append(from);
+      row.append(side);
+    }
     list.append(row);
   }
   return list;
@@ -968,7 +1021,7 @@ function renameLogRows(list: HTMLElement) {
   const titles = new Map((app.snapshot?.sessions ?? []).map(item => [item.id, item.title] as const));
   list.querySelectorAll<HTMLElement>('[data-other]').forEach(span => {
     const text = otherSessionName(titles.get(span.dataset.other!) ?? '');
-    if (span.textContent !== text) span.textContent = text;
+    if (span.title !== text) span.title = text;
   });
   list.querySelectorAll<HTMLButtonElement>('button[data-source]').forEach(old => {
     const id = old.dataset.source!;

@@ -1,8 +1,7 @@
-// Background video row under Settings > General > Advanced with first frame, file name and size, choose, remove and opacity controls.
+// Background video row in Settings > General with the file name, choose, remove and opacity controls.
 // Receive snapshots via update from settings-theme-list.ts and clean up together without a separate subscription.
 // Preview opacity locally during dragging and save once on release (change). Only local windows can select new video files.
 // The shared row menu (right-click, Shift+F10 or long press) offers only existing choose and remove actions.
-import { themeAssetUrl } from '../logic/theme-values.js';
 import { THEME_BG_DEFAULT, THEME_BG_OPACITY, THEME_LIMITS, type ThemeResult, type ThemeSnapshot } from '../shared/theme-catalog.js';
 import { t } from '../shared/i18n/settings.js';
 import { closeContextMenuIn, registerContextMenu, type MenuGroup } from './context-menu.js';
@@ -29,25 +28,15 @@ function button(label: string): HTMLButtonElement {
 
 export function wireThemeVideoRow(row: HTMLElement): ThemeVideoRow {
   const label = node('div', 'sp-label');
-  const desc = node('span', 'sp-desc');
-  label.append(node('span', 'cv-name', t('settings.themeVideo.title')), desc);
+  const name = node('span', 'sp-desc');
+  label.append(node('span', 'cv-name', t('settings.themeVideo.title')), name);
 
-  const body = node('div', 'sv-theme-video');
-  const thumb = node('div', 'sv-theme-video-thumb');
-  const poster = node('img');
-  poster.alt = '';
-  const noPoster = node('span', '', t('settings.themeVideo.noneThumb'));
-  thumb.append(poster, noPoster);
-  const info = node('div', 'sv-theme-video-info');
-  const name = node('span', 'sv-theme-video-name');
-  const size = node('span', 'sp-desc');
-  const actions = node('div', 'sv-theme-video-actions');
+  const body = node('div', 'cv-side sv-theme-video');
   const pick = button(t('settings.themeVideo.pick'));
   const clear = button(t('settings.themeVideo.remove'));
-  actions.append(pick, clear);
-  info.append(name, size, actions);
-  body.append(thumb, info);
+  body.append(pick, clear);
 
+  const below = node('div', 'cv-below');
   const strength = node('label', 'sv-theme-video-strength');
   const range = node('input');
   range.type = 'range';
@@ -57,7 +46,8 @@ export function wireThemeVideoRow(row: HTMLElement): ThemeVideoRow {
   const output = node('output');
   strength.append(node('span', '', t('settings.themeVideo.strength')), range, output);
 
-  row.append(label, body, strength);
+  below.append(strength);
+  row.append(label, body, below);
   row.hidden = false;
 
   let alive = true;
@@ -88,23 +78,15 @@ export function wireThemeVideoRow(row: HTMLElement): ThemeVideoRow {
 
   const draw = (): void => {
     const current = latest?.current;
-    const bg = windowBg();
-    const video = bg?.video;
+    const video = windowBg()?.video;
     const pickable = canPick();
-    const image = video && current && bg?.image ? themeAssetUrl('img', bg.image, current.id, isWebClient()) : '';
-    const signature = JSON.stringify([current?.id ?? null, video?.file ?? null, video?.name ?? null, video?.bytes ?? null, image, video ? savedOpacity() : null, pickable]);
+    const signature = JSON.stringify([current?.id ?? null, video?.file ?? null, video?.name ?? null, video ? savedOpacity() : null, pickable]);
     if (signature === drawn) return;
     drawn = signature;
     closeContextMenuIn(row);
-    desc.textContent = pickable
-      ? `${t('settings.themeVideo.desc', { mib: THEME_LIMITS.videoFileBytes / MIB })} ${t('settings.themeVideo.motionNote')}`
-      : t('settings.themeVideo.webDesc');
-    if (image) { if (poster.getAttribute('src') !== image) poster.src = image; } else poster.removeAttribute('src');
-    poster.hidden = !image;
-    noPoster.hidden = Boolean(image);
     name.textContent = video ? video.name : t('settings.themeVideo.none');
-    size.textContent = video ? t('settings.themeVideo.size', { mib: (video.bytes / MIB).toFixed(1) }) : '';
-    size.hidden = !video;
+    // Without a video to choose or remove, the row has nothing to offer.
+    row.hidden = !pickable && !video;
     pick.hidden = !pickable;
     clear.hidden = !video;
     strength.hidden = !video;
@@ -119,6 +101,7 @@ export function wireThemeVideoRow(row: HTMLElement): ThemeVideoRow {
       let result: ThemeResult;
       try { result = await api.pickThemeVideo(); } catch { result = { ok: false, code: 'internal' }; }
       if (!result.ok) {
+        // The row has no format hint, so the failure names the allowed files and size.
         if (result.code !== 'cancelled') toast(themeErrorText(result.code, result.limit), 4000);
         return;
       }

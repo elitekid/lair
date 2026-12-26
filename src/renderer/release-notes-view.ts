@@ -261,7 +261,9 @@ const HISTORY_FIRST = 5;
 export function renderReleaseNotesAbout(version: string | undefined, hidden: boolean): void {
   aboutVersion = version;
   setText(byId('rn-after-name'), spText('settingsPanels.rn.afterName'));
-  setText(byId('rn-after-desc'), spText('settingsPanels.rn.afterDesc'));
+  // The switch name says enough, so its description slot stays empty.
+  const afterDesc = byId('rn-after-desc');
+  if (afterDesc && !afterDesc.hidden) afterDesc.hidden = true;
   byId('rn-after')?.setAttribute('aria-label', spText('settingsPanels.rn.afterName'));
   setText(byId('rn-history-summary'), spText('settingsPanels.rn.history'));
   const row = byId('rn-row-history');

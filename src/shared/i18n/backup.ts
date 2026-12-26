@@ -177,6 +177,9 @@ const ko = defineKo({
   'backup.switch.prev': '이전 분기',
   'backup.switch.next': '다음 분기',
 
+  // Data settings page
+  'backup.data.archiveAfter': '고정·실행·하위·예약 대화는 빼고 보관합니다.',
+  'backup.data.sizeMeta': (p: { n: number; size: string }) => `${p.n}개, ${p.size}`,
 });
 const en = defineEn(ko, {
   'backup.notice': 'Shell commands, network calls, deployments, and external services are not undone. Anything outside the checkpoint (ignored files, excluded files, nested repositories) stays as it is.',
@@ -338,5 +341,7 @@ const en = defineEn(ko, {
   'backup.switch.prev': 'Previous branch',
   'backup.switch.next': 'Next branch',
 
+  'backup.data.archiveAfter': 'Pinned, running, child and scheduled chats are not archived.',
+  'backup.data.sizeMeta': (p: { n: number; size: string }) => `${p.n} ${p.n === 1 ? 'chat' : 'chats'}, ${p.size}`,
 });
 export const t = makeText(ko, en);

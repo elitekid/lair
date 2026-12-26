@@ -5,6 +5,7 @@ import { ENGINE_LABELS } from '../shared/contracts.js';
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
 import { t } from '../shared/i18n/migrate.js';
 import { closeContextMenuIfDetached } from './context-menu.js';
+import { icon } from './icon-render.js';
 import { memoryCodeText, originText } from './migrate-memory-list.js';
 import { appliedLine, ruleActionText, ruleCodeText, ruleToolName } from './migrate-rules.js';
 import { MIGRATE_ROW_SELECTOR } from './migrate-threads.js';
@@ -27,8 +28,6 @@ export interface RunDeps {
   /** Bottom return button label and action */
   backLabel(): string;
   back(): void;
-  /** Whether to remind users results remain available in history */
-  showNote: boolean;
 }
 
 export interface RunPane {
@@ -47,10 +46,9 @@ export interface RunPane {
   summary(): MigrateRunSummary | null;
 }
 
-/** Keep the undo result outside the four-card grid and CARDS */
+/** Keep the undo result outside the four result groups in CARDS */
 type CardId = 'imported' | 'already' | 'need' | 'fail' | 'undo';
 const CARDS: CardId[] = ['imported', 'already', 'need', 'fail'];
-const DOT: Record<CardId, string> = { imported: 'd-ok', already: 'd-have', need: 'd-need', fail: 'd-no', undo: 'd-have' };
 
 const fmt = (n: number): string => n.toLocaleString(uiLocale());
 const baseName = (folder: string): string => { const parts = folder.split(/[\\/]+/).filter(Boolean); return parts[parts.length - 1] ?? folder; };
@@ -162,10 +160,25 @@ export function failText(item: MigrateItemView): string {
   }
 }
 
-function button(label: string, className = 'btn sv2-btn is-small is-soft'): HTMLButtonElement {
+function button(label: string, className = 'btn btn-ghost mg-btn'): HTMLButtonElement {
   const el = node('button', className, label);
   el.type = 'button';
   return el;
+}
+
+/** A titled section holding one card of rows. The card is omitted when there are no rows. */
+function resultSection(id: CardId, title: string, rows: HTMLElement[]): HTMLElement {
+  const section = node('section', 'cv-section mg-qcard');
+  section.dataset.mgCard = id;
+  const head = node('div', 'cv-section-head');
+  head.append(node('h3', '', title));
+  section.append(head);
+  if (rows.length) {
+    const card = node('div', 'sp-card cv-card');
+    card.append(...rows);
+    section.append(card);
+  }
+  return section;
 }
 
 function ellText(text: string): HTMLElement {
@@ -363,19 +376,11 @@ export function createRunPane(deps: RunDeps): RunPane {
 
   /** Show skipped entries before failed copy deletions. Show only a count for successful reversals. */
   function undoCard(list: MigrateItemView[]): HTMLElement {
-    const box = node('div', 'mg-qcard');
-    box.dataset.mgCard = 'undo';
-    const head = node('h4', 'mg-qhead');
-    const dot = node('span', `mg-dot ${DOT.undo}`);
-    dot.setAttribute('aria-hidden', 'true');
-    head.append(dot, node('span', '', cardName('undo')), node('span', 'mg-qn', t('migrate.undo.cardCount', { a: fmt(undoneItems), b: fmt(skippedItems) })));
-    box.append(head);
     const limit = limits.get('undo') ?? CARD_STEP;
-    for (const item of list.slice(0, limit)) {
-      box.append(blockRow(targetOf(item), item.undo === 'skipped' ? undoText(item.undoCode) : t('migrate.undo.copyLeft')));
-    }
+    const rows = list.slice(0, limit).map(item => blockRow(targetOf(item), item.undo === 'skipped' ? undoText(item.undoCode) : t('migrate.undo.copyLeft')));
+    const box = resultSection('undo', `${cardName('undo')} · ${t('migrate.undo.cardCount', { a: fmt(undoneItems), b: fmt(skippedItems) })}`, rows);
     if (list.length > limit) {
-      const rest = button(t('migrate.more', { n: fmt(Math.min(CARD_STEP, list.length - limit)) }), 'btn sv2-btn is-small is-soft mg-more');
+      const rest = button(t('migrate.more', { n: fmt(Math.min(CARD_STEP, list.length - limit)) }), 'btn btn-ghost mg-btn mg-more');
       rest.dataset.mgCardMore = 'undo';
       box.append(rest);
     }
@@ -384,14 +389,7 @@ export function createRunPane(deps: RunDeps): RunPane {
 
   function card(id: CardId, list: MigrateItemView[], omitted: number): HTMLElement {
     if (id === 'undo') return undoCard(list);
-    const box = node('div', 'mg-qcard');
-    box.dataset.mgCard = id;
-    const head = node('h4', 'mg-qhead');
-    const dot = node('span', `mg-dot ${DOT[id]}`);
-    dot.setAttribute('aria-hidden', 'true');
     const count = list.length + (id === 'fail' && omitted ? 1 : 0);
-    head.append(dot, node('span', '', cardName(id)), node('span', 'mg-qn', t('migrate.card.count', { n: fmt(count) })));
-    box.append(head);
 
     // Candidates in display order. Count by array length and create elements only within visible range. null summarizes new projects.
     let lines: Array<MigrateItemView | null> = list;
@@ -431,20 +429,15 @@ export function createRunPane(deps: RunDeps): RunPane {
         rows.push(isRuleItem(item) ? ruleItemRow(item, failText(item)) : isMemoryItem(item) ? memoryItemRow(item, failText(item)) : blockRow(targetOf(item), failText(item)));
       }
     }
-    box.append(...rows);
+    if (id === 'fail' && omitted) rows.push(blockRow(t('migrate.run.omitted', { n: fmt(omitted) }), t('migrate.run.omittedSub')));
+    const box = resultSection(id, `${cardName(id)} · ${t('migrate.card.count', { n: fmt(count) })}`, rows);
     if (total > limit) {
-      const rest = button(t('migrate.more', { n: fmt(Math.min(CARD_STEP, total - limit)) }), 'btn sv2-btn is-small is-soft mg-more');
+      const rest = button(t('migrate.more', { n: fmt(Math.min(CARD_STEP, total - limit)) }), 'btn btn-ghost mg-btn mg-more');
       rest.dataset.mgCardMore = id;
       box.append(rest);
     }
-    const mcpRun = summary?.kind === 'mcp';
     // Use text alone because dependencies lack MCP and skills navigation. openEngines targets engines.
-    if (id === 'imported' && mcpRun && list.some(item => item.undo !== 'undone')) box.append(node('p', 'mg-line', t('migrate.mcpImport.skillsText')));
-    if (id === 'fail') {
-      if (omitted) box.append(blockRow(t('migrate.run.omitted', { n: fmt(omitted) }), t('migrate.run.omittedSub')));
-      // Login guidance applies to chat migrations.
-      if (!mcpRun && summary?.kind !== 'rules' && summary?.kind !== 'memory') box.append(blockRow(t('migrate.run.login'), t('migrate.run.loginSub')));
-    }
+    if (id === 'imported' && summary?.kind === 'mcp' && list.some(item => item.undo !== 'undone')) box.append(node('p', 'cv-note', t('migrate.mcpImport.skillsText')));
     return box;
   }
 
@@ -479,26 +472,35 @@ export function createRunPane(deps: RunDeps): RunPane {
       : summary?.kind === 'memory' ? t('migrate.run.headMemory')
       : moved < folders ? t('migrate.run.headPartial', { n: fmt(moved), folders: fmt(folders) })
       : t('migrate.run.headDone', { n: fmt(folders) });
-    const head = node('div', 'mg-result-head');
+    const head = node('div', 'cv-section-head mg-result-head');
     head.append(node('h3', '', heading));
     if (undoableCount > 0 && state !== 'running') {
-      const undo = button(undoing ? t('migrate.undo.checking') : t('migrate.undo.button'), 'btn btn-ghost btn-sm');
+      const undo = button(undoing ? t('migrate.undo.checking') : t('migrate.undo.button'));
       undo.dataset.mgUndo = '';
       undo.disabled = undoing;
-      head.append(undo);
+      const actions = node('div', 'cv-actions');
+      actions.append(undo);
+      head.append(actions);
     }
-    const quad = node('div', 'mg-quad');
     cardGroups = groups; cardOmitted = omitted; cardEls.clear();
-    for (const id of CARDS) { const box = card(id, groups[id], omitted); cardEls.set(id, box); quad.append(box); }
-    const undoBox = hasUndo ? card('undo', groups.undo, omitted) : null;
-    if (undoBox) cardEls.set('undo', undoBox);
+    const sections: HTMLElement[] = [];
+    for (const id of CARDS) {
+      // Only groups with nothing in them are dropped. Omitted history counts as something not moved.
+      if (!groups[id].length && !(id === 'fail' && omitted)) continue;
+      const box = card(id, groups[id], omitted);
+      cardEls.set(id, box);
+      sections.push(box);
+    }
+    if (hasUndo) { const box = card('undo', groups.undo, omitted); cardEls.set('undo', box); sections.push(box); }
     const foot = node('div', 'mg-result-foot');
-    if (deps.showNote) foot.append(node('p', 'mg-line', t('migrate.run.note')));
+    // Sign-ins only come up for chat moves.
+    const kind = summary?.kind;
+    if (kind !== 'mcp' && kind !== 'rules' && kind !== 'memory') foot.append(node('p', 'cv-note', t('migrate.run.noLogin')));
     const back = button(deps.backLabel());
     back.dataset.mgRunBack = '';
     back.disabled = undoing;
     foot.append(back);
-    result.replaceChildren(head, quad, ...(undoBox ? [undoBox] : []), foot);
+    result.replaceChildren(head, ...sections, foot);
     closeContextMenuIfDetached(MIGRATE_ROW_SELECTOR);
   }
 
@@ -713,15 +715,15 @@ export function createHistoryPane(deps: HistoryDeps): HistoryPane {
   const el = node('div', 'mg-history');
   const listBox = node('div', 'mg-hist');
   const status = node('p', 'mg-line');
-  const list = node('div', 'mg-hist-list');
+  const list = node('div', 'sp-card cv-card mg-hist-list');
   list.setAttribute('role', 'list');
   list.setAttribute('aria-label', t('migrate.hist.label'));
-  const more = button(t('migrate.hist.more'), 'btn sv2-btn is-small is-soft mg-more');
+  const more = button(t('migrate.hist.more'), 'btn btn-ghost mg-btn mg-more');
   more.dataset.mgHistMore = '';
   listBox.append(status, list, more);
   const detail = createRunPane({
     ask: deps.ask, openSession: deps.openSession, openEngines: deps.openEngines,
-    backLabel: () => t('migrate.hist.back'), back: () => closeDetail(), showNote: false,
+    backLabel: () => t('migrate.hist.back'), back: () => closeDetail(),
   });
   detail.el.hidden = true;
   el.append(listBox, detail.el);
@@ -736,21 +738,28 @@ export function createHistoryPane(deps: HistoryDeps): HistoryPane {
   let builtKey = '';
 
   function rowEl(run: MigrateRunSummary): HTMLElement {
-    const row = node('button', 'mg-hist-row');
+    const row = node('button', 'sp-row mg-hist-row');
     row.type = 'button';
     row.setAttribute('role', 'listitem');
     row.dataset.mgHist = run.id;
-    const when = node('span', 'mg-hist-when', formatRelativeTime(run.startedAt));
-    const folders = node('span', 'mg-hist-folders', run.kind === 'mcp' ? t('migrate.hist.mcp')
-      : run.kind === 'rules' ? t('migrate.hist.rules', { n: fmt(run.counts.imported + run.counts.already + run.counts.needsAction + run.counts.failed) })
-      : run.kind === 'memory' ? t('migrate.hist.memory', { n: fmt(run.counts.imported + run.counts.already + run.counts.needsAction + run.counts.failed) })
+    const { imported, already, needsAction, failed } = run.counts;
+    const total = imported + already + needsAction + failed;
+    const name = node('span', 'cv-name', run.kind === 'mcp' ? t('migrate.hist.mcp')
+      : run.kind === 'rules' ? t('migrate.hist.rules', { n: fmt(total) })
+      : run.kind === 'memory' ? t('migrate.hist.memory', { n: fmt(total) })
       : t('migrate.hist.folders', { n: fmt(run.folders) }));
-    const counts = node('span', 'mg-hist-counts', t('migrate.hist.counts', {
-      a: fmt(run.counts.imported), b: fmt(run.counts.already), c: fmt(run.counts.needsAction), d: fmt(run.counts.failed),
-    }));
+    const parts = ([['migrate.hist.part.imported', imported], ['migrate.hist.part.already', already], ['migrate.hist.part.need', needsAction], ['migrate.hist.part.fail', failed]] as const)
+      .filter(([, n]) => n > 0).map(([key, n]) => t(key, { n: fmt(n) }));
+    const desc = node('span', 'cv-desc', [formatRelativeTime(run.startedAt), ...parts].join(' · '));
     const label = stateLabel(run);
+    if (label) desc.append(' · ', node('span', `mg-tag${run.state === 'running' ? ' is-need' : ''}`, label));
+    const text = node('div', 'sp-label');
+    text.append(name, desc);
+    const go = node('span', 'mg-go');
+    go.setAttribute('aria-hidden', 'true');
+    go.innerHTML = icon('caret-right', 12);
     if (run.counts.undoable > 0) row.dataset.mgHistUndoable = '1';
-    row.append(when, folders, counts, label ? node('span', `mg-tag${run.state === 'running' ? ' is-need' : ''}`, label) : node('span'));
+    row.append(text, go);
     return row;
   }
 

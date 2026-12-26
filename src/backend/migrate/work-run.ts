@@ -3,12 +3,13 @@
 // Run one migration at a time in folder order. Check cancellation between folders and conversations. Read and write progress via migrate_runs and migrate_items.
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
+import { basename } from 'node:path';
 import type { Session } from '../../shared/contracts';
 import { ENGINE_IMPORT_ENGINES, type EngineImportEngine } from '../../shared/engine-import';
 import { MCP_SOURCES, type McpSourceKind } from '../../shared/mcp-types';
 import { wire, wireLocal, wireOf } from '../../shared/i18n/wire';
 import type {
-  MigrateHistoryView, MigrateItemCode, MigrateItemView, MigrateOutcome, MigrateRunState, MigrateRunSummary, MigrateRunView,
+  MigrateHistoryView, MigrateItemCode, MigrateItemView, MigrateMovedChat, MigrateOutcome, MigrateRunState, MigrateRunSummary, MigrateRunView,
   MigrateThreadRow, MigrateThreadsView, MigrateUndoCode, MigrateUndoPreview, MigrateUndoResult, MigrateFirstWorkRequest, MigrateFirstWorkResult, MigrateWorkRunRequest, MigrateWorkRunResult, WorkScanOther, WorkScanRow,
   MigrateRulesApplyRequest, MigrateRulesApplyResult, RuleToolId, RuleWriteAction,
   MemoryPasteApp, MemoryToolId, MigrateMemoryApplyRequest, MigrateMemoryApplyResult, MigrateMemoryOrigin, MigrateMemoryPasteView, MigrateMemoryScanView, MigrateSuggestAddRow,
@@ -229,12 +230,11 @@ export function createWorkRuns(deps: WorkRunDeps) {
     };
   };
 
-  /** List conversations newest first across row sources. Report uninstalled engines as missing and skip their reads. */
+  /** List only conversations available to move. Report uninstalled engines as missing and skip their reads. */
   async function listRow(folder: string, engines: readonly EngineImportEngine[], installed: (engine: EngineImportEngine) => Promise<boolean>, cancel?: AbortSignal): Promise<ListedRow> {
     const wanted = new Set(engines);
     const state = new Map<EngineImportEngine, 'ok' | 'missing' | 'failed'>();
     const threads: MigrateThreadRow[] = [];
-    const boundIndex = boundSessionIndex(deps.sessionList(), deps.isTemporary);
     for (const source of importSources(deps).filter(entry => isPublicEngine(entry.engine))) {
       if (cancel?.aborted) break;
       if (!wanted.has(source.engine) || disposed) continue;
@@ -248,22 +248,35 @@ export function createWorkRuns(deps: WorkRunDeps) {
         if (cancel?.aborted) break;
         state.set(source.engine, 'ok');
         for (const item of items) {
-          const bound = boundIndex.get(`${source.engine}:${item.thread}`);
+          if (item.origin === 'lair') continue;
           threads.push({
             source: source.source, engine: source.engine, ...(source.accountName ? { accountName: source.accountName } : {}), thread: item.thread,
-            title: (bound ? deps.session(bound)?.title : undefined) || item.title,
+            title: item.title,
             ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}), ...(item.messages !== undefined ? { messages: item.messages } : {}),
-            ...(bound ? { boundSessionId: bound } : {}), ...(item.maybeOpen ? { maybeOpen: true as const } : {}),
+            ...(item.maybeOpen ? { maybeOpen: true as const } : {}),
           });
         }
       } catch { if (state.get(source.engine) !== 'ok') state.set(source.engine, 'failed'); }
     }
-    if (cancel?.aborted) return { threads: [], engines: [] };
-    threads.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-    return { threads, engines: [...state].map(([engine, value]) => ({ engine, state: value })) };
+    if (cancel?.aborted || disposed) return { threads: [], engines: [] };
+    // A session may have been linked while waiting for the engines. Filter before sorting and paging.
+    const bound = boundSessionIndex(deps.sessionList(), deps.isTemporary);
+    const available = threads.filter(item => !bound.has(`${item.engine}:${item.thread}`));
+    available.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    return { threads: available, engines: [...state].map(([engine, value]) => ({ engine, state: value })) };
   }
 
   // Read operations
+
+  function movedChats(): MigrateMovedChat[] {
+    const moved: MigrateMovedChat[] = [];
+    for (const sessionId of led(ledger => ledger.movedSessionIds(), [] as string[])) {
+      const session = deps.session(sessionId);
+      if (!session?.externalThread || session.temporary || deps.isTemporary(sessionId)) continue;
+      moved.push({ sessionId, title: session.title, folderName: basename(session.projectPath) || session.projectPath });
+    }
+    return moved;
+  }
 
   function itemView(item: MigrateItemRow): MigrateItemView {
     const detail = item.detail;
@@ -368,13 +381,13 @@ export function createWorkRuns(deps: WorkRunDeps) {
       return;
     }
 
-    // Use explicit selections, an empty array for project only, or the newest conversation across all row sources if omitted.
+    // An empty selection registers only the project. Omission picks the newest available external chat, if any.
     let picks: ThreadPick[] = [];
     if (plan.threads) picks = plan.threads;
     else {
       const listed = await listRow(folder, plan.engines, installed, state.abort.signal);
       if (state.cancelled || disposed) return;
-      const first = listed.threads.find(thread => !thread.boundSessionId) ?? listed.threads[0];
+      const [first] = listed.threads;
       if (first) picks = [{ source: first.source, thread: first.thread, title: first.title }];
       // Report one row per unreadable engine because conversations may exist. Without IDs these rows cannot be recovered.
       for (const entry of listed.engines) {
@@ -513,7 +526,7 @@ export function createWorkRuns(deps: WorkRunDeps) {
     history(offset: number): MigrateHistoryView {
       const rows = led(ledger => ledger.listRuns(offset, HISTORY_PAGE + 1), [] as MigrateRunRow[]);
       const page = rows.slice(0, HISTORY_PAGE);
-      return { runs: page.map(summaryOf), nextOffset: offset + page.length, more: rows.length > HISTORY_PAGE };
+      return { runs: page.map(summaryOf), nextOffset: offset + page.length, more: rows.length > HISTORY_PAGE, ...(offset === 0 ? { moved: movedChats() } : {}) };
     },
     /** Resumable conversations for a folder row, newest first in pages of 200. */
     async threads(scanId: string, rowId: string, offset = 0): Promise<MigrateThreadsView> {

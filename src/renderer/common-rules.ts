@@ -2,6 +2,8 @@
 import { ENGINE_LABELS, RULE_SCOPES, type CommonRulesView, type EngineId, type RuleScope } from '../shared/contracts.js';
 import { CREATABLE_PROJECT_RULES, type CommonRuleBlock, type InstructionPreview, type CommonRulesAction, type InstructionFile } from '../shared/rules-types.js';
 import { t } from '../shared/i18n/settings.js';
+import { t as startText } from '../shared/i18n/start.js';
+import { uiLocale } from '../shared/i18n/core.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { t as common } from '../shared/i18n/common.js';
 import { confirmDialog, openModal, onModalDismiss, toast } from './modals.js';
@@ -231,6 +233,8 @@ type LayerName = typeof layerNames[number];
 type Layer = {
   name: LayerName; n: number; title: string; sub: string; files: InstructionFile[];
   text: string; count: number; duplicate: boolean;
+  /** Memories added by the memory layer. reused means none are sent again. */
+  memories: number; reused: boolean;
 };
 const joinText = (...parts: (string | undefined)[]) => parts.filter(Boolean).join('\n\n');
 const totalCount = (layers: Layer[]) => layers.reduce((sum, item) => sum + item.count, 0);
@@ -259,15 +263,18 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
       if (body) seenFiles.add(body);
     }
     let sub = '';
+    let memories = 0;
     if (name === 'base') sub = t('settings.ai.baseHint');
     else if (name === 'memory') {
       const added: Record<'global' | 'project' | 'session', number> = { global: 0, project: 0, session: 0 };
       for (const which of RULE_SCOPES) for (const index of [...preview.included[which], ...preview.duplicates[which]]) added[scopes?.[which].blocks[index]?.projectId ? 'project' : 'global']++;
       if (!preview.reused && !preview.memoryExcluded) for (const item of preview.memories) added[item.scope]++;
-      sub = [...(['global', 'project', 'session'] as const).map(scope => added[scope] && t(`settings.ai.${scope}`) + ' ' + added[scope]),
+      memories = added.global + added.project + added.session;
+      sub =[...(['global', 'project', 'session'] as const).map(scope => added[scope] && t(`settings.ai.${scope}`) + ' ' + added[scope]),
         preview.reused && t('settings.ai.previous')].filter(Boolean).join(' · ');
     } else sub = files.map(file => file.path).join(' · ');
-    return { name, n: index + 1, title: name === 'memory' ? t('settings.ai.memoryLayer') : t(`settings.ai.${name}`), sub: sub || t('settings.ai.absent'), files, text, count: estimate(text), duplicate };
+    return { name, n: index + 1, title: name === 'memory' ? t('settings.ai.memoryLayer') : t(`settings.ai.${name}`), sub: sub || t('settings.ai.absent'), files, text, count: estimate(text), duplicate,
+      memories, reused: name === 'memory' && Boolean(preview.reused) };
   });
   return layers;
 }
@@ -363,19 +370,53 @@ function fileSections(text: string) {
   return list;
 }
 
-function layerDetails(item: Layer, preview: InstructionPreview, engine: EngineId, expanded: boolean) {
+/** Name column of a settings row, with at most one short line. */
+function rowLabel(name: string, desc?: string) {
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', name));
+  if (desc) label.append(node('span', 'cv-desc', desc));
+  return label;
+}
+
+/** Settings row with the name on the left and the control on the right. */
+function settingRow(name: string, control: HTMLElement, desc?: string) {
+  const row = node('div', 'sp-row');
+  const side = node('div', 'cv-side');
+  side.append(control);
+  row.append(rowLabel(name, desc), side);
+  return row;
+}
+
+function section(title: string, card: HTMLElement) {
+  const box = node('section', 'cv-section');
+  const head = node('div', 'cv-section-head');
+  head.append(node('h3', '', title));
+  box.append(head, card);
+  return box;
+}
+
+const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+
+/** Line under a layer name in settings. Full paths stay inside the row. */
+function layerMeta(item: Layer) {
+  if (item.name === 'base') return '';
+  const parts = item.name === 'memory'
+    ? [item.memories ? startText('start.ai.count', { n: item.memories }) : '', item.reused ? t('settings.ai.previous') : '']
+    : item.files.map(file => fileName(file.path));
+  return parts.filter(Boolean).join(' · ') || t('settings.ai.absent');
+}
+
+/** Request size in thousands. Small sizes stay as plain token counts. */
+function sizeText(n: number) {
+  if (n < 1000) return tokens(n);
+  return startText('start.ai.thousandTokens', { n: (n / 1000).toLocaleString(uiLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) });
+}
+
+/** One numbered settings row. It folds only when there is something inside. */
+function layerRow(item: Layer, preview: InstructionPreview, engine: EngineId, expanded: boolean): HTMLElement {
   const { name, files } = item;
-  const row = node('details', 'ai-layer sv2-collapse');
-  row.dataset.layer = String(item.n);
-  const head = node('summary');
-  const title = node('span', 'pk-name-line');
-  title.append(node('span', 'pk-meta', String(item.n)), node('strong', 'pk-name', item.title), node('span', 'sb-muted', item.sub));
-  const counts = node('span', 'pk-name-line');
-  if (flags(item)) counts.append(node('span', 'pk-meta sb-warn', flags(item)));
-  counts.append(node('span', 'pk-meta', tokens(item.count)));
-  head.append(title, counts);
-  const body = node('div', 'ai-detail');
-  const actions = node('div', 'pk-name-line');
+  const body = node('div', 'cv-below ai-detail');
+  const actions = node('div', 'cv-below pk-name-line');
   actions.dataset.detailActions = '';
   const entries: MenuGroup = [];
   function add(label: string, run: () => void | Promise<void>, target = actions) {
@@ -384,7 +425,6 @@ function layerDetails(item: Layer, preview: InstructionPreview, engine: EngineId
     entries.push({ label, run: execute });
   }
   if (name === 'base') {
-    body.append(node('p', 'sp-desc', t('settings.ai.baseDetail')));
     add(common('common.copy'), async () => {
       await window.lair.copyText(preview.text);
       toast(common('common.copied'));
@@ -396,7 +436,7 @@ function layerDetails(item: Layer, preview: InstructionPreview, engine: EngineId
   const notes: HTMLElement[] = [];
   for (const file of files) {
     const path = fileLabel(file);
-    const note = node('div', 'lair-rules-note', (name === 'globalFile' ? t(file.linked ? 'settings.ai.linked' : 'settings.ai.native') + ' · ' : '') + path);
+    const note = node('div', 'lair-rules-note', (name === 'globalFile' && file.linked ? t('settings.ai.linked') + ' · ' : '') + path);
     if (file.omitted) note.append(' · ' + t('settings.ai.duplicate') + ' · ' + t('settings.ai.missing'));
     if (name === 'globalFile') {
       const revision = view!.scopes.user.revision;
@@ -434,10 +474,26 @@ function layerDetails(item: Layer, preview: InstructionPreview, engine: EngineId
       add(file, () => projectFile(projectId, file));
     }
   }
-  if (name === 'memory' && item.duplicate) body.append(node('p', 'lair-rules-note', t('settings.ai.resolveHelp')));
   if (name === 'memory' && preview.reused) body.append(node('p', 'lair-rules-note', t('settings.ai.reused')));
   if (name === 'memory') add(common('common.edit'), () => reveal(memorySection()));
-  row.append(head, body, actions);
+  const lead = node('div', 'cv-lead', String(item.n));
+  const label = rowLabel(item.title, layerMeta(item));
+  const text = name === 'base' ? preview.text : item.text || files.some(file => !file.omitted && file.text);
+  if (!body.childElementCount && !actions.childElementCount && !text) {
+    const plain = node('div', 'sp-row ai-layer');
+    plain.dataset.layer = String(item.n);
+    plain.append(lead, label);
+    return plain;
+  }
+  const row = node('details', 'cv-fold ai-layer');
+  row.dataset.layer = String(item.n);
+  const head = node('summary', 'sp-row');
+  head.append(lead, label, node('span', 'cv-chev'));
+  const inner = node('div', 'cv-fold-body');
+  const content = node('div', 'sp-row');
+  content.append(body, actions);
+  inner.append(content);
+  row.append(head, inner);
   const paint = () => {
     if (!row.open || body.querySelector('pre')) return;
     if (files.length) {
@@ -480,19 +536,24 @@ function markedDuplicate(preview: InstructionPreview) {
   }
 }
 
-function settingsLayers(preview: InstructionPreview, engine: EngineId) {
-  if (!preview.sources) return node('pre', 'lair-preview-text', [preview.text, ...preview.files].join('\n'));
+/** The preview card starts with the given picker rows. The order card follows it. */
+function settingsLayers(preview: InstructionPreview, engine: EngineId, picker: HTMLElement[]): HTMLElement[] {
+  const card = node('div', 'sp-card cv-card');
+  card.dataset.summary = '';
+  card.append(...picker);
+  const previewSection = section(startText('start.ai.previewChat'), card);
+  if (!preview.sources) {
+    const row = node('div', 'sp-row');
+    const below = node('div', 'cv-below');
+    below.append(node('pre', 'lair-preview-text', [preview.text, ...preview.files].join('\n')));
+    row.append(below);
+    card.append(row);
+    return [previewSection];
+  }
   const layers = instructionLayers(preview, view?.scopes);
   const total = totalCount(layers);
-  const root = node('div', 'ai-stack');
-  const card = node('div', 'sp-card sv2-card');
-  card.dataset.summary = '';
-  const head = node('div', 'sv2-head');
-  const label = node('div');
-  label.append(node('div', 'pk-meta', t('settings.ai.preview')), node('div', 'sv-page-title', tokens(total)));
-  const controls = node('div', 'sv2-head-actions');
   const count = issueCount(layers) + Number(Boolean(markedDuplicate(preview)));
-  const merged = node('div');
+  const merged = node('div', 'cv-below');
   merged.hidden = true;
   const toggle = () => {
     merged.hidden = !merged.hidden;
@@ -500,39 +561,34 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
     show.setAttribute('aria-expanded', String(!merged.hidden));
     show.textContent = t(merged.hidden ? 'settings.ai.combined' : 'settings.ai.collapse');
   };
-  const show = button(t('settings.ai.combined'), small + ' is-quiet', toggle);
+  const show = button(t('settings.ai.combined'), small, toggle);
   show.setAttribute('aria-expanded', 'false');
   if (el('ai-preview').querySelector('[data-summary] button[aria-expanded="true"]')) toggle();
-  controls.append(node('span', 'pk-meta ' + (count ? 'sb-warn' : 'sb-muted'), t('settings.ai.check', { n: count })), show);
-  head.append(label, controls);
-  const list = node('ul', 'lair-rules-files');
-  card.append(head, gauge(layers), list, merged);
+  const sent = node('div', 'sp-row');
+  const label = rowLabel(startText('start.ai.sent'), sizeText(total));
+  if (count) label.lastElementChild!.append(' · ', node('span', 'sb-warn', t('settings.ai.check', { n: count })));
+  const side = node('div', 'cv-side');
+  side.append(show);
+  sent.append(label, side, merged);
+  card.append(sent);
   menu.set(card, () => [[{ label: show.textContent!, run: toggle }]]);
-  const issues = node('div');
-  issues.dataset.issues = '';
-  const order = node('section', 'cv-section');
+  const order = node('div', 'sp-card cv-card');
   order.dataset.order = '';
-  const help = node('div', 'sv2-section-head');
-  help.append(node('h3', '', t('settings.ai.order')), node('span', 'pk-meta', t('settings.ai.orderHint')));
-  order.append(help);
   for (const item of layers) {
-    const row = node('li', 'lair-rules-file');
-    row.append(node('span', 'pk-meta', String(item.n)), node('span', 'lair-rules-tokens', tokens(item.count)), node('span', 'pk-name', item.title));
-    if (flags(item)) row.append(node('span', 'pk-meta sb-warn', flags(item)));
-    row.append(node('span', 'pk-meta', percent(item, total) + '%'));
-    list.append(row);
     const wasOpen = el('ai-preview').querySelector(`.ai-layer[data-layer="${item.n}"][open]`);
-    const detail = layerDetails(item, preview, engine, Boolean(wasOpen));
+    const detail = layerRow(item, preview, engine, Boolean(wasOpen));
     order.append(detail);
-    const expand = () => { detail.open = true; reveal(detail); };
+    const expand = () => { if (detail instanceof HTMLDetailsElement) detail.open = true; reveal(detail); };
     const fix = () => {
       if (item.name === 'memory') reveal(memorySection());
       else expand();
     };
     function issue(title: string, description: string, action: string, run: () => void) {
-      const article = node('article');
-      const line = node('div', 'sv2-head');
-      const actions = node('div', 'sv2-head-actions');
+      const row = node('div', 'sp-row');
+      row.dataset.issue = '';
+      const name = rowLabel(item.n + '. ' + item.title + ' · ' + title, description);
+      name.firstElementChild!.classList.add('sb-warn');
+      const actions = node('div', 'cv-side');
       const entries: MenuGroup = [{ label: action, run }];
       actions.append(button(action, small, run));
       if (item.files.length) {
@@ -543,10 +599,9 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
         actions.append(button(t('settings.ai.openFile'), small + ' is-quiet', open));
         entries.push({ label: t('settings.ai.openFile'), run: open });
       }
-      line.append(node('strong', 'sb-text sb-warn', item.n + '. ' + item.title + ' · ' + title), actions);
-      article.append(line, node('p', 'lair-rules-note', description));
-      menu.set(article, () => [entries]);
-      issues.append(article);
+      row.append(name, actions);
+      menu.set(row, () => [entries]);
+      card.append(row);
     }
     if (large(item)) issue(t('settings.ai.big') + ' · ' + t('settings.ai.share', { n: percent(item, total) }),
       item.sub + ' · ' + tokens(item.count), t(item.name === 'projectFile' ? 'settings.ai.sizes' : 'settings.ai.fix'), fix);
@@ -560,19 +615,20 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
     }
     if (item.duplicate) issue(t('settings.ai.duplicate'), item.name === 'memory' ? t('settings.ai.resolveHelp') : item.sub, t('settings.ai.fix'), fix);
   }
-  const foot = node('div', 'sv2-foot');
-  foot.append(node('span', '', t('settings.ai.help')), button(t('settings.ai.view'), 'sv2-link', () => {
+  const openChat = () => {
     const id = pageId;
     afterLeavingSettings(() => openInstructions(el('settings-btn'), id));
-  }));
-  root.append(card, issues, order, foot);
-  return root;
+  };
+  const last = settingRow(startText('start.ai.thisChat'), button(t('settings.ai.expand'), small, openChat));
+  last.dataset.view = '';
+  menu.set(last, () => [[{ label: t('settings.ai.view'), run: openChat }]]);
+  order.append(last);
+  return [previewSection, section(t('settings.ai.order'), order)];
 }
 
 function drawPreview(preview: InstructionPreview, engine: EngineId) {
   const root = el('ai-preview');
   closeContextMenuIn(root);
-  const picker = node('div', 'ai-pick');
   const engines = node('div', 'sp-seg ux-seg');
   const ids = activeEngines();
   segments(engines, ids.map(id => ENGINE_LABELS[id]), ids.indexOf(engine), index => {
@@ -581,9 +637,8 @@ function drawPreview(preview: InstructionPreview, engine: EngineId) {
   });
   const info = chat(pageId);
   const title = info.noFolder ? t('settings.ai.noFolderChat', { chat: info.title }) : info.title;
-  picker.append(engines, folderSelect(folderId, title, id => {
+  const select: HTMLSelectElement = folderSelect(folderId, title, id => {
     if (memoryMounted && (memoryEditing() || memorySaving())) {
-      const select = picker.querySelector('select')!;
       select.value = folderId ?? '';
       toast(t('settings.rules.dirty'));
       return;
@@ -591,8 +646,10 @@ function drawPreview(preview: InstructionPreview, engine: EngineId) {
     folderId = id;
     mountList();
     refreshSettings();
-  }));
-  root.replaceChildren(picker, settingsLayers(preview, engine));
+  });
+  select.setAttribute('aria-label', startText('start.ai.chat'));
+  const picker = [settingRow(t('settings.ai.engine'), engines), settingRow(startText('start.ai.chat'), select)];
+  root.replaceChildren(...settingsLayers(preview, engine, picker));
   followJump();
 }
 
@@ -901,7 +958,7 @@ export function wireInstructions() {
     refreshSettings();
   }
   const dispose = [
-    registerContextMenu({ selector: '.ai-layer, #ai-preview [data-summary], #ai-preview [data-issues] article, #ai-preview .ux-seg, .ai-instructions .pk-row, .ai-instructions .fl-tab-seg, .ai-instructions', longPress: true, build: target => menu.get(target)?.() ?? null }),
+    registerContextMenu({ selector: '.ai-layer, #ai-preview [data-summary], #ai-preview [data-issue], #ai-preview [data-view], #ai-preview .ux-seg,.ai-instructions .pk-row, .ai-instructions .fl-tab-seg, .ai-instructions', longPress: true, build: target => menu.get(target)?.() ?? null }),
     addReturnRecheck(() => { refreshSettings(); refreshPanel(); }),
     onSettingsShown(updateVisibility),
     onSettingsPageVisibility(updateVisibility),

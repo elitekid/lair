@@ -40,8 +40,6 @@ export interface SourceInput {
   expanded: MentionKind | null;
   terminals: SourceTerminal[];
   turnFiles: TurnFileRow[];
-  /** Skip candidates hidden by snapshot.viewOptions.mentionHidden settings. */
-  hidden: readonly string[];
   /** Category selected with Tab. Expand only this category and retain input as its search filter. */
   pick?: MentionKind;
 }
@@ -75,11 +73,11 @@ const SETTING_NAME: Record<MentionKind, 'shell.mentionKind.terminal' | 'shell.me
   terminal: 'shell.mentionKind.terminal', changes: 'shell.mentionKind.changes', note: 'shell.mentionKind.note',
 };
 
-/** Expand only the category matching the exact heading or settings name for terminals, changes or notes. Never match hidden categories even by name. */
-export function kindFromFilter(filter: string, hidden: readonly string[] = []): MentionKind | undefined {
+/** Expand only the category matching the exact heading or settings name for terminals, changes or notes. */
+export function kindFromFilter(filter: string): MentionKind | undefined {
   const typed = filter.trim().toLowerCase();
   if (!typed) return undefined;
-  return KINDS.find(kind => !hidden.includes(kind) && [composerText(HEAD[kind].key), shellText(SETTING_NAME[kind])].some(name => name.toLowerCase() === typed));
+  return KINDS.find(kind => [composerText(HEAD[kind].key), shellText(SETTING_NAME[kind])].some(name => name.toLowerCase() === typed));
 }
 
 // In-memory caches for this app session populated only by refreshSources.
@@ -142,10 +140,10 @@ function noteRows(input: SourceInput, limit: number): { rows: SourceRow[]; total
   return { rows: merged.slice(0, limit).map(rowOf), total: merged.length };
 }
 
-/** Whether note body search is pending. Keep waiting for @ queries containing spaces even with an empty list. Return false for hidden notes, category names alone or slash queries because they skip search. */
-export function noteSearchPending(filter: string, hidden: readonly string[], explicit = false): boolean {
+/** Whether note body search is pending. Keep waiting for @ queries containing spaces even with an empty list. Return false for category names alone or slash queries because they skip search. */
+export function noteSearchPending(filter: string, explicit = false): boolean {
   const query = filter.trim();
-  return Boolean(query) && !filter.includes('/') && !hidden.includes('note') && (explicit || !kindFromFilter(filter, hidden)) && noteHits?.query !== query;
+  return Boolean(query) && !filter.includes('/') && (explicit || !kindFromFilter(filter)) && noteHits?.query !== query;
 }
 
 /**
@@ -154,14 +152,14 @@ export function noteSearchPending(filter: string, hidden: readonly string[], exp
  * For a category name alone (only), expand just that category in hot. Show two per category for empty @ or five with text, appending More for overflow.
  */
 export function sourceEntries(input: SourceInput): { hot: SourceEntry[]; rest: SourceEntry[]; only: boolean } {
-  const onlyKind = input.pick ?? kindFromFilter(input.filter, input.hidden);
+  const onlyKind = input.pick ?? kindFromFilter(input.filter);
   const query: SourceInput = onlyKind && !input.pick ? { ...input, tokens: [] } : input;
   const hotKinds = new Set<MentionKind>();
   if (input.terminals.some(item => item.running)) hotKinds.add('terminal');
   if (changeEntries(input.folder).length || input.turnFiles.length) hotKinds.add('changes');
   const hot: SourceEntry[] = [];
   const rest: SourceEntry[] = [];
-  for (const kind of onlyKind ? [onlyKind] : KINDS.filter(item => !input.hidden.includes(item))) {
+  for (const kind of onlyKind ? [onlyKind] : KINDS) {
     const long = Boolean(onlyKind) || input.expanded === kind;
     const limit = long ? LONG_PER_KIND : input.tokens.length ? TYPED_PER_KIND : EMPTY_PER_KIND;
     const built = kind === 'note' ? noteRows(query, limit) : (rows => ({ rows, total: rows.length }))(kind === 'terminal' ? terminalRows(query) : changeRows(query));
@@ -185,7 +183,7 @@ function sourceSignature(): string {
  * Ignore failures silently, preserving caches and other selectable candidates. Return true if results could change the UI.
  * Avoid duplicate pending requests. Update each cache only from its newest request ID. The caller in mention.ts uses its own ID for rendering.
  */
-export type RefreshInput = { folder: string; query: string; hidden: readonly string[]; /** Category fixed by typing its name alone. Query only that category. */ only?: MentionKind };
+export type RefreshInput = { folder: string; query: string; /** Category fixed by typing its name alone. Query only that category. */ only?: MentionKind };
 
 // Reuse identical pending requests. Cache only the latest request ID to prevent stale responses overwriting newer data.
 let running: { sig: string; promise: Promise<boolean> } | null = null;
@@ -196,7 +194,7 @@ const changeLatest = new Map<string, number>();
 const changeInflight = new Map<string, Promise<void>>();
 
 export function refreshSources(input: RefreshInput): Promise<boolean> {
-  const sig = `${folderKey(input.folder)}\n${input.query}\n${input.hidden.join(',')}\n${input.only ?? ''}`;
+  const sig = `${folderKey(input.folder)}\n${input.query}\n${input.only ?? ''}`;
   if (running?.sig === sig) return running.promise;
   const promise: Promise<boolean> = fetchSources(input).finally(() => { if (running?.promise === promise) running = null; });
   running = { sig, promise };
@@ -206,8 +204,8 @@ export function refreshSources(input: RefreshInput): Promise<boolean> {
 async function fetchSources(input: RefreshInput): Promise<boolean> {
   const now = Date.now();
   const jobs: Promise<void>[] = [];
-  // Skip note list, body search and Git changes IPC for hidden categories and those excluded by a fixed selection.
-  const wants = (kind: MentionKind) => !input.hidden.includes(kind) && (!input.only || input.only === kind);
+  // Skip note list, body search and Git changes IPC for categories excluded by a fixed selection.
+  const wants = (kind: MentionKind) => !input.only || input.only === kind;
   if (wants('note') && (!noteList || now - noteListAt > NOTES_TTL_MS)) {
     const mine = ++noteListReq;
     // Cache newest first so empty @ can read from the front without sorting everything.

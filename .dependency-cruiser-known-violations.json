@@ -1109,20 +1109,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -1188,20 +1174,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -1261,20 +1233,6 @@
       },
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -1452,20 +1410,6 @@
       },
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -2789,20 +2733,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -2946,20 +2876,6 @@
     "cycle": [
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -4681,20 +4597,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -5512,20 +5414,6 @@
     "cycle": [
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -10810,20 +10698,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -11620,20 +11494,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -12198,127 +12058,6 @@
   {
     "type": "cycle",
     "from": "src/renderer/panels/settings.ts",
-    "to": "src/renderer/frame.ts",
-    "unresolvedTo": "../frame.js",
-    "dependencyTypes": [
-      "local",
-      "import"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-circular"
-    },
-    "cycle": [
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/settings-view.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/dictation.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/read-aloud.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/chat.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/activity.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/delegation.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/changes.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/composer.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/github-issues.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/worktree-ui.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/projects.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/panels.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/panels/settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
-    "from": "src/renderer/panels/settings.ts",
     "to": "src/renderer/mcp-skills-view.ts",
     "unresolvedTo": "../mcp-skills-view.js",
     "dependencyTypes": [
@@ -12518,20 +12257,6 @@
       },
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -13124,20 +12849,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -13488,20 +13199,6 @@
       },
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -17496,20 +17193,6 @@
         ]
       },
       {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
         "name": "src/renderer/settings-view.ts",
         "dependencyTypes": [
           "local",
@@ -20158,20 +19841,6 @@
     "cycle": [
       {
         "name": "src/renderer/remote-settings.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/frame.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/capture-shortcut.ts",
         "dependencyTypes": [
           "local",
           "import"

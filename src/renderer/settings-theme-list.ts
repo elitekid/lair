@@ -4,7 +4,6 @@
 // Use theme.custom bridge requests via theme-actions.ts for reads, switching, renaming and deletion. Redraw on lair:theme-custom broadcasts.
 // Customize via chat without a value editor. Rows lack values, so leave swatches blank unless activated in this window.
 import { openTransferPreview } from './transfer-preview.js';
-import { isWebClient } from './web-notify.js';
 import { transferAvailable } from './transfer-menu.js';
 import { t as transferText } from '../shared/i18n/transfer.js';
 import { cleanThemeName, themeImportName } from '../logic/theme-values.js';
@@ -14,7 +13,6 @@ import { t as commonText } from '../shared/i18n/common.js';
 import { closeContextMenuIn, openContextMenuFor, registerContextMenu, type MenuGroup } from './context-menu.js';
 import { icon } from './icon-render.js';
 import { confirmDialog, promptModal, toast } from './modals.js';
-import { wireIconSetList } from './settings-icon-set.js';
 import { wireThemeVideoRow } from './settings-theme-video.js';
 import { deleteTheme, readThemes, renameTheme, sendTheme, switchTheme, themeApi } from './theme-actions.js';
 import { showThemeImportModal, themePackageError } from './theme-import-card.js';
@@ -118,20 +116,12 @@ export function wireThemeList(): () => void {
   const api = themeApi();
   if (!host || !section || !api) return () => undefined;
   const label = document.getElementById('theme-list-label');
-  const desc = document.getElementById('theme-list-desc');
   const state = document.getElementById('theme-list-state');
   if (label) label.textContent = t('settings.themeList.label');
-  if (desc) {
-    const key = isWebClient() ? 'webDesc' : window.lair.remote.mode === 'remote' ? 'remoteDesc' : 'localDesc';
-    desc.textContent = t(`settings.themeList.${key}`);
-  }
   host.setAttribute('aria-label', t('settings.themeList.label'));
-  section.hidden = false;
-  // Render advanced background video (settings-theme-video.ts) and icon weight (settings-icon-set.ts) from the same snapshot and dispose together.
+  // Render the background video row (settings-theme-video.ts) from the same snapshot and dispose together.
   const videoHost = document.getElementById('row-theme-video');
   const videoRow = videoHost ? wireThemeVideoRow(videoHost) : null;
-  const iconHost = document.getElementById('row-icon-set');
-  const iconSets = iconHost ? wireIconSetList(iconHost) : null;
 
   let latest: ThemeSnapshot | null = null;
   let drawn = '';
@@ -217,7 +207,9 @@ export function wireThemeList(): () => void {
     fileActions.hidden = !(api.inspectThemeFile && api.importThemeFile && api.discardThemeImport);
   };
   updateFileActions();
-  host.after(fileActions);
+  // The import button sits on the theme row, next to the system, light and dark choices.
+  const themeSide = document.querySelector<HTMLElement>('#row-theme .cv-side');
+  if (themeSide) themeSide.append(fileActions); else host.after(fileActions);
   importButton.addEventListener('click', onImportClick);
   const stopConnection = window.lair.remote.onConnection(updateFileActions);
 
@@ -230,7 +222,8 @@ export function wireThemeList(): () => void {
     const factor = Number(snapshot.current?.values[motion.key] ?? 1);
     if (speed.valueAsNumber !== factor) speed.valueAsNumber = factor;
     videoRow?.update(snapshot);
-    iconSets?.update(snapshot);
+    // The list row appears only with something to choose or report.
+    section.hidden = !(snapshot.themes.length || snapshot.active || snapshot.status === 'format-newer' || snapshot.status === 'load-failed');
     if (snapshot.current) swatches.set(snapshot.current.id, swatchOf(snapshot.current));
     // Discard swatches for deleted themes missing from the list.
     for (const id of swatches.keys()) if (!snapshot.themes.some(item => item.id === id)) swatches.delete(id);
@@ -264,8 +257,7 @@ export function wireThemeList(): () => void {
     if (keepFocus) host.querySelector<HTMLElement>(focusedId ? `.sv-theme-row[data-theme-id="${focusedId}"] .sv-theme-pick` : '.sv-theme-row[data-theme-none] .sv-theme-pick')?.focus({ preventScroll: true });
     if (state) {
       state.textContent = snapshot.status === 'format-newer' ? t('settings.themeList.status.newer')
-        : snapshot.status === 'load-failed' ? t('settings.themeList.status.loadFailed')
-          : snapshot.themes.length ? '' : t('settings.themeList.empty');
+        : snapshot.status === 'load-failed' ? t('settings.themeList.status.loadFailed') : '';
     }
   };
 
@@ -347,7 +339,6 @@ export function wireThemeList(): () => void {
     stopMenu();
     speed.onchange = null;
     videoRow?.dispose();
-    iconSets?.dispose();
     closeImportCard?.();
     importButton.removeEventListener('click', onImportClick);
     fileActions.remove();

@@ -2,7 +2,7 @@
 // Use the shared modal (modals.ts) and expose row removal through the shared context menu (context-menu.ts) too.
 import type { BrowserOriginsRequest, BrowserOriginsResult } from '../shared/browser-origins.js';
 import { notifyBrowserManaged, onBrowserManaged } from './browser-manage-sync.js';
-import { createSiteSection, type SitePermissionSource } from './browser-site-permission.js';
+import { createSiteSection, settingsListRow, type SitePermissionSource } from './browser-site-permission.js';
 import { webChangeBlock, webLibrary } from './browser-web-library.js';
 import { createBusyGroup } from './busy.js';
 import { closeContextMenuIn, registerContextMenu } from './context-menu.js';
@@ -36,9 +36,10 @@ export interface OriginsSection {
  * One permissions section. folder targets the browser panel folder, projectKey groups its browser notifications and doc hosts the section (the separate browser window's document if detached).
  * When site is available (local desktop only), append site device permissions and fetch them only on load and after removal.
  * On user edits or removals, notify other permissions sections with the same project key to reload once.
+ * asRows lays the lists out as settings rows. The dialog keeps headed lists.
  */
-export function createOriginsSection(folder: string, projectKey: string, doc: Document, site?: SitePermissionSource): OriginsSection {
-  const body = node('div', 'browser-origins-body');
+export function createOriginsSection(folder: string, projectKey: string, doc: Document, site?: SitePermissionSource, asRows = false): OriginsSection {
+  const body = node('div', `browser-origins-body${asRows ? ' is-rows' : ''}`);
   const scope = String(++scopeSeq);
   body.dataset.originsScope = scope;
 
@@ -77,61 +78,90 @@ export function createOriginsSection(folder: string, projectKey: string, doc: Do
     return control;
   };
 
+  function originList(origins: BrowserOriginsResult['origins']): HTMLElement {
+    const list = node('ul', 'browser-origins-list');
+    list.setAttribute('aria-label', t('browser.origins.listAria'));
+    for (const origin of origins) {
+      const row = node('li', 'browser-origins-row');
+      const name = node('span', 'browser-origins-name', origin);
+      name.title = origin;
+      const request: BrowserOriginsRequest = { kind: 'browser-origins', folder, action: 'remove', origin };
+      row.append(name, button(t('browser.origins.remove'), 'btn btn-ghost browser-origins-remove', `origin:${origin}`, 'remove', request, t('browser.origins.removeAria', { origin })));
+      rowActions.set(row, { origin, remove: () => run(`origin:${origin}`, 'remove', request), blocked: () => (idle() ? undefined : contextText('contextMenu.blocked.busy')) });
+      list.append(row);
+    }
+    return list;
+  }
+
+  function grantList(items: NonNullable<BrowserOriginsResult['grants']>): HTMLElement {
+    const grants = node('ul', 'browser-origins-list');
+    grants.setAttribute('aria-label', t('browser.origins.grantsAria'));
+    for (const { origin, risk } of items) {
+      const row = node('li', 'browser-origins-row browser-origins-grant');
+      const name = node('span', 'browser-origins-name', origin);
+      name.title = origin;
+      const kind = node('span', 'browser-origins-risk', t(`browser.approval.action.risk.${risk}`));
+      const request: BrowserOriginsRequest = { kind: 'browser-origins', folder, action: 'remove-grant', origin, risk };
+      const key = `grant:${origin}|${risk}`;
+      row.append(name, kind, button(t('browser.origins.remove'), 'btn btn-ghost browser-origins-remove', key, 'remove', request, t('browser.origins.grantRemoveAria', { origin, risk: kind.textContent ?? risk })));
+      // Reuse the site row class so the same remove context menu registration below handles these rows.
+      rowActions.set(row, { origin, remove: () => run(key, 'remove', request), blocked: () => (idle() ? undefined : contextText('contextMenu.blocked.busy')) });
+      grants.append(row);
+    }
+    return grants;
+  }
+
+  function failureNotice(): HTMLElement {
+    const notice = node('p', 'lair-inline-error', failure);
+    notice.setAttribute('role', 'alert');
+    return notice;
+  }
+
+  /** Settings layout: one row per list, with the list under its name. */
+  function renderRows(why: string): void {
+    const allowed = settingsListRow(t('browser.origins.listTitle'));
+    if (why) { allowed.set(why, ''); body.replaceChildren(allowed.el); return; }
+    // "None" only after a successful read of an empty list.
+    allowed.set('', data ? (data.origins.length || failure ? '' : t('browser.settings.value.none'))
+      : t(failure ? 'browser.settings.value.unknown' : 'browser.settings.value.reading'));
+    if (data?.origins.length) { allowed.below.append(originList(data.origins)); allowed.below.hidden = false; }
+    const parts: HTMLElement[] = [allowed.el];
+    if (data?.grants?.length) {
+      const granted = settingsListRow(t('browser.origins.grantsTitle'));
+      granted.set(t('browser.origins.grantsNote'), '');
+      granted.below.append(grantList(data.grants));
+      granted.below.hidden = false;
+      parts.push(granted.el);
+    }
+    if (siteSection) parts.push(siteSection.el);
+    if (failure) parts.push(failureNotice());
+    body.replaceChildren(...parts);
+  }
+
   function render(): void {
     // Close any context menu opened from these rows before redrawing the entire list.
     closeContextMenuIn(body);
     const why = viewOnly();
+    if (asRows) { renderRows(why); return; }
     if (why) { body.replaceChildren(node('p', 'browser-origins-note', why)); return; }
     const parts: HTMLElement[] = [];
     if (!data && !failure) parts.push(node('p', 'browser-origins-note', t('browser.origins.loading')));
     if (data) {
       parts.push(node('div', 'browser-origins-list-title', t('browser.origins.listTitle')));
       if (!data.origins.length) parts.push(node('p', 'browser-origins-note', t('browser.origins.empty')));
-      else {
-        const list = node('ul', 'browser-origins-list');
-        list.setAttribute('aria-label', t('browser.origins.listAria'));
-        for (const origin of data.origins) {
-          const row = node('li', 'browser-origins-row');
-          const name = node('span', 'browser-origins-name', origin);
-          name.title = origin;
-          const request: BrowserOriginsRequest = { kind: 'browser-origins', folder, action: 'remove', origin };
-          row.append(name, button(t('browser.origins.remove'), 'btn btn-ghost browser-origins-remove', `origin:${origin}`, 'remove', request, t('browser.origins.removeAria', { origin })));
-          rowActions.set(row, { origin, remove: () => run(`origin:${origin}`, 'remove', request), blocked: () => (idle() ? undefined : contextText('contextMenu.blocked.busy')) });
-          list.append(row);
-        }
-        parts.push(list);
-      }
+      else parts.push(originList(data.origins));
       // Risky actions allowed without further prompts. Hide the section if grants is absent or empty, including on older peers.
       if (data.grants?.length) {
-        parts.push(node('div', 'browser-origins-list-title', t('browser.origins.grantsTitle')), node('p', 'browser-origins-note', t('browser.origins.grantsNote')));
-        const grants = node('ul', 'browser-origins-list');
-        grants.setAttribute('aria-label', t('browser.origins.grantsAria'));
-        for (const { origin, risk } of data.grants) {
-          const row = node('li', 'browser-origins-row browser-origins-grant');
-          const name = node('span', 'browser-origins-name', origin);
-          name.title = origin;
-          const kind = node('span', 'browser-origins-risk', t(`browser.approval.action.risk.${risk}`));
-          const request: BrowserOriginsRequest = { kind: 'browser-origins', folder, action: 'remove-grant', origin, risk };
-          const key = `grant:${origin}|${risk}`;
-          row.append(name, kind, button(t('browser.origins.remove'), 'btn btn-ghost browser-origins-remove', key, 'remove', request, t('browser.origins.grantRemoveAria', { origin, risk: kind.textContent ?? risk })));
-          // Reuse the site row class so the same remove context menu registration below handles these rows.
-          rowActions.set(row, { origin, remove: () => run(key, 'remove', request), blocked: () => (idle() ? undefined : contextText('contextMenu.blocked.busy')) });
-          grants.append(row);
-        }
-        parts.push(grants);
+        parts.push(node('div', 'browser-origins-list-title', t('browser.origins.grantsTitle')), node('p', 'browser-origins-note', t('browser.origins.grantsNote')), grantList(data.grants));
       }
     }
     if (siteSection) parts.push(siteSection.el);
-    if (failure) {
-      const notice = node('p', 'lair-inline-error', failure);
-      notice.setAttribute('role', 'alert');
-      parts.push(notice);
-    }
+    if (failure) parts.push(failureNotice());
     body.replaceChildren(...parts);
   }
 
   // The device permissions section manages its own .browser-site-row context menu and loading. Dispose of it with this section.
-  const siteSection = site ? createSiteSection(site) : null;
+  const siteSection = site ? createSiteSection(site, asRows) : null;
 
   // Scope selectors by a root data attribute per instance so the modal and settings cannot intercept each other's menus.
   const unregister = registerContextMenu({

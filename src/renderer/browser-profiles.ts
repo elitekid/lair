@@ -9,6 +9,7 @@ import { t as contextText } from '../shared/i18n/context-menu.js';
 import type { PreviewCodeInput, PreviewFillPreview, PreviewProfileSummary, PreviewProfileValues, PreviewVaultList } from '../shared/preview-tab.js';
 import { previewBridge } from './browser-bridge.js';
 import { notifyBrowserManaged } from './browser-manage-sync.js';
+import { settingsListRow } from './browser-site-permission.js';
 import { closeContextMenuIn, type MenuGroup } from './context-menu.js';
 import { confirmDialog, isTopModal, onModalDismiss, openModal } from './modals.js';
 import { messageOf, node } from './util.js';
@@ -440,16 +441,20 @@ export function createProfilesPane(deps: ProfilesPaneDeps): ProfilesPane {
   bar.append(addButton);
   const body = node('div', 'browser-vault-body');
   const manage = deps.manage !== false;
-  // View and delete mode omits the new profile button row, so focus the body instead.
-  if (manage) el.append(stateLine, bar, body);
-  else {
+  // View and delete mode is the settings row. It has no new profile button, so focus the body instead.
+  const listRow = manage ? null : settingsListRow(t('browser.library.tab.profiles'));
+  if (listRow) {
     body.tabIndex = -1;
-    el.append(stateLine, body);
-  }
+    listRow.desc.setAttribute('role', 'status');
+    listRow.below.append(body);
+    el.append(listRow.el);
+  } else el.append(stateLine, bar, body);
 
   let profiles: PreviewProfileSummary[] = [];
   let byId = new Map<string, PreviewProfileSummary>();
   let loaded = false;
+  /** Whether the last read came from an open vault. An empty list otherwise does not mean there are none. */
+  let readable = false;
   let loading = false;
   let failure = '';
   let seq = 0;
@@ -494,7 +499,7 @@ export function createProfilesPane(deps: ProfilesPaneDeps): ProfilesPane {
     const hadFocus = body.contains(active);
     const focusedId = hadFocus ? (active as HTMLElement).closest<HTMLElement>('.browser-library-row')?.dataset.id : undefined;
     stateLine.textContent = failure ? t('browser.profile.loadFailed', { reason: failure }) : loading && !loaded ? t('browser.profile.loading') : '';
-    if (loaded && !profiles.length) body.replaceChildren(node('p', 'browser-library-empty', t('browser.profile.empty')));
+    if (loaded && !profiles.length) body.replaceChildren(...(manage ? [node('p', 'browser-library-empty', t('browser.profile.empty'))] : []));
     else if (loaded) {
       const list = node('div', 'browser-vault-list');
       list.setAttribute('role', 'list');
@@ -502,6 +507,11 @@ export function createProfilesPane(deps: ProfilesPaneDeps): ProfilesPane {
       list.append(...profiles.map(profileRow));
       body.replaceChildren(list);
     } else body.replaceChildren();
+    if (listRow) {
+      listRow.set(failure ? t('browser.profile.loadFailed', { reason: failure }) : '', profiles.length ? ''
+        : t(loaded && readable && !failure ? 'browser.settings.value.none' : loading && !loaded ? 'browser.settings.value.reading' : 'browser.settings.value.unknown'));
+      listRow.below.hidden = !body.childElementCount;
+    }
     const first = firstRow();
     if (first) first.tabIndex = 0;
     if (!hadFocus) return;
@@ -521,6 +531,7 @@ export function createProfilesPane(deps: ProfilesPaneDeps): ProfilesPane {
         profiles = next.profiles ?? [];
         byId = new Map(profiles.map(each => [each.id, each]));
         loaded = true;
+        readable = next.state === 'ready';
         failure = '';
       })
       .catch((reason: unknown) => { if (mine === seq && !disposed) failure = messageOf(reason); })
@@ -578,6 +589,7 @@ export function createProfilesPane(deps: ProfilesPaneDeps): ProfilesPane {
       seq += 1;
       loading = false;
       loaded = false;
+      readable = false;
       profiles = [];
       byId = new Map();
       failure = '';

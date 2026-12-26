@@ -1,6 +1,6 @@
 /**
  * Wizard for access from other devices atop connection route settings.
- * Select a route (Tailscale or SSH) and press Start once to run sequentially. Pause only for user prompts such as macOS Sharing, Windows UAC, Linux administrator password
+ * Select Tailscale, SSH or Cloudflare in the route guide and press Start once to run sequentially. Pause only for user prompts such as macOS Sharing, Windows UAC, Linux administrator password
  * or Tailscale confirmation. Derive steps from current settings, SSH, listener and pairing code each time. Store only blockers separately.
  * Use only response code and phase for decisions. remote-settings.ts injects row components and calls to avoid circular imports.
  * Add only a window refocus listener while waiting. Remove on completion, cancellation or page exit via stopWizard.
@@ -21,13 +21,14 @@ import { t } from '../shared/i18n/remote.js';
 
 /** CloudflareDeps supplies status, cvSection, run, Cloudflare route persistence and SshKeysDeps for SSH device keys. */
 export interface WizardDeps extends CloudflareDeps {
-  /** Save the same-router SSH tunnel via existing route persistence without prompting. Return true on success. */
+  /** Use the same route change confirmation as manual setup. */
   saveSshRoute(): Promise<boolean>;
   /** Existing pairing code, QR and copy link area, null without a code. */
   pairPanel(value: RemoteStatus): HTMLElement | null;
 }
 
 type Path = 'tailscale' | 'ssh' | 'cloudflare';
+export type RouteView = Path | 'proxy';
 type StepState = 'done' | 'now' | 'blocked' | 'todo';
 interface SshStatus {
   state: 'on' | 'off' | 'missing' | 'unknown'; listening: boolean; platform: string;
@@ -40,9 +41,21 @@ interface EnableResult { code: 'opened-settings' | 'done' | 'cancelled' | 'unava
 interface Step { id: string; label: string; state: StepState; note: string; extra?: HTMLElement }
 type StepRow = [id: string, label: string, done: boolean];
 
-let path: Path = 'tailscale';
-/** Track manual selection. Until then prefer the active saved Cloudflare or SSH route. */
-let pathChosen = false;
+// Use the same selection for the guide, Start, and invitations. Prefer the saved
+// external route when both listeners are enabled, as the wizard did previously.
+let selected: RouteView | null = null;
+export function selectedRoute(settings: RemoteStatus['settings']): RouteView {
+  return selected ?? (settings.cloudflare.enabled ? settings.cloudflare.via ?? 'cloudflare' : 'tailscale');
+}
+
+export function selectRoute(route: RouteView): void {
+  if (running || selected === route) return;
+  selected = route;
+  blocked = null;
+  cloudflareReset();
+}
+
+export const wizardRunning = (): boolean => running;
 let running = false;
 let waitingOs = false;
 /** command supplies a single Linux command to paste if automatic startup fails. */
@@ -53,7 +66,7 @@ let waitCancel: ((focused: boolean) => void) | null = null;
 let deps: WizardDeps | null = null;
 
 /** Values included in the render key. */
-export const wizardKey = (): string => JSON.stringify([path, automatic, running, waitingOs, blocked, sshStatus, tsServePhase(), tsWaitKey(), sshSupported() ? sshKeysKey() : null, cloudflareKey()]);
+export const wizardKey = (): string => JSON.stringify([selected, running, waitingOs, blocked, sshStatus, tsServePhase(), tsWaitKey(), sshSupported() ? sshKeysKey() : null, cloudflareKey()]);
 
 /** Only when remote settings are visible, initially read SSH server and device keys, fetch Cloudflare state and subscribe. stopWizard unsubscribes. */
 export function ensureWizardReads(next: WizardDeps): void {
@@ -65,10 +78,9 @@ export function ensureWizardReads(next: WizardDeps): void {
   ensureSshKeysRead(next);
 }
 
-/** Release pending waits and remove listeners on page exit. */
 /** Closing or leaving settings releases current waits and prevents in-flight status reads from starting another. */
 let stopRequested = false;
-export function stopWizard(): void { automatic = false; stopRequested = true; waitCancel?.(false); stopCloudflare(); stopTsWait(); }
+export function stopWizard(): void { stopRequested = true; waitCancel?.(false); stopCloudflare(); stopTsWait(); }
 
 // ---------------------------------------------------------------------------
 // Automatically generate a pairing code (QR) on opening setup
@@ -133,16 +145,18 @@ function sshFirewallPassed(): boolean {
 /** SSH server step succeeds when running and allowed by firewall. Record blockers and return false if blocked. */
 async function ensureSshServer(): Promise<boolean> {
   await readSsh();
+  if (stopRequested) return false;
   if (sshOn()) return sshFirewallPassed();
   if (!sshStatus || sshStatus.state === 'unknown') return block('server', t('remote.wizard.block.sshUnknown'));
   let result: EnableResult;
   try { result = await window.lair.remote.ssh({ kind: 'enable' }) as EnableResult; } catch { return block('server', t('remote.wizard.block.sshFailed')); }
+  if (stopRequested) return false;
   if (result.code === 'cancelled') return block('server', t('remote.wizard.block.sshCancelled'), result.command);
   if (result.code === 'unavailable') return block('server', t('remote.wizard.block.sshUnavailable'), result.command);
   if (result.code === 'failed') return block('server', t('remote.wizard.block.sshFailed'), result.command);
   if (result.code === 'opened-settings') {
     // Recheck Remote Login after returning from Sharing settings. Keep waiting if still off.
-    waitingOs = true; stopRequested = false; deps?.rerender(true);
+    waitingOs = true; deps?.rerender(true);
     let focused = true;
     while (focused) {
       if (stopRequested) { focused = false; break; }
@@ -161,28 +175,29 @@ async function ensureSshServer(): Promise<boolean> {
 const sshRouteSaved = (value: RemoteStatus): boolean => value.settings.cloudflare.enabled && value.settings.cloudflare.via === 'ssh';
 const linkReady = (value: RemoteStatus): boolean => Boolean(value.pairing && !value.pairing.ended);
 
-async function ensureLink(): Promise<boolean> {
-  if (!deps) return false;
+async function ensureLink(path: Path): Promise<boolean> {
+  if (!deps || stopRequested) return false;
   const value = deps.status();
-  if (value && linkReady(value) && linkUsable(value)) return true;
+  if (value && linkReady(value) && linkUsable(value, path)) return true;
   const preferredAddress = path === 'ssh' ? null : wizardAddress(path)
     ?? value?.settings.addresses.find(address => tunnelOfAddress(address) === path);
   const result = await deps.run({ kind: 'host', request: { op: 'pairing-code', preferredAddress } });
   const after = deps.status();
   // Even a generated link is incomplete without a route address (u=) the connecting client can use.
-  return result && (!after || linkUsable(after)) ? true : block('link', t('remote.wizard.block.link'));
+  return result && (!after || linkUsable(after, path)) ? true : block('link', t('remote.wizard.block.link'));
 }
 
 async function runSsh(): Promise<void> {
   const d = deps;
   if (!d) return;
-  if (!(await ensureSshServer())) return;
+  if (!(await ensureSshServer()) || stopRequested) return;
   let value = d.status();
   if (!value) return;
   if (value.state === 'off' && !(await d.run({ kind: 'enable' }))) { block('door', t('remote.wizard.block.door')); return; }
   value = d.status();
+  if (stopRequested) return;
   if (value && !sshRouteSaved(value) && !(await d.saveSshRoute())) { block('door', t('remote.wizard.block.door')); return; }
-  await ensureLink();
+  await ensureLink('ssh');
 }
 
 /** Map listener setup phase codes to blockers when the flow ends without opening. */
@@ -200,7 +215,7 @@ function tailscaleReason(phase: ReturnType<typeof tsServePhase>): string {
   }
 }
 
-async function runTailscale(initial?: ReturnType<typeof tsServePhase>): Promise<void> {
+async function runTailscale(): Promise<void> {
   const d = deps;
   if (!d) return;
   const value = d.status();
@@ -210,12 +225,12 @@ async function runTailscale(initial?: ReturnType<typeof tsServePhase>): Promise<
   if (!value.settings.tailscale.enabled && !(await d.run({ kind: 'save-settings', settings: { tailscale: { enabled: true } } }))) { block('ts-on', t('remote.wizard.block.tsOn')); return; }
   if (gen !== tsGeneration()) return;
   // Refresh on every start and retry to avoid stale blockers.
-  let phase = initial === undefined || !value.settings.tailscale.enabled ? await rereadTsServe() : initial;
+  let phase = await rereadTsServe();
   if (gen !== tsGeneration()) return;
   if (phase !== 'on') {
     // For installation, disabled state, login or device approval, expand inline instructions and wait until detected before resuming.
     if (isTsHumanPhase(phase)) {
-      const outcome = await runTsHumanStep(tsContext(), phase, { openNow: phase !== 'missing', recheck: () => { void start(); } });
+      const outcome = await runTsHumanStep(tsContext(), phase, { openNow: phase !== 'missing', recheck: () => { void start('tailscale'); } });
       if (outcome.end !== 'settled') {
         block('ts-open', outcome.end === 'hint' ? t('remote.wizard.ts.denied') : outcome.end === 'cancelled' ? t('remote.wizard.ts.waitCancelled') : outcome.end === 'expired' ? t('remote.wizard.ts.waitExpired') : t('remote.wizard.ts.upFailed'));
         return;
@@ -224,7 +239,7 @@ async function runTailscale(initial?: ReturnType<typeof tsServePhase>): Promise<
       if (gen !== tsGeneration()) return;
     }
     // Confirm before serve. If approval is required open the approval page immediately and wait for approval before continuing.
-    if (phase === 'ready' || phase === 'needs-approval') phase = await openTsServe({ recheck: () => { void start(); } }, 'wizard');
+    if (phase === 'ready' || phase === 'needs-approval') phase = await openTsServe({ recheck: () => { void start('tailscale'); } }, 'wizard');
     if (gen !== tsGeneration()) return;
     if (phase !== 'on') { block('ts-open', tailscaleReason(phase)); return; }
   }
@@ -237,7 +252,7 @@ async function enableDoorThenLink(gen: number): Promise<void> {
   if (!d || gen !== tsGeneration()) return;
   if (d.status()?.state === 'off' && !(await d.run({ kind: 'enable' }))) { block('link', t('remote.wizard.block.door')); return; }
   if (gen !== tsGeneration()) return;
-  await ensureLink();
+  await ensureLink('tailscale');
 }
 
 function tsContext(): TsStepContext {
@@ -246,12 +261,12 @@ function tsContext(): TsStepContext {
 
 /** On conflict use the suggested alternate port only on explicit click. Confirmation shows port and address. */
 async function runTailscaleOnPort(port: number): Promise<void> {
-  if (!deps || running || deps.busy() || deps.locked()) return;
+  if (!deps || running || deps.busy() || deps.locked() || selected !== 'tailscale') return;
   const d = deps;
   running = true; blocked = null; d.rerender(true);
   try {
     const gen = tsGeneration();
-    const phase = await openTsServe({ servePort: port, recheck: () => { void start(); } }, 'wizard');
+    const phase = await openTsServe({ servePort: port, recheck: () => { void start('tailscale'); } }, 'wizard');
     if (gen !== tsGeneration()) return;
     if (phase !== 'on') { block('ts-open', tailscaleReason(phase)); return; }
     await enableDoorThenLink(gen);
@@ -313,45 +328,38 @@ function sshFirewallBox(): HTMLElement {
   return holder;
 }
 
-/** Start retries at the blocker, skipping completed steps based on live state. */
-let automatic = false;
-export function inlineWizard(): boolean { return automatic && (running || !!blocked); }
-
-export async function chooseInviteRoute(next: WizardDeps): Promise<boolean> {
-  if (running || next.busy() || next.locked()) return false;
-  deps = next;
-  automatic = pathChosen = running = true;
-  stopRequested = false;
-  blocked = null;
-  const generation = tsGeneration();
-  next.rerender();
-  let phase: ReturnType<typeof tsServePhase> | undefined;
-  try {
-    phase = await rereadTsServe();
-    if (stopRequested || generation !== tsGeneration()) return false;
-    if (phase === 'on' || phase === 'ready' || phase === 'needs-approval') path = 'tailscale';
-    else {
-      if (sshSupported()) await readSsh();
-      if (stopRequested || generation !== tsGeneration()) return false;
-      const existing = next.status()?.settings.cloudflare;
-      path = sshSupported() && sshReady() && !(existing?.enabled && existing.via !== 'ssh')
-        ? 'ssh' : cloudflareSupported() ? 'cloudflare' : 'tailscale';
-    }
-  } finally {
-    running = false;
-    if (phase === undefined || stopRequested || generation !== tsGeneration()) next.rerender(true);
-  }
-  await start(phase);
-  const pairing = next.status()?.pairing;
-  return !!pairing?.link && !pairing.ended && !blocked && !stopRequested;
+function supported(path: RouteView): path is Path {
+  return path === 'tailscale' || (path === 'ssh' && sshSupported()) || (path === 'cloudflare' && cloudflareSupported());
 }
 
-async function start(initial?: ReturnType<typeof tsServePhase>): Promise<void> {
-  if (!deps || running || deps.busy() || deps.locked()) return;
+/** The manual HTTPS guide has no wizard. Never fall back to another route. */
+export async function chooseInviteRoute(next: WizardDeps): Promise<boolean> {
+  const value = next.status();
+  if (!value) return false;
+  deps = next;
+  return start(selectedRoute(value.settings));
+}
+
+async function start(path: RouteView): Promise<boolean> {
   const d = deps;
-  running = true; blocked = null; d.rerender();
-  try { await (path === 'ssh' ? runSsh() : path === 'cloudflare' ? runCloudflare(d, { block, ensureLink }) : runTailscale(initial)); }
-  finally { running = false; waitingOs = false; d.rerender(); }
+  const value = d?.status();
+  if (!d || !value || running || d.busy() || d.locked() || !supported(path) || path !== selectedRoute(value.settings)) return false;
+  selected = path;
+  stopRequested = false;
+  running = true;
+  blocked = null;
+  d.rerender();
+  try {
+    if (path === 'ssh') await runSsh();
+    else if (path === 'cloudflare') await runCloudflare(d, { block, ensureLink: () => ensureLink(path) });
+    else await runTailscale();
+    const after = d.status();
+    return !!after && !blocked && !stopRequested && linkUsable(after, path);
+  } finally {
+    running = false;
+    waitingOs = false;
+    d.rerender();
+  }
 }
 
 /** Show guidance while enabling Remote Login in macOS Sharing. Recheck on refocus. */
@@ -367,7 +375,7 @@ function wizardAddress(route: Path): string | null {
 }
 
 // Apps receiving QR or link prefer SSH entries, otherwise register the first address.
-function linkUsable(value: RemoteStatus): boolean {
+function linkUsable(value: RemoteStatus, path: Path): boolean {
   if (!value.pairing || value.pairing.ended) return false;
   const link = value.pairing.link;
   const query = new URLSearchParams(link.slice(link.indexOf('?') + 1));
@@ -377,8 +385,8 @@ function linkUsable(value: RemoteStatus): boolean {
   return !query.has('s') && !!first && (known ? first === known : tunnelOfAddress(first) === path);
 }
 
-function stepsOf(value: RemoteStatus): Step[] {
-  const link: StepRow = ['link', t('remote.wizard.step.link'), linkReady(value) && linkUsable(value)];
+function stepsOf(value: RemoteStatus, path: Path): Step[] {
+  const link: StepRow = ['link', t('remote.wizard.step.link'), linkReady(value) && linkUsable(value, path)];
   const done: StepRow[] = path === 'ssh'
     ? [['server', t('remote.wizard.ssh.server'), sshReady()],
       ['door', t('remote.wizard.ssh.door'), value.state !== 'off' && sshRouteSaved(value)],
@@ -441,42 +449,6 @@ function stateBadge(state: StepState): HTMLElement {
   return element;
 }
 
-function picker(): HTMLElement {
-  // Show Cloudflare only on desktop because web workspaces and remote windows lack the route.
-  const paths: Path[] = ['tailscale', ...(sshSupported() ? ['ssh' as const] : []), ...(cloudflareSupported() ? ['cloudflare' as const] : [])];
-  const group = node('div', 'sp-seg ux-seg rs-route-pick');
-  group.id = 'remote-wizard-pick';
-  group.setAttribute('role', 'radiogroup');
-  group.setAttribute('aria-label', t('remote.wizard.pickAria'));
-  const choose = (next: Path) => {
-    if (running || next === path) return;
-    path = next; pathChosen = true; blocked = null; cloudflareReset(); deps?.rerender(true);
-    document.getElementById(`remote-wizard-pick-${next}`)?.focus({ preventScroll: true });
-  };
-  for (const id of paths) {
-    const choice = node('button', `se-opt rs-route-opt${id === path ? ' active' : ''}`);
-    choice.type = 'button';
-    choice.id = `remote-wizard-pick-${id}`;
-    choice.setAttribute('role', 'radio');
-    choice.setAttribute('aria-checked', String(id === path));
-    choice.tabIndex = id === path ? 0 : -1;
-    choice.disabled = running;
-    const head = node('span', 'rs-route-opt-head');
-    head.append(node('span', 'rs-route-opt-title', id === 'ssh' ? t('remote.wizard.pickSsh') : id === 'cloudflare' ? t('remote.wizard.pickCloudflare') : t('remote.wizard.pickTailscale')));
-    choice.append(head, node('span', 'rs-route-opt-desc', id === 'ssh' ? t('remote.wizard.pickSshDesc') : id === 'cloudflare' ? t('remote.wizard.pickCloudflareDesc') : t('remote.wizard.pickTailscaleDesc')));
-    choice.addEventListener('click', () => choose(id));
-    group.append(choice);
-  }
-  group.addEventListener('keydown', event => {
-    const at = paths.indexOf(path);
-    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-    if (!step) return;
-    event.preventDefault();
-    choose(paths[(at + step + paths.length) % paths.length]!);
-  });
-  return group;
-}
-
 /** When automatic SSH startup fails offer a one-line command, copy and recheck after startup. */
 function commandRow(command: string): HTMLElement {
   const holder = node('div', 'sp-row sp-stack');
@@ -506,28 +478,22 @@ async function recheckSsh(): Promise<void> {
   deps?.rerender(true);
 }
 
-/** Wizard card atop connection route settings. */
-export function wizardSection(next: WizardDeps): HTMLElement {
-  deps = next;
-  const d = next;
+/** Render only the selected route's steps inside the guide card. */
+export function wizardRows(d: WizardDeps, path: RouteView): Node[] {
+  deps = d;
+  if (!supported(path)) return [];
   const value = d.status();
-  if (value && !pathChosen && !running) {
-    const saved = value.settings.cloudflare;
-    if (saved.enabled && saved.via === 'ssh' && sshSupported()) path = 'ssh';
-    else if (saved.enabled && saved.via !== 'ssh' && cloudflareSupported()) path = 'cloudflare';
-  }
   const rows: Node[] = [];
-  const pick = node('div', 'sp-row sp-stack');
-  pick.id = 'row-remote-wizard-pick';
-  pick.append(picker());
-  if (!inlineWizard()) rows.push(pick);
   if (path === 'cloudflare' && cloudflareSupported()) rows.push(...cloudflareOptionRows(d, running, () => { blocked = null; }, (step, reason) => { block(step, reason); }));
   if (value) {
-    const steps = stepsOf(value);
+    const steps = stepsOf(value, path);
     steps.forEach((step, index) => {
-      if (inlineWizard() && step.state !== 'blocked' && step.state !== 'now') return;
-      const desc: Node[] = [...(step.note ? [d.descText(step.note)] : []), ...(step.extra ? [step.extra] : [])];
-      rows.push(d.cvRow(`row-remote-wizard-${step.id}`, `${index + 1}. ${step.label}`, desc, stateBadge(step.state)));
+      const row = d.cvRow(`row-remote-wizard-${step.id}`, `${index + 1}. ${step.label}`, step.note ? [d.descText(step.note)] : [], stateBadge(step.state));
+      if (step.extra) {
+        step.extra.classList.add('cv-below');
+        row.append(step.extra);
+      }
+      rows.push(row);
     });
     if (blocked?.command && blocked.step === 'server' && !sshOn()) rows.push(commandRow(blocked.command));
     const finished = steps.every(step => step.state === 'done');
@@ -542,21 +508,16 @@ export function wizardSection(next: WizardDeps): HTMLElement {
       // Show Start if late completion cleared the visible blocker even when its variable remains set.
       const shownBlocked = steps.some(step => step.state === 'blocked');
       const retryLabel = path === 'cloudflare' && shownBlocked ? cloudflareRetryLabel() : null;
-      side.push(d.button(running ? t('remote.wizard.running') : shownBlocked ? (retryLabel ?? t('remote.wizard.retry')) : t('remote.wizard.start'), () => { void start(); },
+      side.push(d.button(running ? t('remote.wizard.running') : shownBlocked ? (retryLabel ?? t('remote.wizard.retry')) : t('remote.wizard.start'), () => { void start(path); },
         { primary: true, disabled: running || d.locked(), role: 'wizard-start' }));
-      const actions = node('div', 'rs-actions rs-wiz-actions');
-      actions.append(...side);
-      const holder = node('div', 'sp-row');
-      holder.id = 'row-remote-wizard-actions';
-      holder.append(actions);
-      rows.push(holder);
+      rows.push(d.cvRow('row-remote-wizard-actions', t('remote.wizard.sequence'), [d.descText(t('remote.wizard.desc'))], ...side));
     }
   }
-  return d.cvSection('cv-h-remote-wizard', t('remote.wizard.title'), node('p', 'cv-section-desc', t('remote.wizard.desc')), d.cvCard(...rows));
+  return rows;
 }
 
-/** SSH device keys under details, null for other routes. */
-export function sshKeysSection(next: WizardDeps, savedViaSsh: boolean): HTMLElement | null {
-  if (!sshSupported() || !(path === 'ssh' || savedViaSsh)) return null;
+/** Only the SSH guide contains device keys. */
+export function sshKeysSection(next: WizardDeps): HTMLElement | null {
+  if (!sshSupported()) return null;
   return next.cvSection('cv-h-remote-ssh-keys', t('remote.ssh.keys.section'), sshKeysCard(next));
 }

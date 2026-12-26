@@ -25,16 +25,15 @@ import { closeRemoteScreen, openRemoteScreen } from './remote-screen.js';
 import { CONNECTION_INFO_EVENT, switchWindowTo } from './remote-switcher.js';
 import { leaveRemoteScreen, onSettingsClose, onSettingsPageVisibility, onSettingsShown, openDeviceSettingsOverBlock, registerSettingsDraft, revealSetting, setRemoteBlocked, setSettingsHostName, settingsPageNow, settingsPageVisible } from './settings-view.js';
 import { icon } from './icon-render.js';
-import { descNodes } from './frame.js';
 import { clearRowSave, paintRowSaves, runRowSave, settleRowSave } from './inline-save.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import { hostFeaturesKnown, hostSupports, onHostFeaturesChange } from './host-features.js';
 import { tailscaleServeCommand } from '../remote/route-guide.js';
 import { ensureTsServeRead, registerTsServeMenu, tsServeIsOn, tsServeKey, tsServeRow, type TsServeDeps } from './remote-tailscale-serve.js';
 import { stopTsWait, tsConnectGuard, tsHumanBox, tsWaitKey, tsWaitKindOf, type TsOwner, type TsStepContext } from './remote-tailscale-steps.js';
-import { armAutoPair, chooseInviteRoute, inlineWizard, disarmAutoPair, ensureWizardReads, runAutoPair, sshKeysSection, stopWizard, wizardKey, wizardSection, type WizardDeps } from './remote-wizard.js';
+import { armAutoPair, chooseInviteRoute, disarmAutoPair, ensureWizardReads, runAutoPair, selectedRoute, selectRoute, sshKeysSection, stopWizard, wizardKey, wizardRows, wizardRunning, type RouteView, type WizardDeps } from './remote-wizard.js';
 import { cloudflareSection } from './remote-cloudflare.js';
-import { intentSection, showInvite, type IntentDeps } from './remote-intent.js';
+import { intentRows, showInvite, type IntentDeps } from './remote-intent.js';
 import { progressList, type ProgressFail } from './remote-connect-progress.js';
 import { registerSshKeyMenu } from './remote-ssh-keys.js';
 import { captureSshLink, clearSsh, dropSshLink, forgetSshSecrets, runSshConnect, sshDirty, sshLinkTaken, sshManualNode, sshPrimaryLabel, sshStateKey, sshStateLine, sshStepNodes, sshViewKey, sshWanted, watchSshState, type SshConnectContext } from './remote-ssh-connect.js';
@@ -188,26 +187,6 @@ function button(label: string, onClick: () => void, options: { danger?: boolean;
   return element;
 }
 
-function row(label: string, desc: string, ...side: HTMLElement[]): HTMLElement {
-  // Stack inputs below descriptions in narrow settings sections like sp-stack in diagnostics.
-  const stack = side.some(item => item instanceof HTMLInputElement || item.querySelector?.('input:not([type="checkbox"])'));
-  const element = node('div', stack ? 'sp-row sp-stack' : 'sp-row');
-  const text = node('div', 'sp-label', label);
-  if (desc) text.append(node('span', 'sp-desc lair-wrap', desc));
-  if (side.length) {
-    const actions = node('div', stack ? 'lair-setup-side lair-remote-fields' : 'lair-setup-side');
-    actions.append(...side);
-    element.append(text, actions);
-  } else element.append(text);
-  return element;
-}
-
-function rowWithId(id: string, label: string, desc: string, ...side: HTMLElement[]): HTMLElement {
-  const element = row(label, desc, ...side);
-  element.id = id;
-  return element;
-}
-
 function input(id: string, value: string, placeholder: string): HTMLInputElement {
   const element = node('input', 'lair-input lair-remote-input');
   element.id = id;
@@ -243,10 +222,32 @@ function details(id: string, summary: string, lines: Node[], open = false): HTML
   return element;
 }
 
-function line(text: string, name?: string): HTMLElement {
-  const element = node('p', 'sv-more-line sp-desc lair-wrap');
-  if (name) element.append(node('span', 'sv-more-name', name));
-  element.append(text);
+function fold(id: string, title: string, rows: Node[]): HTMLDetailsElement {
+  const element = node('details', 'cv-fold');
+  element.id = id;
+  const summary = node('summary', 'sp-row');
+  summary.append(cvLabel(title, []), node('span', 'cv-chev'));
+  const body = node('div', 'cv-fold-body');
+  body.append(...rows);
+  element.append(summary, body);
+  return element;
+}
+
+function foldSection(content: HTMLDetailsElement): HTMLElement {
+  const section = node('section', 'cv-section');
+  section.append(cvCard(content));
+  return section;
+}
+
+function line(text: string, name = ''): HTMLElement {
+  const element = node('div', 'sp-row');
+  element.append(cvLabel(name, [descText(text)]));
+  return element;
+}
+
+function emptyRow(): HTMLElement {
+  const element = node('div', 'sp-row');
+  element.append(node('span', 'cv-empty', t('remote.empty')));
   return element;
 }
 
@@ -298,20 +299,13 @@ async function run(action: RemoteHostAction, done?: string): Promise<RemoteHostR
 // Overview of using this computer from another device
 // ---------------------------------------------------------------------------
 
-/** Overview status card line and badge showing route, host name and connected device count. */
-function doorSummary(value: RemoteStatus): { tone: Tone; badge: string; icon: string; line: string } {
-  const devices = value.devices.filter(device => !device.revokedAt).length;
-  const tunnels = [value.settings.tailscale.enabled ? t('remote.tailscale') : '', value.settings.cloudflare.enabled ? (sshHttpMode(value.settings) ? t('remote.pair.sshAddress') : t('remote.cloudflare')) : ''].filter(Boolean).join('·') || t('remote.door.noTunnels');
-  const summary = t('remote.door.summary', { tunnels, host: value.settings.hostName, n: devices });
+/** Keep transient states and failures visible next to the remote access switch. */
+function doorStatus(value: RemoteStatus): string {
   const problem = remoteProblemText(value);
-  if (value.blocked || value.state === 'blocked') return { tone: 'bad', badge: t('remote.door.blockedBadge'), icon: 'warning', line: t('remote.door.blockedLine') };
-  if (value.state === 'starting') return { tone: 'info', badge: t('remote.door.startingBadge'), icon: 'circle-notch', line: t('remote.door.startingLine') };
-  if (value.state === 'failed') return { tone: 'bad', badge: t('remote.door.problemBadge'), icon: 'warning', line: problem ?? t('remote.door.failedLine') };
-  if (value.state === 'off') return { tone: 'muted', badge: t('remote.door.offBadge'), icon: 'shield-check', line: problem ? t('remote.door.offLineProblem', { problem }) : t('remote.door.offLine') };
-  if (problem) return { tone: 'warn', badge: t('remote.door.problemBadge'), icon: 'warning', line: `${summary}\n${problem}` };
-  const failures = remoteListenFailures(value);
-  if (failures.length) return { tone: 'warn', badge: t('remote.door.problemBadge'), icon: 'warning', line: `${summary}\n${failures.join('\n')}` };
-  return { tone: 'ok', badge: t('remote.door.onBadge'), icon: 'shield-check', line: summary };
+  if (value.blocked || value.state === 'blocked') return problem || t('remote.door.blockedLine');
+  if (value.state === 'starting') return t('remote.door.startingLine');
+  if (value.state === 'failed') return problem || t('remote.door.failedLine');
+  return [problem, ...remoteListenFailures(value)].filter(Boolean).join('\n');
 }
 
 let heroRefocus = false;
@@ -328,23 +322,9 @@ function renderHero(value: RemoteStatus): void {
     heroRefocus = false;
     if (!document.activeElement || document.activeElement === document.body) toggle.focus({ preventScroll: true });
   }
-  const summary = doorSummary(value);
   const state = el('remote-state');
-  if (state && state.textContent !== summary.line) state.textContent = summary.line;
-  const mark = el('remote-hero-icon');
-  if (mark && mark.dataset.icon !== `${summary.icon}:${summary.tone}`) {
-    mark.dataset.icon = `${summary.icon}:${summary.tone}`;
-    mark.className = `rs-hero-icon is-${summary.tone}`;
-    mark.innerHTML = icon(summary.icon, 20);
-  }
-  const tag = el('remote-badge');
-  if (tag && tag.dataset.key !== `${summary.badge}:${summary.tone}`) {
-    tag.dataset.key = `${summary.badge}:${summary.tone}`;
-    tag.className = `rs-badge is-${summary.tone}`;
-    const label = node('span', 'rs-badge-text', summary.badge);
-    label.title = summary.badge;
-    tag.replaceChildren(node('span', 'rs-badge-dot'), label);
-  }
+  const description = [t('remote.door.ownOnly'), doorStatus(value)].filter(Boolean).join('\n');
+  if (state && state.textContent !== description) state.textContent = description;
 }
 
 /** Lock banner below the group heading while the remote screen is locked. Skip identical text and visibility and defer until release during presses. */
@@ -391,14 +371,9 @@ async function runCheck(): Promise<void> {
 }
 
 function checkRow(kind: string, title: string, desc: string, state: HTMLElement, time = ''): HTMLElement {
-  const element = node('div', 'rs-check-row');
+  const element = cvRow(`row-remote-check-${kind}`, title, desc ? [descText(desc)] : [], state);
   element.dataset.check = kind;
-  const text = node('div', 'sp-label', title);
-  if (desc) text.append(node('span', 'sp-desc lair-wrap', desc));
-  const side = node('div', 'rs-check-side');
-  if (time) side.append(node('span', 'rs-check-time', time));
-  side.append(state);
-  element.append(text, side);
+  if (time) state.title = time;
   return element;
 }
 
@@ -416,41 +391,43 @@ function doorCheckRow(value: RemoteStatus): HTMLElement {
   const title = t('remote.check.doorTitle');
   const problem = remoteProblemText(value);
   if (value.blocked || value.state === 'blocked') return checkRow('door', title, t('remote.check.blockedDesc', { detail: remoteBlockedText(value) }).trim(), badge(t('remote.door.problemBadge'), 'bad'));
-  if (value.state === 'starting') return checkRow('door', title, t('remote.door.startingLine'), badge(t('remote.door.startingBadge'), 'info'));
+  if (value.state === 'starting') return checkRow('door', title, '', badge(t('remote.door.startingBadge'), 'info'));
   if (value.state === 'failed') return checkRow('door', title, problem ?? t('remote.door.failedLine'), badge(t('remote.door.problemBadge'), 'bad'));
-  if (value.state === 'off') return checkRow('door', title, problem ?? t('remote.check.offDesc'), badge(t('remote.door.offBadge'), 'muted'));
+  if (value.state === 'off') return checkRow('door', title, problem ?? '', badge(t('remote.door.offBadge'), 'muted'));
   if (problem) return checkRow('door', title, problem, badge(t('remote.door.problemBadge'), 'warn'));
   if (remoteListenFailures(value).length) return checkRow('door', title, t('remote.check.listenFailed', { list: listeningText(value) }), badge(t('remote.door.problemBadge'), 'warn'));
-  return checkRow('door', title, t('remote.check.listening', { list: listeningText(value) }), badge(t('remote.check.on'), 'ok'));
+  return checkRow('door', title, '', badge(t('remote.check.on'), 'ok'));
 }
 
 function routeCheckRow(current: RemoteCheck | null): HTMLElement {
   const title = t('remote.check.routeTitle');
-  if (checking) return checkRow('route', title, t('remote.check.routeReading'), badge(t('remote.check.running'), 'info'));
-  if (!current) return checkRow('route', title, checkNote || t('remote.check.routeIdle'), badge(t('remote.check.notYet'), 'muted'));
+  if (checking) return checkRow('route', title, '', badge(t('remote.check.running'), 'info'));
+  if (!current) return checkRow('route', title, checkNote, badge(t('remote.check.notYet'), 'muted'));
   const route = current.route;
   const [label, tone]: [string, Tone] = route.result === 'match' ? [t('remote.check.routeMatch'), 'ok'] : route.result === 'mismatch' ? [t('remote.check.routeMismatch'), 'bad'] : route.result === 'unknown' ? [t('remote.check.unknown'), 'warn'] : [t('remote.check.na'), 'muted'];
-  return checkRow('route', title, route.detail, badge(label, tone), clock(current.at));
+  return checkRow('route', title, tone === 'bad' || tone === 'warn' ? route.detail : '', badge(label, tone), clock(current.at));
 }
 
 function reachCheckRow(current: RemoteCheck | null): HTMLElement {
   const title = t('remote.check.reachTitle');
-  if (checking) return checkRow('reach', title, t('remote.check.reachRunning'), badge(t('remote.check.running'), 'info'));
-  if (!current) return checkRow('reach', title, checkNote ? '' : t('remote.check.reachIdle'), badge(t('remote.check.notYet'), 'muted'));
+  if (checking) return checkRow('reach', title, '', badge(t('remote.check.running'), 'info'));
+  if (!current) return checkRow('reach', title, '', badge(t('remote.check.notYet'), 'muted'));
   const reach = current.reach;
   const [label, tone]: [string, Tone] = reach.result === 'lair' ? [t('remote.check.reachLair'), 'ok'] : reach.result === 'guarded' ? [t('remote.check.reachGuarded'), 'warn']
     : reach.result === 'other' ? [t('remote.check.reachOther'), 'bad'] : [t('remote.check.reachNone'), 'bad'];
-  const desc = reach.result === 'lair' ? `${t('remote.check.reachLairDesc')}${current.reach.items.length > 1 ? `\n${wireLocal(reach.detailI18n, reach.detail)}` : ''}` : wireLocal(reach.detailI18n, reach.detail);
+  const desc = reach.result === 'lair'
+    ? reach.items.filter(item => item.result !== 'lair').map(item => `${item.address} · ${wireLocal(item.detailI18n, item.detail)}`).join('\n')
+    : wireLocal(reach.detailI18n, reach.detail);
   return checkRow('reach', title, desc, badge(label, tone), clock(current.at));
 }
 
 function accessCheckRow(value: RemoteStatus): HTMLElement {
   const title = t('remote.check.accessTitle');
-  if (value.state === 'off') return checkRow('access', title, t('remote.check.accessOff'), badge(t('remote.check.notRead'), 'muted'));
+  if (value.state === 'off') return checkRow('access', title, '', badge(t('remote.check.notRead'), 'muted'));
   if (value.blocked || value.state === 'blocked') return checkRow('access', title, t('remote.check.accessBlocked'), badge(t('remote.check.notRead'), 'muted'));
   const last = value.lastAccess;
-  if (!last) return checkRow('access', title, t('remote.check.accessNone'), badge(t('remote.check.none'), 'muted'));
-  return checkRow('access', title, t('remote.check.accessLast', { kind: last.kind === 'desktop' ? t('remote.kind.desktop') : t('remote.kind.phone'), tunnel: last.tunnel ? tunnelText(last.tunnel) : t('remote.tunnel.unknownLong'), time: clock(last.at) }),
+  if (!last) return checkRow('access', title, '', badge(t('remote.check.none'), 'muted'));
+  return checkRow('access', title, '',
     badge(`${last.name} · ${formatRelativeTime(last.at)}`, 'ok'));
 }
 
@@ -468,20 +445,16 @@ function stageSteps(value: RemoteStatus, current: RemoteCheck): DiagnosisStep[] 
   ]);
 }
 
-function stagesRow(value: RemoteStatus, current: RemoteCheck | null): HTMLElement | null {
-  if (checking || !current) return null;
-  const lines = stageSteps(value, current).filter(step => step.result !== 'skip')
-    .map(step => `${diagnosisStageText(step.stage)} · ${diagnosisResultText(step.result)}${step.detail ? ` · ${wireLocal(step.detailI18n, step.detail)}` : ''}`);
-  lines.push(t('remote.check.stagesNote'));
-  return checkRow('stages', t('remote.check.stages'), lines.join('\n'), badge(t('remote.check.onlyHere'), 'info'), clock(current.at));
-}
-
 function checkBody(value: RemoteStatus, current: RemoteCheck | null): Node[] {
-  const foot = node('div', 'rs-check-foot');
-  foot.append(node('span', 'sp-desc lair-wrap', t('remote.check.foot')),
-    button(checking ? t('remote.check.runningDots') : t('remote.check.run'), () => { void runCheck(); }, { role: 'check-run', disabled: checking }));
-  const stages = stagesRow(value, current);
-  return [doorCheckRow(value), routeCheckRow(current), reachCheckRow(current), ...(stages ? [stages] : []), accessCheckRow(value), foot];
+  const rows = [doorCheckRow(value), routeCheckRow(current), reachCheckRow(current), accessCheckRow(value)];
+  if (current && !checking) {
+    for (const step of stageSteps(value, current).filter(step => step.result === 'fail')) {
+      rows.push(checkRow(step.stage, diagnosisStageText(step.stage), wireLocal(step.detailI18n, step.detail), badge(diagnosisResultText(step.result), 'bad')));
+    }
+  }
+  rows.push(cvRow('row-remote-check-addresses', t('remote.check.address'), [descText(t('remote.check.foot'))],
+    button(checking ? t('remote.check.runningDots') : t('remote.check.run'), () => { void runCheck(); }, { role: 'check-run', disabled: checking })));
+  return rows;
 }
 
 // Next steps
@@ -535,7 +508,9 @@ function overviewMore(value: RemoteStatus, current: RemoteCheck | null): Node[] 
   if (current) {
     for (const entry of current.route.items) parts.push(line(t('remote.more.routeLine', { address: entry.address, result: entry.result === 'match' ? t('remote.check.routeMatch') : entry.result === 'mismatch' ? t('remote.check.routeMismatch') : t('remote.check.unknown'), detail: entry.detail }), t('remote.more.route')));
     for (const entry of current.reach.items) parts.push(line(`${entry.address} · ${wireLocal(entry.detailI18n, entry.detail)}`, t('remote.more.reply')));
-    parts.push(line(t('remote.more.caveat')));
+    const stages = stageSteps(value, current).filter(step => step.result !== 'skip')
+      .map(step => `${diagnosisStageText(step.stage)} · ${diagnosisResultText(step.result)}${step.detail ? ` · ${wireLocal(step.detailI18n, step.detail)}` : ''}`);
+    parts.push(line(t('remote.more.caveat')), line([...stages, t('remote.check.stagesNote')].join('\n'), t('remote.check.stages')));
   } else parts.push(line(t('remote.more.addressHint'), t('remote.more.address')));
   return parts;
 }
@@ -711,7 +686,7 @@ function doorOffNotice(value: RemoteStatus, what: string): HTMLElement | null {
   const title = blocked ? t('remote.door.noticeBlocked') : value.state === 'starting' ? t('remote.door.noticeStarting') : t('remote.door.noticeOff');
   const desc = blocked ? t('remote.door.noticeBlockedDesc') : value.state === 'starting' ? t('remote.door.noticeStartingDesc') : t('remote.door.noticeOffDesc', { what });
   const go = button(value.state === 'off' ? t('remote.door.turnOn') : t('remote.door.openOverview'), () => revealSetting({ page: 'remote', row: 'row-remote-door' }), { role: 'go-overview' });
-  const element = row(title, desc, go);
+  const element = cvRow('', title, [descText(desc)], go);
   element.classList.add('rs-notice');
   return element;
 }
@@ -725,24 +700,15 @@ function sectionHead(id: string, text: string): HTMLElement {
   return head;
 }
 
-/** v2 row name and description. Give expandable help an id to restore focus to the details control after redraw. */
-function cvLabel(title: string, desc: Node[], moreId?: string): HTMLElement {
+function cvLabel(title: string, desc: Node[]): HTMLElement {
   const label = node('div', 'sp-label');
-  const name = node('span', 'cv-name');
-  name.append(node('span', '', title));
-  const text = node('span', 'cv-desc');
-  text.append(...desc);
-  const more = text.querySelector('details');
-  if (more && moreId) more.id = moreId;
-  label.append(name, text);
+  if (title) label.append(node('span', 'cv-name', title));
+  if (desc.length) {
+    const text = node('span', 'cv-desc');
+    text.append(...desc);
+    label.append(text);
+  }
   return label;
-}
-
-/** Wrap the remote access disabled message in a v2 card. */
-function noticeCard(notice: HTMLElement): HTMLElement {
-  const card = node('div', 'sp-card cv-card');
-  card.append(notice);
-  return card;
 }
 
 /**
@@ -752,8 +718,8 @@ function noticeCard(notice: HTMLElement): HTMLElement {
 function computerRow(value: RemoteStatus, view: PairView): HTMLElement {
   const card = node('div', 'sp-row');
   card.id = 'row-pair-computer';
-  card.append(cvLabel(t('remote.computer.title'), descNodes(t('remote.computer.desc'), shellText('shell.cv.descMore'), detailsOpen.get('more-pair-computer') ?? false), 'more-pair-computer'));
-  const list = node('div', 'rs-addr-list');
+  card.append(cvLabel(t('remote.computer.title'), [descText(t('remote.computer.desc'))]));
+  const list = node('div', 'cv-below rs-addr-list');
   card.append(list);
   const addresses = value.settings.addresses;
   if (!addresses.length) list.append(node('div', 'rs-empty', sshHttpMode(value.settings) ? t('remote.pair.sshLinkHint') : t('remote.computer.noAddress')));
@@ -779,15 +745,17 @@ function computerRow(value: RemoteStatus, view: PairView): HTMLElement {
 function phoneRow(value: RemoteStatus, view: PairView): HTMLElement {
   const element = node('div', 'sp-row');
   element.id = 'row-pair-phone';
-  const desc = value.controlLocked ? [node('span', 'sp-desc lair-wrap', t('remote.phone.locked'))]
-    : descNodes(t('remote.phone.make'), shellText('shell.cv.descMore'), detailsOpen.get('more-pair-phone') ?? false);
-  element.append(cvLabel(t('remote.phone.title'), desc, 'more-pair-phone'));
+  element.append(cvLabel(t('remote.phone.title'), [descText(t(value.controlLocked ? 'remote.phone.locked' : 'remote.phone.make'))]));
   if (value.controlLocked) return element;
   if (!value.pairing) {
-    const side = node('div', 'lair-setup-side');
+    const side = node('div', 'cv-side');
     side.append(button(t('remote.phone.makeButton'), () => { void run({ kind: 'host', request: { op: 'pairing-code' } }); }, { primary: true, role: 'pair-make' }));
     element.append(side);
-  } else element.append(pairingPanel(value.pairing, value, view, view.addresses.length > 0));
+  } else {
+    const below = node('div', 'cv-below');
+    below.append(pairingPanel(value.pairing, value, view, view.addresses.length > 0));
+    element.append(below);
+  }
   return element;
 }
 
@@ -799,7 +767,7 @@ function browserRow(value: RemoteStatus, web: WebView): HTMLElement {
   const card = node('div', 'sp-row');
   card.id = 'row-pair-web';
   card.append(cvLabel(t('remote.browser.title'), []));
-  const list = node('div', 'rs-addr-list');
+  const list = node('div', 'cv-below rs-addr-list');
   card.append(list);
   const entry = (title: string, sub: string, ...side: HTMLElement[]) => {
     const element = item('globe', t('remote.browser.title'), title, sub, ...side);
@@ -835,17 +803,20 @@ function deviceNotice(): HTMLElement {
 }
 
 function pairBody(value: RemoteStatus, view: PairView, web: WebView): Node[] {
-  const off = doorOffNotice(value, t('remote.pair.whatPair'));
-  if (off) return [noticeCard(off)];
-  const section = node('section', 'cv-section');
-  section.setAttribute('aria-labelledby', 'cv-h-remote-pair-how');
-  const card = node('div', 'sp-card cv-card');
+  const card = cvCard();
   card.id = 'remote-pair-card';
-  // Put QR first when a phone address and code exist (opening setup creates a code immediately). Place computer and browser instructions below.
-  if (value.pairing && view.addresses.length) card.append(phoneRow(value, view), computerRow(value, view), browserRow(value, web));
+  const off = value.state === 'off' && !value.blocked
+    ? cvRow('row-remote-pair-enable', t('remote.pair.enableHint'), [],
+      button(t('remote.pair.enable'), () => { void intentDeps.turnOn(); }, { role: 'pair-enable', disabled: value.controlLocked }))
+    : doorOffNotice(value, t('remote.pair.whatPair'));
+  if (off) card.append(off);
+  else if (value.pairing && view.addresses.length) card.append(phoneRow(value, view), computerRow(value, view), browserRow(value, web));
   else card.append(computerRow(value, view), phoneRow(value, view), browserRow(value, web));
-  section.append(sectionHead('cv-h-remote-pair-how', shellText('shell.remotePair.sectionHow')), deviceNotice(), card);
-  return [section];
+  card.append(fold('more-remote-pair', t('remote.pair.where'), [
+    line(shellText(webClient() ? 'shell.moreRemotePair.moreLineWeb' : 'shell.moreRemotePair.moreLine'), shellText('shell.moreRemotePair.moreName')),
+    line(shellText('shell.moreRemotePair.moreLine2'), shellText('shell.moreRemotePair.moreName2')),
+  ]));
+  return [card];
 }
 
 // ---------------------------------------------------------------------------
@@ -951,7 +922,7 @@ function deviceItem(device: DeviceView, locked: boolean): HTMLElement {
   mark.setAttribute('aria-label', kind);
   const label = cvLabel(device.name, [node('span', 'sp-desc lair-wrap', `${deviceKindLine(device)} · ${seen}${expiry ? ` · ${expiry}` : ''}`)]);
   if (web) label.querySelector('.cv-name')?.append(badge(t('remote.dev.web'), 'info'));
-  const side = node('div', 'lair-setup-side rs-item-side');
+  const side = node('div', 'cv-side rs-item-side');
   side.append(permission, rename, revoke);
   entry.append(mark, label, side);
   return entry;
@@ -984,7 +955,11 @@ function devicesBody(value: RemoteStatus): Node[] {
   const slot = document.getElementById('remote-device-slot');
   if (slot) closeContextMenuIn(slot, '.rs-dev-row');
   const off = doorOffNotice(value, t('remote.dev.showDevices'));
-  if (off) return [noticeCard(off)];
+  if (off) {
+    const section = node('section', 'cv-section');
+    section.append(cvCard(off));
+    return [section];
+  }
   const locked = value.controlLocked;
   const devices = value.devices.filter(device => !device.revokedAt);
   const section = node('section', 'cv-section');
@@ -992,7 +967,7 @@ function devicesBody(value: RemoteStatus): Node[] {
   const card = node('div', 'sp-card cv-card rs-list');
   card.id = 'remote-devices-card';
   if (devices.length) card.append(...devices.map(device => deviceItem(device, locked)));
-  else card.append(node('div', 'rs-empty', t('remote.dev.empty')));
+  else card.append(emptyRow());
   section.append(sectionHead('cv-h-remote-devices-list', t('remote.dev.title', { n: devices.length })),
     node('p', 'cv-section-desc', locked ? t('remote.dev.titleLocked') : t('remote.dev.titleHint')), ...(devices.length ? [deviceNotice()] : []), card);
   const parts: Node[] = [section];
@@ -1001,15 +976,14 @@ function devicesBody(value: RemoteStatus): Node[] {
   if (!devices.length) return parts;
   const total = devices.length;
   const countText = t('remote.dev.countOwn', { n: devices.length });
-  const all = node('div', 'sp-card cv-card');
-  all.append(row(t('remote.dev.revokeAll'), t('remote.dev.revokeAllDesc', { count: countText }),
+  card.append(cvRow('row-remote-revoke-all', t('remote.dev.revokeAll'), [descText(t('remote.dev.revokeAllDesc', { count: countText }))],
     button(t('remote.dev.revokeAll'), () => {
       void confirmDialog({ title: t('remote.dev.revokeAllTitle', { n: total }),
         body: t('remote.dev.revokeAllBody', { count: countText }), confirmLabel: t('remote.dev.revokeAllConfirm'), danger: true })
         .then(ok => { if (ok) void run({ kind: 'host', request: { op: 'revoke-all' } }, t('remote.dev.revokedAll')); });
     }, { danger: true, role: 'revoke-all' })));
-  parts.push(all, details('more-remote-devices', t('remote.dev.moreTitle'),
-    devices.map(device => line(t('remote.dev.moreLine', { version: device.appVersion, via: viaText(device), time: formatRelativeTime(device.registeredAt, Date.now(), { inline: true }), tunnel: tunnelText(device.lastTunnel) }), device.name))));
+  parts.push(foldSection(fold('more-remote-devices', t('remote.dev.moreTitle'),
+    devices.map(device => line(t('remote.dev.moreLine', { version: device.appVersion, via: viaText(device), time: formatRelativeTime(device.registeredAt, Date.now(), { inline: true }), tunnel: tunnelText(device.lastTunnel) }), device.name)))));
   return parts;
 }
 
@@ -1087,9 +1061,13 @@ function passwordRows(value: RemoteStatus): HTMLElement[] {
         });
     }, { danger: true, disabled: locked, role: 'password-clear' }));
   }
-  const rows = [cvRow('row-remote-password', t('remote.pw.title'), [descText(t('remote.pw.desc', { state }))], ...side)];
-  if (shownPassword && !locked) rows.push(deviceNotice(), passwordPanel());
-  return rows;
+  const row = cvRow('row-remote-password', t('remote.pw.title'), [descText(t('remote.pw.desc', { state }))], ...side);
+  if (shownPassword && !locked) {
+    const panel = passwordPanel();
+    panel.classList.add('cv-below');
+    row.append(panel);
+  }
+  return [row];
 }
 /** Whether the submitted draft is still awaiting a save result. */
 let hostDraftSaving = false;
@@ -1102,10 +1080,10 @@ function descText(text: string): HTMLElement {
 /** v2 row with name, description and an optional right control area only when side exists. */
 function cvRow(id: string, title: string, desc: Node[], ...side: HTMLElement[]): HTMLElement {
   const element = node('div', 'sp-row');
-  element.id = id;
+  if (id) element.id = id;
   element.append(cvLabel(title, desc));
   if (side.length) {
-    const actions = node('div', 'lair-setup-side');
+    const actions = node('div', 'cv-side');
     actions.append(...side);
     element.append(actions);
   }
@@ -1175,22 +1153,16 @@ function draftInput(id: string, keyName: keyof typeof hostDraft, saved: string, 
 /** Details contains Tailscale listener, external listener and Tailscale sharing port fields plus a save row using saveRoute. */
 function portsSection(value: RemoteStatus): HTMLElement {
   const settings = value.settings;
-  const fieldBox = (...items: HTMLElement[]) => { const box = node('div', 'rs-field'); box.append(...items); return box; };
   const portsLocked = tsServeIsOn();
   const portRow = (rowId: string, title: string, desc: string, field: HTMLInputElement, lockable = false): HTMLElement => {
     field.inputMode = 'numeric';
-    const holder = node('div', 'sp-row sp-stack');
-    holder.id = rowId;
     const lockedHere = lockable && portsLocked;
     if (lockedHere) field.disabled = true;
-    holder.append(cvLabel(title, [descText(desc)]), fieldBox(field));
-    // Explain in one line below fields locked during sharing.
-    if (lockedHere) holder.append(descText(t('remote.route.portLockedWhileOpen')));
-    return holder;
+    return cvRow(rowId, title, [descText(lockedHere ? `${desc}\n${t('remote.route.portLockedWhileOpen')}` : desc)], field);
   };
   const saveRow = node('div', 'sp-row');
   saveRow.id = 'row-remote-ports-save';
-  const saveSide = node('div', 'lair-setup-side');
+  const saveSide = node('div', 'cv-side');
   saveSide.append(button(t('remote.route.save'), () => { void saveRoute('row-remote-ports-save'); }, { primary: true, disabled: value.controlLocked, role: 'save-ports' }));
   saveRow.append(saveSide);
   return cvSection('cv-h-remote-route-ports', t('remote.route.portsTitle'), cvCard(
@@ -1203,13 +1175,12 @@ function portsSection(value: RemoteStatus): HTMLElement {
 /** Read current fields on Save even if rendering replaced them. */
 const fieldValue = (id: string, fallback: string) => el<HTMLInputElement>(id)?.value ?? fallback;
 
-function routeCheckLine(): string {
-  const current = validCheck();
-  if (checking) return t('remote.route.noCheck');
-  if (!current) return t('remote.route.noCheckYet');
-  const route = current.route;
-  const label = route.result === 'match' ? t('remote.check.routeMatch') : route.result === 'mismatch' ? t('remote.check.routeMismatch') : route.result === 'unknown' ? t('remote.check.unknown') : t('remote.check.na');
-  return t('remote.route.lastCheck', { time: clock(current.at), label, detail: route.detail });
+function commandRow(command: HTMLElement, title = ''): HTMLElement {
+  const row = node('div', 'sp-row');
+  if (title) row.append(cvLabel(title, []));
+  command.classList.add('cv-below');
+  row.append(command);
+  return row;
 }
 
 /** Multiline example and copy button matching the Tailscale command row (rs-command) with line breaks preserved. */
@@ -1229,17 +1200,33 @@ const tsServeDeps: TsServeDeps = {
 const wizardDeps: WizardDeps = {
   cvRow, cvSection, cvCard, descText, button, run, rerender: renderRemoteSettings,
   busy: () => busy, locked: () => Boolean(status?.controlLocked), status: () => status,
-  saveSshRoute: () => status ? changeCloudflareVia(status.settings, 'ssh', undefined, true) : Promise.resolve(false),
+  saveSshRoute: () => status ? changeCloudflareVia(status.settings, 'ssh') : Promise.resolve(false),
   saveCloudflareRoute: address => status ? saveCloudflareRoute(status.settings, address) : Promise.resolve(false),
   pairPanel: value => value.pairing ? pairingPanel(value.pairing, value, pairView(value)) : null,
 };
 
-/** Local components and calls for startup intent cards in remote-intent.ts. Reuse enable, code generation and connection views without new requests. */
+/** Keep the guide visible for prompts and blockers, then reveal the invitation in step three. */
+async function prepareInvite(): Promise<void> {
+  if (!status) return;
+  const advanced = el<HTMLDetailsElement>('more-remote-route-all');
+  if (advanced) advanced.open = true;
+  el('remote-route-pick')?.scrollIntoView({ block: 'center' });
+  const proxy = selectedRoute(status.settings) === 'proxy';
+  const address = proxy ? status.settings.addresses.find(item => tunnelOfAddress(item) === 'cloudflare') : undefined;
+  if (proxy && (!status.settings.cloudflare.enabled || status.settings.cloudflare.via !== 'proxy' || !address)) {
+    toast(t('remote.near.noAddress'), 5000);
+    return;
+  }
+  const ready = proxy ? await showInvite(intentDeps, address) : await chooseInviteRoute(wizardDeps);
+  if (ready && remotePageShown) revealSetting({ page: 'remote', row: 'row-remote-pair' });
+}
+
 const intentDeps: IntentDeps = {
   ...wizardDeps,
-  prepare: () => chooseInviteRoute(wizardDeps),
+  busy: () => busy || wizardRunning(),
+  prepare: prepareInvite,
   turnOn: async () => { await run({ kind: 'enable' }, t('remote.door.enabled')); return status?.state === 'on'; },
-  makeCode: () => run({ kind: 'host', request: { op: 'pairing-code' } }),
+  makeCode: preferredAddress => run({ kind: 'host', request: { op: 'pairing-code', preferredAddress } }),
   openConnect: () => revealSetting({ page: 'remote-connect', row: 'remote-connect-card' }),
 };
 
@@ -1265,9 +1252,7 @@ function webBindingsForSsh(settings: RemoteStatus['settings'], ssh: boolean): We
 function routeBody(value: RemoteStatus, web: WebView): Node[] {
   const settings = value.settings;
   const locked = value.controlLocked;
-  const tsSwitch = switchInput('remote-ts-toggle', t('remote.route.tsTitle'), settings.tailscale.enabled, locked,
-    checked => { void run({ kind: 'save-settings', settings: { tailscale: { enabled: checked } } }); });
-  const tsRow = cvRow('row-remote-tailscale', t('remote.route.tsTitle'), [descText(t('remote.route.tsDesc', { check: routeCheckLine() }))], tsSwitch);
+  const shown = selectedRoute(settings);
   // Keep unsaved edits separately for restoration across renders. Discard on successful save.
   const addresses = draftInput('remote-addresses', 'addresses', settings.addresses.join(' '), t('remote.placeholder.tailnet'));
   const suggest = button(t('remote.route.fetchTs'), () => {
@@ -1278,31 +1263,48 @@ function routeBody(value: RemoteStatus, web: WebView): Node[] {
       else if (suggestion?.tailscaleProblem) toast(suggestion.tailscaleProblem, 6000);
     });
   }, { disabled: locked, role: 'suggest' });
-  const fieldBox = (...items: HTMLElement[]) => { const box = node('div', 'rs-field'); box.append(...items); return box; };
-  const addressRow = node('div', 'sp-row sp-stack');
-  addressRow.id = 'row-remote-address';
-  addressRow.append(cvLabel(t('remote.route.addressTitle'), descNodes(t('remote.route.addressDesc'), shellText('shell.cv.descMore'), detailsOpen.get('more-remote-address') ?? false), 'more-remote-address'), fieldBox(addresses, suggest));
+  const addressRow = cvRow('row-remote-address', t('remote.route.addressTitle'), [descText(t('remote.route.addressDesc'))],
+    addresses, ...(shown === 'tailscale' ? [suggest] : []));
   const name = draftInput('remote-host-name', 'name', settings.hostName, t('remote.route.namePlaceholder'));
-  const nameRow = node('div', 'sp-row sp-stack');
-  nameRow.id = 'row-remote-name';
-  nameRow.append(cvLabel(t('remote.route.nameTitle'), [descText(t('remote.route.nameDesc'))]), fieldBox(name));
+  const nameRow = cvRow('row-remote-name', t('remote.route.nameTitle'), [descText(t('remote.route.nameDesc'))], name);
   const saveRow = node('div', 'sp-row');
   saveRow.id = 'row-remote-route-save';
-  const saveSide = node('div', 'lair-setup-side');
+  const saveSide = node('div', 'cv-side');
   saveSide.append(button(t('remote.route.save'), () => { void saveRoute(); }, { primary: true, disabled: locked, role: 'save-route' }));
   saveRow.append(saveSide);
-  const serve = suggestion?.serveCommand ?? tailscaleServeCommand(settings.tailscale.port);
+  const addressCard = cvCard(addressRow, nameRow, ...webAddressRows(web), saveRow);
+  addressCard.id = 'remote-route-card';
+  const picker = cvRow('row-remote-route-pick', t('remote.route.path'), [descText(t(ROUTE_DESC_KEY[shown]))], routePicker(shown));
+  const guide = cvSection('cv-h-remote-wizard', t('remote.wizard.title'), cvCard(picker, ...wizardRows(wizardDeps, shown)));
+  const extra = shown === 'ssh' ? sshKeysSection(wizardDeps) : shown === 'cloudflare' ? cloudflareSection(wizardDeps) : null;
+  return [
+    guide,
+    shown === 'tailscale' ? tailscaleSection(value) : externalSection(value, shown),
+    ...(extra ? [extra] : []),
+    portsSection(value),
+    cvSection('cv-h-remote-route-address', shellText('shell.remoteRoute.sectionAddress'), addressCard),
+    cvSection('cv-h-remote-route-password', t('remote.pw.title'), cvCard(...passwordRows(value))),
+  ];
+}
+
+function tailscaleSection(value: RemoteStatus): HTMLElement {
+  const settings = value.settings;
+  const tsSwitch = switchInput('remote-ts-toggle', t('remote.route.tsTitle'), settings.tailscale.enabled, value.controlLocked,
+    checked => { void run({ kind: 'save-settings', settings: { tailscale: { enabled: checked } } }); });
+  const tsRow = cvRow('row-remote-tailscale', t('remote.route.tsTitle'), [descText(t('remote.route.tsDesc'))], tsSwitch);
+  const serve = tailscaleServeCommand(settings.tailscale.port, settings.tailscale.servePort);
   const command = node('div', 'rs-command');
   command.append(node('code', 'rs-command-text', serve), button(t('remote.route.copyCommand'), () => { void window.lair.copyText(serve).then(() => toast(t('remote.route.commandCopied'), 2500)); }, { role: 'copy-command' }));
-  const more = details('more-remote-route', t('remote.route.moreTitle'), [
-    line(t('remote.route.moreDesc', { port: settings.tailscale.port })),
-    command,
-    ...(suggestion?.tailscaleProblem ? [line(suggestion.tailscaleProblem, t('remote.tailscale'))] : []),
-  ]);
+  const manual = commandRow(command, t('remote.route.command'));
+  manual.id = 'more-remote-route';
+  if (suggestion?.tailscaleProblem) manual.append(descText(suggestion.tailscaleProblem));
+  return cvSection('cv-h-remote-route-guide', t('remote.route.pickTailscale'), cvCard(tsRow, tsServeRow(tsServeDeps), manual));
+}
+
+function externalSection(value: RemoteStatus, cfShown: CloudflareVia): HTMLElement {
+  const settings = value.settings;
+  const locked = value.controlLocked;
   const via = settings.cloudflare.via ?? 'cloudflare';
-  const shown = routeViewNow(settings);
-  // Active guide for the Cloudflare family (SSH, Cloudflare or custom HTTPS server). Keep the saved type for Tailscale guidance. This value alone saves nothing.
-  const cfShown: CloudflareVia = shown === 'tailscale' ? via : shown;
   // To enable a Cloudflare family method differing from the saved route type, first change type using the same confirmation and save.
   // For SSH that save enables the route and stores web origins, completing the action. For an unchanged type use the existing enable save.
   const cfSwitch = switchInput('remote-cf-toggle', t(ROUTE_USE_KEY[cfShown]), settings.cloudflare.enabled && via === cfShown, locked, (checked, box) => {
@@ -1320,22 +1322,6 @@ function routeBody(value: RemoteStatus, web: WebView): Node[] {
       await run({ kind: 'save-settings', settings: { cloudflare: { enabled: true }, ...(cfShown === 'ssh' ? { web: { bindings: webBindingsForSsh(settings, true) } } : {}) } });
     })();
   });
-  // Keep the hidden route type selector aligned with the chosen method. Only the enable action above and changeCloudflareVia save it.
-  const viaPick = node('select', 'lair-input lair-auto-compact');
-  viaPick.id = 'remote-cf-via';
-  viaPick.setAttribute('aria-label', t('remote.route.viaAria'));
-  for (const [optionValue, label] of [['cloudflare', t('remote.route.viaCloudflare')], ['proxy', t('remote.route.viaProxy')], ['ssh', t('remote.route.viaSsh')]] as const) {
-    const option = node('option', '', label);
-    option.value = optionValue;
-    viaPick.append(option);
-  }
-  viaPick.value = cfShown;
-  viaPick.disabled = busy || locked;
-  viaPick.addEventListener('change', () => { void changeCloudflareVia(settings, viaPick.value as CloudflareVia, viaPick); });
-  const viaHold = node('div');
-  viaHold.id = 'row-remote-cf-via';
-  viaHold.hidden = true;
-  viaHold.append(viaPick);
   const external = settings.addresses.map(item => { try { return new URL(item).hostname; } catch { return ''; } }).find(host => host && !host.toLowerCase().endsWith('.ts.net'));
   const guide = routeGuide({ tailscalePort: settings.tailscale.port, externalPort: settings.cloudflare.port,
     placeholders: { tunnelName: t('remote.route.ph.tunnelName'), credentials: t('remote.route.ph.credentials'), certificate: t('remote.route.ph.certificate'), privateKey: t('remote.route.ph.privateKey'),
@@ -1343,53 +1329,35 @@ function routeBody(value: RemoteStatus, web: WebView): Node[] {
     ...(external ? { address: external } : {}) });
   // Enable row for the selected method. All three share row-remote-cf and vary only the name and description.
   const cfRow = cvRow('row-remote-cf', t(ROUTE_USE_KEY[cfShown]), [descText(t('remote.route.cfSwitchDesc', { port: settings.cloudflare.port }))], cfSwitch);
-  const cfOn = settings.cloudflare.enabled && via === cfShown;
   const sshLines = [
     line(t('remote.route.sshServer')),
     line(t('remote.route.sshCommand', { port: settings.cloudflare.port })),
-    commandBlock(guide.ssh.command, t('remote.route.copyCommand'), 'copy-ssh', t('remote.route.commandCopied')),
+    commandRow(commandBlock(guide.ssh.command, t('remote.route.copyCommand'), 'copy-ssh', t('remote.route.commandCopied'))),
     line(t('remote.route.sshNot47881', { port: settings.tailscale.port })),
     line(t('remote.route.sshAppAddress')),
-    commandBlock(guide.ssh.appAddress, t('remote.web.copyAddress'), 'copy-ssh-app', t('remote.web.copiedAddress')),
+    commandRow(commandBlock(guide.ssh.appAddress, t('remote.web.copyAddress'), 'copy-ssh-app', t('remote.web.copiedAddress'))),
     line(t('remote.route.sshWebAddress')),
-    commandBlock(guide.ssh.webAddress, t('remote.web.copyAddress'), 'copy-ssh-web', t('remote.web.copiedAddress')),
+    commandRow(commandBlock(guide.ssh.webAddress, t('remote.web.copyAddress'), 'copy-ssh-web', t('remote.web.copiedAddress'))),
     line(t('remote.route.sshCode')),
   ];
   const cloudflareLines = [
     line(t('remote.route.cfExample')),
-    commandBlock(guide.cloudflared, t('remote.route.copyExample'), 'copy-cloudflared', t('remote.route.cfCopied')),
+    commandRow(commandBlock(guide.cloudflared, t('remote.route.copyExample'), 'copy-cloudflared', t('remote.route.cfCopied'))),
     line(t('remote.route.accessNote')),
   ];
   const proxyLines = [
     ...guide.notes.map((note, index) => line(wireLocal(guide.notesI18n[index], note))),
     line(t('remote.route.caddyExample')),
-    commandBlock(guide.caddy, t('remote.route.copyCaddy'), 'copy-caddy', t('remote.route.caddyCopied')),
+    commandRow(commandBlock(guide.caddy, t('remote.route.copyCaddy'), 'copy-caddy', t('remote.route.caddyCopied'))),
     line(t('remote.route.nginxExample')),
-    commandBlock(guide.nginx, t('remote.route.copyNginx'), 'copy-nginx', t('remote.route.nginxCopied')),
+    commandRow(commandBlock(guide.nginx, t('remote.route.copyNginx'), 'copy-nginx', t('remote.route.nginxCopied'))),
   ];
-  // Show guidance and enable controls only for the selected method. Expand guidance under its name while disabled.
-  const guideSection = shown === 'tailscale'
-    ? cvSection('cv-h-remote-route-guide', t('remote.route.pickTailscale'), cvCard(tsRow, tsServeRow(tsServeDeps)), more)
-    : cvSection('cv-h-remote-route-guide', t(ROUTE_PICK_KEY[shown]), cvCard(cfRow, viaHold),
-      details(shown === 'proxy' ? 'more-remote-proxy' : 'more-remote-cloudflare', t('remote.route.guideTitle'), shown === 'ssh' ? sshLines : shown === 'proxy' ? proxyLines : cloudflareLines, !cfOn));
-  const addressCard = cvCard(addressRow, nameRow, saveRow);
-  addressCard.id = 'remote-route-card';
-  // Group address, name, access password and web address under manual setup. Preserve row IDs so search and guidance expand the section via revealRow.
-  const manual = details('more-remote-manual', t('remote.route.manualTitle'), [
-    cvSection('cv-h-remote-route-address', shellText('shell.remoteRoute.sectionAddress'), addressCard),
-    cvSection('cv-h-remote-route-password', t('remote.pw.title'), cvCard(...passwordRows(value))),
-    ...webAddressCard(web),
-  ], Boolean(shownPassword));
-  // Put the wizard first. Move existing route type, guidance cards and addresses unchanged into Details alongside SSH device keys for SSH routes.
-  const keys = sshKeysSection(wizardDeps, via === 'ssh' && settings.cloudflare.enabled);
-  const cloudflare = cloudflareSection(wizardDeps);
-  const wizard = wizardSection(wizardDeps);
-  const allMore = details('more-remote-route-all', t('remote.wizard.more'), [...(inlineWizard() ? [] : [wizard]), routePicker(settings, shown), guideSection, portsSection(value), manual, ...(keys ? [keys] : []), ...(cloudflare ? [cloudflare] : [])]);
-  return [...nearbyRows(value), intentSection(intentDeps), ...(inlineWizard() ? [wizard] : []), allMore];
+  const lines = cfShown === 'ssh' ? sshLines : cfShown === 'proxy' ? proxyLines : cloudflareLines;
+  const instructions = fold(`more-remote-${cfShown}`, t('remote.route.guideTitle'), lines);
+  return cvSection('cv-h-remote-route-guide', t(ROUTE_PICK_KEY[cfShown]), cvCard(cfRow, instructions));
 }
 
-type CloudflareVia = 'cloudflare' | 'proxy' | 'ssh';
-type RouteView = 'tailscale' | CloudflareVia;
+type CloudflareVia = Exclude<RouteView, 'tailscale'>;
 const ROUTE_VIEWS: readonly RouteView[] = ['tailscale', 'ssh', 'cloudflare', 'proxy'];
 const ROUTE_PICK_KEY = { tailscale: 'remote.route.pickTailscale', ssh: 'remote.route.pickSsh', cloudflare: 'remote.route.pickCloudflare', proxy: 'remote.route.pickProxy' } as const;
 const ROUTE_DESC_KEY = { tailscale: 'remote.route.pickTailscaleDesc', ssh: 'remote.route.pickSshDesc', cloudflare: 'remote.route.pickCloudflareDesc', proxy: 'remote.route.pickProxyDesc' } as const;
@@ -1399,115 +1367,100 @@ const PASSWORD_SHOWN_KEY = { ssh: 'remote.pw.shownOnceSsh', cloudflare: 'remote.
 const PASSWORD_NONE_KEY = { ssh: 'remote.pw.noneSsh', cloudflare: 'remote.pw.none', proxy: 'remote.pw.noneProxy' } as const;
 const PASSWORD_CLEAR_BODY_KEY = { ssh: 'remote.pw.clearBodySsh', cloudflare: 'remote.pw.clearBody', proxy: 'remote.pw.clearBodyProxy' } as const;
 
-/**
- * Select only which connection guide to display below without saving. Storage tracks Tailscale and the Cloudflare family separately.
- * If unset prefer enabled Tailscale, then the enabled Cloudflare family type, otherwise tailscale.
- */
-let routeView: RouteView | null = null;
-function routeViewNow(settings: RemoteStatus['settings']): RouteView {
-  if (routeView) return routeView;
-  if (settings.tailscale.enabled) return 'tailscale';
-  return settings.cloudflare.enabled ? settings.cloudflare.via ?? 'cloudflare' : 'tailscale';
-}
-
 function chooseRouteView(next: RouteView): void {
-  routeView = next;
+  if (wizardRunning()) return;
+  if (next !== 'tailscale' && tsWaitKindOf('serve')) stopTsWait('serve');
+  selectRoute(next);
   renderRemoteSettings();
   document.getElementById(`remote-route-pick-${next}`)?.focus({ preventScroll: true });
 }
 
 /** When the next step targets row-remote-tailscale, select its guide before opening. Defer one turn during a press to allow redraw. */
 function openTailscaleGuide(): void {
-  if (status && routeViewNow(status.settings) !== 'tailscale') { routeView = 'tailscale'; renderRemoteSettings(); }
+  if (wizardRunning()) { revealSetting({ page: 'remote', row: 'remote-route-pick' }); return; }
+  chooseRouteView('tailscale');
   setTimeout(() => revealSetting({ page: 'remote', row: 'row-remote-tailscale' }), 0);
 }
 
-/**
- * Reuse the route type selector's confirmation and request. Return true on save or false on cancellation, busy rejection or failure.
- * Switching to SSH enables the route and saves ssh-tagged localhost and 127.0.0.1 web origins. Remove SSH origins for other types.
- * When the hidden selector supplies field, reset it to the saved value on cancellation or failure.
- */
-async function changeCloudflareVia(settings: RemoteStatus['settings'], next: CloudflareVia, field?: HTMLSelectElement, confirmed = false): Promise<boolean> {
+function confirmRouteChange(next: CloudflareVia): Promise<boolean> {
+  return confirmDialog({ title: t('remote.route.viaTitle'), body: next === 'ssh' ? `${t('remote.route.viaBody')}\n${t('remote.route.sshBody')}` : t('remote.route.viaBody'), confirmLabel: t('remote.route.viaConfirm') });
+}
+
+async function changeCloudflareVia(settings: RemoteStatus['settings'], next: CloudflareVia): Promise<boolean> {
   const via = settings.cloudflare.via ?? 'cloudflare';
-  // confirmed indicates consent via Start on the explanatory wizard card. Skip only confirmation and save as usual.
-  const ok = confirmed || await confirmDialog({ title: t('remote.route.viaTitle'), body: next === 'ssh' ? `${t('remote.route.viaBody')}\n${t('remote.route.sshBody')}` : t('remote.route.viaBody'), confirmLabel: t('remote.route.viaConfirm') });
+  if (via !== next && !(await confirmRouteChange(next))) return false;
   const change = next === 'ssh'
     ? { cloudflare: { via: next, enabled: true }, web: { bindings: webBindingsForSsh(settings, true) } }
     : { cloudflare: { via: next }, ...(via === 'ssh' ? { web: { bindings: webBindingsForSsh(settings, false) } } : {}) };
-  // The selection is final on change. Once confirmed, mark for immediate redraw even with focus.
-  if (ok && field) field.dataset.settled = '1';
-  const saved = ok ? await run({ kind: 'save-settings', settings: change }) : null;
-  if (!saved && field) field.value = status?.settings.cloudflare.via ?? 'cloudflare';
+  const saved = await run({ kind: 'save-settings', settings: change });
   return Boolean(saved);
 }
 
 /**
- * Save the wizard Cloudflare route without a dialog. Enable type cloudflare and add https://<host> if absent, preserving other addresses.
+ * Confirm any change from another external route. Enable type cloudflare and add https://<host> if absent, preserving other addresses.
  * Remove SSH web origins when switching from SSH as in changeCloudflareVia. Return true on save.
  */
 async function saveCloudflareRoute(settings: RemoteStatus['settings'], address: string): Promise<boolean> {
   const via = settings.cloudflare.via ?? 'cloudflare';
+  if (via !== 'cloudflare' && !(await confirmRouteChange('cloudflare'))) return false;
   const addresses = settings.addresses.includes(address) ? settings.addresses : [...settings.addresses, address];
   const result = await run({ kind: 'save-settings', settings: { cloudflare: { via: 'cloudflare', enabled: true }, addresses, ...(via === 'ssh' ? { web: { bindings: webBindingsForSsh(settings, false) } } : {}) } });
   return Boolean(result);
 }
 
-/** Four equal-height method cards with one Tab stop and arrow, Home and End navigation. Mark the currently saved method as enabled. */
-function routePicker(settings: RemoteStatus['settings'], shown: RouteView): HTMLElement {
-  const via = settings.cloudflare.via ?? 'cloudflare';
-  const on = (id: RouteView) => id === 'tailscale' ? settings.tailscale.enabled : settings.cloudflare.enabled && via === id;
-  const group = node('div', 'sp-seg ux-seg rs-route-pick');
-  group.id = 'remote-route-pick';
+/** One tab stop per group, with wrapping arrow keys and Home/End navigation. */
+function segmented<T extends string>(id: string, label: string, choices: readonly T[], selected: T,
+  name: (choice: T) => string, choose: (choice: T) => void, disabled: boolean): HTMLElement {
+  const group = node('div', 'sp-seg ux-seg');
+  group.id = id;
   group.setAttribute('role', 'radiogroup');
-  group.setAttribute('aria-label', t('remote.route.pickAria'));
-  for (const id of ROUTE_VIEWS) {
-    const choice = node('button', `se-opt rs-route-opt${id === shown ? ' active' : ''}`);
+  group.setAttribute('aria-label', label);
+  for (const value of choices) {
+    const active = value === selected;
+    const choice = node('button', `se-opt${active ? ' active' : ''}`, name(value));
     choice.type = 'button';
-    choice.id = `remote-route-pick-${id}`;
+    choice.id = `${id}-${value}`;
     choice.setAttribute('role', 'radio');
-    choice.setAttribute('aria-checked', String(id === shown));
-    choice.tabIndex = id === shown ? 0 : -1;
-    const head = node('span', 'rs-route-opt-head');
-    head.append(node('span', 'rs-route-opt-title', t(ROUTE_PICK_KEY[id])));
-    if (id === 'tailscale') head.append(node('span', 'rs-route-opt-chip', t('remote.route.recommended')));
-    if (on(id)) head.append(node('span', 'rs-route-opt-chip is-on', t('remote.check.on')));
-    choice.append(head, node('span', 'rs-route-opt-desc', t(ROUTE_DESC_KEY[id])));
-    choice.addEventListener('click', () => chooseRouteView(id));
+    choice.setAttribute('aria-checked', String(active));
+    choice.setAttribute('aria-pressed', String(active));
+    choice.tabIndex = active ? 0 : -1;
+    choice.disabled = disabled;
+    choice.addEventListener('click', () => choose(value));
     group.append(choice);
   }
   group.addEventListener('keydown', event => {
-    const at = ROUTE_VIEWS.indexOf(shown);
+    const at = choices.indexOf(selected);
     const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-    const next = step ? ROUTE_VIEWS[(at + step + ROUTE_VIEWS.length) % ROUTE_VIEWS.length] : event.key === 'Home' ? ROUTE_VIEWS[0] : event.key === 'End' ? ROUTE_VIEWS[ROUTE_VIEWS.length - 1] : undefined;
-    if (!next) return;
+    const next = step ? choices[(at + step + choices.length) % choices.length] : event.key === 'Home' ? choices[0] : event.key === 'End' ? choices[choices.length - 1] : undefined;
+    if (!next || disabled) return;
     event.preventDefault();
-    chooseRouteView(next);
+    choose(next);
+    el(`${id}-${next}`)?.focus({ preventScroll: true });
   });
   return group;
 }
 
-/** Browser access guidance with address and copy per usable web origin. Omit the card when unavailable and add a warning line for failures. */
-function webAddressCard(web: WebView): HTMLElement[] {
-  const { origins, note } = web;
-  const warn = note ? node('p', 'sp-desc lair-wrap share-warn is-warn', note) : null;
-  if (!origins.length) {
-    if (!warn) return [];
-    const only = cvSection('cv-h-remote-web', t('remote.web.openTitle'), warn);
-    only.id = 'row-remote-web';
-    return [only];
-  }
-  const card = node('div', 'sp-card cv-card');
-  for (const origin of origins) {
+function routePicker(shown: RouteView): HTMLElement {
+  return segmented('remote-route-pick', t('remote.route.pickAria'), ROUTE_VIEWS, shown,
+    id => id === 'ssh' ? t('remote.wizard.pickSsh') : id === 'cloudflare' ? t('remote.cloudflare') : t(ROUTE_PICK_KEY[id]),
+    chooseRouteView, wizardRunning());
+}
+
+/** Keep browser addresses, warnings and copy actions with the other addresses. */
+function webAddressRows(web: WebView): HTMLElement[] {
+  if (!web.origins.length && !web.note) return [];
+  const desc = web.origins.length ? [descText(t('remote.web.openDesc'))] : [];
+  if (web.note) desc.push(node('span', 'sp-desc lair-wrap share-warn is-warn', web.note));
+  const row = cvRow('row-remote-web', t('remote.web.openTitle'), desc);
+  for (const origin of web.origins) {
     const url = webOpenUrl(origin);
-    const command = node('div', 'rs-command');
-    command.append(node('code', 'rs-command-text', url), button(t('remote.web.copyAddress'), () => { void window.lair.copyText(url).then(() => toast(t('remote.web.copiedAddress'), 2500)); }, { role: `copy-web-${origin}` }));
-    const entry = node('div', 'sp-row rs-web-row');
-    entry.append(command);
-    card.append(entry);
+    const command = node('div', 'rs-command cv-below');
+    command.append(node('code', 'rs-command-text', url), button(t('remote.web.copyAddress'), () => {
+      void window.lair.copyText(url).then(() => toast(t('remote.web.copiedAddress'), 2500));
+    }, { role: `copy-web-${origin}` }));
+    row.append(command);
   }
-  const section = cvSection('cv-h-remote-web', t('remote.web.openTitle'), node('p', 'cv-section-desc', t('remote.web.openDesc')), ...(warn ? [warn] : []), card);
-  section.id = 'row-remote-web';
-  return [section];
+  return [row];
 }
 
 // ---------------------------------------------------------------------------
@@ -1532,23 +1485,18 @@ function screenBody(value: RemoteStatus): Node[] {
       ...(screen.screenPermission !== 'granted' ? [button(t('remote.screen.openRecording'), () => { void run({ kind: 'screen-permission', which: 'screen' }); }, { role: 'perm-screen' })] : []),
       ...(!screen.inputPermission ? [button(t('remote.screen.openAccessibility'), () => { void run({ kind: 'screen-permission', which: 'input' }); }, { role: 'perm-input' })] : [])));
   }
-  const viewerRow = node('div', 'sp-row');
+  const viewerRow = screen.viewer
+    ? cvRow('row-remote-viewer', t('remote.screen.viewerOn', { name: screen.viewer }), [],
+      button(t('remote.screen.kick'), () => { void run({ kind: 'screen-kick' }, t('remote.screen.kicked')); }, { danger: true, role: 'screen-kick' }))
+    : emptyRow();
   viewerRow.id = 'row-remote-viewer';
-  const viewerLabel = node('div', 'sp-label');
-  viewerLabel.append(node('span', 'cv-desc', screen.viewer ? t('remote.screen.viewerOn', { name: screen.viewer }) : t('remote.screen.viewerNone')));
-  viewerRow.append(viewerLabel);
-  if (screen.viewer) {
-    const viewerSide = node('div', 'lair-setup-side');
-    viewerSide.append(button(t('remote.screen.kick'), () => { void run({ kind: 'screen-kick' }, t('remote.screen.kicked')); }, { danger: true, role: 'screen-kick' }));
-    viewerRow.append(viewerSide);
-  }
   return [
     cvSection('cv-h-remote-screen-allow', shellText('shell.remoteScreen.sectionAllow'), cvCard(...allowRows)),
     cvSection('cv-h-remote-viewer', t('remote.screen.viewerTitle'), cvCard(viewerRow)),
-    details('more-remote-screen', t('remote.screen.moreTitle'), [
+    foldSection(fold('more-remote-screen', t('remote.screen.moreTitle'), [
       line(t('remote.screen.moreBlocked')),
       line(t('remote.screen.moreOne')),
-    ]),
+    ])),
   ];
 }
 
@@ -1561,23 +1509,26 @@ function keepBody(value: RemoteStatus): Node[] {
   const keepRows: HTMLElement[] = [];
   if (env.loginMethod !== 'none') {
     keepRows.push(cvRow('row-remote-login', t('remote.keep.loginTitle'),
-      [descText(mac() ? `${t('remote.keep.loginMac')}${env.launchedByAgent ? t('remote.keep.loginAgent') : ''}` : t('remote.keep.loginOther'))],
+      mac() ? [descText(t('remote.keep.loginMac'))] : [],
       switchInput('remote-login-toggle', t('remote.keep.loginTitle'), env.openAtLogin, false, checked => { void run({ kind: 'host-options', openAtLogin: checked }, checked ? t('remote.keep.loginOn') : t('remote.keep.loginOff')); })));
   }
   const blocking = env.blocking === 'display' ? t('remote.keep.blockDisplay') : env.blocking === 'system' ? t('remote.keep.blockSystem') : '';
-  keepRows.push(cvRow('row-remote-sleep', t('remote.keep.sleepTitle'), [descText(t('remote.keep.sleepDesc', { blocking }))],
+  keepRows.push(cvRow('row-remote-sleep', t('remote.keep.sleepTitle'), [],
     switchInput('remote-sleep-toggle', t('remote.keep.sleepTitle'), env.preventSleep, false, checked => { void run({ kind: 'host-options', preventSleep: checked }); })));
   const state = (entry: 'on' | 'off' | 'unknown') => entry === 'on' ? t('remote.keep.on') : entry === 'off' ? t('remote.keep.off') : t('remote.keep.unknown');
-  let restart: { desc: string; tag: HTMLElement };
+  let restart: { desc: string; tag: HTMLElement; ok?: boolean };
   if (mac()) {
     const ready = env.fileVault === 'off' && env.autoLogin === 'on';
     const unknown = env.fileVault === 'unknown' || env.autoLogin === 'unknown';
     restart = { desc: `${t('remote.keep.autoLoginMac', { fileVault: state(env.fileVault), autoLogin: state(env.autoLogin) })}${ready && !env.openAtLogin ? t('remote.keep.enableLogin') : ''}`,
+      ok: ready && env.openAtLogin,
       tag: ready ? badge(t('remote.keep.unattended'), 'ok') : unknown ? badge(t('remote.keep.unknown'), 'muted') : badge(t('remote.keep.needLogin'), 'warn') };
   } else if (window.lair.platform === 'win32') {
-    restart = { desc: t('remote.keep.autoLogonWin', { autoLogin: state(env.autoLogin) }), tag: env.autoLogin === 'on' ? badge(t('remote.keep.unattended'), 'ok') : env.autoLogin === 'off' ? badge(t('remote.keep.needLogin'), 'warn') : badge(t('remote.keep.unknown'), 'muted') };
+    restart = { desc: t('remote.keep.autoLogonWin', { autoLogin: state(env.autoLogin) }), ok: env.autoLogin === 'on', tag: env.autoLogin === 'on' ? badge(t('remote.keep.unattended'), 'ok') : env.autoLogin === 'off' ? badge(t('remote.keep.needLogin'), 'warn') : badge(t('remote.keep.unknown'), 'muted') };
   } else restart = { desc: t('remote.keep.cannotCheck'), tag: badge(t('remote.keep.unknown'), 'muted') };
-  keepRows.push(cvRow('row-remote-restart', t('remote.keep.restartTitle'), [descText(restart.desc)], restart.tag));
+  restart.tag.title = restart.desc;
+  // Say why in the row when it will not come back by itself; a tooltip alone cannot be read on touch screens.
+  keepRows.push(cvRow('row-remote-restart', t('remote.keep.restartTitle'), restart.ok ? [] : [descText(restart.desc)], restart.tag));
   const notes = mac()
     ? [line(t('remote.keep.macAgent'), t('remote.keep.macLabel')),
       line(t('remote.keep.macFileVault'), t('remote.keep.restartLabel'))]
@@ -1586,22 +1537,18 @@ function keepBody(value: RemoteStatus): Node[] {
       : env.loginMethod === 'xdg-autostart'
         ? [line(t('remote.keep.linuxXdg'), t('remote.keep.linuxLabel')), line(t('remote.keep.linuxRestart'))]
         : [line(t('remote.keep.otherOs'))];
-  return [cvSection('cv-h-remote-keep', shellText('shell.remoteKeep.sectionUnattended'), cvCard(...keepRows), details('more-remote-keep', t('remote.keep.moreTitle'), [...notes, line(t('remote.keep.moreNote'))]))];
+  if (mac() && env.launchedByAgent) notes.push(line(t('remote.keep.loginAgent').trim()));
+  if (blocking) notes.push(line(blocking.trim(), t('remote.keep.sleepTitle')));
+  return [
+    cvSection('cv-h-remote-keep', shellText('shell.remoteKeep.sectionUnattended'), cvCard(...keepRows)),
+    foldSection(fold('more-remote-keep', t('remote.keep.moreTitle'), [...notes, line(t('remote.keep.moreNote'))])),
+  ];
 }
 
 /** Phone notification settings appear under Notifications. Render here because the value belongs to remote access settings. */
 function phoneRowBody(value: RemoteStatus): Node[] {
-  const wasOpen = el('row-phone-push')?.querySelector('details')?.open ?? false;
-  const label = node('div', 'sp-label');
-  const desc = node('span', 'cv-desc');
-  desc.append(...descNodes(t('remote.phone.pushDesc'), shellText('shell.cv.descMore'), wasOpen));
-  // Give details an id so paint can restore focus to the help summary via focusMark after redraw.
-  const more = desc.querySelector('details');
-  if (more) more.id = 'more-phone-push';
-  const name = node('span', 'cv-name');
-  name.append(node('span', '', t('remote.phone.pushTitle')));
-  label.append(name, desc);
-  const side = node('div', 'lair-setup-side');
+  const label = cvLabel(t('remote.phone.pushTitle'), [descText(t('remote.phone.pushDesc'))]);
+  const side = node('div', 'cv-side');
   side.append(switchInput('remote-push-toggle', t('remote.phone.pushTitle'), value.settings.push?.enabled !== false, false, checked => { void savePush(checked); }));
   return [label, side];
 }
@@ -1777,14 +1724,8 @@ function nearbyRows(value: RemoteStatus): HTMLElement[] {
       button(t('remote.near.deny'), () => answer(false)), button(t('remote.near.allow'), () => answer(true), { primary: true, disabled: value.controlLocked })));
   }
   if (nearby.length) {
-    const label = node('label', 'sp-row');
-    const check = node('input');
-    check.type = 'checkbox';
-    check.checked = bothWays;
-    check.disabled = !!pendingAddress;
-    check.onchange = () => { bothWays = check.checked; };
-    label.append(check, t('remote.connect.reverseLabel'));
-    rows.push(label, node('p', 'sp-desc lair-wrap', t('remote.connect.reverseWarning')));
+    rows.push(cvRow('row-remote-near-reverse', t('remote.connect.reverseLabel'), [descText(t('remote.connect.ownOnly'))],
+      switchInput('remote-near-reverse', t('remote.connect.reverseLabel'), bothWays, !!pendingAddress, checked => { bothWays = checked; })));
   }
   for (const peer of nearby) {
     const failed = failedAddress === peer.address;
@@ -1821,7 +1762,7 @@ function nearbyRows(value: RemoteStatus): HTMLElement[] {
   rows.push(cvRow('remote-qr', t('remote.near.qr'), scanning ? [preview] : [], camera));
   rows.push(cvRow('remote-short', t('remote.near.short'), scanError ? [descText(scanError)] : [], entry,
     button(t('remote.near.connect'), () => void findByNumber(), { disabled: !!pendingAddress })));
-  return [cvCard(...rows)];
+  return rows;
 }
 
 let remotePageShown = false;
@@ -1829,7 +1770,9 @@ let remotePageShown = false;
 /** Run on each settings render. Rebuild only groups whose state changed. */
 export function renderRemoteSettings(force = false): void {
   renderHosts(force);
-  renderConnectCard(force);
+  // A host status update must not replace a field during typing or IME composition.
+  // Direct edits still request a forced render in their input handlers.
+  renderConnectCard(force && !typingField(document.activeElement));
   if (remoteWindow()) { renderGuestCard(); renderDeviceRemote(); return; }
   if (!status) return;
   const value = status;
@@ -1858,7 +1801,7 @@ export function renderRemoteSettings(force = false): void {
   const nextSection = el('remote-next-section');
   if (nextSection && nextSection.hidden !== !next.length) { if (pressing) behind = true; else nextSection.hidden = !next.length; }
   paint('next', el('remote-next'), JSON.stringify([next.map(entry => [entry.role, entry.title, entry.desc]), busy]), () => next.map(nextItem), force);
-  paint('overview-more', el('remote-overview-more'), JSON.stringify([value.settings, value.listening, current]), () => overviewMore(value, current), force);
+  paint('overview-more', el('remote-overview-more'), JSON.stringify([value.settings, value.listening, value.lastAccess, current]), () => overviewMore(value, current), force);
   // Compute usable addresses and guidance once for fingerprinting and rendering.
   const pair = pairView(value);
   const web = webView(value);
@@ -1868,9 +1811,13 @@ export function renderRemoteSettings(force = false): void {
   paint('devices', el('remote-device-slot'), JSON.stringify([value.state, value.blocked, value.controlLocked, value.devices, busy]), () => devicesBody(value), force);
   // Apply remote screen lock immediately to a focused permission field even if list rendering is deferred. Redraw the list to release it after unlock.
   if (value.controlLocked) for (const select of Array.from(document.querySelectorAll<HTMLSelectElement>('#remote-device-slot select[data-role^="perm-"]'))) select.disabled = true;
-  paint('route', el('remote-route-body'), JSON.stringify([value.settings, value.controlLocked, suggestion, current, checking, busy, value.password, shownPassword, value.webOrigins, value.state, value.blocked, web, tsServeKey(), routeView, wizardKey(), value.pairing, value.requests, nearby, scanning, scanError]), () => {
+  paint('nearby', el('remote-route-body'), JSON.stringify([value.controlLocked, value.requests, nearby, scanning, scanError,
+    pendingAddress, failedAddress, nearError, busy, connecting, wizardRunning()]),
+    () => [cvCard(...nearbyRows(value), ...intentRows(intentDeps))], force);
+  paint('route', el('remote-advanced-body'), JSON.stringify([value.settings, value.controlLocked, suggestion, busy, value.password,
+    shownPassword, value.webOrigins, value.state, value.blocked, web, tsServeKey(), wizardKey(), value.pairing]), () => {
     // Close context menus opened here before rebuilding to avoid retaining menus attached to old rows.
-    const routeSlot = el('remote-route-body');
+    const routeSlot = el('remote-advanced-body');
     if (routeSlot) closeContextMenuIn(routeSlot);
     return routeBody(value, web);
   }, force);
@@ -1971,10 +1918,72 @@ function wireCommon(): void {
   }
 }
 
+/** Page sections stay in the shell. Only the contents of each slot are repainted. */
+function setupRemoteSections(): void {
+  const door = el('row-remote-door');
+  door?.classList.add('sp-row');
+  door?.classList.remove('rs-hero-row');
+  door?.querySelector('.sp-label')?.classList.remove('rs-hero-text');
+  door?.querySelector('.sp-label > span')?.classList.add('cv-name');
+  el('remote-state')?.classList.add('cv-desc');
+  for (const id of ['remote-hero-icon', 'remote-badge']) {
+    const mark = el(id);
+    if (mark) { mark.hidden = true; mark.className = ''; }
+  }
+  el('row-remote-outside')?.querySelector('[data-cv-desc]')?.remove();
+
+  // The device instructions now share the pairing card, including when access is off.
+  el('more-remote-pair')?.remove();
+  const overview = fold('more-remote-overview', t('remote.check.details'), []);
+  overview.querySelector('.cv-fold-body')!.id = 'remote-overview-more';
+  el('more-remote-overview')?.remove();
+  el('remote-check-section')?.after(foldSection(overview));
+
+  const advanced = node('details', 'sv-more sv-advanced');
+  advanced.id = 'more-remote-route-all';
+  const summary = node('summary');
+  summary.append(node('span', '', t('remote.wizard.more')), node('span', 'cv-chev'));
+  const body = node('div', 'sv-more-body');
+  body.id = 'remote-advanced-body';
+  advanced.append(summary, body);
+  el('remote-next-section')?.after(advanced);
+}
+
 export function wireRemoteSettings(): void {
   wireCommon();
   wireDeviceMenu();
+  el('row-notify-os')?.querySelector('[data-cv-desc]')?.remove();
+  for (const id of ['row-notify-os', 'row-notify-host', 'row-remote-door', 'row-remote-outside']) {
+    const toggle = el(id)?.querySelector(':scope > label.toggle');
+    if (!toggle) continue;
+    const side = node('div', 'cv-side');
+    toggle.before(side);
+    side.append(toggle);
+  }
   if (remoteWindow()) { wireGuest(); return; }
+  setupRemoteSections();
+  layoutConnectBody();
+  const unregisterActions = registerContextMenu({
+    selector: [
+      '#row-remote-route-pick', '#row-remote-connect-tunnel', '#row-remote-pair-enable', '#row-remote-check-addresses',
+      '#more-remote-route', '#row-remote-wizard-actions', '#row-remote-intent-host', '#row-remote-intent-connect',
+      '#row-remote-near-reverse', '#row-remote-connect-reverse', '#row-remote-revoke-all', '#row-remote-web',
+      '#remote-advanced-body .cv-fold-body .sp-row:has(.rs-command)',
+    ].join(', '),
+    longPress: true,
+    build: row => {
+      const items: MenuItem[] = [];
+      for (const action of Array.from(row.querySelectorAll<HTMLButtonElement | HTMLInputElement>('.cv-side button, .cv-side input[type="checkbox"], .rs-command button'))) {
+        const label = action.getAttribute('aria-label') || action.textContent;
+        if (!label || action.disabled) continue;
+        const checked = action instanceof HTMLInputElement ? action.checked : action.getAttribute('aria-checked');
+        items.push({ label, danger: action.classList.contains('btn-danger'), checked: checked === null ? undefined : checked === true || checked === 'true',
+          run: () => { if (action.isConnected) action.click(); } });
+      }
+      return items.length ? [items] : null;
+    },
+  });
+  window.addEventListener('pagehide', unregisterActions, { once: true });
   const unregisterTsServeMenu = registerTsServeMenu();
   window.addEventListener('pagehide', unregisterTsServeMenu, { once: true });
   // Register the wizard SSH device key row context menu and clean up pending window focus listeners.
@@ -2010,7 +2019,7 @@ export function wireRemoteSettings(): void {
       renderRemoteSettings(true);
     } });
   // Refresh remaining time whenever setup appears at device addition step three. Discard the single-display password when leaving setup.
-  // The access password lives under manual setup in step two.
+  // The access password lives in the advanced section.
   const startPage = document.querySelector<HTMLElement>('#settings-panel .sv-page[data-page="remote"]');
   if (startPage) new MutationObserver(() => { if (startPage.hidden) forgetShownPassword(); else ensurePairClock(); }).observe(startPage, { attributes: true, attributeFilter: ['hidden'] });
   const toggle = el<HTMLInputElement>('remote-toggle');
@@ -2100,6 +2109,30 @@ async function loadHosts(retries = 0): Promise<void> {
 
 /** Whether the connection group is on the startup connection screen. */
 let startHosted = false;
+const localConnectSettings = () => !startHosted && !remoteWindow();
+const connectTunnel = (): typeof form.tunnel => form.tunnel || (localConnectSettings() ? 'tailscale' : '');
+
+/** Keep the original startup and connected-window form when the shared body moves. */
+function layoutConnectBody(): void {
+  const body = el('remote-connect-body');
+  if (!body || remoteWindow()) return;
+  const settings = localConnectSettings();
+  for (const section of Array.from(body.querySelectorAll('.rs-section'))) {
+    section.classList.toggle('cv-section', settings);
+    section.querySelector('.sp-card')?.classList.toggle('cv-card', settings);
+    const title = section.querySelector('h3');
+    if (!title) continue;
+    if (settings && title.parentElement === section) {
+      const head = node('div', 'cv-section-head');
+      title.before(head);
+      head.append(title);
+      title.classList.remove('sp-caption');
+    } else if (!settings && title.parentElement?.classList.contains('cv-section-head')) {
+      title.parentElement.replaceWith(title);
+      title.classList.add('sp-caption');
+    }
+  }
+}
 
 /**
  * While startup connection is visible, place the registered hosts and add host group only there
@@ -2110,15 +2143,16 @@ export function mountConnectBody(slot: HTMLElement | null): void {
   const body = el('remote-connect-body');
   const away = el('remote-connect-away');
   if (!body) return;
-  if (slot) {
-    if (body.parentElement !== slot) slot.append(body);
-    startHosted = true;
-    if (away) away.hidden = false;
-    return;
+  if (slot && body.parentElement !== slot) slot.append(body);
+  if (startHosted === Boolean(slot)) return;
+  startHosted = Boolean(slot);
+  if (away) {
+    if (!slot) away.after(body);
+    away.hidden = startHosted;
   }
-  if (!startHosted) return;
-  startHosted = false;
-  if (away) { away.after(body); away.hidden = true; }
+  layoutConnectBody();
+  renderHosts();
+  renderConnectCard();
 }
 
 /** Whether startup connection has input for Back and Skip confirmations. */
@@ -2239,8 +2273,9 @@ export function switchToHost(entry: Pick<RemoteHostEntry, 'hostId' | 'hostName'>
 
 /** Registered hosts. Each row offers address copying, address editing and local registration removal. */
 function renderHosts(force = false): void {
-  paint('hosts', el('remote-hosts'), JSON.stringify([hosts, hostsLoadFailed, remoteWindow() ? connection?.hostId : null, editingHostId, hostEdit, connecting]), () => {
+  paint('hosts', el('remote-hosts'), JSON.stringify([startHosted, hosts, hostsLoadFailed, remoteWindow() ? connection?.hostId : null, editingHostId, hostEdit, connecting]), () => {
     if (hostsLoadFailed) return [node('div', 'rs-empty', t('remote.hosts.loadFailed'))];
+    if (!hosts.length && localConnectSettings()) return [emptyRow()];
     if (!hosts.length) return [node('div', 'rs-empty', remoteWindow() ? t('remote.hosts.emptyRemote') : t('remote.hosts.empty'))];
     return hosts.flatMap(entry => {
       const sub = t('remote.hosts.sub', { address: entry.address, id: entry.shortId, name: entry.deviceName, time: formatRelativeTime(entry.registeredAt, Date.now(), { inline: true }) });
@@ -2387,7 +2422,7 @@ function setAddress(value: string): void {
 }
 
 function setConnectTunnel(value: '' | 'tailscale' | 'cloudflare'): void {
-  if (form.tunnel === value) return;
+  if (connectTunnel() === value) return;
   form.tunnel = value;
   form.password = '';
   renderConnectCard(true);
@@ -2452,13 +2487,14 @@ async function connect(skipTsGuard = false): Promise<void> {
   const address = guestChannelOrigin(form.address);
   if (!address) { form.message = t('remote.connect.needAddress'); form.failed = true; renderConnectCard(true); return; }
   const tunnel = guestTunnelOfAddress(address);
-  if (!form.code && !tunnel && !form.tunnel) { form.message = t('remote.connect.needTunnel'); form.failed = true; renderConnectCard(true); return; }
-  if (!form.code && form.tunnel && tunnel && form.tunnel !== tunnel) {
-    form.message = t('remote.connect.tunnelMismatch', { address: tunnel === 'tailscale' ? t('remote.tailscale') : t('remote.cloudflare'), picked: form.tunnel === 'tailscale' ? t('remote.tailscale') : t('remote.cloudflare') });
+  const picked = connectTunnel();
+  if (!form.code && !tunnel && !picked) { form.message = t('remote.connect.needTunnel'); form.failed = true; renderConnectCard(true); return; }
+  if (!form.code && picked && tunnel && picked !== tunnel) {
+    form.message = t('remote.connect.tunnelMismatch', { address: tunnel === 'tailscale' ? t('remote.tailscale') : t('remote.cloudflare'), picked: picked === 'tailscale' ? t('remote.tailscale') : t('remote.cloudflare') });
     form.failed = true; renderConnectCard(true); return;
   }
   // Match the displayed fields by preferring the method inferred from the address, then the user-selected method.
-  const tailscale = (tunnel ?? form.tunnel) === 'tailscale';
+  const tailscale = (tunnel ?? picked) === 'tailscale';
   const code = normalizePairCode(form.code);
   if (!code && !tailscale && !normalizePairCode(form.password)) {
     form.message = t('remote.connect.needPassword'); form.failed = true; renderConnectCard(true); return;
@@ -2507,11 +2543,39 @@ async function connect(skipTsGuard = false): Promise<void> {
   }
 }
 
+/** Use the same labeled fields and secret markers in the settings row layout. */
+function connectSettingsPart(part: HTMLElement): HTMLElement {
+  if (part.matches('label.lair-remote-field')) {
+    const name = part.querySelector('.rs-field-label')!;
+    const label = node('span', 'sp-label');
+    label.append(node('span', 'cv-name', name.textContent ?? ''));
+    const side = node('span', 'cv-side');
+    side.append(part.querySelector('input, select')!);
+    part.className = 'sp-row rs-connect-field';
+    part.replaceChildren(label, side);
+  } else if (part instanceof HTMLDetailsElement) {
+    const summary = part.querySelector('summary')!;
+    const body = part.querySelector('.sv-more-body')!;
+    part.className = 'cv-fold';
+    summary.className = 'sp-row';
+    summary.replaceChildren(cvLabel(summary.textContent ?? '', []), node('span', 'cv-chev'));
+    body.className = 'cv-fold-body';
+    for (const child of Array.from(body.children)) connectSettingsPart(child as HTMLElement);
+  } else if (!part.classList.contains('sp-row')) {
+    const row = node('div', 'sp-row');
+    part.classList.add('cv-below');
+    row.append(part);
+    return row;
+  }
+  return part;
+}
+
 /** Redraw the add host form on each input while preserving focus and caret. Defer until release during presses. */
 function renderConnectCard(force = false): void {
   const card = el('remote-connect-card');
   if (!card) return;
-  const key = JSON.stringify([connecting, lastConnected, Boolean(accessId), Boolean(accessSecret), form, remoteWindow() ? connection?.hostName : null, form.tunnel, sshViewKey(), tsWaitKey(), tsFail, connectFail]);
+  const settings = localConnectSettings();
+  const key = JSON.stringify([settings, connecting, lastConnected, Boolean(accessId), Boolean(accessSecret), form, remoteWindow() ? connection?.hostName : null, form.tunnel, sshViewKey(), tsWaitKey(), tsFail, connectFail]);
   if (!force && key === connectKey) return;
   if (pressing) { behind = true; if (force) connectKey = ''; return; }
   if (!force && card.contains(document.activeElement) && typingField(document.activeElement)) return;
@@ -2527,27 +2591,34 @@ function renderConnectCard(force = false): void {
     ? t('remote.connect.introRemote', { name: connection?.hostName ?? t('remote.connect.hostFallback') })
     : t('remote.connect.intro');
   // Hide the address prompt while an SSH link hides the address field.
-  if (!sshLinkTaken()) parts.push(node('p', 'sp-desc lair-wrap rs-form-intro', intro));
+  if (!settings && !sshLinkTaken()) parts.push(node('p', 'sp-desc lair-wrap rs-form-intro', intro));
   const box = node('div', 'lair-remote-form');
   // For SSH links replace method, address, previous route fields and manual input with SSH steps for target, fingerprint and password.
   const linked = sshLinkTaken();
   const sshSteps = sshStepNodes(() => { void connect(); }, () => renderConnectCard(true), () => { form.message = ''; form.failed = false; });
-  const nameField = field('remote-connect-name', t('remote.connect.nameField'), 'text', t('remote.connect.namePlaceholder'), form.name, value => { form.name = value; });
-  const tunnelPick = node('div', 'lair-remote-tunnel-pick');
-  tunnelPick.append(node('span', 'rs-field-label', t('remote.connect.route')));
-  for (const [value, label] of [['tailscale', t('remote.connect.optTailscale')], ['cloudflare', t('remote.cloudflare')]] as const) {
-    const wrap = node('label', 'lair-remote-tunnel-option');
-    const radio = node('input');
-    radio.type = 'radio';
-    radio.name = 'remote-connect-tunnel';
-    radio.value = value;
-    radio.checked = form.tunnel === value;
-    radio.disabled = connecting;
-    radio.addEventListener('change', () => { if (radio.checked) setConnectTunnel(value); });
-    wrap.append(radio, node('span', '', label));
-    tunnelPick.append(wrap);
+  const nameField = field('remote-connect-name', t(settings ? 'remote.connect.optionalName' : 'remote.connect.nameField'), 'text', t('remote.connect.namePlaceholder'), form.name, value => { form.name = value; });
+  if (!linked && settings) {
+    const title = t('remote.connect.route');
+    const pick = segmented<'tailscale' | 'cloudflare'>('remote-connect-tunnel', title, ['tailscale', 'cloudflare'] as const, connectTunnel() || 'tailscale',
+      value => t(value === 'tailscale' ? 'remote.tailscale' : 'remote.cloudflare'), setConnectTunnel, connecting);
+    box.append(cvRow('row-remote-connect-tunnel', title, [], pick));
+  } else if (!linked) {
+    const tunnelPick = node('div', 'lair-remote-tunnel-pick');
+    tunnelPick.append(node('span', 'rs-field-label', t('remote.connect.route')));
+    for (const [value, label] of [['tailscale', t('remote.connect.optTailscale')], ['cloudflare', t('remote.cloudflare')]] as const) {
+      const wrap = node('label', 'lair-remote-tunnel-option');
+      const radio = node('input');
+      radio.type = 'radio';
+      radio.name = 'remote-connect-tunnel';
+      radio.value = value;
+      radio.checked = form.tunnel === value;
+      radio.disabled = connecting;
+      radio.addEventListener('change', () => { if (radio.checked) setConnectTunnel(value); });
+      wrap.append(radio, node('span', '', label));
+      tunnelPick.append(wrap);
+    }
+    box.append(tunnelPick);
   }
-  if (!linked) box.append(tunnelPick);
   if (!linked) box.append(field('remote-connect-address', t('remote.hosts.addressOrLink'), 'text', t('remote.placeholder.tailnet'), form.address, value => setAddress(value)));
   if (!linked && form.addresses.length > 1) {
     const pick = node('select', 'lair-input lair-auto-compact');
@@ -2556,7 +2627,7 @@ function renderConnectCard(force = false): void {
     for (const entry of form.addresses) { const option = node('option', '', entry); option.value = entry; pick.append(option); }
     pick.value = form.address;
     pick.disabled = connecting;
-    pick.addEventListener('change', () => { form.address = pick.value; accessId = accessSecret = ''; form.password = ''; renderConnectCard(true); });
+    pick.addEventListener('change', () => { form.address = pick.value; form.tunnel = guestTunnelOfAddress(pick.value) ?? ''; accessId = accessSecret = ''; form.password = ''; renderConnectCard(true); });
     const wrap = node('label', 'lair-remote-field');
     wrap.append(node('span', 'rs-field-label', t('remote.connect.pickLabel')), pick);
     box.append(wrap);
@@ -2564,15 +2635,20 @@ function renderConnectCard(force = false): void {
   // Match connect() by showing only the required route field. Show guidance for link codes or a code field for manually entered codes.
   // Otherwise show address alone for Tailscale, password for Cloudflare or code for unknown routes. Manually entered addresses also show a pairing code field whose value takes priority.
   const origin = guestChannelOrigin(form.address);
-  const route = (origin ? guestTunnelOfAddress(origin) : null) ?? (form.tunnel || null);
+  const route = (origin ? guestTunnelOfAddress(origin) : null) ?? (connectTunnel() || null);
   if (!linked) {
     const codeField = (): HTMLElement => field('remote-connect-code', t('remote.connect.codeField'), 'text', t('remote.connect.codePlaceholder'), form.code, value => { form.code = value; }, true);
     if (form.code && form.expectedHostId) box.append(node('p', 'sp-desc lair-wrap', t('remote.connect.byLink')));
     else if (form.code) box.append(codeField(), ...(origin ? [] : [node('p', 'sp-desc lair-wrap', t('remote.connect.codeNeedsAddress'))]));
-    else if (route === 'tailscale') box.append(node('p', 'sp-desc lair-wrap', t('remote.connect.tailscaleOnly')), codeField());
-    else if (route === 'cloudflare') {
+    else if (route === 'tailscale') {
+      if (!settings) box.append(node('p', 'sp-desc lair-wrap', t('remote.connect.tailscaleOnly')));
+      box.append(codeField());
+    } else if (route === 'cloudflare') {
       if (origin) box.append(codeField(), details('advanced-remote-password', t('remote.near.advanced'), [field('remote-connect-password', t('remote.connect.passwordField'), 'text', 'ABCD-EFGH-JKLM-NPQR', form.password, value => { form.password = value; }, true)], !!form.password));
-      else box.append(node('p', 'sp-desc lair-wrap', t('remote.connect.cloudflareHint')), codeField());
+      else {
+        if (!settings) box.append(node('p', 'sp-desc lair-wrap', t('remote.connect.cloudflareHint')));
+        box.append(codeField());
+      }
     } else box.append(codeField());
     box.append(nameField, ...sshSteps);
     if (origin && route === 'cloudflare') {
@@ -2581,14 +2657,15 @@ function renderConnectCard(force = false): void {
         field('remote-client-secret', 'Client Secret', 'password', '', accessSecret, v => { accessSecret = v.trim(); }, true),
       ], !!accessId || !!accessSecret));
     }
-    const manual = sshManualNode(sshCandidates, () => renderConnectCard(true));
+    const manual = sshManualNode(sshCandidates, () => renderConnectCard(true), settings);
     if (manual) box.append(manual);
   } else box.append(...sshSteps, nameField);
-  parts.push(box);
+  if (settings) parts.push(...Array.from(box.children, child => child as HTMLElement));
+  else parts.push(box);
   if (form.linkHost || form.expectedHostId) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.linkHost', { name: form.linkHost || t('remote.connect.noName'), id: form.expectedHostId ? t('remote.connect.linkId', { id: shortHostId(form.expectedHostId) }) : '' })));
   // Offer reciprocal access only in the local computer window because a remote window represents another computer.
   if (!remoteWindow() && !linked) {
-    const reverse = node('label', 'lair-remote-tunnel-option');
+    const reverse = node('label', settings ? 'toggle' : 'lair-remote-tunnel-option');
     const reverseBox = node('input');
     reverseBox.type = 'checkbox';
     reverseBox.dataset.role = 'connect-reverse';
@@ -2596,9 +2673,15 @@ function renderConnectCard(force = false): void {
     reverseBox.checked = form.reverse;
     reverseBox.disabled = connecting;
     reverseBox.addEventListener('change', () => { form.reverse = reverseBox.checked; renderConnectCard(true); });
-    reverse.append(reverseBox, node('span', '', t('remote.connect.reverseLabel')));
-    parts.push(reverse, node('p', 'sp-desc lair-wrap', t('remote.connect.reverseWarning')), deviceNotice());
-    if (form.reverse) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.reverseHint')));
+    if (settings) {
+      reverseBox.setAttribute('aria-label', t('remote.connect.reverseLabel'));
+      reverse.append(reverseBox, node('span', 'toggle-slider'));
+      parts.push(cvRow('row-remote-connect-reverse', t('remote.connect.reverseLabel'), [descText(t('remote.connect.ownOnly'))], reverse));
+    } else {
+      reverse.append(reverseBox, node('span', '', t('remote.connect.reverseLabel')));
+      parts.push(reverse, node('p', 'sp-desc lair-wrap', t('remote.connect.reverseWarning')), deviceNotice());
+      if (form.reverse) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.reverseHint')));
+    }
   }
   // Classify progress failures in remote-connect-progress.ts strictly by code. Use connectFail for invitation or registration rejection and tsFail.kind for Tailscale.
   // Read pending approval only from the waiting manual step box so transitions during login appear and stopping clears it.
@@ -2638,7 +2721,7 @@ function renderConnectCard(force = false): void {
   actions.append(cancel, go);
   parts.push(actions);
   if (connecting) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.quitWarn')));
-  card.replaceChildren(...parts);
+  card.replaceChildren(...(settings ? parts.map(connectSettingsPart) : parts));
   if (focused) {
     const element = document.getElementById(focused.id) as HTMLInputElement | null;
     if (element) { element.focus(); if (focused.at !== null) { try { element.setSelectionRange(focused.at, focused.at); } catch { /* Field without selection range support */ } } }
@@ -3201,7 +3284,7 @@ function renderDeviceRemote(): void {
     });
   }
   const phone = el('row-phone-push');
-  // Redraw on connection name, push value or lock changes tracked in data attributes. Preserve expanded sections.
+  // Redraw on connection name, push value or lock changes tracked in data attributes.
   const hostName = connection?.hostName ?? t('remote.guest.nameUnknown');
   // When the host advertises the restricted channel capability, reuse the local phone notification switch in connected windows and save to the host. Show only guidance on web.
   const adminPush = !webClient() && hostSupports(GUEST_FEATURE_HOST_ADMIN);
@@ -3210,17 +3293,13 @@ function renderDeviceRemote(): void {
   const mayChange = connection?.permission === 'full' && connection.phase === 'connected';
   const pushKey = JSON.stringify([hostName, toggle, toggle ? guestPush : null, mayChange, guestPushBusy]);
   if (phone && (!phone.childElementCount || phone.dataset.hostName !== pushKey)) {
-    const wasOpen = phone.querySelector('details')?.open ?? false;
-    const label = node('div', 'sp-label');
-    const name = node('span', 'cv-name');
-    name.append(node('span', '', t('remote.phone.pushTitle')));
-    const desc = node('span', 'cv-desc');
-    desc.append(...descNodes(t(toggle ? 'remote.guest.phoneDescAdmin' : 'remote.guest.phoneDesc', { name: hostName }), shellText('shell.cv.descMore'), wasOpen));
-    label.append(name, desc);
+    const label = cvLabel(t('remote.phone.pushTitle'), [
+      descText(t(toggle ? 'remote.guest.phoneDescAdmin' : 'remote.guest.phoneDesc', { name: hostName })),
+    ]);
     phone.dataset.hostName = pushKey;
     phone.replaceChildren(label);
     if (toggle) {
-      const side = node('div', 'lair-setup-side');
+      const side = node('div', 'cv-side');
       side.append(switchInput('remote-push-toggle', t('remote.phone.pushTitle'), guestPush !== false, !mayChange || guestPushBusy, checked => { void saveGuestPush(checked); }));
       phone.append(side);
     }

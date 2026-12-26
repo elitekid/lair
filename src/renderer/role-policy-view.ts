@@ -1,4 +1,3 @@
-import { t as startText } from '../shared/i18n/start.js';
 import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineLimits, type EngineModel, type EngineState, type Session } from '../shared/contracts.js';
 import { SCREEN_ENGINES, ROLE_IDS, RULE_KEYS, OPTIONAL_ROLES, PRESET_IDS, PRESETS, DEV_RULES_MARKER,
   type AvailableModel, type RolePolicy, type ResolvedPolicy, type RoleId, type RoleEntry, type RoleTarget, type RoleRules, type PolicyLayer, type TargetMatcher, type PresetId } from '../shared/role-policy.js';
@@ -14,7 +13,7 @@ import { engineInstallBusy } from './engine-label.js';
 import { confirmDialog, toast } from './modals.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { openSettings, registerSettingsDraft } from './settings-view.js';
-import { closeContextMenuIn, type MenuGroup } from './context-menu.js';
+import { closeContextMenuIn, registerContextMenu, type MenuGroup } from './context-menu.js';
 import { creditsAvailable } from '../logic/limit-now.js';
 import { passed, percentLabel, whenLabel } from './limits-view.js';
 import { node, messageOf } from './util.js';
@@ -35,10 +34,8 @@ let expanded = false;
 let saveError = '';
 /** Last failed action. After failed deletion the save bar button retries deletion instead of saving the draft. */
 let lastFailed: 'save' | 'clear' = 'save';
-/** True after selecting custom or manually editing fields. Show only the custom button pressed. */
-let customPicked = false;
-/** Guidance after selecting a preset or custom. Clear on manual edits. */
-let presetNote = '';
+/** Roles whose full target editor is open. View state only, never part of the draft. */
+const openTargets = new Set<RoleId>();
 /** Brief confirmation replacing the save bar after success. */
 let savedOk = false;
 let savedOkTimer: number | undefined;
@@ -110,7 +107,7 @@ function setRepresentatives(map: Partial<Record<EngineId, string | null>>): void
 function isDirty(): boolean { return policyDiff(draft, baseline).count > 0; }
 
 function discardDraft(): void {
-  loadedScope = ''; rendered = ''; customPicked = false; presetNote = ''; saveError = '';
+  loadedScope = ''; rendered = ''; saveError = '';
   unfilledSlots.clear();
   renderRolePolicy();
 }
@@ -141,8 +138,9 @@ async function changeScope(value: string, openDetails = false): Promise<void> {
     switchingScope = false;
   }
   if (value !== scope) {
-    scope = value; loadedScope = ''; saveError = ''; customPicked = false; presetNote = ''; savedOk = false;
+    scope = value; loadedScope = ''; saveError = ''; savedOk = false;
     unfilledSlots.clear();
+    openTargets.clear();
   }
   if (openDetails) expanded = true;
   rendered = ''; renderRolePolicy();
@@ -221,7 +219,7 @@ function select(label: string, options: [string, string, boolean?, string?][], v
   return input;
 }
 function changeDraft(update: () => void): void {
-  update(); draft.preset = 'custom'; customPicked = true; presetNote = ''; rendered = ''; renderRolePolicy();
+  update(); draft.preset = 'custom'; rendered = ''; renderRolePolicy();
 }
 /** Row label with an initially hidden unsaved change marker shown by liveUpdate. */
 function nameLabel(text: string, tag: 'span' | 'div' = 'span'): { label: HTMLElement; chg: HTMLElement } {
@@ -236,12 +234,34 @@ function nameLabel(text: string, tag: 'span' | 'div' = 'span'): { label: HTMLEle
 /** Change marker and row selects and inputs whose accessible names receive an unsaved change suffix. */
 interface ChangeMark { chg: HTMLElement; scopes: HTMLElement[]; changed: (diff: ReturnType<typeof policyDiff>) => boolean }
 let marks: ChangeMark[] = [];
-function ruleRow(key: keyof RoleRules, label: string, ...children: HTMLElement[]): HTMLElement {
-  const line = node('div', 'sp-row role-policy-row role-policy-rule-row');
+/** A settings row with the name on the left, controls on the right and optional wide content underneath. */
+function policyRow(className: string, label: HTMLElement, controls: HTMLElement[], below: HTMLElement[] = []): HTMLElement {
+  const line = node('div', `sp-row ${className}`);
+  const side = node('div', 'cv-side');
+  side.append(...controls);
+  line.append(label, side);
+  if (below.length) {
+    const wide = node('div', 'cv-below');
+    wide.append(...below);
+    line.append(wide);
+  }
+  return line;
+}
+function ruleRow(key: keyof RoleRules, label: string, controls: HTMLElement[], below: HTMLElement[] = []): HTMLElement {
   const { label: name, chg } = nameLabel(label);
-  line.append(name, ...children);
+  const line = policyRow('rp-rule', name, controls, below);
   marks.push({ chg, scopes: [line], changed: diff => diff.rules.has(key) });
   return line;
+}
+/** A titled card of rows. */
+function policySection(title: string, rows: HTMLElement[]): HTMLElement {
+  const section = node('section', 'cv-section');
+  const head = node('div', 'cv-section-head');
+  head.append(node('h3', '', title));
+  const card = node('div', 'sp-card cv-card');
+  card.append(...rows);
+  section.append(head, card);
+  return section;
 }
 function accountsOf(engine: EngineId): EngineAccountView[] { return app.snapshot?.engines[engine]?.accounts ?? []; }
 /**
@@ -300,7 +320,8 @@ function speedsFor(engine: EngineId, account: string | undefined, model: string)
   const list = account ? accountsOf(engine).find(item => item.id === account)?.models ?? [] : info?.models ?? [];
   return listedModel(list, model)?.speeds ?? [];
 }
-function targetsEditor(role: RoleId, models: AvailableModel[]): HTMLElement {
+/** Full target editor plus what stays visible while it is closed: a one-line summary and any problems with the targets. */
+function targetsEditor(role: RoleId, models: AvailableModel[]): { box: HTMLElement; summary: string; warnings: HTMLElement[] } {
   const { parent, layer } = renderData ?? scopeData();
   const entry = draft.roles[role] ?? {};
   const key = mainEngine;
@@ -329,7 +350,6 @@ function targetsEditor(role: RoleId, models: AvailableModel[]): HTMLElement {
   const effective: RoleTarget[] = own === undefined ? inheritedTargets.map(item => item.target) : own ?? [];
   const box = node('div', 'role-policy-target');
   box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${t(`policy.role.${role}`)} · ${t('policy.targets')}`);
-  box.append(node('span', 'sp-desc', t('policy.targetsDesc')));
   const mode = role === 'screen' ? 'screen' : roleDefaultMode(role);
   const supports = (engine: EngineId): boolean => mode === 'screen' ? SCREEN_ENGINES.includes(engine)
     : Boolean(app.snapshot?.engines[engine]?.capabilities?.workerModes?.includes(mode));
@@ -428,7 +448,6 @@ function targetsEditor(role: RoleId, models: AvailableModel[]): HTMLElement {
       });
       actions.append(up, remove);
       box.append(line);
-      if (missing) box.append(node('span', 'sp-desc role-policy-warning', t('policy.accountMissingNote')));
     });
     {
       const add = focusKey(node('button', 'btn btn-ghost lair-engine-recheck role-policy-add', t('policy.addTarget')), `t:${role}:add`);
@@ -443,16 +462,20 @@ function targetsEditor(role: RoleId, models: AvailableModel[]): HTMLElement {
     }
   } else if (own === undefined && effective.length) {
     box.append(node('p', 'sp-desc role-policy-inherited-targets', effective.map(target => targetText(target)).join(' → ')));
-    if (effective.some(target => !engineInstalled(target.engine))) box.append(node('span', 'sp-desc role-policy-warning', t('policy.unavailable')));
   } else if (own === undefined) {
     box.append(node('p', 'sp-desc role-policy-inherited-targets', t('policy.targetsAuto')));
-    if (effective.some(target => !engineInstalled(target.engine))) box.append(node('span', 'sp-desc role-policy-warning', t('policy.unavailable')));
   }
-  if (own?.some(target => !engineInstalled(target.engine))) box.append(node('span', 'sp-desc role-policy-warning', t('policy.unavailable')));
-  const modeBlocked = (target: RoleTarget): boolean => !supports(target.engine);
-  if ((own ?? effective).some(modeBlocked)) box.append(node('span', 'sp-desc role-policy-warning', t('policy.modeBlockedNote')));
-  if (!effective.length && unfilledSlots.has(role)) box.append(node('span', 'sp-desc', t('policy.noModel')));
-  return box;
+  const warnings: HTMLElement[] = [];
+  const warn = (text: string): void => { warnings.push(node('span', 'sp-desc role-policy-warning', text)); };
+  if ((own ?? effective).some(target => !engineInstalled(target.engine))) warn(t('policy.unavailable'));
+  if ((own ?? effective).some(target => !supports(target.engine))) warn(t('policy.modeBlockedNote'));
+  if (own?.some(target => Boolean(target.account) && target.account !== 'default' && !shownAccounts(accountsOf(target.engine)).some(item => item.id === target.account))) warn(t('policy.accountMissingNote'));
+  if (!effective.length && unfilledSlots.has(role)) warnings.push(node('span', 'sp-desc', t('policy.noModel')));
+  const listed = own ?? (own === undefined ? effective : []);
+  const summary = listed.length
+    ? listed.map(target => `${targetText(target)}${target.account ? ` · ${accountLabel(target.engine, target.account)}` : ''}`).join(' → ')
+    : t(own === undefined ? 'policy.targetsAutoShort' : 'policy.empty');
+  return { box, summary, warnings };
 }
 /** Allowed targets can inherit, allow all, list conditions (engine required, model, effort and account selectable) or deny all. No entry count cap. Only the backend limits request size. */
 function allowedTargetsEditor(parent: { rules: RoleRules; ruleSources: Record<keyof RoleRules, PolicyLayer> }): HTMLElement {
@@ -463,7 +486,6 @@ function allowedTargetsEditor(parent: { rules: RoleRules; ruleSources: Record<ke
   const choice = own === undefined ? 'inherit' : own === 'all' ? 'all' : own.length === 0 ? 'none' : 'list';
   const disabled = saving || switchingScope || app.backendUnavailable || readLocked || Boolean(editBlock);
   const firstEngine = (): EngineId => ENGINE_IDS.find(engine => isEngineOn(engine, app.snapshot?.engineEnabled) && engineInstalled(engine)) ?? ENGINE_IDS.find(engine => isEngineOn(engine, app.snapshot?.engineEnabled)) ?? ENGINE_IDS[0]!;
-  box.append(node('span', 'sp-desc', t('policy.allowedTargetsDesc')));
   box.append(focusKey(select(t('policy.allowedTargets'), [
     ['inherit', inherited(parent.rules.allowedTargets === 'all' ? t('policy.allowedAll') : parent.rules.allowedTargets.length === 0 ? t('policy.allowedNone') : t('policy.allowedListValue', { n: String(parent.rules.allowedTargets.length) }), parent.ruleSources.allowedTargets)],
     ['all', t('policy.allowedAll')], ['list', t('policy.allowedList')], ['none', t('policy.allowedNone')]], choice, value => changeDraft(() => {
@@ -556,15 +578,14 @@ function representativeEngines(parent: ResolvedPolicy): EngineId[] {
   });
 }
 /** One primary delegation row per engine with name, account select and status. Missing key inherits, null leaves unset, 'default' uses the default and other values are account IDs. */
-function representativeEditor(parent: ResolvedPolicy, layer: PolicyLayer): HTMLElement {
-  const section = node('div', 'role-policy-allowed-section role-policy-rep-section');
-  section.setAttribute('role', 'group'); section.setAttribute('aria-label', t('policy.repTitle'));
-  const title = nameLabel(t('policy.repTitle'), 'div');
-  // Handle only the section label marker here. Mark changes separately in each row's select name.
-  marks.push({ chg: title.chg, scopes: [], changed: diff => diff.rules.has('delegationAccounts') });
-  section.append(title.label);
+function representativeRows(parent: ResolvedPolicy, layer: PolicyLayer): HTMLElement[] {
   const engines = representativeEngines(parent);
-  section.append(node('p', 'sp-desc', t(engines.length ? 'policy.repDesc' : 'policy.repEmpty')));
+  if (!engines.length) {
+    const label = node('div', 'sp-label');
+    label.append(node('span', 'cv-name', t('policy.repTitle')));
+    return [policyRow('rp-rule', label, [node('span', 'cv-empty', t('policy.repEmpty'))])];
+  }
+  const rows: HTMLElement[] = [];
   for (const engine of engines) {
     const accounts = shownAccounts(accountsOf(engine));
     const own = draft.rules.delegationAccounts?.[engine]; // undefined inherits, null leaves unset and other entries specify values.
@@ -578,10 +599,7 @@ function representativeEditor(parent: ResolvedPolicy, layer: PolicyLayer): HTMLE
     if (typeof own === 'string' && own !== 'default' && !accounts.some(item => item.id === own)) options.push([`a:${own}`, `${t('policy.accountMissing')} · ${own}`, true]);
     // App scope has no parent, so null equals inheritance (app default).
     const value = own === undefined || (own === null && global) ? 'inherit' : own === null ? 'null' : own === 'default' ? 'default' : `a:${own}`;
-    const wrap = node('div', 'role-policy-rep-row');
-    wrap.dataset.rpRepEngine = engine;
-    const line = node('div', 'sp-row role-policy-row role-policy-rule-row');
-    const name = nameLabel(ENGINE_LABELS[engine]);
+    const name = nameLabel(`${t('policy.repTitle')} · ${ENGINE_LABELS[engine]}`);
     const choose = focusKey(select(`${t('policy.repTitle')} · ${ENGINE_LABELS[engine]}`, options, value, picked => changeDraft(() => {
       const map = { ...(draft.rules.delegationAccounts ?? {}) };
       if (picked === 'inherit') delete map[engine];
@@ -589,22 +607,23 @@ function representativeEditor(parent: ResolvedPolicy, layer: PolicyLayer): HTMLE
       else map[engine] = picked === 'default' ? 'default' : picked.slice(2);
       setRepresentatives(map);
     })), `rep:${engine}`);
-    line.append(name.label, choose, accountFullValue(choose));
-    marks.push({ chg: name.chg, scopes: [wrap], changed: () => canon(draft.rules.delegationAccounts?.[engine]) !== canon(baseline.rules.delegationAccounts?.[engine]) });
     // Show snapshot status for the effective account after merging, including inherited values.
     const effective = merged?.rules.delegationAccounts?.[engine];
     const info = app.snapshot?.engines[engine];
     const account = typeof effective === 'string' && effective !== 'default' ? accounts.find(item => item.id === effective) : undefined;
     const missing = typeof effective === 'string' && effective !== 'default' && !account;
-    const status = effective === undefined || effective === null ? t('policy.repStatusNone', { setting: recoveryText('recovery.settings.chatSwitch.label') })
+    const status = effective === undefined || effective === null ? ''
       : effective === 'default' ? `${t('policy.accountDefault')} · ${app.snapshot?.engineLogins?.[engine]?.removed ? t('policy.loginRemoved') : accountStateText(info?.state, info?.limitResetsAt, info?.limits, true, app.snapshot?.engineLogins?.[engine]?.creditUse === true)}`
         : account ? `${account.name} · ${accountStateText(account.state, account.limitResetsAt, account.limits, account.available, account.creditUse === true)}`
           : `${t('policy.accountMissing')} · ${effective}`;
-    wrap.append(line, node('p', 'sp-desc role-policy-rep-status', status));
-    if (missing) wrap.append(node('span', 'sp-desc role-policy-warning', t('policy.accountMissingNote')));
-    section.append(wrap);
+    if (status) name.label.append(node('span', 'cv-desc role-policy-rep-status', status));
+    const row = policyRow('rp-rule', name.label, [choose, accountFullValue(choose)],
+      missing ? [node('span', 'sp-desc role-policy-warning', t('policy.accountMissingNote'))] : []);
+    row.dataset.rpRepEngine = engine;
+    marks.push({ chg: name.chg, scopes: [row], changed: () => canon(draft.rules.delegationAccounts?.[engine]) !== canon(baseline.rules.delegationAccounts?.[engine]) });
+    rows.push(row);
   }
-  return section;
+  return rows;
 }
 
 /** Primary row context menu registered by context-menu-panels.ts. Keep synchronous and lightweight by reading only DOM data attributes and in-memory draft. */
@@ -648,7 +667,7 @@ async function save(policy: RolePolicy | null, overwritten = false): Promise<voi
       ...(layer === 'session' ? { sessionId: session!.id } : {}), ...(layer === 'project' ? { projectId: project!.id } : {}), policy,
       expectedRevision: draftRevision ?? '' }); // Use an empty string for unknown revisions to deliberately trigger rejection and confirmation.
     if (layer === 'session' && result.session?.id === session?.id) scopedSession = result.session;
-    loadedScope = ''; saveError = ''; customPicked = false; presetNote = '';
+    loadedScope = ''; saveError = '';
     if (policy !== null) {
       // Briefly show success in place of the save bar instead of a toast.
       savedOk = true;
@@ -697,10 +716,15 @@ export function renderRolePolicy(): void {
       saving: () => saving,
       discard: discardDraft,
     });
+    // App-lifetime registration, like the other context menus.
+    registerContextMenu({ selector: '#role-policy-editor [data-rp-role]', longPress: true, build: element => {
+      const button = element.querySelector<HTMLButtonElement>('[data-rp-change]');
+      return button ? [[{ label: t('policy.changeTarget'), run: () => button.click() }]] : null;
+    } });
   }
   const session = currentSession();
   if ((scope.startsWith('session:') && !app.snapshot.sessions.some(item => `session:${item.id}` === scope)) || (scope.startsWith('project:') && !app.snapshot.projects.some(item => `project:${item.id}` === scope))) {
-    scope = 'global'; scopedSession = null; loadedScope = ''; customPicked = false; presetNote = ''; unfilledSlots.clear();
+    scope = 'global'; scopedSession = null; loadedScope = ''; unfilledSlots.clear(); openTargets.clear();
   }
   const data = scopeData();
   readLocked = data.state === 'invalid' || data.state === 'unknown';
@@ -717,14 +741,8 @@ export function renderRolePolicy(): void {
   const models = availableModels();
   const key = JSON.stringify([scope, mainEngine, draft, data.parent, app.snapshot.projects.map(item => [item.id, item.name]), session?.id, session?.title, data.session?.title, models, app.snapshot.engines, app.snapshot.engineLogins, [...unfilledSlots], switchingScope,
     data.fullSession?.engine, data.fullSession?.account, // Conversation account used for blank account fields. Add only a scalar to the existing key without new serialization.
-    saving, policyDiff(draft, baseline).count, customPicked, presetNote, savedOk, data.saved?.preset, saveError, blockWhy, app.backendUnavailable, app.snapshot.delegation.enabled, app.snapshot.delegation.policyInvalid, app.snapshot.delegation.policyState, data.state, uiLanguage(), lastFailed]);
+    saving, policyDiff(draft, baseline).count, savedOk, data.saved?.preset, saveError, blockWhy, app.backendUnavailable, app.snapshot.delegation.enabled, app.snapshot.delegation.policyInvalid, app.snapshot.delegation.policyState, data.state, uiLanguage(), lastFailed]);
   if (key === rendered) { pendingFocus = null; return; }
-  const label = document.querySelector('#row-delegation .sp-label');
-  if (label) {
-    const notice = label.querySelector('.delegation-notice') ?? node('span', 'delegation-notice sp-desc lair-wrap');
-    notice.textContent = [startText('start.board.usageNotice'), startText('start.board.limitsNotice')].join(' ');
-    if (!notice.parentElement) label.append(notice);
-  }
   const focusedNotes = host.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement
     ? { start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
   const activeKey = document.activeElement instanceof HTMLElement && host.contains(document.activeElement) ? document.activeElement.dataset.rpFocus : undefined;
@@ -740,36 +758,18 @@ export function renderRolePolicy(): void {
     scopes.push([scope, t('policy.session', { title: data.session.title })]);
   }
   const scopeName = scopes.find(([id]) => id === scope)?.[1] ?? t('policy.global');
-  // Header shows row name and first description sentence with scope on the right.
-  const head = node('div', 'sp-row role-policy-row role-policy-head');
-  const headLabel = node('div', 'sp-label');
-  const headName = node('span', 'cv-name'); headName.append(node('span', '', t('policy.heading')));
-  const headDesc = node('span', 'cv-desc'); headDesc.append(node('span', 'sp-desc', t('policy.headDesc')));
-  headLabel.append(headName, headDesc);
-  head.append(headLabel, focusKey(select(t('policy.scope'), scopes, scope, value => { void changeScope(value); }, false), 'scope'));
-  fragment.append(head);
-  if (readLocked) { const locked = node('p', 'sp-note role-policy-warning', t(`policy.${data.state === 'invalid' ? 'unreadable' : 'unknown'}.${data.layer}`)); locked.setAttribute('role', 'alert'); fragment.append(locked); }
-  else if (data.state === 'retired') fragment.append(node('p', 'sp-note', t('policy.retiredNote')));
-  if (!app.snapshot.delegation.enabled) fragment.append(node('p', 'sp-note', t('policy.disabled')));
-  const presets = node('div', 'cv-presets');
-  presets.setAttribute('role', 'group'); presets.setAttribute('aria-label', t('policy.presetGroup'));
-  const presetButtons = new Map<string, HTMLButtonElement>();
+  const scopeLabel = node('div', 'sp-label');
+  scopeLabel.append(node('span', 'cv-name', t('policy.scope')));
+  const scopeRow = policyRow('rp-scope', scopeLabel, [focusKey(select(t('policy.scope'), scopes, scope, value => { void changeScope(value); }, false), 'scope')]);
+  const presets = node('div', 'sp-seg ux-seg');
+  presets.setAttribute('role', 'group'); presets.setAttribute('aria-label', t('policy.way'));
+  const presetButtons = new Map<PresetId, HTMLButtonElement>();
   const presetClosed = saving || switchingScope || app.backendUnavailable || readLocked || Boolean(blockWhy);
-  for (const id of [...PRESET_IDS, 'custom'] as const) {
-    const button = focusKey(node('button', 'btn btn-ghost btn-sm', t(`policy.preset.${id}`)), `preset:${id}`); button.type = 'button'; button.disabled = presetClosed;
+  for (const id of PRESET_IDS) {
+    const button = focusKey(node('button', 'se-opt', t(`policy.preset.${id}`)), `preset:${id}`); button.type = 'button'; button.disabled = presetClosed;
     button.title = readLocked ? t('policy.lockedWhy') : blockWhy ? blockWhy : t(`policy.presetDesc.${id}`);
     presetButtons.set(id, button);
     button.addEventListener('click', () => {
-      if (id === 'custom') {
-        // Keep values intact, expand editing and focus the first role's usage.
-        const savedPreset = scopeData().saved?.preset;
-        presetNote = isDirty() ? t('policy.noteDirty')
-          : savedPreset === 'custom' ? t('policy.noteSavedCustom')
-          : savedPreset ? t('policy.noteFrom', { name: t(`policy.preset.${savedPreset}`) }) : t('policy.noteFromSaved');
-        draft.preset = 'custom'; customPicked = true; expanded = true; rendered = ''; renderRolePolicy();
-        host.querySelector<HTMLSelectElement>('.role-policy-details select')?.focus();
-        return;
-      }
       draft = fillPreset(id, models, draft); // Presets leave allowed targets and primary delegation accounts unchanged from the preceding draft.
       unfilledSlots.clear();
       for (const role of ROLE_IDS) {
@@ -777,63 +777,74 @@ export function renderRolePolicy(): void {
       }
       if (draft.rules.notes === 'lair-dev') draft.rules.notes = t('policy.lairRules');
       else if (draft.rules.notes === DEV_RULES_MARKER) draft.rules.notes = t('policy.devRules');
-      customPicked = false; presetNote = t('policy.noteFilled', { name: t(`policy.preset.${id}`) });
       rendered = ''; renderRolePolicy();
     });
     presets.append(button);
   }
-  fragment.append(presets);
-  const stateBox = node('div', 'cv-pstate'); stateBox.setAttribute('aria-live', 'polite');
-  const stateMain = node('div'); const stateSub = node('div');
-  stateBox.append(stateMain, stateSub);
-  fragment.append(stateBox);
-  const details = node('details', 'role-policy-details role-policy-pol'); details.open = expanded;
-  details.addEventListener('toggle', () => { expanded = details.open; });
-  const summary = focusKey(node('summary', 'sp-label', t('policy.details')), 'details');
-  details.append(summary);
-  const polIn = node('div', 'role-policy-polin');
-  const rolesBundle = node('section', 'role-policy-bundle role-policy-bundle-roles');
-  rolesBundle.append(node('h4', 'role-policy-bundle-title', t('policy.bundleRoles')));
-  const engineRow = node('label', 'sp-row role-policy-row');
-  engineRow.append(node('span', '', t('policy.mainEngine')), focusKey(select(t('policy.mainEngine'), [
+  // Opening and closing only shows or hides the editor. It never touches the draft, preset or revision.
+  const custom = node('div', 'rp-custom'); custom.id = 'role-policy-custom'; custom.hidden = !expanded;
+  const edit = focusKey(node('button', expanded ? 'btn btn-ghost rp-edit active' : 'btn btn-ghost rp-edit', t('policy.edit')), 'details');
+  edit.type = 'button'; edit.setAttribute('aria-expanded', String(expanded)); edit.setAttribute('aria-controls', custom.id);
+  edit.addEventListener('click', () => {
+    expanded = !expanded;
+    custom.hidden = !expanded;
+    edit.setAttribute('aria-expanded', String(expanded));
+    edit.classList.toggle('active', expanded);
+    if (expanded) fitAccountValues(host);
+  });
+  const usingCustom = node('span', 'cv-desc', t('policy.usingCustom'));
+  const wayLabel = node('div', 'sp-label');
+  wayLabel.append(node('span', 'cv-name', t('policy.way')), usingCustom);
+  fragment.append(policySection(t('policy.section'), [scopeRow, policyRow('rp-way', wayLabel, [presets, edit])]));
+  if (readLocked) { const locked = node('p', 'cv-note role-policy-warning', t(`policy.${data.state === 'invalid' ? 'unreadable' : 'unknown'}.${data.layer}`)); locked.setAttribute('role', 'alert'); fragment.append(locked); }
+  else if (data.state === 'retired') fragment.append(node('p', 'cv-note', t('policy.retiredNote')));
+  if (!app.snapshot.delegation.enabled) fragment.append(node('p', 'cv-note', t('policy.disabled')));
+  if (blockWhy) fragment.append(node('p', 'cv-note', blockWhy));
+  const mainLabel = node('div', 'sp-label');
+  mainLabel.append(node('span', 'cv-name', t('policy.mainEngine')));
+  const roleRows = [policyRow('rp-main', mainLabel, [focusKey(select(t('policy.mainEngine'), [
     ['', t('policy.allMain')], ...ENGINE_IDS.filter(engine => isPublicEngine(engine) || engine === mainEngine).map(engine => [engine, ENGINE_LABELS[engine]] as [string, string]),
   ], mainEngine ?? '', value => {
     mainEngine = value ? value as EngineId : undefined;
     renderRolePolicy();
-  }, false), 'mainEngine'));
-  rolesBundle.append(engineRow, node('p', 'sp-desc', t('policy.mainHint')));
-  const rolesGrid = node('div', 'role-policy-roles');
-  const rolesHead = node('div', 'role-policy-roles-h');
-  rolesHead.append(node('span', '', t('policy.colRole')), node('span', '', t('policy.colUse')), node('span', '', t('policy.colTarget')));
-  rolesGrid.append(rolesHead);
+  }, false), 'mainEngine')])];
   for (const role of ROLE_IDS) {
     const entry = draft.roles[role] ?? {};
-    const row = node('div', 'role-policy-role-row');
-    const roleCol = node('div', 'role-policy-role-col');
     const { label, chg } = nameLabel(t(`policy.role.${role}`), 'div');
-    label.append(node('span', 'sp-desc', t(`policy.roleDesc.${role}`)));
-    roleCol.append(label);
-    marks.push({ chg, scopes: [row], changed: changes => changes.roles.has(role) });
+    label.title = t(`policy.roleDesc.${role}`);
     const uses: [string, string][] = [['inherit', t('policy.inheritUse', { value: t(`policy.${data.parent.roles[role].use}`) })], ['delegate', t('policy.delegate')], ['main', t('policy.main')]];
     if (OPTIONAL_ROLES.has(role)) uses.push(['off', t('policy.off')]);
-    const useCol = node('div', 'role-policy-use-cell');
-    useCol.append(node('span', 'role-policy-col-label', t('policy.colUse')));
     const useSelect = focusKey(select(`${t(`policy.role.${role}`)} · ${t('policy.use')}`, uses, entry.use ?? 'inherit', value => changeDraft(() => {
       const next: RoleEntry = draft.roles[role] ??= {}; if (value === 'inherit') delete next.use; else next.use = value as RoleEntry['use'];
     })), `use:${role}`);
-    useCol.append(useSelect);
-    if (entry.use === undefined) useCol.append(node('span', 'sp-desc role-policy-use-source', t('policy.useSource', { source: t(`policy.source.${data.parent.roles[role].useSource}`) })));
-    const targetCol = node('div', 'role-policy-target-cell');
-    targetCol.append(node('span', 'role-policy-col-label', t('policy.colTarget')));
-    if ((entry.use ?? data.parent.roles[role].use) === 'delegate') targetCol.append(targetsEditor(role, models));
-    else targetCol.append(node('span', 'sp-desc role-policy-target-na', t('policy.targetsNotApplied')));
-    row.append(roleCol, useCol, targetCol);
-    rolesGrid.append(row);
+    if (entry.use === undefined && !useSelect.title) useSelect.title = t('policy.useSource', { source: t(`policy.source.${data.parent.roles[role].useSource}`) });
+    const controls: HTMLElement[] = [];
+    const below: HTMLElement[] = [];
+    if ((entry.use ?? data.parent.roles[role].use) === 'delegate') {
+      const editor = targetsEditor(role, models);
+      const cell = node('div', 'role-policy-target-cell');
+      cell.id = `role-policy-target-${role}`; cell.hidden = !openTargets.has(role);
+      cell.append(editor.box);
+      const change = focusKey(node('button', 'btn btn-ghost', t('policy.changeTarget')), `role:${role}:change`);
+      change.type = 'button'; change.dataset.rpChange = role;
+      change.setAttribute('aria-expanded', String(!cell.hidden)); change.setAttribute('aria-controls', cell.id);
+      change.setAttribute('aria-label', t('policy.changeTargetAria', { role: t(`policy.role.${role}`) }));
+      change.addEventListener('click', () => {
+        if (openTargets.has(role)) openTargets.delete(role); else openTargets.add(role);
+        cell.hidden = !openTargets.has(role);
+        change.setAttribute('aria-expanded', String(!cell.hidden));
+        if (!cell.hidden) fitAccountValues(host);
+      });
+      controls.push(node('span', 'cv-value', editor.summary), change);
+      below.push(...editor.warnings, cell);
+    }
+    controls.push(useSelect);
+    const row = policyRow('rp-role', label, controls, below);
+    row.dataset.rpRole = role;
+    marks.push({ chg, scopes: [row], changed: changes => changes.roles.has(role) });
+    roleRows.push(row);
   }
-  rolesBundle.append(rolesGrid);
-  polIn.append(rolesBundle);
-  const rulesBundle = node('section', 'role-policy-bundle role-policy-bundle-rules');
-  rulesBundle.append(node('h4', 'role-policy-bundle-title', t('policy.bundleRules')));
+  const ruleRows: HTMLElement[] = [];
   function rule<K extends 'frequency' | 'reviewRounds' | 'allowWrite' | 'startFallback'>(name: K, values: [RoleRules[K], string][]): void {
     const source = data.parent.ruleSources[name];
     const inheritedValue = values.find(([value]) => value === data.parent.rules[name])?.[1] ?? String(data.parent.rules[name]);
@@ -843,11 +854,8 @@ export function renderRolePolicy(): void {
     const input = focusKey(select(title, options, draft.rules[name] == null ? 'inherit' : String(draft.rules[name]), value => changeDraft(() => {
       if (value === 'inherit') delete draft.rules[name]; else draft.rules[name] = values.find(([item]) => String(item) === value)![0];
     })), `rule:${name}`);
-    const row = ruleRow(name, title, input);
-    if (name === 'startFallback' && merged?.rules.startFallback) {
-      row.append(node('p', 'sp-note', recoveryText('recovery.settings.order.warn')));
-    }
-    rulesBundle.append(row);
+    ruleRows.push(ruleRow(name, title, [input],
+      name === 'startFallback' && merged?.rules.startFallback ? [node('p', 'sp-note', recoveryText('recovery.settings.order.warn'))] : []));
   }
   rule('frequency', ['low', 'normal', 'high'].map(value => [value as RoleRules['frequency'], `${t(`policy.frequency.${value as RoleRules['frequency']}`)} · ${t(`policy.frequencyDesc.${value as RoleRules['frequency']}`)}`]));
   rule('reviewRounds', [[0, t('policy.rounds0')], [1, t('policy.rounds1')], [2, t('policy.rounds2')]]);
@@ -858,46 +866,40 @@ export function renderRolePolicy(): void {
     const settings = node('button', 'btn btn-ghost btn-sm', t('policy.startFallbackSettings'));
     settings.type = 'button';
     settings.addEventListener('click', () => openSettings({ page: 'conversation', row: 'row-recovery-order' }));
-    rulesBundle.append(ruleRow('startFallback', t('policy.startFallback'), node('span', '', t('policy.startFallbackApp', { value })), settings));
+    ruleRows.push(ruleRow('startFallback', t('policy.startFallback'), [node('span', 'cv-value', t('policy.startFallbackApp', { value })), settings]));
   } else rule('startFallback', startOptions);
-  const allowedSection = node('div', 'role-policy-allowed-section');
-  const allowedTitle = nameLabel(t('policy.allowedTargets'), 'div');
-  marks.push({ chg: allowedTitle.chg, scopes: [allowedSection], changed: diff => diff.rules.has('allowedTargets') });
-  allowedSection.append(allowedTitle.label, allowedTargetsEditor(data.parent));
-  rulesBundle.append(allowedSection);
-  rulesBundle.append(representativeEditor(data.parent, data.layer));
-  polIn.append(rulesBundle);
-  const notesBundle = node('section', 'role-policy-bundle role-policy-bundle-notes');
-  const notesTitle = nameLabel(t('policy.bundleNotes'), 'div');
-  marks.push({ chg: notesTitle.chg, scopes: [notesBundle], changed: diff => diff.rules.has('notes') });
-  notesBundle.append(notesTitle.label);
+  const allowedName = nameLabel(t('policy.allowedTargets'), 'div');
+  const allowedBox = allowedTargetsEditor(data.parent);
+  const hasList = Array.isArray(draft.rules.allowedTargets) && draft.rules.allowedTargets.length > 0;
+  const allowedRow = policyRow('rp-rule rp-allowed', allowedName.label, hasList ? [] : [allowedBox], hasList ? [allowedBox] : []);
+  marks.push({ chg: allowedName.chg, scopes: [allowedRow], changed: diff => diff.rules.has('allowedTargets') });
+  ruleRows.push(allowedRow, ...representativeRows(data.parent, data.layer));
   const notes = node('textarea', 'role-policy-notes'); notes.maxLength = 2000; notes.rows = 4; notes.setAttribute('aria-label', t('policy.notes'));
   notes.value = draft.rules.notes ?? data.parent.rules.notes;
   notes.disabled = draft.rules.notes === undefined || saving || switchingScope || app.backendUnavailable || readLocked || Boolean(editBlock);
   if (readLocked) notes.title = t('policy.lockedWhy'); else if (editBlock) notes.title = editBlock;
   notes.addEventListener('input', () => {
-    draft.rules.notes = notes.value; draft.preset = 'custom'; customPicked = true; presetNote = '';
+    draft.rules.notes = notes.value; draft.preset = 'custom';
     liveUpdate?.();
   });
-  const notesInner = node('div', 'role-policy-notes-inner');
   const notesMode = focusKey(select(t('policy.notes'), [['inherit', t('policy.notesInherit', { source: t(`policy.source.${data.parent.ruleSources.notes}`) })], ['own', t('policy.notesOwn')]], draft.rules.notes === undefined ? 'inherit' : 'own', value => changeDraft(() => {
     if (value === 'inherit') delete draft.rules.notes; else draft.rules.notes = data.parent.rules.notes;
   })), 'notes-mode');
-  notesInner.append(notesMode, notes);
-  notesBundle.append(notesInner);
-  polIn.append(notesBundle);
-  details.append(polIn); fragment.append(details);
-  const barSlot = node('div');
-  fragment.append(barSlot);
-  fragment.append(node('p', 'sp-note', t('policy.tierNote')), node('p', 'sp-note', t('policy.next')));
+  const notesName = nameLabel(t('policy.notesFrom'), 'div');
+  const notesRow = policyRow('rp-notes', notesName.label, [notesMode], [notes]);
+  marks.push({ chg: notesName.chg, scopes: [notesRow], changed: diff => diff.rules.has('notes') });
+  custom.append(policySection(t('policy.bundleRoles'), roleRows), policySection(t('policy.bundleRules'), ruleRows), policySection(t('policy.bundleNotes'), [notesRow]));
   const actions = node('div', 'lair-settings-actions');
   const clearButton = focusKey(node('button', 'btn btn-ghost lair-engine-recheck', t('policy.clear')), 'clear'); clearButton.type = 'button'; clearButton.disabled = saving || switchingScope || app.backendUnavailable || Boolean(blockWhy);
   if (blockWhy) clearButton.title = blockWhy;
   clearButton.addEventListener('click', () => { void confirmDialog({ title: t('policy.clearTitle'), body: t(readLocked ? 'policy.clearUnreadableBody' : 'policy.clearBody'), confirmLabel: t('policy.clear'), defaultCancel: true }).then(yes => { if (yes) void save(null); }); });
-  actions.append(clearButton); fragment.append(actions);
-  if (blockWhy) fragment.append(node('p', 'sp-note', blockWhy));
+  actions.append(clearButton);
+  // Clearing is the only thing an unreadable policy allows, so keep it outside the closed editor then.
+  if (readLocked) fragment.append(actions); else custom.append(actions);
+  // The save bar comes last and stays stuck to the bottom, reachable whether the editor is open or closed.
+  const barSlot = node('div', 'rp-bar');
+  fragment.append(custom, barSlot);
 
-  const setText = (element: HTMLElement, text: string): void => { if (element.textContent !== text) element.textContent = text; };
   const renderBar = (changes: ReturnType<typeof policyDiff>): void => {
     const open = changes.count > 0 || saving || Boolean(saveError);
     const signature = open ? `bar|${saving}|${saveError}|${lastFailed}` : savedOk ? 'ok' : '';
@@ -917,18 +919,21 @@ export function renderRolePolicy(): void {
     saveButton.disabled = saving || switchingScope || app.backendUnavailable || Boolean(blockWhy) || (readLocked && !clearAgain);
     if (readLocked && !clearAgain) saveButton.title = t('policy.lockedWhy'); else if (blockWhy) saveButton.title = blockWhy;
     saveButton.addEventListener('click', () => { void (clearAgain ? save(null) : save(structuredClone(draft))); });
-    bar.append(saveButton);
+    const cancel = focusKey(node('button', 'btn btn-ghost btn-sm', t('policy.cancel')), 'cancel'); cancel.type = 'button';
+    cancel.disabled = saving || switchingScope;
+    cancel.addEventListener('click', () => { pendingFocus = ['details']; discardDraft(); });
+    bar.append(cancel, saveButton);
     if (saveError) { const failed = node('span', 'cv-savebar-err', t('policy.saveRejected', { reason: saveError })); failed.setAttribute('role', 'alert'); bar.append(failed); }
     barSlot.replaceChildren(bar);
   };
   const update = (): void => {
     const changes = policyDiff(draft, baseline);
-    const shown = customPicked ? 'custom' : draft.preset;
-    for (const [id, button] of presetButtons) button.setAttribute('aria-pressed', String(id === shown));
-    const nameOf = (id: PresetId | 'custom' | undefined): string => id ? t(`policy.preset.${id}`) : t('policy.stateNone');
-    setText(stateMain, changes.count > 0 ? t('policy.stateDirty', { name: nameOf(shown), n: String(changes.count) }) : t('policy.stateSaved', { name: nameOf(data.saved?.preset) }));
-    setText(stateSub, presetNote || (shown ? t(`policy.presetDesc.${shown}`) : ''));
-    stateSub.hidden = !stateSub.textContent;
+    for (const [id, button] of presetButtons) {
+      const chosen = draft.preset === id;
+      button.classList.toggle('active', chosen);
+      button.setAttribute('aria-pressed', String(chosen));
+    }
+    usingCustom.hidden = !(draft.preset === 'custom' && changes.count === 0);
     for (const mark of marks) {
       const changed = mark.changed(changes);
       mark.chg.hidden = !changed;

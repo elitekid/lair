@@ -41,7 +41,7 @@ const OWN: readonly string[] = [
   'runId', 'search', 'seen', 'clientId', 'anchor', 'head', 'changes', 'threadId', 'confirmSensitive', 'expiresAt', 'rev', 'to', 'restoreOp',
   'clipId', 'included', 'origin', 'risk', 'budgetId', 'choice', 'size', 'allowId', 'requestIds', 'thread', 'targetAccount', 'toAccount',
   'summarizer', 'summarizerAccount', 'conversationId', 'rowId', 'app', 'commonEngines', 'rows', 'undoOf', 'folderIds', 'expectedContentHash',
-  'remember', 'allowFor', 'handoff', 'raiseToFull', 'content', 'limits', 'serverId', 'changeMarks', 'emptyPaneOpen', 'mentionHidden', 'topic', 'files', 'passphrase',
+  'remember', 'allowFor', 'handoff', 'raiseToFull', 'content', 'limits', 'serverId', 'changeMarks', 'emptyPaneOpen', 'topic', 'files', 'passphrase',
   'deviceName', 'current', 'next', 'open', 'urlOffset', 'forward', 'collapsed', 'who', 'ids', 'range', 'large', 'index', 'permission', 'hold',
   'height', 'reset', 'button', 'tabKey', 'direction', 'caseSensitive', 'regexp', 'wholeWord', 'bufferRev', 'editorId', 'steps', 'viewerId', 'leader',
   'hidden', 'tab', 'tabKeys', 'line', 'pane', 'setKey', 'paneKey', 'axis', 'voice', 'rate', 'voiceQuery', 'style', 'strength', 'folderKey', 'width', 'resetWidth',

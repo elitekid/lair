@@ -1,17 +1,11 @@
 /* Theme tokens default to existing values to preserve appearance.
    Themes override only these names via documentElement inline style.setProperty, which takes precedence here.
-   Area backgrounds and borders default by UI style (main or line). */
+   Area backgrounds and borders take their defaults from the UI style. */
 html[data-ui-style="main"] {
   --area-sidebar-bg: var(--ui-frame); --area-header-bg: var(--ui-frame); --area-status-bg: var(--ui-frame);
   --area-chat-bg: var(--ui-paper); --area-input-bg: var(--ui-paper); --area-panel-bg: var(--ui-paper);
   --area-sidebar-border: transparent; --area-header-border: transparent; --area-status-border: transparent;
   --area-input-border: transparent; --area-panel-border: transparent;
-}
-html[data-ui-style="line"] {
-  --area-sidebar-bg: var(--ui-frame); --area-header-bg: var(--ui-frame); --area-status-bg: var(--ui-frame);
-  --area-chat-bg: var(--ui-paper); --area-input-bg: var(--ui-paper); --area-panel-bg: var(--ui-paper);
-  --area-sidebar-border: var(--border); --area-header-border: var(--border); --area-status-border: var(--border);
-  --area-input-border: var(--border); --area-panel-border: var(--border);
 }
 /* Without a dedicated color, preview elements fall back to chat colors via var(). */
 :root {

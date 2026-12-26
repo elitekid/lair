@@ -1,26 +1,52 @@
-// Settings row for global capture shortcuts.
-// Only local desktop windows with window.lair.captureShortcut show it. Web and connected windows stay hidden.
-// Register one handler at startup and fetch state once on opening settings without polling.
+// Rows for global capture shortcuts, shown in the first section of the Keyboard page.
+// Only local desktop windows with window.lair.captureShortcut have them. Web and connected windows have none.
+// The two row elements are created once and reused, so redrawing the Keyboard page keeps their listeners.
+// Register one handler at startup and fetch state on opening settings or when the Keyboard page asks, without polling.
 import type { CaptureKeyState, CaptureShortcutState } from '../shared/keybindings.js';
 import { t as commandsText } from '../shared/i18n/commands.js';
 import { t } from '../shared/i18n/board.js';
+import { t as keyboardText } from '../shared/i18n/keyboard.js';
+import { concreteKey, normalizeKey } from '../logic/keybindings.js';
 import { formatAccelerator } from './accelerator.js';
+import { registerContextMenu, type MenuGroup } from './context-menu.js';
 import { runRowSave } from './inline-save.js';
 import { CAPTURE_SAME_COMMAND, commandsOnAccelerator, onKeysChange, setRecording } from './keybindings.js';
+import { MAC_KEYS } from './mac-keys.js';
 import { onSettingsClose, onSettingsOpen, revealSetting, settingsOpen, settingsPageNow } from './settings-view.js';
 import { node } from './util.js';
 
 const ROW_ID = 'row-capture-shortcut';
+const RECORD_ROW_ID = 'row-capture-record-shortcut';
 let loading: Promise<void> | undefined;
 
 // On first open, show capture and recording rows only after receiving state.
 export async function revealCaptureShortcuts(): Promise<void> {
-  revealSetting({ page: 'general' });
+  revealSetting({ page: 'keyboard' });
   const pending = loading;
   await pending;
-  if (pending === loading && settingsOpen() && settingsPageNow() === 'general' && !document.getElementById(ROW_ID)?.hidden) {
-    revealSetting({ page: 'general', row: ROW_ID });
+  if (pending === loading && settingsOpen() && settingsPageNow() === 'keyboard' && !document.getElementById(ROW_ID)?.hidden) {
+    revealSetting({ page: 'keyboard', row: ROW_ID });
   }
+}
+
+/** What the Keyboard page needs from one capture row to filter it. */
+export interface CaptureRowInfo { el: HTMLElement; search: string; concretes: ReadonlySet<string>; changed: boolean }
+
+interface CaptureRows {
+  list(): CaptureRowInfo[];
+  refresh(): void;
+}
+let rowsApi: CaptureRows | null = null;
+const stateListeners = new Set<(state: CaptureShortcutState) => void>();
+
+/** Capture rows in display order, empty in windows without the bridge. */
+export const captureRows = (): CaptureRowInfo[] => rowsApi?.list() ?? [];
+/** Query the bridge again, for example to recheck which keys another program holds. */
+export const refreshCaptureShortcuts = (): void => rowsApi?.refresh();
+/** Run after the rows are repainted from a new state. Return an unsubscribe function. */
+export function onCaptureState(run: (state: CaptureShortcutState) => void): () => void {
+  stateListeners.add(run);
+  return () => { stateListeners.delete(run); };
 }
 
 const KEY_BY_CODE: Record<string, string> = {
@@ -59,19 +85,18 @@ function acceleratorOf(event: KeyboardEvent, mac: boolean): { accelerator: strin
   return { accelerator: [...mods, key].join('+') };
 }
 
-const RECORD_ROW_ID = 'row-capture-record-shortcut';
-
 type KeyRow = 'photo' | 'record';
+
+interface RowControl { el: HTMLElement; paint(): void; stop(): void; info(): CaptureRowInfo; menu(): MenuGroup[] | null }
 
 /** Screenshot and recording rows share toggle, rebinding and error controls. Save both fields together. */
 export function wireCaptureShortcut(): void {
   const api = window.lair.captureShortcut;
-  const photoRow = document.getElementById(ROW_ID);
-  if (!api || !photoRow) return;
+  if (!api) return;
   const mac = window.lair.platform === 'darwin';
   let state: CaptureShortcutState | null = null;
   let saving = false;
-  const rows: { paint(): void; stop(): void }[] = [];
+  const rows: RowControl[] = [];
 
   const keyOf = (kind: KeyRow): CaptureKeyState | null => (kind === 'photo' ? state : state?.record ?? null);
 
@@ -83,7 +108,11 @@ export function wireCaptureShortcut(): void {
     return { ...photo, ...(record ? { record } : {}) };
   };
 
-  const paintAll = (): void => { for (const item of rows) item.paint(); };
+  const paintAll = (): void => {
+    for (const item of rows) item.paint();
+    const current = state;
+    if (current) for (const run of stateListeners) run(current);
+  };
 
   const save = (rowId: string, kind: KeyRow, enabled: boolean, accelerator: string): Promise<boolean> => {
     let saved: CaptureShortcutState | null = null;
@@ -99,57 +128,76 @@ export function wireCaptureShortcut(): void {
     }, () => save(rowId, kind, enabled, accelerator));
   };
 
-  const makeRow = (row: HTMLElement, kind: KeyRow): { paint(): void; stop(): void } => {
-    const rowId = row.id;
+  const makeRow = (rowId: string, kind: KeyRow): RowControl => {
+    // A page that still carries the static row hands it over to the Keyboard page.
+    const row = document.getElementById(rowId) ?? node('div');
+    // It stays out of the document until the Keyboard page places it.
+    row.remove();
+    row.id = rowId;
+    row.className = 'sp-row kb-row kb-capture';
+    row.dataset.captureKey = kind;
+    row.hidden = true;
     const text = kind === 'photo'
-      ? { label: t('board.shortcut.label'), desc: t('board.shortcut.desc'), toggle: t('board.shortcut.toggle.aria'), key: t('board.shortcut.key.aria') }
-      : { label: t('board.shortcut.record.label'), desc: t('board.shortcut.record.desc'), toggle: t('board.shortcut.record.toggle.aria'), key: t('board.shortcut.record.key.aria') };
+      ? { label: keyboardText('keyboard.outside.name'), toggle: t('board.shortcut.toggle.aria') }
+      : { label: keyboardText('keyboard.outside.record'), toggle: t('board.shortcut.record.toggle.aria') };
     let listening = false;
     let note = '';
     const label = node('div', 'sp-label');
-    const name = node('span', 'cv-name');
-    name.append(node('span', '', text.label));
+    const name = node('span', 'cv-name', text.label);
     const problemEl = node('div', 'bd-sc-problem');
     problemEl.setAttribute('role', 'status');
     problemEl.hidden = true;
-    label.append(name, node('span', 'cv-desc', text.desc), problemEl);
-    const ctl = node('div', 'bd-sc-ctl');
+    label.append(name, problemEl);
+    const side = node('div', 'cv-side kb-side');
+    const chips = node('span', 'kb-keys');
+    const chip = node('span', 'kb-chip');
+    const keyButton = node('button', 'kb-chip-main');
+    keyButton.type = 'button';
+    keyButton.title = keyboardText('keyboard.menu.change');
     const keyEl = node('kbd', 'bd-sc-key');
-    keyEl.setAttribute('aria-label', text.key);
-    const changeBtn = node('button', 'btn btn-sm btn-ghost', t('board.shortcut.change'));
-    changeBtn.type = 'button';
-    const defaultBtn = node('button', 'btn btn-sm btn-ghost', t('board.shortcut.default'));
+    keyButton.append(keyEl);
+    chip.append(keyButton);
+    chips.append(chip);
+    const defaultBtn = node('button', 'btn btn-sm btn-ghost kb-default', t('board.shortcut.default'));
     defaultBtn.type = 'button';
     const toggleLabel = node('label', 'toggle');
-    const toggle = document.createElement('input');
+    const toggle = node('input');
     toggle.type = 'checkbox';
     toggle.setAttribute('aria-label', text.toggle);
     toggleLabel.append(toggle, node('span', 'toggle-slider'));
-    ctl.append(keyEl, changeBtn, defaultBtn, toggleLabel);
-    row.replaceChildren(label, ctl);
+    side.append(chips, defaultBtn, toggleLabel);
+    row.replaceChildren(label, side);
 
     const problemText = (): string => {
       if (note) return note;
-      const problem = keyOf(kind)?.problem;
+      const key = keyOf(kind);
+      const problem = key?.problem;
       if (problem === 'in-use') return t('board.shortcut.inUse');
       if (problem === 'unavailable') return t('board.shortcut.unavailable');
       if (problem === 'invalid') return t('board.shortcut.invalid');
-      const key = keyOf(kind);
-      const overlap = key?.enabled ? commandsOnAccelerator(key.accelerator, CAPTURE_SAME_COMMAND[kind])[0] : undefined;
+      if (!key?.enabled) return '';
+      const overlap = commandsOnAccelerator(key.accelerator, CAPTURE_SAME_COMMAND[kind])[0];
       if (overlap) return t('board.shortcut.overlap', { name: commandsText(`commands.${overlap}`) });
-      return '';
+      const mine = concreteKey(key.accelerator, MAC_KEYS);
+      return (state?.taken ?? []).some(other => concreteKey(other, MAC_KEYS) === mine) ? keyboardText('keyboard.row.taken') : '';
     };
 
     const paint = (): void => {
       const key = keyOf(kind);
+      // Older runtimes have no recording shortcut field.
+      row.hidden = !key;
       if (!key) return;
+      const shown = formatAccelerator(key.accelerator, window.lair.platform);
       toggle.checked = key.enabled;
       toggle.disabled = saving;
-      keyEl.textContent = formatAccelerator(key.accelerator, window.lair.platform);
-      keyEl.classList.toggle('is-off', !key.enabled);
-      changeBtn.textContent = listening ? t('board.shortcut.listening') : t('board.shortcut.change');
-      changeBtn.disabled = saving;
-      defaultBtn.disabled = saving || key.accelerator === key.defaultAccelerator;
+      keyEl.textContent = listening ? t('board.shortcut.listening') : shown;
+      keyEl.classList.toggle('is-off', !key.enabled && !listening);
+      chip.classList.toggle('is-listening', listening);
+      keyButton.disabled = saving;
+      keyButton.setAttribute('aria-label', keyboardText('keyboard.chip.aria', { name: text.label, key: shown }));
+      defaultBtn.hidden = key.accelerator === key.defaultAccelerator;
+      defaultBtn.disabled = saving;
+      defaultBtn.setAttribute('aria-label', keyboardText('keyboard.row.defaultAria', { name: text.label }));
       const problem = problemText();
       problemEl.textContent = problem;
       problemEl.hidden = !problem;
@@ -184,46 +232,72 @@ export function wireCaptureShortcut(): void {
       setRecording(true);
       document.addEventListener('keydown', onKey, true);
       paint();
+      // Blur ends listening, so the button needs focus even when started from the context menu.
+      keyButton.focus({ preventScroll: true });
     }
 
-    toggle.addEventListener('change', () => { const key = keyOf(kind); if (key && !saving) void save(rowId, kind, toggle.checked, key.accelerator); });
-    changeBtn.addEventListener('click', () => { if (listening) stop(); else start(); });
-    changeBtn.addEventListener('blur', () => stop());
-    defaultBtn.addEventListener('click', () => { const key = keyOf(kind); if (key && !saving) void save(rowId, kind, key.enabled, key.defaultAccelerator); });
-    return { paint, stop };
+    const setEnabled = (enabled: boolean): void => { const key = keyOf(kind); if (key && !saving) void save(rowId, kind, enabled, key.accelerator); };
+    const useDefault = (): void => { const key = keyOf(kind); if (key && !saving) void save(rowId, kind, key.enabled, key.defaultAccelerator); };
+
+    toggle.addEventListener('change', () => setEnabled(toggle.checked));
+    keyButton.addEventListener('click', () => { if (listening) stop(); else start(); });
+    keyButton.addEventListener('blur', () => stop());
+    defaultBtn.addEventListener('click', useDefault);
+
+    const info = (): CaptureRowInfo => {
+      const key = keyOf(kind);
+      const normal = key ? normalizeKey(key.accelerator) : null;
+      return {
+        el: row,
+        search: [keyboardText('keyboard.group.outside'), text.label, ...(key ? [formatAccelerator(key.accelerator, window.lair.platform), key.accelerator] : [])].join(' ').toLowerCase(),
+        concretes: new Set(normal ? [concreteKey(normal, MAC_KEYS)] : []),
+        changed: Boolean(key && key.accelerator !== key.defaultAccelerator),
+      };
+    };
+
+    const menu = (): MenuGroup[] | null => {
+      const key = keyOf(kind);
+      if (!key) return null;
+      const busy = saving ? keyboardText('keyboard.menu.saving') : undefined;
+      const isDefault = key.accelerator === key.defaultAccelerator ? keyboardText('keyboard.menu.isDefault') : undefined;
+      const why = (reason: string | undefined): { disabled?: string } => (reason ? { disabled: reason } : {});
+      return [[
+        { label: keyboardText('keyboard.menu.change'), icon: 'pencil-simple', ...why(busy), run: start },
+        { label: keyboardText(key.enabled ? 'keyboard.outside.turnOff' : 'keyboard.outside.turnOn'), ...why(busy), run: () => setEnabled(!key.enabled) },
+      ], [{ label: keyboardText('keyboard.menu.default'), icon: 'arrows-clockwise', ...why(busy ?? isDefault), run: useDefault }]];
+    };
+
+    return { el: row, paint, stop, info, menu };
   };
 
-  let built = false;
-  let recordRow: HTMLElement | null = null;
-  const build = (): void => {
-    if (built) return;
-    built = true;
-    rows.push(makeRow(photoRow, 'photo'));
-    // Add a matching recording shortcut row immediately below the screenshot row.
-    recordRow = document.createElement('div');
-    recordRow.id = RECORD_ROW_ID;
-    recordRow.className = photoRow.className;
-    recordRow.hidden = true;
-    photoRow.after(recordRow);
-    rows.push(makeRow(recordRow, 'record'));
+  rows.push(makeRow(ROW_ID, 'photo'), makeRow(RECORD_ROW_ID, 'record'));
+
+  const refresh = (): void => {
+    loading = api.get().then(next => {
+      // A pending save renders its own result, which is newer than this read.
+      if (saving) return;
+      state = next;
+      paintAll();
+    }, () => undefined);
   };
+  rowsApi = { list: () => rows.map(item => item.info()), refresh };
+
+  const unregister = registerContextMenu({
+    selector: '.sv-page[data-page="keyboard"] [data-capture-key]',
+    longPress: true,
+    build: element => rows.find(item => item.el === element)?.menu() ?? null,
+  });
 
   // Refresh conflicts on app shortcut changes while settings are open. Unsubscribe on close to avoid duplicate subscriptions.
   let stopKeys: (() => void) | null = null;
   onSettingsOpen(() => {
     if (!stopKeys) stopKeys = onKeysChange(paintAll);
-    loading = api.get().then(next => {
-      build();
-      state = next;
-      photoRow.hidden = false;
-      // Hide recording on older runtimes without its shortcut field.
-      if (recordRow) recordRow.hidden = !next.record;
-      paintAll();
-    }, () => undefined);
+    refresh();
   });
   onSettingsClose(() => {
     stopKeys?.();
     stopKeys = null;
     for (const item of rows) item.stop();
   });
+  window.addEventListener('pagehide', unregister, { once: true });
 }

@@ -11,7 +11,6 @@ const ko = defineKo({
   // Browser panel tab
   'contextMenu.panels.browser.copyAddress': '주소 복사',
   // Engine row in settings
-  'contextMenu.panels.engine.recheck': '다시 확인',
   'contextMenu.panels.engine.update': '업데이트',
   'contextMenu.panels.engine.detail': '엔진 상세',
   'contextMenu.panels.engine.copyCommand': '명령 복사',
@@ -25,7 +24,6 @@ const en = defineEn(ko, {
   'contextMenu.panels.tab.pin': 'Keep tab open',
   'contextMenu.panels.file.attach': 'Attach to chat',
   'contextMenu.panels.browser.copyAddress': 'Copy address',
-  'contextMenu.panels.engine.recheck': 'Check again',
   'contextMenu.panels.engine.update': 'Update',
   'contextMenu.panels.engine.detail': 'Engine details',
   'contextMenu.panels.engine.copyCommand': 'Copy command',

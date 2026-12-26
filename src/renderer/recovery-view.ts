@@ -242,31 +242,23 @@ async function save(rowId: string, change: (current: RecoverySettings) => Recove
   }, () => save(rowId, change));
 }
 
-/** Preserve expanded explanations by row ID across redraws. */
-const openMore = new Set<string>();
-
-/** Show the first sentence through the space following the first period. Collapse the remainder only if present. */
-function descOf(rowId: string, text: string): HTMLElement {
-  const host = node('span', 'cv-desc');
-  const match = /^(.+?[.!?。])\s+(\S[\s\S]*)$/.exec(text);
-  host.append(node('span', 'sp-desc', match ? match[1]! : text));
-  if (!match) return host;
-  const details = node('details', 'cv-more');
-  details.open = openMore.has(rowId);
-  details.addEventListener('toggle', () => { if (details.open) openMore.add(rowId); else openMore.delete(rowId); });
-  details.append(node('summary', '', t('recovery.settings.descMore')), node('span', 'sp-desc', match[2]!));
-  host.append(details);
-  return host;
-}
-
-function settingRow(id: string, label: string, desc: string, control: HTMLElement, stack = false): HTMLElement {
-  const row = node('div', stack ? 'sp-row sp-stack' : 'sp-row');
+/** Name with at most one short line, controls on the right and optional wide content underneath. */
+function settingRow(id: string, label: string, desc: string, controls: HTMLElement[], below: HTMLElement[] = []): HTMLElement {
+  const row = node('div', 'sp-row');
   row.id = id;
   const text = node('div', 'sp-label');
   const name = node('span', 'cv-name');
   name.append(node('span', '', label));
-  text.append(name, descOf(id, desc));
-  row.append(text, control);
+  text.append(name);
+  if (desc) text.append(node('span', 'cv-desc', desc));
+  const side = node('div', 'cv-side');
+  side.append(...controls);
+  row.append(text, side);
+  if (below.length) {
+    const wide = node('div', 'cv-below');
+    wide.append(...below);
+    row.append(wide);
+  }
   return row;
 }
 
@@ -307,16 +299,17 @@ function selectOf(label: string, options: Array<[string, string]>, value: string
   return select;
 }
 
-function orderEditor(recovery: RecoverySettings, disabled: boolean): HTMLElement {
+/** Two sibling rows: whether to start on a fallback model, and the fallback list itself. */
+function orderRows(recovery: RecoverySettings, disabled: boolean): HTMLElement[] {
   const box = node('div', 'rec-order');
   const edit = (order: RecoveryStep[]) => { void save('row-recovery-order', current => ({ ...current, order })); };
   const startLabel = t('recovery.settings.order.startFallback');
-  box.append(settingRow('row-recovery-start-fallback', startLabel, '',
-    toggle(recovery.startFallback === true, startLabel, disabled, on => {
+  const startRow = settingRow('row-recovery-start-fallback', startLabel, '',
+    [toggle(recovery.startFallback === true, startLabel, disabled, on => {
       void save('row-recovery-start-fallback', current => ({ ...current, startFallback: on }));
-    })));
-  if (!recovery.order.length) box.append(node('p', 'sp-note', t('recovery.settings.order.empty')));
-  if (recovery.startFallbackNote) box.append(node('p', 'sp-note', t(recovery.startFallbackNote === 'no-target' ? 'recovery.settings.order.noTarget' : 'recovery.settings.order.singleEngine')));
+    })],
+    recovery.startFallbackNote ? [node('p', 'sp-note', t(recovery.startFallbackNote === 'no-target' ? 'recovery.settings.order.noTarget' : 'recovery.settings.order.singleEngine'))] : []);
+  const controls: HTMLElement[] = recovery.order.length ? [] : [node('span', 'cv-value', t('recovery.settings.order.empty'))];
   recovery.order.forEach((step, index) => {
     const line = node('div', 'rec-order-row');
     const models = modelsOf(step.engine, step.account);
@@ -353,10 +346,11 @@ function orderEditor(recovery: RecoverySettings, disabled: boolean): HTMLElement
     const add = node('button', 'btn btn-ghost rec-order-add', t('recovery.settings.order.add'));
     add.type = 'button'; add.disabled = disabled || !engine;
     add.addEventListener('click', () => { if (engine) edit([...recovery.order, { engine, model: modelsOf(engine, undefined)[0]!.id }]); });
-    box.append(add);
+    controls.push(add);
   }
-  box.append(node('p', 'sp-note rec-order-note', t('recovery.settings.order.warn')), node('p', 'sp-note rec-order-note', t('recovery.settings.order.sameCompany')));
-  return box;
+  const listRow = settingRow('row-recovery-order', t('recovery.settings.order.label'), `${t('recovery.settings.order.desc')} ${t('recovery.settings.order.warn')}`,
+    controls, recovery.order.length ? [box] : []);
+  return [startRow, listRow];
 }
 
 /** Render #recovery-settings in conversation settings. Skip unchanged values to preserve open selectors. */
@@ -376,13 +370,13 @@ export function renderRecoverySettings() {
   host.hidden = false;
   const rows = [
     settingRow('row-recovery-resume', t('recovery.settings.resume.label'), t('recovery.settings.resume.desc'),
-      toggle(recovery.autoResume, t('recovery.settings.resume.label'), disabled, on => { void save('row-recovery-resume', current => ({ ...current, autoResume: on })); })),
-    settingRow('row-recovery-limit', t('recovery.settings.limit.label'), t('recovery.settings.limit.desc'),
-      choice(t('recovery.settings.limit.label'), [['stop', t('recovery.settings.limit.stop')], ['wait', t('recovery.settings.limit.wait')], ['fallback', t('recovery.settings.limit.fallback')]], recovery.onLimit, disabled,
-        value => { void save('row-recovery-limit', current => ({ ...current, onLimit: value })); })),
+      [toggle(recovery.autoResume, t('recovery.settings.resume.label'), disabled, on => { void save('row-recovery-resume', current => ({ ...current, autoResume: on })); })]),
+    settingRow('row-recovery-limit', t('recovery.settings.limit.label'), '',
+      [choice(t('recovery.settings.limit.label'), [['stop', t('recovery.settings.limit.stop')], ['wait', t('recovery.settings.limit.wait')], ['fallback', t('recovery.settings.limit.fallback')]], recovery.onLimit, disabled,
+        value => { void save('row-recovery-limit', current => ({ ...current, onLimit: value })); })]),
     // Hide the row on older connected computers that would ignore the field on save.
     ...(recovery.chatAccountSwitch === undefined ? [] : [settingRow('row-recovery-chat-switch', t('recovery.settings.chatSwitch.label'), t('recovery.settings.chatSwitch.desc'),
-      toggle(recovery.chatAccountSwitch, t('recovery.settings.chatSwitch.label'), disabled, async (on, input) => {
+      [toggle(recovery.chatAccountSwitch, t('recovery.settings.chatSwitch.label'), disabled, async (on, input) => {
         // Display the original value until post-save redraw to match storage even on canceled confirmation or save failure.
         input.checked = !on;
         if (on && !await confirmDialog({
@@ -392,10 +386,10 @@ export function renderRecoverySettings() {
           defaultCancel: true,
         })) return;
         await save('row-recovery-chat-switch', current => ({ ...current, chatAccountSwitch: on }));
-      }))]),
-    settingRow('row-recovery-overload', t('recovery.settings.overload.label'), t('recovery.settings.overload.desc'),
-      toggle(recovery.overloadFallback, t('recovery.settings.overload.label'), disabled, on => { void save('row-recovery-overload', current => ({ ...current, overloadFallback: on })); })),
-    settingRow('row-recovery-order', t('recovery.settings.order.label'), t('recovery.settings.order.desc'), orderEditor(recovery, disabled), true),
+      })])]),
+    settingRow('row-recovery-overload', t('recovery.settings.overload.label'), '',
+      [toggle(recovery.overloadFallback, t('recovery.settings.overload.label'), disabled, on => { void save('row-recovery-overload', current => ({ ...current, overloadFallback: on })); })]),
+    ...orderRows(recovery, disabled),
   ];
   if (locked) rows.forEach(row => row.querySelectorAll<HTMLElement>('input, button, select, label.toggle').forEach(control => { control.title = lockTitle; }));
   host.replaceChildren(...rows);

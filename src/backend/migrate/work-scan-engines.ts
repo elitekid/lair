@@ -14,6 +14,7 @@ export interface WorkScanAdd {
   folder: string;
   engine: EngineImportEngine;
   count: number;
+  moveCount: number;
   approx: boolean;
   /** Count already bound to Lair conversations. */
   lair: number;
@@ -50,7 +51,7 @@ const CODEX_FALLBACK_CODES: ReadonlySet<string> = new Set(['engine-missing', 'co
 
 const isAbort = (error: unknown): boolean => (error as Error | undefined)?.name === 'AbortError';
 
-interface Sample { cwd?: string; human: boolean; mtimeMs: number }
+interface Sample { cwd?: string; human: boolean; linked: boolean; mtimeMs: number }
 interface Stamped { name: string; mtimeMs: number }
 
 /** Insert into a short list retaining only the max most recent entries by mtime. */
@@ -74,17 +75,21 @@ function shareOut(total: number, weights: readonly number[]): number[] {
 }
 
 /**
- * For Claude and Grok distribute totals by sampled cwd and send to sink. Exclude samples without cwd.
+ * Keep each known cwd and binding together. Only distribute entries with unknown cwd by sample weight.
  * Without any cwd send everything to fallbackFolder. The scan groups nonabsolute paths under unknown.
  */
 function addSampled(
   context: ScanContext, fallbackFolder: string, total: number, lairTotal: number, samples: readonly Sample[], approx: boolean,
 ): void {
-  const groups = new Map<string, { samples: number; human: number; lastMs: number }>();
+  const groups = new Map<string, { samples: number; linked: number; human: number; lastMs: number }>();
+  let unknownLinked = lairTotal;
+  let unknownFree = total - lairTotal;
   for (const sample of samples) {
     if (sample.cwd === undefined) continue;
-    const group = groups.get(sample.cwd) ?? { samples: 0, human: 0, lastMs: 0 };
+    const group = groups.get(sample.cwd) ?? { samples: 0, linked: 0, human: 0, lastMs: 0 };
     group.samples++;
+    if (sample.linked) { group.linked++; unknownLinked--; }
+    else unknownFree--;
     if (sample.human) group.human++;
     group.lastMs = Math.max(group.lastMs, sample.mtimeMs);
     groups.set(sample.cwd, group);
@@ -92,16 +97,17 @@ function addSampled(
   const engine = context.source.engine;
   if (groups.size === 0) {
     const newest = samples.reduce((acc, sample) => Math.max(acc, sample.mtimeMs), 0);
-    context.sink.add({ folder: fallbackFolder, engine, count: total, approx, lair: lairTotal, human: samples.filter(sample => sample.human).length, ...(newest > 0 ? { lastMs: newest } : {}) });
+    context.sink.add({ folder: fallbackFolder, engine, count: total, moveCount: total - lairTotal, approx, lair: lairTotal, human: samples.filter(sample => sample.human).length, ...(newest > 0 ? { lastMs: newest } : {}) });
     return;
   }
   const entries = [...groups];
   const weights = entries.map(([, group]) => group.samples);
-  const counts = shareOut(total, weights);
-  const lairs = shareOut(lairTotal, weights);
+  const free = shareOut(unknownFree, weights);
+  const linked = shareOut(unknownLinked, weights);
   entries.forEach(([folder, group], index) => {
-    // Independent rounding can put lair above count. Clamp to count without redistributing the estimated excess.
-    context.sink.add({ folder, engine, count: counts[index], approx, lair: Math.min(lairs[index], counts[index]), human: group.human, lastMs: group.lastMs });
+    const lair = group.linked + linked[index];
+    const moveCount = group.samples - group.linked + free[index];
+    context.sink.add({ folder, engine, count: moveCount + lair, moveCount, approx, lair, human: group.human, lastMs: group.lastMs });
   });
 }
 
@@ -134,7 +140,7 @@ async function scanProjectFiles(context: ScanContext, engine: 'claude' | 'qwen')
     if (files.length === 0) return;
     let total = 0;
     let lair = 0;
-    const newest: Array<{ path: string; mtimeMs: number }> = [];
+    const newest: Array<{ path: string; mtimeMs: number; linked: boolean }> = [];
     await mapLimit(files, IMPORT_LIMITS.parallel, async file => {
       signal.throwIfAborted();
       await budget.spend(1);
@@ -142,8 +148,9 @@ async function scanProjectFiles(context: ScanContext, engine: 'claude' | 'qwen')
       const info = await lstat(path).catch(() => undefined);
       if (!info?.isFile()) return;
       total++;
-      if (bound.has(`${source.engine}:${file.slice(0, -6)}`)) lair++;
-      keepNewest(newest, { path, mtimeMs: info.mtimeMs }, SAMPLE_NEWEST);
+      const linked = bound.has(`${source.engine}:${file.slice(0, -6)}`);
+      if (linked) lair++;
+      keepNewest(newest, { path, mtimeMs: info.mtimeMs, linked }, SAMPLE_NEWEST);
     });
     if (total === 0) return;
     const samples: Sample[] = [];
@@ -154,32 +161,30 @@ async function scanProjectFiles(context: ScanContext, engine: 'claude' | 'qwen')
         if (!info) continue;
         const head = await readEdge(engine, item.path, info.identity);
         const human = engine === 'claude' ? !head.entrypoint?.startsWith('sdk') : head.title !== undefined;
-        samples.push({ ...(head.cwd !== undefined ? { cwd: head.cwd } : {}), human, mtimeMs: item.mtimeMs });
+        samples.push({ ...(head.cwd !== undefined ? { cwd: head.cwd } : {}), human, linked: item.linked, mtimeMs: item.mtimeMs });
       } catch { /* Skip unreadable files. */ }
     }
     addSampled(context, name, total, lair, samples, true);
   });
 }
 
-/** Classify originators starting with lair, exec sources and defined non-string sources (e.g. objects) as automated. Otherwise an absent source implies human activity. */
-function codexAutomated(originator: string | undefined, source: unknown): boolean {
-  return /^lair/.test(originator ?? '') || source === 'exec' || (source !== undefined && typeof source !== 'string');
-}
+interface CodexTally { count: number; moveCount: number; lair: number; human: number; lastMs: number }
 
-interface CodexTally { count: number; lair: number; human: number; lastMs: number }
-
-function tally(map: Map<string, CodexTally>, folder: string, lair: boolean, human: boolean, lastMs: number | undefined): void {
-  const entry = map.get(folder) ?? { count: 0, lair: 0, human: 0, lastMs: 0 };
+function tally(map: Map<string, CodexTally>, folder: string, linked: boolean, originator: string | undefined, source: unknown, lastMs: number | undefined): void {
+  const entry = map.get(folder) ?? { count: 0, moveCount: 0, lair: 0, human: 0, lastMs: 0 };
+  // Match the Codex listing's origin flag even after the Lair session is gone.
+  const fromLair = originator?.startsWith('lair');
   entry.count++;
-  if (lair) entry.lair++;
-  if (human) entry.human++;
+  if (linked) entry.lair++;
+  else if (!fromLair) entry.moveCount++;
+  if (!fromLair && source !== 'exec' && (source === undefined || typeof source === 'string')) entry.human++;
   entry.lastMs = Math.max(entry.lastMs, lastMs ?? 0);
   map.set(folder, entry);
 }
 
 function flush(context: ScanContext, map: Map<string, CodexTally>): void {
   for (const [folder, entry] of map) {
-    context.sink.add({ folder, engine: 'codex', count: entry.count, approx: false, lair: entry.lair, human: entry.human, ...(entry.lastMs > 0 ? { lastMs: entry.lastMs } : {}) });
+    context.sink.add({ folder, engine: 'codex', count: entry.count, moveCount: entry.moveCount, approx: false, lair: entry.lair, human: entry.human, ...(entry.lastMs > 0 ? { lastMs: entry.lastMs } : {}) });
   }
 }
 
@@ -197,7 +202,7 @@ async function scanCodexServer(context: ScanContext, onAdded: () => void): Promi
       const cwd = str(thread?.cwd);
       if (!thread || thread.ephemeral === true || !id || !validThread(id) || !cwd) continue;
       const updated = isoOf(thread.updatedAt);
-      tally(folders, cwd, bound.has(`codex:${id}`), !codexAutomated(str(thread.originator), thread.source), updated ? Date.parse(updated) : undefined);
+      tally(folders, cwd, bound.has(`codex:${id}`), str(thread.originator), thread.source, updated ? Date.parse(updated) : undefined);
     }
     if (folders.size > 0) { flush(context, folders); onAdded(); }
   });
@@ -237,7 +242,7 @@ async function scanCodexFiles(context: ScanContext): Promise<void> {
             if (!/"type":"session_meta"/.test(head) || !id || !validThread(id) || !cwd) return;
             // headField extracts strings only. Pass object sources ("source":{) as objects to match app server automation detection. Missing sources imply human activity.
             const sourceValue = /"source":\s*\{/.test(head) ? {} : headField(head, 'source');
-            tally(folders, cwd, bound.has(`codex:${id}`), !codexAutomated(headField(head, 'originator'), sourceValue), mtimeMs);
+            tally(folders, cwd, bound.has(`codex:${id}`), headField(head, 'originator'), sourceValue, mtimeMs);
           } catch (error) { if (isAbort(error)) throw error; /* Skip unreadable files. */ }
         });
         flush(context, folders);
@@ -272,7 +277,7 @@ async function scanGrok(context: ScanContext): Promise<void> {
     const threads = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(entry => entry.isDirectory() && validThread(entry.name));
     let total = 0;
     let lair = 0;
-    const newest: Array<{ path: string; mtimeMs: number }> = [];
+    const newest: Array<{ path: string; mtimeMs: number; linked: boolean }> = [];
     await mapLimit(threads, IMPORT_LIMITS.parallel, async entry => {
       signal.throwIfAborted();
       await budget.spend(1);
@@ -280,15 +285,16 @@ async function scanGrok(context: ScanContext): Promise<void> {
       const info = await lstat(path).catch(() => undefined);
       if (!info?.isFile()) return;
       total++;
-      if (bound.has(`grok:${entry.name}`)) lair++;
-      keepNewest(newest, { path, mtimeMs: info.mtimeMs }, SAMPLE_NEWEST);
+      const linked = bound.has(`grok:${entry.name}`);
+      if (linked) lair++;
+      keepNewest(newest, { path, mtimeMs: info.mtimeMs, linked }, SAMPLE_NEWEST);
     });
     if (total === 0) return;
     const samples: Sample[] = [];
     for (const item of newest) {
       signal.throwIfAborted();
       const summary = await readSmallJson(homeReal, item.path);
-      if (summary) samples.push({ cwd: str(record(summary.info)?.cwd) ?? decoded, human: true, mtimeMs: item.mtimeMs });
+      if (summary) samples.push({ cwd: str(record(summary.info)?.cwd) ?? decoded, human: true, linked: item.linked, mtimeMs: item.mtimeMs });
     }
     addSampled(context, decoded, total, lair, samples, total > samples.length);
   });
@@ -311,7 +317,7 @@ async function scanRows(context: ScanContext, engine: 'agy' | 'opencode', read: 
     folders.set(row.directory, entry);
   }
   for (const [folder, entry] of folders) {
-    context.sink.add({ folder, engine, count: entry.count, approx: false, lair: entry.lair, human: entry.count, ...(entry.lastMs > 0 ? { lastMs: entry.lastMs } : {}) });
+    context.sink.add({ folder, engine, count: entry.count, moveCount: entry.count - entry.lair, approx: false, lair: entry.lair, human: entry.count, ...(entry.lastMs > 0 ? { lastMs: entry.lastMs } : {}) });
   }
 }
 

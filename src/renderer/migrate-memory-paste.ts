@@ -29,9 +29,24 @@ const fmt = (n: number): string => n.toLocaleString(uiLocale());
 const LIMIT = MIGRATE_RUN_LIMITS.memoryPaste;
 
 function actionButton(label: string, primary = false): HTMLButtonElement {
-  const el = node('button', `btn sv2-btn is-small ${primary ? 'is-primary' : 'is-soft'}`, label);
+  const el = node('button', `btn ${primary ? 'btn-primary' : 'btn-ghost'} mg-btn`, label);
   el.type = 'button';
   return el;
+}
+
+/** A card row with a name and optional controls on the right. */
+function cardRow(className: string, side?: HTMLElement): { row: HTMLElement; name: HTMLElement } {
+  const row = node('div', `sp-row ${className}`);
+  const label = node('div', 'sp-label');
+  const name = node('span', 'cv-name');
+  label.append(name);
+  row.append(label);
+  if (side) {
+    const box = node('div', 'cv-side');
+    box.append(side);
+    row.append(box);
+  }
+  return { row, name };
 }
 
 export function createMemoryPastePane(deps: PasteDeps): PastePane {
@@ -39,20 +54,31 @@ export function createMemoryPastePane(deps: PasteDeps): PastePane {
   el.dataset.mgMemPaste = '';
 
   // Build once and update text only.
-  const title = node('h3', 'mg-mem-title');
-  const appRow = node('label', 'mg-mem-app');
-  const appLabel = node('span', 'mg-mem-applabel');
+  const section = node('section', 'cv-section');
+  const sectionHead = node('div', 'cv-section-head');
+  const title = node('h3');
+  sectionHead.append(title);
   const appSelect = node('select', 'mg-mem-appselect');
   appSelect.dataset.mgMemApp = '';
-  appRow.append(appLabel, appSelect);
-  const step1 = node('p', 'mg-line mg-mem-step');
-  const prompt = node('pre', 'mg-rule-body mg-mem-prompt');
-  prompt.dataset.mgMemPrompt = '';
-  prompt.tabIndex = 0;
+  const appRow = cardRow('mg-mem-app', appSelect);
   const copy = actionButton('');
   copy.dataset.mgMemCopy = '';
-  const step2 = node('p', 'mg-line mg-mem-step');
-  const step3 = node('p', 'mg-line mg-mem-step');
+  const step1 = cardRow('mg-mem-step', copy);
+  const promptFold = node('details', 'cv-fold');
+  const promptSummary = node('summary', 'sp-row');
+  const promptLabel = node('div', 'sp-label');
+  const promptName = node('span', 'cv-name');
+  promptLabel.append(promptName);
+  const chev = node('span', 'cv-chev');
+  chev.setAttribute('aria-hidden', 'true');
+  promptSummary.append(promptLabel, chev);
+  const promptBody = node('div', 'cv-fold-body');
+  const prompt = node('pre', 'mg-mem-prompt');
+  prompt.dataset.mgMemPrompt = '';
+  prompt.tabIndex = 0;
+  promptBody.append(prompt);
+  promptFold.append(promptSummary, promptBody);
+  const step2 = cardRow('mg-mem-step');
   const area = node('textarea', 'lair-rule-editor mg-mem-paste-area');
   area.dataset.mgMemText = '';
   area.rows = 8;
@@ -64,9 +90,15 @@ export function createMemoryPastePane(deps: PasteDeps): PastePane {
   info.append(counter, split);
   const over = node('p', 'mg-line is-fail');
   over.setAttribute('role', 'status');
-  const lock = node('p', 'mg-line');
+  const lock = node('p', 'cv-note');
   const slot = node('div', 'mg-mem-slot');
-  el.append(title, appRow, step1, prompt, copy, step2, step3, area, info, over, lock, slot);
+  const below = node('div', 'cv-below');
+  below.append(area, info, over);
+  step2.row.append(below);
+  const card = node('div', 'sp-card cv-card');
+  card.append(appRow.row, step1.row, promptFold, step2.row);
+  section.append(sectionHead, card);
+  el.append(section, lock, slot);
 
   // State
   let app: MemoryPasteApp = 'chatgpt';
@@ -163,19 +195,20 @@ export function createMemoryPastePane(deps: PasteDeps): PastePane {
   /** Refresh static text only. Preserve area.value and selected app. */
   function relabel(): void {
     title.textContent = t('migrate.memPaste.title');
-    appLabel.textContent = t('migrate.memPaste.appLabel');
+    appRow.name.textContent = t('migrate.memPaste.appLabel');
+    appSelect.setAttribute('aria-label', t('migrate.memPaste.appLabel'));
     appSelect.replaceChildren(...MEMORY_PASTE_APPS.map(id => {
       const option = node('option', '', memoryAppName(id));
       option.value = id;
       return option;
     }));
     appSelect.value = app;
-    step1.textContent = t('migrate.memPaste.step1');
+    step1.name.textContent = t('migrate.memPaste.step1');
+    promptName.textContent = t('migrate.memPaste.view');
     prompt.textContent = t('migrate.memPaste.prompt');
     prompt.setAttribute('aria-label', t('migrate.memPaste.promptAria'));
     copy.textContent = t('migrate.memPaste.copy');
-    step2.textContent = t('migrate.memPaste.step2');
-    step3.textContent = t('migrate.memPaste.step3');
+    step2.name.textContent = t('migrate.memPaste.step2');
     area.setAttribute('aria-label', t('migrate.memPaste.pasteAria'));
     syncControls();
   }

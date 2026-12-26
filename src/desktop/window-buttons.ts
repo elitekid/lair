@@ -1,6 +1,6 @@
 // Adjust macOS traffic light positions for UI zoom because native window controls stay the same size while web content scales.
 // On Windows the UI draws matching controls at the right end of the header.
-// 48 matches --header-height in ui-style-main.css and ui-style-line.css.
+// 48 matches --header-height in ui-style-main.css.
 import type { BrowserWindow } from 'electron';
 import { release } from 'node:os';
 

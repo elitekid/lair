@@ -411,8 +411,8 @@ const cssSources = [
   // Override hardcoded fragment radii with tokens before app.css so later app and theme overrides still win.
   { path: 'src/renderer/styles/lair-radius.css', text: await readFile('src/renderer/styles/lair-radius.css', 'utf8') },
   { path: 'src/renderer/app.css', text: await readFile('src/renderer/app.css', 'utf8') },
-  // Append shared, main and line styles after app.css, then session reference chips last.
-  ...await Promise.all(['boot-veil.css', 'panel-kit.css', 'ui-style-common.css', 'ui-style-main.css', 'ui-style-line.css', 'theme-areas.css', 'theme-controls.css', 'theme-text-scale.css', 'chat-ref.css', 'settings-v2-shell.css', 'settings-v2-theme.css', 'settings-v2-engines.css', 'settings-v2-accounts.css', 'settings-v2-about.css', 'settings-v2-conversation.css', 'settings-v2-mcp-skills.css', 'settings-v2-migrate.css', 'start-board.css', 'work-simple-status.css', 'work-simple-rows.css', 'work-simple-card.css', 'reply-extras.css', 'reply-blocks.css', 'reply-files.css'].map(async name => ({ path: `src/renderer/styles/${name}`, text: await readFile(`src/renderer/styles/${name}`, 'utf8') }))),
+  // Append shared and main styles after app.css, then session reference chips last.
+  ...await Promise.all(['boot-veil.css', 'panel-kit.css', 'ui-style-common.css', 'ui-style-main.css', 'theme-areas.css', 'theme-controls.css', 'theme-text-scale.css', 'chat-ref.css', 'settings-v2-shell.css', 'settings-v2-theme.css', 'settings-v2-engines.css', 'settings-v2-accounts.css', 'settings-v2-about.css', 'settings-v2-conversation.css', 'settings-v2-mcp-skills.css', 'settings-v2-migrate.css', 'settings-v2-layout.css', 'settings-v2-keyboard.css', 'settings-v2-delegation.css', 'settings-v2-remote.css','start-board.css', 'work-simple-status.css', 'work-simple-rows.css', 'work-simple-card.css', 'reply-extras.css', 'reply-blocks.css', 'reply-files.css'].map(async name => ({ path: `src/renderer/styles/${name}`, text: await readFile(`src/renderer/styles/${name}`, 'utf8') }))),
 ];
 
 // Check var(--name) references in merged styles, renderer code and HTML against --name definitions.

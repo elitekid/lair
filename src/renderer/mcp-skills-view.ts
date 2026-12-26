@@ -4,10 +4,11 @@ import { GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_SKILLS_GLOBAL } from '.
 import { t } from '../shared/i18n/mcp-skills.js';
 import { t as common } from '../shared/i18n/common.js';
 import { wireLocal } from '../shared/i18n/wire.js';
-import { closeContextMenuIn, registerContextMenu, type MenuGroup } from './context-menu.js';
+import { closeContextMenuIn, openContextMenuFor, registerContextMenu, type MenuGroup } from './context-menu.js';
 import { chooseFolder } from './host-folder.js';
 import { hostSupports } from './host-features.js';
 import { confirmDialog, isTopModal, openModal, onModalDismiss, toast } from './modals.js';
+import { icon } from './icon-render.js';
 import { askAiAddMcp, mcpPresetAdding, openMcpPresets, renderMcp, setMcpUiMode, wireMcp } from './mcp-view.js';
 import { app, focusedPane, homeWorkspace, refreshAllAndWait, scheduleRender } from './state.js';
 import { onTransferPeersChanged, refreshTransferPeers, transferMenuGroup } from './transfer-menu.js';
@@ -36,7 +37,6 @@ let skillError = '';
 let projectId = NO_PROJECT;
 let claudeSaving = false;
 let codexSaving = false;
-let legacyDetailsOpen = false;
 let skillBusy = false;
 let loadSeq = 0;
 let pendingFocusKey = '';
@@ -47,6 +47,7 @@ let wasActive = false;
 let lastRenderKey = '';
 let lastRenderHost: HTMLElement | null = null;
 let unregisterSkillMenu: (() => void) | null = null;
+let unregisterMcpMenu: (() => void) | null = null;
 let offTransferPeers: (() => void) | null = null;
 /** Current card header send buttons and inputs. Rebuild on each render and update only dimming when peers change. */
 let transferButtons: Array<{ el: HTMLButtonElement; selection: Parameters<typeof transferMenuGroup>[0]['selection']; blocked?: string }> = [];
@@ -324,17 +325,59 @@ function openSkillDialog(): void {
   });
 }
 
+/** Name column of a settings row, with at most one short line. */
+function rowLabel(name: string, desc?: string): HTMLElement {
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', name));
+  if (desc) label.append(node('span', 'cv-desc', desc));
+  return label;
+}
+
+/** Settings row with the name on the left and controls on the right. */
+function settingRow(label: HTMLElement, ...controls: HTMLElement[]): HTMLElement {
+  const row = node('div', 'sp-row');
+  const side = node('div', 'cv-side');
+  side.append(...controls);
+  row.append(label, side);
+  return row;
+}
+
+/** Title row with its actions, then one card. */
+function section(title: string, card: HTMLElement, actions: HTMLElement[] = []): HTMLElement {
+  const box = node('section', 'cv-section');
+  const head = node('div', 'cv-section-head');
+  head.append(node('h3', '', title));
+  if (actions.length) {
+    const side = node('div', 'cv-actions');
+    side.append(...actions);
+    head.append(side);
+  }
+  box.append(head, card);
+  return box;
+}
+
+function emptyRow(text: string): HTMLElement {
+  const row = node('div', 'sp-row');
+  row.append(node('span', 'cv-empty', text));
+  return row;
+}
+
+const SKILL_ENGINES = [['claude', 'Claude'], ['codex', 'Codex']] as const;
+
 function skillRow(skill: LairCustomSkillSummary): HTMLElement {
-  const row = node('div', 'ms-item-row');
+  const on = SKILL_ENGINES.filter(([id]) => skill.engines.includes(id)).map(([, name]) => name);
+  const notes = [
+    skill.folderName === skill.displayName ? '' : skill.folderName,
+    skill.enabled ? '' : t('mcpSkills.off'),
+    skill.scope === 'global' ? '' : t('mcpSkills.skill.projectOnly'),
+    on.length === SKILL_ENGINES.length ? '' : t('mcpSkills.mcp.only', { engines: on.join(', ') }),
+  ].filter(Boolean).join(' · ');
+  const row = settingRow(rowLabel(skill.displayName, notes),
+    toggle(skill.enabled, skill.displayName, readonly() || skillBusy, v => { void setSkillEnabled(skill, v); }),
+    btn(t('mcpSkills.skill.unregister'), () => { void removeSkill(skill); }, { danger: true, small: true }));
+  row.classList.add('ms-item-row');
   row.dataset.skillRow = skill.id;
   skillOfRow.set(row, skill);
-  const main = node('div', 'ms-item-main');
-  const eng = skill.engines.map(e => (e === 'claude' ? 'Claude' : 'Codex')).join(', ');
-  main.append(node('p', 'ms-item-title', skill.displayName), node('p', 'ms-item-meta', `${skill.folderName} · ${eng}`));
-  const actions = node('div', 'ms-item-actions');
-  const chip = node('span', `sv2-status ${skill.enabled ? 'is-neutral' : 'is-neutral'}`, skill.enabled ? t('mcpSkills.skill.statusOn') : t('mcpSkills.skill.statusOff'));
-  actions.append(chip, toggle(skill.enabled, skill.displayName, readonly() || skillBusy, v => { void setSkillEnabled(skill, v); }), btn(t('mcpSkills.skill.unregister'), () => { void removeSkill(skill); }, { danger: true, small: true }));
-  row.append(main, actions);
   return row;
 }
 
@@ -347,21 +390,24 @@ function skillFolder(skill: LairCustomSkillSummary): string | null {
   return [project.path.replace(/[\\/]+$/, ''), skill.engines.includes('claude') ? '.claude' : '.agents', 'skills', skill.folderName].join(sep);
 }
 
-/** Show either send or import in the card header by window type. Return null without copy dialog support. Dim and show any reason in title. */
+/** Show either send or import as an icon button on the title row by window type. Return null without copy dialog support. Dim and show any reason in title. */
 function transferButton(selection: Parameters<typeof transferMenuGroup>[0]['selection'], blocked?: string): HTMLButtonElement | null {
   const [item] = transferMenuGroup({ selection, blocked });
   if (!item) return null;
-  const el = node('button', 'btn sv2-btn is-small', item.label);
+  const el = node('button', 'btn sv2-btn is-small is-icon');
   el.type = 'button';
-  setTransferState(el, item.disabled);
+  el.innerHTML = icon('dots-three', 16);
+  setTransferState(el, item.label, item.disabled);
   el.addEventListener('click', () => { if (!el.disabled) item.run?.({ target: el, x: 0, y: 0, source: 'mouse', selectionText: '' }); });
   transferButtons.push({ el, selection, blocked });
   return el;
 }
 
-function setTransferState(el: HTMLButtonElement, disabled: boolean | string | undefined): void {
+/** The icon carries no text, so the name goes to aria-label and the tooltip. A blocking reason replaces the tooltip. */
+function setTransferState(el: HTMLButtonElement, label: string, disabled: boolean | string | undefined): void {
   el.disabled = Boolean(disabled);
-  if (typeof disabled === 'string' && disabled) el.title = disabled; else el.removeAttribute('title');
+  el.setAttribute('aria-label', label);
+  el.title = typeof disabled === 'string' && disabled ? disabled : label;
 }
 
 /** On peer list changes update only current header button dimming without rerendering the view. */
@@ -369,8 +415,29 @@ function refreshTransferButtons(): void {
   transferButtons = transferButtons.filter(entry => entry.el.isConnected);
   for (const entry of transferButtons) {
     const [item] = transferMenuGroup({ selection: entry.selection, blocked: entry.blocked });
-    if (item) setTransferState(entry.el, item.disabled);
+    if (item) setTransferState(entry.el, item.label, item.disabled);
   }
+}
+
+/** Menu of the ⋯ button on the added MCP title row: app connection presets and sending to another computer. */
+function mcpMenu(): MenuGroup[] {
+  const ids = (app.snapshot?.mcp?.servers ?? []).map(server => server.id);
+  const connect: MenuGroup = remoteView() || readonly() ? [] : [{ label: t('mcpSkills.mcp.connect'), ...(mcpPresetAdding() ? { disabled: '…' } : {}), run: openMcpPresets }];
+  const send = transferMenuGroup({ selection: { kind: 'mcp', ids }, blocked: ids.length ? undefined : transferText('transfer.menu.noItems') });
+  return [connect, send].filter(group => group.length);
+}
+
+/** The menu is built when it opens, so its disabled states need no refresh. */
+function mcpMoreButton(local: boolean): HTMLButtonElement | null {
+  if ((!local || readonly()) && !transferMenuGroup({ selection: { kind: 'mcp', ids: [] } }).length) return null;
+  const el = node('button', 'btn sv2-btn is-small is-icon ms-mcp-more');
+  el.type = 'button';
+  el.innerHTML = icon('dots-three', 16);
+  el.title = common('common.more');
+  el.setAttribute('aria-label', common('common.more'));
+  el.setAttribute('aria-haspopup', 'menu');
+  el.addEventListener('click', () => { openContextMenuFor(el, el); });
+  return el;
 }
 
 /** Lightweight synchronous skill row menu with row actions (enable, disable, unregister) and send to another computer. */
@@ -389,18 +456,17 @@ function skillMenu(el: Element): MenuGroup[] | null {
   return groups;
 }
 
-function legacySection(local: boolean): HTMLElement {
-  const details = node('details', 'sv2-collapse');
-  details.open = legacyDetailsOpen;
-  details.addEventListener('toggle', () => { legacyDetailsOpen = details.open; });
-  details.append(node('summary', '', t('mcpSkills.legacy.summary')));
-  const body = node('div', 'ms-legacy-body');
-  body.append(node('p', 'sp-desc', t('mcpSkills.legacy.intro')));
+/** The engine MCP card, followed by the recovery card only while skills turned off in Lair remain. */
+function legacySections(local: boolean): HTMLElement[] {
   const snapshot = app.snapshot;
-  const claudeRow = node('div', 'ms-legacy-row'); claudeRow.id = 'row-user-mcp';
-  const clInfo = node('div'); clInfo.append(node('strong', '', t('mcpSkills.legacy.claudeMcp')), node('p', 'sp-desc', t('mcpSkills.legacy.claudeMcpHint')));
-  claudeRow.append(clInfo,
-    toggle(snapshot?.claudeUserMcp === true, t('mcpSkills.legacy.claudeMcp'), !local || claudeSaving || readonly(), async enabled => {
+  const engineRow = (id: string, name: string, control: HTMLElement) => {
+    const row = settingRow(rowLabel(name), control);
+    row.classList.add('ms-legacy-row');
+    row.id = id;
+    return row;
+  };
+  const claudeRow = engineRow('row-user-mcp', t('mcpSkills.legacy.claudeMcp'),
+    toggle(snapshot?.claudeUserMcp === true,t('mcpSkills.legacy.claudeMcp'), !local || claudeSaving || readonly(), async enabled => {
       if (readonly()) return;
       pendingFocusKey = t('mcpSkills.legacy.claudeMcp');
       claudeSaving = true;
@@ -413,10 +479,8 @@ function legacySection(local: boolean): HTMLElement {
         scheduleRender();
       }
     }));
-  const codexRow = node('div', 'ms-legacy-row'); codexRow.id = 'row-codex-user-mcp';
-  const cxInfo = node('div'); cxInfo.append(node('strong', '', t('mcpSkills.legacy.codexMcp')), node('p', 'sp-desc', t('mcpSkills.legacy.codexMcpHint')));
-  codexRow.append(cxInfo,
-    toggle(snapshot?.mcp?.codexUserMcp ?? true, t('mcpSkills.legacy.codexMcp'), !local || codexSaving || readonly(), async enabled => {
+  const codexRow = engineRow('row-codex-user-mcp', t('mcpSkills.legacy.codexMcp'),
+    toggle(snapshot?.mcp?.codexUserMcp ?? true,t('mcpSkills.legacy.codexMcp'), !local || codexSaving || readonly(), async enabled => {
       if (readonly()) return;
       pendingFocusKey = t('mcpSkills.legacy.codexMcp');
       codexSaving = true;
@@ -429,20 +493,19 @@ function legacySection(local: boolean): HTMLElement {
         scheduleRender();
       }
     }));
-  body.append(claudeRow, codexRow, node('p', 'sp-desc', t('mcpSkills.legacy.grok')));
+  const card = node('div', 'sp-card cv-card');
+  card.append(claudeRow, codexRow);
+  const sections = [section(t('mcpSkills.legacy.heading'), card)];
   if (skillsOff.length) {
-    const offHead = node('div', 'ms-legacy-row');
-    const offInfo = node('div'); offInfo.append(node('strong', '', t('mcpSkills.legacy.skillsOff')), node('p', 'sp-desc', t('mcpSkills.legacy.skillsOffHint')));
-    offHead.append(offInfo);
-    body.append(offHead);
+    const offCard = node('div', 'sp-card cv-card');
     for (const item of skillsOff.slice(0, 20)) {
-      const line = node('div', 'ms-legacy-row');
-      line.append(node('span', '', item.label), btn(t('mcpSkills.legacy.restore'), () => { void restoreSkillOff(item); }, { small: true }));
-      body.append(line);
+      offCard.append(settingRow(rowLabel(item.label), btn(t('mcpSkills.legacy.restore'), () => { void restoreSkillOff(item); }, { small: true })));
     }
+    const off = section(t('mcpSkills.legacy.skillsOff'), offCard);
+    off.append(node('p', 'cv-note', t('mcpSkills.legacy.skillsOffHint')));
+    sections.push(off);
   }
-  details.append(body);
-  return details;
+  return sections;
 }
 
 function pageActive(container: HTMLElement): boolean {
@@ -474,7 +537,7 @@ export function renderMcpSkills(container: HTMLElement): void {
   const snap = app.snapshot;
   const pid = projectContext() ?? NO_PROJECT;
   const key = JSON.stringify([document.documentElement.lang, local, readonly(), app.backendUnavailable, canAddSkill(), pid, snap?.projects.find(item => item.id === pid)?.name,
-    loadingSkills, skillError, skills, skillsOff, skillBusy, claudeSaving, codexSaving, snap?.claudeUserMcp, snap?.mcp, mcpPresetAdding()]);
+    loadingSkills, skillError, skills, skillsOff, skillBusy, claudeSaving, codexSaving, snap?.claudeUserMcp, snap?.mcp]);
   if (key === lastRenderKey && lastRenderHost === container && container.firstElementChild) {
     // Even when skipping rendering, check skill fetch conditions as at the end.
     reloadIfNeeded(pid);
@@ -484,52 +547,38 @@ export function renderMcpSkills(container: HTMLElement): void {
   transferButtons = [];
   const root = node('div', 'ms-page');
   if (readonly()) root.append(node('p', 'sv2-notice ms-readonly', t('mcpSkills.readonly')));
-  const mcpCard = node('section', 'sv2-card ms-card');
-  const mcpHead = node('div', 'sv2-section-head');
-  const mcpActions = node('div', 'sp-ap-actions');
-  if (local) {
-    // Put the AI-assisted add button first. Omit manual entry dialogs.
-    mcpActions.append(btn(t('mcpSkills.mcp.aiAdd'), () => askAiAddMcp(), { primary: true, small: true }));
-    if (!readonly()) mcpActions.append(btn(t('mcpSkills.mcp.connect'), () => openMcpPresets(), { small: true, disabled: mcpPresetAdding() }));
-  }
-  const mcpIds = (snap?.mcp?.servers ?? []).map(server => server.id);
-  const mcpTransfer = transferButton({ kind: 'mcp', ids: mcpIds }, mcpIds.length ? undefined : transferText('transfer.menu.noItems'));
-  if (mcpTransfer) mcpActions.append(mcpTransfer);
-  mcpHead.append(node('h2', '', t('mcpSkills.mcp.heading')), mcpActions.childElementCount ? mcpActions : node('span'));
-  const mcpHost = node('div', 'ms-mcp-host'); mcpHost.id = 'mcp-list';
-  mcpCard.append(mcpHead, node('p', 'sv2-section-sub', t('mcpSkills.mcp.sub')), mcpHost);
-  const skillCard = node('section', 'sv2-card ms-card'); skillCard.id = 'skills-list';
-  const skillHead = node('div', 'sv2-section-head');
+  const mcpActions: HTMLElement[] = [];
+  // Put the AI-assisted add button first. Omit manual entry dialogs.
+  if (local) mcpActions.push(btn(t('mcpSkills.mcp.aiAdd'), () => askAiAddMcp(), { primary: true, small: true }));
+  const mcpMore = mcpMoreButton(local);
+  if (mcpMore) mcpActions.push(mcpMore);
+  const mcpHost = node('div', 'sp-card cv-card ms-mcp-host'); mcpHost.id = 'mcp-list';
   const pidNow = projectContext() ?? NO_PROJECT;
   const showAdd = canAddSkill() && (Boolean(pidNow) || globalSupported());
-  const skillActions = node('div', 'sp-ap-actions');
+  const skillActions: HTMLElement[] = [];
+  if (showAdd) skillActions.push(btn(t('mcpSkills.skill.add'), () => { openSkillDialog(); }, { primary: true, small: true }));
   const skillFolders = skills.map(skillFolder).filter((path): path is string => path !== null);
   const skillTransfer = transferButton({ kind: 'skills', folders: skillFolders },
     skillFolders.length ? undefined : transferText(skills.length ? 'transfer.menu.skillNoPath' : 'transfer.menu.noItems'));
-  if (skillTransfer) skillActions.append(skillTransfer);
-  if (showAdd) skillActions.append(btn(t('mcpSkills.skill.add'), () => { openSkillDialog(); }, { primary: true, small: true }));
-  skillHead.append(node('h2', '', t('mcpSkills.skill.heading')), skillActions.childElementCount ? skillActions : node('span'));
-  const projectName = app.snapshot?.projects.find(item => item.id === pidNow)?.name ?? pidNow;
-  skillCard.append(skillHead, node('p', 'sv2-section-sub', t('mcpSkills.skill.sub')));
-  const list = node('div', 'ms-row-list');
-  if (loadingSkills) list.append(node('p', 'sp-desc', '…'));
+  if (skillTransfer) skillActions.push(skillTransfer);
+  const list = node('div', 'sp-card cv-card ms-row-list');
+  if (loadingSkills) list.append(emptyRow('…'));
   else if (skillError) {
     const retry = node('button', 'btn sv2-btn is-small', common('common.retry'));
     retry.type = 'button'; retry.addEventListener('click', () => { skillsOffLoaded = false; void loadSkills(); });
-    list.append(node('p', 'lair-setup-error', skillError), retry);
+    const label = node('div', 'sp-label');
+    label.append(node('span', 'cv-desc lair-setup-error', skillError));
+    list.append(settingRow(label, retry));
   }
   else {
-    const group = (title: string, items: LairCustomSkillSummary[], empty: string) => {
-      list.append(node('p', 'sp-desc', title));
-      if (items.length) for (const skill of items) list.append(skillRow(skill));
-      else list.append(node('p', 'ms-empty', local ? empty : t('mcpSkills.skill.emptyRemote')));
-    };
-    if (globalSupported()) group(t('mcpSkills.skill.groupGlobal'), skills.filter(skill => skill.scope === 'global'), t('mcpSkills.skill.emptyGlobal'));
-    if (pidNow) group(t('mcpSkills.skill.groupProject', { name: projectName }), skills.filter(skill => skill.scope !== 'global'), t('mcpSkills.skill.emptyProject'));
-    if (!list.firstChild) list.append(node('p', 'ms-empty', t('mcpSkills.skill.emptyRemote')));
+    // Global skills first, then the ones of the open project.
+    const shown = [...(globalSupported() ? skills.filter(skill => skill.scope === 'global') : []), ...(pidNow ? skills.filter(skill => skill.scope !== 'global') : [])];
+    if (shown.length) list.append(...shown.map(skillRow));
+    else list.append(emptyRow(t('mcpSkills.none')));
   }
-  skillCard.append(list);
-  root.append(mcpCard, skillCard, legacySection(local));
+  const skillSection = section(t('mcpSkills.skill.heading'), list, skillActions);
+  skillSection.id = 'skills-list';
+  root.append(section(t('mcpSkills.mcp.heading'), mcpHost, mcpActions), skillSection, ...legacySections(local));
   // Before replacing parents of skill and MCP server and preset rows below, close any menu targeting their contents.
   closeContextMenuIn(container, '.ms-item-row, .mcp-server, .mcp-preset');
   container.replaceChildren(root);
@@ -559,7 +608,8 @@ export function wireMcpSkills(): void {
   // Register the installed skill row context menu only once.
   if (!unregisterSkillMenu) {
     unregisterSkillMenu = registerContextMenu({ selector: '.ms-row-list .ms-item-row[data-skill-row]', longPress: true, build: el => skillMenu(el) });
-    window.addEventListener('pagehide', () => { unregisterSkillMenu?.(); unregisterSkillMenu = null; offTransferPeers?.(); offTransferPeers = null; }, { once: true });
+    unregisterMcpMenu = registerContextMenu({ selector: '.ms-mcp-more', build: () => mcpMenu() });
+    window.addEventListener('pagehide', () => { unregisterSkillMenu?.(); unregisterSkillMenu = null; unregisterMcpMenu?.(); unregisterMcpMenu = null; offTransferPeers?.(); offTransferPeers = null; }, { once: true });
   }
   offTransferPeers ??= onTransferPeersChanged(refreshTransferButtons);
 

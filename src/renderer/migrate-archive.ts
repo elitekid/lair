@@ -1,4 +1,4 @@
-// Archive tab in migration settings.
+// File import card under the app memory tab of migration settings.
 // File selection and progress with stop control above imported files and archived chats. Clicking a chat opens its reader in place.
 // On show() fetch both lists. Poll imported files every 500 ms only during a job, scheduling after each read completes.
 // Refresh both lists once on completion and stop. On tab or page exit hide() clears timers and advances the generation to discard late responses.
@@ -59,7 +59,7 @@ const ERR_KEY = {
 
 const PHASE_KEY = { check: 'migrate.arc.phase.check', read: 'migrate.arc.phase.read', delete: 'migrate.arc.phase.delete' } as const;
 const KIND_KEY = { import: 'migrate.arc.kind.import', resume: 'migrate.arc.kind.resume', delete: 'migrate.arc.kind.delete' } as const;
-const STATE_KEY = { absent: 'migrate.arc.state.absent', newer: 'migrate.arc.state.newer', broken: 'migrate.arc.state.broken' } as const;
+const STATE_KEY = { newer: 'migrate.arc.state.newer', broken: 'migrate.arc.state.broken' } as const;
 const ROLE_KEY = { user: 'migrate.arc.role.user', assistant: 'migrate.arc.role.assistant', system: 'migrate.arc.role.system', tool: 'migrate.arc.role.tool', document: 'migrate.arc.role.document' } as const;
 
 const errorText = (code: ArchiveErrorCode | undefined): string => (code && code in ERR_KEY ? t(ERR_KEY[code]) : t('migrate.arc.err.unknown'));
@@ -79,9 +79,22 @@ function countsText(counts: ArchiveCounts): string {
 const sourceName = (row: ArchiveSourceRow): string => (row.fileCount > 1 ? t('migrate.arc.src.more', { name: row.fileName, n: fmt(row.fileCount - 1) }) : row.fileName);
 
 function button(label: string, primary = false): HTMLButtonElement {
-  const el = node('button', `btn sv2-btn is-small ${primary ? 'is-primary' : 'is-soft'}`, label);
+  const el = node('button', `btn ${primary ? 'btn-primary' : 'btn-ghost'} mg-btn`, label);
   el.type = 'button';
   return el;
+}
+
+/** A card row with a name, an optional description and controls on the right. */
+function cardRow(className: string): { row: HTMLElement; name: HTMLElement; desc: HTMLElement; side: HTMLElement } {
+  const row = node('div', `sp-row ${className}`);
+  const label = node('div', 'sp-label');
+  const name = node('span', 'cv-name');
+  const desc = node('span', 'cv-desc');
+  desc.hidden = true;
+  label.append(name, desc);
+  const side = node('div', 'cv-side');
+  row.append(label, side);
+  return { row, name, desc, side };
 }
 
 /** Offer the file picker only in local windows. Exclude web and remote apps as in sources.ts localPicker. */
@@ -102,14 +115,17 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
   const el = node('div', 'mg-archive');
 
   // Build the structure once and update only text.
-  const listBox = node('div', 'mg-ar-main');
-  const addRow = node('div', 'mg-ar-top');
+  const listBox = node('section', 'cv-section mg-ar-main');
+  const sectionHead = node('div', 'cv-section-head');
+  const sectionTitle = node('h3');
+  sectionHead.append(sectionTitle);
+  const card = node('div', 'sp-card cv-card');
+  const add = cardRow('mg-ar-top');
   const addBtn = button('', true);
   addBtn.dataset.mgArAdd = '';
-  const addNote = node('p', 'mg-line');
-  addRow.append(addBtn, addNote);
-  const lockNote = node('p', 'mg-line');
-  const progress = node('div', 'mg-ar-progress');
+  add.side.append(addBtn);
+  const lockNote = node('p', 'cv-note');
+  const progress = node('div', 'sp-row mg-ar-progress');
   const progressText = node('span', 'mg-ar-progress-text');
   progressText.setAttribute('role', 'status');
   const stopBtn = button('');
@@ -120,20 +136,24 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
   const noticeLine = node('p', 'mg-line is-fail');
   noticeLine.setAttribute('role', 'status');
   const stateLine = node('p', 'mg-line');
-  const filesTitle = node('h4', 'mg-ar-sub');
-  const srcList = node('div', 'mg-hist-list');
+  const files = cardRow('mg-ar-head');
+  const filesNone = node('span', 'cv-value');
+  files.side.append(filesNone);
+  const srcList = node('div', 'mg-ar-list');
   srcList.setAttribute('role', 'list');
   const srcMoreBtn = button('');
   srcMoreBtn.classList.add('mg-more');
   srcMoreBtn.dataset.mgArSrcMore = '';
-  const convsTitle = node('h4', 'mg-ar-sub');
-  const convEmpty = node('p', 'mg-line');
-  const convList = node('div', 'mg-hist-list');
+  const chats = cardRow('mg-ar-head');
+  const chatsNone = node('span', 'cv-value');
+  chats.side.append(chatsNone);
+  const convList = node('div', 'mg-ar-list');
   convList.setAttribute('role', 'list');
   const convMoreBtn = button('');
   convMoreBtn.classList.add('mg-more');
   convMoreBtn.dataset.mgArConvMore = '';
-  listBox.append(addRow, lockNote, progress, lastLine, noticeLine, stateLine, filesTitle, srcList, srcMoreBtn, convsTitle, convEmpty, convList, convMoreBtn);
+  card.append(add.row, progress, files.row, srcList, srcMoreBtn, chats.row, convList, convMoreBtn);
+  listBox.append(sectionHead, card, lockNote, lastLine, noticeLine, stateLine);
 
   const reader = node('div', 'mg-ar-reader');
   const backBtn = button('');
@@ -253,11 +273,14 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
     const locked = lockedNow();
     const showLists = !locked && phase === 'ready' && state === 'ready';
     const picker = localPicker();
+    sectionTitle.textContent = t('migrate.arc.section');
+    card.hidden = locked;
+    add.name.textContent = t('migrate.arc.add');
     addBtn.textContent = t('migrate.arc.add');
     addBtn.hidden = locked || !picker;
     addBtn.disabled = !!job || sending;
-    addNote.textContent = locked ? '' : picker ? t('migrate.arc.addHint') : t('migrate.arc.addRemote');
-    addNote.hidden = locked;
+    add.desc.textContent = picker ? t('migrate.arc.addHint') : t('migrate.arc.addRemote');
+    add.desc.hidden = false;
     lockNote.textContent = locked ? t('migrate.arc.locked') : '';
     lockNote.hidden = !locked;
     const showJob = !locked && !!job;
@@ -276,14 +299,17 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
     if (!locked) {
       if (phase === 'loading' && sources.length === 0 && convs.length === 0) stateText = t('migrate.arc.loading');
       else if (phase === 'error') stateText = t('migrate.arc.error', { reason });
-      else if (phase === 'ready' && state !== 'ready') stateText = t(STATE_KEY[state]);
+      else if (phase === 'ready' && (state === 'newer' || state === 'broken')) stateText = t(STATE_KEY[state]);
     }
     stateLine.textContent = stateText;
     stateLine.classList.toggle('is-fail', phase === 'error' || state === 'broken');
     stateLine.hidden = !stateText;
 
-    filesTitle.textContent = t('migrate.arc.files.title');
-    filesTitle.hidden = !showLists || sources.length === 0;
+    // "None" is stated only for a confirmed empty result, never while loading, locked or failed.
+    const nothingYet = !locked && phase === 'ready' && state === 'absent';
+    files.name.textContent = t('migrate.arc.files.title');
+    files.row.hidden = !showLists && !nothingYet;
+    filesNone.textContent = nothingYet || (showLists && sources.length === 0) ? t('migrate.arc.none') : '';
     srcList.setAttribute('aria-label', t('migrate.arc.files.label'));
     const nextSrcSig = `${uiLanguage()}|${state}|${job ? `${job.kind}:${job.sourceId ?? ''}` : ''}|${sending ? 1 : 0}|${sources.map(row => `${row.id}:${row.state}:${row.conversations}:${row.fileCount}:${row.errorCode ?? ''}:${Object.values(row.counts).join('.')}`).join(',')}`;
     if (nextSrcSig !== srcSig) {
@@ -297,10 +323,9 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
     srcMoreBtn.hidden = !showLists || !srcMore;
     srcMoreBtn.disabled = srcBusy;
 
-    convsTitle.textContent = t('migrate.arc.convs.title');
-    convsTitle.hidden = !showLists;
-    convEmpty.textContent = showLists && convs.length === 0 ? t('migrate.arc.convs.empty') : '';
-    convEmpty.hidden = !convEmpty.textContent;
+    chats.name.textContent = t('migrate.arc.convs.title');
+    chats.row.hidden = !showLists && !nothingYet;
+    chatsNone.textContent = nothingYet || (showLists && convs.length === 0) ? t('migrate.arc.none') : '';
     convList.setAttribute('aria-label', t('migrate.arc.convs.label'));
     const nextConvSig = `${uiLanguage()}|${convs.map(row => `${row.id}:${row.title}:${row.updatedAt ?? ''}:${row.messageCount}`).join(',')}`;
     if (nextConvSig !== convSig) {
@@ -636,6 +661,8 @@ export function createArchivePane(deps: ArchiveDeps): ArchivePane {
     readMeta.hidden = true;
     listBox.hidden = true;
     reader.hidden = false;
+    // The list sits below the paste section, so bring the reader's start into view.
+    reader.scrollIntoView({ block: 'nearest' });
     void readPage(true);
   }
 

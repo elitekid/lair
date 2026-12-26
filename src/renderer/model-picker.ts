@@ -1676,36 +1676,38 @@ function defaultAccountShown(engine: EngineId): string | null | undefined {
   return defaultAccountView !== null ? defaultAccountView || undefined : app.snapshot?.newChatDefault.accounts?.[engine];
 }
 
-/** Three approval mode rows in chat defaults settings. View-only guests cannot change them. */
+/**
+ * Approval row in chat defaults settings: three choices on the right and, under the row name, the one line
+ * for the chosen mode on the default engine. View-only guests cannot change it.
+ */
 function renderDefaultApproval() {
   const host = document.getElementById('new-chat-approval');
   const saved = app.snapshot?.newChatDefault;
   if (!host) return;
-  if (!saved) { host.replaceChildren(); return; }
+  const label = host.closest('#row-new-chat-approval')?.querySelector('.sp-label');
+  let desc = label?.querySelector<HTMLElement>('[data-cv-appr-desc]') ?? null;
+  if (!saved) { host.replaceChildren(); delete host.dataset.key; desc?.remove(); return; }
   // Leave all unselected initially. Clicking full access opens confirmation through requestApproval.
   const unchosen = Boolean(app.snapshot && approvalUnchosen(app.snapshot));
   const mode = unchosen ? null : saved.approval ?? 'full';
   const disabled = defaultApprovalSaving || app.backendUnavailable || !inputOpen();
-  const engines = visibleEngineIds(app.snapshot?.engines, saved.engine, app.snapshot?.engineEnabled);
-  const viewed = approvalView && engines.includes(approvalView) ? approvalView : saved.engine;
-  const key = JSON.stringify([saved.engine, mode, app.snapshot?.approvalConsented, disabled, inputBlockReason(), engines, viewed, ENGINE_IDS.map(id => infoOf(id)?.capabilities?.approvals)]);
+  const line = mode === null ? modelsText('models.default.approvalUnset') : approvalLine(saved.engine, mode);
+  const key = JSON.stringify([mode, line, app.snapshot?.approvalConsented, disabled, inputBlockReason()]);
   if (host.dataset.key === key) return;
   host.dataset.key = key;
+  if (label && !desc) {
+    desc = node('span', 'cv-desc');
+    desc.dataset.cvApprDesc = '';
+    label.append(desc);
+  }
+  if (desc) { desc.textContent = line; desc.classList.toggle('is-warn', unchosen); }
   const options = APPROVAL_MODES.map(item => `<button type="button" class="se-opt${item === mode ? ' active' : ''}" data-da="${item}"`
     + ` aria-pressed="${item === mode}"${disabled ? ' disabled' : ''}${!inputOpen() ? ` title="${escapeHtml(inputBlockReason())}"` : ''}>${APPROVAL_NAMES[item]}</button>`).join('');
   const block = !inputOpen() ? `<p class="lair-model-note">${escapeHtml(inputBlockReason())}</p>` : '';
-  const chips = engines.map(id => `<button type="button" class="se-opt${id === viewed ? ' active' : ''}" data-approval-engine="${id}" aria-pressed="${id === viewed}">${escapeHtml(engineDisplayName(id))}</button>`).join('');
-  const lines = APPROVAL_MODES.map(item => `<li${item === mode ? ' class="is-current"' : ''}><b>${escapeHtml(APPROVAL_NAMES[item])}</b> ${escapeHtml(approvalLine(viewed, item))}</li>`).join('');
-  const unset = unchosen ? `<p class="sv2-warn">${escapeHtml(modelsText('models.default.approvalUnset'))}</p>` : '';
-  host.innerHTML = `<div class="skills-model-options ux-seg lair-approval-options" role="group" aria-label="${escapeHtml(modelsText('models.default.approvalAria'))}">${options}</div>`
-    + unset
-    + `<div class="skills-model-options ux-seg" role="group" aria-label="${escapeHtml(modelsText('models.cv.approvalViewAria'))}">${chips}</div>`
-    + `<ul class="cv-appr-list">${lines}</ul>${block}`;
+  host.innerHTML = `<div class="sp-seg ux-seg lair-approval-options" role="group" aria-label="${escapeHtml(modelsText('models.default.approvalAria'))}">${options}</div>${block}`;
 }
 
 let defaultApprovalSaving = false;
-/** Engine viewed for per-engine approval explanations. null means saved default engine. */
-let approvalView: EngineId | null = null;
 
 /** Count chats whose approval mode changes when full access clears overrides. */
 function overriddenChats(): number {
@@ -1869,9 +1871,9 @@ async function saveScheduleDefault(value: ScheduleDefault | null) {
 function renderScheduleDefault(host: HTMLElement) {
   let row = document.getElementById('row-schedule-default');
   if (!row) {
-    row = node('div', 'sp-row sp-stack');
+    row = node('div', 'sp-row');
     row.id = 'row-schedule-default';
-    host.parentElement?.after(row);
+    host.closest('.sp-row')?.after(row);
     scheduleDefaultKey = '';
   }
   const snapshot = app.snapshot;
@@ -1901,12 +1903,15 @@ function renderScheduleDefault(host: HTMLElement) {
   });
   const title = node('div', 'sp-label');
   title.append(node('span', 'cv-name', label));
-  row.replaceChildren(title, select);
+  const side = node('div', 'cv-side');
+  side.append(select);
+  row.replaceChildren(title, side);
   if (current?.any) {
-    row.append(node('p', 'sp-note', warning));
     const sizes = scheduleTierPicker(current.any, any => { if (current.any !== any) void saveScheduleDefault({ any }); });
     sizes.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
-    row.append(sizes);
+    const below = node('div', 'cv-below');
+    below.append(node('p', 'sp-note', warning), sizes);
+    row.append(below);
   }
 }
 
@@ -1977,23 +1982,28 @@ export function renderDefaultPicker() {
   const savedSpeed = saved.speeds?.[se];
   const speedName = savedSpeed ? savedSpeedItems.find(item => item.id === savedSpeed)?.label ?? '' : '';
   const summaryTitle = speedName ? `${title} · ${speedName}` : title;
+  // The row shows engine and model only. Effort and speed stay in the tooltip and in the picker.
+  const shortTitle = modelsText('models.cv.summaryTitleNoEffort', { engine: engineDisplayName(se), model: savedLabel });
   let accountHtml = '';
+  let problemHtml = '';
   if (kind === 'ok') {
-    if (accountsShown(se)) accountHtml = `<div class="cv-model-account">${escapeHtml(modelsText('models.cv.accountLine', { name: accountLabel(se, savedRaw ?? undefined) }))}</div>`;
+    // The unnamed engine login is the plain default, so only a chosen or named account gets a line.
+    if (accountsShown(se) && (savedRaw || loginName(se))) accountHtml = `<div class="cv-model-account">${escapeHtml(modelsText('models.cv.accountLine', { name: accountLabel(se, savedRaw ?? undefined) }))}</div>`;
   } else {
     const chip = kind === 'none' ? modelsText('models.account.none') : kind === 'removed' ? modelsText('models.account.loginRemoved') : modelsText('models.cv.accountMissingChip');
     const noteText = kind === 'none' ? modelsText('models.account.noneNote', { engine: engineDisplayName(se) })
       : kind === 'removed' ? modelsText('models.account.loginRemovedTitle', { name: loginName(se) || modelsText('models.account.default') })
       : modelsText('models.problem.accountMissing', { engine: engineDisplayName(se) });
-    accountHtml = `<div class="cv-model-account"><span class="cv-chip is-warn">${escapeHtml(chip)}</span> ${escapeHtml(noteText)}`
+    problemHtml = `<div class="cv-below cv-model-account"><span class="cv-chip is-warn">${escapeHtml(chip)}</span> ${escapeHtml(noteText)}`
       + `<div class="cv-model-actions"><button type="button" class="btn btn-sm btn-ghost" data-cv-pick-account>${escapeHtml(modelsText('models.cv.pickAccount'))}</button>`
       + `<button type="button" class="btn btn-sm sv2-link" data-cv-engines>${escapeHtml(modelsText('models.cv.fixInEngines'))}</button></div></div>`;
   }
-  const summary = `<div class="cv-model-summary"><span class="cv-logo" style="color: ${engineMarkColor(se)}" aria-hidden="true">${engineBrand(se, 22)}</span>`
-    + `<div class="cv-model-text"><div class="cv-model-title">${escapeHtml(summaryTitle)}</div>${accountHtml}</div>`
+  const summary = `<div class="cv-side cv-model-summary"><span class="cv-logo" style="color: ${engineMarkColor(se)}" aria-hidden="true">${engineBrand(se, 16)}</span>`
+    + `<div class="cv-model-text" title="${escapeHtml(summaryTitle)}"><div class="cv-model-title">${escapeHtml(shortTitle)}</div>${accountHtml}</div>`
     + `<button type="button" class="btn btn-ghost" data-cv-toggle aria-expanded="${defaultPickerOpen}" aria-controls="new-chat-default-picker">${escapeHtml(modelsText('models.cv.change'))}</button></div>`
-    + (savedProblem ? `<p class="cv-warn-line">${escapeHtml(modelsText('models.cv.notReady', { reason: savedProblem }))}</p>` : '');
-  host.innerHTML = summary + `<div class="cv-picker" id="new-chat-default-picker"${defaultPickerOpen ? '' : ' hidden'}><div class="sp-model-picker">`
+    + problemHtml
+    + (savedProblem ? `<p class="cv-below cv-warn-line">${escapeHtml(modelsText('models.cv.notReady', { reason: savedProblem }))}</p>` : '');
+  host.innerHTML = summary + `<div class="cv-below cv-picker" id="new-chat-default-picker"${defaultPickerOpen ? '' : ' hidden'}><div class="sp-model-picker">`
     + `<div class="sp-model-engines" role="tablist" aria-label="${escapeHtml(modelsText('models.default.engineAria'))}">${tabs}</div>${accountTabsHtml(shown, shownAccount, modelsText('models.default.accountAria'), shownNone)}${choices}${asSelect ? localModelWarning(effortEntry) : ''}${effortRowHtml(effortEntry, saved.efforts?.[shown] ?? null, disabled, modelsText('models.effort.defaultLabel'), 'data-de')}${speedRowHtml(speedsOf(shown, shownAccount, current), saved.speeds?.[shown] ?? null, disabled, 'data-ds')}${note}</div></div>`;
   // Disable saving controls (model, effort and account) for view-only access and explain in title. Keep preview engine tabs enabled.
   if (!inputOpen()) {
@@ -2057,13 +2067,6 @@ export function wireDefaultPicker() {
     if (button && !button.disabled) void changeFolderRoot();
   });
   document.getElementById('new-chat-approval')?.addEventListener('click', event => {
-    const view = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-approval-engine]');
-    if (view) {
-      approvalView = view.dataset.approvalEngine as EngineId;
-      renderDefaultApproval();
-      document.querySelector<HTMLButtonElement>(`#new-chat-approval [data-approval-engine="${CSS.escape(approvalView)}"]`)?.focus();
-      return;
-    }
     const option = (event.target as HTMLElement).closest<HTMLButtonElement>('.se-opt');
     if (option && !option.disabled && option.dataset.da) void requestApproval(option.dataset.da as ApprovalMode);
   });

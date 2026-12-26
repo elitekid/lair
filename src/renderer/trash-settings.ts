@@ -312,13 +312,13 @@ export function wireTrashSettings(): void {
     const value = keepSelect!.value;
     void saveKeep(value === NEVER ? null : Number(value));
   });
-  const keepRow = line(t('settings.trash.keep'), t('settings.trash.keepDesc'), [keepSelect]);
+  const keepRow = line(t('settings.trash.keep'), '', [keepSelect]);
   keepRow.id = KEEP_ROW;
-  card.append(keepRow);
 
-  list = node('div', 'sp-card cv-card');
+  list = node('div');
   list.id = 'trash-list';
-  section.append(head, node('p', 'cv-section-desc', t('settings.trash.desc')), card, list);
+  card.append(keepRow, list);
+  section.append(head, card);
   backup.after(section);
   registerContextMenu({ selector: '#trash-list [data-trash-id]', longPress: true, build: menu });
   renderTrashSettings();

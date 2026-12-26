@@ -28,7 +28,7 @@ export const CONVERSATION_TAG_NAME_MAX = 24;
 export const CONVERSATION_TAG_MAX = 64;
 
 /** Conversation color display mode for this UI. The first is the default. Changes preserve assigned colors. */
-export const CONVERSATION_COLOR_STYLES = ['header', 'background', 'accent', 'gradient'] as const;
+export const CONVERSATION_COLOR_STYLES = ['header', 'background'] as const;
 export type ConversationColorStyle = typeof CONVERSATION_COLOR_STYLES[number];
 
 /** Background color intensity defaults to medium. */

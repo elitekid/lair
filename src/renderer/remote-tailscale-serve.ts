@@ -287,7 +287,13 @@ export function tsServeRow(next: TsServeDeps): HTMLElement {
   const d = next;
   const body = state ? describe(d, state) : { desc: [d.descText(reading ? t('remote.tsServe.reading') : t('remote.tsServe.unknown'))], side: [] as HTMLElement[] };
   const refresh = d.button(t('remote.tsServe.reread'), () => { void reread(); }, { disabled: reading, role: 'ts-serve-reread' });
-  return d.cvRow(TS_SERVE_ROW_ID, t('remote.tsServe.title'), body.desc, ...body.side, refresh);
+  const below = body.desc.filter((part): part is HTMLDivElement => part instanceof HTMLDivElement);
+  const row = d.cvRow(TS_SERVE_ROW_ID, t('remote.tsServe.title'), body.desc.filter(part => !(part instanceof HTMLDivElement)), ...body.side, refresh);
+  for (const part of below) {
+    part.classList.add('cv-below');
+    row.append(part);
+  }
+  return row;
 }
 
 /** Build context actions synchronously and cheaply using only currently visible row actions. */

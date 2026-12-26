@@ -28,7 +28,7 @@ function row(id: string, title: string, lines: Node[], ...side: HTMLElement[]): 
   element.id = id;
   element.append(label(title, lines));
   if (side.length) {
-    const actions = node('div', 'lair-setup-side');
+    const actions = node('div', 'cv-side');
     actions.append(...side);
     element.append(actions);
   }
@@ -65,7 +65,7 @@ export function wireCliSettings(onSettingsOpen: (run: () => void) => void): void
   let linkNotice: Notice = null;
 
   const commandLines = (status: CliInstallStatus): Node[] => {
-    const lines: Node[] = [line(t(windows ? 'settings.cli.command.descWin' : 'settings.cli.command.descUnix')), line(t(`settings.cli.command.${status.state}`))];
+    const lines: Node[] = [line(t('settings.cli.command.desc')), line(t(`settings.cli.command.${status.state}`))];
     if (status.path && (status.state === 'installed' || status.state === 'package' || status.state === 'other')) lines.push(line(t('settings.cli.command.path', { path: status.path })));
     // For macOS and Linux symlinks suggest a shell configuration line if the home .local/bin directory is outside PATH.
     if (status.state === 'installed' && !windows && status.onPath === false) {

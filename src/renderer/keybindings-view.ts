@@ -1,32 +1,39 @@
 // Shortcut settings group effective key chips by command. Click chips to record, change, add or remove bindings.
 // Wire at startup and render once on first display. Search, modified-only and key filters toggle existing rows' hidden state.
 // Remove keydown and pointerdown on capture end, settings close, navigation or pagehide. Subscribe to onKeysChange on display until settings close or pagehide. Remove menus and body clicks on pagehide.
+// The first section holds the capture rows owned by capture-shortcut.ts. Commands that differ only by number fold into one row.
 import { COMMAND_GROUP_ORDER, COMMAND_INFO, COMMAND_TABLE, type CommandId } from '../shared/commands.js';
 import { KEYBINDING_MAX_PER_COMMAND, LEADER_SET_DEFAULTS, type KeybindingOverrides, type LeaderSetCommand } from '../shared/keybindings.js';
 import { t as commandsText } from '../shared/i18n/commands.js';
 import { t } from '../shared/i18n/keyboard.js';
-import { bindingIssue, concreteKey, isModifierOnlyKey, keyFromEvent, leaderTokenFromEvent, leaderTokenLabel, normalizeKey, validateOverrides, webKeyClass, type KeyEventLike } from '../logic/keybindings.js';
-import { formatAccelerator, formatKey } from './accelerator.js';
+import { bindingIssue, concreteKey, isModifierOnlyKey, keyFromEvent, leaderTokenFromEvent, leaderTokenLabel, validateOverrides, webKeyClass, type KeyEventLike } from '../logic/keybindings.js';
+import { formatKey } from './accelerator.js';
+import { captureRows, onCaptureState, refreshCaptureShortcuts } from './capture-shortcut.js';
 import { closeContextMenuIn, registerContextMenu, type MenuContext, type MenuGroup, type MenuItem } from './context-menu.js';
 import { icon } from './icon-render.js';
-import { CAPTURE_SAME_COMMAND, commandsOnAccelerator, keysOf, leaderKeyOf, onKeysChange, overrides, saveOverrides, setRecording } from './keybindings.js';
+import { keysOf, leaderKeyOf, onKeysChange, overrides, saveOverrides, setRecording } from './keybindings.js';
 import { MAC_KEYS } from './mac-keys.js';
 import { commandUsableHere } from './command-handlers.js';
 import { leaderRows } from './pane-leader-rows.js';
 import { confirmDialog } from './modals.js';
-import { onSettingsClose, onSettingsShown, revealSetting, settingsPageNow, settingsPageVisible } from './settings-view.js';
+import { onSettingsClose, onSettingsShown, settingsPageNow, settingsPageVisible } from './settings-view.js';
 import { node } from './util.js';
 import { isWebClient } from './web-notify.js';
 
 const ROOT_ID = 'row-keyboard';
-/** Row identifier for capture outside the app, independent of command IDs. */
-const CAPTURE_ROW = 'capture';
 /** Read-only post-leader hint row identifier at the bottom of Panes, separate from command IDs. */
 const LEADER_ROW = 'leader';
+/** Commands that differ only by their number, shown as one row that opens the per-number rows. */
+const NUMBERED: ReadonlyArray<{ ids: readonly string[]; title: () => string }> = [
+  { ids: ['workspace-2', 'workspace-3', 'workspace-4', 'workspace-5', 'workspace-6', 'workspace-7', 'workspace-8'], title: () => t('keyboard.group.projects') },
+  { ids: ['pane-set-1', 'pane-set-2', 'pane-set-3', 'pane-set-4', 'pane-set-5', 'pane-set-6', 'pane-set-7', 'pane-set-8'], title: () => t('keyboard.group.sets') },
+];
 /** Shortcut group order shared with the overview. */
 
 interface Row { id: string; el: HTMLElement; search: string; concretes: ReadonlySet<string>; changed: boolean; keys: string }
 interface Section { el: HTMLElement; rows: Row[] }
+/** One numbered fold. wasOpen holds the user's open state while a filter forces the fold open. */
+interface Group { el: HTMLDetailsElement; head: HTMLElement; title: string; rows: Row[]; wasOpen: boolean | null }
 /** Row hint for recording, save errors or conflicts. conflict proposes reassignment from another command. attempt holds all pending changes. */
 interface RowNote { text: string; conflict?: { opponent: CommandId; attempt: KeybindingOverrides['overrides']; pressed: string } }
 /** leader records one unmodified follower key for the five multi-chat set commands. */
@@ -45,10 +52,12 @@ let saving = false;
 let query = '';
 let changedOnly = false;
 let findKey: { concrete: string; label: string; leader: string | null } | null = null;
-let outside: { accelerator: string; enabled: boolean; record?: { accelerator: string; enabled: boolean } } | null = null;
+let outsideSection: HTMLElement | null = null;
 const sections: Section[] = [];
 const rows: Row[] = [];
-/** Actual capture and recording shortcuts intercepted globally by other apps before reaching Lair. Refresh from main on settings open and key changes. */
+const groups: Group[] = [];
+const groupOf = new Map<string, Group>();
+/** Actual capture and recording shortcuts intercepted globally by other apps before reaching Lair. Follows the capture rows' latest state. */
 let takenKeys: ReadonlySet<string> = new Set();
 const byId = new Map<string, Row>();
 const notes = new Map<string, RowNote>();
@@ -113,12 +122,7 @@ function keyChip(name: string, key: string, index: number, fixed: boolean, dim: 
   return chip;
 }
 
-function addButton(name: string, empty: boolean): HTMLButtonElement {
-  if (empty) {
-    const text = button(t('keyboard.add'), 'btn btn-sm btn-ghost kb-add', 'add');
-    text.setAttribute('aria-label', t('keyboard.add.aria', { name }));
-    return text;
-  }
+function addButton(name: string): HTMLButtonElement {
   const plus = button('', 'kb-chip-plus kb-add', 'add');
   plus.title = t('keyboard.add.title');
   plus.setAttribute('aria-label', t('keyboard.add.aria', { name }));
@@ -158,6 +162,17 @@ function leaderChip(id: LeaderSetCommand, name: string, token: string, text: str
   return chip;
 }
 
+/** Warnings about keys that do not reach the app as written. */
+function keyWarnings(keys: readonly string[]): string[] {
+  const web = isWebClient();
+  const classes = keys.map(key => (web ? webKeyClass(key, MAC_KEYS) : null));
+  const warnings: string[] = [];
+  if (classes.includes('uncatchable')) warnings.push(t('keyboard.row.uncatchable'));
+  if (classes.includes('browser')) warnings.push(t('keyboard.row.browser'));
+  if (keys.some(key => takenKeys.has(concreteKey(key, MAC_KEYS)))) warnings.push(t('keyboard.row.taken'));
+  return warnings;
+}
+
 function fillRow(row: Row): void {
   const id = row.id as CommandId;
   const setId = isSetCommand(row.id) ? row.id : null;
@@ -167,21 +182,17 @@ function fillRow(row: Row): void {
   const web = isWebClient();
   const keys = [...keysOf(id)];
   const name = commandsText(`commands.${id}`);
-  const classes = keys.map(key => (web ? webKeyClass(key, MAC_KEYS) : null));
   const hadFocus = row.el.contains(document.activeElement);
+  const numbered = NUMBERED.find(item => item.ids.includes(row.id));
   row.keys = setId ? `${keys.join('|')}#${leaderToken}` : keys.join('|');
   row.changed = Object.hasOwn(overrides().overrides, id) || (setId !== null && Object.hasOwn(leaderOf(), id));
   row.concretes = new Set([...keys.map(key => concreteKey(key, MAC_KEYS)), ...(setId ? [`leader:${leaderToken}`] : [])]);
-  row.search = [name, commandsText(`commands.kw.${id}`), ...keys.map(key => `${formatKey(key, MAC_KEYS)} ${key}`),
+  row.search = [name, commandsText(`commands.kw.${id}`), numbered?.title() ?? '', ...keys.map(key => `${formatKey(key, MAC_KEYS)} ${key}`),
     ...(setId ? [t('keyboard.leader.after'), leaderText, leaderToken] : [])].join(' ').toLowerCase();
   // Close the row's shared menu before redraw removes its target.
   closeContextMenuIn(row.el);
 
-  const descs: string[] = [];
-  if (fixed) descs.push(t('keyboard.row.fixed'));
-  if (classes.includes('uncatchable')) descs.push(t('keyboard.row.uncatchable'));
-  if (classes.includes('browser')) descs.push(t('keyboard.row.browser'));
-  if (keys.some(key => takenKeys.has(concreteKey(key, MAC_KEYS)))) descs.push(t('keyboard.row.taken'));
+  const descs = keyWarnings(keys);
   const label = node('div', 'sp-label');
   label.append(node('span', 'cv-name', name));
   if (descs.length) label.append(node('span', 'cv-desc', descs.join(' ')));
@@ -189,67 +200,66 @@ function fillRow(row: Row): void {
   const recording = capture?.kind === 'record' && capture.id === id ? capture : null;
   const chips = node('span', 'kb-keys');
   keys.forEach((key, index) => {
-    chips.append(recording?.index === index ? recordingChip(index) : keyChip(name, key, index, fixed, classes[index] === 'uncatchable'));
+    chips.append(recording?.index === index ? recordingChip(index) : keyChip(name, key, index, fixed, web && webKeyClass(key, MAC_KEYS) === 'uncatchable'));
   });
-  if (!fixed) {
-    if (recording?.index === 'add') chips.append(recordingChip('add'));
-    else if (keys.length < KEYBINDING_MAX_PER_COMMAND) chips.append(addButton(name, keys.length === 0));
-  }
+  if (!fixed && recording?.index === 'add') chips.append(recordingChip('add'));
+  else if (!fixed && keys.length < KEYBINDING_MAX_PER_COMMAND) chips.append(addButton(name));
+  // Keep the key column aligned on rows without an add button.
+  else chips.append(node('span', 'kb-slot'));
   if (setId) chips.append(leaderChip(setId, name, leaderToken, leaderText));
-  const side = node('div', 'kb-side');
-  side.append(chips);
+  const side = node('div', 'cv-side kb-side');
   if (row.changed) {
     const reset = button(t('keyboard.row.default'), 'btn btn-sm btn-ghost kb-default', 'default');
     reset.setAttribute('aria-label', t('keyboard.row.defaultAria', { name }));
     side.append(node('span', 'cv-chip kb-changed', t('keyboard.row.changed')), reset);
   }
+  side.append(chips);
   const note = notes.get(id);
   row.el.replaceChildren(label, side, ...(note ? [noteLine(note)] : []));
   lockRow(row);
   if (hadFocus) (row.el.querySelector<HTMLElement>('.is-recording') ?? row.el.querySelector<HTMLElement>('.kb-chip-main, .kb-add'))?.focus({ preventScroll: true });
+  const group = groupOf.get(row.id);
+  if (group) fillGroup(group);
 }
 
-function fillOutside(row: Row): void {
+/** "⌘1 – ⌘8" only when every member has one key and the keys count up. */
+function rangeText(lists: ReadonlyArray<readonly string[]>): string | null {
+  if (lists.some(keys => keys.length !== 1)) return null;
+  const keys = lists.map(list => list[0]!);
+  const stem = keys[0]!.slice(0, -1);
+  const start = Number(keys[0]!.slice(-1));
+  if (!keys.every((key, at) => key === `${stem}${start + at}`)) return null;
+  return `${formatKey(keys[0]!, MAC_KEYS)} – ${formatKey(keys[keys.length - 1]!, MAC_KEYS)}`;
+}
+
+function fillGroup(group: Group): void {
+  const lists = group.rows.map(row => keysOf(row.id as CommandId));
+  const bound = lists.filter(list => list.length > 0).length;
+  const warnings = keyWarnings(lists.flat());
   const label = node('div', 'sp-label');
-  label.append(node('span', 'cv-name', t('keyboard.outside.name')), node('span', 'cv-desc', t('keyboard.outside.desc')));
-  const side = node('div', 'kb-side');
+  label.append(node('span', 'cv-name', group.title));
+  if (warnings.length) label.append(node('span', 'cv-desc', warnings.join(' ')));
+  const side = node('div', 'cv-side kb-side');
+  if (group.rows.some(row => row.changed)) side.append(node('span', 'cv-chip kb-changed', t('keyboard.row.changed')));
+  const range = rangeText(lists);
   const chips = node('span', 'kb-keys');
-  if (outside) {
-    const text = formatAccelerator(outside.accelerator, window.lair.platform);
-    const chip = node('span', `kb-chip${outside.enabled ? '' : ' is-dim'}`);
-    chip.append(node('kbd', 'bd-sc-key', text));
-    chips.append(chip);
-    const normal = normalizeKey(outside.accelerator);
-    row.concretes = new Set(normal ? [concreteKey(normal, MAC_KEYS)] : []);
-    row.search = [t('keyboard.outside.name'), t('keyboard.outside.desc'), text, outside.accelerator].join(' ').toLowerCase();
-  }
-  side.append(chips, button(t('keyboard.outside.change'), 'btn btn-sm btn-ghost', 'outside'));
-  // Use fillRow hint styling for enabled capture shortcuts overlapping app shortcuts.
-  const overlaps = new Set<CommandId>();
-  if (outside?.enabled) {
-    const first = commandsOnAccelerator(outside.accelerator, CAPTURE_SAME_COMMAND.photo)[0];
-    if (first) overlaps.add(first);
-  }
-  if (outside?.record?.enabled) {
-    const first = commandsOnAccelerator(outside.record.accelerator, CAPTURE_SAME_COMMAND.record)[0];
-    if (first) overlaps.add(first);
-  }
-  const overlapNote = [...overlaps].map(id => noteLine({ text: t('keyboard.outside.overlap', { name: commandsText(`commands.${id}`) }) }));
-  // Use matching hints when other programs already own enabled global capture or recording shortcuts.
-  const held = [outside?.enabled ? outside.accelerator : null, outside?.record?.enabled ? outside.record.accelerator : null]
-    .filter((key): key is string => key !== null && takenKeys.has(concreteKey(key, MAC_KEYS)));
-  const takenNote = [...new Set(held.map(key => formatAccelerator(key, window.lair.platform)))]
-    .map(text => noteLine({ text: `${text}: ${t('keyboard.row.taken')}` }));
-  row.el.replaceChildren(label, side, ...overlapNote, ...takenNote);
+  if (range) chips.append(node('kbd', 'bd-sc-key', range));
+  else if (bound) chips.append(node('span', 'cv-value', t('keyboard.group.assigned', { n: bound })));
+  // The plus only marks an unbound row. Clicking the summary opens the per-number rows.
+  const mark = node('span', bound ? 'kb-slot' : 'kb-chip-plus');
+  mark.setAttribute('aria-hidden', 'true');
+  if (!bound) mark.innerHTML = icon('plus', 12);
+  chips.append(mark);
+  side.append(chips, node('span', 'cv-chev'));
+  group.head.replaceChildren(label, side);
 }
 
 /** Read-only final Panes row lists remaining fixed leader followers without editable chips. Edit the five set actions in their rows. */
 function fillLeader(row: Row): void {
   const items = leaderRows().filter(item => !item.command);
   const name = t('keyboard.leader.row.name');
-  const desc = t('keyboard.leader.row.desc');
   const label = node('div', 'sp-label');
-  label.append(node('span', 'cv-name', name), node('span', 'cv-desc', desc));
+  label.append(node('span', 'cv-name', name));
   const list = node('div', 'kb-leader-list');
   for (const item of items) {
     const line = node('div', 'kb-leader-item');
@@ -258,9 +268,9 @@ function fillLeader(row: Row): void {
     line.append(keys, node('span', 'kb-leader-label', item.label));
     list.append(line);
   }
-  const side = node('div', 'kb-side');
+  const side = node('div', 'cv-side kb-side');
   side.append(list);
-  row.search = [name, desc, commandsText('commands.pane-leader'), ...items.flatMap(item => [item.label, ...item.keys])].join(' ').toLowerCase();
+  row.search = [name, commandsText('commands.pane-leader'), ...items.flatMap(item => [item.label, ...item.keys])].join(' ').toLowerCase();
   row.el.replaceChildren(label, side);
 }
 
@@ -269,16 +279,40 @@ function fillLeader(row: Row): void {
 function applyFilter(): void {
   if (!ui) return;
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtering = words.length > 0 || changedOnly || findKey !== null;
+  const passes = (item: { search: string; concretes: ReadonlySet<string>; changed: boolean }): boolean =>
+    (!changedOnly || item.changed) && (!findKey || item.concretes.has(findKey.concrete) || (findKey.leader !== null && item.concretes.has(`leader:${findKey.leader}`))) && words.every(word => item.search.includes(word));
   let any = false;
   for (const section of sections) {
     let shown = 0;
     for (const row of section.rows) {
-      const show = (!changedOnly || row.changed) && (!findKey || row.concretes.has(findKey.concrete) || (findKey.leader !== null && row.concretes.has(`leader:${findKey.leader}`))) && words.every(word => row.search.includes(word));
+      const show = passes(row);
       if (row.el.hidden === show) row.el.hidden = !show;
       if (show) shown += 1;
     }
     section.el.hidden = shown === 0;
     any ||= shown > 0;
+  }
+  for (const group of groups) {
+    const shown = group.rows.some(row => !row.el.hidden);
+    group.el.hidden = !shown;
+    if (filtering && shown) {
+      if (group.wasOpen === null) { group.wasOpen = group.el.open; group.el.open = true; }
+    } else if (group.wasOpen !== null) {
+      group.el.open = group.wasOpen;
+      group.wasOpen = null;
+    }
+  }
+  // capture-shortcut.ts owns hidden on its rows, so filtering uses a class.
+  if (outsideSection) {
+    let shown = false;
+    for (const item of captureRows()) {
+      const match = passes(item);
+      item.el.classList.toggle('is-filtered', !match);
+      shown ||= match && !item.el.hidden;
+    }
+    outsideSection.hidden = !shown;
+    any ||= shown;
   }
   ui.empty.hidden = any;
 }
@@ -535,19 +569,19 @@ function onBodyClick(event: MouseEvent): void {
     case 'default': resetRow(command); break;
     case 'take': acceptConflict(id); break;
     case 'cancel': clearNote(id); break;
-    case 'outside': revealCapture(); break;
     default: break;
   }
 }
 
-const revealCapture = (): void => revealSetting({ page: 'general', row: 'row-capture-shortcut' });
-
 /** Read row state synchronously without IPC or scanning. Target the clicked chip or default to changing the first and removing the last. */
 function rowMenu(el: Element, ctx: MenuContext): MenuGroup[] | null {
+  const group = groups.find(item => item.head === el);
+  if (group) {
+    const open = group.el.open;
+    return [[{ label: t(open ? 'keyboard.group.close' : 'keyboard.group.open'), run: () => { group.el.open = !open; } }]];
+  }
   const id = (el as HTMLElement).dataset.kbCmd;
-  if (!id) return null;
-  if (id === CAPTURE_ROW) return [[{ label: t('keyboard.outside.change'), icon: 'gear-six', run: revealCapture }]];
-  if (!Object.hasOwn(COMMAND_INFO, id)) return null;
+  if (!id || !Object.hasOwn(COMMAND_INFO, id)) return null;
   const command = id as CommandId;
   const keys = keysOf(command);
   const pressed = Number(ctx.target.closest<HTMLElement>('[data-kb-index]')?.dataset.kbIndex);
@@ -590,7 +624,21 @@ function makeRow(id: string): Row {
   return row;
 }
 
-function makeSection(slug: string, title: string, list: Row[]): Section {
+function makeGroup(title: string, members: Row[]): HTMLElement {
+  const el = node('details', 'cv-fold kb-group');
+  const head = node('summary', 'sp-row kb-row');
+  head.dataset.kbGroup = '';
+  const fold = node('div', 'cv-fold-body');
+  fold.append(...members.map(row => row.el));
+  el.append(head, fold);
+  const group: Group = { el, head, title, rows: members, wasOpen: null };
+  groups.push(group);
+  for (const row of members) groupOf.set(row.id, group);
+  fillGroup(group);
+  return el;
+}
+
+function makeSection(slug: string, title: string, items: HTMLElement[]): HTMLElement {
   const el = node('section', 'cv-section kb-section');
   el.setAttribute('aria-labelledby', `kb-h-${slug}`);
   const head = node('div', 'cv-section-head');
@@ -598,9 +646,21 @@ function makeSection(slug: string, title: string, list: Row[]): Section {
   heading.id = `kb-h-${slug}`;
   head.append(heading);
   const card = node('div', 'sp-card cv-card');
-  card.append(...list.map(row => row.el));
+  card.append(...items);
   el.append(head, card);
-  return { el, rows: list };
+  return el;
+}
+
+/** Rows in card order, with each numbered set replaced by one fold where its first member was. */
+function cardItems(list: Row[]): HTMLElement[] {
+  const items: HTMLElement[] = [];
+  for (const row of list) {
+    const numbered = NUMBERED.find(item => item.ids.includes(row.id));
+    const members = numbered ? list.filter(other => numbered.ids.includes(other.id)) : [];
+    if (!numbered || members.length < 2) items.push(row.el);
+    else if (members[0] === row) items.push(makeGroup(numbered.title(), members));
+  }
+  return items;
 }
 
 function makeTools(): { tools: HTMLElement; ui: Omit<Ui, 'status' | 'empty'> } {
@@ -643,7 +703,7 @@ function makeTools(): { tools: HTMLElement; ui: Omit<Ui, 'status' | 'empty'> } {
 function onKeys(): void {
   let redrawn = false;
   for (const row of rows) {
-    if (row.id === CAPTURE_ROW || row.id === LEADER_ROW) continue;
+    if (row.id === LEADER_ROW) continue;
     const setRow = isSetCommand(row.id);
     const direct = keysOf(row.id as CommandId).join('|');
     const keys = setRow ? `${direct}#${leaderKeyOf(row.id as LeaderSetCommand)}` : direct;
@@ -654,32 +714,22 @@ function onKeys(): void {
     fillRow(row);
     redrawn = true;
   }
-  // Redraw just the capture row for possible overlap changes after app shortcuts change.
-  // Skip closed settings or other pages. onShown calls refreshOutside on return.
-  const captureRow = byId.get(CAPTURE_ROW);
-  // Recheck external key ownership on changes. refreshOutside redraws capture and changed indicator rows.
-  if (captureRow && settingsPageNow() === 'keyboard' && settingsPageVisible()) refreshOutside();
+  // Recheck external key ownership on changes. Skip closed settings or other pages. onShown refreshes on return.
+  if (settingsPageNow() === 'keyboard' && settingsPageVisible()) refreshCaptureShortcuts();
   if (!redrawn) return;
   paintReset();
   applyFilter();
 }
 
-function refreshOutside(): void {
-  const row = byId.get(CAPTURE_ROW);
-  const api = window.lair.captureShortcut;
-  if (!row || !api) return;
-  void api.get().then(state => {
-    outside = { accelerator: state.accelerator, enabled: state.enabled, record: state.record ? { accelerator: state.record.accelerator, enabled: state.record.enabled } : undefined };
-    const before = takenKeys;
-    takenKeys = new Set((state.taken ?? []).map(key => concreteKey(key, MAC_KEYS)));
-    fillOutside(row);
-    // Redraw only rows gaining or losing ownership indicators.
-    for (const item of rows) {
-      if (item.id === CAPTURE_ROW || item.id === LEADER_ROW) continue;
-      if ([...item.concretes].some(key => before.has(key) !== takenKeys.has(key))) fillRow(item);
-    }
-    applyFilter();
-  }, () => undefined);
+/** Follow the capture rows: redraw only rows gaining or losing ownership indicators, then filter again. */
+function onCapture(taken: readonly string[]): void {
+  const before = takenKeys;
+  takenKeys = new Set(taken.map(key => concreteKey(key, MAC_KEYS)));
+  for (const row of rows) {
+    if (row.id === LEADER_ROW) continue;
+    if ([...row.concretes].some(key => before.has(key) !== takenKeys.has(key))) fillRow(row);
+  }
+  applyFilter();
 }
 
 function build(): void {
@@ -694,34 +744,34 @@ function build(): void {
   ui = { ...toolUi, status, empty };
   const fragment = document.createDocumentFragment();
   fragment.append(tools, status);
+  // Outside-app section requires a local desktop window with capture bridge. capture-shortcut.ts owns the rows, their values and persistence.
+  const outside = captureRows();
+  if (outside.length) {
+    outsideSection = makeSection('outside', t('keyboard.group.outside'), outside.map(item => item.el));
+    fragment.append(outsideSection);
+  }
   for (const group of COMMAND_GROUP_ORDER) {
     const list = listed.filter(id => COMMAND_INFO[id].group === group).map(id => makeRow(id));
     if (!list.length) continue;
     for (const row of list) fillRow(row);
+    const items = cardItems(list);
     // Append the read-only follower hint at the bottom of Panes.
     if (group === 'pane') {
       const leader = makeRow(LEADER_ROW);
       fillLeader(leader);
       list.push(leader);
+      items.push(leader.el);
     }
-    const section = makeSection(group, commandsText(`commands.group.${group}`), list);
-    sections.push(section);
-    fragment.append(section.el);
-  }
-  // Outside-app group requires a local desktop window with capture bridge. General capture settings own values and persistence.
-  if (window.lair.captureShortcut) {
-    const row = makeRow(CAPTURE_ROW);
-    fillOutside(row);
-    const section = makeSection('outside', t('keyboard.group.outside'), [row]);
-    sections.push(section);
-    fragment.append(section.el);
+    const section = makeSection(group, commandsText(`commands.group.${group}`), items);
+    sections.push({ el: section, rows: list });
+    fragment.append(section);
   }
   fragment.append(empty);
   body.replaceChildren(fragment);
   paintFind();
   paintReset();
   applyFilter();
-  refreshOutside();
+  refreshCaptureShortcuts();
 }
 
 /** End recording and clear conflict prompts and reasons on leaving the page or closing settings. */
@@ -742,9 +792,9 @@ function onShown(): void {
   const catchUp = wasBuilt && !stopKeys;
   if (!wasBuilt) build();
   if (!stopKeys) stopKeys = onKeysChange(onKeys);
-  // Avoid duplicate refreshOutside if onKeys already called it during catch-up.
+  // Avoid a duplicate refresh if onKeys already requested it during catch-up.
   if (catchUp) onKeys();
-  else if (wasBuilt) refreshOutside();
+  else if (wasBuilt) refreshCaptureShortcuts();
 }
 
 /** Wire handlers and registrations once at startup. Render the list on first display. */
@@ -753,7 +803,8 @@ export function wireKeybindingsView(): void {
   if (!root || body) return;
   body = root;
   root.addEventListener('click', onBodyClick);
-  const unregister = registerContextMenu({ selector: '.sv-page[data-page="keyboard"] [data-kb-cmd]', longPress: true, build: rowMenu });
+  const unregister = registerContextMenu({ selector: '.sv-page[data-page="keyboard"] [data-kb-cmd], .sv-page[data-page="keyboard"] [data-kb-group]', longPress: true, build: rowMenu });
+  const stopCaptureState = onCaptureState(state => onCapture(state.taken ?? []));
   const stopShown = onSettingsShown(onShown);
   const stopClose = onSettingsClose(() => {
     leave();
@@ -762,6 +813,7 @@ export function wireKeybindingsView(): void {
   });
   window.addEventListener('pagehide', () => {
     stopCapture(false);
+    stopCaptureState();
     stopShown();
     stopClose();
     stopKeys?.();

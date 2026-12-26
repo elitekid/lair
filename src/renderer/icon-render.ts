@@ -1,14 +1,10 @@
-// Render icons and switch weight sets.
-// Generated icons.ts embeds regular. The build supplies other weights (thin, light, bold, fill, duotone) as dist/renderer/icon-sets/<name>.js
-// loaded once on first use. The IIFE renderer bundle cannot split code and desktop file:// windows cannot fetch files,
-// so load same-origin scripts like the diff editor (code-view.js) under CSP script-src 'self'.
+// Render built-in regular icons and validated theme overrides.
 // Mark SVGs with data-licon-n="<key>" to swap inner paths in one pass while preserving SVG elements, sizes, classes and events.
-// String rendering uses only generated d values. Validate characters in downloaded sets before use.
-// Imported icons override weight sets by name. Use only packs (lair-theme://icons/<theme ID>/<hash>.json) validated by readIconPack.
+// Imported icons override regular by name. Use only packs validated by readIconPack.
 // Render each icon with its own viewBox, presentation attributes (root) and children (els). Callers always control root width, height, class, aria and data-licon-n.
 import { ICON_ROOT_ATTRS, readIconPack } from '../logic/icon-pack.js';
 import { iconDrawSize } from '../logic/icon-size.js';
-import { THEME_ICON_SETS, type ThemeIcon, type ThemeIconEl } from '../shared/theme-catalog.js';
+import type { ThemeIcon, ThemeIconEl } from '../shared/theme-catalog.js';
 import { extOf, fileIconName, fileTone, setFileIconOverrides } from './file-icon-table.js';
 import { PALETTE_SLOTS } from './palette-items.js';
 import { ICON_SHAPES } from './icons.js';
@@ -16,29 +12,17 @@ import { escapeHtml } from './util.js';
 
 type IconShape = { readonly d: string; readonly o?: number };
 type IconShapes = ReadonlyArray<IconShape>;
-type IconTable = Readonly<Record<string, IconShapes>>;
 type ImportedTable = Readonly<Record<string, ThemeIcon>>;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-/** Root attributes for weight sets. Generated tables use a filled 256 grid. */
+/** Built-in root attributes. Generated tables use a filled 256 grid. */
 const SET_VIEWBOX = '0 0 256 256';
-/** Allow only generated d characters (commands, numbers and separators). Reject quotes and angle brackets. */
-const PATH_D = /^[MmLlHhVvCcSsQqTtAaZz0-9.,eE\s+-]+$/;
-const REGULAR = 'regular';
-
-/** Current set name and table. Null selects built-in regular. */
-let activeName: string = REGULAR;
-let activeTable: IconTable | null = null;
-/** Load each set once, sharing a promise for concurrent calls by name. Evict failures for retry. */
-const loads = new Map<string, Promise<IconTable | null>>();
-/** Latest call wins. Earlier requests finishing late stop when this counter changes. */
-let latestCall = 0;
-/** Increment per set change. Reattached containers (panes) compare render revisions and repaint contents only on mismatch via syncIconsIn. */
+/** Increment after icon pack, scale or mapping changes. Reattached containers (panes) compare render revisions and repaint contents only on mismatch via syncIconsIn. */
 let setRevision = 0;
 /** Revision marker attribute (dataset name). */
 const STAMP = 'iconRev';
 
-/** Imported names mapped to validated icons. Null for absent or empty packs uses only weight sets for rendering and switching. */
+/** Imported names mapped to validated icons. Null for absent or empty packs uses only regular icons. */
 let imported: ImportedTable | null = null;
 /** Source URL for the current table. Content hashes ensure identical URLs mean identical content. */
 let importedUrl: string | null = null;
@@ -55,19 +39,15 @@ let fileLabel = true;
 let packPending: { url: string; table: Promise<ImportedTable | null> } | null = null;
 
 const own = <T>(table: Readonly<Record<string, T>>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
-// Prefer command-specific icons, then the corresponding header or settings icon with the selected weight.
+// Prefer command-specific icons, then the corresponding header or settings icon from the default set.
 const baseName = (name: string) => name.startsWith('cmd-') ? own(PALETTE_SLOTS, name) ?? name : name;
 function customIcon(table: ImportedTable, name: string) {
   return own(table, name) ?? (name.startsWith('cmd-') ? own(table, baseName(name)) : undefined);
 }
 
-/** Shape for a key, falling back to regular if absent from this set. Unknown keys yield undefined. */
 function shapesOf(name: string): IconShapes | undefined {
-  const key = baseName(name);
-  return (activeTable ? own(activeTable, key) : undefined) ?? own(ICON_SHAPES, key);
+  return own(ICON_SHAPES, baseName(name));
 }
-
-const isSetName = (value: unknown): value is string => typeof value === 'string' && (THEME_ICON_SETS as readonly string[]).includes(value);
 
 const pathMarkup = (shape: IconShape): string => `<path d="${shape.d}"${shape.o === undefined ? '' : ` opacity="${shape.o}"`}/>`;
 
@@ -201,54 +181,6 @@ export function hydrateIcons(root: ParentNode = document) {
   }
 }
 
-/** Copy only known keys, validated d values and opacity from 0 to 1. Drop the entire key for any invalid shape so regular takes over. */
-function readSet(raw: unknown): IconTable | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const table: Record<string, IconShapes> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (!Object.hasOwn(ICON_SHAPES, key) || !Array.isArray(value) || !value.length) continue;
-    const shapes: IconShape[] = [];
-    for (const item of value as unknown[]) {
-      const d = (item as { d?: unknown } | null)?.d;
-      const o = (item as { o?: unknown } | null)?.o;
-      if (typeof d !== 'string' || !PATH_D.test(d)) break;
-      if (o !== undefined && !(typeof o === 'number' && o >= 0 && o <= 1)) break;
-      shapes.push(o === undefined ? { d } : { d, o });
-    }
-    if (shapes.length === value.length) table[key] = shapes;
-  }
-  return table;
-}
-
-type SetStore = Record<string, unknown>;
-const setStore = (): SetStore | undefined => (window as unknown as { LairIconSets?: SetStore }).LairIconSets;
-
-/** Load one non-regular set. Return null on failure. */
-function loadSet(name: string): Promise<IconTable | null> {
-  const known = loads.get(name);
-  if (known) return known;
-  const pending = new Promise<IconTable | null>(resolve => {
-    const script = document.createElement('script');
-    script.src = `./icon-sets/${name}.js`;
-    script.onload = () => {
-      script.remove();
-      const store = setStore();
-      const raw = store?.[name];
-      // Release the original after copying validated data.
-      if (store) delete store[name];
-      resolve(readSet(raw));
-    };
-    script.onerror = () => {
-      script.remove();
-      resolve(null);
-    };
-    document.head.append(script);
-  });
-  loads.set(name, pending);
-  void pending.then(table => { if (!table && loads.get(name) === pending) loads.delete(name); });
-  return pending;
-}
-
 /** Clear previous root presentation attributes (all imported root names and viewBox). Preserve size, classes, aria and events. */
 function clearRoot(svg: SVGSVGElement): void {
   for (const name of ICON_ROOT_ATTRS) svg.removeAttribute(name);
@@ -257,7 +189,7 @@ function clearRoot(svg: SVGSVGElement): void {
 
 /**
  * Update icons under root in one svg[data-licon-n] pass without layout reads or innerHTML.
- * For imports, clear root attributes, apply the icon's viewBox and root, then replace children. For weight sets, restore default root attributes
+ * For imports, clear root attributes, apply the icon's viewBox and root, then replace children. For built-in icons, restore default root attributes
  * (256 grid and currentColor fill) only after any imported icon has rendered. Until then swap only inner paths.
  */
 function repaintIn(root: ParentNode, importedOnly = false): void {
@@ -323,29 +255,6 @@ export function syncIconsIn(box: HTMLElement): void {
   repaintIn(box);
 }
 
-/** Currently rendered set name (regular, thin, light, bold, fill or duotone). */
-export function currentIconSet(): string {
-  return activeName;
-}
-
-/**
- * Switch icon sets. Use regular for 'regular', unknown values or load failures. Skip unchanged sets.
- * Latest call wins. The theme broadcast receiver applies the change. The settings picker never calls directly.
- */
-export async function applyIconSet(name: unknown): Promise<void> {
-  const call = ++latestCall;
-  const wanted = isSetName(name) ? name : REGULAR;
-  if (wanted === activeName) return;
-  const table = wanted === REGULAR ? null : await loadSet(wanted);
-  if (call !== latestCall) return;
-  const nextName = table ? wanted : REGULAR;
-  if (nextName === activeName) return;
-  activeName = nextName;
-  activeTable = table;
-  setRevision += 1;
-  repaint();
-}
-
 /** Load and validate one pack, sharing pending promises by URL. Return null for load, parse or format errors. */
 function loadPack(url: string): Promise<ImportedTable | null> {
   if (packPending?.url === url) return packPending.table;
@@ -360,8 +269,8 @@ function loadPack(url: string): Promise<ImportedTable | null> {
 }
 
 /**
- * Switch imported packs. Clear the table on null or load or validation failure so those names use the weight set.
- * Skip refetching identical content-hashed URLs. Latest call wins. On table changes bump the revision and update in one pass like applyIconSet.
+ * Switch imported packs. Clear the table on null or load or validation failure so those names use regular icons.
+ * Skip refetching identical content-hashed URLs. Latest call wins. On table changes bump the revision and update in one pass.
  * Return false only if the latest call failed loading or validation. Callers must leave the URL unrecorded to retry on next application.
  */
 export async function applyIconPack(url: string | null): Promise<boolean> {
@@ -389,28 +298,4 @@ export function applyIconScale(value: number | null): void {
   if (!imported) return;
   setRevision += 1;
   repaint(true);
-}
-
-/**
- * Preview SVGs use the chosen set's table. Omit data-licon-n to exclude previews from set updates.
- * Use regular for missing keys or unavailable sets. Share the applyIconSet cache.
- * Skip imported overrides to show the actual weight.
- */
-export async function iconSetPreview(name: string, keys: readonly string[], size: number): Promise<SVGSVGElement[]> {
-  const table = isSetName(name) && name !== REGULAR ? await loadSet(name) : null;
-  const out: SVGSVGElement[] = [];
-  for (const name of keys) {
-    const key = baseName(name);
-    const shapes = (table ? own(table, key) : undefined) ?? own(ICON_SHAPES, key);
-    if (!shapes) continue;
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', SET_VIEWBOX);
-    svg.setAttribute('fill', 'currentColor');
-    svg.setAttribute('width', String(size));
-    svg.setAttribute('height', String(size));
-    svg.setAttribute('aria-hidden', 'true');
-    svg.append(...shapes.map(pathNode));
-    out.push(svg);
-  }
-  return out;
 }

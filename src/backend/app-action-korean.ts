@@ -611,7 +611,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.ui-theme': {
-    doc: '이 기기의 화면 테마(밝기 선택·실제 밝기·스타일)를 읽는다.',
+    doc: '이 기기의 화면 테마(밝기 선택·실제 밝기·대화 색 표시)를 읽는다.',
   },
   'app.update-apply': {
     doc: '받아 둔 새 판을 모든 실행 중 요청이 끝난 뒤 적용하도록 예약한다.',
@@ -1684,8 +1684,11 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.set-sub-session-running': {
     doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준, 정수 1~8).',
   },
+  'screen.set-conv-color-display': {
+    doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',
+  },
   'request.set-view-options': {
-    doc: '보기 설정을 바꾼다.',
+    doc: '문서 변경 표시와 빈 칸이 없을 때 대화를 여는 방식을 바꾼다.',
   },
   'request.settings-apply-from': {
     doc: '다른 컴퓨터의 설정 값을 이 컴퓨터에 맞춘다.',

@@ -23,7 +23,7 @@ import { recheckCodexAccountCleanup } from '../codex-home';
 import { checkSaveRoot } from '../save-locations';
 
 /** Editable settings fields in the commitSettings draft. */
-export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'mentionHidden' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
+export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
 
 /** Call service-supplied arrow functions on demand. */
 export interface AppSettingDeps {
@@ -293,18 +293,12 @@ export function createAppSettingRequests(deps: AppSettingDeps) {
     },
 
     /** Apply supplied display settings immediately and omit defaults. */
-    setViewOptions(changes: Partial<ViewOptions>): Snapshot {
+    setViewOptions(changes: Partial<Pick<ViewOptions, 'changeMarks' | 'emptyPaneOpen'>>): Snapshot {
       deps.commitSettings(draft => {
         if (changes.changeMarks === true) delete draft.changeMarks;
         else if (changes.changeMarks === false) draft.changeMarks = false;
         if (changes.emptyPaneOpen === 'grow') delete draft.emptyPaneOpen;
         else if (changes.emptyPaneOpen) draft.emptyPaneOpen = changes.emptyPaneOpen;
-        // Replace the hidden @ list, deduplicate in type table order and omit empty lists.
-        if (changes.mentionHidden) {
-          const hidden = MENTION_KINDS.filter(kind => changes.mentionHidden?.includes(kind));
-          if (hidden.length === 0) delete draft.mentionHidden;
-          else draft.mentionHidden = hidden;
-        }
       });
       deps.changed('settings');
       return deps.snapshot();
@@ -390,7 +384,7 @@ export function viewOptionsOf(settings: Pick<AppSettings, 'changeMarks' | 'empty
   return {
     changeMarks: settings.changeMarks !== false,
     emptyPaneOpen: settings.emptyPaneOpen ?? VIEW_OPTION_DEFAULTS.emptyPaneOpen,
-    mentionHidden: settings.mentionHidden ? [...settings.mentionHidden] : [],
+    mentionHidden: MENTION_KINDS.filter(kind => settings.mentionHidden?.includes(kind)),
   };
 }
 
@@ -423,7 +417,7 @@ export function appSettingHandlers(a: AppSettingRequests, checkEngine: (engine: 
     'set-save-locations': request => a.setSaveLocations(request),
     'set-answer-language': request => a.setAnswerLanguage(request.value),
     'set-answer-detail': request => a.setAnswerDetail(request.value),
-    'set-view-options': request => a.setViewOptions({ changeMarks: request.changeMarks, emptyPaneOpen: request.emptyPaneOpen, mentionHidden: request.mentionHidden }),
+    'set-view-options': request => a.setViewOptions({ changeMarks: request.changeMarks, emptyPaneOpen: request.emptyPaneOpen }),
     // Before selection, recheck lingering Codex processes only for recorded cleanup failures. Otherwise just look up the Map.
     'set-new-chat-default': async request => {
       if (request.scheduleDefault !== undefined) return a.setScheduleDefault(request.scheduleDefault);

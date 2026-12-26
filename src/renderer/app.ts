@@ -731,7 +731,7 @@ function openFirstScreen(): Promise<void> {
     const failuresBefore = refreshFailureCount();
     missedWhileStarting = false;
     try {
-      // Wait for the selected icon weight set before first paint too (300 ms maximum, released on failure by theme-custom.ts themeIconsReady).
+      // Wait for the imported theme icons before first paint too (300 ms maximum, released on failure by theme-custom.ts themeIconsReady).
       await Promise.all([refreshAllAndWait(), themeIconsReady()]);
       if (startupPhase() === 'failed') return;
       // If initial or per-pane state fails, waiting behind the veil cannot help. Reveal error toasts and disconnection banners.

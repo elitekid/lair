@@ -11,8 +11,11 @@ export type WorkScanOther = 'temporary' | 'missing' | 'automated' | 'unknown';
 
 export interface WorkScanEngineCount {
   engine: EngineImportEngine;
+  /** All discovered conversations, including Lair history. */
   count: number;
-  /** Count estimated from a sample. */
+  /** Excludes linked conversations and known Lair origins. */
+  moveCount: number;
+  /** Both counts use sampled folder assignments. */
   approx: boolean;
 }
 
@@ -26,6 +29,8 @@ export interface WorkScanRow {
   name: string;
   lastAt?: string;
   engines: WorkScanEngineCount[];
+  /** Sum of moveCount across this folder's engines. */
+  moveCount: number;
   /** Count already linked to Lair conversations. */
   lairCount: number;
   branch?: string;
@@ -49,7 +54,16 @@ export interface WorkScanEngineStatus {
   probed?: true;
 }
 
-export interface WorkScanView {
+/** Scan-wide totals across all rows, including folded rows, independent of pagination. */
+interface WorkScanMoveTotals {
+  moveCount: number;
+  /** Distinct folders with a positive moveCount. */
+  moveFolders: number;
+  /** At least one contributing count uses sampled folder assignments. */
+  moveApprox: boolean;
+}
+
+export interface WorkScanView extends WorkScanMoveTotals {
   id: string;
   state: WorkScanState;
   rows: WorkScanRow[];
@@ -82,9 +96,9 @@ export interface MigrateScanContinueRequest { kind: 'migrate-scan-continue'; id:
 export interface MigrateScanCancelRequest { kind: 'migrate-scan-cancel'; id: string }
 
 /** Compact main list row for AI reads, excluding collapsed rows and grouping fields. */
-export type WorkScanMainRow = Pick<WorkScanRow, 'id' | 'folder' | 'name' | 'lastAt' | 'engines' | 'lairCount' | 'branch'>;
+export type WorkScanMainRow = Pick<WorkScanRow, 'id' | 'folder' | 'name' | 'lastAt' | 'engines' | 'moveCount' | 'lairCount' | 'branch'>;
 
-export interface WorkScanMainView {
+export interface WorkScanMainView extends WorkScanMoveTotals {
   id: string;
   state: WorkScanState;
   /** Main rows newest first. offset indexes this list. */
@@ -126,7 +140,7 @@ export interface MigrateThreadsView {
   gone?: true;
   rowId: string;
   folder: string;
-  /** Newest first. */
+  /** Newest first, excluding linked conversations and known Lair origins before paging. */
   threads: MigrateThreadRow[];
   nextOffset: number;
   more: boolean;
@@ -323,7 +337,7 @@ export const MIGRATE_RUN_LIMITS = {
   memoryItems: 60, memoryPaste: 256 * 1024, memoryCandidates: 200,
 } as const;
 
-/** One migration folder. Omit threads for the latest conversation or supply an empty array for project registration only. */
+/** Omit threads for the newest unlinked external conversation, if any. An empty array registers only the project. */
 export interface MigrateWorkRow { rowId: string; threads?: Array<{ source: string; thread: string }> }
 
 /** migrate-work-run registers selected folders as projects and opens forks to resume chats while preserving originals. Return the run ID immediately and work in the background. Read progress and results via migrate-run-read. */
@@ -441,7 +455,15 @@ export interface MigrateRunCancelRequest { kind: 'migrate-run-cancel'; runId: st
 /** migrate-history returns past migrations newest first from offset. */
 export interface MigrateHistoryRequest { kind: 'migrate-history'; offset: number }
 
-export interface MigrateHistoryView { runs: MigrateRunSummary[]; nextOffset: number; more: boolean }
+export interface MigrateMovedChat { sessionId: string; title: string; folderName: string }
+
+export interface MigrateHistoryView {
+  runs: MigrateRunSummary[];
+  nextOffset: number;
+  more: boolean;
+  /** At offset zero only. All surviving, non-reverted work imports, once per target, newest first. */
+  moved?: MigrateMovedChat[];
+}
 
 /** Undo preview entry. */
 export interface MigrateUndoPreviewItem {

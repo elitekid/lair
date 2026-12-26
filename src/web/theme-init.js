@@ -14,19 +14,21 @@
     var effective = pref === 'system' ? (query.matches ? 'dark' : 'light') : pref;
     document.documentElement.dataset.theme = effective;
     if (document.body) document.body.dataset.theme = effective;
-    // Store main/line independently of brightness and apply to both html and body. Default missing or unknown values to main.
-    var style = 'main';
-    try { if (localStorage.getItem(STYLE_KEY) === 'line') style = 'line'; } catch (e) { /* Storage blocked. */ }
-    document.documentElement.dataset.uiStyle = style;
-    if (document.body) document.body.dataset.uiStyle = style;
+    // A missing style key means main, including for older clients.
+    try { if (localStorage.getItem(STYLE_KEY) === 'line') localStorage.removeItem(STYLE_KEY); } catch (e) { /* Storage blocked. */ }
+    document.documentElement.dataset.uiStyle = 'main';
+    if (document.body) document.body.dataset.uiStyle = 'main';
     // Always apply conversation color style and strength, defaulting to header and medium. bridge.ts saves JSON under CONV_COLOR_KEY.
     var convStyle = 'header';
     var convStrength = 'medium';
     try {
       var saved = JSON.parse(localStorage.getItem(CONV_COLOR_KEY) || 'null');
-      // This file ships unbundled, so keep the allowlist in bridge.ts for startup validation. Accept only short lowercase strings here.
-      if (saved && typeof saved.style === 'string' && /^[a-z]{1,16}$/.test(saved.style)) convStyle = saved.style;
-      if (saved && typeof saved.strength === 'string' && /^[a-z]{1,16}$/.test(saved.strength)) convStrength = saved.strength;
+      if (saved && saved.style === 'background') convStyle = 'background';
+      if (saved && (saved.strength === 'mild' || saved.strength === 'strong')) convStrength = saved.strength;
+      if (saved && (saved.style === 'accent' || saved.style === 'gradient')) {
+        saved.style = convStyle;
+        localStorage.setItem(CONV_COLOR_KEY, JSON.stringify(saved));
+      }
     } catch (e) { /* Storage blocked or value corrupt. */ }
     document.documentElement.dataset.convColorStyle = convStyle;
     document.documentElement.dataset.convColorStrength = convStrength;

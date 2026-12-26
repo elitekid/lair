@@ -90,10 +90,7 @@
 .sv-page > .sv-page-head { margin-bottom: calc(var(--sv2-page-gap) * -1); }
 .sv-content-inner .sv-page-title { margin: 0; font-size: 28px; line-height: 1.3; font-weight: 650; letter-spacing: -1px; }
 .sv-content-inner .sv-page-head > .sv-page-title:last-child { margin-bottom: 28px; }
-.sv-content-inner .sv-page-desc { margin: 10px 0 28px; font-size: var(--ux-fs-md); line-height: 1.5; color: var(--sv2-muted); }
-.sv-page > .sv2-crumb { margin-bottom: calc(18px - var(--sv2-page-gap)); }
 /* Hide page breadcrumbs for account details because eng-detail-* provides its own header. */
-.sv-page.is-detail > .sv2-crumb[data-page-crumb] { display: none; }
 @media (max-width: 900px) {
   .sv-content-inner { padding: 28px 22px 24px; }
 }
@@ -107,7 +104,7 @@
 .sv-page:is([data-page="general"], [data-page="engines"], [data-page="ai-instructions"], [data-page="mcp-skills"], [data-page="conversation"], [data-page="delegation"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-diagnostics"], [data-page="data-about"], [data-page="about-device"], [data-page="git"], [data-page="browser"], [data-page="keyboard"], [data-page="migrate"]) .sv-page-title { color: var(--sv2-ink); }
 
 /* Hidden attribute */
-:is(.btn.sv2-btn, .sv2-card, .sv2-status, .sv2-tile, .sv2-avatar, .sv2-badge, .sv2-notice, .sv2-collapse, .sv2-crumb, .sv2-head, .sv2-section-head, .sv2-link, .sv2-foot, .sv2-warn)[hidden] { display: none; }
+:is(.btn.sv2-btn, .sv2-status, .sv2-tile, .sv2-avatar, .sv2-badge, .sv2-notice, .sv2-collapse, .sv2-head, .sv2-link, .sv2-warn)[hidden] { display: none; }
 
 /* Buttons */
 .btn.sv2-btn {
@@ -138,14 +135,7 @@
 :is(.sv-page, .start-connect) .sp-row .btn.sv2-btn.is-icon { padding: 0; }
 
 /* Cards and banners */
-.sv2-card { box-sizing: border-box; background: var(--sv2-card); border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); }
 /* Restore sv2 values when legacy .sp-card allows app.css light card colors to win. */
-:is(.sv-page, .start-connect) .sv2-card.sp-card,
-[data-theme="light"] :is(.sv-page, .start-connect) .sv2-card.sp-card { background: var(--sv2-card); border-radius: var(--ux-r-modal); }
-.sv2-foot {
-  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 16px 20px;
-  background: var(--sv2-foot-bg); border-top: 1px solid var(--sv2-line); border-radius: 0 0 max(0px, calc(var(--ux-r-modal) - 1px)) max(0px, calc(var(--ux-r-modal) - 1px)); font-size: 12px; line-height: 1.5; color: var(--sv2-muted);
-}
 .sv2-warn { box-sizing: border-box; padding: 12px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); font-size: 11px; line-height: 1.7; }
 
 /* Status chips, badges, logo tiles and avatars */
@@ -191,14 +181,9 @@
 .sv2-collapse > :not(summary) { padding: 0 17px 15px; }
 
 /* Breadcrumbs, headers, section headings and links */
-.sv2-crumb { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: 0 0 18px; font-size: 11px; line-height: 1.4; color: var(--sv2-crumb); }
-.sv2-crumb > [aria-current] { color: var(--sv2-muted); }
-.sv2-crumb > .sv2-crumb-sep { color: var(--sv2-crumb-sep); }
 .sv2-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; }
 .sv2-head > :first-child { flex: 1 1 auto; min-width: 0; }
 .sv2-head > .sv2-head-actions { flex: none; display: flex; align-items: center; gap: 8px; }
-.sv2-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.sv2-section-head > :is(h2, h3, h4, .sv2-section-title) { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; letter-spacing: -.3px; color: var(--sv2-ink); }
 .sv2-link {
   display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--sv2-link);
   font: inherit; font-size: 12px; font-weight: 550; text-decoration: none; cursor: pointer;

@@ -204,7 +204,16 @@ export function expiryText(item: CommonMemory, now = new Date(nowMs())): string 
   const days = Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000);
   if (days === 0) return startText('start.expiry.until.today', { time: clockText(at) });
   if (days === 1) return startText('start.expiry.until.tomorrow', { time: clockText(at) });
-  return startText('start.expiry.until.date', { date: at.toLocaleDateString(uiLocale(), { month: 'short', day: 'numeric' }), time: clockText(at) });
+  return startText('start.expiry.untilDay', { date: monthDay(at) });
+}
+
+/** Short month and day used by the settings memory list and its history, with the year when it is not this one. */
+export const monthDay = (at: Date): string => `${at.getFullYear() === new Date().getFullYear() ? '' : `${at.getFullYear()}/`}${at.getMonth() + 1}/${at.getDate()}`;
+
+/** End date of a history entry in the settings list, to the day only. Return null if unreadable. */
+export function untilDay(iso: string): string | null {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? null : startText('start.expiry.untilDay', { date: monthDay(at) });
 }
 
 /** Show the recorded expiry of a historical revision in delivery or change logs, including year across calendar boundaries. Return null if unreadable. */
@@ -254,10 +263,16 @@ export interface MemoryGroup {
 
 /** Add a collapsed expired count at the bottom with a heading and empty list per scope. Return groups for scope filtering and build rows on expansion or search. */
 export function expiredFold(items: CommonMemory[], scopeOf: (item: CommonMemory) => { key: string; title: string }, searchKey: (text: string) => string, open: boolean): { el: HTMLDetailsElement; title: HTMLElement; groups: MemoryGroup[] } {
-  const el = node('details', 'lair-cm-fold') as HTMLDetailsElement;
+  const el = node('details', 'cv-fold lair-cm-fold') as HTMLDetailsElement;
   el.open = open;
-  const title = node('summary', 'lair-rules-heading', startText('start.expiry.past', { n: items.length }));
-  el.append(title, node('p', 'lair-preview-notice', startText('start.expiry.pastNote')));
+  const head = node('summary', 'sp-row');
+  const label = node('div', 'sp-label');
+  const title = node('span', 'cv-name', startText('start.expiry.past', { n: items.length }));
+  label.append(title);
+  head.append(label, node('span', 'cv-chev'));
+  const inner = node('div', 'cv-fold-body');
+  inner.append(node('p', 'lair-preview-notice', startText('start.expiry.pastNote')));
+  el.append(head, inner);
   const byKey = new Map<string, MemoryGroup>();
   for (const item of items) {
     const scope = scopeOf(item);
@@ -270,7 +285,7 @@ export function expiredFold(items: CommonMemory[], scopeOf: (item: CommonMemory)
       grp.append(head, list);
       slot = { el: grp, seg: item.scope, rows: [], list };
       byKey.set(scope.key, slot);
-      el.append(grp);
+      inner.append(grp);
     }
     slot.rows.push({ item, text: searchKey(searchText(item)) });
   }

@@ -1,7 +1,7 @@
 /** Web workspace window.lair bridge to host RPC at /lair/web/app. */
 import { type AppCommand, type AppRequest, type AttentionEvent, type AttentionTarget, type BoardCard, type BoardChange, type BoardImageInput, type Diagnostics, type Draft, type FindAction,
   type LairBridge, type Note, type NoteChange, type NoteSearchHit, type NoteSummary, type PreparedChangeResult, type RequestReceiptView, type Snapshot, type SpeechStatus,
-  type ConvColorDisplay, type UiStyle, type UiThemePreference, type UiThemeState, type WebConnectionState, BOARD_THUMB_MAX_BYTES } from '../shared/contracts';
+  type ConvColorDisplay, type UiThemePreference, type UiThemeState, type WebConnectionState, BOARD_THUMB_MAX_BYTES } from '../shared/contracts';
 import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
 import { BOARD_CLIP_BUNDLE_MAX_BYTES, BOARD_FILE_VARIANTS } from '../shared/board-video';
 import { CONVERSATION_COLOR_STRENGTHS, CONVERSATION_COLOR_STYLES, DEFAULT_CONVERSATION_COLOR_STRENGTH, type ConversationColorStrength, type ConversationColorStyle } from '../shared/conversation-color';
@@ -35,7 +35,7 @@ import { dataUrlBlob } from '../renderer/data-url';
 import { guestLocalChannel, requestNeedsFull } from '../renderer/guest-request';
 import { askUnsavedExit, collectUnsavedTexts } from './unsaved-exit';
 import { currentGate, fetchFreshCsrf, judgeNetworkFailure, onGateChange, plainWebError, resetOutage, sessionRevoked, setSocketManagesBanner, webFetch, WebUiError } from './util';
-import { sanitizeOverrides, validateOverrides } from '../logic/keybindings';
+import { removeStyleOverrides, sanitizeOverrides, validateOverrides } from '../logic/keybindings';
 import type { KeybindingOverrides, KeybindingSetResult, KeybindingsBridge } from '../shared/keybindings';
 import { MAC_KEYS } from '../renderer/mac-keys';
 import { pickLocalFiles } from '../renderer/pick-files';
@@ -52,7 +52,11 @@ function createWebKeybindings(): KeybindingsBridge {
   const read = (): KeybindingOverrides => {
     try {
       const text = localStorage.getItem(KEYBINDINGS_KEY);
-      return sanitizeOverrides(text ? JSON.parse(text) : null, platform);
+      const raw: unknown = text ? JSON.parse(text) : null;
+      if (removeStyleOverrides(raw)) {
+        try { localStorage.setItem(KEYBINDINGS_KEY, JSON.stringify(raw)); } catch { /* Keep all other bindings in memory. */ }
+      }
+      return sanitizeOverrides(raw, platform);
     } catch { return sanitizeOverrides(null, platform); }
   };
   const notify = (value: KeybindingOverrides): void => { for (const listener of [...listeners]) listener(value); };
@@ -109,9 +113,8 @@ function storedTheme(): UiThemePreference {
 
 /** Display style key read by theme-init.js before first paint. onThemeStorage follows changes from other tabs. */
 const STYLE_KEY = 'lair-web-style';
-function storedStyle(): UiStyle {
-  try { if (localStorage.getItem(STYLE_KEY) === 'line') return 'line'; } catch { /* Storage blocked. */ }
-  return 'main';
+function migrateStyle(): void {
+  try { if (localStorage.getItem(STYLE_KEY) === 'line') localStorage.removeItem(STYLE_KEY); } catch { /* Storage blocked. */ }
 }
 
 /**
@@ -129,7 +132,13 @@ function readConvColor(style: unknown, strength: unknown): ConvColorDisplay {
 function storedConvColor(): ConvColorDisplay {
   try {
     const saved = JSON.parse(localStorage.getItem(CONV_COLOR_KEY) ?? 'null') as { style?: unknown; strength?: unknown } | null;
-    if (saved) return readConvColor(saved.style, saved.strength);
+    if (saved) {
+      const display = readConvColor(saved.style, saved.strength);
+      if (saved.style === 'accent' || saved.style === 'gradient') {
+        try { localStorage.setItem(CONV_COLOR_KEY, JSON.stringify({ ...saved, style: display.style })); } catch { /* Keep the normalized display. */ }
+      }
+      return display;
+    }
   } catch { /* Storage blocked or value corrupt. */ }
   return DEFAULT_CONV_COLOR;
 }
@@ -339,7 +348,7 @@ export function createWebBridge(session: WebBridgeSession, onLogout: () => Promi
   let screenCapable = typeof VideoDecoder !== 'undefined';
   let hostFeatures: unknown = null;
   let themePref: UiThemePreference = storedTheme();
-  let stylePref: UiStyle = storedStyle();
+  migrateStyle();
   let convColorPref: ConvColorDisplay = storedConvColor();
   let effectiveTheme: 'light' | 'dark' = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 
@@ -419,26 +428,25 @@ export function createWebBridge(session: WebBridgeSession, onLogout: () => Promi
     // Set html and body alike because color tokens are declared on each element and body wins on mismatch.
     document.documentElement.dataset.theme = effective;
     document.body.dataset.theme = effective;
-    document.documentElement.dataset.uiStyle = stylePref;
-    document.body.dataset.uiStyle = stylePref;
+    document.documentElement.dataset.uiStyle = 'main';
+    document.body.dataset.uiStyle = 'main';
     // Always set conversation colors (defaults header and medium). CSS switches presentation through these two attributes.
     document.documentElement.dataset.convColorStyle = convColorPref.style;
     document.documentElement.dataset.convColorStrength = convColorPref.strength;
     const state = themeState();
     for (const listener of themeListeners) listener(state);
   };
-  const themeState = (): UiThemeState => ({ preference: themePref, effective: effectiveTheme, style: stylePref, convColor: convColorPref });
+  const themeState = (): UiThemeState => ({ preference: themePref, effective: effectiveTheme, style: 'main', convColor: convColorPref });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (themePref === 'system') applyTheme(); });
   applyTheme();
-  // Apply theme and style changes saved by other tabs without writing them back.
+  // Follow other tabs and migrate only values written by older clients.
   const onThemeStorage = (event: StorageEvent): void => {
     if (event.storageArea !== localStorage || (event.key !== null && event.key !== THEME_KEY && event.key !== STYLE_KEY && event.key !== CONV_COLOR_KEY)) return;
     const theme = storedTheme();
-    const style = storedStyle();
+    migrateStyle();
     const convColor = storedConvColor();
-    if (theme === themePref && style === stylePref && convColor.style === convColorPref.style && convColor.strength === convColorPref.strength) return;
+    if (theme === themePref && convColor.style === convColorPref.style && convColor.strength === convColorPref.strength) return;
     themePref = theme;
-    stylePref = style;
     convColorPref = convColor;
     applyTheme();
   };
@@ -1011,7 +1019,6 @@ export function createWebBridge(session: WebBridgeSession, onLogout: () => Promi
     theme: {
       get: () => Promise.resolve(themeState()),
       set: preference => { themePref = preference; try { if (themePref === 'system') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, themePref); } catch { /* Storage blocked. */ } applyTheme(); return Promise.resolve(themeState()); },
-      setStyle: style => { stylePref = style === 'line' ? 'line' : 'main'; try { if (stylePref === 'main') localStorage.removeItem(STYLE_KEY); else localStorage.setItem(STYLE_KEY, stylePref); } catch { /* Storage blocked. */ } applyTheme(); return Promise.resolve(themeState()); },
       setConvColor: display => {
         convColorPref = readConvColor(display?.style, display?.strength);
         try {

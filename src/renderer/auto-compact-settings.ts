@@ -136,7 +136,7 @@ export function compactInputHtml(value: string, opts: { className: string; attrs
     + ` placeholder="${escapeHtml(shellText('shell.autoCompact.custom.placeholder'))}" aria-label="${escapeHtml(shellText('shell.autoCompact.custom.label'))}"${opts.disabled ? ' disabled' : ''} />`;
 }
 
-/** List the thresholds each model accepts and mark models where the global value does not apply. Redraw only on changes. */
+/** One row per engine with the thresholds each model accepts, marking models where the global value does not apply. Redraw only on changes. */
 export function renderCompactRanges(host: HTMLElement, tokens: number | null): void {
   const groups = COMPACT_ENGINES.filter(engine => isEngineOn(engine, app.snapshot?.engineEnabled)).map(engine => {
     const info = app.snapshot?.engines?.[engine];
@@ -147,8 +147,8 @@ export function renderCompactRanges(host: HTMLElement, tokens: number | null): v
   const key = JSON.stringify([groups, shellText('shell.autoCompact.range.unknown')]);
   if (host.dataset.rendered === key) return;
   host.dataset.rendered = key;
-  host.replaceChildren(...groups.flatMap(group => {
-    const list = node('ul', 'lair-compact-range-list');
+  host.replaceChildren(...groups.map(group => {
+    const list = node('ul', 'lair-compact-range-list cv-desc');
     if (!group.rows.length) list.append(node('li', 'sp-desc', shellText('shell.autoCompact.range.unknown')));
     for (const row of group.rows) {
       const item = node('li', 'sp-desc');
@@ -156,7 +156,11 @@ export function renderCompactRanges(host: HTMLElement, tokens: number | null): v
       if (row.over) item.append(' ', node('span', 'lair-compact-range-over', shellText('shell.autoCompact.range.over')));
       list.append(item);
     }
-    return [node('p', 'lair-compact-range-engine', group.name), list];
+    const row = node('div', 'sp-row lair-compact-range-row');
+    const label = node('div', 'sp-label');
+    label.append(node('span', 'cv-name', group.name), list);
+    row.append(label);
+    return row;
   }));
 }
 

@@ -6,15 +6,15 @@
 export const EMPTY_PANE_OPENS = ['grow', 'sidebar', 'new-set'] as const;
 export type EmptyPaneOpen = (typeof EMPTY_PANE_OPENS)[number];
 
-/** Composer @ list categories. board and clipboard are reserved and do not affect the current list. */
-export const MENTION_KINDS = ['file', 'chat', 'tab', 'mcp', 'changes', 'terminal', 'note', 'board', 'clipboard'] as const;
+/** Only reserved categories survive the storage filter on read and the next settings write. */
+export const MENTION_KINDS = ['board', 'clipboard'] as const;
 export type MentionKind = (typeof MENTION_KINDS)[number];
 
 /** The UI reads view options exclusively from Snapshot.viewOptions. */
 export interface ViewOptions {
   changeMarks: boolean;
   emptyPaneOpen: EmptyPaneOpen;
-  /** Hidden @ list categories. An empty list hides nothing. */
+  /** Reserved values retained for compatibility. They do not filter composer results. */
   mentionHidden: MentionKind[];
 }
 
@@ -34,7 +34,6 @@ export type AppSettingRequest =
   /**
    * Update view settings. changeMarks toggles the button for highlighting AI edits when viewing text and code files (default on). Disabling hides the button and marks and skips revision comparisons.
    * emptyPaneOpen controls requests to open in an empty pane when none is available in the set. grow adds a pane (default), sidebar leaves the chat in the sidebar without opening it and new-set opens it in a new set.
-   * mentionHidden replaces the list of types hidden from the composer's @ menu. An empty list shows all types.
    * Update only supplied settings and reject empty updates. Apply immediately across chats, panes and web clients. Returns Snapshot.
    */
-  | { kind: 'set-view-options'; changeMarks?: boolean; emptyPaneOpen?: EmptyPaneOpen; mentionHidden?: MentionKind[] };
+  | { kind: 'set-view-options'; changeMarks?: boolean; emptyPaneOpen?: EmptyPaneOpen };

@@ -379,11 +379,6 @@ function fillUpdateCard(prefix: string, status: UpdateStatus, interactive: boole
   if (auto.checked !== autoChecked) auto.checked = autoChecked;
   const autoDisabled = !interactive || phase === 'off' || busy || lost;
   if (auto.disabled !== autoDisabled) auto.disabled = autoDisabled;
-  const autoReason = document.getElementById(`${prefix}-auto-reason`);
-  if (autoReason) {
-    setText(autoReason, prefix === 'upd' && phase === 'off' ? spText('settingsPanels.update.autoOffReason') : '');
-    setHidden(autoReason, !autoReason.textContent);
-  }
   fillUpdateExtras(prefix, status);
   const result = updateResultText(status);
   setText(el(`${prefix}-result`), result);

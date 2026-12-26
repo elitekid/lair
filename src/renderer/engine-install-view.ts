@@ -366,12 +366,12 @@ export function engineGuideBox(info: EngineInfo): HTMLElement | null {
 }
 
 /** Offer app-managed updates or guidance with a copyable command. Remote buttons require advertised support. */
-function updateControls(id: EngineId, info: EngineInfo, part: 'full' | 'status' | 'overview' | 'row' | 'paths'): HTMLElement[] {
+function updateControls(id: EngineId, info: EngineInfo, part: 'full' | 'status' | 'overview' | 'row' | 'progress' | 'paths'): HTMLElement[] {
   const update = info.source?.update;
   if (!update || info.install || info.state === 'missing') return [];
   const checking = info.state === 'checking';
   // Overview rows render their own buttons and guidance. Supply only guidance for hosts lacking update support here.
-  if (part === 'row') return update.by === 'app' && remoteWindow() && !hostSupports('engine-update') ? [node('p', 'lair-setup-text', t('engines.install.update.remoteHint'))] : [];
+  if (part === 'row' || part === 'progress') return update.by === 'app' && remoteWindow() && !hostSupports('engine-update') ? [node('p', 'lair-setup-text', t('engines.install.update.remoteHint'))] : [];
   // Replace update with version check for managed installations known to be current. Keep update if latest is unknown.
   if (update.by !== 'guide' && info.latest?.version && !info.latest.newer) return part === 'full' ? [] : versionCheckControl(id, checking);
   if (update.by === 'guide') {
@@ -645,12 +645,13 @@ export function engineUpdateResult(update: NonNullable<EngineInfo['update']>): H
  * Account details use 'overview', which omits only the version and installation line from 'status'.
  * Settings 'row' omits version, executable, update result, update button, guidance and phase text already rendered on the row.
  * Keep only isolation guidance, progress history and cancellation, install button and manual command.
+ * 'progress' is 'row' without the install button and manual command: the engine row has the button and the advanced section has the command.
  */
-export function engineInstallBlock(id: EngineId, info: EngineInfo, part: 'full' | 'status' | 'overview' | 'row' | 'paths' = 'full', installInRow = false): HTMLElement | null {
+export function engineInstallBlock(id: EngineId, info: EngineInfo, part: 'full' | 'status' | 'overview' | 'row' | 'progress' | 'paths' = 'full', installInRow = false): HTMLElement | null {
   if (part === 'paths') return pathsBlock(id, info);
   const parts: HTMLElement[] = [];
   const install = info.install;
-  const row = part === 'row';
+  const row = part === 'row' || part === 'progress';
   const line = part === 'overview' || row ? null : versionLine(info);
   if (line) parts.push(node('p', 'lair-setup-text', line));
   // Overview excludes the executable row. Engine overview and top account cards attach enginePathOutside separately.
@@ -710,17 +711,13 @@ export function engineInstallBlock(id: EngineId, info: EngineInfo, part: 'full' 
     parts.push(card);
   } else if (offered(info) && remoteWindow() && !hostSupports('remote-tools')) {
     parts.push(node('p', 'lair-setup-text', t('engines.install.install.remoteHint')));
-  } else if (!installInRow) {
+  } else if (!installInRow && part !== 'progress') {
     const button = engineInstallButton(id, info);
     if (button) parts.push(button);
   }
   parts.push(...updateControls(id, info, part));
-  if (offered(info)) {
-    const manual = node('div', 'lair-engine-install');
-    manual.append(node('p', 'lair-setup-text', t(remoteWindow() ? 'engines.install.manualRemote' : 'engines.install.manual')));
-    manual.append(engineCommandRow(manualInstallCommand(id)));
-    parts.push(manual);
-  }
+  const manual = part === 'progress' ? null : engineManualInstall(id, info);
+  if (manual) parts.push(manual);
   if (part === 'full') parts.push(...pathParts(id, info));
   if (!parts.length) return null;
   const box = node('div', 'lair-engine-install-block');
@@ -728,16 +725,32 @@ export function engineInstallBlock(id: EngineId, info: EngineInfo, part: 'full' 
   return box;
 }
 
-/** Hover over overview version text for installation source, latest version guidance and install path. */
-export function engineVersionTitle(info: EngineInfo): string {
-  const lines: string[] = [];
-  const version = info.versionFull ?? info.version;
-  if (version && info.state !== 'missing') {
-    lines.push([version, info.source ? wireLocal(info.source.labelI18n, info.source.label) : ''].filter(Boolean).join(' · '));
-    if (!info.latest?.version) lines.push(t('engines.install.latest.unknown'));
-  }
-  if (info.source?.path) lines.push(t('engines.install.source.path', { path: info.source.path }));
-  return lines.join('\n');
+/** Official install command while installing is offered. Pass labelled false under a heading that already names it; the remote instruction always shows. */
+export function engineManualInstall(id: EngineId, info: EngineInfo, labelled = true): HTMLElement | null {
+  if (!offered(info)) return null;
+  const manual = node('div', 'lair-engine-install');
+  if (labelled || remoteWindow()) manual.append(node('p', 'lair-setup-text', t(remoteWindow() ? 'engines.install.manualRemote' : 'engines.install.manual')));
+  manual.append(engineCommandRow(manualInstallCommand(id)));
+  return manual;
+}
+
+/** Plain diagnostic lines for the advanced section: searched places, installed path, latest version source and discovery notes. */
+export function engineDiagnosticLines(info: EngineInfo): string[] {
+  const locate = info.locate;
+  const showLocate = Boolean(locate && !info.install && (info.state === 'missing' || locate.explicitUnusable || locate.reveal));
+  const searched = showLocate && locate?.searched && !missingUnset(info) ? [searchedText(locate)] : [];
+  return [...searched, ...sourceLines(info), ...(showLocate && locate ? locateLines(locate) : [])];
+}
+
+/** Description and controls for choosing the executable in the advanced section, or null if nothing can be shown. */
+export function enginePathRow(id: EngineId, info: EngineInfo): { desc: string[]; control: HTMLElement[] } | null {
+  const bp = info.binaryPath;
+  if (!pathSupported()) return null;
+  if (bp?.from === 'env') return { desc: [t('engines.path.line.env', { path: bp.path }), t('engines.path.envHint')], control: [] };
+  if (bp?.from === 'setting') return { desc: [t('engines.path.line.setting', { path: bp.path })], control: pathActions(id, info, true, true) };
+  if (missingUnset(info)) return { desc: info.locate?.searched ? [searchedText(info.locate)] : [], control: pathActions(id, info, false, false) };
+  if (bp?.from === 'auto' && !info.install) return { desc: [t('engines.path.line.auto', { path: bp.path })], control: pathActions(id, info, false, false) };
+  return null;
 }
 
 /** Searched locations on discovery failure and details for installation path, latest version source and diagnostics. */

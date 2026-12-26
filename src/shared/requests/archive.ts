@@ -30,7 +30,7 @@ export interface ArchiveView extends ArchiveSettings {
   /** The chosen folder cannot be reached now. */
   folderMissing: boolean;
   archived: number;
-  /** Largest first, at most ARCHIVE_CHATS_MAX. */
+  /** Chats with a problem first, then largest first, at most ARCHIVE_CHATS_MAX. */
   chats: ArchiveChat[];
   /** Totals over every conversation, not only those listed. */
   total: { count: number; bytes: number };

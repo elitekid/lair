@@ -117,8 +117,7 @@ html:is([style*="--shadow-user-color:"], [style*="--shadow-k:"]) .drop-overlay-c
 }
 /* Direct values for floating popovers, menus, modals and cards. Elements using --shadow-md or --ui-lift already inherit the rules above. */
 html[style*="--shadow-hard:"] :is(.next-suggestion-chip, .drop-overlay-card, .attention-popover, .terminal-notice, .terminal-search, .quick-open, .browser-suggest,
-  .browser-bookmark-bubble, .pane-leader-hint, .dict-pill, .rs-pop, .toast, .toast.toast-clickable.show:hover, .rename-modal, .session-clear-modal, .modal, .cmd-box),
-html[style*="--shadow-hard:"][data-terminal-look="card"] .terminal-body {
+  .browser-bookmark-bubble, .pane-leader-hint, .dict-pill, .rs-pop, .toast, .toast.toast-clickable.show:hover, .rename-modal, .session-clear-modal, .modal, .cmd-box) {
   box-shadow: var(--shadow-hard-box);
 }
 

@@ -87,6 +87,41 @@ export function createPermissionAsk(deps: AskDeps): PermissionAsk {
 
 // Site device permissions in the permissions dialog
 
+export interface SettingsListRow {
+  el: HTMLElement;
+  side: HTMLElement;
+  /** Full-width area under the name. The caller hides it while empty. */
+  below: HTMLElement;
+  desc: HTMLElement;
+  /** Set the description and the muted value on the right. Empty text hides each. */
+  set(desc: string, value: string): void;
+}
+
+/** One settings row for a saved list, used by the Browser settings page. */
+export function settingsListRow(name: string): SettingsListRow {
+  const el = node('div', 'sp-row');
+  const label = node('div', 'sp-label');
+  const desc = node('span', 'cv-desc');
+  desc.hidden = true;
+  label.append(node('span', 'cv-name', name), desc);
+  const side = node('div', 'cv-side');
+  const value = node('span', 'cv-value');
+  value.hidden = true;
+  side.append(value);
+  const below = node('div', 'cv-below');
+  below.hidden = true;
+  el.append(label, side, below);
+  return {
+    el, side, below, desc,
+    set(descText, valueText) {
+      desc.textContent = descText;
+      desc.hidden = !descText;
+      value.textContent = valueText;
+      value.hidden = !valueText;
+    },
+  };
+}
+
 /** Read and clear saved site permissions in this project's storage. */
 export interface SitePermissionSource {
   projectKey: string;
@@ -115,12 +150,16 @@ export interface SiteSection {
 /** Section instance ID scopes context menu selectors because the shared menu picks only the first matching registration. */
 let siteScopeSeq = 0;
 
-export function createSiteSection(source: SitePermissionSource): SiteSection {
+export function createSiteSection(source: SitePermissionSource, asRows = false): SiteSection {
   const el = node('div', 'browser-site-section');
   const scope = String(++siteScopeSeq);
   el.dataset.siteScope = scope;
   const list = node('div', 'browser-site-body');
-  el.append(node('div', 'browser-origins-list-title', t('browser.sitePerm.title')), node('p', 'browser-origins-note', t('browser.sitePerm.note')), list);
+  const listRow = asRows ? settingsListRow(t('browser.sitePerm.title')) : null;
+  if (listRow) {
+    listRow.below.append(list);
+    el.append(listRow.el);
+  } else el.append(node('div', 'browser-origins-list-title', t('browser.sitePerm.title')), node('p', 'browser-origins-note', t('browser.sitePerm.note')), list);
   const removeKey = (item: PreviewSitePermission): string => `${item.origin}|${item.kind}`;
   /** Actions a row contributes to the shared menu. */
   const actions = new WeakMap<Element, { remove(): void; blocked(): string | undefined }>();
@@ -135,8 +174,8 @@ export function createSiteSection(source: SitePermissionSource): SiteSection {
     // Before rebuilding the list, close any context menu opened from its rows.
     closeContextMenuIn(list);
     const parts: HTMLElement[] = [];
-    if (!items && !failure) parts.push(node('p', 'browser-origins-note', t('browser.sitePerm.loading')));
-    if (items && !items.length) parts.push(node('p', 'browser-origins-note', t('browser.sitePerm.empty')));
+    if (!listRow && !items && !failure) parts.push(node('p', 'browser-origins-note', t('browser.sitePerm.loading')));
+    if (!listRow && items && !items.length) parts.push(node('p', 'browser-origins-note', t('browser.sitePerm.empty')));
     if (items?.length) {
       const ul = node('ul', 'browser-origins-list');
       ul.setAttribute('aria-label', t('browser.sitePerm.listAria'));
@@ -165,6 +204,11 @@ export function createSiteSection(source: SitePermissionSource): SiteSection {
       parts.push(notice);
     }
     list.replaceChildren(...parts);
+    if (!listRow) return;
+    // "None" only after a successful read of an empty list.
+    listRow.set(t('browser.settings.sitePerm.desc'), items?.length ? '' : failure ? t('browser.settings.value.unknown')
+      : t(items ? 'browser.settings.value.none' : 'browser.settings.value.reading'));
+    listRow.below.hidden = !parts.length;
   }
 
   function load(): void {

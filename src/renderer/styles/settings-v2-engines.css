@@ -8,6 +8,7 @@
 #eng-overview .eng-head-side { display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px 10px; min-width: 0; }
 #eng-overview .eng-head-side > .busy-status { flex: 1 0 100%; margin: 0; text-align: right; }
 #eng-overview .eng-head-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#eng-overview .eng-head-actions .eng-auto { gap: 8px; color: var(--sv2-ink); }
 #eng-overview .eng-head-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--sv2-muted); font-size: 12px; line-height: 1.4; text-align: right; }
 #eng-overview .eng-head-status:empty { display: none; }
 #eng-overview .eng-head-note { margin: 0; color: var(--sv2-muted); font-size: 12px; line-height: 1.5; }
@@ -45,14 +46,16 @@
 #eng-main .eng-name { color: var(--sv2-ink); font-size: 14px; font-weight: 650; letter-spacing: -.2px; }
 #eng-main .eng-sub { display: flex; flex-wrap: wrap; align-items: baseline; margin-top: 6px; color: var(--sv2-muted); font-size: 12px; line-height: 1.4; }
 #eng-main .eng-sub-short { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#eng-main .eng-count { margin-left: 9px; color: var(--sv2-faint); font-size: 11px; }
+#eng-main .eng-count { color: var(--sv2-faint); font-size: 11px; }
+/* Rows with nothing to open look static. */
+#eng-main .eng-line:not([role="button"]) { cursor: default; }
+#eng-main .eng-line:not([role="button"]):hover { background: transparent; }
 
 /* Right side shows version, optional button and chevron rotating 90 degrees for expanded other engines. */
 #eng-main .eng-side { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; max-width: 58%; }
 #eng-main .eng-ver { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; text-align: right; }
 #eng-main .eng-ver-line { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
 #eng-main .eng-ver-text { color: var(--sv2-muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-#eng-main .eng-ver-text.is-ok { color: var(--sv2-green); }
 #eng-main .eng-ver-text.is-fail { color: var(--sv2-danger); }
 #eng-main .eng-ver-sub { max-width: 24rem; color: var(--sv2-faint); font-size: 11px; line-height: 1.4; }
 #eng-main .eng-side .btn { flex: none; white-space: nowrap; }
@@ -130,9 +133,14 @@
 #eng-providers .eng-providers .sp-desc { color: var(--sv2-muted); font-size: 11px; }
 #eng-providers .eng-providers .lpv-add input, #eng-providers .eng-providers .lpv-add select { border-color: var(--sv2-line); background: var(--sv2-tile-bg); color: var(--sv2-ink); }
 
-/* Details */
-#more-engines.sv2-collapse { margin-top: 4px; }
-#more-engines.sv2-collapse > summary::before { display: none; }
+/* Advanced section. Engine folds share one card but live in two hosts, so draw the separators across both. */
+#more-engines #eng-more-lines > .cv-fold + .cv-fold,
+#more-engines #acp-engine-caps > .cv-fold + .cv-fold,
+#more-engines #eng-more-lines:not(:empty) + #acp-engine-caps > .cv-fold:first-child { border-top: 1px solid var(--sv2-line); }
+#more-engines .eng-mono-list { min-width: 0; color: var(--sv2-muted); font-family: var(--font-mono); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#more-engines .cv-below .lair-engine-install { align-items: flex-start; }
+/* The pasted path field needs the whole row. */
+#more-engines .cv-side:has(input) { flex-basis: 100%; }
 
 /* Move right column below the name at narrow widths. */
 @media (max-width: 900px) {
@@ -142,8 +150,6 @@
   #eng-main .eng-side { flex: 1 1 100%; justify-content: flex-end; max-width: 100%; padding-left: 53px; }
   #eng-main .eng-ver { margin-right: auto; align-items: flex-start; text-align: left; }
   #eng-main .eng-ver-line { justify-content: flex-start; }
-  /* Since .eng-sub uses flex, display:block alone cannot wrap. Take a full row to move account count below. */
-  #eng-main .eng-count { flex: 0 0 100%; margin: 3px 0 0; }
 }
 @media (max-width: 600px) {
   #eng-main .eng-line.sp-row { gap: 10px; padding: 14px 16px; }

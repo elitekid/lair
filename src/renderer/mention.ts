@@ -14,7 +14,6 @@ import { MCP_MENTION_SCHEME } from '../shared/mcp-mention.js';
 import type { McpServerSummary, SessionSummary } from '../shared/contracts.js';
 import { matchScore, pathMatchScore, searchTokens } from '../logic/search-match.js';
 import { app, listedSessions } from './state.js';
-import type { MentionKind as HiddenKind } from '../shared/requests/view-options.js';
 import { summaryIndex } from './sub-sessions.js';
 import { basename, messageOf, node } from './util.js';
 
@@ -48,21 +47,9 @@ export interface MentionHost {
   attachBlocked(): boolean;
 }
 
-/** Types hidden by snapshot.viewOptions.mentionHidden. Hide nothing before saving or on older hosts lacking this value. */
-function hiddenKinds(): readonly HiddenKind[] {
-  return app.snapshot?.viewOptions?.mentionHidden ?? [];
-}
-
-/** Available types in Tab order, conversations first. Exclude future board and clipboard types. Never open on @ if all types are hidden. */
-const LISTED_KINDS: readonly HiddenKind[] = ['chat', 'file', 'tab', 'mcp', 'terminal', 'changes', 'note'];
-
-/** Row type matches the visibility setting name. Files and folders both use file. */
-function itemKind(item: Item): HiddenKind {
-  return item.source?.kind ?? item.more?.kind ?? (item.chatId ? 'chat' : item.tab ? 'tab' : item.mcp ? 'mcp' : 'file');
-}
-
-/** Tab cycles filters in this order with conversations first. all shows everything and each other filter expands only its type. */
-type Pick = 'all' | HiddenKind;
+/** Available categories in Tab order. Ignore legacy visibility preferences even on older hosts. */
+const LISTED_KINDS = ['chat', 'file', 'tab', 'mcp', 'terminal', 'changes', 'note'] as const;
+type Pick = 'all' | (typeof LISTED_KINDS)[number];
 const isSourceKind = (kind: Pick): kind is MentionKind => kind === 'terminal' || kind === 'changes' || kind === 'note';
 /** Conversation and tab page size in expanded single-type views. */
 const LONG_LIST = 40;
@@ -242,17 +229,14 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
   let sourceTimer = 0;
   // Completed file lookup key, complete immediately without files or for type-only input. Close spaced queries only if both file and note results are empty.
   let filesDone = '';
-  // Include focused conversation ID and hidden types in the key to discard stale results after pane, conversation or settings changes.
-  const keyOf = (folder: string, context: Context) => `${folder}\n${context.filter}\n${context.at}\n${host.currentSession() ?? ''}\n${hiddenKinds().join(',')}\n${pick}`;
-  // File group folder. Hidden files use an empty folder like folderless panes to skip quick-open and list-dir.
+  // Include the focused conversation ID to discard stale results after pane or conversation changes.
+  const keyOf = (folder: string, context: Context) => `${folder}\n${context.filter}\n${context.at}\n${host.currentSession() ?? ''}\n${pick}`;
   // Only all and notes can have pending note body searches. Other types have nothing to wait for.
-  const notePending = (filter: string) => (pick === 'all' || pick === 'note') && noteSearchPending(filter, hiddenKinds(), pick === 'note');
-  const fileFolder = () => (hiddenKinds().includes('file') ? '' : host.folder());
-  // Types available via Tab excluding hidden or empty types. Read UI memory only.
+  const notePending = (filter: string) => (pick === 'all' || pick === 'note') && noteSearchPending(filter, pick === 'note');
+  // Types available via Tab excluding empty types. Read UI memory only.
   const availablePicks = (): Pick[] => {
-    const hidden = hiddenKinds();
     const session = host.currentSession();
-    return ['all', ...LISTED_KINDS.filter(kind => !hidden.includes(kind) && (kind === 'file' ? Boolean(host.folder()) : kind === 'tab' ? Boolean(session && mentionTabs(session).length) : kind === 'mcp' ? host.mcpServers().length > 0 : true))];
+    return ['all', ...LISTED_KINDS.filter(kind => kind === 'file' ? Boolean(host.folder()) : kind === 'tab' ? Boolean(session && mentionTabs(session).length) : kind === 'mcp' ? host.mcpServers().length > 0 : true)];
   };
   const pickLabel = (kind: Pick): string => kind === 'all' ? composerText('composer.mention.kindAll') : kind === 'chat' ? composerText('composer.mention.chats') : kind === 'file' ? composerText('composer.mention.files')
     : kind === 'tab' ? composerText('composer.mention.kindTab') : kind === 'mcp' ? 'MCP' : isSourceKind(kind) ? sourceHead(kind).text : kind;
@@ -345,7 +329,7 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
       button.setAttribute('aria-pressed', String(kind === pick));
       bar.append(button);
     }
-    const folder = fileFolder();
+    const folder = host.folder();
     const filter = current()?.filter ?? '';
     const firstFile = items.findIndex(item => !item.chatId && !item.tab && !item.mcp && !item.source && !item.more);
     const firstOfKind = (kind: MentionKind) => items.findIndex(item => (item.source?.kind ?? item.more?.kind) === kind);
@@ -420,19 +404,17 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     if ((pick === 'all' || isSourceKind(pick)) && context.filter.includes('/')) return [];
     const tokens = searchTokens(context.filter);
     const session = host.currentSession();
-    // Filter hidden types here before generating candidates. Avoid even reading hidden terminals and changes from host.
-    const hidden = hiddenKinds();
     // Once a type such as notes is explicit, skip host reads for all other types.
     // Tab selection takes precedence even over typed type names. Compute only the selected type.
-    if (pick === 'chat') return hidden.includes('chat') ? [] : chatItems(tokens, session, LONG_LIST);
-    if (pick === 'tab') return hidden.includes('tab') ? [] : tabItems(tokens, session, LONG_LIST);
-    if (pick === 'mcp') return hidden.includes('mcp') ? [] : mcpItems(tokens, host.mcpServers());
+    if (pick === 'chat') return chatItems(tokens, session, LONG_LIST);
+    if (pick === 'tab') return tabItems(tokens, session, LONG_LIST);
+    if (pick === 'mcp') return mcpItems(tokens, host.mcpServers());
     if (pick === 'file') return [];
-    const only = isSourceKind(pick) ? pick : kindFromFilter(context.filter, hidden);
+    const only = isSourceKind(pick) ? pick : kindFromFilter(context.filter);
     const sources = sourceEntries({
       filter: context.filter, tokens, folder: host.folder(), expanded: expanded && expanded.filter === context.filter ? expanded.kind : null,
-      terminals: hidden.includes('terminal') || (only && only !== 'terminal') ? [] : host.terminals(),
-      turnFiles: hidden.includes('changes') || (only && only !== 'changes') ? [] : host.turnFiles(), hidden,
+      terminals: (only && only !== 'terminal') ? [] : host.terminals(),
+      turnFiles: (only && only !== 'changes') ? [] : host.turnFiles(),
       ...(isSourceKind(pick) ? { pick } : {}),
     });
     const itemOf = (entry: SourceEntry): Item => entry.row
@@ -441,7 +423,7 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     const hot = sources.hot.map(itemOf);
     if (sources.only) return hot;
     // Order conversations, running terminals and active changes if present, tabs, MCP servers, remaining terminals, changes and notes, then files.
-    return [...(hidden.includes('chat') ? [] : chatItems(tokens, session)), ...hot, ...(hidden.includes('tab') ? [] : tabItems(tokens, session)), ...(hidden.includes('mcp') ? [] : mcpItems(tokens, host.mcpServers())),
+    return [...chatItems(tokens, session), ...hot, ...tabItems(tokens, session), ...mcpItems(tokens, host.mcpServers()),
       ...sources.rest.map(itemOf)];
   };
 
@@ -471,7 +453,7 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     const same = previous ? items.findIndex(item => sameItem(item, previous)) : -1;
     selected = same >= 0 ? same : Math.min(selected, Math.max(0, items.length - 1));
     if (noFiles()) note = items.length ? '' : composerText('composer.mention.emptyKind');
-    else if (note === composerText('composer.mention.loading') && (filesDone === listKey || hiddenKinds().includes('file'))) note = '';
+    else if (note === composerText('composer.mention.loading') && filesDone === listKey) note = '';
     paint(reveal, true);
   };
 
@@ -491,16 +473,13 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
   const scheduleSources = (context: Context, key: string) => {
     clearTimeout(sourceTimer);
     if (context.filter.includes('/')) return;
-    // Skip timers and queries when both notes and changes are hidden since no caches need filling.
-    const hidden = hiddenKinds();
-    if (hidden.includes('note') && hidden.includes('changes')) return;
     // Query only the explicit type. Terminals need no cache so skip Git and note lookups.
-    const only = isSourceKind(pick) ? pick : kindOnly ? kindFromFilter(context.filter, hidden) : undefined;
+    const only = isSourceKind(pick) ? pick : kindOnly ? kindFromFilter(context.filter) : undefined;
     if (only === 'terminal' || pick === 'chat' || pick === 'file' || pick === 'tab' || pick === 'mcp') return;
     const mine = ++sourceSeq;
     const run = async () => {
       const query = kindOnly && !isSourceKind(pick) ? '' : context.filter.trim();
-      const changed = await refreshSources({ folder: host.folder(), query, hidden: hiddenKinds(), only }).catch(() => false);
+      const changed = await refreshSources({ folder: host.folder(), query, only }).catch(() => false);
       if (mine !== sourceSeq || listKey !== key) return;
       // Leave visible popups unchanged if nothing changed. Still evaluate unopened spaced searches awaiting front groups even without results.
       if (!changed && shown) return;
@@ -563,16 +542,13 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
 
   /** Open, close or reload the popup after composer text or cursor changes. */
   const sync = () => {
-    const folder = fileFolder();
-    // When all types are hidden, typing @ cannot open the popup and Enter passes through without a context.
-    const hidden = hiddenKinds();
-    const noneShown = LISTED_KINDS.every(kind => hidden.includes(kind));
-    const context = prompt.selectionStart === prompt.selectionEnd && document.activeElement === prompt && host.canType() && !noneShown ? current() : null;
+    const folder = host.folder();
+    const context = prompt.selectionStart === prompt.selectionEnd && document.activeElement === prompt && host.canType() ? current() : null;
     if (!context) { dismissedAt = -1; if (shown || queried) close(); return; }
     if (context.at !== dismissedAt) dismissedAt = -1;
     if (dismissedAt >= 0) { if (shown) close(); return; }
     open = context.at;
-    // Reset to all if settings removed the selected type.
+    // Reset to all if the selected type became unavailable.
     const key = keyOf(folder, context);
     if (queried === key) return;
     picks = availablePicks();
@@ -583,10 +559,10 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     ticket += 1;
     clearTimeout(timer);
     // Compute conversation candidates once now and render for immediate selection without waiting for lookups.
-    // Order running terminals and active changes, tabs, MCP servers, terminals, changes and notes, conversations, then files. front includes everything before files (buildFront).
+    // buildFront includes all groups before files.
     // For type-only input expand just that type without file queries. Read new source candidates only from memory here.
-    kindOnly = pick === 'all' && kindFromFilter(context.filter, hidden) !== undefined;
-    // File lookup starts complete for folderless panes, disabled files and type-only input.
+    kindOnly = pick === 'all' && kindFromFilter(context.filter) !== undefined;
+    // File lookup starts complete for folderless panes and non-file filters.
     filesDone = folder && !noFiles() ? '' : key;
     front = buildFront(context);
     // Close unmatched spaced queries (unquoted @) instead of showing an empty hint.
@@ -595,7 +571,7 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     items = front;
     listKey = key;
     selected = 0;
-    // Wait without closing for pending note body searches, which run asynchronously even without a folder or with files disabled.
+    // Wait without closing for pending note body searches, which run asynchronously even without a folder.
     if (!folder && spaced && !front.length && !notePending(context.filter)) { hideKeepingAt(); return; }
     // Fill note lists, Git changes and note body results asynchronously after input. Open without waiting and invalidate earlier queries by sequence number.
     scheduleSources(context, key);
@@ -634,8 +610,8 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     const item = items[index];
     const context = current();
     if (!item || !context || !listKey) return;
-    // If input, pane or visibility changed since rendering, recompute without selecting. Never select a hidden type.
-    if (listKey !== keyOf(fileFolder(), context) || hiddenKinds().includes(itemKind(item))) { sync(); return; }
+    // If input or pane changed since rendering, recompute without selecting.
+    if (listKey !== keyOf(host.folder(), context)) { sync(); return; }
     let end = prompt.selectionStart;
     if (context.quoted && prompt.value[end] === '"') end += 1;
     // Show more expands only that type, preserving text and leaving the popup open.
@@ -698,7 +674,7 @@ export function wireMention(prompt: HTMLTextAreaElement, host: MentionHost): voi
     }
     // Recompute if visibility or pane changed since rendering. Let Enter through if no types remain and the popup closes. Otherwise block this key to prevent stale selection.
     const now = current();
-    if (!now || listKey !== keyOf(fileFolder(), now)) {
+    if (!now || listKey !== keyOf(host.folder(), now)) {
       sync();
       if (shown && ((event.key === 'Enter' && !event.shiftKey) || (event.key === 'Tab' && !(event.altKey || event.metaKey || event.ctrlKey)))) stop();
       return;

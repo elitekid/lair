@@ -36,11 +36,7 @@ const ko = defineKo({
   'board.pick.empty': '캡처할 수 있는 창이 없습니다.',
   'board.pick.loading': '창 목록을 불러오고 있습니다.',
   'board.pick.untitled': '이름 없는 창',
-  'board.shortcut.label': '앱 밖 캡처 단축키',
-  'board.shortcut.desc': '다른 앱에서도 영역을 캡처해 마지막으로 연 보드에 넣습니다. 이 기기에만 적용됩니다.',
   'board.shortcut.toggle.aria': '앱 밖 캡처 단축키 사용',
-  'board.shortcut.key.aria': '지금 단축키',
-  'board.shortcut.change': '바꾸기',
   'board.shortcut.listening': '키를 누르세요 (Esc 취소)',
   'board.shortcut.default': '기본값',
   'board.shortcut.needModifier': '수식 키(Command·Control·Alt·Shift)와 함께 누르세요.',
@@ -154,10 +150,7 @@ const ko = defineKo({
   'board.record.discard': '버리기',
   'board.record.keptOnClose': '저장하지 못한 녹화는 보드 패널을 다시 열면 다시 저장할 수 있습니다.',
   'board.error.clipTooLarge': '영상이 너무 커서 저장하지 못했습니다.',
-  'board.shortcut.record.label': '앱 밖 영상 녹화 단축키',
-  'board.shortcut.record.desc': '다른 앱을 쓰는 중에도 이 키로 영역을 골라 짧은 영상 녹화를 시작해 마지막으로 연 보드에 넣습니다. 녹화 중에 다시 누르면 멈추고 저장합니다. 이 기기에만 저장됩니다.',
   'board.shortcut.record.toggle.aria': '앱 밖 영상 녹화 단축키 사용',
-  'board.shortcut.record.key.aria': '지금 영상 녹화 단축키',
 });
 
 const en = defineEn(ko, {
@@ -193,11 +186,7 @@ const en = defineEn(ko, {
   'board.pick.empty': 'There are no windows to capture.',
   'board.pick.loading': 'Loading the window list…',
   'board.pick.untitled': 'Untitled window',
-  'board.shortcut.label': 'Capture shortcut outside the app',
-  'board.shortcut.desc': 'Captures an area even in other apps and adds it to the board you opened last. Applies to this device only.',
   'board.shortcut.toggle.aria': 'Use the capture shortcut outside the app',
-  'board.shortcut.key.aria': 'Current shortcut',
-  'board.shortcut.change': 'Change',
   'board.shortcut.listening': 'Press a key (Esc to cancel)',
   'board.shortcut.default': 'Default',
   'board.shortcut.needModifier': 'Press it together with a modifier key (Command, Control, Alt or Shift).',
@@ -311,10 +300,7 @@ const en = defineEn(ko, {
   'board.record.discard': 'Discard',
   'board.record.keptOnClose': "A recording that couldn't be saved can be saved again when you reopen the board panel.",
   'board.error.clipTooLarge': 'The video was too large to save.',
-  'board.shortcut.record.label': 'Video recording shortcut outside the app',
-  'board.shortcut.record.desc': 'Starts picking an area for a short video recording with this key even while you use another app, and adds it to the board you opened last. Press it again while recording to stop and save. Saved on this device only.',
   'board.shortcut.record.toggle.aria': 'Use the video recording shortcut outside the app',
-  'board.shortcut.record.key.aria': 'Current video recording shortcut',
 });
 
 export const t = makeText(ko, en);

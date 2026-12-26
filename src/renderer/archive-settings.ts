@@ -1,6 +1,7 @@
 // Data settings: archiving of old conversations and the size of each conversation.
 // Build the section here because the desktop and web pages have separate HTML files.
 import { ARCHIVE_DAYS, ARCHIVE_DAYS_MAX, ARCHIVE_DEFAULT, type ArchiveChat, type ArchiveProblem, type ArchiveRequest, type ArchiveSettings, type ArchiveView } from '../shared/requests/archive.js';
+import { t as backupText } from '../shared/i18n/backup.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { t } from '../shared/i18n/settings.js';
 import { chooseFolder } from './host-folder.js';
@@ -44,7 +45,10 @@ interface Parts {
   section: HTMLElement; heading: HTMLElement; after: Map<AfterChoice, HTMLButtonElement>; daysRow: HTMLElement; days: HTMLInputElement; daysError: HTMLElement;
   compress: HTMLInputElement; place: Map<PlaceChoice, HTMLButtonElement>; folder: HTMLElement; path: HTMLElement; change: HTMLButtonElement; missing: HTMLElement; list: HTMLElement;
 }
+/** The disclosure holding the size of each conversation. One element for the page keeps its open state across redraws. */
+interface Sizes { fold: HTMLDetailsElement; meta: HTMLElement; body: HTMLElement }
 let parts: Parts | null = null;
+let sizes: Sizes | null = null;
 let drawn = '';
 
 async function ask(request: ArchiveRequest): Promise<ArchiveView> {
@@ -142,11 +146,28 @@ function line(name: string, desc: string, side?: HTMLElement): HTMLElement {
 const sizeText = (bytes: number) => formatSize(bytes) || '0B';
 
 function chatRow(chat: ArchiveChat): HTMLElement {
-  return line(chat.title, [
-    sizeText(chat.bytes),
+  const row = line(chat.title, [
     chat.archivedAt === undefined ? '' : t('settings.archive.archived'),
     chat.problem ? t(PROBLEM_TEXT[chat.problem]) : '',
   ].filter(Boolean).join(' · '));
+  const side = node('div', 'cv-side');
+  side.append(node('span', 'cv-value', sizeText(chat.bytes)));
+  row.append(side);
+  return row;
+}
+
+function sizesFold(): Sizes {
+  const fold = node('details', 'cv-fold');
+  const summary = node('summary', 'sp-row');
+  const label = node('div', 'sp-label');
+  const meta = node('span', 'cv-desc');
+  label.append(node('span', 'cv-name', t('settings.archive.sizes')), meta);
+  const chev = node('span', 'cv-chev');
+  chev.setAttribute('aria-hidden', 'true');
+  summary.append(label, chev);
+  const body = node('div', 'cv-fold-body');
+  fold.append(summary, body);
+  return { fold, meta, body };
 }
 
 function listRows(): HTMLElement[] {
@@ -159,7 +180,7 @@ function listRows(): HTMLElement[] {
   const { chats, total } = state.view;
   if (!total.count) return [line(t('settings.archive.sizes'), t('settings.archive.none'))];
   const visible = chats.slice(0, state.shown);
-  const made = [line(t('settings.archive.sizes'), t('settings.archive.total', { n: total.count, size: sizeText(total.bytes) })), ...visible.map(chatRow)];
+  const made = visible.map(chatRow);
   // The computer sends only the largest conversations, so the last page can still be a part of all.
   if (total.count > visible.length) {
     let more: HTMLButtonElement | undefined;
@@ -171,7 +192,13 @@ function listRows(): HTMLElement[] {
     }
     made.push(line('', t('settings.archive.shown', { shown: visible.length, total: total.count }), more));
   }
-  return made;
+  sizes ??= sizesFold();
+  sizes.meta.textContent = backupText('backup.data.sizeMeta', { n: total.count, size: sizeText(total.bytes) });
+  // The list is folded, so a damaged or unreachable archive has to show on the closed row.
+  const problems = chats.filter(chat => chat.problem).length;
+  if (problems) sizes.meta.append(' · ', node('span', 'is-warn', t('settings.archive.problemCount', { n: problems })));
+  sizes.body.replaceChildren(...made);
+  return [sizes.fold];
 }
 
 function showMore(): void {
@@ -269,7 +296,7 @@ export function wireArchiveSettings(): void {
     ...ARCHIVE_DAYS.map(days => [`${days}`, t('settings.archive.dayCount', { n: days })] as const),
     ['custom', t('settings.archive.custom')],
   ], chooseAfter);
-  const afterRow = line(t('settings.archive.after'), t('settings.archive.afterDesc'), after.group);
+  const afterRow = line(t('settings.archive.after'), backupText('backup.data.archiveAfter'), after.group);
   afterRow.id = ROWS.after;
 
   const days = node('input', 'lair-input');
@@ -289,7 +316,7 @@ export function wireArchiveSettings(): void {
   daysError.setAttribute('role', 'alert');
   daysRow.append(daysError);
 
-  const compressRow = line(t('settings.archive.compress'), t('settings.archive.compressDesc'));
+  const compressRow = line(t('settings.archive.compress'), '');
   compressRow.id = ROWS.compress;
   const toggle = node('label', 'toggle');
   const compress = node('input');
@@ -300,7 +327,7 @@ export function wireArchiveSettings(): void {
   compressRow.append(toggle);
 
   const place = segments<PlaceChoice>(t('settings.archive.place'), [['app', t('settings.archive.placeApp')], ['other', t('settings.archive.placeOther')]], choosePlace);
-  const placeRow = line(t('settings.archive.place'), t('settings.archive.placeDesc'), place.group);
+  const placeRow = line(t('settings.archive.place'), '', place.group);
   placeRow.id = ROWS.place;
   const folder = node('div', 'lair-archive-folder');
   const folderLine = node('div', 'lair-folder-row');
@@ -315,10 +342,10 @@ export function wireArchiveSettings(): void {
   placeRow.append(folder);
 
   const card = node('div', 'sp-card cv-card');
-  card.append(afterRow, daysRow, compressRow, placeRow);
-  const list = node('div', 'sp-card cv-card');
+  const list = node('div');
   list.id = 'archive-list';
-  section.append(head, node('p', 'cv-section-desc', t('settings.archive.desc')), card, list);
+  card.append(afterRow, daysRow, compressRow, placeRow, list);
+  section.append(head, card);
   backup.after(section);
   parts = { section, heading, after: after.buttons, daysRow, days, daysError, compress, place: place.buttons, folder, path, change, missing, list };
   renderArchiveSettings();

@@ -3,7 +3,7 @@
 // migrate-threads.ts manages expansion and selection. migrate-run-view.ts handles progress, results and history. Both receive arguments to avoid importing this file.
 import type { EngineImportEngine } from '../shared/engine-import.js';
 import { MIGRATE_RUN_LIMITS } from '../shared/requests/migrate.js';
-import type { MigrateHistoryView, MigrateRequest, MigrateWorkRunResult, WorkScanGuideEngine, WorkScanOther, WorkScanRow, WorkScanState, WorkScanView } from '../shared/requests/migrate.js';
+import type { MigrateHistoryView, MigrateMovedChat, MigrateRequest, MigrateWorkRunResult, WorkScanGuideEngine, WorkScanOther, WorkScanRow, WorkScanState, WorkScanView } from '../shared/requests/migrate.js';
 import { ENGINE_LABELS } from '../shared/contracts.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
@@ -46,19 +46,18 @@ const IDLE_EXPIRY_GUARD_MS = 60_000;
 const LIST_STEP = 500;
 const LIST_ROW_SELECTOR = MIGRATE_ROW_SELECTOR;
 
-type TabId = 'work' | 'memory' | 'archive' | 'history';
-/** Render tabs only here. Add an array entry and matching section for future environment and archive groups. */
+type TabId = 'work' | 'memory' | 'history';
+/** Render tabs only here. Add an array entry and matching section for future environment groups. */
 const TABS: ReadonlyArray<{ id: TabId; label: () => string }> = [
   { id: 'work', label: () => t('migrate.tab.work') },
-  // Retain memory paste controls when expanding the app memory tab to app exports.
+  // Memory paste controls and file imports (with their archived chats) share this tab.
   { id: 'memory', label: () => t('migrate.tab.memory') },
-  { id: 'archive', label: () => t('migrate.tab.archive') },
   { id: 'history', label: () => t('migrate.tab.history') },
 ];
 
-type HeadCol = 'folder' | 'last' | 'count' | 'branch' | 'state';
+type HeadCol = 'folder' | 'last' | 'count';
 const HEAD_LABELS: Record<HeadCol, () => string> = {
-  folder: () => t('migrate.col.folder'), last: () => t('migrate.col.last'), count: () => t('migrate.col.count'), branch: () => t('migrate.col.branch'), state: () => t('migrate.col.state'),
+  folder: () => t('migrate.col.folder'), last: () => t('migrate.col.last'), count: () => t('migrate.col.count'),
 };
 
 type Phase = 'idle' | 'starting' | 'live' | 'error';
@@ -73,8 +72,9 @@ interface GroupEntry { el: HTMLElement; arrow: HTMLElement; sig: string }
 interface Shell {
   page: HTMLElement; tabs: HTMLElement; notes: HTMLElement; work: HTMLElement; pick: HTMLElement; status: HTMLElement; spin: HTMLElement; statusText: HTMLElement; statusAction: HTMLButtonElement;
   fails: HTMLElement; table: HTMLElement; body: HTMLElement; more: HTMLButtonElement;
-  other: HTMLElement; fold: HTMLButtonElement; foldArrow: HTMLElement; foldText: HTMLElement; otherTable: HTMLElement; otherBody: HTMLElement; otherMore: HTMLButtonElement;
-  bar: HTMLElement; barCount: HTMLElement; barWhy: HTMLElement; barMove: HTMLButtonElement; runHost: HTMLElement; memoryHost: HTMLElement; archiveHost: HTMLElement; historyHost: HTMLElement;
+  moved: HTMLElement; movedFold: HTMLDetailsElement; movedText: HTMLElement; movedBody: HTMLElement;
+  other: HTMLElement; otherFold: HTMLDetailsElement; foldText: HTMLElement; foldDesc: HTMLElement; otherTable: HTMLElement; otherBody: HTMLElement; otherMore: HTMLButtonElement;
+  bar: HTMLElement; barCount: HTMLElement; barWhy: HTMLElement; barMove: HTMLButtonElement; runHost: HTMLElement; memoryHost: HTMLElement; historyHost: HTMLElement;
 }
 
 /** Copy paths or prompts to the clipboard and notify */
@@ -101,8 +101,13 @@ let offset = 0;
 let pendingMore = false;
 let errorReason = '';
 let scanState: WorkScanState | null = null;
-let folders = 0;
-let conversations = 0;
+/** Scan totals of conversations and folders that still have something to move */
+let moveCount = 0;
+let moveFolders = 0;
+/** Chats already moved, read with the newest history page. movedIds stays null until the first read. */
+let moved: MigrateMovedChat[] = [];
+let movedIds: string | null = null;
+let lastMovedKey = '';
 let wslNote = false;
 /** Engines with continuation guidance only and no rows (Kiro and Antigravity) */
 let guideEngines: WorkScanGuideEngine[] = [];
@@ -169,11 +174,17 @@ function follow(state: WorkScanState, more: boolean): void {
   else schedule(IDLE_EXPIRY_GUARD_MS); // Keep completed or cancelled scans alive with occasional reads after receiving all rows.
 }
 
+function withMoveCounts(row: WorkScanRow): WorkScanRow {
+  const engines = row.engines.map(entry => ({ ...entry, moveCount: entry.count }));
+  return { ...row, engines, moveCount: engines.reduce((sum, entry) => sum + entry.count, 0) };
+}
+
 /** Store the view and render only changes. Return view.more only when rows were stored, otherwise false. */
 function absorb(view: WorkScanView, withRows: boolean): boolean {
   scanState = view.state;
-  folders = view.folders;
-  conversations = view.conversations;
+  // Hosts before version 70 send no move counts. Offer every conversation as they did.
+  moveCount = view.moveCount ?? view.conversations;
+  moveFolders = view.moveFolders ?? view.folders;
   wslNote = view.wslNote;
   guideEngines = [...view.guideEngines];
   installed.clear();
@@ -184,7 +195,7 @@ function absorb(view: WorkScanView, withRows: boolean): boolean {
   if (withRows) {
     received = view.rows.length;
     for (const row of view.rows) {
-      rowsById.set(row.id, row);
+      rowsById.set(row.id, row.moveCount === undefined ? withMoveCounts(row) : row);
       const ms = row.lastAt ? Date.parse(row.lastAt) : Number.NaN;
       stamps.set(row.id, Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY);
     }
@@ -192,7 +203,7 @@ function absorb(view: WorkScanView, withRows: boolean): boolean {
     offset = view.nextOffset;
     pendingMore = view.more;
   }
-  const key = `${view.state}|${folders}|${conversations}|${wslNote}|${guideEngines.join(',')}|${pendingMore}|${[...installed].join(',')}|${failed.join(',')}`;
+  const key = `${view.state}|${moveCount}|${moveFolders}|${wslNote}|${guideEngines.join(',')}|${pendingMore}|${[...installed].join(',')}|${failed.join(',')}`;
   if (received || key !== lastChangeKey) { lastChangeKey = key; dirty = true; draw(); }
   return withRows && view.more;
 }
@@ -240,7 +251,8 @@ function retire(keepMemory = false): void {
   resetThreads();
   phase = 'idle';
   scanState = null;
-  folders = 0; conversations = 0; wslNote = false; guideEngines = []; failedEngines = []; errorReason = '';
+  moveCount = 0; moveFolders = 0; wslNote = false; guideEngines = []; failedEngines = []; errorReason = '';
+  moved = []; movedIds = null; lastMovedKey = '';
   offset = 0; pendingMore = false;
   installed.clear(); rowsById.clear(); stamps.clear(); groups.clear(); rowCache.clear(); groupCache.clear();
   items = []; others = [];
@@ -248,7 +260,10 @@ function retire(keepMemory = false): void {
   lastEls = []; lastOtherEls = [];
   lastChangeKey = ''; lastShellKey = ''; lastNotesKey = ''; lastFailsKey = ''; lastTabsKey = ''; lastBarKey = '';
   dirty = true;
-  if (shell) { shell.body.replaceChildren(); shell.otherBody.replaceChildren(); }
+  if (shell) {
+    shell.body.replaceChildren(); shell.otherBody.replaceChildren(); shell.movedBody.replaceChildren();
+    shell.moved.hidden = true; shell.movedFold.open = false;
+  }
 }
 
 /** Replace the table with progress and results on migration start or resuming a running migration. */
@@ -263,12 +278,23 @@ function enterRun(source: Parameters<RunPane['open']>[0]): void {
 /** Clear selection and rescan on return from results because imported folders' presence in Lair changed. */
 function backToWork(): void { begin(); }
 
-/** Resume progress on page reentry if migration is still running. */
-function resumeRunning(mine: number): void {
+/**
+ * Read the newest history page. Resume progress if a migration is still running and refresh the moved list.
+ * A changed moved list after the first read means a run or undo happened, so the listed counts are stale: rescan.
+ */
+function readRecent(mine: number): void {
   ask({ kind: 'migrate-history', offset: 0 }).then(value => {
-    if (mine !== gen || mode !== 'pick') return;
-    const first = (value as MigrateHistoryView).runs[0];
-    if (first && first.state === 'running') enterRun(first.id);
+    if (mine !== gen) return;
+    const view = value as MigrateHistoryView;
+    const first = view.runs[0];
+    if (mode === 'pick' && first && first.state === 'running') { enterRun(first.id); return; }
+    const next = view.moved ?? [];
+    const ids = next.map(entry => entry.sessionId).join(',');
+    if (movedIds !== null && movedIds !== ids && mode === 'pick') { begin(); return; }
+    movedIds = ids;
+    moved = next;
+    dirty = true;
+    draw();
   }, () => undefined);
 }
 
@@ -306,7 +332,7 @@ function begin(): void {
   dirty = true;
   draw();
   if (activeTab === 'history') historyPane?.show();
-  if (activeTab === 'archive') archivePane?.show();
+  if (activeTab === 'memory') archivePane?.show();
   const mine = gen;
   send({ kind: 'migrate-scan-start' }).then(view => {
     // Immediately cancel scans whose start response arrives after departure.
@@ -314,7 +340,7 @@ function begin(): void {
     scanId = view.id;
     phase = 'live';
     follow(view.state, absorb(view, true));
-    resumeRunning(mine);
+    readRecent(mine);
   }, reason => { if (mine === gen) fail(reason); });
 }
 
@@ -354,6 +380,8 @@ function rebuildOrder(): void {
   others = [];
   for (const row of rowsById.values()) {
     if (row.other) { others.push(row); continue; }
+    // The main list is work still to move. Folders with nothing left are not listed.
+    if (row.moveCount <= 0) continue;
     main.push(row);
     if (row.repo) { const list = byRepo.get(row.repo.key); if (list) list.push(row); else byRepo.set(row.repo.key, [row]); }
   }
@@ -380,9 +408,9 @@ function rebuildOrder(): void {
 }
 
 // Row elements
-function chip(engine: EngineImportEngine, count: number, approx: boolean): HTMLElement {
+function chip(engine: EngineImportEngine, count: number): HTMLElement {
   const label = engineLabel(engine);
-  const el = node('span', 'mg-chip', approx ? t('migrate.chip.approx', { engine: label, n: fmt(count) }) : t('migrate.chip.exact', { engine: label, n: fmt(count) }));
+  const el = node('span', 'mg-chip', t('migrate.chip.exact', { engine: label, n: fmt(count) }));
   el.dataset.engine = engine;
   return el;
 }
@@ -403,10 +431,9 @@ function selectable(row: WorkScanRow): boolean {
 
 const openArrow = (open: boolean): string => icon(open ? 'caret-down' : 'caret-right', 10);
 
+/** Main rows show name, last use and counts to move. Rows in other records also show the path, branch and reason. */
 function buildRow(row: WorkScanRow, child: boolean): Pick<RowEntry, 'el' | 'check' | 'open'> {
-  const total = totalOf(row);
-  const inLair = row.lairCount > 0 && row.lairCount >= total;
-  const el = node('div', `mg-row${child ? ' is-child' : ''}${inLair && !row.other ? ' is-dim' : ''}`);
+  const el = node('div', `mg-row${child ? ' is-child' : ''}${row.other ? ' is-other' : ''}`);
   el.setAttribute('role', 'row');
   el.tabIndex = 0;
   el.dataset.mgRow = row.id;
@@ -423,25 +450,33 @@ function buildRow(row: WorkScanRow, child: boolean): Pick<RowEntry, 'el' | 'chec
   open.setAttribute('aria-expanded', String(isOpen(row.id)));
   open.setAttribute('aria-label', t('migrate.open.label', { name: row.name }));
   const name = node('span', 'mg-name', row.name);
-  const path = node('span', 'mg-path', row.folder);
-  path.title = row.folder;
+  name.title = row.folder;
   const text = node('div', 'mg-main-text');
-  text.append(name, path);
+  text.append(name);
   const main = node('div', 'mg-main');
   main.append(open, text);
   const last = node('span', 'mg-last', row.lastAt ? formatRelativeTime(row.lastAt) : '');
   const chips = node('div', 'mg-chips');
-  for (const entry of row.engines) chips.append(chip(entry.engine, entry.count, entry.approx));
-  const branch = node('span', 'mg-branch', row.branch ?? '');
-  if (row.branch) branch.title = row.branch;
-  const tags = node('div', 'mg-tags');
-  if (row.other) tags.append(tag(otherLabel(row.other)));
-  else {
-    if (inLair) tags.append(tag(t('migrate.tag.inLair'), 'is-ok'));
-    else if (row.lairCount > 0) tags.append(tag(t('migrate.tag.someInLair', { n: fmt(row.lairCount) })));
-    for (const engine of missingEngines(row)) tags.append(tag(t('migrate.tag.needInstall', { engine: engineLabel(engine) }), 'is-need'));
+  el.append(check, main, last, chips);
+  if (row.other) {
+    const path = node('span', 'mg-path', row.folder);
+    path.title = row.folder;
+    text.append(path);
+    for (const entry of row.engines) chips.append(chip(entry.engine, entry.count));
+    const branch = node('span', 'mg-branch', row.branch ?? '');
+    if (row.branch) branch.title = row.branch;
+    const tags = node('div', 'mg-tags');
+    tags.append(tag(otherLabel(row.other)));
+    el.append(branch, tags);
+    return { el, check, open };
   }
-  el.append(check, main, last, chips, branch, tags);
+  for (const entry of row.engines) if (entry.moveCount > 0) chips.append(chip(entry.engine, entry.moveCount));
+  const missing = missingEngines(row);
+  if (missing.length) {
+    const tags = node('div', 'mg-tags');
+    for (const engine of missing) tags.append(tag(t('migrate.tag.needInstall', { engine: engineLabel(engine) }), 'is-need'));
+    text.append(tags);
+  }
   return { el, check, open };
 }
 
@@ -503,15 +538,15 @@ function pushRow(list: HTMLElement[], row: WorkScanRow, child: boolean): void {
 }
 
 function groupEl(group: Group): HTMLElement {
-  const sums = new Map<EngineImportEngine, { count: number; approx: boolean }>();
+  const sums = new Map<EngineImportEngine, number>();
   for (const child of group.children) {
     for (const entry of child.engines) {
-      const sum = sums.get(entry.engine);
-      if (sum) { sum.count += entry.count; sum.approx = sum.approx || entry.approx; } else sums.set(entry.engine, { count: entry.count, approx: entry.approx });
+      if (entry.moveCount <= 0) continue;
+      sums.set(entry.engine, (sums.get(entry.engine) ?? 0) + entry.moveCount);
     }
   }
   const last = group.latestAt ? formatRelativeTime(group.latestAt) : '';
-  const sig = `${uiLanguage()}|${group.name}|${group.root}|${group.children.length}|${last}|${[...sums].map(([e, s]) => `${e}:${s.count}:${s.approx}`).join(',')}`;
+  const sig = `${uiLanguage()}|${group.name}|${group.root}|${group.children.length}|${last}|${[...sums].map(([e, n]) => `${e}:${n}`).join(',')}`;
   const open = !collapsed.has(group.key);
   let entry = groupCache.get(group.key);
   if (!entry || entry.sig !== sig) {
@@ -522,18 +557,18 @@ function groupEl(group: Group): HTMLElement {
     const arrow = node('span', 'mg-arrow');
     arrow.setAttribute('aria-hidden', 'true');
     const name = node('span', 'mg-name', group.name);
-    const path = node('span', 'mg-path', t('migrate.group.sub', { root: group.root, n: fmt(group.children.length) }));
+    const path = node('span', 'mg-path', t('migrate.group.sub', { n: fmt(group.children.length) }));
     path.title = group.root;
     const text = node('div', 'mg-main-text');
     text.append(name, path);
     const main = node('div', 'mg-main');
     main.append(arrow, text);
     const chips = node('div', 'mg-chips');
-    for (const [engine, sum] of sums) chips.append(chip(engine, sum.count, sum.approx));
+    for (const [engine, n] of sums) chips.append(chip(engine, n));
     // Display-only group headers lack checkboxes. Leave just the first grid cell empty.
     const gap = node('span', 'mg-pick-gap');
     gap.setAttribute('aria-hidden', 'true');
-    el.append(gap, main, node('span', 'mg-last', last), chips, node('span', 'mg-branch'), node('div', 'mg-tags'));
+    el.append(gap, main, node('span', 'mg-last', last), chips);
     entry = { el, arrow, sig };
     groupCache.set(group.key, entry);
   }
@@ -546,6 +581,32 @@ function groupEl(group: Group): HTMLElement {
 }
 
 // Rendering
+function movedRow(entry: MigrateMovedChat): HTMLElement {
+  const el = node('div', 'sp-row mg-moved-row');
+  el.tabIndex = 0;
+  el.dataset.mgSession = entry.sessionId;
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', entry.title || t('migrate.conv.untitled')), node('span', 'cv-desc', entry.folderName));
+  const go = button('btn btn-ghost mg-btn');
+  go.textContent = t('migrate.run.go');
+  go.dataset.mgGo = entry.sessionId;
+  const side = node('div', 'cv-side');
+  side.append(go);
+  el.append(label, side);
+  return el;
+}
+
+/** Rebuild moved rows only when they change so the fold keeps its state and focus. */
+function drawMoved(s: Shell): void {
+  const key = `${uiLanguage()}|${moved.map(entry => `${entry.sessionId}|${entry.title}|${entry.folderName}`).join('\n')}`;
+  if (key === lastMovedKey) return;
+  lastMovedKey = key;
+  s.moved.hidden = moved.length === 0;
+  s.movedText.textContent = t('migrate.moved.head', { n: fmt(moved.length) });
+  s.movedBody.replaceChildren(...moved.map(movedRow));
+  closeContextMenuIfDetached('.mg-moved-row');
+}
+
 function statusKind(): StatusKind {
   if (phase === 'error') return 'error';
   if (phase === 'starting' || scanState === null) return 'starting';
@@ -610,7 +671,6 @@ function draw(): void {
   // Switch visibility between work (table or progress and results) and history without cancelling scans.
   s.work.hidden = activeTab !== 'work';
   s.memoryHost.hidden = activeTab !== 'memory';
-  s.archiveHost.hidden = activeTab !== 'archive';
   s.historyHost.hidden = activeTab !== 'history';
   memoryPane?.sync();
   archivePane?.sync();
@@ -630,14 +690,14 @@ function draw(): void {
 
   // Retain status elements and update only text and buttons to preserve button focus.
   const kind = statusKind();
-  const counts = { folders: fmt(folders), conversations: fmt(conversations) };
+  const found = t('migrate.status.found', { n: fmt(moveCount), m: fmt(moveFolders) });
   let text = '';
   let action: StatusAction = '';
-  if (kind === 'starting') text = t('migrate.status.running', { folders: fmt(0), conversations: fmt(0) });
-  else if (kind === 'running') { text = t('migrate.status.running', counts); action = 'stop'; }
-  else if (kind === 'paused') { text = t('migrate.status.paused', counts); action = 'continue'; }
-  else if (kind === 'done') { text = t('migrate.status.done', counts); action = 'retry'; }
-  else if (kind === 'cancelled') { text = t('migrate.status.cancelled', counts); action = 'retry'; }
+  if (kind === 'starting') text = t('migrate.status.running', { found });
+  else if (kind === 'running') { text = t('migrate.status.running', { found }); action = 'stop'; }
+  else if (kind === 'paused') { text = t('migrate.status.paused', { found }); action = 'continue'; }
+  else if (kind === 'done') { text = found; action = 'retry'; }
+  else if (kind === 'cancelled') { text = t('migrate.status.cancelled', { found }); action = 'retry'; }
   else if (kind === 'gone') { text = t('migrate.status.gone'); action = 'retry'; }
   else if (kind === 'empty') { text = t('migrate.status.empty'); action = 'retry'; }
   else { text = errorReason ? t('migrate.error', { reason: errorReason }) : t('migrate.errorPlain'); action = 'retry'; }
@@ -678,12 +738,14 @@ function draw(): void {
   s.more.hidden = rest <= 0;
   if (rest > 0) { const label = t('migrate.more', { n: fmt(Math.min(LIST_STEP, rest)) }); if (s.more.textContent !== label) s.more.textContent = label; }
 
+  drawMoved(s);
+
   // Skip row DOM creation for collapsed additional history.
   s.other.hidden = others.length === 0;
   if (others.length) {
     s.foldText.textContent = t('migrate.other.head', { n: fmt(others.length) });
-    s.fold.setAttribute('aria-expanded', String(otherOpen));
-    s.foldArrow.innerHTML = openArrow(otherOpen);
+    s.foldDesc.textContent = t('migrate.other.kinds');
+    s.otherFold.open = otherOpen;
   }
   s.otherTable.hidden = !otherOpen || others.length === 0;
   if (otherOpen && others.length) {
@@ -721,6 +783,25 @@ function table(label: string | null): { root: HTMLElement; body: HTMLElement } {
   return { root, body };
 }
 
+/** One card holding one disclosure. Rows stay in the DOM while closed. */
+function foldCard(className: string): { card: HTMLElement; fold: HTMLDetailsElement; summary: HTMLElement; name: HTMLElement; desc: HTMLElement; body: HTMLElement } {
+  const card = node('div', `sp-card cv-card ${className}`);
+  const fold = node('details', 'cv-fold');
+  const summary = node('summary', 'sp-row');
+  const label = node('div', 'sp-label');
+  const name = node('span', 'cv-name');
+  const desc = node('span', 'cv-desc');
+  label.append(name);
+  const chev = node('span', 'cv-chev');
+  chev.setAttribute('aria-hidden', 'true');
+  summary.append(label, chev);
+  const body = node('div', 'cv-fold-body');
+  fold.append(summary, body);
+  card.append(fold);
+  card.hidden = true;
+  return { card, fold, summary, name, desc, body };
+}
+
 function ensureShell(root: HTMLElement): Shell {
   if (shell && host === root) return shell;
   runPane?.clear();
@@ -736,7 +817,7 @@ function ensureShell(root: HTMLElement): Shell {
   const spin = node('span', 'eng-spin');
   spin.setAttribute('aria-hidden', 'true');
   const statusText = node('span', 'mg-status-text');
-  const statusAction = button('btn sv2-btn is-small is-soft');
+  const statusAction = button('btn btn-ghost mg-btn');
   status.append(spin, statusText, statusAction);
   const fails = node('div', 'mg-fails');
   const main = table(t('migrate.table.label'));
@@ -751,22 +832,18 @@ function ensureShell(root: HTMLElement): Shell {
   }
   main.root.prepend(head);
   main.root.append(main.body);
-  const more = button('btn sv2-btn is-small is-soft mg-more');
+  const more = button('btn btn-ghost mg-btn mg-more');
   more.dataset.mgMore = 'main';
-  const other = node('div', 'mg-other');
-  const fold = button('mg-fold');
-  const foldArrow = node('span', 'mg-arrow');
-  foldArrow.setAttribute('aria-hidden', 'true');
-  const foldText = node('span');
-  fold.dataset.mgFold = '';
-  fold.append(foldArrow, foldText);
+  const movedCard = foldCard('mg-moved');
+  const otherCard = foldCard('mg-other');
+  otherCard.summary.dataset.mgFold = '';
+  otherCard.name.after(otherCard.desc);
   const sub = table(null);
   sub.root.append(sub.body);
   sub.root.hidden = true;
-  const otherMore = button('btn sv2-btn is-small is-soft mg-more');
+  const otherMore = button('btn btn-ghost mg-btn mg-more');
   otherMore.dataset.mgMore = 'other';
-  other.append(fold, sub.root, otherMore);
-  other.hidden = true;
+  otherCard.body.append(sub.root, otherMore);
   main.root.hidden = true;
   more.hidden = true;
   otherMore.hidden = true;
@@ -778,12 +855,12 @@ function ensureShell(root: HTMLElement): Shell {
   const barWhy = node('span', 'mg-bar-why');
   barWhy.setAttribute('role', 'status');
   barWhy.hidden = true;
-  const barMove = button('btn sv2-btn is-primary');
+  const barMove = button('btn btn-primary mg-btn');
   barMove.dataset.mgMove = '';
   bar.append(barCount, barWhy, barMove);
   bar.hidden = true;
   const pick = node('div', 'mg-pick-box');
-  pick.append(status, fails, main.root, more, other, bar);
+  pick.append(status, fails, main.root, more, movedCard.card, otherCard.card, bar);
   const runHost = node('div', 'mg-run-host');
   runHost.hidden = true;
   runPane = createRunPane({
@@ -792,7 +869,6 @@ function ensureShell(root: HTMLElement): Shell {
     openEngines: () => hooks?.openEngines(),
     backLabel: () => t('migrate.run.back'),
     back: backToWork,
-    showNote: true,
   });
   runHost.append(runPane.el);
   const work = node('div', 'mg-work');
@@ -806,16 +882,18 @@ function ensureShell(root: HTMLElement): Shell {
     copy: copyPlain,
     locked: checkupLocked,
   });
-  const memoryHost = node('div', 'mg-memory-host');
-  memoryHost.append(memoryPane.el);
-  memoryHost.hidden = true;
   archivePane = createArchivePane({ ask, locked: checkupLocked });
-  const archiveHost = node('div', 'mg-archive-host');
-  archiveHost.append(archivePane.el);
-  archiveHost.hidden = true;
-  page.append(tabs, work, memoryHost, archiveHost, historyHost);
+  const memoryHost = node('div', 'mg-memory-host');
+  memoryHost.append(memoryPane.el, archivePane.el);
+  memoryHost.hidden = true;
+  page.append(tabs, work, memoryHost, historyHost);
   root.replaceChildren(page);
-  shell = { page, tabs, notes, work, pick, status, spin, statusText, statusAction, fails, table: main.root, body: main.body, more, other, fold, foldArrow, foldText, otherTable: sub.root, otherBody: sub.body, otherMore, bar, barCount, barWhy, barMove, runHost, memoryHost, archiveHost, historyHost };
+  shell = {
+    page, tabs, notes, work, pick, status, spin, statusText, statusAction, fails, table: main.root, body: main.body, more,
+    moved: movedCard.card, movedFold: movedCard.fold, movedText: movedCard.name, movedBody: movedCard.body,
+    other: otherCard.card, otherFold: otherCard.fold, foldText: otherCard.name, foldDesc: otherCard.desc, otherTable: sub.root, otherBody: sub.body, otherMore,
+    bar, barCount, barWhy, barMove, runHost, memoryHost, historyHost,
+  };
   return shell;
 }
 
@@ -844,7 +922,11 @@ function onClick(event: Event): void {
     draw();
     return;
   }
+  const go = target.closest<HTMLElement>('[data-mg-go]');
+  if (go) { hooks?.openSession(go.dataset.mgGo ?? ''); return; }
   if (target.closest('[data-mg-fold]')) {
+    // draw() applies the open state so that rows are built only while open.
+    event.preventDefault();
     otherOpen = !otherOpen;
     if (!otherOpen) otherLimit = LIST_STEP;
     dirty = true;
@@ -857,11 +939,13 @@ function onClick(event: Event): void {
     if (id && id !== activeTab) {
       activeTab = id;
       if (id === 'history') historyPane?.show(); else historyPane?.hide();
-      if (id === 'archive') archivePane?.show(); else archivePane?.hide();
+      if (id === 'memory') archivePane?.show(); else archivePane?.hide();
       if (id === 'work') reloadVisibleCheckups();
       lastBarKey = '';
       dirty = true;
       draw();
+      // Runs and undos started from other tabs change the moved list.
+      if (id === 'work' && phase === 'live') readRecent(gen);
     }
   }
 }
@@ -911,7 +995,7 @@ export function wireMigrate(root: HTMLElement, settingsHooks: MigrateSettingsHoo
   const copy = copyPlain;
   bindCheckup({ ask: request => ask(request as MigrateRequest), scanId: () => scanId, epoch: () => gen, copy, openSkills: () => hooks?.openSkills() });
   // One registration handles right-click, More, Shift+F10 and mobile long press. Keep the synchronous provider lightweight by reading attributes only.
-  const selector = ['.mg-row', '.mg-group-head', '.mg-conv', '.mg-qrow[data-mg-session]', '.mg-hist-row', '.mg-att', ...ARCHIVE_ROW_SELECTOR.split(', ')].map(part => `#${root.id} ${part}`).join(', ');
+  const selector = ['.mg-row', '.mg-group-head', '.mg-conv', '.mg-qrow[data-mg-session]', '.mg-moved-row', '.mg-hist-row', '.mg-att', ...ARCHIVE_ROW_SELECTOR.split(', ')].map(part => `#${root.id} ${part}`).join(', ');
   unsubs = [
     settingsHooks.onClose(() => retire()),
     settingsHooks.onShown(leaveIfHidden),

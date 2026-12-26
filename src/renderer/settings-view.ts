@@ -4,7 +4,6 @@ import { t as appActionsText } from '../shared/i18n/app-actions.js';
 import { t as modelsText } from '../shared/i18n/models.js';
 import { t as settingsText } from '../shared/i18n/settings.js';
 import { PRIVACY_URL, TERMS_URL } from './legal-links.js';
-import { t as startText } from '../shared/i18n/start.js';
 import { t as commonText } from '../shared/i18n/common.js';
 /**
  * Settings covers everything below the header. Manage navigation, search, remote target selection, routing,
@@ -44,7 +43,6 @@ export type SettingsPage = 'general' | 'ai-instructions' | 'engines' | 'mcp' | '
 interface TocEntry { id: string; label: string; icon: string; pages: Array<{ page: SettingsPage; label: string }> }
 const entry = (id: string, label: string, iconName: string, ...pages: Array<{ page: SettingsPage; label: string }>): TocEntry => ({ id, label, icon: iconName, pages });
 const one = (id: string, label: string, iconName: string, page: SettingsPage) => entry(id, label, iconName, { page, label });
-const SUPPORT_URL = 'https://lair.one/support';
 const DISCORD_INVITE_URL = 'https://discord.gg/puGfRaHfBb';
 /**
  * Nine navigation entries grouped by target in remote windows. Generate labels at use time for localization.
@@ -95,15 +93,15 @@ const pageTarget = (page: SettingsPage): Target => HOST_PAGES.has(page) ? 'host'
  * When mode is specified show only in that window type.
  */
 /** k selects settings.search.<k>.words containing Korean and English terms and the corresponding .title. Use inline title for product names alone. */
-type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' | 'iconSet' | 'style' | 'sidebarMode' | 'suggest' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'replySummaryModel' | 'codex' | 'claude' | 'grok' | 'userMcp' | 'codexUserMcp' | 'mcpList' | 'skills' | 'moreEngines'
+type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' | 'sidebarMode' | 'suggest' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'replySummaryModel' | 'codex' | 'claude' | 'grok' | 'userMcp' | 'codexUserMcp' | 'mcpList' | 'skills' | 'moreEngines'
   | 'accountsCodex' | 'accountsClaude' | 'accountsGrok' | 'accountsAgy'
-  | 'autoCompact' | 'subSessionRunning' | 'requestBudget' | 'recoveryResume' | 'recoveryLimit' | 'recoveryOverload' | 'recoveryOrder' | 'delegation' | 'workspace' | 'outputFolder' | 'commonRules' | 'appInstructions' | 'moreRules'
-  | 'terminalShell' | 'terminalLook' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readRate'
+  | 'autoCompact' | 'subSessionRunning' | 'requestBudget' | 'recoveryResume' | 'recoveryLimit' | 'recoveryOverload' | 'recoveryOrder' | 'delegation' | 'delegationScripts' | 'workspace' | 'outputFolder' | 'commonRules' | 'appInstructions'
+  | 'terminalShell' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readRate'
   | 'remoteDoor' | 'remoteCheck' | 'remoteOutside' | 'remotePair' | 'remoteDevices' | 'remoteAddress' | 'remoteName' | 'remotePassword' | 'remoteTailscale' | 'remoteCloudflare' | 'remoteScreen'
   | 'remoteLogin' | 'remoteSleep' | 'remoteRestart' | 'remoteHosts' | 'remoteConnectCard' | 'remoteConnected' | 'remoteHostsDevice'
   | 'remoteConnectCardDevice' | 'remoteReturn' | 'notifyOs' | 'notifyHost' | 'phonePush' | 'backup' | 'autoBackup' | 'archive' | 'trash' | 'restore' | 'import' | 'restoreLeftovers' | 'diagnostics' | 'about' | 'update'
-  | 'privacy' | 'terms' | 'support' | 'moreAbout' | 'aboutDevice' | 'updateDevice' | 'deviceLogs'
-  | 'uiLanguage' | 'closeBehavior' | 'statusBar' | 'captureShortcut' | 'folderRoot' | 'outputRoot' | 'worktreeRoot' | 'newChatApproval' | 'browser' | 'migrate';
+  | 'privacy' | 'terms' | 'moreAbout' | 'aboutDevice' | 'updateDevice' | 'deviceLogs'
+  | 'uiLanguage' | 'closeBehavior' | 'statusBar' | 'captureShortcut' | 'captureRecordShortcut' | 'folderRoot' | 'outputRoot' | 'worktreeRoot' | 'newChatApproval' | 'browser' | 'migrate';
 type TitledKey = Exclude<SearchKey, 'codex' | 'claude' | 'grok'>;
 interface IndexItem { page: SettingsPage; row?: string; k?: SearchKey; /** Product name only. */ title?: string; mode?: 'local' | 'remote';
   /** Navigate to the target computer, engines page and engine account details, then focus the row. */ detail?: EngineId }
@@ -111,8 +109,8 @@ interface IndexItem { page: SettingsPage; row?: string; k?: SearchKey; /** Produ
 const RECOVERY_TITLES: Partial<Record<SearchKey, 'recovery.settings.resume.label' | 'recovery.settings.limit.label' | 'recovery.settings.overload.label' | 'recovery.settings.order.label'>> = {
   recoveryResume: 'recovery.settings.resume.label', recoveryLimit: 'recovery.settings.limit.label', recoveryOverload: 'recovery.settings.overload.label', recoveryOrder: 'recovery.settings.order.label',
 };
-/** Read both model picker rows' titles and keywords from localized models.search.* entries. */
-const modelRowText = (row: string | undefined, part: 'Title' | 'Words'): string | undefined => row === 'row-new-chat-model' ? modelsText(`models.search.newChat${part}`) : row === 'row-delegation-models' ? modelsText(`models.search.delegation${part}`) : undefined;
+/** Read the model picker row's title and keywords from localized models.search.* entries. */
+const modelRowText = (row: string | undefined, part: 'Title' | 'Words'): string | undefined => row === 'row-new-chat-model' ? modelsText(`models.search.newChat${part}`) : undefined;
 /** Read titles and keywords for the four Git sections from gitSettings.search.* entries. */
 const GIT_ROWS: Record<string, 'comm' | 'cred' | 'author' | 'services' | 'ai'> = { 'row-git-comm': 'comm', 'row-git-cred': 'cred', 'row-git-author': 'author', 'row-git-services': 'services', 'row-git-ai': 'ai' };
 const gitRowText = (row: string | undefined, part: 'title' | 'words'): string | undefined => {
@@ -142,9 +140,9 @@ function indexWords(item: IndexItem): string {
   if (item.row === 'row-settings-assistant') return quickText('quickSetup.search');
   if (item.row === 'row-keyboard') return keyboardText('keyboard.search.words');
   if (item.row === 'row-ui-motion') return [t('shell.rowUiMotion.spLabel'), t('shell.rowUiMotion.spDesc'), settingsText('settings.search.uiMotion.words')].join(' ');
-  if (item.row === 'row-set-peek') return [t('shell.rowSetPeek.spLabel'), t('shell.rowSetPeek.spDesc'), t('shell.rowSetPeek.click'), t('shell.rowSetPeek.always'), t('shell.rowSetPeek.prefer')].join(' ');
-  // Index chat color indicators by localized name, description and mode names without separate search dictionary keys.
-  if (item.row === 'row-conv-color') return [t('shell.rowConvColor.spLabel'), t('shell.rowConvColor.spDesc'), t('shell.rowConvColor.header'), t('shell.rowConvColor.background'), t('shell.rowConvColor.accent'), t('shell.rowConvColor.gradient')].join(' ');
+  if (item.row === 'row-set-peek') return [t('shell.rowSetPeek.spLabel'), t('shell.rowSetPeek.always'), t('shell.rowSetPeek.prefer')].join(' ');
+  // Index chat color indicators by localized name and mode names without separate search dictionary keys.
+  if (item.row === 'row-conv-color') return [t('shell.rowConvColor.spLabel'), t('shell.rowConvColor.header'), t('shell.rowConvColor.background')].join(' ');
   const gitWords = gitRowText(item.row, 'words');
   if (gitWords) return gitWords;
   const modelWords = modelRowText(item.row, 'Words');
@@ -161,17 +159,17 @@ const INDEX: IndexItem[] = [
   { page: 'general', row: 'row-ui-motion' },
   { page: 'general', row: 'row-theme-motion', k: 'themeMotion' },
   { page: 'general', row: 'row-theme-motion-battery', k: 'themeMotionBattery' },
-  { page: 'general', row: 'row-style', k: 'style' },
   { page: 'general', row: 'row-conv-color' },
   { page: 'general', row: 'row-theme-video', k: 'themeVideo' },
-  { page: 'general', row: 'row-icon-set', k: 'iconSet' },
   { page: 'general', row: 'row-close-behavior', k: 'closeBehavior' },
   { page: 'general', row: 'row-sidebar-mode', k: 'sidebarMode' },
   { page: 'general', row: 'row-status-bar', k: 'statusBar' },
-  { page: 'general', row: 'row-capture-shortcut', k: 'captureShortcut' },
   { page: 'general', row: 'row-suggest', k: 'suggest' },
   { page: 'general', row: 'row-set-peek' },
   { page: 'keyboard', row: 'row-keyboard' },
+  // The keyboard page builds both capture rows. Only local desktop windows with the capture bridge have them.
+  { page: 'keyboard', row: 'row-capture-shortcut', mode: 'local', k: 'captureShortcut' },
+  { page: 'keyboard', row: 'row-capture-record-shortcut', mode: 'local', k: 'captureRecordShortcut' },
   { page: 'conversation', row: 'row-answer-language', k: 'answerLanguage' },
   { page: 'conversation', row: 'row-answer-detail', k: 'answerDetail' },
   { page: 'conversation', row: 'row-change-marks', k: 'changeMarks' },
@@ -204,14 +202,13 @@ const INDEX: IndexItem[] = [
   { page: 'conversation', row: 'row-recovery-order', k: 'recoveryOrder' },
   { page: 'delegation', row: 'row-delegation', k: 'delegation' },
   { page: 'delegation', row: 'row-role-policy' },
-  { page: 'delegation', row: 'row-delegation-models' },
+  { page: 'delegation', row: 'row-delegation-models', k: 'delegationScripts' },
   { page: 'workspace', row: 'row-workspace', k: 'workspace' },
   { page: 'workspace', row: 'row-output-folder', k: 'outputFolder' },
   { page: 'workspace', row: 'row-output-root', k: 'outputRoot' },
   { page: 'workspace', row: 'row-worktree-root', k: 'worktreeRoot' },
   { page: 'ai-instructions', row: 'row-common-rules', k: 'commonRules' },
   { page: 'workspace', row: 'row-app-instructions', k: 'appInstructions' },
-  { page: 'workspace', row: 'more-rules', k: 'moreRules' },
   { page: 'git', row: 'row-git-comm' },
   { page: 'git', row: 'row-git-cred' },
   { page: 'git', row: 'row-git-author' },
@@ -220,7 +217,6 @@ const INDEX: IndexItem[] = [
   // searchable limits Browser to local windows and web with storage enabled. settings-browser.ts renders storage mode immediately on display.
   { page: 'browser', row: 'row-browser-storage', k: 'browser' },
   { page: 'terminal', row: 'row-terminal-shell', k: 'terminalShell' },
-  { page: 'terminal', row: 'row-terminal-look', k: 'terminalLook' },
   { page: 'terminal', row: 'row-terminal-theme', k: 'terminalTheme' },
   { page: 'terminal', row: 'row-terminal-font', k: 'terminalFont' },
   { page: 'terminal', row: 'row-terminal-composer', k: 'terminalComposer' },
@@ -266,14 +262,12 @@ const INDEX: IndexItem[] = [
   { page: 'data-about', row: 'update-card', k: 'update' },
   { page: 'data-about', row: 'row-privacy-policy', k: 'privacy' },
   { page: 'data-about', row: 'row-terms', k: 'terms' },
-  { page: 'data-about', row: 'row-support', k: 'support' },
   { page: 'data-about', row: 'row-report', k: 'diagnostics' },
   { page: 'data-about', row: 'more-about', k: 'moreAbout' },
   { page: 'about-device', row: 'row-about-device', mode: 'remote', k: 'aboutDevice' },
   { page: 'about-device', row: 'upd2-row-state', mode: 'remote', k: 'updateDevice' },
   { page: 'about-device', row: 'row-device-privacy-policy', mode: 'remote', k: 'privacy' },
   { page: 'about-device', row: 'row-device-terms', mode: 'remote', k: 'terms' },
-  { page: 'about-device', row: 'row-device-support', mode: 'remote', k: 'support' },
   { page: 'about-device', row: 'row-device-logs', mode: 'remote', k: 'deviceLogs' },
 ];
 
@@ -438,64 +432,7 @@ function renderTarget(): void {
   }
 }
 
-/** Breadcrumbs above page headings for engines and accounts, chat defaults and About. Create once and update changed text only. Account details use eng-detail-crumb. */
-function renderPageCrumbs(): void {
-  const root = settingsText('settings.crumb.root');
-  const paths: Array<[SettingsPage, string[]]> = [
-    ['general', [root, settingsText('settings.crumb.general')]],
-    ['keyboard', [root, keyboardText('keyboard.title')]],
-    ['ai-instructions', [root, settingsText('settings.ai.title')]],
-    ['engines', [root, settingsText('settings.crumb.engines')]],
-    ['mcp-skills', [root, mcpSkillsText('mcpSkills.title')]],
-    ['migrate', [root, migrateText('migrate.title')]],
-    ['conversation', [root, settingsText('settings.crumb.conversation')]],
-    ['delegation', [root, settingsText('settings.crumb.delegation')]],
-    ['workspace', [root, settingsText('settings.crumb.workspace')]],
-    ['git', [root, gitText('gitSettings.title')]],
-    ['browser', [root, settingsText('settings.crumb.browser')]],
-    ['terminal', [root, settingsText('settings.crumb.terminal')]],
-    ['speech', [root, settingsText('settings.crumb.speech')]],
-    ['notify', [root, settingsText('settings.crumb.notify')]],
-    // Desktop remote host settings lack remote subpages and stop at Settings / Use on other devices. Web adds Getting started.
-    ['remote', remoteWindow() && !webClient() ? [root, t('shell.remote')] : [root, t('shell.remote'), t('shell.toc.overview')]],
-    ['remote-devices', [root, t('shell.remote'), t('shell.remoteDevices')]],
-    ['remote-screen', [root, t('shell.remote'), t('shell.remoteScreen')]],
-    ['remote-keep', [root, t('shell.remote'), t('shell.remoteKeep')]],
-    ['remote-help', [root, t('shell.remote'), t('shell.remoteHelp')]],
-    ['remote-connect', [root, t('shell.remoteConnectTitle')]],
-    ['remote-device', [root, t('shell.remoteConnectTitle')]],
-    ['data-backup', [root, t('shell.dataBackup')]],
-    ['data-about', [root, settingsText('settings.crumb.about')]],
-    ['about-device', [root, settingsText('settings.crumb.about')]],
-  ];
-  for (const [page, parts] of paths) {
-    const section = document.querySelector<HTMLElement>(`#settings-panel .sv-page[data-page="${page}"]`);
-    const head = section?.querySelector(':scope > .sv-page-head');
-    if (!section || !head) continue;
-    let crumb = section.querySelector<HTMLElement>(':scope > .sv2-crumb[data-page-crumb]');
-    if (!crumb) {
-      crumb = node('nav', 'sv2-crumb');
-      crumb.dataset.pageCrumb = '';
-      section.insertBefore(crumb, head);
-    }
-    const label = settingsText('settings.crumb.label');
-    if (crumb.getAttribute('aria-label') !== label) crumb.setAttribute('aria-label', label);
-    const text = parts.join('/');
-    if (crumb.dataset.text === text) continue;
-    crumb.dataset.text = text;
-    const items: HTMLElement[] = [];
-    parts.forEach((part, index) => {
-      if (index) { const sep = node('span', 'sv2-crumb-sep', '/'); sep.setAttribute('aria-hidden', 'true'); items.push(sep); }
-      const item = node('span', 'sv2-crumb-item', part);
-      if (index === parts.length - 1) item.setAttribute('aria-current', 'page');
-      items.push(item);
-    });
-    crumb.replaceChildren(...items);
-  }
-}
-
 function renderPages(): void {
-  renderPageCrumbs();
   const page = currentPage();
   for (const section of Array.from(document.querySelectorAll<HTMLElement>('#settings-panel .sv-page'))) section.hidden = section.dataset.page !== page;
   // Engine overview and account details form two levels. Collapse the page heading in details and use the detail title.
@@ -993,7 +930,7 @@ export function setSettingsHostName(name: string): void {
 let results: IndexItem[] = [];
 
 /** Exclude potentially hidden rows from search to avoid missing-item notices. Older connected computers have no trash, automatic backups or archive. */
-const MAYBE_HIDDEN_ROWS = new Set(['row-close-behavior', 'row-capture-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep']);
+const MAYBE_HIDDEN_ROWS = new Set(['row-close-behavior', 'row-capture-shortcut', 'row-capture-record-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep', 'row-theme-video']);
 /** Check hidden attributes from the row through ancestors immediately under .sv-page. Ignore page-level hiding above. */
 function rowHidden(row: string | undefined): boolean {
   if (!row || !MAYBE_HIDDEN_ROWS.has(row)) return false;
@@ -1007,6 +944,7 @@ function searchable(): IndexItem[] {
   const remote = remoteWindow();
   return INDEX.filter(item => !item.mode || item.mode === (remote ? 'remote' : 'local'))
     .filter(item => !rowHidden(item.row))
+    .filter(item => !item.row?.startsWith('row-capture-') || (!webClient() && Boolean(window.lair.captureShortcut)))
     .filter(item => remote || (item.page !== 'remote-device' && item.page !== 'about-device'))
     .filter(item => !webClient() || hostSupports('dictation') || item.page !== 'speech' || !DICTATION_ROWS.has(item.row ?? ''))
     .filter(item => item.row !== 'row-output-folder' || hostSupports(GUEST_FEATURE_OUTPUT_FOLDER))
@@ -1083,57 +1021,46 @@ function openResult(index: number): void {
 }
 
 // ---------------------------------------------------------------------------
-// Fixed About links for privacy, terms and support. Append no queries.
+// Fixed About links for privacy and terms. Append no queries.
 // ---------------------------------------------------------------------------
 
 function openExternalLink(url: string): void {
   void window.lair.terminal.openLink(url).catch((reason: unknown) => toast(commonText('common.toast.openLinkFailed', { reason: messageOf(reason) }), 4000));
 }
 
-function aboutLinkRow(id: string, label: string, desc: string, url: string, notices: string[] = []): HTMLElement {
+function aboutLinkRow(id: string, label: string, url: string): HTMLElement {
   const row = node('div', 'sp-row');
   row.id = id;
   const text = node('div', 'sp-label');
-  text.append(node('span', 'cv-name', label), node('span', 'cv-desc', desc));
-  for (const notice of notices) text.append(node('span', 'cv-desc lair-wrap', notice));
+  text.append(node('span', 'cv-name', label));
   const button = node('button', 'btn btn-ghost lair-engine-recheck', settingsText('settings.about.openInBrowser'));
   button.type = 'button';
   button.addEventListener('click', () => openExternalLink(url));
-  const side = node('div', 'lair-setup-side');
+  const side = node('div', 'cv-side');
   side.append(button);
   row.append(text, side);
   return row;
 }
 
 function wireAboutLinks(): void {
-  const engineNotices = [
-    startText('start.board.toolsNotice'),
-    startText('start.board.loginNotice'),
-    startText('start.board.apiKeyNotice'),
-    startText('start.board.deviceNotice'),
-    startText('start.board.usageNotice'),
-    startText('start.board.limitsNotice'),
-  ];
-  // Place privacy, terms and support before Report an issue in the help card.
+  // Place privacy and terms before Report an issue in the help card.
   const helpCard = $('about-help-card');
   if (helpCard && !helpCard.querySelector('#row-privacy-policy')) {
     const report = $('row-report');
     if (DISCORD_INVITE_URL) {
-      const link = node('button', 'sv2-link', t('shell.diagnosticsReportBug'));
+      const link = node('button', 'btn btn-ghost lair-engine-recheck', t('shell.diagnosticsReportBug'));
       link.type = 'button';
       link.addEventListener('click', () => openExternalLink(DISCORD_INVITE_URL));
       $('diagnostics-open')?.after(link);
     }
-    helpCard.insertBefore(aboutLinkRow('row-privacy-policy', settingsText('settings.about.privacyTitle'), settingsText('settings.about.privacyDesc'), PRIVACY_URL), report);
-    helpCard.insertBefore(aboutLinkRow('row-terms', settingsText('settings.about.termsTitle'), settingsText('settings.about.termsDesc'), TERMS_URL, engineNotices), report);
-    helpCard.insertBefore(aboutLinkRow('row-support', settingsText('settings.about.supportTitle'), settingsText('settings.about.supportDesc'), SUPPORT_URL), report);
+    helpCard.insertBefore(aboutLinkRow('row-privacy-policy', settingsText('settings.about.privacyTitle'), PRIVACY_URL), report);
+    helpCard.insertBefore(aboutLinkRow('row-terms', settingsText('settings.about.termsTitle'), TERMS_URL), report);
   }
   const deviceCard = $('about-device-card');
   if (deviceCard && !deviceCard.querySelector('#row-device-privacy-policy')) {
     const logs = $('row-device-logs');
-    deviceCard.insertBefore(aboutLinkRow('row-device-privacy-policy', settingsText('settings.about.privacyTitle'), settingsText('settings.about.privacyDesc'), PRIVACY_URL), logs);
-    deviceCard.insertBefore(aboutLinkRow('row-device-terms', settingsText('settings.about.termsTitle'), settingsText('settings.about.termsDesc'), TERMS_URL), logs);
-    deviceCard.insertBefore(aboutLinkRow('row-device-support', settingsText('settings.about.supportTitle'), settingsText('settings.about.supportDesc'), SUPPORT_URL), logs);
+    deviceCard.insertBefore(aboutLinkRow('row-device-privacy-policy', settingsText('settings.about.privacyTitle'), PRIVACY_URL), logs);
+    deviceCard.insertBefore(aboutLinkRow('row-device-terms', settingsText('settings.about.termsTitle'), TERMS_URL), logs);
   }
 }
 
@@ -1252,10 +1179,8 @@ function wireHeaderGate(): void {
 
 export function wireSettingsView(): void {
   const remote = remoteWindow();
-  // Tailor descriptions to the window and identify host actions on remote host pages.
-  for (const element of Array.from(document.querySelectorAll<HTMLElement>('#settings-panel [data-desc-local]'))) {
-    element.textContent = remote ? element.dataset.descRemote ?? element.dataset.descLocal ?? '' : element.dataset.descLocal ?? '';
-  }
+  // The "this device" tag matters only while connected to another computer.
+  for (const chip of Array.from(document.querySelectorAll<HTMLElement>('#settings-panel [data-device-chip]'))) chip.hidden = !remote;
   target = 'host';
   lastPage.host = 'engines';
   lastPage.device = 'general';

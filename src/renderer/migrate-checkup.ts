@@ -69,7 +69,7 @@ const sigNow = (): string => `${uiLanguage()}|${locked() ? 1 : 0}`;
 
 // ---- Rendering ----
 function button(label: string): HTMLButtonElement {
-  const el = node('button', 'btn sv2-btn is-small is-soft', label);
+  const el = node('button', 'btn btn-ghost mg-btn', label);
   el.type = 'button';
   return el;
 }
@@ -101,13 +101,14 @@ function attEl(parts: RowParts): HTMLElement {
 
 const joinText = (...parts: string[]): string => parts.filter(Boolean).join(' ');
 
+/** Files the engines already use carry no tag. Only exceptions are marked. */
 const FILE_TAG = {
-  used: { key: 'migrate.check.tag.used', kind: 'is-ok' },
-  only: { key: 'migrate.check.tag.only', kind: 'is-ok' },
+  used: null,
+  only: null,
   shadowed: { key: 'migrate.check.tag.shadowed', kind: '' },
   unknown: { key: 'migrate.check.tag.unknown', kind: '' },
   unread: { key: 'migrate.check.tag.unread', kind: '' },
-} as const satisfies Record<CheckupRuleFile['verdict'], { key: string; kind: string }>;
+} as const satisfies Record<CheckupRuleFile['verdict'], { key: string; kind: string } | null>;
 
 function fileDesc(file: CheckupRuleFile, extraAccounts: EngineImportEngine[]): string {
   const states = (state: CheckupEngineFileState) => file.engines.filter(item => item.state === state);
@@ -121,10 +122,10 @@ function fileDesc(file: CheckupRuleFile, extraAccounts: EngineImportEngine[]): s
   else if (file.verdict === 'unread') desc = t('migrate.check.desc.unread');
   else if (file.scope === 'user') {
     const extra = file.engines.some(item => (item.state === 'reads' || item.state === 'default') && extraAccounts.includes(item.engine));
-    desc = joinText(t('migrate.check.desc.user'), extra ? t('migrate.check.desc.extraAccounts') : '');
+    desc = extra ? t('migrate.check.desc.extraAccounts') : '';
   } else if (file.inFolder) desc = t('migrate.check.desc.inFolder');
   else if (file.above) desc = t('migrate.check.desc.above');
-  else desc = t('migrate.check.desc.project');
+  else desc = '';
   return file.link && file.problem !== 'broken' ? joinText(desc, t('migrate.check.desc.link')) : desc;
 }
 
@@ -138,7 +139,7 @@ function fileRow(entry: Entry, view: MigrateCheckupView, file: CheckupRuleFile):
     what: file.display,
     desc: fileDesc(file, view.extraAccounts),
     chips: readers.map(item => chip(item.engine)),
-    tag: tag(t(verdict.key), verdict.kind),
+    ...(verdict ? { tag: tag(t(verdict.key), verdict.kind) } : {}),
     button: btn,
   });
   el.dataset.mgAtt = 'file';
@@ -163,7 +164,8 @@ function rulesRow(entry: Entry, move: CheckupRuleMove): HTMLElement {
   const names = move.tools.map(item => t('migrate.rules.check.tool', { tool: ruleToolName(item.tool), n: String(item.count) })).join(', ');
   const parts: string[] = [];
   if (conditional > 0) parts.push(t('migrate.rules.check.cond', { a: String(always), c: String(conditional) }));
-  if (move.bridge > 0) parts.push(t('migrate.rules.check.bridge'));
+  // The personal-rule sentence already says what to do, so the bridge notice shows only without it.
+  if (move.bridge > 0 && move.user <= 0) parts.push(t('migrate.rules.check.bridge'));
   if (move.user > 0) parts.push(t('migrate.rules.check.user', { n: String(move.user) }));
   if (lockedNow) parts.push(t('migrate.rules.check.remote'));
   const btn = lockedNow ? null : button(t('migrate.rules.check.button'));
@@ -214,7 +216,7 @@ function memoryRow(entry: Entry, move: CheckupMemoryMove): HTMLElement | null {
     names,
     desc: joinText(...parts),
     chips: [],
-    ...(bare ? {} : { tag: need ? tag(t('migrate.check.tag.need'), 'is-need') : tag(t('migrate.mem.check.tagInUse'), 'is-ok') }),
+    ...(need ? { tag: tag(t('migrate.check.tag.need'), 'is-need') } : {}),
     button: btn,
   });
   el.dataset.mgAtt = 'memory';
@@ -233,7 +235,7 @@ function engineRow(item: CheckupEngineRules): HTMLElement | null {
   const base = { kind: t('migrate.check.kind.rule'), chips: [] as HTMLElement[], button: null };
   let el: HTMLElement;
   if (item.verdict === 'reads') return null;
-  if (item.verdict === 'unread') el = attEl({ ...base, what: t('migrate.check.engine.unread', { engine: label }), desc: t('migrate.check.engine.unreadDesc'), tag: tag(t('migrate.check.tag.need'), 'is-need') });
+  if (item.verdict === 'unread') el = attEl({ ...base, what: t('migrate.check.engine.unread', { engine: label }), desc: '', tag: tag(t('migrate.check.tag.need'), 'is-need') });
   else if (item.verdict === 'unknown') el = attEl({ ...base, what: t('migrate.check.engine.unknown', { engine: label }), desc: t('migrate.check.engine.unknownDesc'), tag: tag(t('migrate.check.tag.unknown')) });
   else el = attEl({ ...base, what: t('migrate.check.engine.noneOne', { engine: label }), desc: '', tag: tag(t('migrate.check.tag.none')) });
   el.dataset.mgAtt = 'engine';
@@ -246,12 +248,11 @@ function mcpRow(entry: Entry, view: MigrateCheckupView, line: CheckupMcpLine): H
   const switchable = (line.engine === 'claude' || line.engine === 'codex') && (line.verdict === 'used' || line.verdict === 'off');
   let what: string;
   let desc: string;
-  let mark: HTMLElement;
+  let mark: HTMLElement | null;
   if (line.verdict === 'used') {
     what = t('migrate.check.mcp.used', { n });
-    // Only Claude gets claude.ai connection and plugin guidance. Codex and OpenCode show configuration file counts only
-    desc = joinText(line.engine === 'claude' ? t('migrate.check.mcp.usedDesc') : t('migrate.check.mcp.usedDescPlain'), extra);
-    mark = tag(t('migrate.check.tag.used'), 'is-ok');
+    desc = extra;
+    mark = null;
   } else if (line.verdict === 'off') {
     what = t('migrate.check.mcp.off', { n });
     desc = joinText(t('migrate.check.mcp.offDesc'), extra);
@@ -276,7 +277,7 @@ function mcpRow(entry: Entry, view: MigrateCheckupView, line: CheckupMcpLine): H
   const switchBtn = switchable && !lockedNow ? button(line.verdict === 'used' ? t('migrate.check.mcp.disable') : t('migrate.check.mcp.enable')) : null;
   const importBtn = importable && !lockedNow ? button(t('migrate.check.mcp.import')) : null;
   const el = attEl({
-    kind: t('migrate.check.kind.mcp'), what, desc, chips: [chip(line.engine)], tag: mark,
+    kind: t('migrate.check.kind.mcp'), what, desc, chips: [chip(line.engine)], ...(mark ? { tag: mark } : {}),
     button: switchBtn ?? importBtn, ...(switchBtn && importBtn ? { buttons: [importBtn] } : {}),
   });
   el.dataset.mgAtt = 'mcp';
@@ -356,12 +357,12 @@ function mcpOtherRow(entry: Entry, line: CheckupMcpOther): HTMLElement {
 }
 
 const EXT_TAG = {
-  used: { key: 'migrate.check.tag.used', kind: 'is-ok' },
-  only: { key: 'migrate.check.tag.only', kind: 'is-ok' },
+  used: null,
+  only: null,
   off: { key: 'migrate.check.tag.off', kind: '' },
   unknown: { key: 'migrate.check.tag.unknown', kind: '' },
   unread: { key: 'migrate.check.tag.unread', kind: '' },
-} as const satisfies Record<CheckupExtVerdict, { key: string; kind: string }>;
+} as const satisfies Record<CheckupExtVerdict, { key: string; kind: string } | null>;
 
 const EXT_NAME = {
   skill: 'migrate.check.ext.name.skill',
@@ -433,7 +434,7 @@ function extRow(entry: Entry, view: MigrateCheckupView, line: CheckupExtLine): H
     names: extNames(line),
     desc: extDesc(line, extra, register),
     chips: readers.map(item => chip(item.engine)),
-    tag: tag(t(verdict.key), verdict.kind),
+    ...(verdict ? { tag: tag(t(verdict.key), verdict.kind) } : {}),
     button: btn,
   });
   el.dataset.mgAtt = 'ext';
@@ -477,13 +478,9 @@ function readyRows(entry: Entry, view: MigrateCheckupView): HTMLElement[] {
   // Older responses may omit mcpOther
   for (const line of (view.mcpOther as CheckupMcpOther[] | undefined) ?? []) rows.push(mcpOtherRow(entry, line));
   for (const line of view.extras) rows.push(extRow(entry, view, line));
-  if (!view.extras.length) {
-    const el = attEl({ kind: t('migrate.check.ext.kind.other'), what: t('migrate.check.ext.none'), desc: '', chips: [], tag: tag(t('migrate.check.tag.none')), button: null });
-    el.dataset.mgAtt = 'engine';
-    rows.push(el);
-  }
   if (view.extrasMore > 0) rows.push(node('p', 'mg-line', t('migrate.check.ext.more', { n: String(view.extrasMore) })));
-  rows.push(node('p', 'mg-line', t('migrate.check.ext.note')));
+  // A confirmed empty result still needs one row under the heading.
+  if (!rows.length) rows.push(node('p', 'mg-line', t('migrate.check.tag.none')));
   return rows;
 }
 

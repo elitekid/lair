@@ -41,6 +41,26 @@ const openSettingsPage = (page, ready) => [
   { name: `${page} 쪽 보임`, wait: ready },
 ];
 
+const openRouteGuide = [
+  ...openSettingsPage('remote', '#more-remote-route-all > summary'),
+  { name: '연결 방식 안내 펼치기', run: ctx => ctx.evaluate(`document.getElementById('more-remote-route-all').open = true`) },
+  { name: '주소 설정 보임', wait: '#more-remote-route-all[open] #remote-route-card' },
+  { name: '경로 선택 보임', wait: '#remote-route-pick' },
+];
+
+// Mask secrets across redraws, including the invitation in step three and Cloudflare tokens.
+const showRouteSteps = {
+  name: '비밀값 가리고 경로 안내로 스크롤',
+  run: ctx => ctx.evaluate(`(() => {
+    const mask = document.getElementById('scene-remote-mask') ?? document.createElement('style');
+    mask.id = 'scene-remote-mask';
+    mask.textContent = '#settings-panel [data-page="remote"] :is([data-secret], #remote-pair-slot, #row-remote-wizard-pairing, input[type="password"]) { visibility: hidden !important; }';
+    document.head.append(mask);
+    document.getElementById('remote-route-pick').scrollIntoView({ block: 'start' });
+    return true;
+  })()`),
+};
+
 export const SCENES = {
   main: {
     desc: '빈 새 대화 한 칸 기본 화면(+ 메뉴의 첫 항목 새 대화)',
@@ -113,22 +133,21 @@ export const SCENES = {
       { name: '터널 연결됨', run: ctx => waitAsync(ctx,
         `window.lair.remote.cloudflare({ kind: 'status' }).then(r => ({ ok: r?.status?.run?.state === 'ready', note: (r?.status?.run?.state ?? '?') + '/' + (r?.status?.run?.code ?? '') }))`,
         'Cloudflare 실행 ready', 45000) },
-      ...openSettingsPage('remote', '#remote-route-card'),
-      { name: '마법사가 Cloudflare 를 먼저 보임', waitExpr: `document.getElementById('remote-wizard-pick-cloudflare')?.getAttribute('aria-checked') === 'true'` },
+      ...openRouteGuide,
+      { name: '저장된 Cloudflare 경로가 먼저 보임', waitExpr: `document.getElementById('remote-route-pick-cloudflare')?.getAttribute('aria-checked') === 'true'` },
       { name: '단계 다 완료', waitExpr: `document.getElementById('row-remote-wizard-pairing')` },
-      // Hide the sensitive connection link and QR code before capture.
-      { name: '링크 가리고 단계로 스크롤', run: ctx => ctx.evaluate(`(() => { document.getElementById('row-remote-wizard-pairing').style.visibility = 'hidden'; document.getElementById('remote-wizard-pick').scrollIntoView({ block: 'start' }); return true; })()`) },
+      showRouteSteps,
     ],
     clip: '#settings-panel',
   },
 
   'remote-tailscale': {
-    desc: '받는 쪽: 설정 › 원격의 다른 기기에서 쓰기 마법사에서 Tailscale 을 고른 화면(상태 읽기 최대 20초). 로그인·승인 단계 상자는 그 상태일 때 여기 펼쳐진다',
+    desc: '받는 쪽: 설정 › 다른 기기에서 쓰기 › 경로 안내에서 Tailscale 을 고른 화면(상태 읽기 최대 20초). 로그인·승인 단계 상자는 그 상태일 때 여기 펼쳐진다',
     steps: [
-      ...openSettingsPage('remote', '#remote-route-card'),
-      { name: 'Tailscale 고르기', run: ctx => ctx.evaluate(`(() => { document.getElementById('remote-wizard-pick-tailscale').click(); return true; })()`) },
-      { name: 'Tailscale 상태 읽음', waitExpr: `(() => { const row = document.getElementById('row-remote-ts-serve'); return !!row && !row.querySelector('[data-role="ts-serve-reread"]')?.disabled; })()`, timeout: 20000 },
-      { name: '마법사로 스크롤', run: ctx => ctx.evaluate(`(() => { const pairing = document.getElementById('row-remote-wizard-pairing'); if (pairing) pairing.style.visibility = 'hidden'; document.getElementById('remote-wizard-pick').scrollIntoView({ block: 'start' }); return true; })()`) },
+      ...openRouteGuide,
+      { name: 'Tailscale 고르기', run: ctx => ctx.evaluate(`(() => { document.getElementById('remote-route-pick-tailscale').click(); return true; })()`) },
+      { name: 'Tailscale 상태 읽음', waitExpr: `(() => { const row = document.getElementById('row-remote-ts-serve'); return document.getElementById('remote-route-pick-tailscale')?.getAttribute('aria-checked') === 'true' && row?.querySelector('[data-role="ts-serve-reread"]')?.disabled === false; })()`, timeout: 20000 },
+      showRouteSteps,
     ],
     clip: '#settings-panel',
   },
