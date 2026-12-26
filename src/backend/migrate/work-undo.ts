@@ -95,14 +95,19 @@ function undoRecord(item: MigrateItemRow): Record<string, unknown> {
   return typeof item.undo === 'object' && item.undo !== null && !Array.isArray(item.undo) ? item.undo as Record<string, unknown> : {};
 }
 
+/** Ledger kinds as the native item bytes number them; other kinds are 0. */
+const KINDS: ReadonlyMap<string, number> = new Map([['memory', 1], ['mcp', 2], ['thread', 3], ['project', 4], ['rule-file', 5], ['common-rule', 6]]);
+
 /** Items this run created and has not undone, in the order they are handled. A run leaves out items recorded as gone. */
 function selectItems(items: MigrateItemRow[], preview: boolean) {
-  const picked = migrateNative().wuSelect(items.map(item => {
+  const rows = new Uint8Array(items.length);
+  items.forEach((item, index) => {
     const record = undoRecord(item);
-    return { kind: item.kind, created: record.created === true, undone: record.undoneAt !== undefined, gone: record.skipped === 'gone' };
-  }), preview);
+    rows[index] = (KINDS.get(item.kind) ?? 0) * 8 + (record.created === true ? 1 : 0) + (record.undoneAt !== undefined ? 2 : 0) + (record.skipped === 'gone' ? 4 : 0);
+  });
+  const picked = migrateNative().wuSelect(rows, preview);
   const at = (index: number): MigrateItemRow => items[index] as MigrateItemRow;
-  return { ordered: picked.ordered.map(at), ruleItems: picked.rules.map(at), chosen: new Set([...picked.ordered, ...picked.rules]) };
+  return { ordered: picked.ordered.map(at), ruleItems: picked.rules.map(at) };
 }
 
 /** Reason codes in the order of the native judgment numbers. */
@@ -112,16 +117,19 @@ const CODES: ReadonlyArray<MigrateUndoCode | undefined> = [
   'project-rules', 'project-changed', 'project-linked',
 ];
 
-/** Read the facts the native judgment asks for until it decides. */
-function decide(kind: number, fact: (stage: number) => boolean | number, taken = false): MigrateUndoCode | undefined {
-  const native = migrateNative();
-  let step = native.wuJudge(kind, 0, taken ? 1 : 0);
-  while (step > 0) step = native.wuJudge(kind, step, Number(fact(step)));
-  return CODES[-step];
+/** The native checks of each kind, read once. */
+const checks: Array<ReturnType<ReturnType<typeof migrateNative>['wuChecks']> | undefined> = [];
+
+/** Read the facts in the order of the native checks until one keeps the item. */
+function decide(kind: number, fact: (check: number) => boolean, taken = false): MigrateUndoCode | undefined {
+  for (const check of (checks[kind] ??= migrateNative().wuChecks(kind))) {
+    if ((check.fact === 0 ? taken : fact(check.fact)) === check.fails) return CODES[check.code];
+  }
+  return undefined;
 }
 
 /** The same judgment where a failed read means the state is unknown. */
-function judged(kind: number, fact: (stage: number) => boolean | number, taken: boolean): MigrateUndoCode | undefined {
+function judged(kind: number, fact: (check: number) => boolean, taken: boolean): MigrateUndoCode | undefined {
   try { return decide(kind, fact, taken); } catch { return 'unknown'; }
 }
 
@@ -173,6 +181,7 @@ export function judgeThread(item: MigrateItemRow, ctx: UndoCtx, taken = false): 
   let session: Session | undefined;
   let thread = '';
   let folder = '';
+  let fields = 0;
   return judged(0, stage => {
     if (stage === 1) { session = item.targetRef ? deps.session(item.targetRef) : undefined; return session !== undefined; }
     const found = session as Session;
@@ -181,30 +190,30 @@ export function judgeThread(item: MigrateItemRow, ctx: UndoCtx, taken = false): 
     if (stage === 3) return found.turns.some(turn => !turn.imported || turn.status !== 'completed');
     if (stage === 4) return deps.store.readDraft(found.id).text.trim() !== '';
     if (stage === 5) {
-      let fields = 0;
       for (const [key, value] of Object.entries(found)) {
         if (THREAD_ALLOWED.has(key) || emptyValue(value)) continue;
         fields |= key === 'pendingAttachments' || key === 'excludedScenes' ? 1 : 2;
       }
-      return fields;
+      return (fields & 1) !== 0;
     }
+    if (stage === 6) return (fields & 2) !== 0;
     // Without a baseline, keep the item because edits cannot be detected.
-    if (stage === 6) { const baseline = undoRecord(item).baseline; return isRecord(baseline) && JSON.stringify(baseline) === JSON.stringify(threadBaseline(found)); }
-    if (stage === 7) {
+    if (stage === 7) { const baseline = undoRecord(item).baseline; return isRecord(baseline) && JSON.stringify(baseline) === JSON.stringify(threadBaseline(found)); }
+    if (stage === 8) {
       const split = item.sourceRef.indexOf('\n');
       thread = split < 0 ? '' : item.sourceRef.slice(split + 1);
       folder = typeof item.detail.folder === 'string' ? item.detail.folder : '';
       return thread !== '' && folder !== '';
     }
     // Conversations with importedAt before run start belong to an earlier operation.
-    if (stage === 8) { const origin = found.externalThread; return origin !== undefined && origin.thread === thread && !(origin.importedAt < ctx.startedAt); }
-    if (stage === 9) return samePath(found.projectPath, folder);
-    if (stage === 10) {
+    if (stage === 9) { const origin = found.externalThread; return origin !== undefined && origin.thread === thread && !(origin.importedAt < ctx.startedAt); }
+    if (stage === 10) return samePath(found.projectPath, folder);
+    if (stage === 11) {
       const slots = Object.values(found.engineThreads ?? {});
       const slot = slots[0];
       return slots.length === 1 && slot !== undefined && slot.threadId === thread && slot.lastTurnId === found.turns.at(-1)?.id;
     }
-    if (stage === 11) return ctx.sessionRefs.has(found.id) || ctx.scheduleRefs.has(found.id);
+    if (stage === 12) return ctx.sessionRefs.has(found.id) || ctx.scheduleRefs.has(found.id);
     return deps.store.commonMemory.listSession(found.id).length > 0;
   }, taken);
 }
@@ -250,7 +259,7 @@ export function judgeProject(item: MigrateItemRow, ctx: UndoCtx, willGo: Readonl
   const { deps } = ctx;
   let project: Project | undefined;
   let scope: ReturnType<typeof relocateScope> | undefined;
-  let rules = 0;
+  let rules: ReturnType<typeof projectRulesState>;
   return judged(3, stage => {
     if (stage === 1) { project = item.targetRef ? deps.project(item.targetRef) : undefined; return project !== undefined; }
     const found = project as Project;
@@ -258,7 +267,7 @@ export function judgeProject(item: MigrateItemRow, ctx: UndoCtx, willGo: Readonl
     if (stage === 3) { scope = relocateScope(deps.relocate, found, found.path); return scope.sessionIds.some(id => !willGo.has(id)); }
     if (stage === 4) return deps.store.readProjectSources(found.id).length > 0;
     if (stage === 5) return Boolean(found.folders?.length);
-    if (stage === 6) { const state = projectRulesState(found); rules = state === 'rules' ? 1 : state === 'unknown' ? 2 : 0; return rules; }
+    if (stage === 6) { rules = projectRulesState(found); return rules === 'rules'; }
     if (stage === 7) {
       const registered = undoRecord(item).path;
       return foreignField(found, PROJECT_ALLOWED) !== undefined || found.name !== deps.projectName(found.path)
@@ -275,7 +284,7 @@ export function judgeProject(item: MigrateItemRow, ctx: UndoCtx, willGo: Readonl
         || (settings.mcpServers ?? []).some(server => server.scope.kind === 'project' && server.scope.projectId === found.id)
         || (settings.lairCustomSkills ?? []).some(skill => skill.projectId === found.id);
     }
-    return rules;
+    return rules === 'unknown';
   }, taken);
 }
 
@@ -354,7 +363,7 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
       if (kept) return pageOf(base, kept, offset);
       cached = undefined;
       const items = ledger.undoItems(runId);
-      const { ordered, ruleItems, chosen } = selectItems(items, true);
+      const { ordered, ruleItems } = selectItems(items, true);
       const verdicts = new Map<number, MigrateUndoCode | undefined>();
       const willGo = new Set<string>();
       const passed = new Set<string>();
@@ -379,20 +388,23 @@ export function createWorkUndo(deps: WorkUndoDeps, lock: { busy(): boolean }) {
         for (const [seq, code] of await rulesUndo.judge(ruleItems)) verdicts.set(seq, code);
         if (disposed) return { ...base, refused: 'busy' };
       }
-      // Rows keep the ledger order, skipped ones listed before undoable ones.
-      const listed = items.filter((_, index) => chosen.has(index));
-      const rows = listed.map((item): MigrateUndoPreviewItem => {
+      // Every selected item has a verdict. Rows keep the ledger order, skipped ones listed before undoable ones.
+      const rows: MigrateUndoPreviewItem[] = [];
+      for (const item of items) {
+        if (!verdicts.has(item.seq)) continue;
         const code = verdicts.get(item.seq);
         const kind = item.kind === 'mcp' ? 'mcp' : item.kind === 'thread' ? 'thread' : item.kind === 'rule-file' ? 'rule-file' : item.kind === 'common-rule' ? 'common-rule' : item.kind === 'memory' ? 'memory' : 'project';
         const engine = ENGINE_IMPORT_ENGINES.find(candidate => candidate === text(item.detail.engine));
         const title = text(item.detail.title);
-        return {
+        rows.push({
           seq: item.seq, kind, folder: text(item.detail.folder) ?? '', ...(title ? { title } : {}),
           ...(engine ? { engine } : {}),
           verdict: code ? 'skip' : 'undo', ...(code ? { code } : {}),
-        };
-      });
-      const sorted = migrateNative().wuPreviewOrder(rows.map(row => ({ kind: row.kind, skip: row.verdict === 'skip' })));
+        });
+      }
+      const marks = new Uint8Array(rows.length);
+      rows.forEach((row, index) => { marks[index] = (KINDS.get(row.kind) ?? 0) * 2 + (row.verdict === 'skip' ? 1 : 0); });
+      const sorted = migrateNative().wuPreviewOrder(marks);
       const count = (values: number[]): MigrateUndoPreview['undo'] => ({ projects: values[0] ?? 0, threads: values[1] ?? 0, mcps: values[2] ?? 0, rules: values[3] ?? 0, memories: values[4] ?? 0 });
       const all = sorted.order.map(index => rows[index] as MigrateUndoPreviewItem);
       const fresh = { runId, undo: count(sorted.undo), skip: count(sorted.skip), alreadyKept: ledger.alreadyProjects(runId), rows: all };

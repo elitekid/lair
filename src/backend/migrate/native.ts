@@ -120,7 +120,6 @@ export interface NativeUndoItem {
 }
 export interface NativeUndoAction { op: number; item: number; hash: string; code: string; mark: number; undoing: boolean; undone: number; skipped: number }
 export interface NativeUndoRules { readonly __wuRules: unique symbol }
-export interface NativeUndoRow { kind: string; created: boolean; undone: boolean; gone: boolean }
 
 interface Native {
   PruvCancel: new () => Stop;
@@ -153,9 +152,9 @@ interface Native {
   wuRulesNext(state: NativeUndoRules, status: number, revision: number, hash: string, matches: boolean): NativeUndoAction;
   wuRulesVerdicts(state: NativeUndoRules): Array<{ seq: number; code: string }>;
   wuOutside(now: string, before: string): number;
-  wuSelect(rows: NativeUndoRow[], preview: boolean): { ordered: number[]; rules: number[] };
-  wuPreviewOrder(rows: Array<{ kind: string; skip: boolean }>): { order: number[]; undo: number[]; skip: number[] };
-  wuJudge(kind: number, stage: number, answer: number): number;
+  wuSelect(rows: Uint8Array, preview: boolean): { ordered: number[]; rules: number[] };
+  wuPreviewOrder(rows: Uint8Array): { order: number[]; undo: number[]; skip: number[] };
+  wuChecks(kind: number): Array<{ fact: number; fails: boolean; code: number }>;
 }
 
 export const migrateNative = () => checkpoints() as unknown as Native;
