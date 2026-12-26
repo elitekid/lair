@@ -50,12 +50,13 @@ const AGY_TOOL_LABEL: Record<string, WireKey> = {
 };
 const AGY_BROWSER_TOOL = /^(?:browser_|capture_browser_|click_browser_|execute_browser_|list_browser_|open_browser_|read_browser_)/;
 
-type AgyActivity = Pick<Activity, 'kind' | 'action' | 'title' | 'titleI18n' | 'detail'>;
+type AgyActivity = Pick<Activity, 'kind' | 'action' | 'title' | 'titleCut' | 'titleI18n' | 'detail'>;
 const labelled = (titleI18n: WireText): Pick<Activity, 'title' | 'titleI18n'> => ({ title: wireKo(titleI18n), titleI18n });
 
 /** agy's step checklist, shown as the plan row of other engines. */
 function agyPlan(steps: unknown): AgyActivity {
-  const list = (Array.isArray(steps) ? steps : []) as Array<{ status?: unknown; title?: unknown } | null>;
+  // Leave out skipped steps so a finished request does not list them as remaining.
+  const list = ((Array.isArray(steps) ? steps : []) as Array<{ status?: unknown; title?: unknown } | null>).filter(step => step?.status !== 'skipped');
   if (!list.length) return { kind: 'plan', ...labelled(wire('wireWork.activity.acp.plan')) };
   const done = list.filter(step => step?.status === 'done').length;
   const mark = (status: unknown) => status === 'done' ? '[x]' : status === 'in_progress' ? '[>]' : '[ ]';
@@ -67,6 +68,9 @@ function agyPlan(steps: unknown): AgyActivity {
 export function agyToolActivity(name: string, target = '', steps?: unknown): AgyActivity {
   if (name === 'update_steps') return agyPlan(steps);
   const shape = AGY_TOOL_SHAPE[name];
+  // The parser ends a cut target with an ellipsis.
+  if (shape?.kind === 'command') return { ...shape, title: target, titleCut: target.endsWith('…') };
+  if (shape?.kind === 'agent' && !target) return { ...shape, ...labelled(wire('wireWork.activity.agyTool.subagent')) };
   if (shape) return { ...shape, title: target };
   const label = AGY_BROWSER_TOOL.test(name) ? 'wireWork.activity.agyTool.browser' : AGY_TOOL_LABEL[name];
   return label ? { kind: 'tool', ...labelled(wire(label)) } : { kind: 'tool', title: target ? `${name} ${target}` : name };

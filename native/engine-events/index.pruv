@@ -1590,7 +1590,10 @@ fn target_line(t:str) -> String ! alloc {
   let end:i64=find_byte(b,10,l,h);
   let k:i64=prefix(subview(b,l,end),200);
   let span:ref [u8]=subview(b,l,l+k);
-  return string_from_utf8_lossy(span);
+  let mut line:String=string_from_utf8_lossy(span);
+  // Mark a cut value: a longer line or more lines followed.
+  if l+k<h && len(line)<1099511627000 { line=string_push_str(move line,"…"); }
+  return move line;
 }
 fn agy_target(a:[u8],params:i64,mcp:bool) -> String ! alloc
 {
