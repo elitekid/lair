@@ -62,7 +62,7 @@ export interface NativeMemoryCandidate {
   group: number; usedBy: string; usedUnknown: string; hidden: boolean; link: boolean; inProject: boolean;
 }
 export interface NativeMemoryRow {
-  done: boolean; paths: string[]; candidates: NativeMemoryCandidate[]; scopes: Array<{ project: string; name: string; used: number }>;
+  candidates: NativeMemoryCandidate[]; scopes: Array<{ project: string; name: string; used: number }>;
   tools: Array<{ tool: string; count: number; ready: number; inUse: number }>; pending: number; inUse: number;
   windsurf: boolean; problems: number; truncated: boolean; dropped: number;
 }
@@ -142,6 +142,7 @@ interface Native {
   memoryBases(flag: Stop, folder: string, home: string, platform: number, depth: number): Promise<{ bases: string[]; repo: number }>;
   memoryFacts(flag: Stop, claudeHome: string, codexHome: string, home: string, forced: string, limit: number): Promise<{ claude: number; codex: number; autoDir: string }>;
   omMemoryNew(ask: NativeMemoryAsk): NativeMemory;
+  wmPlan(state: NativeMemory, flag: Stop): Promise<string[]>;
   wmRow(state: NativeMemory, flag: Stop, sensitive: boolean[], ask: NativeMemoryCandidateAsk): Promise<NativeMemoryRow>;
   wmScopes(ask: NativeMemoryCandidateAsk): NativeMemoryRow['scopes'];
   wmPaste(app: string, text: string, pasteLimit: number, ask: NativeMemoryCandidateAsk): NativeMemoryRow;

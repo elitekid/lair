@@ -134,8 +134,9 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
     const collect = await startToolMemories(input, facts);
     const projectId = deps.projectIdOfPath(line.folder);
     const ask = askOf(line.engines.map(entry => entry.engine), facts, projectId);
-    let row = await native.wmRow(collect.state, collect.flag, [], ask);
-    while (!row.done) row = await native.wmRow(collect.state, collect.flag, row.paths.map(path => input.sensitive(path)), ask);
+    // The plan runs without the memory list, which only the reading call needs.
+    const paths = await native.wmPlan(collect.state, collect.flag);
+    const row = await native.wmRow(collect.state, collect.flag, paths.map(path => input.sensitive(path)), ask);
     return {
       candidates: row.candidates.map(candidateOf), guides: row.windsurf ? [{ tool: 'windsurf', reason: 'unreadable-format' }] : [],
       problems: row.problems, truncated: row.truncated, ...(projectId ? { projectId } : {}),
@@ -179,7 +180,8 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
     });
     const state = native.wmApplyNew(picked.map(({ item, candidate, text, projectId }) => ({
       key: item.key, found: candidate !== undefined, hasText: text !== undefined, text: text ?? '', project: item.scope === 'project',
-      owner: projectId ?? '', confirm: item.confirmSensitive === true, sensitive: text !== undefined && sensitiveReason(text) !== undefined,
+      owner: projectId ?? '', confirm: item.confirmSensitive === true, // The native check refuses long text first; the patterns are slow on it.
+      sensitive: text !== undefined && memoryChars(text) <= SHORT_MEMORY_LIMIT && sensitiveReason(text) !== undefined,
     })), [...deps.projects()].map(project => project.id), SHORT_MEMORY_LIMIT);
     let runId = '';
     let action = native.wmApplyNext(state, 0, '');

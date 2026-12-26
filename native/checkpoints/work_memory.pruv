@@ -19,9 +19,9 @@ pub struct WmCandidate {
 }
 pub struct WmScope { project: String, name: String, used: i64 }
 pub struct WmTool { tool: String, count: i64, ready: i64, in_use: i64 }
-// done is false while paths wait for sensitive judgments. scopes starts with the global one.
+// scopes starts with the global one.
 pub struct WmRow {
-  done: bool, paths: Vec<String>, candidates: Vec<WmCandidate>, scopes: Vec<WmScope>, tools: Vec<WmTool>,
+  candidates: Vec<WmCandidate>, scopes: Vec<WmScope>, tools: Vec<WmTool>,
   pending: i64, in_use: i64, windsurf: bool, problems: i64, truncated: bool, dropped: i64
 }
 
@@ -29,7 +29,7 @@ struct WmSnapshot { seen: HashMap<String, bool>, used: HashMap<String, i64> }
 
 fn wm_empty() -> WmRow ! alloc {
   return WmRow {
-    done: true, paths: vec_new::<String>(), candidates: vec_new::<WmCandidate>(), scopes: vec_new::<WmScope>(),
+    candidates: vec_new::<WmCandidate>(), scopes: vec_new::<WmScope>(),
     tools: vec_new::<WmTool>(), pending: 0, in_use: 0, windsurf: false, problems: 0, truncated: false, dropped: 0
   };
 }
@@ -209,17 +209,15 @@ fn wm_tally(inout tools: Vec<WmTool>, tool: str, in_use: bool) -> () ! alloc {
   tools = move out;
 }
 
-// Read the collected files into up to limit candidates. Call again with judgments while done is false.
+// Plan the folders to read. Returns the paths whose sensitive judgments wm_row needs.
+pub fn wm_plan(inout s: OmCollector, flag: Stop) -> Vec<String> ! fs, alloc {
+  return om_memory_plan(inout s,flag);
+}
+
+// Read the planned files (wm_plan) into up to limit candidates, with one judgment per planned path.
 pub fn wm_row(inout s: OmCollector, flag: Stop, sensitive: Vec<bool>, ask: WmAsk) -> WmRow ! fs, alloc {
   let step: OmStep = om_memory_step(inout s,flag,sensitive);
   let mut row: WmRow = wm_empty();
-  if !step.done {
-    row.done = false;
-    for i in 0..len(step.paths) {
-      if len(row.paths) < MAX_LEN { row.paths = vec_push::<String>(move row.paths,string_from(vec_get::<String>(step.paths,i))); }
-    }
-    return move row;
-  }
   let snap: WmSnapshot = wm_snapshot(ask.memories);
   row.scopes = wm_scope_list(snap,ask.projects);
   row.windsurf = step.windsurf;

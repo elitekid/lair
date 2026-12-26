@@ -488,13 +488,13 @@ pub struct OmCollector {
   folder: String, home: String, platform: i64, claude_home: String, codex_home: String, auto_dir: String,
   claude_names: Vec<String>, name_prefix: i64, qwen_home: String, qwen_runtime: String, qwen_names: Vec<String>,
   repo_bases: Vec<String>, file_limit: i64, tool_limit: i64, entry_limit: i64, total_limit: i64,
-  short_limit: i64, item_limit: i64, tasks: Vec<OmTask>, planned: bool, examined: i64, read: i64, more: bool,
+  short_limit: i64, item_limit: i64, tasks: Vec<OmTask>, examined: i64, read: i64, more: bool,
   per_tool: HashMap<String, i64>, seen: HashMap<String, bool>,
   sources: Vec<OmSource>, windsurf: bool, problem_tools: Vec<String>, problem_displays: Vec<String>, problem_codes: Vec<i64>
 }
-// done is false while paths wait for sensitive judgments. problem codes: 1 too-large, 2 not-utf8, 3 unreadable.
+// problem codes: 1 too-large, 2 not-utf8, 3 unreadable.
 pub struct OmStep {
-  done: bool, paths: Vec<String>, sources: Vec<OmSource>, windsurf: bool,
+  sources: Vec<OmSource>, windsurf: bool,
   problem_tools: Vec<String>, problem_displays: Vec<String>, problem_codes: Vec<i64>, more: bool
 }
 
@@ -509,7 +509,7 @@ pub fn om_memory_new(take given: OmAsk) -> OmCollector ! alloc {
     claude_names: move claude_names, name_prefix: ask.name_prefix, qwen_home: string_from(ask.qwen_home),
     qwen_runtime: string_from(ask.qwen_runtime), qwen_names: move qwen_names, repo_bases: move repo_bases,
     file_limit: ask.file_limit, tool_limit: ask.tool_limit, entry_limit: ask.entry_limit, total_limit: ask.total_limit,
-    short_limit: ask.short_limit, item_limit: ask.item_limit, tasks: vec_new::<OmTask>(), planned: false, examined: 0, read: 0, more: false,
+    short_limit: ask.short_limit, item_limit: ask.item_limit, tasks: vec_new::<OmTask>(), examined: 0, read: 0, more: false,
     per_tool: map_new::<String, i64>(), seen: map_new::<String, bool>(),
     sources: vec_new::<OmSource>(), windsurf: false, problem_tools: vec_new::<String>(), problem_displays: vec_new::<String>(), problem_codes: vec_new::<i64>()
   };
@@ -846,20 +846,19 @@ fn om_finish(inout s: OmCollector) -> OmStep ! alloc {
   let tools: Vec<String> = replace(inout s.problem_tools,vec_new::<String>());
   let displays: Vec<String> = replace(inout s.problem_displays,vec_new::<String>());
   let codes: Vec<i64> = replace(inout s.problem_codes,vec_new::<i64>());
-  return OmStep { done: true, paths: vec_new::<String>(), sources: move sources, windsurf: s.windsurf, problem_tools: move tools, problem_displays: move displays, problem_codes: move codes, more: s.more };
+  return OmStep { sources: move sources, windsurf: s.windsurf, problem_tools: move tools, problem_displays: move displays, problem_codes: move codes, more: s.more };
 }
 
-// The first step plans and resolves the folders and may ask for judgments. The next one reads everything.
+// Plan and resolve the folders. Returns the paths whose sensitive judgments the reading step needs.
+pub fn om_memory_plan(inout s: OmCollector, flag: Stop) -> Vec<String> ! fs, alloc {
+  s.tasks = om_plan(s,flag);
+  let mut paths: Vec<String> = vec_new::<String>();
+  om_resolve(inout s,flag,inout paths);
+  return move paths;
+}
+
+// Read everything, with one judgment per path the plan returned.
 pub fn om_memory_step(inout s: OmCollector, flag: Stop, sensitive: Vec<bool>) -> OmStep ! fs, alloc {
-  if !s.planned {
-    s.planned = true;
-    s.tasks = om_plan(s,flag);
-    let mut paths: Vec<String> = vec_new::<String>();
-    om_resolve(inout s,flag,inout paths);
-    if len(paths) > 0 {
-      return OmStep { done: false, paths: move paths, sources: vec_new::<OmSource>(), windsurf: false, problem_tools: vec_new::<String>(), problem_displays: vec_new::<String>(), problem_codes: vec_new::<i64>(), more: false };
-    }
-  }
   let mut codex_done: bool = false;
   for t in 0..len(s.tasks) {
     if cancelled(flag) { break; }
