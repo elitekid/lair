@@ -26,7 +26,7 @@ import { recordGrokConfirmedChannel } from '../grok-engine';
 import { message } from './common';
 import { engineEnabledMap, isEngineOn } from '../../logic/engines';
 import type { AppSettings } from '../store';
-import { createEngineAutoUpdate } from '../engine-auto-update';
+import { createEngineAutoUpdate, reasonKeyOf } from '../engine-auto-update';
 import { checkedLimitsInfo } from '../limits';
 import { bindAcpRunModels } from '../acp/engine';
 import { createCheckSlots } from '../check-slots';
@@ -57,6 +57,12 @@ function notedWire(outcome: InstallResult, reason: WireText): WireText {
   // The engine row picks failures by key prefix and leaves out cancellations.
   const key = reason.key.startsWith('wireEngine.install.fail.cancel') ? 'wireEngine.install.fail.cancelJobFallback' : 'wireEngine.install.fail.jobFallback';
   return wire(key, { text: render('ko'), textEn: render('en'), of: reason.key } as { text: string });
+}
+
+/** A failed update that ran on the job object fallback says so too, also when the installer itself succeeded. */
+function notedUpdate(outcome: InstallResult, note: EngineUpdateNote): EngineUpdateNote {
+  if (note.ok || !outcome.jobFallback) return note;
+  return { ...note, text: noteFallback(outcome, note.text), ...(note.textI18n ? { textI18n: notedWire(outcome, note.textI18n) } : {}) };
 }
 
 /** Render searched locations in Korean and English, strip template prefixes and join with ', '. Return undefined if any fragment fails. */
@@ -611,7 +617,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
           const updateBy = info.source?.update.by;
           const item = view.items[id];
           const reasonCode = item?.code ?? item?.note?.code;
-          const reasonKey = item?.note?.textI18n?.key;
+          const reasonKey = reasonKeyOf(item?.note);
           return {
             engine: id,
             enabled: isEngineOn(id, deps.engineEnabled()),
@@ -792,7 +798,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
             }
           }
         }
-        note = requests.updateResult(id, outcome, before, deps.engineInfo(id), beforeIdentity);
+        note = notedUpdate(outcome, requests.updateResult(id, outcome, before, deps.engineInfo(id), beforeIdentity));
       } finally {
         // Stamp completion once for every outcome, including cancellation and failure, so the UI can identify past results.
         if (note) {
@@ -843,7 +849,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
 
     /** Classify results by installation type and root, semver direction and latest version verification. */
     updateResult(id: EngineId, outcome: InstallResult, before: EngineInfo, after: EngineInfo, beforeIdentity?: string): EngineUpdateNote {
-      if (!outcome.ok) return { ok: false, code: outcome.kind === 'cancel' ? 'cancelled' : 'failed', text: noteFallback(outcome, outcome.detail), ...(outcome.detailI18n ? { textI18n: notedWire(outcome, outcome.detailI18n) } : {}), ...(outcome.command ? { command: outcome.command } : {}) };
+      if (!outcome.ok) return { ok: false, code: outcome.kind === 'cancel' ? 'cancelled' : 'failed', text: outcome.detail, ...(outcome.detailI18n ? { textI18n: outcome.detailI18n } : {}), ...(outcome.command ? { command: outcome.command } : {}) };
       const from = before.versionFull ?? before.version;
       const to = after.versionFull ?? after.version;
       const view = { ...(from ? { from } : {}), ...(to ? { to } : {}) };

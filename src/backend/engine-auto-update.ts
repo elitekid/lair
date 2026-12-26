@@ -22,6 +22,11 @@ const RETRY_MS = 5 * 1000;
  */
 const HELD_KEYS: ReadonlySet<string> = new Set(['wireEngine.update.busy', ...(process.platform === 'win32' ? ['wireEngine.update.permission'] : [])]);
 
+/** The key of a result's reason, also when a fallback note wraps it. */
+export function reasonKeyOf(note: EngineUpdateNote | undefined): string | undefined {
+  return note?.textI18n && String(note.textI18n.args?.of ?? note.textI18n.key);
+}
+
 export interface EngineAutoUpdateDeps {
   /** Saved settings. Treat engines missing from engines as enabled. */
   settings(): { on: boolean; engines: Partial<Record<EngineId, boolean>> };
@@ -223,7 +228,7 @@ export function createEngineAutoUpdate(deps: EngineAutoUpdateDeps) {
       clear(id);
     } else if (note?.code === 'cancelled') {
       clear(id);
-    } else if (note && !note.ok && note.textI18n && HELD_KEYS.has(String(note.textI18n.args?.of ?? note.textI18n.key))) {
+    } else if (note && !note.ok && HELD_KEYS.has(reasonKeyOf(note) ?? '')) {
       // File in use. Retry next cycle without counting a failure.
       setItem(id, { state: 'held', at: deps.now(), note });
     } else fail(id, target, note ? { note } : { code: 'no-result' });

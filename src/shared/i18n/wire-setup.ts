@@ -39,7 +39,7 @@ export const ko = defineKo({
   'wireSetup.codex.wrapperOnly': 'codex 실행 스크립트(.cmd)만 찾았습니다. npm 설치본이 아니면 실행 파일 위치를 알 수 없습니다. LAIR_NEXT_CODEX_BIN에 실제 codex.exe 경로를 지정해 주세요.',
   'wireSetup.codex.notFound': '실행 가능한 codex.exe를 찾지 못했습니다. 시작 안내의 공식 설치 명령으로 Codex를 설치해 주세요.',
   // Installation and update progress
-  'wireSetup.install.jobFallback': '프로세스를 묶어 관리하지 못해 taskkill /T /F 명령으로 관련 프로세스를 모두 종료합니다. 상위 프로세스가 먼저 종료되면 남은 하위 프로세스를 추적할 수 없습니다.',
+  'wireSetup.install.jobFallback': '프로세스를 묶어 관리하지 못해 taskkill 명령으로 관련 프로세스를 모두 종료합니다. 상위 프로세스가 먼저 종료되면 남은 하위 프로세스를 추적할 수 없습니다.',
   'wireSetup.install.outputOmitted': '…(일부 출력 생략)',
   'wireSetup.install.leftover': '정리하지 못한 프로세스가 남아 있습니다.',
   'wireSetup.update.changedBeforeRaise': '업데이트 직전에 설치본이 달라져 여기서 업데이트하지 않았습니다. {text}',
@@ -80,7 +80,7 @@ export const en = defineEn(ko, {
   'wireSetup.codex.appOnly': 'Only the Codex app is installed. Lair uses the Codex command-line tool (CLI), so install it separately with the official install command from the start guide.',
   'wireSetup.codex.wrapperOnly': 'Only the codex command wrapper (.cmd) was found. Unless it\'s an npm install, the executable\'s location can\'t be known. Set LAIR_NEXT_CODEX_BIN to the real codex.exe path.',
   'wireSetup.codex.notFound': 'Couldn\'t find a runnable codex.exe. Install Codex with the official install command from the start guide.',
-  'wireSetup.install.jobFallback': 'Couldn\'t create a job object. Falling back to ending the parent process tree (taskkill /T /F). If the parent exits first, remaining child processes can\'t be tracked.',
+  'wireSetup.install.jobFallback': 'Couldn\'t create a job object. Falling back to ending the parent process tree with taskkill. If the parent exits first, remaining child processes can\'t be tracked.',
   'wireSetup.install.outputOmitted': '…(some output omitted)',
   'wireSetup.install.leftover': 'Some processes couldn\'t be cleaned up and are still running.',
   // Send both messages, {text} for ko and {textEn} for en. Match the ko type because the placeholder check recognizes only one name.
