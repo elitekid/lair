@@ -17,7 +17,7 @@ pub use filesystem::{
     Cancel, CancelScope, Entry, Info, WriteFile, access, cancelled, share_cancel, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
     interrupted, is_windows, join, leave_cancel, lstat, lstat_many, new_cancel, open_read, pread, pread_into,
     basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
-    chmod, same_file, set_mtime, symlink, temp_suffix, write_at,
+    chmod, rename_replace_nosync, same_file, set_mtime, symlink, temp_suffix, write_at,
 };
 // proc_exec (github.pruv) waits on these when a call is canceled.
 #[cfg(unix)]

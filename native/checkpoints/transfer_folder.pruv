@@ -1088,7 +1088,7 @@ pub fn tf_restore_file(work_root: str, undo: str, path: str, backup: str, mtime:
   copy_exclusive(source,temp,inout err);
   if err == 0 && platform != 2 { chmod(temp,mode,inout err); }
   if err == 0 { set_mtime(temp,minimum(maximum(0,mtime),TF_LAST_MTIME),inout err); }
-  if err == 0 { w_rename(temp,path,inout err); }
+  if err == 0 { rename_replace_nosync(temp,path,inout err); }
   let mut ignored: i64 = 0;
   if err != 0 { w_unlink(temp,inout ignored); return 3; }
   w_unlink(source,inout ignored);
@@ -1096,6 +1096,8 @@ pub fn tf_restore_file(work_root: str, undo: str, path: str, backup: str, mtime:
 }
 
 trusted rust fn same_file(a: Info, b: Info) -> bool ensures true = "::pruv_fs::same_file";
+// Undo replaces files without a flush per file, as fs.rename does.
+trusted rust fn rename_replace_nosync(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
 
 // Each letter in the other case, kept when the mapping changes its UTF-16 length.
 fn tf_swap_case(name: str) -> String ! alloc {
