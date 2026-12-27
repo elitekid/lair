@@ -39,7 +39,7 @@ ShowUninstDetails hide
 !define MUI_TEXTCOLOR "17202A"
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Lair 앱을 제거합니다. 대화, 설정, 로그인 정보와 작업 폴더는 삭제하지 않습니다. 진행 중인 작업을 마친 뒤 앱을 종료하십시오."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "대화, 설정, 로그인 정보와 작업 폴더는 삭제하지 않습니다."
 
 Var Dialog
 Var PathEdit
@@ -69,13 +69,16 @@ Var UiKorean
   !insertmacro MUI_PAGE_FUNCTION_FULLWINDOW
   Page custom OptionsCreate OptionsLeave
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW InstallPageStyle
+  ; Page titles say enough, so their subtitles stay empty.
+  !define MUI_PAGE_HEADER_SUBTEXT ""
   ; Installer finish page text, excluded from uninstaller builds.
   !define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "설치 완료"
-  !define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "Lair를 설치했습니다. 시작 메뉴에서 실행할 수 있습니다."
+  !define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "시작 메뉴에서 실행할 수 있습니다."
   !define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "설치하지 못했습니다"
-  !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "설치가 완료되지 않았습니다. 자세히 보기에서 원인을 확인하십시오."
+  !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "자세히 보기에서 원인을 확인하십시오."
   !insertmacro MUI_PAGE_INSTFILES
 !endif
+!define MUI_PAGE_HEADER_SUBTEXT ""
 !insertmacro MUI_UNPAGE_CONFIRM
 ; Clear any installer definitions before setting uninstaller finish page text.
 !ifdef MUI_INSTFILESPAGE_FINISHHEADER_TEXT
@@ -85,7 +88,7 @@ Var UiKorean
 !ifdef MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT
   !undef MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT
 !endif
-!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "Lair를 제거했습니다. 대화, 설정과 작업 폴더는 남아 있습니다."
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "대화, 설정과 작업 폴더는 남아 있습니다."
 !ifdef MUI_INSTFILESPAGE_ABORTHEADER_TEXT
   !undef MUI_INSTFILESPAGE_ABORTHEADER_TEXT
 !endif
@@ -93,7 +96,8 @@ Var UiKorean
 !ifdef MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT
   !undef MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT
 !endif
-!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "제거가 완료되지 않았습니다. 자세히 보기에서 원인을 확인하십시오."
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "자세히 보기에서 원인을 확인하십시오."
+!define MUI_PAGE_HEADER_SUBTEXT ""
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Korean"
 SetFont /LANG=${LANG_KOREAN} "맑은 고딕" 9
@@ -172,16 +176,16 @@ Function ${PREFIX}CheckDir
     StrCpy $0 "이 위치의 기존 설치가 온전하지 않습니다. Windows 설정의 설치된 앱에서 제거한 뒤 다시 설치하십시오. 대화와 설정은 보존됩니다."
     Goto end
   StrCmp $0 "20" 0 +3
-    StrCpy $0 "이 폴더에는 설치할 수 없습니다. 드라이브 전체, 사용자·시스템 폴더, 상대 경로는 선택할 수 없습니다. 전체 경로로 새 폴더나 빈 폴더를 지정하십시오."
+    StrCpy $0 "이 폴더에는 설치할 수 없습니다. 전체 경로로 새 폴더나 빈 폴더를 지정하십시오."
     Goto end
   StrCmp $0 "21" 0 +3
-    StrCpy $0 "선택한 경로에 바로가기·링크(재분석 지점) 폴더가 있어 설치할 수 없습니다. 다른 폴더를 선택하십시오."
+    StrCpy $0 "선택한 경로에 바로가기·링크 폴더가 있어 설치할 수 없습니다. 다른 폴더를 선택하십시오."
     Goto end
   StrCmp $0 "22" 0 +3
     StrCpy $0 "선택한 폴더에 Lair와 관계없는 파일이 있습니다. 비어 있는 폴더나 새 폴더를 선택하십시오."
     Goto end
   StrCmp $0 "23" 0 +3
-    StrCpy $0 "선택한 폴더에 쓸 수 없습니다. 사용자가 쓸 수 있는 다른 폴더나 드라이브를 선택하십시오."
+    StrCpy $0 "선택한 폴더에 쓸 수 없습니다. 다른 폴더를 선택하십시오."
     Goto end
   StrCpy $0 "설치 위치를 확인하지 못했습니다. 다른 폴더를 선택하거나 다시 시도하십시오."
   Goto end
@@ -208,10 +212,10 @@ Function ValidateInstall
   IntCmp $1 ${MAX_INSTDIR_LENGTH} lengthok lengthok
   IfFileExists "$INSTDIR\Uninstall.exe" lengthok
   StrCmp $UiKorean "1" 0 lengthen
-    StrCpy $0 "설치 경로가 너무 깁니다. 지금 $1자이고 ${MAX_INSTDIR_LENGTH}자까지 설치할 수 있습니다. 더 짧은 폴더를 선택하십시오. 파일은 만들지 않았습니다."
+    StrCpy $0 "설치 경로가 너무 깁니다. 지금 $1자이고 ${MAX_INSTDIR_LENGTH}자까지 설치할 수 있습니다. 더 짧은 폴더를 선택하십시오."
     Goto done
   lengthen:
-  StrCpy $0 "The install path is too long: $1 characters, and the limit is ${MAX_INSTDIR_LENGTH}. Choose a shorter folder. No files were created."
+  StrCpy $0 "The install path is too long: $1 characters, and the limit is ${MAX_INSTDIR_LENGTH}. Choose a shorter folder."
   Goto done
   lengthok:
   Push "install"
@@ -789,6 +793,8 @@ Function .onInstFailed
 FunctionEnd
 
 Section "Lair 앱과 시작 메뉴" AppSection
+  ; Keep file names and "done" in the details list, off the progress screen.
+  SetDetailsPrint listonly
   ; Run the same path validation before writing for both /D and interactive installs.
   Call ValidateInstall
   StrCmp $0 "" +5
@@ -1068,6 +1074,7 @@ Function un.RemoveCliPath
 FunctionEnd
 
 Section "Uninstall"
+  SetDetailsPrint listonly
   Call un.RequireStopped
   ; Check this installation's directory marker and link status before deleting anything.
   Push "uninstall"
