@@ -197,10 +197,12 @@ async function findClaudePaths(drafts: Draft[], cwd: string, signal: AbortSignal
   if (!asks.length) return;
   const api = agentTools();
   const stop = new api.PruvCancel();
-  const cancel = () => stop.cancel();
+  // Reject on the abort itself. Waiting for the worker thread to hand the answer back would cancel later than before.
+  let cancel = () => {};
+  const aborted = new Promise<never>((_, fail) => { cancel = () => { stop.cancel(); fail(signal.reason); }; });
   signal.addEventListener('abort', cancel, { once: true });
   let paths: string[];
-  try { paths = await api.skillPaths(stop, resolve(cwd), asks); } finally { signal.removeEventListener('abort', cancel); }
+  try { paths = await Promise.race([api.skillPaths(stop, resolve(cwd), asks), aborted]); } finally { signal.removeEventListener('abort', cancel); }
   signal.throwIfAborted();
   paths.forEach((path, index) => { if (path) found[index].path = path; });
 }
