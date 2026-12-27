@@ -124,7 +124,8 @@ export async function startNodeTerminalHost(options: {
   engineExited?(sessionId: string, run: number): void;
 }): Promise<NodeTerminalHost> {
   const bootSecret = randomBytes(32).toString('hex');
-  const socketPath = join(options.dataDirectory, 'private', `terminal-out-${options.bootEpoch}.sock`);
+  // Keep the name no longer than manage.sock so a data folder the server accepts also fits this socket within the OS path limit.
+  const socketPath = join(options.dataDirectory, 'private', `t${options.bootEpoch.toString(36).slice(-5)}.sock`);
   const childPath = join(serverDistDir(), 'server', 'terminal-child.cjs');
   const modelWorkerPath = join(serverDistDir(), 'server', 'model-worker.cjs');
   const detected = detectShells();

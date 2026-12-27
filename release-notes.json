@@ -13,6 +13,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "데이터 폴더 경로가 긴 서버에서 서버는 켜지는데 터미널만 열리지 않던 문제를 고쳤습니다.",
+        "en": "Fixed terminals failing to open on a server with a long data folder path although the server itself started."
+      },
+      {
+        "kind": "fixed",
         "ko": "Windows에서 Git 링크 설정이 꺼져 있으면(기본 설치) 직접 만든 링크가 커밋된 저장소에서 쓰기 위임 사본 준비가 실패하던 문제를 고쳤습니다.",
         "en": "Fixed write delegations failing to prepare on Windows when the repository has a real symbolic link and Git's symlink setting is off, as by default."
       },
