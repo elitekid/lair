@@ -96,7 +96,7 @@ export interface AppSettings {
   changeMarks?: false;
   /** Behavior when no empty slot is available for opening. Defaults to grow. Store only sidebar or new-set. */
   emptyPaneOpen?: EmptyPaneOpen;
-  /** Categories hidden in the input @ list. Hide none by default and store only nonempty selections. */
+  /** Reserved categories retained from older @ visibility settings. */
   mentionHidden?: MentionKind[];
   /** Delegation state, target and consent time on activation. Defaults to disabled. */
   delegation?: { enabled: boolean; engine: EngineId; model: string; consentedAt?: string; /** Explicitly accepted command delegation consent version. Format 14. */ commandConsentVersion?: number; policy?: RolePolicy; policyInvalid?: true;

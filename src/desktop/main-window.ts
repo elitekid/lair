@@ -614,7 +614,7 @@ export function createMainWindow(deps: MainWindowDeps) {
     const view = new WebContentsView({ webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, spellcheck: false,
       contextIsolation: true, nodeIntegration: false, webSecurity: true, session: sessions.acquire(targetId),
       // Pass remote mode and host OS because shell input follows the OS running the shell.
-      additionalArguments: [...guestWindowArguments(host, host ? deps.connections.state(host.hostId) : null), theme.argument, theme.styleArgument, ...theme.convColorArguments,
+      additionalArguments: [...guestWindowArguments(host, host ? deps.connections.state(host.hostId) : null), theme.argument, ...theme.convColorArguments,
         // Include pre-paint variables only for a custom theme. Use the remote window's selection, including the host theme if selected.
         ...(host ? themeCustomArgument(deps.themeApply.current(targetId), uiTheme().get().effective) : theme.customArguments),
         // Report the local app version and build even in remote windows.
@@ -930,11 +930,6 @@ export function createMainWindow(deps: MainWindowDeps) {
     // When supplied, update only the second argument's conversation color display setting on this channel.
     deps.ipc.handle('lair:set-ui-theme', (_event, preference: unknown, convColor?: unknown) => {
       const theme = convColor !== undefined ? uiTheme().setConvColor(convColor) : uiTheme().set(preference);
-      uiTheme().apply(registry.windows());
-      return theme;
-    });
-    deps.ipc.handle('lair:set-ui-style', (_event, style: unknown) => {
-      const theme = uiTheme().setStyle(style);
       uiTheme().apply(registry.windows());
       return theme;
     });

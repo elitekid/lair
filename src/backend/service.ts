@@ -108,6 +108,7 @@ import { delegationBase, createOutputResolver, saveRootScope } from './output-fo
 import { createContentIndex, type ContentIndex } from './content-index';
 import { createAppSettingRequests, createScheduleStartOptions, appSettingHandlers, appSettingViews, createSettingsCompareRequests, settingsCompareHandlers, type AppSettingKind, type AppSettingRequests, type SettingsCompareKind } from './requests/app-settings';
 import { favoriteCardState, fileFavoriteHandlers, type FileFavoriteKind } from './requests/file-favorites';
+import { replyPathHandlers } from './requests/reply-paths';
 import { conversationTagHandlers, createConversationTagRequests, type ConversationTagKind } from './requests/conversation-tags';
 import { createPaneSetRequests, paneSetHandlers, type PaneSetKind } from './requests/pane-sets';
 import { importedFolderName } from './imported-folder-name';
@@ -167,7 +168,7 @@ import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, qu
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { attachActivity, createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, resumeQueuedAsAi, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -267,13 +268,14 @@ import { checkElicitationContent, checkElicitationResponse, sameElicitationConte
 import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocStateView, type EvidenceCite,
   type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
 import type { ProjectSourceRecord } from './store';
-import { samePath, withinPath } from './path-compare';
+import { recordPath, samePath, withinPath } from './path-compare';
+import { knownDocuments, restartDocuments } from './restart-documents';
 import { createApprovalRoute } from './approval-route';
 import { checkDelegationCommandApproval } from './delegation-command-approval';
 import { createProjectSourceAdd, sourceHandlers } from './project-sources';
 import { browserRecordFile, browserRecordTurn } from './browser-record';
 import { listWorkspace } from './workspace-files';
-import { listFolderRequest, locatePath, type FolderRequestDeps } from './folder-requests';
+import { folderRead, type FolderRequestDeps } from './folder-requests';
 import { FolderStatusCache, writeTargetKey } from './folder-status';
 import { isChangesPanelRead, GitChanges, NAME_STATUS_KIND, gitRun } from './git-changes';
 import { checkGitHost, ghAccountOp, ghLink, gitInstall, readGitSettings, readSshKey, setGitAuthor } from './git-settings';
@@ -312,7 +314,7 @@ import { startCommandRequest, type CommandStartDeps } from './command-start';
 import { prepareShellDelegationGuard } from './shell-delegation-guard';
 import { childEnvironment as codexEnvironment, findCodex } from './codex-engine';
 import type { EngineLaunch } from '../shared/terminal-protocol';
-import { readAppRequest, refuseSearchName, RESTART_DOCUMENT_LIMIT, SEARCH_NAME_MAX, type RequestInputContext } from './inputs/app-request';
+import { readAppRequest, refuseSearchName, SEARCH_NAME_MAX, type RequestInputContext } from './inputs/app-request';
 import { changesAction } from './inputs/changes';
 import { projectFilesAction } from './inputs/project-files';
 import { sessionFileFilter } from './inputs/session-files';
@@ -556,7 +558,7 @@ export class SessionService {
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
+  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied), applyOnly: this.applyOnlyDelivery,
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -697,7 +699,7 @@ export class SessionService {
     folderBusy: (root, running, own) => Boolean(this.branchBlocked(root, running, undefined, undefined, own)),
     mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
     delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
-    textLanguageOf: this.languages.textLanguageOf, settleBatch: (session, id) => this.deliveryBatches.settle(session, id),
+    textLanguageOf: this.languages.textLanguageOf, batches: this.deliveryBatches,
     steerQueued: session => this.steerQueued(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
     drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
   });
@@ -1098,7 +1100,7 @@ export class SessionService {
       refuseRestore: () => this.refuseTrashRestore(),
       aiCall: () => aiCallScope.active(),
       forget: session => this.forgetRemovedSession(session),
-      adopt: session => this.adoptRestoredSession(session),
+      adopt: session => this.adoptRestoredSession(this.budget.restored(session)),
       cleanup: this.removalCleanup,
       goodCopy: (location, sha) => goodCopy(autoBackupFolder(store.directory), `packs/${location}`, sha),
       changed: () => this.changed(), snapshot: () => this.snapshot(),
@@ -1177,7 +1179,7 @@ export class SessionService {
       sessions: this.sessions, kept: this.kept, index: this.contentIndex, preparing: this.preparing, importing: () => Boolean(this.importing),
       copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known), trashed: id => this.trash.has(id),
       workspacePath: () => this.workspace.path, dataDir: () => this.store.directory, outsideProject: path => this.outsideProject(path),
-      copyPath: this.archive.copyPath,
+      copyPath: this.archive.copyPath, copyHome: id => this.copyHome(id),
     });
     this.unusedFiles = createUnusedFileRemoval({
       refuse: () => this.refuseUnusedFileRemoval(), files: this.files, sessionFiles: this.sessionFiles, sessions: this.sessions,
@@ -1498,7 +1500,7 @@ export class SessionService {
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
-      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session),
+      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
       cancelRecovery: session => { this.dropRecovery(session, 'cancelled'); },
       busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id),
       preparingBudget: id => this.sendPreparing.get(id)?.budget,
@@ -1576,6 +1578,7 @@ export class SessionService {
       ...settingsCompareHandlers(createSettingsCompareRequests({ settings: () => this.settings, commitSettings, engineReady: engine => Boolean(engineEnabledMap(this.settings.engineEnabled)[engine] && this.engineInfo[engine]?.available), replySummaryModels: () => store.replySummaries.models(), setReplySummaryModels: models => store.replySummaries.setModels(models), subSessionLimitChanged: () => wakeFolderWaiters(this.folderWakeDeps), changed: () => this.changed() })),
       ...replySummaryHandlers(createReplySummaryRequests({ session: id => this.sessions.get(id), storage: this.store.replySummaries, directory: () => this.store.directory, targetOf: session => this.targetOf(session), filledCopies: (session, turns) => store.filledCopies(session, turns), summarizer: engine => this.engines[engine].capabilities.summary ? this.engines[engine].summarize?.bind(this.engines[engine]) : undefined, accountModels: (engine, account) => (account ? this.accountStatus.state(account).models : engineModels(this.engineInfo[engine].models, this.engines[engine].fallbackModels))?.map(model => model.id), defaultModel: engine => this.engines[engine].defaultModel, accountRef: account => this.refOf(account), ...this.languages })),
       ...paneSetHandlers(this.paneSetRequests),
+      ...replyPathHandlers(this.fileTargetDeps),
       ...trashHandlers(this.trash), ...autoBackupHandlers(this.autoBackups), ...archiveHandlers(this.archive),
       ...projectGroupHandlers(createProjectGroupRequests({ groups: () => this.settings.projectGroups ?? [], filters: () => this.settings.projectFilters ?? [], commitSettings, project: id => this.projects.get(id), projects: () => this.projects.values(),
         commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, changed: () => this.changed(), snapshot: () => this.snapshot() })),
@@ -1696,7 +1699,7 @@ export class SessionService {
     void this.worktrees.reconcile((sessionId, worktreeId, dir) => {
       const session = this.sessions.get(sessionId);
       return session ? session.worktreeId === worktreeId && (dir === undefined || within(dir, session.projectPath)) : undefined;
-    }).then(changed => { if (changed) this.changed(); }).catch(error => this.reportError(`작업트리 기록을 확인하지 못했어. ${message(error)}`));
+    }).then(changed => { if (changed) this.changed(); }).catch(error => this.reportError(`작업트리 기록을 확인하지 못했습니다. ${message(error)}`));
     // Preload saved models and check engines and additional accounts in open session order, up to three concurrently. The provider check below covers OpenCode.
     this.engineRequests.startup(this.sessions.values(), ['opencode'], ids => this.accountStatus.prefillModels(ids));
     void this.localProviderRequests.refresh().catch(error => this.reportError(message(error)));
@@ -2215,7 +2218,7 @@ export class SessionService {
   private refreshAppActionCard(session: Session, turn: Turn): void {
     if (!this.sessions.has(session.id)) return;
     try { this.store.saveTurn(session, turn.id); }
-    catch (error) { this.reportError(`앱 동작 계획 상태를 저장하지 못했어. ${message(error)}`); }
+    catch (error) { this.reportError(`앱 동작 계획 상태를 저장하지 못했습니다. ${message(error)}`); }
     this.changed(session.id);
   }
 
@@ -2315,6 +2318,7 @@ export class SessionService {
     engineLanguageOf: session => this.languages.engineLanguageOf(session),
     isCurrent: (session, turn) => this.isCurrent(session, turn),
     filesFor: sessionId => this.filesFor(sessionId),
+    copyHome: sessionId => this.copyHome(sessionId),
     browserExchange: (...args) => this.browserExchanger.exchange(...args),
     finishBrowserCall: (session, turn, action, result) => this.finishBrowserCall(session, turn, action, result),
     askOrigin: (...args) => this.browserOrigins.ask(...args),
@@ -2630,7 +2634,7 @@ export class SessionService {
 
   private saveSessionQuietly(session: Session, delegationId?: string): void {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
-    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했어. ${message(error)}`); }
+    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); }
   }
 
   /** Sentence appended to acceptance when the calling engine cannot receive mid-request instructions. */
@@ -2885,7 +2889,7 @@ export class SessionService {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
     if (item.status === 'interrupted') item.restartNotice = true;
     const running = Boolean(this.steering(session));
-    queueDelivery(session, [item.id], running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
+    this.deliveryBatches.queueNews(session, item.id, running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
     return running;
   }
@@ -3238,7 +3242,7 @@ export class SessionService {
     }
     const account = this.accountById(session.account);
     if (!account || account.engine !== engine) {
-      return { engine, problem: `이 대화가 고른 ${ENGINE_LABELS[engine]} 계정을 찾지 못해 보내지 않았어. 입력칸 모델 단추에서 계정을 다시 골라 줘.`, problemI18n: wire('wireEngine.blocked.accountPickedMissing', { name: ENGINE_LABELS[engine] }) };
+      return { engine, problem: `이 대화가 고른 ${ENGINE_LABELS[engine]} 계정을 찾지 못해 보내지 않았어. 입력창 모델 버튼에서 계정을 다시 골라 줘.`, problemI18n: wire('wireEngine.blocked.accountPickedMissing', { name: ENGINE_LABELS[engine] }) };
     }
     return { engine, account };
   }
@@ -3261,7 +3265,7 @@ export class SessionService {
     const config = target.account?.provider;
     if (!config || config.kind === 'api-key') return undefined;
     if (providerModelIds(target.engine, config).includes(model)) return undefined;
-    return `${PROVIDER_MISSING_MODEL_MESSAGE} 입력칸 모델 단추에서 이 계정의 모델을 골라 줘. 보내지 않았어.`;
+    return `${PROVIDER_MISSING_MODEL_MESSAGE} 입력창 모델 버튼에서 이 계정의 모델을 골라 줘. 보내지 않았어.`;
   }
 
   /** Blocked target error. Include a UI-readable code and wire text for installation or update in progress. */
@@ -3453,7 +3457,7 @@ export class SessionService {
     const next: FirstRunRecord = { ...structuredClone(current), firstRequest: { sessionId, turnId } };
     // The request was accepted and saved. Failure to record this metadata must not roll it back.
     try { this.store.saveFirstRun(next); this.firstRun = next; }
-    catch (error) { this.reportError(`첫 요청을 시작 안내에 연결하지 못했어. 요청은 그대로 진행해. ${message(error)}`); }
+    catch (error) { this.reportError(`첫 요청을 시작 안내에 연결하지 못했습니다. 요청은 그대로 진행합니다. ${message(error)}`); }
   }
 
   /** hideTemporary skips temporary sessions during remote default selection. forRemote handles remaining filtering. */
@@ -4125,9 +4129,7 @@ export class SessionService {
   private async handleRequest(value: unknown, remote: boolean, tempVisible = false, sentFrom?: SentFrom, scheduled?: NonNullable<Turn['requestSource']>['message']): Promise<AppRequestResult> {
     sentFrom = stampSenderApproval(sentFrom, (id, turnId) => this.sessions.get(id)?.turns.find(item => item.id === turnId)?.execution?.approval);
     const raw = value !== null && typeof value === 'object' ? value as { kind?: unknown; sessionId?: unknown } : {};
-    // Other directory views and external application path checks are reads independent of session scope.
-    if (raw.kind === 'list-folder') return await listFolderRequest(value as { root?: unknown; path?: unknown; query?: unknown }, this.folderRequestDeps()) as unknown as AppRequestResult;
-    if (raw.kind === 'locate-path') return await locatePath((value as { path?: unknown }).path, this.folderRequestDeps()) as unknown as AppRequestResult;
+    if (raw.kind === 'list-folder' || raw.kind === 'locate-path') return await folderRead(raw.kind, value, this.folderRequestDeps()) as unknown as AppRequestResult;
     const result = await this.handleRequestCore(value, remote, tempVisible, sentFrom, scheduled);
     // Discard excluded scenes without siblings only after accepting a composer send. Multi-send bypasses composer consumption.
     const requestId = (value as { requestId?: unknown }).requestId;
@@ -4851,7 +4853,7 @@ export class SessionService {
           await this.writeRunner.captureAttempt(entry.sessionId, entry.delegationId, attemptId, 'interrupted', '앱이 꺼져 멈춘 결과', true, confirmed);
         }
         await this.writeRunner.finishWrite(entry.sessionId, entry.delegationId, true);
-      } catch (error) { this.reportError(`앱이 꺼져 멈춘 쓰기 위임을 정리하지 못했어. ${message(error)}`); }
+      } catch (error) { this.reportError(`앱이 꺼져 멈춘 쓰기 위임을 정리하지 못했습니다. ${message(error)}`); }
       finally { this.writeLocks.delete(entry.delegationId); this.changed(); }
     }
     await this.retention.sweepPlaces();
@@ -4872,7 +4874,7 @@ export class SessionService {
         afterOf: attemptId => write.attempts.find(candidate => candidate.id === attemptId)?.afterCheckpoint }, copy, entry.wasWriting, sources);
       if (!changed) continue;
       try { this.mutateWrite(sessionId, delegationId, target => { const slot = target.ops?.findIndex(candidate => candidate.id === entry.id) ?? -1; if (slot >= 0) target.ops![slot] = copy; }); }
-      catch (error) { this.reportError(`중단된 적용 작업의 파일 확인을 저장하지 못했어. ${message(error)}`); }
+      catch (error) { this.reportError(`중단된 적용 작업의 파일 확인을 저장하지 못했습니다. ${message(error)}`); }
     }
   }
 
@@ -5183,8 +5185,8 @@ export class SessionService {
     const kind: BaseChangeEntry['kind'] = !before ? 'added' : !now ? 'deleted' : 'modified';
     if (before && now && before.kind === now.kind && before.bytes.equals(now.bytes)) throw new WireError(wire('wireRequests.service.candidateFileUnchanged'), '후보가 바꾼 파일이 아니야.');
     const limit = 2 * 1024 * 1024;
-    if ((before?.bytes.length ?? 0) > limit || (now?.bytes.length ?? 0) > limit) return { path, kind, before: '', after: '', viewable: false, reason: '2 MiB 를 넘는 파일이라 비교를 보이지 않아.' };
-    if (before?.bytes.includes(0) || now?.bytes.includes(0)) return { path, kind, before: '', after: '', viewable: false, reason: '텍스트 파일이 아니라 비교를 보이지 않아.' };
+    if ((before?.bytes.length ?? 0) > limit || (now?.bytes.length ?? 0) > limit) return { path, kind, before: '', after: '', viewable: false, reason: '2 MiB를 넘는 파일이라 비교를 보이지 않습니다.' };
+    if (before?.bytes.includes(0) || now?.bytes.includes(0)) return { path, kind, before: '', after: '', viewable: false, reason: '텍스트 파일이 아니라 비교를 보이지 않습니다.' };
     return { path, kind, before: before?.bytes.toString('utf8') ?? '', after: now?.bytes.toString('utf8') ?? '', viewable: true };
   }
 
@@ -5251,10 +5253,10 @@ export class SessionService {
     // Count only the first real request, excluding copied requests.
     const first = session.turns.every(copiedTurn) && !session.worktreeId && !session.isolation && (session.queue ?? []).every(item => own.has(item.id));
     if (!first || session.terminal || session.temporary || !session.branch?.startOp) return undefined;
-    const fallback = (reason: string) => `되돌린 파일 상태를 따로 만들 수 없어 지금 폴더에서 시작했어. 다른 대화가 그사이 바꾼 파일이 섞일 수 있어. ${reason}`;
+    const fallback = (reason: string) => `되돌린 파일 상태를 따로 만들 수 없어 지금 폴더에서 시작했습니다. 다른 대화가 그사이 바꾼 파일이 섞일 수 있습니다. ${reason}`;
     try {
       const top = await gitScopeTop(session.projectPath);
-      if (!top) return fallback('Git 저장소가 아니라 따로 작업트리를 만들 수 없어.');
+      if (!top) return fallback('Git 저장소가 아니라 따로 작업트리를 만들 수 없습니다.');
       // Recreate restored changes including uncommitted edits and new files from the post-rewind snapshot and HEAD at rewind time.
       const found = await this.restoredStart(session, top, session.branch.startOp);
       if (typeof found === 'string') return fallback(found);
@@ -5268,14 +5270,14 @@ export class SessionService {
    */
   private async restoredStart(session: Session, top: string, opId: string): Promise<NonNullable<Session['isolation']>['from'] | string> {
     const op = this.store.readRestoreOp(opId);
-    if (!op || op.stage !== 'done') return '되돌리기 작업 기록을 찾을 수 없거나 끝나지 않았어.';
-    if (op.dir !== session.projectPath) return '되돌린 폴더와 이 대화의 폴더가 달라.';
-    if (!op.git) return '되돌릴 때의 Git HEAD 기록이 없어(옛 기록이거나 Git 저장소가 아니었어).';
-    if (!op.git.head) return '되돌릴 때 Git 저장소에 커밋이 없었어.';
+    if (!op || op.stage !== 'done') return '되돌리기 작업 기록을 찾을 수 없거나 끝나지 않았습니다.';
+    if (op.dir !== session.projectPath) return '되돌린 폴더와 이 대화의 폴더가 다릅니다.';
+    if (!op.git) return '되돌릴 때의 Git HEAD 기록이 없습니다(옛 기록이거나 Git 저장소가 아니었습니다).';
+    if (!op.git.head) return '되돌릴 때 Git 저장소에 커밋이 없었습니다.';
     const after = op.after ? this.store.readCheckpoint(op.after) : undefined;
-    if (!after) return '되돌린 뒤의 파일 상태(스냅숏)를 남기지 못했어.';
-    if (!await this.checkpoints.hasCommit(after)) return '보존 한도가 지나 되돌린 뒤의 파일 상태가 지워졌어.';
-    if (!await hasGitCommit(top, op.git.head)) return '되돌릴 때의 Git 커밋이 이 저장소에 없어.';
+    if (!after) return '되돌린 뒤의 파일 상태(스냅숏)를 남기지 못했습니다.';
+    if (!await this.checkpoints.hasCommit(after)) return '보존 한도가 지나 되돌린 뒤의 파일 상태가 지워졌습니다.';
+    if (!await hasGitCommit(top, op.git.head)) return '되돌릴 때의 Git 커밋이 이 저장소에 없습니다.';
     return { oid: op.git.head, checkpointId: after.id, rel: op.git.rel };
   }
 
@@ -5551,7 +5553,7 @@ export class SessionService {
     // Pin result card comparisons to the selected answer's post-request checkpoint by request ID, regardless of later requests.
     if (turnId !== undefined) {
       const turnPicked = session.turns.find(turn => turn.id === turnId && !copiedTurn(turn));
-      if (!turnPicked) throw new WireError(wire('wireRequests.service.compareTurnMissing'), '비교할 답을 이 갈래에서 찾지 못했어.');
+      if (!turnPicked) throw new WireError(wire('wireRequests.service.compareTurnMissing'), '비교할 답을 이 분기 대화에서 찾지 못했어.');
       const pickedAfter = turnPicked.status === 'completed' && turnPicked.checkpoint?.after ? this.store.readCheckpoint(turnPicked.checkpoint.after) : undefined;
       if (!pickedAfter) throw new WireError(wire('wireRequests.service.comparePickedAfterMissing'), '그 답 뒤의 체크포인트가 없어 그 답 기준으로 비교하지 못했어.');
       if (pickedAfter.key !== diffBase.key || !await this.checkpoints.hasCommit(pickedAfter)) throw new WireError(wire('wireRequests.service.comparePickedAfterUnusable'), '그 답 뒤의 체크포인트를 쓸 수 없어(다른 폴더이거나 보존 한도가 지났어).');
@@ -5582,7 +5584,7 @@ export class SessionService {
       entries.push({ path: item.path, kind });
     }
     entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    return { base: '그 요청 앞 상태', mergeBase: diffBase.commit.slice(0, 7), head: live ? '지금' : after.commit.slice(0, 7), entries: entries.slice(0, 500), dropped: Math.max(0, entries.length - 500),
+    return { base: '그 요청 이전 상태', mergeBase: diffBase.commit.slice(0, 7), head: live ? '지금' : after.commit.slice(0, 7), entries: entries.slice(0, 500), dropped: Math.max(0, entries.length - 500),
       compare: { after: after.id, live, prepMixed, ...(basis ? { turnId: basis } : {}) } };
   }
 
@@ -5596,8 +5598,8 @@ export class SessionService {
     if (!before && !now) throw new WireError(wire('wireRequests.service.compareFileMissing'), '비교 기준과 뒤 상태 모두에 없는 파일이야.');
     if (before && now && before.kind === now.kind && before.bytes.equals(now.bytes)) throw new WireError(wire('wireRequests.service.compareFileUnchanged'), '비교 기준 대비로 바뀐 파일이 아니야.');
     const limit = 2 * 1024 * 1024;
-    if ((before?.bytes.length ?? 0) > limit || (now?.bytes.length ?? 0) > limit) return { path, kind, before: '', after: '', viewable: false, reason: '2 MiB 를 넘는 파일이라 비교를 보이지 않아.' };
-    if (before?.bytes.includes(0) || now?.bytes.includes(0)) return { path, kind, before: '', after: '', viewable: false, reason: '텍스트 파일이 아니라 비교를 보이지 않아.' };
+    if ((before?.bytes.length ?? 0) > limit || (now?.bytes.length ?? 0) > limit) return { path, kind, before: '', after: '', viewable: false, reason: '2 MiB를 넘는 파일이라 비교를 보이지 않습니다.' };
+    if (before?.bytes.includes(0) || now?.bytes.includes(0)) return { path, kind, before: '', after: '', viewable: false, reason: '텍스트 파일이 아니라 비교를 보이지 않습니다.' };
     return { path, kind, before: before?.bytes.toString('utf8') ?? '', after: now?.bytes.toString('utf8') ?? '', viewable: true };
   }
 
@@ -5627,7 +5629,7 @@ export class SessionService {
       if (request.action === 'create') {
         await createBranch(top, name);
         this.changed();
-        return { branch: name, done: `새 브랜치(${name})를 만들어 옮겼어. 커밋 안 한 변경은 그대로 가져왔어.` };
+        return { branch: name, done: `새 브랜치(${name})를 만들어 옮겼습니다. 커밋 안 한 변경은 그대로 가져왔습니다.` };
       }
       const others = await this.otherWorktreeBranches(top);
       if (request.action === 'switch') {
@@ -5639,7 +5641,7 @@ export class SessionService {
         const record = this.worktrees.containing(top);
         if (record) this.worktrees.touch(record.id);
         this.changed();
-        return { branch: name, done: `${name} 브랜치로 옮겼어.` };
+        return { branch: name, done: `${name} 브랜치로 옮겼습니다.` };
       }
       const old = from ?? head.branch;
       if (!old) throw new WireError(wire('wireRequests.service.branchDetached'), '지금 브랜치가 없어(커밋에 붙어 있어). 이름을 바꿀 브랜치를 골라 줘.');
@@ -5649,9 +5651,9 @@ export class SessionService {
       await renameBranch(top, old, name);
       let recorded = '';
       try { this.worktrees.renameOwned(top, old, name); }
-      catch (error) { recorded = ` 이름은 바꿨지만 작업트리 기록을 저장하지 못했어. ${message(error)}`; }
+      catch (error) { recorded = ` 이름은 바꿨지만 작업트리 기록을 저장하지 못했습니다. ${message(error)}`; }
       this.changed();
-      return { branch: head.branch === old ? name : head.branch, done: `${old} 브랜치의 이름을 ${name}(으)로 바꿨어.${recorded}` };
+      return { branch: head.branch === old ? name : head.branch, done: `${old} 브랜치의 이름을 바꿨습니다. 새 이름: ${name}.${recorded}` };
     } finally { this.releaseWrite(holdId); }
     });
   }
@@ -5966,7 +5968,7 @@ export class SessionService {
     const source = session.turns.find(turn => turn.id === request.turnId);
     if (!source || source.status !== 'completed') throw new WireError(wire('wireRequests.service.retryCompletedMissing'), '다시 요청할 완료된 답을 찾을 수 없어.');
     // Copied requests are read-only.
-    if (copiedTurn(source)) throw new WireError(wire('wireRequests.service.retryCopiedReadOnly'), '갈래가 복사해 온 요청은 읽기 전용이야. 이 대화에서 새로 보내 줘.');
+    if (copiedTurn(source)) throw new WireError(wire('wireRequests.service.retryCopiedReadOnly'), '분기 대화가 복사해 온 요청은 읽기 전용이야. 이 대화에서 새로 보내 줘.');
     this.refuseDiscardedRequest(session.id, request.requestId);
     const text = source.prompt;
     const attachments = structuredClone(source.attachments ?? []);
@@ -6059,7 +6061,7 @@ export class SessionService {
     chain.working = true;
     try {
       for (let step = chain.steps.shift(); step; step = chain.steps.shift()) {
-        try { await this.writeSteer(step, active, chain); } catch (error) { this.reportError(`추가 지시를 처리하지 못했어. ${message(error)}`); }
+        try { await this.writeSteer(step, active, chain); } catch (error) { this.reportError(`추가 지시를 처리하지 못했습니다. ${message(error)}`); }
       }
     } finally { chain.working = false; }
   }
@@ -6076,17 +6078,17 @@ export class SessionService {
         for (const ref of this.receiptRefsForIds(origin.id, [id])) await this.verifyPreparedReceiptAtDispatch(origin, ref, { id, text, attachments, startChoice: item!.startChoice });
       } catch (error) {
         outcome = { kind: 'rejected', reason: message(error), sent: false };
-        this.reportError(`첨부를 확인하지 못해 추가 지시를 대기로 되돌렸어. ${message(error)}`);
+        this.reportError(`첨부를 확인하지 못해 추가 지시를 대기로 되돌렸습니다. ${message(error)}`);
       }
     }
     const refs = item && !outcome ? this.chatRefRecords(origin, originTurn, text) : [];
     const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.engineInputDeps.appActionsOn() ? this.engineInputDeps.stopContext(origin, { id }, this.languages.engineLanguageOf(origin)) : undefined, this.chatRefContext(refs, origin)) : text;
-    if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments) } : {}) }); } catch { outcome = undefined; }
+    if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments, this.copyHome(origin.id)) } : {}) }); } catch { outcome = undefined; }
     // Use only the current session object at response time because it may have changed after completion.
     const session = this.sessions.get(origin.id);
     const turn = session?.turns.find(item => item.id === originTurn.id);
     if (!session || !turn) return;
-    if (outcome?.kind === 'accepted' && attachments?.length) void noteSteerImages(turn, turn.execution?.engine ?? 'codex', attachments).then(noted => { if (noted) this.changed(session.id); });
+    if (outcome?.kind === 'accepted' && attachments?.length) void noteSteerImages(turn, turn.execution?.engine ?? 'codex', attachments, this.copyHome(origin.id)).then(noted => { if (noted) this.changed(session.id); });
     const steer = turn.steers?.find(item => item.id === id);
     if (!steer) return;
     // Only engine-accepted human text supplies an originless turn's origin. Save just the origin if already delivered. Leave unset on rejection or silence.
@@ -6120,7 +6122,7 @@ export class SessionService {
     try { this.store.save(next); }
     catch (error) {
       this.storage.set(error);
-      this.reportError(`추가 지시의 전달 결과를 저장하지 못했어. ${message(error)}`);
+      this.reportError(`추가 지시의 전달 결과를 저장하지 못했습니다. ${message(error)}`);
       chain.steps.unshift(...behind);
       if (outcome?.kind === 'rejected' || !outcome) { steer.status = 'unknown'; this.changed(); }
       return;
@@ -6315,7 +6317,7 @@ export class SessionService {
     const next = this.store.copyForSave(session);
     if (end) cancelRecoveryIn(next, end); else delete next.recovery;
     try { this.store.save(next); }
-    catch (error) { this.reportError(`이어 가기 예약을 지운 상태를 저장하지 못했어. ${message(error)}`); return false; }
+    catch (error) { this.reportError(`이어 가기 예약을 지운 상태를 저장하지 못했습니다. ${message(error)}`); return false; }
     if (end) this.forgetRecovery(session, next); else { delete session.recovery; this.clearRecoveryTimer(session.id); }
     this.changed();
     checkReport(session.id, this.subSessionDeps);
@@ -6330,7 +6332,7 @@ export class SessionService {
     const next = this.store.copyForSave(session);
     next.turns.find(item => item.id === turnId)!.recoveryEnd = end;
     try { this.store.save(next); }
-    catch (error) { this.reportError(`이어 가기를 하지 않은 까닭을 저장하지 못했어. ${message(error)}`); return; }
+    catch (error) { this.reportError(`이어 가기를 하지 않은 이유를 저장하지 못했습니다. ${message(error)}`); return; }
     turn.recoveryEnd = end;
     this.changed();
   }
@@ -6342,7 +6344,7 @@ export class SessionService {
     const next = this.store.copyForSave(session);
     for (const item of next.queue ?? []) if (item.state === 'held' && item.heldFor === origin) { item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor; }
     try { this.store.save(next); }
-    catch (error) { this.reportError(`보류한 대기를 푼 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`); return; }
+    catch (error) { this.reportError(`보류한 대기를 해제한 상태를 저장하지 못했습니다. 자동으로 보내지는 않습니다. ${message(error)}`); return; }
     session.queue = structuredClone(next.queue);
     this.changedGlobal(session.id);
   }
@@ -6545,10 +6547,7 @@ export class SessionService {
     } else if (request.kind === 'queue-resume') {
       if (!queue.some(entry => entry.state === 'held')) return this.snapshot(session.id);
       // On AI resume, assign the AI origin to released items so drain/startTurn enforce narrower approval and chain limits.
-      for (const item of queue) if (item.state === 'held') {
-        item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
-        if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
-      }
+      this.deliveryBatches.resume(queue, sentFrom);
       // Clear scheduled continuation when the user resumes the queue.
       this.invalidatePlanning(session.id);
       cancelRecoveryIn(next);
@@ -6872,7 +6871,7 @@ export class SessionService {
       for (const record of records) {
         if (record.version && !this.versionInUse(record.version)) await this.documents.purge({ version: record.version });
       }
-    } catch (error) { this.reportError(`프로젝트 자료의 파일을 지우지 못했어. ${message(error)}`); }
+    } catch (error) { this.reportError(`프로젝트 자료의 파일을 지우지 못했습니다. ${message(error)}`); }
   }
 
   private async sourceChange(request: Extract<AppRequest, { kind: 'source-change' }>, remote: boolean): Promise<ProjectSourceList> {
@@ -7076,7 +7075,7 @@ export class SessionService {
       const texts = [...(turn.activity ?? []).filter(item => item.kind === 'note').map(item => item.detail || item.title || ''), turn.reply];
       // Isolate web finalization errors from document evidence and write both judgments together below.
       let web: WebEvidence | undefined;
-      try { web = this.webEvidenceOf(session, turn, prior, texts); } catch (error) { this.reportError(`웹 출처 기록을 정리하지 못했어. 답은 그대로 저장해. ${message(error)}`); }
+      try { web = this.webEvidenceOf(session, turn, prior, texts); } catch (error) { this.reportError(`웹 출처 기록을 정리하지 못했습니다. 답은 그대로 저장합니다. ${message(error)}`); }
       // Classify IDs even without current sources if the session has prior evidence. Leave unrelated sessions undecorated.
       // Skip document ID classification for web-only records with empty document sources.
       const hasPast = prior.some(item => item.evidence?.sources.length || item.evidence?.cited.length || item.evidence?.unknown.length || item.evidence?.skipped?.length);
@@ -7122,7 +7121,7 @@ export class SessionService {
       const evidence = normalizeEvidence(merged, new Set(prior.map(item => item.id)));
       if (evidence) turn.evidence = evidence; else delete turn.evidence;
     } catch (error) {
-      this.reportError(`근거 기록을 정리하지 못했어. 답은 그대로 저장해. ${message(error)}`);
+      this.reportError(`근거 기록을 정리하지 못했습니다. 답은 그대로 저장합니다. ${message(error)}`);
     } finally {
       this.releaseSourceBundle(turn.id);
       this.webCollectors.delete(turn.id);
@@ -7285,7 +7284,7 @@ export class SessionService {
       if (info.size > 300 * 1024 * 1024) { skipped.push({ file: entry.name, reason: '300MB를 넘음', reasonI18n: wire('wireExtra.import.tooBig') }); continue; }
       files.push({ file: entry.name, size: info.size });
     }
-    if (!files.length && !skipped.length) throw new WireError(wire('wireExtra.import.noJson'), '고른 폴더에 운영 Lair 대화 파일(.json)이 없어.');
+    if (!files.length && !skipped.length) throw new WireError(wire('wireExtra.import.noJson'), '고른 폴더에 이전 Lair 대화 파일(.json)이 없어.');
     return { root, files, skipped };
   }
 
@@ -7406,7 +7405,7 @@ export class SessionService {
       const { root, files, skipped } = await this.lairFiles(folder);
       const uploads = await this.lairUploads(uploadsValue);
       const organization = await this.lairOrganization(root);
-      const folderName = /* i18n-keep: Fixed folder identifier across locales */ '운영 Lair에서 가져옴'; // Keep the name stable so locale changes cannot break folder lookup.
+      const folderName = /* i18n-keep: Fixed folder identifier across locales */ '이전 Lair에서 가져옴'; // Keep the name stable so locale changes cannot break folder lookup.
       const created: string[] = [];
       const merged: string[] = [];
       const base = Date.now();
@@ -7415,7 +7414,7 @@ export class SessionService {
       const folderFor = (origin: string): { folder: SessionFolder; filed: boolean } => {
         const operating = organization.folders.get(organization.membership.get(origin) ?? '');
         const name = operating?.name ?? folderName;
-        const existing = this.folderNamed(name);
+        const existing = this.folderNamed(name) ?? (operating ? undefined : this.folderNamed(/* i18n-keep: Name earlier imports used */ '운영 Lair에서 가져옴'));
         if (existing) {
           if (operating && !created.includes(existing.name) && !merged.includes(existing.name)) merged.push(existing.name);
           return { folder: existing, filed: Boolean(operating) };
@@ -7498,8 +7497,8 @@ export class SessionService {
     // Include restart fields if this engine has no conversation yet after restart.
     const restarted = restart && mode === 'full' ? { compactionId: restart.record.id, engine: restart.record.engine, text: restart.record.summary ?? '',
       documents: restart.record.restart?.documents ?? [], collapsed: restart.index + 1, ...(restart.record.restart?.newWork ? { newWork: true } : { last: { sessionId: session.id, turn: prior[restart.index]! }, canRead: appActionToolsOn(this.appActionsOn(), session, engine) }) } : undefined;
-    const fill = (turns: Turn[]) => this.store.fillDetails(session, turns);
-    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, fill) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, fill, importedSourceOf(session.compactions, engine, account)), importedSkipped); }
+    const fill = (turns: Turn[]) => this.store.fillDetails(session, turns), home = this.copyHome(session.id);
+    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, fill, undefined, home) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, fill, importedSourceOf(session.compactions, engine, account), home), importedSkipped); }
     catch (error) {
       if (!(error instanceof HandoffTooLargeError)) throw error;
       throw new WireError(wire('wireRequests.service.handoffOverLimit', { engine: withJosa(ENGINE_LABELS[engine], '으로/로'), ...{ engineEn: ENGINE_LABELS[engine] } }), `보존할 결정·제약과 첨부 목록만으로 인계 한도(8만 자)를 넘어 ${withJosa(ENGINE_LABELS[engine], '으로/로')} 보내지 않았어. 원래 엔진으로 돌아가거나 새 대화에서 이어 가 줘.`);
@@ -7776,8 +7775,8 @@ export class SessionService {
     // Prior requests and input for app history summaries. Coverage ends at the last request read.
     const recordJob = (engine: EngineId, model: string, account?: string): SummaryJob => {
       const fill = (turns: Turn[]) => this.store.fillDetails(session, turns);
-      const scope = Math.max(1, summaryScope(plan.handed, plan.mode, this.languages.engineLanguageOf(session), unknown, fill));
-      const input = summaryInput(plan.handed.slice(0, scope), this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns));
+      const scope = Math.max(1, summaryScope(plan.handed, plan.mode, this.languages.engineLanguageOf(session), unknown, fill, this.copyHome(session.id)));
+      const input = summaryInput(plan.handed.slice(0, scope), this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns), this.copyHome(session.id));
       return { engine, ...(account ? { account } : {}), model, prompt: summaryPrompt(this.languages.engineLanguageOf(session), input, 'handoff', this.answerLanguageNameFor(session)), coversTurnId: plan.handed[scope - 1]!.id,
         inputTurns: input.turns, skippedTurns: input.skipped };
     };
@@ -7886,33 +7885,6 @@ export class SessionService {
     return this.snapshot(next.id);
   }
 
-  /** Attachments and results eligible as restart documents, deduplicated by path with first occurrence winning. */
-  private knownDocuments(session: Session): Map<string, RestartDocument> {
-    const known = new Map<string, RestartDocument>();
-    for (const turn of session.turns) {
-      for (const file of turn.attachments ?? []) if (!known.has(file.path)) known.set(file.path, { name: file.name, path: file.path, source: 'attachment', mode: file.mode });
-      for (const file of turn.resultFiles ?? []) if (!known.has(file.path)) known.set(file.path, { name: basename(file.path), path: file.path, source: 'result' });
-    }
-    return known;
-  }
-
-  /**
-   * Accept only this session's attachments and results plus documents from any restart suggestion, including project sources.
-   * Accept at most 120. Reject excess without silent truncation.
-   */
-  private restartDocuments(session: Session, paths: string[], asked: RestartDocument[] = []): RestartDocument[] {
-    const known = this.knownDocuments(session);
-    for (const doc of asked) if (!known.has(doc.path)) known.set(doc.path, doc);
-    const chosen: RestartDocument[] = [];
-    for (const path of new Set(paths)) {
-      const doc = known.get(path);
-      if (!doc) throw new WireError(wire('wireRequests.service.restartDocMissing'), '고른 문서를 이 대화의 첨부·결과 파일에서 찾지 못했어. 목록을 다시 열어 골라 줘.');
-      chosen.push(doc);
-    }
-    if (chosen.length > RESTART_DOCUMENT_LIMIT) throw new WireError(wire('wireWork.request.restartDocLimit', { limit: RESTART_DOCUMENT_LIMIT }), `새로 시작에 넘길 문서는 ${RESTART_DOCUMENT_LIMIT}개까지야. 줄여서 다시 골라 줘.`);
-    return chosen;
-  }
-
   /** Restart clears all engine conversation bindings so the next request starts a fresh conversation. */
   private applyRestart(session: Session): void {
     delete session.engineThreads;
@@ -7977,12 +7949,12 @@ export class SessionService {
     // Restart after failed or interrupted requests is not yet supported.
     if (last.status !== 'completed') throw new WireError(wire('wireRequests.service.restartNeedCompleted'), '마지막 요청이 완료된 답일 때만 새로 시작할 수 있어.');
     // Never restart after copied requests. Allow starting with the first real request after the copies.
-    if (copiedTurn(last)) throw new WireError(wire('wireRequests.service.restartAfterCopied'), '갈래가 복사해 온 요청 뒤에서는 새로 시작할 수 없어. 이 대화에서 첫 요청을 보낸 뒤 해 줘.');
+    if (copiedTurn(last)) throw new WireError(wire('wireRequests.service.restartAfterCopied'), '분기 대화가 복사해 온 요청 뒤에서는 새로 시작할 수 없어. 이 대화에서 첫 요청을 보낸 뒤 해 줘.');
     const { base, restart: previous } = this.handedFor(session, session.turns, to, false, toAccount);
     if (previous?.record.afterTurnId === last.id) throw new WireError(wire('wireRequests.service.restartAlreadyHere'), '이미 여기서 새로 시작했어.');
-    const documents = spec.documents ?? this.restartDocuments(session, spec.paths ?? [], spec.ask?.documents);
+    const documents = spec.documents ?? restartDocuments(session, spec.paths ?? [], spec.ask?.documents, this.copyHome(session.id));
     // Reject selected documents exceeding the handoff character cap now without silently dropping them.
-    if (!restartDocumentsFit(documents, this.languages.engineLanguageOf(session),spec.ask?.kind === 'new_work')) throw new WireError(wire('wireRequests.service.restartDocsTooMany'), '고른 문서가 많아 새 대화에 다 넘길 수 없습니다. 줄이세요.');
+    if (!restartDocumentsFit(documents, this.languages.engineLanguageOf(session),spec.ask?.kind === 'new_work', this.copyHome(session.id))) throw new WireError(wire('wireRequests.service.restartDocsTooMany'), '고른 문서가 많아 새 대화에 다 넘길 수 없습니다. 줄이세요.');
     this.checkedProject(session.projectPath);
     // For suggested restarts include ID and reason. Include next instructions for automatic restarts or when send is selected.
     const restart: NonNullable<Compaction['restart']> = { documents,
@@ -8008,7 +7980,7 @@ export class SessionService {
     // Summarize via a fork of the original engine or use current engine and full app history if unavailable. Prefix the previous restart summary if any.
     const unknown = session.importedFrom?.source === 'lair' ? LAIR_ORIGIN : 'codex';
     const recordJob = (engine: EngineId, model: string, account?: string): SummaryJob => {
-      const input = summaryInput(dropImported(base).handed, this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns));
+      const input = summaryInput(dropImported(base).handed, this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns), this.copyHome(session.id));
       const earlier = previous?.record.summary ? `${engineText(SERVICE_ENGINE_TEXT.earlierRestartSummaryHead, this.languages.engineLanguageOf(session))}\n${previous.record.summary.trim()}\n\n` : '';
       return { engine, ...(account ? { account } : {}), model, prompt: summaryPrompt(this.languages.engineLanguageOf(session), { text: `${earlier}${input.text}` }, 'restart', this.answerLanguageNameFor(session)), coversTurnId: last.id,
         inputTurns: input.turns, skippedTurns: input.skipped };
@@ -8124,7 +8096,7 @@ export class SessionService {
     if (ask.next) next.queue = queueRestartNext(next.queue ?? [], turn, ask.id, `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, failedId);
     next.updatedAt = now;
     try { this.store.save(next); }
-    catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했어. ${message(error)}`); return; }
+    catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했습니다. ${message(error)}`); return; }
     session.compactions = structuredClone(next.compactions);
     session.queue = structuredClone(next.queue);
     session.updatedAt = now;
@@ -8200,7 +8172,7 @@ export class SessionService {
     const paths = args.documents === undefined ? [] : args.documents;
     if (!Array.isArray(paths) || paths.length > RESTART_ASK_DOCUMENT_LIMIT) return refuse(R.documentsLimit(RESTART_ASK_DOCUMENT_LIMIT));
     const first = alive()!;
-    const known = this.knownDocuments(first.session);
+    const known = knownDocuments(first.session);
     const projectPath = first.session.projectPath;
     const documents: RestartDocument[] = [];
     const outside: string[] = [];
@@ -8215,7 +8187,7 @@ export class SessionService {
       if (seen.has(real)) continue;
       seen.add(real);
       // Use existing session attachment or result records when available, then files inside the workspace. Name anything else, links leading outside included, by path only.
-      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(doc.path, real));
+      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(recordPath(doc, this.copyHome(first.session.id)), real));
       if (recorded) { documents.push(recorded); continue; }
       let root: string;
       try { root = await realpath(projectPath); } catch { return refuse(R.folderUnknown); }
@@ -8352,7 +8324,7 @@ export class SessionService {
     try { this.store.save(session); }
     catch (error) {
       this.storage.set(error);
-      this.reportError(`넘길 요약 결과를 저장하지 못했어. ${message(error)}`);
+      this.reportError(`넘길 요약 결과를 저장하지 못했습니다. ${message(error)}`);
     } finally {
       this.active.delete(session.id);
       this.changed();
@@ -8979,6 +8951,7 @@ export class SessionService {
       await fitTurnImages({
         shrinkImage: (path, signal) => this.documents.shrinkImage(path, signal),
         priorAttachments: () => priorAttachmentsFor(this.engineRunDeps(), session, turn),
+        copyHome: this.copyHome(session.id),
         setFit: fit => { const run = this.active.get(session.id); if (run?.turnId === turn.id) run.imageFit = fit; },
       }, session, turn, controller.signal);
       await this.prepareSources(session, turn, controller);
@@ -9045,7 +9018,7 @@ export class SessionService {
     } catch (error) {
       this.storage.set(error);
       this.pendingResults.set(`${session.id}:${turn.id}`, heldResult(resultToSave)); // Read deferred answers now for later retry. Keep the copy unchanged on read failure.
-      turn.persistenceError = '받은 결과의 저장이 끝나지 않았어. 저장 공간을 확인한 뒤 저장을 다시 시도해 줘.';
+      turn.persistenceError = '받은 결과의 저장이 끝나지 않았습니다. 저장 공간을 확인한 뒤 저장을 다시 시도해 주세요.';
       this.reportError(turn.persistenceError);
     } finally {
       settleEngineRun(this.engineRunDeps(), prepared, turn.status === 'completed' && !this.pendingResults.has(`${session.id}:${turn.id}`));
@@ -9126,7 +9099,7 @@ export class SessionService {
       this.store.save(next);
       if (spec.text.trim()) {
         try { this.store.saveDraft(session.id, spec.text.slice(0, 50_000).replace(/[\uD800-\uDBFF]$/, ''), 0); }
-        catch (draftError) { this.reportError(`갈래의 입력칸에 요청 글을 채우지 못했어. ${message(draftError)}`, wire('wireWork.notice.branchDraftNotFilled', wireReason(draftError))); }
+        catch (draftError) { this.reportError(`분기 대화의 입력창에 요청 글을 채우지 못했어. ${message(draftError)}`, wire('wireWork.notice.branchDraftNotFilled', wireReason(draftError))); }
       }
       this.sessions.set(next.id, next);
       this.changed();
@@ -9177,7 +9150,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private resolveUnknown(session: Session, turnId: string): Snapshot {
     const turn = session.turns.find(item => item.id === turnId);
     if (!turn || turn.status !== 'unknown') throw new WireError(wire('wireRequests.service.unknownTurnMissing'), '확인할 결과 불명 요청을 찾을 수 없어.');
-    if (copiedTurn(turn)) throw new WireError(wire('wireRequests.service.unknownCopiedReadOnly'), '갈래가 복사해 온 요청은 읽기 전용이야. 원래 대화에서 확인해 줘.');
+    if (copiedTurn(turn)) throw new WireError(wire('wireRequests.service.unknownCopiedReadOnly'), '분기 대화가 복사해 온 요청은 읽기 전용이야. 원래 대화에서 확인해 줘.');
     if (turn.unknownResolvedAt) return this.snapshot(session.id);
     const now = new Date().toISOString();
     const ended = turn.completedAt ?? turn.createdAt;
@@ -9254,6 +9227,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       writableFilesFor: sessionId => this.writableFilesFor(sessionId),
       resolveAttachment: (sessionId, file) => this.filesFor(sessionId).resolve(attachmentRoot(this.fileTargetDeps, sessionId), sessionId, file),
       attachmentFolder: async sessionId => (await this.writableFilesFor(sessionId)).attachmentFolder(sessionId),
+      copyHome: sessionId => this.copyHome(sessionId),
       changed: sessionId => this.changed(sessionId),
       steerOpened: session => this.steerOpened(session),
       markDispatched: (session, turn, controller) => this.markDispatched(session, turn, controller),
@@ -9392,7 +9366,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const saved = this.settings.folderRootHistory;
     if (saved?.includes(path)) return saved;
     if ((saved?.length ?? 0) >= MAX_FOLDER_ROOT_HISTORY) {
-      throw new WireError(wire('wireRequests.service.folderRootHistoryFull', { max: MAX_FOLDER_ROOT_HISTORY }), `새 폴더 위치로 정한 적 있는 자리가 ${MAX_FOLDER_ROOT_HISTORY}곳에 닿아 더 늘릴 수 없어. 이미 쓴 자리 중 하나를 골라 줘.`);
+      throw new WireError(wire('wireRequests.service.folderRootHistoryFull', { max: MAX_FOLDER_ROOT_HISTORY }), `새 폴더 위치로 정한 적 있는 자리가 ${MAX_FOLDER_ROOT_HISTORY}곳이라 더 늘릴 수 없어. 이미 쓴 자리 중 하나를 골라 줘.`);
     }
     return [...(saved ?? []), path];
   }
@@ -9528,6 +9502,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
    * Trust the registered external project when opening results or workspace files inside it. Otherwise trust the app workspace.
    * External attachments are always copied, so reference attachments stay inside the app workspace.
    */
+  /** Where a conversation's stored copies are now. Temporary ones never move, so their records already say. */
+  copyHome(sessionId: string): string | undefined { return this.store.isTemporary(sessionId) ? undefined : this.files.directory; }
+
   /** Select FileAccess by session ID. Temporary sessions use temporary storage and others use the data directory. */
   private filesFor(sessionId: string | null | undefined): FileAccess {
     if (!sessionId || !this.store.isTemporary(sessionId)) return this.files;
@@ -9941,7 +9918,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     setProgress(turn, '중단을 요청했고 실제 종료를 기다리고 있어.', wire('wireWork.progress.stopRequested'));
     this.expireApprovals(turn);
     try { this.store.save(session); }
-    catch (error) { this.storage.set(error); this.reportError('중단 요청 기록을 저장하지 못했어. 실행 중단은 계속 진행해.'); }
+    catch (error) { this.storage.set(error); this.reportError('중단 요청 기록을 저장하지 못했습니다. 실행 중단은 계속 진행합니다.'); }
     finally {
       // Stop desktop browser commands immediately without waiting for engine exit or the post-checkpoint. endBrowser clears attempt origins and related state at request end.
       if (turn.attemptId) {
@@ -10001,7 +9978,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
    */
   private requestElicitation(session: Session, turn: Turn, request: EngineElicitation): Promise<ElicitationDecision> {
     if (this.approvalClosed(session, turn, request.signal)) return Promise.resolve({ action: 'cancel' });
-    if (!validElicitation(request.request)) throw new Error('도구가 묻는 것을 안전하게 표시할 수 없어.');
+    if (!validElicitation(request.request)) throw new Error('도구가 묻는 내용을 안전하게 표시할 수 없습니다.');
     const auto = autoApproves(turn.execution?.approval, Boolean(this.settings.approvalConsent)) ? this.autoElicitation(request.request) : undefined;
     if (auto) {
       this.noteToolAuto(session, turn, request.request);
@@ -10451,9 +10428,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.providerKeysOff = undefined;
     this.stamps.dispose(); // Dispose the expiry timer. A save error deferring shutdown throws above and preserves it.
     // Stop document readers first because they may still use temporary source folders.
-    await this.documents.close().catch(() => this.reportError('문서 읽기를 닫지 못했어.'));
+    await this.documents.close().catch(() => this.reportError('문서 읽기를 닫지 못했습니다.'));
     // Delete temporary storage without blocking shutdown. On failure log only the path and retry cleanup at next startup.
-    await this.tempArea.removeAll().catch(() => this.reportError(`임시 보관소를 지우지 못했어: ${this.tempArea.root}`));
+    await this.tempArea.removeAll().catch(() => this.reportError(`임시 보관소를 지우지 못했습니다: ${this.tempArea.root}`));
     this.store.close();
     return backupUnconfirmed ? { backupUnconfirmed } : {};
   }

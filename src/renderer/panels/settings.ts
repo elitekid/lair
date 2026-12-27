@@ -8,16 +8,15 @@ import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, 
 import { compactChoices, exactTokens, freeCompactSupported, globalAutoCompact, readCompactInput, renderCompactRanges } from '../auto-compact-settings.js';
 import type { AnswerLanguageSetting } from '../../shared/engine-text.js';
 import type { AnswerDetail } from '../../shared/requests/answer-detail.js';
-import { type EmptyPaneOpen, type MentionKind } from '../../shared/requests/view-options.js';
+import { type EmptyPaneOpen } from '../../shared/requests/view-options.js';
 import { renderSpeechSettings } from '../dictation.js';
 import { renderReadSettings } from '../read-aloud.js';
 import { isWebClient, setWebNotify, webNotifyOn, webNotifyPermission } from '../web-notify.js';
 import { renderAccountDetail, wireAccounts } from '../accounts-view.js';
 import { refreshMcpSkills, renderMcpSkills, wireMcpSkills } from '../mcp-skills-view.js';
 import { renderMigrate, wireMigrate } from '../migrate-view.js';
-import { isUiLanguageSetting, UI_LANGUAGE_NATIVE_NAMES, uiLocale, type UiLanguageSetting } from '../../shared/i18n/core.js';
+import { isUiLanguageSetting, UI_LANGUAGE_NATIVE_NAMES, type UiLanguageSetting } from '../../shared/i18n/core.js';
 import { t as shellText } from '../../shared/i18n/shell.js';
-import { t as composerText } from '../../shared/i18n/composer.js';
 import { t as appActionsText } from '../../shared/i18n/app-actions.js';
 import { t as spText } from '../../shared/i18n/settings-panels.js';
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-types.js';
@@ -39,7 +38,6 @@ import { newChatMemoryOff, newChatWeb, renderDefaultPicker, renderFolderRoot, wi
 import { renderSaveLocations, wireSaveLocations } from '../save-locations.js';
 import { renderRecoverySettings } from '../recovery-view.js';
 import { clearRowSave, paintRowSaves, runRowSave, settleRowSave, type RowSaveOptions } from '../inline-save.js';
-import { descNodes } from '../frame.js';
 import { renderDiagnostics, wireDiagnostics } from '../diagnostics.js';
 import { refreshRestoreLeftovers } from '../restore-leftovers.js';
 import { enterTrashSettings, renderTrashSettings, wireTrashSettings } from '../trash-settings.js';
@@ -50,11 +48,10 @@ export { newChatMemoryOff, newChatWeb, afterLeavingSettings, onSettingsPageVisib
 import { wireInstructions } from '../common-rules.js';
 import { saveTerminalSettings, terminalColors, terminalSettings, terminalShells } from '../terminal.js';
 import { renderRemoteSettings, wireRemoteSettings } from '../remote-settings.js';
-import { colorTheme, effectiveColorTheme, TERMINAL_COLOR_THEMES, TERMINAL_LOOKS, terminalLook, type TerminalLookId, type TerminalThemeId } from '../terminal-styles.js';
+import { colorTheme, TERMINAL_COLOR_THEMES, type TerminalThemeId } from '../terminal-styles.js';
 import { chooseFolder } from '../host-folder.js';
 import { reloadReplySummarySettings, renderReplySummarySettings, wireReplySummarySettings } from '../reply-summary-settings.js';
-import { t as settingsText } from '../../shared/i18n/settings.js';
-import { afterLeavingSettings, onSettingsClose, onSettingsOpen, openSettings, onSettingsPageVisibility, onSettingsShown, registerSettingsDraft, revealSetting, settingsPageNow, settingsPageVisible } from '../settings-view.js';
+import { afterLeavingSettings, onSettingsClose, onSettingsOpen, openSettings, onSettingsPageVisibility, onSettingsShown, registerSettingsDraft, settingsPageNow, settingsPageVisible } from '../settings-view.js';
 import { wireCliSettings } from '../cli-settings.js';
 import { clearLanguageReload, markLanguageReload } from '../reload-intent.js';
 import { discardReloadSnapshot } from '../reload-snapshot.js';
@@ -74,7 +71,7 @@ const recheckBusy = createBusy(() => document.getElementById('engine-recheck'), 
   delay: SLOW_CHECK_DELAY,
 });
 
-type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'mentionHidden' | 'appActions' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
+type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'appActions' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
 // Track pending saves for settings rows without global busy names to avoid reverting new choices during saves.
 const rowSaving = new Set<RowBusy>();
 
@@ -130,7 +127,6 @@ function renderBudgetSettings(snapshot: typeof app.snapshot): void {
   el('cv-request-budget').hidden = Boolean(snapshot) && !unit;
   setText(el('cv-h-budget'), budgetText('budget.settings.title'));
   setText(el('request-budget-title'), budgetText('budget.settings.rowTitle'));
-  setText(el('request-budget-hint'), budgetText('budget.settings.hint'));
   const saving = rowSaving.has('requestBudget');
   // Set read-only locks and titles together for connections without input permission. Write only changes to avoid unlocking and relocking on every render.
   const open = inputOpen();
@@ -160,9 +156,13 @@ function renderBudgetSettings(snapshot: typeof app.snapshot): void {
     setText(button, budgetText(name));
     const value = String(pressed);
     if (button.getAttribute('aria-pressed') !== value) button.setAttribute('aria-pressed', value);
+    button.classList.toggle('active', pressed);
     settle(button);
   };
-  paint('request-budget-preset-unlimited', 'budget.settings.presetUnlimited', Boolean(unit?.defaultUnlimited));
+  // Unlimited has no numbers to edit. Keep the fields while an unsaved edit is in them.
+  const fields = el('row-request-budget').querySelector<HTMLElement>('.budget-settings');
+  if (fields) fields.hidden = Boolean(unit?.defaultUnlimited) && !budgetDraftDirty;
+  paint('request-budget-preset-unlimited','budget.settings.presetUnlimited', Boolean(unit?.defaultUnlimited));
   for (const preset of BUDGET_PRESETS) {
     paint(`request-budget-preset-${preset.id}`, PRESET_NAMES[preset.id], Boolean(unit) && !unit?.defaultUnlimited && sameBudgetLimits(unit, preset.limits));
   }
@@ -189,7 +189,6 @@ export function renderSettings() {
   // Read-only remote devices cannot change host settings. Disable changes and explain in title.
   const open = inputOpen();
   const why = open ? '' : inputBlockReason();
-  renderRowDescriptions();
   const lockWhy = (control: HTMLElement & { disabled: boolean }) => { if (!open) control.disabled = true; control.title = why; };
   // Conversation page
   if (on('conversation')) {
@@ -236,11 +235,15 @@ export function renderSettings() {
       const saved = workspace.pendingPath || workspace.path || workspace.suggestedPath || '';
       if (!workspaceEdited) path.value = saved;
     }
+    // The path field already shows the folder. Name the one in use only while another waits for a restart.
     el('workspace-current').textContent = workspace?.path ? spText('settingsPanels.workspace.current', { path: workspace.path }) : spText('settingsPanels.workspace.none');
+    el('workspace-current').hidden = !workspace?.restartRequired;
     el('workspace-inside-app').hidden = !workspace?.insideApp;
-    el('workspace-status').textContent = workspace?.problem || (workspace?.restartRequired
+    const status = workspace?.problem || (workspace?.restartRequired
       ? spText('settingsPanels.workspace.pending', { path: workspace.pendingPath || '' })
-      : workspace?.path ? spText('settingsPanels.workspace.restartNeeded') : spText('settingsPanels.workspace.confirmToUse'));
+      : workspace?.path ? '' : spText('settingsPanels.workspace.confirmToUse'));
+    el('workspace-status').textContent = status;
+    el('workspace-status').hidden = !status;
     el('workspace-status').classList.toggle('is-pending', Boolean(workspace?.restartRequired) && !workspace?.problem);
     restart.hidden = !workspace?.restartRequired;
     // Create outputs in a separate folder. Preserve new choices during saving.
@@ -253,19 +256,18 @@ export function renderSettings() {
     el<HTMLButtonElement>('workspace-choose').disabled = changing || !snapshot;
     lockWhy(el<HTMLButtonElement>('workspace-choose'));
     const saveButton = el<HTMLButtonElement>('workspace-save');
-    // Disable when matching the next-start folder or current workspace if none is pending. Main process validation accepts only paths selected this run.
+    // Show only when there is a folder to confirm: none when it matches the next-start folder, or the current one if nothing is pending.
+    // Main process validation accepts only paths selected this run.
     const alreadySaved = workspaceAlreadySaved(workspace, path.value);
+    saveButton.hidden = !path.value || alreadySaved;
     saveButton.disabled = changing || !snapshot || !path.value || alreadySaved;
-    saveButton.title = alreadySaved ? (workspace?.pendingPath ? spText('settingsPanels.workspace.savedPending') : spText('settingsPanels.workspace.savedAlready')) : '';
+    saveButton.title = '';
     if (!open) { saveButton.disabled = true; saveButton.title = why; }
     saveButton.textContent = app.workspaceSaving ? shellText('shell.workspaceSaving') : shellText('shell.workspaceSave');
     restart.disabled = changing || Boolean(snapshot?.storage.error || snapshot?.storage.pendingResults);
     lockWhy(restart);
     // Restart in a remote window restarts the host. Name the target before the verb.
     restart.textContent = app.restarting ? shellText('shell.workspaceRestarting') : window.lair.remote.mode === 'remote' ? shellText('shell.workspaceRestartRemote') : shellText('shell.workspaceRestart');
-    // Instructions appended by the app to every request
-    const instructions = snapshot?.appInstructions;
-    el('app-instructions-desc').textContent = spText('settingsPanels.instructions.desc') + (instructions ? spText('settingsPanels.instructions.version', { version: String(instructions.version), chars: instructions.chars.toLocaleString(uiLocale()) }) : '');
     el<HTMLButtonElement>('app-instructions-open').disabled = app.backendUnavailable || app.restarting;
     renderFolderRoot();
     for (const id of ['row-output-root', 'row-worktree-root']) el(id).hidden = !hostSupports(GUEST_FEATURE_SAVE_LOCATIONS);
@@ -294,7 +296,7 @@ export function renderSettings() {
   if (on('mcp-skills')) renderMcpSkills(el('mcp-skills-root'));
   if (on('migrate')) renderMigrate(el('migrate-root'));
   if (on('general')) {
-    el<HTMLInputElement>(preferSetOnClick() ? 'set-peek-prefer' : 'set-peek-always').checked = true;
+    paintSetPeek();
     el<HTMLInputElement>('suggest-toggle').checked = suggestionsEnabled();
     renderUiLanguage();
   }
@@ -323,7 +325,7 @@ export function renderSettings() {
     if (compactFree) renderCompactRanges(el('auto-compact-range-list'), compactTokens);
     // Render resume after interruption separately for inline editing.
     renderRecoverySettings();
-    // Preserve answer language selection during saving. Show the effective language in the current value field.
+    // Preserve answer language selection during saving.
     // Hide and safely clear this row on older snapshots missing the field.
     const answerState = snapshot?.answerLanguage;
     const answerLanguage = el<HTMLSelectElement>('answer-language');
@@ -331,10 +333,6 @@ export function renderSettings() {
     if (!rowSaving.has('answerLanguage')) answerLanguage.value = answerState?.setting ?? 'screen';
     answerLanguage.disabled = !answerState || app.backendUnavailable || rowSaving.has('answerLanguage');
     lockWhy(answerLanguage);
-    el('answer-language-state').textContent = !answerState ? ''
-      : answerState.setting === 'written' ? shellText('shell.answerLanguage.nowWritten', { name: answerState.current.name })
-        : answerState.setting === 'screen' ? shellText('shell.answerLanguage.nowScreen', { name: answerState.current.name })
-          : shellText('shell.answerLanguage.now', { name: answerState.current.name });
     // Reply detail level is a backend app setting shared by desktop, web and connected computers. Default to standard.
     const answerDetail = el<HTMLSelectElement>('answer-detail');
     if (!rowSaving.has('answerDetail')) answerDetail.value = snapshot?.answerDetail ?? 'simple';
@@ -349,13 +347,6 @@ export function renderSettings() {
     if (!rowSaving.has('emptyPaneOpen')) emptyPaneOpen.value = snapshot?.viewOptions?.emptyPaneOpen ?? 'grow';
     emptyPaneOpen.disabled = !snapshot || app.backendUnavailable || rowSaving.has('emptyPaneOpen');
     lockWhy(emptyPaneOpen);
-    // Checked @ mention kinds are visible. Read only snapshot.viewOptions.mentionHidden, defaulting to all visible. Allow hiding all.
-    const mentionHidden = snapshot?.viewOptions?.mentionHidden ?? [];
-    document.querySelectorAll<HTMLInputElement>('[data-mention-kind]').forEach(box => {
-      if (!rowSaving.has('mentionHidden')) box.checked = !mentionHidden.includes(box.dataset.mentionKind as MentionKind);
-      box.disabled = !snapshot || app.backendUnavailable || rowSaving.has('mentionHidden');
-      lockWhy(box);
-    });
     renderDefaultPicker();
     // Allow AI to use app features as tools by default. Preserve new choices during saving.
     const appActions = el<HTMLInputElement>('app-actions');
@@ -473,23 +464,12 @@ export function renderSettings() {
   paintRowSaves();
 }
 
-/**
- * Split localized conversation default descriptions at the first period followed by a space. Show the first sentence
- * and collapse the rest under More details. Reuse unchanged localized content to preserve expansion.
- */
-function renderRowDescriptions(): void {
-  const remote = window.lair.remote.mode === 'remote';
-  const web = window.lair.appInfo.version === 'web';
-  document.querySelectorAll<HTMLElement>('[data-cv-desc]').forEach(host => {
-    const key = (web && host.dataset.cvDescWeb) || (remote && host.dataset.cvDescRemote) || host.dataset.cvDesc || '';
-    const text = key.startsWith('composer.') ? composerText(key as Parameters<typeof composerText>[0])
-      : key.startsWith('appActions.') ? appActionsText(key as Parameters<typeof appActionsText>[0]) : shellText(key as Parameters<typeof shellText>[0]);
-    const more = shellText('shell.cv.descMore');
-    const signature = `${text}\n${more}`;
-    if (host.dataset.cvRendered === signature) return;
-    const wasOpen = host.querySelector('details')?.open ?? false;
-    host.dataset.cvRendered = signature;
-    host.replaceChildren(...descNodes(text, more, wasOpen));
+function paintSetPeek(): void {
+  const prefer = preferSetOnClick();
+  document.querySelectorAll<HTMLButtonElement>('[data-set-peek]').forEach(button => {
+    const on = (button.dataset.setPeek === 'prefer') === prefer;
+    button.classList.toggle('active', on);
+    button.setAttribute('aria-pressed', String(on));
   });
 }
 
@@ -522,14 +502,6 @@ function renderTerminalSettings() {
       shell.value = shells.some(item => item.id === terminalSettings().shellId) ? terminalSettings().shellId : defaultId;
     }, () => { terminalShellsState = 'failed'; lockShellSelect(shell, 'settingsPanels.terminal.shellsFailed'); });
   } else if (terminalShellsState === 'ok' && !shell.disabled &&settings.shellId && shell.value !== settings.shellId && Array.from(shell.options).some(option => option.value === settings.shellId)) shell.value = settings.shellId;
-  const look = el<HTMLSelectElement>('terminal-look');
-  if (!look.options.length) look.replaceChildren(...TERMINAL_LOOKS.map(item => {
-    const option = node('option', '', item.label);
-    option.value = item.id;
-    return option;
-  }));
-  look.value = settings.look;
-  el('terminal-look-desc').textContent = terminalLookNote(terminalLook(settings.look).id);
   renderTerminalTheme();
   el<HTMLSelectElement>('terminal-font-size').value = String(settings.fontSize);
   el<HTMLInputElement>('terminal-composer').checked = settings.composer;
@@ -541,7 +513,7 @@ let themeSwatchKey = '';
 function renderTerminalTheme() {
   const settings = terminalSettings();
   const select = el<HTMLSelectElement>('terminal-theme');
-  const autoLabel = spText('settingsPanels.terminal.autoTheme', { name: colorTheme(terminalLook(settings.look).colors)!.label });
+  const autoLabel = spText('settingsPanels.terminal.autoTheme', { name: colorTheme('app')!.label });
   if (!select.options.length) select.replaceChildren(node('option', '', autoLabel), ...TERMINAL_COLOR_THEMES.map(item => {
     const option = node('option', '', item.label);
     option.value = item.id;
@@ -551,8 +523,8 @@ function renderTerminalTheme() {
   select.options[0].textContent = autoLabel;
   select.value = settings.theme;
   const light = document.documentElement.dataset.theme === 'light';
-  // Reuse swatches for unchanged color theme, appearance, theme selection, brightness and screen style. Reading color variables forces document style recalculation.
-  const key = `${effectiveColorTheme(settings.look, settings.theme).id}|${settings.look}|${settings.theme}|${light}|${document.documentElement.dataset.uiStyle ?? ''}`;
+  // Reuse swatches for unchanged theme selection and brightness. Reading color variables forces document style recalculation.
+  const key = `${settings.theme}|${light}`;
   if (key === themeSwatchKey && el('terminal-theme-swatch').childElementCount) return;
   themeSwatchKey = key;
   // Resolve colors like the actual terminal, using --ui-term-* styles for app colors.
@@ -570,8 +542,6 @@ function renderTerminalTheme() {
 let delegationKey = '';
 /** Preserve unfinished shell delegation script text across renders until saving succeeds. */
 let shellScriptsDraft: string | null = null;
-/** Preserve shell delegation script section expansion across renders. */
-let shellScriptsOpen = false;
 
 /**
  * Show consent first when enabling delegation. There is no default target picker. Unassigned roles use
@@ -593,22 +563,16 @@ function renderDelegationSettings() {
   commandOpen.hidden = !setting?.enabled || commandOn;
   commandOpen.disabled = busy;
   commandOpen.title = blockWhy;
-  el('delegation-state').textContent = !setting ? '' : setting.enabled
-    ? `${spText('settingsPanels.delegation.on')}${commandOn ? spText('settingsPanels.delegation.commandOn') : ''}`
-    : spText('settingsPanels.delegation.off');
   const host = el('delegation-models');
   const key = JSON.stringify([setting, busy, blockWhy]);
   if (key === delegationKey) return;
   delegationKey = key;
   if (!setting) { host.replaceChildren(); return; }
   host.title = blockWhy;
-  host.innerHTML = `<p class="sp-note">${escapeHtml(spText('settingsPanels.delegation.autoNote'))}</p>${blockWhy ? `<p class="sp-note">${escapeHtml(blockWhy)}</p>` : ''}`
-    + `<details class="cv-more" data-cv-scripts${shellScriptsOpen ? ' open' : ''}><summary>${escapeHtml(spText('settingsPanels.delegation.scripts.label'))}</summary>`
-    + `<div class="sp-stack"><div class="sp-label"><label for="delegation-scripts-input">${escapeHtml(spText('settingsPanels.delegation.scripts.inputLabel'))}</label>`
-    + `<span class="sp-desc">${escapeHtml(spText('settingsPanels.delegation.scripts.hint'))}</span></div>`
-    + `<input id="delegation-scripts-input" class="lair-input" type="text" spellcheck="false" autocomplete="off" value="${escapeHtml(shellScriptsDraft ?? (setting.shellScripts ?? []).join(', '))}"`
+  host.innerHTML = `${blockWhy ? `<p class="sp-note">${escapeHtml(blockWhy)}</p>` : ''}`
+    + `<input id="delegation-scripts-input" class="lair-input" type="text" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(spText('settingsPanels.delegation.scripts.inputLabel'))}" value="${escapeHtml(shellScriptsDraft ?? (setting.shellScripts ?? []).join(', '))}"`
     + ` placeholder="${escapeHtml(spText('settingsPanels.delegation.scripts.placeholder'))}"${busy ? ' disabled' : ''} />`
-    + `<div class="lair-settings-actions"><button type="button" class="btn btn-primary delegation-scripts-save"${busy ? ' disabled' : ''}>${escapeHtml(spText('settingsPanels.delegation.scripts.save'))}</button></div></div></details>`;
+    + `<button type="button" class="btn btn-primary delegation-scripts-save"${busy ? ' disabled' : ''}>${escapeHtml(spText('settingsPanels.delegation.scripts.save'))}</button>`;
 }
 
 // Check restrictions, handle unchanged values, mark busy, save, then refresh on success or failure before clearing busy and rendering even if refresh fails.
@@ -773,30 +737,6 @@ async function saveEmptyPaneOpen(value: EmptyPaneOpen): Promise<void> {
     same: () => (app.snapshot?.viewOptions?.emptyPaneOpen ?? 'grow') === value,
     task: () => window.lair.request({ kind: 'set-view-options', emptyPaneOpen: value }),
     retry: () => saveEmptyPaneOpen(value),
-  });
-}
-
-/**
- * Build the full hidden kinds list from checkboxes and save it only if changed.
- * Preserve settings for kinds without checkboxes such as board and clipboard. Retry failures with the originally intended value.
- */
-async function saveMentionHidden(value?: MentionKind[]): Promise<void> {
-  const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('[data-mention-kind]'));
-  const onScreen = new Set(boxes.map(box => box.dataset.mentionKind));
-  const hidden = value ?? [
-    ...boxes.filter(box => !box.checked).map(box => box.dataset.mentionKind as MentionKind),
-    ...(app.snapshot?.viewOptions?.mentionHidden ?? []).filter(kind => !onScreen.has(kind)),
-  ];
-  await saveSetting({
-    row: 'row-mention-kinds',
-    busy: { row: 'mentionHidden' },
-    blocked: () => app.backendUnavailable || !inputOpen(),
-    same: () => {
-      const saved = app.snapshot?.viewOptions?.mentionHidden ?? [];
-      return Boolean(app.snapshot) && saved.length === hidden.length && hidden.every(kind => saved.includes(kind));
-    },
-    task: () => window.lair.request({ kind: 'set-view-options', mentionHidden: hidden }),
-    retry: () => saveMentionHidden(hidden),
   });
 }
 
@@ -1029,27 +969,6 @@ function renderUiLanguage(): void {
   for (const option of Array.from(select.options)) if (isUiLanguageSetting(option.value) && option.textContent !== labels[option.value]) option.textContent = labels[option.value];
   select.value = setting;
   select.disabled = uiLanguageSaving;
-  const answerLink = document.getElementById('ui-language-answer-link');
-  if (answerLink && answerLink.hidden !== false) answerLink.hidden = false;
-  // Answer language descriptions refer to different baselines for local app windows and connected computers including web.
-  const answerDesc = document.querySelector<HTMLElement>('#row-answer-language .sp-desc[data-i18n]');
-  if (answerDesc) {
-    const text = shellText(window.lair.remote.mode === 'remote' ? 'shell.rowAnswerLanguage.spDescRemote' : 'shell.rowAnswerLanguage.spDesc');
-    if (answerDesc.textContent !== text) answerDesc.textContent = text;
-  }
-}
-
-/** Use one dictionary key per terminal appearance ID for descriptions. */
-const LOOK_NOTES = {
-  lair: () => shellText('shell.terminalLookNote.lair'),
-  editor: () => shellText('shell.terminalLookNote.editor'),
-  card: () => shellText('shell.terminalLookNote.card'),
-  minimal: () => shellText('shell.terminalLookNote.minimal'),
-  wt: () => shellText('shell.terminalLookNote.wt'),
-  d2coding: () => shellText('shell.terminalLookNote.d2coding'),
-} satisfies Record<TerminalLookId, () => string>;
-function terminalLookNote(id: string): string {
-  return (LOOK_NOTES[id as TerminalLookId] ?? LOOK_NOTES.lair)();
 }
 
 /** Call run once on first page visibility per settings opening, including unknown pages (null). Skip repeat visits until reopened. */
@@ -1100,11 +1019,6 @@ export function wireSettingsControls() {
     const target = event.target as HTMLElement;
     if (target.id === 'delegation-scripts-input') shellScriptsDraft = (target as HTMLInputElement).value;
   });
-  // Capture non-bubbling details toggle events to preserve expansion across renders.
-  el('delegation-models').addEventListener('toggle', event => {
-    const details = event.target as HTMLElement;
-    if (details.matches('[data-cv-scripts]')) shellScriptsOpen = (details as HTMLDetailsElement).open;
-  }, true);
   el('delegation-models').addEventListener('click', event => {
     if ((event.target as HTMLElement).closest('.delegation-scripts-save')) submitShellScripts();
   });
@@ -1203,12 +1117,9 @@ export function wireSettingsWorkspace() {
     if (!isUiLanguageSetting(select.value)) { select.value = uiLanguageChosen ?? window.lair.uiLanguageSetting; return; }
     void saveUiLanguage(select.value);
   });
-  // Remote conversation defaults belong to the connected computer. Explain connection problems when unreachable instead of reporting a missing item.
-  el('ui-language-answer-link').addEventListener('click', () => revealSetting({ page: 'conversation', row: 'row-answer-language', ...(window.lair.remote.mode === 'remote' ? { reason: settingsText('settings.hostBlocked') } : {}) }));
   el<HTMLSelectElement>('answer-language').addEventListener('change', () => { void saveAnswerLanguage(el<HTMLSelectElement>('answer-language').value as AnswerLanguageSetting); });
   el<HTMLSelectElement>('answer-detail').addEventListener('change', () => { void saveAnswerDetail(el<HTMLSelectElement>('answer-detail').value as AnswerDetail); });
   el<HTMLInputElement>('change-marks').addEventListener('change', () => { void saveChangeMarks(el<HTMLInputElement>('change-marks').checked); });
-  document.querySelectorAll<HTMLInputElement>('[data-mention-kind]').forEach(box => box.addEventListener('change', () => { void saveMentionHidden(); }));
   el<HTMLSelectElement>('empty-pane-open').addEventListener('change', () => { void saveEmptyPaneOpen(el<HTMLSelectElement>('empty-pane-open').value as EmptyPaneOpen); });
   el<HTMLInputElement>('workspace-path').addEventListener('input', () => { workspaceEdited = true; scheduleRender(); });
   el('workspace-choose').addEventListener('click', async () => {
@@ -1258,19 +1169,16 @@ export function wireSettingsWorkspace() {
 }
 
 export function wireSettingsNotify() {
-  el('set-peek-options').onchange = () => {
-    savePreferSet(el<HTMLInputElement>('set-peek-prefer').checked);
+  el('set-peek-options').addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLElement>('[data-set-peek]');
+    if (!button) return;
+    savePreferSet(button.dataset.setPeek === 'prefer');
+    paintSetPeek();
     scheduleRender();
-  };
+  });
   el<HTMLInputElement>('suggest-toggle').addEventListener('change', event => setSuggestionsEnabled((event.currentTarget as HTMLInputElement).checked));
   // Keep terminal settings local. Apply default shell to future shell terminals and font size immediately to open terminals too.
   el<HTMLSelectElement>('terminal-shell').addEventListener('change', event => saveTerminalSettings({ shellId: (event.currentTarget as HTMLSelectElement).value }));
-  el<HTMLSelectElement>('terminal-look').addEventListener('change', event => {
-    const id = terminalLook((event.currentTarget as HTMLSelectElement).value).id;
-    saveTerminalSettings({ look: id });
-    el('terminal-look-desc').textContent = terminalLookNote(terminalLook(id).id);
-    renderTerminalTheme();
-  });
   el<HTMLSelectElement>('terminal-theme').addEventListener('change', event => {
     const value = (event.currentTarget as HTMLSelectElement).value;
     saveTerminalSettings({ theme: colorTheme(value) ? value as TerminalThemeId : 'auto' });

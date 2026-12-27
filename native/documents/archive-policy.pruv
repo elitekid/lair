@@ -84,21 +84,34 @@ pub fn archive_skip(count:i64,first:str,keep:str) -> bool {
   return count==1 && first==keep;
 }
 
+// Contract vocabulary only: i names a listed folder other than the current version.
+pub pred fn other_folder(names:Vec<String>,keep:str,i:i64) -> bool {
+  return 0<=i && i<len(names) && !string_eq(names[i],keep);
+}
+
 // Each directory supplies mtime, version flag, metadata presence, bytes and pin status.
 // Write indices into names in deletion order, followed by the count of canonical versions.
-pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) -> Vec<i64> ! alloc {
+pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) -> Vec<i64> ! alloc
+  // The last element counts the complete results among them. Every element before it names a folder to delete, and
+  // none of those is the current version or one pinned in rows, whatever its metadata says.
+  ensures len(result)>0
+  ensures forall k in 0..len(result)-1: other_folder(names,keep,result[k]) && len(rows)==len(names)*5 && rows[result[k]*5+4]==0.0
+{
   let mut out:Vec<i64> = vec_new::<i64>();
   if len(names)>1099511627000 || len(rows)!=len(names)*5 { return vec_push::<i64>(move out,0); }
   let mut candidates:Vec<ArchiveEntry> = vec_new::<ArchiveEntry>();
   let mut total:f64=0.0;
   for i in 0..len(names)
     invariant len(out)<=i && len(candidates)<=i
+    invariant forall k in 0..len(out): other_folder(names,keep,out[k]) && rows[out[k]*5+4]==0.0
+    invariant forall c in 0..len(candidates): other_folder(names,keep,candidates[c].slot) && rows[candidates[c].slot*5+4]==0.0
   {
     let name:ref str=vec_get::<String>(names,i);
     let p:i64=i*5;
     let time:f64=rows[p];
     if rows[p+1]==0.0 || rows[p+2]==0.0 {
-      if now-time>3600000.0 && (rows[p+1]!=0.0 || name.starts_with(".tmp-") || name.starts_with(".old-")) {
+      // Metadata can be damaged after saving. Never treat the current or a pinned version as incomplete.
+      if rows[p+4]==0.0 && name!=keep && now-time>3600000.0 && (rows[p+1]!=0.0 || name.starts_with(".tmp-") || name.starts_with(".old-")) {
         out=vec_push::<i64>(move out,i);
       }
       continue;
@@ -114,6 +127,7 @@ pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) ->
   let mut removed:i64=0;
   for e in candidates.iter()
     invariant 0<=removed && removed<=1099511627776 && len(out)<=1099511627775
+    invariant forall k in 0..len(out): other_folder(names,keep,out[k]) && rows[out[k]*5+4]==0.0
   {
     if total<=limit || removed>=1099511627776 || len(out)>=1099511627775 { break; }
     total=total-e.bytes;

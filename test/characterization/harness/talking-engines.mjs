@@ -4,7 +4,7 @@
 // Every message an engine reads is appended to <root>/engine-log.jsonl. These fakes prove app behavior only, never a real connection.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { WORKER_FILE } from './backend.mjs';
 import { makeSandbox, withSession } from './scenario.mjs';
@@ -18,7 +18,8 @@ const out = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const wait = ms => new Promise(done => setTimeout(done, ms));
 // [outlive] keeps the engine working after its input closes, like one left behind by a killed app. It also runs a command in a group of its own.
 let outlive = false;
-const stay = () => { outlive = true; log({ command: require('node:child_process').spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' }).pid, text: '' }); };
+const sleeper = process.platform === 'win32' ? [process.execPath, ['-e', 'setTimeout(()=>{},300000)']] : ['/bin/sleep', ['300']];
+const stay = () => { outlive = true; log({ command: require('node:child_process').spawn(...sleeper, { detached: true, stdio: 'ignore' }).pid, text: '' }); };
 process.stdout.on('error', () => {});
 const closed = () => { if (!outlive) process.exit(0); };
 // [steps=N] tool batches, [ms=N] each.
@@ -40,6 +41,8 @@ function read(batch, run) {
     log({ engine: 'claude', run, id: message.uuid, text: textOf(message) });
   }
 }
+// A message holding <say>…</say> is answered with that text.
+const said = messages => /<say>([\\s\\S]*?)<\\/say>/.exec(messages.map(textOf).join(' '))?.[1];
 async function turns() {
   if (busy) return;
   busy = true;
@@ -63,7 +66,7 @@ async function turns() {
     }
     if (!stopped) await wait(Math.min(ms, 20));
     const ids = mine.map(message => message.uuid).slice(0, 64);
-    out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, result: stopped ? undefined : 'done ' + mine.length, session_id: session,
+    out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, result: stopped ? undefined : said(mine) ?? 'done ' + mine.length, session_id: session,
       user_message_uuid: ids[0], user_message_uuids: ids, usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0, ...(stopped ? {} : { terminal_reason: 'completed' }) });
     for (const message of mine) life(message.uuid, stopped ? 'cancelled' : 'completed');
   }
@@ -140,8 +143,14 @@ export function installTalkingEngines(root) {
   const folder = join(root, 'no-engine');
   mkdirSync(folder, { recursive: true });
   for (const [name, text] of [['claude', CLAUDE], ['codex', CODEX]]) {
-    writeFileSync(join(folder, name), text);
-    chmodSync(join(folder, name), 0o755);
+    // On Windows <name>.exe is the launcher (fake-engine.rs), which runs <name>.js beside it.
+    if (process.platform === 'win32') {
+      writeFileSync(join(folder, `${name}.js`), text);
+      copyFileSync(join(dirname(WORKER_FILE), 'fake-engine.exe'), join(folder, `${name}.exe`));
+    } else {
+      writeFileSync(join(folder, name), text);
+      chmodSync(join(folder, name), 0o755);
+    }
   }
 }
 

@@ -11,6 +11,7 @@ import { hasOpenWait } from './browser-wait';
 import { chosenRoot, packRoot, rootAnswers } from './pack-root';
 import { PackUnreadable, type PackPlace } from './pack-reader';
 import type { Packing } from './packing';
+import { cutName } from './path-compare';
 import { hasPreview, previewOf } from './session-preview';
 import type { SessionStore } from './store';
 import { fileLocation } from './trash-files';
@@ -158,6 +159,7 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     const chats: ArchiveChat[] = [];
     let archived = 0;
     let bytes = 0;
+    let problems = 0;
     for (const session of sessions.values()) {
       if (session.temporary) continue;
       const packed = archive.packed(session.id);
@@ -165,10 +167,12 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
       const size = packed?.bytes ?? sizes.get(session.id) ?? 0;
       bytes += size;
       if (packed) archived++;
+      if (problem) problems++;
       chats.push({ id: session.id, title: session.title, bytes: size, ...(packed ? { archivedAt: packed.at } : {}), ...(problem ? { problem } : {}) });
     }
-    chats.sort((a, b) => b.bytes - a.bytes);
-    return { afterDays, compress, folder, folderMissing, archived, chats: chats.slice(0, ARCHIVE_CHATS_MAX), total: { count: chats.length, bytes } };
+    // A chat with a problem stays in the list even when it is small.
+    chats.sort((a, b) => Number(!!b.problem) - Number(!!a.problem) || b.bytes - a.bytes);
+    return { afterDays, compress, folder, folderMissing, archived, chats: chats.slice(0, ARCHIVE_CHATS_MAX), total: { count: chats.length, bytes, problems } };
   }
 
   async function set(next: ArchiveSettings): Promise<ArchiveView> {
@@ -295,7 +299,7 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
       }
       files = packedCopies.get(place);
     }
-    const sha = files?.get(`${attachmentId}/${name}`);
+    const sha = files?.get(`${attachmentId}/${name}`) ?? files?.get(`${attachmentId}/${cutName(name)}`);
     return sha && join(packRoot(store.directory, place.root).path, fileLocation(sha));
   }
 

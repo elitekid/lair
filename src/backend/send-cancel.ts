@@ -68,7 +68,7 @@ export function withdrawStopped(deps: WithdrawDeps, session: Session, turn: Turn
     // Under lock delete only this request's checkpoint records and Git refs. Keep the withdrawal on failure and defer leftovers to the next cleanup.
     void deps.dropCheckpoint(live.id, turn.id).catch(() => undefined);
     deps.changed(live.id);
-    deps.reportError('엔진에 보내기 전에 취소했어. 글을 입력칸에 돌려놓았어.', wire('wireWork.stop.withdrawn'));
+    deps.reportError('엔진에 보내기 전에 취소했어. 글을 입력창에 돌려놓았어.', wire('wireWork.stop.withdrawn'));
   } catch (error) {
     logLine('backend', `보내기 전 취소한 요청을 거두지 못했어. ${message(error)}`);
   }
@@ -346,7 +346,7 @@ export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, t
   const turn = live.turns.find(item => item.id === target.turnId);
   if (!turn || live.turns.at(-1)?.id !== turn.id || !stillTarget(live, target)) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
   const planned = planSentCancel(live, turn, target, deps.readDraft(live.id).text, deps.capabilityOf, new Date().toISOString());
-  if (planned === 'too-long') throw new WireError(wire('wireWork.sendCancel.tooLong'), '글이나 첨부가 입력칸에 돌려놓기에 너무 많아 취소하지 않았어.');
+  if (planned === 'too-long') throw new WireError(wire('wireWork.sendCancel.tooLong'), '글이나 첨부가 입력창에 돌려놓기에 너무 많아 취소하지 않았어.');
   if (planned === 'gone') throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
   const active = deps.active(live.id);
   if (active) {

@@ -181,11 +181,11 @@ export const Confirmed = v.literal(true);
 export function OneLineName(max: number) {
   return v.pipe(
     v.string(),
-    v.regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/, '줄바꿈이나 제어 문자는 쓸 수 없어.'),
+    v.regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/, '줄바꿈이나 제어 문자는 쓸 수 없습니다.'),
     v.check((text) => {
       const length = text.normalize('NFC').trim().length;
       return length >= 1 && length <= max;
-    }, `앞뒤 공백을 뺀 1~${max}자로 써 줘.`),
+    }, `앞뒤 공백을 뺀 1~${max}자로 입력해 주세요.`),
   );
 }
 
@@ -518,7 +518,7 @@ export const NewPassword = v.pipe(
   v.check((text) => {
     const length = text.normalize('NFC').length;
     return length >= DEFAULTS.newPasswordMinChars && length <= DEFAULTS.newPasswordMaxChars;
-  }, `새 연결 암호는 ${DEFAULTS.newPasswordMinChars}~${DEFAULTS.newPasswordMaxChars}자로 써 줘.`),
+  }, `새 연결 암호는 ${DEFAULTS.newPasswordMinChars}~${DEFAULTS.newPasswordMaxChars}자로 입력해 주세요.`),
 );
 
 /** Security entry. seq identifies the security record independently of event order. The PC masks route identity in text. */
@@ -566,7 +566,7 @@ export const RegisterRequest = v.pipe(
   v.check((input) => {
     const proofs = [input.code, input.password, input.recoveryCode].filter((value) => value !== undefined).length;
     return proofs === 1 && (input.recoveryCode === undefined) === (input.newPassword === undefined);
-  }, '등록 증명은 등록 코드, 연결 암호, 복구 코드와 새 연결 암호 가운데 하나만 실어 줘.'),
+  }, '등록 증명으로는 등록 코드, 연결 암호, 복구 코드와 새 연결 암호 가운데 하나만 보내 주세요.'),
 );
 
 export const HelloRequest = v.object({
@@ -5052,7 +5052,7 @@ export const ACTIONS = {
   'remote.resume': action({
     args: v.pipe(
       v.object({ password: v.optional(Secret), recoveryCode: v.optional(Secret) }),
-      v.check((input) => (input.password === undefined) !== (input.recoveryCode === undefined), '지금 연결 암호나 복구 코드 가운데 하나를 넣어 줘.'),
+      v.check((input) => (input.password === undefined) !== (input.recoveryCode === undefined), '지금 연결 암호나 복구 코드 가운데 하나를 입력해 주세요.'),
     ),
     result: NoResult,
     permission: 'change',
@@ -5072,7 +5072,7 @@ export const ACTIONS = {
         recoveryCode: v.optional(Secret),
         regenerateRecovery: v.optional(v.boolean()),
       }),
-      v.check((input) => (input.password === undefined) !== (input.recoveryCode === undefined), '지금 연결 암호나 복구 코드 가운데 하나를 넣어 줘.'),
+      v.check((input) => (input.password === undefined) !== (input.recoveryCode === undefined), '지금 연결 암호나 복구 코드 가운데 하나를 입력해 주세요.'),
     ),
     result: v.object({ recoveryCode: v.optional(v.string()) }),
     permission: 'change',

@@ -223,6 +223,15 @@ function overridesRecord(value: unknown): Record<string, unknown> | null {
   return typeof overrides === 'object' && overrides !== null && !Array.isArray(overrides) ? overrides as Record<string, unknown> : null;
 }
 
+/** Edit parsed v1 data before sanitizing so migration preserves unrelated and newer overrides. */
+export function removeStyleOverrides(value: unknown): boolean {
+  const overrides = overridesRecord(value);
+  if (!overrides || (!Object.hasOwn(overrides, 'style-main') && !Object.hasOwn(overrides, 'style-line'))) return false;
+  delete overrides['style-main'];
+  delete overrides['style-line'];
+  return true;
+}
+
 /**
  * Find the first resolved key shared by two effective bindings (overrides or defaults). command identifies the override
  * (the later one if both changed) and conflictWith identifies its peer. The defaults table handles conflicts between defaults.

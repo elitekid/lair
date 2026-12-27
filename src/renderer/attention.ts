@@ -28,6 +28,7 @@ import { startBlocked } from './start-gate.js';
 import { closeSidebarAfterPick, openListedSession } from './sidebar.js';
 import { app, peekPane, sessionPanes, ensureApprovalConsent, focusedPane, isNoFolderPathShape, isTemporarySession, livePane, paneSession, paneTargetSession, paneVisible, refreshAllAndWait, scheduleRender, seenAsTemporary, sessionExists, type Pane } from './state.js';
 import { revealAcrossSets } from './pane-place.js';
+import { showPaneAlert } from './pane-alert.js';
 import { flashMessage, escapeHtml, formatRelativeTime, messageOf, node } from './util.js';
 import { keyLabel, onKeysChange } from './keybindings.js';
 import { notifyBrowser } from './web-notify.js';
@@ -168,15 +169,23 @@ export function goTo(target: AttentionTarget, source: 'attention' | 'schedule' =
   if (target.scheduleId) { openSchedulePanel(target.scheduleId); return; }
   // Notify the user without opening deleted conversations.
   if (!sessionExists(target.sessionId)) { toast(attentionText('attention.toast.deleted')); return; }
+  // An enlarged view (one pane or the full preview) carries over to the destination. Read it before navigation switches sets or closes the preview.
+  const enlarged = Boolean(app.soloId) || peekPane?.peek.full() === true;
+  const arrive = (pane: Pane) => {
+    if (!enlarged) { arriveAt(target, pane); return; }
+    if (pane === peekPane) peekPane.peek.expand(); else setPaneSolo(pane, true);
+    // Locate the request after the enlarged layout is rendered, or the text reflows away from the scrolled position.
+    requestAnimationFrame(() => arriveAt(target, pane));
+  };
   if (source === 'schedule') {
     revealAcrossSets(target.sessionId).then(shown => {
       if (!shown) return;
       closeSidebarAfterPick();
-      arriveAt(target, focusedPane());
+      arrive(focusedPane());
     }).catch(reason => console.warn('reveal across sets failed', messageOf(reason)));
     return;
   }
-  openListedSession(target.sessionId, true, pane => arriveAt(target, pane));
+  openListedSession(target.sessionId, true, arrive);
 }
 
 /** In the destination pane, handle check notifications or scroll to and highlight the request. */
@@ -633,7 +642,11 @@ export function renderAttention() {
   }
 }
 
-export function wireAttention() {
+/** app.ts supplies the pane function at startup, since importing panes.ts here would close an import cycle. */
+let setPaneSolo: (pane: Pane, on: boolean) => unknown = () => undefined;
+
+export function wireAttention(paneSolo: typeof setPaneSolo) {
+  setPaneSolo = paneSolo;
   el('attention-btn').addEventListener('click', () => toggleAttention());
   el('attention-mark-all').addEventListener('click', () => { void markAllSeen(); });
   // Up and Down move between row Open buttons in the popover. Leave inputs and filter buttons alone.
@@ -670,6 +683,7 @@ export function wireAttention() {
     if (notifyBrowser(shown, () => goTo(event))) return;
     if (visibleSessionIds().has(event.sessionId)) return;
     const where = projectName(event.sessionId);
-    toast(`${where ? `${where} · ` : ''}${isTemporarySession(event.sessionId) ? attentionText('attention.row.temporary') : shown.title || attentionText('attention.row.chat')} · ${shown.body}`, 6000, () => goTo(event));
+    const text = `${where ? `${where} · ` : ''}${isTemporarySession(event.sessionId) ? attentionText('attention.row.temporary') : shown.title || attentionText('attention.row.chat')} · ${shown.body}`;
+    if (!showPaneAlert(focusedPane(), text, 6000, () => goTo(event))) toast(text, 6000, () => goTo(event));
   });
 }

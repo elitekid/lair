@@ -6,7 +6,9 @@ import hljs from 'highlight.js/lib/common';
 import { chatRefExtension } from '../shared/chat-ref.js';
 import { MCP_MENTION_SOURCE } from '../shared/mcp-mention.js';
 import { icon } from './icon-render.js';
+import { openContextMenu } from './context-menu.js';
 import { linkTargetOf, openLinkAnywhere } from './local-link.js';
+import { openableForms, replyLinkOf, watchReplyLinks, type ReplyLink } from './reply-link-check.js';
 import { toast } from './modals.js';
 import { openListedSession } from './sidebar.js';
 import { openPreview, sourceBoth } from './panels.js';
@@ -562,17 +564,21 @@ export function openReplyPath(path: string, opener: HTMLElement, sessionId: stri
   void openPreview({ sessionId, turnId, replyPath: path, ...(delegationId ? { delegationId } : {}) }, opener, { sessionId, turnId, ...sourceBoth(language => chatText.in(language, 'chat.path.source')) });
 }
 
-/**
- * Read a.md-path and session and request IDs only from element data for clicks and context menus.
- * Return null where IDs are absent.
- */
-export function replyPathOf(link: Element): { path: string; sessionId: string; turnId: string; delegationId?: string } | null {
-  const owner = link.closest<HTMLElement>('[data-reply-turn]');
-  const path = (link as HTMLElement).dataset.replyPath;
-  const sessionId = owner?.dataset.replySession;
-  const turnId = owner?.dataset.replyTurn;
-  const delegationId = owner?.dataset.replyDelegation;
-  return path && sessionId && turnId ? { path, sessionId, turnId, ...(delegationId ? { delegationId } : {}) } : null;
+/** What a path link opens, for clicks and context menus. Null until the link is confirmed to open something. */
+export function replyPathOf(link: Element): ReplyLink | null {
+  const found = replyLinkOf(link);
+  const [path] = openableForms(link);
+  return found && path ? { ...found, path } : null;
+}
+
+/** Open a confirmed path link. A written group lists its files to pick from. */
+export function openReplyLink(link: HTMLElement): void {
+  const found = replyPathOf(link);
+  if (!found) return;
+  const open = (path: string) => openReplyPath(path, link, found.sessionId, found.turnId, found.delegationId);
+  const forms = openableForms(link);
+  if (forms.length > 1) openContextMenu([forms.map(path => ({ label: path, run: () => open(path) }))], link);
+  else open(found.path);
 }
 
 let copyWired = false;
@@ -607,9 +613,9 @@ export function wireCodeCopy(root: Document = document) {
     const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a.md-path');
     if (!link) return;
     event.preventDefault();
-    const found = replyPathOf(link);
-    if (found) openReplyPath(found.path, link, found.sessionId, found.turnId, found.delegationId);
+    openReplyLink(link);
   });
+  watchReplyLinks(root);
   // Block navigation inside the app window. Show addresses in tooltips.
   root.addEventListener('click', event => {
     const link = (event.target as Element | null)?.closest?.('a.md-link:not(.md-path)');

@@ -591,7 +591,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.theme-export-file': {
-    doc: '꾸민 테마를 .lairtheme 파일로 저장하고 기록한 경로를 돌려줍니다.',
+    doc: '사용자 테마를 .lairtheme 파일로 저장하고 기록한 경로를 돌려줍니다.',
     args: {
       themeId: 'screen.theme-read에서 확인한 테마 ID',
       path: '작업 폴더나 결과 폴더 안의 절대 경로(생략하면 결과 폴더에 테마 이름으로 저장)',
@@ -611,7 +611,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.ui-theme': {
-    doc: '이 기기의 화면 테마(밝기 선택·실제 밝기·스타일)를 읽는다.',
+    doc: '이 기기의 화면 테마(밝기 선택·실제 밝기·대화 색 표시)를 읽는다.',
   },
   'app.update-apply': {
     doc: '받아 둔 새 판을 모든 실행 중 요청이 끝난 뒤 적용하도록 예약한다.',
@@ -835,7 +835,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '전체 대화의 확인할 일(승인·질문·실패·보류·결과·위임 대기·계획·검사·예약·예산)을 읽는다(kind·sessionId 로 거르고, 승인 대기는 request.respond-approval 에 넘길 approvalId·attemptId 를 함께 준다(명령 전문은 없다); 결과에 nextOffset 이 있으면 offset 으로 이어 읽는다).',
     args: {
       attentionKind: '확인할 일 종류만(approval·question·failed·unknown·held·result·delegation(위임 명령 승인 대기만)·plan·checks·schedule·budget); 동작 이름 칸 kind 와 겹치지 않게 attenti…',
-      sessionId: '이 대화의 것만',
+      sessionId: '이 대화의 것만. 생략하면 전체 대화',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
   },
@@ -863,7 +863,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     args: {
       sessionId: '이 대화의 위임만(없는 대화면 오류)',
       delegationId: '이 위임 하나만(sessionId 의 대화에서 찾고, waiting 을 생략하면 상태와 상관없이 준다)',
-      waiting: 'true 면 대기 중인 것만(sessionId 를 안 주면 늘 대기 중인 것만)',
+      waiting: 'true 면 대기 중인 것만',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
   },
@@ -905,8 +905,9 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'history.list-session-files': {
-    doc: '대화의 첨부·결과 파일 목록을 최신 먼저 읽는다(거른 전체를 쪽으로 준다: items·total·offset·nextOffset·matched·broken; total·matched 는 거른 전체 수, broken 은 열 수 없는 파일 수; nextOffset 이 있으면 offset 으로 이어 읽는다).',
+    doc: '대화의 첨부·결과 파일 목록을 최신 먼저 읽는다(거른 전체를 쪽으로 준다: items·total·offset·nextOffset·matched·broken; total·matched 는 거른 전체 수, broken 은 열 수 없는 파일 수; nextOffset 이 있으면 offset 으로 이어 읽는다; 보관한 대화 첨부 사본의 path 는 확장자가 없으니 읽기만 하고 형식은 name 으로 판단한다).',
     args: {
+      sessionId: '이 대화의 파일만. 생략하면 전체 대화(임시 대화 제외)',
       filter: '거르기: 파일 이름 query, 출처 source, 종류 kind(image 등), 깨진 것 숨기기 hideBroken, 어느 대화도 안 쓰는 사본만 unused',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
@@ -1169,6 +1170,11 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.delegation-view': {
     doc: '쓰기 위임 후보 적용 미리보기(보기 요청).',
   },
+  'request.create-tag': {
+    args: {
+      sessionId: '만든 태그를 붙일 대화. 생략하면 태그만 만든다',
+    },
+  },
   'request.delete-session': {
     doc: '대화를 휴지통으로 옮긴다.',
   },
@@ -1219,6 +1225,9 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   },
   'request.file-favorites': {
     doc: '이 대화와 공유 프로젝트의 파일 즐겨찾기를 읽는다.',
+  },
+  'request.reply-paths-check': {
+    doc: '답에 적힌 경로 가운데 눌러서 열리는 것을 확인한다.',
   },
   'request.first-run': {
     doc: 'engine: 1단계에서 고른 엔진.',
@@ -1678,8 +1687,11 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.set-sub-session-running': {
     doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준, 정수 1~8).',
   },
+  'screen.set-conv-color-display': {
+    doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',
+  },
   'request.set-view-options': {
-    doc: '보기 설정을 바꾼다.',
+    doc: '문서 변경 표시와 빈 칸이 없을 때 대화를 여는 방식을 바꾼다.',
   },
   'request.settings-apply-from': {
     doc: '다른 컴퓨터의 설정 값을 이 컴퓨터에 맞춘다.',

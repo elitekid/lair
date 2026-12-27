@@ -201,10 +201,10 @@ function toolRow(server: McpServerSummary, tool: McpToolInfo, editable: boolean)
   return row;
 }
 
-/** Show all engines, no engines or the enabled engine names as appropriate. */
-function enginesText(engines: McpEngineSet): string {
+/** Empty when every engine uses the server, otherwise the limit. */
+function engineLimit(engines: McpEngineSet): string {
   const on = ENGINES.filter(([id]) => engines[id]).map(([, label]) => label);
-  return on.length === ENGINES.length ? minimalText('mcpSkills.mcp.allEngines') : on.length ? on.join(', ') : minimalText('mcpSkills.mcp.noEngine');
+  return on.length === ENGINES.length ? '' : on.length ? minimalText('mcpSkills.mcp.only', { engines: on.join(', ') }) : minimalText('mcpSkills.mcp.noEngine');
 }
 
 /** app.ts wires composer.ts sizing and focus and dictation.ts status to avoid a circular composer import through settings. */
@@ -236,50 +236,64 @@ function askAi(text: string): void {
 /** The MCP and skills header delegates additions to AI via the mcp-save app action. */
 export function askAiAddMcp(): void { askAi(minimalText('mcpSkills.mcp.aiAddPrompt')); }
 
-/** Rows show name, one status line, login or secrets only as needed, and a right-side toggle and More button sharing the context menu. */
+/** Rows show the name, only what differs from normal, fixes as needed, and a right-side toggle and More button sharing the context menu. */
 function minimalRow(server: McpServerSummary, local: boolean): HTMLElement {
-  const row = node('div', 'sp-ap-row mcp-server');
+  const row = node('div', 'sp-row mcp-server');
   row.dataset.mcpId = server.id;
-  const main = node('div', 'sp-ap-row-main');
-  const meta = node('div', 'sp-ap-meta');
-  meta.append(node('div', 'sp-ap-title', server.label));
-  const line = statusLine(server);
-  // Show test results and engines even when disabled so users can inspect disabled tests. Apply result colors only when enabled or testing.
-  const parts = [server.enabled ? t('engines.mcp.on') : t('engines.mcp.off'), line.text, enginesText(server.engines)];
-  if (server.auth?.state === 'signed-in' && !loginBusy.has(server.id)) parts.push(t('engines.mcp.auth.signedIn'));
-  const status = node('span', `sp-ap-status sp-ap-status--${server.enabled || testing.has(server.id) ? line.kind : 'disconnected'}`, parts.join(' · '));
-  status.setAttribute('role', 'status');
-  status.style.whiteSpace = 'normal';
-  const statusBox = node('div', 'sp-ap-sub'); statusBox.append(status);
-  meta.append(statusBox);
-  if (server.transportKind === 'http' && server.auth && (server.auth.state !== 'signed-in' || loginBusy.has(server.id))) meta.append(authLine(server, local));
-  else if (server.transportKind === 'http' && !server.auth && server.preset) {
-    const needLogin = node('div', 'sp-ap-sub mcp-auth', t('engines.mcp.auth.presetNeeded'));
-    if (local) needLogin.append(' ', button(t('engines.mcp.auth.presetSetup'), () => { void editServer(server.id, undefined, server.preset); }));
-    meta.append(needLogin);
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', server.label));
+  const side = node('div', 'cv-side');
+  const below: HTMLElement[] = [];
+  const parts = [server.enabled ? '' : t('engines.mcp.off'), engineLimit(server.engines)].filter(Boolean);
+  if (parts.length) label.append(node('span', 'cv-desc', parts.join(' · ')));
+  const check = server.lastCheck;
+  // A passing or never-run test needs no line. Apply result colors only when enabled or testing.
+  if (testing.has(server.id) || check && !check.ok) {
+    const line = statusLine(server);
+    const status = node('span', `cv-desc sp-ap-status sp-ap-status--${server.enabled || testing.has(server.id) ? line.kind : 'disconnected'}`, line.text);
+    status.setAttribute('role', 'status');
+    status.style.whiteSpace = 'normal';
+    label.append(status);
+  }
+  if (server.transportKind === 'http' && server.auth && (server.auth.state !== 'signed-in' || loginBusy.has(server.id))) {
+    const auth = authLine(server, local);
+    // The remote sign-in form needs the full width.
+    if (server.auth.state === 'signing-in') below.push(auth);
+    else {
+      const actions = auth.querySelector(':scope > .mcp-auth-actions');
+      if (actions) side.append(actions);
+      label.append(auth);
+    }
+  } else if (server.transportKind === 'http' && !server.auth && server.preset) {
+    label.append(node('span', 'cv-desc mcp-auth', t('engines.mcp.auth.presetNeeded')));
+    if (local) side.append(button(t('engines.mcp.auth.presetSetup'), () => { void editServer(server.id, undefined, server.preset); }, { small: true }));
   }
   const rowError = rowErrors.get(server.id);
-  if (rowError) { const err = node('div', 'sp-ap-sub lair-setup-error', rowError); err.setAttribute('role', 'alert'); meta.append(err); }
+  if (rowError) { const err = node('span', 'cv-desc lair-setup-error', rowError); err.setAttribute('role', 'alert'); label.append(err); }
   if (server.needsSecret) {
-    const secret = node('div', 'sp-ap-sub lair-setup-error', t('engines.mcp.needsSecret'));
-    if (local) secret.append(' ', button(minimalText('mcpSkills.mcp.enterSecret'), () => { void editServer(server.id); }));
-    meta.append(secret);
+    label.append(node('span', 'cv-desc lair-setup-error', t('engines.mcp.needsSecret')));
+    if (local) side.append(button(minimalText('mcpSkills.mcp.enterSecret'), () => { void editServer(server.id); }, { small: true }));
   }
-  if (server.duplicateNote) meta.append(node('div', 'sp-ap-sub', wireLocal(server.duplicateNoteI18n, server.duplicateNote)));
-  const check = server.lastCheck;
-  if (server.source?.reconnect?.length && !(check?.ok && check.revision === server.revision)) meta.append(node('div', 'sp-ap-sub', reconnectLine(server.source.reconnect)));
-  main.append(meta);
+  if (server.duplicateNote) label.append(node('span', 'cv-desc', wireLocal(server.duplicateNoteI18n, server.duplicateNote)));
+  if (server.source?.reconnect?.length && !(check?.ok && check.revision === server.revision)) label.append(node('span', 'cv-desc', reconnectLine(server.source.reconnect)));
+  row.append(label);
   if (local) {
-    const side = node('div', 'mcp-row-side');
     const more = button(common('common.more'), () => { openContextMenuFor(row, more); }, { small: true });
     more.setAttribute('aria-haspopup', 'menu');
     more.dataset.msFocus = `mcp-more:${server.id}`;
     side.append(toggle(server.enabled, t('engines.mcp.toggle.label', { label: server.label }), app.backendUnavailable, value => { void act(t('engines.mcp.toggle.fail'), { kind: 'mcp-set-enabled', id: server.id, enabled: value }); }), more);
-    main.append(side);
+    row.append(side);
   }
-  row.append(main);
   const callBox = callsOpen.get(server.id);
-  if (local && callBox) row.append(callsTable(callBox));
+  if (local && callBox) below.push(callsTable(callBox));
+  if (below.length) { const box = node('div', 'cv-below'); box.append(...below); row.append(box); }
+  return row;
+}
+
+/** A full-width row holding one muted line inside the settings card. */
+function textRow(className: string, text: string): HTMLElement {
+  const row = node('div', 'sp-row');
+  row.append(node('span', className, text));
   return row;
 }
 
@@ -766,11 +780,11 @@ export function renderMcp(container: HTMLElement): void {
     head.append(actions);
   }
   if (uiMode === 'full') next.append(head);
-  if (!local) next.append(node('p', 'sp-desc', remoteNote()));
+  if (!local) next.append(uiMode === 'minimal' ? textRow('cv-desc', remoteNote()) : node('p', 'sp-desc', remoteNote()));
   if (local && presetPanel) next.append(presetPanelView());
   if (uiMode === 'full' && local && importState) next.append(importPanel());
   const servers = snapshot?.mcp?.servers ?? [];
-  if (!servers.length) next.append(node('p', 'sp-desc', uiMode === 'minimal' && local ? minimalText('mcpSkills.mcp.empty') : local ? t('engines.mcp.list.emptyLocal') : t('engines.mcp.list.empty')));
+  if (!servers.length) next.append(uiMode === 'minimal' ? textRow('cv-empty', minimalText('mcpSkills.none')) : node('p', 'sp-desc', local ? t('engines.mcp.list.emptyLocal') : t('engines.mcp.list.empty')));
   for (const [id, start] of logins) if (servers.find(server => server.id === id)?.auth?.state !== 'signing-in') { void start; logins.delete(id); }
   // Remove pasted redirects including codes after login completion, expiry or server deletion.
   for (const id of new Set([...finishText.keys(), ...finishError.keys()])) if (servers.find(server => server.id === id)?.auth?.state !== 'signing-in') clearFinish(id);
@@ -779,10 +793,11 @@ export function renderMcp(container: HTMLElement): void {
   closeContextMenuIn(container, '.mcp-server');
   const active = document.activeElement;
   const focusKey = active instanceof HTMLButtonElement && container.contains(active) ? active.dataset.msFocus : undefined;
-  if (uiMode === 'minimal') container.replaceChildren(next);
+  // Minimal rows sit directly in the settings card.
+  if (uiMode === 'minimal') container.replaceChildren(...next.childNodes);
   else container.replaceChildren(next);
   if (focusKey) {
-    const control = Array.from(next.querySelectorAll<HTMLButtonElement>('button[data-ms-focus]'))
+    const control = Array.from(container.querySelectorAll<HTMLButtonElement>('button[data-ms-focus]'))
       .find(button => button.dataset.msFocus === focusKey && !button.disabled);
     control?.focus({ preventScroll: true });
   }
@@ -811,9 +826,13 @@ async function testServer(server: McpServerSummary): Promise<void> {
     : [t('engines.mcp.test.httpIntro'), t('engines.mcp.test.url', { url: config.transport.url })].join('\n');
   if (!await confirmDialog({ title: t('engines.mcp.test.title', { label: config.label }), body, confirmLabel: t('engines.mcp.test.confirm') })) return;
   testing.add(server.id); rerender(); scheduleRender();
-  try { await window.lair.request({ kind: 'mcp-test', id: server.id }); }
+  let ran = false;
+  try { await window.lair.request({ kind: 'mcp-test', id: server.id }); ran = true; }
   catch (reason) { toast(t('engines.mcp.test.fail', { reason: messageOf(reason) }), 5000); }
   finally { testing.delete(server.id); await refreshAllAndWait(); rerender(); }
+  // Minimal rows show only trouble, so report a passing test here.
+  const done = app.snapshot?.mcp?.servers.find(item => item.id === server.id);
+  if (ran && uiMode === 'minimal' && done?.lastCheck?.ok) toast(statusLine(done).text, 3500);
 }
 
 // ---------------------------------------------------------------------------

@@ -564,7 +564,7 @@ export function createGrokEngine(dataDir: string): CodingEngine {
     // Send the summary prompt directly via rawPrompt without worker wrapping. Do not summarize via engine session branching.
     // Even minimal summaries already use one-shot generation without tools or wrapping, so no further reduction applies. App instructions inside the worker runner remain unverified.
     async summarize(input) {
-      if (input.threadId) throw new WireError(wire('wireEngine.grok.noBranchSummary'), 'Grok 은 엔진 대화 갈래 요약을 하지 않아.');
+      if (input.threadId) throw new WireError(wire('wireEngine.grok.noBranchSummary'), 'Grok 은 엔진 대화를 분기해 요약하지 않아.');
       // Summaries use the worker runner and its stop error.
       const binary = await findGrokBinaryForRun(input.signal, LOCATE_RUN_BUDGET_MS, workerStopped);
       const prepared = await prepareGrokWorker(dataDir, 'generate', input.account);

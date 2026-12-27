@@ -11,7 +11,7 @@ import { checkThemePatch, themeToken } from '../logic/theme-values.js';
 import { PALETTE_SLOTS } from './palette-items.js';
 import { ICON_NAMES } from '../shared/icon-names.js';
 import {
-  THEME_BG_AREAS, THEME_FILE_MAP_LIMITS, THEME_FONT_LICENSES, THEME_ICON_LICENSES, THEME_ICON_SETS, THEME_LIMITS, THEME_SCENE_LAYERS, THEME_SCENE_LIMITS, THEME_TARGET_KINDS, THEME_TOKENS,
+  THEME_BG_AREAS, THEME_FILE_MAP_LIMITS, THEME_FONT_LICENSES, THEME_ICON_LICENSES, THEME_LIMITS, THEME_SCENE_LAYERS, THEME_SCENE_LIMITS, THEME_TARGET_KINDS, THEME_TOKENS,
   type ThemeBgArea, type ThemeBgPatch, type ThemeIconsRequest, type ThemeRequest, type ThemeResult, type ThemeScene, type ThemeSnapshot, type ThemeTargetKind,
 } from '../shared/theme-catalog.js';
 import { hasInstalledFont, localFontFamilies } from '../logic/local-fonts.js';
@@ -126,7 +126,7 @@ function summaryData(snapshot: ThemeSnapshot): Record<string, unknown> {
     active: snapshot.active, name: current?.name ?? null, revision: current?.revision ?? null, themeCount: snapshot.themes.length,
     historyCount: snapshot.historyCount, targetsHistoryCount: snapshot.targetsHistoryCount,
     ...(snapshot.warnings.length ? { warnings: snapshot.warnings.length } : {}),
-    changed: current ? Object.keys({ ...current.values, ...current.light, ...current.dark }).length : 0,
+    changed: current ? Object.keys({ ...current.values, ...current.light, ...current.dark }).filter(key => key !== 'icons.set').length : 0,
     backgrounds: current ? THEME_BG_AREAS.filter(area => current.backgrounds[area]?.image) : [],
     fontFiles: current ? Object.keys(current.fonts).length : 0,
     targetBackgrounds: snapshot.targets.items.length,
@@ -144,7 +144,7 @@ function currentItems(snapshot: ThemeSnapshot, live: boolean): ReadItems {
   const file = snapshot.current;
   const items: unknown[] = [];
   if (file) {
-    for (const [key, value] of Object.entries(file.values)) items.push({ key, value });
+    for (const [key, value] of Object.entries(file.values)) if (key !== 'icons.set') items.push({ key, value });
     for (const scheme of ['light', 'dark'] as const) for (const [key, value] of Object.entries(file[scheme])) items.push({ key, scheme, value });
     for (const area of THEME_BG_AREAS) {
       const bg = file.backgrounds[area];
@@ -199,20 +199,19 @@ async function themeSnapshotOf(themeId: string, active: ThemeSnapshot): Promise<
 const ICON_SOURCES_MAX = 5;
 const ICON_SOURCE_SHOWN = 120;
 
-/**
- * Include available icon weights, current icons.set (regular by default), imported count and sources, and paginated customizable names.
- * Omit imported names absent from snapshot icon metadata in theme.json. Change weight via theme-set icons.set and import via theme-icons.
- */
+/** Hide obsolete command slots while retaining their names for legacy file validation. */
+const activeIconName = (name: string) => !name.startsWith('cmd-') || Object.hasOwn(PALETTE_SLOTS, name);
+const replaceableIcons = ICON_NAMES.filter(activeIconName);
+
 function iconsItems(snapshot: ThemeSnapshot): ReadItems {
-  const current = snapshot.current?.values['icons.set'];
   const ref = snapshot.current?.icons;
   const sources = ref ? ref.sources.slice(0, ICON_SOURCES_MAX).map(item => ({ license: item.license, ...(item.source ? { source: shown(item.source, ICON_SOURCE_SHOWN) } : {}) })) : [];
   const imported = ref
     ? { count: ref.count, sources, ...(ref.sources.length > ICON_SOURCES_MAX ? { sourcesTotal: ref.sources.length } : {}) }
     : null;
   return {
-    key: 'names', items: [...ICON_NAMES],
-    base: { targetId: snapshot.deviceId, sets: THEME_ICON_SETS, current: typeof current === 'string' ? current : 'regular', imported, total: ICON_NAMES.length },
+    key: 'names', items: replaceableIcons,
+    base: { targetId: snapshot.deviceId, imported, total: replaceableIcons.length },
   };
 }
 
@@ -222,7 +221,7 @@ function iconsItems(snapshot: ThemeSnapshot): ReadItems {
  * With base for an inactive theme, use an offscreen probe layering its variables over default CSS (readVariables in theme-contrast.ts).
  */
 function catalogItems(snapshot: ThemeSnapshot, keys: string[] | null, base?: ThemeBase): ReadItems {
-  const rows = THEME_TOKENS.filter(row => !keys || keys.includes(row.key));
+  const rows = THEME_TOKENS.filter(row => row.key !== 'icons.set' && (!keys || keys.includes(row.key)));
   const variables = rows.flatMap(row => { const variable = row.vars[0]?.replace('{scheme}', schemeNow()); return variable ? [variable] : []; });
   const values = readVariables(variables, base);
   const items = rows.map(row => {
@@ -309,6 +308,7 @@ const rejectionItem = (item: Rejection, language?: UiLanguage): string => (item.
 
 /** Look up accepted values for rejected keys in THEME_TOKENS. Use allowed for enumerations and expected for formats and ranges. Leave unknown keys empty. */
 function acceptedOf(item: Rejection): { allowed?: readonly string[]; expected?: string } {
+  if (item.key === 'icons.set') return {};
   const row = themeToken(item.key);
   if (!row) return {};
   if (row.options) return { allowed: row.options };
@@ -394,6 +394,10 @@ const themeSet: Handler = async (args, _pane, context) => {
   const scheme: 'light' | 'dark' | 'both' = asked === 'light' || asked === 'dark' || asked === 'both' ? asked : asked === undefined && terminalOnly ? 'both' : now;
   const send: Record<string, unknown> = { ...values };
   const rejected: Rejection[] = [];
+  if (Object.hasOwn(send, 'icons.set')) {
+    delete send['icons.set'];
+    rejected.push({ key: 'icons.set', code: 'unknown-key' });
+  }
   const warnings: string[] = [];
 
   // Complete listing and saving within the screen command wait period. Never save unverified keys after timeout.
@@ -630,7 +634,7 @@ const themeIcons: Handler = async (args, _pane, context) => {
   };
   // Include rejections even on total failure so AI can see the reasons.
   if (!result.ok) return rejected.length ? fail('failed', sk('settings.themeAi.rejectedAll', rejectionText(rejected))) : written(result);
-  const missing = result.icons?.missing ?? [];
+  const missing = result.icons?.missing.filter(activeIconName) ?? [];
   return written(result, {
     applied: result.applied?.length ?? 0,
     ...refusedPart,
@@ -658,7 +662,7 @@ const themeReset: Handler = async args => {
   const areas = parseStrings(str(args, 'areasJson'));
   if (str(args, 'keysJson') !== undefined && !keys) return invalid('keysJson');
   if (str(args, 'areasJson') !== undefined && !areas) return invalid('areasJson');
-  if (scope === 'keys' && !(keys?.length || areas?.length)) return invalid('keysJson');
+  if (scope === 'keys' && (keys?.includes('icons.set') || !(keys?.length || areas?.length))) return invalid('keysJson');
   const result = await sendTheme({ op: 'reset', scope, ...(keys ? { keys } : {}), ...(areas ? { areas } : {}) });
   const refused = result.ok ? result.rejected ?? [] : [];
   if (refused.length) {

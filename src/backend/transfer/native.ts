@@ -3,8 +3,26 @@ import type { TransferFolderEntry } from '../../shared/requests/transfer-package
 import { checkpoints, platformCode, writeIoError } from '../checkpoint-native';
 import { copyTitle } from './i18n';
 
-export interface FolderScanOptions { git: boolean; include?: string[]; limitBytes: number; platform?: NodeJS.Platform; signal?: AbortSignal }
-export interface FolderPlanItem { index: number; entry: TransferFolderEntry; dest: string; copyName: string; preview: TransferPreviewItem }
+/**
+ * Stops one export by a direct call. AbortController.abort() builds two objects before its first listener runs, which
+ * made cancelling a folder of small files slower than the TypeScript walk on a single physical core.
+ */
+export class ExportStop {
+  aborted = false;
+  private heard: (() => void)[] = [];
+  /** Runs at abort, in the order added. Returns the removal. */
+  onAbort(run: () => void): () => void {
+    this.heard.push(run);
+    return () => { this.heard = this.heard.filter(other => other !== run); };
+  }
+  abort(): void {
+    if (this.aborted) return;
+    this.aborted = true;
+    for (const run of this.heard) run();
+  }
+}
+export interface FolderScanOptions { git: boolean; include?: string[]; limitBytes: number; platform?: NodeJS.Platform; stop?: ExportStop }
+export interface FolderPlanItem { entry: TransferFolderEntry; preview: TransferPreviewItem }
 
 const UNNAMED_FOLDER = 'folder';
 
@@ -35,7 +53,7 @@ interface PlanRequest {
   root: string; platform: number; insensitive: boolean; probe: boolean; computer: string; template: string; nameLimit: number; pathLimit: number; unnamed: string;
 }
 export interface ApplyItem {
-  dest: string; copyName: string; link: boolean; target: string; choice: string; blob: boolean; offset: number; bytes: number;
+  path: string; copyName: string; link: boolean; target: string; choice: string; blob: boolean; offset: number; bytes: number;
   sha256: string; mtime: number; executable: boolean;
 }
 type ApplyJob = object;
@@ -48,9 +66,8 @@ interface FolderNative {
   tfExportFolder(flag: Stop, request: ScanRequest, path: string, open: string, headerLimit: number, byteLimit: number): Promise<Status & { scan: Scan; bytes: number; items: number }>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
   tfPlanBegin(): PlanJob;
-  tfPlanAdd(job: PlanJob, names: string, meta: string): number;
-  tfPlanFolder(job: PlanJob, flag: Stop, request: PlanRequest): Promise<Status & { dirs: string[] }>;
-  tfPlanPage(job: PlanJob): string[];
+  tfPlanPaths(job: PlanJob, flag: Stop, request: PlanRequest, paths: string): Promise<number>;
+  tfPlanRows(job: PlanJob, flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { fields: string[]; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
   tfApplyBegin(workRoot: string, root: string, platform: number, pathLimit: number, source: string, blobStart: number, dirs: string[]): ApplyJob;
   tfApplyAdd(job: ApplyJob, items: ApplyItem[]): number;
@@ -102,16 +119,16 @@ function checkIo({ code, why }: Status): void {
 export async function exportFolderNative(root: string, path: string, options: FolderScanOptions, skip: readonly string[], destination: string, open: string, headerLimit: number) {
   const api = folderNative();
   const flag = new api.PruvCancel();
-  const { signal } = options;
+  const { stop } = options;
   // The native call stops at its next entry or chunk. The caller of this export has already been answered, so the flag
   // is set on the next turn and the answer does not wait for it.
   const cancel = () => { setImmediate(() => flag.cancel()); };
-  signal?.addEventListener('abort', cancel, { once: true });
-  // The signal can abort before this call, while the caller was still preparing.
-  if (signal?.aborted) flag.cancel();
+  const unheard = stop?.onAbort(cancel);
+  // The export can be stopped before this call, while the caller was still preparing.
+  if (stop?.aborted) flag.cancel();
   try {
     const result = await whileCopying(flag, api.tfExportFolder(flag, {
-      root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
+      root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: stop?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
     }, destination, open, headerLimit, options.limitBytes));
     const { scan } = result;
@@ -121,7 +138,7 @@ export async function exportFolderNative(root: string, path: string, options: Fo
     if (result.code !== -6) checkPackage(result);
     return result;
   } finally {
-    signal?.removeEventListener('abort', cancel);
+    unheard?.();
   }
 }
 
@@ -134,18 +151,18 @@ export async function resolveNative(root: string, path: string | undefined, name
 
 const PLAN_SLICE = 500;
 
-/** Rows and items cross in slices, so a large folder neither holds this thread nor needs a string of its size. */
+/**
+ * Rows and items cross a slice at a time, so a large folder neither holds this thread nor keeps its rows or results
+ * twice. All paths go first: they decide which folders have entries below them and which names clash.
+ */
 export async function planNative(request: PlanRequest, entries: TransferFolderEntry[], blobs: TransferBlob[]) {
   const api = folderNative();
   const job = api.tfPlanBegin();
-  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
+  const flag = new api.PruvCancel();
   for (let from = 0; from < entries.length; from += PLAN_SLICE) {
-    if (from) await new Promise<void>(resolve => setImmediate(resolve));
-    api.tfPlanAdd(job, ...planRows(entries.slice(from, from + PLAN_SLICE), sha));
+    await api.tfPlanPaths(job, flag, request, entries.slice(from, from + PLAN_SLICE).map(entry => entry.path + '\0').join(''));
   }
-  const result = await api.tfPlanFolder(job, new api.PruvCancel(), request);
-  if (result.code === -1) throw new Error('transfer-invalid-folder');
-  checkIo(result);
+  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
   // State, choices and reason are a few fixed words. Items share them instead of keeping a copy each.
   const shared = new Map<string, string[]>();
   const words = (text: string): string[] => {
@@ -154,28 +171,32 @@ export async function planNative(request: PlanRequest, entries: TransferFolderEn
     return known;
   };
   const items: FolderPlanItem[] = [];
-  for (let fields = api.tfPlanPage(job); fields.length;) {
+  const dirs: string[] = [];
+  for (let from = 0; from < entries.length; from += PLAN_SLICE) {
+    const step = await api.tfPlanRows(job, flag, request, ...planRows(entries.slice(from, from + PLAN_SLICE), sha));
+    if (step.code === -1) throw new Error('transfer-invalid-folder');
+    checkIo(step);
+    for (const dir of step.dirs) dirs.push(dir);
+    const { fields } = step;
     let at = 0;
     const field = () => fields[at++];
     while (at < fields.length) {
-      const index = Number(field()), dest = field(), copyName = field(), copyTitle = field();
+      const index = Number(field()), copyTitle = field();
       const state = words(field())[0] as TransferPreviewItem['state'];
       const choices = [...words(field())] as TransferChoice[];
       const blocked = words(field())[0] as NonNullable<TransferPreviewItem['blocked']> | '';
       const stamp = field();
       const entry = entries[index];
       const { type, path } = entry;
-      items.push({ index, entry, dest, copyName, preview: {
+      items.push({ entry, preview: {
         key: type + ':' + index, itemKind: type, title: path, bytes: type === 'dir' ? 0 : entry.bytes, updatedAt: entry.mtime,
         state, defaultChoice: choices[0], choices, copyTitle,
         ...(stamp ? { existing: { id: path, title: path, updatedAt: Number(stamp) } } : {}),
         ...(blocked ? { blocked } : {}),
       } });
     }
-    fields = api.tfPlanPage(job);
-    if (fields.length) await new Promise<void>(resolve => setImmediate(resolve));
   }
-  return { items, dirs: result.dirs };
+  return { items, dirs };
 }
 
 export interface ApplyHost {

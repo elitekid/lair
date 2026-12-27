@@ -7,7 +7,7 @@ export interface CloseBehavior { mode: CloseMode }
 
 /** App theme selection. System follows the OS theme. */
 export type UiThemePreference = 'system' | 'light' | 'dark';
-export type UiStyle = 'main' | 'line';
+export type UiStyle = 'main';
 
 /** Conversation color style and background intensity for this view. Preserve assigned conversation colors. */
 export interface ConvColorDisplay { style: ConversationColorStyle; strength: ConversationColorStrength }
@@ -18,8 +18,6 @@ export interface UiThemeState { preference: UiThemePreference; effective: 'light
 export interface UiThemeBridge {
   get(): Promise<UiThemeState>;
   set(preference: UiThemePreference): Promise<UiThemeState>;
-  /** View style (main or line) stored separately from brightness with shared change notifications. */
-  setStyle(style: UiStyle): Promise<UiThemeState>;
   /** Conversation color style for this view sent via lair:set-ui-theme. */
   setConvColor(display: ConvColorDisplay): Promise<UiThemeState>;
   /** Fires on selection changes or OS theme changes in system mode. */

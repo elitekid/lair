@@ -23,6 +23,7 @@ interface Native {
   sgCompleteItem(db: SessionDb, args: string): StoreResult;
   sgReadRun(db: SessionDb, args: string): StoreResult;
   sgListRuns(db: SessionDb, args: string): StoreResult;
+  sgMovedSessionIds(db: SessionDb, args: string): StoreResult;
   sgReadItems(db: SessionDb, args: string): StoreResult;
   sgPlannedItems(db: SessionDb, args: string): StoreResult;
   sgUndoItems(db: SessionDb, args: string): StoreResult;
@@ -107,6 +108,7 @@ export const calls = {
   completeItem: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgCompleteItem(db, JSON.stringify(args))),
   readRun: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgReadRun(db, JSON.stringify(args))),
   listRuns: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgListRuns(db, JSON.stringify(args))),
+  movedSessionIds: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgMovedSessionIds(db, JSON.stringify(args))),
   readItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgReadItems(db, JSON.stringify(args))),
   plannedItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgPlannedItems(db, JSON.stringify(args))),
   undoItems: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgUndoItems(db, JSON.stringify(args))),
@@ -188,7 +190,7 @@ export function decode<T>(r: StoreResult): T {
       case 17: throw new WireError(wire('wireRecords.store.firstRunFormat'), '저장된 첫 실행 기록의 형식을 확인할 수 없어. 원본을 보존하고 시작을 멈췄어.');
       case 18: throw new WireError(wire('wireRecords.store.policyFormat'), '위임 정책의 형식이 올바르지 않아.');
       case 19: throw new WireError(wire('wireEngine.local.settingsList'), '로컬 모델 공급처 설정은 목록으로 입력해야 합니다.');
-      case 20: throw new Error('저장 설정 규칙이나 입력을 읽지 못했어.');
+      case 20: throw new Error('저장 설정 규칙이나 입력을 읽지 못했습니다.');
       case 21: throw new WireError(wire('wireEngine.local.max8'), '로컬 모델 공급처는 최대 8개까지 등록할 수 있습니다.');
       case 22: throw new WireError(wire('wireEngine.local.idRule'), '공급처 ID는 중복 없는 영문 소문자·숫자·하이픈 1~24자로 입력하세요.');
       case 23: throw new WireError(wire('wireEngine.local.kindEnabled'), '공급처 종류와 사용 여부를 확인하세요.');

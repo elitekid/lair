@@ -177,7 +177,12 @@ pub fn transfer_failure(stalled: bool, aborted: bool, disconnected: bool) -> i64
   return 0;
 }
 
-pub fn transfer_done(state: TransferState, size: f64, digest: str, expected: str) -> bool {
+// Only compares. The caller computes the digest and applies the answer.
+pub fn transfer_done(state: TransferState, size: f64, digest: str, expected: str) -> bool
+  // A download whose hash differs from the announced one is never complete.
+  ensures result ==> string_eq(digest,expected) && size == state.total
+  ensures size == state.total && string_eq(digest,expected) ==> result
+{
   return size == state.total && string_eq(digest,expected);
 }
 
@@ -200,7 +205,20 @@ pub fn stale_parts(names: [String], keep: str, suffix: str) -> Vec<i64> ! alloc 
 
 // Update addresses use HTTPS, or HTTP only to this computer, never with credentials.
 // The host's WHATWG parser supplies the scheme and the normalized host name.
-pub fn url_allowed(protocol: str, host: str, credentials: bool) -> bool {
+// Contract vocabulary only: the two host names treated as this computer. Every other host, "[::1]" included, is outside.
+pub pred fn this_computer(host: str) -> bool {
+  return string_eq(host,"127.0.0.1") || string_eq(host,"localhost");
+}
+
+pub fn url_allowed(protocol: str, host: str, credentials: bool) -> bool
+  // No login in an update address.
+  ensures result ==> !credentials
+  // Outside this computer only HTTPS, and no third scheme anywhere.
+  ensures result && !this_computer(host) ==> string_eq(protocol,"https:")
+  ensures result ==> string_eq(protocol,"https:") || string_eq(protocol,"http:")
+  // Nothing else is turned away.
+  ensures !credentials && (string_eq(protocol,"https:") || (string_eq(protocol,"http:") && this_computer(host))) ==> result
+{
   if credentials { return false; }
   if string_eq(protocol,"https:") { return true; }
   return string_eq(protocol,"http:") && (string_eq(host,"127.0.0.1") || string_eq(host,"localhost"));

@@ -190,6 +190,8 @@ export class DocumentsClient {
     const holders = this.pins.get(ref.version) ?? new Set<string>();
     holders.add(holder);
     this.pins.set(ref.version, holders);
+    // A running extraction got the pins as they were when it started, and it cleans up when it ends.
+    this.worker?.postMessage({ id: ++this.seq, op: 'pin', args: { version: ref.version } });
   }
 
   unpin(ref: DocRef, holder: string): void {

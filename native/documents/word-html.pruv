@@ -1078,15 +1078,18 @@ fn word_mark(zip:[u8],plan:[i64],data:[u8],main:str,inout keep:[i64]) -> () ! al
   }
 }
 
-pub fn word_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc {
+pub fn word_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc
+  // A document is not opened past the allowed unpacked size.
+  ensures is_some(result) ==> len(some_val(result).data) <= budget
+{
   let plan:Vec<i64> = office_entries(zip,budget,false);
   let mut keep:[i64]=office_rels(zip,plan);
   let head:Vec<i64> = office_only(plan,keep);
-  let Some(rels)=office_unpack(zip,head) else { return None; };
+  let Some(rels)=office_unpack(zip,head,budget) else { return None; };
   let mut root:WxMap=wx_map();
   wx_index(wx_part(zip,head,rels,"_rels/.rels"),inout root);
   let main:String=wx_path("",wx_get(root,"officeDocument"));
   word_mark(zip,head,rels,main,inout keep);
   if main != "word/document.xml" { word_mark(zip,head,rels,"word/document.xml",inout keep); }
-  return office_second(zip,plan,keep,head,rels);
+  return office_second(zip,plan,keep,head,rels,budget);
 }

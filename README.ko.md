@@ -24,7 +24,7 @@ Lair는 Codex, Claude Code, Grok, Antigravity처럼 컴퓨터에 설치해 둔 A
 
 ## Pruv로 만듭니다
 
-대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 64,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 쓰고, 그 코드가 계약을 지키는지는 컴파일러가 증명합니다.
+대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 84,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 쓰고, 그 코드가 계약을 지키는지는 컴파일러가 증명합니다.
 
 Pruv GitHub: https://github.com/pruv-lang/pruv · [언어 명세](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 
@@ -32,9 +32,9 @@ Pruv GitHub: https://github.com/pruv-lang/pruv · [언어 명세](https://github
 
 1. **공식 CLI** — Lair는 각 AI 엔진의 공식 명령줄 도구(CLI)를 이 컴퓨터에서 그대로 실행합니다. CLI를 수정하거나 재배포하지 않습니다.
 2. **구독 로그인** — Claude·ChatGPT 등 구독 로그인은 각 CLI가 진행하고 로그인 정보는 해당 CLI가 이 컴퓨터에 보관합니다. Lair는 로그인 상태를 확인하고, 붙여 넣은 일회용 코드는 해당 CLI에 전달한 뒤 따로 보관하지 않습니다. 구독 로그인 정보를 수집하거나 Lair 운영자에게 보내지 않습니다.
-3. **API 키** — Lair는 공급자 설정에 입력한 API 키를 엔진이 실행되는 컴퓨터에 암호화해 보관합니다. 키는 해당 CLI에 전달하며, 기본 공급자 또는 직접 지정한 공급자 주소로 요청할 때만 사용합니다.
-4. **기기 연결** — 전체 권한으로 연결한 기기에서는 이 컴퓨터의 엔진 계정으로 작업할 수 있습니다. 제공사 약관상 계정 공유가 금지될 수 있으므로 본인 기기만 연결하세요. 다른 기기에서 쓰는 방법은 [연결 안내](docs/guide/connect.md)를 보세요.
-5. **약관과 사용 정책** — Lair는 계정·구독·사용량을 중개하거나 되팔지 않습니다. 각 엔진에는 해당 제공사의 약관과 사용 정책이 적용되며, 이를 지킬 책임은 사용자에게 있습니다.
+3. **API 키** — Lair는 제공업체 설정에 입력한 API 키를 엔진이 실행되는 컴퓨터에 암호화해 보관합니다. 키는 해당 CLI에 전달하며, 기본 제공업체 또는 직접 지정한 제공업체 주소로 요청할 때만 사용합니다.
+4. **기기 연결** — 전체 권한으로 연결한 기기에서는 이 컴퓨터의 엔진 계정으로 작업할 수 있습니다. 제공업체 약관상 계정 공유가 금지될 수 있으므로 본인 기기만 연결하세요. 다른 기기에서 쓰는 방법은 [연결 안내](docs/guide/connect.md)를 보세요.
+5. **약관과 사용 정책** — Lair는 계정·구독·사용량을 중개하거나 되팔지 않습니다. 각 엔진에는 해당 제공업체의 약관과 사용 정책이 적용되며, 이를 지킬 책임은 사용자에게 있습니다.
 
 데이터를 어떻게 다루는지는 [개인정보 처리방침](https://lair.one/privacy.html?lang=ko)에서 확인하세요.
 
@@ -59,9 +59,9 @@ irm https://updates.lair.one/install.ps1 | iex
 - macOS와 Windows에서는 SHA-256 해시를 확인하고, 운영체제 기능으로 코드 서명이 고정된 Lair 서명자의 것인지 확인합니다. macOS에서는 `/Applications/Lair.app`에 설치하고, `/Applications`에 쓸 권한이 없으면 `~/Applications/Lair.app`에 설치합니다.
 - Linux에는 glibc, Python 3, OpenSSL 3이 필요합니다. 스크립트는 업데이트 목록의 Ed25519 서명을 확인하고, 받은 파일의 SHA-256 해시를 서명된 목록과 대조합니다. `apt-get`이 있고 권한이 되면 `.deb` 패키지를 설치하고, 아니면 `.tar.gz`를 `~/.local/opt/lair`에 풉니다. 시스템이 사용자 네임스페이스를 제한하면 압축 파일의 `README-LINUX.txt`대로 `chrome-sandbox` 권한을 설정해 달라고 관리자에게 요청하세요.
 
-이후 판은 Lair 안의 업데이트 기능을 씁니다. `.deb`로 설치했으면 Lair가 새 패키지 링크를 안내합니다.
+이후 판은 Lair 안의 업데이트 기능을 씁니다. `.deb`로 설치했으면 Lair가 새 패키지를 다운로드 폴더에 받고 실행할 `sudo apt install` 명령을 알려 줍니다. `.tar.gz`로 설치했으면 앱 안에서 바로 업데이트합니다. 다만 `chrome-sandbox`에 root setuid 권한을 설정했는데 새 판의 `chrome-sandbox`가 다르면, Lair는 압축 파일만 받아 주니 풀어서 다시 설치하세요.
 
-> **Linux에서 0.42.0~0.43.0을 `.tar.gz`로 설치한 경우:** 이 판의 앱 안 업데이트는 적용되지 않습니다. 업데이트를 적용하면 업데이트 없이 앱만 꺼지고, 다시 켜면 이전 판으로 뜨며 대화와 설정은 그대로입니다. 새 판으로 옮기려면 Lair를 끄고 `~/.local/opt/lair` 폴더를 다른 곳으로 옮기거나 지운 뒤 위 설치 명령을 다시 실행하세요. 데이터는 설치 폴더 밖 `~/.config/Lair`에 있어 그대로 남습니다. 이때 `.deb`로 설치되면 위치가 `/opt/lair`로 바뀌고 이후 업데이트는 새 패키지 링크로 안내합니다. `.tar.gz`로 설치되면 이후 앱 안 업데이트가 다시 정상으로 됩니다.
+> **Linux에서 0.42.0~0.43.0을 `.tar.gz`로 설치한 경우:** 이 판의 앱 안 업데이트는 적용되지 않습니다. 업데이트를 적용하면 업데이트 없이 앱만 꺼지고, 다시 켜면 이전 판으로 뜨며 대화와 설정은 그대로입니다. 새 판으로 옮기려면 Lair를 끄고 `~/.local/opt/lair` 폴더를 다른 곳으로 옮기거나 지운 뒤 위 설치 명령을 다시 실행하세요. 데이터는 설치 폴더 밖 `~/.config/Lair`에 있어 그대로 남습니다. 이때 `.deb`로 설치되면 위치가 `/opt/lair`로 바뀌고 이후에는 새 패키지를 받아 `sudo apt install`로 설치합니다. `.tar.gz`로 설치되면 위의 `chrome-sandbox` 경우를 빼고 앱 안 업데이트가 다시 정상으로 됩니다.
 
 ## 소스에서 빌드
 
@@ -102,4 +102,4 @@ Lair는 [Apache License 2.0](LICENSE)을 따릅니다. 서드파티 고지는 [N
 
 "Lair" 이름과 로고는 이 라이선스에 포함되지 않습니다. [TRADEMARKS.md](TRADEMARKS.md)를 보세요.
 
-Lair는 독립 프로젝트이며 Anthropic, OpenAI, Google, xAI나 다른 제공사와 제휴하거나 보증받지 않았습니다. 제품 이름과 상표는 각 소유자의 것이고 호환 도구를 가리키는 데만 씁니다. [licenses/engine-trademark-NOTICE.txt](licenses/engine-trademark-NOTICE.txt)를 보세요.
+Lair는 독립 프로젝트이며 Anthropic, OpenAI, Google, xAI나 다른 제공업체와 제휴하거나 보증받지 않았습니다. 제품 이름과 상표는 각 소유자의 것이고 호환 도구를 가리키는 데만 씁니다. [licenses/engine-trademark-NOTICE.txt](licenses/engine-trademark-NOTICE.txt)를 보세요.

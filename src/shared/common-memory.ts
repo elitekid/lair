@@ -51,16 +51,16 @@ const PHONES = [
 
 /** Return a readable reason for suspected sensitive information or undefined. Prompt again before saving without blocking. */
 export function sensitiveReason(text: string): string | undefined {
-  if (KEY_PATTERNS.some(pattern => pattern.test(text))) return '키처럼 보여';
+  if (KEY_PATTERNS.some(pattern => pattern.test(text))) return '키처럼 보입니다.';
   const secret = SECRET_VALUE.exec(text)?.[1].toLowerCase();
-  if (secret) return /token|토큰/.test(secret) ? '토큰처럼 보여' : /secret|api/.test(secret) ? '키처럼 보여' : '비밀번호처럼 보여';
-  if (RRN.test(text)) return '주민등록번호처럼 보여';
+  if (secret) return /token|토큰/.test(secret) ? '토큰처럼 보입니다.' : /secret|api/.test(secret) ? '키처럼 보입니다.' : '비밀번호처럼 보입니다.';
+  if (RRN.test(text)) return '주민등록번호처럼 보입니다.';
   for (const found of text.matchAll(CARD)) {
     const digits = found[0].replace(/\D/g, '');
-    if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) return '카드 번호처럼 보여';
+    if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) return '카드 번호처럼 보입니다.';
   }
-  if (EMAIL.test(text)) return '전자우편 주소가 있어';
-  if (PHONES.some(pattern => pattern.test(text))) return '전화번호가 있어';
+  if (EMAIL.test(text)) return '이메일 주소가 있습니다.';
+  if (PHONES.some(pattern => pattern.test(text))) return '전화번호가 있습니다.';
   return undefined;
 }
 

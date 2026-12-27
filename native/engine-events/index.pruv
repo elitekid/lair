@@ -1590,7 +1590,10 @@ fn target_line(t:str) -> String ! alloc {
   let end:i64=find_byte(b,10,l,h);
   let k:i64=prefix(subview(b,l,end),200);
   let span:ref [u8]=subview(b,l,l+k);
-  return string_from_utf8_lossy(span);
+  let mut line:String=string_from_utf8_lossy(span);
+  // Mark a cut value: a longer line or more lines followed.
+  if l+k<h && len(line)<1099511627000 { line=string_push_str(move line,"…"); }
+  return move line;
 }
 fn agy_target(a:[u8],params:i64,mcp:bool) -> String ! alloc
 {
@@ -1689,7 +1692,14 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
       }
       if len(name)>0 {
         kind=13;
-        target=agy_target(a,params,string_eq(name,"call_mcp_tool"));
+        // update_steps carries a list, so pass its parameters through as JSON.
+        if string_eq(name,"update_steps") {
+          let mut p:i64=params;
+          if p>=0 && p<len(a) { if over(a,inout p) {
+            let span:ref [u8]=subview(a,params,p);
+            target=string_from_utf8_lossy(span);
+          } }
+        } else { target=agy_target(a,params,string_eq(name,"call_mcp_tool")); }
         let status:String=state_text(a,f);
         if upper_is(status,"ACTIVE") { mask=mask+16; }
         else if upper_is(status,"DONE") { mask=mask+32; }

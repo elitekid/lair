@@ -35,8 +35,8 @@ async function buildRendererStyles() {
     // Apply radius tokens after the original fragments and before app.css, as in build.mjs.
     { text: await readFile('src/renderer/styles/lair-radius.css', 'utf8') },
     { text: await readFile('src/renderer/app.css', 'utf8') },
-    // Append shared, main and line styles after app.css in the same order as build.mjs.
-    ...await Promise.all(['boot-veil.css', 'panel-kit.css', 'ui-style-common.css', 'ui-style-main.css', 'ui-style-line.css', 'theme-areas.css', 'theme-controls.css', 'theme-text-scale.css', 'chat-ref.css', 'settings-v2-shell.css', 'settings-v2-theme.css', 'settings-v2-engines.css', 'settings-v2-accounts.css', 'settings-v2-about.css', 'settings-v2-conversation.css', 'settings-v2-mcp-skills.css', 'settings-v2-migrate.css', 'start-board.css', 'work-simple-status.css', 'work-simple-rows.css', 'work-simple-card.css', 'reply-extras.css', 'reply-blocks.css', 'reply-files.css'].map(async name => ({ text: await readFile(`src/renderer/styles/${name}`, 'utf8') }))),
+    // Append shared and main styles after app.css in the same order as build.mjs.
+    ...await Promise.all(['boot-veil.css', 'panel-kit.css', 'ui-style-common.css', 'ui-style-main.css', 'theme-areas.css', 'theme-controls.css', 'theme-text-scale.css', 'chat-ref.css', 'settings-v2-shell.css', 'settings-v2-theme.css', 'settings-v2-engines.css', 'settings-v2-accounts.css', 'settings-v2-about.css', 'settings-v2-conversation.css', 'settings-v2-mcp-skills.css', 'settings-v2-migrate.css', 'settings-v2-layout.css', 'settings-v2-keyboard.css', 'settings-v2-delegation.css', 'settings-v2-remote.css', 'start-board.css','work-simple-status.css', 'work-simple-rows.css', 'work-simple-card.css', 'reply-extras.css', 'reply-blocks.css', 'reply-files.css'].map(async name => ({ text: await readFile(`src/renderer/styles/${name}`, 'utf8') }))),
   ];
   const raw = tokenizeRadius(cssSources.map(source => source.text).join('\n')).replaceAll('url(/icons/ui/', 'url(./icons/ui/');
   return (await transform(raw, { loader: 'css', minify: true, target: 'chrome140' })).code;

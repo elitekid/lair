@@ -35,7 +35,7 @@ export interface ProcNative {
   /** Root group permission first, then PID, updated group, new marker start (-1 to omit) and end, and orphan start cutoff. */
   observeTable(
     ps: Uint8Array, seen: readonly number[], starts: readonly string[], groups: readonly number[], times: readonly number[],
-    root: number, selfPid: number, sampled: number, expand: boolean, live: boolean,
+    root: number, parent: number, selfPid: number, sampled: number, expand: boolean, live: boolean,
   ): Float64Array;
   orphanStartedBy(started: number, limit: number): boolean;
   /** Positive PIDs to register or resend, negative PIDs to remove. */

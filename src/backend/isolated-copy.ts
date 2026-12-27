@@ -92,7 +92,7 @@ export async function scanFolder(root: string, limits?: { files: number; bytes: 
   const result: ScanResult = { items, files, bytes, excluded };
   if (reply.over === 1) {
     const args = { limit: VISIT_LIMIT.toLocaleString('en-US') };
-    return { ...result, over: `폴더 안 항목이 ${args.limit}개를 넘어 더 훑지 않았어.`, overI18n: wire('wireWork.worktree.copy.errOverVisit', args), overPreview: wire('wireWork.worktree.copy.errTooBigVisit', args) };
+    return { ...result, over: `폴더 안 항목이 ${args.limit}개를 넘어 더 확인하지 않았어.`, overI18n: wire('wireWork.worktree.copy.errOverVisit', args), overPreview: wire('wireWork.worktree.copy.errTooBigVisit', args) };
   }
   if (reply.over === 2 && limits) {
     const args = { limit: limits.files.toLocaleString('en-US') };
@@ -439,7 +439,7 @@ export async function previewClean(dir: string, manifest: CopyManifest): Promise
     const names = result.names.map((path, i) => `${labels[result.kinds[i]]} ${path}`);
     const namesI18n = result.names.map((path, i) => wire(keys[result.kinds[i]], { path }));
     return { changed: result.changed, added: result.added, lose: { count: result.count, names, namesI18n } };
-  } catch (error) { return { error: `복사본을 훑지 못했어(${reasonOf(error)}). 판정이 불분명해 정리하지 않아.`, errorI18n: wire('wireWork.worktree.copy.errCleanScan', { reason: reasonOf(error) }), ...none }; }
+  } catch (error) { return { error: `복사본을 확인하지 못했어(${reasonOf(error)}). 판정이 불분명해 정리하지 않아.`, errorI18n: wire('wireWork.worktree.copy.errCleanScan', { reason: reasonOf(error) }), ...none }; }
 }
 
 /**

@@ -483,9 +483,6 @@ export function renderReadSettings(): void {
   const noDictation = isWeb() && !hostSupports('dictation');
   const dictation = document.getElementById('speech-card');
   if (dictation) dictation.hidden = noDictation;
-  // Hide the dictation-only header description with its card and retain the read-aloud description.
-  const head = document.querySelector<HTMLElement>('#sv-h-speech')?.closest('header')?.querySelector<HTMLElement>('.sv-page-desc');
-  if (head) head.hidden = noDictation;
   const locals = localVoices();
   const available = locals.length > 0;
   for (const id of ['read-voice-row', 'read-rate-row', 'read-sample-row']) {

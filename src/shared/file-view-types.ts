@@ -34,4 +34,6 @@ export interface FilePreview extends FileInfo {
    * Desktop converts it to PNG, fills dataUrl and removes this field before passing the result to the UI.
    */
   svg?: { bytes: string; width: number; height: number };
+  /** The file named in a reply is gone: names left in the nearest folder that still exists, which the notice names. Folders end with a slash. */
+  folderEntries?: string[];
 }

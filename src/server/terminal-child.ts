@@ -130,7 +130,7 @@ async function finishExit(kind: ExitKind): Promise<void> {
     clearTimeout(limitTimer);
     let final: CleanupResult;
     if (outcome === 'limit' || !result) {
-      final = mergeCleanupResults([], [cleanupError ?? `정리가 ${Math.round(cleanupLimit / 1000)}초 안에 끝나지 않았어`]);
+      final = mergeCleanupResults([], [cleanupError ?? `정리가 ${Math.round(cleanupLimit / 1000)}초 안에 끝나지 않았습니다`]);
     } else final = result;
     if (cleanupError) final = mergeCleanupResults([final], [cleanupError]);
     if (kind === 'error') {

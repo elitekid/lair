@@ -60,14 +60,14 @@ function fit(width: number, height: number, left: number, top: number) {
 
 /** Encode a JPEG sheet from one to four JPEG frames. Throw on invalid cell counts or decoding failure. */
 export function renderClipSheet(cells: readonly SheetCellInput[]): Buffer {
-  if (cells.length < 1 || cells.length > SHEET_MAX_CELLS) throw new Error(`장면 버전 칸은 1~${SHEET_MAX_CELLS}개여야 해(받은 ${cells.length}개).`);
+  if (cells.length < 1 || cells.length > SHEET_MAX_CELLS) throw new Error(`장면 버전 칸은 1~${SHEET_MAX_CELLS}개여야 합니다(받은 개수: ${cells.length}개).`);
   const glyphs = (text: string) => Buffer.from(Array.from(text).flatMap(c => FONT[c] ?? Array<number>(GLYPH_HEIGHT).fill(0)));
   const data = reader.clipSheet(SHEET_WIDTH, SHEET_HEIGHT, Buffer.from(BACKGROUND), cells.length, index => {
     const cell = cells[index];
     const left = COLUMN_X[index % 2]!;
     const top = ROW_Y[Math.floor(index / 2)]!;
     const { data, width, height } = decode(cell.jpeg, { useTArray: true, formatAsRGBA: true });
-    if (!(width > 0 && height > 0)) throw new Error('장면 사진 크기를 읽지 못했어.');
+    if (!(width > 0 && height > 0)) throw new Error('장면 사진 크기를 읽지 못했습니다.');
     const strip = top + CELL_HEIGHT;
     const number = String(cell.number);
     return {

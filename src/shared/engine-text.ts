@@ -677,7 +677,7 @@ role: Role id to delegate to (optional), chosen from that role list in the polic
         + '공유 안 한 사람 탭의 내용은 못 읽으니 필요하면 사람에게 공유를 부탁한다. 터미널에 입력한 뒤에는 screen.terminal-read 로 결과를 확인한다. 엔진 터미널이 승인이나 질문을 기다리면 대신 답하지 않고 사람에게 넘긴다.',
       name: '실행할 동작 이름(통로.동작, 예: request.rename-session).',
       args: '동작의 인자 객체. find_app_action 결과의 인자 형식을 따른다.',
-      sessionId: '대상 대화 번호. 생략하면 이 대화.',
+      sessionId: '대상 대화 번호. 동작의 sessionId 설명이 달리 말하지 않으면 생략하면 이 대화.',
     },
   }, en: {
     find: {
@@ -688,10 +688,10 @@ role: Role id to delegate to (optional), chosen from that role list in the polic
 
     },
     run: {
-      description: 'Run an action found with find_app_action: name and args, or plan {title, steps:[{action, args}]} (max 30 backend request actions; no reads, screen commands, attachments, notepad or capture board). No search needed (sessionId defaults to this chat): bridge.searchSessions {query}, request.send {sessionId, text}, request.create-session {projectPath, parentSessionId:"this", title, text}, history.session-state {sessionId}, history.read-turn {turnId, part}, history.list-delegations {}, history.read-delegation {delegationId, part, offset}, request.delegation-change {action:"schedule-apply"|"discard", delegationId, attemptId}. Changes may show a confirmation card. Screen commands are screen.<id>: "started" means begun; "unconfirmed" means do not resend, check with screen.call-result. Before settings, moving a chat to a project, chat links, attachments, terminals or the user\'s browser tabs, read find_app_action { query: "guide.run-app-action" }.',
+      description: 'Run an action found with find_app_action: name and args, or plan {title, steps:[{action, args}]} (max 30 backend request actions; no reads, screen commands, attachments, notepad or capture board). No search needed (sessionId defaults to this chat unless the action says otherwise): bridge.searchSessions {query}, request.send {sessionId, text}, request.create-session {projectPath, parentSessionId:"this", title, text}, history.session-state {sessionId}, history.read-turn {turnId, part}, history.list-delegations {}, history.read-delegation {delegationId, part, offset}, request.delegation-change {action:"schedule-apply"|"discard", delegationId, attemptId}. Changes may show a confirmation card. Screen commands are screen.<id>: "started" means begun; "unconfirmed" means do not resend, check with screen.call-result. Before settings, moving a chat to a project, chat links, attachments, terminals or the user\'s browser tabs, read find_app_action { query: "guide.run-app-action" }.',
       name: 'Action name (channel.action).',
       args: 'Arguments in the shape find_app_action showed.',
-      sessionId: 'Target chat id; default this chat.',
+      sessionId: "Target chat id; default this chat unless the action's sessionId says otherwise.",
 
     },
   } },

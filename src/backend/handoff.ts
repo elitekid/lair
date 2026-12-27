@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Compaction, type EngineId, type Handoff, type RestartDocument, type Session, type Turn } from '../shared/contracts';
 import { originLabel } from './engine-names';
+import { recordPath } from './path-compare';
 import { restartUserInput } from './restart-tool';
 import { clipNotice } from './clip-notice';
 import type { QueuedRequest } from '../shared/queued-request';
@@ -149,7 +150,7 @@ function askedLines(turn: Turn, language: InstructionLanguage): string[] {
 }
 
 /** Order each turn as user text, steering, engine-labeled reply, status, then tools, changed files and work report. */
-function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage): string {
+function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage, home?: string): string {
   const files = turn.attachments?.length ? T(language).attachedNames(turn.attachments.map(file => file.name).join(', ')) : '';
   const prompt = strip(asyncReplyDisplay(turn.prompt)).trim();
   // Record only receipt of delegation results. The reply that used them follows.
@@ -160,12 +161,12 @@ function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage): 
   const lines = prompt || files || !delivered ? [T(language).userLine(prompt || T(language).noTextAttachOnly, `${files}${refs}`)] : [];
   if (delivered) lines.unshift(delivered);
   // Add video scene times and types only when scenes exist since user text omits them.
-  const turnClips = clipNotice(turn.attachments ?? [], language);
+  const turnClips = clipNotice(turn.attachments ?? [], language, home);
   if (turnClips) lines.push(turnClips);
   for (const steer of turn.steers ?? []) {
     if (steer.status === 'sending') continue;
     lines.push(T(language).steerLine(steer.status === 'unknown' || steer.cancelled === true, asyncReplyDisplay(steer.text).trim()));
-    const steerClips = clipNotice(steer.attachments ?? [], language);
+    const steerClips = clipNotice(steer.attachments ?? [], language, home);
     if (steerClips) lines.push(steerClips);
   }
   if (sent(turn)) {
@@ -197,7 +198,7 @@ function clip(block: string, limit: number, language: InstructionLanguage): stri
   return first + note(block.length - first.length - last.length) + last;
 }
 
-function retainedLines(turns: Turn[], language: InstructionLanguage): { decisions: string[]; files: string[] } {
+function retainedLines(turns: Turn[], language: InstructionLanguage, home?: string): { decisions: string[]; files: string[] } {
   const decisions = new Set<string>();
   for (const turn of turns) {
     const texts = [asyncReplyDisplay(turn.prompt), ...(turn.steers ?? []).filter(steer => steer.status !== 'sending').map(steer => asyncReplyDisplay(steer.text)), turn.reply];
@@ -215,7 +216,8 @@ function retainedLines(turns: Turn[], language: InstructionLanguage): { decision
     for (const file of turn.attachments ?? []) {
       if (files.has(file.path)) continue;
       const kind = file.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-      files.set(file.path, T(language).attachedLine(file.name, file.path, kind, existsSync(file.path) ? '' : T(language).fileGone));
+      const path = recordPath(file, home);
+      files.set(file.path, T(language).attachedLine(file.name, path, kind, existsSync(path) ? '' : T(language).fileGone));
     }
   }
   return { decisions: [...decisions], files: [...files.values()] };
@@ -273,10 +275,11 @@ function importedSummaryBlock(imported: HandoffImportedSource, language: Instruc
 }
 
 /** Restart document lines. Match the input limit of 120 documents in the handoff. */
-function restartDocLines(documents: RestartDocument[], language: InstructionLanguage): string[] {
+function restartDocLines(documents: RestartDocument[], language: InstructionLanguage, home?: string): string[] {
   return documents.slice(0, 120).map(doc => {
     const kind = doc.source === 'result' ? T(language).fileResult : doc.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-    return T(language).docLine(doc.name, doc.path, kind, existsSync(doc.path) ? '' : T(language).fileGone);
+    const path = recordPath(doc, home);
+    return T(language).docLine(doc.name, path, kind, existsSync(path) ? '' : T(language).fileGone);
   });
 }
 
@@ -284,11 +287,11 @@ function restartDocLines(documents: RestartDocument[], language: InstructionLang
  * Preflight selected document fit at restart request time assuming the longest summary (SUMMARY_LIMIT).
  * Measure only restart guidance, summary and document list. Earlier history folds into the summary.
  */
-export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false): boolean {
+export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false, home?: string): boolean {
   if (!documents.length) return true;
   // The first handoff after restart includes only subsequent turns. Exclude retained sections of history about to be summarized.
   const prefix = `${OPEN}\n${T(language).intro}`;
-  const docs = restartDocLines(documents, language).join('\n').length;
+  const docs = restartDocLines(documents, language, home).join('\n').length;
   // Reserve separate final user and reply allowances except for new work handoffs, which omit the final turn.
   const block = newWork ? docs + 400 : SUMMARY_LIMIT + docs + 400 + 2 * RESTART_LAST_LIMIT + 600;
   return block + NOTE_RESERVE < HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
@@ -311,9 +314,9 @@ function restartLastBlock(last: NonNullable<HandoffRestartSource['last']>, unkno
   return lines.length ? `${T(language).restartLastHead(turn.id)}\n${lines.join('\n')}\n\n` : '';
 }
 
-function restartBlock(restart: HandoffRestartSource, language: InstructionLanguage, unknown = 'codex', canRead = false): string {
+function restartBlock(restart: HandoffRestartSource, language: InstructionLanguage, unknown = 'codex', canRead = false, home?: string): string {
   const body = restart.text.trim();
-  const docs = restartDocLines(restart.documents, language);
+  const docs = restartDocLines(restart.documents, language, home);
   // For new work include only one guidance line and documents without a previous work summary.
   if (restart.newWork) return `${T(language).restartNewWorkNote(restart.collapsed)}\n\n` + (docs.length ? `${T(language).restartDocsHead}\n${docs.join('\n')}\n\n` : '');
   return `${T(language).restartNote(restart.collapsed)} ${canRead ? T(language).restartCheckNote : T(language).restartCheckAsk}\n\n`
@@ -341,14 +344,14 @@ export function immediateRestartRecord(compactions: Compaction[], lastId: string
 }
 
 /** Select verbatim turns newest first up to the limit. Trim the middle to fit the first selected turn even if oversized. */
-function pickRecent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, fill?: (turns: Turn[]) => void) {
+function pickRecent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, fill?: (turns: Turn[]) => void, home?: string) {
   const picked: string[] = [];
   let used = 0;
   let omitted = 0;
   let clipped = false;
   for (let index = turns.length - 1; index >= 0; index--) {
     fill?.([turns[index]!]); // Fill skeletal turn details before measuring
-    let block = turnBlock(turns[index]!, unknown, language);
+    let block = turnBlock(turns[index]!, unknown, language, home);
     if (picked.length && used + block.length + 2 > limit) { omitted = index + 1; break; }
     if (block.length > limit) { block = clip(block, limit, language); clipped = true; }
     picked.push(block);
@@ -358,10 +361,10 @@ function pickRecent(turns: Turn[], limit: number, unknown: string, language: Ins
 }
 
 /** Handoff heading, retained section and room for recent verbatim text. Throw HandoffTooLargeError if retained content alone exceeds the limit. */
-function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage) {
+function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, home?: string) {
   const prefix = `${OPEN}\n${T(language).intro}${mode === 'delta' ? `\n${T(language).deltaIntro}` : ''}`;
   const bodyLimit = HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
-  const { decisions, files } = retainedLines(turns, language);
+  const { decisions, files } = retainedLines(turns, language, home);
   const retained = decisions.length || files.length ? `${T(language).retainedHead}\n${[...decisions, ...files].join('\n')}\n\n` : '';
   if (retained.length + NOTE_RESERVE >= bodyLimit) throw new HandoffTooLargeError(T(language).retainedTooLarge);
   return { prefix, decisions, files, retained, recentLimit: bodyLimit - retained.length - NOTE_RESERVE };
@@ -372,11 +375,11 @@ function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLang
  * and imported legacy turns with their source app.
  */
 export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, recovered = false, source?: HandoffSummarySource, unknown = 'codex',
-  restart?: HandoffRestartSource, fill?: (turns: Turn[]) => void, imported?: HandoffImportedSource): Handoff | undefined {
+  restart?: HandoffRestartSource, fill?: (turns: Turn[]) => void, imported?: HandoffImportedSource, home?: string): Handoff | undefined {
   if (!turns.length && !restart && !imported) return undefined;
-  const { prefix, decisions, files, retained: kept, recentLimit: room } = layout(turns, mode, language);
+  const { prefix, decisions, files, retained: kept, recentLimit: room } = layout(turns, mode, language, home);
   // After restart prepend the restart section to the handoff of subsequent turns.
-  const restarted = restart ? restartBlock(restart, language, unknown, restart.canRead) : '';
+  const restarted = restart ? restartBlock(restart, language, unknown, restart.canRead, home) : '';
   if (restarted && kept.length + restarted.length + NOTE_RESERVE >= HANDOFF_LIMIT - prefix.length - CLOSE.length - 2) {
     throw new HandoffTooLargeError(T(language).restartTooLarge);
   }
@@ -387,7 +390,7 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
     throw new HandoffTooLargeError(T(language).importedTooLarge);
   }
   const recentLimit = room - restarted.length - importedBlock.length;
-  let recent = pickRecent(turns, recentLimit, unknown, language, fill);
+  let recent = pickRecent(turns, recentLimit, unknown, language, fill, home);
   // Include a compaction summary covering earlier turns only if limits omitted them. Otherwise verbatim text is more detailed.
   let summaryBlock = '';
   let summary: Handoff['summary'];
@@ -399,7 +402,7 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
       summaryBlock = block;
       const remaining = recentLimit - block.length;
       if (recent.clipped || recent.picked.at(-1)!.length > remaining) {
-        recent = pickRecent(turns, remaining, unknown, language, fill);
+        recent = pickRecent(turns, remaining, unknown, language, fill, home);
       } else {
         // Keep the latest turn if it fits without the separator, matching pickRecent.
         let drop = 0;
@@ -433,18 +436,18 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
  * Count leading turns that no longer fit verbatim once the summary occupies space. Read that many leading turns when
  * generating a handoff summary from app history. Throw HandoffTooLargeError if retained content alone exceeds the limit.
  */
-export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, unknown = 'codex', fill?: (turns: Turn[]) => void): number {
+export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, unknown = 'codex', fill?: (turns: Turn[]) => void, home?: string): number {
   if (!turns.length) return 0;
-  const { recentLimit } = layout(turns, mode, language);
+  const { recentLimit } = layout(turns, mode, language, home);
   const room = recentLimit - SUMMARY_LIMIT - SUMMARY_HEAD;
-  return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill).omitted;
+  return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill, home).omitted;
 }
 
 /**
  * Format app history for summarization in handoff turn units. Above 180,000 characters reserve 35% for the beginning and the rest for the end,
  * omitting middle turns. Trim an individual turn's middle if it exceeds its share.
  */
-export function summaryInput(turns: Turn[], language: InstructionLanguage, unknown = 'codex', detail?: (turns: Turn[]) => Turn[]): { text: string; turns: number; skipped: number } {
+export function summaryInput(turns: Turn[], language: InstructionLanguage, unknown = 'codex', detail?: (turns: Turn[]) => Turn[], home?: string): { text: string; turns: number; skipped: number } {
   // Collect text from populated copies then discard them without attaching details to in-memory turns.
   const blocks: string[] = [];
   const headLimit = Math.floor(SUMMARY_INPUT_LIMIT * SUMMARY_INPUT_HEAD);
@@ -454,7 +457,7 @@ export function summaryInput(turns: Turn[], language: InstructionLanguage, unkno
   for (let start = 0; start < turns.length; start += 50) {
     const slice = turns.slice(start, start + 50);
     for (const turn of detail ? detail(slice) : slice) {
-      const block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language)}`;
+      const block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
       blocks.push(block);
       total += block.length + 2;
     }
@@ -476,7 +479,7 @@ export function summaryInput(turns: Turn[], language: InstructionLanguage, unkno
           batch = detail ? detail(slice) : slice;
         }
         const turn = batch[index - from];
-        block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language)}`;
+        block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
       }
       if (picked.length && used + block.length + 2 > limit) break;
       const kept = block.length > limit ? clip(block, limit, language) : block;

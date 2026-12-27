@@ -215,10 +215,9 @@ function rowButton(entry: Entry, disabled: boolean): HTMLButtonElement {
 
 /**
  * Suggestion section and selected count. Return null and append nothing without visible rows.
- * remote indicates a window connected to Lair on another computer. Adjust guidance since discovery and addition run there.
  * fold starts collapsed. The board passes expansion state on redraw. Keep selected count visible when collapsed.
  */
-export function suggestSection(disabled: boolean, remote: boolean, fold: { open: boolean; toggled(open: boolean): void }): { box: HTMLElement; picked: number } | null {
+export function suggestSection(disabled: boolean, fold: { open: boolean; toggled(open: boolean): void }): { box: HTMLElement; picked: number } | null {
   const list = entries();
   if (!list.length) return null;
   wireMenu();
@@ -233,7 +232,6 @@ export function suggestSection(disabled: boolean, remote: boolean, fold: { open:
   const box = node('div', 'sv-more-body sb-suggest');
   details.append(summary, box);
   box.append(node('p', 'sb-suggest-note lair-wrap', startText('start.suggest.desc')));
-  box.append(node('p', 'sb-suggest-note lair-wrap', startText('start.board.trustMeaning')));
   for (const entry of list) {
     box.append(rowButton(entry, disabled));
     const failed = rowErrors.get(entry.key);
@@ -244,6 +242,5 @@ export function suggestSection(disabled: boolean, remote: boolean, fold: { open:
       box.append(error);
     }
   }
-  box.append(node('p', 'sb-suggest-note lair-wrap', remote ? startText('start.suggest.privacyRemote') : startText('start.suggest.privacy')));
   return { box: details, picked };
 }

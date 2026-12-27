@@ -1,5 +1,6 @@
 // Keep AI-only screen command data separate from COMMAND_TABLE to exclude it from the palette and menus.
 // Names use commands.ai.<id>. renderer/screen-ai-commands.ts executes commands and validates languages, shells, styles, colors and voices against renderer lists.
+import type { CONVERSATION_COLOR_STYLES, CONVERSATION_COLOR_STRENGTHS } from './conversation-color';
 import type { ScreenCommandAi } from './app-action-wire';
 import type { SpeechRunnerChoice } from './contracts';
 import { PANE_SET_NAME_MAX } from './pane-sets-policy';
@@ -73,12 +74,15 @@ export const SCREEN_AI_COMMANDS = {
   'undo-pane-move': { ai: 'view', windowVisibility: 'background', byTarget: true, args: { undo: { type: 'string', required: true, max: 200 } } },
   'open-file': { ai: 'view', args: { path: { type: 'string', required: true, max: 1000 }, line: { type: 'number' } } },
   'set-ui-language': { ai: 'setting', args: { value: { type: 'string', required: true, max: 16 } } },
-  // Validate conversation color style (header, background, accent, gradient) and strength (mild, medium, strong) against CONVERSATION_COLOR_STYLES and CONVERSATION_COLOR_STRENGTHS.
-  'set-conv-color-display': { ai: 'setting', args: { style: { type: 'string', required: true, max: 16 }, strength: { type: 'string', max: 16 } } },
+  // The catalog generator requires literal arrays here. Check them against the stored display options.
+  'set-conv-color-display': { ai: 'setting', args: {
+    style: { type: 'string', required: true, max: 16, values: ['header', 'background'] } satisfies ScreenAiArg & { values: typeof CONVERSATION_COLOR_STYLES },
+    strength: { type: 'string', max: 16, values: ['mild', 'medium', 'strong'] } satisfies ScreenAiArg & { values: typeof CONVERSATION_COLOR_STRENGTHS },
+  } },
   // Theme scene playback for this view. Validate mode (auto, on, off) against THEME_MOTION_MODES and require at least one of the two arguments.
   'set-theme-motion': { ai: 'setting', args: { mode: { type: 'string', max: 8 }, pauseOnBattery: { type: 'boolean' } } },
   'terminal-settings': { ai: 'setting', args: {
-    shell: { type: 'string', max: 200 }, style: { type: 'string', max: 40 }, theme: { type: 'string', max: 40 }, fontSize: { type: 'number' },
+    shell: { type: 'string', max: 200 }, theme: { type: 'string', max: 40 }, fontSize: { type: 'number' },
   } },
   'read-aloud-settings': { ai: 'setting', args: { voice: { type: 'string', max: 500 }, rate: { type: 'number' } } },
   'dictation-language': { ai: 'setting', args: { value: { type: 'string', required: true, max: 8 } } },
@@ -237,7 +241,6 @@ export const SCREEN_AI_COMMANDS = {
   // Open the library at favorites, workspace, session or all via the same path as tab buttons and shortcuts. The handler validates the tab.
   'library-tab': { ai: 'view', callerOnly: true, args: { tab: { type: 'string', required: true, max: 16 } } },
   'account-notice-dismiss': { ai: 'view', byTarget: true, callerOnly: true, args: { accountId: { type: 'string', required: true, max: 200 } } },
-  'account-cli-guide': { ai: 'view', byTarget: true, callerOnly: true, args: { engine: { type: 'string', required: true, max: 40 }, open: { type: 'boolean', required: true } } },
   // Expand the specified engine under engine and account settings and collapse others without login or updates. Validate engine against ENGINE_IDS.
   'engine-detail': { ai: 'view', byTarget: true, args: { engine: { type: 'string', required: true, max: 16 } } },
   // Image viewer controls and state. Open with exactly one of key, path and cardId. Get viewerId from the result or image-viewer-state.
@@ -252,8 +255,7 @@ export const SCREEN_AI_COMMANDS = {
   // Scalars only. Encode objects and arrays in *Json strings (4096 serialized bytes, 3000 result bytes). Handlers validate public names, scopes and values against theme-catalog. Avoid duplicating area, target type, fit, position, opacity and blur constraints in values, min or maxValue.
   // Echo the device code targetId from theme-read unchanged on edits or receive target-changed. It is not display text.
   // part accepts summary (default), themes, current, targets, catalog, fonts, icons, palette or scene. All except summary paginate with offset. keysJson encodes public catalog names as a JSON array.
-  // icons lists available icon weight sets and the active icons.set. Change it with theme-set.
-  // Also return imported count, origin and replaceable names (paginate names via offset). Import via theme-icons.
+  // icons returns imported count, origin and replaceable names (paginate names via offset). Import via theme-icons.
   // themeId (v5) overrides the active theme for themes, current and catalog. target and id (v5) select one set or session background in targets as in theme-target-background.
   'theme-read': { ai: 'read', args: {
     part: { type: 'string', max: 12, values: ['summary', 'themes', 'current', 'targets', 'catalog', 'fonts', 'icons', 'palette', 'scene'] },

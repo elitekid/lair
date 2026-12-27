@@ -12812,7 +12812,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12829,7 +12829,7 @@
           "failed": [
             {
               "name": "a",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12846,7 +12846,7 @@
           "failed": [
             {
               "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12863,7 +12863,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12880,7 +12880,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12897,14 +12897,14 @@
           "failed": [
             {
               "name": "n0.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
             },
             {
               "name": "n1.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12921,7 +12921,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12938,7 +12938,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12955,7 +12955,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -12972,7 +12972,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -13011,7 +13011,7 @@
           "failed": [
             {
               "name": "a.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }

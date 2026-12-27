@@ -170,6 +170,10 @@ let remoteConn: Conn | null = null;
 let connCount = 0;
 const palettes = new Map<string, Palette>();
 let idleTimer: NodeJS.Timeout | undefined;
+/** Shells announced as opening, with the viewer messages to replay once each is created. */
+const announced = new Map<string, Array<{ conn: Conn; v: string | undefined; raw: unknown }>>();
+/** Shells closed on request. A viewer that took such an ID from a saved layout hears "exit": "gone" would make it open another shell. */
+const closedShells = new Set<string>();
 let changedTimer: NodeJS.Timeout | undefined;
 
 function log(text: string) { host.postMessage({ type: 'log', text }); }
@@ -178,7 +182,7 @@ function armIdle() {
   clearTimeout(idleTimer);
   idleTimer = undefined;
   // Prevent idle exit while hidden PTYs are live or being cleaned up.
-  const idle = () => !terminals.size && !cleaning.size && !hiddenPtys.size;
+  const idle = () => !terminals.size && !cleaning.size && !hiddenPtys.size && !announced.size;
   if (idle()) idleTimer = setTimeout(() => { if (idle()) onIdleExit(); }, IDLE_EXIT_MS);
 }
 
@@ -655,11 +659,11 @@ function waitUntilGone(signal: ReturnType<typeof cleanupSignals>, untilMs: numbe
 function toResult(targets: CleanupTarget[], descendantState: CleanupResult['descendants'], queryError: string | undefined, at: string, started: number, deadline: number): CleanupResult | Promise<CleanupResult> {
   let pending: Promise<void>[] | undefined;
   const reasons: string[] = [];
-  if (descendantState === 'incomplete') reasons.push(`자손 조회 불완전${queryError ? `(${queryError})` : ''}`);
+  if (descendantState === 'incomplete') reasons.push(`하위 프로세스 조회 불완전${queryError ? `(${queryError})` : ''}`);
   for (const item of targets) {
     if (item.status === 'gone') continue;
     // waitUntilGone probes with signal 0 at least once even at the deadline.
-    item.reason ??= '아직 남아 있어';
+    item.reason ??= '아직 남아 있음';
     reasons.push(`${item.kind === 'group' ? '그룹' : '프로세스'} ${item.id} ${item.reason}`);
     if (item.kind === 'process') {
       pending ??= [];
@@ -713,7 +717,7 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
     await waitUntilGone(cleanupSignals(tracked), Math.min(deadline, now() + HUP_WAIT_MS + VERIFY_MS));
     const result = await toResult(tracked, 'not-queried', undefined, at, started, deadline);
     // Record the missing descendant check as a reason only. Preserve Windows success semantics when PTY exit is confirmed.
-    result.reasons.unshift('이 운영체제에서는 자손을 조회하지 않음');
+    result.reasons.unshift('이 운영체제에서는 하위 프로세스를 조회하지 않음');
     result.confirmed = tracked[0].status === 'gone';
     return result;
   }
@@ -725,7 +729,7 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
   const timeout = Math.floor(Math.min(DESCENDANTS_LIMIT_MS, deadline - now()));
   let table: Buffer | undefined;
   let queryError: string | undefined;
-  if (timeout < 1) queryError = '자손 조회 시간이 남지 않았어';
+  if (timeout < 1) queryError = '하위 프로세스를 조회할 시간이 남지 않음';
   else {
     try { table = await readDescendantTable(timeout); }
     catch (error) {
@@ -793,8 +797,8 @@ function kill(term: Term, reason: 'closed' | 'rested' = 'closed'): Promise<Clean
 }
 
 function create(command: Extract<TerminalHostCommand, { type: 'create' }>) {
-  if (endingAll) { host.postMessage({ type: 'create-failed', id: command.id, error: '터미널을 모두 끝내는 중이라 새로 만들 수 없어.' }); return; }
-  if (terminals.has(command.id)) { host.postMessage({ type: 'create-failed', id: command.id, error: '같은 번호의 터미널이 이미 있어.' }); return; }
+  if (endingAll) { host.postMessage({ type: 'create-failed', id: command.id, error: '터미널을 모두 종료하는 중이어서 새로 만들 수 없습니다.' }); return; }
+  if (terminals.has(command.id)) { host.postMessage({ type: 'create-failed', id: command.id, error: '같은 번호의 터미널이 이미 있습니다.' }); return; }
   let handle: IPty;
   try {
     // Windows uses the OS ConPTY implementation, the only option since node-pty 1.2.
@@ -946,8 +950,8 @@ let hiddenPlan: readonly number[] | undefined;
 let hiddenLimit = 0;
 
 function createHidden(command: Extract<TerminalHostCommand, { type: 'hidden-create' }>) {
-  if (endingAll) { hiddenFailed(command.id, '터미널을 모두 끝내는 중이라 새로 만들 수 없어.'); return; }
-  if (hiddenPtys.has(command.id) || terminals.has(command.id)) { hiddenFailed(command.id, '같은 번호의 숨긴 PTY 가 이미 있어.'); return; }
+  if (endingAll) { hiddenFailed(command.id, '터미널을 모두 종료하는 중이어서 새로 만들 수 없습니다.'); return; }
+  if (hiddenPtys.has(command.id) || terminals.has(command.id)) { hiddenFailed(command.id, '같은 번호의 숨김 터미널이 이미 있습니다.'); return; }
   let handle: IPty;
   try {
     // Read the output limit from the last cleanup plan slot once per process.
@@ -1059,6 +1063,7 @@ function dropViewers(conn: Conn, v?: string) {
   for (const term of terminals.values()) {
     for (const viewer of [...term.viewers.values()]) if (viewer.conn === conn && (v === undefined || viewer.v === v)) detach(term, viewer);
   }
+  for (const [id, held] of announced) announced.set(id, held.filter(item => item.conn !== conn || (v !== undefined && item.v !== v)));
   if (v !== undefined) palettes.delete(paletteKey(conn, v));
   else for (const key of [...palettes.keys()]) if (key.startsWith(`${conn.key}\0`)) palettes.delete(key);
 }
@@ -1066,7 +1071,8 @@ function dropViewers(conn: Conn, v?: string) {
 function attach(conn: Conn, v: string | undefined, message: Extract<TerminalPortInbound, { t: 'attach' }>) {
   const term = terminals.get(message.id);
   if (!term || term.killing) {
-    try { conn.port.postMessage(v ? { t: 'gone', id: message.id, v } : { t: 'gone', id: message.id }); } catch { /* Channel closing. */ }
+    const reply: TerminalPortOutbound = closedShells.has(message.id) ? { t: 'exit', id: message.id, code: 0, signal: 0 } : { t: 'gone', id: message.id };
+    try { conn.port.postMessage(v ? { ...reply, v } : reply); } catch { /* Channel closing. */ }
     return;
   }
   const key = paletteKey(conn, v);
@@ -1113,6 +1119,8 @@ function onPortMessage(conn: Conn, raw: unknown) {
     return;
   }
   if (typeof message.id !== 'string') return;
+  const held = announced.get(message.id);
+  if (held) { held.push({ conn, v, raw }); return; }
   if (message.t === 'attach') { attach(conn, v, message); return; }
   const term = terminals.get(message.id);
   if (!term) return;
@@ -1142,6 +1150,15 @@ function onPortMessage(conn: Conn, raw: unknown) {
     if (term.owner === viewer) applySize(term, message.cols, message.rows);
     else if (!term.owner) updateOwner(term);
   } else if (message.t === 'ack' && Number.isFinite(message.n) && message.n > 0) ack(viewer, message.n);
+}
+
+/** The announced shell now exists, or never will: handle what its viewers sent meanwhile. */
+function opened(id: string) {
+  const held = announced.get(id);
+  if (!held) return;
+  announced.delete(id);
+  for (const item of held) onPortMessage(item.conn, item.raw);
+  armIdle();
 }
 
 function connect(remote: boolean, port: TerminalMessagePort) {
@@ -1188,9 +1205,16 @@ function killAll(): Promise<CleanupResult> {
 function onHostMessage(data: unknown, ports?: TerminalMessagePort[]) {
   const command = data as TerminalHostCommand;
   if ((command?.type === 'port' || command?.type === 'remote-port') && ports?.[0]) connect(command.type === 'remote-port', ports[0]);
-  else if (command?.type === 'create') create(command);
+  else if (command?.type === 'create') { create(command); opened(command.id); }
+  else if (command?.type === 'opening') {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+    if (!terminals.has(command.id) && !announced.has(command.id)) announced.set(command.id, []);
+  } else if (command?.type === 'open-failed') opened(command.id);
   else if (command?.type === 'kill') {
     const term = terminals.get(command.id);
+    // Engine CLIs are left out: a pane that still holds one resumes it.
+    if (term?.info.kind === 'shell') closedShells.add(command.id);
     if (term) void kill(term, command.reason === 'rested' ? 'rested' : 'closed').then(result => host.postMessage({ type: 'kill-result', id: command.id, result }));
   } else if (command?.type === 'kill-all') void killAll();
   else if (command?.type === 'status') void status(command.deep === true).then(items => host.postMessage({ type: 'status', requestId: command.requestId, terminals: items }));
@@ -1207,7 +1231,7 @@ function onHostMessage(data: unknown, ports?: TerminalMessagePort[]) {
 
 /** The terminal helper runtime manages PTYs, models and viewer streams. Communication, PTY loading and idle shutdown are injected. */
 export function startTerminalRuntime(options: TerminalRuntimeStartOptions): TerminalRuntimeHandle {
-  if (runtimeStarted) throw new Error('터미널 실행부는 한 번만 시작할 수 있어.');
+  if (runtimeStarted) throw new Error('터미널 프로세스는 한 번만 시작할 수 있습니다.');
   runtimeStarted = true;
   host = options.parentPort;
   pty = options.loadPty();

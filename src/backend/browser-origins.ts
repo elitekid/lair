@@ -45,7 +45,7 @@ export function createBrowserOrigins(deps: BrowserOriginDeps) {
     try {
       // Send Korean fallback text and a wire key for UI localization. Fix the engine notice below to the chat's reply language.
       opened = deps.openApproval(session, turn, signal, { kind: 'browser-origin', cwd: session.projectPath, origin, url },
-        /* i18n-keep: legacy fallback localized via bodyI18n */ `에이전트가 바깥 주소를 열려고 해 · ${origin}`, wire('wireExtra.browser.originNotice', { origin }));
+        /* i18n-keep: legacy fallback localized via bodyI18n */ `에이전트가 외부 주소를 열려고 해 · ${origin}`, wire('wireExtra.browser.originNotice', { origin }));
     } catch { return { refused: true }; }
     const decision = await opened.decision;
     if (signal.aborted || decision !== 'accept' || opened.approval.status !== 'accepted') return { refused: true };

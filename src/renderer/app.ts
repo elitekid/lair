@@ -56,7 +56,9 @@ import { wireKeybindingsView } from './keybindings-view.js';
 import { wireScreenCommands, type CatchUpResult } from './screen-commands.js';
 import { closeProgress, noteChildProgress } from './work-delegation-line.js';
 import { focusCurrentPane, forgetPaneView, holdPaneViews, renderPanes, renderSessionPanes, restorePaneView, setPaneOpenMore, setPaneSolo, toggleSoloPane } from './panes.js';
-import { flushPaneSets, initPaneSets, startLayout } from './pane-sets.js';
+import { flushPaneSets, initPaneSets, renameHeldShell, startLayout } from './pane-sets.js';
+import { restoreShells } from './shell-terminals.js';
+import { rememberOpenShells } from './sidebar-terminals.js';
 import { wirePaneSetsSidebar } from './pane-sets-sidebar.js';
 import { cancelLeader, wirePaneKeys } from './pane-keys.js';
 import { startDraftNames } from './remote-settings.js';
@@ -446,7 +448,7 @@ function start() {
   wireFileLibrary();
   onTrashRestored(onSessionDeleted);
   wireWorkMaterials();
-  wireAttention();
+  wireAttention(setPaneSolo);
   wireSchedulePanel();
   setRequestSourceScheduleActions({ open: openSchedulePanel, pause: id => { void actOnSchedule(id, 'pause'); } });
   wireNotepadPanel();
@@ -478,10 +480,13 @@ function start() {
   if (window.lair) wireTerminals(terminal => {
     scheduleRender();
     if (terminal !== peekPane?.terminal) scheduleLayoutSave();
-  });
+  }, renameHeldShell);
   restorePanes(startLayout);
   // Load pane sets with the restored layout as current, creating the first set if needed. Remove handlers on teardown.
   window.addEventListener('pagehide', initPaneSets({ focusCurrentPane, holdPaneViews, forgetPaneView, restorePaneView }), { once: true });
+  // Shells no pane shows survive a reload in the terminal process. List them again.
+  if (window.lair) void restoreShells(id => app.panes.some(pane => pane.terminal?.id === id), scheduleRender);
+  window.addEventListener('pagehide', rememberOpenShells, { once: true });
   // Attach the sidebar set name after loading sets. Remove subscriptions and menu registration on teardown.
   window.addEventListener('pagehide', wirePaneSetsSidebar(), { once: true });
   if (!window.lair) {
@@ -731,7 +736,7 @@ function openFirstScreen(): Promise<void> {
     const failuresBefore = refreshFailureCount();
     missedWhileStarting = false;
     try {
-      // Wait for the selected icon weight set before first paint too (300 ms maximum, released on failure by theme-custom.ts themeIconsReady).
+      // Wait for the imported theme icons before first paint too (300 ms maximum, released on failure by theme-custom.ts themeIconsReady).
       await Promise.all([refreshAllAndWait(), themeIconsReady()]);
       if (startupPhase() === 'failed') return;
       // If initial or per-pane state fails, waiting behind the veil cannot help. Reveal error toasts and disconnection banners.

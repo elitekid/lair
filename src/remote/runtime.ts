@@ -56,7 +56,7 @@ import { PhoneEvents, type EventConn } from './phone-events';
 import { CHANGED_PACE_MS, GLOBAL_CHANGED_PACE_MS, createChangedPacer } from './changed-pacer';
 import { createPush } from './phone-push';
 import { sourceListOf } from './phone-shapes';
-import { GUEST_FEATURE_APP_ACTIONS, GUEST_FEATURE_APP_ACTIONS_V2, GUEST_FEATURE_HANDOFF_AGENT, GUEST_FEATURE_APP_COMMANDS, GUEST_FEATURE_APP_COMMANDS_V2, GUEST_FEATURE_APP_COMMANDS_V3, GUEST_FEATURE_APP_COMMANDS_V4, GUEST_FEATURE_APP_COMMANDS_V5, GUEST_FEATURE_APP_COMMANDS_V6, GUEST_FEATURE_APP_COMMANDS_V7, GUEST_FEATURE_APP_COMMANDS_V8, GUEST_FEATURE_APP_COMMANDS_V9, GUEST_FEATURE_APPROVAL_MODE,GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_DELEGATION_ACCOUNTS, GUEST_FEATURE_ROLE_TARGETS, GUEST_FEATURE_ELICITATION, GUEST_FEATURE_ASYNC_QUESTIONS, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GITHUB_PR,GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_MEMORY_EXPIRY, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_REMOTE_BROWSER_CHROME_DESKTOP, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_AUTO_COMPACT_LAYERS, GUEST_FEATURE_AUTO_COMPACT_FREE, GUEST_FEATURE_MEMORY_OPTIONS, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REPLY_PARTS, GUEST_FEATURE_SESSION_PROJECT, GUEST_FEATURES_HEADER, GUEST_FEATURES_QUERY, type RemoteMeta } from './shared';
+import { GUEST_FEATURE_APP_ACTIONS, GUEST_FEATURE_APP_ACTIONS_V2, GUEST_FEATURE_HANDOFF_AGENT, GUEST_FEATURE_APP_COMMANDS, GUEST_FEATURE_APP_COMMANDS_V2, GUEST_FEATURE_APP_COMMANDS_V3, GUEST_FEATURE_APP_COMMANDS_V4, GUEST_FEATURE_APP_COMMANDS_V5, GUEST_FEATURE_APP_COMMANDS_V6, GUEST_FEATURE_APP_COMMANDS_V7, GUEST_FEATURE_APP_COMMANDS_V8, GUEST_FEATURE_APP_COMMANDS_V9, GUEST_FEATURE_APPROVAL_MODE,GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_DELEGATION_ACCOUNTS, GUEST_FEATURE_ROLE_TARGETS, GUEST_FEATURE_ELICITATION, GUEST_FEATURE_ASYNC_QUESTIONS, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GITHUB_PR,GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_MEMORY_EXPIRY, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_REMOTE_BROWSER_CHROME_DESKTOP, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_AUTO_COMPACT_LAYERS, GUEST_FEATURE_AUTO_COMPACT_FREE, GUEST_FEATURE_MEMORY_OPTIONS, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REPLY_PARTS, GUEST_FEATURE_REPLY_PATH_CHECK, GUEST_FEATURE_SESSION_PROJECT, GUEST_FEATURES_HEADER, GUEST_FEATURES_QUERY, type RemoteMeta } from './shared';
 import { replyParts } from './reply-parts';
 import { BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_THUMB_MAX_BYTES, type AttentionEvent, type BoardCard, type BoardChange, type CommonMemoryResult, type Draft, type ProjectSourceList } from '../shared/contracts';
 import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
@@ -1676,7 +1676,7 @@ function clientInfo(body: Record<string, unknown>, named: boolean): ClientInfo {
  * helloFor adds these flags to PHONE_FEATURES via runtimeFeatures() for all device types including phones.
  * Phones treat only names in their schema FEATURES as contractual.
  */
-const HOST_ONLY_FEATURES = [GUEST_FEATURE_START_PICK, GUEST_FEATURE_THEME_PACKAGE, 'transfer', 'transfer-sessions', 'transfer-folder', 'transfer-pane-sets', 'settings-compare', 'transfer-skills', 'transfer-skill-candidates', 'transfer-mcp', 'transfer-themes', 'project-edit', 'project-trash', 'preview-tunnel', GUEST_FEATURE_GITHUB_PR, GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN,
+const HOST_ONLY_FEATURES = [GUEST_FEATURE_START_PICK, GUEST_FEATURE_THEME_PACKAGE, 'transfer', 'transfer-sessions', 'transfer-folder', 'transfer-pane-sets', 'settings-compare', 'transfer-skills', 'transfer-skill-candidates', 'transfer-mcp', 'transfer-themes', 'project-edit', 'project-trash', 'preview-tunnel', GUEST_FEATURE_GITHUB_PR, GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_REPLY_PATH_CHECK, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN,
   // AI app actions (app-action approvals and set-app-actions).
   GUEST_FEATURE_APP_ACTIONS, GUEST_FEATURE_APP_ACTIONS_V2,
   // Resume AI control after handoff.
@@ -1810,7 +1810,7 @@ function addDevice(registry: Registry, info: ClientInfo, who: TunnelIdentity, br
 
 /** One-line new device notification. */
 function registeredText(device: DeviceRecord, branch: Branch): string {
-  const what = `새 ${device.kind === 'desktop' ? '컴퓨터' : '폰'} "${device.name}"을(를) 연결했어`;
+  const what = `새 ${device.kind === 'desktop' ? '컴퓨터' : '폰'} "${device.name}" 기기를 연결했습니다`;
   return branch === 'password' ? `${what}(접속 암호, 클라우드플레어).` : branch === 'tailscale' ? `${what}(같은 테일스케일 계정).` : `${what}.`;
 }
 
@@ -2219,7 +2219,7 @@ const doorActions: Record<DoorActionName, DoorAction> = {
     confirmNeeded(args);
     canChange(device);
     // Notify the host before shutdown removes the notification channel.
-    notifyHost(`"${device.name}"이(가) 원격 연결을 껐어. 다시 켜기는 이 컴퓨터 앞에서만 돼.`);
+    notifyHost(`"${device.name}" 기기가 원격 연결을 껐습니다. 다시 켜려면 이 컴퓨터에서 직접 켜 주세요.`);
     send({ kind: 'disable-requested', deviceId: device.id });
     return null;
   },
@@ -2706,6 +2706,17 @@ const TERMINAL_INPUT_MAX = 1024 * 1024;
 /** Disconnect above this WebSocket backlog limit as a safeguard beyond helper limits. */
 const TERMINAL_BUFFER_MAX = 8 * 1024 * 1024;
 
+/** Terminal opens asked for by remote windows and not answered yet, by terminal ID. */
+const terminalOpening = new Map<string, Promise<void>>();
+
+/** A reloaded window attaches and lists before the shell it asked for is open, so both wait for the answer. */
+function holdTerminal(id: unknown, opened: Promise<unknown>): void {
+  if (typeof id !== 'string') return;
+  const settled = (): void => { if (terminalOpening.get(id) === held) terminalOpening.delete(id); };
+  const held: Promise<void> = opened.then(settled, settled);
+  terminalOpening.set(id, held);
+}
+
 const sendTerminal = (client: TerminalClient, message: unknown) => {
   if (client.stale || client.regEpoch !== registryEpoch || client.socket.readyState !== WebSocket.OPEN) return;
   client.socket.send(JSON.stringify(message));
@@ -2736,7 +2747,7 @@ function setTerminalPort(next: DoorPort): void {
   phoneEvents.terminalPortReady();
 }
 
-function handleTerminalMessage(client: TerminalClient, raw: string): void {
+function handleTerminalMessage(client: TerminalClient, raw: string, waited = false): void {
   if (!terminalClients.has(client.v) || client.stale || client.closing || client.regEpoch !== registryEpoch) return;
   let message: Record<string, unknown>;
   try { message = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
@@ -2750,9 +2761,12 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
   }
   const id = message.id;
   if (typeof id !== 'string' || !TERMINAL_ID.test(id)) return;
+  // Replayed in arrival order once the open is answered, so a size sent after the attach is not dropped.
+  const opening = terminalOpening.get(id);
+  if (opening) { void opening.then(() => handleTerminalMessage(client, raw, waited)); return; }
   // View-only devices may observe but cannot send input or resize.
   if ((t === 'in' || t === 'resize') && client.device.permission !== 'full') {
-    if (t === 'in') sendTerminal(client, { t: 'refused', id, code: 'view-only', message: '이 기기는 보기만 할 수 있어.' });
+    if (t === 'in') sendTerminal(client, { t: 'refused', id, code: 'view-only', message: '이 기기는 보기만 할 수 있습니다.' });
     return;
   }
   if (t === 'in' || t === 'resize' || t === 'attach' || t === 'detach' || t === 'visible') {
@@ -2760,12 +2774,12 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
       if (client.authCtx) assertLiveWebDevice(client.device, client.authCtx);
       else assertRegistryContext(authContextFrom(client.device, client.regEpoch));
     } catch (error) {
-      if (t === 'in') sendTerminal(client, { t: 'refused', id, code: error instanceof Refusal ? error.code : 'not-registered', message: error instanceof Refusal ? error.message : '기기 자격이 바뀌었어.' });
+      if (t === 'in') sendTerminal(client, { t: 'refused', id, code: error instanceof Refusal ? error.code : 'not-registered', message: error instanceof Refusal ? error.message : '기기 인증 정보가 바뀌었습니다.' });
       return;
     }
   }
   // New commands during restart preparation could launch programs after blocker checks and terminate them without consent.
-  if (t === 'in' && transition) { sendTerminal(client, { t: 'refused', id, code: 'restarting', message: '연결한 컴퓨터가 다시 시작을 준비하고 있어. 끝난 뒤 다시 입력해 줘.' }); return; }
+  if (t === 'in' && transition) { sendTerminal(client, { t: 'refused', id, code: 'restarting', message: '연결한 컴퓨터가 다시 시작을 준비하고 있습니다. 끝난 뒤 다시 입력해 주세요.' }); return; }
   let forward: TerminalPortInbound;
   if (t === 'attach') forward = { t, id, visible: message.visible === true, kind: 'desktop', v: client.v };
   else if (t === 'detach') forward = { t, id, v: client.v };
@@ -2774,8 +2788,15 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
   else if (t === 'resize') forward = { t, id, cols: Number(message.cols), rows: Number(message.rows), v: client.v };
   else if (t === 'ack') forward = { t, id, n: Number(message.n), v: client.v };
   else return;
-  // No terminal helper means no open terminals.
-  if (!terminalPort) { if (t === 'attach') sendTerminal(client, { t: 'gone', id }); return; }
+  // No terminal helper means no open terminals, except one the host window is opening that will start it.
+  if (!terminalPort) {
+    if (t !== 'attach') return;
+    if (waited) { sendTerminal(client, { t: 'gone', id }); return; }
+    // The host's terminal list answers after its pending opens.
+    holdTerminal(id, askMain(DOOR_DEVICE, 'lair:terminal-list', [], DOOR_INTERNAL_READ_CTX));
+    handleTerminalMessage(client, raw, true);
+    return;
+  }
   terminalPort.postMessage(forward);
 }
 
@@ -3625,14 +3646,15 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
         const value = await askMain(device, channel, args, ctx, client, tracked);
         return typeof value === 'string' && value.length >= APP_BUFFER_MAX ? null : value;
       }
+      if (channel === 'lair:terminal-list') await Promise.all(terminalOpening.values());
       return channel.startsWith('door:') ? runDoorAction(device, channel.slice(5), args[0], ctx, deferUntilReplied) : askMain(device, channel, args, ctx, client, tracked);
     };
     const call = oldMemoryCall ? () => run().then(value => value ? withoutMemoryExpiry(value as CommonMemoryResult) : value) : run;
-    if (typeof message.requestId === 'string') {
-      answer(await once(device.id, uuid(message.requestId), JSON.stringify([channel, args]), call));
-    } else {
-      answer(await call().then(value => ({ ok: true, value }), error => ({ ok: false, error: errorShape(error) })));
-    }
+    const answered = typeof message.requestId === 'string' ? once(device.id, uuid(message.requestId), JSON.stringify([channel, args]), call)
+      : call().then(value => ({ ok: true, value }), error => ({ ok: false, error: errorShape(error) }));
+    // Engine terminals are asked for by session, not by an ID another window could already hold.
+    if (channel === 'lair:terminal-create' && (args[1] as { sessionId?: unknown } | null)?.sessionId === undefined) holdTerminal(args[0], answered);
+    answer(await answered);
   } catch (error) {
     answer({ ok: false, error: errorShape(error) });
   } finally {
@@ -3762,7 +3784,7 @@ const phoneEvents: PhoneEvents = new PhoneEvents({
     const busy = new Map(status.map(item => [item.id, item]));
     return list.map(item => {
       const out: Record<string, unknown> = { terminalId: item.id, kind: item.kind, label: item.label, cwd: item.cwd, state: item.state, cols: item.cols, rows: item.rows,
-        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '도는 중'}` };
+        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '실행 중'}` };
       if (item.sessionId) out.sessionId = item.sessionId;
       if (item.engine) out.engine = item.engine;
       if (item.shellId) out.shellId = item.shellId;
@@ -6712,7 +6734,7 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
     closeStaleWebLinks();
     void cleanupDeadWebCredentials();
     if (!settings.screen?.enabled && screenViewer) {
-      sendScreenJson(screenViewer, { t: 'notice', message: '연결한 컴퓨터에서 원격 화면을 껐어.' });
+      sendScreenJson(screenViewer, { t: 'notice', message: '연결한 컴퓨터에서 원격 화면을 껐습니다.' });
       closeScreenViewer(screenViewer, SCREEN_CLOSE.ended, 'screen-off');
     }
     pushStatus();

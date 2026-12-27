@@ -165,11 +165,13 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
   result.overwritten = await applyNative({ workRoot: input.workRoot, root: plan.base, platform: platformCode(platform), pathLimit: WINDOWS_PATH_LIMIT,
     source: input.packageFile, blobStart: input.blobStart, dirs: plan.dirs, count: plan.items.length,
     item: index => {
-      const { preview, entry, dest, copyName } = plan.items[index];
+      const { preview, entry } = plan.items[index];
+      // The copy title is the entry's folder and the copy name.
+      const copyName = preview.copyTitle!.slice(preview.copyTitle!.lastIndexOf('/') + 1);
       const choice = choices.get(preview.key) ?? preview.defaultChoice;
       chosen[index] = choice;
       const blob = entry.blob ? blobs.get(entry.blob) : undefined;
-      return { dest, copyName, choice, link: entry.type === 'link', target: entry.linkTarget ?? '', blob: blob !== undefined,
+      return { path: entry.path, copyName, choice, link: entry.type === 'link', target: entry.linkTarget ?? '', blob: blob !== undefined,
         offset: blob?.offset ?? 0, bytes: blob?.bytes ?? 0, sha256: blob?.sha256 ?? '', mtime: Math.floor(entry.mtime), executable: entry.executable ?? false };
     },
     result: (index, code, dest) => {

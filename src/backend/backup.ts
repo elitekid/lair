@@ -14,6 +14,7 @@ import type { SessionStore } from './store';
 import type { TrashRow } from './store-trash';
 import { fileLocation } from './trash-files';
 import { within } from './workspace';
+import { copyOnDisk, cutName } from './path-compare';
 
 const CHUNK = 256 * 1024;
 /**
@@ -118,7 +119,8 @@ export async function matchingBackupFile(root: string, path: string, sha256: str
     file = join(file, part);
     if (!(await lstat(file)).isDirectory()) return null;
   }
-  file = join(file, parts[parts.length - 1]!);
+  // A backup made on Windows may hold the copy without the trailing dots and spaces of the listed name.
+  file = copyOnDisk(join(file, parts[parts.length - 1]!));
   const info = await lstat(file);
   if (!info.isFile() || await realpath(file) !== file) return null;
   const digest = await copyFile(file, undefined, job);
@@ -204,7 +206,7 @@ export class BackupJob {
     if (this.retiredFlag) return;
     this.state = this.published ? 'unknown' : 'failed';
     this.detail = this.published
-      ? `백업 확인표는 게시됐지만 그 뒤 동기화 등에서 오류가 나 완료를 확인하지 못했습니다: ${reason}`
+      ? `백업 파일 목록은 저장됐지만 그 뒤 동기화 등에서 오류가 나 완료를 확인하지 못했습니다: ${reason}`
       : `백업이 실패했습니다: ${reason}`;
   }
 }
@@ -579,6 +581,13 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     throw error;
   }
   const copy = await check;
+  // Compare each recorded copy under the name the walk found. A copy the walk found under neither name keeps the recorded one,
+  // so that pruning can still look it up both ways in older backups.
+  const walked = new Set(files.map(file => file.path));
+  copy.copies = copy.copies.map(item => {
+    const cut = { ...item, name: cutName(item.name) };
+    return !walked.has(attachmentPath(item)) && walked.has(attachmentPath(cut)) ? cut : item;
+  });
   const hashes = new Map(files.map(file => [file.path, file.sha256]));
   const absent = expected.filter(file => !file.sha256 || hashes.get(file.path) !== file.sha256);
   const packs = { referenced: expected.length, verified: expected.length - absent.length, missing: absent.map(file => file.path), recovered };

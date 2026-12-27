@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, receiveMessageOnPort } from 'node:worker_threads';
 import { join } from 'node:path';
 import { chunkTable, archiveCacheSizes, dropArchiveCaches, markRootEnded, readChunkBatch, readChunkHeads, readChunks, readIndex, reopenRoot } from './archive';
 import { cancelRead, runExtract, type ExtractRequest } from './extract';
@@ -64,8 +64,15 @@ async function shrinkFile(path: unknown): Promise<Uint8Array | null> {
   }
 }
 
+// The extraction in progress. Only one runs at a time.
+let extracting: ExtractRequest | undefined;
+
 async function handle(op: string, args: any, id: number): Promise<unknown> {
-  if (op === 'extract') return runExtract(args as ExtractRequest, status => port!.postMessage({ type: 'progress', id, status }));
+  if (op === 'extract') {
+    extracting = args as ExtractRequest;
+    return runExtract(extracting, status => port!.postMessage({ type: 'progress', id, status }), catchUp).finally(() => { extracting = undefined; });
+  }
+  if (op === 'pin') { extracting?.pinned.push(args.version); return true; }
   if (op === 'heads') return readChunkHeads(args.dir);
   if (op === 'shrink') return shrinkFile(args.path);
   if (op === 'chunks') return readChunkBatch(args.dir, args.from, args.to);
@@ -81,14 +88,20 @@ async function handle(op: string, args: any, id: number): Promise<unknown> {
   throw new Error(`알 수 없는 작업이야: ${op}`);
 }
 
-port.on('message', (message: { id: number; op: string; args: unknown }) => {
+function receive(message: { id: number; op: string; args: unknown }): void {
   if (message.op === 'cancelRead') { cancelRead(message.args); return; }
   if (message.op === 'cancelOcr') { cancelOcr(); return; }
   if (message.op === 'close') { void shutdownOcr().finally(() => process.exit(0)); return; }
   handle(message.op, message.args, message.id).then(
     value => {
-      port.postMessage({ id: message.id, ok: true, value });
+      port!.postMessage({ id: message.id, ok: true, value });
     },
-    error => port.postMessage({ id: message.id, ok: false, error: (error as Error)?.message ?? String(error), errorI18n: (error as { i18n?: WireText })?.i18n }),
+    error => port!.postMessage({ id: message.id, ok: false, error: (error as Error)?.message ?? String(error), errorI18n: (error as { i18n?: WireText })?.i18n }),
   );
-});
+}
+port.on('message', receive);
+
+/** Handle the messages already waiting, without returning to the event loop. */
+function catchUp(): void {
+  for (let waiting = receiveMessageOnPort(port!); waiting; waiting = receiveMessageOnPort(port!)) receive(waiting.message);
+}

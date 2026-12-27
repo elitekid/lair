@@ -3,7 +3,7 @@ trusted rust struct JoRow { pid: i64, parent: i64, started: i64 } = "::lair_proc
 trusted rust type JoClock = "::std::time::Instant" drop ! proc;
 trusted rust fn jo_now() -> JoClock ! proc ensures true = "::std::time::Instant::now";
 trusted rust fn jo_create(inout err: i64) -> JoHandle ! proc ensures true = "::lair_processes::jobs_host::create";
-trusted rust fn jo_limit(job: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::limit";
+trusted rust fn jo_limit(job: JoHandle, flags: i64) -> i64 ! proc ensures true = "::lair_processes::jobs_host::limit";
 trusted rust fn jo_open(pid: i64, assign: bool, inout err: i64) -> JoHandle ! proc ensures true = "::lair_processes::jobs_host::open";
 trusted rust fn jo_time(process: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::time";
 trusted rust fn jo_exited(process: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::exited";
@@ -89,7 +89,7 @@ pub fn jo_attach(pid: i64) -> WinJob ! proc, alloc {
   let mut job: JoHandle = jo_create(inout err);
   let mut started: i64 = 0;
   let mut unbound: i64 = -1;
-  if err == 0 { err = jo_limit(job); }
+  if err == 0 { err = jo_limit(job,8192); }
   if err == 0 {
     let process: JoHandle = jo_open(pid,true,inout err);
     if err == 0 {
@@ -100,6 +100,12 @@ pub fn jo_attach(pid: i64) -> WinJob ! proc, alloc {
   }
   if err != 0 { jo_clear(inout job); }
   return WinJob { job: move job, pid: pid, started: started, error: err, unbound: unbound };
+}
+
+// Replace kill on close (8192) with breakaway allowed (2048) before the handle closes, so what the job holds keeps running.
+pub fn jo_release(take state: WinJob) -> i64 ! proc {
+  if state.error != 0 { return state.error; }
+  return jo_limit(state.job,2048);
 }
 
 pub fn jo_error(state: WinJob) -> i64 { return state.error; }

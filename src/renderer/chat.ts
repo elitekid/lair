@@ -19,7 +19,7 @@ import { syncCancelNotice } from './send-cancel.js';
 import { engineIdOf } from './engine-label.js';
 import { displayText, foldsAsProgress, narrationOn, splitProgress, turnDisplay, type TurnDisplay } from '../logic/narration.js';
 import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, tailLine, viewedImageSlot, workFilesOpen } from './activity.js';
-import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, steerStateText, usageText, usageTitle } from './delegation.js';
+import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { settingsProposalCards,settingsProposalKey, settingsProposalsOf } from './settings-proposal.js';
 import { settingsStartBlock } from './settings-assistant-start.js';
@@ -70,7 +70,7 @@ import { inputOpen } from './view-only.js';
 import { hostSupports } from './host-features.js';
 import { GUEST_FEATURE_COMMAND_ALLOWS } from '../remote/shared.js';
 import { forgetSessionSignature } from './snapshot-diff.js';
-import { flashMessage, basename, dateKey, dateLabel, formatSize, messageJumpAt, messageOf, node, timeElement } from './util.js';
+import { attachmentTitle, flashMessage, basename, dateKey, dateLabel, formatSize, messageJumpAt, messageOf, node, timeElement } from './util.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { priorRecordsRow, tailRestart } from './restart-tail.js';
 import { startChoiceRow } from './start-choice-view.js';
@@ -198,7 +198,7 @@ function attachmentChip(sessionId: string, attachment: Attachment, turnId?: stri
       sourceMode: attachment.mode,
       showFollowUp: attachment.mode === 'reference',
     }, [fileType(attachment.name), formatSize(attachment.size), chatText(attachment.origin === 'ai' ? 'chat.attachment.ai' : 'chat.attachment.mine')].filter(Boolean));
-  chip.title = `${attachment.name}\n${attachment.path}`;
+  chip.title = attachmentTitle(attachment);
   // Target data for the shared enlarge action, used only for image attachments.
   chip.dataset.sessionId = sessionId;
   chip.dataset.attachmentId = attachment.id;
@@ -532,8 +532,6 @@ function steerMessage(sessionId: string, turnId: string, steer: Steer, running: 
   const steerContent = node('div', 'message-content');
   appendPromptText(steerContent, steer.text);
   steerContent.dataset.requestLabel = convoText('convo.request');
-  const state = steerProgress(steer, running);
-  if (state) steerContent.dataset.stateLabel = state;
   // Use request chips for attachments injected into the current run. Chips alone keep the bubble visible.
   const lifted = thumb ? bubbleMedia(sessionId, turnId, steer.attachments || [], bubbleMediaHost(sessionId, turnId, undefined, () => undefined)) : null;
   for (const holder of bubbleAttachmentHolders(sessionId, turnId, lifted ? lifted.rest : steer.attachments || [], attachment => attachmentChip(sessionId, attachment, turnId, undefined, undefined, thumb))) steerContent.append(holder);
@@ -544,13 +542,6 @@ function steerMessage(sessionId: string, turnId: string, steer: Steer, running: 
   const time = timeElement(steer.createdAt);
   if (time) message.append(time);
   return message;
-}
-
-/** How far a mid-run message got: on its way, given to the engine, or read by it. Shown only while the request runs. */
-function steerProgress(steer: Steer, running: boolean): string {
-  if (steer.status === 'sending') return chatText('chat.queue.delivering');
-  if (!running || steer.cancelled) return '';
-  return steer.status === 'accepted' ? chatText('chat.queue.accepted') : steer.status === 'delivered' ? chatText('chat.queue.read') : '';
 }
 
 function steerStatusNote(steer: Steer, running: boolean, engine: string): HTMLElement | undefined {
@@ -762,6 +753,8 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
     if (folder === root) return chatText('chat.restart.workFolder');
     return root && (folder.startsWith(`${root}/`) || folder.startsWith(`${root}\\`)) ? folder.slice(root.length + 1) : folder;
   };
+  // A stored copy's record can name an earlier data folder. The listing knows where it is now.
+  const shownPath = (file: SessionFileItem) => file.mode === 'copy' && file.place ? file.place.realPath : file.path;
   const placeFolder = (file: SessionFileItem) => !file.place ? folderOfPath(file.path) : file.place.inside ? file.place.folder || chatText('chat.restart.workFolder') : file.place.folder;
   // Deduplicate by host real path, assigning each to the first matching group in order of suggestions, session and temporary files.
   type DocKind = 'result' | 'attachment' | 'asked';
@@ -770,17 +763,18 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
   const take = (key: string) => { if (seen.has(key)) return false; seen.add(key); return true; };
   const byPath = new Map(files.map(file => [file.path, file]));
   const asked = (ask?.documents ?? []).filter(doc => take(realOf(byPath.get(doc.path), doc.path))).map(doc => ({ path: doc.path, name: doc.name,
-    kind: (doc.source === 'result' ? 'result' : doc.source === 'attachment' ? 'attachment' : 'asked') as DocKind, folder: byPath.get(doc.path) ? placeFolder(byPath.get(doc.path)!) : folderOfPath(doc.path) }));
+    kind: (doc.source === 'result' ? 'result' : doc.source === 'attachment' ? 'attachment' : 'asked') as DocKind, folder: byPath.get(doc.path) ? placeFolder(byPath.get(doc.path)!) : folderOfPath(doc.path),
+    shown: byPath.get(doc.path) ? shownPath(byPath.get(doc.path)!) : doc.path }));
   // Sort newest first and keep the first entry per path.
   const listed = files.filter(file => !file.loose).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const latest = new Map<string, SessionFileItem>();
   for (const file of listed) { const key = realOf(file, file.path); if (!latest.has(key)) latest.set(key, file); }
   const recent = (items: SessionFileItem[]) => items.slice(0, 50)
-    .map(file => ({ path: file.path, name: file.name, kind: (file.kind === 'result' ? 'result' : 'attachment') as DocKind, folder: placeFolder(file) }));
+    .map(file => ({ path: file.path, name: file.name, kind: (file.kind === 'result' ? 'result' : 'attachment') as DocKind, folder: placeFolder(file), shown: shownPath(file) }));
   const fresh = [...latest.entries()].filter(([key]) => take(key)).map(([, file]) => file);
   const conversation = recent(fresh.filter(file => !file.place?.temporary));
   const temporary = recent(fresh.filter(file => file.place?.temporary));
-  type DocRow = { path: string; name: string; kind: DocKind; folder: string };
+  type DocRow = { path: string; name: string; kind: DocKind; folder: string; shown: string };
   const list = node('div', 'lair-restart-docs');
   list.setAttribute('role', 'group');
   list.setAttribute('aria-label', chatText('chat.restart.docsAria'));
@@ -790,7 +784,7 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
     input.type = 'checkbox';
     input.value = doc.path;
     input.checked = checked;
-    label.title = doc.path;
+    label.title = doc.shown;
     label.append(input, node('span', 'lair-restart-doc-kind', chatText(`chat.restart.kind.${doc.kind}`)), node('span', 'lair-restart-doc-name', doc.name), node('span', 'lair-restart-doc-folder', doc.folder));
     return label;
   };
@@ -1527,7 +1521,7 @@ function headNodes(pane: Pane, session: Session, turn: Turn, divider: boolean, c
   const handoff = handoffNote(session, turn);
   if (handoff) nodes.push(handoff);
   if (turn.delivery && !deliveryOnly(turn)) {
-    nodes.push(node('p', 'lair-inline-note lair-handoff-note', deliveryLabel(session, turn.delivery.delegationIds, 'sentWith', '', turn.delivery.childIds)));
+    nodes.push(node('p', 'lair-inline-note lair-handoff-note', deliveryLabel(session, turn.delivery.delegationIds, 'sentWith', turn.delivery.childIds)));
   }
   if (reports.length) {
     const [result, ...results] = reports;
@@ -1592,8 +1586,7 @@ function steerNode(pane: Pane, session: Session, turn: Turn, steer: Steer, ids: 
     const nodes = [card];
     const status = steerStatusNote(steer, running, engine);
     if (status) card.append(status);
-    else if (ids.length && !steer.cancelled) card.append(node('p', 'lair-inline-note', deliveryLabel(session, ids, 'steer', steerStateText(steer.status))));
-    else if (steerProgress(steer, running)) card.append(node('p', 'lair-inline-note', steerProgress(steer, running)));
+    else if (ids.length && !steer.cancelled) card.append(node('p', 'lair-inline-note', deliveryLabel(session, ids, 'steer')));
     if (cancel) nodes.push(cancelOnlyActions(session, { turnId: turn.id, steerId: steer.id }, running));
     if (steer.attachments?.length) {
       const attachments = steerMessage(session.id, turn.id, { ...steer, text: '' }, running, engine, true);

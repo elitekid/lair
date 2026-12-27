@@ -4,6 +4,7 @@ import type { EngineImportEngine } from '../shared/engine-import.js';
 import type { MigrateRequest, MigrateThreadRow, MigrateThreadsView, MigrateWorkRow } from '../shared/requests/migrate.js';
 import { MIGRATE_RUN_LIMITS } from '../shared/requests/migrate.js';
 import { ENGINE_LABELS } from '../shared/contracts.js';
+import { t as commonText } from '../shared/i18n/common.js';
 import { uiLanguage } from '../shared/i18n/core.js';
 import { t } from '../shared/i18n/migrate.js';
 import { checkupEl, reloadCheckup, resetCheckup, syncCheckupText } from './migrate-checkup.js';
@@ -147,6 +148,11 @@ function chip(engine: EngineImportEngine, accountName: string | undefined): HTML
 
 function tag(text: string, kind = ''): HTMLElement { return node('span', `mg-tag${kind ? ` ${kind}` : ''}`, text); }
 
+/** Under an hour reads as today, so the pick list does not count minutes. */
+function threadTime(input: string): string {
+  return Date.now() - Date.parse(input) < 3_600_000 ? commonText('common.time.today') : formatRelativeTime(input);
+}
+
 function convEl(entry: Entry, thread: MigrateThreadRow, index: number): HTMLElement {
   const title = thread.title || t('migrate.conv.untitled');
   const el = node('div', 'mg-conv');
@@ -159,7 +165,7 @@ function convEl(entry: Entry, thread: MigrateThreadRow, index: number): HTMLElem
   const name = node('div', 'mg-conv-title', title);
   name.title = title;
   const meta = node('div', 'mg-conv-meta');
-  if (thread.updatedAt) meta.append(node('span', 'mg-last', formatRelativeTime(thread.updatedAt)));
+  if (thread.updatedAt) meta.append(node('span', 'mg-last', threadTime(thread.updatedAt)));
   meta.append(chip(thread.engine, thread.accountName));
   if (thread.boundSessionId) meta.append(tag(t('migrate.tag.inLair'), 'is-ok'));
   if (thread.maybeOpen) meta.append(tag(t('migrate.conv.maybeOpen'), 'is-need'));

@@ -3,7 +3,7 @@
 // queued sends, all requests and follow-ups. Resolve and hash only records matching requested paths.
 import type { Attachment, Session } from '../shared/contracts';
 import type { UploadAttachmentFinder } from './browser-upload';
-import { samePath } from './path-compare';
+import { recordPath, samePath } from './path-compare';
 
 /** Limit paths per lookup, including the requested and real paths of an upload. */
 const FIND_LIMIT = 10;
@@ -23,10 +23,14 @@ function allAttachments(session: Pick<Session, 'pendingAttachments' | 'queue' | 
  * Build a lookup that resolves only records matching up to 10 requested paths. Leave all other attachments untouched.
  * resolve binds FileAccess.resolve to the working root and chat ID. Failed resolutions have a null real field.
  */
-export function createUploadAttachmentFinder(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>, resolve: (attachment: Attachment) => Promise<string>): UploadAttachmentFinder {
+export function createUploadAttachmentFinder(session: Pick<Session, 'pendingAttachments' | 'queue' | 'turns'>, resolve: (attachment: Attachment) => Promise<string>, home: string | undefined): UploadAttachmentFinder {
   return async paths => {
     const wanted = paths.slice(0, FIND_LIMIT);
-    const matched = allAttachments(session).filter(item => typeof item.path === 'string' && wanted.some(path => samePath(item.path, path)));
+    const matched = allAttachments(session).filter(item => {
+      if (typeof item.path !== 'string') return false;
+      const at = recordPath(item, home);
+      return wanted.some(path => samePath(at, path));
+    });
     return Promise.all(matched.map(async record => ({ record, real: await resolve(record).catch(() => null) })));
   };
 }

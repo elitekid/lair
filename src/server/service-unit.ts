@@ -18,7 +18,7 @@ const FALLBACK_PATH = ['/usr/local/bin', '/usr/bin', '/bin'];
 
 /** Throw on control characters disallowed in systemd units, including newlines. */
 function rejectControl(value: string, what: string): void {
-  if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`${what} 에 제어문자나 줄바꿈이 있어 단위 글에 쓸 수 없어.`);
+  if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`${what} 값에 제어 문자나 줄바꿈이 있어 서비스 유닛 파일에 사용할 수 없습니다.`);
 }
 
 /** Serialize as one double-quoted token, escaping \ and " and doubling %. */
@@ -82,7 +82,7 @@ export interface UnitInput {
 export function renderUnit(input: UnitInput): string {
   const exec = serializeExecStart([...input.execWords, 'host', 'serve', `--data-dir=${input.dataDir}`]);
   return [
-    '# lair host service install 이 만든 파일이야. 손으로 고치지 말고 다시 install --replace 해 줘.',
+    '# lair host service install 이 만든 파일입니다. 직접 수정하지 말고 install --replace 를 다시 실행하세요.',
     '[Unit]',
     'Description=Lair host (사용자 서비스)',
     'After=network-online.target',
@@ -133,11 +133,11 @@ const systemctl = (args: string[], timeout?: number) => run('systemctl', ['--use
 export async function detectSystemdUser(): Promise<{ supported: true } | { supported: false; reason: string }> {
   const result = await systemctl(['show-environment']);
   if (result.code === 0) return { supported: true };
-  return { supported: false, reason: result.missing ? 'systemctl 이 없어' : `systemctl --user show-environment 가 실패했어(${result.stderr.trim().split('\n')[0] || `코드 ${result.code}`})` };
+  return { supported: false, reason: result.missing ? 'systemctl 이 없습니다' : `systemctl --user show-environment 명령이 실패했습니다(${result.stderr.trim().split('\n')[0] || `코드 ${result.code}`})` };
 }
 
 function unsupportedError(reason: string): Error {
-  return new Error(`이 기계에서는 사용자 systemd 를 쓸 수 없어(${reason}). 서비스를 만들거나 지우지 않았어. --print 로 단위 글만 볼 수 있어.`);
+  return new Error(`이 컴퓨터에서는 사용자 systemd 를 사용할 수 없습니다(${reason}). 서비스를 만들거나 지우지 않았습니다. --print 로 서비스 유닛 파일 내용만 볼 수 있습니다.`);
 }
 
 type Linger = 'yes' | 'no' | 'unknown';
@@ -208,24 +208,24 @@ export async function describeSetupSteps(dataDir: string): Promise<SetupStep[]> 
   const steps: SetupStep[] = [];
   const info = readBuildInfo();
   const install = describeInstall(info);
-  if (!info) steps.push({ step: 'install', state: 'na', text: '저장소에서 돌리는 버전이라 설치 자리가 없어.' });
-  else if (!install) steps.push({ step: 'install', state: 'todo', text: '꾸러미에서 바로 돌리고 있어(설치 자리 밖).', next: 'lair install 로 설치 자리에 깔아 줘.' });
-  else if (install.currentTarget !== install.runningFolder) steps.push({ step: 'install', state: 'todo', text: `설치 자리의 current(${install.currentTarget ?? '없음'})가 지금 버전(${install.runningFolder})과 달라.`, next: '서버를 다시 띄워 current 버전으로 바꿔 줘.' });
-  else steps.push({ step: 'install', state: 'ok', text: `설치 자리 ${install.installDir} 의 ${install.runningFolder} 버전이야.` });
+  if (!info) steps.push({ step: 'install', state: 'na', text: '저장소에서 실행하는 버전이라 설치 폴더가 없습니다.' });
+  else if (!install) steps.push({ step: 'install', state: 'todo', text: '패키지에서 바로 실행하고 있습니다(설치 폴더 밖).', next: 'lair install 로 설치 폴더에 설치해 주세요.' });
+  else if (install.currentTarget !== install.runningFolder) steps.push({ step: 'install', state: 'todo', text: `설치 폴더의 current 버전(${install.currentTarget ?? '없음'})이 지금 버전(${install.runningFolder})과 다릅니다.`, next: '서버를 다시 시작해 current 버전으로 바꿔 주세요.' });
+  else steps.push({ step: 'install', state: 'ok', text: `설치 폴더 ${install.installDir} 의 ${install.runningFolder} 버전입니다.` });
 
   const status = await readServiceStatus();
   if (!status) {
-    steps.push({ step: 'service', state: 'na', text: '이 기계에서는 사용자 systemd 를 쓸 수 없어.', next: '서버를 직접 띄워 두거나 systemd 가 있는 기계에서 서비스를 만들어 줘.' });
+    steps.push({ step: 'service', state: 'na', text: '이 컴퓨터에서는 사용자 systemd 를 사용할 수 없습니다.', next: '서버를 직접 실행해 두거나 systemd 가 있는 컴퓨터에서 서비스를 만들어 주세요.' });
     return steps;
   }
   const pointed = status.dataDir ? await resolveDataDirectory(status.dataDir).then(r => r.path, () => null) : null;
-  if (!status.exists) steps.push({ step: 'service', state: 'todo', text: '자동 시작 서비스가 없어.', next: `lair host service install --data-dir=${dataDir}` });
-  else if (pointed !== dataDir) steps.push({ step: 'service', state: 'todo', text: `서비스 단위가 다른 데이터 폴더(${status.dataDir ?? '알 수 없음'})를 가리켜.`, next: `lair host service install --data-dir=${dataDir} --replace` });
-  else if (status.enabled !== 'enabled') steps.push({ step: 'service', state: 'todo', text: `서비스가 켜져 있지 않아(${status.enabled}).`, next: `lair host service install --data-dir=${dataDir}` });
+  if (!status.exists) steps.push({ step: 'service', state: 'todo', text: '자동 시작 서비스가 없습니다.', next: `lair host service install --data-dir=${dataDir}` });
+  else if (pointed !== dataDir) steps.push({ step: 'service', state: 'todo', text: `서비스 유닛이 다른 데이터 폴더(${status.dataDir ?? '알 수 없음'})를 가리킵니다.`, next: `lair host service install --data-dir=${dataDir} --replace` });
+  else if (status.enabled !== 'enabled') steps.push({ step: 'service', state: 'todo', text: `서비스가 켜져 있지 않습니다(${status.enabled}).`, next: `lair host service install --data-dir=${dataDir}` });
   else steps.push({ step: 'service', state: 'ok', text: `서비스 ${status.active}, 다시 시작 ${status.nRestarts ?? '?'}번.` });
   if (status.linger === 'no') steps.push({ step: 'linger', state: 'todo', text: LINGER_OFF_TEXT, next: lingerCommand(userInfo().username) });
-  else if (status.linger === 'unknown') steps.push({ step: 'linger', state: 'unknown', text: 'linger 상태를 확인하지 못했어(loginctl).' });
-  else steps.push({ step: 'linger', state: 'ok', text: '로그아웃·재부팅 뒤에도 서비스가 이어져.' });
+  else if (status.linger === 'unknown') steps.push({ step: 'linger', state: 'unknown', text: 'linger 상태를 확인하지 못했습니다(loginctl).' });
+  else steps.push({ step: 'linger', state: 'ok', text: '로그아웃·재부팅 뒤에도 서비스가 계속 실행됩니다.' });
   return steps;
 }
 
@@ -240,8 +240,8 @@ function execWordsFor(): { words: string[]; installed: boolean } {
 
 async function realDataDir(flags: Map<string, string | true>, mustExist: boolean): Promise<string> {
   const value = flags.get('data-dir');
-  if (typeof value !== 'string' || !value.trim()) throw new Error('--data-dir=<절대 경로> 가 필요해.');
-  if (!isAbsolute(value.trim())) throw new Error('--data-dir 는 절대 경로만 받아.');
+  if (typeof value !== 'string' || !value.trim()) throw new Error('--data-dir=<절대 경로> 를 지정하세요.');
+  if (!isAbsolute(value.trim())) throw new Error('--data-dir 는 절대 경로만 사용할 수 있습니다.');
   try { return (await resolveDataDirectory(value.trim())).path; } catch (error) {
     if (mustExist) throw error;
     return resolve(value.trim());
@@ -263,11 +263,11 @@ function writeUnitAtomic(path: string, text: string): void {
 function sleep(ms: number): Promise<void> { return new Promise(done => setTimeout(done, ms)); }
 
 async function installService(flags: Map<string, string | true>): Promise<void> {
-  if (process.getuid?.() === 0) throw new Error('root로 Lair server host 서비스를 만들지 않아.');
+  if (process.getuid?.() === 0) throw new Error('root로 Lair server host 서비스를 만들지 않습니다.');
   const replace = flags.get('replace') === true;
   const noStart = flags.get('no-start') === true;
   const exec = execWordsFor();
-  if (!exec.installed) throw new Error('lair install 로 설치한 버전에서만 서비스를 만들 수 있어(저장소·꾸러미에서 바로 돌리는 버전은 안 돼). --print 로 단위 글만 볼 수 있어.');
+  if (!exec.installed) throw new Error('lair install 로 설치한 버전에서만 서비스를 만들 수 있습니다(저장소·패키지에서 바로 실행하는 버전은 안 됩니다). --print 로 서비스 유닛 파일 내용만 볼 수 있습니다.');
   const support = await detectSystemdUser();
   if (!support.supported) throw unsupportedError(support.reason);
   const dataDir = await realDataDir(flags, true);
@@ -275,7 +275,7 @@ async function installService(flags: Map<string, string | true>): Promise<void> 
   // Reject a standalone server using this data directory to prevent two servers competing for it.
   const live = await queryManagementSocket(dataDir, 'status');
   if (live.ok === true && 'running' in live && (live as { service?: string | null }).service !== 'systemd') {
-    throw new Error('이 데이터 폴더의 서버가 서비스 밖에서 떠 있어. 먼저 lair host shutdown --data-dir=… 로 끄고 다시 해 줘.');
+    throw new Error('이 데이터 폴더의 서버가 서비스 밖에서 실행 중입니다. 먼저 lair host shutdown --data-dir=… 로 끄고 다시 실행해 주세요.');
   }
 
   const path = unitPath();
@@ -283,10 +283,10 @@ async function installService(flags: Map<string, string | true>): Promise<void> 
   const sameFolder = existing.dataDir !== null && (await resolveDataDirectory(existing.dataDir).then(r => r.path, () => existing.dataDir)) === dataDir;
   let stopOld = false;
   if (existing.exists && !sameFolder) {
-    if (!replace) throw new Error(`이미 있는 서비스가 ${existing.dataDir ?? '알 수 없는 자리'} 를 가리켜. 바꾸려면 --replace 를 붙여 줘.`);
+    if (!replace) throw new Error(`이미 있는 서비스가 다른 데이터 폴더(${existing.dataDir ?? '알 수 없음'})를 가리킵니다. 바꾸려면 --replace 를 지정하세요.`);
     const active = (await systemctl(['is-active', SERVICE_UNIT_NAME])).stdout.trim();
     if (active === 'active' || active === 'activating') {
-      if (noStart) throw new Error('돌고 있는 옛 서비스를 바꾸면서 --no-start 는 같이 쓸 수 없어. --no-start 를 빼거나 먼저 service uninstall 로 지워 줘.');
+      if (noStart) throw new Error('실행 중인 이전 서비스를 바꾸면서 --no-start 를 함께 사용할 수 없습니다. --no-start 를 빼거나 먼저 service uninstall 로 지워 주세요.');
       stopOld = true;
     }
   }
@@ -294,13 +294,13 @@ async function installService(flags: Map<string, string | true>): Promise<void> 
 
   if (stopOld) {
     const stopped = await systemctl(['stop', SERVICE_UNIT_NAME], SYSTEMCTL_STOP_TIMEOUT_MS);
-    if (stopped.code !== 0) throw new Error(`옛 서비스를 멈추지 못했어: ${stopped.stderr.trim()}`);
+    if (stopped.code !== 0) throw new Error(`이전 서비스를 멈추지 못했습니다: ${stopped.stderr.trim()}`);
   }
   writeUnitAtomic(path, text);
   const reload = await systemctl(['daemon-reload']);
-  if (reload.code !== 0) throw new Error(`daemon-reload 에 실패했어(단위 파일은 썼어): ${reload.stderr.trim()}`);
+  if (reload.code !== 0) throw new Error(`daemon-reload 에 실패했습니다(유닛 파일은 저장했습니다): ${reload.stderr.trim()}`);
   const enabled = await systemctl(noStart ? ['enable', SERVICE_UNIT_NAME] : ['enable', '--now', SERVICE_UNIT_NAME], SYSTEMCTL_STOP_TIMEOUT_MS);
-  if (enabled.code !== 0) throw new Error(`서비스를 켜지 못했어: ${enabled.stderr.trim()}`);
+  if (enabled.code !== 0) throw new Error(`서비스를 켜지 못했습니다: ${enabled.stderr.trim()}`);
 
   // After startup, verify that the service's main process answers on this data directory's management socket.
   let confirmed: { phase: string; pid: number } | null = null;
@@ -314,7 +314,7 @@ async function installService(flags: Map<string, string | true>): Promise<void> 
         confirmed = { phase: String((response as { phase?: string }).phase ?? ''), pid: mainPid };
         break;
       }
-      if (Date.now() >= deadline) { confirmError = '30초 안에 이 데이터 폴더의 서버가 서비스 프로세스로 답하지 않았어. systemctl --user status lair-host 와 <data>/logs/host.log 를 봐 줘.'; break; }
+      if (Date.now() >= deadline) { confirmError = '30초 안에 이 데이터 폴더의 서버가 서비스 프로세스로 응답하지 않았습니다. systemctl --user status lair-host 와 <data>/logs/host.log 를 확인해 주세요.'; break; }
       await sleep(500);
     }
   }
@@ -323,7 +323,7 @@ async function installService(flags: Map<string, string | true>): Promise<void> 
   console.log(JSON.stringify({
     ok: !confirmError, unit: path, dataDir, replaced: existing.exists && !sameFolder, started: !noStart, ...(confirmed ? { confirmed } : {}),
     ...(confirmError ? { error: confirmError } : {}), linger,
-    ...(linger === 'no' ? { lingerWarning: `${LINGER_OFF_TEXT}. 아래를 직접 실행해 줘: ${lingerCommand(user)}` } : {}),
+    ...(linger === 'no' ? { lingerWarning: `${LINGER_OFF_TEXT}. 아래 명령을 직접 실행해 주세요: ${lingerCommand(user)}` } : {}),
   }, null, 2));
   if (confirmError) process.exitCode = 1;
 }
@@ -344,14 +344,14 @@ async function uninstallService(): Promise<void> {
   if (!support.supported) throw unsupportedError(support.reason);
   const path = unitPath();
   if (!readUnitFile(path).exists) {
-    console.log(JSON.stringify({ ok: true, removed: false, unit: path, message: '서비스 단위가 없어. 할 일이 없었어.' }, null, 2));
+    console.log(JSON.stringify({ ok: true, removed: false, unit: path, message: '서비스 유닛이 없습니다. 지울 항목이 없습니다.' }, null, 2));
     return;
   }
   const disabled = await systemctl(['disable', '--now', SERVICE_UNIT_NAME], SYSTEMCTL_STOP_TIMEOUT_MS);
-  if (disabled.code !== 0) throw new Error(`서비스를 끄지 못했어(단위 파일은 그대로야): ${disabled.stderr.trim()}`);
+  if (disabled.code !== 0) throw new Error(`서비스를 끄지 못했습니다(유닛 파일은 그대로입니다): ${disabled.stderr.trim()}`);
   rmSync(path, { force: true });
   const reload = await systemctl(['daemon-reload']);
-  if (reload.code !== 0) throw new Error(`단위 파일은 지웠지만 daemon-reload 에 실패했어: ${reload.stderr.trim()}`);
+  if (reload.code !== 0) throw new Error(`유닛 파일은 지웠지만 daemon-reload 에 실패했습니다: ${reload.stderr.trim()}`);
   console.log(JSON.stringify({ ok: true, removed: true, unit: path, dataFolderTouched: false }, null, 2));
 }
 

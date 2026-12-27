@@ -195,7 +195,7 @@ function Update-Registrations {
   $shortDir = Join-Path $dir 'shortcuts'
   $itemsFile = Join-Path $dir 'items.json'
   $pattern = Get-OldPathPattern $old
-  $what = '바깥 등록'
+  $what = '외부 등록'
   $hive = $null
   $shell = $null
   try {
@@ -217,7 +217,7 @@ function Update-Registrations {
     $saved = Read-Json $itemsFile
     if ($null -ne $saved) { foreach ($entry in @($saved)) { [void]$items.Add($entry) } }
     $found = New-Object System.Collections.ArrayList
-    $what = '제거 등록 아이콘'
+    $what = '프로그램 제거 항목 아이콘'
     $uninstallPath = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Lair'
     $k = $hive.OpenSubKey($uninstallPath, $false)
     if ($null -ne $k) {
@@ -227,7 +227,7 @@ function Update-Registrations {
         }
       } finally { $k.Dispose() }
     }
-    $what = 'lair:// 처리기'
+    $what = 'lair:// 링크 연결'
     $handlerPath = 'Software\\Classes\\lair\\shell\\open\\command'
     $k = $hive.OpenSubKey($handlerPath, $false)
     if ($null -ne $k) {
@@ -238,7 +238,7 @@ function Update-Registrations {
         }
       } finally { $k.Dispose() }
     }
-    $what = '로그인 실행'
+    $what = '로그인 시 자동 실행'
     $runPath = 'Software\\Microsoft\\Windows\\CurrentVersion\\Run'
     $k = $hive.OpenSubKey($runPath, $false)
     if ($null -ne $k) {
@@ -260,7 +260,7 @@ function Update-Registrations {
       if (-not $have) { [void]$items.Add($candidate); $added = $true }
     }
     if ($added) {
-      $what = '레지스트리 옛 값 기록'
+      $what = '이전 레지스트리 값 저장'
       if (-not (New-Folder $dir)) { throw 'ITEMS_FOLDER' }
       if (-not (Write-Json $itemsFile $items.ToArray())) { throw 'ITEMS_WRITE' }
     }

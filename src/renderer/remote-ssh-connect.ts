@@ -318,7 +318,7 @@ export function sshStepNodes(rerun: () => void, redraw: () => void, unlinked: ()
 }
 
 /** Expandable manual SSH connection section. Return null while a link is active. */
-export function sshManualNode(candidates: SshRoute[], redraw: () => void): HTMLElement | null {
+export function sshManualNode(candidates: SshRoute[], redraw: () => void, settings = false): HTMLElement | null {
   if (!sshSupported() || link) return null;
   const more = node('details', 'sv-more');
   more.id = 'more-remote-ssh-connect';
@@ -327,7 +327,8 @@ export function sshManualNode(candidates: SshRoute[], redraw: () => void): HTMLE
   const body = node('div', 'sv-more-body');
   if (candidates.length) {
     const pick = node('select', 'lair-input');
-    pick.setAttribute('aria-label', t('remote.ssh.manualHost'));
+    pick.id = 'remote-ssh-target';
+    pick.setAttribute('aria-label', t(settings ? 'remote.ssh.targetLabel' : 'remote.ssh.manualHost'));
     pick.append(new Option(t('remote.ssh.manualHost'), ''));
     candidates.forEach((route, index) => pick.append(new Option((route.user ? route.user + '@' : '') + route.host + ':' + route.port, String(index))));
     pick.onchange = () => {
@@ -338,10 +339,14 @@ export function sshManualNode(candidates: SshRoute[], redraw: () => void): HTMLE
       Object.assign(manual, { ...route, port: String(route.port) });
       redraw();
     };
-    body.append(pick);
+    if (settings) {
+      const label = node('label', 'lair-remote-field');
+      label.append(node('span', 'rs-field-label', t('remote.ssh.targetLabel')), pick);
+      body.append(label);
+    } else body.append(pick);
   }
+  if (!settings) body.append(node('p', 'sp-desc lair-wrap', t('remote.ssh.manualDesc')));
   body.append(
-    node('p', 'sp-desc lair-wrap', t('remote.ssh.manualDesc')),
     labeled(t('remote.ssh.manualHost'), 'remote-ssh-host', 'text', '192.168.0.10', manual.host, false, value => { manual.host = value; }),
     labeled(t('remote.ssh.manualUser'), 'remote-ssh-user', 'text', '', manual.user, false, value => { manual.user = value; }),
     labeled(t('remote.ssh.manualPort'), 'remote-ssh-port', 'text', '22', manual.port, false, value => { manual.port = value; }),

@@ -1,7 +1,7 @@
 /**
  * The first-run Lair setup board uses one narrow column in #start-view for collapsed completed steps
  * and one current scene progressing from account (connect, login, detected, account) through workspace (folder, trust, folder-error, restart) to completion history (reopen).
- * Separate detection from confirmation. Signed-in or detected accounts require explicit default selection. Picking a folder still requires a separate trust click.
+ * A first run with exactly one usable login makes it the default without asking; with several the user chooses. Picking a folder still requires a separate trust click.
  * Never auto-select or create accounts after engine login removal or with no default. start-view.ts handles placement and dismissal via hooks without reverse calls.
  */
 import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineModel, type Snapshot, type UiThemePreference } from '../shared/contracts.js';
@@ -15,7 +15,7 @@ import { engineBrand } from './brand.js';
 import { focusComposer } from './composer.js';
 import { engineLoginBusy } from './engine-login.js';
 import { engineInstallButton, engineInstallStartKey } from './engine-install-view.js';
-import { badge, computerName, ENGINE_WIDE, engineDisplayDetail, engineGuide, engineStateBadgeFor, hostName, remoteViewOnly, targetOf, wireConnectedName } from './first-run.js';
+import { badge, ENGINE_WIDE, engineDisplayDetail, engineGuide, engineStateBadgeFor, hostName, remoteViewOnly, targetOf, wireConnectedName } from './first-run.js';
 import { hostSupports } from './host-features.js';
 import { chooseFolder } from './host-folder.js';
 import { PRIVACY_URL, TERMS_URL } from './legal-links.js';
@@ -58,8 +58,8 @@ const ui = {
   busy: '' as '' | 'check' | 'confirm' | 'choose' | 'trust' | 'finish' | 'later',
   /** Track the app account signing in until completion or selection of another account. */
   link: null as { engine: EngineId; id: string } | null,
-  /** Account whose login the user just canceled, solely for cancellation messaging. */
-  cancelledId: '',
+  /** The only login was already set as default once this run; never retry on failure. */
+  autoTried: false,
   /** Retain authentication code input after cancellation or failure in memory only. Never write to storage. */
   code: '',
   linkBusy: '' as '' | 'create' | 'start' | 'open' | 'submit' | 'dismiss',
@@ -130,7 +130,7 @@ export function rememberBoardOpen(open: boolean): void { openFlag = open; save()
 export function forgetBoard(): void {
   openFlag = false;
   ui.scene = 'auto'; ui.path = ''; ui.editFolder = false; ui.sceneKey = '';
-  ui.link = null; ui.code = ''; ui.linkError = ''; ui.error = ''; ui.cancelledId = '';
+  ui.link = null; ui.code = ''; ui.linkError = ''; ui.error = ''; ui.autoTried = false;
   ui.heroStarted = false; ui.noticeOpen = false; ui.consent = true;
   ui.foldCli = false; ui.suggestOpen = false;
   ui.row = ''; ui.optError = ''; ui.optErrorRow = ''; ui.pickEngine = ''; ui.optLink = false;
@@ -297,11 +297,28 @@ function orderedEngines(snapshot: Snapshot): EngineId[] {
 }
 
 function candidateName(snapshot: Snapshot, c: Candidate): string {
-  return c.account ? c.account.name : snapshot.engineLogins?.[c.engine]?.name || startText('start.accounts.login', { where: computerName(), engine: ENGINE_LABELS[c.engine] });
+  return c.account ? c.account.name : snapshot.engineLogins?.[c.engine]?.name || ENGINE_LABELS[c.engine];
 }
 
-function candidateSource(snapshot: Snapshot, c: Candidate): string {
-  return c.account || snapshot.engines[c.engine]?.appLogin ? startText('start.board.sourceApp') : startText('start.board.sourceCli', { where: computerName() });
+/**
+ * The single usable login on this computer, counting signed-in app accounts and engine logins.
+ * Null while any engine or account is being checked, installed or signed in, or could not be checked, so none is passed over.
+ */
+function soleLogin(snapshot: Snapshot): Candidate | null {
+  let count = 0;
+  let sole: Candidate | null = null;
+  for (const id of orderedEngines(snapshot)) {
+    const engine = snapshot.engines[id];
+    if (!engine) continue;
+    if (engine.install || engine.state === 'checking' || engine.state === 'unknown' || (engine.login && engine.login.state !== 'failed')) return null;
+    if (ENGINE_WIDE.has(engine.state)) continue;
+    const accounts = shownAccounts(engine.accounts ?? []);
+    if (accounts.some(item => item.state === 'checking' || item.state === 'unknown' || item.authBusy || (item.login && item.login.state !== 'failed'))) return null;
+    const cli = engine.available && snapshot.engineLogins?.[id]?.removed !== true && loggedIn(engine.state);
+    count += accounts.filter(accountLoggedIn).length + (cli ? 1 : 0);
+    sole ??= candidateOf(snapshot, id);
+  }
+  return count === 1 ? sole : null;
 }
 
 /** Is this target already confirmed as the new chat default? */
@@ -353,8 +370,7 @@ function doneLine(label: string, summary: string, key: 'account' | 'folder', cha
 
 function accountLine(snapshot: Snapshot): HTMLElement {
   const candidate = defaultCandidate(snapshot);
-  return doneLine(startText('start.board.defaultBadge'),
-    startText('start.board.defaultLine', { name: candidateName(snapshot, candidate), source: candidateSource(snapshot, candidate) }), 'account',
+  return doneLine(startText('start.board.defaultBadge'), candidateName(snapshot, candidate), 'account',
     () => { ui.scene = 'connect'; ui.error = ''; save(); scheduleRender(); });
 }
 
@@ -411,7 +427,6 @@ interface Stage {
   nodes: HTMLElement[];
   /** Extra row after collapsed rows for trust pending restart. */
   lines?: HTMLElement[];
-  intro?: 'intro' | 'introConnect' | 'introReopen' | 'introOpt';
 }
 
 // Account scenes
@@ -431,7 +446,7 @@ async function confirmDefault(snapshot: Snapshot, id: EngineId, account: string 
 }
 
 function finishAccountChoice(): void {
-  ui.scene = 'auto'; ui.link = null; ui.code = ''; ui.linkError = ''; ui.cancelledId = ''; ui.foldCli = false;
+  ui.scene = 'auto'; ui.link = null; ui.code = ''; ui.linkError = ''; ui.foldCli = false;
   save();
 }
 
@@ -445,15 +460,14 @@ const otherAccountLink = (): HTMLButtonElement => linkButton(startText('start.bo
 function candidateRow(snapshot: Snapshot, c: Candidate, extra: { name?: string; badge: [string, string]; acts?: HTMLElement[] }): HTMLElement {
   const alias = c.account ? c.account.name : snapshot.engineLogins?.[c.engine]?.name;
   return row({ engine: c.engine, name: extra.name ?? candidateName(snapshot, c), badge: extra.badge,
-    sub: extra.name && alias ? `${alias} · ${candidateSource(snapshot, c)}` : candidateSource(snapshot, c), acts: extra.acts });
+    ...(extra.name && alias && alias !== extra.name ? { sub: alias } : {}), acts: extra.acts });
 }
 
-/** Detected scene shows one existing login on this or the connected computer. Confirm only by button. */
+/** Detected scene shows one existing login on this or the connected computer, confirmed by button. */
 function detectedStage(snapshot: Snapshot, c: Candidate): Stage {
   return { key: 'account:detected', nodes: [
-    stepTitle(startText('start.accounts.label'), 1),
+    stepTitle(startText('start.board.chooseAI'), 1),
     candidateRow(snapshot, c, { badge: ['connected', startText('start.accounts.loggedIn')] }),
-    text(startText('start.board.detected', { where: computerName(), engine: ENGINE_LABELS[c.engine] })),
     actions(useDefaultButton(snapshot, c, 'primary')),
     sideLinks(otherAccountLink()),
     ...(ui.linkError ? [alert(ui.linkError)] : []),
@@ -500,31 +514,27 @@ function connectRow(snapshot: Snapshot, id: EngineId, withGuide = false, install
     return row({ engine: id, name, sub: startText('start.board.removedSub'), acts: canLink ? [button(startText('start.board.reregister'), 'plain', `login:${id}`, () => { void startLogin(id); })] : [] });
   }
   if (!canLink) return row({ engine: id, name, badge: ['disconnected', startText('start.accounts.loginNeeded')], sub: startText('start.board.hintTerminal'), acts: [recheckButton(`recheck:${id}`)] });
-  const hint = id === 'claude' ? 'start.board.hint.claude' : id === 'codex' ? 'start.board.hint.codex' : 'start.board.hint.grok';
-  return row({ engine: id, name, sub: startText(hint),
+  return row({ engine: id, name, ...(id === 'codex' ? { sub: startText('start.board.hint.codex') } : {}),
     acts: [button(ui.linkBusy === 'create' ? startText('start.link.connecting') : startText('start.board.login'), 'plain', `login:${id}`, () => { void startLogin(id); })] });
 }
 
 /** App account row for pending, failed, required or completed login. focus targets the named account in login view or the engine row in lists. */
 function appAccountRow(account: EngineAccountView, focus: boolean): HTMLElement {
-  const where = computerName();
   const id = account.engine;
   const name = focus ? account.name : ENGINE_LABELS[id];
-  const retry = () => button(ui.linkBusy === 'start' ? startText('start.link.connecting') : startText('start.link.retry'), 'plain', 'link:retry', () => { ui.cancelledId = ''; void loginAct(account, 'start'); });
+  const retry = () => button(ui.linkBusy === 'start' ? startText('start.link.connecting') : startText('start.link.retry'), 'plain', 'link:retry', () => { void loginAct(account, 'start'); });
   const login = account.login;
   if (login && login.state !== 'failed') {
-    return row({ engine: id, name, badge: ['pending', startText('start.board.loggingIn')], sub: startText('start.board.loginSub', { where }),
-      below: [linkPanel(account), text(startText('start.board.afterLogin'), 'sb-text sb-muted lair-wrap')] });
+    return row({ engine: id, name, badge: ['pending', startText('start.board.loggingIn')], below: [linkPanel(account)] });
   }
   if (login) {
-    return row({ engine: id, name, badge: ['error', startText('start.board.loginFailed')], sub: startText('start.board.keptSub'), acts: [retry()],
+    return row({ engine: id, name, badge: ['error', startText('start.board.loginFailed')], acts: [retry()],
       below: [alert((login.error ? wireLocal(login.errorI18n, login.error) : '') || startText('start.board.failedDefault'))] });
   }
   if (accountLoggedIn(account)) {
-    return row({ engine: id, name, badge: ['connected', startText('start.accounts.loggedIn')], sub: startText('start.board.loginSub', { where }) });
+    return row({ engine: id, name, badge: ['connected', startText('start.accounts.loggedIn')] });
   }
-  return row({ engine: id, name, badge: ['disconnected', startText('start.accounts.loginNeeded')], sub: startText('start.board.keptSub'), acts: [retry()],
-    below: [text(ui.cancelledId === account.id ? startText('start.board.cancelled') : startText('start.link.notFinished', { name: account.name }), 'sb-text sb-muted lair-wrap')] });
+  return row({ engine: id, name, badge: ['disconnected', startText('start.accounts.loginNeeded')], acts: [retry()] });
 }
 
 /** Track one app account across login, login-cancel, login-failed and account scenes. */
@@ -532,8 +542,8 @@ function focusStage(snapshot: Snapshot, account: EngineAccountView): Stage {
   const candidate: Candidate = { engine: account.engine, account };
   const ready = accountLoggedIn(account);
   const state = account.login ? (account.login.state === 'failed' ? 'failed' : 'login') : ready ? 'account' : 'cancel';
-  const nodes: HTMLElement[] = [stepTitle(startText('start.accounts.label'), 1), appAccountRow(account, true)];
-  if (state === 'account') nodes.push(text(startText('start.board.loggedInApp')), actions(useDefaultButton(snapshot, candidate, 'primary')), sideLinks(otherAccountLink()));
+  const nodes: HTMLElement[] = [stepTitle(startText('start.board.chooseAI'), 1), appAccountRow(account, true)];
+  if (state === 'account') nodes.push(actions(useDefaultButton(snapshot, candidate, 'primary')), sideLinks(otherAccountLink()));
   else if (state !== 'login') nodes.push(sideLinks(otherAccountLink()));
   if (ui.linkError) nodes.push(alert(ui.linkError));
   return { key: `account:${state}`, nodes };
@@ -541,9 +551,9 @@ function focusStage(snapshot: Snapshot, account: EngineAccountView): Stage {
 
 /** In connect and nodefault scenes install eligible engines inline and recheck the whole list together. */
 function connectStage(snapshot: Snapshot): Stage {
-  const nodes: HTMLElement[] = [stepTitle(startText('start.accounts.label'), 1)];
+  const nodes: HTMLElement[] = [stepTitle(startText('start.board.chooseAI'), 1)];
   const block = snapshot.firstRun.accountBlock;
-  if (block) nodes.push(text(startText(block === 'no-default' ? 'start.board.reasonNone' : block === 'engine-login-removed' ? 'start.board.reasonRemoved' : 'start.board.reasonLogin')));
+  if (block && block !== 'no-default') nodes.push(text(startText(block === 'engine-login-removed' ? 'start.board.reasonRemoved' : 'start.board.reasonLogin')));
   const rows = node('div', 'sb-rows');
   const installRows = new Set<EngineId>();
   for (const id of orderOn(snapshot)) {
@@ -574,7 +584,7 @@ function connectStage(snapshot: Snapshot): Stage {
   }
   // If the current default is ready allow returning unchanged to continue to the next step.
   if (engineReady(snapshot) && boardExplicit(snapshot)) nodes.push(sideLinks(linkButton(startText('start.board.keep'), 'keep-account', () => { ui.scene = 'auto'; ui.linkError = ''; ui.error = ''; save(); scheduleRender(); })));
-  return { key: 'account:connect', nodes, intro: block ? 'intro' : 'introConnect' };
+  return { key: 'account:connect', nodes };
 }
 
 function foldToggle(): HTMLButtonElement {
@@ -586,11 +596,12 @@ function foldToggle(): HTMLButtonElement {
 /** For existing terminal logins show engineGuide login commands for installed engines requiring login and a recheck action. The app never signs in on the user's behalf. */
 function cliFold(snapshot: Snapshot, installRows: ReadonlySet<EngineId>): HTMLElement {
   const box = node('div', 'sb-fold');
-  box.append(text(startText('start.board.cliNote', { where: computerName() }), 'sb-text sb-muted lair-wrap'));
   let shown = 0;
   for (const id of orderOn(snapshot)) {
     const engine = snapshot.engines[id];
     if (!engine || (!engine.install && engine.state !== 'login-required' && !ENGINE_WIDE.has(engine.state))) continue;
+    // Grok signs in from its row above; its guide here would repeat that button.
+    if (id === 'grok' && !engine.install && engine.state === 'login-required' && hostSupports(GUEST_FEATURE_ACCOUNTS_V2) && engine.capabilities?.accounts) continue;
     const guide = engineGuide(id, engine, installRows.has(id));
     if (guide.length) { box.append(guideBlock(guide)); shown++; }
   }
@@ -602,7 +613,6 @@ function cliFold(snapshot: Snapshot, installRows: ReadonlySet<EngineId>): HTMLEl
 /** Other installed engines without app login show status and recheck plus default selection when ready. */
 function othersFold(snapshot: Snapshot, ids: EngineId[], recheckAll: boolean): HTMLElement {
   const box = node('div', 'sb-fold');
-  box.append(text(startText('start.board.othersNote'), 'sb-text sb-muted lair-wrap'));
   const rows = node('div', 'sb-rows');
   for (const id of ids) {
     const engine = snapshot.engines[id];
@@ -611,7 +621,6 @@ function othersFold(snapshot: Snapshot, ids: EngineId[], recheckAll: boolean): H
     const acts = recheckAll ? [] : [recheckButton(`recheck:${id}`)];
     if (candidate) acts.push(useDefaultButton(snapshot, candidate, 'small'));
     rows.append(row({ engine: id, name: ENGINE_LABELS[id], small: true, badge: engineStateBadgeFor(engine),
-      sub: candidate ? startText('start.board.otherReady') : startText('start.board.otherLogin'),
       acts,
       below: [guide.length ? guideBlock(guide) : null] }));
   }
@@ -672,7 +681,7 @@ async function connectAccount(id: EngineId): Promise<void> {
       created = app.snapshot?.engines[id]?.accounts?.find(item => !before.has(item.id))?.id;
     }
     if (!created) throw new Error(startText('start.link.createdLost'));
-    ui.link = { engine: id, id: created }; ui.optLink = inOptional(); ui.code = ''; ui.cancelledId = ''; save();
+    ui.link = { engine: id, id: created }; ui.optLink = inOptional(); ui.code = ''; save();
     await window.lair.request({ kind: 'account-login', accountId: created, action: 'start' });
   });
 }
@@ -680,7 +689,7 @@ async function connectAccount(id: EngineId): Promise<void> {
 /** Login and registration retries reuse an existing signed-out app account for that engine. Create only when none exists to avoid duplicates. */
 async function startLogin(id: EngineId): Promise<void> {
   const existing = (app.snapshot?.engines[id]?.accounts ?? []).find(item => item.state === 'login-required' && !item.login);
-  if (existing) { ui.cancelledId = ''; await loginAct(existing, 'start'); return; }
+  if (existing) { await loginAct(existing, 'start'); return; }
   await connectAccount(id);
 }
 
@@ -698,7 +707,7 @@ async function loginAct(account: EngineAccountView, action: 'start' | 'open' | '
 async function cancelLogin(account: EngineAccountView): Promise<void> {
   if (app.backendUnavailable) return;
   holdFocus();
-  try { await window.lair.request({ kind: 'account-login', accountId: account.id, action: 'cancel' }); ui.linkError = ''; ui.cancelledId = account.id; ui.link = { engine: account.engine, id: account.id }; save(); }
+  try { await window.lair.request({ kind: 'account-login', accountId: account.id, action: 'cancel' }); ui.linkError = ''; ui.link = { engine: account.engine, id: account.id }; save(); }
   catch (reason) { ui.linkError = messageOf(reason); }
   await refreshAllAndWait().catch(() => undefined);
   scheduleRender();
@@ -725,7 +734,6 @@ function linkPanel(account: EngineAccountView): HTMLElement | null {
   // Disable cancellation only when the server is unavailable so it works during other requests.
   const cancel = button(startText('start.link.cancel'), 'plain', 'link:cancel', () => { void cancelLogin(account); });
   cancel.disabled = app.backendUnavailable;
-  box.append(text(startText('start.link.panelTarget', { where: targetComputer(), engine: ENGINE_LABELS[account.engine], name: account.name }), 'sb-text lair-wrap sb-link-target'));
   if (login.state === 'starting') {
     box.append(text(startText('start.link.starting')), actions(cancel));
     return box;
@@ -734,7 +742,7 @@ function linkPanel(account: EngineAccountView): HTMLElement | null {
   const here = browserLinkHtml(login.url, 'btn sv2-btn');
   const hereLink = node('span', 'sb-link-open');
   hereLink.innerHTML = here;
-  box.append(text(here ? startText('start.link.whereWeb', { host: targetComputer() }) : window.lair.remote.mode === 'remote' ? startText('start.link.whereHost', { host: targetComputer() }) : startText('start.link.whereLocal')));
+  if (!here && window.lair.remote.mode === 'remote') box.append(text(startText('start.link.whereHost', { host: targetComputer() })));
   const until = clockOf(login.expiresAt);
   const submitting = login.state === 'submitting' || ui.linkBusy === 'submit';
   const open = here ? [hereLink] : [button(startText('start.link.open'), 'plain', 'link:open', () => { void loginAct(account, 'open'); }, submitting)];
@@ -773,14 +781,13 @@ function pathBox(path: string): HTMLElement {
   const box = node('div', `sb-path${path ? '' : ' is-empty'}`);
   box.dataset.role = 'folder-path';
   if (path && window.lair.remote.mode === 'remote') box.append(node('span', 'sb-path-host', targetComputer()));
-  box.append(document.createTextNode(path || startText('start.board.pathEmpty')));
+  box.append(document.createTextNode(path));
   return box;
 }
 
 /** Trust scene for a selected terminal task row. Keep the selected row out of ui.path. */
-function workStage(snapshot: Snapshot, pick: { id: string; folder: string; name: string }): Stage {
+function workStage(pick: { id: string; folder: string; name: string }): Stage {
   return { key: 'folder:work', nodes: [stepTitle(startText('start.board.stepFolder'), 2), pathBox(pick.folder),
-    text(startText('start.work.pickLine', { name: pick.name })),
     text(startText('start.board.trustMeaning')),
     actions(button(ui.busy === 'trust' ? startText('start.work.busy') : startText('start.work.trustGo', { name: pick.name }), 'primary', 'trust', () => { trustWork(); })),
     sideLinks(linkButton(startText('start.work.back'), 'work-back', () => { clearPick(); scheduleRender(); }))] };
@@ -789,10 +796,9 @@ function workStage(snapshot: Snapshot, pick: { id: string; folder: string; name:
 function folderStage(snapshot: Snapshot): Stage {
   const { workspace, firstRun } = snapshot;
   const pick = pickedWork();
-  if (pick && !workspace.path) return workStage(snapshot, pick);
+  if (pick && !workspace.path) return workStage(pick);
   const path = ui.path || workspace.pendingPath || workspace.path || workspace.suggestedPath;
   const title = stepTitle(startText('start.board.stepFolder'), 2);
-  const engineName = ENGINE_LABELS[snapshot.newChatDefault.engine];
   // Show a trusted path as saved only if it matches the folder pending restart.
   const pendingHere = workspace.restartRequired && firstRun.trustedRoot !== null && firstRun.trustedRoot === workspace.pendingPath && path === firstRun.trustedRoot;
   // Use the native OS folder picker. Cancellation changes nothing.
@@ -817,8 +823,7 @@ function folderStage(snapshot: Snapshot): Stage {
     return { key: 'folder:error', nodes: [title, pathBox(path), alert(startText('start.board.folderError')), actions(choose(true, startText('start.board.otherFolder')))] };
   }
   if (!path) {
-    return { key: 'folder:empty', nodes: [title, text(startText('start.board.folderDesc', { engine: engineName }), 'sb-text sb-muted lair-wrap'), pathBox(''),
-      actions(choose(true, startText('start.board.chooseFolder')))] };
+    return { key: 'folder:empty', nodes: [title, actions(choose(true, startText('start.board.chooseFolder')))] };
   }
   // Changing a trusted folder allows keeping it or picking another.
   if (firstRun.trusted && path === firstRun.trustedRoot) {
@@ -1017,30 +1022,25 @@ function welcome(title: HTMLElement): HTMLElement {
   const open = (url: string) => void window.lair.terminal.openLink(url).catch((reason: unknown) => toast(commonText('common.toast.openLinkFailed', { reason: messageOf(reason) }), 4000));
   foot.append(' · ', linkButton(startText('start.board.heroTerms'), 'hero-terms', () => open(TERMS_URL)),
     ' · ', linkButton(startText('start.board.heroPrivacy'), 'hero-privacy', () => open(PRIVACY_URL)));
-  hero.append(title, text(startText('start.board.heroIntro'), 'sb-intro lair-wrap'), actions(start), foot);
+  hero.append(title, actions(start), foot);
   return hero;
 }
 
-function connectionNotice(): HTMLElement {
-  const notice = node('div', 'sb-notice');
-  const note = text(startText('start.board.noticeSummary'), 'sb-note lair-wrap');
+/** Sign-in and usage terms stay behind one link next to Later. */
+function connectionNotice(): { toggle: HTMLButtonElement; body: HTMLElement | null } {
   const toggle = linkButton(startText(ui.noticeOpen ? 'start.board.noticeLess' : 'start.board.noticeMore'), 'notice-more', () => {
     ui.noticeOpen = !ui.noticeOpen;
     scheduleRender();
   });
   toggle.setAttribute('aria-expanded', String(ui.noticeOpen));
   toggle.setAttribute('aria-controls', 'sb-note-body');
-  note.append(' ', toggle);
-  notice.append(note);
-  if (ui.noticeOpen) {
-    const body = node('div', 'sb-note-body');
-    body.id = 'sb-note-body';
-    for (const key of ['start.board.toolsNotice', 'start.board.loginNotice', 'start.board.usageNotice', 'start.board.limitsNotice'] as const) {
-      body.append(text(startText(key), 'lair-wrap'));
-    }
-    notice.append(body);
+  if (!ui.noticeOpen) return { toggle, body: null };
+  const body = node('div', 'sb-note-body');
+  body.id = 'sb-note-body';
+  for (const key of ['start.board.toolsNotice', 'start.board.loginNotice', 'start.board.usageNotice', 'start.board.limitsNotice'] as const) {
+    body.append(text(startText(key), 'lair-wrap'));
   }
-  return notice;
+  return { toggle, body };
 }
 
 /**
@@ -1049,7 +1049,7 @@ function connectionNotice(): HTMLElement {
  */
 function optionalStage(snapshot: Snapshot, reopen: boolean): Stage {
   // Show suggestions only during first completion and only with rows to display.
-  const suggested = reopen ? null : suggestSection(blocked(), window.lair.remote.mode === 'remote',
+  const suggested = reopen ? null : suggestSection(blocked(),
     // Rebuilt open details also emit toggle, so save only changed values.
     { open: ui.suggestOpen, toggled: open => { if (ui.suggestOpen !== open) { ui.suggestOpen = open; save(); } } });
   const suggest = suggested?.box ?? null;
@@ -1064,7 +1064,7 @@ function optionalStage(snapshot: Snapshot, reopen: boolean): Stage {
   // Keep save and completion errors directly below the primary button to avoid pushing them below the list.
   const consent = !reopen && approvalUnchosen(snapshot) ? [consentBox()] : [];
   const failed = ui.error ? [alert(ui.error)] : [];
-  return { key: reopen ? 'reopen' : 'optional', nodes: [...consent, buttons, ...failed, stepTitle(startText('start.board.optTitle')), ...(suggest ? [suggest] : []), list], intro: 'introOpt' };
+  return { key: reopen ? 'reopen' : 'optional', nodes: [...consent, buttons, ...failed, stepTitle(startText('start.board.optTitle')), ...(suggest ? [suggest] : []), list] };
 }
 
 /** Final scene offers recheck until ready, then the optional page. */
@@ -1110,7 +1110,7 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
   // Finalize discovered folder suggestions only when stopping because folder setup completed. Exclude interruptions such as returning to account setup.
   syncWorkScan(wanted, folderDone(snapshot) || Boolean(snapshot.workspace.path));
   const key = JSON.stringify([remote, inputOpen(), hostName(), snapshot.engines, snapshot.newChatDefault, snapshot.approvalConsented, ui.heroStarted, ui.noticeOpen, snapshot.engineLogins ?? null, hostSupports(GUEST_FEATURE_ACCOUNTS_V2),
-    snapshot.firstRun, snapshot.workspace, snapshot.storage, ui.scene, ui.path, ui.editFolder, ui.busy, ui.error, ui.link, ui.cancelledId, ui.linkBusy, ui.linkError, ui.foldCli,
+    snapshot.firstRun, snapshot.workspace, snapshot.storage, ui.scene, ui.path, ui.editFolder, ui.busy, ui.error, ui.link, ui.linkBusy, ui.linkError, ui.foldCli,
     ui.row, ui.optBusy, ui.optError, ui.optErrorRow, ui.pickEngine, ui.theme, ui.optLink, snapshot.delegation?.enabled ?? null, uiLanguageSettingNow(), false,
     app.backendUnavailable, app.restarting, next.busy(), engineLoginBusy(), ENGINE_IDS.map(id => engineInstallStartKey(id)),
     workKey(), suggestKey()]);
@@ -1128,7 +1128,7 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
   const view = accountView(snapshot);
   const connecting = view.kind === 'connect' || view.kind === 'detected';
   const hero = connecting && !remote && !snapshot.firstRun.finished && !ui.heroStarted;
-  const title = node('h1', 'sb-title', startText(hero ? 'start.board.heroTitle' : connecting ? 'start.board.chooseAI' : 'start.board.title'));
+  const title = node('h1', 'sb-title', startText(hero ? 'start.board.heroTitle' : 'start.board.title'));
   title.id = 'sb-title';
   title.tabIndex = -1;
   title.dataset.role = 'title';
@@ -1156,9 +1156,15 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
     return;
   }
   if (remote && !inputOpen()) {
-    board.append(title, text(startText('start.board.intro'), 'sb-intro lair-wrap'), alert(inputBlockReason()));
+    board.append(title, alert(inputBlockReason()));
     mount('remote:blocked');
     return;
+  }
+  // Signing in with the only login is the choice: skip the account confirmation.
+  if (!ui.autoTried && !boardExplicit(snapshot) && !snapshot.firstRun.finished && !snapshot.firstRun.accountBlock && !blocked() && !remoteViewOnly()
+    && (view.kind === 'detected' || (view.kind === 'focus' && accountLoggedIn(view.account)))) {
+    const only = soleLogin(snapshot);
+    if (only) { ui.autoTried = true; void confirmDefault(snapshot, only.engine, only.account?.id ?? null); }
   }
   const lines: HTMLElement[] = [];
   let stage: Stage;
@@ -1180,8 +1186,10 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
       stage = doneStage(snapshot);
     }
   }
-  const intro = stage.intro === 'introConnect' ? startText('start.board.introConnect') : stage.intro === 'introOpt' ? startText('start.board.optIntro') : stage.intro === 'introReopen' ? startText('start.board.introReopen') : startText('start.board.intro');
-  board.append(title, text(intro, 'sb-intro lair-wrap'));
+  const optional = stage.key === 'optional' || stage.key === 'reopen';
+  // A step title is the only visible heading of a required step.
+  if (!optional && stage.nodes.some(item => item.classList.contains('sb-step-title'))) title.classList.add('sb-title-hidden');
+  board.append(title);
   if (remote) board.append(text(hostName() ? startText('start.board.hostLine', { host: hostName() }) : startText('start.board.hostLineAnon'), 'sb-host lair-wrap'));
   if (lines.length) {
     const list = node('div', 'sb-done-list');
@@ -1194,17 +1202,18 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
     section.append(...stage.nodes);
     board.append(section);
   }
-  const optional = stage.key === 'optional' || stage.key === 'reopen';
   // Optional page errors already appear within the scene below the primary button.
   if (ui.error && !optional) board.append(alert(ui.error));
-  if (!remote && connecting) board.append(connectionNotice());
   // Optional and reopen scenes have a primary button and omit the footer link. Esc still invokes boardLater.
   if (!optional) {
     const links = node('div', 'sb-links');
     // Use close for completed records that were not deferred or are already ready.
     const laterLabel = snapshot.firstRun.finished && (!snapshot.firstRun.later || snapshot.firstRun.ready) ? startText('start.board.close') : startText('start.board.later');
     links.append(linkButton(laterLabel, 'later', () => { void boardLater(); }));
+    const notice = !remote && connecting ? connectionNotice() : null;
+    if (notice) links.append(notice.toggle);
     board.append(links);
+    if (notice?.body) board.append(notice.body);
   }
   if (connecting) {
     board.classList.add('sb-connecting');

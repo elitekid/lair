@@ -1367,7 +1367,7 @@
         }
       },
       "response": {
-        "error": "기억 글에는 구역 표식을 넣을 수 없습니다.",
+        "error": "기억 글에는 구역 표시를 넣을 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommonMarker"
         },
@@ -1389,7 +1389,7 @@
         }
       },
       "response": {
-        "error": "기억 글에는 구역 표식을 넣을 수 없습니다.",
+        "error": "기억 글에는 구역 표시를 넣을 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommonMarker"
         },

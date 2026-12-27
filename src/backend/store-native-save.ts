@@ -549,6 +549,14 @@ function sameOutcome(db: SessionDb, a: unknown, b: unknown): boolean {
   return check(swNative().swSameOutcome(db, [JSON.stringify(a ?? null), JSON.stringify(b ?? null)])).value === 1;
 }
 
+/** Whether next may be written over the result kept in stored. restSame is the caller's comparison of the other fields. */
+function keepsResult(stored: Turn, next: Turn, restSame: boolean): boolean {
+  const reply = (turn: Turn) => JSON.stringify(turn.reply ?? null);
+  // Usage is a flat record. Sorted keys ignore their order, as sameOutcome does.
+  const usage = (turn: Turn) => JSON.stringify(turn.usage ?? null, turn.usage ? Object.keys(turn.usage).sort() : undefined);
+  return swNative().swKeepsResult(reply(stored), reply(next), usage(stored), usage(next), restSame);
+}
+
 /** Whether an archived result file holds exactly this stored turn. */
 export function outcomeMatches(db: SessionDb, raw: string, sessionId: string, turn: Turn): boolean {
   const outcome = archivedOutcome(db, raw);
@@ -589,16 +597,14 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   let existing: Outcome | undefined;
   try { existing = archivedOutcome(db, readFileSync(path, 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  if (existing) {
-    if (!sameOutcome(db, existing, outcome)) {
-      throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
-    }
-  } else {
-    // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn.
-    const kept = finishedTurn(db, session.id, turn.id);
-    if (kept && !sameOutcome(db, resultOf(kept), resultOf(outcome.turn))) {
-      throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
-    }
+  // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn. A file can still
+  // be there, and then only the stored answer and usage decide: a matching file says nothing about them.
+  const kept = finishedTurn(db, session.id, turn.id);
+  if ((existing && !keepsResult(existing.turn, outcome.turn, sameOutcome(db, existing, outcome)))
+    || (kept && !keepsResult(kept, outcome.turn, !!existing || sameOutcome(db, resultOf(kept), resultOf(outcome.turn))))) {
+    throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
+  }
+  if (!existing) {
     // Retain failed temporary files as evidence. Use a different name for the next retry.
     const temporary = `${path}.${randomUUID()}.pending`;
     const fd = openSync(temporary, 'wx', 0o600);

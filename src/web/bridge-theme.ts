@@ -81,7 +81,7 @@ export function createWebThemeBridge(deps: WebThemeDeps): WebThemeBridge {
       const value = JSON.parse(text) as ThemeApplyList | null;
       // Check structure only. theme-custom.ts validates variable names and values against the same table on application.
       return value && typeof value.revision === 'number' && typeof value.light === 'object' && value.light !== null
-        && typeof value.dark === 'object' && value.dark !== null && typeof value.attrs === 'object' && value.attrs !== null ? value : null;
+        && typeof value.dark === 'object' && value.dark !== null && typeof value.attrs === 'object' && value.attrs !== null ? { ...value, iconSet: 'regular' } : null;
     } catch { return null; }
   };
   /** Cache the list from the displayed snapshot. Clear it for no customization or above 24KB. A failed save simply leaves the default look on the next visit. */

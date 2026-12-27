@@ -5,7 +5,7 @@ import { AUTO_COMPACT_LEGACY, ENGINE_IDS, type AppRequest, type AutoCompactToken
 import { RECOVERY_ORDER_MAX } from '../../shared/recovery-types';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
 import { ANSWER_DETAILS, type AnswerDetail } from '../../shared/requests/answer-detail';
-import { EMPTY_PANE_OPENS, MENTION_KINDS, type EmptyPaneOpen, type MentionKind } from '../../shared/requests/view-options';
+import { EMPTY_PANE_OPENS, type EmptyPaneOpen } from '../../shared/requests/view-options';
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-types';
 import { WireError, wire } from '../../shared/i18n/wire';
 import { BUDGET_UNIT_RANGE, type BudgetLimits } from '../../shared/request-budget';
@@ -72,7 +72,6 @@ const setAnswerDetailSchema = v.object({ value: v.picklist(ANSWER_DETAILS) });
 const setViewOptionsSchema = v.object({
   changeMarks: v.optional(booleanSchema),
   emptyPaneOpen: v.optional(v.picklist(EMPTY_PANE_OPENS)),
-  mentionHidden: v.optional(v.pipe(v.array(v.picklist(MENTION_KINDS)), v.maxLength(MENTION_KINDS.length))),
 });
 const setSubSessionRunningSchema = v.object({ limit: v.pipe(v.number(), v.integer(), v.minValue(SUB_SESSION_LIMITS.runningMin), v.maxValue(SUB_SESSION_LIMITS.runningMax)) });
 // Each request budget batch setting requires an integer within its policy range.
@@ -229,10 +228,9 @@ export const SETTINGS_INPUTS = {
     return { kind: 'set-answer-detail', value: r.value as AnswerDetail };
   },
   'set-view-options': r => {
-    if (!fits(setViewOptionsSchema, r) || (r.changeMarks === undefined && r.emptyPaneOpen === undefined && r.mentionHidden === undefined)) return undefined;
+    if (!fits(setViewOptionsSchema, r) || (r.changeMarks === undefined && r.emptyPaneOpen === undefined)) return undefined;
     return { kind: 'set-view-options', ...(r.changeMarks !== undefined ? { changeMarks: r.changeMarks as boolean } : {}),
-      ...(r.emptyPaneOpen !== undefined ? { emptyPaneOpen: r.emptyPaneOpen as EmptyPaneOpen } : {}),
-      ...(r.mentionHidden !== undefined ? { mentionHidden: r.mentionHidden as MentionKind[] } : {}) };
+      ...(r.emptyPaneOpen !== undefined ? { emptyPaneOpen: r.emptyPaneOpen as EmptyPaneOpen } : {}) };
   },
   'set-auto-compact': r => {
     if (fits(setAutoCompactSchema, r)) return { kind: 'set-auto-compact', tokens: r.tokens as AutoCompactTokens | null };

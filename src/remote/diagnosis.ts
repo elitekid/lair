@@ -20,12 +20,12 @@ export interface DiagnosisStep {
 }
 
 export const DIAGNOSIS_LABEL: Record<DiagnosisStage, string> = {
-  address: '주소 도달',
+  address: '주소 연결',
   tls: '보안 연결(HTTPS)',
   gate: '외부 로그인(Access 등)',
   register: '기기 등록',
   contract: '통신 버전',
-  runner: '실행부',
+  runner: '백그라운드 프로세스',
   engines: '엔진 준비',
 };
 

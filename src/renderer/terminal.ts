@@ -15,7 +15,7 @@ import { isLegacyEngineFull } from './backend-text.js';
 import { readTerminalSettings, TERMINAL_SETTINGS_DEFAULTS, TERMINAL_SETTINGS_KEY } from '../logic/terminal-settings.js';
 import { openLocalLink } from './local-link.js';
 import { toast } from './modals.js';
-import { effectiveColorTheme, resolveColors, terminalLook, TERMINAL_COLOR_THEMES, TERMINAL_LOOKS, type TerminalLook, type TerminalLookId, type TerminalThemeId } from './terminal-styles.js';
+import { effectiveColorTheme, resolveColors, TERMINAL_COLOR_THEMES, TERMINAL_FONT, TERMINAL_WEB_FONTS, type TerminalThemeId } from './terminal-styles.js';
 import { icon } from './icon-render.js';
 import { messageOf, node } from './util.js';
 import { MAC_KEYS } from './mac-keys.js';
@@ -53,60 +53,72 @@ export interface TerminalSettings {
   fontSize: number;
   /** Send the bottom composer's input to the selected terminal pane by default. */
   composer: boolean;
-  /** Pane appearance including font, padding and border */
-  look: TerminalLookId;
-  /** Color theme. auto uses appearance defaults. */
+  /** Automatic colors follow the app palette. */
   theme: TerminalThemeId;
 }
 const DEFAULTS: TerminalSettings = { ...TERMINAL_SETTINGS_DEFAULTS };
-const LOOK_IDS = TERMINAL_LOOKS.map(look => look.id);
 const THEME_IDS = ['auto', ...TERMINAL_COLOR_THEMES.map(theme => theme.id)];
 
 /** Session-only fallback when storage writes fail. Clear after successful persistence. */
 let memorySettings: TerminalSettings | null = null;
 
-export function terminalSettings(): TerminalSettings {
+function normalizedSettings(saved: Record<string, unknown>): TerminalSettings {
+  const read = readTerminalSettings(saved, THEME_IDS);
+  return { ...read, theme: read.theme as TerminalThemeId };
+}
+
+function loadSettings(migrate: boolean): TerminalSettings {
   if (memorySettings) return { ...memorySettings };
   try {
-    const read = readTerminalSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as Record<string, unknown>, LOOK_IDS, THEME_IDS);
-    return { ...read, look: read.look as TerminalLookId, theme: read.theme as TerminalThemeId };
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null') as Record<string, unknown> | null;
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { ...DEFAULTS };
+    const settings = normalizedSettings(saved);
+    if (migrate && ('look' in saved || 'style' in saved)) {
+      delete saved.look;
+      delete saved.style;
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...saved, ...settings })); }
+      catch { memorySettings = settings; }
+    }
+    return settings;
   } catch { return { ...DEFAULTS }; }
 }
 
+export function terminalSettings(): TerminalSettings { return loadSettings(true); }
+
 /** True if saved, false if unavailable storage limits changes to this run. UI callers ignore the result. */
 export function saveTerminalSettings(patch: Partial<TerminalSettings>): boolean {
-  const next = { ...terminalSettings(), ...patch };
+  // Merge migration and the requested edit in one write.
+  const current = loadSettings(false);
+  const next = normalizedSettings({ ...current, ...patch });
   let saved = true;
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); memorySettings = null; } catch { memorySettings = next; saved = false; /* Apply only for this run if storage is unavailable. */ }
-  if (patch.fontSize !== undefined || patch.look !== undefined || patch.theme !== undefined) applyTerminalStyle();
+  if (next.fontSize !== current.fontSize || next.theme !== current.theme) applyTerminalStyle();
   return saved;
 }
 
-/** Allowed appearance and color IDs for AI screen command validation and reads. Defined only in terminal-styles.ts. */
-export const TERMINAL_LOOK_IDS: readonly string[] = LOOK_IDS;
+/** Allowed color IDs for AI screen command validation and reads. */
 export const TERMINAL_THEME_IDS: readonly string[] = THEME_IDS;
 
 /** Apply appearance and colors to html data-terminal-look, background and foreground variables and open terminals. Remeasure panes after fonts load. */
 export function applyTerminalStyle() {
   const settings = terminalSettings();
-  const style = terminalLook(settings.look);
   const colors = terminalColors(settings);
-  document.documentElement.dataset.terminalLook = style.id;
+  document.documentElement.dataset.terminalLook = 'lair';
   setColorVariables(colors);
   // Skip preloading without open terminals. On first open, open() waits for loadFonts.
   if (![...states.values()].some(state => state.term)) {
     if (states.size) sendColors();
     return;
   }
-  void loadFonts(style).then(() => {
+  void loadFonts().then(() => {
     const now = terminalSettings();
-    if (now.look !== settings.look || now.theme !== settings.theme || now.fontSize !== settings.fontSize) return;
+    if (now.theme !== settings.theme || now.fontSize !== settings.fontSize) return;
     for (const state of states.values()) {
       if (!state.term) continue;
-      state.term.options.fontFamily = terminalFontFamily(style);
-      state.term.options.fontSize = settings.fontSize + style.sizeOffset;
-      state.term.options.lineHeight = style.lineHeight;
-      state.term.options.cursorStyle = style.cursor;
+      state.term.options.fontFamily = terminalFontFamily();
+      state.term.options.fontSize = settings.fontSize;
+      state.term.options.lineHeight = 1;
+      state.term.options.cursorStyle = 'block';
       state.term.options.theme = colors;
       fitNow(state);
     }
@@ -225,12 +237,12 @@ function acked(state: TerminalState, id: string, count: number) {
 let refusedAt = 0;
 
 /** Set the state change callback for header and composer rendering and start receiving bridge events. */
-export function wireTerminals(onChange: (state: TerminalState) => void) {
+export function wireTerminals(onChange: (state: TerminalState) => void, onReplaced: (from: string, to: string) => void) {
   notifyChange = onChange;
   const bridge = window.lair.terminal;
-  // The main process forwards mobile changes to appearance, colors, font size, shell and composer use via settings.setScreen.
+  // Preserve legacy phone looks through the merge so automatic colors use the old palette.
   window.addEventListener('lair-screen-settings', event => {
-    const terminal = (event as CustomEvent<{ terminal?: Partial<TerminalSettings> }>).detail?.terminal;
+    const terminal = (event as CustomEvent<{ terminal?: Partial<TerminalSettings> & { look?: string } }>).detail?.terminal;
     if (terminal && typeof terminal === 'object') saveTerminalSettings(terminal);
   });
   // Within the write queue, process all earlier output before clearing, resizing and redrawing a snapshot. Earlier output may end mid-control sequence,
@@ -318,6 +330,8 @@ export function wireTerminals(onChange: (state: TerminalState) => void) {
       return;
     }
     state.id = `t-${crypto.randomUUID()}`;
+    // Only the set on screen is saved again. A pane of another set was saved with the old ID.
+    onReplaced(id, state.id);
     void start(state);
   });
   bridge.onRefused((_id, message) => {
@@ -336,13 +350,13 @@ export function wireTerminals(onChange: (state: TerminalState) => void) {
       changed(state);
     }
   });
-  // Refresh open terminal colors on app theme or style changes. Dual palettes follow light or dark mode and app colors follow the styled terminal surface.
+  // Refresh open terminal colors on app theme changes. Dual palettes follow light or dark mode and app colors follow the styled terminal surface.
   new MutationObserver(() => {
     const colors = terminalColors(terminalSettings());
     setColorVariables(colors);
     for (const state of states.values()) if (state.term) state.term.options.theme = colors;
     if (states.size) sendColors();
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-ui-style', 'data-theme-rev'] });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-theme-rev'] });
   // Report covered or minimized windows. Only visible windows throttle shells because slow hidden painting could stall shells for long periods.
   document.addEventListener('visibilitychange', () => { if (states.size) sendShown(); });
   applyTerminalStyle();
@@ -414,7 +428,7 @@ export function terminalColors(settings: TerminalSettings): ITheme {
   const styleBackground = css.getPropertyValue('--ui-term-bg').trim();
   const styleForeground = css.getPropertyValue('--ui-term-fg').trim();
   const styleScheme = css.getPropertyValue('--ui-term-scheme').trim();
-  return resolveColors(effectiveColorTheme(settings.look, settings.theme), light, {
+  return resolveColors(effectiveColorTheme(settings.theme), light, {
     background: styleBackground || background, foreground: styleForeground || foreground, token: name => css.getPropertyValue(name).trim(),
     ...(styleScheme === 'light' || styleScheme === 'dark' ? { scheme: styleScheme } : {}) });
 }
@@ -425,26 +439,17 @@ function setColorVariables(colors: ITheme) {
   document.documentElement.style.setProperty('--terminal-fg', colors.foreground ?? '');
 }
 
-const fontsReady = new Map<string, Promise<void>>();
-/** Measure after loading bundled appearance fonts. Load bold lazily on first bold text since widths match. */
-function loadFonts(style: TerminalLook): Promise<void> {
-  let ready = fontsReady.get(style.id);
-  if (!ready) {
-    ready = Promise.all(style.webFonts.map(([family, sample]) => document.fonts.load(`13px '${family}'`, sample))).then(() => undefined, () => undefined);
-    fontsReady.set(style.id, ready);
-  }
-  return ready;
+let fontsReady: Promise<void> | undefined;
+/** Load the bundled Lair fonts before xterm measures the cells. */
+function loadFonts(): Promise<void> {
+  return fontsReady ??= Promise.all(TERMINAL_WEB_FONTS.map(([family, sample]) => document.fonts.load(`13px '${family}'`, sample))).then(() => undefined, () => undefined);
 }
 
 /** Custom theme terminal font (font.terminal, quoted names). Null uses only appearance defaults. xterm reads a font option directly without CSS variables. */
 let themeFont: string | null = null;
 /** Font request sequence. Skip applying earlier requests if newer ones arrive during font loading. */
 let themeFontRun = 0;
-/** Append the complete appearance font list including English and Korean fallbacks and trailing monospace after theme fonts. */
-const terminalFontFamily = (style: TerminalLook): string => {
-  const base = style.font(window.lair.platform === 'win32');
-  return themeFont ? `${themeFont}, ${base}` : base;
-};
+const terminalFontFamily = (): string => themeFont ? `${themeFont}, ${TERMINAL_FONT}` : TERMINAL_FONT;
 /** Wait for all app-created file fonts referenced by the theme (lair-f-<hash>). Continue with default fonts on failure. */
 function themeFontReady(): Promise<void> {
   const families = [...(themeFont ?? '').matchAll(/"(lair-f-[0-9a-f]{16})"/g)].map(match => match[1]);
@@ -462,12 +467,11 @@ export function setThemeTerminalFont(font: string | null, remeasure = false): vo
   themeFont = font;
   if (![...states.values()].some(state => state.term)) return;
   const run = ++themeFontRun;
-  void Promise.all([loadFonts(terminalLook(terminalSettings().look)), themeFontReady()]).then(() => {
+  void Promise.all([loadFonts(), themeFontReady()]).then(() => {
     if (run !== themeFontRun) return;
-    const style = terminalLook(terminalSettings().look);
     for (const state of states.values()) {
       if (!state.term) continue;
-      state.term.options.fontFamily = terminalFontFamily(style);
+      state.term.options.fontFamily = terminalFontFamily();
       fitNow(state);
     }
   });
@@ -489,13 +493,10 @@ async function open(state: TerminalState) {
   const settings = terminalSettings();
   // Disable cursor blinking like VS Code and macOS Terminal defaults. A single blinking animation in an idle 16-pane view consumed about 7% CPU
   // and retained about 80 MB of GPU memory.
-  const style = terminalLook(settings.look);
-  const term = new Terminal({ fontFamily: terminalFontFamily(style), fontSize: settings.fontSize + style.sizeOffset,
-    lineHeight: style.lineHeight, cursorStyle: style.cursor, scrollback: SCROLLBACK, cursorBlink: false,
+  const term = new Terminal({ fontFamily: terminalFontFamily(), fontSize: settings.fontSize,
+    lineHeight: 1, cursorStyle: 'block', scrollback: SCROLLBACK, cursorBlink: false,
     allowProposedApi: true, theme: terminalColors(settings), minimumContrastRatio: 1, macOptionIsMeta: false });
   state.term = term;
-  await Promise.all([loadFonts(style), themeFontReady()]);
-  if (state.disposed) { term.dispose(); return; }
   const fit = new FitAddon();
   const search = new SearchAddon();
   term.loadAddon(fit);
@@ -514,9 +515,6 @@ async function open(state: TerminalState) {
     const has = term.hasSelection();
     if (has !== Boolean(state.hasSelection)) { state.hasSelection = has; changed(state); }
   });
-  state.fit = fit;
-  state.search = search;
-  term.open(state.mount);
   shareWheel(state);
   shareDragScroll(state);
   // While clipped, reposition when output reaches hidden lower rows or clears the screen. Coalesce once per frame. term.dispose releases the listener.
@@ -530,6 +528,17 @@ async function open(state: TerminalState) {
   term.onBinary(data => { if (state.status === 'running') window.lair.terminal.write(state.id, data); });
   swallowQueries(term);
   term.onTitleChange(title => { state.title = title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''); state.titleCut = title.length > 200; changed(state); });
+  const fonts = Promise.all([loadFonts(), themeFontReady()]);
+  // The saved layout carries a new shell's ID after 300 ms, and a window that reads it before the host knows that shell opens a second one.
+  // If fonts take long, ask for the shell before them at the default size. Attaching resizes it.
+  const early = !state.reattach && !state.sessionId
+    && await Promise.race([fonts.then(() => false), new Promise<boolean>(done => setTimeout(done, 150, true))]);
+  if (early && !state.disposed) void start(state, fonts);
+  await fonts;
+  if (state.disposed) { term.dispose(); return; }
+  state.fit = fit;
+  state.search = search;
+  term.open(state.mount);
   state.observer = new ResizeObserver(() => scheduleFit(state));
   state.observer.observe(state.mount);
   fitNow(state);
@@ -541,7 +550,7 @@ async function open(state: TerminalState) {
     attach(state);
     return;
   }
-  await start(state);
+  if (!early) await start(state);
 }
 
 /**
@@ -555,7 +564,7 @@ function swallowQueries(term: Terminal) {
   for (const ident of [4, 10, 11, 12]) term.parser.registerOscHandler(ident, data => data.split(';').includes('?'));
 }
 
-async function start(state: TerminalState) {
+async function start(state: TerminalState, opened?: Promise<unknown>) {
   const restored = state.restored;
   state.restored = false;
   state.status = 'starting';
@@ -571,6 +580,8 @@ async function start(state: TerminalState) {
   try {
     const result = await window.lair.terminal.create(requested, state.sessionId ? { sessionId: state.sessionId, cols, rows }
       : { shellId: state.shellId, cwd: state.cwd, cols, rows });
+    // Attach only once xterm is open. Input sent to it earlier throws halfway.
+    await opened;
     // If the pane closed while opening, close the newly opened shell unless attaching to an engine CLI opened by another device.
     if (state.disposed || state.id !== requested) {
       if (state.disposed !== 'detached' && result.id === requested) void window.lair.terminal.kill(requested).catch(() => undefined);
@@ -582,6 +593,8 @@ async function start(state: TerminalState) {
     state.resumed = Boolean(result.resumed);
     state.resting = false;
     state.restBlocked = false;
+    // A shell that is gone right after creation was closed meanwhile. Do not open another in its place.
+    if (!state.sessionId) state.reattachOnly = true;
     attach(state);
     // Type the command after the shell renders its prompt or within five seconds without output. Request shell-specific text meanwhile.
     if (state.pendingCommand && !state.sessionId) {
@@ -628,7 +641,8 @@ function queueCommand(state: TerminalState, wait: number) {
  * Remove the ended terminal's last screen from the helper.
  */
 export function restartTerminal(state: TerminalState) {
-  if (state.disposed || !state.term || state.status === 'starting' || state.status === 'running') return;
+  // state.fit is set only once xterm is open; restarting earlier would take input xterm cannot handle yet.
+  if (state.disposed || !state.term || !state.fit || state.status === 'starting' || state.status === 'running') return;
   const resting = state.resting;
   if (state.attached) void window.lair.terminal.kill(state.id).catch(() => undefined);
   states.delete(state.id);

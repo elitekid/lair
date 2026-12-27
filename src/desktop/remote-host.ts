@@ -24,6 +24,7 @@ import { readOwnedMark, readState as readTailscaleServe, type ServeReadOptions }
 import { closeTailscaleUp, tailscaleUp } from '../remote/tailscale-up';
 import { runTailscaleServe } from './remote-routes/tailscale-host';
 import { notificationIconPath } from './app-icon';
+import { notificationsSupported } from './windows-app-id';
 import { ownedMessageBox } from './message-box';
 import { t } from '../shared/i18n/desktop-remote';
 import { WireError, wire, wireOf, isWireText, type WireText } from '../shared/i18n/wire';
@@ -91,6 +92,8 @@ interface Options {
   /** Adjust sleep prevention on door or remote screen status changes. */
   hostChanged(state: { doorOn: boolean; viewing: boolean; preventSleep: boolean }): void;
   setOpenAtLogin(enabled: boolean): Promise<void>;
+  /** Read the OS switch for the login item again where reading it takes a process (macOS). */
+  readLoginSwitch(): Promise<void>;
   /** In SSH mode gather user, LAN address and host key once at door startup for connection links in init. Return null on failure. */
   sshLinkInfo?(): Promise<{ routes: Array<{ user: string; host: string; port: number }>; hostKey: string | null } | null>;
 }
@@ -463,7 +466,7 @@ export class RemoteHost {
       // Send host OS notifications only for new device registration or remote access disabled by another device.
       case 'notify': {
         this.options.log(`원격 연결 · ${message.text}`);
-        if (Notification.isSupported()) {
+        if (notificationsSupported()) {
           const notifyIcon = notificationIconPath();
           new Notification({ title: t('desktopRemote.host.notifyTitle'), body: message.text.slice(0, 180).replace(/[\uD800-\uDBFF]$/, ''), silent: false, ...(notifyIcon ? { icon: notifyIcon } : {}) }).show();
         }
@@ -743,6 +746,7 @@ export class RemoteHost {
         };
       }
       case 'status':
+        await this.options.readLoginSwitch();
         this.setStatus(this.lastStatus);
         return { status: this.lastStatus };
       case 'password': return this.changePassword(action.op === 'clear' ? 'clear' : 'new');

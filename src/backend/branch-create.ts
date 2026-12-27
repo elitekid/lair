@@ -53,21 +53,21 @@ export interface BranchCreateDeps {
 export async function createBranchRequest(deps: BranchCreateDeps, request: Extract<AppRequest, { kind: 'branch-create' }>, sentFrom?: SentFrom): Promise<Snapshot> {
   const existing = [...deps.sessions().values()].find(item => item.branch?.requestId === request.requestId);
   if (existing) {
-    if (existing.branch!.fromSessionId !== request.sessionId || existing.branch!.atTurnId !== request.atTurnId) throw new WireError(wire('wireRequests.service.branchRequestIdUsed'), '이 요청 번호는 다른 갈래에 이미 썼어. 새 번호로 다시 보내 줘.');
+    if (existing.branch!.fromSessionId !== request.sessionId || existing.branch!.atTurnId !== request.atTurnId) throw new WireError(wire('wireRequests.service.branchRequestIdUsed'), '이 요청 번호는 다른 분기 대화에 이미 썼어. 새 번호로 다시 보내 줘.');
     return deps.snapshot(existing.id);
   }
   const source = deps.sessions().get(request.sessionId);
   if (!source) throw new WireError(wire('wireRequests.service.sessionMissing'), '대화를 찾을 수 없어.');
-  if (source.terminal) throw new WireError(wire('wireRequests.service.terminalNoBranch'), '엔진 터미널 대화는 갈래로 나눌 수 없어.');
+  if (source.terminal) throw new WireError(wire('wireRequests.service.terminalNoBranch'), '엔진 터미널 대화는 분기할 수 없어.');
   const at = source.turns.findIndex(turn => turn.id === request.atTurnId);
-  if (at < 0) throw new WireError(wire('wireRequests.service.branchTurnMissing'), '갈라질 요청을 이 대화에서 찾을 수 없어.');
+  if (at < 0) throw new WireError(wire('wireRequests.service.branchTurnMissing'), '분기할 요청을 이 대화에서 찾을 수 없어.');
   const atTurn = source.turns[at];
   const startRefusal = branchStartRefusal(Boolean(request.whole), atTurn.status, copiedTurn(atTurn));
-  if (startRefusal === 'copied') throw new WireError(wire('wireRequests.service.branchFromCopied'), '갈래가 복사해 온 요청에서는 다시 갈라지지 않아. 원래 요청이 있는 대화에서 만들어 줘.');
+  if (startRefusal === 'copied') throw new WireError(wire('wireRequests.service.branchFromCopied'), '분기 대화가 복사해 온 요청에서는 다시 분기할 수 없어. 원래 요청이 있는 대화에서 만들어 줘.');
   if (startRefusal === 'running') throw new WireError(wire('wireRequests.service.branchTurnRunning'), '도는 중인 요청은 복사할 수 없어. 끝난 뒤 다시 해 줘.');
   if (request.startOp !== undefined) {
     const op = deps.readRestoreOp(request.startOp);
-    if (!op || op.sessionId !== source.id || op.stage !== 'done') throw new WireError(wire('wireRequests.service.branchRestoreOpMissing'), '파일을 되돌린 작업을 찾을 수 없거나 아직 끝나지 않았어. 갈래를 만들지 않았어.');
+    if (!op || op.sessionId !== source.id || op.stage !== 'done') throw new WireError(wire('wireRequests.service.branchRestoreOpMissing'), '파일을 되돌린 작업을 찾을 수 없거나 아직 끝나지 않았어. 분기 대화를 만들지 않았어.');
   }
   // Gather branch point inputs from current history if the branch sends a first request.
   const sending = request.input?.send;
@@ -118,7 +118,7 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
   if (repro) {
     // If a first-request attachment cannot be copied, abort branch creation and sending. Users can explicitly remove attachment chips in the resend editor.
     // Other missing inputs require allowMissing confirmation before sending. Stop check mode here without creating anything.
-    const stop = refused.length ? `첨부(${refused.join(', ')})를 새 대화로 복사하지 못해 보내지 않았어. 갈래도 만들지 않았어. 첨부 칩을 빼고 다시 보내면 첨부 없이 보낼 수 있어.`
+    const stop = refused.length ? `첨부(${refused.join(', ')})를 새 대화로 복사하지 못해 보내지 않았어. 분기 대화도 만들지 않았어. 첨부 칩을 빼고 다시 보내면 첨부 없이 보낼 수 있어.`
       : repro.missing.length && !sending!.allowMissing ? `${BRANCH_MISSING_PREFIX}\n${repro.missing.join('\n')}` : undefined;
     const stopI18n = refused.length ? wire('wireRequests.service.branchAttachCopyFailed', { names: refused.join(', ') }) : undefined;
     if (stop || sending!.check) {
@@ -136,13 +136,13 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
     const turns: Turn[] = before.map(turn => copiedTurnOf(turn, source.id, ids, turn.attachments?.map(() => owned.get(`${index++}`)), now, attachmentIds));
     const compactions = source.compactions?.length
       ? copiedCompactions(source.compactions, ids, new Set(turns.map(turn => turn.id))) : [];
-    const base = source.title.replace(/ · 갈래$/, '');
+    const base = source.title.replace(/ · (?:갈래|분기)$/, '');
     const pending = fillAttachments ? mine.map((file, offset) => owned.get(`${index + offset}`) ?? file) : [];
     // Send only copies owned by the new chat on the first request. Report unreadable copies as missing inputs.
     const firstAttachments: Attachment[] = [];
     const missing = [...repro?.missing ?? []];
     if (repro) mine.forEach((_file, offset) => { const copy = owned.get(`${index + offset}`); if (copy) firstAttachments.push(copy); });
-    if (repro && !repro.text.trim() && !firstAttachments.length && !repro.delivery) throw new WireError(wire('wireRequests.service.branchInputGone'), '다시 실을 수 있는 입력이 남지 않았어. 갈래를 만들지 않았어.');
+    if (repro && !repro.text.trim() && !firstAttachments.length && !repro.delivery) throw new WireError(wire('wireRequests.service.branchInputGone'), '다시 보낼 수 있는 입력이 남지 않았어. 분기 대화를 만들지 않았어.');
     const firstId = repro ? randomUUID() : undefined;
     const firstFileIds = new Map(mine.map((file, offset) => [file.id, owned.get(`${index + offset}`)?.id]));
     const first: BranchFirst | undefined = repro && firstId ? { id: firstId,
@@ -157,7 +157,7 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
       ...(request.startOp ? { startOp: request.startOp } : {}), requestId: request.requestId, ...(first ? { first } : {}),
       ...(missing.length ? { missing: missing.slice(0, 20) } : {}),
       ...(compare && repro ? { compare: start ? { where: 'worktree' as const, origin: start.before.id, head: start.oid } : { where: 'folder' as const } } : {}), createdAt: now };
-    const session: Session = { id, title: source.settingsAssistant ? source.title : `${base} · 갈래`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), projectPath, ...(engine ? { engine } : {}), model,
+    const session: Session = { id, title: source.settingsAssistant ? source.title : `${base} · 분기`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), projectPath, ...(engine ? { engine } : {}), model,
       // Inherit only the assistant role and target. Leave suggestion cards behind.
       ...(source.settingsAssistant ? { settingsAssistant: { ...source.settingsAssistant }, customTitle: true }
         : {}),
@@ -182,7 +182,7 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
     deps.sessions().set(id, session);
     if (fillText !== undefined && fillText.trim()) {
       try { deps.saveDraft(id, fillText.slice(0, 50_000).replace(/[\uD800-\uDBFF]$/, ''), 0); }
-      catch (error) { deps.reportError(`갈래의 입력칸에 요청 글을 채우지 못했어. ${message(error)}`, wire('wireWork.notice.branchDraftNotFilled', wireReason(error))); }
+      catch (error) { deps.reportError(`분기 대화의 입력창에 요청 글을 채우지 못했어. ${message(error)}`, wire('wireWork.notice.branchDraftNotFilled', wireReason(error))); }
     }
     if (repro && first) {
       deps.changed();

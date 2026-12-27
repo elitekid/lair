@@ -61,6 +61,7 @@ import type { ProjectPlaceRequest, RelocatePlan, SessionFolder } from './request
 import type { GitSettings, GitSettingsAuthor, GitSettingsCheck, GitSettingsHost, GitSettingsInstall, GitSettingsSshKey } from './requests/git-settings';
 export type { GitSettings, GitSettingsAuthor, GitSettingsCheck, GitSettingsHost, GitSettingsInstall, GitSettingsSshKey } from './requests/git-settings';
 import type { FileFavoriteRequest, FileFavorites, SetFileFavoriteResult } from './requests/file-favorites';
+import type { ReplyPathRequest, ReplyPathsChecked } from './requests/reply-paths';
 import type { ConversationTagRequest } from './requests/conversation-tags';
 import type { McpMentionableResult, McpRequest } from './requests/mcp';
 import type { ProjectGroupFields, ProjectGroupRequest } from './requests/project-groups';
@@ -153,18 +154,8 @@ import type { Board, BoardCard, BoardChange, BoardClipBridge, BoardDragBridge, B
 export type { Board, BoardCard, BoardCardKind, BoardCardSource, BoardChange, BoardImageInput, BoardMoveResult, BoardPlacement, BoardScreenCaptureKind, BoardScreenCaptureResult, BoardSummary, BoardTextInput, BoardWindowList, ScreenCapturePermission } from './board-types';
 export type BoardAttachResult = import('./board-types').BoardAttachResultOf<Snapshot>;
 export interface Draft { text: string; revision: number; /** Temporary chat draft. Never sent remotely. */ temporary?: true }
-/** loose denotes an unused copy without history. The runtime verifies it on open. */
-export type FileTarget = { sessionId: string; turnId?: string; attachmentId: string; loose?: boolean }
-  | { sessionId: string; turnId: string; resultPath: string }
-  /** Codex images listed in turn.generated only. Opens under generated_images in that Codex home. */
-  | { sessionId: string; turnId: string; generatedPath: string }
-  /** Local reply image for previews and thumbnails only. Only thumbnails use display to request a larger inline image. */
-  | { sessionId: string; turnId: string; replyImage: string; display?: true }
-  /** Local file path quoted verbatim in a reply or question card. Preview and copy only. With delegationId, use the delegated result or partial reply and its working directory. */
-  | { sessionId: string; turnId: string; replyPath: string; delegationId?: string }
-  | { workspacePath: string }
-  /** Project source. Copies live in project-sources and references point to project originals. The runtime resolves paths by ID. */
-  | { projectId: string; sourceId: string };
+import type { FileTarget } from './file-target';
+export type { FileTarget } from './file-target';
 /**
  * One image in the chat viewer. The UI calls previewFile with target to fetch original bytes separately.
  * Unique keys use a:chat:attachment, g:chat:request:path for generated images, v:chat:request:path for viewed images,
@@ -1754,6 +1745,7 @@ export interface EvidenceOpen {
 export type AppRequestResult =
   | FileFavorites
   | SetFileFavoriteResult
+  | ReplyPathsChecked
   | TrashView | AutoBackupView | ArchiveView
   | SettingsSnapshot | SettingsApplyItem[] | TransferExportResult | TransferPreview | TransferApplyResult | TransferSkillCandidate[] | { restored: number } | Snapshot | ResetCreditResult | FolderScopeInfo | RelocatePlan | EnginePathResult | DelegationApplyPreview | DelegationChangeResult | RequestReceiptView | RequestReceiptView[] | PreparedChangeResult | SessionImageItem[] | SubSessionChild[] | ReportToParentResult | LocalHandoffDraft | StagedFile[] | MultiSendResult | ProviderModelsResult | LocalModelScanResult | ImportedFoldersInspection | ImportedFoldersMapResult | ChatFolderProjectsInspection | WorktreeStatus | WorktreePrepResult | BranchResult | WorktreeMergePreview | WorktreeCleanPreview | WorktreeMergeResult | CopyApplyPreview | CopyCleanPreview | CopyChangeResult | RestorePlan | RestoreRunResult | FolderStatus | ProjectSourceList | EvidenceOpen | DocumentView | McpServerConfig | McpImportCandidates | SkillsView | SkillBody | SkillTranslatePlan | SkillTranslateResult | LairCustomSkillsView | SkillOff[] | McpLoginStart | McpCallList | { precheck?: SchedulePrecheck } | ScheduleListResult | ScheduleFinishResult | ScheduleLocalLog | TaskActionRequestResult | BrowserOriginsResult | CommandAllowList | CliOverview | EngineImportSourcesResult | EngineImportListResult | EngineImportOpenResult | MigrateResult | { port: number } | null | { dataUrl: string } | { text: string; blocks: number; missing?: true } | McpMentionableResult | ReplySummaryResult | PaneSetResult | SystemResourcesReply | SystemResourcesCleanupResult | { ok: boolean } | NewChatDefaultSnapshot | RolePolicyReadResult | AutoCompactReadResult | RecoveryReadResult | EngineAutoUpdateState;
 
@@ -1966,6 +1958,7 @@ export type AppRequest =
   // target: 'host' lets a remote window change notifications on the connected computer.
   | { kind: 'set-notifications'; os: boolean; target?: 'host' }
   | FileFavoriteRequest
+  | ReplyPathRequest
   | ConversationTagRequest
   | ReplySummaryRequest
   | PaneSetRequest
@@ -2111,6 +2104,7 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
   request(request: Extract<AppRequest, { kind: 'inspect-folder-scope' }>): Promise<FolderScopeInfo>;
   request(request: Extract<AppRequest, { kind: 'browser-capture' }>): Promise<{ dataUrl: string }>;
   request(request: Extract<AppRequest, { kind: 'session-images' }>): Promise<SessionImageItem[]>;
+  request(request: Extract<AppRequest, { kind: 'reply-paths-check' }>): Promise<ReplyPathsChecked>;
   request<R extends Extract<AppRequest, { kind: 'session-children' | 'local-handoff-draft' }>>(request: R): Promise<R extends { kind: 'local-handoff-draft' } ? LocalHandoffDraft : SubSessionChild[]>;
   request(request: Extract<AppRequest, { kind: 'multi-stage-add' | 'multi-stage-remove' | 'multi-stage-clear' }>): Promise<StagedFile[]>;
   request(request: Extract<AppRequest, { kind: 'multi-send' }>): Promise<MultiSendResult>;

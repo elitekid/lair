@@ -18,7 +18,7 @@
       "item": "view:list-prepared(관문 통과 뒤 입력 거절)",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },
@@ -191,7 +191,7 @@
       "item": "view:list-prepared(관문 통과 뒤 입력 거절)",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },

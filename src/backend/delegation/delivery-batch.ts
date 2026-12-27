@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
+import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
+import { childResultOf, composeDelivery, queueDelivery, resumeQueuedAsAi, type DeliveryDeps } from '../delivery-queue';
 import { RUNNING, message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered, markDelivered, recordDeliveryAttempt } from '../run-record';
 import { queueHoldAfter } from '../run-end';
@@ -92,7 +92,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
   if (queue.length) next.queue = queue; else delete next.queue;
   try { deps.save(next); }
-  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았어. ${message(error)}`); return; }
+  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`); return; }
   // Assign the same saved arrays to the active objects so completion writes preserve these changes.
   if (queue.length) session.queue = queue; else delete session.queue;
   session.updatedAt = now;
@@ -212,7 +212,7 @@ export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Tu
   }
   if (live !== session) {
     try { deps.save(live); }
-    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했어. ${message(error)}`); }
+    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했습니다. ${message(error)}`); }
   }
 }
 
@@ -230,7 +230,9 @@ export interface BatchDeps {
   /** Whether a request is running on an engine that takes input mid-run. */
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
-  budgetHold?: (session: Session, item: Delegation) => { text: string; i18n: WireText } | undefined;
+  budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
+  /** Delegations whose queued entry only carries an apply result. */
+  applyOnly?: ReadonlySet<string>;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
@@ -250,8 +252,33 @@ function waitingOf(session: Session, turnId?: string): Delegation[] {
  */
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Delegations whose held result the user resumed, in memory only. A run that ends without taking it must not hold it again,
+   * also when a returned steer has put it back as a new queue item. A new registration ends the mark. */
+  private readonly resumed = new Set<string>();
 
   constructor(private readonly deps: BatchDeps) {}
+
+  /** Put held items back to pending on the user's or an AI's resume. An AI resume takes over their origin. */
+  resume(queue: QueuedRequest[], sentFrom: SentFrom | undefined): void {
+    for (const item of queue) if (item.state === 'held') {
+      item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
+      if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
+      for (const id of item.delivery ?? []) this.resumed.add(id);
+    }
+  }
+
+  /** The user ended the request of these results, which is later than any resume of them. Entries the end held
+   * are reported like other held ones: a waiting one has no run whose end would report to the parent. */
+  ended(session: Session, ids: ReadonlySet<string>, heldItems: string[]): void {
+    for (const id of ids) this.resumed.delete(id);
+    for (const itemId of heldItems) this.announceHeld(session, itemId);
+  }
+
+  /** Queue a delegation again with news, such as a correction. A resume of the earlier entry does not cover it. */
+  queueNews(session: Session, id: string, state: QueuedState, reason?: string, i18n?: WireText): void {
+    this.resumed.delete(id);
+    queueDelivery(session, [id], state, reason, i18n);
+  }
 
   /** Mark a finished delegation and check its batch. The calling finish function handles persistence, notification, steering and new requests after queueing. */
   settle(session: Session, id: string): void {
@@ -259,6 +286,18 @@ export class DeliveryBatches {
     if (!item) return;
     item.deliveryWait = true;
     this.queueReady(session, item.turnId);
+  }
+
+  /** Queue the apply result of an already delivered candidate at once. A paused or ended budget holds it like any late result. */
+  queueApplied(session: Session, id: string): void {
+    const item = session.delegations?.find(entry => entry.id === id);
+    if (!item) return;
+    this.resumed.delete(id); // The apply outcome is new, so it is judged again.
+    const hold = this.deps.steering(session) ? undefined : this.deps.budgetHold?.(session, item, true);
+    const before = session.queue?.length ?? 0;
+    queueDelivery(session, [id], hold ? 'held' : 'pending', hold?.text, hold?.i18n);
+    const fresh = hold && (session.queue?.length ?? 0) > before ? session.queue?.at(-1) : undefined;
+    if (fresh) this.announceHeld(session, fresh.id);
   }
 
   /** The channel of a running request opened. Queue results still waiting for their batch so they go in with it. */
@@ -284,10 +323,18 @@ export class DeliveryBatches {
   private holdLeftOver(session: Session): void {
     for (const item of session.queue ?? []) {
       if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
-      const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry)).find(Boolean);
+      // A returned steer can bundle resumed results with others. Only the others are judged.
+      const rest = item.delivery.filter(id => !this.resumed.has(id));
+      const hold = (session.delegations ?? []).filter(entry => rest.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
-      item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
-      this.announceHeld(session, item.id);
+      if (rest.length === item.delivery.length) {
+        item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
+        this.announceHeld(session, item.id);
+      } else {
+        item.delivery = item.delivery.filter(id => this.resumed.has(id));
+        queueDelivery(session, rest, 'held', hold.text, hold.i18n);
+        this.announceHeld(session, session.queue!.at(-1)!.id);
+      }
       this.afterQueued(session, 'held', false);
     }
   }
@@ -346,7 +393,7 @@ export class DeliveryBatches {
     // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
     const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
     const hold = budgetHold ?? (ended ? queueHoldAfter(ended, waiting) : undefined);
-    for (const item of items) delete item.deliveryWait;
+    for (const item of items) { delete item.deliveryWait; this.resumed.delete(item.id); }
     const before = session.queue?.length ?? 0;
     queueDelivery(session, items.map(item => item.id), hold ? 'held' : 'pending', hold?.text, hold?.i18n, !budgetHold && waiting ? ended?.recovery?.origin ?? ended?.id : undefined);
     // Notify only for newly created held entries. Already queued IDs add no entry.

@@ -26,7 +26,7 @@ import { recordGrokConfirmedChannel } from '../grok-engine';
 import { message } from './common';
 import { engineEnabledMap, isEngineOn } from '../../logic/engines';
 import type { AppSettings } from '../store';
-import { createEngineAutoUpdate } from '../engine-auto-update';
+import { createEngineAutoUpdate, reasonKeyOf } from '../engine-auto-update';
 import { checkedLimitsInfo } from '../limits';
 import { bindAcpRunModels } from '../acp/engine';
 import { createCheckSlots } from '../check-slots';
@@ -43,6 +43,35 @@ function tailFields(tail: string | undefined): { tail?: string; tailBody?: strin
   // Keep notices in tail for older clients. Send the body separately as tailBody.
   if (tail.endsWith(OUTPUT_OMITTED_NOTE)) return { tail, tailBody: tail.slice(0, -OUTPUT_OMITTED_NOTE.length), tailNoteI18n: wire('wireSetup.install.outputOmitted') };
   return { tail };
+}
+
+/** Legacy text of a failure that ran on the job object fallback. */
+function noteFallback(outcome: InstallResult, detail: string): string {
+  return outcome.jobFallback && !detail.includes(outcome.jobFallback) ? `${detail} ${outcome.jobFallback}`.trim() : detail;
+}
+
+/** The screen renders the key instead of detail, so the fallback note has to be part of the key's text. `of` keeps the reason's own key. */
+function notedWire(outcome: InstallResult, reason: WireText): WireText {
+  if (!outcome.jobFallback) return reason;
+  // Separate arguments: the phone cuts a reason at its first path, and the note has to survive that.
+  const render = (part: WireText, language: 'ko' | 'en') => wireLocal(part, '', language);
+  const note = wire('wireSetup.install.jobFallback');
+  // The company advice of a Policy reason ends it, after output that may hold a path. It goes with the note to survive too.
+  const plain = reason.key.endsWith('Policy') ? { ...reason, key: reason.key.slice(0, -'Policy'.length) } as WireText : reason;
+  const parts = (language: 'ko' | 'en') => {
+    const text = render(plain, language);
+    return { text, note: `${render(note, language)}${render(reason, language).slice(text.length)}` };
+  };
+  const ko = parts('ko'), en = parts('en');
+  // The engine row picks failures by key prefix and leaves out cancellations.
+  const key = reason.key.startsWith('wireEngine.install.fail.cancel') ? 'wireEngine.install.fail.cancelJobFallback' : 'wireEngine.install.fail.jobFallback';
+  return wire(key, { text: ko.text, textEn: en.text, note: ko.note, noteEn: en.note, of: reason.key } as { text: string; note: string });
+}
+
+/** A failed update that ran on the job object fallback says so too, also when the installer itself succeeded. */
+function notedUpdate(outcome: InstallResult, note: EngineUpdateNote): EngineUpdateNote {
+  if (note.ok || !outcome.jobFallback) return note;
+  return { ...note, text: noteFallback(outcome, note.text), ...(note.textI18n ? { textI18n: notedWire(outcome, note.textI18n) } : {}) };
 }
 
 /** Render searched locations in Korean and English, strip template prefixes and join with ', '. Return undefined if any fragment fails. */
@@ -473,11 +502,9 @@ export function createEngineRequests(input: EngineRequestDeps) {
       if (engineInstallJob(id) !== jobId) return;
       try {
         if (deps.closing()) return;
-        const note = (detail: string) => outcome.jobFallback && !detail.includes(outcome.jobFallback) ? `${detail} ${outcome.jobFallback}`.trim() : detail;
         if (!outcome.ok) {
-          const failedInfo: EngineInfo = { ...deps.engineInfo(id), detail: note(outcome.detail) };
-          // Omit key and arguments after appending text because the message no longer matches.
-          if (outcome.detailI18n && note(outcome.detail) === outcome.detail) failedInfo.detailI18n = outcome.detailI18n; else delete failedInfo.detailI18n;
+          const failedInfo: EngineInfo = { ...deps.engineInfo(id), detail: noteFallback(outcome, outcome.detail) };
+          if (outcome.detailI18n) failedInfo.detailI18n = notedWire(outcome, outcome.detailI18n); else delete failedInfo.detailI18n;
           deps.setEngineInfo(id, failedInfo);
           return;
         }
@@ -491,9 +518,8 @@ export function createEngineRequests(input: EngineRequestDeps) {
         if (!recheckAfterCancel && info.state === 'missing') {
           const locate = info.locate ? { ...info.locate, reveal: true } : { searched: '', lines: [], reveal: true };
           const notFound = notFoundDetail(id, outcome.tail);
-          const notFoundInfo: EngineInfo = { ...info, detail: note(notFound), locate };
-          // Omit key and arguments after appending text because the message no longer matches.
-          if (note(notFound) === notFound) notFoundInfo.detailI18n = notFoundWire(id, outcome.tail); else delete notFoundInfo.detailI18n;
+          const notFoundInfo: EngineInfo = { ...info, detail: noteFallback(outcome, notFound), locate };
+          notFoundInfo.detailI18n = notedWire(outcome, notFoundWire(id, outcome.tail));
           deps.setEngineInfo(id, notFoundInfo);
         }
       } finally {
@@ -600,7 +626,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
           const updateBy = info.source?.update.by;
           const item = view.items[id];
           const reasonCode = item?.code ?? item?.note?.code;
-          const reasonKey = item?.note?.textI18n?.key;
+          const reasonKey = reasonKeyOf(item?.note);
           return {
             engine: id,
             enabled: isEngineOn(id, deps.engineEnabled()),
@@ -781,7 +807,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
             }
           }
         }
-        note = requests.updateResult(id, outcome, before, deps.engineInfo(id), beforeIdentity);
+        note = notedUpdate(outcome, requests.updateResult(id, outcome, before, deps.engineInfo(id), beforeIdentity));
       } finally {
         // Stamp completion once for every outcome, including cancellation and failure, so the UI can identify past results.
         if (note) {

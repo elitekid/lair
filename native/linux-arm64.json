@@ -1,1 +1,1 @@
-["engine-import", "documents", "assets", "processes", "checkpoints", "codex-events", "engine-events", "agent-tools", "ocr"]
+["engine-import", "documents", "assets", "processes", "checkpoints", "codex-events", "engine-events", "agent-tools", "ocr", "bm25", "jpeg", "action-search"]

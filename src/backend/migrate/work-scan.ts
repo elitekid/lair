@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { EngineImportEngine } from '../../shared/engine-import';
 import type {
-  WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanOther, WorkScanRepo, WorkScanRow, WorkScanState, WorkScanView,
+  WorkScanEngineCount, WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanOther, WorkScanRepo, WorkScanRow, WorkScanState, WorkScanView,
 } from '../../shared/requests/migrate';
 import { isBroadRoot } from '../broad-scope';
 import { findClaudeBinary } from '../claude-engine';
@@ -118,13 +118,17 @@ class ScanBudget implements WorkScanBudget {
   }
 }
 
+const emptyMoveTotals = { moveCount: 0, moveFolders: 0, moveApprox: false };
+
 interface Line {
   id: string;
   folder: string;
   /** Most recent log position for this row. */
   logAt?: number;
   lastMs?: number;
-  engines: Map<EngineImportEngine, { count: number; approx: boolean }>;
+  engines: Map<EngineImportEngine, WorkScanEngineCount>;
+  moveCount: number;
+  moveApprox: boolean;
   lair: number;
   human: number;
   inspected: boolean;
@@ -159,12 +163,17 @@ async function inspectFolder(folder: string, roots: readonly string[]): Promise<
   return readGitInfo(folder);
 }
 
+function otherOf(line: Line): WorkScanOther | undefined {
+  return line.other ?? (line.lair === 0 && line.human === 0 ? 'automated' : undefined);
+}
+
 function toRow(line: Line): WorkScanRow {
-  const other = line.other ?? (line.lair === 0 && line.human === 0 ? 'automated' : undefined);
+  const other = otherOf(line);
   return {
     id: line.id, folder: line.folder, name: basename(line.folder) || line.folder,
     ...(line.lastMs !== undefined ? { lastAt: new Date(line.lastMs).toISOString() } : {}),
-    engines: [...line.engines].map(([engine, entry]) => ({ engine, count: entry.count, approx: entry.approx })),
+    engines: Array.from(line.engines.values(), entry => ({ ...entry })),
+    moveCount: line.moveCount,
     lairCount: line.lair,
     ...(line.branch ? { branch: line.branch } : {}),
     ...(line.repo ? { repo: { ...line.repo } } : {}),
@@ -297,17 +306,29 @@ class WorkScan {
     const end = Math.min(at + MAIN_ROWS_MAX, main.length);
     const rows = main.slice(at, end).map((row): WorkScanMainRow => ({
       id: row.id, folder: row.folder, name: row.name, ...(row.lastAt ? { lastAt: row.lastAt } : {}),
-      engines: row.engines, lairCount: row.lairCount, ...(row.branch ? { branch: row.branch } : {}),
+      engines: row.engines, moveCount: row.moveCount, lairCount: row.lairCount, ...(row.branch ? { branch: row.branch } : {}),
     }));
-    return { id: this.id, state: this.state, rows, nextOffset: end, more: end < main.length, total: main.length, folded, conversations: this.conversations, guideEngines: [...this.guides] };
+    return { id: this.id, state: this.state, rows, nextOffset: end, more: end < main.length, total: main.length, folded, conversations: this.conversations, ...this.moveTotals(), guideEngines: [...this.guides] };
   }
 
   private view(rows: WorkScanRow[], nextOffset: number, more: boolean): WorkScanView {
     return {
-      id: this.id, state: this.state, rows, nextOffset, more, folders: this.folders, conversations: this.conversations,
+      id: this.id, state: this.state, rows, nextOffset, more, folders: this.folders, conversations: this.conversations, ...this.moveTotals(),
       engineStates: this.engines.map(entry => ({ ...entry })), wslNote: process.platform === 'win32', guideEngines: [...this.guides],
       ...(this.suggest.length ? { suggestFolders: [...this.suggest] } : {}),
     };
+  }
+
+  /** Totals over the main list only. Rows folded under other records are not counted. */
+  private moveTotals(): typeof emptyMoveTotals {
+    const totals = { ...emptyMoveTotals };
+    for (const line of this.byId.values()) {
+      if (!line.inspected || line.moveCount === 0 || otherOf(line)) continue;
+      totals.moveFolders++;
+      totals.moveCount += line.moveCount;
+      totals.moveApprox ||= line.moveApprox;
+    }
+    return totals;
   }
 
   /** Add scanner counts to the folder row. Create and inspect new folders. */
@@ -316,17 +337,20 @@ class WorkScan {
     const key = folderKey(entry.folder);
     let line = this.lines.get(key);
     if (!line) {
-      line = { id: String(++this.seq), folder: entry.folder, engines: new Map(), lair: 0, human: 0, inspected: false };
+      line = { id: String(++this.seq), folder: entry.folder, engines: new Map(), moveCount: 0, moveApprox: false, lair: 0, human: 0, inspected: false };
       this.lines.set(key, line);
       this.byId.set(line.id, line);
       this.folders++;
       this.queue.push(line);
       this.pump();
     }
-    const slot = line.engines.get(entry.engine) ?? { count: 0, approx: false };
+    const slot = line.engines.get(entry.engine) ?? { engine: entry.engine, count: 0, moveCount: 0, approx: false };
     slot.count += entry.count;
+    slot.moveCount += entry.moveCount;
     slot.approx = slot.approx || entry.approx;
     line.engines.set(entry.engine, slot);
+    line.moveCount += entry.moveCount;
+    line.moveApprox ||= entry.approx && entry.moveCount > 0;
     line.lair += entry.lair;
     line.human += entry.human;
     if (entry.lastMs !== undefined && (line.lastMs === undefined || entry.lastMs > line.lastMs)) line.lastMs = entry.lastMs;
@@ -435,7 +459,7 @@ class WorkScan {
 }
 
 function goneView(id: string, offset: number): WorkScanView {
-  return { id, state: 'gone', rows: [], nextOffset: offset, more: false, folders: 0, conversations: 0, engineStates: [], wslNote: false, guideEngines: [] };
+  return { id, state: 'gone', rows: [], nextOffset: offset, more: false, folders: 0, conversations: 0, ...emptyMoveTotals, engineStates: [], wslNote: false, guideEngines: [] };
 }
 
 /** Manage prior work scans in an in-memory Map without persistence. */
@@ -480,7 +504,7 @@ export function createWorkScans(deps: WorkScanDeps) {
     /** Return main rows newest first in pages of 40 with only a count for collapsed rows. */
     main(id: string, offset: number): WorkScanMainView {
       const scan = scans.get(id);
-      if (!scan) return { id, state: 'gone', rows: [], nextOffset: offset, more: false, total: 0, folded: 0, conversations: 0, guideEngines: [] };
+      if (!scan) return { id, state: 'gone', rows: [], nextOffset: offset, more: false, total: 0, folded: 0, conversations: 0, ...emptyMoveTotals, guideEngines: [] };
       scan.touch();
       return scan.mainPage(offset);
     },

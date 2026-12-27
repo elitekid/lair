@@ -88,11 +88,11 @@ parentPort.on('message', (raw: unknown) => {
       }
       if (!inbound) {
         await binding.close().catch(() => undefined);
-        throw new Error('원격 실행부가 아직 메시지를 받을 준비가 안 됐어.');
+        throw new Error('원격 연결 프로세스가 아직 메시지를 받을 준비가 되지 않았습니다.');
       }
       if (connect.attempt !== latestAttempt) {
         await binding.close().catch(() => undefined);
-        throw new Error('더 새 준비 시도가 있어 이 연결은 버렸어.');
+        throw new Error('더 최근의 연결 시도가 있어 이 연결은 취소했습니다.');
       }
       terminalBinding = binding;
       bindingAttempt = connect.attempt;

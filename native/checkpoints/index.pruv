@@ -2710,10 +2710,20 @@ fn copy_item_order(a: CopyItem, b: CopyItem) -> i64 {
   return u16_cmp(str_bytes(x),str_bytes(y));
 }
 
+// Contract vocabulary only: the text is at most limit UTF-16 code units long, as JavaScript counts it.
+pub pred fn within_units(text: str, limit: i64) -> bool {
+  return count(i in 0..len(text): text[i] < 128 || text[i] >= 192) + count(i in 0..len(text): text[i] >= 240) <= limit;
+}
+
 // JS string length in UTF-16 code units.
-fn u16_len(b: [u8]) -> i64 {
+fn u16_len(b: [u8]) -> i64
+  ensures result < MAX_LEN
+    ==> result == count(i in 0..len(b): b[i] < 128 || b[i] >= 192) + count(i in 0..len(b): b[i] >= 240)
+{
   let mut n: i64 = 0;
-  for i in 0..len(b) {
+  for i in 0..len(b)
+    invariant n == count(k in 0..i: b[k] < 128 || b[k] >= 192) + count(k in 0..i: b[k] >= 240)
+  {
     let c: i64 = b[i];
     if n >= MAX_LEN { return n; }
     if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; }
@@ -2721,7 +2731,11 @@ fn u16_len(b: [u8]) -> i64 {
   return n;
 }
 
-fn too_long(p: str, limit: i64) -> bool { return u16_len(str_bytes(p)) > limit; }
+fn too_long(p: str, limit: i64) -> bool
+  ensures !result && limit < MAX_LEN ==> within_units(p,limit)
+{
+  return u16_len(str_bytes(p)) > limit;
+}
 
 fn copy_walk(ask: CopyAsk, flag: Stop, inout out: CopyScan, inout items: Vec<CopyItem>) -> i64 ! fs, alloc {
   if ask.visit_limit < 0 || ask.visit_limit > 1000000000 || ask.path_limit < 0 || ask.path_limit > 1000000
@@ -2836,7 +2850,10 @@ pub fn scan_copy(flag: Stop, ask: CopyAsk) -> CopyScan ! fs, alloc {
 trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
 // Use Node's default mkdir mode of 0777 masked by umask, matching the original TS output directory permissions.
 trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
-trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+// Assumed from pruv_fs, not proved here: with POSIX rules a resolved path has nothing left to resolve.
+// Runs with --foreign-checks all test it.
+trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc
+  ensures !win && err == 0 ==> posix_normal(result) = "::pruv_fs::resolve";
 trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
 trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
 
@@ -2875,11 +2892,22 @@ fn long_unc(p: [u8]) -> bool {
     && (p[6] == 67 || p[6] == 99) && path_sep(p[7],true);
 }
 
-fn windows_form(path: str) -> Option<String> ! alloc {
-  let mut p: [u8] = owned(str_bytes(path));
+// Contract vocabulary only: a Windows device path, "\\.\" with either separator.
+pub pred fn device_prefix(path: str) -> bool {
+  return len(path) >= 4 && (path[0] == 47 || path[0] == 92) && (path[1] == 47 || path[1] == 92) && path[2] == 46
+    && (path[3] == 47 || path[3] == 92);
+}
+
+fn windows_form(path: str) -> Option<String> ! alloc
+  ensures device_prefix(path) ==> !is_some(result)
+{
+  let mut p: [u8] = copy(str_bytes(path));
   let mut j: i64 = 0;
   while j < len(p)
-    invariant 0 <= j && j <= len(p)
+    invariant 0 <= j && j <= len(p) && len(p) == len(path)
+    invariant forall k in 0..j: path[k] == 47 || path[k] == 92 ==> p[k] == 92
+    invariant forall k in 0..j: path[k] != 47 ==> p[k] == path[k]
+    invariant forall k in j..len(p): p[k] == path[k]
     decreases len(p)-j {
     if p[j] == 47 { p[j] = 92; }
     j = j+1;
@@ -2903,13 +2931,21 @@ fn windows_form(path: str) -> Option<String> ! alloc {
   return Some::<String>(lossy(subview(p,start,len(p))));
 }
 
-fn path_form(path: str, platform: i64) -> Option<String> ! alloc {
+fn path_form(path: str, platform: i64) -> Option<String> ! alloc
+  // Neither macOS nor Windows: a path is its own form.
+  ensures platform != 1 && platform != 2 ==> is_some(result) && string_eq(some_val(result),path)
+  // Windows device paths have no form, so nothing that compares forms accepts them.
+  ensures platform == 2 && device_prefix(path) ==> !is_some(result)
+{
   if platform == 2 { return windows_form(path); }
   if platform == 1 && !text_nfc_same(path) { return Some::<String>(path.nfc()); }
   return Some::<String>(string_from(path));
 }
 
-fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc {
+fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc
+  // Elsewhere than macOS and Windows equal text is the same place.
+  ensures platform != 1 && platform != 2 && string_eq(a,b) ==> result == 0
+{
   let Some(left) = path_form(a,platform) else { return 2; };
   let Some(right) = path_form(b,platform) else { return 2; };
   if string_eq(left,right) { return 0; }
@@ -3069,12 +3105,48 @@ pub fn path_states(flag: Stop, ask: PathsAsk) -> PathStates ! fs, alloc {
   return PathStates { codes: move codes };
 }
 
-// An absolute POSIX path that resolve() returns unchanged: no empty, "." or ".." component and no trailing separator.
-fn resolved_posix(path: str) -> bool {
+// Contract vocabulary only: an absolute POSIX path with no empty, "." or ".." component and no trailing separator,
+// so a start of it that ends at a separator is a parent folder of it by the text alone.
+pub pred fn posix_normal(path: str) -> bool {
+  return len(path) > 0 && path[0] == 47
+    && (len(path) == 1 || path[len(path)-1] != 47)
+    && (forall i in 0..len(path): path[i] == 47 && i+1 < len(path) ==> path[i+1] != 47
+      && !(path[i+1] == 46 && (i+2 == len(path) || path[i+2] == 47
+        || (path[i+2] == 46 && (i+3 == len(path) || path[i+3] == 47)))));
+}
+
+// Contract vocabulary only: the same, with no NUL byte.
+pub pred fn posix_plain(path: str) -> bool {
+  return posix_normal(path) && (forall i in 0..len(path): path[i] != 0);
+}
+
+// Contract vocabulary only: path is strictly under root by their bytes, continuing at a separator.
+pub pred fn under_text(root: str, path: str, win: bool) -> bool {
+  return len(root) > 0 && len(path) > len(root) && eq_range(path,0,root,0,len(root))
+    && (root[len(root)-1] == 47 || (win && root[len(root)-1] == 92) || path[len(root)] == 47 || (win && path[len(root)] == 92));
+}
+
+// An absolute POSIX path that resolve() returns unchanged.
+fn resolved_posix(path: str) -> bool
+  ensures result ==> posix_plain(path)
+  ensures posix_plain(path) ==> result
+{
   if len(path) == 0 || path[0] != 47 { return false; }
   // Dots seen since the last separator, or -1 once the component holds another character.
   let mut dots: i64 = 0;
-  for i in 1..len(path) invariant -1 <= dots && dots <= i {
+  for i in 1..len(path)
+    invariant -1 <= dots && dots <= i
+    invariant forall k in 0..i: path[k] != 0
+    invariant forall k in 0..i: path[k] == 47 && k+1 < i ==> path[k+1] != 47
+    invariant forall k in 0..i: path[k] == 47 && k+2 < i ==> !(path[k+1] == 46 && path[k+2] == 47)
+    invariant forall k in 0..i: path[k] == 47 && k+3 < i ==> !(path[k+1] == 46 && path[k+2] == 46 && path[k+3] == 47)
+    invariant (dots == 0) == (path[i-1] == 47)
+    invariant dots == 1 ==> i >= 2 && path[i-1] == 46 && path[i-2] == 47
+    invariant dots == 2 ==> i >= 3 && path[i-1] == 46 && path[i-2] == 46 && path[i-3] == 47
+    invariant dots < 0 || dots > 2 ==> !(i >= 2 && path[i-1] == 46 && path[i-2] == 47)
+      && !(i >= 3 && path[i-1] == 46 && path[i-2] == 46 && path[i-3] == 47)
+    invariant dots > 2 ==> path[i-1] == 46
+  {
     let c: i64 = path[i];
     if c == 0 { return false; }
     if c == 47 {
@@ -3086,7 +3158,12 @@ fn resolved_posix(path: str) -> bool {
   return len(path) == 1 || (path[len(path)-1] != 47 && dots != 1 && dots != 2);
 }
 
-fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc {
+fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc
+  // Except on Windows no ".", ".." or empty part is left in the key that folders are compared by.
+  ensures is_some(result) && platform != 2 ==> posix_normal(some_val(result))
+  // Elsewhere than macOS and Windows a plain path is its own key.
+  ensures platform != 1 && platform != 2 && posix_plain(path) ==> is_some(result) && string_eq(some_val(result),path)
+{
   let Some(form) = path_form(path,platform) else { return None; };
   if platform != 2 && resolved_posix(form) { return Some::<String>(move form); }
   let mut err: i64 = 0;
@@ -3096,13 +3173,31 @@ fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc {
   return Some::<String>(move key);
 }
 
-fn within_key(root: str, path: str, allow_same: bool, platform: i64) -> bool {
+// Compares bytes only. See inside_key for resolving ".." and for Windows case folding. Links are not checked here.
+fn within_key(root: str, path: str, allow_same: bool, platform: i64) -> bool
+  // A path judged inside starts with the whole folder key.
+  ensures result ==> len(root) <= len(path) && eq_range(path,0,root,0,len(root))
+  // The folder itself counts exactly when the caller allows it.
+  ensures string_eq(root,path) ==> result == allow_same
+  // A longer path continues at a separator, so a sibling such as "/a/bc" is not inside "/a/b".
+  ensures result && len(path) > len(root) ==> len(root) > 0
+    && (path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2))
+  // Nothing under the folder is turned away.
+  ensures len(root) > 0 && len(path) > len(root) && eq_range(path,0,root,0,len(root))
+    && (path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2)) ==> result
+{
   if string_eq(root,path) { return allow_same; }
   if len(root) == 0 || len(path) <= len(root) || !path.starts_with(root) { return false; }
   return path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2);
 }
 
-fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! fs, alloc {
+fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! fs, alloc
+  // Elsewhere than macOS and Windows two plain paths are judged by their own text, both ways.
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result
+    ==> (allow_same && string_eq(root,path)) || under_text(root,path,false)
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path)
+    && ((allow_same && string_eq(root,path)) || under_text(root,path,false)) ==> result
+{
   let Some(a) = inside_key(root,platform) else { return false; };
   let Some(b) = inside_key(path,platform) else { return false; };
   return within_key(a,b,allow_same,platform);

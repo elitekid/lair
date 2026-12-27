@@ -188,6 +188,7 @@ export const ICON_NAMES: readonly string[] = [
   "cmd-session-forward",
   "cmd-settings",
   "cmd-settings-assistant",
+  "cmd-settings-compare",
   "cmd-settings-conversation",
   "cmd-settings-data",
   "cmd-settings-delegation",

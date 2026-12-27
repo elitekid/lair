@@ -247,7 +247,7 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
           ...item.target } as Extract<AppRequest, { kind: 'set-role-policy' }>; break;
       }
       case 'session-memory': action = { kind: 'set-session-memory', sessionId: item.target!.sessionId!, off: value !== true }; break;
-      default: throw new Error('설정에서 직접 열어 줘.');
+      default: throw new Error('설정에서 직접 열어 주세요.');
     }
     action = deps.checkAction(action, remote);
     if (restore && item.id === 'new-chat-model') {

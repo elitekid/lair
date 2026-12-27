@@ -400,6 +400,7 @@ function httpWire(launch: McpLaunch, url: string): Wire {
     let text = '';
     let data: string[] = [];
     let found: RecordValue | undefined;
+    let afterCr = false;
     const dispatch = () => {
       if (!data.length) return;
       const joined = data.join('\n');
@@ -420,14 +421,21 @@ function httpWire(launch: McpLaunch, url: string): Wire {
       while (!found) {
         const { done, value } = await reader.read();
         if (done) break;
-        text += decoder.decode(value, { stream: true });
-        if (text.length > MAX_LINE * 2) throw new McpFailure('connect', '서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
-        for (let at = text.search(/\r\n|\n|\r/); at >= 0; at = text.search(/\r\n|\n|\r/)) {
-          const sep = text.startsWith('\r\n', at) ? 2 : 1;
-          eat(text.slice(0, at));
-          text = text.slice(at + sep);
+        // text never holds a line break, so only the new chunk has to be searched.
+        let chunk = decoder.decode(value, { stream: true });
+        if (!chunk) continue;
+        // A CRLF split between two chunks: its LF belongs to the line already read, it is not an empty line.
+        if (afterCr && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        afterCr = chunk.endsWith('\r');
+        if (text.length + chunk.length > MAX_LINE * 2) throw new McpFailure('connect', '서버 응답이 너무 커.', wire('wireMcp.client.tooBig'));
+        for (let at = chunk.search(/\r\n|\n|\r/); at >= 0; at = chunk.search(/\r\n|\n|\r/)) {
+          const sep = chunk.startsWith('\r\n', at) ? 2 : 1;
+          eat(text + chunk.slice(0, at));
+          text = '';
+          chunk = chunk.slice(at + sep);
           if (found) break;
         }
+        text += chunk;
       }
       if (!found) { eat(text); dispatch(); }
     } catch (error) {

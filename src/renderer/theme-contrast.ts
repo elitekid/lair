@@ -95,7 +95,7 @@ function styleFacts(styleKey: string): StyleFacts {
           facts.outerParts = rule.selectorText.split(',').map(part => part.trim());
         }
       } else if (rule.selectorText.split(',').some(part => part.trim() === headSelector)) {
-        // Default panel header background uses var(--ui-paper) in ui-style-line.css and transparent without a variable in ui-style-main.css.
+        // Record a variable behind the default panel header background. ui-style-main.css keeps it transparent without one.
         const head = VAR_NAME.exec(rule.style.getPropertyValue('background') || rule.style.getPropertyValue('background-color'));
         if (head) facts.headVar = head[1];
       }

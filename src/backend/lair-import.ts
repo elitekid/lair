@@ -42,8 +42,8 @@ interface Totals { input: number; cached: number | null; output: number }
 /** Extra instruction text limit matching store.ts validation. Longer interruptions become new requests. */
 const STEER_LIMIT = 50_000;
 // Use the caller's app reply language for text persisted in imported conversations. The backend has no UI language.
-const attachmentHeader = (language: InstructionLanguage) => wireLocal(wire('wireExtra.import.attachmentHeader'), '첨부했던 파일(운영 Lair에서 가져옴, 내용은 가져오지 않음. 보관 이름의 실물은 운영 Lair 저장소의 data/uploads 폴더에 있음):', language);
-const missingHeader = (language: InstructionLanguage) => wireLocal(wire('wireExtra.import.missingHeader'), '첨부했던 파일(운영 Lair에서 가져옴, 실물을 가져오지 못해 이름만 남김):', language);
+const attachmentHeader = (language: InstructionLanguage) => wireLocal(wire('wireExtra.import.attachmentHeader'), '첨부했던 파일(이전 Lair에서 가져옴, 내용은 가져오지 않음. 보관 이름의 원본 파일은 이전 Lair 저장소의 data/uploads 폴더에 있음):', language);
+const missingHeader = (language: InstructionLanguage) => wireLocal(wire('wireExtra.import.missingHeader'), '첨부했던 파일(이전 Lair에서 가져옴, 원본 파일을 가져오지 못해 이름만 남김):', language);
 const steerCopied = (language: InstructionLanguage) => wireLocal(wire('wireExtra.import.steerCopied'), '함께 보낸 파일(사본은 이 요청의 첨부에 있음):', language);
 
 function object(value: unknown): RecordValue | undefined {
@@ -93,7 +93,7 @@ function attachmentRef(value: unknown, language: InstructionLanguage): Omit<Lair
   const url = text(file.url);
   if (url?.startsWith('/uploads/')) {
     const stored = decoded(url.slice('/uploads/'.length));
-    return { name: name ?? stored, stored, note: wireLocal(wire('wireExtra.import.storedNote', { name: name ?? stored, stored }), `${name ?? stored} · 운영 Lair 보관 이름 ${stored}`, language) };
+    return { name: name ?? stored, stored, note: wireLocal(wire('wireExtra.import.storedNote', { name: name ?? stored, stored }), `${name ?? stored} · 이전 Lair 보관 이름 ${stored}`, language) };
   }
   const path = [file.path, file.filePath, url].find(item => typeof item === 'string') as string | undefined;
   if (name && path) return { name, note: `${name} (${path})` };
@@ -255,8 +255,8 @@ export function convertLairSession(raw: unknown, options: { projectPath: string;
     if (message.cancelledStub === true) {
       current.status = message.stubReason === 'error' ? 'failed' : 'interrupted';
       current.error = current.status === 'failed'
-        ? wireLocal(wire('wireExtra.import.failedRequest'), '운영 Lair에서 오류로 끝난 요청이야. 자세한 이유는 기록에 없어.', language)
-        : wireLocal(wire('wireExtra.import.stoppedRequest'), '운영 Lair에서 멈춘 요청이야.', language);
+        ? wireLocal(wire('wireExtra.import.failedRequest'), '이전 Lair에서 오류로 끝난 요청이야. 자세한 이유는 기록에 없어.', language)
+        : wireLocal(wire('wireExtra.import.stoppedRequest'), '이전 Lair에서 멈춘 요청이야.', language);
     } else if (reply) {
       current.status = 'completed';
       delete current.error;
@@ -399,7 +399,7 @@ export async function lairAttachmentPlan(refs: LairAttachmentRef[], uploads: str
       case 2: return { reason: wireLocal(wire('wireExtra.import.badStored'), '보관 이름이 올바르지 않음', language) };
       case 3: return { reason: wireLocal(wire('wireExtra.import.overLimit', { limit }), `요청당 첨부 ${limit}개를 넘음`, language) };
       case 4: return { reason: wireLocal(wire('wireExtra.import.notFile'), '일반 파일이 아님', language) };
-      case 5: return { reason: wireLocal(wire('wireExtra.import.noFile'), '실물 없음', language) };
+      case 5: return { reason: wireLocal(wire('wireExtra.import.noFile'), '원본 파일 없음', language) };
       default: return { reason: wireLocal(wire('wireExtra.import.unreadable'), '읽지 못함', language) };
     }
   });

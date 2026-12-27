@@ -1,6 +1,6 @@
-// Compare and sync settings between computers from the comparison button under connection settings.
+// Compare and sync settings between computers from the command palette.
 // Choose a computer, expand differences and count matches, choose directions per row, apply and show results. The main process coordinator decides equality and engine restrictions. Render its decisions directly.
-// Only local desktop windows expose settingsComparePeers, settingsCompare and settingsApply. Hide the button when settingsCompareBridge() returns null on web, phone or connected windows.
+// Only local desktop windows expose settingsComparePeers, settingsCompare and settingsApply. The command is hidden when settingsCompareBridge() returns null on web, phone or connected windows.
 import { ENGINE_LABELS, type EngineId } from '../shared/contracts.js';
 import type { SettingsApplyChoice, SettingsApplyItem, SettingsApplyResult, SettingsCompareError, SettingsCompareResult, SettingsCompareRow, SettingsGroup, SettingsPeer, SettingsValue } from '../shared/requests/settings-compare.js';
 import type { WindowChromeBridge } from '../shared/window-bridge.js';
@@ -254,21 +254,4 @@ export function openSettingsCompare(): void {
   const release = openModal(overlay, modal, modal.querySelector<HTMLElement>('button'));
   onModalDismiss(overlay, () => { if (phase !== 'applying') close(); });
   void startAfterPeers().catch(() => { if (!closed) fail('failed'); });
-}
-
-/**
- * Add comparison under connection settings. Skip web, phone and connected windows without window IPC.
- * Allow opening with or without connected peers. Explain offline and outdated peers inside.
- */
-export function wireSettingsCompare(): void {
-  const host = document.getElementById('remote-connect-body');
-  if (!host || !settingsCompareBridge() || document.getElementById('settings-compare-open')) return;
-  const section = node('div', 'rs-section');
-  const card = node('div', 'sp-card rs-form-card');
-  const open = node('button', 'btn btn-ghost', t('settingsCompare.open'));
-  open.type = 'button'; open.id = 'settings-compare-open';
-  open.addEventListener('click', openSettingsCompare);
-  card.append(node('p', 'stc-note', t('settingsCompare.sectionHint')), open);
-  section.append(node('h3', 'sp-caption', t('settingsCompare.section')), card);
-  host.append(section);
 }

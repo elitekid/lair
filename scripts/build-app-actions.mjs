@@ -273,7 +273,9 @@ async function applyKorean(ts, entries) {
   for (const entry of entries) {
     if (!entry.loose) continue;
     for (const [name, schema] of Object.entries(entry.params.properties)) {
-      const notes = [schema.description, name === 'sessionId' ? SESSION_NOTE : '', entry.loose.includes(name) ? LOOSE_NOTE : ''].filter(Boolean);
+      // A sessionId description that already says what omitting it means keeps its own wording.
+      const callerNote = name === 'sessionId' && !schema.description?.includes('생략하면') ? SESSION_NOTE : '';
+      const notes = [schema.description, callerNote, entry.loose.includes(name) ? LOOSE_NOTE : ''].filter(Boolean);
       if (notes.length) schema.description = notes.join('. ');
     }
     delete entry.loose;

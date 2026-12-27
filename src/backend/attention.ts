@@ -161,7 +161,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
     }
     if (terminal.doneAt && (!session.seenAt || Date.parse(terminal.doneAt) > Date.parse(session.seenAt))) {
       items.push({ ...base, key: `terminal-done:${terminal.doneAt}`, kind: 'result', request: terminal.lastPrompt,
-        detail: '터미널에서 턴이 끝났어.', at: terminal.doneAt });
+        detail: '터미널에서 작업이 끝났습니다.', at: terminal.doneAt });
     }
     return items;
   }
@@ -186,7 +186,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
     const whole = (approval.command ?? '').length <= 2000 && (approval.reason ?? '').length <= 1000;
     const command = firstLine(approval.command, 300);
     items.push({ ...base, key: `approval:${approval.id}`, kind: 'approval', turnId: last.id, request: turnRequestLine(last),
-      detail: approval.kind === 'browser-origin' ? `바깥 주소 열기 · ${firstLine(approval.origin, 300)}`
+      detail: approval.kind === 'browser-origin' ? `외부 주소 열기 · ${firstLine(approval.origin, 300)}`
         : approval.kind === 'browser-handoff' ? `브라우저 넘겨받기 · ${firstLine(approval.reason, 300)}`
         : approval.kind === 'browser-action' ? firstLine(approval.browserAction?.target?.name, 200) || firstLine(approval.browserAction?.origin, 200)
         : approval.kind === 'app-action' ? firstLine(approval.appAction?.title, 300) || '앱 동작'

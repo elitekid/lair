@@ -47,7 +47,7 @@ import {
 import { dropPaths, sendToTerminal, terminalSettings } from './terminal.js';
 import { attachFileName, mentionTerminals, terminalAttachment, terminalOutputMenuItem } from './terminal-chat.js';
 import type { SourceSink } from './mention-sources.js';
-import { basename, formatSize, messageOf, node } from './util.js';
+import { attachmentTitle, basename, formatSize, messageOf, node } from './util.js';
 import { settingsOpen } from './settings-view.js';
 import { setCancelDraftSync } from './send-cancel.js';
 import { startGateClosed } from './start-gate.js';
@@ -1595,7 +1595,7 @@ export function renderComposer(typing = false) {
     // Source type and masked address plus a line explaining any flag.
     const sourceLine = source ? composerText(SOURCE_TITLE[source.kind], { url: redactUrls(source.url) || composerText('composer.chip.noUrl') }) : '';
     const markLine = sourceMark ? composerText(sourceMark === 'closed' ? 'composer.chip.closedTitle' : 'composer.chip.changedTitle') : '';
-    name.title = [sourceLine, markLine, attachment.name, attachment.path, meta, stateText].filter(Boolean).join('\n');
+    name.title = [sourceLine, markLine, attachmentTitle(attachment), meta, stateText].filter(Boolean).join('\n');
     name.setAttribute('aria-label', [source?.kind === 'tab' ? source.title : '', attachment.name, sourceMark ? composerText(sourceMark === 'closed' ? 'composer.chip.closed' : 'composer.chip.changed') : '', meta, stateText].filter(Boolean).join(' · '));
     name.addEventListener('click', () => {
       const id = currentSession().id;

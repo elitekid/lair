@@ -29,10 +29,25 @@ trusted rust fn rmdir_if_empty(path: str, inout err: i64) -> bool ! fs ensures t
 trusted rust fn remove_tree(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::remove_tree";
 trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
 trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
-trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
-trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
-trusted rust fn dirname(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
-trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+// The content clauses of these four are assumed from pruv_fs, not proved here. Runs with --foreign-checks all test them.
+trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc
+  ensures (err == 0) == (len(result) > 0)
+  // With POSIX rules nothing is left to resolve.
+  ensures !win && err == 0 ==> posix_normal(result) = "::pruv_fs::resolve";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc
+  ensures len(result) <= len(a) + len(b) + 5
+  // A POSIX absolute first part stays absolute. ".." in the second part can still leave the first.
+  ensures !win && len(a) > 0 && a[0] == 47 && len(a) + len(b) + 5 <= 1099511627776
+    ==> len(result) > 0 && result[0] == 47 = "::pruv_fs::join";
+// ".", "//" or a start of the path.
+trusted rust fn dirname(win: bool, path: str) -> String ! alloc
+  ensures len(result) > 0
+  ensures string_eq(result,".") || (!win && string_eq(result,"//"))
+    || (len(result) <= len(path) && (forall i in 0..len(result): result[i] == path[i])) = "::pruv_fs::dirname";
+// One part of the path, without a separator. It can still be "..".
+trusted rust fn basename(win: bool, path: str) -> String ! alloc
+  ensures len(result) <= len(path)
+  ensures forall i in 0..len(result): result[i] != 47 && (win ==> result[i] != 92) = "::pruv_fs::basename";
 trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
 trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
 trusted rust type Sha256 = "::pruv_crypto::Sha256";

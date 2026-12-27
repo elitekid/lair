@@ -24,7 +24,7 @@ export interface SessionTrashDeps {
   aiCall(): boolean;
   /** Drop what memory holds for the conversation besides `sessions`. */
   forget(session: Session): void;
-  /** Take up a restored conversation that is already in `sessions`. */
+  /** Take up a restored conversation. Called once everything restored together is in `sessions`. */
   adopt(session: Session): void;
   cleanup: Pick<SessionRemovalCleanup, 'cancel' | 'finish'>;
   goodCopy(location: string, sha256: string): Promise<string | null>;
@@ -104,8 +104,6 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     const origin = originOf(session);
     if (origin) removedImports.delete(origin);
     if (detached) store.saveHead(session, false);
-    deps.adopt(session);
-    deps.changed();
   }
 
   /** Delegated screen work that went to the trash along with a conversation. What was deleted earlier by itself is left out. */
@@ -153,11 +151,16 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     async restore(sessionId: string): Promise<Snapshot> {
       const together = trashedWith()(sessionId);
       await restoreOne(sessionId);
+      const back = [sessionId];
       for (const { id } of together) {
         // What cannot come back stays in the trash, where it can be restored by itself.
-        try { if (trash.sessions.has(id)) await restoreOne(id); }
+        try { if (trash.sessions.has(id)) { await restoreOne(id); back.push(id); } }
         catch (error) { logLine('backend', `trash: screen work not restored with its conversation: ${error}`); }
       }
+      // Only now, so a chat coming back with the one it borrowed from does not take it for removed.
+      // Read each again because a request started in the meantime replaces the object.
+      for (const id of back) { const session = sessions.get(id); if (session) deps.adopt(session); }
+      deps.changed();
       return deps.snapshot();
     },
     view,

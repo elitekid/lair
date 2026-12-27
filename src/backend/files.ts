@@ -4,13 +4,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readlinkSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import type { Attachment, FileExport, FileInfo, FilePreview, MemoryFileItem, RuleFileView, ThumbnailSource, UnusedCleanup } from '../shared/contracts';
 import { OFFICE_THUMBNAIL_EXTENSIONS, fileKind } from '../shared/file-types';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from './input-limits';
 import { redactProviderKeys } from './provider-accounts';
-import { pathState, samePath, withinPath } from './path-compare';
+import { copyOnDisk, cutName, nativePath, pathState, samePath, withinPath } from './path-compare';
 import { abandonPending, assertNotSource, commitPending, openPending, parseSaveTarget, refusedBeforeWrite, SAVE_REFUSED, SAVE_VERIFY_FAILED, sameFile, saveBytes } from './save-commit';
 import { isToolResultFile, sensitivePath, SENSITIVE_MESSAGE } from './sensitive-paths';
 import { svgCandidateHead, svgImage, SVG_LIMIT } from './svg-image';
@@ -331,7 +331,7 @@ export function unusedFailure(name: string, error: unknown): UnusedCleanup['fail
 const sideBySide = (files: readonly Attachment[]): number => files.some(file => file.size > 8 * 1024 * 1024) ? 2 : 4;
 
 export class FileAccess {
-  private readonly directory: string;
+  readonly directory: string;
   private readonly store: FileStore;
   /** App data directory for sensitive location checks (engine-homes, secrets and remote). Temporary storage is supplied separately. */
   private readonly dataDir: string;
@@ -476,7 +476,7 @@ export class FileAccess {
       let reply: Awaited<ReturnType<typeof attachCopyNative>>;
       try {
         const { path } = await this.locate(root, fromSessionId, attachment);
-        reply = await attachCopyNative(this.store, target, path, { size: attachment.size, sha256: attachment.sha256! });
+        reply = await attachCopyNative(this.store, target, nativePath(path), { size: attachment.size, sha256: attachment.sha256! });
         if (reply.code && !reply.opened) throw fileError(reply);
       } catch (error) { if (wireOf(error)?.key === 'wireWork.file.storageMoved') throw error; return '읽지 못함'; }
       // Preserve video grouping metadata (scene) in branch and rewind copies.
@@ -541,6 +541,12 @@ export class FileAccess {
     return this.copy(sessionId, safeNameNative(redactProviderKeys(source.name)), source.path);
   }
 
+  /** The store in its \\?\ form. Windows drops trailing dots and spaces from plain paths, so a copy that kept them is only reached this way. */
+  private longStore(): FileStore { return { ...this.store, storage: toNamespacedPath(this.store.storage) }; }
+
+  /** A path the long store answered with, written the way the rest of the app writes it. */
+  private plainPath(path: string): string { return this.store.storage + path.slice(toNamespacedPath(this.store.storage).length); }
+
   /**
    * Find stored copies that skip does not select.
    * Count only attachment ID directories containing exactly one matching regular file. Skip ambiguous temporary files, multiple files and links.
@@ -551,8 +557,8 @@ export class FileAccess {
     const sessions: string[] = [], ids: string[] = [];
     for (const [index, session] of all.sessions.entries()) if (!skip(session, all.ids[index])) { sessions.push(session); ids.push(all.ids[index]); }
     if (!ids.length) return [];
-    const found = await attachInspectNative(this.store, sessions, ids);
-    return found.names.map((name, index) => ({ sessionId: sessions[found.picks[index]], attachmentId: ids[found.picks[index]], name, path: found.paths[index],
+    const found = await attachInspectNative(this.longStore(), sessions, ids);
+    return found.names.map((name, index) => ({ sessionId: sessions[found.picks[index]], attachmentId: ids[found.picks[index]], name, path: this.plainPath(found.paths[index]!),
       size: found.sizes[index], modifiedAt: new Date(found.times[index]).toISOString() }));
   }
 
@@ -563,11 +569,11 @@ export class FileAccess {
   async describeCopy(sessionId: string, attachmentId: string): Promise<Attachment> {
     requireId(sessionId);
     requireId(attachmentId);
-    const copy = await attachDescribeNative(this.store, sessionId, attachmentId);
+    const copy = await attachDescribeNative(this.longStore(), sessionId, attachmentId);
     if (copy.code === FILE_CODE.notEmpty) throw new WireError(wire('wireWork.unused.copyGone'), '사본이 이미 없어. 목록을 새로 고쳐 줘.');
     if (copy.code === FILE_CODE.shape) throw new WireError(wire('wireWork.unused.copyShape'), '사본 폴더의 모양이 달라 열지 않았어.');
     if (copy.code) throw fileError(copy);
-    return { id: attachmentId, name: copy.name, path: copy.path, mode: 'copy', size: copy.size, sha256: copy.sha, createdAt: new Date(copy.ms).toISOString() };
+    return { id: attachmentId, name: copy.name, path: this.plainPath(copy.path), mode: 'copy', size: copy.size, sha256: copy.sha, createdAt: new Date(copy.ms).toISOString() };
   }
 
   /**
@@ -578,7 +584,9 @@ export class FileAccess {
   async removeCopy(sessionId: string, attachmentId: string, name: string | null, dropSession: boolean): Promise<'removed' | 'missing'> {
     requireId(sessionId);
     requireId(attachmentId);
-    const reply = await attachRemoveNative(this.store, sessionId, attachmentId, name, dropSession);
+    // A copy that keeps such a tail on disk is reached only through the \\?\ form of the store.
+    const store = name !== null && cutName(name) !== name ? this.longStore() : this.store;
+    const reply = await attachRemoveNative(store, sessionId, attachmentId, name, dropSession);
     if (reply.code <= 1) return reply.code ? 'missing' : 'removed';
     if (!reply.why.call) switch (reply.code) {
       case FILE_CODE.extra: throw new WireError(wire('wireWork.unused.extraFiles'));
@@ -608,7 +616,13 @@ export class FileAccess {
     } else if (attachment.mode === 'copy') {
       // Stored paths are absolute at creation. Check only the last four components (attachments/session/attachment/name) so relocated backups work.
       const tail = attachment.path.split(/[\\/]/).slice(-4);
-      if (attachment.name !== safeNameNative(attachment.name)
+      // Copies saved under an earlier safeName keep opening: COM¹ and the like (now prefixed), and a name cut at
+      // 180 bytes that was left ending in dots or spaces (now trimmed).
+      const safe = safeNameNative(attachment.name);
+      const bytes = Buffer.byteLength(attachment.name);
+      const earlier = (/^(com|lpt)[¹²³]/i.test(attachment.name) && safe === `_${attachment.name}`)
+        || (bytes >= 177 && bytes <= 180 && safe === attachment.name.replace(/[. ]+$/, ''));
+      if ((safe !== attachment.name && !earlier)
         || tail.join('/') !== ['attachments', sessionId, attachment.id, attachment.name].join('/')
         || typeof attachment.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(attachment.sha256)) {
         // A moved store is reported before a bad record. The read checks the store first and then refuses the folder.
@@ -621,14 +635,14 @@ export class FileAccess {
     // A packed copy is named by its hash. Name and type still come from the attachment record.
     const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, attachment.name) : undefined;
     return { outside, path: packed ? await packed : attachment.mode === 'copy'
-      ? join(this.directory, 'attachments', sessionId, attachment.id, attachment.name) : attachment.path };
+      ? copyOnDisk(join(this.directory, 'attachments', sessionId, attachment.id, attachment.name)) : attachment.path };
   }
 
   /** Open and check one attachment in a single native read. A stored copy must match its record unless check is off. */
   private async readAttachment(root: string, sessionId: string, attachment: Attachment, options: FileReadOptions = {}, check = true, view = false): Promise<FileContent & { path: string; outside: boolean }> {
     const place = await this.locate(root, sessionId, attachment, view);
     const copy = attachment.mode === 'copy';
-    const read = await readFile(place.path, { ...options, ...(copy ? { store: this.store } : {}),
+    const read = await readFile(copy ? nativePath(place.path) : place.path, { ...options, ...(copy ? { store: this.store } : {}),
       ...(copy && check ? { hash: true, expected: { size: attachment.size, sha256: attachment.sha256! } } : {}) });
     sessionPathWithin(root, root);
     return { ...read, ...place };
@@ -715,7 +729,7 @@ export class FileAccess {
   private async openSource(root: string, sessionId: string | null, target: Attachment | { path: string }): Promise<OpenFile> {
     if ('id' in target) {
       const { path, outside } = await this.readTarget(root, sessionId, target);
-      const file = await openRegular(path);
+      const file = await openRegular(target.mode === 'copy' ? nativePath(path) : path);
       return outside ? { ...file, outside: true } : file;
     }
     sessionPathWithin(root, root);

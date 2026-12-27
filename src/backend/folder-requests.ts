@@ -28,6 +28,12 @@ export async function listFolderRequest(request: { root?: unknown; path?: unknow
   return inside ? listing : { ...listing, outside: true };
 }
 
+/** Other directory views and external application path checks are reads independent of session scope. */
+export function folderRead(kind: 'list-folder' | 'locate-path', value: unknown, deps: FolderRequestDeps): Promise<unknown> {
+  const request = value as { root?: unknown; path?: unknown; query?: unknown };
+  return kind === 'list-folder' ? listFolderRequest(request, deps) : locatePath(request.path, deps);
+}
+
 /** Real path for opening in an external app. Require an absolute path to a nonsensitive regular file without links. */
 export async function locatePath(value: unknown, deps: FolderRequestDeps): Promise<{ abs: string; outside?: true }> {
   if (deps.closing) throw new WireError(wire('wireRequests.service.appClosing'), '앱 종료를 준비하고 있어.');
