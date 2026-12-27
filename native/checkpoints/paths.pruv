@@ -376,13 +376,39 @@ pub pred fn backup_name(backup: str) -> bool {
     && (forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57);
 }
 
+// Contract vocabulary only: no part of the path after a separator is "." or "..".
+pub pred fn no_dot_parts(path: str, win: bool) -> bool {
+  return forall i in 0..len(path): (path[i] == 47 || (win && path[i] == 92)) && i+1 < len(path) && path[i+1] == 46
+    ==> i+2 < len(path) && path[i+2] != 47 && !(win && path[i+2] == 92)
+      && !(path[i+2] == 46 && (i+3 == len(path) || path[i+3] == 47 || (win && path[i+3] == 92)));
+}
+
+// The caller creates the folders of the path as written, so ".." may not take it out and back in.
+fn dot_free(path: str, win: bool) -> bool
+  ensures result ==> no_dot_parts(path,win)
+  ensures no_dot_parts(path,win) ==> result
+{
+  for i in 0..len(path)
+    invariant forall k in 0..i: (path[k] == 47 || (win && path[k] == 92)) && k+1 < len(path) && path[k+1] == 46
+      ==> k+2 < len(path) && path[k+2] != 47 && !(win && path[k+2] == 92)
+        && !(path[k+2] == 46 && (k+3 == len(path) || path[k+3] == 47 || (win && path[k+3] == 92)))
+  {
+    if !path_sep(path[i],win) || i+1 >= len(path) || path[i+1] != 46 { continue; }
+    if i+2 >= len(path) || path_sep(path[i+2],win) { return false; }
+    if path[i+2] == 46 && (i+3 >= len(path) || path_sep(path[i+3],win)) { return false; }
+  }
+  return true;
+}
+
 // Only judges; the restore itself happens in the caller. True means: the backup is named "file-" and digits, and the
-// path has an absolute form. Being under root is stated only elsewhere than macOS and Windows and only for paths that
-// are already plain. Otherwise it rests on how the path is resolved (see inside_key). Links are not examined.
+// path has an absolute form with no "." or ".." part. Being under root is stated only elsewhere than macOS and Windows
+// and only for paths that are already plain. Otherwise it rests on how the path is resolved (see inside_key).
+// Links are not examined.
 pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc
   ensures result ==> 6 <= len(backup) && len(backup) <= 14 && eq_range(backup,0,"file-",0,5)
   ensures result ==> forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57
   ensures result ==> absolute_path(path,platform)
+  ensures result ==> no_dot_parts(path,platform == 2)
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result ==> under_text(root,path,false)
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && under_text(root,path,false)
     && backup_name(backup) ==> result
@@ -392,7 +418,7 @@ pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> boo
     invariant forall k in 5..i: 48 <= backup[k] && backup[k] <= 57 {
     if backup[i] < 48 || backup[i] > 57 { return false; }
   }
-  return target_absolute(path,platform) && within_path(root,path,false,platform);
+  return target_absolute(path,platform) && dot_free(path,platform == 2) && within_path(root,path,false,platform);
 }
 
 pub fn attachment_base(workspace: bool, neutral: bool) -> i64 {

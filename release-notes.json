@@ -118,6 +118,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "파일을 되돌릴 때 기록된 경로에 `.`이나 `..`이 섞여 있으면 작업 폴더 밖에 폴더가 생길 수 있던 문제를 고쳤습니다. 이제 그런 경로는 되돌리지 않습니다.",
+        "en": "Fixed restoring a file possibly creating folders outside the working folder when the recorded path contained `.` or `..` parts. Such paths are now refused."
+      },
+      {
+        "kind": "fixed",
         "ko": "요청 결과를 다시 저장할 때 보관 파일만 같으면 데이터베이스에 있는 다른 답변이나 사용량을 덮어쓸 수 있던 문제를 고쳤습니다.",
         "en": "Fixed saving a result again possibly replacing a different answer or usage already in the database when the retained result file matched."
       }
