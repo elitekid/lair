@@ -3,7 +3,7 @@
 //   keygen --out <private key path> --key-id <id>
 //   make --key <private key> --key-id <id> --release <integer> --version <x.y.z> --store-version <integer> [--notes <text|@file>]
 //        --asset <.info.json beside .zip, .tar.gz or .deb>=<public URL> [--asset ...] [--server-asset <server .tar.gz.info.json>=<public URL> ...] --out <feed> (--previous <previous feed> | --first)
-//        Asset keys use info.json platform values darwin-arm64, win32-x64, linux-<arch> (.tar.gz) and linux-<arch>-deb (.deb links).
+//        Asset keys use info.json platform values darwin-arm64, darwin-x64, win32-x64, linux-<arch> (.tar.gz) and linux-<arch>-deb (.deb links).
 //        Copy the matching release-notes.json version to payload.changes. Default notes to Korean plain text. Require --previous and a higher version except for --first.
 //   verify --feed <file> --public <SPKI DER base64> [--assets-dir <directory>]  Check desktop, link and server asset keys and shapes, plus payload.changes shape and version if present.
 //        --assets-dir also checks sizes and SHA-256 and requires "<hash>  <filename>\n" in <file>.sha256 for desktop and link assets only.
@@ -168,7 +168,7 @@ function checkBuildInfo(info, path) {
   let text;
   if (info.platform.startsWith('linux-')) text = readLinuxBuildJson(info.platform, path);
   else {
-    const inside = info.platform === 'darwin-arm64' ? '*/Contents/Resources/app/build.json' : '*/resources/app/build.json';
+    const inside = info.platform.startsWith('darwin-') ? '*/Contents/Resources/app/build.json' : '*/resources/app/build.json';
     try { text = execFileSync('/usr/bin/unzip', ['-p', path, inside], { encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { return fail(`ZIP 안 build.json 을 읽지 못해 거절해(unzip 필요): ${path} (${error.message.split('\n')[0]})`); }
   }
@@ -348,7 +348,7 @@ function make(values, assetSpecs, serverSpecs = []) {
     feeds.add(info.updateFeed);
     if (feeds.size > 1) fail(`꾸러미끼리 updateFeed 가 달라: ${[...feeds].join(' / ')}`);
     const asset = { url, sha256, size, build: info.build };
-    if (info.platform === 'darwin-arm64') {
+    if (info.platform.startsWith('darwin-')) {
       if (typeof info.bundleId !== 'string') fail(`맥 정보 파일에 bundleId 가 없어: ${fileName}`);
       asset.bundleId = info.bundleId;
     }

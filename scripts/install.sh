@@ -126,11 +126,11 @@ install_mac() {
     plutil -extract payload raw -expect string -o - "$tmp/feed" > "$tmp/payload" ||
         fail "배포 정보를 읽지 못했습니다."
     version=$(mac_field version '[0-9]+\.[0-9]+\.[0-9]+') || fail "버전 형식이 잘못되었습니다."
-    build=$(mac_field assets.darwin-arm64.build '[0-9]{8}T[0-9]{6}Z-[0-9a-f]{10}') ||
-        fail "빌드 형식이 잘못되었습니다."
+    build=$(mac_field "assets.darwin-$arch.build" '[0-9]{8}T[0-9]{6}Z-[0-9a-f]{10}') ||
+        fail "이번 판의 darwin-$arch 설치 파일을 배포 정보에서 찾지 못했습니다."
 
-    name=Lair-$version-darwin-arm64.dmg
-    url=$base/darwin-arm64/dmg/$build/$name
+    name=Lair-$version-darwin-$arch.dmg
+    url=$base/darwin-$arch/dmg/$build/$name
     dmg=$tmp/$name
     download "$url.sha256" "$tmp/checksum"
     download "$url" "$dmg"
@@ -265,9 +265,11 @@ main() {
     cpu=$(uname -m)
     case "$os-$cpu" in
         Darwin-arm64) arch=arm64 ;;
+        # A shell running under Rosetta reports x86_64 on Apple Silicon.
+        Darwin-x86_64) if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then arch=arm64; else arch=x64; fi ;;
         Linux-x86_64|Linux-amd64) arch=x64 ;;
         Linux-aarch64|Linux-arm64) arch=arm64 ;;
-        *) fail "지원하지 않는 OS·CPU입니다. $os ($cpu). macOS arm64, Linux x64·arm64만 지원합니다." ;;
+        *) fail "지원하지 않는 OS·CPU입니다. $os ($cpu). macOS arm64·x64, Linux x64·arm64만 지원합니다." ;;
     esac
     case "${LAIR_INSTALL_DIR:-${HOME:-}}" in
         /*) ;;

@@ -7,6 +7,8 @@
 - darwin-arm64/index.node: 위 패치를 넣어 scripts/build-whisper-mac.sh로 빌드한 Mac Apple Silicon용 부품(Metal, macOS 13.3 이상). 원본 빌드 스크립트의 기본 배포 목표 15.0을 13.3으로 낮췄다. CPU 행렬 계산(Accelerate cblas_sgemm)이 13.3부터라 그 아래로는 내리지 않는다. 소스 경로는 whisper.node 로 바꿔 빌드 컴퓨터의 임시 폴더 경로가 들어가지 않는다.
   - SHA-256 ad4acbeae13d4702b168cf8733ae11e829fd9f3140bc28f79e42a046cf83aee4
   - npm 원본 부품은 audioCtx를 무시한다.
+- darwin-x64/index.node: 같은 패치를 넣어 `sh scripts/build-whisper-mac.sh x64` 로 빌드한 Intel Mac용 부품(macOS 13.3 이상). Metal 없이 CPU(Accelerate)로 돌고 AVX2·FMA·F16C·BMI2를 켰다(macOS 13을 돌리는 Intel Mac은 모두 지원).
+  - SHA-256 ecc12f9599ac25301caa499b4569c78ad915b63b9ba230d0f7c6b3b4866fe32c
 - win32-x64/index.node: 위 패치를 넣어 scripts/build-whisper-windows.ps1로 PC에서 빌드한 Windows x64 CPU판. Visual Studio 2022(MSVC 19.44, Windows SDK 10.0.26100)로 AVX2·FMA·F16C·BMI2를 켜고 OpenMP를 껐다. npm 원본 Windows 부품은 교차 빌드용 도구 모음 파일로 빌드돼 이 명령 확장이 모두 꺼져 있다. AVX2가 없는 CPU에서는 돌지 않는다.
   - SHA-256 a90417cc0fb21c6cdf56f2d490c3ceb6aedd4559c1cb948a3b8c2990f0466ec8
 - ggml-silero-v6.2.0.bin: 말소리 판별(Silero VAD) 모델. https://huggingface.co/ggml-org/whisper-vad 에서 받았다. MIT(LICENSE-silero-vad, https://github.com/snakers4/silero-vad).

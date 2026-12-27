@@ -2,7 +2,7 @@
 // The publisher imports this file directly with Node type stripping. Use only values and erasable syntax such as as const.
 
 /** Packages downloaded and swapped in-app (macOS ZIP, Windows ZIP and Linux .tar.gz). */
-export const DESKTOP_ASSET_KEYS = ['darwin-arm64', 'win32-x64', 'linux-x64', 'linux-arm64'] as const;
+export const DESKTOP_ASSET_KEYS = ['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64'] as const;
 
 /** Link-only packages (Linux .deb). The app neither downloads nor installs them. */
 export const LINK_ASSET_KEYS = ['linux-x64-deb', 'linux-arm64-deb'] as const;

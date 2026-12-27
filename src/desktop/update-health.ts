@@ -445,7 +445,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const workDir = manager.workDir();
     if (!ready || !workDir) throw new Error(t('desktop.update.noVerified'));
     const linux = ready.platform === 'linux-x64' || ready.platform === 'linux-arm64';
-    if (ready.platform !== 'darwin-arm64' && ready.platform !== 'win32-x64' && !linux) throw new Error(t('desktop.update.osUnsupported'));
+    if (!ready.platform.startsWith('darwin-') && ready.platform !== 'win32-x64' && !linux) throw new Error(t('desktop.update.osUnsupported'));
     const busy = await otherLairRunning(ready.installPath);
     if (busy) throw new Error(busy);
     const dataDir = realpathSync(deps.dataDirectory);

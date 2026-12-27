@@ -1,6 +1,7 @@
 // Check core flows in the running app.
 // Launch Electron with fresh temporary data and observe via CDP only. Check startup and queries, a short live request and save, then persistence after restart.
 // Run npm run test:app-flow -- --port 19495 (optional flags --engine claude --model haiku --keep --out results.json).
+// --app <Lair.app> checks a packaged Mac app instead of the built repository.
 // Use the local engine login and one real model request. Observe externally without modifying src.
 // Exit codes are 0 for success (including inconclusive checks), 1 for failures, 2 for script errors and 3 for skipping flow 2 without failures.
 
@@ -51,13 +52,13 @@ const repoRoot = path.resolve(scriptDir, '..', '..');
 class UsageError extends Error {}
 
 function parseArgs(argv) {
-  const opts = { port: 19495, engine: 'claude', model: null, keep: false, out: null };
+  const opts = { port: 19495, engine: 'claude', model: null, keep: false, out: null, app: null };
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
     if (raw === '--keep') { opts.keep = true; continue; }
     const eq = raw.indexOf('=');
     const name = eq > 0 ? raw.slice(0, eq) : raw;
-    if (!['--port', '--engine', '--model', '--out'].includes(name)) throw new UsageError(`알 수 없는 인자: ${raw}`);
+    if (!['--port', '--engine', '--model', '--out', '--app'].includes(name)) throw new UsageError(`알 수 없는 인자: ${raw}`);
     const value = eq > 0 ? raw.slice(eq + 1) : argv[++i];
     if (!value) throw new UsageError(`${name} 값이 없어`);
     if (name === '--port') {
@@ -66,6 +67,7 @@ function parseArgs(argv) {
       if (RESERVED_PORTS.includes(opts.port)) throw new UsageError(`쓰지 않는 포트야: ${opts.port}`);
     } else if (name === '--engine') opts.engine = value;
     else if (name === '--model') opts.model = value;
+    else if (name === '--app') opts.app = path.resolve(value);
     else opts.out = path.resolve(value);
   }
   return opts;
@@ -86,6 +88,7 @@ let data = null;
 let work = null;
 let project = null;
 let electronPath = null;
+let appEntry = null;
 let appArgs = null;
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
@@ -157,7 +160,7 @@ function launch(args) {
 /** Allow 60 seconds each for --lair-quit to exit with code 0 and the original child to exit. */
 async function quitApp(flow, label) {
   const app = current;
-  const quit = launch([repoRoot, `--data-dir=${data}`, `--work-root=${work}`, '--lair-quit', '--use-mock-keychain', '--password-store=basic']);
+  const quit = launch([...appEntry, `--data-dir=${data}`, `--work-root=${work}`, '--lair-quit', '--use-mock-keychain', '--password-store=basic']);
   const [quitWait, appWait] = await Promise.all([withTimeout(quit.exit, 60000), withTimeout(app.exit, 60000)]);
   if (quitWait.timedOut && !quit.exited) { try { quit.child.kill(); } catch { /* Already exited. */ } }
   note(flow, `${label} 종료 요청 코드`, !quitWait.timedOut && quit.code === 0, quitWait.timedOut ? '60초 안에 안 끝남' : `code=${quit.code}`);
@@ -541,8 +544,9 @@ async function main() {
     data = path.join(root, 'data');
     work = path.join(root, 'work');
     project = path.join(work, 'project');
-    electronPath = createRequire(import.meta.url)('electron');
-    appArgs = [repoRoot, `--data-dir=${data}`, `--work-root=${work}`, `--remote-debugging-port=${opts.port}`, '--use-mock-keychain', '--password-store=basic'];
+    electronPath = opts.app ? path.join(opts.app, 'Contents', 'MacOS', 'Lair') : createRequire(import.meta.url)('electron');
+    appEntry = opts.app ? [] : [repoRoot];
+    appArgs = [...appEntry, `--data-dir=${data}`, `--work-root=${work}`, `--remote-debugging-port=${opts.port}`, '--use-mock-keychain', '--password-store=basic'];
     // The app requires data directory mode 0700 and leaves existing permissions unchanged.
     fs.mkdirSync(data, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') fs.chmodSync(data, 0o700);

@@ -1,0 +1,77 @@
+name: Intel Mac
+# Tests the Intel (darwin-x64) app on a real Intel Mac before it is published.
+# A release adds the Intel files to the update feed only after this passes, so it tests exactly the files to publish.
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: Signed Lair darwin-x64 .zip to test (its .sha256 must be next to it)
+        required: true
+        type: string
+      dmg_url:
+        description: Signed Lair darwin-x64 .dmg to test (its .sha256 must be next to it)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # This runner is much slower than an Apple Silicon Mac, so the characterization tests run in four
+        # parts to keep every job within 30 minutes. The other checks run once, in part 1.
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Download the signed files
+        env:
+          ZIP_URL: ${{ inputs.zip_url }}
+          DMG_URL: ${{ inputs.dmg_url }}
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          for url in "$ZIP_URL" "$DMG_URL"; do
+            curl -fsSL --proto '=https' -o "$(basename "$url")" "$url"
+            curl -fsSL --proto '=https' -o "$(basename "$url").sha256" "$url.sha256"
+          done
+      - name: Checksums and contents
+        run: |
+          test "$(uname -m)" = x86_64
+          cd "$RUNNER_TEMP/package"
+          for file in *.zip *.dmg; do shasum -a 256 -c "$file.sha256"; done
+          mkdir unpacked volume
+          ditto -x -k ./*.zip unpacked
+          app=$(ls -d unpacked/*/Lair.app)
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint volume ./*.dmg >/dev/null
+          cmp "$app/Contents/Resources/app/build.json" volume/Lair.app/Contents/Resources/app/build.json
+          codesign --verify --deep --strict volume/Lair.app
+          hdiutil detach volume >/dev/null
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/Lair")" = x86_64
+          echo "APP=$PWD/$app" >>"$GITHUB_ENV"
+      - name: Developer ID signature and notarization
+        if: ${{ matrix.part == 1 }}
+        run: |
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute -vv "$APP" 2>&1 | grep 'Notarized Developer ID'
+          xcrun stapler validate "$RUNNER_TEMP"/package/*.dmg
+          spctl -a -t open --context context:primary-signature -v "$RUNNER_TEMP"/package/*.dmg 2>&1 | grep 'Notarized Developer ID'
+      - name: Native modules
+        if: ${{ matrix.part == 1 }}
+        run: ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Lair" scripts/check-mac-natives.cjs "$APP"
+      - name: Start, save and restart the app
+        if: ${{ matrix.part == 1 }}
+        # Exit code 3 means the live engine request was skipped because the runner has no engine login.
+        run: node test/app-flow/run.mjs --app "$APP" || test $? -eq 3
+      - name: Characterization tests on the packaged build
+        run: |
+          npm ci --no-audit --no-fund
+          rm -rf dist
+          cp -R "$APP/Contents/Resources/app/dist" dist
+          npm run test:char -- --test-shard=${{ matrix.part }}/4 'test/characterization/*.test.mjs'
