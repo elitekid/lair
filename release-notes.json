@@ -1,137 +1,11 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 폴더 링크를 새 파일을 가리키게 바꾼 내용을 위임·되돌리기로 옮기면 링크가 열리지 않던 문제를 고쳤습니다.",
-        "en": "Fixed a folder link repointed to a new file on Windows not opening after a delegation or restore carried the change over."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 다른 링크를 거치거나 대소문자가 다른 폴더를 가리키는 링크 등이 되돌리기·위임 뒤 파일 링크가 되어 폴더가 열리지 않던 문제를 고쳤습니다.",
-        "en": "Fixed some folder links on Windows becoming file links after a restore or delegation, such as ones through another link, so the folder could not be listed."
-      },
-      {
-        "kind": "fixed",
-        "ko": "데이터 폴더 경로가 긴 서버에서 서버는 켜지는데 터미널만 열리지 않던 문제를 고쳤습니다.",
-        "en": "Fixed terminals failing to open on a server with a long data folder path although the server itself started."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 Git 링크 설정이 꺼져 있으면(기본 설치) 직접 만든 링크가 커밋된 저장소에서 쓰기 위임 사본 준비가 실패하던 문제를 고쳤습니다.",
-        "en": "Fixed write delegations failing to prepare on Windows when the repository has a real symbolic link and Git's symlink setting is off, as by default."
-      },
-      {
-        "kind": "fixed",
-        "ko": "셸 터미널이 다시 연결되거나 켜지는 중에 새로고침하거나 세트를 바꾸면 셸이 하나 더 생기거나 안 보이는 채 남던 문제를 고쳤습니다.",
-        "en": "Fixed a reload or set switch while a shell terminal was connecting leaving an extra or unlisted shell running."
-      },
-      {
-        "kind": "fixed",
-        "ko": "화면 작업이 도는 동안 맡긴 대화에 아무 표시가 없던 문제를 고쳤습니다. 이제 위임처럼 작업 중 목록에 남고, 경과 시간과 '화면 작업 N개 진행 중'이 보입니다.",
-        "en": "Fixed a chat showing nothing while its screen tasks were running. Like a delegation, it now stays under Working now with the elapsed time and \"N screen tasks running\"."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 대화를 중단해 취소된 위임 결과 전달이 휴대폰에는 취소로 보이지 않던 문제를 고쳤습니다.",
-        "en": "Fixed the phone not showing a delegation result delivery as cancelled after stopping an Antigravity chat."
-      },
-      {
-        "kind": "improved",
-        "ko": "칸이 2개 이상이면 셸 터미널도 잠깐 보기로 열립니다. 새 터미널의 폴더·프로젝트는 선택한 칸이 아니라 칸 세트를 따릅니다(하위 대화를 둔 대화, 없으면 공통 프로젝트).",
-        "en": "Shell terminals now open in a preview when a set has two or more panes. A new terminal's folder and project follow the set: its chat with sub-chats, else the project all chats share."
-      },
-      {
-        "kind": "improved",
-        "ko": "왼쪽 '열린 터미널'이 프로젝트를 안 골라도 보이고 다른 세트의 셸까지 보여 줍니다. 잠깐 보기를 닫아도 셸은 켜진 채 남고 그 줄의 닫기 단추로 끕니다.",
-        "en": "\"Open terminals\" now shows without a project and lists shells from other sets. Closing a preview keeps the shell running; close it from its row."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 되돌리기·위임 결과 적용이 링크를 잘못 다루던 문제를 고쳤습니다. 상대 경로 링크와 이미 있는 폴더를 가리키는 링크가 열리는 링크로 다시 만들어지고, 손대지 않은 링크를 '그사이 바뀜'으로 판단하지 않습니다.",
-        "en": "Fixed Windows symbolic links in undo and delegated work: relative links and links to existing folders are now written so they open, and untouched links are no longer reported as changed."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 링크를 일반 파일로 바꾼 상태가 링크로 기록돼 적용하면 엉뚱한 링크가 생기던 문제와, 폴더보다 먼저 되살린 링크가 폴더 링크가 아니던 문제를 고쳤습니다.",
-        "en": "Fixed on Windows: a file that replaced a link is no longer recorded as a link, and a link restored before its target folder is now created as a folder link."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 옛 이름 첨부를 복사하고도 누락으로 세어 기록 백업이 실패로 표시되던 문제를 고쳤습니다.",
-        "en": "Fixed records backups on Windows reporting failure for long-named attachments that had been copied."
-      },
-      {
-        "kind": "fixed",
-        "ko": "이름이 긴 파일을 첨부하면 줄인 이름이 점이나 공백으로 끝나 그 첨부를 열거나 지울 수 없던 문제를 고쳤습니다. 이미 그렇게 저장된 첨부도 다시 열고 지울 수 있고, 대화 내보내기와 AI 전달에서 빠지지 않습니다.",
-        "en": "Fixed long attachment names cut to end in a dot or space, which could not be opened or removed. Ones saved that way now open and remove, and are no longer left out of exports or AI requests."
-      },
-      {
-        "kind": "fixed",
-        "ko": "COM¹, LPT²처럼 위 첨자 숫자가 붙은 Windows 장치 이름이 파일 이름으로 허용되던 문제를 고쳤습니다.",
-        "en": "Fixed Windows device names with superscript digits, such as COM¹ and LPT², being accepted as file names."
-      },
-      {
-       "kind": "fixed",
-       "ko": "백업을 다른 위치나 컴퓨터에 복원하면 예전 첨부가 AI에게 전달되지 않고 파일 목록에 없음으로 나오던 문제를 고쳤습니다.",
-       "en": "Fixed earlier attachments not reaching the AI and showing as missing after restoring a backup to another folder or computer."
-      },
-      {
-       "kind": "fixed",
-       "ko": "Windows에서 이름 끝에 점이나 공백이 남은 옛 첨부 사본이 '안 쓰는 파일'에 나오지 않던 문제를 고쳤습니다.",
-       "en": "Fixed Windows copies of earlier attachments with a trailing dot or space being left out of Unused files."
-      },
-      {
-       "kind": "fixed",
-       "ko": "보관한 대화의 첨부를 AI 파일 목록이 '사용 가능'으로 보여 주면서 없는 위치를 알려 주던 문제를 고쳤습니다.",
-       "en": "Fixed the AI file list giving a location with no file for attachments of archived chats."
-      },
-      {
-       "kind": "fixed",
-       "ko": "백업을 복원한 뒤 새로 시작 창과 파일 툴팁에 예전 저장 위치가 보이던 문제를 고쳤습니다. 저장 사본의 첨부 칩 툴팁에는 이름만 보입니다.",
-       "en": "Fixed the start-fresh window and file tooltips showing the old folder after a restore. Saved-copy attachment tooltips now show the name only."
-      },
-      {
-       "kind": "fixed",
-       "ko": "보관한 대화를 내보내면 파일이 없는 첨부 경로가 문서에 적히던 문제를 고쳤습니다. 이런 첨부는 이름만 적힙니다.",
-       "en": "Fixed exports of archived chats naming attachment paths that hold no file. Such attachments are now listed by name."
-      },
-      {
-        "kind": "fixed",
-        "ko": "첨부 문서의 보관 정보 파일을 못 읽거나 파일이 손상되면, 사용 중인 문서의 읽기 결과까지 지워질 수 있던 문제를 고쳤습니다.",
-        "en": "Fixed stored reading results of attached documents, including ones in use, being deleted when their metadata file could not be read or was damaged."
-      },
-      {
-        "kind": "fixed",
-        "ko": "폴더 가져오기로 파일을 푸는 동안 같은 자리에 저장된 파일이 백업 없이 덮어써지던 문제를 고쳤습니다.",
-        "en": "Fixed a folder import replacing, without a backup, a file saved at the same place while it was still being extracted."
-      },
-      {
-        "kind": "fixed",
-        "ko": "수동 설치용 업데이트를 다시 받으려 할 때 저장해 둔 파일의 크기만 보던 문제를 고쳤습니다. 이제 해시를 확인하고, 다르면 다시 받습니다.",
-        "en": "Fixed asking for a manual-install update again checking only the size of the saved file. Its hash is now checked, and it is downloaded again when that differs."
-      },
-      {
-        "kind": "fixed",
-        "ko": "문서를 읽는 동안 고정한 다른 문서가 문서 저장 공간 정리 때 지워질 수 있던 문제를 고쳤습니다.",
-        "en": "Fixed a document pinned while another one was being read possibly being deleted when document storage was cleaned up."
-      },
-      {
-        "kind": "fixed",
-        "ko": "파일을 되돌릴 때 기록된 경로에 `.`이나 `..`이 섞여 있으면 작업 폴더 밖에 폴더가 생길 수 있던 문제를 고쳤습니다. 이제 그런 경로는 되돌리지 않습니다.",
-        "en": "Fixed restoring a file possibly creating folders outside the working folder when the recorded path contained `.` or `..` parts. Such paths are now refused."
-      },
-      {
-        "kind": "fixed",
-        "ko": "요청 결과를 다시 저장할 때 보관 파일만 같으면 데이터베이스에 있는 다른 답변이나 사용량을 덮어쓸 수 있던 문제를 고쳤습니다.",
-        "en": "Fixed saving a result again possibly replacing a different answer or usage already in the database when the retained result file matched."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
       "version": "0.45.0",
-      "date": "2026-12-26",
+      "date": "2026-12-27",
       "items": [
         {
           "kind": "notice",
@@ -165,18 +39,13 @@
         },
         {
           "kind": "improved",
-          "ko": "설정 화면을 다시 정리하고 어색한 표현을 고쳤습니다. 새 대화와 임시 대화는 잠깐 보기로 열립니다. 세트에 남기려면 ‘세트에 넣기’를 고르세요.",
-          "en": "Settings are reorganized and awkward wording is fixed. New and temporary chats open in a preview; choose “Add to set” to keep one in the set."
+          "ko": "설정 화면을 정리했습니다. 새·임시 대화와 칸을 나눈 화면의 터미널은 잠깐 보기로 열리고, ‘열린 터미널’은 늘 보이며 셸은 닫기 전까지 켜져 있습니다.",
+          "en": "Settings are reorganized. New and temporary chats, and terminals in split sets, open in a preview. Open terminals always shows, and a shell keeps running until you close it."
         },
         {
           "kind": "improved",
-          "ko": "맡긴 화면 작업은 카드에서 열거나 중단합니다. AI는 허락과 금지를 원문으로 전합니다. 작업트리 대화에 프로젝트 규칙이 빠지던 문제와 AI가 위임을 멈추거나 읽지 못하던 문제를 고쳤습니다.",
-          "en": "Open or stop delegated screen work from its card. AIs pass on your exact permissions. Fixed worktree chats missing project rules and the AI failing to stop or read delegations."
-        },
-        {
-          "kind": "improved",
-          "ko": "Claude가 명령을 최대 1시간 기다립니다(진행이 안 보이면 약 5분). 멈춘 명령이 남거나 '실행 중'으로 보이고, Windows에서 앱이 끝나도 명령이 남던 문제를 고쳤습니다.",
-          "en": "Claude can wait up to 1 hour for a command (quiet ones about 5 minutes). Fixed stopped commands lingering or showing as running, also after the app exits on Windows."
+          "ko": "맡긴 화면 작업은 진행이 보이고 카드에서 열거나 중단합니다. Claude는 명령을 최대 1시간 기다립니다. 작업트리 규칙 누락, 위임을 못 멈추거나 명령이 남던 문제를 고쳤습니다.",
+          "en": "Delegated screen work shows progress and opens or stops from its card. Claude waits up to 1 hour for a command. Fixed missing worktree rules, stuck delegations and lingering commands."
         },
         {
           "kind": "fixed",
@@ -192,6 +61,11 @@
           "kind": "fixed",
           "ko": "긴 대화·검색·시작 때의 멈춤을 줄였습니다. 로그인 항목 상태 표시, 시간대 변경 뒤 한 번 예약 누락, Grok 전송 막힘, 읽기 전용이 됐던 기록 때문에 앱이 안 켜지던 문제를 고쳤습니다.",
           "en": "Fewer freezes in long chats, search and startup. Fixed login item status, one-time schedules missed after a time zone change, blocked Grok sending, and no launch after history was read-only."
+        },
+        {
+          "kind": "fixed",
+          "ko": "Windows의 되돌리기·위임 뒤 링크와 긴 이름·복원한 첨부가 안 열리던 문제를 고쳤습니다. 폴더 가져오기·결과 재저장 때 기존 내용이 덮어써질 수 있던 문제도 고쳤습니다.",
+          "en": "Fixed links broken by undo or delegation on Windows, long-named or restored attachments not opening, and content being overwritten by a folder import or a repeated save."
         }
       ]
     },
