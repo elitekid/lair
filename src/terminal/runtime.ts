@@ -172,6 +172,8 @@ const palettes = new Map<string, Palette>();
 let idleTimer: NodeJS.Timeout | undefined;
 /** Shells announced as opening, with the viewer messages to replay once each is created. */
 const announced = new Map<string, Array<{ conn: Conn; v: string | undefined; raw: unknown }>>();
+/** Shells closed on request. A viewer that took such an ID from a saved layout hears "exit": "gone" would make it open another shell. */
+const closedShells = new Set<string>();
 let changedTimer: NodeJS.Timeout | undefined;
 
 function log(text: string) { host.postMessage({ type: 'log', text }); }
@@ -1069,7 +1071,8 @@ function dropViewers(conn: Conn, v?: string) {
 function attach(conn: Conn, v: string | undefined, message: Extract<TerminalPortInbound, { t: 'attach' }>) {
   const term = terminals.get(message.id);
   if (!term || term.killing) {
-    try { conn.port.postMessage(v ? { t: 'gone', id: message.id, v } : { t: 'gone', id: message.id }); } catch { /* Channel closing. */ }
+    const reply: TerminalPortOutbound = closedShells.has(message.id) ? { t: 'exit', id: message.id, code: 0, signal: 0 } : { t: 'gone', id: message.id };
+    try { conn.port.postMessage(v ? { ...reply, v } : reply); } catch { /* Channel closing. */ }
     return;
   }
   const key = paletteKey(conn, v);
@@ -1210,6 +1213,8 @@ function onHostMessage(data: unknown, ports?: TerminalMessagePort[]) {
   } else if (command?.type === 'open-failed') opened(command.id);
   else if (command?.type === 'kill') {
     const term = terminals.get(command.id);
+    // Engine CLIs are left out: a pane that still holds one resumes it.
+    if (term?.info.kind === 'shell') closedShells.add(command.id);
     if (term) void kill(term, command.reason === 'rested' ? 'rested' : 'closed').then(result => host.postMessage({ type: 'kill-result', id: command.id, result }));
   } else if (command?.type === 'kill-all') void killAll();
   else if (command?.type === 'status') void status(command.deep === true).then(items => host.postMessage({ type: 'status', requestId: command.requestId, terminals: items }));
