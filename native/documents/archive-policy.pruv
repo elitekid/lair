@@ -98,7 +98,8 @@ pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) ->
     let p:i64=i*5;
     let time:f64=rows[p];
     if rows[p+1]==0.0 || rows[p+2]==0.0 {
-      if now-time>3600000.0 && (rows[p+1]!=0.0 || name.starts_with(".tmp-") || name.starts_with(".old-")) {
+      // Metadata can be damaged after saving. Never treat the current or a pinned version as incomplete.
+      if rows[p+4]==0.0 && name!=keep && now-time>3600000.0 && (rows[p+1]!=0.0 || name.starts_with(".tmp-") || name.starts_with(".old-")) {
         out=vec_push::<i64>(move out,i);
       }
       continue;

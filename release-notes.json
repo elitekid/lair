@@ -95,6 +95,11 @@
        "kind": "fixed",
        "ko": "보관한 대화를 내보내면 파일이 없는 첨부 경로가 문서에 적히던 문제를 고쳤습니다. 이런 첨부는 이름만 적힙니다.",
        "en": "Fixed exports of archived chats naming attachment paths that hold no file. Such attachments are now listed by name."
+      },
+      {
+        "kind": "fixed",
+        "ko": "첨부 문서의 보관 정보 파일을 못 읽거나 파일이 손상되면, 사용 중인 문서의 읽기 결과까지 지워질 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed stored reading results of attached documents, including ones in use, being deleted when their metadata file could not be read or was damaged."
       }
     ]
   },

@@ -102,12 +102,17 @@ export async function writeArchive(root: string, tmpName: string, data: ArchiveW
   return bytes;
 }
 
-export async function readMeta(dir: string): Promise<StoredMeta | null> {
+/** null means there is no usable metadata. Throws when meta.json may exist but cannot be read now. */
+async function loadMeta(dir: string): Promise<StoredMeta | null> {
+  let text: string;
+  try { text = await readFile(join(dir, 'meta.json'), 'utf8'); } catch (error) { if (missing(error)) return null; throw error; }
   try {
-    const meta = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8')) as StoredMeta;
+    const meta = JSON.parse(text) as StoredMeta;
     return meta?.v === 1 && meta.status ? meta : null;
   } catch { return null; }
 }
+
+export const readMeta = (dir: string): Promise<StoredMeta | null> => loadMeta(dir).catch(() => null);
 
 /** Record the last access time for oldest-first eviction. */
 export async function touch(dir: string): Promise<void> {
@@ -293,7 +298,9 @@ export async function evict(root: string, limitBytes: number, pinned: ReadonlySe
     const info = await stat(dir).catch(() => null);
     if (!info?.isDirectory()) continue;
     const version = VERSION_PATTERN.test(name);
-    const meta = version ? await readMeta(dir) : null;
+    const meta = version ? await loadMeta(dir).catch(() => undefined) : null;
+    // A folder whose metadata cannot be read now is not an incomplete one. Leave it for a later run.
+    if (meta === undefined) continue;
     rows.set([info.mtimeMs, Number(version), Number(!!meta), meta?.bytes ?? 0, Number(pinned.has(name))], dirs.length * 5);
     dirs.push(name);
   }
