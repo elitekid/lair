@@ -526,8 +526,6 @@ export function workSection(disabled: boolean): HTMLElement | null {
     more.addEventListener('click', () => { shown += MORE_ROWS; scheduleRender(); });
     box.append(more);
   }
-  box.append(node('p', 'sb-work-note lair-wrap', startText('start.work.note')));
-  box.append(node('p', 'sb-work-note lair-wrap', startText('start.work.privacy')));
   box.append(node('p', 'sb-work-orNew', startText('start.work.orNew')));
   return box;
 }

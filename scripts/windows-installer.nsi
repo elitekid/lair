@@ -357,7 +357,7 @@ Function OptionsCreate
   Pop $0
   !insertmacro PlaceControl $0 26 36 110 34
   LoadAndSetImage /STRINGID /RESIZETOFIT $0 ${IMAGE_BITMAP} ${LR_LOADFROMFILE} "$PLUGINSDIR\logo-$1.bmp" $BrandLogo
-  ${NSD_CreateLabel} 16u 40u 216u 12u "Windows 64비트 · 버전 ${APP_VERSION}"
+  ${NSD_CreateLabel} 16u 40u 216u 12u "버전 ${APP_VERSION}"
   Pop $0
   !insertmacro PlaceControl $0 27 77 424 14
   SendMessage $0 ${WM_SETFONT} $FontSmall 0
@@ -416,12 +416,7 @@ Function OptionsCreate
   ${NSD_OnClick} $CancelButton OnCancel
   ${NSD_OnNotify} $CancelButton DrawAction
 
-  ${NSD_CreateLabel} 16u 120u 152u 12u "대화와 설정은 별도로 보관됩니다."
-  Pop $0
-  !insertmacro PlaceControl $0 26 238 272 34
-  ${NSD_AddStyle} $0 ${SS_CENTERIMAGE}
-  SendMessage $0 ${WM_SETFONT} $FontSmall 0
-  SetCtlColors $0 "87909B" "FAFBFC"
+  !insertmacro FooterFill 26 238 272 34
 
   ; Enter runs the same installation and path checks. Use native Windows buttons.
   System::Call 'USER32::GetDlgCtrlID(p $InstallButton)i.r0'
@@ -634,7 +629,7 @@ Function ${PREFIX}RequireStopped
   Pop $0
   Pop $1
   StrCmp $0 "0" done
-  MessageBox MB_RETRYCANCEL|MB_DEFBUTTON2|MB_ICONEXCLAMATION "Lair가 실행 중이거나 앱 업데이트가 적용되는 중이거나 실행 상태를 확인할 수 없습니다. 작업을 마치고 앱을 직접 종료한 뒤 다시 시도하십시오." /SD IDCANCEL IDRETRY retry
+  MessageBox MB_RETRYCANCEL|MB_DEFBUTTON2|MB_ICONEXCLAMATION "Lair를 종료한 뒤 다시 시도하십시오." /SD IDCANCEL IDRETRY retry
   SetErrorLevel 2
   Quit
   done:
@@ -659,7 +654,7 @@ Function StopRunningApp
   Pop $1
   ; Only code 10 means the app is running. RequireStopped handles query errors and other results.
   StrCmp $0 "10" 0 stopdone
-  MessageBox MB_OKCANCEL|MB_ICONQUESTION "실행 중인 Lair를 종료하고 설치를 계속합니다. 진행 중인 작업이 있으면 앱에서 먼저 묻습니다." /SD IDCANCEL IDOK requestquit
+  MessageBox MB_OKCANCEL|MB_ICONQUESTION "실행 중인 Lair를 종료하고 설치합니다." /SD IDCANCEL IDOK requestquit
   SetErrorLevel 2
   Quit
   requestquit:

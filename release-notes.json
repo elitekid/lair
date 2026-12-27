@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "improved",
+        "ko": "설치와 시작 화면의 설명 글을 줄였고, 로그인한 AI가 하나뿐이면 계정 확인 없이 바로 작업 폴더를 고릅니다.",
+        "en": "Setup and first-start screens have much less text. With exactly one signed-in AI, you go straight to choosing a work folder."
+      }
+    ]
   },
   "versions": [
     {
