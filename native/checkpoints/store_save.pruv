@@ -1740,6 +1740,16 @@ pub fn sw_outcome_files(inout s: SessionDb, files: Vec<String>) -> Sw_Result ! f
   return move out;
 }
 
+// Whether a result may be written where one is already kept for the same request. The caller passes the answer and
+// usage of both as canonical text and, in rest_same, whether the records match as a whole (sw_same_outcome).
+pub fn sw_keeps_result(stored_reply: str, reply: str, stored_usage: str, usage: str, rest_same: bool) -> bool
+  // A stored answer or usage is never replaced by a different one.
+  ensures result ==> string_eq(stored_reply,reply) && string_eq(stored_usage,usage) && rest_same
+  ensures string_eq(stored_reply,reply) && string_eq(stored_usage,usage) && rest_same ==> result
+{
+  return rest_same && string_eq(stored_reply,reply) && string_eq(stored_usage,usage);
+}
+
 // Ignore JSON object key order while distinguishing array positions and value types.
 // Most serialized values match, so compare JSON trees only when the source strings differ.
 pub fn sw_same_outcome(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! fs, alloc {
