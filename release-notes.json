@@ -105,6 +105,11 @@
         "kind": "fixed",
         "ko": "폴더 가져오기로 파일을 푸는 동안 같은 자리에 저장된 파일이 백업 없이 덮어써지던 문제를 고쳤습니다.",
         "en": "Fixed a folder import replacing, without a backup, a file saved at the same place while it was still being extracted."
+      },
+      {
+        "kind": "fixed",
+        "ko": "수동 설치용 업데이트를 다시 받으려 할 때 저장해 둔 파일의 크기만 보던 문제를 고쳤습니다. 이제 해시를 확인하고, 다르면 다시 받습니다.",
+        "en": "Fixed asking for a manual-install update again checking only the size of the saved file. Its hash is now checked, and it is downloaded again when that differs."
       }
     ]
   },

@@ -671,7 +671,13 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   const downloadLink = async (target: UpdateAsset, targetInfo: UpdateInfo, onStarted?: () => void, followUps = 0, onLocked?: (reason: WireText) => void): Promise<UpdateStatus> => {
     const already = savedPath();
     if (already) {
-      try { if (requireAssets().linkMatch((await stat(already)).size, target.size, false, '', '') === 2) return status(); } catch { /* Download again if deleted. */ }
+      // Size alone is not enough: report the saved file again only while its hash still matches. Download again otherwise.
+      // Hold busy while hashing so a second request waits it out and cancel or dispose can stop it.
+      const reading = new UpdateAbortController();
+      busy = reading;
+      let same = false;
+      try { same = await existingFile(already, target, reading.signal) === 1; } catch { /* Cancelled, handled below. */ } finally { busy = null; }
+      if (same || reading.signal.aborted) return status();
       saved = null;
     }
     const downloadsDir = options.downloadsDir;
