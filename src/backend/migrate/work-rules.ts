@@ -23,7 +23,7 @@ import type { CheckupRulesFacts } from './work-checkup';
 /** Per-process salt for candidate stamps. Restarting the app invalidates old keys. */
 const SALT = randomBytes(8).toString('hex');
 /** Plans converted per turn of the main thread. */
-const PLAN_PAGE = 32;
+const PLAN_PAGE = 8;
 /** Convert code point ranges to regex character ranges. */
 const span = (from: number, to: number): string => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`;
 
