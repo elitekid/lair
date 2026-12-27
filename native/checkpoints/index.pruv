@@ -2942,7 +2942,10 @@ fn path_form(path: str, platform: i64) -> Option<String> ! alloc
   return Some::<String>(string_from(path));
 }
 
-fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc {
+fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc
+  // Elsewhere than macOS and Windows equal text is the same place.
+  ensures platform != 1 && platform != 2 && string_eq(a,b) ==> result == 0
+{
   let Some(left) = path_form(a,platform) else { return 2; };
   let Some(right) = path_form(b,platform) else { return 2; };
   if string_eq(left,right) { return 0; }

@@ -269,11 +269,17 @@ pub fn memory_list(flag: Stop, q: MemoryAsk) -> MemoryReply ! fs, alloc {
 
 // location is that of image_location and -1 before it is known. code: 0 opened, 1 refused, 2 an unexpected read failure.
 pub struct LinkedImage { code: i64, location: i64, real: String, size: i64, image: i64, head: [u8] }
-fn i_failed(err: i64) -> i64 ! fs {
+fn i_failed(err: i64) -> i64 ! fs
+  ensures result != 0
+{
   let why: i64 = fail_code(err);
   return if why == 3 || why == 4 { 1 } else { 2 };
 }
-fn i_open(root: str, path: str, platform: i64, strict: bool, inout out: LinkedImage) -> i64 ! fs, alloc {
+fn i_open(root: str, path: str, platform: i64, strict: bool, inout out: LinkedImage) -> i64 ! fs, alloc
+  ensures strict && result == 0 ==> out.location == 0
+  ensures strict && result == 0 && platform != 1 && platform != 2 && posix_plain(root) && posix_plain(out.real)
+    ==> under_text(root,out.real,false)
+{
   let mut err: i64 = 0;
   let real: String = realpath(path,inout err);
   out.real = move real;
@@ -297,7 +303,14 @@ fn i_open(root: str, path: str, platform: i64, strict: bool, inout out: LinkedIm
   return 0;
 }
 // strict keeps the real file inside root. Otherwise the given path itself must be free of links.
-pub fn linked_image(root: str, path: str, platform: i64, strict: bool) -> LinkedImage ! fs, alloc {
+// The promise is about the resolved name in out.real and holds elsewhere than macOS and Windows. That this name is
+// where the given path leads rests on realpath.
+pub fn linked_image(root: str, path: str, platform: i64, strict: bool) -> LinkedImage ! fs, alloc
+  // On every system strict mode opens only what image_location judged inside.
+  ensures strict && result.code == 0 ==> result.location == 0
+  ensures strict && result.code == 0 && platform != 1 && platform != 2 && posix_plain(root) && posix_plain(result.real)
+    ==> under_text(root,result.real,false)
+{
   let mut out: LinkedImage = LinkedImage { code: 0, location: -1, real: string_new(), size: 0, image: 0, head: no_bytes() };
   let code: i64 = i_open(root,path,platform,strict,inout out);
   out.code = code;

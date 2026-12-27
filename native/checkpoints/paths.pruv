@@ -353,7 +353,10 @@ pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit
   return string_eq(key,full);
 }
 
-pub fn image_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc {
+pub fn image_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result == 0
+    ==> under_text(root,path,false)
+{
   if compare_paths(root,path,platform) == 0 { return 2; }
   if within_path(root,path,true,platform) { return 0; }
   return 1;
