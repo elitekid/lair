@@ -25,6 +25,11 @@
         "kind": "fixed",
         "ko": "폴더를 가져오거나 되돌리는 중에 그 안의 폴더가 링크로 바뀌면 작업 폴더 밖에 파일이 써지던 문제를 고쳤습니다.",
         "en": "Fixed files being written outside the working folder when a folder was replaced by a link while a folder was being imported or restored."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답에 파란색 링크로 보이는 파일 경로는 눌렀을 때 열립니다. 짧게 적거나 {ko,en}처럼 묶어 적은 경로도 찾아 열고, 찾지 못하는 경로는 일반 글로 보입니다. 지워진 파일은 남아 있는 폴더를 보여 줍니다.",
+        "en": "Blue file links in replies now open when clicked. Short and {ko,en}-style paths are found, paths that lead nowhere stay plain text, and a removed file shows its folder."
       }
     ]
   },

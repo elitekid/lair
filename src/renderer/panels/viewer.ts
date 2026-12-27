@@ -163,6 +163,8 @@ export interface FileTab {
   key: string; target?: FileTarget; context?: PreviewContext; name: string; path?: string; mode?: TextDoc['mode'];
   /** Whether preview reported a file outside the working folder, controlling More and Save Copy visibility. */
   outside?: boolean;
+  /** The file is gone and only its folder is listed, so file actions are not offered. */
+  gone?: boolean;
   /** File size in bytes for the information popover. Exclude from saved tab state. */
   size?: number;
   /** HTML canvas URL and internet access last only while the tab remains open. */
@@ -470,7 +472,7 @@ function viewerInfoOf(tab: FileTab | undefined): ViewerTabInfo | null {
   if (canJumpToMessage(context)) info.jump = () => jumpToMessage(context);
   const project = tab.project;
   if (info.active && preview.editor && preview.editorTab === tab && preview.editor.writable() && preview.editor.dirty()) info.editorSave = true;
-  if (info.active && preview.target && !project) info.save = { busy: saveBlocked() };
+  if (info.active && preview.target && !project && !tab.gone) info.save = { busy: saveBlocked() };
   if (project) {
     info.file = {
       folder: project.folder,
@@ -1753,15 +1755,17 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
     preview.path = file.path;
     preview.title = file.name;
     tab.name = file.name;
-    tab.path = file.path;
+    tab.gone = Boolean(file.folderEntries);
+    // A removed file found from a short path keeps the location it had, so its watch reads it again when it returns.
+    tab.path = (tab.gone && previousPath) || file.path;
     tab.outside = file.outside === true;
     if (!tab.project) {
-      tab.size = file.size;
+      tab.size = tab.gone ? undefined : file.size;
       // Redraw breadcrumbs and information chip using the resolved path. showProjectText handles project tabs.
       renderPathbar(tab);
     }
     // Merge earlier tabs opened elsewhere for the same real path. Matching paths identify a single tab.
-    const twin = preview.tabs.findIndex(other => other !== tab && other.path === file.path);
+    const twin = preview.tabs.findIndex(other => other !== tab && other.path === tab.path);
     if (twin >= 0) {
       preview.tabs.splice(twin, 1);
       preview.active = preview.tabs.indexOf(tab);
@@ -1769,7 +1773,7 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
     renderTabs();
     // Open HTML in a canvas that streams the file even when too large to load as text.
     // Reuse the ID and internet setting on returning to the same file tab.
-    const html = /\.html?$/i.test(file.path) && (file.kind === 'text' || file.kind === 'text-large' || file.kind === 'unsupported');
+    const html = !tab.gone && /\.html?$/i.test(file.path) && (file.kind === 'text' || file.kind === 'text-large' || file.kind === 'unsupported');
     if (html && !(tab.canvas && previousPath === file.path)) {
       const url = await window.lair.fileCanvas(target).catch(() => null);
       if (!stillCurrent()) return { state: 'stale' };
@@ -1778,7 +1782,7 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
     const content = el('file-preview-content');
     // Show size in every file tab's path row. Keep full path and byte count in the information popover.
     content.replaceChildren();
-    setPathStatus(sizeLabel(file.size));
+    setPathStatus(tab.gone ? '' : sizeLabel(file.size));
     if (tab.project) noteProjectFileShown(tab.project.folder, tab.project.rel);
     if (file.notice && !html) content.append(node('p', 'lair-preview-notice', wireLocal(file.noticeI18n, file.notice)));
     if (file.kind === 'text' || html) {
@@ -1888,6 +1892,11 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
       const failure = await renderDocKind(file.kind, target, content, tab.focus, stillCurrent);
       // Report opening failure when guidance was rendered for an unreadable document.
       if (failure !== undefined) return stillCurrent() ? { state: 'failed', reason: failure } : { state: 'stale' };
+    } else if (file.folderEntries) {
+      // The notice above says the file is gone. List what is left of its folder.
+      const list = node('ul', 'lair-preview-folder');
+      for (const name of file.folderEntries) list.append(node('li', '', name));
+      content.append(list);
     } else {
       content.append(node('p', 'lair-preview-notice', fpText('filePreview.unsupported')));
       // Offer the header's Save Copy action (Download on web) beside unsupported format guidance.
@@ -2107,7 +2116,7 @@ async function attachShownFile() {
  * reply path or original attachment reference. Exclude archived copies, generated images and inline reply images. Remote views require host support signaling.
  */
 function outsideMoreShown(tab: FileTab | undefined): boolean {
-  if (!tab || tab.project || tab.tool || tab.source || !tab.target || !tab.path) return false;
+  if (!tab || tab.project || tab.tool || tab.source || !tab.target || !tab.path || tab.gone) return false;
   if (remoteGuestWindow() && !hostSupports(GUEST_FEATURE_OTHER_FOLDER)) return false;
   const target = tab.target;
   if ('workspacePath' in target || 'resultPath' in target || 'replyPath' in target) return true;
@@ -2193,7 +2202,7 @@ export function renderPanels() {
   syncFileWatch();
   const save = el<HTMLButtonElement>('file-save-copy');
   // Allow copying reply paths, images and files outside the working folder. Hide only in project editing.
-  save.hidden = !preview.target || Boolean(project);
+  save.hidden = !preview.target || Boolean(project) || Boolean(shown?.gone);
   save.disabled = !preview.target || saveBlocked();
   // Buttons beside unsupported format guidance follow the header's disabled state. Scan only on state changes
   // to avoid scanning the panel on every streamed update. Apply saveBlocked to new buttons at creation.
@@ -2216,7 +2225,7 @@ export function renderPanels() {
   versions.hidden = !versionTarget(shown);
   versions.disabled = versions.hidden || app.backendUnavailable || app.restarting;
   const follow = el<HTMLButtonElement>('file-follow-up');
-  follow.hidden = !preview.target || !preview.context?.showFollowUp;
+  follow.hidden = !preview.target || !preview.context?.showFollowUp || Boolean(shown?.gone);
   follow.disabled = follow.hidden || app.backendUnavailable || app.restarting;
   // Generated image preview header controls. Hide Save for temporary conversations without working folders.
   const generated = app.panel === 'file' ? generatedHeadTarget() : undefined;

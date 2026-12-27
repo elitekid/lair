@@ -282,6 +282,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   'request.restore-trashed': 'Reports the result of moving restore items to the trash.',
   'request.restore-undo': 'Undoes a file restore.',
   'request.schedule-precheck-get': 'Reads the precheck command, local command settings, or script task settings (optional tab URL and browser profile) for a schedule.',
+  'request.reply-paths-check': 'Checks which paths written in a reply open something (screen-internal; closed to the AI, check files with your file tools).',
   'request.settings-topic-start': 'Starts a Settings with AI topic from a topic pill without touching the input box (screen-internal; closed to the AI, use request.send instead).',
   'request.settings-topics-close': 'Closes the continue-setup block in a Settings with AI chat (screen-internal; closed to the AI).',
   'request.send-cancel':'Cancels the last message sent in a conversation (or its last extra instruction): stops the run if one is going, removes the message and its answer from the same conversation, rewinds the engine context and puts the text and attachments back in the input box. Args: sessionId, turnId, steerId (only for an extra instruction). Refused for delegation-result, copied, recovery, plan-approval, scheduled and AI-sent turns.',

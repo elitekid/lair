@@ -839,12 +839,12 @@ html[data-conv-color-style="background"] .pane-dock-cell[data-conv-color]:hover 
 a.md-path { color: var(--link); text-decoration: none; cursor: pointer; overflow-wrap: anywhere; }
 a.md-path:hover { text-decoration: underline; }
 a.md-path code { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-/* Without conversation or request context, as in Markdown file previews, leave unopenable paths as plain text. */
-a.md-path:not([data-reply-turn] *) { color: inherit; text-decoration: none; cursor: text; pointer-events: none; }
-a.md-path:not([data-reply-turn] *) code { text-decoration: none; }
+/* A path stays plain text until a click is confirmed to open something (reply-link-check.ts), and without request context as in Markdown file previews. */
+a.md-path:not([data-path-state="ok"]) { color: inherit; text-decoration: none; cursor: text; pointer-events: none; }
+a.md-path:not([data-path-state="ok"]) code { text-decoration: none; }
 /* When link text is a raw path, show only the filename. Visually hide the directory without display:none to preserve full selection, copying and screen reading. */
 .md-path-dir { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: inherit; }
+a.md-path[data-path-state="none"] .md-path-dir, a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: inherit; }
 
 /* Failure and notice classes extracted from shared error bubble inline styles. */
 .message-content.message-error { border-radius: var(--ux-r-float); color: var(--danger); white-space: pre-wrap; }
@@ -960,6 +960,8 @@ html[data-platform="win32"] * { scrollbar-width: auto; scrollbar-color: auto; }
 .lair-export-status.is-error { color: var(--danger); }
 .lair-preview-path { margin: 0 0 10px; color: var(--text-secondary); font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lair-preview-notice { color: var(--text-secondary); font-size: 0.82rem; line-height: 1.6; }
+/* What is left of the folder of a removed file. */
+.lair-preview-folder { list-style: none; margin: 8px 0; padding: 0; font-size: 0.82rem; line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
 /* Size otherwise unsized .btn controls like shared small secondary actions to avoid browser defaults. */
 .btn.lair-preview-save { padding: 4px 10px; font-size: 0.8rem; min-height: 0; line-height: 1; }
 /* List selected documents one per line in the fresh start summary. */

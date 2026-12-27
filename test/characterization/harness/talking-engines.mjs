@@ -41,6 +41,8 @@ function read(batch, run) {
     log({ engine: 'claude', run, id: message.uuid, text: textOf(message) });
   }
 }
+// A message holding <say>…</say> is answered with that text.
+const said = messages => /<say>([\\s\\S]*?)<\\/say>/.exec(messages.map(textOf).join(' '))?.[1];
 async function turns() {
   if (busy) return;
   busy = true;
@@ -64,7 +66,7 @@ async function turns() {
     }
     if (!stopped) await wait(Math.min(ms, 20));
     const ids = mine.map(message => message.uuid).slice(0, 64);
-    out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, result: stopped ? undefined : 'done ' + mine.length, session_id: session,
+    out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, result: stopped ? undefined : said(mine) ?? 'done ' + mine.length, session_id: session,
       user_message_uuid: ids[0], user_message_uuids: ids, usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0, ...(stopped ? {} : { terminal_reason: 'completed' }) });
     for (const message of mine) life(message.uuid, stopped ? 'cancelled' : 'completed');
   }

@@ -5,8 +5,9 @@ import type { Attachment, FileInfo, FilePreview, Session, ThumbnailSource, Turn 
 import { noFolderPath } from './no-folder';
 import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNative, targetResultAbsoluteNative, targetMediaNative } from './checkpoint-native';
 import { outputFolderPath } from './output-folder';
-import { samePath } from './path-compare';
-import { followOutputLink, replyPathAbsolute, replyPathElsewhere, replyPathRoots } from './reply-paths';
+import { samePath, withinPath } from './path-compare';
+import { followOutputLink, replyImageElsewhere, replyPathAbsolute, replyPathGate, replyPathRoots } from './reply-paths';
+import { locateCache, locateReplyPath, missingFilePreview, pathExists, type LocateCache } from './reply-locate';
 import { identifier } from './requests/common';
 import type { KeptFiles } from './store';
 import { generatedImagesRoot, resolveReplyImage, systemTopLink, type FileAccess } from './files';
@@ -143,33 +144,15 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
     if (!turn) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
     const project = turn.execution?.projectPath ?? session.projectPath;
     const found = resolveReplyImage(project, target.replyImage, deps.dataDir(),
-      (abs, src) => openablePath(deps, replyPathElsewhere(abs, project, src, session, turn, () => replyPathRoots(session, deps.sessionList()), true, () => {
+      (abs, src) => openablePath(deps, replyImageElsewhere(abs, project, src, session, turn, () => replyPathRoots(session, deps.sessionList()), () => {
         if (!replySourceNative(src, typeof target.replyImage === 'string' ? target.replyImage : '')) return false;
         if (!turn.activity) deps.fillTurn(session, turn);
         return turn.activity?.some(entry => entry.status === 'completed' && entry.imagePath === src) ?? false;
       })));
     return { sessionId: session.id, file: { path: found.path }, root: found.root, bytes: true, ...(found.svg ? { svgCandidate: true as const } : {}) };
   }
-  if (route.kind === 8) {
-    // Likewise allow reply paths only for previews, thumbnails and copies. Reject attachments.
-    // Use the result file {path} flow for opening, boundary and sensitive location checks.
-    if (route.denied) throw new Error('답에 적힌 경로는 미리보기나 사본 저장으로만 열 수 있습니다.');
-    if (!turn && !route.delegate) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
-    if (turn && !route.delegate) deps.fillTurn(session, turn); // Reply paths read activity, so populate partial turns.
-    const project = turn?.execution?.projectPath ?? session.projectPath;
-    const found = route.delegate || !turn ? deps.replyPathOf(session, target.delegationId, target.turnId, target.replyPath) : replyPathAbsolute(turn, target.replyPath, project);
-    // If missing in the workspace, search child worktrees and delegation copies. Prioritize the corresponding folder and copy for delegation result cards.
-    const own = route.delegate ? session.delegations?.find(entry => entry.id === target.delegationId) : undefined;
-    const base = own?.directory && replyBaseNative(relative(own.directory, found)) ? own.directory : project;
-    const abs = replyPathElsewhere(found, base, target.replyPath, session, own ? undefined : turn, () => {
-      const list = replyPathRoots(session, deps.sessionList(), own?.id);
-      return base === project ? list : [...list, project];
-    });
-    if (!existsSync(abs)) throw new WireError(wire('wireExtra.files.replyPathMissing', { path: abs }), `답에 적힌 파일을 찾지 못했어: ${abs}`, 'file-missing');
-    // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level and a moved output folder.
-    // Reject other intermediate links, Windows junctions and links at the file itself when opening.
-    return { sessionId: session.id, file: { path: openablePath(deps, abs) }, bytes: true };
-  }
+  // Reply paths search folders, so only resolvedTarget answers them.
+  if (route.kind === 8) throw new WireError(wire('wireExtra.files.openCheckFile'));
   // Also allow non-deleted files changed in the request checkpoint beyond engine-reported results. Recheck workspace boundaries and reject links at open.
   const path = target.resultPath;
   const found = typeof path === 'string' && (turn?.resultFiles?.some(file => file.path === path)
@@ -180,14 +163,51 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
   return { sessionId: session.id, file: { path: targetResultAbsoluteNative(path) ? openablePath(deps, path) : path }, bytes: true };
 }
 
+/** Turns that may name the folder of a short path, newest first. Bounded because old replies are read from storage; folders are often named early. */
+const mentionTurns = (turns: readonly Turn[]): Turn[] => turns.length > 220 ? [...turns.slice(-200).reverse(), ...turns.slice(0, 20)] : [...turns].reverse();
+
+/** Likewise allow reply paths only for previews, thumbnails and copies. Reject attachments. */
+async function replyPathTarget(deps: FileTargetDeps, value: unknown, { route, session }: ReturnType<typeof routeOf>, cache: LocateCache): Promise<ResolvedFileTarget> {
+  const target = value as Record<string, string>;
+  if (route.denied) throw new Error('답에 적힌 경로는 미리보기나 사본 저장으로만 열 수 있습니다.');
+  if (!session) throw new WireError(wire('wireExtra.files.conversationMissing'), '대화를 찾을 수 없어.');
+  deps.checkedProject(session.projectPath);
+  const turn = target.turnId ? session.turns.find(turn => turn.id === target.turnId) : undefined;
+  if (!turn && !route.delegate) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
+  if (turn && !route.delegate) deps.fillTurn(session, turn); // Reply paths read activity, so populate partial turns.
+  const project = turn?.execution?.projectPath ?? session.projectPath;
+  const found = route.delegate || !turn ? deps.replyPathOf(session, target.delegationId, target.turnId, target.replyPath) : replyPathAbsolute(turn, target.replyPath, project);
+  // If missing in the workspace, search child worktrees and delegation copies. Prioritize the corresponding folder and copy for delegation result cards.
+  const own = route.delegate ? session.delegations?.find(entry => entry.id === target.delegationId) : undefined;
+  const base = own?.directory && replyBaseNative(relative(own.directory, found)) ? own.directory : project;
+  const gate = replyPathGate(found, base, target.replyPath, session, own ? undefined : turn, () => {
+    const list = replyPathRoots(session, deps.sessionList(), own?.id);
+    return base === project ? list : [...list, project];
+  });
+  const abs = await locateReplyPath(found, gate, { project: base, mentioned: [
+    { key: `${session.id} ${target.turnId} ${own?.id ?? ''}`, texts: () => {
+      if (turn) deps.fillTurn(session, turn);
+      return [own?.result ?? '', turn?.reply ?? '', turn?.prompt ?? '', ...(turn?.resultFiles ?? []).map(file => file.path),
+        ...(turn?.activity ?? []).flatMap(entry => [...(entry.readPaths ?? []), entry.title, entry.detail ?? ''])];
+    } },
+    { key: session.id, texts: () => mentionTurns(session.turns)
+      .flatMap(other => [other.reply, other.prompt, ...(other.resultFiles ?? []).map(file => file.path)]) },
+  ] }, cache);
+  if (!await pathExists(cache, abs)) throw new WireError(wire('wireExtra.files.replyPathMissing', { path: abs }), `답에 적힌 파일을 찾지 못했어: ${abs}`, 'file-missing');
+  // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level and a moved output folder.
+  // Reject other intermediate links, Windows junctions and links at the file itself when opening.
+  return { sessionId: session.id, file: { path: openablePath(deps, abs) }, bytes: true };
+}
+
 /**
  * Validate untracked copies in place and create attachment records. Otherwise follow fileTarget.
  * Reject attempts to open tracked copies as untracked.
  */
-export async function resolvedTarget(deps: FileTargetDeps, value: unknown, view = false, copy = false): Promise<ResolvedFileTarget> {
+export async function resolvedTarget(deps: FileTargetDeps, value: unknown, view = false, copy = false, cache: LocateCache = locateCache()): Promise<ResolvedFileTarget> {
   const plan = routeOf(deps, value, true, view, copy);
   const { route } = plan;
   if (route.kind === 1) return deps.projectSourceTarget(value as object);
+  if (route.kind === 8) return replyPathTarget(deps, value, plan, cache);
   if (route.kind !== 2) return openTarget(deps, value, plan);
   const target = value as { sessionId: string; attachmentId: string };
   if (deps.copyRecorded(target.sessionId, target.attachmentId)) throw new WireError(wire('wireExtra.files.recordedCopy'), '기록이 있는 사본이야. 목록을 새로 고친 뒤 다시 열어 줘.');
@@ -201,7 +221,17 @@ function media(value: unknown, preview: boolean, name = '', svg = false, bytes =
 }
 
 export async function previewFile(deps: FileTargetDeps, value: unknown): Promise<FilePreview> {
-  const { sessionId, file, root, svgCandidate } = await resolvedTarget(deps, value, true);
+  let resolved: ResolvedFileTarget;
+  try { resolved = await resolvedTarget(deps, value, true); } catch (error) {
+    // A path link stays on screen after its file is removed. Show what is left of its folder.
+    const text = wireOf(error);
+    const gone = text?.key === 'wireExtra.files.replyPathMissing' ? await missingFilePreview(String(text.args?.path ?? ''), deps.dataDir(),
+      // The same boundary as opening a file, so a connected computer refuses names from folders whose files it may not open.
+      folder => !deps.workspacePath() || !withinPath(deps.fileRoot({ path: join(folder, 'file') }), folder)) : undefined;
+    if (gone) return gone;
+    throw error;
+  }
+  const { sessionId, file, root, svgCandidate } = resolved;
   const preview = await deps.files(sessionId).preview(root ?? deps.fileRoot(file), sessionId, file, svgCandidate === true);
   // Refuse generated or reply image targets that are no longer images after the header check.
   if (media(value, preview.kind === 'image').reject) throw new WireError(wire('wireExtra.files.notImage'), '그림 파일이 아니야.');

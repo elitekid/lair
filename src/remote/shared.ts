@@ -210,6 +210,8 @@ export const GUEST_FEATURE_REMOTE_NOTIFY = 'remote-notify';
 export const GUEST_FEATURE_BROWSE_HIDDEN = 'browse-hidden';
 // List and launch editors on the host.
 export const GUEST_FEATURE_REMOTE_EDITOR = 'remote-editor';
+/** Host handshake only. Confirms reply-paths-check; links from older hosts open unconfirmed. */
+export const GUEST_FEATURE_REPLY_PATH_CHECK = 'reply-path-check';
 // Open HTML in the host's default browser. Hide the option on older hosts that lack the browser ID.
 export const GUEST_FEATURE_BROWSER_OPEN = 'browser-open';
 // Download a copy of the selected file revision.

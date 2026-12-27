@@ -108,6 +108,7 @@ import { delegationBase, createOutputResolver, saveRootScope } from './output-fo
 import { createContentIndex, type ContentIndex } from './content-index';
 import { createAppSettingRequests, createScheduleStartOptions, appSettingHandlers, appSettingViews, createSettingsCompareRequests, settingsCompareHandlers, type AppSettingKind, type AppSettingRequests, type SettingsCompareKind } from './requests/app-settings';
 import { favoriteCardState, fileFavoriteHandlers, type FileFavoriteKind } from './requests/file-favorites';
+import { replyPathHandlers } from './requests/reply-paths';
 import { conversationTagHandlers, createConversationTagRequests, type ConversationTagKind } from './requests/conversation-tags';
 import { createPaneSetRequests, paneSetHandlers, type PaneSetKind } from './requests/pane-sets';
 import { importedFolderName } from './imported-folder-name';
@@ -274,7 +275,7 @@ import { checkDelegationCommandApproval } from './delegation-command-approval';
 import { createProjectSourceAdd, sourceHandlers } from './project-sources';
 import { browserRecordFile, browserRecordTurn } from './browser-record';
 import { listWorkspace } from './workspace-files';
-import { listFolderRequest, locatePath, type FolderRequestDeps } from './folder-requests';
+import { folderRead, type FolderRequestDeps } from './folder-requests';
 import { FolderStatusCache, writeTargetKey } from './folder-status';
 import { isChangesPanelRead, GitChanges, NAME_STATUS_KIND, gitRun } from './git-changes';
 import { checkGitHost, ghAccountOp, ghLink, gitInstall, readGitSettings, readSshKey, setGitAuthor } from './git-settings';
@@ -1577,6 +1578,7 @@ export class SessionService {
       ...settingsCompareHandlers(createSettingsCompareRequests({ settings: () => this.settings, commitSettings, engineReady: engine => Boolean(engineEnabledMap(this.settings.engineEnabled)[engine] && this.engineInfo[engine]?.available), replySummaryModels: () => store.replySummaries.models(), setReplySummaryModels: models => store.replySummaries.setModels(models), subSessionLimitChanged: () => wakeFolderWaiters(this.folderWakeDeps), changed: () => this.changed() })),
       ...replySummaryHandlers(createReplySummaryRequests({ session: id => this.sessions.get(id), storage: this.store.replySummaries, directory: () => this.store.directory, targetOf: session => this.targetOf(session), filledCopies: (session, turns) => store.filledCopies(session, turns), summarizer: engine => this.engines[engine].capabilities.summary ? this.engines[engine].summarize?.bind(this.engines[engine]) : undefined, accountModels: (engine, account) => (account ? this.accountStatus.state(account).models : engineModels(this.engineInfo[engine].models, this.engines[engine].fallbackModels))?.map(model => model.id), defaultModel: engine => this.engines[engine].defaultModel, accountRef: account => this.refOf(account), ...this.languages })),
       ...paneSetHandlers(this.paneSetRequests),
+      ...replyPathHandlers(this.fileTargetDeps),
       ...trashHandlers(this.trash), ...autoBackupHandlers(this.autoBackups), ...archiveHandlers(this.archive),
       ...projectGroupHandlers(createProjectGroupRequests({ groups: () => this.settings.projectGroups ?? [], filters: () => this.settings.projectFilters ?? [], commitSettings, project: id => this.projects.get(id), projects: () => this.projects.values(),
         commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, changed: () => this.changed(), snapshot: () => this.snapshot() })),
@@ -4127,9 +4129,7 @@ export class SessionService {
   private async handleRequest(value: unknown, remote: boolean, tempVisible = false, sentFrom?: SentFrom, scheduled?: NonNullable<Turn['requestSource']>['message']): Promise<AppRequestResult> {
     sentFrom = stampSenderApproval(sentFrom, (id, turnId) => this.sessions.get(id)?.turns.find(item => item.id === turnId)?.execution?.approval);
     const raw = value !== null && typeof value === 'object' ? value as { kind?: unknown; sessionId?: unknown } : {};
-    // Other directory views and external application path checks are reads independent of session scope.
-    if (raw.kind === 'list-folder') return await listFolderRequest(value as { root?: unknown; path?: unknown; query?: unknown }, this.folderRequestDeps()) as unknown as AppRequestResult;
-    if (raw.kind === 'locate-path') return await locatePath((value as { path?: unknown }).path, this.folderRequestDeps()) as unknown as AppRequestResult;
+    if (raw.kind === 'list-folder' || raw.kind === 'locate-path') return await folderRead(raw.kind, value, this.folderRequestDeps()) as unknown as AppRequestResult;
     const result = await this.handleRequestCore(value, remote, tempVisible, sentFrom, scheduled);
     // Discard excluded scenes without siblings only after accepting a composer send. Multi-send bypasses composer consumption.
     const requestId = (value as { requestId?: unknown }).requestId;

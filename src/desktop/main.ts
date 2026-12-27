@@ -726,9 +726,9 @@ function startInstance(): void {
     // Include appAction only for app action calls. Apply the same gate and postprocessing.
     const appRequest = async (origin: Origin, request: unknown, appAction?: AppActionGateOptions): Promise<unknown> => {
       const candidate = request as { kind?: unknown; engine?: unknown; action?: unknown; accountId?: unknown; os?: unknown } | null;
-      // Only the main process supplies the remote outside-workspace setting and device ID for document previews.
+      // Only the main process supplies the remote outside-workspace setting and device ID for document previews and reply path checks.
       // Strip device-supplied values. The backend rejects remote outside documents without this metadata.
-      if (candidate && candidate.kind === 'source-view' && candidate.action === 'document') {
+      if (candidate && (candidate.kind === 'source-view' && candidate.action === 'document' || candidate.kind === 'reply-paths-check')) {
         const marked = candidate as { remoteOutsideOk?: boolean; byDevice?: string };
         delete marked.remoteOutsideOk; delete marked.byDevice;
         if (origin.kind === 'remote') { marked.remoteOutsideOk = remoteHost?.outsideFilesEnabled === true; marked.byDevice = origin.deviceId; }

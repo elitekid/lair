@@ -1226,6 +1226,9 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.file-favorites': {
     doc: '이 대화와 공유 프로젝트의 파일 즐겨찾기를 읽는다.',
   },
+  'request.reply-paths-check': {
+    doc: '답에 적힌 경로 가운데 눌러서 열리는 것을 확인한다.',
+  },
   'request.first-run': {
     doc: 'engine: 1단계에서 고른 엔진.',
   },
