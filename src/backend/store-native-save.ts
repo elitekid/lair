@@ -597,16 +597,14 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   let existing: Outcome | undefined;
   try { existing = archivedOutcome(db, readFileSync(path, 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  if (existing) {
-    if (!keepsResult(existing.turn, outcome.turn, sameOutcome(db, existing, outcome))) {
-      throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
-    }
-  } else {
-    // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn.
-    const kept = finishedTurn(db, session.id, turn.id);
-    if (kept && !keepsResult(kept, outcome.turn, sameOutcome(db, resultOf(kept), resultOf(outcome.turn)))) {
-      throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
-    }
+  // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn. A file can still
+  // be there, and then only the stored answer and usage decide: a matching file says nothing about them.
+  const kept = finishedTurn(db, session.id, turn.id);
+  if ((existing && !keepsResult(existing.turn, outcome.turn, sameOutcome(db, existing, outcome)))
+    || (kept && !keepsResult(kept, outcome.turn, !!existing || sameOutcome(db, resultOf(kept), resultOf(outcome.turn))))) {
+    throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
+  }
+  if (!existing) {
     // Retain failed temporary files as evidence. Use a different name for the next retry.
     const temporary = `${path}.${randomUUID()}.pending`;
     const fd = openSync(temporary, 'wx', 0o600);
