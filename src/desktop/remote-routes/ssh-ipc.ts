@@ -4,6 +4,7 @@
  */
 import { shell } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { hostname, homedir } from 'node:os';
 import { join } from 'node:path';
@@ -157,8 +158,8 @@ export async function collectSshLinkInfo(): Promise<{ routes: Array<{ user: stri
   return { routes: addresses.map(host => ({ user, host, port: 22 })), hostKey };
 }
 
-/** The same size rule as the native reader, for a link to a name only Node can open. */
-async function readThroughNode(path: string): Promise<string> {
+/** A linked config, under the same size rule as the native reader. */
+async function readLinked(path: string): Promise<string> {
   const file = await open(path, 'r');
   try {
     const stat = await file.stat();
@@ -171,8 +172,11 @@ export async function sshCandidates(): Promise<SshRoute[]> {
   if (process.env.LAIR_OPT_DIST) return [];
   try {
     const path = join(homedir(), '.ssh', 'config');
-    let found = await processes().sshConfigFile(path);
-    if (found === '?') found = processes().sshConfigText(await readThroughNode(path));
+    // The native reader does not follow a link, and a link may name something only Node can open.
+    // Ask before reading, so a linked file does not cost a native round trip first.
+    const found = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()
+      ? processes().sshConfigText(await readLinked(path))
+      : await processes().sshConfigFile(path);
     const rows = found.split('\n');
     const routes: SshRoute[] = [];
     for (let i = 0; i + 2 < rows.length && routes.length < 100; i += 3) {
