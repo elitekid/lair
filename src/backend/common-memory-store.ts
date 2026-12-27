@@ -100,8 +100,9 @@ export class CommonMemoryTables {
   revision(id: string, rev: number): MemoryRevisionRow {
     return autoCall(this.db, 'saRevision', { id, rev });
   }
-  /** revision for a whole list in one query, in the order asked. */
+  /** revision for a whole list in one query, in the order asked. One query per row is cheaper below two rows. */
   revisions(items: ReadonlyArray<{ id: string; rev: number }>): MemoryRevisionRow[] {
+    if (items.length < 2) return items.map(({ id, rev }) => this.revision(id, rev));
     return autoCall(this.db, 'saRevisions', { items: items.map(({ id, rev }) => ({ id, rev })) });
   }
   /** Save shared rules in one transaction. adopt also clears the rules an older version kept in settings. */
