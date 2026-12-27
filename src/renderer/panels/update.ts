@@ -182,7 +182,8 @@ function updateLine(status: UpdateStatus): UpdateLine {
       return {
         text: status.available.linkReason === 'sandbox'
           ? spText('settingsPanels.update.line.savedSandbox', { version: status.available.version, file })
-          : spText('settingsPanels.update.line.savedDeb', { version: status.available.version, path: shellQuote(`./${file}`) }),
+          : spText(status.available.linkReason === 'rpm' ? 'settingsPanels.update.line.savedRpm' : 'settingsPanels.update.line.savedDeb',
+            { version: status.available.version, path: shellQuote(`./${file}`) }),
         tone: 'ok', button: 'folder',
       };
     }

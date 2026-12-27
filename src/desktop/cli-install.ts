@@ -9,6 +9,7 @@ import { app } from 'electron';
 import { systemPowerShellPath } from '../backend/windows-system';
 import { CLI_DATA_DIR_ENV, CLI_LINK_REGISTER_ARGS } from '../shared/cli-door';
 import type { CliDoorStatus, CliInstallStatus, LinkHandlerStatus } from '../shared/cli-bridge';
+import { appExecutable, appImagePath } from './app-executable';
 import { DESKTOP_FILE } from './capture-overlay';
 import type { IpcRegister } from './ipc-register';
 import { launch } from './single-instance';
@@ -19,10 +20,10 @@ const SCHEME = 'lair';
 const MIME = 'x-scheme-handler/lair';
 /** Share Windows registration arguments with single-instance.ts registerLinkHandlerIfMissing so isDefaultProtocolClient matches. */
 const WINDOWS_LINK_ARGS = [...CLI_LINK_REGISTER_ARGS];
-const DEB_LINK = `/usr/bin/${COMMAND}`;
-const DEB_DESKTOP = `/usr/share/applications/${DESKTOP_FILE}`;
+const PACKAGE_LINK = `/usr/bin/${COMMAND}`;
+const PACKAGE_DESKTOP = `/usr/share/applications/${DESKTOP_FILE}`;
 const TOOL_TIMEOUT_MS = 15_000;
-/** For .desktop lookup and tar.gz registration use absolute $XDG_DATA_HOME or fall back to ~/.local/share. */
+/** For .desktop lookup and user registration use absolute $XDG_DATA_HOME or fall back to ~/.local/share. */
 function userDataHome(): string {
   const given = process.env.XDG_DATA_HOME;
   return given && isAbsolute(given) ? given : join(homedir(), '.local', 'share');
@@ -85,7 +86,7 @@ async function unixStatus(): Promise<CliInstallStatus> {
   const link = localLink();
   const kind = await linkKind(link).catch(() => 'other' as const);
   if (kind === 'ours') return { state: 'installed', path: link, onPath: localBinOnPath() };
-  if (process.platform === 'linux' && (await linkKind(DEB_LINK).catch(() => 'other' as const)) === 'ours') return { state: 'package', path: DEB_LINK, onPath: true };
+  if (process.platform === 'linux' && (await linkKind(PACKAGE_LINK).catch(() => 'other' as const)) === 'ours') return { state: 'package', path: PACKAGE_LINK, onPath: true };
   if (kind === 'other') return { state: 'other', path: link, reason: 'other-owner' };
   return { state: 'missing', path: link, onPath: localBinOnPath() };
 }
@@ -226,7 +227,7 @@ const supported = (): boolean => process.platform === 'darwin' || process.platfo
 
 export function cliInstallStatus(): Promise<CliInstallStatus> {
   return exclusive(async () => {
-    if (!supported()) return { state: 'unsupported' };
+    if (!supported() || appImagePath()) return { state: 'unsupported' };
     if (devRun()) return { state: 'dev', reason: 'dev-run' };
     return process.platform === 'win32' ? windowsStatus() : unixStatus();
   });
@@ -234,7 +235,7 @@ export function cliInstallStatus(): Promise<CliInstallStatus> {
 
 export function cliInstall(): Promise<CliInstallStatus> {
   return exclusive(async () => {
-    if (!supported()) return { state: 'unsupported' };
+    if (!supported() || appImagePath()) return { state: 'unsupported' };
     if (devRun()) return { state: 'dev', reason: 'dev-run' };
     return process.platform === 'win32' ? windowsChange('add') : unixInstall();
   });
@@ -242,7 +243,7 @@ export function cliInstall(): Promise<CliInstallStatus> {
 
 export function cliUninstall(): Promise<CliInstallStatus> {
   return exclusive(async () => {
-    if (!supported()) return { state: 'unsupported' };
+    if (!supported() || appImagePath()) return { state: 'unsupported' };
     if (devRun()) return { state: 'dev', reason: 'dev-run' };
     return process.platform === 'win32' ? windowsChange('remove') : unixUninstall();
   });
@@ -289,7 +290,7 @@ async function desktopExecFirst(name: string): Promise<string | null> {
 async function desktopPointsAtMe(name: string): Promise<boolean> {
   const exec = await desktopExecFirst(name);
   if (exec === null) return false;
-  const [a, b] = await Promise.all([realpath(exec).catch(() => null), realpath(process.execPath).catch(() => null)]);
+  const [a, b] = await Promise.all([realpath(exec).catch(() => null), realpath(appExecutable()).catch(() => null)]);
   return a !== null && a === b;
 }
 
@@ -312,26 +313,26 @@ async function linkHandlerStatus(): Promise<LinkHandlerStatus> {
   return { isDefault: false, canSet: false, reason: 'unsupported' };
 }
 
-/** Check whether the .deb package's .desktop points to this executable to distinguish tar.gz installations. */
-async function debInstalled(): Promise<boolean> {
-  try { return (await readFile(DEB_DESKTOP, 'utf8')).includes(process.execPath); } catch { return false; }
+/** Check whether the system .desktop belongs to this deb or rpm installation. */
+async function packageInstalled(): Promise<boolean> {
+  try { return (await readFile(PACKAGE_DESKTOP, 'utf8')).includes(appExecutable()); } catch { return false; }
 }
 
-/** Match the .deb desktop_entry name and icon in scripts/package-linux-preview.py. Use the absolute executable path for Exec. */
+/** Match the package desktop_entry name and icon in scripts/package-linux-preview.py. Use the absolute executable path for Exec. */
 function desktopEntry(exec: string): string {
   return ['[Desktop Entry]', 'Type=Application', 'Name=Lair', `Exec=${exec} ${CLI_LINK_REGISTER_ARGS.join(' ')} %u`, 'Icon=lair', 'Terminal=false',
     'Categories=Development;Utility;', `MimeType=${MIME};`, ''].join('\n');
 }
 
 /**
- * After migration from .tar.gz to .deb, remove a user handler .desktop pointing to a missing old executable.
+ * After migration to a system package, remove a user handler .desktop pointing to a missing old executable.
  * It shadows the same name in /usr/share and breaks lair:// and app menus. Preserve entries for other existing installations.
  */
 async function linuxDropStaleHandler(): Promise<void> {
-  if (process.platform !== 'linux' || devRun() || !await debInstalled()) return;
+  if (process.platform !== 'linux' || devRun() || !await packageInstalled()) return;
   const dir = join(userDataHome(), 'applications');
   const exec = await desktopExecFirst(DESKTOP_FILE);
-  if (exec === null || exec === process.execPath || !isAbsolute(exec)) return;
+  if (exec === null || exec === appExecutable() || !isAbsolute(exec)) return;
   // Handle only unescaped tokens in our writer's format. Unresolved escapes could cause stat and deletion against the wrong path.
   const token = execToken(exec);
   if (token === null) return;
@@ -346,13 +347,13 @@ async function linuxDropStaleHandler(): Promise<void> {
 }
 
 async function linuxSetHandler(): Promise<boolean> {
-  if (await debInstalled()) {
+  if (await packageInstalled()) {
     // Use Electron registration only when the app desktop name matches the package .desktop because xdg-settings uses CHROME_DESKTOP.
     if (process.env.CHROME_DESKTOP === DESKTOP_FILE && app.setAsDefaultProtocolClient(SCHEME)) return true;
     await run('xdg-mime', ['default', DESKTOP_FILE, MIME]);
     return true;
   }
-  const exec = execToken(process.execPath);
+  const exec = execToken(appExecutable());
   if (exec === null) return false;
   const dir = join(userDataHome(), 'applications');
   await mkdir(dir, { recursive: true });

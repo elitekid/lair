@@ -65,6 +65,9 @@ check_install() {
                 esac
             done
         fi
+        if command -v rpm >/dev/null 2>&1 && rpm -q lair >/dev/null 2>&1; then
+            fail "lair 패키지가 이미 있습니다. 갱신은 Lair에서 확인하세요."
+        fi
         process='lair|lair-preview'
     fi
     require pgrep
@@ -187,9 +190,13 @@ try:
     if result.returncode:
         sys.exit("Lair 배포 서명 검증에 실패했습니다. Ed25519를 지원하는 OpenSSL 3이 필요합니다.")
 
-    asset = json.loads(payload)["assets"][key]
+    assets = json.loads(payload)["assets"]
+    # A verified feed without an .rpm: status 3 makes the caller use the .tar.gz.
+    if key.endswith("-rpm") and key not in assets:
+        sys.exit(3)
+    asset = assets[key]
     url, digest = asset["url"], asset["sha256"]
-    suffix = ".deb" if key.endswith("-deb") else ".tar.gz"
+    suffix = ".deb" if key.endswith("-deb") else ".rpm" if key.endswith("-rpm") else ".tar.gz"
     if not re.fullmatch(r"https://updates\.lair\.one/[A-Za-z0-9._~+%/-]+", url) or not url.endswith(suffix):
         sys.exit("Lair 설치 파일 주소가 잘못되었습니다.")
     if not re.fullmatch("[0-9a-fA-F]{64}", digest):
@@ -228,9 +235,42 @@ install_linux() {
             file=$tmp/lair.deb
             destination=/opt/lair
         fi
+    elif [ -z "${LAIR_INSTALL_DIR:-}" ] && [ ! -f /etc/debian_version ] && command -v rpm >/dev/null 2>&1 &&
+        # Image-based systems keep /usr read-only for dnf and zypper.
+        [ ! -e /run/ostree-booted ] && ! command -v transactional-update >/dev/null 2>&1; then
+        if command -v dnf >/dev/null 2>&1; then
+            # The file is checked against the signed feed below, so it needs no GPG signature.
+            # Only the local file is exempt; dependencies from repositories stay signature checked.
+            set -- dnf install -y --setopt=localpkg_gpgcheck=0 "$tmp/lair.rpm"
+        elif command -v zypper >/dev/null 2>&1; then
+            set -- zypper --non-interactive install --allow-unsigned-rpm "$tmp/lair.rpm"
+        fi
+        if [ "$#" -gt 0 ] && [ "$(id -u)" != 0 ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -l "$@" >/dev/null; then
+                set -- sudo "$@"
+            else
+                printf '%s\n' '패키지 설치 권한이 없어 사용자 폴더에 설치합니다.'
+                set --
+            fi
+        fi
+        if [ "$#" -gt 0 ]; then
+            key=$key-rpm
+            file=$tmp/lair.rpm
+            destination=/opt/lair
+        fi
     fi
     download "$base/lair.json" "$tmp/feed"
-    linux_asset "$key" > "$tmp/asset"
+    if linux_asset "$key" > "$tmp/asset"; then
+        :
+    else
+        [ "$?" -eq 3 ] || exit 1
+        printf '%s\n' '이번 판에는 rpm 패키지가 없어 사용자 폴더에 설치합니다.'
+        set --
+        key=linux-$arch
+        file=$tmp/lair.tar.gz
+        destination=$parent/lair
+        linux_asset "$key" > "$tmp/asset"
+    fi
     read -r url expected < "$tmp/asset"
     download "$url" "$file"
     digest=$(sha256sum < "$file")

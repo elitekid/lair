@@ -20,7 +20,7 @@ export interface CurrentSigning {
 }
 
 export interface VerifyResult {
-  /** SHA-256 of package-manifest.json itself. */
+  /** SHA-256 of package-manifest.json or the entire AppImage. */
   manifestSha256: string;
   team?: string;
   bundleId?: string;
@@ -28,6 +28,21 @@ export interface VerifyResult {
   windowsPublisher?: string;
   /** Linux chrome-sandbox states are none without setuid root, carry for identical contents and mismatch for changed or missing replacements. */
   linuxSandbox?: 'none' | 'carry' | 'mismatch';
+}
+
+/** The signed feed authenticates the whole file. Check for a type 2 AppImage before offering to apply it. */
+export async function verifyAppImage(stagedApp: string, asset: UpdateAsset): Promise<VerifyResult> {
+  const file = await realFs.promises.open(stagedApp, 'r');
+  try {
+    const header = Buffer.alloc(11);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length || header.readUInt32BE(0) !== 0x7f454c46 ||
+        header[8] !== 0x41 || header[9] !== 0x49 || header[10] !== 2) {
+      throw new Error(t('desktopSystem.update.appImageUnsupported'));
+    }
+    await file.chmod(0o755);
+    return { manifestSha256: asset.sha256, executable: asset.executable };
+  } finally { await file.close(); }
 }
 
 /** If installed chrome-sandbox is setuid root on Linux, compare its contents with the new build. */

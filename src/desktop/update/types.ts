@@ -9,7 +9,7 @@ export const FEED_FILE_NAME = 'lair-update-preview.json';
 
 /** Desktop asset keys for in-app replacement, defined in asset-keys.ts. */
 export type UpdatePlatform = typeof DESKTOP_ASSET_KEYS[number];
-/** Link-only asset keys (Linux .deb), defined in asset-keys.ts. */
+/** Link-only asset keys (Linux .deb and .rpm), defined in asset-keys.ts. */
 export type LinkAssetKey = typeof LINK_ASSET_KEYS[number];
 
 /** Server package keys separate from desktop UpdatePlatform. Include darwin-arm64 for Apple Silicon Mac checks. */
@@ -73,23 +73,23 @@ export interface UpdateJob {
   jobId: string;
   stage: JobStage;
   platform: UpdatePlatform;
-  /** Resolved installation path (macOS .app or Windows executable directory). */
+  /** Resolved installation directory or AppImage file. */
   installPath: string;
   fromBuild: string;
   fromRelease: number;
   toBuild: string;
   toRelease: number;
-  /** Downloaded ZIP or Linux .tar.gz. */
+  /** Download path before extraction or moving the AppImage into staging. */
   zipPath: string;
   /** Hidden staging directory beside the installation (.lair-update-<job ID>). */
   stagingDir: string;
-  /** Staged new app (macOS .app or Windows app directory). */
+  /** Staged app directory or AppImage file. */
   stagedApp: string;
   /** Previous build after swap (.lair-previous/<name>). */
   previousPath: string;
   /** Failed new build during rollback (.lair-failed-<job ID>/<name>). */
   failedPath: string;
-  /** Verified SHA-256 of package-manifest.json for the helper to recheck immediately before installation. */
+  /** Verified SHA-256 of package-manifest.json or the entire AppImage for the helper to recheck before installation. */
   manifestSha256: string;
   /** Current macOS team ID and bundle identifier for helper revalidation. */
   team?: string;

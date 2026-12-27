@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package Linux desktop development builds (.deb and .tar.gz for x64 and arm64) manually with a verified Electron runtime.
-Build the .deb ar and tar archives with the Python standard library on Macs without dpkg-deb. Skip Linux execution and signing."""
+Build the .deb ar and tar archives with the Python standard library on Macs without dpkg-deb. Skip Linux execution and signing.
+--rpm (needs rpmbuild and bsdtar) and --appimage (needs mksquashfs and unsquashfs) are opt-in extra formats."""
 
 import argparse
 import gzip
@@ -8,11 +9,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +29,8 @@ _spec = importlib.util.spec_from_file_location("windows_preview", ROOT / "script
 common = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(common)
 
-ARCHES = {"x64": {"deb": "amd64", "machine": 62, "name": "x86-64"}, "arm64": {"deb": "arm64", "machine": 183, "name": "AArch64"}}
+ARCHES = {"x64": {"deb": "amd64", "rpm": "x86_64", "machine": 62, "name": "x86-64"},
+          "arm64": {"deb": "arm64", "rpm": "aarch64", "machine": 183, "name": "AArch64"}}
 PACKAGE = "lair"
 INSTALL_DIR = "/opt/lair"
 # The new .deb takes over the 0.4.x name via Replaces, Conflicts and Provides. Keep the old executable path as a symlink for autostart entries.
@@ -38,12 +43,27 @@ CLI_SHELL_PATH = f"{INSTALL_DIR}/resources/bin/{CLI_COMMAND}"
 DESKTOP_FILE = json.loads((ROOT / "src/shared/app-identity.json").read_text(encoding="utf-8"))["appId"] + ".desktop"  # The Wayland shortcuts portal requires a match with desktopName in src/desktop/main.ts.
 DEPENDS = "libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, xdg-utils"
 MAINTAINER = "Lair <noreply@example.invalid>"
-SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 없음, "
+SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppImage). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 없음, "
          ".tar.gz 는 앱 안 갱신(설치 폴더의 부모에 쓸 수 있을 때, chrome-sandbox 가 root 4755 면 Electron 판이 같은 새 판만), "
-         ".deb 는 새 판 알림과 받기 링크만(sudo apt install 로 다시 설치), "
+         "AppImage 는 앱 안 갱신(AppImage 파일 교체), "
+         ".deb·.rpm 은 새 판 알림과 받기 링크만(패키지 관리자로 다시 설치), "
          "원격 입력은 X11 세션만(Wayland 는 확인하지 않음).")
-# Only .deb packages carry this marker to show just a download link for updates. It sits outside resources/app and does not affect app_sha256.
+# Only .deb and .rpm packages carry this marker to show just a download link for updates. It sits outside resources/app and does not affect app_sha256.
 INSTALL_KIND = "resources/install-kind"
+# Capabilities are sonames so the same .rpm resolves on Fedora, RHEL and openSUSE, whose package names differ.
+RPM_REQUIRES = ("libgtk-3.so.0()(64bit)", "libnss3.so()(64bit)", "libasound.so.2()(64bit)", "libgbm.so.1()(64bit)",
+                "libXss.so.1()(64bit)", "libXtst.so.6()(64bit)", "libnotify.so.4()(64bit)", "/usr/bin/xdg-open")
+# bsdtar reads .rpm files. It is the system tar on macOS.
+BSDTAR = "/usr/bin/tar" if sys.platform == "darwin" else "bsdtar"
+# Official static type2 AppImage runtime, pinned by SHA-256.
+APPIMAGE_RUNTIME_VERSION = "20251108"
+APPIMAGE_RUNTIMES = {"x64": ("runtime-x86_64", "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"),
+                     "arm64": ("runtime-aarch64", "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444")}
+APPIMAGE_RUNTIME_REPOSITORY = "https://github.com/AppImage/type2-runtime"
+# Licences of the runtime and of the libraries it links statically (versions of the pinned release).
+APPIMAGE_RUNTIME_NOTICE = "APPIMAGE-RUNTIME-NOTICE.txt"
+# info.json platform suffix per output format, read by make-update-feed.mjs.
+PLATFORM_SUFFIXES = {"tar.gz": "", "deb": "-deb", "rpm": "-rpm", "AppImage": "-appimage"}
 ELECTRON_PLATFORMS = "https://github.com/electron/electron/blob/v{version}/README.md#platform-support"
 # Always set executable bits on these files in case the runtime ZIP lost them.
 EXECUTABLES = (PACKAGE, "chrome-sandbox", "chrome_crashpad_handler")
@@ -231,13 +251,13 @@ def icon_files():
     return found
 
 
-def desktop_entry(description=None):
+def desktop_entry(description=None, command=f"{INSTALL_DIR}/{PACKAGE}"):
     # For lair://, Exec uses the absolute install path plus --lair-link -- %u. Treat the first argument after -- as the URL
     # to prevent links from injecting app arguments. Menu launches leave %u empty, passing only "--lair-link --".
     return ("[Desktop Entry]\nType=Application\nName=Lair\n"
             f"Comment={description or 'Desktop app for AI coding agents'}\n"
             + ("" if description else "Comment[ko]=AI 코딩 에이전트용 데스크톱 앱\n") +
-            f"Exec={INSTALL_DIR}/{PACKAGE} --lair-link -- %u\nIcon={PACKAGE}\nTerminal=false\nCategories=Development;Utility;\n"
+            f"Exec={command} --lair-link -- %u\nIcon={PACKAGE}\nTerminal=false\nCategories=Development;Utility;\n"
             "MimeType=x-scheme-handler/lair;\n")
 
 
@@ -289,10 +309,10 @@ def readme_text(version, electron, runtime, arch, top):
     return (
         f"Lair Linux {arch}\n\n"
         "지원 범위\n"
-        f"- Linux {arch} (glibc). x64 .tar.gz 를 Ubuntu 24.04(GNOME, X11)에서 실행해 확인했습니다. arm64, .deb 설치, 다른 배포판은 실행 확인을 하지 않았습니다. 지원 운영체제 범위(앱 실행 환경 {electron} 기준): {platforms}\n"
+        f"- Linux {arch} (glibc). x64 .tar.gz 를 Ubuntu 24.04(GNOME, X11)에서 실행해 확인했습니다. AppImage(Ubuntu 24.04)와 .rpm(Rocky Linux 9·Fedora 43 컨테이너)은 가상 화면에서 실행해 확인했습니다. 그 밖의 설치 형식·CPU·배포판의 데스크톱 화면은 확인하지 않았습니다. 지원 운영체제 범위(앱 실행 환경 {electron} 기준): {platforms}\n"
         f"- 엔진: 아래 중 하나 이상을 이 컴퓨터에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n"
         "- 음성 입력은 없습니다(Linux 용 음성 인식 부품이 없습니다).\n"
-        "- 갱신: .tar.gz 는 앱 안에서 새 판을 받아 바꿔 끼우고, .deb 는 앱이 새 판을 알리고 받기 링크를 보여 줍니다(아래 갱신 절).\n"
+        "- 갱신: .tar.gz 와 AppImage 는 앱 안에서 새 판을 받아 바꿔 끼우고, .deb 와 .rpm 은 앱이 새 판을 알리고 받기 링크를 보여 줍니다(아래 설치·갱신 절).\n"
         "- 원격 입력(원격 화면 조작)은 X11 세션에서만 됩니다. Wayland 는 확인하지 않아서 Wayland 에서는 보기만 됩니다.\n\n"
         "무결성 확인\n"
         "- 내려받은 주소 끝에 .sha256 을 붙인 주소에 같은 이름의 확인 파일이 있습니다.\n"
@@ -308,6 +328,16 @@ def readme_text(version, electron, runtime, arch, top):
         "  앱은 시스템 보안 설정을 바꾸지 않습니다. 전역 제한 해제(sysctl)는 권하지 않습니다. 이것은 chrome-sandbox(앱 화면 격리)와 별개입니다.\n"
         "- 터미널 명령: /usr/bin/lair 가 설치됩니다. lair --help 로 사용법을 보세요. lair:// 링크 처리기도 이 .deb 의 .desktop 으로 등록됩니다.\n"
         f"- 제거: sudo apt remove {PACKAGE} (기록은 사용자 폴더에 남습니다)\n\n"
+        "설치(.rpm, Fedora·RHEL·openSUSE 계열)\n"
+        f"- sudo dnf install ./{PACKAGE}-<버전>-1.<x86_64|aarch64>.rpm  (openSUSE: sudo zypper install --allow-unsigned-rpm ./<파일 이름>)\n"
+        "- 꾸러미에 GPG 서명이 없으니 설치 전에 해시를 확인하세요. 실제 배포판에서 설치·실행을 확인하지 않았습니다.\n"
+        f"- {INSTALL_DIR} 에 설치되고 /usr/bin/lair 명령이 생깁니다.\n"
+        "- 갱신: 앱이 새 판을 알리고 받기 링크를 보여 줍니다. 받은 파일의 해시를 확인하고, 앱을 끈 뒤 위 설치 명령으로 다시 설치하세요.\n"
+        f"- 제거: sudo dnf remove {PACKAGE}  (openSUSE: sudo zypper remove {PACKAGE})\n\n"
+        "설치(AppImage)\n"
+        "- chmod +x Lair-linux-<x64|arm64>.AppImage 를 한 뒤 그 파일을 실행합니다. 설치 과정이 없고 lair 터미널 명령은 생기지 않습니다. 실행에는 FUSE(fusermount)가 필요합니다.\n"
+        "- 권한 없는 사용자 네임스페이스가 필요합니다. 커널이나 AppArmor 가 막으면(Ubuntu 24.04 기본 설정 등) 시작하지 않으니 Ubuntu 에서는 .deb 를 쓰세요.\n"
+        "- 갱신: 앱 안에서 새 판을 받아 이 파일을 바꿉니다. 제거: 파일을 지웁니다. 실제 배포판에서 확인하지 않았습니다.\n\n"
         "설치(.tar.gz, 배포판 무관)\n"
         f"1. 원하는 곳에 풉니다: tar -xzf <파일 이름>  (폴더 {top}/)\n"
         "2. 사용자 네임스페이스를 막는 배포판(Ubuntu 24.04 등)에서는 chrome-sandbox 가 root 소유 4755 여야 샌드박스가 섭니다. 1단계에서 푼 곳(폴더 안이 아니라 그 바깥)에서 한 번 실행하세요:\n"
@@ -336,10 +366,10 @@ def readme_text(version, electron, runtime, arch, top):
         "\n----------------------------------------------------------------\n\n"
         f"Lair Linux {arch}\n\n"
         "Supported\n"
-        f"- Linux {arch} (glibc). The x64 .tar.gz was run and checked on Ubuntu 24.04 (GNOME, X11). arm64, .deb installs, and other distributions have not been run and checked. Supported OS range (app runtime {electron}): {platforms}\n"
+        f"- Linux {arch} (glibc). The x64 .tar.gz was run and checked on Ubuntu 24.04 (GNOME, X11). The AppImage (Ubuntu 24.04) and the .rpm (Rocky Linux 9 and Fedora 43 containers) were run on a virtual display. Other install formats, CPUs and distribution desktops have not been checked. Supported OS range (app runtime {electron}): {platforms}\n"
         f"- Engines: install and sign in to at least one of these on this computer: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n"
         "- Voice input is not available (there is no speech recognition component for Linux).\n"
-        "- Updates: the .tar.gz build downloads and swaps in new versions inside the app; the .deb build shows new versions with a download link (see Updates below).\n"
+        "- Updates: the .tar.gz and AppImage builds download and swap in new versions inside the app; the .deb and .rpm builds show new versions with a download link (see the install and update sections below).\n"
         "- Remote input (controlling the remote screen) works only in X11 sessions. Wayland has not been checked, so Wayland sessions are view-only.\n\n"
         "Verify the download\n"
         "- The checksum file has the same address as the download with .sha256 added.\n"
@@ -355,6 +385,16 @@ def readme_text(version, electron, runtime, arch, top):
         "  The app does not change system security settings. Lifting the restriction globally (sysctl) is not recommended. This is separate from chrome-sandbox (app screen isolation).\n"
         "- Terminal command: /usr/bin/lair is installed. Run lair --help for usage. The lair:// link handler is also registered by this .deb's .desktop file.\n"
         f"- Remove: sudo apt remove {PACKAGE} (records stay in your user folder)\n\n"
+        "Install (.rpm, Fedora, RHEL and openSUSE family)\n"
+        f"- sudo dnf install ./{PACKAGE}-<version>-1.<x86_64|aarch64>.rpm  (openSUSE: sudo zypper install --allow-unsigned-rpm ./<file name>)\n"
+        "- The package has no GPG signature, so verify its hash before installing. It has not been installed or run on a real distribution.\n"
+        f"- It installs to {INSTALL_DIR} and adds the /usr/bin/lair command.\n"
+        "- Update: the app announces the new version and shows a download link. Verify the downloaded file's hash, quit the app, and reinstall with the install command above.\n"
+        f"- Remove: sudo dnf remove {PACKAGE}  (openSUSE: sudo zypper remove {PACKAGE})\n\n"
+        "Install (AppImage)\n"
+        "- Run chmod +x Lair-linux-<x64|arm64>.AppImage and then run that file. There is no install step and no lair terminal command. Running it needs FUSE (fusermount).\n"
+        "- It needs unprivileged user namespaces. If the kernel or AppArmor forbids them (the Ubuntu 24.04 default, for example), it does not start; on Ubuntu use the .deb.\n"
+        "- Update: the app downloads the new version and replaces this file. Remove: delete the file. It has not been checked on a real distribution.\n\n"
         "Install (.tar.gz, any distribution)\n"
         f"1. Extract it where you want: tar -xzf <file name>  (folder {top}/)\n"
         "2. On distributions that restrict user namespaces (Ubuntu 24.04 and others), chrome-sandbox must be root-owned 4755 for the sandbox to start. Run once from where you extracted in step 1 (outside the folder, not inside it):\n"
@@ -512,6 +552,234 @@ def verify_deb(path, arch, package_version, staged_files, rows, natives):
         common.fail(".deb 다시 읽기 검사 실패:\n" + "\n".join(f"- {item}" for item in problems[:20]))
 
 
+# ---------------------------------------------------------------------------
+# Optional formats: .rpm and AppImage
+# ---------------------------------------------------------------------------
+
+def run_tool(command, env=None):
+    result = subprocess.run(command, capture_output=True, text=True, errors="replace", env=env)
+    if result.returncode != 0:
+        common.fail(f"{Path(command[0]).name} 실패(종료 코드 {result.returncode}):\n{(result.stderr or result.stdout).strip()[-3000:]}")
+    return result.stdout
+
+
+def require_tools(rpm, appimage):
+    needed = ([("rpmbuild", "brew install rpm"), (BSDTAR, "bsdtar 설치")] if rpm else []) \
+        + ([("mksquashfs", "brew install squashfs"), ("unsquashfs", "brew install squashfs")] if appimage else [])
+    missing = [f"- {tool} ({hint})" for tool, hint in needed if shutil.which(tool) is None]
+    if missing:
+        common.fail("필요한 도구가 없어. 설치한 뒤 다시 실행해 줘:\n" + "\n".join(missing))
+
+
+def rpm_path(path):
+    """Quote a %files path. Reject characters that rpm would read as quoting or glob syntax."""
+    if any(char in '"\\*?[]{}' or ord(char) < 32 for char in path):
+        common.fail(f"rpm %files 에 적을 수 없는 파일 이름이야: {path!r}")
+    return '"' + path.replace("%", "%%") + '"'
+
+
+def rpm_spec_text(payload, items, package_version, maintainer, description, homepage):
+    def owned(path, mode, directory=False):
+        return ("%dir " if directory else "") + f"%attr({mode:04o},root,root) {rpm_path(path)}"
+
+    files = ["%defattr(-,root,root,-)", owned(INSTALL_DIR, 0o755, True)]
+    for relative, _path, kind, mode in items:
+        # There is no postinst step for .rpm: the package itself records the setuid bit.
+        files.append(owned(f"{INSTALL_DIR}/{relative}", 0o4755 if relative == "chrome-sandbox" else mode, kind == "dir"))
+    files.append(owned(f"{INSTALL_DIR}/{INSTALL_KIND}", 0o644))
+    files.append(rpm_path(f"/usr/bin/{CLI_COMMAND}"))
+    files.append(owned(f"/usr/share/applications/{DESKTOP_FILE}", 0o644))
+    files += [owned(f"/usr/share/icons/hicolor/{size}x{size}/apps/{PACKAGE}.png", 0o644) for size, _ in icon_files()]
+    refresh = ("command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :\n"
+               "command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || :\n"
+               "exit 0\n")
+    escape = lambda text: text.replace("%", "%%")
+    summary = description or "Desktop app for AI coding agents"
+    return (
+        # Ship the runtime bytes as they are: no stripping, brp scripts, build-id links or debug packages.
+        "%global debug_package %{nil}\n%global __os_install_post %{nil}\n%global __arch_install_post %{nil}\n"
+        "%global _build_id_links none\n\n"
+        f"Name: {PACKAGE}\nVersion: {package_version}\nRelease: 1\nSummary: {escape(summary)}\nLicense: Apache-2.0\n"
+        + (f"URL: {escape(homepage)}\n" if homepage else "")
+        + (f"Packager: {escape(maintainer)}\n" if maintainer else "")
+        + "AutoReqProv: no\n"
+        + "".join(f"Requires: {capability}\n" for capability in RPM_REQUIRES)
+        + "Recommends: bubblewrap\n\n"
+        "%description\nLair runs AI coding engines installed on this computer:\n"
+        + escape("".join(line[1:] for line in engine_description_lines().splitlines(keepends=True)))
+        + "The app shows new versions with a download link. Voice input is not\n"
+        "available, and remote input works only in X11 sessions.\n\n"
+        f'%install\nmkdir -p "%{{buildroot}}"\ncp -a {rpm_path(str(payload) + "/.")} "%{{buildroot}}/"\n\n'
+        f"%post\n{refresh}\n%postun\n{refresh}\n"
+        "%files\n" + "\n".join(files) + "\n"
+    )
+
+
+def build_rpm(path, arch, run_directory, stage, items, package_version, args):
+    work = run_directory / f"rpmbuild-{arch}"
+    # rpmbuild does not handle whitespace in its build paths. TMPDIR can contain it too, so fall back to /tmp.
+    if re.search(r"\s", str(work)):
+        work = Path(tempfile.mkdtemp(prefix="lair-rpm-", dir="/tmp"))
+    else:
+        work.mkdir()
+    try:
+        payload = work / "payload"
+        shutil.copytree(stage, payload / INSTALL_DIR.lstrip("/"))
+        (payload / INSTALL_DIR.lstrip("/") / INSTALL_KIND).write_bytes(b"rpm\n")
+        (payload / "usr" / "bin").mkdir(parents=True)
+        os.symlink(CLI_SHELL_PATH, payload / "usr" / "bin" / CLI_COMMAND)
+        applications = payload / "usr" / "share" / "applications"
+        applications.mkdir(parents=True)
+        (applications / DESKTOP_FILE).write_bytes(desktop_entry(args.description).encode("utf-8"))
+        for size, icon_path in icon_files():
+            icons = payload / "usr" / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps"
+            icons.mkdir(parents=True)
+            shutil.copyfile(icon_path, icons / f"{PACKAGE}.png")
+        spec = work / f"{PACKAGE}.spec"
+        common.write_new(spec, rpm_spec_text(payload, items, package_version, args.maintainer, args.description, args.homepage))
+        topdir = work / "top"
+        command = ["rpmbuild", "-bb", "--target", f"{ARCHES[arch]['rpm']}-linux"]
+        for macro in (f"_topdir {topdir}", f"_rpmdir {topdir / 'RPMS'}", "_rpmformat 4", "_binary_payload w9.gzdio",
+                      # Do not record this machine's host name in the package.
+                      "_buildhost localhost"):
+            command += ["--define", macro]
+        run_tool([*command, str(spec)])
+        built = sorted((topdir / "RPMS").rglob("*.rpm"))
+        if len(built) != 1:
+            common.fail(f"rpmbuild 결과가 하나가 아니야: {[item.name for item in built]}")
+        shutil.move(str(built[0]), str(path))
+    finally:
+        shutil.rmtree(work)
+
+
+def verify_rpm(path, natives, rows):
+    """Read the .rpm back with bsdtar: required files, modes, the CLI link and the install-kind marker."""
+    env = {**os.environ, "LC_ALL": "C"}
+    members = {}
+    for line in run_tool([BSDTAR, "-tvf", str(path)], env).splitlines():
+        parts = line.split(None, 8)
+        if len(parts) == 9:
+            name, _, link = parts[8].partition(" -> ")
+            members[name] = (parts[0], int(parts[4]), link)
+    problems = []
+    for relative in (PACKAGE, "chrome-sandbox", "chrome_crashpad_handler", f"resources/bin/{CLI_COMMAND}", INSTALL_KIND, *natives):
+        mode, size, _ = members.get(f".{INSTALL_DIR}/{relative}", ("", 0, ""))
+        if not mode.startswith("-") or not size:
+            problems.append(f"필수 파일이 없거나 비어 있어: {relative}")
+        elif relative in (PACKAGE, "chrome_crashpad_handler", f"resources/bin/{CLI_COMMAND}") and mode[3] != "x":
+            problems.append(f"실행 비트가 없어: {relative}")
+        elif relative == "chrome-sandbox" and mode != "-rwsr-xr-x":
+            problems.append(f"chrome-sandbox 권한이 4755 가 아니야: {mode}")
+    cli = members.get(f"./usr/bin/{CLI_COMMAND}", ("", 0, ""))
+    if not cli[0].startswith("l") or cli[2] != CLI_SHELL_PATH:
+        problems.append(f"./usr/bin/{CLI_COMMAND} 가 {CLI_SHELL_PATH} 로 가는 심볼릭 링크가 아니야")
+    if f"./usr/share/applications/{DESKTOP_FILE}" not in members:
+        problems.append(f"{DESKTOP_FILE} 이 없어")
+    if not problems and run_tool([BSDTAR, "-xOf", str(path), f".{INSTALL_DIR}/{INSTALL_KIND}"], env) != "rpm\n":
+        problems.append(f"{INSTALL_KIND} 내용이 \"rpm\" 이 아니야")
+    rows.append((path.name, f"필수 파일·권한·링크 다시 읽기 {'통과' if not problems else '실패'}", f"항목 {len(members)}개"))
+    if problems:
+        common.fail(".rpm 다시 읽기 검사 실패:\n" + "\n".join(f"- {item}" for item in problems[:20]))
+
+
+def elf_end(path):
+    """Return where the ELF file's section header table ends. The AppImage runtime looks for its squashfs there."""
+    with path.open("rb") as handle:
+        head = handle.read(64)
+    if len(head) != 64 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+        common.fail(f"64비트 리틀엔디언 ELF 가 아니야: {path.name}")
+    shoff = struct.unpack_from("<Q", head, 40)[0]
+    shentsize, shnum = struct.unpack_from("<HH", head, 58)
+    return shoff + shentsize * shnum
+
+
+def appimage_runtime(cache, arch):
+    name, expected = APPIMAGE_RUNTIMES[arch]
+    url = f"{APPIMAGE_RUNTIME_REPOSITORY}/releases/download/{APPIMAGE_RUNTIME_VERSION}/{name}"
+    path = cache / name
+    common.cached_download(url, path)
+    actual = common.digest(path)
+    if actual != expected:
+        common.fail(f"고정한 SHA-256과 AppImage 런타임이 달라 사용을 중단했어: {path}\n캐시를 자동으로 덮어쓰지 않았어.")
+    if elf_end(path) != path.stat().st_size:
+        common.fail(f"AppImage 런타임의 ELF 끝이 파일 크기와 달라: {path}")
+    return path, {"name": name, "version": APPIMAGE_RUNTIME_VERSION, "url": url, "sha256": actual,
+                  "bytes": path.stat().st_size, "license": "MIT, with statically linked libraries (libfuse LGPL-2.1)",
+                  "notice": APPIMAGE_RUNTIME_NOTICE, "source": APPIMAGE_RUNTIME_REPOSITORY}
+
+
+# Start only where Chromium can build its sandbox from user namespaces. An AppImage cannot carry a setuid chrome-sandbox,
+# and the app is never started with --no-sandbox on the user's behalf.
+APPRUN = """#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+if [ -z "${ELECTRON_RUN_AS_NODE:-}" ]; then
+    sandbox_off=
+    for argument do
+        [ "$argument" != --no-sandbox ] || sandbox_off=1
+    done
+    if [ -z "$sandbox_off" ] && command -v unshare >/dev/null 2>&1 && ! unshare -Ur true >/dev/null 2>&1; then
+        message='Lair 를 시작할 수 없습니다. 커널 또는 AppArmor 가 권한 없는 사용자 네임스페이스를 막아 샌드박스를 만들 수 없습니다. Ubuntu 에서는 .deb 를 설치해 주세요.
+Lair cannot start. The kernel or AppArmor forbids unprivileged user namespaces, so the sandbox cannot start. On Ubuntu, install the .deb.'
+        printf '%s\\n' "$message" >&2
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send Lair "$message" >/dev/null 2>&1
+        fi
+        exit 1
+    fi
+fi
+exec "$here/lair" "$@"
+"""
+
+
+def build_appimage(path, arch, run_directory, stage, manifest, runtime_path, runtime_info, description):
+    appdir = run_directory / f"appdir-{arch}"
+    shutil.copytree(stage, appdir)
+    (appdir / "AppRun").write_bytes(APPRUN.encode("utf-8"))
+    (appdir / "AppRun").chmod(0o755)
+    (appdir / f"{PACKAGE}.desktop").write_bytes(desktop_entry(description, PACKAGE).encode("utf-8"))
+    icon = dict(icon_files())[256]
+    for name in (f"{PACKAGE}.png", ".DirIcon"):
+        shutil.copyfile(icon, appdir / name)
+    shutil.copyfile(ROOT / "licenses/appimage-runtime-NOTICE.txt", appdir / APPIMAGE_RUNTIME_NOTICE)
+    (appdir / "package-manifest.json").unlink()
+    common.write_new(appdir / "package-manifest.json", common.json_text({**manifest, "appimage_runtime": runtime_info}))
+    appdir.chmod(0o755)
+    for _relative, entry, _kind, mode in entries(appdir):
+        entry.chmod(mode)
+    image = run_directory / f"appdir-{arch}.squashfs"
+    run_tool(["mksquashfs", str(appdir), str(image), "-root-owned", "-noappend", "-no-xattrs", "-comp", "zstd", "-no-progress"])
+    with path.open("xb") as output:
+        for part in (runtime_path, image):
+            with part.open("rb") as handle:
+                shutil.copyfileobj(handle, output, common.CHUNK)
+    path.chmod(0o755)
+    image.unlink()
+    shutil.rmtree(appdir)
+
+
+def verify_appimage(path, offset, natives, rows):
+    """Read the squashfs behind the runtime back with unsquashfs."""
+    listing = run_tool(["unsquashfs", "-o", str(offset), "-ll", str(path)], {**os.environ, "LC_ALL": "C"})
+    members = {}
+    for line in listing.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) == 6 and parts[5].startswith("squashfs-root/") and parts[2].isdigit():
+            members[parts[5].removeprefix("squashfs-root/")] = (parts[0], int(parts[2]))
+    problems = []
+    executables = ("AppRun", PACKAGE, "chrome_crashpad_handler", f"resources/bin/{CLI_COMMAND}")
+    for relative in (*executables, "chrome-sandbox", f"{PACKAGE}.desktop", f"{PACKAGE}.png", ".DirIcon", APPIMAGE_RUNTIME_NOTICE, "resources/app/build.json", *natives):
+        mode, size = members.get(relative, ("", 0))
+        if not mode.startswith("-") or not size:
+            problems.append(f"필수 파일이 없거나 비어 있어: {relative}")
+        elif relative in executables and mode[3] != "x":
+            problems.append(f"실행 비트가 없어: {relative}")
+    if INSTALL_KIND in members:
+        problems.append(f"{INSTALL_KIND} 가 있어(앱이 링크 모드가 돼)")
+    rows.append((path.name, f"squashfs 필수 파일·실행 비트 다시 읽기 {'통과' if not problems else '실패'}", f"항목 {len(members)}개"))
+    if problems:
+        common.fail("AppImage 다시 읽기 검사 실패:\n" + "\n".join(f"- {item}" for item in problems[:20]))
+
+
 def print_table(rows):
     print("확인표")
     for label, result, extra in rows:
@@ -601,10 +869,12 @@ def stage_app(arch, archive, run_directory, version, tag, settings, source_hashe
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Lair Linux 개발판(.deb·.tar.gz) 포장")
+    parser = argparse.ArgumentParser(description="Lair Linux 개발판(.deb·.tar.gz, 선택하면 .rpm·AppImage) 포장")
     parser.add_argument("--arch", action="append", choices=sorted(ARCHES), help="x64 또는 arm64(여러 번 줄 수 있고, 기본은 둘 다)")
     parser.add_argument("--skip-deb", action="store_true", help=".deb 를 만들지 않는다")
     parser.add_argument("--skip-tar", action="store_true", help=".tar.gz 를 만들지 않는다")
+    parser.add_argument("--rpm", action="store_true", help=".rpm 도 만든다(rpmbuild 필요)")
+    parser.add_argument("--appimage", action="store_true", help="AppImage 도 만든다(mksquashfs·unsquashfs 필요)")
     parser.add_argument("--release-version", help="출시할 앱 버전. package.json과 일치해야 하며 maintainer·description을 함께 지정한다")
     parser.add_argument("--maintainer", help="출시 담당자: 이름 <이메일>")
     parser.add_argument("--description", help="출시용 한 줄 패키지 설명")
@@ -621,8 +891,9 @@ def main():
     if args.homepage and not re.fullmatch(r"https://[^\s/]+(?:/[^\s]*)?", args.homepage):
         parser.error("--homepage는 HTTPS 주소여야 해.")
     arches = list(dict.fromkeys(args.arch or ["x64", "arm64"]))
-    if args.skip_deb and args.skip_tar:
-        common.fail("--skip-deb 와 --skip-tar 를 함께 주면 만들 것이 없어.")
+    if args.skip_deb and args.skip_tar and not (args.rpm or args.appimage):
+        common.fail("--skip-deb 와 --skip-tar 를 함께 주면 만들 것이 없어(--rpm 이나 --appimage 를 더해 줘).")
+    require_tools(args.rpm, args.appimage)
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     electron = package.get("devDependencies", {}).get("electron")
     if not isinstance(electron, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", electron):
@@ -646,7 +917,14 @@ def main():
     if cache.resolve() != cache.absolute():
         common.fail("캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
     runtimes = {arch: runtime_archive(electron, cache, arch) for arch in arches}
-    tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:10]
+    appimage_runtimes = {}
+    if args.appimage:
+        runtime_cache = artifacts / "cache" / f"type2-runtime-{APPIMAGE_RUNTIME_VERSION}"
+        runtime_cache.mkdir(parents=True, exist_ok=True)
+        if runtime_cache.resolve() != runtime_cache.absolute():
+            common.fail("AppImage 런타임 캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
+        appimage_runtimes = {arch: appimage_runtime(runtime_cache, arch) for arch in arches}
+    tag =datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:10]
     run_directory = artifacts / f"Lair-{version}-linux-{tag}"
     run_directory.mkdir(exist_ok=False)
     mtime = int(time.time())
@@ -759,6 +1037,19 @@ def main():
             build_deb(deb_path, control_stream.getvalue(), data_stream.getvalue(), mtime)
             verify_deb(deb_path, arch, package_version, files, rows, natives)
             outputs.append((arch, "deb", deb_path))
+        if args.rpm:
+            rpm_file = run_directory / f"{PACKAGE}-{package_version}-1.{ARCHES[arch]['rpm']}.rpm"
+            build_rpm(rpm_file, arch, run_directory, stage, items, package_version, args)
+            verify_rpm(rpm_file, natives, rows)
+            outputs.append((arch, "rpm", rpm_file))
+        if args.appimage:
+            # No version in the name: the in-app update keeps the file path.
+            appimage_path = run_directory / f"Lair-linux-{arch}.AppImage"
+            runtime_path, runtime_info = appimage_runtimes[arch]
+            check_elf(runtime_path, arch, appimage_path.name, rows)
+            build_appimage(appimage_path, arch, run_directory, stage, manifest, runtime_path, runtime_info, args.description)
+            verify_appimage(appimage_path, elf_end(runtime_path), natives, rows)
+            outputs.append((arch, "AppImage", appimage_path))
         shutil.rmtree(stage_root)
     if common.input_hashes() != source_hashes:
         common.fail(f"포장 도중 소스가 바뀌었어. 미완료 결과는 사용하지 마: {run_directory}")
@@ -770,8 +1061,11 @@ def main():
         info_path = path.with_name(path.name + ".info.json")
         extra = {"format": kind, "arch": arch, "scope": SCOPE, "executable": PACKAGE, "distributionMetadata": release_metadata,
                  "checks": [f"{label}: {outcome}" for label, outcome, _ in rows if label.startswith(f"{arch} ") or label == path.name]}
-        # make-update-feed.mjs reads linux-<arch> for .tar.gz and linux-<arch>-deb for .deb. The archive field holds the package name.
-        platform = f"linux-{arch}" + ("-deb" if kind == "deb" else "")
+        if kind == "AppImage":
+            extra["appimageRuntime"] = appimage_runtimes[arch][1]
+        # make-update-feed.mjs reads linux-<arch> for .tar.gz and linux-<arch>-deb, -rpm or -appimage for the others.
+        # The archive field holds the package name.
+        platform = f"linux-{arch}" + PLATFORM_SUFFIXES[kind]
         info = common.zip_info_value(platform, tag, settings, path.name, file_hash, path.stat().st_size, version, extra)
         info = {("archive" if key == "zip" else key): value for key, value in info.items()}
         common.write_new(info_path, common.json_text(info))

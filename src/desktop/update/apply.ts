@@ -10,6 +10,7 @@ import { windowsHelperScript } from './helper-win';
 import type { UpdateJob } from './types';
 import { handOverLock, helperScriptName, readJob, writeJob } from './workdir';
 import { collectInheritable } from '../linux-relaunch';
+import { appImagePath } from '../app-executable';
 import { systemPowerShellPath } from '../../backend/windows-system';
 import { t } from '../../shared/i18n/desktop-system';
 
@@ -192,11 +193,14 @@ function launchScript(job: UpdateJob, workDir: string, script: string, log: (lin
       log(inherit.error
         ? `도우미에 넘길 FD 목록을 읽지 못함 · ${inherit.error}`
         : `도우미에 넘길 FD 조사 · 정리 후보 ${inherit.list.length} · 그 밖의 O_CLOEXEC 없음 ${inherit.other} · 읽기 실패 ${inherit.failed} · ${inherit.ms}ms`);
-      const child = spawn(process.execPath, [script, workDir, job.jobId], {
+      // Give the helper its own mount and retain the old one for Chrome's extension hosts.
+      const image = appImagePath();
+      const child = spawn(image ?? process.execPath, [script, workDir, job.jobId], {
         detached: true,
         stdio: ['ignore', output, output],
         cwd: workDir,
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LAIR_UPDATE_HELPER_MANAGED: '1', LAIR_UPDATE_HELPER_FDS: JSON.stringify(inherit.list) },
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LAIR_UPDATE_HELPER_MANAGED: '1', LAIR_UPDATE_HELPER_FDS: JSON.stringify(inherit.list),
+          ...(image ? { LAIR_UPDATE_HELPER_APPDIR: process.env.APPDIR } : {}) },
       });
       child.on('error', error => log(`도우미를 띄우지 못했어 · ${error.message}`));
       pid = child.pid;

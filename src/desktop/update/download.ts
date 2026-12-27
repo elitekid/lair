@@ -110,16 +110,17 @@ export interface DownloadOptions {
   stallMs?: number;
 }
 
-/** Use .tar.gz for URL paths ending in .tar.gz (Linux) and .zip otherwise. */
-export function archiveExtension(url: string): '.tar.gz' | '.zip' {
+/** Use the package suffix for Linux updates and .zip by default. */
+export function archiveExtension(url: string): '.tar.gz' | '.AppImage' | '.zip' {
   let path = url;
   try { path = new URL(url).pathname; } catch { /* Validate the URL during download. */ }
   const lower = path.toLowerCase();
+  if (lower.endsWith('.appimage')) return '.AppImage';
   const tar = requireAssets().hasSuffix(lower, TAR_SUFFIX);
   return tar ? TAR_SUFFIX : '.zip';
 }
 
-/** Download to directory/<jobId>.zip or <jobId>.tar.gz on Linux. Name partial files by SHA-256 to resume across job IDs. */
+/** Download under the job ID. Name partial files by SHA-256 to resume across job IDs. */
 export async function downloadAsset(options: DownloadOptions): Promise<string> {
   const { asset, directory, jobId, signal } = options;
   signal.throwIfAborted();

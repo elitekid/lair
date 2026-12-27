@@ -5,6 +5,7 @@
 import { js, helperLimit, stage } from './helper-policy';
 import type { UpdateWhyCode } from '../../shared/app-update';
 import { closeInheritedFds, parseFdFlags, procStatOf } from '../linux-relaunch';
+import { appImageMounts } from '../app-executable';
 import { linuxStartOf } from './owner';
 import { linuxRegistrationsScript } from './registrations';
 import { BRIDGE_HOST_PATH, BRIDGE_HOST_SCRIPT } from './bridge-host';
@@ -23,6 +24,7 @@ const cp = require('child_process');
 const crypto = require('crypto');
 const procStatOf = (${procStatOf.toString()});
 const linuxStartOf = (${linuxStartOf.toString()});
+const appImageMounts = (${appImageMounts.toString()});
 const parseFdFlags = (${parseFdFlags.toString()});
 const closeInheritedFds = (${closeInheritedFds.toString()});
 
@@ -46,6 +48,8 @@ let ClaimHold = false;
 let ClaimText = '';
 let OwnStart = null;
 let job = null;
+let AppImage = false;
+const OldAppDir = process.env.LAIR_UPDATE_HELPER_APPDIR;
 let Install = '';
 let Staged = '';
 let Staging = '';
@@ -86,7 +90,17 @@ function envInt(name, fallback) {
   const raw = process.env[name];
   return raw && /^[0-9]+$/.test(raw) ? Number(raw) : fallback;
 }
-function sha256(file) { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+// Bound memory when rechecking an entire AppImage.
+function sha256(file) {
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let n;
+    while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n));
+    return hash.digest('hex');
+  } finally { fs.closeSync(fd); }
+}
 
 // Return null for missing, empty or invalid JSON.
 function readJson(file) {
@@ -230,16 +244,25 @@ function exeOf(pid) {
   try { return fs.readlinkSync('/proc/' + pid + '/exe'); } catch (error) { return null; }
 }
 function under(file, dir) { return Boolean(dir) && file.indexOf(dir + '/') === 0; }
+// The mount this process runs from if it is one of this app's images. The old mount stays listed for hosts Chrome started there.
+function imageDir(exe, oldDir) {
+  if (!exe) return null;
+  if (under(exe, oldDir)) return oldDir;
+  try { return appImageMounts(Install, readText('/proc/mounts')).find(function (dir) { return under(exe, dir); }) || null; } catch (error) { return null; }
+}
 // Check for executables under the install or previous directory. /proc reflects directory renames.
 // Exclude zombies and other users' processes with unreadable exe links.
 function installProcess(pid) {
   const exe = exeOf(pid);
+  if (AppImage) return !!imageDir(exe, OldAppDir);
   return ${js.when('helperProcess', 'exe !== null', 'under(exe, Install)', 'under(exe, PrevPath)')};
 }
 // Chrome extension hosts take the absolute path to this install's ${BRIDGE_HOST_SCRIPT} as argument one. installProcess checks the executable.
 // Stop hosts after swapping without waiting for them as apps. Reject unreadable arguments, other paths and later matches such as CLI arguments.
 function bridgeHost(pid) {
-  try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\\0')[1] === path.join(Install, ${JSON.stringify(BRIDGE_HOST_PATH.join('/'))}); } catch (error) { return false; }
+  const dir = AppImage ? imageDir(exeOf(pid), OldAppDir) : Install;
+  if (!dir) return false;
+  try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\\0')[1] === path.join(dir, ${JSON.stringify(BRIDGE_HOST_PATH.join('/'))}); } catch (error) { return false; }
 }
 // Check for app processes excluding this helper and extension hosts. Assume busy if enumeration fails to avoid premature swaps.
 function appRunning() {
@@ -283,13 +306,14 @@ function installedExe() {
 function startApp() {
   if (appRunning()) { writeLog('앱이 이미 떠 있어 켜지 않아'); return true; }
   try {
-    const file = path.join(Install, installedExe());
+    const file = AppImage ? Install : path.join(Install, installedExe());
     const real = fs.realpathSync(file);
     if (real !== path.resolve(file)) throw new Error('EXECUTABLE_PATH_CHANGED');
     if (!fs.statSync(real).isFile()) throw new Error('EXECUTABLE_NOT_FILE');
     fs.accessSync(real, fs.constants.X_OK);
-    // Inherit the environment including DISPLAY, WAYLAND_DISPLAY and XDG_*. Remove only Node mode and helper variables.
+    // Inherit display and XDG settings. The new runtime supplies its own mount.
     const env = Object.assign({}, process.env);
+    if (AppImage) for (const key of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete env[key];
     for (const key of Object.keys(env)) {
       if (key === 'ELECTRON_RUN_AS_NODE' || key.indexOf('LAIR_UPDATE_HELPER_') === 0 || key.indexOf('NODE_CHANNEL_') === 0) delete env[key];
     }
@@ -312,6 +336,7 @@ function testHealth() {
     const found = linuxStartOf(readText, pid, procStatOf);
     if (found.kind !== 'start' || found.ms !== mark.start) return false;
     const exe = exeOf(pid);
+    if (AppImage) return pid !== process.pid && !!imageDir(exe);
     return exe !== null && exe === fs.realpathSync(path.join(Install, ToExe));
   } catch (error) { return false; }
 }
@@ -750,6 +775,7 @@ function run() {
   const stage0 = String(job.stage || '');
   const text = function (value) { return typeof value === 'string' ? value : ''; };
   const trim = function (value) { return value.length > 1 ? value.replace(/\\/+$/, '') : value; };
+  AppImage = text(job.platform).endsWith('-appimage');
   Install = trim(text(job.installPath));
   Staged = trim(text(job.stagedApp));
   Staging = trim(text(job.stagingDir));
@@ -777,7 +803,7 @@ function run() {
   StartGrace = envInt('LAIR_UPDATE_HELPER_START_GRACE', ${helperLimit.grace});
   FailExitWait = envInt('LAIR_UPDATE_HELPER_FAIL_EXIT_WAIT', ${helperLimit.failExit});
   Stale = PrevPath + '.old';
-  Carry = job.carrySandbox === true;
+  Carry = !AppImage && job.carrySandbox === true;
   Aside = path.join(Staging || path.dirname(Staged), SANDBOX + '.lair-new');
   writeLog('도우미 시작 job=' + JobId + ' 단계=' + stage0 + ' install=' + Install + ' staged=' + Staged + ' from=' + FromExe + ' to=' + ToExe + (Carry ? ' chrome-sandbox 잇기' : ''));
 
@@ -863,15 +889,22 @@ function run() {
     writeLog('옛 앱 프로세스 없음');
     if (ClaimHold) stopHeld('작업 폴더 표지를 잡지 못해 아무것도 바꾸지 않았어', newWhy('${w('helperClaim')}'));
 
-    // ---- (2) Just before applying, recheck the SHA-256 of the verified package-manifest.json.
-    const candidates = [path.join(Staged, 'package-manifest.json'), path.join(path.dirname(Staged), 'package-manifest.json')];
-    if (Staging) candidates.push(path.join(Staging, 'package-manifest.json'));
-    let manifestFile = '';
-    for (const candidate of candidates) { if (isFile(candidate)) { manifestFile = candidate; break; } }
-    if (!manifestFile) stopHeld('package-manifest.json 을 찾지 못했어', newWhy('${w('manifestMissing')}'));
+    // ---- (2) Recheck the signed image or the verified package manifest immediately before swapping.
+    let manifestFile = Staged;
+    if (!AppImage) {
+      const candidates = [path.join(Staged, 'package-manifest.json'), path.join(path.dirname(Staged), 'package-manifest.json')];
+      if (Staging) candidates.push(path.join(Staging, 'package-manifest.json'));
+      manifestFile = candidates.find(isFile);
+      if (!manifestFile) stopHeld('package-manifest.json 을 찾지 못했어', newWhy('${w('manifestMissing')}'));
+    }
     let actualSha = '';
-    try { actualSha = sha256(manifestFile); } catch (error) { writeLog('확인표 해시를 읽지 못했어: ' + message(error)); }
-    if (${js.when('helperManifest', 'actualSha', 'actualSha === ManifestSha.toLowerCase()')}) stopHeld('확인표가 검증 때와 달라(package-manifest.json 해시 불일치)', newWhy('${w('manifestHash')}'));
+    try {
+      if (!AppImage || fs.lstatSync(Staged).isFile()) actualSha = sha256(manifestFile);
+    } catch (error) { writeLog('해시를 읽지 못했어: ' + message(error)); }
+    if (${js.when('helperManifest', 'actualSha', 'actualSha === ManifestSha.toLowerCase()')}) {
+      if (AppImage) stopHeld('AppImage 해시 불일치', newWhy('${w('appFileHash')}', { a: path.basename(Staged) }));
+      stopHeld('확인표가 검증 때와 달라(package-manifest.json 해시 불일치)', newWhy('${w('manifestHash')}'));
+    }
     writeLog('재검증 통과');
 
     // ---- (3) Record before and after each swap move. If the first record fails, hold without moving.

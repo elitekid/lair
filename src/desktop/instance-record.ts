@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
+import { appExecutable } from './app-executable';
 
 /** Running instance record for handoff to a newer build, valid while the lock holder runs. */
 const instancePath = (dataDirectory: string): string => join(dataDirectory, 'instance.json');
@@ -28,7 +29,7 @@ export function instanceProcessAlive(pid: unknown): pid is number {
 export function writeInstanceRecord(dataDirectory: string, build: string): void {
   try {
     writeFileSync(instancePath(dataDirectory), JSON.stringify({
-      version: 1, execPath: canonicalPath(process.execPath), build, packaged: app.isPackaged, pid: process.pid,
+      version: 1, execPath: canonicalPath(appExecutable()), build, packaged: app.isPackaged, pid: process.pid,
       startedAt: new Date().toISOString(), waitsForReady: true,
     }), { mode: 0o600 });
   } catch { /* Skip handoff if the record is unreadable. */ }

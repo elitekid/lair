@@ -1,7 +1,7 @@
 // Check core flows in the running app.
 // Launch Electron with fresh temporary data and observe via CDP only. Check startup and queries, a short live request and save, then persistence after restart.
 // Run npm run test:app-flow -- --port 19495 (optional flags --engine claude --model haiku --keep --out results.json).
-// --app <Lair.app> checks a packaged Mac app instead of the built repository.
+// --app <Lair.app, or the Linux executable or AppImage> checks a packaged app instead of the built repository.
 // Use the local engine login and one real model request. Observe externally without modifying src.
 // Exit codes are 0 for success (including inconclusive checks), 1 for failures, 2 for script errors and 3 for skipping flow 2 without failures.
 
@@ -544,7 +544,7 @@ async function main() {
     data = path.join(root, 'data');
     work = path.join(root, 'work');
     project = path.join(work, 'project');
-    electronPath = opts.app ? path.join(opts.app, 'Contents', 'MacOS', 'Lair') : createRequire(import.meta.url)('electron');
+    electronPath = opts.app ? (process.platform === 'darwin' ? path.join(opts.app, 'Contents', 'MacOS', 'Lair') : opts.app) : createRequire(import.meta.url)('electron');
     appEntry = opts.app ? [] : [repoRoot];
     appArgs = [...appEntry, `--data-dir=${data}`, `--work-root=${work}`, `--remote-debugging-port=${opts.port}`, '--use-mock-keychain', '--password-store=basic'];
     // The app requires data directory mode 0700 and leaves existing permissions unchanged.
