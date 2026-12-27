@@ -383,8 +383,53 @@ fn modified(m: &fs::Metadata) -> f64 {
     use std::os::windows::fs::MetadataExt;
     (m.last_write_time() as i128 - 116444736000000000) as f64 / 10000.
 }
+/// WIN32_FILE_ATTRIBUTE_DATA. Times are FILETIME halves, low first.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct Attributes {
+    attributes: u32,
+    created: [u32; 2],
+    accessed: [u32; 2],
+    written: [u32; 2],
+    size_high: u32,
+    size_low: u32,
+}
+/// The same facts without opening a handle. A link or a failed call gives nothing, and the caller asks the usual way,
+/// so errors and reparse points are answered exactly as before.
+#[cfg(windows)]
+fn quick_look(s: &str) -> Option<Look> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileAttributesExW(path: *const u16, level: i32, data: *mut Attributes) -> i32;
+    }
+    if s.contains('\0') {
+        return None;
+    }
+    let path: Vec<u16> = s.encode_utf16().chain([0]).collect();
+    let mut data = Attributes::default();
+    // The path is null-terminated and data has the layout the call fills for level 0.
+    if unsafe { GetFileAttributesExW(path.as_ptr(), 0, &mut data) } == 0 || data.attributes & 0x400 != 0 {
+        return None;
+    }
+    let folder = data.attributes & 0x10 != 0;
+    let written = u64::from(data.written[1]) << 32 | u64::from(data.written[0]);
+    Some(Look {
+        kind: if folder { 2 } else { 1 },
+        size: if folder {
+            0
+        } else {
+            (u64::from(data.size_high) << 32 | u64::from(data.size_low)) as i64
+        },
+        time: (written as i128 - 116444736000000000) as f64 / 10000.,
+    })
+}
 /// lstat. Kind 1 is a file, 2 a folder, 3 a link or another object.
 pub fn look(s: &str) -> Option<Look> {
+    #[cfg(windows)]
+    if let Some(found) = quick_look(s) {
+        return Some(found);
+    }
     let m = fs::symlink_metadata(s).ok()?;
     Some(Look {
         kind: if m.is_file() {
