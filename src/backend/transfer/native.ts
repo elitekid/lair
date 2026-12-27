@@ -39,6 +39,7 @@ export interface ApplyItem {
   sha256: string; mtime: number; executable: boolean;
 }
 type ApplyJob = object;
+type PlanJob = object;
 interface ApplyStep { kind: number; index: number; path: string; mtime: number; mode: number; results: string; overwritten: boolean }
 interface FolderNative {
   PruvCancel: new () => Stop;
@@ -46,7 +47,10 @@ interface FolderNative {
   tfCopyFileName(name: string, computer: string, template: string, limit: number, unnamed: string): string;
   tfExportFolder(flag: Stop, request: ScanRequest, path: string, open: string, headerLimit: number, byteLimit: number): Promise<Status & { scan: Scan; bytes: number; items: number }>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
-  tfPlanFolder(flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { items: string; dirs: string[] }>;
+  tfPlanBegin(): PlanJob;
+  tfPlanAdd(job: PlanJob, names: string, meta: string): number;
+  tfPlanFolder(job: PlanJob, flag: Stop, request: PlanRequest): Promise<Status & { dirs: string[] }>;
+  tfPlanPage(job: PlanJob): string[];
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
   tfApplyBegin(workRoot: string, root: string, platform: number, pathLimit: number, source: string, blobStart: number, dirs: string[]): ApplyJob;
   tfApplyAdd(job: ApplyJob, items: ApplyItem[]): number;
@@ -75,8 +79,7 @@ export const copyTemplate = (language: string) => copyTitle('\0', '\x01', langua
  * Validation keeps NUL out of paths, hashes and link targets. It does not check linkTarget on other entries,
  * so only links send it: a NUL there would forge rows.
  */
-const planRows = (entries: TransferFolderEntry[], blobs: TransferBlob[]): [names: string, meta: string] => {
-  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
+const planRows = (entries: TransferFolderEntry[], sha: Map<string, string>): [names: string, meta: string] => {
   const names: string[] = [], meta: (string | number)[] = [];
   for (const { path, type, bytes, mtime, blob, linkTarget } of entries) {
     names.push(path, (type === 'link' && linkTarget) || '');
@@ -129,28 +132,48 @@ export async function resolveNative(root: string, path: string | undefined, name
   return { target, base: result.base || null };
 }
 
+const PLAN_SLICE = 500;
+
+/** Rows and items cross in slices, so a large folder neither holds this thread nor needs a string of its size. */
 export async function planNative(request: PlanRequest, entries: TransferFolderEntry[], blobs: TransferBlob[]) {
   const api = folderNative();
-  const result = await api.tfPlanFolder(new api.PruvCancel(), request, ...planRows(entries, blobs));
+  const job = api.tfPlanBegin();
+  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
+  for (let from = 0; from < entries.length; from += PLAN_SLICE) {
+    if (from) await new Promise<void>(resolve => setImmediate(resolve));
+    api.tfPlanAdd(job, ...planRows(entries.slice(from, from + PLAN_SLICE), sha));
+  }
+  const result = await api.tfPlanFolder(job, new api.PruvCancel(), request);
   if (result.code === -1) throw new Error('transfer-invalid-folder');
   checkIo(result);
-  // Eight NUL-terminated fields per item.
-  const { more, next: field } = fieldReader(result.items);
+  // State, choices and reason are a few fixed words. Items share them instead of keeping a copy each.
+  const shared = new Map<string, string[]>();
+  const words = (text: string): string[] => {
+    let known = shared.get(text);
+    if (!known) shared.set(text, known = text.split(','));
+    return known;
+  };
   const items: FolderPlanItem[] = [];
-  while (more()) {
-    const index = Number(field()), dest = field(), copyName = field(), copyTitle = field();
-    const state = field() as TransferPreviewItem['state'];
-    const choices = field().split(',') as TransferChoice[];
-    const blocked = field() as NonNullable<TransferPreviewItem['blocked']> | '';
-    const stamp = field();
-    const entry = entries[index];
-    const { type, path } = entry;
-    items.push({ index, entry, dest, copyName, preview: {
-      key: type + ':' + index, itemKind: type, title: path, bytes: type === 'dir' ? 0 : entry.bytes, updatedAt: entry.mtime,
-      state, defaultChoice: choices[0], choices, copyTitle,
-      ...(stamp ? { existing: { id: path, title: path, updatedAt: Number(stamp) } } : {}),
-      ...(blocked ? { blocked } : {}),
-    } });
+  for (let fields = api.tfPlanPage(job); fields.length;) {
+    let at = 0;
+    const field = () => fields[at++];
+    while (at < fields.length) {
+      const index = Number(field()), dest = field(), copyName = field(), copyTitle = field();
+      const state = words(field())[0] as TransferPreviewItem['state'];
+      const choices = [...words(field())] as TransferChoice[];
+      const blocked = words(field())[0] as NonNullable<TransferPreviewItem['blocked']> | '';
+      const stamp = field();
+      const entry = entries[index];
+      const { type, path } = entry;
+      items.push({ index, entry, dest, copyName, preview: {
+        key: type + ':' + index, itemKind: type, title: path, bytes: type === 'dir' ? 0 : entry.bytes, updatedAt: entry.mtime,
+        state, defaultChoice: choices[0], choices, copyTitle,
+        ...(stamp ? { existing: { id: path, title: path, updatedAt: Number(stamp) } } : {}),
+        ...(blocked ? { blocked } : {}),
+      } });
+    }
+    fields = api.tfPlanPage(job);
+    if (fields.length) await new Promise<void>(resolve => setImmediate(resolve));
   }
   return { items, dirs: result.dirs };
 }

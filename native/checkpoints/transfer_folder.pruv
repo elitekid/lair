@@ -38,7 +38,7 @@ fn tf_parent(path: str) -> ref str from(path) {
 
 pub struct TfEntry { path: String, kind: String, bytes: f64, mtime: f64, sha: String, target: String }
 
-// The manifest is validated in TypeScript first. Entries arrive as NUL-terminated fields in two strings, which
+// The manifest is validated in TypeScript first. Entries arrive as NUL-terminated fields in pairs of strings, which
 // cross the boundary much faster than one object per entry: names holds path and link target, meta holds kind,
 // size, mtime and sha256. V8 keeps meta at one byte per character even when names are not Latin-1.
 fn tf_field_end(rows: str, at: i64) -> i64 requires 0 <= at && at <= len(rows) ensures at <= result && result <= len(rows) {
@@ -536,9 +536,14 @@ pub struct TfItem {
   index: i64, dest: String, copy_name: String, copy_title: String, state: String,
   choices: Vec<String>, blocked: String, existing: bool, stamp: f64
 }
-// items holds eight NUL-terminated fields per item: entry index, destination, copy name, copy title, state,
+pub struct TfPlan { code: i64, why: FileFault, dirs: Vec<String> }
+// The entry rows of a plan, then its result. The result stays here and is read a page at a time as separate strings:
+// slices of one large string would keep all of it alive in V8 for as long as the items. pages is read from its end.
+// A page holds eight NUL-terminated fields per item: entry index, destination, copy name, copy title, state,
 // comma separated choices, blocked reason and the existing file's mtime (empty when nothing exists).
-pub struct TfPlan { code: i64, why: FileFault, items: String, dirs: Vec<String> }
+pub struct TfPlanJob { names: String, meta: String, pages: Vec<String> }
+
+const TF_PLAN_PAGE: i64 = 500;
 
 struct TfPaths { parents: HashSet<String>, clashes: HashSet<String> }
 struct TfStat { kind: i64, size: i64, stamp: f64 }
@@ -756,7 +761,7 @@ fn tf_plan_item(inout out: String, item: TfItem) -> () ! alloc {
   }
 }
 
-fn tf_plan_rows(flag: Stop, q: TfPlanRequest, names: str, meta: str, inout out: TfPlan) -> i64 ! fs, alloc {
+fn tf_plan_rows(flag: Stop, q: TfPlanRequest, names: str, meta: str, inout out: TfPlan, inout pages: Vec<String>) -> i64 ! fs, alloc {
   let paths: TfPaths = tf_paths(names,q.insensitive);
   let safe: String = tf_safe_computer_name(q.computer,q.name_limit,q.unnamed);
   let mut cache: TfCache = TfCache { indices: map_new::<String,i64>(), stats: vec_new::<TfStat>(),
@@ -766,6 +771,8 @@ fn tf_plan_rows(flag: Stop, q: TfPlanRequest, names: str, meta: str, inout out: 
   let mut at: i64 = 0;
   let mut meta_at: i64 = 0;
   let mut i: i64 = 0;
+  let mut page: String = string_new();
+  let mut held: i64 = 0;
   while at < len(names)
     invariant 0 <= at && at <= len(names) && 0 <= meta_at && meta_at <= len(meta) && 0 <= i && i <= at decreases len(names)-at {
     let next: i64 = tf_row_names(names,at,inout entry);
@@ -801,19 +808,57 @@ fn tf_plan_rows(flag: Stop, q: TfPlanRequest, names: str, meta: str, inout out: 
       state: string_from("new"), choices: vec_new::<String>(), blocked: move blocked, existing: false, stamp: 0.0 };
     let code: i64 = tf_assess(q,entry,found,inout item,inout out.why);
     if code != 0 { return code; }
-    tf_plan_item(inout out.items,item);
+    tf_plan_item(inout page,item);
+    held = if held < TF_PLAN_PAGE { held+1 } else { held };
+    if held == TF_PLAN_PAGE && len(pages) < MAX_LEN {
+      pages = vec_push::<String>(move pages,move page);
+      page = string_new();
+      held = 0;
+    }
   }
+  if len(page) != 0 && len(pages) < MAX_LEN { pages = vec_push::<String>(move pages,move page); }
   return 0;
 }
 
-pub fn tf_plan_folder(flag: Stop, q: TfPlanRequest, names: str, meta: str) -> TfPlan ! fs, alloc {
-  let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), items: string_new(), dirs: vec_new::<String>() };
+pub fn tf_plan_begin() -> TfPlanJob ! alloc {
+  return TfPlanJob { names: string_new(), meta: string_new(), pages: vec_new::<String>() };
+}
+// Rows arrive in slices, so no string as large as the folder is made on the calling side.
+pub fn tf_plan_add(inout job: TfPlanJob, names: str, meta: str) -> i64 ! alloc {
+  job.names = add_text(move job.names,names);
+  job.meta = add_text(move job.meta,meta);
+  return len(job.names);
+}
+
+pub fn tf_plan_folder(inout job: TfPlanJob, flag: Stop, q: TfPlanRequest) -> TfPlan ! fs, alloc {
+  let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), dirs: vec_new::<String>() };
+  let mut pages: Vec<String> = vec_new::<String>();
   // probe is off when another OS is simulated; that OS's default applies then.
   let insensitive: bool = if q.probe { tf_case_insensitive(q.root,q.platform) } else { q.platform == 1 || q.platform == 2 };
   let asked: TfPlanRequest = TfPlanRequest { root: string_from(q.root), platform: q.platform, insensitive: insensitive, probe: false,
     computer: string_from(q.computer), template: string_from(q.template), name_limit: q.name_limit, path_limit: q.path_limit, unnamed: string_from(q.unnamed) };
-  let code: i64 = tf_plan_rows(flag,asked,names,meta,inout out);
+  let code: i64 = tf_plan_rows(flag,asked,job.names,job.meta,inout out,inout pages);
+  job.names = string_new();
+  job.meta = string_new();
+  while len(pages) != 0 && len(job.pages) < MAX_LEN decreases len(pages) {
+    let Some(page) = vec_pop::<String>(inout pages) else { break; };
+    job.pages = vec_push::<String>(move job.pages,move page);
+  }
   out.code = code;
+  return move out;
+}
+
+// The fields of the next page, none after the last one. A page is released once read.
+pub fn tf_plan_page(inout job: TfPlanJob) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let Some(page) = vec_pop::<String>(inout job.pages) else { return move out; };
+  let mut at: i64 = 0;
+  while at < len(page) && len(out) < MAX_LEN invariant 0 <= at && at <= len(page) decreases len(page)-at {
+    let end: i64 = tf_field_end(page,at);
+    if end >= len(page) { break; }
+    out = vec_push::<String>(move out,string_from(path_view(page,at,end)));
+    at = end+1;
+  }
   return move out;
 }
 
