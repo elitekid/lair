@@ -6,6 +6,7 @@ import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
 import { RECOVERY_REBOOT_MS } from './recovery-postpone';
+import { RECOVERY_WORK_KINDS } from './recovery-turn';
 import { leaveTurnsUnread, unreadFacts, type TurnFacts } from './turn-facts';
 import { DEFERRED_DETAIL_KEY, type DeferredDetail, lazyReply, withReply, deferredOf, markDeferred } from './turn-detail';
 import type { DelegationMemory } from './store-delegations';
@@ -46,6 +47,7 @@ interface Native {
   slOutcomeFiles(db: SessionDb, names: string): Rows;
   slOutcome(db: SessionDb, a: string, b: string): Rows;
   slRecover(db: SessionDb, a: string, b: string): Rows;
+  slMayResume(sent: boolean, turnId: boolean, endId: boolean, answered: boolean, worked: boolean): boolean;
   slReviewed(db: SessionDb): Status;
   slVersion(db: SessionDb): Status;
   slTrack(db: SessionDb, count: number): Status;
@@ -555,17 +557,18 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
 
 function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Session>, flags: { partial?: boolean; repaired?: boolean; resume?: boolean }): Recovery {
   const tail = session.turns.at(-1);
+  // Avoid triggering lazy accessors on completed requests.
+  const reply: string | undefined = tail && Object.getOwnPropertyDescriptor(tail, 'reply')?.value;
+  const resume = !!flags.resume && !!tail && storeNative<Native>().slMayResume(tail.dispatch === 'sent',
+    !!tail.engineTurnId, !!tail.engineEndId, /\S/.test(reply ?? ''), !!tail.activity?.some(({ kind }) => RECOVERY_WORK_KINDS.has(kind)));
   return decoded<Recovery>(storeNative<Native>().slRecover(db, JSON.stringify({
-    partial: !!flags.partial, repaired: !!flags.repaired, resume: !!flags.resume,
+    partial: !!flags.partial, repaired: !!flags.repaired, resume,
     temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
     uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
     tail: tail && {
       engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
       persistenceError: !!tail.persistenceError, copied: !!tail.copiedFrom, imported: !!tail.imported,
-      engineTurnId: !!tail.engineTurnId, engineEndId: !!tail.engineEndId, delivery: !!tail.delivery,
-      chain: tail.recovery, activity: tail.activity?.map(({ kind }) => kind),
-      // Avoid triggering lazy accessors on completed requests.
-      reply: Object.getOwnPropertyDescriptor(tail, 'reply')?.value,
+      delivery: !!tail.delivery, chain: tail.recovery,
     },
     turns: session.turns.map(({ id, status, dispatch, approvals, steers, completedAt }) => ({
       id, status, dispatch, completedAt, approvals: approvals?.map(({ status }) => ({ status })),

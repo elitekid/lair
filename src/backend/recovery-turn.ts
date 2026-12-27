@@ -25,7 +25,7 @@ import { reproducedRequestSource } from './request-source';
 const RECOVERY_RESUME_MINUTES = [5, 15, 45] as const;
 const RECOVERY_WAIT_FAR_MS = 6 * 60 * 60_000;
 const RECOVERY_HOP_LIMIT = 3;
-const RECOVERY_WORK_KINDS = new Set<Activity['kind']>(['command', 'file-change', 'tool', 'web-search', 'image', 'agent']);
+export const RECOVERY_WORK_KINDS = new Set<Activity['kind']>(['command', 'file-change', 'tool', 'web-search', 'image', 'agent']);
 /**
  * True when the engine stopped without work (no reply, changed files, tool actions or missing records) and the turn carried no delegation results.
  * Resend the original text and attachments instead of continuation instructions in this case. After an initial 529 rejection,
