@@ -4,6 +4,7 @@
  */
 import { shell } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { open } from 'node:fs/promises';
 import { hostname, homedir } from 'node:os';
 import { join } from 'node:path';
 import type { SshRoute } from '../../remote/ssh-route';
@@ -156,11 +157,23 @@ export async function collectSshLinkInfo(): Promise<{ routes: Array<{ user: stri
   return { routes: addresses.map(host => ({ user, host, port: 22 })), hostKey };
 }
 
+/** The same size rule as the native reader, for a link to a name only Node can open. */
+async function readThroughNode(path: string): Promise<string> {
+  const file = await open(path, 'r');
+  try {
+    const stat = await file.stat();
+    return stat.isFile() && stat.size <= 512 * 1024 ? await file.readFile('utf8') : '';
+  } finally { await file.close(); }
+}
+
 /** Literal Host blocks only. Never evaluate Match, ProxyCommand, Include or shell substitutions. */
 export async function sshCandidates(): Promise<SshRoute[]> {
   if (process.env.LAIR_OPT_DIST) return [];
   try {
-    const rows = (await processes().sshConfigFile(join(homedir(), '.ssh', 'config'))).split('\n');
+    const path = join(homedir(), '.ssh', 'config');
+    let found = await processes().sshConfigFile(path);
+    if (found === '?') found = processes().sshConfigText(await readThroughNode(path));
+    const rows = found.split('\n');
     const routes: SshRoute[] = [];
     for (let i = 0; i + 2 < rows.length && routes.length < 100; i += 3) {
       const port = Number(rows[i + 2]);

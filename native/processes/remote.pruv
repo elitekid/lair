@@ -10,6 +10,7 @@ trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], coun
   ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
 trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
 trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
 
 fn js_space(c: i64) -> bool {
   return c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760
@@ -300,14 +301,11 @@ fn config_candidates(text: str) -> String ! alloc {
 }
 
 // A regular file of at most 512 KiB. A missing, larger or unreadable file reads as empty.
-fn config_bytes(path: str) -> [u8] ! fs, alloc
+fn config_bytes(resolved: str) -> [u8] ! fs, alloc
   ensures len(result) <= 524288
 {
   let mut err: i64 = 0;
   let mut data: [u8] = alloc(0,0);
-  // The open does not follow a link, so resolve it first.
-  let resolved: String = realpath(path,inout err);
-  if err != 0 { return move data; }
   let Some(opened) = open_read(resolved,inout err) else { return move data; };
   let mut f: ReadFile = move opened;
   let Some(info) = stat(f,inout err) else { close(move f); return move data; };
@@ -333,9 +331,22 @@ fn config_bytes(path: str) -> [u8] ! fs, alloc
   return move all;
 }
 
-/// The candidates of one ssh config file, read in the same call.
+/// The candidates of one ssh config file, read in the same call. "?" (never a candidate list) means
+/// the path resolves to a name that is not text: the caller reads that file and passes its text.
 pub fn ssh_config_file(path: str) -> String ! fs, alloc {
-  let data: [u8] = config_bytes(path);
+  let mut err: i64 = 0;
+  // The open does not follow a link, so resolve it first.
+  let resolved: String = realpath(path,inout err);
+  if err != 0 {
+    // Only a name that is not text fails without an OS error.
+    return string_from(if last_os_error() == 0 { "?" } else { "" });
+  }
+  let data: [u8] = config_bytes(resolved);
   let text: String = string_from_utf8_lossy(data);
+  return config_candidates(text);
+}
+
+/// The candidates of ssh config text the caller read.
+pub fn ssh_config_text(text: str) -> String ! alloc {
   return config_candidates(text);
 }
