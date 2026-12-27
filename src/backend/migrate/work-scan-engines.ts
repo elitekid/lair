@@ -51,8 +51,9 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
 /** Walk steps and database counts of all scans running at once, and folder inspections with them where there are more
  * than two processors. They run on the engine-import module's own threads, which are at least this many, so they do not
  * hold up the app's file work on libuv's pool. With one or two processors, several jobs at once delayed the app's own
- * requests, so walks and counts run one at a time there and inspections have two slots of their own: a folder on an
- * unreachable volume holds its slot for as long as the system waits. */
+ * requests, so walks and counts run one at a time there and inspections have four slots of their own: a folder on an
+ * unreachable volume holds its slot for as long as the system waits, and inspections must keep going while up to three
+ * are held, as many as libuv's four threads allow. */
 const FEW_PROCESSORS = availableParallelism() <= 2;
 
 function lane(slots: number): <T>(job: () => Promise<T>) => Promise<T> {
@@ -66,7 +67,7 @@ function lane(slots: number): <T>(job: () => Promise<T>) => Promise<T> {
 }
 
 export const pooled = lane(FEW_PROCESSORS ? 1 : 4);
-export const inspecting = FEW_PROCESSORS ? lane(2) : pooled;
+export const inspecting = FEW_PROCESSORS ? lane(4) : pooled;
 
 const step = (walk: ScanWalk): Promise<ScanSlice> => pooled(() => walk.step());
 

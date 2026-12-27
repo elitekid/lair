@@ -37,7 +37,7 @@ const SCANS_MAX = 2;
 /** Concurrent source scans. */
 const SOURCES_PARALLEL = 4;
 /** Folder inspections of one scan waiting for or holding a slot. */
-const INSPECT_PARALLEL = 3;
+const INSPECT_PARALLEL = 4;
 
 const ENGINE_ORDER = (Object.keys(WORK_SCAN_ENGINES) as EngineImportEngine[]).filter(isPublicEngine);
 /** Use ACP's locateAcp for OpenCode and Qwen. Throw if missing. */
