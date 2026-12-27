@@ -196,7 +196,7 @@ export function registerTerminal(options: {
   /** Hidden PTYs awaiting helper readiness before creation. If stopped while waiting, report completion without creating them. */
   const hiddenPending = new Set<string>();
   /** Shells asked for but not yet in the helper. A reloaded window waits for them, or it lists and attaches too early. */
-  const opening = new Set<Promise<unknown>>();
+  const opening = new Map<Promise<unknown>, unknown>();
   /** Open terminal and shell IDs. Remove on shell exit or close request. */
   const live = new Map<string, number>();
   /** Map terminal IDs to launching pages for routing detected development server URLs to their browsers. Remove on exit. */
@@ -356,7 +356,7 @@ export function registerTerminal(options: {
     const ctx = options.fromSender(event);
     if (!ctx) return;
     // Wait first: a helper that exits during the wait is started again instead of handing the page a dead port.
-    void Promise.allSettled(opening).then(() => start()).then(() => {
+    void Promise.allSettled(opening.keys()).then(() => start()).then(() => {
       const { port1, port2 } = new MessageChannelMain();
       // Recheck immediately before transfer. On mismatch close both ends without passing a port to the helper so no page stream remains.
       const page = options.entry(ctx);
@@ -382,7 +382,7 @@ export function registerTerminal(options: {
     const made = openTerminal(id, request, folderOk, beforeSend);
     // Engine CLIs are left out: making room for one reads the list.
     if ((request as { sessionId?: unknown } | null)?.sessionId === undefined) {
-      opening.add(made);
+      opening.set(made, id);
       const done = () => { opening.delete(made); };
       void made.then(done, done);
       // Another window can learn the ID from the shared layout and attach before the shell exists. Have the helper hold it.
@@ -565,6 +565,8 @@ export function registerTerminal(options: {
     displayEngineClosed(id);
     live.delete(id);
     send({ type: 'kill', id });
+    // The helper drops a kill for a shell it has not created yet, so send it again once the shell exists.
+    for (const [made, asked] of opening) if (asked === id) void made.then(() => kill(id), () => {});
   }
 
   async function status(): Promise<TerminalStatus[]> {
@@ -604,7 +606,7 @@ export function registerTerminal(options: {
   }
 
   /** The list for windows and remote devices. Engine bookkeeping reads list() directly and never waits for a shell. */
-  const listOpened = () => Promise.allSettled(opening).then(list);
+  const listOpened = () => Promise.allSettled(opening.keys()).then(list);
 
   /** Suspend engine CLIs after 10 minutes hidden from all viewers and waiting for input. */
   async function restIdle() {

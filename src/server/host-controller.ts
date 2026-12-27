@@ -682,6 +682,8 @@ export async function startHostController(options: HostControllerOptions): Promi
   /** Keep the response shape while idle. Only creation starts setup. Queries after failure return the reason without relaunching. */
   /** Hidden PTYs waiting for child readiness. If stopped while waiting, report completion without creating the PTY. */
   const hiddenPending = new Map<string, (event: HiddenPtyEventMessage) => void>();
+  /** Shells asked for but not yet created, including while the helper starts. */
+  const creating = new Map<string, Promise<unknown>>();
   const terminalFacade: NodeTerminalHost = {
     get pid() { return terminal?.pid ?? 0; },
     get startId() { return terminal?.startId ?? ''; },
@@ -698,10 +700,18 @@ export async function startHostController(options: HostControllerOptions): Promi
       const cols = req?.cols === undefined ? 80 : Number(req.cols);
       const rows = req?.rows === undefined ? 24 : Number(req.rows);
       if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1 || cols > 1000 || rows > 500) throw new WireError(wire('wireDoor.server.terminalSizeInvalid'), '터미널 크기가 올바르지 않아.');
-      return (await ensureTerminal()).create(id, request, allowFolder, beforeSend);
+      const made = ensureTerminal().then(host => host.create(id, request, allowFolder, beforeSend));
+      creating.set(id, made);
+      const done = () => { if (creating.get(id) === made) creating.delete(id); };
+      void made.then(done, done);
+      return made;
     },
     command: async (shellId, command) => { if (!terminal) throw new WireError(wire('wireDoor.server.terminalNotReady'), '터미널이 아직 준비되지 않았어.'); return terminal.command(shellId, command); },
-    kill: id => { terminal?.kill(id); },
+    kill: id => {
+      terminal?.kill(id);
+      // A shell still being created is not there to stop yet: stop it once it is.
+      void creating.get(id)?.then(() => terminal?.kill(id)).catch(() => {});
+    },
     // Only hidden PTY start triggers setup. Send writes and stops only to a ready child. An absent child has already exited.
     hiddenPty: (request, reply) => {
       const waiting = hiddenPending.get(request.id);
