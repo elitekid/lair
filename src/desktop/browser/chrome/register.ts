@@ -21,6 +21,8 @@ export interface BridgeRegisterInput {
   dataDirectory: string;
   /** App executable (process.execPath). */
   executable: string;
+  /** AppImage mount folder holding the executable, when the app runs from an AppImage. */
+  appImageMount?: string;
   /** Absolute path to bundled dist/desktop/browser-bridge-host.cjs. */
   hostScript: string;
   /** Custom data directories skip global registration. */
@@ -59,6 +61,16 @@ const WINDOWS_KEYS = ['Google\\Chrome', 'Microsoft\\Edge', 'BraveSoftware\\Brave
 
 function shQuote(value: string): string { return `'${value.replace(/'/g, `'\\''`)}'`; }
 
+/**
+ * An AppImage mount folder is under /tmp and is gone after quit, when another local user can create it again.
+ * Run the launcher only while the folder is our own FUSE mount.
+ */
+function mountGuard(mount: string): string[] {
+  // /proc/mounts writes backslashes, spaces, tabs and newlines as octal escapes.
+  const listed = mount.replace(/[\\ \t\n]/g, char => '\\' + char.charCodeAt(0).toString(8).padStart(3, '0'));
+  return [`LAIR_MOUNT=${shQuote(listed)} awk -v uid="$(id -u)" '$2 == ENVIRON["LAIR_MOUNT"] && $3 ~ /^fuse\\./ && $4 ~ ("(^|,)user_id=" uid "(,|$)") { found = 1 } END { exit !found }' /proc/mounts || exit 1`];
+}
+
 function wrapperText(input: BridgeRegisterInput, bridgeFile: string): string {
   if (process.platform === 'win32') {
     // cmd reads batch lines using the current console code page (OEM by default). Switch to 65001 before paths in BOM-less UTF-8
@@ -69,6 +81,7 @@ function wrapperText(input: BridgeRegisterInput, bridgeFile: string): string {
       `"${input.executable}" "${input.hostScript}" "${bridgeFile}" %*`, ''].join('\r\n');
   }
   return ['#!/bin/sh', '# Lair Browser Bridge native messaging host (written by Lair on start).',
+    ...(input.appImageMount ? mountGuard(input.appImageMount) : []),
     'unset NODE_OPTIONS NODE_REPL_EXTERNAL_MODULE',
     `ELECTRON_RUN_AS_NODE=1 exec ${shQuote(input.executable)} ${shQuote(input.hostScript)} ${shQuote(bridgeFile)} "$@"`, ''].join('\n');
 }

@@ -330,7 +330,7 @@ def readme_text(version, electron, runtime, arch, top):
         f"- 제거: sudo apt remove {PACKAGE} (기록은 사용자 폴더에 남습니다)\n\n"
         "설치(.rpm, Fedora·RHEL·openSUSE 계열)\n"
         f"- sudo dnf install ./{PACKAGE}-<버전>-1.<x86_64|aarch64>.rpm  (openSUSE: sudo zypper install --allow-unsigned-rpm ./<파일 이름>)\n"
-        "- 꾸러미에 GPG 서명이 없으니 설치 전에 해시를 확인하세요. 실제 배포판에서 설치·실행을 확인하지 않았습니다.\n"
+        "- 꾸러미에 GPG 서명이 없으니 설치 전에 해시를 확인하세요. Rocky Linux 9·Fedora 43 컨테이너에서만 설치·실행을 확인했습니다.\n"
         f"- {INSTALL_DIR} 에 설치되고 /usr/bin/lair 명령이 생깁니다.\n"
         "- 갱신: 앱이 새 판을 알리고 받기 링크를 보여 줍니다. 받은 파일의 해시를 확인하고, 앱을 끈 뒤 위 설치 명령으로 다시 설치하세요.\n"
         f"- 제거: sudo dnf remove {PACKAGE}  (openSUSE: sudo zypper remove {PACKAGE})\n\n"
@@ -387,7 +387,7 @@ def readme_text(version, electron, runtime, arch, top):
         f"- Remove: sudo apt remove {PACKAGE} (records stay in your user folder)\n\n"
         "Install (.rpm, Fedora, RHEL and openSUSE family)\n"
         f"- sudo dnf install ./{PACKAGE}-<version>-1.<x86_64|aarch64>.rpm  (openSUSE: sudo zypper install --allow-unsigned-rpm ./<file name>)\n"
-        "- The package has no GPG signature, so verify its hash before installing. It has not been installed or run on a real distribution.\n"
+        "- The package has no GPG signature, so verify its hash before installing. It was installed and run only in Rocky Linux 9 and Fedora 43 containers.\n"
         f"- It installs to {INSTALL_DIR} and adds the /usr/bin/lair command.\n"
         "- Update: the app announces the new version and shows a download link. Verify the downloaded file's hash, quit the app, and reinstall with the install command above.\n"
         f"- Remove: sudo dnf remove {PACKAGE}  (openSUSE: sudo zypper remove {PACKAGE})\n\n"
@@ -727,6 +727,8 @@ Lair cannot start. The kernel or AppArmor forbids unprivileged user namespaces, 
         exit 1
     fi
 fi
+# The runtime exports ARGV0, which zsh would pass as argv[0] to every command run from the app.
+unset ARGV0
 exec "$here/lair" "$@"
 """
 

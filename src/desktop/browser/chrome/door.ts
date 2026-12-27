@@ -4,11 +4,12 @@
 // Share one stream across viewers of the same tab, forward frames to each and stop only when the last viewer leaves.
 import { app, BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CLI_DEFAULT_DATA_DIR_NAME, CLI_LEGACY_DATA_DIR_NAME } from '../../../shared/cli-door';
 import { CHROME_PENDING_STREAM_ID, type AgentPointerAction, type ChromeBridgeState, type ChromeBridgeTab, type ChromeDropAction, type ChromeEventChannel, type ChromeInput, type ChromeViewStart } from '../../../shared/browser-chrome';
+import { appImagePath } from '../../app-executable';
 import type { IpcRegister } from '../../ipc-register';
 import { redactAgentTitle, redactAgentUrl } from '../net-redact';
 import { uploadCopies } from '../upload-copies';
@@ -406,6 +407,7 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
     });
     const extra = flagValue('browser-bridge-extension-id');
     const result = await registerBridgeHost({ dataDirectory: deps.dataDirectory, executable: process.execPath, hostScript: join(__dirname, BRIDGE_HOST_SCRIPT),
+      appImageMount: appImagePath() ? realpathSync(process.env.APPDIR!) : undefined,
       customData: isCustomData(deps.dataDirectory), hostsDirOverride: flagValue('browser-bridge-hosts-dir'), extraExtensionIds: extra ? [extra] : [] }, started.bridgeFile);
     deps.log(`browser bridge host registered in ${result.places} places${result.errors.length ? ` · failed ${result.errors.join('; ')}` : ''}`);
   }).catch(error => deps.log(`browser bridge server failed to start · ${error instanceof Error ? error.message : String(error)}`));

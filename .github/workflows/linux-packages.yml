@@ -32,7 +32,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      URL: ${{ matrix.arch == 'x64' && inputs.appimage_x64_url || inputs.appimage_arm64_url }}
+      URL: ${{ matrix.arch == 'x64' && inputs.appimage_x64_url || matrix.arch == 'arm64' && inputs.appimage_arm64_url || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: env.URL != ''
@@ -80,7 +80,7 @@ jobs:
       image: ${{ matrix.image }}
       options: --privileged --shm-size=1g
     env:
-      URL: ${{ matrix.arch == 'x64' && inputs.rpm_x64_url || inputs.rpm_arm64_url }}
+      URL: ${{ matrix.arch == 'x64' && inputs.rpm_x64_url || matrix.arch == 'arm64' && inputs.rpm_arm64_url || '' }}
     steps:
       - name: Tools
         if: env.URL != ''
