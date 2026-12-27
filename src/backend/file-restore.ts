@@ -8,7 +8,7 @@ import { safeParts } from './delegation-paths';
 import { fileKind, snapshotBatchNative, snapshotWriteNative, writeIoError, type StepResult } from './checkpoint-native';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readlink, realpath, stat, symlink, unlink } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CheckpointExcludeReason, type CheckpointRecord, type RestoreFileResult, type RestoreKind, type RestoreMark, type RestoreOp, type RestorePlan, type RestorePlanItem, type RestoreProtectReason, type ProjectTrashApproval, type RestoreRunResult, type RestoreStage, type Session, type Turn } from '../shared/contracts';
 import { copiedTurn } from '../logic/records';
 import { wire, wireKo, WireError, wireOf, type WireText } from '../shared/i18n/wire';
@@ -205,20 +205,32 @@ export async function placeSnapshotFile(root: string, parts: string[], wanted: S
 }
 
 /**
- * Windows needs a folder link for a folder, and a link written before its target is there becomes a file link.
- * Call once everything is written: remakes the links among paths that lead to a folder, also through other links.
+ * Windows needs a folder link for a folder and a file link for a file, and a link written before its target is there can get the wrong one.
+ * Call once everything is written: remakes the links among paths that have the wrong kind for what they end at, also through other links.
  */
-export async function remakeFolderLinks(root: string, paths: string[]): Promise<void> {
+export async function remakeLinkKinds(root: string, paths: string[]): Promise<void> {
   if (process.platform !== 'win32') return;
   for (const path of paths) {
     const full = join(root, ...path.split('/'));
     try {
-      if (!(await lstat(full)).isSymbolicLink()) continue;
-      // Windows answers EPERM for a file link that ends at a folder. Links that open are left alone.
-      if (await stat(full).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'EPERM')) continue;
+      let found = await lstat(full);
+      if (!found.isSymbolicLink()) continue;
+      // Links that open are left alone. Windows answers EPERM for a file link that ends at a folder, ENOENT for a folder link that ends at a file.
+      const failed = await stat(full).then(() => undefined, (error: NodeJS.ErrnoException) => error.code);
+      if (failed !== 'EPERM' && failed !== 'ENOENT') continue;
+      if (failed === 'ENOENT') {
+        // Follow the chain by hand. A target that is not there throws and leaves the link. EPERM needs no walk:
+        // Windows counts '..' from where a linked folder really is, which the walk does not.
+        for (let at = full, hops = 0; found.isSymbolicLink() && hops < 16; hops++) {
+          at = resolve(dirname(at), await readlink(at));
+          found = await lstat(at);
+        }
+        if (!found.isFile()) continue;
+      }
+      const [type, other] = failed === 'EPERM' ? ['dir', 'file'] as const : ['file', 'dir'] as const;
       const target = await readlink(full);
       await unlink(full);
-      await symlink(target, full, 'dir').catch(() => symlink(target, full, 'file'));
+      await symlink(target, full, type).catch(() => symlink(target, full, other));
     } catch { /* the link stays as written */ }
   }
 }
@@ -921,7 +933,7 @@ export class RestoreService {
         }
       }
     }
-    await remakeFolderLinks(target.kept ? target.dir : target.key, results.filter(item => item.outcome === 'written').map(item => item.path));
+    await remakeLinkKinds(target.kept ? target.dir : target.key, results.filter(item => item.outcome === 'written').map(item => item.path));
     op.results = results;
     if (omitted?.length) op.omittedPaths = omitted;
     op.updatedAt = new Date().toISOString();

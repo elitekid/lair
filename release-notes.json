@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Windows에서 폴더 링크를 새 파일을 가리키게 바꾼 내용을 위임·되돌리기로 옮기면 링크가 열리지 않던 문제를 고쳤습니다.",
+        "en": "Fixed a folder link repointed to a new file on Windows not opening after a delegation or restore carried the change over."
+      },
+      {
+        "kind": "fixed",
         "ko": "Windows에서 다른 링크를 거치거나 대소문자가 다른 폴더를 가리키는 링크 등이 되돌리기·위임 뒤 파일 링크가 되어 폴더가 열리지 않던 문제를 고쳤습니다.",
         "en": "Fixed some folder links on Windows becoming file links after a restore or delegation, such as ones through another link, so the folder could not be listed."
       },

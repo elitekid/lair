@@ -22,7 +22,7 @@ import { placeBytes } from './checkpoint-objects';
 import { placeDir, placesRoot, referencedCheckpoints, releasedCheckpointAttempt, settledWrite, RELEASED_HOLD_MS } from './delegation-retention';
 import { clipText, inScope } from './delegation-paths';
 import { fileKind, snapshotValidNative, snapshotWriteNative, writeIoError, type NativeStep, type StepResult } from './checkpoint-native';
-import { excludedAt, placeSnapshotFiles, remakeFolderLinks, snapshotReason } from './file-restore';
+import { excludedAt, placeSnapshotFiles, remakeLinkKinds, snapshotReason } from './file-restore';
 import { findGit, gitRun, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { mergeThreeNative, newFilesNative, placeNeedNative } from './candidate-native';
 import { systemPowerShellPath } from './windows-system';
@@ -116,7 +116,7 @@ async function fillFromSnapshot(dir: string, origin: CheckpointRecord, vault: Ch
     if (reason) skipped.push({ path, reason: reason.text, reasonI18n: reason.i18n });
   }, origin.key, signal, deadlineAt);
   signal?.throwIfAborted();
-  await remakeFolderLinks(dir, wanted.filter(item => item.entry.kind === 'link').map(item => item.path));
+  await remakeLinkKinds(dir, wanted.filter(item => item.entry.kind === 'link').map(item => item.path));
   return skipped;
 }
 
@@ -742,7 +742,7 @@ export async function runChange(deps: ChangeDeps, op: DelegationApplyOp, steps: 
     }
     if (touched && touched % BATCH === 0) tryPersist();
   }
-  await remakeFolderLinks(root, op.files.filter(file => file.result === 'written').map(file => file.path));
+  await remakeLinkKinds(root, op.files.filter(file => file.result === 'written').map(file => file.path));
   tryPersist();
 
   const after = await deps.snapshot('after', op.id);

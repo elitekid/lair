@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { CheckpointRecord, BaseChangeEntry, BaseChanges, BaseFileView, BranchInfo, CopyApplyPreview, CopyChangeResult, CopyCleanPreview, WorktreeCleanPreview, WorktreeIncludeApproval, WorktreeIncludePreview, WorktreeMergePreview, WorktreeMergeResult, WorktreeMergeMethod, WorktreeMergeStep, WorktreeRecord, WorktreeRemoteMerge, WorktreeSettings, WorktreeStatus, WorktreeView } from '../shared/contracts';
 import { isBroadRoot } from './broad-scope';
 import type { BlobRequest, CheckpointVault } from './checkpoints';
-import { placeSnapshotFiles, remakeFolderLinks } from './file-restore';
+import { placeSnapshotFiles, remakeLinkKinds } from './file-restore';
 import { findGit, GIT_LONG_PATHS, gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { COPY_BYTE_LIMIT, COPY_FILE_LIMIT, applyCopy, copyScanned, manifestCounts, previewApply, previewClean, readManifest, removeCopyDir, scanFolder, writeManifest } from './isolated-copy';
 import { hasLinkPiece, samePath } from './path-compare';
@@ -225,8 +225,8 @@ export async function reproduceStartState(dir: string, origin: CheckpointRecord,
     try { await rm(join(dir, ...parts), { force: true }); deleted += 1; }
     catch (error) { skipped.push({ path, reason: `지우지 못했어. ${error instanceof Error ? error.message : String(error)}`, reasonI18n: wire('wireWork.worktree.start.deleteFailed', wireReason(error)) }); }
   }
-  // Links Git checked out itself count too: their folders may only now be there.
-  await remakeFolderLinks(dir, [...snapshot].filter(([, entry]) => entry.kind === 'link').map(([path]) => path));
+  // Links Git checked out itself count too: their targets may only now be there.
+  await remakeLinkKinds(dir, [...snapshot].filter(([, entry]) => entry.kind === 'link').map(([path]) => path));
   return { written, deleted, skipped };
 }
 
