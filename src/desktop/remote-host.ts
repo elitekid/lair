@@ -24,6 +24,7 @@ import { readOwnedMark, readState as readTailscaleServe, type ServeReadOptions }
 import { closeTailscaleUp, tailscaleUp } from '../remote/tailscale-up';
 import { runTailscaleServe } from './remote-routes/tailscale-host';
 import { notificationIconPath } from './app-icon';
+import { notificationsSupported } from './windows-app-id';
 import { ownedMessageBox } from './message-box';
 import { t } from '../shared/i18n/desktop-remote';
 import { WireError, wire, wireOf, isWireText, type WireText } from '../shared/i18n/wire';
@@ -465,7 +466,7 @@ export class RemoteHost {
       // Send host OS notifications only for new device registration or remote access disabled by another device.
       case 'notify': {
         this.options.log(`원격 연결 · ${message.text}`);
-        if (Notification.isSupported()) {
+        if (notificationsSupported()) {
           const notifyIcon = notificationIconPath();
           new Notification({ title: t('desktopRemote.host.notifyTitle'), body: message.text.slice(0, 180).replace(/[\uD800-\uDBFF]$/, ''), silent: false, ...(notifyIcon ? { icon: notifyIcon } : {}) }).show();
         }

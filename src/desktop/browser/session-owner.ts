@@ -6,6 +6,7 @@ import type { SessionOwner } from './session-runtime';
 import { redactAgentText } from './net-redact';
 import { redactSecretText } from './secret-guard';
 import { kindOfCheck, kindsOfRequest, type PermissionBroker } from './site-permissions';
+import { notificationsOwnedElsewhere } from '../windows-app-id';
 
 // Handlers registered by one preview browser window with session-runtime.ts.
 // The runtime installs session handlers. This window evaluates requests for its own tabs only.
@@ -45,6 +46,8 @@ export function createSessionOwner<T extends OwnerTab, L extends OwnerLive>(deps
       if (permission === 'clipboard-sanitized-write') { callback(Boolean(requester)); return; }
       // Allow fullscreen video in our tabs without prompting, like Chrome. disableHtmlFullscreenWindowResize keeps it inside the panel.
       if (permission === 'fullscreen') { callback(Boolean(requester)); return; }
+      // A web notification creates the same Windows presenter as the app's own.
+      if (permission === 'notifications' && notificationsOwnedElsewhere()) { callback(false); return; }
       const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined;
       const found = gate(contents, details.requestingUrl ?? '', kindsOfRequest(permission, mediaTypes));
       if (!found) { callback(false); return; }
@@ -53,6 +56,7 @@ export function createSessionOwner<T extends OwnerTab, L extends OwnerLive>(deps
     check(contents, permission, requestingOrigin, details) {
       const requester = contents ? tabByContents.get(contents) : undefined;
       if (permission === 'clipboard-sanitized-write' || permission === 'fullscreen') return Boolean(requester);
+      if (permission === 'notifications' && notificationsOwnedElsewhere()) return false;
       const kind = kindOfCheck(permission, details.mediaType);
       const found = gate(contents, requestingOrigin, kind ? [kind] : null);
       return found !== null && permissions.allowed({ tabId: found.tab.info.id, doc: found.tab.doc, partition: found.tab.partition, origin: found.origin, kinds: found.kinds });
