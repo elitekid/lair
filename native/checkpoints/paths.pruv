@@ -331,12 +331,15 @@ pub fn safe_name(name: str) -> String ! alloc {
 }
 
 // Necessary conditions for allowing a save, not sufficient ones.
-// Not stated yet: the length limit (the public contract cannot call the private too_long), and on macOS and Windows
-// that path, normalized and joined name the same place (path_form allocates, so a contract cannot call it).
+// Not stated yet: on macOS and Windows that path, normalized and joined name the same place (path_form allocates, so
+// a contract cannot call it).
 pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc
   ensures result ==> absolute_path(path,platform)
   ensures result ==> forall i in 0..len(path): path[i] != 0
   ensures result ==> plain_file_name(name) && !device_name(str_bytes(name))
+  ensures result && limit < 1099511627776 ==> within_units(path,limit)
+  // Windows device paths are turned away even when the three spellings are identical.
+  ensures platform == 2 && device_prefix(path) ==> !result
   // Elsewhere than macOS and Windows the three spellings are identical.
   ensures result && platform != 1 && platform != 2 ==> string_eq(path,normalized) && string_eq(path,joined)
 {

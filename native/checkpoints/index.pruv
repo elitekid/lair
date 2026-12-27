@@ -2710,10 +2710,20 @@ fn copy_item_order(a: CopyItem, b: CopyItem) -> i64 {
   return u16_cmp(str_bytes(x),str_bytes(y));
 }
 
+// Contract vocabulary only: the text is at most limit UTF-16 code units long, as JavaScript counts it.
+pub pred fn within_units(text: str, limit: i64) -> bool {
+  return count(i in 0..len(text): text[i] < 128 || text[i] >= 192) + count(i in 0..len(text): text[i] >= 240) <= limit;
+}
+
 // JS string length in UTF-16 code units.
-fn u16_len(b: [u8]) -> i64 {
+fn u16_len(b: [u8]) -> i64
+  ensures result < MAX_LEN
+    ==> result == count(i in 0..len(b): b[i] < 128 || b[i] >= 192) + count(i in 0..len(b): b[i] >= 240)
+{
   let mut n: i64 = 0;
-  for i in 0..len(b) {
+  for i in 0..len(b)
+    invariant n == count(k in 0..i: b[k] < 128 || b[k] >= 192) + count(k in 0..i: b[k] >= 240)
+  {
     let c: i64 = b[i];
     if n >= MAX_LEN { return n; }
     if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; }
@@ -2721,7 +2731,11 @@ fn u16_len(b: [u8]) -> i64 {
   return n;
 }
 
-fn too_long(p: str, limit: i64) -> bool { return u16_len(str_bytes(p)) > limit; }
+fn too_long(p: str, limit: i64) -> bool
+  ensures !result && limit < MAX_LEN ==> within_units(p,limit)
+{
+  return u16_len(str_bytes(p)) > limit;
+}
 
 fn copy_walk(ask: CopyAsk, flag: Stop, inout out: CopyScan, inout items: Vec<CopyItem>) -> i64 ! fs, alloc {
   if ask.visit_limit < 0 || ask.visit_limit > 1000000000 || ask.path_limit < 0 || ask.path_limit > 1000000
@@ -2878,11 +2892,22 @@ fn long_unc(p: [u8]) -> bool {
     && (p[6] == 67 || p[6] == 99) && path_sep(p[7],true);
 }
 
-fn windows_form(path: str) -> Option<String> ! alloc {
-  let mut p: [u8] = owned(str_bytes(path));
+// Contract vocabulary only: a Windows device path, "\\.\" with either separator.
+pub pred fn device_prefix(path: str) -> bool {
+  return len(path) >= 4 && (path[0] == 47 || path[0] == 92) && (path[1] == 47 || path[1] == 92) && path[2] == 46
+    && (path[3] == 47 || path[3] == 92);
+}
+
+fn windows_form(path: str) -> Option<String> ! alloc
+  ensures device_prefix(path) ==> !is_some(result)
+{
+  let mut p: [u8] = copy(str_bytes(path));
   let mut j: i64 = 0;
   while j < len(p)
-    invariant 0 <= j && j <= len(p)
+    invariant 0 <= j && j <= len(p) && len(p) == len(path)
+    invariant forall k in 0..j: path[k] == 47 || path[k] == 92 ==> p[k] == 92
+    invariant forall k in 0..j: path[k] != 47 ==> p[k] == path[k]
+    invariant forall k in j..len(p): p[k] == path[k]
     decreases len(p)-j {
     if p[j] == 47 { p[j] = 92; }
     j = j+1;
@@ -2909,6 +2934,8 @@ fn windows_form(path: str) -> Option<String> ! alloc {
 fn path_form(path: str, platform: i64) -> Option<String> ! alloc
   // Neither macOS nor Windows: a path is its own form.
   ensures platform != 1 && platform != 2 ==> is_some(result) && string_eq(some_val(result),path)
+  // Windows device paths have no form, so nothing that compares forms accepts them.
+  ensures platform == 2 && device_prefix(path) ==> !is_some(result)
 {
   if platform == 2 { return windows_form(path); }
   if platform == 1 && !text_nfc_same(path) { return Some::<String>(path.nfc()); }
