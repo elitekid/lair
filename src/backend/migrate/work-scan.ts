@@ -280,7 +280,7 @@ class WorkScan {
     try {
       await this.budget.spend(1);
       const roots = await this.roots;
-      facts = await inspecting(() => inspectFolder(folder, roots));
+      facts = await inspecting(() => { this.controller.signal.throwIfAborted(); return inspectFolder(folder, roots); });
     } catch { /* Leave facts unset on cancellation or inspection failure. */ }
     if (this.controller.signal.aborted) return;
     const broad = isAbsolute(folder) && isBroadRoot(folder);

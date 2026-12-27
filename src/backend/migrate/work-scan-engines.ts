@@ -80,13 +80,14 @@ function lane(slots: number, most = slots): <T>(job: () => Promise<T>) => Promis
 export const pooled = FEW_PROCESSORS ? lane(1, 4) : lane(4);
 export const inspecting = FEW_PROCESSORS ? lane(4) : pooled;
 
-const step = (walk: ScanWalk): Promise<ScanSlice> => pooled(() => walk.step());
+/** A job can wait for its place past a cancellation; it then ends without calling into the module. */
+const step = (walk: ScanWalk, signal: AbortSignal): Promise<ScanSlice> => pooled(() => { signal.throwIfAborted(); return walk.step(); });
 
 /** Run a walk to its end, charging each slice to the budget before using it. */
 async function drain(walk: ScanWalk, context: ScanContext): Promise<string[]> {
   for (;;) {
     context.signal.throwIfAborted();
-    const slice = await step(walk);
+    const slice = await step(walk, context.signal);
     context.signal.throwIfAborted();
     if (slice.spent) await context.budget.spend(slice.spent);
     send(context, slice.adds);
@@ -137,7 +138,7 @@ function scanCodex(context: ScanContext): Promise<void> {
 /** Count the agy or OpenCode database by folder and charge the rows read. */
 function scanDatabase(context: ScanContext): Promise<void> {
   return withScanner(context, async scanner => {
-    const { count, adds } = await pooled(() => scanRows(context.source, scanner, context.env, context.signal));
+    const { count, adds } = await pooled(() => { context.signal.throwIfAborted(); return scanRows(context.source, scanner, context.env, context.signal); });
     context.signal.throwIfAborted();
     if (count === 0) return;
     await context.budget.spend(count);
