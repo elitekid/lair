@@ -15,6 +15,11 @@
         "kind": "improved",
         "ko": "다른 대화 알림을 읽던 대화의 제목 줄에 띄워 본문과 입력창을 가리지 않습니다.",
         "en": "Alerts about other chats now appear in the title bar of the chat you are reading, not over replies or the composer."
+      },
+      {
+        "kind": "fixed",
+        "ko": "폴더를 가져오거나 되돌리는 중에 그 안의 폴더가 링크로 바뀌면 작업 폴더 밖에 파일이 써지던 문제를 고쳤습니다.",
+        "en": "Fixed files being written outside the working folder when a folder was replaced by a link while a folder was being imported or restored."
       }
     ]
   },
