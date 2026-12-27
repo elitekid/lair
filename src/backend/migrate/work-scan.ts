@@ -5,13 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
-import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { EngineImportEngine } from '../../shared/engine-import';
 import type {
   WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanRow, WorkScanState, WorkScanView,
 } from '../../shared/requests/migrate';
 import { isBroadRoot } from '../broad-scope';
-import { sensitiveFolderCheck } from '../sensitive-paths';
 import { findClaudeBinary } from '../claude-engine';
 import { findCodex } from '../codex-engine';
 import { locateAcp } from '../engine-locate';
@@ -315,11 +313,6 @@ class WorkScan {
       for (const source of sources) remaining.set(source.engine, (remaining.get(source.engine) ?? 0) + 1);
       const statusOf = (engine: EngineImportEngine): WorkScanEngineStatus | undefined => this.engines.find(entry => entry.engine === engine);
       const installs = Promise.all(ENGINE_ORDER.map(engine => this.probeInstalled(engine)));
-      // Resolve the sensitive locations (dozens of synchronous realpath calls) before any source starts, then give the
-      // loop one turn. Left to the first inspected folder, they land in the same turn as the first results and stall it.
-      sensitiveFolderCheck({ reuse: true });
-      await nextTurn();
-      signal.throwIfAborted();
       const sink: WorkScanSink = {
         add: (engine, adds) => { if (!signal.aborted) this.add(this.board.addAll(engine, adds, this.suggested)); },
         threads: (scanner, rows) => !signal.aborted && this.add(scanner.threads(rows, this.board, this.suggested)),
