@@ -35,10 +35,17 @@ async function nativeFile(native, bytes, signal, scanner) {
   }
 }
 
+const addonPath = () => join(__dirname, 'native', `engine-import-${process.platform}-${process.arch}.node`);
+
+// A cold require pages the addon in on the calling thread. Reading it first leaves only cache hits.
+// On Windows that showed no gain and slightly slower file requests, so it is skipped there.
+// A read failure is left to createReader, which reports it.
+exports.warm = () => windows ? Promise.resolve() : fs.promises.readFile(addonPath()).then(() => undefined, () => undefined);
+
 exports.createReader = (limits, ImportError) => {
   let native;
   try {
-    native = require(join(__dirname, 'native', `engine-import-${process.platform}-${process.arch}.node`));
+    native = require(addonPath());
     if (typeof native.qwenProjectName !== 'function' || native.configure(limits.slice(0, 8)).join() !== limits.join()) {
       throw new Error('incompatible engine-import addon');
     }

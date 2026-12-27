@@ -96,6 +96,10 @@ exports.createHost = ({
     }
     return action;
   }
+  /** Read the native addon off the main thread before its first, synchronous load. */
+  async function warmReader() {
+    if (!reader) await load().warm();
+  }
   function historyReader() {
     if (reader) return reader;
     const { window, line, turns, reply, total, edge, exportBytes } = IMPORT_LIMITS;
@@ -426,6 +430,7 @@ exports.createHost = ({
     copyGrokSession, removeGrokCopy,
     grokLoadCheck: (grok, home, folder, thread, signal) => run({ engine: 'grok', home }, 'grok', folder, thread, { signal, grok }),
     scanCodexPages: (options, onPage) => run({ engine: 'codex' }, 'scan', '', '', options, onPage),
+    warmReader,
     createScanner: (engine, home, bound) => historyReader().createScanner(engine, home, Array.from(bound)),
     /** Count an agy or OpenCode database by folder on the worker. */
     scanRows: ({ engine, home }, scanner, env, signal) => run({ engine, home }, 'scan', '', '', { env, signal, scanner: scanner.handle }),

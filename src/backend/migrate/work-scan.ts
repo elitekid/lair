@@ -15,7 +15,7 @@ import { findCodex } from '../codex-engine';
 import { locateAcp } from '../engine-locate';
 import {
   importSources, type ImportSource, type ImportSourceDeps, boundThreadIndex, mapLimit,
-  createScanBoard, createSuggested, inspectFolder, type ScanBatch, type ScanFacts, type ScanRow, type Suggested,
+  createScanBoard, createSuggested, inspectFolder, warmReader, type ScanBatch, type ScanFacts, type ScanRow, type Suggested,
 } from '../engine-import';
 import { findGrokBinary } from '../grok-engine';
 import type { EngineImportDeps } from '../requests/engine-import';
@@ -362,6 +362,7 @@ export function createWorkScans(deps: WorkScanDeps) {
   const scans = new Map<string, WorkScan>();
   // Keep suggestions for the process lifetime across cancellation and expiry. Load the native module only when used.
   let suggested: Suggested | undefined;
+  let disposed = false;
 
   const remove = (scan: WorkScan): void => {
     scan.dispose();
@@ -370,7 +371,9 @@ export function createWorkScans(deps: WorkScanDeps) {
 
   return {
     /** Start a scan. If two already exist, cancel and remove the oldest. */
-    start(): WorkScanView {
+    async start(): Promise<WorkScanView> {
+      await warmReader();
+      if (disposed) return goneView('', 0);
       for (let oldest = scans.values().next().value; oldest && scans.size >= SCANS_MAX; oldest = scans.values().next().value) remove(oldest);
       const scan = new WorkScan(deps, boundThreadIndex(deps.sessionList(), deps.isTemporary), remove, suggested ??= createSuggested());
       scans.set(scan.id, scan);
@@ -424,6 +427,7 @@ export function createWorkScans(deps: WorkScanDeps) {
     },
     /** Cancel all scans and clear timers. */
     dispose(): void {
+      disposed = true;
       for (const scan of [...scans.values()]) remove(scan);
     },
   };

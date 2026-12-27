@@ -15,7 +15,7 @@ export const {
   boundSessionIndex, boundThreadIndex, listExternal, readExternal, copyGrokSession, grokLoadCheck,
   removeGrokCopy, scanCodexPages, claudeProjectName,
   qwenGlobalDir, qwenRuntimeDir, qwenProjectName, validThread, folderKey, isoOf, mapLimit, record, str,
-  createScanner, scanRows, createScanBoard, createSuggested, readScanGuides, inspectFolder,
+  createScanner, scanRows, createScanBoard, createSuggested, readScanGuides, inspectFolder, warmReader,
 } = createHost({
   load: () => require(join(__dirname, '../documents/engine-import.cjs')),
   planLimits: LAST_PLAN_LIMITS, homedir, accountHome, childEnvironment, findCodex,

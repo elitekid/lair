@@ -203,3 +203,5 @@ export function createScanBoard(): ScanBoard;
 /** Folders suggested as projects, by comparison key, oldest evicted first. */
 export interface Suggested { remember(folder: string): void; has(folder: string): boolean }
 export function createSuggested(): Suggested;
+/** Read the native addon off the main thread ahead of its first use. */
+export function warmReader(): Promise<void>;
