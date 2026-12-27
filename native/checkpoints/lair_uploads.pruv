@@ -32,18 +32,35 @@ fn lair_bad_name(b: [u8], win: bool) -> bool
   return false;
 }
 
+// What the name and the count decide before the file is looked at: 0 go on, else the code below.
+// The system is a parameter so that the contract can state the Windows drive rule.
+fn upload_name_code(windows: bool, name: str, count: i64, limit: i64) -> i64
+  ensures 0 <= result && result <= 3
+  // Go on only with a name that stays in its folder, including no "C:" prefix on Windows, and with room left.
+  ensures result == 0 ==> upload_name_plain(str_bytes(name),windows) && count < limit
+  // Nothing else is turned away here.
+  ensures upload_name_plain(str_bytes(name),windows) && len(name) <= 765
+    && count(k in 0..len(name): name[k] < 128 || name[k] >= 192) + count(k in 0..len(name): name[k] >= 240) <= 255
+    && count < limit ==> result == 0
+{
+  if len(name) == 0 { return 1; }
+  if lair_bad_name(str_bytes(name),windows) { return 2; }
+  if count >= limit { return 3; }
+  return 0;
+}
+
 // 0 copy, 1 unknown name, 2 invalid name, 3 full, 4 non-file, 5 missing, 6 unreadable.
 fn lair_upload(folder: str, name: str, count: i64, limit: i64) -> i64 ! fs, alloc
   ensures 0 <= result && result <= 6
   // Code 0 (copy) is given only for a single path step: no NUL, no separator, no leading dot.
-  // The Windows drive prefix is proved at lair_bad_name only: a contract cannot ask which system this is.
+  // The Windows drive prefix is proved at upload_name_code: a contract cannot ask which system this is.
   ensures result == 0 ==> len(name) > 0 && name[0] != 46
     && (forall i in 0..len(name): name[i] != 0 && name[i] != 47 && name[i] != 92)
 {
-  if len(name) == 0 { return 1; }
-  if lair_bad_name(str_bytes(name),is_windows()) { return 2; }
-  if count >= limit { return 3; }
-  let path: String = join(is_windows(),folder,name);
+  let windows: bool = is_windows();
+  let named: i64 = upload_name_code(windows,name,count,limit);
+  if named != 0 { return named; }
+  let path: String = join(windows,folder,name);
   let mut err: i64 = 0;
   let Some(info) = lstat(path,inout err) else {
     if fail_code(err) == 3 { return 5; }
