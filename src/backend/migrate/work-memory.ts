@@ -1,7 +1,7 @@
 // Build memory migration candidates from other tools' files in a scan row's folder or by splitting pasted text.
 // Add selected candidates to shared memory and log them. Use only WorkMemoryDeps and return codes without UI text.
-// Candidates, duplicate and state judgments, summaries and the order of checks and ledger rows on apply are in
-// native/checkpoints/work_memory.pruv. This file supplies the shared memory list and sensitive judgments and runs the storage calls.
+// Candidates, duplicate and state judgments and summaries are in native/checkpoints/work_memory.pruv. This file supplies the
+// shared memory list and sensitive judgments. Apply stays here with the storage it calls: a native step per check cost the main thread more.
 // Rebuild candidates deterministically on every read. apply rereads by stamped key and returns memory-stale on a miss. No model calls.
 // Keep source files read-only and text out of the ledger so deleting shared memory also clears its saved history text.
 // judgeMemory in work-undo.ts deletes only memories whose version still matches the saved version.
@@ -171,54 +171,73 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
   const quiet = (work: () => void): void => { try { work(); } catch { /* Recovery and undo reconcile from surviving records. */ } };
 
   function applyItems(request: MigrateMemoryApplyRequest, candidates: MigrateMemoryCandidate[]): MigrateMemoryApplyResult {
-    const native = migrateNative();
     const byKey = new Map(candidates.map(candidate => [candidate.key, candidate]));
-    const picked = request.items.map(item => {
-      const candidate = byKey.get(item.key);
-      const text = !candidate ? undefined : item.text === undefined ? candidate.text : singleLineMemory(item.text);
-      return { item, candidate, text, projectId: item.scope === 'project' ? item.projectId : undefined };
-    });
-    const state = native.wmApplyNew(picked.map(({ item, candidate, text, projectId }) => ({
-      key: item.key, found: candidate !== undefined, hasText: text !== undefined, text: text ?? '', project: item.scope === 'project',
-      owner: projectId ?? '', confirm: item.confirmSensitive === true, // The native check refuses long text first; the patterns are slow on it.
-      sensitive: text !== undefined && memoryChars(text) <= SHORT_MEMORY_LIMIT && sensitiveReason(text) !== undefined,
-    })), [...deps.projects()].map(project => project.id), SHORT_MEMORY_LIMIT);
-    let runId = '';
-    let action = native.wmApplyNext(state, 0, '');
-    while (action.op !== 0) {
-      let status = 0;
-      let value = '';
-      // Log planned outside the transaction, then commit memory and ledger completion together. Failure leaves no memory and interrupted runs close planned as interrupted.
+    const registered = new Set([...deps.projects()].map(project => project.id));
+    const results: MemoryApplyOutcome[] = [];
+    const doneKeys = new Set<string>();
+    const ledger = (): MigrateLedger => deps.ledger();
+    let runId: string | undefined;
+    let seqNo = 0;
+    let items = 0;
+    let wrote = false;
+    const begin = (): boolean => {
+      if (runId) return true;
       try {
-        const { item, candidate, text, projectId } = picked[action.at]!;
-        if (action.op === 1) status = deps.tables.findSame(item.scope, projectId, text!) ? 2 : 0;
-        else if (action.op === 2) {
-          const id = randomUUID();
-          deps.ledger().insertRun({ id, kind: 'memory', startedAt: new Date().toISOString(), folders: request.source.kind === 'row' ? 1 : 0 });
-          runId = id;
-        } else if (action.op === 3) {
-          const { origin } = candidate!;
-          const detail: Record<string, unknown> = {
-            origin, scope: item.scope, ...(projectId ? { projectId } : {}), ...(text !== candidate!.text ? { edited: true } : {}),
-          };
-          deps.ledger().insertItem(runId, { seq: action.seq, kind: 'memory', sourceRef: `${origin.tool ?? origin.app ?? ''}:${origin.display ?? PASTE_DISPLAY}`, detail });
-        } else if (action.op === 4) {
-          const written = deps.tables.addThen({ scope: item.scope, ...(projectId ? { projectId } : {}), text: text!, how: 'imported' },
-            { runId, seq: action.seq });
-          if (written.ok) value = written.memory.id;
-          else status = written.code === 'limit' ? 3 : 1;
-        } else deps.ledger().completeItem(runId, action.seq, { outcome: 'failed', code: action.code as MemoryApplyCode });
-      } catch { status = 1; }
-      action = native.wmApplyNext(state, status, value);
+        const id = randomUUID();
+        ledger().insertRun({ id, kind: 'memory', startedAt: new Date().toISOString(), folders: request.source.kind === 'row' ? 1 : 0 });
+        runId = id;
+        return true;
+      } catch { return false; }
+    };
+    const fail = (key: string, code: MemoryApplyCode, result: 'failed' | 'needs_action' = 'failed'): void => { results.push({ key, result, code }); };
+
+    for (const item of request.items) {
+      // Treat repeated keys as already processed.
+      if (doneKeys.has(item.key)) { results.push({ key: item.key, result: 'already' }); continue; }
+      doneKeys.add(item.key);
+      const candidate = byKey.get(item.key);
+      if (!candidate) { fail(item.key, 'memory-stale'); continue; }
+      const text = item.text === undefined ? candidate.text : singleLineMemory(item.text);
+      if (text === undefined) { fail(item.key, 'empty'); continue; }
+      if (memoryChars(text) > SHORT_MEMORY_LIMIT) { fail(item.key, 'too-long'); continue; }
+      const projectId = item.scope === 'project' ? item.projectId : undefined;
+      if (item.scope === 'project' && (!projectId || !registered.has(projectId))) { fail(item.key, 'project-unregistered'); continue; }
+      if (sensitiveReason(text) !== undefined && item.confirmSensitive !== true) { fail(item.key, 'sensitive', 'needs_action'); continue; }
+      try {
+        if (deps.tables.findSame(item.scope, projectId, text)) { results.push({ key: item.key, result: 'already' }); continue; }
+      } catch { fail(item.key, 'write-failed'); continue; }
+
+      // Log planned outside the transaction, then commit memory and ledger completion together. Failure leaves no memory and interrupted runs close planned as interrupted.
+      if (!begin()) { fail(item.key, 'write-failed'); continue; }
+      const id = runId as string;
+      const seq = ++seqNo;
+      const detail: Record<string, unknown> = {
+        origin: candidate.origin, scope: item.scope, ...(projectId ? { projectId } : {}), ...(text !== candidate.text ? { edited: true } : {}),
+      };
+      try {
+        ledger().insertItem(id, { seq, kind: 'memory', sourceRef: `${candidate.origin.tool ?? candidate.origin.app ?? ''}:${candidate.origin.display ?? PASTE_DISPLAY}`, detail });
+      } catch { fail(item.key, 'write-failed'); continue; }
+      items += 1;
+      try {
+        const written = deps.tables.addThen({ scope: item.scope, ...(projectId ? { projectId } : {}), text, how: 'imported' },
+          { runId: id, seq });
+        if (written.ok) {
+          wrote = true;
+          results.push({ key: item.key, result: 'written', memoryId: written.memory.id });
+        } else {
+          const code: MemoryApplyCode = written.code === 'limit' ? 'limit' : 'write-failed';
+          quiet(() => ledger().completeItem(id, seq, { outcome: 'failed', code }));
+          fail(item.key, code);
+        }
+      } catch {
+        quiet(() => ledger().completeItem(id, seq, { outcome: 'failed', code: 'write-failed' }));
+        fail(item.key, 'write-failed');
+      }
     }
 
-    const results: MemoryApplyOutcome[] = action.results.map(entry => ({
-      key: entry.key, result: entry.result as MemoryApplyOutcome['result'],
-      ...(entry.code ? { code: entry.code as MemoryApplyCode } : {}), ...(entry.memory ? { memoryId: entry.memory } : {}),
-    }));
-    if (action.wrote) quiet(() => deps.memoryChanged());
-    if (action.ran) quiet(() => deps.ledger().finishRun(runId, 'done', new Date().toISOString()));
-    if (!action.ran || action.inserted === 0) return { refused: 'none', results };
+    if (wrote) quiet(() => deps.memoryChanged());
+    if (runId) quiet(() => ledger().finishRun(runId as string, 'done', new Date().toISOString()));
+    if (!runId || items === 0) return { refused: 'none', results };
     return { run: deps.read(runId, 0), results };
   }
 
