@@ -77,7 +77,18 @@ function approvalLines(approval: Approval, language: UiLanguage): string[] {
 /** Read full archived delegation instructions. Without a reader use the recorded task, which may be a preview. */
 export type DelegationTaskOf = (item: Delegation) => string | undefined;
 
-function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, taskOf?: DelegationTaskOf, home?: string): string[] {
+/** Where each stored copy of this conversation is now, by the path records and replies name it with. */
+function storedCopies(session: Session, home: string | undefined): Map<string, string> {
+  const copies = new Map<string, string>();
+  for (const turn of session.turns) for (const file of [...(turn.attachments ?? []), ...(turn.steers ?? []).flatMap(steer => steer.attachments ?? [])]) {
+    if (file.mode !== 'copy') continue;
+    const now = recordPath(file, home);
+    copies.set(file.path, now).set(now, now);
+  }
+  return copies;
+}
+
+function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, taskOf?: DelegationTaskOf): string[] {
   const lines: string[] = [];
   const locale = uiLocale(language);
   const engine = engineName(turn.execution?.engine ?? session.engine, language);
@@ -89,7 +100,7 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
   if (turn.attachments?.length) {
     lines.push(exportText.in(language, 'exportDoc.attachments'));
     for (const file of turn.attachments) {
-      const path = recordPath(file, home), copy = file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : '';
+      const path = copies.get(file.path) ?? file.path, copy = file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : '';
       // A stored copy can be away, as in an archived conversation. Do not name a path that holds no file.
       lines.push(file.mode === 'copy' && !existsSync(path) ? `- ${file.name}${copy}` : `- ${file.name} (${code(path)}${copy})`);
     }
@@ -128,7 +139,11 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
     if (turn.changesDropped) lines.push(exportText.in(language, 'exportDoc.changesMore', { count: turn.changesDropped }));
     lines.push('');
   }
-  const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path));
+  // A reply can name a stored copy too. List it where it is now, and leave it out when no file is there.
+  const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path)).flatMap(file => {
+    const now = copies.get(file.path);
+    return now === undefined ? [file] : existsSync(now) ? [{ ...file, path: now }] : [];
+  });
   if (mentioned.length) {
     lines.push(exportText.in(language, 'exportDoc.results'));
     for (const file of mentioned) lines.push(`- ${code(file.path)}${file.source === 'changed' ? exportText.in(language, 'exportDoc.resultChanged') : ''}`);
@@ -168,7 +183,8 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
     exportText.in(language, 'exportDoc.head.excluded', { pending: pending ? exportText.in(language, 'exportDoc.head.pending', { count: pending }) : '' }),
     '',
   ];
-  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, taskOf, home)));
+  const copies = storedCopies(session, home);
+  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, taskOf)));
   if (memories.length) lines.push('---', '', exportText.in(language, 'exportDoc.memories'), '', ...memories.map(text => `- ${firstLine(text, 1000)}`), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
