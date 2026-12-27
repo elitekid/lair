@@ -448,7 +448,7 @@ function start() {
   wireFileLibrary();
   onTrashRestored(onSessionDeleted);
   wireWorkMaterials();
-  wireAttention();
+  wireAttention(setPaneSolo);
   wireSchedulePanel();
   setRequestSourceScheduleActions({ open: openSchedulePanel, pause: id => { void actOnSchedule(id, 'pause'); } });
   wireNotepadPanel();

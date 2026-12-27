@@ -2021,6 +2021,16 @@ body.lair-window-resizing #workspace { transition: none; }
 .pane-grid:not(.is-split):not(.is-solo) [data-pane-action="close"] { display: none; }
 .pane-grid:not(.is-split):not(.is-solo) .pane-title { color: var(--text-primary); }
 
+/* Conversation alert inside the title bar (pane-alert.ts). Out of flow, so neither the title bar nor the body moves. */
+.pane-bar:has(> .pane-alert), .set-peek-header:has(> .pane-alert) { position: relative; }
+.pane-alert { position: absolute; top: 4px; bottom: 4px; display: flex; z-index: 6; -webkit-app-region: no-drag; }
+.pane-alert-btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 10px;
+  font: inherit; font-size: var(--ux-fs-sm); color: var(--text-primary); background: var(--bg-secondary);
+  border: 1px solid var(--border); border-radius: var(--ux-r-control); cursor: pointer;
+  box-shadow: 0 calc(4px * var(--shadow-k-blur)) calc(12px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.8571)); }
+.pane-alert-btn:hover { background: var(--bg-tertiary); }
+.pane-alert-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
 /* Match #browser-panel to .file-panel in 02-fileview.css here without editing shared styles. Reuse file-panel-header and file-panel-body. */
 .browser-side-panel {
   display: flex; flex-direction: column; height: 100%; background: var(--bg-primary); border-left: 1px solid var(--border);
