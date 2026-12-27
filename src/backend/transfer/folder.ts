@@ -500,6 +500,11 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
       } else {
         const blob = blobs.get(entry.blob ?? '');
         if (!blob) throw new Error('missing-file');
+        temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
+        await extractBlob(input.packageFile, input.blobStart + blob.offset, blob.bytes, blob.sha256, temp);
+        if (platform !== 'win32') await chmod(temp, entry.executable ? 0o755 : 0o644);
+        await utimes(temp, entry.mtime / 1000, entry.mtime / 1000);
+        // Extraction takes time, so look at the destination only now. A file saved there meanwhile is kept or backed up.
         const previous = choice === 'overwrite' ? await lstat(dest).catch(() => null) : null;
         if (choice === 'overwrite' && previous && !previous.isFile()) throw new Error('write-failed');
         if (choice !== 'overwrite' && await lstat(dest).catch(() => null)) throw new Error('write-failed');
@@ -510,10 +515,6 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
           await copyFile(dest, backupPath, constants.COPYFILE_EXCL);
           input.backup(backupIndex, { path: dest, backup: name, mtime: Math.floor(previous.mtimeMs), mode: previous.mode & 0o777 });
         }
-        temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
-        await extractBlob(input.packageFile, input.blobStart + blob.offset, blob.bytes, blob.sha256, temp);
-        if (platform !== 'win32') await chmod(temp, entry.executable ? 0o755 : 0o644);
-        await utimes(temp, entry.mtime / 1000, entry.mtime / 1000);
         await rename(temp, dest);
         temp = undefined;
         if (previous) result.overwritten = true;

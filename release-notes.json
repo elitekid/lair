@@ -100,6 +100,11 @@
         "kind": "fixed",
         "ko": "첨부 문서의 보관 정보 파일을 못 읽거나 파일이 손상되면, 사용 중인 문서의 읽기 결과까지 지워질 수 있던 문제를 고쳤습니다.",
         "en": "Fixed stored reading results of attached documents, including ones in use, being deleted when their metadata file could not be read or was damaged."
+      },
+      {
+        "kind": "fixed",
+        "ko": "폴더 가져오기로 파일을 푸는 동안 같은 자리에 저장된 파일이 백업 없이 덮어써지던 문제를 고쳤습니다.",
+        "en": "Fixed a folder import replacing, without a backup, a file saved at the same place while it was still being extracted."
       }
     ]
   },
