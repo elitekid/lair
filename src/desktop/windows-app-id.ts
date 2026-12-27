@@ -4,7 +4,8 @@
 // Older builds used ProductName "Electron". At startup packaged builds remove only their own leftover Programs\Electron.lnk.
 // Windows drops notifications immediately after a shortcut first receives an AUMID. Prepare the shortcut at startup before the first notification.
 // Fix the toast activation CLSID so Electron avoids generating a new one and rewriting the shortcut on every run.
-import { app, shell } from 'electron';
+import { app, Notification, shell } from 'electron';
+import { existsSync } from 'node:fs';
 import { access, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import identity from '../shared/app-identity.json';
@@ -33,14 +34,44 @@ export function setupWindowsAppIdentity(): void {
   }).catch(error => console.warn('옛 Electron 바로 가기를 확인하지 못했어', error));
 }
 
+let ownedElsewhere: boolean | undefined;
+
+/**
+ * True for a packaged copy that is not installed while the Start menu Lair.lnk points to an installed Lair.
+ * Electron's Windows notification presenter rewrites that shortcut and the toast activator's LocalServer32 to the running executable,
+ * so such a copy must never create it. A ZIP-only copy with no installed Lair keeps its notifications.
+ */
+export function notificationsOwnedElsewhere(): boolean {
+  return ownedElsewhere ??= findInstalledOwner();
+}
+
+/** Use instead of Notification.isSupported, which already creates the presenter. */
+export function notificationsSupported(): boolean {
+  return !notificationsOwnedElsewhere() && Notification.isSupported();
+}
+
+function findInstalledOwner(): boolean {
+  if (process.platform !== 'win32' || !app.isPackaged || isInstalled(process.execPath)) return false;
+  try { return isInstalled(shell.readShortcutLink(startMenuLink()).target); } catch { return false; }
+}
+
+/** Installed builds are $INSTDIR\app\Lair.exe with Uninstall.exe in the parent. */
+function isInstalled(executable: string): boolean {
+  return existsSync(join(dirname(executable), '..', 'Uninstall.exe'));
+}
+
+function startMenuLink(): string {
+  return join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Lair.lnk');
+}
+
 /**
  * Set Start menu Programs\Lair.lnk to this executable, AUMID and CLSID. Preserve working shortcuts pointing to other Lair installations.
- * Update only installed builds ($INSTDIR\app\Lair.exe with Uninstall.exe in the parent). A shortcut to an extracted copy would break on deletion.
+ * Update only installed builds. A shortcut to an extracted copy would break on deletion.
  */
 async function ensureStartMenuShortcut(): Promise<void> {
   try {
-    try { await access(join(dirname(process.execPath), '..', 'Uninstall.exe')); } catch { return; }
-    const link = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Lair.lnk');
+    if (!isInstalled(process.execPath)) return;
+    const link = startMenuLink();
     const wanted = { target: process.execPath, appUserModelId: identity.appId, toastActivatorClsid: identity.toastActivatorClsid };
     let exists = true;
     try { await access(link); } catch { exists = false; }

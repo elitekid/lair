@@ -150,7 +150,8 @@ export function cancelRead(id: unknown): void {
   if (reading && reading.id === id) reading.controller.abort();
 }
 
-export async function runExtract(request: ExtractRequest, report: Report): Promise<DocStatus> {
+/** catchUp applies the pins that are still waiting in the message queue to request.pinned. */
+export async function runExtract(request: ExtractRequest, report: Report, catchUp: () => void): Promise<DocStatus> {
   const limits = { ...DOC_LIMITS, ...request.limits };
   let kind = kindOf(request.name);
   const status = blank(request, kind);
@@ -262,7 +263,8 @@ export async function runExtract(request: ExtractRequest, report: Report): Promi
     ...(draft.blockTable ? { blocks: draft.blockTable } : {}), ...(draft.previewHtml !== undefined ? { previewHtml: draft.previewHtml } : {}),
   });
   if (kind === 'text') rememberText(request.path, request.root, sourceVersion, bytes);
-  if (!request.temp) await evict(request.root, request.cacheLimit, new Set(request.pinned), version).catch(() => 0);
+  // A pin can arrive while the cleanup runs, also during a step that does not yield, so each lookup takes them in first.
+  if (!request.temp) await evict(request.root, request.cacheLimit, { has: name => { catchUp(); return request.pinned.includes(name); } }, version).catch(() => 0);
   return finish({ ...stored, ...base });
 }
 

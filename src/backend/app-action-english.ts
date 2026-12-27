@@ -182,7 +182,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   // history
   'history.find-in-session': 'Finds the turns that contain a search term in a conversation, including the delegation and child-conversation result text sent in front of a turn, and lists them as items (turn id, where it matched, and which delegations or children were delivered). An empty query lists only the turns that carried result text; read that text with read-delivery.',
   'history.list-file-sessions': 'Lists the conversations that have files, most recent files first.',
-  'history.list-session-files': 'Lists the attachment and result files of a conversation, newest first. Pages over the whole filtered set and returns items, total, offset, nextOffset, matched and broken; total and matched count the filtered set, broken counts files that cannot be opened. If the result has nextOffset, pass it as offset to keep reading.',
+  'history.list-session-files': 'Lists the attachment and result files of a conversation, newest first. Pages over the whole filtered set and returns items, total, offset, nextOffset, matched and broken; total and matched count the filtered set, broken counts files that cannot be opened. If the result has nextOffset, pass it as offset to keep reading. The path of an attachment copy in an archived conversation has no extension: only read it, and take the file type from name.',
   'history.read-compaction': 'Reads the full summary text the engine continues from after a context compaction.',
   'history.read-delegation': 'Reads the task text or result text of a delegation.',
   'history.read-turn': 'Reads the original of one past request in a conversation: part prompt (the user text) or answer (the reply, default). Find the turn id with find-in-session. Use it when a restart summary lacks a fact instead of guessing. Long text continues with nextOffset.',
@@ -282,6 +282,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   'request.restore-trashed': 'Reports the result of moving restore items to the trash.',
   'request.restore-undo': 'Undoes a file restore.',
   'request.schedule-precheck-get': 'Reads the precheck command, local command settings, or script task settings (optional tab URL and browser profile) for a schedule.',
+  'request.reply-paths-check': 'Checks which paths written in a reply open something (screen-internal; closed to the AI, check files with your file tools).',
   'request.settings-topic-start': 'Starts a Settings with AI topic from a topic pill without touching the input box (screen-internal; closed to the AI, use request.send instead).',
   'request.settings-topics-close': 'Closes the continue-setup block in a Settings with AI chat (screen-internal; closed to the AI).',
   'request.send-cancel':'Cancels the last message sent in a conversation (or its last extra instruction): stops the run if one is going, removes the message and its answer from the same conversation, rewinds the engine context and puts the text and attachments back in the input box. Args: sessionId, turnId, steerId (only for an extra instruction). Refused for delegation-result, copied, recovery, plan-approval, scheduled and AI-sent turns.',

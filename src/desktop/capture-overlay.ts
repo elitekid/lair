@@ -17,6 +17,7 @@ import identity from '../shared/app-identity.json';
 import { uiLanguage } from '../shared/i18n/core';
 import { t } from '../shared/i18n/capture';
 import { notificationIconPath } from './app-icon';
+import { notificationsSupported } from './windows-app-id';
 import type { IpcRegister } from './ipc-register';
 
 // OS display, window and region capture with global shortcuts.
@@ -760,7 +761,7 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
   };
 
   const notify = (title: string, body: string, onClick?: () => void): void => {
-    if (!Notification.isSupported()) return;
+    if (!notificationsSupported()) return;
     const notifyIcon = notificationIconPath();
     const item = new Notification({ title, body, ...(notifyIcon ? { icon: notifyIcon } : {}) });
     if (onClick) item.on('click', onClick);
@@ -900,7 +901,7 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
     const held = new Map([...outside, ...taken].map(key => [acceleratorKey(key), key]));
     const added = [...held.keys()].filter(key => !notified.has(key));
     if (!added.length && held.size === notified.size) return;
-    if (added.length && Notification.isSupported()) {
+    if (added.length && notificationsSupported()) {
       const keys = added.map(key => keyLabel(held.get(key)!)).join(', ');
       const outsideKeys = new Set(outside.map(acceleratorKey));
       options.log(`capture shortcut taken: ${keys.replace(/[\r\n]/g, ' ')}`);

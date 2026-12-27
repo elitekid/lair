@@ -57,6 +57,8 @@ export interface EngineRunDeps {
   resolveAttachment(sessionId: string, file: Attachment): Promise<unknown>;
   /** Where files attached to this conversation are stored. */
   attachmentFolder(sessionId: string): Promise<string>;
+  /** The folder that holds this conversation's stored copies, for records written elsewhere. */
+  copyHome(sessionId: string): string | undefined;
   changed(sessionId?: string): void;
   steerOpened(session: Session): void;
   markDispatched(session: Session, turn: Turn, controller: AbortController): void;
@@ -74,7 +76,7 @@ export async function runEngine(deps: EngineRunDeps, session: Session, turn: Tur
     const launch = prepared.launch!;
     const base = await engineInputFor(deps, session, turn, controller);
     // Retained connections (regular Claude and Codex sessions) also send video scenes as contact sheets, as in runEngineWith. Sheet files are cached.
-    const sheets = await sheetAttachments(base.attachments);
+    const sheets = await sheetAttachments(base.attachments, deps.copyHome(session.id));
     const input = sheets === base.attachments ? base : { ...base, attachments: sheets };
     const reuse = prepared.reuse;
     prepared.reuse = undefined;
@@ -157,7 +159,7 @@ export function collectWeb(deps: EngineRunDeps, turnId: string, event: EngineWeb
 export async function runEngineWith(deps: EngineRunDeps, session: Session, turn: Turn, controller: AbortController, reattached: Attachment[] = []): Promise<EngineResult> {
   const input = await engineInputFor(deps, session, turn, controller, reattached);
   // Send video scenes as contact sheets without changing stored turn.attachments.
-  const attachments = await sheetAttachments(input.attachments);
+  const attachments = await sheetAttachments(input.attachments, deps.copyHome(session.id));
   return deps.engineFor(turn.execution!.engine).run(attachments === input.attachments ? input : { ...input, attachments });
 }
 

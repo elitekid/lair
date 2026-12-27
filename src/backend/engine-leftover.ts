@@ -11,7 +11,7 @@ import { processes } from './process-native';
 import { captureStartId, sameProcess, terminateProcessTree } from './process-tree';
 import { holdWindowsJob } from './win-job';
 import { withRunOwner } from './system-resources/owners';
-import { finishRun, trackRun } from './worker-run';
+import { finishRun, trackVerified } from './worker-run';
 
 /** Session ID, PID and, for an engine leading its own process group, a mark. The content is the start time from stampOf. */
 const FILE_NAME = /^(.+)\.(\d+)(\.group)?\.txt$/;
@@ -43,14 +43,16 @@ async function stampOf(startId: string): Promise<string> {
 async function endLeftover({ pid, group, file }: Leftover): Promise<{ found: boolean; gone: boolean }> {
   // PIDs start over with the computer.
   if (statSync(file).mtimeMs < Date.now() - uptime() * 1_000) return { found: false, gone: true };
+  const recorded = readFileSync(file, 'utf8');
   const startId = await captureStartId(pid);
-  const state = startId ? await stampOf(startId) === readFileSync(file, 'utf8') ? 'same' : 'other' : await sameProcess(pid, null);
+  const state = startId ? await stampOf(startId) === recorded ? 'same' : 'other' : await sameProcess(pid, null);
   // The engine is gone, but commands in its own process group may still run.
   if (state === 'gone' && group) return { found: false, gone: (await terminateProcessTree(pid, { startId })).reaped === true };
   if (state !== 'same' || !startId) return { found: false, gone: state === 'gone' };
   if (process.platform !== 'win32') {
     const key = `leftover:${pid}`;
-    trackRun(key, pid);
+    const stillSame = async (): Promise<boolean> => { const now = await captureStartId(pid); return now !== null && await stampOf(now) === recorded; };
+    if (!await trackVerified(key, pid, stillSame)) return { found: true, gone: await sameProcess(pid, null) === 'gone' };
     return { found: true, gone: await finishRun(key) === 0 };
   }
   await terminateProcessTree(pid, { startId });

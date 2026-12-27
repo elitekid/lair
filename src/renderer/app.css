@@ -839,12 +839,12 @@ html[data-conv-color-style="background"] .pane-dock-cell[data-conv-color]:hover 
 a.md-path { color: var(--link); text-decoration: none; cursor: pointer; overflow-wrap: anywhere; }
 a.md-path:hover { text-decoration: underline; }
 a.md-path code { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-/* Without conversation or request context, as in Markdown file previews, leave unopenable paths as plain text. */
-a.md-path:not([data-reply-turn] *) { color: inherit; text-decoration: none; cursor: text; pointer-events: none; }
-a.md-path:not([data-reply-turn] *) code { text-decoration: none; }
+/* A path stays plain text until a click is confirmed to open something (reply-link-check.ts), and without request context as in Markdown file previews. */
+a.md-path:not([data-path-state="ok"]) { color: inherit; text-decoration: none; cursor: text; pointer-events: none; }
+a.md-path:not([data-path-state="ok"]) code { text-decoration: none; }
 /* When link text is a raw path, show only the filename. Visually hide the directory without display:none to preserve full selection, copying and screen reading. */
 .md-path-dir { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: inherit; }
+a.md-path[data-path-state="none"] .md-path-dir, a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: inherit; }
 
 /* Failure and notice classes extracted from shared error bubble inline styles. */
 .message-content.message-error { border-radius: var(--ux-r-float); color: var(--danger); white-space: pre-wrap; }
@@ -960,6 +960,8 @@ html[data-platform="win32"] * { scrollbar-width: auto; scrollbar-color: auto; }
 .lair-export-status.is-error { color: var(--danger); }
 .lair-preview-path { margin: 0 0 10px; color: var(--text-secondary); font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lair-preview-notice { color: var(--text-secondary); font-size: 0.82rem; line-height: 1.6; }
+/* What is left of the folder of a removed file. */
+.lair-preview-folder { list-style: none; margin: 8px 0; padding: 0; font-size: 0.82rem; line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
 /* Size otherwise unsized .btn controls like shared small secondary actions to avoid browser defaults. */
 .btn.lair-preview-save { padding: 4px 10px; font-size: 0.8rem; min-height: 0; line-height: 1; }
 /* List selected documents one per line in the fresh start summary. */
@@ -1485,10 +1487,8 @@ button.fl-crumb:focus-visible { outline: 2px solid var(--ux-focus-ring); outline
 }
 .message-queue .queue-item-edit:hover, .message-queue .queue-item-send:hover { color: var(--text-primary); }
 .message-queue .queue-item-edit:disabled, .message-queue .queue-item-send:disabled, .message-queue .queue-item-cancel:disabled { opacity: 0.4; cursor: default; }
-/* Replace the hardcoded Korean sending label from lair/css/06-chat.css with the current translation. */
-.message.user.queued-delivering .message-content[data-state-label]::after { content: attr(data-state-label); }
-/* Once the engine has read the message the bubble looks settled and keeps only the label. */
-.message.user:not(.queued-delivering) .message-content[data-state-label]::after { content: attr(data-state-label); display: block; margin-top: 6px; font-size: 0.72rem; text-align: right; opacity: 0.85; }
+/* The dashed bubble alone marks delivery in progress. Drop the label hardcoded in lair/css/06-chat.css. */
+.message.user.queued-delivering .message-content::after { content: none; }
 /* Use translations from pane-drag.ts for hardcoded Korean swap badges and hints in lair/css/06-chat.css. */
 .pane-grid.is-split .pane-host.pane-swap-source[data-swap-source-label]::before { content: attr(data-swap-source-label); }
 .pane-grid.is-split .pane-host.pane-swap-target[data-swap-hint]::before { content: attr(data-swap-from) " ↔ " attr(data-swap-to) "\A" attr(data-swap-hint); }
@@ -2023,6 +2023,16 @@ body.lair-window-resizing #workspace { transition: none; }
 .pane-grid:not(.is-split):not(.is-solo) [data-pane-action="close"] { display: none; }
 .pane-grid:not(.is-split):not(.is-solo) .pane-title { color: var(--text-primary); }
 
+/* Conversation alert inside the title bar (pane-alert.ts). Out of flow, so neither the title bar nor the body moves. */
+.pane-bar:has(> .pane-alert), .set-peek-header:has(> .pane-alert) { position: relative; }
+.pane-alert { position: absolute; top: 4px; bottom: 4px; display: flex; z-index: 6; -webkit-app-region: no-drag; }
+.pane-alert-btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 10px;
+  font: inherit; font-size: var(--ux-fs-sm); color: var(--text-primary); background: var(--bg-secondary);
+  border: 1px solid var(--border); border-radius: var(--ux-r-control); cursor: pointer;
+  box-shadow: 0 calc(4px * var(--shadow-k-blur)) calc(12px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.8571)); }
+.pane-alert-btn:hover { background: var(--bg-tertiary); }
+.pane-alert-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
 /* Match #browser-panel to .file-panel in 02-fileview.css here without editing shared styles. Reuse file-panel-header and file-panel-body. */
 .browser-side-panel {
   display: flex; flex-direction: column; height: 100%; background: var(--bg-primary); border-left: 1px solid var(--border);
@@ -2407,6 +2417,14 @@ html[data-terminal-look="lair"] { --term-ring: inset 0 0 0 1px var(--border-stro
 /* Open shells match single-line chat row height without engine stripes. */
 .session-item.terminal-item { height: 40px; min-height: 40px; padding-top: 10px; padding-bottom: 10px; }
 .terminal-item-icon { flex: none; display: inline-flex; color: var(--text-secondary); }
+/* The close button overlays the row end. With hover it shows on demand and takes the pane icon's place. */
+.session-item.terminal-item > .session-item-actions { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); }
+.session-item.terminal-item .session-item-delete { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; color: var(--text-secondary); }
+@media (hover: hover) {
+  .session-item.terminal-item:not(:hover):not(:focus-within) > .session-item-actions { opacity: 0; }
+  .session-item.terminal-item:is(:hover, :focus-within) .session-item-time-cell { visibility: hidden; }
+}
+@media (hover: none) { .session-item.terminal-item .session-item-r1 { padding-right: 28px; } }
 
 /* Shrink header folder and branch before the title. A spacer keeps status and buttons right-aligned.
    At 1:1000 the title lost over 1/64px and ellipsized with 16 panes. Use 100000 so it shrinks only after the indicator reaches zero. */

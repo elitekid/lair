@@ -6,7 +6,7 @@ import { icon } from './icon-render.js';
 import { node } from './util.js';
 import { answerDetail } from './answer-detail.js';
 import { app } from './state.js';
-import { openReplyPath, renderMarkdownCached } from './markdown.js';
+import { openReplyLink, renderMarkdownCached } from './markdown.js';
 import { appendWithReplyPaths, replyPathLink } from './reply-paths.js';
 import { answeredElsewhere } from './remote-settings.js';
 import { t as chatText } from '../shared/i18n/chat.js';
@@ -77,7 +77,7 @@ export function questionCard(approval: Approval, options: QuestionCardOptions): 
     link.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
-      openReplyPath(path, link, options.sessionId, options.turnId);
+      openReplyLink(link);
     });
     return link;
   };

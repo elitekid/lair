@@ -77,15 +77,16 @@ export function noteUnsentImages(turn: Turn, unsent: Attachment[]): boolean {
 }
 
 /** For steer, check limits without resizing. Return true if a notice was added for unsent images. */
-export async function noteSteerImages(turn: Turn, engine: EngineId, attachments: Attachment[]): Promise<boolean> {
+export async function noteSteerImages(turn: Turn, engine: EngineId, attachments: Attachment[], home: string | undefined): Promise<boolean> {
   // Check the list sent to the engine, including for steer, with video frames replaced by contact sheets.
-  const sent = await sheetAttachments(attachments) ?? attachments;
+  const sent = await sheetAttachments(attachments, home) ?? attachments;
   return noteUnsentImages(turn, (await fitImages(engine, await withRealSizes(engine, sent))).unsent);
 }
 
 export interface TurnImageDeps {
   shrinkImage(path: string, signal?: AbortSignal): Promise<Buffer | undefined>;
   priorAttachments(): Promise<Attachment[]>;
+  copyHome: string | undefined;
   setFit(fit: ImageFit): void;
 }
 
@@ -97,7 +98,7 @@ export async function fitTurnImages(deps: TurnImageDeps, session: Session, turn:
   // Use the actual engine list (cached contact sheets for video frames) for checks, resized copies and delivery records. Preserve stored turn.attachments.
   // OCR independently reads individual original frames for better text recognition than contact sheets.
   const stored = [...(turn.attachments ?? []), ...prior];
-  const files = await sheetAttachments(stored) ?? stored;
+  const files = await sheetAttachments(stored, deps.copyHome) ?? stored;
   if (!files.some(file => takesImage(engine, file.name))) return;
   const limited = AbortSignal.any([signal, AbortSignal.timeout(SHRINK_DEADLINE_MS)]);
   const fit = await fitImages(engine, await withRealSizes(engine, files), file => deps.shrinkImage(file.path, limited).catch(() => undefined));

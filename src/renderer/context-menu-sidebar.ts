@@ -20,6 +20,7 @@ import { projectViewMenuGroups } from './project-view.js';
 import { enterWorkspace, folderMissing, openProjectRules, unregister } from './projects.js';
 import { createFolder, folderHeaderInfo, folderSlot, historyScopeInfo, moveFolderStep, newChatInFolder, relinkFolder, removeFolder, renameFolder, setHistoryScope } from './sidebar.js';
 import { isHistoryCollapsed, isWorkingExpanded, setDockCollapsed, setHistoryCollapsed, setWorkingExpanded } from './sidebar-fold.js';
+import { closeShell, showShell } from './sidebar-terminals.js';
 import { app, metadataBlocked, openNewChat } from './state.js';
 import { inputBlockReason, inputOpen, remoteGuestWindow } from './view-only.js';
 import { refreshTransferPeers, transferFolderMenuGroup } from './transfer-menu.js';
@@ -272,6 +273,16 @@ export function wireSidebarContextMenus(): void {
   // Pane map toggles and active work expansion buttons win as innermost matches even inside #session-list, ahead of empty space.
   registerContextMenu({ selector: '.pane-dock-fold, .pane-dock-summary', longPress: true, build: el => dockFoldGroups(el) });
   registerContextMenu({ selector: '.session-active-more', longPress: true, build: () => workingMoreGroups() });
+  registerContextMenu({ selector: '.session-item.terminal-item[data-shell-id]', longPress: true, build: el => shellGroups(el) });
   // Closer registrations above win over empty sidebar space. The shared component excludes inputs such as search.
   registerContextMenu({ selector: '#session-list', build: () => listBlankGroups() });
+}
+
+/** Open shell rows offer what a click and the close button do. */
+function shellGroups(el: Element): MenuGroup[] {
+  const id = (el as HTMLElement).dataset.shellId!;
+  return [
+    [{ label: sidebarText('sidebar.shell.open'), icon: 'terminal-window', run: () => showShell(id) }],
+    [{ label: sidebarText('sidebar.shell.close'), icon: 'x', run: () => { void closeShell(id); } }],
+  ];
 }

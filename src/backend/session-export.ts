@@ -1,10 +1,13 @@
 // Export every request in one conversation to a single readable Markdown file.
 // State in the header that file contents, progress logs, full delegation results, handoff text and compaction summaries are omitted.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { splitReply, visibleReply } from '../logic/reply-blocks';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Approval, type Delegation, type DelegationStatus, type EngineId, type Session, type Turn } from '../shared/contracts';
 import { uiLocale, type UiLanguage } from '../shared/i18n/core';
 import { originLabel } from './engine-names';
+import { recordPath, withinPath } from './path-compare';
 import { exportText, type ExportTextKey } from './export-text';
 import { t as commonText } from '../shared/i18n/common';
 import { t as resultText } from '../shared/i18n/result';
@@ -75,7 +78,18 @@ function approvalLines(approval: Approval, language: UiLanguage): string[] {
 /** Read full archived delegation instructions. Without a reader use the recorded task, which may be a preview. */
 export type DelegationTaskOf = (item: Delegation) => string | undefined;
 
-function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, taskOf?: DelegationTaskOf): string[] {
+/** Where each stored copy of this conversation is now, by the path records and replies name it with. */
+function storedCopies(session: Session, home: string | undefined): Map<string, string> {
+  const copies = new Map<string, string>();
+  for (const turn of session.turns) for (const file of [...(turn.attachments ?? []), ...(turn.steers ?? []).flatMap(steer => steer.attachments ?? [])]) {
+    if (file.mode !== 'copy') continue;
+    const now = recordPath(file, home);
+    copies.set(file.path, now).set(now, now);
+  }
+  return copies;
+}
+
+function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, home: string | undefined, chats: ReadonlySet<string>, taskOf?: DelegationTaskOf): string[] {
   const lines: string[] = [];
   const locale = uiLocale(language);
   const engine = engineName(turn.execution?.engine ?? session.engine, language);
@@ -86,7 +100,11 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
   if (turn.prompt.trim()) lines.push(block(asyncReplyDisplay(turn.prompt, language)), '');
   if (turn.attachments?.length) {
     lines.push(exportText.in(language, 'exportDoc.attachments'));
-    for (const file of turn.attachments) lines.push(`- ${file.name} (${code(file.path)}${file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : ''})`);
+    for (const file of turn.attachments) {
+      const path = copies.get(file.path) ?? file.path, copy = file.mode === 'copy' ? exportText.in(language, 'exportDoc.attachmentCopy') : '';
+      // A stored copy can be away, as in an archived conversation. Do not name a path that holds no file.
+      lines.push(file.mode === 'copy' && !existsSync(path) ? `- ${file.name}${copy}` : `- ${file.name} (${code(path)}${copy})`);
+    }
     lines.push('');
   }
   if (turn.steers?.length) {
@@ -122,7 +140,18 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
     if (turn.changesDropped) lines.push(exportText.in(language, 'exportDoc.changesMore', { count: turn.changesDropped }));
     lines.push('');
   }
-  const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path));
+  // A reply can name a stored file too: a copy of any chat or a scene sheet. List it where it is now, and leave it out when no file is there.
+  // It is attachments/<chat>/<folder>/<name> under whichever data folder wrote it, and the chat ID in the records tells it from a folder of
+  // the user's with the same name. A backup has that shape too, so a path that holds a file stays as named. A file of a chat no record names
+  // is known only below the current data folder.
+  const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path)).flatMap(file => {
+    const [top, chat] = file.path.split(/[\\/]/).slice(-4);
+    const known = top === 'attachments' && chats.has(chat!);
+    const now = copies.get(file.path);
+    const path = now ?? (known && !existsSync(file.path) ? recordPath({ mode: 'copy', path: file.path }, home) : file.path);
+    const stored = now !== undefined || known || (home !== undefined && withinPath(join(home, 'attachments'), path));
+    return stored && !existsSync(path) ? [] : [{ ...file, path }];
+  });
   if (mentioned.length) {
     lines.push(exportText.in(language, 'exportDoc.results'));
     for (const file of mentioned) lines.push(`- ${code(file.path)}${file.source === 'changed' ? exportText.in(language, 'exportDoc.resultChanged') : ''}`);
@@ -150,7 +179,7 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
 }
 
 /** Single-conversation Markdown. now is export time. Append a final section only for existing conversation-scoped memories. language selects fixed document text. */
-export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf): string {
+export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf, home?: string, otherChats: string[] = []): string {
   const pending = (session.queue ?? []).length;
   const lines = [
     `# ${firstLine(session.title, 300) || exportText.in(language, 'exportDoc.untitled')}`, '',
@@ -162,7 +191,10 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
     exportText.in(language, 'exportDoc.head.excluded', { pending: pending ? exportText.in(language, 'exportDoc.head.pending', { count: pending }) : '' }),
     '',
   ];
-  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, taskOf)));
+  const copies = storedCopies(session, home);
+  // A branch still names the files of its source, even a deleted one.
+  const chats = new Set([session.id, ...otherChats, ...session.turns.flatMap(turn => turn.copiedFrom ? [turn.copiedFrom.sessionId] : [])]);
+  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, home, chats, taskOf)));
   if (memories.length) lines.push('---', '', exportText.in(language, 'exportDoc.memories'), '', ...memories.map(text => `- ${firstLine(text, 1000)}`), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }

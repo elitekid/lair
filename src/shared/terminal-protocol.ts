@@ -10,6 +10,9 @@ export type TerminalHostCommand =
   | { type: 'remote-port' }
   | { type: 'create'; id: string; file: string; args: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number; shellName: string;
     kind: 'shell' | 'engine'; shellId: string; label: string; engine?: string; sessionId?: string; run?: number }
+  /** A shell about to be created. Viewer messages for its ID wait until it is created or the open fails. */
+  | { type: 'opening'; id: string }
+  | { type: 'open-failed'; id: string }
   | { type: 'kill'; id: string; reason?: 'rested' }
   | { type: 'kill-all' }
   | { type: 'status'; requestId: string; deep?: boolean }

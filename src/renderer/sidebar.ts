@@ -2,6 +2,7 @@
 // Keep delete last in the item menu sheet. Use only backend snapshot summaries for list data.
 import { endSessionDrag, SESSION_DRAG_TYPE as DRAG_TYPE, startSessionDrag } from './pane-session-drop.js';
 import { heldInOtherSet, openingPick } from './pane-sets.js';
+import { openShells, shellContent, shellRow } from './sidebar-terminals.js';
 import { isNoWorkspaceReason } from './backend-text.js';
 import { BUSY, isBusy, isWorking, isRowWorking } from './session-working.js';
 import { wireLocal } from '../shared/i18n/wire.js';
@@ -54,7 +55,7 @@ import { graphRowSvg, graphWidth, layoutGraph } from './history-graph.js';
 import { t as changesText } from '../shared/i18n/changes.js';
 import { basename, type DateBucketCode, DATE_BUCKET_ORDER, dateBucket, dateBucketLabel, escapeHtml, formatElapsed, formatRelativeTime, messageOf, node } from './util.js';
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
-import { rowWait, screenWait } from './sub-session-strip.js';
+import { rowWait, screenRunning, screenWait } from './sub-session-strip.js';
 import { attachableParentIds, buildSubTree, type SubTree, hasScatteredSubs, moveBusyReason, scatteredParentIds, setParent, summaryIndex } from './sub-sessions.js';
 
 const COLLAPSE_KEY = hostScoped('lair-collapsed-folders');
@@ -171,7 +172,8 @@ function applySidebarMode(mode: SidebarMode) {
 
 /** Row elapsed time origin (summary.workingSince). Return undefined for inactive rows, missing fields on older peers or unreadable values. */
 function rowWorkingSince(summary: SessionSummary): string | undefined {
-  const since = summary.workingSince;
+  // A parent with only screen work has no start of its own.
+  const since = summary.workingSince ?? screenRunning(summary.id).since;
   return since && isRowWorking(summary) && Number.isFinite(Date.parse(since)) ? since : undefined;
 }
 /** Reply indicator dot in the time column. Include start time in the tooltip if available. CSS handles animation. */
@@ -211,12 +213,14 @@ function noWorkspaceLock(summary: SessionSummary): boolean {
   return summary.lockedReasonI18n?.key === 'wireWork.lock.noWorkspace' || (summary.lockedReason ? isNoWorkspaceReason(summary.lockedReason) : false);
 }
 
-/** Background delegation label shared by activityOf on the second row line and active cards. */
+/** Background delegation and screen work label shared by activityOf on the second row line and active cards. Empty without either. */
 function delegationText(summary: SessionSummary): string {
   const delegating = summary.delegating ?? 0;
   const commands = summary.delegatingCommands ?? 0;
-  if (commands === delegating) return sidebarText('sidebar.row.delegCommands', { n: commands });
-  return commands ? sidebarText('sidebar.row.delegMixed', { n: delegating, commands }) : sidebarText('sidebar.row.delegPlain', { n: delegating });
+  const screens = screenRunning(summary.id).n;
+  const own = !delegating ? '' : commands === delegating ? sidebarText('sidebar.row.delegCommands', { n: commands })
+    : commands ? sidebarText('sidebar.row.delegMixed', { n: delegating, commands }) : sidebarText('sidebar.row.delegPlain', { n: delegating });
+  return [own, screens ? sidebarText('sidebar.row.screenRunning', { n: screens }) : ''].filter(Boolean).join(' · ');
 }
 
 /**
@@ -250,8 +254,9 @@ function activityOf(summary: SessionSummary): { text: string; tone: string; dot?
   const waiting = rowWait(summary.id);
   if (waiting) return { text: waiting, tone: 'attention', dot: 'warn' };
   // Background delegation status
-  if (summary.delegating) {
-    return { text: delegationText(summary), held: summary.held ? sidebarText('sidebar.row.held', { n: summary.held }) : undefined, tone: 'busy',
+  const background = delegationText(summary);
+  if (background) {
+    return { text: background, held: summary.held ? sidebarText('sidebar.row.held', { n: summary.held }) : undefined, tone: 'busy',
       dot: 'deleg' };
   }
   // If all remaining requests are held and none queued, use the approval attention marker because the user must release them.
@@ -295,8 +300,8 @@ function runningElapsed(sessionId: string): number {
   return 0;
 }
 
-/** Whether only background delegations remain after the request finishes. */
-function delegOnly(summary: SessionSummary) { return !isBusy(summary) && Boolean(summary.delegating); }
+/** Whether only background delegations or screen work remain after the request finishes. */
+function delegOnly(summary: SessionSummary) { return !isBusy(summary) && isWorking(summary); }
 
 /** For open conversations measure from the earliest active delegation start without mutating the request array. */
 function delegationElapsed(sessionId: string): number {
@@ -314,13 +319,19 @@ function delegationElapsed(sessionId: string): number {
   return 0;
 }
 
-/** Active card elapsed seconds use the request first, then delegation alone, otherwise zero. Use summary workingSince outside open panes. */
-function cardElapsed(summary: SessionSummary): number {
-  if (!isBusy(summary) && !delegOnly(summary)) return 0;
-  const open = isBusy(summary) ? runningElapsed(summary.id) : delegationElapsed(summary.id);
-  if (open) return open;
-  const since = Date.parse(summary.workingSince ?? '');
+function secondsSince(at: string | undefined): number {
+  const since = Date.parse(at ?? '');
   return Number.isFinite(since) ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0;
+}
+
+/** Active card elapsed seconds use the request first, then delegation and screen work, otherwise zero. Use summary workingSince outside open panes. */
+function cardElapsed(summary: SessionSummary): number {
+  const busy = isBusy(summary);
+  if (!busy && !delegOnly(summary)) return 0;
+  const open = busy ? runningElapsed(summary.id) : delegationElapsed(summary.id);
+  // Screen work is a conversation of its own, so its start is not among the records here.
+  const screen = busy ? 0 : secondsSince(screenRunning(summary.id).since);
+  return Math.max(open || secondsSince(summary.workingSince), screen);
 }
 
 function currentSessionId() {
@@ -952,7 +963,7 @@ function terminalPart(summary: SessionSummary) {
 
 // Delta restoration reuses summary objects. Compare non-summary values separately.
 const rowKeys = new WeakMap<SessionSummary, {
-  context: number; tag: string | null; schedule: string; waiting: string;
+  context: number; tag: string | null; schedule: string; waiting: string; screens: string;
   level?: number; depth?: number; noChip: boolean; content: string;
 }>();
 let rowContext = '';
@@ -970,11 +981,11 @@ let rowRevision = 0;
 function rowContent(summary: SessionSummary, extra: { shadow?: boolean; child?: boolean; chip?: ChipSpec | null; elapsed?: boolean; grace?: boolean; sub?: SubSpec; noChip?: boolean }) {
   // Always read dynamic card, shadow, terminal and branch group properties.
   const reusable = !extra.chip && !extra.child && !extra.shadow && !summary.terminal && extra.elapsed === undefined;
-  const tag = tagKey(tagOf(summary.tagId)), schedule = scheduleMarkKey(summary), waiting = rowWait(summary.id);
+  const tag = tagKey(tagOf(summary.tagId)), schedule = scheduleMarkKey(summary), waiting = rowWait(summary.id), screens = JSON.stringify(screenRunning(summary.id));
   const level = extra.sub?.level, depth = extra.sub?.depth, noChip = Boolean(extra.noChip);
   const prior = reusable && rowKeys.get(summary);
   if (prior && prior.context === rowRevision && prior.tag === tag
-    && prior.schedule === schedule && prior.waiting === waiting && prior.level === level && prior.depth === depth
+    && prior.schedule === schedule && prior.waiting === waiting && prior.screens === screens && prior.level === level && prior.depth === depth
     && prior.noChip === noChip) return prior.content;
   const owner = chipOwner(summary);
   const origin = worktreeOrigin(summary);
@@ -982,9 +993,9 @@ function rowContent(summary: SessionSummary, extra: { shadow?: boolean; child?: 
     owner ? [owner.id, owner.name, owner.path] : null, tag, origin ? [origin.project?.id ?? null, origin.project?.name ?? null] : null, noWorkspaceLock(summary),
     summary.projectPath ? folderTitle(summary.projectPath) : '', Boolean(extra.shadow), Boolean(extra.child), chipPart(extra.chip ?? null), Boolean(extra.elapsed), Boolean(extra.grace),
     extra.sub ? [extra.sub.level, extra.sub.depth] : null, noChip, schedule, isRowWorking(summary), summary.workingSince ?? null,
-    // Include pending tab returns separately since they come from outstanding actions outside the summary. Refresh the row when dismissed.
-    waiting, summary.unreadOutcome?.answerOnly]);
-  if (reusable) rowKeys.set(summary, { context: rowRevision, tag, schedule, waiting, level, depth, noChip, content });
+    // Include pending tab returns and screen work separately since they come from outside the summary. Refresh the row when they change.
+    waiting, screens, summary.unreadOutcome?.answerOnly]);
+  if (reusable) rowKeys.set(summary, { context: rowRevision, tag, schedule, waiting, screens, level, depth, noChip, content });
   return content;
 }
 
@@ -1122,6 +1133,7 @@ function activeCard(summary: SessionSummary): HTMLElement {
   const waiting = summary.status === 'waiting-approval';
   const screen = waiting ? '' : screenWait(summary.id);
   const deleg = delegOnly(summary);
+  const screens = screenRunning(summary.id).n;
   item.className = `session-item session-active-card${summary.id === currentSessionId() ? ' active' : ''}${waiting || grace ? '' : ' busy'}${summary.pinned ? ' favorite' : ''} ${grace ? 'work-grace' : deleg ? 'work-deleg' : 'work-turn'}`;
   // Apply dimming after assigning className to avoid clearing it.
   deleteBusy.get(summary.id)?.paint(item);
@@ -1135,7 +1147,7 @@ function activeCard(summary: SessionSummary): HTMLElement {
   const heldTail = summary.held ? ` · ${sidebarText('sidebar.row.held', { n: summary.held })}` : '';
   const statusText = screen || (grace ? sidebarText('sidebar.active.delegDone')
     : deleg ? `${delegationText(summary)}${queuedTail}${heldTail}`
-    : `${sidebarText(statusKey)}${queuedTail}${summary.delegating ? ` · ${sidebarText('sidebar.active.delegating', { n: summary.delegating })}` : ''}`);
+    : `${sidebarText(statusKey)}${queuedTail}${summary.delegating ? ` · ${sidebarText('sidebar.active.delegating', { n: summary.delegating })}` : ''}${screens ? ` · ${sidebarText('sidebar.active.screen', { n: screens })}` : ''}`);
   const body = node('div', 'session-active-body');
   body.tabIndex = 0; body.setAttribute('role', 'button'); body.setAttribute('aria-label', sidebarText('sidebar.row.openAria', { title }));
   body.title = [shown ? shown.title : statusText, projectNote(summary)].filter(Boolean).join(' · ');
@@ -1679,7 +1691,7 @@ let listRevision = 0;
 function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: SessionFolder[], all: SessionSummary[], query: string) {
   // Include live and idle engine terminal states because they appear on the second line.
   const terminals = allPanes().filter(pane => pane.terminal?.sessionId).map(pane => [pane.terminal!.sessionId, pane.terminal!.status, Boolean(pane.terminal!.resting)]);
-  const shells = scopeProject() ? openShells().map(pane => [pane.id, pane.terminal!.cwd, pane.terminal!.shellLabel, pane.terminal!.status]) : [];
+  const shells = openShells(scopeProject()).map(entry => shellContent(entry, uiLanguage()));
   // Scoped counts and empty folder checks use all conversations including those outside the scope.
   const outside = scopeProject() && !query ? [all.length, all.filter(summary => summary.folderId).map(summary => [summary.id, summary.folderId])] : 0;
   // Search depends on query, backend results with matching lines and timestamps, and errors.
@@ -1699,8 +1711,8 @@ function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: Se
   shapeRows = sessions;
   return JSON.stringify([hasSnapshot, listRevision, rowRevision, terminals, shells, [...collapsed], [...expandedBundles], folders, outside, search,
     // Shared tag name or color changes redraw matching pills. Include only each conversation's tag display key per row instead of the full tag array.
-    // Include pending tab returns from outstanding actions separately so closing a tab triggers row comparison even with an unchanged summary.
-    sessions.map(summary => [dateBucket(summary.createdAt || summary.updatedAt), isWorking(summary) && cardElapsed(summary) > 0, scheduleMarkKey(summary), tagKey(tagOf(summary.tagId)), rowWait(summary.id)]),
+    // Include pending tab returns from outstanding actions and screen work separately so they trigger row comparison even with an unchanged summary.
+    sessions.map(summary => [dateBucket(summary.createdAt || summary.updatedAt), isWorking(summary) && cardElapsed(summary) > 0, scheduleMarkKey(summary), tagKey(tagOf(summary.tagId)), rowWait(summary.id), screenRunning(summary.id)]),
     // Search results omit active cards, so grace changes need no rebuild.
     query ? 0 : [...delegGrace.keys()].sort(), isWorkingExpanded()]);
 }
@@ -1708,7 +1720,7 @@ function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: Se
 function selectionShape() {
   const open = app.panes.filter(pane => !pane.showingNew && pane.sessionId).map(pane => pane.sessionId!).sort();
   const terminalOpen = allPanes().filter(pane => pane.terminal?.sessionId).map(pane => pane.terminal!.sessionId!).sort();
-  const shells = scopeProject() ? openShells().map(pane => [pane.id, pane.id === app.focusedId]) : [];
+  const shells = openShells(scopeProject()).map(entry => [entry.terminal.id, entry.pane?.id === app.focusedId]);
   return JSON.stringify([currentSessionId() ?? null, open, terminalOpen, shells, dockHidesCardChip()]);
 }
 /** Synchronize chips before the time cell in ordinary rows or at the title line end in active cards. */
@@ -2087,11 +2099,11 @@ function activeGroupBlock(busy: SessionSummary[], capped: boolean): Block {
 /** Normal conversation list order outside search and project lists is temporary chats, open shells, active work, favorites, folders, unfiled (dates without folders), then empty guidance. */
 function listBlocks(sessions: SessionSummary[], all: SessionSummary[], folders: SessionFolder[], scope: Project | undefined, hasSnapshot: boolean): Block[] {
   const blocks: Block[] = [...temporaryBlocks()];
-  // In project view put shell terminals open in this workspace at the top.
-  const shells = scope ? openShells() : [];
+  // Open shell terminals go at the top, narrowed to the workspace in project view.
+  const shells = openShells(scope);
   if (shells.length) {
-    blocks.push(...labeledBody('shell', sidebarText('sidebar.list.openTerminals'),
-      shells.map(pane => ({ key: `shell:${pane.id}`, content: shellContent(pane), make: () => shellRow(pane) }))));
+    blocks.push(...labeledBody('shell', sidebarText('sidebar.list.openTerminals'), shells.map(entry => ({ key: `shell:${entry.terminal.id}`,
+      content: shellContent(entry, uiLanguage()), make: () => shellRow(entry, { picked: closeSidebarAfterPick, paneChip: paneIconChipHtml }) }))));
   }
   const busy = sessions.filter(summary => isActiveShadow(summary, delegGrace)).sort(byListOrder);
   const shadows = new Set(busy.map(summary => summary.id));
@@ -2282,47 +2294,6 @@ function searchUnitBlock(summary: SessionSummary, item: SearchSession | null, qu
       return unit;
     },
   };
-}
-
-/** Shell terminal panes for this project or all shells without project selection. Engine terminals appear separately as conversations. */
-function openShells(): Pane[] {
-  const scope = scopeProject();
-  const projects = app.snapshot?.projects ?? [];
-  // Only show shells whose deepest registered project containing their actual working path is this project. Other projects' shells share the same pane layout.
-  return app.panes.filter(pane => pane.terminal && !pane.terminal.sessionId && (!scope || deepestProject(pane.terminal.cwd, projects)?.id === scope.id));
-}
-
-/** Include new shellRow inputs in the open shell content key. applySelection handles current state and chips. */
-function shellContent(pane: Pane) {
-  const terminal = pane.terminal!;
-  return JSON.stringify([pane.id, terminal.cwd, terminal.shellLabel, terminal.status, uiLanguage()]);
-}
-
-/** Click an open shell row to focus its pane. Reuse conversation components and show a pane icon only when unfocused. */
-function shellRow(pane: Pane): HTMLElement {
-  const terminal = pane.terminal!;
-  const focused = pane.id === app.focusedId;
-  const item = node('div', `session-item terminal-item is-single-line${focused ? ' active' : ''}`);
-  item.dataset.terminalPane = pane.id;
-  const body = node('div', 'session-item-body');
-  body.tabIndex = 0;
-  body.setAttribute('role', 'button');
-  const label = `${terminal.shellLabel || sidebarText('sidebar.shell.label')} · ${basename(terminal.cwd)}`;
-  body.setAttribute('aria-label', sidebarText('sidebar.shell.aria', { label }));
-  body.title = terminal.cwd;
-  // Mark ended shells with the conversation activity indicator. The pane remains until closed.
-  const state = terminal.status === 'exited' || terminal.status === 'failed'
-    ? `<span class="session-item-activity tone-queue"><span class="session-item-activity-text">${escapeHtml(sidebarText('sidebar.shell.ended'))}</span></span>` : '';
-  body.innerHTML = `<div class="session-item-row session-item-row-primary"><div class="session-item-r1"><span class="terminal-item-icon" aria-hidden="true">${icon('terminal-window', 13, 'ic-inline')}</span>`
-    + `<div class="session-item-title">${escapeHtml(label)}</div>${state}</div><span class="session-item-time-cell">`
-    + `${focused ? '' : paneIconChipHtml()}</span></div>`;
-  // Reused rows look up the current pane by ID instead of retaining the original pane object.
-  const paneId = pane.id;
-  const pick = () => { const current = app.panes.find(candidate => candidate.id === paneId); if (!current) return; focusPane(current); closeSidebarAfterPick(); };
-  body.addEventListener('click', pick);
-  body.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(); } });
-  item.append(body);
-  return item;
 }
 
 // Project files and conversations sections

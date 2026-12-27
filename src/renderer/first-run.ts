@@ -187,7 +187,7 @@ export function engineGuide(id: EngineId, engine: EngineInfo, installInRow = fal
   switch (engine.state) {
     case 'missing':
       return id === 'claude'
-        ? installGuide(id, engine, `${startText('start.guide.missing', { tool: TOOL_NAMES.claude })} ${startText('start.guide.claudePlan', { tool: TOOL_NAMES.claude })}`, installInRow)
+        ? installGuide(id, engine, `${startText('start.guide.claudePlan', { tool: TOOL_NAMES.claude })} ${startText('start.guide.missing', { tool: TOOL_NAMES.claude })}`, installInRow)
         : installGuide(id, engine, startText('start.guide.missing', { tool: TOOL_NAMES.codex }), installInRow);
     case 'unsupported-version':
       return id === 'claude'

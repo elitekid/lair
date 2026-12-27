@@ -1383,9 +1383,10 @@ export class CheckpointVault {
         throw new SnapshotFailure(`숨은 저장소를 만들지 못했습니다. ${detail}`, false, wire('wireWork.checkpoint.repoInitFailed', { detail }));
       }
     }
-    // Disable line ending conversion, path quoting, automatic GC and reflogs. Preserve executable bits and symlinks (Git defaults on Windows).
+    // Disable line ending conversion, path quoting, automatic GC and reflogs. Preserve executable bits and symlinks. Git for Windows turns
+    // symlinks off system-wide, which would keep recording a file that replaced a link as a link.
     const config = ['[core]', '\trepositoryformatversion = 0', '\tbare = true', '\tautocrlf = false', '\tsafecrlf = false', '\tquotepath = false', '\tlogAllRefUpdates = false',
-      ...(process.platform === 'win32' ? ['\tfscache = true', '\tignorecase = false'] : ['\tfilemode = true', '\tsymlinks = true']), '[gc]', '\tauto = 0', ''].join('\n');
+      ...(process.platform === 'win32' ? ['\tfscache = true', '\tignorecase = false'] : ['\tfilemode = true']), '\tsymlinks = true', '[gc]', '\tauto = 0', ''].join('\n');
     const current = await readFile(join(repo, 'config'), 'utf8').catch(() => '');
     if (current !== config) await writeFile(join(repo, 'config'), config);
     await mkdir(join(repo, 'info'), { recursive: true });

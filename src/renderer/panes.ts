@@ -50,9 +50,9 @@ import {
 } from '../logic/pane-layout-tree.js';
 import {
   allPanes, app, peekPane, isFocusedPane, clearMultiPanes, closePane, executionBlock, focusPane, focusedPane, isNoFolderPathShape, listedSessions, newChoice, paneSession, paneVisible, runningCompaction, scheduleRender,
-  endingNow, paneDest, paneLockNotice, temporaryEnding, setPaneDestPath, setPaneDestTarget, setPaneDestNoFolder, setNewChatProjectPath, splitPane, splitVertically, bindGridReset, bindNewChatPeek, bindTerminalPeek, setSoloPane, setDisplayWidth, resizeAutoLayout, markDisplayReset, applyDisplayFit, setTurnWindow, type Pane, type PaneScrollMemory,
+  endingNow, paneDest, paneLockNotice, temporaryEnding, setPaneDestPath, setPaneDestTarget, setPaneDestNoFolder, setNewChatProjectPath, splitPane, splitVertically, bindGridReset, bindNewChatPeek, bindTerminalPeek, bindShellPeek, setSoloPane, setDisplayWidth, resizeAutoLayout, markDisplayReset, applyDisplayFit, setTurnWindow, type Pane, type PaneScrollMemory,
 } from './state.js';
-import { openNewPeek, openSetPeek, type PeekMode } from './set-peek.js';
+import { openNewPeek, openSetPeek, openShellPeek, type PeekMode } from './set-peek.js';
 import { openProjectPanel, projectFolder } from './project-panel.js';
 import { endTemporary } from './temporary-end.js';
 import { focusTerminal, mountTerminal, restartTerminal, terminalStatusText, terminalTitle } from './terminal.js';
@@ -1066,6 +1066,7 @@ function observeWidth(container: HTMLElement) {
 let gridKey = '';
 bindGridRebuild(renderPanes);
 bindTerminalPeek(sessionId => tryPeek(sessionId, 'attention', true));
+bindShellPeek(terminal => openShellPeek(terminal, { paneHost, forgetPaneView }));
 bindNewChatPeek(open => openNewPeek(open, { paneHost, forgetPaneView }));
 // Equalizing or restoring sizes preserves structure and grid key. Rebuild once next render to apply ratios including divider segment positions.
 bindGridReset(fresh => {
@@ -1261,6 +1262,8 @@ function renderTerminalPane(pane: Pane, host: HTMLElement) {
   badge.classList.remove('is-replying');
   const title = host.querySelector<HTMLElement>('[data-role="pane-title"]')!;
   title.textContent = state.sessionId ? summary?.title || panesText('panes.pane.terminalNamed', { label }) : terminalTitle(state);
+  // A shell preview has no chat, and a folderless engine terminal no chat title, to name it.
+  if (pane === peekPane) peekPane.peek.rename(title.textContent);
   // The neutral directory for folderless conversations is internal. Show no working folder and omit the folder badge.
   const noFolderCwd = Boolean(state.cwd) && isNoFolderPathShape(state.cwd);
   title.title = noFolderCwd ? commonText('common.noWorkFolder') : state.cwd;

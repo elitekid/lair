@@ -446,18 +446,19 @@ export interface FolderApplyResult {
   overwritten: boolean;
 }
 
-/** Create directories below the destination. Existing components must be directories without links. */
-async function ensureDirectory(root: string, path: string, platform: NodeJS.Platform, made: Set<string>): Promise<void> {
-  if (made.has(path)) return;
+/**
+ * Create directories below the root. Existing components must be directories without links.
+ * Never remember a result: a directory can be replaced by a link while files are being written.
+ */
+async function ensureDirectory(root: string, path: string, platform: NodeJS.Platform): Promise<void> {
   const plan = piecePlanNative(path, root, platform);
   if (!plan.valid) throw new Error('write-failed');
   // Trust root and its ancestors. Check and create only descendants.
-  for (const piece of plan.pieces) {
-    if (made.has(piece)) continue;
-    const found = await lstat(piece).catch(() => null);
-    if (!found) await mkdir(piece, { mode: 0o755 });
-    else if (!found.isDirectory()) throw new Error('write-failed');
-    made.add(piece);
+  // Look at all pieces together so that repeating the check for every file stays cheap.
+  const found = await Promise.all(plan.pieces.map(piece => lstat(piece).catch(() => null)));
+  if (found.some(stats => stats && !stats.isDirectory())) throw new Error('write-failed');
+  for (const [index, piece] of plan.pieces.entries()) {
+    if (!found[index]) await mkdir(piece, { mode: 0o755 });
   }
 }
 
@@ -469,11 +470,10 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
   const root = plan.base;
   const blobs = new Map(manifest.blobs.map(blob => [blob.name, blob]));
   const result: FolderApplyResult = { counts: { create: 0, copy: 0, skip: 0, overwrite: 0, append: 0 }, items: [], overwritten: false };
-  const made = new Set<string>();
   let backups = 0;
-  await ensureDirectory(input.workRoot, root, platform, made);
+  await ensureDirectory(input.workRoot, root, platform);
   // Fail before writing files if empty folder creation fails. Retain the package for retry.
-  for (const dir of plan.dirs) { await ensureDirectory(root, dir, platform, made); result.counts.create++; }
+  for (const dir of plan.dirs) { await ensureDirectory(input.workRoot, dir, platform); result.counts.create++; }
   for (const item of plan.items) {
     const { preview, entry } = item;
     const choice = choices.get(preview.key) ?? preview.defaultChoice;
@@ -484,7 +484,7 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
     try {
       let dest = item.dest;
       const directory = api.dirname(dest);
-      await ensureDirectory(root, directory, platform, made);
+      await ensureDirectory(input.workRoot, directory, platform);
       if (choice === 'copy') {
         const stem = (name: string, n: number) => { const dot = name.lastIndexOf('.'); const at = dot > 0 ? dot : name.length; return `${name.slice(0, at)} ${n}${name.slice(at)}`; };
         dest = api.join(directory, item.copyName);
@@ -500,6 +500,11 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
       } else {
         const blob = blobs.get(entry.blob ?? '');
         if (!blob) throw new Error('missing-file');
+        temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
+        await extractBlob(input.packageFile, input.blobStart + blob.offset, blob.bytes, blob.sha256, temp);
+        if (platform !== 'win32') await chmod(temp, entry.executable ? 0o755 : 0o644);
+        await utimes(temp, entry.mtime / 1000, entry.mtime / 1000);
+        // Extraction takes time, so look at the destination only now. A file saved there meanwhile is kept or backed up.
         const previous = choice === 'overwrite' ? await lstat(dest).catch(() => null) : null;
         if (choice === 'overwrite' && previous && !previous.isFile()) throw new Error('write-failed');
         if (choice !== 'overwrite' && await lstat(dest).catch(() => null)) throw new Error('write-failed');
@@ -510,10 +515,8 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
           await copyFile(dest, backupPath, constants.COPYFILE_EXCL);
           input.backup(backupIndex, { path: dest, backup: name, mtime: Math.floor(previous.mtimeMs), mode: previous.mode & 0o777 });
         }
-        temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
-        await extractBlob(input.packageFile, input.blobStart + blob.offset, blob.bytes, blob.sha256, temp);
-        if (platform !== 'win32') await chmod(temp, entry.executable ? 0o755 : 0o644);
-        await utimes(temp, entry.mtime / 1000, entry.mtime / 1000);
+        // Writing the file and the backup takes time, so check the directory chain again right before replacing.
+        await ensureDirectory(input.workRoot, directory, platform);
         await rename(temp, dest);
         temp = undefined;
         if (previous) result.overwritten = true;
@@ -537,7 +540,7 @@ export async function restoreFolderFile(workRoot: string, undoDirectory: string,
   const source = api.join(undoDirectory, record.backup);
   if (!(await lstat(source).catch(() => null))?.isFile()) throw new Error('missing-file');
   const directory = api.dirname(record.path);
-  await ensureDirectory(workRoot, directory, platform, new Set());
+  await ensureDirectory(workRoot, directory, platform);
   const current = await lstat(record.path).catch(() => null);
   if (current && !current.isFile()) throw new Error('transfer-invalid-path');
   const temp = api.join(directory, `.lair-transfer-${randomUUID()}.part`);
@@ -545,6 +548,7 @@ export async function restoreFolderFile(workRoot: string, undoDirectory: string,
     await copyFile(source, temp, constants.COPYFILE_EXCL);
     if (platform !== 'win32') await chmod(temp, record.mode);
     await utimes(temp, record.mtime / 1000, record.mtime / 1000);
+    await ensureDirectory(workRoot, directory, platform);
     await rename(temp, record.path);
   } catch (error) { await rm(temp, { force: true }).catch(() => undefined); throw error; }
   await rm(source, { force: true });

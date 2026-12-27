@@ -10,6 +10,9 @@ const lingering = new Map<number, string>();
 const LINGER_RETRY_MS = 2000;
 let lingerTimer: ReturnType<typeof setInterval> | undefined;
 const TERM_GRACE_MS = 1500;
+/** Parent requirement for a root whose identity the caller has already verified. */
+const ANY_PARENT = -1;
+const VERIFY_ATTEMPTS = 3;
 
 function psCommandError(args: string[]): Error {
   return new Error('Command failed: /bin/ps ' + args.join(' '));
@@ -59,7 +62,7 @@ function readProcessTable(): Promise<Buffer | undefined> {
 }
 
 /** After ps completes, evaluate the latest markers and group timestamps and apply changes in the same turn. */
-function observe(tracker: RunTracker, ps: Buffer, live: boolean): LiveSnapshot | undefined {
+function observe(tracker: RunTracker, ps: Buffer, live: boolean, rootParent = process.pid): LiveSnapshot | undefined {
   const api = processes();
   const sampledAt = Date.now();
   const seen = [...tracker.seen.keys()];
@@ -67,7 +70,7 @@ function observe(tracker: RunTracker, ps: Buffer, live: boolean): LiveSnapshot |
   let plan: Float64Array;
   try {
     plan = api.observeTable(ps, seen, [...tracker.seen.values()], history ? [...history.keys()] : [],
-      history ? [...history.values()] : [], tracker.rootPid, process.pid, sampledAt, tracker.expandGroups, live);
+      history ? [...history.values()] : [], tracker.rootPid, rootParent, process.pid, sampledAt, tracker.expandGroups, live);
   } catch {
     return undefined;
   }
@@ -89,14 +92,41 @@ function observe(tracker: RunTracker, ps: Buffer, live: boolean): LiveSnapshot |
 }
 
 /**
- * Start tracking. Every 0.5 seconds scan the process table and add descendants of rootPid to a set of PID and start time pairs.
- * A double fork within 0.5 seconds may escape ancestry tracking but remains within the boundary. Forced app termination loses the tracking set.
+ * Start tracking our own child. Every 0.5 seconds scan the process table and add descendants of rootPid to a set of PID and start time pairs.
+ * A root not seen yet is accepted only while it is our child, so an unrelated process that reused its PID is left alone. A double fork within 0.5 seconds may escape ancestry tracking but remains within the boundary. Forced app termination loses the tracking set.
  */
 export function trackRun(runId: string, rootPid: number | undefined, expandGroups = false): void {
   if (lingering.size) void killLingering();
   if (!rootPid || trackers.has(runId)) return;
+  startTracking(runId, createTracker(rootPid, expandGroups));
+}
+
+/**
+ * Track a process that is not our child, such as one an earlier app run left behind. verify runs after the table is read,
+ * so the root adopted from that table is the verified process. A failed lookup is retried because the caller gets no
+ * second chance. Return false without tracking if it still cannot be confirmed.
+ */
+export async function trackVerified(runId: string, rootPid: number, verify: () => Promise<boolean>): Promise<boolean> {
+  for (let attempt = 1; attempt <= VERIFY_ATTEMPTS; attempt++) {
+    const ps = await readProcessTable();
+    if (ps && await verify()) {
+      const tracker = createTracker(rootPid, false);
+      observe(tracker, ps, false, ANY_PARENT);
+      if (!tracker.seen.has(rootPid)) return false;
+      startTracking(runId, tracker);
+      return true;
+    }
+    if (attempt < VERIFY_ATTEMPTS) await new Promise<void>(resolve => setTimeout(resolve, TERM_GRACE_MS));
+  }
+  return false;
+}
+
+function createTracker(rootPid: number, expandGroups: boolean): RunTracker {
+  return { rootPid, seen: new Map(), groupLastSeen: new Map(), expandGroups, reading: false, timer: undefined };
+}
+
+function startTracking(runId: string, tracker: RunTracker): void {
   const api = processes();
-  const tracker: RunTracker = { rootPid, seen: new Map(), groupLastSeen: new Map(), expandGroups, reading: false, timer: undefined };
   function tick(periodic = false): void {
     if (tracker.reading) return;
     tracker.reading = true;

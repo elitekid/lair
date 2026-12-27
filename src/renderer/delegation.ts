@@ -907,14 +907,14 @@ export function delegationKey(session: Session, items: Delegation[]): unknown {
 }
 
 /** Count delivery IDs in session.childResults as child results. Label child-only deliveries accordingly and split mixed counts. */
-export function deliveryLabel(session: Session, ids: string[], kind: keyof typeof DELIVERY_LABELS, state = '', childIds?: string[]): string {
+export function deliveryLabel(session: Session, ids: string[], kind: keyof typeof DELIVERY_LABELS, childIds?: string[]): string {
   // Prefer child result IDs retained on turns so types survive result cleanup.
   const subIds = new Set(childIds ?? (session.childResults ?? []).map(entry => entry.id));
   const sub = ids.filter(id => subIds.has(id)).length;
   const n = ids.length - sub;
   const [only, subOnly, mixed] = DELIVERY_LABELS[kind];
-  if (!sub) return only(n, state);
-  return n ? mixed(n, sub, state) : subOnly(sub, state);
+  if (!sub) return only(n);
+  return n ? mixed(n, sub) : subOnly(sub);
 }
 
 /** Delivery labels for delegation only, child only and mixed. Use functions since argument shapes differ by key. */
@@ -940,11 +940,11 @@ const DELIVERY_LABELS = {
     (n: number, sub: number) => resultText('result.deleg.card.queuedWaitingMixed', { n, sub }),
   ],
   steer: [
-    (n: number, state: string) => resultText('result.deleg.card.steer', { n, state }),
-    (n: number, state: string) => resultText('result.deleg.card.steerSub', { n, state }),
-    (n: number, sub: number, state: string) => resultText('result.deleg.card.steerMixed', { n, sub, state }),
+    (n: number) => resultText('result.deleg.card.steer', { n }),
+    (n: number) => resultText('result.deleg.card.steerSub', { n }),
+    (n: number, sub: number) => resultText('result.deleg.card.steerMixed', { n, sub }),
   ],
-} satisfies Record<string, [(n: number, state: string) => string, (n: number, state: string) => string, (n: number, sub: number, state: string) => string]>;
+} satisfies Record<string, [(n: number) => string, (n: number) => string, (n: number, sub: number) => string]>;
 
 /** True for turns carrying delegation results without user text. Replace the user bubble with an arrival row. */
 export function deliveryOnly(turn: Turn): boolean {
@@ -956,8 +956,7 @@ export function queuedDeliveryText(session: Session, item: QueuedRequest): strin
   return deliveryLabel(session, item.delivery ?? [], item.state === 'held' ? 'queued' : 'queuedWaiting');
 }
 
-export const steerStateText = (status: Steer['status']): string => resultText(status === 'delivered' ? 'result.deleg.delivery.steerDelivered'
-  : status === 'sending' ? 'result.deleg.delivery.sending' : status === 'accepted' ? 'result.deleg.delivery.accepted' : 'result.deleg.delivery.unknown');
+const steerStateText = (status: Exclude<Steer['status'], 'delivered'>): string => resultText(status === 'sending' ? 'result.deleg.delivery.sending' : status === 'accepted' ? 'result.deleg.delivery.accepted' : 'result.deleg.delivery.unknown');
 
 /** Exclude only application notices for write results already delivered on this turn. Command corrections reuse original IDs. */
 export function steerDeliveryIds(steer: Steer, delivered: ReadonlySet<string>, items?: readonly Delegation[], history?: readonly Delegation[]): string[] {

@@ -184,15 +184,22 @@ pub fn process_descendants(ps: [u8], root: f64, self_pid: f64, inout out: [f64])
   return if count > room { -count } else { count };
 }
 
-fn same_start(ps: [u8], start: i64, end: i64, expected: str) -> bool {
+// A process is the same one only when its start text in the listing is byte for byte the remembered one.
+fn same_start(ps: [u8], start: i64, end: i64, expected: str) -> bool
+  ensures result ==> 0 <= start && start <= end && end <= len(ps) && end - start == len(expected)
+    && eq_range(ps,start,expected,0,len(expected))
+  ensures 0 <= start && start <= end && end <= len(ps) && end - start == len(expected)
+    && eq_range(ps,start,expected,0,len(expected)) ==> result
+{
   if start < 0 || end < start || end > len(ps) || end - start != len(expected) { return false; }
-  for i in 0..len(expected) {
+  for i in 0..len(expected)
+    invariant forall k in 0..i: ps[start + k] == expected[k] {
     if i64(ps[start + i]) != i64(expected[i]) { return false; }
   }
   return true;
 }
 
-fn tracked_members(ps: [u8], root: f64, self_pid: f64, seen: [f64], starts: [String]) -> Vec<f64> ! alloc {
+fn tracked_members(ps: [u8], root: f64, parent: f64, self_pid: f64, seen: [f64], starts: [String]) -> Vec<f64> ! alloc {
   if len(seen) != len(starts) { return vec_new::<f64>(); }
   let mut known: HashMap<i64, i64> = map_new::<i64, i64>();
   for i in 0..len(seen) {
@@ -209,7 +216,9 @@ fn tracked_members(ps: [u8], root: f64, self_pid: f64, seen: [f64], starts: [Str
     if base < 0 || base + 4 >= len(rows) { return vec_new::<f64>(); }
     let pid: f64 = vec_get::<f64>(rows, base);
     // Start independently from existing members even when reparented. Block reused PIDs even at the root.
-    let mut member: bool = pid == root;
+    // A root with no remembered start is known by its number alone, which another process may hold by now.
+    // Accept it only under the expected parent; a negative parent means the caller verified it.
+    let mut member: bool = pid == root && (parent < 0.0 || vec_get::<f64>(rows, base + 4) == parent);
     let mut blocked: bool = pid == self_pid;
     if let Some(slot) = map_get::<i64, i64>(known, ps_integer(pid)) {
       if slot < 0 || slot >= len(starts) { return vec_new::<f64>(); }
@@ -251,10 +260,10 @@ fn run_id(value: f64) -> i64 {
 // The first slot permits root group signals. Then store [PID, updated group, new marker start and end, latest orphan start].
 // -1 skips updates or comparison. Adopting an orphan leaves other candidates' bounds in the same table unchanged.
 pub fn observe_table(
-  ps: [u8], seen: [f64], starts: [String], groups: [f64], times: [f64], root: f64, self_pid: f64,
+  ps: [u8], seen: [f64], starts: [String], groups: [f64], times: [f64], root: f64, parent: f64, self_pid: f64,
   sampled: f64, expand: bool, live: bool
 ) -> Vec<f64> ! alloc {
-  let rows: Vec<f64> = tracked_members(ps, root, self_pid, seen, starts);
+  let rows: Vec<f64> = tracked_members(ps, root, parent, self_pid, seen, starts);
   if len(rows) == 0 || len(rows) % 5 != 0 || len(groups) != len(times) { return vec_new::<f64>(); }
   let mut limits: HashMap<i64, f64> = map_new::<i64, f64>();
   let mut own: i64 = -1;

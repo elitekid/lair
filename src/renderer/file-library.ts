@@ -1157,7 +1157,7 @@ function badgeHtml(text: string, cls = ''): string {
 
 /**
  * Fixed-height virtual list rows. First line has type icon, name and attachment/result, addition/edit or inaccessible badges.
- * Second line has muted path, chat title on the all-chats tab and right-aligned time. Show full path in tooltip and delegate button events.
+ * Second line has muted path, chat title on the all-chats tab and right-aligned time. Show the full path in the tooltip, the name for stored copies, and delegate button events.
  */
 function rowHtml(item: SessionFileItem, showSession: boolean, unused = false): string {
   const broken = !item.available;
@@ -1174,7 +1174,7 @@ function rowHtml(item: SessionFileItem, showSession: boolean, unused = false): s
   const selected = unused && state.selected.has(unusedKey(item));
   const check = unused ? `<input type="checkbox" class="fl-row-check" tabindex="-1" data-roving aria-label="${escapeHtml(t('library.files.pickItem', { name: item.name }))}"${selected ? ' checked' : ''}>` : '';
   const real = sessionRealPath(item, unused);
-  const rowTitle = unused || !item.path ? '' : ` title="${escapeHtml(item.path)}"`;
+  const rowTitle = unused || !item.path ? '' : ` title="${escapeHtml(item.mode === 'copy' ? item.name : item.path)}"`;
   const actions = unused ? '' : rowActionsHtml(real, item.name, true, item.sessionId);
   return `<div class="fl-row fl-row2${broken ? ' broken' : ''}" data-kind="${kind}" role="group" aria-label="${escapeHtml(item.name)}"${rowTitle}>
     ${check}<div class="fl-row-icon kind-${broken ? 'broken' : fileToneKind(item.name, kind)}">${broken ? icon('warning') : fileIcon(item.name, kind)}</div>

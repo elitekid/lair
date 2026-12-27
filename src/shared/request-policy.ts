@@ -107,6 +107,7 @@ export const REQUEST_POLICY = {
   'set-file-favorite': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'file-favorites': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
   'file-favorite-seen': { access: 'change', direct: true, receipt: false, long: false, sentFrom: false },
+  'reply-paths-check': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
   'set-session-tag': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'set-session-pinned': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'send': { access: 'change', direct: true, receipt: true, long: true, sentFrom: true },

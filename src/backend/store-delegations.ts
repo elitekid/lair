@@ -64,6 +64,7 @@ export interface SaveNative {
   swOutcomeFiles(db: SessionDb, files: string[]): SaveResult;
   swMatchTurn(db: SessionDb, values: string[]): SaveResult;
   swSameOutcome(db: SessionDb, values: string[]): SaveResult;
+  swKeepsResult(storedReply: string, reply: string, storedUsage: string, usage: string, restSame: boolean): boolean;
   swDispatchTargets(db: SessionDb, ids: string[], temporary: string[]): SaveResult;
 }
 

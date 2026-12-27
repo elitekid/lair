@@ -5,7 +5,7 @@ import { t as resultText } from '../shared/i18n/result.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { fileKind } from '../shared/file-types.js';
 import { active, app, followChatLink, paneSession, type Pane } from './state.js';
-import { childIndex, chipState, stopSubSession, subRunning } from './sub-session-strip.js';
+import { childIndex, chipState, screenRunning, stopSubSession, subRunning } from './sub-session-strip.js';
 import { summaryIndex } from './sub-sessions.js';
 import { inputOpen } from './view-only.js';
 import { basename, formatElapsed, messageOf, node } from './util.js';
@@ -153,7 +153,7 @@ function reportedRow(result: ChildResult): Row {
 function childRow(child: SessionSummary, nested: boolean): Row {
   const info = chipState(child);
   const state = info.dot === 'sdot-warn' || info.dot === 'sdot-danger' ? 'attention'
-    : subRunning(child) || child.queued || child.delegating ? 'running' : 'done';
+    : subRunning(child) || child.queued || child.delegating || screenRunning(child.id).n ? 'running' : 'done';
   return {
     id: 'child:' + child.id + ':' + child.childTurnId, kind: childKind(child), title: child.title, state, nested,
     child: { sessionId: child.id, turnId: child.childTurnId!, updatedAt: child.updatedAt,

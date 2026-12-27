@@ -427,6 +427,14 @@ fn w_absent(q: WriteRequest) -> i64 {
   if q.use_sha || len(q.from_kind) != 0 { return 31; }
   return 0;
 }
+// Git records a link target with slashes; Windows keeps it with backslashes.
+fn w_same_target(found: str, wanted: str) -> bool ! alloc {
+  if string_eq(found,wanted) { return true; }
+  if !is_windows() { return false; }
+  let left: String = found.replace("\\","/");
+  let right: String = wanted.replace("\\","/");
+  return string_eq(left,right);
+}
 fn w_mode(kind: str, exec: bool) -> bool {
   return (string_eq(kind,"file") || string_eq(kind,"exec")) && (is_windows() || exec == string_eq(kind,"exec"));
 }
@@ -448,11 +456,11 @@ fn w_compare(q: WriteRequest, abs: str, inout out: CompareResult) -> i64 ! fs, a
     }
     if string_eq(q.to_kind,"link") {
       let wanted: String = lossy(q.data);
-      if string_eq(target,wanted) { return 30; }
+      if w_same_target(target,wanted) { return 30; }
     }
     if !q.use_sha && string_eq(q.from_kind,"link") {
       let prior: String = lossy(q.prior);
-      if string_eq(target,prior) { return 0; }
+      if w_same_target(target,prior) { return 0; }
     }
     return 31;
   }
@@ -534,11 +542,93 @@ fn w_clone_ok(temp: str, data: [u8]) -> bool ! fs, alloc {
   return true;
 }
 
-fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, inout created: bool) -> i64 ! fs, alloc {
+// Where a link at link with this target leads: 2 a folder, 1 something else, 0 nothing yet. Windows needs a different link for a folder.
+fn w_leads_to(link: str, target: str) -> i64 ! fs, alloc {
+  let mut at: String = string_from(target);
+  if !w_absolute(true,target) {
+    let folder: String = w_parent(true,link);
+    at = join(true,folder,target);
+  }
+  let mut err: i64 = 0;
+  let real: String = realpath(at,inout err);
+  if err != 0 { return 0; }
+  let Some(info) = lstat(real,inout err) else { return 0; };
+  return if info.kind == 2 { 2 } else { 1 };
+}
+
+// The path under root ("" for root itself) that a link at rel with this target names. None when it leaves root.
+fn w_inside(root: str, rel: str, target: str) -> Option<String> ! fs, alloc {
+  let plain: String = target.replace("\\","/");
+  let text: ref str = plain;
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  if w_absolute(true,text) {
+    let base: String = root.replace("\\","/");
+    let n: i64 = len(base);
+    if len(text) < n || !string_eq(path_view(text,0,n).to_lowercase(),base.to_lowercase()) { return None; }
+    if len(text) > n && text[n] != 47 { return None; }
+    start = n;
+  } else {
+    let mut cut: i64 = len(rel);
+    while cut > 0 && rel[cut-1] != 47
+      invariant 0 <= cut && cut <= len(rel)
+      decreases cut { cut = cut-1; }
+    out = string_from(path_view(rel,0,if cut > 0 { cut-1 } else { 0 }));
+  }
+  while start < len(text)
+    invariant 0 <= start
+    decreases len(text)-start {
+    let stop: i64 = find_byte(str_bytes(text),47,start,len(text));
+    if stop < start || stop > len(text) { return None; }
+    let part: ref str = path_view(text,start,stop);
+    if string_eq(part,"..") {
+      if len(out) == 0 { return None; }
+      let mut end: i64 = len(out);
+      while end > 0 && out[end-1] != 47
+        invariant 0 <= end && end <= len(out)
+        decreases end { end = end-1; }
+      let kept: String = string_from(path_view(out,0,if end > 0 { end-1 } else { 0 }));
+      out = move kept;
+    } else if len(part) > 0 && !string_eq(part,".") {
+      if len(out) >= MAX_LEN || len(part) >= MAX_LEN-len(out) { return None; }
+      if len(out) > 0 { out = string_push_str(move out,"/"); }
+      out = string_push_str(move out,part);
+    }
+    start = stop+1;
+  }
+  return Some::<String>(move out);
+}
+
+// What a batch writes at dir: 2 a folder, since it writes something below, 1 a file, 0 nothing.
+fn w_listed(b: SnapshotBatch, dir: str) -> i64 ! fs, alloc {
+  if len(dir) == 0 { return 2; }
+  let want: String = dir.to_lowercase();
+  let mut under: String = string_from(want);
+  if len(under) >= MAX_LEN { return 0; }
+  under = string_push_str(move under,"/");
+  let prefix: ref str = under;
+  for i in 0..len(b.paths) {
+    let other: String = vec_get::<String>(b.paths,i).to_lowercase();
+    if other.starts_with(prefix) { return 2; }
+    if string_eq(other,want) && i < len(b.kinds) && !string_eq(vec_get::<String>(b.kinds,i),"link") { return 1; }
+  }
+  return 0;
+}
+
+// named is what the written state holds where a link leads (2 a folder, 1 a file, 0 unknown). It outranks the disk, which may still change.
+fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, was_folder: bool, named: i64, inout created: bool) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   if string_eq(q.to_kind,"link") {
-    let target: String = lossy(data);
-    w_link(target,temp,false,inout err);
+    let mut target: String = lossy(data);
+    let mut dir: bool = false;
+    if is_windows() {
+      // The target is stored as given, and Windows cannot follow one written with slashes.
+      target = target.replace("/","\\");
+      let found: i64 = w_leads_to(temp,target);
+      // A folder restored after its link is not there yet, so the replaced link tells the kind.
+      dir = named == 2 || (named == 0 && (found == 2 || (found == 0 && was_folder)));
+    }
+    w_link(target,temp,dir,inout err);
     if err == 0 { created = true; return 0; }
     let why: i64 = fail_code(err);
     if is_windows() || why == 6 || (q.platform == 1 && why == 1078) || (q.platform != 1 && why == 1038) { return 37; }
@@ -596,7 +686,7 @@ fn w_clash(flag: Stop, folder: str, name: str, inout detail: String) -> bool ! f
   return false;
 }
 
-fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: HashSet<String>,
+fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, inout seen: HashSet<String>,
     inout out: CompareResult, inout detail: String) -> i64 ! fs, alloc {
   let win: bool = is_windows();
   if !inspect && (q.merge_limit != 0 || q.prefer_sha || q.preview) { return 31; }
@@ -656,9 +746,17 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: H
   }
   err = 0;
   let mut keep: i64 = 420;
+  let mut over_link: bool = false;
   if let Some(existing) = lstat(abs,inout err) {
     if existing.kind == 2 { return 36; }
+    over_link = win && existing.kind == 3;
     if existing.kind == 1 { keep = existing.mode & 438; }
+  }
+  let mut was_folder: bool = false;
+  if over_link {
+    let mut why: i64 = 0;
+    let old: String = w_target(abs,inout why);
+    if why == 0 { was_folder = w_leads_to(abs,old) == 2; }
   }
   if string_eq(q.to_kind,"exec") { keep = keep | 73; }
   let mode: i64 = keep & (511-(q.mask & 511));
@@ -673,11 +771,23 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: H
   tmp = string_push_str(move tmp,".tmp");
   let temp: String = join(win,folder,tmp);
   let mut created: bool = false;
-  let mut code: i64 = w_stage(q,data,temp,mode,inout created);
+  let mut code: i64 = w_stage(q,data,temp,mode,was_folder,named,inout created);
   if code == 0 {
     if cancelled(flag) { code = STOP; }
     else {
       w_rename(temp,abs,inout err);
+      // Windows refuses to rename onto a link to a folder. The old link steps aside and comes back if the new entry cannot take its place.
+      if err != 0 && over_link && len(temp) <= MAX_LEN-4 {
+        err = 0;
+        let mut aside: String = string_from(temp);
+        aside = string_push_str(move aside,".old");
+        w_rename(abs,aside,inout err);
+        if err == 0 {
+          w_rename(temp,abs,inout err);
+          let mut after: i64 = 0;
+          if err == 0 { w_unlink(aside,inout after); } else { w_rename(aside,abs,inout after); }
+        }
+      }
       if err != 0 { code = fail_code(err); }
     }
   }
@@ -690,7 +800,7 @@ pub fn snapshot_write(flag: Stop, q: WriteRequest) -> WriteResult ! fs, alloc {
   let scope: CancelScope = enter_cancel(flag);
   let mut out: CompareResult = w_empty();
   let mut seen: HashSet<String> = set_new::<String>();
-  let code: i64 = w_apply(flag,q,q.data,false,inout seen,inout out,inout detail);
+  let code: i64 = w_apply(flag,q,q.data,false,0,inout seen,inout out,inout detail);
   leave_cancel(move scope);
   return WriteResult { code: code, detail: move detail };
 }
@@ -700,7 +810,7 @@ pub fn snapshot_compare(flag: Stop, q: WriteRequest) -> CompareResult ! fs, allo
   let mut detail: String = string_new();
   let mut seen: HashSet<String> = set_new::<String>();
   let scope: CancelScope = enter_cancel(flag);
-  let code: i64 = w_apply(flag,q,q.data,true,inout seen,inout out,inout detail);
+  let code: i64 = w_apply(flag,q,q.data,true,0,inout seen,inout out,inout detail);
   leave_cancel(move scope);
   out.code = code;
   return move out;
@@ -788,9 +898,18 @@ fn w_group(inout state: CheckpointStore, flag: Stop, b: SnapshotBatch, start: i6
       }
     }
     if code == 0 {
+      let mut named: i64 = 0;
+      if is_windows() && string_eq(q.to_kind,"link") {
+        let target: String = lossy(data);
+        let rel: ref str = q.path;
+        if let Some(dir) = w_inside(q.root,rel,target) {
+          let inside: ref str = dir;
+          named = w_listed(b,inside);
+        }
+      }
       let mut current: CompareResult = w_empty();
       let scope: CancelScope = enter_cancel(flag);
-      code = w_apply(flag,q,data,false,inout seen,inout current,inout detail);
+      code = w_apply(flag,q,data,false,named,inout seen,inout current,inout detail);
       leave_cancel(move scope);
       if cancelled(flag) { return STOP; }
     }

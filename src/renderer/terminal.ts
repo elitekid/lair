@@ -237,7 +237,7 @@ function acked(state: TerminalState, id: string, count: number) {
 let refusedAt = 0;
 
 /** Set the state change callback for header and composer rendering and start receiving bridge events. */
-export function wireTerminals(onChange: (state: TerminalState) => void) {
+export function wireTerminals(onChange: (state: TerminalState) => void, onReplaced: (from: string, to: string) => void) {
   notifyChange = onChange;
   const bridge = window.lair.terminal;
   // Preserve legacy phone looks through the merge so automatic colors use the old palette.
@@ -330,6 +330,8 @@ export function wireTerminals(onChange: (state: TerminalState) => void) {
       return;
     }
     state.id = `t-${crypto.randomUUID()}`;
+    // Only the set on screen is saved again. A pane of another set was saved with the old ID.
+    onReplaced(id, state.id);
     void start(state);
   });
   bridge.onRefused((_id, message) => {
@@ -495,8 +497,6 @@ async function open(state: TerminalState) {
     lineHeight: 1, cursorStyle: 'block', scrollback: SCROLLBACK, cursorBlink: false,
     allowProposedApi: true, theme: terminalColors(settings), minimumContrastRatio: 1, macOptionIsMeta: false });
   state.term = term;
-  await Promise.all([loadFonts(), themeFontReady()]);
-  if (state.disposed) { term.dispose(); return; }
   const fit = new FitAddon();
   const search = new SearchAddon();
   term.loadAddon(fit);
@@ -515,9 +515,6 @@ async function open(state: TerminalState) {
     const has = term.hasSelection();
     if (has !== Boolean(state.hasSelection)) { state.hasSelection = has; changed(state); }
   });
-  state.fit = fit;
-  state.search = search;
-  term.open(state.mount);
   shareWheel(state);
   shareDragScroll(state);
   // While clipped, reposition when output reaches hidden lower rows or clears the screen. Coalesce once per frame. term.dispose releases the listener.
@@ -531,6 +528,17 @@ async function open(state: TerminalState) {
   term.onBinary(data => { if (state.status === 'running') window.lair.terminal.write(state.id, data); });
   swallowQueries(term);
   term.onTitleChange(title => { state.title = title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''); state.titleCut = title.length > 200; changed(state); });
+  const fonts = Promise.all([loadFonts(), themeFontReady()]);
+  // The saved layout carries a new shell's ID after 300 ms, and a window that reads it before the host knows that shell opens a second one.
+  // If fonts take long, ask for the shell before them at the default size. Attaching resizes it.
+  const early = !state.reattach && !state.sessionId
+    && await Promise.race([fonts.then(() => false), new Promise<boolean>(done => setTimeout(done, 150, true))]);
+  if (early && !state.disposed) void start(state, fonts);
+  await fonts;
+  if (state.disposed) { term.dispose(); return; }
+  state.fit = fit;
+  state.search = search;
+  term.open(state.mount);
   state.observer = new ResizeObserver(() => scheduleFit(state));
   state.observer.observe(state.mount);
   fitNow(state);
@@ -542,7 +550,7 @@ async function open(state: TerminalState) {
     attach(state);
     return;
   }
-  await start(state);
+  if (!early) await start(state);
 }
 
 /**
@@ -556,7 +564,7 @@ function swallowQueries(term: Terminal) {
   for (const ident of [4, 10, 11, 12]) term.parser.registerOscHandler(ident, data => data.split(';').includes('?'));
 }
 
-async function start(state: TerminalState) {
+async function start(state: TerminalState, opened?: Promise<unknown>) {
   const restored = state.restored;
   state.restored = false;
   state.status = 'starting';
@@ -572,6 +580,8 @@ async function start(state: TerminalState) {
   try {
     const result = await window.lair.terminal.create(requested, state.sessionId ? { sessionId: state.sessionId, cols, rows }
       : { shellId: state.shellId, cwd: state.cwd, cols, rows });
+    // Attach only once xterm is open. Input sent to it earlier throws halfway.
+    await opened;
     // If the pane closed while opening, close the newly opened shell unless attaching to an engine CLI opened by another device.
     if (state.disposed || state.id !== requested) {
       if (state.disposed !== 'detached' && result.id === requested) void window.lair.terminal.kill(requested).catch(() => undefined);
@@ -583,6 +593,8 @@ async function start(state: TerminalState) {
     state.resumed = Boolean(result.resumed);
     state.resting = false;
     state.restBlocked = false;
+    // A shell that is gone right after creation was closed meanwhile. Do not open another in its place.
+    if (!state.sessionId) state.reattachOnly = true;
     attach(state);
     // Type the command after the shell renders its prompt or within five seconds without output. Request shell-specific text meanwhile.
     if (state.pendingCommand && !state.sessionId) {
@@ -629,7 +641,8 @@ function queueCommand(state: TerminalState, wait: number) {
  * Remove the ended terminal's last screen from the helper.
  */
 export function restartTerminal(state: TerminalState) {
-  if (state.disposed || !state.term || state.status === 'starting' || state.status === 'running') return;
+  // state.fit is set only once xterm is open; restarting earlier would take input xterm cannot handle yet.
+  if (state.disposed || !state.term || !state.fit || state.status === 'starting' || state.status === 'running') return;
   const resting = state.resting;
   if (state.attached) void window.lair.terminal.kill(state.id).catch(() => undefined);
   states.delete(state.id);

@@ -90,24 +90,29 @@ pub fn office_part(zip:[u8],plan:[i64],data:[u8],name:str) -> (i64,i64) {
 
 // Keep the seven-field plan compatible with office_part and the ZIP reader.
 // Only entries selected by office_entries contribute to the allocation.
-pub fn office_unpack(zip: [u8], plan: [i64]) -> Option<[u8]> ! alloc {
+pub fn office_unpack(zip: [u8], plan: [i64], budget: i64) -> Option<[u8]> ! alloc
+  ensures is_some(result) ==> len(some_val(result)) <= budget
+{
   let head: [i64] = alloc(0,0);
   let first: [u8] = alloc(0,0);
-  return office_fill(zip,plan,head,first);
+  return office_fill(zip,plan,head,first,budget);
 }
 
 // head and first are an earlier office_unpack of the same entries: a part
 // that head already holds is copied from first instead of inflated again.
-fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8]) -> Option<[u8]> ! alloc {
-  if len(plan) == 0 || len(plan)%7 != 0 || stopped() { return None; }
+fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8], budget: i64) -> Option<[u8]> ! alloc
+  // Never more unpacked bytes than the caller allows.
+  ensures is_some(result) ==> len(some_val(result)) <= budget
+{
+  if len(plan) == 0 || len(plan)%7 != 0 || budget < 0 || stopped() { return None; }
   let mut total: i64 = 0;
   for i in 0..len(plan)/7
-    invariant 0 <= total && total <= 1099511627776
+    invariant 0 <= total && total <= 1099511627776 && total <= budget
   {
     let p: i64 = i*7;
     if p+7 > len(plan) || stopped() { return None; }
     let size: i64 = plan[p+2];
-    if size < 0 || size > 1099511627776-total { return None; }
+    if size < 0 || size > 1099511627776-total || size > budget-total { return None; }
     total = total+size;
   }
   let mut out: [u8] = alloc(total,0);
@@ -554,8 +559,10 @@ fn office_only(plan:[i64],keep:[i64]) -> Vec<i64> ! alloc {
   return move out;
 }
 
-fn office_second(zip:[u8],plan:[i64],keep:[i64],head:[i64],first:[u8]) -> Option<OfficeOpen> ! alloc {
+fn office_second(zip:[u8],plan:[i64],keep:[i64],head:[i64],first:[u8],budget:i64) -> Option<OfficeOpen> ! alloc
+  ensures is_some(result) ==> len(some_val(result).data) <= budget
+{
   let need:Vec<i64> = office_only(plan,keep);
-  let Some(data)=office_fill(zip,need,head,first) else { return None; };
+  let Some(data)=office_fill(zip,need,head,first,budget) else { return None; };
   return Some::<OfficeOpen>(OfficeOpen { plan:move need,data:move data });
 }

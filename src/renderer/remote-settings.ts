@@ -2281,6 +2281,8 @@ function renderHosts(force = false): void {
   paint('hosts', el('remote-hosts'), JSON.stringify([startHosted, hosts, hostsLoadFailed, remoteWindow() ? connection?.hostId : null, editingHostId, hostEdit, connecting]), () => {
     if (hostsLoadFailed) return [node('div', 'rs-empty', t('remote.hosts.loadFailed'))];
     if (!hosts.length && localConnectSettings()) return [emptyRow()];
+    // The start screen omits the empty list (start-board.css hides its section).
+    if (!hosts.length && startHosted) return [];
     if (!hosts.length) return [node('div', 'rs-empty', remoteWindow() ? t('remote.hosts.emptyRemote') : t('remote.hosts.empty'))];
     return hosts.flatMap(entry => {
       const sub = t('remote.hosts.sub', { address: entry.address, id: entry.shortId, name: entry.deviceName, time: formatRelativeTime(entry.registeredAt, Date.now(), { inline: true }) });
@@ -2684,8 +2686,9 @@ function renderConnectCard(force = false): void {
       parts.push(cvRow('row-remote-connect-reverse', t('remote.connect.reverseLabel'), [descText(t('remote.connect.ownOnly'))], reverse));
     } else {
       reverse.append(reverseBox, node('span', '', t('remote.connect.reverseLabel')));
-      parts.push(reverse, node('p', 'sp-desc lair-wrap', t('remote.connect.reverseWarning')), deviceNotice());
-      if (form.reverse) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.reverseHint')));
+      parts.push(reverse);
+      // The warning matters only once reciprocal access is chosen.
+      if (form.reverse) parts.push(node('p', 'sp-desc lair-wrap', t('remote.connect.reverseWarning')));
     }
   }
   // Classify progress failures in remote-connect-progress.ts strictly by code. Use connectFail for invitation or registration rejection and tsFail.kind for Tailscale.

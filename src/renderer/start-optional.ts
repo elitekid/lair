@@ -188,9 +188,9 @@ function othersEditor(snapshot: Snapshot, host: OptHost): HTMLElement {
   } else {
     // Activation requires the settings consent dialog. Route users there without enabling from this board.
     line.append(host.linkButton(startText('start.board.optDelegationOpen'), 'opt-delegation-open', () => host.openDelegationSettings()));
-    box.append(line, node('p', 'sb-text sb-muted lair-wrap', startText('start.board.optDelegationNote')));
+    box.append(line);
   }
-  box.append(node('p', 'sb-note lair-wrap', [startText('start.board.usageNotice'), startText('start.board.limitsNotice')].join(' ')));
+  box.append(node('p', 'sb-note lair-wrap', startText('start.board.limitsNotice')));
   return box;
 }
 
@@ -198,8 +198,7 @@ function approvalEditor(snapshot: Snapshot, host: OptHost): HTMLElement {
   const box = node('div', 'sb-opt-edit');
   const mode = approvalUnchosen(snapshot) ? null : snapshot.newChatDefault.approval ?? 'full';
   const note = node('div', 'sb-opt-switch');
-  note.append(node('span', 'sb-opt-switch-name sb-muted lair-wrap', startText('start.board.optApprovalFull')),
-    host.linkButton(startText('start.board.optApprovalOpen'), 'opt-approval-open', () => host.openApprovalSettings()));
+  note.append(host.linkButton(startText('start.board.optApprovalOpen'), 'opt-approval-open', () => host.openApprovalSettings()));
   box.append(segment(modelsText('models.default.approvalAria'), approvalModes().map(item => ({ value: item, label: approvalName(item), on: item === mode, disabled: item === 'full' })),
     host, value => host.save('approval', () => window.lair.request({ kind: 'set-new-chat-approval', approval: value as ApprovalMode })), 'opt-approval'),
   note);

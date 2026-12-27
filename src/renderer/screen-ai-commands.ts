@@ -212,7 +212,7 @@ function peekState() {
   if (!peekPane) return null;
   const sessionId = paneTargetSession(peekPane);
   // A new chat has no ID until its first send.
-  if (!sessionId) return { sessionId: null, newChat: true, temporary: peekPane.newTemporary === true, inSet: false, ...peekPane.peek.size() };
+  if (!sessionId) return { sessionId: null, newChat: !peekPane.terminal, temporary: peekPane.newTemporary === true, inSet: false, ...peekPane.peek.size() };
   return { sessionId, inSet: heldInOtherSet(sessionId ?? ''), ...peekPane.peek.size() };
 }
 

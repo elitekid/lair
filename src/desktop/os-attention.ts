@@ -5,6 +5,7 @@ import { wireLocal } from '../shared/i18n/wire';
 import type { Send } from './targets/send';
 import type { WindowRegistry } from './targets/window-registry';
 import { testHidden } from './test-hidden';
+import { notificationsSupported } from './windows-app-id';
 
 export interface OsAttentionDeps {
   registry: Pick<WindowRegistry, 'lastFocused' | 'byWindow'>;
@@ -49,7 +50,7 @@ export function createOsAttention(deps: OsAttentionDeps) {
   function show(event: AttentionEvent, rank: number, targetId: string = 'local'): void {
     // Omit completion alerts for turns the user did not send. Keep list and badge entries.
     if (event.auto) return;
-    if (!Notification.isSupported()) return;
+    if (!notificationsSupported()) return;
     // Scheduled items lack sessions. Prefix schedule IDs with target IDs to prevent cross-computer collisions.
     const scope = event.sessionId || `schedule:${event.scheduleId ?? ''}`;
     const groupKey = `${targetId}:${scope}`;
