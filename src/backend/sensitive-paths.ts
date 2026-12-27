@@ -1,6 +1,6 @@
 // Sensitive locations excluded from file previews both inside and outside the workspace.
 // Check resolved paths after realpath. Compare lowercase paths on case-insensitive filesystems (macOS and Windows).
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { insideKey, withinKey, type PathPlatform } from './path-compare';
@@ -26,6 +26,11 @@ const DATA_RELATIVE = ['engine-homes', 'secrets', 'remote'];
 
 function realOr(path: string): string {
   try { return realpathSync(path); } catch { return path; }
+}
+
+/** True only when nothing is at the path. A link limit or permission error is not absence. */
+function absent(path: string): boolean {
+  try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; } catch { return false; }
 }
 
 /** Lowercase paths on case-insensitive platforms. */
@@ -57,8 +62,9 @@ function sensitiveTargets(options: SensitiveOptions, platform: PathPlatform): { 
   if (options.dataDir) for (const base of new Set([options.dataDir, realOr(options.dataDir)])) {
     for (const rel of DATA_RELATIVE) targets.add(join(base, rel));
   }
-  // If a sensitive location is a link, block its resolved destination too.
-  for (const target of [...targets]) targets.add(realOr(target));
+  // If a sensitive location is a link, block its resolved destination too. Most listed locations are absent and
+  // already in the set, and asking first costs far less than a thrown realpath error.
+  for (const target of [...targets]) if (!absent(target)) targets.add(realOr(target));
   const list = [...targets].map(target => folded(target, platform));
   const keys = list.map(target => insideKey(target, platform)).filter((value): value is string => value !== null);
   const entry = { at: Date.now(), folded: list, keys };
