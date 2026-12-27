@@ -1,12 +1,13 @@
 // Export every request in one conversation to a single readable Markdown file.
 // State in the header that file contents, progress logs, full delegation results, handoff text and compaction summaries are omitted.
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { splitReply, visibleReply } from '../logic/reply-blocks';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Approval, type Delegation, type DelegationStatus, type EngineId, type Session, type Turn } from '../shared/contracts';
 import { uiLocale, type UiLanguage } from '../shared/i18n/core';
 import { originLabel } from './engine-names';
-import { recordPath } from './path-compare';
+import { recordPath, withinPath } from './path-compare';
 import { exportText, type ExportTextKey } from './export-text';
 import { t as commonText } from '../shared/i18n/common';
 import { t as resultText } from '../shared/i18n/result';
@@ -88,7 +89,7 @@ function storedCopies(session: Session, home: string | undefined): Map<string, s
   return copies;
 }
 
-function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, taskOf?: DelegationTaskOf): string[] {
+function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, stored: string | undefined, taskOf?: DelegationTaskOf): string[] {
   const lines: string[] = [];
   const locale = uiLocale(language);
   const engine = engineName(turn.execution?.engine ?? session.engine, language);
@@ -139,10 +140,11 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
     if (turn.changesDropped) lines.push(exportText.in(language, 'exportDoc.changesMore', { count: turn.changesDropped }));
     lines.push('');
   }
-  // A reply can name a stored copy too. List it where it is now, and leave it out when no file is there.
+  // A reply can name a stored file too: a copy of this chat, one a branch took over from its source, or a scene sheet. List it where it is
+  // now, and leave it out when no file is there.
   const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path)).flatMap(file => {
-    const now = copies.get(file.path);
-    return now === undefined ? [file] : existsSync(now) ? [{ ...file, path: now }] : [];
+    const now = copies.get(file.path), path = now ?? file.path;
+    return (now !== undefined || (stored !== undefined && withinPath(stored, path))) && !existsSync(path) ? [] : [{ ...file, path }];
   });
   if (mentioned.length) {
     lines.push(exportText.in(language, 'exportDoc.results'));
@@ -183,8 +185,8 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
     exportText.in(language, 'exportDoc.head.excluded', { pending: pending ? exportText.in(language, 'exportDoc.head.pending', { count: pending }) : '' }),
     '',
   ];
-  const copies = storedCopies(session, home);
-  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, taskOf)));
+  const copies = storedCopies(session, home), stored = home === undefined ? undefined : join(home, 'attachments');
+  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, stored, taskOf)));
   if (memories.length) lines.push('---', '', exportText.in(language, 'exportDoc.memories'), '', ...memories.map(text => `- ${firstLine(text, 1000)}`), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
