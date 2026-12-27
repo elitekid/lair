@@ -285,8 +285,8 @@ export async function removeArchive(root: string, version: string): Promise<void
   await rm(join(root, version), { recursive: true, force: true });
 }
 
-/** When over quota, evict unpinned persistent archives oldest first. Clean up incomplete temporary directories too. Return the number of versions removed. */
-export async function evict(root: string, limitBytes: number, pinned: ReadonlySet<string>, keep: string): Promise<number> {
+/** When over quota, evict unpinned persistent archives oldest first. Clean up incomplete temporary directories too. Return the number of versions planned for removal; one pinned after planning stays. */
+export async function evict(root: string, limitBytes: number, pinned: Pick<ReadonlySet<string>, 'has'>, keep: string): Promise<number> {
   let names: string[];
   try { names = await readdir(root); } catch (error) { if (missing(error)) return 0; throw error; }
   if (reader!.archiveSkip(names.length, names[0] ?? '', keep)) return 0;
@@ -306,6 +306,7 @@ export async function evict(root: string, limitBytes: number, pinned: ReadonlySe
   }
   const plan = reader!.archiveEvict(dirs, rows.subarray(0, dirs.length * 5), keep, now, limitBytes);
   const removed = plan.pop()!;
-  for (const slot of plan) await rm(join(root, dirs[slot]), { recursive: true, force: true });
+  // Ask again right before each removal: the pin state above was read before the plan.
+  for (const slot of plan) if (!pinned.has(dirs[slot])) await rm(join(root, dirs[slot]), { recursive: true, force: true });
   return removed;
 }
