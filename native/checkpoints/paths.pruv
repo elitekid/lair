@@ -370,13 +370,22 @@ pub fn image_remap(root: str, project: str, path: str, platform: i64) -> bool ! 
   return within_key(given,key,true,platform);
 }
 
+// Contract vocabulary only: "file-" and digits.
+pub pred fn backup_name(backup: str) -> bool {
+  return 6 <= len(backup) && len(backup) <= 14 && eq_range(backup,0,"file-",0,5)
+    && (forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57);
+}
+
 // Only judges; the restore itself happens in the caller. True means: the backup is named "file-" and digits, and the
-// path has an absolute form ("..", NUL and links are not examined by these clauses). The code also requires the path
-// to be under root, but that is not stated: within_path has effects, so a contract cannot call it.
+// path has an absolute form. Being under root is stated only elsewhere than macOS and Windows and only for paths that
+// are already plain. Otherwise it rests on how the path is resolved (see inside_key). Links are not examined.
 pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc
   ensures result ==> 6 <= len(backup) && len(backup) <= 14 && eq_range(backup,0,"file-",0,5)
   ensures result ==> forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57
   ensures result ==> absolute_path(path,platform)
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result ==> under_text(root,path,false)
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && under_text(root,path,false)
+    && backup_name(backup) ==> result
 {
   if len(backup) < 6 || len(backup) > 14 || !backup.starts_with("file-") { return false; }
   for i in 5..len(backup)
