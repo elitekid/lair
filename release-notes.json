@@ -18,6 +18,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "macOS·Linux에서 끝난 엔진의 프로세스 번호를 다른 프로그램이 이어받으면 정리하면서 함께 종료될 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed cleanup on macOS and Linux being able to end an unrelated program that had taken over a finished engine's process number."
+      },
+      {
+        "kind": "fixed",
         "ko": "폴더를 가져오거나 되돌리는 중에 그 안의 폴더가 링크로 바뀌면 작업 폴더 밖에 파일이 써지던 문제를 고쳤습니다.",
         "en": "Fixed files being written outside the working folder when a folder was replaced by a link while a folder was being imported or restored."
       }
