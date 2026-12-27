@@ -24,7 +24,7 @@ The app UI is available in English and Korean.
 
 ## Built with Pruv
 
-Conversation storage, document reading, process management and other core parts of Lair (about 64,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code, and the compiler proves that it keeps its contracts.
+Conversation storage, document reading, process management and other core parts of Lair (about 84,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code, and the compiler proves that it keeps its contracts.
 
 Pruv on GitHub: https://github.com/pruv-lang/pruv · [Language spec](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 
@@ -59,9 +59,9 @@ The scripts select the latest release from [lair.json](https://updates.lair.one/
 - On macOS and Windows, the script checks the SHA-256 hash and uses the operating system to verify the code signature against the pinned Lair signer. On macOS, it installs Lair at `/Applications/Lair.app` or, if you lack write access to `/Applications`, at `~/Applications/Lair.app`.
 - Linux requires glibc, Python 3 and OpenSSL 3. The script verifies the update feed’s Ed25519 signature and checks the download’s SHA-256 hash against the signed feed. It installs the `.deb` package if `apt-get` is available and you have the required permissions. Otherwise, it unpacks the `.tar.gz` archive into `~/.local/opt/lair`. If your system restricts user namespaces, ask an administrator to set the `chrome-sandbox` permissions as described in the archive’s `README-LINUX.txt`.
 
-Use Lair’s built-in updater for future releases. For `.deb` installations, Lair provides a link to the new package.
+Use Lair’s built-in updater for future releases. For `.deb` installations, Lair downloads the new package to your Downloads folder and shows the `sudo apt install` command to run. `.tar.gz` installs update inside the app. The exception is when you set root setuid permissions on `chrome-sandbox` and the new version ships a different one: Lair then downloads the archive for you to extract and reinstall.
 
-> **Linux `.tar.gz` installs of 0.42.0–0.43.0:** the built-in updater in these versions cannot apply updates. Applying an update closes Lair without updating, and reopening it starts the old version with your chats and settings unchanged. To move to a newer version, quit Lair, move `~/.local/opt/lair` aside (or delete it), then run the install command above again. Your data stays in `~/.config/Lair`, outside the install folder. If the command installs the `.deb` package this time, Lair moves to `/opt/lair` and later updates come as a link to the new package; `.tar.gz` installs update inside the app again.
+> **Linux `.tar.gz` installs of 0.42.0–0.43.0:** the built-in updater in these versions cannot apply updates. Applying an update closes Lair without updating, and reopening it starts the old version with your chats and settings unchanged. To move to a newer version, quit Lair, move `~/.local/opt/lair` aside (or delete it), then run the install command above again. Your data stays in `~/.config/Lair`, outside the install folder. If the command installs the `.deb` package this time, Lair moves to `/opt/lair` and later updates are downloaded for you to install with `sudo apt install`; `.tar.gz` installs update inside the app again, except in the `chrome-sandbox` case above.
 
 ## Build from source
 
