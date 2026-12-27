@@ -80,15 +80,18 @@ function lane(slots: number, most = slots): <T>(job: () => Promise<T>) => Promis
 
 export const pooled = FEW_PROCESSORS ? lane(process.platform === 'win32' ? 2 : 1, 4) : lane(4);
 export const inspecting = FEW_PROCESSORS ? lane(4) : pooled;
+/** There a step of a large project folder already reads its files on several threads, and two at once delayed the
+ * app's own requests, so folder steps also queue one behind another. STALLED_MS counts here as it does above. */
+const spreading = FEW_PROCESSORS && process.platform === 'win32' ? lane(1, 4) : undefined;
 
 /** A job can wait for its place past a cancellation; it then ends without calling into the module. */
 const step = (walk: ScanWalk, signal: AbortSignal): Promise<ScanSlice> => pooled(() => { signal.throwIfAborted(); return walk.step(); });
 
 /** Run a walk to its end, charging each slice to the budget before using it. */
-async function drain(walk: ScanWalk, context: ScanContext): Promise<string[]> {
+async function drain(walk: ScanWalk, context: ScanContext, turn?: typeof spreading): Promise<string[]> {
   for (;;) {
     context.signal.throwIfAborted();
-    const slice = await step(walk, context.signal);
+    const slice = await (turn ? turn(() => step(walk, context.signal)) : step(walk, context.signal));
     context.signal.throwIfAborted();
     if (slice.spent) await context.budget.spend(slice.spent);
     send(context, slice.adds);
@@ -100,7 +103,7 @@ async function drain(walk: ScanWalk, context: ScanContext): Promise<string[]> {
 function scanProjectFiles(context: ScanContext): Promise<void> {
   return withScanner(context, async scanner => {
     const folders = await drain(scanner.walk('folders', ''), context);
-    await mapLimit(folders, IMPORT_LIMITS.parallel, async name => { await drain(scanner.walk('folder', name), context); });
+    await mapLimit(folders, IMPORT_LIMITS.parallel, async name => { await drain(scanner.walk('folder', name), context, spreading); });
   });
 }
 
