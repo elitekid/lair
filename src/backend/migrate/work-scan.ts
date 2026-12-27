@@ -22,7 +22,7 @@ import type { EngineImportDeps } from '../requests/engine-import';
 import { findAgyBinary } from '../agy-home';
 import { isPublicEngine } from '../../logic/engines';
 import { scanGuides } from './work-scan-guides';
-import { WORK_SCAN_ENGINES, type WorkScanBudget, type WorkScanSink, pooled } from './work-scan-engines';
+import { WORK_SCAN_ENGINES, type WorkScanBudget, type WorkScanSink, inspecting } from './work-scan-engines';
 
 /** Inputs for source listing, conversation listing and temporary folder checks. */
 export type WorkScanDeps = ImportSourceDeps & Pick<EngineImportDeps, 'sessionList' | 'isTemporary'>;
@@ -36,7 +36,7 @@ const IDLE_MS = 120_000;
 const SCANS_MAX = 2;
 /** Concurrent source scans. */
 const SOURCES_PARALLEL = 4;
-/** Folder inspections of one scan waiting for or holding a pool slot. */
+/** Folder inspections of one scan waiting for or holding a slot. */
 const INSPECT_PARALLEL = 3;
 
 const ENGINE_ORDER = (Object.keys(WORK_SCAN_ENGINES) as EngineImportEngine[]).filter(isPublicEngine);
@@ -280,7 +280,7 @@ class WorkScan {
     try {
       await this.budget.spend(1);
       const roots = await this.roots;
-      facts = await pooled(() => inspectFolder(folder, roots));
+      facts = await inspecting(() => inspectFolder(folder, roots));
     } catch { /* Leave facts unset on cancellation or inspection failure. */ }
     if (this.controller.signal.aborted) return;
     const broad = isAbsolute(folder) && isBroadRoot(folder);

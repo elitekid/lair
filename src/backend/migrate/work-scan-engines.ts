@@ -48,18 +48,25 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
   try { await work(scanner); } finally { context.signal.removeEventListener('abort', abort); }
 }
 
-/** Walk steps, folder inspections and database counts of all scans running at once. They run on the engine-import
- * module's own threads, which are at least this many, so they do not hold up the app's file work on libuv's pool.
- * With one or two processors, several jobs at once delayed the app's own requests, so only one runs there. */
-const POOL_SLOTS = availableParallelism() > 2 ? 4 : 1;
-let pooling = 0;
-const waiting: Array<() => void> = [];
+/** Walk steps and database counts of all scans running at once, and folder inspections with them where there are more
+ * than two processors. They run on the engine-import module's own threads, which are at least this many, so they do not
+ * hold up the app's file work on libuv's pool. With one or two processors, several jobs at once delayed the app's own
+ * requests, so walks and counts run one at a time there and inspections have two slots of their own: a folder on an
+ * unreachable volume holds its slot for as long as the system waits. */
+const FEW_PROCESSORS = availableParallelism() <= 2;
 
-export async function pooled<T>(job: () => Promise<T>): Promise<T> {
-  while (pooling >= POOL_SLOTS) await new Promise<void>(resolve => { waiting.push(resolve); });
-  pooling++;
-  try { return await job(); } finally { pooling--; waiting.shift()?.(); }
+function lane(slots: number): <T>(job: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(job: () => Promise<T>): Promise<T> => {
+    while (running >= slots) await new Promise<void>(resolve => { waiting.push(resolve); });
+    running++;
+    try { return await job(); } finally { running--; waiting.shift()?.(); }
+  };
 }
+
+export const pooled = lane(FEW_PROCESSORS ? 1 : 4);
+export const inspecting = FEW_PROCESSORS ? lane(2) : pooled;
 
 const step = (walk: ScanWalk): Promise<ScanSlice> => pooled(() => walk.step());
 
