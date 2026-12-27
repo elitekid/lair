@@ -51,22 +51,33 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
 /** Walk steps and database counts of all scans running at once, and folder inspections with them where there are more
  * than two processors. They run on the engine-import module's own threads, which are at least this many, so they do not
  * hold up the app's file work on libuv's pool. With one or two processors, several jobs at once delayed the app's own
- * requests, so walks and counts run one at a time there and inspections have four slots of their own: a folder on an
- * unreachable volume holds its slot for as long as the system waits, and inspections must keep going while up to three
- * are held, as many as libuv's four threads allow. */
+ * requests, so walks and counts run one at a time there and inspections have four slots of their own. A volume that
+ * does not answer holds a job for as long as the system waits, so a walk or count that has run for STALLED_MS no longer
+ * takes the one place, and inspections must keep going while up to three are held, as many as libuv's four allow. */
 const FEW_PROCESSORS = availableParallelism() <= 2;
+const STALLED_MS = 250;
 
-function lane(slots: number): <T>(job: () => Promise<T>) => Promise<T> {
+/** `slots` jobs run at once. Those running for STALLED_MS do not count, up to `most` running in all. */
+function lane(slots: number, most = slots): <T>(job: () => Promise<T>) => Promise<T> {
   let running = 0;
+  let stalled = 0;
   const waiting: Array<() => void> = [];
+  const wake = () => { waiting.shift()?.(); };
   return async <T>(job: () => Promise<T>): Promise<T> => {
-    while (running >= slots) await new Promise<void>(resolve => { waiting.push(resolve); });
+    while (running - stalled >= slots || running >= most) await new Promise<void>(resolve => { waiting.push(resolve); });
     running++;
-    try { return await job(); } finally { running--; waiting.shift()?.(); }
+    let slow = false;
+    const timer = most > slots ? setTimeout(() => { slow = true; stalled++; wake(); }, STALLED_MS) : undefined;
+    try { return await job(); } finally {
+      clearTimeout(timer);
+      running--;
+      if (slow) stalled--;
+      wake();
+    }
   };
 }
 
-export const pooled = lane(FEW_PROCESSORS ? 1 : 4);
+export const pooled = FEW_PROCESSORS ? lane(1, 4) : lane(4);
 export const inspecting = FEW_PROCESSORS ? lane(4) : pooled;
 
 const step = (walk: ScanWalk): Promise<ScanSlice> => pooled(() => walk.step());
