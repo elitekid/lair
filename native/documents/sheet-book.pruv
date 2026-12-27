@@ -544,11 +544,14 @@ pub fn table_xlsx(data:[u8],input:XBook,converted:Vec<String>,max:i64,cells:i64,
 
 // The workbook, its relationships and every part they name: sheets, styles
 // and shared strings. Unreadable relationships keep every part.
-pub fn table_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc {
+pub fn table_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc
+  // A document is not opened past the allowed unpacked size.
+  ensures is_some(result) ==> len(some_val(result).data) <= budget
+{
   let plan:Vec<i64> = office_entries(zip,budget,true);
   let mut keep:[i64]=office_rels(zip,plan);
   let head:Vec<i64> = office_only(plan,keep);
-  let Some(rels)=office_unpack(zip,head) else { return None; };
+  let Some(rels)=office_unpack(zip,head,budget) else { return None; };
   office_mark(zip,plan,"xl/workbook.xml",inout keep);
   match str_from_utf8_view(rels) {
     Some(s) => {
@@ -562,5 +565,5 @@ pub fn table_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc {
     }
     None => { office_all(inout keep); }
   }
-  return office_second(zip,plan,keep,head,rels);
+  return office_second(zip,plan,keep,head,rels,budget);
 }
