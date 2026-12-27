@@ -1,5 +1,6 @@
 // Engine scanners for prior work in agy, claude, codex, grok, opencode and qwen.
 // The native scan reads history on worker threads in bounded slices. work-scan.ts handles rows, budgets and lifetime.
+import { availableParallelism } from 'node:os';
 import type { EngineImportEngine } from '../../shared/engine-import';
 import {
   makeCodexRunDeps, scanCodexPages, createScanner, scanRows, EngineImportError, IMPORT_LIMITS,
@@ -48,8 +49,9 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
 }
 
 /** Walk steps, folder inspections and database counts of all scans running at once. They run on the engine-import
- * module's own threads, which are at least this many, so they do not hold up the app's file work on libuv's pool. */
-const POOL_SLOTS = 4;
+ * module's own threads, which are at least this many, so they do not hold up the app's file work on libuv's pool.
+ * With one or two processors, several jobs at once delayed the app's own requests, so only one runs there. */
+const POOL_SLOTS = availableParallelism() > 2 ? 4 : 1;
 let pooling = 0;
 const waiting: Array<() => void> = [];
 
