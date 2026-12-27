@@ -1,42 +1,6 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "improved",
-        "ko": "설치와 시작 화면의 설명 글을 줄였고, 로그인한 AI가 하나뿐이면 계정 확인 없이 바로 작업 폴더를 고릅니다.",
-        "en": "Setup and first-start screens have much less text. With exactly one signed-in AI, you go straight to choosing a work folder."
-      },
-      {
-        "kind": "improved",
-        "ko": "크게 보기 중에 알림을 누르면 해당 세트로 옮겨 간 뒤에도 그 대화를 크게 보여 줍니다.",
-        "en": "Opening a notification while a chat is enlarged now keeps the destination chat enlarged, also in another set."
-      },
-      {
-        "kind": "improved",
-        "ko": "다른 대화 알림을 읽던 대화의 제목 줄에 띄워 본문과 입력창을 가리지 않습니다.",
-        "en": "Alerts about other chats now appear in the title bar of the chat you are reading, not over replies or the composer."
-      },
-      {
-        "kind": "fixed",
-        "ko": "macOS·Linux에서 끝난 엔진의 프로세스 번호를 다른 프로그램이 이어받으면 정리하면서 함께 종료될 수 있던 문제를 고쳤습니다.",
-        "en": "Fixed cleanup on macOS and Linux being able to end an unrelated program that had taken over a finished engine's process number."
-      },
-      {
-        "kind": "fixed",
-        "ko": "폴더를 가져오거나 되돌리는 중에 그 안의 폴더가 링크로 바뀌면 작업 폴더 밖에 파일이 써지던 문제를 고쳤습니다.",
-        "en": "Fixed files being written outside the working folder when a folder was replaced by a link while a folder was being imported or restored."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답에 파란색 링크로 보이는 파일 경로는 눌렀을 때 열립니다. 짧게 적거나 {ko,en}처럼 묶어 적은 경로도 찾아 열고, 찾지 못하는 경로는 일반 글로 보입니다. 지워진 파일은 남아 있는 폴더를 보여 줍니다.",
-        "en": "Blue file links in replies now open when clicked. Short and {ko,en}-style paths are found, paths that lead nowhere stay plain text, and a removed file shows its folder."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 설치한 Lair 옆에 다른 폴더의 Lair를 실행해도 설치한 Lair의 알림을 눌렀을 때 열리는 프로그램이 바뀌지 않습니다. 그 복사본은 Windows 알림을 보내지 않습니다.",
-        "en": "Running a second copy of Lair from another folder on Windows no longer changes what opens from the installed Lair's notifications. That copy sends no Windows notifications."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
@@ -65,8 +29,8 @@
         },
         {
           "kind": "improved",
-          "ko": "실행 중에 보낸 글(다른 대화·예약·휴대폰 글 포함)이 바로 엔진에 전달됩니다. 작업 중 앱이 꺼져도 '확인 완료' 없이 새 글을 보낼 수 있습니다.",
-          "en": "Messages sent during a request, even from chats, schedules or your phone, reach the engine at once. If Lair closes mid-request, send without Mark as checked."
+          "ko": "실행 중에 보낸 글(다른 대화·예약·휴대폰 포함)이 바로 엔진에 갑니다. 작업 중 꺼져도 '확인 완료' 없이 보냅니다. 다른 대화 알림은 제목 줄에 뜨고, 눌러도 크게 보기가 유지됩니다.",
+          "en": "Messages sent mid-request, even from chats, schedules or phone, reach the engine at once, and need no Mark as checked after a close. Chat alerts sit in the title bar and keep a chat enlarged."
         },
         {
           "kind": "improved",
@@ -75,8 +39,8 @@
         },
         {
           "kind": "improved",
-          "ko": "설정 화면을 정리했습니다. 새·임시 대화와 칸을 나눈 화면의 터미널은 잠깐 보기로 열리고, ‘열린 터미널’은 늘 보이며 셸은 닫기 전까지 켜져 있습니다.",
-          "en": "Settings are reorganized. New and temporary chats, and terminals in split sets, open in a preview. Open terminals always shows, and a shell keeps running until you close it."
+          "ko": "설정·설치·첫 시작 화면을 간단히 했습니다. 새·임시 대화와 나눈 칸의 터미널은 잠깐 보기로 열리고, ‘열린 터미널’은 늘 보이며 셸은 닫기 전까지 켜져 있습니다.",
+          "en": "Simpler settings, setup and first-start screens. New, temporary and split-set terminals open in a preview. Open terminals always shows, and a shell keeps running until you close it."
         },
         {
           "kind": "improved",
@@ -90,18 +54,18 @@
         },
         {
           "kind": "fixed",
-          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더는 계속 쓰이고 파일 링크·첨부 목록·터미널 메뉴가 열립니다. Codex·Claude가 폴더 밖 명령, 네트워크, 큰 파일 변경 승인으로 끊기지 않습니다.",
-          "en": "Replies show GIF/WebP over 2 MiB. Moved results folders keep working; file links, attachment lists and terminal menus open. Outside-folder, network or big-edit approvals don't end Codex/Claude."
+          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더는 계속 쓰이고 답의 파일 링크·첨부 목록·터미널 메뉴가 열립니다. Codex·Claude가 폴더 밖 명령, 네트워크, 큰 파일 변경 승인으로 끊기지 않습니다.",
+          "en": "Replies show GIF/WebP over 2 MiB. Moved results folders keep working; reply links, attachment lists and terminal menus open. Outside-folder, network or big-edit approvals don't end Codex/Claude."
         },
         {
           "kind": "fixed",
-          "ko": "긴 대화·검색·시작 때의 멈춤을 줄였습니다. 로그인 항목 상태 표시, 시간대 변경 뒤 한 번 예약 누락, Grok 전송 막힘, 읽기 전용이 됐던 기록 때문에 앱이 안 켜지던 문제를 고쳤습니다.",
-          "en": "Fewer freezes in long chats, search and startup. Fixed login item status, one-time schedules missed after a time zone change, blocked Grok sending, and no launch after history was read-only."
+          "ko": "긴 대화·검색·시작 때의 멈춤을 줄였습니다. 로그인 항목 표시, 시간대 변경 뒤 예약 누락, Grok 전송 막힘, 읽기 전용 기록에 앱이 안 켜짐, 정리 중 남의 프로그램 종료를 고쳤습니다.",
+          "en": "Fewer freezes in long chats, search and startup. Fixed login item status, schedules missed after a time zone change, blocked Grok sends, no launch on read-only history, and unrelated apps closed."
         },
         {
           "kind": "fixed",
-          "ko": "Windows의 되돌리기·위임 뒤 링크와 긴 이름·복원한 첨부가 안 열리던 문제를 고쳤습니다. 폴더 가져오기·결과 재저장 때 기존 내용이 덮어써질 수 있던 문제도 고쳤습니다.",
-          "en": "Fixed links broken by undo or delegation on Windows, long-named or restored attachments not opening, and content being overwritten by a folder import or a repeated save."
+          "ko": "Windows의 되돌리기·위임 뒤 링크, 긴 이름·복원 첨부가 안 열리던 문제와, 폴더 가져오기·되돌리기·재저장이 내용을 덮거나 폴더 밖에 쓰던 문제를 고쳤습니다. 복사본이 알림을 뺏지 않습니다.",
+          "en": "Fixed Windows links after undo or delegation, unopenable long or restored attachments, imports and saves overwriting or writing outside the folder, and second copies taking over notifications."
         }
       ]
     },
