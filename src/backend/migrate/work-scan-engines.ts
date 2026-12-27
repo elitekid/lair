@@ -47,8 +47,9 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
   try { await work(scanner); } finally { context.signal.removeEventListener('abort', abort); }
 }
 
-/** Walk steps and folder inspections of every scan share libuv's thread pool with the app's own file work. Together they leave one of its four threads to that work. */
-const POOL_SLOTS = 3;
+/** Walk steps, folder inspections and database counts of all scans running at once. They run on the engine-import
+ * module's own threads, which are at least this many, so they do not hold up the app's file work on libuv's pool. */
+const POOL_SLOTS = 4;
 let pooling = 0;
 const waiting: Array<() => void> = [];
 

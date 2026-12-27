@@ -1,6 +1,6 @@
 use super::{guarded, history, io, kernel, limits, present, History};
 use napi::{
-    bindgen_prelude::{AsyncTask, Buffer},
+    bindgen_prelude::{AsyncTask, Buffer, Either, Object, ToNapiValue},
     Env, Result, Task,
 };
 use napi_derive::napi;
@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, LazyLock, Mutex, PoisonError,
     },
 };
 
@@ -123,18 +123,24 @@ impl Job {
         self.flag.store(true, Ordering::Relaxed)
     }
     #[napi]
-    pub fn run(
+    pub fn run<'env>(
         &self,
+        env: &'env Env,
         bytes: Buffer,
         flags: i32,
         scanner: Option<&Scanner>,
-    ) -> AsyncTask<FileJob> {
-        AsyncTask::new(FileJob {
+    ) -> Result<Either<AsyncTask<FileJob>, Object<'env>>> {
+        let job = FileJob {
             bytes,
             cancel: self.flag.clone(),
             flags,
             group: scanner.map(|s| s.shared.clone()),
-        })
+        };
+        if job.group.is_some() {
+            detached(env, job).map(Either::B)
+        } else {
+            Ok(Either::A(AsyncTask::new(job)))
+        }
     }
 }
 pub struct FileJob {
@@ -323,15 +329,64 @@ pub struct Walk {
 #[napi]
 impl Walk {
     #[napi]
-    pub fn step(&self, flags: i32) -> AsyncTask<WalkStep> {
-        AsyncTask::new(WalkStep {
-            shared: self.shared.clone(),
-            state: self.state.clone(),
-            cancel: self.cancel.clone(),
-            flags,
-        })
+    pub fn step<'env>(&self, env: &'env Env, flags: i32) -> Result<Object<'env>> {
+        detached(
+            env,
+            WalkStep {
+                shared: self.shared.clone(),
+                state: self.state.clone(),
+                cancel: self.cancel.clone(),
+                flags,
+            },
+        )
     }
 }
+
+/// Scan jobs run on these threads instead of libuv's four. A scan keeps several long jobs going, and on libuv's
+/// pool they held up the app's own file requests. The host limits how many run at once, to this count at most.
+const SCAN_THREADS: usize = 8;
+
+type ScanJob = Box<dyn FnOnce() + Send>;
+
+/// The threads start with the first job and then wait: a thread per job made a folder scan slower.
+fn scan_queue() -> &'static mpsc::Sender<ScanJob> {
+    static QUEUE: LazyLock<mpsc::Sender<ScanJob>> = LazyLock::new(|| {
+        let (queue, jobs) = mpsc::channel::<ScanJob>();
+        let jobs = Arc::new(Mutex::new(jobs));
+        for _ in 0..SCAN_THREADS {
+            let jobs = jobs.clone();
+            // A thread that cannot start leaves its share to the others. The stack is as large as a libuv thread's.
+            let _ = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(move || loop {
+                    let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => break,
+                    }
+                });
+        }
+        queue
+    });
+    &QUEUE
+}
+
+fn detached<J>(env: &Env, mut job: J) -> Result<Object<'_>>
+where
+    J: Task + 'static,
+    J::Output: 'static,
+    J::JsValue: ToNapiValue,
+{
+    let (deferred, promise) = env.create_deferred::<J::JsValue, _>()?;
+    scan_queue()
+        .send(Box::new(move || match job.compute() {
+            Ok(out) => deferred.resolve(move |env| job.resolve(env, out)),
+            Err(error) => deferred.reject(error),
+        }))
+        .map_err(|_| napi::Error::from_reason("no scan thread"))?;
+    Ok(promise)
+}
+
 pub struct WalkStep {
     shared: Arc<kernel::scan::Scanner>,
     state: Arc<Mutex<kernel::scan::Walk>>,
@@ -434,12 +489,20 @@ impl Task for InspectTask {
     }
 }
 #[napi]
-pub fn inspect_folder(folder: String, roots: Vec<String>, flags: i32) -> AsyncTask<InspectTask> {
-    AsyncTask::new(InspectTask {
-        folder,
-        roots,
-        flags,
-    })
+pub fn inspect_folder(
+    env: &Env,
+    folder: String,
+    roots: Vec<String>,
+    flags: i32,
+) -> Result<Object<'_>> {
+    detached(
+        env,
+        InspectTask {
+            folder,
+            roots,
+            flags,
+        },
+    )
 }
 
 #[napi(object, object_from_js = false)]

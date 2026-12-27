@@ -1,6 +1,6 @@
 // SQLite is compiled into the addon, so every OS reads the same version and
 // nothing has to be installed. A connection is opened, stepped and dropped on
-// one libuv thread.
+// one worker thread.
 use super::io::Row;
 use libsqlite3_sys::*;
 use std::{
