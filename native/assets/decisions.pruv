@@ -1274,7 +1274,11 @@ pub fn write_queue(platform: str, offset: f64) -> WriteQueue {
 }
 
 // 0 mismatch, 1 carry, 2 cancelled, 3 installed read failed, 4 staged read failed.
-pub fn sandbox_result(cancel: bool, installed: bool, staged: bool, current: str, fresh: str) -> i64 {
+pub fn sandbox_result(cancel: bool, installed: bool, staged: bool, current: str, fresh: str) -> i64
+  // The installed file is carried over only when both digests were read and are the same.
+  ensures result == 1 ==> !cancel && installed && staged && string_eq(current,fresh)
+  ensures !cancel && installed && staged && string_eq(current,fresh) ==> result == 1
+{
   if cancel { return 2; }
   if !installed { return 3; }
   if !staged { return 4; }

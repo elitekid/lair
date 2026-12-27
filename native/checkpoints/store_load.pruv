@@ -205,9 +205,12 @@ fn sl_end(inout ends: Vec<i64>, used: i64) -> bool ! alloc {
 }
 
 // Measure UTF-16 length in one pass without early returns.
-fn sl_units(b: [u8]) -> i64 ensures 0 <= result && result <= 2*len(b) {
+// UTF-16 units of valid UTF-8 text: one for each character start, and one more for a four-byte character.
+fn sl_units(b: [u8]) -> i64 ensures 0 <= result && result <= 2*len(b)
+  ensures result == count(k in 0..len(b): b[k] < 128 || b[k] >= 192) + count(k in 0..len(b): b[k] >= 240) {
   let mut n: i64 = 0;
-  for i in 0..len(b) invariant 0 <= n && n <= 2*i { let c: i64 = b[i]; if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; } }
+  for i in 0..len(b) invariant 0 <= n && n <= 2*i
+    invariant n == count(k in 0..i: b[k] < 128 || b[k] >= 192) + count(k in 0..i: b[k] >= 240) { let c: i64 = b[i]; if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; } }
   return n;
 }
 

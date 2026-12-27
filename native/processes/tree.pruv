@@ -184,9 +184,16 @@ pub fn process_descendants(ps: [u8], root: f64, self_pid: f64, inout out: [f64])
   return if count > room { -count } else { count };
 }
 
-fn same_start(ps: [u8], start: i64, end: i64, expected: str) -> bool {
+// A process is the same one only when its start text in the listing is byte for byte the remembered one.
+fn same_start(ps: [u8], start: i64, end: i64, expected: str) -> bool
+  ensures result ==> 0 <= start && start <= end && end <= len(ps) && end - start == len(expected)
+    && eq_range(ps,start,expected,0,len(expected))
+  ensures 0 <= start && start <= end && end <= len(ps) && end - start == len(expected)
+    && eq_range(ps,start,expected,0,len(expected)) ==> result
+{
   if start < 0 || end < start || end > len(ps) || end - start != len(expected) { return false; }
-  for i in 0..len(expected) {
+  for i in 0..len(expected)
+    invariant forall k in 0..i: ps[start + k] == expected[k] {
     if i64(ps[start + i]) != i64(expected[i]) { return false; }
   }
   return true;
