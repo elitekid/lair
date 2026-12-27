@@ -3165,7 +3165,8 @@ fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! 
   // Elsewhere than macOS and Windows two plain paths are judged by their own text, both ways.
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result
     ==> (allow_same && string_eq(root,path)) || under_text(root,path,false)
-  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && under_text(root,path,false) ==> result
+  ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path)
+    && ((allow_same && string_eq(root,path)) || under_text(root,path,false)) ==> result
 {
   let Some(a) = inside_key(root,platform) else { return false; };
   let Some(b) = inside_key(path,platform) else { return false; };

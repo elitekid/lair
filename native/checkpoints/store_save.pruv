@@ -1741,7 +1741,8 @@ pub fn sw_outcome_files(inout s: SessionDb, files: Vec<String>) -> Sw_Result ! f
 }
 
 // Whether a result may be written where one is already kept for the same request. The caller passes the answer and
-// usage of both as canonical text and, in rest_same, whether the records match as a whole (sw_same_outcome).
+// usage of both as canonical text. rest_same is its own comparison of the other fields it holds on to: the whole
+// retained file, the result fields of a stored turn, or true for a stored turn when a retained file already decided.
 pub fn sw_keeps_result(stored_reply: str, reply: str, stored_usage: str, usage: str, rest_same: bool) -> bool
   // A stored answer or usage is never replaced by a different one.
   ensures result ==> string_eq(stored_reply,reply) && string_eq(stored_usage,usage) && rest_same

@@ -92,8 +92,8 @@ pub pred fn other_folder(names:Vec<String>,keep:str,i:i64) -> bool {
 // Each directory supplies mtime, version flag, metadata presence, bytes and pin status.
 // Write indices into names in deletion order, followed by the count of canonical versions.
 pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) -> Vec<i64> ! alloc
-  // The last element is the count. Every element before it names a folder to delete, and none of those
-  // is the current version or a pinned one, whatever its metadata says.
+  // The last element counts the complete results among them. Every element before it names a folder to delete, and
+  // none of those is the current version or one pinned in rows, whatever its metadata says.
   ensures len(result)>0
   ensures forall k in 0..len(result)-1: other_folder(names,keep,result[k]) && len(rows)==len(names)*5 && rows[result[k]*5+4]==0.0
 {

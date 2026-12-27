@@ -549,7 +549,7 @@ function sameOutcome(db: SessionDb, a: unknown, b: unknown): boolean {
   return check(swNative().swSameOutcome(db, [JSON.stringify(a ?? null), JSON.stringify(b ?? null)])).value === 1;
 }
 
-/** Whether next may be written over the result kept in stored. restSame is the comparison of the records as a whole. */
+/** Whether next may be written over the result kept in stored. restSame is the caller's comparison of the other fields. */
 function keepsResult(stored: Turn, next: Turn, restSame: boolean): boolean {
   const reply = (turn: Turn) => JSON.stringify(turn.reply ?? null);
   // Usage is a flat record. Sorted keys ignore their order, as sameOutcome does.

@@ -110,6 +110,11 @@
         "kind": "fixed",
         "ko": "수동 설치용 업데이트를 다시 받으려 할 때 저장해 둔 파일의 크기만 보던 문제를 고쳤습니다. 이제 해시를 확인하고, 다르면 다시 받습니다.",
         "en": "Fixed asking for a manual-install update again checking only the size of the saved file. Its hash is now checked, and it is downloaded again when that differs."
+      },
+      {
+        "kind": "fixed",
+        "ko": "요청 결과를 다시 저장할 때 보관 파일만 같으면 데이터베이스에 있는 다른 답변이나 사용량을 덮어쓸 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed saving a result again possibly replacing a different answer or usage already in the database when the retained result file matched."
       }
     ]
   },
