@@ -10,6 +10,7 @@ import type {
   WorkScanEngineStatus, WorkScanGuideEngine, WorkScanMainRow, WorkScanMainView, WorkScanRow, WorkScanState, WorkScanView,
 } from '../../shared/requests/migrate';
 import { isBroadRoot } from '../broad-scope';
+import { warmSensitiveFolders } from '../sensitive-paths';
 import { findClaudeBinary } from '../claude-engine';
 import { findCodex } from '../codex-engine';
 import { locateAcp } from '../engine-locate';
@@ -282,6 +283,7 @@ class WorkScan {
       const roots = await this.roots;
       facts = await inspecting(() => { this.controller.signal.throwIfAborted(); return inspectFolder(folder, roots); });
     } catch { /* Leave facts unset on cancellation or inspection failure. */ }
+    await warmSensitiveFolders();
     if (this.controller.signal.aborted) return;
     const broad = isAbsolute(folder) && isBroadRoot(folder);
     this.board.inspected(line, facts.other, facts.branch, facts.repo, broad, this.suggested);

@@ -2,6 +2,7 @@
 import type { WorkScanGuideEngine } from '../../shared/requests/migrate';
 import { isBroadRoot } from '../broad-scope';
 import { readScanGuides } from '../engine-import';
+import { warmSensitiveFolders } from '../sensitive-paths';
 
 export interface WorkScanGuides {
   engines: WorkScanGuideEngine[];
@@ -15,6 +16,7 @@ export interface WorkScanGuides {
 export async function scanGuides(env: NodeJS.ProcessEnv, home: string, signal: AbortSignal): Promise<WorkScanGuides> {
   signal.throwIfAborted();
   const found = await readScanGuides(home, env.KIRO_HOME ?? '');
+  if (found.folders.length) await warmSensitiveFolders();
   signal.throwIfAborted();
   return { engines: found.kiro ? ['kiro'] : [], folders: found.folders.filter(folder => !isBroadRoot(folder)) };
 }

@@ -1,6 +1,7 @@
 // Sensitive locations excluded from file previews both inside and outside the workspace.
 // Check resolved paths after realpath. Compare lowercase paths on case-insensitive filesystems (macOS and Windows).
 import { lstatSync, realpathSync } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { insideKey, withinKey, type PathPlatform } from './path-compare';
@@ -47,29 +48,63 @@ const targetCache = new Map<string, { at: number; folded: string[]; keys: string
 
 interface SensitiveOptions { home?: string; dataDir?: string; platform?: PathPlatform; reuse?: boolean }
 
+/** Every location to block, before links are resolved. homes and dataDirs carry both the given and the resolved form. */
+function listed(homes: Iterable<string>, dataDirs: Iterable<string>): Set<string> {
+  const targets = new Set<string>();
+  for (const base of homes) {
+    for (const rel of [...HOME_RELATIVE, ...WINDOWS_SECRETS, ...WINDOWS_BROWSERS, ...LINUX_BROWSERS]) targets.add(join(base, rel));
+    for (const parent of APP_DATA_PARENTS) for (const name of BROWSERS) targets.add(join(base, parent, name));
+  }
+  for (const base of dataDirs) for (const rel of DATA_RELATIVE) targets.add(join(base, rel));
+  return targets;
+}
+
+function keep(key: string, targets: Set<string>, platform: PathPlatform, at = Date.now()): { folded: string[]; keys: string[] } {
+  const list = [...targets].map(target => folded(target, platform));
+  const keys = list.map(target => insideKey(target, platform)).filter((value): value is string => value !== null);
+  const entry = { at, folded: list, keys };
+  targetCache.set(key, entry);
+  return entry;
+}
+
 /** Case-normalized sensitive paths and keys. Rebuild on every call unless reuse is set. */
 function sensitiveTargets(options: SensitiveOptions, platform: PathPlatform): { folded: string[]; keys: string[] } {
   const home = options.home ?? homedir();
   const key = `${platform}\0${home}\0${options.dataDir ?? ''}`;
   const cached = options.reuse ? targetCache.get(key) : undefined;
   if (cached && Date.now() - cached.at < TARGETS_TTL_MS) return cached;
-  const targets = new Set<string>();
-  const homes = new Set([home, realOr(home)]);
-  for (const base of homes) {
-    for (const rel of [...HOME_RELATIVE, ...WINDOWS_SECRETS, ...WINDOWS_BROWSERS, ...LINUX_BROWSERS]) targets.add(join(base, rel));
-    for (const parent of APP_DATA_PARENTS) for (const name of BROWSERS) targets.add(join(base, parent, name));
-  }
-  if (options.dataDir) for (const base of new Set([options.dataDir, realOr(options.dataDir)])) {
-    for (const rel of DATA_RELATIVE) targets.add(join(base, rel));
-  }
+  const targets = listed(new Set([home, realOr(home)]), options.dataDir ? new Set([options.dataDir, realOr(options.dataDir)]) : []);
   // If a sensitive location is a link, block its resolved destination too. Most listed locations are absent and
   // already in the set, and asking first costs far less than a thrown realpath error.
   for (const target of [...targets]) if (!absent(target)) targets.add(realOr(target));
-  const list = [...targets].map(target => folded(target, platform));
-  const keys = list.map(target => insideKey(target, platform)).filter((value): value is string => value !== null);
-  const entry = { at: Date.now(), folded: list, keys };
-  targetCache.set(key, entry);
-  return entry;
+  return keep(key, targets, platform);
+}
+
+let warming: Promise<void> | undefined;
+
+/**
+ * Refresh the reusable list of the current home without blocking: the same disk checks, one at a time on a libuv
+ * thread. Windows keeps the synchronous path, whose realpath can differ from the native one. A check that finds
+ * no fresh list still builds it synchronously.
+ */
+export function warmSensitiveFolders(): Promise<void> {
+  const platform = process.platform;
+  if (platform === 'win32') return Promise.resolve();
+  const home = homedir();
+  const key = `${platform}\0${home}\0`;
+  const cached = targetCache.get(key);
+  if (cached && Date.now() - cached.at < TARGETS_TTL_MS) return Promise.resolve();
+  return warming ??= (async () => {
+    const started = Date.now();
+    const real = (path: string) => realpath(path).catch(() => path);
+    const targets = listed(new Set([home, await real(home)]), []);
+    for (const target of [...targets]) {
+      const missing = await lstat(target).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR');
+      if (!missing) targets.add(await real(target));
+    }
+    // A list built while this one was being checked is newer and stays.
+    if ((targetCache.get(key)?.at ?? 0) <= started) keep(key, targets, platform, started);
+  })().finally(() => { warming = undefined; });
 }
 
 /**
