@@ -127,6 +127,9 @@ export function createExportRequests(deps: ExportDeps) {
     return { path: session.projectPath || null, outputFolder: turn?.execution?.outputFolder };
   }
 
+  /** Conversations whose copies lie in the data folder. */
+  function savedChats(): string[] { return [...deps.sessionList()].filter(session => !session.temporary).map(session => session.id); }
+
   /** Export every request regardless of UI windowing to one Markdown file. Serialize writes as for copy saves. */
   async function exportSession(sessionId: unknown, destination: unknown, saveTarget?: unknown): Promise<FileExport> {
     if (deps.closing() || deps.exporting()) throw new WireError(wire('wireWork.save.exportLocked'), undefined, SAVE_REFUSED);
@@ -137,7 +140,7 @@ export function createExportRequests(deps: ExportDeps) {
       throw new WireError(wire('wireWork.export.targetAgain'), undefined, SAVE_REFUSED);
     }
     deps.setExporting(true);
-    try { return await deps.exportText(destination, sessionMarkdown(session, new Date(), deps.sessionMemories?.(session.id) ?? [], deps.screenLanguage(), item => deps.delegationView?.(session.id, item).task, session.temporary ? undefined : deps.storeDirectory()), saveTarget); }
+    try { return await deps.exportText(destination, sessionMarkdown(session, new Date(), deps.sessionMemories?.(session.id) ?? [], deps.screenLanguage(), item => deps.delegationView?.(session.id, item).task, session.temporary ? undefined : deps.storeDirectory(), savedChats()), saveTarget); }
     finally { deps.setExporting(false); }
   }
 

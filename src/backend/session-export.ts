@@ -89,7 +89,7 @@ function storedCopies(session: Session, home: string | undefined): Map<string, s
   return copies;
 }
 
-function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, stored: string | undefined, taskOf?: DelegationTaskOf): string[] {
+function turnSection(session: Session, turn: Turn, index: number, language: UiLanguage, copies: ReadonlyMap<string, string>, home: string | undefined, chats: ReadonlySet<string>, taskOf?: DelegationTaskOf): string[] {
   const lines: string[] = [];
   const locale = uiLocale(language);
   const engine = engineName(turn.execution?.engine ?? session.engine, language);
@@ -140,11 +140,17 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
     if (turn.changesDropped) lines.push(exportText.in(language, 'exportDoc.changesMore', { count: turn.changesDropped }));
     lines.push('');
   }
-  // A reply can name a stored file too: a copy of this chat, one a branch took over from its source, or a scene sheet. List it where it is
-  // now, and leave it out when no file is there.
+  // A reply can name a stored file too: a copy of any chat or a scene sheet. List it where it is now, and leave it out when no file is there.
+  // It is attachments/<chat>/<folder>/<name> under whichever data folder wrote it, and the chat ID in the records tells it from a folder of
+  // the user's with the same name. A backup has that shape too, so a path that holds a file stays as named. A file of a chat no record names
+  // is known only below the current data folder.
   const mentioned = (turn.resultFiles ?? []).filter(file => !changed.has(file.path)).flatMap(file => {
-    const now = copies.get(file.path), path = now ?? file.path;
-    return (now !== undefined || (stored !== undefined && withinPath(stored, path))) && !existsSync(path) ? [] : [{ ...file, path }];
+    const [top, chat] = file.path.split(/[\\/]/).slice(-4);
+    const known = top === 'attachments' && chats.has(chat!);
+    const now = copies.get(file.path);
+    const path = now ?? (known && !existsSync(file.path) ? recordPath({ mode: 'copy', path: file.path }, home) : file.path);
+    const stored = now !== undefined || known || (home !== undefined && withinPath(join(home, 'attachments'), path));
+    return stored && !existsSync(path) ? [] : [{ ...file, path }];
   });
   if (mentioned.length) {
     lines.push(exportText.in(language, 'exportDoc.results'));
@@ -173,7 +179,7 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
 }
 
 /** Single-conversation Markdown. now is export time. Append a final section only for existing conversation-scoped memories. language selects fixed document text. */
-export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf, home?: string): string {
+export function sessionMarkdown(session: Session, now: Date, memories: string[], language: UiLanguage, taskOf?: DelegationTaskOf, home?: string, otherChats: string[] = []): string {
   const pending = (session.queue ?? []).length;
   const lines = [
     `# ${firstLine(session.title, 300) || exportText.in(language, 'exportDoc.untitled')}`, '',
@@ -185,8 +191,10 @@ export function sessionMarkdown(session: Session, now: Date, memories: string[],
     exportText.in(language, 'exportDoc.head.excluded', { pending: pending ? exportText.in(language, 'exportDoc.head.pending', { count: pending }) : '' }),
     '',
   ];
-  const copies = storedCopies(session, home), stored = home === undefined ? undefined : join(home, 'attachments');
-  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, stored, taskOf)));
+  const copies = storedCopies(session, home);
+  // A branch still names the files of its source, even a deleted one.
+  const chats = new Set([session.id, ...otherChats, ...session.turns.flatMap(turn => turn.copiedFrom ? [turn.copiedFrom.sessionId] : [])]);
+  session.turns.forEach((turn, index) => lines.push('---', '', ...turnSection(session, turn, index, language, copies, home, chats, taskOf)));
   if (memories.length) lines.push('---', '', exportText.in(language, 'exportDoc.memories'), '', ...memories.map(text => `- ${firstLine(text, 1000)}`), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
