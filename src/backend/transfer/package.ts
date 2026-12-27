@@ -104,8 +104,24 @@ type ExportStore = Pick<SessionStore, 'directory' | 'readNote' | 'listNotes' | '
  * Stream folder packages asynchronously up to 2 GiB. On overflow return scan with empty packageId without creating a package.
  * Return a value because remote lair:request loses error structure. The coordinator interprets scan as too-large.
  */
-export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, signal?: AbortSignal): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
+export function exportFolderPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, signal?: AbortSignal): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
+  return untilAbort(signal, writeFolderExport(store, selection, workRoot, signal));
+}
+// Built once: capturing a stack while the abort is being answered is most of what the answer costs.
+const CANCELLED = new Error('cancelled');
+/** Reject as soon as the signal aborts, whatever step the task is in. The task sees the same signal and cleans up itself. */
+function untilAbort<T>(signal: AbortSignal | undefined, task: Promise<T>): Promise<T> {
+  if (!signal) return task;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(CANCELLED);
+    signal.addEventListener('abort', stop, { once: true });
+    void task.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+    if (signal.aborted) stop();
+  });
+}
+async function writeFolderExport(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, signal?: AbortSignal): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
   const manifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'folder', source: await sourceOf(store.directory) };
+  if (signal?.aborted) throw new Error('cancelled');
   const packageId = randomUUID();
   const path = packagePath(store.directory, 'out', packageId);
   const staging = `${path}.part`;
@@ -114,14 +130,14 @@ export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>
     written = await writeFolderPackage(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, signal }, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER);
     if (written.bytes && signal?.aborted) throw new Error('cancelled');
   } catch (error) {
-    // A cancelled export answers first and removes its file afterwards.
-    const remove = () => rm(staging, { force: true }).catch(() => {});
-    if (signal?.aborted) setImmediate(remove); else await remove();
+    await rm(staging, { force: true }).catch(() => {});
     throw error;
   }
   const { bytes, itemCount, scan } = written;
   if (!bytes) return { packageId: '', bytes: 0, itemCount: 0, scan };
   await rename(staging, path);
+  // An abort during the rename was already answered as cancelled, so the package must not stay.
+  if (signal?.aborted) { await rm(path, { force: true }); throw new Error('cancelled'); }
   return { packageId, bytes, itemCount };
 }
 /**

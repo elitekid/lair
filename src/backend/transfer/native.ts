@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises';
 import type { TransferBlob, TransferChoice, TransferFolderExcluded, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolderEntry } from '../../shared/requests/transfer-package';
 import { checkpoints, platformCode, writeIoError } from '../checkpoint-native';
@@ -101,19 +100,17 @@ export async function exportFolderNative(root: string, path: string, options: Fo
   const api = folderNative();
   const flag = new api.PruvCancel();
   const { signal } = options;
-  // An abort rejects at once. The native call stops at its next entry or chunk, and what it wrote is removed then.
-  let cancel = () => {};
-  const stopped = new Promise<never>((_, reject) => { cancel = () => { flag.cancel(); reject(new Error('cancelled')); }; });
+  // The native call stops at its next entry or chunk. The caller of this export has already been answered, so the flag
+  // is set on the next turn and the answer does not wait for it.
+  const cancel = () => { setImmediate(() => flag.cancel()); };
   signal?.addEventListener('abort', cancel, { once: true });
   // The signal can abort before this call, while the caller was still preparing.
-  if (signal?.aborted) cancel();
+  if (signal?.aborted) flag.cancel();
   try {
-    const pending = whileCopying(flag, api.tfExportFolder(flag, {
+    const result = await whileCopying(flag, api.tfExportFolder(flag, {
       root, path, platform: platformCode(options.platform ?? process.platform), git: options.git, aborted: signal?.aborted ?? false,
       selected: options.include !== undefined, include: options.include ?? [], skip, limit: options.limitBytes, unnamed: UNNAMED_FOLDER,
     }, destination, open, headerLimit, options.limitBytes));
-    void pending.finally(() => signal?.aborted ? rm(destination, { force: true }) : undefined).catch(() => {});
-    const result = await Promise.race([pending, stopped]);
     const { scan } = result;
     if (scan.code === -1) throw new Error('transfer-invalid-path');
     if (scan.code === -2 || result.code === -8) throw new Error('cancelled');
