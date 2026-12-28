@@ -99,13 +99,15 @@ export function createNormalizer() {
  * Use the originating request or dump range or fallback if absent. Skip only carried values previously seen for the same id and field.
  */
 export function timesOutsideRange(times, fallbackBefore, fallbackAfter) {
+  // Windows processes read clocks that differ by a few to tens of milliseconds, so an app timestamp can fall just outside the range the test measured.
+  const slack = process.platform === 'win32' ? 20 : 0;
   const bad = [];
   for (const entry of times) {
     if (entry.carried) continue;
     const before = entry.range?.before ?? fallbackBefore;
     const after = entry.range?.after ?? fallbackAfter;
     const at = typeof entry.value === 'number' ? entry.value : Date.parse(entry.value);
-    if (!(at >= before && at <= after)) bad.push({ path: entry.path, key: entry.key, value: entry.value, before, after });
+    if (!(at >= before - slack && at <= after + slack)) bad.push({ path: entry.path, key: entry.key, value: entry.value, before, after });
   }
   return bad;
 }
