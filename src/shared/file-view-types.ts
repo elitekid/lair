@@ -36,4 +36,6 @@ export interface FilePreview extends FileInfo {
   svg?: { bytes: string; width: number; height: number };
   /** The file named in a reply is gone: names left in the nearest folder that still exists, which the notice names. Folders end with a slash. */
   folderEntries?: string[];
+  /** folderEntries lists the written folder itself, so its items can be opened. */
+  folderOpens?: true;
 }

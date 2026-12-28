@@ -1,6 +1,6 @@
 import { checkpoints, writeIoError } from '../backend/checkpoint-native.js';
 
-interface PackageIo { os: number; errorName: string; call: string; path: string; dest: string }
+export interface PackageIo { os: number; errorName: string; call: string; path: string; dest: string }
 interface PackageCheck { files: number; bytes: number; errors: string[]; fatal: boolean; io: PackageIo }
 interface InstallRequest { root: string; prefix: string; binDir: string; folder: string; platform: string; pid: number }
 interface InstallResult { action: 'installed' | 'verified'; binLink: string; files: number; error: string; io: PackageIo }
@@ -16,7 +16,7 @@ function native(): PackageNative {
 }
 
 // POSIX errno descriptions come from the same libuv table as Node's file calls.
-function ioError(io: PackageIo): NodeJS.ErrnoException {
+export function ioError(io: PackageIo): NodeJS.ErrnoException {
   const error = writeIoError(io, io.call, io.path);
   if (io.dest) {
     Object.assign(error, { dest: io.dest });

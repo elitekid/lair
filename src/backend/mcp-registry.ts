@@ -2,7 +2,7 @@
 // Handle stored data, validation, summaries, tool policy, conflicts and import candidates here. service.ts manages live relays and approvals.
 // Configuration here never contains secret values. Secret fields have secret:true without value.
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -15,12 +15,13 @@ import { MCP_ENGINE_IDS } from '../shared/mcp-engines';
 import { isPublicEngine } from '../logic/engines';
 import type { McpDefaultPolicy } from '../shared/mcp-types';
 import { readMcpDefaultPolicy } from './mcp-default-policy';
-import { readMcpSourceFiles, readSourceEntry, type McpSourceEntryResult } from './mcp-import-sources';
+import { scanMcpSourceFiles, type McpSourceFile } from './mcp-import-sources';
 import { locateCodex } from './engine-locate';
 import { withEngineFolders } from './engine-path';
 import { MCP_PRESETS } from '../shared/mcp-presets';
 import { ENV_NAME, FORBIDDEN_HEADERS, HEADER_NAME, MAX_MCP_SERVERS } from '../shared/mcp-field-rules';
 import { agentTools } from './agent-tools-native';
+import { redactProviderKeys } from './provider-accounts';
 import { toolFingerprint } from './mcp-client';
 import { isWireText, wire, WireError, wireLocal, type WireText } from '../shared/i18n/wire';
 
@@ -42,7 +43,6 @@ const bad = (text: string, i18n: WireText): McpProblem => ({ text, i18n });
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-function text(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined; }
 function policy(value: unknown): McpPolicy | undefined { return POLICIES.includes(value as McpPolicy) ? value as McpPolicy : undefined; }
 
 /** Secret key names match the main process secure store. */
@@ -268,12 +268,13 @@ function fieldNameProblem(name: string, header: boolean): McpProblem | undefined
 }
 
 function urlProblem(raw: string): McpProblem | undefined {
-  if (!raw || raw.length > 2048 || CONTROL.test(raw)) return bad('주소는 2048자 안의 http 또는 https 주소여야 해.', wire('wireMcp.url.length'));
-  let url: URL;
-  try { url = new URL(raw); } catch { return bad('주소 모양이 올바르지 않아.', wire('wireMcp.url.shape')); }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return bad('주소는 http 또는 https 로 시작해야 해.', wire('wireMcp.url.scheme'));
-  if (url.username || url.password || raw.includes('?') || raw.includes('#')) return bad('주소에 인증 값·물음표 뒤 값은 넣지 않아. 헤더 칸에 넣어 줘.', wire('wireMcp.url.credentials'));
-  return undefined;
+  switch (agentTools().mcpUrlProblem(raw)) {
+    case 0: return undefined;
+    case 1: return bad('주소는 2048자 안의 http 또는 https 주소여야 해.', wire('wireMcp.url.length'));
+    case 2: return bad('주소 모양이 올바르지 않아.', wire('wireMcp.url.shape'));
+    case 3: return bad('주소는 http 또는 https 로 시작해야 해.', wire('wireMcp.url.scheme'));
+    default: return bad('주소에 인증 값·물음표 뒤 값은 넣지 않아. 헤더 칸에 넣어 줘.', wire('wireMcp.url.credentials'));
+  }
 }
 
 export interface McpInputContext {
@@ -286,8 +287,7 @@ export interface McpInputContext {
 export interface PreparedServer { server: McpServerConfig; created: boolean }
 
 function labelSlug(label: string): string {
-  const base = label.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, MAX_SLUG).replace(/_+$/g, '');
-  return base && !slugProblem(base) ? base : `s${randomBytes(4).toString('hex')}`;
+  return agentTools().mcpSlugBase(label) || `s${randomBytes(4).toString('hex')}`;
 }
 
 /** Derive the slug from label on creation, adding a random suffix on collision. */
@@ -484,14 +484,6 @@ export function claudeUserFile(): string {
   return dir ? join(dir, '.claude.json') : join(homedir(), '.claude.json');
 }
 
-/** Claude user mcpServers and project entries. The file is matched with both Windows path separators (\\ and /) as in work-checkup because files may differ. */
-function claudeEntries(projectPath = ''): Array<{ kind: 'claude-user' | 'claude-project'; name: string; entry: unknown; path: string }> {
-  const file = claudeUserFile();
-  const tables = agentTools().mcpTables(file, projectPath, projectPath.replace(/\\/g, '/'));
-  return [...Object.entries(JSON.parse(tables.user)).map(([name, entry]) => ({ kind: 'claude-user' as const, name, entry, path: file })),
-    ...Object.entries(JSON.parse(tables.project)).map(([name, entry]) => ({ kind: 'claude-project' as const, name, entry, path: file }))];
-}
-
 /** Project .mcp.json, or an empty path without an absolute project folder. */
 function sharedFile(projectPath: string | undefined): string { return projectPath && isAbsolute(projectPath) ? join(projectPath, '.mcp.json') : ''; }
 
@@ -528,48 +520,19 @@ export interface McpImportEntry {
 /** Mix a per-process salt into candidate content fingerprints to prevent key precomputation. */
 const STAMP_SALT = randomBytes(16);
 
-const AUTH_STATUS_OAUTH = new Set(['oauth', 'notloggedin']);
-
-/**
- * One `codex mcp list --json` entry. Preserve transport parsing for type, url, command, http_headers, env_http_headers, bearer_token_env_var, env and env_vars.
- * Delegate value variables, login-unknown and origin-off to readSourceEntry. Leave unknown auth_status values unclassified.
- */
-function codexListEntry(entry: unknown, name: string): McpSourceEntryResult {
-  if (!record(entry) || !record(entry.transport)) return readSourceEntry('codex-user', name, undefined);
-  const transport = entry.transport;
-  const flags = { defaultPolicy: entry.defaultPolicy, ...(entry.enabled === false ? { enabled: false } : {}) };
-  let result: McpSourceEntryResult;
-  const emptied: string[] = [];
-  if (transport.type === 'streamable_http') {
-    const headers: Record<string, unknown> = record(transport.http_headers) ? { ...transport.http_headers } : {};
-    if (record(transport.env_http_headers)) for (const header of Object.keys(transport.env_http_headers)) { headers[header] = ''; emptied.push(header); }
-    if (text(transport.bearer_token_env_var)) { headers.Authorization = ''; emptied.push('Authorization'); }
-    result = readSourceEntry('codex-user', name, { type: 'http', url: transport.url, headers, ...flags });
-  } else if (transport.type === 'stdio') {
-    const env: Record<string, unknown> = record(transport.env) ? { ...transport.env } : {};
-    for (const variable of Array.isArray(transport.env_vars) ? transport.env_vars : []) if (typeof variable === 'string') { env[variable] = ''; emptied.push(variable); }
-    result = readSourceEntry('codex-user', name, { type: 'stdio', command: transport.command, args: transport.args, env, cwd: transport.cwd, ...flags });
-  } else result = readSourceEntry('codex-user', name, { type: String(transport.type), ...flags });
-  const reconnect = new Set(result.reconnect);
-  if (text(transport.http_headers_helper) || record(transport.http_headers_helper) || text(entry.http_headers_helper)) reconnect.add('helper');
-  const status = text(entry.auth_status)?.toLowerCase().replace(/[^a-z]/g, '');
-  if (result.transport?.kind === 'http' && status && AUTH_STATUS_OAUTH.has(status)) {
-    reconnect.add('oauth');
-    result.auth = result.auth ?? {};
-    for (const header of Object.keys(result.headers)) if (header.toLowerCase() === 'authorization') delete result.headers[header];
-    result.notes = result.notes.filter(note => note !== 'login-unknown');
-  }
-  result.reconnect = [...reconnect];
-  // Include fields blanked during transfer in blank, excluding removed Authorization.
-  result.blank = [...new Set([...result.blank, ...emptied])].filter(item => Object.hasOwn(result.env, item) || Object.hasOwn(result.headers, item));
-  return result;
+/** One candidate as the scan writes it (native/agent-tools/mcp-import.pruv). */
+interface ScannedCandidate {
+  key: string; source: McpSource; transport: McpTransport; envNames: string[]; headerNames: string[];
+  refused?: McpImportCandidate['refused']; reconnect?: McpImportReconnect[]; notes?: McpImportCandidate['notes']; imported?: true;
+  overlap?: string; labelTaken?: true;
+  defaultPolicy: McpDefaultPolicy; env: Record<string, string>; headers: Record<string, string>; blank: string[];
+  auth?: { clientId?: string; scopes?: string[] }; clientSecret?: string;
 }
 
-function runCodexList(binary: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+function runCodexList(binary: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(binary, ['mcp', 'list', '--json'], { env, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false }, (error, stdout) => {
-      if (error) { reject(error); return; }
-      try { resolve(JSON.parse(stdout) as unknown); } catch { reject(new WireError(wire('wireMcp.import.codexListUnreadable'), 'Codex 가 낸 목록을 읽지 못했어.')); }
+      if (error) reject(error); else resolve(stdout);
     });
   });
 }
@@ -582,93 +545,28 @@ export interface McpImportScanContext {
   dataDir?: string;
 }
 
-/** Use user-provided field values only for candidate fingerprints. Exclude them from responses. */
-function stampOf(parts: unknown): string {
-  return createHash('sha256').update(STAMP_SALT).update(JSON.stringify(parts)).digest('hex').slice(0, 16);
-}
-
-/** For unavailable imports strip queries, fragments and credentials. On URL parse failure strip through the last @ to cover passwords containing @. */
-function shownUrl(raw: string): string {
-  const cut = raw.replace(/[?#].*$/s, '');
-  try { const url = new URL(cut); return `${url.origin}${url.pathname}`; } catch { /* URL containing variables, for example. */ }
-  const at = cut.lastIndexOf('@');
-  if (at < 0) return cut;
-  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(cut)?.[0] ?? '';
-  return `${scheme}${cut.slice(at + 1)}`;
-}
-
-const NO_TRANSPORT: McpTransport = { kind: 'stdio', command: '', args: [] };
-
 /** Keep values only in entries outside the candidates. Read Codex via `codex mcp list --json` with a ten-second timeout. Add one problems line on failure. */
 export async function scanMcpImport(context: McpImportScanContext): Promise<{ result: McpImportCandidates; entries: Map<string, McpImportEntry> }> {
-  const entries = new Map<string, McpImportEntry>();
   const problems: string[] = [];
   const problemsI18n: WireText[] = [];
   const addProblem = (item: McpProblem) => { problems.push(item.text); problemsI18n.push(item.i18n); };
-  const claude = claudeEntries(context.projectPath);
-  const overlap = new Set([...claude.map(item => item.name), ...Object.keys(JSON.parse(agentTools().mcpTables(sharedFile(context.projectPath), '', '').user)),
-    ...agentTools().codexFileNames(join(codexHome(), 'config.toml'))]);
-  let byTransport: Map<string, McpServerConfig[]> | undefined;
-  function matchingServers(transport: McpTransport): McpServerConfig[] | undefined {
-    if (!context.servers.length) return undefined;
-    if (!byTransport) {
-      byTransport = new Map();
-      for (const server of context.servers) {
-        const signature = JSON.stringify(server.transport);
-        const group = byTransport.get(signature);
-        if (group) group.push(server);
-        else byTransport.set(signature, [server]);
-      }
-    }
-    return byTransport.get(JSON.stringify(transport));
-  }
-  const add = (source: McpSource, parsed: McpSourceEntryResult) => {
-    const transport = parsed.transport ?? NO_TRANSPORT;
-    let refused = parsed.refused;
-    if (!refused && transport.kind === 'http' && urlProblem(transport.url)) refused = 'url';
-    // Show only one reason per unavailable entry. Exclude URL queries and credentials from UI and responses. Fingerprint the original.
-    const notes = new Set(refused ? [] : parsed.notes);
-    const shown: McpTransport = refused && transport.kind === 'http' ? { kind: 'http', url: shownUrl(transport.url) } : transport;
-    const own = (item: McpServerConfig) => item.source?.kind === source.kind && item.source.name === source.name && (item.source.path ?? '') === (source.path ?? '');
-    if (parsed.transport && matchingServers(parsed.transport)?.some(item => !own(item))) notes.add('same-server');
-    const key = `${source.kind}:${source.path ?? ''}:${source.name}:${stampOf([transport, parsed.env, parsed.headers, parsed.auth ?? null, parsed.clientSecret ?? null, parsed.reconnect, parsed.blank, parsed.defaultPolicy])}`;
-    if (entries.has(key)) return;
-    const conflicts: McpProblem[] = [];
-    const taken = context.servers.some(own);
-    const wanted = `lair_${labelSlug(source.name)}`;
-    if (overlap.has(wanted)) conflicts.push(bad(`엔진 이름 ${wanted} 이 다른 설정에 있어 가져오면 거절돼.`, wire('wireMcp.import.overlapRefused', { wanted })));
-    if (!taken && context.servers.some(item => item.label === source.name.slice(0, MAX_LABEL).replace(/[\uD800-\uDBFF]$/, ''))) conflicts.push(bad('같은 이름이 있어 이름 뒤에 번호를 붙여.', wire('wireMcp.import.labelTaken')));
-    const blankNames = parsed.blank;
-    entries.set(key, { candidate: { key, source, transport: shown, envNames: Object.keys(parsed.env), headerNames: Object.keys(parsed.headers),
-      ...(conflicts.length ? { conflict: conflicts.map(item => item.text).join(' '), conflictI18n: conflicts.map(item => item.i18n) } : {}),
-      ...(refused ? { refused } : {}), ...(blankNames.length ? { blankNames } : {}),
-      ...(parsed.reconnect.length ? { reconnect: parsed.reconnect } : {}), ...(notes.size ? { notes: [...notes] } : {}), ...(taken ? { imported: true as const } : {}) },
-    defaultPolicy: parsed.defaultPolicy, env: parsed.env, headers: parsed.headers, blank: parsed.blank, ...(parsed.auth ? { auth: parsed.auth } : {}), ...(parsed.clientSecret ? { clientSecret: parsed.clientSecret } : {}) });
-  };
-  for (const item of claude) {
-    const source: McpSource = { kind: item.kind, name: item.name, path: item.path };
-    add(source, readSourceEntry(item.kind, item.name, item.entry, context.projectPath ? { base: context.projectPath } : {}));
-  }
-  for (const file of await readMcpSourceFiles({ ...(context.projectPath ? { folder: context.projectPath } : {}), env: process.env, home: homedir(), platform: process.platform,
-    ...(context.dataDir ? { dataDir: context.dataDir } : {}) })) {
+  const native = agentTools();
+  const scan = native.mcpScanNew();
+  const files: McpSourceFile[] = await scanMcpSourceFiles(scan,
+    { ...(context.projectPath ? { folder: context.projectPath } : {}), env: process.env, home: homedir(), platform: process.platform, ...(context.dataDir ? { dataDir: context.dataDir } : {}) },
+    { claudeFile: claudeUserFile(), sharedFile: sharedFile(context.projectPath), codexConfig: join(codexHome(), 'config.toml') });
+  for (const file of files) {
     if (file.problem === 'sensitive') addProblem(bad(`${file.path}: 민감한 위치를 가리키는 링크라 읽지 않았어.`, wire('wireMcp.import.sourceSensitive', { path: file.path })));
     else if (file.problem) addProblem(bad(`${file.path}: 파일을 읽지 못했어. 너무 크거나 모양이 틀렸거나 권한이 없을 수 있어.`, wire('wireMcp.import.sourceUnreadable', { path: file.path })));
-    for (const item of file.entries) {
-      add({ kind: file.kind, name: item.name, path: file.path }, readSourceEntry(file.kind, item.name, item.raw, file.base ? { base: file.base } : {}));
-    }
   }
   try {
     const choice = await locateCodex();
     if (!choice.binary) addProblem(bad('Codex 를 찾지 못해 Codex 설정은 읽지 못했어.', wire('wireMcp.import.codexMissing')));
     else {
       const list = await runCodexList(choice.binary, withEngineFolders({ ...process.env }, choice.shellFolders ?? []));
-      if (!Array.isArray(list)) addProblem(bad('Codex 가 낸 목록 모양이 달라 읽지 못했어.', wire('wireMcp.import.codexListShape')));
-      else for (const item of list) {
-        const name = record(item) ? text(item.name) : undefined;
-        if (!name) continue;
-        const source: McpSource = { kind: 'codex-user', name };
-        add(source, codexListEntry(item, name));
-      }
+      const state = await native.mcpScanCodex(scan, new native.PruvCancel(), list);
+      if (state === 1) throw new WireError(wire('wireMcp.import.codexListUnreadable'), 'Codex 가 낸 목록을 읽지 못했어.');
+      if (state === 2) addProblem(bad('Codex 가 낸 목록 모양이 달라 읽지 못했어.', wire('wireMcp.import.codexListShape')));
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message.split('\n')[0].slice(0, 160).replace(/[\uD800-\uDBFF]$/, '') : 'unknown';
@@ -677,7 +575,22 @@ export async function scanMcpImport(context: McpImportScanContext): Promise<{ re
     const args = { reason: wireLocal(inner, reason, 'ko'), reasonEn: wireLocal(inner, reason, 'en') };
     addProblem(bad(`Codex 설정을 읽지 못했어: ${reason}`, wire('wireMcp.import.codexReadFailed', args)));
   }
-  return { result: { candidates: [...entries.values()].map(item => item.candidate), problems, problemsI18n }, entries };
+  // Only Node holds the account keys, so it marks the arguments that carry one.
+  const keyed = native.mcpScanArgs(scan).map(arg => redactProviderKeys(arg) !== arg);
+  const known = context.servers.map(server => ({ label: server.label, transport: JSON.stringify(server.transport), kind: server.source?.kind ?? '', name: server.source?.name ?? '', path: server.source?.path ?? '' }));
+  const found = (JSON.parse(native.mcpScanFinish(scan, keyed, known, MAX_LABEL, STAMP_SALT)) as { entries: ScannedCandidate[] }).entries;
+  const entries = new Map<string, McpImportEntry>();
+  for (const item of found) {
+    const conflicts: McpProblem[] = [];
+    if (item.overlap) conflicts.push(bad(`엔진 이름 ${item.overlap} 이 다른 설정에 있어 가져오면 거절돼.`, wire('wireMcp.import.overlapRefused', { wanted: item.overlap })));
+    if (item.labelTaken) conflicts.push(bad('같은 이름이 있어 이름 뒤에 번호를 붙여.', wire('wireMcp.import.labelTaken')));
+    entries.set(item.key, { candidate: { key: item.key, source: item.source, transport: item.transport, envNames: item.envNames, headerNames: item.headerNames,
+      ...(conflicts.length ? { conflict: conflicts.map(line => line.text).join(' '), conflictI18n: conflicts.map(line => line.i18n) } : {}),
+      ...(item.refused ? { refused: item.refused } : {}), ...(item.blank.length ? { blankNames: item.blank } : {}),
+      ...(item.reconnect ? { reconnect: item.reconnect } : {}), ...(item.notes ? { notes: item.notes } : {}), ...(item.imported ? { imported: true as const } : {}) },
+    defaultPolicy: item.defaultPolicy, env: item.env, headers: item.headers, blank: item.blank, ...(item.auth ? { auth: item.auth } : {}), ...(item.clientSecret ? { clientSecret: item.clientSecret } : {}) });
+  }
+  return { result: { candidates: [...entries.values()].map(entry => entry.candidate), problems, problemsI18n }, entries };
 }
 
 export function projectOfScope(scope: McpScope): string | undefined { return scope.kind === 'project' ? scope.projectId : undefined; }

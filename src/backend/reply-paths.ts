@@ -94,6 +94,17 @@ export function followOutputLink(abs: string, known: (folder: string) => boolean
     return NETWORK_PATH.test(real) ? abs : join(real, ...parts.slice(at + 2));
   } catch { return abs; }
 }
+/**
+ * Does walking from a listed folder down to path step into a chat output folder the listed folder was not already in?
+ * Only this chat's own output folder may be entered that way. Others open through a full path written in the reply.
+ */
+export function entersOtherOutput(folder: string, path: string, own: string | undefined): boolean {
+  const parts = path.split(sep);
+  const at = outputAt(parts, true);
+  if (at < 0) return false;
+  return !withinPath(parts.slice(0, at + 2).join(sep), folder) && !(own !== undefined && withinPath(own, path));
+}
+
 /** Extract only a whole absolute path from a reply. Preserve spaces in folder names. Outside quotes, whitespace after the final separator also bounds the path. */
 function replyFolders(text: string, allowed: readonly string[]): Set<string> | undefined {
   const folders = new Set<string>();
@@ -156,6 +167,8 @@ export function replyPathGate(abs: string, project: string, source: unknown, ses
     }
     if (directImage) return { first: [abs] };
   }
+  // One word such as README or docs means that name in the working folder only. It is not searched for elsewhere.
+  if (bare && !source.includes('.')) return { first: [abs], foreign };
   const rel = relative(project, abs).replace(/[\\/]/g, sep);
   if (rel === '' || outsideRel(rel)) return { first: [abs], foreign };
   const local = resolve(project, rel);
@@ -215,8 +228,21 @@ export function expandPathGroups(path: string): string[] {
 /** A path from a group counts as written when the text holds that group. */
 function writtenInGroup(text: string, forms: string[]): boolean {
   if (!text.includes('{')) return false;
-  for (const [token] of text.matchAll(/[^\s"'`<>|()\[\]{}]*(?:\{[^{}\n]*,[^{}\n]*\}[^\s"'`<>|()\[\]{}]*)+/g)) {
+  // A code span is one token too, so a folder name with spaces stays in front of its group.
+  const spans = [...text.matchAll(/(?<=`)[^`\n]+(?=`)/g)].filter(([span]) => /\{[^{}\n]*\}/.test(span));
+  for (const [token] of [...text.matchAll(/[^\s"'`<>|()\[\]{}]*(?:\{[^{}\n]*,[^{}\n]*\}[^\s"'`<>|()\[\]{}]*)+/g), ...spans]) {
     if (expandPathGroups(token).some(one => forms.some(form => appearsAsPath(one, form)))) return true;
+  }
+  return false;
+}
+
+/** Is value a Markdown link target of text, read as the screen reads it: percent-decoded, without query, anchor or line number? */
+function linkedTarget(text: string, value: string): boolean {
+  if (!text.includes('%')) return false;
+  for (const [, target] of text.matchAll(/\]\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)/g)) {
+    let decoded = target;
+    try { decoded = decodeURI(target); } catch { /* Compare as written. */ }
+    if (decoded.replace(/[?#].*$/, '').replace(/(?:(?::\d+(?:-\d+)?){1,2})$/, '') === value) return true;
   }
   return false;
 }
@@ -227,7 +253,8 @@ function pathInTexts(texts: string[], value: unknown, project: string): string {
   const decoded = (() => { try { return decodeURI(value); } catch { return value; } })();
   const forms = [...new Set([value, decoded, encodeURI(value)])];
   const found = texts.find(text => typeof text === 'string' && forms.some(form => appearsAsPath(text, form)))
-    ?? texts.find(text => typeof text === 'string' && writtenInGroup(text, forms));
+    ?? texts.find(text => typeof text === 'string' && writtenInGroup(text, forms))
+    ?? texts.find(text => typeof text === 'string' && linkedTarget(text, value));
   if (found === undefined) throw new WireError(wire('wireExtra.files.replyPathNotFound'), '이 요청의 답에 적힌 경로가 아니야.');
   // Use the spelling present in the text, including decoded text for encoded Markdown link targets.
   // Use the UI's value if it appears directly or encoded. Use decoded only when the decoded form alone appears.

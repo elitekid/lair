@@ -82,6 +82,18 @@ export function buildClientHints(input: ClientHintInput): ClientHintValues {
   return { low, high };
 }
 
+/** The same values as CDP userAgentMetadata, for a debugger override of one page's User-Agent. */
+export function userAgentMetadata(input: ClientHintInput): object {
+  const major = Number.parseInt(input.chromeVersion.split('.')[0] ?? '', 10);
+  const version = input.platform === 'darwin' ? input.systemVersion.split('.') : [];
+  return {
+    brands: brandList(major, null), fullVersionList: brandList(major, input.chromeVersion), fullVersion: input.chromeVersion,
+    platform: platformName(input.platform) ?? '', platformVersion: version.length === 2 ? `${input.systemVersion}.0` : version.length ? input.systemVersion : '',
+    architecture: input.arch === 'arm64' || input.arch === 'arm' ? 'arm' : 'x86', bitness: input.arch === 'arm64' || input.arch === 'x64' ? '64' : '32',
+    model: '', mobile: false, wow64: false, formFactors: ['Desktop'],
+  };
+}
+
 /** Extract only known high-entropy hint names from Accept-CH in lowercase. */
 export function parseAcceptCh(value: string): string[] {
   const names: string[] = [];

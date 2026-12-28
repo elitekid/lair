@@ -67,13 +67,6 @@ fn cw_read(path: str, limit: i64) -> CwText ! fs, alloc
 // JSON.parse refuses a leading byte order mark.
 fn cw_bom(b: [u8]) -> bool { return len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191; }
 
-fn cw_sensitive(real: str, keys: Vec<String>, platform: i64) -> bool ! fs, alloc {
-  let folded: String = if platform != 0 { real.to_lowercase() } else { string_from(real) };
-  let Some(key) = inside_key(folded,platform) else { return false; };
-  for i in 0..len(keys) { if within_key(vec_get::<String>(keys,i),key,true,platform) { return true; } }
-  return false;
-}
-
 fn cw_same_path(a: str, b: str, platform: i64) -> bool ! fs, alloc {
   return within_path(a,b,true,platform) && within_path(b,a,true,platform);
 }

@@ -4,10 +4,10 @@ import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { FilePreview } from '../shared/contracts';
-import { wire, wireKo } from '../shared/i18n/wire';
+import { wire, WireError, wireKo } from '../shared/i18n/wire';
 import { pathState, samePath, withinPath } from './path-compare';
 import { followOutputLink, NETWORK_PATH, type ReplyPathGate } from './reply-paths';
-import { sensitivePath } from './sensitive-paths';
+import { sensitivePath, SENSITIVE_MESSAGE } from './sensitive-paths';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'build', '.cache']);
 /** Entries one name search may cover across its folders. A larger tree leaves uniqueness unknown. */
@@ -210,6 +210,25 @@ export async function openableFolder(path: string, dataDir: string): Promise<boo
   } catch { return false; }
 }
 
+/** Levels a folder listing may be walked down from the written folder. */
+const ENTRY_DEPTH = 32;
+
+/**
+ * The file or folder picked by walking down folder listings. Every level must be a folder a link may show,
+ * every name must be listed there, and a sensitive place is refused.
+ */
+export async function folderEntry(folder: string, entries: unknown, dataDir: string): Promise<string> {
+  const gone = () => new WireError(wire('wireExtra.files.replyPathEntryMissing'), '폴더 목록에서 연 항목을 열 수 없어.');
+  if (!Array.isArray(entries) || entries.length > ENTRY_DEPTH) throw gone();
+  let path = folder;
+  for (const name of entries) {
+    if (typeof name !== 'string' || !await openableFolder(path, dataDir) || !(await readdir(path).catch((): string[] => [])).includes(name)) throw gone();
+    path = join(path, name);
+  }
+  if (sensitivePath(path, { dataDir })) throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
+  return path;
+}
+
 /** Folders first, sensitive names left out. total counts every entry read before the cut. */
 async function folderNames(folder: string, dataDir: string): Promise<{ names: string[]; total: number; real: string }> {
   const hidden = (target: string) => sensitivePath(target, { dataDir, reuse: true });
@@ -227,7 +246,7 @@ export async function folderPreview(path: string, dataDir: string, outside: (fol
   const { names, total, real } = await folderNames(path, dataDir);
   const notice = total > FOLDER_ENTRIES ? wire('wireWork.preview.replyFolderCut', { shown: FOLDER_ENTRIES, total })
     : total === 0 ? wire('wireWork.preview.replyFolderEmpty') : undefined;
-  return { name: basename(path) || path, path, size: 0, kind: 'unsupported', folderEntries: names,
+  return { name: basename(path) || path, path, size: 0, kind: 'unsupported', folderEntries: names, folderOpens: true,
     ...(notice ? { notice: wireKo(notice), noticeI18n: notice } : {}), ...(outside(real) ? { outside: true as const } : {}) };
 }
 

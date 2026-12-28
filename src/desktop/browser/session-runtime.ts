@@ -1,6 +1,7 @@
 import { app, session, type Session, type WebContents } from 'electron';
 import { chromeAcceptLanguages } from './accept-language';
-import { buildClientHints, parseAcceptCh, reduceChromeUserAgent } from './client-hints';
+import { buildClientHints, parseAcceptCh, reduceChromeUserAgent, userAgentMetadata } from './client-hints';
+import { matchRequestUserAgent, nameInUserAgent, setLoginUserAgent } from './login-user-agent';
 import { taskContents } from './task-contents';
 
 // Preview browser windows can share a session partition.
@@ -104,11 +105,16 @@ export function createSessionRuntime(): SessionRuntime {
     app.userAgentFallback = userAgent;
     let systemVersion = '';
     try { systemVersion = process.getSystemVersion(); } catch { systemVersion = ''; }
-    const hints = buildClientHints({ chromeVersion: process.versions.chrome, platform: process.platform, arch: process.arch, systemVersion });
+    const machine = { chromeVersion: process.versions.chrome, platform: process.platform, arch: process.arch, systemVersion };
+    const hints = buildClientHints(machine);
     const lowHints = Object.entries(hints.low);
-    ses.webRequest.onBeforeSendHeaders({ urls: ['https://*/*', 'wss://*/*'] }, (details, callback) => {
+    const login = { plain: userAgent, named: nameInUserAgent(userAgent, app.getVersion()), metadata: userAgentMetadata(machine) };
+    setLoginUserAgent(ses, login);
+    ses.webRequest.onBeforeSendHeaders({ urls: ['https://*/*', 'wss://*/*', 'http://*/*', 'ws://*/*'] }, (details, callback) => {
       const headers = details.requestHeaders;
-      let changed = false;
+      let changed = matchRequestUserAgent(details, login);
+      // Client hints go to secure addresses only. Plain ones pass here for the User-Agent, e.g. leaving a sign-in page.
+      if (details.url.startsWith('http:') || details.url.startsWith('ws:')) { callback(changed ? { requestHeaders: headers } : {}); return; }
       for (const [name, value] of lowHints) {
         if (hasHeader(headers, name)) continue;
         headers[name] = value;

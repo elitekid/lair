@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "내장 브라우저에서 Google에 새로 로그인할 때 이메일을 넣자마자 거부되던 것을 고쳤습니다. Google 로그인 주소에서만 브라우저 이름에 Lair를 밝히고, 다른 사이트에는 이전과 같이 알립니다.",
+        "en": "Google no longer rejects a new sign-in in the built-in browser right after your email. Lair names itself only on Google's sign-in addresses; other sites see the same browser string as before."
+      },
+      {
+        "kind": "fixed",
         "ko": "원격 접속이나 CI 대기처럼 조용히 오래 걸리는 명령을 앱이 5분쯤에 끊던 것을 없앴습니다. 언제 끝낼지는 명령을 실행한 AI의 제한 시간이 정합니다.",
         "en": "Lair no longer stops quiet long-running commands, such as remote sessions or CI waits, after about five minutes. The time limit set by the AI decides."
       },
@@ -120,6 +125,31 @@
         "kind": "improved",
         "ko": "위임 설정의 '화면 작업' 역할을 없앴습니다. 화면 일은 그 대화가 직접 하고, 따로 떼려면 하위 대화를 만드세요. 그동안 숨겨졌던 화면 작업 대화는 보통 하위 대화로 다시 보입니다.",
         "en": "The 'Screen work' delegation role is gone. A chat does screen work itself; make a sub-chat to keep it separate. Previously hidden screen work chats show up again as sub-chats."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답에 적힌 빈칸·괄호·한글 파일 이름, 문장 속 상대 경로, README 같은 한 단어도 파일이 있으면 눌러 열리고, 못 여는 경로는 이유를 보여 줍니다.",
+        "en": "File names with spaces or brackets, relative paths and words such as README in replies now open when they exist. A path that can't open shows why."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답의 폴더 링크로 연 목록에서 파일과 하위 폴더를 눌러 열 수 있습니다.",
+        "en": "Files and subfolders in a folder opened from a reply can now be clicked."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows에서 영상을 틀 때 창 전체가 검게 깜빡일 수 있는 그래픽 처리 방식을 껐습니다.",
+        "en": "On Windows, turned off a video drawing method that can make the whole window flash black during playback."
+      },
+      {
+        "kind": "fixed",
+        "ko": "영상 탭에 다시 돌아오면 보던 위치에서 이어지고, 불러오지 못한 영상·소리를 지원하지 않는 형식이라고 안내하지 않습니다.",
+        "en": "A video tab now keeps your place when you return to it, and a video or audio file that failed to load is no longer reported as an unsupported format."
+      },
+      {
+        "kind": "fixed",
+        "ko": "다른 기기에서 컴퓨터의 파일을 골라 첨부할 때, SSH 키나 로그인 자료가 든 민감한 위치의 파일은 첨부하지 않습니다.",
+        "en": "Attaching a file picked on the host computer from another device now refuses sensitive locations such as SSH keys and login data."
       }
     ]
   },

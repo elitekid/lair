@@ -1,0 +1,7 @@
+# The Rust version for every native module, on every OS, CI and release builds included. It matches the pin in Pruv.
+# From Rust 1.101.0 the *-windows-gnu targets use native thread-local storage (rust-lang/rust#159021), which needs
+# MinGW GNU ld 2.44 or later. An older linker (Ubuntu 24.04 has 2.41) builds win32-x64 modules that crash with
+# 0xC0000005. Before raising this version, make sure every host that links win32-x64 with GNU ld has 2.44 or later.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

@@ -32,12 +32,16 @@ There is no contributor license agreement. Contributions are accepted under the 
 
 1. Fork the repository and create a branch from `main`.
 2. Keep one pull request to one change. No unrelated refactoring.
-3. Build and check (see "Build from source" in the [README](README.md)):
+3. Build, check and test (see "Build from source" in the [README](README.md)):
    ```sh
    npm ci
    npm run check
+   npm run check:structure
    npm run build
+   npm run test:char
+   npm run test:app-flow
    ```
+   `test:app-flow` opens the app and, with a signed-in Claude Code, sends one real model request. Without one it skips that step and exits with code 3. CI runs the same commands on Linux for every pull request.
 4. Try the change in the app with a separate data folder (`--data-dir`) and say in the pull request what you checked and what you did not.
 5. New UI text needs both the English and the Korean string.
 6. For a visible UI change, attach a screenshot without personal data.

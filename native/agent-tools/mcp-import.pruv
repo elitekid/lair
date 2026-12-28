@@ -1,0 +1,1798 @@
+// Other tools' MCP settings: locations, JSONC, entry parsing and import candidates. Keys, header and env values stay
+// inside this scan and its final answer. native/build.rs joins this file with the rest of the folder.
+
+trusted rust fn mi_number_text(x: f64) -> String ! alloc ensures true = "::pruv_text::js_number_to_string";
+trusted rust struct MiUrl {
+  href: String, scheme_end: i64, user_start: i64, user_end: i64,
+  host_start: i64, host_end: i64, path_start: i64, path_end: i64, query_end: i64
+} = "::pruv_text::UrlSpans";
+trusted rust fn mi_url_parse(text: str) -> Option<MiUrl> ! alloc ensures true = "::pruv_text::url_parse";
+
+const MI_PROFILES: i64 = 20;
+const MI_GIT_DEPTH: i64 = 32;
+
+// ---- Small text helpers ----
+
+fn mi_bytes(text: str) -> [u8] ! alloc { return owned(str_bytes(text)); }
+fn mi_float(text: str) -> Option<f64> { return str_parse_f64(text); }
+
+fn mi_byte(inout out: [u8], c: i64) -> () ! alloc { arr_push(inout out,if 0 <= c && c <= 255 { c } else { 63 }); }
+fn mi_put(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if len(out) <= MAX_LEN-len(b) { arr_append(inout out,b,0,len(b)); }
+}
+
+// JSON.stringify spelling of a string.
+fn mi_quote(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  mi_byte(inout out,34);
+  // Bytes that need no escape are copied a run at a time.
+  let mut from: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { continue; }
+    if 0 <= from && from <= i && len(out) <= MAX_LEN-(i-from) { arr_append(inout out,b,from,i-from); }
+    from = i+1;
+    mi_byte(inout out,92);
+    if c == 34 || c == 92 { mi_byte(inout out,c); continue; }
+    if c == 10 { mi_byte(inout out,110); continue; }
+    if c == 13 { mi_byte(inout out,114); continue; }
+    if c == 9 { mi_byte(inout out,116); continue; }
+    if c == 8 { mi_byte(inout out,98); continue; }
+    if c == 12 { mi_byte(inout out,102); continue; }
+    mi_put(inout out,"u00");
+    mi_byte(inout out,48+c/16);
+    let low: i64 = c%16;
+    mi_byte(inout out,if low < 10 { 48+low } else { 87+low });
+  }
+  if 0 <= from && from <= len(b) && len(out) <= MAX_LEN-(len(b)-from) { arr_append(inout out,b,from,len(b)-from); }
+  mi_byte(inout out,34);
+}
+
+fn mi_starts(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b) || len(w) > len(b)-at { return false; }
+  for i in 0..len(w) { if b[at+i] != w[i] { return false; } }
+  return true;
+}
+
+fn mi_has(text: str, word: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) { if mi_starts(b,i,word) { return true; } }
+  return false;
+}
+
+fn mi_add(inout list: Vec<String>, item: str) -> () ! alloc {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),item) { return; } }
+  mi_push(inout list,string_from(item));
+}
+
+fn mi_list_has(list: Vec<String>, item: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),item) { return true; } }
+  return false;
+}
+
+fn mi_copy(list: Vec<String>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(list) { mi_push(inout out,string_from(vec_get::<String>(list,i))); }
+  return move out;
+}
+
+// JS String.length of UTF-8 text.
+fn mi_units(text: str) -> i64 {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= 2*i {
+    let c: i64 = b[i];
+    if c < 128 || c >= 192 { n = n+1; }
+    if c >= 240 { n = n+1; }
+  }
+  return n;
+}
+
+// Whether the text holds a JS whitespace character.
+fn mi_spaced(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) { if js_space(b,i) > 0 { return true; } }
+  return false;
+}
+
+// ---- Growth ----
+
+fn mi_push(inout list: Vec<String>, take value: String) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<String>(move list,move value); }
+}
+fn mi_pair(inout list: Vec<McpPair>, take value: McpPair) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<McpPair>(move list,move value); }
+}
+fn mi_entry(inout list: Vec<McpEntry>, take value: McpEntry) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<McpEntry>(move list,move value); }
+}
+fn mi_place(inout list: Vec<MiLocation>, take value: MiLocation) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<MiLocation>(move list,move value); }
+}
+fn mi_row(inout list: Vec<McpFileRow>, take value: McpFileRow) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<McpFileRow>(move list,move value); }
+}
+fn mi_member(inout list: Vec<MiMember>, take value: MiMember) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<MiMember>(move list,move value); }
+}
+fn mi_item(inout list: Vec<DirItem>, take value: DirItem) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<DirItem>(move list,move value); }
+}
+fn mi_int(inout list: Vec<i64>, value: i64) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<i64>(move list,value); }
+}
+fn mi_flag(inout list: Vec<bool>, value: bool) -> () ! alloc {
+  if len(list) < MAX_LEN { list = vec_push::<bool>(move list,value); }
+}
+
+fn mi_mark(inout map: HashMap<String,bool>, key: str) -> () ! alloc {
+  if len(map) < MAX_LEN { map = map_insert::<String,bool>(move map,string_from(key),true); }
+}
+fn mi_note(inout map: HashMap<String,i64>, key: str, value: i64) -> () ! alloc {
+  if len(map) < MAX_LEN { map = map_insert::<String,i64>(move map,string_from(key),value); }
+}
+
+// ---- JSON ----
+
+fn mi_index(name: str) -> i64 { return array_index(str_bytes(name)); }
+
+struct MiMember { name: String, id: i64, index: i64 }
+
+fn mi_member_order(a: MiMember, b: MiMember) -> i64 { return if a.index < b.index { -1 } else if a.index > b.index { 1 } else { 0 }; }
+
+// The key records of an object in source order.
+fn mi_keys(doc: crate::json::JsonDocument, id: i64) -> Vec<i64> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut out: Vec<i64> = vec_new::<i64>();
+  let stop: i64 = crate::access::members_end(doc,id);
+  if stop < 0 { return move out; }
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= id && id < j && j <= stop && stop <= len(doc.tape)/6
+    invariant crate::access::member_at(doc,id,j,stop)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(doc,id,j,stop);
+    mi_int(inout out,j);
+    j = next;
+  }
+  return move out;
+}
+
+// Members of an object as Object.entries lists them: the last value of a repeated name at its first place,
+// array index names first and ascending.
+fn mi_members(doc: crate::json::JsonDocument, id: i64) -> Vec<MiMember> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut ids: Vec<i64> = vec_new::<i64>();
+  let mut at: HashMap<String,i64> = map_new::<String,i64>();
+  let keys: Vec<i64> = mi_keys(doc,id);
+  for k in 0..len(keys) {
+    let j: i64 = vec_get::<i64>(keys,k);
+    if j < 0 || j >= len(doc.tape)/6 { continue; }
+    let start: i64 = doc.tape[6*j+1];
+    let end: i64 = doc.tape[6*j+2];
+    if start < 0 || start > end || end > len(doc.source) || end > crate::json::MAX_INPUT { continue; }
+    let raw: [u8] = crate::jstr::string_utf8(doc.source,start,end);
+    let name: String = lossy(raw);
+    let mut seen: i64 = -1;
+    if let Some(n) = map_get::<String,i64>(at,name) { seen = n; }
+    if 0 <= seen && seen < len(ids) { ids[seen] = j+1; }
+    else {
+      mi_note(inout at,name,len(ids));
+      mi_int(inout ids,j+1);
+      mi_push(inout names,move name);
+    }
+  }
+  let mut indexed: Vec<MiMember> = vec_new::<MiMember>();
+  let mut plain: Vec<MiMember> = vec_new::<MiMember>();
+  for i in 0..len(names) {
+    if i >= len(ids) { break; }
+    let name: String = string_from(vec_get::<String>(names,i));
+    let index: i64 = mi_index(name);
+    let item: MiMember = MiMember { name: move name, id: vec_get::<i64>(ids,i), index: index };
+    if index < 4294967295 { mi_member(inout indexed,move item); }
+    else { mi_member(inout plain,move item); }
+  }
+  if len(indexed) == 0 { return move plain; }
+  vec_sort_by::<MiMember>(inout indexed,mi_member_order);
+  for i in 0..len(plain) {
+    let item: ref MiMember = vec_get::<MiMember>(plain,i);
+    mi_member(inout indexed,MiMember { name: string_from(item.name), id: item.id, index: item.index });
+  }
+  return move indexed;
+}
+
+fn mi_kind(doc: crate::json::JsonDocument, id: i64) -> i64 { return crate::access::kind(doc,id); }
+fn mi_field(doc: crate::json::JsonDocument, id: i64, name: str) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if mi_kind(doc,id) != 6 { return -1; }
+  return crate::access::field(doc,id,name);
+}
+
+// The value records of an array in order; none for other kinds.
+fn mi_elements(doc: crate::json::JsonDocument, id: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if mi_kind(doc,id) != 5 || id < 0 || id >= len(doc.tape)/6 { return move out; }
+  let stop: i64 = doc.tape[6*id+3];
+  let mut j: i64 = id+1;
+  while 0 <= j && j < stop && j < len(doc.tape)/6
+    decreases len(doc.tape)/6-j
+  {
+    mi_int(inout out,j);
+    let next: i64 = doc.tape[6*j+3];
+    if next <= j { break; }
+    j = next;
+  }
+  return move out;
+}
+
+fn mi_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if mi_kind(doc,id) != 4 { return string_new(); }
+  let mut out: [u8] = alloc(0,0);
+  if crate::access::string_append(doc,id,inout out) != 0 { return string_new(); }
+  return lossy(out);
+}
+
+fn mi_text(doc: crate::json::JsonDocument, id: i64, name: str) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return mi_string(doc,mi_field(doc,id,name));
+}
+
+fn mi_raw(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if span.status != 0 || span.end > len(doc.source) || span.start > span.end { return string_new(); }
+  return lossy(subview(doc.source,span.start,span.end));
+}
+
+// String(value) of a string, number or boolean. ok is false for other values.
+fn mi_scalar(doc: crate::json::JsonDocument, id: i64, inout ok: bool) -> String ! alloc {
+  let kind: i64 = mi_kind(doc,id);
+  ok = kind == 1 || kind == 2 || kind == 3 || kind == 4;
+  if kind == 4 { return mi_string(doc,id); }
+  if kind == 1 { return string_from("false"); }
+  if kind == 2 { return string_from("true"); }
+  if kind == 3 {
+    let raw: String = mi_raw(doc,id);
+    let Some(x) = mi_float(raw) else { ok = false; return string_new(); };
+    return mi_number_text(x);
+  }
+  return string_new();
+}
+
+// A value that is neither missing, null, false, an empty string nor an empty array or object.
+fn mi_non_empty(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if id < 0 { return false; }
+  let kind: i64 = mi_kind(doc,id);
+  if kind == 0 || kind == 1 { return false; }
+  if kind == 5 { return len(mi_elements(doc,id)) > 0; }
+  if kind == 6 { return 0 <= id && id < len(doc.tape)/6 && doc.tape[6*id+3] > id+1; }
+  if kind == 4 { return len(mi_string(doc,id)) > 0; }
+  return true;
+}
+
+// ---- Entries ----
+
+pub struct McpPair { name: String, value: String }
+
+// The fields of one server object that entry reading uses. Empty text means absent.
+struct MiRaw {
+  object: bool, deny: bool, kind_text: String, mode: String, http_url: String, url: String, server_url: String,
+  command: String, args: Vec<String>, cwd: String, env: Vec<McpPair>, headers: Vec<McpPair>,
+  env_file: bool, helper: bool, origin_off: bool, policy: bool,
+  auth_found: bool, client_id: String, secret: String, scopes: Vec<String>
+}
+
+fn mi_empty_raw() -> MiRaw ! alloc {
+  return MiRaw { object: false, deny: false, kind_text: string_new(), mode: string_new(), http_url: string_new(), url: string_new(), server_url: string_new(),
+    command: string_new(), args: vec_new::<String>(), cwd: string_new(), env: vec_new::<McpPair>(), headers: vec_new::<McpPair>(),
+    env_file: false, helper: false, origin_off: false, policy: false,
+    auth_found: false, client_id: string_new(), secret: string_new(), scopes: vec_new::<String>() };
+}
+
+// scalarMap: the string, number and boolean members of an object.
+fn mi_scalar_map(doc: crate::json::JsonDocument, id: i64) -> Vec<McpPair> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut out: Vec<McpPair> = vec_new::<McpPair>();
+  if mi_kind(doc,id) != 6 { return move out; }
+  let members: Vec<MiMember> = mi_members(doc,id);
+  for i in 0..len(members) {
+    let m: ref MiMember = vec_get::<MiMember>(members,i);
+    let mut ok: bool = false;
+    let value: String = mi_scalar(doc,m.id,inout ok);
+    // A plain JS object never stored this name, so it is not a setting.
+    if ok && !(m.name == "__proto__") { mi_pair(inout out,McpPair { name: string_from(m.name), value: move value }); }
+  }
+  return move out;
+}
+
+fn mi_scopes(doc: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let items: Vec<i64> = mi_elements(doc,id);
+  for i in 0..len(items) {
+    if len(out) >= 50 { break; }
+    let item: i64 = vec_get::<i64>(items,i);
+    if mi_kind(doc,item) != 4 { continue; }
+    let text: String = mi_string(doc,item);
+    if len(text) > 0 && mi_units(text) <= 200 && !mi_spaced(text) { mi_push(inout out,move text); }
+  }
+  return move out;
+}
+
+fn mi_auth_fill(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64, secret: i64, scopes: i64) -> () ! alloc {
+  raw.auth_found = true;
+  raw.client_id = mi_string(doc,id);
+  raw.secret = mi_string(doc,secret);
+  raw.scopes = mi_scopes(doc,scopes);
+}
+
+// family: 1 cursor, 2 vscode, 3 gemini or qwen, 4 devin, 0 others.
+fn mi_family(kind: str) -> i64 {
+  if string_eq(kind,"cursor-user") || string_eq(kind,"cursor-project") { return 1; }
+  if string_eq(kind,"vscode-user") || string_eq(kind,"vscode-project") { return 2; }
+  if string_eq(kind,"gemini-user") || string_eq(kind,"gemini-project") || string_eq(kind,"qwen-user") || string_eq(kind,"qwen-project") { return 3; }
+  if string_eq(kind,"devin-user") || string_eq(kind,"devin-project") { return 4; }
+  return 0;
+}
+
+// Each group of fields is read by its own function: one body with every call takes the prover far too long.
+fn mi_raw_type(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  raw.deny = string_eq(mi_text(doc,id,"defaultPolicy"),"deny");
+  let mut typed: String = mi_text(doc,id,"type");
+  if len(typed) == 0 { typed = mi_text(doc,id,"transportType"); }
+  raw.kind_text = typed.to_lowercase();
+  let mut mode: String = mi_text(doc,id,"transport");
+  if len(mode) == 0 { raw.mode = string_from(raw.kind_text); }
+  else { raw.mode = mode.to_lowercase(); }
+}
+
+fn mi_raw_address(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  raw.http_url = mi_text(doc,id,"httpUrl");
+  raw.url = mi_text(doc,id,"url");
+  raw.server_url = mi_text(doc,id,"serverUrl");
+  raw.command = mi_text(doc,id,"command");
+  raw.cwd = mi_text(doc,id,"cwd");
+}
+
+fn mi_raw_values(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let args: Vec<i64> = mi_elements(doc,mi_field(doc,id,"args"));
+  for i in 0..len(args) {
+    let mut ok: bool = false;
+    let value: String = mi_scalar(doc,vec_get::<i64>(args,i),inout ok);
+    if ok { mi_push(inout raw.args,move value); }
+  }
+  raw.env = mi_scalar_map(doc,mi_field(doc,id,"env"));
+  raw.headers = mi_scalar_map(doc,mi_field(doc,id,"headers"));
+}
+
+fn mi_raw_flags(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  raw.env_file = len(mi_text(doc,id,"envFile")) > 0;
+  let helper: i64 = mi_field(doc,id,"http_headers_helper");
+  raw.helper = mi_kind(doc,helper) == 6 || len(mi_string(doc,helper)) > 0;
+  raw.origin_off = mi_kind(doc,mi_field(doc,id,"disabled")) == 2 || mi_kind(doc,mi_field(doc,id,"enabled")) == 1;
+}
+
+fn mi_policy(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return mi_non_empty(doc,mi_field(doc,id,"alwaysAllow")) || mi_non_empty(doc,mi_field(doc,id,"autoApprove"))
+    || mi_non_empty(doc,mi_field(doc,id,"trust")) || mi_non_empty(doc,mi_field(doc,id,"tools"))
+    || mi_non_empty(doc,mi_field(doc,id,"includeTools")) || mi_non_empty(doc,mi_field(doc,id,"excludeTools"))
+    || mi_non_empty(doc,mi_field(doc,id,"disabledTools"));
+}
+
+fn mi_raw_auth(inout raw: MiRaw, doc: crate::json::JsonDocument, id: i64, family: i64) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if family == 1 {
+    let auth: i64 = mi_field(doc,id,"auth");
+    if mi_kind(doc,auth) == 6 { mi_auth_fill(inout raw,doc,mi_field(doc,auth,"CLIENT_ID"),mi_field(doc,auth,"CLIENT_SECRET"),mi_field(doc,auth,"scopes")); }
+  }
+  if family == 2 {
+    let oauth: i64 = mi_field(doc,id,"oauth");
+    if mi_kind(doc,oauth) == 6 { mi_auth_fill(inout raw,doc,mi_field(doc,oauth,"clientId"),-1,mi_field(doc,oauth,"scopes")); }
+  }
+  if family == 3 {
+    let oauth: i64 = mi_field(doc,id,"oauth");
+    if mi_kind(doc,oauth) == 6 && mi_kind(doc,mi_field(doc,oauth,"enabled")) != 1 {
+      mi_auth_fill(inout raw,doc,mi_field(doc,oauth,"clientId"),mi_field(doc,oauth,"clientSecret"),mi_field(doc,oauth,"scopes"));
+    } else {
+      let provider: String = mi_text(doc,id,"authProviderType");
+      let low: String = provider.to_lowercase();
+      if string_eq(low,"dynamic_discovery") { raw.auth_found = true; }
+    }
+  }
+  if family == 4 {
+    let client: i64 = mi_field(doc,id,"oauthClientId");
+    let secret: i64 = mi_field(doc,id,"oauthClientSecret");
+    if client >= 0 || secret >= 0 { mi_auth_fill(inout raw,doc,client,secret,mi_field(doc,id,"oauthScopes")); }
+  }
+}
+
+fn mi_raw_of(doc: crate::json::JsonDocument, id: i64, kind: str) -> MiRaw ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut raw: MiRaw = mi_empty_raw();
+  if mi_kind(doc,id) != 6 { return move raw; }
+  raw.object = true;
+  mi_raw_type(inout raw,doc,id);
+  mi_raw_address(inout raw,doc,id);
+  mi_raw_values(inout raw,doc,id);
+  mi_raw_flags(inout raw,doc,id);
+  raw.policy = mi_policy(doc,id);
+  mi_raw_auth(inout raw,doc,id,mi_family(kind));
+  return move raw;
+}
+
+// An OpenCode server in the shared shape. live: an enabled server that names a command or an address.
+fn mi_opencode(doc: crate::json::JsonDocument, id: i64, inout live: bool) -> MiRaw ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut raw: MiRaw = mi_empty_raw();
+  live = false;
+  if mi_kind(doc,id) != 6 { return move raw; }
+  let off: bool = mi_kind(doc,mi_field(doc,id,"enabled")) == 1;
+  let kind: String = mi_text(doc,id,"type");
+  if string_eq(kind,"local") {
+    let command: i64 = mi_field(doc,id,"command");
+    if mi_kind(doc,command) != 5 { return move raw; }
+    let parts: Vec<i64> = mi_elements(doc,command);
+    if len(parts) == 0 { return move raw; }
+    let first: i64 = vec_get::<i64>(parts,0);
+    if mi_kind(doc,first) != 4 { return move raw; }
+    raw.object = true;
+    raw.command = mi_string(doc,first);
+    for i in 1..len(parts) {
+      let mut ok: bool = false;
+      let value: String = mi_scalar(doc,vec_get::<i64>(parts,i),inout ok);
+      if ok { mi_push(inout raw.args,move value); }
+    }
+    raw.env = mi_scalar_map(doc,mi_field(doc,id,"environment"));
+    live = !off;
+  } else if string_eq(kind,"remote") {
+    raw.object = true;
+    raw.kind_text = string_from("http");
+    raw.mode = string_from("http");
+    raw.url = mi_text(doc,id,"url");
+    raw.headers = mi_scalar_map(doc,mi_field(doc,id,"headers"));
+    live = !off && mi_kind(doc,mi_field(doc,id,"url")) == 4;
+  } else if off { raw.object = true; }
+  raw.origin_off = off;
+  return move raw;
+}
+
+// Wire: 0 stdio, 1 http, 2 sse, 3 unknown, 4 other.
+fn mi_wire(kind: str, raw: MiRaw, inout guessed: bool) -> i64 {
+  guessed = false;
+  let has_url: bool = len(raw.url) > 0 || len(raw.server_url) > 0 || len(raw.http_url) > 0;
+  let command: bool = len(raw.command) > 0;
+  let plain: i64 = if command { 0 } else { 3 };
+  let family: i64 = mi_family(kind);
+  if family == 1 {
+    if string_eq(raw.kind_text,"sse") { return 2; }
+    if string_eq(raw.kind_text,"http") || string_eq(raw.kind_text,"streamable-http") || string_eq(raw.kind_text,"streamablehttp") { return 1; }
+    if !command && has_url { guessed = true; return 1; }
+    return plain;
+  }
+  if string_eq(kind,"windsurf-user") {
+    if string_eq(raw.kind_text,"sse") { return 2; }
+    if !command && has_url { guessed = true; return 1; }
+    return plain;
+  }
+  if family == 4 {
+    if string_eq(raw.mode,"sse") { return 2; }
+    if string_eq(raw.mode,"http") || string_eq(raw.mode,"streamable-http") { return 1; }
+    if !command && has_url { guessed = true; return 1; }
+    return plain;
+  }
+  if family == 3 {
+    if len(raw.http_url) > 0 { return 1; }
+    if len(raw.url) > 0 { return 2; }
+    return plain;
+  }
+  if string_eq(kind,"kiro-user") || string_eq(kind,"kiro-project") {
+    if len(raw.url) > 0 { guessed = true; return 1; }
+    return plain;
+  }
+  if string_eq(kind,"agy-user") || string_eq(kind,"agy-project") {
+    if len(raw.server_url) > 0 || len(raw.url) > 0 { return 1; }
+    return plain;
+  }
+  if string_eq(kind,"copilot-user") || string_eq(kind,"copilot-project") || family == 2 {
+    if string_eq(raw.kind_text,"sse") { return 2; }
+    if string_eq(raw.kind_text,"http") { return 1; }
+    if string_eq(raw.kind_text,"local") || string_eq(raw.kind_text,"stdio") { return 0; }
+    if !command && has_url { guessed = true; return 1; }
+    return plain;
+  }
+  if string_eq(kind,"cline-user") {
+    if string_eq(raw.kind_text,"streamablehttp") { return 1; }
+    if has_url { return 2; }
+    return plain;
+  }
+  if string_eq(kind,"roo-user") || string_eq(kind,"roo-project") {
+    if string_eq(raw.kind_text,"streamable-http") { return 1; }
+    if string_eq(raw.kind_text,"sse") || has_url { return 2; }
+    return plain;
+  }
+  if string_eq(raw.kind_text,"sse") { return 2; }
+  if string_eq(raw.kind_text,"http") { return 1; }
+  if string_eq(raw.kind_text,"stdio") { return 0; }
+  if len(raw.kind_text) > 0 { return 4; }
+  if has_url && !command { return 1; }
+  return plain;
+}
+
+// ---- Variables and secrets ----
+
+fn mi_ident_start(c: i64) -> bool { return drive_letter(c) || c == 95; }
+fn mi_ident(c: i64) -> bool { return mi_ident_start(c) || (48 <= c && c <= 57); }
+fn mi_hex(c: i64) -> bool { return (48 <= c && c <= 57) || (65 <= c && c <= 70) || (97 <= c && c <= 102); }
+
+// The next "}" at or after i, or -1.
+fn mi_close(b: [u8], i: i64) -> i64
+  ensures result == -1 || (0 <= result && result < len(b) && i <= result)
+{
+  if i < 0 { return -1; }
+  for k in i..len(b) { if b[k] == 125 { return k; } }
+  return -1;
+}
+
+// Variable forms in match order: "input", "file-ref" or "variable". ${...}, {env:X}, {file:X}, then $NAME at the start
+// or after a space, / : = and %NAME% anywhere except percent encoding.
+fn mi_variables(text: str) -> Vec<String> ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let n: i64 = len(b);
+  let mut found: Vec<String> = vec_new::<String>();
+  let mut skip: i64 = 0;
+  for i in 0..n {
+    if i < skip { continue; }
+    if b[i] == 36 && i+1 < n && b[i+1] == 123 {
+      let end: i64 = mi_close(b,i+2);
+      if end >= 0 {
+        if mi_starts(b,i+2,"input:") { mi_push(inout found,string_from("input")); }
+        else if mi_starts(b,i+2,"file:") { mi_push(inout found,string_from("file-ref")); }
+        else { mi_push(inout found,string_from("variable")); }
+        skip = end+1;
+        continue;
+      }
+    }
+    if b[i] == 123 {
+      let env: bool = mi_starts(b,i+1,"env:");
+      let file: bool = mi_starts(b,i+1,"file:");
+      if env || file {
+        let end: i64 = mi_close(b,i+1+if env { 4 } else { 5 });
+        if end >= 0 {
+          mi_push(inout found,string_from(if file { "file-ref" } else { "variable" }));
+          skip = end+1;
+        }
+      }
+    }
+  }
+  let mut bare: bool = false;
+  let mut start: bool = true;
+  let mut after: i64 = 0;
+  for i in 0..n {
+    let c: i64 = b[i];
+    if c == 36 && start && i+1 < n && mi_ident_start(b[i+1]) { bare = true; break; }
+    if c == 37 && i+1 < n && !(i+3 < n && mi_hex(b[i+1]) && mi_hex(b[i+2]) && b[i+3] == 37) && mi_ident_start(b[i+1]) {
+      let mut k: i64 = i+1;
+      while k < n && mi_ident(b[k]) invariant i+1 <= k && k <= n decreases n-k { k = k+1; }
+      if k < n && b[k] == 37 { bare = true; break; }
+    }
+    let width: i64 = js_space(b,i);
+    if width > 0 { after = i+width; }
+    start = (width == 1) || i+1 == after || c == 47 || c == 58 || c == 61;
+  }
+  if bare { mi_push(inout found,string_from("variable")); }
+  return move found;
+}
+
+// Variables of command, args and cwd: a plain variable counts as command-variable.
+fn mi_command_kinds(text: str, inout reconnect: Vec<String>) -> bool ! alloc {
+  let kinds: Vec<String> = mi_variables(text);
+  for i in 0..len(kinds) {
+    let kind: String = string_from(vec_get::<String>(kinds,i));
+    if string_eq(kind,"variable") { mi_add(inout reconnect,"command-variable"); }
+    else { mi_add(inout reconnect,kind); }
+  }
+  return len(kinds) > 0;
+}
+
+// Blank env and header values holding variables.
+fn mi_scrub(values: Vec<McpPair>, inout reconnect: Vec<String>, inout blank: Vec<String>) -> Vec<McpPair> ! alloc {
+  let mut out: Vec<McpPair> = vec_new::<McpPair>();
+  for i in 0..len(values) {
+    let item: ref McpPair = vec_get::<McpPair>(values,i);
+    let kinds: Vec<String> = mi_variables(item.value);
+    if len(kinds) == 0 {
+      mi_pair(inout out,McpPair { name: string_from(item.name), value: string_from(item.value) });
+      continue;
+    }
+    mi_pair(inout out,McpPair { name: string_from(item.name), value: string_new() });
+    // Names of one map are already distinct.
+    mi_push(inout blank,string_from(item.name));
+    for k in 0..len(kinds) { mi_add(inout reconnect,vec_get::<String>(kinds,k)); }
+  }
+  return move out;
+}
+
+// ^--?(?:[a-z0-9-]*(?:token|api-?key|password|passwd|secret)[a-z0-9-]*)$ without case, over the first end bytes.
+fn mi_secret_flag(b: [u8], end: i64) -> bool ! alloc {
+  if end < 2 || end > len(b) || b[0] != 45 { return false; }
+  let mut low: [u8] = alloc(0,0);
+  for i in 1..end {
+    let c: i64 = b[i];
+    if !(drive_letter(c) || (48 <= c && c <= 57) || c == 45) { return false; }
+    mi_byte(inout low,if 65 <= c && c <= 90 { c+32 } else { c });
+  }
+  for i in 0..len(low) {
+    if mi_starts(low,i,"token") || mi_starts(low,i,"apikey") || mi_starts(low,i,"api-key")
+      || mi_starts(low,i,"password") || mi_starts(low,i,"passwd") || mi_starts(low,i,"secret") { return true; }
+  }
+  return false;
+}
+
+// Flags that carry a secret. Key values the app holds are judged by the caller and passed to mcp_scan_finish.
+fn mi_secret_args(args: Vec<String>) -> bool ! alloc {
+  for i in 0..len(args) {
+    let arg: String = string_from(vec_get::<String>(args,i));
+    let b: [u8] = mi_bytes(arg);
+    let mut eq: i64 = -1;
+    for k in 0..len(b) { if b[k] == 61 { eq = k; break; } }
+    let end: i64 = if eq > 0 { eq } else { len(b) };
+    if mi_secret_flag(b,end) {
+      if eq > 0 && len(b)-1 > eq { return true; }
+      if eq < 0 && i+1 < len(args) { return true; }
+    }
+  }
+  return false;
+}
+
+// ---- One entry ----
+
+pub struct McpEntry {
+  kind: String, name: String, path: String, deny: bool,
+  // 0 none, 1 http, 2 stdio
+  transport: i64, url: String, command: String, args: Vec<String>, cwd: String,
+  env: Vec<McpPair>, headers: Vec<McpPair>, refused: String, reconnect: Vec<String>, notes: Vec<String>,
+  has_auth: bool, client_id: String, scopes: Vec<String>, secret: String, blank: Vec<String>
+}
+
+fn mi_authorization(name: str) -> bool ! alloc {
+  let low: String = name.to_lowercase();
+  return string_eq(low,"authorization");
+}
+
+fn mi_drop_authorization(inout headers: Vec<McpPair>) -> () ! alloc {
+  let mut out: Vec<McpPair> = vec_new::<McpPair>();
+  for i in 0..len(headers) {
+    let item: ref McpPair = vec_get::<McpPair>(headers,i);
+    if mi_authorization(item.name) { continue; }
+    mi_pair(inout out,McpPair { name: string_from(item.name), value: string_from(item.value) });
+  }
+  headers = move out;
+}
+
+fn mi_has_authorization(headers: Vec<McpPair>) -> bool ! alloc {
+  for i in 0..len(headers) {
+    let item: ref McpPair = vec_get::<McpPair>(headers,i);
+    if mi_authorization(item.name) { return true; }
+  }
+  return false;
+}
+
+// The blanked names that stayed in env or headers, each once.
+fn mi_kept(blank: Vec<String>, env: Vec<McpPair>, headers: Vec<McpPair>) -> Vec<String> ! alloc {
+  let mut have: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(env) { mi_mark(inout have,vec_get::<McpPair>(env,i).name); }
+  for i in 0..len(headers) { mi_mark(inout have,vec_get::<McpPair>(headers,i).name); }
+  let mut done: HashMap<String,bool> = map_new::<String,bool>();
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(blank) {
+    let name: String = string_from(vec_get::<String>(blank,i));
+    if map_contains::<String,bool>(have,name) && !map_contains::<String,bool>(done,name) {
+      mi_mark(inout done,name);
+      mi_push(inout out,move name);
+    }
+  }
+  return move out;
+}
+
+// The branches of one entry are separate functions for the same reason as the field reader.
+fn mi_read_url(inout e: McpEntry, url: str) -> () ! alloc {
+  if len(url) == 0 { if len(e.refused) == 0 { e.refused = string_from("shape"); } }
+  else {
+    e.transport = 1;
+    // Only braced variables count in addresses because $ and % can be literal.
+    if mi_has(url,"${") || mi_has(url,"{env:") || mi_has(url,"{file:") { e.refused = string_from("url"); }
+    e.url = string_from(url);
+  }
+}
+
+fn mi_read_command(inout e: McpEntry, raw: MiRaw, base: str, project: bool, win: bool) -> () ! fs, alloc {
+  e.transport = 2;
+  e.command = string_from(raw.command);
+  e.args = mi_copy(raw.args);
+  let in_command: bool = mi_command_kinds(raw.command,inout e.reconnect);
+  for i in 0..len(raw.args) { let in_arg: bool = mi_command_kinds(vec_get::<String>(raw.args,i),inout e.reconnect); }
+  if len(raw.cwd) > 0 {
+    if !mi_command_kinds(raw.cwd,inout e.reconnect) {
+      if is_absolute(win,raw.cwd) { e.cwd = string_from(raw.cwd); }
+      else if project && len(base) > 0 {
+        let mut err: i64 = 0;
+        let full: String = resolve_path(win,base,raw.cwd,inout err);
+        if err == 0 { e.cwd = move full; }
+      }
+    }
+  } else if project && len(base) > 0 { e.cwd = string_from(base); }
+  if mi_secret_args(e.args) { mi_add(inout e.notes,"arg-secret"); }
+  if project { mi_add(inout e.notes,"project-file"); }
+}
+
+// Env for a command, headers for an address. Returns the names blanked for holding variables.
+fn mi_read_values(inout e: McpEntry, raw: MiRaw) -> Vec<String> ! alloc {
+  let mut blank: Vec<String> = vec_new::<String>();
+  if e.transport == 2 {
+    let scrubbed: Vec<McpPair> = mi_scrub(raw.env,inout e.reconnect,inout blank);
+    e.env = move scrubbed;
+  }
+  if e.transport == 1 {
+    let scrubbed: Vec<McpPair> = mi_scrub(raw.headers,inout e.reconnect,inout blank);
+    e.headers = move scrubbed;
+  }
+  return move blank;
+}
+
+fn mi_read_login(inout e: McpEntry, raw: MiRaw) -> () ! alloc {
+  if e.transport == 1 && raw.auth_found {
+    mi_add(inout e.reconnect,"oauth");
+    e.has_auth = true;
+    if len(raw.client_id) > 0 {
+      if len(mi_variables(raw.client_id)) > 0 { mi_add(inout e.reconnect,"variable"); }
+      else {
+        e.client_id = string_from(raw.client_id);
+        if len(raw.secret) > 0 { e.secret = string_from(raw.secret); }
+      }
+    }
+    e.scopes = mi_copy(raw.scopes);
+    mi_drop_authorization(inout e.headers);
+  }
+  if len(e.secret) > 0 && len(mi_variables(e.secret)) > 0 { e.secret = string_new(); }
+}
+
+fn mi_read_notes(inout e: McpEntry, raw: MiRaw) -> () ! alloc {
+  if e.transport == 1 && !e.has_auth && !mi_has_authorization(e.headers) { mi_add(inout e.notes,"login-unknown"); }
+  if raw.origin_off { mi_add(inout e.notes,"origin-off"); }
+  if raw.policy { mi_add(inout e.notes,"policy-dropped"); }
+}
+
+fn mi_read_entry(kind: str, name: str, path: str, take raw: MiRaw, base: str, platform: i64) -> McpEntry ! fs, alloc {
+  let mut e: McpEntry = McpEntry { kind: string_from(kind), name: string_from(name), path: string_from(path), deny: false,
+    transport: 0, url: string_new(), command: string_new(), args: vec_new::<String>(), cwd: string_new(),
+    env: vec_new::<McpPair>(), headers: vec_new::<McpPair>(), refused: string_new(), reconnect: vec_new::<String>(), notes: vec_new::<String>(),
+    has_auth: false, client_id: string_new(), scopes: vec_new::<String>(), secret: string_new(), blank: vec_new::<String>() };
+  if !raw.object { e.refused = string_from("shape"); return move e; }
+  e.deny = raw.deny;
+  let mut guessed: bool = false;
+  let wire: i64 = mi_wire(kind,raw,inout guessed);
+  let mut url: String = string_from(raw.http_url);
+  if len(url) == 0 { url = string_from(raw.url); }
+  if len(url) == 0 { url = string_from(raw.server_url); }
+  let command: bool = len(raw.command) > 0;
+  let project: bool = mi_has(kind,"-project");
+  let win: bool = platform == 2;
+  if wire == 2 { e.refused = string_from("sse"); }
+  else if wire == 3 || wire == 4 { e.refused = string_from("shape"); }
+  if guessed { mi_add(inout e.notes,"transport-unknown"); }
+  let is_http: bool = wire == 1 || wire == 2;
+  if is_http || (!command && len(url) > 0) {
+    mi_read_url(inout e,url);
+  } else if command {
+    mi_read_command(inout e,raw,base,project,win);
+  } else if len(e.refused) == 0 { e.refused = string_from("shape"); }
+  if e.transport == 0 && len(e.refused) == 0 { e.refused = string_from("shape"); }
+  let blank: Vec<String> = mi_read_values(inout e,raw);
+  if raw.env_file { mi_add(inout e.reconnect,"env-file"); }
+  if raw.helper { mi_add(inout e.reconnect,"helper"); }
+  mi_read_login(inout e,raw);
+  mi_read_notes(inout e,raw);
+  e.blank = mi_kept(blank,e.env,e.headers);
+  return move e;
+}
+
+// ---- Locations ----
+
+struct MiLocation { kind: String, path: String, base: String, table: String, bare: bool, profiles: bool }
+
+fn mi_location(kind: str, take path: String, table: str) -> MiLocation ! alloc {
+  return MiLocation { kind: string_from(kind), path: move path, base: string_new(), table: string_from(table), bare: false, profiles: false };
+}
+
+fn mi_at(inout out: Vec<MiLocation>, kind: str, take path: String) -> () ! alloc {
+  mi_place(inout out,mi_location(kind,move path,"mcpServers"));
+}
+
+pub struct McpScanAsk {
+  folder: String, home: String, platform: i64, app_data: String, xdg: String, copilot: String, cline: String, kiro: String,
+  opencode_dir: String, qwen_dir: String, sensitive: Vec<String>, claude_file: String, shared_file: String, codex_config: String,
+  file_limit: i64, import: bool
+}
+
+fn mi_or(win: bool, value: str, home: str, rest: str) -> String ! alloc {
+  if len(value) > 0 { return string_from(value); }
+  return join(win,home,rest);
+}
+
+fn mi_trimmed(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let n: i64 = len(b);
+  let mut a: i64 = 0;
+  while a < n invariant 0 <= a && a <= n decreases n-a {
+    let w: i64 = js_space(b,a);
+    if w == 0 { break; }
+    a = a+w;
+  }
+  let mut z: i64 = a;
+  for i in a..n invariant a <= z && z <= n {
+    if i < z { continue; }
+    if js_space(b,i) == 0 && (b[i] < 128 || b[i] >= 192) {
+      let step: i64 = if b[i] < 128 { 1 } else if b[i] < 224 { 2 } else if b[i] < 240 { 3 } else { 4 };
+      z = if step <= n-i { i+step } else { n };
+    }
+  }
+  return lossy(subview(b,a,z));
+}
+
+fn mi_user_locations(ask: McpScanAsk) -> Vec<MiLocation> ! alloc {
+  let win: bool = ask.platform == 2;
+  let mac: bool = ask.platform == 1;
+  let mut out: Vec<MiLocation> = vec_new::<MiLocation>();
+  let app_data: String = mi_or(win,ask.app_data,ask.home,"AppData/Roaming");
+  let config: String = mi_or(win,ask.xdg,ask.home,".config");
+  let library: String = join(win,ask.home,"Library/Application Support");
+  mi_at(inout out,"cursor-user",join(win,ask.home,".cursor/mcp.json"));
+  mi_at(inout out,"windsurf-user",join(win,ask.home,".codeium/windsurf/mcp_config.json"));
+  let devin: String = if win { join(win,app_data,"devin/mcp_config.json") } else { join(win,ask.home,".config/devin/mcp_config.json") };
+  mi_at(inout out,"devin-user",move devin);
+  mi_at(inout out,"gemini-user",join(win,ask.home,".gemini/settings.json"));
+  let copilot: String = mi_or(win,ask.copilot,ask.home,".copilot");
+  mi_at(inout out,"copilot-user",join(win,copilot,"mcp-config.json"));
+  mi_at(inout out,"cline-user",mi_or(win,ask.cline,ask.home,".cline/data/settings/cline_mcp_settings.json"));
+  let base: String = if mac { join(win,library,"Claude") } else if win { join(win,app_data,"Claude") } else { join(win,config,"Claude") };
+  mi_at(inout out,"claude-desktop",join(win,base,"claude_desktop_config.json"));
+  for flavor in 0..2 {
+    let code: str = if flavor == 0 { "Code" } else { "Code - Insiders" };
+    let folder: String = if mac { join(win,library,code) } else if win { join(win,app_data,code) } else { join(win,config,code) };
+    let user: String = join(win,folder,"User");
+    let mut vscode: MiLocation = mi_location("vscode-user",join(win,user,"mcp.json"),"servers");
+    vscode.profiles = true;
+    mi_place(inout out,move vscode);
+    mi_at(inout out,"cline-user",join(win,user,"globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"));
+    mi_at(inout out,"roo-user",join(win,user,"globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"));
+  }
+  mi_place(inout out,mi_location("opencode-user",join(win,ask.opencode_dir,"opencode.json"),"mcp"));
+  mi_place(inout out,mi_location("opencode-user",join(win,ask.opencode_dir,"opencode.jsonc"),"mcp"));
+  mi_place(inout out,mi_location("opencode-user",join(win,ask.opencode_dir,"config.json"),"mcp"));
+  mi_at(inout out,"qwen-user",join(win,ask.qwen_dir,"settings.json"));
+  let trimmed: String = mi_trimmed(ask.kiro);
+  let kiro: String = mi_or(win,trimmed,ask.home,".kiro");
+  mi_at(inout out,"kiro-user",join(win,kiro,"settings/mcp.json"));
+  mi_at(inout out,"agy-user",join(win,ask.home,".gemini/config/mcp_config.json"));
+  return move out;
+}
+
+// Project sources of one folder. Copilot CLI also reads .mcp.json, which is read once as a Claude project source.
+fn mi_project_locations(win: bool, base: str, inout out: Vec<MiLocation>) -> () ! alloc {
+  let kinds: [str; 16] = ["claude-project","cursor-project","devin-project","devin-project","gemini-project","copilot-project","vscode-project","roo-project",
+    "qwen-project","kiro-project","agy-project","opencode-project","opencode-project","opencode-project","opencode-project",""];
+  let paths: [str; 16] = [".mcp.json",".cursor/mcp.json",".devin/mcp_config.json",".devin/mcp_config.local.json",".gemini/settings.json",".github/mcp.json",
+    ".vscode/mcp.json",".roo/mcp.json",".qwen/settings.json",".kiro/settings/mcp.json",".agents/mcp_config.json",
+    "opencode.json","opencode.jsonc",".opencode/opencode.json",".opencode/opencode.jsonc",""];
+  for i in 0..15 {
+    let mut item: MiLocation = mi_location(kinds[i],join(win,base,paths[i]),"mcpServers");
+    item.base = string_from(base);
+    if i == 5 { item.bare = true; }
+    if i == 6 { item.table = string_from("servers"); }
+    if i >= 11 { item.table = string_from("mcp"); }
+    mi_place(inout out,move item);
+  }
+}
+
+// Compare paths ignoring case where the system does.
+fn mi_same_text(a: str, b: str, platform: i64) -> bool ! alloc {
+  if platform == 0 { return string_eq(a,b); }
+  let x: String = a.to_lowercase();
+  let y: String = b.to_lowercase();
+  return string_eq(x,y);
+}
+
+// Absolute and normalized, empty on failure.
+fn mi_resolved(win: bool, path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let full: String = resolve_path(win,"/",path,inout err);
+  if err != 0 { return string_new(); }
+  return move full;
+}
+
+fn mi_real(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let full: String = realpath(path,inout err);
+  if err != 0 { return string_new(); }
+  return move full;
+}
+
+// The first folder upward from folder that holds .git, stopping at home.
+fn mi_git_root(folder: str, home: str, platform: i64) -> String ! fs, alloc {
+  let win: bool = platform == 2;
+  let stop: String = mi_resolved(win,home);
+  let mut current: String = mi_resolved(win,folder);
+  for depth in 0..MI_GIT_DEPTH {
+    if len(current) == 0 || mi_same_text(current,stop,platform) { return string_new(); }
+    let marker: String = join(win,current,".git");
+    // As stat: an entry that is not a link is there; a link counts when it leads somewhere.
+    let mut err: i64 = 0;
+    if let Some(info) = lstat(marker,inout err) {
+      if info.kind != 3 || len(mi_real(marker)) > 0 { return move current; }
+    }
+    let parent: String = dirname(win,current);
+    if string_eq(parent,current) { return string_new(); }
+    current = move parent;
+  }
+  return string_new();
+}
+
+fn mi_name_order(a: DirItem, b: DirItem) -> i64 { return listed_order(a,b); }
+
+// VS Code profile files beside one user file.
+fn mi_profile_locations(win: bool, kind: str, path: str, table: str, inout out: Vec<MiLocation>, inout seen: HashMap<String,bool>) -> () ! fs, alloc {
+  let parent: String = dirname(win,path);
+  let folder: String = join(win,parent,"profiles");
+  let mut err: i64 = 0;
+  let items: Vec<DirItem> = readdir(folder,inout err);
+  if err != 0 { return; }
+  let mut names: Vec<DirItem> = vec_new::<DirItem>();
+  for i in 0..len(items) {
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    if item.kind == 2 || item.kind == 3 { mi_item(inout names,DirItem { name: string_from(item.name), kind: item.kind }); }
+  }
+  vec_sort_by::<DirItem>(inout names,mi_name_order);
+  for i in 0..len(names) {
+    if i >= MI_PROFILES { break; }
+    let entry: ref DirItem = vec_get::<DirItem>(names,i);
+    let inner: String = join(win,folder,entry.name);
+    let file: String = join(win,inner,"mcp.json");
+    let item: MiLocation = mi_location(kind,move file,table);
+    if !map_contains::<String,bool>(seen,item.path) {
+      mi_mark(inout seen,item.path);
+      mi_place(inout out,move item);
+    }
+  }
+}
+
+// ---- Reading files ----
+
+// Comments removed outside strings, then commas before a closing bracket. ok is false for an open block comment.
+// Kept bytes are copied a run at a time.
+fn mi_run(inout out: [u8], p: [u8], from: i64, to: i64) -> () ! alloc {
+  if 0 <= from && from < to && to <= len(p) && len(out) <= MAX_LEN-(to-from) { arr_append(inout out,p,from,to-from); }
+}
+
+fn mi_uncommented(p: [u8], inout ok: bool) -> [u8] ! alloc {
+  let n: i64 = len(p);
+  let mut out: [u8] = alloc(0,0);
+  let mut skip: i64 = 0;
+  let mut from: i64 = 0;
+  // 0 code, 1 string, 2 line comment, 3 block comment
+  let mut state: i64 = 0;
+  let mut escaped: bool = false;
+  ok = true;
+  for i in 0..n {
+    if i < skip { continue; }
+    let c: i64 = p[i];
+    if state == 1 {
+      if escaped { escaped = false; }
+      else if c == 92 { escaped = true; }
+      else if c == 34 { state = 0; }
+    } else if state == 2 {
+      if c == 10 { state = 0; from = i; }
+    } else if state == 3 {
+      if c == 42 && i+1 < n && p[i+1] == 47 { state = 0; skip = i+2; from = i+2; mi_byte(inout out,32); }
+    } else if c == 34 {
+      state = 1;
+    } else if c == 47 && i+1 < n && (p[i+1] == 47 || p[i+1] == 42) {
+      mi_run(inout out,p,from,i);
+      state = if p[i+1] == 47 { 2 } else { 3 };
+      skip = i+2;
+    }
+  }
+  if state == 0 || state == 1 { mi_run(inout out,p,from,n); }
+  if state == 3 { ok = false; }
+  return move out;
+}
+
+fn mi_uncommaed(p: [u8]) -> [u8] ! alloc {
+  let n: i64 = len(p);
+  let mut out: [u8] = alloc(0,0);
+  let mut from: i64 = 0;
+  let mut string: bool = false;
+  let mut escaped: bool = false;
+  for i in 0..n {
+    let c: i64 = p[i];
+    if string {
+      if escaped { escaped = false; }
+      else if c == 92 { escaped = true; }
+      else if c == 34 { string = false; }
+    } else if c == 34 { string = true; }
+    else if c == 44 {
+      let mut next: i64 = i+1;
+      while next < n invariant i+1 <= next && next <= n decreases n-next {
+        let w: i64 = js_space(p,next);
+        if w == 0 { break; }
+        next = next+w;
+      }
+      if next < n && (p[next] == 125 || p[next] == 93) {
+        mi_run(inout out,p,from,i);
+        from = i+1;
+      }
+    }
+  }
+  mi_run(inout out,p,from,n);
+  return move out;
+}
+
+fn mi_strict(data: [u8], inout ok: bool) -> [u8] ! alloc {
+  let text: String = lossy(data);
+  let b: [u8] = mi_bytes(text);
+  let from: i64 = if len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { 3 } else { 0 };
+  let plain: [u8] = mi_uncommented(subview(b,from,len(b)),inout ok);
+  if !ok { return move plain; }
+  return mi_uncommaed(plain);
+}
+
+pub struct McpFileRow {
+  kind: String, path: String, base: String, link: bool,
+  // 0 read, 1 unreadable, 2 sensitive
+  problem: i64,
+  names: Vec<String>,
+  // Per name, for OpenCode files: an enabled server that names a command or an address.
+  live: Vec<bool>
+}
+
+fn mi_empty_row(at: MiLocation, link: bool) -> McpFileRow ! alloc {
+  return McpFileRow { kind: string_from(at.kind), path: string_from(at.path), base: string_from(at.base), link: link, problem: 0,
+    names: vec_new::<String>(), live: vec_new::<bool>() };
+}
+
+// path below anchor, both normalized: the parts left after the anchor's parts.
+fn mi_below(win: bool, anchor: str, path: str) -> String ! alloc {
+  let a: ref [u8] = str_bytes(anchor);
+  let b: ref [u8] = str_bytes(path);
+  let mut parts: i64 = 0;
+  let mut inside: bool = false;
+  for i in 0..len(a) invariant 0 <= parts && parts <= i {
+    let sep: bool = path_sep(a[i],win);
+    if !sep && !inside { parts = parts+1; }
+    inside = !sep;
+  }
+  let mut seen: i64 = 0;
+  let mut within: bool = false;
+  let mut from: i64 = len(b);
+  for i in 0..len(b) invariant 0 <= seen && seen <= i && 0 <= from && from <= len(b) {
+    let sep: bool = path_sep(b[i],win);
+    if !sep && !within {
+      seen = seen+1;
+      if seen == parts+1 { from = i; break; }
+    }
+    within = !sep;
+  }
+  return lossy(subview(b,from,len(b)));
+}
+
+fn mi_bare_table(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let members: Vec<MiMember> = mi_members(doc,id);
+  if len(members) == 0 { return false; }
+  for i in 0..len(members) {
+    let value: i64 = vec_get::<MiMember>(members,i).id;
+    if mi_kind(doc,value) != 6 || (mi_kind(doc,mi_field(doc,value,"command")) != 4 && mi_kind(doc,mi_field(doc,value,"url")) != 4) { return false; }
+  }
+  return true;
+}
+
+// Server objects of the read file. Returns false when the text is not JSON.
+fn mi_file_entries(bytes: [u8], at: MiLocation, platform: i64, inout row: McpFileRow, inout entries: Vec<McpEntry>, parse: bool) -> bool ! fs, alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return false; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if mi_kind(doc,0) != 6 { return true; }
+      let mut table: i64 = mi_field(doc,0,at.table);
+      if mi_kind(doc,table) != 6 {
+        if !(at.bare && mi_field(doc,0,"mcpServers") < 0 && mi_bare_table(doc,0)) { return true; }
+        table = 0;
+      }
+      let members: Vec<MiMember> = mi_members(doc,table);
+      let opencode: bool = string_eq(at.table,"mcp");
+      for i in 0..len(members) {
+        let m: ref MiMember = vec_get::<MiMember>(members,i);
+        let mut live: bool = false;
+        let mut raw: MiRaw = mi_empty_raw();
+        if opencode {
+          let converted: MiRaw = mi_opencode(doc,m.id,inout live);
+          raw = move converted;
+        } else if parse {
+          // Without an entry to build, only the name is used.
+          let plain: MiRaw = mi_raw_of(doc,m.id,at.kind);
+          raw = move plain;
+        }
+        mi_push(inout row.names,string_from(m.name));
+        mi_flag(inout row.live,live);
+        if parse {
+          let entry: McpEntry = mi_read_entry(at.kind,m.name,at.path,move raw,at.base,platform);
+          mi_entry(inout entries,move entry);
+        }
+      }
+      return true;
+    }
+  }
+}
+
+// One location. Missing files give no row.
+fn mi_read_file(at: MiLocation, ask: McpScanAsk, inout rows: Vec<McpFileRow>, inout entries: Vec<McpEntry>) -> () ! fs, alloc {
+  let platform: i64 = ask.platform;
+  let win: bool = platform == 2;
+  let mut err: i64 = 0;
+  let Some(info) = lstat(at.path,inout err) else { return; };
+  let mut row: McpFileRow = mi_empty_row(at,info.kind == 3);
+  let target: String = mi_real(at.path);
+  if len(target) == 0 { row.problem = 1; mi_row(inout rows,move row); return; }
+  // Listed places are allowed even under sensitive folders. A link on the way there is judged by where it ends.
+  let mut anchor: String = string_from(at.base);
+  if len(anchor) == 0 { anchor = string_from(ask.home); }
+  let mut listed: bool = false;
+  if within_path(anchor,at.path,true,platform) {
+    let real_anchor: String = mi_real(anchor);
+    if len(real_anchor) == 0 { row.problem = 1; mi_row(inout rows,move row); return; }
+    let full_anchor: String = mi_resolved(win,anchor);
+    let full_path: String = mi_resolved(win,at.path);
+    let below: String = mi_below(win,full_anchor,full_path);
+    let own: String = join(win,real_anchor,below);
+    listed = true;
+    row.link = !mi_same_text(target,own,platform);
+  } else { row.link = !string_eq(target,at.path); }
+  if (!listed || row.link) && cw_sensitive(target,ask.sensitive,platform) {
+    row.problem = 2;
+    mi_row(inout rows,move row);
+    return;
+  }
+  err = 0;
+  let mut readable: bool = false;
+  if let Some(real) = lstat(target,inout err) { readable = real.kind == 1 && real.size <= ask.file_limit; }
+  if readable {
+    let mut issue: Failure = no_failure();
+    let data: [u8] = read_bytes_all(target,inout issue);
+    let mut ok: bool = issue.code == 0 && len(data) <= ask.file_limit;
+    if ok {
+      let strict: [u8] = mi_strict(data,inout ok);
+      if ok { ok = mi_file_entries(strict,at,platform,inout row,inout entries,ask.import); }
+    }
+    if !ok { row.problem = 1; }
+  } else { row.problem = 1; }
+  mi_row(inout rows,move row);
+}
+
+fn mi_read_sources(ask: McpScanAsk, inout entries: Vec<McpEntry>) -> Vec<McpFileRow> ! fs, alloc {
+  let win: bool = ask.platform == 2;
+  let mut locations: Vec<MiLocation> = mi_user_locations(ask);
+  // Project files in sensitive folders are skipped. A missing folder has none.
+  let mut folder: String = string_from(ask.folder);
+  if len(folder) > 0 {
+    let real: String = mi_real(folder);
+    if len(real) > 0 && cw_sensitive(real,ask.sensitive,ask.platform) { folder = string_new(); }
+  }
+  if len(folder) > 0 && is_absolute(win,folder) {
+    let first: String = mi_resolved(win,folder);
+    let root: String = mi_git_root(folder,ask.home,ask.platform);
+    mi_project_locations(win,first,inout locations);
+    if len(root) > 0 && !string_eq(root,first) { mi_project_locations(win,root,inout locations); }
+  }
+  let mut all: Vec<MiLocation> = vec_new::<MiLocation>();
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  // Each file is read once. User locations come first and take precedence.
+  for i in 0..len(locations) {
+    let at: ref MiLocation = vec_get::<MiLocation>(locations,i);
+    if !map_contains::<String,bool>(seen,at.path) {
+      mi_mark(inout seen,at.path);
+      mi_place(inout all,MiLocation { kind: string_from(at.kind), path: string_from(at.path), base: string_from(at.base),
+        table: string_from(at.table), bare: at.bare, profiles: at.profiles });
+    }
+    if at.profiles { mi_profile_locations(win,at.kind,at.path,at.table,inout all,inout seen); }
+  }
+  let mut rows: Vec<McpFileRow> = vec_new::<McpFileRow>();
+  for i in 0..len(all) { mi_read_file(vec_get::<MiLocation>(all,i),ask,inout rows,inout entries); }
+  return move rows;
+}
+
+// ---- The scan ----
+
+pub struct McpScan { entries: Vec<McpEntry>, overlap: HashMap<String,bool>, platform: i64 }
+
+pub fn mcp_scan_new() -> McpScan ! alloc { return McpScan { entries: vec_new::<McpEntry>(), overlap: map_new::<String,bool>(), platform: 0 }; }
+
+// The entries of one Claude server table.
+fn mi_claude(table: str, kind: str, path: str, base: str, platform: i64, inout s: McpScan) -> () ! fs, alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(table));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(doc) => {
+      let members: Vec<MiMember> = mi_members(doc,0);
+      for i in 0..len(members) {
+        let m: ref MiMember = vec_get::<MiMember>(members,i);
+        mi_mark(inout s.overlap,m.name);
+        let raw: MiRaw = mi_raw_of(doc,m.id,kind);
+        let entry: McpEntry = mi_read_entry(kind,m.name,path,move raw,base,platform);
+        mi_entry(inout s.entries,move entry);
+      }
+    }
+  }
+}
+
+// Read the other tools' files. With ask.import, the Claude entries come first and every server is parsed into s.
+pub fn mcp_scan_files(inout s: McpScan, flag: Stop, ask: McpScanAsk) -> Vec<McpFileRow> ! fs, alloc {
+  s.platform = ask.platform;
+  if ask.import {
+    let win: bool = ask.platform == 2;
+    let mut slash: [u8] = mi_bytes(ask.folder);
+    let n: i64 = len(slash);
+    for i in 0..n invariant len(slash) == n { if slash[i] == 92 { slash[i] = 47; } }
+    let project: String = lossy(slash);
+    let tables: ServerTables = mcp_tables(ask.claude_file,ask.folder,project);
+    mi_claude(tables.user,"claude-user",ask.claude_file,ask.folder,ask.platform,inout s);
+    mi_claude(tables.project,"claude-project",ask.claude_file,ask.folder,ask.platform,inout s);
+    let shared: ServerTables = mcp_tables(ask.shared_file,"","");
+    let user: [u8] = mi_bytes(shared.user);
+    let parsed: crate::json::JsonParse = crate::parse::parse_json(user);
+    match parsed {
+      crate::json::JsonParse::Failed(error) => {}
+      crate::json::JsonParse::Parsed(doc) => {
+        let members: Vec<MiMember> = mi_members(doc,0);
+        for i in 0..len(members) { mi_mark(inout s.overlap,vec_get::<MiMember>(members,i).name); }
+      }
+    }
+    let codex: Vec<String> = codex_file_names(ask.codex_config);
+    for i in 0..len(codex) { mi_mark(inout s.overlap,vec_get::<String>(codex,i)); }
+  }
+  let rows: Vec<McpFileRow> = mi_read_sources(ask,inout s.entries);
+  return move rows;
+}
+
+// ---- Codex list ----
+
+// Set the named values to empty, keeping their places. New names go last.
+fn mi_pair_blank(inout list: Vec<McpPair>, names: Vec<String>) -> () ! alloc {
+  let mut wanted: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(names) { mi_mark(inout wanted,vec_get::<String>(names,i)); }
+  let mut have: HashMap<String,bool> = map_new::<String,bool>();
+  let mut out: Vec<McpPair> = vec_new::<McpPair>();
+  for i in 0..len(list) {
+    let item: ref McpPair = vec_get::<McpPair>(list,i);
+    mi_mark(inout have,item.name);
+    let mut kept: String = string_new();
+    if !map_contains::<String,bool>(wanted,item.name) { kept = string_from(item.value); }
+    mi_pair(inout out,McpPair { name: string_from(item.name), value: move kept });
+  }
+  for i in 0..len(names) {
+    let name: String = string_from(vec_get::<String>(names,i));
+    // A plain JS object never stored this name.
+    if name == "__proto__" || map_contains::<String,bool>(have,name) { continue; }
+    mi_mark(inout have,name);
+    mi_pair(inout out,McpPair { name: move name, value: string_new() });
+  }
+  list = move out;
+}
+
+fn mi_pair_index_order(a: McpPair, b: McpPair) -> i64 {
+  let x: i64 = mi_index(a.name);
+  let y: i64 = mi_index(b.name);
+  return if x < y { -1 } else if x > y { 1 } else { 0 };
+}
+
+// Array index names first, as in an object. The sort is stable, so other names keep their places.
+fn mi_object_order(inout list: Vec<McpPair>) -> () ! alloc { vec_sort_by::<McpPair>(inout list,mi_pair_index_order); }
+
+// One `codex mcp list --json` entry.
+fn mi_codex_entry(doc: crate::json::JsonDocument, id: i64, name: str, platform: i64) -> McpEntry ! fs, alloc
+  requires crate::json::doc_members(doc)
+{
+  let transport: i64 = mi_field(doc,id,"transport");
+  if mi_kind(doc,transport) != 6 { return mi_read_entry("codex-user",name,"",mi_empty_raw(),"",platform); }
+  let mut raw: MiRaw = mi_empty_raw();
+  raw.object = true;
+  raw.deny = string_eq(mi_text(doc,id,"defaultPolicy"),"deny");
+  raw.origin_off = mi_kind(doc,mi_field(doc,id,"enabled")) == 1;
+  let mut emptied: Vec<String> = vec_new::<String>();
+  let kind: i64 = mi_field(doc,transport,"type");
+  let typed: String = mi_string(doc,kind);
+  if string_eq(typed,"streamable_http") {
+    raw.kind_text = string_from("http");
+    raw.url = mi_text(doc,transport,"url");
+    let headers: i64 = mi_field(doc,transport,"http_headers");
+    raw.headers = mi_scalar_map(doc,headers);
+    let from_env: i64 = mi_field(doc,transport,"env_http_headers");
+    if mi_kind(doc,from_env) == 6 {
+      let members: Vec<MiMember> = mi_members(doc,from_env);
+      for i in 0..len(members) {
+        let header: ref MiMember = vec_get::<MiMember>(members,i);
+        mi_push(inout emptied,string_from(header.name));
+      }
+    }
+    if len(mi_text(doc,transport,"bearer_token_env_var")) > 0 {
+      mi_push(inout emptied,string_from("Authorization"));
+    }
+    mi_pair_blank(inout raw.headers,emptied);
+    mi_object_order(inout raw.headers);
+  } else if string_eq(typed,"stdio") {
+    raw.kind_text = string_from("stdio");
+    raw.command = mi_text(doc,transport,"command");
+    let args: Vec<i64> = mi_elements(doc,mi_field(doc,transport,"args"));
+    for i in 0..len(args) {
+      let mut ok: bool = false;
+      let value: String = mi_scalar(doc,vec_get::<i64>(args,i),inout ok);
+      if ok { mi_push(inout raw.args,move value); }
+    }
+    raw.cwd = mi_text(doc,transport,"cwd");
+    raw.env = mi_scalar_map(doc,mi_field(doc,transport,"env"));
+    let vars: Vec<i64> = mi_elements(doc,mi_field(doc,transport,"env_vars"));
+    for i in 0..len(vars) {
+      let item: i64 = vec_get::<i64>(vars,i);
+      if mi_kind(doc,item) != 4 { continue; }
+      let variable: String = mi_string(doc,item);
+      mi_push(inout emptied,move variable);
+    }
+    mi_pair_blank(inout raw.env,emptied);
+    mi_object_order(inout raw.env);
+  } else {
+    let mut low: String = string_from("other");
+    if len(typed) > 0 { low = typed.to_lowercase(); }
+    raw.kind_text = move low;
+  }
+  raw.mode = string_from(raw.kind_text);
+  let mut e: McpEntry = mi_read_entry("codex-user",name,"",move raw,"",platform);
+  let helper: i64 = mi_field(doc,transport,"http_headers_helper");
+  if len(mi_string(doc,helper)) > 0 || mi_kind(doc,helper) == 6 || len(mi_text(doc,id,"http_headers_helper")) > 0 { mi_add(inout e.reconnect,"helper"); }
+  let status: String = mi_text(doc,id,"auth_status");
+  let low: String = status.to_lowercase();
+  let mut letters: [u8] = alloc(0,0);
+  let b: [u8] = mi_bytes(low);
+  for i in 0..len(b) { if 97 <= b[i] && b[i] <= 122 { mi_byte(inout letters,b[i]); } }
+  let judged: String = lossy(letters);
+  if e.transport == 1 && (string_eq(judged,"oauth") || string_eq(judged,"notloggedin")) {
+    mi_add(inout e.reconnect,"oauth");
+    e.has_auth = true;
+    mi_drop_authorization(inout e.headers);
+    let mut notes: Vec<String> = vec_new::<String>();
+    for i in 0..len(e.notes) {
+      let note: String = string_from(vec_get::<String>(e.notes,i));
+      if !string_eq(note,"login-unknown") { mi_push(inout notes,string_from(note)); }
+    }
+    e.notes = move notes;
+  }
+  let mut blank: Vec<String> = mi_copy(e.blank);
+  for i in 0..len(emptied) { mi_push(inout blank,string_from(vec_get::<String>(emptied,i))); }
+  e.blank = mi_kept(blank,e.env,e.headers);
+  return move e;
+}
+
+// Add the entries of the Codex list output: 0 read, 1 not JSON, 2 not an array.
+pub fn mcp_scan_codex(inout s: McpScan, flag: Stop, output: str) -> i64 ! fs, alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(output));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 1; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if mi_kind(doc,0) != 5 { return 2; }
+      let items: Vec<i64> = mi_elements(doc,0);
+      for i in 0..len(items) {
+        let item: i64 = vec_get::<i64>(items,i);
+        if mi_kind(doc,item) != 6 { continue; }
+        let name: String = mi_text(doc,item,"name");
+        if len(name) == 0 { continue; }
+        let entry: McpEntry = mi_codex_entry(doc,item,name,s.platform);
+        mi_entry(inout s.entries,move entry);
+      }
+      return 0;
+    }
+  }
+}
+
+// The arguments of each entry in order, for the caller's check against the keys the app holds.
+pub fn mcp_scan_args(inout s: McpScan) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(s.entries) {
+    let e: ref McpEntry = vec_get::<McpEntry>(s.entries,i);
+    for k in 0..len(e.args) { mi_push(inout out,string_from(vec_get::<String>(e.args,k))); }
+  }
+  return move out;
+}
+
+// ---- Candidates ----
+
+fn mi_control(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 32 || c == 127 { return true; }
+    if c == 194 && i+1 < len(b) && b[i+1] >= 128 && b[i+1] <= 159 { return true; }
+    if c == 226 && i+2 < len(b) && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return true; }
+  }
+  return false;
+}
+
+fn mi_part(href: str, a: i64, b: i64) -> String ! alloc {
+  let bytes: ref [u8] = str_bytes(href);
+  if a < 0 || b < a || b > len(bytes) { return string_new(); }
+  return lossy(subview(bytes,a,b));
+}
+
+fn mi_web_scheme(scheme: str) -> bool { return string_eq(scheme,"http") || string_eq(scheme,"https"); }
+
+// Why an address cannot be saved: 0 it can, 1 empty, too long or with control characters, 2 not an address,
+// 3 not http or https, 4 credentials, a query or a fragment. Saving by hand and importing share this rule.
+pub fn mcp_url_problem(url: str) -> i64 ! alloc {
+  if len(url) == 0 || mi_units(url) > 2048 || mi_control(url) { return 1; }
+  let Some(u) = mi_url_parse(url) else { return 2; };
+  let scheme: String = mi_part(u.href,0,u.scheme_end);
+  if !mi_web_scheme(scheme) { return 3; }
+  if u.user_end > u.user_start { return 4; }
+  if 0 <= u.user_end && u.user_end < u.host_start && u.host_start-u.user_end > 2 && mi_starts(mi_bytes(u.href),u.user_end,":") { return 4; }
+  if mi_has(url,"?") || mi_has(url,"#") { return 4; }
+  return 0;
+}
+
+// An address shown for an unavailable import: without query, fragment and credentials.
+fn mi_shown_url(url: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(url);
+  let mut end: i64 = len(b);
+  for i in 0..len(b) { if b[i] == 63 || b[i] == 35 { end = i; break; } }
+  if end < 0 || end > len(b) { end = len(b); }
+  let cut: String = lossy(subview(b,0,end));
+  if let Some(u) = mi_url_parse(cut) {
+    let scheme: String = mi_part(u.href,0,u.scheme_end);
+    let mut out: [u8] = alloc(0,0);
+    if mi_web_scheme(scheme) || string_eq(scheme,"ws") || string_eq(scheme,"wss") || string_eq(scheme,"ftp") {
+      mi_put(inout out,scheme);
+      mi_put(inout out,"://");
+      let host: String = mi_part(u.href,u.host_start,u.path_start);
+      mi_put(inout out,host);
+    } else if string_eq(scheme,"blob") {
+      let inner: String = mi_part(u.href,u.path_start,u.path_end);
+      let mut origin: String = string_from("null");
+      if let Some(v) = mi_url_parse(inner) {
+        let inside: String = mi_part(v.href,0,v.scheme_end);
+        if mi_web_scheme(inside) {
+          let mut joined: [u8] = alloc(0,0);
+          mi_put(inout joined,inside);
+          mi_put(inout joined,"://");
+          let host: String = mi_part(v.href,v.host_start,v.path_start);
+          mi_put(inout joined,host);
+          origin = lossy(joined);
+        }
+      }
+      mi_put(inout out,origin);
+    } else { mi_put(inout out,"null"); }
+    let path: String = mi_part(u.href,u.path_start,u.path_end);
+    mi_put(inout out,path);
+    return lossy(out);
+  }
+  let c: [u8] = mi_bytes(cut);
+  let mut at: i64 = -1;
+  for i in 0..len(c) { if c[i] == 64 { at = i; } }
+  if at < 0 || at >= len(c) { return move cut; }
+  let mut out: [u8] = alloc(0,0);
+  if len(c) > 0 && drive_letter(c[0]) {
+    let mut k: i64 = 1;
+    while k < len(c) && (drive_letter(c[k]) || (48 <= c[k] && c[k] <= 57) || c[k] == 43 || c[k] == 45 || c[k] == 46)
+      invariant 1 <= k && k <= len(c) decreases len(c)-k { k = k+1; }
+    if mi_starts(c,k,"://") { for i in 0..k+3 { if i < len(c) { mi_byte(inout out,c[i]); } } }
+  }
+  for i in at+1..len(c) { mi_byte(inout out,c[i]); }
+  return lossy(out);
+}
+
+fn mi_json_list(inout out: [u8], list: Vec<String>) -> () ! alloc {
+  mi_byte(inout out,91);
+  for i in 0..len(list) {
+    if i > 0 { mi_byte(inout out,44); }
+    mi_quote(inout out,vec_get::<String>(list,i));
+  }
+  mi_byte(inout out,93);
+}
+
+fn mi_json_names(inout out: [u8], list: Vec<McpPair>) -> () ! alloc {
+  mi_byte(inout out,91);
+  for i in 0..len(list) {
+    if i > 0 { mi_byte(inout out,44); }
+    let item: ref McpPair = vec_get::<McpPair>(list,i);
+    mi_quote(inout out,item.name);
+  }
+  mi_byte(inout out,93);
+}
+
+fn mi_json_pairs(inout out: [u8], list: Vec<McpPair>) -> () ! alloc {
+  mi_byte(inout out,123);
+  for i in 0..len(list) {
+    if i > 0 { mi_byte(inout out,44); }
+    let item: ref McpPair = vec_get::<McpPair>(list,i);
+    mi_quote(inout out,item.name);
+    mi_byte(inout out,58);
+    mi_quote(inout out,item.value);
+  }
+  mi_byte(inout out,125);
+}
+
+// The transport as JSON.stringify writes it. url overrides the address of an HTTP transport.
+fn mi_json_transport(inout out: [u8], e: McpEntry, url: str) -> () ! alloc {
+  if e.transport == 1 {
+    mi_put(inout out,"{\"kind\":\"http\",\"url\":");
+    mi_quote(inout out,url);
+  } else {
+    mi_put(inout out,"{\"kind\":\"stdio\",\"command\":");
+    mi_quote(inout out,e.command);
+    mi_put(inout out,",\"args\":");
+    mi_json_list(inout out,e.args);
+    if len(e.cwd) > 0 {
+      mi_put(inout out,",\"cwd\":");
+      mi_quote(inout out,e.cwd);
+    }
+  }
+  mi_byte(inout out,125);
+}
+
+fn mi_json_auth(inout out: [u8], e: McpEntry) -> () ! alloc {
+  mi_byte(inout out,123);
+  if len(e.client_id) > 0 {
+    mi_put(inout out,"\"clientId\":");
+    mi_quote(inout out,e.client_id);
+  }
+  if len(e.scopes) > 0 {
+    if len(e.client_id) > 0 { mi_byte(inout out,44); }
+    mi_put(inout out,"\"scopes\":");
+    mi_json_list(inout out,e.scopes);
+  }
+  mi_byte(inout out,125);
+}
+
+// The first 16 hex digits of SHA-256 over the salt and the values that make one candidate.
+fn mi_stamp(e: McpEntry, salt: [u8]) -> String ! alloc {
+  let mut data: [u8] = alloc(0,0);
+  mi_byte(inout data,91);
+  mi_json_transport(inout data,e,e.url);
+  mi_byte(inout data,44);
+  mi_json_pairs(inout data,e.env);
+  mi_byte(inout data,44);
+  mi_json_pairs(inout data,e.headers);
+  mi_byte(inout data,44);
+  if e.has_auth { mi_json_auth(inout data,e); } else { mi_put(inout data,"null"); }
+  mi_byte(inout data,44);
+  if len(e.secret) > 0 { mi_quote(inout data,e.secret); } else { mi_put(inout data,"null"); }
+  mi_byte(inout data,44);
+  mi_json_list(inout data,e.reconnect);
+  mi_byte(inout data,44);
+  mi_json_list(inout data,e.blank);
+  mi_byte(inout data,44);
+  mi_quote(inout data,if e.deny { "deny" } else { "ask" });
+  mi_byte(inout data,93);
+  let mut hash: Sha256 = sha256_begin();
+  sha256_update(inout hash,salt);
+  sha256_update(inout hash,data);
+  let digest: [u8] = sha256_finish(move hash);
+  return hex_text(subview(digest,0,8));
+}
+
+// Base of an engine name from a label, empty when a random one would be made.
+pub fn mcp_slug_base(label: str) -> String ! alloc {
+  let low: String = label.to_lowercase();
+  let b: [u8] = mi_bytes(low);
+  let mut out: [u8] = alloc(0,0);
+  let mut gap: bool = false;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if (97 <= c && c <= 122) || (48 <= c && c <= 57) {
+      if gap && len(out) > 0 { mi_byte(inout out,95); }
+      gap = false;
+      mi_byte(inout out,c);
+    } else { gap = true; }
+  }
+  let mut n: i64 = if len(out) > 24 { 24 } else { len(out) };
+  while n > 0 invariant 0 <= n && n <= len(out) decreases n {
+    if out[n-1] != 95 { break; }
+    n = n-1;
+  }
+  let text: String = lossy(subview(out,0,n));
+  if string_eq(text,"app") { return string_new(); }
+  return move text;
+}
+
+// label.slice(0, limit) without a trailing high surrogate.
+fn mi_label(name: str, limit: i64) -> String ! alloc
+  requires 0 <= limit && limit <= 1000000
+{
+  let b: ref [u8] = str_bytes(name);
+  let mut units: i64 = 0;
+  let mut end: i64 = 0;
+  for i in 0..len(b) invariant 0 <= end && end <= len(b) && 0 <= units && units <= limit {
+    let c: i64 = b[i];
+    if c >= 128 && c < 192 { continue; }
+    let width: i64 = if c >= 240 { 2 } else { 1 };
+    if units+width > limit { break; }
+    units = units+width;
+    let size: i64 = if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 };
+    end = if size <= len(b)-i { i+size } else { len(b) };
+  }
+  return lossy(subview(b,0,end));
+}
+
+pub struct McpKnown { label: String, transport: String, kind: String, name: String, path: String }
+
+fn mi_own(known: McpKnown, e: McpEntry) -> bool {
+  return string_eq(known.kind,e.kind) && string_eq(known.name,e.name) && string_eq(known.path,e.path);
+}
+
+// Every candidate with the values an import saves, as {"entries":[...]}. keyed marks arguments that hold a key, in the
+// order of mcp_scan_args.
+pub fn mcp_scan_finish(inout s: McpScan, keyed: Vec<bool>, servers: Vec<McpKnown>, label_limit: i64, salt: [u8]) -> String ! alloc {
+  let limit: i64 = if 0 <= label_limit && label_limit <= 1000000 { label_limit } else { 0 };
+  let mut out: [u8] = alloc(0,0);
+  mi_put(inout out,"{\"entries\":[");
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  let mut by_transport: HashMap<String,i64> = map_new::<String,i64>();
+  let mut next_same: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(servers) {
+    let known: ref McpKnown = vec_get::<McpKnown>(servers,i);
+    let mut head: i64 = -1;
+    if let Some(n) = map_get::<String,i64>(by_transport,known.transport) { head = n; }
+    mi_int(inout next_same,head);
+    mi_note(inout by_transport,known.transport,i);
+  }
+  let mut at: i64 = 0;
+  let mut first: bool = true;
+  for i in 0..len(s.entries) {
+    let e: ref McpEntry = vec_get::<McpEntry>(s.entries,i);
+    let mut arg_key: bool = false;
+    for k in 0..len(e.args) {
+      if 0 <= at && at < len(keyed) { if vec_get::<bool>(keyed,at) { arg_key = true; } }
+      if at < len(keyed) { at = at+1; }
+    }
+    let mut refused: String = string_from(e.refused);
+    if len(refused) == 0 && e.transport == 1 && mcp_url_problem(e.url) != 0 { refused = string_from("url"); }
+    let mut notes: Vec<String> = vec_new::<String>();
+    if len(refused) == 0 {
+      let mut add: bool = arg_key && e.transport == 2 && !mi_list_has(e.notes,"arg-secret");
+      for k in 0..len(e.notes) {
+        let note: String = string_from(vec_get::<String>(e.notes,k));
+        if add && !string_eq(note,"transport-unknown") { mi_add(inout notes,"arg-secret"); add = false; }
+        mi_add(inout notes,note);
+      }
+      if add { mi_add(inout notes,"arg-secret"); }
+    }
+    let mut key: [u8] = alloc(0,0);
+    mi_put(inout key,e.kind);
+    mi_byte(inout key,58);
+    mi_put(inout key,e.path);
+    mi_byte(inout key,58);
+    mi_put(inout key,e.name);
+    mi_byte(inout key,58);
+    let stamp: String = mi_stamp(e,salt);
+    mi_put(inout key,stamp);
+    let id: String = lossy(key);
+    if map_contains::<String,bool>(seen,id) { continue; }
+    mi_mark(inout seen,id);
+    if e.transport != 0 {
+      let mut shape: [u8] = alloc(0,0);
+      mi_json_transport(inout shape,e,e.url);
+      let signature: String = lossy(shape);
+      let mut k: i64 = -1;
+      if let Some(n) = map_get::<String,i64>(by_transport,signature) { if 0 <= n && n < len(servers) { k = n; } }
+      while 0 <= k && k < len(servers) invariant -1 <= k && k < len(servers) decreases k+1 {
+        if !mi_own(vec_get::<McpKnown>(servers,k),e) { mi_add(inout notes,"same-server"); break; }
+        let prior: i64 = if k < len(next_same) { vec_get::<i64>(next_same,k) } else { -1 };
+        k = if -1 <= prior && prior < k { prior } else { -1 };
+      }
+    }
+    let mut taken: bool = false;
+    let mut same_label: bool = false;
+    let label: String = mi_label(e.name,limit);
+    for k in 0..len(servers) {
+      let known: ref McpKnown = vec_get::<McpKnown>(servers,k);
+      if mi_own(known,e) { taken = true; }
+      if string_eq(known.label,label) { same_label = true; }
+    }
+    let base: String = mcp_slug_base(e.name);
+    let mut overlap: bool = false;
+    let mut wanted: [u8] = alloc(0,0);
+    if len(base) > 0 {
+      mi_put(inout wanted,"lair_");
+      mi_put(inout wanted,base);
+    }
+    let engine_name: String = lossy(wanted);
+    if len(base) > 0 { overlap = map_contains::<String,bool>(s.overlap,engine_name); }
+    if !first { mi_byte(inout out,44); }
+    first = false;
+    mi_put(inout out,"{\"key\":");
+    mi_quote(inout out,id);
+    mi_put(inout out,",\"source\":{\"kind\":");
+    mi_quote(inout out,e.kind);
+    mi_put(inout out,",\"name\":");
+    mi_quote(inout out,e.name);
+    if len(e.path) > 0 {
+      mi_put(inout out,",\"path\":");
+      mi_quote(inout out,e.path);
+    }
+    mi_put(inout out,"},\"transport\":");
+    if len(refused) > 0 && e.transport == 1 {
+      let shown: String = mi_shown_url(e.url);
+      mi_json_transport(inout out,e,shown);
+    } else { mi_json_transport(inout out,e,e.url); }
+    mi_put(inout out,",\"envNames\":");
+    mi_json_names(inout out,e.env);
+    mi_put(inout out,",\"headerNames\":");
+    mi_json_names(inout out,e.headers);
+    if len(refused) > 0 {
+      mi_put(inout out,",\"refused\":");
+      mi_quote(inout out,refused);
+    }
+    if len(e.reconnect) > 0 {
+      mi_put(inout out,",\"reconnect\":");
+      mi_json_list(inout out,e.reconnect);
+    }
+    if len(notes) > 0 {
+      mi_put(inout out,",\"notes\":");
+      mi_json_list(inout out,notes);
+    }
+    if taken { mi_put(inout out,",\"imported\":true"); }
+    if overlap {
+      mi_put(inout out,",\"overlap\":");
+      mi_quote(inout out,engine_name);
+    }
+    if !taken && same_label { mi_put(inout out,",\"labelTaken\":true"); }
+    mi_put(inout out,",\"defaultPolicy\":");
+    if e.deny { mi_put(inout out,"\"deny\""); } else { mi_put(inout out,"\"ask\""); }
+    mi_put(inout out,",\"env\":");
+    mi_json_pairs(inout out,e.env);
+    mi_put(inout out,",\"headers\":");
+    mi_json_pairs(inout out,e.headers);
+    mi_put(inout out,",\"blank\":");
+    mi_json_list(inout out,e.blank);
+    if e.has_auth {
+      mi_put(inout out,",\"auth\":");
+      mi_json_auth(inout out,e);
+    }
+    if len(e.secret) > 0 {
+      mi_put(inout out,",\"clientSecret\":");
+      mi_quote(inout out,e.secret);
+    }
+    mi_byte(inout out,125);
+  }
+  mi_put(inout out,"]}");
+  // The state outlives this call until it is collected; drop the entries now.
+  s.entries = vec_new::<McpEntry>();
+  return lossy(out);
+}

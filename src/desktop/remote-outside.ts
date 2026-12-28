@@ -16,6 +16,9 @@ export function remoteOutside(enabled: () => boolean) {
     if (!enabled()) throw refusal();
   }
 
+  /** Tells the backend to answer as for a caller that may not see outside the workspace. */
+  const limit = (): { insideOnly?: true } => enabled() ? {} : { insideOnly: true };
+
   /**
    * Filter remote AI instruction calls (lair:common-rules). Backend common-rules handles computation and persistence. When disabled,
    * clear text, marked, outside and fileText for user-level and outsideFolder instructions such as home CLAUDE.md and flag them withheld.
@@ -44,7 +47,7 @@ export function remoteOutside(enabled: () => boolean) {
     return { ...view, preview: { ...preview, text, sources: preview.sources.map(source => hidden(source) ? withheld(source) : source) } };
   }
 
-  return { gate, commonRules };
+  return { gate, limit, commonRules };
 }
 
 function withheld({ fileText: _file, marked: _marked, outside: _outside, ...source }: InstructionFile): InstructionFile {

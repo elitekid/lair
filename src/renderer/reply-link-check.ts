@@ -3,6 +3,9 @@
 import { hostFeaturesKnown, hostSupports, onHostFeaturesChange } from './host-features.js';
 import { GUEST_FEATURE_REPLY_PATH_CHECK } from '../remote/shared.js';
 import { REPLY_PATH_CHECK_MAX, type ReplyPathState } from '../shared/requests/reply-paths.js';
+import type { WireText } from '../shared/i18n/wire.js';
+import { wireLocal } from '../shared/i18n/wire.js';
+import { appendWithReplyPaths, replyPathLink } from './reply-paths.js';
 
 export interface ReplyLink { path: string; sessionId: string; turnId: string; delegationId?: string }
 
@@ -21,7 +24,7 @@ const RECHECK_MS = 5000;
 const CACHE_LIMIT = 4000;
 const RETRIES = 3;
 
-const known = new Map<string, { state: ReplyPathState; at: number }>();
+const known = new Map<string, { state: ReplyPathState; reason?: WireText; at: number }>();
 const waiting = new Map<string, { link: ReplyLink; anchors: Set<HTMLElement>; sent: boolean; failures: number }>();
 let scheduled: ReturnType<typeof setTimeout> | undefined;
 /** Links drawn while their answer was still fresh, asked about once it is old. A finished reply is often drawn right after the progress note. */
@@ -29,15 +32,40 @@ const later = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
 
 const keyOf = (link: ReplyLink): string => JSON.stringify([link.sessionId, link.turnId, link.delegationId ?? '', link.path]);
 
-function paint(anchor: HTMLElement, state: ReplyPathState): void {
+function paint(anchor: HTMLElement, state: ReplyPathState, reason?: WireText): void {
   const open = state !== false;
+  const why = !open && reason ? wireLocal(reason, '') : '';
+  if (why) anchor.dataset.pathReason = why;
+  else delete anchor.dataset.pathReason;
+  anchor.title = why || anchor.dataset.replyPath || '';
   anchor.dataset.pathState = open ? 'ok' : 'none';
   if (state === 'folder') anchor.dataset.pathKind = 'folder';
   else delete anchor.dataset.pathKind;
   if (Array.isArray(state)) anchor.dataset.pathForms = JSON.stringify(state);
   else delete anchor.dataset.pathForms;
-  if (open) anchor.removeAttribute('tabindex');
+  // A link that says why it does not open stays reachable, so the keyboard can ask it too.
+  if (open || why) anchor.removeAttribute('tabindex');
   else anchor.tabIndex = -1;
+}
+
+/** May a longer reading be a wrong guess? Its short reading then replaces it. A refusal such as a sensitive file proves the longer one is there. */
+const unproven = (reason?: WireText): boolean => !reason || reason.key === 'wireExtra.files.replyPathMissing';
+
+/** Why a drawn path does not open, or nothing. */
+export const blockedReason = (anchor: Element): string => (anchor as HTMLElement).dataset.pathReason ?? '';
+
+/** Redraw a link as the shorter path that opens and leave the rest of the written text after it. */
+function shorten(anchor: HTMLElement): void {
+  const short = anchor.dataset.replyShort;
+  const written = anchor.textContent ?? '';
+  if (!short || !written.startsWith(short)) return;
+  delete anchor.dataset.replyShort;
+  anchor.dataset.replyPath = short;
+  anchor.replaceChildren(...replyPathLink(short, short, true).childNodes);
+  const rest = document.createDocumentFragment();
+  appendWithReplyPaths(rest, written.slice(short.length));
+  anchor.after(rest);
+  visit(anchor);
 }
 
 /** The written paths a confirmed link opens. Several for a group such as docs/{ko,en}.md, none until confirmed. */
@@ -55,8 +83,12 @@ function visit(anchor: HTMLElement): void {
   if (!link) return;
   const key = keyOf(link);
   const cached = known.get(key);
+  const short = anchor.dataset.replyShort;
+  const guess = short !== undefined && cached?.state === false && unproven(cached.reason);
+  // A redraw splits at once while the answer is fresh. An old one asks about the longer reading again.
+  if (guess && Date.now() - cached.at < RECHECK_MS && known.has(keyOf({ ...link, path: short }))) { shorten(anchor); return; }
   if (cached) {
-    paint(anchor, cached.state);
+    paint(anchor, cached.state, guess ? undefined : cached.reason);
     if (cached.state !== false) return;
     const wait = cached.at + RECHECK_MS - Date.now();
     if (wait > 0) {
@@ -77,23 +109,30 @@ function schedule(delay = 0): void {
   scheduled = setTimeout(() => { scheduled = undefined; send(); }, delay);
 }
 
-function settle(key: string, state: ReplyPathState): void {
+function remember(key: string, state: ReplyPathState, reason?: WireText): void {
+  known.delete(key);
+  known.set(key, { state, reason, at: Date.now() });
+  if (known.size > CACHE_LIMIT) known.delete(known.keys().next().value as string);
+}
+
+function settle(key: string, state: ReplyPathState, reason?: WireText): void {
   const entry = waiting.get(key);
   waiting.delete(key);
-  known.delete(key);
-  known.set(key, { state, at: Date.now() });
-  if (known.size > CACHE_LIMIT) known.delete(known.keys().next().value as string);
+  remember(key, state, reason);
   // A redrawn anchor may now belong to another request.
   for (const anchor of entry?.anchors ?? []) {
     const link = replyLinkOf(anchor);
-    if (link && keyOf(link) === key) paint(anchor, state);
+    if (!link || keyOf(link) !== key) continue;
+    if (state === false && anchor.dataset.replyShort && unproven(reason)) shorten(anchor);
+    else paint(anchor, state, reason);
   }
 }
 
 function send(): void {
   if (window.lair.remote.mode !== 'local' && !hostFeaturesKnown()) return;
   if (hostCannotCheck()) {
-    for (const key of [...waiting.keys()]) settle(key, true);
+    // That host cannot say what opens, so a guessed longer reading falls back to its short one and a lone word stays text.
+    for (const [key, entry] of [...waiting]) settle(key, /[\\/.]/.test(entry.link.path) && ![...entry.anchors].some(anchor => anchor.dataset.replyShort));
     return;
   }
   const bySession = new Map<string, string[]>();
@@ -115,8 +154,8 @@ async function ask(sessionId: string, keys: string[]): Promise<void> {
     return { turnId, path, ...(delegationId ? { delegationId } : {}) };
   });
   try {
-    const { states } = await window.lair.request({ kind: 'reply-paths-check', sessionId, items });
-    keys.forEach((key, index) => settle(key, states[index] ?? false));
+    const { states, reasons } = await window.lair.request({ kind: 'reply-paths-check', sessionId, items });
+    keys.forEach((key, index) => settle(key, states[index] ?? false, reasons?.[index] ?? undefined));
   } catch {
     // Busy or reconnecting. The links stay plain text and are asked about again a few times.
     let retry = 0;

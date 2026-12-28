@@ -15,7 +15,7 @@ import type {
 import { importSources, type ImportSourceDeps, qwenGlobalDir } from '../engine-import';
 import { readRuleChunkAt, TEXT_LIMIT } from '../files';
 import { claudeUserFile, codexTableNames } from '../mcp-registry';
-import { opencodeConfigDir, readMcpSourceFiles } from '../mcp-import-sources';
+import { opencodeConfigDir, readMcpSourceFiles, type McpSourceFile } from '../mcp-import-sources';
 import { withinPath } from '../path-compare';
 import { sensitiveKeys, sensitivePath } from '../sensitive-paths';
 import { customSkillOffAt, skillsOffFor } from '../skills-off';
@@ -64,9 +64,6 @@ export interface CheckupRulesFacts {
   codexAbove: number;
 }
 
-/** One other-tool MCP file result from readMcpSourceFiles. */
-type McpSourceFile = Awaited<ReturnType<typeof readMcpSourceFiles>>[number];
-
 /** Server names per row. */
 const MCP_NAMES_LIMIT = 8;
 
@@ -95,7 +92,6 @@ const extReaders = EXT_LOCATIONS.flatMap((loc, index) => Object.entries(loc.read
   loc: index, engine, state: reader.state, why: reader.why ?? '', hasParent: !!reader.parent, parentState: reader.parent?.state ?? '', parentWhy: reader.parent?.why ?? '',
 })));
 
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keyOf = (path: string): string => createHash('sha256').update(path).digest('hex').slice(0, 32);
 
 /** List up to 30 .md files in a rule folder through depth 3. Skip linked directories. */
@@ -203,8 +199,7 @@ export function createWorkCheckup(deps: WorkCheckupDeps) {
     const live = new Map<string, boolean>();
     for (const file of mine) {
       for (const entry of file.entries) {
-        const raw = entry.raw;
-        live.set(entry.name, isRecord(raw) && raw.enabled !== false && (typeof raw.command === 'string' || typeof raw.url === 'string'));
+        live.set(entry.name, entry.live);
       }
     }
     const servers = [...live.values()].filter(Boolean).length;

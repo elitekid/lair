@@ -147,6 +147,9 @@ fn json_manifest(out: &std::path::Path, engine: &std::path::Path, names: &[&str]
 
 /// One top-level Pruv function by name, from its header to the closing brace.
 fn pruv_function(source: &str, name: &str) -> String {
+    // A shared `pub fn` is private here, so it adds no export to the module that takes it.
+    let shared = source.replace(&format!("\npub fn {name}("), &format!("\nfn {name}("));
+    let source = shared.as_str();
     let start = source.find(&format!("\nfn {name}(")).or_else(|| source.find(&format!("\npub pred fn {name}(")))
         .unwrap_or_else(|| panic!("{name} is missing from the shared Pruv source")) + 1;
     let line = start + source[start..].find('\n').unwrap();
@@ -282,8 +285,7 @@ fn generate(module: &str) {
         )).unwrap();
 
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
-        // The verifier has only async file entries and a synchronous signature
-        // check. Let pruvc own their AbortSignal listeners and worker lifetimes.
+        // Let pruvc own the file workers and their AbortSignal listeners.
         let read = |name: &str| {
             println!("cargo:rerun-if-changed={name}");
             std::fs::read_to_string(name).unwrap()
@@ -291,7 +293,8 @@ fn generate(module: &str) {
         let shared = read("shared.pruv");
         let input = out.join("assets.pruv");
         std::fs::write(&input, [
-            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv")
+            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
+            &read("cli_door.pruv")
         ].join("\n")).unwrap();
         let configure = |cmd: &mut Command| {
             for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
@@ -443,7 +446,9 @@ fn generate(module: &str) {
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["su_read", "su_commit"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["tf_sweep_packages", "tf_stage_small", "tf_hash_small", "tf_write_small"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["--napi-sync", "ssv_read_unit"])
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
                 .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))
@@ -480,8 +485,8 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../checkpoints/index.pruv");
         let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
         let taken: Vec<_> = ["resolved_posix", "path_sep", "drive_letter", "long_unc", "windows_form", "path_form", "compare_paths", "share_end", "path_root",
-            "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "mac_form", "mac_plain",
-            "mac_forms_equal", "mac_under", "device_prefix", "u16_cmp"].iter().map(|name| pruv_function(&shared, name)).collect();
+            "full_form", "windows_key", "win_keys", "win_inside", "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "mac_form", "mac_plain",
+            "mac_forms_equal", "mac_under", "device_prefix", "u16_cmp", "cw_sensitive"].iter().map(|name| pruv_function(&shared, name)).collect();
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
@@ -497,7 +502,7 @@ fn generate(module: &str) {
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();

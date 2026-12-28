@@ -131,7 +131,7 @@ const ko = defineKo({
 
   // Setup board (start-board.ts)
   'start.board.title': '시작하기',
-  'start.board.heroTitle': "쓰던 AI로 바로 시작하세요",
+  'start.board.heroTitle': "AI를 연결해 시작하세요",
   'start.board.heroLicense': "Lair는 무료 오픈소스(Apache-2.0)입니다",
   'start.board.heroTerms': "이용약관",
   'start.board.heroPrivacy': "개인정보 처리방침",
@@ -529,7 +529,7 @@ const en = defineEn(ko, {
 
   // ---- Setup board (start-board.ts) ----
   'start.board.title': 'Get started',
-  'start.board.heroTitle': "Start with the AI you already use",
+  'start.board.heroTitle': "Connect an AI to get started",
   'start.board.heroLicense': "Lair is free and open source (Apache-2.0)",
   'start.board.heroTerms': "Terms of Use",
   'start.board.heroPrivacy': "Privacy Policy",

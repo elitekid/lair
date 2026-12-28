@@ -649,7 +649,7 @@ function pathCardDetails(args: Record<string, unknown>, action: string): CardPar
       part('resultFile', sourceTarget.resultPath);
       part('generatedImage', sourceTarget.generatedPath);
       part('replyImage', sourceTarget.replyImage);
-      part('replyFile', sourceTarget.replyPath);
+      part('replyFile', Array.isArray(sourceTarget.entries) ? [sourceTarget.replyPath, ...sourceTarget.entries].join('/') : sourceTarget.replyPath);
       part('projectSource', sourceTarget.sourceId);
       part('attachmentId', sourceTarget.attachmentId);
       part('conversation', sourceTarget.sessionId);

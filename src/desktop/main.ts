@@ -206,7 +206,7 @@ function picked(origin: Origin, path: string, purpose: PickPurpose): boolean {
 }
 
 /** remote-outside.ts scopes remote access outside the workspace by rejecting file opens and filtering raw AI instructions. */
-const { gate: remoteOutsideGate, commonRules: remoteCommonRules } = remoteOutside(() => remoteHost?.outsideFilesEnabled === true);
+const { gate: remoteOutsideGate, limit: remoteLimit, commonRules: remoteCommonRules } = remoteOutside(() => remoteHost?.outsideFilesEnabled === true);
 
 const appBuild = appBuildInfo.build;
 /**
@@ -338,7 +338,7 @@ function openLogFolder(): void { openLogFolderIn(dataDirectory); }
 
 /** Backend options for remote origins include temporary chat visibility when allowed. Return undefined for window requests. */
 const remoteOptions = (origin: Origin, remoteBeforePost?: () => void): CallBackendOptions | undefined => origin.kind === 'remote'
-  ? { ...(remoteBeforePost ? { remoteBeforePost } : {}), remote: true, ...(origin.tempVisible ? { tempVisible: true as const } : {}) } : undefined;
+  ? { ...(remoteBeforePost ? { remoteBeforePost } : {}), remote: true, ...(origin.tempVisible ? { tempVisible: true as const } : {}), ...remoteLimit() } : undefined;
 
 function trusted(event: IpcMainInvokeEvent | IpcMainEvent): void {
   if (!windowRegistry.fromSender(event)) throw new Error(t('desktop.screen.untrusted'));
