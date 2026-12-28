@@ -61,6 +61,7 @@ interface Native {
   saProjectIdsWithMemory(db: SessionDb, args: string): StoreResult;
   saLogs(db: SessionDb, args: string): StoreResult;
   saRevision(db: SessionDb, args: string): StoreResult;
+  saRevisions(db: SessionDb, args: string): StoreResult;
   saRevisionText(db: SessionDb, args: string): StoreResult;
   saDecision(db: SessionDb, args: string): StoreResult;
   saDecisionsFor(db: SessionDb, args: string): StoreResult;

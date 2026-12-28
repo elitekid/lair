@@ -9,7 +9,7 @@ import { downloadAsset, sha256File } from './download';
 import { linkKey, readSignedFeed, pickUpdate, platformKey } from './feed';
 import type { AppBuildInfo, LinkAssetKey, UpdateAsset, UpdateInfo, UpdateJob, UpdatePlatform } from './types';
 import { locateBundle, unpackZip } from './unpack';
-import { currentSigning, verifyStaged, type CurrentSigning } from './verify';
+import { currentSigning, verifyAppImage, verifyStaged, type CurrentSigning, type VerifyResult } from './verify';
 import { realFs } from './real-fs';
 import { refreshWindowsIcons, windowsPublisher } from './windows';
 import { claimStateAsync, helperStateOf } from './owner';
@@ -60,6 +60,8 @@ export interface UpdateManagerOptions {
   platform: NodeJS.Platform;
   arch: string;
   execPath: string;
+  /** Resolved AppImage file outside the transient Linux mount. */
+  appImage?: string;
   isPackaged: boolean;
   build: AppBuildInfo;
   feedOverride?: string;
@@ -106,16 +108,18 @@ type Phase = UpdateStatus['phase'];
 const updatePhase = {"off":0,"idle":1,"checking":17,"available":51,"downloading":24,"verifying":24,"ready":21,"applying":16,"error":19} satisfies Record<Phase, number>;
 
 export function createUpdateManager(options: UpdateManagerOptions): UpdateManager {
-  const { platform, build, dataDir } = options;
+  const { platform, build, dataDir, appImage } = options;
   const feedUrl = options.feedOverride || build.updateFeed || '';
-  // Only packaged Linux .deb installations include resources/install-kind containing deb. Read once at startup and default to .tar.gz.
-  let debInstall = false;
-  if (options.isPackaged && platform === 'linux') {
-    try { debInstall = readFileSync(join(dirname(realpathSync(options.execPath)), 'resources', 'install-kind'), 'utf8').trim() === 'deb'; } catch { /* Default to .tar.gz. */ }
+  let packageKind: 'deb' | 'rpm' | undefined;
+  if (options.isPackaged && platform === 'linux' && !appImage) {
+    try {
+      const kind = readFileSync(join(dirname(realpathSync(options.execPath)), 'resources', 'install-kind'), 'utf8').trim();
+      if (kind === 'deb' || kind === 'rpm') packageKind = kind;
+    } catch { /* Default to .tar.gz. */ }
   }
-  // Asset key for in-app replacement (absent in .deb link mode) and key for feed selection.
-  const appKey: UpdatePlatform | null = debInstall ? null : platformKey(platform, options.arch);
-  const key: UpdatePlatform | LinkAssetKey | null = debInstall ? linkKey(platform, options.arch) : appKey;
+  // System packages use link mode. Only replaceable installations have an app key.
+  const appKey: UpdatePlatform | null = packageKind ? null : platformKey(platform, options.arch, appImage ? '-appimage' : '');
+  const key: UpdatePlatform | LinkAssetKey | null = packageKind ? linkKey(platform, options.arch, packageKind) : appKey;
   const settingsPath = join(dataDir, 'update-settings.json');
 
   let installPath = '';
@@ -132,9 +136,9 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   else if (startCode === '4') { disabledReason = () => t('desktopSystem.update.offPlatform'); disabledWire = wire('wireDoor.update.offPlatform'); }
   else {
     try {
-      installPath = installPathOf(options.execPath, platform);
-      // Skip write checks on root-owned .deb installs in link mode. Create the work directory for locks and results.
-      const problem = debInstall ? null : installProblem(installPath, platform);
+      installPath = appImage ?? installPathOf(options.execPath, platform);
+      // System packages only need the work directory for locks and results.
+      const problem = packageKind ? null : installProblem(installPath, platform);
       disabledReason = problem?.text;
       // Map installProblem kinds from workdir.ts to matching wire keys.
       if (problem) {
@@ -176,8 +180,8 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   // On Linux, incompatible setuid chrome-sandbox files block in-app replacement. Use link mode for that build and reassess newer ones.
   let sandboxBlocked: { release: number; build: string } | null = null;
   // Link-mode reason for the selected build. Save downloads without extraction or replacement when present.
-  const linkReason = (): 'deb' | 'sandbox' | undefined => ([undefined, 'deb', 'sandbox'] as const)[
-    Number(updateLink[Number(debInstall) * 8 + Number(!!sandboxBlocked) * 4 + Number(sandboxBlocked?.release === info?.release) * 2 +
+  const linkReason = () => ([undefined, packageKind, 'sandbox'] as const)[
+    Number(updateLink[Number(!!packageKind) * 8 + Number(!!sandboxBlocked) * 4 + Number(sandboxBlocked?.release === info?.release) * 2 +
       Number(sandboxBlocked?.build === asset?.build)])];
   // Report the downloaded link-mode file only for the selected build.
   let saved: { release: number; build: string; path: string } | null = null;
@@ -316,8 +320,8 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   };
 
   const canApply = (link: boolean): boolean => updateApply[Number(!!signingError) * 64 + Number(platform === 'darwin') * 32 +
-    Number(!!disabledReason) * 16 + Number(platform === 'win32' && key === 'win32-x64') * 8 +
-    Number(publisher !== undefined) * 4 + Number(platform === 'linux' && (key === 'linux-x64' || key === 'linux-arm64')) * 2 +
+    Number(!!disabledReason) * 16 + Number(platform === 'win32' && (key === 'win32-x64' || key === 'win32-arm64')) * 8 +
+    Number(publisher !== undefined) * 4 + Number(platform === 'linux' && !!appKey) * 2 +
     Number(link)] === '1';
 
   const status = (): UpdateStatus => {
@@ -436,9 +440,9 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
         rmSync(mark, { force: true });
       }
       const downloads = join(workDir, 'download');
-      // Download names are <job ID>.zip on macOS and Windows and <job ID>.tar.gz on Linux.
+      // Keep partial downloads for resumption and the active job's completed file.
       if (existsSync(downloads)) for (const name of readdirSync(downloads)) {
-        const ext = name.endsWith('.zip') ? '.zip' : name.endsWith('.tar.gz') ? '.tar.gz' : '';
+        const ext = ['.zip', '.tar.gz', '.AppImage'].find(suffix => name.endsWith(suffix));
         if (ext && name !== `${keepId}${ext}`) rmSync(join(downloads, name), { force: true });
       }
     } catch (error) {
@@ -719,7 +723,7 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
         onVerifying: () => setPhase('verifying'),
       });
       await mkdir(downloadsDir, { recursive: true });
-      const name = linkFileName(target.url, `lair-${targetInfo.release}${debInstall ? '.deb' : '.tar.gz'}`);
+      const name = linkFileName(target.url, `lair-${targetInfo.release}.${packageKind ?? 'tar.gz'}`);
       const path = await placeLinkFile(received, downloadsDir, name, target, controller.signal);
       received = null;
       saved = { release: targetInfo.release, build: target.build, path };
@@ -742,7 +746,7 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   const download = async (onStarted?: () => void, followUps = 0, onLocked?: (reason: WireText) => void): Promise<UpdateStatus> => {
     if (!workDir || busy || applyLock || locking || !info || !asset || !key) return status();
     if (!(updatePhase[phase] & 2)) return status();
-    // Link mode for .deb or incompatible chrome-sandbox builds only saves files in Downloads.
+    // Link mode for system packages or incompatible chrome-sandbox builds only saves files in Downloads.
     const route = updateReceive[Number(!!linkReason()) * 8 + Number(!!appKey) * 4 +
       Number(platform === 'darwin') * 2 + Number(!signingError && !!signing)];
     if (route === '1') return downloadLink(asset, info, onStarted, followUps, onLocked);
@@ -805,16 +809,27 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
       };
       writeJob(workDir, draft);
       if ((phase as Phase) !== 'verifying') setPhase('verifying');
-      await unpackZip({ zipPath, stagingDir: paths.stagingDir, platform, signal: controller.signal });
-      const bundle = locateBundle(paths.stagingDir, platform, target);
-      await readPublisher();
-      const result = await verifyStaged({
-        platform, stagedApp: bundle.stagedApp, manifestPath: bundle.manifestPath, asset: target, info: targetInfo,
-        ...(signing ? { current: signing } : {}),
-        ...(platform === 'win32' ? { windowsExecutable: basename(options.execPath), windowsCurrentPublisher: publisher } : {}),
-        ...(platform === 'linux' ? { linux: { executable: basename(options.execPath), installPath } } : {}),
-        signal: controller.signal,
-      });
+      let stagedApp: string;
+      let result: VerifyResult;
+      if (appImage) {
+        await mkdir(paths.stagingDir, { mode: 0o700 });
+        stagedApp = join(paths.stagingDir, basename(installPath));
+        // The image and XDG state directory can be on different filesystems.
+        if (await claimFile(zipPath, stagedApp) === 'taken') throw new Error(`EEXIST ${stagedApp}`);
+        result = await verifyAppImage(stagedApp, target);
+      } else {
+        await unpackZip({ zipPath, stagingDir: paths.stagingDir, platform, signal: controller.signal });
+        const bundle = locateBundle(paths.stagingDir, platform, target);
+        stagedApp = bundle.stagedApp;
+        await readPublisher();
+        result = await verifyStaged({
+          platform, stagedApp, manifestPath: bundle.manifestPath, asset: target, info: targetInfo,
+          ...(signing ? { current: signing } : {}),
+          ...(platform === 'win32' ? { windowsExecutable: basename(options.execPath), windowsCurrentPublisher: publisher } : {}),
+          ...(platform === 'linux' ? { linux: { executable: basename(options.execPath), installPath } } : {}),
+          signal: controller.signal,
+        });
+      }
       controller.signal.throwIfAborted();
       // Use CFBundleExecutable from Info.plist on macOS and the running executable name elsewhere.
       const fromExecutable = platform === 'darwin' ? (signing?.executable || undefined) : basename(options.execPath);
@@ -831,7 +846,7 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
         return status();
       }
       job = {
-        ...draft, stage: 'verified', stagedApp: bundle.stagedApp, manifestSha256: result.manifestSha256,
+        ...draft, stage: 'verified', stagedApp, manifestSha256: result.manifestSha256,
         ...(result.team !== undefined ? { team: result.team } : {}),
         ...(result.bundleId !== undefined ? { bundleId: result.bundleId } : {}),
         ...(fromExecutable !== undefined ? { fromExecutable } : {}),

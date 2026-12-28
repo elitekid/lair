@@ -74,23 +74,17 @@ def finalize(args):
         raise ValueError("꾸러미에 양의 발행 순번 LAIR_RELEASE와 빌드 번호가 필요해.")
     if not isinstance(build.get("updateFeed"), str) or not build["updateFeed"].startswith("https://"):
         raise ValueError("출시 꾸러미에 HTTPS LAIR_UPDATE_FEED가 필요해.")
+    # The signing PC may not have LAIR_WIN_ARCH set, so take the CPU from the executable itself.
+    arch = pack.pe_arch(source / "Lair.exe")
+    cpu = "ARM64" if arch == "arm64" else "x64"
     # Preserve the input package's storage format version even if the working tree uses a different version.
     info = json.loads((source.parent / f"{source.name}.zip.info.json").read_text(encoding="utf-8"))
-    if (info.get("platform") != "win32-x64" or info.get("build") != build["build"]
+    if (info.get("platform") != f"win32-{arch}" or info.get("build") != build["build"]
             or info.get("release") != build["release"] or info.get("version") != package.get("version")
             or info.get("updateFeed") != build["updateFeed"] or type(info.get("storeVersion")) is not int):
         raise ValueError("입력 ZIP 정보가 앱 빌드·발행 순번·버전·갱신 주소와 달라.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", source.name):
         raise ValueError("꾸러미 폴더 이름에는 영문·숫자·점·밑줄·하이픈만 써 줘.")
-    executable = source / "Lair.exe"
-    with executable.open("rb") as stream:
-        if stream.read(2) != b"MZ":
-            raise ValueError("Lair.exe가 PE 실행 파일이 아니야.")
-        stream.seek(60)
-        offset = int.from_bytes(stream.read(4), "little")
-        stream.seek(offset)
-        if stream.read(6) != b"PE\0\0\x64\x86":
-            raise ValueError("Windows x64 실행 파일이 필요해.")
     output.mkdir(parents=True, exist_ok=False)
     bundle = output / source.name
     shutil.copytree(source, bundle)
@@ -99,7 +93,7 @@ def finalize(args):
         raise ValueError("복사 도중 꾸러미가 바뀌었어. 미완료 결과를 사용하지 마.")
     # Build the replacement Uninstall.exe before collecting signing and manifest entries. The updater installs it after a successful update.
     installer = installer_module()
-    installer.build_uninstaller(bundle / "resources" / "installer" / "Uninstall.exe", args.makensis)
+    installer.build_uninstaller(bundle / "resources" / "installer" / "Uninstall.exe", arch, args.makensis)
     binaries = sorted(path for path in bundle.rglob("*") if path.is_file() and path.suffix.lower() in (".exe", ".dll", ".node") and is_pe_file(path))
     if not binaries:
         raise ValueError("서명할 PE 실행 파일이 없어.")
@@ -130,7 +124,7 @@ foreach ($file in $files) {
     final_hashes = pack.package_hashes(bundle)
     manifest["package_sha256"] = final_hashes
     manifest["app_sha256"] = {name[len("resources/app/"):]: digest for name, digest in final_hashes.items() if name.startswith("resources/app/")}
-    manifest["scope"] = "Windows x64 최종 서명·타임스탬프·게시자 확인 후 포장. 설치·갱신 실기 확인은 별도."
+    manifest["scope"] = f"Windows {cpu} 최종 서명·타임스탬프·게시자 확인 후 포장. 설치·갱신 실기 확인은 별도."
     manifest["windows_signing"] = {"publisher_thumbprint": thumbprint, "timestamp_verified": True}
     (bundle / "package-manifest.json").write_text(pack.json_text(manifest), encoding="utf-8")
     archive = output / f"{source.name}.zip"

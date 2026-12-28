@@ -86,7 +86,7 @@ npm run check
 
 플랫폼: macOS, Windows, Linux. 직접 빌드한 결과물은 서명되지 않으며 공식 Lair 빌드가 아닙니다.
 
-음성 입력은 네이티브 음성 인식 모듈(whisper.cpp)을 씁니다. 미리 빌드한 macOS arm64·Windows x64 바이너리는 `vendor/whisper`에 있고, 다시 빌드하려면 `scripts/build-whisper-mac.sh`나 `scripts/build-whisper-windows.ps1`을 보세요.
+음성 입력은 네이티브 음성 인식 모듈(whisper.cpp)을 씁니다. 미리 빌드한 macOS arm64·macOS x64·Windows x64 바이너리는 `vendor/whisper`에 있고, 다시 빌드하려면 `scripts/build-whisper-mac.sh`나 `scripts/build-whisper-windows.ps1`을 보세요.
 
 ## 기여와 보안
 

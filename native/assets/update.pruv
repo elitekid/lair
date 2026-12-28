@@ -677,7 +677,7 @@ pub fn valid_mark(same: bool, numeric: bool) -> bool {
 // Hand-off contract of the staged helper, including older unmanaged builds.
 // 0 Mac, 1 Windows, 2 Linux. Only a managed non-Mac helper waits for the PID.
 pub fn helper_kind(platform: str) -> i64 {
-  if string_eq(platform,"win32-x64") { return 1; }
+  if string_eq(platform,"win32-x64") || string_eq(platform,"win32-arm64") { return 1; }
   if part_at(platform,0,"linux-") { return 2; }
   return 0;
 }

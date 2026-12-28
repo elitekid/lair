@@ -2,8 +2,9 @@
 // Publish app update feeds using only Node built-ins.
 //   keygen --out <private key path> --key-id <id>
 //   make --key <private key> --key-id <id> --release <integer> --version <x.y.z> --store-version <integer> [--notes <text|@file>]
-//        --asset <.info.json beside .zip, .tar.gz or .deb>=<public URL> [--asset ...] [--server-asset <server .tar.gz.info.json>=<public URL> ...] --out <feed> (--previous <previous feed> | --first)
-//        Asset keys use info.json platform values darwin-arm64, win32-x64, linux-<arch> (.tar.gz) and linux-<arch>-deb (.deb links).
+//        --asset <.info.json beside .zip, .tar.gz, .AppImage, .deb or .rpm>=<public URL> [--asset ...] [--server-asset <server .tar.gz.info.json>=<public URL> ...] --out <feed> (--previous <previous feed> | --first)
+//        Asset keys use info.json platform values darwin-arm64, darwin-x64, win32-x64, win32-arm64, linux-<arch> (.tar.gz), linux-<arch>-appimage (AppImage),
+//        linux-<arch>-deb (.deb links) and linux-<arch>-rpm (.rpm links). .rpm checks need bsdtar and AppImage checks need unsquashfs.
 //        Copy the matching release-notes.json version to payload.changes. Default notes to Korean plain text. Require --previous and a higher version except for --first.
 //   verify --feed <file> --public <SPKI DER base64> [--assets-dir <directory>]  Check desktop, link and server asset keys and shapes, plus payload.changes shape and version if present.
 //        --assets-dir also checks sizes and SHA-256 and requires "<hash>  <filename>\n" in <file>.sha256 for desktop and link assets only.
@@ -156,19 +157,23 @@ function readInfo(spec) {
   return { info, url, size, sha256, fileName };
 }
 
-/** Package name field and suffix in metadata. Mac and Windows use zip, Linux uses archive (.tar.gz or .deb). */
+/** Package name field and suffix in metadata. Mac and Windows use zip, Linux uses archive (.tar.gz, .deb, .rpm or .AppImage). */
 function archiveKind(platform) {
-  if (LINK_ASSET_KEYS.includes(platform)) return { field: 'archive', suffix: '.deb' };
-  if (platform.startsWith('linux-')) return { field: 'archive', suffix: '.tar.gz' };
+  if (platform.startsWith('linux-')) {
+    const suffix = platform.endsWith('-deb') ? '.deb' : platform.endsWith('-rpm') ? '.rpm' : platform.endsWith('-appimage') ? '.AppImage' : '.tar.gz';
+    return { field: 'archive', suffix };
+  }
   return { field: 'zip', suffix: '.zip' };
 }
 
 /** Compare packaged build.json with metadata build, release and updateFeed. Reject ZIPs if unzip is missing or fails. */
 function checkBuildInfo(info, path) {
   let text;
-  if (info.platform.startsWith('linux-')) text = readLinuxBuildJson(info.platform, path);
+  if (info.platform.endsWith('-rpm')) text = readRpmBuildJson(path);
+  else if (info.platform.endsWith('-appimage')) text = readAppImageBuildJson(path);
+  else if (info.platform.startsWith('linux-')) text = readLinuxBuildJson(info.platform, path);
   else {
-    const inside = info.platform === 'darwin-arm64' ? '*/Contents/Resources/app/build.json' : '*/resources/app/build.json';
+    const inside = info.platform.startsWith('darwin-') ? '*/Contents/Resources/app/build.json' : '*/resources/app/build.json';
     try { text = execFileSync('/usr/bin/unzip', ['-p', path, inside], { encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { return fail(`ZIP 안 build.json 을 읽지 못해 거절해(unzip 필요): ${path} (${error.message.split('\n')[0]})`); }
   }
@@ -179,12 +184,39 @@ function checkBuildInfo(info, path) {
   }
 }
 
+/** Run a package reading tool and return its stdout. Reject the package if the tool is missing or fails. */
+function readWithTool(command, args, path) {
+  try { return execFileSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch (error) { return fail(`꾸러미를 읽지 못해 거절해(${basename(command)} 필요): ${path} (${error.message.split('\n')[0]})`); }
+}
+
+/** Read build.json from a .rpm with bsdtar. Require resources/install-kind containing "rpm\n". */
+function readRpmBuildJson(path) {
+  const bsdtar = process.platform === 'darwin' ? '/usr/bin/tar' : 'bsdtar';
+  const read = (name) => readWithTool(bsdtar, ['-xOf', path, `./opt/lair/resources/${name}`], path);
+  if (read('install-kind') !== 'rpm\n') fail(`.rpm 안 install-kind 내용이 "rpm" 이 아니야: ${path}`);
+  return read('app/build.json');
+}
+
+/** Read build.json from the squashfs that follows the AppImage runtime, at the end of the runtime's ELF section header table. */
+function readAppImageBuildJson(path) {
+  const data = readFileSync(path);
+  if (data.length < 64 || data.subarray(0, 4).toString('latin1') !== '\x7fELF' || data[4] !== 2 || data[5] !== 1) {
+    fail(`AppImage 런타임이 64비트 리틀엔디언 ELF 가 아니야: ${path}`);
+  }
+  const offset = String(Number(data.readBigUInt64LE(40)) + data.readUInt16LE(58) * data.readUInt16LE(60));
+  if (/\/resources\/install-kind$/m.test(readWithTool('unsquashfs', ['-o', offset, '-l', path], path))) {
+    fail(`AppImage 안에 install-kind 가 있어(앱이 링크 모드가 돼): ${path}`);
+  }
+  return readWithTool('unsquashfs', ['-o', offset, '-cat', path, 'resources/app/build.json'], path);
+}
+
 /**
  * Read <root>/resources/app/build.json in Linux .tar.gz or ./opt/<package>/resources/app/build.json inside the .deb ar member data.tar.gz.
  * Require resources/install-kind containing "deb\n" only in .deb. Reject it in .tar.gz because it would enable link mode.
  */
 function readLinuxBuildJson(platform, path) {
-  const deb = LINK_ASSET_KEYS.includes(platform);
+  const deb = platform.endsWith('-deb');
   const data = readFileSync(path);
   let tar;
   try { tar = gunzipSync(deb ? arMember(data, 'data.tar.gz', path) : data); }
@@ -348,11 +380,11 @@ function make(values, assetSpecs, serverSpecs = []) {
     feeds.add(info.updateFeed);
     if (feeds.size > 1) fail(`꾸러미끼리 updateFeed 가 달라: ${[...feeds].join(' / ')}`);
     const asset = { url, sha256, size, build: info.build };
-    if (info.platform === 'darwin-arm64') {
+    if (info.platform.startsWith('darwin-')) {
       if (typeof info.bundleId !== 'string') fail(`맥 정보 파일에 bundleId 가 없어: ${fileName}`);
       asset.bundleId = info.bundleId;
     }
-    // Include allowlisted executable names in the signed feed for all desktop assets except .deb links. Reject unknown names.
+    // Include allowlisted executable names in the signed feed for all desktop assets except .deb and .rpm links. Reject unknown names.
     if (DESKTOP_ASSET_KEYS.includes(info.platform)) {
       if (typeof info.executable !== 'string') fail(`정보 파일에 executable 이 없어: ${fileName}`);
       checkExecutable(info.platform, info.executable, fileName);

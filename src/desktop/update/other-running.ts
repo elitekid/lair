@@ -5,6 +5,7 @@ import { t } from '../../shared/i18n/desktop';
 import { otherWindowsLairRunning } from './windows';
 import { argvRunsBridgeHost, otherMacCommands } from './bridge-host';
 import { requireAssets } from '../assets-native';
+import { appImageMounts, appImagePath } from '../app-executable';
 
 /** Read the Linux parent PID from /proc/<pid>/stat or return null on failure. */
 async function linuxParentOf(pid: number): Promise<number | null> {
@@ -19,15 +20,19 @@ async function linuxParentOf(pid: number): Promise<number | null> {
 async function otherLinuxLairRunning(installPath: string): Promise<string | null> {
   let names: string[];
   try { names = await readdir('/proc'); } catch { return t('desktop.update.psFailed'); }
-  const prefix = `${installPath}/`;
   const pids = names.filter(name => /^\d+$/.test(name) && Number(name) !== process.pid);
   const paths = await Promise.all(pids.map(name => readlink(`/proc/${name}/exe`).catch(() => '')));
   const api = requireAssets();
-  const indices = api.procCandidates(paths, prefix);
-  const candidates = indices.map(i => Number(pids[i]));
-  for (const pid of candidates) {
+  const image = appImagePath() === installPath;
+  // Every launch of an image has its own mount.
+  const dirs = image ? [process.env.APPDIR!, ...appImageMounts(installPath, await readFile('/proc/mounts', 'utf8').catch(() => ''))] : [];
+  const mounts = image ? paths.map(exe => dirs.find(dir => exe.startsWith(dir + '/'))) : null;
+  const indices = mounts ? mounts.flatMap((dir, i) => dir ? [i] : []) : api.procCandidates(paths, `${installPath}/`);
+  for (const i of indices) {
+    const pid = Number(pids[i]);
     // Exclude Chrome's extension host from app instances. The helper stops it before replacement.
-    if (argvRunsBridgeHost(await readFile(`/proc/${pid}/cmdline`, 'utf8').then(text => text.split('\0'), () => []), installPath, process.platform, api)) continue;
+    const argv = await readFile(`/proc/${pid}/cmdline`, 'utf8').then(text => text.split('\0'), () => []);
+    if (argvRunsBridgeHost(argv, mounts?.[i] ?? installPath, process.platform, api)) continue;
     // Trace parents to identify descendants. Skip exited candidates and treat unreadable ancestry as another instance.
     const first = await linuxParentOf(pid);
     const live = first === null && await access(`/proc/${pid}`).then(() => true, () => false);

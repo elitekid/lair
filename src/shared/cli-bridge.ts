@@ -62,7 +62,7 @@ export type CliRefusedCode = 'no-session' | 'terminal' | 'unavailable' | 'failed
 /**
  * Command line and link settings state and results from src/desktop/cli-install.ts. The UI relies only on state and reason codes.
  * installed indicates installation, missing indicates absence and other protects another program's lair from overwrite.
- * package indicates Linux .deb ownership of /usr/bin/lair, dev hides installation for unpackaged or test data runs and unsupported indicates an unsupported OS.
+ * package indicates Linux package ownership of /usr/bin/lair, dev hides installation for unpackaged or test data runs and unsupported includes AppImage runs.
  */
 export type CliInstallState = 'installed' | 'missing' | 'other' | 'package' | 'dev' | 'unsupported';
 /** new-terminal follows Windows PATH changes, failed indicates operation failure, other-owner protects another program's file during install or removal and dev-run rejects development runs. */

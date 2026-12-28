@@ -376,9 +376,9 @@ function Install-NewUninstaller {
 `;
 
 /**
- * Insert the Linux CommonJS snippet at top level after fs, path, writeLog, exists, isFile, message, readJson, writeJson, addMoveMark, testMoveMark, addRollbackNote, WorkDir, JobId, Install, FromExe and ToExe.
+ * Insert the Linux CommonJS snippet at top level after fs, path, writeLog, exists, isFile, message, readJson, writeJson, addMoveMark, testMoveMark, addRollbackNote, WorkDir, JobId, AppImage, Install, FromExe and ToExe.
  * applyRegistrations returns empty text on success or the target path after undoing changes on failure. restoreRegistrations rolls back recorded changes only.
- * For tar installations, update the XDG autostart and user lair:// handler .desktop files. Debian packages skip in-app updates.
+ * Only tar installations change desktop entries. AppImage keeps its filename and system packages skip in-app updates.
  */
 export const linuxRegistrationsScript =
   /* i18n-keep: Developer comments and logs embedded in the Linux helper script. */ `// ---- Linux tar registrations. Update Exec in autostart and lair:// handler desktop entries. Return immediately if FromExe === ToExe.
@@ -433,6 +433,7 @@ function regTargets() {
 }
 
 function applyRegistrations() {
+  if (AppImage) return '';
   ${js.choose('registrationStart', ['FromExe === ToExe', "testMoveMark('reg:applied')"],
     ['', "return '';", /* i18n-keep: Helper registration log. */ "writeLog('바깥 등록은 이미 바꿨어'); return '';"])}
   const oldFile = path.join(Install, FromExe);
@@ -490,6 +491,7 @@ function applyRegistrations() {
 
 // Restore backups via temporary files and rename. Skip identical files or missing records. Log errors and continue.
 function restoreRegistrations() {
+  if (AppImage) return;
   const dir = regDir();
   const index = readJson(path.join(dir, 'index.json'));
   if (!Array.isArray(index)) return;

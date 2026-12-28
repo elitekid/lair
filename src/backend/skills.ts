@@ -1,10 +1,11 @@
 // Read skill lists reported by three engines without model calls and merge by resolved SKILL.md path.
 import { claudeConfigDir } from './claude-config-dir';
+import { agentTools, checkFileError, type SkillAsk } from './agent-tools-native';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { SkillBody, SkillEngine, SkillEngineEntry, SkillRow, SkillsEngineStatus, SkillSourceKind } from '../shared/contracts';
@@ -146,138 +147,64 @@ function failure(error: unknown): string {
 
 // ───────────────────────── Path resolution ─────────────────────────
 
-async function frontName(file: string): Promise<string | undefined> {
-  let handle;
-  try {
-    handle = await open(file, 'r');
-    const buffer = Buffer.alloc(8192);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const head = buffer.subarray(0, bytesRead).toString('utf8').replace(/^﻿/, '');
-    const lines = head.split(/\r?\n/);
-    if (lines[0]?.trim() !== '---') return undefined;
-    for (let i = 1; i < lines.length; i += 1) {
-      if (lines[i].trim() === '---') break;
-      const match = /^name:\s*(.*?)\s*$/.exec(lines[i]);
-      if (match) return match[1].replace(/^(['"])(.*)\1$/, '$2');
+/** plugin:skill names are searched under the skills folder of each matching install. The installed list is read once per collection. */
+async function pluginFolders(name: string, cwd: string, installed: Record<string, unknown>): Promise<string[]> {
+  const plugin = name.slice(0, name.indexOf(':'));
+  // Consider project and local installs only for enclosing projects. Prefer the nearest project install over user installs to avoid reading another project's version.
+  const here = resolve(cwd);
+  const candidates: Array<{ folder: string; rank: number }> = [];
+  for (const key of Object.keys(installed).sort()) {
+    if (!key.startsWith(`${plugin}@`) || !Array.isArray(installed[key])) continue;
+    for (const install of installed[key] as unknown[]) {
+      const record = object(install);
+      const folder = text(record?.installPath);
+      if (!folder) continue;
+      const scope = text(record?.scope);
+      if (scope === 'project' || scope === 'local') {
+        const project = text(record?.projectPath);
+        if (!project) continue;
+        const root = resolve(project);
+        if (here !== root && !here.startsWith(root.endsWith(sep) ? root : root + sep)) continue;
+        candidates.push({ folder, rank: root.length });
+      } else candidates.push({ folder, rank: 0 });
     }
-  } catch { /* Unreadable. */ } finally { await handle?.close().catch(() => undefined); }
-  return undefined;
-}
-
-async function isFile(path: string): Promise<boolean> {
-  try { return (await stat(path)).isFile(); } catch { return false; }
-}
-
-const LOOKUP_BATCH = 8;
-
-// Use only within one Claude collection. Read headers in sorted order only when direct lookup misses a name.
-// Continue from the previous position for subsequent names.
-function createFolderLookup(signal: AbortSignal) {
-  const folders = new Map<string, ReturnType<typeof scanFolder>>();
-  // Allow only one header batch at a time across the collection even if lookups fail concurrently in different directories.
-  let pending: Promise<void> | undefined;
-  function scanFolder(folder: string) {
-    const names = new Map<string, string>();
-    let entries: string[] | undefined;
-    let offset = 0;
-    async function advance() {
-      entries ??= (await readdir(folder).catch(() => [])).sort();
-      signal.throwIfAborted();
-      const batch = entries.slice(offset, offset + LOOKUP_BATCH).map(entry => join(folder, entry, 'SKILL.md'));
-      const headers = await Promise.all(batch.map(async file => await isFile(file) ? frontName(file) : undefined));
-      headers.forEach((name, i) => {
-        if (name !== undefined && !names.has(name)) names.set(name, batch[i]);
-      });
-      offset += batch.length;
-      pending = undefined;
-    }
-    return async (name: string) => {
-      while (!names.has(name) && (!entries || offset < entries.length)) {
-        signal.throwIfAborted();
-        await (pending ??= advance());
-      }
-      return names.get(name);
-    };
   }
-  return async (folder: string, name: string) => {
-    signal.throwIfAborted();
-    const direct = join(folder, name, 'SKILL.md');
-    if (!name.includes('/') && !name.includes('\\') && name !== '..' && await isFile(direct)) return direct;
-    let lookup = folders.get(folder);
-    if (!lookup) {
-      lookup = scanFolder(folder);
-      folders.set(folder, lookup);
-    }
-    return lookup(name);
-  };
+  return candidates.sort((a, b) => b.rank - a.rank).map(({ folder }) => join(folder, 'skills'));
 }
 
-function repoRoot(cwd: string): string {
-  let at = resolve(cwd);
-  for (;;) {
-    if (existsSync(join(at, '.git'))) return at;
-    const up = dirname(at);
-    if (up === at) return resolve(cwd);
-    at = up;
-  }
-}
-
-async function findClaudePath(kind: SkillSourceKind, name: string, cwd: string, findInSkillsFolder: ReturnType<typeof createFolderLookup>): Promise<string | undefined> {
+/** Set the SKILL.md path of each Claude draft that can be found on disk. */
+async function findClaudePaths(drafts: Draft[], cwd: string, signal: AbortSignal): Promise<void> {
   const config = claudeConfigDir();
-  if (kind === 'personal') return findInSkillsFolder(join(config, 'skills'), name);
-  if (kind === 'project') {
-    const root = repoRoot(cwd);
-    let at = resolve(cwd);
-    for (;;) {
-      const found = await findInSkillsFolder(join(at, '.claude', 'skills'), name);
-      if (found) return found;
-      if (at === root) return undefined;
-      const up = dirname(at);
-      if (up === at) return undefined;
-      at = up;
-    }
-  }
-  if (kind === 'synced') {
-    const base = join(config, 'skills', 'synced');
-    let groups: string[];
-    try { groups = await readdir(base); } catch { return undefined; }
-    for (const group of groups.sort()) {
-      const found = await findInSkillsFolder(join(base, group), name);
-      if (found) return found;
-    }
-  }
-  if (kind === 'plugin' && name.includes(':')) {
-    // For plugin:skill names, find skills under the installation's skills directory using the plugin@market entry in plugins/installed_plugins.json.
+  let installed: Promise<Record<string, unknown>> | undefined;
+  const readInstalled = () => installed ??= readFile(join(config, 'plugins', 'installed_plugins.json'), 'utf8')
+    .then(body => object(object(JSON.parse(body))?.plugins) ?? {}).catch(() => ({}));
+  const found: Draft[] = [];
+  const asks: SkillAsk[] = [];
+  for (const draft of drafts) {
+    const { name, source: { kind } } = draft.entry;
+    let ask: SkillAsk | undefined;
+    if (kind === 'personal') ask = { kind: 0, name, folders: [join(config, 'skills')] };
+    else if (kind === 'project') ask = { kind: 1, name, folders: [] };
+    // Strip the prefix for synced skills colliding with built-in names only during directory lookup.
+    else if (kind === 'synced') ask = { kind: 2, name: name.replace(/^anthropic-skills:/, ''), folders: [join(config, 'skills', 'synced')] };
     // isOfficialSkillSource in skill-catalog.ts examines this path because it contains the marketplace name.
-    const plugin = name.slice(0, name.indexOf(':'));
-    const skill = name.slice(name.indexOf(':') + 1);
-    let installed: Record<string, unknown> = {};
-    try { installed = object(object(JSON.parse(await readFile(join(config, 'plugins', 'installed_plugins.json'), 'utf8')))?.plugins) ?? {}; } catch { return undefined; }
-    // Consider project and local installs only for enclosing projects. Prefer the nearest project install over user installs to avoid reading another project's version.
-    const here = resolve(cwd);
-    const candidates: Array<{ folder: string; rank: number }> = [];
-    for (const key of Object.keys(installed).sort()) {
-      if (!key.startsWith(`${plugin}@`) || !Array.isArray(installed[key])) continue;
-      for (const install of installed[key] as unknown[]) {
-        const record = object(install);
-        const folder = text(record?.installPath);
-        if (!folder) continue;
-        const scope = text(record?.scope);
-        if (scope === 'project' || scope === 'local') {
-          const project = text(record?.projectPath);
-          if (!project) continue;
-          const root = resolve(project);
-          if (here !== root && !here.startsWith(root.endsWith(sep) ? root : root + sep)) continue;
-          candidates.push({ folder, rank: root.length });
-        } else candidates.push({ folder, rank: 0 });
-      }
+    else if (kind === 'plugin' && name.includes(':')) {
+      ask = { kind: 0, name: name.slice(name.indexOf(':') + 1), folders: await pluginFolders(name, cwd, await readInstalled()) };
     }
-    for (const { folder } of candidates.sort((a, b) => b.rank - a.rank)) {
-      const found = await findInSkillsFolder(join(folder, 'skills'), skill);
-      if (found) return found;
-    }
+    if (ask) { found.push(draft); asks.push(ask); }
   }
-  return undefined;
+  signal.throwIfAborted();
+  if (!asks.length) return;
+  const api = agentTools();
+  const stop = new api.PruvCancel();
+  // Reject on the abort itself. Waiting for the worker thread to hand the answer back would cancel later than before.
+  let cancel = () => {};
+  const aborted = new Promise<never>((_, fail) => { cancel = () => { stop.cancel(); fail(signal.reason); }; });
+  signal.addEventListener('abort', cancel, { once: true });
+  let paths: string[];
+  try { paths = await Promise.race([api.skillPaths(stop, resolve(cwd), asks), aborted]); } finally { signal.removeEventListener('abort', cancel); }
+  signal.throwIfAborted();
+  paths.forEach((path, index) => { if (path) found[index].path = path; });
 }
 
 // ───────────────────────── Claude ─────────────────────────
@@ -353,16 +280,7 @@ async function collectClaude(opts: SkillsCollectOptions): Promise<Parsed> {
       },
     });
   }
-  const lookup = createFolderLookup(opts.signal);
-  for (let i = 0; i < skills.length; i += LOOKUP_BATCH) {
-    opts.signal.throwIfAborted();
-    await Promise.all(skills.slice(i, i + LOOKUP_BATCH).map(async draft => {
-      const { name, source: { kind } } = draft.entry;
-      // Strip the prefix for synced skills colliding with built-in names only during directory lookup.
-      const path = await findClaudePath(kind, kind === 'synced' ? name.replace(/^anthropic-skills:/, '') : name, opts.cwd, lookup);
-      if (path) draft.path = path;
-    }));
-  }
+  await findClaudePaths(skills, opts.cwd, opts.signal);
   return { skills };
 }
 
@@ -584,22 +502,8 @@ export async function collectSkills(opts: SkillsCollectOptions): Promise<SkillsC
 // ───────────────────────── Skill content ─────────────────────────
 
 export async function readSkillBody(path: string): Promise<SkillBody> {
-  let real: string;
-  try {
-    real = await realpath(path);
-    const info = await lstat(real);
-    if (!info.isFile() || basename(real) !== 'SKILL.md') throw new Error('not skill');
-  } catch { throw new WireError(wire('wireRequests.skillsList.notSkillFile'), '스킬 파일이 아니야'); }
-  const handle = await open(real, 'r');
-  try {
-    const buffer = Buffer.alloc(MAX_BODY + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-    const truncated = total > MAX_BODY;
-    return { name: basename(dirname(real)), path: real, text: buffer.subarray(0, Math.min(total, MAX_BODY)).toString('utf8'), truncated };
-  } finally { await handle.close().catch(() => undefined); }
+  const read = await agentTools().skillText(path, MAX_BODY);
+  if (read.state === 1) throw new WireError(wire('wireRequests.skillsList.notSkillFile'), '스킬 파일이 아니야');
+  checkFileError(read.issue);
+  return { name: read.name, path: read.path, text: read.text, truncated: read.truncated };
 }

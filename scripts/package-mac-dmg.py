@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the macOS arm64 app (Lair.app) in an installer DMG with an Applications link. Leave the update ZIP untouched.
+"""Package a macOS app (Lair.app, arm64 or x64) in an installer DMG with an Applications link. Leave the update ZIP untouched.
 
 package-mac-preview.py calls build_dmg and notary_submit. This script also runs as a standalone CLI.
 - With a signing identity, verify the app's Developer ID signature and sign the DMG. With a notary profile, verify that the app is notarized and stapled,
@@ -66,7 +66,6 @@ def build_dmg(app, output, sign_identity="", sign_keychain="", notary_profile=""
         raise RuntimeError("DMG 포장은 macOS에서 실행해 줘.")
     if not app.is_dir() or app.name != "Lair.app":
         raise RuntimeError("기존 이름을 유지한 Lair.app을 지정해 줘.")
-    common.check_natives(app / "Contents/Resources/app", "darwin-arm64")
     if output.suffix.lower() != ".dmg" or output.exists() or output.is_relative_to(app):
         raise RuntimeError("앱 바깥의 아직 없는 .dmg 출력 경로가 필요해.")
     if sidecar.exists():
@@ -80,8 +79,10 @@ def build_dmg(app, output, sign_identity="", sign_keychain="", notary_profile=""
     if info.get("CFBundleIdentifier") != APP_ID or info.get("CFBundleExecutable") != "Lair":
         raise RuntimeError("기존 앱 식별자와 실행 파일명이 일치하지 않아.")
     executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
-    if run("/usr/bin/lipo", "-archs", str(executable)).strip() != "arm64":
-        raise RuntimeError("이번 설치 경로는 arm64 앱만 받아.")
+    platform = {"arm64": "darwin-arm64", "x86_64": "darwin-x64"}.get(run("/usr/bin/lipo", "-archs", str(executable)).strip())
+    if not platform:
+        raise RuntimeError("arm64 또는 x64 단일 아키텍처 앱이 필요해.")
+    common.check_natives(app / "Contents/Resources/app", platform)
     # Allow unsigned apps only for testing. Require a valid signature if present or if signing or notarization is requested.
     app_signed = is_signed(app)
     if sign_identity or app_signed:
@@ -105,7 +106,7 @@ def build_dmg(app, output, sign_identity="", sign_keychain="", notary_profile=""
             try:
                 copied = volume / app.name
                 run("/usr/bin/ditto", str(app), str(copied))
-                common.check_natives(copied.resolve() / "Contents/Resources/app", "darwin-arm64")
+                common.check_natives(copied.resolve() / "Contents/Resources/app", platform)
                 if sign_identity or app_signed:
                     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(copied))
                 (volume / "Applications").symlink_to("/Applications")

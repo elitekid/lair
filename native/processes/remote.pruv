@@ -1,0 +1,408 @@
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
+
+fn js_space(c: i64) -> bool {
+  return c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760
+    || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239
+    || c == 8287 || c == 12288 || c == 65279;
+}
+
+fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+
+fn alnum(c: i64) -> bool {
+  return digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn id_char(c: i64) -> bool { return alnum(c) || c == 46 || c == 95 || c == 45; }
+
+fn same_ascii(s: [u16], word: str) -> bool
+  ensures result ==> len(s) == len(word) && forall k in 0..len(s): i64(s[k]) == i64(word[k])
+{
+  if len(s) != len(word) { return false; }
+  for i in 0..len(s)
+    invariant len(s) == len(word)
+    invariant forall k in 0..i: i64(s[k]) == i64(word[k])
+  {
+    if i64(s[i]) != i64(word[i]) { return false; }
+  }
+  return true;
+}
+
+fn key_type(s: [u16]) -> bool {
+  return same_ascii(s,"ssh-ed25519") || same_ascii(s,"ecdsa-sha2-nistp256") || same_ascii(s,"ssh-rsa");
+}
+
+fn key_body(s: [u16]) -> bool {
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    if c == 61 {
+      return i > 0 && (i+1 == len(s) || (i+2 == len(s) && s[i+1] == 61));
+    }
+    if !alnum(c) && c != 43 && c != 47 { return false; }
+  }
+  return len(s) > 0;
+}
+
+fn emit_range(inout rows: Vec<f64>, start: i64, end: i64) -> () ! alloc
+  ensures len(rows) == old(len(rows)) || (len(rows) == old(len(rows))+2
+    && rows[old(len(rows))] == f64(start) && rows[old(len(rows))+1] == f64(end))
+{
+  if len(rows) <= 1099511627774 {
+    rows = vec_push::<f64>(move rows,f64(start));
+    rows = vec_push::<f64>(move rows,f64(end));
+  }
+}
+
+// Removing keys must never take a line without this device's marker. A removal range is made only in
+// emit_cut, which requires the word "lair-device:<device>" in the line, and the range it adds runs from
+// cut_from to cut_to: that line with one of the line breaks beside it. The contracts do not say what the
+// whole returned array holds: that rests on emit_cut being the only writer while a device is given.
+pred fn marked(s: [u16], lo: i64, hi: i64, at: i64, device: str) -> bool {
+  return 0 <= lo && lo < at && at+12+len(device) <= hi && hi <= len(s)
+    && (s[at-1] == 32 || s[at-1] == 9)
+    && (forall k in 0..12: i64(s[at+k]) == i64("lair-device:"[k]))
+    && (forall k in 0..len(device): i64(s[at+12+k]) == i64(device[k]))
+    && (at+12+len(device) == hi || js_space(i64(s[at+12+len(device)])));
+}
+
+// The ends of the range cut for the line [lo,hi): the line and one line break beside it. Drop the
+// following LF until the first kept line, then the preceding LF.
+fn cut_from(lo: i64, leading: bool) -> i64
+  requires 0 <= lo
+  ensures result == lo || (result == lo-1 && !leading)
+{
+  return if leading { lo } else { lo-1 };
+}
+
+fn cut_to(hi: i64, n: i64, leading: bool) -> i64
+  requires 0 <= hi && hi <= n
+  ensures result <= n && (result == hi || (result == hi+1 && leading))
+{
+  return if leading && hi < n { hi+1 } else { hi };
+}
+
+// The only removal of a line: it asks for the marker, and for a line with its own line breaks.
+fn emit_cut(s: [u16], lo: i64, hi: i64, at: i64, device: str, leading: bool, inout rows: Vec<f64>) -> () ! alloc
+  requires marked(s,lo,hi,at,device)
+  requires forall k in lo..hi: s[k] != 10
+  requires hi == len(s) || s[hi] == 10
+  requires leading || (lo > 0 && s[lo-1] == 10)
+  ensures len(rows) == old(len(rows)) || (len(rows) == old(len(rows))+2
+    && rows[old(len(rows))] == f64(cut_from(lo,leading))
+    && rows[old(len(rows))+1] == f64(cut_to(hi,len(s),leading)))
+{
+  emit_range(inout rows,cut_from(lo,leading),cut_to(hi,len(s),leading));
+}
+
+// Keep offsets into the JS string, including lone surrogates in comments and untouched lines.
+// With a device, the answer is where its marker starts when the line is to be removed, else -1.
+fn authorized_line(s: [u16], lo: i64, hi: i64, device: str, inout rows: Vec<f64>) -> i64 ! alloc
+  ensures result >= 0 ==> len(device) > 0 && marked(s,lo,hi,result,device)
+  ensures len(device) > 0 ==> len(rows) == old(len(rows))
+{
+  if lo < 0 || lo >= hi || hi > len(s) { return -1; }
+  let mut first: i64 = lo;
+  for i in lo..hi
+    invariant lo <= first && first <= i
+  {
+    if !js_space(i64(s[i])) { break; }
+    first = i+1;
+  }
+  if first < lo || first >= hi || s[first] == 35 { return -1; }
+  let mut end: i64 = hi;
+  for i in (first..hi).rev()
+    invariant first <= end && end <= hi
+    invariant end == hi || js_space(i64(s[end]))
+  {
+    if !js_space(i64(s[i])) { break; }
+    end = i;
+  }
+  if end <= first || end > hi { return -1; }
+  let mut quoted: bool = false;
+  let mut start: i64 = first;
+  let mut kind: i64 = -1;
+  let mut kind_end: i64 = 0;
+  let mut body: i64 = -1;
+  let mut body_end: i64 = 0;
+  let mut in_name: bool = false;
+  for i in first..(end+1)
+    invariant first <= start && start <= i
+    invariant start == first || start == end+1 || (start > first && start <= end && (s[start-1] == 32 || s[start-1] == 9))
+    invariant body >= 0 ==> start > first
+    invariant len(device) > 0 ==> !in_name && len(rows) == old(len(rows))
+  {
+    if i < end {
+      let c: i64 = i64(s[i]);
+      if c == 34 && (i == first || s[i-1] != 92) { quoted = !quoted; }
+      if quoted || (c != 32 && c != 9) { continue; }
+    }
+    let a: i64 = start;
+    start = i+1;
+    if a < first || a >= i || i > len(s) { continue; }
+    let word: ref [u16] = subview(s,a,i);
+    if in_name {
+      emit_range(inout rows,a,i);
+    } else if body >= 0 {
+      // The first type/base64 pair decides the line, even if its marker is invalid.
+      let id_start: i64 = a+12;
+      if id_start >= i || i-id_start > 128 || !same_ascii(subview(s,a,id_start),"lair-device:") { return -1; }
+      let id: ref [u16] = subview(s,id_start,i);
+      if len(device) > 0 { return if same_ascii(id,device) { a } else { -1 }; }
+      for j in 0..len(id) {
+        if !id_char(i64(id[j])) { return -1; }
+      }
+      emit_range(inout rows,kind,kind_end);
+      emit_range(inout rows,body,body_end);
+      emit_range(inout rows,id_start,i);
+      in_name = true;
+    } else if kind >= 0 && key_body(word) {
+      body = a;
+      body_end = i;
+    } else {
+      kind = if key_type(word) { a } else { -1 };
+      kind_end = i;
+    }
+  }
+  if in_name && len(rows) < 1099511627776 { rows = vec_push::<f64>(move rows,-1.0); }
+  return -1;
+}
+
+fn authorized_rows(text: [u16], device: str) -> Vec<f64> ! alloc {
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let mut start: i64 = 0;
+  let mut leading: bool = true;
+  for i in 0..(len(text)+1)
+    invariant 0 <= start && start <= i
+    invariant forall k in start..i: k < len(text) && text[k] != 10
+    invariant start == 0 || start == len(text)+1 || (start <= len(text) && text[start-1] == 10)
+    invariant leading || start > 0
+  {
+    if i < len(text) && text[i] != 10 { continue; }
+    let at: i64 = authorized_line(text,start,i,device,inout rows);
+    if at >= 0 { emit_cut(text,start,i,at,device,leading,inout rows); }
+    else { leading = false; }
+    start = i+1;
+  }
+  return move rows;
+}
+
+pub fn parse_authorized_key_lines(text: [u16]) -> Vec<f64> ! alloc {
+  return authorized_rows(text,"");
+}
+
+pub fn remove_authorized_key_lines(text: [u16], device_id: str) -> Vec<f64> ! alloc {
+  if len(device_id) == 0 || len(device_id) > 128 { return vec_new::<f64>(); }
+  for i in 0..len(device_id) {
+    if !id_char(i64(device_id[i])) { return vec_new::<f64>(); }
+  }
+  return authorized_rows(text,device_id);
+}
+
+fn valid_host(s: str) -> bool {
+  if len(s) == 0 || len(s) > 253 { return false; }
+  let mut numeric: bool = true;
+  let mut ipv4: bool = true;
+  let mut parts: i64 = 0;
+  for label in s.split(".")
+    invariant 0 <= parts && parts <= 5
+  {
+    if len(label) == 0 || len(label) > 63 || label[0] == 45 || label[len(label)-1] == 45 { return false; }
+    if parts < 5 { parts = parts+1; }
+    let mut value: i64 = 0;
+    for i in 0..len(label)
+      invariant 0 <= value && value <= 999
+    {
+      let c: i64 = i64(label[i]);
+      if c >= 48 && c <= 57 {
+        if value < 100 { value = value*10+(c-48); }
+      } else {
+        if !alnum(c) && c != 45 { return false; }
+        numeric = false;
+      }
+    }
+    if len(label) > 3 || value > 255 { ipv4 = false; }
+  }
+  return !numeric || (ipv4 && parts == 4);
+}
+
+// Whitespace already ends the User token, including spaces allowed inside Windows names.
+fn valid_user(s: str) -> bool {
+  if len(s) == 0 || s[0] == 45 { return false; }
+  let mut units: i64 = 0;
+  for c in s.chars()
+    invariant 0 <= units && units <= 64
+  {
+    let code: i64 = i64(c);
+    if code < 128 {
+      if !id_char(code) { return false; }
+    } else if !c.is_letter() && !c.is_numeric() { return false; }
+    units = units + (if code > 65535 { 2 } else { 1 });
+    if units > 64 { return false; }
+  }
+  return true;
+}
+
+fn keyword(s: str, name: str) -> bool {
+  if len(s) != len(name) { return false; }
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    let lower: i64 = if c >= 65 && c <= 90 { c+32 } else { c };
+    if lower != i64(name[i]) { return false; }
+  }
+  return true;
+}
+
+fn span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn field_end(s: str, start: i64, end: i64, spaces: bool) -> i64 {
+  if start < 0 || start >= end || end > len(s) { return end; }
+  let tail: ref str = span(s,start,end);
+  for (i,c) in tail.char_indices() {
+    let code: i64 = i64(c);
+    if js_space(code) != spaces || (!spaces && code == 61) { return start+i; }
+  }
+  return end;
+}
+
+struct Block {
+  active: bool, host: i64, host_end: i64, user: i64, user_end: i64, port: i64, port_end: i64
+}
+
+fn block(active: bool, a: i64, b: i64) -> Block {
+  return Block { active: active, host: a, host_end: b, user: 0, user_end: 0, port: -1, port_end: 0 };
+}
+
+// A plain decimal in range. TS judges every other port spelling with Number().
+fn plain_port(s: str) -> bool {
+  let mut value: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= value && value <= 65535
+  {
+    let c: i64 = i64(s[i]);
+    if c < 48 || c > 57 { return false; }
+    let next: i64 = value*10+(c-48);
+    if next > 65535 { return false; }
+    value = next;
+  }
+  return value > 0;
+}
+
+fn flush(s: str, current: Block, inout rows: String, inout sure: i64) -> () ! alloc {
+  if !current.active { return; }
+  let host: ref str = span(s,current.host,current.host_end);
+  let user: ref str = span(s,current.user,current.user_end);
+  if !valid_host(host) || (len(user) > 0 && !valid_user(user)) { return; }
+  let port: ref str = span(s,current.port,current.port_end);
+  // The size limits only bound the text. The caller reads at most 512 KiB.
+  if len(rows) > 1073741824 || len(host) > 1048576 || len(user) > 1048576 || len(port) > 1048576 { return; }
+  rows = string_push_str(move rows,host);
+  rows = string_push_str(move rows,"\n");
+  rows = string_push_str(move rows,user);
+  rows = string_push_str(move rows,"\n");
+  if current.port < 0 { rows = string_push_str(move rows,"22"); }
+  else { rows = string_push_str(move rows,port); }
+  rows = string_push_str(move rows,"\n");
+  if sure < 100 && (current.port < 0 || plain_port(port)) { sure = sure+1; }
+}
+
+// Rows are host, user and port token, one per line. None of them can hold a line break.
+fn config_candidates(text: str) -> String ! alloc {
+  let mut rows: String = string_from("");
+  let mut current: Block = block(false,0,0);
+  let mut start: i64 = 0;
+  // The caller keeps 100 routes, so stop reading once that many are certain.
+  let mut sure: i64 = 0;
+  for i in 0..(len(text)+1) {
+    if i < len(text) && text[i] != 10 { continue; }
+    let first: i64 = field_end(text,start,i,true);
+    start = i+1;
+    if first < 0 || first >= i || first >= len(text) || text[first] == 35 { continue; }
+    let stop: i64 = field_end(text,first,i,false);
+    let key: ref str = span(text,first,stop);
+    let host: bool = keyword(key,"host");
+    if host || keyword(key,"match") {
+      flush(text,current,inout rows,inout sure);
+      current = block(false,0,0);
+      if sure >= 100 { break; }
+      if !host { continue; }
+    } else if !current.active { continue; }
+
+    // Consume at most one '=' with the whitespace around it.
+    let mut a: i64 = field_end(text,stop,i,true);
+    if a >= 0 && a < i && a < len(text) && text[a] == 61 { a = field_end(text,a+1,i,true); }
+    let b: i64 = field_end(text,a,i,false);
+    if host {
+      current = block(valid_host(span(text,a,b)),a,b);
+    } else if keyword(key,"hostname") {
+      current.host = a;
+      current.host_end = b;
+    } else if keyword(key,"user") {
+      current.user = a;
+      current.user_end = b;
+    } else if keyword(key,"port") {
+      current.port = a;
+      current.port_end = b;
+    }
+  }
+  flush(text,current,inout rows,inout sure);
+  return move rows;
+}
+
+// A regular file of at most 512 KiB. A missing, larger or unreadable file reads as empty, and so
+// does a link: the open does not follow one.
+fn config_bytes(path: str) -> [u8] ! fs, alloc
+  ensures len(result) <= 524288
+{
+  let mut err: i64 = 0;
+  let mut data: [u8] = alloc(0,0);
+  let Some(opened) = open_read(path,inout err) else { return move data; };
+  let mut f: ReadFile = move opened;
+  let Some(info) = stat(f,inout err) else { close(move f); return move data; };
+  if info.kind != 1 || info.size < 1 || info.size > 524288 { close(move f); return move data; }
+  let size: i64 = info.size;
+  let mut all: [u8] = alloc(size,0);
+  let mut got: i64 = 0;
+  while got < size
+    invariant 0 <= got && got <= size && len(all) == size && size <= 524288
+    decreases size-got
+  {
+    let mut chunk: [u8] = alloc(size-got,0);
+    let n: i64 = pread_into(inout f,got,inout chunk,size-got,inout err);
+    if err != 0 { close(move f); return move data; }
+    if n <= 0 { break; }
+    for i in 0..n
+      invariant len(all) == size && got+n <= size
+    { all[got+i] = chunk[i]; }
+    got = got+n;
+  }
+  close(move f);
+  if got < size { return move data; }
+  return move all;
+}
+
+/// The candidates of one ssh config file, read in the same call. A linked file reads as empty:
+/// the caller reads it and passes its text.
+pub fn ssh_config_file(path: str) -> String ! fs, alloc {
+  let data: [u8] = config_bytes(path);
+  let text: String = string_from_utf8_lossy(data);
+  return config_candidates(text);
+}
+
+/// The candidates of ssh config text the caller read.
+pub fn ssh_config_text(text: str) -> String ! alloc {
+  return config_candidates(text);
+}

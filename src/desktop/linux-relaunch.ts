@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { t } from '../shared/i18n/desktop';
+import { appExecutable } from './app-executable';
 
 export interface LinuxRelaunch {
   /** Commit to launching after all listed PIDs exit. Always list the parent PID first. */
@@ -141,7 +142,7 @@ export function collectInheritable(): InheritScan & { list: InheritedFd[] } {
   return { list, scanned, other, failed, ms: Date.now() - started };
 }
 
-/** Pure Node CommonJS helper using only require. Run via process.execPath -e with ELECTRON_RUN_AS_NODE=1. */
+/** Pure Node CommonJS helper using only require. Run via the app executable with ELECTRON_RUN_AS_NODE=1. */
 const HELPER_SOURCE = /* i18n-keep: Source of the relaunch helper program. Its Korean text only goes to relaunch.log; failure reasons shown on screen are sent as codes that the parent translates. */ `
 'use strict';
 const fs = require('fs');
@@ -270,6 +271,9 @@ function launch() {
   if (launched) return;
   launched = true;
   const env = Object.assign({}, process.env);
+  if (info.exec === env.APPIMAGE) {
+    for (const key of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete env[key];
+  }
   for (const key of Object.keys(env)) {
     if (key === 'ELECTRON_RUN_AS_NODE' || key.indexOf('NODE_CHANNEL_') === 0) delete env[key];
   }
@@ -389,6 +393,7 @@ function describe(error: unknown): string {
 
 export async function prepareLinuxRelaunch(options: LinuxRelaunchOptions): Promise<LinuxRelaunch> {
   const { args, launchId, logPath, log } = options;
+  const exec = appExecutable();
   const own = readStat(process.pid);
   if (own.result !== 'alive') throw new Error(t('desktop.restart.helperOwnStart'));
   mkdirSync(dirname(logPath), { recursive: true });
@@ -400,7 +405,7 @@ export async function prepareLinuxRelaunch(options: LinuxRelaunchOptions): Promi
     : `다시 시작 도우미에 넘길 FD 조사 · 정리 후보 ${inherited.length} · 그 밖의 O_CLOEXEC 없음 ${inherit.other} · 읽기 실패 ${inherit.failed} · ${inherit.ms}ms`);
   let child: ChildProcess;
   try {
-    child = spawn(process.execPath, ['-e', HELPER_SOURCE], {
+    child = spawn(exec, ['-e', HELPER_SOURCE], {
       detached: true,
       stdio: ['ignore', 'ignore', fd, 'ipc'],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
@@ -418,7 +423,7 @@ export async function prepareLinuxRelaunch(options: LinuxRelaunchOptions): Promi
   };
   try {
     const ready = waitFor(child, 'ready', READY_WAIT_MS);
-    child.send({ type: 'prepare', parentPid: process.pid, parentStart: own.start, exec: process.execPath, args, cwd: process.cwd(), logPath, launchId, inherited, inheritScan });
+    child.send({ type: 'prepare', parentPid: process.pid, parentStart: own.start, exec, args, cwd: process.cwd(), logPath, launchId, inherited, inheritScan });
     await ready;
   } catch (error) {
     abandon();

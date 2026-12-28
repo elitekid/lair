@@ -19,7 +19,7 @@ const columnsOf = (block: CommonRuleBlock) => ({ scope: block.projectId ? 'proje
 
 /** Settings with the stored rule rows as their blocks. Expired rows count in the revision, so a screen that still shows one cannot save it back. */
 export function settingsWithRules<T extends RulesSetting>(settings: T, tables: CommonMemoryTables): T {
-  const rows = tables.list().filter(row => row.place);
+  const rows = tables.rules();
   if (!rows.length) return settings;
   const now = new Date().toISOString();
   const commonRules = { ...settings.commonRules };
@@ -35,7 +35,7 @@ export function settingsWithRules<T extends RulesSetting>(settings: T, tables: C
 
 /** Save one scope's rules in order. Match each block to its row first, then to equal content, then to what is left, so edits keep the row's history and end time. */
 export function saveRuleRows(tables: CommonMemoryTables, place: RuleScope, blocks: readonly RuleBlock[]): void {
-  const rows = tables.list(Date.now()).filter(row => row.place === place);
+  const rows = tables.rules(Date.now()).filter(row => row.place === place);
   const left = new Map(rows.map(row => [row.id, row]));
   const picked: Array<CommonMemory | undefined> = blocks.map(() => undefined);
   const claim = (match: (block: RuleBlock) => CommonMemory | undefined) => blocks.forEach((block, index) => {

@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { HostEnvironment } from '../remote/shared';
 import { t } from '../shared/i18n/desktop-remote';
+import { appExecutable } from './app-executable';
 // Share desktop entry Exec argument construction in update/registrations.ts with the Linux updater.
 import { desktopExecArgument } from './update/registrations';
 
@@ -74,8 +75,9 @@ export class HostKeeper {
     const token = line[1];
     const first = token.slice(1, -1).replace(/\\\\(.)/g, '$1');
     // Require an exact round trip through our quoting format to avoid changing misdecoded characters.
-    if (first === process.execPath || desktopExecArgument(first) !== token || !isAbsolute(first) || !missingFile(first)) return;
-    const next = text.slice(0, line.index) + 'Exec=' + desktopExecArgument(process.execPath) + text.slice(line.index + line[0].length);
+    const executable = appExecutable();
+    if (first === executable || desktopExecArgument(first) !== token || !isAbsolute(first) || !missingFile(first)) return;
+    const next = text.slice(0, line.index) + 'Exec=' + desktopExecArgument(executable) + text.slice(line.index + line[0].length);
     const temp = `${this.autostartPath}.${process.pid}.tmp`;
     try {
       writeFileSync(temp, next, { mode: 0o644 });
@@ -211,7 +213,7 @@ export class HostKeeper {
   /** Write or remove the Linux XDG autostart file for the next login. */
   private setAutostartFile(enabled: boolean): void {
     if (!enabled) { rmSync(this.autostartPath, { force: true }); this.options.log('사람 없는 호스트 · 로그인할 때 켜기 끔(XDG 자동 시작)'); return; }
-    const program = [process.execPath, ...(app.isPackaged ? [] : [app.getAppPath()]), ...this.launchArguments()];
+    const program = [appExecutable(), ...(app.isPackaged ? [] : [app.getAppPath()]), ...this.launchArguments()];
     const entry = `[Desktop Entry]
 Type=Application
 Name=Lair

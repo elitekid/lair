@@ -4,9 +4,10 @@
  */
 import type { IPty } from 'node-pty';
 import {
-  buildSshCommandArgs, buildSshTunnelArgs, classifySshFailure, parseAuthorizedKeyLines, windowsAdminAclScript,
+  buildSshCommandArgs, buildSshTunnelArgs, classifySshFailure, windowsAdminAclScript,
   type SshConnectInput, type SshFailureCode, type SshPlatform,
 } from '../../remote/ssh-route';
+import { parseAuthorizedKeyLines } from './ssh-authorized-keys';
 import { canConnectLocal } from './tunnels';
 
 export type FirstLoginCode = 'done' | SshFailureCode | 'cancelled' | 'invalid' | 'forbidden-remote-port' | 'unavailable';

@@ -1,0 +1,292 @@
+// Claude reports skills by name only. Match each name against the skill folders on disk, and read one skill's text.
+
+// kind 0 searches folders in order, 1 searches .claude/skills from the working folder up to its repository root,
+// 2 searches every group of each folder.
+pub struct SkillAsk { kind: i64, name: String, folders: Vec<String> }
+
+// One skills folder. Headers are read in JS sort order, only as far as a lookup needs.
+struct NamedSkills { folder: String, entries: Vec<String>, offset: i64, names: Vec<String>, files: Vec<String> }
+
+struct Span { a: i64, b: i64 }
+
+struct HeadName { found: bool, name: String }
+
+fn no_name() -> HeadName ! alloc { return HeadName { found: false, name: string_new() }; }
+
+// Node rejects a path that holds NUL. Windows would cut it there and find another file.
+fn has_nul(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) { if b[i] == 0 { return true; } }
+  return false;
+}
+
+// The path to open when this is a file, following a final link, or empty.
+fn file_behind(path: str) -> String ! fs, alloc {
+  if has_nul(path) { return string_new(); }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return string_new(); };
+  if info.kind == 1 { return string_from(path); }
+  if info.kind != 3 { return string_new(); }
+  let real: String = realpath(path,inout err);
+  if err != 0 { return string_new(); }
+  let Some(target) = lstat(real,inout err) else { return string_new(); };
+  if target.kind != 1 { return string_new(); }
+  return move real;
+}
+
+// The part of b[from..to] that JS trim keeps.
+fn js_trimmed(b: [u8], from: i64, to: i64) -> Span
+  requires 0 <= from && from <= to && to <= len(b)
+  ensures 0 <= result.a && result.a <= result.b && result.b <= len(b)
+{
+  let mut a: i64 = from;
+  while a < to invariant from <= a && a <= len(b) decreases len(b)-a {
+    let n: i64 = js_space(b,a);
+    if n == 0 { break; }
+    a = a+n;
+  }
+  if a > to { a = to; }
+  let mut last: i64 = a;
+  let mut k: i64 = a;
+  while k < to invariant a <= last && last <= to && a <= k && k <= len(b) decreases len(b)-k {
+    let n: i64 = js_space(b,k);
+    if n > 0 { k = k+n; continue; }
+    k = k+1;
+    last = k;
+  }
+  return Span { a: a, b: last };
+}
+
+// `.` in a JS pattern stops at these, so a value that holds one is not a name line.
+fn has_break(b: [u8], from: i64, to: i64) -> bool
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  for i in from..to {
+    if b[i] == 13 { return true; }
+    if i+2 < to && b[i] == 226 && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return true; }
+  }
+  return false;
+}
+
+// The name field of the header in the first 8 KiB of a skill file.
+fn head_name(path: str) -> HeadName ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(handle) = open_read(path,inout err) else { return no_name(); };
+  let mut f: ReadFile = move handle;
+  let mut buf: [u8] = alloc(8192,0);
+  let count: i64 = read_next(inout f,inout buf,inout err);
+  if err != 0 { return no_name(); }
+  let whole_text: String = lossy(subview(buf,0,count));
+  let text: ref str = whole_text;
+  let b: ref [u8] = str_bytes(text);
+  let mut pos: i64 = 0;
+  if len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { pos = 3; }
+  let mut first: bool = true;
+  while pos <= len(b) invariant 0 <= pos && pos <= len(b)+1 decreases len(b)+1-pos {
+    let mut end: i64 = len(b);
+    for j in pos..len(b) { if b[j] == 10 { end = j; break; } }
+    if end < pos || end > len(b) { break; }
+    let whole: Span = js_trimmed(b,pos,end);
+    let marker: bool = whole.b-whole.a == 3 && b[whole.a] == 45 && b[whole.a+1] == 45 && b[whole.a+2] == 45;
+    if first {
+      if !marker { return no_name(); }
+      first = false;
+    } else {
+      if marker { break; }
+      if pos+5 <= end && b[pos] == 110 && b[pos+1] == 97 && b[pos+2] == 109 && b[pos+3] == 101 && b[pos+4] == 58 {
+        let value: Span = js_trimmed(b,pos+5,end);
+        if !has_break(b,value.a,value.b) {
+          let mut a: i64 = value.a;
+          let mut z: i64 = value.b;
+          if z-a >= 2 && b[a] == b[z-1] && (b[a] == 34 || b[a] == 39) { a = a+1; z = z-1; }
+          return HeadName { found: true, name: lossy(subview(b,a,z)) };
+        }
+      }
+    }
+    pos = end+1;
+  }
+  return no_name();
+}
+
+// readdir().sort(): UTF-16 code unit order. A folder that cannot be read has no entries.
+fn sorted_entries(folder: str) -> Vec<String> ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut out: Vec<String> = vec_new::<String>();
+  if has_nul(folder) { return move out; }
+  let mut items: Vec<DirItem> = readdir(folder,inout err);
+  if err != 0 { return move out; }
+  vec_sort_unstable_by::<DirItem>(inout items,listed_order);
+  for i in 0..len(items) invariant len(out) == i {
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    out = vec_push::<String>(move out,string_from(item.name));
+  }
+  return move out;
+}
+
+fn listed_order(a: DirItem, b: DirItem) -> i64 {
+  let x: ref str = a.name;
+  let y: ref str = b.name;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+
+// The SKILL.md of this name in one skills folder: the folder of the same name, else the first header that names it.
+fn skill_in(flag: Stop, folder: str, name: str, direct_ok: bool, inout seen: Vec<NamedSkills>) -> String ! fs, alloc {
+  // Lookups over many folders stop here once cancelled.
+  if cancelled(flag) { return string_new(); }
+  let win: bool = is_windows();
+  if direct_ok {
+    let own: String = join(win,folder,name);
+    let direct: String = join(win,own,"SKILL.md");
+    let open: String = file_behind(direct);
+    if len(open) > 0 { return move direct; }
+  }
+  let mut at: i64 = -1;
+  for i in 0..len(seen) {
+    let known: ref NamedSkills = vec_get::<NamedSkills>(seen,i);
+    if string_eq(known.folder,folder) { at = i; break; }
+  }
+  if at < 0 {
+    if len(seen) >= MAX_LEN { return string_new(); }
+    at = len(seen);
+    seen = vec_push::<NamedSkills>(move seen,NamedSkills { folder: string_from(folder), entries: sorted_entries(folder), offset: 0,
+      names: vec_new::<String>(), files: vec_new::<String>() });
+  }
+  match vec_at_mut::<NamedSkills>(inout seen,at) {
+    Some(cell) => {
+      for i in 0..len(cell.names) {
+        if i < len(cell.files) && string_eq(vec_get::<String>(cell.names,i),name) { return string_from(vec_get::<String>(cell.files,i)); }
+      }
+      for turn in 0..len(cell.entries) {
+        let next: i64 = cell.offset;
+        if next < 0 || next >= len(cell.entries) || cancelled(flag) { break; }
+        cell.offset = next+1;
+        let own: String = join(win,folder,vec_get::<String>(cell.entries,next));
+        let file: String = join(win,own,"SKILL.md");
+        let open: String = file_behind(file);
+        if len(open) == 0 { continue; }
+        let head: HeadName = head_name(open);
+        if !head.found { continue; }
+        let mut taken: bool = false;
+        for i in 0..len(cell.names) { if string_eq(vec_get::<String>(cell.names,i),head.name) { taken = true; break; } }
+        if taken { continue; }
+        if len(cell.names) >= MAX_LEN || len(cell.files) >= MAX_LEN { break; }
+        let wanted: bool = string_eq(head.name,name);
+        cell.names = vec_push::<String>(move cell.names,string_from(head.name));
+        cell.files = vec_push::<String>(move cell.files,string_from(file));
+        if wanted { return move file; }
+      }
+    }
+    None => {}
+  }
+  return string_new();
+}
+
+fn exists_behind(path: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  if info.kind != 3 { return true; }
+  let real: String = realpath(path,inout err);
+  return err == 0;
+}
+
+// cwd and every parent up to the repository root, or cwd alone outside a repository.
+fn project_folders(cwd: str) -> Vec<String> ! fs, alloc {
+  let win: bool = is_windows();
+  let mut chain: Vec<String> = vec_new::<String>();
+  let mut at: String = string_from(cwd);
+  let mut found: bool = false;
+  for depth in 0..4096 invariant len(chain) == depth {
+    let config: String = join(win,at,".claude");
+    let folder: String = join(win,config,"skills");
+    chain = vec_push::<String>(move chain,move folder);
+    let marker: String = join(win,at,".git");
+    if exists_behind(marker) { found = true; break; }
+    let up: String = dirname(win,at);
+    if string_eq(up,at) { break; }
+    at = move up;
+  }
+  if !found && len(chain) > 0 { vec_truncate::<String>(inout chain,1); }
+  return move chain;
+}
+
+// The SKILL.md path for each asked skill, or empty. A cancelled call returns the paths found so far.
+pub fn skill_paths(flag: Stop, cwd: str, asks: Vec<SkillAsk>) -> Vec<String> ! fs, alloc {
+  let win: bool = is_windows();
+  let mut seen: Vec<NamedSkills> = vec_new::<NamedSkills>();
+  let mut project: Vec<String> = vec_new::<String>();
+  let mut walked: bool = false;
+  let mut out: Vec<String> = vec_new::<String>();
+  for n in 0..len(asks) invariant len(out) == n {
+    let ask: ref SkillAsk = vec_get::<SkillAsk>(asks,n);
+    let mut hit: String = string_new();
+    let name: ref str = ask.name;
+    let plain: bool = !has_separator(str_bytes(name)) && !string_eq(name,"..");
+    if cancelled(flag) {
+    } else if ask.kind == 1 {
+      if !walked { project = project_folders(cwd); walked = true; }
+      for i in 0..len(project) {
+        hit = skill_in(flag,vec_get::<String>(project,i),name,plain,inout seen);
+        if len(hit) > 0 { break; }
+      }
+    } else {
+      for i in 0..len(ask.folders) {
+        let folder: ref str = vec_get::<String>(ask.folders,i);
+        if ask.kind == 2 {
+          let groups: Vec<String> = sorted_entries(folder);
+          for g in 0..len(groups) {
+            let group: String = join(win,folder,vec_get::<String>(groups,g));
+            hit = skill_in(flag,group,name,plain,inout seen);
+            if len(hit) > 0 { break; }
+          }
+        } else {
+          hit = skill_in(flag,folder,name,plain,inout seen);
+        }
+        if len(hit) > 0 { break; }
+      }
+    }
+    out = vec_push::<String>(move out,move hit);
+  }
+  return move out;
+}
+
+fn has_separator(b: [u8]) -> bool {
+  for i in 0..len(b) { if b[i] == 47 || b[i] == 92 { return true; } }
+  return false;
+}
+
+// state 0 read, 1 not a skill file, 2 failed to open or read (issue holds the error).
+pub struct SkillText { state: i64, issue: Failure, path: String, name: String, text: String, truncated: bool }
+
+fn skill_text_state(state: i64, take issue: Failure) -> SkillText ! alloc {
+  return SkillText { state: state, issue: move issue, path: string_new(), name: string_new(), text: string_new(), truncated: false };
+}
+
+// The text of the resolved SKILL.md, up to limit bytes.
+pub fn skill_text(path: str, limit: i64) -> SkillText ! fs, alloc {
+  let win: bool = is_windows();
+  if has_nul(path) { return skill_text_state(1,no_failure()); }
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { return skill_text_state(1,no_failure()); }
+  let Some(info) = lstat(real,inout err) else { return skill_text_state(1,no_failure()); };
+  if info.kind != 1 || !string_eq(basename(win,real),"SKILL.md") { return skill_text_state(1,no_failure()); }
+  let Some(handle) = open_read(real,inout err) else { return skill_text_state(2,failure(1,err,real)); };
+  let mut f: ReadFile = move handle;
+  if limit < 0 || limit > 16777216 { return skill_text_state(1,no_failure()); }
+  let mut data: [u8] = no_bytes();
+  let mut buf: [u8] = alloc(65536,0);
+  for chunk in 0..MAX_LEN {
+    let n: i64 = read_next(inout f,inout buf,inout err);
+    if err != 0 { return skill_text_state(2,failure(2,err,real)); }
+    if n <= 0 { break; }
+    let mut room: i64 = limit+1-len(data);
+    if room > n { room = n; }
+    if room > 0 && room <= MAX_LEN-len(data) { arr_append(inout data,buf,0,room); }
+    if len(data) > limit { break; }
+  }
+  let truncated: bool = len(data) > limit;
+  if truncated { arr_truncate(inout data,limit); }
+  let folder: String = dirname(win,real);
+  let title: String = basename(win,folder);
+  return SkillText { state: 0, issue: no_failure(), path: string_from(real), name: move title, text: lossy(data), truncated: truncated };
+}
