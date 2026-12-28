@@ -13,7 +13,7 @@ import type { SessionStore } from '../store';
 import { validateFolder, writeFolderBlobs, writeFolderPackage } from './folder';
 import { validateMcp } from './mcp';
 import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName, SKILL_ENTRIES_MAX } from './schema';
-import { type ExportStop, checkPackage, exportSkillsNative, hashSourcesNative, packageNative, SMALL_PACKAGE, writePackageNative } from './native';
+import { type ExportStop, checkPackage, exportSkillsNative, packageNative, SMALL_PACKAGE, writeCollectedNative, writePackageNative } from './native';
 import { skillSources, validateSkills, type TransferSkillDeps } from './skills';
 
 const MAGIC = 'LAIRPKG1';
@@ -292,23 +292,29 @@ async function writePackage(root: string, packageId: string, manifest: TransferM
   const api = packageNative();
   const paths = files.map(file => file.path);
   // A package without files, such as a notes export, has nothing to hash.
-  // A small result above the small limit (-6) is hashed again on the thread pool with the real limit.
-  let hashed = !paths.length ? { code: 0, why: { call: '', at: '' }, total: 0, blobs: [] }
+  const hashed = !paths.length ? { code: 0, why: { call: '', at: '' }, total: 0, blobs: [] }
     : paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
-  const small = hashed !== undefined && hashed.code !== -6;
-  if (!hashed || !small) hashed = await hashSourcesNative(paths, MAX_BYTES);
+  const path = packagePath(root, 'out', packageId);
+  const result = (bytes: number): TransferExportResult => ({ packageId, bytes, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
+    ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) });
+  // Above the small limits (-6) one call on the thread pool sizes, hashes and writes, reading each file once.
+  if (!hashed || hashed.code === -6) {
+    // The blob list is empty here. The first raw match is that property: quotes inside a JSON string are escaped.
+    const header = Buffer.from(JSON.stringify(manifest));
+    const written = await writeCollectedNative(path, header, header.indexOf('"blobs":[]') + '"blobs":['.length, paths, files.map(file => file.name), MAX_HEADER, MAX_BYTES);
+    checkPackage(written, path);
+    return result(written.bytes);
+  }
   checkPackage(hashed);
   const offset = hashed.total;
   // Keep the sender's JSON property order and number/string encoding on disk.
   manifest.blobs = hashed.blobs.map(({ offset, bytes, sha256 }, index) => ({ name: files[index].name, offset, bytes, sha256 }));
   const header = Buffer.from(JSON.stringify(manifest));
   if (header.length > MAX_HEADER || 12 + header.length + offset > MAX_BYTES) throw new Error('transfer-too-large');
-  const path = packagePath(root, 'out', packageId);
-  const written = small && header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
+  const written = header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
     : await writePackageNative(path, header, paths, manifest.blobs);
   if (written) checkPackage(written, path);
-  return { packageId, bytes: 12 + header.length + offset, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
-    ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) };
+  return result(12 + header.length + offset);
 }
 
 function parseManifest(header: Buffer, size: number, length: number): TransferManifest {

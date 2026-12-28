@@ -286,7 +286,7 @@ pub fn tf_write_patched(flag: Stop, path: str, header: [u8], files: Vec<String>,
 }
 
 // Finish the size pass before reading content, as in the store collector.
-pub fn tf_hash_sources(flag: Stop, files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
+fn tf_hash_sources(flag: Stop, files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
   let mut out: TfHashes = TfHashes { code: 0, why: c_fault(), total: 0, blobs: vec_new::<TfHashed>() };
   let mut sizes: [i64] = alloc(0,0);
   let mut total: i64 = 0;
@@ -351,7 +351,15 @@ pub fn tf_write_package(flag: Stop, path: str, header: [u8], files: Vec<String>,
     return TfExtraction { code: bad, why: move why };
   };
   let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
-  let mut code: i64 = tf_write_body(flag,inout dest,header,files,blobs,inout why);
+  let written: i64 = tf_write_body(flag,inout dest,header,files,blobs,inout why);
+  let code: i64 = tf_publish(move dest,temp,path,written,inout why);
+  return TfExtraction { code: code, why: move why };
+}
+
+// Close the finished temporary file and give it its name, or remove it after a failure.
+fn tf_publish(take dest: TfOutput, temp: str, path: str, written: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut code: i64 = written;
+  let mut err: i64 = 0;
   tf_finish(move dest,inout err);
   if err != 0 { code = c_fail(inout why,"close","",err); }
   if code == 0 {
@@ -365,7 +373,116 @@ pub fn tf_write_package(flag: Stop, path: str, header: [u8], files: Vec<String>,
     w_unlink(temp,inout err);
     if err != 0 && err != 1 { code = c_fail(inout why,"unlink",temp,err); }
   }
-  return TfExtraction { code: code, why: move why };
+  return code;
+}
+
+// Whether a package with this manifest length and this much file content is within both limits.
+fn tf_fits(manifest: i64, content: i64, manifest_limit: i64, byte_limit: i64) -> bool
+  requires 0 <= manifest && manifest <= 2147483647 && 0 <= content && content <= 9007199254740991
+  ensures result ==> manifest <= manifest_limit && manifest+12+content <= byte_limit
+  ensures manifest <= manifest_limit && manifest+12+content <= byte_limit ==> result {
+  return manifest <= manifest_limit && manifest+12+content <= byte_limit;
+}
+
+pub struct TfCollected { code: i64, why: FileFault, bytes: i64 }
+
+// Sessions, boards and pane sets in one call. header is the manifest JSON with an empty blob list and at is the
+// byte position inside its brackets. The rows go there with zeros for each hash, each file is read once while it is
+// copied, and the rows are then rewritten with the hashes.
+pub fn tf_write_collected(flag: Stop, path: str, header: [u8], at: i64, files: Vec<String>, names: Vec<String>, manifest_limit: i64, byte_limit: i64) -> TfCollected ! fs, alloc
+  ensures result.code == 0 ==> 12 <= result.bytes && result.bytes <= byte_limit {
+  let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000";
+  if len(files) != len(names) || at < 0 || at > len(header) { return tf_uncollected(TF_HEADER); }
+  let mut why: FileFault = c_fault();
+  let mut failed: i64 = 0;
+  let mut sizes: [i64] = alloc(0,0);
+  let mut marks: [i64] = alloc(0,0);
+  let mut rows: String = string_new();
+  let mut content: i64 = 0;
+  for i in 0..len(files) invariant 0 <= content && content <= 9007199254740991 {
+    let source: ref str = vec_get::<String>(files,i);
+    let Some(opened) = tf_source(source,inout failed,inout why) else {
+      return TfCollected { code: if failed == 0 { TF_MISSING } else { failed }, why: move why, bytes: 0 };
+    };
+    let n: i64 = opened.info.size;
+    if n < 0 || n > 9007199254740991-content || content+n > byte_limit { return tf_uncollected(TF_LARGE); }
+    if i > 0 { rows = add_text(move rows,","); }
+    rows = add_text(move rows,"{\"name\":");
+    rows = tf_json(move rows,vec_get::<String>(names,i));
+    rows = add_text(move rows,",\"offset\":");
+    let offset: String = string_push_int(string_new(),content);
+    rows = add_text(move rows,offset);
+    rows = add_text(move rows,",\"bytes\":");
+    let size: String = string_push_int(string_new(),n);
+    rows = add_text(move rows,size);
+    rows = add_text(move rows,",\"sha256\":\"");
+    arr_push(inout marks,len(rows));
+    rows = add_text(move rows,zeros);
+    rows = add_text(move rows,"\"}");
+    arr_push(inout sizes,n);
+    content = content+n;
+  }
+  let added: i64 = len(rows);
+  if len(header) > 2147483647 || added > 2147483647-len(header) { return tf_uncollected(TF_LARGE); }
+  let manifest: i64 = len(header)+added;
+  if !tf_fits(manifest,content,manifest_limit,byte_limit) { return tf_uncollected(TF_LARGE); }
+  let written_rows: ref str = rows;
+  let body: ref [u8] = str_bytes(written_rows);
+  let mut data: [u8] = alloc(added,0);
+  if len(body) != added { return tf_uncollected(TF_HEADER); }
+  copy_range(inout data,0,body,0,added);
+  let mut prefix: [u8] = alloc(12,0);
+  copy_range(inout prefix,0,str_bytes("LAIRPKG1"),0,8);
+  store_be(inout prefix,8,manifest,4);
+  let temp: String = add_text(string_from(path),".part");
+  let mut err: i64 = 0;
+  let Some(made) = tf_create(temp,inout err) else {
+    let bad: i64 = c_fail(inout why,"open",temp,err);
+    return TfCollected { code: if bad == 0 { TF_MISSING } else { bad }, why: move why, bytes: 0 };
+  };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let before: ref [u8] = subview(header,0,at);
+  let after: ref [u8] = subview(header,at,len(header));
+  if let Some(output) = inout dest.file {
+    write_all(inout output,prefix,inout err);
+    if err == 0 { write_all(inout output,before,inout err); }
+    if err == 0 { write_all(inout output,data,inout err); }
+    if err == 0 { write_all(inout output,after,inout err); }
+  }
+  let mut code: i64 = 0;
+  if err != 0 { code = c_fail(inout why,"write","",err); }
+  let mut copied: TfCopied = TfCopied { code: 0, why: c_fault(), shas: string_new() };
+  for i in 0..len(files) {
+    if code != 0 { break; }
+    if cancelled(flag) { code = TF_CANCELLED; break; }
+    if i >= len(sizes) { code = TF_HEADER; break; }
+    let source: ref str = vec_get::<String>(files,i);
+    code = tf_copy_source(flag,source,sizes[i],inout dest,inout copied);
+    // A failed header write above keeps its own description.
+    if code != 0 { why = FileFault { call: string_from(copied.why.call), at: string_from(copied.why.at) }; }
+  }
+  if code == 0 {
+    let hashed: ref str = copied.shas;
+    let shas: ref [u8] = str_bytes(hashed);
+    for i in 0..len(marks) {
+      let mark: i64 = marks[i];
+      if mark < 0 || mark > added-64 || len(shas) < 64 || i > (len(shas)-64)/64 { code = TF_HEADER; break; }
+      copy_range(inout data,mark,shas,i*64,64);
+    }
+    if code == 0 && at <= 9007199254740991-12 {
+      if let Some(output) = inout dest.file {
+        write_at(inout output,12+at,data,inout err);
+      }
+      if err != 0 { code = c_fail(inout why,"write","",err); }
+    }
+  }
+  let done: i64 = tf_publish(move dest,temp,path,code,inout why);
+  let total: i64 = if done == 0 { manifest+12+content } else { 0 };
+  return TfCollected { code: done, why: move why, bytes: total };
+}
+
+fn tf_uncollected(code: i64) -> TfCollected ! alloc requires code != 0 ensures result.code == code && result.bytes == 0 {
+  return TfCollected { code: code, why: c_fault(), bytes: 0 };
 }
 
 // Small packages run on the calling thread, where a thread pool hop costs more than the work.

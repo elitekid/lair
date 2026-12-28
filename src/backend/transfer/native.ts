@@ -301,7 +301,7 @@ type PackagePart = Omit<TransferBlob, 'name'>;
 interface PackageNative {
   tfStagePackage(path: string, base: number, blobs: TransferBlob[], dir: string): Promise<Status & { outcomes: number[] }>;
   tfLegacyTheme(path: string): Promise<Status & { legacy: boolean }>;
-  tfHashSources(flag: Stop, files: string[], limit: number): Promise<Status & { total: number; blobs: PackagePart[] }>;
+  tfWriteCollected(flag: Stop, path: string, header: Buffer, at: number, files: string[], names: string[], manifestLimit: number, byteLimit: number): Promise<Status & { bytes: number }>;
   tfWritePackage(flag: Stop, path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status>;
   tfSweepPackages(root: string, keep: number): Status;
   tfStageSmall(path: string, base: number, blobs: TransferBlob[], dir: string): Status & { outcomes: number[] };
@@ -347,16 +347,16 @@ export async function writePatchedNative(path: string, header: Buffer, files: re
   return result.shas;
 }
 
-/** Hash package sources on the thread pool. */
-export async function hashSourcesNative(files: string[], limit: number) {
-  const api = packageNative();
-  const flag = new api.PruvCancel();
-  return whileCopying(flag, api.tfHashSources(flag, files, limit));
-}
-
 /** Write a finished package on the thread pool. */
 export async function writePackageNative(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status> {
   const api = packageNative();
   const flag = new api.PruvCancel();
   return whileCopying(flag, api.tfWritePackage(flag, path, header, files, blobs));
+}
+
+/** Size, hash and write collected files in one thread pool call. header holds an empty blob list and at points inside it. */
+export async function writeCollectedNative(path: string, header: Buffer, at: number, files: string[], names: string[], manifestLimit: number, byteLimit: number) {
+  const api = packageNative();
+  const flag = new api.PruvCancel();
+  return whileCopying(flag, api.tfWriteCollected(flag, path, header, at, files, names, manifestLimit, byteLimit));
 }
