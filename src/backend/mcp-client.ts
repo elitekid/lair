@@ -1,10 +1,11 @@
 // Dependency-free MCP client for stdio (line-delimited JSON-RPC) and Streamable HTTP.
 // Never log secrets (environment or headers) or request bodies. Include only the command name or URL host in failure text.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { constants } from 'node:os';
 import { agentTools } from './agent-tools-native';
 import type { McpToolInfo, McpTransport } from '../shared/contracts';
 import { wire, wire as wireText, WireError, wireLocal, wireOf, type WireText } from '../shared/i18n/wire';
-import { systemTaskkillPath } from './windows-system';
+import { MCP_START, MCP_STEP, mcpNative } from './mcp-native';
+import type { Stop } from './github-native';
 
 export interface McpLaunch { transport: McpTransport; env: Record<string, string>; headers: Record<string, string>; cwd: string; baseEnv: NodeJS.ProcessEnv;
   /** For authenticated connections, never follow redirects. On initial HTTP 401 refresh once per logical request using the POST's actual Authorization value and retry. Refresh updates launch.headers. */
@@ -57,12 +58,13 @@ export interface McpSession {
 type RecordValue = Record<string, unknown>;
 
 const MAX_LINE = 4 * 1024 * 1024;
-const STDERR_KEEP = 1024;
 const MAX_PAGES = 5;
 const MAX_TOOLS = 500;
 const INIT_TIMEOUT = 30_000;
 const TERM_WAIT = 2000;
 const KILL_WAIT = 3000;
+// Windows: how long a server has to read the end of its input before its Job ends.
+const WIN_LEAVE = 100;
 const NEW_PROTOCOL = '2025-11-25';
 const OLD_PROTOCOL = '2025-06-18';
 const UNSUPPORTED = { code: -32601, message: 'Lair 앱은 이 요청을 지원하지 않아.' };
@@ -139,27 +141,28 @@ function cancelParams(id: number): RecordValue {
 // ───────────────────────── stdio ─────────────────────────
 
 function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
-  let child: ChildProcess;
   let nextId = 1;
   let fatal: Error | undefined;
-  let exited = false;
   let isReady = false;
   let isClosed = false;
-  let stderrTail = '';
-  const parts: string[] = [];
-  let pendingChars = 0;
-  let unread = '';
+  let reading: Stop | undefined;
+  let outbox = '';
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-  const exitWaiters: Array<() => void> = [];
 
   const failAll = (error: Error) => {
     fatal ??= error;
     for (const entry of [...pending.values()]) entry.reject(error);
     pending.clear();
   };
+  // End the current read so the loop below sends what is queued.
+  const wake = () => {
+    reading?.cancel();
+    reading = undefined;
+  };
   const write = (message: RecordValue) => {
-    if (exited || !child.stdin || child.stdin.destroyed) return;
-    try { child.stdin.write(`${JSON.stringify(message)}\n`); } catch { /* Exit handling covers broken pipes. */ }
+    if (isClosed || fatal) return;
+    try { outbox += `${JSON.stringify(message)}\n`; } catch { return; }
+    wake();
   };
 
   const onMessage = (message: RecordValue) => {
@@ -181,95 +184,68 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
     if (message) onMessage(message);
   };
 
-  try {
-    child = spawn(command, args, {
-      cwd: launch.cwd,
-      env: { ...launch.baseEnv, ...launch.env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-      shell: false,
-      windowsHide: true,
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    fatal = code === 'ENOENT' ? new McpFailure('start', `명령을 찾지 못했어: ${command}`, wire('wireMcp.client.commandNotFound', { command }))
-      : new McpFailure('start', `명령을 시작하지 못했어: ${command}`, wire('wireMcp.client.commandStartFailed', { command }));
-    exited = true;
-    child = undefined as unknown as ChildProcess;
-  }
+  const startFailure = (status: number) => status === MCP_START.notFound
+    ? new McpFailure('start', `명령을 찾지 못했어: ${command}`, wire('wireMcp.client.commandNotFound', { command }))
+    : new McpFailure('start', `명령을 시작하지 못했어: ${command}`, wire('wireMcp.client.commandStartFailed', { command }));
 
-  if (child!) {
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      // A failed complete line leaves the unexamined tail for the next event.
-      if (unread) { chunk = unread + chunk; unread = ''; }
-      let start = 0;
-      for (let at = chunk.indexOf('\n'); at >= 0; at = chunk.indexOf('\n', start)) {
-        const size = pendingChars + at - start;
-        if (size > MAX_LINE) {
-          parts.length = 0;
-          pendingChars = 0;
-          unread = chunk.slice(at + 1);
-          failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
-          return;
-        }
-        const last = chunk.slice(start, at);
-        if (parts.length) parts.push(last);
-        const line = parts.length ? parts.join('') : last;
-        parts.length = 0;
-        pendingChars = 0;
-        onLine(line);
-        start = at + 1;
-      }
-      pendingChars += chunk.length - start;
-      if (pendingChars > MAX_LINE) {
-        parts.length = 0;
-        pendingChars = 0;
-        failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
-      } else if (start < chunk.length) parts.push(chunk.slice(start));
-    });
-    child.stderr?.on('data', (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-STDERR_KEEP).replace(/^[\uDC00-\uDFFF]/, ''); });
-    child.stdin?.on('error', () => { /* Exit handling covers EPIPE. */ });
-    child.on('error', error => {
-      const code = (error as NodeJS.ErrnoException).code;
-      exited = true;
-      failAll(code === 'ENOENT' ? new McpFailure('start', `명령을 찾지 못했어: ${command}`, wire('wireMcp.client.commandNotFound', { command }))
-        : new McpFailure('start', `명령을 시작하지 못했어: ${command}${code ? ` (${code})` : ''}`,
-          code ? wire('wireMcp.client.commandStartFailedCode', { command, code }) : wire('wireMcp.client.commandStartFailed', { command })));
-      for (const waiter of exitWaiters.splice(0)) waiter();
-    });
-    child.on('exit', (code, signal) => {
-      exited = true;
-      const tail = lastLine(stderrTail);
-      const how = code !== null ? `종료 코드 ${code}` : `신호 ${signal}`;
-      const howEn = code !== null ? `exit code ${code}` : `signal ${signal}`;
-      const reason = isReady
-        ? `서버가 끝났어(${how})`
-        : `서버가 시작 직후 끝났어(${how})`;
-      // Pass howEn via a variable as in wire-work because the dictionary shape omits the English placeholder.
-      const howArgs = { how, howEn };
-      const tailArgs = { how, howEn, tail };
-      const i18n = isReady
-        ? (tail ? wire('wireMcp.client.exitedTail', tailArgs) : wire('wireMcp.client.exited', howArgs))
-        : (tail ? wire('wireMcp.client.exitEarlyTail', tailArgs) : wire('wireMcp.client.exitEarly', howArgs));
-      failAll(isReady ? new WireError(i18n, tail ? `${reason}: ${tail}` : reason) : new McpFailure('connect', tail ? `${reason}: ${tail}` : reason, i18n));
-      for (const waiter of exitWaiters.splice(0)) waiter();
-    });
-  }
-
-  const waitExit = (ms: number) => new Promise<void>(resolve => {
-    if (exited) { resolve(); return; }
-    const timer = setTimeout(done, ms);
-    function done() { clearTimeout(timer); const at = exitWaiters.indexOf(done); if (at >= 0) exitWaiters.splice(at, 1); resolve(); }
-    exitWaiters.push(done);
-  });
-
-  const killGroup = (signal: NodeJS.Signals) => {
-    const pid = child.pid;
-    if (pid === undefined) return;
-    try { process.kill(-pid, signal); } catch { try { process.kill(pid, signal); } catch { /* Already gone. */ } }
+  const onExit = (status: number, stderr: string) => {
+    const code = status < 0 ? null : status;
+    const signal = code === null ? Object.entries(constants.signals).find(([, value]) => value === -status)?.[0] ?? String(-status) : null;
+    const tail = lastLine(stderr);
+    const how = code !== null ? `종료 코드 ${code}` : `신호 ${signal}`;
+    const howEn = code !== null ? `exit code ${code}` : `signal ${signal}`;
+    const reason = isReady
+      ? `서버가 끝났어(${how})`
+      : `서버가 시작 직후 끝났어(${how})`;
+    // Pass howEn via a variable as in wire-work because the dictionary shape omits the English placeholder.
+    const howArgs = { how, howEn };
+    const tailArgs = { how, howEn, tail };
+    const i18n = isReady
+      ? (tail ? wire('wireMcp.client.exitedTail', tailArgs) : wire('wireMcp.client.exited', howArgs))
+      : (tail ? wire('wireMcp.client.exitEarlyTail', tailArgs) : wire('wireMcp.client.exitEarly', howArgs));
+    failAll(isReady ? new WireError(i18n, tail ? `${reason}: ${tail}` : reason) : new McpFailure('connect', tail ? `${reason}: ${tail}` : reason, i18n));
   };
+
+  // Only this loop calls the native state, one call at a time.
+  const drive = async () => {
+    const state = mcpNative.create();
+    const status = await mcpNative.start(state, command, args, launch.cwd, { ...launch.baseEnv, ...launch.env });
+    if (status !== MCP_START.ok) { failAll(startFailure(status)); return; }
+    let grace = TERM_WAIT;
+    try {
+      for (;;) {
+        if (outbox) {
+          mcpNative.send(state, Buffer.from(outbox));
+          outbox = '';
+        }
+        if (isClosed) break;
+        reading = mcpNative.flag();
+        const step = await mcpNative.next(state, reading, MAX_LINE);
+        reading = undefined;
+        for (const line of step.lines) onLine(line);
+        if (step.kind === MCP_STEP.long) {
+          failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
+          break;
+        }
+        if (step.kind === MCP_STEP.readError) { failAll(closedError()); break; }
+        // The server left on its own: what it started is killed at once.
+        if (step.kind === MCP_STEP.end) { grace = 0; break; }
+      }
+    } finally {
+      reading = undefined;
+      if (grace && process.platform === 'win32') {
+        const flag = mcpNative.flag();
+        const timer = setTimeout(() => flag.cancel(), WIN_LEAVE);
+        try { await mcpNative.leave(state, flag); } finally { clearTimeout(timer); }
+      }
+      const end = await mcpNative.end(state, grace);
+      if (!fatal) {
+        if (end.known) onExit(end.code, end.err);
+        else failAll(closedError());
+      }
+    }
+  };
+  const finished = drive().catch(() => failAll(closedError()));
 
   return {
     get closed() { return isClosed; },
@@ -298,32 +274,12 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
       if (isClosed) return;
       isClosed = true;
       failAll(closedError());
-      if (!child) return;
-      try { child.stdin?.end(); } catch { /* Already closed. */ }
-      if (process.platform === 'win32') {
-        if (child.pid !== undefined && !exited) {
-          await new Promise<void>(resolve => {
-            try {
-              const killer = spawn(systemTaskkillPath(), ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-              killer.once('error', () => resolve());
-              killer.once('exit', () => resolve());
-            } catch { resolve(); }
-          });
-        }
-        await waitExit(KILL_WAIT);
-        return;
-      }
-      killGroup('SIGTERM');
-      await waitExit(TERM_WAIT);
-      if (!exited) {
-        killGroup('SIGKILL');
-        await waitExit(KILL_WAIT);
-      } else {
-        // Children may remain in the group after its leader exits.
-        killGroup('SIGKILL');
-      }
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+      wake();
+      // Bound the caller's wait even if ending the server stalls.
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([finished, new Promise<void>(resolve => { timer = setTimeout(resolve, TERM_WAIT + KILL_WAIT); })]);
+      } finally { clearTimeout(timer); }
     },
   };
 }
