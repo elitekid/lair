@@ -337,15 +337,8 @@ export class SessionStore {
   private readonly outcomeDirectory: string;
   /** Remember conversation IDs deleted during this run to prevent late saves from reviving them. */
   private readonly removed = new Set<string>();
-  /**
-   * Ordered fingerprints of last stored request text per conversation. Write only rows with changed fingerprints.
-   * Write all request rows if absent. Clear fingerprints when writes may roll back to avoid divergence.
-   * Each fresh array belongs exclusively to this table, allowing saveTurn to mutate it in place.
-   */
-  private readonly written = new Map<string, string[]>();
   /** Invalidate both turn and native list fingerprints after potentially reversible writes. */
   private forget(id: string): void {
-    this.written.delete(id);
     swNative().swForget(this.db, id);
   }
 
@@ -387,7 +380,7 @@ export class SessionStore {
     this.state = {
       temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
       removed: this.removed, trash: new Map(), packs: this.packs, leaveUnread: session => loading.leaveUnread(this.db, this.state, session),
-      written: this.written, recoveredOutcomes: this.recoveredOutcomes,
+      recoveredOutcomes: this.recoveredOutcomes,
       firstPositions: new WeakMap(), viewDetails: new Map(), viewChars: 0,
       outcomeDirectory: this.outcomeDirectory, TemporaryWriteError, readScopedRolePolicyFields,
       readWrite: item => loading.checkpointWrite(this.db, item), staleOutputFiles, droppedWriteIds,

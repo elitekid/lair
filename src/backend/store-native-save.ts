@@ -13,7 +13,7 @@ import { ENGINE_TEXT, engineText } from '../shared/engine-text';
 import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
 import { sessionHead, unreadFacts } from './turn-facts';
-import { deferredOf, lazyReply, withReply, storedText, splitStored } from './turn-detail';
+import { deferredOf, lazyReply, withReply, storedText } from './turn-detail';
 import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
 import type { CompactionItem } from './store-compactions';
 
@@ -27,7 +27,6 @@ export interface SaveState {
   endedTemporaryIds: Set<string>;
   temporaryLedger: TemporaryLedger;
   firstPositions: WeakMap<Turn[], number>;
-  written: Map<string, string[]>;
   outcomeDirectory: string;
   TemporaryWriteError: new () => Error;
   isTemporary(id: string): boolean;
@@ -112,21 +111,25 @@ const collecting = new WeakMap<SessionDb, SaveRows>();
 const CLONE_TURNS = 100;
 export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return collecting.get(db); }
 
-function commitSessions(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result, inside?: () => void): Result {
-  try {
-    if (inside) {
-      collecting.set(db, rows);
-      try { inside(); } finally { collecting.delete(db); }
-    }
-    return commitSaveRows(rows, check(run()));
-  } catch (error) {
-    for (const id of rows.targets) ctx.forget(id);
-    throw error;
-  }
-}
+const NEED_FULL = 34, NEED_DETAILS = 35;
 
-export function writeTurnRows(db: SessionDb, rows: SaveRows, sessionId: string, position: number, turn: Turn, skeleton: string, detail: string): void {
-  rows.turn.push(sessionId, String(position), turn.id, skeleton, detail, turn.status);
+function commitSessions(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result, inside?: () => void): Result {
+  // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.
+  return check(runSessionRows(db, ctx, rows, () => {
+    try {
+      if (inside) {
+        collecting.set(db, rows);
+        try { inside(); } finally { collecting.delete(db); }
+        inside = undefined;
+      }
+      const result = run();
+      if (result.code === NEED_FULL || result.code === NEED_DETAILS) return result;
+      return commitSaveRows(check(result));
+    } catch (error) {
+      for (const id of rows.targets) ctx.forget(id);
+      throw error;
+    }
+  }));
 }
 
 function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, items: readonly DelegationItem[], compacted: readonly CompactionItem[]): void {
@@ -138,16 +141,76 @@ function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, 
   appendColdRows(rows.coldCompact, id, compacted, false, fresh);
 }
 
-/** Compare every turn in memory with the fingerprints of the stored rows. */
-function changedTurns(db: SessionDb, session: Session, before: string[]) {
-  const marks: string[] = [];
-  const texts = session.turns.map((turn, i) => {
+// Each group starts with [session index, kind, size, single position, end offset].
+// Sparse marks are [text index, source session index, source position, flags].
+// Flags 1, 2 and 4 denote a preview, undefined delivery.text and a turn filled from storage.
+const HEAD = 0, SINGLE = 1, FULL = 2, FRESH = 3;
+function undefinedText(turn: Turn): number {
+  const d = turn.delivery;
+  return typeof d === 'object' && d !== null && !Array.isArray(d) && 'text' in d && d.text === undefined ? 2 : 0;
+}
+
+function turnInput(rows: SaveRows, session: Session, kind: number, position = -1, reuse?: string): void {
+  const { turns } = session;
+  const start = rows.plan.length;
+  rows.sessions.set(start, session);
+  rows.plan.push(rows.index(session.id), kind, turns.length, position, 0);
+  const end = kind === HEAD ? 0 : kind === SINGLE ? Math.min(position + 1, turns.length) : turns.length;
+  for (let i = kind === SINGLE ? position : 0; i < end; i++) {
+    const turn = turns[i];
     const mark = deferredOf(turn);
-    const preview = !!mark && !!lazyReply(turn);
-    marks.push(String(i), mark?.sessionId ?? '', String(mark?.position ?? ''), String(Number(preview)));
-    return storedText(preview ? withReply(turn, null) as unknown as Turn : turn);
-  });
-  return check(swNative().swChangedTurns(db, session.id, texts, before, marks, true));
+    const preview = kind !== SINGLE && !!mark && !!lazyReply(turn);
+    const flags = Number(preview) + undefinedText(turn);
+    if (mark || flags) rows.plan.push(rows.texts.length, mark?.sessionId ? rows.index(mark.sessionId) : -1, mark?.position ?? -1, flags);
+    rows.texts.push(i === position && reuse !== undefined && !preview ? reuse :
+      storedText(preview ? withReply(turn, null) as unknown as Turn : turn));
+  }
+  rows.plan[start + 4] = rows.plan.length;
+}
+
+// Only a batch of heads or a single turn can need expansion. Keep the already serialized heads and linked rows.
+function expandTurns(db: SessionDb, ctx: SaveState, rows: SaveRows, offsets: string[]): void {
+  const full = offsets.map(offset => rows.sessions.get(Number(offset))!);
+  const position = rows.plan[3], text = rows.texts[0];
+  rows.sessions.clear();
+  rows.plan.length = rows.texts.length = 0;
+  for (const session of full) {
+    if (ctx.packs.has(session.id)) {
+      if (!turnsAsStored(db, ctx, session)) throw archivedError();
+    } else turnInput(rows, session, FULL, position, text);
+    if (!rows.head.length) planHead(rows, session);
+  }
+}
+
+function fillStale(ctx: SaveState, rows: SaveRows, stale: string[]): void {
+  for (let i = 0; i < stale.length;) {
+    const start = i, session = rows.sessions.get(Number(stale[i]))!;
+    const turns: Turn[] = [];
+    while (i < stale.length && stale[i] === stale[start]) {
+      turns.push(session.turns[Number(stale[i + 1])]);
+      i += 3;
+    }
+    ctx.fillDetails(session, turns);
+    for (let j = start; j < i; j += 3) {
+      const position = Number(stale[j + 1]), mark = Number(stale[j + 2]);
+      rows.texts[rows.plan[mark]] = ctx.filledText(session, position);
+      rows.plan[mark + 1] = -1;
+      rows.plan[mark + 3] = 4 + undefinedText(session.turns[position]); // 4: filled from storage.
+    }
+  }
+}
+
+export function runSessionRows(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result): Result {
+  let result = run();
+  if (result.code === NEED_FULL) {
+    expandTurns(db, ctx, rows, result.rows);
+    result = run();
+  }
+  if (result.code === NEED_DETAILS) {
+    fillStale(ctx, rows, result.stale);
+    result = run();
+  }
+  return result;
 }
 
 /** Whether the turns are exactly the stored rows. Unread ones always are. */
@@ -155,8 +218,10 @@ function turnsAsStored(db: SessionDb, ctx: SaveState, session: Session): boolean
   if (unreadFacts(session)) return true;
   // A copy made while the pack could not be read got an empty list. An archived conversation always has turns, so leave them unread in the copy too.
   if (!session.turns.length && ctx.packs.has(session.id)) { ctx.leaveUnread(session); return true; }
-  const before = ctx.written.get(session.id);
-  return !!before && before.length === session.turns.length && !changedTurns(db, session, before).rows.length;
+  if (!swNative().swPrintsCover(db, session.id, session.turns.length)) return false;
+  const rows = new SaveRows();
+  turnInput(rows, session, FULL);
+  return !!check(swNative().swTurnsAsStored(db, rows.ids, rows.texts, rows.plan)).value;
 }
 
 /** Leave the turns to the database, or to the pack, again when memory holds exactly the stored rows. Returns false and changes nothing otherwise. */
@@ -168,76 +233,30 @@ export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session:
 
 export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
   const fresh = mode !== false;
+  const rows = batch ?? new SaveRows();
   if (ctx.packs.has(session.id)) {
     if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
-    const rows = batch ?? new SaveRows();
-    planHead(rows, session);
-    if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
-    return;
-  }
-  const { turns, ...head } = session;
-  const before = fresh ? undefined : ctx.written.get(session.id);
-  const plan = changedTurns(db, session, before ?? []);
-  const { prints } = plan;
-  const stale = plan.stale.map(Number);
-  if (stale.length) {
-    ctx.fillDetails(session, stale.map(i => turns[i]));
-    const filled = check(swNative().swChangedTurns(db, session.id, stale.map(i => ctx.filledText(session, i)), [],
-      stale.flatMap(i => [String(i), '', '', '0']), false));
-    stale.forEach((position, i) => { prints[position] = filled.prints[i]; });
-  }
-  const rows = batch ?? new SaveRows();
-  writeHeadRow(rows, session.id, head, fresh, session.delegations ?? [], session.compactions ?? []);
-  for (const position of plan.rows.map(Number)) {
-    const turn = turns[position];
-    const { skeleton, detail } = splitStored(turn);
-    writeTurnRows(db, rows, session.id, position, turn, skeleton, detail);
-  }
-  rows.trim.push(session.id, String(prints.length), String(before?.length ?? -1));
-  rows.committed.push(() => ctx.written.set(session.id, prints));
+  } else turnInput(rows, session, fresh ? FRESH : FULL);
+  writeHeadRow(rows, session.id, sessionHead(session), fresh, session.delegations ?? [], session.compactions ?? []);
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
 }
 
-function saveScope(db: SessionDb, ctx: SaveState, session: Session, full = false, position = -1): number {
-  // Unread turns are exactly the stored rows, so a head save does not need them.
-  const facts = full || position >= 0 ? undefined : unreadFacts(session);
-  return check(swNative().swSaveScope(db, ctx.removed.has(session.id), full, facts?.count ?? session.turns.length,
-    facts?.count ?? ctx.written.get(session.id)?.length ?? -1, position)).value;
-}
-
 export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
-  if (ctx.isTemporary(session.id)) return;
-  // Discard late saves for deleted conversations. Throwing would make the runner halt the entire app on a storage error.
-  if (!saveScope(db, ctx, session)) return;
+  // Discard late saves for deleted conversations.
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return;
   const rows = new SaveRows();
   writeSession(db, ctx, session, inside === 'import' ? 'import' : false, undefined, rows);
   commitSessions(db, ctx, rows, () => swNative().swSave(db, ...rows.sessionValues(), ...rows.linkedValues()), typeof inside === 'function' ? inside : undefined);
 }
 
 export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId: string, withHead = false, batch?: SaveRows): void {
-  if (ctx.isTemporary(session.id)) return;
-  if (!ctx.removed.has(session.id)) refuseArchived(ctx, session.id);
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return;
+  refuseArchived(ctx, session.id);
   const position = firstPosition(db, ctx, session.turns, turnId);
-  const scope = saveScope(db, ctx, session, false, position);
-  if (!scope) return;
-  if (scope === 2) return writeSession(db, ctx, session, false, undefined, batch);
-  const before = ctx.written.get(session.id)!;
-  const target = session.turns[position];
-  const mark = deferredOf(target);
-  const compare = (text: string, source?: typeof mark) => check(swNative().swChangedTurns(db, session.id,
-    [text], [before[position]], [String(position), source?.sessionId ?? '', String(source?.position ?? ''), '0'], withHead));
-  let plan = compare(storedText(target), mark);
-  if (plan.stale.length) plan = compare(ctx.filledText(session, position));
-  if (!plan.value) return;
   const rows = batch ?? new SaveRows();
   rows.targets.add(session.id);
+  turnInput(rows, session, SINGLE, position);
   if (withHead) planHead(rows, session);
-  if (plan.rows.length) {
-    const turn = session.turns[position];
-    const { skeleton, detail } = splitStored(turn);
-    writeTurnRows(db, rows, session.id, position, turn, skeleton, detail);
-  }
-  rows.committed.push(() => { before[position] = plan.prints[0]; });
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swSaveTurn(db, ...rows.sessionValues()));
 }
 
@@ -248,23 +267,21 @@ function planHead(rows: SaveRows, session: Session): void {
 export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], inside?: () => void): void {
   const rows = new SaveRows();
   for (const session of sessions) {
-    if (ctx.isTemporary(session.id)) continue;
-    const scope = saveScope(db, ctx, session);
-    if (scope === 1) planHead(rows, session);
-    if (scope === 2) writeSession(db, ctx, session, false, undefined, rows);
+    if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) continue;
+    if (!unreadFacts(session)) turnInput(rows, session, HEAD);
+    planHead(rows, session);
   }
   if (!rows.targets.size) return;
   commitSessions(db, ctx, rows, () => swNative().swSaveHeads(db, ...rows.sessionValues(), ...rows.linkedValues()), inside);
 }
 
 export function saveHead(db: SessionDb, ctx: SaveState, session: Session, withTurns: boolean, currentTurnId?: string): void {
-  if (ctx.isTemporary(session.id)) return;
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return;
   // During execution, save pending reply fragments in the same transaction as queue and approval updates.
   if (currentTurnId !== undefined) return saveTurn(db, ctx, session, currentTurnId, true);
-  const scope = saveScope(db, ctx, session, withTurns);
-  if (!scope) return;
-  if (scope === 2) return save(db, ctx, session);
+  if (withTurns) return save(db, ctx, session);
   const rows = new SaveRows();
+  if (!unreadFacts(session)) turnInput(rows, session, HEAD);
   planHead(rows, session);
   commitSessions(db, ctx, rows, () => swNative().swSaveHead(db, ...rows.sessionValues()));
 }
@@ -315,7 +332,7 @@ export function saveSessionWithWorktree(db: SessionDb, ctx: SaveState, session: 
   if (ctx.isTemporary(session.id)) throw new ctx.TemporaryWriteError();
   const worktree = recordText(db, 'worktree', JSON.stringify(value));
   const rows = new SaveRows();
-  const removed = !saveScope(db, ctx, session);
+  const removed = ctx.removed.has(session.id);
   if (!removed) writeSession(db, ctx, session, false, undefined, rows);
   commitSessions(db, ctx, rows, () => swNative().swSaveWorktree(db, ...rows.sessionValues(), [value.id, worktree], ...rows.linkedValues()), removed ? undefined : inside);
 }
@@ -413,8 +430,9 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
   if (currentTurnId === undefined) writeSession(db, ctx, session, false, undefined, rows);
   else saveTurn(db, ctx, session, currentTurnId, true, rows);
   if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) acceptReceiptInTx(db, rows, item, session.id);
+  let draft: string[] | undefined;
   return JSON.parse(commitSessions(db, ctx, rows, () => swNative().swAccept(db,
-    [session.id, revision, JSON.stringify(sentText ?? null), JSON.stringify(session.turns.at(-1)?.prompt ?? null)], ...rows.sessionValues(), rows.accept,
+    draft ??= [session.id, revision, JSON.stringify(sentText ?? null), JSON.stringify(session.turns.at(-1)?.prompt ?? null)], ...rows.sessionValues(), rows.accept,
     [session.id, revision, ''])).draft);
 }
 
@@ -539,7 +557,7 @@ function resultOf(turn: Turn) {
 export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
   const temporarySession = ctx.isTemporary(session.id);
   if (temporarySession) ctx.refuseEndedTemporary(session.id);
-  else if (!saveScope(db, ctx, session)) return;
+  else if (ctx.removed.has(session.id)) return;
   else refuseArchived(ctx, session.id); // Before the result file is written. The caller keeps the result and tries again.
   const binding = session.engineThreads?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
   const outcome = archivedOutcome(db, JSON.stringify({ sessionId: session.id, turn, threadId: binding?.threadId,

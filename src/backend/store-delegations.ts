@@ -1,10 +1,11 @@
+import type { Session } from '../shared/contracts';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { taskIngest } from './automation/ingest-port';
 import { redactedValueCount, redactProviderKeys } from './provider-accounts';
 
 export interface SaveResult {
   code: number; value: number; message: string; rows: string[]; notices: string[];
-  prints: string[]; stale: string[]; temporary: string[]; nested: boolean; draft: string;
+  stale: string[]; temporary: string[]; nested: boolean; draft: string;
 }
 /** Draft result. value is a SQLite error code or the new version on accepted save. draft appears only on reads or version mismatch (17). */
 export interface DraftResult { code: number; value: number; message: string; draft: string }
@@ -19,13 +20,13 @@ export interface SaveNative {
   swPrepared(db: SessionDb, preparedRows: string[]): SaveResult;
   swAllPrepared(db: SessionDb, allPreparedRows: string[]): SaveResult;
   swReadDraft(db: SessionDb, readDraftRows: string[]): DraftResult;
-  swSave(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
-  swWriteSession(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
-  swSaveTurn(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
-  swSaveHead(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
-  swSaveHeads(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
-  swSaveDefaultFolder(db: SessionDb, folderRows: string[], projectRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
-  swSaveWorktree(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], worktreeRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swSave(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swWriteSession(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveTurn(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveHead(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveHeads(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
+  swSaveDefaultFolder(db: SessionDb, folderRows: string[], projectRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
+  swSaveWorktree(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], worktreeRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
   swPutDelegationTexts(db: SessionDb, textRows: string[]): SaveResult;
   swRemoveDelegationTexts(db: SessionDb, removeDelegationTextsRows: string[]): SaveResult;
   swRemoveDelegations(db: SessionDb, removeDelegationsRows: string[]): SaveResult;
@@ -36,9 +37,9 @@ export interface SaveNative {
   swSaveDraft(db: SessionDb, saveDraftRows: string[]): DraftResult;
   swQuickDraft(db: SessionDb, id: string, text: string, expected: number): number;
   swDraftError(db: SessionDb, code: number): DraftResult;
-  swWithdrawTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], withdrawRows: string[], tombstoneRows: string[]): SaveResult;
-  swCancelSentTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], cancelRows: string[], tombstoneRows: string[]): SaveResult;
-  swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
+  swWithdrawTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], withdrawRows: string[], tombstoneRows: string[]): SaveResult;
+  swCancelSentTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], cancelRows: string[], tombstoneRows: string[]): SaveResult;
+  swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
   swPrepareReceipt(db: SessionDb, prepareDraftRows: string[], prepareRows: string[]): SaveResult;
   swMarkDispatched(db: SessionDb, dispatchRows: string[]): SaveResult;
   swCompleteReceipt(db: SessionDb, completeRows: string[]): SaveResult;
@@ -47,11 +48,11 @@ export interface SaveNative {
   swRecoverReceipts(db: SessionDb, recoverRows: string[]): SaveResult;
   swAcceptReceipt(db: SessionDb, acceptRows: string[]): SaveResult;
   swRemove(db: SessionDb, clearArchiveRows: string[], archiveRows: string[], keptRows: string[], removedImportRows: string[]): SaveResult;
-  swFinish(db: SessionDb, completeRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
+  swFinish(db: SessionDb, completeRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
   swFirstPosition(db: SessionDb, ids: string[], wanted: string): SaveResult;
   swMergePrepared(db: SessionDb, receipts: string[]): SaveResult;
-  swChangedTurns(db: SessionDb, session: string, texts: string[], prior: string[], marks: string[], withHead: boolean): SaveResult;
-  swSaveScope(db: SessionDb, removed: boolean, full: boolean, size: number, saved: number, position: number): SaveResult;
+  swPrintsCover(db: SessionDb, id: string, count: number): boolean;
+  swTurnsAsStored(db: SessionDb, ids: string[], texts: string[], plan: number[]): SaveResult;
   swValidIds(db: SessionDb, ids: string[]): boolean;
   swValidGeneration(db: SessionDb, host: string, generation: string): boolean;
   swRetractReady(db: SessionDb, removed: boolean, text: string, revision: string, target: string, ids: string[]): number;
@@ -71,17 +72,26 @@ export class SaveRows {
   readonly notice: string[] = [];
   readonly coldDel: string[] = [];
   readonly coldCompact: string[] = [];
-  readonly turn: string[] = [];
-  readonly trim: string[] = [];
+  readonly ids: string[] = [];
+  readonly texts: string[] = [];
+  readonly plan: number[] = [];
+  readonly sessions = new Map<number, Session>();
+  private readonly indices = new Map<string, number>();
+  index(id: string): number {
+    const known = this.indices.get(id);
+    if (known !== undefined) return known;
+    const index = this.ids.push(id) - 1;
+    this.indices.set(id, index);
+    return index;
+  }
   readonly memory: string[] = [];
   readonly paneDrop: string[] = [];
   readonly pane: string[] = [];
   readonly accept: string[] = [];
   readonly complete: string[] = [];
-  readonly committed: Array<() => void> = [];
   readonly targets = new Set<string>();
-  sessionValues(): [string[], string[], string[], string[], string[], string[]] {
-    return [this.head, this.notice, this.coldDel, this.coldCompact, this.turn, this.trim];
+  sessionValues(): [string[], string[], string[], string[], string[], string[], number[]] {
+    return [this.head, this.notice, this.coldDel, this.coldCompact, this.ids, this.texts, this.plan];
   }
   linkedValues(): [string[], string[], string[]] { return [this.memory, this.paneDrop, this.pane]; }
   paneSets(change: { remove: string[]; put: Array<{ id: string; position: number; record?: string }>; now: number }): void {
@@ -90,11 +100,10 @@ export class SaveRows {
   }
 }
 
-export function commitSaveRows(rows: SaveRows, result: SaveResult): SaveResult {
+export function commitSaveRows(result: SaveResult): SaveResult {
   if (result.code === 19) return result;
   if (result.code === 2) throw sqliteError(result);
   if (result.code !== 0) throw new Error(result.message);
-  for (const commit of rows.committed) commit();
   if (!result.nested && result.notices.length) {
     const ingest = taskIngest();
     for (const info of settledValues(result)) ingest?.delegationSettled(info);

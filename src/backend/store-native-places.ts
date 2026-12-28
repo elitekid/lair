@@ -5,10 +5,9 @@ import type { FavoriteRow, ListedFavorite } from './store-types';
 import type { FavoriteScope } from '../shared/requests/file-favorites';
 import type { Project, Session, SessionFolder, WorktreeRecord, WorktreeSettings } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
-import { turnCount, unreadFacts } from './turn-facts';
 import type { ProjectSourceRecord } from './store-types';
-import { SaveRows, commitSaveRows, swNative, type SaveResult as Result } from './store-delegations';
-import { writeSession, type SaveState } from './store-native-save';
+import { SaveRows, commitSaveRows, type SaveResult as Result } from './store-delegations';
+import { runSessionRows, writeSession, type SaveState } from './store-native-save';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 
 function decode<T>(result: Result): T[] {
@@ -70,11 +69,9 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
   try {
     for (const session of sessions) {
       if (state.isTemporary(session.id)) continue;
-      const scope = checked(swNative().swSaveScope(db, state.removed.has(session.id), false,
-        turnCount(session), unreadFacts(session)?.count ?? state.written.get(session.id)?.length ?? -1, -1));
-      if (scope.value) writeSession(db, state, session, false, undefined, rows);
+      if (!state.removed.has(session.id)) writeSession(db, state, session, false, undefined, rows);
     }
-    commitSaveRows(rows, checked(run(rows)));
+    commitSaveRows(checked(runSessionRows(db, state, rows, () => run(rows))));
   } catch (error) {
     for (const session of sessions) state.forget(session.id);
     throw error;
@@ -311,6 +308,7 @@ export function relocateRows(db: SessionDb, state: PlacesState, input: RelocateR
   const sessions = input.sessions.filter(session => !state.isTemporary(session.id) && !state.removed.has(session.id));
   const ids = JSON.stringify(sessions.map(session => session.id));
   const paths = mappedPaths(native.spRelocationPaths(db, [input.projectId, ids]), input.map);
-  unlink(db, state, sessions, rows => native.spRelocateProject(db, [paths, input.projectId, projectRecord(input.project),
+  let args: string[] | undefined;
+  unlink(db, state, sessions, rows => native.spRelocateProject(db, args ??= [paths, input.projectId, projectRecord(input.project),
     JSON.stringify(input.folders), JSON.stringify(input.worktrees), ids, JSON.stringify(input.settingsRuleTargets ?? null)], ...rows.sessionValues()));
 }

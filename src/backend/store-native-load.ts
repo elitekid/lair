@@ -19,6 +19,10 @@ interface Rows extends Status { cells: string[] }
 /** Startup slots contain one byte buffer and six numbers per row (end offsets for ID, body, fingerprint and candidate, turn position and flag). Value 1 means all requests finished. */
 interface Boot extends Status { data: Buffer; ends: number[] }
 interface Native {
+  swSetWritten(db: SessionDb, id: string, prints: string[]): void;
+  swDropWritten(db: SessionDb, id: string): void;
+  swReadWritten(db: SessionDb, id: string): string[];
+  swPatchWritten(db: SessionDb, id: string, positions: number[], prints: string[]): void;
   slHeads(db: SessionDb): Rows;
   slHead(db: SessionDb, a: string): Rows;
   slStats(db: SessionDb, a: string): Rows;
@@ -140,7 +144,6 @@ export interface IndexState { indexTimer?: NodeJS.Timeout }
 export interface DetailState {
   /** Archived conversations, whose turns and texts are read from their packs. */
   packs: PackReader;
-  written: Map<string, string[]>;
   viewDetails: Map<DeferredDetail, { reply: string; activity?: Turn['activity']; approvals?: Turn['approvals']; chars: number }>;
   viewChars: number;
 }
@@ -153,7 +156,6 @@ export interface LoadState extends IndexState {
   /** Conversations that must take no late write. */
   removed: Set<string>;
   recoveredOutcomes: Array<{ sessionId: string; turnId: string }>;
-  written: Map<string, string[]>;
   readFolders(): Map<string, SessionFolder>;
   readScopedRolePolicyFields(value: Record<string, unknown>): object;
   staleOutputFiles: string[];
@@ -258,7 +260,7 @@ function readTurnRows(db: SessionDb, id: string, missing: Missing, retained: num
 function attachTurnRows(db: SessionDb, state: LoadState, session: Pick<Session, 'id' | 'turns'>, stored: StoredTurns): void {
   for (const item of stored.meta) if (item.marks & MARKED) markDeferred(session.turns[item.position], session.id, item.id!, item.position);
   deferReplies(db, session, stored.lazy, state.packs);
-  state.written.set(session.id, stored.prints);
+  storeNative<Native>().swSetWritten(db, session.id, stored.prints);
 }
 
 /** The database that holds the turns of this conversation now. It changes while they are in memory when the conversation is archived or comes back. */
@@ -338,7 +340,7 @@ export function loadsWithoutTurns(db: SessionDb, id: string): boolean {
 export function leaveUnread(db: SessionDb, state: LoadState, session: Session): void {
   const { id } = session;
   const stat = storedFacts(db, id).get(id);
-  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
+  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => storeNative<Native>().swDropWritten(db, id), () => readLastPacked(state, id, stat.facts.count));
 }
 
 /** Fingerprints of released turns that something still holds. */
@@ -352,22 +354,24 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
   const { id, turns } = session;
   const stat = storedFacts(db, id).get(id);
   if (!stat || stat.facts.open || stat.facts.count !== turns.length || stat.delegations > DELEGATIONS_KEPT) return false;
-  const prints = state.written.get(id)!;
+  const prints = storeNative<Native>().swReadWritten(db, id);
   const list = new WeakRef(turns);
   const held = turns.map((turn, i) => { releasedPrints.set(turn, prints[i]); return new WeakRef(turn); });
   leaveTurnsUnread(session, stat.facts, () => {
     const fresh = readUnread(db, state, id);
     if (!fresh) return undefined;
-    const current = state.written.get(id)!;
+    const positions: number[] = [], kept: string[] = [];
     held.forEach((ref, i) => {
       const turn = ref.deref();
       if (!turn) return;
       fresh[i] = turn;
-      current[i] = releasedPrints.get(turn)!;
+      positions.push(i);
+      kept.push(releasedPrints.get(turn)!);
     });
+    if (positions.length) storeNative<Native>().swPatchWritten(db, id, positions, kept);
     return list.deref() ?? fresh;
-  }, () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
-  state.written.delete(id);
+  }, () => storeNative<Native>().swDropWritten(db, id), () => readLastPacked(state, id, stat.facts.count));
+  storeNative<Native>().swDropWritten(db, id);
   state.packs.release(id);
   return true;
 }
@@ -466,7 +470,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
         if (boot.compare) partial.add(id);
       }
-      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
+      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => storeNative<Native>().swDropWritten(db, id), () => readLastPacked(state, id, stat.facts.count));
       else attachTurnRows(db, state, session, stored);
       sessions.set(id, session);
     }
@@ -712,11 +716,13 @@ export function fillTurnDetails(db: SessionDb, state: DetailState, turns: readon
     else if (packed.has(mark.sessionId)) packed.get(mark.sessionId)!.push(turn);
     else packed.set(mark.sessionId, [turn]);
   }
-  if (live.length) fillFrom(db, state, live, session);
-  for (const [id, part] of packed) fillFrom(state.packs.details(id, part.map(turn => deferredOf(turn)!.position)), state, part, session);
+  if (!live.length && !packed.size) return;
+  const positions = new Map<Turn, number>();
+  if (live.length) fillFrom(db, db, live, session, positions);
+  for (const [id, part] of packed) fillFrom(db, state.packs.details(id, part.map(turn => deferredOf(turn)!.position)), part, session, positions);
 }
 
-function fillFrom(db: SessionDb, state: DetailState, turns: readonly Turn[], session?: Session): void {
+function fillFrom(main: SessionDb, db: SessionDb, turns: readonly Turn[], session: Session | undefined, positions: Map<Turn, number>): void {
   let batch: Turn[] = [];
   let bodies: string[] = [];
   let chars = 0;
@@ -724,7 +730,7 @@ function fillFrom(db: SessionDb, state: DetailState, turns: readonly Turn[], ses
     const { turn: body, lazy } = memory(turn);
     const text = JSON.stringify({ body, lazy });
     if (batch.length && chars + text.length > FILL_CHARS) {
-      fillBatch(db, state, batch, bodies, session);
+      fillBatch(main, db, batch, bodies, session, positions);
       batch = [];
       bodies = [];
       chars = 0;
@@ -733,16 +739,20 @@ function fillFrom(db: SessionDb, state: DetailState, turns: readonly Turn[], ses
     bodies.push(text);
     chars += text.length;
   }
-  if (batch.length) fillBatch(db, state, batch, bodies, session);
+  if (batch.length) fillBatch(main, db, batch, bodies, session, positions);
 }
 
-function fillBatch(db: SessionDb, state: DetailState, marked: readonly Turn[], bodies: readonly string[], session?: Session): void {
+function fillBatch(main: SessionDb, db: SessionDb, marked: readonly Turn[], bodies: readonly string[], session: Session | undefined, positions: Map<Turn, number>): void {
   const wanted = marked.map(turn => {
     const mark = deferredOf(turn)!;
-    return { mark, session: session?.id, at: session?.turns[mark.position] === turn ? mark.position : session?.turns.indexOf(turn) };
+    if (session && session.turns[mark.position] !== turn && !positions.size) {
+      session.turns.forEach((item, i) => { if (!positions.has(item)) positions.set(item, i); });
+    }
+    const at = !session ? undefined : session.turns[mark.position] === turn ? mark.position : positions.get(turn) ?? -1;
+    return { mark, session: session?.id, at };
   });
   const { cells, value, message } = checked(storeNative<Native>().slFill(db, JSON.stringify(wanted), `[${bodies.join(',')}]`));
-  const written = session && state.written.get(session.id);
+  const writes: number[] = [], prints: string[] = [];
   for (let i = 0; i < cells.length; i += 4) {
     const turn = marked[Number(cells[i])];
     const write = Number(cells[i + 1]);
@@ -750,8 +760,9 @@ function fillBatch(db: SessionDb, state: DetailState, marked: readonly Turn[], b
     if (lazyReply(turn)) turn.reply = copy.reply;
     for (const key of Object.keys(turn)) Reflect.deleteProperty(turn, key);
     Object.assign(turn, copy);
-    if (written && write >= 0) written[write] = cells[i + 3];
+    if (session && write >= 0) { writes.push(write); prints.push(cells[i + 3]); }
   }
+  if (session && writes.length) storeNative<Native>().swPatchWritten(main, session.id, writes, prints);
   if (value === 3) JSON.parse(message); // Propagate the original SyntaxError for corrupt text.
   if (value !== 0) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
 }
