@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "notice",
+        "ko": "Windows에서 이름만 적은 MCP 서버 명령은 이제 서버의 작업 폴더에서 찾지 않습니다. 그 폴더에 둔 프로그램은 전체 경로로 적어 주세요.",
+        "en": "Windows: an MCP server command given by name only is no longer looked up in the server's working folder. For a program kept there, enter its full path."
+      }
+    ]
   },
   "versions": [
     {
