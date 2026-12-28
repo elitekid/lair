@@ -39,8 +39,11 @@ export class ProviderKeyStore {
   private readonly path: string;
   constructor(dataDirectory: string) { this.path = join(dataDirectory, FILE); }
 
-  /** Throws when the file exists but cannot be read, so no caller writes a partial list over it. */
-  private readSealed(): Record<string, string> {
+  /**
+   * Throws when the file exists but cannot be read, so no caller writes a partial list over it.
+   * A read-only caller still gets the good entries of a partly damaged file.
+   */
+  private readSealed(readOnly = false): Record<string, string> {
     const raw = readStoredJson(this.path) as { version?: unknown; keys?: unknown } | null | undefined;
     if (raw === undefined || lstatSync(this.path).isSymbolicLink()) return {};
     if (raw?.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) throw new StoredFileUnreadableError(this.path);
@@ -49,7 +52,10 @@ export class ProviderKeyStore {
       if (validAccountId(id) && typeof sealed === 'string') keys[id] = sealed;
     }
     // Saving would drop an entry that was not read.
-    if (Object.keys(keys).length !== Object.keys(raw.keys).length) throw new StoredFileUnreadableError(this.path);
+    if (Object.keys(keys).length !== Object.keys(raw.keys).length) {
+      const damaged = new StoredFileUnreadableError(this.path); // Constructing it also raises the notice.
+      if (!readOnly) throw damaged;
+    }
     return keys;
   }
 
@@ -71,7 +77,7 @@ export class ProviderKeyStore {
     if (!providerKeyStatus().available) return {};
     const out: Record<string, string> = {};
     let saved: Record<string, string>;
-    try { saved = this.readSealed(); } catch { return out; }
+    try { saved = this.readSealed(true); } catch { return out; }
     for (const [id, sealed] of Object.entries(saved)) {
       try { out[id] = safeStorage.decryptString(Buffer.from(sealed, 'base64')); } catch { /* Treat as missing. */ }
     }
