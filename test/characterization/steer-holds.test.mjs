@@ -99,7 +99,7 @@ for (const [name, budgetSize] of [['예산을 정하지 않은', undefined], ['�
   test(`${name} 요청이 2시간을 넘긴 뒤 온 글도 바로 읽는다`, async () => {
     await withChat('claude', async chat => {
       const id = await chat.create();
-      await chat.must({ kind: 'send', sessionId: id, requestId: randomUUID(), text: '<b0> [steps=50] [ms=60]', ...(budgetSize ? { budgetSize } : {}) });
+      await chat.must({ kind: 'send', sessionId: id, requestId: randomUUID(), text: '<b0> [steps=100] [ms=60]', ...(budgetSize ? { budgetSize } : {}) });
       for (const end = Date.now() + 1500; Date.now() < end;) {
         await pause(20);
         if ((await chat.state(id)).budget?.state === 'halted') break;
