@@ -282,8 +282,7 @@ fn generate(module: &str) {
         )).unwrap();
 
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
-        // The verifier has only async file entries and a synchronous signature
-        // check. Let pruvc own their AbortSignal listeners and worker lifetimes.
+        // Let pruvc own the file workers and their AbortSignal listeners.
         let read = |name: &str| {
             println!("cargo:rerun-if-changed={name}");
             std::fs::read_to_string(name).unwrap()
@@ -291,7 +290,8 @@ fn generate(module: &str) {
         let shared = read("shared.pruv");
         let input = out.join("assets.pruv");
         std::fs::write(&input, [
-            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv")
+            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
+            &read("cli_door.pruv")
         ].join("\n")).unwrap();
         let configure = |cmd: &mut Command| {
             for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
@@ -443,7 +443,9 @@ fn generate(module: &str) {
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["su_read", "su_commit"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["tf_sweep_packages", "tf_stage_small", "tf_hash_small", "tf_write_small"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["--napi-sync", "ssv_read_unit"])
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
                 .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))

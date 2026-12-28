@@ -1,0 +1,719 @@
+// All protocol constants and process-specific inputs arrive with the invocation.
+pub struct CldConfig {
+  cwd: String, home: String, appdata: String, xdg: String, envdir: String,
+  mac: bool, uid: i64, electron: bool, executable: String, script: String,
+  flag: String, start: String, legacy: String, database: String, defaultdir: String, record: String,
+  protocol: i64, line: i64, chars: i64, defaultlimit: i64, maxlimit: i64, quick: i64, wait: i64,
+  ops: Vec<String>, alphabet: String, minid: i64, maxid: i64
+}
+
+pub struct CldPlan {
+  kind: String, json: bool, code: String, key: String, value: String,
+  op: String, dir: String, address: String, line: String, ms: i64,
+  launchkey: String, exe: String, args: Vec<String>, via: bool
+}
+
+trusted rust fn cld_win() -> bool ensures true = "::pruv_fs::is_windows";
+trusted rust fn cld_join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn cld_resolve(win: bool, a: str, b: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn cld_parent(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn cld_base(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted rust fn cld_realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn cld_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+const CLD_MAX: i64 = 1099511627776;
+
+fn cld_add(inout out: String, text: str) -> () ! alloc {
+  if len(out) <= CLD_MAX-len(text) { out = string_push_str(move out,text); }
+}
+
+fn cld_push(inout list: Vec<String>, text: str) -> () ! alloc {
+  if len(list) < CLD_MAX { list = vec_push::<String>(move list,string_from(text)); }
+}
+
+fn cld_index(list: Vec<String>, word: str) -> i64 {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),word) { return i; } }
+  return -1;
+}
+
+fn cld_kind(kind: str, json: bool, code: str, key: str, value: str) -> CldPlan ! alloc
+  ensures result.json == json && len(result.line) == 0 && len(result.address) == 0
+{
+  return CldPlan { kind: string_from(kind), json: json, code: string_from(code), key: string_from(key),
+    value: string_from(value), op: string_new(), dir: string_new(), address: string_new(),
+    line: string_new(), ms: 0, launchkey: string_new(), exe: string_new(), args: vec_new::<String>(), via: false };
+}
+
+fn cld_usage(argv: Vec<String>, key: str, value: str) -> CldPlan ! alloc {
+  // For syntax errors even a literal --json selects JSON diagnostics.
+  return cld_kind("error",cld_index(argv,"--json") >= 0,"usage",key,value);
+}
+
+fn cld_error(json: bool, code: str, key: str, value: str) -> CldPlan ! alloc
+  ensures len(result.line) == 0 && len(result.address) == 0
+{
+  return cld_kind("error",json,code,key,value);
+}
+
+fn cld_absolute(c: CldConfig, path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  return cld_resolve(cld_win(),c.cwd,path,inout err);
+}
+
+fn cld_real(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = cld_realpath(path,inout err);
+  if err != 0 { return string_from(path); }
+  return move real;
+}
+
+fn cld_directory(c: CldConfig, flag: str) -> String ! fs, alloc {
+  if len(flag) > 0 { return cld_absolute(c,flag); }
+  if len(c.envdir) > 0 { return cld_absolute(c,c.envdir); }
+  let win: bool = cld_win();
+  let base: String = if c.mac { cld_join(win,c.home,"Library/Application Support") }
+    else if win && len(c.appdata) > 0 { string_from(c.appdata) }
+    else if win { cld_join(win,c.home,"AppData/Roaming") }
+    else if len(c.xdg) > 0 { string_from(c.xdg) }
+    else { cld_join(win,c.home,".config") };
+  let legacy: String = cld_join(win,base,c.legacy);
+  let database: String = cld_join(win,legacy,c.database);
+  let mut err: i64 = 0;
+  if cld_access(database,0,inout err) { return cld_absolute(c,legacy); }
+  let folder: String = cld_join(win,base,c.defaultdir);
+  return cld_absolute(c,folder);
+}
+
+// A refused connection can use the same launch plan. A successful one ignores it.
+fn cld_launch(c: CldConfig, inout p: CldPlan) -> () ! fs, alloc {
+  if !c.electron { p.launchkey = string_from("cli.fail.notElectron"); return; }
+  let mut err: i64 = 0;
+  let dir: String = cld_real(p.dir);
+  if cld_access(p.dir,0,inout err) {
+    if let Some(info) = lstat(dir,inout err) {
+      if info.kind != 2 { p.launchkey = string_from("cli.fail.noDataDir"); return; }
+    }
+  }
+  let win: bool = cld_win();
+  let exe: String = cld_real(c.executable);
+  let script: String = cld_real(c.script);
+  let cli: String = cld_parent(win,script);
+  let dist: String = cld_parent(win,cli);
+  let app: String = cld_parent(win,dist);
+  let parent: String = cld_parent(win,app);
+  let name: String = cld_base(win,app);
+  let bin: String = cld_parent(win,exe);
+  let contents: String = cld_parent(win,bin);
+  let bundle: String = cld_parent(win,contents);
+  let via: bool = c.mac && decision_suffix(bin,".app/Contents/MacOS");
+  let resources: String = if via { cld_join(win,contents,"Resources") } else { cld_join(win,bin,"resources") };
+  let real: String = cld_real(resources);
+  p.via = via;
+  p.exe = if via { string_from("open") } else { string_from(c.executable) };
+  if via {
+    cld_push(inout p.args,"-n");
+    cld_push(inout p.args,"-a");
+    cld_push(inout p.args,bundle);
+    cld_push(inout p.args,"--args");
+  }
+  if !string_eq(name,"app") || !string_eq(parent,real) { cld_push(inout p.args,app); }
+  let mut flag: String = string_from(c.flag);
+  cld_add(inout flag,"=");
+  cld_add(inout flag,p.dir);
+  cld_push(inout p.args,flag);
+  cld_push(inout p.args,c.start);
+}
+
+// Match JSON.stringify short escapes so the byte limit includes exactly the wire bytes.
+fn cld_quote(inout out: String, s: str) -> () ! alloc {
+  cld_add(inout out,"\"");
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    let b: i64 = s[i];
+    if b >= 32 && b != 34 && b != 92 { continue; }
+    cld_add(inout out,row_name(s,start,i));
+    if b == 34 { cld_add(inout out,"\\\""); }
+    else if b == 92 { cld_add(inout out,"\\\\"); }
+    else if b == 8 { cld_add(inout out,"\\b"); }
+    else if b == 9 { cld_add(inout out,"\\t"); }
+    else if b == 10 { cld_add(inout out,"\\n"); }
+    else if b == 12 { cld_add(inout out,"\\f"); }
+    else if b == 13 { cld_add(inout out,"\\r"); }
+    else if len(out) <= CLD_MAX-12 {
+      let hex: str = "0123456789abcdef";
+      out = string_push_str(move out,"\\u00");
+      out = string_push_char(move out,hex[b/16]);
+      out = string_push_char(move out,hex[b%16]);
+    }
+    start = i+1;
+  }
+  cld_add(inout out,row_name(s,start,len(s)));
+  cld_add(inout out,"\"");
+}
+
+fn cld_number(inout out: String, n: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),n);
+  cld_add(inout out,digits);
+}
+
+fn cld_valid_id(id: str, alphabet: str, low: i64, high: i64) -> bool
+  ensures result == (low <= len(id) && len(id) <= high &&
+    (forall k in 0..len(id): id[k] < len(alphabet) && alphabet[id[k]] == 49))
+{
+  if len(id) < low || len(id) > high { return false; }
+  for i in 0..len(id)
+    invariant forall k in 0..i: id[k] < len(alphabet) && alphabet[id[k]] == 49
+  {
+    let b: i64 = id[i];
+    if b >= len(alphabet) || alphabet[b] != 49 { return false; }
+  }
+  return true;
+}
+
+fn cld_session(c: CldConfig, value: str) -> ref str from(value) {
+  let prefix: str = "lair://session/";
+  let link: bool = part_at(value,0,prefix);
+  let start: i64 = if link { len(prefix) } else { 0 };
+  let end: i64 = if link && decision_suffix(value,"/") { len(value)-1 } else { len(value) };
+  let id: ref str = row_name(value,start,end);
+  if !cld_valid_id(id,c.alphabet,c.minid,c.maxid) { return subview(value,0,0); }
+  return id;
+}
+
+fn cld_blank(text: str) -> bool {
+  for ch in text.chars() {
+    let u: i64 = i64(ch);
+    if !((9 <= u && u <= 13) || u == 32 || u == 160 || u == 5760 || (8192 <= u && u <= 8202)
+      || u == 8232 || u == 8233 || u == 8239 || u == 8287 || u == 12288 || u == 65279) { return false; }
+  }
+  return true;
+}
+
+fn cld_stdin(text: str) -> ref str from(text) {
+  if decision_suffix(text,"\r\n") { return row_name(text,0,len(text)-2); }
+  if decision_suffix(text,"\n") { return row_name(text,0,len(text)-1); }
+  return subview(text,0,len(text));
+}
+
+fn cld_limit(s: str) -> i64 {
+  if len(s) == 0 || len(s) > 4 { return 0; }
+  for i in 0..len(s) { if !digit(s[i]) { return 0; } }
+  let Some(n) = str_parse_i64(s) else { return 0; };
+  return n;
+}
+
+fn cld_allowed(op: str, name: str, flag: str) -> bool {
+  if string_eq(name,flag) || string_eq(name,"--json") { return true; }
+  if string_eq(name,"--limit") { return string_eq(op,"list"); }
+  if string_eq(name,"--no-wait") { return string_eq(op,"new") || string_eq(op,"send"); }
+  return string_eq(op,"new");
+}
+
+fn cld_option(keys: Vec<String>, values: Vec<String>, name: str) -> String ! alloc {
+  let i: i64 = cld_index(keys,name);
+  if i < 0 || i >= len(values) { return string_new(); }
+  return string_from(vec_get::<String>(values,i));
+}
+
+fn cld_text_args(c: CldConfig, keys: Vec<String>, values: Vec<String>, session: str, text: str, wait: bool) -> String ! fs, alloc {
+  let mut args: String = string_from("{");
+  if len(session) > 0 {
+    cld_add(inout args,"\"session\":");
+    cld_quote(inout args,session);
+    cld_add(inout args,",");
+  }
+  cld_add(inout args,"\"text\":");
+  cld_quote(inout args,text);
+  if wait { cld_add(inout args,",\"wait\":true"); } else { cld_add(inout args,",\"wait\":false"); }
+  if cld_index(keys,"--folder") >= 0 {
+    let path: String = cld_option(keys,values,"--folder");
+    let folder: String = cld_absolute(c,path);
+    cld_add(inout args,",\"folder\":");
+    cld_quote(inout args,folder);
+  }
+  if cld_index(keys,"--engine") >= 0 {
+    let engine: String = cld_option(keys,values,"--engine");
+    cld_add(inout args,",\"engine\":");
+    cld_quote(inout args,engine);
+  }
+  if cld_index(keys,"--model") >= 0 {
+    let model: String = cld_option(keys,values,"--model");
+    cld_add(inout args,",\"model\":");
+    cld_quote(inout args,model);
+  }
+  cld_add(inout args,"}");
+  return move args;
+}
+
+fn cld_equals(s: str) -> i64 {
+  for i in 0..len(s) { if s[i] == 61 { return i; } }
+  return len(s);
+}
+
+pub fn cld_plan(c: CldConfig, argv: Vec<String>, ready: bool, overflow: bool, input: str, retry: bool) -> CldPlan ! fs, alloc
+  requires 0 < c.line && c.line <= CLD_MAX
+  requires c.protocol >= 0 && c.chars > 0 && c.minid > 0 && c.maxid >= c.minid
+{
+  let mut keys: Vec<String> = vec_new::<String>();
+  let mut values: Vec<String> = vec_new::<String>();
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut literal: bool = false;
+  let mut skip: bool = false;
+  for i in 0..len(argv) {
+    if skip { skip = false; continue; }
+    let token: ref str = vec_get::<String>(argv,i);
+    if literal || len(token) < 2 || token[0] != 45 { cld_push(inout words,token); continue; }
+    if string_eq(token,"--") { literal = true; continue; }
+    if token[1] != 45 { return cld_usage(argv,"cli.usage.unknownOption",token); }
+    let at: i64 = cld_equals(token);
+    let name: ref str = row_name(token,0,at);
+    let valued: bool = string_eq(name,c.flag) || string_eq(name,"--folder") || string_eq(name,"--engine")
+      || string_eq(name,"--model") || string_eq(name,"--limit");
+    if !valued && !string_eq(name,"--json") && !string_eq(name,"--no-wait")
+        && !string_eq(name,"--help") && !string_eq(name,"--version") {
+      return cld_usage(argv,"cli.usage.unknownOption",name);
+    }
+    if cld_index(keys,name) >= 0 { return cld_usage(argv,"cli.usage.optionDuplicate",name); }
+    cld_push(inout keys,name);
+    if at < len(token) {
+      if !valued { return cld_usage(argv,"cli.usage.unknownOption",token); }
+      cld_push(inout values,row_name(token,at+1,len(token)));
+    } else if valued {
+      if i+1 >= len(argv) || part_at(vec_get::<String>(argv,i+1),0,"--") { return cld_usage(argv,"cli.usage.optionValue",name); }
+      cld_push(inout values,vec_get::<String>(argv,i+1));
+      skip = true;
+    } else { cld_push(inout values,""); }
+  }
+  if cld_index(keys,"--help") >= 0 { return cld_kind("help",false,"","cli.help",""); }
+  if cld_index(keys,"--version") >= 0 { return cld_kind("version",false,"","cli.version",""); }
+  if len(words) == 0 { words = vec_push::<String>(move words,string_from("open")); }
+  let op: ref str = vec_get::<String>(words,0);
+  if cld_index(c.ops,op) < 0 { return cld_usage(argv,"cli.usage.unknownCommand",op); }
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !cld_allowed(op,key,c.flag) { return cld_usage(argv,"cli.usage.unknownOption",key); }
+  }
+  let flag: String = cld_option(keys,values,c.flag);
+  if cld_index(keys,c.flag) >= 0 && len(flag) == 0 { return cld_usage(argv,"cli.usage.dataDirEmpty",""); }
+  let send: bool = string_eq(op,"send");
+  let prompt: bool = send || string_eq(op,"new");
+  let allowed: i64 = if send { 3 } else if prompt || string_eq(op,"open") { 2 } else { 1 };
+  if send && len(words) < 2 { return cld_usage(argv,"cli.usage.needSession",""); }
+  if prompt && len(words) < allowed { return cld_usage(argv,"cli.usage.needText",""); }
+  if len(words) > allowed { return cld_usage(argv,"cli.usage.extraArgument",vec_get::<String>(words,allowed)); }
+
+  let json: bool = cld_index(keys,"--json") >= 0;
+  let wait: bool = prompt && cld_index(keys,"--no-wait") < 0;
+  let mut args: String = string_from("{}");
+  if prompt {
+    let mut session: String = string_new();
+    if send {
+      let target: ref str = vec_get::<String>(words,1);
+      session = string_from(cld_session(c,target));
+      if len(session) == 0 { return cld_error(json,"usage","cli.usage.badSession",""); }
+    }
+    let raw: ref str = vec_get::<String>(words,allowed-1);
+    let stdin: bool = string_eq(raw,"-");
+    if stdin && !ready { return cld_kind("stdin",json,"","",""); }
+    if stdin && overflow { return cld_error(json,"usage","cli.usage.textTooLong",""); }
+    let text: String = if stdin { string_from(cld_stdin(input)) } else { string_from(raw) };
+    if cld_blank(text) {
+      let key: str = if stdin { "cli.usage.stdinEmpty" } else { "cli.usage.needText" };
+      return cld_error(json,"usage",key,"");
+    }
+    let view: ref str = text;
+    if i64(view.encode_utf16().count()) > c.chars { return cld_error(json,"usage","cli.usage.textTooLong",""); }
+    args = cld_text_args(c,keys,values,session,text,wait);
+  } else if string_eq(op,"open") && len(words) > 1 {
+    let folder: String = cld_absolute(c,vec_get::<String>(words,1));
+    args = string_from("{\"folder\":");
+    cld_quote(inout args,folder);
+    cld_add(inout args,"}");
+  } else if string_eq(op,"list") {
+    let raw: String = cld_option(keys,values,"--limit");
+    let limit: i64 = if cld_index(keys,"--limit") < 0 { c.defaultlimit } else { cld_limit(raw) };
+    if limit < 1 || limit > c.maxlimit { return cld_error(json,"usage","cli.usage.badLimit",""); }
+    args = string_from("{\"limit\":");
+    cld_number(inout args,limit);
+    cld_add(inout args,"}");
+  }
+  let dir: String = cld_directory(c,flag);
+  let path: String = cld_join(cld_win(),dir,c.record);
+  let mut p: CldPlan = cld_read(c,path,op,args,json);
+  p.dir = move dir;
+  p.op = string_from(op);
+  p.ms = if wait { c.wait } else { c.quick };
+  if !retry && (string_eq(p.kind,"missing") || string_eq(p.kind,"run")) { cld_launch(c,inout p); }
+  return move p;
+}
+
+// Unix metadata must include uid on both sides of open. Windows uses the bridge's
+// native reparse-point handling and the entire volume/file identity.
+trusted rust struct CldUnix {
+  regular: bool, size: i64, uid: i64, mode: i64, dev: i64, ino: i64
+} = "::pruv_fs::CldUnix";
+trusted rust fn cld_path_info(path: str, inout os: i64) -> Option<CldUnix> ! fs ensures true = "::pruv_fs::cld_symlink_metadata";
+trusted rust fn cld_fd_info(f: ReadFile, inout os: i64) -> Option<CldUnix> ! fs ensures true = "::pruv_fs::cld_file_metadata";
+
+fn cld_safe(m: CldUnix, user: i64, limit: i64) -> bool
+  requires limit > 0
+  ensures result == (m.regular && 0 <= m.size && m.size <= limit && user >= 0 && m.uid == user && band(m.mode,63) == 0)
+{
+  return m.regular && 0 <= m.size && m.size <= limit && user >= 0 && m.uid == user && band(m.mode,63) == 0;
+}
+
+fn cld_same(a: CldUnix, b: CldUnix) -> bool
+  ensures result == (a.dev == b.dev && a.ino == b.ino)
+{
+  return a.dev == b.dev && a.ino == b.ino;
+}
+
+fn cld_windows_safe(m: Info, limit: i64) -> bool
+  requires limit > 0
+  ensures result == (m.kind == 1 && 0 <= m.size && m.size <= limit)
+{
+  return m.kind == 1 && 0 <= m.size && m.size <= limit;
+}
+
+fn cld_windows_same(a: Info, b: Info) -> bool
+  ensures result == (a.dev_hi == b.dev_hi && a.dev_lo == b.dev_lo && a.ino_hi == b.ino_hi && a.ino_lo == b.ino_lo)
+{
+  return a.dev_hi == b.dev_hi && a.dev_lo == b.dev_lo && a.ino_hi == b.ino_hi && a.ino_lo == b.ino_lo;
+}
+
+fn cld_unsafe(json: bool) -> CldPlan ! alloc { return cld_error(json,"record","cli.fail.recordUnsafe",""); }
+fn cld_broken(json: bool) -> CldPlan ! alloc
+  ensures len(result.line) == 0 && len(result.address) == 0
+{ return cld_error(json,"record","cli.fail.recordBroken",""); }
+
+fn cld_io(c: CldConfig, path: str, json: bool, err: i64, os: i64) -> CldPlan ! alloc {
+  let win: bool = cld_win();
+  let name: String = os_error_name(win,os,err);
+  if err == 1 || string_eq(name,"ENOENT") || string_eq(name,"ENOTDIR") || (!win && (os == 2 || os == 20)) {
+    return cld_kind("missing",json,"","","");
+  }
+  if string_eq(name,"EACCES") || string_eq(name,"EPERM") || (!win && (os == 1 || os == 13)) {
+    return cld_error(json,"permission","cli.fail.permission",path);
+  }
+  if err == 3 || string_eq(name,"ELOOP") || (!win && os == (if c.mac { 62 } else { 40 })) { return cld_unsafe(json); }
+  return cld_broken(json);
+}
+
+fn cld_read(c: CldConfig, path: str, op: str, args: str, json: bool) -> CldPlan ! fs, alloc
+  requires 0 < c.line && c.line <= CLD_MAX
+{
+  let mut err: i64 = 0;
+  if cld_win() {
+    let Some(before) = lstat(path,inout err) else { return cld_io(c,path,json,err,last_os_error()); };
+    if !cld_windows_safe(before,c.line) { return cld_unsafe(json); }
+    let Some(f) = open_read(path,inout err) else { return cld_io(c,path,json,err,last_os_error()); };
+    let Some(after) = stat(f,inout err) else {
+      let os: i64 = last_os_error();
+      close(move f);
+      return cld_io(c,path,json,err,os);
+    };
+    if !cld_windows_safe(after,c.line) || !cld_windows_same(before,after) { close(move f); return cld_unsafe(json); }
+    return cld_contents(move f,after.size,c,path,op,args,json);
+  }
+  let mut os: i64 = 0;
+  let Some(before) = cld_path_info(path,inout os) else { return cld_io(c,path,json,0,os); };
+  if !cld_safe(before,c.uid,c.line) { return cld_unsafe(json); }
+  // open_read uses O_NOFOLLOW and O_NONBLOCK, including when the entry was replaced by a FIFO.
+  let Some(f) = open_read(path,inout err) else { return cld_io(c,path,json,err,last_os_error()); };
+  let Some(after) = cld_fd_info(f,inout os) else {
+    close(move f);
+    return cld_io(c,path,json,0,os);
+  };
+  if !cld_safe(after,c.uid,c.line) || !cld_same(before,after) { close(move f); return cld_unsafe(json); }
+  return cld_contents(move f,after.size,c,path,op,args,json);
+}
+
+fn cld_contents(take handle: ReadFile, size: i64, c: CldConfig, path: str, op: str, args: str, json: bool) -> CldPlan ! fs, alloc
+  requires 0 <= size && size <= c.line && c.line <= CLD_MAX
+{
+  let mut f: ReadFile = move handle;
+  let mut bytes: [u8] = alloc(0,0);
+  let mut buf: [u8] = alloc(size,0);
+  let mut err: i64 = 0;
+  while len(bytes) < size
+    invariant len(bytes) <= size && len(buf) == size
+    decreases size-len(bytes)
+  {
+    let at: i64 = len(bytes);
+    let n: i64 = pread_into(inout f,at,inout buf,size-at,inout err);
+    if err != 0 {
+      let os: i64 = last_os_error();
+      close(move f);
+      return cld_io(c,path,json,err,os);
+    }
+    if n == 0 { break; }
+    if n == size {
+      close(move f);
+      return cld_parse_record(buf,c,op,args,json);
+    }
+    arr_append(inout bytes,buf,0,n);
+  }
+  close(move f);
+  return cld_parse_record(bytes,c,op,args,json);
+}
+
+fn cld_parse_record(bytes: [u8], c: CldConfig, op: str, args: str, json: bool) -> CldPlan ! alloc
+  requires len(bytes) <= c.line
+{
+  let text: str = string_into_str(string_from_utf8_lossy(bytes));
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(text));
+  match parsed {
+    crate::json::JsonParse::Failed(e) => { return cld_broken(json); }
+    crate::json::JsonParse::Parsed(doc) => { return cld_request(doc,c,op,args,json); }
+  }
+}
+
+fn cld_text(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if crate::access::kind(doc,id) != 4 { return string_new(); }
+  match crate::access::string_text_owned(doc,id) {
+    crate::jstr::Text::Decoded(text) => { return string_from(text); }
+    crate::jstr::Text::InternalInvariant(e) => { return string_new(); }
+  }
+}
+
+fn cld_numeric(doc: crate::json::JsonDocument, id: i64) -> f64 {
+  let num: crate::access::Number = crate::access::number(doc,id);
+  if num.status != 0 { return -1.0; }
+  let raw: ref [u8] = subview(doc.source,num.start,num.end);
+  let Some(text) = str_from_utf8_view(raw) else { return -1.0; };
+  let Some(n) = str_parse_f64(text) else { return -1.0; };
+  return n;
+}
+
+fn cld_record_shape(protocol: bool, address: str, token: str, directory: i64) -> bool
+  ensures result == (protocol && len(address) > 0 && len(token) > 0 && directory == 4)
+{
+  return protocol && len(address) > 0 && len(token) > 0 && directory == 4;
+}
+
+fn cld_fits(line: str, maximum: i64) -> bool
+  ensures result == (len(line) <= maximum)
+{
+  return len(line) <= maximum;
+}
+
+fn cld_request(doc: crate::json::JsonDocument, c: CldConfig, op: str, args: str, json: bool) -> CldPlan ! alloc
+  requires crate::json::doc_members(doc) && c.line >= 0
+  ensures len(result.line) <= c.line
+  ensures len(result.line) > 0 ==> len(result.address) > 0
+{
+  let root: i64 = crate::access::kind(doc,0);
+  if root != 6 && root != 5 { return cld_broken(json); }
+  let protocol: f64 = cld_numeric(doc,crate::access::field(doc,0,"protocol"));
+  let address: String = cld_text(doc,crate::access::field(doc,0,"address"));
+  let token: String = cld_text(doc,crate::access::field(doc,0,"token"));
+  let directory: i64 = crate::access::kind(doc,crate::access::field(doc,0,"dataDir"));
+  if !cld_record_shape(protocol == f64(c.protocol),address,token,directory) {
+    if protocol != f64(c.protocol) { return cld_error(json,"protocol","cli.fail.protocol",""); }
+    return cld_broken(json);
+  }
+  let mut line: String = string_from("{\"protocol\":");
+  cld_number(inout line,c.protocol);
+  cld_add(inout line,",\"token\":");
+  cld_quote(inout line,token);
+  cld_add(inout line,",\"op\":");
+  cld_quote(inout line,op);
+  cld_add(inout line,",\"args\":");
+  cld_add(inout line,args);
+  cld_add(inout line,"}\n");
+  if !cld_fits(line,c.line) { return cld_error(json,"usage","cli.usage.requestTooLarge",""); }
+  let mut p: CldPlan = cld_kind("run",json,"","","");
+  p.address = move address;
+  p.line = move line;
+  return move p;
+}
+
+pub struct CldReply {
+  code: String, key: String, value: String, tail: String, json: String,
+  running: f64, queued: f64, asking: f64, approvals: f64, delegating: f64
+}
+
+fn cld_outcome(code: str, key: str) -> CldReply ! alloc {
+  return CldReply { code: string_from(code), key: string_from(key), value: string_new(), tail: string_new(),
+    json: string_new(), running: 0.0, queued: 0.0, asking: 0.0, approvals: 0.0, delegating: 0.0 };
+}
+
+fn cld_invalid() -> CldReply ! alloc { return cld_outcome("response","cli.fail.responseBroken"); }
+
+fn cld_plain(inout out: String, text: str) -> () ! alloc {
+  for ch in text.chars() {
+    let u: i64 = i64(ch);
+    if len(out) > CLD_MAX-4 { return; }
+    if u < 32 || (127 <= u && u <= 159) || u == 8206 || u == 8207
+        || (8234 <= u && u <= 8238) || (8294 <= u && u <= 8297) {
+      out = string_push_char(move out,32);
+    } else if u <= 1114111 && (u < 55296 || u > 57343) { out = string_push_char(move out,u); }
+  }
+}
+
+fn cld_field_kind(doc: crate::json::JsonDocument, id: i64, key: str) -> i64
+  requires crate::json::doc_members(doc)
+{
+  return crate::access::kind(doc,crate::access::field(doc,id,key));
+}
+
+fn cld_row(doc: crate::json::JsonDocument, id: i64, human: bool, inout lines: String) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,id) != 6 { return false; }
+  let session: i64 = crate::access::field(doc,id,"id");
+  let status: i64 = crate::access::field(doc,id,"status");
+  let engine: i64 = crate::access::field(doc,id,"engine");
+  let title: i64 = crate::access::field(doc,id,"title");
+  if crate::access::kind(doc,session) != 4 || crate::access::kind(doc,status) != 4
+      || crate::access::kind(doc,engine) != 4 || crate::access::kind(doc,title) != 4
+      || cld_field_kind(doc,id,"folder") != 4 || cld_field_kind(doc,id,"model") != 4
+      || cld_field_kind(doc,id,"updatedAt") != 4 { return false; }
+  if human {
+    let a: String = cld_text(doc,session);
+    let b: String = cld_text(doc,status);
+    let c: String = cld_text(doc,engine);
+    let d: String = cld_text(doc,title);
+    if len(lines) > 0 { cld_add(inout lines,"\n"); }
+    cld_plain(inout lines,a);
+    cld_add(inout lines,"  ");
+    cld_plain(inout lines,b);
+    cld_add(inout lines,"  ");
+    cld_plain(inout lines,c);
+    cld_add(inout lines,"  ");
+    cld_plain(inout lines,d);
+  }
+  return true;
+}
+
+fn cld_counts(doc: crate::json::JsonDocument, id: i64, inout out: CldReply) -> bool
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,id) != 6 { return false; }
+  out.running = cld_numeric(doc,crate::access::field(doc,id,"running"));
+  out.queued = cld_numeric(doc,crate::access::field(doc,id,"queued"));
+  out.asking = cld_numeric(doc,crate::access::field(doc,id,"asking"));
+  out.approvals = cld_numeric(doc,crate::access::field(doc,id,"approvals"));
+  out.delegating = cld_numeric(doc,crate::access::field(doc,id,"delegating"));
+  return out.running >= 0.0 && out.queued >= 0.0 && out.asking >= 0.0 && out.approvals >= 0.0 && out.delegating >= 0.0;
+}
+
+fn cld_sessions(doc: crate::json::JsonDocument, id: i64, status: bool, human: bool, inout out: CldReply) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let rows: i64 = crate::access::field(doc,id,"sessions");
+  if rows < 0 || rows >= len(doc.tape)/6 || crate::access::kind(doc,rows) != 5 { return false; }
+  if status {
+    if !cld_counts(doc,crate::access::field(doc,id,"counts"),inout out) { return false; }
+    out.key = string_from("cli.ok.statusCounts");
+  }
+  // Each tape entry points past its subtree. Never rescan preceding sessions.
+  let end: i64 = doc.tape[6*rows+3];
+  let mut at: i64 = rows+1;
+  if at == end {
+    if status { out.tail = string_from("cli.ok.noBusySessions"); }
+    else { out.key = string_from("cli.ok.noSessions"); }
+  }
+  while at < end
+    invariant 0 <= at && at <= len(doc.tape)/6
+    decreases end-at
+  {
+    if at >= len(doc.tape)/6 { return false; }
+    let row: bool = cld_row(doc,at,human,inout out.value);
+    if !row { return false; }
+    at = doc.tape[6*at+3];
+  }
+  return at == end;
+}
+
+fn cld_sent_shape(sent: bool, prepared: bool, session: i64) -> bool
+  ensures result == ((sent && session == 4) || prepared)
+{
+  return (sent && session == 4) || prepared;
+}
+
+fn cld_result(doc: crate::json::JsonDocument, id: i64, op: str, human: bool, inout out: CldReply) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if string_eq(op,"open") {
+    let prepared: i64 = cld_field_kind(doc,id,"prepared");
+    if prepared != 1 && prepared != 2 { return false; }
+    out.key = if prepared == 2 { string_from("cli.ok.openPrepared") } else { string_from("cli.ok.open") };
+    return true;
+  }
+  if string_eq(op,"new") || string_eq(op,"send") {
+    let status: String = cld_text(doc,crate::access::field(doc,id,"status"));
+    let session: i64 = crate::access::field(doc,id,"sessionId");
+    let held: i64 = crate::access::field(doc,id,"held");
+    let sent: bool = string_eq(status,"sent");
+    if !cld_sent_shape(sent,string_eq(status,"prepared"),crate::access::kind(doc,session)) { return false; }
+    if sent {
+      out.key = string_from("cli.ok.sent");
+      let value: String = cld_text(doc,session);
+      cld_plain(inout out.value,value);
+    } else if held >= 0 && crate::access::kind(doc,held) == 2 { out.key = string_from("cli.ok.held"); }
+    else { out.key = string_from("cli.ok.prepared"); }
+    return true;
+  }
+  let status: bool = string_eq(op,"status");
+  if !status && !string_eq(op,"list") { return false; }
+  return cld_sessions(doc,id,status,human,inout out);
+}
+
+fn cld_success(ok: i64, directory: i64, payload: i64, same: bool, shape: bool) -> bool
+  ensures result == (ok == 2 && directory == 4 && payload == 6 && same && shape)
+{
+  return ok == 2 && directory == 4 && payload == 6 && same && shape;
+}
+
+fn cld_response(doc: crate::json::JsonDocument, op: str, dir: str, json: bool, codes: Vec<String>) -> CldReply ! fs, alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 6 { return cld_invalid(); }
+  let ok: i64 = cld_field_kind(doc,0,"ok");
+  if ok == 1 {
+    let mut code: String = cld_text(doc,crate::access::field(doc,0,"code"));
+    if cld_index(codes,code) < 0 { code = string_from("internal"); }
+    let mut key: String = string_from("cli.code.");
+    cld_add(inout key,code);
+    return cld_outcome(code,key);
+  }
+  let path: i64 = crate::access::field(doc,0,"dataDir");
+  let id: i64 = crate::access::field(doc,0,"result");
+  let directory: i64 = crate::access::kind(doc,path);
+  let payload: i64 = crate::access::kind(doc,id);
+  if ok != 2 || directory != 4 || payload != 6 { return cld_invalid(); }
+  let actual: crate::access::Span = crate::access::raw_span(doc,path);
+  // `dir` is already resolved the way the app resolves it (Node realpathSync keeps the typed case).
+  let expected: ref str = dir;
+  if actual.status != 0 || actual.end > crate::json::MAX_INPUT || len(expected) > crate::json::MAX_INPUT { return cld_invalid(); }
+  // Compare escaped UTF-16 units before lossy decoding could collapse distinct paths.
+  let same: bool = crate::jstr::text_equal(doc.source,actual.start,actual.end,expected);
+  if !same { return cld_outcome("data-dir","cli.fail.dataDirMismatch"); }
+  let mut out: CldReply = cld_outcome("","");
+  let mut shape: bool = false;
+  if crate::access::field(doc,id,"ok") < 0 { shape = cld_result(doc,id,op,!json,inout out); }
+  if !cld_success(ok,directory,payload,same,shape) { return cld_invalid(); }
+  if json {
+    // The app encodes with JSON.stringify. Keep its ordering, escapes and extra fields.
+    let span: crate::access::Span = crate::access::raw_span(doc,id);
+    if span.status != 0 || span.end-span.start < 3 { return cld_invalid(); }
+    let raw: ref [u8] = subview(doc.source,span.start+1,span.end);
+    let Some(body) = str_from_utf8_view(raw) else { return cld_invalid(); };
+    out.json = string_from("{\"ok\":true,");
+    cld_add(inout out.json,body);
+  }
+  return move out;
+}
+
+pub fn cld_reply(bytes: [u8], op: str, dir: str, json: bool, codes: Vec<String>, maximum: i64) -> CldReply ! fs, alloc
+  requires maximum > 0
+{
+  if len(bytes) > maximum { return cld_outcome("response","cli.fail.responseTooLong"); }
+  let text: str = string_into_str(string_from_utf8_lossy(bytes));
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(text));
+  match parsed {
+    crate::json::JsonParse::Failed(e) => { return cld_invalid(); }
+    crate::json::JsonParse::Parsed(doc) => { return cld_response(doc,op,dir,json,codes); }
+  }
+}
