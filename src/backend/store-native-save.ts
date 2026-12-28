@@ -14,13 +14,12 @@ import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
 import { sessionHead, unreadFacts } from './turn-facts';
 import { deferredOf, lazyReply, withReply, storedText, splitStored } from './turn-detail';
-import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, swNative, swMaskedArchive, readRemovedDelegationRecords, writeDelegationRows, type DelegationItem, type DelegationMemory, type DelegationSettled } from './store-delegations';
-import { writeCompactionRows, type CompactionItem, type CompactionMemory } from './store-compactions';
+import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
+import type { CompactionItem } from './store-compactions';
 
 interface Outcome { sessionId: string; turn: Turn; threadId?: string; costTotalUsd?: number }
 function idValue(value: unknown): string { return typeof value === 'string' ? value : ''; }
 function countValue(value: unknown): string { return typeof value === 'number' ? String(value) : '?'; }
-interface HeadMemory { delegations: DelegationMemory; compactions: CompactionMemory }
 export interface SaveState {
   /** Archived conversations. Their heads are saved as always, their turns never. */
   packs: PackReader;
@@ -29,9 +28,6 @@ export interface SaveState {
   temporaryLedger: TemporaryLedger;
   firstPositions: WeakMap<Turn[], number>;
   written: Map<string, string[]>;
-  delegations: Map<string, DelegationMemory>;
-  compactions: Map<string, CompactionMemory>;
-  settledQueue: DelegationSettled[];
   outcomeDirectory: string;
   TemporaryWriteError: new () => Error;
   isTemporary(id: string): boolean;
@@ -111,50 +107,35 @@ export function firstPosition(db: SessionDb, ctx: SaveState, turns: Turn[], id: 
   return position;
 }
 
-export function announceSettled(db: SessionDb, ctx: SaveState, nested = false): void {
-  if (!ctx.settledQueue.length || nested) return;
-  const ingest = taskIngest();
-  for (const info of ctx.settledQueue.splice(0)) ingest?.delegationSettled(info);
-}
-
 // Branch memory and window layout writes take the same row list.
 const collecting = new WeakMap<SessionDb, SaveRows>();
 const CLONE_TURNS = 100;
 export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return collecting.get(db); }
 
 function commitSessions(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result, inside?: () => void): Result {
-  let result: Result;
   try {
     if (inside) {
       collecting.set(db, rows);
       try { inside(); } finally { collecting.delete(db); }
     }
-    result = commitSaveRows(rows, check(run()));
+    return commitSaveRows(rows, check(run()));
   } catch (error) {
     for (const id of rows.targets) ctx.forget(id);
     throw error;
   }
-  if (result.code === 0) announceSettled(db, ctx, result.nested);
-  return result;
 }
 
 export function writeTurnRows(db: SessionDb, rows: SaveRows, sessionId: string, position: number, turn: Turn, skeleton: string, detail: string): void {
   rows.turn.push(sessionId, String(position), turn.id, skeleton, detail, turn.status);
 }
 
-export function writeHeadRow(db: SessionDb, ctx: SaveState, rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, items: readonly DelegationItem[], compacted: readonly CompactionItem[]): HeadMemory {
+function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, fresh: boolean, items: readonly DelegationItem[], compacted: readonly CompactionItem[]): void {
   const { delegations: _d, compactions: _c, ...rest } = head;
   rows.targets.add(id);
   rows.head.push(id, JSON.stringify(rest), String(Number(fresh)));
-  const settled = taskIngest()?.watchingDelegations() ? ctx.settledQueue : undefined;
-  const previous = fresh ? undefined : ctx.delegations.get(id);
-  const delegations = writeDelegationRows(db, id, items, previous, settled, false, rows);
-  const compactions = writeCompactionRows(db, id, compacted, fresh ? undefined : ctx.compactions.get(id), rows);
-  rows.committed.push(() => {
-    ctx.delegations.set(id, delegations);
-    ctx.compactions.set(id, compactions);
-  });
-  return { delegations, compactions };
+  appendColdRows(rows.coldDel, id, items, false, fresh);
+  rows.notice.push(taskIngest()?.watchingDelegations() ? '1' : '0');
+  appendColdRows(rows.coldCompact, id, compacted, false, fresh);
 }
 
 /** Compare every turn in memory with the fingerprints of the stored rows. */
@@ -190,7 +171,7 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
   if (ctx.packs.has(session.id)) {
     if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
     const rows = batch ?? new SaveRows();
-    planHead(db, ctx, rows, session);
+    planHead(rows, session);
     if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
     return;
   }
@@ -206,7 +187,7 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
     stale.forEach((position, i) => { prints[position] = filled.prints[i]; });
   }
   const rows = batch ?? new SaveRows();
-  writeHeadRow(db, ctx, rows, session.id, head, fresh, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(rows, session.id, head, fresh, session.delegations ?? [], session.compactions ?? []);
   for (const position of plan.rows.map(Number)) {
     const turn = turns[position];
     const { skeleton, detail } = splitStored(turn);
@@ -229,13 +210,8 @@ export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (
   // Discard late saves for deleted conversations. Throwing would make the runner halt the entire app on a storage error.
   if (!saveScope(db, ctx, session)) return;
   const rows = new SaveRows();
-  try {
-    writeSession(db, ctx, session, inside === 'import' ? 'import' : false, undefined, rows);
-    commitSessions(db, ctx, rows, () => swNative().swSave(db, ...rows.sessionValues(), ...rows.linkedValues()), typeof inside === 'function' ? inside : undefined);
-  } catch (error) {
-    ctx.delegations.delete(session.id);
-    throw error;
-  }
+  writeSession(db, ctx, session, inside === 'import' ? 'import' : false, undefined, rows);
+  commitSessions(db, ctx, rows, () => swNative().swSave(db, ...rows.sessionValues(), ...rows.linkedValues()), typeof inside === 'function' ? inside : undefined);
 }
 
 export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId: string, withHead = false, batch?: SaveRows): void {
@@ -255,7 +231,7 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
   if (!plan.value) return;
   const rows = batch ?? new SaveRows();
   rows.targets.add(session.id);
-  if (withHead) planHead(db, ctx, rows, session);
+  if (withHead) planHead(rows, session);
   if (plan.rows.length) {
     const turn = session.turns[position];
     const { skeleton, detail } = splitStored(turn);
@@ -265,8 +241,8 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swSaveTurn(db, ...rows.sessionValues()));
 }
 
-function planHead(db: SessionDb, ctx: SaveState, rows: SaveRows, session: Session): void {
-  writeHeadRow(db, ctx, rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
+function planHead(rows: SaveRows, session: Session): void {
+  writeHeadRow(rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
 }
 
 export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], inside?: () => void): void {
@@ -274,7 +250,7 @@ export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], in
   for (const session of sessions) {
     if (ctx.isTemporary(session.id)) continue;
     const scope = saveScope(db, ctx, session);
-    if (scope === 1) planHead(db, ctx, rows, session);
+    if (scope === 1) planHead(rows, session);
     if (scope === 2) writeSession(db, ctx, session, false, undefined, rows);
   }
   if (!rows.targets.size) return;
@@ -289,7 +265,7 @@ export function saveHead(db: SessionDb, ctx: SaveState, session: Session, withTu
   if (!scope) return;
   if (scope === 2) return save(db, ctx, session);
   const rows = new SaveRows();
-  planHead(db, ctx, rows, session);
+  planHead(rows, session);
   commitSessions(db, ctx, rows, () => swNative().swSaveHead(db, ...rows.sessionValues()));
 }
 
@@ -320,17 +296,9 @@ export function removedDelegationBody(db: SessionDb, sessionId: unknown, delegat
   return { task: item.task, result, ...(item.partialResult ? { partialResult: item.partialResult } : {}) };
 }
 
-export function pruneDelegationRecords(db: SessionDb, ctx: SaveState, keep: Map<string, Set<string>>): void {
+export function pruneDelegationRecords(db: SessionDb, keep: Map<string, Set<string>>): void {
   const kept = JSON.stringify(Object.fromEntries([...keep].map(([id, ids]) => [id, [...ids]])));
-  for (const raw of check(swNative().swPruneDelegations(db, [kept])).rows) {
-    const [session, id] = JSON.parse(raw);
-    if (id === undefined) ctx.compactions.delete(session);
-    else {
-      const memory = ctx.delegations.get(session);
-      memory?.prints.delete(id);
-      memory?.pending?.delete(id);
-    }
-  }
+  check(swNative().swPruneDelegations(db, [kept]));
 }
 
 export function saveSessionWithDefaultFolder(db: SessionDb, ctx: SaveState, session: Session, folderValue: SessionFolder, projectValue: Project): void {

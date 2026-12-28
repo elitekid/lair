@@ -16,7 +16,13 @@ pub fn dk_none() -> DraftKept ! alloc {
   return DraftKept { id: string_new(), revision: 0, record: move record, size: 0, next_id: string_new(), next: move next };
 }
 
-pub struct SessionDb { db: Option<SqConn>, version: i64, opened: StoreResult, book: RuleBook, kept: DraftKept }
+// Each slot is the row's position in sequence order. Only compactions compare positions.
+pub struct SwList { slots: HashMap<String,i64>, prints: Vec<String> }
+
+pub struct SessionDb {
+  db: Option<SqConn>, version: i64, opened: StoreResult, book: RuleBook, kept: DraftKept,
+  cold: HashMap<String,SwList>, pending_notices: bool
+}
 
 pub fn store_close(take s: SessionDb) -> bool ! fs {
   let slot: Option<SqConn> = move s.db;
@@ -409,15 +415,15 @@ fn st_initialize(db: SqConn, upgrade: bool, now_iso: str) -> StoreResult ! fs, a
 // values holds the src/shared limits and types as JSON from src/backend/store-rules.ts. Parse the rules once per connection.
 pub fn store_open(path: str, upgrade: bool, now_iso: str, values: str) -> SessionDb ! fs, alloc {
   let Some(db) = sq_create(path) else {
-    return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none() };
+    return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), pending_notices: false };
   };
   let cached: bool = sq_statement_cache(db,256);
   let answer: StoreResult = st_initialize(db,upgrade,now_iso);
   if answer.code != 0 {
     let closed: bool = sq_close(move db);
-    return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none() };
+    return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), pending_notices: false };
   }
-  return SessionDb { db: Some::<SqConn>(move db), version: answer.value, opened: move answer, book: rb_open(values), kept: dk_none() };
+  return SessionDb { db: Some::<SqConn>(move db), version: answer.value, opened: move answer, book: rb_open(values), kept: dk_none(), cold: map_new::<String,SwList>(), pending_notices: false };
 }
 
 pub fn store_open_result(inout s: SessionDb) -> StoreResult ! alloc {

@@ -1,7 +1,6 @@
 import { storeNative, sqliteError, type SessionDb } from './store-native';
+import { taskIngest } from './automation/ingest-port';
 import { redactedValueCount, redactProviderKeys } from './provider-accounts';
-
-export interface CompactionMemory { prints: Map<string, string>; order: string[]; maxSeq: number }
 
 export interface SaveResult {
   code: number; value: number; message: string; rows: string[]; notices: string[];
@@ -10,8 +9,7 @@ export interface SaveResult {
 /** Draft result. value is a SQLite error code or the new version on accepted save. draft appears only on reads or version mismatch (17). */
 export interface DraftResult { code: number; value: number; message: string; draft: string }
 export interface SaveNative {
-  swDelegations(db: SessionDb): SaveResult;
-  swCompactions(db: SessionDb): SaveResult;
+  swForget(db: SessionDb, id: string): void;
   swDelegationMeta(db: SessionDb, delegationMetaRows: string[]): SaveResult;
   swSettled(db: SessionDb, settledRows: string[]): SaveResult;
   swChildren(db: SessionDb, childrenRows: string[]): SaveResult;
@@ -28,8 +26,6 @@ export interface SaveNative {
   swSaveHeads(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
   swSaveDefaultFolder(db: SessionDb, folderRows: string[], projectRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
   swSaveWorktree(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], worktreeRows: string[], memoryRows: string[], paneDropRows: string[], paneRows: string[]): SaveResult;
-  swWriteDelegations(db: SessionDb, noticeRows: string[], coldDelRows: string[]): SaveResult;
-  swWriteCompactions(db: SessionDb, coldCompactRows: string[]): SaveResult;
   swPutDelegationTexts(db: SessionDb, textRows: string[]): SaveResult;
   swRemoveDelegationTexts(db: SessionDb, removeDelegationTextsRows: string[]): SaveResult;
   swRemoveDelegations(db: SessionDb, removeDelegationsRows: string[]): SaveResult;
@@ -84,8 +80,6 @@ export class SaveRows {
   readonly complete: string[] = [];
   readonly committed: Array<() => void> = [];
   readonly targets = new Set<string>();
-  readonly coldMemory = new Map<string, DelegationMemory | CompactionMemory>();
-  readonly notices = new Map<string, DelegationSettled[]>();
   sessionValues(): [string[], string[], string[], string[], string[], string[]] {
     return [this.head, this.notice, this.coldDel, this.coldCompact, this.turn, this.trim];
   }
@@ -100,25 +94,11 @@ export function commitSaveRows(rows: SaveRows, result: SaveResult): SaveResult {
   if (result.code === 19) return result;
   if (result.code === 2) throw sqliteError(result);
   if (result.code !== 0) throw new Error(result.message);
-  let index = 0;
-  for (const raw of result.rows) {
-    const [kind, id, value] = JSON.parse(raw);
-    if (kind === 'DelPrint' || kind === 'CompactPrint') {
-      const memory = rows.coldMemory.get((kind === 'DelPrint' ? 'Del' : 'Compact') + id)!;
-      memory.prints.set(value, result.prints[index++]);
-      if ('order' in memory) memory.order.push(value);
-    } else {
-      const memory = rows.coldMemory.get(kind + id);
-      // Only changed lists start with a sequence row. Retain previous cached state for omitted lists.
-      if (memory) {
-        memory.maxSeq = value;
-        memory.prints = new Map();
-        if ('order' in memory) memory.order = [];
-      }
-    }
-  }
-  for (const info of settledValues(result)) rows.notices.get(info.sessionId)?.push(info);
   for (const commit of rows.committed) commit();
+  if (!result.nested && result.notices.length) {
+    const ingest = taskIngest();
+    for (const info of settledValues(result)) ingest?.delegationSettled(info);
+  }
   return result;
 }
 
@@ -141,30 +121,7 @@ export function swMaskedArchive(db: SessionDb, run: (pairs: string) => SaveResul
   }
 }
 
-/** Per-chat delegation row cache maps IDs to last written raw fingerprints and tracks maximum seq (-1 if none). Represents DB state independently of in-memory objects. */
-export interface DelegationMemory { prints: Map<string, string>; maxSeq: number; pending?: Map<string, number> }
 export type DelegationItem = { id: string };
-
-
-/** Scan the table once for per-chat raw arrays in seq order and cached state regardless of header row presence. */
-export function readDelegationRows(db: SessionDb, ..._legacy: unknown[]): Map<string, { texts: string[]; memory: DelegationMemory }> {
-  const out = new Map<string, { texts: string[]; memory: DelegationMemory }>();
-  const result = swNative().swDelegations(db);
-  let index = 0;
-  for (const row of swRead<{ session_id: string; id: string; seq: number; record: string }>(result)) {
-    const entry = out.get(row.session_id) ?? { texts: [], memory: { prints: new Map<string, string>(), maxSeq: -1 } };
-    const text = String(row.record);
-    entry.texts.push(text);
-    entry.memory.prints.set(row.id, result.prints[index++]);
-    entry.memory.maxSeq = row.seq;
-    out.set(row.session_id, entry);
-  }
-  return out;
-}
-
-export function planDelegationRows(list: readonly { id: string }[] | undefined, ..._legacy: unknown[]): DelegationItem[] {
-  return Array.from(list ?? []);
-}
 
 /** First transition of a delegation to completed or failed. The caller forwards it to execution after confirming commit. at uses completedAt if available. */
 export interface DelegationSettled {
@@ -172,12 +129,7 @@ export interface DelegationSettled {
 }
 
 function settledValues(result: SaveResult): DelegationSettled[] {
-  const values: DelegationSettled[] = [];
-  for (let i = 0; i < result.notices.length; i += 3) {
-    const title = result.notices[i + 1];
-    values.push({ ...JSON.parse(result.notices[i]), ...(title ? { title } : {}), excerpt: result.notices[i + 2] });
-  }
-  return values;
+  return result.notices.map(raw => JSON.parse(raw) as DelegationSettled);
 }
 
 export function readSettledDelegations(db: SessionDb, since: string): DelegationSettled[] {
@@ -186,24 +138,10 @@ export function readSettledDelegations(db: SessionDb, since: string): Delegation
   return settledValues(result);
 }
 
-// Append ID, raw text, previous fingerprint and previous order number after each chat's five header values.
-export function appendColdRows(rows: string[], sessionId: string, items: readonly DelegationItem[], memory: DelegationMemory | CompactionMemory | undefined, partial: boolean): void {
-  const texts = items.map(item => JSON.stringify(item));
-  const order = memory && 'order' in memory ? memory.order : undefined;
-  rows.push(sessionId, '[' + texts.join(',') + ']', String(Number(partial)), String(items.length), String(memory?.prints.size ?? -1));
-  items.forEach((item, i) => rows.push(item.id, texts[i], memory?.prints.get(item.id) ?? '', order?.[i] ?? ''));
-}
-
-// Apply returned sequence numbers and fingerprints to the cache only after the save transaction commits.
-export function writeDelegationRows(db: SessionDb, sessionId: string, items: readonly DelegationItem[], memory: DelegationMemory | undefined, settled?: DelegationSettled[], partial = false, batch?: SaveRows): DelegationMemory {
-  const rows = batch ?? new SaveRows();
-  const next: DelegationMemory = { prints: memory?.prints ?? new Map(), maxSeq: memory?.maxSeq ?? -1 };
-  rows.coldMemory.set('Del' + sessionId, next);
-  appendColdRows(rows.coldDel, sessionId, items, memory, partial);
-  rows.notice.push(String(Number(!!settled)));
-  if (settled) rows.notices.set(sessionId, settled);
-  if (!batch) commitSaveRows(rows, swNative().swWriteDelegations(db, rows.notice, rows.coldDel));
-  return next;
+// Send each record once. Only the native connection knows the previous list.
+export function appendColdRows(rows: string[], sessionId: string, items: readonly DelegationItem[], partial: boolean, fresh: boolean): void {
+  rows.push(sessionId, String(Number(partial)), String(Number(fresh)), String(items.length));
+  for (const item of items) rows.push(item.id, JSON.stringify(item));
 }
 
 /** Delete all delegation rows for one chat. */

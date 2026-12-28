@@ -12,10 +12,9 @@ import { type RolePolicy } from '../shared/role-policy';
 import { fitWebEvidence, normalizeSites, webHost, webKey } from '../shared/web-sources';
 import { TemporaryLedger } from './temp-ledger';
 import { createMigrateLedger, type MigrateLedger } from './store-migrate';
-import { type DelegationMemory } from './store-delegations';
+import { swNative } from './store-delegations';
 import { createPathMap } from './project-relocate/map';
 import { type RelocateRowsInput } from './store-relocate';
-import { type CompactionMemory } from './store-compactions';
 import { CommonMemoryTables } from './common-memory-store';
 import { createReplySummaryTables, type ReplySummaryTables } from './store-reply-summaries';
 import { createPaneSetTables, type PaneSetTables } from './store-pane-sets';
@@ -344,12 +343,11 @@ export class SessionStore {
    * Each fresh array belongs exclusively to this table, allowing saveTurn to mutate it in place.
    */
   private readonly written = new Map<string, string[]>();
-  /** Last stored delegation fingerprints and maximum seq per conversation. Clear with written in forget. Read current rows on save if absent. */
-  private readonly delegations = new Map<string, DelegationMemory>();
-  /** Last stored compaction fingerprints, ID order and maximum seq per conversation. Clear with written in forget. Read current rows on save if absent. */
-  private readonly compactions = new Map<string, CompactionMemory>();
-  /** Discard request fingerprints and cached delegation and compaction rows together after potentially reversible writes. */
-  private forget(id: string): void { this.written.delete(id); this.delegations.delete(id); this.compactions.delete(id); }
+  /** Invalidate both turn and native list fingerprints after potentially reversible writes. */
+  private forget(id: string): void {
+    this.written.delete(id);
+    swNative().swForget(this.db, id);
+  }
 
   /**
    * Open history without upgrading its format when upgrade is false.
@@ -389,8 +387,8 @@ export class SessionStore {
     this.state = {
       temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
       removed: this.removed, trash: new Map(), packs: this.packs, leaveUnread: session => loading.leaveUnread(this.db, this.state, session),
-      written: this.written, delegations: this.delegations, compactions: this.compactions, recoveredOutcomes: this.recoveredOutcomes,
-      firstPositions: new WeakMap(), settledQueue: [], viewDetails: new Map(), viewChars: 0,
+      written: this.written, recoveredOutcomes: this.recoveredOutcomes,
+      firstPositions: new WeakMap(), viewDetails: new Map(), viewChars: 0,
       outcomeDirectory: this.outcomeDirectory, TemporaryWriteError, readScopedRolePolicyFields,
       readWrite: item => loading.checkpointWrite(this.db, item), staleOutputFiles, droppedWriteIds,
       isTemporary: id => this.isTemporary(id), refuseEndedTemporary: id => this.refuseEndedTemporary(id),
@@ -557,7 +555,7 @@ export class SessionStore {
   }
 
   pruneDelegationRecords(keep: Map<string, Set<string>>): void {
-    return saving.pruneDelegationRecords(this.db, this.state, keep);
+    return saving.pruneDelegationRecords(this.db, keep);
   }
 
   readFolders(): Map<string, SessionFolder> {

@@ -8,7 +8,7 @@ import { WireError, wire } from '../shared/i18n/wire';
 import { turnCount, unreadFacts } from './turn-facts';
 import type { ProjectSourceRecord } from './store-types';
 import { SaveRows, commitSaveRows, swNative, type SaveResult as Result } from './store-delegations';
-import { announceSettled, writeSession, type SaveState } from './store-native-save';
+import { writeSession, type SaveState } from './store-native-save';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 
 function decode<T>(result: Result): T[] {
@@ -67,7 +67,6 @@ function projectRecord(value: Project & { rolePolicyRaw?: unknown }): string {
 // Collect session rows and update fingerprints and delegation state only after the unlink transaction commits.
 function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (rows: SaveRows) => Result): void {
   const rows = new SaveRows();
-  let result: Result;
   try {
     for (const session of sessions) {
       if (state.isTemporary(session.id)) continue;
@@ -75,12 +74,11 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
         turnCount(session), unreadFacts(session)?.count ?? state.written.get(session.id)?.length ?? -1, -1));
       if (scope.value) writeSession(db, state, session, false, undefined, rows);
     }
-    result = commitSaveRows(rows, checked(run(rows)));
+    commitSaveRows(rows, checked(run(rows)));
   } catch (error) {
     for (const session of sessions) state.forget(session.id);
     throw error;
   }
-  announceSettled(db, state, result.nested);
 }
 
 interface Native {
