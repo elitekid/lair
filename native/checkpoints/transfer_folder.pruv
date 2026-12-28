@@ -1089,7 +1089,7 @@ pub fn tf_apply_step(inout job: TfApplyJob, flag: Stop, undo: str, fail: bool) -
       let mut err: i64 = 0;
       if !tf_apply_ensure(job.platform,job.work_root,dir) { code = string_from("write-failed"); }
       else {
-        w_rename(temp,dest,inout err);
+        rename_replace_nosync(temp,dest,inout err);
         if err != 0 { code = string_from("write-failed"); }
       }
     }
@@ -1150,7 +1150,7 @@ pub fn tf_restore_file(work_root: str, undo: str, path: str, backup: str, mtime:
 }
 
 trusted rust fn same_file(a: Info, b: Info) -> bool ensures true = "::pruv_fs::same_file";
-// Undo replaces files without a flush per file, as fs.rename does.
+// Import and undo replace files without a flush per file, as fs.rename does.
 trusted rust fn rename_replace_nosync(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
 
 // Each letter in the other case, kept when the mapping changes its UTF-16 length.
