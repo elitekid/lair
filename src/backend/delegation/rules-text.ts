@@ -27,10 +27,6 @@ export function delegateOffered(input: { engine: EngineId; temporary?: boolean }
   return false;
 }
 
-export function screenAvailable(appActions: boolean): boolean {
-  return appActions;
-}
-
 type WorkerModes = (id: EngineId, target?: RoleTarget, delegation?: Partial<Record<EngineId, string | null>>) => readonly WorkerModeId[] | undefined;
 
 export function activeWorkerModes(accounts: () => ReadonlyMap<EngineId, string[]>, modes: WorkerModes, main?: { engine: EngineId; account?: string }): WorkerModes {
@@ -53,8 +49,7 @@ export function requestRulesBlock(input: { appTools: { name: string }[] | undefi
   const { main, requestEngine } = input;
   if (!main || !requestEngine || input.policyInvalid || !input.appTools?.some(tool => tool.name === 'delegate')) return undefined;
   if (!delegateOffered({ engine: requestEngine, temporary: input.temporary })) return undefined;
-  return delegationRulesBlock({ policy: input.resolve(requestEngine),
-    screen: screenAvailable(input.appTools.some(tool => tool.name === 'run_app_action')), main, language: input.language, capabilitiesOf: effectiveCapabilities, engine: requestEngine, ...(input.speedLabel ? { speedLabel: input.speedLabel } : {}), ...(input.workerModesOf ? { workerModesOf: input.workerModesOf } : {}) });
+  return delegationRulesBlock({ policy: input.resolve(requestEngine), main, language: input.language, capabilitiesOf: effectiveCapabilities, engine: requestEngine, ...(input.speedLabel ? { speedLabel: input.speedLabel } : {}), ...(input.workerModesOf ? { workerModesOf: input.workerModesOf } : {}) });
 }
 
 /** Look up speed labels in the target account's model list, returning undefined on misses. Include policy delegation account defaults for resolution. */
@@ -74,13 +69,12 @@ export function delegationRulesBlock(input: {
   /** Use the request engine or selected main engine to choose tool call names. */
   engine?: EngineId;
   speedLabel?: SpeedLabel;
-  screen?: boolean;
   workerModesOf?: WorkerModes;
 }): string {
   const { policy, main, language } = input;
   const readerEngine = input.engine ?? main.engine;
   const text = engineText(DELEGATION_TEXT.rules, language);
-  const rolesWith = (use: string): RoleId[] => ROLE_IDS.filter(role => policy.roles[role].use === use && (role !== 'screen' || input.screen !== false));
+  const rolesWith = (use: string): RoleId[] => ROLE_IDS.filter(role => policy.roles[role].use === use);
   const names = text.names;
   const named = (use: string): string => rolesWith(use).map(role => `${role}: ${names[role]}`).join(', ') || text.none;
 
@@ -108,7 +102,6 @@ export function delegationRulesBlock(input: {
     `${text.reviewRounds}: ${policy.rules.reviewRounds} (${text.reviewRoundsMeaning(policy.rules.reviewRounds)})`,
     `${text.writeDelegation}: ${policy.rules.allowWrite ? text.allow : text.deny}`,
   ];
-  if (delegated.some(item => item.role === 'screen')) lines.push(engineText(DELEGATION_TEXT.screen, language).guide);
   lines.push(text.mainApplies(appToolName(readerEngine, 'apply_delegation')));
   if (policy.rules.notes) lines.push(`${text.userRules}: ${policy.rules.notes === 'lair-dev' ? text.lairDevRules : policy.rules.notes === DEV_RULES_MARKER ? text.devRules : policy.rules.notes}`);
   if (policy.rules.allowedTargets !== 'all') lines.push(text.targetsLimited);
@@ -116,7 +109,6 @@ export function delegationRulesBlock(input: {
   // Group modes sharing engine, model label and capabilities on one line.
   const merged = new Map<string, { label: string; modes: WorkerModeId[]; caps: WorkerCapabilities }>();
   for (const item of delegated) {
-    if (item.role === 'screen') continue;
     const caps = input.capabilitiesOf(item.engine, item.mode);
     const key = `${item.workerLabel}\n${JSON.stringify(caps)}`;
     const entry = merged.get(key);

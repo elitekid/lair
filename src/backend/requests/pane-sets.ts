@@ -163,10 +163,9 @@ export function createPaneSetRequests(deps: PaneSetDeps) {
     }
     for (const parent of shown.keys()) {
       for (const child of deps.childLinks(parent)) {
-        // Delegated screen work stays a card in its parent until the user opens it.
-        if (child.parent?.role !== 'screen' && !child.temporary && !deps.deleted(child.id)) consider(child);
+        if (!child.temporary && !deps.deleted(child.id)) consider(child);
       }
-      if (creating?.parent?.sessionId === parent && creating.parent.role !== 'screen') consider(creating);
+      if (creating?.parent?.sessionId === parent) consider(creating);
     }
 
     const remove = (key: string) => {

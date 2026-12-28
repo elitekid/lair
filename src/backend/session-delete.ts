@@ -3,11 +3,11 @@ import { wire, WireError } from '../shared/i18n/wire';
 import { currentEdits } from './requests/session-edits';
 import { onlyScheduledRequests } from './session-delete-block';
 import type { SessionStore } from './store';
-import { screenWorkOf, type IndexedSessions } from './sub-sessions';
+import type { IndexedSessions } from './sub-sessions';
 
 interface SessionDeletionDeps {
   store: Pick<SessionStore, 'wasRemoved'>;
-  sessions: Pick<IndexedSessions, 'get' | 'values' | 'childLinks'>;
+  sessions: Pick<IndexedSessions, 'get' | 'values'>;
   hold(matches: (id: string) => boolean): Promise<() => void>;
   snapshot(): Snapshot;
   blocker(session: Session): WireError | undefined;
@@ -22,8 +22,6 @@ interface SessionDeletionDeps {
 }
 
 export function createSessionDeletion(deps: SessionDeletionDeps) {
-  const screenWork = (id: string) => screenWorkOf(id, parent => deps.sessions.childLinks(parent));
-
   function finish(removed: string[]): void {
     deps.scheduleCleanup(removed);
     deps.prune(removed);
@@ -52,13 +50,9 @@ export function createSessionDeletion(deps: SessionDeletionDeps) {
       if (deps.store.wasRemoved(sessionId)) return deps.snapshot();
       throw new WireError(wire('wireRequests.service.sessionMissing'), '대화를 찾을 수 없어.');
     }
-    const together = [session, ...screenWork(sessionId)];
-    for (const item of together) {
-      const blocker = deps.blocker(item);
-      if (blocker) throw blocker;
-    }
-    // The conversation goes first, so whatever has a later time in the trash went along with it.
-    for (const item of together) removeRecord(item);
+    const blocker = deps.blocker(session);
+    if (blocker) throw blocker;
+    removeRecord(session);
     return deps.snapshot();
   }
 
@@ -72,33 +66,16 @@ export function createSessionDeletion(deps: SessionDeletionDeps) {
     }
   }
 
-  /** Also match delegated screen work of a matching conversation. */
-  function within(matches: (id: string) => boolean): (id: string) => boolean {
-    return id => {
-      const seen = new Set<string>();
-      for (let at: string | undefined = id; at !== undefined && !seen.has(at);) {
-        if (matches(at)) return true;
-        seen.add(at);
-        const parent: Session['parent'] = deps.sessions.get(at)?.parent;
-        at = parent?.role === 'screen' ? parent.sessionId : undefined;
-      }
-      return false;
-    };
-  }
-
   function canDeleteWithSchedule(session: Session): boolean {
-    return !!session.scheduled && onlyScheduledRequests(session) && !deps.blocker(session)
-      && !screenWork(session.id).some(item => deps.blocker(item));
+    return !!session.scheduled && onlyScheduledRequests(session) && !deps.blocker(session);
   }
 
   function forSchedule(scheduleId: string): Promise<void> {
     const matches = (session: Session | undefined) => session?.scheduled?.scheduleId === scheduleId && onlyScheduledRequests(session);
-    return withHold(within(id => matches(deps.sessions.get(id))), () => {
+    return withHold(id => matches(deps.sessions.get(id)), () => {
       // The user may have sent a request or the conversation may have become busy while waiting for closure.
       for (const session of deps.sessions.values()) {
-        if (session.scheduled?.scheduleId === scheduleId && canDeleteWithSchedule(session)) {
-          for (const item of [session, ...screenWork(session.id)]) removeRecord(item);
-        }
+        if (session.scheduled?.scheduleId === scheduleId && canDeleteWithSchedule(session)) removeRecord(session);
       }
     });
   }
@@ -107,8 +84,8 @@ export function createSessionDeletion(deps: SessionDeletionDeps) {
     remove,
     async removeHeld(id: string) {
       const batch = currentEdits()?.deletion;
-      if (!batch) return withHold(within(match => match === id), () => remove(id));
-      batch.release ??= await deps.hold(within(match => batch.targets.has(match)));
+      if (!batch) return withHold(match => match === id, () => remove(id));
+      batch.release ??= await deps.hold(match => batch.targets.has(match));
       return remove(id);
     },
     forSchedule, canDeleteWithSchedule,

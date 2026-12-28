@@ -47,7 +47,6 @@ const createSessionSchema = v.object({
   speed: v.optional(v.nullable(speedSchema)),
   parentSessionId: v.optional(idSchema),
   parentBy: v.optional(v.literal('ai')),
-  parentRole: v.optional(v.literal('screen')),
   brief: v.optional(v.literal(true)),
 });
 

@@ -127,8 +127,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 68. Old conversations are archived. Added read-archive, set-archive, optional archived on conversation state and optional external on backup results. Kept the minimum since older hosts reject only the new requests and older views ignore the fields.
  * 69. Page dialogs of browser tabs carry a number (PreviewTab.dialog.seq) and remote:browser dialog answers repeat it. Kept the minimum since hosts refuse only dialog answers from older views, which cannot tell which dialog they showed.
  * 70. Work scans report conversations left to move and history lists moved chats. Removed set-view-options.mentionHidden. Move history counts may include importedProjects. Kept the minimum since views fill missing move counts and older hosts only omit the moved list and the project split.
+ * 71. Removed the screen delegation role from delegation policies. Kept the minimum: across 70 and 71 a resolved policy shows as unreadable on phones, and older clients that still send the role get their preset save refused.
  */
-export const REMOTE_VERSION = 70;
+export const REMOTE_VERSION = 71;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.

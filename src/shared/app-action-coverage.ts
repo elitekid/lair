@@ -11,8 +11,7 @@ import type { APP_SETTING_CHANNELS } from './requests/app-setting-actions';
 // account-credit-use and account-reset-credit are open with cards based on approval mode.
 // LOCAL_MODEL_ACTIONS in engine-release-data.ts stay open. When LOCAL_MODELS_PUBLIC is false, the catalog omits them and the backend returns engine-hidden.
 // local-model-connect registers a local model server as an account and makes it primary for the chat, subject to approval mode. Key, login and deletion actions under account-* stay closed.
-// Screen tasks and targets per primary engine use existing policy reads and writes
-// and the delegate tool's child chat creation flow without additional IPC.
+// Targets per primary engine use existing policy reads and writes without additional IPC.
 // role-policy-read reads scoped delegation policies without a card. Pass its revision as expectedRevision to set-role-policy.
 // new-chat-default-read reads new chat defaults without a card.
 // auto-compact-read reads global, project and chat thresholds without a card. set-auto-compact-override changes one project or chat layer. Its mode-dependent card shows the layer and old/new values (inherit, engine default or a number).

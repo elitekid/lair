@@ -14,12 +14,11 @@ import { t as sidebarText } from '../shared/i18n/sidebar.js';
 import { t as attentionText } from '../shared/i18n/attention.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 
-type AnswerKind = Extract<AttentionItem['kind'], 'question' | 'approval' | 'browser-wait' | 'delegation'>;
+type AnswerKind = Extract<AttentionItem['kind'], 'question' | 'approval' | 'browser-wait'>;
 
 /** Chip dot class (sidebar sdot-* or neutral fallback) and short label. */
 interface ChipState { dot: string; text: string }
 
-const noSessions: SessionSummary[] = [];
 const childIndexes = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
 const attentionIndexes = new WeakMap<AttentionItem[], Map<string, Set<AnswerKind>>>();
 const worktreeIndexes = new WeakMap<WorktreeView[], Map<string, WorktreeView>>();
@@ -45,7 +44,7 @@ function attentionIndex(items: AttentionItem[]): Map<string, Set<AnswerKind>> {
   if (!index) {
     index = new Map();
     for (const item of items) {
-      if (!item.sessionId || (item.kind !== 'question' && item.kind !== 'approval' && item.kind !== 'browser-wait' && item.kind !== 'delegation')) continue;
+      if (!item.sessionId || (item.kind !== 'question' && item.kind !== 'approval' && item.kind !== 'browser-wait')) continue;
       const kinds = index.get(item.sessionId);
       if (kinds) kinds.add(item.kind); else index.set(item.sessionId, new Set([item.kind]));
     }
@@ -107,16 +106,13 @@ export function chipState(summary: SessionSummary): ChipState {
     return { dot: 'sdot-warn', text: sidebarText('sidebar.row.browserWait') };
   }
   if (kinds?.has('question')) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.askWait') };
-  // Delegated screen work has no row of its own, so a command it delegated that waits for approval shows here.
-  if (kinds?.has('approval') || (summary.parentRole === 'screen' && kinds?.has('delegation'))) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.approvalWait') };
+  if (kinds?.has('approval')) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.approvalWait') };
   if (summary.compacting) return { dot: 'sdot-live', text: sidebarText(summary.summarizing ? 'sidebar.row.compactSummary' : 'sidebar.row.compactContext') };
   if (summary.status === 'running') return { dot: 'sdot-live', text: sidebarText('sidebar.row.replying') };
   if (summary.status === 'stopping') return { dot: 'sdot-live', text: sidebarText('sidebar.row.stopping') };
   if (summary.delegating) return { dot: 'sdot-live', text: sidebarText('sidebar.row.delegPlain', { n: summary.delegating }) };
-  const screens = screenRunning(summary.id).n;
-  if (screens) return { dot: 'sdot-live', text: sidebarText('sidebar.row.screenRunning', { n: screens }) };
   if (summary.queued) return { dot: 'sdot-info', text: sidebarText('sidebar.sub.chipQueued') };
-  if (summary.held) return { dot: summary.parentRole === 'screen' ? 'sdot-warn' : 'sdot-info', text: attentionText('attention.kind.held') };
+  if (summary.held) return { dot: 'sdot-info', text: attentionText('attention.kind.held') };
   if (summary.status === 'failed') return { dot: 'sdot-danger', text: sidebarText('sidebar.row.failed') };
   if (summary.status === 'unknown') return { dot: 'sdot-danger', text: sidebarText('sidebar.row.unknown') };
   if (summary.status === 'interrupted') return { dot: '', text: sidebarText('sidebar.row.stopped') };
@@ -125,40 +121,9 @@ export function chipState(summary: SessionSummary): ChipState {
   return { dot: '', text: sidebarText('sidebar.sub.chipDone') };
 }
 
-/**
- * Delegated screen work of a conversation that is not finished: how many, and when the earliest current work started.
- * It has no row of its own, so its parent counts it like a delegation.
- */
-export function screenRunning(sessionId: string): { n: number; since?: string } {
-  let n = 0;
-  let since: string | undefined;
-  for (const child of childIndex(app.snapshot?.sessions ?? noSessions).get(sessionId) ?? []) {
-    if (child.parentRole !== 'screen') continue;
-    // Screen work below screen work has no row either.
-    const below = screenRunning(child.id);
-    if (!(subRunning(child) || child.status === 'waiting-approval' || child.queued || child.delegating || below.n)) continue;
-    n++;
-    for (const at of [child.workingSince, below.since]) if (at && (!since || at < since)) since = at;
-  }
-  return { n, since };
-}
-
-/** Text for a conversation whose delegated screen work waits for the user, or an empty string. */
-export function screenWait(sessionId: string): string {
-  for (const child of childIndex(app.snapshot?.sessions ?? noSessions).get(sessionId) ?? []) {
-    if (child.parentRole !== 'screen') continue;
-    const state = chipState(child);
-    if (state.dot === 'sdot-warn') return state.text;
-    // Screen work below screen work has no row either.
-    const below = screenWait(child.id);
-    if (below) return below;
-  }
-  return '';
-}
-
-/** Text for a row whose delegated screen work or own tab waits for the user, or an empty string. */
+/** Text for a row whose own tab waits for the user, or an empty string. */
 export function rowWait(sessionId: string): string {
-  return screenWait(sessionId) || (hasBrowserWait(sessionId) ? sidebarText('sidebar.row.browserWait') : '');
+  return hasBrowserWait(sessionId) ? sidebarText('sidebar.row.browserWait') : '';
 }
 
 function chipOf(summary: SessionSummary, state: ChipState): HTMLButtonElement {
@@ -324,9 +289,7 @@ export function renderSubStrip(pane: Pane, host: HTMLElement): void {
   if (!strip) return;
   const sessions = app.snapshot?.sessions;
   const session = sessions && !pane.terminal && !pane.showingNew ? paneSession(pane) : null;
-  // Delegated screen work has a card in the conversation. Show a chip only while it waits for the user, because the card may be scrolled away.
-  const children = session && sessions
-    ? childIndex(sessions).get(session.id)?.filter(child => child.parentRole !== 'screen' || chipState(child).dot === 'sdot-warn') : undefined;
+  const children = session && sessions ? childIndex(sessions).get(session.id) : undefined;
   if (!session || !sessions || !children?.length) { clearStrip(strip, host); return; }
   // Prepare the menu provider index at render time to avoid scanning on menu open.
   summaryIndex(sessions);

@@ -460,6 +460,16 @@ fn ss_lost(dt: [i64], d: i64, st: Shape) -> bool {
   }
   return false;
 }
+// Stored policies may still hold the removed screen role. Reads drop it silently, while strict input still rejects it.
+fn ss_lost_role(ds: [u8], dt: [i64], d: i64, st: Shape, strict: bool) -> bool {
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    if sh_got(st,j+1) == 1 && (strict || !sh_is(sh_in(ds,dt,j),"screen")) { return true; }
+    j = sh_next(dt,j+1);
+  }
+  return false;
+}
 fn ss_target(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape, matcher: bool) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
   let effort: i64 = sh_has(ds,dt,st,d,"effort");
   let speed: i64 = sh_has(ds,dt,st,d,"speed");
@@ -549,7 +559,8 @@ fn ss_policy_rules(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: S
 }
 fn ss_policy(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
   if len(sh_raw(ds,dt,d)) > ss_limit(rs,rt,"S_ROLE_POLICY_MAX_BYTES") { return false; }
-  if ss_lost(dt,d,st) || ss_lost(dt,sh_has(ds,dt,st,d,"roles"),st) { ss_unknown(inout st); }
+  let strict: bool = sh_f(dt,sh_opt(ds,dt,sh_f(dt,d,4),"strict"),0) == 2;
+  if ss_lost(dt,d,st) || ss_lost_role(ds,dt,sh_has(ds,dt,st,d,"roles"),st,strict) { ss_unknown(inout st); }
   return true;
 }
 fn ss_state(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {

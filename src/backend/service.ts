@@ -5,21 +5,20 @@ import { engineEnabledMap, instructionAccounts, isAcpEngine, isRetiredEngine, sh
 import { uiLanguage, withBatchim, withJosa } from '../shared/i18n/core';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { assertNotForkPending, bindThread as bindEngineThread, recordCost as recordEngineCost, withoutUsageTotal } from './engine-thread-binding';
-import { localLightRun } from './local-context';
 import { SCREEN_ENGINES, type RoleId, type ResolvedPolicy, type WorkerModeId } from '../shared/role-policy';
 import { HANDOFF_REASONS, limitEventState, workerLimitReason, workerLimitState, workerLimitTarget } from './worker-limit';
 import { resolveWorkerAccount } from './delegation/worker-account';
 import { policyProject, startFallbackOrder, selectRoleTarget, targetAccountId, resolveDelegationTarget, spreadRoleTargets, parseDelegateTarget, targetAllowed, targetReadiness, engineListedModel, DEFAULT_ACCOUNT, type PolicyReadiness, type ResolvedTarget } from './role-policy-resolve';
 import { buildAiTargets, runningDelegations, shouldRefreshLimits, type AiTargetsAccountInput, type AiTargetsDelegationDeps, type AiTargetsInput, type AiTargetsRequestInput } from './ai-targets';
 import { aiTargetEngines, hasDelegableExtraAccount } from './ai-targets-input';
-import { activeWorkerModes, screenAvailable, requestRulesBlock } from './delegation/rules-text';
+import { activeWorkerModes, requestRulesBlock } from './delegation/rules-text';
 import { delegationSteerTextHandlers, type DelegationSteerTextKind } from './requests/delegation-steer-text';
-import { delegationInput, screenRequest, screenToolsReady, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
+import { delegationInput, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
 import { DELEGATION_TEXT } from './delegation/texts';
 import { carryReport, workerTask } from './delegation/contract';
 import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
-import { directArguments, directScreen, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
+import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
 import { autoMain, firstToolTracker, keepWorkerOutput, markLaunched, openRun, recordLaunch, retargetDelegation, runForLaunch, settleRun } from './delegation/runs';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
@@ -132,7 +131,7 @@ import { heldNotice, wireReason } from './wire-reason';
 import { createChatFolders } from './chat-folder';
 import { PATH_MAX } from './input-limits';
 import { PROVIDER_MISSING_MODEL_MESSAGE, PROVIDER_MISSING_MODEL_PICK_WIRE, PROVIDER_SERVER_MESSAGE, PROVIDER_SERVER_WIRE, PROVIDER_TERMINAL_MESSAGE, PROVIDER_TERMINAL_WIRE, providerLinkOf,
-  providerModelIds, selectedLocalModel, redactProviderKeys, redactProviderKeysDeep, registerRedactedValue, FrozenProviders } from './provider-accounts';
+  providerModelIds, redactProviderKeys, redactProviderKeysDeep, registerRedactedValue, FrozenProviders } from './provider-accounts';
 import type { McpOAuthOpenMessage, McpSecretKeysMessage, McpSecretStoredMessage, McpSecretStoreMessage, ProviderAccountsMessage, ProviderKeyStoreMessage, SentFrom } from '../shared/contracts';
 import { deleteBlocker } from './session-delete-block';
 import { createSessionDeletion } from './session-delete';
@@ -1844,12 +1843,6 @@ export class SessionService {
       installing: id => Boolean(engineInstallJob(id) || this.engineRequests.isInstallStarting(id) || engineUpdateRunning(id) || engineHasLeftoverInstall(id)),
       ...policyAccounts(this.startAccount),
       engineEnabled: engineEnabledMap(this.settings.engineEnabled),
-      screenAccountBlocked: (id, model) => {
-        const account = this.accountById(id);
-        if (account?.provider?.kind !== 'local') return false;
-        const link = { config: account.provider };
-        return localLightRun({ ...link, model: selectedLocalModel(link, model) });
-      },
       noCredits,
       forEachRunning: add => this.forEachRunningDelegation(add),
       engineLoginBlocked: engine => this.engineLoginBlocked(engine, undefined, '대상'),
@@ -1858,7 +1851,7 @@ export class SessionService {
   }
 
   /** Resolve delegation targets centrally, mapping targets to roles. With an empty list, auto uses this session's engine, model, effort, and account. Recheck just before launch. */
-  private resolveTarget(session: Session, policy: ResolvedPolicy, mode: WorkerModeId | 'screen', given: { target?: DelegateTargetInput; role?: RoleId; fromSchedule?: boolean }, calling: Turn | undefined, language: InstructionLanguage): { selected?: ResolvedTarget; error?: string; errorI18n?: WireText; errorCode?: string } {
+  private resolveTarget(session: Session, policy: ResolvedPolicy, mode: WorkerModeId, given: { target?: DelegateTargetInput; role?: RoleId; fromSchedule?: boolean }, calling: Turn | undefined, language: InstructionLanguage): { selected?: ResolvedTarget; error?: string; errorI18n?: WireText; errorCode?: string } {
     const engine = this.engineOf(session);
     if (!engine) return { error: engineText(ENGINE_TEXT.delegateResults, language).appChanged };
     const main = autoMain({ engine, model: session.model, effort: session.effort, speed: session.speed, account: session.account ?? undefined }, calling?.execution);
@@ -2472,23 +2465,12 @@ export class SessionService {
     if ('error' in parsed) return refuse(parsed.error);
     const { role, contract, requestedMode } = parsed;
     args = parsed.args;
-    const askingTurn = human ? undefined : session.turns.find(item => item.id === turnId);
     if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry);
     if (policyInvalid) return refuse(engineText(SERVICE_ENGINE_TEXT.policyUnreadable, heard));
     // Omit the enablement map to skip checks for inherited targets because continuation reuses an earlier selection.
     const parsedTarget = parseDelegateTarget(args.target, heard, followup ? undefined : engineEnabledMap(this.settings.engineEnabled));
     if (parsedTarget.error) return refuse(parsedTarget.error);
     const given = { target: parsedTarget.target, role, fromSchedule: this.scheduleOrigin(direct?.sentFrom) };
-    if (role === 'screen') {
-      if ((!askingTurn && !direct) || !screenAvailable(this.appActionsOn())) return refuse(engineText(DELEGATION_TEXT.screen, heard).unavailable);
-      const picked = this.resolveTarget(session, policy, 'screen', given, askingTurn, heard);
-      if (!picked.selected) return refuse(picked.error!);
-      const provider = picked.selected.account && picked.selected.account !== DEFAULT_ACCOUNT ? this.accountById(picked.selected.account)?.provider : undefined;
-      if (provider && !await screenToolsReady(picked.selected, provider, signal)) return refuse(engineText(DELEGATION_TEXT.screen, heard).noTools);
-      const request = screenRequest(session, picked.selected, String(args.task), contract, heard);
-      if (direct) return directScreen(sessionId, direct.requestId, request.args, next => this.handle(next, { sentFrom: direct.sentFrom }));
-      return this.appActions.run(session, askingTurn!, request, signal, 'screen');
-    }
     if (requestedMode !== 'research' && requestedMode !== 'generate' && requestedMode !== 'write' && requestedMode !== 'check') return refuse(R.modeInvalid);
     if (requestedMode === 'write' && !policy.rules.allowWrite) return refuse(engineText(SERVICE_ENGINE_TEXT.policyNoWrite, heard));
     if (requestedMode === 'write') return this.writeRunner.startWrite(sessionId, turnId, args, signal, policy, given, retry, direct, startedAt, followup, earlierId);

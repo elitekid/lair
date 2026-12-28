@@ -90,6 +90,11 @@
         "kind": "fixed",
         "ko": "엔진 실행 경로 설정 파일을 읽지 못한 상태에서 경로를 저장해도 다른 엔진의 경로가 지워지지 않습니다. 이때는 저장하지 않고 파일을 그대로 둡니다.",
         "en": "Saving an engine path no longer erases the other engines' paths when the settings file could not be read. In that case nothing is saved and the file is left as is."
+      },
+      {
+        "kind": "improved",
+        "ko": "위임 설정의 '화면 작업' 역할을 없앴습니다. 화면 일은 그 대화가 직접 하고, 따로 떼려면 하위 대화를 만드세요. 그동안 숨겨졌던 화면 작업 대화는 보통 하위 대화로 다시 보입니다.",
+        "en": "The 'Screen work' delegation role is gone. A chat does screen work itself; make a sub-chat to keep it separate. Previously hidden screen work chats show up again as sub-chats."
       }
     ]
   },

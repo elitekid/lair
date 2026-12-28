@@ -1,5 +1,5 @@
 import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineLimits, type EngineModel, type EngineState, type Session } from '../shared/contracts.js';
-import { SCREEN_ENGINES, ROLE_IDS, RULE_KEYS, OPTIONAL_ROLES, PRESET_IDS, PRESETS, DEV_RULES_MARKER,
+import { ROLE_IDS, RULE_KEYS, OPTIONAL_ROLES, PRESET_IDS, PRESETS, DEV_RULES_MARKER,
   type AvailableModel, type RolePolicy, type ResolvedPolicy, type RoleId, type RoleEntry, type RoleTarget, type RoleRules, type PolicyLayer, type TargetMatcher, type PresetId } from '../shared/role-policy.js';
 import { isEngineOn, isPublicEngine, shownAccounts } from '../logic/engines.js';
 import { resolvePolicy, fillPreset } from '../logic/role-policy.js';
@@ -350,9 +350,8 @@ function targetsEditor(role: RoleId, models: AvailableModel[]): { box: HTMLEleme
   const effective: RoleTarget[] = own === undefined ? inheritedTargets.map(item => item.target) : own ?? [];
   const box = node('div', 'role-policy-target');
   box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${t(`policy.role.${role}`)} · ${t('policy.targets')}`);
-  const mode = role === 'screen' ? 'screen' : roleDefaultMode(role);
-  const supports = (engine: EngineId): boolean => mode === 'screen' ? SCREEN_ENGINES.includes(engine)
-    : Boolean(app.snapshot?.engines[engine]?.capabilities?.workerModes?.includes(mode));
+  const mode = roleDefaultMode(role);
+  const supports = (engine: EngineId): boolean => Boolean(app.snapshot?.engines[engine]?.capabilities?.workerModes?.includes(mode));
   const edit = (update: (list: RoleTarget[]) => void): void => changeDraft(() => {
     unfilledSlots.delete(role);
     const list = effective.map(target => ({ ...target }));
