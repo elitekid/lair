@@ -51,8 +51,8 @@ interface RunnerSummary {
 }
 export interface EffectFilter { scheduleId?: string; actorKind?: EffectActor['kind']; action?: string; from?: string; to?: string }
 
-/** One pushed event for every task in tasks. cause is the parent event, and requestId names the run that produced the payload. */
-export interface PushedEvent { tasks: string[]; key: string; data: TaskEventData; cause?: { id: string; rootId: string; depth: number }; requestId?: string }
+/** One pushed event for every task in tasks. data may already be JSON text. cause is the parent event, and requestId names the run that produced the payload. */
+export interface PushedEvent { tasks: string[]; key: string; data: TaskEventData | string; cause?: { id: string; rootId: string; depth: number }; requestId?: string }
 /** A watcher to catch up. after is when it was saved. */
 export interface DelegationWatcher { id: string; after: string; sessionId?: string }
 export interface TaskWatcher { id: string; after: string; source: string }
@@ -88,7 +88,7 @@ export function createAutomationTables(db: SessionDb) {
     },
     /** Check the key and the chain limits, then store the event for each task. */
     ingest({ tasks, key, data, cause, requestId }: PushedEvent): IngestOutcome[] {
-      return ingestCall(native => native.saIngest(db, ingestLimits, ...ingestTimes(), key, JSON.stringify(data), requestId ?? '',
+      return ingestCall(native => native.saIngest(db, ingestLimits, ...ingestTimes(), key, typeof data === 'string' ? data : JSON.stringify(data), requestId ?? '',
         cause ? [cause.id, cause.rootId, String(cause.depth)] : [], tasks));
     },
     /** undefined means the secret does not match. */

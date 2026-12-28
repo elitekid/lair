@@ -34,7 +34,7 @@ import type { ScheduleInput, ScheduleLocalLog, ScriptTrigger } from '../../share
 import { createEffectGate, prepareEffect } from '../automation/effect-gate';
 import { createLocalRunner, type LocalTask } from '../automation/runner';
 import { LOCAL_TIMEOUT_DEFAULT, SCHEDULE_DONE_NOTE_MAX, SCHEDULE_MAX, checkRepeat, fillEditOmitted, checkScheduleInput, checkScheduleSaveInput, checkScheduleEngineChat, checkScheduleModel, pickScheduleStart, type ScheduleStartOptions, eventPromptText, nextOccurrence, pickRun, precheckPromptText, sameChatUsable, sameRepeat, sameTrigger, scheduleDoneReason, scheduleStopContext, runsReached, trimRuns, untilPassed } from '../schedules';
-import { PRECHECK_COLLECT_BYTES, redactCommandEcho, runPrecheck } from '../schedule-precheck';
+import { runPrecheck } from '../schedule-precheck';
 import { POLL_BACKOFF_MS, POLL_EVERY_MS, cachedPermission, matchEvents, mergeNeeds, mergeSeen, needsOf, permission, pollRepo, repoParts, writesAllowed, type PermissionVerdict } from '../github-events';
 import { githubPausedUntil, githubStatus, pauseGithub, rateLimitPause } from '../github';
 import { restoreNoFolder } from '../no-folder';
@@ -1099,10 +1099,10 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       updateScheduleRun(scheduleId, run.id, (line) => { delete line.checking; line.phase = 'skipped'; line.skip = 'previous-running'; delete line.sessionId; delete line.turnId; });
       return { go: false };
     }
-    let outcome: Awaited<ReturnType<typeof runPrecheck>> = { kind: 'fail' as const, fail: 'no-folder' as const, stdout: '', stderr: '' };
+    let outcome: Awaited<ReturnType<typeof runPrecheck>> = { kind: 'fail' as const, fail: 'no-folder' as const, stderr: '' };
     if (folder) {
       const controller = new AbortController();
-      const running = runPrecheck(check.command, held.projectPath, controller.signal);
+      const running = runPrecheck(check.command, held.projectPath, check.attachOutput === true, controller.signal);
       precheckRuns.set(run.id, { controller, done: running, projectPath: held.projectPath });
       try { outcome = await running; } finally { precheckRuns.delete(run.id); }
     }
@@ -1125,11 +1125,11 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     if (outcome.kind === 'run') {
       updateScheduleRun(scheduleId, run.id, (line) => { delete line.checking; });
       if (!check.attachOutput) return { go: true, gen };
-      const head = redactProviderKeys(redactCommandEcho(outcome.stdout, check.command));
+      const head = redactProviderKeys(outcome.stdout);
       const text = outcome.stdoutTail === undefined ? head.trim() : head.trimStart();
-      const tail = outcome.stdoutTail === undefined ? undefined : redactProviderKeys(redactCommandEcho(outcome.stdoutTail, check.command)).trimEnd() || undefined;
+      const tail = outcome.stdoutTail === undefined ? undefined : redactProviderKeys(outcome.stdoutTail).trimEnd() || undefined;
       const collectionNotice = outcome.stdoutOmittedBytes
-        ? wire('wireWork.schedule.precheckCollectionLimit', { kib: PRECHECK_COLLECT_BYTES / 1024, bytes: outcome.stdoutOmittedBytes }) : undefined;
+        ? wire('wireWork.schedule.precheckCollectionLimit', { kib: outcome.stdoutLimitBytes / 1024, bytes: outcome.stdoutOmittedBytes }) : undefined;
       return { go: true, gen, ...(text || tail || collectionNotice ? { output: { text, collectionNotice, tail } } : {}) };
     }
     if (outcome.kind === 'empty') {
@@ -1143,7 +1143,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       });
       return { go: false };
     }
-    const tail = redactProviderKeys(redactCommandEcho(outcome.stderr, check.command)).trim().slice(-300).replace(/^[\uDC00-\uDFFF]/, '');
+    const tail = redactProviderKeys(outcome.stderr).trim().slice(-300).replace(/^[\uDC00-\uDFFF]/, '');
     const base = outcome.fail === 'exit' ? wire('wireWork.schedule.precheckExit', { code: outcome.exitCode ?? 0 })
       : outcome.fail === 'signal' ? wire('wireWork.schedule.precheckSignal') : outcome.fail === 'timeout' ? wire('wireWork.schedule.precheckTimeout')
         : outcome.fail === 'no-folder' ? wire('wireWork.schedule.precheckNoFolder') : wire('wireWork.schedule.precheckSpawn');

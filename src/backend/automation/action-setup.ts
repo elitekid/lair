@@ -132,7 +132,7 @@ export function createTaskActions(deps: {
     spec: id => connectorSpec(deps.schedule(id)),
     specs: () => deps.schedules().flatMap(item => connectorSpec(item) ?? []),
     env: environment,
-    line: (id, item) => ingest.connectorLine(id, item),
+    line: (id, key, data) => ingest.connectorLine(id, key, data),
     down: (id, run) => ingest.connectorDown(id, run),
     started: (id, at) => ingest.connectorStarted(id, at),
     reportError: deps.reportError,

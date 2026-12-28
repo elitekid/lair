@@ -1,0 +1,144 @@
+// The long-running command of a connector task. Each standard output line {"id":...,"data":...} is one event.
+// A line over this size is dropped.
+const CN_LINE: i64 = 65536;
+const CN_BUFFER: i64 = 131072;
+const CN_DELAY_MIN: i64 = 5000;
+const CN_DELAY_MAX: i64 = 300000;
+// A run this long starts the restart delays over.
+const CN_HEALTHY_MS: i64 = 60000;
+const CN_ID_UNITS: i64 = 200;
+// Reads without an event before connector_next returns empty rows. The caller calls again.
+const CN_READS: i64 = 100000;
+
+// buf[0..used] holds the output read after the last complete line. skip drops the rest of a line that was too long.
+pub struct Connector { child: Option<LiveProcess>, buf: [u8], used: i64, skip: bool }
+// kind: 0 events, 1 the command ended, 2 stopped. rows holds a key and the event data as JSON for each event.
+pub struct ConnectorStep { kind: i64, rows: Vec<String> }
+
+pub fn connector_new() -> Connector ! alloc {
+  let empty: [u8] = alloc(0,0);
+  return Connector { child: None::<LiveProcess>, buf: move empty, used: 0, skip: false };
+}
+
+// False when the shell could not be started. The caller waits connector_pause before the next try.
+pub fn connector_start(inout s: Connector, flag: Stop, call: ToolCall, command: str) -> bool ! proc, alloc {
+  let name: String = cmd_program(call);
+  let program: ref str = name;
+  let words: Vec<String> = cmd_words(command);
+  let names: ProcessArgs = cmd_env(call,false);
+  let values: ProcessArgs = cmd_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(words) { if len(argv) < 4 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(words,i))); } }
+  let folder: ref str = call.folder;
+  let mut err: i64 = 0;
+  let child: Option<LiveProcess> = proc_live_spawn(program,argv,true,folder,names,values,false,false,0,inout err);
+  s.child = move child;
+  let space: [u8] = alloc(CN_BUFFER,0);
+  s.buf = move space;
+  s.used = 0;
+  s.skip = false;
+  return err == 0;
+}
+
+// Delay before the next start, from the previous delay (0 for the first) and the length of the run.
+// It doubles from 5 seconds to 5 minutes. The caller keeps it because a failed call leaves the Connector unusable.
+pub fn connector_pause(last: i64, ran: i64) -> i64 {
+  if ran >= CN_HEALTHY_MS || last < CN_DELAY_MIN || last > CN_DELAY_MAX { return CN_DELAY_MIN; }
+  return if last*2 > CN_DELAY_MAX { CN_DELAY_MAX } else { last*2 };
+}
+
+fn cn_event(line: [u8], inout rows: Vec<String>) -> () ! alloc {
+  let span: Span = trimmed(line,0,len(line));
+  if span.start >= span.end || len(line) > CN_LINE || len(rows) > MAX_LEN-2 { return; }
+  match crate::parse::parse_object_line(line) {
+    crate::json::JsonParse::Failed(error) => { return; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let named: i64 = crate::access::field(doc,0,"id");
+      if crate::access::kind(doc,named) != 4 { return; }
+      match crate::access::string_text_scanned_owned(doc,named) {
+        crate::jstr::Text::InternalInvariant(code) => { return; }
+        crate::jstr::Text::Decoded(id) => {
+          if len(id) == 0 || sl_units(str_bytes(id)) > CN_ID_UNITS { return; }
+          let mut data: [u8] = alloc(0,0);
+          gj(inout data,"{\"kind\":\"connector\",\"id\":");
+          let name: crate::access::Span = crate::access::raw_span(doc,named);
+          if name.status != 0 || name.start < 0 || name.start > name.end || name.end > len(line) { return; }
+          gj_bytes(inout data,subview(line,name.start,name.end));
+          gj(inout data,",\"data\":");
+          let given: i64 = crate::access::field(doc,0,"data");
+          let value: crate::access::Span = crate::access::raw_span(doc,given);
+          if given >= 0 && value.status == 0 && 0 <= value.start && value.start <= value.end && value.end <= len(line) { gj_bytes(inout data,subview(line,value.start,value.end)); }
+          else { gj(inout data,"null"); }
+          gj(inout data,"}");
+          let mut key: [u8] = alloc(0,0);
+          gj(inout key,"conn:");
+          gj(inout key,id);
+          rows = vec_push::<String>(move rows,lossy(key));
+          rows = vec_push::<String>(move rows,lossy(data));
+        }
+      }
+    }
+  }
+}
+
+// Take the complete lines out of buf[0..used] and return how many bytes of the last, incomplete line remain.
+// buf[0..seen] holds no line end. Searching it again on every small read would cost the square of the line length.
+fn cn_lines(inout buf: [u8], seen: i64, used: i64, inout skip: bool, inout rows: Vec<String>) -> i64 ! alloc
+  requires 0 <= seen && seen <= used && used <= len(buf)
+  ensures len(buf) == len(old(buf)) && 0 <= result && result <= CN_LINE
+{
+  let mut at: i64 = 0;
+  while at < used invariant 0 <= at && at <= used && used <= len(buf) && len(buf) == len(old(buf)) decreases used-at {
+    let from: i64 = if at < seen { seen } else { at };
+    let q: i64 = find_byte(buf,10,from,used);
+    if q < from || q >= used { break; }
+    if skip { skip = false; }
+    else {
+      let line: ref [u8] = subview(buf,at,q);
+      if utf8_valid(line) { cn_event(line,inout rows); }
+      else {
+        let text: String = lossy(line);
+        let view: ref str = text;
+        cn_event(str_bytes(view),inout rows);
+      }
+    }
+    at = q+1;
+  }
+  let left: i64 = used-at;
+  if left > CN_LINE || skip { skip = true; return 0; }
+  if at > 0 && left > 0 { copy_within(inout buf,0,at,left); }
+  return left;
+}
+
+// Wait for the next events. A stopped command gets CMD_KILL_MS to end. What an ended command left running is killed at once.
+pub fn connector_next(inout s: Connector, flag: Stop) -> ConnectorStep ! proc, fs, alloc {
+  let mut rows: Vec<String> = vec_new::<String>();
+  let empty: [u8] = alloc(0,0);
+  let mut buf: [u8] = replace(inout s.buf,move empty);
+  let mut used: i64 = s.used;
+  let mut skip: bool = s.skip;
+  let mut kind: i64 = 0;
+  for turn in 0..CN_READS {
+    if kind != 0 || len(rows) > 0 { break; }
+    let mut got: i64 = -2;
+    if used >= 0 && used < len(buf) {
+      if let Some(p) = inout s.child { got = proc_live_read(inout p,inout buf,used,flag); }
+    }
+    if got > 0 && used >= 0 && used+got <= len(buf) { used = cn_lines(inout buf,used,used+got,inout skip,inout rows); }
+    // -3: the shell exited and something it started still holds the output. macOS and Linux keep reading it.
+    // Windows ends the descendants with the shell.
+    else if got != -3 || is_windows() { kind = if got == -1 { 2 } else { 1 }; }
+  }
+  if kind != 0 {
+    if let Some(p) = replace(inout s.child,None::<LiveProcess>) {
+      // The error output is not kept.
+      let mut tail: [u8] = alloc(0,0);
+      let grace: i64 = if kind == 2 { CMD_KILL_MS } else { 0 };
+      match proc_live_end(move p,grace,inout tail) { Ok(code) => {} Err(code) => {} }
+    }
+  }
+  s.buf = move buf;
+  s.used = used;
+  s.skip = skip;
+  return ConnectorStep { kind: kind, rows: move rows };
+}

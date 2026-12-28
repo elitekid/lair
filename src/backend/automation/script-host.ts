@@ -29,7 +29,6 @@ const PROGRESS_NOTE_MAX = 500;
 const JUDGE_TEXT_MAX = 4000;
 /** Wait for voluntary exit after the result line. */
 const EXIT_GRACE_MS = 5000;
-// Share termination grace, cap and timer delay thresholds with local-command.ts.
 /** Screenshots retained per task. */
 const SHOT_KEEP = 50;
 const RESULTS: readonly ScriptResult[] = ['unchanged', 'done', 'judge', 'human', 'retry'];
@@ -188,7 +187,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
       return;
     }
     const pid = child.pid;
-    // Match local-command.ts cleanup using Windows jobs or taskkill and group signals elsewhere.
+    // Stop the tree with a Windows job or taskkill there and with group signals elsewhere.
     if (win) attachWindowsJob(child);
     let windowsStop: Promise<void> | undefined;
     const stopWindows = (): Promise<void> => {
@@ -555,7 +554,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
       void (async () => {
         if (settled) return;
         if (win) { try { await stopWindows(); } catch { /* Still settle */ } }
-        // After reaping the shell, cancel deferred SIGKILL and terminate remaining group members immediately as in local-command.ts.
+        // After reaping the shell, cancel deferred SIGKILL and terminate remaining group members immediately.
         clearTimeout(killTimer);
         killGroup('SIGKILL');
         closed = true;

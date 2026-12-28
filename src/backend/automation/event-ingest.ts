@@ -130,11 +130,11 @@ export function createEventIngest(deps: EventIngestDeps) {
         cause: { id, rootId: event.rootId ?? id, depth: event.depth ?? 0 } })));
     },
 
-    /** One connector JSON line. */
-    connectorLine(id: string, item: { id: string; data: unknown }): void {
+    /** One connector line as its event key and event data JSON. */
+    connectorLine(id: string, key: string, data: string): void {
       const task = deps.task(id);
       if (task?.on.source !== 'connector' || !task.enabled) return;
-      quietly(() => follow(deps.tables.ingest({ tasks: [id], key: `conn:${item.id}`, data: { kind: 'connector', id: item.id, data: item.data } })));
+      quietly(() => follow(deps.tables.ingest({ tasks: [id], key, data })));
     },
 
     /**
