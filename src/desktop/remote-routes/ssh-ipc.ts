@@ -163,7 +163,18 @@ async function readLinked(path: string): Promise<string> {
   const file = await open(path, 'r');
   try {
     const stat = await file.stat();
-    return stat.isFile() && stat.size <= 512 * 1024 ? await file.readFile('utf8') : '';
+    if (!stat.isFile() || stat.size > 512 * 1024) return '';
+    // Read by the size just asked for: readFile would ask again, one more round trip.
+    // A file that reports no size still needs readFile to find its end.
+    if (!stat.size) return await file.readFile('utf8');
+    const data = Buffer.allocUnsafe(stat.size);
+    let got = 0;
+    while (got < data.length) {
+      const { bytesRead } = await file.read(data, got, data.length - got);
+      if (!bytesRead) break;
+      got += bytesRead;
+    }
+    return data.toString('utf8', 0, got);
   } finally { await file.close(); }
 }
 
@@ -174,7 +185,9 @@ export async function sshCandidates(): Promise<SshRoute[]> {
     const path = join(homedir(), '.ssh', 'config');
     // The native reader does not follow a link, and a link may name something only Node can open.
     // Ask before reading, so a linked file does not cost a native round trip first.
-    const found = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) return [];
+    const found = entry.isSymbolicLink()
       ? processes().sshConfigText(await readLinked(path))
       : await processes().sshConfigFile(path);
     const rows = found.split('\n');
