@@ -8,6 +8,7 @@ import { originLabel } from './engine-names';
 import { recordPath } from './path-compare';
 import { restartUserInput } from './restart-tool';
 import { clipNotice } from './clip-notice';
+import { withItem, withoutId } from './queue-state';
 import type { QueuedRequest } from '../shared/queued-request';
 import { withJosa } from '../shared/i18n/core';
 import { wire, wireOf, WireError } from '../shared/i18n/wire';
@@ -638,7 +639,7 @@ export function failedFields(text: string, error: unknown): Pick<Compaction, 'er
  */
 export function queueRestartNext(queue: QueuedRequest[], owner: Pick<Turn, 'sentFrom' | 'noParentReport' | 'execution' | 'restartAsk'> | undefined,
   id: string, text: string, continuation: string): QueuedRequest[] {
-  const rest = queue.filter(item => item.id !== id);
+  const rest = withoutId(queue, id);
   let heldReason: string | undefined;
   // Behind queued user text, AI instructions wait at the end without being paused.
   let userFirst = rest.some(item => restartUserInput(item));
@@ -655,7 +656,7 @@ export function queueRestartNext(queue: QueuedRequest[], owner: Pick<Turn, 'sent
     // Follow-ups for a turn-specific execution target retain that target over the session default engine.
     ...(owner?.execution?.requestScoped ? { execution: { engine: owner.execution.engine, model: owner.execution.model,
       ...(owner.execution.account ? { account: owner.execution.account.id } : {}), ...(owner.execution.effort ? { effort: owner.execution.effort } : {}) } } : {}) };
-  return heldReason || userFirst ? [...rest, item] : [item, ...rest];
+  return withItem(rest, item, Boolean(heldReason) || userFirst);
 }
 
 /** Combine applicable long-session and result-only guidance in the prefix for turns receiving restart tools. Omit if neither applies. */

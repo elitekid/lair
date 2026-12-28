@@ -19,6 +19,7 @@ import { deliveryPending, markChildDelivered, markDelivered } from './run-record
 import { turnUserText } from './handoff';
 import { identifier } from './requests/common';
 import { delegationBudgetRef } from './budget-ref';
+import { appendItem, applyEdit, removeEntries, replaceItemAt } from './queue-state';
 
 const DELIVERY_LIMIT = 80_000;
 /** Prefix corrected results with this line when a delegation previously reported as unknown regains a final state. Never rerun the work. */
@@ -95,8 +96,8 @@ export function queueDelivery(session: Session, ids: string[], state: 'pending' 
   // Retain the originating turn's budget on the item. Never combine different budgets in one turn.
   const owner = (session.delegations ?? []).find(item => (chosen ? chosen.has(item.id) : pending.includes(item.id)) && item.budgetId);
   const budget = owner ? delegationBudgetRef(session, owner) : undefined;
-  session.queue = [...(session.queue ?? []), { id: randomUUID(), text: '', createdAt: at, state, delivery: pending, ...(budget ? { budget } : {}),
-    ...(heldReason ? { heldReason, ...(heldReasonI18n ? { heldReasonI18n } : {}), ...(heldFor ? { heldFor } : {}) } : {}) }];
+  appendItem(session, { id: randomUUID(), text: '', createdAt: at, state, delivery: pending, ...(budget ? { budget } : {}),
+    ...(heldReason ? { heldReason, ...(heldReasonI18n ? { heldReasonI18n } : {}), ...(heldFor ? { heldFor } : {}) } : {}) });
 }
 
 /**
@@ -172,23 +173,8 @@ export function markDeliveredAny(session: Session, id: string, turnId: string, a
 export function editQueuedItem(session: Pick<Session, 'parent'>, item: QueuedRequest, text: string, sentFrom: SentFrom | undefined): void {
   if (item.delivery) throw new WireError(wire('wireRequests.deliveryQueue.editDeliveryDenied'), '위임 결과 항목은 고칠 수 없어. 취소하면 그 결과는 보내지 않아.');
   if (!text.trim() && !item.attachments?.length) throw new WireError(wire('wireRequests.deliveryQueue.textRequired'), '보낼 내용을 적어 줘.');
-  item.text = text;
-  const sources = incomingRequestSource(session, sentFrom, text).requestSource;
-  if (sources) item.requestSource = sources;
-  else delete item.requestSource;
   // Attribute edits to the editor. Never let AI edits retain user attribution and broaden approval scope. Leave unknown sources unknown.
-  if (sentFrom) item.sentFrom = structuredClone(sentFrom); else delete item.sentFrom;
-  // A changed source must never inherit the previous source's history approval.
-  delete item.originApproval;
-  // Exclude AI edits from reply language detection.
-  if (sentFrom?.via === 'ai') item.aiWritten = true; else delete item.aiWritten;
-}
-
-/** When AI resumes a held item, attribute it to that AI and clear the chain stop and previous source's history approval. */
-export function resumeQueuedAsAi(item: QueuedRequest, sentFrom: SentFrom): void {
-  item.sentFrom = structuredClone(sentFrom);
-  delete item.chainHeld;
-  delete item.originApproval;
+  applyEdit(item, text, incomingRequestSource(session, sentFrom, text).requestSource, sentFrom);
 }
 
 /** For batch ID processing only. Keep the first record per ID like find. */
@@ -349,11 +335,10 @@ export function changeQueuedItem(next: Session, request: Extract<AppRequest, { k
   if (request.kind === 'queue-edit') {
     const edited = structuredClone(item);
     editQueuedItem(next, edited, request.text, sentFrom);
-    next.queue = queue.slice();
-    next.queue[index] = edited;
+    replaceItemAt(next, index, edited);
     return;
   }
-  next.queue = queue.filter(entry => entry !== item);
+  removeEntries(next, [item]);
   // Return canceled attachments to pending attachments in the composer.
   if (item.attachments?.length) {
     const pending = next.pendingAttachments ?? [];

@@ -1,5 +1,6 @@
 // On save retry merge independently updated conversation records into the retained snapshot without a service object.
 import type { Session, Turn } from '../shared/contracts';
+import { publishQueueClone } from './queue-state';
 
 /**
  * Delegations, queues, child results and undo entries change independently. The live conversation is newer after a request ends with a failed result save.
@@ -7,7 +8,7 @@ import type { Session, Turn } from '../shared/contracts';
  */
 export function carryLiveRecords(restored: Session, live: Session): void {
   restored.delegations = structuredClone(live.delegations);
-  restored.queue = structuredClone(live.queue);
+  publishQueueClone(restored, live);
   restored.childResults = structuredClone(live.childResults);
   restored.restores = structuredClone(live.restores);
 }

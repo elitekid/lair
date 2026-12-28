@@ -12,6 +12,7 @@ import { stoppedHold } from './run-end';
 import { mergeIntoDraft, planWithdraw } from './run-stop';
 import { wireReason } from './wire-reason';
 import { copySession } from './turn-detail';
+import { dropEmptyQueue, dropUnsetQueue, prependItems, pruneDeliveries, removeIds, shareQueue } from './queue-state';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
 export interface WithdrawDeps {
@@ -213,7 +214,7 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
       const copy = next.turns.find(item => item.id === turn.id);
       if (copy?.steers) { copy.steers = copy.steers.filter(item => item.id !== target.steerId); if (!copy.steers.length) delete copy.steers; }
     }
-    if (next.queue) { next.queue = next.queue.filter(item => item.id !== target.steerId); if (!next.queue.length) delete next.queue; }
+    if (next.queue) { removeIds(next, new Set([target.steerId!])); dropEmptyQueue(next); }
     withPending(next, merged.pending);
     setLast(next, { id: target.steerId!, at, title: titleOf(way.text), files: 0, steer: true });
     return { next, text: merged.text, receiptIds: [target.steerId!], canceledDelegations: [], dropTurns };
@@ -231,7 +232,7 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
     const hold = stoppedHold();
     const others = texts.filter(item => !personSent(item.sentFrom)).map(({ id, text, createdAt, attachments, sentFrom, requestSource, parentReport, execution }): QueuedRequest => ({ id, text, createdAt, state: 'held', heldReason: hold.text, heldReasonI18n: hold.i18n,
       ...(attachments ? { attachments } : {}), ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(requestSource ? { requestSource } : {}), ...(parentReport ? { parentReport } : {}), ...(execution ? { execution } : {}) }));
-    if (others.length) next.queue = [...structuredClone(others), ...(next.queue ?? [])];
+    if (others.length) prependItems(next, structuredClone(others));
     if (next.settingsProposals) {
       next.settingsProposals = next.settingsProposals.filter(item => item.turnId !== turn.id || item.items.some(entry => entry.state === 'applied'));
       if (!next.settingsProposals.length) delete next.settingsProposals;
@@ -301,12 +302,8 @@ function markDeliveryCanceled(next: Session, canceled: readonly string[]): void 
 function pruneDeliveryQueue(next: Session, canceled: readonly string[]): void {
   if (!next.queue || !canceled.length) return;
   const gone = new Set(canceled);
-  next.queue = next.queue.flatMap(item => {
-    if (!item.delivery) return [item];
-    const left = item.delivery.filter(id => !gone.has(id));
-    return left.length ? [left.length === item.delivery.length ? item : { ...item, delivery: left }] : [];
-  });
-  if (!next.queue.length) delete next.queue;
+  pruneDeliveries(next, gone);
+  dropEmptyQueue(next);
 }
 
 /** Minimal service interface for sent message cancellation. */
@@ -438,6 +435,7 @@ function adoptCancel(live: Session, next: Session): void {
   const target = live as unknown as Record<string, unknown>;
   const source = next as unknown as Record<string, unknown>;
   for (const key of ['turns', 'pendingAttachments', 'relocations', 'queue', 'engineThreads', 'canceledUsage', 'lastCanceled', 'settingsProposals']) {
-    if (source[key] === undefined) delete target[key]; else target[key] = source[key];
+    if (key === 'queue') { shareQueue(live, next); dropUnsetQueue(live); }
+    else if (source[key] === undefined) delete target[key]; else target[key] = source[key];
   }
 }

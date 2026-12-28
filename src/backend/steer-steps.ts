@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/contracts';
 import { sameSentFrom } from './app-actions';
 import { clearsOnSteer } from './delivery-queue';
+import { insertItemAt, removeDeliveries } from './queue-state';
 
 /** One engine steering step. User steps carry the queue item they came from so a refusal puts the same item back. Delivery steps and app notices omit it. */
 export interface SteerStep { session: Session; turn: Turn; id: string; text: string; delivery?: string[]; item?: QueuedRequest; seq: number }
@@ -86,19 +87,14 @@ export function restoreSteer(next: Session, chain: SteerChain, step: SteerStep, 
   let item: QueuedRequest;
   if (step.delivery) {
     // Restore rejected delivery batches to pending. Remove matching IDs from held items created if the turn finished first.
-    const back = new Set(step.delivery);
-    next.queue = (next.queue ?? []).flatMap(entry => {
-      const left = entry.delivery?.filter(delegationId => !back.has(delegationId));
-      return !entry.delivery || left!.length ? [entry.delivery ? { ...entry, delivery: left } : entry] : [];
-    });
+    removeDeliveries(next, new Set(step.delivery));
     item = { id: randomUUID(), text: '', createdAt, state: 'pending', delivery: step.delivery };
   } else item = { ...structuredClone(step.item ?? { id: step.id, text: step.text }), createdAt, state: 'pending' };
   const queue = next.queue ?? [];
   let index = 0;
   while (index < queue.length && (chain.restored.get(queue[index]!.id) ?? Infinity) < step.seq) index++;
   chain.restored.set(item.id, step.seq);
-  queue.splice(index, 0, item);
-  next.queue = queue;
+  insertItemAt(next, index, item);
   return item.id;
 }
 
