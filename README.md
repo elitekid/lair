@@ -78,11 +78,16 @@ npx electron . --data-dir="$(pwd)/.local/dev-data"
 
 Always pass `--data-dir` while developing so that a development run never touches the data of an installed Lair.
 
-Type check:
+Type check and tests (run the build first):
 
 ```sh
 npm run check
+npm run check:structure
+npm run test:char
+npm run test:app-flow
 ```
+
+`test:char` runs the backend scenarios with stand-in engines. `test:app-flow` starts the app with temporary data and checks startup, saving and restart. If Claude Code is installed and signed in, it also sends one real model request (Haiku). Otherwise that step is skipped and the command exits with code 3. On Linux without a display, run it with `xvfb-run -a npm run test:app-flow`.
 
 Platforms: macOS, Windows and Linux. Builds you make yourself are unsigned and are not official Lair builds.
 

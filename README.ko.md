@@ -78,11 +78,16 @@ npx electron . --data-dir="$(pwd)/.local/dev-data"
 
 개발할 때는 항상 `--data-dir`를 넘겨, 개발 실행이 설치된 Lair의 데이터를 건드리지 않게 합니다.
 
-타입 검사:
+타입 검사와 시험(빌드를 먼저 합니다):
 
 ```sh
 npm run check
+npm run check:structure
+npm run test:char
+npm run test:app-flow
 ```
+
+`test:char`는 가짜 엔진으로 백엔드 시나리오를 돌립니다. `test:app-flow`는 임시 데이터로 앱을 띄워 시작·저장·재시작을 확인합니다. Claude Code가 설치·로그인돼 있으면 실제 모델 요청(Haiku)도 한 번 보내고, 아니면 그 단계를 건너뛰고 종료 코드 3으로 끝납니다. 화면이 없는 Linux에서는 `xvfb-run -a npm run test:app-flow`로 돌립니다.
 
 플랫폼: macOS, Windows, Linux. 직접 빌드한 결과물은 서명되지 않으며 공식 Lair 빌드가 아닙니다.
 
