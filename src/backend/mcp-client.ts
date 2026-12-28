@@ -61,12 +61,15 @@ const MAX_LINE = 4 * 1024 * 1024;
 const MAX_PAGES = 5;
 const MAX_TOOLS = 500;
 const INIT_TIMEOUT = 30_000;
-const TERM_WAIT = 2000;
-// The longest a caller of close waits for a stdio server. A slower one ends behind it.
-const CLOSE_WAIT = 250;
-// How long a server has to exit after its input ends, and how long what it started has once the server is gone.
-const LEAVE_WAIT = 100;
+// A stdio server ends in this order: its input ends and it has EXIT_WAIT to leave by itself (HURRIED_WAIT while the app
+// closes), then the stop signal and KILL_GRACE. Only the first wait can be cut short, so quitting can cost the grace.
+const EXIT_WAIT = 2000;
+const HURRIED_WAIT = 100;
+const KILL_GRACE = 250;
+// What a server leaves running after it exited has this long.
 const LINGER_WAIT = 50;
+// The longest a caller of close waits. A slower server ends behind it.
+const CLOSE_WAIT = 250;
 const NEW_PROTOCOL = '2025-11-25';
 const OLD_PROTOCOL = '2025-06-18';
 const UNSUPPORTED = { code: -32601, message: 'Lair 앱은 이 요청을 지원하지 않아.' };
@@ -142,9 +145,13 @@ function cancelParams(id: number): RecordValue {
 
 // ───────────────────────── stdio ─────────────────────────
 
-// Stdio servers still ending after close. Shutdown waits for them: a process that quits first never sends the last kill.
-const ending = new Set<Promise<void>>();
-export const mcpEnding = (): Promise<void>[] => [...ending];
+// Stdio servers still ending after close, each with the way to hurry it. Shutdown waits for them: a process that quits
+// first never sends the last kill.
+const ending = new Map<Promise<void>, () => void>();
+export const hurryMcpEnding = (): Promise<void>[] => {
+  for (const hurry of ending.values()) hurry();
+  return [...ending.keys()];
+};
 
 function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
   let nextId = 1;
@@ -152,6 +159,8 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
   let isReady = false;
   let isClosed = false;
   let reading: Stop | undefined;
+  let leaving: Stop | undefined;
+  let hurried = false;
   let outbox = '';
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
@@ -164,6 +173,10 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
   const wake = () => {
     reading?.cancel();
     reading = undefined;
+  };
+  const hurry = () => {
+    hurried = true;
+    leaving?.cancel();
   };
   const write = (message: RecordValue) => {
     if (isClosed || fatal) return;
@@ -217,7 +230,7 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
     const state = mcpNative.create();
     const status = await mcpNative.start(state, command, args, launch.cwd, { ...launch.baseEnv, ...launch.env });
     if (status !== MCP_START.ok) { failAll(startFailure(status)); return; }
-    let grace = TERM_WAIT;
+    let grace = KILL_GRACE;
     try {
       for (;;) {
         if (outbox) {
@@ -242,8 +255,9 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
       // The end of input comes first. A child that ignores the stop signal must not hold up a server that left on it.
       if (grace) {
         const flag = mcpNative.flag();
-        const timer = setTimeout(() => flag.cancel(), LEAVE_WAIT);
-        try { if (await mcpNative.leave(state, flag)) grace = LINGER_WAIT; } finally { clearTimeout(timer); }
+        leaving = flag;
+        const timer = setTimeout(() => flag.cancel(), hurried ? HURRIED_WAIT : EXIT_WAIT);
+        try { if (await mcpNative.leave(state, flag)) grace = LINGER_WAIT; } finally { clearTimeout(timer); leaving = undefined; }
       }
       const end = await mcpNative.end(state, grace);
       if (!fatal) {
@@ -281,7 +295,7 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
       if (isClosed) return;
       isClosed = true;
       failAll(closedError());
-      ending.add(finished);
+      ending.set(finished, hurry);
       void finished.then(() => ending.delete(finished));
       wake();
       let timer: NodeJS.Timeout | undefined;
