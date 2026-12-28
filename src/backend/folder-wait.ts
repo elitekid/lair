@@ -13,6 +13,7 @@ import { chainedChoice } from './start-account';
 import { message } from './requests/common';
 import { heldNotice, wireReason } from './wire-reason';
 import { copySession } from './turn-detail';
+import { appendItem, clearHeldReason, clearWaitingFor, holdItem, markWaiting, publishQueueClone, removeIds, replaceQueue, setStartChoice, withQueue } from './queue-state';
 
 /** One write reservation. admin reserves space for management operations such as merging or cleanup. */
 /** unconfirmed retains the reservation until app restart when command completion, including cleanup of surviving processes, could not be verified. */
@@ -65,8 +66,8 @@ function queuedFrom(spec: QueueableSpec, budget: BudgetRef | undefined, now: str
 export function queueForRun(deps: { accept: SessionStore['accept']; drain: (session: Session) => void }, session: Session, turn: Turn, spec: QueueableSpec): void {
   const now = new Date().toISOString();
   const queue = [...(session.queue ?? []), queuedFrom(spec, spec.budget ?? (turn.budget ? { ...turn.budget } : undefined), now)];
-  deps.accept({ ...session, queue, updatedAt: now }, undefined, spec.text);
-  session.queue = queue;
+  deps.accept({ ...withQueue(session, queue), updatedAt: now }, undefined, spec.text);
+  replaceQueue(session, queue);
   session.updatedAt = now;
   deps.drain(session);
 }
@@ -87,19 +88,16 @@ export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: Queu
     const ids = new Set(spec.fromQueue.map(item => item.id));
     for (const item of next.queue ?? []) {
       if (!ids.has(item.id)) continue;
-      item.state = 'waiting';
-      item.waitingFor = waitingFor;
-      item.folderWait = true;
+      markWaiting(item, waitingFor);
       // Record the chat account change on every batch item so each advance receipt can reconcile the old account with the current one on wake.
-      if (spec.startChoice) item.startChoice = chainedChoice(item.startChoice, spec.startChoice);
-      delete item.heldReason;
-      delete item.heldReasonI18n;
+      if (spec.startChoice) setStartChoice(item, chainedChoice(item.startChoice, spec.startChoice));
+      clearHeldReason(item);
     }
   } else {
     // Prefer the budget reference passed to startTurn by the scheduled run. Otherwise retain the submitted request's reference on the queued item.
     const senderBudget = spec.budget ? { ...spec.budget } : deps.callerBudget(spec.sentFrom, session);
     if (!(next.queue ?? []).some(item => item.id === spec.id)) {
-      next.queue = [...(next.queue ?? []), { ...queuedFrom(spec, senderBudget, now), state: 'waiting', waitingFor, folderWait: true }];
+      appendItem(next, { ...queuedFrom(spec, senderBudget, now), state: 'waiting', waitingFor, folderWait: true });
     }
     next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !spec.attachments.some(attachment => attachment.id === file.id));
     next.updatedAt = now;
@@ -110,7 +108,7 @@ export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: Queu
   cancelRecoveryIn(next);
   if (spec.fromQueue) deps.save(next); else deps.accept(next, spec.draftRevision, spec.text, receipt);
   if (!next.recovery && session.recovery) deps.forgetRecovery(session, next);
-  session.queue = structuredClone(next.queue);
+  publishQueueClone(session, next);
   session.pendingAttachments = structuredClone(next.pendingAttachments);
   session.updatedAt = next.updatedAt;
   deps.changed();
@@ -216,10 +214,10 @@ function wakeAfterCheck(deps: FolderWakeDeps, check: Promise<void>): void {
 export function dropWaiting(deps: FolderWakeDeps, session: Session, itemId: string): void {
   if (!(session.queue ?? []).some(item => item.id === itemId && item.state === 'waiting')) return;
   const next = copySession(session);
-  next.queue = (next.queue ?? []).filter(item => item.id !== itemId);
+  removeIds(next, new Set([itemId]));
   try { deps.save(next); }
   catch (error) { deps.reportError(`폴더 대기를 지운 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) })); }
-  session.queue = structuredClone(next.queue);
+  publishQueueClone(session, next);
   deps.changed();
   deps.closeBudget(session);
   deps.checkReport(session.id);
@@ -229,10 +227,10 @@ export function dropWaiting(deps: FolderWakeDeps, session: Session, itemId: stri
 export function holdWaiting(deps: FolderWakeDeps, session: Session, itemId: string, reason: string, reasonI18n?: WireText): void {
   if (!(session.queue ?? []).some(item => item.id === itemId && item.state === 'waiting')) return;
   const next = copySession(session);
-  for (const item of next.queue ?? []) if (item.id === itemId) { item.state = 'held'; item.heldReason = reason; if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n; delete item.waitingFor; }
+  for (const item of next.queue ?? []) if (item.id === itemId) { holdItem(item, reason, reasonI18n); clearWaitingFor(item); }
   try { deps.save(next); }
   catch (error) { deps.reportError(`폴더 대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) })); }
-  session.queue = structuredClone(next.queue);
+  publishQueueClone(session, next);
   deps.changed();
   deps.announce(session, heldNotice(itemId, reason, reasonI18n));
   deps.checkReport(session.id);

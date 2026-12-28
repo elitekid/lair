@@ -4,7 +4,8 @@ import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, resumeQueuedAsAi, type DeliveryDeps } from '../delivery-queue';
+import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
+import { dropEmptyQueue, dropUnsetQueue, holdItem, publishQueueClone, releaseItem, removeDeliveries, replaceOrDeleteQueue, resumeQueuedAsAi, setDelivery } from '../queue-state';
 import { RUNNING, message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered, markDelivered, recordDeliveryAttempt } from '../run-record';
 import { queueHoldAfter } from '../run-end';
@@ -90,11 +91,11 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   const queue = session.queue.filter(item => !taken.has(item.id));
   const steers = [...(turn.steers ?? []), ...steps.map(step => step.steer)];
   const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
-  if (queue.length) next.queue = queue; else delete next.queue;
+  replaceOrDeleteQueue(next, queue);
   try { deps.save(next); }
   catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`); return; }
   // Assign the same saved arrays to the active objects so completion writes preserve these changes.
-  if (queue.length) session.queue = queue; else delete session.queue;
+  replaceOrDeleteQueue(session, queue);
   session.updatedAt = now;
   if (steers.length) turn.steers = steers;
   deps.changed();
@@ -143,11 +144,8 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     if (first && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) corrections.push(item);
   }
   if (session.queue) {
-    session.queue = session.queue.flatMap(item => {
-      const left = item.delivery?.filter(id => !steer.delivery.includes(id));
-      return !item.delivery || left!.length ? [item.delivery ? { ...item, delivery: left } : item] : [];
-    });
-    if (!session.queue.length) delete session.queue;
+    removeDeliveries(session, new Set(steer.delivery));
+    dropEmptyQueue(session);
   }
   let attach = false;
   for (const item of corrections) attach = deps.enqueueCorrection(session, item) || attach;
@@ -207,8 +205,8 @@ export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Tu
       targetTurn.steers = targetTurn.steers.filter(item => !steps.some(step => step.id === item.id));
       if (!targetTurn.steers.length) delete targetTurn.steers;
     }
-    target.queue = structuredClone(next.queue);
-    if (!target.queue) delete target.queue;
+    publishQueueClone(target, next);
+    dropUnsetQueue(target);
   }
   if (live !== session) {
     try { deps.save(live); }
@@ -261,7 +259,7 @@ export class DeliveryBatches {
   /** Put held items back to pending on the user's or an AI's resume. An AI resume takes over their origin. */
   resume(queue: QueuedRequest[], sentFrom: SentFrom | undefined): void {
     for (const item of queue) if (item.state === 'held') {
-      item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
+      releaseItem(item);
       if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
       for (const id of item.delivery ?? []) this.resumed.add(id);
     }
@@ -328,10 +326,10 @@ export class DeliveryBatches {
       const hold = (session.delegations ?? []).filter(entry => rest.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
       if (rest.length === item.delivery.length) {
-        item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
+        holdItem(item, hold.text, hold.i18n);
         this.announceHeld(session, item.id);
       } else {
-        item.delivery = item.delivery.filter(id => this.resumed.has(id));
+        setDelivery(item, item.delivery.filter(id => this.resumed.has(id)));
         queueDelivery(session, rest, 'held', hold.text, hold.i18n);
         this.announceHeld(session, session.queue!.at(-1)!.id);
       }

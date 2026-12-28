@@ -13,6 +13,7 @@ import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
 import { listPacked, scratchPosition } from './store-native-pack';
+import { keepItemsAt, pushItem, setItemAt } from './queue-state';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -454,8 +455,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         })));
         if (review.restore.length) {
           for (const [index, turnId] of review.restore) session.delegations![index].deliveredTurnId = turnId;
-          if (review.keep.length) session.queue = review.keep.map(index => session.queue![index]);
-          else delete session.queue;
+          keepItemsAt(session, review.keep);
           repaired.add(id);
         }
       }
@@ -529,8 +529,8 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const result = recoveryOf(db, session, { partial: partial.has(session.id), repaired: repaired.has(session.id), resume: resumeAfterCrash });
       Object.assign(session, result.head);
       applyTurnPatches(session.turns, result.turns);
-      for (const item of result.held) (session.queue ??= []).push({ id: randomUUID(), ...item });
-      for (const [i, entry] of result.queue) session.queue![i] = entry;
+      for (const item of result.held) pushItem(session, { id: randomUUID(), ...item });
+      for (const [i, entry] of result.queue) setItemAt(session, i, entry);
       for (const [i, patch] of result.compactions) Object.assign(session.compactions![i], patch);
       persist(state, session, result.save, result.id);
     }

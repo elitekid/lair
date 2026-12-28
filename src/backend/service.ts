@@ -93,6 +93,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
+import { appendItem, dropEmptyQueue, dropUnsetQueue, holdItem, keepDeliveries, publishQueueClone, pushItem, queueCloneOf, releaseItem, removeEntries, removeHeld, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -4408,8 +4409,8 @@ export class SessionService {
     // For batches containing child results, use the result chain limit even with a sender and the narrower of result and current origin approvals. Stop before launch if over limit.
     const start = deliveryStart(session, spec.fromQueue ?? [], spec.sentFrom, this.subSessionDeps, spec.originApproval);
     if (start.hold) {
-      this.saveHead({ ...session, queue: start.hold });
-      session.queue = start.hold;
+      this.saveHead(withQueue(session, start.hold));
+      replaceQueue(session, start.hold);
       this.changed();
       return this.snapshot(session.id);
     }
@@ -4653,9 +4654,9 @@ export class SessionService {
       }
       if (spec.fromQueue) {
         const ids = new Set(spec.fromQueue.map(item => item.id));
-        accepted.queue = (accepted.queue ?? []).filter(item => !ids.has(item.id));
+        removeIds(accepted, ids);
         if (delivery.deferred.length) {
-          accepted.queue.push({ id: randomUUID(), text: '', createdAt: turn.createdAt, state: 'pending', delivery: delivery.deferred });
+          pushItem(accepted, { id: randomUUID(), text: '', createdAt: turn.createdAt, state: 'pending', delivery: delivery.deferred });
         }
       }
       else {
@@ -4663,14 +4664,11 @@ export class SessionService {
         accepted.pendingAttachments = (accepted.pendingAttachments ?? []).filter(file => !spec.attachments.some(attachment => attachment.id === file.id));
         const taken = new Set(queuedDeliveries.map(item => item.id));
         if (taken.size) {
-          accepted.queue = (accepted.queue ?? []).flatMap(item => {
-            if (!taken.has(item.id)) return [item];
-            const rest = item.delivery!.filter(id => !delivery.included.includes(id) && undelivered(session, id));
-            return rest.length ? [{ ...item, delivery: rest }] : [];
-          });
+          keepDeliveries(accepted, new Map((accepted.queue ?? []).filter(item => taken.has(item.id))
+            .map(item => [item, item.delivery!.filter(id => !delivery.included.includes(id) && undelivered(session, id))])));
         }
       }
-      if (accepted.queue && !accepted.queue.length) delete accepted.queue;
+      dropEmptyQueue(accepted);
       accepted.updatedAt = turn.createdAt;
       // Branches already have a title derived from the original. Preserve it on the first request even without copied requests.
       if (accepted.turns.length === 1 && !accepted.customTitle && !accepted.branch && !accepted.temporary && !accepted.scheduled) accepted.title = cutTitle(chatRefPlain(turn.prompt) || spec.attachments[0]?.name || wireText.in(this.newChatLanguage(), 'wireWork.title.fileCheck'));
@@ -5871,9 +5869,9 @@ export class SessionService {
       const items = (session.queue ?? []).filter(item => item.state === 'waiting' && item.waitingFor && !item.waitingFor.prep && item.waitingFor.sessionId === holder.sessionId);
       if (!items.length) continue;
       const next = this.store.copyForSave(session);
-      for (const item of next.queue ?? []) if (item.state === 'waiting' && item.waitingFor && !item.waitingFor.prep && item.waitingFor.sessionId === holder.sessionId) item.waitingFor.stuck = stuck;
+      for (const item of next.queue ?? []) if (item.state === 'waiting' && item.waitingFor && !item.waitingFor.prep && item.waitingFor.sessionId === holder.sessionId) setStuck(item, stuck);
       try { this.store.save(next); } catch { continue; }
-      session.queue = structuredClone(next.queue);
+      publishQueueClone(session, next);
       touched = true;
     }
     if (touched) this.changed();
@@ -5917,7 +5915,7 @@ export class SessionService {
     if (steer) {
       const nextTurn = next.turns.find(entry => entry.id === steer.turn.id)!;
       nextTurn.steers = [...(nextTurn.steers ?? []), steerOf(item, now)];
-    } else next.queue = [...(next.queue ?? []), item];
+    } else appendItem(next, item);
     const receipt: ReceiptAccept | undefined = receiptRef
       ? { hostId: receiptRef.hostId, requestId: receiptRef.requestId, state: steer ? 'accepted' : 'queued', executionId: steer?.turn.id }
       : undefined;
@@ -5926,7 +5924,7 @@ export class SessionService {
     session.pendingAttachments = next.pendingAttachments;
     session.updatedAt = now;
     if (steer) steer.turn.steers = structuredClone(next.turns.find(entry => entry.id === steer.turn.id)!.steers);
-    else session.queue = next.queue;
+    else shareQueue(session, next);
     if (!ownBudget) this.budget.raise(budgetRef, request.budgetSize); // Save external budget owners after acceptance. Leave one unit or unspecified size unchanged.
     this.changed();
     if (steer) this.deliverSteer(session, steer.turn, item.id, item.text, steer.active, undefined, item);
@@ -5965,12 +5963,12 @@ export class SessionService {
     this.checkedProject(session.projectPath);
     const now = new Date().toISOString();
     const next = { ...session };
-    next.queue = [...(next.queue ?? []), { id: request.requestId, text, createdAt: now, state: 'pending',
-      ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}) }];
+    appendItem(next, { id: request.requestId, text, createdAt: now, state: 'pending',
+      ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}) });
     next.updatedAt = now;
     this.store.accept(next, undefined, undefined, undefined, this.queueTurn(next));
     // Mirror changes on the active object so final persistence cannot overwrite them.
-    session.queue = next.queue;
+    shareQueue(session, next);
     session.updatedAt = now;
     this.changed();
     this.drain(session);
@@ -6104,7 +6102,7 @@ export class SessionService {
     if (!turn.steers) delete turn.steers;
     if (nextTurn.restartAsk) turn.restartAsk = structuredClone(nextTurn.restartAsk);
     if (!nextTurn.noParentReport) delete turn.noParentReport;
-    session.queue = structuredClone(next.queue);
+    publishQueueClone(session, next);
     this.changed();
     // For late rejection after finalization, run the queue on successful completion of the last request and hold otherwise.
     if (outcome?.kind === 'rejected' && !this.active.has(session.id)) { const last = session.turns.at(-1); if (last) this.afterRun(session, last); }
@@ -6187,8 +6185,8 @@ export class SessionService {
     // Drop delegation result entries already delivered in full.
     const stale = (session.queue ?? []).filter(item => item.delivery && !item.delivery.some(id => undelivered(session, id)));
     if (stale.length) {
-      session.queue = (session.queue ?? []).filter(item => !stale.includes(item));
-      if (!session.queue.length) delete session.queue;
+      removeEntries(session, stale);
+      dropEmptyQueue(session);
       try { this.store.save(session); } catch (error) { this.storage.set(error); return; }
     }
     const batch = takeQueueBatch(session.queue, userFirst);
@@ -6222,12 +6220,12 @@ export class SessionService {
   private holdQueue(session: Session, reason: string, announce = true, heldFor?: string, reasonI18n?: WireText, only: (item: QueuedRequest) => boolean = () => true): void {
     if (!(session.queue ?? []).some(item => item.state === 'pending' && only(item))) return;
     // Only the queue changes. A full copy would need the pack of an archived conversation, and a missing folder can be the reason for the hold.
-    const next = this.archive.has(session.id) ? copySession(session, { queue: structuredClone(session.queue) }) : this.store.copyForSave(session);
+    const next = this.archive.has(session.id) ? copySession(session, queueCloneOf(session)) : this.store.copyForSave(session);
     // heldFor identifies the failed chain's origin. Release only those items when continuation finishes.
-    for (const item of next.queue ?? []) if (item.state === 'pending' && only(item)) { item.state = 'held'; item.heldReason = reason; if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n; if (heldFor) item.heldFor = heldFor; }
+    for (const item of next.queue ?? []) if (item.state === 'pending' && only(item)) holdItem(item, reason, reasonI18n, heldFor);
     try { this.store.save(next); }
     catch (error) { this.reportError(`대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.queueHoldNotSaved', { reason: message(error) })); }
-    session.queue = structuredClone(next.queue);
+    publishQueueClone(session, next);
     this.changed();
     const first = session.queue?.find(item => item.state === 'held');
     if (announce && first) this.announce(session, heldNotice(first.id, reason, reasonI18n));
@@ -6315,10 +6313,10 @@ export class SessionService {
     const session = this.sessions.get(live.id) ?? live;
     if (!(session.queue ?? []).some(item => item.state === 'held' && item.heldFor === origin)) return;
     const next = this.store.copyForSave(session);
-    for (const item of next.queue ?? []) if (item.state === 'held' && item.heldFor === origin) { item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor; }
+    for (const item of next.queue ?? []) if (item.state === 'held' && item.heldFor === origin) releaseItem(item);
     try { this.store.save(next); }
     catch (error) { this.reportError(`보류한 대기를 해제한 상태를 저장하지 못했습니다. 자동으로 보내지는 않습니다. ${message(error)}`); return; }
-    session.queue = structuredClone(next.queue);
+    publishQueueClone(session, next);
     this.changedGlobal(session.id);
   }
 
@@ -6525,13 +6523,13 @@ export class SessionService {
       this.invalidatePlanning(session.id);
       cancelRecoveryIn(next);
     } else {
-      next.queue = queue.filter(entry => entry.state !== 'held');
+      removeHeld(next);
       dropResults(next, queue.filter(entry => entry.state === 'held'), new Date().toISOString());
     }
-    if (next.queue && !next.queue.length) delete next.queue;
+    dropEmptyQueue(next);
     if (request.kind === 'queue-resume') this.store.save(next); else this.saveHead(next, this.queueTurn(next));
-    session.queue = next.queue;
-    if (!session.queue) delete session.queue;
+    shareQueue(session, next);
+    dropUnsetQueue(session);
     session.pendingAttachments = structuredClone(next.pendingAttachments);
     if (next.childResults !== session.childResults && request.kind !== 'queue-resume') session.childResults = next.childResults;
     if (!next.recovery && session.recovery) this.forgetRecovery(session, next);
@@ -7989,7 +7987,7 @@ export class SessionService {
     const noticed = restart.askId ? this.restartNoticeIds.get(restart.askId) : undefined;
     if (noticed?.length && owner) settleRestartNotices(session, noticed, owner.id);
     if (restart.askId) this.restartNoticeIds.delete(restart.askId);
-    session.queue = queueRestartNext(session.queue ?? [], owner, restart.askId ?? randomUUID(), restart.next, record.id);
+    replaceQueue(session, queueRestartNext(session.queue ?? [], owner, restart.askId ?? randomUUID(), restart.next, record.id));
   }
 
   /** Update and save suggestion state. Keep changes in memory even on failure to prevent restarting twice from one suggestion. */
@@ -8066,12 +8064,12 @@ export class SessionService {
       source: 'record' as const, status: 'failed' as const, createdAt: now, completedAt: now, error: reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''),
       restart: { documents: ask.documents, askId: ask.id, auto: true as const, ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.next ? { next: ask.next } : {}) } }].slice(-50);
     // Queue failure notice and AI-provided next in the current session in one save, preserving bindings. Batch closure without next has nothing to queue.
-    if (ask.next) next.queue = queueRestartNext(next.queue ?? [], turn, ask.id, `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, failedId);
+    if (ask.next) replaceQueue(next, queueRestartNext(next.queue ?? [], turn, ask.id, `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, failedId));
     next.updatedAt = now;
     try { this.store.save(next); }
     catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했습니다. ${message(error)}`); return; }
     session.compactions = structuredClone(next.compactions);
-    session.queue = structuredClone(next.queue);
+    publishQueueClone(session, next);
     session.updatedAt = now;
     this.changed();
   }
@@ -8288,7 +8286,7 @@ export class SessionService {
       if (owner) { owner.state = record.status === 'interrupted' ? 'interrupted' : 'failed'; if (record.error) owner.stateReason = record.error.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''); else delete owner.stateReason; }
       // On automatic restart summary failure, queue the notice and next in the current session for the save below. Exclude stops and manual runs.
       if (record.status === 'failed' && record.restart?.auto && record.restart.next) {
-        session.queue = queueRestartNext(session.queue ?? [], ownerTurn, record.restart.askId ?? randomUUID(), `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(record.error ?? '')}\n\n${record.restart.next}`, record.id);
+        replaceQueue(session, queueRestartNext(session.queue ?? [], ownerTurn, record.restart.askId ?? randomUUID(), `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(record.error ?? '')}\n\n${record.restart.next}`, record.id));
       }
     }
     this.budget.compactionEnded(session, record.id);

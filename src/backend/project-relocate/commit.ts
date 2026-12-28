@@ -13,6 +13,7 @@ import { readJob, recoveryAction, removeJob, renameRecoveryAction, rollbackArchi
 import { repairWorktrees, type RunGit } from './links';
 import { createPathMap, type PathMap } from './map';
 import { liveWorktree } from './scope';
+import { shareQueue } from '../queue-state';
 
 /** Service dependencies for commit. */
 export interface RelocateCommitDeps {
@@ -274,7 +275,8 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
         originals.forEach((session, index) => {
           const copy = sessionCopies[index];
           if (!copy) return;
-          Object.assign(session, { projectPath: copy.projectPath, ...(copy.chatFolder ? { chatFolder: copy.chatFolder } : {}), ...(copy.pendingAttachments ? { pendingAttachments: copy.pendingAttachments } : {}), ...(copy.queue ? { queue: copy.queue } : {}) });
+          Object.assign(session, { projectPath: copy.projectPath, ...(copy.chatFolder ? { chatFolder: copy.chatFolder } : {}), ...(copy.pendingAttachments ? { pendingAttachments: copy.pendingAttachments } : {}) });
+          if (copy.queue) shareQueue(session, copy);
           // Otherwise the next save would restore the old path.
           mapHistory(session, map);
         });

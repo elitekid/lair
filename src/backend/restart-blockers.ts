@@ -5,6 +5,7 @@ import { delegationUndelivered, steerLive } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
+import { settleDeliveries } from './queue-state';
 
 /** Prefix the next instruction with an unknown-outcome notice only for confirmed absent processes. Advise against rerunning the command and direct users to delegate again from the card. */
 const UNKNOWN_NOTICE_TEXT = {
@@ -171,12 +172,5 @@ export function settleRestartNotices(target: Session, noticed: string[], turnId:
   const ids = new Set(noticed.filter(id => current.has(id)));
   if (!ids.size) return;
   for (const item of target.delegations ?? []) if (ids.has(item.id)) item.deliveredTurnId = turnId;
-  const queue: QueuedRequest[] = [];
-  for (const queued of target.queue ?? []) {
-    if (!queued.delivery?.some(id => ids.has(id))) { queue.push(queued); continue; }
-    const rest = queued.delivery.filter(id => !ids.has(id));
-    if (rest.length) queue.push({ ...queued, delivery: rest });
-    else if (queued.text || queued.attachments?.length) { const { delivery: _gone, ...keep } = queued; queue.push(keep); }
-  }
-  target.queue = queue;
+  settleDeliveries(target, ids);
 }

@@ -20,6 +20,7 @@ import { resolved } from './broad-scope';
 import { policyProject } from './role-policy-resolve';
 import { copySession, sessionHead, unreadFacts } from './turn-facts';
 import { within } from './workspace';
+import { shareQueue, withChainHeld } from './queue-state';
 import type { AppSettings } from './store';
 
 /** Result body character limit. Truncate the end and append a line on overflow. */
@@ -322,7 +323,7 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
   live.parent = child.parent;
   if (known) return;
   parentLive.childResults = parent.childResults;
-  if (parent.queue) parentLive.queue = parent.queue;
+  if (parent.queue) shareQueue(parentLive, parent);
   deps.drain(parentLive);
 }
 
@@ -351,7 +352,7 @@ export function recoverAtBoot(deps: SubSessionDeps): void {
     try { deps.saveHeads([next]); }
     catch (error) { deps.reportError(`하위 대화 결과를 부모 대화에 기록하지 못했어. ${errorText(error)}`, wire('wireWork.notice.childReportNotSaved', { reason: errorText(error) })); continue; }
     session.childResults = next.childResults;
-    if (next.queue) session.queue = next.queue;
+    if (next.queue) shareQueue(session, next);
   }
 }
 
@@ -753,6 +754,5 @@ export function childWait(child: Session, deps: SubSessionDeps): NonNullable<Que
 
 /** Return the queue with items blocked by the chain limit marked held. The caller persists it. */
 function holdForChainLimit(queue: QueuedRequest[] | undefined, items: QueuedRequest[], reason: string, i18n: WireText): QueuedRequest[] {
-  const ids = new Set(items.map(item => item.id));
-  return (queue ?? []).map(item => ids.has(item.id) ? { ...item, state: 'held' as const, heldReason: reason, heldReasonI18n: i18n, chainHeld: true as const } : item);
+  return withChainHeld(queue, new Set(items.map(item => item.id)), reason, i18n);
 }
