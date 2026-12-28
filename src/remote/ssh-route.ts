@@ -286,69 +286,9 @@ export interface AuthorizedKeyEntry {
   fingerprintInput: string;
 }
 
-/** Split on spaces and tabs outside double quotes. */
-function splitOutsideQuotes(line: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line.charAt(i);
-    if (ch === '\\' && line.charAt(i + 1) === '"') { current += '\\"'; i += 1; continue; }
-    if (ch === '"') { quoted = !quoted; current += ch; continue; }
-    if (!quoted && (ch === ' ' || ch === '\t')) {
-      if (current) { tokens.push(current); current = ''; }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) tokens.push(current);
-  return tokens;
-}
-
-function parseAuthorizedLine(line: string): AuthorizedKeyEntry | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#')) return null;
-  const tokens = splitOutsideQuotes(trimmed);
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    const type = tokens[i] as SshKeyType;
-    const base64 = tokens[i + 1] ?? '';
-    if (!isKeyType(type) || !BASE64.test(base64)) continue;
-    const comment = tokens.slice(i + 2);
-    const marker = comment[0];
-    if (!marker || !marker.startsWith('lair-device:')) return null;
-    const id = marker.slice('lair-device:'.length);
-    if (!isValidDeviceId(id)) return null;
-    return { id, name: comment.slice(1).join(' '), keyType: type, fingerprintInput: base64 };
-  }
-  return null;
-}
-
-/** Read only authorized_keys entries marked lair-device: and leave unmarked user entries untouched. */
-export function parseAuthorizedKeyLines(text: string): AuthorizedKeyEntry[] {
-  const entries: AuthorizedKeyEntry[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const entry = parseAuthorizedLine(line);
-    if (entry) entries.push(entry);
-  }
-  return entries;
-}
-
-/** Remove only lines marked lair-device:<id>, preserving other lines and line endings. */
-export function removeAuthorizedKeyLines(text: string, deviceId: string): { text: string; removed: number } {
-  if (!isValidDeviceId(deviceId)) return { text, removed: 0 };
-  const kept: string[] = [];
-  let removed = 0;
-  for (const line of text.split('\n')) {
-    const entry = parseAuthorizedLine(line.endsWith('\r') ? line.slice(0, -1) : line);
-    if (entry && entry.id === deviceId) { removed += 1; continue; }
-    kept.push(line);
-  }
-  return { text: kept.join('\n'), removed };
-}
-
 /**
  * Elevated PowerShell handles the Windows administrator key file without passing contents to the unelevated process.
- * Mirror parseAuthorizedLine and removeAuthorizedKeyLines by splitting outside quotes and matching only an exact lair-device:<id> first comment token after the first key type and base64 pair.
+ * Mirror remote.pruv by splitting outside quotes and matching only an exact lair-device:<id> first comment token after the first key type and base64 pair.
  * The caller supplies the validated device ID in $id.
  */
 export const WINDOWS_KEY_LINE_MATCH_SCRIPT: readonly string[] = [

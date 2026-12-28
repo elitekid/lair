@@ -1,0 +1,79 @@
+name: Windows ARM64
+# Tests the Windows on ARM (win32-arm64) installer and update package on a real ARM64 runner before they are published.
+# A release adds the ARM64 files to the update feed only after this passes, so it tests exactly the files to publish.
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: Signed Lair win32-arm64 update .zip to test (its .sha256 must be next to it)
+        required: true
+        type: string
+      setup_url:
+        description: Signed Lair win32-arm64 setup .exe to test (its .sha256 must be next to it)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Download and check the files
+        shell: pwsh
+        env:
+          ZIP_URL: ${{ inputs.zip_url }}
+          SETUP_URL: ${{ inputs.setup_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $package = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\package"
+          foreach ($url in $env:ZIP_URL, $env:SETUP_URL) {
+            if (-not $url.StartsWith('https://')) { throw "not an https URL: $url" }
+            $file = Join-Path $package ([IO.Path]::GetFileName(([Uri]$url).AbsolutePath))
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+            Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$file.sha256"
+            $expected = ([IO.File]::ReadAllText("$file.sha256") -split '\s+')[0]
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw "checksum mismatch: $file" }
+          }
+      - name: Signatures and silent install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = "$env:RUNNER_TEMP\package"
+          # The same publisher certificate that scripts/install.ps1 accepts.
+          $signer = [regex]::Match((Get-Content -Raw scripts\install.ps1), "\`$signer = '([0-9A-F]{40})'").Groups[1].Value
+          if (-not $signer) { throw 'no signer in scripts/install.ps1' }
+          function Test-Signed($path) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $signer) { throw "signature check failed: $path ($($signature.Status))" }
+          }
+          $setup = (Get-Item "$package\*-win32-arm64-setup.exe").FullName
+          Test-Signed $setup
+          $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "setup exit code $($process.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Lair\app"
+          Test-Signed "$app\Lair.exe"
+          Expand-Archive -LiteralPath (Get-Item "$package\*.zip").FullName -DestinationPath "$package\unpacked"
+          $update = (Get-Item "$package\unpacked\*").FullName
+          Test-Signed "$update\Lair.exe"
+          $installed = Get-FileHash -LiteralPath "$app\resources\app\build.json"
+          if ($installed.Hash -ne (Get-FileHash -LiteralPath "$update\resources\app\build.json").Hash) { throw 'the zip and the installer hold different builds' }
+          "APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Native modules
+        shell: pwsh
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $process = Start-Process -FilePath "$env:APP\Lair.exe" -ArgumentList 'scripts\check-windows-natives.cjs', "`"$env:APP`"", 'arm64' -NoNewWindow -Wait -PassThru
+          exit $process.ExitCode
+      - name: Start, save and restart the app
+        shell: pwsh
+        # Exit code 3 means the live engine request was skipped because the runner has no engine login.
+        run: |
+          node test/app-flow/run.mjs --app "$env:APP\Lair.exe"
+          if ($LASTEXITCODE -eq 3) { exit 0 }
+          exit $LASTEXITCODE

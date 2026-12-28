@@ -46,13 +46,14 @@ async function packageNotice(pkg, outfile, { licenseFile, spdx }) {
   await writeFile(outfile, `${pkg}@${manifest.version}\n\n${body}\n`);
 }
 
-// For on-device dictation, Mac arm64 uses the compute-window patch in vendor/whisper. Windows x64 uses the npm Vulkan build
+// For on-device dictation, Macs use the compute-window patch in vendor/whisper. Windows x64 uses the npm Vulkan build
 // and a patched AVX2 CPU build from vendor/whisper. Other platforms copy only the host's stock npm binaries.
 // desktop/speech.ts tries Vulkan first and falls back to CPU if loading fails or no GPU is available.
 // The app reads the load order from dist/speech/native.json at runtime. Packaging Windows on Mac regenerates this list.
 const platform = `${process.platform}-${process.arch}`;
 const npmNative = suffix => ({ from: `node_modules/@fugood/node-whisper-${platform}${suffix}`, name: `${platform}${suffix}`, fastWindow: false, vulkan: suffix === '-vulkan' });
-const nativeSources = platform === 'darwin-arm64' ? [{ from: 'vendor/whisper/darwin-arm64', name: platform, fastWindow: true, vulkan: false }]
+const macNative = name => ({ from: `vendor/whisper/${name}`, name, fastWindow: true, vulkan: false });
+const nativeSources = process.platform === 'darwin' ? [macNative(platform)]
   // The stock Windows CPU build on npm disables all AVX support and takes nearly a minute per chunk.
   : platform === 'win32-x64' ? [npmNative('-vulkan'), { from: 'vendor/whisper/win32-x64', name: platform, fastWindow: true, vulkan: false }]
   : [npmNative('-vulkan'), npmNative('')];
@@ -189,6 +190,11 @@ for (const source of nativeSources) {
 await mkdir('dist/speech', { recursive: true });
 if (speechNative.length) await Promise.all(['ggml-silero-v6.2.0.bin', 'LICENSE-whisper.node', 'LICENSE-whisper.cpp', 'LICENSE-silero-vad'].map(name => copyFile(`vendor/whisper/${name}`, `dist/speech/${name}`)));
 await writeFile('dist/speech/native.json', JSON.stringify(speechNative));
+// Both Mac packages come from one build. Keep the other architecture's module out of the list above; packaging picks it up.
+if (process.platform === 'darwin') {
+  const other = platform === 'darwin-arm64' ? 'darwin-x64' : 'darwin-arm64';
+  if (existsSync(`vendor/whisper/${other}/index.node`)) await cp(`vendor/whisper/${other}`, `dist/speech/native/${other}`, { recursive: true });
+}
 
 // Keep node-pty external. Copy only host runtime files into node_modules beside the helper process,
 // excluding source maps, tests and debug symbols. Restore the Mac helper's executable bit stripped by npm.

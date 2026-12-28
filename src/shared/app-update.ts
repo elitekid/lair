@@ -109,8 +109,8 @@ export interface UpdateStatus {
     changes?: ReleaseChanges;
     /** Enables Linux link mode. Download this URL to Downloads without extracting or replacing files. Users reinstall manually. */
     downloadUrl?: string;
-    /** Link mode reason. deb indicates a .deb installation. sandbox means the setuid chrome-sandbox cannot carry over. */
-    linkReason?: 'deb' | 'sandbox';
+    /** Link mode reason. deb and rpm indicate system packages. sandbox means the setuid chrome-sandbox cannot carry over. */
+    linkReason?: 'deb' | 'rpm' | 'sandbox';
     /** Full path to the link mode download in the user's Downloads folder for manual installation. */
     savedPath?: string };
   progress?: { received: number; total: number };

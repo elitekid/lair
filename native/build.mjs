@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { sharedCompiler } from './shared-cache.mjs';
-import { LINUX_CROSS, zigEnv, zigStamp } from './zig.mjs';
+import { LINUX_CROSS, WINDOWS_ARM64, zigEnv, zigStamp, zigWindowsEnv } from './zig.mjs';
 
 // Generate comparison inputs and expected values only at build time. Skip generation at app startup.
 export function processTables() {
@@ -28,9 +28,9 @@ export function processTables() {
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.4.0, documents 0.2.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
 const PRUV_PIN = '02ab1fe67dd33cb27322962f6257a2856c021e44';
-// cross accepts a list of Linux targets or Windows x64 alone. The Vision helper runs only on macOS.
+// cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
-  const windows = cross?.includes('win32-x64');
+  const windows = cross?.find(name => name.startsWith('win32-'));
   if (windows && cross.length !== 1) throw new Error('Windows 교차 빌드는 단독으로 실행해 줘.');
   const requireProcesses = !modules || modules.includes('processes');
   if (!modules || modules.includes('engine-import')) {
@@ -66,7 +66,7 @@ export async function buildNative(out, modules, cross) {
   }
   // Run pruvc on the build host. macOS defaults to the current architecture. Set LAIR_MAC_UNIVERSAL=1 for dual-architecture app bundles.
   const mac = [['darwin-arm64', 'aarch64-apple-darwin'], ['darwin-x64', 'x86_64-apple-darwin']];
-  const targets = windows ? [['win32-x64', 'x86_64-pc-windows-gnu']]
+  const targets = windows ? [[windows, windows === 'win32-arm64' ? WINDOWS_ARM64 : 'x86_64-pc-windows-gnu']]
     : cross ? cross.map(name => [name, LINUX_CROSS[name]])
     : process.platform !== 'darwin' ? [[platform, '']]
     : mac.filter(([name]) => process.env.LAIR_MAC_UNIVERSAL === '1' || name === platform);
@@ -90,7 +90,7 @@ export async function buildNative(out, modules, cross) {
     CARGO_ENCODED_RUSTFLAGS: [process.env.CARGO_ENCODED_RUSTFLAGS || process.env.RUSTFLAGS?.trim().split(/\s+/).join('\x1f'), ...[homedir(), resolve('.'), target, ...(compiler ? [compiler.root] : [])].map(path => `--remap-path-prefix=${path}=/build`)].filter(Boolean).join('\x1f'),
     LIBSQLITE3_FLAGS: '-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT',
   };
-  const stamp = windows ? 'mingw' : cross ? zigStamp() : '';
+  const stamp = windows === 'win32-x64' ? 'mingw' : cross ? zigStamp() : '';
   await mkdir(join(out, 'native'), { recursive: true });
   for (const module of names) {
     if (module !== 'bm25' && !compiler) continue;
@@ -132,7 +132,12 @@ export async function buildNative(out, modules, cross) {
         const firstLink = join(firstDir, triple, 'release', file);
         linkEnv = { ...env, PRUV_FIRST_LINK: firstLink };
       }
-      if (windows) {
+      if (windows === 'win32-arm64') {
+        linkEnv = { ...env, ...zigWindowsEnv(join(target, stamp, module)) };
+        // bridge/ocr skips C++ runtime linking on Windows. The zig c++ linker adds its static libc++.
+        if (module === 'ocr') linkEnv = { ...linkEnv, CARGO_ENCODED_RUSTFLAGS: [env.CARGO_ENCODED_RUSTFLAGS, '-Clink-arg=-lc++'].join('\x1f') };
+        build([...args, '--features', 'napi/dyn-symbols'], linkEnv);
+      } else if (windows) {
         // bridge/ocr skips C++ runtime linking on Windows. Link the MinGW runtime statically.
         if (module === 'ocr') {
           const runtime = '-Clink-arg=-Wl,-Bstatic,--start-group,-lstdc++,-lgcc,-lgcc_eh,-lwinpthread,-lmingwex,-lmsvcrt,-lkernel32,--end-group,-Bdynamic';
@@ -147,7 +152,7 @@ export async function buildNative(out, modules, cross) {
       if (windows || module === 'processes') {
         const info = lstatSync(binary);
         if (!info.isFile() || !info.size) throw new Error(`${module} 빌드 결과를 확인해 줘: ${binary}`);
-        if (windows && /lib(?:stdc\+\+-6|gcc_s_seh-1|winpthread-1)\.dll/.test(readFileSync(binary, 'latin1'))) throw new Error(`${module} 가 MinGW 런타임 DLL 을 찾아. 정적으로 묶어 줘: ${binary}`);
+        if (windows && /lib(?:stdc\+\+-6|gcc_s_seh-1|winpthread-1|c\+\+|unwind)\.dll/.test(readFileSync(binary, 'latin1'))) throw new Error(`${module} 가 MinGW 런타임 DLL 을 찾아. 정적으로 묶어 줘: ${binary}`);
       }
       if (module === 'assets' && name === platform) checkResponseActions(binary);
     }

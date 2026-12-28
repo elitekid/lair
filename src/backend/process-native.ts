@@ -11,6 +11,7 @@ import { STALLED_NATIVE, type StalledNative } from './process-native-stalled';
 import { LIMITS_NATIVE, type LimitsNative } from './process-native-limits';
 import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
 import { PROC_NATIVE, type ProcNative } from './process-native-proc';
+import { REMOTE_NATIVE, type RemoteNative } from './process-native-remote';
 import { SOURCES_NATIVE, type SourcesNative } from './process-native-sources';
 import { SYSTEM_NATIVE, systemReaders, type SystemNative } from './process-native-system';
 
@@ -20,7 +21,7 @@ export interface Processes {
 }
 
 interface NativeProcesses extends Processes, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
-  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative {}
+  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
 let loaded: ProcessApi | undefined;
@@ -46,7 +47,7 @@ export function processes(): ProcessApi {
     const entries: (keyof NativeProcesses)[] = [
       'startAccountFlags',
       ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
-      ...LIMITS_NATIVE, ...PROC_NATIVE,
+      ...LIMITS_NATIVE, ...PROC_NATIVE, ...REMOTE_NATIVE,
       ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length

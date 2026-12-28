@@ -4185,8 +4185,8 @@ const AppUpdateViewShape = v.object({
     release: v.number(), build: v.string(), version: v.string(), publishedAt: v.string(), notes: v.string(), size: v.number(), storeChanges: v.boolean(),
     /** Structured release changes with notes as fallback. */
     changes: v.optional(v.object({ version: v.string(), items: v.array(v.object({ kind: openEnum(['notice', 'new', 'improved', 'fixed'] as const), ko: v.string(), en: v.string() })) })),
-    /** Link mode requires manual reinstallation after download. deb indicates a .deb installation and sandbox an inability to preserve chrome-sandbox. */
-    linkReason: v.optional(openEnum(['deb', 'sandbox'] as const)),
+    /** Link mode requires manual reinstallation after download. deb and rpm indicate system packages. sandbox means chrome-sandbox cannot be preserved. */
+    linkReason: v.optional(openEnum(['deb', 'rpm', 'sandbox'] as const)),
   })),
   progress: v.optional(v.object({ received: v.number(), total: v.number() })),
   lastResult: v.optional(v.object({ jobId: v.string(), outcome: openEnum(APP_UPDATE_OUTCOMES), fromBuild: v.string(), toBuild: v.string(), at: IsoTime, reason: v.optional(v.string()) })),

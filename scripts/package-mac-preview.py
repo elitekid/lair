@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Manually package a macOS Apple Silicon development build with a verified Electron runtime."""
+"""Manually package a macOS build with a verified Electron runtime.
+
+LAIR_MAC_ARCH picks the architecture: arm64 (default, Apple Silicon) or x64 (Intel). One build made with
+LAIR_MAC_UNIVERSAL=1 serves both, so either package can be made on either Mac.
+"""
 
 import ctypes
 import importlib.util
@@ -29,10 +33,13 @@ APP_NAME = os.environ.get("LAIR_MAC_APP_NAME", "").strip() or DEFAULT_APP_NAME
 # Menu bar and helper name. Rename the executable and app folder for public releases. Preserve test names set via the environment.
 DISPLAY_NAME = "Lair" if APP_NAME == DEFAULT_APP_NAME else APP_NAME
 BUNDLE_ID = os.environ.get("LAIR_MAC_BUNDLE_ID", "").strip() or DEFAULT_BUNDLE_ID
-SPEECH_NATIVE = "dist/speech/native/darwin-arm64/index.node"
+ARCH = os.environ.get("LAIR_MAC_ARCH", "").strip() or "arm64"
+# Display name and the Mach-O name of each architecture.
+ARCH_LABELS = {"arm64": ("Apple Silicon", "arm64"), "x64": ("Intel", "x86_64")}
+SPEECH_NATIVE = f"dist/speech/native/darwin-{ARCH}/index.node"
 SPEECH_LIST = "dist/speech/native.json"
 SPEECH_FILES = (SPEECH_NATIVE, "dist/speech/LICENSE-whisper.node", "dist/speech/LICENSE-whisper.cpp",
-                "dist/speech/LICENSE-silero-vad", "dist/speech/ggml-silero-v6.2.0.bin", SPEECH_LIST)
+                "dist/speech/LICENSE-silero-vad", "dist/speech/ggml-silero-v6.2.0.bin")
 MIC_USAGE = {
     "en": "Lair uses the microphone to turn your speech into text. Audio isn't saved and is processed only on this computer or a computer you connected to.",
     "ko": "말한 내용을 글로 받아쓰는 데 마이크를 사용합니다. 녹음은 저장하지 않고 이 컴퓨터나 연결한 컴퓨터에서만 처리합니다.",
@@ -57,7 +64,7 @@ def run(*args):
 
 
 def runtime_archive(version, cache):
-    name = f"electron-v{version}-darwin-arm64.zip"
+    name = f"electron-v{version}-darwin-{ARCH}.zip"
     release = f"https://github.com/electron/electron/releases/download/v{version}"
     sums_url = f"{release}/SHASUMS256.txt"
     archive_url = f"{release}/{name}"
@@ -70,12 +77,12 @@ def runtime_archive(version, cache):
         if match and match.group(2) == name:
             matches.append(match.group(1).lower())
     if len(matches) != 1:
-        common.fail(f"공식 체크섬에서 macOS arm64 파일을 하나로 확인할 수 없어: {sums}")
+        common.fail(f"공식 체크섬에서 macOS {ARCH} 파일을 하나로 확인할 수 없어: {sums}")
     common.cached_download(archive_url, archive)
     actual = common.digest(archive)
     if actual != matches[0]:
         common.fail(f"공식 SHA-256과 런타임 파일이 달라 사용을 중단했어: {archive}\n캐시를 자동으로 덮어쓰지 않았어.")
-    return archive, {"version": version, "platform": "darwin", "arch": "arm64",
+    return archive, {"version": version, "platform": "darwin", "arch": ARCH,
                      "archive_url": archive_url, "checksums_url": sums_url,
                      "sha256": actual, "bytes": archive.stat().st_size,
                      "checksums_sha256": common.digest(sums)}
@@ -172,12 +179,14 @@ def signing_text(signing):
 def readme(version, electron, runtime, signing, settings):
     platforms = ELECTRON_PLATFORMS.format(version=electron)
     engines = ", ".join(common.engine_labels())
+    label, cpu = ARCH_LABELS[ARCH]
+    other = ARCH_LABELS["x64" if ARCH == "arm64" else "arm64"][0]
     signing_en = ("signed locally (ad-hoc), not notarized" if signing["kind"] == "adhoc"
                   else f"Developer ID signed (team {signing.get('team')}), {'notarized by Apple' if signing.get('notarized') else 'not notarized'}")
     return (
-        "Lair macOS Apple Silicon\n\n"
+        f"Lair macOS {label}\n\n"
         "지원 범위\n"
-        "- macOS 13(Ventura) 이상, Apple Silicon(arm64). Intel Mac 꾸러미는 따로 없습니다.\n"
+        f"- macOS 13(Ventura) 이상, {label}({cpu}). {other} Mac은 {other}용 꾸러미를 받으세요.\n"
         f"- 지원 운영체제 범위(앱 실행 환경 {electron} 기준): {platforms}\n"
         f"- 엔진: 아래 중 하나 이상을 이 Mac에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n\n"
         "무결성 확인\n"
@@ -208,9 +217,9 @@ def readme(version, electron, runtime, signing, settings):
         f"공식 런타임: {runtime['archive_url']}\n공식 체크섬: {runtime['checksums_url']}\n"
         f"공식 포장 문서: {common.DOCUMENTATION}\n"
         "\n----------------------------------------------------------------\n\n"
-        "Lair macOS Apple Silicon\n\n"
+        f"Lair macOS {label}\n\n"
         "Supported\n"
-        "- macOS 13 (Ventura) or later, Apple Silicon (arm64). There is no separate Intel Mac package.\n"
+        f"- macOS 13 (Ventura) or later, {label} ({cpu}). For an {other} Mac, get the {other} package.\n"
         f"- Supported OS range (app runtime {electron}): {platforms}\n"
         f"- Engines: install and sign in to at least one of these on this Mac: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n\n"
         "Verify the download\n"
@@ -262,24 +271,22 @@ def check_names():
 def main():
     if sys.platform != "darwin":
         common.fail("macOS 개발판은 macOS에서 포장해 줘(ditto·codesign 사용).")
+    if ARCH not in ARCH_LABELS:
+        common.fail(f"LAIR_MAC_ARCH 는 arm64 또는 x64 여야 해: {ARCH}")
     settings = common.update_settings()
     if NOTARY_PROFILE and not SIGN_IDENTITY:
         common.fail("LAIR_MAC_NOTARY_PROFILE 을 줬는데 Developer ID 서명(LAIR_MAC_SIGN_IDENTITY)이 없어. 공증은 Developer ID 서명이 있어야 받을 수 있어서, 공증이 빠진 꾸러미가 나오지 않게 시작할 때 멈췄어.")
     check_names()
     common.check_public_release()
     source_hashes, built_hashes = common.inspect_build()
-    # Include this on-device speech module only in Mac arm64 bundles.
+    # Each bundle carries the on-device speech module of its own architecture.
     # Compare the build against the vendored copy to catch stale modules.
     # Include the voice activity detection model and three MIT notices.
-    for built, vendor in zip(SPEECH_FILES, ("vendor/whisper/darwin-arm64/index.node", "vendor/whisper/LICENSE-whisper.node", "vendor/whisper/LICENSE-whisper.cpp",
+    for built, vendor in zip(SPEECH_FILES, (f"vendor/whisper/darwin-{ARCH}/index.node", "vendor/whisper/LICENSE-whisper.node", "vendor/whisper/LICENSE-whisper.cpp",
                                           "vendor/whisper/LICENSE-silero-vad", "vendor/whisper/ggml-silero-v6.2.0.bin")):
         if common.digest(ROOT / built) != common.digest(ROOT / vendor):
             common.fail(f"{built}가 vendor 사본과 달라. 저장소에서 npm run build 후 다시 실행해 줘.")
         built_hashes[built] = common.digest(ROOT / built)
-    # The runtime module list must contain only this Mac module.
-    if json.loads((ROOT / SPEECH_LIST).read_text(encoding="utf-8")) != [{"file": "native/darwin-arm64/index.node", "fastWindow": True, "vulkan": False}]:
-        common.fail(f"{SPEECH_LIST}의 부품 목록이 Mac 부품과 달라. 저장소에서 npm run build 후 다시 실행해 줘.")
-    built_hashes[SPEECH_LIST] = common.digest(ROOT / SPEECH_LIST)
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     electron = package.get("devDependencies", {}).get("electron")
     if not isinstance(electron, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", electron):
@@ -298,7 +305,7 @@ def main():
         common.fail("캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
     archive, runtime = runtime_archive(electron, cache)
     tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:10]
-    name = f"Lair-{version}-darwin-arm64-{tag}"
+    name = f"Lair-{version}-darwin-{ARCH}-{tag}"
     run_directory = artifacts / name
     run_directory.mkdir(exist_ok=False)
     bundle = run_directory / name
@@ -338,8 +345,11 @@ def main():
         if actual != built_hashes[relative_path]:
             common.fail("포장 도중 빌드 파일이 바뀌었어. 이 결과는 사용하지 말고 다시 포장해 줘.")
         app_hashes[relative_path] = actual
-    # The terminal pane's node-pty darwin-arm64 helper needs execute permission to launch a shell.
-    for relative_path, source in common.pty_natives("darwin-arm64"):
+    # The runtime module list names only this bundle's speech module, whichever architecture built dist.
+    common.write_new(app / SPEECH_LIST, json.dumps([{"file": f"native/darwin-{ARCH}/index.node", "fastWindow": True, "vulkan": False}], separators=(",", ":")))
+    app_hashes[SPEECH_LIST] = common.digest(app / SPEECH_LIST)
+    # The terminal pane's node-pty helper needs execute permission to launch a shell.
+    for relative_path, source in common.pty_natives(f"darwin-{ARCH}"):
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
@@ -348,8 +358,8 @@ def main():
         app_hashes[relative_path] = common.digest(target)
         if app_hashes[relative_path] != common.digest(source):
             common.fail(f"터미널 부품을 복사하는 도중 내용이 바뀌었어: {relative_path}")
-    # Remote input module (robotjs darwin-arm64).
-    relative_path, source = common.screen_native("darwin-arm64")
+    # Remote input module (robotjs).
+    relative_path, source = common.screen_native(f"darwin-{ARCH}")
     target = app / relative_path
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
@@ -428,6 +438,11 @@ def main():
         helper_info_path.write_bytes(plistlib.dumps(helper_info))
         helper.rename(frameworks / f"{renamed}.app")
     # Sign and verify the modified bundle (ad hoc or Developer ID). With a notarization profile, notarize and staple the ticket.
+    cpu = ARCH_LABELS[ARCH][1]
+    for binary in (app_path / "Contents" / "MacOS" / APP_NAME, app / SPEECH_NATIVE, app / f"dist/screen/native/darwin-{ARCH}/robotjs.node",
+                   app / f"{common.PTY_DIST}/prebuilds/darwin-{ARCH}/pty.node"):
+        if cpu not in run("/usr/bin/lipo", "-archs", str(binary)).split():
+            common.fail(f"{ARCH} 앱에 맞지 않는 실행 파일이야: {binary}")
     signing = sign_app(app_path)
     run("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", str(app / common.VISION_NATIVE))
     if signing["kind"] == "developer-id" and NOTARY_PROFILE:
@@ -470,7 +485,7 @@ def main():
                 "app_sha256": app_hashes, "cli_shell_sha256": cli_shell_hashes, "signed_changed": signed_changed, "readme_sha256": common.digest(bundle / "README.txt"),
                 "source_sha256": source_hashes,
                 "build_freshness": "번들은 입력 수정 시각 비교, HTML/CSS는 바이트 해시 비교. 재현 빌드 검증은 아님.",
-                "scope": f"macOS Apple Silicon 개발판 수동 포장. {signing_text(signing)}, 설치 프로그램 없음. "
+                "scope": f"macOS {ARCH_LABELS[ARCH][0]} 개발판 수동 포장. {signing_text(signing)}, 설치 프로그램 없음. "
                          + ("앱 안 갱신 확인·받기·교체 있음." if "updateFeed" in settings else "갱신 확인 없음.")}
     manifest_path = bundle / "package-manifest.json"
     common.write_new(manifest_path, common.json_text(manifest))
@@ -484,14 +499,14 @@ def main():
     common.write_new(sidecar, f"{zip_hash}  {zip_path.name}\n")
     info_path = run_directory / f"{name}.zip.info.json"
     common.write_new(info_path, common.json_text(common.zip_info_value(
-        "darwin-arm64", tag, settings, zip_path.name, zip_hash, zip_path.stat().st_size, version,
+        f"darwin-{ARCH}", tag, settings, zip_path.name, zip_hash, zip_path.stat().st_size, version,
         {"bundleId": BUNDLE_ID, "executable": APP_NAME, "appName": f"{APP_NAME}.app"})))
     summary = {"folder": str(bundle), "app": str(app_path), "zip": str(zip_path), "bytes": zip_path.stat().st_size,
                "sha256": zip_hash, "sha256_file": str(sidecar), "manifest": str(manifest_path), "info": str(info_path),
                "signature": manifest["bundle"]["signature"]}
     # Add a first-install DMG only for public builds (LAIR_PUBLIC=1). Automatic updates use the ZIP above.
     if os.environ.get("LAIR_PUBLIC", "").strip() == "1":
-        built = dmg.build_dmg(app_path, run_directory / f"{APP_NAME}-{version}-darwin-arm64.dmg",
+        built = dmg.build_dmg(app_path, run_directory / f"{APP_NAME}-{version}-darwin-{ARCH}.dmg",
                               SIGN_IDENTITY, SIGN_KEYCHAIN, NOTARY_PROFILE, NOTARY_KEYCHAIN)
         summary.update({"dmg": built["dmg"], "dmg_bytes": built["bytes"], "dmg_sha256": built["sha256"],
                         "dmg_sha256_file": built["sha256_file"], "dmg_tag": tag})

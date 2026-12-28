@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Manually package a Windows x64 development build with a verified Electron runtime.
-On macOS, run npm run build followed by node scripts/build-windows-natives.mjs to prepare Windows modules.
+"""Manually package a Windows x64 or ARM64 development build with a verified Electron runtime.
+LAIR_WIN_ARCH picks the architecture: x64 (default) or arm64.
+On macOS, run npm run build followed by node scripts/build-windows-natives.mjs (add "arm64" for ARM64) to prepare Windows modules.
 vision.node is exclusive to macOS.
 """
 
@@ -147,14 +148,23 @@ TESSERACT_REQUIRED = (
 )
 FONT_DIST = "dist/renderer/fonts"
 FONT_VENDOR = "vendor/fonts"
-# For on-device speech recognition, fetch the pinned Vulkan whisper.node npm package and verify its official integrity value.
-# Ship only index.node (30 s window) plus the vendored CPU build with the window patch and AVX2 (scripts/build-whisper-windows.ps1).
-# The npm CPU build disables all AVX and takes nearly a minute per chunk. Prefer Vulkan and fall back to CPU on load failure or without a usable GPU.
+# For on-device speech recognition, fetch the pinned whisper.node npm packages and verify their official integrity values.
+# x64 ships only the Vulkan index.node (30 s window) plus the vendored CPU build with the window patch and AVX2 (scripts/build-whisper-windows.ps1).
+# The npm x64 CPU build disables all AVX and takes nearly a minute per chunk. Prefer Vulkan and fall back to CPU on load failure or without a usable GPU.
+# ARM64 has no vendored build, so it ships the stock npm Vulkan and CPU builds (30 s window) in load order.
 WHISPER_NODE = "1.1.3"
-SPEECH_NATIVES = (
-    ("win32-x64-vulkan", "node-whisper-win32-x64-vulkan",
-     "sha512-zOJGQ/k81MK9uc7+srkr+AAqixT7rt+iyPOtLZoLa+K3WyodWbQ+Nx2688yA1LrKG/xr22O9ZAq9drkuuRrtWw=="),
-)
+SPEECH_NATIVES = {
+    "x64": (
+        ("win32-x64-vulkan", "node-whisper-win32-x64-vulkan",
+         "sha512-zOJGQ/k81MK9uc7+srkr+AAqixT7rt+iyPOtLZoLa+K3WyodWbQ+Nx2688yA1LrKG/xr22O9ZAq9drkuuRrtWw=="),
+    ),
+    "arm64": (
+        ("win32-arm64-vulkan", "node-whisper-win32-arm64-vulkan",
+         "sha512-YTycFde4YZCF18PFsuVzRoRn14Vnqbwie1COXrLG2EBgHORgOyhoNdr3Y+5BhORHrjCsvckrG81iF1Uz1Mey+g=="),
+        ("win32-arm64", "node-whisper-win32-arm64",
+         "sha512-UdorqfFk9okPq8d7pQQnsRpspWeTjKTcF349wYM7/R2mM8qHLohRc8H2V4XDYkbuHxsXsAALlN0qr/j+/buNOg=="),
+    ),
+}
 SPEECH_CPU = "vendor/whisper/win32-x64/index.node"
 SPEECH_NOTICES = ("LICENSE-whisper.node", "LICENSE-whisper.cpp", "LICENSE-silero-vad")
 # Include the voice activity detection model only in packages with the speech module.
@@ -607,7 +617,11 @@ def web_files():
     return [path.relative_to(ROOT).as_posix() for path in sorted(web.rglob("*")) if path.is_file()]
 
 
-WINDOWS_NATIVE_HINT = "맥에서는 npm run build 뒤 node scripts/build-windows-natives.mjs 를 실행해 줘."
+def windows_native_hint(platform):
+    argument = " arm64" if platform == "win32-arm64" else ""
+    return f"맥에서는 npm run build 뒤 node scripts/build-windows-natives.mjs{argument} 를 실행해 줘."
+
+
 REQUIRED_NATIVES = ("processes", "checkpoints", "codex-events", "engine-events", "agent-tools", "ocr")
 MAC_EXCLUDED_NATIVES = ("ocr",)
 
@@ -627,7 +641,7 @@ def check_natives(app, platform):
         path = app / name
         if platform.startswith("darwin-") and not path.exists():
             fail(f"맥 앱은 arm64·x64 네이티브가 모두 필요해: {path}\nLAIR_MAC_UNIVERSAL=1 npm run build 로 다시 빌드해 줘.")
-        hint = f"\n{WINDOWS_NATIVE_HINT}" if platform == "win32-x64" else ""
+        hint = f"\n{windows_native_hint(platform)}" if platform.startswith("win32-") else ""
         if hint and not path.exists():
             fail(f"필수 네이티브 부품이 없어: {path}{hint}")
         regular(path)
@@ -671,7 +685,7 @@ def documents_files(platform=None):
         keep = {f"{prefix}{module}-{target}.node" for module in target_modules(modules, platform) for target in targets}
         missing = sorted(keep.difference(found))
         if missing:
-            hint = WINDOWS_NATIVE_HINT if platform == "win32-x64" else "해당 플랫폼에서 빌드한 파일을 넣어 줘."
+            hint = windows_native_hint(platform) if platform.startswith("win32-") else "해당 플랫폼에서 빌드한 파일을 넣어 줘."
             fail("네이티브 부품이 없어: " + ", ".join(missing) + ". " + hint)
         return [name for name in found if not name.startswith(prefix) or name in keep]
     return found
@@ -789,8 +803,8 @@ def cached_download(url, target):
             temporary.unlink()
 
 
-def runtime_archive(version, cache):
-    name = f"electron-v{version}-win32-x64.zip"
+def runtime_archive(version, cache, arch):
+    name = f"electron-v{version}-win32-{arch}.zip"
     release = f"https://github.com/electron/electron/releases/download/v{version}"
     sums_url = f"{release}/SHASUMS256.txt"
     archive_url = f"{release}/{name}"
@@ -803,21 +817,21 @@ def runtime_archive(version, cache):
         if match and match.group(2) == name:
             matches.append(match.group(1).lower())
     if len(matches) != 1:
-        fail(f"공식 체크섬에서 Windows x64 파일을 하나로 확인할 수 없어: {sums}")
+        fail(f"공식 체크섬에서 Windows {arch} 파일을 하나로 확인할 수 없어: {sums}")
     cached_download(archive_url, archive)
     actual = digest(archive)
     if actual != matches[0]:
         fail(f"공식 SHA-256과 런타임 파일이 달라 사용을 중단했어: {archive}\n캐시를 자동으로 덮어쓰지 않았어.")
-    return archive, {"version": version, "platform": "win32", "arch": "x64",
+    return archive, {"version": version, "platform": "win32", "arch": arch,
                      "archive_url": archive_url, "checksums_url": sums_url,
                      "sha256": actual, "bytes": archive.stat().st_size,
                      "checksums_sha256": digest(sums)}
 
 
-def speech_natives(cache):
-    """Verify the official npm download and return index.node bytes and provenance in load order, including the vendored CPU build."""
+def speech_natives(cache, arch):
+    """Verify the official npm downloads and return index.node bytes and provenance in load order, including the vendored CPU build on x64."""
     natives = []
-    for name, package, integrity in SPEECH_NATIVES:
+    for name, package, integrity in SPEECH_NATIVES[arch]:
         url = f"https://registry.npmjs.org/@fugood/{package}/-/{package}-{WHISPER_NODE}.tgz"
         archive = cache / f"{package}-{WHISPER_NODE}.tgz"
         cached_download(url, archive)
@@ -837,6 +851,8 @@ def speech_natives(cache):
                         "source": {"package": f"@fugood/{package}", "version": WHISPER_NODE, "tarball_url": url,
                                    "integrity": integrity, "tarball_sha256": digest(archive),
                                    "index_node_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}})
+    if arch != "x64":
+        return natives
     regular(ROOT / SPEECH_CPU)
     data = (ROOT / SPEECH_CPU).read_bytes()
     natives.append({"name": "win32-x64", "data": data, "fastWindow": True, "vulkan": False,
@@ -890,9 +906,26 @@ def extract_runtime(archive_path, destination):
             fail(f"Electron 고지가 비어 있어: {name}")
 
 
+PE_MACHINES = {0x8664: "x64", 0xAA64: "arm64"}
+
+
+def pe_arch(path):
+    """Return the CPU (x64 or arm64) named by the PE machine field. Signing and installer packaging may run without LAIR_WIN_ARCH."""
+    with path.open("rb") as stream:
+        if stream.read(2) != b"MZ":
+            fail("Lair.exe가 PE 실행 파일이 아니야.")
+        stream.seek(0x3C)
+        stream.seek(int.from_bytes(stream.read(4), "little"))
+        header = stream.read(6)
+    arch = PE_MACHINES.get(int.from_bytes(header[4:], "little")) if header[:4] == b"PE\0\0" else None
+    if arch is None:
+        fail("Windows x64 또는 ARM64 실행 파일이 필요해.")
+    return arch
+
+
 def package_hashes(bundle):
     """Cover the final Windows executable, DLLs, app files and guide bytes, excluding the manifest itself."""
-    check_natives(bundle / "resources/app", "win32-x64")
+    check_natives(bundle / "resources/app", f"win32-{pe_arch(bundle / EXECUTABLE_NAME)}")
     hashes = {}
     for current, folders, names in os.walk(bundle):
         for entry in folders + names:
@@ -917,6 +950,13 @@ def verify_natives_zip(zip_path, app, platform, app_hashes):
 
 
 def main():
+    arch = os.environ.get("LAIR_WIN_ARCH", "").strip() or "x64"
+    if arch not in ("x64", "arm64"):
+        fail(f"LAIR_WIN_ARCH 는 arm64 또는 x64 여야 해: {arch}")
+    platform = f"win32-{arch}"
+    cpu = "ARM64" if arch == "arm64" else "x64"
+    # On ARM64 only Windows 11 is supported: it was tested there, and the cloudflared it downloads for remote access is an x64 build.
+    minimum = "11" if arch == "arm64" else "10"
     settings = update_settings()
     check_public_release()
     source_hashes, built_hashes = inspect_build()
@@ -934,14 +974,14 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
     if cache.resolve() != cache.absolute():
         fail("캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
-    archive, runtime = runtime_archive(electron, cache)
+    archive, runtime = runtime_archive(electron, cache, arch)
     speech_cache = artifacts / "cache" / f"whisper-node-{WHISPER_NODE}"
     speech_cache.mkdir(parents=True, exist_ok=True)
     if speech_cache.resolve() != speech_cache.absolute():
         fail("음성 부품 캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
-    speech = speech_natives(speech_cache)
+    speech = speech_natives(speech_cache, arch)
     tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:10]
-    name = f"Lair-{version}-win32-x64-{tag}"
+    name = f"Lair-{version}-{platform}-{tag}"
     run_directory = artifacts / name
     run_directory.mkdir(exist_ok=False)
     bundle = run_directory / name
@@ -971,7 +1011,7 @@ def main():
     app = bundle / "resources" / "app"
     app.mkdir(exist_ok=False)
     app_hashes = {}
-    for relative_path in (*DIST, *terminal_files(), *web_files(), *documents_files("win32-x64")):
+    for relative_path in (*DIST, *terminal_files(), *web_files(), *documents_files(platform)):
         source = ROOT / relative_path
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -983,16 +1023,16 @@ def main():
         app_hashes[relative_path] = actual
     # Install resources\bin\lair.cmd. The app registers the user PATH at runtime, so packaging leaves the registry untouched.
     cli_shell_hashes = {"resources/bin/lair.cmd": digest(install_cli_shell(bundle / "resources", "lair.cmd", app_hashes))}
-    # Windows ConPTY module for the terminal pane (node-pty win32-x64).
-    for relative_path, source in pty_natives("win32-x64"):
+    # Windows ConPTY module for the terminal pane (node-pty for the target CPU).
+    for relative_path, source in pty_natives(platform):
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         app_hashes[relative_path] = digest(target)
         if app_hashes[relative_path] != digest(source):
             fail(f"터미널 부품을 복사하는 도중 내용이 바뀌었어: {relative_path}")
-    # Remote input module (robotjs win32-x64).
-    relative_path, source = screen_native("win32-x64")
+    # Remote input module (robotjs for the target CPU).
+    relative_path, source = screen_native(platform)
     target = app / relative_path
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
@@ -1071,10 +1111,28 @@ def main():
                 fail(f"꾸러미에 ASCII 가 아닌 이름이 있어: {(Path(current) / entry).relative_to(bundle).as_posix()!r}")
     # Guide covering support, integrity, installation, history, removal and updates.
     engines = ", ".join(engine_labels())
+    if arch == "arm64":
+        speech_ko = (
+            f"- 기기 안 음성 인식 부품(whisper.node {WHISPER_NODE}: npm 원본 Vulkan판과 CPU판)과 MIT 고지를 resources\\app\\dist\\speech 에 실었습니다.\n"
+            "- 쓸 GPU가 없으면 CPU판으로 받아씁니다.\n"
+        )
+        speech_en = (
+            f"- The on-device speech recognition component (whisper.node {WHISPER_NODE}: the original npm Vulkan and CPU builds) and its MIT notice are in resources\\app\\dist\\speech.\n"
+            "- Without a usable GPU, the CPU build transcribes.\n"
+        )
+    else:
+        speech_ko = (
+            f"- 기기 안 음성 인식 부품(whisper.node {WHISPER_NODE}: npm 원본 Vulkan판, 계산 창 패치·AVX2로 다시 빌드한 CPU판)과 MIT 고지를 resources\\app\\dist\\speech 에 실었습니다.\n"
+            "- 쓸 GPU가 없으면 CPU판으로 받아씁니다. CPU판은 AVX2를 지원하는 CPU가 필요합니다.\n"
+        )
+        speech_en = (
+            f"- The on-device speech recognition component (whisper.node {WHISPER_NODE}: the original npm Vulkan build and a CPU build rebuilt with the compute window patch and AVX2) and its MIT notice are in resources\\app\\dist\\speech.\n"
+            "- Without a usable GPU, the CPU build transcribes. The CPU build needs a CPU that supports AVX2.\n"
+        )
     readme = (
-        "Lair Windows x64 휴대용판\n\n"
+        f"Lair Windows {cpu} 휴대용판\n\n"
         "지원 범위\n"
-        "- Windows 10 이상 x64.\n"
+        f"- Windows {minimum} 이상 {cpu}.\n"
         f"- 엔진: 아래 중 하나 이상을 이 PC에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n\n"
         "무결성 확인\n"
         "- 내려받은 주소 끝에 .sha256 을 붙인 주소에 같은 이름의 확인 파일이 있습니다.\n"
@@ -1088,8 +1146,7 @@ def main():
         "- resources\\bin\\lair.cmd 가 lair 명령입니다. 이 폴더를 PATH 에 더하는 일은 앱이 설정에서 하고, 꾸러미는 레지스트리를 건드리지 않습니다.\n"
         "- 긴 글은 인자 대신 표준 입력으로 주세요: type 글.txt | lair send <대화 번호> -\n\n"
         "음성 입력\n"
-        f"- 기기 안 음성 인식 부품(whisper.node {WHISPER_NODE}: npm 원본 Vulkan판, 계산 창 패치·AVX2로 다시 빌드한 CPU판)과 MIT 고지를 resources\\app\\dist\\speech 에 실었습니다.\n"
-        "- 쓸 GPU가 없으면 CPU판으로 받아씁니다. CPU판은 AVX2를 지원하는 CPU가 필요합니다.\n"
+        f"{speech_ko}"
         "- 음성 인식 모델(약 574MB)은 처음 쓸 때 받아 기록 폴더(아래 '기록과 제거' 참고)의 models 폴더에 저장합니다. 설정의 음성 입력에서 지울 수 있습니다.\n\n"
         "기록과 제거\n"
         "- 기록은 %APPDATA%\\Lair 에 저장합니다. 실행 폴더와 따로 있어서 실행 폴더를 지워도 기록은 남습니다. 이전 판을 쓰던 분은 기록이 %APPDATA%\\Lair Next Development 에 그대로 있고 앱도 그 폴더를 계속 씁니다.\n"
@@ -1106,9 +1163,9 @@ def main():
         f"공식 포장 문서: {DOCUMENTATION}\n공식 런타임: {runtime['archive_url']}\n"
         f"공식 체크섬: {runtime['checksums_url']}\n"
         "\n----------------------------------------------------------------\n\n"
-        "Lair Windows x64 portable\n\n"
+        f"Lair Windows {cpu} portable\n\n"
         "Supported\n"
-        "- Windows 10 or later, x64.\n"
+        f"- Windows {minimum} or later, {cpu}.\n"
         f"- Engines: install and sign in to at least one of these on this PC: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n\n"
         "Verify the download\n"
         "- The checksum file has the same address as the download with .sha256 added.\n"
@@ -1122,8 +1179,7 @@ def main():
         "- resources\\bin\\lair.cmd is the lair command. The app adds this folder to PATH from its settings; the package does not touch the registry.\n"
         "- Pass long text through standard input instead of arguments: type text.txt | lair send <conversation id> -\n\n"
         "Voice input\n"
-        f"- The on-device speech recognition component (whisper.node {WHISPER_NODE}: the original npm Vulkan build and a CPU build rebuilt with the compute window patch and AVX2) and its MIT notice are in resources\\app\\dist\\speech.\n"
-        "- Without a usable GPU, the CPU build transcribes. The CPU build needs a CPU that supports AVX2.\n"
+        f"{speech_en}"
         "- The speech recognition model (about 574MB) is downloaded on first use and saved in the models folder of the records folder (see \"Records and removal\" below). You can delete it under Voice input in the settings.\n\n"
         "Records and removal\n"
         "- Records are saved in %APPDATA%\\Lair. They are kept apart from the app folder and remain if you delete the app folder. If you used an earlier version, your records stay in %APPDATA%\\Lair Next Development and the app keeps using that folder.\n"
@@ -1149,7 +1205,7 @@ def main():
                 "cli_shell_sha256": cli_shell_hashes, "readme_sha256": digest(bundle / "README.txt"),
                 "source_sha256": source_hashes,
                 "build_freshness": "번들은 입력 수정 시각 비교, HTML/CSS는 바이트 해시 비교. 재현 빌드 검증은 아님.",
-                "scope": "Windows x64 개발판 수동 포장. 서명·설치·실제 Windows 실행 검증은 포함하지 않음. "
+                "scope": f"Windows {cpu} 개발판 수동 포장. 서명·설치·실제 Windows 실행 검증은 포함하지 않음. "
                          + ("미서명 포장으로 자동 교체 불가. 서명 후 finalize-windows-update.py로 최종 ZIP을 생성해야 함." if "updateFeed" in settings else "갱신 확인 없음.")}
     manifest_path = bundle / "package-manifest.json"
     write_new(manifest_path, json_text(manifest))
@@ -1161,12 +1217,12 @@ def main():
             if path.is_file():
                 regular(path)
                 output.write(path, path.relative_to(run_directory).as_posix())
-    verify_natives_zip(zip_path, app, "win32-x64", app_hashes)
+    verify_natives_zip(zip_path, app, platform, app_hashes)
     zip_hash = digest(zip_path)
     sidecar = run_directory / f"{name}.zip.sha256"
     write_new(sidecar, f"{zip_hash}  {zip_path.name}\n")
     info_path = run_directory / f"{name}.zip.info.json"
-    write_new(info_path, json_text(zip_info_value("win32-x64", tag, settings, zip_path.name, zip_hash, zip_path.stat().st_size, version, {"executable": EXECUTABLE_NAME})))
+    write_new(info_path, json_text(zip_info_value(platform, tag, settings, zip_path.name, zip_hash, zip_path.stat().st_size, version, {"executable": EXECUTABLE_NAME})))
     print(json_text({"folder": str(bundle), "zip": str(zip_path), "bytes": zip_path.stat().st_size,
                      "sha256": zip_hash, "sha256_file": str(sidecar), "manifest": str(manifest_path), "info": str(info_path)}), end="")
 

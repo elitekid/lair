@@ -2,6 +2,21 @@
   "next": {
     "items": [
       {
+        "kind": "new",
+        "ko": "Intel Mac(macOS 13 이상)용 설치 파일을 함께 냅니다. 앱 안 업데이트도 Intel용 파일을 받습니다.",
+        "en": "Lair now ships for Intel Macs (macOS 13 or later), and in-app updates download the Intel build."
+      },
+      {
+        "kind": "new",
+        "ko": "Linux x64·arm64용 AppImage와 rpm을 함께 냅니다. AppImage는 앱 안에서 새 버전으로 바꾸고, rpm은 받기 링크를 보여 줍니다.",
+        "en": "Lair now ships an AppImage and an rpm for Linux x64 and arm64. The AppImage updates inside the app; the rpm shows a download link."
+      },
+      {
+        "kind": "new",
+        "ko": "Windows on ARM(ARM64)용 설치 파일과 휴대용 파일을 함께 냅니다.",
+        "en": "Lair now has an installer and a portable package for Windows on ARM (ARM64)."
+      },
+      {
         "kind": "fixed",
         "ko": "내보내기 중에 앱을 끝내도 남은 복사가 끝나길 기다리지 않고 바로 종료합니다.",
         "en": "Quitting during an export no longer waits for the rest of the copy."

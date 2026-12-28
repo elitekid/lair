@@ -15,6 +15,8 @@ import { findJobUpgradeBackup, inspectRecordsBackup, removeRestorePlan, writeRes
 import type { UpdateStatus } from '../shared/contracts';
 import { createPairRestart } from './update/pair-restart';
 import { createUpdateManager, type UpdateManager } from './update/manager';
+import { appImagePath } from './app-executable';
+import { DESKTOP_ASSET_KEYS } from './update/asset-keys';
 import { currentReleaseNotes } from './update/current-notes';
 import { helperScriptPath, resumeHelper, startHelper } from './update/apply';
 import { ACTIVE_STAGES, clearHealth, markResultShown, readJob, readMoveSteps, readResult, readResume, swapMarkMatches, writeFail, writeHealth, writeJob, writeResult, writeResume } from './update/workdir';
@@ -371,6 +373,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     // Select this build's bundled release notes once for all state updates.
     const currentNotes = currentReleaseNotes(app.getVersion());
     updates = createUpdateManager({ platform: process.platform, arch: process.arch, execPath: process.execPath, isPackaged: app.isPackaged,
+      appImage: appImagePath() ?? undefined,
       build: deps.appBuildInfo, ...(currentNotes ? { currentNotes } : {}), ...(deps.updateFeedArgument ? { feedOverride: deps.updateFeedArgument } : {}),
       ...(devResultDir && isAbsolute(devResultDir) ? { devResultDir } : {}), dataDir: deps.dataDirectory, storeVersion: STORE_VERSION,
       ...(downloadsDir ? { downloadsDir } : {}),
@@ -444,8 +447,9 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const ready = manager.readyJob();
     const workDir = manager.workDir();
     if (!ready || !workDir) throw new Error(t('desktop.update.noVerified'));
-    const linux = ready.platform === 'linux-x64' || ready.platform === 'linux-arm64';
-    if (ready.platform !== 'darwin-arm64' && ready.platform !== 'win32-x64' && !linux) throw new Error(t('desktop.update.osUnsupported'));
+    const linux = ready.platform.startsWith('linux-') && DESKTOP_ASSET_KEYS.includes(ready.platform);
+    const windows = ready.platform === 'win32-x64' || ready.platform === 'win32-arm64';
+    if (!ready.platform.startsWith('darwin-') && !windows && !linux) throw new Error(t('desktop.update.osUnsupported'));
     const busy = await otherLairRunning(ready.installPath);
     if (busy) throw new Error(busy);
     const dataDir = realpathSync(deps.dataDirectory);
@@ -457,7 +461,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
       ...(deps.updateFeedArgument ? [`--lair-update-feed=${deps.updateFeedArgument}`] : []));
     const viaAgent = process.env[LAUNCH_AGENT_ENV] === '1' && deps.hostKeeper() !== undefined && typeof process.getuid === 'function';
     const job: UpdateJob = { ...ready, dataDir, remoteWasOn: deps.remoteHost()?.status.state === 'on',
-      launch: ready.platform === 'win32-x64' ? { kind: 'start-process', args }
+      launch: windows ? { kind: 'start-process', args }
         : linux ? { kind: 'exec', args }
         : viaAgent ? { kind: 'kickstart', target: `gui/${process.getuid!()}/${deps.hostKeeper()!.agentLabel}`, args } : { kind: 'open', args },
       waitExitSeconds: 120, healthTimeoutSeconds: 600, observeSeconds: 60,

@@ -1,0 +1,110 @@
+name: Linux packages
+# Tests the Linux AppImage and rpm files before they are published.
+# A release adds a format to the update feed only after its jobs pass, so it tests exactly the files to publish.
+# Leave a URL empty to skip that format and CPU.
+on:
+  workflow_dispatch:
+    inputs:
+      appimage_x64_url:
+        description: Lair-linux-x64.AppImage to test (its .sha256 must be next to it)
+        type: string
+      appimage_arm64_url:
+        description: Lair-linux-arm64.AppImage to test (its .sha256 must be next to it)
+        type: string
+      rpm_x64_url:
+        description: x86_64 .rpm to test (its .sha256 must be next to it)
+        type: string
+      rpm_arm64_url:
+        description: aarch64 .rpm to test (its .sha256 must be next to it)
+        type: string
+permissions:
+  contents: read
+jobs:
+  appimage:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      URL: ${{ matrix.arch == 'x64' && inputs.appimage_x64_url || matrix.arch == 'arm64' && inputs.appimage_arm64_url || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: env.URL != ''
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: env.URL != ''
+        with:
+          node-version-file: .nvmrc
+      - name: Download and check the file
+        if: env.URL != ''
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          curl -fsSL --proto '=https' -o "$(basename "$URL")" "$URL"
+          curl -fsSL --proto '=https' -o "$(basename "$URL").sha256" "$URL.sha256"
+          sha256sum -c ./*.sha256
+          chmod +x ./*.AppImage
+          echo "APP=$(realpath ./*.AppImage)" >>"$GITHUB_ENV"
+      - name: Display and FUSE
+        if: env.URL != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb fuse3 >/dev/null
+      - name: Refuse to start where the sandbox cannot
+        if: env.URL != ''
+        run: |
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=1
+          if xvfb-run -a timeout 60 "$APP" --use-mock-keychain --password-store=basic >refuse.log 2>&1; then exit 1; fi
+          grep -F 'Lair cannot start' refuse.log
+      - name: Start, save and restart the app
+        if: env.URL != ''
+        # Exit code 3 means the live engine request was skipped because the runner has no engine login.
+        run: |
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a node test/app-flow/run.mjs --app "$APP" || test $? -eq 3
+  rpm:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        image: ['fedora:43', 'rockylinux:9']
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 30
+    # Privileged so the app can build its own sandbox inside the container.
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged --shm-size=1g
+    env:
+      URL: ${{ matrix.arch == 'x64' && inputs.rpm_x64_url || matrix.arch == 'arm64' && inputs.rpm_arm64_url || '' }}
+    steps:
+      - name: Tools
+        if: env.URL != ''
+        run: dnf install -y -q git tar xz libatomic procps-ng util-linux xorg-x11-server-Xvfb xorg-x11-xauth
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: env.URL != ''
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: env.URL != ''
+        with:
+          node-version-file: .nvmrc
+      - name: Download, check and install the package
+        if: env.URL != ''
+        run: |
+          mkdir package
+          cd package
+          curl -fsSL --proto '=https' -o "$(basename "$URL")" "$URL"
+          curl -fsSL --proto '=https' -o "$(basename "$URL").sha256" "$URL.sha256"
+          sha256sum -c ./*.sha256
+          dnf install -y -q --setopt=localpkg_gpgcheck=0 ./*.rpm
+          test "$(cat /opt/lair/resources/install-kind)" = rpm
+          test -x /usr/bin/lair
+      - name: Start, save and restart the app
+        if: env.URL != ''
+        # The app does not run as root. Exit code 3 means the live engine request was skipped (no engine login).
+        run: |
+          useradd -m test
+          runuser -u test -- env HOME=/home/test xvfb-run -a "$(command -v node)" test/app-flow/run.mjs --app /opt/lair/lair || test $? -eq 3

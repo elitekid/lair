@@ -454,11 +454,11 @@ fn generate(module: &str) {
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), mods).unwrap();
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
-        // Path comparison rules live once in checkpoints/index.pruv. Take those functions from there instead of copying them.
+        // Path comparison and JS sort order live once in checkpoints/index.pruv. Take those functions from there instead of copying them.
         println!("cargo:rerun-if-changed=../checkpoints/index.pruv");
         let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
         let taken: Vec<_> = ["resolved_posix", "path_sep", "drive_letter", "long_unc", "windows_form", "path_form", "compare_paths", "share_end", "path_root",
-            "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "device_prefix"].iter().map(|name| pruv_function(&shared, name)).collect();
+            "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "device_prefix", "u16_cmp"].iter().map(|name| pruv_function(&shared, name)).collect();
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
@@ -545,6 +545,18 @@ fn generate(module: &str) {
                 .unwrap_or_else(|err| panic!("run pruvc for {name}.pruv: {err}"));
             assert!(status.success(), "pruvc {name}.pruv: {status}");
         }
+
+        // Short answers cross as plain arrays, which cost less than typed array ownership.
+        println!("cargo:rerun-if-changed=remote.pruv");
+        let bridge = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/fs/src/lib.rs");
+        let status = pruvc()
+            .arg("--rust-extern")
+            .arg(format!("pruv_fs={}", bridge.display()))
+            .args(["remote.pruv", "--emit", "napi", "-o"])
+            .arg(output.with_file_name("remote.rs"))
+            .status()
+            .expect("run remote pruvc");
+        assert!(status.success(), "pruvc remote.pruv: {status}");
 
         for name in ["os", "limits", "rating", "usage", "models"] {
             println!("cargo:rerun-if-changed={name}.pruv");

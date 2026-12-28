@@ -11,6 +11,7 @@ import { ENGINE_IDS } from '../shared/contracts';
 import { resolveUiLanguage, setUiLanguage } from '../shared/i18n/core';
 import { t } from '../shared/i18n/desktop';
 import { ownedMessageBox } from './message-box';
+import { appExecutable } from './app-executable';
 import { canonicalPath, instanceProcessAlive, newerBuild, readInstanceRecord } from './instance-record';
 import { preferredSystemLanguages } from './ui-language-file';
 import { isQuitId, takeoverOutcome, waitForQuit, writeQuitOutcome } from './quit-wait';
@@ -255,7 +256,7 @@ export interface SecondInstanceDeps {
 export function claimInstance(deps: InstanceDeps): void {
   const { dataDirectory, appBuild, startInstance, initUiLanguage } = deps;
   const folder = canonicalPath(dataDirectory);
-  const sender = { execPath: canonicalPath(process.execPath), build: appBuild, packaged: app.isPackaged, pid: process.pid };
+  const sender = { execPath: canonicalPath(appExecutable()), build: appBuild, packaged: app.isPackaged, pid: process.pid };
   /** The first lock request already raised the window. Request takeover only for a build newer than the recorded one. */
   async function takeOverInstance(): Promise<void> {
     const previous = readInstanceRecord(dataDirectory);

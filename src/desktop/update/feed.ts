@@ -212,12 +212,12 @@ function keyFor<K extends string>(platform: NodeJS.Platform, arch: string, keys:
   return keys[index] ?? null;
 }
 
-export function platformKey(platform: NodeJS.Platform, arch: string): UpdatePlatform | null {
-  return keyFor(platform, arch, DESKTOP_ASSET_KEYS);
+export function platformKey(platform: NodeJS.Platform, arch: string, suffix: '' | '-appimage' = ''): UpdatePlatform | null {
+  return keyFor(platform, arch, DESKTOP_ASSET_KEYS, '', suffix);
 }
 
-export function linkKey(platform: NodeJS.Platform, arch: string): LinkAssetKey | null {
-  return keyFor(platform, arch, LINK_ASSET_KEYS, '', '-deb');
+export function linkKey(platform: NodeJS.Platform, arch: string, kind: 'deb' | 'rpm' = 'deb'): LinkAssetKey | null {
+  return keyFor(platform, arch, LINK_ASSET_KEYS, '', `-${kind}`);
 }
 
 export function serverAssetKey(platform: NodeJS.Platform, arch: string): ServerAssetKey | null {
