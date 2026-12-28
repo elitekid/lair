@@ -32,9 +32,20 @@ export function setLoginUserAgent(ses: Session, agent: LoginUserAgent): void {
   agents.set(ses, agent);
 }
 
+/** Origin each page last navigated to outside sign-in, '' after one into it. */
+const headedOut = new WeakMap<WebContents, string>();
+
 /** A navigation goes by its destination. Everything else goes by the page that sends it. */
 function sentByLogin(details: OnBeforeSendHeadersListenerDetails): boolean {
-  if (details.resourceType === 'mainFrame') return isLoginUrl(details.url);
+  const contents = details.webContents;
+  if (details.resourceType === 'mainFrame') {
+    const login = isLoginUrl(details.url);
+    if (contents) headedOut.set(contents, login ? '' : /^[a-z]+:\/\/[^/]*\//.exec(details.url)?.[0] ?? '');
+    return login;
+  }
+  // After leaving sign-in, the next page's first requests can arrive while the frame still reports the sign-in address.
+  const next = contents && headedOut.get(contents);
+  if (next && details.referrer.startsWith(next)) return false;
   let frame: WebFrameMain | null | undefined;
   let top: string | undefined;
   let framed = false;
