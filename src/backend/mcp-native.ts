@@ -14,7 +14,7 @@ interface McpNative {
   mcpStart(state: McpState, flag: Stop, call: ToolCall, args: string[]): Promise<number>;
   mcpSend(state: McpState, send: Uint8Array): number;
   mcpNext(state: McpState, flag: Stop, limit: number): Promise<McpStep>;
-  mcpLeave(state: McpState, flag: Stop): Promise<number>;
+  mcpLeave(state: McpState, flag: Stop): Promise<boolean>;
   mcpEnd(state: McpState, ms: number): Promise<McpEnd>;
 }
 
@@ -32,8 +32,8 @@ export const mcpNative = {
   send: (state: McpState, send: Uint8Array): number => native().mcpSend(state, send),
   /** Wait for lines. Cancel the flag to get the call back early. */
   next: (state: McpState, flag: Stop, limit: number): Promise<McpStep> => native().mcpNext(state, flag, limit),
-  /** Close standard input and wait for the server to leave, until flag is cancelled. */
-  leave: (state: McpState, flag: Stop): Promise<number> => native().mcpLeave(state, flag),
+  /** Close standard input and wait until flag is cancelled for the server to exit. True when it has. */
+  leave: (state: McpState, flag: Stop): Promise<boolean> => native().mcpLeave(state, flag),
   /** End the server. A live one gets ms to leave. */
   end: (state: McpState, ms: number): Promise<McpEnd> => native().mcpEnd(state, ms),
 };

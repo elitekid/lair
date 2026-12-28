@@ -12,7 +12,7 @@ import { wireReason } from '../wire-reason';
 import { failureTable, redactFoundValues, redactProviderKeys, redactedJson, redactedKeyNamer, registerRedactedValue } from '../provider-accounts';
 import type { McpAuthRecord, McpCallDecision, McpCallErrorKind, McpCallList, McpCallResult, McpCheck, McpImportCandidates, McpLoginStart, McpOAuthOpenMessage, McpSecretKeysMessage, McpSecretStoredMessage, McpSecretStoreMessage, McpServerConfig, McpServerInput, McpView } from '../../shared/contracts';
 import { MAX_MCP_SERVERS, judgeMcpTool, mcpConfigView, mcpOAuthSecretKey, mcpOverlapProblem, mcpSecretKey, mcpSecretKeysOf, prepareMcpServer, projectOfScope, scanMcpImport, summarizeMcpServer } from '../mcp-registry';
-import { McpAuthFailure, McpFailure, McpUnknownOutcome, checkMcp, connectMcp, toolFingerprint, toolInfo, usableToolName, type McpLaunch, type McpSession } from '../mcp-client';
+import { McpAuthFailure, McpFailure, McpUnknownOutcome, checkMcp, connectMcp, mcpEnding, toolFingerprint, toolInfo, usableToolName, type McpLaunch, type McpSession } from '../mcp-client';
 import { OAuthCallbackServer, McpOAuthError, authorizeUrl, canonicalResource, discoverOAuth, exchangeCode, newState, pkcePair, refreshAccess, registerClient, revokeToken, type OAuthClientRecord, type OAuthTokenRecord } from '../mcp-oauth';
 import { mcpPreset } from '../../shared/mcp-presets';
 import { autoApproves } from '../session-approval';
@@ -1553,7 +1553,7 @@ export function createMcpRequests(deps: McpRequestDeps) {
 
     /** Collect test, login and tracked promises in order after endAttemptsForClose because closeLinks synchronously adds close promises to mcpPending. */
     pendingForClose(): Promise<unknown>[] {
-      return [...[...mcpTests.values()].map(test => test.done), ...[...mcpLogins.values()].map(login => login.done), ...mcpPending];
+      return [...[...mcpTests.values()].map(test => test.done), ...[...mcpLogins.values()].map(login => login.done), ...mcpPending, ...mcpEnding()];
     },
 
     /** Wait up to 5 seconds for pendingForClose and extra at shutdown. Clear the timer on completion. */

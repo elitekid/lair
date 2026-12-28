@@ -62,9 +62,11 @@ const MAX_PAGES = 5;
 const MAX_TOOLS = 500;
 const INIT_TIMEOUT = 30_000;
 const TERM_WAIT = 2000;
-const KILL_WAIT = 3000;
-// Windows: how long a server has to read the end of its input before its Job ends.
-const WIN_LEAVE = 100;
+// The longest a caller of close waits for a stdio server. A slower one ends behind it.
+const CLOSE_WAIT = 250;
+// How long a server has to exit after its input ends, and how long what it started has once the server is gone.
+const LEAVE_WAIT = 100;
+const LINGER_WAIT = 50;
 const NEW_PROTOCOL = '2025-11-25';
 const OLD_PROTOCOL = '2025-06-18';
 const UNSUPPORTED = { code: -32601, message: 'Lair 앱은 이 요청을 지원하지 않아.' };
@@ -139,6 +141,10 @@ function cancelParams(id: number): RecordValue {
 }
 
 // ───────────────────────── stdio ─────────────────────────
+
+// Stdio servers still ending after close. Shutdown waits for them: a process that quits first never sends the last kill.
+const ending = new Set<Promise<void>>();
+export const mcpEnding = (): Promise<void>[] => [...ending];
 
 function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
   let nextId = 1;
@@ -233,10 +239,11 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
       }
     } finally {
       reading = undefined;
-      if (grace && process.platform === 'win32') {
+      // The end of input comes first. A child that ignores the stop signal must not hold up a server that left on it.
+      if (grace) {
         const flag = mcpNative.flag();
-        const timer = setTimeout(() => flag.cancel(), WIN_LEAVE);
-        try { await mcpNative.leave(state, flag); } finally { clearTimeout(timer); }
+        const timer = setTimeout(() => flag.cancel(), LEAVE_WAIT);
+        try { if (await mcpNative.leave(state, flag)) grace = LINGER_WAIT; } finally { clearTimeout(timer); }
       }
       const end = await mcpNative.end(state, grace);
       if (!fatal) {
@@ -274,11 +281,12 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
       if (isClosed) return;
       isClosed = true;
       failAll(closedError());
+      ending.add(finished);
+      void finished.then(() => ending.delete(finished));
       wake();
-      // Bound the caller's wait even if ending the server stalls.
       let timer: NodeJS.Timeout | undefined;
       try {
-        await Promise.race([finished, new Promise<void>(resolve => { timer = setTimeout(resolve, TERM_WAIT + KILL_WAIT); })]);
+        await Promise.race([finished, new Promise<void>(resolve => { timer = setTimeout(resolve, CLOSE_WAIT); })]);
       } finally { clearTimeout(timer); }
     },
   };

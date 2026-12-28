@@ -196,23 +196,23 @@ pub fn mcp_next(inout s: McpStdio, flag: Stop, limit: i64) -> McpStep ! proc, al
   return McpStep { kind: kind, lines: move lines };
 }
 
-// Windows ends the Job at once, so a server would never read the end of its input. Close standard input and drop what
-// the server still writes until it leaves or flag is cancelled. Call it before mcp_end.
-// Returns the number of reads.
-pub fn mcp_leave(inout s: McpStdio, flag: Stop) -> i64 ! proc, alloc {
-  let mut reads: i64 = 0;
+// Close standard input and drop what the server still writes until it exits or flag is cancelled. True when the server
+// process has exited, even if something it started is still running. Call it before mcp_end.
+pub fn mcp_leave(inout s: McpStdio, flag: Stop) -> bool ! proc, alloc {
+  let mut left: bool = false;
   let empty: [u8] = no_bytes();
   let mut buf: [u8] = replace(inout s.buf,move empty);
   if let Some(p) = inout s.child {
     proc_live_close_stdin(inout p);
     for turn in 0..SC_READS {
       let got: i64 = proc_live_read(inout p,inout buf,0,flag);
-      if got <= 0 && got != -4 { break; }
-      reads = turn+1;
+      // 0: output read to its end and the server exited. -3: it exited and something else holds the output.
+      if got == 0 || got == -3 { left = true; break; }
+      if got < 0 && got != -4 { break; }
     }
   }
   s.buf = move buf;
-  return reads;
+  return left;
 }
 
 // The last MCP_STDERR units. A surrogate pair split by the cut is dropped whole.
@@ -227,8 +227,8 @@ fn mcp_stderr(raw: [u8]) -> String ! alloc {
   return lossy(subview(b,at,len(b)));
 }
 
-// End the server and what it started. A live server gets ms to leave after the request to stop. On macOS and Linux
-// the stop signal is sent before standard input closes; Windows ends the Job at once.
+// End the server and what it started. On macOS and Linux the stop signal goes to the whole group, which gets ms before
+// it is killed; Windows ends the Job at once.
 pub fn mcp_end(inout s: McpStdio, ms: i64) -> McpEnd ! proc, alloc
   requires 0 <= ms && ms <= 1099511627776
 {
