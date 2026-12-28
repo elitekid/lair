@@ -1974,7 +1974,7 @@ export type AppRequest =
   | { kind: 'set-approval-consent'; /** false revokes consent. Omission or true enables it. */ on?: boolean; by?: string }
   | AutoCompactRequest
   | AppSettingRequest
-  /** Set concurrent child chats per parent (integer 1–8). Raising the limit starts waiting children immediately. Lowering it delays new starts while running children continue. */
+  /** Set concurrent child chats per parent (whole number from 1, or 'unlimited'). Raising the limit starts waiting children immediately. Lowering it delays new starts while running children continue. */
   | { kind: 'set-sub-session-running'; limit: SubSessionRunning }
   | RecoveryRequest
   /** Start a scheduled continuation now or cancel it. turnId identifies the stopped request. */

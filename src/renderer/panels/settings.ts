@@ -1094,6 +1094,13 @@ export function wireSettingsWorkspace() {
   el<HTMLInputElement>('output-folder').addEventListener('change', () => { void saveOutputFolder(el<HTMLInputElement>('output-folder').checked); });
   const runningInput = el<HTMLInputElement>('sub-session-running');
   runningInput.addEventListener('input', () => { runningDraftDirty = true; el('sub-session-running-error').hidden = true; });
+  const savedRunningText = (): string => { const saved = app.snapshot?.subSessionRunning; return typeof saved === 'number' ? String(saved) : ''; };
+  // A number typed and then taken back fires no change event, so drop the draft here and follow the saved value again.
+  runningInput.addEventListener('blur', () => {
+    if (!runningDraftDirty || runningInput.validity.badInput || runningInput.value !== savedRunningText()) return;
+    runningDraftDirty = false;
+    scheduleRender();
+  });
   runningInput.addEventListener('change', () => {
     // Clearing the field returns to the saved value.
     if (!runningInput.value && !runningInput.validity.badInput) { runningDraftDirty = false; scheduleRender(); return; }
@@ -1109,10 +1116,18 @@ export function wireSettingsWorkspace() {
     runningDraftDirty = false;
     void saveSubSessionRunning(limit);
   });
-  el<HTMLButtonElement>('sub-session-unlimited').addEventListener('click', () => {
+  const noLimitButton = el<HTMLButtonElement>('sub-session-unlimited');
+  // Keep focus in the field, or its change would save and disable this button before the click lands.
+  noLimitButton.addEventListener('mousedown', event => event.preventDefault());
+  noLimitButton.addEventListener('click', () => {
+    const on = app.snapshot?.subSessionRunning === SUB_SESSION_UNLIMITED;
+    const typed = Number(runningInput.value);
+    const draft = runningDraftDirty && Number.isSafeInteger(typed) && typed >= SUB_SESSION_LIMITS.runningMin ? typed : undefined;
     runningDraftDirty = false;
+    // A script-set value fires no change when the field later loses focus.
+    runningInput.value = savedRunningText();
     el('sub-session-running-error').hidden = true;
-    void saveSubSessionRunning(app.snapshot?.subSessionRunning === SUB_SESSION_UNLIMITED ? lastRunningNumber : SUB_SESSION_UNLIMITED);
+    void saveSubSessionRunning(on ? draft ?? lastRunningNumber : SUB_SESSION_UNLIMITED);
   });
   for (const field of BUDGET_FIELDS) {
     const input = el<HTMLInputElement>(field.id);
