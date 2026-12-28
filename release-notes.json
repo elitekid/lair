@@ -38,8 +38,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "API 키·MCP 비밀 값·원격 접속 설정 같은 저장 파일을 읽지 못했을 때 빈 내용으로 덮어쓰지 않고, 어느 파일인지 알려 준 뒤 저장을 멈춥니다.",
-        "en": "When Lair can't read a saved file such as API keys, MCP secrets or remote access settings, it no longer overwrites it with empty data. It stops saving and tells you which file."
+        "ko": "API 키·비밀 값·원격 접속 설정·테마·브라우저 탭과 북마크 같은 저장 파일이 손상되었거나 읽히지 않을 때 빈 내용으로 덮어쓰거나 지우지 않고, 어느 파일인지 알려 준 뒤 저장을 멈춥니다.",
+        "en": "When a saved file such as API keys, secrets, remote access settings, themes or browser tabs and bookmarks is damaged or can't be read, Lair no longer overwrites or deletes it. It stops saving and tells you which file."
       }
     ]
   },

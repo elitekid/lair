@@ -9,6 +9,7 @@ import type { RestoreLeftover } from '../shared/contracts';
 import { WireError, isWireText, wire, wireKo, type WireText } from '../shared/i18n/wire';
 import { logLine } from './app-log';
 import { wireReason } from './wire-reason';
+import { readStoredText, StoredFileUnreadableError } from './stored-file';
 import { digestRecords } from './record-digest';
 import { STORE_VERSION } from './store';
 import { MANIFEST_LIMIT, readManifestObject, UPDATE_JOB_ID, checkArchiveFile, upgradeBackupFolder, upgradeBackupName } from './backup';
@@ -220,7 +221,14 @@ export async function findJobUpgradeBackup(dataDirectory: string, jobId: string,
 export async function writeRestorePlan(dataDirectory: string, backup: string, preRestore: string, id: string = randomUUID(), backupFingerprint?: string): Promise<void> {
   const plan: Plan = { version: 1, id, backup, backupFingerprint, preRestore, createdAt: new Date().toISOString(), phase: 'planned' };
   const handle = await open(join(dataDirectory, PLAN), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-  try { await handle.writeFile(JSON.stringify(plan)); await handle.sync(); } finally { await handle.close(); }
+  try { await handle.writeFile(JSON.stringify(plan)); await handle.sync(); }
+  catch (error) {
+    // This call created the file. A cut-off plan would otherwise stay and block every later restore.
+    await handle.close().catch(() => undefined);
+    await unlink(join(dataDirectory, PLAN)).catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
 }
 
 /** Remove the plan after restart failure to prevent unintended restore on the next launch. */
@@ -233,7 +241,20 @@ export async function removePlannedRestorePlan(dataDirectory: string): Promise<v
   let plan: Plan;
   try { plan = JSON.parse(await readFile(join(dataDirectory, PLAN), 'utf8')) as Plan; }
   catch { return; }
-  if (plan.phase === 'planned') await removeRestorePlan(dataDirectory);
+  if (isPlan(plan) && plan.phase === 'planned') await removeRestorePlan(dataDirectory);
+}
+
+/** Only a plan this version understands may be applied or deleted. */
+function isPlan(value: unknown): value is Plan {
+  const plan = value as Partial<Plan> | null;
+  return typeof plan === 'object' && plan !== null && plan.version === 1
+    && (plan.phase === 'planned' || (plan.phase === 'swapping' && typeof plan.oldFolder === 'string'));
+}
+
+/** A swap creates .restore-old-* before it moves any record. Without that folder no swap can be half done. */
+async function mayBeMidSwap(dataDirectory: string): Promise<boolean> {
+  try { return (await readdir(dataDirectory)).some(name => LEFTOVER.exec(name)?.[1] === 'old'); }
+  catch { return true; }
 }
 
 async function savePlan(dataDirectory: string, plan: Plan): Promise<void> {
@@ -313,10 +334,25 @@ function applied(ok: boolean, outcome: RestoreOutcome, text: WireText, id?: stri
 }
 export async function applyRestorePlan(dataDirectory: string): Promise<RestoreApplyResult | null> {
   let plan: Plan;
-  try { plan = JSON.parse(await readFile(join(dataDirectory, PLAN), 'utf8')) as Plan; }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    await removeRestorePlan(dataDirectory);
+  let cutOff = false;
+  try {
+    const path = join(dataDirectory, PLAN);
+    const text = readStoredText(path);
+    if (text === undefined) return null;
+    let value: unknown;
+    try { value = JSON.parse(text) as unknown; }
+    catch {
+      cutOff = true;
+      throw new StoredFileUnreadableError(path);
+    }
+    if (!isPlan(value)) throw new StoredFileUnreadableError(path);
+    plan = value;
+  } catch (error) {
+    // Keep the plan. savePlan replaces a swapping plan atomically, so cut-off text is never a swap in progress.
+    // 'stuck' stops the server from starting, so report it only when records may be half moved.
+    if (!cutOff && await mayBeMidSwap(dataDirectory)) {
+      return applied(false, 'stuck', wire('wireRecords.restore.result.interruptedStuck', { folder: '.restore-old-*', ...wireReason(error) }));
+    }
     return applied(false, 'rolled-back', wire('wireRecords.restore.result.planUnreadable'));
   }
   const finish = (result: RestoreApplyResult): RestoreApplyResult => {

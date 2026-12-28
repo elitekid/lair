@@ -8,6 +8,7 @@ import { constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { buildKnownHostsLine, isValidSshHost, isValidSshPort, parseSshPublicKey, type SshPublicKey } from '../../remote/ssh-route';
 import { CAPABILITY_INSTALL_TIMEOUT_MS, type ElevateRunner } from './elevate';
+import { readStoredText } from '../../backend/stored-file';
 
 export type SshToolName = 'ssh' | 'ssh-keygen' | 'ssh-keyscan';
 export type SshToolLookup = { found: true; path: string } | { found: false; code: 'missing' };
@@ -128,9 +129,17 @@ export async function addKnownHost(options: { dataDirectory: string; host: strin
   const path = appKnownHostsPath(options.dataDirectory);
   try {
     await ensureDirectory(options.dataDirectory);
-    let existing = '';
-    try { existing = await readFile(path, 'utf8'); } catch { /* Empty on first use. */ }
-    const kept = existing.split(/\r?\n/).filter(text => text.trim() && !text.trim().split(/\s+/)[0]?.split(',').includes(pattern));
+    // Empty only on first use. Any other read failure fails here so other hosts' trust records are not replaced.
+    const existing = readStoredText(path) ?? '';
+    const kept = existing.split(/\r?\n/).flatMap(text => {
+      if (!text.trim()) return [];
+      const [names = '', ...rest] = text.trim().split(/\s+/);
+      const aliases = names.split(',');
+      if (!aliases.includes(pattern)) return [text];
+      // Keep the trust of plain alias names sharing the line. Lines with wildcard or negated names are dropped as a whole.
+      const others = aliases.filter(name => name !== pattern);
+      return others.length && !others.some(name => /[*?!]/.test(name)) ? [[others.join(','), ...rest].join(' ')] : [];
+    });
     kept.push(line);
     const temp = `${path}.tmp`;
     await writeFile(temp, `${kept.join('\n')}\n`, { mode: 0o600 });

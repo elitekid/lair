@@ -1,6 +1,7 @@
 import { WireError, wire } from '../../shared/i18n/wire';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
 import type { PreviewConsoleEntry, PreviewTab } from '../../shared/preview-tab';
 import { redactPasswordQuery } from './net-redact';
 import { createActiveTabs, readActive } from './tab-active';
@@ -45,25 +46,46 @@ export interface TabFile {
   dispose(): void;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isIndex = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+/** A missing list is empty. An entry that reading would filter out means the file is damaged. */
+const isIntactList = (value: unknown, valid: (entry: unknown) => boolean): boolean => value === undefined || (Array.isArray(value) && value.every(valid));
+
 export function createTabFile(deps: { filePath: string; log(message: string): void }): TabFile {
   const store = new Map<string, ProjectRecord>();
   let saveTimer: NodeJS.Timeout | null = null;
   let disposed = false;
+  /** The existing file is unreadable or damaged. Never replace it during this run. */
+  let broken = false;
   try {
-    const raw = JSON.parse(readFileSync(deps.filePath, 'utf8')) as { projects?: Record<string, { recent?: unknown; tabs?: unknown; pins?: unknown; active?: unknown }> };
-    for (const [key, value] of Object.entries(raw.projects ?? {})) {
-      const list = (item: unknown) => Array.isArray(item) ? item.filter((entry): entry is string => typeof entry === 'string') : [];
-      const item: ProjectRecord = { recent: list(value?.recent).slice(0, RECENT_LIMIT), tabs: list(value?.tabs) };
-      if (Array.isArray(value?.pins)) item.pins = value.pins.filter((index): index is number => Number.isInteger(index) && index >= 0);
-      const active = readActive(value?.active);
-      if (active !== undefined) item.active = active;
-      store.set(key, item);
+    const stored = readStoredJson(deps.filePath);
+    if (stored !== undefined) {
+      const raw = stored as { version?: unknown; projects?: unknown } | null;
+      const projects = raw?.projects;
+      let intact = raw?.version === 1 && isObject(projects);
+      for (const [key, value] of Object.entries(isObject(projects) ? projects : {})) {
+        const saved: Record<string, unknown> = isObject(value) ? value : {};
+        if (!isObject(value) || !isIntactList(saved.recent, isText) || !isIntactList(saved.tabs, isText) || !isIntactList(saved.pins, isIndex)) intact = false;
+        const list = (item: unknown) => Array.isArray(item) ? item.filter(isText) : [];
+        const item: ProjectRecord = { recent: list(saved.recent).slice(0, RECENT_LIMIT), tabs: list(saved.tabs) };
+        if (Array.isArray(saved.pins)) item.pins = saved.pins.filter(isIndex);
+        const active = readActive(saved.active);
+        if (active !== undefined) item.active = active;
+        store.set(key, item);
+      }
+      if (!intact) {
+        broken = true;
+        deps.log(new StoredFileUnreadableError(deps.filePath).message);
+      }
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') deps.log(`미리보기 브라우저 저장 파일을 읽지 못해 빈 값으로 시작해 · ${(error as Error)?.message ?? error}`);
+    broken = true;
+    deps.log(`미리보기 브라우저 저장 파일을 읽지 못해 원본을 지키려고 저장하지 않아 · ${(error as Error)?.message ?? error}`);
   }
   function writeNow(): boolean {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (broken) return false;
     try {
       mkdirSync(dirname(deps.filePath), { recursive: true, mode: 0o700 });
       const projects: Record<string, ProjectRecord> = {};

@@ -108,10 +108,11 @@ export function createLibraryMethods(deps: {
       const removed = await historyStore.remove(scopeKey(projectKey), projectKey, target);
       // Remove recent URLs missing from history after deletion, clearing all for a full deletion. Both stores must save successfully.
       const everything = !('ids' in target) && target.range === 'all' && target.who === 'all';
-      const pruned = pruneRecent(projectKey, everything ? () => false : url => removed.has(url));
-      // Notify removal once regardless of outcome because recent URLs may change even if history deletion fails.
+      // A failed deletion leaves the history incomplete, so recent URLs are not pruned against it.
+      const pruned = removed.ok && pruneRecent(projectKey, everything ? () => false : url => removed.has(url));
+      // Notify removal once regardless of outcome because history in memory may change even if deletion fails.
       if (!isDisposed()) send('lair:browser-history-changed', { projectKey, kind: 'remove' });
-      return removed.ok && pruned ? { ok: true, removed: removed.removed } : { ok: false, reason: 'failed' };
+      return pruned ? { ok: true, removed: removed.removed } : { ok: false, reason: 'failed' };
     },
     historySuggest: (projectKey, text) => historyStore.suggest(scopeKey(projectKey), projectKey, text),
     async bookmarks(projectKey) { return bookmarkStore.list(scopeKey(projectKey), projectKey); },

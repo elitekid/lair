@@ -17,7 +17,7 @@ import {
 import type { RemoteCloudflareCode, RemoteCloudflareMode } from '../../remote/shared';
 import { safeStorage } from '../secure-storage';
 import { cloudflareDirOf, cloudflareHomeOf, netFetch, runCloudflared, type HttpFetch } from './cloudflared-bin';
-import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
+import { readStoredJson, readStoredText, StoredFileUnreadableError } from '../../backend/stored-file';
 
 export interface Outcome { ok: boolean; code: RemoteCloudflareCode | null }
 
@@ -206,19 +206,31 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
     return false;
   }
 
+  /** 'missing' only when there is no file. A read failure throws so no caller replaces or deletes the certificate. */
   async function readCert(): Promise<OriginCert | 'missing' | null> {
-    let text: string;
-    try { text = await readFile(certPath, 'utf8'); } catch { return 'missing'; }
-    return parseOriginCert(text);
+    const text = readStoredText(certPath);
+    return text === undefined ? 'missing' : parseOriginCert(text);
   }
 
-  async function refreshCert(): Promise<void> {
-    const cert = await readCert();
-    certState = cert === 'missing' ? 'none' : cert ? 'ok' : 'invalid';
+  /** Return false when the certificate file could not be read. */
+  async function refreshCert(): Promise<boolean> {
+    try {
+      const cert = await readCert();
+      certState = cert === 'missing' ? 'none' : cert ? 'ok' : 'invalid';
+      return true;
+    } catch {
+      certState = 'invalid';
+      return false;
+    }
   }
 
+  /** False only when there is no file. Other failures throw. */
   async function exists(path: string): Promise<boolean> {
-    try { await stat(path); return true; } catch { return false; }
+    try { await stat(path); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
   }
 
   // ---- Management API ----
@@ -360,8 +372,10 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
     const stale = (): boolean => closed || attempt !== attemptSeq;
     const stopped = (): Outcome => fail(closed ? 'busy' : 'login-cancelled');
     {
-      await refreshCert();
+      const readable = await refreshCert();
       if (stale()) return stopped();
+      // A new login would replace a certificate that exists but cannot be read.
+      if (!readable) return fail('login-failed');
       if (certState === 'ok' && !fresh) return ok(); // Skip an existing login unless fresh requests a new one while retaining the old certificate.
       await ensureDirs();
       if (stale()) return stopped();
@@ -510,9 +524,10 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
         if (created.exitCode !== 0) { await removeQuiet(pendingFile); return fail(created.aborted ? 'failed' : classifyCloudflaredFailure(created.stderr, 'create')); }
         let tunnelId = parseCreateId(created.stdout);
         if (!tunnelId) {
-          try { tunnelId = parseCredentialsTunnelId(await readFile(pendingFile, 'utf8')); } catch { tunnelId = null; }
+          try { tunnelId = parseCredentialsTunnelId(readStoredText(pendingFile) ?? ''); } catch { tunnelId = null; }
         }
-        if (!tunnelId) { await removeQuiet(pendingFile); return fail('create-failed'); }
+        // cloudflared reported success, so this file may hold the only credentials of the new tunnel. Keep it.
+        if (!tunnelId) return fail('create-failed');
         // Save the UUID immediately so deletion remains possible after interruption. Record the temporary credentials filename for recovery on retry.
         // The tunnel already exists even if saving fails. Keep the temporary file and in-memory state for retry or deletion.
         if (!(await remember({ ...state, mode: 'named', accountId: cert.accountId, zoneId: cert.zoneId, zone, tunnelId, tunnelName: input.subdomain, hostname,
@@ -670,7 +685,7 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
       return token.ok && state.tunnelId ? { ok: true, mode: 'token', token: token.token, tunnelId: state.tunnelId } : { ok: false, code: token.ok ? 'token-invalid' : token.code };
     }
     if (state.mode !== 'named' || !state.tunnelId || state.stage !== 'routed' || state.pending === 'dns-cleanup-failed') return { ok: false, code: 'failed' };
-    if (!(await exists(credentialsPath(state.tunnelId)))) return { ok: false, code: 'failed' };
+    if (!(await exists(credentialsPath(state.tunnelId)).catch(() => false))) return { ok: false, code: 'failed' };
     if (!(await writeConfig(externalPort))) return { ok: false, code: 'failed' };
     return { ok: true, mode: 'named', configPath, tunnelId: state.tunnelId };
   }
@@ -687,7 +702,8 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
         state = emptyCloudflareState();
         log(error instanceof Error ? error.message : String(error));
       }
-      tokenSaved = await exists(tokenPath);
+      // A token file that cannot be checked counts as saved, so token mode is not cleared.
+      tokenSaved = await exists(tokenPath).catch(() => true);
       if (state.mode === 'token' && !tokenSaved) state = { ...state, mode: null, tunnelId: null, tunnelName: null, hostname: null, stage: 'none' };
       await refreshCert();
       // Remove temporary login directories left by the previous run.

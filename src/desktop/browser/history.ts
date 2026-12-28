@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { StoredFileUnreadableError } from '../../backend/stored-file';
 import { redactUrlQuery } from './net-redact';
 import { PREVIEW_HISTORY_PAGE_LIMIT, PREVIEW_HISTORY_ROW_LIMIT } from '../../shared/preview-tab';
 import type { PreviewHistoryChange, PreviewHistoryDeleteTarget, PreviewHistoryEntry, PreviewHistoryPage, PreviewHistoryQuery, PreviewHistorySuggestion } from '../../shared/preview-tab';
@@ -10,7 +11,7 @@ import type { PreviewHistoryChange, PreviewHistoryDeleteTarget, PreviewHistoryEn
  * Browsing history.
  * Lazily read one file per project storage scope asynchronously. Write synchronously, batching appends for 500 ms and renaming temporary files for rewrites.
  * Queue changes during loading and replay them in arrival order.
- * Keep broken scopes in memory only to protect existing unreadable files.
+ * Keep broken scopes in memory only to protect existing unreadable or damaged files.
  */
 
 const VERSION = 1;
@@ -77,7 +78,7 @@ interface ScopeState {
   /** A valid file with a metadata line exists. */
   fileReady: boolean;
   needRewrite: boolean;
-  /** Existing file could not be read. Keep this scope in memory only. */
+  /** Existing file is unreadable or damaged. Keep this scope in memory only. */
   broken: boolean;
   queue: Array<() => void>;
 }
@@ -221,7 +222,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
   function persist(state: ScopeState): boolean {
     if (state.status !== 'loaded') return true;
     if (state.broken) {
-      // Preserve unreadable originals. Keep new lines in memory and clear the buffer to prevent accumulation.
+      // Preserve unreadable or damaged originals. Keep new lines in memory and clear the buffer to prevent accumulation.
       state.buffer = [];
       state.needRewrite = false;
       return true;
@@ -237,6 +238,8 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
       return true;
     } catch (error) {
       deps.log(`방문 기록을 덧붙이지 못했어 · ${(error as Error)?.message ?? error}`);
+      // A failed append may leave part of a line. Appending after it would damage the middle of the file.
+      state.needRewrite = true;
       return false;
     }
   }
@@ -289,62 +292,78 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
     scheduleFlush();
   }
 
-  /** Load into memory. Null text means missing when healthy or unreadable when broken. */
-  function parse(state: ScopeState, text: string | null): void {
+  /** Load into memory. Null text means missing or unreadable. Return true when the file is damaged, not merely due for cleanup. */
+  function parse(state: ScopeState, text: string | null): boolean {
     state.rows = [];
     state.fileLines = 0;
     state.fileReady = false;
     state.needRewrite = false;
-    if (text) {
+    let damaged = false;
+    if (text !== null) {
       const cutoff = now() - EXPIRE_MS;
       const byId = new Map<string, Row>();
       let header = false;
-      let damaged = !text.endsWith('\n');
+      /** The file is sound but should be rewritten. */
+      let stale = !text.endsWith('\n');
       let count = 0;
-      for (const line of text.split('\n')) {
+      const lines = text.split('\n');
+      for (const [index, line] of lines.entries()) {
         if (!line) continue;
         let value: Record<string, unknown> | null = null;
-        try { value = JSON.parse(line) as Record<string, unknown> | null; } catch { damaged = true; continue; }
+        try { value = JSON.parse(line) as Record<string, unknown> | null; } catch {
+          // An interrupted append can only cut the final line, which then has no line end. The header is never appended.
+          if (!header || index !== lines.length - 1) damaged = true;
+          continue;
+        }
         if (!value || typeof value !== 'object') { damaged = true; continue; }
         if (!header) {
-          // Skip and rewrite unrecognized files whose first line lacks this scope's metadata.
+          // The first line must be this scope's metadata.
           if (value.k === 'm' && value.v === VERSION && value.scope === state.scope) { header = true; continue; }
           break;
         }
         count++;
         if (value.k === 'v') {
           const { id, url, title, at, who, sid } = value;
+          // Masking can lengthen an accepted URL past the limit. Drop that row as cleanup.
+          if (typeof url === 'string' && url.length > URL_LIMIT) { stale = true; continue; }
           const origin = typeof url === 'string' ? originIfKeepable(url) : null;
           if (typeof id !== 'string' || origin === null || typeof url !== 'string' || typeof title !== 'string' || typeof at !== 'number' || !Number.isFinite(at)
             || (who !== 'user' && who !== 'agent') || byId.has(id)) { damaged = true; continue; }
-          if (at < cutoff) { damaged = true; continue; }
+          if (at < cutoff) { stale = true; continue; }
           const row: Row = { id, url: redactUrlQuery(url), title: clipTitle(title), at, who, origin };
-          if (row.url !== url || row.title !== title) damaged = true;
+          if (row.url !== url || row.title !== title) stale = true;
           if (typeof sid === 'string') row.sid = sid;
           byId.set(id, row);
           state.rows.push(row);
         } else if (value.k === 't') {
-          const row = typeof value.id === 'string' ? byId.get(value.id) : undefined;
-          if (row && typeof value.title === 'string') {
+          if (typeof value.id !== 'string' || typeof value.title !== 'string') { damaged = true; continue; }
+          // The row may be gone through expiry, so an unmatched title is not damage.
+          const row = byId.get(value.id);
+          if (row) {
             row.title = clipTitle(value.title);
-            if (row.title !== value.title) damaged = true;
+            if (row.title !== value.title) stale = true;
           }
         } else damaged = true;
       }
+      if (!header) damaged = true;
       state.fileReady = header;
       state.fileLines = header ? count : 0;
-      state.needRewrite = !header || damaged || state.fileLines > state.rows.length * 2;
+      state.needRewrite = stale || state.fileLines > state.rows.length * 2;
     }
     state.bytes = state.rows.reduce((sum, row) => sum + rowBytes(row), 0);
     rebuildIndex(state);
     enforceLimits(state);
+    return damaged;
   }
 
   /** Install loaded data and apply queued changes in order. */
-  function finishLoad(state: ScopeState, text: string | null, broken = false): void {
-    parse(state, text);
-    state.broken = broken;
-    if (broken) state.needRewrite = false;
+  function finishLoad(state: ScopeState, text: string | null, unreadable = false): void {
+    const damaged = parse(state, text);
+    state.broken = unreadable || damaged;
+    if (state.broken) {
+      state.needRewrite = false;
+      deps.log(new StoredFileUnreadableError(state.file).message);
+    }
     state.status = 'loaded';
     const queue = state.queue;
     state.queue = [];

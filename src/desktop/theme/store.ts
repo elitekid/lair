@@ -17,7 +17,7 @@ import { type PathReader, checkIconSource, ICON_PACK_VERSION, isIconLicense, isI
 import type { ThemePackageTheme } from '../../logic/theme-package';
 import { decodeSceneBundle, sceneExtension } from '../../logic/theme-scene';
 import { checkBackgroundFields, checkThemePatch, cleanThemeName, isFontId, isThemeId, parseThemeFile, parseThemeState, themeImportName, themeToken } from '../../logic/theme-values';
-import { dirBytes, fileBytes, historyList, historyRevisions, listNames, pathBytes, readBytesIfExists, readJson, removeQuiet, removeUnused, writeBytes, writeJson } from './files';
+import { dirBytes, fileBytes, historyList, historyRevisions, listNames, pathBytes, readBytesIfExists, readJson, removeQuiet, removeUnused, reportUnreadable, writeBytes, writeJson } from './files';
 import type { FontImportResult } from './font-import';
 import type { IconImportResult, ImportedIcon } from './icon-import';
 import type { ProcessedImage } from './image';
@@ -86,7 +86,8 @@ type Attached = { video?: PreparedThemeVideo; expectActive?: string | null };
 export interface StagedThemeImport { theme: ThemePackageTheme; directory: string; checkedDirectories?: CheckedDirectories }
 export type ThemeExportSnapshot = { ok: true; theme: ThemeFile; paths: string[] } | ThemePackageFailure;
 type Edit = { next: ThemeFile; extra: Partial<ThemeResult> } | ThemeResult;
-type Loaded<T> = { status: ThemeStoreStatus; value: T; warnings: string[] };
+/** lossy marks a theme that can be shown but must not be rewritten or used to clean up files. */
+type Loaded<T> = { status: ThemeStoreStatus; value: T; warnings: string[]; lossy?: boolean };
 
 const emptyState = (): ThemeState => ({ formatVersion: THEME_FORMAT_VERSION, active: null, order: [] });
 /** Use viewer.active if null or listed, otherwise the host's active theme. Scope the web viewer to this call. */
@@ -159,15 +160,24 @@ export function createThemeStore(deps: ThemeStoreDeps) {
   async function loadState(): Promise<Loaded<ThemeState>> {
     const read = await readJson(statePath);
     if (read.status === 'missing') return { status: 'ok', value: emptyState(), warnings: [] };
-    if (read.status === 'failed') return { status: 'load-failed', value: emptyState(), warnings: [] };
+    if (read.status === 'failed') { reportUnreadable(statePath); return { status: 'load-failed', value: emptyState(), warnings: [] }; }
     const parsed = parseThemeState(read.raw);
-    return parsed.status === 'ok' ? { status: 'ok', value: parsed.value, warnings: parsed.warnings } : { status: parsed.status, value: emptyState(), warnings: [] };
+    if (parsed.status !== 'ok') { reportUnreadable(statePath); return { status: parsed.status, value: emptyState(), warnings: [] }; }
+    // Keep the readable list for display. The status blocks every write.
+    if (parsed.lossy) { reportUnreadable(statePath); return { status: 'load-failed', value: parsed.value, warnings: parsed.warnings }; }
+    return { status: 'ok', value: parsed.value, warnings: parsed.warnings };
   }
   async function loadTheme(id: string): Promise<Loaded<ThemeFile | null>> {
-    const read = await readJson(join(dirOf(id), 'theme.json'));
-    if (read.status !== 'ok') return { status: 'load-failed', value: null, warnings: [] };
+    const path = join(dirOf(id), 'theme.json');
+    const read = await readJson(path);
+    if (read.status !== 'ok') {
+      if (read.status === 'failed') reportUnreadable(path);
+      return { status: 'load-failed', value: null, warnings: [] };
+    }
     const parsed = parseThemeFile(read.raw, id, requireAssets().colors, requireAssets().sceneProblem);
-    return parsed.status === 'ok' ? { status: 'ok', value: parsed.value, warnings: parsed.warnings } : { status: parsed.status, value: null, warnings: [] };
+    if (parsed.status !== 'ok') { reportUnreadable(path); return { status: parsed.status, value: null, warnings: [] }; }
+    if (parsed.lossy) reportUnreadable(path);
+    return { status: 'ok', value: parsed.value, warnings: parsed.warnings, lossy: !!parsed.lossy };
   }
   const historyDir = (id: string): string => join(dirOf(id), 'history');
   /**
@@ -184,7 +194,12 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     const file = join(historyDir(id), `${revision}.json`);
     const read = await readJson(file);
     const parsed = read.status === 'ok' ? parseThemeFile(read.raw, id, requireAssets().colors, requireAssets().sceneProblem) : null;
-    if (parsed?.status !== 'ok') { historyInfos.delete(historyKey(id, revision)); return null; }
+    // Lost values do not change which files a revision references. Lost file references make the revision unreadable here.
+    if (parsed?.status !== 'ok' || parsed.lossy === 'files') {
+      if (read.status !== 'missing') reportUnreadable(file);
+      historyInfos.delete(historyKey(id, revision));
+      return null;
+    }
     const info = { paths: assetPaths(parsed.value), bytes: await fileBytes(file) };
     historyInfos.set(historyKey(id, revision), info);
     return info;
@@ -193,13 +208,14 @@ export function createThemeStore(deps: ThemeStoreDeps) {
   /**
    * Keep only assets referenced by current or historical revisions. Compare relative paths for images, fonts, notices and icon packs together.
    * Skip all deletion if the history list or any revision is unreadable, since recovery may need unknown references.
+   * The same applies when the current theme was only partly read.
    */
   async function gc(id: string): Promise<void> {
     entries.delete(id);
     const revisions = await historyList(historyDir(id));
-    const current = (await loadTheme(id)).value;
-    if (revisions === null || !current) return;
-    const keep = assetPaths(current);
+    const current = await loadTheme(id);
+    if (revisions === null || !current.value || current.lossy) return;
+    const keep = assetPaths(current.value);
     for (const revision of revisions) {
       const info = await historyInfo(id, revision);
       if (!info) return;
@@ -210,9 +226,9 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     const prefix = `${dirOf(id)}${sep}`;
     for (const key of sizeMemo.keys()) if (key.startsWith(prefix) && !keep.has(key.slice(prefix.length).split(sep).join('/'))) sizeMemo.delete(key);
   }
-  async function allThemes(state: ThemeState): Promise<Array<{ id: string; theme: ThemeFile }>> {
-    const out: Array<{ id: string; theme: ThemeFile }> = [];
-    for (const id of state.order) { const loaded = await loadTheme(id); if (loaded.value) out.push({ id, theme: loaded.value }); }
+  async function allThemes(state: ThemeState): Promise<Array<{ id: string; theme: ThemeFile; lossy?: boolean }>> {
+    const out: Array<{ id: string; theme: ThemeFile; lossy?: boolean }> = [];
+    for (const id of state.order) { const loaded = await loadTheme(id); if (loaded.value) out.push({ id, theme: loaded.value, lossy: loaded.lossy }); }
     return out;
   }
 
@@ -771,9 +787,14 @@ export function createThemeStore(deps: ThemeStoreDeps) {
   async function loadIconEntries(base: ThemeFile, reader: PathReader): Promise<IconEntries | null> {
     const out: IconEntries = new Map();
     if (!base.icons) return out;
-    const read = await readJson(join(dirOf(base.id), 'icons', base.icons.file));
+    const path = join(dirOf(base.id), 'icons', base.icons.file);
+    const read = await readJson(path);
     const checked = read.status === 'ok' ? readIconPack(read.raw, reader) : null;
-    if (!checked) return null;
+    // Rewriting a pack with skipped icons would lose them.
+    if (!checked || checked.dropped > 0) {
+      if (read.status !== 'missing') reportUnreadable(path);
+      return null;
+    }
     for (const [name, icon] of Object.entries(checked.pack.icons)) out.set(name, { icon: { vb: icon.vb, root: icon.root, els: icon.els }, source: checked.pack.sources[icon.src] });
     return out;
   }
@@ -973,7 +994,7 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     madeFiles = [];
     if (owner === '1') {
       const loaded = await loadTheme(id!);
-      if (!loaded.value) return { ok: false, code: loaded.status === 'ok' ? 'load-failed' : loaded.status };
+      if (!loaded.value || loaded.lossy) return { ok: false, code: loaded.status === 'ok' ? 'load-failed' : loaded.status };
       base = await settleNotices(loaded.value);
     } else if (owner === '4') {
       base = blank(freshId(state), freeName((await allThemes(state)).map(item => item.theme.name)), 0);
@@ -1010,13 +1031,20 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     const id = view ? view.active : state.active;
     if (!id) return { ok: false, code: 'nothing-to-undo' };
     const base = await loadTheme(id);
-    if (!base.value) return { ok: false, code: base.status === 'ok' ? 'load-failed' : base.status };
-    const [latest] = await historyRevisions(historyDir(id));
+    if (!base.value || base.lossy) return { ok: false, code: base.status === 'ok' ? 'load-failed' : base.status };
+    const revisions = await historyList(historyDir(id));
+    if (revisions === null) return { ok: false, code: 'load-failed' };
+    const [latest] = revisions;
     if (storeUndo[Number(latest !== undefined) * 2] === '0') return { ok: false, code: 'nothing-to-undo' };
-    const read = await readJson(join(historyDir(id), `${latest}.json`));
+    const latestPath = join(historyDir(id), `${latest}.json`);
+    const read = await readJson(latestPath);
     const parsed = read.status === 'ok' ? parseThemeFile(read.raw, id, requireAssets().colors, requireAssets().sceneProblem) : null;
-    const previous = parsed?.status === 'ok' ? parsed.value : undefined;
-    if (storeUndo[2 + Number(!!previous)] !== '2') return { ok: false, code: 'load-failed' };
+    // Restoring rewrites theme.json and removes this entry, so a partly read one cannot be used.
+    const previous = parsed?.status === 'ok' && !parsed.lossy ? parsed.value : undefined;
+    if (storeUndo[2 + Number(!!previous)] !== '2') {
+      if (read.status !== 'missing') reportUnreadable(latestPath);
+      return { ok: false, code: 'load-failed' };
+    }
     entries.delete(id);
     const next = touch(base.value, { name: base.value.name, values: previous!.values, light: previous!.light, dark: previous!.dark, backgrounds: previous!.backgrounds, fonts: previous!.fonts });
     // Restore imported icons from history or clear them if absent.
@@ -1094,8 +1122,9 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     if (storeName[Number(!!clean) * 2] === '2') return { ok: false, code: 'bad-name' };
     const all = await allThemes(state);
     if (storeName[2 + Number(all.some(item => item.id !== req.themeId && lower(item.theme.name) === lower(clean!)))] === '3') return { ok: false, code: 'name-taken' };
-    const base = all.find(item => item.id === req.themeId)?.theme;
-    if (!base) return { ok: false, code: 'load-failed' };
+    const found = all.find(item => item.id === req.themeId);
+    if (!found || found.lossy) return { ok: false, code: 'load-failed' };
+    const base = found.theme;
     entries.delete(base.id);
     const next = touch(base, { name: clean! });
     await writeJson(join(dirOf(base.id), 'theme.json'), next);
@@ -1135,11 +1164,13 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     const tg = await targets.load();
     const tInfo = await targets.info();
     const empty = { deviceId, ...(deps.effectsDisabled ? { effectsDisabled: true as const } : {}), warnings: [...state.warnings, ...tg.warnings], targets: tg.file, targetsHistoryCount: tInfo.historyCount, targetsBytes: tInfo.bytes };
-    if (state.status !== 'ok') return { ...empty, status: state.status, active: null, themes: [], current: null, historyCount: 0 };
+    // A partly read state.json still lists the themes it could read, so keep showing them.
+    if (state.status !== 'ok' && !state.value.order.length) return { ...empty, status: state.status, active: null, themes: [], current: null, historyCount: 0 };
     const shown = state.value.active;
     const themes: ThemeListEntry[] = [];
     let current: ThemeFile | null = null;
-    let status: ThemeStoreStatus = tg.status;
+    const listStatus: ThemeStoreStatus = state.status === 'ok' ? tg.status : state.status;
+    let status: ThemeStoreStatus = listStatus;
     const warnings = [...empty.warnings];
     for (const id of state.value.order) {
       const known = entries.get(id);
@@ -1153,7 +1184,7 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     }
     const historyCount = current ? (await historyRevisions(historyDir(current.id))).length : 0;
     const snapshot: ThemeSnapshot = { ...empty, warnings, status, active: shown, themes, current, historyCount };
-    listOnly.set(snapshot, { status: tg.status, warnings: empty.warnings });
+    listOnly.set(snapshot, { status: listStatus, warnings: empty.warnings });
     return snapshot;
   }
   // Reuse the last viewer snapshot only while the host snapshot object and viewer's current theme both match.
@@ -1320,8 +1351,8 @@ export function createThemeStore(deps: ThemeStoreDeps) {
       if (!storeDirectories) return { ok: false, code: 'unknown-theme' };
       const destination = await checkDirectories(directory);
       const state = await loadState();
-      if (state.status !== 'ok') return { ok: false, code: state.status };
-      if (!state.value.order.includes(id)) return { ok: false, code: 'unknown-theme' };
+      // Export writes nothing to the store, so a theme listed by a partly read state.json can still be saved elsewhere.
+      if (!state.value.order.includes(id)) return { ok: false, code: state.status === 'ok' ? 'unknown-theme' : state.status };
       const themeDir = await checkDirectories(dirOf(id));
       let loaded: ReturnType<typeof parseThemeFile>;
       try {

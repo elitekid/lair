@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { DownloadItem } from 'electron';
+import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
 import { PREVIEW_DOWNLOAD_STATES, type PreviewDownloadAction, type PreviewDownloadControlResult, type PreviewDownloadEntry, type PreviewDownloadsChange, type PreviewDownloadState } from '../../shared/preview-tab';
 
 /**
@@ -90,21 +91,31 @@ export function createDownloadList(deps: DownloadListDeps): DownloadList {
   let dirty = false;
   let lastWriteError = '';
   let timer: NodeJS.Timeout | null = null;
+  /** The existing file is unreadable or damaged. Keep changes in memory and never replace it. */
+  let broken = false;
 
-  /** Read synchronously once on first use. Start empty for missing or corrupt data. */
+  /** Read synchronously once on first use. Start empty for missing files. Unreadable or damaged files also block writes. */
   function load(): void {
     if (loaded) return;
     loaded = true;
     try {
-      const raw = JSON.parse(readFileSync(deps.filePath, 'utf8')) as { version?: unknown; scopes?: unknown };
-      if (raw.version !== VERSION || !raw.scopes || typeof raw.scopes !== 'object') return;
-      for (const [scope, value] of Object.entries(raw.scopes as Record<string, { projectKey?: unknown; entries?: unknown } | null>)) {
-        if (!value || typeof value.projectKey !== 'string' || !Array.isArray(value.entries)) continue;
-        const entries = value.entries.map(readEntry).filter((entry): entry is PreviewDownloadEntry => entry !== null);
-        if (entries.length) scopes.set(scope, { projectKey: value.projectKey, entries });
+      const stored = readStoredJson(deps.filePath);
+      if (stored === undefined) return;
+      const raw = stored as { version?: unknown; scopes?: unknown } | null;
+      if (raw?.version !== VERSION || !raw.scopes || typeof raw.scopes !== 'object' || Array.isArray(raw.scopes)) {
+        broken = true;
+      } else {
+        for (const [scope, value] of Object.entries(raw.scopes as Record<string, { projectKey?: unknown; entries?: unknown } | null>)) {
+          if (!value || typeof value.projectKey !== 'string' || !Array.isArray(value.entries)) { broken = true; continue; }
+          const entries = value.entries.map(readEntry).filter((entry): entry is PreviewDownloadEntry => entry !== null);
+          if (entries.length !== value.entries.length) broken = true;
+          if (entries.length) scopes.set(scope, { projectKey: value.projectKey, entries });
+        }
       }
+      if (broken) deps.log(new StoredFileUnreadableError(deps.filePath).message);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') deps.log(`내려받기 목록을 읽지 못해 비어 있는 것으로 시작해 · ${(error as Error)?.message ?? error}`);
+      broken = true;
+      deps.log(`내려받기 목록을 읽지 못해 원본을 지키려고 저장하지 않아 · ${(error as Error)?.message ?? error}`);
     }
   }
 
@@ -116,7 +127,7 @@ export function createDownloadList(deps: DownloadListDeps): DownloadList {
     timer.unref();
   }
   function flush(): void {
-    if (!dirty) return;
+    if (!dirty || broken) return;
     try {
       const data: Record<string, ScopeRecord> = {};
       for (const [scope, record] of scopes) data[scope] = { projectKey: record.projectKey, entries: record.entries };
@@ -279,6 +290,8 @@ export function createDownloadList(deps: DownloadListDeps): DownloadList {
     async control(scope, id, action) {
       if (disposed) return { ok: false, reason: 'gone' };
       load();
+      // Removals cannot be saved over a damaged file, so refuse them.
+      if (broken && (action === 'remove' || action === 'clear-finished')) return { ok: false, reason: 'not-allowed' };
       if (action === 'clear-finished') {
         const ids = new Set((scopes.get(scope)?.entries ?? []).filter(entry => !entry.live).map(entry => entry.id));
         drop(scope, ids);
