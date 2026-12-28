@@ -1,174 +1,74 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "내장 브라우저에서 Google에 새로 로그인할 때 이메일을 넣자마자 거부되던 것을 고쳤습니다. Google 로그인 주소에서만 브라우저 이름에 Lair를 밝히고, 다른 사이트에는 이전과 같이 알립니다.",
-        "en": "Google no longer rejects a new sign-in in the built-in browser right after your email. Lair names itself only on Google's sign-in addresses; other sites see the same browser string as before."
-      },
-      {
-        "kind": "fixed",
-        "ko": "원격 접속이나 CI 대기처럼 조용히 오래 걸리는 명령을 앱이 5분쯤에 끊던 것을 없앴습니다. 언제 끝낼지는 명령을 실행한 AI의 제한 시간이 정합니다.",
-        "en": "Lair no longer stops quiet long-running commands, such as remote sessions or CI waits, after about five minutes. The time limit set by the AI decides."
-      },
-      {
-        "kind": "improved",
-        "ko": "'확인 필요'에는 승인·질문처럼 직접 해야 할 일과 멈춰 선 일만 올라옵니다. 실패한 명령과 AI가 처리하는 위임 실패는 끝난 목록에 남습니다.",
-        "en": "Needs attention now lists only what you have to act on, such as approvals, questions and paused work. Failed commands and delegations stay under Finished."
-      },
-      {
-        "kind": "improved",
-        "ko": "결과 카드에서 '확인 못 함' 줄을 없앴고, '남은 일'에는 직접 해야 할 일만 적도록 했습니다.",
-        "en": "Result cards no longer show Not checked lines, and Remaining is now limited to what you have to do yourself."
-      },
-      {
-        "kind": "improved",
-        "ko": "다른 대화의 명령·터미널이 같은 폴더에서 돌았다는 안내는 카드에서 빼고 '모두 보기' 단추 설명에 담았습니다.",
-        "en": "The note that another chat's command or terminal ran in the same folder moved off the result card into the Review all button's description."
-      },
-      {
-        "kind": "new",
-        "ko": "동시에 실행하는 하위 대화 수를 8에서 멈추지 않고 원하는 수로 직접 입력하거나 제한 없음으로 고를 수 있습니다.",
-        "en": "You can now type any number of sub-chats to run at once instead of stopping at 8, or choose no limit."
-      },
-      {
-        "kind": "new",
-        "ko": "Intel Mac(macOS 13 이상)용 설치 파일을 함께 냅니다. 앱 안 업데이트도 Intel용 파일을 받습니다.",
-        "en": "Lair now ships for Intel Macs (macOS 13 or later), and in-app updates download the Intel build."
-      },
-      {
-        "kind": "new",
-        "ko": "Linux x64·arm64용 AppImage와 rpm을 함께 냅니다. AppImage는 앱 안에서 새 버전으로 바꾸고, rpm은 받기 링크를 보여 줍니다.",
-        "en": "Lair now ships an AppImage and an rpm for Linux x64 and arm64. The AppImage updates inside the app; the rpm shows a download link."
-      },
-      {
-        "kind": "new",
-        "ko": "Windows on ARM(ARM64)용 설치 파일과 휴대용 파일을 함께 냅니다.",
-        "en": "Lair now has an installer and a portable package for Windows on ARM (ARM64)."
-      },
-      {
-        "kind": "fixed",
-        "ko": "앱이 갑자기 종료되거나 강제로 종료돼도 이미 도착한 위임 답변은 보존됩니다.",
-        "en": "Delegation answers that have already arrived are kept if the app crashes or is forced to quit."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답에 적힌 폴더 경로와 NOTES.md처럼 이름만 적은 파일도 눌러서 열 수 있습니다.",
-        "en": "Folder paths in replies, and files written by name only such as NOTES.md, now open with a click."
-      },
-      {
-        "kind": "fixed",
-        "ko": "다른 디스크로 옮기고 링크를 남긴 폴더 안의 파일도 답에서 눌러 열 수 있습니다.",
-        "en": "Files under a folder you moved and left as a link now open from a reply."
-      },
-      {
-        "kind": "improved",
-        "ko": "다른 도구의 Markdown·ZIP 기록을 보관함으로 가져올 때 앱이 멈칫하지 않고, 파일이 많으면 더 빨리 끝나며 메모리도 덜 씁니다.",
-        "en": "Importing Markdown and ZIP records into the archive no longer makes the app stutter. Large sets finish faster and use less memory."
-      },
-      {
-        "kind": "improved",
-        "ko": "'옮겨 오기'에서 다른 AI 도구의 작업 기록을 더 빨리 훑고 메모리를 덜 씁니다.",
-        "en": "Bringing work over from other AI tools now scans their history faster and uses less memory."
-      },
-      {
-        "kind": "fixed",
-        "ko": "내보내기 중에 앱을 끝내도 남은 복사가 끝나길 기다리지 않고 바로 종료합니다.",
-        "en": "Quitting during an export no longer waits for the rest of the copy."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows 에서도 macOS·Linux 처럼, 내보낼 첨부·보드 그림·테마 파일이 링크이면 가리키는 파일을 담지 않고 내보내기를 멈춥니다.",
-        "en": "Windows now matches macOS and Linux: export stops when an attachment, board picture or theme file is a link, instead of copying the file it points to."
-      },
-      {
-        "kind": "fixed",
-        "ko": "API 키·비밀 값·원격 접속 설정·테마·브라우저 탭과 북마크 같은 저장 파일이 손상되었거나 읽히지 않을 때 빈 내용으로 덮어쓰거나 지우지 않고, 어느 파일인지 알려 준 뒤 저장을 멈춥니다.",
-        "en": "Lair no longer overwrites or deletes saved files it can't read or finds damaged, such as API keys, remote access settings, themes, tabs and bookmarks. It stops saving them and names the file."
-      },
-      {
-        "kind": "fixed",
-        "ko": "'매번 묻기' 대화에서는 '앱 동작을 묻지 않고 하기'를 켰어도 앱 기능·브라우저(결제 포함)·MCP 도구를 다시 묻습니다. AI 가 '전체 허용'으로 올리거나 기록 백업을 복원하려 할 때는 늘 확인합니다.",
-        "en": "'Ask every time' chats now ask again for app actions, the browser (payments included) and MCP tools even with app action consent. Raising to 'Allow all' or restoring a backup always asks."
-      },
-      {
-        "kind": "fixed",
-        "ko": "알림 설정 파일을 잠시 읽지 못했을 때 저장이 다른 기기의 알림 등록을 지우던 문제를 고쳤습니다.",
-        "en": "A temporary failure to read the notification files no longer lets a save erase other devices’ notification registrations."
-      },
-      {
-        "kind": "fixed",
-        "ko": "등록 기기 파일이 있는지 확인하지 못했을 때 새 설치로 보고 기기 목록을 비우던 문제를 고쳤습니다.",
-        "en": "When Lair cannot check whether the paired-device file exists, it no longer treats that as a new install and empties the device list."
-      },
-      {
-        "kind": "fixed",
-        "ko": "기기 최근 접속 기록을 읽지 못한 뒤 저장해 지난 기록이 사라지던 문제를 고쳤습니다.",
-        "en": "Failing to read the last-seen records no longer causes them to be overwritten."
-      },
-      {
-        "kind": "fixed",
-        "ko": "서버판에서 원격 설정 파일을 읽지 못하면 기본값이나 일부만 남은 설정으로 덮어쓰던 문제를 고쳤습니다.",
-        "en": "The server edition no longer overwrites its remote settings when the file cannot be read."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Git에 커밋된 파일이 아주 많은 폴더에서 시작하는 쓰기 위임이, 시작 폴더가 작업 사본에 없다며 잘못 거절되던 문제를 고쳤습니다.",
-        "en": "A write delegation starting in a folder with a very large number of committed files is no longer wrongly refused as missing from the worker copy."
-      },
-      {
-        "kind": "fixed",
-        "ko": "엔진 실행 경로 설정 파일을 읽지 못한 상태에서 경로를 저장해도 다른 엔진의 경로가 지워지지 않습니다. 이때는 저장하지 않고 파일을 그대로 둡니다.",
-        "en": "Saving an engine path no longer erases the other engines' paths when the settings file could not be read. In that case nothing is saved and the file is left as is."
-      },
-      {
-        "kind": "improved",
-        "ko": "위임 설정의 '화면 작업' 역할을 없앴습니다. 화면 일은 그 대화가 직접 하고, 따로 떼려면 하위 대화를 만드세요. 그동안 숨겨졌던 화면 작업 대화는 보통 하위 대화로 다시 보입니다.",
-        "en": "The 'Screen work' delegation role is gone. A chat does screen work itself; make a sub-chat to keep it separate. Previously hidden screen work chats show up again as sub-chats."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답에 적힌 빈칸·괄호·한글 파일 이름, 문장 속 상대 경로, README 같은 한 단어도 파일이 있으면 눌러 열리고, 못 여는 경로는 이유를 보여 줍니다.",
-        "en": "File names with spaces or brackets, relative paths and words such as README in replies now open when they exist. A path that can't open shows why."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답의 폴더 링크로 연 목록에서 파일과 하위 폴더를 눌러 열 수 있습니다.",
-        "en": "Files and subfolders in a folder opened from a reply can now be clicked."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 영상을 틀 때 창 전체가 검게 깜빡일 수 있는 그래픽 처리 방식을 껐습니다.",
-        "en": "On Windows, turned off a video drawing method that can make the whole window flash black during playback."
-      },
-      {
-        "kind": "fixed",
-        "ko": "영상 탭에 다시 돌아오면 보던 위치에서 이어지고, 불러오지 못한 영상·소리를 지원하지 않는 형식이라고 안내하지 않습니다.",
-        "en": "A video tab now keeps your place when you return to it, and a video or audio file that failed to load is no longer reported as an unsupported format."
-      },
-      {
-        "kind": "fixed",
-        "ko": "다른 기기에서 컴퓨터의 파일을 골라 첨부할 때, SSH 키나 로그인 자료가 든 민감한 위치의 파일은 첨부하지 않습니다.",
-        "en": "Attaching a file picked on the host computer from another device now refuses sensitive locations such as SSH keys and login data."
-      },
-      {
-        "kind": "fixed",
-        "ko": "'원격에서 작업 폴더 밖 파일 보기'를 끄면, AI가 읽은 지시·규칙 파일과 자동 기억, 프로젝트 지시 파일 링크의 대상도 작업 폴더 밖에 있으면 다른 기기에서 열리지 않습니다.",
-        "en": "With remote viewing of outside files turned off, AI rule files, automatic memory and linked instruction files outside the work folder no longer open on other devices."
-      },
-      {
-        "kind": "fixed",
-        "ko": "작업 폴더의 이름 있는 파이프(FIFO)를 브라우저에 올리려 하면 앱이 답하지 않던 것을 고쳐, 바로 거절합니다.",
-        "en": "Uploading a named pipe (FIFO) from the work folder through the browser is now refused right away instead of waiting forever."
-      },
-      {
-        "kind": "fixed",
-        "ko": "엔진 경로 설정 파일을 읽지 못해 저장하지 않을 때의 안내를 화면 언어로 보여 줍니다.",
-        "en": "The notice shown when an engine path is not saved because the settings file cannot be read now follows the display language."
-      }
-    ]
+    "items": []
   },
   "versions": [
+    {
+      "version": "0.46.0",
+      "date": "2026-12-29",
+      "items": [
+        {
+          "kind": "notice",
+          "ko": "위임 설정의 '화면 작업' 역할을 없앴습니다. 화면 일은 그 대화가 직접 하며, 따로 맡기려면 하위 대화를 만드세요. 숨겨졌던 화면 작업 대화는 하위 대화로 다시 보입니다.",
+          "en": "The 'Screen work' delegation role is gone. A chat does screen work itself; make a sub-chat to keep it separate. Hidden screen work chats show up again as sub-chats."
+        },
+        {
+          "kind": "new",
+          "ko": "동시에 실행하는 하위 대화 수를 8에서 멈추지 않고 원하는 수로 직접 입력하거나 제한 없음으로 고를 수 있습니다.",
+          "en": "You can now type any number of sub-chats to run at once instead of stopping at 8, or choose no limit."
+        },
+        {
+          "kind": "new",
+          "ko": "Intel Mac(macOS 13 이상)용 설치 파일과 Windows on ARM(ARM64)용 설치·휴대용 파일을 함께 냅니다. Intel Mac은 앱 안 업데이트도 Intel용 파일을 받습니다.",
+          "en": "Lair now ships for Intel Macs (macOS 13 or later), with Intel in-app updates, and adds an installer and portable package for Windows on ARM."
+        },
+        {
+          "kind": "new",
+          "ko": "Linux x64·arm64용 AppImage와 rpm을 함께 냅니다. AppImage는 앱 안에서 새 버전으로 바꾸고, rpm은 받기 링크를 보여 줍니다.",
+          "en": "Lair now ships an AppImage and an rpm for Linux x64 and arm64. The AppImage updates inside the app; the rpm shows a download link."
+        },
+        {
+          "kind": "improved",
+          "ko": "'확인 필요'에는 직접 해야 할 일과 멈춰 선 일만 올라옵니다. 결과 카드는 '확인 못 함' 줄을 없애고 '남은 일'에 직접 할 일만 적습니다.",
+          "en": "Needs attention lists only what you have to act on and paused work. Result cards drop Not checked lines, and Remaining holds only what you have to do."
+        },
+        {
+          "kind": "improved",
+          "ko": "Markdown·ZIP 기록 가져오기와 다른 AI 도구의 작업 기록 옮겨 오기가 메모리를 덜 쓰고, 파일이 많아도 더 빨리 끝납니다.",
+          "en": "Importing Markdown and ZIP records and bringing work over from other AI tools use less memory and finish faster, even with many files."
+        },
+        {
+          "kind": "fixed",
+          "ko": "내장 브라우저에서 Google에 새로 로그인할 때 이메일을 넣자마자 거부되던 것을 고쳤습니다. Google 로그인 주소에서만 브라우저 이름에 Lair를 밝힙니다.",
+          "en": "Google no longer rejects a new sign-in in the built-in browser right after your email. Lair names itself only on Google's sign-in addresses."
+        },
+        {
+          "kind": "fixed",
+          "ko": "API 키, 원격·알림·기기·엔진 경로 설정, 테마, 탭, 북마크 같은 저장 파일을 읽지 못하거나 손상되었을 때 덮어쓰거나 지우지 않습니다.",
+          "en": "Saved files Lair can't read or finds damaged, such as API keys, remote, device and engine path settings, themes, tabs and bookmarks, are no longer overwritten."
+        },
+        {
+          "kind": "fixed",
+          "ko": "답에 적힌 폴더와 파일 이름(빈칸·괄호·한글, 이름만 적은 것)을 눌러 열 수 있고, 링크로 옮겨 둔 폴더의 파일도 열립니다. 못 여는 경로는 이유를 보여 줍니다.",
+          "en": "Folders and file names in replies, including names with spaces and files under moved-and-linked folders, now open with a click. A path that can't open shows why."
+        },
+        {
+          "kind": "fixed",
+          "ko": "조용히 오래 걸리는 명령을 5분쯤에 끊지 않습니다. 앱이 갑자기 종료돼도 도착한 위임 답변은 남고, 큰 저장소의 쓰기 위임이 잘못 거절되지 않습니다.",
+          "en": "Quiet long commands are no longer cut after about five minutes, arrived delegation answers survive a crash, and large repositories accept write work."
+        },
+        {
+          "kind": "fixed",
+          "ko": "'매번 묻기' 대화는 앱 기능·브라우저·MCP 도구를 다시 묻습니다. 다른 기기에서 민감한 파일을 첨부하지 않고, 링크나 파이프 파일은 내보내거나 올리지 않습니다.",
+          "en": "'Ask every time' chats ask again for app actions, the browser and MCP tools. Sensitive files can't be attached remotely, and links or pipes aren't exported or uploaded."
+        },
+        {
+          "kind": "fixed",
+          "ko": "내보내기 중에도 앱이 바로 종료됩니다. 영상 탭은 보던 위치에서 이어지고, Windows에서 영상 재생 때 창이 검게 깜빡일 수 있던 그리기 방식을 껐습니다.",
+          "en": "Quitting during an export is immediate. Video tabs keep your place, and a Windows video drawing method that could flash the window black is off."
+        }
+      ]
+    },
     {
       "version": "0.45.0",
       "date": "2026-12-27",
