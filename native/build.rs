@@ -432,7 +432,7 @@ fn generate(module: &str) {
             // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.
             .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "WrState", "--napi-state", "WrRun", "--napi-state", "WuRules"])
             // Git and gh children (github.pruv, candidate.pruv) and shell commands (commands.pruv, connector.pruv, script.pruv) run side by side on their own lanes.
-            .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end"].iter().flat_map(|name| ["--napi-parallel", name]))
+            .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["tf_sweep_packages", "tf_stage_small", "tf_hash_small", "tf_write_small"].iter().flat_map(|name| ["--napi-sync", name]))

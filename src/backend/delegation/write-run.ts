@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WRITE_BLOCKED_MAX, WRITE_FILES_ERROR_MAX } from '../../shared/delegation-write-limits';
-import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { ENGINE_LABELS, WRITE_ATTEMPTS_MAX, WRITE_IGNORED_NEW_MAX, type CheckpointRecord, type Delegation, type DelegateTargetInput, type DelegationAttempt, type DelegationStatus, type DelegationWrite, type EngineId, type Session, type Turn } from '../../shared/contracts';
 import type { DelegationRun } from '../../shared/delegation-types';
 import { wire, WireError, wireLocal, wireOf, type WireText } from '../../shared/i18n/wire';
@@ -13,7 +13,6 @@ import { SERVICE_ENGINE_TEXT } from '../../shared/engine-text-service';
 import { appToolName } from '../app-tool-names';
 import { HANDOFF_REASONS, workerLimitReason } from '../worker-limit';
 import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
-import { unreachableTaskPaths, type BaseTreeLister } from './task-paths';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { closeAttemptRun, emptyFailure, endRunOnly, firstToolTracker, lastAttemptRun, markLaunched, openRun, recordLaunch, runForLaunch } from './runs';
@@ -24,7 +23,6 @@ import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIM
 import { clipText } from '../delegation-paths';
 import { WorkerTimeoutError, type AccountRef, type CodingEngine, type WorkerPartial, type WorkerResult } from '../engine-contract';
 import { attachActivity, type DelegationActivityTracker } from '../delegation-activity';
-import { gitRunBytes } from '../git-changes';
 import { queueDelivery } from '../delivery-queue';
 import { RUNNING, message } from '../requests/common';
 import type { DelegationPolicy } from '../requests/delegation-policy';
@@ -107,37 +105,6 @@ function closeOpenAttemptRun(item: Delegation, attemptId: string, status: Delega
 
 /** Baseline refusal reason including text, excluded starting directory and instruction paths missing from the copy. */
 type BaselineProblem = string | { excluded: string } | { unreachable: string[] };
-
-/** Check HEAD for tracked files under rel. Assume none outside Git or on nonzero exit, timeout or exception. */
-async function trackedInHead(write: Pick<DelegationWrite, 'root' | 'git'>, rel: string, signal: AbortSignal): Promise<boolean> {
-  if (!write.git) return false;
-  try {
-    const listed = await gitRunBytes(write.root, ['ls-tree', '-r', '--name-only', 'HEAD', '--', rel], { timeoutMs: 8000, limit: 4096, signal });
-    return !listed.timedOut && listed.code === 0 && listed.stdout.length > 0;
-  } catch { return false; }
-}
-
-/**
- * Return the root-relative starting directory if it contains files on disk but neither the baseline nor HEAD includes any under it.
- * Use snapshot rules even when info/exclude differs. HEAD files populate the copy at checkout. Allow on read failure.
- */
-async function excludedStart(listTree: BaseTreeLister, write: Pick<DelegationWrite, 'root' | 'git' | 'scopeRel' | 'startRel'>, signal: AbortSignal): Promise<string | undefined> {
-  const rel = [write.scopeRel, write.startRel].filter(Boolean).join('/');
-  if (!rel) return undefined;
-  try {
-    for (const path of (await listTree(signal)).keys()) if (path.startsWith(`${rel}/`)) return undefined;
-    const folders = [join(write.root, ...rel.split('/'))];
-    while (folders.length) {
-      const folder = folders.pop()!;
-      for (const entry of await readdir(folder, { withFileTypes: true })) {
-        if (entry.name === '.git') continue;
-        if (entry.isDirectory()) folders.push(join(folder, entry.name));
-        else return await trackedInHead(write, rel, signal) ? undefined : rel;
-      }
-    }
-  } catch { /* Allow on read failure. */ }
-  return undefined;
-}
 
 /** Dependencies for write delegation, excluding the service object, settings and engine map. */
 export interface WriteRunDeps {
@@ -391,19 +358,14 @@ export class WriteRunner {
     } catch (error) { abandon(controller.signal.aborted ? stoppedText : guard.signal.aborted ? timeoutText : message(error)); return; }
     finally { guard.clear(); }
     if (this.deps.closing()) { abandon('앱 상태가 바뀌어 시작하지 않았어.'); return; }
-    // Check once per submission. Reject missing baseline starting directories before launching workers in empty copies.
-    // Share one baseline file listing between starting directory and instruction path checks.
-    let tree: Promise<Map<string, unknown>> | undefined;
-    const baseTree: BaseTreeLister = (signal, deadline) => (tree ??= this.deps.checkpoints.listTree(base.id, signal, false, deadline));
-    const excluded = await excludedStart(baseTree, first.write, controller.signal);
-    if (excluded) { abandon({ excluded }); return; }
-    // Bound path checks by the delegation deadline and reject immediately on cancellation or expiry to unblock acceptance.
     const check = deadlineGuard(first.item.deadlineAt);
-    let unreachable: string[];
-    try { unreachable = await unreachableTaskPaths(baseTree, first.write, first.item.task ?? '', AbortSignal.any([controller.signal, check.signal]), check.deadline); }
-    catch (error) { abandon(controller.signal.aborted ? stoppedText : check.signal.aborted ? timeoutText : message(error)); return; }
+    let problem: BaselineProblem | undefined;
+    try {
+      problem = await this.deps.checkpoints.checkWriteBase(base, first.write, first.item.task ?? '',
+        controller.signal, AbortSignal.any([controller.signal, check.signal]), check.deadline);
+    } catch (error) { abandon(controller.signal.aborted ? stoppedText : check.signal.aborted ? timeoutText : message(error)); return; }
     finally { check.clear(); }
-    if (unreachable.length) { abandon({ unreachable }); return; }
+    if (problem) { abandon(problem); return; }
     first.write.baseCheckpoint = base.id;
     try { this.deps.store.save(first.session, { delegationId: id }); }
     catch (error) { this.deps.storageFailed(error); abandon(`위임 기록을 저장하지 못했어. ${message(error)}`); return; }

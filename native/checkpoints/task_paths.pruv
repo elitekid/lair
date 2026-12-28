@@ -1,0 +1,414 @@
+// Write acceptance. Keep the NUL-separated snapshot paths on the worker and
+// use the same lookup for files and their implicit parent directories in HEAD.
+pub struct WriteBaseAsk {
+  repo: String, commit: String, git: bool, scope_rel: String, start_rel: String, task: String, deadline: f64
+}
+pub struct WriteBaseReply { excluded: String, unreachable: Vec<String> }
+const WB_MAX: i64 = 40;
+const WB_REPORT: i64 = 5;
+
+struct WbPath { token: String, rel: String }
+struct WbTree { names: str, offsets: [i64] }
+
+fn wb_index(raw: [u8]) -> WbTree ! alloc
+  ensures forall k in 0..len(result.offsets): 0 <= result.offsets[k] && result.offsets[k] < len(result.names)
+  ensures forall j in 0..len(result.names): (j == 0 || result.names[j-1] == 0) && result.names[j] != 0
+    ==> exists k in 0..len(result.offsets): result.offsets[k] == j
+{
+  let names: str = string_into_str(lossy(raw));
+  let mut offsets: [i64] = alloc(0,0);
+  for i in 0..len(names)
+    invariant len(offsets) <= i
+    invariant forall k in 0..len(offsets): 0 <= offsets[k] && offsets[k] < i
+    invariant forall j in 0..i: (j == 0 || names[j-1] == 0) && names[j] != 0
+      ==> exists k in 0..len(offsets): offsets[k] == j {
+    if (i == 0 || names[i-1] == 0) && names[i] != 0 { arr_push(inout offsets,i); }
+  }
+  return WbTree { names: move names, offsets: move offsets };
+}
+
+// A starting directory needs a descendant. For task paths an exact file counts too.
+pred fn wb_hit(names: str, at: i64, rel: str, folder: bool) -> bool {
+  return 0 <= at && at < len(names) && len(rel) <= len(names)-at && eq_range(names,at,rel,0,len(rel))
+    && ((!folder && (at+len(rel) == len(names) || names[at+len(rel)] == 0))
+      || (at+len(rel) < len(names) && names[at+len(rel)] == 47));
+}
+
+fn wb_absent(tree: WbTree, rel: str, folder: bool) -> bool
+  ensures result ==> forall k in 0..len(tree.offsets): !wb_hit(tree.names,tree.offsets[k],rel,folder)
+  ensures (forall k in 0..len(tree.offsets): !wb_hit(tree.names,tree.offsets[k],rel,folder)) ==> result
+{
+  for i in 0..len(tree.offsets)
+    invariant forall k in 0..i: !wb_hit(tree.names,tree.offsets[k],rel,folder) {
+    let at: i64 = tree.offsets[i];
+    if at < 0 || at >= len(tree.names) || len(rel) > len(tree.names)-at { continue; }
+    if !eq_range(str_bytes(tree.names),at,str_bytes(rel),0,len(rel)) { continue; }
+    let end: i64 = at+len(rel);
+    if end < len(tree.names) && tree.names[end] == 47 { return false; }
+    if !folder && (end == len(tree.names) || tree.names[end] == 0) { return false; }
+  }
+  return true;
+}
+
+fn wb_missing(tree: WbTree, rel: str) -> bool
+  ensures result ==> forall k in 0..len(tree.offsets): !wb_hit(tree.names,tree.offsets[k],rel,false)
+  ensures result ==> !string_eq(rel,".git") && !(len(rel) >= 5 && eq_range(rel,0,".git/",0,5))
+  ensures !string_eq(rel,".git") && !(len(rel) >= 5 && eq_range(rel,0,".git/",0,5))
+    && (forall k in 0..len(tree.offsets): !wb_hit(tree.names,tree.offsets[k],rel,false)) ==> result
+{
+  return !string_eq(rel,".git") && !rel.starts_with(".git/") && wb_absent(tree,rel,false);
+}
+
+// Regex offsets count UTF-16 units. Convert only matched fragments back to bytes.
+fn wb_units(text: str) -> [u16] ! alloc {
+  let mut units: [u16] = alloc(0,0);
+  for u in text.encode_utf16() { arr_push(inout units,i64(u)); }
+  return move units;
+}
+
+fn wb_matches(pattern: str, text: [u16]) -> Vec<i64> ! alloc {
+  let flags: [u16] = wb_units("gu");
+  let pat: [u16] = wb_units(pattern);
+  return crate::regex::match_all(pat,flags,text,0,TF_BUDGET);
+}
+
+fn wb_slashes(text: str) -> String ! alloc {
+  let trimmed: String = lossy(gh_trim(str_bytes(text)));
+  let view: ref str = trimmed;
+  return view.replace("\\","/");
+}
+
+// Replace every quote pair, even beyond the limit or without a path, by one space.
+fn wb_quotes(task: [u16], inout quoted: Vec<String>) -> [u16] ! alloc
+  requires len(quoted) <= WB_MAX
+  ensures len(quoted) <= WB_MAX
+{
+  let rows: Vec<i64> = wb_matches("`([^`\\n]+)`|\"([^\"\\n]+)\"|(?<![\\p{L}\\p{N}])'([^'\\n]+)'(?![\\p{L}\\p{N}])",task);
+  let mut outside: [u16] = alloc(0,0);
+  if len(rows) < 2 || tf_at(rows,0) != 0 { return move outside; }
+  let mut from: i64 = 0;
+  let mut r: i64 = 2;
+  while r < len(rows)
+    invariant 0 <= from && from <= len(task) && 2 <= r && r <= len(rows)+1
+    invariant len(quoted) <= WB_MAX
+    decreases len(rows)+1-r {
+    let a: i64 = tf_at(rows,r+1);
+    let b: i64 = tf_at(rows,r+2);
+    r = tf_next(rows,r);
+    if a < from || b < a+3 || b > len(task) { continue; }
+    tf_emit(inout outside,task,from,a);
+    arr_push(inout outside,32);
+    from = b;
+    if len(quoted) >= WB_MAX { continue; }
+    let raw: String = qk_text(subview(task,a+1,b-1),false);
+    let token: String = wb_slashes(raw);
+    let view: ref str = token;
+    if view.contains("/") && !n_listed(quoted,token) {
+      quoted = vec_push::<String>(move quoted,move token);
+    }
+  }
+  tf_emit(inout outside,task,from,len(task));
+  return move outside;
+}
+
+fn wb_punctuation(c: i64) -> bool {
+  return c == 46 || c == 44 || c == 59 || c == 58 || c == 41 || c == 93 || c == 62;
+}
+
+fn wb_end(text: str) -> i64
+  ensures 0 <= result && result <= len(text)
+  ensures result > 0 ==> !wb_punctuation(text[result-1])
+  ensures forall k in result..len(text): wb_punctuation(text[k])
+{
+  let mut end: i64 = len(text);
+  while end > 0 && wb_punctuation(text[end-1])
+    invariant 0 <= end && end <= len(text)
+    invariant forall k in end..len(text): wb_punctuation(text[k])
+    decreases end { end = end-1; }
+  return end;
+}
+
+// The union of the host and Windows absolute paths is the Windows test on every OS.
+fn wb_absolute(text: str) -> bool
+  ensures result ==> absolute_path(text,2)
+  ensures absolute_path(text,2) ==> result
+{
+  return target_absolute(text,2);
+}
+
+// Keep insertion order when a later occurrence promotes a prefix to an independent path.
+fn wb_bare(text: [u16], sentence: bool, inout tokens: Vec<String>, inout independent: [u8]) -> () ! alloc
+  requires len(tokens) <= WB_MAX && len(independent) == WB_MAX
+  ensures len(tokens) <= WB_MAX && len(independent) == WB_MAX
+{
+  let rows: Vec<i64> = wb_matches("(?:^|[\\s(\\[<])((?:\\.{1,2}[\\\\/])?[\\p{L}\\p{N}\\p{M}_@.+-]+(?:[\\\\/][\\p{L}\\p{N}\\p{M}_@.+-]*)+)",text);
+  if len(rows) < 2 || tf_at(rows,0) != 0 { return; }
+  let mut r: i64 = 2;
+  while r < len(rows)
+    invariant 2 <= r && r <= len(rows)+1 && len(tokens) <= WB_MAX && len(independent) == WB_MAX
+    decreases len(rows)+1-r {
+    // The capture follows the three slots for the unnamed full match.
+    let a: i64 = tf_at(rows,r+4);
+    let b: i64 = tf_at(rows,r+5);
+    r = tf_next(rows,r);
+    if a < 0 || a >= b || b > len(text) { continue; }
+    let front: bool = sentence && a == 0 && b < len(text) && text[b] == 32;
+    let raw: String = qk_text(subview(text,a,b),false);
+    let plain: String = wb_slashes(raw);
+    let token: ref str = path_view(plain,0,wb_end(plain));
+    if !token.contains("/") || wb_absolute(plain) { continue; }
+    let mut at: i64 = len(tokens);
+    for i in 0..len(tokens) invariant 0 <= at && at <= len(tokens) {
+      if string_eq(vec_get::<String>(tokens,i),token) { at = i; break; }
+    }
+    if at >= WB_MAX { continue; }
+    if at == len(tokens) { tokens = vec_push::<String>(move tokens,string_from(token)); }
+    if !front { independent[at] = 1; }
+  }
+}
+
+// Work from the joined path, not the raw token: ".." can leave the starting
+// directory and still name something in the root.
+fn wb_locate(root: str, start: str, token: str) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  if !target_clean(token) { return string_new(); }
+  for i in 0..2 {
+    let joined: String = if i == 0 { join(win,start,token) } else { join(win,root,token) };
+    let mut err: i64 = 0;
+    let full: String = resolve_path(win,"",joined,inout err);
+    if err != 0 { continue; }
+    if win {
+      let low_root: String = root.to_lowercase();
+      let low_full: String = full.to_lowercase();
+      if !within_key(low_root,low_full,false,2) { continue; }
+    } else if !within_key(root,full,false,0) { continue; }
+    let tail: ref str = relocation_tail(root,full,win);
+    if len(tail) == 0 || relocation_absolute(win,tail) { continue; }
+    let Some(info) = lstat(joined,inout err) else { continue; };
+    // The join drops a trailing slash, so require a directory for it here. A link must lead to one.
+    // Windows accepts a trailing slash after a file name, so only other hosts reject it.
+    if !win && len(token) > 0 && token[len(token)-1] == 47 && info.kind != 2 {
+      if info.kind != 3 { continue; }
+      let through: String = add_text(string_from(joined),"/.");
+      let Some(target) = lstat(through,inout err) else { continue; };
+    }
+    return if win { tail.replace("\\","/") } else { string_from(tail) };
+  }
+  return string_new();
+}
+
+fn wb_space(text: str) -> bool {
+  for i in 0..len(text) { if gh_blank(str_bytes(text),i) > 0 { return true; } }
+  return false;
+}
+
+// Outside matches occupy their slots first. Whole quoted paths are looked up
+// first and reported first. Search inside absent quoted sentences only.
+fn wb_present(flag: Stop, root: str, start: str, task: str) -> Vec<WbPath> ! fs, alloc
+  ensures len(result) <= 2*WB_MAX
+{
+  let mut quoted: Vec<String> = vec_new::<String>();
+  let mut tokens: Vec<String> = vec_new::<String>();
+  let mut independent: [u8] = alloc(WB_MAX,0);
+  let outside: [u16] = wb_quotes(wb_units(task),inout quoted);
+  wb_bare(outside,false,inout tokens,inout independent);
+  let mut present: Vec<WbPath> = vec_new::<WbPath>();
+  for i in 0..len(quoted)
+    invariant len(present) <= i && len(quoted) <= WB_MAX
+    invariant len(tokens) <= WB_MAX && len(independent) == WB_MAX {
+    if cancelled(flag) { return move present; }
+    let whole: ref str = vec_get::<String>(quoted,i);
+    if !wb_absolute(whole) {
+      let found: String = wb_locate(root,start,whole);
+      if len(found) > 0 {
+        present = vec_push::<WbPath>(move present,WbPath { token: string_from(whole), rel: move found });
+        continue;
+      }
+    }
+    if wb_space(whole) { wb_bare(wb_units(whole),true,inout tokens,inout independent); }
+  }
+  for i in 0..len(tokens)
+    invariant len(present) <= WB_MAX+i && len(tokens) <= WB_MAX && len(independent) == WB_MAX {
+    if cancelled(flag) { break; }
+    if independent[i] == 0 { continue; }
+    let token: ref str = vec_get::<String>(tokens,i);
+    let found: String = wb_locate(root,start,token);
+    if len(found) > 0 {
+      present = vec_push::<WbPath>(move present,WbPath { token: string_from(token), rel: move found });
+    }
+  }
+  return move present;
+}
+
+// A later exact spelling outranks the first NFC/lowercase match. Discard a
+// partial correction if any directory cannot be read or a component is absent.
+fn wb_spelling(flag: Stop, root: str, rel: str) -> String ! fs, alloc {
+  let mut dir: String = string_from(root);
+  let mut out: String = string_new();
+  for part in rel.split("/") {
+    let mut err: i64 = 0;
+    let items: Vec<DirItem> = c_entries(dir,flag,inout err);
+    if err != 0 || cancelled(flag) { return string_from(rel); }
+    let key: String = tf_fold_path(part);
+    let mut name: String = string_new();
+    for i in 0..len(items) {
+      let entry: ref str = vec_get::<DirItem>(items,i).name;
+      if string_eq(entry,part) { name = string_from(part); break; }
+      if len(name) == 0 && string_eq(tf_fold_path(entry),key) { name = string_from(entry); }
+    }
+    if len(name) == 0 { return string_from(rel); }
+    if len(out) > 0 { out = add_text(move out,"/"); }
+    out = add_text(move out,name);
+    dir = join(is_windows(),dir,name);
+  }
+  return move out;
+}
+
+// Match readdir({ withFileTypes: true }): links count as files, never descend
+// through them. A failed directory read allows the start check to fall through.
+fn wb_nonempty(flag: Stop, start: str) -> bool ! fs, alloc {
+  let mut stack: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from(start));
+  for step in 0..MAX_LEN {
+    let Some(dir) = vec_pop::<String>(inout stack) else { break; };
+    let mut err: i64 = 0;
+    let items: Vec<DirItem> = c_entries(dir,flag,inout err);
+    if err != 0 { return false; }
+    for i in 0..len(items) {
+      if cancelled(flag) { return false; }
+      let item: ref DirItem = vec_get::<DirItem>(items,i);
+      if string_eq(item.name,".git") { continue; }
+      if item.kind != 2 { return true; }
+      if len(stack) >= MAX_LEN { return false; }
+      stack = vec_push::<String>(move stack,join(is_windows(),dir,item.name));
+    }
+  }
+  return false;
+}
+
+// Like gitEnvironment(true), keep the host's executable search path but remove
+// inherited repository overrides. proc_exec receives the complete environment.
+fn wb_env(call: ToolCall) -> ToolCall ! alloc {
+  let mut names: Vec<String> = gh_args("GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_LITERAL_PATHSPECS LC_ALL LANGUAGE");
+  let mut values: Vec<String> = gh_args("0 0 1 C C");
+  for i in 0..len(call.names) {
+    if i >= len(call.values) || len(names) >= 65536 || len(values) >= 65536 { break; }
+    let key: ref str = vec_get::<String>(call.names,i);
+    if string_eq(key,"GIT_DIR") || string_eq(key,"GIT_WORK_TREE") || string_eq(key,"GIT_INDEX_FILE")
+      || string_eq(key,"GIT_OBJECT_DIRECTORY") || string_eq(key,"GIT_ALTERNATE_OBJECT_DIRECTORIES")
+      || string_eq(key,"GIT_NAMESPACE") || string_eq(key,"GIT_COMMON_DIR") || string_eq(key,"GIT_PREFIX")
+      || string_eq(key,"GIT_CEILING_DIRECTORIES") || string_eq(key,"GIT_OPTIONAL_LOCKS")
+      || string_eq(key,"GIT_TERMINAL_PROMPT") || string_eq(key,"GIT_LITERAL_PATHSPECS")
+      || string_eq(key,"LC_ALL") || string_eq(key,"LANGUAGE") { continue; }
+    names = vec_push::<String>(move names,string_from(key));
+    values = vec_push::<String>(move values,string_from(vec_get::<String>(call.values,i)));
+  }
+  return ToolCall { program: string_from(call.program), folder: string_from(call.folder), names: move names, values: move values };
+}
+
+fn wb_timeout(deadline: f64) -> i64 ! fs ensures 1000 <= result && result <= 8000 {
+  if deadline == 0.0 { return 8000; }
+  let left: f64 = deadline-f64(project_now_ns()/1000000);
+  if left >= 8000.0 { return 8000; }
+  if left > 1000.0 { return maximum(1000,minimum(8000,i64(left))); }
+  return 1000;
+}
+
+// gh_exec maps overflow to a failed exit. The start check needs only whether HEAD
+// listed anything, so output past the buffer also counts.
+fn wb_tracked(flag: Stop, call: ToolCall, rel: str) -> bool ! proc, alloc {
+  if len(call.program) == 0 { return false; }
+  let args: Vec<String> = gh_add(gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager ls-tree -r --name-only HEAD --"),string_from(rel));
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) { if len(argv) < 4096 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); } }
+  let env: ToolCall = wb_env(call);
+  let names: ProcessArgs = cmd_env(env,false);
+  let values: ProcessArgs = cmd_env(env,true);
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let program: ref str = call.program;
+  let folder: ref str = call.folder;
+  let s: ExecStatus = proc_exec(program,argv,folder,names,values,false,input,-1,
+    inout out,4096,inout err,8192,false,8000,GH_GRACE_MS,GH_GRACE_MS,flag);
+  return !s.cancelled && !s.timed_out && len(out) > 0 && (s.overflow || (s.exited && s.code == 0));
+}
+
+fn wb_report(flag: Stop, call: ToolCall, q: WriteBaseAsk, tree: WbTree, present: Vec<WbPath>) -> Vec<String> ! fs, proc, alloc
+  requires len(present) <= 2*WB_MAX
+  ensures len(result) <= WB_REPORT
+{
+  let mut result_paths: Vec<String> = vec_new::<String>();
+  let mut missing: Vec<WbPath> = vec_new::<WbPath>();
+  for i in 0..len(present) invariant len(missing) <= i {
+    if cancelled(flag) { return move result_paths; }
+    let item: ref WbPath = vec_get::<WbPath>(present,i);
+    if !wb_missing(tree,item.rel) { continue; }
+    let actual: String = wb_spelling(flag,call.folder,item.rel);
+    if !string_eq(actual,item.rel) && !wb_missing(tree,actual) { continue; }
+    missing = vec_push::<WbPath>(move missing,WbPath { token: string_from(item.token), rel: move actual });
+  }
+  if len(missing) == 0 || cancelled(flag) { return move result_paths; }
+  let mut head: WbTree = wb_index(no_bytes());
+  if q.git {
+    if len(call.program) == 0 { return move result_paths; }
+    let mut args: Vec<String> = gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager ls-tree -r -z --name-only HEAD --");
+    for i in 0..len(missing) { args = gh_add(move args,string_from(vec_get::<WbPath>(missing,i).rel)); }
+    let env: ToolCall = wb_env(call);
+    let ran: GhRan = gh_exec(flag,env,args,1048576,wb_timeout(q.deadline));
+    if ran.late || ran.full || ran.code != 0 { return move result_paths; }
+    head = wb_index(ran.out);
+  }
+  for i in 0..len(missing) invariant len(result_paths) <= WB_REPORT {
+    if len(result_paths) == WB_REPORT { break; }
+    let item: ref WbPath = vec_get::<WbPath>(missing,i);
+    if wb_absent(head,item.rel,false) && !n_listed(result_paths,item.token) {
+      result_paths = vec_push::<String>(move result_paths,string_from(item.token));
+    }
+  }
+  return move result_paths;
+}
+
+fn wb_allow() -> WriteBaseReply ! alloc
+  ensures len(result.excluded) == 0 && len(result.unreachable) == 0
+{
+  return WriteBaseReply { excluded: string_new(), unreachable: vec_new::<String>() };
+}
+
+// An entry takes one cancel flag: the caller cancels it on stop, on the delegation
+// deadline and on the default read timeout. A failed read allows the task.
+pub fn check_write_base(stop: Stop, call: ToolCall, q: WriteBaseAsk) -> WriteBaseReply ! fs, proc, alloc
+  ensures len(result.unreachable) <= WB_REPORT
+  ensures len(result.excluded) > 0 ==> len(result.unreachable) == 0
+{
+  if cancelled(stop) { return wb_allow(); }
+  let mut rel: String = string_from(q.scope_rel);
+  if len(q.start_rel) > 0 {
+    if len(rel) > 0 { rel = add_text(move rel,"/"); }
+    rel = add_text(move rel,q.start_rel);
+  }
+  let start: String = if len(rel) == 0 { string_from(call.folder) } else { n_under(call.folder,rel) };
+  // Without a starting directory, defer even opening the store until a path exists.
+  let mut present: Vec<WbPath> = vec_new::<WbPath>();
+  if len(rel) == 0 {
+    present = wb_present(stop,call.folder,start,q.task);
+    if len(present) == 0 || cancelled(stop) { return wb_allow(); }
+  }
+  let mut state: CheckpointStore = open_store(q.repo);
+  let listing: Reply = n_tree(inout state,stop,q.commit);
+  if listing.code != 0 || cancelled(stop) { return wb_allow(); }
+  let tree: WbTree = wb_index(listing.names);
+  if len(rel) > 0 {
+    if wb_absent(tree,rel,true) && wb_nonempty(stop,start) {
+      // A cancelled HEAD check proves nothing: leave it to the cancel test below.
+      let tracked: bool = q.git && wb_tracked(stop,call,rel);
+      if !tracked && (!q.git || !cancelled(stop)) {
+        return WriteBaseReply { excluded: move rel, unreachable: vec_new::<String>() };
+      }
+    }
+    if cancelled(stop) { return wb_allow(); }
+    present = wb_present(stop,call.folder,start,q.task);
+  }
+  if cancelled(stop) { return wb_allow(); }
+  let missing: Vec<String> = wb_report(stop,call,q,tree,present);
+  return WriteBaseReply { excluded: string_new(), unreachable: move missing };
+}

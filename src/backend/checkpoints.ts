@@ -5,8 +5,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, statSync } from 'node:fs';
 import { access, copyFile, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { CheckpointExcludeReason, CheckpointRecord, CheckpointStage, Delegation } from '../shared/contracts';
-import { abortError, gitRunBytes } from './git-changes';
+import type { CheckpointExcludeReason, CheckpointRecord, CheckpointStage, Delegation, DelegationWrite } from '../shared/contracts';
+import { abortError, findGit, gitRunBytes } from './git-changes';
+import { withEngineFolders } from './engine-path';
+import { toolCall } from './github-native';
 import { placesRoot, releasedCheckpointAttempt, referencedCheckpoints, RELEASED_HOLD_MS } from './delegation-retention';
 import { CHECKPOINT_KEEP_REQUESTS } from '../logic/write-undo';
 import { wire, wireKo, wireLocal, WireError, wireOf, type WireText } from '../shared/i18n/wire';
@@ -15,7 +17,7 @@ import { CheckpointObjects, checkpointScratch, scratchName, SIZE_CHECK_MS } from
 import { metadataOnly } from './checkpoint-size-policy';
 import { KeptFileStore } from './kept-files';
 import { isBroadRoot } from './broad-scope';
-import { fileKind, readCheckpoint, snapshotStepsNative, treesDifferNative, type NativeStep, type StepOp, type StepResult } from './checkpoint-native';
+import { checkWriteBaseNative, fileKind, readCheckpoint, snapshotStepsNative, treesDifferNative, type NativeStep, type StepOp, type StepResult } from './checkpoint-native';
 
 const MAX_FILES = 20_000;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
@@ -570,6 +572,26 @@ export class CheckpointVault {
       tree.set(path, entry);
     }
     return tree;
+  }
+
+  /** An excluded starting folder is reported even if pathsSignal (stop or deadline) aborted after it was found. */
+  async checkWriteBase(base: Pick<CheckpointRecord, 'id' | 'key' | 'commit'>, write: Pick<DelegationWrite, 'root' | 'git' | 'scopeRel' | 'startRel'>,
+    task: string, signal: AbortSignal, pathsSignal: AbortSignal, deadline?: number) {
+    try {
+      signal.throwIfAborted();
+      this.used.set(base.id, Date.now());
+      const repo = this.repoDir(base.key);
+      const { root, git, scopeRel, startRel } = write;
+      const program = git ? await findGit().catch(() => null) ?? '' : '';
+      const call = toolCall(program, root, program ? withEngineFolders(process.env) : {});
+      const result = await checkWriteBaseNative(pathsSignal, call, { repo, commit: base.commit, git, scopeRel, startRel, task, deadline: deadline ?? 0 });
+      if (result.excluded) return { excluded: result.excluded };
+      pathsSignal.throwIfAborted();
+      if (result.unreachable.length) return { unreachable: result.unreachable };
+    } catch {
+      if (pathsSignal.aborted) throw abortError(pathsSignal);
+    }
+    return undefined;
   }
 
   /** The paths of listTree joined by NUL bytes with their sizes, for one native call. */
