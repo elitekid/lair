@@ -9979,7 +9979,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private requestElicitation(session: Session, turn: Turn, request: EngineElicitation): Promise<ElicitationDecision> {
     if (this.approvalClosed(session, turn, request.signal)) return Promise.resolve({ action: 'cancel' });
     if (!validElicitation(request.request)) throw new Error('도구가 묻는 내용을 안전하게 표시할 수 없습니다.');
-    const auto = autoApproves(turn.execution?.approval, Boolean(this.settings.approvalConsent)) ? this.autoElicitation(request.request) : undefined;
+    const auto = autoApproves(session, turn.execution?.approval, Boolean(this.settings.approvalConsent)) ? this.autoElicitation(request.request) : undefined;
     if (auto) {
       this.noteToolAuto(session, turn, request.request);
       return Promise.resolve({ action: 'accept', content: auto });

@@ -1652,7 +1652,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '설정 \'결과 폴더 위치\'와 \'새 작업트리 위치\'.',
   },
   'request.set-session-approval': {
-    doc: '이 대화의 승인 방식을 정하거나(ask·workspace·full) 지운다(null 이면 앱 설정을 따른다.',
+    doc: '이 대화의 승인 방식을 정하거나(ask·workspace·full) 지운다(null 이면 앱 설정을 따른다). 전체 허용으로 올릴 수 있는 호출은 늘 확인 카드가 뜬다.',
     args: {
       approval: '정할 승인 방식; null 이면 대화값을 지우고 앱 설정을 따른다',
     },

@@ -137,7 +137,7 @@ export function createBrowserExchange(deps: BrowserExchangeDeps): BrowserExchang
       try {
         const { key: projectKey, port } = deps.target(folder);
         const reserve = session.chatFolder;
-        const modes = riskModes(autoApproves(turn.execution?.approval, deps.consented()));
+        const modes = riskModes(autoApproves(session, turn.execution?.approval, deps.consented()));
         bridge({ kind: 'browser-call', callId, generation: deps.generation, sessionId: session.id, turnId: turn.id, attemptId, language: deps.engineLanguageOf(session),
           projectKey, folder, ...(turn.execution?.outputFolder ? { outputFolder: turn.execution.outputFolder } : {}), projectOrigins: deps.readOrigins(projectKey),
           ...(reserve?.made && reserve.path === folder && projectKey === folder ? { chatFolderRoot: reserve.root } : {}),

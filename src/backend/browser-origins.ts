@@ -37,7 +37,7 @@ export function createBrowserOrigins(deps: BrowserOriginDeps) {
   /** Await external origin approval and add allowed origins to the project or attempt set. */
   async function ask(session: Session, turn: Turn, signal: AbortSignal, origin: string, url: string, language: InstructionLanguage): Promise<{ refused: boolean; notice?: string }> {
     if (signal.aborted || deps.stopped(session.id, turn.id) || !turn.attemptId) return { refused: true };
-    if (autoApproves(turn.execution?.approval, deps.consented())) {
+    if (autoApproves(session, turn.execution?.approval, deps.consented())) {
       grant(session.projectPath, turn.attemptId, origin, 'once');
       return { refused: false };
     }
@@ -89,7 +89,8 @@ export type BrowserOrigins = ReturnType<typeof createBrowserOrigins>;
 
 /** Per-action risk approval modes and automatic web origin approval for browser calls. */
 export function riskModes(auto: boolean): NonNullable<BrowserCall['riskModes']> {
-  const modes = { ...BROWSER_RISK_MODE_DEFAULTS, autoApproveOrigins: auto };
+  // The shared default passes payments, so ask for them here unless approval is automatic.
+  const modes: NonNullable<BrowserCall['riskModes']> = { ...BROWSER_RISK_MODE_DEFAULTS, payment: 'ask', autoApproveOrigins: auto };
   if (auto) {
     for (const risk of BROWSER_ACTION_RISKS) modes[risk] = 'allow';
   }

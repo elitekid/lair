@@ -14,6 +14,10 @@ export function effectiveApproval(session: Pick<Session, 'settingsAssistant' | '
   return session.approvalOverride ?? settingApproval ?? 'full';
 }
 
-export function autoApproves(mode: ApprovalMode | undefined, consented: boolean): boolean {
-  return mode === 'full' || consented;
+/**
+ * Whether approval cards are skipped. App action consent covers full access and workspace mode, not 'ask'.
+ * The app fixes the settings assistant to ask, so consent still covers it.
+ */
+export function autoApproves(session: Pick<Session, 'settingsAssistant'>, mode: ApprovalMode | undefined, consented: boolean): boolean {
+  return mode === 'full' || (consented && (mode === 'workspace' || Boolean(session.settingsAssistant)));
 }

@@ -45,6 +45,11 @@
         "kind": "fixed",
         "ko": "API 키·비밀 값·원격 접속 설정·테마·브라우저 탭과 북마크 같은 저장 파일이 손상되었거나 읽히지 않을 때 빈 내용으로 덮어쓰거나 지우지 않고, 어느 파일인지 알려 준 뒤 저장을 멈춥니다.",
         "en": "Lair no longer overwrites or deletes saved files it can't read or finds damaged, such as API keys, remote access settings, themes, tabs and bookmarks. It stops saving them and names the file."
+      },
+      {
+        "kind": "fixed",
+        "ko": "'매번 묻기' 대화에서는 '앱 동작을 묻지 않고 하기'를 켰어도 앱 기능·브라우저(결제 포함)·MCP 도구를 다시 묻습니다. AI 가 '전체 허용'으로 올리거나 기록 백업을 복원하려 할 때는 늘 확인합니다.",
+        "en": "'Ask every time' chats now ask again for app actions, the browser (payments included) and MCP tools even with app action consent. Raising to 'Allow all' or restoring a backup always asks."
       }
     ]
   },

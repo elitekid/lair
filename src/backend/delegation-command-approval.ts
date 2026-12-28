@@ -22,7 +22,7 @@ export async function checkDelegationCommandApproval(deps: DelegationCommandAppr
 
   const mode = directApproval ?? turn?.execution?.approval;
   try {
-    if (autoApproves(mode, false)) return 'accept';
+    if (autoApproves(session, mode, false)) return 'accept';
     if (mode === 'workspace' && request.targets) {
       const inside = await insideWorkspace(directory, request.targets.paths, undefined, dataDirectory);
       if (deps.session() !== session || deps.closing() || request.signal.aborted) return 'cancel';
