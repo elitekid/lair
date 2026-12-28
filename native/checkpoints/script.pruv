@@ -100,6 +100,22 @@ fn sc_may_close(close: bool, sent: i64, total: i64) -> bool
   return close && sent == total;
 }
 
+// The unfinished line is over SC_LINE units in the text the caller gets. Valid UTF-8 is counted where it lies, without
+// converting it; the contract covers that case only. Other bytes are counted after the conversion, with no contract.
+// A line of at most SC_LINE bytes is not counted: it has no more units than bytes (sl_units proves it for valid UTF-8,
+// and a replacement character stands for at least one byte).
+fn sc_too_long(line: [u8]) -> bool ! alloc
+  ensures result ==> len(line) > SC_LINE
+  ensures len(line) > SC_LINE && utf8_valid(line) ==>
+    (result == (count(k in 0..len(line): line[k] < 128 || line[k] >= 192) + count(k in 0..len(line): line[k] >= 240) > SC_LINE))
+{
+  if len(line) <= SC_LINE { return false; }
+  if utf8_valid(line) { return sl_units(line) > SC_LINE; }
+  let part: String = lossy(line);
+  let view: ref str = part;
+  return sl_units(str_bytes(view)) > SC_LINE;
+}
+
 // Position after the last line end in buf[from..to], or 0. buf[0..from] holds no line end, so this is after the last
 // line end of all of buf[0..to] and what stays behind it holds none.
 fn sc_last_line(buf: [u8], from: i64, to: i64) -> i64
@@ -214,11 +230,7 @@ pub fn script_next(inout s: Script, flag: Stop, mode: i64, close: bool) -> Scrip
       break;
     }
     clean = used;
-    if used > SC_LINE {
-      let part: String = lossy(subview(buf,0,used));
-      let view: ref str = part;
-      if sl_units(str_bytes(view)) > SC_LINE { kind = 4; used = 0; break; }
-    }
+    if sc_too_long(subview(buf,0,used)) { kind = 4; used = 0; break; }
     if used == len(buf) && len(buf) < SC_BUFFER_MAX { sc_widen(inout buf,used); }
   }
   let pending: i64 = if sent >= 0 && sent <= len(out) { len(out)-sent } else { 0 };
