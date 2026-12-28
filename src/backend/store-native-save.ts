@@ -143,7 +143,7 @@ function writeHeadRow(rows: SaveRows, id: string, head: Omit<Session, 'turns'>, 
 
 // Each group starts with [session index, kind, size, single position, end offset].
 // Sparse marks are [text index, source session index, source position, flags].
-// Flags 1, 2 and 4 denote a preview, undefined delivery.text and a forced write.
+// Flags 1, 2 and 4 denote a preview, undefined delivery.text and a turn filled from storage.
 const HEAD = 0, SINGLE = 1, FULL = 2, FRESH = 3;
 function undefinedText(turn: Turn): number {
   const d = turn.delivery;
