@@ -1,5 +1,5 @@
 import { ENGINE_LABELS, type DelegateTargetInput, type EngineId, type EngineInfo, type Project, type Session } from '../shared/contracts';
-import { SCREEN_ENGINES, ROLE_IDS, type RoleId, type RoleTarget, type ResolvedPolicy, type PolicyLayer, type TargetMatcher, type WorkerModeId } from '../shared/role-policy';
+import { ROLE_IDS, type RoleId, type RoleTarget, type ResolvedPolicy, type PolicyLayer, type TargetMatcher, type WorkerModeId } from '../shared/role-policy';
 import { roleDefaultMode } from '../logic/role-policy-core';
 import { isPublicEngine } from '../logic/engines';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
@@ -146,7 +146,6 @@ export interface AccountReadiness { engine: EngineId; name: string; info: Engine
   /** Account with credit use enabled after reaching limits. */
   creditUse?: boolean }
 export interface PolicyReadiness {
-  screenAccountBlocked?: (accountId: string, model: string) => boolean;
   engineEnabled?: EngineEnabled;
   engines: Record<EngineId, CodingEngine>;
   info: Record<EngineId, EngineInfo>;
@@ -196,11 +195,11 @@ interface TargetReadiness {
   allAccountsLimited?: true;
 }
 
-export function targetReadiness(target: RoleTarget, mode: WorkerModeId | 'screen', context: PolicyReadiness): TargetReadiness {
+export function targetReadiness(target: RoleTarget, mode: WorkerModeId, context: PolicyReadiness): TargetReadiness {
   return checkTarget(target, mode, context, true);
 }
 
-function checkTarget(target: RoleTarget, mode: WorkerModeId | 'screen', context: PolicyReadiness, checkLimits: boolean): TargetReadiness {
+function checkTarget(target: RoleTarget, mode: WorkerModeId, context: PolicyReadiness, checkLimits: boolean): TargetReadiness {
   const engine = context.engines[target.engine];
   const accountId = targetAccountId(target, context.main, context.delegationAccounts);
   const account = accountId ? context.accounts?.(accountId) : undefined;
@@ -208,9 +207,7 @@ function checkTarget(target: RoleTarget, mode: WorkerModeId | 'screen', context:
   const modelsKnown = Boolean(info.models?.length);
   const refuse = (code: TargetReason) => ({ reason: reasonKo(code), reasonCode: code, modelsKnown });
   if (context.engineEnabled?.[target.engine] === false) return refuse({ code: 'noWorker' });
-  if (mode === 'screen' ? !SCREEN_ENGINES.includes(target.engine)
-    || (accountId && context.screenAccountBlocked?.(accountId, target.model))
-    : !engine.runWorker || !engine.capabilities.workerModes?.includes(mode)) return refuse({ code: 'noWorker' });
+  if (!engine.runWorker || !engine.capabilities.workerModes?.includes(mode)) return refuse({ code: 'noWorker' });
   if (accountId) {
     // Never silently fall back to the default account. An unavailable account disqualifies the target. Follow existing second-choice and refusal rules.
     if (!account || account.engine !== target.engine) return refuse({ code: 'accountMissing' });
@@ -286,7 +283,7 @@ function assignmentContext(context: PolicyReadiness): PolicyReadiness & { runnin
 
 export type NamedStartCandidate = StartCandidate & Pick<StartChoiceAccount, 'name'>;
 
-function autoAccountReadiness(target: RoleTarget, mode: WorkerModeId | 'screen', context: PolicyReadiness, policy: ResolvedPolicy,
+function autoAccountReadiness(target: RoleTarget, mode: WorkerModeId, context: PolicyReadiness, policy: ResolvedPolicy,
   preferred: TargetReadiness, requested: Pick<RoleTarget, 'effort' | 'speed'> = target): TargetReadiness {
   const { engine } = target;
   if (!context.candidates || target.account !== undefined || context.delegationAccounts?.[engine] != null) return preferred;
@@ -415,7 +412,7 @@ function roleTargetKey(target: RoleTarget): string {
   return JSON.stringify([target.engine, target.model, target.effort ?? '', target.speed ?? '']);
 }
 
-function checkRoleSlots(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId | 'screen', context: PolicyReadiness) {
+function checkRoleSlots(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId, context: PolicyReadiness) {
   // Even for role rows skipped before launch due to limits, avoid automatic switching to later rows differing only by account.
   let limited: Map<string, { ready: TargetReadiness; account: string }> | undefined;
   return policy.roles[role].targets.map((slot, index) => {
@@ -446,7 +443,7 @@ function checkRoleSlots(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId
  * skip contains positions already tried during limit failover. fallback carries a one-line reason for skipping the earlier target.
  * assigned holds accountKeys already allocated for this delegation. Prefer unassigned accounts, then lower active counts. If all are assigned, compare active counts alone.
  */
-export function selectRoleTarget(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId | 'screen', context: PolicyReadiness & { limitFrom?: RoleTarget }, language: InstructionLanguage, skip?: ReadonlySet<number>, assigned?: ReadonlySet<string>): { selected?: PolicyTarget; error?: string } {
+export function selectRoleTarget(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId, context: PolicyReadiness & { limitFrom?: RoleTarget }, language: InstructionLanguage, skip?: ReadonlySet<number>, assigned?: ReadonlySet<string>): { selected?: PolicyTarget; error?: string } {
   const assignment = assignmentContext(context);
   const checks = checkRoleSlots(policy, role, mode, assignment);
   const from = context.limitFrom;
@@ -512,7 +509,7 @@ export function accountKey(target: Pick<RoleTarget, 'account'>): string {
  */
 type SpreadTarget = RoleTarget & { index?: number };
 
-export function spreadRoleTargets(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId | 'screen', context: PolicyReadiness, language: InstructionLanguage, first: SpreadTarget, count: number): SpreadTarget[] {
+export function spreadRoleTargets(policy: ResolvedPolicy, role: RoleId, mode: WorkerModeId, context: PolicyReadiness, language: InstructionLanguage, first: SpreadTarget, count: number): SpreadTarget[] {
   if (count <= 1) return [first];
   const assignment = assignmentContext(context);
   return spreadCheckedRoleTargets(checkRoleSlots(policy, role, mode, assignment), assignment.running, language, first, count);
@@ -537,7 +534,7 @@ export function modeDefaultRole(mode: WorkerModeId): RoleId {
   return mode === 'write' ? 'implement' : mode === 'check' ? 'verify' : mode === 'generate' ? 'chores' : 'research';
 }
 
-function startFallbackTarget(engine: EngineId, by: 'role' | 'mode-role' | 'auto', mode: WorkerModeId | 'screen',
+function startFallbackTarget(engine: EngineId, by: 'role' | 'mode-role' | 'auto', mode: WorkerModeId,
   policy: ResolvedPolicy, context: PolicyReadiness, enabled: EngineEnabled | undefined, tried?: readonly EngineId[]): ResolvedTarget | undefined {
   if (!context.startFallbackOrder?.length || !context.candidates) return undefined;
   const now = Date.now();
@@ -650,7 +647,7 @@ export interface ResolvedTarget extends RoleTarget {
  * For delegated roles choose from the target list. An empty list means auto (main engine, model and effort, then designated delegation account, main account or default in order).
  * Pin explicit target fields and refuse unavailable targets with a reason, without falling back to role lists. Finally check the resolved target against allowedTargets.
  */
-export function resolveDelegationTarget(input: { target?: DelegateTargetInput; role?: RoleId; mode: WorkerModeId | 'screen'; policy: ResolvedPolicy; main: { engine: EngineId; model: string; effort?: string; speed?: string; account?: string }; context: PolicyReadiness; language: InstructionLanguage; engineEnabled?: EngineEnabled; writeAttempts?: number; startFallbackOrder?: readonly RecoveryStep[] },
+export function resolveDelegationTarget(input: { target?: DelegateTargetInput; role?: RoleId; mode: WorkerModeId; policy: ResolvedPolicy; main: { engine: EngineId; model: string; effort?: string; speed?: string; account?: string }; context: PolicyReadiness; language: InstructionLanguage; engineEnabled?: EngineEnabled; writeAttempts?: number; startFallbackOrder?: readonly RecoveryStep[] },
   skip?: ReadonlySet<number>): { selected?: ResolvedTarget; error?: string; errorI18n?: WireText; errorCode?: string } {
   const { policy, mode, main } = input;
   const context = assignmentContext({ ...input.context, engineEnabled: input.engineEnabled ?? input.context.engineEnabled,
@@ -662,7 +659,7 @@ export function resolveDelegationTarget(input: { target?: DelegateTargetInput; r
     const blocked = allowedTargetsError(policy, selected, input.language, accountName(selected));
     return blocked ? { error: blocked } : { selected };
   };
-  const role = input.role && ROLE_IDS.includes(input.role) ? input.role : mode === 'screen' ? 'screen' : modeDefaultRole(mode);
+  const role = input.role && ROLE_IDS.includes(input.role) ? input.role : modeDefaultRole(mode);
   const listBy = input.role ? 'role' as const : 'mode-role' as const;
   // Role for list selection, also used to fill a missing engine on explicit targets.
   const listRole = input.role && ROLE_IDS.includes(input.role) ? input.role

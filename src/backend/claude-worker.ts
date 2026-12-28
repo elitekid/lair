@@ -252,6 +252,7 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     let usage: Usage | null = null;
     let cost: number | undefined;
     let modelCalls: number | undefined;
+    const answerUsage = () => ({ usage, ...(models.size ? { models: [...models].slice(0, 8) } : {}), ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}) });
     // Keep the latest top-level assistant text per message ID and content index. Bound total size, avoid duplicates and join in arrival order.
     const topTexts = new Map<string, string>();
     let topLength = 0;
@@ -412,7 +413,11 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
         if (typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0) cost = message.total_cost_usd;
         if (typeof message.num_turns === 'number' && Number.isSafeInteger(message.num_turns) && message.num_turns >= 0) modelCalls = message.num_turns;
         if (message.is_error === true || message.subtype !== 'success') failed = typeof message.result === 'string' && message.result ? message.result : String(message.subtype ?? '');
-        else if (typeof message.result === 'string') reply = message.result;
+        else if (typeof message.result === 'string') {
+          reply = message.result;
+          // A stop, timeout or earlier failure already decided this run, so a late result is not an answer.
+          if (!failure && failed === undefined) input.onAnswer?.({ reply, ...answerUsage() });
+        }
         // For verification, writing and web research, close input on result to let the worker exit.
         if (channel) { try { child.stdin.end(); } catch { /* Check on close. */ } }
       }
@@ -450,7 +455,7 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
       clearTimeout(deadline);
       input.signal.removeEventListener('abort', onAbort);
       lines.flush();
-      const done = { usage, ...(models.size ? { models: [...models].slice(0, 8) } : {}), ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}),
+      const done = { ...answerUsage(),
         boundary, usageScope: 'claude-result-v1', ...(modelCalls !== undefined ? { modelCalls } : {}) };
       const partialReply = [...topTexts.values()].join('\n\n').slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '');
       const partial = { ...done, ...(partialReply ? { partialReply } : {}) };

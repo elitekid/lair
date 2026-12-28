@@ -112,6 +112,11 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
 
     let reply = '';
     let conversationModel: string | undefined;
+    const answerOf = (result: AgyResult) => {
+      const note = deniedNote(result.denied, input.textLanguage);
+      const body = (result.response || reply).trim();
+      return { reply: note ? `${body}${body ? '\n\n' : ''}${note}` : body, usage: agyUsage(result), ...(conversationModel ? { models: [conversationModel] } : {}) };
+    };
     const announced = new Set<string>();
     /** Latest usage per step ID, summed only if the final result is missing. */
     const stepUsages = new Map<string, AgyUsage>();
@@ -153,6 +158,7 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
             if (event.kind === 'init') conversationModel = event.model ?? conversationModel;
             else if (event.kind === 'text') { reply += event.delta; noteStepUsage(event.stepUsage); }
             else if (event.kind === 'usage') noteStepUsage(event.stepUsage);
+            else if (event.kind === 'result' && !timedOut && !input.signal.aborted && !agyFailed(event.result)) input.onAnswer?.(answerOf(event.result));
             else if (event.kind === 'tool') {
               noteStepUsage(event.stepUsage);
               if (input.onActivity && !announced.has(event.id) && announced.size < 5000) {
@@ -187,9 +193,7 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
         throw withPartial(NOT_SIGNED_IN.test(reason) ? notSignedInError()
           : new WireError(wire('wireExtra.agy.workerFailed', { reason }), `agy 작업자가 실패했습니다. ${reason}`), partialOf(result), mark);
       }
-      const note = deniedNote(result.denied, input.textLanguage);
-      const body = (result.response || reply).trim();
-      return { reply: note ? `${body}${body ? '\n\n' : ''}${note}` : body, usage: agyUsage(result), boundary, usageScope: USAGE_SCOPE, ...(conversationModel ? { models: [conversationModel] } : {}), ...mark };
+      return { ...answerOf(result), boundary, usageScope: USAGE_SCOPE, ...mark };
     } finally {
       clearTimeout(deadline);
       input.signal.removeEventListener('abort', onAbort);

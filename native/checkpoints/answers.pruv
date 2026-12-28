@@ -1,0 +1,84 @@
+// Final worker answers survive until the corresponding outcome is saved.
+pub fn answer_takes(status: str, by_exit: bool, has_result: bool, delivered: bool) -> bool
+  ensures result ==> !has_result && !delivered && (string_eq(status,"running") || (by_exit && (string_eq(status,"unknown") || string_eq(status,"interrupted"))))
+  ensures !has_result && !delivered && (string_eq(status,"running") || (by_exit && (string_eq(status,"unknown") || string_eq(status,"interrupted")))) ==> result
+{
+  return !has_result && !delivered && (string_eq(status,"running") || (by_exit && (string_eq(status,"unknown") || string_eq(status,"interrupted"))));
+}
+
+pub fn answer_settled(status: str) -> bool
+  ensures result ==> (string_eq(status,"completed") || string_eq(status,"failed") || string_eq(status,"timeout") || string_eq(status,"stopped"))
+  ensures (string_eq(status,"completed") || string_eq(status,"failed") || string_eq(status,"timeout") || string_eq(status,"stopped")) ==> result
+{
+  return string_eq(status,"completed") || string_eq(status,"failed") || string_eq(status,"timeout") || string_eq(status,"stopped");
+}
+
+pub struct AnswerWritten { code: i64, why: FileFault }
+
+// f_fill creates a new private file, flushes and closes it, and checks its identity and length.
+pub fn answer_write(folder: str, name: str, temp_name: str, data: [u8], platform: i64) -> AnswerWritten ! fs, alloc {
+  let mut why: FileFault = c_fault();
+  if !save_name_valid(name) || !save_name_valid(temp_name) || string_eq(name,temp_name) {
+    return AnswerWritten { code: C_NAME, why: move why };
+  }
+  let mut dir: FileId = c_id();
+  let mut code: i64 = c_make(folder,platform,false,inout dir,inout why);
+  if code != 0 { return AnswerWritten { code: code, why: move why }; }
+  let path: String = join(is_windows(),folder,name);
+  let temp: String = join(is_windows(),folder,temp_name);
+  let mut id: FileId = c_id();
+  code = f_fill(temp,384,data,-1,inout id,inout why);
+  if code == 0 { code = c_kept(folder,platform,dir,C_MOVED,inout why); }
+  if code == 0 {
+    let mut err: i64 = 0;
+    w_rename(temp,path,inout err);
+    if err != 0 { code = c_fail(inout why,"rename",temp,err); }
+  }
+  if code == 0 { code = c_sync_dir(folder,inout why); }
+  else { c_own(temp,id); }
+  return AnswerWritten { code: code, why: move why };
+}
+
+// Empty bytes mean no readable answer. c_open rejects links and verifies the regular file handle.
+pub fn answer_read(folder: str, name: str, platform: i64) -> [u8] ! fs, alloc {
+  if !save_name_valid(name) { return no_bytes(); }
+  let path: String = join(is_windows(),folder,name);
+  let mut why: FileFault = c_fault();
+  let mut code: i64 = 0;
+  let Some(found) = c_open(path,platform,inout code,inout why) else { return no_bytes(); };
+  let mut src: CopyOpen = move found;
+  let size: i64 = src.info.size;
+  if size <= 0 || size > MAX_LEN { return no_bytes(); }
+  let mut err: i64 = 0;
+  let Some(data) = pread(inout src.file,0,size,inout err) else { return no_bytes(); };
+  if len(data) != size { return no_bytes(); }
+  return move data;
+}
+
+pub fn answer_remove(folder: str, name: str, platform: i64) -> i64 ! fs, alloc {
+  if !save_name_valid(name) { return C_NAME; }
+  let mut why: FileFault = c_fault();
+  let mut dir: FileId = c_id();
+  let code: i64 = c_folder(folder,platform,inout dir,inout why);
+  if code != 0 { return code; }
+  let path: String = join(is_windows(),folder,name);
+  let mut err: i64 = 0;
+  w_unlink(path,inout err);
+  if err != 0 { return fail_code(err); }
+  return 0;
+}
+
+pub fn answer_list(folder: str, platform: i64) -> Vec<String> ! fs, alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut why: FileFault = c_fault();
+  let mut dir: FileId = c_id();
+  if c_folder(folder,platform,inout dir,inout why) != 0 { return move names; }
+  let mut err: i64 = 0;
+  let items: Vec<DirItem> = tf_readdir(folder,inout err);
+  if err != 0 { return move names; }
+  for i in 0..len(items) {
+    let entry: ref DirItem = vec_get::<DirItem>(items,i);
+    if entry.kind == 1 && len(names) < MAX_LEN { names = vec_push::<String>(move names,string_from(entry.name)); }
+  }
+  return move names;
+}

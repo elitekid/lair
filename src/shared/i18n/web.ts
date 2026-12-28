@@ -6,7 +6,6 @@ import { defineKo, defineEn, makeText, withBatchim } from './core';
  */
 const ko = defineKo({
   'web.reportVerified': '확인한 것',
-  'web.reportUnverified': '확인하지 못한 것',
   'web.reportRemaining': '남은 일',
   // Common
   'web.error.request': '요청을 처리하지 못했습니다.',
@@ -191,7 +190,6 @@ const ko = defineKo({
 
 const en = defineEn(ko, {
   'web.reportVerified': 'Checked',
-  'web.reportUnverified': 'Not checked',
   'web.reportRemaining': 'Remaining',
   'web.error.request': 'The request could not be completed.',
   'web.browser': 'Browser',

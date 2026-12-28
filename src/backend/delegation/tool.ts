@@ -1,11 +1,8 @@
 // Descriptions and input schemas for delegate and apply_delegation.
-import { selectedLocalModel } from '../provider-accounts';
-import { localLightRun, warmLinkContextFor, type ProviderLink } from '../local-context';
 import { parseDelegateFolder, roleDefaultMode } from '../role-policy-resolve';
 import { parseContractInput } from './contract';
-import { cutTitle, firstLine } from '../requests/common';
-import { ROLE_IDS, type RoleTarget, type ResolvedPolicy, type RoleId, type WorkerModeId } from '../../shared/role-policy';
-import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, WRITE_ATTEMPTS_MAX, WRITE_TIMEOUT_DEFAULT, type EngineId, type Session, type DelegateTargetInput, type Delegation } from '../../shared/contracts';
+import { ROLE_IDS, type ResolvedPolicy, type RoleId, type WorkerModeId } from '../../shared/role-policy';
+import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, WRITE_ATTEMPTS_MAX, WRITE_TIMEOUT_DEFAULT, type EngineId, type DelegateTargetInput, type Delegation } from '../../shared/contracts';
 import { CONTRACT_LIMITS } from '../../shared/delegation-types';
 import { PUBLIC_ENGINE_IDS } from '../../shared/engine-release-data';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../../shared/engine-text';
@@ -101,14 +98,14 @@ export function taskInputProblem(task: string, language: InstructionLanguage): s
   return undefined;
 }
 
-/** Workers and screen sub-conversations share role and completion checks. */
+/** Check the role, folder and completion conditions of delegate input. */
 export function delegationInput(args: Record<string, unknown>, policy: ResolvedPolicy, language: InstructionLanguage):
   { error: string } | { args: Record<string, unknown>; role?: RoleId; requestedMode: unknown;
     contract: Extract<ReturnType<typeof parseContractInput>, { contract: unknown }>['contract'] } {
   const role = args.role as RoleId | undefined;
   if (role !== undefined && !ROLE_IDS.includes(role)) return { error: engineText(SERVICE_ENGINE_TEXT.roleInvalid, language) };
   const refuse = engineText(DELEGATION_TEXT.refuse, language);
-  if (role && policy.roles[role].use !== 'delegate' && (role === 'screen' || args.mode === 'command' || args.target == null)) {
+  if (role && policy.roles[role].use !== 'delegate' && (args.mode === 'command' || args.target == null)) {
     const name = engineText(DELEGATION_TEXT.rules, language).names[role];
     return { error: policy.roles[role].use === 'main' ? refuse.roleMain(name) : refuse.roleOff(name) };
   }
@@ -116,34 +113,6 @@ export function delegationInput(args: Record<string, unknown>, policy: ResolvedP
   if (folder.error) return { error: folder.error };
   const parsed = parseContractInput(args, args.mode === 'command' ? 'command' : 'task', language);
   if (parsed.error !== undefined) return { error: parsed.error };
-  if (role === 'screen') {
-    const problem = taskInputProblem(typeof args.task === 'string' ? args.task.trim() : '', language);
-    if (problem) return { error: problem };
-    if (folder.folder || ['mode', 'command', 'attempts', 'timeoutMinutes', 'continue'].some(key => args[key] !== undefined)) {
-      return { error: engineText(DELEGATION_TEXT.screen, language).guide };
-    }
-  }
-  const requestedMode = role === 'screen' ? role : args.mode ?? (role ? roleDefaultMode(role) : 'research');
+  const requestedMode = args.mode ?? (role ? roleDefaultMode(role) : 'research');
   return { role, contract: parsed.contract, requestedMode, args: { ...args, directory: folder.folder ?? '' } };
-}
-
-// Check only the selected local connection using runtime context checks. The first request may have an empty cache.
-export async function screenToolsReady(target: RoleTarget, provider: ProviderLink['config'] | undefined, signal: AbortSignal) {
-  if (provider?.kind !== 'local') return true;
-  const link = { config: provider };
-  await warmLinkContextFor(target.engine, link, selectedLocalModel(link, target.model), signal);
-  return !signal.aborted && !localLightRun(link);
-}
-
-export function screenRequest(session: Pick<Session, 'noFolder' | 'projectPath'>, target: RoleTarget, task: string,
-  contract: { done: string[]; returns?: string }, language: InstructionLanguage) {
-  const screen = engineText(DELEGATION_TEXT.screen, language);
-  const { engine, model, account, effort, speed } = target;
-  return { name: 'request.create-session', args: {
-    parentSessionId: 'this', ...(session.noFolder ? { noFolder: true as const } : { projectPath: session.projectPath, place: 'here' as const }),
-    engine, model, ...(account ? { account } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed } : {}),
-    // The task names the conversation, not the fixed instruction in front of it.
-    title: cutTitle(firstLine(task).replace(/\p{Cc}/gu, ' ')) || screen.title, requestTitle: screen.title,
-    text: [screen.child, task, ...contract.done, contract.returns].filter(Boolean).join('\n'),
-  } };
 }

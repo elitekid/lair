@@ -466,6 +466,13 @@ export function wireChatContextMenus(): void {
     },
   });
 
+  // Items of a folder opened from an answer link.
+  registerContextMenu({
+    selector: '.lair-preview-entry',
+    longPress: true,
+    build: el => [[{ label: commonText('common.open'), icon: 'arrow-square-out', run: () => (el as HTMLButtonElement).click() }]],
+  });
+
   // Reuse the image click handler for enlarging local answer thumbnails and retain Open as File for the file panel.
   registerContextMenu({
     selector: '.message.assistant .inline-screenshot',

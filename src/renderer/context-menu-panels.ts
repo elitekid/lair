@@ -123,7 +123,7 @@ function fileTabGroups(el: Element): MenuGroup[] | null {
   if (info.editorSave) keep.push({ label: commonText('common.save'), shortcut: KEYS.save || undefined, run: () => { saveActiveEditorFor(key); } });
   // Put closing actions first followed by shared file groups.
   const spec = fileSpec(info);
-  return nonEmpty([close, keep, focusItem(), videoItems(), ...(spec ? fileMenuGroups(spec) : []), browserGroup(info), saveItem(info)]);
+  return nonEmpty([close, keep, focusItem(), info.active ? videoItems() : [], ...(spec ? fileMenuGroups(spec) : []), browserGroup(info), saveItem(info)]);
 }
 
 function previewBodyGroups(ctx: { selectionText: string; target: Element }): MenuGroup[] | null {

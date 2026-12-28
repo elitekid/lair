@@ -1,4 +1,26 @@
+/** Outcome of a phone registry file call. kind is described in native/processes/registry.pruv. */
+export interface RegistryResult {
+  kind: number;
+  /** wireDoor.status key of a blocked load, its parameter and the validation message. */
+  key: string;
+  reason: string;
+  cause: string;
+  /** JSON of a registry that was read. */
+  registry: string;
+  /** A failed file call when code is not 0. */
+  code: number;
+  call: number;
+  os: number;
+  name: string;
+  path: string;
+  dest: string;
+}
+
 export interface RemoteNative {
+  registryLoad(folder: string, nowMs: number, until: string): Promise<RegistryResult>;
+  registryWrite(folder: string, body: string, makeFolder: boolean): Promise<RegistryResult>;
+  registryReplace(folder: string, stamp: string, at: string): Promise<RegistryResult>;
+  registryFinish(folder: string): Promise<RegistryResult>;
   /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
   parseAuthorizedKeyLines(text: string): number[];
   /** One [start, end) UTF-16 range per removed line, including its separator. */
@@ -11,4 +33,5 @@ export interface RemoteNative {
 
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
+  'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
 ];

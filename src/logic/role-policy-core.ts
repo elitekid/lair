@@ -26,7 +26,7 @@ export function mergeRoleSlots<T>(base: readonly T[], layers: readonly LayerSlot
 /** The app layer assigns design and execution checks to the main agent, disables optional roles and delegates the rest. The editor allows delegating checks because Claude and Codex workers can run approved commands. */
 export function appUse(role: RoleId): RoleUse {
   if (OPTIONAL_ROLES.has(role)) return 'off';
-  return role === 'design' || role === 'verify' || role === 'screen' ? 'main' : 'delegate';
+  return role === 'design' || role === 'verify' ? 'main' : 'delegate';
 }
 
 /** Default mode when only the role is specified. */

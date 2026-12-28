@@ -19,7 +19,6 @@ import { createConversationTagRequests, type ConversationTagDraft } from '../req
 import type { SessionStore } from '../store';
 import type { Origin, UndoRow } from '../store-transfer';
 import { copyOnDisk } from '../path-compare';
-import { screenWorkOf } from '../sub-sessions';
 import { directory, safeId, type CollectedSessions } from './package';
 import { ID, plainFileName, transferFileName } from './schema';
 import { copyTitle } from './i18n';
@@ -169,7 +168,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
     const folderName = session.folderId ? deps.folderNameOf(session.folderId) : undefined;
     const projectName = session.projectId ? projects.find(project => project.id === session.projectId)?.name : undefined;
     const head: TransferSession = {
-      sourceId: session.id, ...(session.parent && parentAt !== undefined && parentAt < index ? { parentSourceId: session.parent.sessionId, ...(session.parent.role ? { parentRole: session.parent.role } : {}) } : {}),
+      sourceId: session.id, ...(session.parent && parentAt !== undefined && parentAt < index ? { parentSourceId: session.parent.sessionId } : {}),
       title: session.title, ...(session.customTitle ? { customTitle: true } : {}),
       ...(tag?.name ? { tag: { name: tag.name, color: tag.color } } : {}),
       ...(folderName !== undefined ? { folderName } : {}), ...(projectName !== undefined ? { projectName } : {}), projectPath: session.projectPath,
@@ -365,7 +364,7 @@ function createFrom(input: SessionApplyInput, source: TransferSession, title: st
     const tagId = tagFor(deps, source.tag);
     const request: CreateSessionRequest = { kind: 'create-session', ...(noFolder ? { noFolder: true as const } : { projectPath: projectPath! }), model: source.model ?? '',
       ...(source.engine ? { engine: source.engine } : {}), ...(source.effort !== undefined ? { effort: source.effort } : {}),
-      ...(project ? { projectId: project.id } : {}), ...(folderId !== undefined ? { folderId } : {}), ...(parentId !== undefined ? { parentSessionId: parentId, ...(source.parentRole ? { parentRole: source.parentRole } : {}) } : {}) };
+      ...(project ? { projectId: project.id } : {}), ...(folderId !== undefined ? { folderId } : {}), ...(parentId !== undefined ? { parentSessionId: parentId } : {}) };
     const session = deps.createSession(request, created => {
       const converted = convert(store.directory, created.id, source, source.turns, source.delegations);
       created.title = title;
@@ -495,8 +494,7 @@ function createdTurns(row: UndoRow): Set<string> {
 
 /**
  * Undo appended turns and their delegations and delete newly created sessions. Preserve created tags and return the number of items undone.
- * Validate everything first. If any session is active, delegated screen work of a new session is active,
- * or a new session contains turns added later by users or another transfer,
+ * Validate everything first. If any session is active or a new session contains turns added later by users or another transfer,
  * reject with 'transfer-undo-blocked' without changes. Undo appends only by the turn IDs added in this transfer.
  */
 export function undoSessions(store: SessionTransferStore, deps: TransferSessionDeps, undoId: string, rows: readonly UndoRow[], changed: (sessionId: string) => void): { restored: number; sessions: number } {
@@ -512,14 +510,13 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
   for (const sessionId of turns.keys()) {
     if (deps.session(sessionId) && deps.busy(sessionId)) throw new Error('transfer-undo-blocked');
   }
-  const children = deps.childIndex();
   for (const row of rows) {
     if (row.local_kind !== 'session') continue;
     const session = deps.session(row.local_id);
     if (!session) continue;
     const inserted = createdTurns(row);
     if (deps.busy(row.local_id) || session.turns.some(turn => !inserted.has(turn.id))
-      || deps.unsaved(row.local_id) || screenWorkOf(row.local_id, id => children.get(id) ?? []).some(item => deps.busy(item.id) || deps.unsaved(item.id))) throw new Error('transfer-undo-blocked');
+      || deps.unsaved(row.local_id)) throw new Error('transfer-undo-blocked');
   }
   const touched = new Set<string>(turns.keys());
   for (const [sessionId, ids] of turns) {

@@ -69,6 +69,7 @@
 .progress-row.is-running .progress-state { color: var(--info); }
 .progress-row.is-wait .progress-state { color: var(--text-secondary); }
 .progress-row.is-done .progress-state { color: var(--success); }
+.progress-row.is-done.is-failed .progress-state { color: var(--warn); }
 .progress-fold { display: block; font-size: calc((var(--ux-fs-sm) + var(--ux-fs-md)) / 2); margin: 8px 0 0 8px; padding: 0; }
 .progress-media { flex: none; max-width: 48%; overflow: hidden; font-size: var(--ux-fs-md); }
 .progress-media:has(> .progress-counts.has-images) {

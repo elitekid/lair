@@ -1,4 +1,4 @@
-// File checks, copies and small writes of native/checkpoints/{copies,fileread,filewrite}.pruv. Callers keep records, scope checks and messages.
+// File checks, copies and small writes of native/checkpoints/{copies,fileread,filewrite,answers}.pruv. Callers keep records, scope checks and messages.
 import type { BigIntStats } from 'node:fs';
 import { wire, WireError } from '../shared/i18n/wire';
 import { checkpoints, platformCode, writeIoError } from './checkpoint-native';
@@ -54,6 +54,12 @@ interface FilesNative {
   }>;
   linkedImage(root: string, path: string, platform: number, strict: boolean): { code: number; location: number; real: string; size: number; image: number; head: Buffer };
   imageKind(head: Buffer): number;
+  answerWrite(folder: string, name: string, tempName: string, data: Buffer, platform: number): Failed;
+  answerRead(folder: string, name: string, platform: number): Buffer;
+  answerRemove(folder: string, name: string, platform: number): number;
+  answerList(folder: string, platform: number): string[];
+  answerTakes(status: string, byExit: boolean, hasResult: boolean, delivered: boolean): boolean;
+  answerSettled(status: string): boolean;
 }
 
 const native = (): FilesNative => checkpoints() as unknown as FilesNative;
@@ -169,3 +175,10 @@ export const linkedImageNative = (root: string, path: string, strict: boolean) =
 const IMAGE_TYPES = [undefined, 'image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 export const imageTypeOf = (kind: number): string | undefined => IMAGE_TYPES[kind];
 export const imageTypeNative = (head: Buffer): string | undefined => IMAGE_TYPES[native().imageKind(head)];
+
+export const answerWriteNative = (folder: string, name: string, tempName: string, data: Buffer) => native().answerWrite(folder, name, tempName, data, platform());
+export const answerReadNative = (folder: string, name: string) => native().answerRead(folder, name, platform());
+export const answerRemoveNative = (folder: string, name: string) => native().answerRemove(folder, name, platform());
+export const answerListNative = (folder: string) => native().answerList(folder, platform());
+export const answerTakesNative = (status: string, byExit: boolean, hasResult: boolean, delivered: boolean) => native().answerTakes(status, byExit, hasResult, delivered);
+export const answerSettledNative = (status: string) => native().answerSettled(status);

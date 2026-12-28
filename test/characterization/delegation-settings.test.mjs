@@ -598,3 +598,69 @@ test('W1 위임·설정 도우미·빠른 설정', async () => {
     checkBaseline('W1-delegation-settings', { steps: session.steps });
   });
 });
+
+test('W2 없어진 화면 역할이 남은 옛 정책과 옛 화면 하위 대화', async () => {
+  await withSession(async session => {
+    const must = async (request) => {
+      const response = await session.raw(request);
+      assert.equal(response.error, undefined, `${request.kind}: ${response.error}`);
+      return response.value;
+    };
+    await settle(session);
+    mkdirSync(join(session.root, 'work'));
+    const work = realpathSync(join(session.root, 'work'));
+    await must({ kind: 'set-workspace', path: work });
+    mkdirSync(join(work, 'proj'));
+    const projectPath = realpathSync(join(work, 'proj'));
+    const projectId = (await must({ kind: 'add-project', path: projectPath })).projects.find(item => item.path === projectPath).id;
+    const create = async (extra = {}) => (await must({ kind: 'create-session', projectPath, engine: 'codex', model: 'char-model', ...extra })).session.id;
+    const parent = await create();
+    const child = await create({ parentSessionId: parent });
+    const scopes = [{ scope: 'global' }, { scope: 'project', projectId }, { scope: 'session', sessionId: parent }];
+    await must({ kind: 'set-delegation', enabled: true });
+    for (const target of scopes) await must({ kind: 'set-role-policy', ...target, policy: { roles: { research: { use: 'main' } }, rules: {} } });
+
+    // Write what earlier versions stored: a screen role in every policy layer and a screen mark on the child.
+    await session.close();
+    const db = new DatabaseSync(join(session.directory, 'lair.sqlite'));
+    try {
+      const edit = (table, id, change) => {
+        const row = db.prepare(`SELECT rowid AS key, record FROM ${table}${id ? ' WHERE id = ?' : ''}`).get(...(id ? [id] : []));
+        const record = JSON.parse(row.record);
+        change(record);
+        db.prepare(`UPDATE ${table} SET record = ? WHERE rowid = ?`).run(JSON.stringify(record), row.key);
+      };
+      edit('app_settings', null, record => { record.delegation.policy.roles.screen = { use: 'main', targets: null }; });
+      edit('projects', projectId, record => { record.rolePolicy.roles.screen = { use: 'delegate', targets: [{ engine: 'gemini', model: 'old-model' }] }; });
+      edit('sessions', parent, record => { record.rolePolicy.roles.screen = { use: 'delegate', first: { engine: 'codex', model: 'char-model' } }; });
+      edit('sessions', child, record => { record.parent.role = 'screen'; });
+    } finally { db.close(); }
+    await session.start();
+    await settle(session);
+
+    const check = async () => {
+      const value = await must({ kind: 'snapshot', sessionId: parent });
+      const project = value.projects.find(item => item.id === projectId);
+      assert.ok(!value.delegation.policyInvalid);
+      assert.equal(value.delegation.policyState, undefined);
+      assert.equal(project.rolePolicyState, undefined);
+      assert.equal(value.session.rolePolicyState, undefined);
+      for (const policy of [value.delegation.policy, project.rolePolicy, value.session.rolePolicy]) {
+        assert.deepStrictEqual(Object.keys(policy.roles), ['research']);
+      }
+      const listed = value.sessions.find(item => item.id === child);
+      assert.equal(listed.parentId, parent);
+      assert.equal(listed.parentRole, undefined);
+      return [value.delegation.policy, project.rolePolicy, value.session.rolePolicy];
+    };
+    const policies = await check();
+    for (const [index, target] of scopes.entries()) await must({ kind: 'set-role-policy', ...target, policy: policies[index] });
+    const rejected = await session.raw({ kind: 'set-role-policy', scope: 'global', policy: { roles: { screen: { use: 'main' } }, rules: {} } });
+    assert.notEqual(rejected.error, undefined);
+    await must({ kind: 'rename-session', sessionId: child, title: '옛 화면 작업' });
+    await session.close();
+    await session.start();
+    await settle(session);
+    await check();
+  });
+});

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AppRequest, Snapshot } from '../../shared/contracts';
+import type { AppRequest } from '../../shared/contracts';
 import { roleDefaultMode } from '../../logic/role-policy-core';
 // Delegation launch and direct request helpers independent of the service object.
 import type { DelegateTargetInput, Delegation, WorkerMode } from '../../shared/delegation-types';
@@ -78,7 +78,7 @@ export function directArguments(request: Extract<AppRequest, { kind: 'delegate-d
   sentFrom?: DirectInfo['sentFrom'], attempts?: number, contract?: { done: string[]; returns?: string }) {
   // Follow-ups inherit mode. Skip defaults because startDelegation rejects supplied fixed fields with followup-fixed.
   const continued = request.continue !== undefined;
-  const mode = request.mode ?? (continued || request.role === 'screen' ? undefined : request.role ? roleDefaultMode(request.role) : 'research');
+  const mode = request.mode ?? (continued ? undefined : request.role ? roleDefaultMode(request.role) : 'research');
   if (mode !== undefined && mode !== 'research' && mode !== 'generate' && mode !== 'write' && mode !== 'check') throw new WireError(wire('wireWork.deleg.direct.modeInvalid'), '직접 위임의 mode 는 research, generate, write, check 만 사용할 수 있습니다.');
   const direct: DirectInfo = { requestId: randomUUID(), clientRequestId: request.clientRequestId, task, at: new Date().toISOString(), approval, ...(sentFrom ? { sentFrom } : {}),
     ...(request.target ? { target: request.target } : {}), ...(request.role ? { role: request.role } : {}), ...(request.mode ? { mode: request.mode } : {}),
@@ -88,15 +88,4 @@ export function directArguments(request: Extract<AppRequest, { kind: 'delegate-d
     ...(request.folder !== undefined ? { folder: request.folder } : {}), ...(request.timeoutMinutes !== undefined ? { timeoutMinutes: request.timeoutMinutes } : {}),
     ...(attempts !== undefined ? { attempts } : {}), ...(contract ? { done: contract.done, ...(contract.returns ? { returns: contract.returns } : {}) } : {}) };
   return { direct, args };
-}
-
-export async function directScreen(parentSessionId: string, requestId: string,
-  args: Omit<Extract<AppRequest, { kind: 'create-session' }>, 'kind'> & { title: string; requestTitle: string; text: string },
-  handle: (request: AppRequest) => Promise<unknown>) {
-  const { text, title, requestTitle, ...create } = args;
-  const created = await handle({ kind: 'create-session', ...create, parentSessionId, parentRole: 'screen' }) as Snapshot;
-  const sessionId = created.session!.id;
-  await handle({ kind: 'rename-session', sessionId, title });
-  await handle({ kind: 'send', sessionId, requestId, text, requestTitle });
-  return { text: sessionId };
 }

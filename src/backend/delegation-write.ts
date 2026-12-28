@@ -1113,7 +1113,8 @@ export function settleWriteRecord(item: Delegation, opts: { recovered: boolean; 
   item.applyReview = 'main';
   item.status = aggregateStatus(item.write!.attempts, recovered);
   item.completedAt = new Date().toISOString();
-  const body = writeResultBody(item, diffs, omitted && !diffs.size, language, recovered ? engineText(SERVICE_ENGINE_TEXT.writeResult, language).recoveredHeadline : undefined,
+  const cutShort = recovered && item.write!.attempts.some(attempt => attempt.status === 'interrupted');
+  const body = writeResultBody(item, diffs, omitted && !diffs.size, language, cutShort ? engineText(SERVICE_ENGINE_TEXT.writeResult, language).recoveredHeadline : undefined,
     item.write!.attempts.some(applicableCandidate) ? { kind: 'pick' } : { kind: 'off', sessionId });
   item.result = body.slice(0, 70_000).replace(/[\uD800-\uDBFF]$/, '');
   if (body.length > 70_000) item.resultTruncated = true;

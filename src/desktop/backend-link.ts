@@ -25,7 +25,7 @@ export class BackendLostError extends Error {}
 
 // Derive tempVisible solely from gateway origin and include it only with remote for temporary chat access.
 // sentFrom and appAction belong in the envelope. Use trusted gateway origin and strip body values. appAction requests compact results instead of a full Snapshot.
-export type CallBackendOptions = { onFinished?: () => void; remoteBeforePost?: () => void; remote?: true; tempVisible?: true; sentFrom?: SentFrom; appAction?: true };
+export type CallBackendOptions = { onFinished?: () => void; remoteBeforePost?: () => void; remote?: true; tempVisible?: true; insideOnly?: true; sentFrom?: SentFrom; appAction?: true };
 
 // Allow up to 5 seconds for final checkpoints and saves to leave the active list before counting them in quit, restart and remote checks.
 const ENDING_POLL_MS = 100;
@@ -93,6 +93,7 @@ export function createBackendLink(deps: BackendLinkDependencies) {
     // Only the main process sets the remote envelope flag. The backend ignores body values.
     const remote = typeof options === 'function' ? undefined : options?.remote;
     const tempVisible = remote === true && typeof options !== 'function' && options?.tempVisible === true;
+    const insideOnly = remote === true && typeof options !== 'function' && options?.insideOnly === true;
     const sentFrom = typeof options === 'function' ? undefined : options?.sentFrom;
     const appAction = typeof options !== 'function' && options?.appAction === true;
     const failure = deps.failure();
@@ -149,7 +150,7 @@ export function createBackendLink(deps: BackendLinkDependencies) {
           const item = pending.get(id);
           if (item) item.timer = undefined;
         }
-        deps.backend()!.postMessage({ id, request, ...(remote ? { remote: true, ...(tempVisible ? { tempVisible: true } : {}) } : {}),
+        deps.backend()!.postMessage({ id, request, ...(remote ? { remote: true, ...(tempVisible ? { tempVisible: true } : {}), ...(insideOnly ? { insideOnly: true } : {}) } : {}),
           ...(sentFrom ? { sentFrom } : {}), ...(appAction ? { appAction: true } : {}) });
       }
       catch (error) {

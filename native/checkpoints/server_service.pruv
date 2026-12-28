@@ -1,0 +1,736 @@
+// User services. Node supplies host identity, build metadata and the results
+// that require the host data lock and its management socket.
+pub struct SsvHost { home: String, xdg: String, user: String }
+pub struct SsvBuild { root: String, install_dir: String, current: String, running: String }
+pub struct SsvText { text: String, error: String }
+pub struct SsvFile { present: bool, has_dir: bool, data_dir: String, parsed: bool, exec_start: Vec<String> }
+
+fn ssv_name() -> str ! alloc { return "lair-host.service"; }
+
+fn ssv_join(a: str, b: str, c: str) -> String ! alloc {
+  return add_text(sp_text(a,b),c);
+}
+
+pred fn ssv_printable(value: str) -> bool {
+  return forall i in 0..len(value): value[i] >= 32 && value[i] != 127;
+}
+
+fn ssv_clean(value: str) -> bool
+  ensures result ==> ssv_printable(value)
+  ensures ssv_printable(value) ==> result
+{
+  for i in 0..len(value) invariant forall k in 0..i: value[k] >= 32 && value[k] != 127 {
+    if value[i] < 32 || value[i] == 127 { return false; }
+  }
+  return true;
+}
+
+fn ssv_rejected(what: str) -> SsvText ! alloc {
+  return SsvText { text: string_new(), error: sp_text(what," 값에 제어 문자나 줄바꿈이 있어 서비스 유닛 파일에 사용할 수 없습니다.") };
+}
+
+// Copy UTF-8 runs between ASCII escape points. Environment does not expand dollars.
+fn ssv_quote(inout out: String, value: str, dollar: bool) -> () ! alloc
+  requires ssv_printable(value)
+{
+  wr_add(inout out,"\"");
+  let mut start: i64 = 0;
+  for i in 0..len(value) {
+    let c: i64 = value[i];
+    if c != 92 && c != 34 && c != 37 && !(dollar && c == 36) { continue; }
+    wr_add(inout out,path_view(value,start,i));
+    wr_add(inout out,if c == 92 { "\\\\" } else if c == 34 { "\\\"" } else if c == 37 { "%%" } else { "$$" });
+    start = i+1;
+  }
+  wr_add(inout out,path_view(value,start,len(value)));
+  wr_add(inout out,"\"");
+}
+
+pub fn ssv_serialize(words: Vec<String>) -> SsvText ! alloc {
+  let mut out: String = string_new();
+  for i in 0..len(words) {
+    let word: ref str = vec_get::<String>(words,i);
+    if !ssv_clean(word) { return ssv_rejected("ExecStart"); }
+    if i > 0 { wr_add(inout out," "); }
+    ssv_quote(inout out,word,true);
+  }
+  return SsvText { text: move out, error: string_new() };
+}
+
+// A quoted empty token is significant. Only a backslash inside quotes escapes
+// the following byte. All bytes in a multibyte scalar stay together.
+pub fn ssv_parse(value: str) -> Option<Vec<String>> ! alloc {
+  let b: ref [u8] = str_bytes(value);
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut word: [u8] = alloc(0,0);
+  let mut quoted: bool = false;
+  let mut token: bool = false;
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i decreases len(b)-i {
+    let space: i64 = space_size(b,i);
+    if !quoted && space > 0 {
+      if token {
+        wr_push(inout words,lossy(word));
+        word = alloc(0,0);
+        token = false;
+      }
+      i = i+space;
+      continue;
+    }
+    token = true;
+    let c: i64 = b[i];
+    i = i+1;
+    if c == 34 { quoted = !quoted; continue; }
+    if c == 92 && quoted {
+      if i >= len(b) { return None; }
+      gj_byte(inout word,b[i]);
+      i = i+1;
+    } else {
+      if (c == 37 || c == 36) && i < len(b) && b[i] == c { i = i+1; }
+      gj_byte(inout word,c);
+    }
+  }
+  if quoted { return None; }
+  if token { wr_push(inout words,lossy(word)); }
+  return Some(move words);
+}
+
+pub fn ssv_path_value(env: str) -> String ! alloc {
+  let win: bool = is_windows();
+  let sep: str = if win { ";" } else { ":" };
+  let mut paths: String = string_new();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let defaults: ref str = if win { "/usr/local/bin;/usr/bin;/bin" } else { "/usr/local/bin:/usr/bin:/bin" };
+  for i in 0..2 {
+    let list: ref str = if i == 0 { env } else { defaults };
+    for item in list.split(sep) {
+      if !target_absolute(item,if win { 2 } else { 0 }) { continue; }
+      if len(seen) >= MAX_LEN { break; }
+      let added: bool = set_insert::<String>(inout seen,string_from(item));
+      if !added { continue; }
+      if len(paths) > 0 { wr_add(inout paths,":"); }
+      wr_add(inout paths,item);
+    }
+  }
+  return move paths;
+}
+
+// Only the template may introduce line breaks. Exit 78 prevents a rollback
+// loop. TimeoutStopSec must exceed the serve shutdown budget in cli.ts.
+fn ssv_body(exec: str, environment: str) -> String ! alloc
+  requires ssv_printable(exec) && ssv_printable(environment)
+{
+  let mut text: String = string_from("# lair host service install 이 만든 파일입니다. 직접 수정하지 말고 install --replace 를 다시 실행하세요.\n");
+  wr_add(inout text,"[Unit]\nDescription=Lair host (사용자 서비스)\nAfter=network-online.target\nWants=network-online.target\n");
+  wr_add(inout text,"StartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart=");
+  wr_add(inout text,exec);
+  wr_add(inout text,"\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=75\nRestartPreventExitStatus=78\n");
+  wr_add(inout text,"KillMode=mixed\nTimeoutStopSec=180\nEnvironment=");
+  wr_add(inout text,environment);
+  wr_add(inout text,"\nEnvironment=LAIR_SERVICE=systemd\n\n[Install]\nWantedBy=default.target\n");
+  return move text;
+}
+
+pub fn ssv_render(take words: Vec<String>, dir: str, path: str) -> SsvText ! alloc {
+  let mut argv: Vec<String> = move words;
+  wr_push(inout argv,string_from("host"));
+  wr_push(inout argv,string_from("serve"));
+  wr_push(inout argv,sp_text("--data-dir=",dir));
+  let exec: SsvText = ssv_serialize(argv);
+  if len(exec.error) > 0 { return move exec; }
+  if !ssv_clean(exec.text) { return ssv_rejected("ExecStart"); }
+  let assignment: String = sp_text("PATH=",path);
+  if !ssv_clean(assignment) { return ssv_rejected("Environment PATH"); }
+  let mut env: String = string_new();
+  ssv_quote(inout env,assignment,false);
+  if !ssv_clean(env) { return ssv_rejected("Environment PATH"); }
+  return SsvText { text: ssv_body(exec.text,env), error: string_new() };
+}
+
+pub fn ssv_print(build: SsvBuild, executable: str, script: str, dir: str, env: str) -> SsvText ! alloc {
+  let mut words: Vec<String> = vec_new::<String>();
+  if len(build.install_dir) > 0 { wr_push(inout words,join(is_windows(),build.install_dir,"current/bin/lair")); }
+  else if len(build.root) > 0 { wr_push(inout words,join(is_windows(),build.root,"bin/lair")); }
+  else {
+    wr_push(inout words,string_from(executable));
+    wr_push(inout words,string_from(script));
+  }
+  let path: String = ssv_path_value(env);
+  return ssv_render(move words,dir,path);
+}
+
+fn ssv_unit_folder(home: str, xdg: str) -> String ! alloc {
+  let win: bool = is_windows();
+  let base: String = if target_absolute(xdg,if win { 2 } else { 0 }) { string_from(xdg) } else { join(win,home,".config") };
+  return join(win,base,"systemd/user");
+}
+
+pub fn ssv_unit_path(home: str, xdg: str) -> String ! alloc {
+  let folder: String = ssv_unit_folder(home,xdg);
+  let name: str = ssv_name();
+  return join(is_windows(),folder,name);
+}
+
+fn ssv_empty_file(present: bool) -> SsvFile ! alloc {
+  return SsvFile { present: present, has_dir: false, data_dir: string_new(), parsed: false, exec_start: vec_new::<String>() };
+}
+
+fn ssv_decode(text: str) -> SsvFile ! alloc {
+  for line in text.split("\n") {
+    if !wr_starts(line,"ExecStart=") { continue; }
+    let Some(words) = ssv_parse(path_view(line,10,len(line))) else { return ssv_empty_file(true); };
+    let mut dir: String = string_new();
+    let mut found: bool = false;
+    for i in 0..len(words) {
+      let word: ref str = vec_get::<String>(words,i);
+      if wr_starts(word,"--data-dir=") {
+        dir = string_from(path_view(word,11,len(word)));
+        found = true;
+        break;
+      }
+    }
+    return SsvFile { present: true, has_dir: found, data_dir: move dir, parsed: true, exec_start: move words };
+  }
+  return ssv_empty_file(true);
+}
+
+// A link or unreadable file still occupies the unit path.
+fn ssv_file(path: str) -> SsvFile ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return ssv_empty_file(err != 1); };
+  if info.kind != 1 { return ssv_empty_file(true); }
+  let Some(opened) = open_read(path,inout err) else { return ssv_empty_file(err != 1); };
+  let mut file: ReadFile = move opened;
+  let mut data: [u8] = alloc(0,0);
+  let mut buf: [u8] = alloc(65536,0);
+  while len(data) <= MAX_LEN-65536
+    invariant len(buf) == 65536
+    decreases MAX_LEN-len(data)
+  {
+    let n: i64 = pread_into(inout file,len(data),inout buf,65536,inout err);
+    if err != 0 { return ssv_empty_file(err != 1); }
+    if n == 0 {
+      let text: String = lossy(data);
+      return ssv_decode(text);
+    }
+    arr_append(inout data,buf,0,n);
+  }
+  return ssv_empty_file(true);
+}
+
+pub fn ssv_read_unit(home: str, xdg: str, custom: bool, path: str) -> SsvFile ! fs, alloc {
+  if custom { return ssv_file(path); }
+  let unit: String = ssv_unit_path(home,xdg);
+  return ssv_file(unit);
+}
+
+// Only fixed systemctl verbs are split. User input is always a separate argv element.
+const SSV_TIMEOUT: i64 = 30000;
+const SSV_STOP_TIMEOUT: i64 = 200000;
+const SSV_CAP: i64 = 1048576;
+struct SsvRun { ok: bool, missing: bool, code: i64, stdout: String, stderr: String }
+
+fn ssv_arg(take list: ProcessArgs, text: str) -> ProcessArgs ! alloc
+  requires proc_args_len(list) < 65536
+{
+  return proc_args_push(move list,text);
+}
+
+fn ssv_args(action: str, user: str) -> Vec<String> ! alloc {
+  if action == "linger" {
+    let mut login: Vec<String> = gh_args("show-user");
+    wr_push(inout login,string_from(user));
+    wr_push(inout login,string_from("-p"));
+    wr_push(inout login,string_from("Linger"));
+    return move login;
+  }
+  let property: bool = action == "MainPID" || action == "NRestarts";
+  let verb_name: ref str = if property { "show" } else { action };
+  let verb: String = sp_text("--user ",verb_name);
+  let mut args: Vec<String> = gh_args(verb);
+  if action != "show-environment" && action != "daemon-reload" {
+    let name: str = ssv_name();
+    wr_push(inout args,string_from(name));
+  }
+  if property {
+    wr_push(inout args,string_from("-p"));
+    wr_push(inout args,string_from(action));
+    wr_push(inout args,string_from("--value"));
+  }
+  return move args;
+}
+
+fn ssv_run(action: str, user: str, ms: i64) -> SsvRun ! proc, alloc
+  requires ms == SSV_TIMEOUT || ms == SSV_STOP_TIMEOUT
+{
+  let program: str = if action == "linger" { "loginctl" } else { "systemctl" };
+  let args: Vec<String> = ssv_args(action,user);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) < 8 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); }
+  }
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let names: ProcessArgs = proc_args_new();
+  let values: ProcessArgs = proc_args_new();
+  let flag: Stop = new_cancel(-1);
+  let mut stdout: [u8] = alloc(0,0);
+  let mut stderr: [u8] = alloc(0,0);
+  let s: ExecStatus = proc_exec(program,argv,"",names,values,true,input,-1,
+    inout stdout,SSV_CAP,inout stderr,SSV_CAP,false,ms,0,0,flag);
+  drop_stop(move flag);
+  let ended: bool = s.spawned && s.exited && !s.timed_out && !s.cancelled && !s.overflow && s.error == 0;
+  let ok: bool = ended && s.code == 0;
+  let mut detail: String = lossy(stderr);
+  if !ok && len(detail) == 0 {
+    if !s.spawned { detail = ssv_join("spawn ",program," ENOENT"); }
+    else if s.overflow { detail = string_from("stdout maxBuffer length exceeded"); }
+    else {
+      detail = sp_text("Command failed: ",program);
+      for i in 0..len(args) {
+        wr_add(inout detail," ");
+        wr_add(inout detail,vec_get::<String>(args,i));
+      }
+    }
+  }
+  return SsvRun { ok: ok, missing: !s.spawned, code: if ended { s.code } else { -1 },
+    stdout: if action == "show-environment" { string_new() } else { lossy(stdout) }, stderr: wr_trim(detail) };
+}
+
+// Empty means supported. Never return the contents of show-environment.
+pub fn ssv_detect() -> String ! proc, alloc {
+  let probe: SsvRun = ssv_run("show-environment","",SSV_TIMEOUT);
+  if probe.ok { return string_new(); }
+  if probe.missing { return string_from("systemctl 이 없습니다"); }
+  let detail: ref str = probe.stderr;
+  let prefix: str = "systemctl --user show-environment 명령이 실패했습니다(";
+  for line in detail.split("\n") {
+    if len(line) > 0 { return ssv_join(prefix,line,")"); }
+    break;
+  }
+  let code: String = if probe.code < 0 { string_from("null") } else { gh_int(probe.code) };
+  let reason: String = sp_text("코드 ",code);
+  return ssv_join(prefix,reason,")");
+}
+
+fn ssv_support_error() -> String ! proc, alloc {
+  let reason: String = ssv_detect();
+  if len(reason) == 0 { return string_new(); }
+  return ssv_join("이 컴퓨터에서는 사용자 systemd 를 사용할 수 없습니다(",reason,"). 서비스를 만들거나 지우지 않았습니다. --print 로 서비스 유닛 파일 내용만 볼 수 있습니다.");
+}
+
+fn ssv_linger(ok: bool, text: str) -> String ! alloc {
+  if ok {
+    for line in text.split(['\r','\n','\u{2028}','\u{2029}']) {
+      if line == "Linger=yes" { return string_from("yes"); }
+      if line == "Linger=no" { return string_from("no"); }
+    }
+  }
+  return string_from("unknown");
+}
+
+fn ssv_linger_off() -> str ! alloc { return "로그아웃·재부팅 뒤 상시 실행 준비 안 됨"; }
+fn ssv_linger_command(user: str) -> String ! alloc { return sp_text("sudo loginctl enable-linger ",user); }
+
+fn ssv_warning(linger: str, user: str, install: bool) -> String ! alloc {
+  if linger != "no" { return string_new(); }
+  let text: str = ssv_linger_off();
+  let command: String = ssv_linger_command(user);
+  return ssv_join(text,if install { ". 아래 명령을 직접 실행해 주세요: " } else { " — " },command);
+}
+
+// Match parseInt(text.trim(), 10), including its signed decimal prefix.
+struct SsvNumber { valid: bool, value: f64 }
+fn ssv_number(text: str) -> SsvNumber {
+  let empty: SsvNumber = SsvNumber { valid: false, value: 0.0 };
+  let s: ref str = bs_trim(text);
+  let start: i64 = if len(s) > 0 && (s[0] == 43 || s[0] == 45) { 1 } else { 0 };
+  let mut end: i64 = start;
+  while end < len(s) invariant 0 <= end decreases len(s)-end {
+    if s[end] < 48 || s[end] > 57 { break; }
+    end = end+1;
+  }
+  if end == start { return empty; }
+  let digits: ref str = path_view(s,0,end);
+  let Some(n) = str_parse_f64(digits) else { return empty; };
+  return SsvNumber { valid: f64_is_finite(n), value: n };
+}
+
+// Start all four children before waiting. Only loginctl needs a successful
+// exit; systemctl writes useful states such as "inactive" on nonzero exits.
+struct SsvQueries { enabled: [u8], active: [u8], restarts: [u8], linger: [u8], login_ok: bool }
+
+fn ssv_collect(inout dst: [u8], bytes: [u8]) -> bool ! alloc {
+  if len(dst) > SSV_CAP { return false; }
+  let n: i64 = minimum(len(bytes),SSV_CAP-len(dst));
+  arr_append(inout dst,bytes,0,n);
+  return n == len(bytes);
+}
+
+fn ssv_chunk(inout out: SsvQueries, query: i64, bytes: [u8]) -> bool ! alloc {
+  if query == 0 { return ssv_collect(inout out.enabled,bytes); }
+  if query == 1 { return ssv_collect(inout out.active,bytes); }
+  if query == 2 { return ssv_collect(inout out.restarts,bytes); }
+  return ssv_collect(inout out.linger,bytes);
+}
+
+fn ssv_queries(user: str) -> SsvQueries ! async, net, proc, alloc {
+  let mut out: SsvQueries = SsvQueries { enabled: no_bytes(), active: no_bytes(), restarts: no_bytes(), linger: no_bytes(), login_ok: false };
+  let mut slots: [i64] = alloc(4,0);
+  let mut jobs: Loop = ev_new(4);
+  let deadline: i64 = ev_now_ms(jobs)+SSV_TIMEOUT;
+  for i in 0..4 invariant len(slots) == 4 {
+    if !ev_ok(jobs) || ev_count(jobs) >= ev_cap(jobs) { break; }
+    let action: ref str = if i == 0 { "is-enabled" } else if i == 1 { "is-active" } else if i == 2 { "NRestarts" } else { "linger" };
+    let program: str = if i == 3 { "loginctl" } else { "systemctl" };
+    let args: Vec<String> = ssv_args(action,user);
+    let mut argv: ProcessArgs = proc_args_new();
+    for j in 0..len(args) {
+      if proc_args_len(argv) < 8 {
+        argv = ssv_arg(move argv,vec_get::<String>(args,j)); }
+    }
+    let child: Process = proc_spawn_quiet(program,argv,"");
+    if !proc_ok(child) {
+      match proc_wait(move child) { Ok(code) => {} Err(error) => {} }
+      continue;
+    }
+    jobs = ev_add_process(move jobs,move child);
+    let slot: i64 = ev_last(jobs);
+    if slot >= 0 && slot < len(slots) { slots[slot] = i; }
+  }
+  // A byte at a time plus one end per child is the largest useful event count.
+  for step in 0..4*(SSV_CAP+2) {
+    if !ev_ok(jobs) || ev_count(jobs) == 0 { break; }
+    let now: i64 = ev_now_ms(jobs);
+    if now >= deadline || deadline > now+SSV_TIMEOUT { break; }
+    jobs = ev_wait_until(move jobs,deadline);
+    if !ev_ok(jobs) || ev_event_kind(jobs) == 0 { break; }
+    let at: i64 = ev_event_slot(jobs);
+    if at < 0 || at >= len(slots) || at >= ev_cap(jobs) || ev_kind(jobs,at) != 3 { break; }
+    let query: i64 = slots[at];
+    if ev_event_kind(jobs) == 1 {
+      jobs = ev_proc_read(move jobs,at,1,65536);
+      let bytes: [u8] = ev_bytes(jobs);
+      if ssv_chunk(inout out,query,bytes) { continue; }
+    } else if ev_event_kind(jobs) == 3 {
+      // End follows drained output, even if the leader closed stdout early.
+      let left: i64 = deadline-ev_now_ms(jobs);
+      if left < 0 || left > SSV_TIMEOUT { break; }
+      jobs = ev_proc_wait_for(move jobs,at,left);
+      if ev_ok(jobs) && at < ev_cap(jobs) && ev_kind(jobs,at) == 0 {
+        if query == 3 { out.login_ok = ev_exit(jobs) == 0; }
+        continue;
+      }
+    }
+    if ev_ok(jobs) && at < ev_cap(jobs) && ev_kind(jobs,at) == 3 { jobs = ev_remove(move jobs,at); }
+  }
+  // Close also kills and reaps any remaining children on expiry or I/O failure.
+  match ev_close(move jobs) { Ok(count) => {} Err(error) => {} }
+  return move out;
+}
+
+fn ssv_state(bytes: [u8]) -> String ! alloc {
+  let raw: String = lossy(bytes);
+  let value: String = wr_trim(raw);
+  if len(value) == 0 { return string_from("unknown"); }
+  return move value;
+}
+
+pub struct SsvStatus {
+  reason: String, unit: String, present: bool, has_dir: bool, data_dir: String,
+  enabled: String, active: String, counted: bool, n_restarts: f64, linger: String, linger_warning: String
+}
+
+pub fn ssv_status(host: SsvHost, include_unsupported: bool) -> SsvStatus ! fs, async, net, proc, alloc {
+  let reason: String = ssv_detect();
+  let unit: String = ssv_unit_path(host.home,host.xdg);
+  let file: SsvFile = if include_unsupported || len(reason) == 0 { ssv_file(unit) } else { ssv_empty_file(false) };
+  let mut out: SsvStatus = SsvStatus { reason: move reason, unit: move unit, present: file.present, has_dir: file.has_dir,
+    data_dir: string_from(file.data_dir), enabled: string_new(), active: string_new(), counted: false, n_restarts: 0.0,
+    linger: string_new(), linger_warning: string_new() };
+  if len(out.reason) > 0 { return move out; }
+  let queries: SsvQueries = ssv_queries(host.user);
+  out.enabled = ssv_state(queries.enabled);
+  out.active = ssv_state(queries.active);
+  let raw: String = lossy(queries.restarts);
+  let count: SsvNumber = ssv_number(raw);
+  out.counted = count.valid;
+  if count.valid { out.n_restarts = count.value; }
+  let login: String = lossy(queries.linger);
+  out.linger = ssv_linger(queries.login_ok,login);
+  out.linger_warning = ssv_warning(out.linger,host.user,false);
+  return move out;
+}
+
+pub struct SsvStep { step: String, state: String, text: String, next: String }
+
+fn ssv_step(step: str, state: str, text: str, next: str) -> SsvStep ! alloc {
+  return SsvStep { step: string_from(step), state: string_from(state), text: string_from(text), next: string_from(next) };
+}
+
+fn ssv_install_step(build: SsvBuild) -> SsvStep ! alloc {
+  if len(build.root) == 0 {
+    return ssv_step("install","na","저장소에서 실행하는 버전이라 설치 폴더가 없습니다.","");
+  }
+  if len(build.install_dir) == 0 {
+    return ssv_step("install","todo","패키지에서 바로 실행하고 있습니다(설치 폴더 밖).","lair install 로 설치 폴더에 설치해 주세요.");
+  }
+  if !string_eq(build.current,build.running) {
+    let current: ref str = if len(build.current) > 0 { build.current } else { "없음" };
+    let prefix: String = ssv_join("설치 폴더의 current 버전(",current,")이 지금 버전(");
+    let text: String = ssv_join(prefix,build.running,")과 다릅니다.");
+    return ssv_step("install","todo",text,"서버를 다시 시작해 current 버전으로 바꿔 주세요.");
+  }
+  let prefix: String = ssv_join("설치 폴더 ",build.install_dir," 의 ");
+  let text: String = ssv_join(prefix,build.running," 버전입니다.");
+  return ssv_step("install","ok",text,"");
+}
+
+fn ssv_service_step(status: SsvStatus, dir: str, pointed: str) -> SsvStep ! alloc {
+  if len(status.reason) > 0 {
+    return ssv_step("service","na","이 컴퓨터에서는 사용자 systemd 를 사용할 수 없습니다.","서버를 직접 실행해 두거나 systemd 가 있는 컴퓨터에서 서비스를 만들어 주세요.");
+  }
+  let install: String = sp_text("lair host service install --data-dir=",dir);
+  if !status.present { return ssv_step("service","todo","자동 시작 서비스가 없습니다.",install); }
+  if len(pointed) == 0 || !string_eq(pointed,dir) {
+    let old_dir: ref str = if status.has_dir { status.data_dir } else { "알 수 없음" };
+    let text: String = ssv_join("서비스 유닛이 다른 데이터 폴더(",old_dir,")를 가리킵니다.");
+    let next: String = sp_text(install," --replace");
+    return ssv_step("service","todo",text,next);
+  }
+  if status.enabled != "enabled" {
+    let text: String = ssv_join("서비스가 켜져 있지 않습니다(",status.enabled,").");
+    return ssv_step("service","todo",text,install);
+  }
+  let count: String = if status.counted { sp_decimal(status.n_restarts) } else { string_from("?") };
+  let prefix: String = ssv_join("서비스 ",status.active,", 다시 시작 ");
+  let text: String = ssv_join(prefix,count,"번.");
+  return ssv_step("service","ok",text,"");
+}
+
+fn ssv_linger_step(linger: str, user: str) -> SsvStep ! alloc {
+  if linger == "no" {
+    let next: String = ssv_linger_command(user);
+    let text: str = ssv_linger_off();
+    return ssv_step("linger","todo",text,next);
+  }
+  if linger == "unknown" { return ssv_step("linger","unknown","linger 상태를 확인하지 못했습니다(loginctl).",""); }
+  return ssv_step("linger","ok","로그아웃·재부팅 뒤에도 서비스가 계속 실행됩니다.","");
+}
+
+pub fn ssv_steps(build: SsvBuild, status: SsvStatus, user: str, dir: str, pointed: str) -> Vec<SsvStep> ! alloc {
+  let mut steps: Vec<SsvStep> = vec_new::<SsvStep>();
+  steps = vec_push::<SsvStep>(move steps,ssv_install_step(build));
+  steps = vec_push::<SsvStep>(move steps,ssv_service_step(status,dir,pointed));
+  if len(status.reason) == 0 { steps = vec_push::<SsvStep>(move steps,ssv_linger_step(status.linger,user)); }
+  return move steps;
+}
+
+// Keep errno from the failing operation even when cleaning up the staging file.
+fn ssv_write(path: str, text: str, pid: i64) -> SpIo ! fs, alloc {
+  let dir: String = w_parent(is_windows(),path);
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,493,inout err);
+  if err != 0 { return sp_failure(err,"mkdir",dir,""); }
+  let suffix: String = gh_int(pid);
+  let temp: String = ssv_join(path,".tmp-",suffix);
+  // A leftover from a recycled pid is removed. Exclusive creation never follows a link.
+  w_unlink(temp,inout err);
+  err = 0;
+  let Some(opened) = create_new_mode(temp,420,inout err) else { return sp_failure(err,"open",temp,""); };
+  let mut file: WriteFile = move opened;
+  let mut failure: SpIo = sp_no_io();
+  write_all(inout file,str_bytes(text),inout err);
+  if err != 0 { failure = sp_failure(err,"write",temp,""); }
+  let mut closed: i64 = 0;
+  close_write(move file,inout closed);
+  if err == 0 && closed != 0 { failure = sp_failure(closed,"close",temp,""); }
+  if err == 0 && closed == 0 {
+    rename_replace_nosync(temp,path,inout err);
+    if err == 0 { return sp_no_io(); }
+    failure = sp_failure(err,"rename",temp,path);
+  }
+  let mut cleanup: i64 = 0;
+  w_unlink(temp,inout cleanup);
+  if cleanup != 0 && cleanup != 1 { return sp_failure(cleanup,"unlink",temp,""); }
+  return move failure;
+}
+
+pub struct SsvRemoval { unit: String, removed: bool, message: String, error: String, io: SpIo }
+
+// Bind the unlink to the computed unit and the successfully disabled service.
+// No data directory or arbitrary file argument crosses the uninstall boundary.
+pred fn ssv_unit_entry(path: str, folder: str, win: bool) -> bool {
+  return len(path) == len(folder)+18 && eq_range(path,0,folder,0,len(folder))
+    && path[len(folder)] == (if win { 92 } else { 47 }) && eq_range(path,len(folder)+1,"lair-host.service",0,17);
+}
+
+fn ssv_target(path: str, folder: str, win: bool) -> bool
+  ensures result ==> ssv_unit_entry(path,folder,win)
+  ensures ssv_unit_entry(path,folder,win) ==> result
+{
+  let n: i64 = len(folder);
+  return len(path) == n+18 && eq_range(path,0,folder,0,n)
+    && path[n] == (if win { 92 } else { 47 }) && eq_range(path,n+1,"lair-host.service",0,17);
+}
+
+fn ssv_unlink(path: str, folder: str, disabled: bool, win: bool) -> SpIo ! fs, alloc
+  requires disabled && ssv_unit_entry(path,folder,win)
+{
+  let mut err: i64 = 0;
+  w_unlink(path,inout err);
+  if err != 0 && err != 1 { return sp_failure(err,"unlink",path,""); }
+  return sp_no_io();
+}
+
+pub fn ssv_uninstall(home: str, xdg: str) -> SsvRemoval ! proc, fs, alloc {
+  let mut out: SsvRemoval = SsvRemoval { unit: ssv_unit_path(home,xdg), removed: false,
+    message: string_new(), error: ssv_support_error(), io: sp_no_io() };
+  if len(out.error) > 0 { return move out; }
+  let file: SsvFile = ssv_file(out.unit);
+  if !file.present {
+    out.message = string_from("서비스 유닛이 없습니다. 지울 항목이 없습니다.");
+    return move out;
+  }
+  let folder: String = ssv_unit_folder(home,xdg);
+  let win: bool = is_windows();
+  if !ssv_target(out.unit,folder,win) {
+    out.io = SpIo { os: 0, error_name: string_from("EINVAL"), call: string_from("unlink"), path: string_from(out.unit), dest: string_new() };
+    return move out;
+  }
+  let disabled: SsvRun = ssv_run("disable --now","",SSV_STOP_TIMEOUT);
+  if !disabled.ok {
+    out.error = sp_text("서비스를 끄지 못했습니다(유닛 파일은 그대로입니다): ",disabled.stderr);
+    return move out;
+  }
+  out.io = ssv_unlink(out.unit,folder,disabled.ok,win);
+  if len(out.io.call) > 0 { return move out; }
+  out.removed = true;
+  let reload: SsvRun = ssv_run("daemon-reload","",SSV_TIMEOUT);
+  if !reload.ok { out.error = sp_text("유닛 파일은 지웠지만 daemon-reload 에 실패했습니다: ",reload.stderr); }
+  return move out;
+}
+
+// Take the previous directory across the host's canonicalization boundary.
+// Apply reads the unit again and only uses that resolution for the same flag.
+pub fn ssv_prepare(host: SsvHost, root_user: bool, build: SsvBuild) -> SsvText ! proc, fs, alloc {
+  if root_user {
+    return SsvText { text: string_new(), error: string_from("root로 Lair server host 서비스를 만들지 않습니다.") };
+  }
+  if len(build.install_dir) == 0 {
+    return SsvText { text: string_new(), error: string_from("lair install 로 설치한 버전에서만 서비스를 만들 수 있습니다(저장소·패키지에서 바로 실행하는 버전은 안 됩니다). --print 로 서비스 유닛 파일 내용만 볼 수 있습니다.") };
+  }
+  let error: String = ssv_support_error();
+  if len(error) > 0 { return SsvText { text: string_new(), error: move error }; }
+  let path: String = ssv_unit_path(host.home,host.xdg);
+  let file: SsvFile = ssv_file(path);
+  return SsvText { text: string_from(file.data_dir), error: string_new() };
+}
+
+pub struct SsvApply {
+  dir: String, previous: String, resolved: String, env: String, pid: i64,
+  replace: bool, no_start: bool, responding: bool, service: String
+}
+pub struct SsvApplied {
+  unit: String, replaced: bool, started: bool, deadline: i64, linger: String, linger_warning: String, error: String, io: SpIo
+}
+
+fn ssv_standalone(responding: bool, service: str) -> bool
+  ensures result ==> responding && !string_eq(service,"systemd")
+  ensures responding && !string_eq(service,"systemd") ==> result
+{ return responding && !string_eq(service,"systemd"); }
+
+fn ssv_same(has_dir: bool, raw: str, previous: str, resolved: str, dir: str) -> bool
+  ensures result ==> has_dir && ((string_eq(raw,previous) && string_eq(resolved,dir)) || (!string_eq(raw,previous) && string_eq(raw,dir)))
+  ensures has_dir && ((string_eq(raw,previous) && string_eq(resolved,dir)) || (!string_eq(raw,previous) && string_eq(raw,dir))) ==> result
+{
+  if !has_dir { return false; }
+  if string_eq(raw,previous) { return string_eq(resolved,dir); }
+  return string_eq(raw,dir);
+}
+
+fn ssv_running(state: str) -> bool
+  ensures result ==> string_eq(state,"active") || string_eq(state,"activating")
+  ensures string_eq(state,"active") || string_eq(state,"activating") ==> result
+{ return string_eq(state,"active") || string_eq(state,"activating"); }
+
+pub fn ssv_apply(host: SsvHost, build: SsvBuild, ask: SsvApply) -> SsvApplied ! proc, fs, alloc
+  requires len(build.install_dir) > 0 && len(ask.dir) > 0
+  ensures result.started ==> !ask.no_start
+  ensures result.replaced ==> ask.replace
+{
+  let mut out: SsvApplied = SsvApplied { unit: ssv_unit_path(host.home,host.xdg), replaced: false, started: false,
+    deadline: 0, linger: string_new(), linger_warning: string_new(), error: string_new(), io: sp_no_io() };
+  if ssv_standalone(ask.responding,ask.service) {
+    out.error = string_from("이 데이터 폴더의 서버가 서비스 밖에서 실행 중입니다. 먼저 lair host shutdown --data-dir=… 로 끄고 다시 실행해 주세요.");
+    return move out;
+  }
+  let file: SsvFile = ssv_file(out.unit);
+  let changing: bool = file.present && !ssv_same(file.has_dir,file.data_dir,ask.previous,ask.resolved,ask.dir);
+  let mut stop_old: bool = false;
+  if changing {
+    if !ask.replace {
+      let previous: ref str = if file.has_dir { file.data_dir } else { "알 수 없음" };
+      out.error = ssv_join("이미 있는 서비스가 다른 데이터 폴더(",previous,")를 가리킵니다. 바꾸려면 --replace 를 지정하세요.");
+      return move out;
+    }
+    out.replaced = true;
+    let active: SsvRun = ssv_run("is-active","",SSV_TIMEOUT);
+    stop_old = ssv_running(bs_trim(active.stdout));
+    if stop_old && ask.no_start {
+      out.error = string_from("실행 중인 이전 서비스를 바꾸면서 --no-start 를 함께 사용할 수 없습니다. --no-start 를 빼거나 먼저 service uninstall 로 지워 주세요.");
+      return move out;
+    }
+  }
+  // Validate the entire replacement before stopping a working server.
+  let rendered: SsvText = ssv_print(build,"","",ask.dir,ask.env);
+  if len(rendered.error) > 0 { out.error = string_from(rendered.error); return move out; }
+  if stop_old {
+    let stopped: SsvRun = ssv_run("stop","",SSV_STOP_TIMEOUT);
+    if !stopped.ok { out.error = sp_text("이전 서비스를 멈추지 못했습니다: ",stopped.stderr); return move out; }
+  }
+  out.io = ssv_write(out.unit,rendered.text,ask.pid);
+  if len(out.io.call) > 0 { return move out; }
+  let reload: SsvRun = ssv_run("daemon-reload","",SSV_TIMEOUT);
+  if !reload.ok {
+    out.error = sp_text("daemon-reload 에 실패했습니다(유닛 파일은 저장했습니다): ",reload.stderr);
+    return move out;
+  }
+  let enabled: SsvRun = ssv_run(if ask.no_start { "enable" } else { "enable --now" },"",SSV_STOP_TIMEOUT);
+  if !enabled.ok { out.error = sp_text("서비스를 켜지 못했습니다: ",enabled.stderr); return move out; }
+  out.started = !ask.no_start;
+  if out.started { out.deadline = monotonic_ns()/1000000+30000; }
+  else {
+    let login: SsvRun = ssv_run("linger",host.user,SSV_TIMEOUT);
+    out.linger = ssv_linger(login.ok,login.stdout);
+    out.linger_warning = ssv_warning(out.linger,host.user,true);
+  }
+  return move out;
+}
+
+pub struct SsvPoll { retry: bool, confirmed: bool, error: String, linger: String, linger_warning: String }
+
+fn ssv_matches(responding: bool, valid: bool, main_pid: f64, pid: f64) -> bool
+  ensures result ==> responding && valid && main_pid == pid
+  ensures responding && valid && main_pid == pid ==> result
+{ return responding && valid && main_pid == pid; }
+
+fn ssv_retry(confirmed: bool, now: i64, deadline: i64) -> bool
+  ensures result ==> !confirmed && now < deadline
+  ensures !confirmed && now < deadline ==> result
+{ return !confirmed && now < deadline; }
+
+pub fn ssv_confirm(user: str, responding: bool, pid: f64, deadline: i64) -> SsvPoll ! proc, fs, alloc {
+  let main: SsvRun = ssv_run("MainPID","",SSV_TIMEOUT);
+  let number: SsvNumber = ssv_number(main.stdout);
+  let confirmed: bool = ssv_matches(responding,number.valid,number.value,pid);
+  let retry: bool = ssv_retry(confirmed,monotonic_ns()/1000000,deadline);
+  let mut out: SsvPoll = SsvPoll { retry: retry, confirmed: confirmed, error: string_new(), linger: string_new(), linger_warning: string_new() };
+  if retry { return move out; }
+  if !confirmed {
+    out.error = string_from("30초 안에 이 데이터 폴더의 서버가 서비스 프로세스로 응답하지 않았습니다. systemctl --user status lair-host 와 <data>/logs/host.log 를 확인해 주세요.");
+  }
+  let login: SsvRun = ssv_run("linger",user,SSV_TIMEOUT);
+  out.linger = ssv_linger(login.ok,login.stdout);
+  out.linger_warning = ssv_warning(out.linger,user,true);
+  return move out;
+}

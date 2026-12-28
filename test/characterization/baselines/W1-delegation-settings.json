@@ -9404,8 +9404,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",
@@ -9832,8 +9831,7 @@
                   "chores": "delegate",
                   "debate": "off",
                   "docs": "off",
-                  "translate": "off",
-                  "screen": "main"
+                  "translate": "off"
                 },
                 "rules": {
                   "frequency": "normal",
@@ -11106,8 +11104,7 @@
                   "chores": "delegate",
                   "debate": "off",
                   "docs": "off",
-                  "translate": "off",
-                  "screen": "main"
+                  "translate": "off"
                 },
                 "rules": {
                   "frequency": "low",
@@ -11546,8 +11543,7 @@
                   "chores": "delegate",
                   "debate": "off",
                   "docs": "off",
-                  "translate": "off",
-                  "screen": "main"
+                  "translate": "off"
                 },
                 "rules": {
                   "frequency": "low",
@@ -11989,8 +11985,7 @@
                   "chores": "delegate",
                   "debate": "off",
                   "docs": "off",
-                  "translate": "off",
-                  "screen": "main"
+                  "translate": "off"
                 },
                 "rules": {
                   "frequency": "low",
@@ -12411,8 +12406,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "low",
@@ -12438,8 +12432,7 @@
                 "chores": "delegate",
                 "debate": "delegate",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",
@@ -20000,8 +19993,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",
@@ -20060,8 +20052,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",
@@ -20122,8 +20113,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",
@@ -20182,8 +20172,7 @@
                 "chores": "delegate",
                 "debate": "off",
                 "docs": "off",
-                "translate": "off",
-                "screen": "main"
+                "translate": "off"
               },
               "rules": {
                 "frequency": "normal",

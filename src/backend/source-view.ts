@@ -118,7 +118,8 @@ export function createSourceViews(deps: {
 
   async function documentView(request: Extract<AppRequest, { kind: 'source-view'; action: 'document' }>, remote = false): Promise<DocumentView> {
     if (deps.targets.closing()) throw new WireError(wire('wireRequests.service.appClosing'), '앱 종료를 준비하고 있어.');
-    const resolved = await resolveDocTarget(request.target);
+    const limited = remote && (request as { remoteOutsideOk?: unknown }).remoteOutsideOk !== true;
+    const resolved = await resolveDocTarget(limited ? Object.assign({}, request.target, { insideOnly: true }) : request.target);
     // Allow remote viewing of external documents only when the main process supplies an enabled remote setting. Log each opening.
     // Reject if the value is absent, including server paths that omit it.
     if (remote && resolved.outside) {

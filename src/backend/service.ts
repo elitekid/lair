@@ -5,21 +5,20 @@ import { engineEnabledMap, instructionAccounts, isAcpEngine, isRetiredEngine, sh
 import { uiLanguage, withBatchim, withJosa } from '../shared/i18n/core';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { assertNotForkPending, bindThread as bindEngineThread, recordCost as recordEngineCost, withoutUsageTotal } from './engine-thread-binding';
-import { localLightRun } from './local-context';
 import { SCREEN_ENGINES, type RoleId, type ResolvedPolicy, type WorkerModeId } from '../shared/role-policy';
 import { HANDOFF_REASONS, limitEventState, workerLimitReason, workerLimitState, workerLimitTarget } from './worker-limit';
 import { resolveWorkerAccount } from './delegation/worker-account';
 import { policyProject, startFallbackOrder, selectRoleTarget, targetAccountId, resolveDelegationTarget, spreadRoleTargets, parseDelegateTarget, targetAllowed, targetReadiness, engineListedModel, DEFAULT_ACCOUNT, type PolicyReadiness, type ResolvedTarget } from './role-policy-resolve';
 import { buildAiTargets, runningDelegations, shouldRefreshLimits, type AiTargetsAccountInput, type AiTargetsDelegationDeps, type AiTargetsInput, type AiTargetsRequestInput } from './ai-targets';
 import { aiTargetEngines, hasDelegableExtraAccount } from './ai-targets-input';
-import { activeWorkerModes, screenAvailable, requestRulesBlock } from './delegation/rules-text';
+import { activeWorkerModes, requestRulesBlock } from './delegation/rules-text';
 import { delegationSteerTextHandlers, type DelegationSteerTextKind } from './requests/delegation-steer-text';
-import { delegationInput, screenRequest, screenToolsReady, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
+import { delegationInput, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
 import { DELEGATION_TEXT } from './delegation/texts';
 import { carryReport, workerTask } from './delegation/contract';
 import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
-import { directArguments, directScreen, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
+import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
 import { autoMain, firstToolTracker, keepWorkerOutput, markLaunched, openRun, recordLaunch, retargetDelegation, runForLaunch, settleRun } from './delegation/runs';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
@@ -132,7 +131,7 @@ import { heldNotice, wireReason } from './wire-reason';
 import { createChatFolders } from './chat-folder';
 import { PATH_MAX } from './input-limits';
 import { PROVIDER_MISSING_MODEL_MESSAGE, PROVIDER_MISSING_MODEL_PICK_WIRE, PROVIDER_SERVER_MESSAGE, PROVIDER_SERVER_WIRE, PROVIDER_TERMINAL_MESSAGE, PROVIDER_TERMINAL_WIRE, providerLinkOf,
-  providerModelIds, selectedLocalModel, redactProviderKeys, redactProviderKeysDeep, registerRedactedValue, FrozenProviders } from './provider-accounts';
+  providerModelIds, redactProviderKeys, redactProviderKeysDeep, registerRedactedValue, FrozenProviders } from './provider-accounts';
 import type { McpOAuthOpenMessage, McpSecretKeysMessage, McpSecretStoredMessage, McpSecretStoreMessage, ProviderAccountsMessage, ProviderKeyStoreMessage, SentFrom } from '../shared/contracts';
 import { deleteBlocker } from './session-delete-block';
 import { createSessionDeletion } from './session-delete';
@@ -174,7 +173,8 @@ import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
 import type { RecordScopeRequest, SessionTurnsWithRecords } from '../shared/turn-diff';
 import { FIRST_ATTEMPT } from '../shared/delegation-types';
-import { markUnknown, processExists, readCommandResult, recordCommandEndError, recordOutputFileError, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey } from './delegation-restore';
+import { commandProcessState, markUnknown, readCommandResult, recordCommandEndError, recordOutputFileError, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey, type WriteRecovery } from './delegation-restore';
+import { removeSettledAnswer, sweepAnswers, writeAnswer } from './delegation/answer-file';
 import { makeSlug, readMcpServers } from './mcp-registry';
 import { initEnginePaths } from './engine-paths';
 import { logLine, logTargetSwitch } from './app-log';
@@ -211,8 +211,7 @@ import { isViewRequestKind } from './app-action-view-request';
 import type { AppActionBridgeMessage } from '../shared/app-action-wire';
 import { originLabel } from './engine-names';
 import { limitTurnActivity } from './activity-limit';
-import { addStallNotice, upsertTurnActivity } from './turn-notices';
-import { createStalledCommands } from './stalled-commands';
+import { upsertTurnActivity } from './turn-notices';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { steerText, branchExtraHead } from './engine-input';
 import { applyTurnDelivery, clearBranchSource, incomingRequestSource, queuedDeliveriesForStart } from './request-source';
@@ -562,12 +561,6 @@ export class SessionService {
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
-  /** Interrupt stalled commands (src/backend/stalled-commands.ts). The timer runs only while monitoring commands. */
-  private readonly stalledCommands = createStalledCommands({ log: text => logLine('backend', text),
-    addNotice: (sessionId, turnId, minutes, command) => {
-      const turn = this.active.get(sessionId)?.turnId === turnId ? this.sessions.get(sessionId)?.turns.find(item => item.id === turnId) : undefined;
-      if (turn) { addStallNotice(turn, minutes, command, redactProviderKeys); this.changed(); }
-    } });
   private readonly workScans: WorkScans;
   private readonly workRuns: WorkRuns;
   /** Service dependencies for recording and reporting child session results (src/backend/sub-sessions.ts). */
@@ -627,7 +620,7 @@ export class SessionService {
     notify: sessionId => this.changed(sessionId) });
   private firstRun: FirstRunRecord;
   /** Write candidates interrupted by shutdown. Collected at startup for recoverWriteDelegations. */
-  private readonly writeRecoveries: Array<{ sessionId: string; delegationId: string; attemptIds: string[]; ops: Array<{ id: string; wasWriting: boolean }> }> = [];
+  private readonly writeRecoveries: Array<WriteRecovery & { sessionId: string }> = [];
   /** In-memory per-delegation lock serializing apply, undo, and discard-all. Also held during startup reconciliation of interrupted operations. */
   private readonly writeLocks = new Set<string>();
   /** Start, run, collect candidate results, and finalize write delegations (src/backend/delegation/write-run.ts). Created once in the constructor. */
@@ -1236,19 +1229,22 @@ export class SessionService {
       dataDirectory: () => this.store.directory,
     });
     const reviewSessions: Session[] = [];
+    const unsaved = new Set<string>();
     for (const session of this.sessions.values()) {
       const now = new Date().toISOString();
-      const { touched: restored, writes, review } = recoverDelegationsAtBoot(session, now, (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
+      const { touched: restored, writes, review } = recoverDelegationsAtBoot(session, now, store.directory, this.languages.textLanguageOf(session),
+        (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
       if (review) reviewSessions.push(session);
       const touched = this.deliveryBatches.holdWaitingAtBoot(session) || restored; // Hold each restored batch waiter individually. Timers are not restored.
       for (const entry of writes) { this.writeLocks.add(entry.delegationId); this.writeRecoveries.push({ sessionId: session.id, ...entry }); }
-      if (touched) { try { store.save(session); } catch { /* Persist on the next save. */ } }
+      if (touched) { try { store.save(session); } catch { unsaved.add(session.id); } }
     }
     this.worktrees = new Worktrees(store); // Create before recoverAtBoot checks results with containingWorktree.
     recoverAtBoot(this.subSessionDeps);
     // Synchronously move large completed delegation text out of headers into a table. Save only changed headers and remove rows for missing delegations or sessions.
     for (const session of this.sessions.values()) { try { if (this.archiveDelegationTexts(session)) this.saveHead(session); } catch { /* The next save persists the smaller header. Text is already in the table. */ } }
     try { store.pruneDelegationRecords(keepDelegationIds(this.trash.protectedSessions())); } catch { /* Remove leftover rows at next startup. */ }
+    sweepAnswers(store.directory, this.trash.protectedSessions(), unsaved, this.writeLocks);
     // Delete command delegation output files for pruned records and files no record references.
     void this.sweepCommandOutputs(store.takeStaleOutputFiles());
     // For unknown command outcomes, check shell identity including start time and record the reason. Restore write claims if alive or unverifiable. Never terminate the process.
@@ -1844,12 +1840,6 @@ export class SessionService {
       installing: id => Boolean(engineInstallJob(id) || this.engineRequests.isInstallStarting(id) || engineUpdateRunning(id) || engineHasLeftoverInstall(id)),
       ...policyAccounts(this.startAccount),
       engineEnabled: engineEnabledMap(this.settings.engineEnabled),
-      screenAccountBlocked: (id, model) => {
-        const account = this.accountById(id);
-        if (account?.provider?.kind !== 'local') return false;
-        const link = { config: account.provider };
-        return localLightRun({ ...link, model: selectedLocalModel(link, model) });
-      },
       noCredits,
       forEachRunning: add => this.forEachRunningDelegation(add),
       engineLoginBlocked: engine => this.engineLoginBlocked(engine, undefined, '대상'),
@@ -1858,7 +1848,7 @@ export class SessionService {
   }
 
   /** Resolve delegation targets centrally, mapping targets to roles. With an empty list, auto uses this session's engine, model, effort, and account. Recheck just before launch. */
-  private resolveTarget(session: Session, policy: ResolvedPolicy, mode: WorkerModeId | 'screen', given: { target?: DelegateTargetInput; role?: RoleId; fromSchedule?: boolean }, calling: Turn | undefined, language: InstructionLanguage): { selected?: ResolvedTarget; error?: string; errorI18n?: WireText; errorCode?: string } {
+  private resolveTarget(session: Session, policy: ResolvedPolicy, mode: WorkerModeId, given: { target?: DelegateTargetInput; role?: RoleId; fromSchedule?: boolean }, calling: Turn | undefined, language: InstructionLanguage): { selected?: ResolvedTarget; error?: string; errorI18n?: WireText; errorCode?: string } {
     const engine = this.engineOf(session);
     if (!engine) return { error: engineText(ENGINE_TEXT.delegateResults, language).appChanged };
     const main = autoMain({ engine, model: session.model, effort: session.effort, speed: session.speed, account: session.account ?? undefined }, calling?.execution);
@@ -2472,23 +2462,12 @@ export class SessionService {
     if ('error' in parsed) return refuse(parsed.error);
     const { role, contract, requestedMode } = parsed;
     args = parsed.args;
-    const askingTurn = human ? undefined : session.turns.find(item => item.id === turnId);
     if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry);
     if (policyInvalid) return refuse(engineText(SERVICE_ENGINE_TEXT.policyUnreadable, heard));
     // Omit the enablement map to skip checks for inherited targets because continuation reuses an earlier selection.
     const parsedTarget = parseDelegateTarget(args.target, heard, followup ? undefined : engineEnabledMap(this.settings.engineEnabled));
     if (parsedTarget.error) return refuse(parsedTarget.error);
     const given = { target: parsedTarget.target, role, fromSchedule: this.scheduleOrigin(direct?.sentFrom) };
-    if (role === 'screen') {
-      if ((!askingTurn && !direct) || !screenAvailable(this.appActionsOn())) return refuse(engineText(DELEGATION_TEXT.screen, heard).unavailable);
-      const picked = this.resolveTarget(session, policy, 'screen', given, askingTurn, heard);
-      if (!picked.selected) return refuse(picked.error!);
-      const provider = picked.selected.account && picked.selected.account !== DEFAULT_ACCOUNT ? this.accountById(picked.selected.account)?.provider : undefined;
-      if (provider && !await screenToolsReady(picked.selected, provider, signal)) return refuse(engineText(DELEGATION_TEXT.screen, heard).noTools);
-      const request = screenRequest(session, picked.selected, String(args.task), contract, heard);
-      if (direct) return directScreen(sessionId, direct.requestId, request.args, next => this.handle(next, { sentFrom: direct.sentFrom }));
-      return this.appActions.run(session, askingTurn!, request, signal, 'screen');
-    }
     if (requestedMode !== 'research' && requestedMode !== 'generate' && requestedMode !== 'write' && requestedMode !== 'check') return refuse(R.modeInvalid);
     if (requestedMode === 'write' && !policy.rules.allowWrite) return refuse(engineText(SERVICE_ENGINE_TEXT.policyNoWrite, heard));
     if (requestedMode === 'write') return this.writeRunner.startWrite(sessionId, turnId, args, signal, policy, given, retry, direct, startedAt, followup, earlierId);
@@ -2603,6 +2582,7 @@ export class SessionService {
         onActivity: tracker.wrap(item => this.delegationActivity.record(sessionId, delegation.id, item)), onActivityDropped: () => this.delegationActivity.markDropped(sessionId, delegation.id),
         // Record worker PID and start marker to check process survival after restart. Continue running even if saving fails.
         onPid: (pid, startedAt) => { void this.recordWorkerPid(sessionId, delegation.id, pid, run.id, startedAt); },
+        onAnswer: answer => writeAnswer(this.store.directory, delegation.id, run.id, answer),
         ...(mode === 'check' ? { onApproval: request => checkDelegationCommandApproval({
           session: () => this.sessions.get(sessionId), closing: () => this.closing, textLanguageOf: this.languages.textLanguageOf,
           ask: shown => this.delegationApproval(sessionId, delegation.id, shown, false),
@@ -2632,9 +2612,10 @@ export class SessionService {
     return session && item?.write ? { session, item, write: item.write } : undefined;
   }
 
-  private saveSessionQuietly(session: Session, delegationId?: string): void {
+  private saveSessionQuietly(session: Session, delegationId?: string): boolean {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
-    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); }
+    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); return false; }
+    return true;
   }
 
   /** Sentence appended to acceptance when the calling engine cannot receive mid-request instructions. */
@@ -2703,20 +2684,6 @@ export class SessionService {
     if (deliver) this.mainApplies.settleAll();
     if (deliver) this.drain(session);
     this.budget.delegationDone(sessionId, id);
-  }
-
-  /**
-   * For unknown outcomes check the supervisor-reported shell or onPid worker. A matching start marker means alive. A mismatch or absent process means gone.
-   * Missing process details or incomparable markers mean unchecked. Gone does not prove termination. Leave processes untouched.
-   */
-  private async commandProcessState(item: Delegation): Promise<NonNullable<Delegation['unknownProcess']>> {
-    const supervisor = item.mode === 'command' ? item.supervisor : item.worker;
-    if (!supervisor) return 'unchecked';
-    const now = await captureStartId(supervisor.pid, supervisor.startedAt);
-    const exists = processExists(supervisor.pid);
-    if (!exists && now === null) return 'gone';
-    if (now !== null && supervisor.startedAt) return now === supervisor.startedAt ? 'alive' : 'gone';
-    return 'unchecked';
   }
 
   /** Save worker PID from onPid with launchedAt and launches PID, then add the start marker after lookup. Save or lookup failures must not block execution. */
@@ -2820,7 +2787,7 @@ export class SessionService {
           }
           // Keep checking released delegations until gone, then update the record and reason.
           if (item.unknownProcess === 'gone') continue;
-          const state = await this.commandProcessState(item);
+          const state = await commandProcessState(item);
           const live = currentDelegation(this.sessions, session.id, item.id);
           if (!live || live.item.status !== 'unknown') continue;
           ({ session, item } = live);
@@ -2945,8 +2912,11 @@ export class SessionService {
     // Retain engine-reported tool runs even without result text. Archive details outside the header like result text.
     attachActivity(item, activity);
     if (deliver) this.deliveryBatches.settle(session, id);
-    // Failed saves leave delegation records in memory for retrySave. Engine workers lack result files, so exiting first yields unknown on restart.
-    try { this.store.save(session, { delegationId: id }); }
+    // Leave the answer available for restart if the database save fails.
+    try {
+      this.store.save(session, { delegationId: id });
+      removeSettledAnswer(this.store.directory, id, item.runs?.at(-1)?.id, item.status);
+    }
     catch (reason) { this.storage.set(reason); this.reportError(`위임 결과를 저장하지 못했어. ${message(reason)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(reason) })); }
     this.changed();
     if (deliver && item.mode === 'check') this.mainApplies.settleAll();
@@ -4848,9 +4818,12 @@ export class SessionService {
           const found = this.writeItem(entry.sessionId, entry.delegationId);
           const attempt = found?.write.attempts.find(candidate => candidate.id === attemptId);
           if (!found || !attempt) continue;
-          // Finalize only after confirming surviving workers have exited. Without PID records, consider only candidates lacking copies confirmed.
-          const confirmed = attempt.pid !== undefined && attempt.pidStartedAt !== undefined ? workerGone(await killStale(attempt.pid, attempt.pidStartedAt)) : !attempt.place;
-          await this.writeRunner.captureAttempt(entry.sessionId, entry.delegationId, attemptId, 'interrupted', '앱이 꺼져 멈춘 결과', true, confirmed);
+          // An answer proves a worker ran even if saving both its copy and PID failed.
+          const answered = entry.answered.includes(attemptId);
+          const confirmed = attempt.pid !== undefined && attempt.pidStartedAt !== undefined ? workerGone(await killStale(attempt.pid, attempt.pidStartedAt)) : !attempt.place && !answered;
+          const completed = confirmed && answered;
+          await this.writeRunner.captureAttempt(entry.sessionId, entry.delegationId, attemptId,
+            completed ? 'completed' : 'interrupted', completed ? undefined : '앱이 꺼져 멈춘 결과', true, confirmed);
         }
         await this.writeRunner.finishWrite(entry.sessionId, entry.delegationId, true);
       } catch (error) { this.reportError(`앱이 꺼져 멈춘 쓰기 위임을 정리하지 못했습니다. ${message(error)}`); }
@@ -8632,7 +8605,7 @@ export class SessionService {
 
   /**
    * PR creation receives the app worktree's baseRef when applicable, session existence checks, and verification candidates.
-   * Include the latest 20 requests completed after since in sessions sharing this real workspace with verified or unverified result report fields. Omit raw prompts.
+   * Include the latest 20 requests completed after since in sessions sharing this real workspace with verified result report fields. Omit raw prompts.
    */
   private async prDraftDeps(folder: string, sessionId?: string): Promise<PrDraftDeps> {
     const real = await realpath(folder).catch(() => folder);
@@ -8660,9 +8633,8 @@ export class SessionService {
           for (const turn of session.turns) {
             const finished = turn.completedAt ? Date.parse(turn.completedAt) : NaN;
             const verified = turn.report?.verified ?? [];
-            const unverified = turn.report?.unverified ?? [];
-            if (!Number.isFinite(finished) || !Number.isFinite(after) || finished <= after || (!verified.length && !unverified.length)) continue;
-            found.push({ sessionId: session.id, turnId: turn.id, sessionTitle: session.title, finishedAt: turn.completedAt!, verified: [...verified], unverified: [...unverified] });
+            if (!Number.isFinite(finished) || !Number.isFinite(after) || finished <= after || !verified.length) continue;
+            found.push({ sessionId: session.id, turnId: turn.id, sessionTitle: session.title, finishedAt: turn.completedAt!, verified: [...verified], unverified: [] });
           }
         }
         return found.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt)).slice(0, 20);
@@ -8984,7 +8956,6 @@ export class SessionService {
       settleTurnFailure(turn, error, this.frozenProviders.get(turn.id)?.config.kind === 'local');
       if (error instanceof EngineFailure && error.failure === 'auth') this.accountStatus.recheckAuthFailure(turn.execution);
     }
-    this.stalledCommands.forget(turn.id);
     // Set completion time synchronously with terminal state so no await exposes a finished request without a timestamp.
     turn.completedAt = new Date().toISOString();
     const ranActive = this.active.get(session.id)?.turnId === turn.id ? this.active.get(session.id) : undefined;
@@ -9746,7 +9717,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
 
   private onEngineEvent(session: Session, turn: Turn, rawEvent: EngineEvent): void {
     if (!this.isCurrent(session, turn)) return;
-    this.stalledCommands.note(session.id, turn.id, rawEvent);
     // Redact provider account keys from recorded engine errors, progress text, and activity logs.
     const event = redactProviderKeysDeep(rawEvent);
     if (event.kind === 'activity' || event.kind === 'compacted') this.retrySteers(session);
@@ -10376,7 +10346,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     for (const id of [...this.recoveryTimers.keys()]) this.clearRecoveryTimer(id);
     this.deliveryBatches.dispose();
     this.budget.dispose();
-    this.stalledCommands.dispose();
     this.workScans.dispose();
     this.workRuns.dispose();
     // Cancel active scheduled preflight checks in separate process groups and await close before closing storage. Wait at most TERMINATE_CAP_MS plus one second.

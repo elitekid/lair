@@ -142,7 +142,8 @@ export async function runCodexWorker(input: WorkerInput, binary: string, env: No
           ...(output ? { outputTail: output, ...(truncated || (detail?.length ?? 0) > DELEGATION_ACTIVITY_OUTPUT_MAX || OUTPUT_TRUNCATED_MARK.test(output.slice(-600).replace(/^[\uDC00-\uDFFF]/, '')) ? { outputTruncated: true as const } : {}) } : {}) });
       },
       onApproval,
-    }, binary, env, args, apiKey, { worker: true, workerMode: mode, ...(shell === 'none' ? { shellOff: true } : {}), ...(mode === 'write' ? { writeRoot } : {}), ...(input.onPid ? { onPid: input.onPid } : {}) });
+    }, binary, env, args, apiKey, { worker: true, workerMode: mode, ...(shell === 'none' ? { shellOff: true } : {}), ...(mode === 'write' ? { writeRoot } : {}), ...(input.onPid ? { onPid: input.onPid } : {}),
+      onAnswer: answer => { if (!stopReason) input.onAnswer?.(answer); } });
     const partial = { usage: result.usage, ...(result.models?.length ? { models: result.models } : {}) };
     // Pass through tree cleanup fields only when present. Absence means no cleanup ran.
     const reaped = (result as { treeReaped?: boolean | null }).treeReaped;

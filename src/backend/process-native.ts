@@ -8,7 +8,7 @@ import { FINDS_NATIVE, type FindsNative } from './process-native-finds';
 import { HOMES_NATIVE, type HomesNative } from './process-native-homes';
 import { INSTALLS_NATIVE, type InstallsNative } from './process-native-installs';
 import { JOBS_NATIVE, type JobsNative } from './process-native-jobs';
-import { STALLED_NATIVE, type StalledNative } from './process-native-stalled';
+import { SANDBOX_NATIVE, type SandboxNative } from './process-native-sandbox';
 import { LIMITS_NATIVE, type LimitsNative } from './process-native-limits';
 import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
 import { PROC_NATIVE, type ProcNative } from './process-native-proc';
@@ -51,7 +51,7 @@ export interface Processes {
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, TerminalNative, StalledNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
+interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
   InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -80,7 +80,7 @@ export function processes(): ProcessApi {
       'diagnosticRows', 'startRules', 'refreshDue', 'tierOrder',
       'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
       'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',
-      ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
+      ...SANDBOX_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE, ...TERMINAL_NATIVE, ...REMOTE_NATIVE,
       ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];

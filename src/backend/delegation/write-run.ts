@@ -15,6 +15,7 @@ import { HANDOFF_REASONS, workerLimitReason } from '../worker-limit';
 import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
+import { removeSettledAnswer, writeAnswer } from './answer-file';
 import { closeAttemptRun, emptyFailure, endRunOnly, firstToolTracker, lastAttemptRun, markLaunched, openRun, recordLaunch, runForLaunch } from './runs';
 import { followupFields, retryLineage, type FollowupPlan } from './followup';
 import { selectionFields } from './direct-request';
@@ -24,6 +25,7 @@ import { clipText } from '../delegation-paths';
 import { WorkerTimeoutError, type AccountRef, type CodingEngine, type WorkerPartial, type WorkerResult } from '../engine-contract';
 import { attachActivity, type DelegationActivityTracker } from '../delegation-activity';
 import { queueDelivery } from '../delivery-queue';
+import { holdRestored } from '../delegation-restore';
 import { RUNNING, message } from '../requests/common';
 import type { DelegationPolicy } from '../requests/delegation-policy';
 import { delegationFolder, within } from '../workspace';
@@ -138,7 +140,7 @@ export interface WriteRunDeps {
   dropRun: (id: string) => void;
   noSteerTail: (turn: Turn | undefined, session: Session | undefined) => string;
   writeItem: (sessionId: string, delegationId: string) => { session: Session; item: Delegation; write: DelegationWrite } | undefined;
-  saveSessionQuietly: (session: Session, id: string) => void;
+  saveSessionQuietly: (session: Session, id: string) => boolean;
   activity: Pick<DelegationActivityTracker, 'record' | 'markDropped' | 'take' | 'drop'>;
   markWorkerLimited: (engine: EngineId, accountId: string | undefined, error: unknown) => void;
   handoffTarget: (session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
@@ -484,6 +486,7 @@ export class WriteRunner {
       }
       const result = await runner({ directory: startDir, model, effort, ...(speed ? { speed } : {}), mode: 'write', capabilities: effectiveCapabilities(engine, 'write'), task: placed.item.task, signal: controller.signal,
         timeoutMs: Math.max(1000, left), instructionLanguage: this.deps.engineLanguageOf(this.deps.session(sessionId)), textLanguage: this.deps.textLanguageOf(this.deps.session(sessionId)), writeRoot: made.place.dir, ...(ready.ref ? { account: ready.ref } : {}),
+        onAnswer: answer => writeAnswer(this.deps.store.directory, id, attemptId, answer),
         // Prefix activity IDs with candidate numbers to prevent collisions.
         onActivity: tracker.wrap(item => this.deps.activity.record(sessionId, id, { ...item, id: `${first.attempt.index}:${item.id}` })), onActivityDropped: () => this.deps.activity.markDropped(sessionId, id), ...(languageLine ? { answerLanguageLine: languageLine } : {}),
         onPid: (pid, startedAt) => {
@@ -644,7 +647,8 @@ export class WriteRunner {
     blockedI18n = clipDetailArgs(blockedI18n, WRITE_BLOCKED_MAX);
     closeOpenAttemptRun(last.item, attemptId, status, new Date().toISOString());
     const removing = settleAttempt(last.attempt, { status, error, errorI18n, unconfirmed, afterId, files, filesError, filesErrorI18n, blocked, blockedI18n, ignoredNew });
-    this.deps.saveSessionQuietly(last.session, id);
+    const saved = this.deps.saveSessionQuietly(last.session, id);
+    if (saved && !unconfirmed) removeSettledAnswer(this.deps.store.directory, id, attemptId, last.attempt.status);
     this.deps.changed();
     if (removing) await removePlace(this.deps.store.directory, removing, last.write.root).catch(() => undefined);
   }
@@ -678,7 +682,8 @@ export class WriteRunner {
     attachActivity(item, this.deps.activity.take(id));
     this.deps.dropRun(id);
     // Hold shutdown recovery results for one delivery to the main conversation when the user resumes.
-    if (recovered) queueDelivery(session, [id], 'held', '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.exitWriteDelegation'));
+    if (recovered && item.write.attempts.some(attempt => attempt.status === 'interrupted')) queueDelivery(session, [id], 'held', '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.exitWriteDelegation'));
+    else if (recovered) holdRestored([id], (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
     else this.deps.settleDelivery(session, id); // delivery-batch.ts queues one entry after all delegations for this request finish.
     this.deps.saveSessionQuietly(session, id);
     this.deps.changed();

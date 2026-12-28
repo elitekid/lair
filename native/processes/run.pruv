@@ -1,16 +1,3 @@
-fn capture(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<String> ! proc, alloc {
-  let names: ProcessArgs = proc_args_push(proc_args_new(), "LC_ALL");
-  let values: ProcessArgs = proc_args_push(proc_args_new(), locale);
-  match proc_run(file, args, "", names, values, timeout_ms, cap, true, false) {
-    Ok(text) => { return Some::<String>(move text); }
-    Err(code) => { return None::<String>; }
-  }
-}
-
-pub fn run_command(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<String> ! proc, alloc {
-  return capture(file, args, timeout_ms, locale, cap);
-}
-
 // Join a reservation (-1) only for the same timeout, otherwise return an absolute deadline.
 pub fn ps_capture_action(phase: i64, now: f64, value: f64, state: f64) -> f64 {
   if phase == 0 && state == value { return -1.0; }
@@ -82,12 +69,6 @@ pub fn hidden_cleanup_plan(windows: bool) -> [f64] ! alloc
   plan[34] = 8192.0;
   plan[35] = f64(HIDDEN_LIMIT/(HIDDEN_CHUNK-1)+1);
   return move plan;
-}
-
-pub fn run_command_bytes(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<[u8]> ! proc, alloc {
-  let Some(output) = capture(file,args,timeout_ms,locale,cap) else { return None; };
-  let text: str = string_into_str(move output);
-  return Some(str_into_bytes(move text));
 }
 
 // Fixed decisions shared by all trackers. Keep timer handles and promise

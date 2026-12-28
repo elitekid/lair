@@ -169,7 +169,7 @@ fn engine_setup(
     std::fs::create_dir_all(&out).unwrap();
     let manifest = json_manifest(&out, &engine, &["json", "jstr", "lex", "parse", "access"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access;\n");
-    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "stalled.pruv", "sandbox.pruv"] {
+    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
@@ -282,8 +282,7 @@ fn generate(module: &str) {
         )).unwrap();
 
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
-        // The verifier has only async file entries and a synchronous signature
-        // check. Let pruvc own their AbortSignal listeners and worker lifetimes.
+        // Let pruvc own the file workers and their AbortSignal listeners.
         let read = |name: &str| {
             println!("cargo:rerun-if-changed={name}");
             std::fs::read_to_string(name).unwrap()
@@ -291,7 +290,8 @@ fn generate(module: &str) {
         let shared = read("shared.pruv");
         let input = out.join("assets.pruv");
         std::fs::write(&input, [
-            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv")
+            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
+            &read("cli_door.pruv")
         ].join("\n")).unwrap();
         let configure = |cmd: &mut Command| {
             for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
@@ -388,6 +388,9 @@ fn generate(module: &str) {
         command.arg("--rust-extern").arg(format!("pruv_watch={}", root.join("bridge/watch/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_regex={}", root.join("bridge/regex/src/lib.rs").display()));
+        for bridge in ["sqlite", "watch", "collate", "regex"] {
+            println!("cargo:rerun-if-changed={}", root.join("bridge").join(bridge).join("src").display());
+        }
         for entry in std::fs::read_dir(".").unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if name.ends_with(".pruv") {
@@ -400,6 +403,7 @@ fn generate(module: &str) {
         let regex = root.join("bench/l3/pkgs/regex");
         std::fs::create_dir_all(out.join("regex")).unwrap();
         for file in ["pruv.json", "regex.pruv", "engine.pruv"] {
+            println!("cargo:rerun-if-changed={}", regex.join(file).display());
             std::fs::copy(regex.join(file), out.join("regex").join(file)).unwrap();
         }
         let text = std::fs::read_to_string(&manifest).unwrap();
@@ -408,7 +412,8 @@ fn generate(module: &str) {
         // Append the same libuv Windows error table file used by assets.
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         // Append the other *.pruv files to index.pruv in filename order.
-        println!("cargo:rerun-if-changed=.");
+        // Added or removed files change the digest. Watching "." would rebuild every time because of the pruv link.
+        println!("cargo:rerun-if-env-changed=LAIR_PRUV_SOURCES");
         let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         parts.sort();
@@ -419,7 +424,9 @@ fn generate(module: &str) {
         let kernel = std::fs::read_to_string("../bm25/index.pruv").unwrap().replace("\r\n", "\n").replace("\npub fn archive(", "\nfn archive(");
         sources.extend(["cjk", "archive"].iter().map(|name| pruv_function(&kernel, name)));
         // The shared rule block of the agent tools (work_rules.pruv): its entries stay private here.
-        println!("cargo:rerun-if-changed=../agent-tools");
+        // Watch the two files only: agent-tools builds create and remove a pruv link inside that folder.
+        println!("cargo:rerun-if-changed=../agent-tools/index.pruv");
+        println!("cargo:rerun-if-changed=../agent-tools/rules.pruv");
         let agent = |name: &str| std::fs::read_to_string(format!("../agent-tools/{name}.pruv")).unwrap().replace("\r\n", "\n");
         sources.push(pruv_function(&agent("index"), "js_space"));
         sources.push(agent("rules").replace("\npub fn ", "\nfn "));
@@ -435,7 +442,10 @@ fn generate(module: &str) {
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["su_read", "su_commit"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["tf_sweep_packages", "tf_stage_small", "tf_hash_small", "tf_write_small"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["--napi-sync", "ssv_read_unit"])
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
                 .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))
@@ -464,6 +474,7 @@ fn generate(module: &str) {
             command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
         }
         command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
+        println!("cargo:rerun-if-changed={}", root.join("bridge/collate/src").display());
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), mods).unwrap();
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
@@ -476,7 +487,11 @@ fn generate(module: &str) {
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
-        println!("cargo:rerun-if-changed=.");
+        // As in checkpoints, watch the files and their digest instead of "." with its pruv link.
+        println!("cargo:rerun-if-env-changed=LAIR_PRUV_SOURCES");
+        for name in &names {
+            println!("cargo:rerun-if-changed={name}");
+        }
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(taken);

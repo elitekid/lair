@@ -157,7 +157,7 @@ export interface GithubPrCreateRecord {
 }
 export interface GithubPrDraftCommit { oid: string; short: string; subject: string }
 /** Candidate verification details from agent reports on turns in this folder. The app has not verified them. Exclude original request text. */
-export interface GithubVerifyItem { sessionId: string; turnId: string; sessionTitle: string; finishedAt: string; verified: string[]; unverified: string[] }
+export interface GithubVerifyItem { sessionId: string; turnId: string; sessionTitle: string; finishedAt: string; verified: string[]; /** Always empty. Remote views up to 0.45 read this list without a check. */ unverified: [] }
 /** read-pr-draft result. Other fields are empty unless status is connected. */
 export interface GithubPrDraft {
   status: GithubStatus;

@@ -11,8 +11,6 @@ export interface ProcNative {
   cleanupSignal(pid: number, signal: 0 | 9 | 15, expected: string, current: string, ownerLive: boolean): 0 | 1 | 2 | 3;
   terminalStatus(output: Uint8Array, roots: Float64Array, windows: boolean): Float64Array;
   startTickSpan(stat: Uint8Array): number;
-  /** Return raw stdout, including an empty string, on success or null on failure. */
-  runCommand(file: string, args: readonly string[], timeoutMs: number, locale: string, capBytes: number): Promise<string | null>;
   /** Accept one value packed by signalCode. Return 0 for success, 1 for ESRCH, 2 for EPERM or 3 for other errors. */
   signalRaw(code: number): number;
   /** One signalRaw result byte per input PID in order. */
@@ -53,7 +51,7 @@ export interface ProcNative {
 /** Export names for module configuration checks. */
 export const PROC_NATIVE: readonly (keyof ProcNative)[] = [
   'rowStartMatch',
-  'terminalStatus', 'cleanupBatch', 'cleanupSignal', 'bootSeconds', 'startMarkerSync', 'processDescendants', 'startMarker', 'runCommand',
+  'terminalStatus', 'cleanupBatch', 'cleanupSignal', 'bootSeconds', 'startMarkerSync', 'processDescendants', 'startMarker',
   'signalRaw', 'signalRawBatch', 'loginStopPlan', 'verifiedStart', 'startTickSpan',
   'validProcessPid', 'validLoginPid', 'probeProcessIdentity', 'missingIdentity', 'groupPollAction', 'readPsTable', 'psCaptureAction',
   'psBatchTimers', 'observeTable', 'orphanStartedBy', 'lingerTable',

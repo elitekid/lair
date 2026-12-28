@@ -2,7 +2,7 @@
 // The composer button and command palette open the same dialog, including for full-access remote owners. The remote request-gate checks permissions.
 import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, ENGINE_IDS, ENGINE_LABELS, WRITE_TIMEOUT_DEFAULT,
   type DelegateTargetInput, type EngineId, type EngineInfo, type EngineModel, type WorkerMode } from '../shared/contracts.js';
-import { ROLE_IDS, SCREEN_ENGINES, type RoleId } from '../shared/role-policy.js';
+import { ROLE_IDS, type RoleId } from '../shared/role-policy.js';
 import { roleDefaultMode } from '../logic/role-policy-core.js';
 import { isEngineOn, shownAccounts } from '../logic/engines.js';
 import { listedModel } from './listed-model-browser.js';
@@ -106,7 +106,7 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
     const own = account && account !== 'default' ? accountsOf(engine).find(item => item.id === account) : undefined;
     return (own?.models?.length ? own.models : infoOf(engine)?.models ?? []).filter(model => model.id !== 'default');
   };
-  const supports = (engine: EngineId): boolean => role === 'screen' ? SCREEN_ENGINES.includes(engine) : Boolean(infoOf(engine)?.capabilities?.workerModes?.includes(effectiveMode()));
+  const supports = (engine: EngineId): boolean => Boolean(infoOf(engine)?.capabilities?.workerModes?.includes(effectiveMode()));
   // When mode or role changes the effective mode, clear unsupported engines for policy resolution and reset untouched timeouts to the new default.
   const modeChanged = (): void => {
     if (!timeoutTouched) timeout.value = String(timeoutDefault(effectiveMode()));
@@ -116,8 +116,7 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
 
   function renderSettings(): void {
     settings.replaceChildren();
-    const screen = role === 'screen';
-    if (!screen) settings.append(field(composerText('composer.direct.mode'), select(composerText('composer.direct.mode'),
+    settings.append(field(composerText('composer.direct.mode'), select(composerText('composer.direct.mode'),
       [['', composerText('composer.direct.modeDefault')], ...MODES.map(item => [item, modeLabel(item)] as [string, string])], mode, value => {
         mode = value as WorkerMode | '';
         modeChanged();
@@ -125,7 +124,7 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
     settings.append(field(composerText('composer.direct.role'), select(composerText('composer.direct.role'),
       [['', composerText('composer.direct.roleDefault')], ...ROLE_IDS.map(item => [item, policyText(`policy.role.${item}`)] as [string, string])], role, value => {
         role = value as RoleId | '';
-        if (!mode || screen || role === 'screen') modeChanged();
+        if (!mode) modeChanged();
       })));
     // Target selection proceeds from engine to model to effort/account. Blank fields follow policy.
     const engineOptions: [string, string, boolean?, string?][] = [['', composerText('composer.direct.targetPolicy')]];
@@ -199,10 +198,9 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
       targetBox.append(row);
     }
     settings.append(field(composerText('composer.direct.target'), targetBox));
-    folderField.hidden = timeoutField.hidden = timeoutHint.hidden = screen;
     timeoutHint.textContent = composerText('composer.direct.timeoutHint', { n: timeoutDefault(effectiveMode()) });
     note.textContent = effectiveMode() === 'check' ? composerText('composer.direct.checkNote') : '';
-    note.hidden = screen || effectiveMode() !== 'check';
+    note.hidden = effectiveMode() !== 'check';
     if (continueOf) settings.querySelectorAll<HTMLSelectElement | HTMLButtonElement>('select, button').forEach(control => { control.disabled = true; });
   }
 
@@ -234,7 +232,7 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
     const text = task.value.trim();
     if (!text) { fail(composerText('composer.direct.taskEmpty')); task.focus(); return; }
     const minutes = Number(timeout.value);
-    if (role !== 'screen' && (!Number.isInteger(minutes) || minutes < 1 || minutes > DELEGATION_TIMEOUT_MAX)) { fail(composerText('composer.direct.timeoutRange')); timeout.focus(); return; }
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > DELEGATION_TIMEOUT_MAX) { fail(composerText('composer.direct.timeoutRange')); timeout.focus(); return; }
     const picked: DelegateTargetInput = {};
     for (const key of ['engine', 'model', 'effort', 'speed', 'account'] as const) if (target[key]) (picked as Record<string, string>)[key] = target[key]!;
     const where = folder.value.trim();
@@ -244,8 +242,8 @@ export function openDirectDelegation(sessionId: string, given?: DirectPrefill): 
       await window.lair.request(continueOf
         ? { kind: 'delegate-direct', sessionId, clientRequestId, task: text, continue: continueOf, ...(timeoutTouched ? { timeoutMinutes: minutes } : {}) }
         : { kind: 'delegate-direct', sessionId, clientRequestId, task: text,
-          ...(mode && role !== 'screen' ? { mode } : {}), ...(timeoutTouched && role !== 'screen' ? { timeoutMinutes: minutes } : {}),
-          ...(role ? { role } : {}), ...(Object.keys(picked).length ? { target: picked } : {}), ...(role !== 'screen' && where && where !== summary.projectPath ? { folder: where } : {}) });
+          ...(mode ? { mode } : {}), ...(timeoutTouched ? { timeoutMinutes: minutes } : {}),
+          ...(role ? { role } : {}), ...(Object.keys(picked).length ? { target: picked } : {}), ...(where && where !== summary.projectPath ? { folder: where } : {}) });
       close();
       toast(composerText('composer.direct.accepted'), 3000);
       await refreshAllAndWait(); scheduleRender();

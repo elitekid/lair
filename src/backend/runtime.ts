@@ -75,6 +75,8 @@ interface BackendRequestEnvelope {
   remote?: boolean;
   /** Meaningful only with remote. The main process sets this only for gateway requests allowed to view temporary conversations. Skip temporary conversation rejection and filtering. */
   tempVisible?: boolean;
+  /** Meaningful only with remote: this caller may not see files outside the workspace. */
+  insideOnly?: boolean;
   /** SentFrom origin set by the main process. Discard invalid values and treat the origin as unknown. */
   sentFrom?: unknown;
   /** True for AI app actions sent by the main process. Return a compact result instead of a full Snapshot. */
@@ -558,6 +560,8 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
           if (envelope.remote === true) {
             // Only the local save dialog may authorize replacement. Discard remote saveTarget overrides to allow saving under new names only.
             if (envelope.request) delete envelope.request.saveTarget;
+            const limited = (envelope.request as { target?: unknown } | undefined)?.target;
+            if (envelope.insideOnly && limited && typeof limited === 'object') Object.assign(limited, { insideOnly: true });
             const loose =envelope.request as { sessionId?: unknown; target?: { sessionId?: unknown } | null; targets?: unknown; action?: { sessionId?: unknown; targetSessionId?: unknown; kind?: unknown } | null } | undefined;
             // Also check conversation IDs inside nested actions such as version-attach and link-issue.
             const ids = [loose?.sessionId, loose?.target?.sessionId, loose?.action?.sessionId, loose?.action?.targetSessionId,

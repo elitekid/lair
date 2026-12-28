@@ -20,7 +20,46 @@ pub use crypto::{
     sha256_finish_into, sha256_update,
 };
 pub use filesystem::{CancelScope, enter_cancel, interrupted, leave_cancel};
+pub use filesystem::{basename, dirname, is_windows, join, realpath, resolve};
 pub use strings::{utf8_error_at, utf8_to_string};
+
+// pruv_fs::Info omits uid. Project all Unix fields from the same syscall,
+// including the full device and inode bit patterns. Policy lives in Pruv.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CldUnix {
+    pub regular: bool,
+    pub size: i64,
+    pub uid: i64,
+    pub mode: i64,
+    pub dev: i64,
+    pub ino: i64,
+}
+
+#[cfg(unix)]
+fn cld_metadata(raw: std::io::Result<std::fs::Metadata>, os: &mut i64) -> Option<CldUnix> {
+    use std::os::unix::fs::MetadataExt;
+    let m = raw.map_err(|e| *os = i64::from(e.raw_os_error().unwrap_or_default())).ok()?;
+    Some(CldUnix {
+        regular: m.is_file(), size: m.len() as i64, uid: m.uid().into(),
+        mode: m.mode().into(), dev: m.dev() as i64, ino: m.ino() as i64,
+    })
+}
+
+#[cfg(unix)]
+pub fn cld_symlink_metadata(path: &str, os: &mut i64) -> Option<CldUnix> {
+    cld_metadata(std::fs::symlink_metadata(path), os)
+}
+
+#[cfg(unix)]
+pub fn cld_file_metadata(file: &std::fs::File, os: &mut i64) -> Option<CldUnix> {
+    cld_metadata(file.metadata(), os)
+}
+
+// The shared verifier links both signatures. Windows uses pruv_fs directly.
+#[cfg(windows)]
+pub fn cld_symlink_metadata(_: &str, _: &mut i64) -> Option<CldUnix> { None }
+#[cfg(windows)]
+pub fn cld_file_metadata(_: &std::fs::File, _: &mut i64) -> Option<CldUnix> { None }
 
 #[allow(warnings)]
 mod verifier {

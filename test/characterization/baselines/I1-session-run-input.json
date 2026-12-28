@@ -1828,12 +1828,12 @@
         "role": "wizard"
       },
       "response": {
-        "error": "요청 내용을 확인해 줘. role 칸이 맞지 않아(필요: (\"research\" | \"design\" | \"implement\" | \"verify\" | \"review\" | \"chores\" | \"debate\" | \"docs\" | \"translate\" | \"screen\"), 받은 값: \"wizard\").",
+        "error": "요청 내용을 확인해 줘. role 칸이 맞지 않아(필요: (\"research\" | \"design\" | \"implement\" | \"verify\" | \"review\" | \"chores\" | \"debate\" | \"docs\" | \"translate\"), 받은 값: \"wizard\").",
         "i18n": {
           "key": "wireWork.request.inputField",
           "args": {
             "field": "role",
-            "expected": "(\"research\" | \"design\" | \"implement\" | \"verify\" | \"review\" | \"chores\" | \"debate\" | \"docs\" | \"translate\" | \"screen\")",
+            "expected": "(\"research\" | \"design\" | \"implement\" | \"verify\" | \"review\" | \"chores\" | \"debate\" | \"docs\" | \"translate\")",
             "received": "\"wizard\""
           }
         },

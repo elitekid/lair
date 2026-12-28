@@ -9,22 +9,6 @@ function groupDigits(value: number): string {
 }
 
 export const DELEGATION_TEXT = {
-  screen: {
-    ko: {
-      guide: '독립적인 화면 작업은 role="screen"과 task로 맡긴다. 브라우저·화면 도구를 쓰는 하위 대화가 열리고 결과는 하위 대화 보고로 온다. mode·folder·continue·timeoutMinutes는 쓰지 않는다. 짧은 조작은 직접 하고, 실패하면 진행 상황을 확인한 뒤 남은 일을 이어간다.',
-      child: '브라우저·화면 도구로 직접 수행하고 다시 위임하지 않는다. 처리한 내용과 남은 일을 보고한다.',
-      unavailable: '화면 작업은 앱 동작이 켜져 있을 때 하위 대화로만 맡길 수 있습니다.',
-      noTools: '선택한 모델의 실행 환경에서는 브라우저 도구를 사용할 수 없습니다.',
-      title: '화면 작업',
-    },
-    en: {
-      guide: 'Delegate independent screen tasks with role="screen" and task. This opens a sub-conversation with browser and screen tools. Results arrive as a sub-conversation report. Omit mode, folder, continue and timeoutMinutes. Handle short actions directly. On failure, check progress and finish the remaining work.',
-      child: 'Use browser and screen tools yourself. Do not delegate further. Report completed and remaining work.',
-      unavailable: 'Screen work requires a sub-conversation with app actions enabled.',
-      noTools: 'Browser tools are unavailable in the selected model’s execution environment.',
-      title: 'Screen work',
-    },
-  },
   // Initial worker instructions. Preserve report markers verbatim for parsing.
   contract: {
     ko: {
@@ -118,7 +102,7 @@ export const DELEGATION_TEXT = {
   // Delegation rules and policy descriptions for the app context prefix.
   rules: {
     ko: {
-      names: { research: '조사', design: '설계', implement: '구현', verify: '코드 검토(실제 실행 확인은 mode "check" 로 명시)', review: '감사(다 만든 변경·결과물의 결함과 위험 찾기)', chores: '요약·제목 등 잡무', debate: '설계 논쟁(정한 설계·안을 반대 입장에서 공격해 대안과 결정 근거를 내기. 다 만든 결과물의 결함 찾기는 감사)', docs: '문서', translate: '번역', screen: '화면 작업' },
+      names: { research: '조사', design: '설계', implement: '구현', verify: '코드 검토(실제 실행 확인은 mode "check" 로 명시)', review: '감사(다 만든 변경·결과물의 결함과 위험 찾기)', chores: '요약·제목 등 잡무', debate: '설계 논쟁(정한 설계·안을 반대 입장에서 공격해 대안과 결정 근거를 내기. 다 만든 결과물의 결함 찾기는 감사)', docs: '문서', translate: '번역' },
       frequency: { low: '맡길지 정하는 기준: 사용자가 맡기라고 하거나 직접 하면 메인 맥락에 큰 읽기 결과가 쌓일 일만 맡기고, 읽기·명령 몇 번으로 끝나는 작은 일은 직접 한다', normal: '맡길지 정하는 기준: 맥락에 다 안 들어가거나 병렬로 나뉘는 조사, 긴 글, 독립 조각은 맡기고, 한 요청에 끝낼 조사와 작은 일은 직접 한다', high: '맡길지 정하는 기준: 맡길 수 있는 역할의 일은 크기와 상관없이 먼저 맡기고 메인은 설계·판단·검증을 한다. 여러 파일을 훑거나 10번 넘게 읽을 일과 구현은 반드시 맡긴다' },
       none: '없음',
       head: '이 대화의 위임 규칙',
@@ -144,7 +128,7 @@ export const DELEGATION_TEXT = {
       engineModes: '엔진별 맡길 수 있는 모드',
     },
     en: {
-      names: { research: 'research', design: 'design', implement: 'implementation', verify: 'code review (for a real execution check, set mode "check")', review: 'audit (finding defects and risks in a finished change or deliverable)', chores: 'chores such as summaries and titles', debate: 'design debate (attacking a chosen design or plan from the opposing side to bring out alternatives and the grounds for a decision; finding defects in a finished deliverable is an audit)', docs: 'documents', translate: 'translation', screen: 'screen work' },
+      names: { research: 'research', design: 'design', implement: 'implementation', verify: 'code review (for a real execution check, set mode "check")', review: 'audit (finding defects and risks in a finished change or deliverable)', chores: 'chores such as summaries and titles', debate: 'design debate (attacking a chosen design or plan from the opposing side to bring out alternatives and the grounds for a decision; finding defects in a finished deliverable is an audit)', docs: 'documents', translate: 'translation' },
       frequency: { low: 'How to decide whether to delegate: delegate only when the user asks or doing it yourself would pile large read results into the main context; do small jobs that finish in a few reads or commands yourself', normal: 'How to decide whether to delegate: delegate research too big for main context or split in parallel, long writing, and independent pieces; do one-request research and small jobs yourself', high: 'How to decide whether to delegate: delegate work of the delegated roles first regardless of size, and main does design, judgment and verification. Always delegate anything that scans many files or needs more than 10 reads, and implementation' },
       none: 'none',
       head: 'Delegation rules of this conversation',

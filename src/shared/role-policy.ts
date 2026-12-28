@@ -5,8 +5,8 @@
  */
 import type { EngineId } from './core-types';
 
-/** Seven standard and three optional roles in UI table order. */
-export const ROLE_IDS = ['research', 'design', 'implement', 'verify', 'review', 'chores', 'debate', 'docs', 'translate', 'screen'] as const;
+/** Six standard and three optional roles in UI table order. */
+export const ROLE_IDS = ['research', 'design', 'implement', 'verify', 'review', 'chores', 'debate', 'docs', 'translate'] as const;
 export const SCREEN_ENGINES: readonly EngineId[] = ['codex', 'claude', 'grok', 'agy'];
 export type RoleId = typeof ROLE_IDS[number];
 export const OPTIONAL_ROLES: ReadonlySet<RoleId> = new Set<RoleId>(['debate', 'docs', 'translate']);
@@ -128,7 +128,6 @@ export const PRESETS: Record<PresetId, PresetDef> = {
     roles: {
       research: { use: 'delegate', first: { tier: 'cheap', effort: 'low' }, second: { tier: 'cheap', effort: 'low', otherEngine: true } },
       design: main,
-      screen: main,
       implement: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       verify: { use: 'delegate', first: { tier: 'cheap', effort: 'low' } },
       review: main,
@@ -141,7 +140,6 @@ export const PRESETS: Record<PresetId, PresetDef> = {
     roles: {
       research: { use: 'delegate', first: { tier: 'cheap', effort: 'low' }, second: { tier: 'mid', effort: 'medium', otherEngine: true } },
       design: main,
-      screen: main,
       implement: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       verify: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       review: { use: 'delegate', first: { tier: 'strong', effort: 'high' } },
@@ -154,7 +152,6 @@ export const PRESETS: Record<PresetId, PresetDef> = {
     roles: {
       research: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       design: main,
-      screen: main,
       implement: { use: 'delegate', first: { tier: 'strong', effort: 'high' } },
       verify: { use: 'delegate', first: { tier: 'mid', effort: 'high' } },
       review: { use: 'delegate', first: { tier: 'strong', effort: 'high' }, second: { tier: 'strong', effort: 'high', otherEngine: true } },
@@ -169,7 +166,6 @@ export const PRESETS: Record<PresetId, PresetDef> = {
     roles: {
       research: { use: 'delegate', first: { tier: 'cheap' } },
       design: main,
-      screen: main,
       implement: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       verify: { use: 'delegate', first: { tier: 'mid', effort: 'medium' } },
       review: { use: 'delegate', first: { tier: 'strong', effort: 'high' } },

@@ -64,8 +64,13 @@ export function settingValueAllowed(id: SettingId, value: unknown, models: reado
   if (id === 'auto-compact' && typeof value === 'string' && /^\d+$/.test(value)) return Number(value) >= AUTO_COMPACT_MIN_TOKENS && Number(value) <= AUTO_COMPACT_MAX_TOKENS;
   return typeof value === 'string' && (def.dynamic ? models : def.values ?? []).includes(value);
 }
+/** Proposals saved before the screen role was removed still carry it in policy records and comparison keys. */
+export function withoutScreenRole<T>(policy: T): T {
+  delete (policy as { roles?: { screen?: unknown } } | null)?.roles?.screen;
+  return policy;
+}
 export function sameSetting(read: ReturnType<typeof readSetting>, value: SettingValue | undefined, key?: string): boolean {
-  return read.value === value && (key === undefined || read.key === key);
+  return read.value === value && (key === undefined || read.key === comparisonKey(withoutScreenRole(JSON.parse(key))));
 }
 /** Match settings UI model candidates, excluding default model aliases. */
 export function usableEngine(info: EngineInfo): boolean {

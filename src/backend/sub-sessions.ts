@@ -149,7 +149,6 @@ function resultText(child: Session, link: SessionParent, turn: Turn, kind: Child
       answer += `\n${label}:\n- ${items.join('\n- ')}`;
     };
     add(T.verified, item.report.verified);
-    add(T.unverified, item.report.unverified);
     add(T.remaining, item.report.remaining);
     return answer;
   };
@@ -545,20 +544,6 @@ export function childrenOf(parentId: string, deps: Pick<SubSessionDeps, 'session
   return deps.sessions().filter(session => session.parent?.sessionId === parentId && !session.temporary);
 }
 
-/** Delegated screen work of this conversation, with the screen work below it. It goes to the trash and comes back with the conversation. */
-export function screenWorkOf(parentId: string, childLinks: (parentId: string) => Iterable<Session>): Session[] {
-  const found = new Map<string, Session>();
-  const add = (id: string) => {
-    for (const child of childLinks(id)) {
-      if (child.parent?.role !== 'screen' || child.id === parentId || found.has(child.id)) continue;
-      found.set(child.id, child);
-      add(child.id);
-    }
-  };
-  add(parentId);
-  return [...found.values()];
-}
-
 /**
  * Resolve a new session's parent field. Return undefined without a parent ID. Throw a localized keyed error for missing parents or temporary parents or children.
  * New sessions cannot create cycles because they have no children yet. Depth is unlimited.
@@ -568,7 +553,7 @@ export function parentLinkFor(request: CreateSessionParent, now: string, deps: S
   const parent = deps.session(request.parentSessionId);
   if (!parent) throw new WireError(wire('wireWork.request.parentMissing'), '부모 대화를 찾을 수 없어.');
   if (parent.temporary) throw parentUnavailable();
-  return { sessionId: parent.id, createdAt: now, by: request.parentBy ?? 'user', ...(request.parentRole ? { role: request.parentRole } : {}) };
+  return { sessionId: parent.id, createdAt: now, by: request.parentBy ?? 'user' };
 }
 
 /** Values and functions for new session placement. worktree is worktrees.containing and workRoot is the app workspace root or null. */

@@ -2,7 +2,7 @@
 // Access service state only via narrow deps without service or runtime imports. settingsHelperHandlers dispatches requests with service callbacks for validation, session creation and account status.
 import { autoCompactOfRequest } from '../context-cap';
 import { type SettingsProposalItem, type Session, type EngineId, type EngineInfo, ENGINE_IDS, type Turn, type SettingsProposal, type AppRequest, type ApprovalMode, type AutoCompactTokens, type RecoveryPatch, type RecoverySettings, type Snapshot, ENGINE_LABELS, type Project } from '../../shared/contracts';
-import { type SettingContext, readSetting, modelValues, settingValueAllowed, sameSetting, trimProposals, catalogText, policyModels, pendingQuickSetup, usableEngine, markQuickSetup, settingRisk, refreshDoneTopics } from '../settings-assistant';
+import { type SettingContext, readSetting, modelValues, settingValueAllowed, sameSetting, trimProposals, catalogText, policyModels, pendingQuickSetup, usableEngine, markQuickSetup, settingRisk, refreshDoneTopics, withoutScreenRole } from '../settings-assistant';
 import { topicOfTurn, topicsOf } from '../../logic/settings-topics';
 import { engineEnabledMap } from '../../logic/engines';
 import type { EngineEnabled } from '../../shared/engine-release-data';
@@ -242,7 +242,7 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
         const scope = SETTINGS[item.id].scope;
         const layer = scope === 'global' ? deps.settings().delegation?.policy
           : scope === 'project' ? deps.project(item.target?.projectId ?? '')?.rolePolicy : deps.session(item.target?.sessionId ?? '')?.rolePolicy;
-        const policy = restore ? item.beforeRecord as RolePolicy | null : value === 'none' ? null : fillPreset(value as PresetId, policyModels(deps.engineViews(), enabledNow()), layer);
+        const policy = restore ? withoutScreenRole(item.beforeRecord as RolePolicy | null) : value === 'none' ? null : fillPreset(value as PresetId, policyModels(deps.engineViews(), enabledNow()), layer);
         action = { kind: 'set-role-policy', scope: SETTINGS[item.id].scope, policy,
           ...item.target } as Extract<AppRequest, { kind: 'set-role-policy' }>; break;
       }

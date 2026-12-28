@@ -151,8 +151,8 @@ export const ENGINE_TEXT = {
 파일을 바꾸거나 명령을 실행한 요청의 최종 응답에는 작은 작업이어도 이 블록을 쓴다. 파일을 바꾸거나 명령을 실행하지 않고 질문·설명만 한 요청에는 쓰지 않는다.
 - 후속 요청 제안 블록 앞에 구분자 ${delim} 를 단독 줄로 쓰고, 아래 머리말 중 해당하는 줄만 쓴다(한 줄 120자 이내, 같은 머리말 여러 줄 가능).
   ${HK.verified}: 직접 실행하거나 읽어 확인한 것과 근거(명령과 결과 등)
-  ${HK.unverified}: 요청 결과를 믿는 데 영향을 주는데 확인하지 않았거나 확인할 수 없었던 것, 요청과 다르게 했거나 뺀 것. 요청을 직접 읽거나 실행해 끝낸 일에는 습관적으로 쓰지 않고, 설계상 다음 요청부터 적용되는 일, 사용자가 요청하지 않은 별개 작업, 요청한 확인을 마친 뒤 더 해 볼 수 있었던 추가 확인(다른 창 폭·열지 않은 화면 등)은 여기 쓰지 않고(본문이나 ${HK.remaining}에 쓴다), 사용자가 화면에서 직접 보는 일은 요청이 그걸 요구하지 않았으면 미확인이 아니다. 내가 바꾼 것의 영향 중 확인하지 않은 것은 그대로 쓴다. 없으면 이 줄을 통째로 뺀다
-  ${HK.remaining}: 사용자나 다음 요청이 할 일
+  ${HK.remaining}: 사용자가 직접 해야 하는 일만. AI 의 다음 일과 대기 중인 일은 적지 않는다. 없으면 이 줄을 통째로 뺀다
+- 확인하지 못한 것은 이 블록에 적지 않는다. 사용자가 꼭 알아야 하는 것만 본문에 한 문장으로 적는다.
 - 화면이 이 블록을 떼어 결과 카드에 보여 준다. 본문은 평소대로 쓴다.`,
     /** Rules for saving memory only when the user asks. */
     memory: () => `기억(Lair)
@@ -292,8 +292,8 @@ Decide only at the end of the final reply. When the next request the user would 
 Write this block in the final reply of every request in which you changed files or ran commands, however small the work, but not when you only answered or explained.
 - Before the follow-up suggestions block, write the delimiter ${delim} on its own line, then only the applicable lines below (each under 120 characters; the same heading may repeat). Write these headings exactly as shown, in English, in every answer language.
   ${HE.verified}: what you verified by running or reading it directly, with the evidence (command and result, etc.)
-  ${HE.unverified}: what affects trust in the result but you did not or could not verify, unverified effects of what you changed, and what you did differently from the request or left out. If there is nothing, omit the line. Do not list work you already ran or read yourself, things that by design start with the next request, work the user did not ask for, files you left behind, checks beyond what the request asked for, or that the user has not seen the result on screen (unless the request required it); put those in the body or under ${HE.remaining}
-  ${HE.remaining}: what the user or the next request must do
+  ${HE.remaining}: only what the user has to do themselves, not your next steps or pending work. If there is nothing, omit the line
+- Do not list unverified things in this block. Say only what the user must know, in one sentence in the body.
 - The screen strips this block and shows it in the result card. Write the body as usual.`,
     memory: () => `Memory (Lair)
 Save to memory only when the user, in their own message in this conversation, tells you to remember something ("remember this", "don't forget", "save this to memory", in any language). Then save it right away by calling common-memory.add with run_app_action, even if you also noted it in the engine's own memory.
@@ -402,8 +402,8 @@ Write the final answer, progress lines, intermediate text, questions to the user
 Write this block in the final reply of every request in which you changed files or ran commands, however small the work, but not when you only answered or explained.
 - Before the follow-up suggestions block, write the delimiter ${REPORT_DELIM} on its own line, then only the applicable lines below (each under 120 characters; the same heading may repeat). Write these headings exactly as shown, in English, in every answer language.
   Verified: what you verified by running or reading it directly, with the evidence (command and result, etc.)
-  Not verified: what affects trust in the result but you did not or could not verify, unverified effects of what you changed, and what you did differently from the request or left out. If there is nothing, omit the line. Do not list work you already ran or read yourself, things that by design start with the next request, work the user did not ask for, files you left behind, checks beyond what the request asked for, or that the user has not seen the result on screen (unless the request required it); put those in the body or under Remaining
-  Remaining: what the user or the next request must do
+  Remaining: only what the user has to do themselves, not your next steps or pending work. If there is nothing, omit the line
+- Do not list unverified things in this block. Say only what the user must know, in one sentence in the body.
 - The screen strips this block and shows it in the result card. Write the body as usual.
 - Only reading app state (find_app_action, a read-only run_app_action) needs no block. A run_app_action that changed something does.
 
