@@ -1,12 +1,18 @@
 // Import utilityProcess entry point. Keep stdout and stderr silent.
 import type { BrowserImportError } from '../../../shared/browser-import';
-import { detectBrowsers } from './detect';
+import { storeNative } from '../../../backend/store-native';
+import type { FileIdentity } from './file-identity';
 import { openFirefoxKeys } from './firefox-nss';
 import { readFirefoxCookies, readFirefoxLogins } from './firefox-read';
-import { readPasswordFile } from './file-read';
 import { readChromium } from './chromium-read';
 import { ImportFailure } from './protocol';
-import type { DetectedBrowser, ImportPart, ImportSink, ReadContext, WorkerEvent, WorkerRequest } from './protocol';
+import type { DetectedBrowser, ImportLogin, ImportPart, ImportSink, ReadContext, WorkerEvent, WorkerRequest } from './protocol';
+
+interface ImportNative {
+  browserSources(request: { platform: string; home: string; local: string; roaming: string; config: string }): Promise<string>;
+  browserFile(path: string, expected: Pick<FileIdentity, 'realPath' | 'dev' | 'ino' | 'size' | 'mtimeMs'>):
+    Promise<{ error: '' | 'bad-file' | 'not-found'; batches: string[]; empty: number }>;
+}
 
 const port = process.parentPort!;
 const send = (e: WorkerEvent): void => port.postMessage(e);
@@ -50,23 +56,33 @@ async function readPart(part: ImportPart, run: () => Promise<void>): Promise<voi
   }
 }
 
+async function sources({ platform, home, env }: Pick<WorkerRequest, 'platform' | 'home' | 'env'>): Promise<DetectedBrowser[]> {
+  return JSON.parse(await storeNative<ImportNative>().browserSources({
+    platform, home, local: env.LOCALAPPDATA ?? '', roaming: env.APPDATA ?? '', config: env.XDG_CONFIG_HOME ?? '',
+  })) as DetectedBrowser[];
+}
+
 async function run(req: WorkerRequest): Promise<void> {
-  const found = await detectBrowsers(req.platform, req.home, req.env);
   if (req.op === 'sources') {
-    send({ t: 'sources', browsers: found.map(publicBrowser) });
+    send({ t: 'sources', browsers: (await sources(req)).map(publicBrowser) });
     send({ t: 'done' });
     return;
   }
-  const ctx: ReadContext = { platform: req.platform, tempDir: req.tempDir, sink };
-
   if (req.source.kind === 'file') {
     const { file } = req.source;
     sink.phase('reading-passwords');
-    await readPart('passwords', () => readPasswordFile(file.path, ctx, file));
+    await readPart('passwords', async () => {
+      const result = await storeNative<ImportNative>().browserFile(file.path, file);
+      if (result.error) throw new ImportFailure(result.error);
+      for (const batch of result.batches) sink.logins(JSON.parse(batch) as ImportLogin[]);
+      if (result.empty) sink.skip('passwords', 'no-password', result.empty);
+    });
     send({ t: 'done' });
     return;
   }
 
+  const found = await sources(req);
+  const ctx: ReadContext = { platform: req.platform, tempDir: req.tempDir, sink };
   const { browserId, profileId } = req.source;
   const browser = found.find(b => b.id === browserId);
   const profile = browser?.profiles.find(p => p.id === profileId);

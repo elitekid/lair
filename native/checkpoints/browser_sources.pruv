@@ -1,0 +1,314 @@
+// Internal browser descriptors. Only Local State and profiles.ini are read.
+// Login and cookie databases are tested by metadata, never opened for detection.
+pub struct BrowserSourcesAsk { platform: String, home: String, local: String, roaming: String, config: String }
+struct BsList { json: String, seen: HashSet<String>, firefox: i64 }
+struct BsFolder { id: String, name: String, absolute: bool, rank: i64 }
+
+fn bs_trim(text: str) -> ref str from(text) {
+  let s: Span = trimmed(str_bytes(text),0,len(text));
+  return path_view(text,s.start,s.end);
+}
+
+fn bs_kind(path: str, kind: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(entry) = lstat(path,inout err) else { return false; };
+  if entry.kind != 3 { return entry.kind == kind; }
+  let target: String = realpath(path,inout err);
+  if err != 0 { return false; }
+  let Some(info) = lstat(target,inout err) else { return false; };
+  return info.kind == kind;
+}
+
+fn bs_file(win: bool, dir: str, name: str) -> bool ! fs, alloc {
+  let path: String = join(win,dir,name);
+  return bs_kind(path,1);
+}
+
+fn bs_text(win: bool, root: str, name: str) -> String ! fs, alloc {
+  let path: String = join(win,root,name);
+  let mut err: i64 = 0;
+  let target: String = realpath(path,inout err);
+  if err != 0 { return string_new(); }
+  let Some(file) = browser_open(target,inout err) else { return string_new(); };
+  let Some(info) = stat(file,inout err) else { return string_new(); };
+  // Match the whole-file limit of fs.promises.readFile before allocating.
+  if info.kind != 1 || info.size < 0 || info.size > 2147483647 { return string_new(); }
+  let mut data: [u8] = alloc(info.size,0);
+  if read_exact(inout file,0,inout data,info.size) != 0 { return string_new(); }
+  if len(data) >= 3 && load_be(data,0,3) == 15711167 { return lossy(subview(data,3,len(data))); }
+  return lossy(data);
+}
+
+fn bs_order(a: BsFolder, b: BsFolder) -> i64 {
+  if a.rank < b.rank { return -1; }
+  if a.rank > b.rank { return 1; }
+  return 0;
+}
+
+// Object.entries enumerates canonical array indices first, then other keys in insertion order.
+fn bs_index(id: str) -> i64 {
+  if len(id) == 0 || len(id) > 10 || (len(id) > 1 && id[0] == 48) { return 4294967295; }
+  let n: i64 = n_number(str_bytes(id),0,len(id));
+  if n < 0 || n >= 4294967295 { return 4294967295; }
+  return n;
+}
+
+fn bs_safe(id: str) -> bool {
+  if len(id) == 0 || id == "." || id == ".." { return false; }
+  for i in 0..len(id) { if id[i] == 47 || id[i] == 92 { return false; } }
+  return true;
+}
+
+fn bs_cache(doc: crate::json::JsonDocument) -> Vec<BsFolder> ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let profile: i64 = gj_get(doc,0,"profile");
+  let cache: i64 = gj_get(doc,profile,"info_cache");
+  let mut folders: Vec<BsFolder> = vec_new::<BsFolder>();
+  if cache < 0 || cache >= len(doc.tape)/6 || crate::access::kind(doc,cache) != 6 { return move folders; }
+  let stop: i64 = sh_stop(doc.tape,cache);
+  let mut j: i64 = cache+1;
+  // Repeated keys keep their first position and last value.
+  let mut ids: Vec<String> = vec_new::<String>();
+  let mut values: HashMap<String,i64> = map_new::<String,i64>();
+  while j+1 < stop invariant 0 <= j && j <= len(doc.tape)/6 && stop <= len(doc.tape)/6 decreases stop-j {
+    if let Some(id) = json_text(doc,j) {
+      if bs_safe(id) && len(ids) < MAX_LEN && len(values) < MAX_LEN {
+        match map_get::<String,i64>(values,id) {
+          Some(previous) => {}
+          None => { ids = vec_push::<String>(move ids,string_from(id)); }
+        }
+        values = map_insert::<String,i64>(move values,move id,j+1);
+      }
+    }
+    j = gj_next(doc,j+1);
+  }
+  for k in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,k);
+    if let Some(value) = map_get::<String,i64>(values,id) {
+      let mut name: String = gj_string(doc,gj_get(doc,value,"name"));
+      if len(name) == 0 { name = string_from(id); }
+      if len(folders) < MAX_LEN {
+        folders = vec_push::<BsFolder>(move folders,BsFolder { id: string_from(id), name: move name, absolute: false, rank: bs_index(id) });
+      }
+    }
+  }
+  vec_sort_by::<BsFolder>(inout folders,bs_order);
+  return move folders;
+}
+
+fn bs_chrome_folders(text: str) -> Vec<BsFolder> ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(text));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return vec_new::<BsFolder>(); }
+    crate::json::JsonParse::Parsed(doc) => { return bs_cache(doc); }
+  }
+}
+
+struct BsIni { kind: i64, path: String, name: String, absolute: bool, primary: String }
+fn bs_section(name: str) -> BsIni ! alloc {
+  let b: ref [u8] = str_bytes(name);
+  let mut kind: i64 = 0;
+  if r_tag(b,0,"Install") { kind = 1; }
+  if len(b) > 7 && r_tag(b,0,"Profile") && tf_digits_end(b,7) == len(b) { kind = 2; }
+  return BsIni { kind: kind, path: string_new(), name: string_new(), absolute: false, primary: string_new() };
+}
+
+fn bs_property(inout section: BsIni, line: str) -> () ! alloc {
+  let eq: i64 = find_byte(str_bytes(line),61,0,len(line));
+  if eq <= 0 || eq >= len(line) { return; }
+  let key: ref str = bs_trim(path_view(line,0,eq));
+  let value: ref str = bs_trim(path_view(line,eq+1,len(line)));
+  if key == "Name" { section.name = string_from(value); }
+  if key == "Path" { section.path = string_from(value); }
+  if key == "IsRelative" { section.absolute = value == "0"; }
+  if key == "Default" { section.primary = string_from(value); }
+}
+
+fn bs_firefox_folders(text: str) -> Vec<BsFolder> ! alloc {
+  let mut sections: Vec<BsIni> = vec_new::<BsIni>();
+  let mut current: BsIni = bs_section("");
+  let mut at: i64 = 0;
+  for i in 0..len(text)+1 invariant 0 <= at && at <= i {
+    if i < len(text) && text[i] != 10 { continue; }
+    let line: ref str = bs_trim(path_view(text,at,i));
+    at = i+1;
+    if len(line) == 0 || line[0] == 59 || line[0] == 35 { continue; }
+    if len(line) >= 2 && line[0] == 91 && line[len(line)-1] == 93 {
+      if current.kind != 0 && len(sections) < MAX_LEN { sections = vec_push::<BsIni>(move sections,move current); }
+      current = bs_section(path_view(line,1,len(line)-1));
+    } else { bs_property(inout current,line); }
+  }
+  if current.kind != 0 && len(sections) < MAX_LEN { sections = vec_push::<BsIni>(move sections,move current); }
+  // Rank by the first matching Install section. Keep every duplicate profile.
+  let mut defaults: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(sections) {
+    let s: ref BsIni = vec_get::<BsIni>(sections,len(sections)-1-i);
+    if s.kind == 1 && len(s.primary) > 0 && len(defaults) < MAX_LEN {
+      defaults = map_insert::<String,i64>(move defaults,string_from(s.primary),len(sections)-1-i);
+    }
+  }
+  let mut folders: Vec<BsFolder> = vec_new::<BsFolder>();
+  for i in 0..len(sections) {
+    let s: ref BsIni = vec_get::<BsIni>(sections,i);
+    if s.kind != 2 || len(s.path) == 0 || len(folders) >= MAX_LEN { continue; }
+    let mut rank: i64 = len(sections);
+    if let Some(first) = map_get::<String,i64>(defaults,s.path) { rank = first; }
+    let mut name: String = string_from(s.name);
+    if len(name) == 0 { name = string_from(s.path); }
+    folders = vec_push::<BsFolder>(move folders,BsFolder { id: string_from(s.path), name: move name, absolute: s.absolute, rank: rank });
+  }
+  vec_sort_by::<BsFolder>(inout folders,bs_order);
+  return move folders;
+}
+
+fn bs_profile(take profiles: String, win: bool, firefox: bool, dir: str, id: str, name: str) -> String ! fs, alloc {
+  let mut logins: bool = false;
+  let mut cookies: bool = false;
+  if firefox {
+    logins = bs_file(win,dir,"logins.json");
+    cookies = bs_file(win,dir,"cookies.sqlite");
+  } else {
+    logins = bs_file(win,dir,"Login Data") || bs_file(win,dir,"Login Data For Account");
+    cookies = bs_file(win,dir,"Network/Cookies") || bs_file(win,dir,"Cookies");
+  }
+  if !logins && !cookies { return move profiles; }
+  let mut s: String = move profiles;
+  if len(s) > 0 { s = add_text(move s,","); }
+  s = tf_json(add_text(move s,"{\"id\":"),id);
+  s = tf_json(add_text(move s,",\"name\":"),name);
+  s = add_text(move s,if logins { ",\"logins\":true" } else { ",\"logins\":false" });
+  s = add_text(move s,if cookies { ",\"cookies\":true" } else { ",\"cookies\":false" });
+  s = tf_json(add_text(move s,",\"path\":"),dir);
+  return add_text(move s,"}");
+}
+
+fn bs_profiles(root: str, win: bool, firefox: bool) -> String ! fs, alloc {
+  let mut profiles: String = string_new();
+  let mut folders: Vec<BsFolder> = vec_new::<BsFolder>();
+  let mut own: bool = false;
+  if firefox {
+    let ini: String = bs_text(win,root,"profiles.ini");
+    folders = bs_firefox_folders(ini);
+  } else {
+    if !bs_kind(root,2) { return move profiles; }
+    own = bs_file(win,root,"Login Data");
+    if own { profiles = bs_profile(move profiles,win,false,root,"Default","Default"); }
+    let state: String = bs_text(win,root,"Local State");
+    folders = bs_chrome_folders(state);
+    if !own && len(folders) == 0 {
+      let dir: String = join(win,root,"Default");
+      return bs_profile(move profiles,win,false,dir,"Default","Default");
+    }
+  }
+  for i in 0..len(folders) {
+    let f: ref BsFolder = vec_get::<BsFolder>(folders,i);
+    if own && f.id == "Default" { continue; }
+    let dir: String = if f.absolute { string_from(f.id) } else { join(win,root,f.id) };
+    profiles = bs_profile(move profiles,win,firefox,dir,f.id,f.name);
+  }
+  return move profiles;
+}
+
+// The service and wallet names follow the brand, including snap and flatpak installations.
+fn bs_keys(take json: String, platform: str, brand: str, label: str) -> String ! alloc {
+  let mut s: String = move json;
+  if platform == "darwin" {
+    let service: String = add_text(string_from(label)," Safe Storage");
+    s = tf_json(add_text(move s,",\"keychainService\":"),service);
+    if brand != "whale" { s = tf_json(add_text(move s,",\"keychainAccount\":"),label); }
+  }
+  if platform == "linux" {
+    s = tf_json(add_text(move s,",\"secretApplications\":["),brand);
+    if brand == "edge" { s = add_text(move s,",\"microsoft-edge\""); }
+    if brand != "chromium" { s = add_text(move s,",\"chromium\""); }
+    if brand != "chrome" { s = add_text(move s,",\"chrome\""); }
+    let folder: String = add_text(string_from(label)," Keys");
+    let entry: String = add_text(string_from(label)," Safe Storage");
+    s = tf_json(add_text(move s,"],\"kwallet\":{\"folder\":"),folder);
+    s = tf_json(add_text(move s,",\"entry\":"),entry);
+    s = add_text(move s,"}");
+  }
+  return move s;
+}
+
+fn bs_detect(inout list: BsList, platform: str, base: str, dir: str, id: str, brand: str, label: str) -> () ! fs, alloc {
+  let win: bool = platform == "win32";
+  let firefox: bool = brand == "firefox";
+  let root: String = join(win,base,dir);
+  let profiles: String = bs_profiles(root,win,firefox);
+  if len(profiles) == 0 || len(list.seen) >= MAX_LEN { return; }
+  let mut err: i64 = 0;
+  let mut key: String = realpath(root,inout err);
+  if err != 0 { key = string_from(root); }
+  if win { key = text_lower(key); }
+  if firefox { key = add_text(string_from("firefox:"),key); }
+  let fresh: bool = set_insert::<String>(inout list.seen,move key);
+  if !fresh { return; }
+  let mut name: String = string_from(id);
+  if firefox && list.firefox < MAX_LEN {
+    list.firefox = list.firefox+1;
+    if list.firefox > 1 { name = m_int(string_from("firefox-"),list.firefox); }
+  }
+  let mut s: String = replace(inout list.json,string_new());
+  if len(s) > 1 { s = add_text(move s,","); }
+  s = tf_json(add_text(move s,"{\"id\":"),name);
+  s = add_text(move s,if firefox { ",\"family\":\"firefox\"" } else { ",\"family\":\"chromium\"" });
+  s = tf_json(add_text(move s,",\"label\":"),label);
+  s = tf_json(add_text(move s,",\"root\":"),root);
+  s = add_text(add_text(add_text(move s,",\"profiles\":["),profiles),"]");
+  if !firefox { s = bs_keys(move s,platform,brand,label); }
+  list.json = add_text(move s,"}");
+}
+
+pub fn browser_sources(q: BrowserSourcesAsk) -> String ! fs, alloc {
+  let mut list: BsList = BsList { json: string_from("["), seen: set_new::<String>(), firefox: 0 };
+  if q.platform == "darwin" {
+    let base: String = join(false,q.home,"Library/Application Support");
+    bs_detect(inout list,q.platform,base,"Google/Chrome","chrome","chrome","Chrome");
+    bs_detect(inout list,q.platform,base,"Microsoft Edge","edge","edge","Microsoft Edge");
+    bs_detect(inout list,q.platform,base,"BraveSoftware/Brave-Browser","brave","brave","Brave");
+    bs_detect(inout list,q.platform,base,"Vivaldi","vivaldi","vivaldi","Vivaldi");
+    bs_detect(inout list,q.platform,base,"com.operasoftware.Opera","opera","opera","Opera");
+    bs_detect(inout list,q.platform,base,"Chromium","chromium","chromium","Chromium");
+    bs_detect(inout list,q.platform,base,"Arc/User Data","arc","arc","Arc");
+    bs_detect(inout list,q.platform,base,"Naver/Whale","whale","whale","Whale");
+    bs_detect(inout list,q.platform,base,"Firefox","firefox","firefox","Firefox");
+  } else if q.platform == "win32" {
+    let local: String = if len(q.local) > 0 { string_from(q.local) } else { join(true,q.home,"AppData/Local") };
+    let roaming: String = if len(q.roaming) > 0 { string_from(q.roaming) } else { join(true,q.home,"AppData/Roaming") };
+    bs_detect(inout list,q.platform,local,"Google\\Chrome\\User Data","chrome","chrome","Chrome");
+    bs_detect(inout list,q.platform,local,"Microsoft\\Edge\\User Data","edge","edge","Microsoft Edge");
+    bs_detect(inout list,q.platform,local,"BraveSoftware\\Brave-Browser\\User Data","brave","brave","Brave");
+    bs_detect(inout list,q.platform,local,"Vivaldi\\User Data","vivaldi","vivaldi","Vivaldi");
+    bs_detect(inout list,q.platform,local,"Chromium\\User Data","chromium","chromium","Chromium");
+    bs_detect(inout list,q.platform,local,"Naver\\Naver Whale\\User Data","whale","whale","Whale");
+    bs_detect(inout list,q.platform,local,"Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data","arc","arc","Arc");
+    bs_detect(inout list,q.platform,roaming,"Opera Software\\Opera Stable","opera","opera","Opera");
+    bs_detect(inout list,q.platform,roaming,"Opera Software\\Opera GX Stable","opera-gx","opera-gx","Opera GX");
+    bs_detect(inout list,q.platform,roaming,"Mozilla/Firefox","firefox","firefox","Firefox");
+  } else if q.platform == "linux" {
+    let config: String = if len(q.config) > 0 { string_from(q.config) } else { join(false,q.home,".config") };
+    bs_detect(inout list,q.platform,config,"google-chrome","chrome","chrome","Chrome");
+    bs_detect(inout list,q.platform,q.home,".var/app/com.google.Chrome/config/google-chrome","chrome-flatpak","chrome","Chrome");
+    bs_detect(inout list,q.platform,config,"microsoft-edge","edge","edge","Microsoft Edge");
+    bs_detect(inout list,q.platform,q.home,".var/app/com.microsoft.Edge/config/microsoft-edge","edge-flatpak","edge","Microsoft Edge");
+    bs_detect(inout list,q.platform,config,"BraveSoftware/Brave-Browser","brave","brave","Brave");
+    bs_detect(inout list,q.platform,q.home,"snap/brave/current/.config/BraveSoftware/Brave-Browser","brave-snap","brave","Brave");
+    bs_detect(inout list,q.platform,q.home,".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser","brave-flatpak","brave","Brave");
+    bs_detect(inout list,q.platform,config,"vivaldi","vivaldi","vivaldi","Vivaldi");
+    bs_detect(inout list,q.platform,q.home,".var/app/com.vivaldi.Vivaldi/config/vivaldi","vivaldi-flatpak","vivaldi","Vivaldi");
+    bs_detect(inout list,q.platform,config,"opera","opera","opera","Opera");
+    bs_detect(inout list,q.platform,q.home,"snap/opera/current/.config/opera","opera-snap","opera","Opera");
+    bs_detect(inout list,q.platform,config,"chromium","chromium","chromium","Chromium");
+    bs_detect(inout list,q.platform,q.home,"snap/chromium/common/chromium","chromium-snap","chromium","Chromium");
+    bs_detect(inout list,q.platform,q.home,".var/app/org.chromium.Chromium/config/chromium","chromium-flatpak","chromium","Chromium");
+    bs_detect(inout list,q.platform,config,"naver-whale","whale","whale","Whale");
+    bs_detect(inout list,q.platform,config,"mozilla/firefox","firefox","firefox","Firefox");
+    bs_detect(inout list,q.platform,q.home,".mozilla/firefox","firefox","firefox","Firefox");
+    bs_detect(inout list,q.platform,q.home,"snap/firefox/common/.mozilla/firefox","firefox","firefox","Firefox");
+    bs_detect(inout list,q.platform,q.home,".var/app/org.mozilla.firefox/.mozilla/firefox","firefox","firefox","Firefox");
+    bs_detect(inout list,q.platform,q.home,".var/app/org.mozilla.firefox/config/mozilla/firefox","firefox","firefox","Firefox");
+  }
+  return add_text(replace(inout list.json,string_new()),"]");
+}

@@ -1,0 +1,290 @@
+// Chrome native messaging host registration. The launcher belongs to this data directory,
+// even when a custom data directory suppresses all global manifests.
+pub struct BridgeRequest {
+  data_directory: String, executable: String, app_image_mount: String, host_script: String, bridge_file: String,
+  custom_data: bool, hosts_dir_override: String, host_name: String, extension_ids: Vec<String>,
+  platform: i64, home: String, xdg_config_home: String
+}
+pub struct BridgeFailure { location: String, os: i64, error_name: String, call: String, at: String, message: String }
+pub struct BridgeRegistration {
+  places: i64, wrapper: String, errors: Vec<BridgeFailure>, why: BridgeFailure
+}
+
+// Keep each path a single shell argument. /proc/mounts escapes four characters in octal.
+fn bridge_quote(take out: String, path: str, mount: bool) -> String ! alloc {
+  let mut text: String = add_text(move out,"'");
+  let mut start: i64 = 0;
+  for i in 0..len(path) {
+    let c: i64 = path[i];
+    if c != 39 && (!mount || (c != 92 && c != 32 && c != 9 && c != 10)) { continue; }
+    text = add_text(move text,path_view(path,start,i));
+    text = add_text(move text,if c == 39 { "'\\''" } else if c == 92 { "\\134" }
+      else if c == 32 { "\\040" } else if c == 9 { "\\011" } else { "\\012" });
+    start = i+1;
+  }
+  text = add_text(move text,path_view(path,start,len(path)));
+  return add_text(move text,"'");
+}
+
+fn bridge_launcher(q: BridgeRequest) -> String ! alloc {
+  let note: str = "Lair Browser Bridge native messaging host (written by Lair on start).";
+  if q.platform == 2 {
+    // Switch cmd to UTF-8 before any path. Keep chcp off the native messaging streams.
+    let mut cmd: String = add_text(string_from("@echo off\r\nrem "),note);
+    cmd = add_text(move cmd,"\r\nsetlocal\r\n\"%SystemRoot%\\System32\\chcp.com\" 65001 <nul >nul 2>&1\r\n");
+    cmd = add_text(move cmd,"set \"ELECTRON_RUN_AS_NODE=1\"\r\nset \"NODE_OPTIONS=\"\r\n\"");
+    cmd = add_text(move cmd,q.executable);
+    cmd = add_text(move cmd,"\" \"");
+    cmd = add_text(move cmd,q.host_script);
+    cmd = add_text(move cmd,"\" \"");
+    cmd = add_text(move cmd,q.bridge_file);
+    return add_text(move cmd,"\" %*\r\n");
+  }
+  let mut sh: String = add_text(string_from("#!/bin/sh\n# "),note);
+  if len(q.app_image_mount) > 0 {
+    // Another user may recreate a stale /tmp path. Require a live FUSE mount owned by this uid.
+    sh = bridge_quote(add_text(move sh,"\nLAIR_MOUNT="),q.app_image_mount,true);
+    sh = add_text(move sh," awk -v uid=\"$(id -u)\" '$2 == ENVIRON[\"LAIR_MOUNT\"] && $3 ~ /^fuse\\./ && $4 ~ (\"(^|,)user_id=\" uid \"(,|$)\") { found = 1 } END { exit !found }' /proc/mounts || exit 1");
+  }
+  sh = add_text(move sh,"\nunset NODE_OPTIONS NODE_REPL_EXTERNAL_MODULE\nELECTRON_RUN_AS_NODE=1 exec ");
+  sh = bridge_quote(move sh,q.executable,false);
+  sh = bridge_quote(add_text(move sh," "),q.host_script,false);
+  sh = bridge_quote(add_text(move sh," "),q.bridge_file,false);
+  return add_text(move sh," \"$@\"\n");
+}
+
+fn bridge_manifest(q: BridgeRequest, wrapper: str) -> String ! alloc {
+  let mut text: String = tf_json(string_from("{\n  \"name\": "),q.host_name);
+  text = tf_json(add_text(move text,",\n  \"description\": \"Lair Browser Bridge\",\n  \"path\": "),wrapper);
+  text = add_text(move text,",\n  \"type\": \"stdio\",\n  \"allowed_origins\": [");
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(q.extension_ids) {
+    let id: ref str = vec_get::<String>(q.extension_ids,i);
+    if len(seen) >= MAX_LEN { break; }
+    let fresh: bool = set_insert::<String>(inout seen,string_from(id));
+    if !fresh { continue; }
+    text = add_text(move text,if i == 0 { "\n    " } else { ",\n    " });
+    let origin: String = add_text(add_text(string_from("chrome-extension://"),id),"/");
+    text = tf_json(move text,origin);
+  }
+  if len(q.extension_ids) > 0 { text = add_text(move text,"\n  "); }
+  return add_text(move text,"]\n}\n");
+}
+
+fn bridge_same(path: str, text: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(handle) = open_read(path,inout err) else { return false; };
+  let mut f: ReadFile = move handle;
+  let Some(info) = stat(f,inout err) else { return false; };
+  if info.size != len(text) { return false; }
+  let mut bytes: [u8] = alloc(len(text),0);
+  let code: i64 = read_exact(inout f,0,inout bytes,len(text));
+  return code == 0 && len(bytes) == len(text) && eq_range(bytes,0,str_bytes(text),0,len(bytes));
+}
+
+fn bridge_issue(call: str, path: str, os: i64, name: str) -> BridgeFailure ! alloc {
+  return BridgeFailure { location: string_new(), os: os, error_name: string_from(name), call: string_from(call),
+    at: string_from(path), message: string_new() };
+}
+
+fn bridge_ok() -> BridgeFailure ! alloc { return bridge_issue("","",0,""); }
+
+fn bridge_error(call: str, path: str, err: i64) -> BridgeFailure ! fs, alloc {
+  let os: i64 = last_os_error();
+  let name: String = os_error_name(is_windows(),os,err);
+  return bridge_issue(call,path,os,name);
+}
+
+// Use the requested mode at creation. Truncating an existing file keeps its mode and identity.
+fn bridge_write(path: str, text: str, mode: i64) -> BridgeFailure ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(made) = create_new_mode(path,mode,inout err) {
+    let mut f: WriteFile = move made;
+    write_all(inout f,str_bytes(text),inout err);
+    if err != 0 { return bridge_error("write",path,err); }
+    close_write(move f,inout err);
+    if err != 0 { return bridge_error("close",path,err); }
+    return bridge_ok();
+  }
+  if err != 4 { return bridge_error("open",path,err); }
+  let file: File = file_create(path);
+  if !file_writable(file) {
+    // File has no errno observer. Never reuse the exclusive open's EEXIST.
+    if bridge_directory(path) { return bridge_issue("open",path,0,"EISDIR"); }
+    let writable: bool = path_access(path,2,inout err);
+    if !writable { return bridge_error("open",path,err); }
+    return bridge_issue("open",path,0,"EIO");
+  }
+  let written: File = file_write_str(move file,text);
+  if !file_ok(written) { return bridge_issue("write",path,0,"EIO"); }
+  if !file_close(move written) { return bridge_issue("close",path,0,"EIO"); }
+  return bridge_ok();
+}
+
+fn bridge_update(path: str, text: str, executable: bool) -> BridgeFailure ! fs, alloc {
+  let mut err: i64 = 0;
+  // open_read rejects a final symlink. fs.readFile followed it when comparing the contents.
+  let mut target: String = string_from(path);
+  if let Some(info) = lstat(path,inout err) {
+    if info.kind == 3 { target = realpath(path,inout err); }
+  }
+  if len(target) == 0 || !bridge_same(target,text) {
+    let issue: BridgeFailure = bridge_write(path,text,if executable { 448 } else { 438 });
+    if len(issue.call) > 0 { return move issue; }
+  }
+  if executable {
+    chmod(path,448,inout err);
+    if err != 0 { return bridge_error("chmod",path,err); }
+  }
+  return bridge_ok();
+}
+
+fn bridge_place(inout out: BridgeRegistration, location: str, take issue: BridgeFailure) -> () ! alloc {
+  if len(issue.call) == 0 && len(issue.message) == 0 {
+    if out.places < MAX_LEN { out.places = out.places+1; }
+    return;
+  }
+  if len(out.errors) >= MAX_LEN { return; }
+  let mut failure: BridgeFailure = move issue;
+  failure.location = string_from(location);
+  out.errors = vec_push::<BridgeFailure>(move out.errors,move failure);
+}
+
+fn bridge_install(inout out: BridgeRegistration, dir: str, file: str, manifest: str) -> () ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(dir,true,511,inout err);
+  if err != 0 {
+    let failure: BridgeFailure = bridge_error("mkdir",dir,err);
+    bridge_place(inout out,dir,move failure);
+    return;
+  }
+  let path: String = join(is_windows(),dir,file);
+  let issue: BridgeFailure = bridge_update(path,manifest,false);
+  bridge_place(inout out,dir,move issue);
+}
+
+fn bridge_browser(mac: bool, i: i64) -> str ! alloc {
+  if i == 0 { return if mac { "Google/Chrome" } else { "google-chrome" }; }
+  if i == 1 { return if mac { "Microsoft Edge" } else { "microsoft-edge" }; }
+  if i == 2 { return "BraveSoftware/Brave-Browser"; }
+  if i == 3 { return if mac { "Chromium" } else { "chromium" }; }
+  if i == 4 { return if mac { "Naver/Whale" } else { "naver-whale" }; }
+  return if mac { "Vivaldi" } else { "vivaldi" };
+}
+
+fn bridge_directory(dir: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(dir,inout err) else { return false; };
+  if info.kind != 3 { return info.kind == 2; }
+  // Like fs.stat, follow a profile symlink but keep its original name in errors.
+  let target: String = realpath(dir,inout err);
+  if err != 0 { return false; }
+  let Some(real) = lstat(target,inout err) else { return false; };
+  return real.kind == 2;
+}
+
+// Brave, Whale and Vivaldi also look under Google\Chrome. Set all four
+// per-user keys even when the corresponding browser is not yet installed.
+fn bridge_vendor(i: i64) -> str {
+  if i == 0 { return "Google\\Chrome"; }
+  if i == 1 { return "Microsoft\\Edge"; }
+  if i == 2 { return "BraveSoftware\\Brave-Browser"; }
+  return "Chromium";
+}
+
+fn bridge_reg(flag: Stop, key: str, manifest: str, query: bool) -> String ! proc, alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  let operation: str = if query { "query" } else { "add" };
+  args = vec_push::<String>(move args,string_from(operation));
+  args = vec_push::<String>(move args,string_from(key));
+  args = vec_push::<String>(move args,string_from("/ve"));
+  if !query {
+    args = vec_push::<String>(move args,string_from("/t"));
+    args = vec_push::<String>(move args,string_from("REG_SZ"));
+    args = vec_push::<String>(move args,string_from("/d"));
+    args = vec_push::<String>(move args,string_from(manifest));
+    args = vec_push::<String>(move args,string_from("/f"));
+  }
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) < 8 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); }
+  }
+  let names: ProcessArgs = proc_args_new();
+  let values: ProcessArgs = proc_args_new();
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut stdout: [u8] = alloc(0,0);
+  let mut stderr: [u8] = alloc(0,0);
+  let status: ExecStatus = proc_exec("reg",argv,"",names,values,true,input,-1,
+    inout stdout,1048576,inout stderr,1048576,false,10000,0,0,flag);
+  let ok: bool = status.spawned && status.exited && !status.timed_out && !status.cancelled &&
+    !status.overflow && status.error == 0 && status.code == 0;
+  if query { return if ok { lossy(stdout) } else { string_new() }; }
+  if ok { return string_new(); }
+  if !status.spawned { return string_from("spawn reg ENOENT"); }
+  if status.overflow { return string_from("stdout maxBuffer length exceeded"); }
+  let mut message: String = string_from("Command failed: reg");
+  for i in 0..len(args) {
+    message = add_text(add_text(move message," "),vec_get::<String>(args,i));
+  }
+  let detail: String = lossy(stderr);
+  return add_text(add_text(move message,"\n"),detail);
+}
+
+fn bridge_windows(inout out: BridgeRegistration, name: str, manifest: str) -> () ! proc, alloc {
+  let flag: Stop = new_cancel(-1);
+  for i in 0..4 {
+    let vendor: str = bridge_vendor(i);
+    let mut key: String = add_text(string_from("HKCU\\Software\\"),vendor);
+    key = add_text(add_text(move key,"\\NativeMessagingHosts\\"),name);
+    let current: String = bridge_reg(flag,key,manifest,true);
+    let value: ref str = current;
+    let mut issue: BridgeFailure = bridge_ok();
+    if !value.contains(manifest) { issue.message = bridge_reg(flag,key,manifest,false); }
+    bridge_place(inout out,key,move issue);
+  }
+  drop_stop(move flag);
+}
+
+// Folder, launcher and local Windows manifest failures reject the call.
+// Each browser directory or registry key can fail independently.
+pub fn register_bridge_host(q: BridgeRequest) -> BridgeRegistration ! fs, proc, alloc {
+  let win: bool = q.platform == 2;
+  let folder: String = join(is_windows(),q.data_directory,"browser-bridge");
+  let wrapper: String = join(is_windows(),folder,if win { "host.cmd" } else { "host" });
+  let mut out: BridgeRegistration = BridgeRegistration {
+    places: 0, wrapper: move wrapper, errors: vec_new::<BridgeFailure>(), why: bridge_ok()
+  };
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 {
+    out.why = bridge_error("mkdir",folder,err);
+    return move out;
+  }
+  let launcher: String = bridge_launcher(q);
+  out.why = bridge_update(out.wrapper,launcher,!win);
+  if len(out.why.call) > 0 { return move out; }
+  let file: String = add_text(string_from(q.host_name),".json");
+  let manifest: String = bridge_manifest(q,out.wrapper);
+  if len(q.hosts_dir_override) > 0 {
+    bridge_install(inout out,q.hosts_dir_override,file,manifest);
+  } else if !q.custom_data {
+    if win {
+      let local: String = join(is_windows(),folder,file);
+      out.why = bridge_update(local,manifest,false);
+      if len(out.why.call) == 0 { bridge_windows(inout out,q.host_name,local); }
+    } else {
+      let mac: bool = q.platform == 1;
+      let base: String = if mac { join(false,q.home,"Library/Application Support") }
+        else if len(q.xdg_config_home) > 0 { string_from(q.xdg_config_home) }
+        else { join(false,q.home,".config") };
+      for i in 0..6 {
+        let dir: String = join(false,base,bridge_browser(mac,i));
+        if bridge_directory(dir) {
+          let hosts: String = join(false,dir,"NativeMessagingHosts");
+          bridge_install(inout out,hosts,file,manifest);
+        }
+      }
+    }
+  }
+  return move out;
+}

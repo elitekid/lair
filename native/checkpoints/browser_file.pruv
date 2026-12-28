@@ -1,0 +1,220 @@
+// Read the selected file once. No password values in diagnostics or error codes.
+trusted rust fn browser_open(path: str, inout err: i64) -> Option<ReadFile> ! fs
+  ensures true = "::pruv_fs::browser_open";
+trusted rust fn inflate_raw(data: [u8], cap: i64) -> Option<[u8]> ! alloc
+  ensures is_some(result) ==> len(some_val(result)) <= cap = "::pruv_host::inflate_raw";
+trusted rust fn crc32_update(crc: i64, bytes: [u8]) -> i64
+  ensures 0 <= result && result <= 4294967295 = "::pruv_host::crc32_update";
+
+const BF_LIMIT: i64 = 104857600;
+pub struct BrowserIdentity { real_path: String, dev: f64, ino: f64, size: f64, mtime_ms: f64 }
+pub struct BrowserFileResult { error: String, batches: Vec<String>, empty: i64 }
+
+fn bf_result(error: str) -> BrowserFileResult ! alloc {
+  return BrowserFileResult { error: string_from(error), batches: vec_new::<String>(), empty: 0 };
+}
+
+// Match fs.Stats Number conversion, including inodes outside the JS safe integer range.
+fn bf_matches(q: BrowserIdentity, info: Info) -> bool {
+  return info.kind == 1 && info.size >= 0 && info.size <= BF_LIMIT
+    && f64(info.size) == q.size && info.mtime_ms == q.mtime_ms
+    && f64(info.dev_hi)*4294967296.0+f64(info.dev_lo) == q.dev
+    && f64(info.ino_hi)*4294967296.0+f64(info.ino_lo) == q.ino;
+}
+
+fn bf_read(path: str, q: BrowserIdentity, inout err: i64) -> Option<[u8]> ! fs, alloc {
+  let resolved: String = realpath(path,inout err);
+  if err != 0 || resolved != q.real_path { return None; }
+  let Some(file) = browser_open(resolved,inout err) else { return None; };
+  let Some(before) = stat(file,inout err) else { return None; };
+  if !bf_matches(q,before) || before.size < 0 || before.size > BF_LIMIT { return None; }
+  let mut bytes: [u8] = alloc(before.size,0);
+  if read_exact(inout file,0,inout bytes,before.size) != 0 { return None; }
+  let Some(after) = stat(file,inout err) else { return None; };
+  if !bf_matches(q,after) { return None; }
+  return Some(move bytes);
+}
+
+struct BfColumns { url: i64, user: i64, password: i64, otp: i64 }
+struct BfLogin { url: String, user: String, password: String, otp: String }
+
+fn bf_login() -> BfLogin ! alloc {
+  return BfLogin { url: string_new(), user: string_new(), password: string_new(), otp: string_new() };
+}
+fn bf_header(inout h: BfColumns, index: i64, field: str) -> () ! alloc {
+  let name: String = text_lower(bs_trim(field));
+  if h.url < 0 && (name == "url" || name == "website" || name == "login_uri" || name == "hostname" || name == "web site") { h.url = index; }
+  if h.user < 0 && (name == "username" || name == "user name" || name == "login" || name == "login_username") { h.user = index; }
+  if h.password < 0 && (name == "password" || name == "login_password") { h.password = index; }
+  if h.otp < 0 && (name == "otpauth" || name == "otpauth url") { h.otp = index; }
+}
+
+fn bf_append(take batch: String, row: BfLogin) -> String ! alloc {
+  let mut s: String = move batch;
+  if len(s) == 0 { s = string_from("["); } else { s = add_text(move s,","); }
+  s = tf_json(add_text(move s,"{\"url\":"),bs_trim(row.url));
+  s = tf_json(add_text(move s,",\"username\":"),row.user);
+  s = tf_json(add_text(move s,",\"password\":"),row.password);
+  let otp: ref str = bs_trim(row.otp);
+  if len(otp) > 0 { s = tf_json(add_text(move s,",\"otpauth\":"),otp); }
+  return add_text(move s,"}");
+}
+
+fn bf_flush(inout out: BrowserFileResult, take batch: String) -> () ! alloc {
+  if len(batch) > 0 && len(out.batches) < MAX_LEN {
+    out.batches = vec_push::<String>(move out.batches,add_text(move batch,"]"));
+  }
+}
+
+// Scan only once after strict decoding. Keep the current row and one 200-login batch.
+// A quote opens only on an empty field. A dangling quote consumes through EOF.
+fn bf_table(bytes: [u8], inout out: BrowserFileResult) -> bool ! alloc {
+  let Some(text) = str_from_utf8_view(bytes) else { return false; };
+  let b: ref [u8] = str_bytes(text);
+  let mut h: BfColumns = BfColumns { url: -1, user: -1, password: -1, otp: -1 };
+  let mut header: bool = true;
+  let mut row: BfLogin = bf_login();
+  let mut batch: String = string_new();
+  let mut count: i64 = 0;
+  let mut column: i64 = 0;
+  let mut field: String = string_new();
+  let mut quoted: bool = false;
+  // TextDecoder consumes one BOM and the CSV reader accepts another.
+  let mut start: i64 = 0;
+  if len(b) >= 3 && load_be(b,0,3) == 15711167 {
+    start = 3;
+    if len(b) >= 6 && load_be(b,3,3) == 15711167 { start = 6; }
+  }
+  for i in 0..len(b)+1
+    invariant 0 <= column && column <= i && 0 <= count && count < 200 {
+    if i < start { continue; }
+    let c: i64 = if i < len(b) { i64(b[i]) } else { 10 };
+    if quoted && i < len(b) {
+      if c != 34 { continue; }
+      field = sv_put_at(move field,text,start,i);
+      start = i+1;
+      if i+1 < len(b) && b[i+1] == 34 {
+        field = add_text(move field,"\"");
+        start = i+2;
+      } else { quoted = false; }
+      continue;
+    }
+    if c == 34 && start == i && len(field) == 0 { quoted = true; start = i+1; continue; }
+    if c != 44 && c != 13 && c != 10 { continue; }
+    field = sv_put_at(move field,text,start,i);
+    start = i+1;
+    if c == 13 && i+1 < len(b) && b[i+1] == 10 { start = i+2; }
+    if c != 44 && column == 0 && len(field) == 0 { continue; }
+    if header { bf_header(inout h,column,field); }
+    else if column == h.url { let value: String = replace(inout field,string_new()); row.url = move value; }
+    else if column == h.user { let value: String = replace(inout field,string_new()); row.user = move value; }
+    else if column == h.password { let value: String = replace(inout field,string_new()); row.password = move value; }
+    else if column == h.otp { let value: String = replace(inout field,string_new()); row.otp = move value; }
+    field = string_new();
+    if c == 44 { column = column+1; continue; }
+    column = 0;
+    if header {
+      if h.url < 0 || h.password < 0 { return false; }
+      header = false;
+      continue;
+    }
+    if len(row.password) == 0 {
+      if out.empty < MAX_LEN { out.empty = out.empty+1; }
+    } else {
+      batch = bf_append(move batch,row);
+      count = count+1;
+      if count == 200 {
+        let full: String = replace(inout batch,string_new());
+        bf_flush(inout out,move full);
+        count = 0;
+      }
+    }
+    row = bf_login();
+  }
+  bf_flush(inout out,move batch);
+  return !header;
+}
+
+// Only the central directory supplies sizes (including bit 3 data descriptors).
+// Validate every CSV, even after selecting the first table with a valid header.
+fn bf_eocd(b: [u8]) -> i64 {
+  // The fixed record is 22 bytes and the comment length is a u16.
+  for back in 22..65558 {
+    if back > len(b) { break; }
+    let i: i64 = len(b)-back;
+    if load_le(b,i,4) == 101010256 { return i; }
+  }
+  return -1;
+}
+
+fn bf_content(data: [u8], size: i64, crc: i64, found: bool, inout out: BrowserFileResult) -> i64 ! alloc {
+  if len(data) != size || crc32_update(0,data) != crc { return -1; }
+  if found { return 1; }
+  let table: bool = bf_table(data,inout out);
+  if table { return 1; }
+  return 0;
+}
+
+fn bf_entry(b: [u8], p: i64, remaining: i64, found: bool, inout out: BrowserFileResult) -> i64 ! alloc
+  requires 0 <= p && p <= len(b)-46
+{
+  let flags: i64 = load_le(b,p+8,2);
+  let method: i64 = load_le(b,p+10,2);
+  let crc: i64 = load_le(b,p+16,4);
+  let packed: i64 = load_le(b,p+20,4);
+  let size: i64 = load_le(b,p+24,4);
+  let offset: i64 = load_le(b,p+42,4);
+  if (flags & 1) != 0 || load_le(b,p+34,2) != 0 || (method != 0 && method != 8) { return -1; }
+  if packed == 4294967295 || size > BF_LIMIT || size > remaining || offset == 4294967295 { return -1; }
+  if offset > len(b)-30 || load_le(b,offset,4) != 67324752 { return -1; }
+  let start: i64 = offset+30+load_le(b,offset+26,2)+load_le(b,offset+28,2);
+  if start+packed > len(b) { return -1; }
+  let data: ref [u8] = subview(b,start,start+packed);
+  if method == 0 { return bf_content(data,size,crc,found,inout out); }
+  let Some(raw) = inflate_raw(data,size) else { return -1; };
+  return bf_content(raw,size,crc,found,inout out);
+}
+
+fn bf_zip(b: [u8], inout out: BrowserFileResult) -> bool ! alloc {
+  let end: i64 = bf_eocd(b);
+  if end < 0 || end > len(b)-22 { return false; }
+  let total: i64 = load_le(b,end+10,2);
+  let size: i64 = load_le(b,end+12,4);
+  let mut p: i64 = load_le(b,end+16,4);
+  if total == 65535 || size == 4294967295 || p == 4294967295 || p+size > end { return false; }
+  if load_le(b,end+4,4) != 0 || load_le(b,end+8,2) != total { return false; }
+  let mut remaining: i64 = BF_LIMIT;
+  let mut found: bool = false;
+  for i in 0..total invariant 0 <= p && p <= end && end <= len(b) && 0 <= remaining && remaining <= BF_LIMIT {
+    if p > end-46 || load_le(b,p,4) != 33639248 { return false; }
+    let names: i64 = load_le(b,p+28,2);
+    let next: i64 = p+46+names+load_le(b,p+30,2)+load_le(b,p+32,2);
+    if next > end { return false; }
+    if names >= 4 && gh_word(b,p+46+names-4,".csv") {
+      let bytes: i64 = load_le(b,p+24,4);
+      if bytes > remaining { return false; }
+      let status: i64 = bf_entry(b,p,remaining,found,inout out);
+      if status < 0 { return false; }
+      found = status == 1;
+      remaining = remaining-bytes;
+    }
+    p = next;
+  }
+  return found;
+}
+
+pub fn browser_file(path: str, expected: BrowserIdentity) -> BrowserFileResult ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(bytes) = bf_read(path,expected,inout err) else {
+    return bf_result(if err == 1 { "not-found" } else { "bad-file" });
+  };
+  let mut out: BrowserFileResult = bf_result("");
+  if len(bytes) >= 4 && load_le(bytes,0,4) == 67324752 {
+    let zipped: bool = bf_zip(bytes,inout out);
+    if !zipped { return bf_result("bad-file"); }
+  } else {
+    let table: bool = bf_table(bytes,inout out);
+    if !table { return bf_result("bad-file"); }
+  }
+  return move out;
+}

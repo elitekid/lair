@@ -75,7 +75,6 @@ export class ImportFailure extends Error {
 export interface ReadContext { platform: NodeJS.Platform; tempDir: string; sink: ImportSink }
 
 // worker.ts uses the following module signatures.
-export type DetectBrowsers = (platform: NodeJS.Platform, home: string, env: DetectEnv) => Promise<DetectedBrowser[]>;
 /** Share one Chromium job key across passwords and cookies so permission is requested only once per job. */
 export interface ChromiumKeyring { decrypt(value: Uint8Array): { ok: true; bytes: Buffer } | { ok: false; reason: 'undecryptable' | 'abe' | 'unknown-format' } }
 export type ReadChromiumLogins = (browser: DetectedBrowser, profile: DetectedProfile, ctx: ReadContext) => Promise<void>;
@@ -85,6 +84,5 @@ export type OpenFirefoxKeys = (profile: DetectedProfile, primaryPassword: string
 export interface FirefoxKeys { decrypt(base64: string): Buffer | null }
 export type ReadFirefoxLogins = (profile: DetectedProfile, keys: FirefoxKeys, ctx: ReadContext) => Promise<void>;
 export type ReadFirefoxCookies = (profile: DetectedProfile, ctx: ReadContext) => Promise<void>;
-export type ReadPasswordFile = (path: string, ctx: ReadContext, expected?: FileIdentity) => Promise<void>;
 /** Copy into tempDir and return the copy connection for closeDbCopy. Copy, open or validation errors raise ImportFailure('browser-running'). */
 export type OpenDbCopy = (source: string, tempDir: string) => Promise<import('../../../backend/store-native').SessionDb>;
