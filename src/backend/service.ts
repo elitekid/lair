@@ -1126,7 +1126,7 @@ export class SessionService {
       checkedProject: (path, name) => this.checkedProject(path, name),
       closing: () => this.closing,
       storageError: () => this.storage.error,
-      workspacePath: () => this.workspace.path,
+      targets: this.fileTargetDeps,
       memories: store.commonMemory,
       rulesSettings: () => this.settings,
       commitSettings,

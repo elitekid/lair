@@ -238,7 +238,7 @@ function media(value: unknown, preview: boolean, name = '', svg = false, bytes =
 }
 
 /** The same boundary as opening a file, so a connected computer refuses names from folders whose files it may not open. */
-export const outsideFolder = (deps: FileTargetDeps, folder: string): boolean =>
+export const outsideFolder = (deps: Pick<FileTargetDeps, 'workspacePath' | 'fileRoot'>, folder: string): boolean =>
   !deps.workspacePath() || !withinPath(deps.fileRoot({ path: join(folder, 'file') }), folder);
 
 export async function previewFile(deps: FileTargetDeps, value: unknown): Promise<FilePreview> {
