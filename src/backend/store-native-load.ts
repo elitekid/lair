@@ -9,8 +9,6 @@ import { RECOVERY_REBOOT_MS } from './recovery-postpone';
 import { RECOVERY_WORK_KINDS } from './recovery-turn';
 import { leaveTurnsUnread, unreadFacts, type TurnFacts } from './turn-facts';
 import { DEFERRED_DETAIL_KEY, type DeferredDetail, lazyReply, withReply, deferredOf, markDeferred } from './turn-detail';
-import type { DelegationMemory } from './store-delegations';
-import type { CompactionMemory } from './store-compactions';
 import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
 import { PackUnreadable, type PackReader } from './pack-reader';
@@ -156,8 +154,6 @@ export interface LoadState extends IndexState {
   removed: Set<string>;
   recoveredOutcomes: Array<{ sessionId: string; turnId: string }>;
   written: Map<string, string[]>;
-  delegations: Map<string, DelegationMemory>;
-  compactions: Map<string, CompactionMemory>;
   readFolders(): Map<string, SessionFolder>;
   readScopedRolePolicyFields(value: Record<string, unknown>): object;
   staleOutputFiles: string[];
@@ -208,8 +204,6 @@ export function turnDataVersion(db: SessionDb): number {
 interface ReviewSource { keys: string[]; originalCount?: number }
 function grouped(rows: Rows, state: LoadState) {
   const { cells, message } = checked(rows);
-  const prints = new Map<string, string>();
-  const order: string[] = [];
   const sources: ReviewSource[] = [];
   for (const line of cells.pop()!.split('\n')) {
     if (!line) continue;
@@ -218,18 +212,14 @@ function grouped(rows: Rows, state: LoadState) {
     else if ('staleOutputFile' in note) state.staleOutputFiles.push(note.staleOutputFile);
     else state.droppedWriteIds.push(note.droppedWriteId);
   }
-  for (let i = 0; i < cells.length; i += 3) {
-    order.push(cells[i]);
-    prints.set(cells[i], cells[i + 1]);
-  }
-  return { records: JSON.parse(message), sources, prints, order, maxSeq: Number(cells[2]) };
+  return { records: JSON.parse(message), sources };
 }
 
 interface BootRow { position: number; id: string | null; marks: number }
 const LAZY = 1, MARKED = 2, ACTIVE = 4, NO_ID = 8;
 interface BootHead { id: string; valid: number; delegated: number; compacted: number; review: number; keys: string[][] }
 const SESSION_ID_LENGTH = 36; // Result files are named <conversation id>-<turn id>.json.
-const NO_ROWS: ReturnType<typeof grouped> = { records: {}, sources: [], prints: new Map(), order: [], maxSeq: 0 };
+const NO_ROWS: ReturnType<typeof grouped> = { records: {}, sources: [] };
 type Save = 'all' | 'turn' | 'head' | 'none';
 function persist(state: LoadState, session: Session, save: Save, id: string) {
   const actions = {
@@ -438,8 +428,6 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
       const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
       Object.assign(session, delegated.records, compacted.records);
-      if (delegated.order.length) state.delegations.set(id, { prints: delegated.prints, maxSeq: delegated.maxSeq });
-      if (compacted.order.length) state.compactions.set(id, { prints: compacted.prints, order: compacted.order, maxSeq: compacted.maxSeq });
       if (head.review && !inPack) {
         const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
           queue: session.queue?.map((entry, index) => ({

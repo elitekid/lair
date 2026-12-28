@@ -47,19 +47,17 @@ fn sw_run(db: SqConn, args: Vec<String>, start: i64, n: i64, sql: str, query: bo
     let Some(row) = sq_next(inout rows,inout err) else { break; };
     if let Some(code) = sq_int(row,1) { out.decision = code; }
     if out.decision == 22 { out.code = 22; sq_release(move row); break; }
-    if out.decision == 31 {
-      let Some(body) = sq_text(row,2) else { sq_release(move row); err = 11; break; };
-      if len(out.prints) >= MAX_LEN { sq_release(move row); err = 18; break; }
-      out.prints = vec_push::<String>(move out.prints,sl_print(body,false));
-      if let Some(meta) = sq_text(row,0) {
-        if len(out.rows) >= MAX_LEN { sq_release(move row); err = 18; break; }
-        out.rows = vec_push::<String>(move out.rows,string_from(meta));
-      }
-    } else if out.decision == 32 {
-      if len(out.notices) >= 2147483644 { sq_release(move row); err = 18; break; }
-      if let Some(meta) = sq_text(row,0) { out.notices = vec_push::<String>(move out.notices,string_from(meta)); }
-      if let Some(title) = sq_text(row,2) { out.notices = vec_push::<String>(move out.notices,sw_clip(title,200,true)); }
-      if let Some(body) = sq_text(row,3) { out.notices = vec_push::<String>(move out.notices,sw_clip(body,2000,false)); }
+    if out.decision == 32 {
+      let Some(meta) = sq_text(row,0) else { sq_release(move row); err = 11; break; };
+      let Some(title) = sq_text(row,2) else { sq_release(move row); err = 11; break; };
+      let Some(body) = sq_text(row,3) else { sq_release(move row); err = 11; break; };
+      if len(meta) < 2 || len(out.notices) >= MAX_LEN { sq_release(move row); err = 18; break; }
+      let mut data: String = sv_put_at(string_new(),meta,0,len(meta)-1);
+      let short: String = sw_clip(title,200,true);
+      if len(short) > 0 { data = sa_field(move data,",\"title\":",short); }
+      let excerpt: String = sw_clip(body,2000,false);
+      data = sn_addc(sa_field(move data,",\"excerpt\":",excerpt),125);
+      out.notices = vec_push::<String>(move out.notices,move data);
     } else if out.decision == 21 {
       if let Some(payload) = sq_text(row,2) {
         if too_long(payload,200000) { out.code = 22; sq_release(move row); break; }
@@ -81,14 +79,6 @@ fn sw_run(db: SqConn, args: Vec<String>, start: i64, n: i64, sql: str, query: bo
   sq_finish(move rows);
   sq_finalize(move q);
   return err;
-}
-
-fn sw_do_delegations(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,0,"SELECT json_object('session_id',session_id,'id',id,'seq',max(seq) OVER (PARTITION BY session_id),'record',record),31,record FROM delegations ORDER BY session_id,seq",true,inout out);
-}
-
-fn sw_do_compactions(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,0,"SELECT json_object('session_id',session_id,'id',id,'seq',max(seq) OVER (PARTITION BY session_id),'record',record),31,record FROM session_compactions ORDER BY session_id,seq,id",true,inout out);
 }
 
 fn sw_do_delegation_meta(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
@@ -353,10 +343,6 @@ fn sw_do_cold_del(db: SqConn, args: Vec<String>, i: i64, watch: bool, inout out:
     let e1: i64 = sw_run(db,args,i,1,"DELETE FROM delegations WHERE session_id=?1 AND id NOT IN (SELECT item FROM temp.sw_records)",false,inout out);
     if e1 != 0 { return e1; }
   }
-  let e2: i64 = sw_run(db,args,i,1,"SELECT json_array('Del',?1,coalesce(max(seq),-1)),0 FROM delegations WHERE session_id=?1",true,inout out);
-  if e2 != 0 { return e2; }
-  let fingerprints: i64 = sw_run(db,args,i,1,"SELECT json_array('DelPrint',?1,item),31,body FROM temp.sw_records ORDER BY idx",true,inout out);
-  if fingerprints != 0 { return fingerprints; }
   return sq_exec(db,"DELETE FROM temp.sw_records");
 }
 
@@ -368,10 +354,6 @@ fn sw_do_cold_compact(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Resul
   if e0 != 0 { return e0; }
   let e1: i64 = sw_run(db,args,i,1,"DELETE FROM session_compactions WHERE session_id=?1 AND id NOT IN (SELECT item FROM temp.sw_records)",false,inout out);
   if e1 != 0 { return e1; }
-  let e2: i64 = sw_run(db,args,i,1,"SELECT json_array('Compact',?1,coalesce(max(seq),-1)),0 FROM session_compactions WHERE session_id=?1",true,inout out);
-  if e2 != 0 { return e2; }
-  let fingerprints: i64 = sw_run(db,args,i,1,"SELECT json_array('CompactPrint',?1,item),31,body FROM temp.sw_records ORDER BY idx",true,inout out);
-  if fingerprints != 0 { return fingerprints; }
   return sq_exec(db,"DELETE FROM temp.sw_records");
 }
 
@@ -750,49 +732,171 @@ fn sw_same_print(text: str, prior: str) -> bool ! alloc {
   return string_eq(fingerprint,prior);
 }
 
-// Duplicate ids can hide ids that need deletion. Compare order for compactions too.
-fn sw_same_cold(args: Vec<String>, start: i64, count: i64, compact: bool) -> bool ! alloc {
-  if count == 0 { return true; }
-  if start < 0 || start > MAX_LEN || count < 0 || count > MAX_LEN { return false; }
-  let mut seen: HashSet<String> = set_new::<String>();
-  for k in 0..count {
-    if k < 0 || k > MAX_LEN { return false; }
-    let j: i64 = start+k*4;
-    if j < 0 || j > MAX_LEN || j+4 > len(args) || len(seen) >= MAX_LEN { return false; }
-    let id: ref str = vec_get::<String>(args,j);
-    if compact && !string_eq(id,vec_get::<String>(args,j+3)) { return false; }
-    let added: bool = set_insert::<String>(inout seen,string_from(id));
-    if !added || !sw_same_print(vec_get::<String>(args,j+1),vec_get::<String>(args,j+2)) { return false; }
-  }
-  return true;
+fn sw_same_slot(compact: bool, position: i64, slot: i64, fingerprint: str, prior: str) -> bool
+  ensures result ==> (!compact || position == slot) && string_eq(fingerprint,prior)
+  ensures (!compact || position == slot) && string_eq(fingerprint,prior) ==> result
+{
+  return (!compact || position == slot) && string_eq(fingerprint,prior);
 }
 
-fn sw_cold(db: SqConn, args: Vec<String>, notices: Vec<String>, compact: bool, inout out: Sw_Result) -> i64 ! fs, alloc {
+// A slot identifies both the stored fingerprint and, for compactions, the required order.
+// Repeated IDs cannot count towards coverage of the stored rows.
+fn sw_same_cold(args: Vec<String>, start: i64, count: i64, compact: bool, fresh: bool, list: SwList) -> bool ! alloc
+  ensures result ==> !fresh && count == len(list.slots) && count == len(list.prints)
+{
+  if fresh || count != len(list.slots) || count != len(list.prints) { return false; }
+  if start < 0 || start > MAX_LEN || count < 0 || count > MAX_LEN || start+count*2 > len(args) { return false; }
+  let mut seen: HashSet<String> = set_new::<String>();
+  for k in 0..count {
+    let j: i64 = start+k*2;
+    let id: ref str = vec_get::<String>(args,j);
+    let Some(slot) = map_get::<String,i64>(list.slots,id) else { return false; };
+    if slot < 0 || slot >= len(list.prints) || len(seen) >= MAX_LEN { return false; }
+    let added: bool = set_insert::<String>(inout seen,string_from(id));
+    if !added { return false; }
+    let fingerprint: String = sl_print(vec_get::<String>(args,j+1),false);
+    if !sw_same_slot(compact,k,slot,fingerprint,vec_get::<String>(list.prints,slot)) { return false; }
+  }
+  return len(seen) == count;
+}
+
+fn sw_cached(cache: HashMap<String,SwList>, key: str, args: Vec<String>, start: i64, count: i64, compact: bool, fresh: bool) -> bool ! alloc
+  ensures result ==> !fresh
+{
+  match map_get::<String,SwList>(cache,key) {
+    Some(list) => { return sw_same_cold(args,start,count,compact,fresh,list); }
+    None => { return false; }
+  }
+}
+
+fn sw_forget_id(inout cache: HashMap<String,SwList>, id: str) -> () ! alloc {
+  let del: String = sl_cold_key(id,false);
+  let compact: String = sl_cold_key(id,true);
+  let d: bool = map_remove::<String,SwList>(inout cache,del);
+  let c: bool = map_remove::<String,SwList>(inout cache,compact);
+}
+
+pub fn sw_forget(inout s: SessionDb, id: str) -> () ! fs, alloc {
+  sw_forget_id(inout s.cold,id);
+}
+
+// Each group contains session ID, partial flag, fresh flag, count and (ID, raw JSON) pairs.
+// Build the SQL array only on a miss. A repeated session in this transaction must see the latest write.
+fn sw_cold(db: SqConn, args: Vec<String>, notices: Vec<String>, compact: bool, cache: HashMap<String,SwList>, inout staged: HashMap<String,SwList>, inout out: Sw_Result) -> i64 ! fs, alloc {
   let mut next: i64 = 0;
   let mut slot: i64 = 0;
   for i in 0..len(args) {
     if i != next { continue; }
-    if i < 0 || i > MAX_LEN || i+5 > len(args) { return 25; }
+    if i+4 > len(args) { return 25; }
+    let id: ref str = vec_get::<String>(args,i);
+    let partial: ref str = vec_get::<String>(args,i+1);
+    let fresh: bool = string_eq(vec_get::<String>(args,i+2),"1");
     let count: i64 = sw_count_value(vec_get::<String>(args,i+3));
     if count < 0 || count > MAX_LEN { return 25; }
-    next = i+5+count*4;
+    next = i+4+count*2;
     if next > len(args) { return 25; }
     let mut watch: bool = false;
     if !compact {
-      if slot < 0 || slot >= len(notices) || slot >= MAX_LEN { return 25; }
+      if slot < 0 || slot >= len(notices) { return 25; }
       watch = string_eq(vec_get::<String>(notices,slot),"1");
       slot = slot+1;
     }
-    if count == sw_count_value(vec_get::<String>(args,i+4)) && sw_same_cold(args,i+5,count,compact) { continue; }
+    let key: String = sl_cold_key(id,compact);
+    if map_contains::<String,SwList>(staged,key) {
+      if sw_cached(staged,key,args,i+4,count,compact,fresh) { continue; }
+    } else if sw_cached(cache,key,args,i+4,count,compact,fresh) { continue; }
+    let mut body: String = string_from("[");
+    for k in 0..count {
+      let raw: ref str = vec_get::<String>(args,i+5+k*2);
+      if len(body)+len(raw)+2 > MAX_LEN { return 18; }
+      if k > 0 { body = string_push_str(move body,","); }
+      body = string_push_str(move body,raw);
+    }
+    if len(body) >= MAX_LEN { return 18; }
+    let mut group: Vec<String> = vec_new::<String>();
+    group = vec_push::<String>(move group,string_from(id));
+    group = vec_push::<String>(move group,string_push_str(move body,"]"));
+    group = vec_push::<String>(move group,string_from(partial));
     let mut err: i64 = 0;
-    if compact { err = sw_do_cold_compact(db,args,i,inout out); }
-    else { err = sw_do_cold_del(db,args,i,watch,inout out); }
+    if compact { err = sw_do_cold_compact(db,group,0,inout out); }
+    else { err = sw_do_cold_del(db,group,0,watch,inout out); }
     if err != 0 || out.code != 0 { return err; }
+    // Include untouched siblings after a partial write and the winning row for duplicate IDs.
+    let stored: Sl_Rows = sl_cold_rows(db,id,compact,false);
+    if stored.code != 0 { return stored.value; }
+    if !sl_remember(inout staged,key,stored.cells) { return 18; }
   }
   return 0;
 }
 
-fn sw_sessions(db: SqConn, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+// Only an outer commit may expose notices or publish fingerprints.
+fn sw_publish(code: i64, nested: bool) -> bool
+  ensures result ==> code == 0 && !nested
+  ensures code == 0 && !nested ==> result
+{
+  return code == 0 && !nested;
+}
+
+// The temporary queue follows the SQLite savepoint stack, including a later outer rollback.
+// pending is only a hint. The containing transaction may even roll back the table creation.
+fn sw_queue(db: SqConn, nested: bool, pending: bool, inout notices: Vec<String>) -> i64 ! fs, alloc
+  ensures (nested || !pending) ==> len(notices) == len(old(notices))
+{
+  if nested && len(notices) == 0 { return 0; }
+  if !nested && !pending { return 0; }
+  let create: i64 = sq_exec(db,"CREATE TEMP TABLE IF NOT EXISTS sw_pending(notice TEXT NOT NULL)");
+  if create != 0 { return create; }
+  if nested {
+    let mut ignored: Sw_Result = sw_empty();
+    for i in 0..len(notices) {
+      let err: i64 = sw_run(db,notices,i,1,"INSERT INTO temp.sw_pending VALUES(?)",false,inout ignored);
+      if err != 0 { return err; }
+    }
+    return 0;
+  }
+  let mut prior: Sl_Rows = sl_read(db,"SELECT notice FROM temp.sw_pending ORDER BY rowid",1,0,"","",-1,0);
+  if prior.code != 0 { return prior.value; }
+  if len(prior.cells)+len(notices) > MAX_LEN { return 18; }
+  for i in 0..len(notices) {
+    if len(prior.cells) >= MAX_LEN { return 18; }
+    prior.cells = vec_push::<String>(move prior.cells,string_from(vec_get::<String>(notices,i)));
+  }
+  swap(inout prior.cells,inout notices);
+  return sq_exec(db,"DELETE FROM temp.sw_pending");
+}
+
+struct SwStage { lists: HashMap<String,SwList> }
+
+fn sw_commit_save(db: SqConn, failure: i64, started: bool, scope: i64, nested: bool,
+  inout cache: HashMap<String,SwList>, take staged: SwStage, inout pending: bool, inout out: Sw_Result) -> () ! fs, alloc
+  ensures (out.code != 0 || out.nested) ==> len(out.notices) == 0
+  ensures out.code != 0 ==> pending == old(pending) && len(cache) == len(old(cache))
+  ensures out.code == 0 && !out.nested ==> !pending
+{
+  let mut err: i64 = failure;
+  if err == 0 && out.code == 0 { err = sw_queue(db,nested,pending,inout out.notices); }
+  if err == 0 && out.code == 0 {
+    if scope == 1 { err = sq_exec(db,"RELEASE sw_save"); }
+    else { err = sq_exec(db,"COMMIT"); }
+  }
+  sw_end(db,err,started,scope,inout out);
+  let publish: bool = sw_publish(out.code,out.nested);
+  if out.code != 0 { out.notices = vec_new::<String>(); return; }
+  if publish { pending = false; }
+  else {
+    if len(out.notices) > 0 { pending = true; }
+    out.notices = vec_new::<String>();
+  }
+  // A released inner savepoint can still roll back. Invalidate its changed lists until the next write.
+  for (key, list) in move staged.lists {
+    let removed: bool = map_remove::<String,SwList>(inout cache,key);
+    if publish && len(cache) < MAX_LEN {
+      cache = map_insert::<String,SwList>(move cache,move key,move list);
+    }
+  }
+}
+
+fn sw_sessions(db: SqConn, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, cache: HashMap<String,SwList>, inout staged: HashMap<String,SwList>, inout out: Sw_Result) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   if err == 0 && out.code == 0 {
     for i in 0..len(head_rows) {
@@ -801,10 +905,10 @@ fn sw_sessions(db: SqConn, head_rows: Vec<String>, notice_rows: Vec<String>, col
     }
   }
   if err == 0 && out.code == 0 {
-    err = sw_cold(db,cold_del_rows,notice_rows,false,inout out);
+    err = sw_cold(db,cold_del_rows,notice_rows,false,cache,inout staged,inout out);
   }
   if err == 0 && out.code == 0 {
-    err = sw_cold(db,cold_compact_rows,cold_compact_rows,true,inout out);
+    err = sw_cold(db,cold_compact_rows,cold_compact_rows,true,cache,inout staged,inout out);
   }
   if err == 0 && out.code == 0 {
     for i in 0..len(turn_rows) {
@@ -819,28 +923,6 @@ fn sw_sessions(db: SqConn, head_rows: Vec<String>, notice_rows: Vec<String>, col
     }
   }
   return err;
-}
-
-pub fn sw_delegations(inout s: SessionDb) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  let empty: Vec<String> = vec_new::<String>();
-  let mut err: i64 = 0;
-  let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_do_delegations(db,empty,0,inout out); }
-  sw_end(db,err,started,0,inout out);
-  return move out;
-}
-
-pub fn sw_compactions(inout s: SessionDb) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  let empty: Vec<String> = vec_new::<String>();
-  let mut err: i64 = 0;
-  let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_do_compactions(db,empty,0,inout out); }
-  sw_end(db,err,started,0,inout out);
-  return move out;
 }
 
 pub fn sw_delegation_meta(inout s: SessionDb, delegation_meta_rows: Vec<String>) -> Sw_Result ! fs, alloc {
@@ -955,9 +1037,11 @@ pub fn sw_read_draft(inout s: SessionDb, read_draft_rows: Vec<String>) -> Sw_Dra
 pub fn sw_save(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
+  let nested: bool = sq_in_tx(db);
   let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
       if i % 12 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
@@ -976,50 +1060,53 @@ pub fn sw_save(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<Stri
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
+  sw_commit_save(db,err,started,1,nested,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_write_session(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
+  let nested: bool = sq_in_tx(db);
   let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
+  sw_commit_save(db,err,started,1,nested,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_save_turn(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
+  let nested: bool = sq_in_tx(db);
   let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
+  sw_commit_save(db,err,started,1,nested,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_save_head(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
+  let nested: bool = sq_in_tx(db);
   let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
+  sw_commit_save(db,err,started,1,nested,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_save_heads(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
       if i % 12 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
@@ -1038,30 +1125,30 @@ pub fn sw_save_heads(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Ve
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_save_default_folder(inout s: SessionDb, folder_rows: Vec<String>, project_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if err == 0 && out.code == 0 { err = sw_do_folder(db,folder_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_project(db,project_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_save_worktree(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, worktree_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_worktree(db,worktree_rows,0,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
@@ -1081,34 +1168,7 @@ pub fn sw_save_worktree(inout s: SessionDb, head_rows: Vec<String>, notice_rows:
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
-  return move out;
-}
-
-pub fn sw_write_delegations(inout s: SessionDb, notice_rows: Vec<String>, cold_del_rows: Vec<String>) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
-  let started: bool = err == 0;
-  if err == 0 && out.code == 0 {
-    err = sw_cold(db,cold_del_rows,notice_rows,false,inout out);
-  }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
-  return move out;
-}
-
-pub fn sw_write_compactions(inout s: SessionDb, cold_compact_rows: Vec<String>) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
-  let started: bool = err == 0;
-  if err == 0 && out.code == 0 {
-    err = sw_cold(db,cold_compact_rows,cold_compact_rows,true,inout out);
-  }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
-  sw_end(db,err,started,1,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
@@ -1144,6 +1204,7 @@ pub fn sw_remove_delegations(inout s: SessionDb, remove_delegations_rows: Vec<St
   if err == 0 && out.code == 0 { err = sw_do_remove_delegations(db,remove_delegations_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
   sw_end(db,err,started,1,inout out);
+  if out.code == 0 && len(remove_delegations_rows) > 0 { sw_forget_id(inout s.cold,vec_get::<String>(remove_delegations_rows,0)); }
   return move out;
 }
 
@@ -1155,6 +1216,7 @@ pub fn sw_remove_session_compactions(inout s: SessionDb, remove_session_compacti
   if err == 0 && out.code == 0 { err = sw_do_remove_session_compactions(db,remove_session_compactions_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
   sw_end(db,err,started,1,inout out);
+  if out.code == 0 && len(remove_session_compactions_rows) > 0 { sw_forget_id(inout s.cold,vec_get::<String>(remove_session_compactions_rows,0)); }
   return move out;
 }
 
@@ -1167,6 +1229,7 @@ pub fn sw_orphans(inout s: SessionDb) -> Sw_Result ! fs, alloc {
   if err == 0 && out.code == 0 { err = sw_do_orphans(db,empty,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
   sw_end(db,err,started,1,inout out);
+  if out.code == 0 && len(out.rows) > 0 { s.cold = map_new::<String,SwList>(); }
   return move out;
 }
 
@@ -1185,6 +1248,7 @@ pub fn sw_prune_delegations(inout s: SessionDb, prune_delegation_texts_rows: Vec
   if err == 0 && out.code == 0 { err = sw_do_orphans(db,empty,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
   sw_end(db,err,started,1,inout out);
+  if out.code == 0 && len(out.rows) > 0 { s.cold = map_new::<String,SwList>(); }
   return move out;
 }
 
@@ -1200,6 +1264,7 @@ pub fn sw_prune_rows(inout s: SessionDb, prune_delegations_rows: Vec<String>) ->
   if err == 0 && out.code == 0 { err = sw_do_prune_archive(db,empty,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
   sw_end(db,err,started,1,inout out);
+  if out.code == 0 && len(out.rows) > 0 { s.cold = map_new::<String,SwList>(); }
   return move out;
 }
 
@@ -1388,10 +1453,11 @@ pub fn sw_save_draft(inout s: SessionDb, save_draft_rows: Vec<String>) -> Sw_Dra
 pub fn sw_withdraw_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, withdraw_rows: Vec<String>, tombstone_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,retract_draft_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_write_draft(db,retract_draft_rows,0,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(withdraw_rows) {
@@ -1405,18 +1471,18 @@ pub fn sw_withdraw_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, hea
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_cancel_sent_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, cancel_rows: Vec<String>, tombstone_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,retract_draft_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_write_draft(db,retract_draft_rows,0,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(cancel_rows) {
@@ -1430,18 +1496,18 @@ pub fn sw_cancel_sent_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, 
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
 pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, accept_rows: Vec<String>, write_draft_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if err == 0 && out.code == 0 { err = sw_do_accept_draft(db,accept_draft_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(accept_rows) {
       if i % 7 == 0 { err = sw_do_accept(db,accept_rows,i,inout out); }
@@ -1449,8 +1515,7 @@ pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: 
     }
   }
   if err == 0 && out.code == 0 { err = sw_do_write_draft(db,write_draft_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
@@ -1591,12 +1656,14 @@ pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_ro
   if err == 0 && out.code == 0 { err = sw_do_removed_import(db,removed_import_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
   sw_end(db,err,started,2,inout out);
+  if out.code == 0 && len(clear_archive_rows) > 0 { sw_forget_id(inout s.cold,vec_get::<String>(clear_archive_rows,0)); }
   return move out;
 }
 
 pub fn sw_finish(inout s: SessionDb, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if err == 0 && out.code == 0 {
@@ -1605,9 +1672,8 @@ pub fn sw_finish(inout s: SessionDb, complete_rows: Vec<String>, head_rows: Vec<
       if err != 0 || out.code != 0 { break; }
     }
   }
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 

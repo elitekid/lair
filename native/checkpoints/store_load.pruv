@@ -83,6 +83,10 @@ fn sl_query(inout book: RuleBook, db: SqConn, sql: str, width: i64, argc: i64, a
       } else if fingerprint == -4 {
         let body: String = sp_shape(inout book,"wDelegationText",cell);
         if len(body) > 0 { cells = vec_push::<String>(move cells,move body); }
+      } else if fingerprint == -6 && col == 1 {
+        // A post-write snapshot needs the fingerprint, without a second copy of each record.
+        cells = vec_push::<String>(move cells,string_new());
+        cells = vec_push::<String>(move cells,sl_print(cell,false));
       } else if fingerprint == -5 && col == 2 {
         let turn: String = sp_shape(inout book,"tBootTurn",cell);
         if len(turn) == 0 { err = -1; break; }
@@ -397,7 +401,41 @@ pub fn sl_startup(inout s: SessionDb, a: str, retained: i64) -> Sl_Boot ! fs, al
   return sl_boot_rows(s.book,db,sql,a,whole,retained,exact);
 }
 
-// Order and fingerprints refer to the original rows. Check the entire list once to select rows to keep and cleanup notifications.
+// Read the stored bytes before shape corrections. A later save must still see every repair.
+fn sl_cold_rows(db: SqConn, id: str, compact: bool, load: bool) -> Sl_Rows ! fs, alloc {
+  let mode: i64 = if load { 1 } else { -6 };
+  if compact {
+    return sl_read(db,"SELECT id,record FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",2,1,id,"",mode,0);
+  }
+  return sl_read(db,"SELECT id,record FROM delegations WHERE session_id=?1 ORDER BY seq",2,1,id,"",mode,0);
+}
+
+fn sl_cold_key(id: str, compact: bool) -> String ! alloc {
+  return sn_add(string_from(if compact { "C" } else { "D" }),id);
+}
+
+// Cells are ID, original record and fingerprint. Never cache a partial scan.
+fn sl_remember(inout cache: HashMap<String,SwList>, key: str, cells: Vec<String>) -> bool ! alloc
+  ensures result ==> map_contains::<String,SwList>(cache,key)
+  ensures !result ==> !map_contains::<String,SwList>(cache,key)
+{
+  let removed: bool = map_remove::<String,SwList>(inout cache,key);
+  if len(cache) >= MAX_LEN || len(cells)%3 != 0 { return false; }
+  let mut list: SwList = SwList { slots: map_new::<String,i64>(), prints: vec_new::<String>() };
+  for i in 0..len(cells) {
+    if i%3 != 0 { continue; }
+    if i+2 >= len(cells) || len(list.slots) >= MAX_LEN || len(list.prints) >= MAX_LEN { return false; }
+    let id: ref str = vec_get::<String>(cells,i);
+    if map_contains::<String,i64>(list.slots,id) { return false; }
+    list.slots = map_insert::<String,i64>(move list.slots,string_from(id),i/3);
+    list.prints = vec_push::<String>(move list.prints,string_from(vec_get::<String>(cells,i+2)));
+  }
+  if len(cache) >= MAX_LEN { return false; }
+  cache = map_insert::<String,SwList>(move cache,string_from(key),move list);
+  return true;
+}
+
+// Check the entire list once to select rows to keep and cleanup notifications.
 fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_Rows ! alloc {
   let work: bool = len(refs) > 0;
   let mut input: String = string_new();
@@ -412,12 +450,9 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
   let mut cells: Vec<String> = vec_new::<String>();
   for i in 0..len(rows.cells) {
     let cell: ref str = vec_get::<String>(rows.cells,i);
-    if i%4 == 1 {
+    if i%3 == 1 {
       if i > 1 { input = sn_add(move input,","); }
       input = sn_add(move input,cell);
-    } else {
-      if len(cells) >= MAX_LEN-2 { return sl_empty(st_failure(18)); }
-      cells = vec_push::<String>(move cells,string_from(cell));
     }
   }
   input = sn_add(move input,"]");
@@ -436,18 +471,30 @@ fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_
   return Sl_Rows { code: 0, value: 0, message: move input, cells: vec_push::<String>(move cells,string_from(checked.note)) };
 }
 
+// Only the loader calls these two, inside its read-only startup snapshot, so the rows are committed ones.
+// A caller inside a write transaction must not fill the cache: a rollback would leave it ahead of the rows.
 pub fn sl_delegations(inout s: SessionDb, a: str, refs: str, review: bool) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_read(db,"SELECT id,record,CAST(max(-1,max(seq) OVER ()) AS TEXT) FROM delegations WHERE session_id=?1 ORDER BY seq",3,1,a,"",1,0);
+  let rows: Sl_Rows = sl_cold_rows(db,a,false,true);
   if rows.code != 0 { return move rows; }
-  return sl_group(inout s.book,rows,refs,review);
+  let out: Sl_Rows = sl_group(inout s.book,rows,refs,review);
+  if out.code == 0 {
+    let key: String = sl_cold_key(a,false);
+    let cached: bool = sl_remember(inout s.cold,key,rows.cells);
+  }
+  return move out;
 }
 
 pub fn sl_compactions(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  let rows: Sl_Rows = sl_read(db,"SELECT id,record,CAST(max(-1,max(seq) OVER ()) AS TEXT) FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",3,1,a,"",1,0);
+  let rows: Sl_Rows = sl_cold_rows(db,a,true,true);
   if rows.code != 0 { return move rows; }
-  return sl_group(inout s.book,rows,"",false);
+  let out: Sl_Rows = sl_group(inout s.book,rows,"",false);
+  if out.code == 0 {
+    let key: String = sl_cold_key(a,true);
+    let cached: bool = sl_remember(inout s.cold,key,rows.cells);
+  }
+  return move out;
 }
 
 pub fn sl_replies(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {

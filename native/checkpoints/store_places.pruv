@@ -216,15 +216,15 @@ pub fn sp_remove_folder(inout s: SessionDb, args: Vec<String>, head_rows: Vec<St
   for i in 0..len(args) {
     if i > 0 && !string_eq(vec_get::<String>(args,i),"undefined") { out.code = 43; return move out; }
   }
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
-  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 {
     err = sw_run(db,args,0,1,"DELETE FROM session_folders WHERE id=?",false,inout out);
     if err == 0 && out.value != 1 { out.code = 44; }
   }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
@@ -255,17 +255,17 @@ pub fn sp_remove_project(inout s: SessionDb, args: Vec<String>, head_rows: Vec<S
   for i in 0..len(args) {
     if i > 0 && !string_eq(vec_get::<String>(args,i),"undefined") { out.code = 45; return move out; }
   }
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
-  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   if err == 0 && out.code == 0 { err = sw_run(db,args,0,1,"DELETE FROM file_favorites WHERE scope='project' AND owner_id=?",false,inout out); }
   if err == 0 && out.code == 0 {
     err = sw_run(db,args,0,1,"DELETE FROM projects WHERE id=?",false,inout out);
     if err == 0 && out.value != 1 { out.code = 46; }
   }
   if err == 0 && out.code == 0 { err = sw_run(db,args,0,1,"DELETE FROM project_sources WHERE project_id=?",false,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
   return move out;
 }
 
@@ -674,6 +674,7 @@ pub fn sp_relocate_project(inout s: SessionDb, input_rows: Vec<String>, head_row
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,61,inout out);
   if out.code != 0 { return move out; }
+  let mut staged: SwStage = SwStage { lists: map_new::<String,SwList>() };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   err = sp_go(db,args,0,"CREATE TEMP TABLE sp_paths(old TEXT PRIMARY KEY,dest TEXT NOT NULL,normalized TEXT NOT NULL)",false,err,inout out);
@@ -685,7 +686,7 @@ pub fn sp_relocate_project(inout s: SessionDb, input_rows: Vec<String>, head_row
   err = sp_go(db,args,0,"SELECT 'null',53 FROM sp_paths WHERE old IN (SELECT key FROM checkpoint_gaps) AND dest IN (SELECT key FROM checkpoint_gaps) LIMIT 1",true,err,inout out);
   err = sp_go(db,args,7,"SELECT json_quote(source_root),54 FROM worktree_settings JOIN sp_paths ON source_root=old WHERE CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END UNION ALL SELECT json_quote(seq),55 FROM checkpoints JOIN sp_paths ON key=old WHERE CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END UNION ALL SELECT 'null',56 FROM app_settings WHERE id=1 AND ?7<>'null' AND CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END LIMIT 1",true,err,inout out);
   err = sp_go(db,args,3,"INSERT INTO projects(id,record) VALUES(?2,?3) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,s.cold,inout staged.lists,inout out); }
   err = sp_go(db,args,4,"INSERT INTO session_folders(id,record) SELECT value->>'id',value FROM json_each(?4) WHERE true ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
   err = sp_go(db,args,5,"INSERT INTO worktrees(id,record) SELECT value->>'id',value FROM json_each(?5) WHERE true ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
   err = sp_go(db,args,0,"UPDATE worktree_settings SET source_root=dest,record=json_set(record,'$.sourceRoot',dest) FROM sp_paths WHERE source_root=old",false,err,inout out);
@@ -713,8 +714,9 @@ pub fn sp_relocate_project(inout s: SessionDb, input_rows: Vec<String>, head_row
   err = sp_go(db,args,0,"UPDATE github_pr_creates AS t SET record=json_set(t.record,'$.folder',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.folder'",false,err,inout out);
   err = sp_go(db,args,7,"UPDATE app_settings SET record=CASE WHEN EXISTS(SELECT 1 FROM json_each(?7)) THEN json_set(record,'$.ruleTargets',json(?7)) ELSE json_remove(record,'$.ruleTargets') END WHERE id=1 AND ?7<>'null'",false,err,inout out);
   if err == 0 && out.code == 0 { err = sq_exec(db,"DROP TABLE sp_paths"); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
+  sw_commit_save(db,err,started,2,false,inout s.cold,move staged,inout s.pending_notices,inout out);
+  // Relocation also changes delegation paths directly, after writing session rows.
+  if out.code == 0 { s.cold = map_new::<String,SwList>(); }
   return move out;
 }
 
