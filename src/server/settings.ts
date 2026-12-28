@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, numberWebOrigins, type RemoteSettings } from '../remote/shared';
@@ -16,6 +16,15 @@ function writeJson(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(temp, path);
+}
+
+/** Return null only for a missing file. Other read failures throw so callers never overwrite the file. */
+function readIfPresent(path: string): string | null {
+  try { return readFileSync(path, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 function validPort(value: unknown, fallback: number): number {
@@ -77,10 +86,11 @@ interface ParsedSettings { settings: RemoteSettings; parsed: Partial<RemoteSetti
 function parseSettingsFile(path: string, hostId: string, hostName: string): ParsedSettings {
   if (!HOST_ID.test(hostId)) throw new Error('serverconfig hostId 형식이 올바르지 않습니다.');
   const fixedHostId = hostId.toLowerCase();
-  if (!existsSync(path)) return { settings: numberWebOrigins(defaultSettings(fixedHostId, hostName), SERVER_PACKAGED), parsed: null, changed: true };
+  const text = readIfPresent(path);
+  if (text === null) return { settings: numberWebOrigins(defaultSettings(fixedHostId, hostName), SERVER_PACKAGED), parsed: null, changed: true };
   let parsed: Partial<RemoteSettings>;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<RemoteSettings>;
+    parsed = JSON.parse(text) as Partial<RemoteSettings>;
   } catch {
     throw new Error('remote/settings.json 형식이 올바르지 않습니다.');
   }
@@ -133,8 +143,9 @@ export function saveRemoteSettings(dataDirectory: string, settings: RemoteSettin
     transform(settings);
   }
   let saved: Partial<RemoteSettings> | undefined;
-  if (existsSync(path)) {
-    try { saved = JSON.parse(readFileSync(path, 'utf8')) as Partial<RemoteSettings>; } catch { saved = undefined; }
+  const text = readIfPresent(path);
+  if (text !== null) {
+    try { saved = JSON.parse(text) as Partial<RemoteSettings>; } catch { saved = undefined; }
   }
   const normalized = numberWebOrigins(settings, SERVER_PACKAGED, saved?.web);
   if (normalized.web) settings.web = normalized.web;

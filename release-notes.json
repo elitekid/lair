@@ -65,6 +65,11 @@
         "kind": "fixed",
         "ko": "기기 최근 접속 기록을 읽지 못한 뒤 저장해 지난 기록이 사라지던 문제를 고쳤습니다.",
         "en": "Failing to read the last-seen records no longer causes them to be overwritten."
+      },
+      {
+        "kind": "fixed",
+        "ko": "서버판에서 원격 설정 파일을 읽지 못하면 기본값이나 일부만 남은 설정으로 덮어쓰던 문제를 고쳤습니다.",
+        "en": "The server edition no longer overwrites its remote settings when the file cannot be read."
       }
     ]
   },

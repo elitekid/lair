@@ -1016,8 +1016,10 @@ export async function startHostController(options: HostControllerOptions): Promi
     }),
     getSettings: () => structuredClone(settings),
     changeAddresses: async (next, onSaved) => {
-      settings = { ...settings, addresses: next.addresses, cloudflare: next.cloudflare };
-      saveRemoteSettings(directory, settings);
+      // Adopt the new settings only once saved, so a refused save can be retried.
+      const changed = { ...settings, addresses: next.addresses, cloudflare: next.cloudflare };
+      saveRemoteSettings(directory, changed);
+      settings = changed;
       // Report persistence before waiting for application so later timeout replies include saved:true.
       onSaved?.();
       postRemote({ kind: 'settings', settings });
