@@ -107,10 +107,14 @@ for (const [name, budgetSize] of [['예산을 정하지 않은', undefined], ['�
       const { budget } = await chat.state(id);
       assert.equal(budget.state, budgetSize ? 'halted' : 'open');
       await chat.must({ kind: 'send', sessionId: id, requestId: randomUUID(), text: '<b1>', budgetSize: 'unlimited' });
-      const state = await chat.settled(id);
+      let state = await chat.settled(id);
+      // Without a halt the first run outlasts its segment, and the app then opens a second run by itself.
+      // Wait for that run: nothing runs or waits in the queue while it is being prepared, and closing is refused then.
+      for (const end = Date.now() + 10_000; state.turns.length < 2 && Date.now() < end; state = await chat.settled(id)) await pause(50);
       assert.deepEqual(marks(engineLog(chat.session.root), 'b'), [0, 1]);
       assert.deepEqual(state.queue ?? [], []);
-      assert.equal(state.turns.length, budgetSize ? 2 : 1);
+      assert.equal(state.turns.length, 2);
+      if (!budgetSize) assert.deepEqual(state.turns[0].steers?.map(steer => steer.text), ['<b1>']);
     }, { tune: [['DEFAULT_BUDGET = { timeMinutes: 120', 'DEFAULT_BUDGET = { timeMinutes: 0.01']] });
   });
 }
