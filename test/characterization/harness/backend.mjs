@@ -171,7 +171,7 @@ export async function startBackend({ directory, home, root = dirname(home), desk
         resolve: value => { clearTimeout(timer); resolve(value); },
         reject: error => { clearTimeout(timer); reject(error); },
       });
-      worker.send({ message: { id, request, ...(options.remote ? { remote: true } : {}), ...(options.tempVisible ? { tempVisible: true } : {}) } });
+      worker.send({ message: { id, request, ...(options.remote ? { remote: true } : {}), ...(options.tempVisible ? { tempVisible: true } : {}), ...(options.insideOnly ? { insideOnly: true } : {}) } });
     });
   };
 

@@ -150,6 +150,21 @@
         "kind": "fixed",
         "ko": "다른 기기에서 컴퓨터의 파일을 골라 첨부할 때, SSH 키나 로그인 자료가 든 민감한 위치의 파일은 첨부하지 않습니다.",
         "en": "Attaching a file picked on the host computer from another device now refuses sensitive locations such as SSH keys and login data."
+      },
+      {
+        "kind": "fixed",
+        "ko": "'원격에서 작업 폴더 밖 파일 보기'를 끄면, AI가 읽은 지시·규칙 파일과 자동 기억, 프로젝트 지시 파일 링크의 대상도 작업 폴더 밖에 있으면 다른 기기에서 열리지 않습니다.",
+        "en": "With remote viewing of outside files turned off, AI rule files, automatic memory and linked instruction files outside the work folder no longer open on other devices."
+      },
+      {
+        "kind": "fixed",
+        "ko": "작업 폴더의 이름 있는 파이프(FIFO)를 브라우저에 올리려 하면 앱이 답하지 않던 것을 고쳐, 바로 거절합니다.",
+        "en": "Uploading a named pipe (FIFO) from the work folder through the browser is now refused right away instead of waiting forever."
+      },
+      {
+        "kind": "fixed",
+        "ko": "엔진 경로 설정 파일을 읽지 못해 저장하지 않을 때의 안내를 화면 언어로 보여 줍니다.",
+        "en": "The notice shown when an engine path is not saved because the settings file cannot be read now follows the display language."
       }
     ]
   },

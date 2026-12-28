@@ -325,6 +325,7 @@ export const ko = defineKo({
   "wireEngine.path.reason.envLocked": "{env} 환경 변수로 지정한 경로는 여기서 바꿀 수 없습니다.",
   "wireEngine.path.reason.notAbsolute": "전체 경로를 넣어 주세요({path}). 예: /usr/local/bin/claude 또는 D:\\tools\\claude.exe",
   "wireEngine.path.reason.writeFailed": "설정 파일을 쓰지 못해 저장하지 않았습니다. {cause}",
+  "wireEngine.path.reason.writeBlocked": "설정 파일(engine-paths.json)을 읽지 못해 저장하지 않았습니다. 파일을 고치거나 옮긴 뒤 Lair를 다시 시작하세요.",
   "wireEngine.path.warning.versionFolder": "이 경로는 버전 폴더 안에 있어 업데이트하면 없어질 수 있습니다. 가능하면 업데이트해도 바뀌지 않는 경로(예: 링크)를 고르세요.",
   // Account operation errors and status check failures (src/backend/requests/accounts.ts, account-auth.ts, account-status.ts, engines.ts and local-providers.ts)
   "wireEngine.account.notFound": "계정을 찾을 수 없습니다. 목록을 다시 확인하세요.",
@@ -963,6 +964,7 @@ export const en = defineEn(ko, {
   "wireEngine.path.reason.envLocked": "The executable is set by the environment variable {env}, so it can't be changed here.",
   "wireEngine.path.reason.notAbsolute": "Enter the full path ({path}). For example: /usr/local/bin/claude or D:\\tools\\claude.exe",
   "wireEngine.path.reason.writeFailed": "Couldn't write the settings file, so nothing was saved. {cause}",
+  "wireEngine.path.reason.writeBlocked": "Couldn't read the settings file (engine-paths.json), so nothing was saved. Fix or move the file, then restart Lair.",
   "wireEngine.path.warning.versionFolder": "This path is inside a version folder, so it may break after an update. If you can, choose a path that stays the same across updates (such as a link).",
   // Account operation errors and status check failures (src/backend/requests/accounts.ts, account-auth.ts, account-status.ts, engines.ts and local-providers.ts)
   "wireEngine.account.notFound": "Account not found. Check the list again.",

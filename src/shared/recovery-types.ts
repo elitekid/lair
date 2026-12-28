@@ -80,7 +80,7 @@ export const RECOVERY_ORDER_MAX = 3;
 export interface RecoveryPatch {
   /** Start on another engine in the fallback order when all starting accounts reach their limits. Requires another engine in the order when enabled. */
   startFallback?: boolean;
-  /** Automatically switch accounts on the same engine when chats or delegations reach usage limits (default off, excludes Antigravity). */
+  /** Automatically switch accounts on the same engine when chats or delegations reach usage limits (default off). */
   chatAccountSwitch?: boolean;
   /** Toggle automatic continuation after server disconnection. */
   autoResume?: boolean;

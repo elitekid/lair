@@ -6,7 +6,7 @@ import { agentTools, type RuleSpot } from '../agent-tools-native';
 import { constants as fsConstants } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { ENGINE_IDS, type EngineId, type RuleFile, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesTarget, type CommonRulesView, type RuleScope, RULE_SCOPES, type MemoryAction, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRuleName, type ProjectRulesAction, type ProjectRulesResult, type Session, type WorkspaceState } from '../../shared/contracts';
+import { ENGINE_IDS, type EngineId, type RuleFile, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesTarget, type CommonRulesView, type RuleScope, RULE_SCOPES, type MemoryAction, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRuleName, type ProjectRulesAction, type ProjectRulesResult, type Session } from '../../shared/contracts';
 import { message, identifier } from './common';
 import { wire, wireOf, WireError, type WireText } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
@@ -37,6 +37,7 @@ import { ENGINE_RULE_FILES } from '../migrate/engine-rule-files';
 import { opencodeConfigDir } from '../mcp-import-sources';
 import { within } from '../workspace';
 import { type FileAccess, memoryFileName } from '../files';
+import { outsideFolder, type FileTargetDeps } from '../file-targets';
 import { samePath } from '../path-compare';
 import type { DomainHandlers } from './types';
 import { originPath, type WorktreeAt } from '../worktree-origin';
@@ -216,8 +217,8 @@ export interface RuleRequestDeps {
   closing(): boolean;
   /** Read storageError or an empty string. */
   storageError(): string;
-  /** App workspace (workspace.path) or null before selection. */
-  workspacePath(): WorkspaceState['path'];
+  /** App workspace and the boundary used for opening files. */
+  targets: Pick<FileTargetDeps, 'workspacePath' | 'fileRoot'>;
   /** Shared memory tables, which also hold the rules. */
   memories: CommonMemoryTables;
   /** Read current settings. Their commonRules hold only links and the revision. */
@@ -327,6 +328,10 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
   const rulesNow = () => settingsWithRules(deps.rulesSettings(), deps.memories).commonRules;
   /** Track real paths of rule files being saved to prevent concurrent saves to one file. */
   const ruleWrites = new Set<string>();
+  /** insideOnly marks a connected device that may not open files outside the workspace. */
+  function requireInside(folder: string, insideOnly: boolean): void {
+    if (insideOnly && outsideFolder(deps.targets, folder)) throw new WireError(wire('wireRemote.refuse.outsideFilesOff'), '원격에서 작업 폴더 밖 파일 보기가 꺼져 있어.');
+  }
   /**
    * Use touch to flag actual rule, instruction or memory changes and notify once at the end, even on failure.
    * Keep flags per request because requests can overlap.
@@ -339,12 +344,13 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
 
   /**
    * Open only rule files the engine reported for this request. Reject unrecorded paths.
-   * Allow reads outside the workspace because the engine read the file. Return editability and any restriction.
+   * Allow reads outside the workspace because the engine read the file, unless insideOnly. Return editability and any restriction.
    */
-  async function readRuleFile(sessionId: unknown, turnId: unknown, path: unknown): Promise<RuleFileView> {
+  async function readRuleFile(sessionId: unknown, turnId: unknown, path: unknown, insideOnly = false): Promise<RuleFileView> {
     const { session, file } = reportedRuleFile(sessionId, turnId, path);
     const view = await deps.files.readRuleFile(file.path);
     requireTarget(allowedPath(view.realPath, activeAccounts()));
+    requireInside(dirname(view.realPath), insideOnly);
     const lock = view.text === undefined ? NOT_SHOWN_LOCK : await ruleLock(session, file, view.realPath);
     return { ...view, editable: !lock, ...(lock ?? {}) };
   }
@@ -388,11 +394,11 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
    * List, read and edit only designated instruction filenames directly under the project root.
    * Edit symlinks only if their targets are writable and inside the project. Missing CLAUDE.md and AGENTS.md use the empty file revision for creation.
    */
-  async function projectRules(value: unknown): Promise<ProjectRulesResult> {
-    return tracked(touch => projectRulesRun(value, touch));
+  async function projectRules(value: unknown, insideOnly = false): Promise<ProjectRulesResult> {
+    return tracked(touch => projectRulesRun(value, touch, insideOnly));
   }
 
-  async function projectRulesRun(value: unknown, touch: () => void): Promise<ProjectRulesResult> {
+  async function projectRulesRun(value: unknown, touch: () => void, insideOnly: boolean): Promise<ProjectRulesResult> {
     const action = projectRulesAction(value);
     const active = activeAccounts();
     const project = deps.project(action.projectId);
@@ -427,6 +433,8 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       ENGINE_RULE_FILES[id].files.includes(action.name) || ENGINE_RULE_FILES[id].fallback.includes(action.name)));
     const target = await deps.files.readRuleTarget(path);
     requireTarget(allowedPath(target.realPath, active));
+    // A link under the project root can lead anywhere.
+    requireInside(dirname(target.realPath), insideOnly);
     if (action.kind === 'read') {
       if (!target.exists) {
         if (target.problem && target.problemI18n) throw new WireError(target.problemI18n, target.problem);
@@ -509,7 +517,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const active = selection ?? activeAccounts();
     if (!active.get(engine)?.includes(account ?? 'default')) return undefined;
     const link = settings?.user?.links?.[engine];
-    const root = deps.workspacePath();
+    const root = deps.targets.workspacePath();
     // A managed worktree or copy stands for the folder it was made from, so the rules of that folder follow it.
     const origin = originPath(folder, worktreeAt, id => deps.project(id)?.path);
     const parts: { scope: RuleScope; index: number; text: string }[] = [];
@@ -610,7 +618,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     requireTarget(accountId && active.get(engine)?.includes(accountId));
     const account = accountId === 'default' ? undefined : accountId;
     const path = newChat?.projectPath ?? (newChat?.projectId ? deps.project(newChat.projectId)?.path : undefined);
-    const folder = session?.projectPath ?? (path ? deps.checkedProject(path) : newChat ? '' : deps.workspacePath() ?? '');
+    const folder = session?.projectPath ?? (path ? deps.checkedProject(path) : newChat ? '' : deps.targets.workspacePath() ?? '');
     const { language, binding, light, text, run, accountHome, delivery, noActions, full, locale, ...details } = memory.preview(session, engine, { ...newChat, account });
     const on = deps.rulesSettings().appActionsEnabled !== false;
     const source = session ?? newChat;
@@ -642,7 +650,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const parent = await realpath(dirname(pathToCreate)).catch(() => undefined);
     if (parent) preview.creationPath = join(parent, basename(pathToCreate));
     const project = source?.projectId ? deps.project(source.projectId) : undefined;
-    const root = project?.path ?? deps.workspacePath();
+    const root = project?.path ?? deps.targets.workspacePath();
     for (const file of preview.sources) {
       // Other engines also read linked shared files, so Lair leaves them untouched.
       if (file.marked) file.canTidy = file.scope === 'user' ? !await sharedRule(engine, file.path, file.realPath) : Boolean(root && projectRuleTarget(root, file.path) && within(root, file.realPath));
@@ -679,7 +687,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const targets = await commonRuleTargets('user', active, engine, undefined, accountHome);
     const link = deps.rulesSettings().commonRules?.user?.links?.[engine];
     const project = keep && file.projectId && deps.project(file.projectId);
-    const root = project ? deps.checkedProject(project.path) : keep && deps.workspacePath();
+    const root = project ? deps.checkedProject(project.path) : keep && deps.targets.workspacePath();
     const projectTarget = root && projectRuleTarget(root, path);
     const userTarget = path === link || path === globalPath(engine, accountHome) || targets.some(target => target.path === path)
       || (engine === 'claude' && (path === defaultPath || targets.some(target => path === join(dirname(target.path), 'AGENTS.md') || path === join(dirname(target.path), '..', 'AGENTS.md'))));
@@ -948,7 +956,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
   }
 
   /** Apply per-engine file precedence and Git boundaries. */
-  async function commonRuleTargets(scope: RuleScope, active: Accounts, only?: EngineId, root = deps.workspacePath(), accountHome?: string, detailed = true): Promise<CommonRulesTarget[]> {
+  async function commonRuleTargets(scope: RuleScope, active: Accounts, only?: EngineId, root = deps.targets.workspacePath(), accountHome?: string, detailed = true): Promise<CommonRulesTarget[]> {
     if (scope === 'workspace' && !root) return [];
     const groups = await Promise.all((only ? [only] : [...active.keys()]).map(async engine => {
       const table = ENGINE_RULE_FILES[engine];
@@ -1018,25 +1026,25 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
    * List, read, edit and forget only regular .md files directly in the automatic memory folder Claude reported for this request.
    * Use revision-checked replacement as for rule files. When forgetting an unchanged file, remove index entries before deleting it.
    */
-  function memory(value: unknown): Promise<MemoryResult> {
-    return tracked(touch => memoryRun(value, touch));
+  function memory(value: unknown, insideOnly = false): Promise<MemoryResult> {
+    return tracked(touch => memoryRun(value, touch, insideOnly));
   }
 
   /** Limit AI memory reads to revision and paged text. Leave other actions unchanged. */
-  async function memoryForAi(value: unknown): Promise<unknown> {
+  async function memoryForAi(value: unknown, insideOnly = false): Promise<unknown> {
     const action = memoryAction(value);
-    const result = await memory(value);
+    const result = await memory(value, insideOnly);
     return action.kind === 'read' && result.view ? ruleViewPage(result.view, action.offset, action.version) : result;
   }
 
   /** Limit AI project instruction reads to revision and paged text. projectRulesRun supplies listing revisions. */
-  async function projectRulesForAi(value: unknown): Promise<unknown> {
+  async function projectRulesForAi(value: unknown, insideOnly = false): Promise<unknown> {
     const action = projectRulesAction(value);
-    const result = await projectRules(value);
+    const result = await projectRules(value, insideOnly);
     return action.kind === 'read' && result.view ? ruleViewPage(result.view, action.offset, action.version) : result;
   }
 
-  async function memoryRun(value: unknown, touch: () => void): Promise<MemoryResult> {
+  async function memoryRun(value: unknown, touch: () => void, insideOnly: boolean): Promise<MemoryResult> {
     const action = memoryAction(value);
     const session = deps.session(action.sessionId);
     const turn = session?.turns.find(item => item.id === action.turnId);
@@ -1053,6 +1061,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       throw new WireError(wire('wireWork.rules.memoryDirGone'), '기억 폴더가 없어졌어.');
     }
     requireTarget(allowedPath(dir, active));
+    requireInside(dir, insideOnly);
     if (action.kind === 'list') return { folder: { dir, ...(await deps.files.listMemoryFolder(dir)) } };
     const path = join(dir, action.name);
     const info = await lstat(path).catch(() => undefined);
@@ -1175,10 +1184,10 @@ export function ruleHandlers(rules: RuleRequests, preview: MemoryContext['previe
     },
   };
   return {
-    'read-rule-file': request => rules.readRuleFile(request.sessionId, request.turnId, request.path),
+    'read-rule-file': request => rules.readRuleFile(request.sessionId, request.turnId, request.path, request.insideOnly === true),
     'write-rule-file': request => rules.writeRuleFile(request.sessionId, request.turnId, request.path, request.version, request.text),
     'common-rules': request => isForAi(request.action) ? rules.commonRulesForAi(request.action, memory) : rules.commonRules(request.action, memory),
-    'memory': request => isForAi(request.action) ? rules.memoryForAi(request.action) : rules.memory(request.action),
-    'project-rules': request => isForAi(request.action) ? rules.projectRulesForAi(request.action) : rules.projectRules(request.action),
+    'memory': request => (isForAi(request.action) ? rules.memoryForAi : rules.memory)(request.action, request.insideOnly === true),
+    'project-rules': request => (isForAi(request.action) ? rules.projectRulesForAi : rules.projectRules)(request.action, request.insideOnly === true),
   };
 }

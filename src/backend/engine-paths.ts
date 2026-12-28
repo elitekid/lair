@@ -46,7 +46,8 @@ export function getEnginePath(engine: EngineId): string | undefined {
  * The caller rejects with 'write-failed' and keeps the previous setting.
  */
 export class EnginePathWriteError extends Error {
-  constructor(readonly cause: string) { super(`엔진 경로 설정 파일을 쓰지 못했어. ${cause}`); this.name = 'EnginePathWriteError'; }
+  /** No cause means the saved file was not read, so it was left as is. */
+  constructor(readonly cause?: string) { super(`엔진 경로 설정 파일을 쓰지 못했어. ${cause ?? 'engine-paths.json'}`); this.name = 'EnginePathWriteError'; }
 }
 
 function writeCause(error: unknown): string {
@@ -57,7 +58,7 @@ function writeCause(error: unknown): string {
 
 async function persist(): Promise<void> {
   if (!directory) throw new EnginePathWriteError('data folder is not set');
-  if (blocked) throw new EnginePathWriteError('engine-paths.json could not be read. Fix or move it, then restart Lair');
+  if (blocked) throw new EnginePathWriteError();
   const body: StoredFile = { version: 1, platform: process.platform, home: homedir(), paths };
   try {
     const result = await processes().enginePathsWrite(directory, `${JSON.stringify(body, null, 2)}\n`);

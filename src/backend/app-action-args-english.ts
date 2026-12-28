@@ -194,7 +194,7 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '실행할 대화: new 매번 새 대화, same 은 sessionId 대화에 이어서(빼면 다음에 새 대화), none 연결 없음, 고칠 때 빼면…': 'chat to run in: new a new chat each time, same continues in the sessionId chat (if omitted, a new chat next time), none no link, when editing, if omitted…',
   "chat 이 'same' 일 때만 뜻이 있다.": "only meaningful when chat is 'same'.",
   '시작 계정이 모두 한도일 때 순서의 다른 엔진으로 시작을 넘긴다.': 'Start on another engine from the order when every starting account is at its limit.',
-  '대화·위임의 사용 한도 도달 시 같은 엔진의 다른 계정으로 자동 전환할지(기본 끔, Antigravity 제외).': 'Whether chats and delegations automatically switch accounts on the same engine at the usage limit (off by default, excludes Antigravity).',
+  '대화·위임의 사용 한도 도달 시 같은 엔진의 다른 계정으로 자동 전환할지(기본 끔).': 'Whether chats and delegations automatically switch accounts on the same engine at the usage limit (off by default).',
   '서버 끊김 뒤 자동으로 이어 가기를 켜고 끈다.': 'Turn automatic continue after a server disconnect on or off.',
   '사용 한도에 닿았을 때: stop 멈춤, wait 풀리면 이어 가기, fallback 정한 순서로 넘기기.': 'When the usage limit is reached: stop halts, wait continues once it clears, fallback hands over in the set order.',
   '과부하일 때 이 요청만 순서의 첫 쓸 수 있는 모델로 넘길지.': 'Whether an overloaded request alone goes to the first available model in the order.',
