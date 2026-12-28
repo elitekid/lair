@@ -206,7 +206,7 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'atta
   'browserFile', 'browserSources',
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
-  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
+  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
