@@ -3,11 +3,14 @@ import { queueDelivery } from './delivery-queue';
 import { isWireText, wire, wireKo, wireLocal, type WireText } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import type { Delegation, DelegationStatus, Session, DelegationApplyPreview } from '../shared/contracts';
+import type { InstructionLanguage } from '../shared/engine-text';
 import { FIRST_ATTEMPT } from '../shared/delegation-types';
 import { commandResultFile, OUTPUT_TAIL_CHARS, redactedCommandTail } from './command-run';
 import { redactProviderKeys } from './provider-accounts';
-import { endRunOnly, lastAttemptRun } from './delegation/runs';
+import { endRunOnly, lastAttemptRun, settleRun } from './delegation/runs';
+import { readAnswer, takesAnswer } from './delegation/answer-file';
 import { applicableCandidate, attemptLive } from './delegation-write';
+import { captureStartId } from './process-tree';
 
 /** Clear the correction flag if initial delivery is unconfirmed (no deliveredTurnId). The next delivery carries the restored final result for the first time. Return true if cleared. */
 export function clearUnconfirmedCorrection(item: Delegation): boolean {
@@ -35,6 +38,20 @@ export function markUnknown(item: Delegation, key: UnknownReasonKey, processStat
 
 export function processExists(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/**
+ * For unknown outcomes check the supervisor-reported shell or onPid worker. A matching start marker means alive. A mismatch or absent process means gone.
+ * Missing process details or incomparable markers mean unchecked. Gone does not prove termination. Leave processes untouched.
+ */
+export async function commandProcessState(item: Delegation): Promise<NonNullable<Delegation['unknownProcess']>> {
+  const supervisor = item.mode === 'command' ? item.supervisor : item.worker;
+  if (!supervisor) return 'unchecked';
+  const now = await captureStartId(supervisor.pid, supervisor.startedAt);
+  const exists = processExists(supervisor.pid);
+  if (!exists && now === null) return 'gone';
+  if (now !== null && supervisor.startedAt) return now === supervisor.startedAt ? 'alive' : 'gone';
+  return 'unchecked';
 }
 
 /** Read only the last chars characters without loading up to 64 MB. Return empty text on failure. */
@@ -156,7 +173,7 @@ export function restoreCommandEnd(item: Delegation, now: string): DelegationStat
   return item.status;
 }
 /**
- * On restart, engine worker delegations still marked running have unknown outcomes because workers leave no result files or exit evidence.
+ * On restart, workers still marked running without a matching final answer have unknown outcomes.
  * Check the saved worker PID synchronously once (gone if absent, unchecked if present or unrecorded). checkUnknownCommands compares start times later.
  * Leave processes untouched and never rerun the task.
  */
@@ -173,13 +190,39 @@ export function holdRestored(ids: string[], holdDelivery: (ids: string[], text: 
   holdDelivery(ids, '앱이 꺼진 사이 끝난 위임 결과를 복원해 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.restoredDelegation'));
 }
 
-/**
- * On restart, resolve running delegations only from exit evidence. Never rerun or deliver automatically.
- * Use matching supervisor results for commands (complete, failed, stopped or interrupted on disconnect with confirmed cleanup). Missing evidence and engine workers (research, generation, live checks) without result files mean unknown.
- * Records already interrupted by clean shutdown are no longer running and skip this path.
- */
-export function recoverDelegationsAtBoot(session: Session, now: string, holdDelivery: (ids: string[], text: string, i18n: WireText) => void): { touched: boolean; review: boolean; writes: Array<{ delegationId: string; attemptIds: string[]; ops: Array<{ id: string; wasWriting: boolean }> }> } {
-  const writes: Array<{ delegationId: string; attemptIds: string[]; ops: Array<{ id: string; wasWriting: boolean }> }> = [];
+function restoreWorkerAnswer(item: Delegation, directory: string, language: InstructionLanguage): boolean {
+  if (item.mode === 'command' || item.mode === 'write') return false;
+  const key = item.runs?.at(-1)?.id;
+  if (!key || !takesAnswer(item)) return false;
+  const answer = readAnswer(directory, item.id, key);
+  if (!answer) return false;
+  clearUnknown(item);
+  delete item.interruption;
+  delete item.restartNotice;
+  delete item.partialResult;
+  delete item.error;
+  delete item.errorI18n;
+  item.status = 'completed';
+  item.completedAt = answer.at;
+  item.usage = answer.usage;
+  item.engineModels = answer.models;
+  item.costUsd = answer.costUsd;
+  settleRun(item, { reply: answer.reply, endedAt: answer.at, language, worker: answer });
+  return true;
+}
+
+export interface WriteRecovery {
+  delegationId: string;
+  attemptIds: string[];
+  answered: string[];
+  ops: Array<{ id: string; wasWriting: boolean }>;
+}
+
+/** Recover final worker answers before classifying stale runs. Never rerun or deliver automatically. */
+export function recoverDelegationsAtBoot(session: Session, now: string, directory: string, language: InstructionLanguage,
+  holdDelivery: (ids: string[], text: string, i18n: WireText) => void): { touched: boolean; review: boolean; writes: WriteRecovery[] } {
+  const writes: WriteRecovery[] = [];
+  const restored = (session.delegations ?? []).filter(item => restoreWorkerAnswer(item, directory, language));
   const stale = (session.delegations ?? []).filter(item => item.status === 'running' && item.mode !== 'write');
   for (const item of stale) {
     if (item.mode === 'command') restoreCommandEnd(item, now);
@@ -190,14 +233,14 @@ export function recoverDelegationsAtBoot(session: Session, now: string, holdDeli
   }
   // Mark interrupted writes during apply as interrupted without retrying. Mark running candidates interrupted too.
   // recoverWriteDelegations then terminates remaining workers, snapshots results and handles delivery.
-  let touched = stale.length > 0;
+  let touched = restored.length > 0 || stale.length > 0;
   // Clear correction flags left by in-flight recovery before initial acknowledgement. The next delivery carries the final result first, so avoid queuing it again as a correction.
   for (const item of session.delegations ?? []) if (item.status !== 'running' && clearUnconfirmedCorrection(item)) touched = true;
   // Research, generation, live checks and commands interrupted by shutdown have no result. Flag one held notification for the main conversation on user resume. Never rerun automatically.
   // Include records already marked interrupted at clean shutdown if still unqueued. Queue only once (restartQueued).
   // Likewise hold one notification for restored complete, failed, stopped or unknown outcomes. Suggest delegating again for unknown outcomes.
   const notices = (session.delegations ?? []).filter(item => item.mode !== 'write' && item.status !== 'running' && !item.deliveredTurnId && !item.restartQueued
-    && (stale.includes(item) || (item.restartNotice === true && (item.status === 'interrupted' ? item.interruption === 'app-exit' : item.status === 'unknown'))));
+    && (restored.includes(item) || stale.includes(item) || (item.restartNotice === true && (item.status === 'interrupted' ? item.interruption === 'app-exit' : item.status === 'unknown'))));
   for (const item of notices) { if (item.status === 'interrupted' || item.status === 'unknown') item.restartNotice = true; item.restartQueued = true; }
   const noticeIds = (pick: (item: Delegation) => boolean) => notices.filter(pick).map(item => item.id);
   const interruptedIds = noticeIds(item => item.status === 'interrupted');
@@ -264,15 +307,31 @@ export function recoverDelegationsAtBoot(session: Session, now: string, holdDeli
       reviews.set(key, group);
       touched = true;
     }
-    const live = item.status === 'running' ? item.write.attempts.filter(attemptLive) : [];
+    // Include candidates an earlier startup marked interrupted but never collected: their worker exit and changed files are still unchecked.
+    const live = item.status === 'running' ? item.write.attempts.filter(attempt => attemptLive(attempt)
+      || (attempt.status === 'interrupted' && !attempt.files && !attempt.filesError && (attempt.place !== undefined || attempt.pid !== undefined))) : [];
+    const answered: string[] = [];
     for (const attempt of live) {
-      attempt.status = 'interrupted'; attempt.completedAt ??= now; touched = true;
-      // Close the candidate's open last run in the same save without overwriting closed runs.
       const openRun = lastAttemptRun(item.runs, attempt.id);
+      // A run already closed as stopped, timed out or failed stays that way even if an answer arrived first.
+      const answer = !openRun?.end || openRun.end === 'ok' ? readAnswer(directory, item.id, attempt.id) : undefined;
+      touched = true;
+      if (answer) {
+        attempt.reply = answer.reply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
+        attempt.usage = answer.usage;
+        attempt.engineModels = answer.models;
+        attempt.costUsd = answer.costUsd;
+        answered.push(attempt.id);
+        // Leave it open: captureAttempt settles it after checking worker exit, and another shutdown before that finds it again.
+        continue;
+      }
+      attempt.status = 'interrupted'; attempt.completedAt ??= now;
+      // Close the candidate's open last run in the same save without overwriting closed runs.
       if (openRun && !openRun.end) endRunOnly(openRun, 'interrupted', now);
     }
-    if (!ops.length && !live.length) continue;
-    writes.push({ delegationId: item.id, attemptIds: live.map(attempt => attempt.id), ops });
+    // A record still running with every candidate settled also needs finishWrite: the app died before it was finalized.
+    if (!ops.length && !live.length && item.status !== 'running') continue;
+    writes.push({ delegationId: item.id, attemptIds: live.map(attempt => attempt.id), answered, ops });
   }
   for (const ids of reviews.values()) queueDelivery(session, ids, 'pending');
   return { touched, writes, review: reviews.size > 0 };

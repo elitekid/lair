@@ -442,6 +442,7 @@ fn generate(module: &str) {
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
             .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["answer_write", "answer_read", "answer_remove", "answer_list"].iter().flat_map(|name| ["--napi-sync", name]))
             .args(["tf_sweep_packages", "tf_stage_small", "tf_hash_small", "tf_write_small"].iter().flat_map(|name| ["--napi-sync", name]))
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()

@@ -305,6 +305,8 @@ export interface WorkerInput {
   writeRoot?: string;
   /** Write mode only. Report PID and start time (ms) immediately after spawning so the app can terminate leftover workers on restart. */
   onPid?: (pid: number, startedAt: number) => void;
+  /** The engine gave its final successful answer. Process cleanup may still take a while. */
+  onAnswer?: (answer: Pick<WorkerResult, 'reply' | 'usage' | 'models' | 'costUsd'>) => void;
   /** Additional account for this worker. Defaults to the engine's primary account. */
   account?: AccountRef;
   /** Report one tool call. The receiver merges started and final (ok, error, unknown) events with the same ID. title is a short progress label. */

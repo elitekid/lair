@@ -173,7 +173,8 @@ import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
 import type { RecordScopeRequest, SessionTurnsWithRecords } from '../shared/turn-diff';
 import { FIRST_ATTEMPT } from '../shared/delegation-types';
-import { markUnknown, processExists, readCommandResult, recordCommandEndError, recordOutputFileError, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey } from './delegation-restore';
+import { commandProcessState, markUnknown, readCommandResult, recordCommandEndError, recordOutputFileError, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey, type WriteRecovery } from './delegation-restore';
+import { removeSettledAnswer, sweepAnswers, writeAnswer } from './delegation/answer-file';
 import { makeSlug, readMcpServers } from './mcp-registry';
 import { initEnginePaths } from './engine-paths';
 import { logLine, logTargetSwitch } from './app-log';
@@ -619,7 +620,7 @@ export class SessionService {
     notify: sessionId => this.changed(sessionId) });
   private firstRun: FirstRunRecord;
   /** Write candidates interrupted by shutdown. Collected at startup for recoverWriteDelegations. */
-  private readonly writeRecoveries: Array<{ sessionId: string; delegationId: string; attemptIds: string[]; ops: Array<{ id: string; wasWriting: boolean }> }> = [];
+  private readonly writeRecoveries: Array<WriteRecovery & { sessionId: string }> = [];
   /** In-memory per-delegation lock serializing apply, undo, and discard-all. Also held during startup reconciliation of interrupted operations. */
   private readonly writeLocks = new Set<string>();
   /** Start, run, collect candidate results, and finalize write delegations (src/backend/delegation/write-run.ts). Created once in the constructor. */
@@ -1228,19 +1229,22 @@ export class SessionService {
       dataDirectory: () => this.store.directory,
     });
     const reviewSessions: Session[] = [];
+    const unsaved = new Set<string>();
     for (const session of this.sessions.values()) {
       const now = new Date().toISOString();
-      const { touched: restored, writes, review } = recoverDelegationsAtBoot(session, now, (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
+      const { touched: restored, writes, review } = recoverDelegationsAtBoot(session, now, store.directory, this.languages.textLanguageOf(session),
+        (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
       if (review) reviewSessions.push(session);
       const touched = this.deliveryBatches.holdWaitingAtBoot(session) || restored; // Hold each restored batch waiter individually. Timers are not restored.
       for (const entry of writes) { this.writeLocks.add(entry.delegationId); this.writeRecoveries.push({ sessionId: session.id, ...entry }); }
-      if (touched) { try { store.save(session); } catch { /* Persist on the next save. */ } }
+      if (touched) { try { store.save(session); } catch { unsaved.add(session.id); } }
     }
     this.worktrees = new Worktrees(store); // Create before recoverAtBoot checks results with containingWorktree.
     recoverAtBoot(this.subSessionDeps);
     // Synchronously move large completed delegation text out of headers into a table. Save only changed headers and remove rows for missing delegations or sessions.
     for (const session of this.sessions.values()) { try { if (this.archiveDelegationTexts(session)) this.saveHead(session); } catch { /* The next save persists the smaller header. Text is already in the table. */ } }
     try { store.pruneDelegationRecords(keepDelegationIds(this.trash.protectedSessions())); } catch { /* Remove leftover rows at next startup. */ }
+    sweepAnswers(store.directory, this.trash.protectedSessions(), unsaved, this.writeLocks);
     // Delete command delegation output files for pruned records and files no record references.
     void this.sweepCommandOutputs(store.takeStaleOutputFiles());
     // For unknown command outcomes, check shell identity including start time and record the reason. Restore write claims if alive or unverifiable. Never terminate the process.
@@ -2578,6 +2582,7 @@ export class SessionService {
         onActivity: tracker.wrap(item => this.delegationActivity.record(sessionId, delegation.id, item)), onActivityDropped: () => this.delegationActivity.markDropped(sessionId, delegation.id),
         // Record worker PID and start marker to check process survival after restart. Continue running even if saving fails.
         onPid: (pid, startedAt) => { void this.recordWorkerPid(sessionId, delegation.id, pid, run.id, startedAt); },
+        onAnswer: answer => writeAnswer(this.store.directory, delegation.id, run.id, answer),
         ...(mode === 'check' ? { onApproval: request => checkDelegationCommandApproval({
           session: () => this.sessions.get(sessionId), closing: () => this.closing, textLanguageOf: this.languages.textLanguageOf,
           ask: shown => this.delegationApproval(sessionId, delegation.id, shown, false),
@@ -2607,9 +2612,10 @@ export class SessionService {
     return session && item?.write ? { session, item, write: item.write } : undefined;
   }
 
-  private saveSessionQuietly(session: Session, delegationId?: string): void {
+  private saveSessionQuietly(session: Session, delegationId?: string): boolean {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
-    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); }
+    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); return false; }
+    return true;
   }
 
   /** Sentence appended to acceptance when the calling engine cannot receive mid-request instructions. */
@@ -2678,20 +2684,6 @@ export class SessionService {
     if (deliver) this.mainApplies.settleAll();
     if (deliver) this.drain(session);
     this.budget.delegationDone(sessionId, id);
-  }
-
-  /**
-   * For unknown outcomes check the supervisor-reported shell or onPid worker. A matching start marker means alive. A mismatch or absent process means gone.
-   * Missing process details or incomparable markers mean unchecked. Gone does not prove termination. Leave processes untouched.
-   */
-  private async commandProcessState(item: Delegation): Promise<NonNullable<Delegation['unknownProcess']>> {
-    const supervisor = item.mode === 'command' ? item.supervisor : item.worker;
-    if (!supervisor) return 'unchecked';
-    const now = await captureStartId(supervisor.pid, supervisor.startedAt);
-    const exists = processExists(supervisor.pid);
-    if (!exists && now === null) return 'gone';
-    if (now !== null && supervisor.startedAt) return now === supervisor.startedAt ? 'alive' : 'gone';
-    return 'unchecked';
   }
 
   /** Save worker PID from onPid with launchedAt and launches PID, then add the start marker after lookup. Save or lookup failures must not block execution. */
@@ -2795,7 +2787,7 @@ export class SessionService {
           }
           // Keep checking released delegations until gone, then update the record and reason.
           if (item.unknownProcess === 'gone') continue;
-          const state = await this.commandProcessState(item);
+          const state = await commandProcessState(item);
           const live = currentDelegation(this.sessions, session.id, item.id);
           if (!live || live.item.status !== 'unknown') continue;
           ({ session, item } = live);
@@ -2920,8 +2912,11 @@ export class SessionService {
     // Retain engine-reported tool runs even without result text. Archive details outside the header like result text.
     attachActivity(item, activity);
     if (deliver) this.deliveryBatches.settle(session, id);
-    // Failed saves leave delegation records in memory for retrySave. Engine workers lack result files, so exiting first yields unknown on restart.
-    try { this.store.save(session, { delegationId: id }); }
+    // Leave the answer available for restart if the database save fails.
+    try {
+      this.store.save(session, { delegationId: id });
+      removeSettledAnswer(this.store.directory, id, item.runs?.at(-1)?.id, item.status);
+    }
     catch (reason) { this.storage.set(reason); this.reportError(`위임 결과를 저장하지 못했어. ${message(reason)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(reason) })); }
     this.changed();
     if (deliver && item.mode === 'check') this.mainApplies.settleAll();
@@ -4823,9 +4818,12 @@ export class SessionService {
           const found = this.writeItem(entry.sessionId, entry.delegationId);
           const attempt = found?.write.attempts.find(candidate => candidate.id === attemptId);
           if (!found || !attempt) continue;
-          // Finalize only after confirming surviving workers have exited. Without PID records, consider only candidates lacking copies confirmed.
-          const confirmed = attempt.pid !== undefined && attempt.pidStartedAt !== undefined ? workerGone(await killStale(attempt.pid, attempt.pidStartedAt)) : !attempt.place;
-          await this.writeRunner.captureAttempt(entry.sessionId, entry.delegationId, attemptId, 'interrupted', '앱이 꺼져 멈춘 결과', true, confirmed);
+          // An answer proves a worker ran even if saving both its copy and PID failed.
+          const answered = entry.answered.includes(attemptId);
+          const confirmed = attempt.pid !== undefined && attempt.pidStartedAt !== undefined ? workerGone(await killStale(attempt.pid, attempt.pidStartedAt)) : !attempt.place && !answered;
+          const completed = confirmed && answered;
+          await this.writeRunner.captureAttempt(entry.sessionId, entry.delegationId, attemptId,
+            completed ? 'completed' : 'interrupted', completed ? undefined : '앱이 꺼져 멈춘 결과', true, confirmed);
         }
         await this.writeRunner.finishWrite(entry.sessionId, entry.delegationId, true);
       } catch (error) { this.reportError(`앱이 꺼져 멈춘 쓰기 위임을 정리하지 못했습니다. ${message(error)}`); }

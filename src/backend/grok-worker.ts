@@ -218,6 +218,7 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
     const finish = (outcome: { result?: WorkerResult; error?: Error }) => {
       if (settled) return;
       settled = true;
+      if (outcome.result) input.onAnswer?.(outcome.result);
       // Capture actual reply fragments and diagnostics before removeSession.
       const kept = {
         ...(reply.trim() ? { partialReply: redactProviderKeys(reply).slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '') } : {}),

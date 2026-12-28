@@ -51,6 +51,7 @@ export async function runWorker(spec: AcpAgentSpec, bin: string, input: WorkerIn
       prompt: workerPrompt(input), signal: controller.signal, onEvent: input.onActivity ? onToolEvent : () => {},
       onApproval: async request => input.capabilities.shell === 'approval' && input.onApproval ? input.onApproval(request) : 'decline' },
     { ...options, worker: true, workerMode: mode, capabilities: input.capabilities, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}), onPid: input.onPid, onSession: value => { id = value; } });
+    if (!controller.signal.aborted) input.onAnswer?.({ reply: result.reply, usage: result.usage, models: result.models });
     // Show on the card when the engine cannot delete worker conversations from its history.
     // runAcpSession supplies treeReaped to report process cleanup. Absence means cleanup was skipped.
     const reaped = (result as { treeReaped?: boolean | null }).treeReaped;

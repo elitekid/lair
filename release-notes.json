@@ -43,6 +43,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "앱이 갑자기 종료되거나 강제로 종료돼도 이미 도착한 위임 답변은 보존됩니다.",
+        "en": "Delegation answers that have already arrived are kept if the app crashes or is forced to quit."
+      },
+      {
+        "kind": "fixed",
         "ko": "답에 적힌 폴더 경로와 NOTES.md처럼 이름만 적은 파일도 눌러서 열 수 있습니다.",
         "en": "Folder paths in replies, and files written by name only such as NOTES.md, now open with a click."
       },

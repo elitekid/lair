@@ -177,6 +177,7 @@ type CodexOptions = { worker?: true; /** Worker mode selects approvals, sandbox 
   /** Writable copy root for write workers, defaulting to the working directory. */ writeRoot?: string;
   /** Disable shell tools for the none capability. Capabilities determine arguments and adapters enforce them. */ shellOff?: boolean;
   /** Report PID and start time immediately after spawning a worker. */ onPid?: (pid: number, startedAt: number) => void;
+  onAnswer?: (result: EngineResult) => void;
   /** Read-only handoff summaries use research isolation (read-only sandbox with user MCP, plugins and apps disabled). */ readOnly?: true };
 
 /** Build one startup-only specification before spawning. Share it between fingerprinting and connection setup. Ignore prompts and callbacks. */
@@ -669,6 +670,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       terminal = true;
       failure = error;
       if (result && !error) {
+        options.onAnswer?.(result);
         // On success release only the request and resolve immediately. Keep input open for reuse.
         releaseRequest();
         requests.clear(new Error(/* i18n-keep: internal error hidden from users */ 'Codex 요청이 끝났어.'));
