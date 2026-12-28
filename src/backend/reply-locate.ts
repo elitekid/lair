@@ -18,8 +18,8 @@ const KNOWN_LIMIT = 150;
 
 interface Tree { names: Map<string, string[]>; size: number }
 /** Disk answers shared by the paths of one request. Never kept across requests. */
-export interface LocateCache { exists: Map<string, Promise<boolean>>; files: Map<string, Promise<boolean>>; trees: Map<string, Promise<Tree>>; folders: Map<string, string[]> }
-export const locateCache = (): LocateCache => ({ exists: new Map(), files: new Map(), trees: new Map(), folders: new Map() });
+export interface LocateCache { real: Map<string, Promise<string>>; exists: Map<string, Promise<boolean>>; files: Map<string, Promise<boolean>>; trees: Map<string, Promise<Tree>>; folders: Map<string, string[]> }
+export const locateCache = (): LocateCache => ({ real: new Map(), exists: new Map(), files: new Map(), trees: new Map(), folders: new Map() });
 
 function memo<T>(map: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
   let value = map.get(key);
@@ -32,6 +32,20 @@ export const pathExists = (cache: LocateCache, path: string): Promise<boolean> =
 const plainFile = (cache: LocateCache, path: string): Promise<boolean> => memo(cache.files, path, async () => {
   try { return (await lstat(path)).isFile() && await pathState(path) === 'ok'; } catch { return false; }
 });
+
+/**
+ * A reply path under a linked folder, such as one moved to another disk, at its real location, so opening, sensitive location and
+ * outside checks all judge what is really there. A file that is itself a link stays as written and is refused when opening.
+ */
+export async function throughFolderLinks(path: string, dataDir: string): Promise<string> {
+  if (NETWORK_PATH.test(path)) return path;
+  try {
+    // Checking links calls this for many folders. Opening checks the real location again.
+    if (await pathState(path) !== 'link' || sensitivePath(path, { dataDir, reuse: true })) return path;
+    const real = (await stat(path)).isDirectory() ? await realpath(path) : join(await realpath(dirname(path)), basename(path));
+    return NETWORK_PATH.test(real) ? path : real;
+  } catch { return path; }
+}
 
 async function readTree(root: string): Promise<Tree> {
   const tree: Tree = { names: new Map(), size: 0 };
@@ -79,20 +93,26 @@ async function byName(cache: LocateCache, roots: readonly string[], parts: strin
   return { file: tie ? null : best, score };
 }
 
-/** Folders of the full paths a text mentions, each with up to four parents. The home and drive roots are too wide to count. */
-export function mentionedFolders(texts: readonly string[]): string[] {
+/** Same rule as trimFolder on the screen: a Korean folder name after a separator stays, only a lone particle there is cut. */
+const PARTICLE_TAIL = /(?<=[\x21-\x2e\x30-\x5b\x5d-\x7e])[^\x00-\x7f]+$|(?<=[\\/])(?:에|에서|의|로|으로|는|은|를|을|에는|에도|안에|아래)$/;
+/** Folders of the full paths a text mentions, each with up to four parents. The home and drive roots are too wide to count.
+ * One level gives only the written paths themselves, including those directly below a root. */
+export function mentionedFolders(texts: readonly string[], levels = 5): string[] {
   const folders = new Set<string>();
   const home = homedir();
   const add = (written: string) => {
     let path = written.replace(/[.,:!?]+$/, '').replace(/(?::\d+(?:-\d+)?){1,2}$/, '');
     if (/^~[\\/]/.test(path)) path = join(home, path.slice(2));
     if (NETWORK_PATH.test(path) || path.length > 4096 || path.includes('\0')) return;
-    let folder = resolve(path);
-    for (let up = 0; up < 5 && folders.size < KNOWN_LIMIT; up += 1) {
-      const parent = dirname(folder);
-      if (parent === folder || dirname(parent) === parent || samePath(folder, home)) return;
-      folders.add(folder);
-      folder = parent;
+    // Prose attaches particles to a path, such as /a/notes에, so the form without them is tried too.
+    for (const form of new Set([path, path.replace(PARTICLE_TAIL, '')])) {
+      let folder = resolve(form);
+      for (let up = 0; up < levels && folders.size < KNOWN_LIMIT; up += 1) {
+        const parent = dirname(folder);
+        if (parent === folder || (levels > 1 && (dirname(parent) === parent || samePath(folder, home)))) break;
+        folders.add(folder);
+        folder = parent;
+      }
     }
   };
   for (const text of texts) {
@@ -100,27 +120,40 @@ export function mentionedFolders(texts: readonly string[]): string[] {
     if (!text) continue;
     // Code spans keep folder names with spaces.
     for (const match of text.matchAll(/`((?:~(?=[\\/])|[A-Za-z]:(?=[\\/]))?[\\/][^`\n]{1,400})`/g)) add(match[1]);
-    for (const match of text.matchAll(/(?<![^\s(\[{<"'`“‘:=])(?:~(?=[\\/])|[A-Za-z]:(?=[\\/]))?[\\/](?![\\/])[^\s"'`<>|*?,;()\[\]{}“”‘’]+/g)) add(match[0]);
+    for (const match of text.matchAll(/(?<![^\s(\[{<"'`“‘:=*])(?:~(?=[\\/])|[A-Za-z]:(?=[\\/]))?[\\/](?![\\/])[^\s"'`<>|*?,;()\[\]{}“”‘’]+/g)) add(match[0]);
   }
   return [...folders];
 }
 
 export interface LocateSources {
   project: string;
+  /** The reply the path is written in. A folder it names is where a bare file name beside it belongs. */
+  answer: { key: string; texts(): readonly string[] };
+  /** A folder behind a link, at its real location. */
+  real(folder: string): Promise<string>;
   /** Texts naming places this conversation worked in, newest work first. Read once per key, and only when the path is found nowhere closer. */
   mentioned: ReadonlyArray<{ key: string; texts(): readonly string[] }>;
 }
 
-/** The resolved path, or abs unchanged when nothing matches. */
-export async function locateReplyPath(abs: string, gate: ReplyPathGate, sources: LocateSources, cache: LocateCache): Promise<string> {
-  for (const path of gate.first) if (await pathExists(cache, path)) return path;
+/** The resolved path, abs unchanged when nothing matches, or null when a bare file name may mean different files. */
+export async function locateReplyPath(abs: string, gate: ReplyPathGate, sources: LocateSources, cache: LocateCache): Promise<string | null> {
+  let near: string | undefined;
+  for (const path of gate.first) if (await pathExists(cache, path)) { near = path; break; }
+  if (near !== undefined && !gate.bare) return near;
   const search = gate.search?.();
-  if (!search) return abs;
+  if (!search) return near ?? abs;
+  const real = (folder: string) => memo(cache.real, folder, () => sources.real(folder));
+  const foldersOf = (key: string, texts: () => readonly string[], levels?: number): string[] => {
+    let folders = cache.folders.get(key);
+    if (!folders) cache.folders.set(key, folders = mentionedFolders(texts(), levels));
+    return folders.filter(folder => search.allowed(folder));
+  };
   const { rel, relativeSource, allowed, output, list, exact } = search;
   /** The only file among these folders, null when there are several. */
   const only = async (roots: readonly string[]): Promise<string | null | undefined> => {
     let found: string | undefined;
-    for (const root of roots) {
+    for (const written of roots) {
+      const root = await real(written);
       const listed = resolve(root, rel);
       if (!withinPath(root, listed, false) || !allowed(listed)) continue;
       const file = followOutputLink(listed, folder => output !== undefined && samePath(folder, output));
@@ -131,16 +164,21 @@ export async function locateReplyPath(abs: string, gate: ReplyPathGate, sources:
     }
     return found;
   };
+  const parts = rel.split(sep).filter(Boolean);
+  if (gate.bare) {
+    const beside = await only(foldersOf(`answer ${sources.answer.key}`, sources.answer.texts, 1));
+    if (beside === null) return null;
+    // A name both in the working folder and in a folder the reply names is not guessed.
+    if (near !== undefined) return beside === undefined || samePath(join(await real(dirname(near)), basename(near)), beside) ? near : null;
+    if (beside !== undefined) return beside;
+  }
   const written = await only(exact);
   if (written !== undefined) return written ?? abs;
-  const parts = rel.split(sep).filter(Boolean);
   if (!parts.length) return abs;
   const inMentioned = async (): Promise<string | null | undefined> => {
     if (!relativeSource) return undefined;
     for (const { key, texts } of sources.mentioned) {
-      let folders = cache.folders.get(key);
-      if (!folders) cache.folders.set(key, folders = mentionedFolders(texts()));
-      const found = await only(folders.filter(folder => allowed(folder)));
+      const found = await only(foldersOf(key, texts));
       if (found !== undefined) return found;
     }
     return undefined;
@@ -160,8 +198,38 @@ export async function locateReplyPath(abs: string, gate: ReplyPathGate, sources:
   return (parts.length > 1 ? undefined : await inMentioned()) ?? abs;
 }
 
-/** Names listed for the folder left behind a removed file. */
-const GONE_ENTRIES = 200;
+/** Names listed in a folder. */
+const FOLDER_ENTRIES = 200;
+
+/** A folder a link may show: a real folder reached without a link and not a sensitive place. */
+export async function openableFolder(path: string, dataDir: string): Promise<boolean> {
+  if (!path || NETWORK_PATH.test(path)) return false;
+  try {
+    if (!(await lstat(path)).isDirectory() || await pathState(path) !== 'ok') return false;
+    return !sensitivePath(path, { dataDir }) && !sensitivePath(await realpath(path), { dataDir });
+  } catch { return false; }
+}
+
+/** Folders first, sensitive names left out. total counts every entry read before the cut. */
+async function folderNames(folder: string, dataDir: string): Promise<{ names: string[]; total: number; real: string }> {
+  const hidden = (target: string) => sensitivePath(target, { dataDir, reuse: true });
+  const real = await realpath(folder).catch(() => folder);
+  const entries = sensitivePath(folder, { dataDir }) || sensitivePath(real, { dataDir }) ? [] : await readdir(folder, { withFileTypes: true }).catch(() => []);
+  // Cut before the location checks, which cost disk work per name.
+  const names = entries.map(entry => ({ name: entry.name, shown: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+    .sort((a, b) => Number(b.shown.endsWith('/')) - Number(a.shown.endsWith('/')) || a.name.localeCompare(b.name)).slice(0, FOLDER_ENTRIES)
+    .filter(entry => !hidden(join(real, entry.name))).map(entry => entry.shown);
+  return { names, total: entries.length, real };
+}
+
+/** What a link to a folder opens: the names in it. */
+export async function folderPreview(path: string, dataDir: string, outside: (folder: string) => boolean): Promise<FilePreview> {
+  const { names, total, real } = await folderNames(path, dataDir);
+  const notice = total > FOLDER_ENTRIES ? wire('wireWork.preview.replyFolderCut', { shown: FOLDER_ENTRIES, total })
+    : total === 0 ? wire('wireWork.preview.replyFolderEmpty') : undefined;
+  return { name: basename(path) || path, path, size: 0, kind: 'unsupported', folderEntries: names,
+    ...(notice ? { notice: wireKo(notice), noticeI18n: notice } : {}), ...(outside(real) ? { outside: true as const } : {}) };
+}
 
 /**
  * What a link to a removed file opens: a notice naming the nearest folder that still exists, and the names in it.
@@ -175,13 +243,7 @@ export async function missingFilePreview(path: string, dataDir: string, outside:
     if (up === folder) return undefined;
     folder = up;
   }
-  const hidden = (target: string) => sensitivePath(target, { dataDir, reuse: true });
-  const real = await realpath(folder).catch(() => folder);
-  const entries = sensitivePath(folder, { dataDir }) || sensitivePath(real, { dataDir }) ? [] : await readdir(folder, { withFileTypes: true }).catch(() => []);
-  // Cut before the location checks, which cost disk work per name.
-  const names = entries.map(entry => ({ name: entry.name, shown: entry.isDirectory() ? `${entry.name}/` : entry.name }))
-    .sort((a, b) => Number(b.shown.endsWith('/')) - Number(a.shown.endsWith('/')) || a.name.localeCompare(b.name)).slice(0, GONE_ENTRIES)
-    .filter(entry => !hidden(join(real, entry.name))).map(entry => entry.shown);
+  const { names, real } = await folderNames(folder, dataDir);
   const name = basename(path);
   const notice = wire('wireWork.preview.replyFileGone', { name, folder });
   return { name, path, size: 0, kind: 'unsupported', notice: wireKo(notice), noticeI18n: notice, folderEntries: names, ...(outside(real) ? { outside: true as const } : {}) };

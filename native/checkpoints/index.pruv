@@ -981,7 +981,8 @@ trusted rust fn pread(inout f: ReadFile, offset: i64, count: i64, inout err: i64
   requires offset >= 0 && count >= 0
   ensures is_some(result) ==> len(some_val(result)) <= count = "::pruv_fs::pread";
 trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
-trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+// Deterministic so that contracts can ask which system this is.
+trusted deterministic rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
 
 pub struct Query {
   op: String, ids: String, path: String, filtered: bool, paths: Vec<String>, selected: bool,
@@ -2936,15 +2937,19 @@ fn path_form(path: str, platform: i64) -> Option<String> ! alloc
   ensures platform != 1 && platform != 2 ==> is_some(result) && string_eq(some_val(result),path)
   // Windows device paths have no form, so nothing that compares forms accepts them.
   ensures platform == 2 && device_prefix(path) ==> !is_some(result)
+  // On macOS the form is the path's NFC.
+  ensures platform == 1 ==> is_some(result) && mac_form(path,some_val(result))
 {
   if platform == 2 { return windows_form(path); }
-  if platform == 1 && !text_nfc_same(path) { return Some::<String>(path.nfc()); }
+  if platform == 1 && !text_nfc_same(path) { return Some::<String>(text_nfc(path)); }
   return Some::<String>(string_from(path));
 }
 
 fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc
   // Elsewhere than macOS and Windows equal text is the same place.
   ensures platform != 1 && platform != 2 && string_eq(a,b) ==> result == 0
+  // On macOS two paths with one form are the same place.
+  ensures platform == 1 && mac_forms_equal(a,b) ==> result == 0
 {
   let Some(left) = path_form(a,platform) else { return 2; };
   let Some(right) = path_form(b,platform) else { return 2; };
@@ -3120,10 +3125,38 @@ pub pred fn posix_plain(path: str) -> bool {
   return posix_normal(path) && (forall i in 0..len(path): path[i] != 0);
 }
 
-// Contract vocabulary only: path is strictly under root by their bytes, continuing at a separator.
+// Contract vocabulary only: path is strictly under root by their bytes, continuing at a separator. Both lengths
+// come first so that a contract can pass a host result for either argument.
 pub pred fn under_text(root: str, path: str, win: bool) -> bool {
-  return len(root) > 0 && len(path) > len(root) && eq_range(path,0,root,0,len(root))
+  return len(path) > len(root) && len(root) > 0 && eq_range(path,0,root,0,len(root))
     && (root[len(root)-1] == 47 || (win && root[len(root)-1] == 92) || path[len(root)] == 47 || (win && path[len(root)] == 92));
+}
+
+// Contract vocabulary only: form is the NFC of path, the form in which macOS paths are compared. text_nfc_same
+// accepts a path that is its own NFC.
+pub pred fn mac_form(path: str, form: str) -> bool {
+  return (text_nfc_same(path) ==> string_eq(form,path)) && (!text_nfc_same(path) ==> string_eq(form,text_nfc(path)));
+}
+
+// Contract vocabulary only: the macOS form of path is plain.
+pub pred fn mac_plain(path: str) -> bool {
+  return (text_nfc_same(path) ==> posix_plain(path)) && (!text_nfc_same(path) ==> posix_plain(text_nfc(path)));
+}
+
+// Contract vocabulary only: the macOS forms of the two paths are equal.
+pub pred fn mac_forms_equal(a: str, b: str) -> bool {
+  return (text_nfc_same(a) && text_nfc_same(b) && string_eq(a,b))
+    || (text_nfc_same(a) && !text_nfc_same(b) && string_eq(a,text_nfc(b)))
+    || (!text_nfc_same(a) && text_nfc_same(b) && string_eq(text_nfc(a),b))
+    || (!text_nfc_same(a) && !text_nfc_same(b) && string_eq(text_nfc(a),text_nfc(b)));
+}
+
+// Contract vocabulary only: the macOS form of path is strictly under that of root by their bytes.
+pub pred fn mac_under(root: str, path: str) -> bool {
+  return (text_nfc_same(root) && text_nfc_same(path) ==> under_text(root,path,false))
+    && (text_nfc_same(root) && !text_nfc_same(path) ==> under_text(root,text_nfc(path),false))
+    && (!text_nfc_same(root) && text_nfc_same(path) ==> under_text(text_nfc(root),path,false))
+    && (!text_nfc_same(root) && !text_nfc_same(path) ==> under_text(text_nfc(root),text_nfc(path),false));
 }
 
 // An absolute POSIX path that resolve() returns unchanged.
@@ -3163,6 +3196,8 @@ fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc
   ensures is_some(result) && platform != 2 ==> posix_normal(some_val(result))
   // Elsewhere than macOS and Windows a plain path is its own key.
   ensures platform != 1 && platform != 2 && posix_plain(path) ==> is_some(result) && string_eq(some_val(result),path)
+  // On macOS a path with a plain form has that form as its key.
+  ensures platform == 1 && mac_plain(path) ==> is_some(result) && mac_form(path,some_val(result))
 {
   let Some(form) = path_form(path,platform) else { return None; };
   if platform != 2 && resolved_posix(form) { return Some::<String>(move form); }
@@ -3197,6 +3232,9 @@ fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! 
     ==> (allow_same && string_eq(root,path)) || under_text(root,path,false)
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path)
     && ((allow_same && string_eq(root,path)) || under_text(root,path,false)) ==> result
+  // On macOS two paths with plain forms are judged by the forms' text.
+  ensures platform == 1 && mac_plain(root) && mac_plain(path) && result
+    ==> (allow_same && mac_forms_equal(root,path)) || mac_under(root,path)
 {
   let Some(a) = inside_key(root,platform) else { return false; };
   let Some(b) = inside_key(path,platform) else { return false; };

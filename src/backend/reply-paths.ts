@@ -117,6 +117,10 @@ function replyFolders(text: string, allowed: readonly string[]): Set<string> | u
 export interface ReplyPathGate {
   /** The first of these that exists is the file. */
   first: string[];
+  /** A file name written without folders. A folder the reply names may hold it. */
+  bare?: boolean;
+  /** Does a followed link lead a relative path into another chat's output folder? */
+  foreign?(real: string): boolean;
   /** Absent when nothing else may be searched. */
   search?: () => {
     rel: string; relativeSource: boolean; output?: string; list: string[];
@@ -140,6 +144,8 @@ export function replyPathGate(abs: string, project: string, source: unknown, ses
   const recorded = ownOutputFolder(session, turn?.execution?.outputFolder);
   const output = recorded && isAbsolute(recorded) && !NETWORK_PATH.test(recorded) ? recorded : undefined;
   const allowed = (path: string) => !inOutputs(path) || (output !== undefined && withinPath(output, path));
+  const foreign = (real: string) => relativeSource && !allowed(real);
+  const bare = relativeSource && !/[\\/]/.test(source);
   if (checkOwner) {
     if (!allowed(abs)) {
       // Names such as C:name, or x:/name outside Windows, resolve against the working directory, so they are not full paths either.
@@ -151,11 +157,12 @@ export function replyPathGate(abs: string, project: string, source: unknown, ses
     if (directImage) return { first: [abs] };
   }
   const rel = relative(project, abs).replace(/[\\/]/g, sep);
-  if (rel === '' || outsideRel(rel)) return { first: [abs] };
+  if (rel === '' || outsideRel(rel)) return { first: [abs], foreign };
   const local = resolve(project, rel);
-  if (!withinPath(project, local, false)) return { first: [abs] };
+  if (!withinPath(project, local, false)) return { first: [abs], foreign };
   return {
     first: local !== abs && allowed(local) ? [abs, local] : [abs],
+    bare, foreign,
     search: () => {
       const list = roots().filter(root => isAbsolute(root) && !NETWORK_PATH.test(root) && allowed(root));
       // For absolute paths inside the working directory retain only existing child chat and delegation searches.

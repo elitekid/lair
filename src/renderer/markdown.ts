@@ -12,7 +12,7 @@ import { openableForms, replyLinkOf, watchReplyLinks, type ReplyLink } from './r
 import { toast } from './modals.js';
 import { openListedSession } from './sidebar.js';
 import { openPreview, sourceBoth } from './panels.js';
-import { findReplyPaths, replyPathOfCode, replyPathOfHref, splitPathLabel } from './reply-paths.js';
+import { fileLabel, findReplyPaths, replyPathOfCode, replyPathOfHref, splitPathLabel } from './reply-paths.js';
 import { listedSessions } from './state.js';
 import { t as chatText } from '../shared/i18n/chat.js';
 import { t as commonText } from '../shared/i18n/common.js';
@@ -129,7 +129,7 @@ renderer.link = function (this: Renderer, token) {
     // Shorten literal path labels matching the target or independently recognized as paths. Preserve descriptions. HTML escaping introduces no path separators.
     const label = String(token.text ?? '').trim();
     const plain = token.tokens.length === 1 && token.tokens[0].type === 'text';
-    if (plain && (label === path || label === href.trim() || replyPathOfCode(label) !== null)) {
+    if (plain && (label === path || label === href.trim() || fileLabel(label))) {
       const { dir, name } = splitPathLabel(inner);
       if (dir) return pathAnchor(path, `${hiddenDir(dir)}${name}`);
     }

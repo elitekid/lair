@@ -843,8 +843,7 @@ a.md-path code { color: inherit; text-decoration: underline; text-underline-offs
 a.md-path:not([data-path-state="ok"]) { color: inherit; text-decoration: none; cursor: text; pointer-events: none; }
 a.md-path:not([data-path-state="ok"]) code { text-decoration: none; }
 /* When link text is a raw path, show only the filename. Visually hide the directory without display:none to preserve full selection, copying and screen reading. */
-.md-path-dir { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-a.md-path[data-path-state="none"] .md-path-dir, a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: inherit; }
+a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Failure and notice classes extracted from shared error bubble inline styles. */
 .message-content.message-error { border-radius: var(--ux-r-float); color: var(--danger); white-space: pre-wrap; }

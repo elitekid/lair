@@ -13,8 +13,9 @@ sha1 = "=0.10.6"
 sha2 = "=0.10.9"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast","hazmat"] }
 getrandom = "=0.4.4"
-ryu-js = "=1.0.4"
 unicode-normalization = "=0.1.25"
+# JS number formatting used by bridge/text.
+ryu-js = "=1.0.4"
 url = "=2.5.9"
 # File order of skill copies must match JS localeCompare. native/build.mjs links native/agent-tools/pruv to PRUV_ROOT.
 pruv_collate = { path = "pruv/bridge/collate" }

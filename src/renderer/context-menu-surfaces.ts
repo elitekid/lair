@@ -449,16 +449,19 @@ export function wireChatContextMenus(): void {
       const target: FileTarget = { sessionId, turnId, replyPath: path, ...(delegationId ? { delegationId } : {}) };
       // In file-menu.ts only absolute answer paths support external opening and full paths. Treat others as relative to the working folder.
       const absolute = ABSOLUTE_PATH.test(path);
+      // A folder link only shows its listing: opening in an app, saving a copy and favorites are for files.
+      const folder = (el as HTMLElement).dataset.pathKind === 'folder';
       const groups = fileMenuGroups({
         name: path.split(/[\\/]/).filter(Boolean).pop() ?? path,
+        dir: folder,
         preview: { block: app.backendUnavailable || app.restarting ? contextText('contextMenu.blocked.busy') : undefined, run: () => openReplyPath(path, el as HTMLElement, sessionId, turnId, delegationId) },
-        ...(absolute && filePathOk() ? { abs: path, open: { folder: '', path, source: 'path' as const, target } } : {}),
+        ...(absolute && filePathOk() ? { abs: path, ...(folder ? {} : { open: { folder: '', path, source: 'path' as const, target } }) } : {}),
         ...(absolute ? {} : { rel: path }),
         // Exclude worker-relative delegation paths from favorites. The backend resolves relative paths against the conversation folder.
-        ...(delegationId ? {} : favoriteSpec(sessionId, path)),
+        ...(delegationId || folder ? {} : favoriteSpec(sessionId, path)),
       });
       // Surface-specific action to save a copy or download on web.
-      groups.push([fileRefSaveItem(target)]);
+      if (!folder) groups.push([fileRefSaveItem(target)]);
       return groups;
     },
   });

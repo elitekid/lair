@@ -547,6 +547,8 @@ pub fn table_xlsx(data:[u8],input:XBook,converted:Vec<String>,max:i64,cells:i64,
 pub fn table_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc
   // A document is not opened past the allowed unpacked size.
   ensures is_some(result) ==> len(some_val(result).data) <= budget
+  // Nor when its directory declares more than that in total.
+  ensures is_some(result) ==> len(zip) >= 22 && office_declared_within(zip,office_end(zip,len(zip)-22),budget)
 {
   let plan:Vec<i64> = office_entries(zip,budget,true);
   let mut keep:[i64]=office_rels(zip,plan);
