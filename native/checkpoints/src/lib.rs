@@ -28,6 +28,12 @@ pub use filesystem::cancel_wake_handle;
 pub use strings::{utf8_error_at, utf8_to_string};
 pub use unicode::{lowercase, nfc, nfc_same, nfkd, url_parts};
 pub use host::{LocalZone, local_zone, offset_minutes, release_zone, ZDeflate, zlib_deflate, zlib_deflate_begin, zlib_deflate_end, zlib_deflate_reset, ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
+// std::fs::copy is CopyFileExW on Windows, the call behind fs.copyFile. It replaces an existing name, so the caller looks first.
+pub fn copy_system(src: &str, dst: &str, err: &mut i64) {
+    if std::fs::copy(src, dst).is_err() {
+        *err = 1;
+    }
+}
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));

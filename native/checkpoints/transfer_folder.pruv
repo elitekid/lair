@@ -957,6 +957,14 @@ fn tf_apply_extract(q: TfRange, platform: i64, executable: bool, mtime: i64) -> 
   return move code;
 }
 
+// The backup of a file about to be replaced. Windows takes the system copy, as fs.copyFile does: opening, creating, setting
+// attributes and copying one by one cost three times as much per file. The target is a new name in this import's undo directory.
+fn tf_backup_copy(win: bool, src: str, target: str, inout err: i64) -> () ! fs {
+  if !win { copy_exclusive(src,target,inout err); }
+  else if tf_present(target) { err = 1; }
+  else { copy_system(src,target,inout err); }
+}
+
 pub fn tf_apply_step(inout job: TfApplyJob, flag: Stop, undo: str, fail: bool) -> TfApplyStep ! fs, alloc {
   let win: bool = job.platform == 2;
   if !job.ready {
@@ -1059,7 +1067,7 @@ pub fn tf_apply_step(inout job: TfApplyJob, flag: Stop, undo: str, fail: bool) -
             let mut leaf: String = string_from("file-");
             leaf = string_push_int(move leaf,job.backups);
             let target: String = join(win,undo,leaf);
-            copy_exclusive(dest,target,inout err);
+            tf_backup_copy(win,dest,target,inout err);
             if err != 0 { code = string_from("write-failed"); }
             else if cancelled(flag) {
               // Quitting while the backup was copied: no row is saved for it and nothing is replaced.
@@ -1152,6 +1160,7 @@ pub fn tf_restore_file(work_root: str, undo: str, path: str, backup: str, mtime:
 trusted rust fn same_file(a: Info, b: Info) -> bool ensures true = "::pruv_fs::same_file";
 // Import and undo replace files without a flush per file, as fs.rename does.
 trusted rust fn rename_replace_nosync(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+trusted rust fn copy_system(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::copy_system";
 
 // Each letter in the other case, kept when the mapping changes its UTF-16 length.
 fn tf_swap_case(name: str) -> String ! alloc {
