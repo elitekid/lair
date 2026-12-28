@@ -16,11 +16,50 @@ fn office_skip(zip:[u8],name:i64,n:i64) -> bool {
     office_name(zip,name,12,"xl/diagrams/");
 }
 
-pub fn office_entries(zip:[u8],budget:i64,sheet:bool) -> Vec<i64> ! alloc {
+// Contract vocabulary only: where the end record is found, searching down from `at`; -1 without one.
+pub fn office_end(zip: [u8], at: i64) -> i64
+  requires 0 <= at && at+22 <= len(zip)
+  ensures -1 <= result && result <= at
+  ensures load_le(zip,at,4) == 101010256 && at+22+load_le(zip,at+20,2) == len(zip) ==> result == at
+  ensures !(load_le(zip,at,4) == 101010256 && at+22+load_le(zip,at+20,2) == len(zip))
+    ==> result == if at == 0 || at == len(zip)-65557 { -1 } else { office_end(zip,at-1) }
+  decreases at
+{
+  if load_le(zip,at,4) == 101010256 && at+22+load_le(zip,at+20,2) == len(zip) { return at; }
+  if at == 0 || at == len(zip)-65557 { return -1; }
+  return office_end(zip,at-1);
+}
+
+// Contract vocabulary only: the unpacked sizes that `left` directory entries from `at` declare, added up.
+pub fn office_sum(zip: [u8], at: i64, left: i64) -> i64
+  requires 0 <= left && left <= 65535 && 0 <= at && at <= len(zip)+4294967296
+  ensures 0 <= result && result <= left*4294967295
+  ensures left == 0 || at+46 > len(zip) ==> result == 0
+  ensures left > 0 && at+46 <= len(zip) ==> result == load_le(zip,at+24,4)
+    + office_sum(zip,at+46+load_le(zip,at+28,2)+load_le(zip,at+30,2)+load_le(zip,at+32,2),left-1)
+  decreases left
+{
+  if left == 0 || at+46 > len(zip) { return 0; }
+  return load_le(zip,at+24,4)
+    + office_sum(zip,at+46+load_le(zip,at+28,2)+load_le(zip,at+30,2)+load_le(zip,at+32,2),left-1);
+}
+
+// Contract vocabulary only: the entries of the directory that the end record at `end` names declare no more
+// than `budget` unpacked bytes together, including the entries that are never read.
+pub pred fn office_declared_within(zip: [u8], end: i64, budget: i64) -> bool {
+  return end >= 0 && end+22 <= len(zip)
+    && office_sum(zip,load_le(zip,end+16,4),load_le(zip,end+10,2)) <= budget;
+}
+
+pub fn office_entries(zip:[u8],budget:i64,sheet:bool) -> Vec<i64> ! alloc
+  // Nothing is planned for an archive that declares more unpacked bytes than the caller allows.
+  ensures len(result) > 0 ==> len(zip) >= 22 && office_declared_within(zip,office_end(zip,len(zip)-22),budget)
+{
   let mut end:i64=len(zip)-22;
   if end<0 { return vec_new::<i64>(); }
   while load_le(zip,end,4)!=101010256 || end+22+load_le(zip,end+20,2)!=len(zip)
     invariant 0<=end && end+22<=len(zip)
+    invariant office_end(zip,end) == office_end(zip,len(zip)-22)
     decreases end
   {
     if end==0 || end==len(zip)-65557 || (end%4096==0 && stopped()) { return vec_new::<i64>(); }
@@ -35,6 +74,8 @@ pub fn office_entries(zip:[u8],budget:i64,sheet:bool) -> Vec<i64> ! alloc {
   let mut plan:Vec<i64> = vec_new::<i64>();
   for i in 0..count
     invariant 0<=at && at<=end && len(plan)<=7*i && 0<=total && total<=i*4294967294
+    invariant i > 0 ==> total <= budget
+    invariant total + office_sum(zip,at,count-i) == office_sum(zip,base,count)
   {
     if stopped() || at+46>end || load_le(zip,at,4)!=33639248 { return vec_new::<i64>(); }
     let name:i64=at+46;
@@ -91,7 +132,7 @@ pub fn office_part(zip:[u8],plan:[i64],data:[u8],name:str) -> (i64,i64) {
 // Keep the seven-field plan compatible with office_part and the ZIP reader.
 // Only entries selected by office_entries contribute to the allocation.
 pub fn office_unpack(zip: [u8], plan: [i64], budget: i64) -> Option<[u8]> ! alloc
-  ensures is_some(result) ==> len(some_val(result)) <= budget
+  ensures is_some(result) ==> len(some_val(result)) <= budget && len(plan) > 0
 {
   let head: [i64] = alloc(0,0);
   let first: [u8] = alloc(0,0);
@@ -103,6 +144,7 @@ pub fn office_unpack(zip: [u8], plan: [i64], budget: i64) -> Option<[u8]> ! allo
 fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8], budget: i64) -> Option<[u8]> ! alloc
   // Never more unpacked bytes than the caller allows.
   ensures is_some(result) ==> len(some_val(result)) <= budget
+  ensures is_some(result) ==> len(plan) > 0
 {
   if len(plan) == 0 || len(plan)%7 != 0 || budget < 0 || stopped() { return None; }
   let mut total: i64 = 0;
@@ -540,10 +582,13 @@ fn office_all(inout keep:[i64]) -> () {
 
 // Unmarked entries keep their name and hold no bytes, so office_part finds
 // them empty and office_unpack reads nothing for them.
-fn office_only(plan:[i64],keep:[i64]) -> Vec<i64> ! alloc {
+fn office_only(plan:[i64],keep:[i64]) -> Vec<i64> ! alloc
+  ensures len(result) > 0 ==> len(plan) > 0
+{
   let mut out:Vec<i64> = vec_new::<i64>();
   for i in 0..len(keep)
     invariant len(out)==7*i
+    invariant len(out) > 0 ==> len(plan) > 0
   {
     let p:i64=i*7;
     if p+7>len(plan) { break; }

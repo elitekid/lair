@@ -27,6 +27,8 @@ ryu-js = "=1.0.4"
 unicode-normalization = "=0.1.25"
 # WHATWG URL parsing in bridge/text keeps webKey and webHost for web evidence consistent with JS new URL.
 url = "=2.5.9"
+# JS number formatting used by bridge/text.
+ryu-js = "=1.0.4"
 # SIMD UTF-8 validation for the engineimport lexer (::pruv_str::utf8_error_at). build.rs enables the pruv_simdutf8 cfg.
 simdutf8 = "=0.1.5"
 # SIMD UTF-16 to UTF-8 conversion for N-API input strings in generated pruv_text code. build.rs enables the pruv_simdutf cfg.

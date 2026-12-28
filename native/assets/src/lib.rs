@@ -14,7 +14,7 @@ extern crate self as path_host;
 mod path {
     pub(crate) use crate::filesystem::*;
 }
-pub use filesystem::{Cancel, Entry, Info, access, cancelled, share_cancel, close, last_os_error, lstat, new_cancel, open_read, pread_into, read_next, readdir, readdir_cancel_checked, stat};
+pub use filesystem::{Cancel, Entry, Info, share_cancel, access, cancelled, close, last_os_error, lstat, new_cancel, open_read, pread_into, read_next, readdir, readdir_cancel_checked, stat};
 pub use crypto::{
     Ed25519, Sha256, ed25519_begin, ed25519_finish, ed25519_update, sha256_begin, sha256_finish,
     sha256_finish_into, sha256_update,

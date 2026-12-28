@@ -14,7 +14,7 @@ pub use crypto::{
     sha256_update,
 };
 pub use filesystem::{
-    Cancel, CancelScope, Entry, Info, WriteFile, access, cancelled, share_cancel, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
+    Cancel, CancelScope, Entry, Info, WriteFile, share_cancel, access, cancelled, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
     interrupted, is_windows, join, leave_cancel, lstat, lstat_many, new_cancel, open_read, pread, pread_into,
     basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
     chmod, rename_replace_nosync, same_file, set_mtime, symlink, temp_suffix, write_at,

@@ -1081,6 +1081,8 @@ fn word_mark(zip:[u8],plan:[i64],data:[u8],main:str,inout keep:[i64]) -> () ! al
 pub fn word_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc
   // A document is not opened past the allowed unpacked size.
   ensures is_some(result) ==> len(some_val(result).data) <= budget
+  // Nor when its directory declares more than that in total.
+  ensures is_some(result) ==> len(zip) >= 22 && office_declared_within(zip,office_end(zip,len(zip)-22),budget)
 {
   let plan:Vec<i64> = office_entries(zip,budget,false);
   let mut keep:[i64]=office_rels(zip,plan);
