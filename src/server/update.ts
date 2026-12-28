@@ -12,7 +12,7 @@ import type { UpdateAsset, UpdateInfo } from '../desktop/update/types.js';
 import { acquireDataLock, DataLockError, probeLockOwner, readProcessStartId, resolveDataDirectory, type DataLock } from '../host/data-lock.js';
 import { describeInstall, loadBuildInfo, readBuildInfo, readCurrentTarget, type ServerBuildInfo } from './buildinfo.js';
 import { queryManagementSocket } from './data-life.js';
-import { verifyPackageManifest, verifyRequiredLayout } from './package-manifest.js';
+import { verifyPackageManifest, verifyRequiredLayout } from './package-native.js';
 import { detectSystemdUser, readUnitFile, SERVICE_UNIT_NAME } from './service-unit.js';
 
 const JOURNAL_FILE = 'update-journal.json';
