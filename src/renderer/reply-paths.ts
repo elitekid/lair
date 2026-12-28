@@ -1,12 +1,14 @@
 // Shared pure functions and link helpers detect local file paths in Markdown replies and question cards.
 // Pass matches unchanged to the backend, which independently verifies their presence in the request text.
 
-export interface PathSpan { start: number; end: number; path: string }
+/** short is a narrower reading of the same start, used when path itself turns out to open nothing. */
+export interface PathSpan { start: number; end: number; path: string; short?: string }
 
-/** Repeatedly strip trailing punctuation from paths. */
-const TAIL_PUNCT = /[.,;:!?)\]}」』"'>]+$/;
+/** Punctuation stripped from the end of a path. A closing bracket the path itself opened stays, as in report(1). */
+const TAIL_PUNCT = /[.,;:!?)\]}」』"'>]/;
+const OPENERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
 /** Non-ASCII suffixes like Korean particles following ASCII extensions belong to surrounding prose. */
-const NON_ASCII_TAIL = /[^\x00-\x7f]+$/;
+const NON_ASCII_TAIL = /(?<![^\x00-\x7f])[^\x00-\x7f]+$/;
 /** Trailing :line, :line:column, :line-line, #Lline or #Lline-Lline */
 const LINE_TAIL = /(?:(?::\d+(?:-\d+)?){1,2}|#L\d+(?:-L?\d+)?)$/;
 /** Require start of text, whitespace, an opening bracket or a quote before paths to avoid matching parts of URLs or relative paths. */
@@ -37,15 +39,48 @@ const NETWORK = /^(?:[\\/]{2}|file:\/\/(?!\/|localhost\/))/i;
  */
 const DOMAIN_HEAD = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|org|net|io|dev|ai|co|kr|jp|cn|uk|de|app|gov|edu|info|xyz)(?:[\\/]|$)/i;
 const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
+/**
+ * One unbroken word of prose that may hold a relative path such as src/a.ts. Every match succeeds and takes the whole word,
+ * so a long word is read once; the separator is looked for afterwards.
+ */
+const RELATIVE_WORD = /(?<![^\s(\[{<"'\u201c\u2018\u300c\u300e])[^\s"'<>|*?`,;:\u3001\uff0c\\/~(\[{][^\s"'<>|*?`,;:\u3001\uff0c]*/g;
+const RELATIVE_HEAD = /^[^\\/]+(?:[\\/][^\\/]+)+/;
+/** No written path is longer. Longer runs are left as text, which also bounds the work spent on one. */
+const PATH_MAX = 4096;
+/** One more word of a file name with spaces, such as the report in "final report.pdf". */
+const NAME_WORD = /^ [^\s\\/"'<>|*?`,;\u3001\uff0c]+/;
+const NAME_WORDS = 6;
+/** One word that may name a file or folder of the working folder, such as README or docs. */
+const BARE_NAME = /^(?=[^\p{L}]*\p{L})[\p{L}\p{N}_-]{2,64}$/u;
 
-function trimTail(value: string): string {
+function trimPunct(value: string): string {
+  let end = value.length;
+  let counts: Map<string, number> | undefined;
+  while (end > 0 && TAIL_PUNCT.test(value[end - 1])) {
+    const close = value[end - 1];
+    const open = OPENERS[close];
+    if (open) {
+      // Count once. Each stripped closing bracket lowers its own count.
+      if (!counts) { counts = new Map(); for (const ch of value.slice(0, end)) if ('()[]{}'.includes(ch)) counts.set(ch, (counts.get(ch) ?? 0) + 1); }
+      if ((counts.get(open) ?? 0) >= (counts.get(close) ?? 0)) break;
+      counts.set(close, counts.get(close)! - 1);
+    }
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+/** Apply the prose tail rule, punctuation and line numbers until nothing changes. */
+function trimWith(value: string, prose: RegExp | null): string {
   let text = value;
   for (;;) {
-    const next = text.replace(NON_ASCII_TAIL, '').replace(TAIL_PUNCT, '').replace(LINE_TAIL, '');
+    const next = trimPunct(prose ? text.replace(prose, '') : text).replace(LINE_TAIL, '');
     if (next === text) return text;
     text = next;
   }
 }
+
+const trimTail = (value: string): string => trimWith(value, NON_ASCII_TAIL);
 
 /** Does the final component have a 1–8 character ASCII alphanumeric extension with at least one letter to exclude numbers like 3.12? */
 function hasExtension(path: string): boolean {
@@ -64,48 +99,98 @@ function folderShaped(path: string): boolean {
   return ROOTED.test(path) || RELATIVE_FOLDER.test(path);
 }
 
-function trimFolder(value: string): string {
-  let text = value;
-  for (;;) {
-    const next = text.replace(FOLDER_PROSE_TAIL, '').replace(TAIL_PUNCT, '').replace(LINE_TAIL, '');
-    if (next === text) return text;
-    text = next;
-  }
+const trimFolder = (value: string): string => trimWith(value, FOLDER_PROSE_TAIL);
+
+/** A written path without the prose around it: a file name when it has an extension, otherwise a folder. */
+function cleanPath(raw: string): string {
+  const file = trimTail(raw);
+  return hasExtension(file) ? file : trimFolder(raw);
 }
 
-/** Absolute paths in prose include /a/b.ext on macOS and Linux, C:\a\b.ext or C:/a/b.ext on Windows and ~/a/b.ext. Only SPACED matches spaced folders. */
+/** May this prose match be drawn as a link? Require another directory because single components after a leading slash like /2.5 or /s.t often represent prose. */
+const spanPath = (path: string): boolean => path.length >= 3 && !NETWORK.test(path) && (hasExtension(path) || folderShaped(path))
+  && !(path.startsWith('/') && !path.slice(1).includes('/'));
+
+/**
+ * A longer reading of the path at start: through folders with spaces, a file name with spaces, or a folder name ending in non-ASCII text.
+ * It is a guess, so the shorter path stays as the fallback and only what exists is linked.
+ */
+function longerPath(text: string, start: number, raw: string, path: string): string {
+  const sample = text.slice(start, start + 4096);
+  const eol = sample.search(/[\r\n]/);
+  const line = eol < 0 ? sample : sample.slice(0, eol);
+  let stem = raw;
+  let longer = '';
+  if (line[raw.length] === ' ') {
+    const next = raw.length + 1;
+    const spaced = line.includes('/', next) || line.includes('\\', next) ? SPACED.exec(line) : null;
+    const found = spaced ? cleanPath(spaced[0]) : '';
+    if (spaced && found.length > path.length && /\s/.test(found) && (hasExtension(found) || !hasExtension(path))
+      && !found.split(/[\\/]/).slice(0, -1).some(part => part.includes(' ') && part.split(' ').some(word => FILE_EXT.test(word.replace(LINE_TAIL, ''))))) {
+      longer = found;
+      stem = spaced[0];
+    }
+    // A sentence end closes the path, so words after it belong to the next sentence.
+    if (!hasExtension(longer || path) && !/[.:!?]$/.test(stem)) {
+      let end = stem.length;
+      for (let words = 0; words < NAME_WORDS; words += 1) {
+        const word = NAME_WORD.exec(line.slice(end));
+        if (!word) break;
+        end += word[0].length;
+        const named = trimTail(line.slice(0, end));
+        if (hasExtension(named) && (FILE_EXT.test(named) || BARE_EXT.test(named))) return named;
+      }
+    }
+  }
+  if (longer || hasExtension(path)) return longer;
+  const whole = trimWith(raw, null);
+  return whole.length > path.length ? whole : '';
+}
+
+/** Relative file paths such as src/a.ts outside the absolute paths already found. */
+function relativeSpans(text: string, taken: readonly PathSpan[]): PathSpan[] {
+  const spans: PathSpan[] = [];
+  let at = 0;
+  for (const match of text.matchAll(RELATIVE_WORD)) {
+    const start = match.index ?? 0;
+    const word = match[0].length > PATH_MAX ? undefined : RELATIVE_HEAD.exec(match[0])?.[0];
+    if (!word) continue;
+    while (at < taken.length && taken[at].end <= start) at += 1;
+    const path = trimTail(word);
+    if (!hasExtension(path) || !(FILE_EXT.test(path) || BARE_EXT.test(path)) || DOMAIN_HEAD.test(path) || path.includes('${') || /^[-$]/.test(path)) continue;
+    if (at < taken.length && taken[at].start < start + path.length) continue;
+    spans.push({ start, end: start + path.length, path });
+  }
+  return spans;
+}
+
+/**
+ * Absolute paths in prose include /a/b.ext on macOS and Linux, C:\a\b.ext or C:/a/b.ext on Windows and ~/a/b.ext.
+ * Relative paths count only with a known file extension.
+ */
 export function findReplyPaths(text: string): PathSpan[] {
   const spans: PathSpan[] = [];
   if (!text || text.length > 200_000) return spans;
   let covered = 0;
   for (const match of text.matchAll(ABSOLUTE)) {
     const start = match.index ?? 0;
-    if (start < covered) continue;
-    let path = trimTail(match[0]);
-    // If followed by a single space, check for a longer path through a spaced folder.
-    if (text[start + match[0].length] === ' ') {
-      const sample = text.slice(start, start + 4096);
-      const eol = sample.search(/[\r\n]/);
-      const line = eol < 0 ? sample : sample.slice(0, eol);
-      const next = match[0].length + 1;
-      const spaced = line.includes('/', next) || line.includes('\\', next) ? SPACED.exec(line) : null;
-      const longer = spaced ? trimTail(spaced[0]) : '';
-      if (longer.length > path.length && /\s/.test(longer) && hasExtension(longer)
-        && !longer.split(/[\\/]/).slice(0, -1).some(part => part.includes(' ') && part.split(' ').some(word => FILE_EXT.test(word.replace(LINE_TAIL, ''))))) path = longer;
-    }
-    if (!hasExtension(path) && !/\s/.test(path)) path = trimFolder(match[0]);
-    if (path.length < 3 || NETWORK.test(path) || !(hasExtension(path) || folderShaped(path))) continue;
-    // Require another directory because single components after a leading slash like /2.5 or /s.t often represent prose.
-    if (path.startsWith('/') && !path.slice(1).includes('/')) continue;
-    covered = start + path.length;
-    spans.push({ start, end: covered, path });
+    if (start < covered || match[0].length > PATH_MAX) continue;
+    const path = cleanPath(match[0]);
+    const long = longerPath(text, start, match[0], path);
+    const chosen = long && spanPath(long) ? long : path;
+    if (!spanPath(chosen)) continue;
+    covered = start + chosen.length;
+    spans.push({ start, end: covered, path: chosen, ...(chosen !== path && spanPath(path) ? { short: path } : {}) });
   }
-  return spans;
+  if (!text.includes('/') && !text.includes('\\')) return spans;
+  const relative = relativeSpans(text, spans);
+  return relative.length ? [...spans, ...relative].sort((a, b) => a.start - b.start) : spans;
 }
 
 /**
  * If the entire inline code span is a path, return its link path without trailing :line. Otherwise return null.
- * Allow relative paths like src/a.ts, docs\x.html or src/renderer and file names like NOTES.md. Only here accept paths with spaces in general.
+ * Allow relative paths like src/a.ts, docs\x.html or src/renderer, file names like NOTES.md and single words like README or docs.
+ * Only here accept paths with spaces in general. Nothing is drawn as a link until it is found.
  */
 export function replyPathOfCode(code: string): string | null {
   const text = code.trim();
@@ -116,13 +201,14 @@ export function replyPathOfCode(code: string): string | null {
   if (/[<>|*?"]/.test(path) || path.includes('${') || path.startsWith('-')) return null;
   const rooted = ROOTED.test(path);
   if (!rooted && DOMAIN_HEAD.test(path)) return null;
-  if (!rooted && !/[\\/]/.test(path)) {
-    if (/\s/.test(path) || !hasExtension(path) || !(FILE_EXT.test(path) || BARE_EXT.test(path))) return null;
+  const separated = /[\\/]/.test(path);
+  if (!rooted && !separated) {
+    if (!(hasExtension(path) && (FILE_EXT.test(path) || BARE_EXT.test(path))) && !BARE_NAME.test(path)) return null;
   } else if (!hasExtension(path) && !folderShaped(path)) return null;
   if (/\s/.test(path)) {
     const parts = path.split(/\s+/);
     // Exclude command lines like git add src/a.ts or node a.js --flag.
-    if (!rooted && !/[\\/]/.test(parts[0])) return null;
+    if (!rooted && separated && !/[\\/]/.test(parts[0])) return null;
     if (parts.slice(1).some(part => part.startsWith('-'))) return null;
   }
   return path;
@@ -137,10 +223,10 @@ export function replyPathOfHref(href: string): string | null {
   try { value = decodeURI(value); } catch { /* Keep undecodable targets unchanged. */ }
   if (!value || value.length > 4096 || /[\0\r\n]/.test(value)) return null;
   if (value.startsWith('#') || value.startsWith('?') || value.startsWith('//')) return null;
-  if (SCHEME.test(value) && !/^file:\/\//i.test(value)) return null;
   const cut = value.search(/[?#]/);
-  // Strip trailing :line from links as in inline code and prose.
+  // Strip trailing :line from links as in inline code and prose, before a.ts:12 can pass for a scheme.
   const path = (cut >= 0 ? value.slice(0, cut) : value).replace(LINE_TAIL, '');
+  if (SCHEME.test(path) && !/^file:\/\//i.test(path)) return null;
   if (NETWORK.test(path)) return null;
   // Keep only visible text for schemeless domain links like [Docs](docs.python.org).
   if (!ROOTED.test(path) && DOMAIN_HEAD.test(path)) return null;
@@ -189,6 +275,7 @@ export function appendWithReplyPaths(parent: Node, text: string, link: (path: st
     if (span.start > at) parent.appendChild(document.createTextNode(text.slice(at, span.start)));
     parent.appendChild(link(span.path, text.slice(span.start, span.end), true));
     at = span.end;
+    if (span.short) (parent.lastChild as HTMLElement).dataset.replyShort = span.short;
   }
   if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
 }

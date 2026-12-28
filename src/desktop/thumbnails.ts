@@ -35,7 +35,7 @@ const MAX_PIXELS = 4096 * 4096;
 
 interface ThumbnailDependencies {
   handle: IpcRegister['handle'];
-  callBackend(request: unknown, options?: { remote?: true; tempVisible?: true }): Promise<unknown>;
+  callBackend(request: unknown, options?: ThumbnailRemote): Promise<unknown>;
   isQuitting(): boolean;
   /** Isolated window for rasterizing SVGs in replies (svg-raster.ts). */
   raster: SvgRaster;
@@ -53,8 +53,8 @@ function svgBox(width: number, height: number, reply = false): { width: number; 
   return { width: rasterSide(width * scale), height: rasterSide(height * scale) };
 }
 
-/** Remote request marker. Only the gateway-provided origin can supply tempVisible. */
-type ThumbnailRemote = { remote?: true; tempVisible?: true };
+/** Remote request marker. Only the gateway-provided origin can supply tempVisible and insideOnly. */
+type ThumbnailRemote = { remote?: true; tempVisible?: true; insideOnly?: true };
 
 /** Yield the main process between costly synchronous image operations to keep input events flowing. */
 function breathe(): Promise<void> {
@@ -234,7 +234,8 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
   const thumbnail = async (target: unknown, remote: boolean | ThumbnailRemote = false): Promise<string | null> => {
     if (deps.isQuitting()) return null;
     const options: ThumbnailRemote | undefined = typeof remote === 'boolean' ? (remote ? { remote: true } : undefined) : remote;
-    const backendOptions = options?.remote ? { remote: true as const, ...(options.tempVisible ? { tempVisible: true as const } : {}) } : undefined;
+    const backendOptions = options?.remote ? { remote: true as const, ...(options.tempVisible ? { tempVisible: true as const } : {}),
+      ...(options.insideOnly ? { insideOnly: true as const } : {}) } : undefined;
     let source: ThumbnailSource | null;
     try { source = await deps.callBackend({ kind: 'thumbnail-source', target }, backendOptions) as ThumbnailSource | null; }
     catch { return null; }

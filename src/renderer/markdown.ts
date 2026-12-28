@@ -8,7 +8,7 @@ import { MCP_MENTION_SOURCE } from '../shared/mcp-mention.js';
 import { icon } from './icon-render.js';
 import { openContextMenu } from './context-menu.js';
 import { linkTargetOf, openLinkAnywhere } from './local-link.js';
-import { openableForms, replyLinkOf, watchReplyLinks, type ReplyLink } from './reply-link-check.js';
+import { blockedReason, openableForms, replyLinkOf, watchReplyLinks, type ReplyLink } from './reply-link-check.js';
 import { toast } from './modals.js';
 import { openListedSession } from './sidebar.js';
 import { openPreview, sourceBoth } from './panels.js';
@@ -64,8 +64,8 @@ renderer.html = token => escapeText(typeof token === 'string' ? token : String(t
 // Create answer file path links only on final render. Retain plain text during streaming.
 // Avoid nested anchors. Escape attributes with escAttr and delegate clicks through wireCodeCopy below.
 let linkDepth = 0;
-function pathAnchor(path: string, inner: string): string {
-  return `<a class="md-link md-path" href="#" draggable="false" data-reply-path="${escAttr(path)}" title="${escAttr(path)}">${inner}</a>`;
+function pathAnchor(path: string, inner: string, short?: string): string {
+  return `<a class="md-link md-path" href="#" draggable="false" data-reply-path="${escAttr(path)}"${short ? ` data-reply-short="${escAttr(short)}"` : ''} title="${escAttr(path)}">${inner}</a>`;
 }
 /** Visually hide directory prefixes while keeping them accessible. Requires already escaped HTML. */
 function hiddenDir(escapedDir: string): string {
@@ -105,7 +105,7 @@ renderer.text = function (this: Renderer, token) {
   let out = '';
   for (const span of spans) {
     const { dir, name } = splitPathLabel(text.slice(span.start, span.end));
-    out += escapeLoose(text.slice(at, span.start)) + pathAnchor(span.path, `${dir ? hiddenDir(escapeLoose(dir)) : ''}${escapeLoose(name)}`);
+    out += escapeLoose(text.slice(at, span.start)) + pathAnchor(span.path, `${dir ? hiddenDir(escapeLoose(dir)) : ''}${escapeLoose(name)}`, span.short);
     at = span.end;
   }
   return out + escapeLoose(text.slice(at));
@@ -574,7 +574,11 @@ export function replyPathOf(link: Element): ReplyLink | null {
 /** Open a confirmed path link. A written group lists its files to pick from. */
 export function openReplyLink(link: HTMLElement): void {
   const found = replyPathOf(link);
-  if (!found) return;
+  if (!found) {
+    const reason = blockedReason(link);
+    if (reason) toast(reason);
+    return;
+  }
   const open = (path: string) => openReplyPath(path, link, found.sessionId, found.turnId, found.delegationId);
   const forms = openableForms(link);
   if (forms.length > 1) openContextMenu([forms.map(path => ({ label: path, run: () => open(path) }))], link);

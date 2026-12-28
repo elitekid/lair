@@ -165,6 +165,8 @@ export interface FileTab {
   outside?: boolean;
   /** The file is gone and only its folder is listed, so file actions are not offered. */
   gone?: boolean;
+  /** Playback position of a video in seconds, kept while the tab is open. */
+  mediaAt?: number;
   /** File size in bytes for the information popover. Exclude from saved tab state. */
   size?: number;
   /** HTML canvas URL and internet access last only while the tab remains open. */
@@ -237,7 +239,7 @@ export function targetKey(target: FileTarget): string {
   if ('attachmentId' in target) return `a:${target.sessionId}:${target.attachmentId}`;
   if ('generatedPath' in target) return `g:${target.sessionId}:${target.turnId}:${target.generatedPath}`;
   if ('replyImage' in target) return `i:${target.sessionId}:${target.turnId}:${target.replyImage}`;
-  if ('replyPath' in target) return `p:${target.sessionId}:${target.turnId}:${target.delegationId ? `${target.delegationId}:` : ''}${target.replyPath}`;
+  if ('replyPath' in target) return `p:${target.sessionId}:${target.turnId}:${target.delegationId ? `${target.delegationId}:` : ''}${target.replyPath}${target.entries ? `\u001f${target.entries.join('/')}` : ''}`;
   return `r:${target.sessionId}:${target.turnId}:${target.resultPath}`;
 }
 
@@ -1313,7 +1315,7 @@ export async function openPreview(target: FileTarget, opener: HTMLElement, conte
   if (app.panel !== 'file' || preview.active < 0) { preview.tabs = []; preview.textReturn = undefined; preview.title = ''; }
   const key = targetKey(target);
   let index = preview.tabs.findIndex(tab => tab.key === key);
-  const guess = 'workspacePath' in target ? basename(target.workspacePath) : 'resultPath' in target ? basename(target.resultPath) : 'generatedPath' in target ? basename(target.generatedPath) : 'replyPath' in target ? basename(target.replyPath) : fpText('filePreview.title');
+  const guess = 'workspacePath' in target ? basename(target.workspacePath) : 'resultPath' in target ? basename(target.resultPath) : 'generatedPath' in target ? basename(target.generatedPath) : 'replyPath' in target ? basename(target.entries?.at(-1) ?? target.replyPath) : fpText('filePreview.title');
   // Reset evidence positions on every tab reopen. Clear previous positions when none is supplied.
   if (index >= 0) { const { focus: _old, ...rest } = preview.tabs[index]; preview.tabs[index] = { ...rest, target, context, ...(focus ? { focus } : {}) }; }
   else index = preview.tabs.push({ key, target, context, name: guess, ...(focus ? { focus } : {}) }) - 1;
@@ -1835,38 +1837,43 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
       content.append(image);
     } else if (file.kind === 'video') {
       // Show video controls using the library preview route. Never autoplay.
-      const url = await window.lair.fileMedia(target).catch(() => null);
+      let mediaFailure: unknown;
+      const url = await window.lair.fileMedia(target).catch((reason: unknown) => { mediaFailure = reason; return null; });
       if (!stillCurrent()) return { state: 'stale' };
-      if (!url) content.append(node('p', 'lair-preview-notice', fpText('filePreview.videoFailed')));
-      else {
+      if (!url) {
+        content.append(node('p', 'lair-preview-notice', fpText('filePreview.videoFailed')));
+        return { state: 'failed', reason: mediaFailure ?? new Error(fpText('filePreview.videoFailed')) };
+      } else {
         const video = node('video', 'lair-preview-video');
         video.controls = true;
         video.preload = 'metadata';
         video.playsInline = true;
-        // Explain unsupported formats in place of a black box.
-        video.addEventListener('error', () => {
-          if (stillCurrent() && video.isConnected) video.replaceWith(node('p', 'lair-preview-notice', fpText('filePreview.videoUnsupported')));
+        // Return to where playback was when this tab is opened again. It stays paused.
+        const resume = tab.mediaAt;
+        if (resume) video.addEventListener('loadedmetadata', () => { video.currentTime = resume; }, { once: true });
+        video.addEventListener('timeupdate', () => {
+          if (video.isConnected && video.hasAttribute('src')) tab.mediaAt = video.ended ? 0 : video.currentTime;
         });
+        video.addEventListener('error', () => { void explainMediaError(video, target, stillCurrent, 'filePreview.videoUnsupported', 'filePreview.videoFailed'); });
         video.src = url;
         content.append(video);
       }
     } else if (file.kind === 'audio') {
       // Center a large audio icon, name and controls vertically. Never autoplay.
-      const url = await window.lair.fileMedia(target).catch(() => null);
+      let mediaFailure: unknown;
+      const url = await window.lair.fileMedia(target).catch((reason: unknown) => { mediaFailure = reason; return null; });
       if (!stillCurrent()) return { state: 'stale' };
-      if (!url) content.append(node('p', 'lair-preview-notice', fpText('filePreview.audioFailed')));
-      else {
+      if (!url) {
+        content.append(node('p', 'lair-preview-notice', fpText('filePreview.audioFailed')));
+        return { state: 'failed', reason: mediaFailure ?? new Error(fpText('filePreview.audioFailed')) };
+      } else {
         const box = node('div', 'lair-preview-audio');
         const cover = node('div', 'lair-preview-audio-icon');
         cover.innerHTML = icon('file-audio', 56);
         const audio = node('audio', 'lair-preview-audio-player');
         audio.controls = true;
         audio.preload = 'metadata';
-        audio.addEventListener('error', () => {
-          if (!stillCurrent() || !audio.isConnected) return;
-          releaseMedia(audio);
-          audio.replaceWith(node('p', 'lair-preview-notice', fpText('filePreview.audioUnsupported')));
-        });
+        audio.addEventListener('error', () => { void explainMediaError(audio, target, stillCurrent, 'filePreview.audioUnsupported', 'filePreview.audioFailed'); });
         audio.src = url;
         box.append(cover, node('div', 'lair-preview-audio-name', file.name), audio);
         content.append(box);
@@ -1893,9 +1900,18 @@ async function loadFile(tab: FileTab, slot: { ticket: number }): Promise<FileLoa
       // Report opening failure when guidance was rendered for an unreadable document.
       if (failure !== undefined) return stillCurrent() ? { state: 'failed', reason: failure } : { state: 'stale' };
     } else if (file.folderEntries) {
-      // The notice above says the file is gone. List what is left of its folder.
+      // A folder link lists the written folder, whose items open. A removed file only gets the names left near it.
+      const folder = file.folderOpens && 'replyPath' in target ? target : undefined;
       const list = node('ul', 'lair-preview-folder');
-      for (const name of file.folderEntries) list.append(node('li', '', name));
+      for (const name of file.folderEntries) {
+        if (!folder) { list.append(node('li', '', name)); continue; }
+        const open = node('button', 'lair-preview-entry', name);
+        open.type = 'button';
+        open.addEventListener('click', () => { void openPreview({ ...folder, entries: [...folder.entries ?? [], name.replace(/\/$/, '')] }, open, context); });
+        const item = node('li');
+        item.append(open);
+        list.append(item);
+      }
       content.append(list);
     } else {
       content.append(node('p', 'lair-preview-notice', fpText('filePreview.unsupported')));
@@ -2143,6 +2159,20 @@ function mdChangesHint(path: string | undefined, session: { temporary?: true; wo
     if (worktree && rel && !relativeUnder(worktree.dir, path)) hint.worktree = { dir: worktree.dir, rel };
   }
   return hint.temporary || hint.worktree ? hint : undefined;
+}
+
+/**
+ * Put a notice in place of a player that failed. A dropped connection or a missing file reports the same error as an unknown format,
+ * so ask for the address again: only a file that still opens is called unsupported.
+ */
+async function explainMediaError(media: HTMLMediaElement, target: FileTarget, stillCurrent: () => boolean,
+  unsupported: 'filePreview.videoUnsupported' | 'filePreview.audioUnsupported', failed: 'filePreview.videoFailed' | 'filePreview.audioFailed') {
+  if (!stillCurrent() || !media.isConnected || !media.hasAttribute('src')) return;
+  const interrupted = media.error?.code === MediaError.MEDIA_ERR_NETWORK;
+  const opens = !interrupted && await window.lair.fileMedia(target).catch(() => null);
+  if (!stillCurrent() || !media.isConnected) return;
+  releaseMedia(media);
+  media.replaceWith(node('p', 'lair-preview-notice', fpText(opens ? unsupported : failed)));
 }
 
 /** Stop media, detach URLs and reload to interrupt pending reads. */

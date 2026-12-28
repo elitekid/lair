@@ -23,7 +23,7 @@ export interface RemoteMediaDeps {
   /** File target from this host's ID table or undefined if unknown. */
   target(token: string): unknown;
   /** Fetch file bytes over this host's connection. Return null if disconnected. */
-  fetchFile(target: unknown, range: string | null, ifRange?: string): Promise<IncomingMessage> | null;
+  fetchFile(target: unknown, range: string | null, ifRange: string | undefined, signal: AbortSignal): Promise<IncomingMessage> | null;
 }
 
 /**
@@ -37,7 +37,7 @@ export function createRemoteMediaHandler(deps: RemoteMediaDeps): (request: Reque
     try { const url = new URL(request.url); token = url.hostname === 'v' ? url.pathname.slice(1) : ''; } catch { return fail(404); }
     const target = token ? deps.target(token) : undefined;
     if (target === undefined) return fail(404);
-    const pending = deps.fetchFile(target, request.headers.get('range'), request.headers.get('if-range') ?? undefined);
+    const pending = deps.fetchFile(target, request.headers.get('range'), request.headers.get('if-range') ?? undefined, request.signal);
     if (!pending) return fail(503);
     try {
       const upstream = await pending;

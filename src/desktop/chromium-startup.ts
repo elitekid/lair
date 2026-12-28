@@ -9,6 +9,9 @@ export function applyChromiumStartup(): void {
   // causing initial load timeouts for hidden new tabs and capture pickers. Keep renderers at foreground priority.
   // This also disables background memory cleanup. backgroundThrottling: false cannot protect tabs that have never been visible.
   if (process.platform === 'win32') app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  // Suspected cause of the whole window flashing black while a video plays on some Windows computers: the video hardware overlay
+  // (Chromium issue 40281472). Compose video with the page instead. Not confirmed on an affected computer.
+  if (process.platform === 'win32') app.commandLine.appendSwitch('disable_direct_composition_video_overlays');
   // Before app readiness set the reverse-domain ID matching the installed .desktop filename for GNOME's Wayland global shortcut portal.
   if (process.platform === 'linux') app.setDesktopName(DESKTOP_FILE);
 }

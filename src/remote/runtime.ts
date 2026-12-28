@@ -3921,8 +3921,10 @@ const FILE_TYPES: Record<string, string> = {
 
 function contentType(name: string, media: string | null): string {
   const known = FILE_TYPES[extname(name).slice(1).toLowerCase()];
-  if (known) return known;
-  return media === 'pdf' ? 'application/pdf' : media === 'video' ? 'video/mp4' : media === 'audio' ? 'audio/mpeg' : 'application/octet-stream';
+  // media comes from the file header. An extension of another family does not override it.
+  const fallback = media === 'pdf' ? 'application/pdf' : media === 'video' ? 'video/mp4' : media === 'audio' ? 'audio/mpeg' : undefined;
+  if (known && (!fallback || known.split('/')[0] === fallback.split('/')[0] && (media !== 'pdf' || known === fallback))) return known;
+  return fallback ?? 'application/octet-stream';
 }
 
 /** headers adds or overrides 200/206 headers such as web canvas isolation. cache sets Cache-Control for versioned board videos only and defaults to no-store. */

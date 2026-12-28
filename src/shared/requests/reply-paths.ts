@@ -1,5 +1,7 @@
 // Path links in replies are drawn as links only after the backend confirms that a click opens something.
 
+import type { WireText } from '../i18n/wire';
+
 /** Links checked by one request. The screen splits longer lists. */
 export const REPLY_PATH_CHECK_MAX = 100;
 
@@ -14,4 +16,5 @@ export type ReplyPathRequest =
 /** true: opens one file. 'folder': opens a folder listing. A list: a written group such as docs/{ko,en}.md, one path per file found. false: nothing to open. */
 export type ReplyPathState = boolean | 'folder' | string[];
 
-export interface ReplyPathsChecked { states: ReplyPathState[] }
+/** reasons follows states and says why a path does not open. Absent on hosts from before it. */
+export interface ReplyPathsChecked { states: ReplyPathState[]; reasons?: (WireText | null)[] }

@@ -4,10 +4,10 @@ import { wire, WireError, wireOf } from '../shared/i18n/wire';
 import type { Attachment, FileInfo, FilePreview, Session, ThumbnailSource, Turn } from '../shared/contracts';
 import { noFolderPath } from './no-folder';
 import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNative, targetResultAbsoluteNative, targetMediaNative } from './checkpoint-native';
-import { outputFolderPath } from './output-folder';
+import { outputFolderPath, ownOutputFolder } from './output-folder';
 import { samePath, withinPath } from './path-compare';
-import { followOutputLink, replyImageElsewhere, replyPathAbsolute, replyPathGate, replyPathRoots } from './reply-paths';
-import { folderPreview, locateCache, locateReplyPath, missingFilePreview, openableFolder, pathExists, throughFolderLinks, type LocateCache } from './reply-locate';
+import { entersOtherOutput, followOutputLink, replyImageElsewhere, replyPathAbsolute, replyPathGate, replyPathRoots } from './reply-paths';
+import { folderEntry, folderPreview, locateCache, locateReplyPath, missingFilePreview, openableFolder, pathExists, throughFolderLinks, type LocateCache } from './reply-locate';
 import { identifier } from './requests/common';
 import type { KeptFiles } from './store';
 import { generatedImagesRoot, resolveReplyImage, systemTopLink, type FileAccess } from './files';
@@ -197,14 +197,23 @@ async function replyPathTarget(deps: FileTargetDeps, value: unknown, { route, se
     { key: session.id, texts: () => mentionTurns(session.turns)
       .flatMap(other => [other.reply, other.prompt, ...(other.resultFiles ?? []).map(file => file.path)]) },
   ] }, cache);
-  if (abs === null) throw new WireError(wire('wireExtra.files.openCheckFile'));
+  if (abs === null) throw new WireError(wire('wireExtra.files.replyPathAmbiguous'), '같은 이름의 파일이 여러 곳에 있어 하나로 정하지 못했어.');
   if (!await pathExists(cache, abs)) throw new WireError(wire('wireExtra.files.replyPathMissing', { path: abs }), `답에 적힌 파일을 찾지 못했어: ${abs}`, 'file-missing');
   // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level and a moved output folder.
   // Linked folders above the file are followed to their real location. A link at the file itself is rejected when opening.
   const opened = openablePath(deps, abs);
   const path = await throughFolderLinks(opened, deps.dataDir());
   if (path !== opened && gate.foreign?.(path)) throw new WireError(wire('wireExtra.files.replyPathOtherChat'), '다른 대화의 결과 파일이라 열지 않았어. 답에 전체 경로가 적힌 링크만 열 수 있어.');
-  return { sessionId: session.id, file: { path }, bytes: true };
+  const { entries, insideOnly } = value as { entries?: unknown; insideOnly?: unknown };
+  if (entries === undefined) return { sessionId: session.id, file: { path }, bytes: true };
+  // A caller limited to the workspace gets one answer for every item of an outside folder, so names there cannot be probed.
+  if (insideOnly === true && outsideFolder(deps, path)) throw new WireError(wire('wireRemote.refuse.outsideFilesOff'), '원격에서 작업 폴더 밖 파일 보기가 꺼져 있어.');
+  // An item picked from the listing of the written folder. The file checks that follow judge it like any other reply path.
+  const inner = await folderEntry(path, entries, deps.dataDir());
+  if (entersOtherOutput(path, inner, ownOutputFolder(session, turn?.execution?.outputFolder))) {
+    throw new WireError(wire('wireExtra.files.replyPathOtherChat'), '다른 대화의 결과 파일이라 열지 않았어. 답에 전체 경로가 적힌 링크만 열 수 있어.');
+  }
+  return { sessionId: session.id, file: { path: inner }, bytes: true };
 }
 
 /**

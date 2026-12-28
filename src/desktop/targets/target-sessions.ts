@@ -119,7 +119,7 @@ export function createTargetSessions(deps: TargetSessionsDeps) {
     const connection = () => deps.connections.get(hostId);
     ses.protocol.handle('lair-media', createRemoteMediaHandler({
       target: token => deps.mediaTarget?.(hostId, token),
-      fetchFile: (target, range, ifRange) => connection()?.fetchFile(target, range, ifRange) ?? null,
+      fetchFile: (target, range, ifRange, signal) => connection()?.fetchFile(target, range, ifRange, signal) ?? null,
     }));
     ses.protocol.handle('lair-canvas', createGuestCanvasHandler({
       fetch: (canvasId, pathname, range) => {
