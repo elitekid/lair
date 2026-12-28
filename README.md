@@ -24,7 +24,7 @@ The app UI is available in English and Korean.
 
 ## Built with Pruv
 
-Conversation storage, document reading, process management and other core parts of Lair (about 84,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code, and the compiler proves that it keeps its contracts.
+Conversation storage, document reading, process management and other core parts of Lair (about 84,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code. The compiler proves that array accesses stay in bounds, that integer arithmetic does not overflow, and that functions with written contracts (still a minority) keep them. The Rust functions that this code declares as trusted, for libraries and the operating system, are not proved.
 
 Pruv on GitHub: https://github.com/pruv-lang/pruv · [Language spec](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 
@@ -78,11 +78,16 @@ npx electron . --data-dir="$(pwd)/.local/dev-data"
 
 Always pass `--data-dir` while developing so that a development run never touches the data of an installed Lair.
 
-Type check:
+Type check and tests (run the build first):
 
 ```sh
 npm run check
+npm run check:structure
+npm run test:char
+npm run test:app-flow
 ```
+
+`test:char` runs the backend scenarios with stand-in engines. `test:app-flow` starts the app with temporary data and checks startup, saving and restart. If Claude Code is installed and signed in, it also sends one real model request (Haiku). Otherwise that step is skipped and the command exits with code 3. On Linux without a display, run it with `xvfb-run -a npm run test:app-flow`.
 
 Platforms: macOS, Windows and Linux. Builds you make yourself are unsigned and are not official Lair builds.
 

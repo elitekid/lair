@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.4.0, documents 0.2.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = '7fb03825913606c1ff6713f99a0714eb7d2e4bfe';
+const PRUV_PIN = 'b8fa59f1eedb854ae049ba22baf2a3c371d2d256';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -80,7 +80,7 @@ export async function buildNative(out, modules, cross) {
   }
   if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
-    if (digest !== '685d4ae1a5b53127e2439a3348ac68fd8bfdbbd34989a69b6280fec7de3b5f99') {
+    if (digest !== '590855b3881f13858a354f1de049937fd6d656d005ce847ad153db58dd7287f0') {
       throw new Error(`engineimport 0.4.0 소스 지문이 달라: ${digest}`);
     }
   }
@@ -321,10 +321,10 @@ bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/engineimport/adapter/Cargo.toml'];
 const bridgeDigests = {
-  'agent-tools': 'ec4db3d4b114a11ce3056f079b97e5652bcf9082776de2a9e5ffd8e5eef7ec27',
-  assets: '43f05efc78bb72c598ddcd2ba2fca2a1e48c18d969d37ebeb73465daf2f7796e',
-  checkpoints: 'bc019409ca562e76e6fa8e15c847ed2af0fc3a8c3af5f196d3c88986959446a1',
-  ocr: '688afd7cd2d54f503f6e1cf29daed5f8f7cc6b714526d39d26912c31c02c4e9b',
+  'agent-tools': 'dcf8694af0a61eb00df9d9ec377c94e93a4eb81da653112f3df7e29003a9e8cf',
+  assets: '2157d16d61c84f42c8ca5ed5dd1db5839a36630fb902a7803a658699939a914f',
+  checkpoints: '1804e7e0985236ccc9deac40dc5b4903b032c3f83bf5026ce408b5b5da22ad78',
+  ocr: '4a5c8132d02150195d781be205633afa94bb8b549a65a72b00cc2aa17e2514e2',
 };
 
 // Point Cargo path dependencies (native/<module>/pruv/...) at the pinned Pruv sources. Windows junctions require no administrator privileges.
@@ -389,7 +389,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== '419c50a859cc87c06572970516b207091f9e3cb5a85561e02fa81c7136de0042') {
+  if (digest !== 'e5fe478cda1f454da509d54c2848a67b1ce18f60ee255bc8344afc9c88b9cc4f') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);

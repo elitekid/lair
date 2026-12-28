@@ -24,7 +24,7 @@ Lair는 Codex, Claude Code, Grok, Antigravity처럼 컴퓨터에 설치해 둔 A
 
 ## Pruv로 만듭니다
 
-대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 84,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 쓰고, 그 코드가 계약을 지키는지는 컴파일러가 증명합니다.
+대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 84,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 씁니다. 컴파일러가 배열 접근이 범위를 벗어나지 않는지, 정수 계산이 넘치지 않는지, 약속(계약)을 적어 둔 함수(아직 일부)가 그 약속을 지키는지 증명합니다. 라이브러리·운영체제를 부르려고 trusted 로 선언한 Rust 함수는 증명 대상이 아닙니다.
 
 Pruv GitHub: https://github.com/pruv-lang/pruv · [언어 명세](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 
@@ -78,11 +78,16 @@ npx electron . --data-dir="$(pwd)/.local/dev-data"
 
 개발할 때는 항상 `--data-dir`를 넘겨, 개발 실행이 설치된 Lair의 데이터를 건드리지 않게 합니다.
 
-타입 검사:
+타입 검사와 시험(빌드를 먼저 합니다):
 
 ```sh
 npm run check
+npm run check:structure
+npm run test:char
+npm run test:app-flow
 ```
+
+`test:char`는 가짜 엔진으로 백엔드 시나리오를 돌립니다. `test:app-flow`는 임시 데이터로 앱을 띄워 시작·저장·재시작을 확인합니다. Claude Code가 설치·로그인돼 있으면 실제 모델 요청(Haiku)도 한 번 보내고, 아니면 그 단계를 건너뛰고 종료 코드 3으로 끝납니다. 화면이 없는 Linux에서는 `xvfb-run -a npm run test:app-flow`로 돌립니다.
 
 플랫폼: macOS, Windows, Linux. 직접 빌드한 결과물은 서명되지 않으며 공식 Lair 빌드가 아닙니다.
 

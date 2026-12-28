@@ -330,9 +330,13 @@ pub fn safe_name(name: str) -> String ! alloc {
   return lossy(subview(prefixed,0,save_end(prefixed)));
 }
 
+// Contract vocabulary only: both paths have a form and it is the same one.
+pub pred fn one_form(a: str, b: str, platform: i64) -> bool {
+  return is_some(path_form(a,platform)) && is_some(path_form(b,platform))
+    && string_eq(some_val(path_form(a,platform)),some_val(path_form(b,platform)));
+}
+
 // Necessary conditions for allowing a save, not sufficient ones.
-// Not stated yet: on Windows that path, normalized and joined name the same place (windows_form allocates, so a
-// contract cannot call it).
 pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc
   ensures result ==> absolute_path(path,platform)
   ensures result ==> forall i in 0..len(path): path[i] != 0
@@ -345,6 +349,9 @@ pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit
   // On macOS the three spellings are identical or have one NFC form.
   ensures result && platform == 1 ==> (string_eq(path,normalized) || mac_forms_equal(path,normalized))
     && (string_eq(path,joined) || mac_forms_equal(path,joined))
+  // On every system the three spellings are identical or have one form, as path_form gives it.
+  ensures result ==> (platform != 2 && string_eq(path,normalized)) || one_form(path,normalized,platform)
+  ensures result ==> (platform != 2 && string_eq(path,joined)) || one_form(path,joined,platform)
 {
   if !target_absolute(path,platform) || too_long(path,limit) || !target_clean(path) || !save_name_valid(name) { return false; }
   // On Windows, windows_form can reject even identical path strings.
@@ -360,6 +367,8 @@ pub fn image_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && result == 0
     ==> under_text(root,path,false)
   ensures platform == 1 && mac_plain(root) && mac_plain(path) && result == 0 ==> mac_under(root,path)
+  // On Windows equal keys pass too: only equal forms are answered 2 before the keys are compared.
+  ensures platform == 2 && win_keys(root,path) && result == 0 ==> win_inside(root,path,true)
 {
   if compare_paths(root,path,platform) == 0 { return 2; }
   if within_path(root,path,true,platform) { return 0; }
@@ -412,8 +421,8 @@ fn dot_free(path: str, win: bool) -> bool
 
 // Only judges; the restore itself happens in the caller. True means: the backup is named "file-" and digits, and the
 // path has an absolute form with no "." or ".." part. Being under root is stated for paths that are already plain
-// (on macOS their NFC forms) and not on Windows. Otherwise it rests on how the path is resolved (see inside_key).
-// Links are not examined.
+// (on macOS their NFC forms), and on Windows by the keys of paths that name their drive or server. Otherwise it
+// rests on how the path is resolved (see inside_key). Links are not examined.
 pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc
   ensures result ==> 6 <= len(backup) && len(backup) <= 14 && eq_range(backup,0,"file-",0,5)
   ensures result ==> forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57
@@ -423,6 +432,11 @@ pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> boo
   ensures platform != 1 && platform != 2 && posix_plain(root) && posix_plain(path) && under_text(root,path,false)
     && backup_name(backup) ==> result
   ensures platform == 1 && mac_plain(root) && mac_plain(path) && result ==> mac_under(root,path)
+  // On Windows the restored path is strictly under the root by their keys, and an absolute path under it with no
+  // "." or ".." part is not turned away.
+  ensures platform == 2 && win_keys(root,path) && result ==> win_inside(root,path,false)
+  ensures platform == 2 && win_keys(root,path) && win_inside(root,path,false) && backup_name(backup)
+    && absolute_path(path,platform) && no_dot_parts(path,true) ==> result
 {
   if len(backup) < 6 || len(backup) > 14 || !backup.starts_with("file-") { return false; }
   for i in 5..len(backup)
