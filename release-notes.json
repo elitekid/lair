@@ -85,6 +85,11 @@
         "kind": "fixed",
         "ko": "Git에 커밋된 파일이 아주 많은 폴더에서 시작하는 쓰기 위임이, 시작 폴더가 작업 사본에 없다며 잘못 거절되던 문제를 고쳤습니다.",
         "en": "A write delegation starting in a folder with a very large number of committed files is no longer wrongly refused as missing from the worker copy."
+      },
+      {
+        "kind": "fixed",
+        "ko": "엔진 실행 경로 설정 파일을 읽지 못한 상태에서 경로를 저장해도 다른 엔진의 경로가 지워지지 않습니다. 이때는 저장하지 않고 파일을 그대로 둡니다.",
+        "en": "Saving an engine path no longer erases the other engines' paths when the settings file could not be read. In that case nothing is saved and the file is left as is."
       }
     ]
   },

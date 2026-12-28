@@ -15,6 +15,8 @@ interface StoredFile {
 
 let directory: string | undefined;
 let paths: Partial<Record<EngineId, string>> = {};
+/** The saved file exists but was not read in full, so writing would drop what it holds. */
+let blocked = false;
 /** Serialize writes across engines to prevent concurrent writes to the shared temporary and destination files. */
 let writeTail: Promise<void> = Promise.resolve();
 const locks = new Map<EngineId, Promise<unknown>>();
@@ -23,10 +25,12 @@ export function usableEnginePath(value: unknown): value is string {
   return typeof value === 'string' && !processes().engineProbe('path', '', value, '', false, '').reason;
 }
 
-/** Load once at startup. Use automatic discovery if missing, corrupt or from a different platform or home. */
+/** Load once at startup. Use automatic discovery if missing, unreadable or from a different platform or home. An unreadable file is not replaced. */
 export function initEnginePaths(dataDirectory: string): void {
   directory = dataDirectory;
-  const entries = processes().enginePathsRead(dataDirectory, process.platform, homedir(), ENGINE_IDS);
+  const read = processes().enginePathsRead(dataDirectory, process.platform, homedir(), ENGINE_IDS);
+  blocked = read.blocked;
+  const { entries } = read;
   paths = {};
   for (let i = 0; i < entries.length; i += 2) paths[entries[i] as EngineId] = entries[i + 1];
 }
@@ -53,6 +57,7 @@ function writeCause(error: unknown): string {
 
 async function persist(): Promise<void> {
   if (!directory) throw new EnginePathWriteError('data folder is not set');
+  if (blocked) throw new EnginePathWriteError('engine-paths.json could not be read. Fix or move it, then restart Lair');
   const body: StoredFile = { version: 1, platform: process.platform, home: homedir(), paths };
   try {
     const result = await processes().enginePathsWrite(directory, `${JSON.stringify(body, null, 2)}\n`);

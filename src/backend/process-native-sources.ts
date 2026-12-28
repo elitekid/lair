@@ -36,7 +36,7 @@ export interface SourcesNative {
     channel: string, platform: string, arch: string, home: string, config: string): LatestPlan;
   latestRead(reader: string, text: string): string;
   versionOrder(first: string, second: string): -1 | 0 | 1 | 2;
-  enginePathsRead(directory: string, platform: string, home: string, ids: readonly EngineId[]): string[];
+  enginePathsRead(directory: string, platform: string, home: string, ids: readonly EngineId[]): { blocked: boolean; entries: string[] };
   enginePathsWrite(directory: string, body: string): Promise<PathFailure>;
   engineProbe(stage: 'path' | 'file' | 'selection' | 'output', engine: string, chosen: string,
     value: string, success: boolean, minimum: string): ProbeReply;
