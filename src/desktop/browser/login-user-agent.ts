@@ -20,6 +20,12 @@ export function nameInUserAgent(plain: string, version: string): string {
   return plain.replace(' Chrome/', ` Lair/${version} Chrome/`);
 }
 
+// Chromium derives platformVersion on Windows from the system in a way Node cannot repeat, so the first secure page tells it.
+// An isolated world keeps the page from answering in its place.
+let windowsVersion = '';
+const WINDOWS_VERSION = "navigator.userAgentData?.getHighEntropyValues(['platformVersion']).then(data => data.platformVersion)";
+const ISOLATED_WORLD = 1107;
+
 const agents = new WeakMap<Session, LoginUserAgent>();
 /** session-runtime.ts sets the values. They stay for pages that outlive its handlers, e.g. a task tab. */
 export function setLoginUserAgent(ses: Session, agent: LoginUserAgent): void {
@@ -63,7 +69,8 @@ export function followLoginUserAgent(contents: WebContents, opened: boolean): vo
   const cover = (agent: LoginUserAgent, value: string | null): void => {
     if (!contents.debugger.isAttached()) return;
     covered = value;
-    contents.debugger.sendCommand('Emulation.setUserAgentOverride', value ? { userAgent: value, userAgentMetadata: agent.metadata } : { userAgent: '' })
+    const metadata = windowsVersion ? { ...agent.metadata, platformVersion: windowsVersion } : agent.metadata;
+    contents.debugger.sendCommand('Emulation.setUserAgentOverride', value ? { userAgent: value, userAgentMetadata: metadata } : { userAgent: '' })
       .catch(() => undefined);
   };
   /** Bring the page value to an address with the debugger, leaving the tab value alone. A window.open page never has a tab value. */
@@ -74,6 +81,11 @@ export function followLoginUserAgent(contents: WebContents, opened: boolean): vo
     cover(agent, login === named ? null : login ? agent.named : agent.plain);
   };
   contents.debugger.on('detach', () => { covered = null; });
+  if (process.platform === 'win32') contents.on('did-finish-load', () => {
+    if (windowsVersion || covered !== null) return;
+    contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: WINDOWS_VERSION }])
+      .then(version => { if (typeof version === 'string') windowsVersion = version; }).catch(() => undefined);
+  });
   contents.on('did-start-navigation', details => {
     if (!details.isMainFrame || details.isSameDocument) return;
     const agent = agents.get(contents.session);
@@ -85,6 +97,7 @@ export function followLoginUserAgent(contents: WebContents, opened: boolean): vo
     if (covered !== null) cover(agent, null);
   });
   // Until the next navigation starts, a redirect that changes sides is covered by the debugger.
+  // Chromium holds the command until the new document commits, so that document's earliest script can still read the old value.
   contents.on('will-redirect', details => {
     const agent = agents.get(contents.session);
     if (agent && details.isMainFrame) match(agent, details.url);
