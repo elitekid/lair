@@ -35,6 +35,16 @@
         "kind": "improved",
         "ko": "'옮겨 오기'에서 다른 AI 도구의 작업 기록을 더 빨리 훑고 메모리를 덜 씁니다.",
         "en": "Bringing work over from other AI tools now scans their history faster and uses less memory."
+      },
+      {
+        "kind": "fixed",
+        "ko": "내보내기 중에 앱을 끝내도 남은 복사가 끝나길 기다리지 않고 바로 종료합니다.",
+        "en": "Quitting during an export no longer waits for the rest of the copy."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows 에서도 macOS·Linux 처럼, 내보낼 첨부·보드 그림·테마 파일이 링크이면 가리키는 파일을 담지 않고 내보내기를 멈춥니다.",
+        "en": "Windows now matches macOS and Linux: export stops when an attachment, board picture or theme file is a link, instead of copying the file it points to."
       }
     ]
   },

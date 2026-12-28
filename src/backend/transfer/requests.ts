@@ -7,6 +7,7 @@ import type { TransferApplyResult, TransferChanges, TransferChoice, TransferPrev
 import type { AppRequestHandlers } from '../requests/types';
 import type { LocalKind } from '../store-transfer';
 import { directory, exportFolderPackage, exportPackage, exportSkillsPackage, isLegacyThemeTransfer, MAX_BYTES, openPackage, packagePath, safeId } from './package';
+import { ExportStop } from './native';
 import { applyFolder, planFolder, restoreFolderFile, type FolderUndoRecord } from './folder';
 import { applyMcp, collectMcp, previewMcp, type TransferMcpDeps } from './mcp';
 import { previewFolderPackage, previewPackage, previewSkillsPackage, type TransferStore } from './preview';
@@ -322,14 +323,14 @@ export function createTransferRequests(store: TransferStore, language: () => str
       throw transferError(language());
     }
   }
-  // Track folder package cancellation by exportId → AbortController. Remove in finally on success or failure.
-  const exporting = new Map<string, AbortController>();
+  // Track folder package cancellation by exportId. Remove in finally on success or failure.
+  const exporting = new Map<string, ExportStop>();
   const exportFolder = async (selection: Extract<TransferSelection, { kind: 'folder' }>) => {
     const id = selection.exportId;
-    const controller = new AbortController();
-    if (id) exporting.set(id, controller);
-    try { return await exportFolderPackage(store, selection, workRoot(), controller.signal); }
-    finally { if (id && exporting.get(id) === controller) exporting.delete(id); }
+    const stop = new ExportStop();
+    if (id) exporting.set(id, stop);
+    try { return await exportFolderPackage(store, selection, workRoot(), stop); }
+    finally { if (id && exporting.get(id) === stop) exporting.delete(id); }
   };
   return {
     // Run reads outside guard because it deletes old undo records.

@@ -1,6 +1,6 @@
 import { THEME_PACKAGE } from '../../shared/theme-catalog';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync } from 'node:fs';
 import { link, lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { hostname } from 'node:os';
@@ -10,10 +10,11 @@ import type { TransferManifest, TransferMcpServer, TransferPaneSet, TransferSess
 import { TRANSFER_PACKAGE_MAX_BYTES as MAX_BYTES, TRANSFER_PACKAGE_VERSION } from '../../shared/requests/transfer';
 import { BOARD_FILE_VARIANTS } from '../../shared/board-video';
 import type { SessionStore } from '../store';
-import { FolderTooLargeError, scanFolder, validateFolder, writeFolderBlobs } from './folder';
+import { validateFolder, writeFolderBlobs, writeFolderPackage } from './folder';
 import { validateMcp } from './mcp';
-import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName } from './schema';
-import { collectSkills, finalizeSkillHashes, validateSkills, type TransferSkillDeps } from './skills';
+import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName, SKILL_ENTRIES_MAX } from './schema';
+import { type ExportStop, checkPackage, exportSkillsNative, packageNative, SMALL_PACKAGE, writeCollectedNative, writePackageNative } from './native';
+import { skillSources, validateSkills, type TransferSkillDeps } from './skills';
 
 const MAGIC = 'LAIRPKG1';
 export { MAX_BYTES };
@@ -26,7 +27,8 @@ export function safeId(id: string): string {
 export function directory(parent: string, name: string): string {
   const path = join(parent, safeId(name));
   mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (!lstatSync(path).isDirectory() || lstatSync(path).isSymbolicLink()) throw new Error('transfer-invalid-directory');
+  // lstat does not follow, so a link is not a directory here.
+  if (!lstatSync(path).isDirectory()) throw new Error('transfer-invalid-directory');
   return path;
 }
 export async function ensureDirectory(parent: string, name: string): Promise<string> {
@@ -52,22 +54,6 @@ function readExact(fd: number, bytes: number, position: number): Buffer {
     done += got;
   }
   return buffer;
-}
-function writeAll(fd: number, buffer: Buffer): void {
-  let done = 0;
-  while (done < buffer.length) done += writeSync(fd, buffer, done);
-}
-/** Yield every 1 MB so large attachments in packages up to 2 GB cannot stall requests or engine events. */
-async function copyHash(fd: number, offset: number, bytes: number, destination?: number): Promise<string> {
-  const hash = createHash('sha256');
-  for (let done = 0; done < bytes;) {
-    const chunk = readExact(fd, Math.min(1024 * 1024, bytes - done), offset + done);
-    hash.update(chunk);
-    if (destination !== undefined) writeAll(destination, chunk);
-    done += chunk.length;
-    await new Promise<void>(resolve => setImmediate(resolve));
-  }
-  return hash.digest('hex');
 }
 async function readIdentityFile<T>(path: string): Promise<T | undefined> {
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
@@ -118,55 +104,57 @@ type ExportStore = Pick<SessionStore, 'directory' | 'readNote' | 'listNotes' | '
  * Stream folder packages asynchronously up to 2 GiB. On overflow return scan with empty packageId without creating a package.
  * Return a value because remote lair:request loses error structure. The coordinator interprets scan as too-large.
  */
-export async function exportFolderPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, signal?: AbortSignal): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
-  let scanned: Awaited<ReturnType<typeof scanFolder>>;
-  try { scanned = await scanFolder(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, signal }); }
-  catch (error) { if (error instanceof FolderTooLargeError) return { packageId: '', bytes: 0, itemCount: 0, scan: error.scan }; throw error; }
-  const { folder, scan, files } = scanned;
-  const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'folder', source: await sourceOf(store.directory),
-    folder, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = (): Buffer => {
-    const header = Buffer.from(JSON.stringify(manifest));
-    const preamble = Buffer.alloc(12);
-    preamble.write(MAGIC);
-    preamble.writeUInt32BE(header.length, 8);
-    return Buffer.concat([preamble, header]);
-  };
-  const head = render().length;
-  if (head - 12 > MAX_HEADER || head + scan.totalBytes > MAX_BYTES) return { packageId: '', bytes: 0, itemCount: 0, scan };
+export function exportFolderPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, stop?: ExportStop): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
+  return untilAbort(stop, writeFolderExport(store, selection, workRoot, stop));
+}
+// Built once: capturing a stack while the abort is being answered is most of what the answer costs.
+const CANCELLED = new Error('cancelled');
+/** Reject as soon as the export is stopped, whatever step the task is in. The task sees the same stop and cleans up itself. */
+function untilAbort<T>(stopper: ExportStop | undefined, task: Promise<T>): Promise<T> {
+  if (!stopper) return task;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(CANCELLED);
+    const unheard = stopper.onAbort(stop);
+    void task.then(resolve, reject).finally(unheard);
+    if (stopper.aborted) stop();
+  });
+}
+async function writeFolderExport(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'folder' }>, workRoot: string, stop?: ExportStop): Promise<TransferExportResult & { scan?: TransferFolderScan }> {
+  const manifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'folder', source: await sourceOf(store.directory) };
+  if (stop?.aborted) throw new Error('cancelled');
   const packageId = randomUUID();
   const path = packagePath(store.directory, 'out', packageId);
   const staging = `${path}.part`;
-  try { await writeFolderBlobs(staging, files, render, signal); if (signal?.aborted) throw new Error('cancelled'); }
-  catch (error) { await rm(staging, { force: true }); throw error; }
+  let written: Awaited<ReturnType<typeof writeFolderPackage>>;
+  try {
+    written = await writeFolderPackage(workRoot, selection.path, { git: selection.git, include: selection.include, limitBytes: MAX_BYTES, stop }, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER);
+    if (written.bytes && stop?.aborted) throw new Error('cancelled');
+  } catch (error) {
+    await rm(staging, { force: true }).catch(() => {});
+    throw error;
+  }
+  const { bytes, itemCount, scan } = written;
+  if (!bytes) return { packageId: '', bytes: 0, itemCount: 0, scan };
   await rename(staging, path);
-  return { packageId, bytes: head + scan.totalBytes, itemCount: folder.entries.filter(entry => entry.type !== 'dir').length };
+  // An abort during the rename was already answered as cancelled, so the package must not stay.
+  if (stop?.aborted) { await rm(path, { force: true }); throw new Error('cancelled'); }
+  return { packageId, bytes, itemCount };
 }
 /**
  * Stream skills like folders. Require real directories containing SKILL.md and throw 'transfer-too-large' above 2 GiB total.
- * After filling file sha256 values, recompute each skill's content hash and rewrite the fixed-length header in place.
+ * The native call fills file sha256 values and each skill's content hash into the fixed-length header.
  */
 export async function exportSkillsPackage(store: Pick<SessionStore, 'directory'>, selection: Extract<TransferSelection, { kind: 'skills' }>, deps: Pick<TransferSkillDeps, 'projects'>): Promise<TransferExportResult> {
-  const { skills, files, totalBytes } = await collectSkills(deps, selection, MAX_BYTES);
-  const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'skills', source: await sourceOf(store.directory),
-    skills, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = (): Buffer => {
-    finalizeSkillHashes(skills, manifest.blobs);
-    const header = Buffer.from(JSON.stringify(manifest));
-    const preamble = Buffer.alloc(12);
-    preamble.write(MAGIC);
-    preamble.writeUInt32BE(header.length, 8);
-    return Buffer.concat([preamble, header]);
-  };
-  const head = render().length;
-  if (head - 12 > MAX_HEADER || head + totalBytes > MAX_BYTES) throw new Error('transfer-too-large');
+  const sources = await skillSources(deps, selection);
+  const manifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'skills', source: await sourceOf(store.directory) };
   const packageId = randomUUID();
   const path = packagePath(store.directory, 'out', packageId);
   const staging = `${path}.part`;
-  try { await writeFolderBlobs(staging, files, render); }
+  let written: Awaited<ReturnType<typeof exportSkillsNative>>;
+  try { written = await exportSkillsNative(sources, staging, JSON.stringify(manifest).slice(0, -1), MAX_HEADER, MAX_BYTES, SKILL_ENTRIES_MAX); }
   catch (error) { await rm(staging, { force: true }); throw error; }
   await rename(staging, path);
-  return { packageId, bytes: head + totalBytes, itemCount: skills.length };
+  return { packageId, bytes: written.bytes, itemCount: written.items };
 }
 /** Session package from collectSessions in sessions.ts. files holds blob names and paths to physical copies under app data. */
 export interface CollectedSessions { sessions: TransferSession[]; files: Array<{ name: string; path: string }> }
@@ -178,8 +166,7 @@ export async function exportPackage(store: ExportStore, selection: Exclude<Trans
   collectPaneSets?: (selection: Extract<TransferSelection, { kind: 'pane-sets' }>) => CollectedPaneSets): Promise<TransferExportResult> {
   const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: selection.kind,
     source: await sourceOf(store.directory), blobs: [], needsValue: [] };
-  const files: Array<{ path: string; blob: TransferBlob }> = [];
-  let offset = 0;
+  let files: CollectedSessions['files'] = [];
   if (selection.kind === 'notes') {
     const ids = selection.ids === 'all' ? store.listNotes().map(note => note.id) : [...new Set(selection.ids)];
     manifest.notes = ids.map(id => {
@@ -192,17 +179,7 @@ export async function exportPackage(store: ExportStore, selection: Exclude<Trans
     if (!collected) throw new Error('transfer-unsupported');
     manifest.sessions = collected.sessions;
     if (selection.kind === 'pane-sets') manifest.paneSets = (collected as CollectedPaneSets).paneSets;
-    for (const file of collected.files) {
-      const fd = openRegular(file.path);
-      try {
-        const bytes = fstatSync(fd).size;
-        if (offset + bytes > MAX_BYTES) throw new Error('transfer-too-large');
-        const blob = { name: file.name, offset, bytes, sha256: '' };
-        manifest.blobs.push(blob);
-        files.push({ path: file.path, blob });
-        offset += bytes;
-      } finally { closeSync(fd); }
-    }
+    files = collected.files;
   } else if (selection.kind === 'mcp') {
     if (!collectMcp) throw new Error('transfer-unsupported');
     const collected = collectMcp(selection);
@@ -223,16 +200,8 @@ export async function exportPackage(store: ExportStore, selection: Exclude<Trans
           const suffix = BOARD_FILE_VARIANTS[variant as keyof typeof BOARD_FILE_VARIANTS].suffix;
           const name = `${card.id}/${card.version}-${suffix}`;
           const path = join(folder, basename(name));
-          const fd = openRegular(path);
-          try {
-            const bytes = fstatSync(fd).size;
-            if (offset + bytes > MAX_BYTES) throw new Error('transfer-too-large');
-            const blob = { name, offset, bytes, sha256: '' };
-            manifest.blobs.push(blob);
-            files.push({ path, blob });
-            names.push(name);
-            offset += bytes;
-          } finally { closeSync(fd); }
+          files.push({ path, name });
+          names.push(name);
         }
       }
       return { sourceId: card.id, kind: card.kind, x: card.x, y: card.y, w: card.w, h: card.h, z: card.z,
@@ -241,7 +210,7 @@ export async function exportPackage(store: ExportStore, selection: Exclude<Trans
     });
     manifest.boards = [{ sourceId: board.id, name: board.name, whole: selection.cardIds === undefined, cards }];
   } else throw new Error('transfer-unsupported');
-  return writePackage(store.directory, randomUUID(), manifest, files, offset);
+  return writePackage(store.directory, randomUUID(), manifest, files);
 }
 
 export async function exportThemesPackage(root: string, packageId: string, destination: string, themes: string[], paths: string[]): Promise<TransferExportResult> {
@@ -258,20 +227,17 @@ export async function exportThemesPackage(root: string, packageId: string, desti
   }
   const manifest: TransferManifest = { format: 'lair-transfer', version: TRANSFER_PACKAGE_VERSION, kind: 'themes',
     source: await sourceOf(root), themes, blobs: files.map(file => file.blob), needsValue: [] };
-  const render = () => {
-    const header = Buffer.from(JSON.stringify(manifest));
-    const prefix = Buffer.alloc(12);
-    prefix.write(MAGIC);
-    prefix.writeUInt32BE(header.length, 8);
-    return Buffer.concat([prefix, header]);
-  };
-  const head = render().length;
+  const header = Buffer.from(JSON.stringify(manifest));
+  const prefix = Buffer.alloc(12);
+  prefix.write(MAGIC);
+  prefix.writeUInt32BE(header.length, 8);
+  const head = 12 + header.length;
   if (head - 12 > THEME_PACKAGE.manifestBytes || head + offset > MAX_BYTES) {
     throw Object.assign(new Error('transfer-too-large'), { code: 'too-large' });
   }
   const staging = destination + '.part';
   try {
-    await writeFolderBlobs(staging, files, render);
+    await writeFolderBlobs(staging, files, Buffer.concat([prefix, header]));
     await rename(staging, destination);
   } finally { await rm(staging, { force: true }); }
   return { packageId, bytes: head + offset, itemCount: themes.length };
@@ -279,19 +245,9 @@ export async function exportThemesPackage(root: string, packageId: string, desti
 
 /** Older theme packages in shared paths lack registered ownership. Read only the fixed header to block shared access. */
 export async function isLegacyThemeTransfer(path: string): Promise<boolean> {
-  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-  if (!fd) return false;
-  try {
-    if (!(await fd.stat()).isFile()) return false;
-    const prefix = Buffer.alloc(128);
-    const { bytesRead } = await fd.read(prefix, 0, prefix.length, 0);
-    return prefix.subarray(0, 8).toString() === MAGIC
-      && /^\{"format":"lair-transfer","version":\d+,"kind":"themes"/.test(prefix.toString('utf8', 12, bytesRead));
-  } finally { await fd.close(); }
+  const result = await packageNative().tfLegacyTheme(path);
+  checkPackage(result);
+  return result.legacy;
 }
 
 export async function openThemesPackage(file: string) {
@@ -332,36 +288,33 @@ export async function openThemesPackage(file: string) {
   } catch (error) { await fd.close(); throw error; }
 }
 
-async function writePackage(root: string, packageId: string, manifest: TransferManifest, files: { path: string; blob: TransferBlob }[], offset: number): Promise<TransferExportResult> {
-  // Collect the list synchronously for a consistent store view. Yield only while hashing.
-  for (const { path: file, blob } of files) {
-    const fd = openRegular(file);
-    try { blob.sha256 = await copyHash(fd, 0, blob.bytes); } finally { closeSync(fd); }
+async function writePackage(root: string, packageId: string, manifest: TransferManifest, files: CollectedSessions['files']): Promise<TransferExportResult> {
+  const api = packageNative();
+  const paths = files.map(file => file.path);
+  // A package without files, such as a notes export, has nothing to hash.
+  const hashed = !paths.length ? { code: 0, why: { call: '', at: '' }, total: 0, blobs: [] }
+    : paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
+  const path = packagePath(root, 'out', packageId);
+  const result = (bytes: number): TransferExportResult => ({ packageId, bytes, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
+    ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) });
+  // Above the small limits (-6) one call on the thread pool sizes, hashes and writes, reading each file once.
+  if (!hashed || hashed.code === -6) {
+    // The blob list is empty here. The first raw match is that property: quotes inside a JSON string are escaped.
+    const header = Buffer.from(JSON.stringify(manifest));
+    const written = await writeCollectedNative(path, header, header.indexOf('"blobs":[]') + '"blobs":['.length, paths, files.map(file => file.name), MAX_HEADER, MAX_BYTES);
+    checkPackage(written, path);
+    return result(written.bytes);
   }
+  checkPackage(hashed);
+  const offset = hashed.total;
+  // Keep the sender's JSON property order and number/string encoding on disk.
+  manifest.blobs = hashed.blobs.map(({ offset, bytes, sha256 }, index) => ({ name: files[index].name, offset, bytes, sha256 }));
   const header = Buffer.from(JSON.stringify(manifest));
   if (header.length > MAX_HEADER || 12 + header.length + offset > MAX_BYTES) throw new Error('transfer-too-large');
-  const path = packagePath(root, 'out', packageId);
-  const staging = `${path}.part`;
-  const fd = openSync(staging, 'wx', 0o600);
-  try {
-    const preamble = Buffer.alloc(12);
-    preamble.write(MAGIC);
-    preamble.writeUInt32BE(header.length, 8);
-    writeAll(fd, preamble);
-    writeAll(fd, header);
-    for (const { path: file, blob } of files) {
-      const input = openRegular(file);
-      try { if (await copyHash(input, 0, blob.bytes, fd) !== blob.sha256) throw new Error('hash-mismatch'); }
-      finally { closeSync(input); }
-    }
-  } catch (error) {
-    rmSync(staging, { force: true });
-    throw error;
-  } finally { closeSync(fd); }
-  try { renameSync(staging, path); }
-  catch (error) { rmSync(staging, { force: true }); throw error; }
-  return { packageId, bytes: 12 + header.length + offset, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
-    ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) };
+  const written = header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
+    : await writePackageNative(path, header, paths, manifest.blobs);
+  if (written) checkPackage(written, path);
+  return result(12 + header.length + offset);
 }
 
 function parseManifest(header: Buffer, size: number, length: number): TransferManifest {
@@ -410,7 +363,8 @@ function parseManifest(header: Buffer, size: number, length: number): TransferMa
 }
 
 export function openPackage(root: string, packageId: string, side: 'in' | 'out' = 'in') {
-  const fd = openRegular(packagePath(root, side, packageId));
+  const file = packagePath(root, side, packageId);
+  const fd = openRegular(file);
   try {
     const size = fstatSync(fd).size;
     if (size < 12 || size > MAX_BYTES) throw new Error('transfer-invalid-size');
@@ -423,18 +377,21 @@ export function openPackage(root: string, packageId: string, side: 'in' | 'out' 
     // Before import, stage yields while extracting and verifying all blobs. During synchronous import extract only moves staged files so other requests cannot interleave.
     let staged: string | null = null;
     const outcome = new Map<string, string>();
-    return { manifest, size, file: packagePath(root, side, packageId), blobStart: 12 + length,
+    return { manifest, size, file, blobStart: 12 + length,
       close: () => { closeSync(fd); if (staged) rmSync(staged, { recursive: true, force: true }); },
       async stage(): Promise<void> {
         const stagingName = manifest.kind === 'themes' ? 'theme-staging' : 'staging';
-        staged = directory(directory(directory(root, 'transfer'), stagingName), randomUUID());
-        for (const [index, blob] of manifest.blobs.entries()) {
-          const path = join(staged, String(index));
-          const output = openSync(path, 'wx', 0o600);
-          try { outcome.set(blob.name, await copyHash(fd, 12 + length + blob.offset, blob.bytes, output) === blob.sha256 ? path : 'hash-mismatch'); }
-          catch { outcome.set(blob.name, 'missing-file'); }
-          finally { closeSync(output); }
+        const folder = directory(directory(directory(root, 'transfer'), stagingName), randomUUID());
+        staged = folder;
+        const api = packageNative();
+        const small = manifest.blobs.length <= SMALL_PACKAGE.files && manifest.blobs.reduce((sum, blob) => sum + blob.bytes, 0) <= SMALL_PACKAGE.bytes;
+        // Yield first so converting many blobs does not join the caller's turn that parsed the header.
+        if (!small) await new Promise<void>(resolve => setImmediate(resolve));
+        const result = small ? api.tfStageSmall(file, 12 + length, manifest.blobs, folder) : await api.tfStagePackage(file, 12 + length, manifest.blobs, folder);
+        for (const [index, code] of result.outcomes.entries()) {
+          outcome.set(manifest.blobs[index].name, code === -2 ? 'hash-mismatch' : code === -1 ? 'missing-file' : join(folder, String(index)));
         }
+        checkPackage(result);
       },
       extract(name: string, destination: string): void {
         const path = outcome.get(name);
@@ -447,31 +404,5 @@ export function openPackage(root: string, packageId: string, side: 'in' | 'out' 
   } catch (error) { closeSync(fd); throw error; }
 }
 export function sweepTransferPackages(root: string): void {
-  const themeStaging = join(root, 'transfer', 'theme-staging');
-  if (existsSync(themeStaging)) {
-    const staging = directory(directory(root, 'transfer'), 'theme-staging');
-    for (const name of readdirSync(staging)) {
-      const path = join(staging, name);
-      try {
-        if (Date.now() - lstatSync(path).mtimeMs > KEEP_MS) rmSync(path, { recursive: true, force: true });
-      } catch { /* Retry cleanup on next startup. */ }
-    }
-  }
-  for (const side of ['in', 'out'] as const) {
-    const folder = directory(directory(root, 'transfer'), side);
-    for (const name of readdirSync(folder)) {
-      const path = join(folder, name);
-      try {
-        const stat = lstatSync(path);
-        if (stat.isFile() && Date.now() - stat.mtimeMs > KEEP_MS) rmSync(path);
-        // Skill staging folders (<in>/stage/<id>) are removed on completion but may survive interruption.
-        if (stat.isDirectory() && name === 'stage' && side === 'in') {
-          for (const child of readdirSync(path)) {
-            const staged = join(path, child);
-            if (Date.now() - lstatSync(staged).mtimeMs > KEEP_MS) rmSync(staged, { recursive: true, force: true });
-          }
-        }
-      } catch { /* Retry cleanup on next startup. */ }
-    }
-  }
+  checkPackage(packageNative().tfSweepPackages(root, KEEP_MS));
 }
