@@ -3,7 +3,7 @@
 //   keygen --out <private key path> --key-id <id>
 //   make --key <private key> --key-id <id> --release <integer> --version <x.y.z> --store-version <integer> [--notes <text|@file>]
 //        --asset <.info.json beside .zip, .tar.gz, .AppImage, .deb or .rpm>=<public URL> [--asset ...] [--server-asset <server .tar.gz.info.json>=<public URL> ...] --out <feed> (--previous <previous feed> | --first)
-//        Asset keys use info.json platform values darwin-arm64, darwin-x64, win32-x64, linux-<arch> (.tar.gz), linux-<arch>-appimage (AppImage),
+//        Asset keys use info.json platform values darwin-arm64, darwin-x64, win32-x64, win32-arm64, linux-<arch> (.tar.gz), linux-<arch>-appimage (AppImage),
 //        linux-<arch>-deb (.deb links) and linux-<arch>-rpm (.rpm links). .rpm checks need bsdtar and AppImage checks need unsquashfs.
 //        Copy the matching release-notes.json version to payload.changes. Default notes to Korean plain text. Require --previous and a higher version except for --first.
 //   verify --feed <file> --public <SPKI DER base64> [--assets-dir <directory>]  Check desktop, link and server asset keys and shapes, plus payload.changes shape and version if present.

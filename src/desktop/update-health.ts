@@ -448,7 +448,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const workDir = manager.workDir();
     if (!ready || !workDir) throw new Error(t('desktop.update.noVerified'));
     const linux = ready.platform.startsWith('linux-') && DESKTOP_ASSET_KEYS.includes(ready.platform);
-    if (!ready.platform.startsWith('darwin-') && ready.platform !== 'win32-x64' && !linux) throw new Error(t('desktop.update.osUnsupported'));
+    const windows = ready.platform === 'win32-x64' || ready.platform === 'win32-arm64';
+    if (!ready.platform.startsWith('darwin-') && !windows && !linux) throw new Error(t('desktop.update.osUnsupported'));
     const busy = await otherLairRunning(ready.installPath);
     if (busy) throw new Error(busy);
     const dataDir = realpathSync(deps.dataDirectory);
@@ -460,7 +461,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
       ...(deps.updateFeedArgument ? [`--lair-update-feed=${deps.updateFeedArgument}`] : []));
     const viaAgent = process.env[LAUNCH_AGENT_ENV] === '1' && deps.hostKeeper() !== undefined && typeof process.getuid === 'function';
     const job: UpdateJob = { ...ready, dataDir, remoteWasOn: deps.remoteHost()?.status.state === 'on',
-      launch: ready.platform === 'win32-x64' ? { kind: 'start-process', args }
+      launch: windows ? { kind: 'start-process', args }
         : linux ? { kind: 'exec', args }
         : viaAgent ? { kind: 'kickstart', target: `gui/${process.getuid!()}/${deps.hostKeeper()!.agentLabel}`, args } : { kind: 'open', args },
       waitExitSeconds: 120, healthTimeoutSeconds: 600, observeSeconds: 60,

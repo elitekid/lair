@@ -108,11 +108,20 @@ Function ${PREFIX}.onInit
   SetRegView 64
   StrCpy $DesktopLink "1"
   ; /D or the UI selects the install path. CheckDir validates it. NSIS sets the uninstaller's $INSTDIR to its own directory.
+  ; LAIR_ARM64 is defined for ARM64 payloads, which need native ARM64 Windows.
+  !ifdef LAIR_ARM64
+  ${IfNot} ${IsNativeARM64}
+    MessageBox MB_OK|MB_ICONSTOP "Windows ARM64에서만 설치할 수 있습니다." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  !else
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "Windows x64에서만 설치할 수 있습니다." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}
+  !endif
   ; Without /D, default the installer to an existing registered installation for in-place upgrades.
   !if "${PREFIX}" == ""
     ; The installer UI is Korean only. New prompts follow the Windows display language (18 for Korean, otherwise English).

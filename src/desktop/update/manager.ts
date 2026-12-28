@@ -320,7 +320,7 @@ export function createUpdateManager(options: UpdateManagerOptions): UpdateManage
   };
 
   const canApply = (link: boolean): boolean => updateApply[Number(!!signingError) * 64 + Number(platform === 'darwin') * 32 +
-    Number(!!disabledReason) * 16 + Number(platform === 'win32' && key === 'win32-x64') * 8 +
+    Number(!!disabledReason) * 16 + Number(platform === 'win32' && (key === 'win32-x64' || key === 'win32-arm64')) * 8 +
     Number(publisher !== undefined) * 4 + Number(platform === 'linux' && !!appKey) * 2 +
     Number(link)] === '1';
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrap an existing Windows x64 package in a per-user NSIS installer EXE. Build, sign and publish the app separately."""
+"""Wrap an existing Windows x64 or ARM64 package in a per-user NSIS installer EXE. Build, sign and publish the app separately."""
 
 import argparse
 import base64
@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -57,22 +56,17 @@ def payload_root(source):
     if len(candidates) != 1:
         raise ValueError("Lair.exe가 있는 실행 폴더 하나가 필요해.")
     root = candidates[0]
-    packaging_module().check_natives(root / "resources/app", "win32-x64")
     for path in [root, *root.rglob("*")]:
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise ValueError(f"실행 폴더에 링크나 특수 파일이 있어: {path}")
-    with (root / "Lair.exe").open("rb") as stream:
-        if stream.read(2) != b"MZ":
-            raise ValueError("Lair.exe가 PE 실행 파일이 아니야.")
-        stream.seek(0x3C)
-        stream.seek(struct.unpack("<I", stream.read(4))[0])
-        if stream.read(6) != b"PE\0\0\x64\x86":
-            raise ValueError("Windows x64 실행 파일이 아니야.")
+    pack = packaging_module()
+    arch = pack.pe_arch(root / "Lair.exe")
+    pack.check_natives(root / "resources/app", f"win32-{arch}")
     package = json.loads((root / "resources/app/package.json").read_text(encoding="utf-8"))
     version = package.get("version", "")
     if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
         raise ValueError("입력 꾸러미의 앱 버전이 올바르지 않아.")
-    return root, version
+    return root, version, arch
 
 
 def build(args):
@@ -94,7 +88,7 @@ def build(args):
             extract_zip(source, unpacked)
         else:
             unpacked = source
-        root, version = payload_root(unpacked)
+        root, version, arch = payload_root(unpacked)
         output.mkdir(parents=True, exist_ok=False)
         shutil.copytree(root, output / "payload")
     # Limit the install path so all files fit within Windows limits (259 characters for files, 247 for directories).
@@ -102,13 +96,15 @@ def build(args):
     longest_file = max(len(path.relative_to(output / "payload").as_posix()) for path in entries if path.is_file())
     longest_dir = max(len(path.relative_to(output / "payload").as_posix()) for path in entries if path.is_dir())
     max_instdir = min(259 - longest_file, 247 - longest_dir) - len("\\app\\")
-    installer = output / f"Lair-{version}-win32-x64-setup.exe"
+    installer = output / f"Lair-{version}-win32-{arch}-setup.exe"
     common_defines = write_nsis_inputs(output)
     defines = {
         **common_defines, "MAX_INSTDIR_LENGTH": str(max_instdir),
         "OUTPUT": installer.name, "PAYLOAD": "payload", "APP_VERSION": version, "PUBLISHER": publisher,
     }
     lines = [f'!define {key} "{nsis_string(value)}"' for key, value in defines.items()]
+    if arch == "arm64":
+        lines.append("!define LAIR_ARM64")
     if signer:
         lines.append(f'!define UNINSTALLER_SIGN_COMMAND "{nsis_string(signer)}"')
     lines.append('!include "windows-installer.nsi"')
@@ -217,7 +213,7 @@ def write_nsis_inputs(output):
     }
 
 
-def build_uninstaller(target, makensis="makensis"):
+def build_uninstaller(target, arch, makensis="makensis"):
     """On Windows, compile and run the minimal LAIR_UNINSTALLER_ONLY installer once to write Uninstall.exe to target."""
     if os.name != "nt":
         raise ValueError("제거기 만들기는 Windows에서 실행해 줘.")
@@ -230,6 +226,8 @@ def build_uninstaller(target, makensis="makensis"):
         work = Path(temporary)
         defines = {**write_nsis_inputs(work), "OUTPUT": "uninstaller-writer.exe"}
         lines = [f'!define {key} "{nsis_string(value)}"' for key, value in defines.items()]
+        if arch == "arm64":
+            lines.append("!define LAIR_ARM64")
         lines += ["!define LAIR_UNINSTALLER_ONLY", '!include "windows-installer.nsi"']
         script = work / "uninstaller-only.nsi"
         script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
@@ -287,6 +285,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, struct.error, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print(f"Windows 설치 포장을 중단했어: {error}", file=sys.stderr)
         sys.exit(1)

@@ -10,6 +10,11 @@
         "kind": "new",
         "ko": "Linux x64·arm64용 AppImage와 rpm을 함께 냅니다. AppImage는 앱 안에서 새 버전으로 바꾸고, rpm은 받기 링크를 보여 줍니다.",
         "en": "Lair now ships an AppImage and an rpm for Linux x64 and arm64. The AppImage updates inside the app; the rpm shows a download link."
+      },
+      {
+        "kind": "new",
+        "ko": "Windows on ARM(ARM64)용 설치 파일과 휴대용 파일을 함께 냅니다.",
+        "en": "Lair now has an installer and a portable package for Windows on ARM (ARM64)."
       }
     ]
   },

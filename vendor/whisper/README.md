@@ -14,4 +14,5 @@
 - ggml-silero-v6.2.0.bin: 말소리 판별(Silero VAD) 모델. https://huggingface.co/ggml-org/whisper-vad 에서 받았다. MIT(LICENSE-silero-vad, https://github.com/snakers4/silero-vad).
   - SHA-256 2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
 - Windows Vulkan판은 npm 원본(@fugood/node-whisper-win32-x64-vulkan 1.1.3, 계산 창 30초)을 포장 스크립트가 받아 싣는다.
+- Windows ARM64 포장은 자체 빌드 없이 npm 원본(@fugood/node-whisper-win32-arm64-vulkan, @fugood/node-whisper-win32-arm64 1.1.3, 계산 창 30초)을 받아 Vulkan, CPU 순으로 싣는다.
 - 다른 플랫폼은 npm의 원본 부품(@fugood/node-whisper-<플랫폼>)을 node_modules에 설치해 두면 빌드가 싣는다(계산 창 30초). package.json 의존성에는 넣지 않는다.

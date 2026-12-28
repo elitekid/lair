@@ -5,7 +5,7 @@
     $ProgressPreference = 'SilentlyContinue'
 
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-        throw 'Lair setup requires Windows x64.'
+        throw 'Lair setup requires Windows on x64 or ARM64.'
     }
     if ($PSVersionTable.PSVersion -lt [version]'5.1') {
         throw 'Lair setup requires Windows PowerShell 5.1 or PowerShell 7.'
@@ -13,10 +13,21 @@
 
     # Query the CPU through Windows, since an emulated process can report AMD64 on ARM.
     $cpus = @(Get-CimInstance -ClassName Win32_Processor -Property Architecture)
-    if (-not [Environment]::Is64BitOperatingSystem -or $cpus.Count -eq 0 -or
-        @($cpus | Where-Object { $_.Architecture -ne 9 }).Count -gt 0) {
-        throw 'Lair setup requires native Windows x64. ARM and 32-bit Windows are unsupported.'
+    $arch = $null
+    if ([Environment]::Is64BitOperatingSystem -and $cpus.Count -gt 0) {
+        # Win32_Processor.Architecture: 9 is x64, 12 is ARM64.
+        if (@($cpus | Where-Object { $_.Architecture -ne 9 }).Count -eq 0) {
+            $arch = 'x64'
+            $label = 'x64'
+        } elseif (@($cpus | Where-Object { $_.Architecture -ne 12 }).Count -eq 0) {
+            $arch = 'arm64'
+            $label = 'ARM64'
+        }
     }
+    if (-not $arch) {
+        throw 'Lair setup requires 64-bit Windows on an x64 or ARM64 CPU. Other CPUs and 32-bit Windows are unsupported.'
+    }
+    $platform = "win32-$arch"
 
     $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Lair'
     $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lair'
@@ -63,14 +74,19 @@
         }
         $release = ConvertFrom-Json -InputObject $feed.payload
         $version = $release.version
-        $build = $release.assets.'win32-x64'.build
+        $asset = $release.assets.$platform
+        # An x64 build is never substituted on ARM64.
+        if ($arch -eq 'arm64' -and $null -eq $asset) {
+            throw 'The current Lair release has no Windows ARM64 build.'
+        }
+        $build = $asset.build
         if ($version -isnot [string] -or $version -cnotmatch '\A(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}\z' -or
             $build -isnot [string] -or $build -cnotmatch '\A[0-9]{8}T[0-9]{6}Z-[a-f0-9]{10}\z') {
-            throw 'Missing or invalid Lair release for Windows x64.'
+            throw "Missing or invalid Lair release for Windows $label."
         }
 
-        $name = "Lair-$version-win32-x64-setup.exe"
-        $url = "$base/win32-x64/setup/$build/$name"
+        $name = "Lair-$version-$platform-setup.exe"
+        $url = "$base/$platform/setup/$build/$name"
         $setup = Join-Path $temp.FullName $name
         Invoke-WebRequest @web -Uri "$url.sha256" -OutFile "$setup.sha256"
         $checksum = [IO.File]::ReadAllText("$setup.sha256")
@@ -80,7 +96,7 @@
         }
         $expected = $Matches[1]
 
-        Write-Host "Downloading Lair $version for Windows x64..."
+        Write-Host "Downloading Lair $version for Windows $label..."
         $web.TimeoutSec = 1800
         Invoke-WebRequest @web -Uri $url -OutFile $setup
         # Deny writes and replacement from the first hash read through execution.
