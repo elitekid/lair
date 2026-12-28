@@ -1666,11 +1666,10 @@ html[data-theme-icons] :is(.attention-btn:has(> .attention-count:not(.hidden)), 
 .rc-lines { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 0; padding-left: 18px; color: var(--text-primary); font-size: 0.82rem; }
 .rc-lines code { font-family: var(--font-mono); font-size: 0.78rem; overflow-wrap: anywhere; }
 .rc-code { margin-left: 8px; color: var(--text-tertiary); font-size: 0.76rem; }
-/* One body table with labels left (changes, verified, unverified, remaining work and commands) and content right. */
+/* One body table with labels left (changes, verified, remaining work and commands) and content right. */
 .rc-table { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 10px 0 0; }
 .rc-table dt { color: var(--text-secondary); font-size: 0.78rem; white-space: nowrap; }
 .rc-table dd { margin: 0; min-width: 0; font-size: 0.82rem; overflow-wrap: anywhere; }
-.rc-table dt.rc-report-unverified { color: var(--warn); }
 .rc-table dd > .rc-note { margin-top: 4px; font-size: 0.78rem; }
 .rc-table dd > .rc-note.rc-cross { color: var(--warn); }
 /* Changed filenames use borderless transparent text buttons with subtle underlines and link color on hover. */

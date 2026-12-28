@@ -15,18 +15,6 @@ const idle = Promise.resolve();
 let tail: Promise<unknown> = idle;
 let pendingCommands = 0;
 
-/**
- * Queue an external command and return stdout. Return null without throwing for missing commands, timeouts, output overflow or nonzero exits.
- * Set LC_ALL=C for consistent output. Override locale with C.UTF-8 for non-ASCII command text. Track retry times per sample.
- */
-export function runCommand(file: string, args: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS, locale = 'C'): Promise<string | null> {
-  return enqueue(() => processes().runCommand(file, args, timeoutMs, locale, COMMAND_OUTPUT_MAX));
-}
-
-export function runCommandBytes(file: string, args: readonly string[], timeoutMs = COMMAND_TIMEOUT_MS, locale = 'C'): Promise<Uint8Array | null> {
-  return enqueue(() => processes().runCommandBytes(file, args, timeoutMs, locale, COMMAND_OUTPUT_MAX));
-}
-
 const noIds = new Float64Array();
 
 export function runColumns(

@@ -17,7 +17,7 @@ interface Row {
   id: string; kind: Kind; title: string; state: State; status: string; who?: string;
   approval?: () => HTMLElement;
   child?: { sessionId: string; turnId: string; updatedAt: string; live: boolean };
-  nested?: boolean; wait?: boolean; since?: string; pending?: boolean; delegationId?: string; detail?: (root: HTMLElement) => void;
+  nested?: boolean; wait?: boolean; since?: string; failed?: boolean; delegationId?: string; detail?: (root: HTMLElement) => void;
 }
 interface Actions extends ViewedDeps {
   startDelegationTicker: () => void;
@@ -65,17 +65,19 @@ function delegated(session: Session, item: Delegation, actions: Actions, progres
   const review = item.mode !== 'write' && (item.outcome === 'partial' || item.outcome === 'blocked'
     || item.outcome === 'empty' || item.outcome === 'unstructured');
   const failed = ['failed', 'timeout', 'unknown'].includes(item.status);
-  const state = item.pendingApproval || failed ? 'attention' : waiting ? 'wait' : review ? 'attention' : item.status === 'running' ? 'running' : 'done';
+  // Only work the user has to act on. The main AI handles failures and result reviews. An unconfirmed end holds its folder until the user releases it.
+  const unreleased = item.status === 'unknown' && item.mode !== 'write' && !item.unknownReleasedAt && item.unknownProcess !== 'gone';
+  const state = item.pendingApproval || unreleased ? 'attention' : waiting ? 'wait' : item.status === 'running' ? 'running' : 'done';
   const wait = Boolean(item.deliveryWait || (!item.deliveredTurnId && !item.deliveryCanceled && queued(session, item.id)));
   const status = item.pendingApproval ? 'approval' : failed ? 'failed' : review ? 'review'
     : state === 'done' && item.status !== 'completed' ? 'stopped' : state;
   return {
     id: 'delegation:' + item.id, delegationId: item.id, kind: command ? 'command' : 'delegate',
     title: command && !item.description?.trim() ? item.task || actions.name(item) : actions.name(item),
-    who: [item.engine, item.model].filter(Boolean).join(' '), state, wait,
+    who: [item.engine, item.model].filter(Boolean).join(' '), state, wait, failed,
     status: (state === 'wait' ? item.mainApply?.conflicts ? t('convo.progress.merge', { n: item.mainApply.conflicts }) : t('convo.progress.apply') : label(status))
       + (item.completedAt ? duration(item.createdAt, item.completedAt) : '') + (wait ? ' · ' + label('wait') : ''),
-    since: item.status === 'running' ? item.createdAt : undefined, pending: Boolean(item.pendingApproval),
+    since: item.status === 'running' ? item.createdAt : undefined,
     approval: item.pendingApproval ? () => actions.approvalLine(session, item, item.pendingApproval!) : undefined,
     detail: root => root.append(...actions.cards(session, [item], undefined, progress)),
   };
@@ -140,20 +142,23 @@ function reportedRow(result: ChildResult): Row {
   return {
     id: 'child:' + result.childSessionId + ':' + result.childTurnId, kind: 'child', title: result.childTitle,
     child: { sessionId: result.childSessionId, turnId: result.childTurnId, updatedAt: result.createdAt, live: false },
-    state: failed ? 'attention' : 'done', wait, pending: failed && wait, status: status + (wait ? ' · ' + label('wait') : ''),
+    state: 'done', wait, failed, status: status + (wait ? ' · ' + label('wait') : ''),
   };
 }
 
 function childRow(child: SessionSummary, nested: boolean): Row {
   const info = chipState(child);
-  const state = info.dot === 'sdot-warn' || info.dot === 'sdot-danger' ? 'attention'
-    : subRunning(child) || child.queued || child.delegating ? 'running' : 'done';
+  const running = subRunning(child) || child.queued || child.delegating;
+  // Waiting for the user, or a paused queue that will not continue by itself. The parent AI receives failures.
+  const stuck = Boolean(child.held) && !running && !app.snapshot?.attention?.some(item => item.sessionId === child.id
+    && item.kind === 'held' && item.detailI18n?.key === 'wireWork.held.recoveryWaiting');
+  const state = info.dot === 'sdot-warn' || stuck ? 'attention' : running ? 'running' : 'done';
   return {
     id: 'child:' + child.id + ':' + child.childTurnId, kind: 'child', title: child.title, state, nested,
     child: { sessionId: child.id, turnId: child.childTurnId!, updatedAt: child.updatedAt,
       live: state === 'running' || info.dot === 'sdot-warn' },
     who: child.delegating ? label('delegate') + ' ' + child.delegating : undefined,
-    status: info.text, since: child.workingSince, pending: state === 'attention',
+    status: info.text, since: child.workingSince, failed: info.dot === 'sdot-danger',
   };
 }
 
@@ -228,7 +233,7 @@ function childDetail(child: NonNullable<Row['child']>, actions: Actions) {
 
 function rowButton(row: Row, select: (id: string) => void, close: () => void) {
   const el = button('', () => el.getAttribute('aria-expanded') === 'true' ? close() : select(row.id));
-  el.className = 'progress-row is-' + row.state + (row.nested ? ' is-nested' : '');
+  el.className = 'progress-row is-' + row.state + (row.failed ? ' is-failed' : '') + (row.nested ? ' is-nested' : '');
   el.dataset.item = row.id;
   el.setAttribute('aria-expanded', 'false');
   el.title = row.title;
@@ -300,7 +305,7 @@ export function progressKey(pane: Pane, session: Session, items: Delegation[], c
   const selected = selection.get(pane);
   const visible = selected?.group.isConnected && selected.group.classList.contains('is-open') ? selected.id : undefined;
   return items.map(item => item.pendingApproval || visible === 'delegation:' + item.id ? cardKey(session, [item]) :
-    [item.id, item.status, item.applyWaiting, item.mainApply?.state, item.mainApply?.conflicts, item.outcome,
+    [item.id, item.status, item.unknownReleasedAt, item.unknownProcess, item.applyWaiting, item.mainApply?.state, item.mainApply?.conflicts, item.outcome,
       item.deliveryWait, item.deliveredTurnId, item.deliveryCanceled, item.completedAt, item.engine, item.model, item.description, item.role, item.write?.outcome?.kind,
       queued(session, item.id)]);
 }
@@ -362,9 +367,9 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
     const end = entry.completedAt ? Date.parse(entry.completedAt) : Date.now();
     const brief = end - Date.parse(entry.startedAt) < 30_000;
     if (brief && !(running && entry.status === 'running')) continue;
-    const state = entry.status === 'running' && running ? 'running' : entry.status === 'failed' ? 'attention' : 'done';
-    (brief ? short : base).push({ kind: 'command', id: 'command:' + entry.id, state, title: wireLocal(entry.titleI18n, entry.title),
-      status: label(state === 'attention' ? 'failed' : state) + (entry.completedAt ? duration(entry.startedAt, entry.completedAt) : ''),
+    const state = entry.status === 'running' && running ? 'running' : 'done';
+    (brief ? short : base).push({ kind: 'command', id: 'command:' + entry.id, state, failed: entry.status === 'failed', title: wireLocal(entry.titleI18n, entry.title),
+      status: label(entry.status === 'failed' ? 'failed' : state) + (entry.completedAt ? duration(entry.startedAt, entry.completedAt) : ''),
       since: state === 'running' ? entry.startedAt : undefined,
       detail: root => root.append(node('pre', '', wireLocal(entry.detailI18n, entry.detail || entry.title))) });
   }
@@ -384,7 +389,7 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
     actions.log(false, opener);
     selected.replaceChildren();
     if (selection.get(pane)?.group === group) selection.delete(pane);
-    if (!canFold && !running && list.querySelector('.is-done, .is-attention')) paint();
+    if (!canFold && !running && list.querySelector('.is-done')) paint();
     if (restore) (group.contains(opener) ? opener : line).focus({ preventScroll: true });
   };
   const mark = (id: string) => {
@@ -396,7 +401,7 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
     }
     if (opener.classList.contains('progress-row')) opener.after(detail);
     else if ((id === 'media' && counts?.classList.contains('has-images'))
-      || (id === 'log' && !canFold && list.querySelector('.is-done, .is-attention'))) {
+      || (id === 'log' && !canFold && list.querySelector('.is-done'))) {
       if (list.nextElementSibling !== detail) list.after(detail);
     } else line.parentElement!.after(detail);
     actions.log(true, opener);
@@ -461,9 +466,9 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
   detail.before(box, list);
   const paint = () => {
     closeContextMenuIn(list);
-    const attention = rows.filter(r => r.state === 'attention' && (running || r.pending));
+    const attention = rows.filter(r => r.state === 'attention');
     const live = rows.filter(r => r.state === 'running' || r.state === 'wait');
-    const ended = rows.filter(r => r.state === 'done' || (r.state === 'attention' && !running && !r.pending));
+    const ended = rows.filter(r => r.state === 'done');
     const shown: HTMLElement[] = [];
     const totals = (entries: Row[]) => (['child', 'delegate', 'command'] as const).map(kind => {
       const n = entries.filter(r => r.kind === kind).length;
@@ -508,7 +513,8 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
   const refresh: ProgressView['refresh'] = (children, index) => {
     const next = children.flatMap(child => {
       const currentRow = childRow(child, false);
-      const report = currentRow.child?.live ? undefined : reportsById.get(currentRow.id);
+      // A report of the same request must not replace a row that still needs the user.
+      const report = currentRow.child?.live || currentRow.state === 'attention' ? undefined : reportsById.get(currentRow.id);
       const parent = report ?? currentRow;
       const nested = byRequest(index.get(child.id) ?? emptyChildren).get(child.childTurnId!) ?? emptyChildren;
       return [parent, ...nested.map(c => childRow(c, true))];

@@ -1,0 +1,58 @@
+// The smallest process ID in a process group, read from a `ps` table of pid, parent and group columns.
+// Retain at least 55 significant bits and a sticky bit for a single round to nearest.
+fn st_radix(s: str, radix: i64) -> f64 {
+  if len(s) <= 2 || radix < 2 || radix > 16 { return 0.0 / 0.0; }
+  let mut high: i64 = 0;
+  let mut scale: f64 = 1.0;
+  for i in 2..len(s) invariant 0 <= high && high < 288230376151711744 {
+    let c: i64 = es_fold(i64(s[i]));
+    let d: i64 = if es_digit(c) { c-48 } else if c >= 97 && c <= 102 { c-87 } else { 16 };
+    if d < 0 || d >= radix { return 0.0 / 0.0; }
+    if high < 18014398509481984 {
+      high = high * radix + d;
+    } else {
+      if d != 0 && high % 2 == 0 { high = high + 1; }
+      scale = scale * f64(radix);
+    }
+  }
+  return f64(high) * scale;
+}
+
+fn st_number(s: str) -> f64 {
+  if len(s) == 0 { return 0.0; }
+  if len(s) > 2 && s[0] == 48 {
+    let prefix: i64 = es_fold(i64(s[1]));
+    if prefix == 120 { return st_radix(s,16); }
+    if prefix == 111 { return st_radix(s,8); }
+    if prefix == 98 { return st_radix(s,2); }
+  }
+  let Some(n) = str_parse_f64(s) else { return 0.0 / 0.0; };
+  // Rust also accepts case-insensitive inf. JS only accepts Infinity or overflow.
+  let first: i64 = if s[0] == 43 || s[0] == 45 { 1 } else { 0 };
+  if f64_is_infinite(n) && es_fold(es_octet(s,first)) == 105 && es_span(s,first,len(s)) != "Infinity" {
+    return 0.0 / 0.0;
+  }
+  return n;
+}
+
+fn st_end(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return len(s); }
+  for i in start..len(s) {
+    if es_space(s,i) != 0 { return i; }
+  }
+  return len(s);
+}
+
+pub fn group_member(bytes: [u8], group: f64) -> f64 ! alloc {
+  let text: str = string_into_str(es_text(bytes));
+  let mut smallest: f64 = 0.0;
+  for line in text.split("\n") {
+    let a: i64 = so_skip_spaces(line,0);
+    let b: i64 = st_end(line,a);
+    let c: i64 = so_skip_spaces(line,b);
+    if c >= len(line) || st_number(es_span(line,c,st_end(line,c))) != group { continue; }
+    let pid: f64 = st_number(es_span(line,a,b));
+    if pid > 0.0 && (smallest == 0.0 || pid < smallest) { smallest = pid; }
+  }
+  return smallest;
+}

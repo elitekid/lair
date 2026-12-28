@@ -2213,7 +2213,6 @@ function openPrCreate(folder: string, opener: HTMLElement, onLinked: () => void)
       const lines: string[] = [];
       draft.verify.forEach((item, index) => {
         item.verified.forEach((text, line) => { if (picked.has(`${index}:v:${line}`)) lines.push(t('changes.pr.body.verified', { text: oneLine(text) })); });
-        item.unverified.forEach((text, line) => { if (picked.has(`${index}:u:${line}`)) lines.push(t('changes.pr.body.unverified', { text: oneLine(text) })); });
       });
       if (lines.length) sections.push([t('changes.pr.body.verifyHead'), ...lines].join('\n'));
     }
@@ -2295,10 +2294,6 @@ function openPrCreate(folder: string, opener: HTMLElement, onLinked: () => void)
         item.verified.forEach((text, line) => {
           const key = `${index}:v:${line}`;
           box.append(pickRow(t('changes.pr.form.verified', { text: oneLine(text) }), picked.has(key), value => { if (value) picked.add(key); else picked.delete(key); }));
-        });
-        item.unverified.forEach((text, line) => {
-          const key = `${index}:u:${line}`;
-          box.append(pickRow(t('changes.pr.form.unverified', { text: oneLine(text) }), picked.has(key), value => { if (value) picked.add(key); else picked.delete(key); }));
         });
         nodes.push(box);
       });

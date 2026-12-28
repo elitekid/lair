@@ -149,7 +149,6 @@ function resultText(child: Session, link: SessionParent, turn: Turn, kind: Child
       answer += `\n${label}:\n- ${items.join('\n- ')}`;
     };
     add(T.verified, item.report.verified);
-    add(T.unverified, item.report.unverified);
     add(T.remaining, item.report.remaining);
     return answer;
   };

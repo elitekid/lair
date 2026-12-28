@@ -25,7 +25,6 @@ export type FailureCause = typeof FAILURE_CAUSES[number];
 /** Agent's own work report at the end of the final reply, unverified by the app. */
 export interface AgentReport {
   verified?: string[];
-  unverified?: string[];
   remaining?: string[];
 }
 

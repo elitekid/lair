@@ -2,6 +2,26 @@
   "next": {
     "items": [
       {
+        "kind": "fixed",
+        "ko": "원격 접속이나 CI 대기처럼 조용히 오래 걸리는 명령을 앱이 5분쯤에 끊던 것을 없앴습니다. 언제 끝낼지는 명령을 실행한 AI의 제한 시간이 정합니다.",
+        "en": "Lair no longer stops quiet long-running commands, such as remote sessions or CI waits, after about five minutes. The time limit set by the AI decides."
+      },
+      {
+        "kind": "improved",
+        "ko": "'확인 필요'에는 승인·질문처럼 직접 해야 할 일과 멈춰 선 일만 올라옵니다. 실패한 명령과 AI가 처리하는 위임 실패는 끝난 목록에 남습니다.",
+        "en": "Needs attention now lists only what you have to act on, such as approvals, questions and paused work. Failed commands and delegations stay under Finished."
+      },
+      {
+        "kind": "improved",
+        "ko": "결과 카드에서 '확인 못 함' 줄을 없앴고, '남은 일'에는 직접 해야 할 일만 적도록 했습니다.",
+        "en": "Result cards no longer show Not checked lines, and Remaining is now limited to what you have to do yourself."
+      },
+      {
+        "kind": "improved",
+        "ko": "다른 대화의 명령·터미널이 같은 폴더에서 돌았다는 안내는 카드에서 빼고 '모두 보기' 단추 설명에 담았습니다.",
+        "en": "The note that another chat's command or terminal ran in the same folder moved off the result card into the Review all button's description."
+      },
+      {
         "kind": "new",
         "ko": "동시에 실행하는 하위 대화 수를 8에서 멈추지 않고 원하는 수로 직접 입력하거나 제한 없음으로 고를 수 있습니다.",
         "en": "You can now type any number of sub-chats to run at once instead of stopping at 8, or choose no limit."

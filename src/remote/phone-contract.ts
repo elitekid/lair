@@ -1606,7 +1606,6 @@ export const FileChangeSummary = v.object({
 
 export const AgentReport = v.object({
   verified: v.optional(v.array(v.string())),
-  unverified: v.optional(v.array(v.string())),
   remaining: v.optional(v.array(v.string())),
 });
 

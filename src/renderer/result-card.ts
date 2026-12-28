@@ -117,16 +117,24 @@ function relative(session: Session, path: string): string {
   return path.startsWith(`${root}/`) || path.startsWith(`${root}\\`) ? path.slice(root.length + 1) : path;
 }
 
+type CrossEdit = NonNullable<NonNullable<Turn['checkpoint']>['crossEdits']>[number];
+
+/** Another chat's command or terminal in the same folder asks nothing of the user, so it stays off the card. */
+const crossRunOnly = (item: CrossEdit): boolean => item.kind === 'command' || item.kind === 'terminal';
+
+function crossRunText(item: CrossEdit): string {
+  const title = item.title || resultText('result.cross.untitled');
+  return resultText(item.kind === 'command' ? 'result.cross.command' : 'result.cross.terminal', { title });
+}
+
 /** Notify about concurrent conversations in this folder. Link to the other conversation if still listed. */
-function crossEditNote(session: Session, item: NonNullable<NonNullable<Turn['checkpoint']>['crossEdits']>[number]): HTMLElement {
+function crossEditNote(session: Session, item: CrossEdit): HTMLElement {
   const title = item.title || resultText('result.cross.untitled');
   let text: string;
   if (item.kind === 'both') {
     const names = (item.paths ?? []).map(path => relative(session, path)).join(', ');
     text = resultText('result.cross.both', { title, names, more: item.more ?? 0 });
   } else if (item.kind === 'unsure') text = resultText('result.cross.unsure', { title });
-  else if (item.kind === 'command') text = resultText('result.cross.command', { title });
-  else if (item.kind === 'terminal') text = resultText('result.cross.terminal', { title });
   else text = resultText('result.cross.temporary');
   const line = node('p', 'rc-note rc-cross', text);
   if (item.kind !== 'temporary' && item.sessionId !== session.id && app.snapshot?.sessions.some(entry => entry.id === item.sessionId)) {
@@ -405,7 +413,8 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
   let outputNoted = false;
   const commands = commandFacts(turn);
   const plan = unfinishedPlan(turn);
-  const report = turn.report;
+  // Older records may hold only retired report lines.
+  const report = turn.report?.verified?.length || turn.report?.remaining?.length ? turn.report : undefined;
   const state: CardState = turn.status === 'failed' ? 'failed' : turn.status === 'interrupted' ? 'interrupted'
     : turn.status === 'unknown' ? 'unknown' : plan.length ? 'partial' : 'completed';
   // Show partial verification warnings even with an empty checkpoint list.
@@ -418,7 +427,8 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
     : !turn.checkpoint?.after && turn.checkpoint?.afterMissing ? wireLocal(turn.checkpoint.afterMissingI18n, turn.checkpoint.afterMissing) : '').replace(/[\r\n\u2028\u2029]+/g, ' ');
   const note = notice === 'silent' ? '' : notice === 'disk' ? resultText('result.section.disk')
     : missing && !turn.checkpoint?.broad ? resultText('result.section.missing', { detail: missing }) : missing;
-  const checkpointNotes = Boolean(turn.checkpoint?.files && turn.checkpoint.filesPartial) || Boolean(turn.checkpoint?.crossEdits?.length) || Boolean(note);
+  const crossNotes = turn.checkpoint?.crossEdits?.filter(item => !crossRunOnly(item)) ?? [];
+  const checkpointNotes = Boolean(turn.checkpoint?.files && turn.checkpoint.filesPartial) || Boolean(crossNotes.length) || Boolean(note);
   // Removing legacy large-folder guidance must leave adjacent files, command summaries and output folder notices expanded and visible.
   const keepVisible = checkpointNotes || (largeNotice && (files.length || commands.total || inOutputFolder));
   if (state === 'completed' && !files.length && !keepVisible && !report && !turn.generated?.length && !commands.failed.length && !browserEvidenceText(turn)) return null;
@@ -429,15 +439,14 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
   // Omit headers for normal completions excluding unsent requests. The chat.ts footer shows elapsed time and progress history.
   const headless = state === 'completed' && !notSent;
   // In simple view apply is-quiet only to normal completions with no details needed to understand the reply. chat.ts folds these cards into the work row.
-  // Keep cards visible for generated images, reports, unverified items, partial completion, failed commands or browser confirmation text.
+  // Keep cards visible for generated images, reports, partial completion, failed commands or browser confirmation text.
   // Keep command errors, browser confirmations and concurrent file notices on the card. Derive headers from request status and evidence of incomplete work.
   const incomplete = outcome?.tone === 'warn' || Boolean(turn.browser?.blocked);
   const quiet = headless && !incomplete && !commands.failed.length && !turn.generated?.length && !keepVisible && !report && !browserEvidenceText(turn);
   const simple = answerDetail() === 'simple';
   const simpleCompleted = simple && state === 'completed';
   const simpleWarning = simpleCompleted && incomplete;
-  const simpleHeadline = simpleWarning ? resultText('result.simple.partial')
-    : simpleCompleted && report?.unverified?.length ? resultText('result.simple.unverified') : undefined;
+  const simpleHeadline = simpleWarning ? resultText('result.simple.partial') : undefined;
   const warnedCard = (outcome?.tone === 'warn' && state !== 'unknown') || (!headless && simpleWarning);
   const card = node('section', `lair-result-card is-${state}${outcome ? ` tone-${outcome.tone}` : ''}${warnedCard ? ' is-warned' : ''}${headless ? ' is-headless' : ''}${quiet ? ' is-quiet' : ''}`);
   card.dataset.resultTurn = turn.id;
@@ -492,7 +501,7 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
     if (turn.unknownResolvedAt) card.append(node('p', 'rc-note rc-resolved', resultText('result.card.resolved', { time: formatReset(turn.unknownResolvedAt) })));
   }
 
-  // One body table without headings lists changes, agent-reported checks, unverified items and remaining work, then commands. Reports are agent-authored without app verification.
+  // One body table without headings lists changes, agent-reported checks and remaining work, then commands. Reports are agent-authored without app verification.
   const table = node('dl', 'rc-table');
   if (files.length || checkpointNotes) {
     const dt = node('dt', '', resultText('result.section.changed'));
@@ -501,7 +510,8 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
     const review: ChangesTurn = { sessionId: session.id, turnId: turn.id, paths: files.map(file => file.path), label: asyncReplyDisplay(turn.prompt).trim().slice(0, 40).replace(/[\uD800-\uDBFF]$/, '') };
     // Omit comparison and Show all for checkpoints if the folder was outside Git before the request.
     const canCompare = !turn.checkpoint?.files || Boolean(turn.checkpoint.git);
-    const mixedNote = turn.checkpoint?.files && turn.checkpoint.mixed ? resultText('result.section.mixed') : '';
+    const mixedNote = [turn.checkpoint?.files && turn.checkpoint.mixed ? resultText('result.section.mixed') : '',
+      ...(turn.checkpoint?.crossEdits?.filter(crossRunOnly).map(crossRunText) ?? [])].filter(Boolean).join('\n');
     const names = node('div', 'rc-names');
     const open = expanded.has(turn.id);
     files.slice(0, open ? files.length : 5).forEach(file => {
@@ -548,7 +558,7 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
       names.append(more);
     }
     if (names.childNodes.length) dd.append(names);
-    for (const item of turn.checkpoint?.crossEdits ?? []) dd.append(crossEditNote(session, item));
+    for (const item of crossNotes) dd.append(crossEditNote(session, item));
     if (!(!open && files.length > 5)) {
       const droppedCount = turn.checkpoint?.files ? turn.checkpoint.filesDropped : turn.changesDropped;
       if (droppedCount) dd.append(node('p', 'rc-note', resultText('result.section.dropped', { n: droppedCount })));
@@ -567,7 +577,7 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
     table.append(dt, dd);
   }
   if (report) {
-    for (const key of ['verified', 'unverified', 'remaining'] as const) {
+    for (const key of ['verified', 'remaining'] as const) {
       (report[key] ?? []).forEach((line, index) => {
         // Write each group title once and align subsequent rows in the same column.
         const name = node('dt', `rc-report-${key}`, index ? '' : resultText(`result.report.${key}`));

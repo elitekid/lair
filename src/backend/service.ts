@@ -210,8 +210,7 @@ import { isViewRequestKind } from './app-action-view-request';
 import type { AppActionBridgeMessage } from '../shared/app-action-wire';
 import { originLabel } from './engine-names';
 import { limitTurnActivity } from './activity-limit';
-import { addStallNotice, upsertTurnActivity } from './turn-notices';
-import { createStalledCommands } from './stalled-commands';
+import { upsertTurnActivity } from './turn-notices';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { steerText, branchExtraHead } from './engine-input';
 import { applyTurnDelivery, clearBranchSource, incomingRequestSource, queuedDeliveriesForStart } from './request-source';
@@ -561,12 +560,6 @@ export class SessionService {
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
-  /** Interrupt stalled commands (src/backend/stalled-commands.ts). The timer runs only while monitoring commands. */
-  private readonly stalledCommands = createStalledCommands({ log: text => logLine('backend', text),
-    addNotice: (sessionId, turnId, minutes, command) => {
-      const turn = this.active.get(sessionId)?.turnId === turnId ? this.sessions.get(sessionId)?.turns.find(item => item.id === turnId) : undefined;
-      if (turn) { addStallNotice(turn, minutes, command, redactProviderKeys); this.changed(); }
-    } });
   private readonly workScans: WorkScans;
   private readonly workRuns: WorkRuns;
   /** Service dependencies for recording and reporting child session results (src/backend/sub-sessions.ts). */
@@ -8614,7 +8607,7 @@ export class SessionService {
 
   /**
    * PR creation receives the app worktree's baseRef when applicable, session existence checks, and verification candidates.
-   * Include the latest 20 requests completed after since in sessions sharing this real workspace with verified or unverified result report fields. Omit raw prompts.
+   * Include the latest 20 requests completed after since in sessions sharing this real workspace with verified result report fields. Omit raw prompts.
    */
   private async prDraftDeps(folder: string, sessionId?: string): Promise<PrDraftDeps> {
     const real = await realpath(folder).catch(() => folder);
@@ -8642,9 +8635,8 @@ export class SessionService {
           for (const turn of session.turns) {
             const finished = turn.completedAt ? Date.parse(turn.completedAt) : NaN;
             const verified = turn.report?.verified ?? [];
-            const unverified = turn.report?.unverified ?? [];
-            if (!Number.isFinite(finished) || !Number.isFinite(after) || finished <= after || (!verified.length && !unverified.length)) continue;
-            found.push({ sessionId: session.id, turnId: turn.id, sessionTitle: session.title, finishedAt: turn.completedAt!, verified: [...verified], unverified: [...unverified] });
+            if (!Number.isFinite(finished) || !Number.isFinite(after) || finished <= after || !verified.length) continue;
+            found.push({ sessionId: session.id, turnId: turn.id, sessionTitle: session.title, finishedAt: turn.completedAt!, verified: [...verified], unverified: [] });
           }
         }
         return found.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt)).slice(0, 20);
@@ -8966,7 +8958,6 @@ export class SessionService {
       settleTurnFailure(turn, error, this.frozenProviders.get(turn.id)?.config.kind === 'local');
       if (error instanceof EngineFailure && error.failure === 'auth') this.accountStatus.recheckAuthFailure(turn.execution);
     }
-    this.stalledCommands.forget(turn.id);
     // Set completion time synchronously with terminal state so no await exposes a finished request without a timestamp.
     turn.completedAt = new Date().toISOString();
     const ranActive = this.active.get(session.id)?.turnId === turn.id ? this.active.get(session.id) : undefined;
@@ -9728,7 +9719,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
 
   private onEngineEvent(session: Session, turn: Turn, rawEvent: EngineEvent): void {
     if (!this.isCurrent(session, turn)) return;
-    this.stalledCommands.note(session.id, turn.id, rawEvent);
     // Redact provider account keys from recorded engine errors, progress text, and activity logs.
     const event = redactProviderKeysDeep(rawEvent);
     if (event.kind === 'activity' || event.kind === 'compacted') this.retrySteers(session);
@@ -10358,7 +10348,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     for (const id of [...this.recoveryTimers.keys()]) this.clearRecoveryTimer(id);
     this.deliveryBatches.dispose();
     this.budget.dispose();
-    this.stalledCommands.dispose();
     this.workScans.dispose();
     this.workRuns.dispose();
     // Cancel active scheduled preflight checks in separate process groups and await close before closing storage. Wait at most TERMINATE_CAP_MS plus one second.

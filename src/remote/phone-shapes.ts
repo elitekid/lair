@@ -1044,7 +1044,9 @@ export function turnOf(turn: Turn, context?: TurnContext, structured = false, mo
   if (turn.changes) out.changes = turn.changes.map(item => ({ path: item.path, kind: item.kind, added: item.added, removed: item.removed }));
   if (turn.resultFiles) out.resultFiles = turn.resultFiles.map(item => ({ path: item.path, source: item.source }));
   if (turn.suggestions) out.suggestions = [...turn.suggestions];
-  if (turn.report) out.report = { ...turn.report };
+  // Older records may hold retired report lines, which phones must not show.
+  const { verified, remaining } = turn.report ?? {};
+  if (verified?.length || remaining?.length) out.report = { verified, remaining };
   // Omit automatic grants except completed session allowlist approvals on structured connections.
   const manual = (turn.approvals ?? []).filter(item => !item.auto || (structured && item.allowedBy === 'session' && item.status === 'accepted'));
   if (manual.length) {

@@ -123,9 +123,9 @@ function turnSection(session: Session, turn: Turn, index: number, language: UiLa
   if (reply.trim()) lines.push(block(reply), '');
   if (turn.error) lines.push(`> ${exportText.in(language, turn.status === 'interrupted' ? 'exportDoc.reason.interrupted' : turn.status === 'unknown' ? 'exportDoc.reason.unknown' : 'exportDoc.reason.failed')}: ${firstLine(turn.error, 1000)}`, '');
   const report = turn.report;
-  if (report && (report.verified?.length || report.unverified?.length || report.remaining?.length)) {
+  if (report && (report.verified?.length || report.remaining?.length)) {
     lines.push(exportText.in(language, 'exportDoc.report'));
-    for (const [label, items] of [['web.reportVerified', report.verified], ['web.reportUnverified', report.unverified], ['web.reportRemaining', report.remaining]] as const) {
+    for (const [label, items] of [['web.reportVerified', report.verified], ['web.reportRemaining', report.remaining]] as const) {
       for (const item of items ?? []) lines.push(`- ${webText.in(language, label)}: ${firstLine(item, 1000)}`);
     }
     lines.push('');

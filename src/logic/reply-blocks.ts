@@ -3,13 +3,17 @@
 // Extend the existing suggestion extraction rules to distinguish reports and fenced code.
 import type { AgentReport } from '../shared/contracts';
 import { hasCandidatePrefix } from '../shared/common-memory';
-import { MEMORY_DELIM, NEXT_DELIM, REPORT_DELIM, REPORT_HEADINGS } from '../shared/reply-blocks';
+import { MEMORY_DELIM, NEXT_DELIM, REPORT_DELIM, REPORT_HEADINGS, RETIRED_REPORT_HEADINGS } from '../shared/reply-blocks';
 
 const DELIMS = [NEXT_DELIM, REPORT_DELIM, MEMORY_DELIM];
 // Match headings case-insensitively and allow optional spaces within them.
 const label = (word: string) => new RegExp(`^(?:\\*\\*|__)?\\s*${word.split(' ').join('\\s*')}\\s*(?:\\*\\*|__)?\\s*[:：]\\s*(?:\\*\\*|__)?\\s*`, 'i');
-const REPORT_LABELS: Array<[keyof AgentReport, RegExp]> = Object.values(REPORT_HEADINGS).flatMap(headings =>
-  (Object.keys(headings) as Array<keyof AgentReport>).map((field): [keyof AgentReport, RegExp] => [field, label(headings[field])]));
+// A null field marks a retired heading whose lines are removed from the body and not kept.
+const REPORT_LABELS: Array<[keyof AgentReport | null, RegExp]> = [
+  ...Object.values(REPORT_HEADINGS).flatMap(headings =>
+    (Object.keys(headings) as Array<keyof AgentReport>).map((field): [keyof AgentReport, RegExp] => [field, label(headings[field])])),
+  ...RETIRED_REPORT_HEADINGS.map((word): [null, RegExp] => [null, label(word)]),
+];
 
 // Allow stray punctuation such as `</` in `</<<<LAIR_REPORT>>>`. Exclude letters, whitespace and backticks to preserve inline quotes.
 const JUNK = '(?:[^\\w\\s<`]|<(?!<)){0,4}';
@@ -128,7 +132,7 @@ function chipBlock(lines: string[], from: number, to: number): { end: number; it
  */
 function reportBlock(lines: string[], from: number, to: number): { end: number; report?: AgentReport; keep: number[] } {
   const report: AgentReport = {};
-  let current: keyof AgentReport | null = null;
+  let current: keyof AgentReport | null | undefined;
   let end = from;
   const lead: number[] = [];
   for (let at = from; at < to; at++) {
@@ -136,8 +140,8 @@ function reportBlock(lines: string[], from: number, to: number): { end: number; 
     if (!raw) continue;
     const line = raw.replace(/^(?:[-*•·▪◦]\s+|\d+[.)]\s+)/, '');
     const found = REPORT_LABELS.find(([, pattern]) => pattern.test(line));
-    if (!found && !current && lead.length < 2 && raw.length <= 120) { lead.push(at); continue; }
-    if (!found && (!current || line === raw)) break;
+    if (!found && current === undefined && lead.length < 2 && raw.length <= 120) { lead.push(at); continue; }
+    if (!found && (current === undefined || line === raw)) break;
     if (found) current = found[0];
     end = at + 1;
     // Strip bold and code markup because cards display plain text.

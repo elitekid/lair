@@ -106,7 +106,6 @@ function reportLine(turn: Turn, language: InstructionLanguage): string {
   // Use the report heading in the instruction language (reply-blocks.ts REPORT_HEADINGS).
   const H = REPORT_HEADINGS[language];
   return [report.verified?.length ? `${H.verified}: ${report.verified.join('; ')}` : '',
-    report.unverified?.length ? `${H.unverified}: ${report.unverified.join('; ')}` : '',
     report.remaining?.length ? `${H.remaining}: ${report.remaining.join('; ')}` : ''].filter(Boolean).join(' / ');
 }
 

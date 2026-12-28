@@ -79,7 +79,6 @@ export const ko = defineKo({
   'wireExtra.approval.describedBackground': '{description} 백그라운드로 실행해 달라는 요청입니다.',
   'wireExtra.approval.confirmInstall': '앱이나 패키지를 이 컴퓨터에 설치하는 명령이라 확인을 받습니다.',
   'wireExtra.approval.confirmForceQuit': '다른 앱을 강제로 닫는 명령이라 확인을 받습니다.',
-  'wireExtra.stall.stopped': '명령이 {minutes}분 동안 진행이 없어 앱이 멈췄습니다: {command}',
   // Browser approval notifications and lookup errors (src/backend/browser-cowork.ts, browser-origins.ts and browser-tools.ts)
   'wireExtra.browser.handoffNotice': '브라우저 넘겨받기 · {reason}',
   'wireExtra.browser.staleTarget': '권한 요청 또는 막힌 이동이 만료됐습니다. 탭 목록을 다시 확인하세요.',
@@ -220,7 +219,6 @@ export const en = defineEn(ko, {
   'wireExtra.approval.describedBackground': '{description} The request asks to run it in the background.',
   'wireExtra.approval.confirmInstall': 'This command installs an app or package on this computer, so it asks for your confirmation.',
   'wireExtra.approval.confirmForceQuit': 'This command force-quits another app, so it asks for your confirmation.',
-  'wireExtra.stall.stopped': 'The app stopped a command that made no progress for {minutes} min: {command}',
   'wireExtra.browser.handoffNotice': 'Browser handoff · {reason}',
   'wireExtra.browser.staleTarget': 'The permission request or blocked navigation has expired. Check the tab list again.',
   'wireExtra.browser.originNotice': 'The agent is trying to open an outside address · {origin}',
