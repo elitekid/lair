@@ -1,7 +1,7 @@
 // Build a single Markdown report of app, engine and storage status without conversation content.
 // Redact potential secrets, emails and user directory paths. The app never sends this report anywhere.
 // Render text in the UI language (ko or en via src/shared/i18n/diagnostics.ts). Redaction markers are language-independent.
-import { redactProviderKeys, redactedValueCount } from './provider-accounts';
+import { providerMask } from './provider-accounts';
 import { processes } from './process-native';
 import { homedir } from 'node:os';
 import { DIAGNOSTICS_SECTIONS, type DiagnosticsSection, type EngineInfo, type EngineState, type LimitWindow } from '../shared/contracts';
@@ -53,9 +53,7 @@ export interface Redactions { secrets: number; emails: number; paths: number }
  * returned by the backend and errors reported by the main process.
  */
 const appErrors: Array<{ at: number; text: string }> = [];
-const appCounts = new Float64Array(50 * 4);
-const appRows = Array.from({ length: 50 }, (_, i) => appCounts.subarray(i * 4, i * 4 + 4));
-let appNext = 0;
+const appCounts = new Float64Array(202);
 
 export function recordAppError(kind: unknown, message: string, i18n?: WireText): void {
   // Redact request type and first error line before truncating to avoid exposing secrets spanning the cutoff, including quoted values with spaces.
@@ -64,19 +62,16 @@ export function recordAppError(kind: unknown, message: string, i18n?: WireText):
   // Leave missing types blank and supply a localized name at rendering time.
   const name = typeof kind === 'string' ? kind : '';
   const api = processes();
-  const row = appRows[appNext];
-  const provider = redactedValueCount() ? redactProviderKeys : undefined;
-  const text = i18n || provider
-    ? api.recordFailure(redactProviderKeys(name), message, homedir(), row,
-      i18n ? redactProviderKeys(wireLocal(i18n, '', 'ko')) : undefined,
-      i18n ? redactProviderKeys(wireLocal(i18n, '', 'en')) : undefined, provider)
-    : api.recordFailure(name, message, homedir(), row);
+  const home = homedir();
+  const ko = i18n ? wireLocal(i18n, '', 'ko') : undefined;
+  const en = i18n ? wireLocal(i18n, '', 'en') : undefined;
+  const text = api.recordFailure(providerMask(), name, message, home, appCounts, ko, en);
+  const appNext = appCounts[201];
   const item = appErrors[appNext];
   if (item) {
     item.at = Date.now();
     item.text = text;
   } else appErrors.push({ at: Date.now(), text });
-  appNext = (appNext + 1) % 50;
 }
 
 const STATE: Record<EngineState, DiagKey> = {
@@ -120,17 +115,20 @@ function offset(date: Date): string {
   return `UTC${sign}${pad(Math.abs(minutes) / 60)}:${pad(Math.abs(minutes) % 60)}`;
 }
 
-function size(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(1)}GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)}KB`;
-  return `${bytes}B`;
+function measures(values: number[], ids: string[] = []): Float64Array {
+  const rows = Float64Array.from(values);
+  processes().diagnosticRows(rows, ids);
+  return rows;
 }
 
-function duration(seconds: number, language: UiLanguage): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return hours ? diagText.in(language, 'diag.duration.hm', { hours, minutes }) : diagText.in(language, 'diag.duration.m', { minutes: Math.max(minutes, 0) });
+function size(rows: Float64Array, at: number): string {
+  const unit = rows[at], amount = rows[at + 1];
+  return (unit >= 2 ? amount.toFixed(1) : String(amount)) + ['B', 'KB', 'MB', 'GB'][unit];
+}
+
+function duration(rows: Float64Array, language: UiLanguage): string {
+  const hours = rows[1], minutes = rows[2];
+  return hours ? diagText.in(language, 'diag.duration.hm', { hours, minutes }) : diagText.in(language, 'diag.duration.m', { minutes });
 }
 
 function counts(values: Record<string, number>, labels: Record<string, DiagKey>, language: UiLanguage): string {
@@ -151,8 +149,25 @@ function appLines(app: DiagnosticsInput['app'], language: UiLanguage, lines: Doc
   lines.line(`- ${app.chrome ? `Chromium ${app.chrome} · ` : ''}Node ${app.node}`);
   lines.line(`- ${OS_NAME[app.platform] ?? app.platform} ${app.osVersion || ''} (${app.platform} ${app.release}) · ${app.arch} · ${
       diagText.in(language, 'diag.app.language', { locale: app.locale || word(language, 'diag.app.localeUnknown') })}`.replace(/\s+\(/, ' ('));
-  lines.line(diagText.in(language, 'diag.app.uptime', { duration: duration(app.uptimeSeconds, language) }));
-  app.startups.forEach((item, index) => startupLines(item, index === 0 || item.afterUpdate, language, lines));
+  const values = [1, app.uptimeSeconds, app.uptimeSeconds % 3600];
+  app.startups.forEach((item, index) => {
+    if (index && !item.afterUpdate) return;
+    values.push(2, item.appCode, item.backend);
+    for (let i = 0; i < STAGE.length - 1; i++) {
+      values.push(2, item.stages[STAGE[i][0]] ?? NaN, item.stages[STAGE[i + 1][0]] ?? NaN);
+    }
+    for (const bytes of [item.memory?.app, item.memory?.backend, item.memory?.free, item.memory?.total, item.diskFree]) {
+      values.push(0, bytes ?? NaN, 0);
+    }
+  });
+  const rows = measures(values);
+  lines.line(diagText.in(language, 'diag.app.uptime', { duration: duration(rows, language) }));
+  let at = 3;
+  app.startups.forEach((item, index) => {
+    const full = index === 0 || item.afterUpdate;
+    startupLines(item, full, language, lines, rows, at);
+    if (full) at += (STAGE.length + 5) * 3;
+  });
 }
 
 const STAGE: Array<[StartupStage, DiagKey]> = [
@@ -162,21 +177,21 @@ const STAGE: Array<[StartupStage, DiagKey]> = [
 const PLACE: Record<StallPlace, DiagKey> = { screen: 'diag.startup.place.screen', main: 'diag.startup.place.main', backend: 'diag.startup.place.backend' };
 
 /** One startup. Ordinary earlier ones take a single line. */
-function startupLines(item: StartupRecord, full: boolean, language: UiLanguage, lines: DocumentParts) {
+function startupLines(item: StartupRecord, full: boolean, language: UiLanguage, lines: DocumentParts, rows: Float64Array, at: number) {
   const seconds = (ms: number | undefined) => ms === undefined ? word(language, 'diag.startup.unknown') : diagText.in(language, 'diag.startup.seconds', { value: (ms / 1000).toFixed(1) });
   const number = (value: number | undefined) => value === undefined ? word(language, 'diag.startup.unknown') : value.toLocaleString(uiLocale(language));
-  const bytes = (value: number | undefined) => value === undefined ? word(language, 'diag.startup.unknown') : size(value);
+  const bytes = (value: number | undefined, index: number) => value === undefined ? word(language, 'diag.startup.unknown') : size(rows, at + (STAGE.length + index) * 3);
   const { stages, stalls, cleanup, memory } = item;
   const kind = !item.afterUpdate ? word(language, 'diag.startup.ordinary')
     : diagText.in(language, 'diag.startup.afterUpdate', { previous: item.previous || word(language, 'diag.app.versionUnknown') });
   lines.line(diagText.in(language, 'diag.startup.head', { time: time(new Date(item.at)), version: item.version || word(language, 'diag.app.versionUnknown'), kind,
     paint: seconds(item.firstPaint), input: seconds(item.inputReady), stalls: number(stalls.count), stalled: seconds(stalls.ms) }));
   if (!full) return;
-  let steps = `${word(language, 'diag.startup.stage.appCode')} ${seconds(item.appCode)} · ${word(language, 'diag.startup.stage.backend')} ${seconds(item.backend - item.appCode)}`;
+  let steps = `${word(language, 'diag.startup.stage.appCode')} ${seconds(item.appCode)} · ${word(language, 'diag.startup.stage.backend')} ${seconds(rows[at + 1])}`;
   for (let i = 0; i < STAGE.length - 1; i++) {
     const from = stages[STAGE[i][0]];
     const to = stages[STAGE[i + 1][0]];
-    if (from !== undefined && to !== undefined) steps += ` · ${word(language, STAGE[i][1])} ${seconds(to - from)}`;
+    if (from !== undefined && to !== undefined) steps += ` · ${word(language, STAGE[i][1])} ${seconds(rows[at + 4 + i * 3])}`;
   }
   lines.line(`  - ${steps}`);
   if (item.format) lines.line(diagText.in(language, 'diag.startup.format', item.format));
@@ -187,19 +202,26 @@ function startupLines(item: StartupRecord, full: boolean, language: UiLanguage, 
   if (cleanup) lines.line(cleanup.end === undefined
     ? diagText.in(language, 'diag.startup.cleanupRunning', { start: seconds(cleanup.start), files: number(cleanup.files) })
     : diagText.in(language, 'diag.startup.cleanup', { start: seconds(cleanup.start), end: seconds(cleanup.end), files: number(cleanup.files), matched: number(cleanup.matched) }));
-  lines.line(diagText.in(language, 'diag.startup.sizes', { chats: number(item.chats), requests: number(item.requests), app: bytes(memory?.app), backend: bytes(memory?.backend || undefined),
-    free: bytes(memory?.free || undefined), total: bytes(memory?.total || undefined), disk: bytes(item.diskFree) }));
+  lines.line(diagText.in(language, 'diag.startup.sizes', { chats: number(item.chats), requests: number(item.requests), app: bytes(memory?.app, 0), backend: bytes(memory?.backend || undefined, 1),
+    free: bytes(memory?.free || undefined, 2), total: bytes(memory?.total || undefined, 3), disk: bytes(item.diskFree, 4) }));
 }
 
 /** Label quota windows by engine-reported duration such as five hours or weekly. Keep the engine label for unknown durations. */
-function windowLabel(window: LimitWindow, language: UiLanguage): string {
-  const base = window.minutes === 10080 || window.id === 'seven_day' ? word(language, 'diag.window.weekly')
-    : window.minutes && window.minutes % 60 === 0 ? diagText.in(language, 'diag.window.hours', { hours: window.minutes / 60 })
-      : window.id === 'five_hour' ? diagText.in(language, 'diag.window.hours', { hours: 5 }) : window.id;
+function windowLabel(window: LimitWindow, language: UiLanguage, rows: Float64Array, at: number): string {
+  const base = rows[at] === 1 ? word(language, 'diag.window.weekly')
+    : rows[at] === 2 ? diagText.in(language, 'diag.window.hours', { hours: rows[at + 1] }) : window.id;
   return window.scope ? `${base}(${window.scope})` : base;
 }
 
 function engineLines(engines: DiagnosticsInput['engines'], language: UiLanguage, lines: DocumentParts) {
+  const values: number[] = [], ids: string[] = [];
+  for (const engine of engines) for (const window of engine.info.limits?.windows ?? []) {
+    ids.push(window.id);
+    const minutes = window.minutes ?? NaN;
+    values.push(3, minutes, minutes % 60);
+  }
+  const rows = measures(values, ids);
+  let at = 0;
   for (const { label, info } of engines) {
     // Include only account type and plan. Exclude email.
     const account = info.account ? `${ACCOUNT[info.account.kind] ? word(language, ACCOUNT[info.account.kind]) : info.account.kind}${info.account.plan ? `(${info.account.plan})` : ''}` : '';
@@ -218,7 +240,8 @@ function engineLines(engines: DiagnosticsInput['engines'], language: UiLanguage,
       let list = '';
       for (const window of windows) {
         if (list) list += ' / ';
-        list += windowLabel(window, language) + ' ' + window.usedPercent + '%';
+        list += windowLabel(window, language, rows, at) + ' ' + window.usedPercent + '%';
+        at += 3;
         if (window.resetsAt) list += diagText.in(language, 'diag.engine.windowReset', { time: time(window.resetsAt) });
       }
       lines.line(diagText.in(language, 'diag.engine.limits', { list }));
@@ -244,8 +267,9 @@ function engineLines(engines: DiagnosticsInput['engines'], language: UiLanguage,
 
 function storageLines(storage: DiagnosticsInput['storage'], language: UiLanguage, lines: DocumentParts) {
   const locale = uiLocale(language);
+  const sizes = measures([0, storage.bytes, 0, 0, storage.walBytes, 0]);
   lines.line(diagText.in(language, 'diag.storage.dir', { path: storage.dataDir }));
-  lines.line(diagText.in(language, 'diag.storage.format', { version: storage.version, size: size(storage.bytes), wal: size(storage.walBytes), check: storage.check }));
+  lines.line(diagText.in(language, 'diag.storage.format', { version: storage.version, size: size(sizes, 0), wal: size(sizes, 3), check: storage.check }));
   lines.line(diagText.in(language, 'diag.storage.counts', { sessions: storage.sessions.toLocaleString(locale), turns: storage.turns.toLocaleString(locale),
       folders: storage.folders, queued: storage.queued, held: storage.held, pending: storage.pendingResults }));
   lines.line(storage.storageError ? { text: storage.storageError, maximum: 400, prefix: diagText.in(language, 'diag.storage.error', { error: '' }) }
@@ -257,11 +281,6 @@ function storageLines(storage: DiagnosticsInput['storage'], language: UiLanguage
 // Separate short strings with NUL and otherwise send arrays. The numeric buffer holds only totals, app error counts and field types.
 let spare: Float64Array | undefined;
 let sparePieces: string[] | undefined;
-
-function maskFields(values: string[]) {
-  for (let i = 0; i < values.length; i++) values[i] = redactProviderKeys(values[i]);
-  return values;
-}
 
 type DeferredLine = string | { text: string; maximum: number; prefix: string };
 
@@ -363,8 +382,7 @@ class DocumentParts implements FailureWriter {
     this.add(offset(now), 11);
     const data = this.data;
     const parts = this.packed ? this.pieces.join('\0') : this.pieces;
-    const text = processes().diagnosticBatch(parts, this.rows, homedir(), this.layout.language, data,
-      redactedValueCount() ? maskFields : undefined);
+    const text = processes().diagnosticBatch(providerMask(), parts, this.rows, homedir(), this.layout.language, data);
     const redactions = { secrets: data[0], emails: data[1], paths: data[2] };
     if (data.length <= 4096) spare = data;
     if (this.pieces.length <= 2048) {
@@ -381,10 +399,11 @@ function appendErrorLines(lines: DocumentParts, language: UiLanguage): void {
   if (!appErrors.length) lines.add(word(language, 'diag.errors.empty'));
   let lastMinute: number | undefined;
   let stamp = '';
+  const rows = measures(appErrors.flatMap(item => [4, appCounts[200], item.at]));
   for (let i = 0; i < appErrors.length; i++) {
-    const index = (appNext + 49 - i) % 50;
+    const index = rows[3 * i];
     const item = appErrors[index];
-    const minute = Math.floor(item.at / 60_000);
+    const minute = rows[3 * index + 1];
     if (minute !== lastMinute) {
       lastMinute = minute;
       stamp = time(new Date(item.at));
@@ -409,10 +428,15 @@ function settingLines(settings: DiagnosticsInput['settings'], language: UiLangua
 
 /** Recent logs were redacted at write time. Redact again when composing the full report. */
 function logLines(log: DiagnosticsInput['log'], language: UiLanguage, lines: DocumentParts) {
+  const values = log.files.flatMap(file => [0, file.bytes, 0]);
+  for (const line of log.lines) values.push(6, line.length, line.charCodeAt(499));
+  const rows = measures(values);
+  let at = 0;
   let files = '';
   for (const file of log.files) {
     if (files) files += ', ';
-    files += file.name + '(' + size(file.bytes) + ')';
+    files += file.name + '(' + size(rows, at) + ')';
+    at += 3;
   }
   lines.line(diagText.in(language, 'diag.log.dir', { path: log.directory }));
   lines.line(diagText.in(language, 'diag.log.files', { files: files || word(language, 'diag.log.filesNone') }));
@@ -422,7 +446,9 @@ function logLines(log: DiagnosticsInput['log'], language: UiLanguage, lines: Doc
   lines.line('');
   lines.line('````text');
   for (const line of log.lines) {
-    lines.line(line.length > 500 ? `${line.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '')}…` : line);
+    const cut = rows[at];
+    lines.line(cut < 0 ? line : line.slice(0, cut) + '…');
+    at += 3;
   }
   lines.line('````');
 }
@@ -511,12 +537,13 @@ function sectionLayout(mask: number, language: UiLanguage): SectionLayout {
   if (lastLayout?.mask === mask && lastLayout.language === language) return lastLayout;
   const sections: DiagnosticsSection[] = [];
   const labels: string[] = [];
+  const selected = measures(DIAGNOSTICS_SECTIONS.flatMap(() => [5, mask, 0]));
   let chosen = '';
   let left = '';
   for (let index = 0; index < DIAGNOSTICS_SECTIONS.length; index++) {
     const { id } = DIAGNOSTICS_SECTIONS[index];
     const label = word(language, SECTION_LABELS[id]);
-    if (!(mask & (1 << index))) {
+    if (!selected[index * 3]) {
       left += (left ? ', ' : '') + label;
       continue;
     }

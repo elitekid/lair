@@ -1,0 +1,173 @@
+// A range request carries only identity and delivery presence bits.
+pub fn carried(rows: [i64]) -> Vec<i64> ! alloc {
+  let mut start: i64 = -1;
+  let mut last: i64 = -1;
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows) {
+    if start < 0 && (rows[i] & 1) != 0 { start = i; }
+    if last < 0 && (rows[i] & 2) != 0 { last = i; }
+  }
+  if start < 0 { start = last; }
+  for i in 0..len(rows) {
+    if i >= start && (last < 0 || i <= last) && (rows[i] & 4) != 0 && len(out) < 1099511627776 {
+      out = vec_push::<i64>(move out,i);
+    }
+  }
+  return move out;
+}
+
+fn fits(ids: i64, children: i64, units: i64, maximum: i64, limit: i64) -> bool
+  ensures result ==> ids <= maximum && children <= maximum && units <= limit
+  ensures ids <= maximum && children <= maximum && units <= limit ==> result
+{
+  return ids <= maximum && children <= maximum && units <= limit;
+}
+
+// Rows arrive newest first. Each has [first ID, first child, end, UTF-16 length].
+// Output has error, total units, one keep flag per row and a kind per ID.
+// Check all missing bodies before reporting storage overflow.
+pub fn delivery(rows: [i64], ids: [i64], maximum: i64, limit: i64) -> [i64] ! alloc
+  requires maximum >= 0 && limit >= 0
+{
+  let count: i64 = len(rows)/4;
+  if count+len(ids) > 1099511627774 { return alloc(0,0); }
+  let mut out: [i64] = alloc(2+count+len(ids),0);
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut units: i64 = 0;
+  for i in 0..count {
+    let k: i64 = i*4;
+    if k < 0 || k+3 >= len(rows) || i+2 >= len(out) { return alloc(0,0); }
+    let a: i64 = rows[k];
+    let b: i64 = rows[k+1];
+    let n: i64 = rows[k+3];
+    if a < 0 || b < a || b > len(ids) { return alloc(0,0); }
+    let mut fresh: bool = false;
+    for j in a..b {
+      if !map_contains::<i64,i64>(seen,ids[j]) {
+        fresh = true;
+        if len(seen) < 1099511627776 { seen = map_insert::<i64,i64>(move seen,ids[j],1); }
+      }
+    }
+    if !fresh { continue; }
+    if n <= 0 { out[0] = 1; return move out; }
+    if n > 4294967295 || units < 0 || units > 1099511627776 { return alloc(0,0); }
+    units = units+n+(if units > 0 { 2 } else { 0 });
+    out[2+i] = 1;
+  }
+  let mut names: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut children: HashMap<i64,i64> = map_new::<i64,i64>();
+  for t in 0..count {
+    let i: i64 = count-1-t;
+    if i < 0 || i+2 >= len(out) || out[2+i] == 0 { continue; }
+    let k: i64 = i*4;
+    if k < 0 || k+2 >= len(rows) { return alloc(0,0); }
+    let a: i64 = rows[k];
+    let b: i64 = rows[k+1];
+    let end: i64 = rows[k+2];
+    if a < 0 || b < a || end < b || end > len(ids) { return alloc(0,0); }
+    for j in a..end {
+      let pos: i64 = 2+count+j;
+      if pos < 0 || pos >= len(out) { return alloc(0,0); }
+      if j < b {
+        if !map_contains::<i64,i64>(names,ids[j]) && len(names) < 1099511627776 {
+          names = map_insert::<i64,i64>(move names,ids[j],1);
+          out[pos] = 1;
+        }
+      } else if !map_contains::<i64,i64>(children,ids[j]) && len(children) < 1099511627776 {
+        children = map_insert::<i64,i64>(move children,ids[j],1);
+        out[pos] = 2;
+      }
+    }
+  }
+  if len(out) < 2 { return alloc(0,0); }
+  if !fits(len(names),len(children),units,maximum,limit) { out[0] = 2; }
+  out[1] = units;
+  return move out;
+}
+
+pub fn eligible(last: bool, status: str, failure: str, temporary: bool, unsaved: bool, copied: bool) -> bool
+  ensures result ==> last && string_eq(status,"failed") && string_eq(failure,"usage-limit") && !temporary && !unsaved && !copied
+  ensures last && string_eq(status,"failed") && string_eq(failure,"usage-limit") && !temporary && !unsaved && !copied ==> result
+{
+  return last && status == "failed" && failure == "usage-limit" && !temporary && !unsaved && !copied;
+}
+
+fn effort_ok(known: bool, matched: bool) -> bool
+  ensures result ==> !known || matched
+  ensures (!known || matched) ==> result
+{
+  return !known || matched;
+}
+
+pub fn effort_allowed(effort: str, choices: [String]) -> bool {
+  let mut matched: bool = false;
+  for i in 0..len(choices) {
+    if choices[i] == effort { matched = true; break; }
+  }
+  return effort_ok(len(effort) > 0 && len(choices) > 0,matched);
+}
+
+fn column(data: [f64], at: i64) -> i64 {
+  if at >= 0 && at < len(data) && data[at] >= 0.0 && data[at] <= 4294967295.0 { return i64(data[at]); }
+  return -1;
+}
+
+// Keep visited rows for the availability callback. Only actions 1 and 2
+// ask canContinue. Overload rows never request credit.
+fn target_action(visited: bool, credit: bool) -> i64
+  ensures result >= 0 && result <= 2
+  ensures visited ==> result == 0
+  ensures result == 0 ==> visited
+  ensures !visited && credit ==> result == 2
+  ensures result == 2 ==> !visited && credit
+{
+  if visited { return 0; }
+  return if credit { 2 } else { 1 };
+}
+
+pub fn targets(data: [f64], groups: i64, quota: bool, header: i64, width: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if groups < 0 || groups > 4294967295 || header < 2 || header > 1024 || width < 6 || width > 1024 { return move out; }
+  for i in 0..groups {
+    if !quota {
+      let bits: i64 = column(data,i);
+      if bits > 0 && len(out) < 1099511627774 {
+        out = vec_push::<i64>(move out,i);
+        out = vec_push::<i64>(move out,bits & 8);
+      }
+      continue;
+    }
+    let base: i64 = column(data,i*header);
+    let n: i64 = column(data,i*header+1);
+    if base < 0 || n < 0 || n > 4294967295 || base > 4294967295 || base+n*width > len(data) { continue; }
+    for j in 0..n {
+      let index: i64 = column(data,base+j*width+5);
+      if index < 0 || index >= n || len(out) >= 1099511627773 { break; }
+      let flags: i64 = column(data,base+index*width+2);
+      if flags < 0 || (flags & 1) != 0 { continue; }
+      out = vec_push::<i64>(move out,i);
+      out = vec_push::<i64>(move out,index);
+      out = vec_push::<i64>(move out,target_action((flags & 128) != 0,(flags & 16) != 0));
+    }
+  }
+  return move out;
+}
+
+// Credit balance still comes from the same rating snapshot as the quota
+// check. Never consult that snapshot for a removed or blocked account.
+fn credit_lookup(found: bool, blocked: bool) -> bool
+  ensures result ==> found && !blocked
+  ensures found && !blocked ==> result
+{
+  return found && !blocked;
+}
+
+pub fn credit_rules() -> [i64] ! alloc {
+  let mut out: [i64] = alloc(8,0);
+  for i in 0..8 invariant len(out) == 8 {
+    if credit_lookup((i & 1) != 0,(i & 2) != 0) {
+      out[i] = if (i & 4) != 0 { 2 } else { 1 };
+    }
+  }
+  return move out;
+}

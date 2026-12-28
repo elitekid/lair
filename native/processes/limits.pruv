@@ -684,7 +684,8 @@ fn reset_start(s: str) -> i64 {
   return start;
 }
 
-// Modes are 0 today, 1 this year, 2 explicit year. Phases are 0 done, 1 local date, 2 build UTC, 3 read wall clock.
+// Modes are 0 today, 1 this year, 2 explicit year. Phases are 0 done, 1 local date, 2 build UTC (never
+// visible to the host), 3 read wall clock.
 pub fn reset_clock(raw: str, now: f64) -> Clock ! alloc {
   let mut clock: Clock = Clock { zone: string_new(), year: 0, month: 0, day: 0, hour: 0, minute: 0,
     mode: 0, phase: 0, target: 0.0, at: 0.0/0.0, steps: 0, rolled: false };
@@ -701,6 +702,7 @@ pub fn reset_clock(raw: str, now: f64) -> Clock ! alloc {
   }
   clock.phase = if clock.mode == 2 { 2 } else { 1 };
   clock.at = now;
+  settle(inout clock,now);
   return move clock;
 }
 
@@ -783,4 +785,145 @@ pub fn usage_clock(inout batch: UsageBatch, text: str, count: i64, now: f64, ino
     out[p+3] = batch.at;
   }
   return None;
+}
+
+// Gregorian days from a March origin. Apply Date.UTC's 0..99 mapping and
+// TimeClip after normalizing the day (including tomorrow and Feb 29).
+fn utc_wall(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> f64 {
+  if year < 0 || year > 1000001 || month < 0 || month > 11 || day < 1 || day > 32
+    || hour < 0 || hour > 24 || minute < 0 || minute > 59 { return 0.0/0.0; }
+  let y: i64 = year+(if year <= 99 { 1900 } else { 0 })-(if month < 2 { 1 } else { 0 });
+  let m: i64 = if month < 2 { month+10 } else { month-2 };
+  let days: i64 = 365*y+y/4-y/100+y/400+(153*m+2)/5+day-1-719468;
+  let ms: f64 = f64(days)*86400000.0+f64(hour%24)*3600000.0+f64(minute)*60000.0;
+  if ms < -8640000000000000.0 || ms > 8640000000000000.0 { return 0.0/0.0; }
+  return ms;
+}
+
+// Phase 2 needs no time zone library, so it is finished here before the host sees the clock.
+fn settle(inout clock: Clock, now: f64) -> () ! alloc {
+  if clock.phase != 2 { return; }
+  let mut values: [f64] = alloc(4,0.0/0.0);
+  values[0] = utc_wall(clock.year,clock.month,clock.day,clock.hour,clock.minute);
+  clock_response(inout clock,now,values);
+}
+
+pub fn wall_response(inout clock: Clock, now: f64, parts: [f64]) -> () ! alloc {
+  let mut values: [f64] = alloc(4,0.0/0.0);
+  if len(parts) == 5 && parts[0] >= 0.0 && parts[0] <= 1000000.0
+    && parts[1] >= 1.0 && parts[1] <= 12.0 && parts[2] >= 1.0 && parts[2] <= 31.0
+    && parts[3] >= 0.0 && parts[3] <= 24.0 && parts[4] >= 0.0 && parts[4] <= 59.0 {
+    values[1] = parts[0];
+    values[2] = parts[1]-1.0;
+    values[3] = parts[2];
+    values[0] = utc_wall(i64(parts[0]),i64(parts[1])-1,i64(parts[2]),i64(parts[3]),i64(parts[4]));
+  }
+  clock_response(inout clock,now,values);
+  settle(inout clock,now);
+}
+
+fn utc_stamp(s: str) -> bool {
+  if len(s) != 20 && len(s) != 24 { return false; }
+  for i in 0..len(s) {
+    let c: i64 = s[i];
+    if i == 4 || i == 7 { if c != 45 { return false; } }
+    else if i == 10 { if c != 84 { return false; } }
+    else if i == 13 || i == 16 { if c != 58 { return false; } }
+    else if i == len(s)-1 { if c != 90 { return false; } }
+    else if i == 19 { if c != 46 { return false; } }
+    else if !digit(c) { return false; }
+  }
+  return true;
+}
+
+fn cache_size(n: f64) -> bool
+  ensures result ==> n >= 0.0 && n <= 128.0
+  ensures n >= 0.0 && n <= 128.0 ==> result
+{
+  return n >= 0.0 && n <= 128.0;
+}
+
+// Each metadata row holds original UTF-16 lengths, timestamp, optional
+// minutes and percent. Fold scope in JS to use the host Unicode version.
+fn merge_keys(ids: [String], scopes: [String], stamps: [String], meta: [f64], inout valid: bool) -> Vec<String> ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  if len(ids) != len(scopes) || len(ids) != len(stamps) || len(meta) != len(ids)*5 { valid = false; return move keys; }
+  for i in 0..len(ids) {
+    let at: i64 = 5*i;
+    if !cache_size(meta[at]) || !cache_size(meta[at+1]) || !utc_stamp(stamps[i])
+      || !f64_is_finite(meta[at+2]) || !f64_is_finite(meta[at+3]) || !f64_is_finite(meta[at+4]) { valid = false; }
+    let id: ref str = ids[i];
+    let mut key: String = string_from(id);
+    if len(scopes[i]) > 0 || id.contains(":") {
+      if len(key)+len(scopes[i]) >= 1099511627776 { valid = false; break; }
+      key = string_push_str(move key,":");
+      let scope: ref str = scopes[i];
+      key = string_push_str(move key,scope);
+    }
+    if len(keys) >= 1099511627776 { valid = false; break; }
+    keys = vec_push::<String>(move keys,move key);
+  }
+  return move keys;
+}
+
+pub fn merge_plan(ids: [String], scopes: [String], stamps: [String], meta: [f64], evidence: [f64],
+    incoming: i64, full: bool, now: f64, mode: i64, inout out: [f64]) -> i64 ! alloc {
+  let count: i64 = len(ids);
+  if count > 4294967295 || incoming < 0 || incoming > count || len(evidence) != count*4 || len(out) < 3 { return 0; }
+  let mut valid: bool = f64_is_finite(now);
+  let keys: Vec<String> = merge_keys(ids,scopes,stamps,meta,inout valid);
+  if len(keys) != count { return 0; }
+  let mut plan: Plan = begin_plan(true,mode);
+  let mut replaced: bool = false;
+  for k in 0..(count+1) {
+    let index: i64 = limit_window_plan(inout plan,evidence,ids,count,incoming,full,now,inout out,replaced);
+    if index < 0 { return if valid { plan.used } else if plan.used > 0 { 0-plan.used } else { plan.used }; }
+    if index >= len(keys) { return 0; }
+    let old_key: ref str = vec_get::<String>(keys,index);
+    replaced = false;
+    for j in 0..incoming {
+      if j >= len(keys) { break; }
+      if string_eq(vec_get::<String>(keys,j),old_key) { replaced = true; break; }
+    }
+  }
+  return 0;
+}
+
+// Reuse these actions on window cache hits as well as misses. A full
+// query always replaces credits. Events only discard stale errors.
+fn replace_credit_fields(full: bool, error: bool, present: bool) -> bool
+  ensures result ==> full && (error || present)
+  ensures full && (error || present) ==> result
+{
+  return full && (error || present);
+}
+
+fn field_actions(inout rows: [f64]) -> i64 {
+  if len(rows) != 12 { return 0; }
+  for i in 0..8 invariant len(rows) == 12 {
+    let error: bool = (i & 2) != 0;
+    rows[i] = if replace_credit_fields((i & 1) != 0,error,(i & 4) != 0) { 2.0 } else if error { 1.0 } else { 0.0 };
+  }
+  for i in 0..4 invariant len(rows) == 12 { rows[8+i] = -1.0-f64(i); }
+  return 12;
+}
+
+// The output slots are unused on entry. Each contains the ID length or
+// NaN for a non-numeric usage or minute value. NaN itself is a JS number.
+pub fn inspect_cached(ids: str, inout rows: [f64], now: f64, mode: i64, stamps: [String], check: bool) -> i64 {
+  if mode == -2 { return field_actions(inout rows); }
+  let mut retain: bool = true;
+  if check {
+    if len(rows) != 2+len(stamps)*4 { return 0; }
+    for i in 0..len(stamps) {
+      let at: i64 = 2+len(stamps)+i*3;
+      if !cache_size(rows[i+2]) || !utc_stamp(stamps[i]) || !f64_is_finite(rows[at]) {
+        retain = false;
+        break;
+      }
+    }
+  }
+  let used: i64 = inspect_windows(ids,inout rows,now,mode);
+  if !retain && used > 0 { return 0-used; }
+  return used;
 }

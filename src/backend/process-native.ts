@@ -16,12 +16,42 @@ import { REMOTE_NATIVE, type RemoteNative } from './process-native-remote';
 import { SOURCES_NATIVE, type SourcesNative } from './process-native-sources';
 import { SYSTEM_NATIVE, systemReaders, type SystemNative } from './process-native-system';
 
+export interface ProviderMask {
+  properties(values: string[]): string[];
+  tail(value: string, cap: number, maximum: number): string;
+  apply(value: string, cut?: number, edge?: number): string;
+}
+
 export interface Processes {
+  ProviderMask: new (forms: readonly string[], mark: string) => ProviderMask;
+  PropertyNames: new () => { name(key: string): string };
+  ProviderWalk: new () => { enter(json: boolean, depth: number): number };
+  recoveryCarried(rows: number[]): number[];
+  recoveryDelivery(rows: number[], ids: number[], maximum: number, limit: number): number[];
+  recoveryEligible(last: boolean, status: string, failure: string, temporary: boolean, unsaved: boolean, copied: boolean): boolean;
+  recoveryEffort(effort: string, choices: string[]): boolean;
+  recoveryTargets(data: Float64Array, groups: number, quota: boolean, header: number, width: number): number[];
+  startRules(): number[];
+  refreshDue(unusable: boolean, metered: boolean, checking: boolean, checked: number, attempted: number, now: number, interval: number): boolean;
+  tierOrder(tier: string, ids: string[], folded: string[]): number[];
+  limitInspectWindowsInto(ids: string, rows: Float64Array, length: number, now: number, mode: number, stamps?: string[]): number;
+  limitMergeInto(ids: string[], scopes: string[], stamps: string[], meta: Float64Array, evidence: Float64Array,
+    incoming: number, full: boolean, now: number, mode: number, output: Float64Array): number;
+  providerLiterals(text: string, forms: string[], tables: Int32Array[], mark: string): string;
+  providerFailureTable(pattern: string): Int32Array;
+  providerUrl(raw: string, maximum: number, fields: string[], local: boolean): string;
+  providerConfig(engine: string, kind: string, need: number, addressed: boolean, count: number, auth: string, api: string): number;
+  providerKeys(ids: string[], old: string[], values: string[], cols: Float64Array, maximum: number, extra: boolean): number[];
+  providerLaunch(engine: string, kind: string, fields: string[], request: boolean, hasKey: boolean): string[];
+  responsePolicy(status: number, ok: boolean): number;
+  recordFailure(mask: ProviderMask, kind: string, message: string, home: string, row: Float64Array, ko?: string, en?: string): string;
+  diagnosticRows(rows: Float64Array, ids: string[]): void;
+  diagnosticBatch(mask: ProviderMask, parts: string | string[], rows: number, home: string, language: string, data: Float64Array): string;
   /** 1 indicates metered authentication, 2 indicates startup is unavailable. */
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, TerminalNative, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
+interface NativeProcesses extends Processes, TerminalNative, StalledNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
   InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -46,7 +76,10 @@ export function processes(): ProcessApi {
     const api: NativeProcesses = require(file);
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
-      'startAccountFlags',
+      'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort', 'recoveryTargets',
+      'diagnosticRows', 'startRules', 'refreshDue', 'tierOrder',
+      'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
+      'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',
       ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE, ...TERMINAL_NATIVE, ...REMOTE_NATIVE,
       ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,

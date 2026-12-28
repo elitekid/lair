@@ -583,7 +583,7 @@ fn generate(module: &str) {
             .expect("run remote pruvc");
         assert!(status.success(), "pruvc remote.pruv: {status}");
 
-        for name in ["os", "limits", "rating", "usage", "models"] {
+        for name in ["os", "limits", "rating", "usage", "models", "redact", "recovery"] {
             println!("cargo:rerun-if-changed={name}.pruv");
             let status = pruvc()
                 .arg(format!("{name}.pruv"))

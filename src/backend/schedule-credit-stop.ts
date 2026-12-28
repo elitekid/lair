@@ -1,12 +1,11 @@
-import { decisionRemedy } from './process-decision-state';
-import { fixedScheduleLimit } from '../logic/start-pick';
+import { decisionRatings, decisionRemedy } from './process-decision-state';
 import { SCHEDULE_ALL_BLOCKED, type ScheduleStart } from '../shared/schedules';
 import { wire, type WireText } from '../shared/i18n/wire';
 import { t as workText } from '../shared/i18n/work-panels';
 import type { EngineId } from '../shared/contracts';
-import { choiceAccount, fixedStartCandidate, type StartAccountDeps } from './start-account';
+import { choiceAccount, fixedStartCandidate, startRules, type StartAccountDeps } from './start-account';
 // Trace scheduled origins using existing records only, without adding fields.
-import type { Session } from '../shared/contracts';
+import type { Session, Turn } from '../shared/contracts';
 import type { BudgetOrigin, BudgetRef } from '../shared/request-budget';
 
 /** Minimal service dependencies for this decision. */
@@ -26,15 +25,35 @@ export interface ScheduleOriginDeps {
  */
 export function fromScheduleRun(deps: ScheduleOriginDeps, sessionId: string, turnId: string, seen: Set<string> = new Set()): boolean {
   const key = `${sessionId}:${turnId}`;
-  if (seen.has(key)) return false;
-  seen.add(key);
-  if (deps.isRunTurn(turnId)) return true;
-  const session = deps.session(sessionId);
-  const turn = session?.turns.find(item => item.id === turnId);
-  if (turn?.budget && deps.budgetOrigin(turn.budget) === 'schedule') return true;
-  if (turn?.recovery && turn.recovery.origin !== turnId && fromScheduleRun(deps, sessionId, turn.recovery.origin, seen)) return true;
-  if (turn?.sentFrom?.via === 'ai' && fromScheduleRun(deps, turn.sentFrom.sessionId, turn.sentFrom.turnId, seen)) return true;
-  return (session?.delegations ?? []).some(item => item.deliveredTurnId === turnId && fromScheduleRun(deps, sessionId, item.turnId, seen));
+  const rules = startRules();
+  let session: Session | undefined, turn: Turn | undefined;
+  let stage = 0;
+  while (stage < 6) {
+    let hit = false;
+    switch (stage) {
+      case 0: hit = seen.has(key); break;
+      case 1:
+        seen.add(key);
+        hit = deps.isRunTurn(turnId);
+        break;
+      case 2:
+        session = deps.session(sessionId);
+        turn = session?.turns.find(item => item.id === turnId);
+        if (turn?.budget) hit = deps.budgetOrigin(turn.budget) === 'schedule';
+        break;
+      case 3:
+        if (turn?.recovery && turn.recovery.origin !== turnId) hit = fromScheduleRun(deps, sessionId, turn.recovery.origin, seen);
+        break;
+      case 4:
+        if (turn?.sentFrom?.via === 'ai') hit = fromScheduleRun(deps, turn.sentFrom.sessionId, turn.sentFrom.turnId, seen);
+        break;
+      case 5:
+        hit = (session?.delegations ?? []).some(item => item.deliveredTurnId === turnId && fromScheduleRun(deps, sessionId, item.turnId, seen));
+        break;
+    }
+    stage = rules[280 + stage * 2 + Number(hit)];
+  }
+  return stage === 7;
 }
 
 // Wrap task panel messages in the existing Korean and English wire format. The UI and failure records read code.
@@ -60,8 +79,11 @@ export function scheduleAllBlocked(start: ScheduleStart): WireText {
 
 export function appendRemedies(remedies: ScheduleStart['remedies'], engine: EngineId, account: string | undefined,
   flags: number): ScheduleStart['remedies'] {
-  if (flags & 1) (remedies ??= []).push({ engine, account, code: 'account-credit-use' });
-  if (flags & 2) (remedies ??= []).push({ engine, account, code: 'account-reset-credit' });
+  const rules = startRules();
+  const at = 272 + (flags & 3) * 2;
+  for (const action of [rules[at], rules[at + 1]]) {
+    if (action) (remedies ??= []).push({ engine, account, code: action === 1 ? 'account-credit-use' : 'account-reset-credit' });
+  }
   return remedies;
 }
 
@@ -71,15 +93,21 @@ export function scheduledTargetLimit(start: ScheduleStart, now: number, deps: St
   if (account === '') return undefined;
   const candidate = fixedStartCandidate(engine, account, deps);
   if (candidate.unusable) return undefined;
-  const limit = fixedScheduleLimit(engine, model, now, candidate);
-  if (!limit) return undefined;
-  const flags = limit.limited ? decisionRemedy(engine, account) : 0;
+  const { data } = decisionRatings({ engine, model: { id: model }, now, creditsAllowed: 'schedule', candidates: [candidate] }, -3, 1);
+  const base = data[0];
+  const action = startRules()[144 + (data[base + 2] & 127)];
+  if (!action) return undefined;
+  const reason = action & 2 ? 'model-limit' : 'limit';
+  const scope = action & 2 ? candidate.info.limits?.windows?.[data[base + 5] - 1]?.scope || undefined : undefined;
+  const reset = data[base + 4];
+  const resetAt = Number.isNaN(reset) ? undefined : new Date(reset).toISOString();
+  const flags = action & 4 ? decisionRemedy(engine, account) : 0;
   return {
     ...start,
     choice: {
       ...start.choice, engine: start.choice?.engine ?? engine,
       fromAccount: start.choice?.fromAccount ?? choiceAccount(engine, account, deps),
-      reason: limit.reason, scope: limit.scope, allBlocked: true, resetAt: limit.resetAt,
+      reason, scope, allBlocked: true, resetAt,
     },
     remedies: appendRemedies(undefined, engine, account, flags),
   };

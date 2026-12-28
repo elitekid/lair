@@ -43,25 +43,16 @@ function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | undefined {
   } catch { return undefined; }
 }
 
-function wallClock(format: Intl.DateTimeFormat, at: number): { year: number; month: number; day: number; value: number } {
-  let year = NaN, month = NaN, day = NaN, hour = NaN, minute = NaN;
-  for (const part of format.formatToParts(at)) {
-    switch (part.type) {
-      case 'year': year = Number(part.value); break;
-      case 'month': month = Number(part.value) - 1; break;
-      case 'day': day = Number(part.value); break;
-      case 'hour': hour = Number(part.value) % 24; break;
-      case 'minute': minute = Number(part.value); break;
-    }
-  }
-  return { year, month, day, value: Date.UTC(year, month, day, hour, minute) };
+function wallClock(format: Intl.DateTimeFormat, at: number): number[] {
+  const parts = new Map<string, number>();
+  for (const part of format.formatToParts(at)) parts.set(part.type, Number(part.value));
+  return ['year', 'month', 'day', 'hour', 'minute'].map(key => parts.get(key) ?? NaN);
 }
 
 // phase identifies the library operation requested by Pruv. Cache the zone and today's date for one response only.
 function wallTime() {
   let zones: Map<string, { format: Intl.DateTimeFormat; today?: number[] }> | undefined;
-  return (zone: string, phase: number, at: number, year: number, month: number, day: number, hour: number, minute: number) => {
-    if (phase === 2) return [Date.UTC(year, month, day, hour, minute)];
+  return (zone: string, phase: number, at: number) => {
     zones ??= new Map();
     let clock = zones.get(zone);
     if (!clock) {
@@ -72,8 +63,8 @@ function wallTime() {
     }
     if (phase === 1 && clock.today) return clock.today;
     const shown = wallClock(clock.format, at);
-    if (phase === 3) return [shown.value];
-    return clock.today = [shown.value, shown.year, shown.month, shown.day];
+    if (phase === 3) return shown;
+    return clock.today = shown;
   };
 }
 
@@ -250,11 +241,6 @@ export function codexLimitUpdate(snapshot: RecordValue, resetValue?: unknown, no
   return { windows, credits, resetCredits };
 }
 
-function key(id: string, scope: string | undefined): string {
-  if (!scope && !id.includes(':')) return id;
-  return `${id}:${scope?.toLowerCase() ?? ''}`;
-}
-
 let lastCheckedMs = NaN;
 let lastCheckedIso = '';
 
@@ -281,14 +267,26 @@ export function mergeLimitEvent(previous: EngineLimits | undefined, windows: Lim
   return mergeWindowData(previous, windows, full, now, clearMode);
 }
 
+let actions: Float64Array | undefined;
+function fieldActions(): Float64Array {
+  if (actions) return actions;
+  const rows = new Float64Array(12);
+  if (processes().limitInspectWindowsInto('', rows, rows.length, 0, -2) !== rows.length) {
+    throw new Error('processes.limitInspectWindowsInto invalid input');
+  }
+  return actions = rows;
+}
+
 function mergedLimits(previous: EngineLimits | undefined, windows: LimitWindow[], now: Date | number, replaceCredits: boolean): EngineLimits {
   if (!previous) return { windows, checkedAt: checkedIso(now) };
   const hasError = 'error' in previous || 'errorI18n' in previous;
+  const present = replaceCredits && !hasError && ('credits' in previous || 'resetCredits' in previous);
+  const action = fieldActions()[Number(replaceCredits) + 2 * Number(hasError) + 4 * Number(present)];
   let limits: EngineLimits;
-  if (replaceCredits && (hasError || 'credits' in previous || 'resetCredits' in previous)) {
+  if (action === 2) {
     const { error: _error, errorI18n: _errorI18n, credits: _credits, resetCredits: _resetCredits, ...rest } = previous;
     limits = rest;
-  } else if (hasError) {
+  } else if (action === 1) {
     const { error: _error, errorI18n: _errorI18n, ...rest } = previous;
     limits = rest;
   } else {
@@ -298,9 +296,6 @@ function mergedLimits(previous: EngineLimits | undefined, windows: LimitWindow[]
   limits.checkedAt = checkedIso(now);
   return limits;
 }
-
-// Reinterpret even identical local timestamps after a time zone change.
-const utcTimestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/;
 
 // Like allowedResults, a new window array signals a new version. Queries always produce independent results.
 let nextWindowRevision = 1;
@@ -317,7 +312,9 @@ function windowRevision(windows?: LimitWindow[]): number {
 
 function planBuffers(size: number, retain: boolean) {
   return {
-    keys: new Array<string>(size),
+    scopes: new Array<string>(size),
+    stamps: new Array<string>(size),
+    meta: new Float64Array(size * 5),
     ids: new Array<string>(size),
     fields: new Array<LimitWindow>(retain ? size : 0),
     evidence: new Float64Array(size * 4),
@@ -343,7 +340,7 @@ function mergeWindowData(previous: EngineLimits | undefined, incoming: LimitWind
   let retain = size < plans.length;
   const batch = (retain ? plans[size] : undefined) ?? planBuffers(size, retain);
   if (retain) plans[size] = undefined;
-  const { keys, ids, fields, evidence, plan } = batch;
+  const { scopes, stamps, meta, ids, fields, evidence, plan } = batch;
   let same = batch.used > 0 && batch.added === added && batch.full === full && batch.clearMode === clearMode;
   const at = typeof now === 'number' ? now : now.getTime();
   const incomingRevision = !query && retain ? windowRevision(incoming) : -1;
@@ -389,16 +386,18 @@ function mergeWindowData(previous: EngineLimits | undefined, incoming: LimitWind
     same = false;
     if (!sameKey) {
       ids[i] = id;
-      keys[i] = key(id, scope);
+      scopes[i] = scope?.toLowerCase() ?? '';
+      meta[i * 5] = typeof id === 'string' ? id.length : NaN;
+      meta[i * 5 + 1] = scope === undefined ? 0 : typeof scope === 'string' ? scope.length : NaN;
     }
     if (!sameCheck) evidence[offset + 1] = Date.parse(checkedAt);
     evidence[offset + 2] = typeof minutes === 'number' ? minutes : NaN;
     evidence[offset + 3] = usedPercent;
+    stamps[i] = stringField(checkedAt);
+    meta[i * 5 + 2] = evidence[offset + 1];
+    meta[i * 5 + 3] = minutes === undefined ? 0 : numeric(minutes);
+    meta[i * 5 + 4] = numeric(usedPercent);
     if (retain) {
-      retain = typeof id === 'string' && id.length <= 128
-        && (scope === undefined || (typeof scope === 'string' && scope.length <= 128))
-        && Number.isFinite(usedPercent) && (minutes === undefined || Number.isFinite(minutes))
-        && typeof checkedAt === 'string' && utcTimestamp.test(checkedAt) && Number.isFinite(evidence[offset + 1]);
       sample.checkedAt = checkedAt;
       sample.minutes = minutes;
       sample.usedPercent = usedPercent;
@@ -406,7 +405,9 @@ function mergeWindowData(previous: EngineLimits | undefined, incoming: LimitWind
     }
   }
   if (!same || !validTime) {
-    const used = processes().limitWindowPlanInto(keys, evidence, added, full, at, MAX_WINDOWS, plan, ids, clearMode);
+    const result = processes().limitMergeInto(ids, scopes, stamps, meta, evidence, added, full, at, clearMode, plan);
+    if (result < 0) retain = false;
+    const used = Math.abs(result);
     if (!Number.isInteger(used) || used < 3 || used > plan.length || used > size + 3) {
       throw new Error('processes.limitWindowPlanInto invalid input');
     }
@@ -423,7 +424,7 @@ function mergeWindowData(previous: EngineLimits | undefined, incoming: LimitWind
   }
   const limits = mergedLimits(previous, windows, now, !!query);
   const liveEvidence = plan[1] === 1;
-  if (retain && Number.isFinite(at)) {
+  if (retain) {
     batch.incomingRevision = incomingRevision;
     batch.priorRevision = priorRevision;
     batch.windows = query ? undefined : windows;
@@ -439,7 +440,7 @@ function mergeWindowData(previous: EngineLimits | undefined, incoming: LimitWind
  */
 export function queriedLimitsInfo(info: EngineInfo, windows: LimitWindow[], credits?: EngineCredits, resetCredits?: EngineResetCredits, now = new Date()): Pick<EngineInfo, 'limits' | 'state'> {
   // Full queries replace credits and reset credits entirely. Clear omitted values because older Codex versions lack them.
-  const mode = -1 - Number(info.state === 'usage-limit') - 2 * Number(!!info.limitResetsAt);
+  const mode = fieldActions()[8 + Number(info.state === 'usage-limit') + 2 * Number(!!info.limitResetsAt)];
   const result = mergeWindowData(info.limits, windows, true, now, mode, info);
   if (credits) result.limits.credits = credits;
   if (resetCredits) result.limits.resetCredits = resetCredits;
@@ -449,6 +450,7 @@ export function queriedLimitsInfo(info: EngineInfo, windows: LimitWindow[], cred
 function inspection(size: number) {
   return {
     rows: new Float64Array(2 + size * 4),
+    stamps: new Array<string>(size),
     fields: new Array<Pick<LimitWindow, 'id' | 'checkedAt' | 'minutes' | 'usedPercent'>>(size),
     ids: '', at: NaN, mode: -1, used: 0, retain: false, flags: 0, idsOnly: false,
   };
@@ -497,8 +499,7 @@ function inspectWindows(pool: typeof checks, first: LimitWindow[] | undefined, s
       old.minutes = minutes;
       old.usedPercent = usedPercent;
     } else fields[i] = { id, checkedAt, minutes, usedPercent };
-    if (retain) retain = id.length <= 128 && utcTimestamp.test(checkedAt) && Number.isFinite(rows[offset])
-      && typeof usedPercent === 'number' && (minutes === undefined || typeof minutes === 'number');
+    batch.stamps[i] = stringField(checkedAt);
   }
   if (!same) {
     if (changedIds) {
@@ -506,7 +507,15 @@ function inspectWindows(pool: typeof checks, first: LimitWindow[] | undefined, s
       for (let i = 0; i < size; i++) ids += token(fields[i].id) + '\n';
       batch.ids = ids;
     }
-    const used = processes().limitInspectWindowsInto(batch.ids, rows, rows.length, now, mode);
+    if (retain) {
+      for (let i = 0; i < size; i++) {
+        const { id, minutes, usedPercent } = fields[i];
+        rows[i + 2] = typeof usedPercent === 'number' && (minutes === undefined || typeof minutes === 'number') ? id.length : NaN;
+      }
+    }
+    const signed = processes().limitInspectWindowsInto(batch.ids, rows, rows.length, now, mode, retain ? batch.stamps : undefined);
+    const used = Math.abs(signed);
+    if (signed < 0) retain = false;
     if (used < 2 || used > size + 2) throw new Error('processes.limitInspectWindowsInto invalid input');
     batch.mode = mode;
     batch.used = used;

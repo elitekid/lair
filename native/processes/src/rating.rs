@@ -95,3 +95,54 @@ impl ProcessDecisions {
         kernel::steps(&self.state, unsafe { data.as_mut() }, engine.into(), mode.into(), now) as u32
     }
 }
+
+#[napi]
+pub fn start_rules() -> Vec<u32> {
+    kernel::start_rules().into_iter().chain(recovery::credit_rules()).map(|v| v as u32).collect()
+}
+
+#[napi]
+pub fn refresh_due(unusable: bool, metered: bool, checking: bool, checked: f64, attempted: f64, now: f64, interval: f64) -> bool {
+    kernel::refresh_due(unusable, metered, checking, checked, attempted, now, constants::STALE, interval)
+}
+
+#[napi]
+pub fn tier_order(tier: String, ids: Vec<napi::bindgen_prelude::Unknown<'_>>, folded: Vec<String>) -> napi::Result<Vec<u32>> {
+    let ids = ids.into_iter().map(super::models::field_string).collect::<napi::Result<Vec<_>>>()?;
+    Ok(kernel::tier_order(&tier, &ids, &folded).into_iter().map(|v| v as u32).collect())
+}
+
+#[allow(warnings)]
+mod recovery {
+    include!(concat!(env!("OUT_DIR"), "/recovery.rs"));
+}
+
+#[napi]
+pub fn recovery_carried(rows: Vec<u32>) -> Vec<u32> {
+    let rows: Vec<i64> = rows.into_iter().map(i64::from).collect();
+    recovery::carried(&rows).into_iter().map(|v| v as u32).collect()
+}
+
+#[napi]
+pub fn recovery_delivery(rows: Vec<u32>, ids: Vec<u32>, maximum: u32, limit: u32) -> Vec<u32> {
+    let rows: Vec<i64> = rows.into_iter().map(i64::from).collect();
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    recovery::delivery(&rows, &ids, maximum.into(), limit.into()).into_iter().map(|v| v as u32).collect()
+}
+
+#[napi]
+pub fn recovery_eligible(last: bool, status: String, failure: String, temporary: bool, unsaved: bool, copied: bool) -> bool {
+    recovery::eligible(last, &status, &failure, temporary, unsaved, copied)
+}
+
+#[napi]
+pub fn recovery_effort(effort: napi::bindgen_prelude::Unknown<'_>, choices: Vec<napi::bindgen_prelude::Unknown<'_>>) -> napi::Result<bool> {
+    let choices = choices.into_iter().map(super::models::field_string).collect::<napi::Result<Vec<_>>>()?;
+    Ok(recovery::effort_allowed(&super::models::field_string(effort)?, &choices))
+}
+
+#[napi]
+pub fn recovery_targets(data: Float64Array, groups: u32, quota: bool, header: u32, width: u32) -> Vec<u32> {
+    recovery::targets(&data, groups.into(), quota, header.into(), width.into())
+        .into_iter().map(|v| v as u32).collect()
+}

@@ -1184,3 +1184,126 @@ pub fn steps(state: DecisionState, inout data: [f64], engine: i64, mode: i64, no
   }
   return if overload { count } else { end };
 }
+
+// Precompute small decisions once so visiting candidates, receipts and
+// schedule edges does not involve a native call for each property read.
+fn visible_candidate(mode: i64, blocked: bool, uncertain_state: bool) -> bool
+  ensures result ==> mode == 0 || (!blocked && (mode != 2 || !uncertain_state))
+  ensures (mode == 0 || (!blocked && (mode != 2 || !uncertain_state))) ==> result
+{
+  return mode == 0 || (!blocked && (mode != 2 || !uncertain_state));
+}
+
+fn receipt_kept(same: bool, switched: bool, from_ok: bool, to_ok: bool) -> bool
+  ensures result ==> same || (switched && from_ok && to_ok)
+  ensures (same || (switched && from_ok && to_ok)) ==> result
+{
+  return same || (switched && from_ok && to_ok);
+}
+
+fn chain_switch(before: bool, after: bool, linked: bool) -> bool
+  ensures result ==> before && after && linked
+  ensures before && after && linked ==> result
+{
+  return before && after && linked;
+}
+
+fn schedule_block(blocked: bool, exempt: bool, scoped: bool, limited: bool) -> i64
+  ensures result == 0 ==> !blocked || exempt
+  ensures (!blocked || exempt) ==> result == 0
+  ensures result > 0 ==> blocked && !exempt
+  ensures blocked && !exempt ==> result > 0
+{
+  if !blocked || exempt { return 0; }
+  let reason: i64 = if scoped { 2 } else { 1 };
+  return reason + (if limited { 4 } else { 0 });
+}
+
+fn origin_next(stage: i64, hit: bool) -> i64
+  requires 0 <= stage && stage < 6
+  ensures stage == 0 && hit ==> result == 6
+  ensures stage > 0 && hit ==> result == 7
+  ensures !hit ==> result == stage+1
+{
+  if !hit { return stage+1; }
+  return if stage == 0 { 6 } else { 7 };
+}
+
+pub fn start_rules() -> [i64] ! alloc {
+  let mut table: [i64] = alloc(320,0);
+  for i in 0..96 invariant len(table) == 320 {
+    let mode: i64 = i/32;
+    if visible_candidate(mode,(i & 1) != 0,(i & 4) != 0) {
+      table[i] = 32 | (i & 27);
+    }
+  }
+  for i in 0..16 invariant len(table) == 320 {
+    if receipt_kept((i & 1) != 0,(i & 2) != 0,(i & 4) != 0,(i & 8) != 0) { table[96+i] = 1; }
+    if chain_switch((i & 1) != 0,(i & 2) != 0,(i & 4) != 0) { table[112+i] = 1; }
+  }
+  for i in 0..6 invariant len(table) == 320 {
+    let count: i64 = if i/2 == 0 { 65536 } else if i/2 == 1 { 131072 } else { 0 };
+    table[128+i] = 32768 | count | (if i%2 == 1 { 262144 } else { 0 });
+  }
+  for i in 0..128 invariant len(table) == 320 {
+    table[144+i] = schedule_block((i & 96) != 0,(i & 17) != 0,(i & 64) != 0,(i & 4) != 0);
+  }
+  for i in 0..4 invariant len(table) == 320 {
+    if (i & 1) != 0 { table[272+2*i] = 1; }
+    if (i & 2) != 0 { table[273+2*i] = 2; }
+  }
+  // Origin search. Each stage requests one lazy read. A repeated node
+  // terminates this branch before the run lookup. Stop at the first hit.
+  for stage in 0..6 invariant len(table) == 320 {
+    table[280+stage*2] = origin_next(stage,false);
+    table[281+stage*2] = origin_next(stage,true);
+  }
+  // Resume a pending single-account rating only after the caller's check.
+  for i in 0..4 invariant len(table) == 320 {
+    table[296+i] = if (i & 1) == 0 { 0 } else if (i & 2) != 0 { 2 } else { 1 };
+  }
+  // Combine the local readiness flags with authentication and installation.
+  for i in 0..16 invariant len(table) == 320 {
+    table[300+i] = (i & 3) | (i / 4);
+  }
+  for i in 0..4 invariant len(table) == 320 {
+    table[316+i] = if i == 0 { 1 } else { 0 };
+  }
+  return move table;
+}
+
+fn refresh_allowed(unusable: bool, metered: bool, checking: bool, checked: bool, attempted: bool,
+    age: f64, elapsed: f64, stale: f64, interval: f64) -> bool
+  ensures result ==> !unusable && !metered && !checking && (!checked || age > stale) && !(attempted && elapsed < interval)
+  ensures !unusable && !metered && !checking && (!checked || age > stale) && !(attempted && elapsed < interval) ==> result
+{
+  return !unusable && !metered && !checking && (!checked || age > stale) && !(attempted && elapsed < interval);
+}
+
+pub fn refresh_due(unusable: bool, metered: bool, checking: bool, checked: f64, attempted: f64, now: f64,
+    stale: f64, interval: f64) -> bool {
+  return refresh_allowed(unusable,metered,checking,f64_is_finite(checked),f64_is_finite(attempted),
+    now-checked,now-attempted,stale,interval);
+}
+
+fn model_tier(name: str) -> str {
+  if name.contains("haiku") || name.contains("luna") || name.contains("mini") || name.contains("flash")
+    || name.contains("fast") || name.contains("terra") || name.contains("small") || name.contains("lite") { return "cheap"; }
+  if name.contains("opus") || name.contains("fable") || name.contains("astra") || name.contains("ultra") || name.contains("max") { return "strong"; }
+  return "mid";
+}
+
+// Input zero is the default, even when missing from the advertised list.
+// Compare exact IDs before case folding for classification.
+pub fn tier_order(tier: str, ids: [String], folded: [String]) -> Vec<i64> ! alloc {
+  let mut order: Vec<i64> = vec_new::<i64>();
+  if len(ids) != len(folded) { return move order; }
+  for i in 0..len(ids) {
+    if i > 0 && ids[i] == ids[0] { continue; }
+    let found: str = model_tier(folded[i]);
+    if found == tier && len(order) < 1099511627776 {
+      order = vec_push::<i64>(move order,i);
+    }
+  }
+  return move order;
+}

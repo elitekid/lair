@@ -5,11 +5,14 @@ import { RATING_HEADER, type RatingBuffer, type StartPickInput } from './start-p
 import { tierOf } from './role-policy-core';
 
 type StartPlan = (inputs: readonly StartPickInput[], engine: EngineId, tried: readonly EngineId[]) => RatingBuffer & { positions: Float64Array };
+type TierOrder = (tier: ModelTier, ids: string[]) => number[];
+let backendOrder: TierOrder | undefined;
 let plan: StartPlan;
 let lastStep: Readonly<RecoveryStep> | undefined;
 const noEngines: readonly EngineId[] = [];
 
-export function bindStartEngine(select: StartPlan): void {
+export function bindStartEngine(select: StartPlan, order?: TierOrder): void {
+  backendOrder = order;
   plan = select;
 }
 
@@ -29,6 +32,11 @@ export function pickStartEngine(engine: EngineId, inputs: readonly StartPickInpu
 
 /** Prefer the default model within the same tier and preserve list order for the rest. */
 export function* modelsInTier(tier: ModelTier, engineDefaultModel: string, models: readonly Pick<EngineModel, 'id'>[]): Generator<string> {
+  if (backendOrder) {
+    const ids = [engineDefaultModel, ...models.map(model => model.id)];
+    for (const index of backendOrder(tier, ids)) yield ids[index];
+    return;
+  }
   if (tierOf(engineDefaultModel) === tier) yield engineDefaultModel;
   for (const { id } of models) {
     if (id !== engineDefaultModel && tierOf(id) === tier) yield id;
@@ -40,5 +48,6 @@ export function tierModels(tier: ModelTier, engineDefaultModel: string, models: 
 }
 
 export function pickTierModel(tier: ModelTier, engineDefaultModel: string, models: readonly Pick<EngineModel, 'id'>[]): string | undefined {
+  if (backendOrder) return modelsInTier(tier, engineDefaultModel, models).next().value as string | undefined;
   return tierOf(engineDefaultModel) === tier ? engineDefaultModel : models.find(model => tierOf(model.id) === tier)?.id;
 }
