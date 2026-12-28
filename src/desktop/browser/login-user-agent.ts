@@ -21,9 +21,9 @@ export function nameInUserAgent(plain: string, version: string): string {
 }
 
 const agents = new WeakMap<Session, LoginUserAgent>();
-/** session-runtime.ts sets the values while its handlers are installed. Pages of other sessions are left alone. */
-export function setLoginUserAgent(ses: Session, agent: LoginUserAgent | null): void {
-  if (agent) agents.set(ses, agent); else agents.delete(ses);
+/** session-runtime.ts sets the values. They stay for pages that outlive its handlers, e.g. a task tab. */
+export function setLoginUserAgent(ses: Session, agent: LoginUserAgent): void {
+  agents.set(ses, agent);
 }
 
 /** A navigation goes by its destination. Everything else goes by the page that sends it. */
@@ -66,30 +66,32 @@ export function followLoginUserAgent(contents: WebContents, opened: boolean): vo
     contents.debugger.sendCommand('Emulation.setUserAgentOverride', value ? { userAgent: value, userAgentMetadata: agent.metadata } : { userAgent: '' })
       .catch(() => undefined);
   };
-  const coverOpened = (agent: LoginUserAgent, login: boolean): void => {
-    if (login !== (covered !== null)) cover(agent, login ? agent.named : null);
+  /** Bring the page value to an address with the debugger, leaving the tab value alone. A window.open page never has a tab value. */
+  const match = (agent: LoginUserAgent, url: string): void => {
+    const login = isLoginUrl(url);
+    const named = contents.getUserAgent() === agent.named;
+    if (login === (covered === null ? named : covered === agent.named)) return;
+    cover(agent, login === named ? null : login ? agent.named : agent.plain);
   };
   contents.debugger.on('detach', () => { covered = null; });
   contents.on('did-start-navigation', details => {
     if (!details.isMainFrame || details.isSameDocument) return;
     const agent = agents.get(contents.session);
     if (!agent) return;
-    const login = isLoginUrl(details.url);
-    if (opened) { coverOpened(agent, login); return; }
+    if (opened) { match(agent, details.url); return; }
     // Change the page value only here. Changing it later, e.g. during a redirect, makes Chromium reload and drop the navigation.
-    const named = contents.getUserAgent() === agent.named;
-    if (login !== named) contents.setUserAgent(login ? agent.named : agent.plain);
+    const login = isLoginUrl(details.url);
+    if (login !== (contents.getUserAgent() === agent.named)) contents.setUserAgent(login ? agent.named : agent.plain);
     if (covered !== null) cover(agent, null);
   });
+  // Until the next navigation starts, a redirect that changes sides is covered by the debugger.
   contents.on('will-redirect', details => {
-    if (!details.isMainFrame) return;
     const agent = agents.get(contents.session);
-    if (!agent) return;
-    const login = isLoginUrl(details.url);
-    if (opened) { coverOpened(agent, login); return; }
-    const named = contents.getUserAgent() === agent.named;
-    if (login === (covered === null ? named : covered === agent.named)) return;
-    // Until the next navigation starts, a redirect that changes sides is covered by the debugger.
-    cover(agent, login === named ? null : login ? agent.named : agent.plain);
+    if (agent && details.isMainFrame) match(agent, details.url);
+  });
+  // A blocked or stopped navigation, a download and an empty reply leave the page where it was, with the value already switched.
+  contents.on('did-stop-loading', () => {
+    const agent = agents.get(contents.session);
+    if (agent && !contents.isLoadingMainFrame()) match(agent, contents.getURL());
   });
 }

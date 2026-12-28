@@ -6,7 +6,8 @@ import { createSessionRuntime } from '../../../src/desktop/browser/session-runti
 
 app.setPath('userData', process.argv.at(-1));
 const PARTITION = 'persist:login-ua';
-const READ = `(async () => ({ ua: navigator.userAgent, languages: navigator.languages,
+// atLoad is what the page's own script saw while it was still loading.
+const READ = `(async () => ({ ua: navigator.userAgent, atLoad: window.atLoad, languages: navigator.languages,
   data: navigator.userAgentData && await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platformVersion', 'fullVersionList', 'uaFullVersion', 'model', 'wow64']) }))()`;
 const stops = {};
 
@@ -42,6 +43,10 @@ app.whenReady().then(async () => {
     window.contentView.addChildView(view);
     await view.webContents.loadURL('about:blank');
     await attach(view.webContents);
+    // Refuse addresses as the preview browser's navigation guard does.
+    const refuse = event => { if (event.url.includes('blocked')) event.preventDefault(); };
+    view.webContents.on('will-navigate', refuse);
+    view.webContents.on('will-redirect', refuse);
     return view.webContents;
   };
   const tab = await open();
@@ -61,6 +66,17 @@ app.whenReady().then(async () => {
 
   load('https://accounts.google.com/hang?loading'); await arrive(tab, 'https://accounts.google.com/hang?loading');
   await go(tab, 'https://start.test/from-loading'); await stop('fromLoading', tab, 'https://start.test/from-loading');
+
+  // Navigations that end without leaving the page: refused, refused at a redirect, or answered with nothing.
+  const stay = async (name, url) => {
+    await go(tab, url);
+    await sleep(600);
+    stops[name] = await tab.executeJavaScript(READ);
+  };
+  const ENDINGS = host => [`https://${host}/blocked`, `https://${host}/nothing?empty`, `https://mail.google.com/m?to=https://${host}/blocked-redirect`];
+  for (const [index, url] of ENDINGS('accounts.google.com').entries()) await stay(`stayedPlain${index}`, url);
+  load('https://accounts.google.com/stay'); await stop('stay', tab, 'https://accounts.google.com/stay');
+  for (const [index, url] of [`https://start.test/blocked`, `https://start.test/nothing?empty`, `https://accounts.google.com/x?to=https://start.test/blocked-redirect`].entries()) await stay(`stayedNamed${index}`, url);
 
   load('https://start.test/framing?frame=https://accounts.google.com/framed'); await stop('framing', tab, 'https://start.test/framing?frame=https://accounts.google.com/framed');
   const framed = tab.mainFrame.frames.find(frame => frame.url === 'https://accounts.google.com/framed');

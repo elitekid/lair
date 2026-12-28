@@ -180,7 +180,6 @@ export function createSessionRuntime(): SessionRuntime {
     ses.webRequest.onBeforeRequest(null);
     ses.webRequest.onBeforeSendHeaders(null);
     ses.webRequest.onHeadersReceived(null);
-    setLoginUserAgent(ses, null);
     entry.acceptCh.clear();
     // Empty handlers default to allow, so install denial handlers on teardown.
     ses.setPermissionRequestHandler((_contents, _permission, callback) => { callback(false); });

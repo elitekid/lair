@@ -23,11 +23,12 @@ function answer(scheme) {
     requests.set(address, request.headers);
     const url = new URL(address);
     if (url.pathname === '/sub' && url.searchParams.get('of')?.includes('/hang')) return;
+    if (url.searchParams.has('empty')) { response.writeHead(204).end(); return; }
     const to = url.searchParams.get('to');
     if (to) { response.writeHead(302, { location: to }).end(); return; }
     const frame = url.searchParams.get('frame');
     response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
-    response.end(url.pathname === '/sub' ? '' : `<!doctype html><body><img src="/sub?of=${encodeURIComponent(address)}">${frame ? `<iframe src="${frame}"></iframe>` : ''}`);
+    response.end(url.pathname === '/sub' ? '' : `<!doctype html><body><script>window.atLoad = navigator.userAgent</script><img src="/sub?of=${encodeURIComponent(address)}">${frame ? `<iframe src="${frame}"></iframe>` : ''}`);
   };
 }
 const listen = server => new Promise(done => { servers.push(server); server.listen(0, '127.0.0.1', () => done(server.address().port)); });
@@ -67,6 +68,7 @@ const sub = address => `${new URL(address).origin}/sub?of=${encodeURIComponent(a
 /** The page reads it, and its request and subresource carried the same value. */
 function assertNamed(stop, address) {
   assert.match(stops[stop].ua ?? '', NAMED, `${stop}: ${JSON.stringify(stops[stop])}`);
+  assert.equal(stops[stop].atLoad, stops[stop].ua, `${stop} while loading`);
   assert.equal(header(address), stops[stop].ua, `${stop} request`);
   assert.equal(header(sub(address)), stops[stop].ua, `${stop} subresource`);
 }
@@ -80,6 +82,7 @@ function assertUntouched(stop, address) {
 
 test('a page that never visited sign-in keeps the Chrome-style value and client hints', () => {
   assert.doesNotMatch(stops.first.ua, /Lair|Electron/);
+  assert.equal(stops.first.atLoad, stops.first.ua);
   assert.ok(stops.first.data.brands.length > 0);
   assertUntouched('first', 'https://start.test/first');
 });
@@ -108,9 +111,16 @@ test('a server redirect out of a sign-in host restores the value, and the next v
 
 test('leaving for plain http, going back and leaving a page still loading all follow the address', () => {
   assert.equal(header('http://start.test/plain-http'), stops.first.ua);
-  assert.equal(stops.plainHttp.ua, stops.first.ua);
+  assert.deepEqual([stops.plainHttp.ua, stops.plainHttp.atLoad], [stops.first.ua, stops.first.ua]);
   assert.match(stops.history.ua ?? '', NAMED, JSON.stringify(stops.history));
   assertUntouched('fromLoading', 'https://start.test/from-loading');
+});
+
+test('a navigation that is refused or brings nothing leaves the page with the value of its own address', () => {
+  for (const index of [0, 1, 2]) {
+    assertUntouched(`stayedPlain${index}`);
+    assert.deepEqual(stops[`stayedNamed${index}`], stops.stay, `stayedNamed${index}`);
+  }
 });
 
 test('a sign-in frame inside another page keeps that page value', () => {
