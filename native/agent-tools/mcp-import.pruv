@@ -699,7 +699,6 @@ fn mi_has_authorization(headers: Vec<McpPair>) -> bool ! alloc {
   return false;
 }
 
-// Keep blank names that are still fields.
 // The blanked names that stayed in env or headers, each once.
 fn mi_kept(blank: Vec<String>, env: Vec<McpPair>, headers: Vec<McpPair>) -> Vec<String> ! alloc {
   let mut have: HashMap<String,bool> = map_new::<String,bool>();
