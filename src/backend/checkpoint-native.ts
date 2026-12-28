@@ -3,7 +3,6 @@ import type { FileChangeSummary, ProjectReplaceTarget, ProjectReplacePreviewFile
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { getSystemErrorMap, getSystemErrorName } from 'node:util';
-import type { ToolCall } from './github-native';
 
 /** Return the abort reason as an error. Wrap non-Error reasons in AbortError so callers can distinguish timedOut. */
 export function abortError(signal: AbortSignal): Error {
@@ -769,6 +768,8 @@ export async function snapshotStepsNative(repos: string[], op: StepOp, root: str
 /** wanted and got are commits. The lists hold what each side excluded; wantedFull: the wanted list was cut, so extra paths prove nothing. */
 export interface DifferAsk { wanted: string; got: string; wantedOut: string[]; gotOut: string[]; wantedFull: boolean }
 
+/** Program, folder and environment of a child that a native entry starts (github-native.ts builds it). */
+export interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
 interface WriteBaseAsk { repo: string; commit: string; git: boolean; scopeRel: string; startRel: string; task: string; deadline: number }
 
 /** A native entry takes one cancel flag: signal and the default read timeout both cancel it. A cancelled call still returns. */

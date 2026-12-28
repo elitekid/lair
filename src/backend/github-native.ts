@@ -1,8 +1,8 @@
 // Git and gh children of native/checkpoints/github.pruv. Callers keep the queue, caches and messages.
-import { checkpoints } from './checkpoint-native';
+import { checkpoints, type ToolCall } from './checkpoint-native';
+export type { ToolCall };
 
 export interface Stop { cancel(): void }
-export interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
 interface GhOutput { spawned: boolean; code: number; late: boolean; full: boolean; out: string; err: string }
 
 /** fail: 0 text holds JSON, 1 gh did not start, 2 time limit, 3 output limit, 4 gh failed, 5 unreadable output, 6 another shape, 7 GitHub error, 8 sign-in unreadable. */
