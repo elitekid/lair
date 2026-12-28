@@ -260,7 +260,8 @@ export class RemoteHost {
       const raw = readStoredJson(this.settingsPath()) as Partial<RemoteSettings> | undefined;
       // Create initial settings when absent to keep the PC ID stable.
       if (raw === undefined) { writeJson(this.settingsPath(), base); return base; }
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new StoredFileUnreadableError(this.settingsPath());
+      // A damaged PC ID would be replaced with a new one on the next save.
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (raw.hostId !== undefined && (typeof raw.hostId !== 'string' || !raw.hostId))) throw new StoredFileUnreadableError(this.settingsPath());
       // Read ssh only when explicit. Filter incompatible web origins individually to preserve valid origins for this mode.
       const via = raw.cloudflare?.via === 'cloudflare' || raw.cloudflare?.via === 'proxy' || raw.cloudflare?.via === 'ssh' ? raw.cloudflare.via : undefined;
       const sshHttp = raw.cloudflare?.enabled === true && via === 'ssh';

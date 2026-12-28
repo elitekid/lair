@@ -48,6 +48,8 @@ export class ProviderKeyStore {
     for (const [id, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
       if (validAccountId(id) && typeof sealed === 'string') keys[id] = sealed;
     }
+    // Saving would drop an entry that was not read.
+    if (Object.keys(keys).length !== Object.keys(raw.keys).length) throw new StoredFileUnreadableError(this.path);
     return keys;
   }
 

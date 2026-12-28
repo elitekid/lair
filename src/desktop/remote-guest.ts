@@ -119,7 +119,7 @@ function readGuestConfigFile(dataDir: string): GuestConfig {
       return ssh ? { ...rest, ssh } : rest;
     });
     // Keep showing the readable entries, but do not rewrite the file without the others.
-    if (hosts.length !== raw.hosts.length) unreadableConfigs.add(path);
+    if (hosts.length !== raw.hosts.length) { unreadableConfigs.add(path); void new StoredFileUnreadableError(path); }
     const target = typeof raw.target === 'string' && hosts.some(item => item.hostId === raw.target) ? raw.target : null;
     return { version: 1, target, hosts };
   } catch {

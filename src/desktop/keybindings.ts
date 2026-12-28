@@ -64,6 +64,7 @@ export function createKeybindingStore(deps: KeybindingStoreDeps) {
   let keepFile = false;
 
   function load(): void {
+    keepFile = false;
     try {
       const raw = readStoredJson(path);
       if (raw === undefined) { adopt({ v: 1, overrides: {} }); return; }

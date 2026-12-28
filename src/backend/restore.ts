@@ -251,10 +251,15 @@ function isPlan(value: unknown): value is Plan {
     && (plan.phase === 'planned' || (plan.phase === 'swapping' && typeof plan.oldFolder === 'string'));
 }
 
-/** A swap creates .restore-old-* before it moves any record. Without that folder no swap can be half done. */
+/**
+ * A swap moves records into .restore-old-<id> while .restore-staging-<id> exists and removes staging when done.
+ * Old folders from finished restores stay behind, so only a matching pair can be a half-done swap.
+ */
 async function mayBeMidSwap(dataDirectory: string): Promise<boolean> {
-  try { return (await readdir(dataDirectory)).some(name => LEFTOVER.exec(name)?.[1] === 'old'); }
-  catch { return true; }
+  try {
+    const names = new Set(await readdir(dataDirectory));
+    return [...names].some(name => LEFTOVER.exec(name)?.[1] === 'old' && names.has(name.replace('.restore-old-', '.restore-staging-')));
+  } catch { return true; }
 }
 
 async function savePlan(dataDirectory: string, plan: Plan): Promise<void> {

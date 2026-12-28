@@ -11,7 +11,7 @@ import { updateWhyText, type WhyText } from '../logic/update-why';
 import { logLine } from '../backend/app-log';
 import { upgradeBackupFolder } from '../backend/backup';
 import { NEWER_FORMAT_CODE, STORE_VERSION } from '../backend/store';
-import { findJobUpgradeBackup, inspectRecordsBackup, removeRestorePlan, writeRestorePlan } from '../backend/restore';
+import { findJobUpgradeBackup, inspectRecordsBackup, removePlannedRestorePlan, removeRestorePlan, writeRestorePlan } from '../backend/restore';
 import type { UpdateStatus } from '../shared/contracts';
 import { createPairRestart } from './update/pair-restart';
 import { createUpdateManager, type UpdateManager } from './update/manager';
@@ -285,8 +285,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
           await writeRestorePlan(deps.dataDirectory, summary.path, join(deps.dataDirectory, '.restore-old-*'));
           logLine('main', `앱 갱신 · 갱신 전 백업으로 되돌리려 다시 시작 · ${summary.path}`);
         } catch (failure) {
-          // No changes took effect. Remove any partial restore plan.
-          await removeRestorePlan(deps.dataDirectory).catch(() => undefined);
+          // No changes took effect. writeRestorePlan removes its own partial file, so drop only a readable pending plan and keep anything else.
+          await removePlannedRestorePlan(deps.dataDirectory).catch(() => undefined);
           await ask({ type: 'error', message: t('desktop.update.restoreFailedTitle'), detail: t('desktop.update.restoreFailedDetail', { error: failure instanceof Error ? failure.message : String(failure) }), buttons: [t('desktop.dialog.ok')] });
           continue;
         }

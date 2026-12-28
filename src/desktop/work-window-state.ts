@@ -1,7 +1,7 @@
 import { screen, type BrowserWindow } from 'electron';
 import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { isStoredFileUnreadable, readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import type { WindowRegistry } from './targets/window-registry';
 
 // Save and restore workspace windows.
@@ -214,7 +214,10 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
       // Put the primary display first.
       const primary = screen.getPrimaryDisplay().workArea;
       const ordered = [primary, ...areas.filter(area => area.x !== primary.x || area.y !== primary.y || area.width !== primary.width || area.height !== primary.height)];
-      const windows = read().filter(item => item.targetId === 'local' || deps.hostKnown(item.targetId));
+      const saved = read();
+      const windows = saved.filter(item => item.targetId === 'local' || deps.hostKnown(item.targetId));
+      // With unreadable connection settings no remote host is known, so those windows must stay in the file.
+      if (windows.length !== saved.length && isStoredFileUnreadable(join(deps.dataDirectory, 'remote-client.json'))) keepFile = true;
       if (!windows.length) { await openFirst(deps.savedTarget()); return; }
       for (const item of windows) await open({ targetId: item.targetId, bounds: fitBounds(item.bounds, ordered), maximized: item.maximized, ...(item.slot !== undefined ? { slot: item.slot } : {}), saved: item.saved });
     } catch (error) {

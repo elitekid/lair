@@ -9,21 +9,25 @@ interface Unreadable { paths: Set<string>; listener: ((message: string) => void)
 const globalSlot = globalThis as unknown as Record<symbol, Unreadable | undefined>;
 const unreadable: Unreadable = globalSlot[KEY] ?? (globalSlot[KEY] = { paths: new Set(), listener: null });
 
+const noticeText = (file: string): string => t('desktopSystem.storage.unreadable', { file });
+
 export class StoredFileUnreadableError extends Error {
   constructor(readonly path: string) {
-    super(t('desktopSystem.storage.unreadable', { file: path }));
+    super(noticeText(path));
     // Creating the error is the moment a file is found unreadable. Report each file once, so automatic saves are not refused silently.
     if (unreadable.paths.has(path)) return;
     unreadable.paths.add(path);
-    unreadable.listener?.(this.message);
+    unreadable.listener?.(noticeText([...unreadable.paths].join(', ')));
   }
 }
 
-/** Receive one message per unreadable file, including those found before this call. */
+/** Receive a message whenever another file is found unreadable. It names every such file so far, because one alert replaces another. */
 export function watchUnreadableFiles(listener: (message: string) => void): void {
   unreadable.listener = listener;
-  for (const path of unreadable.paths) listener(new StoredFileUnreadableError(path).message);
+  if (unreadable.paths.size) listener(noticeText([...unreadable.paths].join(', ')));
 }
+
+export function isStoredFileUnreadable(path: string): boolean { return unreadable.paths.has(path); }
 
 /** Text of a saved file, or undefined when it does not exist. */
 export function readStoredText(path: string): string | undefined {

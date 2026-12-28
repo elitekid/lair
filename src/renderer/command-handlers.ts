@@ -259,7 +259,7 @@ function gitTab(): Handler {
 const settingsHandler = (page: SettingsPage): Handler => ({ settingsPage: page, run: () => revealSetting({ page }), visible: () => settingsHasPage(page) });
 
 const themeHandler = (value: 'system' | 'light' | 'dark'): Handler => ({
-  run: () => { void window.lair.theme.set(value).catch(() => undefined); },
+  run: () => { void window.lair.theme.set(value).catch(settingFailed); },
   checked: () => Boolean(document.querySelector(`[data-ui-theme="${value}"].active`)),
 });
 /**
