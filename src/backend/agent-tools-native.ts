@@ -32,7 +32,18 @@ interface RecordText {
   texts: string; dropped: string; erased: string; excess: string;
 }
 interface RecordStep { head: string; tail: string; id: string; reason: string }
+/** MCP settings of other tools (native/agent-tools/mcp-import.pruv). The state keeps the parsed servers with their values. */
+export interface McpScanState { readonly __mcpScan: unique symbol }
+export interface McpScanAsk {
+  folder: string; home: string; platform: number; appData: string; xdg: string; copilot: string; cline: string; kiro: string;
+  opencodeDir: string; qwenDir: string; sensitive: string[]; claudeFile: string; sharedFile: string; codexConfig: string;
+  fileLimit: number; import: boolean;
+}
+export interface McpFileRow { kind: string; path: string; base: string; link: boolean; problem: number; names: string[]; live: boolean[] }
+export interface McpKnownServer { label: string; transport: string; kind: string; name: string; path: string }
 interface AgentFiles {
+  mcpScanFiles(scan: McpScanState, stop: Stop, ask: McpScanAsk): Promise<McpFileRow[]>;
+  mcpScanCodex(scan: McpScanState, stop: Stop, output: string): Promise<number>;
   skillRegister(env: SkillEnv, ask: SkillRequest): Promise<SkillReply>;
   skillVerify(env: SkillEnv, slot: SkillSlot, expected: string, strict: boolean): Promise<SkillReply>;
   skillCommit(env: SkillEnv, items: SkillSlot[]): Promise<SkillReply>;
@@ -56,6 +67,11 @@ interface AgentFiles {
 }
 /** Shared rules and MCP settings (native/agent-tools/rules.pruv, mcp.pruv). */
 interface AgentText {
+  mcpScanNew(): McpScanState;
+  mcpScanArgs(scan: McpScanState): string[];
+  mcpScanFinish(scan: McpScanState, keyed: boolean[], servers: McpKnownServer[], labelLimit: number, salt: Buffer): string;
+  mcpUrlProblem(url: string): number;
+  mcpSlugBase(label: string): string;
   normalizeBody(text: string): string;
   rulesFind(text: string): { code: number; startLine: number; endLine: number; body: string };
   rulesRemove(text: string): { code: number; text: string };
@@ -70,9 +86,9 @@ type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
   'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'ruleSpots', 'ruleMarked', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
-  'uploadCopy', 'uploadDiscard', 'recordHtml',
+  'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',
 ];
-const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint'];
+const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */

@@ -3241,6 +3241,14 @@ fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! 
   return within_key(a,b,allow_same,platform);
 }
 
+// Whether a resolved path is at or inside a sensitive location. keys come from sensitive-paths.ts.
+fn cw_sensitive(real: str, keys: Vec<String>, platform: i64) -> bool ! fs, alloc {
+  let folded: String = if platform != 0 { real.to_lowercase() } else { string_from(real) };
+  let Some(key) = inside_key(folded,platform) else { return false; };
+  for i in 0..len(keys) { if within_key(vec_get::<String>(keys,i),key,true,platform) { return true; } }
+  return false;
+}
+
 pub struct OutputAsk {
   platform: i64, off: bool, workspace_path: String, engine: String, folder_engines: [u8],
   temporary: bool, terminal: bool, settings_assistant: bool, project_path: String, project_origin: String,
