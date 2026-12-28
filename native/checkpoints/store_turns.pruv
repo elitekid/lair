@@ -16,6 +16,12 @@ pub fn sw_drop_written(inout s: SessionDb, id: str) -> () ! fs, alloc {
   let dropped: bool = map_remove::<String,SwPrints>(inout s.written,id);
 }
 
+// Without one print per turn the turns cannot be the stored rows, so a release is refused before serializing them.
+pub fn sw_prints_cover(inout s: SessionDb, id: str, count: i64) -> bool {
+  if let Some(entry) = map_get::<String,SwPrints>(s.written,id) { return len(entry.list) == count; }
+  return false;
+}
+
 pub fn sw_read_written(inout s: SessionDb, id: str) -> Vec<String> ! fs, alloc {
   let mut out: Vec<String> = vec_new::<String>();
   if let Some(entry) = map_get::<String,SwPrints>(s.written,id) {
@@ -300,6 +306,7 @@ fn sw_split_changes(ids: Vec<String>, texts: Vec<String>, changes: Vec<SwChange>
 
 // A group is [session index, kind (head, single, full, fresh), size, position, end offset].
 // Marks are [text index, source session index or -1, source position, flags]. Both indices use the same ID table.
+// Flags: 1 preview, 2 undefined delivery.text, 4 filled from storage (a single turn is compared again, the rest are written).
 struct SwGroup { start: i64, session: i64, kind: i64, size: i64, position: i64, end: i64, base: i64 }
 
 fn sw_compare_group(g: SwGroup, id: str, texts: Vec<String>, plan: Vec<i64>, prior: Vec<String>, saved: i64,
@@ -343,7 +350,7 @@ fn sw_compare_group(g: SwGroup, id: str, texts: Vec<String>, plan: Vec<i64>, pri
     let known: bool = g.kind != 3 && position >= 0 && position < len(prior);
     let mut same: bool = false;
     if known && position >= 0 && position < len(prior) { same = string_eq(fingerprint,vec_get::<String>(prior,position)); }
-    let changed: bool = sw_turn_changed(moved,known,same,flags >= 4);
+    let changed: bool = sw_turn_changed(moved,known,same,flags >= 4 && g.kind != 1);
     if compare {
       if changed { out.value = 0; return 0; }
       continue;

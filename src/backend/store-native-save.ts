@@ -195,8 +195,7 @@ function fillStale(ctx: SaveState, rows: SaveRows, stale: string[]): void {
       const position = Number(stale[j + 1]), mark = Number(stale[j + 2]);
       rows.texts[rows.plan[mark]] = ctx.filledText(session, position);
       rows.plan[mark + 1] = -1;
-      // A single turn is compared again, so filling it alone writes nothing. A full save writes what it found changed.
-      rows.plan[mark + 3] = (rows.plan[Number(stale[start]) + 1] === SINGLE ? 0 : 4) + undefinedText(session.turns[position]);
+      rows.plan[mark + 3] = 4 + undefinedText(session.turns[position]); // 4: filled from storage.
     }
   }
 }
@@ -219,6 +218,7 @@ function turnsAsStored(db: SessionDb, ctx: SaveState, session: Session): boolean
   if (unreadFacts(session)) return true;
   // A copy made while the pack could not be read got an empty list. An archived conversation always has turns, so leave them unread in the copy too.
   if (!session.turns.length && ctx.packs.has(session.id)) { ctx.leaveUnread(session); return true; }
+  if (!swNative().swPrintsCover(db, session.id, session.turns.length)) return false;
   const rows = new SaveRows();
   turnInput(rows, session, FULL);
   return !!check(swNative().swTurnsAsStored(db, rows.ids, rows.texts, rows.plan)).value;

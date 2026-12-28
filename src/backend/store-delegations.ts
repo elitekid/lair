@@ -51,6 +51,7 @@ export interface SaveNative {
   swFinish(db: SessionDb, completeRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
   swFirstPosition(db: SessionDb, ids: string[], wanted: string): SaveResult;
   swMergePrepared(db: SessionDb, receipts: string[]): SaveResult;
+  swPrintsCover(db: SessionDb, id: string, count: number): boolean;
   swTurnsAsStored(db: SessionDb, ids: string[], texts: string[], plan: number[]): SaveResult;
   swValidIds(db: SessionDb, ids: string[]): boolean;
   swValidGeneration(db: SessionDb, host: string, generation: string): boolean;
