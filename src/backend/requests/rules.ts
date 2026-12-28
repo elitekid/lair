@@ -357,13 +357,13 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
 
   /**
    * Write only engine-reported project or personal rule files whose resolved paths lie inside this session's workspace.
-   * If the revision changed, return the current content without writing.
+   * If the revision changed, return the current content without writing. That reply reads the file, so insideOnly applies here too.
    */
-  function writeRuleFile(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown): Promise<RuleFileSave> {
-    return tracked(touch => writeRuleFileRun(sessionId, turnId, path, version, text, touch));
+  function writeRuleFile(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, insideOnly = false): Promise<RuleFileSave> {
+    return tracked(touch => writeRuleFileRun(sessionId, turnId, path, version, text, touch, insideOnly));
   }
 
-  async function writeRuleFileRun(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, touch: () => void): Promise<RuleFileSave> {
+  async function writeRuleFileRun(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, touch: () => void, insideOnly: boolean): Promise<RuleFileSave> {
     const { session, file } = reportedRuleFile(sessionId, turnId, path);
     if (typeof version !== 'string' || !/^[a-f\d]{64}$/.test(version) || typeof text !== 'string' || text.length > 2 * 1024 * 1024) {
       throw new WireError(wire('wireWork.edit.invalidTextRule'), '저장할 규칙 글을 확인할 수 없어.');
@@ -376,6 +376,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       throw error;
     }
     requireTarget(allowedPath(realPath, activeAccounts()));
+    requireInside(dirname(realPath), insideOnly);
     const lock = await ruleLock(session, file, realPath);
     if (lock) throw new WireError(lock.lockI18n, lock.lock);
     // Serialize saves per file. Revision checks prevent later saves from overwriting earlier changes.
@@ -1185,7 +1186,7 @@ export function ruleHandlers(rules: RuleRequests, preview: MemoryContext['previe
   };
   return {
     'read-rule-file': request => rules.readRuleFile(request.sessionId, request.turnId, request.path, request.insideOnly === true),
-    'write-rule-file': request => rules.writeRuleFile(request.sessionId, request.turnId, request.path, request.version, request.text),
+    'write-rule-file': request => rules.writeRuleFile(request.sessionId, request.turnId, request.path, request.version, request.text, request.insideOnly === true),
     'common-rules': request => isForAi(request.action) ? rules.commonRulesForAi(request.action, memory) : rules.commonRules(request.action, memory),
     'memory': request => (isForAi(request.action) ? rules.memoryForAi : rules.memory)(request.action, request.insideOnly === true),
     'project-rules': request => (isForAi(request.action) ? rules.projectRulesForAi : rules.projectRules)(request.action, request.insideOnly === true),

@@ -10,6 +10,7 @@ import { makeSandbox, withSession } from './harness/scenario.mjs';
 import { enginesReady, installStubs } from './harness/stub-engines.mjs';
 
 const TURN = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const BARE_TURN = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const REFUSED = 'wireRemote.refuse.outsideFilesOff';
 
 test('원격에서 작업 폴더 밖 보기를 끄면 지시·기억 파일도 거절', { skip: process.platform === 'win32' && '가짜 엔진이 셔뱅 스크립트라 win32 에서는 돌지 않는다' }, async () => {
@@ -32,6 +33,9 @@ async function scenario(session) {
   const external = folder('external');
   await must({ kind: 'add-project', path: external, trust: true, broad: true });
   const sessionId = (await must({ kind: 'create-session', projectPath, engine: 'codex', model: 'char-model' })).session.id;
+  // A folderless chat runs in a neutral folder under the app data folder, which is outside the work folder.
+  const bare = (await must({ kind: 'create-session', noFolder: true, engine: 'codex', model: 'char-model' })).session;
+  const bareRule = write(join(bare.projectPath, 'CLAUDE.md'), 'folderless\n');
 
   const elsewhere = folder('elsewhere');
   const memoryDir = folder('memory');
@@ -47,11 +51,14 @@ async function scenario(session) {
   await session.close();
   const db = new DatabaseSync(join(session.directory, 'lair.sqlite'));
   try {
-    db.prepare('INSERT INTO turns (session_id, position, id, record) VALUES (?, ?, ?, ?)').run(sessionId, 0, TURN, JSON.stringify({
-      id: TURN, prompt: 'p', status: 'completed', reply: '', progress: '', usage: null, attachments: [],
-      createdAt: '2026-01-01T00:00:00.000Z', completedAt: '2026-01-01T00:00:01.000Z',
-      rules: { app: { version: '0123456789ab', chars: 10 }, files, memoryDir },
-    }));
+    const insert = db.prepare('INSERT INTO turns (session_id, position, id, record) VALUES (?, ?, ?, ?)');
+    for (const [owner, id, rules] of [[sessionId, TURN, { files, memoryDir }], [bare.id, BARE_TURN, { files: [{ path: bareRule, kind: 'project' }] }]]) {
+      insert.run(owner, 0, id, JSON.stringify({
+        id, prompt: 'p', status: 'completed', reply: '', progress: '', usage: null, attachments: [],
+        createdAt: '2026-01-01T00:00:00.000Z', completedAt: '2026-01-01T00:00:01.000Z',
+        rules: { app: { version: '0123456789ab', chars: 10 }, ...rules },
+      }));
+    }
   } finally { db.close(); }
   await session.start();
   await enginesReady(session);
@@ -59,9 +66,11 @@ async function scenario(session) {
   const rule = path => ({ kind: 'read-rule-file', sessionId, turnId: TURN, path });
   const memory = action => ({ kind: 'memory', action: { sessionId, turnId: TURN, ...action } });
   const instructions = name => ({ kind: 'project-rules', action: { kind: 'read', projectId, name } });
-  const allowed = [rule(inside), rule(registered), instructions('CLAUDE.md')];
+  // A stale version answers with the current text instead of writing, so it reads the file too.
+  const save = (owner, turnId, path) => ({ kind: 'write-rule-file', sessionId: owner, turnId, path, version: '0'.repeat(64), text: 'changed\n' });
+  const allowed = [rule(inside), rule(registered), instructions('CLAUDE.md'), save(sessionId, TURN, inside)];
   const limited = [rule(outside), rule(linked), instructions('AGENTS.md'), memory({ kind: 'list' }), memory({ kind: 'read', name: 'MEMORY.md' }),
-    memory({ kind: 'read', name: 'MEMORY.md', forAi: true })];
+    memory({ kind: 'read', name: 'MEMORY.md', forAi: true }), { ...rule(bareRule), sessionId: bare.id, turnId: BARE_TURN }, save(bare.id, BARE_TURN, bareRule)];
   for (const [options, refused] of [[{}, []], [{ remote: true }, []], [{ remote: true, insideOnly: true }, limited]]) {
     for (const request of [...allowed, ...limited]) {
       const response = await session.raw(structuredClone(request), options);

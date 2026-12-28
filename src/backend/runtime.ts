@@ -562,7 +562,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
             if (envelope.request) delete envelope.request.saveTarget;
             // Rule, memory and instruction file requests have no target, so they carry the mark on the request.
             const kind = envelope.request?.kind;
-            const limited = kind === 'read-rule-file' || kind === 'memory' || kind === 'project-rules' ? envelope.request : (envelope.request as { target?: unknown } | undefined)?.target;
+            const limited = kind === 'read-rule-file' || kind === 'write-rule-file' || kind === 'memory' || kind === 'project-rules' ? envelope.request : (envelope.request as { target?: unknown } | undefined)?.target;
             if (envelope.insideOnly && limited && typeof limited === 'object') Object.assign(limited, { insideOnly: true });
             const loose =envelope.request as { sessionId?: unknown; target?: { sessionId?: unknown } | null; targets?: unknown; action?: { sessionId?: unknown; targetSessionId?: unknown; kind?: unknown } | null } | undefined;
             // Also check conversation IDs inside nested actions such as version-attach and link-issue.
