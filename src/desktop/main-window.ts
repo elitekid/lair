@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, nativeImage, screen, Tray, webContents as allContents, WebContentsView, type WebContents } from 'electron';
+import { watchUnreadableFiles } from '../backend/stored-file';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { CloseMode } from '../shared/contracts';
@@ -146,6 +147,7 @@ interface WindowFrame {
 export function createMainWindow(deps: MainWindowDeps) {
   // Consume once when creating the first main window of this run.
   let restoreFullscreenOnce = deps.restoreFullscreen;
+  let unreadableNotice = false;
   const registry = deps.registry;
   const frames = new Map<BrowserWindow, WindowFrame>();
   /** One preview browser per active contentsId. Close only its tabs when disposing the page. */
@@ -680,6 +682,12 @@ export function createMainWindow(deps: MainWindowDeps) {
     // Read and send current state at load time, outside transitions.
     contents.on('did-finish-load', () => { if (!window.isDestroyed()) deps.send.toOwner(ctx, 'lair:window-state', { active: frame.active === page, fullscreen: window.isFullScreen(), maximized: window.isMaximized() }); });
     contents.on('did-finish-load', deps.applyUiZoom);
+    // Name saved files that could not be read, once the first page can show alerts.
+    contents.once('did-finish-load', () => {
+      if (unreadableNotice) return;
+      unreadableNotice = true;
+      setTimeout(() => watchUnreadableFiles(message => { deps.send.toAll('lair:error', message, false); }), 1500);
+    });
     // Reload removes full-window overlays. Restore hidden controls only for the active page.
     contents.on('did-navigate', () => { if (!window.isDestroyed() && frame.active === page) setWindowButtonsHidden(window, false); });
     // Register lair:renderer-ready once in registerSettingsIpc to avoid duplicate registration when restoring multiple windows.
