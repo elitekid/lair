@@ -346,8 +346,16 @@ function notifyHost(text: string): void {
 
 function seenPath() { return join(dataDir, 'remote', 'seen.json'); }
 
+/** True while seen.json exists but cannot be read. No save is scheduled until a read succeeds. */
+let seenUnread = false;
+
 async function loadSeen(): Promise<void> {
-  try { seen = JSON.parse(await readFile(seenPath(), 'utf8')); } catch { seen = {}; }
+  let text: string;
+  try { text = await readFile(seenPath(), 'utf8'); }
+  catch (error) { seenUnread = (error as NodeJS.ErrnoException).code !== 'ENOENT'; return; }
+  seenUnread = false;
+  // Entries recorded while unreadable win over the saved ones. A broken file is replaced on the next save.
+  try { seen = { ...JSON.parse(text), ...seen }; } catch { /* Keep what is in memory. */ }
 }
 
 /** Last time connection history was reported to the host and the next scheduled update. */
@@ -371,6 +379,8 @@ function touch(deviceId: string, tunnel: Tunnel): void {
   if (now - before > 60_000 || now - seenPushAt >= 60_000) pushSeen();
   else if (!seenPushTimer) seenPushTimer = setTimeout(pushSeen, seenPushAt + 60_000 - now);
   if (seenTimer) return;
+  // Leave the timer unset so shutdown does not write either. A later touch saves once the read succeeds.
+  if (seenUnread) { void loadSeen(); return; }
   seenTimer = setTimeout(() => {
     seenTimer = null;
     void writeFile(seenPath(), JSON.stringify(seen), { mode: 0o600 }).catch(() => undefined);

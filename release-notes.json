@@ -60,6 +60,11 @@
         "kind": "fixed",
         "ko": "등록 기기 파일이 있는지 확인하지 못했을 때 새 설치로 보고 기기 목록을 비우던 문제를 고쳤습니다.",
         "en": "When Lair cannot check whether the paired-device file exists, it no longer treats that as a new install and empties the device list."
+      },
+      {
+        "kind": "fixed",
+        "ko": "기기 최근 접속 기록을 읽지 못한 뒤 저장해 지난 기록이 사라지던 문제를 고쳤습니다.",
+        "en": "Failing to read the last-seen records no longer causes them to be overwritten."
       }
     ]
   },
