@@ -1,26 +1,19 @@
 // While a connector task is active, run one long-lived command and forward stdout JSON lines {id,data} as events.
-// Restart after 5 seconds, doubling up to 5 minutes. On disable or deletion, stop only owned process groups, never by name.
-// Keep commands and output out of logs. Ignore stderr.
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+// native/checkpoints/connector.pruv runs the command, reads its lines and sets the restart delay. This module keeps one entry per task.
+// Keep commands and output out of logs.
 import { randomUUID } from 'node:crypto';
-import type { Readable } from 'node:stream';
-import { attachWindowsJob, killWindowsTree, stopWindowsJob } from '../win-job';
-import { KILL_GRACE_MS, shellInvocation } from './local-command';
-
-/** Discard lines exceeding this size. */
-const LINE_MAX = 64 * 1024;
-const RESTART_MIN_MS = 5_000;
-const RESTART_MAX_MS = 5 * 60_000;
-/** Reset backoff after runs longer than this threshold. */
-const HEALTHY_MS = 60_000;
+import type { Stop } from '../github-native';
+import { connectorNative, shellCall, type ConnectorState } from './command-native';
 
 export interface ConnectorSpec { id: string; command: string; cwd: string; enabled: boolean }
 
 interface Entry {
   spec: ConnectorSpec;
-  child?: ChildProcessByStdio<null, Readable, null>;
-  startedAt: number;
+  state: ConnectorState;
+  /** Last restart delay, 0 before the first. */
   delay: number;
+  /** Ends the running command. */
+  flag?: Stop;
   timer?: NodeJS.Timeout;
   stopped: boolean;
   /** Gap after exit or launch failure until restart. */
@@ -32,8 +25,8 @@ export interface ConnectorDeps {
   spec(id: string): ConnectorSpec | undefined;
   specs(): ConnectorSpec[];
   env(): NodeJS.ProcessEnv;
-  /** One validated input line. Never throws. */
-  line(id: string, item: { id: string; data: unknown }): void;
+  /** One validated input line as its event key and event data JSON. Never throws. */
+  line(id: string, key: string, data: string): void;
   /**
    * Report gaps through the scheduled restart time on exit or launch failure. Update the same run.id with the actual restart or stop time.
    * action-setup.ts supplies ingest.connectorDown. Never throws.
@@ -52,20 +45,6 @@ export function createConnectors(deps: ConnectorDeps) {
   let closed = false;
   /** Saves before start must not launch commands. */
   let started = false;
-  const win = process.platform === 'win32';
-
-  /** Stop only the process group launched by this entry. */
-  function kill(child: ChildProcessByStdio<null, Readable, null>): void {
-    const pid = child.pid;
-    if (pid === undefined) return;
-    if (win) {
-      void stopWindowsJob(pid).then(result => { if (!result.handled && child.exitCode === null && child.signalCode === null) return killWindowsTree(pid); }, () => killWindowsTree(pid)).catch(() => undefined);
-      return;
-    }
-    try { process.kill(-pid, 'SIGTERM'); } catch { /* Already gone */ }
-    const timer = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* Already gone */ } }, KILL_GRACE_MS);
-    timer.unref();
-  }
 
   /** Report downtime through the specified end time and finalize the interval on close. */
   function markDown(entry: Entry, to: number, close: boolean): void {
@@ -83,74 +62,48 @@ export function createConnectors(deps: ConnectorDeps) {
     entry.stopped = true;
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = undefined;
-    if (entry.child) kill(entry.child);
-    entry.child = undefined;
+    entry.flag?.cancel();
   }
 
-  function launch(entry: Entry): void {
+  /** Run the command until it ends, then plan the restart. A stopped entry only waits for its command to end. */
+  async function launch(entry: Entry): Promise<void> {
     if (closed || entry.stopped) return;
-    const { shell, args } = shellInvocation(entry.spec.command);
-    let child: ChildProcessByStdio<null, Readable, null>;
+    const startedAt = Date.now();
+    markDown(entry, startedAt, true);
+    let ran = 0;
     try {
-      child = spawn(shell, args, { cwd: entry.spec.cwd, env: deps.env(), stdio: ['ignore', 'pipe', 'ignore'], detached: !win, windowsHide: true, ...(win ? { windowsVerbatimArguments: true } : {}) });
+      const flag = connectorNative.flag();
+      entry.flag = flag;
+      if (await connectorNative.start(entry.state, flag, shellCall(entry.spec.cwd, deps.env()), entry.spec.command)) {
+        for (;;) {
+          const { kind, rows } = await connectorNative.next(entry.state, flag);
+          for (let i = 0; i + 1 < rows.length && !entry.stopped; i += 2) {
+            try { deps.line(entry.spec.id, rows[i], rows[i + 1]); } catch (error) { deps.reportError(error); }
+          }
+          if (kind) break;
+        }
+        ran = Date.now() - startedAt;
+      }
     } catch (error) {
       deps.reportError(error);
-      later(entry);
-      return;
+      ran = Date.now() - startedAt;
+      // A native call that failed leaves its state unusable.
+      entry.state = connectorNative.create();
     }
-    if (win) attachWindowsJob(child);
-    entry.child = child;
-    entry.startedAt = Date.now();
-    markDown(entry, entry.startedAt, true);
-    let buffer = '';
-    let skipping = false;
-    const take = (line: string): void => {
-      if (!line.trim() || Buffer.byteLength(line) > LINE_MAX) return;
-      let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { return; }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-      const { id, data } = parsed as { id?: unknown; data?: unknown };
-      if (typeof id !== 'string' || !id || id.length > 200) return;
-      try { deps.line(entry.spec.id, { id, data: data ?? null }); } catch (error) { deps.reportError(error); }
-    };
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      if (entry.child !== child) return;
-      buffer += chunk;
-      let index = buffer.indexOf('\n');
-      while (index >= 0) {
-        const line = buffer.slice(0, index);
-        buffer = buffer.slice(index + 1);
-        // End of a discarded oversized line.
-        if (skipping) skipping = false;
-        else take(line);
-        index = buffer.indexOf('\n');
-      }
-      if (buffer.length > LINE_MAX) { buffer = ''; skipping = true; }
-    });
-    child.once('error', () => { if (child.pid === undefined && entry.child === child) { entry.child = undefined; later(entry); } });
-    child.once('close', () => {
-      if (entry.child !== child) return;
-      entry.child = undefined;
-      // Reap remaining descendants in this entry's shell group only.
-      if (!win && child.pid !== undefined) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already gone */ } }
-      if (Date.now() - entry.startedAt >= HEALTHY_MS) entry.delay = RESTART_MIN_MS;
-      later(entry);
-    });
+    later(entry, ran);
   }
 
   /**
-   * Double restart delays from 5 seconds to 5 minutes. Record the observation gap through the planned restart.
+   * Record the observation gap through the planned restart.
    * If the app exits during backoff, the gap ends as scheduled and startup time determines subsequent coverage.
    */
-  function later(entry: Entry): void {
-    if (closed || entry.stopped || entries.get(entry.spec.id) !== entry) return;
-    const wait = entry.delay;
+  function later(entry: Entry, ran: number): void {
+    if (closed || entry.stopped) return;
+    const wait = entry.delay = connectorNative.pause(entry.delay, ran);
     const now = Date.now();
     entry.down ??= { id: randomUUID(), from: now };
     markDown(entry, now + wait, false);
-    entry.delay = Math.min(entry.delay * 2, RESTART_MAX_MS);
-    entry.timer = setTimeout(() => { entry.timer = undefined; launch(entry); }, wait);
+    entry.timer = setTimeout(() => { entry.timer = undefined; void launch(entry); }, wait);
     entry.timer.unref();
   }
 
@@ -163,10 +116,10 @@ export function createConnectors(deps: ConnectorDeps) {
       if (!spec?.enabled) { stop(id); return; }
       if (entry && entry.spec.command === spec.command && entry.spec.cwd === spec.cwd) { entry.spec = spec; return; }
       stop(id);
-      const fresh: Entry = { spec, startedAt: 0, delay: RESTART_MIN_MS, stopped: false };
+      const fresh: Entry = { spec, state: connectorNative.create(), delay: 0, stopped: false };
       entries.set(id, fresh);
       try { deps.started?.(id, Date.now()); } catch (error) { deps.reportError(error); }
-      launch(fresh);
+      void launch(fresh);
     },
     /** Once at startup. */
     start(): void {

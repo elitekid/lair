@@ -1,0 +1,244 @@
+// Shell commands of scheduled tasks and prechecks. The callers redact provider keys in the returned text.
+const CMD_HEAD: i64 = 65536;
+const CMD_TAIL: i64 = 8192;
+// Time between asking a group to stop and killing it.
+const CMD_KILL_MS: i64 = 3000;
+// Windows ends the descendants with the shell. With 0 they are not waited for, and what the shell wrote is still read.
+const CMD_DRAIN_MS: i64 = 0;
+// Start of the output kept for a task's log. The caller shortens it further after redaction.
+const CMD_LOG_UNITS: i64 = 8000;
+const CMD_RUN: i64 = 0;
+const CMD_EMPTY: i64 = 1;
+const CMD_EXIT: i64 = 2;
+const CMD_SIGNAL: i64 = 3;
+const CMD_TIMEOUT: i64 = 4;
+const CMD_SPAWN: i64 = 5;
+const CMD_ABORTED: i64 = 6;
+
+// out holds the first CMD_HEAD bytes and then the end of the rest. total counts everything read.
+struct CmdRan { kind: i64, code: i64, total: i64, out: [u8], err: [u8] }
+pub struct Observed { kind: i64, code: i64, hash: String, head: String }
+// Texts are filled only for the outcomes that show them. omitted counts the bytes between out and tail.
+pub struct Prechecked { kind: i64, code: i64, out: String, tail: String, cut: bool, omitted: i64, limit: i64, err: String }
+
+// Length of the shell name at p, or 0.
+fn cmd_shell(b: [u8], p: i64) -> i64 ensures 0 <= result && result <= 4 {
+  let end: i64 = len(b);
+  if starts(b,p,end,"sh") { return 2; }
+  if starts(b,p,end,"zsh") || starts(b,p,end,"ksh") || starts(b,p,end,"csh") { return 3; }
+  if starts(b,p,end,"bash") || starts(b,p,end,"dash") || starts(b,p,end,"mksh") || starts(b,p,end,"fish") || starts(b,p,end,"tcsh") { return 4; }
+  return 0;
+}
+
+// A shell name with an optional login dash or folder, or (eval), then an optional [pid] and a colon.
+fn cmd_diagnostic(b: [u8]) -> bool {
+  let line: Span = trimmed(b,0,len(b));
+  let mut p: i64 = line.start;
+  if starts(b,p,len(b),"(eval)") { p = p+6; }
+  else {
+    if unit(b,p) == 45 { p = p+1; }
+    if unit(b,p) == 47 {
+      let from: i64 = p;
+      let mut q: i64 = p+1;
+      while q < len(b) && b[q] != 58 && space_size(b,q) == 0 invariant 0 <= from && from <= p && p < q && q <= len(b) decreases len(b)-q {
+        if b[q] == 47 { p = q; }
+        q = q+1;
+      }
+      if p == from { return false; }
+      p = p+1;
+    }
+    let n: i64 = cmd_shell(b,p);
+    if n == 0 { return false; }
+    p = p+n;
+  }
+  if unit(b,p) == 91 {
+    let from: i64 = p+1;
+    p = from;
+    while p >= 0 && p < len(b) && b[p] >= 48 && b[p] <= 57 invariant from <= p decreases len(b)-p { p = p+1; }
+    if p == from || unit(b,p) != 93 { return false; }
+    p = p+1;
+  }
+  return unit(b,p) == 58;
+}
+
+fn cmd_find(b: [u8], word: [u8], at: i64) -> i64 ensures -1 <= result && result <= len(b) {
+  if len(word) == 0 || at < 0 { return -1; }
+  let mut i: i64 = at;
+  while i <= len(b)-len(word) invariant 0 <= i decreases len(b)-i {
+    let q: i64 = find_byte(b,word[0],i,len(b));
+    if q < i || q > len(b)-len(word) { return -1; }
+    if eq_range(b,q,word,0,len(word)) { return q; }
+    i = q+1;
+  }
+  return -1;
+}
+
+// Remove what the shell repeats of the command in its messages: its diagnostic lines, and lines holding the command.
+// A command under 12 units is replaced instead because it can be part of ordinary output.
+fn cmd_echo(b: [u8], command: str) -> [u8] ! alloc {
+  let all: ref [u8] = str_bytes(command);
+  let span: Span = trimmed(all,0,len(all));
+  let word: ref [u8] = subview(all,span.start,span.end);
+  let short: bool = sl_units(word) < 12;
+  let mut out: [u8] = alloc(0,0);
+  let mut first: bool = true;
+  let mut at: i64 = 0;
+  while at <= len(b) invariant 0 <= at decreases len(b)+1-at {
+    let q: i64 = find_byte(b,10,at,len(b));
+    let end: i64 = if q >= at && q < len(b) { q } else { len(b) };
+    let line: ref [u8] = subview(b,at,end);
+    at = end+1;
+    if cmd_diagnostic(line) { continue; }
+    let mut hit: i64 = cmd_find(line,word,0);
+    if hit >= 0 && !short { continue; }
+    if !first { gj(inout out,"\n"); }
+    first = false;
+    let mut from: i64 = 0;
+    while hit >= from && from <= len(line) invariant 0 <= from && from <= len(line) && hit <= len(line) decreases len(line)+1-from {
+      gj_bytes(inout out,subview(line,from,hit));
+      gj(inout out,"…");
+      if hit+len(word) <= from || hit+len(word) > len(line) { return move out; }
+      from = hit+len(word);
+      hit = cmd_find(line,word,from);
+    }
+    gj_bytes(inout out,subview(line,from,len(line)));
+  }
+  return move out;
+}
+
+fn cmd_refused(err: [u8]) -> bool ! alloc {
+  let text: String = lossy(err);
+  let view: ref str = text;
+  let b: ref [u8] = str_bytes(view);
+  let mut at: i64 = 0;
+  while at <= len(b) invariant 0 <= at decreases len(b)+1-at {
+    let q: i64 = find_byte(b,10,at,len(b));
+    let end: i64 = if q >= at && q < len(b) { q } else { len(b) };
+    if cmd_diagnostic(subview(b,at,end)) { return true; }
+    at = end+1;
+  }
+  return false;
+}
+
+// Windows always uses cmd.exe, which takes the command between quotes as it is. Other systems use the user's shell.
+fn cmd_program(call: ToolCall) -> String ! alloc {
+  return if is_windows() { string_from("cmd.exe") } else { string_from(call.program) };
+}
+
+fn cmd_words(command: str) -> Vec<String> ! alloc
+  ensures len(result) <= 4
+{
+  let mut words: Vec<String> = vec_new::<String>();
+  if is_windows() {
+    let mut quoted: [u8] = alloc(0,0);
+    gj(inout quoted,"\"");
+    gj(inout quoted,command);
+    gj(inout quoted,"\"");
+    words = vec_push::<String>(move words,string_from("/d"));
+    words = vec_push::<String>(move words,string_from("/s"));
+    words = vec_push::<String>(move words,string_from("/c"));
+    words = vec_push::<String>(move words,lossy(quoted));
+  } else {
+    words = vec_push::<String>(move words,string_from("-lc"));
+    words = vec_push::<String>(move words,string_from(command));
+  }
+  return move words;
+}
+
+// Names of the environment, or its values.
+fn cmd_env(call: ToolCall, values: bool) -> ProcessArgs ! proc, alloc {
+  let mut out: ProcessArgs = proc_args_new();
+  for i in 0..len(call.names) {
+    if i >= len(call.values) || proc_args_len(out) >= 65536 { break; }
+    if values { out = gh_arg(move out,vec_get::<String>(call.values,i)); }
+    else { out = gh_arg(move out,vec_get::<String>(call.names,i)); }
+  }
+  return move out;
+}
+
+fn cmd_run(flag: Stop, call: ToolCall, command: str, ms: i64, tail: i64) -> CmdRan ! proc, alloc
+  requires 0 <= tail && tail <= 1048576
+{
+  let win: bool = is_windows();
+  let limit: i64 = if ms < 1 { 1 } else if ms > 86400000 { 86400000 } else { ms };
+  let name: String = cmd_program(call);
+  let program: ref str = name;
+  let words: Vec<String> = cmd_words(command);
+  let names: ProcessArgs = cmd_env(call,false);
+  let values: ProcessArgs = cmd_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(words) { if len(argv) < 4 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(words,i))); } }
+  let folder: ref str = call.folder;
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  // A background child on macOS and Linux can hold the pipes after the shell exits. It keeps the run open until the time limit.
+  let s: ExecStatus = proc_exec_tail(program,argv,true,folder,names,values,false,
+    inout out,CMD_HEAD,tail,inout err,CMD_HEAD,limit,if win { CMD_DRAIN_MS } else { limit },CMD_KILL_MS,flag);
+  let kind: i64 = if s.cancelled { CMD_ABORTED } else if !s.spawned { CMD_SPAWN } else if s.timed_out { CMD_TIMEOUT }
+    else if !s.exited || s.code < 0 { CMD_SIGNAL } else if s.code == 0 { CMD_RUN }
+    // zsh syntax errors and bash eval errors also exit with 1. Only their messages tell them from a check that found nothing.
+    else if s.code == 1 && !cmd_refused(err) { CMD_EMPTY } else { CMD_EXIT };
+  return CmdRan { kind: kind, code: if s.exited && s.code >= 0 { s.code } else { -1 }, total: s.out_total, out: move out, err: move err };
+}
+
+// End of the first part without a character cut at the limit.
+fn cmd_end(ran: CmdRan) -> i64 ensures 0 <= result && result <= len(ran.out) {
+  if ran.total <= CMD_HEAD || len(ran.out) < CMD_HEAD { return len(ran.out); }
+  let mut lead: i64 = CMD_HEAD-1;
+  while lead > CMD_HEAD-4 invariant CMD_HEAD-4 <= lead && lead < CMD_HEAD decreases lead {
+    if ran.out[lead] < 128 || ran.out[lead] >= 192 { break; }
+    lead = lead-1;
+  }
+  let c: i64 = ran.out[lead];
+  let width: i64 = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 } else if c >= 240 && c <= 244 { 4 } else { 1 };
+  return if width > CMD_HEAD-lead { lead } else { CMD_HEAD };
+}
+
+fn cmd_hash(a: [u8], b: [u8]) -> String ! alloc {
+  let mut h: Sha1 = sha1_begin();
+  sha1_update(inout h,a);
+  sha1_update(inout h,b);
+  return lossy(hex(sha1_finish(move h)));
+}
+
+// Compare a task's output with its last run by hash. head is the start of the output, for the log.
+pub fn observe_command(flag: Stop, call: ToolCall, command: str, ms: i64) -> Observed ! proc, alloc {
+  let ran: CmdRan = cmd_run(flag,call,command,ms,0);
+  if ran.kind == CMD_ABORTED { return Observed { kind: ran.kind, code: -1, hash: string_new(), head: string_new() }; }
+  let first: String = lossy(subview(ran.out,0,cmd_end(ran)));
+  let second: String = if ran.kind >= CMD_EXIT { lossy(ran.err) } else { string_new() };
+  let one: ref str = first;
+  let two: ref str = second;
+  let a: ref [u8] = str_bytes(one);
+  let b: ref [u8] = str_bytes(two);
+  let mut start: [u8] = alloc(0,0);
+  let cut: i64 = gh_cut(a,CMD_LOG_UNITS);
+  gj_bytes(inout start,subview(a,0,cut));
+  if cut == len(a) { gj_bytes(inout start,subview(b,0,gh_cut(b,CMD_LOG_UNITS-sl_units(a)))); }
+  return Observed { kind: ran.kind, code: ran.code, hash: cmd_hash(a,b), head: lossy(cmd_echo(start,command)) };
+}
+
+fn cmd_text(b: [u8], command: str) -> String ! alloc {
+  let text: String = lossy(b);
+  let view: ref str = text;
+  return lossy(cmd_echo(str_bytes(view),command));
+}
+
+pub fn precheck_command(flag: Stop, call: ToolCall, command: str, ms: i64, attach: bool) -> Prechecked ! proc, alloc {
+  // One byte more than the tail tells whether the tail starts on a new line.
+  let ran: CmdRan = cmd_run(flag,call,command,ms,if attach { CMD_TAIL+1 } else { 0 });
+  let mut reply: Prechecked = Prechecked { kind: ran.kind, code: ran.code, out: string_new(), tail: string_new(), cut: false, omitted: 0, limit: CMD_HEAD, err: string_new() };
+  if ran.kind >= CMD_EXIT && ran.kind != CMD_ABORTED { reply.err = cmd_text(ran.err,command); }
+  if ran.kind != CMD_RUN || !attach { return move reply; }
+  let end: i64 = cmd_end(ran);
+  reply.out = cmd_text(subview(ran.out,0,end),command);
+  if ran.total <= CMD_HEAD || len(ran.out) <= CMD_HEAD { return move reply; }
+  let from: i64 = if len(ran.out)-CMD_HEAD > CMD_TAIL { len(ran.out)-CMD_TAIL } else { CMD_HEAD };
+  // Drop a first line whose start is missing because it can no longer be recognised.
+  let q: i64 = if ran.out[from-1] == 10 { from-1 } else { find_byte(ran.out,10,from,len(ran.out)) };
+  let start: i64 = if q >= from-1 && q < len(ran.out) { q+1 } else { len(ran.out) };
+  reply.cut = true;
+  reply.tail = cmd_text(subview(ran.out,start,len(ran.out)),command);
+  reply.omitted = ran.total-(len(ran.out)-start)-end;
+  return move reply;
+}

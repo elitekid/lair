@@ -10379,7 +10379,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.stalledCommands.dispose();
     this.workScans.dispose();
     this.workRuns.dispose();
-    // Cancel active scheduled preflight checks in separate process groups and await close before closing storage. Allow one second beyond the runner's termination limit.
+    // Cancel active scheduled preflight checks in separate process groups and await close before closing storage. Wait at most TERMINATE_CAP_MS plus one second.
     this.scheduleRequests.abortPrechecksForClose();
     await Promise.race([Promise.all(this.scheduleRequests.pendingPrechecks().map(done => done.catch(() => undefined))), new Promise<void>(resolve => setTimeout(resolve, TERMINATE_CAP_MS + 1000).unref())]);
     this.scheduleRequests.abortGithubForClose();
