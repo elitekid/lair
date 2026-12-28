@@ -26,7 +26,6 @@ pub use filesystem::cancel_wake_fd;
 pub use filesystem::cancel_wake_handle;
 // As in assets, jstr resolves pruv_str::interrupted to the file bridge's interrupted. Synchronous calls have no cancellation scope.
 pub use strings::{utf8_error_at, utf8_to_string};
-pub use host::{crc32_update, inflate_raw};
 // Keep the selected-file open nonblocking even if a FIFO replaces the file after realpath.
 #[cfg(unix)]
 pub fn browser_open(path: &str, err: &mut i64) -> Option<std::fs::File> {

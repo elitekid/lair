@@ -1,11 +1,6 @@
 // ZIP reading for the archive import (archive_job.pruv): the central directory including ZIP64 and single entries.
 // Entry names are display text and external ids only, never file paths.
 
-trusted rust fn inflate_raw(data: [u8], cap: i64) -> Option<[u8]> ! alloc
-  ensures is_some(result) ==> len(some_val(result)) <= cap
-  = "::pruv_host::inflate_raw";
-trusted rust fn crc32_update(crc: i64, bytes: [u8]) -> i64
-  ensures 0 <= result && result <= 4294967295 = "::pruv_host::crc32_update";
 
 // Largest integer a JS number holds exactly.
 const AR_SAFE: i64 = 9007199254740991;
