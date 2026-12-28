@@ -1,0 +1,692 @@
+// Compiled with index.pruv. JS Map and Set use SameValueZero for numeric identifiers.
+fn res_key(value: f64) -> i64 {
+  if value == 0.0 { return 0; }
+  if value != value { return 9221120237041090560; }
+  return column_bits(value);
+}
+
+fn res_put(inout ids: HashMap<i64,i64>, key: i64, value: i64) -> () ! alloc {
+  if len(ids) < 1099511627776 { ids = map_insert::<i64,i64>(move ids,key,value); }
+}
+
+fn res_get(ids: HashMap<i64,i64>, key: i64) -> i64 {
+  if let Some(at) = map_get::<i64,i64>(ids,key) { return at; }
+  return -1;
+}
+
+fn res_add(inout ids: HashSet<i64>, key: i64) -> bool ! alloc {
+  if len(ids) >= 1099511627776 { return false; }
+  return set_insert::<i64>(inout ids,key);
+}
+
+const RES_MAX: i64 = 200;
+
+// Keep the first limit entries for cleanup, the last limit entries for history.
+fn res_limit(n: i64) -> i64
+  requires 0 <= n
+  ensures 0 <= result && result <= 200 && result <= n
+  ensures n <= 200 ==> result == n
+  ensures n > 200 ==> result == 200
+{
+  return if n > RES_MAX { RES_MAX } else { n };
+}
+
+fn res_history(leader: bool, owned: bool) -> bool
+  ensures result ==> leader && owned
+  ensures leader && owned ==> result
+{
+  return leader && owned;
+}
+
+fn res_escalate(state: i64) -> bool
+  ensures result ==> state == 0
+  ensures state == 0 ==> result
+{
+  return state == 0;
+}
+
+// Read once per runtime. Scheduling and Promise identity stay with the timers.
+pub fn resource_policy() -> Vec<f64> ! alloc {
+  let mut policy: Vec<f64> = vec_new::<f64>();
+  emit_value(inout policy,1000.0);
+  emit_value(inout policy,86400000.0);
+  emit_value(inout policy,15000.0);
+  emit_value(inout policy,60000.0);
+  emit_value(inout policy,60000.0);
+  emit_value(inout policy,2000.0);
+  emit_value(inout policy,300.0);
+  // A zero limit excludes a root. Never retain login or non-detached process groups.
+  for i in 0..4 {
+    let keep: bool = res_history((i & 1) != 0,(i & 2) != 0);
+    emit_value(inout policy,if keep { f64(res_limit(RES_MAX)) } else { 0.0 });
+  }
+  // State results are same, ended and unreadable. Only same may proceed to the owner recheck.
+  for i in 0..3 { emit_value(inout policy,if res_escalate(i) { 1.0 } else { 0.0 }); }
+  return move policy;
+}
+
+fn res_candidate(leader: bool, ended: bool, present: bool) -> bool
+  ensures result ==> leader && ended && !present
+  ensures leader && ended && !present ==> result
+{
+  return leader && ended && !present;
+}
+
+// Only absent group leaders need a live session lookup. Preserve repeated owners and lookup order.
+// Each root contains pid, group leader, exit present, launch and exit milliseconds.
+pub fn resource_absent(rows: [f64], roots: [f64]) -> Vec<f64> ! alloc {
+  let mut present: HashSet<i64> = set_new::<i64>();
+  let mut out: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(rows)/6 {
+    let at: i64 = i*6;
+    if at < len(rows) { let added: bool = res_add(inout present,res_key(rows[at])); }
+  }
+  for i in 0..len(roots)/5 {
+    let at: i64 = i*5;
+    if at+4 >= len(roots) { break; }
+    if res_candidate(roots[at+1] == 1.0,roots[at+2] == 1.0,set_contains::<i64>(present,res_key(roots[at]))) {
+      emit_value(inout out,f64(i));
+    }
+  }
+  return move out;
+}
+
+fn res_allowed(absent: bool, running: bool, own: bool, live: bool) -> bool
+  ensures result ==> absent && !running && !own && !live
+  ensures absent && !running && !own && !live ==> result
+{
+  return absent && !running && !own && !live;
+}
+
+// Start times use the ps date column offset. JS Date handles the local timezone and DST.
+fn res_start(rows: [f64], dates: [f64], at: i64, width: i64) -> f64 {
+  if at >= 0 && at < len(rows) && at+3 < len(rows) && width == 5 {
+    if rows[at+3] >= 0.0 { return rows[at+3]; }
+  } else if at >= 0 && at < len(rows) && at+5 < len(rows) {
+    let stamp: i64 = resource_offset(rows[at+5]);
+    if stamp >= 0 && stamp/8 < len(dates) { return dates[stamp/8]; }
+  }
+  return 0.0 / 0.0;
+}
+
+// Output is count, bytes, then (root index, process index, previous probe) triples.
+// Owner codes are 0 for ineligible, 1 for inactive or absent, 2 for running.
+pub fn resource_leftovers(rows: [f64], dates: [f64], roots: [f64], owners: [f64],
+  live: [f64], own: f64, cleanup: bool, summary: bool) -> Vec<f64> ! alloc {
+  let mut heads: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut blocked: HashSet<i64> = set_new::<i64>();
+  let mut seen: HashSet<i64> = set_new::<i64>();
+  let mut probes: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut links: [i64] = alloc(len(rows)/6,-1);
+  for i in 0..len(live) { let added: bool = res_add(inout blocked,res_key(live[i])); }
+  for offset in 0..len(links) {
+    let i: i64 = len(links)-1-offset;
+    let at: i64 = i*6;
+    if i < 0 || i >= len(links) || at < 0 || at+5 >= len(rows) { break; }
+    let key: i64 = res_key(rows[at+2]);
+    links[i] = res_get(heads,key);
+    res_put(inout heads,key,i);
+  }
+  let mut out: Vec<f64> = vec_new::<f64>();
+  emit_value(inout out,0.0);
+  emit_value(inout out,0.0);
+  let mut memory: f64 = 0.0;
+  let limit: i64 = if cleanup { res_limit(len(links)) } else { len(links) };
+  for k in 0..len(roots)/5 {
+    let base: i64 = k*5;
+    if base+4 >= len(roots) || k >= len(owners) || len(seen) >= limit { break; }
+    if owners[k] != 1.0 { continue; }
+    let first: i64 = res_get(heads,res_key(roots[base]));
+    let earliest: f64 = roots[base+3]-2000.0;
+    let latest: f64 = roots[base+4]+2000.0;
+    // Confirm before inserting anything. Even an already counted PID can confirm a group.
+    let mut confirmed: bool = false;
+    for pass in 0..2 {
+      if pass == 1 && !confirmed { break; }
+      let mut i: i64 = first;
+      for step in 0..len(links) {
+        if i < 0 || i >= len(links) || len(seen) >= limit { break; }
+        let at: i64 = i*6;
+        if at < 0 || at+5 >= len(rows) { break; }
+        let row: i64 = i;
+        i = links[i];
+        let start: f64 = res_start(rows,dates,at,6);
+        if !(start >= earliest) { continue; }
+        let pid: f64 = rows[at];
+        let key: i64 = res_key(pid);
+        if !res_allowed(owners[k] != 0.0,owners[k] == 2.0,pid == own,set_contains::<i64>(blocked,key)) { continue; }
+        if pass == 0 {
+          if start <= latest { confirmed = true; break; }
+          continue;
+        }
+        if !res_add(inout seen,key) { continue; }
+        memory = memory+rows[at+4];
+        if !summary {
+          emit_value(inout out,f64(k));
+          emit_value(inout out,f64(row));
+          let root: i64 = res_key(roots[base]);
+          let prior: i64 = res_get(probes,root);
+          if prior < 0 { res_put(inout probes,root,len(seen)-1); }
+          emit_value(inout out,f64(prior));
+        }
+      }
+    }
+  }
+  if len(out) >= 2 { out[0] = f64(len(seen)); out[1] = memory; }
+  return move out;
+}
+
+fn res_free(state: str) -> bool
+  ensures result ==> string_eq(state,"gone")
+  ensures string_eq(state,"gone") ==> result
+{
+  return string_eq(state,"gone");
+}
+
+// A nonnegative probe index reuses the result of a preceding candidate with the same root.
+// Unknown identity, a surviving root and a reused PID all block signaling.
+pub fn cleanup_free(states: [String]) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  emit_value(inout out,0.0);
+  let count: i64 = res_limit(len(states));
+  let mut skipped: f64 = 0.0;
+  for i in 0..count {
+    if i >= len(states) { break; }
+    if res_free(states[i]) { emit_value(inout out,f64(i)); }
+    else { skipped = skipped+1.0; }
+  }
+  if len(out) > 0 { out[0] = skipped; }
+  return move out;
+}
+
+// TERM codes: 0 continue, 2 skipped. Count confirmed exits only after a signal.
+pub fn cleanup_results(codes: [f64], verify: bool) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  emit_value(inout out,0.0);
+  let count: i64 = res_limit(len(codes));
+  let mut total: f64 = 0.0;
+  for i in 0..count {
+    if i >= len(codes) { break; }
+    if verify {
+      if codes[i] == 1.0 { total = total+1.0; }
+    } else if codes[i] == 2.0 { total = total+1.0; }
+    else if codes[i] == 0.0 { emit_value(inout out,f64(i)); }
+  }
+  if len(out) > 0 { out[0] = total; }
+  return move out;
+}
+
+// Consume the two indexes built by detail_index. PID links go backwards, child links forwards.
+fn res_slot(pid: f64, count: i64) -> i64 {
+  let key: i64 = root_pid_key(pid);
+  if count <= 0 || key < 0 { return 0; }
+  return key%count;
+}
+
+fn res_link(extra: [f64], at: i64) -> i64 {
+  if at < 0 || at >= len(extra) { return -1; }
+  return resource_offset(extra[at]);
+}
+
+fn res_pid(rows: [f64], extra: [f64], width: i64, pid: f64) -> i64 {
+  if width != 5 && width != 6 { return -1; }
+  let count: i64 = len(rows)/width;
+  let base: i64 = len(extra)-count*4;
+  if count <= 0 || base < 0 { return -1; }
+  let slot: i64 = res_slot(pid,count);
+  if slot < 0 || slot >= count { return -1; }
+  let mut i: i64 = res_link(extra,base+slot);
+  for step in 0..count {
+    if i < 0 || i >= count { break; }
+    let at: i64 = i*width;
+    if at < 0 || at >= len(rows) { break; }
+    if rows[at] == pid { return i; }
+    i = res_link(extra,base+count+i);
+  }
+  return -1;
+}
+
+// Read only existing Linux roots, once each. This first read never replaces the CPU baseline.
+pub fn resource_root_stats(rows: [f64], extra: [f64], ids: [f64]) -> [u8] ! fs, alloc {
+  let mut seen: HashSet<i64> = set_new::<i64>();
+  let mut pids: [f64] = alloc(len(ids),0.0);
+  let mut n: i64 = 0;
+  for i in 0..len(ids)
+    invariant 0 <= n && n <= i
+  {
+    if res_pid(rows,extra,6,ids[i]) < 0 { continue; }
+    if !res_add(inout seen,res_key(ids[i])) { continue; }
+    if n < len(pids) { pids[n] = ids[i]; n = n+1; }
+  }
+  let empty: [f64] = alloc(0,0.0);
+  if n < 0 || n > len(pids) { return pack_columns(vec_new::<f64>(),vec_new::<f64>(),""); }
+  return read_linux_stat_columns(subview(pids,0,n),empty,empty);
+}
+
+fn res_identity(required: bool, present: bool, matches: bool) -> bool
+  ensures result ==> !required || !present || matches
+  ensures (!required || !present || matches) ==> result
+{
+  return !required || !present || matches;
+}
+
+fn res_tick(recorded: str, current: str) -> bool
+  ensures result ==> len(current) > 0 && string_eq(current,recorded)
+  ensures len(current) > 0 && string_eq(current,recorded) ==> result
+{
+  return len(current) > 0 && string_eq(current,recorded);
+}
+
+fn res_start_status(platform: str, recorded: str, start: f64, stamp: i64, extra: [f64], text: str,
+  stat: i64, ticks: [String]) -> i64 ! alloc {
+  if platform == "linux" {
+    if stat < 0 || stat/6 >= len(ticks) { return -1; }
+    return if res_tick(recorded,ticks[stat/6]) { 1 } else { 0 };
+  }
+  if platform == "win32" { return windows_start_match(recorded,start); }
+  if stamp < 0 || stamp >= len(extra) { return -1; }
+  let a: i64 = res_link(extra,stamp+6);
+  let b: i64 = res_link(extra,stamp+7);
+  let current: ref str = gpu_span(text,a,b);
+  let parts: Vec<f64> = ps_start(recorded,current,true);
+  let whole: [i64] = whole_parts(parts);
+  if len(parts) == 0 { return 1; }
+  if len(whole) != len(parts) { return -1; }
+  return if worker_seconds(whole)*1000.0 == start { 1 } else { 0 };
+}
+
+struct ResClaims { claimed: HashSet<i64>, members: Vec<f64> }
+
+fn res_member(inout state: ResClaims, kind: i64, source: i64, row: i64, pid: f64) -> () ! alloc {
+  if !res_add(inout state.claimed,res_key(pid)) { return; }
+  emit_value(inout state.members,f64(kind));
+  emit_value(inout state.members,f64(source));
+  emit_value(inout state.members,f64(row));
+}
+
+fn res_child(same_parent: bool, claimed: bool, older: bool) -> bool
+  ensures result ==> same_parent && !claimed && !older
+  ensures same_parent && !claimed && !older ==> result
+{
+  return same_parent && !claimed && !older;
+}
+
+fn res_claim(rows: [f64], extra: [f64], dates: [f64], width: i64, row: i64,
+  kind: i64, source: i64, inout state: ResClaims) -> () ! alloc {
+  if width != 5 && width != 6 { return; }
+  let count: i64 = len(rows)/width;
+  if row < 0 || row >= count || count > 4294967295 { return; }
+  let root: i64 = row*width;
+  if root < 0 || root >= len(rows) { return; }
+  let first: i64 = len(state.members);
+  res_member(inout state,kind,source,row,rows[root]);
+  for step in 0..count {
+    let pos: i64 = first+step*3+2;
+    if pos >= len(state.members) { break; }
+    let parent: i64 = resource_offset(resource_number(state.members,pos));
+    if parent < 0 || parent >= count { break; }
+    let at: i64 = parent*width;
+    if at < 0 || at >= len(rows) { break; }
+    let pid: f64 = rows[at];
+    let start: f64 = res_start(rows,dates,at,width);
+    let slot: i64 = res_slot(pid,count);
+    if slot < 0 || slot >= count { break; }
+    let mut i: i64 = res_link(extra,len(extra)-count*2+slot);
+    for child in 0..count {
+      if i < 0 || i >= count { break; }
+      let base: i64 = i*width;
+      if base < 0 || base+1 >= len(rows) { break; }
+      let id: f64 = rows[base];
+      if res_child(rows[base+1] == pid,set_contains::<i64>(state.claimed,res_key(id)),
+          res_start(rows,dates,base,width) < start) {
+        res_member(inout state,kind,source,i,id);
+      }
+      i = res_link(extra,len(extra)-1-i);
+    }
+  }
+}
+
+fn res_stats(stats: [f64]) -> HashMap<i64,i64> ! alloc {
+  let mut ids: HashMap<i64,i64> = map_new::<i64,i64>();
+  for i in 0..len(stats)/6 {
+    let at: i64 = i*6;
+    if at < len(stats) { res_put(inout ids,res_key(stats[at]),at); }
+  }
+  return move ids;
+}
+
+// Only live IDs have recorded entries. Worker roots precede session roots. A session is ordered by its first verified root,
+// including a missing root. A later root can still supply its process tree.
+fn res_groups(rows: [f64], extra: [f64], dates: [f64], text: str, platform: str, width: i64,
+  ids: [f64], recorded: [String], owners: [f64], stats: HashMap<i64,i64>, ticks: [String],
+  workers: i64, app: [f64]) -> ResClaims ! alloc {
+  let mut state: ResClaims = ResClaims { claimed: set_new::<i64>(), members: vec_new::<f64>() };
+  let mut heads: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut tails: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut order: Vec<f64> = vec_new::<f64>();
+  let mut links: [i64] = alloc(len(ids),-1);
+  let mut roots: [i64] = alloc(len(ids),-1);
+  if (width != 5 && width != 6) || workers < 0 || workers > len(ids) { return state; }
+  for i in 0..len(ids) {
+    if i >= len(recorded) || i >= len(roots) { break; }
+    let row: i64 = res_pid(rows,extra,width,ids[i]);
+    let owner: i64 = (i-workers)*2;
+    if i >= workers && (owner < 0 || owner+1 >= len(owners) || owners[owner] < 0.0) { continue; }
+    let check: bool = if i < workers { len(recorded[i]) > 0 } else {
+      owner >= 0 && owner+1 < len(owners) && owners[owner+1] != 0.0
+    };
+    let mut matches: bool = false;
+    if row >= 0 && row < len(rows)/width && check {
+      let at: i64 = row*width;
+      let stamp: i64 = if width == 6 && at >= 0 && at+5 < len(rows) { resource_offset(rows[at+5]) } else { -1 };
+      let stat: i64 = res_get(stats,res_key(ids[i]));
+      matches = res_start_status(platform,recorded[i],res_start(rows,dates,at,width),stamp,extra,text,stat,ticks) == 1;
+    }
+    if !res_identity(check,row >= 0,matches) { continue; }
+    if i < workers { res_claim(rows,extra,dates,width,row,0,i,inout state); continue; }
+    if owner < 0 || owner >= len(owners) { continue; }
+    let key: i64 = resource_offset(owners[owner]);
+    let last: i64 = res_get(tails,key);
+    roots[i] = row;
+    if last < 0 {
+      res_put(inout heads,key,i);
+      emit_value(inout order,f64(key));
+    } else if last < len(links) { links[last] = i; }
+    res_put(inout tails,key,i);
+  }
+  for j in 0..len(order) {
+    let key: i64 = resource_offset(vec_get::<f64>(order,j));
+    let mut i: i64 = res_get(heads,key);
+    for step in 0..len(links) {
+      if i < 0 || i >= len(links) || i >= len(roots) { break; }
+      res_claim(rows,extra,dates,width,roots[i],1,key,inout state);
+      i = links[i];
+    }
+  }
+  for i in 0..len(app) {
+    res_claim(rows,extra,dates,width,res_pid(rows,extra,width,app[i]),2,0,inout state);
+  }
+  return state;
+}
+
+// Each projected member holds kind, source, PID, CPU, RSS, NVIDIA bytes and stat target.
+// Kind 0 delegation, 1 session, 2 app, 3 local model, 4 external GPU application.
+fn res_project(inout out: Vec<f64>, kind: f64, source: f64, pid: f64, cpu: f64,
+  memory: f64, gpu: f64, target: bool) -> () ! alloc {
+  emit_value(inout out,kind);
+  emit_value(inout out,source);
+  emit_value(inout out,pid);
+  emit_value(inout out,cpu);
+  emit_value(inout out,memory);
+  emit_value(inout out,gpu);
+  emit_value(inout out,if target { 1.0 } else { 0.0 });
+}
+
+struct ResTotal {
+  kind: i64, source: i64, index: i64, count: i64, cpu: f64, memory: f64, gpu: f64
+}
+
+fn res_order(a: ResTotal, b: ResTotal) -> i64 {
+  if a.memory > b.memory { return -1; }
+  if a.memory < b.memory { return 1; }
+  if a.index < b.index { return -1; }
+  if a.index > b.index { return 1; }
+  return 0;
+}
+
+fn res_finish(members: Vec<f64>, stats: [f64], tasks: [String], inspect: bool) -> [u8] ! alloc {
+  let ids: HashMap<i64,i64> = res_stats(stats);
+  let mut totals: Vec<ResTotal> = vec_new::<ResTotal>();
+  let mut amd: Vec<f64> = vec_new::<f64>();
+  let mut at: i64 = 0;
+  let n: i64 = len(members)/7;
+  for group in 0..n
+    invariant 0 <= at && at <= n
+  {
+    if at >= n { break; }
+    let kind: i64 = resource_offset(resource_number(members,at*7));
+    let source: i64 = resource_offset(resource_number(members,at*7+1));
+    let mut cpu: f64 = 0.0;
+    let mut memory: f64 = 0.0;
+    let mut gpu: f64 = -1.0;
+    let mut count: i64 = 0;
+    for step in 0..n
+      invariant 0 <= at && at <= n
+      invariant 0 <= count && count <= step
+    {
+      if at >= n { break; }
+      let j: i64 = at*7;
+      if resource_number(members,j) != f64(kind) || resource_number(members,j+1) != f64(source) { break; }
+      at = at+1;
+      let pid: f64 = resource_number(members,j+2);
+      let mut value: f64 = resource_number(members,j+3);
+      let bytes: f64 = resource_number(members,j+4);
+      let vram: f64 = resource_number(members,j+5);
+      let stat: i64 = res_get(ids,res_key(pid));
+      let mut readable: bool = false;
+      if stat >= 0 && stat < len(stats) && stat+5 < len(stats) && kind != 3 {
+        if stats[stat+3] != 0.0 && kind != 4 { continue; }
+        if resource_number(members,j+6) == 1.0 {
+          value = if stats[stat+2] >= 0.0 { stats[stat+2] } else { -1.0 };
+          readable = stats[stat+1] >= 0.0;
+        }
+      }
+      count = count+1;
+      if kind >= 3 {
+        cpu = value;
+        memory = bytes;
+        gpu = vram;
+        break;
+      }
+      if value < 0.0 { cpu = -1.0; }
+      else if !(cpu < 0.0) { cpu = cpu+value; }
+      memory = memory+bytes;
+      if vram >= 0.0 { gpu = (if gpu < 0.0 { 0.0 } else { gpu })+vram; }
+      if len(stats) > 0 {
+        emit_value(inout amd,pid);
+        emit_value(inout amd,if readable { f64(len(totals)) } else { -1.0 });
+      }
+    }
+    if count == 0 { continue; }
+    if kind < 3 && !(cpu < 0.0) { cpu = win_gpu_round(cpu*10.0)/10.0; }
+    if !inspect && kind < 2 { memory = -1.0; }
+    let index: i64 = len(totals);
+    if index >= 1099511627776 { break; }
+    totals = vec_push::<ResTotal>(move totals,ResTotal {
+      kind: kind, source: source, index: index, count: if kind == 3 { 0 } else { count },
+      cpu: cpu, memory: memory, gpu: gpu
+    });
+  }
+  vec_sort_by::<ResTotal>(inout totals,res_order);
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let mut text: String = string_new();
+  for i in 0..len(totals) {
+    let item: ResTotal = vec_get::<ResTotal>(totals,i);
+    emit_value(inout rows,f64(item.kind));
+    emit_value(inout rows,f64(item.source));
+    emit_value(inout rows,f64(item.index));
+    emit_value(inout rows,f64(item.count));
+    emit_value(inout rows,item.cpu);
+    emit_value(inout rows,item.memory);
+    emit_value(inout rows,item.gpu);
+    emit_value(inout rows,f64(len(text)));
+    if item.kind == 0 && item.source >= 0 && item.source < len(tasks) {
+      let title: String = delegation_title(tasks[item.source]);
+      let pushed: bool = push_folder(inout text,title,"",false);
+    }
+    emit_value(inout rows,f64(len(text)));
+  }
+  return pack_columns(rows,amd,text);
+}
+
+// Linux alone needs a second stat read after attribution. Keep only displayed members across it.
+pub fn resource_totals(projected: [f64], stats: [f64], tasks: [String], inspect: bool) -> [u8] ! alloc {
+  let mut members: Vec<f64> = vec_with_capacity::<f64>(usize(len(projected)));
+  for i in 0..len(projected) { emit_value(inout members,projected[i]); }
+  return res_finish(members,stats,tasks,inspect);
+}
+
+fn res_pending(linux: bool, measured: bool, gone: bool) -> bool
+  ensures result ==> linux && !measured && !gone
+  ensures linux && !measured && !gone ==> result
+{
+  return linux && !measured && !gone;
+}
+
+fn res_request(inout pending: Vec<f64>, linux: bool, roots: [f64], stat: i64, pid: f64) -> () ! alloc {
+  let mut measured: bool = false;
+  let mut gone: bool = false;
+  if stat >= 0 && stat < len(roots) && stat+3 < len(roots) {
+    measured = roots[stat+1] >= 0.0;
+    gone = roots[stat+3] != 0.0;
+  }
+  if res_pending(linux,measured,gone) { emit_value(inout pending,pid); }
+}
+
+pub fn resource_detail(rows: [f64], extra: [f64], dates: [f64], text: str, platform: str,
+  ids: [f64], recorded: [String], owners: [f64], tasks: [String], app: [f64], roots: [f64],
+  ticks: [String], nvidia: [f64], models: [f64], inspect: bool) -> [u8] ! alloc {
+  let linux: bool = platform == "linux";
+  let width: i64 = if platform == "win32" { 5 } else { 6 };
+  let stats: HashMap<i64,i64> = res_stats(roots);
+  let state: ResClaims = res_groups(rows,extra,dates,text,platform,width,ids,recorded,owners,
+    stats,ticks,len(tasks),app);
+  let mut gpu: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut wanted: HashSet<i64> = set_new::<i64>();
+  for i in 0..len(ids) { let added: bool = res_add(inout wanted,res_key(ids[i])); }
+  for i in 0..len(app) { let added: bool = res_add(inout wanted,res_key(app[i])); }
+  for i in 0..len(nvidia)/4 {
+    let j: i64 = i*4;
+    if j+3 >= len(nvidia) { break; }
+    let key: i64 = res_key(nvidia[j]);
+    let added: bool = res_add(inout wanted,key);
+    if nvidia[j+3] >= 0.0 { res_put(inout gpu,key,j+3); }
+  }
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let mut pending: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(state.members)/3 {
+    let row: i64 = resource_offset(resource_number(state.members,i*3+2));
+    if row < 0 || row >= len(rows)/width { continue; }
+    let at: i64 = row*width;
+    if at < 0 || at+4 >= len(rows) { continue; }
+    let pid: f64 = rows[at];
+    let key: i64 = res_key(pid);
+    let stat: i64 = res_get(stats,key);
+    res_request(inout pending,linux,roots,stat,pid);
+    let target: bool = !linux || !set_contains::<i64>(wanted,key) || res_pid(rows,extra,width,pid) == row;
+    let v: i64 = res_get(gpu,key);
+    let vram: f64 = if v >= 0 && v < len(nvidia) { nvidia[v] } else { -1.0 };
+    let cpu: f64 = if width == 5 { rows[at+4] } else { rows[at+3] };
+    let memory: f64 = if width == 5 { rows[at+2] } else { rows[at+4] };
+    res_project(inout out,resource_number(state.members,i*3),resource_number(state.members,i*3+1),
+      pid,cpu,memory,vram,target);
+  }
+  for i in 0..len(models)/2 {
+    let at: i64 = i*2;
+    if at+1 >= len(models) { break; }
+    let bytes: f64 = models[at]-models[at+1];
+    res_project(inout out,3.0,f64(i),0.0,-1.0,if bytes <= 0.0 { 0.0 } else { bytes },models[at+1],false);
+  }
+  for i in 0..len(nvidia)/4 {
+    let j: i64 = i*4;
+    if j+3 >= len(nvidia) { break; }
+    let pid: f64 = nvidia[j];
+    let key: i64 = res_key(pid);
+    if set_contains::<i64>(state.claimed,key) { continue; }
+    let row: i64 = res_pid(rows,extra,width,pid);
+    let mut memory: f64 = -1.0;
+    let mut cpu: f64 = -1.0;
+    if row >= 0 && row < len(rows)/width {
+      let at: i64 = row*width;
+      if at >= 0 && at+4 < len(rows) {
+        memory = if width == 5 { rows[at+2] } else { rows[at+4] };
+        cpu = if width == 5 { rows[at+4] } else { rows[at+3] };
+        let stat: i64 = res_get(stats,key);
+        res_request(inout pending,linux,roots,stat,pid);
+      }
+    }
+    res_project(inout out,4.0,f64(i),pid,cpu,memory,nvidia[j+3],true);
+  }
+  if linux { return pack_columns(out,pending,""); }
+  return res_finish(out,roots,tasks,inspect);
+}
+
+fn res_fdinfo(root: str, pid: str) -> String ! alloc {
+  let dir: String = sample_path(root,pid);
+  return sample_path(dir,"fdinfo");
+}
+
+fn res_basename(path: str) -> ref str from(path) {
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  for i in 0..len(path) {
+    if path[i] == 47 { continue; }
+    if i == 0 || path[i-1] == 47 { a = i; }
+    b = i+1;
+  }
+  return gpu_span(path,a,b);
+}
+
+fn res_mac_volume(inout out: String, path: str, label: str) -> bool ! alloc {
+  if len(label) > 0 { return volume_pair(inout out,path,label); }
+  return volume_pair(inout out,path,res_basename(path));
+}
+
+fn res_windows_volume(inout out: String, drive: str, label: str) -> bool ! alloc {
+  let mut path: String = string_from(drive);
+  let extended: bool = push_folder(inout path,"\\","",false);
+  if !extended { return false; }
+  if len(label) == 0 { return volume_pair(inout out,path,drive); }
+  let mut name: String = string_from(label);
+  if !push_folder(inout name,drive," (",true) { return false; }
+  if !push_folder(inout name,")","",false) { return false; }
+  return volume_pair(inout out,path,name);
+}
+
+// The label links and mount table are read concurrently. A later link for a device wins.
+pub fn resource_mounts(targets: [String], fields: [String]) -> Vec<String> ! alloc {
+  let mut labels: HashMap<String,i64> = map_new::<String,i64>();
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(targets) {
+    if len(targets[i]) == 0 || len(labels) >= 1099511627776 { continue; }
+    let key: String = string_from(res_basename(targets[i]));
+    labels = map_insert::<String,i64>(move labels,move key,i);
+  }
+  if len(fields) < len(targets) { return move out; }
+  for i in 0..(len(fields)-len(targets))/2 {
+    let at: i64 = len(targets)+i*2;
+    if at < 0 || at+1 >= len(fields) { break; }
+    let mut name: i64 = at+1;
+    if let Some(index) = map_get::<String,i64>(labels,res_basename(fields[at])) { name = index; }
+    if name >= 0 && name < len(fields) {
+      resource_field(inout out,fields[at+1]);
+      resource_field(inout out,fields[name]);
+    }
+  }
+  return move out;
+}
+
+fn res_model_match(unload: bool, name: str, requested: str) -> bool
+  ensures result ==> !unload || string_eq(name,requested)
+  ensures (!unload || string_eq(name,requested)) ==> result
+{
+  return !unload || string_eq(name,requested);
+}
+
+// Names are JSON string literals to retain isolated UTF-16 surrogates. Origins have no newlines.
+// Unload queries contain only the models returned by the already validated target origin.
+pub fn resource_models(urls: [String], names: [String], unload: bool, requested: str) -> Vec<f64> ! alloc {
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut out: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(names) {
+    if i >= len(urls) || len(seen) >= 1099511627776 { break; }
+    if !res_model_match(unload,names[i],requested) { continue; }
+    let mut key: String = string_new();
+    if !push_folder(inout key,urls[i],"",false) { break; }
+    if !push_folder(inout key,names[i],"\n",true) { break; }
+    let added: bool = set_insert::<String>(inout seen,key);
+    if added { emit_value(inout out,f64(i)); }
+    if unload { break; }
+  }
+  return move out;
+}

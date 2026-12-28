@@ -1,0 +1,487 @@
+// Shared failure links for JS code units, including lone surrogates.
+// Scan ordinary logs once. Only screen cuts need a reverse scan.
+// The matcher is one flat table, so it can cross to the Rust host as a plain array:
+// [0] unused, [1..257) root edges for units below 256, then six words per node:
+// depth, failure link, longest match, first child, next sibling, incoming unit.
+// New children go to the front of a list, so sibling numbers only decrease.
+fn get(t: [i64], q: i64, k: i64) -> i64 {
+  if q < 0 || q > 1099511627776 || k < 0 || k > 5 { return 0; }
+  let i: i64 = 257+q*6+k;
+  if i >= len(t) { return 0; }
+  return t[i];
+}
+
+fn put(inout t: [i64], q: i64, k: i64, v: i64) -> () {
+  if q < 0 || q > 1099511627776 || k < 0 || k > 5 { return; }
+  let i: i64 = 257+q*6+k;
+  if i >= len(t) { return; }
+  t[i] = v;
+}
+
+// Zero means no edge. The root list holds only units from 256 up.
+fn edge(t: [i64], q: i64, c: i64) -> i64 {
+  if q == 0 && c >= 0 && c < 256 {
+    if 1+c >= len(t) { return 0; }
+    return t[1+c];
+  }
+  let mut n: i64 = get(t,q,3);
+  while n > 0 decreases n {
+    if get(t,n,5) == c { return n; }
+    let next: i64 = get(t,n,4);
+    if next >= n { break; }
+    n = next;
+  }
+  return 0;
+}
+
+fn step(t: [i64], node: i64, c: i64) -> i64 {
+  if c < 0 || c > 65535 { return 0; }
+  let mut q: i64 = node;
+  for i in 0..(len(t)/6) {
+    if q <= 0 { return edge(t,0,c); }
+    let hit: i64 = edge(t,q,c);
+    if hit > 0 { return hit; }
+    q = get(t,q,1);
+  }
+  return 0;
+}
+
+// Build nodes in input order, then compute failure links in depth order.
+pub fn compile_forms(s: [u16], ends: [i64], reverse: bool) -> [i64] ! alloc
+  requires len(s) < 137438953472
+{
+  let size: i64 = len(s)+1;
+  let mut m: [i64] = alloc(257+size*6,0);
+  let mut parent: [i64] = alloc(size,0);
+  let mut symbol: [i64] = alloc(size,0);
+  let mut next: [i64] = alloc(size,0);
+  let mut heads: [i64] = alloc(size,0);
+  let mut count: i64 = 0;
+  let mut start: i64 = 0;
+  for i in 0..len(ends) {
+    let end: i64 = ends[i];
+    if start < 0 || end <= start || end > len(s) { continue; }
+    let mut q: i64 = 0;
+    for j in 0..(end-start) {
+      let at: i64 = if reverse { end-1-j } else { start+j };
+      if at < 0 || at >= len(s) || q < 0 || q >= size { break; }
+      let c: i64 = i64(s[at]);
+      let hit: i64 = edge(m,q,c);
+      if hit > 0 { q = hit; continue; }
+      if count < 0 || count >= size-1 { break; }
+      count = count+1;
+      if q == 0 && c >= 0 && c < 256 {
+        if 1+c < len(m) { m[1+c] = count; }
+      } else {
+        let head: i64 = get(m,q,3);
+        put(inout m,count,4,head);
+        put(inout m,q,3,count);
+      }
+      let d: i64 = j+1;
+      if count >= len(parent) || count >= len(symbol) || count >= len(next)
+        || d < 1 || d >= len(heads) { break; }
+      parent[count] = q;
+      symbol[count] = c;
+      put(inout m,count,0,d);
+      put(inout m,count,5,c);
+      next[count] = heads[d];
+      heads[d] = count;
+      q = count;
+    }
+    if q > 0 && start >= 0 && start < end { put(inout m,q,2,end-start); }
+    start = end;
+  }
+  for d in 2..len(heads) {
+    let mut q: i64 = heads[d];
+    if q == 0 { break; }
+    while q > 0 && q < len(next) decreases q {
+      if q >= len(parent) || q >= len(symbol) { break; }
+      let p: i64 = parent[q];
+      let from: i64 = get(m,p,1);
+      let f: i64 = step(m,from,symbol[q]);
+      put(inout m,q,1,f);
+      if get(m,q,2) == 0 {
+        let n: i64 = get(m,f,2);
+        put(inout m,q,2,n);
+      }
+      if next[q] >= q { break; }
+      q = next[q];
+    }
+  }
+  return move m;
+}
+
+// Merge by increasing end. A longer match can subsume several earlier runs.
+fn cover(inout runs: [i64], start: i64, end: i64) -> () ! alloc
+  requires 0 <= start && start < end
+  ensures len(runs) >= 2 && runs[len(runs)-2] <= start && runs[len(runs)-1] == end
+{
+  let mut lo: i64 = start;
+  let mut n: i64 = len(runs);
+  while n >= 2 && n <= len(runs) && runs[n-1] >= lo invariant lo <= start decreases n {
+    if runs[n-2] < lo { lo = runs[n-2]; }
+    n = n-2;
+  }
+  if n >= 0 && n < len(runs) { arr_truncate(inout runs,n); }
+  if len(runs) > 1099511627774 { runs = alloc(0,0); lo = 0; }
+  arr_push(inout runs,lo);
+  arr_push(inout runs,end);
+}
+
+// Replacements cross as one array. Empty means unchanged; otherwise unit 0 is 1
+// and the new text follows.
+fn replaced(s: [u16], from: i64) -> [u16] ! alloc
+  ensures len(result) > 0
+{
+  let mut out: [u16] = alloc(1,1);
+  if from >= 0 && from < len(s) && len(s)-from <= 1099511627775 { arr_append(inout out,s,from,len(s)-from); }
+  return move out;
+}
+
+fn replace_runs(s: [u16], runs: [i64], mark: [u16]) -> [u16] ! alloc
+  ensures len(result) > 0 ==> len(runs) > 0
+  ensures len(runs) > 0 ==> len(result) > 0
+{
+  if len(runs) == 0 { return alloc(0,0); }
+  let mut out: [u16] = alloc(1,1);
+  let mut last: i64 = 0;
+  for i in 0..(len(runs)/2)
+    invariant len(out) > 0
+  {
+    let a: i64 = runs[2*i];
+    let b: i64 = runs[2*i+1];
+    if last < 0 || a < last || a >= b || b > len(s) { return alloc(1,1); }
+    if len(out) > 1099511627776-(a-last)-len(mark) { return alloc(1,1); }
+    if a > last { arr_append(inout out,s,last,a-last); }
+    arr_append(inout out,mark,0,len(mark));
+    last = b;
+  }
+  if last >= 0 && last < len(s) && len(out) <= 1099511627776-(len(s)-last) { arr_append(inout out,s,last,len(s)-last); }
+  return move out;
+}
+
+pub fn mask(m: [i64], s: [u16], mark: [u16]) -> [u16] ! alloc {
+  let mut runs: [i64] = alloc(0,0);
+  let mut q: i64 = 0;
+  if len(m) < 257 { return alloc(0,0); }
+  // Ordinary text rarely starts a match: skip those units with one table read.
+  let wide: bool = get(m,0,3) != 0;
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    if q == 0 {
+      if c >= 0 && c < 256 {
+        q = m[1+c];
+        if q == 0 { continue; }
+      } else {
+        if !wide { continue; }
+        q = step(m,q,c);
+      }
+    } else { q = step(m,q,c); }
+    if q <= 0 { continue; }
+    let n: i64 = get(m,q,2);
+    if n > 0 && n <= i+1 { cover(inout runs,i+1-n,i+1); }
+  }
+  return replace_runs(s,runs,mark);
+}
+
+pub fn failure(pat: [u16]) -> [i64] ! alloc ensures len(result) == len(pat) {
+  if len(pat) == 0 { return alloc(0,0); }
+  let mut table: [i64] = alloc(len(pat),0);
+  let mut k: i64 = 0;
+  for i in 1..len(pat) invariant 0 <= k && k < i && len(table) == len(pat) {
+    while k > 0 && pat[k] != pat[i] invariant 0 <= k && k < i && len(table) == len(pat) decreases k {
+      let t: i64 = table[k-1];
+      k = if t >= 0 && t < k { t } else { 0 };
+    }
+    if pat[k] == pat[i] { k = k+1; }
+    table[i] = k;
+  }
+  return move table;
+}
+fn find_piece(s: [u16], pat: [u16], table: [i64]) -> i64 ensures -1 <= result && result <= len(s) {
+  if len(pat) == 0 { return 0; }
+  if len(pat) > len(s) || len(table) != len(pat) { return -1; }
+  let first: i64 = i64(pat[0]);
+  let last: i64 = len(s)-len(pat);
+  let mut k: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(s) invariant 0 <= k && k < len(pat) && k <= i && i <= len(s) decreases len(s)-i {
+    // With no partial match, jump to the first character. Stop if too little text remains.
+    let at: i64 = i;
+    if k == 0 {
+      while i <= last && s[i] != first invariant at <= i && i <= len(s) decreases len(s)-i { i = i+1; }
+      if i > last { return -1; }
+    }
+    while k > 0 && pat[k] != s[i] invariant 0 <= k && k < len(pat) && k <= i && i < len(s) decreases k {
+      let t: i64 = table[k-1];
+      k = if t >= 0 && t < k { t } else { 0 };
+    }
+    if pat[k] == s[i] { k = k+1; }
+    if k == len(pat) { return i+1-k; }
+    i = i+1;
+  }
+  return -1;
+}
+
+fn over_budget(scanned: i64) -> bool
+  ensures result ==> scanned > 4194304
+  ensures scanned > 4194304 ==> result
+{
+  return scanned > 4194304;
+}
+
+// Count the whole form even on an early hit. Finish a check once started.
+fn inside(piece: [u16], forms: [u16], ends: [i64], inout scanned: i64) -> bool ! alloc {
+  if over_budget(scanned) { return true; }
+  let table: [i64] = failure(piece);
+  let mut a: i64 = 0;
+  for i in 0..len(ends) {
+    let b: i64 = ends[i];
+    if a < 0 || b < a || b > len(forms) { return true; }
+    if b-a >= len(piece) {
+      if scanned < 0 || scanned > 1099511627776 { return true; }
+      scanned = scanned+(b-a);
+      if find_piece(subview(forms,a,b),piece,table) >= 0 { return true; }
+    }
+    a = b;
+  }
+  return false;
+}
+
+fn equal_piece(s: [u16], at: i64, piece: [u16]) -> bool {
+  if at < 0 || len(piece) > len(s)-at { return false; }
+  for i in 0..len(piece) { if s[at+i] != piece[i] { return false; } }
+  return true;
+}
+
+// A hash only locates candidates. Compare the original units on collisions.
+fn fragments(s: [u16], cuts: [u8], positions: [i64], forms: [u16], ends: [i64], inout lengths: [i64]) -> () ! alloc {
+  let mut cache: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut previous: [i64] = alloc(len(positions),-1);
+  let mut hits: [i64] = alloc(len(positions),0);
+  let mut scanned: i64 = 0;
+  for slot in 1..len(positions)
+    invariant len(previous) == len(positions) && len(hits) == len(positions)
+  {
+    let a: i64 = positions[slot-1];
+    let b: i64 = positions[slot];
+    if a < 0 || a >= b || b > len(s) || b >= len(lengths) || b >= len(cuts) { continue; }
+    if b-a < cuts[a] || b-a < cuts[b] { continue; }
+    let piece: ref [u16] = subview(s,a,b);
+    let mut hash: i64 = 0;
+    for i in 0..len(piece) invariant 0 <= hash && hash < 2147483647 {
+      hash = (hash*65537+i64(piece[i]))%2147483647;
+    }
+    let mut hit: i64 = 0;
+    if let Some(head) = map_get::<i64,i64>(cache,hash) {
+      previous[slot] = head;
+      let mut q: i64 = head;
+      while q >= 0 && q < len(previous) decreases q {
+        if q < 1 || q >= len(positions) || q >= len(hits) { break; }
+        let pos: i64 = positions[q-1];
+        if pos >= 0 && pos <= len(s) && positions[q] == pos+(b-a) && equal_piece(s,pos,piece) { hit = hits[q]; break; }
+        if previous[q] >= q { break; }
+        q = previous[q];
+      }
+    }
+    if hit == 0 {
+      hit = if inside(piece,forms,ends,inout scanned) { 1 } else { -1 };
+      hits[slot] = hit;
+      if len(cache) < 1099511627776 { cache = map_insert::<i64,i64>(move cache,hash,slot); }
+    }
+    if hit == 1 && lengths[b] < b-a { lengths[b] = b-a; }
+  }
+}
+
+pub fn screen(m: [i64], back: [i64], s: [u16], mark: [u16], forms: [u16], ends: [i64], cut: i64, edge_mark: i64) -> [u16] ! alloc
+  requires len(s) < 1099511627776
+{
+  let mut first: i64 = -1;
+  for i in 0..len(s) {
+    if s[i] == cut || s[i] == edge_mark { first = i; break; }
+  }
+  if first < 0 { return mask(m,s,mark); }
+  let mut joined: [u16] = alloc(len(s),0);
+  let mut cuts: [u8] = alloc(len(s)+1,0);
+  let mut positions: [i64] = alloc(0,0);
+  let mut size: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= size && size <= i && len(joined) == len(s) && len(cuts) == len(s)+1
+  {
+    if (s[i] == cut || s[i] == edge_mark) && cuts[size] == 0 && len(positions) < 1099511627776 {
+      arr_push(inout positions,size);
+    }
+    if s[i] == cut { cuts[size] = 1; }
+    else if s[i] == edge_mark { if cuts[size] == 0 { cuts[size] = 4; } }
+    else { joined[size] = s[i]; size = size+1; }
+  }
+  joined = truncate(joined,size);
+  if len(forms) == 0 || len(joined) == 0 { return replaced(joined,0); }
+  let mut lengths: [i64] = alloc(len(s)+1,0);
+  let mut q: i64 = 0;
+  let mut r: i64 = 0;
+  for i in 0..len(joined) {
+    let j: i64 = len(joined)-1-i;
+    q = step(m,q,i64(joined[i]));
+    r = step(back,r,i64(joined[j]));
+    if i+1 >= len(cuts) || i+1 >= len(lengths) || j >= len(cuts) || j >= len(lengths) { break; }
+    if q > 0 {
+      let mut n: i64 = get(m,q,2);
+      let d: i64 = get(m,q,0);
+      if cuts[i+1] > 0 && d >= cuts[i+1] { n = d; }
+      if n > lengths[i+1] { lengths[i+1] = n; }
+    }
+    if r > 0 && cuts[j] > 0 {
+      let n: i64 = get(back,r,0);
+      if n >= cuts[j] && n < len(lengths)-j && n > lengths[j+n] { lengths[j+n] = n; }
+    }
+  }
+  fragments(joined,cuts,positions,forms,ends,inout lengths);
+  let mut runs: [i64] = alloc(0,0);
+  for i in 0..len(lengths) {
+    let n: i64 = lengths[i];
+    if n > 0 && n <= i { cover(inout runs,i-n,i); }
+  }
+  if len(runs) == 0 { return replaced(joined,0); }
+  return replace_runs(joined,runs,mark);
+}
+
+pub struct Names { used: HashMap<String,i64> }
+
+pub fn names() -> Names ! alloc {
+  return Names { used: map_new::<String,i64>() };
+}
+
+// The key encoding distinguishes lone surrogates and commutes with ASCII suffixes.
+pub fn suffix(inout state: Names, key: str) -> i64 ! alloc
+  ensures result == 0 || result >= 2
+{
+  if len(key) > 1099511627744 { return 0; }
+  let mut start: i64 = 2;
+  let Some(saved) = map_get::<String,i64>(state.used,key) else {
+    if len(state.used) < 1099511627776 { state.used = map_insert::<String,i64>(move state.used,string_from(key),2); }
+    return 0;
+  };
+  if saved >= 2 && saved <= 1099511627776 { start = saved; }
+  for i in 0..(len(state.used)+1) {
+    let n: i64 = start+i;
+    let name: String = numbered_name(key,n);
+    if map_contains::<String,i64>(state.used,name) { continue; }
+    if len(state.used) < 1099511627775 {
+      state.used = map_insert::<String,i64>(move state.used,string_from(key),n+1);
+      state.used = map_insert::<String,i64>(move state.used,move name,2);
+    }
+    return n;
+  }
+  return 0;
+}
+
+// A positive result is the maximum number of entries to visit. Scalar
+// strings are always masked before JSON container limits are applied.
+pub fn walk_limit(json: bool, depth: f64, remaining: i64) -> i64
+  ensures result == 0 || result == 100 || result == 4294967295
+  ensures json && remaining <= 0 ==> result == 0
+  ensures json && remaining > 0 && !(depth > 6.0) ==> result == 100
+  ensures result == 100 ==> json && remaining > 0 && !(depth > 6.0)
+  ensures !json && !(depth > 8.0) ==> result == 4294967295
+  ensures result == 4294967295 ==> !json && !(depth > 8.0)
+{
+  if json { return if remaining <= 0 || depth > 6.0 { 0 } else { 100 }; }
+  return if depth > 8.0 { 0 } else { 4294967295 };
+}
+
+pub struct Walk { remaining: i64 }
+
+pub fn walk() -> Walk ensures result.remaining == 400 { return Walk { remaining: 400 }; }
+
+pub fn enter(inout state: Walk, json: bool, depth: f64) -> i64 {
+  let limit: i64 = walk_limit(json,depth,state.remaining);
+  if json && state.remaining > 0 { state.remaining = state.remaining-1; }
+  return limit;
+}
+
+// Drop a possible partial key before masking. Slice only the masked text.
+fn trim_space(c: i64) -> bool
+  ensures result ==> (c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279)
+  ensures (c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279) ==> result
+{
+  return c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760
+    || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239
+    || c == 8287 || c == 12288 || c == 65279;
+}
+
+fn suffix_units(s: [u16], maximum: f64) -> [u16] ! alloc {
+  let mut start: i64 = 0;
+  if maximum <= 0.0-f64(len(s)) { return alloc(0,0); }
+  if maximum >= 1.0 && maximum < f64(len(s)) { start = len(s)-i64(f64_floor(maximum)); }
+  if maximum <= -1.0 && maximum > 0.0-f64(len(s)) { start = i64(f64_floor(0.0-maximum)); }
+  if start < 0 || start >= len(s) { return alloc(0,0); }
+  if s[start] >= 56320 && s[start] <= 57343 { start = start+1; }
+  let mut out: [u16] = alloc(0,0);
+  if start >= 0 && start < len(s) { arr_append(inout out,s,start,len(s)-start); }
+  return move out;
+}
+
+pub fn tail(m: [i64], s: [u16], mark: [u16], cap: f64, maximum: f64) -> [u16] ! alloc {
+  let mut start: i64 = 0;
+  if f64(len(s)) >= cap {
+    for i in 0..len(s) {
+      start = i+1;
+      if s[i] == 10 { break; }
+    }
+  }
+  if start < 0 || start >= len(s) { return alloc(0,0); }
+  let mut end: i64 = len(s);
+  while start < len(s) && trim_space(i64(s[start])) invariant 0 <= start && start <= len(s) decreases len(s)-start {
+    start = start+1;
+  }
+  while end > start && trim_space(i64(s[end-1])) invariant start <= end && end <= len(s) decreases end {
+    end = end-1;
+  }
+  let text: ref [u16] = subview(s,start,end);
+  let changed: [u16] = mask(m,text,mark);
+  if len(changed) > 0 { return suffix_units(subview(changed,1,len(changed)),maximum); }
+  return suffix_units(text,maximum);
+}
+
+// External MCP callers own KMP tables. Scan the original text with those
+// exact tables and take the longest match at each end before merging.
+pub fn literals(s: [u16], forms: [u16], ends: [i64], tables: [i64], mark: [u16]) -> [u16] ! alloc {
+  let mut lengths: [i64] = alloc(len(s),0);
+  let mut start: i64 = 0;
+  for i in 0..len(ends) {
+    let end: i64 = ends[i];
+    let a: i64 = start;
+    start = end;
+    if a < 0 || end <= a || end > len(forms) || end > len(tables) { continue; }
+    let pat: ref [u16] = subview(forms,a,end);
+    if len(pat) == 0 || end-a != len(pat) { continue; }
+    let mut q: i64 = 0;
+    for j in 0..len(s)
+      invariant 0 <= q && q < len(pat)
+    {
+      while q > 0 && pat[q] != s[j] invariant 0 <= q && q < len(pat) decreases q {
+        let t: i64 = tables[a+q-1];
+        q = if t >= 0 && t < q { t } else { 0 };
+      }
+      if pat[q] == s[j] { q = q+1; }
+      if q == len(pat) {
+        if j < len(lengths) && q > lengths[j] { lengths[j] = q; }
+        let t: i64 = tables[a+q-1];
+        q = if t >= 0 && t < q { t } else { 0 };
+      }
+    }
+  }
+  let mut runs: [i64] = alloc(0,0);
+  for i in 0..len(lengths) {
+    let n: i64 = lengths[i];
+    if n > 0 && n <= i+1 { cover(inout runs,i+1-n,i+1); }
+  }
+  return replace_runs(s,runs,mark);
+}
+
+pub fn numbered_name(key: str, n: i64) -> String ! alloc {
+  if n == 0 || len(key) > 1099511627744 { return string_from(key); }
+  let prefix: String = string_push_str(string_from(key)," #");
+  return string_push_int(move prefix,n);
+}

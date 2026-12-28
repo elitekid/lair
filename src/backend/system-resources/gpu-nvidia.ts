@@ -1,4 +1,5 @@
 // On Windows and Linux use nvidia-smi for device utilization, memory and GPU processes. Return empty results for missing or failed commands and wait 1 minute before retrying.
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, enqueue, ResourceColumns } from './exec';
 
@@ -17,7 +18,7 @@ export async function readNvidiaAppColumns(): Promise<ResourceColumns | null> {
   if (Date.now() < appsRetry.at) return null;
   const output = await enqueue(() => processes().readNvidiaAppColumns(['-q', '-d', 'PIDS'], COMMAND_TIMEOUT_MS, COMMAND_OUTPUT_MAX));
   if (!output) {
-    appsRetry.at = Date.now() + 60_000;
+    appsRetry.at = Date.now() + resourcePolicy().nvidiaRetry;
     return null;
   }
   return new ResourceColumns(output);

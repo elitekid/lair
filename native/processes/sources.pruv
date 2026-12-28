@@ -338,33 +338,48 @@ fn so_schema(doc: crate::json::JsonDocument, id: i64) -> bool {
   return so_number(raw) == 1.0;
 }
 
-pub fn engine_paths_read(directory: str, platform: str, home: str, ids: Vec<String>) -> Vec<String> ! fs, alloc {
-  let mut entries: Vec<String> = vec_new::<String>();
+// blocked: the file exists but holds something a save would lose. Only a missing file reads as empty.
+pub struct SoPaths { blocked: bool, entries: Vec<String> }
+
+pub fn engine_paths_read(directory: str, platform: str, home: str, ids: Vec<String>) -> SoPaths ! fs, alloc {
+  let mut out: SoPaths = SoPaths { blocked: true, entries: vec_new::<String>() };
   let path: String = join(is_windows(),directory,"engine-paths.json");
   let mut fail: EsFail = es_ok();
   let text: String = so_read(path,inout fail);
-  if fail.code != 0 { return move entries; }
+  if fail.code != 0 {
+    out.blocked = !string_eq(fail.name,"ENOENT") && (is_windows() || fail.os != 2);
+    return move out;
+  }
   let parsed: crate::json::JsonParse = es_json(text);
   match parsed {
-    crate::json::JsonParse::Failed(error) => { return move entries; }
+    crate::json::JsonParse::Failed(error) => { return move out; }
     crate::json::JsonParse::Parsed(doc) => {
-      if !so_schema(doc,crate::access::field(doc,0,"version")) { return move entries; }
-      let system: String = so_value(doc,crate::access::field(doc,0,"platform"));
+      if !so_schema(doc,crate::access::field(doc,0,"version")) { return move out; }
+      let system_id: i64 = crate::access::field(doc,0,"platform");
       let home_id: i64 = crate::access::field(doc,0,"home");
-      if crate::access::kind(doc,home_id) != 4 { return move entries; }
+      if crate::access::kind(doc,system_id) != 4 || crate::access::kind(doc,home_id) != 4 { return move out; }
+      let system: String = so_value(doc,system_id);
       let folder: String = so_value(doc,home_id);
-      if !string_eq(platform,system) || !string_eq(home,folder) { return move entries; }
+      // Settings of another machine are ignored on purpose and may be replaced.
+      if !string_eq(platform,system) || !string_eq(home,folder) {
+        out.blocked = false;
+        return move out;
+      }
       let record: i64 = crate::access::field(doc,0,"paths");
-      if crate::access::kind(doc,record) != 6 { return move entries; }
+      if crate::access::kind(doc,record) != 6 { return move out; }
+      out.blocked = false;
       for i in 0..len(ids) {
         let id: i64 = crate::access::field(doc,record,vec_get::<String>(ids,i));
+        if id < 0 { continue; }
         let value: String = so_value(doc,id);
         if so_usable(value) {
-          so_add(inout entries,vec_get::<String>(ids,i));
-          so_add(inout entries,value);
+          so_add(inout out.entries,vec_get::<String>(ids,i));
+          so_add(inout out.entries,value);
+        } else {
+          out.blocked = true;
         }
       }
-      return move entries;
+      return move out;
     }
   }
 }

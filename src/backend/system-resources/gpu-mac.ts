@@ -1,9 +1,9 @@
 // On Apple silicon read device IDs and PerformanceStatistics from ioreg IOAccelerator output.
 // ioreg returns model too because it cannot filter properties. Read names only on device set changes or cache expiry.
 import type { GpuSample } from '../../shared/requests/system-resources';
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, enqueue, ResourceColumns } from './exec';
-import { HARDWARE_TTL_MS } from './hardware';
 
 let hardwareAt = 0;
 let retryAt = 0;
@@ -12,7 +12,7 @@ const emptyHardware: AppleHardware = { ids: [], names: [] };
 let hardware = emptyHardware;
 
 export function appleHardware(): AppleHardware {
-  return Date.now() - hardwareAt >= HARDWARE_TTL_MS ? emptyHardware : hardware;
+  return Date.now() - hardwareAt >= resourcePolicy().hardware ? emptyHardware : hardware;
 }
 
 export function invalidateAppleHardware(): void {
@@ -38,7 +38,7 @@ export async function readAppleGpus(): Promise<GpuSample[]> {
 
 export function appleSamples(output: ResourceColumns | null, cached: AppleHardware, order?: Float64Array): GpuSample[] {
   if (!output?.rows.length) {
-    retryAt = Date.now() + 15_000;
+    retryAt = Date.now() + resourcePolicy().appleRetry;
     return [];
   }
   const { rows, text } = output;

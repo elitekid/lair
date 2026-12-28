@@ -3,6 +3,7 @@
 // Avoid importing process-tree.ts because it calls back through engine-children.ts, which imports this module.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ChildProcess } from 'node:child_process';
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, enqueue } from './exec';
 
@@ -21,7 +22,6 @@ export interface EngineRoot {
   endedAtMs?: number;
 }
 
-const ENDED_MAX = 200;
 const ownerStore = new AsyncLocalStorage<{ sessionId: string; onStart?: (child: ChildProcess, groupLeader: boolean) => void }>();
 const live = new Map<number, EngineRoot>();
 let ended: EngineRoot[] = [];
@@ -62,9 +62,10 @@ export function recordEngineRoot(child: ChildProcess, engine: string, detached: 
     if (live.get(pid) === record) live.delete(pid);
     record.endedAtMs = Date.now();
     // Only session-owned roots qualify for cleanup. Exclude processes launched outside sessions such as login flows.
-    if (!record.groupLeader || !record.owner) return;
+    const historyLimit = resourcePolicy().history[Number(record.groupLeader) + 2 * Number(!!record.owner)];
+    if (!historyLimit) return;
     ended.push(record);
-    if (ended.length > ENDED_MAX) ended = ended.slice(-ENDED_MAX);
+    if (ended.length > historyLimit) ended = ended.slice(-historyLimit);
   });
 }
 

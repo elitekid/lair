@@ -61,8 +61,7 @@ export function invalidateAmdHardware(): void {
 
 async function amdSample(root: string, procRoot: string, pids: readonly number[]) {
   const cache = root === '/sys' ? inventory : emptyDevices;
-  const dirs = pids.map(pid => `${procRoot}/${pid}/fdinfo`);
-  const result = deviceColumns(await processes().readAmdSample(root, dirs, Date.now(), cache.rows, cache.fields));
+  const result = deviceColumns(await processes().readAmdSample(root, procRoot, pids.map(String), Date.now(), cache.rows, cache.fields));
   if (root === '/sys' && inventory === cache) {
     // Release per-PID keys and usage before the next device query.
     inventory = pids.length ? { rows: result.cache.rows.slice(), fields: result.cache.fields } : result.cache;

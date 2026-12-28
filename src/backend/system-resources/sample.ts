@@ -3,11 +3,11 @@
 import { cpus, freemem, totalmem } from 'node:os';
 import { statfs } from 'node:fs/promises';
 import { RESOURCE_DANGER_PERCENT, type GpuSample, type SystemResourcesSummary } from '../../shared/requests/system-resources';
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { rememberPhoneSample } from './wire-summary';
 import { macMemoryQuery, rememberMacMemory } from './memory';
 import { cacheForOneSecond, COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, POWERSHELL_TIMEOUT_MS, enqueue, ResourceColumns } from './exec';
-import { HARDWARE_TTL_MS } from './hardware';
 import { APPLE_ARGS, appleHardware, appleSamples, invalidateAppleHardware, shouldReadApple } from './gpu-mac';
 import { deviceColumns, deviceGpus, emptyDevices, invalidateAmdHardware } from './gpu-amd';
 import { WINDOWS_GPU_SCRIPTS } from './gpu-windows';
@@ -39,39 +39,34 @@ function intoSummary(call: (out: Float64Array) => number): number {
   return call(summaryOut);
 }
 
-// macOS and Windows cache hit buffer contains 9 header fields, 9 sample inputs and utilization for the first displayed GPU. See hit_sample in native/processes/index.pruv.
-// Inputs include 4 disk fields and 5 aggregated CPU fields (user, nice, sys, idle, irq). Native code only sums cores. Write 8 result fields at the start of io.
+// Both cache paths carry four disk fields and five raw counters per core after the header.
 const IO_HEAD = 9;
-const SAMPLE_INPUT = 9;
-const IO_END = IO_HEAD + SAMPLE_INPUT;
 const HIT_LENGTH = 8;
 
 async function collectSummary(directory: string): Promise<SystemResourcesSummary> {
   // Start independent statfs requests before CPU collection so they overlap.
   const diskRead = statfs(directory).catch(() => null);
   const cores = cpus();
-  if (cores.length !== cpuCores || Date.now() - hardwareAt >= HARDWARE_TTL_MS) {
+  if (cores.length !== cpuCores || Date.now() - hardwareAt >= resourcePolicy().hardware) {
     hardwareAt = Date.now();
     memoryTotal = totalmem();
     cpuCores = cores.length;
   }
   // Keep in-flight inputs separate even when asynchronous reads overlap across directories.
   // On macOS and Windows cache hits pass only this buffer to native code.
-  const io = spareTimes ?? new Float64Array(IO_END + 1);
+  const end = IO_HEAD + 4 + 5 * cores.length;
+  const io = spareTimes?.length === end + 1 ? spareTimes : new Float64Array(end + 1);
   spareTimes = undefined;
-  let idle = 0;
-  let busy = 0;
   for (let i = 0; i < cores.length; i++) {
     const core = cores[i].times;
-    idle += core.idle;
-    busy += core.user + core.nice + core.sys + core.irq;
+    const at = IO_HEAD + 4 + i * 5;
+    io[at] = core.user;
+    io[at + 1] = core.nice;
+    io[at + 2] = core.sys;
+    io[at + 3] = core.idle;
+    io[at + 4] = core.irq;
   }
-  io[0] = SAMPLE_INPUT;
-  io[IO_HEAD + 4] = busy;
-  io[IO_HEAD + 5] = 0;
-  io[IO_HEAD + 6] = 0;
-  io[IO_HEAD + 7] = idle;
-  io[IO_HEAD + 8] = 0;
+  io[0] = end - IO_HEAD;
   const disk = await diskRead;
   if (disk) {
     io[IO_HEAD] = disk.blocks;
@@ -86,16 +81,16 @@ async function collectSummary(directory: string): Promise<SystemResourcesSummary
   io[4] = memoryTotal;
   io[5] = RESOURCE_DANGER_PERCENT;
   // The command path receives only sample inputs without header fields.
-  const times = () => io.subarray(IO_HEAD, IO_END);
+  const times = () => io.subarray(IO_HEAD, end);
   let sample: Float64Array;
   let memoryAt: number;
   let gpus: GpuSample[];
   if (process.platform === 'darwin') {
-    const { refresh, cached } = macMemoryQuery();
+    const { elapsed, cached } = macMemoryQuery();
     const apple = shouldReadApple();
     const available = process.availableMemory();
     io[3] = available;
-    io[6] = refresh ? 1 : 0;
+    io[6] = elapsed;
     io[7] = cached;
     io[8] = apple ? 1 : 0;
     if (processes().cachedSystemSample(io)) {
@@ -103,6 +98,7 @@ async function collectSummary(directory: string): Promise<SystemResourcesSummary
       memoryAt = HIT_LENGTH - 2;
       gpus = [];
     } else {
+      const refresh = io[6] !== 0;
       const hardware = appleHardware();
       // Refresh on dequeue to avoid stale data after waiting for earlier commands.
       const data = await enqueue(() => processes().collectSystemSample(
@@ -125,7 +121,7 @@ async function collectSummary(directory: string): Promise<SystemResourcesSummary
       io[7] = rows[0];
       io[8] = rows[1];
       // deviceSample stores display device IDs after six fields and ends with two memory fields.
-      io[IO_END] = deviceSample.length > 8 ? rows[6 + deviceSample[6] * 7] : -1;
+      io[end] = deviceSample.length > 8 ? rows[6 + deviceSample[6] * 7] : -1;
     }
     if (windows && processes().cachedWindowsSample(io)) {
       sample = io;

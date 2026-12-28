@@ -51,22 +51,6 @@ let modelWorkerPath = '';
 let onIdleExit: () => void;
 let runtimeStarted = false;
 
-/** Batch output for 5 ms or 64 KB to avoid overwhelming the UI with per-chunk messages across many panes. */
-const FLUSH_MS = 5;
-const FLUSH_BYTES = 64 * 1024;
-/** Provisional thresholds for pausing and resuming the shell based on unread model output. */
-const MODEL_HIGH = 4 * 1024 * 1024;
-const MODEL_LOW = 1024 * 1024;
-/** Limit unacknowledged stream bytes per viewer (256 KB remotely), excluding snapshots. Interrupt only that stream and resync by snapshot below the resume threshold. */
-const WINDOW_CAP = 1024 * 1024;
-const REMOTE_CAP = 256 * 1024;
-const RESUME_BELOW = 32 * 1024;
-/**
- * If both pane and host window are visible, pause the shell until the backlog falls below the resume threshold.
- * Snapshot resync would trim scrollback to 1,000 lines. If acknowledgments time out, resume and interrupt that window's stream.
- */
-const WINDOW_HOLD_RESUME = 256 * 1024;
-const WINDOW_HOLD_STALL_MS = 5_000;
 /** Exit after this long without terminals. The main process restarts the helper for the next terminal. */
 const IDLE_EXIT_MS = 5 * 60_000;
 /** Retain the final screen after a natural shell exit so the screen and exit code survive window reloads. */
@@ -80,25 +64,8 @@ interface Viewer {
   conn: Conn;
   v?: string;
   kind: 'window' | 'desktop' | 'phone';
-  visible: boolean;
-  /**
-   * Track total unacknowledged bytes and the snapshot portion. Acknowledgments consume snapshot bytes first in send order.
-   * Apply pause and resume thresholds only to stream bytes so large snapshots cannot immediately interrupt or pause output.
-   */
-  unacked: number;
-  snapshot: number;
-  /** Stream interrupted. Resync from a snapshot once the viewer catches up. */
-  stale: boolean;
-  /** Buffer output in held while awaiting a snapshot and send it afterward. */
-  syncing: boolean;
-  resync: boolean;
+  at: number;
   held: { seq: number; d: string }[];
-  heldSize: number;
-  overflow: boolean;
-  /** Requested pane size. Apply it to the shell only while this viewer owns sizing. */
-  want: { cols: number; rows: number } | null;
-  lastInput: number;
-  attachedAt: number;
 }
 
 interface Term {
@@ -115,12 +82,10 @@ interface Term {
   chunks: string[];
   size: number;
   timer: NodeJS.Timeout | undefined;
-  /** Bytes sent to the worker but still unread by the model */
-  modelPending: number;
+  flow: Float64Array;
+  audience: Viewer[];
   /** Last colors sent to the worker. Resend only on change. */
   paletteSent: string;
-  /** paused tracks model lag and holding tracks visible host lag. ptyPaused records the actual shell pause state. */
-  paused: boolean;
   holding: boolean;
   holdAckAt: number;
   holdTimer: NodeJS.Timeout | undefined;
@@ -136,27 +101,6 @@ interface Term {
   /** Keep the unfinished line tail and last five reported addresses for local URL detection. */
   detectTail: string;
   detected: string[];
-}
-
-const DETECT_TAIL = 1000;
-const DETECT_CHUNK = 16384;
-const DETECT_KEEP = 5;
-const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-const LOCAL_URL = /https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.localhost)(?::\d{1,5})?(?:\/[^\s"'<>)\]]*)?/gi;
-
-/** Scan complete output lines for local URLs. Report only new addresses to the main process, mapping 0.0.0.0 to 127.0.0.1. */
-function detectLocalUrls(term: Term, data: string) {
-  if (!data.includes('http') && !term.detectTail.includes('http')) { term.detectTail = ''; return; }
-  const text = (term.detectTail + data.slice(-DETECT_CHUNK)).replace(ANSI, '');
-  const cut = text.lastIndexOf('\n');
-  term.detectTail = (cut < 0 ? text : text.slice(cut + 1)).slice(-DETECT_TAIL);
-  if (cut < 0) return;
-  for (const match of text.slice(0, cut).matchAll(LOCAL_URL)) {
-    const url = match[0].replace(/[.,;:]+$/, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1127.0.0.1');
-    if (term.detected.includes(url)) continue;
-    term.detected = [url, ...term.detected].slice(0, DETECT_KEEP);
-    host.postMessage({ type: 'detected', id: term.id, cwd: term.info.cwd, url });
-  }
 }
 
 const terminals = new Map<string, Term>();
@@ -270,11 +214,7 @@ function fromModel(message: ModelOutbound) {
   if (message.t === 'reply') reply(term, message.d);
   else if (message.t === 'parsed') {
     term.parsed = message.seq;
-    term.modelPending = Math.max(0, term.modelPending - message.n);
-    if (term.paused && term.modelPending < MODEL_LOW) {
-      term.paused = false;
-      setPause(term);
-    }
+    stream(term, PARSED, undefined, message.n);
   } else if (message.t === 'title') { term.title = message.title; changedSoon(); }
   else if (message.t === 'signal') host.postMessage({ type: 'engine-signal', id: term.id, signal: message.signal });
 }
@@ -293,7 +233,11 @@ function startWorker(): Worker {
     if (worker !== next) return;
     worker = null;
     log(`화면 모형 스레드가 끝났어(종료 코드 ${code}). 다시 띄워.`);
-    for (const term of terminals.values()) { term.modelPending = 0; if (term.paused) { term.paused = false; setPause(term); } openModel(term); }
+    for (const term of terminals.values()) {
+      term.flow[0] = 0;
+      if (term.flow[1]) { term.flow[1] = 0; setPause(term); }
+      openModel(term);
+    }
     const waiting = [...snapshots.entries()];
     snapshots.clear();
     for (const [, item] of waiting) if (current(item.term) && item.term.viewers.get(item.viewer.key) === item.viewer) sync(item.viewer, item.term);
@@ -306,63 +250,14 @@ function startWorker(): Worker {
 // Snapshots and streams
 // ---------------------------------------------------------------------------
 
-const capOf = (viewer: Viewer) => viewer.kind === 'window' ? WINDOW_CAP : REMOTE_CAP;
-
-/** Unacknowledged stream bytes excluding outstanding snapshot bytes */
-const owed = (viewer: Viewer) => viewer.unacked - viewer.snapshot;
-
-/** Only a host viewer with both pane and app window visible can pause the shell. Remote devices never pause it. */
-const holds = (viewer: Viewer) => viewer.kind === 'window' && viewer.visible && viewer.conn.shown;
-
-/** Check whether the viewer still lags too far to resume. Count buffered bytes while awaiting a snapshot and unacknowledged stream bytes afterward. */
-const behind = (viewer: Viewer) => viewer.syncing ? viewer.heldSize > WINDOW_HOLD_RESUME : owed(viewer) > WINDOW_HOLD_RESUME;
-
-/** Pause for model or visible host lag and resume when both catch up. */
-function setPause(term: Term) {
-  const want = (term.paused || term.holding) && !term.ended;
-  if (want === term.ptyPaused) return;
-  term.ptyPaused = want;
-  try { if (want) term.pty.pause(); else term.pty.resume(); } catch { /* Shutting down. */ }
-}
-
-function hold(term: Term) {
-  if (term.holding || term.killing || term.ended) return;
-  term.holding = true;
-  term.holdAckAt = Date.now();
-  setPause(term);
-  armHold(term, WINDOW_HOLD_STALL_MS);
-}
-
-function releaseHold(term: Term) {
-  term.holding = false;
-  clearTimeout(term.holdTimer);
-  term.holdTimer = undefined;
-  setPause(term);
-}
-
-/** Recheck pause conditions after acknowledgments, visibility changes, detachments and snapshots. */
-function recheckHold(term: Term) {
-  if (!term.holding) return;
-  if ([...term.viewers.values()].some(viewer => holds(viewer) && !viewer.stale && behind(viewer))) return;
-  releaseHold(term);
-}
-
-/** If host acknowledgments stall during a pause, resume and interrupt that window's stream so a frozen UI cannot block the shell or remote devices. */
-function armHold(term: Term, ms: number) {
-  clearTimeout(term.holdTimer);
-  term.holdTimer = setTimeout(() => {
-    term.holdTimer = undefined;
-    if (!term.holding || !current(term)) return;
-    const quiet = Date.now() - term.holdAckAt;
-    if (quiet < WINDOW_HOLD_STALL_MS) { armHold(term, WINDOW_HOLD_STALL_MS - quiet); return; }
-    for (const viewer of term.viewers.values()) {
-      if (!holds(viewer) || viewer.stale || !behind(viewer)) continue;
-      if (viewer.syncing) { viewer.overflow = true; viewer.held = []; viewer.heldSize = 0; } else markStale(viewer);
-    }
-    log(`호스트 창이 ${WINDOW_HOLD_STALL_MS / 1000}초 동안 받았다는 알림이 없어 셸 멈춤을 풀고 그 창을 사본으로 다시 맞춰 · ${term.id}`);
-    releaseHold(term);
-  }, ms);
-}
+// The buffer stays attached to one PTY. Only attachment changes move viewer rows.
+// See terminal.pruv for the header and row layout.
+const ROW = 16;
+const FLUSH = 0, ACK = 1, STALL = 2, SCREEN = 3, OWNER = 4, RESIZE = 5, RECHECK = 6;
+const OWNER_CHECK = 7, CHECK_OWNER = 8, RESYNC = 9, PARSED = 10, URLS = 11;
+let inputPlan: Float64Array;
+const noUrls = new Float64Array(0);
+let urlSlots: Float64Array | undefined;
 
 function post(viewer: Viewer, message: TerminalPortOutbound) {
   try { viewer.conn.port.postMessage(viewer.v ? { ...message, v: viewer.v } : message); } catch { /* Channel closing. */ }
@@ -370,77 +265,53 @@ function post(viewer: Viewer, message: TerminalPortOutbound) {
 
 function current(term: Term) { return terminals.get(term.id) === term; }
 
-/** Resync an interrupted viewer immediately if already caught up. No further acknowledgment may arrive. */
-function markStale(viewer: Viewer) {
-  viewer.stale = true;
-  if (viewer.unacked < RESUME_BELOW) setTimeout(() => { if (viewer.stale && !viewer.syncing && viewer.unacked < RESUME_BELOW) sync(viewer); }, 100);
+function setPause(term: Term) {
+  const want = (term.flow[1] !== 0 || term.holding) && !term.ended;
+  if (want === term.ptyPaused) return;
+  term.ptyPaused = want;
+  try { if (want) term.pty.pause(); else term.pty.resume(); } catch { /* Shutting down. */ }
 }
 
-/**
- * The worker processes messages in order, so the snapshot covers all preceding output and carries the last sequence number consumed.
- * Buffer intervening output for delivery afterward. Resync again if the size changed in the meantime.
- */
-function sync(viewer: Viewer, term = termOf(viewer)) {
-  if (!term) return;
-  viewer.syncing = true;
-  viewer.resync = false;
-  viewer.stale = false;
+function releaseHold(term: Term) {
+  term.flow[2] = 0;
+  term.holding = false;
+  clearTimeout(term.holdTimer);
+  term.holdTimer = undefined;
+  setPause(term);
+}
+
+function armHold(term: Term, ms: number) {
+  clearTimeout(term.holdTimer);
+  term.holdTimer = setTimeout(() => {
+    term.holdTimer = undefined;
+    if (term.holding && current(term)) stream(term, STALL, undefined, Date.now() - term.holdAckAt);
+  }, ms);
+}
+
+function sync(viewer: Viewer, term: Term) {
+  term.flow.fill(0, viewer.at + 9, viewer.at + ROW);
+  term.flow[viewer.at + 10] = 1;
   viewer.held = [];
-  viewer.heldSize = 0;
-  viewer.overflow = false;
   const req = ++snapshotCount;
   snapshots.set(req, { term, viewer });
   toModel({ t: 'snapshot', id: term.id, req });
 }
 
-/** Send the worker snapshot followed by buffered output newer than the snapshot. */
-function screenReady(message: Extract<ModelOutbound, { t: 'snapshot' }>) {
-  const waiting = snapshots.get(message.req);
-  if (!waiting) return;
-  snapshots.delete(message.req);
-  const { term, viewer } = waiting;
-  if (!current(term) || term.viewers.get(viewer.key) !== viewer) return;
-  viewer.syncing = false;
-  if (viewer.resync) { sync(viewer, term); return; }
-  post(viewer, { t: 'screen', id: term.id, seq: message.seq, cols: message.cols, rows: message.rows, d: message.d, title: term.title, label: term.info.label,
-    ...(term.ended ? { ended: { ...term.ended } } : {}) });
-  viewer.unacked = message.d.length;
-  viewer.snapshot = message.d.length;
-  const held = viewer.held;
-  viewer.held = [];
-  viewer.heldSize = 0;
-  if (viewer.overflow) { viewer.overflow = false; markStale(viewer); recheckHold(term); return; }
-  for (const batch of held) {
-    if (batch.seq <= message.seq) continue;
-    post(viewer, { t: 'out', id: term.id, seq: batch.seq, d: batch.d });
-    viewer.unacked += batch.d.length;
-  }
-  if (owed(viewer) > capOf(viewer)) { if (holds(viewer)) hold(term); else markStale(viewer); }
-  recheckHold(term);
+function interrupt(term: Term, viewer: Viewer, action: number) {
+  if (action === 3) viewer.held = [];
+  if (action === 4) setTimeout(() => {
+    if (current(term) && term.viewers.get(viewer.key) === viewer) stream(term, RESYNC, viewer);
+  }, inputPlan[26]);
 }
 
-const viewerTerms = new WeakMap<Viewer, Term>();
-function termOf(viewer: Viewer): Term | undefined { return viewerTerms.get(viewer); }
-
-function deliver(term: Term, viewer: Viewer, seq: number, d: string) {
-  if (viewer.syncing) {
-    if (viewer.overflow) return;
-    viewer.held.push({ seq, d });
-    viewer.heldSize += d.length;
-    if (viewer.heldSize > capOf(viewer)) {
-      // Pause the shell to preserve visible host output. Send buffered output after the snapshot arrives.
-      if (holds(viewer)) hold(term);
-      else { viewer.overflow = true; viewer.held = []; viewer.heldSize = 0; }
-    }
-    return;
-  }
-  if (viewer.stale) return;
-  post(viewer, { t: 'out', id: term.id, seq, d });
-  viewer.unacked += d.length;
-  if (owed(viewer) > capOf(viewer)) { if (holds(viewer)) hold(term); else markStale(viewer); }
+function startHold(term: Term, ms: number) {
+  term.holding = true;
+  term.holdAckAt = Date.now();
+  setPause(term);
+  armHold(term, ms);
 }
 
-function flush(term: Term) {
+function dispatchOutput(term: Term, pauseChanged: boolean) {
   clearTimeout(term.timer);
   term.timer = undefined;
   if (!term.size) return;
@@ -448,62 +319,103 @@ function flush(term: Term) {
   term.chunks = [];
   term.size = 0;
   const seq = ++term.seq;
-  term.modelPending += d.length;
   toModel({ t: 'data', id: term.id, seq, d });
-  if (!term.paused && !term.ended && term.modelPending > MODEL_HIGH) {
-    term.paused = true;
-    setPause(term);
-  }
-  for (const viewer of term.viewers.values()) deliver(term, viewer, seq, d);
-}
-
-function ack(viewer: Viewer, count: number) {
-  viewer.snapshot = Math.max(0, viewer.snapshot - count);
-  viewer.unacked = Math.max(0, viewer.unacked - count);
-  const term = termOf(viewer);
-  if (term?.holding && holds(viewer)) { term.holdAckAt = Date.now(); recheckHold(term); }
-  if (viewer.stale && !viewer.syncing && viewer.unacked < RESUME_BELOW) sync(viewer);
-}
-
-// ---------------------------------------------------------------------------
-// A non-minimized host showing the terminal owns sizing, otherwise the last remote device to send input does. Phones qualify only after reporting a size.
-// ---------------------------------------------------------------------------
-
-function better(a: Viewer, b: Viewer): boolean {
-  if (a.lastInput !== b.lastInput) return a.lastInput > b.lastInput;
-  if (a.visible !== b.visible) return a.visible;
-  return a.attachedAt > b.attachedAt;
-}
-
-function pickOwner(term: Term): Viewer | null {
-  let best: Viewer | null = null;
+  if (pauseChanged) setPause(term);
+  const flow = term.flow;
   for (const viewer of term.viewers.values()) {
-    if (viewer.kind === 'window') { if (holds(viewer)) return viewer; continue; }
-    if (viewer.kind === 'phone' && !viewer.want) continue;
-    if (!best || better(viewer, best)) best = viewer;
+    const action = flow[viewer.at + 14];
+    if (action === 1 || action === 4) post(viewer, { t: 'out', id: term.id, seq, d });
+    if (action === 2) viewer.held.push({ seq, d });
+    if (action >= 3) interrupt(term, viewer, action);
+    if (flow[13] === viewer.at && flow[14] > 0) startHold(term, flow[14]);
   }
-  return best;
 }
 
 function applySize(term: Term, cols: number, rows: number) {
-  if (term.ended || term.killing || (cols === term.cols && rows === term.rows)) return;
-  // Flush prior output at the old size. The model also orders resizes with writes.
-  flush(term);
   term.cols = cols;
   term.rows = rows;
   try { term.pty.resize(cols, rows); } catch { /* Shutting down. */ }
   toModel({ t: 'resize', id: term.id, cols, rows });
   for (const viewer of term.viewers.values()) {
-    if (viewer.syncing) viewer.resync = true;
-    else if (!viewer.stale) post(viewer, { t: 'size', id: term.id, cols, rows });
+    if (term.flow[viewer.at + 15]) post(viewer, { t: 'size', id: term.id, cols, rows });
   }
   changedSoon();
 }
 
-function updateOwner(term: Term) {
-  term.owner = pickOwner(term);
-  pushPalette(term);
-  if (term.owner?.want) applySize(term, term.owner.want.cols, term.owner.want.rows);
+function emitUrls(term: Term, text: string, out: Float64Array, count: number) {
+  const clean = out[1] === text.length ? text : String.fromCharCode(...out.subarray(4096, 4096 + out[1]));
+  term.detectTail = clean.slice(out[0]);
+  for (let i = 2; i < count; i += 3) {
+    const hostAt = out[i + 2];
+    const url = hostAt < 0 ? clean.slice(out[i], out[i + 1])
+      : clean.slice(out[i], hostAt) + '127.0.0.1' + clean.slice(hostAt + 7, out[i + 1]);
+    if (term.detected.includes(url)) continue;
+    term.detected.unshift(url);
+    if (term.detected.length > inputPlan[30]) term.detected.pop();
+    host.postMessage({ type: 'detected', id: term.id, cwd: term.info.cwd, url });
+  }
+}
+
+// One native call per event, including a pending flush on owner resize.
+// Pass only UTF-16 lengths on the ordinary output path.
+function stream(term: Term, event: number, viewer?: Viewer, x = 0, y = 0, text = '') {
+  const flow = term.flow;
+  const paused = flow[1];
+  flow[3] = term.size;
+  flow[4] = Number(!!term.ended);
+  flow[5] = Number(!!term.killing);
+  flow[6] = term.cols;
+  flow[7] = term.rows;
+  flow[8] = term.owner?.at ?? -1;
+  const urls = text ? (urlSlots ??= new Float64Array(4096 + 17384)) : noUrls;
+  const count = processes().terminalEvent(flow, event, viewer?.at ?? -1, x, y, text, urls);
+  if (count) {
+    try { emitUrls(term, text, urls, count); } catch { /* Optional preview notification. */ }
+  }
+  if (event === URLS) return;
+  if (event === PARSED) { if (paused !== flow[1]) setPause(term); return; }
+  if (event === SCREEN) return;
+  if (event === STALL) {
+    if (flow[14] > 0) { armHold(term, flow[14]); return; }
+    for (const item of term.viewers.values()) interrupt(term, item, flow[item.at + 14]);
+    log(`호스트 창이 ${inputPlan[27] / 1000}초 동안 받았다는 알림이 없어 셸 멈춤을 풀고 그 창을 사본으로 다시 맞춰 · ${term.id}`);
+  }
+  if (event === ACK && flow[13]) term.holdAckAt = Date.now();
+  if (event === CHECK_OWNER && flow[14] < 0) releaseHold(term);
+  if (flow[11] !== -2) {
+    term.owner = term.audience[flow[11] / ROW - 1] ?? null;
+    pushPalette(term);
+  }
+  if (flow[9]) dispatchOutput(term, paused !== flow[1]);
+  const at = flow[10];
+  if (at >= ROW) applySize(term, flow[at + 3], flow[at + 4]);
+  if (event !== CHECK_OWNER && flow[14] < 0) releaseHold(term);
+  if (flow[12] === 1 && viewer) sync(viewer, term);
+}
+
+function screenReady(message: Extract<ModelOutbound, { t: 'snapshot' }>) {
+  const waiting = snapshots.get(message.req);
+  if (!waiting) return;
+  snapshots.delete(message.req);
+  const { term, viewer } = waiting;
+  if (!current(term) || term.viewers.get(viewer.key) !== viewer) return;
+  const held = viewer.held;
+  let newer = 0;
+  for (const batch of held) if (batch.seq > message.seq) newer += batch.d.length;
+  stream(term, SCREEN, viewer, message.d.length, newer);
+  const flow = term.flow;
+  if (flow[12] === 1) { sync(viewer, term); return; }
+  post(viewer, { t: 'screen', id: term.id, seq: message.seq, cols: message.cols, rows: message.rows, d: message.d, title: term.title, label: term.info.label,
+    ...(term.ended ? { ended: { ...term.ended } } : {}) });
+  viewer.held = [];
+  if (flow[12] === 3) {
+    for (const batch of held) {
+      if (batch.seq > message.seq) post(viewer, { t: 'out', id: term.id, seq: batch.seq, d: batch.d });
+    }
+  }
+  interrupt(term, viewer, flow[viewer.at + 14]);
+  if (flow[14] > 0) startHold(term, flow[14]);
+  if (flow[14] < 0) releaseHold(term);
 }
 
 // ---------------------------------------------------------------------------
@@ -511,12 +423,9 @@ function updateOwner(term: Term) {
 // ---------------------------------------------------------------------------
 
 /** Each shutdown step uses only the time left in a shared four-second budget. Measure all deadlines on a monotonic clock. */
-const CLEANUP_BUDGET_MS = 4_000;
-const DESCENDANTS_LIMIT_MS = 1_000;
-const HUP_WAIT_MS = 1_500;
-const VERIFY_MS = 1_000;
-const FIRST_POLL_MS = 16;
-const POLL_MS = 50;
+let cleanupPlan: readonly number[];
+const LIFE = 9, CHUNK = 10, TOTAL = 11, LOOKUP = 12, HUP_WAIT = 13, VERIFY = 14;
+const FIRST_POLL = 15, POLL = 16, HUP = 17, ESCALATE = 18, PROBE = 20, REPORT = 25, CONFIRM = 29;
 
 const now = () => performance.now();
 /** Reuse processDescendants output storage across calls, growing once to the required size if necessary. */
@@ -572,12 +481,13 @@ function groupGone(id: number): boolean {
 /** Only ESRCH from a signal 0 probe confirms exit. Signal delivery alone is inconclusive. */
 function recordProbe(item: CleanupTarget, result: number | string): boolean {
   // Avoid adding temporary reasons for live targets that may disappear by the next probe.
-  if (result === 0 || result === 1) {
+  const action = cleanupPlan[PROBE + (typeof result === 'string' ? 4 : result)];
+  if (action === 0 || action === 1) {
     if (item.reason !== undefined) delete item.reason;
-    if (result === 1) item.status = 'gone';
-    return result === 1;
+    if (action === 1) item.status = 'gone';
+    return action === 1;
   }
-  const code = typeof result === 'string' ? result : result === 2 ? 'EPERM' : '기타 오류';
+  const code = action === 4 ? result : action === 2 ? 'EPERM' : '기타 오류';
   item.reason = `조회가 막혔어(${code})`;
   return false;
 }
@@ -627,11 +537,12 @@ function signalTracked(api: ReturnType<typeof processes>, tracked: CleanupTarget
       if (item.status !== 'gone' && (result || item.reason !== undefined)) recordProbe(item, result);
     }
   }
-  if (count <= 8192) signalRows = rows;
+  if (count <= cleanupPlan[34]) signalRows = rows;
   return gone;
 }
 
 function waitUntilGone(signal: ReturnType<typeof cleanupSignals>, untilMs: number): true | Promise<boolean> {
+  const POLL_MS = cleanupPlan[POLL];
   const firstRegularAt = now() + POLL_MS;
   // Skip the wait promise and timer callback if all targets are gone on the first probe.
   if (signal(0)) return true;
@@ -651,7 +562,7 @@ function waitUntilGone(signal: ReturnType<typeof cleanupSignals>, untilMs: numbe
         else regular = setTimeout(poll, POLL_MS);
       } else setTimeout(poll, Math.min(delay, remaining));
     }
-    schedule(FIRST_POLL_MS);
+    schedule(cleanupPlan[FIRST_POLL]);
   });
 }
 
@@ -660,18 +571,22 @@ function toResult(targets: CleanupTarget[], descendantState: CleanupResult['desc
   let pending: Promise<void>[] | undefined;
   const reasons: string[] = [];
   if (descendantState === 'incomplete') reasons.push(`하위 프로세스 조회 불완전${queryError ? `(${queryError})` : ''}`);
+  let remaining = false;
   for (const item of targets) {
-    if (item.status === 'gone') continue;
+    const action = cleanupPlan[REPORT + 2 * Number(item.status === 'gone') + Number(item.kind === 'group')];
+    if (!action) continue;
+    remaining = true;
     // waitUntilGone probes with signal 0 at least once even at the deadline.
     item.reason ??= '아직 남아 있음';
     reasons.push(`${item.kind === 'group' ? '그룹' : '프로세스'} ${item.id} ${item.reason}`);
-    if (item.kind === 'process') {
+    if (action === 1) {
       pending ??= [];
       pending.push(recordStartId(item, deadline));
     }
   }
   const result = {
-    confirmed: reasons.length === 0, descendants: descendantState, targets, reasons, at, elapsedMs: 0,
+    confirmed: !!cleanupPlan[CONFIRM + 2 * Number(descendantState === 'incomplete') + Number(remaining)],
+    descendants: descendantState, targets, reasons, at, elapsedMs: 0,
   };
   if (pending) return Promise.all(pending).then(() => {
     result.elapsedMs = Math.round(now() - started);
@@ -695,6 +610,7 @@ function remove(term: Term) {
   clearTimeout(term.holdTimer);
   if (current(term)) terminals.delete(term.id);
   term.viewers.clear();
+  term.audience.length = 0;
   term.owner = null;
   toModel({ t: 'close', id: term.id });
   changedSoon();
@@ -709,16 +625,15 @@ function remove(term: Term) {
 async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult> {
   const started = now();
   const at = new Date().toISOString();
-  const deadline = started + CLEANUP_BUDGET_MS;
-  if (process.platform === 'win32') {
+  const deadline = started + cleanupPlan[TOTAL];
+  if (cleanupPlan[33]) {
     spawn(systemTaskkillPath(), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => undefined);
     try { term.pty.kill(); } catch { /* Already exited. */ }
     const tracked: CleanupTarget[] = [{ kind: 'process', role: 'pty', id: pid, status: 'unconfirmed' }];
-    await waitUntilGone(cleanupSignals(tracked), Math.min(deadline, now() + HUP_WAIT_MS + VERIFY_MS));
+    await waitUntilGone(cleanupSignals(tracked), Math.min(deadline, now() + cleanupPlan[HUP_WAIT] + cleanupPlan[VERIFY]));
     const result = await toResult(tracked, 'not-queried', undefined, at, started, deadline);
     // Record the missing descendant check as a reason only. Preserve Windows success semantics when PTY exit is confirmed.
     result.reasons.unshift('이 운영체제에서는 하위 프로세스를 조회하지 않음');
-    result.confirmed = tracked[0].status === 'gone';
     return result;
   }
   const tracked: CleanupTarget[] = [
@@ -726,7 +641,7 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
     { kind: 'group', role: 'group', id: pid, status: 'unconfirmed' },
   ];
   // Find descendants before signaling because shell exit can reparent them and hide them from lookup.
-  const timeout = Math.floor(Math.min(DESCENDANTS_LIMIT_MS, deadline - now()));
+  const timeout = Math.floor(Math.min(cleanupPlan[LOOKUP], deadline - now()));
   let table: Buffer | undefined;
   let queryError: string | undefined;
   if (timeout < 1) queryError = '하위 프로세스를 조회할 시간이 남지 않음';
@@ -739,12 +654,13 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
   const below = table ? descendants(pid, table, tracked) : { complete: false, error: queryError };
   table = undefined; // Keep only targets while waiting for signal checks.
   const signal = cleanupSignals(tracked);
-  signal(1);
+  signal(cleanupPlan[HUP] as CleanupSignal);
   try { term.pty.kill('SIGHUP'); } catch { /* Already exited. */ }
-  const hup = waitUntilGone(signal, Math.min(deadline, now() + HUP_WAIT_MS));
-  if (hup !== true && !await hup) {
-    signal(9);
-    const verify = waitUntilGone(signal, Math.min(deadline, now() + VERIFY_MS));
+  const hup = waitUntilGone(signal, Math.min(deadline, now() + cleanupPlan[HUP_WAIT]));
+  const escalation = cleanupPlan[ESCALATE + Number(hup === true || await hup)] as CleanupSignal;
+  if (escalation) {
+    signal(escalation);
+    const verify = waitUntilGone(signal, Math.min(deadline, now() + cleanupPlan[VERIFY]));
     if (verify !== true) await verify;
   }
   return toResult(tracked, below.complete ? 'complete' : 'incomplete', below.error, at, started, deadline);
@@ -766,13 +682,11 @@ function kill(term: Term, reason: 'closed' | 'rested' = 'closed'): Promise<Clean
   // Join pending cleanup first because it still checks groups after PTY exit.
   const pending = cleaning.get(term);
   if (pending) return pending;
-  if (term.ended) {
-    // Jobs can survive PTY exit under the same PGID. Probe the group separately for ESRCH.
-    // Windows relies on PTY exit because group probes are unavailable.
-    if (process.platform === 'win32' || groupGone(term.pty.pid)) {
-      remove(term);
-      return goneResult(term.pty.pid);
-    }
+  let action = cleanupPlan[Number(!!term.ended)];
+  if (action === 3) action = cleanupPlan[2 + Number(groupGone(term.pty.pid))];
+  if (action === 1) {
+    remove(term);
+    return goneResult(term.pty.pid);
   }
   term.killing = reason;
   clearTimeout(term.timer);
@@ -811,7 +725,7 @@ function create(command: Extract<TerminalHostCommand, { type: 'create' }>) {
     id: command.id, pty: handle, shellName: command.shellName, cols: command.cols, rows: command.rows, title: '',
     info: { id: command.id, kind: command.kind, shellId: command.shellId, label: command.label, cwd: command.cwd, createdAt: new Date().toISOString(),
       ...(command.sessionId ? { sessionId: command.sessionId } : {}), ...(command.engine ? { engine: command.engine } : {}) },
-    seq: 0, parsed: 0, chunks: [], size: 0, timer: undefined, modelPending: 0, paletteSent: '', paused: false, holding: false, holdAckAt: 0, holdTimer: undefined,
+    seq: 0, parsed: 0, chunks: [], size: 0, timer: undefined, flow: new Float64Array(ROW), audience: [], paletteSent: '', holding: false, holdAckAt: 0, holdTimer: undefined,
     ptyPaused: false, ended: null, killing: null, endedTimer: undefined, run: command.run,
     viewers: new Map(), owner: null, detectTail: '', detected: [],
   };
@@ -821,17 +735,24 @@ function create(command: Extract<TerminalHostCommand, { type: 'create' }>) {
   clearTimeout(idleTimer);
   idleTimer = undefined;
   handle.onData(data => {
-    try { detectLocalUrls(term, data); } catch { /* Forward output even if optional URL detection fails. */ }
+    // Preserve the case-sensitive fast path before the case-insensitive scan.
+    const scan = data.includes('http') || term.detectTail.includes('http');
+    const text = scan ? term.detectTail + data.slice(-inputPlan[29]) : '';
+    if (!scan) term.detectTail = '';
     term.chunks.push(data);
     term.size += data.length;
-    if (term.size >= FLUSH_BYTES) flush(term);
-    else term.timer ??= setTimeout(() => flush(term), FLUSH_MS);
+    if (term.size >= inputPlan[24]) stream(term, FLUSH, undefined, 0, 0, text);
+    else {
+      if (text) stream(term, URLS, undefined, 0, 0, text);
+      term.timer ??= setTimeout(() => stream(term, FLUSH), inputPlan[25]);
+    }
   });
   handle.onExit(({ exitCode, signal: code }) => {
-    flush(term);
+    stream(term, FLUSH);
     clearTimeout(term.holdTimer);
     term.holdTimer = undefined;
     term.holding = false;
+    term.flow[2] = 0;
     const reason = term.killing === 'rested' ? 'rested' as const : undefined;
     term.ended = { code: exitCode, signal: code ?? 0 };
     for (const viewer of term.viewers.values()) post(viewer, { t: 'exit', id: term.id, code: exitCode, signal: code ?? 0, ...(reason ? { reason } : {}) });
@@ -850,9 +771,7 @@ function create(command: Extract<TerminalHostCommand, { type: 'create' }>) {
 // Send raw output to the parent in chunks up to 64 KB. Use normal terminal cleanup (endTerm, taskkill /T on Windows).
 // ---------------------------------------------------------------------------
 
-/** Cap chunks at 64 KB and limit PTY lifetime to prevent lingering processes. */
-const HIDDEN_CHUNK = 64 * 1024;
-const HIDDEN_LIFE_MS = 15 * 60_000;
+let hiddenCuts: Float64Array;
 
 interface Hidden {
   id: string;
@@ -880,12 +799,18 @@ function armHiddenLife(ms: number) {
 function expireHidden() {
   hiddenLife = undefined;
   const at = now();
+  if (!hiddenPtys.size) return;
+  const times = Float64Array.from(hiddenPtys.values(), entry => entry.expiresAt);
+  const next = processes().hiddenExpirations(times, at);
+  let i = 0;
   for (const entry of hiddenPtys.values()) {
-    if (entry.expiresAt === Infinity) continue;
-    if (entry.expiresAt > at) { armHiddenLife(entry.expiresAt - at); return; }
+    const action = times[i++];
+    if (action < 0) continue;
+    if (action !== 0) break;
     entry.expiresAt = Infinity;
     void killHidden(entry);
   }
+  if (next) armHiddenLife(next);
 }
 
 function finishHidden(entry: Hidden) {
@@ -899,7 +824,7 @@ function killHidden(entry: Hidden): Promise<CleanupResult> {
 }
 
 function endHidden(entry: Hidden): Promise<CleanupResult> {
-  const plan = hiddenPlan!;
+  const plan = cleanupPlan;
   let action = plan[Number(entry.ended)];
   if (action === 3) action = plan[2 + Number(groupGone(entry.pty.pid))];
   if (action === 1) {
@@ -928,58 +853,51 @@ async function cleanHidden(entry: Hidden): Promise<CleanupResult> {
     entry.cleaning = undefined;
     cleaning.delete(entry);
     // Recheck potentially live PTYs onExit or during global shutdown.
-    if (hiddenPlan![4 + 2 * Number(status === 'gone') + Number(entry.ended)] === 1) finishHidden(entry);
+    if (cleanupPlan[4 + 2 * Number(status === 'gone') + Number(entry.ended)] === 1) finishHidden(entry);
   }
 }
 
-/** Send chunks up to 64 KB without splitting surrogate pairs. */
+/** Reuse the original JS string for a single chunk. */
 function sendHiddenData(id: string, data: string) {
-  for (let at = 0; at < data.length;) {
-    let end = at + HIDDEN_CHUNK;
-    if (end < data.length) {
-      const last = data.charCodeAt(end - 1);
-      if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-    }
-    const chunk = at === 0 && end >= data.length ? data : data.slice(at, end);
-    host.postMessage({ type: 'hidden-data', id, d: chunk });
+  if (!data.length) return;
+  if (data.length <= cleanupPlan[CHUNK]) {
+    host.postMessage({ type: 'hidden-data', id, d: data });
+    return;
+  }
+  let at = 0;
+  for (const end of hiddenCuts) {
+    host.postMessage({ type: 'hidden-data', id, d: data.slice(at, end) });
+    if (end === data.length) return;
     at = end;
   }
 }
-
-let hiddenPlan: readonly number[] | undefined;
-let hiddenLimit = 0;
 
 function createHidden(command: Extract<TerminalHostCommand, { type: 'hidden-create' }>) {
   if (endingAll) { hiddenFailed(command.id, '터미널을 모두 종료하는 중이어서 새로 만들 수 없습니다.'); return; }
   if (hiddenPtys.has(command.id) || terminals.has(command.id)) { hiddenFailed(command.id, '같은 번호의 숨김 터미널이 이미 있습니다.'); return; }
   let handle: IPty;
   try {
-    // Read the output limit from the last cleanup plan slot once per process.
-    if (!hiddenPlan) {
-      hiddenPlan = processes().hiddenCleanupPlan(process.platform === 'win32');
-      // Convert the floating-point array value back to an integer to avoid boxing a float on every output.
-      hiddenLimit = hiddenPlan[8] | 0;
-    }
     // Preserve the supplied environment without applying terminal defaults. Use the supplied TERM for the name.
     handle = pty.spawn(command.file, command.args, { name: command.env.TERM || 'xterm-256color', cols: command.cols, rows: command.rows, cwd: command.cwd, env: command.env });
   } catch (error) {
     hiddenFailed(command.id, error instanceof Error ? error.message : String(error));
     return;
   }
-  const entry: Hidden = { id: command.id, pty: handle, remaining: hiddenLimit, ended: false, killing: false, cleaning: undefined, expiresAt: now() + HIDDEN_LIFE_MS };
+  const entry: Hidden = { id: command.id, pty: handle, remaining: cleanupPlan[8], ended: false, killing: false, cleaning: undefined, expiresAt: now() + cleanupPlan[LIFE] };
   hiddenPtys.set(command.id, entry);
   if (idleTimer) {
     clearTimeout(idleTimer);
     idleTimer = undefined;
   }
-  if (!hiddenLife) armHiddenLife(HIDDEN_LIFE_MS);
+  if (!hiddenLife) armHiddenLife(cleanupPlan[LIFE]);
   let overflow = false;
   let output: { dispose(): void } | undefined;
   try {
     output = handle.onData(data => {
       if (entry.killing || overflow) return;
-      // Subtract JS string lengths from the remaining Pruv cleanup plan allowance. A negative balance indicates overflow.
-      const left = entry.remaining - data.length;
+      const units = data.length;
+      const left = units <= cleanupPlan[CHUNK] ? entry.remaining - units
+        : processes().hiddenOutput(units <= entry.remaining ? data : '', units, entry.remaining, hiddenCuts);
       if (left < 0) {
         overflow = true;
         output?.dispose();
@@ -1011,7 +929,14 @@ function createHidden(command: Extract<TerminalHostCommand, { type: 'hidden-crea
   }
 }
 
-const running = () => [...terminals.values()].filter(term => !term.ended && !term.killing);
+function selected(live: boolean): Term[] {
+  const offset = live ? 35 : 31;
+  const result: Term[] = [];
+  for (const term of terminals.values()) {
+    if (inputPlan[offset + Number(!!term.ended) + 2 * Number(!!term.killing)]) result.push(term);
+  }
+  return result;
+}
 
 const WIN_SCRIPT = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
   + "Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name | ForEach-Object { "
@@ -1019,9 +944,10 @@ const WIN_SCRIPT = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Te
 
 /** Get program name byte ranges for all terminals from one table read. */
 async function status(deep: boolean): Promise<TerminalStatus[]> {
-  if (!running().length) return [];
+  const initial = selected(true);
+  if (!initial.length) return [];
   const windows = process.platform === 'win32';
-  if (windows && !deep) return running().map(term => ({ id: term.id, program: '', busy: null }));
+  if (windows && !deep) return initial.map(term => ({ id: term.id, program: '', busy: null }));
   const output = await new Promise<Buffer>(resolve => {
     const file = windows ? systemPowerShellPath() : '/bin/ps';
     const args = windows
@@ -1030,7 +956,7 @@ async function status(deep: boolean): Promise<TerminalStatus[]> {
     execFile(file, args, { encoding: 'buffer', windowsHide: true, timeout: windows ? 4000 : 0, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout) => resolve(error ? Buffer.alloc(0) : stdout));
   });
-  const terms = running();
+  const terms = selected(true);
   const spans = processes().terminalStatus(output, Float64Array.from(terms, term => term.pty.pid), windows);
   return terms.map(({ id }, i) => {
     const start = spans[2 * i];
@@ -1040,9 +966,9 @@ async function status(deep: boolean): Promise<TerminalStatus[]> {
 }
 
 function list(): TerminalInfo[] {
-  return [...terminals.values()].filter(term => !term.killing).map(term => ({
+  return selected(false).map(term => ({
     ...term.info, state: term.ended ? 'ended' as const : 'running' as const, ...(term.ended ? { exitCode: term.ended.code } : {}),
-    cols: term.cols, rows: term.rows, title: term.title, visible: [...term.viewers.values()].some(viewer => viewer.visible),
+    cols: term.cols, rows: term.rows, title: term.title, visible: term.audience.some(viewer => term.flow[viewer.at + 1]),
   }));
 }
 
@@ -1053,8 +979,14 @@ function list(): TerminalInfo[] {
 function detach(term: Term, viewer: Viewer) {
   if (term.viewers.get(viewer.key) !== viewer) return;
   term.viewers.delete(viewer.key);
-  if (term.owner === viewer) updateOwner(term);
-  recheckHold(term);
+  const at = viewer.at;
+  term.audience.splice(at / ROW - 1, 1);
+  const flow = new Float64Array(term.flow.length - ROW);
+  flow.set(term.flow.subarray(0, at));
+  flow.set(term.flow.subarray(at + ROW), at);
+  term.flow = flow;
+  for (const item of term.audience) if (item.at > at) item.at -= ROW;
+  stream(term, term.owner === viewer ? OWNER_CHECK : RECHECK);
   changedSoon();
 }
 
@@ -1078,25 +1010,27 @@ function attach(conn: Conn, v: string | undefined, message: Extract<TerminalPort
   const key = paletteKey(conn, v);
   let viewer = term.viewers.get(key);
   if (!viewer) {
-    viewer = { key, conn, ...(v ? { v } : {}), kind: conn.remote ? (message.kind === 'phone' ? 'phone' : 'desktop') : 'window', visible: false, unacked: 0, snapshot: 0,
-      stale: false, syncing: false, resync: false, held: [], heldSize: 0, overflow: false, want: null, lastInput: 0, attachedAt: Date.now() };
+    const at = term.flow.length;
+    viewer = { key, conn, ...(v ? { v } : {}), kind: conn.remote ? (message.kind === 'phone' ? 'phone' : 'desktop') : 'window', at, held: [] };
+    const flow = new Float64Array(at + ROW);
+    flow.set(term.flow);
+    flow[at] = viewer.kind === 'window' ? 0 : viewer.kind === 'desktop' ? 1 : 2;
+    flow[at + 2] = Number(conn.shown);
+    flow[at + 6] = Date.now();
+    term.flow = flow;
     term.viewers.set(key, viewer);
-    viewerTerms.set(viewer, term);
+    term.audience.push(viewer);
   }
-  viewer.visible = message.visible === true;
+  term.flow[viewer.at + 1] = Number(message.visible === true);
   sync(viewer, term);
-  updateOwner(term);
+  stream(term, OWNER);
   changedSoon();
-}
-
-function validSize(cols: unknown, rows: unknown): cols is number {
-  return Number.isInteger(cols) && Number.isInteger(rows) && (cols as number) >= 2 && (rows as number) >= 1 && (cols as number) <= 1000 && (rows as number) <= 500;
 }
 
 function onPortMessage(conn: Conn, raw: unknown) {
   const message = raw as TerminalPortInbound;
   if (!message || typeof message !== 'object') return;
-  const v = conn.remote ? (typeof message.v === 'string' && message.v.length > 0 && message.v.length <= 64 ? message.v : undefined) : undefined;
+  const v = conn.remote ? (typeof message.v === 'string' && message.v.length > 0 && message.v.length <= inputPlan[28] ? message.v : undefined) : undefined;
   if (conn.remote && !v) return;
   if (message.t === 'gone') { dropViewers(conn, v); return; }
   if (message.t === 'colors') {
@@ -1113,8 +1047,10 @@ function onPortMessage(conn: Conn, raw: unknown) {
     const changed = conn.shown !== shown;
     conn.shown = shown;
     for (const term of terminals.values()) {
-      recheckHold(term);
-      if (changed && [...term.viewers.values()].some((viewer) => viewer.conn === conn)) updateOwner(term);
+      const viewer = term.viewers.get(paletteKey(conn));
+      if (viewer) term.flow[viewer.at + 2] = Number(shown);
+      if (changed && viewer) stream(term, CHECK_OWNER);
+      else if (term.holding) stream(term, RECHECK);
     }
     return;
   }
@@ -1128,28 +1064,27 @@ function onPortMessage(conn: Conn, raw: unknown) {
   if (message.t === 'detach') { if (viewer) detach(term, viewer); return; }
   if (message.t === 'in') {
     // Require attachment before remote input. The gateway already rejects input from view-only devices.
-    if (typeof message.d !== 'string' || term.ended || term.killing || (conn.remote && !viewer)) return;
+    if (typeof message.d !== 'string') return;
+    const kind = !viewer ? 0 : viewer.kind === 'window' ? 1 : viewer.kind === 'phone' && !term.flow[viewer.at + 3] ? 3
+      : term.owner === viewer ? 5 : 2;
+    const action = inputPlan[kind + 6 * Number(conn.remote) + 12 * Number(!!(term.ended || term.killing))];
+    if (!action) return;
     term.pty.write(message.d);
-    if (viewer && (viewer.kind !== 'phone' || viewer.want)) {
-      viewer.lastInput = Date.now();
-      if (term.owner !== viewer && viewer.kind !== 'window') updateOwner(term);
-    }
+    if (action >= 2 && viewer) term.flow[viewer.at + 5] = Date.now();
+    if (action === 3) stream(term, OWNER);
     if (term.info.engine === 'codex' && message.d.includes('\r')) host.postMessage({ type: 'engine-signal', id: term.id, signal: 'input' });
     return;
   }
   if (!viewer) return;
   if (message.t === 'visible') {
-    if (viewer.visible === (message.visible === true)) return;
-    viewer.visible = message.visible === true;
-    updateOwner(term);
-    recheckHold(term);
+    const visible = Number(message.visible === true);
+    if (term.flow[viewer.at + 1] === visible) return;
+    term.flow[viewer.at + 1] = visible;
+    stream(term, OWNER_CHECK);
     changedSoon();
   } else if (message.t === 'resize') {
-    if (!validSize(message.cols, message.rows)) return;
-    viewer.want = { cols: message.cols, rows: message.rows };
-    if (term.owner === viewer) applySize(term, message.cols, message.rows);
-    else if (!term.owner) updateOwner(term);
-  } else if (message.t === 'ack' && Number.isFinite(message.n) && message.n > 0) ack(viewer, message.n);
+    if (typeof message.cols === 'number' && typeof message.rows === 'number') stream(term, RESIZE, viewer, message.cols, message.rows);
+  } else if (message.t === 'ack' && typeof message.n === 'number') stream(term, ACK, viewer, message.n);
 }
 
 /** The announced shell now exists, or never will: handle what its viewers sent meanwhile. */
@@ -1235,6 +1170,9 @@ export function startTerminalRuntime(options: TerminalRuntimeStartOptions): Term
   runtimeStarted = true;
   host = options.parentPort;
   pty = options.loadPty();
+  inputPlan = processes().terminalInputPlan();
+  cleanupPlan = processes().hiddenCleanupPlan(process.platform === 'win32');
+  hiddenCuts = new Float64Array(cleanupPlan[35]);
   modelWorkerPath = options.modelWorkerPath;
   onIdleExit = options.onIdleExit ?? (() => process.exit(0));
   host.onMessage(onHostMessage);

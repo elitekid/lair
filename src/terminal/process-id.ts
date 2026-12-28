@@ -85,7 +85,7 @@ export function readBootId(): string {
   if (process.platform === 'darwin') {
     try {
       const out = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 2_000 });
-      return processes().bootSeconds(out) ?? UNKNOWN_ID;
+      return processes().macBootId(out, UNKNOWN_ID);
     } catch { /* Fall through to UNKNOWN_ID. */ }
     return UNKNOWN_ID;
   }

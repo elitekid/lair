@@ -21,21 +21,66 @@ pub fn ps_batch_timers(periodic: bool, trackers: i64) -> bool {
   return periodic && trackers > 1;
 }
 
-fn hidden_output_limit() -> f64 {
-  return 1048576.0;
+const HIDDEN_LIMIT: i64 = 1048576;
+const HIDDEN_CHUNK: i64 = 65536;
+
+fn probe_gone(code: i64, signal: i64) -> bool
+  ensures result ==> signal == 0 && code == 1
+  ensures signal == 0 && code == 1 ==> result
+{
+  return signal == 0 && code == 1;
+}
+
+fn confirmed(incomplete: bool, remaining: bool) -> bool
+  ensures result ==> !incomplete && !remaining
+  ensures !incomplete && !remaining ==> result
+{
+  return !incomplete && !remaining;
 }
 
 // Build once per OS. Look up by ended at startup, groupGone after lookup,
 // and gone and ended bits after cleanup. 0 run, 1 release, 2 keep, 3 query.
-pub fn hidden_cleanup_plan(windows: bool) -> [f64] ! alloc {
-  let mut plan: [f64] = alloc(9, 0.0);
+pub fn hidden_cleanup_plan(windows: bool) -> [f64] ! alloc
+  ensures len(result) == 36
+{
+  let mut plan: [f64] = alloc(36, 0.0);
   plan[1] = if windows { 1.0 } else { 3.0 };
   plan[3] = 1.0;
   plan[4] = 2.0;
   plan[5] = 1.0;
   plan[6] = 1.0;
   plan[7] = 1.0;
-  plan[8] = hidden_output_limit();
+  plan[8] = f64(HIDDEN_LIMIT);
+  plan[9] = 900000.0;
+  plan[10] = f64(HIDDEN_CHUNK);
+  // Total budget, descendant lookup, HUP grace, verification, first and regular polls.
+  plan[11] = 4000.0;
+  plan[12] = 1000.0;
+  plan[13] = 1500.0;
+  plan[14] = 1000.0;
+  plan[15] = 16.0;
+  plan[16] = 50.0;
+  // Initial signal and escalation by probe success. Never escalate on Windows.
+  if !windows { plan[17] = 1.0; plan[18] = 9.0; }
+  // Probe results: clear temporary reason, gone, denied, other, OS code.
+  for code in 0..5
+    invariant len(plan) == 36
+  {
+    if probe_gone(code,0) { plan[20+code] = 1.0; }
+    else if code >= 2 { plan[20+code] = f64(code); }
+  }
+  // Skip gone targets. Otherwise report the process and request its
+  // marker (1), or report the group only (2).
+  plan[25] = 1.0;
+  plan[26] = 2.0;
+  for i in 0..4
+    invariant len(plan) == 36
+  {
+    if confirmed(i >= 2,i%2 == 1) { plan[29+i] = 1.0; }
+  }
+  plan[33] = if windows { 1.0 } else { 0.0 };
+  plan[34] = 8192.0;
+  plan[35] = f64(HIDDEN_LIMIT/(HIDDEN_CHUNK-1)+1);
   return move plan;
 }
 
@@ -43,4 +88,105 @@ pub fn run_command_bytes(file: str, args: Vec<String>, timeout_ms: i64, locale: 
   let Some(output) = capture(file,args,timeout_ms,locale,cap) else { return None; };
   let text: str = string_into_str(move output);
   return Some(str_into_bytes(move text));
+}
+
+// Fixed decisions shared by all trackers. Keep timer handles and promise
+// ownership on the host. Nonzero survivor counts include unreadable tables.
+pub fn worker_plan() -> [f64] ! alloc
+  ensures len(result) == 26
+{
+  let mut plan: [f64] = alloc(26,0.0);
+  plan[0] = 500.0;
+  plan[1] = 2000.0;
+  plan[2] = 5000.0;
+  // Verified lookup delays. A zero ends retries.
+  plan[3] = 1500.0;
+  plan[4] = 1500.0;
+  // Signal, wait, resample, signal, wait, resample.
+  plan[6] = 15.0;
+  plan[7] = 1500.0;
+  plan[8] = 9.0;
+  plan[9] = 100.0;
+  // Finish: retry once, then transfer to lingering. Zero means release.
+  plan[11] = 1.0;
+  plan[13] = 2.0;
+  // Reap by snapshot (missing, empty, populated), with and without lingering.
+  // 1 recheck after outstanding cleanup, 2 release, 3 signal now.
+  plan[14] = 1.0;
+  plan[15] = 2.0;
+  plan[16] = 3.0;
+  plan[17] = 1.0;
+  plan[18] = 2.0;
+  plan[19] = 1.0;
+  // Saturate tracker count at two. Preserve the original periodic-only rule.
+  for i in 0..6
+    invariant len(plan) == 26
+  {
+    if ps_batch_timers(i >= 3,i%3) { plan[20+i] = 1.0; }
+  }
+  return move plan;
+}
+
+// Bound every cut in UTF-16 units. A trailing high surrogate is kept with
+// the next chunk even if the following unit is not a low surrogate.
+fn chunk_end(text: [u16], at: i64) -> i64
+  requires 0 <= at && at < len(text)
+  ensures at < result && result <= len(text) && result-at <= 65536
+  ensures result < len(text) ==> result-at == 65535 || result-at == 65536
+{
+  let end: i64 = at+HIDDEN_CHUNK;
+  if end >= len(text) { return len(text); }
+  let last: i64 = i64(text[end-1]);
+  return if last >= 55296 && last <= 56319 { end-1 } else { end };
+}
+
+// A negative return rejects the entire event. Supply the string only if it
+// needs splitting. The host sends unchanged strings directly.
+pub fn hidden_output(text: [u16], units: i64, left: i64, inout cuts: [f64]) -> i64
+  ensures result == -1 || (0 <= result && result <= 1048576 && result == left-units)
+{
+  if left < 0 || left > HIDDEN_LIMIT || units < 0 || units > left { return -1; }
+  if units <= HIDDEN_CHUNK { return left-units; }
+  if len(text) != units { return -1; }
+  let mut at: i64 = 0;
+  for i in 0..len(cuts) {
+    if at < 0 || at >= len(text) { return -1; }
+    at = chunk_end(text,at);
+    cuts[i] = f64(at);
+    if at == units { return left-units; }
+  }
+  return -1;
+}
+
+// Expirations are ordered by creation. -1 skips an already attempted
+// cleanup. Return the delay for the first future entry, or zero to disarm.
+pub fn hidden_expirations(inout times: [f64], now: f64) -> f64 {
+  for i in 0..len(times) {
+    let at: f64 = times[i];
+    if !f64_is_finite(at) && at > 0.0 { times[i] = -1.0; continue; }
+    if at > now { return at-now; }
+    times[i] = 0.0;
+  }
+  return 0.0;
+}
+
+// Rows hold confirmation, descendant status (complete, not queried,
+// incomplete), and elapsed time. Keep NaN sticky as in Math.max(0,...).
+pub fn cleanup_summary(inout rows: [f64], extra: bool) -> i64 {
+  if len(rows) < 3 || len(rows)%3 != 0 { return -1; }
+  let mut failed: bool = extra;
+  let mut state: f64 = 0.0;
+  let mut elapsed: f64 = 0.0;
+  for i in 1..(len(rows)/3) {
+    let at: i64 = i*3;
+    if at+2 >= len(rows) { return -1; }
+    if rows[at] == 0.0 { failed = true; }
+    if rows[at+1] > state { state = rows[at+1]; }
+    let value: f64 = rows[at+2];
+    if value != value || value > elapsed { elapsed = value; }
+  }
+  rows[0] = if failed { 0.0 } else { 1.0 };
+  rows[1] = state;
+  rows[2] = elapsed;
+  return 3;
 }

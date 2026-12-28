@@ -501,3 +501,287 @@ pub fn child_slots(inout state: ChildKeys, fresh: [String], inout slots: [f64]) 
   }
   return end;
 }
+
+fn provider_append(take out: String, value: str) -> String ! alloc {
+  if len(out) > 1099511627776-len(value) { return move out; }
+  return string_push_str(move out,value);
+}
+
+// WHATWG parsing belongs to the host. Test the original UTF-16 input before
+// consulting the parsed fields so rejection precedence is independent of URL.
+pub fn provider_url(raw: [u16], maximum: i64, parsed: [String], local: bool) -> String ! alloc {
+  if len(raw) == 0 || len(raw) > maximum { return string_from("chars"); }
+  let mut rejected: bool = false;
+  for i in 0..len(raw) {
+    let c: i64 = i64(raw[i]);
+    if c <= 32 || (c >= 127 && c <= 159) { return string_from("chars"); }
+    if c == 63 || c == 35 { rejected = true; }
+  }
+  if rejected { return string_from("rejected"); }
+  if len(parsed) != 8 { return string_from("shape"); }
+  if parsed[0] != "http:" && parsed[0] != "https:" { return string_from("scheme"); }
+  if len(parsed[1])+len(parsed[2])+len(parsed[3])+len(parsed[4]) > 0 { return string_from("rejected"); }
+  if len(parsed[5]) == 0 { return string_from("host"); }
+  let scheme: ref str = parsed[0];
+  let mut url: String = provider_append(string_from(scheme),"//");
+  url = provider_append(move url,parsed[6]);
+  let path: ref str = parsed[7];
+  let mut end: i64 = len(path);
+  while end > 0 && path[end-1] == 47 invariant 0 <= end && end <= len(path) decreases end { end = end-1; }
+  if local && end >= 3 && path[end-3] == 47 && path[end-2] == 118 && path[end-1] == 49 { end = end-3; }
+  if end >= 0 && end <= len(path) && is_char_boundary(path,end) {
+    url = provider_append(move url,subview(path,0,end));
+  }
+  return move url;
+}
+
+// Negative codes select the existing wire errors. Positive codes carry
+// needsKey (1), Claude auth (2/4) and Grok API (8/16/24).
+pub fn provider_config(engine: str, kind: str, need: i64, addressed: bool, count: i64, auth: str, api: str) -> i64
+  ensures result >= -5 && result <= 25
+  ensures result > 1 ==> string_eq(kind,"custom")
+{
+  if kind != "api-key" && kind != "custom" && kind != "local" { return -1; }
+  if need < 0 { return -2; }
+  if kind == "api-key" {
+    if addressed || len(auth) > 0 || len(api) > 0 || count > 0 { return -3; }
+    return 1;
+  }
+  let claude: bool = engine == "claude" && kind == "custom";
+  let grok: bool = engine == "grok" && kind == "custom";
+  if len(auth) > 0 && !(claude && (auth == "bearer" || auth == "x-api-key")) { return -4; }
+  if len(api) > 0 && !(grok && (api == "chat_completions" || api == "responses" || api == "messages")) { return -5; }
+  let key: i64 = if kind == "custom" && need == 1 { 1 } else { 0 };
+  if claude { return key + (if auth == "x-api-key" { 4 } else { 2 }); }
+  if grok { return key + (if api == "messages" { 24 } else if api == "responses" { 16 } else { 8 }); }
+  return key;
+}
+
+fn key_allowed(size: i64, maximum: i64, invalid: bool) -> bool
+  ensures result ==> size > 0 && size <= maximum && !invalid
+  ensures size > 0 && size <= maximum && !invalid ==> result
+{
+  return size > 0 && size <= maximum && !invalid;
+}
+
+// The host supplies IDs in their two insertion orders and exact string
+// equality, trim and JSON.stringify results. Keep additions after old IDs.
+// Bits: accepted, register original, register trimmed form, changed ID.
+pub fn provider_keys(ids: [String], old_ids: [String], values: [u16], ends: [i64], cols: [f64],
+    maximum: i64, extra: bool) -> [i64] ! alloc {
+  if len(ids) != len(ends) || len(cols) != len(ids)*3 || len(ids)+len(old_ids) > 1099511627776 { return alloc(0,0); }
+  let mut out: [i64] = alloc(len(ids)+len(old_ids),0);
+  let mut prior: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(old_ids)
+    invariant len(out) == len(ids)+len(old_ids)
+  {
+    let old_id: ref str = old_ids[i];
+    if len(prior) < 1099511627776 { prior = map_insert::<String,i64>(move prior,string_from(old_id),i); }
+    out[i] = 8;
+  }
+  let mut start: i64 = 0;
+  for i in 0..len(ids)
+    invariant len(out) == len(ids)+len(old_ids)
+  {
+    let a: i64 = start;
+    let b: i64 = ends[i];
+    start = b;
+    if a < 0 || a > b || b > len(values) { continue; }
+    let mut bad: bool = !extra && cols[3*i] != 1.0;
+    for j in a..b {
+      if values[j] == 0 || values[j] == 10 || values[j] == 13 { bad = true; break; }
+    }
+    if !key_allowed(b-a,maximum,bad) { continue; }
+    let mut flags: i64 = 1;
+    if b-a >= (if extra { 4 } else { 8 }) {
+      flags = 3;
+      if cols[3*i+1] >= 4.0 && cols[3*i+1] < f64(b-a) { flags = 7; }
+    }
+    if let Some(pos) = map_get::<String,i64>(prior,ids[i]) {
+      if pos >= 0 && pos < len(out) && cols[3*i+2] == 1.0 { out[pos] = 0; }
+    } else { flags = flags | 8; }
+    let at: i64 = len(old_ids)+i;
+    if at >= 0 && at < len(out) { out[at] = flags; }
+  }
+  return move out;
+}
+
+fn hex_char(n: i64) -> i64
+  requires 0 <= n && n <= 15
+  ensures 48 <= result && result <= 102
+{
+  return if n < 10 { 48+n } else { 87+n };
+}
+
+fn toml(s: str) -> String ! alloc {
+  let mut out: String = string_from("\"");
+  for ch in s.chars() {
+    if len(out) > 1099511627744 { return string_new(); }
+    let c: i64 = i64(ch);
+    if c == 34 || c == 92 { out = string_push_char(move out,92); }
+    if c >= 0 && (c < 32 || c == 127 || c == 8232 || c == 8233) {
+      out = string_push_str(move out,"\\u");
+      out = string_push_char(move out,hex_char(c/4096));
+      out = string_push_char(move out,hex_char((c/256)%16));
+      out = string_push_char(move out,hex_char((c/16)%16));
+      out = string_push_char(move out,hex_char(c%16));
+    } else if c >= 0 && c <= 1114111 && (c < 55296 || c > 57343) {
+      out = string_push_char(move out,c);
+    }
+  }
+  if len(out) > 1099511627772 { return string_new(); }
+  return string_push_char(move out,34);
+}
+
+fn pair(inout out: Vec<String>, key: str, value: str) -> () ! alloc {
+  if len(out) > 1099511627774 { return; }
+  out = vec_push::<String>(move out,string_from(key));
+  out = vec_push::<String>(move out,string_from(value));
+}
+
+fn setting(inout out: Vec<String>, key: str, value: str) -> () ! alloc {
+  let arg: String = provider_append(string_from(key),value);
+  pair(inout out,"-c",arg);
+}
+
+fn config_line(inout out: String, key: str, value: str) -> () ! alloc {
+  out = provider_append(move out,key);
+  out = provider_append(move out,value);
+  if len(out) <= 1099511627772 { out = string_push_char(move out,10); }
+}
+
+// Output pairs preserve insertion order. No secret value enters a config line.
+// Input: base, key, model, name, auth, api, key variable, context, output,
+// declared context, tool allowance, shell allowance, compact, selected name,
+// then alternating literal names and stable Grok IDs.
+pub fn provider_launch(engine: str, kind: str, f: [String], request: bool, has_key: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if engine == "toml" && len(f) == 1 {
+    out = vec_push::<String>(move out,toml(f[0]));
+    return move out;
+  }
+  if len(f) < 14 { return move out; }
+  let local: bool = kind == "local";
+  let api_key: bool = kind == "api-key";
+  let custom: bool = kind == "custom";
+  let key: ref str = f[1];
+  let known: bool = local && len(f[7]) > 0;
+  if request {
+    if api_key || len(f[0]) == 0 { return move out; }
+    let address: ref str = f[0];
+    let url: String = provider_append(string_from(address),if local || engine == "claude" { "/v1/models" } else { "/models" });
+    pair(inout out,"url",url);
+    pair(inout out,"Accept","application/json");
+    if len(key) > 0 {
+      if engine == "claude" && custom && f[4] == "x-api-key" {
+        pair(inout out,"x-api-key",key);
+        pair(inout out,"anthropic-version","2023-06-01");
+      } else {
+        let bearer: String = provider_append(string_from("Bearer "),key);
+        pair(inout out,"Authorization",bearer);
+      }
+    }
+    return move out;
+  }
+  if engine == "claude" {
+    if api_key {
+      if len(key) > 0 { pair(inout out,"ANTHROPIC_API_KEY",key); }
+      return move out;
+    }
+    pair(inout out,"ANTHROPIC_BASE_URL",f[0]);
+    if local {
+      pair(inout out,"ANTHROPIC_AUTH_TOKEN","ollama");
+      pair(inout out,"ANTHROPIC_API_KEY","");
+    } else if len(key) > 0 {
+      pair(inout out,if f[4] == "x-api-key" { "ANTHROPIC_API_KEY" } else { "ANTHROPIC_AUTH_TOKEN" },key);
+    }
+    if len(f[2]) > 0 {
+      pair(inout out,"ANTHROPIC_DEFAULT_HAIKU_MODEL",f[2]);
+      pair(inout out,"ANTHROPIC_DEFAULT_SONNET_MODEL",f[2]);
+      pair(inout out,"ANTHROPIC_DEFAULT_OPUS_MODEL",f[2]);
+    }
+    if known {
+      pair(inout out,"CLAUDE_CODE_MAX_CONTEXT_TOKENS",f[9]);
+      pair(inout out,"CLAUDE_CODE_MAX_OUTPUT_TOKENS",f[8]);
+      pair(inout out,"MAX_MCP_OUTPUT_TOKENS",f[10]);
+      pair(inout out,"CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",f[10]);
+      if len(f[11]) > 0 { pair(inout out,"BASH_MAX_OUTPUT_LENGTH",f[11]); }
+    }
+    return move out;
+  }
+  let address: ref str = f[0];
+  let mut base: String = string_from(address);
+  if local { base = provider_append(move base,"/v1"); }
+  if engine == "codex" {
+    if api_key {
+      pair(inout out,"-c","cli_auth_credentials_store=\"ephemeral\"");
+      pair(inout out,"-c","forced_login_method=\"api\"");
+      pair(inout out,"-c","model_provider=\"openai\"");
+      if len(key) > 0 { pair(inout out,"apiKey",key); }
+      return move out;
+    }
+    pair(inout out,"-c","model_provider=\"lair\"");
+    let name: String = toml(f[3]);
+    let url: String = toml(base);
+    setting(inout out,"model_providers.lair.name=",name);
+    setting(inout out,"model_providers.lair.base_url=",url);
+    pair(inout out,"-c","model_providers.lair.wire_api=\"responses\"");
+    if known {
+      setting(inout out,"model_context_window=",f[7]);
+      setting(inout out,"model_auto_compact_token_limit=",f[12]);
+    }
+    if custom && len(key) > 0 {
+      let variable: String = toml(f[6]);
+      setting(inout out,"model_providers.lair.env_key=",variable);
+      pair(inout out,f[6],key);
+    }
+    return move out;
+  }
+  if api_key {
+    if len(key) > 0 { pair(inout out,"XAI_API_KEY",key); }
+    return move out;
+  }
+  let url: String = toml(base);
+  let api: String = if local { toml("chat_completions") } else { toml(f[5]) };
+  let variable: String = toml(f[6]);
+  let mut text: String = string_new();
+  for j in 0..((len(f)-14)/2) {
+    let i: i64 = 14+2*j;
+    if i < 14 || i+1 >= len(f) { break; }
+    let name: String = toml(f[i]);
+    let id: String = toml(f[i+1]);
+    text = provider_append(move text,"\n[model.");
+    text = provider_append(move text,id);
+    text = provider_append(move text,"]\n");
+    config_line(inout text,"model = ",name);
+    config_line(inout text,"name = ",name);
+    config_line(inout text,"base_url = ",url);
+    config_line(inout text,"api_backend = ",api);
+    config_line(inout text,"env_key = ",variable);
+    if known && f[i] == f[13] {
+      config_line(inout text,"context_window = ",f[7]);
+      config_line(inout text,"max_completion_tokens = ",f[8]);
+    }
+  }
+  if len(f) >= 16 {
+    let first: String = toml(f[15]);
+    config_line(inout text,"\n[models]\ndefault = ",first);
+  }
+  let mut session: String = string_new();
+  if known { config_line(inout session,"auto_compact_threshold_percent = ",f[12]); }
+  pair(inout out,"toml",text);
+  pair(inout out,"session",session);
+  if has_key { pair(inout out,f[6],key); } else { pair(inout out,f[6],"ollama"); }
+  return move out;
+}
+
+pub fn response_policy(status: f64, ok: bool) -> i64
+  ensures result == -1 || result == -2 || result == 1048576
+  ensures result == 1048576 ==> ok
+  ensures ok && !(status >= 300.0 && status < 400.0) ==> result == 1048576
+  ensures status >= 300.0 && status < 400.0 ==> result == -1
+  ensures result == -1 ==> status >= 300.0 && status < 400.0
+{
+  if status >= 300.0 && status < 400.0 { return -1; }
+  return if ok { 1048576 } else { -2 };
+}

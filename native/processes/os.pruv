@@ -139,6 +139,11 @@ pub fn boot_seconds(s: str) -> Option<String> ! alloc {
   return None::<String>;
 }
 
+pub fn mac_boot_id(output: str, unknown: str) -> String ! alloc {
+  if let Some(value) = boot_seconds(output) { return move value; }
+  return string_from(unknown);
+}
+
 pub fn tick_match(recorded: str, tick: str, present: bool) -> i64 {
   if !present { return -1; }
   return if recorded == tick { 1 } else { 0 };
@@ -261,4 +266,82 @@ pub fn group_poll_action(pid: f64, unix: bool, mac: bool, first: bool, retried: 
   else if regular > 0.0 && regular < delay { delay = regular; }
   if remaining < delay { return remaining; }
   return delay;
+}
+
+// No ownership answer can override conflicting start markers for group signals.
+fn group_allowed(action: i64, owned: bool) -> bool
+  ensures result ==> action == 5 || action == 6 || (action == 8 && owned)
+  ensures action == 5 || action == 6 || (action == 8 && owned) ==> result
+{
+  return action == 5 || action == 6 || (action == 8 && owned);
+}
+
+// An owned job is a handle, not a signal addressed by PID.
+fn job_allowed(action: i64, owned: bool) -> bool
+  ensures result ==> action == 5 || action == 6 || owned
+  ensures action == 5 || action == 6 || owned ==> result
+{
+  return action == 5 || action == 6 || owned;
+}
+
+fn taskkill_allowed(action: i64) -> bool
+  ensures result ==> action == 6
+  ensures action == 6 ==> result
+{
+  return action == 6;
+}
+
+// Materialize both ownership answers once. Index each row with the fresh
+// probe code, adding 9 for positive ownership in the TERM, KILL and job rows.
+pub fn termination_plan(windows: bool, first: i64) -> [u8] ! alloc
+  ensures len(result) == 92
+{
+  let mut plan: [u8] = alloc(92,0);
+  for action in 0..9
+    invariant len(plan) == 92
+  {
+    if action == 6 || action == 3 || (action == 8 && !windows) { plan[action] = action; }
+    if action == 8 { plan[9+action] = 1; }
+    // Use only the low identity bits for taskkill. Invalid PID (16)
+    // maps to unknown even when a delayed retry outlives its original probe.
+    if windows && taskkill_allowed(action) { plan[72+action%4] = 1; }
+    for answer in 0..2
+      invariant len(plan) == 92
+    {
+      let i: i64 = action+9*answer;
+      if group_allowed(action,answer == 1) && !windows {
+        plan[18+i] = 15;
+        plan[36+i] = 9;
+      } else if action == 3 {
+        plan[18+i] = 3;
+        plan[36+i] = 3;
+      }
+      if windows && job_allowed(action,answer == 1) { plan[54+i] = 1; }
+    }
+  }
+  // Job absent, uncertain, failed, confirmed. Recheck only after a handled
+  // but inconclusive stop. Tracked zero never establishes success.
+  plan[82] = 1;
+  plan[83] = 1;
+  plan[84] = 2;
+  // Survivor sign (-,0,+), then the same with a failed group check.
+  plan[85] = 1;
+  plan[87] = 2;
+  plan[88] = 3;
+  plan[89] = 3;
+  plan[90] = 3;
+  plan[91] = 16;
+  if first == 3 || first == 5 || first == 6 || first == 8 { plan[91] = first; }
+  return move plan;
+}
+
+// A failed group signal never prevents individual attempts.
+pub fn signal_run(ids: [f64], root: f64, verified: bool, sig: f64, unix: bool) -> () ! proc {
+  if sig != 15.0 && sig != 9.0 { return; }
+  if verified {
+    let group_status: i64 = signal_raw(root,true,sig,unix);
+  }
+  for i in 0..len(ids) {
+    let status: i64 = signal_raw(ids[i],false,sig,unix);
+  }
 }

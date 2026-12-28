@@ -129,6 +129,14 @@ let invalidPid: number | undefined;
 let matchingMarker: string | undefined;
 let differentMarker: string | undefined;
 let ownMissingRecord = false;
+let transitions: Uint8Array | undefined;
+// Index by probe code, adding 9 for a positive ownership check.
+const CACHE = 0, ASK = 9, TERM = 18, KILL = 36, JOB = 54, TASKKILL = 72, JOB_RESULT = 81, TRACKED = 86;
+
+function firstProbe(pid: number, recorded: StartId): number {
+  transitions = processes().terminationPlan(pid, recorded);
+  return transitions[91];
+}
 
 function requestIdentity(pid: number, recorded: StartId): number {
   if (pid === invalidPid) return 16;
@@ -138,12 +146,13 @@ function requestIdentity(pid: number, recorded: StartId): number {
     if (recorded === null && ownMissingRecord) return 8;
   }
   try {
-    const action = processes().probeProcessIdentity(pid, recorded);
+    const action = transitions ? processes().probeProcessIdentity(pid, recorded) : firstProbe(pid, recorded);
     if (action === 16) invalidPid = pid;
     if (pid === ownPid) {
-      if (recorded === null) ownMissingRecord = action === 8 && process.platform !== 'win32';
-      else if (action === 6) matchingMarker = recorded;
-      else if (action === 3) differentMarker = recorded;
+      const cache = transitions![CACHE + action];
+      if (recorded === null) ownMissingRecord = cache === 8;
+      else if (cache === 6) matchingMarker = recorded;
+      else if (cache === 3) differentMarker = recorded;
     }
     return action;
   } catch {
@@ -152,8 +161,10 @@ function requestIdentity(pid: number, recorded: StartId): number {
 }
 
 /** Ask whether the child is unreaped only when native code requests ownership verification. */
-function canSignalGroup(action: number, options: Pick<TerminateOptions, 'owned'>): boolean {
-  return (action & 8) ? options.owned?.() === true : Boolean(action & 4);
+function groupStep(plan: Uint8Array, phase: number, action: number, options: TerminateOptions) {
+  if (action === 16) return 0;
+  const owned = plan[ASK + action] && options.owned?.() === true;
+  return plan[phase + action + 9 * Number(owned)];
 }
 
 const defaultOptions: TerminateOptions = {};
@@ -175,20 +186,21 @@ async function terminateTrackedGroup(pid: number | undefined, options: Terminate
   const group = await terminateGroup(pid, options);
   let left: number;
   try { left = await reapWorkerRun(key); } catch (error) { options.log?.(`추적 집합 정리 중 오류: ${(error as Error).message}`); untrackWorkerRun(key); left = -1; }
-  // A false group result (survivors or verification failure) overrides tracking results.
-  if (group.reaped === false) return group;
-  // Tracking lookup failure counts as failed verification and returns false, never null.
-  if (left < 0) { options.log?.(`PID ${pid} 추적 집합의 남은 자손을 확인하지 못했어`); return { reaped: false }; }
-  if (left > 0) { options.log?.(`PID ${pid} 추적 집합에 남은 자손 ${left}개가 보여`); return { reaped: false }; }
-  // Descendants leaving the parent chain within 0.5 seconds may be missed. Return null even for zero survivors because absence cannot be confirmed.
+  // A missing PID can skip the initial probe entirely.
+  const plan = transitions ??= processes().terminationPlan(0, null);
+  const outcome = plan[TRACKED + Math.sign(left) + 3 * Number(group.reaped === false)];
+  if (outcome === 3) return group;
+  if (outcome === 1) { options.log?.(`PID ${pid} 추적 집합의 남은 자손을 확인하지 못했어`); return { reaped: false }; }
+  if (outcome === 2) { options.log?.(`PID ${pid} 추적 집합에 남은 자손 ${left}개가 보여`); return { reaped: false }; }
   return skipped;
 }
 
-function taskkillWithRetry(pid: number, recorded: StartId, grace: number, log: TerminateOptions['log']): void {
+function taskkillWithRetry(pid: number, recorded: StartId, grace: number, log: TerminateOptions['log'], plan: Uint8Array) {
   taskkill(pid, log);
   setTimeout(() => {
-    void sameProcess(pid, recorded).then(again => {
-      if (again === 'same') {
+    const action = requestIdentity(pid, recorded);
+    void statePromises[action & 3].then(() => {
+      if (plan[TASKKILL + (action & 3)] === 1) {
         log?.(`PID ${pid} 가 남아 한 번 더 종료`);
         taskkill(pid, log);
       }
@@ -218,33 +230,38 @@ async function terminateGroup(pid: number | undefined, options: TerminateOptions
     // On macOS/Linux compare the fresh marker and decide whether to signal in the same turn.
     const action = requestIdentity(pid, recorded);
     if (action === 16) return skipped;
+    // A failed first probe leaves no table; load it without probing a live process.
+    const plan = transitions ??= processes().terminationPlan(0, null);
+    let latest = action;
     let state = processStates[action & 3];
     let jobVerdict: boolean | null = null;
     // Check identity before looking up the holder by PID to avoid stopping another worker's holder after PID reuse.
     // For an unreaped child Node holds the handle and prevents PID reuse, so the holder is ours even without a start time.
     if (process.platform === 'win32' && hasWindowsJob(pid)) {
-      if (options.owned?.() === true || state === 'same' || state === 'gone') {
+      if (plan[JOB + action + 9 * Number(options.owned?.() === true)]) {
         const stopped = await stopWindowsJob(pid, log);
-        if (stopped.handled && stopped.reaped === true) { log?.(`PID ${pid} 를 작업 개체로 끝내고 남은 프로세스·빠진 자손 없음을 확인했어`); return { reaped: true }; }
-        if (stopped.handled) {
+        const after = plan[JOB_RESULT + (stopped.handled ? (stopped.reaped === null ? 1 : stopped.reaped ? 3 : 2) : 0)];
+        if (after === 2) { log?.(`PID ${pid} 를 작업 개체로 끝내고 남은 프로세스·빠진 자손 없음을 확인했어`); return { reaped: true }; }
+        if (after === 1) {
           jobVerdict = stopped.reaped;
-          state = await sameProcess(pid, recorded);
+          latest = requestIdentity(pid, recorded);
+          state = await statePromises[latest & 3];
         }
         log?.(`PID ${pid} 작업 개체 정리 ${stopped.handled ? (stopped.reaped === null ? '로 빠진 자손 없음을 확인하지 못' : '확인에 실패') + '해' : '불가(보관자 없음·준비 실패)해'} taskkill 로 이어가`);
       } else log?.(/* i18n-keep: internal log only */ `PID ${pid} 시작 시각 판정이 ${state}라 그 번호의 작업 개체를 건드리지 않았어`);
     }
-    if (state === 'other') {
+    if (plan[TERM + latest] === 3) {
       // If the initial snapshot was missed, tracking may also include the new process and its descendants.
       if (options.trackKey && process.platform !== 'win32') untrackWorkerRun(options.trackKey);
       log?.(`PID ${pid} 는 다른 프로세스(시작 시각 다름)라 정리하지 않았어`);
       return jobVerdict === null ? skipped : { reaped: jobVerdict };
     }
     if (process.platform === 'win32') {
-      if (state !== 'same') { log?.(`PID ${pid} 를 ${state === 'gone' ? '이미 끝나 있어' : '시작 시각을 몰라'} 정리하지 못했어(작업 개체가 없으면 Windows 는 본체가 끝난 뒤 남은 자손을 찾지 못해)`); return { reaped: jobVerdict }; }
-      taskkillWithRetry(pid, recorded, grace, log);
+      if (plan[TASKKILL + (latest & 3)] !== 1) { log?.(`PID ${pid} 를 ${state === 'gone' ? '이미 끝나 있어' : '시작 시각을 몰라'} 정리하지 못했어(작업 개체가 없으면 Windows 는 본체가 끝난 뒤 남은 자손을 찾지 못해)`); return { reaped: jobVerdict }; }
+      taskkillWithRetry(pid, recorded, grace, log, plan);
       return { reaped: jobVerdict };
     }
-    if (!canSignalGroup(action, options)) {
+    if (groupStep(plan, TERM, action, options) !== 15) {
       log?.(`PID ${pid} 시작 시각을 대조할 수 없어(기록 없음·조회 실패) 정리하지 않았어`);
       return skipped;
     }
@@ -260,9 +277,10 @@ async function terminateGroup(pid: number | undefined, options: TerminateOptions
     if (await waitGroupGone(pid, grace)) return { reaped: true };
     // Recheck immediately before SIGKILL because the PID may have been reused during the grace period.
     const again = requestIdentity(pid, recorded);
-    if (!canSignalGroup(again, options)) {
+    const step = groupStep(plan, KILL, again, options);
+    if (step !== 9) {
       const latestState = processStates[again & 3];
-      if (latestState === 'other' && options.trackKey) untrackWorkerRun(options.trackKey);
+      if (step === 3 && options.trackKey) untrackWorkerRun(options.trackKey);
       log?.(/* i18n-keep: internal log only */ `PID ${pid} 그룹의 종료를 SIGTERM 뒤 확인하지 못했고 시작 시각 판정이 ${latestState}이라 SIGKILL 을 보내지 않았어`);
       return skipped;
     }

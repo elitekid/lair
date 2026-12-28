@@ -4,8 +4,9 @@ import type { EngineId, EngineInfo, RecoverySettings, RecoveryTarget, Session, T
 import { WireError, wire } from '../shared/i18n/wire';
 import { listedModel } from '../logic/listed-model';
 import { RATING_HEADER, RATING_ROW } from '../logic/start-pick';
-import type { StartAccountDeps } from './start-account';
+import { startRules, type StartAccountDeps } from './start-account';
 import { decisionLimit, decisionResetTime, overloadPlan, recoveryPlan } from './process-decision-state';
+import { processes } from './process-native';
 import { copiedTurn, threadSlot } from '../logic/records';
 
 // store.ts defines read limits of 50 IDs and 90,000 body characters. Combined redeliveries must fit to survive persistence.
@@ -80,35 +81,47 @@ export interface AccountContinuePlan {
  * already resent on account continuation. Throw on unreadable bodies or combined storage read limit overflow. Return undefined if none.
  */
 export function chainDelivery(session: Session, turn: Turn, chain: TurnRecovery, fill: AccountContinueDeps['fill']): Delivery | undefined {
-  const from = session.turns.findIndex(item => item.id === chain.origin);
-  const last = session.turns.findIndex(item => item.id === turn.id);
-  const range = session.turns.slice(from < 0 ? Math.max(last, 0) : from, last < 0 ? undefined : last + 1);
-  const carried = range.filter(item => item.delivery);
-  if (!carried.length) return undefined;
-  const filled = fill(carried);
-  const seen = new Set<string>();
-  const kept: Delivery[] = [];
-  for (const item of filled.reverse()) {
+  const api = processes();
+  const slots = api.recoveryCarried(session.turns.map(item =>
+    Number(item.id === chain.origin) | (item.id === turn.id ? 2 : 0) | (item.delivery ? 4 : 0)));
+  if (!slots.length) return undefined;
+  const filled = fill(slots.map(i => session.turns[i])).reverse();
+  const rows: number[] = [], tokens: number[] = [], names: string[] = [];
+  const dictionary = new Map<string, number>();
+  function add(id: string) {
+    let token = dictionary.get(id);
+    if (token === undefined) dictionary.set(id, token = dictionary.size);
+    tokens.push(token);
+    names.push(id);
+  }
+  for (const item of filled) {
     const delivery = item.delivery!;
-    if (delivery.delegationIds.every(id => seen.has(id))) continue;
-    // Never silently omit an unreadable body and send anyway.
-    if (typeof delivery.text !== 'string' || !delivery.text) throw new WireError(wire('wireWork.recovery.deliveryTextMissing'), '이 요청이 실은 위임 결과 글을 읽지 못해 다른 계정으로 넘기지 않았어.');
-    delivery.delegationIds.forEach(id => seen.add(id));
-    kept.unshift(delivery);
+    rows.push(tokens.length);
+    delivery.delegationIds.forEach(add);
+    rows.push(tokens.length);
+    delivery.childIds?.forEach(add);
+    rows.push(tokens.length, typeof delivery.text === 'string' ? delivery.text.length : 0);
   }
-  const ids = [...new Set(kept.flatMap(item => item.delegationIds))];
-  const childIds = [...new Set(kept.flatMap(item => item.childIds ?? []))];
-  const text = kept.map(item => item.text).join('\n\n');
-  if (ids.length > DELIVERY_IDS_MAX || childIds.length > DELIVERY_IDS_MAX || text.length > DELIVERY_TEXT_MAX) {
-    throw new WireError(wire('wireWork.recovery.deliveryTooLarge'), '다시 실을 위임 결과가 너무 커서 다른 계정으로 넘기지 않았어.');
+  const result = api.recoveryDelivery(rows, tokens, DELIVERY_IDS_MAX, DELIVERY_TEXT_MAX);
+  if (result[0] === 1) throw new WireError(wire('wireWork.recovery.deliveryTextMissing'), '이 요청이 실은 위임 결과 글을 읽지 못해 다른 계정으로 넘기지 않았어.');
+  if (result[0] !== 0) throw new WireError(wire('wireWork.recovery.deliveryTooLarge'), '다시 실을 위임 결과가 너무 커서 다른 계정으로 넘기지 않았어.');
+  const ids: string[] = [], childIds: string[] = [], parts: string[] = [];
+  for (let i = filled.length - 1; i >= 0; i--) {
+    if (!result[2 + i]) continue;
+    parts.push(filled[i].delivery!.text!);
+    for (let j = rows[i * 4]; j < rows[i * 4 + 2]; j++) {
+      const kind = result[2 + filled.length + j];
+      if (kind === 1) ids.push(names[j]);
+      if (kind === 2) childIds.push(names[j]);
+    }
   }
-  return { delegationIds: ids, chars: text.length, text, ...(childIds.length ? { childIds } : {}) };
+  return { delegationIds: ids, chars: result[1], text: parts.join('\n\n'), ...(childIds.length ? { childIds } : {}) };
 }
 
 /** Run all continuation checks. Return effort and deliveries to resend or throw the reason. */
 export function planAccountContinue(deps: AccountContinueDeps, session: Session, turn: Turn | undefined, account: string | null): AccountContinuePlan {
-  if (!turn || !turn.execution ||session.turns.at(-1)?.id !== turn.id || turn.status !== 'failed' || turn.failure !== 'usage-limit'
-    || session.temporary || turn.persistenceError || copiedTurn(turn)) throw new WireError(wire('wireWork.recovery.notLimitRequest'), '다른 계정으로 이어 갈 수 있는 사용 한도 요청이 아니야.');
+  if (!turn?.execution || !processes().recoveryEligible(session.turns.at(-1)?.id === turn.id, turn.status, turn.failure ?? '',
+    !!session.temporary, !!turn.persistenceError, copiedTurn(turn))) throw new WireError(wire('wireWork.recovery.notLimitRequest'), '다른 계정으로 이어 갈 수 있는 사용 한도 요청이 아니야.');
   deps.assertIdle();
   const engine = turn.execution.engine;
   if ((turn.execution.account?.id ?? null) === account) throw new WireError(wire('wireWork.recovery.sameAccount'), '지금 쓰던 계정이야. 다른 계정을 골라 줘.');
@@ -121,7 +134,7 @@ export function planAccountContinue(deps: AccountContinueDeps, session: Session,
   const effort = typeof turn.execution.effort === 'string' && turn.execution.effort ? turn.execution.effort : undefined;
   if (effort) {
     const efforts = listedModel(info?.models, turn.execution.model)?.efforts;
-    if (efforts?.length && !efforts.some(item => item.value === effort)) {
+    if (!processes().recoveryEffort(effort, efforts?.map(item => item.value) ?? [])) {
       throw new WireError(wire('wireWork.recovery.effortUnsupported', { effort }), `새 계정에서는 원래 요청의 생각 강도 ${effort}을(를) 지원하지 않아. 강도를 바꾼 뒤 다시 보내 줘.`);
     }
   }
@@ -136,7 +149,9 @@ export function planAccountContinue(deps: AccountContinueDeps, session: Session,
 export function recoveryCreditReady({ engine, account }: RecoveryTarget, deps: Pick<StartAccountDeps, 'accountReadiness' | 'defaultCreditUse' | 'engineInfo'>): boolean {
   if (!account) return decisionLimit(engine, undefined, deps.engineInfo(engine), 'canUseCredits', deps.defaultCreditUse(engine));
   const current = deps.accountReadiness(account);
-  return !!current && !current.blocked && decisionLimit(engine, account, current.info, 'canUseCredits', current.creditUse === true);
+  const input = Number(!!current) | (current?.blocked ? 2 : 0) | (current?.creditUse === true ? 4 : 0);
+  const action = startRules()[320 + input];
+  return !!action && decisionLimit(engine, account, current!.info, 'canUseCredits', action === 2);
 }
 
 /** During quota failover check remaining quota per engine before considering authorized credits. */
@@ -149,20 +164,14 @@ export function recoveryStep(settings: Pick<RecoverySettings, 'order'>, chain: T
     const plan = recoveryPlan(exec, settings.order, chain, now);
     const { data, rows } = plan;
     try {
-      for (let i = 0; i < rows.length; i++) {
+      const targets = processes().recoveryTargets(data, rows.length, true, RATING_HEADER, RATING_ROW);
+      for (let j = 0; j < targets.length; j += 3) {
+        const i = targets[j], action = targets[j + 2];
         const { engine, model } = i ? settings.order[i - 1] : exec;
-        const base = data[i * RATING_HEADER];
-        for (let rank = 0; rank < rows[i].length; rank++) {
-          const index = data[base + rank * RATING_ROW + 5];
-          if (index < 0) break;
-          const account = rows[i][index].account;
-          if (!available(engine, account, model)) continue;
-          const flags = data[base + index * RATING_ROW + 2];
-          if (flags & 128) continue;
-          const credit = !!(flags & 16);
-          const target: RecoveryTarget = credit ? { engine, model, account, credit: true } : { engine, model, account };
-          if (canContinue(target)) return { target };
-        }
+        const account = rows[i][targets[j + 1]].account;
+        if (!available(engine, account, model) || !action) continue;
+        const target: RecoveryTarget = action === 2 ? { engine, model, account, credit: true } : { engine, model, account };
+        if (canContinue(target)) return { target };
       }
     } finally {
       rows.length = 0;
@@ -172,10 +181,11 @@ export function recoveryStep(settings: Pick<RecoverySettings, 'order'>, chain: T
   }
   const plan = overloadPlan(settings.order, chain, now);
   try {
-    for (let i = 0; i < settings.order.length; i++) {
-      if (!plan.data[i]) continue;
+    const targets = processes().recoveryTargets(plan.data, settings.order.length, false, RATING_HEADER, RATING_ROW);
+    for (let j = 0; j < targets.length; j += 2) {
+      const i = targets[j];
       const { engine, model, account: requested } = settings.order[i];
-      const account = plan.data[i] & 8 ? chain.accounts[engine] ?? undefined : requested;
+      const account = targets[j + 1] ? chain.accounts[engine] ?? undefined : requested;
       // Overload fallback checks only accounts in the original order and never consumes credits.
       if (!available(engine, account, model)) continue;
       return { target: { engine, model, account } };

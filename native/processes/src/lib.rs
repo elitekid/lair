@@ -207,6 +207,18 @@ pub fn probe_process_identity(pid: f64, recorded: Option<String>) -> i32 {
     result as i32
 }
 
+// Return the immutable transition rows with the first probe.
+#[napi]
+pub fn termination_plan(pid: f64, recorded: Option<String>) -> Uint8Array {
+    let first = probe_process_identity(pid, recorded);
+    Uint8Array::new(os::termination_plan(cfg!(windows), first.into()))
+}
+
+#[napi]
+pub fn signal_run(pids: Float64Array, root: f64, verified: bool, signal: f64) {
+    os::signal_run(&pids, root, verified, signal, cfg!(unix))
+}
+
 #[napi]
 pub fn start_marker_sync(pid: f64) -> Option<String> {
     read_start_marker(os::checked_pid(pid)? as i32)
@@ -215,6 +227,11 @@ pub fn start_marker_sync(pid: f64) -> Option<String> {
 #[napi]
 pub fn boot_seconds(output: String) -> Option<String> {
     os::boot_seconds(&output)
+}
+
+#[napi]
+pub fn mac_boot_id(output: String, unknown: String) -> String {
+    os::mac_boot_id(&output, &unknown)
 }
 
 // Each cleanup monitor pass calls signalRaw once per tracked process. The #[napi] wrapper added

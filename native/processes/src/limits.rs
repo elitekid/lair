@@ -298,7 +298,7 @@ fn resolve(mut clock: kernel::Clock, now: f64, wall: &WallTime<'_>) -> Result<f6
             clock.zone.clone(), clock.phase as i32, clock.at, clock.year as i32,
             clock.month as i32, clock.day as i32, clock.hour as i32, clock.minute as i32,
         ).into())?;
-        kernel::clock_response(&mut clock, now, &values);
+        kernel::wall_response(&mut clock, now, &values);
     }
     Ok(clock.at)
 }
@@ -364,7 +364,24 @@ pub fn limit_agy_windows_into(fields: String, rows: Unknown<'_>, len: u32, used:
 
 #[napi]
 pub fn limit_inspect_windows_into(
-    ids: String, rows: Unknown<'_>, len: u32, now: f64, mode: i32,
+    ids: String, rows: Unknown<'_>, len: u32, now: f64, mode: i32, stamps: Option<Vec<String>>,
 ) -> Result<f64> {
-    with_rows(rows, len, |data| kernel::inspect_windows(&ids, data, now, mode.into()) as f64)
+    with_rows(rows, len, |data| kernel::inspect_cached(&ids, data, now, mode.into(),
+        stamps.as_deref().unwrap_or_default(), stamps.is_some()) as f64)
+}
+
+#[napi]
+pub fn limit_merge_into(
+    ids: Vec<Unknown<'_>>, scopes: Vec<Unknown<'_>>, stamps: Vec<String>, meta: Unknown<'_>, evidence: Unknown<'_>,
+    incoming: u32, full: bool, now: f64, mode: i32, output: Unknown<'_>,
+) -> Result<f64> {
+    let ids = ids.into_iter().map(super::models::field_string).collect::<Result<Vec<_>>>()?;
+    let scopes = scopes.into_iter().map(super::models::field_string).collect::<Result<Vec<_>>>()?;
+    let count = u32::try_from(ids.len()).ok().filter(|n| *n <= u32::MAX / 5)
+        .ok_or_else(|| napi::Error::from_reason("Invalid length"))?;
+    let meta = with_rows(meta, count * 5, |data| data.to_vec())?;
+    let evidence = with_rows(evidence, count * 4, |data| data.to_vec())?;
+    with_rows(output, kernel::window_capacity() as u32 + 3, |out| {
+        kernel::merge_plan(&ids, &scopes, &stamps, &meta, &evidence, incoming.into(), full, now, mode.into(), out) as f64
+    })
 }

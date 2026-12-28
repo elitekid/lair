@@ -1,6 +1,6 @@
 use napi::{
     bindgen_prelude::{Either, Float64Array, JsObjectValue, JsValue, Object, Uint8Array, Unknown, ValueType},
-    check_status, sys, Result,
+    check_status, sys, Env, Result,
 };
 use napi_derive::napi;
 use std::ptr;
@@ -144,4 +144,54 @@ pub fn view_table() -> Vec<u32> {
 #[napi]
 pub fn update_table() -> Vec<u32> {
     kernel::update_table().into_iter().map(|v| v as u32).collect()
+}
+
+#[napi]
+pub fn provider_url(raw: Unknown<'_>, maximum: u32, parsed: Vec<String>, local: bool) -> Result<String> {
+    Ok(kernel::provider_url(&super::usage::units(raw)?, maximum.into(), &parsed, local))
+}
+
+#[napi]
+pub fn provider_config(engine: String, kind: String, need: i32, addressed: bool, count: u32, auth: String, api: String) -> i32 {
+    kernel::provider_config(&engine, &kind, need.into(), addressed, count.into(), &auth, &api) as i32
+}
+
+#[napi]
+pub fn provider_keys(ids: Vec<String>, old_ids: Vec<String>, values: Vec<Unknown<'_>>, cols: Float64Array,
+    maximum: u32, extra: bool) -> Result<Vec<u32>> {
+    let mut packed = Vec::new();
+    let mut ends = Vec::with_capacity(values.len());
+    for value in values {
+        packed.extend(super::usage::units(value)?);
+        ends.push(packed.len() as i64);
+    }
+    Ok(kernel::provider_keys(&ids, &old_ids, &packed, &ends, &cols, maximum.into(), extra)
+        .into_iter().map(|v| v as u32).collect())
+}
+
+// One scalar per JS code unit for string assembly. No input unit can
+// collide with the supplementary range used to transport surrogates.
+pub(super) fn field_string(value: Unknown<'_>) -> Result<String> {
+    Ok(encode_field(&super::usage::units(value)?))
+}
+
+pub(super) fn encode_field(input: &[u16]) -> String {
+    input.iter().copied().map(|u| {
+        char::from_u32(u.into()).unwrap_or_else(|| char::from_u32(0x10000 + u as u32).unwrap())
+    }).collect()
+}
+
+#[napi]
+pub fn provider_launch<'a>(env: &'a Env, engine: String, kind: String, values: Vec<Unknown<'a>>,
+    request: bool, has_key: bool) -> Result<Vec<Unknown<'a>>> {
+    let fields = values.into_iter().map(field_string).collect::<Result<Vec<_>>>()?;
+    kernel::provider_launch(&engine, &kind, &fields, request, has_key).into_iter().map(|s| {
+        let units: Vec<_> = s.chars().map(|c| c as u16).collect();
+        super::usage::js_units(env.raw(), &units)
+    }).collect()
+}
+
+#[napi]
+pub fn response_policy(status: f64, ok: bool) -> i32 {
+    kernel::response_policy(status, ok) as i32
 }

@@ -825,9 +825,11 @@ fn lo_under(base: str, tail: str) -> String ! alloc {
   return join(is_windows(),base,tail);
 }
 
-fn lo_command(engine: str) -> String ! alloc {
+fn lo_command_name(engine: str, label: bool) -> String ! alloc {
   let name: ref str = if engine == "cursor" { "cursor-agent" } else if engine == "kiro" { "kiro-cli" } else { engine };
-  if is_windows() && engine != "codex" { return so_cat(name,".exe"); }
+  if label && engine == "claude" { return string_from("Claude Code"); }
+  if label && engine == "codex" { return string_from("Codex"); }
+  if !label && is_windows() && engine != "codex" { return so_cat(name,".exe"); }
   return string_from(name);
 }
 
@@ -946,7 +948,7 @@ fn lo_direct(q: LoAsk, raw: str, name: str, inout out: LoFound) -> () ! fs, allo
 }
 
 fn lo_automatic(q: LoAsk, raw: str, inout out: LoFound) -> () ! fs, alloc {
-  let mut scan: LoScan = LoScan { seen: map_new::<String,i64>(), deferred: vec_new::<String>(), command: lo_command(q.engine), roots: lo_roots(q.engine) };
+  let mut scan: LoScan = LoScan { seen: map_new::<String,i64>(), deferred: vec_new::<String>(), command: lo_command_name(q.engine,false), roots: lo_roots(q.engine) };
   let official: Vec<String> = lo_official(q);
   out.official = len(official);
   for i in 0..len(official) {
@@ -1042,8 +1044,8 @@ fn lo_ask(text: str) -> LoAsk ! alloc {
 }
 
 // The head holds one digit each for the verdict, source, wrapper, official and extra counts and
-// shell use, then the PATH count.
-fn lo_reply(out: LoFound) -> String ! alloc {
+// shell use, five decision digits, then the PATH count.
+fn lo_reply(q: LoAsk, out: LoFound, cached: bool) -> String ! alloc {
   let mut s: String = string_with_capacity(256);
   s = lo_mark(move s,out.result);
   s = lo_mark(move s,if len(out.source) == 0 { 0 } else if string_eq(out.source,"env") { 1 } else { 2 });
@@ -1051,16 +1053,153 @@ fn lo_reply(out: LoFound) -> String ! alloc {
   s = lo_mark(move s,out.official);
   s = lo_mark(move s,out.extra);
   s = lo_mark(move s,if out.shell { 1 } else { 0 });
+  s = lo_decision(move s,q,out,cached);
   let total: String = string_push_int(string_new(),out.path_count);
   s = so_field(move s,total);
   s = so_field(move s,out.binary);
   s = so_field(move s,out.candidate);
-  s = es_add(move s,out.npm_root);
+  s = so_field(move s,out.npm_root);
+  let label: String = lo_command_name(q.engine,true);
+  s = es_add(move s,label);
   return es_add(move s,out.lines);
 }
 
 pub fn engine_find(text: str, search: str) -> String ! fs, alloc {
   let q: LoAsk = lo_ask(text);
   let out: LoFound = lo_find(q,search);
-  return lo_reply(out);
+  return lo_reply(q,out,es_octet(text,3) == 49);
+}
+
+// Login shell I/O uses UTF-16 code units after Node's streaming UTF-8 decoder.
+const LO_SHELL_LIMIT: i64 = 65536;
+fn lo_begin() -> str { return "__LAIR_PATH_BEGIN__"; }
+fn lo_end() -> str { return "__LAIR_PATH_END__"; }
+
+fn lo_platform(platform: str) -> bool
+  ensures result ==> string_eq(platform,"darwin") || string_eq(platform,"linux")
+  ensures (string_eq(platform,"darwin") || string_eq(platform,"linux")) ==> result
+{
+  return string_eq(platform,"darwin") || string_eq(platform,"linux");
+}
+
+fn lo_shell_name(name: str) -> bool
+  ensures result ==> string_eq(name,"zsh") || string_eq(name,"bash")
+  ensures (string_eq(name,"zsh") || string_eq(name,"bash")) ==> result
+{
+  return string_eq(name,"zsh") || string_eq(name,"bash");
+}
+
+// Empty means unsupported platform. A single field names an unsupported shell.
+pub fn locate_shell_plan(platform: str, env: str) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if !lo_platform(platform) { return move out; }
+  let trimmed: ref str = so_trimmed(env);
+  let shell: ref str = if len(trimmed) > 0 { trimmed } else if platform == "linux" { "/bin/bash" } else { "/bin/zsh" };
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  for i in 0..len(shell) {
+    if shell[i] == 47 { continue; }
+    if i == 0 || shell[i-1] == 47 { a = i; }
+    b = i+1;
+  }
+  let name: ref str = es_span(shell,a,b);
+  if !lo_shell_name(name) { so_add(inout out,name); return move out; }
+  so_add(inout out,shell);
+  let head: str = lo_begin();
+  let tail: str = lo_end();
+  let markers: String = so_wrap(head,"%s",tail);
+  let command: String = so_wrap("printf \"\n",markers,"\n\" \"$PATH\"");
+  so_add(inout out,command);
+  let limit: String = string_push_int(string_new(),LO_SHELL_LIMIT);
+  so_add(inout out,limit);
+  so_add(inout out,"5000");
+  so_add(inout out,"500");
+  return move out;
+}
+
+// Reject a closing marker crossing the output bound even when called without streaming truncation.
+pub fn locate_shell_output(output: str) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let head: str = lo_begin();
+  let tail: str = lo_end();
+  let begin: i64 = so_find(output,0,head,false);
+  if begin < 0 || begin > len(output) { return move out; }
+  let start: i64 = begin+len(head);
+  let end: i64 = so_find(output,start,tail,false);
+  if end < start || end > len(output)-len(tail) { return move out; }
+  let prefix: ref str = es_span(output,0,end+len(tail));
+  if i64(prefix.encode_utf16().count()) > LO_SHELL_LIMIT { return move out; }
+  let raw: ref str = es_span(output,start,end);
+  so_add(inout out,raw);
+  let folders: Vec<String> = locate_shell_folders(raw);
+  for i in 0..len(folders) { so_add(inout out,vec_get::<String>(folders,i)); }
+  return move out;
+}
+
+fn lo_fallback(fixed: bool, found: bool, supported: bool, searched: bool, cached: bool) -> bool
+  ensures result ==> !fixed && !found && supported && !searched && !cached
+  ensures !fixed && !found && supported && !searched && !cached ==> result
+{
+  return !fixed && !found && supported && !searched && !cached;
+}
+
+fn lo_managed(codex: bool, env: bool, npm: bool, found: bool) -> bool
+  ensures result ==> codex && !env && npm && found
+  ensures codex && !env && npm && found ==> result
+{
+  return codex && !env && npm && found;
+}
+
+// Extend the head with shell action, install guidance, visibility, npm source and managed environment.
+fn lo_decision(take head: String, q: LoAsk, out: LoFound, cached: bool) -> String ! alloc {
+  let fixed: bool = len(out.source) > 0;
+  let found: bool = len(out.binary) > 0;
+  let npm: bool = len(out.npm_root) > 0;
+  let read: bool = lo_fallback(fixed,found,lo_platform(q.platform),out.shell,cached);
+  let reuse: bool = out.shell || (!fixed && !found && cached);
+  let mut s: String = lo_mark(move head,if read { 2 } else if reuse { 1 } else { 0 });
+  let guide: i64 = if fixed || found { 0 } else if out.wrapper == 2 { 2 } else if out.wrapper == 1 { 1 } else { 0 };
+  s = lo_mark(move s,guide);
+  s = lo_mark(move s,if !found && (fixed || guide == 1) { 1 } else { 0 });
+  s = lo_mark(move s,if npm { 1 } else { 0 });
+  let managed: bool = lo_managed(q.engine == "codex",out.source == "env",npm,found);
+  return lo_mark(move s,if managed { 1 } else { 0 });
+}
+
+// Await the first attempt without a deadline. A stop rejects only this waiter.
+fn lo_deadline(previous: bool, aborted: bool) -> bool
+  ensures result ==> previous && !aborted
+  ensures previous && !aborted ==> result
+{
+  return previous && !aborted;
+}
+
+fn lo_retry(automatic: bool, expired: bool) -> bool
+  ensures result ==> automatic && !expired
+  ensures automatic && !expired ==> result
+{
+  return automatic && !expired;
+}
+
+// Build once, including on retries that do not call engine_find (e.g. an ACP adapter).
+// First eight entries: signal present, already aborted, previous failure (bits 0, 1, 2).
+// Next four: automatic failure, deadline elapsed. Last entry enables shell supplements.
+pub fn locate_run_plan(platform: str) -> [u8] ! alloc {
+  let mut plan: [u8] = alloc(13,0);
+  for i in 0..8
+    invariant len(plan) == 13
+  {
+    let aborted: bool = (i & 2) != 0;
+    let previous: bool = (i & 4) != 0;
+    if aborted { plan[i] = 1; }
+    else if lo_deadline(previous,aborted) { plan[i] = 3; }
+    else if (i & 1) != 0 { plan[i] = 2; }
+  }
+  for i in 0..4
+    invariant len(plan) == 13
+  {
+    if lo_retry((i & 1) != 0,(i & 2) != 0) { plan[8+i] = 1; }
+  }
+  if lo_platform(platform) { plan[12] = 1; }
+  return move plan;
 }

@@ -4,7 +4,7 @@
 // An unusable explicit or saved path stops discovery. Read the login shell PATH only as a last resort and retain it with the result if successful.
 import { spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { LOCATE_RESULTS, locateReply, type LoFound } from './process-native-locates';
 import { type AcpEngineId, type EngineId } from '../shared/contracts';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
@@ -15,11 +15,6 @@ import {
 import { processes } from './process-native';
 import { getEnginePath } from './engine-paths';
 import { enginePathKey, HOMEBREW_BIN, LOCAL_BIN } from './engine-path';
-
-const MARK_BEGIN = '__LAIR_PATH_BEGIN__';
-const MARK_END = '__LAIR_PATH_END__';
-const SHELL_LIMIT = 64 * 1024;
-const SHELL_TIMEOUT = 5_000;
 
 export interface ShellPath {
   raw: string;
@@ -69,13 +64,14 @@ export function readLoginShell(): Promise<ShellCache> {
 }
 
 function readLoginShellOnce(epoch: number): Promise<ShellCache> {
-  if (process.platform !== 'darwin' && process.platform !== 'linux') {
+  const plan = processes().locateShellPlan(process.platform, process.env.SHELL ?? '');
+  if (!plan.length) {
     shellCache = { error: '로그인 셸 PATH는 맥·리눅스에서만 읽는다', line: wire('wireSetup.locate.shellLine.platform'), part: wire('wireSetup.locate.shellPart.platform') };
     return Promise.resolve(shellCache);
   }
-  const shell = process.env.SHELL?.trim() || (process.platform === 'linux' ? '/bin/bash' : '/bin/zsh');
-  const name = basename(shell);
-  if (name !== 'zsh' && name !== 'bash') {
+  const [shell, command, limit, timeout, grace] = plan;
+  if (plan.length === 1) {
+    const name = shell;
     shellCache = { error: `지원하지 않는 셸(${name})`, line: wire('wireSetup.locate.shellLine.unsupported', { name }), part: wire('wireSetup.locate.shellPart.unsupported', { name }) };
     return Promise.resolve(shellCache);
   }
@@ -88,7 +84,7 @@ function readLoginShellOnce(epoch: number): Promise<ShellCache> {
       if (epoch === shellEpoch) shellCache = value;
       resolvePromise(value);
     };
-    const child = spawn(shell, ['-ilc', `printf "\n${MARK_BEGIN}%s${MARK_END}\n" "$PATH"`], {
+    const child = spawn(shell, ['-ilc', command], {
       cwd: tmpdir(),
       detached: true,
       shell: false,
@@ -98,36 +94,36 @@ function readLoginShellOnce(epoch: number): Promise<ShellCache> {
     let output = '';
     // Decode UTF-8 characters spanning chunks completely before using UTF-16 ranges in PATH.
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      const remaining = SHELL_LIMIT - output.length;
+      const remaining = Number(limit) - output.length;
       if (remaining > 0) output += chunk.length > remaining ? chunk.slice(0, remaining) : chunk;
     });
     const timer = setTimeout(() => {
       signalGroup(child.pid, 'SIGTERM');
-      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 500).unref();
+      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), Number(grace)).unref();
       finish({ error: '셸 PATH 조회 시간 초과', line: wire('wireSetup.locate.shellLine.timeout'), part: wire('wireSetup.locate.shellPart.timeout') });
-    }, SHELL_TIMEOUT);
+    }, Number(timeout));
     const failed = (): ShellFailure => ({ error: '셸 PATH 조회 실패', line: wire('wireSetup.locate.shellLine.failed'), part: wire('wireSetup.locate.shellPart.failed') });
     child.on('error', () => finish(failed()));
     child.on('close', () => {
       if (settled) return;
-      const begin = output.indexOf(MARK_BEGIN);
-      const end = begin >= 0 ? output.indexOf(MARK_END, begin + MARK_BEGIN.length) : -1;
-      if (begin < 0 || end < 0) {
-        finish(failed());
-        return;
-      }
-      const raw = output.slice(begin + MARK_BEGIN.length, end);
-      let folders: string[];
-      try { folders = processes().locateShellFolders(raw); }
+      let fields: string[];
+      try { fields = processes().locateShellOutput(output); }
       catch { finish(failed()); return; }
+      if (!fields.length) { finish(failed()); return; }
+      const [raw, ...folders] = fields;
       finish({ raw, folders });
     });
   });
 }
 
+let runPlan: Uint8Array | undefined;
+function locatePlan(): Uint8Array {
+  return runPlan ??= processes().locateRunPlan(process.platform);
+}
+
 /** Supplement PATH from the shell when the executable is found but node is missing. Store separately from discovery results and allow later supplements. */
 export async function supplementInterpreterPath(engine: EngineId): Promise<boolean> {
-  if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
+  if (!locatePlan()[12]) return false;
   const shell = await readLoginShell();
   if ('error' in shell || shell.folders.length === 0) return false;
   rememberInterpreterPrefix(engine, shell.folders);
@@ -152,8 +148,9 @@ const onceOnAbort = { once: true } as const;
 /** Stop waiting only. Leave shared work running and handle late rejections. */
 function raceStop<T>(work: Promise<T>, signal: AbortSignal | undefined, stopped: () => Error,
   deadline: number, last: Error | undefined): Promise<T> {
-  if (!signal && !last) return work;
-  if (signal?.aborted) {
+  const action = locatePlan()[Number(!!signal) + 2 * Number(!!signal?.aborted) + 4 * Number(!!last)];
+  if (action === 0) return work;
+  if (action === 1) {
     void work.catch(() => {});
     return Promise.reject(stopped());
   }
@@ -169,7 +166,7 @@ function raceStop<T>(work: Promise<T>, signal: AbortSignal | undefined, stopped:
     }
     function onAbort() { fail(stopped()); }
     signal?.addEventListener('abort', onAbort, onceOnAbort);
-    if (last) timer = setTimeout(fail, Math.max(0, deadline - Date.now()), last);
+    if (action === 3) timer = setTimeout(fail, Math.max(0, deadline - Date.now()), last);
     work.then(value => {
       release();
       resolvePromise(value);
@@ -215,10 +212,9 @@ export async function locateForRun<T>(
       if (signal?.aborted) throw stopped();
       return result.value;
     }
-    if (!result.retry) throw result.error;
+    const remaining = result.retry ? deadline - Date.now() : 0;
+    if (!locatePlan()[8 + Number(result.retry) + 2 * Number(remaining <= 0)]) throw result.error;
     last = result.error;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw last;
     await pauseBeforeRetry(Math.min(LOCATE_RETRY_INTERVAL_MS, remaining), signal, stopped);
   }
 }
@@ -232,7 +228,6 @@ export function choiceAttempt(choice: EngineChoice): LocateAttempt<string> {
 interface LocateSpec {
   engine: EngineId;
   envName: string;
-  label: string;
 }
 
 export interface ChosenBinary {
@@ -248,7 +243,7 @@ export interface ChosenBinary {
 function find(engine: EngineId, stored: string, env?: NodeJS.ProcessEnv, explicit = '', shell: 0 | 1 | 2 = 0, folders: readonly string[] = [], wrapper = 0): LoFound {
   // A fixed path needs neither PATH nor the install folders.
   const fixed = !env || isAbsolute(explicit.trim() || stored);
-  let query = `${env ? 0 : 1}${shell}${wrapper}\0${engine}\0${explicit}\0${stored}\0${fixed ? '' : homedir()}\0${HOMEBREW_BIN}\0${LOCAL_BIN}\0${process.platform}\0${process.arch}`;
+  let query = `${env ? 0 : 1}${shell}${wrapper}${shellCache ? 1 : 0}\0${engine}\0${explicit}\0${stored}\0${fixed ? '' : homedir()}\0${HOMEBREW_BIN}\0${LOCAL_BIN}\0${process.platform}\0${process.arch}`;
   if (process.platform === 'win32') query += `\0${env?.LOCALAPPDATA ?? ''}\0${env?.APPDATA ?? ''}\0${process.env.LOCALAPPDATA ?? ''}`;
   else if (folders.length) query += `\0\0\0\0${folders.join('\0')}`;
   return locateReply(processes().engineFind(query, fixed ? '' : env[enginePathKey(env)] ?? ''));
@@ -279,32 +274,14 @@ function searchedLine(official: number, pathCount: number, extra: number, shellN
   return { text, parts: wires };
 }
 
-type GrokWrapper = 'package' | 'shim';
-
-function miss(spec: LocateSpec, searched: string, searchedI18n: WireText[], lines: string[], grok?: GrokWrapper): EngineChoice {
-  if (grok === 'package') {
-    return {
-      detail: `npm으로 깐 grok이 아직 실행 파일을 풀지 않았어. ${searched}`,
-      detailI18n: wire('wireSetup.locate.grokUnresolved'),
-      explicitUnusable: false, hideInstall: false, searched, searchedI18n, lines,
-    };
-  }
-  if (grok === 'shim') {
-    return {
-      detail: `grok 명령 셈만 찾았고 설치 상태는 확인하지 못했어. ${searched}`,
-      detailI18n: wire('wireSetup.locate.grokShimOnly'),
-      explicitUnusable: false, hideInstall: true, searched, searchedI18n, lines,
-    };
-  }
-  return {
-    detail: `실행 가능한 ${spec.label}${spec.engine === 'grok' ? '을' : '를'} 찾지 못했어. ${searched}`,
-    detailI18n: wire('wireSetup.locate.miss', { label: spec.label }),
-    explicitUnusable: false,
-    hideInstall: false,
-    searched,
-    searchedI18n,
-    lines,
-  };
+function miss(spec: LocateSpec, searched: string, searchedI18n: WireText[], lines: string[], picked: LoFound): EngineChoice {
+  const { guide, hideInstall } = picked;
+  const detail = guide === 2 ? `npm으로 깐 grok이 아직 실행 파일을 풀지 않았어. ${searched}`
+    : guide === 1 ? `grok 명령 셈만 찾았고 설치 상태는 확인하지 못했어. ${searched}`
+    : `실행 가능한 ${picked.label}${spec.engine === 'grok' ? '을' : '를'} 찾지 못했어. ${searched}`;
+  const detailI18n = guide === 2 ? wire('wireSetup.locate.grokUnresolved')
+    : guide === 1 ? wire('wireSetup.locate.grokShimOnly') : wire('wireSetup.locate.miss', { label: picked.label });
+  return { detail, detailI18n, explicitUnusable: false, hideInstall, searched, searchedI18n, lines };
 }
 
 async function locate(spec: LocateSpec, env: NodeJS.ProcessEnv = process.env): Promise<EngineChoice> {
@@ -321,7 +298,7 @@ async function locate(spec: LocateSpec, env: NodeJS.ProcessEnv = process.env): P
       detail: '지정한 실행 파일 경로를 쓸 수 없어.',
       detailI18n: wire('wireEngine.locate.envUnusable'),
       explicitUnusable: true,
-      hideInstall: true,
+      hideInstall: picked.hideInstall,
       searched: '찾아본 곳: 지정한 경로',
       searchedI18n: [wire('wireSetup.locate.searched.env')],
       lines,
@@ -336,13 +313,13 @@ async function locate(spec: LocateSpec, env: NodeJS.ProcessEnv = process.env): P
     const stored = picked.candidate;
     if (picked.binary) {
       return finish(spec, picked.binary, '찾아본 곳: 저장한 경로', [wire('wireSetup.locate.searched.setting')],
-        lines, 'setting', stored, picked.npmRoot || undefined);
+        lines, 'setting', stored, picked.managed ? picked.npmRoot : undefined);
     }
     const choice: EngineChoice = {
       detail: `저장한 실행 파일 경로를 쓸 수 없어(${stored}). 설정 › 엔진과 계정에서 자동으로 되돌리기를 누르면 자동으로 찾아.`,
       detailI18n: wire('wireEngine.locate.settingUnusable', { path: stored }),
       explicitUnusable: true,
-      hideInstall: true,
+      hideInstall: picked.hideInstall,
       searched: '찾아본 곳: 저장한 경로',
       searchedI18n: [wire('wireSetup.locate.searched.setting')],
       lines,
@@ -372,21 +349,15 @@ async function locate(spec: LocateSpec, env: NodeJS.ProcessEnv = process.env): P
       }
     }
     const searched = searchedLine(official, pathCount, extra, shellNote, shellPart);
-    if (picked.binary) return finishAutomatic(spec, picked.binary, lines, picked.npmRoot || undefined, searched, shellFolders);
-    const choice = miss(spec, searched.text, searched.parts, lines, picked.wrapper === 2 ? 'package' : picked.wrapper === 1 ? 'shim' : undefined);
+    if (picked.binary) return finish(spec, picked.binary, searched.text, searched.parts, lines,
+      picked.automatic, undefined, picked.managed ? picked.npmRoot : undefined, shellFolders);
+    const choice = miss(spec, searched.text, searched.parts, lines, picked);
     rememberEngineChoice(spec.engine, choice);
     return choice;
   };
-  if (picked.shell || (!picked.binary && shellCache)) return complete(shellCache);
-  if (!picked.binary && (process.platform === 'darwin' || process.platform === 'linux')) return readLoginShell().then(complete);
+  if (picked.action === 1) return complete(shellCache);
+  if (picked.action === 2) return readLoginShell().then(complete);
   return complete();
-}
-
-function finishAutomatic(
-  spec: LocateSpec, binary: string, lines: string[], npmRoot: string | undefined,
-  searched: ReturnType<typeof searchedLine>, shellFolders?: string[],
-): EngineChoice {
-  return finish(spec, binary, searched.text, searched.parts, lines, npmRoot ? 'npm' : 'other', undefined, npmRoot, shellFolders);
 }
 
 function finish(
@@ -405,17 +376,17 @@ function finish(
   };
   if (chosenPath) choice.chosenPath = chosenPath;
   choice.shellFolders = shellFolders;
-  if (npmRoot && spec.engine === 'codex') {
+  if (npmRoot) {
     choice.codexEnv = { CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: npmRoot };
   }
   rememberEngineChoice(spec.engine, choice);
   return choice;
 }
 
-const claudeSpec: LocateSpec = { engine: 'claude', envName: 'LAIR_NEXT_CLAUDE_BIN', label: 'Claude Code' };
-const grokSpec: LocateSpec = { engine: 'grok', envName: 'LAIR_NEXT_GROK_BIN', label: 'grok' };
-const agySpec: LocateSpec = { engine: 'agy', envName: 'LAIR_NEXT_AGY_BIN', label: 'agy' };
-const codexSpec: LocateSpec = { engine: 'codex', envName: 'LAIR_NEXT_CODEX_BIN', label: 'Codex' };
+const claudeSpec: LocateSpec = { engine: 'claude', envName: 'LAIR_NEXT_CLAUDE_BIN' };
+const grokSpec: LocateSpec = { engine: 'grok', envName: 'LAIR_NEXT_GROK_BIN' };
+const agySpec: LocateSpec = { engine: 'agy', envName: 'LAIR_NEXT_AGY_BIN' };
+const codexSpec: LocateSpec = { engine: 'codex', envName: 'LAIR_NEXT_CODEX_BIN' };
 
 export function locateClaude(env?: NodeJS.ProcessEnv): Promise<EngineChoice> {
   return locate(claudeSpec, env);
@@ -439,7 +410,6 @@ export function locateAcp(engine: AcpEngineId, env?: NodeJS.ProcessEnv): Promise
   const spec = acpSpecs[engine] ??= {
     engine,
     envName: `LAIR_NEXT_${engine.toUpperCase()}_BIN`,
-    label: engine === 'kiro' ? 'kiro-cli' : engine === 'cursor' ? 'cursor-agent' : engine,
   };
   return locate(spec, env);
 }

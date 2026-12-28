@@ -1,2 +1,13 @@
-// Cache device information for one day. Invalidate on wake or detection of a new device during sampling.
-export const HARDWARE_TTL_MS = 24 * 60 * 60 * 1_000;
+import { processes } from '../process-native';
+
+let policy: ReturnType<typeof readPolicy> | undefined;
+
+function readPolicy() {
+  const plan = processes().resourcePolicy();
+  const [sample, hardware, appleRetry, nvidiaRetry, disks, grace, killWait] = plan;
+  return { sample, hardware, appleRetry, nvidiaRetry, disks, grace, killWait, history: plan.slice(7, 11), escalate: plan.slice(11) };
+}
+
+export function resourcePolicy() {
+  return policy ??= readPolicy();
+}

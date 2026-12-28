@@ -1889,6 +1889,40 @@ pub fn gpu_order(keys: [String]) -> Vec<f64> ! alloc {
   return move order;
 }
 
+fn gpu_delta(known: str, tag: str) -> bool
+  ensures result ==> string_eq(known,tag)
+  ensures string_eq(known,tag) ==> result
+{
+  return string_eq(known,tag);
+}
+
+// Equal JSON keys consume consecutive slots in input order, including groups larger than five.
+// Compare raw capacity and presence too because JSON writes null for non-finite numbers.
+// Return cache status (0 rebuild, 1 full, 2 delta), then sorted inputs and inverse slots.
+pub fn gpu_layout(keys: [String], values: [f64], previous: [String], prior: [f64],
+  platform: str, old_platform: str, known: str, tag: str) -> [f64] ! alloc {
+  let n: i64 = len(keys);
+  if n > 4294967295 { return empty_model_results(); }
+  let order: Vec<f64> = gpu_order(keys);
+  let mut result_rows: [f64] = alloc(1+2*n,0.0);
+  let mut same: bool = len(tag) > 0 && platform == old_platform && n == len(previous)
+    && len(values) == 2+2*n && len(prior) == len(values)
+    && len(values) >= 2 && len(prior) >= 2 && values[0] == prior[0] && values[1] == prior[1];
+  for i in 0..n {
+    if i >= len(order) { break; }
+    let input: i64 = resource_offset(vec_get::<f64>(order,i));
+    if input < 0 || input >= n || 1+n+input >= len(result_rows) || i+1 >= len(result_rows) { break; }
+    result_rows[1+i] = f64(input);
+    result_rows[1+n+input] = f64(i);
+    let at: i64 = 2+2*input;
+    let old: i64 = 2+2*i;
+    if same && (i >= len(previous) || keys[input] != previous[i] || at+1 >= len(values) || old+1 >= len(prior)
+        || values[at] != prior[old] || values[at+1] != prior[old+1]) { same = false; }
+  }
+  if same && len(result_rows) > 0 { result_rows[0] = if gpu_delta(known,tag) { 2.0 } else { 1.0 }; }
+  return move result_rows;
+}
+
 // The two attempt bits indicate running and PID present. 4 indicates a worker or supervisor record.
 // Slots are independent, so emit the selection table for possible inputs just once.
 pub fn delegation_slot_plan() -> [u8] ! alloc {
@@ -2024,8 +2058,9 @@ fn host_sample(source: [f64], base: i64, count: i64, before_idle: f64, before_to
     let j: i64 = base+4+i*5;
     if j+4 >= end { break; }
     idle = idle + source[j+3];
-    total = total + (source[j]+source[j+1]+source[j+2]+source[j+3]+source[j+4]);
+    total = total + (source[j]+source[j+1]+source[j+2]+source[j+4]);
   }
+  total = total+idle;
   let value: f64 = system_cpu_percent(idle,total,before_idle,before_total);
   return HostSample {
     idle: idle, total: total, cpu: win_gpu_round(value*10.0)/10.0, remaining: source[base+2]*source[base+3],
@@ -3013,6 +3048,12 @@ fn ps_env_name(i: i64) -> str {
   return "POSIXLY_CORRECT";
 }
 
+// Keep the monotonic reservation and wall-clock samples in their original order.
+pub fn read_reserved_ps(args: Vec<String>, deadline: f64, now: f64, wall: f64, cap: i64, platform: str, tracking: bool) -> Option<[u8]> ! proc, fs, alloc {
+  let budget: f64 = deadline-now;
+  return read_ps_table(args,wall+budget,budget,cap,platform,tracking);
+}
+
 // Include async queue time in the limit.
 pub fn read_ps_table(args: Vec<String>, deadline: f64, budget: f64, cap: i64, platform: str, tracking: bool) -> Option<[u8]> ! proc, fs, alloc {
   let left: f64 = deadline - ps_unix_millis();
@@ -3101,7 +3142,7 @@ pub fn discover_mac_volumes(timeout: i64, cap: i64) -> Option<String> ! proc, al
       let parts: Vec<f64> = mac_disk_info(info,system);
       if resource_number(parts,0) != 1.0 { continue; }
       if !system {
-        let appended: bool = volume_pair(inout out,path,resource_part(info,parts,1));
+        let appended: bool = res_mac_volume(inout out,path,resource_part(info,parts,1));
         if !appended { return None::<String>; }
         continue;
       }
@@ -3121,7 +3162,7 @@ pub fn discover_windows_volumes(file: str, args: Vec<String>, timeout: i64, cap:
   let mut out: String = string_new();
   for i in 0..len(drives)/2 {
     let line: ref str = resource_part(text,drives,i*2);
-    let appended: bool = volume_pair(inout out,gpu_span(line,0,2),gpu_span(line,3,len(line)));
+    let appended: bool = res_windows_volume(inout out,gpu_span(line,0,2),gpu_span(line,3,len(line)));
     if !appended { return None::<String>; }
   }
   return Some(move out);
@@ -3301,9 +3342,11 @@ fn hit_sample(inout io: [f64], free: f64, gpu: f64) -> i64 {
   return 8;
 }
 
-// Slots 6–8 hold refresh (1), cached free ratio and Apple GPU (1). Return 0 if a command is required.
+// Slot 6 carries elapsed memory cache time in ms. On a miss replace it with the refresh flag.
 pub fn cached_system_sample(inout io: [f64]) -> i64 {
-  if len(io) < 9 || io[6] != 0.0 || io[8] != 0.0 { return 0; }
+  if len(io) < 9 { return 0; }
+  io[6] = if io[6] >= 20000.0 { 1.0 } else { 0.0 };
+  if io[6] != 0.0 || io[8] != 0.0 { return 0; }
   let free: f64 = mac_free(io[3],io[4],io[7]);
   return hit_sample(inout io,free,-1.0);
 }
@@ -3586,15 +3629,16 @@ fn read_clients(dir: str, index: i64, grouped: bool, inout head: [u8],
   }
 }
 
-fn collect_fdinfo(inout out: ResourceOutput, dirs: [String]) -> () ! fs, alloc {
+fn collect_fdinfo(inout out: ResourceOutput, proc_root: str, dirs: [String]) -> () ! fs, alloc {
   let mut head: [u8] = alloc(8192,0);
   for i in 0..len(dirs) {
     let mut seen: HashSet<String> = set_new::<String>();
-    read_clients(dirs[i],i,false,inout head,inout seen,inout out);
+    let dir: String = res_fdinfo(proc_root,dirs[i]);
+    read_clients(dir,i,false,inout head,inout seen,inout out);
   }
 }
 
-// List paths in group order. PIDs with unreadable stat have group number -1.
+// List PID strings in group order. PIDs with unreadable stat have group number -1.
 // Start with NVIDIA totals to preserve floating-point addition order. Leave unmeasured values at -1.
 pub fn read_amd_group_columns(dirs: [String], groups: [f64], initial: [f64]) -> [u8] ! fs, alloc {
   let mut head: [u8] = alloc(8192,0);
@@ -3613,7 +3657,8 @@ pub fn read_amd_group_columns(dirs: [String], groups: [f64], initial: [f64]) -> 
       seen = set_new::<String>();
       previous = group;
     }
-    read_clients(dirs[i],group,true,inout head,inout seen,inout out);
+    let dir: String = res_fdinfo("/proc",dirs[i]);
+    read_clients(dir,group,true,inout head,inout seen,inout out);
     count = count+1;
   }
   return pack_columns(out.rows,vec_new::<f64>(),"");
@@ -3907,7 +3952,7 @@ fn finish_devices(devices: ResourceOutput, sample: Vec<f64>, size: i64) -> [u8] 
   return pack_columns(out,devices.ends,devices.text);
 }
 
-pub fn read_amd_sample(root: str, dirs: [String], now: f64, cache: [f64], fields: [String]) -> [u8] ! fs, alloc {
+pub fn read_amd_sample(root: str, proc_root: str, dirs: [String], now: f64, cache: [f64], fields: [String]) -> [u8] ! fs, alloc {
   let mut devices: ResourceOutput = sample_devices(cache);
   if len(root) > 0 {
     let expires: f64 = collect_cards(inout devices,root,now,cache,fields);
@@ -3918,7 +3963,7 @@ pub fn read_amd_sample(root: str, dirs: [String], now: f64, cache: [f64], fields
     if resource_number(devices.rows,5+i*7) == 2.0 { emit_value(inout visible,f64(i)); }
   }
   let size: i64 = len(devices.rows);
-  if (len(root) == 0 || len(visible) > 0) && len(dirs) > 0 { collect_fdinfo(inout devices,dirs); }
+  if (len(root) == 0 || len(visible) > 0) && len(dirs) > 0 { collect_fdinfo(inout devices,proc_root,dirs); }
   return finish_devices(devices,visible,size);
 }
 

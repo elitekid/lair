@@ -6,6 +6,7 @@ import type { EngineAccount, EngineId, ProviderConfig, ProviderKind } from '../s
 import { LOCAL_PORT_PRODUCTS } from '../shared/local-model-ports';
 import { SCREEN_CUT_MARK, SCREEN_EDGE_MARK } from '../shared/app-action-wire';
 import { validAccountId } from './accounts';
+import type { ProviderMask } from './process-native';
 import { modelProcesses } from './engine-model-cache';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 
@@ -21,7 +22,6 @@ export const LOCAL_SCAN_PORTS: readonly number[] = LOCAL_PORT_PRODUCTS.map(([por
 export const MAX_PROVIDER_URL = 2048;
 const KEY_WAIT_MS = 15_000;
 const MODELS_TIMEOUT_MS = 10_000;
-const MODELS_MAX_BYTES = 1024 * 1024;
 const MODELS_MAX_COUNT = 200;
 export const REDACTED = '<redacted>';
 export const PROVIDER_KEY_ENV = 'LAIR_PROVIDER_KEY';
@@ -59,30 +59,32 @@ function record(value: unknown): value is RecordValue { return value !== null &&
 
 /** Normalize the URL and strip all trailing slashes. Return a rejection message if unusable. */
 export function normalizeProviderUrl(value: unknown): { url: string } | ProviderRefusal {
-  if (typeof value !== 'string') return { error: '주소를 적어 줘.', errorI18n: wire('wireEngine.provider.addressRequired') };
-  const raw = value.trim();
-  if (!raw || raw.length > MAX_PROVIDER_URL || /[\u0000- \u007f-\u009f]/.test(raw)) return { error: '주소는 공백·제어 문자 없이 2048자 안으로 적어 줘.', errorI18n: wire('wireEngine.provider.addressChars') };
-  if (raw.includes('?') || raw.includes('#')) return { error: PROVIDER_ADDRESS_MESSAGE, errorI18n: wire('wireEngine.provider.addressRejected') };
-  let url: URL;
-  try { url = new URL(raw); } catch { return { error: '주소 모양이 틀렸어. http:// 나 https:// 로 시작해 줘.', errorI18n: wire('wireEngine.provider.addressShape') }; }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return { error: '주소는 http:// 나 https:// 로 시작해야 해.', errorI18n: wire('wireEngine.provider.addressScheme') };
-  if (url.username || url.password || url.search || url.hash) return { error: PROVIDER_ADDRESS_MESSAGE, errorI18n: wire('wireEngine.provider.addressRejected') };
-  if (!url.hostname) return { error: '주소에 호스트가 없어.', errorI18n: wire('wireEngine.provider.addressNoHost') };
-  return { url: `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}` };
+  return parsedProviderUrl(value, false);
 }
 
-/**
- * For user or AI local model URLs in connection and discovery, strip one trailing /v1 to store the server root and avoid /v1/v1/models.
- * Skip this function when reading saved accounts or creating accounts to preserve saved paths and prevent stripping twice.
- * The add-connection form passes the cleaned discovery URL directly to account creation.
- */
+function parsedProviderUrl(value: unknown, local: boolean): { url: string } | ProviderRefusal {
+  if (typeof value !== 'string') return { error: '주소를 적어 줘.', errorI18n: wire('wireEngine.provider.addressRequired') };
+  const raw = value.trim().slice(0, MAX_PROVIDER_URL + 1);
+  let fields: string[] = [];
+  try {
+    const u = new URL(raw);
+    fields = [u.protocol, u.username, u.password, u.search, u.hash, u.hostname, u.host, u.pathname];
+  } catch { /* The native validator selects the first applicable error. */ }
+  const url = modelProcesses().providerUrl(raw, MAX_PROVIDER_URL, fields, local);
+  switch (url) {
+    case 'chars': return { error: '주소는 공백·제어 문자 없이 2048자 안으로 적어 줘.', errorI18n: wire('wireEngine.provider.addressChars') };
+    case 'rejected': return { error: PROVIDER_ADDRESS_MESSAGE, errorI18n: wire('wireEngine.provider.addressRejected') };
+    case 'shape': return { error: '주소 모양이 틀렸어. http:// 나 https:// 로 시작해 줘.', errorI18n: wire('wireEngine.provider.addressShape') };
+    case 'scheme': return { error: '주소는 http:// 나 https:// 로 시작해야 해.', errorI18n: wire('wireEngine.provider.addressScheme') };
+    case 'host': return { error: '주소에 호스트가 없어.', errorI18n: wire('wireEngine.provider.addressNoHost') };
+    default: return { url };
+  }
+}
+
+/** Check the canonical URL again after stripping one local /v1 suffix. */
 export function normalizeLocalUrl(value: unknown): { url: string } | ProviderRefusal {
-  const parsed = normalizeProviderUrl(value);
-  if ('error' in parsed) return parsed;
-  const url = new URL(parsed.url);
-  const path = url.pathname.replace(/\/+$/, '');
-  // Normalize the stripped result again as in account creation so the checked and saved URLs match (/a//v1 to /a/ to /a).
-  return normalizeProviderUrl(`${url.protocol}//${url.host}${path.endsWith('/v1') ? path.slice(0, -3) : path}`);
+  const parsed = parsedProviderUrl(value, true);
+  return 'error' in parsed ? parsed : normalizeProviderUrl(parsed.url);
 }
 
 // Single-entry validation cache separate from the returned array. Access only after reading all potentially reentrant inputs.
@@ -129,22 +131,26 @@ export function buildProviderConfig(engine: EngineId, input: unknown): { provide
   if (kind !== 'api-key' && kind !== 'custom' && kind !== 'local') return { error: '연결 종류를 골라 줘.', errorI18n: wire('wireEngine.provider.kindRequired') };
   const listed = normalizeProviderModels(input.models);
   if ('error' in listed) return listed;
-  if (input.needsKey !== undefined && typeof input.needsKey !== 'boolean') return { error: '키 필요 여부 모양이 틀렸어.', errorI18n: wire('wireEngine.provider.needsKeyShape') };
-  if (kind === 'api-key') {
-    if (input.baseUrl !== undefined || input.auth !== undefined || input.api !== undefined || listed.models.length) return { error: 'API 키 계정은 주소·모델을 정하지 않아.', errorI18n: wire('wireEngine.provider.apiKeyNoAddress') };
-    return { provider: { kind, models: listed.models, needsKey: true } };
-  }
+  const needs = input.needsKey;
+  const need = needs === undefined ? 0 : typeof needs === 'boolean' ? Number(needs) : -1;
+  const option = (value: unknown) => value === undefined ? '' : typeof value === 'string' && value ? value : '!';
   let baseUrl = DEFAULT_LOCAL_URL;
-  if (kind === 'custom' || input.baseUrl !== undefined) {
+  if (need >= 0 && (kind === 'custom' || (kind === 'local' && input.baseUrl !== undefined))) {
     const parsed = normalizeProviderUrl(input.baseUrl);
     if ('error' in parsed) return parsed;
     baseUrl = parsed.url;
   }
-  const provider: ProviderConfig = { kind, baseUrl, models: listed.models, needsKey: kind === 'custom' && input.needsKey === true };
-  if (input.auth !== undefined && !(engine === 'claude' && kind === 'custom' && (input.auth === 'bearer' || input.auth === 'x-api-key'))) return { error: '인증 방식은 Claude 사용자 지정 주소만 정해.', errorI18n: wire('wireEngine.provider.authOnlyClaude') };
-  if (input.api !== undefined && !(engine === 'grok' && kind === 'custom' && (input.api === 'chat_completions' || input.api === 'responses' || input.api === 'messages'))) return { error: '통신 방식은 Grok 사용자 지정 주소만 정해.', errorI18n: wire('wireEngine.provider.apiOnlyGrok') };
-  if (engine === 'claude' && kind === 'custom') provider.auth = input.auth === 'x-api-key' ? 'x-api-key' : 'bearer';
-  if (engine === 'grok' && kind === 'custom') provider.api = (input.api as ProviderConfig['api']) ?? 'chat_completions';
+  const addressed = need >= 0 && kind === 'api-key' && input.baseUrl !== undefined;
+  const auth = need < 0 || addressed ? '' : option(input.auth);
+  const api = need < 0 || addressed || (kind === 'api-key' && auth) ? '' : option(input.api);
+  const flags = modelProcesses().providerConfig(engine, kind, need, addressed, listed.models.length, auth, api);
+  if (flags === -2) return { error: '키 필요 여부 모양이 틀렸어.', errorI18n: wire('wireEngine.provider.needsKeyShape') };
+  if (flags === -3) return { error: 'API 키 계정은 주소·모델을 정하지 않아.', errorI18n: wire('wireEngine.provider.apiKeyNoAddress') };
+  if (flags === -4) return { error: '인증 방식은 Claude 사용자 지정 주소만 정해.', errorI18n: wire('wireEngine.provider.authOnlyClaude') };
+  if (flags === -5) return { error: '통신 방식은 Grok 사용자 지정 주소만 정해.', errorI18n: wire('wireEngine.provider.apiOnlyGrok') };
+  const provider: ProviderConfig = { kind, ...(kind === 'api-key' ? {} : { baseUrl }), models: listed.models, needsKey: !!(flags & 1) };
+  if (flags & 6) provider.auth = flags & 4 ? 'x-api-key' : 'bearer';
+  if (flags & 24) provider.api = (flags & 24) === 24 ? 'messages' : flags & 16 ? 'responses' : 'chat_completions';
   return { provider };
 }
 
@@ -220,14 +226,37 @@ let keysReceived = false;
 const everKeys = new Set<string>();
 /** Distinct JSON-escaped forms of everKeys. Compute once at registration to redact values embedded in JSON text. */
 const everKeysEscaped = new Set<string>();
-/** Register the value and any distinct JSON-escaped form. Repeat for a distinct trimmed form of at least four characters to cover cases like terminal whitespace stripping. */
-function rememberRedacted(value: string): void {
-  if (everKeys.has(value)) return;
-  addRedacted(value);
-  const trimmed = value.trim();
-  if (trimmed !== value && trimmed.length >= 4 && !everKeys.has(trimmed)) addRedacted(trimmed);
+function receiveKeys(entries: [string, unknown][], extra: boolean): { next: Map<string, string>; changed: string[] } {
+  const maximum = extra ? MAX_REDACTED_VALUE : MAX_PROVIDER_KEY;
+  const old = extra ? [] : [...keyMap.keys()];
+  const ids: string[] = [], values: string[] = [], trimmed: string[] = [];
+  const cols = new Float64Array(entries.length * 3);
+  for (const [id, value] of entries) {
+    const key = typeof value === 'string' ? value.slice(0, maximum + 1) : '';
+    const offset = ids.length * 3;
+    ids.push(id);
+    values.push(key);
+    trimmed.push(key.trim());
+    cols[offset] = Number(validAccountId(id));
+    cols[offset + 1] = trimmed[trimmed.length - 1].length;
+    cols[offset + 2] = Number(keyMap.get(id) === key);
+  }
+  const plan = modelProcesses().providerKeys(ids, old, values, cols, maximum, extra);
+  const next = new Map<string, string>();
+  const changed = old.filter((_, i) => plan[i] & 8);
+  for (let i = 0; i < ids.length; i++) {
+    const flags = plan[old.length + i];
+    if (flags & 1) next.set(ids[i], values[i]);
+    if (flags & 2) addRedacted(values[i]);
+    if (flags & 4) addRedacted(trimmed[i]);
+    if (flags & 8) changed.push(ids[i]);
+  }
+  return { next, changed };
 }
+
 function addRedacted(value: string): void {
+  if (everKeys.has(value)) return;
+  compiledMask = undefined;
   everKeys.add(value);
   const escaped = JSON.stringify(value).slice(1, -1);
   if (escaped !== value) everKeysEscaped.add(escaped);
@@ -242,14 +271,8 @@ const keyListeners = new Set<(change: { first: boolean; changed: string[] }) => 
 /** Replace in-memory keys with the complete set sent by the main process and resolve the promise. Reject malformed input. */
 export function acceptProviderKeys(raw: unknown): boolean {
   if (!record(raw)) return false;
-  const next = new Map<string, string>();
-  for (const [id, key] of Object.entries(raw)) {
-    if (!validAccountId(id) || typeof key !== 'string' || !key || key.length > MAX_PROVIDER_KEY || /[\r\n\u0000]/.test(key)) continue;
-    next.set(id, key);
-    if (key.length >= 8) rememberRedacted(key);
-  }
+  const { next, changed } = receiveKeys(Object.entries(raw), false);
   const first = !keysReceived;
-  const changed = [...new Set([...keyMap.keys(), ...next.keys()])].filter(id => keyMap.get(id) !== next.get(id));
   keyMap = next;
   keysReceived = true;
   const waiters = keyWaiters;
@@ -264,7 +287,7 @@ export function acceptProviderKeys(raw: unknown): boolean {
  * Keep removed values until process exit. Never write them to disk.
  */
 export function registerRedactedValue(value: string): void {
-  if (value.length >= 4 && value.length <= MAX_REDACTED_VALUE && !/[\r\n\u0000]/.test(value)) rememberRedacted(value);
+  receiveKeys([['', value]], true);
 }
 
 /** Resolve with an empty set when running without a main process, as on the server. */
@@ -292,282 +315,57 @@ export function hasProviderKey(id: string): boolean { return keyMap.has(id); }
  * Redact before keeping the last max characters.
  */
 export function stderrDiagnosticTail(buffer: string, cap: number, max = 500): string {
-  return redactProviderKeys((buffer.length >= cap ? buffer.replace(/^[^\n]*\n?/, '') : buffer).trim()).slice(-max).replace(/^[\uDC00-\uDFFF]/, '');
+  return providerMask().tail(buffer, cap, max);
 }
 
-/** Replace literal in-memory account keys of at least eight characters with "<redacted>" before pattern redaction. */
+let compiledMask: ProviderMask | undefined;
+
+export function providerMask(): ProviderMask {
+  return compiledMask ??= new (modelProcesses().ProviderMask)(providerRedactionForms(), REDACTED);
+}
+
 export function redactProviderKeys(text: string): string {
-  if (!everKeys.size || !text) return text;
-  let found: string[] | undefined;
-  for (const key of everKeys) if (text.includes(key)) (found ??= []).push(key);
-  for (const key of everKeysEscaped) if (text.includes(key)) (found ??= []).push(key);
-  if (!found) return text;
-  return redactFoundValues(text, found, REDACTED, form => tablesOf(form).fail);
+  return everKeys.size && text ? providerMask().apply(text) : text;
 }
 
-/** Find all occurrences of one form in the original via KMP, including overlaps. Return merged intervals as a flat [start, end) array. */
-function occurrenceRuns(text: string, form: string, failOf: (form: string) => Int32Array): number[] {
-  const runs: number[] = [];
-  let i = text.indexOf(form);
-  if (i < 0) return runs;
-  const fail = failOf(form);
-  let q = 0;
-  while (i < text.length) {
-    // Without a matched prefix, the next occurrence starts at or after i.
-    if (q === 0) {
-      const next = text.indexOf(form, i);
-      if (next < 0) break;
-      i = next;
-    }
-    const c = text.charCodeAt(i);
-    while (q > 0 && form.charCodeAt(q) !== c) q = fail[q - 1];
-    if (form.charCodeAt(q) === c) q += 1;
-    i += 1;
-    if (q === form.length) {
-      const start = i - form.length;
-      if (runs.length && runs[runs.length - 1] >= start) runs[runs.length - 1] = i;
-      else runs.push(start, i);
-      q = fail[q - 1];
-    }
-  }
-  return runs;
-}
-
-/** Merge two start-sorted interval lists in linear time, coalescing overlapping or touching ranges. */
-function mergeRunLists(a: number[], b: number[]): number[] {
-  const out: number[] = [];
-  let x = 0;
-  let y = 0;
-  while (x < a.length || y < b.length) {
-    let start: number;
-    let end: number;
-    if (y >= b.length || (x < a.length && a[x] <= b[y])) { start = a[x]; end = a[x + 1]; x += 2; }
-    else { start = b[y]; end = b[y + 1]; y += 2; }
-    if (out.length && start <= out[out.length - 1]) {
-      if (end > out[out.length - 1]) out[out.length - 1] = end;
-    } else out.push(start, end);
-  }
-  return out;
-}
-
-/**
- * Find all occurrences of forms in found (only those passing includes) in the original text. Merge overlapping or adjacent intervals and replace each with one mark.
- * This avoids leaving fragments of overlapping values through sequential replacement. Return text unchanged without matches.
- */
-export function redactFoundValues(text: string, found: readonly string[], mark: string, failOf: (form: string) => Int32Array): string {
-  let runs: number[] | undefined;
-  for (const form of found) {
-    if (!form) continue;
-    const next = occurrenceRuns(text, form, failOf);
-    if (!next.length) continue;
-    runs = runs ? mergeRunLists(runs, next) : next;
-  }
-  if (!runs) return text;
-  return replaceRuns(text, runs, mark);
-}
-
-/** Replace each merged interval in the flat [start, end) array with one mark. Return text unchanged if empty. */
-function replaceRuns(text: string, runs: readonly number[], mark: string): string {
-  let result = '';
-  let last = 0;
-  for (let k = 0; k < runs.length; k += 2) {
-    result += text.slice(last, runs[k]) + mark;
-    last = runs[k + 1];
-  }
-  return result + text.slice(last);
-}
-
-/** KMP failure table. fail[i] is the length of the longest proper prefix of pattern[0..i] that is also a suffix. */
 export function failureTable(pattern: string): Int32Array {
-  const fail = new Int32Array(pattern.length);
-  let k = 0;
-  for (let i = 1; i < pattern.length; i += 1) {
-    while (k > 0 && pattern.charCodeAt(i) !== pattern.charCodeAt(k)) k = fail[k - 1];
-    if (pattern.charCodeAt(i) === pattern.charCodeAt(k)) k += 1;
-    fail[i] = k;
+  return modelProcesses().providerFailureTable(pattern);
+}
+
+// The external MCP and action callers own their table caches. Preserve cache callback order.
+export function redactFoundValues(text: string, found: readonly string[], mark: string, failOf: (form: string) => Int32Array): string {
+  const forms: string[] = [], tables: Int32Array[] = [];
+  for (const form of found) {
+    if (!form || !text.includes(form)) continue;
+    tables.push(failOf(form));
+    forms.push(form);
   }
-  return fail;
+  return forms.length ? modelProcesses().providerLiterals(text, forms, tables, mark) : text;
 }
 
-interface FormTables {
-  fail: Int32Array;
-  reversed: string;
-  reversedFail: Int32Array;
-}
-
-/** Forward and reverse failure tables and reversed text per form. No eviction needed because the registry never shrinks. */
-const formTables = new Map<string, FormTables>();
-
-function tablesOf(form: string): FormTables {
-  let tables = formTables.get(form);
-  if (!tables) {
-    const reversed = form.split('').reverse().join('');
-    tables = { fail: failureTable(form), reversed, reversedFail: failureTable(reversed) };
-    formTables.set(form, tables);
-  }
-  return tables;
-}
-
-/**
- * Scan text once with the forward failure table. At each ascending boundary p = positions[k], maximize tails[k] with the state after text[0..p), the longest form prefix ending at p.
- * Record full matches at full length before falling back via the failure table ahead of the next character. Read characters by index.
- */
-function collectTails(text: string, form: string, positions: readonly number[], tails: Int32Array): void {
-  const fail = tablesOf(form).fail;
-  let q = 0;
-  let k = 0;
-  for (let i = 0; k < positions.length; i += 1) {
-    while (k < positions.length && positions[k] === i) {
-      if (q > tails[k]) tails[k] = q;
-      k += 1;
-    }
-    if (i >= text.length) break;
-    const c = text.charCodeAt(i);
-    if (q === form.length) q = fail[q - 1];
-    while (q > 0 && form.charCodeAt(q) !== c) q = fail[q - 1];
-    if (form.charCodeAt(q) === c) q += 1;
-  }
-}
-
-/**
- * Scan backward once with the reversed form table. At each p = positions[k], maximize heads[k] with the state after text[p..end), the longest form suffix starting at p.
- * Handle full matches as in collectTails.
- */
-function collectHeads(text: string, form: string, positions: readonly number[], heads: Int32Array): void {
-  const tables = tablesOf(form);
-  const pattern = tables.reversed;
-  const fail = tables.reversedFail;
-  let q = 0;
-  let k = positions.length - 1;
-  for (let i = text.length; k >= 0; i -= 1) {
-    while (k >= 0 && positions[k] === i) {
-      if (q > heads[k]) heads[k] = q;
-      k -= 1;
-    }
-    if (i <= 0) break;
-    const c = text.charCodeAt(i - 1);
-    if (q === pattern.length) q = fail[q - 1];
-    while (q > 0 && pattern.charCodeAt(q) !== c) q = fail[q - 1];
-    if (pattern.charCodeAt(q) === c) q += 1;
-  }
-}
-
-/** Minimum overlap for fragment redaction next to markers is one character at cuts and four (minimum registered length) at extraction edges. */
-const CUT_MIN_OVERLAP = 1;
-const EDGE_MIN_OVERLAP = 4;
-/**
- * Per-call work budget for substring checks between adjacent boundaries, limiting cumulative form lengths scanned across checks.
- * Hundreds of original markers combined with large registered values can force costly scans per distinct fragment. Redact remaining fragments unchecked once over budget.
- * This can increase redaction without leaking text.
- */
-const SCREEN_PIECE_SCAN_BUDGET = 4_194_304;
-
-/**
- * Redact screen command results and errors only. Without SCREEN_CUT_MARK or SCREEN_EDGE_MARK, behave like redactProviderKeys.
- * Otherwise remove markers to form joined and record positions and kinds, preferring cuts at coincident positions. Redact on joined.
- * (a) Find complete registered forms as in redactProviderKeys on joined, including values interrupted by markers.
- * (b) At each marker p, the tail is the longest form prefix ending at p in joined[0..p). The head is the longest form suffix starting at p in joined[p..end).
- * Redact matches meeting the marker threshold (one for cuts, four for extraction edges). Do not stop at earlier markers.
- * One forward and one backward scan of joined per form cover all boundaries regardless of marker count.
- * (c) Redact a whole fragment between adjacent markers if it is a substring of any form. Require at least four characters if either marker is an extraction edge.
- * Cache each distinct fragment check per call. Once cumulative scanned form lengths exceed SCREEN_PIECE_SCAN_BUDGET, redact subsequent unchecked fragments unconditionally.
- * Merge overlapping and adjacent intervals, replace each with one REDACTED and remove all markers.
- * Markers must never reduce the number of characters redacted compared with processing marker-free text.
- * Keep marker handling out of global redactProviderKeys to preserve U+E000 and U+E001 in unrelated text.
- */
 export function redactScreenText(text: string): string {
-  if (!text.includes(SCREEN_CUT_MARK) && !text.includes(SCREEN_EDGE_MARK)) return redactProviderKeys(text);
-  let joined = '';
-  const positions: number[] = [];
-  const cuts: boolean[] = [];
-  let segmentStart = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (c !== SCREEN_CUT_MARK && c !== SCREEN_EDGE_MARK) continue;
-    joined += text.slice(segmentStart, i);
-    segmentStart = i + 1;
-    const isCut = c === SCREEN_CUT_MARK;
-    if (positions.length && positions[positions.length - 1] === joined.length) {
-      if (isCut) cuts[cuts.length - 1] = true;
-    } else { positions.push(joined.length); cuts.push(isCut); }
-  }
-  joined += text.slice(segmentStart);
-  if (!everKeys.size || !joined) return joined;
-  const forms = [...everKeys, ...everKeysEscaped].filter(form => form.length > 0);
-  let runs: number[] = [];
-  for (const form of forms) {
-    if (!joined.includes(form)) continue;
-    const next = occurrenceRuns(joined, form, f => tablesOf(f).fail);
-    if (next.length) runs = runs.length ? mergeRunLists(runs, next) : next;
-  }
-  const edges: Array<[number, number]> = [];
-  const tails = new Int32Array(positions.length);
-  const heads = new Int32Array(positions.length);
-  for (const form of forms) {
-    collectTails(joined, form, positions, tails);
-    collectHeads(joined, form, positions, heads);
-  }
-  const judged = new Map<string, boolean>();
-  let scanned = 0;
-  positions.forEach((p, index) => {
-    const min = cuts[index] ? CUT_MIN_OVERLAP : EDGE_MIN_OVERLAP;
-    if (tails[index] >= min) edges.push([p - tails[index], p]);
-    if (heads[index] >= min) edges.push([p, p + heads[index]]);
-    if (index === 0) return;
-    const from = positions[index - 1];
-    const length = p - from;
-    // Require a minimum length at either extraction edge because short fragments often match by chance.
-    if ((!cuts[index] || !cuts[index - 1]) && length < EDGE_MIN_OVERLAP) return;
-    const piece = joined.slice(from, p);
-    let inside = judged.get(piece);
-    if (inside === undefined) {
-      // Over budget, redact without checking. Extra redaction prevents leakage.
-      if (scanned > SCREEN_PIECE_SCAN_BUDGET) inside = true;
-      else {
-        inside = false;
-        for (const form of forms) {
-          if (length > form.length) continue;
-          scanned += form.length;
-          if (form.includes(piece)) { inside = true; break; }
-        }
-      }
-      judged.set(piece, inside);
-    }
-    if (inside) edges.push([from, p]);
-  });
-  if (edges.length) {
-    edges.sort((a, b) => a[0] - b[0]);
-    const flat: number[] = [];
-    for (const [start, end] of edges) flat.push(start, end);
-    runs = runs.length ? mergeRunLists(runs, flat) : mergeRunLists(flat, []);
-  }
-  return replaceRuns(joined, runs, REDACTED);
+  return providerMask().apply(text, SCREEN_CUT_MARK.charCodeAt(0), SCREEN_EDGE_MARK.charCodeAt(0));
 }
 
-/** Redact keys in all string values of structured data such as engine events. Return unchanged if no keys exist. */
 export function redactProviderKeysDeep<T>(value: T, depth = 0): T {
-  if (!everKeys.size || depth > 8) return value;
-  if (typeof value === 'string') return redactProviderKeys(value) as T;
-  if (Array.isArray(value)) return value.map(item => redactProviderKeysDeep(item, depth + 1)) as T;
-  if (record(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactProviderKeysDeep(item, depth + 1)])) as T;
-  return value;
+  if (!everKeys.size) return value;
+  const plan = new (modelProcesses().ProviderWalk)();
+  const levels = new Map<number, number>();
+  function visit(item: unknown, level: number): unknown {
+    let allowed = levels.get(level);
+    if (allowed === undefined) levels.set(level, allowed = plan.enter(false, level));
+    if (!allowed) return item;
+    if (typeof item === 'string') return redactProviderKeys(item);
+    if (Array.isArray(item)) return item.map(child => visit(child, level + 1));
+    if (record(item)) return Object.fromEntries(Object.entries(item).map(([name, child]) => [name, visit(child, level + 1)]));
+    return item;
+  }
+  return visit(value, depth) as T;
 }
 
-/** Create a unique redacted property name selector per object. On collisions try suffixes #2, #3 and so on until unused. */
 export function redactedKeyNamer(): (key: string) => string {
-  const used = new Set<string>();
-  const nextNumber = new Map<string, number>();
-  return key => {
-    let name = key;
-    if (used.has(name)) {
-      let n = nextNumber.get(key) ?? 2;
-      name = `${key} #${n}`;
-      while (used.has(name)) { n += 1; name = `${key} #${n}`; }
-      nextNumber.set(key, n + 1);
-    }
-    used.add(name);
-    return name;
-  };
+  const names = new (modelProcesses().PropertyNames)();
+  return key => names.name(key);
 }
 
 /**
@@ -575,20 +373,20 @@ export function redactedKeyNamer(): (key: string) => string {
  * Replace content beyond depth six or 400 total entries with "…". Return an empty string on serialization failure.
  */
 export function redactedJson(value: unknown): string {
-  let budget = 400;
+  const plan = new (modelProcesses().ProviderWalk)();
   const walk = (item: unknown, depth: number): unknown => {
     if (typeof item === 'string') return redactProviderKeys(item);
     if (item === null || typeof item === 'number' || typeof item === 'boolean') return item;
-    if (budget-- <= 0 || depth > 6) return '…';
-    if (Array.isArray(item)) return item.slice(0, 100).map(entry => walk(entry, depth + 1));
+    const limit = plan.enter(true, depth);
+    if (!limit) return '…';
+    if (Array.isArray(item)) return item.slice(0, limit).map(entry => walk(entry, depth + 1));
     if (typeof item === 'object') {
       // Without a prototype, even '__proto__' remains an own property.
       const out: Record<string, unknown> = Object.create(null);
-      const entries = Object.entries(item as Record<string, unknown>).slice(0, 100);
-      const names = entries.map(([name]) => redactProviderKeys(name));
-      // Disambiguate property names only when redaction changed a key.
-      const pick = names.some((name, index) => name !== entries[index][0]) ? redactedKeyNamer() : undefined;
-      entries.forEach(([, entry], index) => { out[pick ? pick(names[index]) : names[index]] = walk(entry, depth + 1); });
+      const entries = Object.entries(item as Record<string, unknown>).slice(0, limit);
+      const keys = entries.map(([name]) => name);
+      const names = everKeys.size ? providerMask().properties(keys) : keys;
+      entries.forEach(([, entry], index) => { out[names[index]] = walk(entry, depth + 1); });
       return out;
     }
     return undefined;
@@ -600,93 +398,56 @@ export function redactedJson(value: unknown): string {
 
 /** TOML basic string with quotes, backslashes and control characters escaped. */
 export function tomlString(value: string): string {
-  let out = '"';
-  for (const char of value) {
-    const code = char.codePointAt(0)!;
-    if (char === '"') out += '\\"';
-    else if (char === '\\') out += '\\\\';
-    else if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) out += `\\u${code.toString(16).padStart(4, '0')}`;
-    else out += char;
-  }
-  return `${out}"`;
+  return modelProcesses().providerLaunch('toml', '', [value], false, false)[0];
 }
 
-/** Claude connection environment overrides additional account settings. For custom and local connections use the chosen model for background tasks too. */
+function launch(engine: EngineId, link: ProviderLink, request = false) {
+  const { config, key } = link;
+  const context = !request && config.kind === 'local' ? linkContext(link) : undefined;
+  const declared = context ? claudeDeclaredContext(context) : undefined;
+  const fields = [config.baseUrl ?? (request ? '' : DEFAULT_LOCAL_URL), key ?? '', link.model ?? '', link.name ?? '', config.auth ?? '',
+    config.api ?? 'chat_completions', PROVIDER_KEY_ENV, context ? String(context) : '', context ? String(localLimits(context).output) : '',
+    context ? String(declared ?? context) : '', context ? String(claudeToolOutputTokens(context)) : '',
+    context && declared !== undefined ? String(lightBashOutputChars(context)) : '',
+    context ? String(engine === 'grok' ? compactPercentOf(context) : engineCompactAt('codex', context)) : '', ''];
+  if (!request && engine === 'grok' && config.kind !== 'api-key') {
+    fields[13] = link.contextModel ?? config.models[0] ?? '';
+    for (const name of config.models) fields.push(name, grokModelId(name));
+  }
+  const output = modelProcesses().providerLaunch(engine, config.kind, fields, request, key != null);
+  const env: Record<string, string> = {};
+  const args: string[] = [];
+  let apiKey: string | undefined, url: string | undefined, toml = '', session = '';
+  for (let i = 0; i < output.length; i += 2) {
+    const name = output[i], value = output[i + 1];
+    switch (name) {
+      case '-c': args.push(name, value); break;
+      case 'apiKey': apiKey = value; break;
+      case 'toml': toml = value; break;
+      case 'session': session = value; break;
+      case 'url': url = value; break;
+      default: env[name] = value;
+    }
+  }
+  return { args, env, apiKey, url, toml, session };
+}
+
 export function claudeProviderEnv(link: ProviderLink): Record<string, string> {
-  const { config, key } = link;
-  const env: Record<string, string> = {};
-  if (config.kind === 'api-key') {
-    if (key) env.ANTHROPIC_API_KEY = key;
-    return env;
-  }
-  env.ANTHROPIC_BASE_URL = config.baseUrl ?? DEFAULT_LOCAL_URL;
-  if (config.kind === 'local') { env.ANTHROPIC_AUTH_TOKEN = 'ollama'; env.ANTHROPIC_API_KEY = ''; }
-  else if (key) env[config.auth === 'x-api-key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'] = key;
-  if (link.model) {
-    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = link.model;
-    env.ANTHROPIC_DEFAULT_SONNET_MODEL = link.model;
-    env.ANTHROPIC_DEFAULT_OPUS_MODEL = link.model;
-  }
-  // Fit local compaction and output within the actual context length. Keep engine defaults if unknown.
-  const context = config.kind === 'local' ? linkContext(link) : undefined;
-  if (context) {
-    // AUTO_COMPACT_WINDOW has a documented minimum of 100,000, making it ineffective for small contexts. Unknown models compact within the MAX_CONTEXT_TOKENS window.
-    // Omit PCT_OVERRIDE. The default threshold (window minus output allowance minus 13000) already fits. Lowering it to 65% falls below baseline load and repeats compaction.
-    // Lightweight runs declare a larger window for the common compaction target and cap shell output. Centralize decisions in local-context.
-    const declared = claudeDeclaredContext(context);
-    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(declared ?? context);
-    env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(localLimits(context).output);
-    env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = env.MAX_MCP_OUTPUT_TOKENS = String(claudeToolOutputTokens(context));
-    if (declared !== undefined) env.BASH_MAX_OUTPUT_LENGTH = String(lightBashOutputChars(context));
-  }
-  return env;
+  return launch('claude', link).env;
 }
 
-/** Codex connection arguments and environment. With apiKey, log in in memory via account/login/start immediately after app server initialization. */
 export function codexProviderPrepare(link: ProviderLink): { args: string[]; env: Record<string, string>; apiKey?: string } {
-  const { config, key } = link;
-  if (config.kind === 'api-key') {
-    return { args: ['-c', 'cli_auth_credentials_store="ephemeral"', '-c', 'forced_login_method="api"', '-c', 'model_provider="openai"'], env: {}, ...(key ? { apiKey: key } : {}) };
-  }
-  const base = config.baseUrl ?? DEFAULT_LOCAL_URL;
-  const args = ['-c', 'model_provider="lair"', '-c', `model_providers.lair.name=${tomlString(link.name)}`,
-    '-c', `model_providers.lair.base_url=${tomlString(config.kind === 'local' ? `${base}/v1` : base)}`, '-c', 'model_providers.lair.wire_api="responses"'];
-  const context = config.kind === 'local' ? linkContext(link) : undefined;
-  if (context) args.push('-c', `model_context_window=${context}`, '-c', `model_auto_compact_token_limit=${engineCompactAt('codex', context)}`);
-  const env: Record<string, string> = {};
-  if (config.kind === 'custom' && key) { args.push('-c', `model_providers.lair.env_key=${tomlString(PROVIDER_KEY_ENV)}`); env[PROVIDER_KEY_ENV] = key; }
-  return { args, env };
+  const { args, env, apiKey } = launch('codex', link);
+  return { args, env, ...(apiKey ? { apiKey } : {}) };
 }
 
-/** Grok config.toml additions for custom and local connections and environment settings. Never write keys to config.toml. */
 export function grokProviderPrepare(link: ProviderLink): { toml: string; session: string; env: Record<string, string> } {
-  const { config, key } = link;
-  if (config.kind === 'api-key') return { toml: '', session: '', env: key ? { XAI_API_KEY: key } : {} };
-  const base = config.baseUrl ?? DEFAULT_LOCAL_URL;
-  const url = config.kind === 'local' ? `${base}/v1` : base;
-  const api = config.kind === 'local' ? 'chat_completions' : config.api ?? 'chat_completions';
-  const known = config.kind === 'local' ? linkContext(link) : undefined;
-  const contextModel = link.contextModel ?? config.models[0];
-  let toml = '';
-  for (const name of config.models) {
-    // Context belongs to the selected model for this request. Never write it to other model tables.
-    const context = name === contextModel ? known : undefined;
-    toml += `\n[model.${tomlString(grokModelId(name))}]\nmodel = ${tomlString(name)}\nname = ${tomlString(name)}\nbase_url = ${tomlString(url)}\n`
-      + `api_backend = ${tomlString(api)}\nenv_key = ${tomlString(PROVIDER_KEY_ENV)}\n`
-      + (context ? `context_window = ${context}\nmax_completion_tokens = ${localLimits(context).output}\n` : '');
-  }
-  if (config.models.length) toml += `\n[models]\ndefault = ${tomlString(grokModelId(config.models[0]))}\n`;
-  const session = known ? `auto_compact_threshold_percent = ${compactPercentOf(known)}\n` : '';
-  return { toml, session, env: { [PROVIDER_KEY_ENV]: key ?? 'ollama' } };
+  const { toml, session, env } = launch('grok', link);
+  return { toml, session, env };
 }
 
-// ---- Fetch model lists ----
-
-/** Append /v1/models to server roots (Claude and local models) or /models to API bases (custom Codex and Grok). */
 export function providerModelsUrl(engine: EngineId, config: ProviderConfig): string | undefined {
-  if (config.kind === 'api-key' || !config.baseUrl) return undefined;
-  const root = config.kind === 'local' || engine === 'claude';
-  return `${config.baseUrl}${root ? '/v1/models' : '/models'}`;
+  return launch(engine, { name: '', config }, true).url;
 }
 
 // Share one buffer for response, result rows, hash table and nesting stack. Lend separate buffers to concurrent requests.
@@ -696,13 +457,8 @@ let modelBytes: Buffer | undefined;
 
 /** Fetch names with one GET without persisting them. Return short, key-redacted errors. Supply timeoutMs only for brief probes such as local port discovery. */
 export async function fetchProviderModels(engine: EngineId, link: ProviderLink, timeoutMs = MODELS_TIMEOUT_MS): Promise<string[]> {
-  const url = providerModelsUrl(engine, link.config);
+  const { url, env: headers } = launch(engine, link, true);
   if (!url) throw new WireError(wire('wireEngine.provider.modelsFromApiKey'), 'API 키 계정은 주소에서 모델을 불러오지 않아. 엔진이 알려 주는 목록을 써.');
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (link.key) {
-    if (engine === 'claude' && link.config.kind === 'custom' && link.config.auth === 'x-api-key') { headers['x-api-key'] = link.key; headers['anthropic-version'] = '2023-06-01'; }
-    else headers.Authorization = `Bearer ${link.key}`;
-  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let consumed = false;
@@ -715,8 +471,9 @@ export async function fetchProviderModels(engine: EngineId, link: ProviderLink, 
     catch (error) { const reason = error instanceof Error ? error.message : String(error);
       throw controller.signal.aborted ? fail('10초 안에 응답하지 않았어. 주소를 확인해 줘.', wire('wireEngine.provider.fetchTimeout'))
         : fail(`주소에 연결하지 못했어. ${reason}`, wire('wireEngine.provider.fetchConnect', { reason: redactProviderKeys(reason).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') })); }
-    if (response.status >= 300 && response.status < 400) throw fail('주소가 다른 곳으로 넘기려 해서 따라가지 않았어. 주소를 확인해 줘.', wire('wireEngine.provider.fetchRedirect'));
-    if (!response.ok) throw fail(`주소가 ${response.status} 로 답했어. 키·주소를 확인해 줘.`, wire('wireEngine.provider.fetchStatus', { status: response.status }));
+    const maximum = modelProcesses().responsePolicy(response.status, response.ok);
+    if (maximum === -1) throw fail('주소가 다른 곳으로 넘기려 해서 따라가지 않았어. 주소를 확인해 줘.', wire('wireEngine.provider.fetchRedirect'));
+    if (maximum === -2) throw fail(`주소가 ${response.status} 로 답했어. 키·주소를 확인해 줘.`, wire('wireEngine.provider.fetchStatus', { status: response.status }));
     let total = 0;
     const reader = response.body?.getReader();
     if (!reader) throw fail('응답 본문이 없어.', wire('wireEngine.provider.fetchNoBody'));
@@ -726,9 +483,9 @@ export async function fetchProviderModels(engine: EngineId, link: ProviderLink, 
       catch { throw controller.signal.aborted ? fail('10초 안에 응답하지 않았어. 주소를 확인해 줘.', wire('wireEngine.provider.fetchTimeout')) : fail('응답을 끝까지 받지 못했어.', wire('wireEngine.provider.fetchIncomplete')); }
       if (read.done) break;
       total += read.value.byteLength;
-      if (total > MODELS_MAX_BYTES) { controller.abort(); throw fail('응답이 너무 커서(1 MiB 넘음) 받지 않았어.', wire('wireEngine.provider.fetchTooBig')); }
+      if (total > maximum) { controller.abort(); throw fail('응답이 너무 커서(1 MiB 넘음) 받지 않았어.', wire('wireEngine.provider.fetchTooBig')); }
       if (MODEL_TABLE + total * 2 + 1 > bytes.length) {
-        const capacity = Math.min(MODELS_MAX_BYTES, Math.max(total, bytes.length - MODEL_TABLE));
+        const capacity = Math.min(maximum, Math.max(total, bytes.length - MODEL_TABLE));
         const larger = Buffer.alloc(MODEL_TABLE + capacity * 2 + 1);
         bytes.copy(larger, 0, 0, total - read.value.length);
         bytes = larger;
