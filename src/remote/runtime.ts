@@ -3750,11 +3750,12 @@ const pushes = createPush({
   registryReset: () => Boolean(registryReset),
   assertRegistryContext: ctx => assertRegistryContext(ctx),
   deviceBinding: deviceId => {
-    const device = store?.registry.devices.find(item => item.id === deviceId);
+    // Alerts keep arriving while the registry is blocked, and reading it then throws.
+    const device = store?.ready ? store.registry.devices.find(item => item.id === deviceId) : undefined;
     if (!device) return null;
     return { keyHash: device.keyHash, revoked: Boolean(device.revokedAt) };
   },
-  phones: () => (store?.registry.devices ?? []).filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
+  phones: () => (store?.ready ? store.registry.devices : []).filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
   activeDevices: () => phoneEvents.activeDevices(),
   pcState: () => askPcPresence(),
   pending: async (target, kind) => {

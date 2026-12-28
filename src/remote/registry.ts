@@ -4,7 +4,7 @@
  * Validate on read without defaulting unknown values. Migrate devices and used IDs from v1 signed envelopes without verifying signatures.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { constants, existsSync } from 'node:fs';
+import { constants, existsSync, statSync } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -252,6 +252,15 @@ async function fsyncFolder(folder: string): Promise<void> {
 
 const ORPHAN_NEW = /^registry\.[0-9a-f-]{36}\.new$/i;
 
+/** Only ENOENT means absent. Other failures throw so they never pass as a fresh install. */
+function present(path: string): boolean {
+  try { statSync(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 /** Keep temp and backup files referenced by the transaction marker until commit. */
 async function txMarkerProtect(folder: string): Promise<{ temp?: string; backup?: string | null }> {
   const tx = join(folder, REGISTRY_TX_MARKER);
@@ -356,9 +365,11 @@ export class RegistryStore {
   /** Load at startup. For v1, enable only after successfully writing the migrated v2 registry. */
   async load(): Promise<LoadResult> {
     await mkdir(this.folder, { recursive: true, mode: 0o700 });
-    const interrupted = await this.blockedByReplaceArtifacts();
-    if (interrupted) return interrupted;
-    if (!existsSync(this.path)) return { kind: 'fresh' };
+    try {
+      const interrupted = await this.blockedByReplaceArtifacts();
+      if (interrupted) return interrupted;
+      if (!present(this.path)) return { kind: 'fresh' };
+    } catch (error) { return { kind: 'blocked', detail: wire('wireDoor.status.registryUnreadable', { reason: error instanceof Error ? error.message : String(error) }) }; }
     let raw: unknown;
     try { raw = JSON.parse(await readSmallFile(this.path)); }
     catch (error) { return { kind: 'blocked', detail: wireOf(error) ?? wire('wireDoor.status.registryUnreadable', { reason: error instanceof Error ? error.message : String(error) }) }; }
@@ -392,7 +403,7 @@ export class RegistryStore {
   /** Transaction markers or leftover temp or backup files block fresh initialization. */
   private async blockedByReplaceArtifacts(): Promise<LoadResult | null> {
     const recovery = join(this.folder, REGISTRY_RECOVERY_MARKER);
-    if (existsSync(recovery)) {
+    if (present(recovery)) {
       let detail = wire('wireDoor.status.registryRecovery', { marker: REGISTRY_RECOVERY_MARKER });
       try {
         const raw = JSON.parse(await readSmallFile(recovery)) as { detail?: unknown };
@@ -401,7 +412,7 @@ export class RegistryStore {
       return { kind: 'blocked', detail };
     }
     const tx = join(this.folder, REGISTRY_TX_MARKER);
-    if (existsSync(tx)) {
+    if (present(tx)) {
       let detail = wire('wireDoor.status.registryReplaceCut', { marker: REGISTRY_TX_MARKER });
       try {
         const raw = JSON.parse(await readSmallFile(tx)) as { phase?: unknown; temp?: unknown; backup?: unknown };
@@ -409,9 +420,9 @@ export class RegistryStore {
       } catch { /* The marker alone blocks initialization. */ }
       return { kind: 'blocked', detail };
     }
-    let names: string[] = [];
-    try { names = await readdir(this.folder); } catch { return null; }
-    const hasRegistry = existsSync(this.path);
+    // An unlisted folder may hide a backup, so a listing failure blocks too.
+    const names = await readdir(this.folder);
+    const hasRegistry = present(this.path);
     const orphanNew = names.some(name => ORPHAN_NEW.test(name));
     const orphanBackup = names.some(name => name.startsWith('registry.broken-') && name.endsWith('.json'));
     const backupOnly = orphanBackup && !hasRegistry;
@@ -436,12 +447,13 @@ export class RegistryStore {
       const temp = join(this.folder, `registry.${randomUUID()}.new`);
       const txMarker = join(this.folder, REGISTRY_TX_MARKER);
       const recoveryMarker = join(this.folder, REGISTRY_RECOVERY_MARKER);
+      // Check before creating anything: a failed check must not skip the backup or leave a temp file.
+      const hadExisting = present(this.path);
       const tempHandle = await open(temp, 'w', 0o600);
       try {
         await tempHandle.writeFile(payload, 'utf8');
         await fsyncHandle(tempHandle);
       } finally { await tempHandle.close(); }
-      const hadExisting = existsSync(this.path);
       const backup = hadExisting ? join(this.folder, `registry.broken-${new Date().toISOString().replace(/[:.]/g, '-')}.json`) : null;
       await writeAtomicMarker(txMarker, JSON.stringify({ phase: 'pre-backup', temp, backup, at: new Date().toISOString() }));
       let backedUp = false;
