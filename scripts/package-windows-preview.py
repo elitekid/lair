@@ -955,6 +955,8 @@ def main():
         fail(f"LAIR_WIN_ARCH 는 arm64 또는 x64 여야 해: {arch}")
     platform = f"win32-{arch}"
     cpu = "ARM64" if arch == "arm64" else "x64"
+    # On ARM64 only Windows 11 is supported: it was tested there, and the cloudflared it downloads for remote access is an x64 build.
+    minimum = "11" if arch == "arm64" else "10"
     settings = update_settings()
     check_public_release()
     source_hashes, built_hashes = inspect_build()
@@ -1130,7 +1132,7 @@ def main():
     readme = (
         f"Lair Windows {cpu} 휴대용판\n\n"
         "지원 범위\n"
-        f"- Windows 10 이상 {cpu}.\n"
+        f"- Windows {minimum} 이상 {cpu}.\n"
         f"- 엔진: 아래 중 하나 이상을 이 PC에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n\n"
         "무결성 확인\n"
         "- 내려받은 주소 끝에 .sha256 을 붙인 주소에 같은 이름의 확인 파일이 있습니다.\n"
@@ -1163,7 +1165,7 @@ def main():
         "\n----------------------------------------------------------------\n\n"
         f"Lair Windows {cpu} portable\n\n"
         "Supported\n"
-        f"- Windows 10 or later, {cpu}.\n"
+        f"- Windows {minimum} or later, {cpu}.\n"
         f"- Engines: install and sign in to at least one of these on this PC: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n\n"
         "Verify the download\n"
         "- The checksum file has the same address as the download with .sha256 added.\n"
