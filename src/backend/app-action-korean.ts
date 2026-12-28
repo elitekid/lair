@@ -1588,7 +1588,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '설정 "멈췄을 때"를 저장한다.',
     args: {
       'recovery.startFallback': '시작 계정이 모두 한도일 때 순서의 다른 엔진으로 시작을 넘긴다.',
-      'recovery.chatAccountSwitch': '대화·위임의 사용 한도 도달 시 같은 엔진의 다른 계정으로 자동 전환할지(기본 끔, Antigravity 제외).',
+      'recovery.chatAccountSwitch': '대화·위임의 사용 한도 도달 시 같은 엔진의 다른 계정으로 자동 전환할지(기본 끔).',
       'recovery.autoResume': '서버 끊김 뒤 자동으로 이어 가기를 켜고 끈다.',
       'recovery.onLimit': '사용 한도에 닿았을 때: stop 멈춤, wait 풀리면 이어 가기, fallback 정한 순서로 넘기기.',
       'recovery.overloadFallback': '과부하일 때 이 요청만 순서의 첫 쓸 수 있는 모델로 넘길지.',
