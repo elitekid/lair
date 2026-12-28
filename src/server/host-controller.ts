@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import { helperBlockMessage, probeTerminalHelper, type DataLock, type LastCleanupRecord, type TerminalHelperEntry } from '../host/data-lock.js';
@@ -11,6 +11,7 @@ import { accessPasswordHash, newAccessPassword, type AccessPasswordFile } from '
 import { type DoorInbound, type DoorOutbound, type HostOp, type RemoteSettings, type RemoteStatus, type RegistryDeviceLiveAuth } from '../remote/shared';
 import type { SentFrom } from '../shared/contracts';
 import { createNodeRequestGate } from './node-consumers';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { isWireText, wire, WireError, wireOf, type WireText } from '../shared/i18n/wire';
 
 import { loadRemoteSettings, saveRemoteSettings } from './settings';
@@ -71,22 +72,22 @@ function distDir(): string {
   return join(__dirname, '..');
 }
 
-function readAccess(dataDirectory: string): AccessPasswordFile {
-  const path = join(dataDirectory, 'remote', 'access-password.json');
-  const empty: AccessPasswordFile = { version: 1, generation: 0, hash: null, setAt: null };
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<AccessPasswordFile>;
-    const generation = Number.isInteger(raw.generation) && Number(raw.generation) >= 0 ? Number(raw.generation) : 0;
-    const hash = typeof raw.hash === 'string' && /^[0-9a-f]{64}$/.test(raw.hash) ? raw.hash : null;
-    return { version: 1, generation, hash, setAt: hash && typeof raw.setAt === 'string' ? raw.setAt : null };
-  } catch {
-    return empty;
-  }
+const accessPathOf = (dataDirectory: string): string => join(dataDirectory, 'remote', 'access-password.json');
+
+/** Null when the file exists but cannot be read, so a new password must not replace it. */
+function readAccess(dataDirectory: string): AccessPasswordFile | null {
+  let raw: Partial<AccessPasswordFile> | undefined;
+  try { raw = readStoredJson(accessPathOf(dataDirectory)) as Partial<AccessPasswordFile> | undefined; } catch { return null; }
+  if (raw === undefined) return { version: 1, generation: 0, hash: null, setAt: null };
+  if (raw?.version !== 1) return null;
+  const generation = Number.isInteger(raw.generation) && Number(raw.generation) >= 0 ? Number(raw.generation) : 0;
+  const hash = typeof raw.hash === 'string' && /^[0-9a-f]{64}$/.test(raw.hash) ? raw.hash : null;
+  return { version: 1, generation, hash, setAt: hash && typeof raw.setAt === 'string' ? raw.setAt : null };
 }
 
 function writeAccess(dataDirectory: string, value: AccessPasswordFile): void {
   mkdirSync(join(dataDirectory, 'remote'), { recursive: true, mode: 0o700 });
-  const path = join(dataDirectory, 'remote', 'access-password.json');
+  const path = accessPathOf(dataDirectory);
   const temp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(temp, path);
@@ -174,7 +175,9 @@ export async function startHostController(options: HostControllerOptions): Promi
   let terminal: NodeTerminalHost | null = null;
   const bootGeneration = Date.now();
   const bootEpoch = bootGeneration;
-  const access = readAccess(directory);
+  const storedAccess = readAccess(directory);
+  if (!storedAccess) log(new StoredFileUnreadableError(accessPathOf(directory)).message);
+  const access = storedAccess ?? { version: 1 as const, generation: 0, hash: null, setAt: null };
   const remotePicks: import('../host/remote-channels/files').RemotePicks = new Map();
   type DoorEpoch = {
     doorInstanceId: string;
@@ -1030,6 +1033,7 @@ export async function startHostController(options: HostControllerOptions): Promi
       return { saved: true as const, applied, needsRestart };
     },
     createAccessPassword: async () => {
+      if (!storedAccess) throw new StoredFileUnreadableError(accessPathOf(directory));
       const password = newAccessPassword();
       const next: AccessPasswordFile = { version: 1, generation: access.generation + 1, hash: accessPasswordHash(password), setAt: new Date().toISOString() };
       writeAccess(directory, next);

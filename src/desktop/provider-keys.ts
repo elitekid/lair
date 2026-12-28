@@ -1,9 +1,10 @@
 // Provider account key storage for the main process only.
 // Store only base64 safeStorage ciphertext in <data directory>/provider-keys.json. Keep keys out of errors.
 import { safeStorage } from './secure-storage'; // Avoid waiting for GNOME Keyring on the main thread.
-import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { t } from '../shared/i18n/desktop-system';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 
 const FILE = 'provider-keys.json';
 const ACCOUNT_ID = /^acc_[0-9a-f]{16}$/;
@@ -38,18 +39,16 @@ export class ProviderKeyStore {
   private readonly path: string;
   constructor(dataDirectory: string) { this.path = join(dataDirectory, FILE); }
 
+  /** Throws when the file exists but cannot be read, so no caller writes a partial list over it. */
   private readSealed(): Record<string, string> {
-    if (!existsSync(this.path)) return {};
-    try {
-      if (lstatSync(this.path).isSymbolicLink()) return {};
-      const raw = JSON.parse(readFileSync(this.path, 'utf8')) as { version?: unknown; keys?: unknown };
-      if (raw.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) return {};
-      const keys: Record<string, string> = {};
-      for (const [id, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
-        if (validAccountId(id) && typeof sealed === 'string') keys[id] = sealed;
-      }
-      return keys;
-    } catch { return {}; }
+    const raw = readStoredJson(this.path) as { version?: unknown; keys?: unknown } | null | undefined;
+    if (raw === undefined || lstatSync(this.path).isSymbolicLink()) return {};
+    if (raw?.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) throw new StoredFileUnreadableError(this.path);
+    const keys: Record<string, string> = {};
+    for (const [id, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
+      if (validAccountId(id) && typeof sealed === 'string') keys[id] = sealed;
+    }
+    return keys;
   }
 
   private writeSealed(keys: Record<string, string>): void {
@@ -69,7 +68,9 @@ export class ProviderKeyStore {
   plain(): Record<string, string> {
     if (!providerKeyStatus().available) return {};
     const out: Record<string, string> = {};
-    for (const [id, sealed] of Object.entries(this.readSealed())) {
+    let saved: Record<string, string>;
+    try { saved = this.readSealed(); } catch { return out; }
+    for (const [id, sealed] of Object.entries(saved)) {
       try { out[id] = safeStorage.decryptString(Buffer.from(sealed, 'base64')); } catch { /* Treat as missing. */ }
     }
     return out;

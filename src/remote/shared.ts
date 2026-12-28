@@ -1285,7 +1285,7 @@ export type RemoteCloudflareCode =
   // Creation
   | 'create-failed' | 'route-failed'
   // Token mode
-  | 'token-invalid' | 'token-storage-unavailable' | 'token-locked'
+  | 'token-invalid' | 'token-storage-unavailable' | 'token-locked' | 'state-unreadable'
   // Execution and reachability
   | 'edge-down' | 'door-off' | 'public-unreachable' | 'public-protected'
   // Removal

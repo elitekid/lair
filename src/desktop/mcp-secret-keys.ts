@@ -3,6 +3,7 @@ import { logLine } from '../backend/app-log';
 import { t } from '../shared/i18n/desktop';
 import { t as systemText } from '../shared/i18n/desktop-system';
 import type { IpcRegister } from './ipc-register';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { McpSecretStore, mcpSecretStatus, screenMcpSecretKey, type McpSecretStatus } from './mcp-secrets';
 
 // main.ts supplies backend process and guest mode state through dependencies.
@@ -67,7 +68,7 @@ export function createMcpSecretKeys(deps: McpSecretKeysDependencies) {
       if (result.failed.length || result.error) { ok = false; reason = result.error ?? systemText('desktopSystem.secrets.someFailed'); }
     } catch (error) {
       ok = false;
-      reason = systemText('desktopSystem.secrets.saveFailed');
+      reason = error instanceof StoredFileUnreadableError ? error.message : systemText('desktopSystem.secrets.saveFailed');
       logLine('main', `MCP 비밀 저장에 실패했어 · ${error instanceof Error ? error.message : String(error)}`);
     }
     sendMcpSecrets();

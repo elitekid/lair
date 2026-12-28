@@ -17,6 +17,7 @@ import {
 import type { RemoteCloudflareCode, RemoteCloudflareMode } from '../../remote/shared';
 import { safeStorage } from '../secure-storage';
 import { cloudflareDirOf, cloudflareHomeOf, netFetch, runCloudflared, type HttpFetch } from './cloudflared-bin';
+import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
 
 export interface Outcome { ok: boolean; code: RemoteCloudflareCode | null }
 
@@ -129,6 +130,8 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
 
   const lifetime = new AbortController();
   let state: CloudflareState = emptyCloudflareState();
+  /** state.json exists but could not be read. Refuse every change so the tunnel record and token are not replaced. */
+  let unreadable = false;
   let certState: 'none' | 'ok' | 'invalid' = 'none';
   let tokenSaved = false;
   let loginCode: RemoteCloudflareCode | null = null;
@@ -177,6 +180,7 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
 
   /** Update memory only after writing successfully. Return false on failure. */
   async function saveState(next: CloudflareState): Promise<boolean> {
+    if (unreadable) return false;
     let saved = false;
     writing = writing.then(async () => {
       try {
@@ -256,6 +260,7 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
 
   async function exclusive(what: string, fn: () => Promise<Outcome>): Promise<Outcome> {
     if (working || login || closed) return fail('busy');
+    if (unreadable) return fail('state-unreadable');
     working = true;
     let outcome: Outcome;
     try { outcome = await fn(); } catch { outcome = fail('failed'); } finally { working = false; }
@@ -334,6 +339,7 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
     if (closed) return fail('busy');
     if (login) return { ok: true, code: 'login-running' };
     if (working) return fail('busy');
+    if (unreadable) return fail('state-unreadable');
     if (state.mode === 'token') return fail('failed');
     working = true;
     starting = true;
@@ -672,7 +678,15 @@ export function createCloudflareAccount(options: CloudflareAccountOptions): Clou
   return {
     async init() {
       try { await ensureDirs(); } catch { /* Use empty state if directory creation fails. */ }
-      try { state = readCloudflareState(JSON.parse(await readFile(statePath, 'utf8'))); } catch { state = emptyCloudflareState(); }
+      try {
+        const stored = readStoredJson(statePath) as { version?: unknown } | null | undefined;
+        if (stored !== undefined && stored?.version !== 1) throw new StoredFileUnreadableError(statePath);
+        state = readCloudflareState(stored);
+      } catch (error) {
+        unreadable = true;
+        state = emptyCloudflareState();
+        log(error instanceof Error ? error.message : String(error));
+      }
       tokenSaved = await exists(tokenPath);
       if (state.mode === 'token' && !tokenSaved) state = { ...state, mode: null, tunnelId: null, tunnelName: null, hostname: null, stage: 'none' };
       await refreshCert();
