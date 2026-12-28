@@ -1,18 +1,13 @@
 import { processes } from './process-native';
-import { signalCode } from './process-native-proc';
 
 /** groupLastSeen tracks the last observation of known members per group. With expandGroups, cleanup also terminates live processes in those groups (workers only). */
 interface RunTracker { rootPid: number; seen: Map<number, string>; groupLastSeen: Map<number, number>; expandGroups: boolean; timer: ReturnType<typeof setInterval> | undefined; reading: boolean }
 const trackers = new Map<string, RunTracker>();
-const TRACK_INTERVAL_MS = 500;
+let schedule: readonly number[] | undefined;
+function workerPlan() { return schedule ??= processes().workerPlan(); }
 /** Surviving descendants (PID to start time). Retry SIGKILL on every subsequent call while the same process is alive. */
 const lingering = new Map<number, string>();
-const LINGER_RETRY_MS = 2000;
 let lingerTimer: ReturnType<typeof setInterval> | undefined;
-const TERM_GRACE_MS = 1500;
-/** Parent requirement for a root whose identity the caller has already verified. */
-const ANY_PARENT = -1;
-const VERIFY_ATTEMPTS = 3;
 
 function psCommandError(args: string[]): Error {
   return new Error('Command failed: /bin/ps ' + args.join(' '));
@@ -36,8 +31,7 @@ function psReader(args: string[], maxBuffer: number, tracking: boolean) {
       function start() {
         if (queued === request) queued = undefined;
         try {
-          const budget = deadline - performance.now();
-          processes().readPsTable(args, Date.now() + budget, budget, maxBuffer, process.platform, tracking).then(bytes => {
+          processes().readReservedPs(args, deadline, performance.now(), Date.now(), maxBuffer, process.platform, tracking).then(bytes => {
             if (!bytes) reject(psCommandError(args));
             else resolve(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
           }, reject);
@@ -53,37 +47,45 @@ function psReader(args: string[], maxBuffer: number, tracking: boolean) {
 }
 
 /** macOS 26 hides other processes' environments. Use only ancestry, process groups and start times. */
-const TRACK_TIMEOUT_MS = 5_000;
 const trackingTable = psReader(['-ax', '-o', 'pid=,ppid=,pgid=,lstart='], 16 * 1024 * 1024, true);
 export const readDescendantTable = psReader(['-A', '-o', 'pid=,ppid=,pgid='], 8 * 1024 * 1024, false);
 
 function readProcessTable(): Promise<Buffer | undefined> {
-  return trackingTable(TRACK_TIMEOUT_MS).catch(() => undefined);
+  return trackingTable(workerPlan()[2]).catch(() => undefined);
 }
 
 /** After ps completes, evaluate the latest markers and group timestamps and apply changes in the same turn. */
-function observe(tracker: RunTracker, ps: Buffer, live: boolean, rootParent = process.pid): LiveSnapshot | undefined {
+function observe(tracker: RunTracker, ps: Buffer, live: boolean, verified = false): LiveSnapshot | undefined {
   const api = processes();
   const sampledAt = Date.now();
-  const seen = [...tracker.seen.keys()];
-  const history = live ? tracker.groupLastSeen : undefined;
   let plan: Float64Array;
   try {
-    plan = api.observeTable(ps, seen, [...tracker.seen.values()], history ? [...history.keys()] : [],
-      history ? [...history.values()] : [], tracker.rootPid, rootParent, process.pid, sampledAt, tracker.expandGroups, live);
+    const history = live ? tracker.groupLastSeen : undefined;
+    plan = verified ? api.adoptRun(ps, tracker.rootPid, process.pid, [])
+      : api.observeTable(ps, [...tracker.seen.keys()], [...tracker.seen.values()], history ? [...history.keys()] : [],
+        history ? [...history.values()] : [], tracker.rootPid, process.pid, process.pid, sampledAt, tracker.expandGroups, live);
   } catch {
     return undefined;
   }
   if (!plan.length) return undefined;
+  let dates: number[] | undefined;
+  let markers: Map<number, string> | undefined;
+  if (live && tracker.expandGroups) {
+    for (let at = 1; at < plan.length; at += 5) {
+      if (plan[at + 2] === -1 || plan[at + 4] === -1) continue;
+      const marker = ps.toString('utf8', plan[at + 2], plan[at + 3]);
+      (markers ??= new Map()).set(at, marker);
+      (dates ??= []).push(Date.parse(marker));
+    }
+    if (dates && api.screenOrphans(plan, dates) !== dates.length) return undefined;
+  }
   const pids: number[] = [];
   for (let at = 1; at < plan.length; at += 5) {
     const pid = plan[at];
+    if (pid === 0) continue;
     const group = plan[at + 1];
-    const limit = plan[at + 4];
     if (plan[at + 2] !== -1) {
-      const marker = ps.toString('utf8', plan[at + 2], plan[at + 3]);
-      if (limit !== -1 && !api.orphanStartedBy(Date.parse(marker), limit)) continue;
-      tracker.seen.set(pid, marker);
+      tracker.seen.set(pid, markers?.get(at) ?? ps.toString('utf8', plan[at + 2], plan[at + 3]));
     }
     if (group !== -1) tracker.groupLastSeen.set(group, sampledAt);
     if (live) pids.push(pid);
@@ -107,18 +109,20 @@ export function trackRun(runId: string, rootPid: number | undefined, expandGroup
  * second chance. Return false without tracking if it still cannot be confirmed.
  */
 export async function trackVerified(runId: string, rootPid: number, verify: () => Promise<boolean>): Promise<boolean> {
-  for (let attempt = 1; attempt <= VERIFY_ATTEMPTS; attempt++) {
+  const plan = workerPlan();
+  // Slots 3..5 specify the delay after each failed lookup.
+  for (let attempt = 0; ; attempt++) {
     const ps = await readProcessTable();
     if (ps && await verify()) {
       const tracker = createTracker(rootPid, false);
-      observe(tracker, ps, false, ANY_PARENT);
-      if (!tracker.seen.has(rootPid)) return false;
+      if (!observe(tracker, ps, false, true)) return false;
       startTracking(runId, tracker);
       return true;
     }
-    if (attempt < VERIFY_ATTEMPTS) await new Promise<void>(resolve => setTimeout(resolve, TERM_GRACE_MS));
+    const delay = plan[3 + attempt];
+    if (!delay) return false;
+    await new Promise<void>(resolve => setTimeout(resolve, delay));
   }
-  return false;
 }
 
 function createTracker(rootPid: number, expandGroups: boolean): RunTracker {
@@ -126,12 +130,13 @@ function createTracker(rootPid: number, expandGroups: boolean): RunTracker {
 }
 
 function startTracking(runId: string, tracker: RunTracker): void {
-  const api = processes();
+  const plan = workerPlan();
   function tick(periodic = false): void {
     if (tracker.reading) return;
     tracker.reading = true;
     try {
-      void trackingTable(TRACK_TIMEOUT_MS, api.psBatchTimers(periodic, trackers.size)).then(onTable, onFailure);
+      const batch = plan[20 + 3 * Number(periodic) + Math.min(trackers.size, 2)];
+      void trackingTable(plan[2], !!batch).then(onTable, onFailure);
     } catch (error) {
       untrackWorkerRun(runId);
       if (!periodic) throw error;
@@ -146,7 +151,7 @@ function startTracking(runId: string, tracker: RunTracker): void {
       observe(tracker, ps, false);
     } finally { tracker.reading = false; }
   }
-  tracker.timer = setInterval(tick, TRACK_INTERVAL_MS, true);
+  tracker.timer = setInterval(tick, plan[0], true);
   tracker.timer.unref?.();
   trackers.set(runId, tracker);
   tick();
@@ -171,20 +176,11 @@ function liveSnapshot(tracker: RunTracker, ps: Buffer | undefined): LiveSnapshot
  * Worker cleanup already ran terminateGroup. Reuse of the original PID as another run's group ID could terminate an unrelated group.
  * If the table is unreadable, root is absent or start time differs, signal individual PIDs only.
  */
-function signalRun(tracker: RunTracker, signal: 'SIGTERM' | 'SIGKILL', live: LiveSnapshot | undefined): void {
-  if (!live) return;
-  sendSignals(live.pids, signal, live.rootGroupSafe ? tracker.rootPid : undefined);
-}
-
-function sendSignals(pids: number[], signal: 'SIGTERM' | 'SIGKILL', group?: number): void {
+function signalRun(tracker: RunTracker, signal: number, live: LiveSnapshot | undefined): void {
+  if (!live || (!live.rootGroupSafe && !live.pids.length)) return;
   const api = processes();
-  const code = signal === 'SIGTERM' ? 15 : 9;
-  if (group !== undefined) {
-    try { api.signalRaw(signalCode(group, true, code)); } catch { /* Continue signaling individual processes. */ }
-  }
-  if (pids.length) {
-    try { api.signalRawBatch(Float64Array.from(pids), false, code); } catch { /* Check survivors on the next scan. */ }
-  }
+  try { api.signalRun(Float64Array.from(live.pids), tracker.rootPid, live.rootGroupSafe, signal); }
+  catch { /* Check survivors on the next scan. */ }
 }
 
 /**
@@ -199,12 +195,13 @@ export async function endRun(runId: string): Promise<number> {
 }
 
 async function endTracked(tracker: RunTracker, live: LiveSnapshot | undefined): Promise<number> {
-  signalRun(tracker, 'SIGTERM', live);
-  await new Promise<void>(resolve => setTimeout(resolve, TERM_GRACE_MS));
-  signalRun(tracker, 'SIGKILL', liveSnapshot(tracker, await readProcessTable()));
-  await new Promise<void>(resolve => setTimeout(resolve, 100));
-  const left = liveSnapshot(tracker, await readProcessTable())?.pids;
-  return left ? left.length : -1;
+  const plan = workerPlan();
+  for (let at = 6; at < 10; at += 2) {
+    signalRun(tracker, plan[at], live);
+    await new Promise<void>(resolve => setTimeout(resolve, plan[at + 1]));
+    live = liveSnapshot(tracker, await readProcessTable());
+  }
+  return live?.pids.length ?? -1;
 }
 
 function lingerActions(ps: Buffer | undefined, pending: Map<number, string>, retry: boolean): Float64Array {
@@ -224,7 +221,11 @@ async function killLingering(): Promise<void> {
     if (action < 0) lingering.delete(-action);
     else pids.push(action);
   }
-  sendSignals(pids, 'SIGKILL');
+  if (pids.length) {
+    const api = processes();
+    try { api.signalRun(Float64Array.from(pids), 0, false, workerPlan()[8]); }
+    catch { /* Retry on the next scan. */ }
+  }
   if (lingering.size === 0 && lingerTimer) { clearInterval(lingerTimer); lingerTimer = undefined; }
 }
 
@@ -239,14 +240,15 @@ export async function finishRun(runId: string): Promise<number> {
 
 async function finishTracked(runId: string, tracker: RunTracker, left: number): Promise<number> {
   if (trackers.get(runId) !== tracker) return left;
-  if (left !== 0) left = await endRun(runId);
-  if (left !== 0) {
+  const plan = workerPlan();
+  if (plan[10 + Number(left !== 0)] === 1) left = await endRun(runId);
+  if (plan[12 + Number(left !== 0)] === 2) {
     const ps = await readProcessTable();
     for (const pid of lingerActions(ps, tracker.seen, false)) {
       lingering.set(pid, tracker.seen.get(pid)!);
     }
     if (lingering.size > 0 && !lingerTimer) {
-      lingerTimer = setInterval(() => { void killLingering(); }, LINGER_RETRY_MS);
+      lingerTimer = setInterval(() => { void killLingering(); }, plan[1]);
       lingerTimer.unref?.();
     }
   }
@@ -275,8 +277,9 @@ export async function reapWorkerRun(key: string): Promise<number> {
   if (!tracker) return 0;
   const live = liveSnapshot(tracker, await readProcessTable());
   if (trackers.get(key) !== tracker) return 0;
-  if (live && live.pids.length === 0) { untrackWorkerRun(key); return 0; }
-  // Recheck after waiting for any other cleanup. Otherwise send TERM immediately using the latest table.
-  if (!live || lingering.size) return finishRun(key);
+  const snapshot = live ? (live.pids.length ? 2 : 1) : 0;
+  const action = workerPlan()[14 + snapshot + 3 * Number(lingering.size > 0)];
+  if (action === 2) { untrackWorkerRun(key); return 0; }
+  if (action === 1) return finishRun(key);
   return finishTracked(key, tracker, await endTracked(tracker, live));
 }

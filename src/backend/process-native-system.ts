@@ -2,11 +2,24 @@ export type ResourceKind = 'starts' | 'state';
 
 /** Native system resource functions for ps, disk, memory, GPU and cleanup. */
 export interface SystemNative {
+  resourceMounts(targets: readonly string[], fields: readonly string[]): string[];
+  resourceModels(urls: readonly string[], names: readonly string[], unload: boolean, requested: string): number[];
+  resourcePolicy(): number[];
+  resourceAbsent(rows: Float64Array, roots: Float64Array): number[];
+  resourceLeftovers(rows: Float64Array, dates: Float64Array, roots: Float64Array, owners: Float64Array,
+    live: Float64Array, own: number, cleanup: boolean, summary: boolean): number[];
+  cleanupFree(states: readonly string[]): number[];
+  cleanupResults(codes: Float64Array, verify: boolean): number[];
+  resourceRootStats(rows: Float64Array, extra: Float64Array, ids: Float64Array): Promise<Uint8Array>;
+  resourceDetail(rows: Float64Array, extra: Float64Array, dates: Float64Array, text: string, platform: string,
+    ids: Float64Array, recorded: readonly string[], owners: Float64Array, tasks: readonly string[], app: Float64Array,
+    roots: Float64Array, ticks: readonly string[], nvidia: Float64Array, models: Float64Array, inspect: boolean): Uint8Array;
+  resourceTotals(projected: Float64Array, stats: Float64Array, tasks: readonly string[], inspect: boolean): Uint8Array;
   readLinuxStatColumns(pids: Float64Array, roots: Float64Array, previous: Float64Array): Promise<Uint8Array>;
   readLinuxOwnerStartId(path: string): Promise<string | null>;
   readLinuxMounts(labels: readonly string[]): Promise<Uint8Array | null>;
   readAmdGroupColumns(dirs: readonly string[], groups: Float64Array, initial: Float64Array): Promise<Uint8Array>;
-  readAmdSample(root: string, dirs: readonly string[], now: number, cache: Float64Array, fields: readonly string[]): Promise<Uint8Array>;
+  readAmdSample(root: string, procRoot: string, pids: readonly string[], now: number, cache: Float64Array, fields: readonly string[]): Promise<Uint8Array>;
   /** See hit_sample in index.pruv for io fields. Zero means a command is required. On a hit write eight summary numbers at the start of io and return 8. */
   cachedWindowsSample(io: Float64Array): number;
   cachedSystemSample(io: Float64Array): number;
@@ -20,6 +33,8 @@ export interface SystemNative {
   readNvidiaAppColumns(args: readonly string[], timeout: number, cap: number): Promise<Uint8Array | null>;
   readProcessColumns(file: string, args: readonly string[], timeout: number, cap: number, windows: boolean): Promise<Uint8Array | null>;
   readDetailProcessColumns(file: string, args: readonly string[], timeout: number, cap: number, windows: boolean): Promise<Uint8Array | null>;
+  gpuLayout(keys: readonly string[], values: Float64Array, previous: readonly string[], prior: Float64Array,
+    platform: string, oldPlatform: string, known: string, tag: string): Float64Array;
   gpuSlots(count: number, candidates: number): number;
   gpuSlotGroups(groups: Float64Array, requested: Float64Array): number[];
   gpuOrder(keys: readonly string[]): number[];
@@ -68,11 +83,13 @@ export function systemReaders(api: SystemNative) {
 
 /** Export names used to verify module composition. */
 export const SYSTEM_NATIVE: readonly (keyof SystemNative)[] = [
+  'resourceMounts', 'resourceModels', 'resourcePolicy', 'resourceAbsent', 'resourceLeftovers', 'cleanupFree', 'cleanupResults',
+  'resourceRootStats', 'resourceDetail', 'resourceTotals',
   'readLinuxStatColumns', 'readLinuxOwnerStartId', 'readLinuxMounts', 'readAmdSample', 'readAmdGroupColumns', 'collectPcSample',
   'cachedWindowsSample', 'cachedSystemSample',
   'discoverMacVolumes', 'discoverWindowsVolumes', 'readMacOwnerStartId', 'readAppleGpuSample',
   'readNvidiaAppColumns', 'readProcessColumns', 'readDetailProcessColumns',
-  'gpuSlots', 'gpuSlotGroups', 'gpuOrder', 'workerTitles', 'ollamaServers',
+  'gpuLayout', 'gpuSlots', 'gpuSlotGroups', 'gpuOrder', 'workerTitles', 'ollamaServers',
   'resourceCommand', 'readProcessOutput', 'parseProcessRows', 'parseNvidiaAppColumns', 'rootRowIndices',
   'normalizeStart', 'psStart', 'windowsStartMatches', 'summarySampleRows', 'collectSystemSample', 'resourceSample',
   'diskVolumes', 'delegationSlotPlan',

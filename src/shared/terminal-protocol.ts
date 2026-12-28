@@ -2,7 +2,32 @@
 // Creation, closure, status and listing go through the main process. The helper's per-terminal screen model continuously receives output.
 // Viewers attach for a snapshot and subsequent stream. Host windows connect directly and remote devices use viewer ID v through the gateway.
 
-import type { CleanupResult } from '../terminal/cleanup';
+/** Track PTY and descendant PIDs separately from PGIDs. Only ESRCH from a group probe confirms the group is gone. */
+export interface CleanupTarget {
+  kind: 'process' | 'group';
+  role: 'pty' | 'descendant' | 'group';
+  /** PID for a process or PGID for a group */
+  id: number;
+  /** gone means the probe returned ESRCH. unconfirmed means the target was alive or the probe was blocked. */
+  status: 'gone' | 'unconfirmed';
+  reason?: string;
+  /** Start marker for an unconfirmed process, if available */
+  startId?: string;
+}
+
+export interface CleanupResult {
+  /** True only when all targets are gone and descendant lookup was complete. Preserve unconfirmed results. */
+  confirmed: boolean;
+  /** Descendant lookup may be complete, incomplete (failure or limit exceeded) or not-queried (Windows). */
+  descendants: 'complete' | 'incomplete' | 'not-queried';
+  targets: CleanupTarget[];
+  /** Reasons in Korean, empty when confirmed */
+  reasons: string[];
+  /** Cleanup start time for display */
+  at: string;
+  /** Total elapsed time on a monotonic clock */
+  elapsedMs: number;
+}
 
 /** Main process to helper. */
 export type TerminalHostCommand =

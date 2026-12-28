@@ -510,6 +510,14 @@ fn generate(module: &str) {
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
         command.args(["--napi-state", "State"]);
+    } else if module == "processes" {
+        // Resource grouping uses functions of index.pruv, so it is appended to the same module.
+        println!("cargo:rerun-if-changed=resources.pruv");
+        let input = output.with_file_name("processes.pruv");
+        std::fs::copy("rating.pruv", output.with_file_name("rating.pruv")).unwrap();
+        let sources = ["index.pruv", "resources.pruv"].map(|name| std::fs::read_to_string(name).unwrap());
+        std::fs::write(&input, sources.join("\n")).unwrap();
+        command.arg(input);
     } else {
         command.arg("index.pruv");
     }
@@ -551,6 +559,9 @@ fn generate(module: &str) {
             ("run", "--napi-external-string"),
         ] {
             println!("cargo:rerun-if-changed={name}.pruv");
+            if name == "tree" {
+                println!("cargo:rerun-if-changed=terminal.pruv");
+            }
             let status = pruvc()
                 .arg(format!("{name}.pruv"))
                 .args(["--emit", "napi", option, "-o"])

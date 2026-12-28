@@ -1,0 +1,438 @@
+// Rows stay in attachment order. Header: pending model units, paused, holding,
+// buffered units, ended, closing, cols, rows, owner offset. Outputs at 9..15:
+// flush, resize offset, new owner offset (-2 unchanged), sync/screen, ACK clock,
+// hold delay or -1 to release, stalled. A viewer row holds kind, visible,
+// shown, wanted cols/rows, input and attach times, unacked and snapshot units,
+// stale, syncing, resync, held units, overflow, delivery and size notification.
+fn may_write(live: bool, remote: bool, attached: bool) -> bool
+  ensures result ==> live && (!remote || attached)
+  ensures live && (!remote || attached) ==> result
+{
+  return live && (!remote || attached);
+}
+
+fn can_hold(window: bool, visible: bool, shown: bool) -> bool
+  ensures result ==> window && visible && shown
+  ensures window && visible && shown ==> result
+{
+  return window && visible && shown;
+}
+
+fn dimensions(cols: i64, rows: i64) -> bool
+  ensures result ==> 2 <= cols && cols <= 1000 && 1 <= rows && rows <= 500
+  ensures 2 <= cols && cols <= 1000 && 1 <= rows && rows <= 500 ==> result
+{
+  return 2 <= cols && cols <= 1000 && 1 <= rows && rows <= 500;
+}
+
+// Decode once before the first write. 0 reject, 1 write, 2 also stamp,
+// 3 also reselect. The write can throw, so stamping must follow it.
+pub fn input_plan() -> [f64] ! alloc
+  ensures len(result) == 39
+{
+  let mut out: [f64] = alloc(39,0.0);
+  for i in 0..24
+    invariant len(out) == 39
+  {
+    let kind: i64 = i%6;
+    if !may_write(i < 12,i%12 >= 6,kind != 0) { continue; }
+    if kind == 0 || kind == 3 { out[i] = 1.0; }
+    else if kind == 1 || kind == 5 { out[i] = 2.0; }
+    else { out[i] = 3.0; }
+  }
+  out[24] = 65536.0;
+  out[25] = 5.0;
+  out[26] = 100.0;
+  out[27] = 5000.0;
+  out[28] = 64.0;
+  out[29] = 16384.0;
+  out[30] = 5.0;
+  // Listing and live status by ended and closing bits. Omit closing PTYs.
+  for i in 0..4
+    invariant len(out) == 39
+  {
+    if listed(i%2 == 1,i >= 2,false) { out[31+i] = f64(i+1); }
+    if listed(i%2 == 1,i >= 2,true) { out[35+i] = f64(i+1); }
+  }
+  return move out;
+}
+
+fn host(r: [f64], p: i64) -> bool
+  requires 0 <= p && p <= len(r)-16
+  ensures result ==> r[p] == 0.0 && r[p+1] == 1.0 && r[p+2] == 1.0
+  ensures r[p] == 0.0 && r[p+1] == 1.0 && r[p+2] == 1.0 ==> result
+{
+  return can_hold(r[p] == 0.0,r[p+1] == 1.0,r[p+2] == 1.0);
+}
+
+fn lag(r: [f64], p: i64) -> f64
+  requires 0 <= p && p <= len(r)-16
+{
+  return if r[p+10] == 1.0 { r[p+12] } else { r[p+7]-r[p+8] };
+}
+
+fn owner(r: [f64]) -> i64 {
+  let mut best: i64 = -1;
+  for i in 1..(len(r)/16) {
+    let p: i64 = i*16;
+    if p < 16 || p > len(r)-16 { break; }
+    if r[p] == 0.0 {
+      if host(r,p) { return p; }
+      continue;
+    }
+    if r[p] == 2.0 && r[p+3] == 0.0 { continue; }
+    if best >= 16 && best <= len(r)-16 {
+      if r[p+5] != r[best+5] {
+        if r[p+5] > r[best+5] { best = p; }
+        continue;
+      }
+      if r[p+1] != r[best+1] {
+        if r[p+1] > r[best+1] { best = p; }
+        continue;
+      }
+      if r[p+6] <= r[best+6] { continue; }
+    }
+    best = p;
+  }
+  return best;
+}
+
+// Delivery codes: send, buffer, discard buffered data, schedule a snapshot.
+fn interrupt(inout r: [f64], p: i64) -> ()
+  requires 0 <= p && p <= len(r)-16
+{
+  if r[p+10] == 1.0 {
+    r[p+13] = 1.0;
+    r[p+12] = 0.0;
+    r[p+14] = 3.0;
+  } else {
+    r[p+9] = 1.0;
+    if r[p+7] < 32768.0 { r[p+14] = 4.0; }
+  }
+}
+
+fn over_cap(inout r: [f64], p: i64) -> ()
+  requires 16 <= p && p <= len(r)-16
+{
+  let cap: f64 = if r[p] == 0.0 { 1048576.0 } else { 262144.0 };
+  if lag(r,p) <= cap { return; }
+  if !host(r,p) { interrupt(inout r,p); }
+  else if r[2] == 0.0 && r[4] == 0.0 && r[5] == 0.0 {
+    r[2] = 1.0;
+    r[13] = f64(p);
+    r[14] = 5000.0;
+  }
+}
+
+fn recheck(inout r: [f64]) -> ()
+  requires len(r) >= 16
+{
+  if r[2] == 0.0 { return; }
+  for i in 1..(len(r)/16) {
+    let p: i64 = i*16;
+    if p < 16 || p > len(r)-16 { break; }
+    if host(r,p) && r[p+9] == 0.0 && lag(r,p) > 262144.0 { return; }
+  }
+  r[2] = 0.0;
+  r[14] = -1.0;
+}
+
+fn flush(inout r: [f64], resize: bool) -> ()
+  requires len(r) >= 16
+{
+  let size: f64 = r[3];
+  r[9] = 1.0;
+  if size > 0.0 {
+    r[0] = r[0]+size;
+    if r[4] == 0.0 && r[0] > 4194304.0 { r[1] = 1.0; }
+  }
+  for i in 1..(len(r)/16) {
+    let p: i64 = i*16;
+    if p < 16 || p > len(r)-16 { break; }
+    r[p+14] = 0.0;
+    r[p+15] = 0.0;
+    if r[p+10] == 1.0 {
+      if size > 0.0 && r[p+13] == 0.0 {
+        r[p+12] = r[p+12]+size;
+        r[p+14] = 2.0;
+        over_cap(inout r,p);
+      }
+      if resize { r[p+11] = 1.0; }
+    } else if r[p+9] == 0.0 {
+      if size > 0.0 {
+        r[p+7] = r[p+7]+size;
+        r[p+14] = 1.0;
+        over_cap(inout r,p);
+      }
+      if resize && r[p+9] == 0.0 { r[p+15] = 1.0; }
+    }
+  }
+}
+
+// Event 0 flush, 1 ACK, 2 stall, 3 snapshot, 4 owner, 5 resize,
+// 6 recheck, 7 owner then recheck, 8 recheck then owner, 9 delayed sync,
+// 10 model consumption. A size change plans the preceding flush in this call.
+pub fn event(inout r: [f64], kind: i64, p: i64, x: f64, y: f64) -> () {
+  if len(r) < 16 { return; }
+  r[9] = 0.0;
+  r[10] = -1.0;
+  r[11] = -2.0;
+  r[12] = 0.0;
+  r[13] = 0.0;
+  r[14] = 0.0;
+  r[15] = 0.0;
+  if kind == 0 { flush(inout r,false); return; }
+  if kind == 10 {
+    let left: f64 = r[0]-x;
+    r[0] = if left < 0.0 { 0.0 } else { left };
+    if r[0] < 1048576.0 { r[1] = 0.0; }
+    return;
+  }
+  if kind == 2 {
+    if x < 5000.0 { r[14] = 5000.0-x; return; }
+    for i in 1..(len(r)/16) {
+      let at: i64 = i*16;
+      if at < 16 || at > len(r)-16 { break; }
+      r[at+14] = 0.0;
+      if host(r,at) && r[at+9] == 0.0 && lag(r,at) > 262144.0 { interrupt(inout r,at); }
+    }
+    r[15] = 1.0;
+    r[2] = 0.0;
+    r[14] = -1.0;
+    return;
+  }
+  if kind == 6 { recheck(inout r); return; }
+  if kind == 8 { recheck(inout r); }
+  if kind == 1 || kind == 3 || kind == 5 || kind == 9 {
+    if p < 16 || p > len(r)-16 { return; }
+    if kind == 1 || kind == 9 {
+      if kind == 1 {
+        if !f64_is_finite(x) || x <= 0.0 { return; }
+        let snapshot: f64 = r[p+8]-x;
+        let total: f64 = r[p+7]-x;
+        r[p+8] = if snapshot < 0.0 { 0.0 } else { snapshot };
+        r[p+7] = if total < 0.0 { 0.0 } else { total };
+        if r[2] == 1.0 && host(r,p) {
+          r[13] = 1.0;
+          recheck(inout r);
+        }
+      }
+      if r[p+9] == 1.0 && r[p+10] == 0.0 && r[p+7] < 32768.0 { r[12] = 1.0; }
+      return;
+    }
+    if kind == 3 {
+      r[p+10] = 0.0;
+      r[p+14] = 0.0;
+      if r[p+11] == 1.0 { r[12] = 1.0; return; }
+      r[p+7] = x;
+      r[p+8] = x;
+      r[p+12] = 0.0;
+      if r[p+13] == 1.0 {
+        r[p+13] = 0.0;
+        r[12] = 2.0;
+        interrupt(inout r,p);
+      } else {
+        r[12] = 3.0;
+        r[p+7] = x+y;
+        over_cap(inout r,p);
+      }
+      recheck(inout r);
+      return;
+    }
+    if !(x >= 2.0 && x <= 1000.0 && y >= 1.0 && y <= 500.0) { return; }
+    if f64(i64(x)) != x || f64(i64(y)) != y || !dimensions(i64(x),i64(y)) { return; }
+    r[p+3] = x;
+    r[p+4] = y;
+    if r[8] >= 0.0 && r[8] != f64(p) { return; }
+  }
+  let mut chosen: i64 = p;
+  if kind != 5 || r[8] < 0.0 {
+    chosen = owner(r);
+    r[11] = f64(chosen);
+  }
+  if chosen >= 16 && chosen <= len(r)-16 && r[chosen+3] > 0.0 && r[4] == 0.0 && r[5] == 0.0
+    && (r[chosen+3] != r[6] || r[chosen+4] != r[7]) {
+    r[10] = f64(chosen);
+    flush(inout r,true);
+  }
+  if kind == 7 { recheck(inout r); }
+}
+
+// Incomplete OSC still matches the two-unit ESC ] alternative. A partial CSI does not.
+fn escape_end(s: [u16], at: i64) -> i64
+  requires 0 <= at && at < len(s)
+{
+  if at+1 >= len(s) { return at; }
+  let kind: i64 = i64(s[at+1]);
+  if kind == 91 {
+    let mut intermediate: bool = false;
+    for i in (at+2)..len(s) {
+      let c: i64 = i64(s[i]);
+      if !intermediate && c >= 48 && c <= 63 { continue; }
+      if c >= 32 && c <= 47 { intermediate = true; continue; }
+      if c >= 64 && c <= 126 { return i+1; }
+      break;
+    }
+  } else if kind == 93 {
+    for i in (at+2)..len(s) {
+      if s[i] == 7 { return i+1; }
+      if s[i] == 27 {
+        if i+1 < len(s) && s[i+1] == 92 { return i+2; }
+        break;
+      }
+    }
+  }
+  if (kind >= 64 && kind <= 90) || (kind >= 92 && kind <= 95) { return at+2; }
+  return at;
+}
+
+fn lower(c: i64) -> i64 {
+  return if c >= 65 && c <= 90 { c+32 } else { c };
+}
+
+fn prefix_end(s: [u16], at: i64, word: str) -> i64 {
+  if at < 0 || at > len(s)-len(word) { return -1; }
+  for i in 0..len(word) {
+    if lower(i64(s[at+i])) != i64(word[i]) { return -1; }
+  }
+  return at+len(word);
+}
+
+fn digits_end(s: [u16], at: i64, maximum: i64) -> i64 {
+  if at < 0 || at >= len(s) { return -1; }
+  let mut end: i64 = -1;
+  for i in at..len(s) {
+    if i-at >= maximum || s[i] < 48 || s[i] > 57 { break; }
+    end = i+1;
+  }
+  return end;
+}
+
+fn local_end(s: [u16], at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return -1; }
+  let name: i64 = prefix_end(s,at,"localhost");
+  if name >= 0 { return name; }
+  let mut ip: i64 = prefix_end(s,at,"127");
+  if ip >= 0 {
+    for i in 0..3 {
+      if ip < 0 || ip >= len(s) || s[ip] != 46 { ip = -1; break; }
+      ip = digits_end(s,ip+1,3);
+    }
+    if ip >= 0 { return ip; }
+  }
+  let loopback: i64 = prefix_end(s,at,"[::1]");
+  if loopback >= 0 { return loopback; }
+  let any: i64 = prefix_end(s,at,"0.0.0.0");
+  if any >= 0 { return any; }
+  let mut label: bool = false;
+  let mut found: i64 = -1;
+  for i in at..len(s) {
+    let c: i64 = lower(i64(s[i]));
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 { label = true; continue; }
+    if !label || c != 46 { break; }
+    let end: i64 = prefix_end(s,i+1,"localhost");
+    if end >= 0 { found = end; }
+    label = false;
+  }
+  return found;
+}
+
+fn path_stop(c: i64) -> bool
+  ensures result ==> (c == 34 || c == 39 || c == 60 || c == 62 || c == 41 || c == 93
+    || c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+    || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279)
+  ensures (c == 34 || c == 39 || c == 60 || c == 62 || c == 41 || c == 93
+    || c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+    || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279) ==> result
+{
+  return c == 34 || c == 39 || c == 60 || c == 62 || c == 41 || c == 93
+    || c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+    || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279;
+}
+
+fn tail_start(line: i64, size: i64) -> i64
+  requires 0 <= line && line <= size
+  ensures line <= result && result <= size && size-result <= 1000
+  ensures size-line <= 1000 ==> result == line
+  ensures size-line > 1000 ==> result == size-1000
+{
+  return if size-line > 1000 { size-1000 } else { line };
+}
+
+// First pair: unfinished line. Triples: match start, trimmed end, host
+// replacement offset (-1 for none). Clean units follow in a separate region.
+fn scan(s: [u16], inout out: [f64]) -> i64 {
+  if len(out) < 4096 || len(s) > 17384 { return 0; }
+  let mut cut: i64 = -1;
+  for i in 0..len(s) { if s[i] == 10 { cut = i; } }
+  if cut < -1 || cut >= len(s) { return 0; }
+  let start: i64 = tail_start(cut+1,len(s));
+  out[0] = f64(start);
+  out[1] = f64(len(s));
+  if cut <= 0 || cut >= len(s) { return 2; }
+  let mut next: i64 = 0;
+  let mut count: i64 = 2;
+  for i in 0..cut
+    invariant 2 <= count && count <= 4096
+  {
+    if i < next || lower(i64(s[i])) != 104 { continue; }
+    let mut at: i64 = prefix_end(s,i,"http://");
+    if at < 0 { at = prefix_end(s,i,"https://"); }
+    if at < 0 || at >= cut { continue; }
+    let mut end: i64 = local_end(s,at);
+    if end <= at || end > cut { continue; }
+    if end < cut && s[end] == 58 {
+      let port: i64 = digits_end(s,end+1,5);
+      if port > end && port <= cut { end = port; }
+    }
+    next = end;
+    if end < cut && s[end] == 47 {
+      for j in end..cut {
+        let c: i64 = i64(s[j]);
+        if path_stop(c) { break; }
+        next = j+1;
+        if c != 46 && c != 44 && c != 59 && c != 58 { end = j+1; }
+      }
+    }
+    if count+3 > 4096 || count+3 > len(out) { break; }
+    out[count] = f64(i);
+    out[count+1] = f64(end);
+    out[count+2] = if prefix_end(s,at,"0.0.0.0") >= 0 { f64(at) } else { -1.0 };
+    count = count+3;
+  }
+  return count;
+}
+
+pub fn urls(text: [u16], inout out: [f64]) -> i64 ! alloc {
+  if len(text) == 0 || len(text) > 17384 || len(out) < 4096+len(text) { return 0; }
+  let mut escaped: bool = false;
+  for i in 0..len(text) {
+    if text[i] == 27 { escaped = true; break; }
+  }
+  if !escaped { return scan(text,inout out); }
+  let mut skip: i64 = 0;
+  let mut used: i64 = 0;
+  let mut clean: [u16] = alloc(len(text),0);
+  for i in 0..len(text)
+    invariant 0 <= used && used <= i && len(clean) == len(text)
+  {
+    if i < skip { continue; }
+    if text[i] == 27 {
+      skip = escape_end(text,i);
+      if skip > i { continue; }
+    }
+    clean[used] = text[i];
+    out[4096+used] = f64(i64(text[i]));
+    used = used+1;
+  }
+  if used == len(text) { return scan(text,inout out); }
+  if used < 0 || used > len(clean) { return 0; }
+  return scan(subview(clean,0,used),inout out);
+}
+
+fn listed(ended: bool, closing: bool, live: bool) -> bool
+  ensures result ==> !closing && (!live || !ended)
+  ensures !closing && (!live || !ended) ==> result
+{
+  return !closing && (!live || !ended);
+}

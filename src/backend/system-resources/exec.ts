@@ -1,5 +1,6 @@
 // Serialize external resource monitoring commands in one queue with per-command time and output limits.
 import type { ResourceKind } from '../process-native-system';
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 
 /** Maximum command runtime before forced termination. */
@@ -65,7 +66,7 @@ export function cacheForOneSecond<T>(produce: () => Promise<T>): () => Promise<T
   /** Read completion time, undefined while pending. */
   let settledAt: number | undefined;
   return () => {
-    if (pending && (settledAt === undefined || Date.now() - settledAt < 1_000)) return pending;
+    if (pending && (settledAt === undefined || Date.now() - settledAt < resourcePolicy().sample)) return pending;
     settledAt = undefined;
     const next = produce();
     pending = next;

@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../shared/contracts';
+import { TERMINAL_NATIVE, type TerminalNative } from '../terminal/process-native';
 import { ACCOUNTS_NATIVE, type AccountsNative } from './process-native-accounts';
 import { DIAGNOSTICS_NATIVE, type DiagnosticsNative } from './process-native-diagnostics';
 import { FINDS_NATIVE, type FindsNative } from './process-native-finds';
@@ -20,7 +21,7 @@ export interface Processes {
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
+interface NativeProcesses extends Processes, TerminalNative, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
   InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -47,7 +48,7 @@ export function processes(): ProcessApi {
     const entries: (keyof NativeProcesses)[] = [
       'startAccountFlags',
       ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
-      ...LIMITS_NATIVE, ...PROC_NATIVE, ...REMOTE_NATIVE,
+      ...LIMITS_NATIVE, ...PROC_NATIVE, ...TERMINAL_NATIVE, ...REMOTE_NATIVE,
       ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length

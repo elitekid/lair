@@ -3,14 +3,11 @@
 // Read free and total space with lightweight statfs calls each time.
 import type { StatsFs } from 'node:fs';
 import { readdir, readlink, stat, statfs } from 'node:fs/promises';
-import { basename } from 'node:path';
 import type { DiskVolume } from '../../shared/requests/system-resources';
+import { resourcePolicy } from './hardware';
 import { processes } from '../process-native';
 import { systemPowerShellPath } from '../windows-system';
 import { COMMAND_OUTPUT_MAX, COMMAND_TIMEOUT_MS, enqueue, POWERSHELL_TIMEOUT_MS, ResourceColumns } from './exec';
-
-/** Discovery cache lifetime bounds the delay for detecting attached or removed disks. */
-const LIST_TTL_MS = 60_000;
 
 /** dev records the device number at discovery. Unmounting redirects the path to its parent volume with a different number. */
 interface DiskEntry { name: string; path: string; dev?: number }
@@ -21,6 +18,10 @@ let pending: Promise<DiskEntry[]> | undefined;
 /** On macOS show only the data volume and confirmed physical external volumes. */
 async function discoverMac(): Promise<DiskEntry[] | null> {
   const output = await enqueue(() => processes().discoverMacVolumes(COMMAND_TIMEOUT_MS, COMMAND_OUTPUT_MAX));
+  return volumePairs(output);
+}
+
+function volumePairs(output: string | null): DiskEntry[] | null {
   if (output === null) return null;
   const list: DiskEntry[] = [];
   for (let i = 0; i < output.length;) {
@@ -28,7 +29,7 @@ async function discoverMac(): Promise<DiskEntry[] | null> {
     const next = output.indexOf('\0', end + 1);
     if (end < 0 || next < 0) return null;
     const path = output.slice(i, end);
-    list.push({ path, name: output.slice(end + 1, next) || basename(path) });
+    list.push({ path, name: output.slice(end + 1, next) });
     i = next + 1;
   }
   return list;
@@ -41,22 +42,11 @@ async function discoverWindows(): Promise<DiskEntry[] | null> {
     + "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3' | Where-Object { $v -notcontains $_.DeviceID.TrimEnd(':') } | ForEach-Object { $_.DeviceID + ';' + $_.VolumeName }";
   const output = await enqueue(() => processes().discoverWindowsVolumes(systemPowerShellPath(),
     ['-NoProfile', '-NonInteractive', '-Command', script], POWERSHELL_TIMEOUT_MS, COMMAND_OUTPUT_MAX));
-  if (output === null) return null;
-  const list: DiskEntry[] = [];
-  for (let i = 0; i < output.length;) {
-    const drive = output.slice(i, i + 2);
-    const next = output.indexOf('\0', i + 3);
-    if (next < 0) return null;
-    const label = output.slice(i + 3, next);
-    i = next + 1;
-    list.push({ name: label ? `${label} (${drive})` : drive, path: `${drive}\\` });
-  }
-  return list;
+  return volumePairs(output);
 }
 
 /** Linux includes real filesystems on /dev/ devices in /proc/self/mounts. Keep only the first mount per device across bind mounts and subvolumes. Prefer filesystem labels over mount paths. */
 async function discoverLinux(): Promise<DiskEntry[] | null> {
-  const labels = new Map<string, string>();
   const names = await readdir('/dev/disk/by-label').catch(() => [] as string[]);
   // Read label links alongside the mount table to avoid repeated thread pool waits on sequential round trips.
   const [data, targets] = await Promise.all([
@@ -65,14 +55,10 @@ async function discoverLinux(): Promise<DiskEntry[] | null> {
   ]);
   if (!data) return null;
   const rows = new ResourceColumns(data);
-  for (let i = 0; i < names.length; i++) {
-    if (targets[i]) labels.set(basename(targets[i]), rows.field(i));
-  }
+  const fields = Array.from({ length: rows.extra.length }, (_, i) => rows.field(i));
+  const pairs = processes().resourceMounts(targets, fields);
   const list: DiskEntry[] = [];
-  for (let i = names.length; i < rows.extra.length; i += 2) {
-    const mount = rows.field(i + 1);
-    list.push({ name: labels.get(basename(rows.field(i))) ?? mount, path: mount });
-  }
+  for (let i = 0; i < pairs.length; i += 2) list.push({ path: pairs[i], name: pairs[i + 1] });
   return list;
 }
 
@@ -137,7 +123,7 @@ async function readVolume(entry: DiskEntry): Promise<StatsFs | null> {
 /** Name, free bytes and total bytes per attached local disk. Omit unreadable disks. */
 export async function readDisks(): Promise<DiskVolume[]> {
   // Await only initial discovery. Refresh expired lists in the background while verifying devices at known paths.
-  if (cached && Date.now() - cached.at >= LIST_TTL_MS) void refreshList();
+  if (cached && Date.now() - cached.at >= resourcePolicy().disks) void refreshList();
   const list = cached?.list ?? await refreshList();
   if (!list.length) return [];
   const volumes = await Promise.all(list.map(readVolume));

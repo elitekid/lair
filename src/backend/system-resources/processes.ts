@@ -17,7 +17,7 @@ export interface ProcessRow {
   start: number | null;
   /** Raw ps lstart with whitespace collapsed for PID identity checks. Empty string on Windows. */
   startText: string;
-  /** Linux /proc stat start ticks matching process-tree.ts captureStartId. Present only on rows with stat after applyLinuxCpu. */
+  /** Linux /proc stat start ticks matching process-tree.ts captureStartId. Present only on rows with stat after linuxStats. */
   startId?: string;
 }
 
@@ -109,36 +109,24 @@ export function parseWindowsProcesses(output: string): ProcessRow[] {
   return parsedTable(output, true);
 }
 
-// PID, start ticks, CPU, exit flag, baseline ticks and time. The first query has no previous table.
 const emptyStats = new Float64Array(0);
 let previousStats: Float64Array = emptyStats;
 
-/** Root checks preserve history. Only the final query replaces the full table including roots. */
-export async function applyLinuxCpu(
-  byPid: ReadonlyMap<number, ProcessRow | undefined>, pids: number[], gone: Set<number>, roots?: Float64Array,
-): Promise<Float64Array> {
-  const columns = pids.length || roots?.length
-    ? numericRows(await processes().readLinuxStatColumns(
-      Float64Array.from(pids), roots ?? emptyStats, roots ? previousStats : emptyStats,
-    ))
+/** Read start ticks before grouping and keep the previous full baseline until the second read. */
+export async function linuxRoots(table: ProcessColumns, ids: Float64Array): Promise<Float64Array> {
+  return numericRows(await processes().resourceRootStats(table.rows, table.extra, ids));
+}
+
+export async function linuxStats(pids: Float64Array, roots: Float64Array): Promise<Float64Array> {
+  previousStats = pids.length || roots.length
+    ? numericRows(await processes().readLinuxStatColumns(pids, roots, previousStats))
     : emptyStats;
-  for (let i = 0; i < columns.length; i += 6) {
-    const pid = columns[i];
-    const row = byPid.get(pid);
-    if (!row) continue;
-    const start = columns[i + 1];
-    if (start >= 0 && row.startId === undefined) row.startId = String(start);
-    const cpu = columns[i + 2];
-    row.cpu = cpu >= 0 ? cpu : null;
-    if (columns[i + 3]) gone.add(pid);
-  }
-  if (roots) previousStats = columns;
-  return columns;
+  return previousStats;
 }
 
 /**
  * Compare a recorded captureStartId with this row. Return null if the table alone is insufficient, without launching more processes.
- * Compare macOS ps lstart (null for unreadable locales with LC_ALL=C), Linux stat ticks on applyLinuxCpu rows, or Windows CIM creation time against .NET ticks within 1 second.
+ * Compare macOS ps lstart (null for unreadable locales with LC_ALL=C), Linux stat ticks on linuxStats rows, or Windows CIM creation time against .NET ticks within 1 second.
  */
 export function sameStart(row: ProcessRow, recorded: string): boolean | null {
   const match = processes().rowStartMatch(recorded, row.startText, row.start ?? NaN, row.startId);
@@ -165,26 +153,14 @@ export class ProcessColumns extends ResourceColumns {
     this.length = this.rows.length / this.width;
   }
 
-  private slot(pid: number): number {
-    return pid >= 0 && pid <= 2147483647 ? Math.trunc(pid) % this.length : 0;
-  }
+  private localDates?: Float64Array;
 
-  firstChild(pid: number): number {
-    return this.extra[this.extra.length - this.length * 2 + this.slot(pid)];
-  }
-
-  nextChild(index: number): number {
-    return this.extra[this.extra.length - 1 - index];
-  }
-
-  findPid(pid: number): ProcessRow | undefined {
-    if (!this.length || !this.indexed) return undefined;
-    const base = this.extra.length - this.length * 4;
-    const slot = this.slot(pid);
-    for (let i = this.extra[base + slot]; i >= 0; i = this.extra[base + this.length + i]) {
-      if (this.rows[i * this.width] === pid) return this.row(i);
-    }
-    return undefined;
+  dates(): Float64Array {
+    if (this.localDates) return this.localDates;
+    const end = this.extra.length - (this.indexed ? 4 * this.length : 0);
+    const dates = new Float64Array(end / 8);
+    for (let i = 0; i < dates.length; i++) dates[i] = localStart(this.extra, i * 8) ?? NaN;
+    return this.localDates = dates;
   }
 
   row(i: number): ProcessRow {

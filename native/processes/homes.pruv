@@ -1,6 +1,14 @@
 // Engine homes the app owns: folders, managed files, rules, hooks and login file checks.
 trusted rust fn ho_remove_tree(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::remove_tree";
 
+// A failed lstat has no owner. Windows has no POSIX ownership check.
+pub fn home_owned(win: bool, uid: i64, user: i64) -> bool
+  ensures result ==> win || (uid >= 0 && uid == user)
+  ensures (win || (uid >= 0 && uid == user)) ==> result
+{
+  return win || (uid >= 0 && uid == user);
+}
+
 fn ho_join(a: str, b: str) -> String ! alloc { return join(is_windows(),a,b); }
 
 fn ho_add(inout out: String, s: str) -> () ! alloc {

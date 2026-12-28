@@ -1,3 +1,15 @@
+mod terminal;
+
+pub fn terminal_input_plan() -> [f64] ! alloc {
+  return crate::terminal::input_plan();
+}
+
+pub fn terminal_event(inout rows: [f64], kind: i64, viewer: i64, x: f64, y: f64, text: [u16], inout urls: [f64]) -> i64 ! alloc {
+  if kind != 11 { crate::terminal::event(inout rows,kind,viewer,x,y); }
+  if len(text) == 0 { return 0; }
+  return crate::terminal::urls(text,inout urls);
+}
+
 // The last slot holds the parent PID, then the next sibling position after indexing (-1 for end).
 // Mark members and blocked rows in the same slot because they need no further links.
 const PS_MEMBER: i64 = -2;
@@ -327,6 +339,37 @@ pub fn observe_table(
 
 pub fn orphan_started_by(started: f64, limit: f64) -> bool {
   return f64_is_finite(started) && started <= limit;
+}
+
+// The caller verifies identity after reading this listing. Never adopt a
+// partial tree if the verified root itself has no start marker in the plan.
+pub fn adopt_run(ps: [u8], root: f64, self_pid: f64, starts: [String]) -> Vec<f64> ! alloc {
+  let empty: [f64] = alloc(0,0.0);
+  let rows: Vec<f64> = observe_table(ps,empty,starts,empty,empty,root,-1.0,self_pid,0.0,false,false);
+  for k in 0..(len(rows)/5) {
+    let at: i64 = 1+k*5;
+    if at+2 < len(rows) && vec_get::<f64>(rows,at) == root && vec_get::<f64>(rows,at+2) != -1.0 {
+      return move rows;
+    }
+  }
+  return vec_new::<f64>();
+}
+
+// Date.parse uses the host's local zone and legacy grammar. Consume its
+// results in row order in one pass, marking rejected candidates with PID zero.
+pub fn screen_orphans(inout plan: [f64], parsed: [f64]) -> i64 {
+  let mut used: i64 = 0;
+  for k in 0..(len(plan)/5)
+    invariant 0 <= used && used <= k
+  {
+    let at: i64 = 1+k*5;
+    if at+4 >= len(plan) { return -1; }
+    if plan[at+2] == -1.0 || plan[at+4] == -1.0 { continue; }
+    if used >= len(parsed) { return -1; }
+    if !orphan_started_by(parsed[used],plan[at+4]) { plan[at] = 0.0; }
+    used = used+1;
+  }
+  return used;
 }
 
 // Positive PIDs register or resend, negative PIDs remove. On lookup failure register all and defer resends.

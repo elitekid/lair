@@ -12,6 +12,7 @@ export interface HomeResult {
 }
 
 export interface HomesNative {
+  homeOwned(win: boolean, uid: number, user: number): boolean;
   prepareHome(kind: HomeKind, base: string, home: string, mode: string, session: string, toml: string, skills: string, terminal: string): Promise<HomeResult>;
   agyConfig(action: AgyAction, home: string, payload: string, extra: string): Promise<HomeResult>;
   codexAuthState(home: string, probe: AuthProbe, started: number): Promise<HomeResult>;
@@ -19,4 +20,4 @@ export interface HomesNative {
   accountHomeCheck(dir: string, base: string, parent: string, home: string, create: boolean): Promise<HomeResult>;
 }
 
-export const HOMES_NATIVE: (keyof HomesNative)[] = ['prepareHome', 'agyConfig', 'codexAuthState', 'sameCodexHome', 'accountHomeCheck'];
+export const HOMES_NATIVE: (keyof HomesNative)[] = ['homeOwned', 'prepareHome', 'agyConfig', 'codexAuthState', 'sameCodexHome', 'accountHomeCheck'];

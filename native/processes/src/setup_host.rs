@@ -5,10 +5,11 @@ pub fn owned_by_user(path: &str) -> bool {
     extern "C" {
         fn getuid() -> u32;
     }
-    std::fs::symlink_metadata(path).is_ok_and(|info| info.uid() == unsafe { getuid() })
+    let uid = std::fs::symlink_metadata(path).map_or(-1, |info| i64::from(info.uid()));
+    crate::setup::home_owned(false, uid, i64::from(unsafe { getuid() }))
 }
 
 #[cfg(windows)]
 pub fn owned_by_user(_: &str) -> bool {
-    true
+    crate::setup::home_owned(true, -1, -1)
 }

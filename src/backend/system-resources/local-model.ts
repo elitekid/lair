@@ -77,8 +77,13 @@ async function loadedAt(baseUrl: string): Promise<LoadedLocalModel[]> {
 /** Query local addresses in parallel and deduplicate loaded models by address and name. Preserve identical names on different servers. */
 export async function loadedOllamaModels(providers: readonly LocalProviderSetting[] | null): Promise<LoadedLocalModel[]> {
   const lists = await Promise.all(localOllamaUrls(providers).map(loadedAt));
-  const seen = new Set<string>();
-  return lists.flat().filter(model => { const key = `${model.baseUrl}\n${model.name}`; return !seen.has(key) && seen.add(key); });
+  const models = lists.flat();
+  return modelIndices(models).map(i => models[i]);
+}
+
+function modelIndices(models: LoadedLocalModel[], request?: string): number[] {
+  return processes().resourceModels(models.map(item => item.baseUrl), models.map(item => JSON.stringify(item.name)),
+    request !== undefined, JSON.stringify(request ?? ''));
 }
 
 /**
@@ -88,7 +93,7 @@ export async function loadedOllamaModels(providers: readonly LocalProviderSettin
 export async function unloadLocalModel(request: Extract<SystemResourcesRequest, { kind: 'local-model-unload' }>, providers: readonly LocalProviderSetting[] | null): Promise<{ ok: boolean }> {
   const target = servers(process.env.OLLAMA_HOST, providers, request.baseUrl)[0];
   if (target === undefined) return { ok: false };
-  if (!(await loadedAt(target)).some(item => item.name === request.model)) return { ok: false };
+  if (!modelIndices(await loadedAt(target), request.model).length) return { ok: false };
   try {
     await unloadOllamaModel(target, request.model, AbortSignal.timeout(UNLOAD_LIMIT_MS));
     return { ok: true };
