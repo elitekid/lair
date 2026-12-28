@@ -11,7 +11,7 @@ export type ReplyPathRequest =
     /** @gatewayOnly False when a remote caller may not open files outside the workspace. */
     remoteOutsideOk?: boolean };
 
-/** true: opens one file. A list: a written group such as docs/{ko,en}.md, one path per file found. false: nothing to open. */
-export type ReplyPathState = boolean | string[];
+/** true: opens one file. 'folder': opens a folder listing. A list: a written group such as docs/{ko,en}.md, one path per file found. false: nothing to open. */
+export type ReplyPathState = boolean | 'folder' | string[];
 
 export interface ReplyPathsChecked { states: ReplyPathState[] }

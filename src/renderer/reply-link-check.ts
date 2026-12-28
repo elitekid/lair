@@ -32,6 +32,8 @@ const keyOf = (link: ReplyLink): string => JSON.stringify([link.sessionId, link.
 function paint(anchor: HTMLElement, state: ReplyPathState): void {
   const open = state !== false;
   anchor.dataset.pathState = open ? 'ok' : 'none';
+  if (state === 'folder') anchor.dataset.pathKind = 'folder';
+  else delete anchor.dataset.pathKind;
   if (Array.isArray(state)) anchor.dataset.pathForms = JSON.stringify(state);
   else delete anchor.dataset.pathForms;
   if (open) anchor.removeAttribute('tabindex');

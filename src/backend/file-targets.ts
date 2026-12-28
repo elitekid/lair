@@ -7,7 +7,7 @@ import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNa
 import { outputFolderPath } from './output-folder';
 import { samePath, withinPath } from './path-compare';
 import { followOutputLink, replyImageElsewhere, replyPathAbsolute, replyPathGate, replyPathRoots } from './reply-paths';
-import { locateCache, locateReplyPath, missingFilePreview, pathExists, type LocateCache } from './reply-locate';
+import { folderPreview, locateCache, locateReplyPath, missingFilePreview, openableFolder, pathExists, throughFolderLinks, type LocateCache } from './reply-locate';
 import { identifier } from './requests/common';
 import type { KeptFiles } from './store';
 import { generatedImagesRoot, resolveReplyImage, systemTopLink, type FileAccess } from './files';
@@ -184,8 +184,12 @@ async function replyPathTarget(deps: FileTargetDeps, value: unknown, { route, se
     const list = replyPathRoots(session, deps.sessionList(), own?.id);
     return base === project ? list : [...list, project];
   });
-  const abs = await locateReplyPath(found, gate, { project: base, mentioned: [
-    { key: `${session.id} ${target.turnId} ${own?.id ?? ''}`, texts: () => {
+  const key = `${session.id} ${target.turnId} ${own?.id ?? ''}`;
+  const abs = await locateReplyPath(found, gate, { project: base, answer: { key, texts: () => {
+    if (turn) deps.fillTurn(session, turn);
+    return [own?.result ?? '', turn?.reply ?? ''];
+  } }, real: folder => throughFolderLinks(folder, deps.dataDir()), mentioned: [
+    { key, texts: () => {
       if (turn) deps.fillTurn(session, turn);
       return [own?.result ?? '', turn?.reply ?? '', turn?.prompt ?? '', ...(turn?.resultFiles ?? []).map(file => file.path),
         ...(turn?.activity ?? []).flatMap(entry => [...(entry.readPaths ?? []), entry.title, entry.detail ?? ''])];
@@ -193,10 +197,14 @@ async function replyPathTarget(deps: FileTargetDeps, value: unknown, { route, se
     { key: session.id, texts: () => mentionTurns(session.turns)
       .flatMap(other => [other.reply, other.prompt, ...(other.resultFiles ?? []).map(file => file.path)]) },
   ] }, cache);
+  if (abs === null) throw new WireError(wire('wireExtra.files.openCheckFile'));
   if (!await pathExists(cache, abs)) throw new WireError(wire('wireExtra.files.replyPathMissing', { path: abs }), `답에 적힌 파일을 찾지 못했어: ${abs}`, 'file-missing');
   // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level and a moved output folder.
-  // Reject other intermediate links, Windows junctions and links at the file itself when opening.
-  return { sessionId: session.id, file: { path: openablePath(deps, abs) }, bytes: true };
+  // Linked folders above the file are followed to their real location. A link at the file itself is rejected when opening.
+  const opened = openablePath(deps, abs);
+  const path = await throughFolderLinks(opened, deps.dataDir());
+  if (path !== opened && gate.foreign?.(path)) throw new WireError(wire('wireExtra.files.replyPathOtherChat'), '다른 대화의 결과 파일이라 열지 않았어. 답에 전체 경로가 적힌 링크만 열 수 있어.');
+  return { sessionId: session.id, file: { path }, bytes: true };
 }
 
 /**
@@ -220,18 +228,25 @@ function media(value: unknown, preview: boolean, name = '', svg = false, bytes =
     name, svg, bytes, requested, preview });
 }
 
+/** The same boundary as opening a file, so a connected computer refuses names from folders whose files it may not open. */
+export const outsideFolder = (deps: FileTargetDeps, folder: string): boolean =>
+  !deps.workspacePath() || !withinPath(deps.fileRoot({ path: join(folder, 'file') }), folder);
+
 export async function previewFile(deps: FileTargetDeps, value: unknown): Promise<FilePreview> {
   let resolved: ResolvedFileTarget;
   try { resolved = await resolvedTarget(deps, value, true); } catch (error) {
     // A path link stays on screen after its file is removed. Show what is left of its folder.
     const text = wireOf(error);
     const gone = text?.key === 'wireExtra.files.replyPathMissing' ? await missingFilePreview(String(text.args?.path ?? ''), deps.dataDir(),
-      // The same boundary as opening a file, so a connected computer refuses names from folders whose files it may not open.
-      folder => !deps.workspacePath() || !withinPath(deps.fileRoot({ path: join(folder, 'file') }), folder)) : undefined;
+      folder => outsideFolder(deps, folder)) : undefined;
     if (gone) return gone;
     throw error;
   }
   const { sessionId, file, root, svgCandidate } = resolved;
+  // Only written reply paths show folders.
+  if (value && typeof value === 'object' && 'replyPath' in value && await openableFolder(file.path, deps.dataDir())) {
+    return folderPreview(file.path, deps.dataDir(), folder => outsideFolder(deps, folder));
+  }
   const preview = await deps.files(sessionId).preview(root ?? deps.fileRoot(file), sessionId, file, svgCandidate === true);
   // Refuse generated or reply image targets that are no longer images after the header check.
   if (media(value, preview.kind === 'image').reject) throw new WireError(wire('wireExtra.files.notImage'), '그림 파일이 아니야.');

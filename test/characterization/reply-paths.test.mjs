@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { pause, withChat } from './harness/talking-engines.mjs';
 
 test('답의 경로 링크는 열리는 것만 링크가 된다', async () => {
@@ -27,6 +27,21 @@ test('답의 경로 링크는 열리는 것만 링크가 된다', async () => {
     const nested = file(project, 'packages/app/src/index.ts');
     file(other, 'src/index.ts');
     symlinkSync(full, join(project, 'src', 'link.ts'));
+    // A folder moved elsewhere and left behind as a link. Junctions need no privilege on Windows.
+    file(chat.session.root, 'moved/notes/kept.md');
+    const moved = realpathSync(join(chat.session.root, 'moved', 'notes'));
+    symlinkSync(join(chat.session.root, 'moved'), join(chat.session.root, 'linked'), 'junction');
+    const linked = join(chat.session.root, 'linked', 'notes');
+    // The same bare name in the working folder and in the folder the reply names.
+    file(project, 'twin.md');
+    // A folder with a Korean name is written whole. Its parent is not a folder the reply names.
+    file(project, 'solo.md');
+    file(project, 'docs/solo.md');
+    file(project, 'docs/설계/plan.md');
+    file(chat.session.root, 'moved/notes/twin.md');
+    // A link in the working folder into another chat's output folder.
+    file(chat.session.root, 'Lair Outputs/2026-01-01 abcdef12/theirs.md');
+    symlinkSync(join(chat.session.root, 'Lair Outputs', '2026-01-01 abcdef12'), join(project, 'old'), 'junction');
 
     const sessionId = await chat.create();
     // An earlier answer names the other folder with a full path.
@@ -48,6 +63,14 @@ test('답의 경로 링크는 열리는 것만 링크가 된다', async () => {
       link: join(project, 'src', 'link.ts'),
       removed: 'out/report.md',
       nested: 'src/index.ts',
+      folder: `${linked}${sep}`,
+      beside: 'kept.md',
+      twin: 'twin.md',
+      korean: join(project, 'docs', '설계'),
+      solo: 'solo.md',
+      theirs: 'old/theirs.md',
+      plainFolder: 'src/util',
+      noFolder: 'lair/task-0109',
     };
     await chat.send(sessionId, `<say>${Object.values(written).map(path => `\`${path}\``).join('\n')}</say>`);
     const state = await chat.settled(sessionId);
@@ -57,17 +80,22 @@ test('답의 경로 링크는 열리는 것만 링크가 된다', async () => {
     assert.deepStrictEqual(Object.fromEntries([...Object.keys(written), 'unwritten'].map((name, index) => [name, states[index]])), {
       full: true, short: true, elsewhere: true,
       group: ['docs/ko-guide.md', 'docs/en-guide.md'], partGroup: ['docs/ko-guide.md'], noGroup: false,
-      missing: false, missingShort: false, twice: false, secret: false, link: false, removed: true, nested: true, unwritten: false,
+      missing: false, missingShort: false, twice: false, secret: false, link: false, removed: true, nested: true,
+      folder: 'folder', beside: true, twin: false, korean: 'folder', solo: true, theirs: false, plainFolder: 'folder', noFolder: false, unwritten: false,
     });
 
     const preview = path => chat.must({ kind: 'preview-file', target: { sessionId, turnId, replyPath: path } });
     assert.equal((await preview(written.elsewhere)).path, join(other, 'notes', 'week.md'));
     assert.equal((await preview('docs/en-guide.md')).name, 'en-guide.md');
     assert.equal((await preview(written.nested)).path, nested);
+    // Paths behind a linked folder open at the real location, and count as outside the workspace there.
+    assert.equal((await preview(written.beside)).path, join(moved, 'kept.md'));
+    const listed = await preview(written.folder);
+    assert.deepStrictEqual([listed.path, listed.folderEntries, listed.outside], [moved, ['kept.md', 'twin.md'], true]);
     // A connected computer that may not open files outside the workspace gets no link for them.
     const refused = await chat.must({ kind: 'reply-paths-check', sessionId, remoteOutsideOk: false,
-      items: [written.elsewhere, written.full].map(path => ({ turnId, path })) }, { remote: true });
-    assert.deepStrictEqual(refused.states, [false, true]);
+      items: [written.elsewhere, written.full, written.folder, written.beside].map(path => ({ turnId, path })) }, { remote: true });
+    assert.deepStrictEqual(refused.states, [false, true, false, false]);
     rmSync(gone);
     writeFileSync(join(project, 'out', 'left.txt'), 'x\n');
     const left = await preview(written.removed);

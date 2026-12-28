@@ -18,6 +18,16 @@
       },
       {
         "kind": "fixed",
+        "ko": "답에 적힌 폴더 경로와 NOTES.md처럼 이름만 적은 파일도 눌러서 열 수 있습니다.",
+        "en": "Folder paths in replies, and files written by name only such as NOTES.md, now open with a click."
+      },
+      {
+        "kind": "fixed",
+        "ko": "다른 디스크로 옮기고 링크를 남긴 폴더 안의 파일도 답에서 눌러 열 수 있습니다.",
+        "en": "Files under a folder you moved and left as a link now open from a reply."
+      },
+      {
+        "kind": "fixed",
         "ko": "내보내기 중에 앱을 끝내도 남은 복사가 끝나길 기다리지 않고 바로 종료합니다.",
         "en": "Quitting during an export no longer waits for the rest of the copy."
       },
