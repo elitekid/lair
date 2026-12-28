@@ -1,4 +1,5 @@
 import { WebContentsView } from 'electron';
+import { followLoginUserAgent } from './login-user-agent';
 import { keepSessionCookies } from './session-cookies';
 
 /**
@@ -10,6 +11,7 @@ export function newView(partition: string, adopt?: Electron.WebContents): WebCon
   const view = new WebContentsView(adopt ? { webContents: adopt } : { webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
     backgroundThrottling: false, spellcheck: false, focusOnNavigation: false, disableHtmlFullscreenWindowResize: true } });
   keepSessionCookies(view.webContents.session);
+  followLoginUserAgent(view.webContents, Boolean(adopt));
   view.setBorderRadius(5);
   return view;
 }

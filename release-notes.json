@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "내장 브라우저에서 Google에 새로 로그인할 때 이메일을 넣자마자 거부되던 것을 고쳤습니다. Google 로그인 주소에서만 브라우저 이름에 Lair를 밝히고, 다른 사이트에는 이전과 같이 알립니다.",
+        "en": "Google no longer rejects a new sign-in in the built-in browser right after your email. Lair names itself only on Google's sign-in addresses; other sites see the same browser string as before."
+      },
+      {
+        "kind": "fixed",
         "ko": "원격 접속이나 CI 대기처럼 조용히 오래 걸리는 명령을 앱이 5분쯤에 끊던 것을 없앴습니다. 언제 끝낼지는 명령을 실행한 AI의 제한 시간이 정합니다.",
         "en": "Lair no longer stops quiet long-running commands, such as remote sessions or CI waits, after about five minutes. The time limit set by the AI decides."
       },
