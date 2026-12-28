@@ -75,16 +75,3 @@ export function joinStored(skeletonText: string, detailText: string, skeleton: u
   }
   return JSON.stringify(skeleton);
 }
-
-/** Split a stored turn into skeleton text without the marker or three fields and a sidecar containing only those fields. Use '{}' if absent. */
-export function splitStored(turn: Turn): { skeleton: string; detail: string } {
-  const { [DEFERRED_DETAIL_KEY]: _mark, ...rest } = turn as unknown as Record<string, unknown>;
-  const detail: Record<string, unknown> = {};
-  for (const key of ['activity', 'approvals']) if (key in rest) { detail[key] = rest[key]; delete rest[key]; }
-  if (plainObject(rest.delivery) && 'text' in rest.delivery) {
-    const { text, ...others } = rest.delivery;
-    detail.delivery = { text };
-    rest.delivery = others;
-  }
-  return { skeleton: JSON.stringify(rest), detail: JSON.stringify(detail) };
-}

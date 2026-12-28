@@ -1,0 +1,439 @@
+// Turn fingerprints belong to the main handle even when the source rows live in a pack.
+// A map value cannot be a bare collection.
+pub struct SwPrints { list: Vec<String> }
+
+fn sw_set_prints(inout written: HashMap<String,SwPrints>, id: str, take prints: Vec<String>) -> () ! alloc {
+  if len(written) < MAX_LEN {
+    written = map_insert::<String,SwPrints>(move written,string_from(id),SwPrints { list: move prints });
+  }
+}
+
+pub fn sw_set_written(inout s: SessionDb, id: str, take prints: Vec<String>) -> () ! fs, alloc {
+  sw_set_prints(inout s.written,id,move prints);
+}
+
+pub fn sw_drop_written(inout s: SessionDb, id: str) -> () ! fs, alloc {
+  let dropped: bool = map_remove::<String,SwPrints>(inout s.written,id);
+}
+
+pub fn sw_read_written(inout s: SessionDb, id: str) -> Vec<String> ! fs, alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if let Some(entry) = map_get::<String,SwPrints>(s.written,id) {
+    for i in 0..len(entry.list) {
+      if len(out) >= MAX_LEN { break; }
+      out = vec_push::<String>(move out,string_from(vec_get::<String>(entry.list,i)));
+    }
+  }
+  return move out;
+}
+
+// A held turn can outlive a shorter reload. Empty slots cannot equal an sl_print fingerprint.
+fn sw_put_print(inout prints: Vec<String>, position: i64, fingerprint: str) -> () ! alloc {
+  if position < 0 || position >= MAX_LEN { return; }
+  while len(prints) < position && len(prints) < MAX_LEN decreases position-len(prints) {
+    prints = vec_push::<String>(move prints,string_new());
+  }
+  if position < len(prints) {
+    let previous: String = replace(inout prints[position],string_from(fingerprint));
+  } else if len(prints) < MAX_LEN {
+    prints = vec_push::<String>(move prints,string_from(fingerprint));
+  }
+}
+
+fn sw_patch_print(inout written: HashMap<String,SwPrints>, id: str, position: i64, fingerprint: str) -> () ! alloc {
+  match map_get_mut::<String,SwPrints>(inout written,id) {
+    Some(entry) => { sw_put_print(inout entry.list,position,fingerprint); }
+    None => {}
+  }
+}
+
+pub fn sw_patch_written(inout s: SessionDb, id: str, positions: Vec<i64>, prints: Vec<String>) -> () ! fs, alloc {
+  for i in 0..len(positions) {
+    if i >= len(prints) { break; }
+    sw_patch_print(inout s.written,id,vec_get::<i64>(positions,i),vec_get::<String>(prints,i));
+  }
+}
+
+fn sw_turn_changed(moved: bool, known: bool, same_print: bool, forced: bool) -> bool
+  ensures result ==> moved || !known || !same_print || forced
+  ensures moved || !known || !same_print || forced ==> result
+{
+  return forced || moved || !known || !same_print;
+}
+
+fn sw_need_full(size: i64, saved: i64, position: i64) -> bool
+  requires size >= 0 && saved >= -1 && position >= -1
+  ensures result ==> saved != size || position >= size
+  ensures saved != size || position >= size ==> result
+{
+  return saved != size || position >= size;
+}
+
+fn sw_turn_stale(deferred: bool, changed: bool) -> bool
+  ensures result ==> deferred && changed
+  ensures deferred && changed ==> result
+{
+  return deferred && changed;
+}
+
+fn sw_turn_ready(code: i64, stale: i64) -> bool
+  ensures result ==> code == 0 && stale == 0
+  ensures code == 0 && stale == 0 ==> result
+  ensures stale > 0 ==> !result
+{
+  return code == 0 && stale == 0;
+}
+
+fn sw_write_single(head: bool, changed: bool) -> bool
+  ensures result ==> head || changed
+  ensures head || changed ==> result
+{
+  return head || changed;
+}
+
+fn sw_publish_turns(code: i64) -> bool
+  ensures result ==> code == 0
+  ensures code == 0 ==> result
+{
+  return code == 0;
+}
+
+struct SwChange { session: i64, position: i64, source: i64, undefined_text: bool }
+struct SwPatch { id: String, position: i64, fingerprint: String }
+struct SwTurns {
+  full: HashMap<String,SwPrints>, patches: Vec<SwPatch>, changes: Vec<SwChange>,
+  rows: Vec<String>, trim: Vec<String>
+}
+
+// A successful inner savepoint publishes turn prints too. Only the cold lists wait for the outer commit.
+fn sw_commit_turns(inout written: HashMap<String,SwPrints>, take turns: SwTurns, code: i64) -> () ! alloc
+  ensures code != 0 ==> len(written) == len(old(written))
+{
+  if !sw_publish_turns(code) { return; }
+  for (id, entry) in move turns.full {
+    let removed: bool = map_remove::<String,SwPrints>(inout written,id);
+    if len(written) < MAX_LEN { written = map_insert::<String,SwPrints>(move written,move id,move entry); }
+  }
+  for i in 0..len(turns.patches) {
+    let patch: ref SwPatch = vec_get::<SwPatch>(turns.patches,i);
+    sw_patch_print(inout written,patch.id,patch.position,patch.fingerprint);
+  }
+}
+
+// The turn text is compact JSON from JSON.stringify. Walk its bytes without building a tape, so a long turn has no size
+// or depth limit here and the retained values are copied verbatim.
+// `from` is the opening quote. Return the position after the closing quote, or the end of an unterminated string.
+fn sw_string_end(b: [u8], from: i64) -> i64
+  requires 0 <= from && from < len(b)
+  ensures from < result && result <= len(b)
+{
+  let mut i: i64 = from+1;
+  while i < len(b) invariant from < i && i <= len(b)+1 decreases len(b)+1-i {
+    let c: i64 = b[i];
+    if c == 34 { return i+1; }
+    if c == 92 { i = i+2; } else { i = i+1; }
+  }
+  return len(b);
+}
+
+// Return the position after the value that starts at `from`.
+fn sw_value_end(b: [u8], from: i64) -> i64
+  requires 0 <= from && from < len(b)
+  ensures from < result && result <= len(b)
+{
+  let mut i: i64 = from;
+  let mut depth: i64 = 0;
+  while i < len(b) invariant from <= i && i <= len(b) && 0 <= depth && depth <= i-from decreases len(b)-i {
+    let c: i64 = b[i];
+    if c == 34 {
+      i = sw_string_end(b,i);
+      if depth == 0 { return i; }
+    } else if c == 123 || c == 91 {
+      depth = depth+1;
+      i = i+1;
+    } else if c == 125 || c == 93 {
+      if depth <= 1 {
+        if depth == 0 && i > from { return i; }
+        return i+1;
+      }
+      depth = depth-1;
+      i = i+1;
+    } else {
+      if c == 44 && depth == 0 && i > from { return i; }
+      i = i+1;
+    }
+  }
+  return len(b);
+}
+
+// One object member: the key starts at `key`, its quoted name ends at `colon` and the value is [value, end).
+struct SwMember { found: bool, key: i64, colon: i64, value: i64, end: i64 }
+
+fn sw_member(b: [u8], at: i64) -> SwMember
+  requires 0 <= at && at < len(b)
+  ensures result.found ==> result.key == at && at < result.colon && result.colon < result.value && result.value < result.end && result.end <= len(b)
+{
+  let none: SwMember = SwMember { found: false, key: 0, colon: 0, value: 0, end: 0 };
+  if b[at] != 34 { return none; }
+  let colon: i64 = sw_string_end(b,at);
+  if colon >= len(b)-1 || b[colon] != 58 { return none; }
+  let value: i64 = colon+1;
+  return SwMember { found: true, key: at, colon: colon, value: value, end: sw_value_end(b,value) };
+}
+
+fn sw_named(b: [u8], m: SwMember, name: str) -> bool {
+  let n: ref [u8] = str_bytes(name);
+  if m.key < 0 || m.colon < m.key || m.colon > len(b) || len(n) > 32 || m.colon-m.key != len(n)+2 { return false; }
+  for i in 0..len(n) {
+    let at: i64 = m.key+1+i;
+    if at < 0 || at >= len(b) || b[at] != n[i] { return false; }
+  }
+  return true;
+}
+
+fn sw_decoded(text: str, from: i64, to: i64) -> Option<String> ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if from < 0 || to > len(b) || from >= to || b[from] != 34 { return None; }
+  match crate::parse::parse_json(subview(b,from,to)) {
+    crate::json::JsonParse::Failed(error) => { return None; }
+    crate::json::JsonParse::Parsed(doc) => { return json_text(doc,0); }
+  }
+}
+
+// Copy the delivery object without its text member. `text` receives the range of the removed value.
+fn sw_delivery(take out: String, source: str, from: i64, inout text_from: i64, inout text_to: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(source);
+  let mut body: String = sn_add(move out,"{");
+  if from < 0 || from >= len(b) { return sn_add(move body,"}"); }
+  let mut at: i64 = from+1;
+  let mut first: bool = true;
+  while at < len(b) invariant 0 < at && at <= len(b) decreases len(b)-at {
+    let m: SwMember = sw_member(b,at);
+    if !m.found { break; }
+    if sw_named(b,m,"text") {
+      text_from = m.value;
+      text_to = m.end;
+    } else {
+      if !first { body = sn_add(move body,","); }
+      first = false;
+      body = sv_put_at(move body,source,m.key,m.end);
+    }
+    if m.end >= len(b) || b[m.end] != 44 { break; }
+    at = m.end+1;
+  }
+  return sn_add(move body,"}");
+}
+
+// Append one turn row: the skeleton, the detail record and the id and status read from the same scan.
+fn sw_split(text: str, id: str, change: SwChange, inout rows: Vec<String>) -> bool ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if len(b) < 2 || b[0] != 123 { return false; }
+  let mut body: String = string_from("{");
+  let mut turn_id: String = string_new();
+  let mut state: String = string_new();
+  let mut known: i64 = 0;
+  let mut activity: i64 = -1;
+  let mut activity_end: i64 = -1;
+  let mut approvals: i64 = -1;
+  let mut approvals_end: i64 = -1;
+  let mut text_from: i64 = -1;
+  let mut text_to: i64 = -1;
+  let mut at: i64 = 1;
+  while at < len(b) invariant 0 < at && at <= len(b) decreases len(b)-at {
+    let m: SwMember = sw_member(b,at);
+    if !m.found { break; }
+    if sw_named(b,m,"activity") { activity = m.value; activity_end = m.end; }
+    else if sw_named(b,m,"approvals") { approvals = m.value; approvals_end = m.end; }
+    else {
+      if sw_named(b,m,"id") {
+        let Some(found) = sw_decoded(text,m.value,m.end) else { return false; };
+        turn_id = move found;
+        if known%2 == 0 && known >= 0 && known < 3 { known = known+1; }
+      }
+      if sw_named(b,m,"status") {
+        let Some(found) = sw_decoded(text,m.value,m.end) else { return false; };
+        state = move found;
+        if known >= 0 && known < 2 { known = known+2; }
+      }
+      if len(body) > 1 { body = sn_add(move body,","); }
+      if sw_named(b,m,"delivery") && b[m.value] == 123 {
+        body = sv_put_at(move body,text,m.key,m.value);
+        body = sw_delivery(move body,text,m.value,inout text_from,inout text_to);
+      } else {
+        body = sv_put_at(move body,text,m.key,m.end);
+      }
+    }
+    if m.end >= len(b) || b[m.end] != 44 { break; }
+    at = m.end+1;
+  }
+  if known != 3 { return false; }
+  let mut detail: String = string_from("{");
+  if activity >= 0 { detail = sv_put_at(sn_add(move detail,"\"activity\":"),text,activity,activity_end); }
+  if approvals >= 0 {
+    if len(detail) > 1 { detail = sn_add(move detail,","); }
+    detail = sv_put_at(sn_add(move detail,"\"approvals\":"),text,approvals,approvals_end);
+  }
+  if text_from >= 0 || change.undefined_text {
+    if len(detail) > 1 { detail = sn_add(move detail,","); }
+    detail = sn_add(move detail,"\"delivery\":{");
+    if text_from >= 0 { detail = sv_put_at(sn_add(move detail,"\"text\":"),text,text_from,text_to); }
+    detail = sn_add(move detail,"}");
+  }
+  if len(rows) > MAX_LEN-6 { return false; }
+  rows = vec_push::<String>(move rows,string_from(id));
+  rows = vec_push::<String>(move rows,string_push_int(string_new(),change.position));
+  rows = vec_push::<String>(move rows,move turn_id);
+  rows = vec_push::<String>(move rows,sn_add(move body,"}"));
+  rows = vec_push::<String>(move rows,sn_add(move detail,"}"));
+  rows = vec_push::<String>(move rows,move state);
+  return true;
+}
+
+fn sw_split_changes(ids: Vec<String>, texts: Vec<String>, changes: Vec<SwChange>, inout rows: Vec<String>) -> i64 ! alloc {
+  for i in 0..len(changes) {
+    let change: ref SwChange = vec_get::<SwChange>(changes,i);
+    if change.session < 0 || change.session >= len(ids) || change.source < 0 || change.source >= len(texts) { return 25; }
+    if !sw_split(vec_get::<String>(texts,change.source),vec_get::<String>(ids,change.session),change,inout rows) { return 20; }
+  }
+  return 0;
+}
+
+// A group is [session index, kind (head, single, full, fresh), size, position, end offset].
+// Marks are [text index, source session index or -1, source position, flags]. Both indices use the same ID table.
+struct SwGroup { start: i64, session: i64, kind: i64, size: i64, position: i64, end: i64, base: i64 }
+
+fn sw_compare_group(g: SwGroup, id: str, texts: Vec<String>, plan: Vec<i64>, prior: Vec<String>, saved: i64,
+  compare: bool, inout turns: SwTurns, inout out: Sw_Result) -> i64 ! alloc {
+  if g.start < 0 || g.start > MAX_LEN || g.end > len(plan) || g.end < g.start+5 { return 25; }
+  if g.size < 0 || g.size > MAX_LEN || g.position < -1 || g.position > MAX_LEN || saved < -1 { return 25; }
+  if g.kind < 0 || g.kind > 3 || (g.kind == 1 && g.position < 0) { return 25; }
+  if g.kind <= 1 && sw_need_full(g.size,saved,g.position) {
+    if len(out.rows) >= MAX_LEN { return 18; }
+    out.rows = vec_push::<String>(move out.rows,string_push_int(string_new(),g.start));
+    return 0;
+  }
+  if g.kind == 0 { return 0; }
+  if compare && saved != g.size { out.value = 0; return 0; }
+  let count: i64 = if g.kind == 1 { 1 } else { g.size };
+  if g.base < 0 || g.base > MAX_LEN || g.base+count > len(texts) { return 25; }
+  let mut mark: i64 = g.start+5;
+  let mut prints: Vec<String> = vec_new::<String>();
+  for i in 0..count {
+    if i < 0 || i >= MAX_LEN || g.base < 0 || g.base > MAX_LEN || g.base+i >= len(texts) { return 25; }
+    let at: i64 = g.base+i;
+    let position: i64 = if g.kind == 1 { g.position } else { i };
+    let mut source: i64 = -1;
+    let mut from_position: i64 = -1;
+    let mut flags: i64 = 0;
+    let slot: i64 = mark;
+    if mark < 0 || mark > MAX_LEN { return 25; }
+    if mark < g.end {
+      if mark+4 > g.end || mark+4 > len(plan) { return 25; }
+      if vec_get::<i64>(plan,mark) == at {
+        source = vec_get::<i64>(plan,mark+1);
+        from_position = vec_get::<i64>(plan,mark+2);
+        flags = vec_get::<i64>(plan,mark+3);
+        mark = mark+4;
+      }
+    }
+    let deferred: bool = source >= 0;
+    let moved: bool = deferred && (source != g.session || from_position != position);
+    let preview: bool = deferred && flags%2 == 1;
+    let fingerprint: String = sl_print(vec_get::<String>(texts,at),preview);
+    let known: bool = g.kind != 3 && position >= 0 && position < len(prior);
+    let mut same: bool = false;
+    if known && position >= 0 && position < len(prior) { same = string_eq(fingerprint,vec_get::<String>(prior,position)); }
+    let changed: bool = sw_turn_changed(moved,known,same,flags >= 4);
+    if compare {
+      if changed { out.value = 0; return 0; }
+      continue;
+    }
+    if sw_turn_stale(deferred,changed) {
+      if len(out.stale) > MAX_LEN-3 { return 18; }
+      out.stale = vec_push::<String>(move out.stale,string_push_int(string_new(),g.start));
+      out.stale = vec_push::<String>(move out.stale,string_push_int(string_new(),position));
+      out.stale = vec_push::<String>(move out.stale,string_push_int(string_new(),slot));
+    } else if changed {
+      if len(turns.changes) >= MAX_LEN { return 18; }
+      turns.changes = vec_push::<SwChange>(move turns.changes,SwChange { session: g.session, position: position, source: at, undefined_text: flags/2%2 == 1 });
+    }
+    if g.kind == 1 {
+      if !changed { continue; }
+      if len(turns.patches) >= MAX_LEN { return 18; }
+      turns.patches = vec_push::<SwPatch>(move turns.patches,SwPatch { id: string_from(id), position: position, fingerprint: move fingerprint });
+    } else {
+      if len(prints) >= MAX_LEN { return 18; }
+      prints = vec_push::<String>(move prints,move fingerprint);
+    }
+  }
+  if compare { return 0; }
+  if mark != g.end { return 25; }
+  if g.kind >= 2 {
+    if len(turns.trim) > MAX_LEN-3 || len(turns.full) >= MAX_LEN { return 18; }
+    turns.trim = vec_push::<String>(move turns.trim,string_from(id));
+    turns.trim = vec_push::<String>(move turns.trim,string_push_int(string_new(),g.size));
+    turns.trim = vec_push::<String>(move turns.trim,string_push_int(string_new(),saved));
+    turns.full = map_insert::<String,SwPrints>(move turns.full,string_from(id),SwPrints { list: move prints });
+  }
+  return 0;
+}
+
+fn sw_compare_groups(written: HashMap<String,SwPrints>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>,
+  compare: bool, inout turns: SwTurns, inout out: Sw_Result) -> i64 ! alloc {
+  let mut next: i64 = 0;
+  let mut base: i64 = 0;
+  let empty: Vec<String> = vec_new::<String>();
+  for i in 0..len(plan) {
+    if i != next { continue; }
+    if i+5 > len(plan) || base < 0 || base > MAX_LEN { return 25; }
+    let session: i64 = vec_get::<i64>(plan,i);
+    let kind: i64 = vec_get::<i64>(plan,i+1);
+    let size: i64 = vec_get::<i64>(plan,i+2);
+    let position: i64 = vec_get::<i64>(plan,i+3);
+    next = vec_get::<i64>(plan,i+4);
+    if session < 0 || session >= len(ids) || size < 0 || size > MAX_LEN { return 25; }
+    let id: ref str = vec_get::<String>(ids,session);
+    let g: SwGroup = SwGroup { start: i, session: session, kind: kind, size: size, position: position, end: next, base: base };
+    let mut err: i64 = 0;
+    if kind == 3 {
+      err = sw_compare_group(g,id,texts,plan,empty,-1,compare,inout turns,inout out);
+    } else {
+      match map_get::<String,SwPrints>(written,id) {
+        Some(prior) => { err = sw_compare_group(g,id,texts,plan,prior.list,len(prior.list),compare,inout turns,inout out); }
+        None => { err = sw_compare_group(g,id,texts,plan,empty,-1,compare,inout turns,inout out); }
+      }
+    }
+    if err != 0 { return err; }
+    if kind >= 2 { base = base+size; }
+    else if kind == 1 && position < size { base = base+1; }
+  }
+  if next != len(plan) || base != len(texts) { return 25; }
+  return 0;
+}
+
+// No database access during planning. Retry 34 expands heads or a single turn, 35 fills stale detail rows.
+fn sw_plan(written: HashMap<String,SwPrints>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>,
+  compare: bool, inout out: Sw_Result) -> SwTurns ! alloc
+  ensures len(out.stale) > 0 ==> out.code != 0 && len(result.rows) == 0
+{
+  let mut turns: SwTurns = SwTurns { full: map_new::<String,SwPrints>(), patches: vec_new::<SwPatch>(),
+    changes: vec_new::<SwChange>(), rows: vec_new::<String>(), trim: vec_new::<String>() };
+  if compare { out.value = 1; }
+  let mut err: i64 = sw_compare_groups(written,ids,texts,plan,compare,inout turns,inout out);
+  if len(out.rows) > 0 { out.code = 34; }
+  else if len(out.stale) > 0 { out.code = 35; }
+  let mut rows: Vec<String> = vec_new::<String>();
+  if err == 0 && !compare && sw_turn_ready(out.code,len(out.stale)) {
+    err = sw_split_changes(ids,texts,turns.changes,inout rows);
+  }
+  turns.rows = move rows;
+  if err != 0 { out.code = 2; out.value = err; out.message = sq_error_text(err); }
+  return move turns;
+}
+
+pub fn sw_turns_as_stored(inout s: SessionDb, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let ignored: SwTurns = sw_plan(s.written,ids,texts,plan,true,inout out);
+  return move out;
+}
