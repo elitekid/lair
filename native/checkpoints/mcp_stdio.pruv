@@ -1,0 +1,245 @@
+// The process and line stream of one MCP stdio server (newline-delimited JSON-RPC).
+// A line over this many times the limit in bytes is over the limit in UTF-16 units too (valid UTF-8 has at least one
+// unit for three bytes). It also bounds what a server that sends stray continuation bytes can make the host keep.
+const MCP_BYTES_PER_UNIT: i64 = 3;
+const MCP_LIMIT_MAX: i64 = 1073741824;
+// UTF-16 units of standard error the caller gets.
+const MCP_STDERR: i64 = 1024;
+
+// The unfinished line. units is the UTF-16 length of bytes[0..counted], counted only once the bytes pass the limit:
+// a line of at most that many bytes has no more units.
+pub struct McpLine { bytes: [u8], units: i64, counted: i64 }
+// out[sent..] holds requests the server has not taken.
+pub struct McpStdio { child: Option<LiveProcess>, buf: [u8], line: McpLine, out: [u8], sent: i64 }
+// kind: 0 lines or woken, 1 the output ended or the server exited, 2 a line is over the limit, 3 read error.
+// Lines read before a long line come with the failure.
+pub struct McpStep { kind: i64, lines: Vec<String> }
+// known is false when the exit status could not be read. code below 0 is a signal. err is the end of standard error.
+pub struct McpEnd { known: bool, code: i64, err: String }
+
+fn mcp_empty() -> McpLine ! alloc
+  ensures len(result.bytes) == 0
+{
+  let empty: [u8] = alloc(0,0);
+  return McpLine { bytes: move empty, units: 0, counted: 0 };
+}
+
+pub fn mcp_new() -> McpStdio ! alloc {
+  return McpStdio { child: None::<LiveProcess>, buf: no_bytes(), line: mcp_empty(), out: no_bytes(), sent: 0 };
+}
+
+// A .bat or .cmd file. Windows starts one through cmd.exe, which reads the arguments as shell text. Node refuses to
+// start these without a shell, and so does this.
+fn mcp_batch(program: [u8]) -> bool {
+  let mut n: i64 = len(program);
+  while n > 0 invariant 0 <= n && n <= len(program) decreases n {
+    if program[n-1] != 32 && program[n-1] != 46 { break; }
+    n = n-1;
+  }
+  if n < 4 || program[n-4] != 46 { return false; }
+  let a: i64 = program[n-3] | 32;
+  let b: i64 = program[n-2] | 32;
+  let c: i64 = program[n-1] | 32;
+  return (a == 98 && b == 97 && c == 116) || (a == 99 && b == 109 && c == 100);
+}
+
+fn mcp_upper(c: i64) -> i64 {
+  return if c >= 97 && c <= 122 { c-32 } else { c };
+}
+
+// Whether other is the same Windows environment name as name, ignoring ASCII case, and sorts before it.
+fn mcp_shadows(other: [u8], name: [u8]) -> bool {
+  if len(other) != len(name) { return false; }
+  let mut order: i64 = 0;
+  for i in 0..len(name) {
+    let a: i64 = other[i];
+    let b: i64 = name[i];
+    if a != b {
+      if mcp_upper(a) != mcp_upper(b) { return false; }
+      if order == 0 { order = if a < b { -1 } else { 1 }; }
+    }
+  }
+  return order < 0;
+}
+
+// Names of the environment, or its values. Windows environment names ignore case: like Node, pass the spelling that
+// sorts first.
+fn mcp_env(call: ToolCall, values: bool) -> ProcessArgs ! proc, alloc
+  requires len(call.names) == len(call.values)
+{
+  let win: bool = is_windows();
+  let mut out: ProcessArgs = proc_args_new();
+  for i in 0..len(call.names) {
+    if proc_args_len(out) >= 65536 { break; }
+    let mut shadowed: bool = false;
+    if win {
+      let name: ref str = vec_get::<String>(call.names,i);
+      for j in 0..len(call.names) {
+        let other: ref str = vec_get::<String>(call.names,j);
+        if mcp_shadows(str_bytes(other),str_bytes(name)) { shadowed = true; break; }
+      }
+    }
+    if shadowed { continue; }
+    if values { out = gh_arg(move out,vec_get::<String>(call.values,i)); }
+    else { out = gh_arg(move out,vec_get::<String>(call.names,i)); }
+  }
+  return move out;
+}
+
+// Start the server with the given arguments and only the given environment.
+// Returns 0, 1 for unusable input, 2 when the start failed or 3 when the program was not found.
+pub fn mcp_start(inout s: McpStdio, flag: Stop, call: ToolCall, args: Vec<String>) -> i64 ! proc, alloc {
+  if len(call.names) != len(call.values) || len(call.names) > 65536 || len(args) > 65536 { return 1; }
+  let program: ref str = call.program;
+  if is_windows() && mcp_batch(str_bytes(program)) { return 2; }
+  let names: ProcessArgs = mcp_env(call,false);
+  let values: ProcessArgs = mcp_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) >= MAX_LEN { return 1; }
+    vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i)));
+  }
+  let folder: ref str = call.folder;
+  let mut err: i64 = 0;
+  let child: Option<LiveProcess> = proc_live_spawn(program,argv,false,folder,names,values,false,true,3*MCP_STDERR,inout err);
+  s.child = move child;
+  let space: [u8] = alloc(SC_BUFFER,0);
+  s.buf = move space;
+  return err;
+}
+
+// Queue send and give the server what it takes now. Returns the unsent bytes. Call it between two mcp_next calls.
+// Only what the server does not take now is copied.
+pub fn mcp_send(inout s: McpStdio, send: [u8]) -> i64 ! proc, alloc {
+  if s.sent >= len(s.out) {
+    let mut taken: i64 = 0;
+    if let Some(p) = inout s.child { taken = sc_write(inout p,send,0); }
+    let mut rest: [u8] = alloc(0,0);
+    let start: i64 = sc_queue(inout rest,0,subview(send,taken,len(send)));
+    s.out = move rest;
+    s.sent = start;
+    return len(s.out)-start;
+  }
+  let none: [u8] = no_bytes();
+  let mut out: [u8] = replace(inout s.out,move none);
+  let mut sent: i64 = s.sent;
+  if sent >= 0 && sent <= len(out) {
+    sent = sc_queue(inout out,sent,send);
+    if let Some(p) = inout s.child { sent = sc_write(inout p,out,sent); }
+  }
+  let pending: i64 = if sent >= 0 && sent <= len(out) { len(out)-sent } else { 0 };
+  s.out = move out;
+  s.sent = sent;
+  return pending;
+}
+
+// Add the bytes read to the unfinished line and take every finished line out. False when a line is over limit units.
+// The unfinished line never grows past three bytes for each unit of the limit.
+fn mcp_lines(inout line: McpLine, b: [u8], limit: i64, inout lines: Vec<String>) -> bool ! alloc
+  requires 0 <= limit && limit <= MCP_LIMIT_MAX
+  requires len(line.bytes) <= MCP_BYTES_PER_UNIT*limit
+  ensures len(line.bytes) <= MCP_BYTES_PER_UNIT*limit
+{
+  let max: i64 = MCP_BYTES_PER_UNIT*limit;
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b) && len(line.bytes) <= max
+    decreases len(b)-at {
+    let end: i64 = find_byte(b,10,at,len(b));
+    if end < at || end > len(b) || end-at > max-len(line.bytes) { return false; }
+    arr_append(inout line.bytes,b,at,end-at);
+    if len(line.bytes) > limit {
+      if line.counted < 0 || line.counted > len(line.bytes) || line.units < 0 || line.units > limit { return false; }
+      let n: i64 = sl_units(subview(line.bytes,line.counted,len(line.bytes)));
+      if n > limit-line.units { return false; }
+      line.units = line.units+n;
+      line.counted = len(line.bytes);
+    }
+    if end == len(b) { break; }
+    if len(lines) >= MAX_LEN { return false; }
+    lines = vec_push::<String>(move lines,lossy(line.bytes));
+    line = mcp_empty();
+    at = end+1;
+  }
+  return true;
+}
+
+// Write the requests still waiting, then wait for lines. Cancelling flag returns early, so the caller can send more.
+pub fn mcp_next(inout s: McpStdio, flag: Stop, limit: i64) -> McpStep ! proc, alloc {
+  let mut lines: Vec<String> = vec_new::<String>();
+  let empty: [u8] = no_bytes();
+  let mut buf: [u8] = replace(inout s.buf,move empty);
+  let none: [u8] = no_bytes();
+  let mut out: [u8] = replace(inout s.out,move none);
+  let mut sent: i64 = s.sent;
+  let mut kind: i64 = 0;
+  for turn in 0..SC_READS {
+    let mut got: i64 = -2;
+    if let Some(p) = inout s.child {
+      if sent >= 0 && sent <= len(out) { sent = sc_write(inout p,out,sent); }
+      got = proc_live_read(inout p,inout buf,0,flag);
+    }
+    // -4: the server takes input again. -1: woken. 0: output read to its end and the server exited.
+    // -3: the server exited and something it started still holds the output.
+    if got == -4 { continue; }
+    if got == -1 { break; }
+    if got == 0 || got == -3 { kind = 1; break; }
+    if got < 0 || got > len(buf) { kind = 3; break; }
+    if limit < 0 || limit > MCP_LIMIT_MAX || len(s.line.bytes) > MCP_BYTES_PER_UNIT*limit { kind = 2; break; }
+    if !mcp_lines(inout s.line,subview(buf,0,got),limit,inout lines) { kind = 2; break; }
+    if len(lines) > 0 { break; }
+  }
+  s.buf = move buf;
+  // A written request is not kept.
+  if sent >= 0 && sent < len(out) { s.out = move out; s.sent = sent; }
+  else { s.sent = 0; }
+  return McpStep { kind: kind, lines: move lines };
+}
+
+// Close standard input and drop what the server still writes until it exits or flag is cancelled. True when the server
+// process has exited, even if something it started is still running. Call it before mcp_end.
+pub fn mcp_leave(inout s: McpStdio, flag: Stop) -> bool ! proc, alloc {
+  let mut left: bool = false;
+  let empty: [u8] = no_bytes();
+  let mut buf: [u8] = replace(inout s.buf,move empty);
+  if let Some(p) = inout s.child {
+    proc_live_close_stdin(inout p);
+    for turn in 0..SC_READS {
+      let got: i64 = proc_live_read(inout p,inout buf,0,flag);
+      // 0: output read to its end and the server exited. -3: it exited and something else holds the output.
+      if got == 0 || got == -3 { left = true; break; }
+      if got < 0 && got != -4 { break; }
+    }
+  }
+  s.buf = move buf;
+  return left;
+}
+
+// The last MCP_STDERR units. A surrogate pair split by the cut is dropped whole.
+fn mcp_stderr(raw: [u8]) -> String ! alloc {
+  let text: String = lossy(raw);
+  let view: ref str = text;
+  let b: ref [u8] = str_bytes(view);
+  let skip: i64 = sl_units(b)-MCP_STDERR;
+  if skip <= 0 { return string_from(view); }
+  let mut at: i64 = gh_cut(b,skip);
+  if skip < MAX_LEN && sl_units(subview(b,0,at)) < skip { at = gh_cut(b,skip+1); }
+  return lossy(subview(b,at,len(b)));
+}
+
+// End the server and what it started. On macOS and Linux the stop signal goes to the whole group, which gets ms before
+// it is killed; Windows ends the Job at once.
+pub fn mcp_end(inout s: McpStdio, ms: i64) -> McpEnd ! proc, alloc
+  requires 0 <= ms && ms <= 1099511627776
+{
+  let mut tail: [u8] = alloc(0,0);
+  let mut known: bool = false;
+  let mut status: i64 = 0;
+  if let Some(p) = replace(inout s.child,None::<LiveProcess>) {
+    match proc_live_end(move p,ms,inout tail) {
+      Ok(code) => { status = code; known = true; }
+      Err(code) => {}
+    }
+  }
+  return McpEnd { known: known, code: status, err: mcp_stderr(tail) };
+}
