@@ -12,7 +12,7 @@ import { stoppedHold } from './run-end';
 import { mergeIntoDraft, planWithdraw } from './run-stop';
 import { wireReason } from './wire-reason';
 import { copySession } from './turn-detail';
-import { dropEmptyQueue, prependItems, pruneDeliveries, removeIds } from './queue-state';
+import { dropEmptyQueue, dropUnsetQueue, prependItems, pruneDeliveries, removeIds, shareQueue } from './queue-state';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
 export interface WithdrawDeps {
@@ -435,6 +435,7 @@ function adoptCancel(live: Session, next: Session): void {
   const target = live as unknown as Record<string, unknown>;
   const source = next as unknown as Record<string, unknown>;
   for (const key of ['turns', 'pendingAttachments', 'relocations', 'queue', 'engineThreads', 'canceledUsage', 'lastCanceled', 'settingsProposals']) {
-    if (source[key] === undefined) delete target[key]; else target[key] = source[key];
+    if (key === 'queue') { shareQueue(live, next); dropUnsetQueue(live); }
+    else if (source[key] === undefined) delete target[key]; else target[key] = source[key];
   }
 }
