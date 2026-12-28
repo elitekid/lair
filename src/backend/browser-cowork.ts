@@ -96,7 +96,7 @@ export interface BrowserCoworkDeps {
  * Risk kinds eligible for site-specific grants. Any overlapping ask kind limits permission to one use.
  */
 function siteRisks(risks: readonly BrowserActionRisk[]): BrowserActionRisk[] {
-  if (risks.some(risk => BROWSER_RISK_MODE_DEFAULTS[risk] === 'ask')) return [];
+  if (risks.some(risk => risk === 'payment' || BROWSER_RISK_MODE_DEFAULTS[risk] === 'ask')) return [];
   return risks.filter(risk => BROWSER_RISK_MODE_DEFAULTS[risk] === 'site');
 }
 

@@ -1356,7 +1356,7 @@ export function createMcpRequests(deps: McpRequestDeps) {
         ...(info?.destructive === true ? { destructive: true as const } : {}), ...(judged.writeConfirm ? { writeConfirm: true as const } : {}), authGen: current.authGen ?? 0 } };
     try {
       // Show a card for tools requiring write confirmation even when automatic approval criteria match.
-      if (autoApproves(turn.execution?.approval, deps.consented()) && !judged.writeConfirm) {
+      if (autoApproves(session, turn.execution?.approval, deps.consented()) && !judged.writeConfirm) {
         noteMcpAuto(session, turn, server.label, name);
         deps.autoApprove(session, turn, fields);
         return run('auto');

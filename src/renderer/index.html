@@ -693,11 +693,13 @@
                 <div class="cv-section-head"><h3 id="cv-h-delegation-other" data-i18n="shell.delegation.sectionOther"></h3></div>
                 <div class="sp-card cv-card">
                   <div id="row-sub-session-running" class="sp-row">
-                    <div class="sp-label"><span class="cv-name" data-i18n="shell.rowSubSessionRunning.spLabel"></span></div>
+                    <div class="sp-label"><span class="cv-name" data-i18n="shell.rowSubSessionRunning.spLabel"></span><span class="cv-desc" data-i18n="shell.rowSubSessionRunning.spDesc"></span></div>
                     <div class="cv-side">
                       <label class="sr-only" for="sub-session-running" data-i18n="shell.rowSubSessionRunning.spLabel"></label>
-                      <select id="sub-session-running" class="lair-input lair-auto-compact"></select>
+                      <input id="sub-session-running" class="lair-input lair-compact-input" type="number" inputmode="numeric" step="1" />
+                      <div class="sp-seg ux-seg"><button id="sub-session-unlimited" type="button" class="se-opt" aria-pressed="false" data-i18n="shell.rowSubSessionRunning.unlimited"></button></div>
                     </div>
+                    <p id="sub-session-running-error" class="sp-note lair-folder-problem cv-below" role="alert" hidden></p>
                   </div>
                   <!-- panels/settings.ts fills the field and save button, plus any reason the setting is locked. -->
                   <div id="row-delegation-models" class="sp-row">

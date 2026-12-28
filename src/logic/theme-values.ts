@@ -405,8 +405,14 @@ export function checkBackgroundFields(patch: { opacity?: unknown; fit?: unknown;
 }
 
 // ---- File parsing and migration (warn and discard unknown keys) ----
-export type ThemeParse<T> = { status: 'ok'; value: T; warnings: string[] } | { status: 'format-newer' } | { status: 'load-failed' };
+/**
+ * lossy is set when saving value again would lose stored data, so callers must not rewrite the source file.
+ * 'files' means references to asset files were lost, so those files must not be cleaned up either. 'values' covers everything else.
+ */
+export type ThemeParse<T> = { status: 'ok'; value: T; warnings: string[]; lossy?: 'values' | 'files' } | { status: 'format-newer' } | { status: 'load-failed' };
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+/** Whether parsing lost any entry of a stored map. An absent map loses nothing. */
+const droppedEntries = (raw: unknown, kept: object): boolean => raw != null && (!isObject(raw) || Object.keys(raw).length !== Object.keys(kept).length);
 
 /** MIGRATIONS[n] converts raw version n to version n+1. The table is empty while only version 1 exists. */
 const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string, unknown>> = {};
@@ -548,7 +554,14 @@ export function parseThemeFile(raw: unknown, expectedId: string | undefined, con
     const scene = readThemeScene(source.scene, scenePlan);
     if (scene) theme.scene = scene; else warnings.push('bad-value:scene');
   }
-  return { status: 'ok', value: theme, warnings };
+  // Video and source fields that an area never supports are removed on purpose and do not count as loss.
+  const windowRaw = isObject(source.backgrounds) ? source.backgrounds.window : undefined;
+  const lostVideo = !!backgrounds.window && !backgrounds.window.video && isObject(windowRaw) && windowRaw.video != null;
+  const lostFiles = droppedEntries(source.backgrounds, backgrounds) || lostVideo
+    || (source.icons != null && !theme.icons) || (source.scene != null && !theme.scene);
+  const lostValues = droppedEntries(source.values, theme.values) || droppedEntries(source.light, theme.light) || droppedEntries(source.dark, theme.dark);
+  const lossy = lostFiles ? 'files' as const : lostValues ? 'values' as const : undefined;
+  return { status: 'ok', value: theme, warnings, ...(lossy ? { lossy } : {}) };
 }
 
 export function parseThemeState(raw: unknown): ThemeParse<ThemeState> {
@@ -558,7 +571,8 @@ export function parseThemeState(raw: unknown): ThemeParse<ThemeState> {
   if (!Array.isArray(source.order)) return { status: 'load-failed' };
   const order = [...new Set(source.order.filter(isThemeId))].slice(0, THEME_LIMITS.maxThemes);
   const active = isThemeId(source.active) ? source.active : null;
-  return { status: 'ok', value: { formatVersion: THEME_FORMAT_VERSION, active, order }, warnings: [] };
+  const lossy = order.length !== source.order.length || (source.active != null && !active);
+  return { status: 'ok', value: { formatVersion: THEME_FORMAT_VERSION, active, order }, warnings: [], ...(lossy ? { lossy: 'values' as const } : {}) };
 }
 
 export type TargetRows = (hosts: string[], kinds: string[], ids: string[], allowed: readonly string[], hostLimit: number, idLimit: number) => number[];
@@ -580,6 +594,7 @@ export function parseTargetsFile(raw: unknown, plan: TargetRows): ThemeParse<The
       rows.map(item => typeof item?.id === 'string' ? item.id : ''), THEME_TARGET_KINDS, HOST_LIMIT, TARGET_LIMIT);
   }
   let next = 0;
+  let lostSource = false;
   for (const [index, item] of source.items.entries()) {
     if (accepted[next] !== index) {
       warnings.push(`bad-value:items.${index}`);
@@ -588,9 +603,12 @@ export function parseTargetsFile(raw: unknown, plan: TargetRows): ThemeParse<The
     next++;
     const bg = readBackground(item.bg, 'target', warnings, `items.${index}.bg`);
     if (!bg || !bg.image) { warnings.push(`bad-value:items.${index}.bg`); continue; }
+    // The app can store source equal to image when blurring changes nothing. Dropping that copy loses no file.
+    if (item.bg.source != null && bg.source === undefined && item.bg.source !== bg.image) lostSource = true;
     items.push({ host: item.host, kind: item.kind as ThemeTargetItem['kind'], id: item.id, bg, seenAt: typeof item.seenAt === 'string' ? item.seenAt.slice(0, 40) : '' });
   }
-  return { status: 'ok', value: { format: THEME_TARGETS_FORMAT, formatVersion: THEME_FORMAT_VERSION, revision: Math.max(0, Math.trunc(source.revision as number)), items: items.slice(0, THEME_LIMITS.targetItems) }, warnings };
+  const lossy = lostSource || items.length !== source.items.length;
+  return { status: 'ok', value: { format: THEME_TARGETS_FORMAT, formatVersion: THEME_FORMAT_VERSION, revision: Math.max(0, Math.trunc(source.revision as number)), items: items.slice(0, THEME_LIMITS.targetItems) }, warnings, ...(lossy ? { lossy: 'files' as const } : {}) };
 }
 
 // ---- PNG, JPEG and WebP detection from leading bytes only ----

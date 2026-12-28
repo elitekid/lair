@@ -184,6 +184,7 @@ const CODE_KEY = {
   'token-invalid': 'remote.cf.code.token-invalid',
   'token-storage-unavailable': 'remote.cf.code.token-storage-unavailable',
   'token-locked': 'remote.cf.code.token-locked',
+  'state-unreadable': 'remote.cf.code.state-unreadable',
   'edge-down': 'remote.cf.code.edge-down',
   'door-off': 'remote.cf.code.door-off',
   'public-unreachable': 'remote.cf.code.public-unreachable',

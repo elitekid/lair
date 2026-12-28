@@ -1,5 +1,6 @@
 // App settings for notifications, tool prompts, features, auto-compaction, automatic restart, answer language and new chat defaults.
 // Accept settings writes during storage errors or pending workspace restarts. appSettingHandlers accesses service state only through deps.
+import type { SubSessionRunning } from '../../shared/sub-session-types';
 import { markQuickSetup } from '../settings-assistant';
 import { forgetUserConsent, keepUserConsent } from '../settings-commit';
 import { engineEnabledMap, publicScheduleDefault } from '../../logic/engines';
@@ -319,10 +320,10 @@ export function createAppSettingRequests(deps: AppSettingDeps) {
     },
 
     /**
-     * Limit concurrent child conversations per parent. inputs/settings.ts and storage reads enforce integer bounds from SUB_SESSION_LIMITS.runningMin to runningMax.
+     * Limit concurrent child conversations per parent. inputs/settings.ts and storage reads accept 'unlimited' or whole numbers from SUB_SESSION_LIMITS.runningMin.
      * Reevaluate waiters after saving. Increases admit queued children immediately and decreases delay only new starts.
      */
-    setSubSessionRunning(limit: number): Snapshot {
+    setSubSessionRunning(limit: SubSessionRunning): Snapshot {
       deps.commitSettings(draft => { draft.subSessionRunning = limit; });
       deps.subSessionLimitChanged();
       deps.changed();

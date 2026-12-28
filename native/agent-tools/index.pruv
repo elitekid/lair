@@ -30,6 +30,9 @@ trusted rust fn rmdir_if_empty(path: str, inout err: i64) -> bool ! fs ensures t
 trusted rust fn remove_tree(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::remove_tree";
 trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
 trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn opened_path(f: ReadFile, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::filesystem::opened_path";
+trusted rust fn same_file(a: Info, b: Info) -> bool ensures true = "::pruv_fs::filesystem::same_file";
+trusted rust fn is_absolute(win: bool, path: str) -> bool ensures true = "::pruv_fs::filesystem::is_absolute";
 // The content clauses of these four are assumed from pruv_fs, not proved here. Runs with --foreign-checks all test them.
 trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc
   ensures (err == 0) == (len(result) > 0)

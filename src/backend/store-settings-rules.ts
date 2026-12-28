@@ -4,7 +4,7 @@ import { CONVERSATION_TAG_MAX, CONVERSATION_TAG_NAME_MAX, CONVERSATION_COLORS, C
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../shared/delegation-types';
 import { BROWSER_ACTION_RISKS } from '../shared/browser-origins';
 import { BUDGET_UNIT_RANGE } from '../shared/request-budget';
-import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED } from '../shared/sub-session-types';
 import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, ENGINE_IDS, RULE_SCOPES, LOCAL_PROVIDER_KINDS, RETIRED_ENGINE_IDS } from '../shared/contracts';
 import { ROLE_IDS, ROLE_USES, ROLE_POLICY_MAX_BYTES, PRESET_IDS } from '../shared/role-policy';
 import { QUICK_SETUP_IDS } from '../shared/settings-catalog';
@@ -74,6 +74,7 @@ export function settingsRuleValues(): Record<string, unknown> {
     S_PROJECT_GROUP_NONE: [PROJECT_GROUP_NONE],
     S_MIN: SUB_SESSION_LIMITS.runningMin,
     S_MAX: SUB_SESSION_LIMITS.runningMax,
+    S_UNLIMITED: [SUB_SESSION_UNLIMITED],
     S_timeMinutes_min: BUDGET_UNIT_RANGE.timeMinutes.min,
     S_timeMinutes_max: BUDGET_UNIT_RANGE.timeMinutes.max,
     S_delegations_min: BUDGET_UNIT_RANGE.delegations.min,

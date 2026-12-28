@@ -218,6 +218,9 @@ const SUMMARY_MAX = 300;
 const CHANNELS = APP_ACTION_CHANNELS;
 /** Actions omitted from the catalog in favor of shell commands. Return shell guidance instead of an unknown action error. */
 const SHELL_NAMES: ReadonlySet<string> = new Set(SHELL_ACTIONS);
+/** Actions whose pending card may raise a chat to full access. */
+const RAISE_ACTIONS: ReadonlySet<string> = new Set(['request.set-session-approval', 'request.set-new-chat-approval', 'request.set-approval-consent',
+  'request.quick-setup', 'request.settings-proposal', 'request.respond-approval', 'screen.chat-approval-full', 'app.records-restore']);
 /** Exempt reversible pairs and reads such as list-restore-leftovers from irreversible name matches. */
 const REVERSIBLE_PAIR: ReadonlySet<string> = new Set(['boards.board-delete-cards', 'boards.board-restore-cards', 'app.list-restore-leftovers', 'app.records-restore-inspect']);
 /** Strip model-supplied gate and origin fields. The main process derives origin, the channel and kind determine kind, and obsolete allowParent is ignored. */
@@ -1422,6 +1425,36 @@ export class AppActionRunner {
     return { text: `{"actions":[${items.join(',')}],"matched":${matches.length}${more},"total":${catalog.length}}` };
   }
 
+  /** Whether the AI's action can raise access to full. These need a card whatever the mode or consent. */
+  private raisesToFull(name: string, args: Record<string, unknown>): boolean {
+    const target = typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
+    switch (name) {
+      case 'screen.chat-approval-full': return true;
+      // A backup carries its own approval settings, which may be full.
+      case 'app.records-restore': return true;
+      // Clearing an override (null) falls back to settings, which may be full.
+      case 'request.set-session-approval': return args.approval !== 'ask' && args.approval !== 'workspace' && target?.approvalOverride !== 'full';
+      case 'request.set-new-chat-approval': return args.approval === 'full' || (args.consent === true && !this.host.consented());
+      case 'request.set-approval-consent': return args.on !== false && !this.host.consented();
+      case 'request.quick-setup': return (args.answers as { workStyle?: unknown } | undefined)?.workStyle === 'autonomous';
+      case 'request.settings-proposal': {
+        if (args.action === 'decline') return false;
+        const picked = Array.isArray(args.items) ? args.items : [];
+        const items = target?.settingsProposals?.find(item => item.id === args.proposalId)?.items ?? [];
+        return items.some((item, index) => item.id === 'approval'
+          && (args.action === 'revert' ? item.before === 'full' : item.to === 'full' && picked.includes(index)));
+      }
+      // Accepting another chat's card that raises access is raising it too.
+      case 'request.respond-approval': {
+        if (args.decision !== 'accept') return false;
+        if (args.raiseToFull === true) return true;
+        const card = target?.turns.find(turn => turn.id === args.turnId)?.approvals?.find(item => item.id === args.approvalId)?.appAction;
+        return card !== undefined && [card.action, ...card.plan?.steps.map(step => step.action) ?? []].some(action => RAISE_ACTIONS.has(action));
+      }
+      default: return false;
+    }
+  }
+
   /** Apply identical approval card rules to single actions and plan steps. */
   private needsApprovalCard({ entry, args, effect }: Pick<PlanStep, 'entry' | 'args' | 'effect'>, mode: ApprovalMode, autoApprove: boolean): boolean {
     if (entry.name === 'request.respond-approval' && typeof args.sessionId === 'string') {
@@ -1429,9 +1462,11 @@ export class AppActionRunner {
       const approval = targetTurn?.approvals?.find(item => item.id === args.approvalId && item.attemptId === args.attemptId);
       if (approval?.kind === 'question' || approval?.kind === 'elicitation') return true;
     }
+    if (this.raisesToFull(entry.name, args)) return true;
     return !(autoApprove || effect === 'read' || screenGrade(entry) === 'view' ||
       (mode === 'workspace' && effect === 'low') || CARDLESS_ACTIONS.has(entry.name) ||
-      remoteComputerOf(entry.name, args) !== undefined);
+      // The destination computer handles the run's approvals; only an 'ask' chat confirms the send here first.
+      (mode !== 'ask' && remoteComputerOf(entry.name, args) !== undefined));
   }
 
   /** Bind helpers for activity rows, refusals and common short replies to this request. */
@@ -1715,7 +1750,7 @@ export class AppActionRunner {
     };
     let limit = this.limits.get(chainId) ?? APP_ACTION_CHAIN_LIMIT;
     let chainCount = this.chainCountOf(chainId, from) + 1;
-    if (chainCount > limit && !autoApproves(turn.execution?.approval, this.host.consented())) {
+    if (chainCount > limit && !autoApproves(session, turn.execution?.approval, this.host.consented())) {
       // Remote sends have no confirmation card. Reject at the chain limit without offering continuation.
       if (!info.target) return chainLimitRefusal(limit);
       // Share one pending continuation card per chain at the limit. Stop waiting when this call's attempt ends.
@@ -1964,9 +1999,9 @@ export class AppActionRunner {
 
     // Apply the same card requirements as for plan steps.
     const mode: ApprovalMode = turn.execution?.approval ?? 'ask';
-    // Remote sends remain changes but skip local cards. The destination computer handles approvals and questions.
+    // Remote sends remain changes and skip local cards outside 'ask' chats. The destination computer handles approvals and questions.
     const remoteSend = remoteComputerOf(entry.name, args) !== undefined;
-    const auto = !this.needsApprovalCard({ entry, args, effect: judged.effect }, mode, autoApproves(mode, this.host.consented()));
+    const auto = !this.needsApprovalCard({ entry, args, effect: judged.effect }, mode, autoApproves(session, mode, this.host.consented()));
     // Pin values read at card creation (or now without a card) over any matching model arguments at execution.
     let pin: Record<string, unknown> | undefined;
     // After approval pass the preview call ID in a reserved field to route the command only to the previewed window.
@@ -2298,7 +2333,7 @@ export class AppActionRunner {
       }
       // Exclude PLAN_ALONE_ACTIONS and automatic execution registration separately from CARDLESS_ACTIONS. Script task actions can appear in plans.
       if (PLAN_ALONE_ACTIONS.has(entry.name) || (isRecord(raw.args) && movesUserRules(entry.name, raw.args)) || entry.name === 'app.runner-register'
-        || (COMMAND_ACTIONS.has(entry.name) && !autoApproves(turn.execution?.approval, this.host.consented()))) {
+        || (COMMAND_ACTIONS.has(entry.name) && !autoApproves(session, turn.execution?.approval, this.host.consented()))) {
         return stop('invalid', tx(language, `${entry.name} 은 계획에 넣을 수 없습니다. 따로 실행하세요.`, `${entry.name} cannot be part of a plan. Run it on its own.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }
       // Exclude workspace moves because they pin the source path and project at card creation.
@@ -2313,7 +2348,7 @@ export class AppActionRunner {
       }
       const rawArgs = raw.args === undefined ? {} : raw.args;
       if (!isRecord(rawArgs)) return stop('invalid', tx(language, 'args 는 객체여야 합니다.', 'args must be an object.'), { path: `${stepPath}.args`, expected: 'object' }, wire('wireWork.appAction.argsObject'));
-      // Remote sends run alone without cards. Reject them in plans to keep approval and unknown outcome handling consistent.
+      // Remote sends run alone. Reject them in plans to keep approval and unknown outcome handling consistent.
       if (remoteComputerOf(entry.name, rawArgs)) {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ 'request.send (computer) 은 계획에 넣을 수 없습니다. 따로 부르세요.',
           'request.send (computer) cannot be part of a plan. Call it on its own.'), undefined, wire('wireWork.appAction.planActionForbidden', { action: 'request.send (computer)' }));
@@ -2427,7 +2462,7 @@ export class AppActionRunner {
       planned += 1;
       const chain = info ? { chainId: info.chainId, from: info.from } : { chainId: sentBy!.via === 'ai' ? sentBy!.chainId : turn.id, from: sentBy! };
       const limit = this.limits.get(chain.chainId) ?? APP_ACTION_CHAIN_LIMIT;
-      if (this.chainCountOf(chain.chainId, chain.from) + planned > limit && !autoApproves(turn.execution?.approval, this.host.consented())) {
+      if (this.chainCountOf(chain.chainId, chain.from) + planned > limit && !autoApproves(session, turn.execution?.approval, this.host.consented())) {
         return stop('chain-limit', tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
       }
     }
@@ -2520,9 +2555,8 @@ export class AppActionRunner {
     const { note, refuse, ended, off } = this.reporters(session, turn, language);
     const textLanguage = this.host.textLanguageOf(session);
     const origin = turn.sentFrom;
-    // Apply app action consent under the same criteria as full access.
     const mode = turn.execution?.approval ?? 'ask';
-    const autoApprovePlan = autoApproves(mode, this.host.consented());
+    const autoApprovePlan = autoApproves(session, mode, this.host.consented());
 
     // Read worktree previews, fingerprints and holds two at a time, excluding the caller from holds. Skip base update previews after a planned merge of the same worktree.
     const mergeSteps = steps.filter(step => step.mergeAction && step.worktreeId && !step.problem);

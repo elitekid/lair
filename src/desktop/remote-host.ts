@@ -10,7 +10,7 @@ import { nearbyComputers } from '../remote/tailscale-cli';
 import { app, clipboard, MessageChannelMain, Notification, shell, utilityProcess, type MessagePortMain, type UtilityProcess } from 'electron';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, WEB_CANVAS_GRANT_CHANNEL, channelOrigin, normalizeStoredWebBindings, numberWebOrigins, resolveWebBindings, sshHttpMode, webBindingsForMode, type DoorInbound, type DoorOutbound, type HostOp,
@@ -27,6 +27,7 @@ import { notificationIconPath } from './app-icon';
 import { notificationsSupported } from './windows-app-id';
 import { ownedMessageBox } from './message-box';
 import { t } from '../shared/i18n/desktop-remote';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { WireError, wire, wireOf, isWireText, type WireText } from '../shared/i18n/wire';
 import { accessPasswordHash, groupAccessPassword, newAccessPassword, sameAccessHash, type AccessPasswordFile } from '../remote/access-password';
 
@@ -189,6 +190,8 @@ export class RemoteHost {
   private checking: Promise<RemoteCheck> | null = null;
   /** Current password file state, updated by this main process only after a successful save. */
   private access: AccessPasswordFile;
+  /** Saved files that exist but could not be read at startup. Their saves stay blocked for this run. */
+  private readonly unreadable = new Set<string>();
   /** Highest generation acknowledged by the door. Reset to the init generation on restart. */
   private applied = 0;
   private initGeneration = 0;
@@ -225,12 +228,25 @@ export class RemoteHost {
   private readAccess(): AccessPasswordFile {
     const empty: AccessPasswordFile = { version: 1, generation: 0, hash: null, setAt: null };
     let raw: Partial<AccessPasswordFile>;
-    try { raw = JSON.parse(readFileSync(this.accessPath(), 'utf8')) as Partial<AccessPasswordFile>; }
-    catch { return empty; }
+    try {
+      const stored = readStoredJson(this.accessPath()) as Partial<AccessPasswordFile> | undefined;
+      if (stored === undefined) return empty;
+      if (stored?.version !== 1) throw new StoredFileUnreadableError(this.accessPath());
+      raw = stored;
+    } catch { this.keepUnreadable(this.accessPath()); return empty; }
     const generation = Number.isInteger(raw.generation) && Number(raw.generation) >= 0 ? Number(raw.generation) : 0;
     const hash = typeof raw.hash === 'string' && /^[0-9a-f]{64}$/.test(raw.hash) ? raw.hash : null;
     if (raw.hash !== null && !hash) this.options.log('접속 암호 파일의 대조값 모양이 틀려 암호 없음으로 읽었어.');
     return { version: 1, generation, hash, setAt: hash && typeof raw.setAt === 'string' ? raw.setAt : null };
+  }
+
+  private keepUnreadable(path: string): void {
+    this.unreadable.add(path);
+    this.options.log(`저장 파일을 읽지 못해 원본을 지키려고 바꾸기를 막았어 · ${path}`);
+  }
+
+  private assertReadable(path: string): void {
+    if (this.unreadable.has(path)) throw new StoredFileUnreadableError(path);
   }
 
   /** Remote status password fields exclude the verifier. */
@@ -241,7 +257,11 @@ export class RemoteHost {
   private readSettings(): RemoteSettings {
     const base = defaultSettings();
     try {
-      const raw = JSON.parse(readFileSync(this.settingsPath(), 'utf8')) as Partial<RemoteSettings>;
+      const raw = readStoredJson(this.settingsPath()) as Partial<RemoteSettings> | undefined;
+      // Create initial settings when absent to keep the PC ID stable.
+      if (raw === undefined) { writeJson(this.settingsPath(), base); return base; }
+      // A damaged PC ID would be replaced with a new one on the next save.
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (raw.hostId !== undefined && (typeof raw.hostId !== 'string' || !raw.hostId))) throw new StoredFileUnreadableError(this.settingsPath());
       // Read ssh only when explicit. Filter incompatible web origins individually to preserve valid origins for this mode.
       const via = raw.cloudflare?.via === 'cloudflare' || raw.cloudflare?.via === 'proxy' || raw.cloudflare?.via === 'ssh' ? raw.cloudflare.via : undefined;
       const sshHttp = raw.cloudflare?.enabled === true && via === 'ssh';
@@ -279,8 +299,8 @@ export class RemoteHost {
       }
       return numbered;
     } catch {
-      // Create initial settings when absent to keep the PC ID stable.
-      writeJson(this.settingsPath(), base);
+      // Run with defaults in memory only. Writing them would replace the PC ID and addresses.
+      this.keepUnreadable(this.settingsPath());
       return base;
     }
   }
@@ -297,8 +317,10 @@ export class RemoteHost {
   }
 
   private offStatus(problem: (() => string) | null): RemoteStatus {
-    this.offProblem = problem;
-    return { state: 'off', problem: problem ? problem() : null, settings: this.settings,
+    const path = this.settingsPath();
+    const shown = problem ?? (this.unreadable.has(path) ? () => new StoredFileUnreadableError(path).message : null);
+    this.offProblem = shown;
+    return { state: 'off', problem: shown ? shown() : null, settings: this.settings,
       devices: [], listening: { tailscale: null, cloudflare: null }, pairing: null, controlLocked: this.controlLocked, blocked: null,
       screen: { viewer: null, screenPermission: 'unknown', inputPermission: false }, host: this.options.hostEnvironment(this.settings.host.preventSleep), lastAccess: null,
       password: this.passwordStatus() };
@@ -663,8 +685,8 @@ export class RemoteHost {
    * On failure preserve runtime state and throw to prevent unsaved IDs enabling web registration.
    */
   private saveSettings(candidate: RemoteSettings): void {
-    let saved: Partial<RemoteSettings> | undefined;
-    try { saved = JSON.parse(readFileSync(this.settingsPath(), 'utf8')) as Partial<RemoteSettings>; } catch { saved = undefined; }
+    this.assertReadable(this.settingsPath());
+    const saved = readStoredJson(this.settingsPath()) as Partial<RemoteSettings> | undefined;
     const numbered = numberWebOrigins(candidate, app.isPackaged, saved?.web);
     try { writeJson(this.settingsPath(), numbered); }
     catch (error) {
@@ -715,6 +737,7 @@ export class RemoteHost {
     const task = async (): Promise<RemoteHostResult> => {
       if (this.controlLocked) throw new Error(t('desktopRemote.host.lockedChange'));
       const plain = op === 'new' ? newAccessPassword() : null;
+      this.assertReadable(this.accessPath());
       const next: AccessPasswordFile = { version: 1, generation: this.access.generation + 1, hash: plain ? accessPasswordHash(plain) : null, setAt: plain ? new Date().toISOString() : null };
       try { writeJson(this.accessPath(), next); }
       catch (error) {

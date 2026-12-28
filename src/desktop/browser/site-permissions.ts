@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
 import { t } from '../../shared/i18n/desktop';
 import { WireError, wire } from '../../shared/i18n/wire';
 import { PREVIEW_SITE_PERMISSION_KINDS, type PreviewPermissionAnswer, type PreviewSitePermission, type PreviewSitePermissionKind } from '../../shared/preview-tab';
@@ -62,20 +63,30 @@ export function sitePermissionStore(dataDirectory: string, log: (line: string) =
   const filePath = join(dataDirectory, FILE_NAME);
   const rows = new Map<string, StoredRow>();
   const keyOf = (partition: string, origin: string, kind: Kind): string => `${partition}\n${origin}\n${kind}`;
+  /** The existing file is unreadable or damaged. Decisions stay in memory and the file is never replaced. */
+  let broken = false;
   try {
-    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as { version?: unknown; entries?: unknown };
-    if (raw.version === 1 && Array.isArray(raw.entries)) {
-      for (const item of raw.entries as Array<Partial<StoredRow> | null>) {
-        if (item && typeof item.partition === 'string' && typeof item.origin === 'string' && isKind(item.kind) && (item.value === 'allow' || item.value === 'block')) {
-          rows.set(keyOf(item.partition, item.origin, item.kind), { partition: item.partition, origin: item.origin, kind: item.kind, value: item.value });
+    const stored = readStoredJson(filePath);
+    if (stored !== undefined) {
+      const raw = stored as { version?: unknown; entries?: unknown } | null;
+      if (raw?.version === 1 && Array.isArray(raw.entries)) {
+        for (const item of raw.entries as Array<Partial<StoredRow> | null>) {
+          if (item && typeof item.partition === 'string' && typeof item.origin === 'string' && isKind(item.kind) && (item.value === 'allow' || item.value === 'block')) {
+            const key = keyOf(item.partition, item.origin, item.kind);
+            if (rows.has(key)) broken = true;
+            rows.set(key, { partition: item.partition, origin: item.origin, kind: item.kind, value: item.value });
+          } else broken = true;
         }
-      }
+      } else broken = true;
+      if (broken) log(new StoredFileUnreadableError(filePath).message);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') log(`사이트 권한 기억을 읽지 못해 비어 있는 것으로 시작해 · ${(error as Error)?.message ?? error}`);
+    broken = true;
+    log(`사이트 권한 기억을 읽지 못해 원본을 지키려고 저장하지 않아 · ${(error as Error)?.message ?? error}`);
   }
-  /** Return true on save. Log failures and return false (checked only for removal). */
+  /** Return true on save. Log failures and return false (checked only for removal). Refuse to replace a broken file. */
   const save = (): boolean => {
+    if (broken) return false;
     try {
       mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
       const temporary = `${filePath}.${process.pid}.tmp`;

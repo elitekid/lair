@@ -1,9 +1,10 @@
 // Main-process-only storage for MCP connection secrets.
 // Store only base64 safeStorage ciphertext in <data directory>/mcp-secrets.json. Keep values out of errors.
 import { safeStorage } from './secure-storage';
-import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { t } from '../shared/i18n/desktop-system';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { MCP_OAUTH_KEY, MCP_OAUTH_SECRET_MAX_BYTES, MCP_SECRET_BAD_CHAR, MCP_SECRET_MAX_BYTES, validMcpSecretKey } from '../logic/mcp-secret-key';
 
 // Re-export the shared key validator from src/logic/mcp-secret-key.ts for main.ts.
@@ -39,18 +40,24 @@ export class McpSecretStore {
   private readonly path: string;
   constructor(dataDirectory: string) { this.path = join(dataDirectory, FILE); }
 
-  private readSealed(): Record<string, string> {
-    if (!existsSync(this.path)) return {};
-    try {
-      if (lstatSync(this.path).isSymbolicLink()) return {};
-      const raw = JSON.parse(readFileSync(this.path, 'utf8')) as { version?: unknown; keys?: unknown };
-      if (raw.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) return {};
-      const keys: Record<string, string> = {};
-      for (const [key, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
-        if (validMcpSecretKey(key) && typeof sealed === 'string') keys[key] = sealed;
-      }
-      return keys;
-    } catch { return {}; }
+  /**
+   * Throws when the file exists but cannot be read, so no caller writes a partial list over it.
+   * A read-only caller still gets the good entries of a partly damaged file.
+   */
+  private readSealed(readOnly = false): Record<string, string> {
+    const raw = readStoredJson(this.path) as { version?: unknown; keys?: unknown } | null | undefined;
+    if (raw === undefined || lstatSync(this.path).isSymbolicLink()) return {};
+    if (raw?.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) throw new StoredFileUnreadableError(this.path);
+    const keys: Record<string, string> = {};
+    for (const [key, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
+      if (validMcpSecretKey(key) && typeof sealed === 'string') keys[key] = sealed;
+    }
+    // Saving would drop an entry that was not read.
+    if (Object.keys(keys).length !== Object.keys(raw.keys).length) {
+      const damaged = new StoredFileUnreadableError(this.path); // Constructing it also raises the notice.
+      if (!readOnly) throw damaged;
+    }
+    return keys;
   }
 
   private writeSealed(keys: Record<string, string>): void {
@@ -70,7 +77,9 @@ export class McpSecretStore {
   plain(): Record<string, string> {
     if (!mcpSecretStatus().available) return {};
     const out: Record<string, string> = {};
-    for (const [key, sealed] of Object.entries(this.readSealed())) {
+    let saved: Record<string, string>;
+    try { saved = this.readSealed(true); } catch { return out; }
+    for (const [key, sealed] of Object.entries(saved)) {
       try { out[key] = safeStorage.decryptString(Buffer.from(sealed, 'base64')); } catch { /* Treat as missing. */ }
     }
     return out;

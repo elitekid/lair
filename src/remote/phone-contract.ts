@@ -4287,8 +4287,8 @@ export const Settings = v.object({
   answerDetail: v.optional(v.picklist(ANSWER_DETAILS_PHONE)),
   /** AI app features enabled by this PC. Use PC defaults if unset. */
   appActionsEnabled: v.optional(v.boolean()),
-  /** Concurrent child sessions per parent and PC-supported range. */
-  subSessionRunning: v.optional(v.object({ value: v.number(), min: v.number(), max: v.number() })),
+  /** Concurrent child sessions per parent and PC-supported range. unlimited means no limit, and value and max then only fill older readers. */
+  subSessionRunning: v.optional(v.object({ value: v.number(), min: v.number(), max: v.number(), unlimited: v.optional(v.boolean()) })),
   /** Use an output folder for source folder sessions (inverse of PC outputFolderOff). */
   outputFolderEnabled: v.optional(v.boolean()),
   /** Interruption recovery settings. Select engines, accounts and models for order via engines.status. */
@@ -6174,7 +6174,7 @@ export const ACTIONS = {
     feature: 'common-settings',
   }),
   'settings.setSubSessionRunning': action({
-    args: v.object({ limit: v.number() }),
+    args: v.object({ limit: v.union([v.number(), v.literal('unlimited')]) }),
     result: NoResult,
     permission: 'change',
     feature: 'common-settings',

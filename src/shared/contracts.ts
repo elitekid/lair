@@ -120,7 +120,7 @@ import type { MigrateRequest, MigrateResult } from './requests/migrate';
 export type TurnStatus = 'running' | 'waiting-approval' | 'stopping' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 
 export type { ApprovalMode } from './core-types';
-import type { ChildResult, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild } from './sub-session-types';
+import type { ChildResult, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild, SubSessionRunning } from './sub-session-types';
 import type { WorktreeStage, WorktreeMergeMethod, WorktreeMergeStep, WorktreeMerged, WorktreeSetup, WorktreeCleanPreview, WorktreeMergeResult, WorktreeIncludePreview } from './worktree-types';
 import type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
 export type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
@@ -1616,7 +1616,7 @@ export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AnswerDeta
    */
   answerLanguage: { setting: AnswerLanguageSetting; screen: { code: string; name: string }; current: { code: string; name: string } };
   /** Current concurrent child chat limit per parent. Defaults to SUB_SESSION_LIMITS.running. */
-  subSessionRunning: number;
+  subSessionRunning: SubSessionRunning;
   /** One request budget unit. Defaults to DEFAULT_BUDGET values with defaultUnlimited for no default limit. Size menu numbers multiply this unit. */
   budgetUnit: BudgetUnit;
   /** Per-version patch note state scoped to the data directory. Older hosts may omit it. */
@@ -1974,8 +1974,8 @@ export type AppRequest =
   | { kind: 'set-approval-consent'; /** false revokes consent. Omission or true enables it. */ on?: boolean; by?: string }
   | AutoCompactRequest
   | AppSettingRequest
-  /** Set concurrent child chats per parent (integer 1–8). Raising the limit starts waiting children immediately. Lowering it delays new starts while running children continue. */
-  | { kind: 'set-sub-session-running'; limit: number }
+  /** Set concurrent child chats per parent (whole number from 1, or 'unlimited'). Raising the limit starts waiting children immediately. Lowering it delays new starts while running children continue. */
+  | { kind: 'set-sub-session-running'; limit: SubSessionRunning }
   | RecoveryRequest
   /** Start a scheduled continuation now or cancel it. turnId identifies the stopped request. */
   | { kind: 'recovery-now'; sessionId: string; turnId: string }

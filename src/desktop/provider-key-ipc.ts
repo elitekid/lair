@@ -3,6 +3,7 @@ import { logLine } from '../backend/app-log';
 import { t } from '../shared/i18n/desktop';
 import { t as systemText } from '../shared/i18n/desktop-system';
 import type { IpcRegister } from './ipc-register';
+import { StoredFileUnreadableError } from '../backend/stored-file';
 import { ProviderKeyStore, providerKeyStatus, type ProviderKeyStatus } from './provider-keys';
 
 // main.ts supplies the runtime process and guest mode flag as dependencies.
@@ -70,7 +71,7 @@ export function createProviderKeyIpc(deps: ProviderKeyIpcDependencies) {
       } catch (error) {
         ok = false;
         // The runtime validates length, control characters and account ID first. Return generic storage errors here and log only their type.
-        reason = systemText('desktopSystem.secrets.saveFailed');
+        reason = error instanceof StoredFileUnreadableError ? error.message : systemText('desktopSystem.secrets.saveFailed');
         logLine('main', `연결 계정 키 저장에 실패했어(원격 요청) · ${error instanceof Error ? error.constructor.name : 'error'}`);
       }
     }

@@ -8,11 +8,11 @@ import { ANSWER_DETAILS } from '../../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS } from '../../shared/requests/view-options';
 import { BUDGET_UNIT_RANGE, type BudgetLimits } from '../../shared/request-budget';
 import type { SettingsGroup, SettingsValue } from '../../shared/requests/settings-compare';
-import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types';
 import { effectiveAutoCompact } from '../context-cap';
 import { validEffort, validModel } from '../inputs/common';
+import { isSubSessionRunning } from '../inputs/settings';
 import { recoverySettingOf, recoverySettingsOf, type AppSettings } from '../store';
-import { runningLimitOf } from '../sub-sessions';
+import { runningSettingOf } from '../sub-sessions';
 
 /** Only the settings fields needed for reads. */
 export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'newChat'>>;
@@ -91,9 +91,9 @@ export const SETTING_KEYS: Readonly<Record<string, SettingKeySpec>> = {
     write: (d, v) => { if (v === 'grow') delete d.emptyPaneOpen; else d.emptyPaneOpen = v as AppSettings['emptyPaneOpen']; },
   },
   subSessionRunning: {
-    group: 'run', read: s => runningLimitOf(s),
-    parse: value => (typeof value === 'number' && Number.isInteger(value) && value >= SUB_SESSION_LIMITS.runningMin && value <= SUB_SESSION_LIMITS.runningMax ? value : undefined),
-    write: (d, v) => { d.subSessionRunning = v as number; },
+    group: 'run', read: s => runningSettingOf(s),
+    parse: value => (isSubSessionRunning(value) ? value : undefined),
+    write: (d, v) => { d.subSessionRunning = v as AppSettings['subSessionRunning']; },
   },
   autoCompactTokens: {
     group: 'run', read: s => effectiveAutoCompact(s.autoCompactTokens),

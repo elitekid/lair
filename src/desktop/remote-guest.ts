@@ -19,6 +19,7 @@ import { GUEST_FEATURES_ANNOUNCED, GUEST_FEATURES_HEADER, guestChannelOrigin, gu
 import { isValidSshHost, isValidSshPort, isValidSshUser } from '../remote/ssh-route';
 import { abandonPending, commitPending, openPending } from '../backend/save-commit';
 import { connectOverride } from './connect-override';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { t } from '../shared/i18n/desktop-remote';
 import type { ProjectSourceList } from '../shared/contracts';
 import type { SaveTarget } from '../shared/save-target';
@@ -103,21 +104,41 @@ export function readGuestConfig(dataDir: string): GuestConfig {
   return config;
 }
 
+/** Files whose registrations could not be read in full during this run. Writes stay blocked so they are not replaced. */
+const unreadableConfigs = new Set<string>();
+
 function readGuestConfigFile(dataDir: string): GuestConfig {
+  const path = configPath(dataDir);
   try {
-    const raw = JSON.parse(readFileSync(configPath(dataDir), 'utf8')) as Partial<GuestConfig>;
-    const hosts = Array.isArray(raw.hosts) ? raw.hosts.filter(item => item && typeof item.hostId === 'string' && typeof item.key === 'string').map((item): GuestHost => {
+    const raw = readStoredJson(path) as Partial<GuestConfig> | undefined;
+    if (raw === undefined) return { version: 1, target: null, hosts: [] };
+    if (raw?.version !== 1 || !Array.isArray(raw.hosts)) throw new StoredFileUnreadableError(path);
+    const hosts = raw.hosts.filter(item => item && typeof item.hostId === 'string' && typeof item.key === 'string').map((item): GuestHost => {
       const { ssh: saved, ...rest } = item;
       const ssh = readSshField(saved);
       return ssh ? { ...rest, ssh } : rest;
-    }) : [];
+    });
+    // Keep showing the readable entries, but do not rewrite the file without the others.
+    if (hosts.length !== raw.hosts.length) { unreadableConfigs.add(path); void new StoredFileUnreadableError(path); }
     const target = typeof raw.target === 'string' && hosts.some(item => item.hostId === raw.target) ? raw.target : null;
     return { version: 1, target, hosts };
-  } catch { return { version: 1, target: null, hosts: [] }; }
+  } catch {
+    unreadableConfigs.add(path);
+    return { version: 1, target: null, hosts: [] };
+  }
+}
+
+/** Read before a change. Throws first so the user sees the file name instead of a missing registration. */
+function readGuestConfigForChange(dataDir: string): GuestConfig {
+  const config = readGuestConfig(dataDir);
+  const path = configPath(dataDir);
+  if (unreadableConfigs.has(path)) throw new StoredFileUnreadableError(path);
+  return config;
 }
 
 export function writeGuestConfig(dataDir: string, config: GuestConfig): void {
   const path = configPath(dataDir);
+  if (unreadableConfigs.has(path)) throw new StoredFileUnreadableError(path);
   const temp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temp, JSON.stringify(config, null, 2), { mode: 0o600 });
   renameSync(temp, path);
@@ -303,6 +324,7 @@ export async function registerWithHost(dataDir: string, params: RegisterParams, 
 } = {}): Promise<{ host: GuestHost }> {
   const base = guestChannelOrigin(params.address);
   if (!base) throw new Error(t('desktopRemote.guest.badAddress'));
+  readGuestConfigForChange(dataDir);
   if (options.reverse || params.invite) {
     // Preserve the existing address and key if already registered on the other side. Require manual addresses to match the saved origin exactly.
     const saved = readGuestConfig(dataDir).hosts.find(item => params.expectedHostId
@@ -476,7 +498,7 @@ export async function updateGuestAddress(dataDir: string, hostId: string, addres
   if (proof.expectedHostId && proof.expectedHostId.toLowerCase() !== hostId.toLowerCase()) {
     throw new RemoteCallError(t('desktopRemote.guest.hostMismatchSaved'), 'host-mismatch');
   }
-  const config = readGuestConfig(dataDir);
+  const config = readGuestConfigForChange(dataDir);
   const entry = config.hosts.find(item => item.hostId === hostId);
   if (!entry) throw new Error(t('desktopRemote.guest.notRegistered'));
   const isCurrent = config.target === hostId;
@@ -512,7 +534,7 @@ export async function updateGuestAddress(dataDir: string, hostId: string, addres
 
 /** Forget a local host registration unless currently targeted. Leave host-side registration intact. */
 export function forgetGuestHost(dataDir: string, hostId: string): void {
-  const config = readGuestConfig(dataDir);
+  const config = readGuestConfigForChange(dataDir);
   if (config.target === hostId) throw new Error(t('desktopRemote.guest.currentNoRemove'));
   const hosts = config.hosts.filter(item => item.hostId !== hostId);
   if (hosts.length === config.hosts.length) throw new Error(t('desktopRemote.guest.notRegistered'));

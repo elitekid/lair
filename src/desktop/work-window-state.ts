@@ -1,6 +1,7 @@
 import { screen, type BrowserWindow } from 'electron';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isStoredFileUnreadable, readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import type { WindowRegistry } from './targets/window-registry';
 
 // Save and restore workspace windows.
@@ -60,6 +61,18 @@ function parseWindow(item: unknown): SavedWindow | null {
   return { targetId: value.targetId, bounds: { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) }, maximized: value.maximized === true, ...(slotOk ? { slot } : {}), saved };
 }
 
+/**
+ * Whether an entry rejected by parseWindow lacks what every saved window has.
+ * Size and coordinate limits only skip restoration because a captured window may exceed them.
+ */
+function damagedWindow(item: unknown): boolean {
+  if (parseWindow(item)) return false;
+  const value = item as { targetId?: unknown; bounds?: Partial<Record<keyof Rect, unknown>> } | null;
+  const bounds = value?.bounds;
+  return typeof value?.targetId !== 'string' || !value.targetId || !bounds
+    || ![bounds.x, bounds.y, bounds.width, bounds.height].every(side => typeof side === 'number');
+}
+
 const overlap = (a: Rect, b: Rect): { width: number; height: number } => ({
   width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)),
   height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)),
@@ -108,17 +121,31 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
   /** Track restored windows awaiting deferred maximization on Linux. Save as maximized even if quitting during the delay. */
   const pendingMaximize = new WeakSet<object>();
 
+  /** Set when the saved list could not be read or restored in full, so this run never replaces it. */
+  let keepFile = false;
+
   function read(): SavedWindow[] {
-    if (!existsSync(filePath())) return [];
     try {
-      const saved = JSON.parse(readFileSync(filePath(), 'utf8')) as { version?: unknown; windows?: unknown };
-      if (saved.version !== 1 || !Array.isArray(saved.windows)) return [];
+      const saved = readStoredJson(filePath()) as { version?: unknown; windows?: unknown } | null | undefined;
+      if (saved === undefined) return [];
+      if (saved?.version !== 1 || !Array.isArray(saved.windows)) {
+        new StoredFileUnreadableError(filePath());
+        keepFile = true;
+        return [];
+      }
+      if (saved.windows.some(damagedWindow)) {
+        new StoredFileUnreadableError(filePath());
+        keepFile = true;
+      }
       return saved.windows.map(parseWindow).filter((item): item is SavedWindow => item !== null).slice(-MAX_WINDOWS);
-    } catch { return []; }
+    } catch {
+      keepFile = true;
+      return [];
+    }
   }
 
   function write(): void {
-    if (!last) return;
+    if (!last || keepFile) return;
     const text = JSON.stringify({ version: 1, windows: last });
     if (text === written) return;
     try {
@@ -187,9 +214,16 @@ export function createWorkWindowState(deps: WorkWindowStateDeps) {
       // Put the primary display first.
       const primary = screen.getPrimaryDisplay().workArea;
       const ordered = [primary, ...areas.filter(area => area.x !== primary.x || area.y !== primary.y || area.width !== primary.width || area.height !== primary.height)];
-      const windows = read().filter(item => item.targetId === 'local' || deps.hostKnown(item.targetId));
+      const saved = read();
+      const windows = saved.filter(item => item.targetId === 'local' || deps.hostKnown(item.targetId));
+      // With unreadable connection settings no remote host is known, so those windows must stay in the file.
+      if (windows.length !== saved.length && isStoredFileUnreadable(join(deps.dataDirectory, 'remote-client.json'))) keepFile = true;
       if (!windows.length) { await openFirst(deps.savedTarget()); return; }
       for (const item of windows) await open({ targetId: item.targetId, bounds: fitBounds(item.bounds, ordered), maximized: item.maximized, ...(item.slot !== undefined ? { slot: item.slot } : {}), saved: item.saved });
+    } catch (error) {
+      // Windows left unopened must stay in the file for the next launch.
+      keepFile = true;
+      throw error;
     } finally {
       restoring = false;
       changed();

@@ -1,14 +1,36 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { effectiveKeys, removeStyleOverrides, sanitizeOverrides, validateOverrides } from '../logic/keybindings';
-import type { CommandId } from '../shared/commands';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
+import { bindingIssue, effectiveKeys, removeStyleOverrides, sanitizeOverrides, validateOverrides } from '../logic/keybindings';
+import { COMMAND_INFO, type CommandId } from '../shared/commands';
 import type { IpcEventChannel } from '../shared/ipc-channels';
-import type { KeybindingOverrides, KeybindingSetResult } from '../shared/keybindings';
+import { KEYBINDING_MAX_PER_COMMAND, LEADER_ALLOWED_CODE, LEADER_SET_COMMANDS, type KeybindingOverrides, type KeybindingSetResult } from '../shared/keybindings';
 import type { IpcRegister } from './ipc-register';
 
 /** Device-local shortcuts in <app data>/keybindings.json are never synced. */
 const keybindingsPath = (dataDirectory: string): string => join(dataDirectory, 'keybindings.json');
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Whether sanitizing would lose content that saving never writes. Removed commands, newly protected keys and
+ * conflicts with newer defaults or fixed leader keys come from app updates, so they do not count.
+ */
+function damaged(raw: unknown, mac: boolean): boolean {
+  if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.overrides)) return true;
+  const badEntry = Object.entries(raw.overrides).some(([name, keys]) => Object.hasOwn(COMMAND_INFO, name)
+    && (!Array.isArray(keys) || keys.length > KEYBINDING_MAX_PER_COMMAND
+      || keys.some(key => typeof key !== 'string' || bindingIssue(key, { mac, command: name as CommandId }) === 'invalid-key')));
+  if (badEntry) return true;
+  const leader = raw.leader;
+  if (leader === undefined || leader === null) return false;
+  if (!isRecord(leader)) return true;
+  return LEADER_SET_COMMANDS.some(id => {
+    const token = leader[id];
+    return token !== undefined && (typeof token !== 'string' || !LEADER_ALLOWED_CODE.test(token.replace(/^Shift\+/, '')));
+  });
+}
 
 const CHANGED: IpcEventChannel = 'lair:keybindings-changed';
 
@@ -38,17 +60,30 @@ export function createKeybindingStore(deps: KeybindingStoreDeps) {
     effective = effectiveKeys(value, platform);
   }
 
+  /** Set when the file could not be read in full, so this run never replaces it. */
+  let keepFile = false;
+
   function load(): void {
+    keepFile = false;
     try {
-      const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-      if (removeStyleOverrides(raw)) {
+      const raw = readStoredJson(path);
+      if (raw === undefined) { adopt({ v: 1, overrides: {} }); return; }
+      const migrated = removeStyleOverrides(raw);
+      if (damaged(raw, deps.mac)) {
+        new StoredFileUnreadableError(path);
+        keepFile = true;
+      }
+      if (migrated && !keepFile) {
         try {
           writeFileSync(temporary, JSON.stringify(raw), { mode: 0o600 });
           renameSync(temporary, path);
         } catch { /* Use the migrated bindings even on a read-only device. */ }
       }
       adopt(sanitizeOverrides(raw, platform));
-    } catch { adopt({ v: 1, overrides: {} }); }
+    } catch {
+      keepFile = true;
+      adopt({ v: 1, overrides: {} });
+    }
   }
 
   function broadcast(value: KeybindingOverrides): void {
@@ -60,6 +95,7 @@ export function createKeybindingStore(deps: KeybindingStoreDeps) {
     if (!checked.ok) return checked;
     if (JSON.stringify(checked.value) === JSON.stringify(current)) return checked;
     if (base !== undefined && JSON.stringify(base) !== JSON.stringify(current)) return { ok: false, code: 'changed-meanwhile' };
+    if (keepFile) return { ok: false, code: 'write-failed' };
     try {
       await writeFile(temporary, JSON.stringify(checked.value), { mode: 0o600 });
       await rename(temporary, path);

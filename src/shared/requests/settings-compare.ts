@@ -38,7 +38,8 @@ export interface SettingsApplyStart { computer: string; choices: SettingsApplyCh
 /** Internal local backend requests, unavailable to AI. The desktop coordinator sends the same requests to the peer via remote lair:request. */
 export type SettingsRequest =
   /** Read public settings without changes. Returns SettingsSnapshot. */
-  | { kind: 'settings-read'; autoCompactFree?: boolean }
+  /** The free flags say the caller and its writer take values from before-free-entry hosts would reject. Without them such rows are left out. */
+  | { kind: 'settings-read'; autoCompactFree?: boolean; subSessionFree?: boolean }
   /** Save selected keys together after all validation passes. Reject the entire request for any unknown key. Returns SettingsApplyItem[]. */
   | { kind: 'settings-write'; changes: { key: string; value: SettingsValue }[]; confirmed: true };
 

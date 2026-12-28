@@ -10,7 +10,7 @@ import { type EmptyPaneOpen } from '../shared/requests/view-options';
 import type { ConversationColor, ConversationTag } from '../shared/conversation-color';
 import { normalizeConversationColor } from './conversation-color';
 import type { BudgetLimits } from '../shared/request-budget';
-import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED, type SubSessionRunning } from '../shared/sub-session-types';
 import { projectAfterMove } from './session-relocation';
 import { effectiveApproval } from './session-approval';
 import { effectiveAutoCompact } from './context-cap';
@@ -156,8 +156,11 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
       return { from: [layer, ': ', ...(own === undefined ? inheritText : compactText(own === 0 ? null : own))],
         to: [layer, ': ', ...(inherit ? inheritText : compactText(args.tokens as number | null))] };
     }
-    case 'request.set-sub-session-running': return typeof args.limit === 'number'
-      ? { from: [String(settings.subSessionRunning ?? SUB_SESSION_LIMITS.running)], to: [String(args.limit)] } : undefined;
+    case 'request.set-sub-session-running': {
+      const runningText = (value: SubSessionRunning): Parts => [value === SUB_SESSION_UNLIMITED ? wire('wireWork.appActionChange.budgetUnlimited') : String(value)];
+      return typeof args.limit === 'number' || args.limit === SUB_SESSION_UNLIMITED
+        ? { from: runningText(settings.subSessionRunning ?? SUB_SESSION_LIMITS.running), to: runningText(args.limit) } : undefined;
+    }
     case 'request.rename-session': {
       const target = typeof args.sessionId === 'string' ? deps.session(args.sessionId) : undefined;
       return target && typeof args.title === 'string' ? { from: [target.title], to: [args.title] } : undefined;

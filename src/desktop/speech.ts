@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { SpeechLanguage, SpeechStatus } from '../shared/contracts';
 import { logLine, logStream } from '../backend/app-log';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { t } from '../shared/i18n/desktop-system';
 import { uiLocale } from '../shared/i18n/core';
 import type { IpcRegister } from './ipc-register';
@@ -74,17 +75,26 @@ let worker: UtilityProcess | null = null;
 const modelReady = new WeakSet<UtilityProcess>();
 const pending = new Map<string, { child: UtilityProcess; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; onPartial?: (text: string) => void }>();
 
+/** Set when speech.json could not be read, so this run never replaces it. */
+let keepSettings = false;
+
 function settings(): { language?: unknown; shaders?: unknown } {
   try {
-    const value = JSON.parse(readFileSync(settingsPath(), 'utf8')) as unknown;
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as { language?: unknown; shaders?: unknown } : {};
-  } catch { return {}; }
+    const value = readStoredJson(settingsPath());
+    if (value === undefined) return {};
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as { language?: unknown; shaders?: unknown };
+    new StoredFileUnreadableError(settingsPath());
+  } catch { /* Show defaults and keep the file. */ }
+  keepSettings = true;
+  return {};
 }
 
 /** Merge language and shader records so neither overwrites the other. */
 function saveSettings(change: { language?: SpeechLanguage; shaders?: string }): void {
+  const current = settings();
+  if (keepSettings) throw new StoredFileUnreadableError(settingsPath());
   mkdirSync(directory(), { recursive: true, mode: 0o700 });
-  writeFileSync(settingsPath(),JSON.stringify({ ...settings(), ...change }), { mode: 0o600 });
+  writeFileSync(settingsPath(),JSON.stringify({ ...current, ...change }), { mode: 0o600 });
 }
 
 function language(): SpeechLanguage {

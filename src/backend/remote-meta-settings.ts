@@ -1,7 +1,7 @@
 // Settings field extracted unchanged from remoteMeta in service.ts.
 import { ENGINE_IDS, type Session, type Snapshot, type UpdateStatus, type WorkspaceState } from '../shared/contracts';
 import type { InstructionLanguage } from '../shared/engine-text';
-import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED } from '../shared/sub-session-types';
 import { stricterApprovalCount } from '../logic/approval-override';
 import { budgetDefaultSize } from '../logic/budget-display';
 import { engineEnabledMap, isPublicEngine, publicScheduleDefault } from '../logic/engines';
@@ -10,7 +10,7 @@ import { appInstructionsInfo } from './app-rules-delivery';
 import { upgradeBackupFolder } from './backup';
 import type { ChangeStampFields } from './change-stamps';
 import { releaseNotesView } from './release-notes-state';
-import { runningLimitOf } from './sub-sessions';
+import { runningSettingOf } from './sub-sessions';
 import { autoCompactToPhone, effectiveAutoCompact } from './context-cap';
 import { STORE_VERSION, recoverySettingsOf, type AppSettings } from './store';
 
@@ -44,13 +44,17 @@ export function remoteMetaSettings(deps: RemoteMetaSettingsDeps) {
   const engineOn = engineEnabledMap(settings.engineEnabled);
   // Mobile clients refetch on commonMemoryStamp changes (writes and boundaries) without knowing boundary counts. Keep new fields out of the mobile header.
   const { commonMemoryEdges: _edges, ...stamps } = deps.stampFields();
+  // Phones built for the 1-8 range read numbers only, so max stays at that range or the chosen number, and no limit adds a flag.
+  const running = runningSettingOf(settings);
+  const unlimited = running === SUB_SESSION_UNLIMITED;
+  const runningValue = unlimited ? SUB_SESSION_LIMITS.legacyRunningMax : running;
   // Compute one budget unit once for both base size (budget-parts) and value (request-budget-settings).
   const budgetUnit = budgetUnitOf(settings.requestBudget);
   const { scheduleDefault: _scheduleDefault, ...newChatDefault } = deps.newChatDefault();
   return {
     // Seven common-settings values and ranges follow desktop snapshot logic, SUB_SESSION_LIMITS, recoverySettingsOf and engineEnabledMap.
     answerDetail: settings.answerDetail ?? 'simple',
-    subSessionRunning: { value: runningLimitOf(settings), min: SUB_SESSION_LIMITS.runningMin, max: SUB_SESSION_LIMITS.runningMax },
+    subSessionRunning: { value: runningValue, min: SUB_SESSION_LIMITS.runningMin, max: Math.max(SUB_SESSION_LIMITS.legacyRunningMax, runningValue), ...(unlimited ? { unlimited } : {}) },
     outputFolderEnabled: settings.outputFolderOff !== true, recovery: recoverySettingsOf(settings.recovery),
     // Mobile engine switches include only released engines (PUBLIC_ENGINE_IDS), excluding retired engines.
     engineEnabled: ENGINE_IDS.filter(engine => isPublicEngine(engine)).map(engine => ({ engine, enabled: engineOn[engine] })),

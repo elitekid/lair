@@ -12,11 +12,10 @@ export async function identifyFile(path: string): Promise<FileIdentity | null> {
   return { path, realPath, dev, ino, size, mtimeMs, entry: { dev: entry.dev, ino: entry.ino, size: entry.size, mtimeMs: entry.mtimeMs }, symbolicLink: entry.isSymbolicLink() };
 }
 
-export function matchesFile(expected: FileIdentity, info: Stats): boolean {
+function matchesFile(expected: FileIdentity, info: Stats): boolean {
   return info.isFile() && expected.dev === info.dev && expected.ino === info.ino
     && expected.size === info.size && expected.mtimeMs === info.mtimeMs;
 }
-
 
 /** Delete only the selected link itself. For regular files, compare the open handle and path one last time. */
 export async function deleteIdentifiedFile(file: FileIdentity, current: () => boolean): Promise<boolean> {

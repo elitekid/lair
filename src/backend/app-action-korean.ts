@@ -1652,7 +1652,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '설정 \'결과 폴더 위치\'와 \'새 작업트리 위치\'.',
   },
   'request.set-session-approval': {
-    doc: '이 대화의 승인 방식을 정하거나(ask·workspace·full) 지운다(null 이면 앱 설정을 따른다.',
+    doc: '이 대화의 승인 방식을 정하거나(ask·workspace·full) 지운다(null 이면 앱 설정을 따른다). 전체 허용으로 올릴 수 있는 호출은 늘 확인 카드가 뜬다.',
     args: {
       approval: '정할 승인 방식; null 이면 대화값을 지우고 앱 설정을 따른다',
     },
@@ -1685,7 +1685,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 대화의 웹 검색 정책을 바꾼다(null 이면 기본: 켬·범위 없음).',
   },
   'request.set-sub-session-running': {
-    doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준, 정수 1~8).',
+    doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준). limit 은 1 이상의 정수이거나 제한 없음 "unlimited".',
   },
   'screen.set-conv-color-display': {
     doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',

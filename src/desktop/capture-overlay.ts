@@ -1,9 +1,10 @@
 import { app, BrowserWindow, desktopCapturer, globalShortcut, Notification, screen, session, shell, systemPreferences, type Display, type DesktopCapturerSource, type IpcMainEvent, type Rectangle } from 'electron';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import {
   BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_MAX_CARDS, BOARD_THUMB_MAX_BYTES,
   type BoardCard, type BoardCardSource, type BoardImageInput, type BoardScreenCaptureKind, type BoardScreenCaptureResult, type BoardSummary, type BoardWindowList,
@@ -658,26 +659,35 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
   };
   let loaded = false;
   let notified = new Set<string>();
+  /** Set when the saved shortcuts could not be read in full, so this run never replaces them. */
+  let keepFile = false;
 
   const load = (): void => {
     if (loaded) return;
     loaded = true;
     type Saved = { enabled?: unknown; accelerator?: unknown };
-    const read = (name: KeyName, entry: Saved | null | undefined): void => {
-      if (entry && typeof entry.enabled === 'boolean' && validAccelerator(entry.accelerator)) {
-        slots[name].config = { enabled: entry.enabled, accelerator: entry.accelerator };
-        slots[name].saved = entry.accelerator;
-      }
+    const read = (name: KeyName, entry: Saved | null | undefined): boolean => {
+      if (!entry || typeof entry.enabled !== 'boolean' || !validAccelerator(entry.accelerator)) return false;
+      slots[name].config = { enabled: entry.enabled, accelerator: entry.accelerator };
+      slots[name].saved = entry.accelerator;
+      return true;
     };
     try {
       // Legacy files omit record. Use the default recording key.
-      const saved = JSON.parse(readFileSync(configPath, 'utf8')) as Saved & { version?: unknown; record?: Saved | null; notified?: unknown };
-      if (saved.version === 1) {
-        read('capture', saved);
-        read('record', saved.record);
+      const saved = readStoredJson(configPath) as Saved & { version?: unknown; record?: Saved | null; notified?: unknown } | null | undefined;
+      if (saved === undefined) return;
+      let complete = false;
+      if (saved?.version === 1) {
+        const capture = read('capture', saved);
+        const record = saved.record === undefined || saved.record === null || read('record', saved.record);
+        complete = capture && record;
         if (Array.isArray(saved.notified)) notified = new Set(saved.notified.filter(key => typeof key === 'string'));
       }
-    } catch { /* Default on missing or invalid data. */ }
+      if (!complete) {
+        new StoredFileUnreadableError(configPath);
+        keepFile = true;
+      }
+    } catch { keepFile = true; }
   };
 
   const keyState = (name: KeyName): CaptureKeyState => {
@@ -753,6 +763,8 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
     const entry = (name: KeyName): { enabled: boolean; accelerator: string } => ({ enabled: slots[name].config.enabled, accelerator: slots[name].saved });
     const data = JSON.stringify({ version: 1, ...entry('capture'), record: entry('record'), notified: [...notified] });
     const next = writing.then(async () => {
+      // Refuse inside the chain so automatic saves only log and user saves receive the error.
+      if (keepFile) throw new StoredFileUnreadableError(configPath);
       await writeFile(temporary, data, { mode: 0o600 });
       await rename(temporary, configPath);
     });

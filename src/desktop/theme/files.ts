@@ -2,6 +2,7 @@
 import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, lstat } from 'node:fs/promises';
 import { requireAssets } from '../assets-native';
 import { dirname, join } from 'node:path';
+import { StoredFileUnreadableError } from '../../backend/stored-file';
 
 /**
  * Call proceed, if supplied, after writing and syncing the temporary file, just before rename. If it returns false,
@@ -24,6 +25,9 @@ export async function readJson(path: string): Promise<JsonRead> {
   try { text = await readFile(path, 'utf8'); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { status: 'missing' } : { status: 'failed' }; }
   try { return { status: 'ok', raw: JSON.parse(text) }; } catch { return { status: 'failed' }; }
 }
+
+/** Tell the user once per path that a saved file cannot be read in full. Creating the error sends the notice. */
+export const reportUnreadable = (path: string): void => { void new StoredFileUnreadableError(path); };
 
 export async function listNames(dir: string): Promise<string[]> { try { return await readdir(dir); } catch { return []; } }
 
@@ -49,7 +53,11 @@ export const removeQuiet = (path: string): Promise<void> => rm(path, { recursive
 /** History revisions in descending order. A missing directory yields an empty list. Other read failures return null so callers stop before deleting recovery files. */
 export async function historyList(dir: string): Promise<number[] | null> {
   let names: string[];
-  try { names = await readdir(dir); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null; }
+  try { names = await readdir(dir); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    reportUnreadable(dir);
+    return null;
+  }
   return requireAssets().historyNumbers(names);
 }
 export async function historyRevisions(dir: string): Promise<number[]> { return (await historyList(dir)) ?? []; }

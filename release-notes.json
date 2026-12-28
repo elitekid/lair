@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "new",
+        "ko": "동시에 실행하는 하위 대화 수를 8에서 멈추지 않고 원하는 수로 직접 입력하거나 제한 없음으로 고를 수 있습니다.",
+        "en": "You can now type any number of sub-chats to run at once instead of stopping at 8, or choose no limit."
+      },
+      {
+        "kind": "new",
         "ko": "Intel Mac(macOS 13 이상)용 설치 파일을 함께 냅니다. 앱 안 업데이트도 Intel용 파일을 받습니다.",
         "en": "Lair now ships for Intel Macs (macOS 13 or later), and in-app updates download the Intel build."
       },
@@ -45,6 +50,36 @@
         "kind": "fixed",
         "ko": "Windows 에서도 macOS·Linux 처럼, 내보낼 첨부·보드 그림·테마 파일이 링크이면 가리키는 파일을 담지 않고 내보내기를 멈춥니다.",
         "en": "Windows now matches macOS and Linux: export stops when an attachment, board picture or theme file is a link, instead of copying the file it points to."
+      },
+      {
+        "kind": "fixed",
+        "ko": "API 키·비밀 값·원격 접속 설정·테마·브라우저 탭과 북마크 같은 저장 파일이 손상되었거나 읽히지 않을 때 빈 내용으로 덮어쓰거나 지우지 않고, 어느 파일인지 알려 준 뒤 저장을 멈춥니다.",
+        "en": "Lair no longer overwrites or deletes saved files it can't read or finds damaged, such as API keys, remote access settings, themes, tabs and bookmarks. It stops saving them and names the file."
+      },
+      {
+        "kind": "fixed",
+        "ko": "'매번 묻기' 대화에서는 '앱 동작을 묻지 않고 하기'를 켰어도 앱 기능·브라우저(결제 포함)·MCP 도구를 다시 묻습니다. AI 가 '전체 허용'으로 올리거나 기록 백업을 복원하려 할 때는 늘 확인합니다.",
+        "en": "'Ask every time' chats now ask again for app actions, the browser (payments included) and MCP tools even with app action consent. Raising to 'Allow all' or restoring a backup always asks."
+      },
+      {
+        "kind": "fixed",
+        "ko": "알림 설정 파일을 잠시 읽지 못했을 때 저장이 다른 기기의 알림 등록을 지우던 문제를 고쳤습니다.",
+        "en": "A temporary failure to read the notification files no longer lets a save erase other devices’ notification registrations."
+      },
+      {
+        "kind": "fixed",
+        "ko": "등록 기기 파일이 있는지 확인하지 못했을 때 새 설치로 보고 기기 목록을 비우던 문제를 고쳤습니다.",
+        "en": "When Lair cannot check whether the paired-device file exists, it no longer treats that as a new install and empties the device list."
+      },
+      {
+        "kind": "fixed",
+        "ko": "기기 최근 접속 기록을 읽지 못한 뒤 저장해 지난 기록이 사라지던 문제를 고쳤습니다.",
+        "en": "Failing to read the last-seen records no longer causes them to be overwritten."
+      },
+      {
+        "kind": "fixed",
+        "ko": "서버판에서 원격 설정 파일을 읽지 못하면 기본값이나 일부만 남은 설정으로 덮어쓰던 문제를 고쳤습니다.",
+        "en": "The server edition no longer overwrites its remote settings when the file cannot be read."
       }
     ]
   },

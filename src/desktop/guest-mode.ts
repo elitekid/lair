@@ -23,6 +23,7 @@ import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
 import { ownedMessageBox } from './message-box';
 import { clipboardPng, LARGE_FILE, type BuiltAttachment } from './file-input';
 import { SAVE_CONFLICT, saveBytes } from '../backend/save-commit';
+import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { pickNewFile } from './file-output';
 import type { GuestConnection, GuestHost, GuestState } from './remote-guest';
 import { REMOTE_BROWSER_ACTION_GROUPS } from '../shared/preview-bridge';
@@ -166,16 +167,34 @@ const prefsOfValue = (value: unknown): GuestPrefs | null => {
  * Fall back to default when a host has no entry.
  */
 interface PrefsFile { default: GuestPrefs; hosts: Record<string, GuestPrefs> }
+/** Preference files that could not be read in full during this run. They are never written again until restart. */
+const unreadablePrefs = new Set<string>();
 function readPrefsFile(dataDir: string): PrefsFile {
+  const path = prefsPath(dataDir);
+  const keepFile = (): void => { new StoredFileUnreadableError(path); unreadablePrefs.add(path); };
   try {
-    const value = JSON.parse(readFileSync(prefsPath(dataDir), 'utf8')) as { default?: unknown; hosts?: unknown } & Partial<GuestPrefs>;
+    const value = readStoredJson(path) as ({ default?: unknown; hosts?: unknown } & Partial<GuestPrefs>) | null | undefined;
+    if (value === undefined) return { default: DEFAULT_PREFS, hosts: {} };
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      keepFile();
+      return { default: DEFAULT_PREFS, hosts: {} };
+    }
     const hosts: Record<string, GuestPrefs> = {};
-    if (value.hosts && typeof value.hosts === 'object') {
-      for (const [hostId, item] of Object.entries(value.hosts as Record<string, unknown>)) { const prefs = prefsOfValue(item); if (prefs) hosts[hostId] = prefs; }
+    if (value.hosts !== undefined) {
+      if (!value.hosts || typeof value.hosts !== 'object' || Array.isArray(value.hosts)) keepFile();
+      else for (const [hostId, item] of Object.entries(value.hosts as Record<string, unknown>)) {
+        const prefs = prefsOfValue(item);
+        if (prefs) hosts[hostId] = prefs;
+        else keepFile();
+      }
     }
     const isNew = value.default !== undefined || value.hosts !== undefined;
+    if (value.default !== undefined && !prefsOfValue(value.default)) keepFile();
     return { default: (isNew ? prefsOfValue(value.default) : prefsOfValue(value)) ?? DEFAULT_PREFS, hosts };
-  } catch { return { default: DEFAULT_PREFS, hosts: {} }; }
+  } catch {
+    unreadablePrefs.add(path);
+    return { default: DEFAULT_PREFS, hosts: {} };
+  }
 }
 /**
  * Read once per data directory on first use and write only on changes to avoid parsing JSON and normalizing all hosts per request.
@@ -194,6 +213,7 @@ export function readGuestPrefs(dataDir: string, hostId: string): GuestPrefs {
 function writeGuestPrefs(dataDir: string, hostId: string, prefs: GuestPrefs) {
   const file = prefsFile(dataDir);
   const next: PrefsFile = { default: file.default, hosts: { ...file.hosts, [hostId]: prefs } };
+  if (unreadablePrefs.has(prefsPath(dataDir))) throw new StoredFileUnreadableError(prefsPath(dataDir));
   writeFileSync(prefsPath(dataDir), JSON.stringify(next), { mode: 0o600 });
   prefsCache.set(dataDir, next);
 }

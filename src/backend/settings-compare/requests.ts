@@ -4,6 +4,7 @@
 import { ENGINE_IDS, type EngineId } from '../../shared/contracts';
 import { WireError, wire } from '../../shared/i18n/wire';
 import { LEGACY_COMPACT_VALUES } from '../../shared/requests/settings-compare';
+import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types';
 import type { SettingsApplyItem, SettingsRequest, SettingsRow, SettingsSnapshot, SettingsValue } from '../../shared/requests/settings-compare';
 import type { AppRequestHandlers } from '../requests/types';
 import type { AppSettings } from '../store';
@@ -31,7 +32,7 @@ const refuse = (): WireError => new WireError(wire('wireWork.request.inputShape'
 export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
   const ready = (): string[] => ENGINE_IDS.filter(engine => deps.engineReady(engine));
 
-  function read(autoCompactFree = false): SettingsSnapshot {
+  function read(autoCompactFree = false, subSessionFree = false): SettingsSnapshot {
     const settings = deps.settings();
     const rows: SettingsRow[] = Object.entries(SETTING_KEYS).map(([key, spec]) => {
       const value = spec.read(settings);
@@ -40,9 +41,11 @@ export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
     });
     const models = savedMap(deps.replySummaryModels());
     rows.push({ key: REPLY_SUMMARY_MODELS_KEY, group: 'replySummary', value: models, ...(Object.keys(models).length ? { needsEngine: mapEngines(models) } : {}) });
-    // Older readers reject the entire write if they pull an unsupported threshold.
+    // Older readers reject the entire write if they pull an unsupported threshold or sub-chat limit.
+    const readable = (row: SettingsRow): boolean => (autoCompactFree || row.key !== 'autoCompactTokens' || LEGACY_COMPACT_VALUES.includes(row.value))
+      && (subSessionFree || row.key !== 'subSessionRunning' || (typeof row.value === 'number' && row.value <= SUB_SESSION_LIMITS.legacyRunningMax));
     return {
-      rows: autoCompactFree ? rows : rows.filter(row => row.key !== 'autoCompactTokens' || LEGACY_COMPACT_VALUES.includes(row.value)),
+      rows: rows.filter(readable),
       engines: ready(),
     };
   }
@@ -96,7 +99,7 @@ export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
 
 export function settingsCompareHandlers(a: ReturnType<typeof createSettingsCompareRequests>): AppRequestHandlers<SettingsCompareKind> {
   return {
-    'settings-read': request => a.read(request.autoCompactFree),
+    'settings-read': request => a.read(request.autoCompactFree, request.subSessionFree),
     'settings-write': request => a.write(request),
   };
 }

@@ -1,8 +1,9 @@
 // Persistent project relocation journal in relocate-job.json.
 // Store directly under the data folder. Without a shared atomic writer, follow the existing per-file temporary write and rename pattern.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { samePath } from '../path-compare';
+import { readStoredJson, StoredFileUnreadableError } from '../stored-file';
 
 export const RELOCATE_JOB_FILE = 'relocate-job.json';
 
@@ -65,19 +66,14 @@ function readShape(value: unknown): RelocateJob | undefined {
   return { version: 1, projectId: value.projectId, from: value.from, to: value.to, planId: value.planId, stage: value.stage as RelocateJobStage, archives, at: value.at, ...(value.rename === true ? { rename: true as const } : {}) };
 }
 
-/** Read the journal or return undefined if absent. On read, JSON or shape errors rename it to relocate-job.json.broken and return undefined. */
+/** Read the journal or return undefined if absent. An unreadable or malformed journal stays in place and throws, so no new job can replace it. */
 export function readJob(dataDir: string): RelocateJob | undefined {
   const path = jobPath(dataDir);
-  let raw: string;
-  try { raw = readFileSync(path, 'utf8'); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-  let job: RelocateJob | undefined;
-  try { job = readShape(JSON.parse(raw)); } catch { job = undefined; }
-  if (job) return job;
-  try { renameSync(path, `${path}.broken`); } catch { /* Treat as absent even if rename fails. */ }
-  return undefined;
+  const value = readStoredJson(path);
+  if (value === undefined) return undefined;
+  const job = readShape(value);
+  if (!job) throw new StoredFileUnreadableError(path);
+  return job;
 }
 
 /** Remove the journal and leftover temporary file. Ignore missing files. */

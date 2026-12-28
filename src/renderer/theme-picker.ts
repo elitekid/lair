@@ -3,6 +3,8 @@
 import type { UiThemePreference, UiThemeState } from '../shared/contracts.js';
 import { CONVERSATION_COLOR_STYLES, DEFAULT_CONVERSATION_COLOR_STRENGTH, type ConversationColorStrength, type ConversationColorStyle } from '../shared/conversation-color.js';
 import type { ThemeMotionMode, ThemeMotionSettings } from '../shared/theme-catalog.js';
+import { toast } from './modals.js';
+import { messageOf } from './util.js';
 import { saveThemeMotionSettings, THEME_MOTION_STORAGE_KEY, themeMotionSettings } from './theme-motion.js';
 
 function show(theme: UiThemeState): void {
@@ -58,6 +60,8 @@ export function changeThemeMotion(patch: Partial<ThemeMotionSettings>): boolean 
   return saved;
 }
 
+const failed = (reason: unknown): void => { toast(messageOf(reason), 6000); };
+
 export function wireThemePicker(): void {
   document.querySelectorAll<HTMLButtonElement>('button[data-theme-motion-mode]').forEach(button => button.addEventListener('click', () => {
     changeThemeMotion({ mode: button.dataset.themeMotionMode as ThemeMotionMode });
@@ -66,7 +70,7 @@ export function wireThemePicker(): void {
   battery?.addEventListener('change', () => { changeThemeMotion({ pauseOnBattery: battery.checked }); });
   document.querySelectorAll<HTMLButtonElement>('[data-ui-theme]').forEach(button => button.addEventListener('click', () => {
     const preference = button.dataset.uiTheme as UiThemePreference;
-    void window.lair.theme.set(preference).then(show, () => undefined);
+    void window.lair.theme.set(preference).then(show, failed);
   }));
   // When changing one button, send the other current value unchanged from active button states.
   const chosen = <T extends string>(attribute: 'convColorStyle' | 'convColorStrength', fallback: T): T => {
@@ -76,11 +80,11 @@ export function wireThemePicker(): void {
   };
   document.querySelectorAll<HTMLButtonElement>('button[data-conv-color-style]').forEach(button => button.addEventListener('click', () => {
     const style = button.dataset.convColorStyle as ConversationColorStyle;
-    void window.lair.theme.setConvColor({ style, strength: chosen<ConversationColorStrength>('convColorStrength', DEFAULT_CONVERSATION_COLOR_STRENGTH) }).then(show, () => undefined);
+    void window.lair.theme.setConvColor({ style, strength: chosen<ConversationColorStrength>('convColorStrength', DEFAULT_CONVERSATION_COLOR_STRENGTH) }).then(show, failed);
   }));
   document.querySelectorAll<HTMLButtonElement>('button[data-conv-color-strength]').forEach(button => button.addEventListener('click', () => {
     const strength = button.dataset.convColorStrength as ConversationColorStrength;
-    void window.lair.theme.setConvColor({ style: chosen<ConversationColorStyle>('convColorStyle', CONVERSATION_COLOR_STYLES[0]), strength }).then(show, () => undefined);
+    void window.lair.theme.setConvColor({ style: chosen<ConversationColorStyle>('convColorStyle', CONVERSATION_COLOR_STYLES[0]), strength }).then(show, failed);
   }));
   window.lair.theme.onChange(show);
   void window.lair.theme.get().then(show, () => undefined);

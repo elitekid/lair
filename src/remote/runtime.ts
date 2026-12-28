@@ -56,7 +56,7 @@ import { PhoneEvents, type EventConn } from './phone-events';
 import { CHANGED_PACE_MS, GLOBAL_CHANGED_PACE_MS, createChangedPacer } from './changed-pacer';
 import { createPush } from './phone-push';
 import { sourceListOf } from './phone-shapes';
-import { GUEST_FEATURE_APP_ACTIONS, GUEST_FEATURE_APP_ACTIONS_V2, GUEST_FEATURE_HANDOFF_AGENT, GUEST_FEATURE_APP_COMMANDS, GUEST_FEATURE_APP_COMMANDS_V2, GUEST_FEATURE_APP_COMMANDS_V3, GUEST_FEATURE_APP_COMMANDS_V4, GUEST_FEATURE_APP_COMMANDS_V5, GUEST_FEATURE_APP_COMMANDS_V6, GUEST_FEATURE_APP_COMMANDS_V7, GUEST_FEATURE_APP_COMMANDS_V8, GUEST_FEATURE_APP_COMMANDS_V9, GUEST_FEATURE_APPROVAL_MODE,GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_DELEGATION_ACCOUNTS, GUEST_FEATURE_ROLE_TARGETS, GUEST_FEATURE_ELICITATION, GUEST_FEATURE_ASYNC_QUESTIONS, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GITHUB_PR,GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_MEMORY_EXPIRY, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_REMOTE_BROWSER_CHROME_DESKTOP, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_AUTO_COMPACT_LAYERS, GUEST_FEATURE_AUTO_COMPACT_FREE, GUEST_FEATURE_MEMORY_OPTIONS, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REPLY_PARTS, GUEST_FEATURE_REPLY_PATH_CHECK, GUEST_FEATURE_SESSION_PROJECT, GUEST_FEATURES_HEADER, GUEST_FEATURES_QUERY, type RemoteMeta } from './shared';
+import { GUEST_FEATURE_APP_ACTIONS, GUEST_FEATURE_APP_ACTIONS_V2, GUEST_FEATURE_HANDOFF_AGENT, GUEST_FEATURE_SUB_SESSION_FREE, GUEST_FEATURE_APP_COMMANDS, GUEST_FEATURE_APP_COMMANDS_V2, GUEST_FEATURE_APP_COMMANDS_V3, GUEST_FEATURE_APP_COMMANDS_V4, GUEST_FEATURE_APP_COMMANDS_V5, GUEST_FEATURE_APP_COMMANDS_V6, GUEST_FEATURE_APP_COMMANDS_V7, GUEST_FEATURE_APP_COMMANDS_V8, GUEST_FEATURE_APP_COMMANDS_V9, GUEST_FEATURE_APPROVAL_MODE,GUEST_FEATURE_CHAT_FOLDER, GUEST_FEATURE_DELEGATION_ACCOUNTS, GUEST_FEATURE_ROLE_TARGETS, GUEST_FEATURE_ELICITATION, GUEST_FEATURE_ASYNC_QUESTIONS, GUEST_FEATURE_ENGINE_UPDATE, GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_GIT_SETTINGS_ACTIONS, GUEST_FEATURE_GITHUB_ISSUES, GUEST_FEATURE_GITHUB_PR,GUEST_FEATURE_GITHUB_PR_CREATE, GUEST_FEATURE_MCP_SKILLS_MINIMAL, GUEST_FEATURE_MEMORY_EXPIRY, GUEST_FEATURE_SKILLS_GLOBAL, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_REMOTE_ACCOUNTS, GUEST_FEATURE_REMOTE_BROWSER, GUEST_FEATURE_REMOTE_BROWSER_PAGE, GUEST_FEATURE_REMOTE_BROWSER_COPY, GUEST_FEATURE_REMOTE_BROWSER_LIBRARY, GUEST_FEATURE_REMOTE_BROWSER_LOGIN_OFFERS, GUEST_FEATURE_REMOTE_BROWSER_CHROME, GUEST_FEATURE_REMOTE_BROWSER_CHROME_DESKTOP, GUEST_FEATURE_SOURCE_UPLOAD,GUEST_FEATURE_BROWSER_RECORD_EXPORT, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_BROWSE_HIDDEN, GUEST_FEATURE_REMOTE_EDITOR, GUEST_FEATURE_BROWSER_OPEN, GUEST_FEATURE_VERSION_COPY, GUEST_FEATURE_OTHER_FOLDER, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL, GUEST_FEATURE_AUTO_COMPACT_LAYERS, GUEST_FEATURE_AUTO_COMPACT_FREE, GUEST_FEATURE_MEMORY_OPTIONS, GUEST_FEATURE_DUPLICATE_CHAT, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_HOST_ADMIN, GUEST_FEATURE_REMOTE_TEMP, GUEST_FEATURE_REMOTE_TOOLS, GUEST_FEATURE_REMOTE_UPDATE, GUEST_FEATURE_REPLY_PARTS, GUEST_FEATURE_REPLY_PATH_CHECK, GUEST_FEATURE_SESSION_PROJECT, GUEST_FEATURES_HEADER, GUEST_FEATURES_QUERY, type RemoteMeta } from './shared';
 import { replyParts } from './reply-parts';
 import { BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_THUMB_MAX_BYTES, type AttentionEvent, type BoardCard, type BoardChange, type CommonMemoryResult, type Draft, type ProjectSourceList } from '../shared/contracts';
 import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
@@ -346,8 +346,16 @@ function notifyHost(text: string): void {
 
 function seenPath() { return join(dataDir, 'remote', 'seen.json'); }
 
+/** True while seen.json exists but cannot be read. No save is scheduled until a read succeeds. */
+let seenUnread = false;
+
 async function loadSeen(): Promise<void> {
-  try { seen = JSON.parse(await readFile(seenPath(), 'utf8')); } catch { seen = {}; }
+  let text: string;
+  try { text = await readFile(seenPath(), 'utf8'); }
+  catch (error) { seenUnread = (error as NodeJS.ErrnoException).code !== 'ENOENT'; return; }
+  seenUnread = false;
+  // Entries recorded while unreadable win over the saved ones. A broken file is replaced on the next save.
+  try { seen = { ...JSON.parse(text), ...seen }; } catch { /* Keep what is in memory. */ }
 }
 
 /** Last time connection history was reported to the host and the next scheduled update. */
@@ -371,6 +379,8 @@ function touch(deviceId: string, tunnel: Tunnel): void {
   if (now - before > 60_000 || now - seenPushAt >= 60_000) pushSeen();
   else if (!seenPushTimer) seenPushTimer = setTimeout(pushSeen, seenPushAt + 60_000 - now);
   if (seenTimer) return;
+  // Leave the timer unset so shutdown does not write either. A later touch saves once the read succeeds.
+  if (seenUnread) { void loadSeen(); return; }
   seenTimer = setTimeout(() => {
     seenTimer = null;
     void writeFile(seenPath(), JSON.stringify(seen), { mode: 0o600 }).catch(() => undefined);
@@ -1690,7 +1700,9 @@ const HOST_ONLY_FEATURES = [GUEST_FEATURE_START_PICK, GUEST_FEATURE_THEME_PACKAG
   // Free entry of auto-compaction thresholds.
   GUEST_FEATURE_AUTO_COMPACT_FREE,
   // Memory name, target engines and on/off state.
-  GUEST_FEATURE_MEMORY_OPTIONS];
+  GUEST_FEATURE_MEMORY_OPTIONS,
+  // Any concurrent sub-chat number or no limit.
+  GUEST_FEATURE_SUB_SESSION_FREE];
 
 function defaultRuntimeFeatures(): string[] {
   // Desktop and phone lists both include command-allows and session-approval. Advertise each only once.
@@ -1776,7 +1788,9 @@ async function withPush<T extends { hello: ReturnType<typeof helloFor> }>(result
   const push = body.push as { token?: unknown; includeTitle?: unknown; security?: unknown; prefs?: unknown; language?: unknown } | undefined;
   assertRegistryContext(ctx);
   // Clear saved prefs for legacy phones that omit them.
-  if (push && typeof push === 'object') await pushes.set(deviceId, ctx.keyHash, typeof push.token === 'string' ? push.token : null, push.includeTitle === true, push.security === true, ctx, push.prefs, push.language);
+  // An unreadable alert file must not fail the handshake. The phone sends its settings again next time.
+  if (push && typeof push === 'object') await pushes.set(deviceId, ctx.keyHash, typeof push.token === 'string' ? push.token : null, push.includeTitle === true, push.security === true, ctx, push.prefs, push.language)
+    .catch((error: NodeJS.ErrnoException) => { if (!error.syscall) throw error; log(/* i18n-keep: PC log */ `알림 주소를 저장하지 못했어 · ${error.message}`); });
   assertRegistryContext(ctx);
   const prefs = await pushes.prefsOf(deviceId, ctx);
   result.hello.push = { pcEnabled: pushEnabled(), registered: await pushes.registered(deviceId, ctx), ...(prefs ? { prefs } : {}) };
@@ -3746,11 +3760,12 @@ const pushes = createPush({
   registryReset: () => Boolean(registryReset),
   assertRegistryContext: ctx => assertRegistryContext(ctx),
   deviceBinding: deviceId => {
-    const device = store?.registry.devices.find(item => item.id === deviceId);
+    // Alerts keep arriving while the registry is blocked, and reading it then throws.
+    const device = store?.ready ? store.registry.devices.find(item => item.id === deviceId) : undefined;
     if (!device) return null;
     return { keyHash: device.keyHash, revoked: Boolean(device.revokedAt) };
   },
-  phones: () => (store?.registry.devices ?? []).filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
+  phones: () => (store?.ready ? store.registry.devices : []).filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
   activeDevices: () => phoneEvents.activeDevices(),
   pcState: () => askPcPresence(),
   pending: async (target, kind) => {

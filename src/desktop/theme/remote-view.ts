@@ -6,7 +6,8 @@
  * Cache one snapshot per host to merge local changes offline. Persist only the selection and its theme file
  * so first paint and first read agree after restart, even before reconnecting.
  */
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
+import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
 import { buildThemeApply } from '../../logic/theme-apply';
 import { isThemeId } from '../../logic/theme-values';
 import { requireAssets } from '../assets-native';
@@ -65,22 +66,37 @@ export function createThemeRemoteView(deps: ThemeRemoteViewDeps) {
   let loaded: Promise<void> | null = null;
   let writing: Promise<void> = Promise.resolve();
 
-  const load = (): Promise<void> => (loaded ??= readFile(deps.file, 'utf8').then(text => {
-    const parsed = JSON.parse(text) as { format?: unknown; hosts?: Record<string, { source?: unknown; active?: unknown; current?: unknown }> };
-    if ((parsed.format !== 2 && parsed.format !== FILE_FORMAT) || !parsed.hosts || typeof parsed.hosts !== 'object') return;
+  /** False once the saved file was not read in full. Saving would then replace selections that were never loaded. */
+  let complete = true;
+  const incomplete = (): void => {
+    complete = false;
+    void new StoredFileUnreadableError(deps.file);
+  };
+
+  const load = (): Promise<void> => (loaded ??= Promise.resolve().then(() => {
+    const raw = readStoredJson(deps.file);
+    if (raw === undefined) return;
+    const parsed = raw as { format?: unknown; hosts?: Record<string, { source?: unknown; active?: unknown; current?: unknown }> } | null;
+    // Format 1 is discarded on purpose.
+    if (parsed?.format === 1) return;
+    if (!parsed || (parsed.format !== 2 && parsed.format !== FILE_FORMAT) || !parsed.hosts || typeof parsed.hosts !== 'object' || Array.isArray(parsed.hosts)) { incomplete(); return; }
     for (const [hostId, item] of Object.entries(parsed.hosts)) {
-      if (parsed.format === 2 && item == null) break;
+      if (parsed.format === 2 && item == null) { incomplete(); break; }
       const active = item?.active;
       const body = item?.current;
       const matching = !!body && typeof body === 'object' && (body as { id?: unknown }).id === active;
       const row = Number(parsed.format === 2) * 32 + Number(item?.source === 'local') * 16 + Number(item?.source === 'host') * 8
         + Number(isThemeId(active)) * 4 + Number(active === null) * 2 + Number(matching);
       const choice = Number(savedView[row]);
-      if (choice === 0) continue;
+      if (choice === 0) {
+        // A skipped row without any selected theme loses nothing.
+        if (active !== null) incomplete();
+        continue;
+      }
       const current = choice % 2 === 0 ? body as ThemeSnapshot['current'] : null;
       views.set(hostId, { source: choice <= 2 ? 'local' : 'host', active: active as string | null, current });
     }
-  }).catch(() => undefined));
+  }).catch(() => { complete = false; }));
 
   /** Run only after changes. Wait for prior writes, then write a temporary file and rename it. */
   function save(): void {
@@ -93,6 +109,7 @@ export function createThemeRemoteView(deps: ThemeRemoteViewDeps) {
   }
 
   function setView(hostId: string, next: Saved | undefined): void {
+    if (!complete) return;
     const before = views.get(hostId);
     const same = before?.source === next?.source && before?.active === next?.active;
     const stale = same && (before?.current?.revision ?? -1) >= (next?.current?.revision ?? -1);
@@ -230,6 +247,8 @@ export function createThemeRemoteView(deps: ThemeRemoteViewDeps) {
 
   async function switchView(hostId: string, themeId: string | null): Promise<ThemeResult> {
     if (themeId !== null && !isThemeId(themeId)) return { ok: false, code: 'unknown-theme' };
+    // The selection cannot be saved, so report the failure instead of success.
+    if (!complete) return { ok: false, code: 'load-failed' };
     if (!hosts.has(hostId)) await refresh(hostId);
     const local = await deps.local();
     if (themeId === null || local.themes.some(entry => entry.id === themeId)) {
