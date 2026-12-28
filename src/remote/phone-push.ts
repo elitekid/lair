@@ -276,10 +276,18 @@ export function createPush(host: PushHost) {
   const progressLast = new Map<string, number>();
 
   const path = () => join(host.dataDir(), 'remote', 'push.json');
+  /** Set while the file exists but cannot be read. Saves are refused and the next load reads again. */
+  let readError: Error | null = null;
   /** Read the file once. Concurrent mutations wait for that read to avoid losing updates to a late load. */
   function load(): Promise<void> {
-    loading ??= readFile(path(), 'utf8').then(text => JSON.parse(text) as Record<string, Entry>, () => ({}))
-      .catch(() => ({})).then(value => {
+    loading ??= readFile(path(), 'utf8').then(text => JSON.parse(text) as Record<string, Entry>, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return {};
+      readError = error;
+      loading = null;
+      return undefined;
+    }).catch(() => ({})).then(value => {
+        if (value === undefined) return;
+        readError = null;
         entries = {};
         for (const [deviceId, raw] of Object.entries(value)) {
           const keyHash = typeof raw.keyHash === 'string' ? raw.keyHash
@@ -302,6 +310,7 @@ export function createPush(host: PushHost) {
   }
   function save(): Promise<void> {
     writing = writing.then(async () => {
+      if (readError) throw readError;
       await mkdir(join(host.dataDir(), 'remote'), { recursive: true, mode: 0o700 });
       const temp = `${path()}.${process.pid}.tmp`;
       await writeFile(temp, JSON.stringify(entries), { mode: 0o600 });
@@ -329,6 +338,8 @@ export function createPush(host: PushHost) {
     verifyCtx(ctx);
     await load();
     verifyCtx(ctx);
+    // Refuse instead of answering success for a change that would be dropped by the next successful read.
+    if (readError) throw readError;
     const clean = typeof token === 'string' && token.length > 0 && token.length <= 400 ? token : null;
     const prefs = cleanPrefs(rawPrefs);
     const language = cleanLanguage(rawLanguage);
@@ -378,9 +389,16 @@ export function createPush(host: PushHost) {
   let partsLoading: Promise<void> | null = null;
   let partsWriting: Promise<void> = Promise.resolve();
   const partsPath = () => join(host.dataDir(), 'remote', 'push-participation.json');
+  let partsReadError: Error | null = null;
   function loadParticipation(): Promise<void> {
-    partsLoading ??= readFile(partsPath(), 'utf8').then(text => JSON.parse(text) as Record<string, { keyHash?: unknown; sessions?: unknown }>, () => ({}))
-      .catch(() => ({})).then(value => {
+    partsLoading ??= readFile(partsPath(), 'utf8').then(text => JSON.parse(text) as Record<string, { keyHash?: unknown; sessions?: unknown }>, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return {};
+      partsReadError = error;
+      partsLoading = null;
+      return undefined;
+    }).catch(() => ({})).then(value => {
+        if (value === undefined) return;
+        partsReadError = null;
         parts = {};
         for (const [deviceId, raw] of Object.entries(value)) {
           if (typeof raw?.keyHash !== 'string' || !Array.isArray(raw.sessions)) continue;
@@ -391,6 +409,7 @@ export function createPush(host: PushHost) {
   }
   function saveParticipation(): Promise<void> {
     partsWriting = partsWriting.then(async () => {
+      if (partsReadError) throw partsReadError;
       await mkdir(join(host.dataDir(), 'remote'), { recursive: true, mode: 0o700 });
       const temp = `${partsPath()}.${process.pid}.tmp`;
       await writeFile(temp, JSON.stringify(parts), { mode: 0o600 });

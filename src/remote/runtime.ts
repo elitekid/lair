@@ -1778,7 +1778,9 @@ async function withPush<T extends { hello: ReturnType<typeof helloFor> }>(result
   const push = body.push as { token?: unknown; includeTitle?: unknown; security?: unknown; prefs?: unknown; language?: unknown } | undefined;
   assertRegistryContext(ctx);
   // Clear saved prefs for legacy phones that omit them.
-  if (push && typeof push === 'object') await pushes.set(deviceId, ctx.keyHash, typeof push.token === 'string' ? push.token : null, push.includeTitle === true, push.security === true, ctx, push.prefs, push.language);
+  // An unreadable alert file must not fail the handshake. The phone sends its settings again next time.
+  if (push && typeof push === 'object') await pushes.set(deviceId, ctx.keyHash, typeof push.token === 'string' ? push.token : null, push.includeTitle === true, push.security === true, ctx, push.prefs, push.language)
+    .catch((error: NodeJS.ErrnoException) => { if (!error.syscall) throw error; log(/* i18n-keep: PC log */ `알림 주소를 저장하지 못했어 · ${error.message}`); });
   assertRegistryContext(ctx);
   const prefs = await pushes.prefsOf(deviceId, ctx);
   result.hello.push = { pcEnabled: pushEnabled(), registered: await pushes.registered(deviceId, ctx), ...(prefs ? { prefs } : {}) };
