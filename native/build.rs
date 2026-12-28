@@ -486,7 +486,7 @@ fn generate(module: &str) {
         let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
         let taken: Vec<_> = ["resolved_posix", "path_sep", "drive_letter", "long_unc", "windows_form", "path_form", "compare_paths", "share_end", "path_root",
             "full_form", "windows_key", "win_keys", "win_inside", "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "mac_form", "mac_plain",
-            "mac_forms_equal", "mac_under", "device_prefix", "u16_cmp"].iter().map(|name| pruv_function(&shared, name)).collect();
+            "mac_forms_equal", "mac_under", "device_prefix", "u16_cmp", "cw_sensitive"].iter().map(|name| pruv_function(&shared, name)).collect();
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
@@ -502,7 +502,7 @@ fn generate(module: &str) {
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();

@@ -15,7 +15,7 @@ pub use filesystem::{
     rename_replace, resolve, stat, temp_suffix, write_all,
 };
 pub use strings::{utf8_error_at, utf8_to_string};
-pub use unicode::{lowercase, nfc, nfc_same};
+pub use unicode::{UrlSpans, js_number_to_string, lowercase, nfc, nfc_same, url_parse};
 // resolve() of a path that names its drive or server in full. An error reads as empty.
 pub fn resolve_full(path: &str) -> String {
     let mut err = 0;
