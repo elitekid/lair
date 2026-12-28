@@ -550,7 +550,8 @@ fn mi_hex(c: i64) -> bool { return (48 <= c && c <= 57) || (65 <= c && c <= 70) 
 fn mi_close(b: [u8], i: i64) -> i64
   ensures result == -1 || (0 <= result && result < len(b) && i <= result)
 {
-  for k in 0..len(b) { if k >= i && b[k] == 125 { return k; } }
+  if i < 0 { return -1; }
+  for k in i..len(b) { if b[k] == 125 { return k; } }
   return -1;
 }
 
@@ -626,7 +627,8 @@ fn mi_scrub(values: Vec<McpPair>, inout reconnect: Vec<String>, inout blank: Vec
       continue;
     }
     mi_pair(inout out,McpPair { name: string_from(item.name), value: string_new() });
-    mi_add(inout blank,item.name);
+    // Names of one map are already distinct.
+    mi_push(inout blank,string_from(item.name));
     for k in 0..len(kinds) { mi_add(inout reconnect,vec_get::<String>(kinds,k)); }
   }
   return move out;
@@ -689,13 +691,6 @@ fn mi_drop_authorization(inout headers: Vec<McpPair>) -> () ! alloc {
   headers = move out;
 }
 
-fn mi_pair_index(list: Vec<McpPair>, name: str) -> i64
-  ensures -1 <= result && result < len(list)
-{
-  for i in 0..len(list) { if string_eq(vec_get::<McpPair>(list,i).name,name) { return i; } }
-  return -1;
-}
-
 fn mi_has_authorization(headers: Vec<McpPair>) -> bool ! alloc {
   for i in 0..len(headers) {
     let item: ref McpPair = vec_get::<McpPair>(headers,i);
@@ -705,11 +700,19 @@ fn mi_has_authorization(headers: Vec<McpPair>) -> bool ! alloc {
 }
 
 // Keep blank names that are still fields.
+// The blanked names that stayed in env or headers, each once.
 fn mi_kept(blank: Vec<String>, env: Vec<McpPair>, headers: Vec<McpPair>) -> Vec<String> ! alloc {
+  let mut have: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(env) { mi_mark(inout have,vec_get::<McpPair>(env,i).name); }
+  for i in 0..len(headers) { mi_mark(inout have,vec_get::<McpPair>(headers,i).name); }
+  let mut done: HashMap<String,bool> = map_new::<String,bool>();
   let mut out: Vec<String> = vec_new::<String>();
   for i in 0..len(blank) {
     let name: String = string_from(vec_get::<String>(blank,i));
-    if mi_pair_index(env,name) >= 0 || mi_pair_index(headers,name) >= 0 { mi_push(inout out,string_from(name)); }
+    if map_contains::<String,bool>(have,name) && !map_contains::<String,bool>(done,name) {
+      mi_mark(inout done,name);
+      mi_push(inout out,move name);
+    }
   }
   return move out;
 }
@@ -945,8 +948,11 @@ fn mi_git_root(folder: str, home: str, platform: i64) -> String ! fs, alloc {
   for depth in 0..MI_GIT_DEPTH {
     if len(current) == 0 || mi_same_text(current,stop,platform) { return string_new(); }
     let marker: String = join(win,current,".git");
-    let found: String = mi_real(marker);
-    if len(found) > 0 { return move current; }
+    // As stat: an entry that is not a link is there; a link counts when it leads somewhere.
+    let mut err: i64 = 0;
+    if let Some(info) = lstat(marker,inout err) {
+      if info.kind != 3 || len(mi_real(marker)) > 0 { return move current; }
+    }
     let parent: String = dirname(win,current);
     if string_eq(parent,current) { return string_new(); }
     current = move parent;
@@ -1229,9 +1235,9 @@ fn mi_read_sources(ask: McpScanAsk, inout entries: Vec<McpEntry>) -> Vec<McpFile
 
 // ---- The scan ----
 
-pub struct McpScan { entries: Vec<McpEntry>, overlap: Vec<String>, platform: i64 }
+pub struct McpScan { entries: Vec<McpEntry>, overlap: HashMap<String,bool>, platform: i64 }
 
-pub fn mcp_scan_new() -> McpScan ! alloc { return McpScan { entries: vec_new::<McpEntry>(), overlap: vec_new::<String>(), platform: 0 }; }
+pub fn mcp_scan_new() -> McpScan ! alloc { return McpScan { entries: vec_new::<McpEntry>(), overlap: map_new::<String,bool>(), platform: 0 }; }
 
 // The entries of one Claude server table.
 fn mi_claude(table: str, kind: str, path: str, base: str, platform: i64, inout s: McpScan) -> () ! fs, alloc {
@@ -1242,7 +1248,7 @@ fn mi_claude(table: str, kind: str, path: str, base: str, platform: i64, inout s
       let members: Vec<MiMember> = mi_members(doc,0);
       for i in 0..len(members) {
         let m: ref MiMember = vec_get::<MiMember>(members,i);
-        mi_add(inout s.overlap,m.name);
+        mi_mark(inout s.overlap,m.name);
         let raw: MiRaw = mi_raw_of(doc,m.id,kind);
         let entry: McpEntry = mi_read_entry(kind,m.name,path,move raw,base,platform);
         mi_entry(inout s.entries,move entry);
@@ -1270,11 +1276,11 @@ pub fn mcp_scan_files(inout s: McpScan, flag: Stop, ask: McpScanAsk) -> Vec<McpF
       crate::json::JsonParse::Failed(error) => {}
       crate::json::JsonParse::Parsed(doc) => {
         let members: Vec<MiMember> = mi_members(doc,0);
-        for i in 0..len(members) { mi_add(inout s.overlap,vec_get::<MiMember>(members,i).name); }
+        for i in 0..len(members) { mi_mark(inout s.overlap,vec_get::<MiMember>(members,i).name); }
       }
     }
     let codex: Vec<String> = codex_file_names(ask.codex_config);
-    for i in 0..len(codex) { mi_add(inout s.overlap,vec_get::<String>(codex,i)); }
+    for i in 0..len(codex) { mi_mark(inout s.overlap,vec_get::<String>(codex,i)); }
   }
   let rows: Vec<McpFileRow> = mi_read_sources(ask,inout s.entries);
   return move rows;
@@ -1282,17 +1288,26 @@ pub fn mcp_scan_files(inout s: McpScan, flag: Stop, ask: McpScanAsk) -> Vec<McpF
 
 // ---- Codex list ----
 
-fn mi_pair_set(inout list: Vec<McpPair>, name: str, value: str) -> () ! alloc {
-  if name == "__proto__" { return; }
-  let at: i64 = mi_pair_index(list,name);
+// Set the named values to empty, keeping their places. New names go last.
+fn mi_pair_blank(inout list: Vec<McpPair>, names: Vec<String>) -> () ! alloc {
+  let mut wanted: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(names) { mi_mark(inout wanted,vec_get::<String>(names,i)); }
+  let mut have: HashMap<String,bool> = map_new::<String,bool>();
   let mut out: Vec<McpPair> = vec_new::<McpPair>();
   for i in 0..len(list) {
     let item: ref McpPair = vec_get::<McpPair>(list,i);
-    let mut kept: String = string_from(item.value);
-    if i == at { kept = string_from(value); }
+    mi_mark(inout have,item.name);
+    let mut kept: String = string_new();
+    if !map_contains::<String,bool>(wanted,item.name) { kept = string_from(item.value); }
     mi_pair(inout out,McpPair { name: string_from(item.name), value: move kept });
   }
-  if at < 0 { mi_pair(inout out,McpPair { name: string_from(name), value: string_from(value) }); }
+  for i in 0..len(names) {
+    let name: String = string_from(vec_get::<String>(names,i));
+    // A plain JS object never stored this name.
+    if name == "__proto__" || map_contains::<String,bool>(have,name) { continue; }
+    mi_mark(inout have,name);
+    mi_pair(inout out,McpPair { name: move name, value: string_new() });
+  }
   list = move out;
 }
 
@@ -1328,14 +1343,13 @@ fn mi_codex_entry(doc: crate::json::JsonDocument, id: i64, name: str, platform: 
       let members: Vec<MiMember> = mi_members(doc,from_env);
       for i in 0..len(members) {
         let header: ref MiMember = vec_get::<MiMember>(members,i);
-        mi_pair_set(inout raw.headers,header.name,"");
-        mi_add(inout emptied,header.name);
+        mi_push(inout emptied,string_from(header.name));
       }
     }
     if len(mi_text(doc,transport,"bearer_token_env_var")) > 0 {
-      mi_pair_set(inout raw.headers,"Authorization","");
-      mi_add(inout emptied,"Authorization");
+      mi_push(inout emptied,string_from("Authorization"));
     }
+    mi_pair_blank(inout raw.headers,emptied);
     mi_object_order(inout raw.headers);
   } else if string_eq(typed,"stdio") {
     raw.kind_text = string_from("stdio");
@@ -1353,9 +1367,9 @@ fn mi_codex_entry(doc: crate::json::JsonDocument, id: i64, name: str, platform: 
       let item: i64 = vec_get::<i64>(vars,i);
       if mi_kind(doc,item) != 4 { continue; }
       let variable: String = mi_string(doc,item);
-      mi_pair_set(inout raw.env,variable,"");
-      mi_add(inout emptied,variable);
+      mi_push(inout emptied,move variable);
     }
+    mi_pair_blank(inout raw.env,emptied);
     mi_object_order(inout raw.env);
   } else {
     let mut low: String = string_from("other");
@@ -1384,7 +1398,7 @@ fn mi_codex_entry(doc: crate::json::JsonDocument, id: i64, name: str, platform: 
     e.notes = move notes;
   }
   let mut blank: Vec<String> = mi_copy(e.blank);
-  for i in 0..len(emptied) { mi_add(inout blank,vec_get::<String>(emptied,i)); }
+  for i in 0..len(emptied) { mi_push(inout blank,string_from(vec_get::<String>(emptied,i))); }
   e.blank = mi_kept(blank,e.env,e.headers);
   return move e;
 }
@@ -1720,7 +1734,7 @@ pub fn mcp_scan_finish(inout s: McpScan, keyed: Vec<bool>, servers: Vec<McpKnown
       mi_put(inout wanted,base);
     }
     let engine_name: String = lossy(wanted);
-    if len(base) > 0 { overlap = mi_list_has(s.overlap,engine_name); }
+    if len(base) > 0 { overlap = map_contains::<String,bool>(s.overlap,engine_name); }
     if !first { mi_byte(inout out,44); }
     first = false;
     mi_put(inout out,"{\"key\":");
