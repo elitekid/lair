@@ -1685,7 +1685,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 대화의 웹 검색 정책을 바꾼다(null 이면 기본: 켬·범위 없음).',
   },
   'request.set-sub-session-running': {
-    doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준, 정수 1~8).',
+    doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준). limit 은 1 이상의 정수이거나 제한 없음 "unlimited".',
   },
   'screen.set-conv-color-display': {
     doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',

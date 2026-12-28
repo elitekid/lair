@@ -281,6 +281,11 @@ export const GUEST_FEATURE_AUTO_COMPACT_LAYERS = 'auto-compact-layers';
  */
 export const GUEST_FEATURE_AUTO_COMPACT_FREE = 'auto-compact-free';
 /**
+ * Host handshake only. Accepts any concurrent sub-chat number and no limit (SUB_SESSION_LIMITS).
+ * Older hosts accept only 1 to 8, so offer only those there. Phone contract: optional `unlimited` on settings.get.
+ */
+export const GUEST_FEATURE_SUB_SESSION_FREE = 'sub-session-free';
+/**
  * Host handshake only. Supports the whole branch argument for session duplication.
  * Older hosts drop whole and perform a normal rewind. Block duplication and prompt an update. Phone contract unchanged.
  */
@@ -1152,7 +1157,7 @@ export interface RemoteMeta {
     & { autoCompact: 50 | 70 | null }
     /** Shared settings (common-settings) are optional because older PCs omit them. */
     & Partial<Pick<Snapshot, 'answerDetail' | 'recovery' | 'mcp'>>
-    & { subSessionRunning?: { value: number; min: number; max: number }; outputFolderEnabled?: boolean; engineEnabled?: { engine: EngineId; enabled: boolean }[];
+    & { subSessionRunning?: { value: number; min: number; max: number; unlimited?: boolean }; outputFolderEnabled?: boolean; engineEnabled?: { engine: EngineId; enabled: boolean }[];
       /** Default budget size (budget-parts) and quick setup questionnaire (settings-quick-setup). Only carry results computed by the PC. */
       budgetDefaultSize?: BudgetSize; quickSetup?: { items: QuickSetupItem[] };
       /** Default budget unit for request-budget-settings uses budgetUnitOf like snapshot budgetUnit. */

@@ -10,7 +10,7 @@ import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-typ
 import { WireError, wire } from '../../shared/i18n/wire';
 import { BUDGET_UNIT_RANGE, type BudgetLimits } from '../../shared/request-budget';
 import { ROLE_POLICY_MAX_BYTES } from '../../shared/role-policy';
-import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED, type SubSessionRunning } from '../../shared/sub-session-types';
 import { validAccountId } from '../accounts';
 import { autoCompactFromPhone } from '../context-cap';
 import { autoCompactTokensSchema } from './auto-compact';
@@ -73,7 +73,10 @@ const setViewOptionsSchema = v.object({
   changeMarks: v.optional(booleanSchema),
   emptyPaneOpen: v.optional(v.picklist(EMPTY_PANE_OPENS)),
 });
-const setSubSessionRunningSchema = v.object({ limit: v.pipe(v.number(), v.integer(), v.minValue(SUB_SESSION_LIMITS.runningMin), v.maxValue(SUB_SESSION_LIMITS.runningMax)) });
+const subSessionRunningSchema = v.union([v.literal(SUB_SESSION_UNLIMITED), v.pipe(v.number(), v.integer(), v.minValue(SUB_SESSION_LIMITS.runningMin), v.maxValue(SUB_SESSION_LIMITS.runningMax))]);
+const setSubSessionRunningSchema = v.object({ limit: subSessionRunningSchema });
+/** The one check of a concurrent sub-chat choice, shared with settings comparison. */
+export const isSubSessionRunning = (value: unknown): value is SubSessionRunning => v.is(subSessionRunningSchema, value);
 // Each request budget batch setting requires an integer within its policy range.
 const budgetUnitSchema = (key: keyof BudgetLimits) => v.pipe(v.number(), v.integer(), v.minValue(BUDGET_UNIT_RANGE[key].min), v.maxValue(BUDGET_UNIT_RANGE[key].max));
 const setRequestBudgetSchema = v.object({
@@ -260,7 +263,7 @@ export const SETTINGS_INPUTS = {
   'set-approval-consent': r => ({ kind: 'set-approval-consent', ...(typeof r.on === 'boolean' ? { on: r.on } : {}), ...(typeof r.by === 'string' ? { by: r.by.slice(0, BY_MAX).replace(/[\uD800-\uDBFF]$/, '') } : {}) }),
   'set-sub-session-running': r => {
     if (!fits(setSubSessionRunningSchema, r)) return undefined;
-    return { kind: 'set-sub-session-running', limit: r.limit as number };
+    return { kind: 'set-sub-session-running', limit: r.limit as SubSessionRunning };
   },
   'set-request-budget': r => {
     if (!fits(setRequestBudgetSchema, r)) return undefined;

@@ -169,7 +169,7 @@ import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { attachActivity, createDelegationActivity } from './delegation-activity';
 import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
-import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, type SubSessionDeps } from './sub-sessions';
+import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
 import type { RecordScopeRequest, SessionTurnsWithRecords } from '../shared/turn-diff';
@@ -3488,7 +3488,7 @@ export class SessionService {
       appInstructions: { ...appInstructionsInfo(this.languages.engineLanguageOf(undefined), this.appActionsOn()), language: this.languages.engineLanguageOf(undefined), codex: appInstructionsInfo(this.languages.engineLanguageOf(undefined), this.appActionsOn(), { engine: 'codex' }) },
       answerLanguage: this.answerLanguageView(),
       ...appSettingViews(this.settings),
-      subSessionRunning: runningLimitOf(this.settings),
+      subSessionRunning: runningSettingOf(this.settings),
       budgetUnit: budgetUnitOf(this.settings.requestBudget),
       releaseNotes: releaseNotesView(this.settings.releaseNotes),
       recovery: recoveryWithNote(this.settings.recovery),

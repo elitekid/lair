@@ -4,9 +4,12 @@ import type { ApprovalMode, SentFromRoot } from './core-types';
 /**
  * Shared limits for backend checks, UI menus and app instructions. Prevent cycles without limiting depth.
  * running defaults concurrent children per parent when subSessionRunning is unset. Excess requests wait.
- * runningMin and runningMax bound configurable concurrency.
+ * Any whole number from runningMin to runningMax can be chosen, or no limit at all (SUB_SESSION_UNLIMITED).
+ * legacyRunningMax is the highest number that hosts and peers from before free entry accept.
  */
-export const SUB_SESSION_LIMITS = { running: 3, runningMin: 1, runningMax: 8 } as const;
+export const SUB_SESSION_LIMITS = { running: 3, runningMin: 1, runningMax: Number.MAX_SAFE_INTEGER, legacyRunningMax: 8 } as const;
+export const SUB_SESSION_UNLIMITED = 'unlimited';
+export type SubSessionRunning = number | typeof SUB_SESSION_UNLIMITED;
 
 /** Child fields. reportedTurnId tracks the last request reported to the parent for deduplication and startup recovery. */
 export type SessionParent = { sessionId: string; createdAt: string; by: 'ai' | 'user'; reportedTurnId?: string; reportedAt?: string;

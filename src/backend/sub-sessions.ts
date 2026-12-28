@@ -7,7 +7,7 @@ import type { ApprovalMode, Project, WorktreeRecord, ChildResult, ChildResultKin
 import { engineText, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { WireError, wire, wireLocal, type WireText } from '../shared/i18n/wire';
-import { SUB_SESSION_LIMITS, type CreateSessionParent } from '../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED, type CreateSessionParent, type SubSessionRunning } from '../shared/sub-session-types';
 import { autoApproves } from './session-approval';
 import { narrowerApproval } from './app-actions';
 import { hasOpenWait } from './browser-wait';
@@ -67,9 +67,14 @@ export interface SubSessionDeps {
 export type IdleDeps = Pick<SubSessionDeps, 'isRunning' | 'recoveryReserved' | 'mainApplyReserved'>;
 export type RelationDeps = Pick<SubSessionDeps, 'session' | 'sessions' | 'isRunning' | 'recoveryReserved' | 'mainApplyReserved' | 'hasPendingResult' | 'deleting' | 'saveHeads' | 'childPane'>;
 
-/** Use the configured concurrency limit or its default. Snapshots and claim use the same calculation. */
-export function runningLimitOf(settings: Readonly<Pick<AppSettings, 'subSessionRunning'>>): number {
+/** The configured choice or its default. Snapshots, the phone and settings comparison show this. */
+export function runningSettingOf(settings: Readonly<Pick<AppSettings, 'subSessionRunning'>>): SubSessionRunning {
   return settings.subSessionRunning ?? SUB_SESSION_LIMITS.running;
+}
+/** Numeric cap for claiming slots. With no limit a parent is never full. */
+export function runningLimitOf(settings: Readonly<Pick<AppSettings, 'subSessionRunning'>>): number {
+  const choice = runningSettingOf(settings);
+  return choice === SUB_SESSION_UNLIMITED ? Infinity : choice;
 }
 
 /**

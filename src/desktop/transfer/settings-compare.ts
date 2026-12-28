@@ -1,6 +1,7 @@
 import { sameValue } from '../../backend/settings-compare/keys';
 import type { GuestConnection } from '../remote-guest';
-import { GUEST_FEATURE_AUTO_COMPACT_FREE } from '../../remote/shared';
+import { GUEST_FEATURE_AUTO_COMPACT_FREE, GUEST_FEATURE_SUB_SESSION_FREE } from '../../remote/shared';
+import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types';
 import { LEGACY_COMPACT_VALUES } from '../../shared/requests/settings-compare';
 import type { AiComputerRoute } from '../targets/ai-computer-route';
 import type { ComputerEntry } from '../../shared/window-bridge';
@@ -45,11 +46,14 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
     return { hostId: resolved.hostId, name: resolved.name };
   }
 
-  /** Hosts before free entry reject the whole request for a threshold outside their fixed ones, so hold that row back. */
-  const remoteRefuses = (hostId: string, key: string, value: SettingsValue): boolean => key === 'autoCompactTokens'
-    && !LEGACY_COMPACT_VALUES.includes(value) && !(deps.connection(hostId)?.state.hostFeatures ?? []).includes(GUEST_FEATURE_AUTO_COMPACT_FREE);
+  /** Hosts before free entry reject the whole request for a value outside their fixed ones, so hold that row back. */
+  const remoteRefuses = (hostId: string, key: string, value: SettingsValue): boolean => {
+    const lacks = (feature: string) => !(deps.connection(hostId)?.state.hostFeatures ?? []).includes(feature);
+    if (key === 'autoCompactTokens') return !LEGACY_COMPACT_VALUES.includes(value) && lacks(GUEST_FEATURE_AUTO_COMPACT_FREE);
+    return key === 'subSessionRunning' && !(typeof value === 'number' && value <= SUB_SESSION_LIMITS.legacyRunningMax) && lacks(GUEST_FEATURE_SUB_SESSION_FREE);
+  };
 
-  const readRequest = { kind: 'settings-read', autoCompactFree: true } satisfies SettingsRequest;
+  const readRequest = { kind: 'settings-read', autoCompactFree: true, subSessionFree: true } satisfies SettingsRequest;
   const readRemote = async (to: { hostId: string; name: string }): Promise<SettingsSnapshot> => await deps.route.call(to, 'lair:request', [readRequest], false) as SettingsSnapshot;
   const readLocal = async (): Promise<SettingsSnapshot> => await deps.local(readRequest) as SettingsSnapshot;
 

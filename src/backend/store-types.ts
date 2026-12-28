@@ -1,3 +1,4 @@
+import type { SubSessionRunning } from '../shared/sub-session-types';
 import type { ScheduleDefault } from '../shared/new-chat-default';
 import type { DelegationActivity, EngineLoginSetting, LocalProviderSetting } from '../shared/contracts';
 import type { ProjectFilter, ProjectGroup } from '../shared/requests/project-groups';
@@ -112,7 +113,7 @@ export interface AppSettings {
   /** Fixed OAuth redirect port, integer 1024–65535. Format 17. */
   mcpOAuthPort?: number;
   /** Concurrent child conversations per parent. Optional field requires no storage format bump. Older versions reset it to default on save. */
-  subSessionRunning?: number;
+  subSessionRunning?: SubSessionRunning;
   /** Days a deleted conversation stays in the trash. Null keeps it, absent means 30. Optional field requires no storage format bump. */
   trashKeepDays?: number | null;
   /** Automatic backups. Unset uses the defaults. */

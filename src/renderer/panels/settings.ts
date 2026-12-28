@@ -20,13 +20,13 @@ import { t as shellText } from '../../shared/i18n/shell.js';
 import { t as appActionsText } from '../../shared/i18n/app-actions.js';
 import { t as spText } from '../../shared/i18n/settings-panels.js';
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-types.js';
-import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types.js';
+import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED, type SubSessionRunning } from '../../shared/sub-session-types.js';
 import { BUDGET_PRESETS, BUDGET_UNIT_RANGE, type BudgetLimits, type BudgetPresetId, type BudgetUnit } from '../../shared/request-budget.js';
 import { t as budgetText } from '../../shared/i18n/budget.js';
 import { confirmDialog, toast } from '../modals.js';
 import { inputBlockReason, inputOpen, onInputOpenChange, remoteGuestWindow } from '../view-only.js';
 import { hostSupports } from '../host-features.js';
-import { GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_SAVE_LOCATIONS } from '../../remote/shared.js';
+import { GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_REMOTE_NOTIFY, GUEST_FEATURE_SAVE_LOCATIONS, GUEST_FEATURE_SUB_SESSION_FREE } from '../../remote/shared.js';
 import { delegationChangeBlock } from '../direct-delegation.js';
 import { preferSetOnClick, savePreferSet } from '../experiments.js';
 import { setSuggestionsEnabled, suggestionsEnabled } from '../result-card.js';
@@ -85,6 +85,10 @@ const BUDGET_FIELDS = [
 ] as const satisfies readonly { key: keyof BudgetLimits; id: string; name: string }[];
 /** Preserve numeric fields against snapshot updates during editing or before saving. */
 let budgetDraftDirty = false;
+/** Keep a half-typed sub-chat number across renders. */
+let runningDraftDirty = false;
+/** The number to return to when no limit is turned off. */
+let lastRunningNumber: number = SUB_SESSION_LIMITS.running;
 /** Typed auto-compaction threshold not saved yet. */
 let compactDraftDirty = false;
 
@@ -207,16 +211,23 @@ export function renderSettings() {
     const delegationLock = el('delegation-lock');
     if (delegationLock.textContent !== why) delegationLock.textContent = why;
     delegationLock.hidden = open;
-    // Build concurrent sub-conversation choices once from SUB_SESSION_LIMITS. Hide the row on older hosts missing the value.
-    const subRunning = el<HTMLSelectElement>('sub-session-running');
-    if (!subRunning.options.length) {
-      for (let value = SUB_SESSION_LIMITS.runningMin; value <= SUB_SESSION_LIMITS.runningMax; value++) subRunning.add(new Option(String(value), String(value)));
-    }
-    el('row-sub-session-running').hidden = Boolean(snapshot) && snapshot?.subSessionRunning === undefined;
+    // Hide the row on older hosts missing the value. Hosts before free entry take only numbers up to legacyRunningMax.
+    const subRunning = el<HTMLInputElement>('sub-session-running');
+    const noLimit = el<HTMLButtonElement>('sub-session-unlimited');
+    const running = snapshot?.subSessionRunning;
+    const free = hostSupports(GUEST_FEATURE_SUB_SESSION_FREE);
+    el('row-sub-session-running').hidden = Boolean(snapshot) && running === undefined;
+    if (typeof running === 'number') lastRunningNumber = running;
     if (!snapshot) subRunning.value = '';
-    else if (!rowSaving.has('subSessionRunning') && snapshot?.subSessionRunning !== undefined) subRunning.value = String(snapshot.subSessionRunning);
-    subRunning.disabled = !snapshot || app.backendUnavailable || rowSaving.has('subSessionRunning');
+    else if (!runningDraftDirty && !rowSaving.has('subSessionRunning') && running !== undefined) subRunning.value = typeof running === 'number' ? String(running) : '';
+    subRunning.min = String(SUB_SESSION_LIMITS.runningMin);
+    subRunning.max = String(free ? SUB_SESSION_LIMITS.runningMax : SUB_SESSION_LIMITS.legacyRunningMax);
+    noLimit.hidden = !free;
+    noLimit.setAttribute('aria-pressed', String(running === SUB_SESSION_UNLIMITED));
+    noLimit.classList.toggle('active', running === SUB_SESSION_UNLIMITED);
+    subRunning.disabled = noLimit.disabled = !snapshot || app.backendUnavailable || rowSaving.has('subSessionRunning');
     lockWhy(subRunning);
+    lockWhy(noLimit);
     renderBudgetSettings(snapshot);
     renderDelegationSettings();
     renderRolePolicy();
@@ -654,7 +665,7 @@ async function saveOutputFolder(enabled: boolean): Promise<void> {
   });
 }
 
-async function saveSubSessionRunning(limit: number): Promise<void> {
+async function saveSubSessionRunning(limit: SubSessionRunning): Promise<void> {
   await saveSetting({
     row: 'row-sub-session-running',
     busy: { row: 'subSessionRunning' },
@@ -1081,9 +1092,27 @@ export function wireSettingsWorkspace() {
     void saveAutoCompact(read.tokens);
   });
   el<HTMLInputElement>('output-folder').addEventListener('change', () => { void saveOutputFolder(el<HTMLInputElement>('output-folder').checked); });
-  el<HTMLSelectElement>('sub-session-running').addEventListener('change', () => {
-    const limit = Number(el<HTMLSelectElement>('sub-session-running').value);
-    if (Number.isInteger(limit)) void saveSubSessionRunning(limit);
+  const runningInput = el<HTMLInputElement>('sub-session-running');
+  runningInput.addEventListener('input', () => { runningDraftDirty = true; el('sub-session-running-error').hidden = true; });
+  runningInput.addEventListener('change', () => {
+    // Clearing the field returns to the saved value.
+    if (!runningInput.value && !runningInput.validity.badInput) { runningDraftDirty = false; scheduleRender(); return; }
+    const limit = Number(runningInput.value);
+    const min = SUB_SESSION_LIMITS.runningMin;
+    const max = Number(runningInput.max);
+    if (runningInput.validity.badInput || !Number.isInteger(limit) || limit < min || limit > max) {
+      el('sub-session-running-error').textContent = max === SUB_SESSION_LIMITS.runningMax
+        ? shellText('shell.rowSubSessionRunning.invalid', { min }) : shellText('shell.autoCompact.custom.invalid', { min, max });
+      el('sub-session-running-error').hidden = false;
+      return;
+    }
+    runningDraftDirty = false;
+    void saveSubSessionRunning(limit);
+  });
+  el<HTMLButtonElement>('sub-session-unlimited').addEventListener('click', () => {
+    runningDraftDirty = false;
+    el('sub-session-running-error').hidden = true;
+    void saveSubSessionRunning(app.snapshot?.subSessionRunning === SUB_SESSION_UNLIMITED ? lastRunningNumber : SUB_SESSION_UNLIMITED);
   });
   for (const field of BUDGET_FIELDS) {
     const input = el<HTMLInputElement>(field.id);
