@@ -1,0 +1,951 @@
+// The phone device registry file: startup checks, validation, v1 migration, durable writes and
+// replacement of a broken file. src/remote/registry.ts calls the registry_ functions and keeps the
+// write queue. Names here carry the rg_ prefix.
+trusted rust fn sync_file(inout f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::sync_file";
+trusted rust fn sync_dir(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::sync_dir";
+trusted rust fn rg_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+// Node's rename: on Windows it does not wait for the move to reach the disk, which costs milliseconds.
+trusted rust fn rg_replace(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+trusted rust fn rg_rename(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename";
+trusted rust fn rg_fsync(path: str) -> bool ! fs ensures true = "::lair_processes::setup_host::plain_fsync";
+
+const RG_SMALL: i64 = 8388608;
+const RG_STAT: i64 = 11;
+const RG_FSYNC: i64 = 12;
+const RG_BAD: i64 = -9000000000000000000;
+
+// Load: kind 0 fresh, 1 read, 2 read from v1 (write it before use), 3 blocked, 4 the folder could not be made.
+// Write and finish: kind 0 done, 2 failed. Replace: 0 done, 1 done with cleanup left, 2 failed, 3 the original could not be put back.
+// key names a wireDoor.status string. reason is its parameter, unless code says a file call failed.
+pub struct RgResult { kind: i64, key: String, reason: String, cause: String, registry: String, code: i64, call: i64, os: i64, name: String, path: String, dest: String }
+
+fn rg_result(kind: i64) -> RgResult ! alloc ensures result.kind == kind {
+  return RgResult { kind: kind, key: string_new(), reason: string_new(), cause: string_new(), registry: string_new(), code: 0, call: 0, os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+fn rg_failed(kind: i64, take fail: EsFail) -> RgResult ! alloc ensures result.kind == kind {
+  let mut out: RgResult = rg_result(kind);
+  out.code = fail.code;
+  out.call = fail.call;
+  out.os = fail.os;
+  out.name = string_from(fail.name);
+  out.path = string_from(fail.path);
+  out.dest = string_from(fail.dest);
+  return move out;
+}
+
+fn rg_blocked(key: str, reason: str) -> RgResult ! alloc ensures result.kind == 3 {
+  let mut out: RgResult = rg_result(3);
+  out.key = string_from(key);
+  if len(reason) <= ES_MAX { out.reason = string_from(reason); }
+  return move out;
+}
+
+fn rg_unreadable(take fail: EsFail) -> RgResult ! alloc ensures result.kind == 3 {
+  let mut out: RgResult = rg_failed(3,move fail);
+  out.key = string_from("registryUnreadable");
+  return move out;
+}
+
+fn rg_join(folder: str, name: str) -> String ! alloc { return join(is_windows(),folder,name); }
+
+// Only a missing name is absent. Other failures fill fail so they never pass as a fresh install.
+// Windows classes some unreachable network names as missing too, so there only ENOENT counts.
+fn rg_present(path: str, inout fail: EsFail) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  if rg_access(path,0,inout err) { return true; }
+  let failed: EsFail = es_failed(RG_STAT,err,path);
+  if err != 1 || (is_windows() && !string_eq(failed.name,"ENOENT")) { fail = move failed; }
+  return false;
+}
+
+fn rg_exists(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  return rg_access(path,0,inout err);
+}
+
+// Reads a regular file of at most 8 MiB without waiting on pipes. problem 1 is not a file, 2 too large.
+// Links are refused except on Windows, where the older Node code followed them.
+fn rg_read(path: str, inout fail: EsFail, inout problem: i64) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut target: String = string_new();
+  if len(path) <= ES_MAX { target = string_from(path); }
+  if is_windows() {
+    let mut ignored: i64 = 0;
+    if let Some(info) = lstat(path,inout ignored) {
+      if info.kind == 3 {
+        let real: String = realpath(path,inout ignored);
+        if ignored == 0 { target = move real; }
+      }
+    }
+  }
+  let Some(opened) = open_read(target,inout err) else {
+    let failed: EsFail = es_failed(ES_OPEN,err,path);
+    let mut ignored: i64 = 0;
+    if let Some(info) = lstat(target,inout ignored) {
+      if info.kind == 2 { problem = 1; return string_new(); }
+    }
+    fail = move failed;
+    return string_new();
+  };
+  let mut f: ReadFile = move opened;
+  let mut data: [u8] = alloc(0,0);
+  let mut chunk: [u8] = alloc(16384,0);
+  let Some(info) = stat(f,inout err) else {
+    fail = es_failed(RG_STAT,err,path);
+    close(move f);
+    return string_new();
+  };
+  if info.kind != 1 { problem = 1; close(move f); return string_new(); }
+  if info.size > RG_SMALL { problem = 2; close(move f); return string_new(); }
+  while len(data) <= RG_SMALL
+    invariant len(chunk) == 16384 && len(data) <= RG_SMALL+16384
+    decreases RG_SMALL+16384-len(data)
+  {
+    let n: i64 = pread_into(inout f,len(data),inout chunk,16384,inout err);
+    if err != 0 { fail = es_failed(ES_READ,err,path); break; }
+    if n == 0 { break; }
+    arr_append(inout data,chunk,0,n);
+  }
+  close(move f);
+  return string_from_utf8_lossy(data);
+}
+
+// ---------------------------------------------------------------------------
+// Validation. why stays empty while the value is good.
+// ---------------------------------------------------------------------------
+
+fn rg_field(doc: crate::json::JsonDocument, id: i64, key: str) -> i64
+  requires crate::json::doc_members(doc)
+{
+  return crate::access::field(doc,id,key);
+}
+
+fn rg_kind(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 { return -1; }
+  return crate::access::kind(doc,id);
+}
+
+fn rg_add(take out: String, text: str) -> String ! alloc { return es_add(move out,text); }
+
+fn rg_copy(text: str) -> String ! alloc { return rg_add(string_new(),text); }
+
+// The source token of a value, so what is written back reads as the same value.
+fn rg_raw(take out: String, text: str, doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 { return rg_add(move out,"null"); }
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if span.status != 0 { return rg_add(move out,"null"); }
+  return rg_add(move out,es_span(text,span.start,span.end));
+}
+
+fn rg_pair(take out: String, name: str, text: str, doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let head: String = rg_add(move out,name);
+  return rg_raw(move head,text,doc,id);
+}
+
+// The decoded value of a string, empty for anything else.
+fn rg_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if rg_kind(doc,id) != 4 { return string_new(); }
+  return so_value(doc,id);
+}
+
+// Length in UTF-16 units, the measure the limits were written in. -1 for anything else.
+fn rg_width(doc: crate::json::JsonDocument, id: i64) -> i64 ! alloc {
+  if rg_kind(doc,id) != 4 { return -1; }
+  let units: crate::access::Units = crate::access::string_units(doc,id);
+  return len(units.units);
+}
+
+fn rg_units(doc: crate::json::JsonDocument, id: i64) -> [u16] ! alloc {
+  if rg_kind(doc,id) != 4 { let none: [u16] = alloc(0,0); return move none; }
+  let units: crate::access::Units = crate::access::string_units(doc,id);
+  let found: [u16] = alloc(len(units.units),0);
+  let mut copy: [u16] = move found;
+  for i in 0..len(units.units)
+    invariant len(copy) == len(units.units)
+  {
+    copy[i] = units.units[i];
+  }
+  return move copy;
+}
+
+fn rg_hex(c: i64) -> bool { return (c >= 48 && c <= 57) || (c >= 97 && c <= 102); }
+
+fn rg_uuid(u: [u16]) -> bool {
+  if len(u) != 36 { return false; }
+  for i in 0..36 {
+    let c: i64 = i64(u[i]);
+    if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return false; } }
+    else if !(rg_hex(c) || (c >= 65 && c <= 70)) { return false; }
+  }
+  return true;
+}
+
+fn rg_hex64(u: [u16]) -> bool {
+  if len(u) != 64 { return false; }
+  for i in 0..64 {
+    if !rg_hex(i64(u[i])) { return false; }
+  }
+  return true;
+}
+
+fn rg_digits(u: [u16], at: i64, count: i64) -> i64
+  ensures -1 <= result && result <= 100000
+{
+  if at < 0 || count < 0 || count > 4 || at > len(u) - count { return -1; }
+  let mut value: i64 = 0;
+  for i in 0..count
+    invariant 0 <= value && value <= 100000
+  {
+    let c: i64 = i64(u[at+i]);
+    if c < 48 || c > 57 || value > 9999 { return -1; }
+    value = value * 10 + c - 48;
+  }
+  return value;
+}
+
+fn rg_unit(u: [u16], at: i64, c: i64) -> bool {
+  if at < 0 || at >= len(u) { return false; }
+  return i64(u[at]) == c;
+}
+
+// Days from 1970-01-01. A day past the end of its month rolls over, as Date.parse does.
+fn rg_days(year: i64, month: i64, day: i64) -> i64
+  requires 0 <= year && year <= 9999 && 1 <= month && month <= 12 && 1 <= day && day <= 31
+  ensures -1000000 <= result && result <= 4000000
+{
+  let y: i64 = if month <= 2 { year - 1 } else { year };
+  let era: i64 = if y >= 0 { y / 400 } else { -1 };
+  let yoe: i64 = y - era * 400;
+  let mp: i64 = if month > 2 { month - 3 } else { month + 9 };
+  let doy: i64 = (153 * mp + 2) / 5 + day - 1;
+  let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+// Milliseconds of a toISOString timestamp ending in Z, or RG_BAD. Date-only and local forms are refused.
+fn rg_time(u: [u16]) -> i64 {
+  let n: i64 = len(u);
+  if !(n == 20 || (n >= 22 && n <= 24)) { return RG_BAD; }
+  if !(rg_unit(u,4,45) && rg_unit(u,7,45) && rg_unit(u,10,84) && rg_unit(u,13,58) && rg_unit(u,16,58) && rg_unit(u,n-1,90)) { return RG_BAD; }
+  let mut ms: i64 = 0;
+  if n != 20 {
+    if !rg_unit(u,19,46) { return RG_BAD; }
+    let part: i64 = rg_digits(u,20,n-21);
+    if part < 0 { return RG_BAD; }
+    ms = if n == 22 { part * 100 } else if n == 23 { part * 10 } else { part };
+  }
+  let year: i64 = rg_digits(u,0,4);
+  let month: i64 = rg_digits(u,5,2);
+  let day: i64 = rg_digits(u,8,2);
+  let hour: i64 = rg_digits(u,11,2);
+  let minute: i64 = rg_digits(u,14,2);
+  let second: i64 = rg_digits(u,17,2);
+  if year < 0 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return RG_BAD; }
+  if hour < 0 || minute < 0 || minute > 59 || second < 0 || second > 59 { return RG_BAD; }
+  if hour > 24 || (hour == 24 && (minute != 0 || second != 0 || ms != 0)) { return RG_BAD; }
+  return rg_days(year,month,day) * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + ms;
+}
+
+fn rg_bad(inout why: String, what: str, tail: str) -> () ! alloc {
+  let head: String = rg_add(string_new(),what);
+  why = rg_add(move head,tail);
+}
+
+fn rg_text(doc: crate::json::JsonDocument, id: i64, max: i64, what: str, inout why: String) -> () ! alloc {
+  let width: i64 = rg_width(doc,id);
+  if width < 0 || width > max { rg_bad(inout why,what," 값이 올바르지 않아."); }
+}
+
+fn rg_stamp(doc: crate::json::JsonDocument, id: i64, what: str, inout why: String) -> i64 ! alloc {
+  let units: [u16] = rg_units(doc,id);
+  let ms: i64 = rg_time(units);
+  if ms == RG_BAD { rg_bad(inout why,what," 값이 시각 모양이 아니야."); }
+  return ms;
+}
+
+fn rg_one_of(doc: crate::json::JsonDocument, id: i64, values: str) -> bool ! alloc {
+  let value: String = rg_string(doc,id);
+  for part in values.split(' ') {
+    if string_eq(value,part) { return true; }
+  }
+  return false;
+}
+
+fn rg_number(text: str, doc: crate::json::JsonDocument, id: i64) -> f64 {
+  if rg_kind(doc,id) != 3 { return -1.0; }
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if span.status != 0 { return -1.0; }
+  let Some(value) = str_parse_f64(es_span(text,span.start,span.end)) else { return -1.0; };
+  return value;
+}
+
+fn rg_credential(take out: String, text: str, doc: crate::json::JsonDocument, id: i64, inout why: String) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if rg_kind(doc,id) != 6 || rg_number(text,doc,rg_field(doc,id,"version")) != 1.0 { why = string_from("웹 자격이 올바르지 않아."); return move out; }
+  let mode: i64 = rg_field(doc,id,"mode");
+  if !rg_one_of(doc,mode,"remembered public") { why = string_from("웹 자격 모드가 올바르지 않아."); return move out; }
+  let expires: i64 = rg_field(doc,id,"expiresAt");
+  let checked: i64 = rg_stamp(doc,expires,"웹 자격 만료",inout why);
+  let a: String = rg_pair(move out,",\"webCredential\":{\"version\":1,\"mode\":",text,doc,mode);
+  let b: String = rg_pair(move a,",\"expiresAt\":",text,doc,expires);
+  return rg_add(move b,"}");
+}
+
+// Appends one device to out and returns its ID. The checks run in the older order, so the first fault is reported.
+fn rg_device(inout out: String, text: str, doc: crate::json::JsonDocument, item: i64, inout why: String) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if rg_kind(doc,item) != 6 { why = string_from("기기 기록이 올바르지 않아."); return string_new(); }
+  let id: i64 = rg_field(doc,item,"id");
+  rg_text(doc,id,64,"기기 번호",inout why);
+  if len(why) != 0 { return string_new(); }
+  let id_units: [u16] = rg_units(doc,id);
+  if !rg_uuid(id_units) { why = string_from("기기 번호가 올바르지 않아."); return string_new(); }
+  let name: i64 = rg_field(doc,item,"name");
+  rg_text(doc,name,80,"기기 이름",inout why);
+  if len(why) != 0 { return string_new(); }
+  if rg_width(doc,name) == 0 { why = string_from("기기 이름이 비었어."); return string_new(); }
+  let kind: i64 = rg_field(doc,item,"kind");
+  if !rg_one_of(doc,kind,"phone desktop") { why = string_from("기기 종류가 올바르지 않아."); return string_new(); }
+  let key_hash: i64 = rg_field(doc,item,"keyHash");
+  rg_text(doc,key_hash,64,"열쇠 대조값",inout why);
+  if len(why) != 0 { return string_new(); }
+  let hash_units: [u16] = rg_units(doc,key_hash);
+  if !rg_hex64(hash_units) { why = string_from("열쇠 대조값이 올바르지 않아."); return string_new(); }
+  let permission: i64 = rg_field(doc,item,"permission");
+  if !rg_one_of(doc,permission,"full view-only") { why = string_from("권한이 올바르지 않아."); return string_new(); }
+  let tunnel: i64 = rg_field(doc,item,"tunnel");
+  if !(rg_kind(doc,tunnel) == 0 || rg_one_of(doc,tunnel,"tailscale cloudflare")) { why = string_from("통로가 올바르지 않아."); return string_new(); }
+  let via: i64 = rg_field(doc,item,"via");
+  if !rg_one_of(doc,via,"code password recovery") { why = string_from("등록한 방식이 올바르지 않아."); return string_new(); }
+  let identity: i64 = rg_field(doc,item,"identity");
+  if !(rg_kind(doc,identity) == 0 || rg_kind(doc,identity) == 4) { why = string_from("통로 신원이 올바르지 않아."); return string_new(); }
+  let credential: i64 = rg_field(doc,item,"webCredential");
+  let mut web: String = string_new();
+  if credential >= 0 {
+    web = rg_credential(move web,text,doc,credential,inout why);
+    if len(why) != 0 { return string_new(); }
+  }
+  let os: i64 = rg_field(doc,item,"os");
+  rg_text(doc,os,200,"운영체제",inout why);
+  if len(why) != 0 { return string_new(); }
+  let version: i64 = rg_field(doc,item,"appVersion");
+  rg_text(doc,version,80,"앱 버전",inout why);
+  if len(why) != 0 { return string_new(); }
+  let registered: i64 = rg_field(doc,item,"registeredAt");
+  let registered_ms: i64 = rg_stamp(doc,registered,"등록 시각",inout why);
+  if len(why) != 0 { return string_new(); }
+  let revoked: i64 = rg_field(doc,item,"revokedAt");
+  if rg_kind(doc,revoked) != 0 {
+    let revoked_ms: i64 = rg_stamp(doc,revoked,"해제 시각",inout why);
+    if len(why) != 0 { return string_new(); }
+  }
+  let mut next: String = rg_pair(string_new(),"{\"id\":",text,doc,id);
+  next = rg_pair(move next,",\"name\":",text,doc,name);
+  next = rg_pair(move next,",\"kind\":",text,doc,kind);
+  next = rg_pair(move next,",\"os\":",text,doc,os);
+  next = rg_pair(move next,",\"appVersion\":",text,doc,version);
+  next = rg_pair(move next,",\"keyHash\":",text,doc,key_hash);
+  next = rg_pair(move next,",\"permission\":",text,doc,permission);
+  next = rg_pair(move next,",\"registeredAt\":",text,doc,registered);
+  next = rg_pair(move next,",\"identity\":",text,doc,identity);
+  next = rg_pair(move next,",\"tunnel\":",text,doc,tunnel);
+  next = rg_pair(move next,",\"via\":",text,doc,via);
+  let admission: i64 = rg_field(doc,item,"admission");
+  if rg_one_of(doc,admission,"tailscale approved") { next = rg_pair(move next,",\"admission\":",text,doc,admission); }
+  next = rg_pair(move next,",\"revokedAt\":",text,doc,revoked);
+  next = rg_add(move next,web);
+  let origin: i64 = rg_field(doc,item,"webOrigin");
+  let origin_width: i64 = rg_width(doc,origin);
+  if origin_width >= 0 && origin_width <= 300 { next = rg_pair(move next,",\"webOrigin\":",text,doc,origin); }
+  let origin_id: f64 = rg_number(text,doc,rg_field(doc,item,"webOriginId"));
+  if origin_id > 0.0 && origin_id <= 9007199254740991.0 {
+    let whole: i64 = i64(origin_id);
+    if f64(whole) == origin_id {
+      next = rg_add(move next,",\"webOriginId\":");
+      if len(next) <= ES_MAX-32 { next = string_push_int(move next,whole); }
+    }
+  }
+  next = rg_add(move next,"}");
+  out = rg_add(move out,next);
+  return rg_string(doc,id);
+}
+
+// Records of the removed person accounts are left out before validation.
+fn rg_devices(inout out: String, text: str, doc: crate::json::JsonDocument, list: i64, inout why: String) -> () ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  if rg_kind(doc,list) != 5 { why = string_from("기기 목록이 없어."); return; }
+  let count: i64 = crate::access::array_length(doc,list);
+  let mut seen: Vec<String> = vec_new::<String>();
+  let mut twice: bool = false;
+  out = rg_add(move out,"[");
+  for i in 0..count
+    invariant len(seen) <= i
+  {
+    let item: i64 = crate::access::array_at(doc,list,i);
+    if rg_kind(doc,item) == 6 {
+      if rg_field(doc,item,"personId") >= 0 || rg_one_of(doc,rg_field(doc,item,"via"),"oidc") { continue; }
+    }
+    if len(seen) != 0 { out = rg_add(move out,","); }
+    let id: String = rg_device(inout out,text,doc,item,inout why);
+    if len(why) != 0 { return; }
+    for j in 0..len(seen) {
+      if string_eq(vec_get::<String>(seen,j),id) { twice = true; }
+    }
+    if len(seen) < ES_MAX { seen = vec_push::<String>(move seen,move id); }
+  }
+  out = rg_add(move out,"]");
+  if twice { why = string_from("같은 기기 번호가 둘 있어."); }
+}
+
+fn rg_reissue(inout out: String, text: str, doc: crate::json::JsonDocument, list: i64, inout why: String) -> () ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let count: i64 = crate::access::array_length(doc,list);
+  out = rg_add(move out,"[");
+  for i in 0..count {
+    let item: i64 = crate::access::array_at(doc,list,i);
+    if rg_kind(doc,item) != 6 { why = string_from("다시 받기 기록이 올바르지 않아."); return; }
+    let request: i64 = rg_field(doc,item,"requestId");
+    let request_units: [u16] = rg_units(doc,request);
+    if !rg_uuid(request_units) { why = string_from("다시 받기 요청 번호가 올바르지 않아."); return; }
+    let content: i64 = rg_field(doc,item,"contentHash");
+    let content_units: [u16] = rg_units(doc,content);
+    if !rg_hex64(content_units) { why = string_from("다시 받기 대조값이 올바르지 않아."); return; }
+    let device: i64 = rg_field(doc,item,"deviceId");
+    let device_units: [u16] = rg_units(doc,device);
+    if !rg_uuid(device_units) { why = string_from("다시 받기 기기 번호가 올바르지 않아."); return; }
+    let kind: i64 = rg_field(doc,item,"kind");
+    if !rg_one_of(doc,kind,"code") { why = string_from("다시 받기 종류가 올바르지 않아."); return; }
+    let expires: i64 = rg_field(doc,item,"expiresAt");
+    let checked: i64 = rg_stamp(doc,expires,"다시 받기 만료",inout why);
+    if len(why) != 0 { return; }
+    let mut next: String = string_new();
+    if i != 0 { next = rg_add(move next,","); }
+    next = rg_pair(move next,"{\"requestId\":",text,doc,request);
+    next = rg_pair(move next,",\"contentHash\":",text,doc,content);
+    next = rg_pair(move next,",\"deviceId\":",text,doc,device);
+    next = rg_pair(move next,",\"expiresAt\":",text,doc,expires);
+    next = rg_add(move next,",\"kind\":\"code\"}");
+    out = rg_add(move out,next);
+  }
+  out = rg_add(move out,"]");
+}
+
+// Used request IDs, one entry per list item with its end time.
+pub struct RgSpent { id: String, json: String, until: i64 }
+
+// Only the v1 migration accepts a missing list as empty. In v2 that would lose used IDs.
+fn rg_spent(text: str, doc: crate::json::JsonDocument, list: i64, missing_ok: bool, inout why: String) -> Vec<RgSpent> ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let mut out: Vec<RgSpent> = vec_new::<RgSpent>();
+  if list < 0 && missing_ok { return move out; }
+  if rg_kind(doc,list) != 5 { why = string_from("쓴 번호가 올바르지 않아."); return move out; }
+  let count: i64 = crate::access::array_length(doc,list);
+  for i in 0..count
+    invariant len(out) <= i
+  {
+    let item: i64 = crate::access::array_at(doc,list,i);
+    if rg_kind(doc,item) != 6 { why = string_from("쓴 번호가 올바르지 않아."); return move out; }
+    let request: i64 = rg_field(doc,item,"requestId");
+    let units: [u16] = rg_units(doc,request);
+    if !rg_uuid(units) { why = string_from("쓴 번호가 올바르지 않아."); return move out; }
+    let end: i64 = rg_field(doc,item,"until");
+    let until: i64 = rg_stamp(doc,end,"쓴 번호 기한",inout why);
+    if len(why) != 0 { return move out; }
+    let head: String = rg_pair(string_new(),"{\"requestId\":",text,doc,request);
+    let body: String = rg_pair(move head,",\"until\":",text,doc,end);
+    if len(out) < ES_MAX { out = vec_push::<RgSpent>(move out,RgSpent { id: rg_string(doc,request), json: rg_add(move body,"}"), until: until }); }
+  }
+  return move out;
+}
+
+fn rg_spent_list(take out: String, items: Vec<RgSpent>, from: i64) -> String ! alloc {
+  let mut next: String = rg_add(move out,"[");
+  let mut first: bool = true;
+  for i in 0..len(items) {
+    if i >= from {
+      if !first { next = rg_add(move next,","); }
+      first = false;
+      let item: ref RgSpent = vec_get::<RgSpent>(items,i);
+      next = rg_add(move next,item.json);
+    }
+  }
+  return rg_add(move next,"]");
+}
+
+fn rg_syntax(position: i64) -> String ! alloc {
+  let head: String = string_from("JSON parse error at position ");
+  if position < 0 || len(head) > ES_MAX-32 { return move head; }
+  return string_push_int(move head,position);
+}
+
+fn rg_invalid(why: str) -> RgResult ! alloc ensures result.kind == 3 {
+  let mut out: RgResult = rg_blocked("registryInvalid","");
+  if len(why) <= ES_MAX { out.cause = string_from(why); }
+  return move out;
+}
+
+fn rg_current(text: str, doc: crate::json::JsonDocument) -> RgResult ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let number: f64 = if rg_kind(doc,0) == 6 { rg_number(text,doc,rg_field(doc,0,"version")) } else { -1.0 };
+  if !(number == 2.0 || number == 3.0 || number == 4.0) { return rg_invalid("모르는 등록부 버전이야."); }
+  let reissue: i64 = rg_field(doc,0,"reissue");
+  if rg_kind(doc,reissue) != 5 { return rg_invalid("다시 받기 기록이 없어."); }
+  let mut why: String = string_new();
+  let mut body: String = string_from(if number == 2.0 { "{\"version\":2,\"devices\":" } else if number == 3.0 { "{\"version\":3,\"devices\":" } else { "{\"version\":4,\"devices\":" });
+  rg_devices(inout body,text,doc,rg_field(doc,0,"devices"),inout why);
+  if len(why) != 0 { return rg_invalid(why); }
+  body = rg_add(move body,",\"reissue\":");
+  rg_reissue(inout body,text,doc,reissue,inout why);
+  if len(why) != 0 { return rg_invalid(why); }
+  let used: Vec<RgSpent> = rg_spent(text,doc,rg_field(doc,0,"spent"),false,inout why);
+  if len(why) != 0 { return rg_invalid(why); }
+  body = rg_add(move body,",\"spent\":");
+  body = rg_spent_list(move body,used,0);
+  let mut out: RgResult = rg_result(1);
+  out.registry = rg_add(move body,"}");
+  return move out;
+}
+
+// The v1 signed body: keep devices and live used IDs, and mark its replay IDs as used.
+fn rg_migrate(text: str, doc: crate::json::JsonDocument, now_ms: i64, until: str) -> RgResult ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  if rg_kind(doc,0) != 6 || rg_number(text,doc,rg_field(doc,0,"version")) != 1.0 { return rg_invalid("1버전 등록부 모양이 아니야."); }
+  let mut why: String = string_new();
+  let mut body: String = string_from("{\"version\":2,\"devices\":");
+  rg_devices(inout body,text,doc,rg_field(doc,0,"devices"),inout why);
+  if len(why) != 0 { return rg_invalid(why); }
+  let old: Vec<RgSpent> = rg_spent(text,doc,rg_field(doc,0,"spent"),true,inout why);
+  if len(why) != 0 { return rg_invalid(why); }
+  let mut moved: Vec<RgSpent> = vec_new::<RgSpent>();
+  let reissue: i64 = rg_field(doc,0,"reissue");
+  if rg_kind(doc,reissue) == 5 {
+    let count: i64 = crate::access::array_length(doc,reissue);
+    for i in 0..count
+      invariant len(moved) <= i
+    {
+      let item: i64 = crate::access::array_at(doc,reissue,i);
+      if rg_kind(doc,item) != 6 { continue; }
+      let request: i64 = rg_field(doc,item,"requestId");
+      let units: [u16] = rg_units(doc,request);
+      if !rg_uuid(units) { continue; }
+      let head: String = rg_pair(string_new(),"{\"requestId\":",text,doc,request);
+      let mut json: String = rg_add(move head,",\"until\":\"");
+      json = rg_add(move json,until);
+      json = rg_add(move json,"\"}");
+      if len(moved) < ES_MAX { moved = vec_push::<RgSpent>(move moved,RgSpent { id: rg_string(doc,request), json: move json, until: 0 }); }
+    }
+  }
+  let mut kept: Vec<RgSpent> = vec_new::<RgSpent>();
+  for i in 0..len(old) {
+    let item: ref RgSpent = vec_get::<RgSpent>(old,i);
+    if item.until <= now_ms { continue; }
+    let mut again: bool = false;
+    for j in 0..len(moved) {
+      let other: ref RgSpent = vec_get::<RgSpent>(moved,j);
+      if string_eq(other.id,item.id) { again = true; }
+    }
+    if !again && len(kept) < ES_MAX { kept = vec_push::<RgSpent>(move kept,RgSpent { id: string_new(), json: rg_copy(item.json), until: 0 }); }
+  }
+  for i in 0..len(moved) {
+    let item: ref RgSpent = vec_get::<RgSpent>(moved,i);
+    if len(kept) < ES_MAX { kept = vec_push::<RgSpent>(move kept,RgSpent { id: string_new(), json: rg_copy(item.json), until: 0 }); }
+  }
+  body = rg_add(move body,",\"reissue\":[],\"spent\":");
+  body = rg_spent_list(move body,kept,len(kept)-1000);
+  let mut out: RgResult = rg_result(2);
+  out.registry = rg_add(move body,"}");
+  return move out;
+}
+
+// ---------------------------------------------------------------------------
+// Startup
+// ---------------------------------------------------------------------------
+
+fn rg_orphan_new(name: str) -> bool {
+  if len(name) != 49 { return false; }
+  if !(es_matches(name,0,"registry.",true) && es_matches(name,45,".new",true)) { return false; }
+  for i in 9..45 {
+    let c: i64 = es_fold(es_octet(name,i));
+    if !(rg_hex(c) || c == 45) { return false; }
+  }
+  return true;
+}
+
+// A string member of a marker file. found stays false when the marker cannot be read or has no such string.
+fn rg_marker(path: str, key: str, inout found: bool) -> String ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let mut problem: i64 = 0;
+  let text: String = rg_read(path,inout fail,inout problem);
+  if fail.code != 0 || problem != 0 { return string_new(); }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if rg_kind(doc,0) != 6 { return string_new(); }
+      let id: i64 = rg_field(doc,0,key);
+      if rg_kind(doc,id) != 4 { return string_new(); }
+      found = true;
+      return rg_string(doc,id);
+    }
+  }
+}
+
+// Markers or leftover temp and backup files block a fresh start. kind 0 means nothing is in the way.
+fn rg_leftovers(folder: str) -> RgResult ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let recovery: String = rg_join(folder,"registry.recovery-needed");
+  if rg_present(recovery,inout fail) {
+    let mut found: bool = false;
+    let detail: String = rg_marker(recovery,"detail",inout found);
+    if found && len(detail) != 0 { return rg_blocked("registryRecoveryDetail",detail); }
+    return rg_blocked("registryRecovery","");
+  }
+  if fail.code != 0 { return rg_unreadable(move fail); }
+  let tx: String = rg_join(folder,"registry.replace-tx");
+  if rg_present(tx,inout fail) {
+    let mut found: bool = false;
+    let phase: String = rg_marker(tx,"phase",inout found);
+    if found { return rg_blocked("registryReplaceCutPhase",phase); }
+    return rg_blocked("registryReplaceCut","");
+  }
+  if fail.code != 0 { return rg_unreadable(move fail); }
+  // An unlisted folder may hide a backup, so a listing failure blocks too.
+  let mut err: i64 = 0;
+  let entries: Vec<Entry> = readdir(folder,inout err);
+  if err != 0 { return rg_unreadable(es_failed(ES_READDIR,err,folder)); }
+  let path: String = rg_join(folder,"registry.json");
+  let has: bool = rg_present(path,inout fail);
+  if fail.code != 0 { return rg_unreadable(move fail); }
+  let mut temp: bool = false;
+  let mut backup: bool = false;
+  for i in 0..len(entries) {
+    let entry: ref Entry = vec_get::<Entry>(entries,i);
+    if rg_orphan_new(entry.name) { temp = true; }
+    if es_matches(entry.name,0,"registry.broken-",false) && es_matches(entry.name,len(entry.name)-5,".json",false) { backup = true; }
+  }
+  let backup_only: bool = backup && !has;
+  if temp && backup_only { return rg_blocked("registryLeftBoth",""); }
+  if temp { return rg_blocked("registryLeftTemp",""); }
+  if backup_only { return rg_blocked("registryLeftBackup",""); }
+  return rg_result(0);
+}
+
+fn rg_parsed(text: str, now_ms: i64, until: str) -> RgResult ! alloc {
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {
+      let reason: String = rg_syntax(error.position);
+      return rg_blocked("registryUnreadable",reason);
+    }
+    crate::json::JsonParse::Parsed(doc) => {
+      let signed: i64 = if rg_kind(doc,0) == 6 { rg_field(doc,0,"body") } else { -1 };
+      if rg_kind(doc,signed) != 4 { return rg_current(text,doc); }
+      let inner: String = rg_string(doc,signed);
+      let body: crate::json::JsonParse = es_json(inner);
+      match body {
+        crate::json::JsonParse::Failed(error) => {
+          let reason: String = rg_syntax(error.position);
+          return rg_blocked("registryInvalidSyntax",reason);
+        }
+        crate::json::JsonParse::Parsed(old) => { return rg_migrate(inner,old,now_ms,until); }
+      }
+    }
+  }
+}
+
+pub fn registry_load(folder: str, now_ms: i64, until: str) -> RgResult ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 { return rg_failed(4,es_failed(ES_MKDIR,err,folder)); }
+  let found: RgResult = rg_leftovers(folder);
+  if found.kind != 0 { return move found; }
+  let path: String = rg_join(folder,"registry.json");
+  let mut fail: EsFail = es_ok();
+  if !rg_present(path,inout fail) {
+    if fail.code != 0 { return rg_unreadable(move fail); }
+    return rg_result(0);
+  }
+  let mut problem: i64 = 0;
+  let text: String = rg_read(path,inout fail,inout problem);
+  if problem == 1 { return rg_blocked("registryNotFile",""); }
+  if problem == 2 { return rg_blocked("registryTooLarge",""); }
+  if fail.code != 0 { return rg_unreadable(move fail); }
+  return rg_parsed(text,now_ms,until);
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+fn rg_token() -> String ! fs, alloc {
+  let mut out: String = string_new();
+  for i in 0..3 {
+    let mut err: i64 = 0;
+    let part: String = temp_suffix(inout err);
+    out = rg_add(move out,part);
+  }
+  return move out;
+}
+
+// The file errors Node reports for a filesystem that cannot flush.
+fn rg_unsupported(os: i64, name: str) -> bool {
+  if is_windows() { return string_eq(name,"EINVAL") || string_eq(name,"ENOTSUP") || string_eq(name,"ENOSYS"); }
+  return os == 22 || os == 38 || os == 45 || os == 78 || os == 95;
+}
+
+// Creates a file, writes and flushes it. tolerant ignores a filesystem without flushing.
+fn rg_create(path: str, data: str, tolerant: bool) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = create_new_mode(path,384,inout err) else { return es_failed(ES_OPEN,err,path); };
+  let mut f: WriteFile = move opened;
+  let mut out: EsFail = es_ok();
+  write_all(inout f,str_bytes(data),inout err);
+  if err != 0 { out = es_failed(ES_WRITE,err,path); }
+  if out.code == 0 {
+    sync_file(inout f,inout err);
+    if err != 0 {
+      let failed: EsFail = es_failed(RG_FSYNC,err,path);
+      let flushed: bool = rg_fsync(path);
+      if !flushed && !(tolerant && rg_unsupported(failed.os,failed.name)) { out = move failed; }
+    }
+  }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if out.code == 0 && closed != 0 { out = es_failed(ES_WRITE,closed,path); }
+  return move out;
+}
+
+fn rg_move(from: str, to: str) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  rg_replace(from,to,inout err);
+  if err == 0 { return es_ok(); }
+  let mut out: EsFail = es_failed(ES_RENAME,err,from);
+  if len(to) <= ES_MAX { out.dest = string_from(to); }
+  return move out;
+}
+
+fn rg_flush_folder(folder: str) -> EsFail ! fs, alloc {
+  if is_windows() { return es_ok(); }
+  let mut err: i64 = 0;
+  // A folder that cannot be opened for reading is left unflushed.
+  if !rg_access(folder,4,inout err) { return es_ok(); }
+  sync_dir(folder,inout err);
+  if err == 0 { return es_ok(); }
+  let failed: EsFail = es_failed(RG_FSYNC,err,folder);
+  if rg_fsync(folder) || rg_unsupported(failed.os,failed.name) { return es_ok(); }
+  return move failed;
+}
+
+pub fn registry_write(folder: str, body: str, make: bool) -> RgResult ! fs, alloc {
+  let mut err: i64 = 0;
+  if make {
+    mkdir_mode(folder,true,448,inout err);
+    if err != 0 { return rg_failed(2,es_failed(ES_MKDIR,err,folder)); }
+  }
+  let path: String = rg_join(folder,"registry.json");
+  let token: String = rg_token();
+  let mut temp: String = rg_add(string_new(),path);
+  temp = rg_add(move temp,".");
+  temp = rg_add(move temp,token);
+  temp = rg_add(move temp,".tmp");
+  let made: EsFail = rg_create(temp,body,false);
+  if made.code != 0 { return rg_failed(2,move made); }
+  let moved: EsFail = rg_move(temp,path);
+  if moved.code != 0 { return rg_failed(2,move moved); }
+  // Some filesystems cannot flush a folder. The new file is already in place.
+  if !is_windows() {
+    sync_dir(folder,inout err);
+    if err != 0 { let flushed: bool = rg_fsync(folder); }
+  }
+  return rg_result(0);
+}
+
+fn rg_quote(take out: String, text: str) -> String ! alloc {
+  let mut next: String = rg_add(move out,"\"");
+  let mut start: i64 = 0;
+  for i in 0..len(text)
+    invariant 0 <= start && start <= i
+  {
+    let c: i64 = i64(text[i]);
+    if c != 34 && c != 92 && c >= 32 { continue; }
+    next = rg_add(move next,es_span(text,start,i));
+    start = i+1;
+    if c == 34 { next = rg_add(move next,"\\\""); }
+    else if c == 92 { next = rg_add(move next,"\\\\"); }
+    else if c == 8 { next = rg_add(move next,"\\b"); }
+    else if c == 9 { next = rg_add(move next,"\\t"); }
+    else if c == 10 { next = rg_add(move next,"\\n"); }
+    else if c == 12 { next = rg_add(move next,"\\f"); }
+    else if c == 13 { next = rg_add(move next,"\\r"); }
+    else {
+      next = rg_add(move next,if c < 16 { "\\u000" } else { "\\u001" });
+      let low: i64 = if c < 16 { c } else { c - 16 };
+      if len(next) <= ES_MAX-4 && low >= 0 && low < 16 { next = string_push_char(move next,if low < 10 { 48+low } else { 87+low }); }
+    }
+  }
+  next = rg_add(move next,es_span(text,start,len(text)));
+  return rg_add(move next,"\"");
+}
+
+// A marker is put in place whole, over an older one if there is one.
+fn rg_marker_write(path: str, data: str) -> EsFail ! fs, alloc {
+  let token: String = rg_token();
+  let mut temp: String = rg_add(string_new(),path);
+  temp = rg_add(move temp,".");
+  temp = rg_add(move temp,token);
+  temp = rg_add(move temp,".tmp");
+  let mut out: EsFail = rg_create(temp,data,true);
+  if out.code == 0 { out = rg_move(temp,path); }
+  if out.code != 0 {
+    let mut ignored: i64 = 0;
+    unlink(temp,inout ignored);
+  }
+  return move out;
+}
+
+// backup is empty when there was no registry to keep.
+fn rg_tx(phase: str, temp: str, backup: str, at: str) -> String ! alloc {
+  let mut out: String = string_from("{\"phase\":");
+  out = rg_quote(move out,phase);
+  out = rg_add(move out,",\"temp\":");
+  out = rg_quote(move out,temp);
+  out = rg_add(move out,",\"backup\":");
+  if len(backup) == 0 { out = rg_add(move out,"null"); } else { out = rg_quote(move out,backup); }
+  out = rg_add(move out,",\"at\":");
+  out = rg_quote(move out,at);
+  return rg_add(move out,"}");
+}
+
+fn rg_remove(path: str, inout fail: EsFail) -> () ! fs, alloc {
+  if fail.code != 0 || !rg_exists(path) { return; }
+  let mut err: i64 = 0;
+  unlink(path,inout err);
+  if err > 1 { fail = es_failed(ES_UNLINK,err,path); }
+}
+
+// Removes leftover registry.<token>.new files, keeping the one the transaction marker names. Backups stay.
+fn rg_cleanup(folder: str) -> EsFail ! fs, alloc {
+  let tx: String = rg_join(folder,"registry.replace-tx");
+  let mut found: bool = false;
+  let mut keep: String = string_new();
+  if rg_exists(tx) { keep = rg_marker(tx,"temp",inout found); }
+  let mut err: i64 = 0;
+  let entries: Vec<Entry> = readdir(folder,inout err);
+  if err != 0 { return es_failed(ES_READDIR,err,folder); }
+  for i in 0..len(entries) {
+    let entry: ref Entry = vec_get::<Entry>(entries,i);
+    if !rg_orphan_new(entry.name) { continue; }
+    let path: String = rg_join(folder,entry.name);
+    if found && string_eq(path,keep) { continue; }
+    unlink(path,inout err);
+    if err > 1 { return es_failed(ES_UNLINK,err,path); }
+  }
+  return es_ok();
+}
+
+fn rg_clear_markers(folder: str) -> EsFail ! fs, alloc {
+  let tx: String = rg_join(folder,"registry.replace-tx");
+  let recovery: String = rg_join(folder,"registry.recovery-needed");
+  let mut fail: EsFail = es_ok();
+  rg_remove(tx,inout fail);
+  rg_remove(recovery,inout fail);
+  if fail.code == 0 { fail = rg_flush_folder(folder); }
+  return move fail;
+}
+
+pub fn registry_finish(folder: str) -> RgResult ! fs, alloc {
+  let cleaned: EsFail = rg_cleanup(folder);
+  if cleaned.code != 0 { return rg_failed(2,move cleaned); }
+  let cleared: EsFail = rg_clear_markers(folder);
+  if cleared.code != 0 { return rg_failed(2,move cleared); }
+  return rg_result(0);
+}
+
+// Moves the unreadable registry to registry.broken-<stamp>.json and commits an empty one. A marker is
+// written first, so a cut-off run stays blocked. Marker creation failing leaves everything in place.
+pub fn registry_replace(folder: str, stamp: str, at: str) -> RgResult ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 { return rg_failed(2,es_failed(ES_MKDIR,err,folder)); }
+  let path: String = rg_join(folder,"registry.json");
+  let token: String = rg_token();
+  let mut name: String = rg_add(string_from("registry."),token);
+  name = rg_add(move name,".new");
+  let temp: String = rg_join(folder,name);
+  let tx: String = rg_join(folder,"registry.replace-tx");
+  let recovery: String = rg_join(folder,"registry.recovery-needed");
+  let mut fail: EsFail = es_ok();
+  let had: bool = rg_present(path,inout fail);
+  if fail.code != 0 { return rg_failed(2,move fail); }
+  let made: EsFail = rg_create(temp,"{\"version\":2,\"devices\":[],\"reissue\":[],\"spent\":[]}",true);
+  if made.code != 0 { return rg_failed(2,move made); }
+  let mut backup: String = string_new();
+  if had {
+    let mut file: String = rg_add(string_from("registry.broken-"),stamp);
+    file = rg_add(move file,".json");
+    backup = rg_join(folder,file);
+  }
+  let first: String = rg_tx("pre-backup",temp,backup,at);
+  let marked: EsFail = rg_marker_write(tx,first);
+  if marked.code != 0 { return rg_failed(2,move marked); }
+  let mut backed: bool = false;
+  if had {
+    rg_rename(path,backup,inout err);
+    if err != 0 {
+      fail = es_failed(ES_RENAME,err,path);
+      fail.dest = rg_copy(backup);
+    } else {
+      backed = true;
+      let second: String = rg_tx("post-backup",temp,backup,at);
+      fail = rg_marker_write(tx,second);
+    }
+  }
+  if fail.code == 0 { fail = rg_move(temp,path); }
+  if fail.code != 0 {
+    let mut ignored: i64 = 0;
+    if rg_exists(temp) && !rg_exists(path) { unlink(temp,inout ignored); }
+    if backed && !rg_exists(path) {
+      rg_rename(backup,path,inout ignored);
+      if ignored != 0 {
+        let mut restore: EsFail = es_failed(ES_RENAME,ignored,backup);
+        restore.dest = rg_copy(path);
+        let mut note: String = string_from("{\"at\":");
+        note = rg_quote(move note,at);
+        note = rg_add(move note,",\"backup\":");
+        note = rg_quote(move note,backup);
+        note = rg_add(move note,",\"temp\":");
+        note = rg_quote(move note,temp);
+        note = rg_add(move note,",\"detail\":");
+        let mut detail: String = rg_add(string_new(),restore.name);
+        if len(detail) == 0 && len(detail) <= ES_MAX-32 && restore.os >= 0 { detail = string_push_int(string_from("error "),restore.os); }
+        detail = rg_add(move detail,": rename ");
+        detail = rg_add(move detail,backup);
+        note = rg_quote(move note,detail);
+        note = rg_add(move note,"}");
+        let noted: EsFail = rg_marker_write(recovery,note);
+        if noted.code != 0 { return rg_failed(2,move noted); }
+        return rg_failed(3,move restore);
+      }
+    }
+    if rg_exists(tx) { unlink(tx,inout ignored); }
+    return rg_failed(2,move fail);
+  }
+  let mut left: bool = false;
+  let flushed: EsFail = rg_flush_folder(folder);
+  if flushed.code != 0 { left = true; }
+  let cleaned: EsFail = rg_cleanup(folder);
+  if cleaned.code != 0 { left = true; }
+  if !left {
+    let cleared: EsFail = rg_clear_markers(folder);
+    if cleared.code != 0 { left = true; }
+  }
+  return rg_result(if left { 1 } else { 0 });
+}
