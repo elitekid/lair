@@ -26,6 +26,8 @@ tzdb = { version = "=0.7.3", default-features = false, features = ["local"] }
 unicode-normalization = "=0.1.25"
 # WHATWG URL parsing in bridge/text keeps webKey and webHost for web evidence consistent with JS new URL.
 url = "=2.5.9"
+# JS number formatting used by bridge/text.
+ryu-js = "=1.0.4"
 # SIMD UTF-8 validation for the engineimport lexer (::pruv_str::utf8_error_at). build.rs enables the pruv_simdutf8 cfg.
 simdutf8 = "=0.1.5"
 # SIMD UTF-16 to UTF-8 conversion for N-API input strings in generated pruv_text code. build.rs enables the pruv_simdutf cfg.
@@ -44,10 +46,10 @@ sha2 = { version = "=0.10.9", features = ["asm"] }
 sha1 = { version = "=0.10.6", features = ["asm"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "try_close"] }
+rustix = { version = "=1.1.6", features = ["fs", "net", "try_close"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Networking_WinSock"] }
 
 [build-dependencies]
 napi-build = "=2.7.0"

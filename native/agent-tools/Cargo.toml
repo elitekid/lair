@@ -14,6 +14,8 @@ sha2 = "=0.10.9"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast","hazmat"] }
 getrandom = "=0.4.4"
 unicode-normalization = "=0.1.25"
+# JS number formatting used by bridge/text.
+ryu-js = "=1.0.4"
 url = "=2.5.9"
 # File order of skill copies must match JS localeCompare. native/build.mjs links native/agent-tools/pruv to PRUV_ROOT.
 pruv_collate = { path = "pruv/bridge/collate" }
@@ -27,10 +29,10 @@ sha2 = { version = "=0.10.9", features = ["asm"] }
 sha1 = { version = "=0.10.6", features = ["asm"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "try_close"] }
+rustix = { version = "=1.1.6", features = ["fs", "net", "try_close"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Networking_WinSock"] }
 
 [build-dependencies]
 napi-build = "=2.7.0"
