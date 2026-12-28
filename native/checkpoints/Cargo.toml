@@ -23,7 +23,6 @@ getrandom = "=0.4.4"
 miniz_oxide = "=0.9.1"
 tz-rs = "=0.7.3"
 tzdb = { version = "=0.7.3", default-features = false, features = ["local"] }
-ryu-js = "=1.0.4"
 unicode-normalization = "=0.1.25"
 # WHATWG URL parsing in bridge/text keeps webKey and webHost for web evidence consistent with JS new URL.
 url = "=2.5.9"
