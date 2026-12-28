@@ -1,7 +1,7 @@
 // Screen request deciding which written paths are drawn as links: those that a click would open now.
-import { resolvedTarget, type FileTargetDeps } from '../file-targets';
+import { outsideFolder, resolvedTarget, type FileTargetDeps } from '../file-targets';
 import { expandPathGroups } from '../reply-paths';
-import { locateCache, type LocateCache } from '../reply-locate';
+import { locateCache, openableFolder, type LocateCache } from '../reply-locate';
 import type { ReplyPathItem, ReplyPathState } from '../../shared/requests/reply-paths';
 import type { AppRequestHandlers } from './types';
 
@@ -12,17 +12,19 @@ const PARALLEL = 4;
 interface Check { deps: FileTargetDeps; sessionId: string; insideOnly: boolean; cache: LocateCache }
 
 /** Runs the same resolution and file checks as opening the link. */
-async function opens({ deps, sessionId, insideOnly, cache }: Check, item: ReplyPathItem): Promise<boolean> {
+async function opens({ deps, sessionId, insideOnly, cache }: Check, item: ReplyPathItem): Promise<boolean | 'folder'> {
   try {
     const target = { sessionId, turnId: item.turnId, replyPath: item.path, ...(item.delegationId ? { delegationId: item.delegationId } : {}) };
     const resolved = await resolvedTarget(deps, target, true, false, cache);
+    if (await openableFolder(resolved.file.path, deps.dataDir())) return insideOnly && outsideFolder(deps, resolved.file.path) ? false : 'folder';
     const info = await deps.files(resolved.sessionId).info(resolved.root ?? deps.fileRoot(resolved.file), resolved.sessionId, resolved.file);
     return !(insideOnly && info.outside);
   } catch { return false; }
 }
 
 async function stateOf(check: Check, item: ReplyPathItem): Promise<ReplyPathState> {
-  if (await opens(check, item)) return true;
+  const own = await opens(check, item);
+  if (own) return own;
   const found: string[] = [];
   for (const path of expandPathGroups(item.path)) if (await opens(check, { ...item, path })) found.push(path);
   return found.length ? found : false;

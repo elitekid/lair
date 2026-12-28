@@ -20,6 +20,12 @@ const SPACED = /^(?:[A-Za-z]:[\\/]|~[\\/]|\/)(?:[^\s\\/"'<>|*?`,;\u3001\uff0c]+(
 /** A filename like foo.md within a spaced folder component indicates an earlier path end. Exclude .js to accommodate dotted directory names like Node.js and v1.beta. */
 const FILE_EXT = /\.(?:md|txt|html?|css|jsx|tsx?|json|ya?ml|png|jpe?g|gif|webp|svg|pdf|csv|log|py|sh|toml|rs|go|java|c|h|cpp|zip|mp[34]|docx?|xlsx?|pptx?)$/i;
 const ROOTED = /^(?:[A-Za-z]:[\\/]|~[\\/]|\/|file:\/\/)/;
+/** Extensions besides FILE_EXT that make a name without folders a path. Other dotted words such as process.env stay text. */
+const BARE_EXT = /\.(?:[mc]?js|pruv|swift|kt|rb|php|sql|xml|mdx|vue|svelte)$/i;
+/** Names joined by separators, without spaces: src/renderer. */
+const RELATIVE_FOLDER = /^[^\\/\s]+(?:[\\/][^\\/\s]+)+$/;
+/** A non-ASCII tail after an ASCII name is prose. Right after a separator it may be a folder name, so only a lone particle is cut there. */
+const FOLDER_PROSE_TAIL = /(?<=[\x21-\x2e\x30-\x5b\x5d-\x7e])[^\x00-\x7f]+$|(?<=[\\/])(?:에|에서|의|로|으로|는|은|를|을|에는|에도|안에|아래)$/;
 /**
  * Reject network locations (//host/…, \\server\share\… and file://host/…) because opening them on Windows would connect the backend to that host.
  * The backend separately rejects the same forms.
@@ -48,6 +54,25 @@ function hasExtension(path: string): boolean {
   return Boolean(match && /[A-Za-z]/.test(match[1]));
 }
 
+/**
+ * May a path without a file extension name a folder? It ends with a separator, is a full path below the first level
+ * or a relative path of several names. Whether it exists is checked before it is drawn as a link.
+ */
+function folderShaped(path: string): boolean {
+  if (/[^\\/][\\/]$/.test(path)) return true;
+  if (path.startsWith('/')) return path.slice(1).includes('/');
+  return ROOTED.test(path) || RELATIVE_FOLDER.test(path);
+}
+
+function trimFolder(value: string): string {
+  let text = value;
+  for (;;) {
+    const next = text.replace(FOLDER_PROSE_TAIL, '').replace(TAIL_PUNCT, '').replace(LINE_TAIL, '');
+    if (next === text) return text;
+    text = next;
+  }
+}
+
 /** Absolute paths in prose include /a/b.ext on macOS and Linux, C:\a\b.ext or C:/a/b.ext on Windows and ~/a/b.ext. Only SPACED matches spaced folders. */
 export function findReplyPaths(text: string): PathSpan[] {
   const spans: PathSpan[] = [];
@@ -68,7 +93,8 @@ export function findReplyPaths(text: string): PathSpan[] {
       if (longer.length > path.length && /\s/.test(longer) && hasExtension(longer)
         && !longer.split(/[\\/]/).slice(0, -1).some(part => part.includes(' ') && part.split(' ').some(word => FILE_EXT.test(word.replace(LINE_TAIL, ''))))) path = longer;
     }
-    if (path.length < 3 || !hasExtension(path) || NETWORK.test(path)) continue;
+    if (!hasExtension(path) && !/\s/.test(path)) path = trimFolder(match[0]);
+    if (path.length < 3 || NETWORK.test(path) || !(hasExtension(path) || folderShaped(path))) continue;
     // Require another directory because single components after a leading slash like /2.5 or /s.t often represent prose.
     if (path.startsWith('/') && !path.slice(1).includes('/')) continue;
     covered = start + path.length;
@@ -79,7 +105,7 @@ export function findReplyPaths(text: string): PathSpan[] {
 
 /**
  * If the entire inline code span is a path, return its link path without trailing :line. Otherwise return null.
- * Allow relative paths like src/a.ts or docs\x.html but require a separator to exclude console.log. Only here accept paths with spaces in general.
+ * Allow relative paths like src/a.ts, docs\x.html or src/renderer and file names like NOTES.md. Only here accept paths with spaces in general.
  */
 export function replyPathOfCode(code: string): string | null {
   const text = code.trim();
@@ -88,9 +114,11 @@ export function replyPathOfCode(code: string): string | null {
   if (SCHEME.test(path) && !/^file:\/\//i.test(path)) return null;
   if (NETWORK.test(path)) return null;
   if (/[<>|*?"]/.test(path) || path.includes('${') || path.startsWith('-')) return null;
-  if (!hasExtension(path)) return null;
   const rooted = ROOTED.test(path);
-  if (!rooted && (!/[\\/]/.test(path) || DOMAIN_HEAD.test(path))) return null;
+  if (!rooted && DOMAIN_HEAD.test(path)) return null;
+  if (!rooted && !/[\\/]/.test(path)) {
+    if (/\s/.test(path) || !hasExtension(path) || !(FILE_EXT.test(path) || BARE_EXT.test(path))) return null;
+  } else if (!hasExtension(path) && !folderShaped(path)) return null;
   if (/\s/.test(path)) {
     const parts = path.split(/\s+/);
     // Exclude command lines like git add src/a.ts or node a.js --flag.
@@ -116,7 +144,12 @@ export function replyPathOfHref(href: string): string | null {
   if (NETWORK.test(path)) return null;
   // Keep only visible text for schemeless domain links like [Docs](docs.python.org).
   if (!ROOTED.test(path) && DOMAIN_HEAD.test(path)) return null;
-  return hasExtension(path) ? path : null;
+  return hasExtension(path) || folderShaped(path) ? path : null;
+}
+
+/** Is this link label itself a file path, so that only its file name needs showing? Words such as A/B stay whole. */
+export function fileLabel(text: string): boolean {
+  return replyPathOfCode(text) !== null && hasExtension(text.replace(LINE_TAIL, ''));
 }
 
 /**

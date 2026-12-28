@@ -15,6 +15,16 @@
         "kind": "new",
         "ko": "Windows on ARM(ARM64)용 설치 파일과 휴대용 파일을 함께 냅니다.",
         "en": "Lair now has an installer and a portable package for Windows on ARM (ARM64)."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답에 적힌 폴더 경로와 NOTES.md처럼 이름만 적은 파일도 눌러서 열 수 있습니다.",
+        "en": "Folder paths in replies, and files written by name only such as NOTES.md, now open with a click."
+      },
+      {
+        "kind": "fixed",
+        "ko": "다른 디스크로 옮기고 링크를 남긴 폴더 안의 파일도 답에서 눌러 열 수 있습니다.",
+        "en": "Files under a folder you moved and left as a link now open from a reply."
       }
     ]
   },
