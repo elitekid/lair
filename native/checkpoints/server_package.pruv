@@ -66,7 +66,8 @@ fn sp_number(doc: crate::json::JsonDocument, id: i64) -> f64 {
 }
 
 fn sp_integer(n: f64) -> bool
-  ensures result ==> f64_is_finite(n) && n >= 0.0
+  ensures result ==> f64_is_finite(n) && n >= 0.0 && f64_floor(n) == n
+  ensures f64_is_finite(n) && n >= 0.0 && f64_floor(n) == n ==> result
 { return f64_is_finite(n) && n >= 0.0 && f64_floor(n) == n; }
 
 // Sizes above 2^53 cannot come from a real package.
@@ -441,7 +442,10 @@ pub struct SpInstallRequest { root: String, prefix: String, bin_dir: String, fol
 pub struct SpInstallResult { action: String, bin_link: String, files: i64, error: String, io: SpIo }
 
 // The syscall, if any, belongs to the last line of the diagnostic.
-fn sp_accepted(take check: SpVerdict, heading: str, inout out: SpInstallResult) -> bool ! alloc {
+fn sp_accepted(take check: SpVerdict, heading: str, inout out: SpInstallResult) -> bool ! alloc
+  ensures result ==> !check.fatal && len(check.errors) == 0
+  ensures !check.fatal && len(check.errors) == 0 ==> result
+{
   if !check.fatal && len(check.errors) == 0 { return true; }
   let mut message: String = if check.fatal { string_new() } else { string_from(heading) };
   for i in 0..len(check.errors) {

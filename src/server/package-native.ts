@@ -39,8 +39,15 @@ export async function verifyRequiredLayout(root: string, platform: string) {
   return verdict(await native().spVerifyLayout(root, platform));
 }
 
+// The addon belongs to the package being installed, so a damaged package can fail to load before its manifest is checked.
+function packagedNative(): PackageNative {
+  try { return native(); } catch (error) {
+    throw new Error(`패키지 파일 목록 검사를 시작하지 못했습니다. 패키지를 다시 받아 풀어 주세요:\n  ${(error as Error).message.split('\n')[0]}`);
+  }
+}
+
 export async function installPackage(ask: InstallRequest) {
-  const { action, binLink, files, error, io } = await native().spInstall(ask);
+  const { action, binLink, files, error, io } = await packagedNative().spInstall(ask);
   if (io.call && !error) throw ioError(io);
   if (error) throw new Error(error + (io.call ? ioError(io).message : ''));
   return { action, binLink, files };
