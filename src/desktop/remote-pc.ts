@@ -3,10 +3,11 @@ import { themeTransferDevice, themeTransferSource } from '../host/remote-channel
 import { transferPackageId } from '../host/transfer-files';
 import type { BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { copyFile, open as openFile } from 'node:fs/promises';
+import { copyFile, open as openFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChangesResult, FileInfo, FilePreview, ThumbnailSource } from '../shared/contracts';
-import { wire } from '../shared/i18n/wire';
+import { wire, WireError } from '../shared/i18n/wire';
+import { SENSITIVE_MESSAGE, sensitivePath } from '../backend/sensitive-paths';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { CHOOSE_EDITOR_ID } from '../shared/external-open';
 import { t } from '../shared/i18n/desktop';
@@ -299,6 +300,12 @@ export function createPcChannels(deps: PcDependencies): Record<'lair:preview-fil
       const paths = Array.isArray(request.paths) ? request.paths : [];
       if (!paths.length || paths.length > ATTACHMENTS_PER_REQUEST || paths.some(path => typeof path !== 'string' || !deps.picked(origin, path, 'files'))) {
         throw doorRefusal('invalid-args', wire('wireRemote.refuse.attachFilePick'), '첨부할 파일을 연결한 컴퓨터 파일 고르기로 골라 줘.');
+      }
+      // Files outside the work folder may be attached, but never from a sensitive location. Check the resolved path as well.
+      for (const path of paths as string[]) {
+        if (sensitivePath(await realpath(path), { dataDir: deps.dataDirectory }) || sensitivePath(path, { dataDir: deps.dataDirectory })) {
+          throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
+        }
       }
       const remoteAttach = origin.kind === 'remote' ? () => { deps.assertRemoteRegistryContext(origin.ctx, origin.doorInstanceId); origin.accept(); } : undefined;
       await deps.importFiles(request.sessionId, paths as string[], undefined, remoteAttach, deps.remoteTempMark(origin));

@@ -34,9 +34,11 @@ function absent(path: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; } catch { return false; }
 }
 
-/** Lowercase paths on case-insensitive platforms. */
+/** Lowercase paths on case-insensitive platforms. macOS also reaches the same files under /System/Volumes/Data,
+ * and realpath keeps that spelling, so compare without the prefix. */
 function folded(path: string, platform: PathPlatform): string {
-  return platform === 'darwin' || platform === 'win32' ? path.toLowerCase() : path;
+  if (platform === 'darwin') return path.toLowerCase().replace(/^\/system\/volumes\/data(?=\/)/, '');
+  return platform === 'win32' ? path.toLowerCase() : path;
 }
 
 /** Resolving sensitive locations requires dozens of synchronous disk calls. To avoid stalling startup during bulk file listings,
