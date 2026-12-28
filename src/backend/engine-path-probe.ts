@@ -192,7 +192,9 @@ export function enginePathText(reason: EnginePathReason | 'version-folder', vars
     case 'installing': return { text: `${name}을 설치하거나 업데이트하는 중이라 지금은 실행 파일을 바꿀 수 없어. 끝난 뒤 다시 시도해 줘.`, textI18n: wire('wireEngine.path.reason.installing', { name }) };
     case 'env-locked': return { text: `환경 변수 ${env}로 지정돼 있어 여기서 바꿀 수 없어.`, textI18n: wire('wireEngine.path.reason.envLocked', { env }) };
     case 'not-absolute': return { text: `전체 경로를 넣어 줘(${path}). 예: /usr/local/bin/claude 또는 D:\\tools\\claude.exe`, textI18n: wire('wireEngine.path.reason.notAbsolute', { path }) };
-    case 'write-failed': return { text: `설정 파일을 쓰지 못해 저장하지 않았어. ${cause}`, textI18n: wire('wireEngine.path.reason.writeFailed', { cause }) };
+    case 'write-failed': return cause
+      ? { text: `설정 파일을 쓰지 못해 저장하지 않았어. ${cause}`, textI18n: wire('wireEngine.path.reason.writeFailed', { cause }) }
+      : { text: /* i18n-keep: legacy text, UI uses textI18n */ '설정 파일(engine-paths.json)을 읽지 못해 저장하지 않았어. 파일을 고치거나 옮긴 뒤 Lair 를 다시 시작해 줘.', textI18n: wire('wireEngine.path.reason.writeBlocked') };
     case 'version-folder': return { text: '이 경로는 버전 폴더 안이라 업데이트 뒤에 끊길 수 있어. 가능하면 업데이트해도 바뀌지 않는 경로(예: 링크)를 골라 줘.', textI18n: wire('wireEngine.path.warning.versionFolder') };
   }
 }
