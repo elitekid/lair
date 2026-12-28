@@ -24,7 +24,7 @@ The app UI is available in English and Korean.
 
 ## Built with Pruv
 
-Conversation storage, document reading, process management and other core parts of Lair (about 84,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code, and the compiler proves that it keeps its contracts.
+Conversation storage, document reading, process management and other core parts of Lair (about 84,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code. The compiler proves that array accesses stay in bounds, that integer arithmetic does not overflow, and that functions with written contracts (still a minority) keep them. The Rust functions that this code declares as trusted, for libraries and the operating system, are not proved.
 
 Pruv on GitHub: https://github.com/pruv-lang/pruv · [Language spec](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 

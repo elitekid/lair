@@ -24,7 +24,7 @@ Lair는 Codex, Claude Code, Grok, Antigravity처럼 컴퓨터에 설치해 둔 A
 
 ## Pruv로 만듭니다
 
-대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 84,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 쓰고, 그 코드가 계약을 지키는지는 컴파일러가 증명합니다.
+대화 저장, 문서 읽기, 프로세스 관리 등 Lair의 핵심 부분([`native/`](native)의 약 84,000줄)은 Lair와 함께 만들고 있는 언어 **[Pruv](https://github.com/pruv-lang/pruv)**로 작성합니다. 코드는 AI가 씁니다. 컴파일러가 배열 접근이 범위를 벗어나지 않는지, 정수 계산이 넘치지 않는지, 약속(계약)을 적어 둔 함수(아직 일부)가 그 약속을 지키는지 증명합니다. 라이브러리·운영체제를 부르려고 trusted 로 선언한 Rust 함수는 증명 대상이 아닙니다.
 
 Pruv GitHub: https://github.com/pruv-lang/pruv · [언어 명세](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
 
