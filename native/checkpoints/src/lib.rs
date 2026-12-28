@@ -46,6 +46,12 @@ pub fn copy_system(src: &str, dst: &str, err: &mut i64) {
         *err = 1;
     }
 }
+// resolve() of a path that names its drive or server in full. An error reads as empty.
+pub fn resolve_full(path: &str) -> String {
+    let mut err = 0;
+    let out = filesystem::resolve(true, "", path, &mut err);
+    if err == 0 { out } else { String::new() }
+}
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));

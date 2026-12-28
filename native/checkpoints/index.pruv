@@ -2855,6 +2855,9 @@ trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64
 // Runs with --foreign-checks all test it.
 trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc
   ensures !win && err == 0 ==> posix_normal(result) = "::pruv_fs::resolve";
+// resolve() of a drive or UNC path that names itself in full. Such a path does not read the current folder, so equal
+// text gives equal answers and a contract may apply it. full_form keeps every other path away from it.
+trusted deterministic rust fn resolve_full(path: str) -> String ! alloc ensures true = "::pruv_fs::resolve_full";
 trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
 trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
 
@@ -2932,7 +2935,7 @@ fn windows_form(path: str) -> Option<String> ! alloc
   return Some::<String>(lossy(subview(p,start,len(p))));
 }
 
-fn path_form(path: str, platform: i64) -> Option<String> ! alloc
+pub fn path_form(path: str, platform: i64) -> Option<String> ! alloc
   // Neither macOS nor Windows: a path is its own form.
   ensures platform != 1 && platform != 2 ==> is_some(result) && string_eq(some_val(result),path)
   // Windows device paths have no form, so nothing that compares forms accepts them.
@@ -2943,6 +2946,32 @@ fn path_form(path: str, platform: i64) -> Option<String> ! alloc
   if platform == 2 { return windows_form(path); }
   if platform == 1 && !text_nfc_same(path) { return Some::<String>(text_nfc(path)); }
   return Some::<String>(string_from(path));
+}
+
+// A Windows form that resolve() reads without the current folder: "X:\..." or "\\server\share...". "\\server" alone
+// is not one, as it takes its drive from the current folder.
+fn full_form(p: str) -> bool {
+  if len(p) >= 3 && drive_letter(p[0]) && p[1] == 58 && p[2] == 92 { return true; }
+  if len(p) < 5 || p[0] != 92 || p[1] != 92 || p[2] == 92 { return false; }
+  let mut i: i64 = 3;
+  while i < len(p) && p[i] != 92
+    invariant 3 <= i && i <= len(p)
+    decreases len(p)-i { i = i+1; }
+  while i < len(p) && p[i] == 92
+    invariant 3 <= i && i <= len(p)
+    decreases len(p)-i { i = i+1; }
+  return i < len(p);
+}
+
+// The Windows comparison key of a path that names its drive or server. A contract may apply it.
+pub fn windows_key(path: str) -> Option<String> ! alloc
+  ensures device_prefix(path) ==> !is_some(result)
+{
+  let Some(form) = windows_form(path) else { return None; };
+  if !full_form(form) { return None; }
+  let key: String = resolve_full(form);
+  if len(key) == 0 { return None; }
+  return Some::<String>(key.to_lowercase());
 }
 
 fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc
@@ -3159,6 +3188,17 @@ pub pred fn mac_under(root: str, path: str) -> bool {
     && (!text_nfc_same(root) && !text_nfc_same(path) ==> under_text(text_nfc(root),text_nfc(path),false));
 }
 
+// Contract vocabulary only: both paths have a Windows key.
+pub pred fn win_keys(root: str, path: str) -> bool {
+  return is_some(windows_key(root)) && is_some(windows_key(path));
+}
+
+// Contract vocabulary only: by their Windows keys path is strictly under root, or is root when that is allowed.
+pub pred fn win_inside(root: str, path: str, allow_same: bool) -> bool {
+  return (allow_same && string_eq(some_val(windows_key(root)),some_val(windows_key(path))))
+    || under_text(some_val(windows_key(root)),some_val(windows_key(path)),true);
+}
+
 // An absolute POSIX path that resolve() returns unchanged.
 fn resolved_posix(path: str) -> bool
   ensures result ==> posix_plain(path)
@@ -3198,7 +3238,12 @@ fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc
   ensures platform != 1 && platform != 2 && posix_plain(path) ==> is_some(result) && string_eq(some_val(result),path)
   // On macOS a path with a plain form has that form as its key.
   ensures platform == 1 && mac_plain(path) ==> is_some(result) && mac_form(path,some_val(result))
+  // On Windows a path that names its drive or server has windows_key as its key.
+  ensures platform == 2 && is_some(windows_key(path)) ==> is_some(result) && string_eq(some_val(result),some_val(windows_key(path)))
 {
+  if platform == 2 {
+    if let Some(full) = windows_key(path) { return Some::<String>(move full); }
+  }
   let Some(form) = path_form(path,platform) else { return None; };
   if platform != 2 && resolved_posix(form) { return Some::<String>(move form); }
   let mut err: i64 = 0;
@@ -3235,6 +3280,9 @@ fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! 
   // On macOS two paths with plain forms are judged by the forms' text.
   ensures platform == 1 && mac_plain(root) && mac_plain(path) && result
     ==> (allow_same && mac_forms_equal(root,path)) || mac_under(root,path)
+  // On Windows two paths with keys are judged by the keys, both ways.
+  ensures platform == 2 && win_keys(root,path) && result ==> win_inside(root,path,allow_same)
+  ensures platform == 2 && win_keys(root,path) && win_inside(root,path,allow_same) ==> result
 {
   let Some(a) = inside_key(root,platform) else { return false; };
   let Some(b) = inside_key(path,platform) else { return false; };
