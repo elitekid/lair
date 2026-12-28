@@ -52,10 +52,9 @@ fn upload_name_code(windows: bool, name: str, count: i64, limit: i64) -> i64
 // 0 copy, 1 unknown name, 2 invalid name, 3 full, 4 non-file, 5 missing, 6 unreadable.
 fn lair_upload(folder: str, name: str, count: i64, limit: i64) -> i64 ! fs, alloc
   ensures 0 <= result && result <= 6
-  // Code 0 (copy) is given only for a single path step: no NUL, no separator, no leading dot.
-  // The Windows drive prefix is proved at upload_name_code: a contract cannot ask which system this is.
-  ensures result == 0 ==> len(name) > 0 && name[0] != 46
-    && (forall i in 0..len(name): name[i] != 0 && name[i] != 47 && name[i] != 92)
+  // Code 0 (copy) is given only for a single path step: no NUL, no separator, no leading dot, and on Windows no
+  // "C:" prefix.
+  ensures result == 0 ==> upload_name_plain(str_bytes(name),is_windows())
 {
   let windows: bool = is_windows();
   let named: i64 = upload_name_code(windows,name,count,limit);

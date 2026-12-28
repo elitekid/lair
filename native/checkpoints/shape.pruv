@@ -10,8 +10,9 @@ struct Shape { mark: [i64], edits: Vec<String>, spot: Vec<i64>, adds: Vec<String
 struct ShSeen { ids: HashSet<String> }
 struct ShText { units: i64, at: i64, blank: bool }
 
-trusted rust fn text_nfc_same(text: str) -> bool ensures true = "::pruv_text::nfc_same";
-trusted rust fn text_nfc(text: str) -> String ! alloc ensures true = "::pruv_text::nfc";
+// Deterministic so that contracts can name the form in which macOS paths are compared (see mac_form).
+trusted deterministic rust fn text_nfc_same(text: str) -> bool ensures true = "::pruv_text::nfc_same";
+trusted deterministic rust fn text_nfc(text: str) -> String ! alloc ensures true = "::pruv_text::nfc";
 trusted rust fn text_lower(text: str) -> String ! alloc ensures true = "::pruv_text::lowercase";
 // Parse WHATWG URLs like JS new URL. Return empty text on failure or scheme\nhost\nhostname\npath\nquery\nfragment on success.
 trusted rust fn text_url(text: str) -> String ! alloc ensures true = "::pruv_text::url_parts";

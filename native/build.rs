@@ -457,7 +457,8 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../checkpoints/index.pruv");
         let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
         let taken: Vec<_> = ["resolved_posix", "path_sep", "drive_letter", "long_unc", "windows_form", "path_form", "compare_paths", "share_end", "path_root",
-            "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "device_prefix", "u16_cmp"].iter().map(|name| pruv_function(&shared, name)).collect();
+            "inside_key", "within_key", "within_path", "posix_normal", "posix_plain", "under_text", "mac_form", "mac_plain",
+            "mac_forms_equal", "mac_under", "device_prefix", "u16_cmp"].iter().map(|name| pruv_function(&shared, name)).collect();
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
