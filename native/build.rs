@@ -388,6 +388,9 @@ fn generate(module: &str) {
         command.arg("--rust-extern").arg(format!("pruv_watch={}", root.join("bridge/watch/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
         command.arg("--rust-extern").arg(format!("pruv_regex={}", root.join("bridge/regex/src/lib.rs").display()));
+        for bridge in ["sqlite", "watch", "collate", "regex"] {
+            println!("cargo:rerun-if-changed={}", root.join("bridge").join(bridge).join("src").display());
+        }
         for entry in std::fs::read_dir(".").unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if name.ends_with(".pruv") {
@@ -400,6 +403,7 @@ fn generate(module: &str) {
         let regex = root.join("bench/l3/pkgs/regex");
         std::fs::create_dir_all(out.join("regex")).unwrap();
         for file in ["pruv.json", "regex.pruv", "engine.pruv"] {
+            println!("cargo:rerun-if-changed={}", regex.join(file).display());
             std::fs::copy(regex.join(file), out.join("regex").join(file)).unwrap();
         }
         let text = std::fs::read_to_string(&manifest).unwrap();
@@ -420,7 +424,9 @@ fn generate(module: &str) {
         let kernel = std::fs::read_to_string("../bm25/index.pruv").unwrap().replace("\r\n", "\n").replace("\npub fn archive(", "\nfn archive(");
         sources.extend(["cjk", "archive"].iter().map(|name| pruv_function(&kernel, name)));
         // The shared rule block of the agent tools (work_rules.pruv): its entries stay private here.
-        println!("cargo:rerun-if-changed=../agent-tools");
+        // Watch the two files only: agent-tools builds create and remove a pruv link inside that folder.
+        println!("cargo:rerun-if-changed=../agent-tools/index.pruv");
+        println!("cargo:rerun-if-changed=../agent-tools/rules.pruv");
         let agent = |name: &str| std::fs::read_to_string(format!("../agent-tools/{name}.pruv")).unwrap().replace("\r\n", "\n");
         sources.push(pruv_function(&agent("index"), "js_space"));
         sources.push(agent("rules").replace("\npub fn ", "\nfn "));
@@ -465,6 +471,7 @@ fn generate(module: &str) {
             command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
         }
         command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
+        println!("cargo:rerun-if-changed={}", root.join("bridge/collate/src").display());
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), mods).unwrap();
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
