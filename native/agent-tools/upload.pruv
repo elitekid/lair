@@ -1,0 +1,323 @@
+// A lookup suspends the loop before any link checks for this file. Keep the canonical
+// work root and the exact paths sent to the finder across the await.
+pub struct UploadAsk { work: String, paths: Vec<String>, dest: String, platform: i64, linux: bool, nofollow: bool, limit: i64 }
+pub struct UploadCandidate { code: i64, mode: String, size: f64, hash: String, resolved: String }
+pub struct UploadName { text: String, high: i64 }
+pub struct UploadMeta { size: i64, hash: String }
+pub struct UploadProgress {
+  code: i64, index: i64, work: String, file: String, real: String,
+  files: Vec<String>, meta: Vec<UploadMeta>, total: i64, taken: Vec<UploadName>
+}
+
+const UP_LOOKUP: i64 = 1;
+const UP_CANCEL: i64 = 2;
+const UP_WORK: i64 = 3;
+const UP_MISSING: i64 = 4;
+const UP_OUTSIDE: i64 = 5;
+const UP_LINK: i64 = 6;
+const UP_COMPONENT: i64 = 7;
+const UP_OPEN: i64 = 8;
+const UP_REGULAR: i64 = 9;
+const UP_HARDLINK: i64 = 10;
+const UP_LIMIT: i64 = 11;
+const UP_COPY: i64 = 12;
+// 13 and 14 are ordered candidate errors supplied by browser-upload.ts.
+const UP_UNRESOLVED: i64 = 15;
+const UP_CHANGED: i64 = 16;
+
+// Trim before cutting. A supplementary character spanning unit 200 leaves a lone
+// high surrogate in JS. Node writes U+FFFD, but the original unit still counts for
+// Set membership and is returned separately to restore the JS path.
+fn upload_name(name: str) -> UploadName ! alloc {
+  let mut b: [u8] = text_bytes(name);
+  let n: i64 = len(b);
+  let mut start: i64 = n;
+  let mut end: i64 = 0;
+  for i in 0..n invariant len(b) == n {
+    let c: i64 = b[i];
+    if c == 46 || c == 32 { continue; }
+    if c < 32 || c == 127 || c == 47 || c == 92 { b[i] = 95; }
+    if start == len(b) { start = i; }
+    end = i+1;
+  }
+  if start < 0 || end <= start || end > len(b) { return UploadName { text: string_from("file"), high: 0 }; }
+  let mut units: i64 = 0;
+  for i in start..end invariant 0 <= units && units <= 200 {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if units == 200 { return UploadName { text: lossy(subview(b,start,i)), high: 0 }; }
+    if b[i] >= 240 && units == 199 {
+      if i+2 >= end { break; }
+      // 0xD800 + ((scalar - 0x10000) >> 10).
+      let high: i64 = 55232+(b[i] & 7)*256+(b[i+1] & 63)*4+((b[i+2] & 63) >> 4);
+      let mut cut: [u8] = owned(subview(b,start,i));
+      if len(cut) <= MAX_LEN-3 { arr_push(inout cut,239,191,189); }
+      return UploadName { text: lossy(cut), high: high };
+    }
+    units = units + if b[i] >= 240 { 2 } else { 1 };
+  }
+  return UploadName { text: lossy(subview(b,start,end)), high: 0 };
+}
+
+fn upload_taken(names: Vec<UploadName>, name: str, high: i64) -> bool {
+  for i in 0..len(names) {
+    let item: ref UploadName = vec_get::<UploadName>(names,i);
+    if item.high == high && string_eq(item.text,name) { return true; }
+  }
+  return false;
+}
+
+// Node path.parse on one sanitized component. An initial dot does not start an extension.
+fn upload_unique(name: UploadName, names: Vec<UploadName>) -> String ! alloc {
+  let text: ref str = name.text;
+  if !upload_taken(names,text,name.high) { return string_from(text); }
+  let b: ref [u8] = str_bytes(text);
+  let start: i64 = path_root(b,is_windows());
+  let mut dot: i64 = len(b);
+  for i in start..len(b) {
+    if i > start && b[i] == 46 { dot = i; }
+  }
+  if dot < start || dot > len(b) { return string_new(); }
+  if len(b) == start+2 && b[start] == 46 && b[start+1] == 46 { dot = len(b); }
+  let stem: String = lossy(subview(b,start,dot));
+  let ext: String = lossy(subview(b,dot,len(b)));
+  if len(stem)+len(ext) > MAX_LEN-32 { return string_new(); }
+  for i in 0..len(names) {
+    let mut numbered: String = string_push_str(string_from(stem)," (");
+    numbered = string_push_int(move numbered,i+2);
+    numbered = string_push_str(move numbered,")");
+    numbered = string_push_str(move numbered,ext);
+    if !upload_taken(names,numbered,name.high) { return move numbered; }
+  }
+  return string_new();
+}
+
+// Both paths are absolute and normalized (realpath, then join). Node relative
+// compares raw POSIX names, and compares Windows components case-insensitively.
+// Count components instead of slicing the original path at a case-folded byte offset.
+fn upload_no_links(root: str, file: str, platform: i64) -> bool ! fs, alloc {
+  let win: bool = platform == 2;
+  if win {
+    if !within_path(root,file,false,platform) { return false; }
+  } else if !within_key(root,file,false,platform) { return false; }
+  let base: ref [u8] = str_bytes(root);
+  let path: ref [u8] = str_bytes(file);
+  let base_root: i64 = path_root(base,win);
+  let file_root: i64 = path_root(path,win);
+  let mut skip: i64 = 0;
+  for i in base_root..len(base) invariant 0 <= skip && skip <= i {
+    if !path_sep(base[i],win) && (i+1 == len(base) || path_sep(base[i+1],win)) { skip = skip+1; }
+  }
+  let mut current: String = string_from(root);
+  let mut checked: bool = false;
+  let mut start: i64 = file_root;
+  for i in file_root..len(path)+1 invariant 0 <= start && start <= i {
+    if i < len(path) && !path_sep(path[i],win) { continue; }
+    if start < i {
+      if skip > 0 { skip = skip-1; }
+      else {
+        let part: String = lossy(subview(path,start,i));
+        current = join(win,current,part);
+        let mut err: i64 = 0;
+        let Some(info) = lstat(current,inout err) else { return false; };
+        if info.kind == 3 { return false; }
+        checked = true;
+      }
+    }
+    start = i+1;
+  }
+  return checked;
+}
+
+fn upload_inside(root: str, file: str, f: ReadFile, platform: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let actual: String = realpath(file,inout err);
+  if err != 0 || !within_path(root,actual,true,platform) { return false; }
+  let Some(opened) = stat(f,inout err) else { return false; };
+  let Some(current) = lstat(actual,inout err) else { return false; };
+  return same_file(opened,current);
+}
+
+// O_NOFOLLOW can report an intermediate ELOOP without classifying it as a final link.
+fn upload_open_error(err: i64, platform: i64) -> i64 ! fs {
+  let os: i64 = last_os_error();
+  if err == 3 { return UP_LINK; }
+  if platform == 2 {
+    let name: str = windows_error_name(os);
+    if string_eq(name,"ELOOP") || string_eq(name,"EMLINK") { return UP_LINK; }
+  } else if os == 31 || (platform == 1 && os == 62) || (platform == 0 && os == 40) { return UP_LINK; }
+  return UP_OPEN;
+}
+
+fn upload_bytes(inout f: ReadFile, inout err: i64) -> [u8] ! fs, alloc {
+  let mut data: [u8] = no_bytes();
+  let mut buf: [u8] = alloc(65536,0);
+  for chunk in 0..MAX_LEN {
+    let n: i64 = read_next(inout f,inout buf,inout err);
+    if err != 0 || n == 0 { break; }
+    if n > MAX_LEN-len(data) { err = 2; break; }
+    arr_append(inout data,buf,0,n);
+  }
+  return move data;
+}
+
+fn upload_write(dest: str, file: str, data: [u8], hash: str, inout progress: UploadProgress) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if len(progress.files) == 0 {
+    mkdir_mode(dest,true,448,inout err);
+    if err != 0 { return UP_COPY; }
+  }
+  let base: String = basename(is_windows(),file);
+  let name: UploadName = upload_name(base);
+  let unique: String = upload_unique(name,progress.taken);
+  let target: String = join(is_windows(),dest,unique);
+  let Some(handle) = create_new_mode(target,384,inout err) else { return UP_COPY; };
+  let mut output: WriteFile = move handle;
+  write_all(inout output,data,inout err);
+  if err != 0 { return UP_COPY; }
+  close_write(move output,inout err);
+  if err != 0 { return UP_COPY; }
+  if len(progress.files) >= MAX_LEN || len(progress.meta) >= MAX_LEN || len(progress.taken) >= MAX_LEN { return UP_COPY; }
+  let copied: UploadMeta = UploadMeta { size: len(data), hash: string_from(hash) };
+  let used: UploadName = UploadName { text: move unique, high: name.high };
+  progress.files = vec_push::<String>(move progress.files,move target);
+  progress.meta = vec_push::<UploadMeta>(move progress.meta,move copied);
+  progress.taken = vec_push::<UploadName>(move progress.taken,move used);
+  return 0;
+}
+
+fn upload_one(flag: Stop, ask: UploadAsk, root: str, file: str, real: str, candidates: Vec<UploadCandidate>, selected: i64, inout progress: UploadProgress) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if !ask.nofollow {
+    // Windows calls cut a path at NUL and would reach another file.
+    if has_nul(real) { return UP_MISSING; }
+    let Some(entry) = lstat(real,inout err) else { return UP_MISSING; };
+    if entry.kind == 3 { return UP_LINK; }
+  }
+  if !upload_no_links(root,real,ask.platform) { return UP_COMPONENT; }
+  let Some(handle) = open_read(real,inout err) else { return upload_open_error(err,ask.platform); };
+  let mut f: ReadFile = move handle;
+  if !upload_inside(root,real,f,ask.platform) { return UP_OUTSIDE; }
+  if ask.linux {
+    let target: String = opened_path(f,inout err);
+    if err != 0 || !within_path(root,target,true,ask.platform) { return UP_OUTSIDE; }
+  }
+  let Some(info) = stat(f,inout err) else { return UP_COPY; };
+  if info.kind != 1 { return UP_REGULAR; }
+  if info.nlink != 1 {
+    if selected < 0 || selected >= len(candidates) { return UP_HARDLINK; }
+    if !string_eq(vec_get::<UploadCandidate>(candidates,selected).mode,"copy") { return UP_HARDLINK; }
+  }
+  let total: i64 = progress.total;
+  if total < 0 || total > ask.limit || info.size < 0 { return UP_LIMIT; }
+  let room: i64 = ask.limit-total;
+  if info.size > room { return UP_LIMIT; }
+  let data: [u8] = upload_bytes(inout f,inout err);
+  if err != 0 { return UP_COPY; }
+  if len(data) > room { return UP_LIMIT; }
+  // Count growth but never refund a file that shrank while reading.
+  progress.total = total + if len(data) > info.size { len(data) } else { info.size };
+  if !upload_inside(root,real,f,ask.platform) { return UP_OUTSIDE; }
+  if !upload_no_links(root,real,ask.platform) { return UP_COMPONENT; }
+  let mut h: Sha256 = sha256_begin();
+  sha256_update(inout h,data);
+  let digest: [u8] = sha256_finish(move h);
+  let hash: String = hex_text(digest);
+  if selected >= 0 && selected < len(candidates) {
+    let item: ref UploadCandidate = vec_get::<UploadCandidate>(candidates,selected);
+    if f64(len(data)) != item.size { return UP_CHANGED; }
+    if (string_eq(item.mode,"copy") || len(item.hash) > 0) && !string_eq(hash,item.hash) { return UP_CHANGED; }
+  }
+  if cancelled(flag) { return UP_CANCEL; }
+  return upload_write(ask.dest,file,data,hash,inout progress);
+}
+
+// Check each rejection at its original position. An earlier real path match wins
+// even when a later record has no hash or a mismatching reference path.
+fn upload_resume(flag: Stop, ask: UploadAsk, candidates: Vec<UploadCandidate>, inout progress: UploadProgress) -> i64 ! fs, alloc {
+  if len(candidates) == 0 { return UP_OUTSIDE; }
+  let file: String = string_from(progress.file);
+  let real: String = string_from(progress.real);
+  for i in 0..len(candidates) {
+    let item: ref UploadCandidate = vec_get::<UploadCandidate>(candidates,i);
+    if item.code != 0 { return item.code; }
+    if len(item.resolved) == 0 { continue; }
+    let mut err: i64 = 0;
+    let actual: String = realpath(item.resolved,inout err);
+    if err == 0 && compare_paths(actual,real,ask.platform) == 0 {
+      let root: String = dirname(is_windows(),actual);
+      return upload_one(flag,ask,root,file,real,candidates,i,inout progress);
+    }
+  }
+  return UP_UNRESOLVED;
+}
+
+fn upload_run(flag: Stop, ask: UploadAsk, candidates: Vec<UploadCandidate>, inout progress: UploadProgress) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut start: i64 = 0;
+  if progress.code == UP_LOOKUP {
+    // This file already passed the top-of-iteration cancellation check before lookup.
+    let at: i64 = progress.index;
+    if at < 0 || at >= len(ask.paths) { return UP_OUTSIDE; }
+    let code: i64 = upload_resume(flag,ask,candidates,inout progress);
+    if code != 0 { return code; }
+    start = at+1;
+  } else {
+    let work: String = realpath(ask.work,inout err);
+    if err != 0 { return UP_WORK; }
+    progress.work = move work;
+  }
+  let root: String = string_from(progress.work);
+  let win: bool = is_windows();
+  for i in start..len(ask.paths) {
+    progress.index = i;
+    if cancelled(flag) { return UP_CANCEL; }
+    let given: ref str = vec_get::<String>(ask.paths,i);
+    let mut file: String = string_from(given);
+    if !is_absolute(win,given) {
+      let full: String = resolve_path(win,ask.work,given,inout err);
+      if err != 0 { return UP_MISSING; }
+      file = move full;
+    }
+    let dir: String = dirname(win,file);
+    if has_nul(dir) { return UP_MISSING; }
+    let parent: String = realpath(dir,inout err);
+    if err != 0 { return UP_MISSING; }
+    let base: String = basename(win,file);
+    let real: String = join(win,parent,base);
+    if !within_path(root,parent,true,ask.platform) {
+      progress.file = move file;
+      progress.real = move real;
+      return UP_LOOKUP;
+    }
+    let result: i64 = upload_one(flag,ask,root,file,real,candidates,-1,inout progress);
+    if result != 0 { return result; }
+  }
+  if cancelled(flag) { return UP_CANCEL; }
+  return 0;
+}
+
+pub fn upload_copy(flag: Stop, ask: UploadAsk, take previous: UploadProgress, candidates: Vec<UploadCandidate>) -> UploadProgress ! fs, alloc {
+  let mut progress: UploadProgress = move previous;
+  let code: i64 = upload_run(flag,ask,candidates,inout progress);
+  if code != 0 && code != UP_LOOKUP {
+    let mut err: i64 = 0;
+    remove_tree(ask.dest,true,inout err);
+  }
+  progress.code = code;
+  return move progress;
+}
+
+pub fn upload_discard(files: Vec<String>) -> () ! fs, alloc {
+  let mut seen: Vec<String> = vec_new::<String>();
+  for i in 0..len(files) invariant len(seen) <= i {
+    let folder: String = dirname(is_windows(),vec_get::<String>(files,i));
+    let mut duplicate: bool = false;
+    for j in 0..len(seen) {
+      if string_eq(folder,vec_get::<String>(seen,j)) { duplicate = true; break; }
+    }
+    if duplicate { continue; }
+    let mut err: i64 = 0;
+    remove_tree(folder,true,inout err);
+    seen = vec_push::<String>(move seen,move folder);
+  }
+}

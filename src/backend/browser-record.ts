@@ -1,9 +1,7 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import type { Session, Turn } from '../shared/contracts';
 import { uiLanguage, type UiLanguage } from '../shared/i18n/core';
 import { wire, WireError } from '../shared/i18n/wire';
-import { CAPTURE_ID, buildRecordHtml, evidenceFolder } from './browser-tools';
+import { buildRecordHtml, evidenceFolder } from './browser-tools';
 
 /** For workspace saves and downloads, require an existing chat and request with recorded actions. */
 export function browserRecordTurn(session: Session | undefined, turnId: unknown): { session: Session; turn: Turn } {
@@ -30,7 +28,6 @@ export function browserRecordName(turn: Turn): string {
 export async function browserRecordFile(deps: { directory: string; language?: UiLanguage }, sessionId: string, turn: Turn): Promise<{ name: string; bytes: Buffer }> {
   const steps = turn.browser?.steps ?? [];
   const evidence = evidenceFolder(deps.directory, sessionId, turn.id);
-  const html = await buildRecordHtml(steps, turn.browser?.stepsDropped ?? 0, async id => CAPTURE_ID.test(id) ? await readFile(join(evidence, `${id}.jpg`)).catch(() => undefined) : undefined, deps.language ?? uiLanguage());
-  const bytes = Buffer.from(html, 'utf8');
+  const bytes = await buildRecordHtml(steps, turn.browser?.stepsDropped ?? 0, evidence, deps.language ?? uiLanguage());
   return { name: browserRecordName(turn), bytes };
 }

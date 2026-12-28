@@ -643,88 +643,23 @@ function stepLabelText(step: TurnBrowserStep, language: UiLanguage): string {
 /** Escape & < > " ' in dictionary text for HTML. */
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] as string);
 
-const RECORD_SCRIPT = [
-  '(function () {',
-  'var steps = JSON.parse(document.getElementById("steps").textContent || "[]");',
-  'var T = JSON.parse(document.getElementById("texts").textContent || "{}");',
-  'var dropped = Number(document.getElementById("dropped").textContent || "0");',
-  'var stage = document.getElementById("stage");',
-  'var info = document.getElementById("info");',
-  'var note = document.getElementById("note");',
-  'var play = document.getElementById("play");',
-  'var index = 0; var timer = null;',
-  'function dot(box, point, cls) {',
-  '  var d = document.createElement("span"); d.className = "dot " + cls; d.title = T.point;',
-  '  d.style.left = (point.x * 100) + "%"; d.style.top = (point.y * 100) + "%"; box.appendChild(d);',
-  '}',
-  'function show() {',
-  '  var s = steps[index];',
-  '  while (stage.firstChild) stage.removeChild(stage.firstChild);',
-  '  if (!s) { info.textContent = T.noSteps; return; }',
-  '  if (s.src) {',
-  '    var box = document.createElement("div"); box.className = "box";',
-  '    var img = document.createElement("img"); img.src = s.src; box.appendChild(img);',
-  '    if (s.point) dot(box, s.point, "from");',
-  '    if (s.to) dot(box, s.to, "to");',
-  '    stage.appendChild(box);',
-  '  } else {',
-  '    var empty = document.createElement("div"); empty.className = "empty"; empty.textContent = s.reason || T.noImage; stage.appendChild(empty);',
-  '  }',
-  '  var time = new Date(s.at); var clock = isNaN(time.getTime()) ? "" : time.toLocaleTimeString();',
-  '  info.textContent = (index + 1) + "/" + steps.length + " \\u00b7 " + clock + " \\u00b7 " + s.label + " \\u00b7 " + s.outcome;',
-  '  note.textContent = (s.url ? s.url : "") + (s.moved ? " \\u00b7 " + T.moved : "") + (dropped && index === steps.length - 1 ? " \\u00b7 " + T.dropped.replace("{n}", dropped) : "");',
-  '}',
-  'function go(next) { if (!steps.length) return; index = Math.max(0, Math.min(steps.length - 1, next)); show(); }',
-  'function stop() { if (timer) { clearInterval(timer); timer = null; } play.textContent = T.play; }',
-  'function toggle() {',
-  '  if (timer) { stop(); return; }',
-  '  if (index >= steps.length - 1) go(0);',
-  '  play.textContent = T.pause;',
-  '  timer = setInterval(function () { if (index >= steps.length - 1) { stop(); return; } go(index + 1); }, 1200);',
-  '}',
-  'document.getElementById("prev").addEventListener("click", function () { stop(); go(index - 1); });',
-  'document.getElementById("next").addEventListener("click", function () { stop(); go(index + 1); });',
-  'play.addEventListener("click", toggle);',
-  'document.addEventListener("keydown", function (e) {',
-  '  if (e.key === "ArrowLeft") { stop(); go(index - 1); } else if (e.key === "ArrowRight") { stop(); go(index + 1); }',
-  '});',
-  'go(0);',
-  '})();',
-].join('\n');
-
 /** Escape < so embedded JSON cannot close the script block. */
 const safeJson = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c');
 
-/**
- * Export action history as one HTML file. Store steps in a non-executable JSON block and populate UI text exclusively via textContent.
- * readImage returns JPEG bytes for a step image ID or undefined. Keep subsequent steps text-only once total image bytes exceed 30 MB.
- * Use the exporter's display language for titles, buttons, instructions, playback script messages and lang. Default to Korean.
- */
-export async function buildRecordHtml(steps: TurnBrowserStep[], stepsDropped: number, readImage: (id: string) => Promise<Buffer | undefined>, language: UiLanguage = 'ko'): Promise<string> {
-  let bytes = 0;
-  const rows: unknown[] = [];
-  for (const step of steps) {
-    let src: string | undefined;
-    let reason: string | undefined;
-    if (step.image) {
-      const data = await readImage(step.image.id).catch(() => undefined);
-      if (!data) reason = browserText.in(language, 'browser.evidence.record.erased');
-      else if (bytes + data.length > BROWSER_RECORD_IMAGE_BYTES) reason = wireText.in(language, 'wireExtra.browser.record.sizeLimit');
-      else { bytes += data.length; src = `data:image/jpeg;base64,${data.toString('base64')}`; }
-    } else reason = noImageReason(step, language);
-    rows.push({ n: step.n, at: step.at, label: stepLabelText(step, language), outcome: step.outcome, url: step.url,
-      ...(src ? { src } : { reason: reason ?? browserText.in(language, 'browser.evidence.noImage.default') }),
-      ...(step.point ? { point: step.point } : {}), ...(step.to ? { to: step.to } : {}), ...(step.moved ? { moved: true } : {}) });
-  }
-  const style = 'body{font:14px system-ui,sans-serif;margin:16px;background:#fafafa;color:#222}'
-    + '.warn{padding:8px 12px;background:#fff4d6;border:1px solid #e0c36a;margin:8px 0}'
-    + '.bar{display:flex;gap:8px;align-items:center;margin:8px 0}'
-    + '.box{position:relative;display:inline-block;max-width:100%;border:1px solid #ccc}'
-    + '.box img{display:block;max-width:100%;height:auto}'
-    + '.dot{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:3px solid #e5322d;background:rgba(229,50,45,.25);box-sizing:border-box}'
-    + '.dot.to{border-color:#1f7ae0;background:rgba(31,122,224,.25)}'
-    + '.empty{padding:48px 16px;border:1px dashed #aaa;color:#555;text-align:center}'
-    + '#note{color:#666;font-size:12px;word-break:break-all}';
+/** Prepare script-safe JSON in property order. Native inserts the image or its reason between the two fragments. */
+export async function buildRecordHtml(steps: TurnBrowserStep[], stepsDropped: number, folder: string, language: UiLanguage = 'ko'): Promise<Buffer> {
+  const reasonField = (reason: string) => safeJson({ reason }).slice(1, -1);
+  const erased = reasonField(browserText.in(language, 'browser.evidence.record.erased'));
+  const rows = steps.map(step => {
+    const head = safeJson({ n: step.n, at: step.at, label: stepLabelText(step, language), outcome: step.outcome, url: step.url });
+    const tail = safeJson({ ...(step.point ? { point: step.point } : {}), ...(step.to ? { to: step.to } : {}), ...(step.moved ? { moved: true } : {}) });
+    return {
+      head: head.slice(0, -1) + (head === '{}' ? '' : ','),
+      tail: tail === '{}' ? '}' : ',' + tail.slice(1),
+      id: step.image && CAPTURE_ID.test(step.image.id) ? step.image.id : '',
+      reason: step.image ? erased : reasonField(noImageReason(step, language)),
+    };
+  });
   const title = browserText.in(language, 'browser.evidence.record.aria');
   // The playback script fills text via textContent only and replaces {n} with a number.
   const texts = {
@@ -736,23 +671,14 @@ export async function buildRecordHtml(steps: TurnBrowserStep[], stepsDropped: nu
     play: browserText.in(language, 'browser.evidence.record.play'),
     pause: browserText.in(language, 'browser.evidence.record.pause'),
   };
-  return [
-    '<!doctype html>',
-    `<html lang="${language}"><head><meta charset="utf-8">`,
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(title)}</title>`,
-    `<style>${style}</style></head><body>`,
-    `<h1>${escapeHtml(title)}</h1>`,
-    `<p class="warn">${escapeHtml(wireText.in(language, 'wireExtra.browser.record.warn'))}</p>`,
-    `<div class="bar"><button id="prev" type="button">${escapeHtml(browserText.in(language, 'browser.evidence.record.prev'))}</button><button id="play" type="button">${escapeHtml(texts.play)}</button><button id="next" type="button">${escapeHtml(browserText.in(language, 'browser.evidence.record.next'))}</button><span id="info"></span></div>`,
-    '<div id="stage"></div>',
-    '<p id="note"></p>',
-    `<script type="application/json" id="texts">${safeJson(texts)}</script>`,
-    `<script type="application/json" id="steps">${safeJson(rows)}</script>`,
-    `<script type="application/json" id="dropped">${Math.max(0, Math.floor(stepsDropped))}</script>`,
-    `<script>${RECORD_SCRIPT}</script>`,
-    '</body></html>',
-    '',
-  ].join('\n');
+  const bytes = await agentTools().recordHtml(folder, rows, {
+    language, title: escapeHtml(title), texts: safeJson(texts), erased,
+    warn: escapeHtml(wireText.in(language, 'wireExtra.browser.record.warn')),
+    prev: escapeHtml(browserText.in(language, 'browser.evidence.record.prev')),
+    play: escapeHtml(texts.play),
+    next: escapeHtml(browserText.in(language, 'browser.evidence.record.next')),
+    dropped: String(Math.max(0, Math.floor(stepsDropped))),
+    excess: reasonField(wireText.in(language, 'wireExtra.browser.record.sizeLimit')),
+  }, BROWSER_RECORD_IMAGE_BYTES);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
 }

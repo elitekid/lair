@@ -19,6 +19,19 @@ interface SkillRequest {
   global: boolean; project: string; source: string; absolute: string; staging: string; full: boolean;
   same: string[]; other: string[]; homes: Array<{ home: string; account: string; codex: boolean; extra: boolean }>;
 }
+interface UploadAsk {
+  work: string; paths: string[]; dest: string; platform: number; linux: boolean; nofollow: boolean; limit: number;
+}
+export interface UploadCandidate { code: number; mode: string; size: number; hash: string; resolved: string }
+export interface UploadProgress {
+  code: number; index: number; work: string; file: string; real: string; files: string[]; total: number;
+  meta: Array<{ size: number; hash: string }>; taken: Array<{ text: string; high: number }>;
+}
+interface RecordText {
+  language: string; title: string; warn: string; prev: string; play: string; next: string;
+  texts: string; dropped: string; erased: string; excess: string;
+}
+interface RecordStep { head: string; tail: string; id: string; reason: string }
 interface AgentFiles {
   skillRegister(env: SkillEnv, ask: SkillRequest): Promise<SkillReply>;
   skillVerify(env: SkillEnv, slot: SkillSlot, expected: string, strict: boolean): Promise<SkillReply>;
@@ -36,6 +49,9 @@ interface AgentFiles {
   captureRead(path: string): Promise<Uint8Array | null>;
   browserFolders(root: string, downloads: boolean): Promise<Array<{ path: string; bytes: number; newest: number }>>;
   browserRemove(path: string, downloads: boolean, session: boolean): Promise<FileFailure>;
+  uploadCopy(stop: Stop, ask: UploadAsk, previous: UploadProgress, candidates: UploadCandidate[]): Promise<UploadProgress>;
+  uploadDiscard(files: string[]): Promise<void>;
+  recordHtml(folder: string, steps: RecordStep[], words: RecordText, limit: number): Promise<Uint8Array>;
   PruvCancel: new () => Stop;
 }
 /** Shared rules and MCP settings (native/agent-tools/rules.pruv, mcp.pruv). */
@@ -54,6 +70,7 @@ type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
   'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'ruleSpots', 'ruleMarked', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
+  'uploadCopy', 'uploadDiscard', 'recordHtml',
 ];
 const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint'];
 
