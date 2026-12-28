@@ -1,0 +1,184 @@
+// The command of a script task (script-host.ts). Its standard output is read as blocks of whole lines, the replies go to its
+// standard input without waiting for it, and the end of its standard error is kept. The caller handles the lines.
+const SC_BUFFER: i64 = 65536;
+// A line over this many UTF-16 units stops the script. script-host.ts has the same number as LINE_MAX.
+const SC_LINE: i64 = 262144;
+// An unfinished line of this many bytes is already over SC_LINE units.
+const SC_BUFFER_MAX: i64 = 851968;
+// Bytes of standard error kept. They hold the last 16 Ki UTF-16 units the caller takes.
+const SC_STDERR: i64 = 49152;
+// Unsent reply bytes at which the caller stops handling lines. script-host.ts has the same number as PENDING_CHARS_MAX.
+const SC_PENDING: i64 = 1048576;
+// Reads without a line before script_next returns empty text. The caller calls again.
+const SC_READS: i64 = 100000;
+
+// 0 read lines, 1 keep the output in the pipe and wait for the other results, 2 read and drop the output.
+const SC_HOLD: i64 = 1;
+const SC_DROP: i64 = 2;
+
+// buf[0..used] holds the output read after the last complete line. out[sent..] holds replies the command has not taken.
+pub struct Script { child: Option<LiveProcess>, buf: [u8], used: i64, out: [u8], sent: i64 }
+// kind: 0 text holds whole lines, or the unsent replies fell under the limit. 1 the output ended and the shell exited,
+// and text holds what was left. 2 woken by the flag. 3 the shell exited while something else holds the output.
+// 4 a line is too long. pending is the number of unsent reply bytes.
+pub struct ScriptStep { kind: i64, text: String, pending: i64 }
+// err is the end of the standard error. rest is output that was read after the last whole line.
+pub struct ScriptEnd { err: String, rest: String }
+
+pub fn script_new() -> Script ! alloc {
+  let buf: [u8] = alloc(0,0);
+  let out: [u8] = alloc(0,0);
+  return Script { child: None::<LiveProcess>, buf: move buf, used: 0, out: move out, sent: 0 };
+}
+
+// False when the shell could not be started.
+pub fn script_start(inout s: Script, flag: Stop, call: ToolCall, command: str) -> bool ! proc, alloc {
+  let name: String = cmd_program(call);
+  let program: ref str = name;
+  let words: Vec<String> = cmd_words(command);
+  let names: ProcessArgs = cmd_env(call,false);
+  let values: ProcessArgs = cmd_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(words) { if len(argv) < 4 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(words,i))); } }
+  let folder: ref str = call.folder;
+  let mut err: i64 = 0;
+  let child: Option<LiveProcess> = proc_live_spawn(program,argv,true,folder,names,values,false,true,SC_STDERR,inout err);
+  s.child = move child;
+  let space: [u8] = alloc(SC_BUFFER,0);
+  s.buf = move space;
+  s.used = 0;
+  return err == 0;
+}
+
+// Give the command as many unsent replies as it takes now. A closed standard input drops them.
+fn sc_write(inout p: LiveProcess, data: [u8], sent: i64) -> i64 ! proc
+  requires 0 <= sent && sent <= len(data)
+  ensures 0 <= result && result <= len(data)
+{
+  if sent >= len(data) { return sent; }
+  let n: i64 = proc_live_write(inout p,data,sent);
+  return if n < 0 { len(data) } else { sent+n };
+}
+
+// Position after the last line end in buf[from..to], or 0.
+fn sc_last_line(buf: [u8], from: i64, to: i64) -> i64
+  requires 0 <= from && from <= to && to <= len(buf)
+  ensures 0 <= result && result <= to
+{
+  let mut i: i64 = to;
+  while i > from invariant from <= i && i <= to decreases i-from {
+    if buf[i-1] == 10 { return i; }
+    i = i-1;
+  }
+  return 0;
+}
+
+// Queue send and give the command what it takes now. Returns the unsent bytes. Call it between two script_next calls.
+// send is UTF-8 that the caller keeps, so only what the command does not take now is copied.
+pub fn script_send(inout s: Script, send: [u8]) -> i64 ! proc, alloc {
+  let direct: bool = s.sent >= len(s.out);
+  if direct {
+    let mut taken: i64 = 0;
+    if let Some(p) = inout s.child { taken = sc_write(inout p,send,0); }
+    let mut rest: [u8] = alloc(0,0);
+    if taken >= 0 && taken <= len(send) { gj_bytes(inout rest,subview(send,taken,len(send))); }
+    s.out = move rest;
+    s.sent = 0;
+    return len(s.out);
+  }
+  if s.sent > SC_BUFFER {
+    let mut rest: [u8] = alloc(0,0);
+    gj_bytes(inout rest,subview(s.out,s.sent,len(s.out)));
+    s.out = move rest;
+    s.sent = 0;
+  }
+  gj_bytes(inout s.out,send);
+  let none: [u8] = alloc(0,0);
+  let mut out: [u8] = replace(inout s.out,move none);
+  let mut sent: i64 = s.sent;
+  if let Some(p) = inout s.child {
+    if sent >= 0 && sent <= len(out) { sent = sc_write(inout p,out,sent); }
+  }
+  let pending: i64 = if sent >= 0 && sent <= len(out) { len(out)-sent } else { 0 };
+  s.out = move out;
+  s.sent = sent;
+  return pending;
+}
+
+// Write the replies still waiting, then wait for lines. close ends the command's standard input once every reply is taken.
+pub fn script_next(inout s: Script, flag: Stop, mode: i64, close: bool) -> ScriptStep ! proc, alloc {
+  let empty: [u8] = alloc(0,0);
+  let mut buf: [u8] = replace(inout s.buf,move empty);
+  let none: [u8] = alloc(0,0);
+  let mut out: [u8] = replace(inout s.out,move none);
+  let mut used: i64 = s.used;
+  let mut sent: i64 = s.sent;
+  let mut kind: i64 = 0;
+  let mut text: String = string_new();
+  let waiting: bool = sent >= 0 && sent <= len(out) && len(out)-sent >= SC_PENDING;
+  for turn in 0..SC_READS {
+    let mut got: i64 = -2;
+    let mut drained: bool = false;
+    if let Some(p) = inout s.child {
+      if sent >= 0 && sent <= len(out) {
+        sent = sc_write(inout p,out,sent);
+        if close && sent == len(out) { proc_live_close_stdin(inout p); }
+        drained = waiting && len(out)-sent < SC_PENDING;
+      }
+      if !drained {
+        if mode == SC_DROP { used = 0; }
+        let start: i64 = if mode == SC_HOLD || used < 0 || used > len(buf) { len(buf) } else { used };
+        got = proc_live_read(inout p,inout buf,start,flag);
+      }
+    }
+    if drained { break; }
+    if got == -4 { continue; }
+    if got == -1 { kind = 2; break; }
+    if got == -3 { kind = 3; break; }
+    if got <= 0 {
+      kind = 1;
+      if mode != SC_DROP && used > 0 && used <= len(buf) { text = lossy(subview(buf,0,used)); used = 0; }
+      break;
+    }
+    if mode == SC_DROP || used < 0 || used > len(buf) || got > len(buf)-used { continue; }
+    let seen: i64 = used;
+    used = used+got;
+    let cut: i64 = sc_last_line(buf,seen,used);
+    if cut > 0 {
+      text = lossy(subview(buf,0,cut));
+      if cut < used { copy_within(inout buf,0,cut,used-cut); }
+      used = used-cut;
+      break;
+    }
+    if used > SC_LINE {
+      let part: String = lossy(subview(buf,0,used));
+      let view: ref str = part;
+      if sl_units(str_bytes(view)) > SC_LINE { kind = 4; used = 0; break; }
+    }
+    if used == len(buf) && len(buf) < SC_BUFFER_MAX {
+      let size: i64 = if len(buf)*2 > SC_BUFFER_MAX || len(buf) < SC_BUFFER { SC_BUFFER_MAX } else { len(buf)*2 };
+      let mut wider: [u8] = alloc(size,0);
+      if used <= len(wider) { copy_range(inout wider,0,buf,0,used); }
+      buf = move wider;
+    }
+  }
+  let pending: i64 = if sent >= 0 && sent <= len(out) { len(out)-sent } else { 0 };
+  s.buf = move buf;
+  s.out = move out;
+  s.used = used;
+  s.sent = sent;
+  return ScriptStep { kind: kind, text: move text, pending: pending };
+}
+
+// End the command. A live command gets ms to leave after the request to stop.
+pub fn script_end(inout s: Script, ms: i64) -> ScriptEnd ! proc, alloc
+  requires 0 <= ms && ms <= 1099511627776
+{
+  let mut tail: [u8] = alloc(0,0);
+  if let Some(p) = replace(inout s.child,None::<LiveProcess>) {
+    match proc_live_end(move p,ms,inout tail) { Ok(code) => {} Err(code) => {} }
+  }
+  let mut rest: String = string_new();
+  if s.used > 0 && s.used <= len(s.buf) { rest = lossy(subview(s.buf,0,s.used)); s.used = 0; }
+  return ScriptEnd { err: lossy(tail), rest: move rest };
+}

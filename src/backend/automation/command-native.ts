@@ -1,4 +1,5 @@
-// Shell commands of native/checkpoints/commands.pruv and connector.pruv. Pruv runs them, ends their process group and removes echoed commands from the texts.
+// Shell commands of native/checkpoints/commands.pruv, connector.pruv and script.pruv. Pruv runs them and ends their process group.
+// The command and precheck texts come back without the command the shell repeats.
 import type { SchedulePrecheckFail } from '../../shared/contracts';
 import { checkpoints } from '../checkpoint-native';
 import { toolCall, withStop, type Stop, type ToolCall } from '../github-native';
@@ -12,6 +13,16 @@ export interface ConnectorState { readonly __connector: never }
 /** kind: 0 events, 1 the command ended, 2 stopped. rows holds a key and the event data as JSON for each event. */
 interface ConnectorStep { kind: number; rows: string[] }
 
+/** Running command of one script task, with the replies it has not taken and the output of an unfinished line. */
+export interface ScriptState { readonly __script: never }
+/**
+ * kind: 0 text holds whole lines, or the unsent replies fell under the limit. 1 the output ended and the shell exited.
+ * 2 woken by the flag. 3 the shell exited while something else holds the output. 4 a line is too long.
+ */
+interface ScriptStep { kind: number; text: string; pending: number }
+/** err is the end of the standard error. rest is output that was read after the last whole line. */
+interface ScriptEnd { err: string; rest: string }
+
 interface CommandNative {
   PruvCancel: new () => Stop;
   connectorNew(): ConnectorState;
@@ -20,6 +31,11 @@ interface CommandNative {
   connectorPause(last: number, ran: number): number;
   observeCommand(flag: Stop, call: ToolCall, command: string, ms: number): Promise<Observed>;
   precheckCommand(flag: Stop, call: ToolCall, command: string, ms: number, attach: boolean): Promise<Prechecked>;
+  scriptNew(): ScriptState;
+  scriptStart(state: ScriptState, flag: Stop, call: ToolCall, command: string): Promise<boolean>;
+  scriptSend(state: ScriptState, send: Uint8Array): number;
+  scriptNext(state: ScriptState, flag: Stop, mode: number, close: boolean): Promise<ScriptStep>;
+  scriptEnd(state: ScriptState, ms: number): Promise<ScriptEnd>;
 }
 
 export const RAN = { ok: 0, empty: 1, exit: 2, signal: 3, timeout: 4, spawn: 5, aborted: 6 } as const;
@@ -46,4 +62,19 @@ export const connectorNative = {
   next: (state: ConnectorState, flag: Stop): Promise<ConnectorStep> => native().connectorNext(state, flag),
   /** Milliseconds until the next start, from the previous delay (0 for the first) and the length of the run. */
   pause: (last: number, ran: number): number => native().connectorPause(last, ran),
+};
+
+export const SCRIPT_STEP = { lines: 0, end: 1, woken: 2, held: 3, long: 4 } as const;
+export const SCRIPT_MODE = { read: 0, hold: 1, drop: 2 } as const;
+
+export const scriptNative = {
+  create: (): ScriptState => native().scriptNew(),
+  flag: (): Stop => new (native().PruvCancel)(),
+  start: (state: ScriptState, flag: Stop, call: ToolCall, command: string): Promise<boolean> => native().scriptStart(state, flag, call, command),
+  /** Queue send for standard input. Returns the unsent bytes. Not while a next call is pending. */
+  send: (state: ScriptState, send: Uint8Array): number => native().scriptSend(state, send),
+  /** Wait for output. Cancel the flag to get the call back early. */
+  next: (state: ScriptState, flag: Stop, mode: number, close: boolean): Promise<ScriptStep> => native().scriptNext(state, flag, mode, close),
+  /** End the command. A live command gets ms to leave. */
+  end: (state: ScriptState, ms: number): Promise<ScriptEnd> => native().scriptEnd(state, ms),
 };

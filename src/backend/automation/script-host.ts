@@ -1,24 +1,30 @@
 // Task script host.
 // Use the local command shell and environment. Exchange JSON lines over stdio. Limit idle time only, with no overall timeout.
+// native/checkpoints/script.pruv runs the command and moves the bytes. This module handles the lines.
 // Keep raw commands, fill values and stderr out of logs.
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { SITE_DATA_KINDS } from '../../shared/browser-site-data';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Readable, Writable } from 'node:stream';
 import { TASK_FETCH_METHODS, TASK_FETCH_READS, TASK_NATIVE_LIMITS, TASK_READ_LIMITS, TASK_SELECTOR_MAX, TASK_TAB_EVENTS_MAX, type TaskOp, type TaskOpResult, type TaskTabEvent } from '../../shared/automation-ops';
 import { TASK_EVENT_LIMITS, TASK_TRACE_STEPS, type DryRunStep, type ScriptResult, type TaskEventData, type TaskEventsView, type TaskNeed, type TaskProgress } from '../../shared/task-actions';
 import { redact } from '../diagnostics';
 import { redactProviderKeys } from '../provider-accounts';
 import { clippedTaskOutput } from '../schedules';
 import type { EffectActor } from '../store-automation';
-import { attachWindowsJob, killWindowsTree, stopWindowsJob } from '../win-job';
-import { KILL_GRACE_MS, LATE_TIMER_MS, TERMINATE_CAP_MS, shellInvocation } from './local-command';
+import type { Stop } from '../github-native';
+import { SCRIPT_MODE, SCRIPT_STEP, scriptNative, shellCall } from './command-native';
+import { LATE_TIMER_MS } from './local-command';
 import type { EffectIntent, TaskBrowser } from './action-types';
 
 /** Stop and retry scripts exceeding this stdout line limit. */
 const LINE_MAX = 256 * 1024;
+/** Time between asking the command to stop and killing it. */
+const KILL_GRACE_MS = 3000;
+/** A reply ready this soon after its call goes out with the next read instead of interrupting it. */
+const REPLY_WAIT_MS = 5;
+/** On Windows, time to read what the exited shell had written before ending what it left running. */
+const DRAIN_MS = 200;
 /** Pause stdout at pending call or character limits until processing catches up. Apply the character limit to unread replies too. */
 const PENDING_CALLS_MAX = 32;
 const PENDING_CHARS_MAX = 1024 * 1024;
@@ -144,20 +150,37 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
     let final: { result: ScriptResult; note?: string; needs?: TaskNeed[] } | undefined;
     let violation: string | undefined;
     let stderr = '';
-    let buffer = '';
     let stopped = false;
     let aborted = false;
     let settled = false;
     let inFlight = 0;
     let pendingChars = 0;
+    let buffer = '';
+    /** An unfinished line passed the limit. */
+    let tooLong = false;
+    /** Replies not passed to the native side yet, and bytes there that the command has not taken. */
+    let outbox = '';
+    let unread = 0;
+    /** Holds the UTF-8 of the replies being sent. The send reads it in place, so one buffer serves the whole run. */
+    let encoded: Buffer | undefined;
+    let closeInput = false;
+    let terminating = false;
+    let exited = false;
     let closed = false;
+    /** Ends a wait for output. The same one serves every wait until it has ended one. */
+    let flag: Stop | undefined;
+    let reading = false;
+    /** Ends the wait for a reply before the next read. */
+    let answered: (() => void) | undefined;
+    /** Calls started since the last read. */
+    let started = 0;
+    let mode: number = SCRIPT_MODE.read;
     /** Interrupting the script also cancels active calls. */
     const cancel = new AbortController();
     let chain: Promise<void> = Promise.resolve();
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
-    let capTimer: ReturnType<typeof setTimeout> | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     const idleMs = Math.max(1, input.idleSeconds) * 1000;
     const step = (entry: DryRunStep): void => {
       if (dryRun) {
@@ -171,65 +194,28 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
     const finish = (outcome: Omit<ScriptOutcome, 'steps'>): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(idleTimer); clearTimeout(killTimer); clearTimeout(exitTimer); clearTimeout(capTimer);
+      clearTimeout(idleTimer); clearTimeout(exitTimer); clearTimeout(drainTimer);
       idleClocks.delete(rearm);
       signal.removeEventListener('abort', onAbort);
       resolve({ ...outcome, steps, ...(!dryRun ? { evidence, recent } : {}) });
     };
 
     const win = process.platform === 'win32';
-    const { shell, args } = shellInvocation(input.command);
-    let child: ChildProcessByStdio<Writable, Readable, Readable>;
-    try {
-      child = spawn(shell, args, { cwd: input.cwd, env: deps.env(), stdio: ['pipe', 'pipe', 'pipe'], detached: !win, windowsHide: true, ...(win ? { windowsVerbatimArguments: true } : {}) });
-    } catch {
-      finish({ result: 'retry', note: 'spawn', aborted: false });
-      return;
-    }
-    const pid = child.pid;
-    // Stop the tree with a Windows job or taskkill there and with group signals elsewhere.
-    if (win) attachWindowsJob(child);
-    let windowsStop: Promise<void> | undefined;
-    const stopWindows = (): Promise<void> => {
-      windowsStop ??= (async () => {
-        if (pid === undefined) return;
-        const result = await stopWindowsJob(pid);
-        if (!result.handled && child.exitCode === null && child.signalCode === null) await killWindowsTree(pid);
-      })().catch((error: unknown) => { windowsStop = undefined; throw error; });
-      return windowsStop;
-    };
-    if (win) child.once('exit', () => { void stopWindows().catch(() => undefined); });
-    const killGroup = (sig: NodeJS.Signals) => { if (pid === undefined || win) return; try { process.kill(-pid, sig); } catch { /* Already gone */ } };
-    let terminating = false;
-    const armCap = () => {
-      if (capTimer || settled || !terminating || (child.exitCode === null && child.signalCode === null)) return;
-      capTimer = setTimeout(() => {
-        void (async () => {
-          if (win) { try { await stopWindows(); } catch { /* Still settle */ } }
-          conclude();
-        })();
-      }, TERMINATE_CAP_MS);
-      capTimer.unref();
+    const wake = (): void => {
+      if (reading) { flag?.cancel(); flag = undefined; }
+      answered?.();
     };
     const terminate = (): void => {
       stopped = true;
       clearTimeout(idleTimer);
       cancel.abort();
       buffer = '';
-      // Resume paused reads so close can fire.
-      child.stdout.resume();
-      // Avoid signaling a closed child's group again.
-      if (terminating || closed) return;
+      outbox = '';
+      // Avoid signaling an ended command again.
+      if (closed) return;
       terminating = true;
-      try { child.stdin.end(); } catch { /* Already closed */ }
-      if (win) void stopWindows().catch(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill(); } catch { /* Already gone */ } } });
-      else {
-        killGroup('SIGTERM');
-        if (!killTimer) { killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_GRACE_MS); killTimer.unref(); }
-      }
-      armCap();
+      wake();
     };
-    child.once('exit', armCap);
 
     /** Decide after exit. Missing results or protocol violations trigger retry. */
     const decide = (): void => {
@@ -269,10 +255,10 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
     }
 
     const send = (message: unknown): void => {
-      if (stopped || child.stdin.destroyed) return;
-      try { child.stdin.write(JSON.stringify(message) + '\n'); } catch { /* Script closed stdin */ }
+      if (stopped || closed) return;
+      outbox += JSON.stringify(message) + '\n';
+      wake();
     };
-    child.stdin.on('error', () => undefined);
 
     /** Serialize tab operations via chain. Collect popup, download and stall events in the call's events reply. */
     const tabEvents: TaskTabEvent[] = [];
@@ -465,6 +451,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
 
     const onCall = (call: Call, chars: number): void => {
       inFlight++;
+      started++;
       pendingChars += chars;
       rearm();
       chain = chain.then(async () => {
@@ -478,7 +465,10 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
         }
         const events = tabEvents.splice(0);
         send({ type: 'reply', id: call.id, ...reply, ...(events.length ? { events: events.slice(-TASK_TAB_EVENTS_MAX) } : {}) });
-      }).finally(() => { inFlight--; pendingChars -= chars; rearm(); pump(); });
+      }).finally(() => {
+        inFlight--; pendingChars -= chars; rearm(); pump();
+        if (wantedMode() !== mode) wake();
+      });
     };
 
     const onLine = (line: string): void => {
@@ -512,7 +502,8 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
         clearTimeout(idleTimer);
         void chain.then(() => {
           if (settled) return;
-          try { child.stdin.end(); } catch { /* Already closed */ }
+          closeInput = true;
+          wake();
           exitTimer = setTimeout(terminate, EXIT_GRACE_MS);
           exitTimer.unref();
         });
@@ -521,9 +512,12 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
 
     /** Check pending calls and unread replies against limits. */
     const full = (): boolean => inFlight >= PENDING_CALLS_MAX || pendingChars >= PENDING_CHARS_MAX
-      || (child.exitCode === null && child.signalCode === null && !child.stdin.destroyed && child.stdin.writableLength >= PENDING_CHARS_MAX);
+      || (!exited && unread + outbox.length >= PENDING_CHARS_MAX);
 
-    /** Process buffered lines up to the limit and pause stdout for backpressure. */
+    /** Output is dropped after a result or a stop, and left in the pipe while the limits are reached. */
+    const wantedMode = (): number => final || stopped ? SCRIPT_MODE.drop : full() ? SCRIPT_MODE.hold : SCRIPT_MODE.read;
+
+    /** Process buffered lines up to the limit. */
     const pump = (): void => {
       if (settled) return;
       let index = buffer.indexOf('\n');
@@ -534,44 +528,89 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
         onLine(line);
         index = buffer.indexOf('\n');
       }
-      if (stopped || final) { buffer = ''; child.stdout.resume(); return; }
-      if (index < 0 && buffer.length > LINE_MAX) { violation = 'line-too-long'; terminate(); return; }
-      if (full()) child.stdout.pause(); else child.stdout.resume();
+      if (stopped || final) buffer = '';
+      else if (index < 0 && tooLong) { violation = 'line-too-long'; terminate(); }
     };
-    child.stdin.on('drain', pump);
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      if (stopped || final) return;
-      buffer += chunk;
-      pump();
-    });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_MAX).replace(/^[\uDC00-\uDFFF]/, ''); });
-    // Settle immediately on launch failure without a pid because close may never arrive.
-    child.once('error', () => { if (!violation) violation = 'spawn'; if (pid === undefined) conclude(); });
-    child.once('close', () => {
-      void (async () => {
-        if (settled) return;
-        if (win) { try { await stopWindows(); } catch { /* Still settle */ } }
-        // After reaping the shell, cancel deferred SIGKILL and terminate remaining group members immediately.
-        clearTimeout(killTimer);
-        killGroup('SIGKILL');
+    const run = scriptNative.create();
+    /** Start the command, pass its output to pump and its replies back, then settle after it ends. */
+    const drive = async (): Promise<void> => {
+      let spawned = false;
+      try { spawned = await scriptNative.start(run, scriptNative.flag(), shellCall(input.cwd, deps.env()), input.command); } catch { /* Reported as a spawn failure */ }
+      if (!spawned) {
+        violation ??= 'spawn';
         closed = true;
-        // Finish processing lines buffered while reads were paused.
-        while (!final && !stopped && buffer.includes('\n')) { await chain; pump(); }
-        if (buffer.trim() && !final && !violation && !stopped) onLine(buffer);
-        buffer = '';
-        // Skip unstarted calls after exit without a result.
-        if (!final) { stopped = true; clearTimeout(idleTimer); }
         conclude();
-      })();
-    });
+        return;
+      }
+      let drained = false;
+      /** The shell exited on Windows while its output was held back. */
+      let heldBack = false;
+      while (!terminating && !drained) {
+        // The script is likely waiting for the reply now.
+        if (started && !outbox) await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, REPLY_WAIT_MS);
+          answered = () => { clearTimeout(timer); answered = undefined; resolve(); };
+        });
+        answered = undefined;
+        started = 0;
+        if (terminating || drained) break;
+        if (outbox) {
+          const size = Buffer.byteLength(outbox);
+          if (!encoded || encoded.length < size) encoded = Buffer.allocUnsafe(Math.max(size, 65536));
+          encoded.write(outbox);
+          unread = scriptNative.send(run, encoded.subarray(0, size));
+          outbox = '';
+          // The write may leave room under the limit, and no other event would handle the lines held back.
+          pump();
+          if (terminating) break;
+        }
+        mode = wantedMode();
+        // Count the drain time only while the output is being read.
+        if (mode === SCRIPT_MODE.hold) { clearTimeout(drainTimer); drainTimer = undefined; }
+        else if (heldBack) drainTimer ??= setTimeout(() => { drained = true; wake(); }, DRAIN_MS);
+        const current = flag ??= scriptNative.flag();
+        reading = true;
+        const step = await scriptNative.next(run, current, mode, closeInput);
+        reading = false;
+        unread = step.pending;
+        if (!final && !stopped) buffer += step.text;
+        if (step.kind === SCRIPT_STEP.end) break;
+        if (step.kind === SCRIPT_STEP.long) tooLong = true;
+        if (step.kind === SCRIPT_STEP.held) {
+          exited = true;
+          // Windows ends the descendants with the shell. macOS and Linux keep reading what they write.
+          if (win) { if (mode !== SCRIPT_MODE.hold) break; heldBack = true; }
+        }
+        pump();
+      }
+      closed = true;
+      exited = true;
+      const { err, rest } = await scriptNative.end(run, terminating ? KILL_GRACE_MS : 0);
+      stderr = err.slice(-STDERR_MAX).replace(/^[\uDC00-\uDFFF]/, '');
+      if (!final && !stopped) buffer += rest;
+      // Finish processing lines buffered while reads were held back.
+      while (!final && !stopped && buffer.includes('\n')) { await chain; pump(); }
+      if (buffer.trim() && !final && !violation && !stopped) onLine(buffer);
+      buffer = '';
+      // Skip unstarted calls after exit without a result.
+      if (!final) { stopped = true; clearTimeout(idleTimer); }
+      conclude();
+    };
 
-    if (signal.aborted) { onAbort(); return; }
-    signal.addEventListener('abort', onAbort, { once: true });
-    send({ ...input.first, type: 'event', dryRun });
-    rearm();
+    if (signal.aborted) onAbort();
+    else {
+      signal.addEventListener('abort', onAbort, { once: true });
+      send({ ...input.first, type: 'event', dryRun });
+      rearm();
+    }
+    // A failure here ends the run like an exit without a result.
+    void drive().catch(() => {
+      stopped = true;
+      cancel.abort();
+      void Promise.resolve().then(() => scriptNative.end(run, KILL_GRACE_MS)).catch(() => undefined);
+      conclude();
+    });
   });
 }
 

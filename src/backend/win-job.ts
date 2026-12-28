@@ -1,10 +1,9 @@
 // The backend owns a kill-on-close job until cleanup finishes.
 // A missing parent at attachment can hide orphans, so an empty job never proves success.
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { logLine } from './app-log';
 import { processes } from './process-native';
 import type { WinJob } from './process-native-jobs';
-import { systemTaskkillPath } from './windows-system';
 
 type Log = (message: string) => void;
 
@@ -73,18 +72,6 @@ export function holdWindowsJob(child: ChildProcess, log: Log = defaultLog): void
   } catch (error) {
     log(/* i18n-keep: Backend log. */ `엔진을 작업 개체에 넣지 못해 앱이 강제 종료되면 띄운 명령이 남을 수 있어(PID ${pid}): ${(error as Error).message}`);
   }
-}
-
-/** The job fallback also terminates shell descendants and waits for taskkill to exit. */
-export function killWindowsTree(pid: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const killer = spawn(systemTaskkillPath(), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    killer.once('error', reject);
-    killer.once('close', code => {
-      if (code === 0) resolve();
-      else reject(new Error(`taskkill failed: ${String(code)}`));
-    });
-  });
 }
 
 export function stopWindowsJob(pid: number, log: Log = defaultLog): Promise<WindowsJobStop> {
