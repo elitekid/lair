@@ -408,7 +408,8 @@ fn generate(module: &str) {
         // Append the same libuv Windows error table file used by assets.
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         // Append the other *.pruv files to index.pruv in filename order.
-        println!("cargo:rerun-if-changed=.");
+        // Added or removed files change the digest. Watching "." would rebuild every time because of the pruv link.
+        println!("cargo:rerun-if-env-changed=LAIR_PRUV_SOURCES");
         let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         parts.sort();
@@ -476,7 +477,11 @@ fn generate(module: &str) {
         let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         names.sort();
-        println!("cargo:rerun-if-changed=.");
+        // As in checkpoints, watch the files and their digest instead of "." with its pruv link.
+        println!("cargo:rerun-if-env-changed=LAIR_PRUV_SOURCES");
+        for name in &names {
+            println!("cargo:rerun-if-changed={name}");
+        }
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(taken);

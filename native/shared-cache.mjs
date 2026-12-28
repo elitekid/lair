@@ -75,7 +75,7 @@ function withLock(lock, build) {
   try {
     writeFileSync(join(pending, owner), '');
     if (!acquire(pending, lock)) {
-      console.error('다른 pruvc 빌드가 끝날 때까지 기다립니다. 잠금: ' + lock);
+      console.error('다른 pruvc 빌드나 증명이 끝날 때까지 기다립니다. 잠금: ' + lock);
       const wait = new Int32Array(new SharedArrayBuffer(4));
       do { Atomics.wait(wait, 0, 0, 500); } while (!acquire(pending, lock));
     }
@@ -84,6 +84,24 @@ function withLock(lock, build) {
   } finally {
     release(acquired ? lock : pending, owner);
   }
+}
+
+// pruvc reads its proof cache when it starts, so work folders proving one module at the same time repeat each other's work.
+// Builds with unproven sources take turns. The marker lets already proven sources build without waiting.
+export function proveOnce(proofCache, name, digest, build) {
+  const done = join(proofCache, 'done');
+  const marker = join(done, name + '-' + digest);
+  if (!existsSync(marker)) {
+    mkdirSync(done, { recursive: true });
+    const built = withLock(join(proofCache, name + '.lock'), () => {
+      if (existsSync(marker)) return false;
+      build();
+      writeFileSync(marker, '');
+      return true;
+    });
+    if (built) return;
+  }
+  build();
 }
 
 // With llvm enabled, build a separate LLVM-backed pruvc for static libraries (macOS Vision helper). Share the proof cache.

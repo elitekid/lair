@@ -5,7 +5,7 @@ import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { sharedCompiler } from './shared-cache.mjs';
+import { proveOnce, sharedCompiler } from './shared-cache.mjs';
 import { LINUX_CROSS, WINDOWS_ARM64, zigEnv, zigStamp, zigWindowsEnv } from './zig.mjs';
 
 // Generate comparison inputs and expected values only at build time. Skip generation at app startup.
@@ -116,10 +116,12 @@ export async function buildNative(out, modules, cross) {
     const cwd = join('native', module);
     // Cargo path links for OCR, checkpoints and agent-tools must be removed on success or failure because packaging rejects leftover links.
     const link = (module === 'ocr' || module === 'checkpoints' || module === 'agent-tools') && join(cwd, 'pruv');
-    const build = (...args) => {
+    const sources = module !== 'bm25' && proofSources(module);
+    const prove = run => sources ? proveOnce(compiler.proofCache, module, sources, run) : run();
+    const build = (args, env) => prove(() => {
       if (link) linkPruv(compiler.root, link);
-      try { cargo(cwd, dir, ...args); } finally { if (link) rmSync(link, { force: true }); }
-    };
+      try { cargo(cwd, dir, args, { ...env, LAIR_PRUV_SOURCES: sources || undefined }); } finally { if (link) rmSync(link, { force: true }); }
+    });
     // Pass Linux cross targets together so Cargo can build them in parallel.
     if (cross && !windows) build(wanted.flatMap(([, triple]) => ['--target', triple]), { ...env, ...zigEnv(target, module, wanted) });
     for (const [name, triple] of wanted) {
@@ -128,7 +130,7 @@ export async function buildNative(out, modules, cross) {
       if (module === 'processes' && orderProcesses(name)) {
         // Separate Cargo caches to prevent the final link from overwriting the first link's output.
         const firstDir = join(dir, 'first-link');
-        cargo(cwd, firstDir, args, env);
+        prove(() => cargo(cwd, firstDir, args, env));
         const firstLink = join(firstDir, triple, 'release', file);
         linkEnv = { ...env, PRUV_FIRST_LINK: firstLink };
       }
@@ -286,6 +288,12 @@ export function checkResponseActions(binary) {
     const expected = flags(2, (targets, explicit) => themeRoute(op, targets, explicit));
     if (values !== expected) throw new Error(`테마 요청 표를 다시 생성해. ${op} ${expected}`);
   }
+}
+
+// The Pruv sources that decide whether a module still needs proving.
+function proofSources(module) {
+  const pruv = dir => readdirSync(join('native', dir)).filter(name => name.endsWith('.pruv')).map(name => join(dir, name));
+  return sourceDigest('native', [...pruv(module), ...pruv(''), ...(module === 'agent-tools' ? ['checkpoints/index.pruv'] : [])]);
 }
 
 // Compare only the public parser manifest, Pruv sources and string and path adapters. Ignore automatic Windows line ending changes.

@@ -3715,6 +3715,42 @@ fn cache_time(cache: [f64], i: i64) -> f64 {
   return 0.0;
 }
 
+struct CardInfo { amd: bool, total: f64, gtt: bool, name: String, retry: bool }
+struct CardUse { busy: f64, used: f64 }
+
+// The per-card sysfs reads stay outside collect_cards: with them inline its loop takes most of the cold proof time.
+fn card_info(dir: str, card: str) -> CardInfo ! fs, alloc {
+  let mut amd: bool = false;
+  let mut total: f64 = -1.0;
+  let mut gtt: bool = false;
+  let mut name: String = string_new();
+  let mut retry: bool = false;
+  if let Some(vendor) = sys_label(dir,"vendor") {
+    amd = vendor == "0x1002" || vendor == "0X1002";
+  } else { retry = true; }
+  if amd {
+    total = sys_value(dir,"mem_info_vram_total");
+    if total < 0.0 { retry = true; }
+    if total >= 0.0 && total <= 1073741824.0 {
+      let shared: f64 = sys_value(dir,"mem_info_gtt_total");
+      if shared >= 0.0 { total = total+shared; gtt = true; }
+    }
+    name = card_name(dir,card);
+  }
+  return CardInfo { amd: amd, total: total, gtt: gtt, name: move name, retry: retry };
+}
+
+fn card_use(dir: str, gtt: bool) -> CardUse ! fs, alloc {
+  let mut busy: f64 = sys_value(dir,"gpu_busy_percent");
+  if busy > 100.0 { busy = 100.0; }
+  let mut used: f64 = sys_value(dir,"mem_info_vram_used");
+  if gtt && used >= 0.0 {
+    let shared: f64 = sys_value(dir,"mem_info_gtt_used");
+    if shared >= 0.0 { used = used+shared; }
+  }
+  return CardUse { busy: busy, used: used };
+}
+
 fn collect_cards(inout devices: ResourceOutput, root: str, now: f64, cache: [f64], fields: [String]) -> f64 ! fs, alloc {
   let drm: String = sample_path(root,"class/drm");
   let cards: Vec<GpuKey> = sorted_entries(drm,true);
@@ -3756,29 +3792,19 @@ fn collect_cards(inout devices: ResourceOutput, root: str, now: f64, cache: [f64
       gtt = cache[at+4] == 1.0;
       name = owned_text(fields[k]);
     } else {
-      if let Some(vendor) = sys_label(dir,"vendor") {
-        amd = vendor == "0x1002" || vendor == "0X1002";
-      } else { retry = true; }
-      if amd {
-        total = sys_value(dir,"mem_info_vram_total");
-        if total < 0.0 { retry = true; }
-        if total >= 0.0 && total <= 1073741824.0 {
-          let shared: f64 = sys_value(dir,"mem_info_gtt_total");
-          if shared >= 0.0 { total = total+shared; gtt = true; }
-        }
-        name = card_name(dir,card);
-      }
+      let info: CardInfo = card_info(dir,card);
+      amd = info.amd;
+      total = info.total;
+      gtt = info.gtt;
+      name = owned_text(info.name);
+      if info.retry { retry = true; }
     }
     let mut busy: f64 = -1.0;
     let mut used: f64 = -1.0;
     if amd {
-      busy = sys_value(dir,"gpu_busy_percent");
-      if busy > 100.0 { busy = 100.0; }
-      used = sys_value(dir,"mem_info_vram_used");
-      if gtt && used >= 0.0 {
-        let shared: f64 = sys_value(dir,"mem_info_gtt_used");
-        if shared >= 0.0 { used = used+shared; }
-      }
+      let usage: CardUse = card_use(dir,gtt);
+      busy = usage.busy;
+      used = usage.used;
     }
     device_record(inout devices,if amd { 2.0 } else { 0.0 },busy,used,total,if gtt { 1.0 } else { 0.0 },
       0.0,0.0,name,card,vec_get::<String>(links,i));
