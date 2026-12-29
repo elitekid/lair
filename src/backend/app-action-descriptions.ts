@@ -9,7 +9,7 @@ import { t as wireText, wire, wireKo } from '../shared/i18n/wire';
 import { t as appActionText } from '../shared/i18n/app-actions';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED } from '../shared/sub-session-types';
-import { changesRaisedToChange, requestRaisedToChange } from '../logic/request-raise';
+import { agentTools } from './agent-tools-native';
 
 /** read is read-only, low runs immediately even with workspace-only access, change follows approval mode and closed never runs. */
 export type AppActionEffect = 'read' | 'low' | 'change' | 'closed';
@@ -498,53 +498,54 @@ export function appActionInputForDisplay(tool: string, input: Record<string, unk
   return out;
 }
 
-interface ClosedRule { test: (name: string, args: Record<string, unknown>) => boolean; reason: Text; place: Text }
-const exact = (...names: string[]) => (name: string) => names.includes(name);
-const prefix = (...heads: string[]) => (name: string) => heads.some(head => name.startsWith(head));
-const closedRule = (test: (name: string, args: Record<string, unknown>) => boolean, reasonKo: string, reasonEn: string, placeKo: string, placeEn: string): ClosedRule =>
-  ({ test, reason: text(reasonKo, reasonEn), place: text(placeKo, placeEn) });
+interface ClosedRule { names: string[]; reason: Text; place: Text }
+const closedRule = (names: string[], reasonKo: string, reasonEn: string, placeKo: string, placeEn: string): ClosedRule =>
+  ({ names, reason: text(reasonKo, reasonEn), place: text(placeKo, placeEn) });
 
 /** Close internal steps and UI helpers with equivalent AI routes. Match full channel.kind names to distinguish channels. First match wins. */
 const CLOSED_RULES: readonly ClosedRule[] = [
   // Only the user deletes for good. A shorter period deletes conversations at once, so it is closed too. session-trash.ts refuses both as well.
-  closedRule(exact('request.purge-trash', 'request.set-trash-keep'), /* i18n-keep: AI rejection paired with English. */ '대화 영구 삭제와 휴지통 보관 기간은 사용자만 정합니다.', 'Only the user deletes conversations for good or changes how long the trash keeps them.', /* i18n-keep: AI guidance location paired with English. */ '휴지통', 'Trash'),
-  closedRule(exact('request.reply-paths-check'), /* i18n-keep: Korean and English AI guidance. */ '답에 적힌 경로를 링크로 그릴지 정하는 화면 내부 확인입니다. 파일이 있는지는 파일 도구로 확인합니다.', 'The screen uses this to decide which written paths to draw as links. Check files with your file tools.', /* i18n-keep: Korean and English locations. */ '답변의 파일 링크', 'File links in replies'),
-  closedRule(exact('request.file-favorite-seen'), /* i18n-keep: Korean and English AI guidance. */ '사용자가 직접 원문을 열 때만 갱신합니다.', 'Only updated when the user opens the original file.', /* i18n-keep: Korean and English locations. */ '파일함', 'Files'),
-  closedRule(exact('request.transfer-export', 'request.transfer-inspect', 'request.transfer-apply', 'request.transfer-discard', 'request.transfer-export-cancel', 'request.transfer-undo', 'request.transfer-skill-candidates'), /* i18n-keep: AI rejection paired with English. */ '컴퓨터 사이 복사의 내부 단계입니다. 전송 앱 동작을 사용하세요.', 'Internal transfer step. Use the transfer app actions.', /* i18n-keep: AI guidance location paired with English. */ '자료 복사', 'Transfer'),
-  closedRule(exact('request.settings-read', 'request.settings-write'), /* i18n-keep: AI rejection paired with English. */ '설정 비교의 내부 단계입니다. settings-compare·settings-apply-from 앱 동작을 사용하세요.', 'Internal settings comparison step. Use the settings-compare and settings-apply-from app actions.', /* i18n-keep: AI guidance location paired with English. */ '명령 팔레트 › 설정 비교', 'Command palette › Compare settings'),
+  closedRule(['request.purge-trash', 'request.set-trash-keep'], /* i18n-keep: AI rejection paired with English. */ '대화 영구 삭제와 휴지통 보관 기간은 사용자만 정합니다.', 'Only the user deletes conversations for good or changes how long the trash keeps them.', /* i18n-keep: AI guidance location paired with English. */ '휴지통', 'Trash'),
+  closedRule(['request.reply-paths-check'], /* i18n-keep: Korean and English AI guidance. */ '답에 적힌 경로를 링크로 그릴지 정하는 화면 내부 확인입니다. 파일이 있는지는 파일 도구로 확인합니다.', 'The screen uses this to decide which written paths to draw as links. Check files with your file tools.', /* i18n-keep: Korean and English locations. */ '답변의 파일 링크', 'File links in replies'),
+  closedRule(['request.file-favorite-seen'], /* i18n-keep: Korean and English AI guidance. */ '사용자가 직접 원문을 열 때만 갱신합니다.', 'Only updated when the user opens the original file.', /* i18n-keep: Korean and English locations. */ '파일함', 'Files'),
+  closedRule(['request.transfer-export', 'request.transfer-inspect', 'request.transfer-apply', 'request.transfer-discard', 'request.transfer-export-cancel', 'request.transfer-undo', 'request.transfer-skill-candidates'], /* i18n-keep: AI rejection paired with English. */ '컴퓨터 사이 복사의 내부 단계입니다. 전송 앱 동작을 사용하세요.', 'Internal transfer step. Use the transfer app actions.', /* i18n-keep: AI guidance location paired with English. */ '자료 복사', 'Transfer'),
+  closedRule(['request.settings-read', 'request.settings-write'], /* i18n-keep: AI rejection paired with English. */ '설정 비교의 내부 단계입니다. settings-compare·settings-apply-from 앱 동작을 사용하세요.', 'Internal settings comparison step. Use the settings-compare and settings-apply-from app actions.', /* i18n-keep: AI guidance location paired with English. */ '명령 팔레트 › 설정 비교', 'Command palette › Compare settings'),
   // Only the phone composer's @ picker uses this list. AI obtains the same list via mcp_find.
-  closedRule(exact('request.mcp-mentionable'), /* i18n-keep: AI-only rejection paired with en. */ 'MCP 서버 후보 목록은 폰 입력창 고르기 창 전용입니다. AI 는 lair_app 의 mcp_find 로 찾습니다.', 'The MCP server candidate list is for the phone composer picker. AI uses lair_app mcp_find instead.', /* i18n-keep: AI guidance location paired with English on this line. */ '폰 입력창 › @', 'Phone composer › @'),
-  closedRule(exact('request.multi-send', 'request.multi-stage-add', 'request.multi-stage-remove', 'request.multi-stage-clear'), /* i18n-keep: AI-only reason for closure paired with en. */ 'AI 는 request.send·bridge.attachWorkspaceFiles·screen.terminal-input 으로 같은 결과를 냅니다. 스테이지는 사람 화면의 입력 상태라 AI 통로가 필요 없습니다.', 'The AI gets the same result with request.send, bridge.attachWorkspaceFiles and screen.terminal-input. The staging area is input state of the person\'s screen and needs no AI channel.', /* i18n-keep: Corresponding UI location. */ '분할 칸의 여러 대화 보내기', 'Multi-send in split panes'),
-  closedRule(exact('request.terminal-signal'), '터미널 신호는 터미널 칸이 직접 보냅니다.', 'Terminal signals are sent by the terminal pane itself.', '터미널 칸', 'The terminal pane'),
+  closedRule(['request.mcp-mentionable'], /* i18n-keep: AI-only rejection paired with en. */ 'MCP 서버 후보 목록은 폰 입력창 고르기 창 전용입니다. AI 는 lair_app 의 mcp_find 로 찾습니다.', 'The MCP server candidate list is for the phone composer picker. AI uses lair_app mcp_find instead.', /* i18n-keep: AI guidance location paired with English on this line. */ '폰 입력창 › @', 'Phone composer › @'),
+  closedRule(['request.multi-send', 'request.multi-stage-add', 'request.multi-stage-remove', 'request.multi-stage-clear'], /* i18n-keep: AI-only reason for closure paired with en. */ 'AI 는 request.send·bridge.attachWorkspaceFiles·screen.terminal-input 으로 같은 결과를 냅니다. 스테이지는 사람 화면의 입력 상태라 AI 통로가 필요 없습니다.', 'The AI gets the same result with request.send, bridge.attachWorkspaceFiles and screen.terminal-input. The staging area is input state of the person\'s screen and needs no AI channel.', /* i18n-keep: Corresponding UI location. */ '분할 칸의 여러 대화 보내기', 'Multi-send in split panes'),
+  closedRule(['request.terminal-signal'], '터미널 신호는 터미널 칸이 직접 보냅니다.', 'Terminal signals are sent by the terminal pane itself.', '터미널 칸', 'The terminal pane'),
   // This read selects text for the wide-scope confirmation dialog. AI passes broad directly when grouping folders.
-  closedRule(exact('request.inspect-folder-scope'), /* i18n-keep: Closed action guidance paired with en. */ '넓은 범위 폴더 확인 창의 보조 읽기라 사람 화면만 씁니다. AI 는 확인 없이 broad 를 붙여 묶습니다.', 'This is a helper read for the wide-scope folder confirmation dialog and is used by the person\'s screen only. AI passes broad directly instead.', /* i18n-keep: Closed action location paired with en. */ '폴더를 고르는 확인 창', 'The folder confirmation dialog'),
-  closedRule(exact('request.release-notes-seen'), /* i18n-keep: AI-only reason for closure paired with en. */ '바뀐 점 카드를 띄운 판 기록은 화면이 카드를 띄울 때 보내는 내부 요청입니다.', 'Recording the version whose what\'s-new card was shown is an internal request the screen sends when it shows the card.', /* i18n-keep: Corresponding UI location. */ '설정 › 정보 › 업데이트 뒤 바뀐 점', 'Settings › About › What\'s new after updates'),
+  closedRule(['request.inspect-folder-scope'], /* i18n-keep: Closed action guidance paired with en. */ '넓은 범위 폴더 확인 창의 보조 읽기라 사람 화면만 씁니다. AI 는 확인 없이 broad 를 붙여 묶습니다.', 'This is a helper read for the wide-scope folder confirmation dialog and is used by the person\'s screen only. AI passes broad directly instead.', /* i18n-keep: Closed action location paired with en. */ '폴더를 고르는 확인 창', 'The folder confirmation dialog'),
+  closedRule(['request.release-notes-seen'], /* i18n-keep: AI-only reason for closure paired with en. */ '바뀐 점 카드를 띄운 판 기록은 화면이 카드를 띄울 때 보내는 내부 요청입니다.', 'Recording the version whose what\'s-new card was shown is an internal request the screen sends when it shows the card.', /* i18n-keep: Corresponding UI location. */ '설정 › 정보 › 업데이트 뒤 바뀐 점', 'Settings › About › What\'s new after updates'),
   // Run screenshots serve the trace UI. AI uses file tools to read paths in the judgment request.
-  closedRule(exact('request.task-shot-get'), /* i18n-keep: AI-only reason for closure paired with en. */ '실행 기록 사진은 사람이 절차를 보는 화면용입니다. AI 는 판단 요청에 실린 사진 경로를 파일 도구로 읽을 수 있습니다.', 'Run record photos are for the person\'s trace view. The AI can read the photo paths given in the judge request with file tools.', /* i18n-keep: Corresponding UI location. */ '감시 작업 › 실행 기록 › 절차 보기', 'Watch tasks › Run records › View steps'),
+  closedRule(['request.task-shot-get'], /* i18n-keep: AI-only reason for closure paired with en. */ '실행 기록 사진은 사람이 절차를 보는 화면용입니다. AI 는 판단 요청에 실린 사진 경로를 파일 도구로 읽을 수 있습니다.', 'Run record photos are for the person\'s trace view. The AI can read the photo paths given in the judge request with file tools.', /* i18n-keep: Corresponding UI location. */ '감시 작업 › 실행 기록 › 절차 보기', 'Watch tasks › Run records › View steps'),
 ];
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Check argument-dependent effects (read-github seen, skills-list refresh). Return undefined if inapplicable. */
-function effectByArgs(name: string, args: Record<string, unknown>): AppActionEffect | undefined {
-  if (name === 'app.browser-storage-mode' && args.mode !== undefined) return 'change';
-  if (name === 'changes.read-github' && changesRaisedToChange({ ...args, kind: 'read-github' })) return 'change';
-  // Relocation previews (dryRun) are cardless reads. Committing the move is a change under request-policy.
-  if ((name === 'request.relocate-project' || name === 'request.rename-project') && args.dryRun === true) return 'read';
-  if (name.startsWith('request.') && requestRaisedToChange({ ...args, kind: name.slice('request.'.length) })) return 'change';
-  return undefined;
+type Base = 'read' | 'change';
+type EffectRow = Record<Base, AppActionEffect> & { closed: number };
+interface EffectApi {
+  ajEffects(read: string[], low: string[], closed: readonly { names: string[] }[]): string;
+  ajEffect(name: string, effect: AppActionEffect, flags: EffectFlags): AppActionEffect;
+}
+interface EffectFlags { mode: boolean; seen: string; dry: boolean; refresh: boolean }
+let effects: Record<string, EffectRow> | undefined;
+
+// Materialize both base columns together. Catalog lookups with empty args never cross the bridge per row.
+export function actionPolicy(name: string, base: Base) {
+  effects ??= JSON.parse((agentTools() as unknown as EffectApi).ajEffects([...READ_CORRECTIONS], [...LOW_CHANGES], CLOSED_RULES));
+  const row = Object.hasOwn(effects!, name) ? effects![name] : undefined;
+  return { effect: row?.[base] ?? base, closed: row && CLOSED_RULES[row.closed] };
 }
 
-/**
- * Adjust the caller's base effect from the request gate.
- * Check closed, argument rules, read overrides, low changes and base in order. For closed actions return reason and the UI place for manual execution.
- */
-export function appActionEffect(name: string, args: Record<string, unknown>, base: 'read' | 'change', language: EngineLanguage = 'ko'): { effect: AppActionEffect; reason?: string; place?: string } {
-  const closed = CLOSED_RULES.find(rule => rule.test(name, args));
-  if (closed) return { effect: 'closed', reason: pick(closed.reason, language), place: pick(closed.place, language) };
-  const byArgs = effectByArgs(name, args);
-  if (byArgs) return { effect: byArgs };
-  if (READ_CORRECTIONS.has(name)) return { effect: 'read' };
-  if (base === 'change' && LOW_CHANGES.has(name)) return { effect: 'low' };
-  return { effect: base };
+export function actionFlags(args: Record<string, unknown>): EffectFlags {
+  return { mode: args.mode !== undefined, seen: typeof args.seen === 'object' ? '' : JSON.stringify(args.seen) ?? '',
+    dry: args.dryRun === true, refresh: args.refresh === true };
+}
+
+export function appActionEffect(name: string, args: Record<string, unknown>, base: Base, language: EngineLanguage = 'ko'): { effect: AppActionEffect; reason?: string; place?: string } {
+  const { effect, closed } = actionPolicy(name, base);
+  if (closed) return { effect, reason: pick(closed.reason, language), place: pick(closed.place, language) };
+  return { effect: Object.keys(args).length ? (agentTools() as unknown as EffectApi).ajEffect(name, effect, actionFlags(args)) : effect };
 }

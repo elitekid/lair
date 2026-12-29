@@ -1,0 +1,95 @@
+// Both session lookups and inner references compare a lowercase hex prefix to the original ID.
+fn aj_short(text: str, minimum: i64, full: i64) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  if len(b) < minimum || len(b) >= full { return false; }
+  for i in 0..len(b) { if b[i] != 45 && !mi_hex(b[i]) { return false; } }
+  return true;
+}
+
+pub struct AjRefs { first: i64, queries: Vec<i64>, hits: Vec<i64> }
+
+// Empty candidate lists are sufficient for the unresolved-reference check.
+pub fn aj_refs(queries: Vec<String>, ids: Vec<String>, minimum: i64, full: i64, limit: i64) -> AjRefs ! alloc {
+  let mut first: i64 = -1;
+  let mut indices: Vec<i64> = vec_new::<i64>();
+  let mut hits: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(queries) {
+    let query: ref str = vec_get::<String>(queries,i);
+    if !aj_short(query,minimum,full) { continue; }
+    if first < 0 { first = i; }
+    if len(ids) == 0 { break; }
+    let mut count: i64 = 0;
+    for j in 0..len(ids) invariant 0 <= count && count <= j {
+      if count >= limit { break; }
+      let id: ref str = vec_get::<String>(ids,j);
+      if !mi_starts(str_bytes(id),0,query) { continue; }
+      mi_int(inout indices,i);
+      mi_int(inout hits,j);
+      count = count+1;
+    }
+  }
+  return AjRefs { first: first, queries: move indices, hits: move hits };
+}
+
+fn aj_words(lower: str) -> Vec<String> ! alloc {
+  let b: ref [u8] = str_bytes(lower);
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut start: i64 = -1;
+  for i in 0..len(b)+1 invariant -1 <= start && start <= i {
+    if start < 0 {
+      if i < len(b) && b[i] == 46 { start = i+1; }
+      continue;
+    }
+    if i < len(b) && ((97 <= b[i] && b[i] <= 122) || (48 <= b[i] && b[i] <= 57)) { continue; }
+    if i-start >= 3 {
+      let end: i64 = if i-start >= 5 { start+4 } else { i };
+      mi_push(inout out,lossy(subview(b,start,end)));
+    }
+    start = i+1;
+  }
+  return move out;
+}
+
+struct AjRank { index: i64, score: i64, units: i64 }
+
+fn aj_compare(a: AjRank, b: AjRank) -> i64 {
+  if a.score != b.score { return if a.score > b.score { -1 } else { 1 }; }
+  if a.units != b.units { return if a.units < b.units { -1 } else { 1 }; }
+  return if a.index < b.index { -1 } else if a.index > b.index { 1 } else { 0 };
+}
+
+// Long words already match on the first four characters. Preserve repeated words and catalog tie order.
+pub fn aj_near(inout s: AjRules, raw: str, lower: str, take names: Vec<McpPair>, limit: i64) -> Vec<String> ! alloc {
+  if len(names) > 0 { s.names = move names; }
+  let mut out: Vec<String> = vec_new::<String>();
+  let words: Vec<String> = aj_words(lower);
+  if len(words) == 0 { return move out; }
+  let b: ref [u8] = str_bytes(raw);
+  let mut area: String = string_new();
+  for i in 0..len(b) {
+    if b[i] == 46 { area = lossy(subview(b,0,i+1)); break; }
+  }
+  let mut ranked: Vec<AjRank> = vec_new::<AjRank>();
+  for i in 0..len(s.names) {
+    let item: ref McpPair = vec_get::<McpPair>(s.names,i);
+    let name: ref str = item.name;
+    let folded: ref str = item.value;
+    let mut score: i64 = if mi_starts(str_bytes(name),0,area) { 1 } else { 0 };
+    for j in 0..len(words) invariant 0 <= score && score <= 2*j+1 {
+      let word: ref str = vec_get::<String>(words,j);
+      if folded.contains(word) { score = score+2; }
+    }
+    if score >= 2 && len(ranked) < MAX_LEN {
+      ranked = vec_push::<AjRank>(move ranked,AjRank { index: i, score: score, units: mi_units(name) });
+    }
+  }
+  vec_sort_by::<AjRank>(inout ranked,aj_compare);
+  for i in 0..len(ranked) {
+    if i >= limit { break; }
+    let row: ref AjRank = vec_get::<AjRank>(ranked,i);
+    if row.index < 0 || row.index >= len(s.names) { continue; }
+    let item: ref McpPair = vec_get::<McpPair>(s.names,row.index);
+    mi_push(inout out,string_from(item.name));
+  }
+  return move out;
+}

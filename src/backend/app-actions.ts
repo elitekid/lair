@@ -1,6 +1,7 @@
 // Execute find_app_action and run_app_action for AI access to app features.
 // service.ts wires dependencies. Keep classification order, search, the main process bridge, origin helpers and plan execution here.
 // Search in memory. Avoid per-call snapshots, session and file listings, synchronous disk I/O and recurring timers.
+import { agentTools } from './agent-tools-native';
 import { autoApproves } from './session-approval';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,13 +19,13 @@ import { APPROVAL_RANK, REMOTE_AI_TITLE_MAX } from '../shared/core-types';
 import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
 import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
 import { SHELL_ACTIONS } from '../shared/app-action-coverage';
-import { inputRedactor, visibleArgs, appActionCardTitle, appActionEffect, appActionHumanName, APP_ACTION_TOOL_NAMES, CARDLESS_ACTIONS, describeAppAction, PLAN_ALONE_ACTIONS, shellActionNotice, type AppActionEffect } from './app-action-descriptions';
+import { inputRedactor, visibleArgs, appActionCardTitle, appActionHumanName, APP_ACTION_TOOL_NAMES, PLAN_ALONE_ACTIONS, shellActionNotice, type AppActionEffect } from './app-action-descriptions';
 import { argLabelKey } from './app-action-arg-labels';
 import { memoryWriteStop } from './memory-consent';
 import { lastRulesScan } from './migrate/work-rules';
 import { localExpiryText } from './expiry';
-import { createSessionCardLines, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, hasCreateExtras, resolveThisParent, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
-import { appActionSummary, defaultAppActionBase, getAppAction, judgeAppActionOutcome, loadAppActionCatalog, screenGrade, findAppAction, type AppActionEntry } from './app-action-catalog';
+import { createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, createInput, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
+import { judgeCard, type CardDecision, getAppAction, judgeAdmission, judgeResult, type ResultDecision, judgeFilledParams, judgeRaise, loadAppActionCatalog, nearActionNames, RESULT_BYTES, REVOKE_ALL, STRIPPED_ARGS, type ActionDecision, type CardInput, findAppAction, type AppActionEntry } from './app-action-catalog';
 import type { AppTool, ApprovalDecision } from './engine-contract';
 import { describeReceived } from './inputs/common';
 import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provider-accounts';
@@ -192,10 +193,7 @@ type Send = (message: AppActionBridgeMessage) => void;
 /** Exclude transfer reads from plans when the next call needs a returned ID or continuation offset. */
 const PLAN_SINGLE_TRANSFER: ReadonlySet<string> = new Set(['request.transfer-notes-inspect', 'request.transfer-boards-inspect', 'request.transfer-sessions-inspect', 'request.transfer-pane-sets-inspect',
   'request.transfer-folder-retarget', 'request.transfer-preview', 'request.transfer-candidates', 'request.transfer-themes-inspect']);
-const RESULT_BYTES = 4 * 1024;
 const PLAN_RESULT_BYTES = 12 * 1024;
-/** Room for the largest page of history.read-delegation (DELEGATION_PAGE_BYTES) and its wrapper. */
-const DELEGATION_RESULT_BYTES = 17 * 1024;
 /** Wait 10 minutes for merge or base updates and 2 minutes for other steps. On timeout report unknown without retrying. */
 const REPLY_WAIT_MS = 120_000;
 const MERGE_WAIT_MS = 600_000;
@@ -208,27 +206,12 @@ const SUMMARY_MAX = 300;
 const CHANNELS = APP_ACTION_CHANNELS;
 /** Actions omitted from the catalog in favor of shell commands. Return shell guidance instead of an unknown action error. */
 const SHELL_NAMES: ReadonlySet<string> = new Set(SHELL_ACTIONS);
-/** Actions whose pending card may raise a chat to full access. */
-const RAISE_ACTIONS: ReadonlySet<string> = new Set(['request.set-session-approval', 'request.set-new-chat-approval', 'request.set-approval-consent',
-  'request.quick-setup', 'request.settings-proposal', 'request.respond-approval', 'screen.chat-approval-full', 'app.records-restore']);
-/** Exempt reversible pairs and reads such as list-restore-leftovers from irreversible name matches. */
-const REVERSIBLE_PAIR: ReadonlySet<string> = new Set(['boards.board-delete-cards', 'boards.board-restore-cards', 'app.list-restore-leftovers', 'app.records-restore-inspect']);
-/** Strip model-supplied gate and origin fields. The main process derives origin, the channel and kind determine kind, and obsolete allowParent is ignored. */
-const STRIPPED_ARGS: ReadonlySet<string> = new Set(['by', 'byDevice', 'byFrom', 'remote', 'actor', 'sentFrom', 'kind', 'appAction', 'tempVisible', 'noApprovalMode', 'noElicitation', 'allowParent', 'planStepToken', 'budgetSize', 'omitMissingFolders']);
-/**
- * Actions that start AI requests in this or another chat or edit queued text.
- * Apply chain counts, destination and duplicate checks and attach AI sentFrom. Include request.branch-create only with an initial prompt.
- */
-const INSTRUCTING: ReadonlySet<string> = new Set([
-  'request.send', 'request.prepare-send', 'request.repeat-turn',
-  'request.queue-send', 'request.queue-resume', 'request.queue-edit', 'request.branch-create',
-]);
 /** Maximum chains tracked for cumulative counts. Evict oldest first. */
 const CHAIN_KEEP = 500;
 /** Conversation name count and next-message preview length on chain cards. */
 const CHAIN_PATH_MAX = 8;
 const CHAIN_NEXT_MAX = 120;
-/** Approval argument summaries allow 300 characters per value and 2,000 total. Mask fields containing these words in their names with '***'. */
+/** Approval argument summaries allow 300 characters per value and 2,000 total. */
 const DETAIL_VALUE_MAX = 300;
 const DETAIL_MAX = 2000;
 /** Keep new commands fully visible for approval. Skip DETAIL_MAX truncation and exclude them from abbreviated plan cards. */
@@ -236,21 +219,24 @@ const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['request.schedule-save', '
 
 /** Whether this moves another tool's user rules into memory. Project rules never carry commonEngines. */
 function movesUserRules(name: string, args: Record<string, unknown>): boolean {
-  return name === 'request.migrate-rules-apply' && args.commonEngines !== undefined && !(Array.isArray(args.commonEngines) && args.commonEngines.length === 0);
+  return name === 'request.migrate-rules-apply' && actionNative().ajUserRules(args.commonEngines === undefined, Array.isArray(args.commonEngines) ? args.commonEngines.length : -1);
 }
 
 /** The reason these user rules cannot be saved: not found in the latest scan, or the text looks sensitive. */
 function userRulesStop(args: Record<string, unknown>): WireText | undefined {
   const scan = lastRulesScan();
-  const keys = Array.isArray(args.keys) ? args.keys : [];
-  if (!scan || scan.scanId !== args.id || scan.rowId !== args.rowId || keys.some(key => !scan.candidates.some(item => item.key === key))) return wire('wireWork.appAction.memoryApplyNothing');
-  return keys.some(key => scan.sensitive.has(key as string)) ? wire('wireWork.memory.sensitive') : undefined;
+  const encode = (key: unknown) => typeof key === 'string' ? JSON.stringify(key) : '';
+  const issue = actionNative().ajScan(!!scan && scan.scanId === args.id && scan.rowId === args.rowId,
+    Array.isArray(args.keys) ? args.keys.map(encode) : [], scan?.candidates.map(item => encode(item.key)) ?? [], Array.from(scan?.sensitive ?? [], encode));
+  if (issue === 'missing') return wire('wireWork.appAction.memoryApplyNothing');
+  if (issue === 'sensitive') return wire('wireWork.memory.sensitive');
+  return undefined;
 }
-// tabKey(s), setKey and paneKey identify UI elements and can appear unmasked on cards.
-const SECRET_KEY = /token|secret|password|apikey|(?<!tab|set|pane)key|auth|credential/i;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /** Short ID format (6–35 hex digits or hyphens, shorter than a 36-character UUID). */
-const SHORT_REF = /^[0-9a-f-]{6,35}$/i;
+const SHORT_MIN = 6;
+const FULL_LENGTH = 36;
+const prefixLength = (id: unknown): id is string => typeof id === 'string' && id.length >= SHORT_MIN && id.length < FULL_LENGTH;
 /** Apply the same short ID expansion and rejection rules to every session ID argument here. */
 const SESSION_REF_FIELDS = ['sessionId', 'parentSessionId', 'sessionIds', 'targetSessionId', 'fromSessionId', 'terminalSessionId'] as const;
 /** Leaving sessionId out of these means no particular conversation, as on screen: only create the tag, or list every conversation. */
@@ -261,27 +247,35 @@ const INNER_REF_FIELDS = { delegationId: 'delegations', turnId: 'turns', turnIds
 /** Candidates listed when a short ID matches several items. */
 const REF_CANDIDATES_MAX = 5;
 
-/** Prefer exact session IDs. On a miss, scan for a unique 6–35 character prefix and return undefined for zero or multiple matches. */
-function resolveSessionRef(sessions: ReadonlyMap<string, Session>, id: string): Session | undefined {
-  const exact = sessions.get(id);
-  if (exact || !SHORT_REF.test(id)) return exact;
-  const found = shortRefMatches(sessions.values(), id, 2);
-  return found.length === 1 ? found[0] : undefined;
+/** Keep full IDs on the Map fast path. Send a whole group of possible prefixes in one call. */
+function referenceMatches<T extends { id: string }>(ids: unknown[], items: readonly T[], max = REF_CANDIDATES_MAX) {
+  const queries = ids.map(id => prefixLength(id) ? id.toLowerCase() : '');
+  const { first, queries: positions, hits } = actionNative().ajRefs(queries, items.map(item => item.id), SHORT_MIN, FULL_LENGTH, max);
+  const matches = new Map<number, T[]>();
+  hits.forEach((hit, i) => {
+    const index = positions[i];
+    const group = matches.get(index) ?? [];
+    group.push(items[hit]);
+    matches.set(index, group);
+  });
+  return { first, matches };
 }
 
-/** Items whose ID starts with this short ID, up to max. A full ID matches nothing here. */
-function shortRefMatches<T extends { id: string }>(items: Iterable<T>, id: string, max = REF_CANDIDATES_MAX): T[] {
-  const found: T[] = [];
-  if (!SHORT_REF.test(id)) return found;
-  const low = id.toLowerCase();
-  for (const item of items) if (item.id.startsWith(low)) { found.push(item); if (found.length >= max) break; }
-  return found;
+function sessionMatches(sessions: ReadonlyMap<string, Session>, id: string, max = REF_CANDIDATES_MAX): Session[] {
+  return prefixLength(id) ? referenceMatches([id], Array.from(sessions.values()), max).matches.get(0) ?? [] : [];
+}
+
+function resolveSessionRef(sessions: ReadonlyMap<string, Session>, id: string): Session | undefined {
+  const exact = sessions.get(id);
+  if (exact) return exact;
+  const found = sessionMatches(sessions, id, 2);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** Conversation lookups by full or short ID over the live conversation map. */
 export const sessionRefs = (sessions: () => ReadonlyMap<string, Session>): Pick<AppActionHost, 'session' | 'sessionsLike'> => ({
   session: id => resolveSessionRef(sessions(), id),
-  sessionsLike: id => shortRefMatches(sessions().values(), id),
+  sessionsLike: id => sessionMatches(sessions(), id),
 });
 
 /** Refuse a short ID shared by several items and list them. */
@@ -289,29 +283,6 @@ function ambiguousRef(field: string, candidates: { id: string; title?: string }[
   const detail = wire('wireWork.appAction.refAmbiguous', { field });
   const message = wireLocal(detail, '', language === 'ko' ? 'ko' : 'en');
   return { code: 'invalid', message, extra: { field, candidates }, display: { outcome: 'failed', detail: message, detailI18n: detail } };
-}
-
-/** Suggest real names ranked by shared name fragments for unknown actions. Return an empty list without matches. */
-function nearActionNames(catalog: readonly AppActionEntry[], raw: string, max = 3): string[] {
-  const words = raw.toLowerCase().split('.').slice(1).join('.').split(/[^a-z0-9]+/).filter(word => word.length >= 3);
-  if (!words.length) return [];
-  const area = raw.split('.')[0];
-  return catalog.map(item => {
-    const name = item.name.toLowerCase();
-    return { name: item.name, score: words.filter(word => name.includes(word) || (word.length >= 5 && name.includes(word.slice(0, 4)))).length * 2 + (item.name.startsWith(`${area}.`) ? 1 : 0) };
-  }).filter(item => item.score >= 2).sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, max).map(item => item.name);
-}
-/** Irreversible kind patterns such as deletion, merge and revert. Exclude undo-* recovery actions. */
-const IRREVERSIBLE = /(^|-)(delete|remove|discard|restore|merge|clean|purge|clear|reset|overwrite)($|-)/;
-
-/** Check remote device status before approval to show how many devices will be revoked. */
-const REVOKE_ALL = 'app.remote-device-revoke-all';
-/** Irreversible actions missed by kind patterns. */
-const IRREVERSIBLE_NAMES: ReadonlySet<string> = new Set([REVOKE_ALL]);
-
-/** Check explicit names or kind patterns with exceptions for reversible pairs. */
-function isIrreversible(entry: AppActionEntry): boolean {
-  return IRREVERSIBLE_NAMES.has(entry.name) || (IRREVERSIBLE.test(entry.kind) && !entry.kind.startsWith('undo') && !REVERSIBLE_PAIR.has(entry.name));
 }
 
 const tx = (language: EngineLanguage, ko: string, en: string): string => language === 'ko' ? ko : en;
@@ -470,69 +441,54 @@ function remoteComputerOf(name: string, args: Record<string, unknown>): string |
   return computer && computer.toLowerCase() !== 'local' ? computer : undefined;
 }
 
-/** Check for a running turn in the target conversation before requesting a stop. */
-function hadRunningTurn(target: Session | undefined): boolean {
-  return target?.turns.some(turn => turn.status === 'running' || turn.status === 'waiting-approval' || turn.status === 'stopping') === true;
+/** Snapshot distinct statuses before dispatch. The queue is read again after the stop. */
+function beforeStop(target: Session | undefined): string[] {
+  return [...new Set(target?.turns.map(turn => turn.status))];
 }
 
-/**
- * Summarize successful request.send and request.stop replies from the main process for the model.
- * Read session state and scan the queue once without changing outcome classification. Pass other results through.
- * Send message in the conversation instruction language. Return a separate i18n wire key for the activity row in the UI language.
- */
-function sendStopSummary(target: Session | undefined, name: string, args: Record<string, unknown>, fallbackId: string, result: unknown, language: EngineLanguage, wasRunning: boolean): { result: unknown; i18n?: WireText } {
-  if (name !== 'request.send' && name !== 'request.stop') return { result };
+interface QueueDecision {
+  key: string; pending: number; held: number; waiting: number; count: number; place: number;
+  queued: number; turn: number; steer: number; wrap: boolean; queueHeld: boolean; stopped: boolean;
+}
+interface QueuePair { name: string; value: string }
+interface KeptResult { text: string; failed: boolean }
+interface ActionNative {
+  ajKeep(rows: KeptResult[], total: number): string[];
+  ajLimit(text: string, base: string, bytes: number): string;
+  ajUserRules(project: boolean, count: number): boolean;
+  ajScan(current: boolean, keys: string[], candidates: string[], sensitive: string[]): '' | 'missing' | 'sensitive';
+  ajRefs(ids: string[], candidates: string[], min: number, full: number, max: number): { first: number; queries: number[]; hits: number[] };
+  ajSummary(stop: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): QueueDecision;
+}
+const emptyCreate = createInput({});
+const actionNative = () => agentTools() as unknown as ActionNative;
+type ActionSummary = { result: unknown; i18n?: WireText };
+
+function queueSummaryIn(summary: ActionSummary, language: EngineLanguage): unknown {
+  return summary.i18n ? { ...summary.result as Record<string, unknown>, message: wireLocal(summary.i18n, '', language === 'ko' ? 'ko' : 'en') } : summary.result;
+}
+
+/** Render one queue decision in either language, keeping the original IDs and field order. */
+function sendStopSummary(target: Session | undefined, name: string, args: Record<string, unknown>, fallbackId: string, result: unknown, language: EngineLanguage, previous: string[] = []): ActionSummary {
+  if (!target || (name !== 'request.send' && name !== 'request.stop')) return { result };
   const sessionId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : fallbackId;
-  if (!target) return { result };
   const queue = target.queue ?? [];
-  const count = (state: string): number => queue.filter(item => item.state === state).length;
-  const pending = count('pending');
-  const held = count('held');
-  const waiting = count('waiting');
-  const said = (i18n: WireText, summary: Record<string, unknown>): { result: unknown; i18n: WireText } =>
-    ({ result: { ok: true, sessionId, ...summary, message: wireLocal(i18n, '', language === 'ko' ? 'ko' : 'en') }, i18n });
-  if (name === 'request.stop') {
-    // Use pre-stop wasRunning. By reply time the turn is already interrupted, but queued items become held only after cleanup.
-    const stopped = wasRunning;
-    const queueHeld = held > 0 || (stopped && pending > 0);
-    const heldAfter = held + (stopped ? pending : 0);
-    const i18n = stopped
-      ? queueHeld ? wire('wireWork.appAction.stopDoneHeld', { count: heldAfter }) : wire('wireWork.appAction.stopDone')
-      : held > 0 ? wire('wireWork.appAction.stopNoneHeld', { count: held }) : wire('wireWork.appAction.stopNone');
-    return said(i18n, { stopped, queue: { pending, held, waiting }, queueHeld });
-  }
+  const stop = name === 'request.stop';
   const requestId = typeof args.requestId === 'string' ? args.requestId : '';
-  const item = requestId ? queue.find(entry => entry.id === requestId) : undefined;
-  // The existing hold notice refers to separate queued items already held in this conversation.
-  const withHeld = (base: WireText): WireText => held > 0
-    ? wire('wireWork.appAction.sendWithHeld', { base: wireLocal(base, '', 'ko'), held, ...{ baseEn: wireLocal(base, '', 'en') } })
-    : base;
+  const decision = actionNative().ajSummary(stop, previous, requestId, queue.map(item => ({ name: item.id, value: item.state })),
+    stop ? [] : target.turns.map(turn => ({ id: turn.id, steers: turn.steers?.map(item => ({ name: item.id, value: item.status ?? '' })) ?? [] })));
+  const { pending, held, waiting, count, place, queueHeld } = decision;
+  const base: WireText = { key: `wireWork.appAction.${decision.key}`, ...(count ? { args: { count } } : place ? { args: { place } } : {}) };
+  const i18n = decision.wrap ? wire('wireWork.appAction.sendWithHeld', { base: wireLocal(base, '', 'ko'), held, ...{ baseEn: wireLocal(base, '', 'en') } }) : base;
   const heldCount = held > 0 ? { heldCount: held } : {};
-  if (item) {
-    const why = item.state === 'waiting' ? wire('wireWork.appAction.sendWaiting')
-      : item.state === 'held' ? wire('wireWork.appAction.sendHeld')
-        : wire('wireWork.appAction.sendPending', { place: queue.indexOf(item) + 1 });
-    // A newly held item already counts toward held. Show only its message then, otherwise append the existing hold notice.
-    return said(item.state === 'held' ? why : withHeld(why), { status: 'queued', queueItemId: item.id, queueState: item.state, queueLength: queue.length, ...heldCount });
-  }
-  const turn = requestId ? target.turns.find(entry => entry.id === requestId) : undefined;
-  if (turn) return said(withHeld(wire('wireWork.appAction.sendStarted')), { status: 'started', turnId: turn.id, ...heldCount });
-  const steered = requestId ? target.turns.find(entry => entry.steers?.some(steer => steer.id === requestId)) : undefined;
-  if (steered) {
-    const steerState = steered.steers?.find(steer => steer.id === requestId)?.status;
-    const how = steerState === 'unknown' ? wire('wireWork.appAction.sendSteerUnknown')
-      : steerState === 'accepted' || steerState === 'delivered' ? wire('wireWork.appAction.sendSteerAdded')
-        : wire('wireWork.appAction.sendSteerSending');
-    return said(withHeld(how), { status: 'steered', turnId: steered.id, ...(steerState ? { steerState } : {}), ...heldCount });
-  }
-  return said(withHeld(wire('wireWork.appAction.sendUnknown')), { status: 'unknown', ...heldCount });
-}
-
-// Search result text
-
-/** Strip parenthesized document references from descriptions. */
-export function withoutDocRefs(text: string): string {
-  return text.replace(/\s*[（(]\s*(?:같은 문서|docs\/)[^）)]*[）)]/g, '').replace(/\s{2,}/g, ' ').trim();
+  const item = queue[decision.queued];
+  const turn = target.turns[decision.turn];
+  const steerState = turn?.steers?.[decision.steer]?.status;
+  const body = stop ? { stopped: decision.stopped, queue: { pending, held, waiting }, queueHeld }
+    : item ? { status: 'queued', queueItemId: item.id, queueState: item.state, queueLength: queue.length, ...heldCount }
+    : decision.steer >= 0 ? { status: 'steered', turnId: turn.id, ...(steerState ? { steerState } : {}), ...heldCount }
+    : turn ? { status: 'started', turnId: turn.id, ...heldCount } : { status: 'unknown', ...heldCount };
+  return { result: queueSummaryIn({ result: { ok: true, sessionId, ...body }, i18n }, language), i18n };
 }
 
 /** The app supplies these fields and discards model values. */
@@ -542,28 +498,17 @@ const APP_FILLED: Readonly<Record<string, ReadonlySet<string>>> = { 'request.sen
  * Show the target for app.board-capture-screen and app.board-record, plus maximum duration and silent recording for video. app-action-names.ts supplies the board name.
  * Only the main process knows display and window names, so show IDs, coordinates and strips from the arguments.
  */
-function captureCardDetails(args: Record<string, unknown>, record: boolean): CardParts {
+function captureValues(args: Record<string, unknown>, record: boolean) {
   const target = isRecord(args.target) ? args.target : {};
-  const id = (value: unknown): string => (typeof value === 'string' && value ? clip(value, 80) : '');
-  const num = (value: unknown): string => (typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : '?');
+  const id = (value: unknown): string => typeof value === 'string' ? clip(value, 80) : '';
+  const num = (value: unknown): string => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : '?';
   const display = id(target.displayId);
-  // Map predefined strip directions to wireWork.appActionCard.captureStrip* key suffixes in wire-work.ts.
-  const EDGE: Readonly<Record<string, string>> = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
-  const edge = typeof target.strip === 'string' && Object.hasOwn(EDGE, target.strip) ? EDGE[target.strip]! : undefined;
-  const rect = isRecord(target.rect) ? target.rect : undefined;
-  let line: WireText;
-  if (target.kind === 'window') {
-    line = wire('wireWork.appActionCard.captureWindow', { id: id(target.windowId) });
-  } else if (target.kind === 'area') {
-    if (edge) line = { key: `wireWork.appActionCard.captureStrip${edge}${display ? 'Display' : 'Primary'}`, ...(display ? { args: { display } } : {}) };
-    else if (display) line = wire('wireWork.appActionCard.captureAreaDisplay', { display, x: num(rect?.x), y: num(rect?.y), width: num(rect?.width), height: num(rect?.height) });
-    else line = wire('wireWork.appActionCard.captureAreaPrimary', { x: num(rect?.x), y: num(rect?.y), width: num(rect?.width), height: num(rect?.height) });
-  } else {
-    line = display ? wire('wireWork.appActionCard.captureWholeDisplay', { display }) : wire('wireWork.appActionCard.captureWholePrimary');
-  }
-  if (!record) return [line];
-  const minutes = Math.round(BOARD_CLIP_MAX_MS / 60_000);
-  return [line, '\n', wire('wireWork.appActionCard.captureRecordLimit', { minutes })];
+  const rect = isRecord(target.rect) ? target.rect : {};
+  return {
+    kind: typeof target.kind === 'string' ? target.kind : '', strip: typeof target.strip === 'string' ? target.strip : '',
+    display: display && JSON.stringify(display), window: JSON.stringify(id(target.windowId)),
+    x: num(rect.x), y: num(rect.y), width: num(rect.width), height: num(rect.height), record, minutes: Math.round(BOARD_CLIP_MAX_MS / 60_000),
+  };
 }
 
 /** Copy fragments, applying redact to literal strings and every string argument in wire text. */
@@ -589,105 +534,75 @@ function splitCardLines(parts: ReadonlyArray<string | WireText>): CardParts[] {
  * Show AI-selected save locations, directories, image files, tabs and accounts on approval cards for path and ID actions.
  * Only shorten the supplied paths. Return undefined for generic details when there are no displayable fields.
  */
-function pathCardDetails(args: Record<string, unknown>, action: string): CardParts | undefined {
-  const value = (field: string): string | undefined => (typeof args[field] === 'string' && args[field] ? clip(args[field] as string, 300) : undefined);
-  const lines: CardParts[] = [];
-  const destination = value('destination');
-  if (destination && action === 'app.records-backup') {
-    lines.push([wire('wireWork.appActionCard.pathBackupFolder', { path: destination })]);
-  } else if (destination) {
-    lines.push([wire('wireWork.appActionCard.pathSaveTo', { path: destination })]);
-  }
-  // Custom save details replace generic arguments. Show the destination and source identifier (capture ID, version, note ID or original path) together.
-  const sourceTarget = isRecord(args.target) ? args.target : {};
-  const ids: CardParts = [];
-  // Map labels to wireWork.appActionCard.label.<name> and append clipped raw values.
-  const part = (label: string, field: unknown): void => {
-    if (typeof field !== 'string' || !field) return;
-    if (ids.length) ids.push(', ');
-    ids.push({ key: `wireWork.appActionCard.label.${label}` }, ' ', clip(field, 120));
+function pathValues(args: Record<string, unknown>, action: string) {
+  const target = isRecord(args.target) ? args.target : {};
+  // Quote clipped values before crossing the bridge to preserve lone UTF-16 surrogates.
+  const value = (v: unknown, limit = 300) => typeof v === 'string' && v ? JSON.stringify(clip(v, limit)) : '';
+  const part = (v: unknown) => value(v, 120);
+  const reply = action === 'app.save-file-copy' && Array.isArray(target.entries) ? [target.replyPath, ...target.entries].join('/') : target.replyPath;
+  return {
+    destination: value(args.destination), capture: part(args.captureId), turn: part(args.turnId),
+    workspace: part(target.workspacePath), resultPath: part(target.resultPath), generated: part(target.generatedPath),
+    replyImage: part(target.replyImage), replyFile: part(reply), source: part(target.sourceId), attachment: part(target.attachmentId),
+    targetSession: part(target.sessionId), sourcePath: part(args.path), version: part(args.versionId), sourceFolder: part(args.folder),
+    session: part(args.sessionId), id: part(args.id), delegation: part(args.delegationId),
+    image: value(args.path), folder: value(args.folder), uploads: value(args.uploads), tab: value(args.tabId), account: value(args.accountId), secret: value(args.key),
   };
-  switch (action) {
-    case 'app.save-capture': part('captureId', args.captureId); part('turn', args.turnId); break;
-    case 'app.save-file-copy':
-      // Include all FileTarget source forms from src/shared/contracts.ts.
-      part('workspaceFile', sourceTarget.workspacePath);
-      part('resultFile', sourceTarget.resultPath);
-      part('generatedImage', sourceTarget.generatedPath);
-      part('replyImage', sourceTarget.replyImage);
-      part('replyFile', Array.isArray(sourceTarget.entries) ? [sourceTarget.replyPath, ...sourceTarget.entries].join('/') : sourceTarget.replyPath);
-      part('projectSource', sourceTarget.sourceId);
-      part('attachmentId', sourceTarget.attachmentId);
-      part('conversation', sourceTarget.sessionId);
-      break;
-    case 'app.save-version-copy': part('sourcePath', args.path); part('version', args.versionId); part('folder', args.folder); break;
-    case 'app.export-session': part('conversation', args.sessionId); break;
-    case 'app.note-export': part('noteId', args.id); break;
-    case 'app.delegation-export': part('delegationId', args.delegationId); part('conversation', args.sessionId); break;
-    case 'app.save-diagnostics': part('diagnosticsId', args.id); break;
-    default: break;
-  }
-  if (ids.length) lines.push([wire('wireWork.appActionCard.pathSourceHead'), ...ids]);
-  const image = action === 'app.board-add-image' ? value('path') : undefined;
-  if (image) lines.push([wire('wireWork.appActionCard.pathPicture', { path: image })]);
-  const folder = action === 'app.records-import' || action === 'app.records-import-inspect' ? value('folder') : undefined;
-  if (folder) lines.push([wire('wireWork.appActionCard.pathImportFolder', { path: folder })]);
-  const uploads = folder ? value('uploads') : undefined;
-  if (uploads) lines.push([wire('wireWork.appActionCard.pathUploadsFolder', { path: uploads })]);
-  const tab = action === 'app.browser-print' || action === 'app.browser-pdf' ? value('tabId') : undefined;
-  if (tab) lines.push([wire('wireWork.appActionCard.pathBrowserTab', { tab })]);
-  const account = action === 'app.provider-key-clear' ? value('accountId') : undefined;
-  if (account) lines.push([wire('wireWork.appActionCard.pathAccountClear', { id: account })]);
-  const secret = action === 'app.mcp-secret-clear' ? value('key') : undefined;
-  if (secret) lines.push([wire('wireWork.appActionCard.pathSecretClear', { name: secret })]);
-  return lines.length ? joinCardLines(lines) : undefined;
 }
 
-/** App actions displaying paths or IDs via pathCardDetails. */
 const PATH_CARD_ACTIONS: readonly string[] = [
   'app.save-capture', 'app.save-file-copy', 'app.save-version-copy', 'app.export-session', 'app.note-export', 'app.delegation-export', 'app.save-diagnostics',
   'app.board-add-image', 'app.provider-key-clear', 'app.mcp-secret-clear', 'app.browser-print', 'app.browser-pdf', 'app.records-backup', 'app.records-import-inspect', 'app.records-import',
 ];
 
+function cardInput(name: string, args: Record<string, unknown>): CardInput {
+  const input: CardInput = { paths: [], captures: [], logins: [], approval: typeof args.approval === 'string' ? args.approval : '' };
+  if (PATH_CARD_ACTIONS.includes(name)) input.paths.push(pathValues(args, name));
+  if (name === 'app.board-capture-screen' || name === 'app.board-record') input.captures.push(captureValues(args, name === 'app.board-record'));
+  if (name === 'request.mcp-save') {
+    const server = args.server !== null && typeof args.server === 'object' ? args.server as Record<string, unknown> : {};
+    const auth = server.auth !== null && typeof server.auth === 'object' ? server.auth as Record<string, unknown> : undefined;
+    if (auth) {
+      const transport = server.transport !== null && typeof server.transport === 'object' ? server.transport as Record<string, unknown> : {};
+      const text = (value: unknown) => JSON.stringify(clip(typeof value === 'string' ? value : '', 200));
+      const scopes = Array.isArray(auth.scopes) ? clip(auth.scopes.filter(item => typeof item === 'string').join(' '), 600) : '';
+      input.logins.push({
+        label: text(server.label), address: text(transport.url), client: typeof auth.clientId === 'string' && auth.clientId ? text(auth.clientId) : '',
+        scopes: scopes && JSON.stringify(scopes), preset: auth.preset ? text(auth.preset) : '',
+        server: auth.authServer ? text(auth.authServer) : '', redirect: auth.redirectHost ? text(auth.redirectHost) : '',
+      });
+    }
+  }
+  return input;
+}
+
+function visibleCard(name: string, original: Record<string, unknown>, visible: Record<string, unknown>, prepared: CardDecision): CardDecision {
+  if (visible === original) return prepared;
+  // Plan redaction also copies unchanged scalar arguments. Reuse their prepared fragments.
+  const keys = Object.keys(visible);
+  if (keys.length === Object.keys(original).length && keys.every(key => Object.hasOwn(original, key) && Object.is(visible[key], original[key]))) return prepared;
+  return judgeCard(name, visible, cardInput(name, visible), name === CREATE_SESSION ? createInput(visible) : emptyCreate);
+}
+
+function actionDetails(name: string, args: Record<string, unknown>, titleOf: (id: string) => string | undefined,
+  caller: Session, prepared: CardDecision): CardParts | undefined {
+  const render = CARD_DETAILS[name];
+  if (render) return render(args, titleOf, caller, prepared.roles);
+  const text = prepared.details;
+  return text ? JSON.parse(text) : undefined;
+}
+
 /** Use action-specific approval details when available, otherwise fall back to describeArgs. */
-const CARD_DETAILS: Readonly<Record<string, (args: Record<string, unknown>, titleOf?: (sessionId: string) => string | undefined, caller?: Session) => CardParts | undefined>> = {
+const CARD_DETAILS: Readonly<Record<string, (args: Record<string, unknown>, titleOf: (sessionId: string) => string | undefined, caller: Session, roles: ReadonlyMap<string, string>) => CardParts | undefined>> = {
   'request.schedule-save': scheduleSaveDetails,
   'request.schedule-link': scheduleLinkDetails,
   // Show the command first, then the other arguments with generic labels and redaction.
-  'request.task-action-set': args => {
+  'request.task-action-set': (args, _title, _caller, roles) => {
     const { command, ...rest } = (args.settings ?? {}) as Record<string, unknown>;
     if (typeof command !== 'string') return undefined;
-    return [`$ ${clipChars(command.trim(), PRECHECK_COMMAND_MAX)}`, '\n', ...describeArgs({ ...args, settings: rest }, '', () => undefined, new Set()) ?? []];
+    return [`$ ${clipChars(command.trim(), PRECHECK_COMMAND_MAX)}`, '\n', ...describeArgs({ ...args, settings: rest }, '', () => undefined, new Set(), roles) ?? []];
   },
   'request.task-import': taskImportDetails,
-  // Explain the scope of access as in the initial settings consent dialog.
-  'request.set-new-chat-approval': args => args.approval !== 'full' ? undefined
-    : joinCardLines([[wire('wireWork.appActionCard.approvalFullWarn')], [wire('wireWork.appActionCard.approvalFullScope')], [wire('wireWork.appActionCard.approvalFullConsent')]]),
-  'app.board-capture-screen': args => captureCardDetails(args, false),
-  'app.board-record': args => captureCardDetails(args, true),
-  ...Object.fromEntries(PATH_CARD_ACTIONS.map(action => [action, (args: Record<string, unknown>) => pathCardDetails(args, action)])),
-  // Omit args.value from the card to protect the secret. app-action-names.ts supplies the target server name.
-  'request.secret-store': () => [wire('wireWork.appActionCard.secretStore')],
-  // Saves with login settings always require a card. Show name, URL, client ID, scope and preset since generic summaries mask auth by field name.
-  'request.mcp-save': args => {
-    const server = args.server !== null && typeof args.server === 'object' ? args.server as Record<string, unknown> : {};
-    const auth = server.auth !== null && typeof server.auth === 'object' ? server.auth as Record<string, unknown> : undefined;
-    if (!auth) return undefined;
-    const transport = server.transport !== null && typeof server.transport === 'object' ? server.transport as Record<string, unknown> : {};
-    const text = (value: unknown) => clip(typeof value === 'string' ? value : '', 200);
-    const scopes = Array.isArray(auth.scopes) ? clip(auth.scopes.filter(item => typeof item === 'string').join(' '), 600) : '';
-    return joinCardLines([
-      [wire('wireWork.appActionCard.mcpName', { value: text(server.label) })],
-      [wire('wireWork.appActionCard.mcpAddress', { value: text(transport.url) })],
-      [text(auth.clientId) ? wire('wireWork.appActionCard.mcpClientId', { value: text(auth.clientId) }) : wire('wireWork.appActionCard.mcpClientIdAuto')],
-      [scopes ? wire('wireWork.appActionCard.mcpScopes', { value: scopes }) : wire('wireWork.appActionCard.mcpScopesNone')],
-      ...(auth.preset ? [[wire('wireWork.appActionCard.mcpPreset', { value: text(auth.preset) })]] : []),
-      ...(auth.authServer ? [[wire('wireWork.appActionCard.mcpAuthServer', { value: text(auth.authServer) })]] : []),
-      ...(auth.redirectHost ? [[wire('wireWork.appActionCard.mcpRedirectHost', { value: text(auth.redirectHost) })]] : []),
-    ]);
-  },
-  // app-action-names.ts supplies the login server name. Phone and web requests return only the URL without opening a browser (requests/mcp.ts).
-  'request.mcp-login': () => [wire('wireWork.appActionCard.mcpLogin')],
   // Show the local model host (the execution computer even under remote control, named as in transfer/package.ts), URL, engine, model and target conversation.
   'request.local-model-connect': (args, titleOf) => {
     const text = (value: unknown) => clip(typeof value === 'string' ? value : '', DETAIL_VALUE_MAX);
@@ -708,92 +623,46 @@ const CARD_DETAILS: Readonly<Record<string, (args: Record<string, unknown>, titl
 /** Resolve relative paths in attachment lists against the receiving conversation's workspace. */
 const PATH_ARGS: Readonly<Record<string, string>> = { 'bridge.attachWorkspaceFiles': 'paths' };
 
-/**
- * Validate screen commands against generated params for required and unknown keys, types, finite numbers, string lengths and the 4,096-byte JSON limit.
- * Reject oversized values without truncating. Only view commands accept sessionId. Enforce static enums and minimum and maximum bounds here.
- * Screen handlers validate other allowed values from user settings and runtime lists.
- */
-function screenArgProblem(entry: AppActionEntry, args: Record<string, unknown>, language: EngineLanguage): { message: string; i18n: WireText } | undefined {
-  const known = entry.params.properties;
-  // Reserve pre-approval preview arguments for backend use. Reject them from the model.
-  if (args[SCREEN_PREVIEW_ARG] !== undefined) {
+/** Render the first screen violation selected during admission. */
+function screenProblemText(entry: AppActionEntry, { issue, field: key }: ActionDecision, language: EngineLanguage): { message: string; i18n: WireText } | undefined {
+  if (!issue) return undefined;
+  if (issue === 'reserved') {
     return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${SCREEN_PREVIEW_ARG} 칸은 앱이 쓰는 예약 칸이라 보낼 수 없습니다.`, `The field ${SCREEN_PREVIEW_ARG} is reserved for the app and cannot be sent.`),
       i18n: wire('wireWork.appAction.reservedField', { field: SCREEN_PREVIEW_ARG }) };
   }
-  for (const key of entry.params.required ?? []) {
-    if (args[key] === undefined) return { message: tx(language, /* i18n-keep: App action result for the model only. */ `필수 칸 ${key} 이(가) 없습니다.`, `The required field ${key} is missing.`), i18n: wire('wireWork.appAction.requiredField', { field: key }) };
+  if (issue === 'required') {
+    return { message: tx(language, /* i18n-keep: App action result for the model only. */ `필수 칸 ${key} 이(가) 없습니다.`, `The required field ${key} is missing.`), i18n: wire('wireWork.appAction.requiredField', { field: key }) };
   }
-  for (const [key, value] of Object.entries(args)) {
-    if (value === undefined) continue;
-    const spec = Object.hasOwn(known, key) ? known[key] : undefined;
-    if (!isRecord(spec)) return { message: tx(language, /* i18n-keep: App action result for the model only. */ `이 화면 명령은 ${clip(key, 40)} 칸을 받지 않습니다.`, `This screen command does not take the field ${clip(key, 40)}.`),
+  if (issue === 'unknown') return { message: tx(language, /* i18n-keep: App action result for the model only. */ `이 화면 명령은 ${clip(key, 40)} 칸을 받지 않습니다.`, `This screen command does not take the field ${clip(key, 40)}.`),
       i18n: wire('wireWork.appAction.screenUnknownField', { field: clip(key, 40) }) };
+  const spec = entry.params.properties[key] as Record<string, unknown>;
+  if (issue === 'type') {
     const type = spec.type;
-    if (typeof value !== type || (typeof value === 'number' && !Number.isFinite(value))) {
-      return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key} 의 형식이 올바르지 않습니다(${String(type)}${type === 'number' ? /* i18n-keep: App action result for the model only. */ ', 유한한 수' : ''} 이어야 합니다).`, `${key} has the wrong type (expected ${String(type)}${type === 'number' ? ', a finite number' : ''}).`),
-        i18n: type === 'number' ? wire('wireWork.appAction.fieldTypeNumber', { field: key }) : wire('wireWork.appAction.fieldType', { field: key, type: String(type) }) };
-    }
-    if (typeof value === 'string' && typeof spec.maxLength === 'number' && value.length > spec.maxLength) {
-      return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key} 이(가) ${spec.maxLength}자를 넘었습니다.`, `${key} is over ${spec.maxLength} characters.`),
-        i18n: wire('wireWork.appAction.fieldTooLong', { field: key, max: spec.maxLength }) };
-    }
-    // Report allowed values and numeric ranges before screen dispatch so the model can correct its arguments immediately.
+    return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key} 의 형식이 올바르지 않습니다(${String(type)}${type === 'number' ? /* i18n-keep: App action result for the model only. */ ', 유한한 수' : ''} 이어야 합니다).`, `${key} has the wrong type (expected ${String(type)}${type === 'number' ? ', a finite number' : ''}).`),
+      i18n: type === 'number' ? wire('wireWork.appAction.fieldTypeNumber', { field: key }) : wire('wireWork.appAction.fieldType', { field: key, type: String(type) }) };
+  }
+  if (issue === 'length') {
+    return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key} 이(가) ${spec.maxLength}자를 넘었습니다.`, `${key} is over ${spec.maxLength} characters.`),
+      i18n: wire('wireWork.appAction.fieldTooLong', { field: key, max: spec.maxLength as number }) };
+  }
+  if (issue === 'value') {
     const choices = Array.isArray(spec.enum) ? spec.enum : undefined;
     const low = typeof spec.minimum === 'number' ? spec.minimum : undefined;
     const high = typeof spec.maximum === 'number' ? spec.maximum : undefined;
-    const outside = (choices !== undefined && !choices.includes(value))
-      || (typeof value === 'number' && ((low !== undefined && value < low) || (high !== undefined && value > high)));
-    if (outside) {
-      const allowed = choices !== undefined ? choices.join(', ') : low !== undefined && high !== undefined ? `${low}..${high}` : low !== undefined ? `>= ${low}` : `<= ${high}`;
-      return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key}의 값이 허용되지 않습니다. 허용: ${allowed}`, `${key} has a value that is not allowed. Allowed: ${allowed}`),
-        i18n: wire('wireWork.appAction.fieldValue', { field: key, allowed }) };
-    }
+    const allowed = choices !== undefined ? choices.join(', ') : low !== undefined && high !== undefined ? `${low}..${high}` : low !== undefined ? `>= ${low}` : `<= ${high}`;
+    return { message: tx(language, /* i18n-keep: App action result for the model only. */ `${key}의 값이 허용되지 않습니다. 허용: ${allowed}`, `${key} has a value that is not allowed. Allowed: ${allowed}`),
+      i18n: wire('wireWork.appAction.fieldValue', { field: key, allowed }) };
   }
-  const { sessionId: _target, ...values } = args;
-  if (Buffer.byteLength(JSON.stringify(values), 'utf8') > SCREEN_COMMAND_ARGS_MAX_BYTES) {
+  if (issue === 'bytes') {
     return { message: tx(language, /* i18n-keep: App action result for the model only. */ `인자가 ${SCREEN_COMMAND_ARGS_MAX_BYTES}바이트를 넘었습니다.`, `The arguments are over ${SCREEN_COMMAND_ARGS_MAX_BYTES} bytes.`),
       i18n: wire('wireWork.appAction.argsTooLarge', { max: SCREEN_COMMAND_ARGS_MAX_BYTES }) };
   }
   return undefined;
 }
 
-/** Truncate to the UTF-8 byte limit, dropping any incomplete trailing character. */
-function clipBytes(text: string, bytes: number): string {
-  const buffer = Buffer.from(text, 'utf8');
-  if (buffer.length <= bytes) return text;
-  return buffer.subarray(0, Math.max(0, bytes)).toString('utf8').replace(/�+$/, '');
-}
-
-/**
- * Fit model-facing JSON within the UTF-8 byte cap. Shorten further if escaping expands it beyond the limit.
- * Preserve fields such as outcome from extra during truncation.
- */
+/** Supply already-redacted JSON, retaining JS field order and the original escape sequences. */
 function limited(value: unknown, bytes: number, extra: Record<string, unknown> = {}): string {
-  const text = JSON.stringify(value);
-  if (Buffer.byteLength(text, 'utf8') <= bytes) return text;
-  // Use only redacted results for standalone actions and plans. Preserve step paths and counts even if the overall plan is truncated.
-  if (isRecord(value)) {
-    const base = { ok: true, ...extra, truncated: true };
-    const result = compactRewind(value.result, bytes - Buffer.byteLength(JSON.stringify({ ...base, result: {} })));
-    if (result) return JSON.stringify({ ...base, result });
-    if (Array.isArray(value.steps)) {
-      const rewinds = value.steps.filter(step => isRecord(step) && step.action === 'request.restore-run' && isRecord(step.result) && Array.isArray(step.result.notRestored));
-      if (rewinds.length) {
-        const room = Math.floor((bytes - Buffer.byteLength(JSON.stringify(base)) - 16) / rewinds.length);
-        const steps = rewinds.map(({ step, action, result }) => ({ step, action, result: compactRewind(result, room - 64) }));
-        const summary = JSON.stringify({ ...base, steps });
-        if (Buffer.byteLength(summary) <= bytes) return summary;
-      }
-    }
-  }
-  let budget = Math.max(0, Math.floor(bytes * 0.8) - 40);
-  for (;;) {
-    // If further shortening fails, drop the preview and return only retained fields within the limit.
-    if (budget === 0) return JSON.stringify({ ok: true, ...extra, truncated: true });
-    const out = JSON.stringify({ ok: true, ...extra, truncated: true, preview: clipBytes(text, budget) });
-    if (Buffer.byteLength(out, 'utf8') <= bytes) return out;
-    budget = Math.floor(budget * 0.8);
-  }
+  return actionNative().ajLimit(JSON.stringify(value), JSON.stringify({ ok: true, ...extra, truncated: true }), bytes);
 }
 
 /**
@@ -813,17 +682,12 @@ function redactValue(value: unknown, redact: (text: string) => string, depth = 0
 }
 
 /** Handle only fixed list and conversation search formats. Fall back when keys are masked or the shape differs. */
-function fixedPage(value: unknown, outcome: unknown, redact: (text: string) => string) {
-  if (!isRecord(value) || typeof outcome !== 'string') return;
+function fixedPage(value: unknown, key: ResultDecision['list'], outcome: unknown, redact: (text: string) => string) {
+  if (!key || !isRecord(value) || typeof outcome !== 'string') return;
   const keys = Object.keys(value);
-  const key = Array.isArray(value.items) ? 'items' : 'sessions';
-  const rows = value[key];
-  const start = value.offset;
+  const rows = value[key] as unknown[];
+  const start = value.offset as number;
   const end = value.nextOffset ?? value.total;
-  if (!Array.isArray(rows) || !rows.length || typeof start !== 'number' || !Number.isSafeInteger(start)
-    || !Number.isSafeInteger(end) || end !== start + rows.length) return;
-  if (Object.hasOwn(value, 'nextOffset') && (keys.at(-1) !== 'nextOffset' || value.nextOffset !== end)) return;
-  if (keys.some(k => k !== key && !['query', 'truncated', 'tookMs', 'skipped', 'offset', 'total', 'nextOffset'].includes(k))) return;
   if (['ok', 'outcome', 'result', 'nextOffset', ...keys].some(k => redact(k) !== k)) return;
   const page = { ...value, [key]: [] };
   delete page.nextOffset;
@@ -875,15 +739,6 @@ function shrinkPage(replyResult: unknown, screen: boolean, args: Record<string, 
   return Buffer.byteLength(JSON.stringify(picked.shown), 'utf8') <= RESULT_BYTES ? picked.shown : undefined;
 }
 
-/** Reads forwarded verbatim in longValue by app-action-bridge.ts. */
-const LONG_VALUE_ACTIONS: ReadonlySet<string> = new Set(['bridge.sessionTurns', 'request.snapshot']);
-
-/**
- * Map actions to long result fields paginated as text from a character offset.
- * Dry run reports retain their UI shape unless over budget or an offset is supplied.
- */
-const LONG_FIELD_ACTIONS: ReadonlyMap<string, string> = new Map([['request.task-dry-run-get', 'report']]);
-
 /** Convert redacted longValue (JSON for objects) to a bounded text slice from offset. Return undefined if key is absent. Never pass unredacted values. */
 function longValueText(shown: { result: unknown }, offset: unknown, key = 'longValue'): string | undefined {
   if (!isRecord(shown.result) || !Object.hasOwn(shown.result, key)) return undefined;
@@ -907,11 +762,11 @@ function limitedWithMergeNextStep(value: unknown, bytes: number, extra: Record<s
 }
 
 /** Recursively copy arrays and objects, masking values under secret-like field names with '***'. */
-function maskSecrets(value: unknown, depth = 0): unknown {
+function maskSecrets(value: unknown, roles: ReadonlyMap<string, string>, depth = 0): unknown {
   if (depth > 6) return '…';
-  if (Array.isArray(value)) return value.slice(0, 50).map(item => maskSecrets(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 50).map(item => maskSecrets(item, roles, depth + 1));
   if (!isRecord(value)) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) ? '***' : maskSecrets(item, depth + 1)]));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, roles.get(key) === 'mask' ? '***' : maskSecrets(item, roles, depth + 1)]));
 }
 
 /** Check this request for external site approvals, external page steps or web searches indicating AI web access. */
@@ -922,7 +777,7 @@ function sawExternal(turn: Turn): boolean {
 }
 
 /** Summarize actual execution arguments as key-value rows on the approval card. Substitute titles for session IDs and cap at 2,000 characters. */
-function describeArgs(args: Record<string, unknown>, selfId: string, titleOf: (id: string) => string | undefined, skip: ReadonlySet<string>): CardParts | undefined {
+function describeArgs(args: Record<string, unknown>, selfId: string, titleOf: (id: string) => string | undefined, skip: ReadonlySet<string>, roles: ReadonlyMap<string, string>): CardParts | undefined {
   // Each row contains a label, separator and value. Use wire fragments for app-action-arg-labels.ts entries and raw names otherwise. The renderer enforces DETAIL_MAX.
   const lines: CardParts[] = [];
   for (const [key, value] of Object.entries(args)) {
@@ -930,8 +785,8 @@ function describeArgs(args: Record<string, unknown>, selfId: string, titleOf: (i
     const labelKey = argLabelKey(key);
     const label: string | WireText = labelKey ? { key: labelKey } : clip(key, 60);
     let shown: CardParts;
-    if (SECRET_KEY.test(key)) shown = ['***'];
-    else if ((key === 'sessionId' || key === 'sessionIds') && (typeof value === 'string' || Array.isArray(value))) {
+    if (roles.get(key) === 'mask') shown = ['***'];
+    else if (roles.get(key) === 'chat' && (typeof value === 'string' || Array.isArray(value))) {
       const ids = (Array.isArray(value) ? value : [value]).filter((item): item is string => typeof item === 'string');
       if (ids.includes(selfId)) {
         shown = [];
@@ -940,38 +795,11 @@ function describeArgs(args: Record<string, unknown>, selfId: string, titleOf: (i
           shown.push(id === selfId ? { key: 'wireWork.appActionCard.thisChat' } : clip(titleOf(id)?.trim() || id, DETAIL_VALUE_MAX));
         });
       } else shown = [clip(ids.map(id => titleOf(id)?.trim() || id).join(', '), DETAIL_VALUE_MAX)];
-    } else if (key === 'expiresAt' && typeof value === 'string' && localExpiryText(value)) shown = [localExpiryText(value)!]; // Show local time on this computer without changing execution arguments.
-    else shown = [clip(typeof value === 'string' ? value : JSON.stringify(maskSecrets(value)) ?? '', DETAIL_VALUE_MAX)];
+    } else if (roles.get(key) === 'expiry' && typeof value === 'string' && localExpiryText(value)) shown = [localExpiryText(value)!]; // Show local time on this computer without changing execution arguments.
+    else shown = [clip(typeof value === 'string' ? value : JSON.stringify(maskSecrets(value, roles)) ?? '', DETAIL_VALUE_MAX)];
     lines.push([label, ': ', ...shown]);
   }
   return lines.length ? joinCardLines(lines) : undefined;
-}
-
-/**
- * A branch starts a new AI run when input.send is an object, even an empty one, because it reruns the original request.
- * input.text without send only fills a draft and does not count as a run.
- */
-function branchStartsRun(args: Record<string, unknown>): boolean {
-  const input = args.input;
-  return isRecord(input) && isRecord(input.send);
-}
-
-/** Detect duplicate instructions by text, then target ID (request, queue item or plan). Return undefined if neither exists. */
-function dupMaterial(name: string, args: Record<string, unknown>): string | undefined {
-  const str = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
-  switch (name) {
-    case 'request.send': case 'request.prepare-send': case 'request.queue-edit':
-      return str(args.text) ? `${str(args.itemId)}\0${str(args.text)}` : undefined;
-    case 'request.repeat-turn': return str(args.turnId) || undefined;
-    case 'request.queue-send': return str(args.itemId) || undefined;
-    case 'request.queue-resume': return 'resume';
-    case 'request.branch-create': {
-      const input = isRecord(args.input) ? args.input : {};
-      const send = isRecord(input.send) ? input.send : {};
-      return `${str(args.atTurnId)}\0${str(input.text)}\0${str(send.text)}\0${str(send.extra)}`;
-    }
-    default: return undefined;
-  }
 }
 
 // Result text
@@ -1036,45 +864,32 @@ function drawResultNotes(result: unknown, language: EngineLanguage): unknown {
   return out;
 }
 
-/** Return the original tool result or its prefix if oversized, preserving conflict files, commits and backup locations where possible. */
-function keepResult(result: unknown, bytes: number, keyBytes: number): unknown {
-  if (result === undefined) return undefined;
-  if (isRecord(result) && result.kind === 'rewind' && Array.isArray(result.notRestored)) {
-    if (Buffer.byteLength(JSON.stringify(result)) <= bytes) return result;
-    return compactRewind(result, Math.max(RESULT_BYTES, bytes));
-  }
-  // Retain IDs, versions, kinds and counts in keys even for clipped or zero-budget results (successful steps from step 13 onward).
-  if (bytes <= 0) return keyFields(result, keyBytes);
-  const text = JSON.stringify(result);
-  if (text === undefined || Buffer.byteLength(text, 'utf8') <= bytes) return result;
-  const keys = keyFields(result, keyBytes);
-  return { truncated: true, ...(keys ? { keys } : {}), preview: clipBytes(text, bytes) };
+/** Fit plan rows together before final redaction. Keep an undefined result property when the budget is zero. */
+function fitPlanResults(rows: { result?: unknown }[], selected: number[], failedAt: number): void {
+  if (!selected.length) return;
+  const inputs = selected.map(index => ({ failed: index === failedAt, text: JSON.stringify(rows[index].result) ?? '' }));
+  const kept = actionNative().ajKeep(inputs, rows.length);
+  selected.forEach((index, position) => {
+    const text = kept[position];
+    if (text) rows[index].result = text === 'omit' ? undefined : text === 'rewind'
+      ? compactRewind(rows[index].result, RESULT_BYTES) : JSON.parse(text);
+  });
 }
 
-/** Always retain plan step IDs, paths, versions, kinds, verdicts and counts including …Lines fields such as memory.forget indexLines. */
-const KEY_FIELD = /^(id|kind|path|from|to|name|version|revision|outcome|status|accepted|conflict|failed|moved|count|total|workFolder|workFolderPending)$|(Id|Version|Revision|Count|Lines)$/;
+// A dispatch-local verdict never leaves the runner or outlives its reply.
+type ExecutionReply = (AppActionReply & { verdict?: ResultDecision }) | 'aborted' | 'timeout';
+
+function replyOutcome(name: string, reply: Extract<ExecutionReply, { ok: true }>, summary: ActionSummary): ResultDecision {
+  return summary.i18n ? judgeResult(name, { ok: true }) : reply.verdict ?? judgeResult(name, summary.result);
+}
 
 /**
  * Match the wire key for absent or finished delegations on stop. Tell only the AI which field was supplied and how to get the ID.
  */
-function explainReply(name: string, args: Record<string, unknown>, reply: AppActionReply | 'aborted' | 'timeout'): AppActionReply | 'aborted' | 'timeout' {
+function explainReply(name: string, args: Record<string, unknown>, reply: ExecutionReply): ExecutionReply {
   if (typeof reply === 'string' || reply.ok || name !== 'request.stop-delegation' || reply.messageI18n?.key !== 'wireWork.stop.delegationGone') return reply;
   const detail = wire('wireWork.aiResult.delegationGoneDetail', { sessionId: describeReceived(args.sessionId), delegationId: describeReceived(args.delegationId) });
   return { ...reply, message: wireLocal(detail, '', 'ko'), messageI18n: detail };
-}
-
-/** Copy short KEY_FIELD scalars in order up to the cap, descending three object levels and skipping arrays. Return undefined if empty. */
-function keyFields(value: unknown, bytes: number, depth = 0): Record<string, unknown> | undefined {
-  if (!isRecord(value) || depth > 3) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const kept = isRecord(item) ? keyFields(item, bytes, depth + 1)
-      : KEY_FIELD.test(key) && (typeof item === 'number' || typeof item === 'boolean' || (typeof item === 'string' && item.length <= 300)) ? item : undefined;
-    if (kept === undefined) continue;
-    out[key] = kept;
-    if (Buffer.byteLength(JSON.stringify(out), 'utf8') > bytes) { delete out[key]; break; }
-  }
-  return Object.keys(out).length ? out : undefined;
 }
 
 // Internal plan types
@@ -1083,7 +898,7 @@ interface Refusal { code: string; message: string; extra?: Record<string, unknow
 
 /** Reserve one instruction by incrementing the chain count and recording a duplicate key. Roll back if stopped before execution. */
 interface Claim { sentFrom: SentFrom | undefined; dupKey?: string; chainId?: string; /** Destination conversation for budget checks on instructions that start runs. */ targetId?: string }
-interface Admitted { args: Record<string, unknown>; generated: Set<string>; judged: { effect: AppActionEffect; reason?: string; place?: string }; view: boolean }
+interface Admitted { args: Record<string, unknown>; generated: Set<string>; judged: ActionDecision; view: boolean }
 
 type MergeAction = 'merge' | 'sync-base' | 'clean' | 'recheck';
 
@@ -1091,6 +906,7 @@ type MergeAction = 'merge' | 'sync-base' | 'clean' | 'recheck';
 const planDefaultTitle = (language: EngineLanguage): string => tx(language, '앱 동작 계획', 'App action plan');
 
 interface PlanStep {
+  judged: ActionDecision;
   entry: AppActionEntry;
   args: Record<string, unknown>;
   generated: Set<string>;
@@ -1298,48 +1114,29 @@ export class AppActionRunner {
     return { text: message, isError: true };
   }
 
-  /** Whether the AI's action can raise access to full. These need a card whatever the mode or consent. */
-  private raisesToFull(name: string, args: Record<string, unknown>): boolean {
-    const target = typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
-    switch (name) {
-      case 'screen.chat-approval-full': return true;
-      // A backup carries its own approval settings, which may be full.
-      case 'app.records-restore': return true;
-      // Clearing an override (null) falls back to settings, which may be full.
-      case 'request.set-session-approval': return args.approval !== 'ask' && args.approval !== 'workspace' && target?.approvalOverride !== 'full';
-      case 'request.set-new-chat-approval': return args.approval === 'full' || (args.consent === true && !this.host.consented());
-      case 'request.set-approval-consent': return args.on !== false && !this.host.consented();
-      case 'request.quick-setup': return (args.answers as { workStyle?: unknown } | undefined)?.workStyle === 'autonomous';
-      case 'request.settings-proposal': {
-        if (args.action === 'decline') return false;
-        const picked = Array.isArray(args.items) ? args.items : [];
-        const items = target?.settingsProposals?.find(item => item.id === args.proposalId)?.items ?? [];
-        return items.some((item, index) => item.id === 'approval'
-          && (args.action === 'revert' ? item.before === 'full' : item.to === 'full' && picked.includes(index)));
-      }
-      // Accepting another chat's card that raises access is raising it too.
-      case 'request.respond-approval': {
-        if (args.decision !== 'accept') return false;
-        if (args.raiseToFull === true) return true;
-        const card = target?.turns.find(turn => turn.id === args.turnId)?.approvals?.find(item => item.id === args.approvalId)?.appAction;
-        return card !== undefined && [card.action, ...card.plan?.steps.map(step => step.action) ?? []].some(action => RAISE_ACTIONS.has(action));
-      }
-      default: return false;
-    }
-  }
-
-  /** Apply identical approval card rules to single actions and plan steps. */
-  private needsApprovalCard({ entry, args, effect }: Pick<PlanStep, 'entry' | 'args' | 'effect'>, mode: ApprovalMode, autoApprove: boolean): boolean {
-    if (entry.name === 'request.respond-approval' && typeof args.sessionId === 'string') {
+  /** Keep both target reads in order. A question returns before the second read. */
+  private needsApprovalCard({ args, judged }: Pick<PlanStep, 'args' | 'judged'>, mode: ApprovalMode, autoApprove: boolean): boolean {
+    if (judged.questions.length && typeof args.sessionId === 'string') {
       const targetTurn = this.host.session(args.sessionId)?.turns.find(turn => turn.id === args.turnId);
       const approval = targetTurn?.approvals?.find(item => item.id === args.approvalId && item.attemptId === args.attemptId);
-      if (approval?.kind === 'question' || approval?.kind === 'elicitation') return true;
+      if (approval && judged.questions.includes(approval.kind)) return true;
     }
-    if (this.raisesToFull(entry.name, args)) return true;
-    return !(autoApprove || effect === 'read' || screenGrade(entry) === 'view' ||
-      (mode === 'workspace' && effect === 'low') || CARDLESS_ACTIONS.has(entry.name) ||
-      // The destination computer handles the run's approvals; only an 'ask' chat confirms the send here first.
-      (mode !== 'ask' && remoteComputerOf(entry.name, args) !== undefined));
+    const target = typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
+    switch (judged.probe) {
+      case 'override': if (target?.approvalOverride !== 'full') return true; break;
+      case 'consent': if (!this.host.consented()) return true; break;
+      case 'revert': case 'apply': {
+        const items = target?.settingsProposals?.find(item => item.id === args.proposalId)?.items ?? [];
+        if (judgeRaise(judged.probe, [], items, args.items)) return true;
+        break;
+      }
+      case 'card': {
+        const card = target?.turns.find(turn => turn.id === args.turnId)?.approvals?.find(item => item.id === args.approvalId)?.appAction;
+        if (card && judgeRaise(judged.probe, [card.action, ...card.plan?.steps.map(step => step.action) ?? []], [], undefined)) return true;
+        break;
+      }
+    }
+    return judged[autoApprove ? 'automatic' : mode];
   }
 
   /** Bind helpers for activity rows, refusals and common short replies to this request. */
@@ -1367,7 +1164,7 @@ export class AppActionRunner {
    * Strip gate and origin fields, default the target to this conversation and supply a send request ID.
    * Check closure, unknown origin and AI-request permission changes in order. Return refusal reasons synchronously so all steps can be checked before any change.
    */
-  private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage): Admitted | { refuse: Refusal } {
+  private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage, plan = false): Admitted | { refuse: Refusal } {
     const args: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(rawArgs)) if (!STRIPPED_ARGS.has(key)) args[key] = value;
     // Models often name the conversation to open in sessionId. Their own ID there still means the caller.
@@ -1401,10 +1198,13 @@ export class AppActionRunner {
     chatHolder(args);
     // Reject missing or ambiguous short IDs for every action so operations such as stop cannot silently do nothing.
     if (!remote) {
-      for (const field of SESSION_REF_FIELDS) {
+      const pending = SESSION_REF_FIELDS.flatMap(field => {
         const given = args[field];
-        const unresolved = (Array.isArray(given) ? given : [given]).find((id): id is string => typeof id === 'string' && SHORT_REF.test(id));
-        if (unresolved === undefined) continue;
+        return (Array.isArray(given) ? given : [given]).filter(prefixLength).map(id => ({ field, id }));
+      });
+      const first = pending.length ? referenceMatches(pending.map(item => item.id), []).first : -1;
+      if (first >= 0) {
+        const { field, id: unresolved } = pending[first];
         const alike = this.host.sessionsLike(unresolved);
         if (alike.length > 1) return { refuse: ambiguousRef(field, alike.map(item => ({ id: item.id, title: clip(item.title, 80) })), language) };
         const detail = wire('wireWork.appAction.receiverNotFoundDetail', { field, received: describeReceived(unresolved) });
@@ -1419,8 +1219,8 @@ export class AppActionRunner {
       if (!owner || given === undefined || !(field in entry.params.properties)) continue;
       const items: readonly { id: string }[] = owner[list] ?? [];
       const ids = Array.isArray(given) ? [...given] : [given];
-      for (const [index, id] of ids.entries()) {
-        const alike = typeof id === 'string' ? shortRefMatches(items, id) : [];
+      const groups = ids.some(prefixLength) ? referenceMatches(ids, items).matches : new Map<number, { id: string }[]>();
+      for (const [index, alike] of groups) {
         if (alike.length > 1) return { refuse: ambiguousRef(field, alike.map(item => ({ id: item.id })), language) };
         if (alike.length) ids[index] = alike[0].id;
       }
@@ -1435,36 +1235,32 @@ export class AppActionRunner {
       const base = (typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : session)?.projectPath;
       if (base) args[pathKey] = (args[pathKey] as unknown[]).map(item => typeof item === 'string' && item && !isAbsolute(item) ? resolve(base, item) : item);
     }
-    // Check closure. Allow only view, setting, read and change screen grades. Unknown grades are closed.
-    const grade = screenGrade(entry);
-    const judged: Admitted['judged'] = grade
-      ? grade === 'closed'
-        ? { effect: 'closed', reason: tx(language, '이 화면 명령은 AI 가 쓸 수 없습니다.', 'The AI may not use this screen command.') }
-        : { effect: grade === 'read' ? 'read' : grade === 'change' ? 'change' : 'low' }
-      : appActionEffect(entry.name, args, defaultAppActionBase(entry), language);
+    const { decision: judged, closed } = judgeAdmission(entry, args, session.id, !!turn.sentFrom, remote, plan && entry.name !== CREATE_SESSION, generated,
+      entry.name === CREATE_SESSION ? createInput(args) : emptyCreate, cardInput(entry.name, args));
+    const { grade } = judged;
     if (judged.effect === 'closed') {
-      const place = judged.place;
-      const message = `${judged.reason ?? ''}${place ? tx(language, ` 사용자가 직접 하세요: ${place}`, ` The user does this in: ${place}`) : ''}`.trim();
+      const place = closed && tx(language, closed.place.ko, closed.place.en);
+      const reason = closed ? tx(language, closed.reason.ko, closed.reason.en)
+        : tx(language, '이 화면 명령은 AI 가 쓸 수 없습니다.', 'The AI may not use this screen command.');
+      const message = `${reason}${place ? tx(language, ` 사용자가 직접 하세요: ${place}`, ` The user does this in: ${place}`) : ''}`.trim();
       let closedI18n: WireText;
-      if (grade === 'closed') closedI18n = wire('wireWork.appAction.screenClosed');
+      if (!closed) closedI18n = wire('wireWork.appAction.screenClosed');
       else {
-        const inKo = appActionEffect(entry.name, args, defaultAppActionBase(entry), 'ko');
-        const inEn = appActionEffect(entry.name, args, defaultAppActionBase(entry), 'en');
-        const reasons = { reason: inKo.reason ?? '', reasonEn: inEn.reason ?? '', place: inKo.place ?? '', placeEn: inEn.place ?? inKo.place ?? '' };
-        closedI18n = inKo.place ? wire('wireWork.appAction.closedReasonAt', reasons) : wire('wireWork.appAction.closedReason', reasons);
+        const reasons = { reason: closed.reason.ko, reasonEn: closed.reason.en, place: closed.place.ko, placeEn: closed.place.en };
+        closedI18n = closed.place.ko ? wire('wireWork.appAction.closedReasonAt', reasons) : wire('wireWork.appAction.closedReason', reasons);
       }
       return { refuse: { code: 'closed', message, ...(place ? { extra: { place } } : {}), display: { outcome: 'failed', detail: message, detailI18n: closedI18n } } };
     }
     // Use the same approval mode and consent for risky browser actions and blocked navigation as for users. Record the actor with the effect.
     // Validate screen arguments against the table before reaching the main process or UI.
-    const problem = grade ? screenArgProblem(entry, args, language) : undefined;
+    const problem = grade ? screenProblemText(entry, judged, language) : undefined;
     if (problem) return { refuse: { code: 'invalid', message: problem.message, display: { outcome: 'failed', detail: clip(problem.message, 300), detailI18n: problem.i18n } } };
     // Allow only reads for unknown origins such as older turns without sentFrom. Never assume local.
-    if (!turn.sentFrom && judged.effect !== 'read') {
+    if (judged.unknownOrigin) {
       const message = tx(language, '출처를 알 수 없는 요청이라 앱 기능을 바꿀 수 없습니다', 'The request origin is unknown, so app features cannot be changed.');
       return { refuse: { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.originUnknown') } } };
     }
-    const userRules = movesUserRules(entry.name, args);
+    const userRules = judged.userRules;
     if (entry.name === 'request.migrate-memory-apply' || userRules) {
       const stop = memoryWriteStop(session, turn, id => this.host.session(id));
       const reason = stop?.errorI18n ?? (userRules ? userRulesStop(args) : undefined);
@@ -1477,92 +1273,62 @@ export class AppActionRunner {
     }
     // AI-initiated requests follow the same approval mode as human requests. Keep the actor in the record.
     // Only the caller can be the parent. Only the caller or a direct child can be detached.
-    resolveThisParent(entry.name, args, session.id);
+    if (judged.resolveParent) args.parentSessionId = session.id;
     // Infer engine before account. Use the model's engine when specified, otherwise the parent or new chat default.
     // Reject creation if model ownership cannot be resolved or the supplied engine conflicts.
     const engineProblem = fillCreateEngine(entry.name, args, language, { parent: id => this.host.session(id), enginesWithModel: model => this.host.enginesWithModel(model), newChatEngine: () => this.host.newChatEngine() });
     if (engineProblem) return { refuse: { code: 'invalid', message: engineProblem.message, display: { outcome: 'failed', detail: clip(engineProblem.message, 300), detailI18n: engineProblem.i18n } } };
     // Fill omitted accounts from the parent then the new chat default before building the approval summary.
     fillCreateAccount(entry.name, args, { parent: id => { const parent = this.host.session(id); return parent && { engine: parent.engine, account: parent.account }; }, newChatAccount: engine => this.host.newChatAccount(engine), use: (engine, account) => this.host.accountUse(engine, account) });
-    const relation = this.childRelation(session, entry, args);
+    const relation = this.childRelation(session, judged, args);
     if (relation) {
       const message = wireLocal(relation, '', language === 'ko' ? 'ko' : 'en');
       return { refuse: { code: 'invalid', message, display: { outcome: 'failed', detail: message, detailI18n: relation } } };
     }
     // Default place to the AI-specified child chat directory. Otherwise specifying the app workspace root would open a new chat subdirectory.
-    if (entry.name === CREATE_SESSION && args.parentSessionId !== undefined && typeof args.projectPath === 'string' && args.place === undefined && args.noFolder !== true) args.place = 'here';
+    if (judged.here) args.place = 'here';
     return { args, generated, judged, view: grade === 'view' };
   }
 
-  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children. Allow session-set-parent only for parentless or direct children with caller as parent. Child lists need an existing conversation. Return refusal reasons. */
-  private childRelation(session: Session, entry: AppActionEntry, args: Record<string, unknown>): WireText | undefined {
-    if (entry.name === 'request.create-session' && args.parentSessionId !== undefined) {
-      if (args.parentSessionId !== session.id) return wire('wireWork.appAction.parentOnlyThis');
-      args.parentBy = 'ai';
-    }
-    if (entry.name === 'request.session-set-parent') {
-      if (args.parentSessionId !== session.id) return wire('wireWork.appAction.parentOnlyThis');
+  /** Apply the relationship decision, reading the live parent only at the original lookup points. */
+  private childRelation(session: Session, judged: ActionDecision, args: Record<string, unknown>): WireText | undefined {
+    if (judged.relation === 'parentOnlyThis') return wire('wireWork.appAction.parentOnlyThis');
+    if (judged.parentBy) args.parentBy = 'ai';
+    if (judged.relation === 'owner') {
       const owner = typeof args.sessionId === 'string' ? this.host.session(args.sessionId)?.parent?.sessionId : undefined;
       if (owner !== undefined && owner !== session.id) return wire('wireWork.appAction.attachOnlyFree');
     }
     // The backend answers a missing conversation with a bare not-found, so say here what to do instead.
-    if (entry.name === 'request.session-children' && typeof args.sessionId === 'string' && !this.host.session(args.sessionId)) return wire('wireWork.aiResult.chatNotFoundDetail', { field: 'sessionId', received: describeReceived(args.sessionId) });
+    if (judged.relation === 'children' && typeof args.sessionId === 'string' && !this.host.session(args.sessionId)) return wire('wireWork.aiResult.chatNotFoundDetail', { field: 'sessionId', received: describeReceived(args.sessionId) });
     const foreign = typeof args.sessionId === 'string' && args.sessionId !== session.id && this.host.session(args.sessionId)?.parent?.sessionId !== session.id;
-    if (foreign && entry.name === 'request.session-detach-parent') return wire('wireWork.appAction.detachOnlyOwn');
+    if (foreign && judged.relation === 'detach') return wire('wireWork.appAction.detachOnlyOwn');
     return undefined;
   }
 
-  /**
-   * Precheck plan argument schemas using catalog params.required shared by all variants and top-level field types.
-   * Skip app-generated or removed fields. Return the first invalid name and reason, or undefined on success.
-   */
-  private paramProblem(entry: AppActionEntry, args: Record<string, unknown>, language: EngineLanguage): { field: string; expected: string; message: string; i18n: WireText } | undefined {
-    const skip = APP_FILLED[entry.name];
-    const declared = (field: string): string => {
-      const raw = entry.params.properties[field];
-      const type = isRecord(raw) ? raw.type : undefined;
-      return typeof type === 'string' ? type : Array.isArray(type) ? type.join('|') : 'required';
-    };
-    // Distinguish argument names like request.worktree-merge args.action from the step's action name. Include allowed choices when fixed.
-    const missing = (field: string): { field: string; expected: string; message: string; i18n: WireText } => {
-      const raw = entry.params.properties[field];
+  /** Render a plan schema error using the catalog's original type and choice spellings. */
+  private paramProblemText(entry: AppActionEntry, { issue, field }: Pick<ActionDecision, 'issue' | 'field'>, language: EngineLanguage): { field: string; expected: string; message: string; i18n: WireText } | undefined {
+    if (!issue) return undefined;
+    const raw = entry.params.properties[field];
+    const type = isRecord(raw) ? raw.type : undefined;
+    if (issue === 'required') {
+      const expected = typeof type === 'string' ? type : Array.isArray(type) ? type.join('|') : 'required';
       const values = isRecord(raw) && Array.isArray(raw.enum) ? raw.enum.filter((item): item is string | number => typeof item === 'string' || typeof item === 'number').join('·') : '';
-      return { field, expected: declared(field), message: values
+      return { field, expected, message: values
         ? tx(language, /* i18n-keep: App action result for the model only. */ `필수 칸 args.${field} 이(가) 없습니다. 단계의 action(동작 이름)이 아니라 이 동작의 args 안에 ${field} 를 넣으세요(${values} 중 하나).`, `The required field args.${field} is missing. It goes inside this action's args, not the step's action name (one of ${values}).`)
         : tx(language, /* i18n-keep: App action result for the model only. */ `필수 칸 args.${field} 이(가) 없습니다. 단계의 action(동작 이름)이 아니라 이 동작의 args 안에 넣으세요.`, `The required field args.${field} is missing. Put it inside this action's args, not in the step's action name.`),
         i18n: wire(values ? 'wireWork.appAction.requiredArgsFieldValues' : 'wireWork.appAction.requiredArgsField', { field, values }) };
-    };
-    for (const field of entry.params.required ?? []) {
-      if (skip?.has(field) || STRIPPED_ARGS.has(field)) continue;
-      if (args[field] === undefined) return missing(field);
     }
-    // Also check required fields of variants whose when conditions match, such as targets for replace apply.
-    const variant = entry.params.variants?.find(item => Object.entries(item.when).every(([key, value]) => args[key] === value));
-    for (const field of variant?.required ?? []) {
-      if (skip?.has(field) || STRIPPED_ARGS.has(field)) continue;
-      if (args[field] === undefined) return missing(field);
-    }
-    for (const [field, value] of Object.entries(args)) {
-      if (value === undefined) continue;
-      const raw = entry.params.properties[field];
-      const type = isRecord(raw) ? raw.type : undefined;
-      const types = typeof type === 'string' ? [type] : Array.isArray(type) ? type.filter((item): item is string => typeof item === 'string') : [];
-      if (!types.length) continue;
-      const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value === 'number' && Number.isInteger(value) ? 'integer' : typeof value;
-      if (types.includes(actual) || (actual === 'integer' && types.includes('number'))) continue;
-      if (!types.every(item => ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].includes(item))) continue;
-      return { field, expected: types.join('|'), message: tx(language, `${field} 의 형식이 올바르지 않습니다(${types.join('|')} 이어야 합니다).`,`${field} has the wrong type (expected ${types.join('|')}).`), i18n: wire('wireWork.appAction.fieldType', { field, type: types.join('|') }) };
-    }
-    return undefined;
+    const types = typeof type === 'string' ? [type] : Array.isArray(type) ? type.filter((item): item is string => typeof item === 'string') : [];
+    return { field, expected: types.join('|'), message: tx(language, `${field} 의 형식이 올바르지 않습니다(${types.join('|')} 이어야 합니다).`,`${field} has the wrong type (expected ${types.join('|')}).`), i18n: wire('wireWork.appAction.fieldType', { field, type: types.join('|') }) };
   }
 
   /**
    * Read destination, chain and duplicate check inputs without mutation. Return undefined for non-instruction actions.
    * Skip local destination lookup for remote sends. Track chains and duplicate keys locally since session IDs are unique across computers.
    */
-  private instructInfo(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, language: EngineLanguage):
+  private instructInfo(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage):
     undefined | { refuse: Refusal } | { targetId: string; target?: Session; targetTitle: string; remote?: string; from: SentFrom; chainId: string; root: SentFromRoot; dupKey?: string } {
-    if (!(INSTRUCTING.has(entry.name) && (entry.name !== 'request.branch-create' || branchStartsRun(args)))) return undefined;
+    if (!judged.instruct) return undefined;
     const targetId = typeof args.sessionId === 'string' ? args.sessionId : session.id;
     const remote = remoteComputerOf(entry.name, args);
     const target = remote ? undefined : targetId === session.id ? session : this.host.session(targetId);
@@ -1582,10 +1348,9 @@ export class AppActionRunner {
     }
     const chainId = from.via === 'ai' ? from.chainId : turn.id;
     const root: SentFromRoot = from.via === 'ai' ? from.root : from;
-    const material = dupMaterial(entry.name, args);
     // Omit computer from duplicate keys so alternating host names and IDs still match the same globally unique session ID.
     return { targetId, ...(target ? { target } : {}), targetTitle: target ? target.title.trim() || target.id : targetId, ...(remote ? { remote } : {}), from, chainId, root,
-      ...(material ? { dupKey: `${targetId}\0${entry.name}\0${createHash('sha256').update(material).digest('hex')}` } : {}) };
+      ...(judged.digest ? { dupKey: `${targetId}\0${entry.name}\0${judged.digest}` } : {}) };
   }
 
   /** Use the larger cumulative chain count if another conversation has advanced it. */
@@ -1597,8 +1362,8 @@ export class AppActionRunner {
    * Reserve a send after destination, duplicate and cumulative limit checks. At the limit ask to continue only without full access or app consent, then increment.
    * Return only origin for other actions. Undo the reservation with unclaim if stopped before execution.
    */
-  private async claim(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, language: EngineLanguage, signal: AbortSignal, hide?: (text: string) => string): Promise<{ refuse: Refusal } | { claim: Claim }> {
-    const info = this.instructInfo(session, turn, entry, args, language);
+  private async claim(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage, signal: AbortSignal, hide?: (text: string) => string): Promise<{ refuse: Refusal } | { claim: Claim }> {
+    const info = this.instructInfo(session, turn, entry, judged, args, language);
     if (!info) return { claim: { sentFrom: turn.sentFrom } };
     if ('refuse' in info) return info;
     // Reject duplicates before incrementing so refused sends consume no chain allowance.
@@ -1642,7 +1407,7 @@ export class AppActionRunner {
   }
 
   /**
-   * Check the budget for single actions and plan steps just before dispatching run-starting instructions (INSTRUCTING) to the main process.
+   * Check the budget for single actions and plan steps just before dispatching run-starting instructions to the main process.
    * Charge one delegation to the caller for another chat. For self-sends check only for a pause. Any refusal prevents dispatch.
    * Destination requests inherit the sender's budget except parent-to-child requests, which use the child's budget (budget-wiring.ts startRef).
    * Defer request.schedule-action run to requests/schedules.ts, which checks the caller's budget reference for pauses and charges one delegation.
@@ -1832,10 +1597,10 @@ export class AppActionRunner {
     const { args, generated, judged, view } = admitted;
     // Strip model-supplied preview flags. Only the app can request a lookup in place of execution.
     if (entry.name === REVOKE_ALL) delete args[SCREEN_PREVIEW_ARG];
-    const title = clip(withoutDocRefs(describeAppAction(entry.name, textLanguage) ?? appActionSummary(entry, textLanguage)), 80);
-    const done =(message: string): string => `${title} · ${message}`;
+    const title = tx(textLanguage, judged.titleKo, judged.titleEn);
+    const done = (message: string): string => `${title} · ${message}`;
     // Distinguish reads, screen view commands and other changes in activity.
-    const effect: AppActionDisplayEffect = judged.effect === 'read' ? 'read' : view ? 'view' : 'change';
+    const effect: AppActionDisplayEffect = judged.display;
     // While a plan waits or runs, block other changes for this request but allow reads.
     if (judged.effect !== 'read' && this.planBusy(turn.id)) {
       const message = tx(language, '이 요청의 계획이 대기·실행 중이라 다른 바꾸기를 실행하지 않았습니다. 계획이 끝난 뒤 다시 요청하세요.',
@@ -1843,19 +1608,16 @@ export class AppActionRunner {
       return refuse('plan-running', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.planRunningOther') });
     }
     // Before creating a chat, validate title, tag and text and check tag existence in app-action-create-session.ts.
-    const precheck = hasCreateExtras(entry.name, args) ? await createSessionPrecheck(args, language, () => this.readTags(session, turn, signal)) : undefined;
+    const precheck = judged.creation ? await createSessionPrecheck(args, language, () => this.readTags(session, turn, signal), judged.creation) : undefined;
     if (precheck && !precheck.ok) return refuse('invalid', precheck.message, entry.name, {}, { outcome: 'failed', detail: clip(precheck.message, 300), detailI18n: precheck.i18n });
     // Validate chat creation input before the approval card.
-    const shape = createSessionShapeProblem(entry.name, args, language, text => this.host.redact(text));
+    const shape = createSessionShapeProblem(entry.name, args, language, text => this.host.redact(text), judged.titleIssue);
     if (shape) return refuse('invalid', shape.message, entry.name, { field: shape.path, expected: shape.expected }, { outcome: 'failed', detail: clip(shape.message, 300), detailI18n: shape.i18n });
     if (this.host.closed(session, turn, signal)) return ended();
 
     // Check destination, chain and duplicates for instructions to any chat including this one. Only reads reach here with unknown origin.
-    const targets: string[] = [];
-    // Approval settings are global. Omit any model-supplied session ID from the card target.
-    if (typeof args.sessionId === 'string' && args.sessionId !== session.id && entry.name !== 'request.set-new-chat-approval') targets.push(args.sessionId);
-    if (Array.isArray(args.sessionIds)) for (const id of args.sessionIds) if (typeof id === 'string' && id !== session.id && targets.length < 10) targets.push(id);
-    const claimed = await this.claim(session, turn, entry, args, language, signal);
+    const targets = judged.targets;
+    const claimed = await this.claim(session, turn, entry, judged, args, language, signal);
     if ('refuse' in claimed) return refuse(claimed.refuse.code, claimed.refuse.message, entry.name, claimed.refuse.extra, claimed.refuse.display);
     const claim = claimed.claim;
     if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
@@ -1863,8 +1625,8 @@ export class AppActionRunner {
     // Apply the same card requirements as for plan steps.
     const mode: ApprovalMode = turn.execution?.approval ?? 'ask';
     // Remote sends remain changes and skip local cards outside 'ask' chats. The destination computer handles approvals and questions.
-    const remoteSend = remoteComputerOf(entry.name, args) !== undefined;
-    const auto = !this.needsApprovalCard({ entry, args, effect: judged.effect }, mode, autoApproves(session, mode, this.host.consented()));
+    const remoteSend = judged.remote;
+    const auto = !this.needsApprovalCard({ args, judged }, mode, autoApproves(session, mode, this.host.consented()));
     // Pin values read at card creation (or now without a card) over any matching model arguments at execution.
     let pin: Record<string, unknown> | undefined;
     // After approval pass the preview call ID in a reserved field to route the command only to the previewed window.
@@ -1896,11 +1658,12 @@ export class AppActionRunner {
       // Show actual execution arguments, masking secret fields and omitting the app-generated request ID.
       // Prefer decision details from the comparison over a generic argument summary.
       // For chat creation keep location, engine, worktree and parent in the summary. Append name, tag and first message separately without duplication.
-      const createLines = !change?.details && entry.name === CREATE_SESSION ? createSessionCardLines(args) : undefined;
-      const argsSummary = (skip: ReadonlySet<string>): CardParts | undefined => describeArgs(cardArgs, session.id, id => this.host.session(id)?.title, skip);
+      const prepared = change?.details ? judged : visibleCard(entry.name, args, cardArgs, judged);
+      const createLines: CardParts | undefined = !change?.details && judged.createLines ? JSON.parse(judged.createLines) : undefined;
+      const argsSummary = (skip: ReadonlySet<string>): CardParts | undefined => describeArgs(cardArgs, session.id, id => this.host.session(id)?.title, skip, prepared.roles);
       const createSummary = createLines ? argsSummary(new Set([...generated, 'title', 'tag', 'text'])) : undefined;
       // Flatten the creation summary and the three extra rows into one fragment list.
-      const detailParts = change?.details ? undefined : createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : CARD_DETAILS[entry.name]?.(scheduleBefore ? { ...cardArgs, schedule: fillEditOmitted(cardArgs.schedule, scheduleBefore) } : cardArgs, id => this.host.session(id)?.title, session);
+      const detailParts = change?.details ? undefined : createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : actionDetails(entry.name, scheduleBefore ? { ...cardArgs, schedule: fillEditOmitted(cardArgs.schedule, scheduleBefore) } : cardArgs, id => this.host.session(id)?.title, session, prepared);
       const described = change?.details || detailParts ? undefined : argsSummary(generated);
       // Start with screen previews and comparison text already rendered, then append action-specific fragments or generic arguments separated by newline fragments.
       const shownParts: CardParts = [];
@@ -1916,16 +1679,13 @@ export class AppActionRunner {
           if (drawCardParts(safeParts, textLanguage) === redactedText) card.detailsI18n = safeParts;
         }
       }
-      // To undo settings, change them back. Repeat the action for chat names, favorites, folders, projects and read status.
-      const tidy = entry.channel === 'request' && ['rename-session', 'set-session-pinned', 'set-file-favorite', 'move-session-folder', 'reorder-session-folders', 'set-session-project', 'mark-seen'].includes(entry.kind);
-      // Omit reversal advice for full access because it clears per-chat overrides.
-      const undo = entry.kind.startsWith('set-') && entry.channel === 'request' && !(entry.kind === 'set-new-chat-approval' && args.approval === 'full') ? tx(textLanguage, '같은 설정을 다시 바꾸면 됩니다.', 'Change the same setting back.')
-        : tidy ? tx(textLanguage,'같은 동작으로 다시 바꾸면 됩니다.', 'Run the same action again to change it back.') : undefined;
+      const undo = judged.undo === 'setting' ? tx(textLanguage, '같은 설정을 다시 바꾸면 됩니다.', 'Change the same setting back.')
+        : judged.undo === 'same' ? tx(textLanguage, '같은 동작으로 다시 바꾸면 됩니다.', 'Run the same action again to change it back.') : undefined;
       if (undo) {
         card.undo = clip(undo, 1000);
-        card.undoI18n = wire(tidy ? 'wireWork.appActionCard.undoSame' : 'wireWork.appActionCard.undoSetting');
+        card.undoI18n = wire(judged.tidy ? 'wireWork.appActionCard.undoSame' : 'wireWork.appActionCard.undoSetting');
       }
-      if (isIrreversible(entry)) card.irreversible = true;
+      if (judged.irreversible) card.irreversible = true;
       if (sawExternal(turn)) card.external = true;
       return { card, pin: change?.pin };
     };
@@ -1933,7 +1693,7 @@ export class AppActionRunner {
     else {
       // Preview change-grade screen commands once for a target summary. Return preview failures directly without showing a card.
       let preview: string | undefined;
-      if (entry.channel === 'screen' && screenGrade(entry) === 'change') {
+      if (entry.channel === 'screen' && judged.grade === 'change') {
         const previewId = randomUUID();
         previewUnattended = unattendedScreen(turn);
         const previewed = await this.screenPreview(session, turn, entry, args, signal, language, done, note, effect, previewId, previewUnattended);
@@ -2037,7 +1797,7 @@ export class AppActionRunner {
     const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind, args: { ...stripCreateExtras(entry.name, pin ? { ...args, ...pin } : args), ...(previewedScreen ? { [SCREEN_PREVIEW_ARG]: previewedScreen } : {}), ...(approvedRevoke ? { approved: approvedRevoke } : {}) }, sentFrom: claim.sentFrom ?? { via: 'local' },
       ...(entry.channel === 'screen' && (previewedScreen ? previewUnattended : unattendedScreen(turn)) ? { unattended: true as const } : {}) };
     const summaryId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : session.id;
-    const stopWasRunning = entry.name === 'request.stop' && hadRunningTurn(this.host.session(summaryId));
+    const previousStatuses = entry.name === 'request.stop' ? beforeStop(this.host.session(summaryId)) : [];
     const reply = explainReply(entry.name, args, await this.executeAction(call, signal, REPLY_WAIT_MS, entry, judged.effect, view, turn));
 
     // Classify and record activity, then return compact JSON. For single actions add outcome while preserving ok.
@@ -2067,8 +1827,7 @@ export class AppActionRunner {
         : tx(language, /* i18n-keep: App action result for the model only. */ '이미 끝났을 수 있습니다. 다시 부르지 말고 먼저 상태를 확인하세요.', 'It may already have finished. Do not call it again; check the state first.') } : {}), ...(reply.data ? { data: reply.data } : {}) }, text => this.host.redact(text))), isError: true };
     }
     // Forward screen data verbatim. Enforce the main process limit again, omitting data and returning failure above 3,000 bytes.
-    if (entry.channel === 'screen' && isRecord(reply.result) && reply.result.data !== undefined
-      && Buffer.byteLength(JSON.stringify(reply.result.data) ?? '', 'utf8') > SCREEN_COMMAND_DATA_MAX_BYTES) {
+    if (reply.verdict?.oversized) {
       const message = tx(language, /* i18n-keep: App action result for the model only. */ '화면 결과가 너무 커서 싣지 못했습니다.', 'The screen result was too large to include.');
       const said = humanText(message, wire('wireWork.appAction.screenResultTooBig'), language, textLanguage);
       note(entry.name, done(said), false, auto, undefined, { effect, outcome: 'failed', detail: clip(said, 300), detailI18n: wire('wireWork.appAction.screenResultTooBig') });
@@ -2076,16 +1835,17 @@ export class AppActionRunner {
     }
     // Forward remote send results verbatim without summarizing from a local conversation.
     const summaryTarget = !remoteSend && (entry.name === 'request.send' || entry.name === 'request.stop') ? this.host.session(summaryId) : undefined;
-    const summarized = sendStopSummary(summaryTarget, entry.name, args, session.id, reply.result, language, stopWasRunning);
+    const summarized = sendStopSummary(summaryTarget, entry.name, args, session.id, reply.result, language, previousStatuses);
     let replyResult = drawResultNotes(summarized.result, language);
-    let outcome = judgeAppActionOutcome(entry.name, replyResult);
-    let okRecord = outcome === 'done' || outcome === 'accepted';
+    const resultDecision = replyOutcome(entry.name, reply, summarized);
+    let outcome = resultDecision.outcome;
+    let okRecord = resultDecision.success;
     // After creation apply name, tag and first message in order. Keep the chat on failure and report partial or unknown with the failed and unattempted steps.
     const createdId = isRecord(replyResult) && typeof replyResult.sessionId === 'string' ? replyResult.sessionId : undefined;
     let followFailure: CreateFollowFailure | undefined;
     const madeId = entry.name === CREATE_SESSION && okRecord ? createdId : undefined;
     if (precheck && okRecord && createdId) {
-      const followed = await createSessionFollow(createdId, args, precheck.ok ? precheck.tagId : undefined, language, (name, stepArgs) => this.followStep(session, turn, catalog, name, stepArgs, signal, language));
+      const followed = await createSessionFollow(createdId, args, precheck.ok ? precheck.tagId : undefined, language, (name, stepArgs) => this.followStep(session, turn, catalog, name, stepArgs, signal, language), judged.follow);
       replyResult = { ...(replyResult as Record<string, unknown>), ...followed.result };
       followFailure = followed.failure;
       if (followFailure) { outcome = followFailure.unknown ? 'unknown' : 'partial'; okRecord = false; }
@@ -2105,21 +1865,20 @@ export class AppActionRunner {
     // redactScreenText handles full and overlapping values together on the original text to prevent leaks.
     const redact = (text: string): string => (entry.channel === 'screen' ? redactScreenText(text) : this.host.redact(text));
     const takesOffset = Object.prototype.hasOwnProperty.call(entry.params.properties, 'offset');
-    const page = takesOffset && entry.channel !== 'screen' && !LONG_VALUE_ACTIONS.has(entry.name)
-      && !LONG_FIELD_ACTIONS.has(entry.name) && entry.name !== 'request.migrate-rules-preview'
-      ? fixedPage(replyResult, outcome, redact) : undefined;
+    const page = judged.page === 'list'
+      ? fixedPage(replyResult, resultDecision.list, outcome, redact) : undefined;
     let shown = page?.shown ?? redactValue({ ok: true, outcome, result: replyResult ?? null }, redact) as { result: unknown };
-    const attachGuide = entry.name === 'request.worktree-merge-view' && okRecord && args.action === 'merge';
+    const attachGuide = judged.guide && okRecord;
     // Return this text unchanged within the limit, matching limited. Shrink oversized pages only if offset is supported to avoid repeating the same prefix.
     let fitText = page?.text;
-    const resultBytes = entry.name === 'history.read-delegation' ? DELEGATION_RESULT_BYTES : RESULT_BYTES;
+    const resultBytes = judged.limit;
     if (!attachGuide && !page) {
-      let text = (LONG_VALUE_ACTIONS.has(entry.name) ? longValueText(shown, args.offset) : undefined) ?? JSON.stringify(shown);
-      if (entry.name === 'request.migrate-rules-preview' && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) {
+      let text = (judged.page === 'longValue' ? longValueText(shown, args.offset) : undefined) ?? JSON.stringify(shown);
+      if (judged.page === 'whole' && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) {
         text = longValueText({ ...shown, result: { longValue: shown.result } }, args.offset) ?? text;
       }
       // For oversized results or explicit offsets, slice long fields as text and provide nextOffset.
-      const longField = LONG_FIELD_ACTIONS.get(entry.name);
+      const longField = judged.page === 'report' ? judged.page : undefined;
       if (longField && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) text = longValueText(shown, args.offset, longField) ?? text;
       if (Buffer.byteLength(text, 'utf8') <= resultBytes) fitText = text;
       else if (takesOffset) shown = shrinkPage(replyResult, entry.channel === 'screen', args, outcome, redact) ?? shown;
@@ -2127,14 +1886,14 @@ export class AppActionRunner {
     // If a follow-up stops, render activity with a UI wire key, preferring the main process key over model text.
     // Render other activity languages from the original. Reuse redacted fixed lists since they have no translatable guidance fields.
     const seen = page || textLanguage === language ? shown.result
-      : redactValue(drawResultNotes(sendStopSummary(summaryTarget, entry.name, args, session.id, reply.result, textLanguage, stopWasRunning).result, textLanguage), redact);
+      : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), redact);
     // A saved memory shows its own text in the saved line, so no translated detail is attached.
     const detail = saved ? clip(this.host.redact(saved.text), 300) : followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) || outcomeDetail(seen, textLanguage) : outcomeDetail(seen, textLanguage);
     const detailI18n = saved ? undefined : followFailure ? followFailure.i18n : detail ? summarized.i18n ?? outcomeDetailI18n(shown.result) : undefined;
     note(entry.name, done(followFailure && detail ? `${outcomeLabel(outcome, textLanguage)} · ${detail}` : outcomeLine(outcome, seen, textLanguage)), okRecord, auto, undo, { effect, outcome, ...(detail ? { detail } : {}), ...(detailI18n ? { detailI18n } : {}) });
     // For reads without offset support, suggest narrower arguments when clipped because the remainder is inaccessible. limited adds extra only on truncation.
     // Restrict retry guidance to reads to avoid repeating changes.
-    const hint = takesOffset || effect !== 'read' ? {} : { hint: tx(language, /* i18n-keep: App action result for the model only. */ '결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.', 'The result was cut off. Call again with narrower arguments (fewer targets).') };
+    const hint = !judged.retry ? {} : { hint: tx(language, /* i18n-keep: App action result for the model only. */ '결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.', 'The result was cut off. Call again with narrower arguments (fewer targets).') };
     return { text: fitText ?? limitedWithMergeNextStep(shown, resultBytes, { outcome, ...hint }, language, attachGuide, redact) };
   }
 
@@ -2217,11 +1976,11 @@ export class AppActionRunner {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ 'request.send (computer) 은 계획에 넣을 수 없습니다. 따로 부르세요.',
           'request.send (computer) cannot be part of a plan. Call it on its own.'), undefined, wire('wireWork.appAction.planActionForbidden', { action: 'request.send (computer)' }));
       }
-      const admitted = this.admit(session, turn, entry, rawArgs, undefined, language);
+      const admitted = this.admit(session, turn, entry, rawArgs, undefined, language, true);
       if ('refuse' in admitted) return stop(admitted.refuse.code, admitted.refuse.message, admitted.refuse.extra, admitted.refuse.display?.detailI18n);
       // As in standalone creation, apply name, tag and first message after creation. Validate input and tag existence before execution.
       // Defer tag lookup until after checking for repeated plans in phase 3 so a renamed tag cannot replace an earlier success with failure.
-      const createFollowTag: PlanStep['follow'] = hasCreateExtras(entry.name, admitted.args) ? {} : undefined;
+      const createFollowTag: PlanStep['follow'] = admitted.judged.creation ? {} : undefined;
       // Require standalone reads for notes, boards, history, diagnostics and legacy records because successful plan outputs are capped at 256 bytes.
       if (admitted.judged.effect === 'read' && (entry.channel === 'notes' || entry.channel === 'boards' || entry.channel === 'history'
         || entry.name === 'app.build-diagnostics' || entry.name === 'app.list-restore-leftovers' || entry.name === 'app.remote-devices')) {
@@ -2234,21 +1993,23 @@ export class AppActionRunner {
           `${entry.name} cannot be part of a plan. Call it on its own so its result can be used.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }
       // Reject the entire plan before approval or execution if any step lacks required fields or has invalid top-level types.
-      const wrong = this.paramProblem(entry, admitted.args, language);
+      const wrong = this.paramProblemText(entry, entry.name === CREATE_SESSION
+        ? judgeFilledParams(entry, admitted.args, admitted.generated) : admitted.judged, language);
       if (wrong) return stop('invalid', wrong.message, { field: wrong.field, path: `${stepPath}.args.${wrong.field}`, expected: wrong.expected }, wrong.i18n);
-      const shape = createSessionShapeProblem(entry.name, admitted.args, language, redactPlan);
+      const shape = createSessionShapeProblem(entry.name, admitted.args, language, redactPlan, admitted.judged.titleIssue);
       if (shape) return stop('invalid', shape.message, { field: shape.path, path: `${stepPath}.args.${shape.path}`, expected: shape.expected }, shape.i18n);
       // Show destination title and actual arguments per step. Mask secret fields and omit app-generated request IDs.
-      const ids = [admitted.args.sessionId, ...(Array.isArray(admitted.args.sessionIds) ? admitted.args.sessionIds : [])]
-        .filter((id): id is string => typeof id === 'string' && id !== session.id).slice(0, 10);
+      const ids = admitted.judged.targets;
       // Fall back to generic argument fragments with localized field labels.
       const cardArgs = visibleArgs(entry.name, admitted.args, redactPlan);
       const titleOf = (id: string) => redactPlan(this.host.session(id)?.title ?? id);
-      const actionParts = CARD_DETAILS[entry.name]?.(cardArgs, titleOf, session);
+      const prepared = visibleCard(entry.name, admitted.args, cardArgs, admitted.judged);
+      const actionParts = actionDetails(entry.name, cardArgs, titleOf, session, prepared);
       // As on standalone creation cards, append name, tag and first message after the summary and exclude them from it.
-      const createLines = !actionParts && entry.name === CREATE_SESSION ? createSessionCardLines(cardArgs) : undefined;
-      const createSummary = createLines ? describeArgs(cardArgs, session.id, titleOf, new Set([...admitted.generated, 'title', 'tag', 'text'])) : undefined;
-      const detailParts = actionParts ?? (createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : describeArgs(cardArgs, session.id, titleOf, admitted.generated));
+      const createLines: CardParts | undefined = !actionParts && prepared.createLines ? JSON.parse(prepared.createLines) : undefined;
+      const { roles } = prepared;
+      const createSummary = createLines ? describeArgs(cardArgs, session.id, titleOf, new Set([...admitted.generated, 'title', 'tag', 'text']), roles) : undefined;
+      const detailParts = actionParts ?? (createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : describeArgs(cardArgs, session.id, titleOf, admitted.generated, roles));
       // Render preview by newline fragments and include the first six lines in previewI18n. Omit fragments if embedded newlines break alignment or DETAIL_MAX clips the text.
       const partLines = detailParts ? splitCardLines(detailParts) : undefined;
       const lineTexts = partLines?.map(line => drawCardParts(line, textLanguage));
@@ -2258,11 +2019,11 @@ export class AppActionRunner {
       const aligned = lineTexts !== undefined && lineTexts.every(text => !text.includes('\n')) && !general;
       // Reuse rendered lines to avoid rendering the same fragments twice.
       const details = joined !== undefined && general ? clip(joined, DETAIL_MAX) : joined;
-      steps.push({ entry, ...(createFollowTag ? { follow: createFollowTag } : {}), args: admitted.args, generated: admitted.generated, effect: admitted.judged.effect,
+      steps.push({ entry, judged: admitted.judged, ...(createFollowTag ? { follow: createFollowTag } : {}), args: admitted.args, generated: admitted.generated, effect: admitted.judged.effect,
         title: this.stepTitle(entry, admitted.args, textLanguage),
         titleEn: this.stepTitle(entry, admitted.args, 'en'),
         titleKo: this.stepTitle(entry, admitted.args, 'ko'),
-        irreversible: isIrreversible(entry),
+        irreversible: admitted.judged.irreversible,
         ...(ids.length ? { target: ids.map(id => clip(redactPlan(this.host.session(id)?.title.trim() || id), 120)).join(', ') } : {}),
         preview: details ? details.split('\n').slice(0, 6) : [],
         ...(aligned && partLines ? { previewI18n: partLines.slice(0, 6) } : {}) });
@@ -2309,11 +2070,11 @@ export class AppActionRunner {
       };
       // Validate creation title, tag and text with one tag list read per plan.
       if (step.follow) {
-        const pre = await createSessionPrecheck(step.args, language, () => tagRows ??= this.readTags(session, turn, signal));
+        const pre = await createSessionPrecheck(step.args, language, () => tagRows ??= this.readTags(session, turn, signal), step.judged.creation);
         if (!pre.ok) return stop('invalid', pre.message, pre.i18n);
         step.follow = { tagId: pre.tagId };
       }
-      const info = this.instructInfo(session, turn, step.entry, step.args, language);
+      const info = this.instructInfo(session, turn, step.entry, step.judged, step.args, language);
       // A first message on creation adds one request.send to the same chain.
       const sentBy = turn.sentFrom;
       const followsSend = step.follow !== undefined && typeof step.args.text === 'string' && sentBy !== undefined;
@@ -2364,7 +2125,7 @@ export class AppActionRunner {
         if (action !== 'merge' && action !== 'sync-base' && action !== 'clean' && action !== 'recheck') {
           step.problem = tx(language, 'action 은 merge·sync-base·clean·recheck 중 하나여야 합니다.', 'action must be one of merge, sync-base, clean, recheck.');
           step.problemI18n = wire('wireWork.appAction.mergeActionInvalid');
-        } else if (typeof worktreeId !== 'string' || !ID.test(worktreeId) || SHORT_REF.test(worktreeId)) {
+        } else if (typeof worktreeId !== 'string' || !ID.test(worktreeId) || (prefixLength(worktreeId) && referenceMatches([worktreeId], []).first >= 0)) {
           step.problem = tx(language, /* i18n-keep: App action result for the model only. */ 'worktreeId 가 없거나 올바르지 않습니다. 줄임 번호는 안 되고 36자 전체 작업트리 번호를 쓰세요(history.list-worktrees 로 찾기).', 'worktreeId is missing or invalid. A shortened id does not work; use the full 36-character worktree id (find it with history.list-worktrees).');
           step.problemI18n = wire('wireWork.appAction.worktreeIdInvalid');
         } else {
@@ -2589,7 +2350,7 @@ export class AppActionRunner {
       }
       card.status = 'running';
       if (cardShown) this.host.refresh(session, turn);
-      const claimed = await this.claim(session, turn, step.entry, step.args, language, signal, extra.redactPlan);
+      const claimed = await this.claim(session, turn, step.entry, step.judged, step.args, language, signal, extra.redactPlan);
       if ('refuse' in claimed) { fail('blocked', claimed.refuse.message, undefined, claimed.refuse.code, claimed.refuse.display?.detailI18n); break; }
       const claim = claimed.claim;
       if (claim.dupKey && this.duplicate(claim.dupKey, true)) {
@@ -2608,9 +2369,9 @@ export class AppActionRunner {
       const wait = step.mergeAction === 'merge' || step.mergeAction === 'sync-base' ? MERGE_WAIT_MS : REPLY_WAIT_MS;
       // Register the merge hold exemption only during dispatch for the matching token. Release on reply, interruption or timeout. Never register while awaiting approval.
       const releaseExempt = stepToken ? this.host.exemptMerge(session, turn, step.worktreeId!, step.mergeAction!, stepToken) : undefined;
-      let reply: AppActionReply | 'aborted' | 'timeout';
+      let reply: ExecutionReply;
       const summaryId = typeof step.args.sessionId === 'string' && step.args.sessionId ? step.args.sessionId : session.id;
-      const stopWasRunning = step.entry.name === 'request.stop' && hadRunningTurn(this.host.session(summaryId));
+      const previousStatuses = step.entry.name === 'request.stop' ? beforeStop(this.host.session(summaryId)) : [];
       try { reply = explainReply(step.entry.name, step.args, await this.executeAction(call, signal, wait, step.entry, step.effect, false, turn, extra.hide)); }
       finally { releaseExempt?.(); }
       if (reply === 'aborted') { stopReason = 'aborted'; card.status = 'failed'; card.result = SAID.abortedUnknown(textLanguage); outcomes[index] = { outcome: 'unknown', line: SAID.abortedUnknown(language) }; failedAt = index; break; }
@@ -2630,8 +2391,9 @@ export class AppActionRunner {
         break;
       }
       const summaryTarget = remoteComputerOf(step.entry.name, step.args) === undefined && (step.entry.name === 'request.send' || step.entry.name === 'request.stop') ? this.host.session(summaryId) : undefined;
-      const drawn = drawResultNotes(sendStopSummary(summaryTarget, step.entry.name, step.args, session.id, reply.result, language, stopWasRunning).result, language);
-      let outcome = judgeAppActionOutcome(step.entry.name, drawn);
+      const summarized = sendStopSummary(summaryTarget, step.entry.name, step.args, session.id, reply.result, language, previousStatuses);
+      const drawn = drawResultNotes(summarized.result, language);
+      let outcome = replyOutcome(step.entry.name, reply, summarized).outcome;
       // Include placement and workspace for creation steps as for standalone calls.
       let replyResult = step.entry.name === CREATE_SESSION && (outcome === 'done' || outcome === 'accepted') && isRecord(drawn) && typeof drawn.sessionId === 'string'
         ? { ...drawn, ...createSessionPlace(this.host.session(drawn.sessionId)) } : drawn;
@@ -2639,7 +2401,7 @@ export class AppActionRunner {
       let followFailure: CreateFollowFailure | undefined;
       let followRan = false;
       if (step.follow && (outcome === 'done' || outcome === 'accepted') && isRecord(drawn) && typeof drawn.sessionId === 'string') {
-        const followed = await createSessionFollow(drawn.sessionId, step.args, step.follow.tagId, language, (name, stepArgs) => this.followStep(session, turn, extra.catalog, name, stepArgs, signal, language, extra.redactPlan));
+        const followed = await createSessionFollow(drawn.sessionId, step.args, step.follow.tagId, language, (name, stepArgs) => this.followStep(session, turn, extra.catalog, name, stepArgs, signal, language, extra.redactPlan), step.judged.follow);
         const { workFolderPending: _stale, ...beforePlace } = replyResult as Record<string, unknown>;
         replyResult = { ...beforePlace, ...followed.result, ...createSessionPlace(this.host.session(drawn.sessionId)) };
         followFailure = followed.failure;
@@ -2649,7 +2411,7 @@ export class AppActionRunner {
       // Redact once before clipping to avoid exposing secret prefixes. Reuse the result for the summary and stored output.
       const shown = redactValue(displayResult(replyResult), step.entry.channel === 'screen' ? redactScreen : text => this.host.redact(text));
       const line = outcomeLine(outcome, shown, language);
-      const seen = textLanguage === language || followRan ? shown : redactValue(drawResultNotes(sendStopSummary(summaryTarget, step.entry.name, step.args, session.id, reply.result, textLanguage, stopWasRunning).result, textLanguage), step.entry.channel === 'screen' ? redactScreen : redact);
+      const seen = textLanguage === language || followRan ? shown : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), step.entry.channel === 'screen' ? redactScreen : redact);
       // Show localized failure text on follow-up failure cards. Keep engine-language recovery advice in message for the model.
       const followDetail = followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) : '';
       const shownLine = followFailure && followDetail ? `${outcomeLabel(outcome, textLanguage)} · ${followDetail}` : outcomeLine(outcome, seen, textLanguage);
@@ -2726,6 +2488,7 @@ export class AppActionRunner {
     if (stopReason === 'aborted' && failedAt < 0) return ended();
 
     // Report completed, failed and unexecuted steps, remaining state after failure and original results including conflict files, commits and backup locations.
+    const selectedRows: number[] = [];
     const rows = live.steps.map((card, index) => {
       const outcome = outcomes[index];
       const keepFull = index === failedAt;
@@ -2734,12 +2497,15 @@ export class AppActionRunner {
       const smallSummary = (action === 'request.send' || action === 'request.stop' || (action === CREATE_SESSION && steps[index].follow !== undefined && total <= 6)) && outcome?.result !== undefined;
       // card.result uses the UI text language. Supply engine-language text in the tool reply when the languages differ.
       const message = textLanguage === language || !card.result ? card.result : steps[index].skippedEngine ?? (outcome ? clip(redact(outcome.line), 300) : card.result);
+      const include = outcome?.result !== undefined && (keepFull || card.status === 'done');
+      if (include && !smallSummary) selectedRows.push(index);
       return { step: index + 1, action: steps[index].entry.name, title: engineTitle(steps[index]), status: card.status,
         ...(outcome ? { outcome: outcome.outcome } : {}),
         ...(message && !(smallSummary && (keepFull || card.status === 'done')) ? { message } : {}),
         ...(outcome?.code ? { code: outcome.code } : {}),
-        ...(outcome?.result !== undefined && (keepFull || card.status === 'done') ? { result: smallSummary ? outcome.result : keepResult(outcome.result, keepFull ? 2048 : total > 12 ? 0 : 256, keepFull ? 512 : total > 12 ? 160 : 384) } : {}) };
+        ...(include ? { result: outcome.result } : {}) };
     });
+    fitPlanResults(rows, selectedRows, failedAt);
     // Count completed or accepted steps, excluding timeouts, interruptions and skips.
     const completedSteps = live.steps.flatMap((card, index) => card.status === 'done' ? [index + 1] : []);
     const answer = {
@@ -2900,7 +2666,7 @@ export class AppActionRunner {
     if (!this.host.enabled() || this.host.closed(session, turn, signal)) return fail(tx(language, /* i18n-keep: App action result for the model only. */ '요청이 끝났거나 앱 기능이 꺼져 실행하지 않았습니다.', 'The request ended or app actions were turned off; not run.'));
     const admitted = this.admit(session, turn, entry, args, undefined, language);
     if ('refuse' in admitted) return fail(admitted.refuse.message, { i18n: admitted.refuse.display?.detailI18n });
-    const claimed = await this.claim(session, turn, entry, admitted.args, language, signal, hide);
+    const claimed = await this.claim(session, turn, entry, admitted.judged, admitted.args, language, signal, hide);
     if ('refuse' in claimed) return fail(claimed.refuse.message, { i18n: claimed.refuse.display?.detailI18n });
     const claim = claimed.claim;
     if (claim.dupKey && this.duplicate(claim.dupKey, true)) { this.unclaim(claim, false); return fail(tx(language, /* i18n-keep: App action result for the model only. */ '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.'), { i18n: wire('wireWork.appAction.duplicateSend') }); }
@@ -2910,7 +2676,7 @@ export class AppActionRunner {
     const reply = await this.executeAction(call, signal, REPLY_WAIT_MS, entry, admitted.judged.effect, admitted.view, turn);
     const { note } = this.reporters(session, turn, language);
     const textLanguage = this.host.textLanguageOf(session);
-    const label = clip(withoutDocRefs(describeAppAction(entry.name, textLanguage) ?? appActionSummary(entry, textLanguage)), 80);
+    const label = tx(textLanguage, admitted.judged.titleKo, admitted.judged.titleEn);
     if (reply === 'aborted') return fail(SAID.abortedUnknown(language), { unknown: true }); // Cancellation after dispatch may still mean the action ran.
     if (reply === 'timeout') return fail(tx(language, /* i18n-keep: App action result for the model only. */ '앱이 제때 답하지 않아 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 필요할 때만 다시 하세요.', 'The app did not answer in time; it is unknown whether it ran. Check the state before redoing it.'), { unknown: true });
     if (!reply.ok) {
@@ -2922,25 +2688,27 @@ export class AppActionRunner {
       note(entry.name, `${label} · ${seenText}`, false, true, undefined, { effect: 'change', outcome: unconfirmed ? 'unknown' : 'failed', detail: clip(seenText, 300), ...(failI18n ? { detailI18n: failI18n } : {}) });
       return fail(this.host.redact(clip(failText, 300)), { ...(failI18n ? { i18n: failI18n } : {}), ...(unconfirmed ? { unknown: true } : {}) });
     }
-    const { result, i18n } = sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, language, false);
-    const outcome = judgeAppActionOutcome(entry.name, result);
-    const ok = outcome === 'done' || outcome === 'accepted';
+    const summarized = sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, language);
+    const { result, i18n } = summarized;
+    const { outcome, success: ok } = replyOutcome(entry.name, reply, summarized);
     // Include send guidance in activity detail with a wire key as for standalone request.send. Name and tag steps have no guidance.
-    const seen = textLanguage === language ? result : sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, textLanguage, false).result;
+    const seen = textLanguage === language ? result : sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, textLanguage).result;
     note(entry.name, `${label} · ${outcomeLine(outcome, seen, textLanguage)}`, ok, true, undefined, { effect: 'change', outcome, ...(i18n ? { detail: outcomeDetail(seen, textLanguage), detailI18n: i18n } : {}) });
     return ok ? { ok: true, result } : fail(this.host.redact(clip(outcomeLine(outcome, result, language), 300)));
   }
 
   private async executeAction(call: AppActionCall, signal: AbortSignal, wait: number, entry: AppActionEntry,
-    effect: AppActionEffect, view: boolean, turn: Turn, hide?: (text: string) => string): Promise<AppActionReply | 'aborted' | 'timeout'> {
+    effect: AppActionEffect, view: boolean, turn: Turn, hide?: (text: string) => string): Promise<ExecutionReply> {
     if (signal.aborted) return 'aborted';
     const answered = await this.exchange(call, signal, wait, hide);
     // A read that timed out changed nothing, so it is a plain failure that can be retried.
     const reply = typeof answered !== 'string' && !answered.ok && answered.code === 'unconfirmed' && effect === 'read' && entry.channel !== 'screen'
       ? { ...answered, code: 'failed' as const } : answered;
-    if (!view && (effect === 'low' || effect === 'change')) {
-      const outcome = typeof reply === 'string' || (!reply.ok && reply.code === 'unconfirmed') ? 'unknown'
-        : reply.ok ? judgeAppActionOutcome(entry.name, reply.result) : 'failed';
+    const record = !view && (effect === 'low' || effect === 'change');
+    const verdict = (record || entry.channel === 'screen') && typeof reply !== 'string' && reply.ok
+      ? judgeResult(entry.name, reply.result, entry.channel === 'screen') : undefined;
+    if (record) {
+      const recorded = typeof reply === 'string' || (!reply.ok && reply.code === 'unconfirmed') ? 'unknown' : verdict?.recorded ?? 'failed';
       const args = visibleArgs(entry.name, call.args, hide);
       const schedule = isRecord(args.schedule) ? args.schedule : undefined;
       const repeat = isRecord(schedule?.repeat) ? schedule.repeat : undefined;
@@ -2953,7 +2721,7 @@ export class AppActionRunner {
         actor: { kind: 'ai', sessionId: call.sessionId, turnId: call.turnId, engine: turn.execution?.engine },
         action: entry.name, target: savedId ?? (targetId ? this.host.redact(targetId) : schedule ? 'schedule' : call.channel),
         args: schedule ? { repeatKind: repeat?.kind, seconds: repeat?.seconds, timeoutSeconds: local?.timeoutSeconds, hasPrecheck: Boolean(schedule.precheck) } : args,
-        result: outcome === 'done' || outcome === 'accepted' ? 'done' : outcome === 'unknown' || outcome === 'partial' ? 'unknown' : 'failed',
+        result: recorded,
         effectKey: call.id,
       });
     }
@@ -2975,7 +2743,7 @@ export class AppActionRunner {
         return { id: call.id, ok: false, code: 'failed', message: wireLocal(messageI18n, '', 'ko'), messageI18n };
       }
     }
-    return reply;
+    return typeof reply !== 'string' && reply.ok ? { ...reply, verdict } : reply;
   }
 
   /** Send the call and await a matching ID until cancellation or waitMs timeout. Clear the timer immediately on completion. */
