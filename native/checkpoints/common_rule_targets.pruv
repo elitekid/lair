@@ -1,0 +1,324 @@
+// Engine names and precedence come from ENGINE_RULE_FILES. Keep the engine's
+// own home separate from the one selected for the active account.
+pub struct RuPaths {
+  platform: i64, engines: Vec<CwEngine>, active: Vec<RvAccount>, homes: Vec<RvHome>,
+  links: Vec<RvHome>, root: String, names: Vec<String>, foreign: Vec<RvHome>
+}
+struct RuFile { path: String, real: String, file: bool, size: i64, stamp: String }
+
+fn ru_lookup(items: Vec<RvHome>, id: str) -> String ! alloc {
+  for i in 0..len(items) {
+    let item: ref RvHome = vec_get::<RvHome>(items,i);
+    if string_eq(item.id,id) { return string_from(item.root); }
+  }
+  return string_new();
+}
+
+fn ru_default(v: RuleView) -> String ! alloc { return join(v.win,v.home,"AGENTS.md"); }
+
+fn ru_home(spec: CwEngine, custom: bool, path: str) -> String ! alloc {
+  if custom { return string_from(path); }
+  return string_from(spec.home);
+}
+
+fn ru_global_path(v: RuleView, spec: CwEngine, home: str) -> String ! alloc {
+  if len(home) > 0 {
+    for i in 0..len(spec.home_files) {
+      let name: ref str = vec_get::<String>(spec.home_files,i);
+      if !name.contains(".override.") { return join(v.win,home,name); }
+    }
+  }
+  return ru_default(v);
+}
+
+fn ru_project(v: RuleView, q: RuPaths, path: str) -> bool ! alloc {
+  if len(q.root) == 0 { return false; }
+  for i in 0..len(q.names) {
+    let candidate: String = join(v.win,q.root,vec_get::<String>(q.names,i));
+    if wr_same(path,candidate,q.platform) { return true; }
+  }
+  return false;
+}
+
+// Only Node can spell a resolved path whose filename is not UTF-8.
+// A missing answer is distinct from Node trying and failing to resolve it.
+fn ru_foreign(answers: Vec<RvHome>, path: str, inout spot: RrSpot) -> () ! alloc {
+  for i in 0..len(answers) {
+    let item: ref RvHome = vec_get::<RvHome>(answers,i);
+    if string_eq(item.id,path) {
+      spot.real = string_from(item.root);
+      spot.foreign = false;
+      return;
+    }
+  }
+}
+
+fn ru_retry(paths: Vec<String>) -> String ! alloc {
+  let mut out: String = string_from("{");
+  cm_val(inout out,"foreign",cm_json(paths,true));
+  return sn_add(move out,"}");
+}
+
+fn ru_available(v: RuleView, q: RuPaths, path: str, inout pending: Vec<String>) -> bool ! fs, alloc {
+  if len(path) == 0 { return true; }
+  if !rv_allowed(v,q.active,path) { return false; }
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err == 0 { return rv_allowed(v,q.active,real); }
+  if last_os_error() != 0 || !target_clean(path) { return true; }
+  let mut spot: RrSpot = rr_no_spot(string_new());
+  spot.foreign = true;
+  ru_foreign(q.foreign,path,inout spot);
+  if spot.foreign { wr_push(inout pending,string_from(path)); }
+  return len(spot.real) == 0 || rv_allowed(v,q.active,spot.real);
+}
+
+fn ru_at(v: RuleView, q: RuPaths, path: str) -> RrSpot ! fs, alloc {
+  if !rv_allowed(v,q.active,path) { return rr_no_spot(string_new()); }
+  let mut spot: RrSpot = rr_spot(path);
+  if spot.foreign { ru_foreign(q.foreign,path,inout spot); }
+  spot.blocked = len(spot.real) > 0 && !rv_allowed(v,q.active,spot.real);
+  return move spot;
+}
+
+fn ru_add_file(inout out: Vec<RuFile>, path: str, spot: RrSpot) -> () ! alloc {
+  if len(out) < MAX_LEN {
+    out = vec_push::<RuFile>(move out,RuFile { path: string_from(path), real: string_from(spot.real),
+      file: spot.file, size: spot.size, stamp: string_from(spot.stamp) });
+  }
+}
+
+// A git walk with no repository below the filesystem root stays in the starting folder.
+fn ru_dirs(v: RuleView, spec: CwEngine, folder: str, climb: bool) -> Vec<String> ! fs, alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  wr_push(inout dirs,string_from(folder));
+  if !climb || spec.walk == 2 { return move dirs; }
+  let mut dir: String = string_from(folder);
+  for step in 0..len(folder) {
+    let up: String = w_parent(v.win,dir);
+    if string_eq(dir,up) { break; }
+    if spec.walk == 1 {
+      let mark: String = join(v.win,dir,".git");
+      let mut err: i64 = 0;
+      if let Some(info) = lstat(mark,inout err) { vec_reverse::<String>(inout dirs); return move dirs; }
+    }
+    wr_push(inout dirs,string_from(up));
+    dir = move up;
+  }
+  if spec.walk == 1 && len(dirs) > 1 { vec_truncate::<String>(inout dirs,1); }
+  vec_reverse::<String>(inout dirs);
+  return move dirs;
+}
+
+fn ru_collect(v: RuleView, q: RuPaths, spec: CwEngine, user: bool, dirs: Vec<String>, names: Vec<String>, inout out: Vec<RuFile>) -> () ! fs, alloc {
+  let first: bool = if user { spec.home_first } else { spec.first };
+  let personal: String = join(v.win,v.home,".claude/CLAUDE.md");
+  for i in 0..len(dirs) {
+    let dir: ref str = vec_get::<String>(dirs,i);
+    for j in 0..len(names) {
+      let name: ref str = vec_get::<String>(names,j);
+      if !user && i != 0 && wr_one_of(spec.root_only,name) { continue; }
+      let path: String = join(v.win,dir,name);
+      if !user && spec.name == "claude" && wr_same(path,personal,q.platform) { continue; }
+      let spot: RrSpot = ru_at(v,q,path);
+      if spot.blocked || (!spot.foreign && len(spot.real) == 0) || (first && (!spot.file || spot.size <= 0)) { continue; }
+      ru_add_file(inout out,path,spot);
+      if first { break; }
+    }
+  }
+}
+
+fn ru_candidates(v: RuleView, q: RuPaths, spec: CwEngine, user: bool, dirs: Vec<String>) -> Vec<RuFile> ! fs, alloc {
+  let mut out: Vec<RuFile> = vec_new::<RuFile>();
+  if user {
+    if !spec.has_home { return move out; }
+    ru_collect(v,q,spec,true,dirs,spec.home_files,inout out);
+    if len(out) == 0 && spec.name == "opencode" && rv_account(q.active,"claude","default") {
+      let path: String = join(v.win,v.home,".claude/CLAUDE.md");
+      let spot: RrSpot = ru_at(v,q,path);
+      if !spot.blocked && (spot.foreign || len(spot.real) > 0) { ru_add_file(inout out,path,spot); }
+    }
+  } else {
+    ru_collect(v,q,spec,false,dirs,spec.files,inout out);
+    if len(out) == 0 { ru_collect(v,q,spec,false,dirs,spec.fallback,inout out); }
+  }
+  return move out;
+}
+
+fn ru_subdirs(v: RuleView, flag: Stop, q: RuPaths, spec: CwEngine, subs: Vec<String>, dir: str, top: bool, inout out: Vec<RuFile>) -> () ! fs, alloc {
+  for i in 0..len(subs) {
+    let sub: ref str = vec_get::<String>(subs,i);
+    if !top && wr_one_of(spec.root_only,sub) { continue; }
+    let folder: String = join(v.win,dir,sub);
+    let found: CwFolderList = cw_rule_folder(flag,folder);
+    for j in 0..len(found.paths) {
+      let path: ref str = vec_get::<String>(found.paths,j);
+      if !rv_allowed(v,q.active,path) { continue; }
+      // The folder lists a permitted name even if its real target is blocked.
+      // Save validation must then report the real-path error, while runs skip it.
+      let mut spot: RrSpot = ru_at(v,q,path);
+      if spot.blocked { spot.file = false; }
+      ru_add_file(inout out,path,spot);
+    }
+  }
+}
+
+fn ru_detailed(v: RuleView, flag: Stop, q: RuPaths, spec: CwEngine, user: bool, folder: str) -> Vec<RuFile> ! fs, alloc {
+  if len(folder) == 0 || (user && !spec.has_home) { return vec_new::<RuFile>(); }
+  let dirs: Vec<String> = ru_dirs(v,spec,folder,!user);
+  let mut out: Vec<RuFile> = ru_candidates(v,q,spec,user,dirs);
+  if user { ru_subdirs(v,flag,q,spec,spec.home_folders,folder,true,inout out); }
+  else if len(spec.folders) > 0 {
+    ru_subdirs(v,flag,q,spec,spec.folders,folder,len(dirs) == 1,inout out);
+    for i in 0..len(dirs) {
+      let dir: ref str = vec_get::<String>(dirs,len(dirs)-1-i);
+      let path: String = join(v.win,dir,".git");
+      let mut err: i64 = 0;
+      if let Some(info) = lstat(path,inout err) {
+        if i > 0 { ru_subdirs(v,flag,q,spec,spec.folders,dir,i == len(dirs)-1,inout out); }
+        break;
+      }
+    }
+  }
+  return move out;
+}
+
+// The settings list shows files at the two roots, in account order.
+fn ru_targets(v: RuleView, q: RuPaths, user: bool, filter: bool, inout pending: Vec<String>) -> String ! fs, alloc {
+  let mut targets: Vec<String> = vec_new::<String>();
+  for i in 0..len(q.active) {
+    let a: ref RvAccount = vec_get::<RvAccount>(q.active,i);
+    if !filter && (len(a.accounts) == 0 || !string_eq(vec_get::<String>(a.accounts,0),"default")) { continue; }
+    for j in 0..len(q.engines) {
+      let spec: ref CwEngine = vec_get::<CwEngine>(q.engines,j);
+      if !string_eq(spec.name,a.id) { continue; }
+      let folder: String = if user { ru_lookup(q.homes,a.id) } else { string_from(q.root) };
+      if len(folder) == 0 { continue; }
+      let dirs: Vec<String> = ru_dirs(v,spec,folder,false);
+      let files: Vec<RuFile> = ru_candidates(v,q,spec,user,dirs);
+      for k in 0..len(files) {
+        let f: ref RuFile = vec_get::<RuFile>(files,k);
+        if len(f.real) == 0 { wr_push(inout pending,string_from(f.path)); continue; }
+        let mut target: String = sa_field(string_from("{\"engine\":"),"",a.id);
+        target = sa_field(move target,",\"path\":",f.path);
+        target = sa_field(move target,",\"realPath\":",f.real);
+        wr_push(inout targets,sn_add(move target,",\"exists\":true,\"state\":\"plain\",\"consented\":false}"));
+      }
+    }
+  }
+  return cm_json(targets,false);
+}
+
+fn ru_alias(path: str, real: str, platform: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let resolved: String = realpath(path,inout err);
+  if err != 0 { return wr_same(path,real,platform); }
+  return wr_same(resolved,real,platform);
+}
+
+fn ru_shared(v: RuleView, flag: Stop, q: RuPaths, engine: str, path: str, real: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(path,inout err) { if info.kind == 3 { return true; } }
+  for i in 0..len(q.links) {
+    let link: ref RvHome = vec_get::<RvHome>(q.links,i);
+    if len(link.root) > 0 && ru_alias(link.root,real,q.platform) { return true; }
+  }
+  let fallback: String = ru_default(v);
+  for i in 0..len(q.engines) {
+    let other: ref CwEngine = vec_get::<CwEngine>(q.engines,i);
+    if string_eq(other.name,engine) { continue; }
+    if !other.has_home || len(other.home) == 0 {
+      if ru_alias(fallback,real,q.platform) { return true; }
+      continue;
+    }
+    for j in 0..len(other.home_files) {
+      let file: String = join(v.win,other.home,vec_get::<String>(other.home_files,j));
+      if ru_alias(file,real,q.platform) { return true; }
+    }
+    if other.name == "claude" {
+      let agents: String = join(v.win,other.home,"AGENTS.md");
+      if ru_alias(agents,real,q.platform) || ru_alias(fallback,real,q.platform) { return true; }
+    }
+    for j in 0..len(other.home_folders) {
+      let dir: String = join(v.win,other.home,vec_get::<String>(other.home_folders,j));
+      let items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+      for k in 0..len(items) {
+        let item: ref DirItem = vec_get::<DirItem>(items,k);
+        let file: String = join(v.win,dir,item.name);
+        if ru_alias(file,real,q.platform) { return true; }
+      }
+    }
+  }
+  return false;
+}
+
+pub struct RuGlobal { engine: String, home: String, custom: bool, path: String, keep: String }
+pub struct RuChecked {
+  key: String, code: i64, call: String, at: String, found: bool, real: String,
+  version: String, marked: bool, body: String, shared: bool, replacement: String
+}
+
+fn ru_user_target(v: RuleView, flag: Stop, q: RuPaths, spec: CwEngine, ask: RuGlobal) -> bool ! fs, alloc {
+  let link: String = ru_lookup(q.links,ask.engine);
+  let home: String = ru_home(spec,ask.custom,ask.home);
+  let global: String = ru_global_path(v,spec,home);
+  if (len(link) > 0 && string_eq(link,ask.path)) || string_eq(global,ask.path) { return true; }
+  let default_path: String = ru_default(v);
+  if ask.engine == "claude" && string_eq(ask.path,default_path) { return true; }
+  let targets: Vec<RuFile> = ru_detailed(v,flag,q,spec,true,home);
+  for i in 0..len(targets) {
+    let t: ref RuFile = vec_get::<RuFile>(targets,i);
+    if string_eq(t.path,ask.path) { return true; }
+    if ask.engine == "claude" {
+      let dir: String = w_parent(v.win,t.path);
+      let parent: String = w_parent(v.win,dir);
+      let one: String = join(v.win,dir,"AGENTS.md");
+      let two: String = join(v.win,parent,"AGENTS.md");
+      if string_eq(ask.path,one) || string_eq(ask.path,two) { return true; }
+    }
+  }
+  return false;
+}
+
+// Finish every asynchronous file check before the synchronous revision check.
+// The commit rechecks the exact content version under the Node real-path lock.
+pub fn ru_global(v: RuleView, flag: Stop, q: RuPaths, ask: RuGlobal) -> RuChecked ! fs, alloc {
+  let mut out: RuChecked = RuChecked { key: string_new(), code: 0, call: string_new(), at: string_new(),
+    found: false, real: string_new(), version: string_new(), marked: false, body: string_new(), shared: false, replacement: string_new() };
+  let project: bool = len(ask.keep) > 0 && ru_project(v,q,ask.path);
+  let mut user: bool = false;
+  for i in 0..len(q.engines) {
+    let spec: ref CwEngine = vec_get::<CwEngine>(q.engines,i);
+    if string_eq(spec.name,ask.engine) { user = ru_user_target(v,flag,q,spec,ask); break; }
+  }
+  if !project && !user { out.key = string_from("wireWork.rules.reqCommon"); return move out; }
+  let r: RrTarget = rr_target(v,flag,q.active,ask.path,q.platform,true);
+  if r.fatal {
+    out.code = r.problem.code;
+    out.call = string_from(r.problem.why.call);
+    out.at = string_from(r.problem.why.at);
+  } else if !rv_allowed(v,q.active,r.real) { out.key = string_from("wireWork.rules.reqCommonEngines"); }
+  else if len(r.problem.key) > 0 { out.key = string_from(r.problem.key); }
+  else if r.problem.code == 3 || r.problem.code == 5 || r.problem.code == 6 || (r.problem.code >= 10 && r.problem.code <= 18) {
+    out.code = r.problem.code;
+    out.at = string_from(r.problem.why.at);
+  }
+  else if project && !within_path(q.root,r.real,true,q.platform) { out.key = string_from("wireWork.rules.lockOutsideProject"); }
+  if out.code != 0 || len(out.key) > 0 { return move out; }
+  out.found = r.found;
+  out.real = string_from(r.real);
+  out.version = string_from(r.version);
+  if len(ask.keep) > 0 {
+    out.shared = (!project || user) && ru_shared(v,flag,q,ask.engine,ask.path,r.real);
+    let scan: RuleScan = rules_find(r.text);
+    out.marked = scan.code == 0 && scan.start_line >= 0;
+    if out.marked {
+      out.body = ru_key(scan.body);
+      if ask.keep == "rule" {
+        let removed: RuleRemoval = rules_remove(r.text);
+        out.replacement = string_from(removed.text);
+      }
+    }
+  }
+  return move out;
+}

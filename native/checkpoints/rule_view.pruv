@@ -4,7 +4,8 @@ pub struct RvPlace { path: String, root: String, shape: String, tool: String, su
 pub struct RvHome { id: String, root: String }
 pub struct RvConfig { home: String, win: bool, homes: Vec<RvHome>, places: Vec<RvPlace> }
 pub struct RuleView {
-  home: String, win: bool, roots: Vec<RvHome>, tools: Vec<RvPlace>, homes: Vec<String>, places: Vec<String>
+  home: String, win: bool, roots: Vec<RvHome>, tools: Vec<RvPlace>, homes: Vec<String>, places: Vec<String>,
+  copies: Vec<RuCopy>, oldest: i64
 }
 
 fn rv_key(path: str, root: bool) -> String ! alloc {
@@ -43,7 +44,7 @@ pub fn rv_open(take config: RvConfig) -> RuleView ! alloc {
   let roots: Vec<RvHome> = move config.homes;
   let tools: Vec<RvPlace> = move config.places;
   return RuleView { home: move home, win: config.win, roots: move roots, tools: move tools,
-    homes: move homes, places: move places };
+    homes: move homes, places: move places, copies: vec_new::<RuCopy>(), oldest: 0 };
 }
 
 fn rv_has(active: Vec<RvAccount>, id: str) -> bool {

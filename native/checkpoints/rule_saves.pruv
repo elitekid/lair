@@ -1,6 +1,7 @@
 // Writes use the same rule_io and rule_write operations as the editor. Keep the full
 // file identity in this call, including timestamps that would lose precision in JS.
 fn rr_saved(domain: str, path: str, real: str, conflict: bool, size: i64, version: str, text: str, shown: bool) -> String ! alloc {
+  if string_eq(domain,"common") { return string_from(if conflict { "conflict" } else { "saved" }); }
   let mut body: String = string_from("{");
   if !string_eq(domain,"rule") && len(version) > 0 { cm_val(inout body,"version",cm_quote(version)); }
   if string_eq(domain,"memory") || string_eq(domain,"forgot") { rr_paths(inout body,path,path,size); }

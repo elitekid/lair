@@ -1,74 +1,53 @@
-// Keep shared rules as rows in the shared memory table. Settings hold only the linked files, the save time and the revision.
+// The planner reads the same connection used by CommonMemoryTables.saveRules.
+// Only Node generates row ids. Numeric order entries refer to new rows by index.
 import { randomUUID } from 'node:crypto';
-import type { CommonMemory } from '../shared/common-memory-types';
-import type { CommonRuleBlock, RuleScope } from '../shared/rules-types';
-import { ENGINE_IDS } from '../shared/contracts';
-import type { CommonMemoryTables, RuleRow } from './common-memory-store';
-import type { AppSettings } from './store-types';
+import { realpathSync } from 'node:fs';
+import { ENGINE_IDS, type EngineId, type RuleScope, type CommonRulesView } from '../shared/contracts';
+import type { CommonMemoryTables } from './common-memory-store';
+import type { AppSettings, CommonRulesSetting } from './store-types';
+import { storeNative, type CommonRuleFacts, type CommonRulePaths, type MemoryNative, type RuleViewConfig } from './store-native';
+import { decode } from './store-native-settings-calls';
 
-/** id is the row the block came from. It stays in the backend and is removed from every view. */
-export type RuleBlock = CommonRuleBlock & { id?: string };
-type RulesSetting = Pick<AppSettings, 'commonRules'>;
-const PLACES: readonly RuleScope[] = ['user', 'workspace'];
+type Change = Parameters<CommonMemoryTables['saveRules']>[0];
+type PlannedChange = Omit<Change, 'order'> & { order: (string | number)[] };
+export interface RulePlan {
+  foreign?: string[]; key?: string; revision?: number; chars?: number; scope?: RuleScope; setting?: CommonRulesSetting; change?: PlannedChange;
+  file?: true; write?: true; kind?: 'create' | 'write'; replace?: boolean;
+  folder?: string; check?: true; off?: boolean; memory?: boolean; web?: boolean; run?: boolean; engine?: EngineId; account?: string;
+  parts?: { scope: RuleScope; index: number; projectId: string; text: string }[];
+  answer?: CommonRulesView | Record<string, unknown>; page?: string; restart?: boolean;
+}
 
-const blockOf = (row: CommonMemory): RuleBlock => ({ id: row.id, ...(row.projectId ? { projectId: row.projectId } : {}), ...(row.how === 'imported' ? { imported: true } : {}),
-  ...(row.source ? { sourceSessionId: row.source.sessionId } : {}), ...(row.title ? { title: row.title } : {}), text: row.text, engines: row.engines ?? [...ENGINE_IDS], enabled: row.enabled !== false });
-const contentOf = (block: CommonRuleBlock) => JSON.stringify([block.text, block.projectId, block.title, block.engines, block.enabled, Boolean(block.imported), block.sourceSessionId]);
-const columnsOf = (block: CommonRuleBlock) => ({ scope: block.projectId ? 'project' as const : 'global' as const, projectId: block.projectId, text: block.text, engines: block.engines,
-  enabled: block.enabled, title: block.title, how: block.imported ? 'imported' as const : 'manual' as const, sourceSessionId: block.sourceSessionId });
+// The filesystem bridge can't represent a resolved name with non-UTF-8 bytes.
+// Return Node's spelling to the planner for the same account and precedence checks.
+export function resolvedNames(paths: string[]) {
+  return [...new Set(paths)].map(id => {
+    try { return { id, root: realpathSync.native(id) }; }
+    catch { return { id, root: '' }; }
+  });
+}
 
-/** Settings with the stored rule rows as their blocks. Expired rows count in the revision, so a screen that still shows one cannot save it back. */
-export function settingsWithRules<T extends RulesSetting>(settings: T, tables: CommonMemoryTables): T {
-  const rows = tables.rules();
-  if (!rows.length) return settings;
-  const now = new Date().toISOString();
-  const commonRules = { ...settings.commonRules };
-  for (const place of PLACES) {
-    const all = rows.filter(row => row.place === place);
-    const live = all.filter(row => !row.expiresAt || row.expiresAt > now);
-    const setting = commonRules[place];
-    if (!setting && !all.length) continue;
-    commonRules[place] = { ...setting, updatedAt: setting?.updatedAt ?? all[0].updatedAt, revision: (setting?.revision ?? 0) + all.length - live.length, blocks: live.map(blockOf) };
+export function rulePlan(tables: CommonMemoryTables, config: RuleViewConfig, paths: CommonRulePaths, facts: CommonRuleFacts, input: unknown): RulePlan {
+  const raw = JSON.stringify(input, (_key, value) => typeof value === 'number' && !Number.isFinite(value) ? {} : value);
+  const api = storeNative<MemoryNative>();
+  let q = paths;
+  for (;;) {
+    const result = decode<RulePlan>(api.ruSavePlan(tables['db'], config, q, facts, raw));
+    if (!result.foreign) return result;
+    q = { ...q, foreign: [...q.foreign, ...resolvedNames(result.foreign)] };
   }
-  return { ...settings, commonRules };
 }
 
-/** Save one scope's rules in order. Match each block to its row first, then to equal content, then to what is left, so edits keep the row's history and end time. */
-export function saveRuleRows(tables: CommonMemoryTables, place: RuleScope, blocks: readonly RuleBlock[]): void {
-  const rows = tables.rules(Date.now()).filter(row => row.place === place);
-  const left = new Map(rows.map(row => [row.id, row]));
-  const picked: Array<CommonMemory | undefined> = blocks.map(() => undefined);
-  const claim = (match: (block: RuleBlock) => CommonMemory | undefined) => blocks.forEach((block, index) => {
-    if (picked[index]) return;
-    const row = match(block);
-    if (row && left.delete(row.id)) picked[index] = row;
-  });
-  claim(block => block.id ? left.get(block.id) : undefined);
-  claim(block => [...left.values()].find(row => contentOf(blockOf(row)) === contentOf(block)));
-  claim(block => block.id ? undefined : left.values().next().value);
-  const at = new Date().toISOString();
-  const adds: RuleRow[] = [];
-  const edits: Array<Omit<RuleRow, 'place' | 'at' | 'expiresAt'>> = [];
-  const order = blocks.map((block, index) => {
-    const row = picked[index];
-    if (row) {
-      if (contentOf(blockOf(row)) !== contentOf(block)) edits.push({ id: row.id, ...columnsOf(block) });
-      return row.id;
-    }
-    // A block split from an existing row keeps that row's end time.
-    const id = randomUUID();
-    adds.push({ id, place, at, ...columnsOf(block), expiresAt: rows.find(item => item.id === block.id)?.expiresAt });
-    return id;
-  });
-  tables.saveRules({ at, remove: [...left.keys()], edits, adds, order });
+export function saveRuleRows(tables: CommonMemoryTables, change: PlannedChange): void {
+  const adds = change.adds.map(row => ({ ...row, id: randomUUID() }));
+  const order = change.order.map(id => typeof id === 'number' ? adds[id]!.id : id);
+  tables.saveRules({ ...change, adds, order });
 }
 
-/** Move rules that older versions kept in settings into the memory table, keeping order, targets, on or off state and source. Runs again after a crash or an older backup. */
-export function adoptRules<T extends RulesSetting>(settings: T, tables: CommonMemoryTables): T {
-  const old = PLACES.flatMap(place => (settings.commonRules?.[place]?.blocks ?? []).map(block => ({ id: randomUUID(), place, at: settings.commonRules![place]!.updatedAt, ...columnsOf(block) })));
-  if (!old.length) return settings;
-  tables.saveRules({ at: new Date().toISOString(), remove: [], edits: [], adds: old, order: old.map(row => row.id), adopt: true });
-  const commonRules = { ...settings.commonRules };
-  for (const place of PLACES) if (commonRules[place]) commonRules[place] = { ...commonRules[place], blocks: [] };
-  return { ...settings, commonRules };
+export function adoptRules<T extends Pick<AppSettings, 'commonRules'>>(settings: T, tables: CommonMemoryTables): T {
+  const result = storeNative<MemoryNative>().ruAdopt(JSON.stringify(settings.commonRules ?? {}), new Date().toISOString(), ENGINE_IDS);
+  const plan = JSON.parse(result) as { change?: PlannedChange; settings?: AppSettings['commonRules'] };
+  if (!plan.change) return settings;
+  saveRuleRows(tables, plan.change);
+  return { ...settings, commonRules: plan.settings };
 }

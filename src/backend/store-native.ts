@@ -1,4 +1,3 @@
-import type { EngineId } from '../shared/contracts';
 import { checkpoints } from './checkpoint-native';
 
 /**
@@ -42,8 +41,6 @@ export interface RuleViewConfig {
   places: { path: string; root: string; shape: string; tool: string; suffix: readonly string[] }[];
 }
 export type RuleViewAccounts = { id: string; accounts: string[] }[];
-type ViewBlock = { text: string; engines: EngineId[] };
-export type RuleViewRow = ViewBlock & { visible: boolean; hidden: EngineId[]; pieces: string[]; imported: boolean; /** text is left empty when it equals the input. */ same: boolean };
 type Words = { text: string; via: string; scheduled: boolean; ai: boolean; message: boolean; delivery: boolean };
 export interface MemoryTurnFacts {
   found: boolean; temporary: boolean; off: boolean; continuation: boolean; recovery: boolean; automatic: boolean;
@@ -55,7 +52,6 @@ export interface MemoryFacts {
   item: number; short: number; scope: number; title: number; bytes: number;
   patterns: { keys: string; secret: string; rrn: string; card: string; email: string; phones: string };
 }
-export interface RuleSpot { index: number; real: string; file: boolean; size: number; stamp: string; foreign: boolean; blocked: boolean }
 export interface RulePage { offset: number; end: number; total: number; next: number; body: Uint16Array }
 export interface RuleRequestFacts {
   domain: 'rule' | 'project' | 'memory'; kind: string; session: string; turn: string; project: string;
@@ -76,18 +72,43 @@ export interface RuleReply extends RuleIssue {
   planVersion: string; planBusy: string; planDisplay: string; planQuoted: string; touched: boolean;
 }
 interface RuleStop { cancel(): void }
+export interface CommonRulePaths {
+  platform: number;
+  engines: {
+    name: string; walk: number; files: readonly string[]; first: boolean; fallback: readonly string[]; folders: readonly string[];
+    rootOnly: readonly string[]; hasLimit: boolean; limit: number; hasHome: boolean; home: string;
+    homeFiles: readonly string[]; homeFolders: readonly string[]; homeFirst: boolean;
+  }[];
+  active: RuleViewAccounts; homes: RuleViewConfig['homes']; links: RuleViewConfig['homes']; root: string; names: readonly string[];
+  foreign: RuleViewConfig['homes'];
+}
+export interface CommonRuleFacts {
+  mode: 'request' | 'text' | 'bump' | 'checked' | 'after'; filter: boolean; ai: boolean; closing: boolean;
+  storage: string; at: string; engines: readonly string[]; item: number; scope: number; short: number; title: number;
+  fileLimit: number; patterns: MemoryFacts['patterns']; turns: MemoryTurnFacts[];
+  engine: string; found: boolean; sessionEngine: string; account: string; busy: boolean;
+}
+interface RuleTextInput {
+  engine: string; account: string; folder: string; origin: string; workspace: string; home: string; custom: boolean;
+  worker: boolean; preview: boolean; ai: boolean; hasLinks: boolean; off: boolean;
+  parts: { scope: string; index: number; project: boolean; root: string; text: string }[];
+  base: string; memory: string; answer: string;
+}
+export interface CommonRuleChecked extends RuleIssue {
+  found: boolean; real: string; version: string; marked: boolean; body: string; shared: boolean; replacement: string;
+}
 export interface MemoryNative {
+  ruAdopt(settings: string, at: string, engines: readonly string[]): string;
+  ruSavePlan(db: SessionDb, config: RuleViewConfig, paths: CommonRulePaths, facts: CommonRuleFacts, raw: string): StoreResult;
+  ruText(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, input: RuleTextInput): Promise<string>;
+  ruDelivered(base: string, context: string, after: string[], head: string, offset: number, bytes: number, forms: Uint16Array, lengths: number[]): RulePage & { text: string; answer: string };
+  ruGlobal(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, input: { engine: string; home: string; custom: boolean; path: string; keep: string }): Promise<CommonRuleChecked>;
   PruvCancel: new () => RuleStop;
-  rrSpots(state: RuleViewState, flag: RuleStop, active: RuleViewAccounts, paths: string[]): Promise<RuleSpot[]>;
   rrPage(text: Uint16Array, head: string, offset: number, bytes: number, forms: Uint16Array, lengths: number[]): RulePage;
   rrRequest(state: RuleViewState, flag: RuleStop, facts: RuleRequestFacts, forms: Uint16Array, checked: string): Promise<RuleReply>;
   rrCommit(state: RuleViewState, flag: RuleStop, active: RuleViewAccounts, plan: RuleWritePlan, platform: number, uuid: string, text: string): Promise<RuleReply>;
   rvOpen(config: RuleViewConfig): RuleViewState;
   rvAllowed(state: RuleViewState, active: RuleViewAccounts, path: string): boolean;
-  rvPaths(state: RuleViewState, active: RuleViewAccounts, paths: string[]): boolean[];
-  rvText(state: RuleViewState, active: RuleViewAccounts, text: string): string | null | undefined;
-  rvScope(state: RuleViewState, active: RuleViewAccounts, filter: boolean, revision: number, blocks: (ViewBlock & { meta: string })[], targets: string[], paths: string[], split: number, legacy: boolean, expected: number):
-    { rows: RuleViewRow[]; revision: number; changed: boolean; allowed: boolean; first: number; picks: { index: number; part: number; keep: number }[] };
   cmRules(db: SessionDb, config: RuleViewConfig): boolean;
   cmRequest(db: SessionDb, active: RuleViewAccounts, facts: MemoryFacts, action: string): StoreResult;
 }

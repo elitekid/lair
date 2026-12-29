@@ -1,0 +1,168 @@
+// Validate the original wire action before consulting the database or touching files.
+pub struct RuFacts {
+  mode: String, filter: bool, ai: bool, closing: bool, storage: String, at: String, engines: Vec<String>,
+  item: i64, scope: i64, short: i64, title: i64, file_limit: i64, patterns: CmPatterns, turns: Vec<CmTurn>,
+  engine: String, found: bool, session_engine: String, account: String, busy: bool
+}
+struct RuAction {
+  kind: String, place: String, expected: i64, index: i64, engine: String, account: String,
+  blocks: Vec<RuBlock>, targets: Vec<String>, path: String, legacy: bool, source: String
+}
+
+fn ru_type(d: crate::json::JsonDocument, o: i64, key: str) -> i64 {
+  return sh_f(d.tape,cm_field(d,o,key),0);
+}
+fn ru_optional(d: crate::json::JsonDocument, o: i64, key: str, code: i64) -> bool ! alloc {
+  let id: i64 = cm_field(d,o,key);
+  return id < 0 || sh_basic(code,d.source,d.tape,id);
+}
+fn ru_marker(text: str) -> bool ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) {
+    if i+4 <= len(b) && text_at(b,i,"<!--") && text_at(b,skip_spaces(b,i+4),"lair:rules:start") { return true; }
+  }
+  return text.contains("<!-- lair:rules:end -->");
+}
+fn ru_known(ids: Vec<String>, engines: Vec<String>) -> bool {
+  for i in 0..len(ids) { if !wr_one_of(engines,vec_get::<String>(ids,i)) { return false; } }
+  return true;
+}
+
+fn ru_input(d: crate::json::JsonDocument, o: i64, f: RuFacts, inout a: RuAction) -> str ! alloc {
+  if ru_type(d,o,"text") != 4 || !ru_optional(d,o,"enabled",3) { return "wireWork.rules.reqCommon"; }
+  let mut b: RuBlock = ru_block(d,o,f.engines,false);
+  if ru_marker(b.text) { return "wireWork.rules.reqCommonMarker"; }
+  if !ru_optional(d,o,"engines",18) || !ru_known(b.engines,f.engines) { return "wireWork.rules.reqCommonEngines"; }
+  let title: ref str = b.title;
+  if !ru_optional(d,o,"title",2) || u16_len(str_bytes(title)) > f.title { return "wireWork.rules.reqCommon"; }
+  if cm_field(d,o,"projectId") >= 0 && !cm_id(b.project) { return "wireWork.rules.reqCommon"; }
+  let mut names: Vec<String> = vec_new::<String>();
+  for i in 0..len(f.engines) {
+    let name: ref str = vec_get::<String>(f.engines,i);
+    if wr_one_of(b.engines,name) { wr_push(inout names,string_from(name)); }
+  }
+  b.engines = move names;
+  let clean: String = wr_trim(b.title);
+  b.title = move clean;
+  if !cm_id(b.source) { b.source = string_new(); }
+  if a.legacy {
+    b.title = string_new();
+    b.project = string_new();
+    b.source = string_new();
+    b.imported = false;
+    b.enabled = true;
+  }
+  ru_push(inout a.blocks,move b);
+  return "";
+}
+
+fn ru_account(active: Vec<RvAccount>, engine: str, chosen: str, given: bool) -> String ! alloc {
+  for i in 0..len(active) {
+    let item: ref RvAccount = vec_get::<RvAccount>(active,i);
+    if !string_eq(item.id,engine) || len(item.accounts) == 0 { continue; }
+    if !given { return string_from(vec_get::<String>(item.accounts,0)); }
+    if wr_one_of(item.accounts,chosen) { return string_from(chosen); }
+  }
+  return string_new();
+}
+
+fn ru_read_action(d: crate::json::JsonDocument, o: i64, f: RuFacts, q: RuPaths, inout a: RuAction) -> str ! alloc {
+  if cm_field(d,o,"engine") >= 0 {
+    let engine: String = cm_str(d,o,"engine");
+    let session: String = cm_str(d,o,"sessionId");
+    let chat: i64 = cm_field(d,o,"newChat");
+    if !wr_one_of(f.engines,engine) || (cm_field(d,o,"sessionId") >= 0 && !cm_id(session)) { return "wireWork.rules.reqCommon"; }
+    if chat >= 0 && (len(session) > 0 || sh_f(d.tape,chat,0) != 6 ||
+      !ru_optional(d,chat,"projectPath",2) || !ru_optional(d,chat,"projectId",2) || !ru_optional(d,chat,"model",2) ||
+      !ru_optional(d,chat,"account",2) || !ru_optional(d,chat,"temporary",3) || !ru_optional(d,chat,"memoryOff",3) ||
+      !ru_optional(d,chat,"webOff",3)) { return "wireWork.rules.reqCommon"; }
+    if !f.filter { return ""; }
+    if len(session) > 0 && !f.found { return "wireWork.rules.reqCommon"; }
+    let same: bool = f.found && string_eq(f.session_engine,engine);
+    let selected: String = if same { string_from(f.account) } else { cm_str(d,chat,"account") };
+    a.account = ru_account(q.active,engine,selected,same || cm_field(d,chat,"account") >= 0);
+    if len(a.account) == 0 { return "wireWork.rules.reqCommonEngines"; }
+    a.engine = move engine;
+    a.kind = string_from("preview");
+  } else if cm_true(d,o,"forAi") {
+    let index: i64 = cm_field(d,o,"blockIndex");
+    if sh_f(d.tape,index,0) > 0 {
+      a.index = cm_int(d,index);
+      if a.index < 0 { return "wireWork.rules.reqCommon"; }
+    }
+    a.expected = cm_int(d,cm_field(d,o,"revision"));
+  } else { a.place = string_new(); }
+  return "";
+}
+
+fn ru_file_action(v: RuleView, d: crate::json::JsonDocument, file: i64, link: i64, f: RuFacts, q: RuPaths, inout a: RuAction) -> str ! alloc {
+  if w_truth(d.source,d.tape,file) {
+    let keep: String = cm_str(d,file,"keep");
+    let keeping: bool = w_truth(d.source,d.tape,cm_field(d,file,"keep"));
+    let engine: String = cm_str(d,file,"engine");
+    let version: String = cm_str(d,file,"version");
+    let hash: ref str = version;
+    if (a.place != "user" && !keeping) || !ru_optional(d,file,"account",2) || !wr_one_of(f.engines,engine) ||
+      ru_type(d,file,"path") != 4 || (ru_type(d,file,"version") != 0 && !sh_hex(str_bytes(hash),64)) { return "wireWork.rules.reqCommon"; }
+    if keeping {
+      let index: i64 = cm_field(d,file,"blockIndex");
+      if (keep != "rule" && keep != "file") || !sh_basic(6,d.source,d.tape,index) || len(version) == 0 { return "wireWork.rules.reqCommon"; }
+      a.index = cm_int(d,index);
+    } else {
+      let text: String = cm_str(d,file,"text");
+      let body: ref str = text;
+      if ru_type(d,file,"text") != 4 || u16_len(str_bytes(body)) > f.file_limit { return "wireWork.rules.reqCommon"; }
+    }
+    let account: String = cm_str(d,file,"account");
+    a.kind = string_from("file");
+    a.account = ru_account(q.active,engine,account,cm_field(d,file,"account") >= 0);
+    a.path = cm_str(d,file,"path");
+    a.engine = move engine;
+    if len(a.account) == 0 || !rv_allowed(v,q.active,a.path) { return "wireWork.rules.reqCommonEngines"; }
+    return "";
+  }
+  let targets: Vec<String> = cm_strings(d,cm_field(d,link,"engines"));
+  let path: String = cm_str(d,link,"path");
+  if a.place != "user" || ru_type(d,link,"engines") != 5 || len(targets) == 0 || !ru_known(targets,f.engines) ||
+    ru_type(d,link,"path") != 4 || (len(path) > 0 && (!w_absolute(v.win,path) || !cw_md(path))) { return "wireWork.rules.reqCommon"; }
+  a.kind = string_from("link");
+  a.targets = move targets;
+  a.path = move path;
+  return "";
+}
+
+fn ru_parse(v: RuleView, d: crate::json::JsonDocument, f: RuFacts, q: RuPaths, inout a: RuAction) -> str ! alloc {
+  let o: i64 = cm_field(d,0,"action");
+  a.place = cm_str(d,o,"scope");
+  a.kind = cm_str(d,o,"kind");
+  if cm_field(d,o,"scope") >= 0 && a.place != "user" && a.place != "workspace" { return "wireWork.rules.reqCommon"; }
+  if a.kind == "read" { return ru_read_action(d,o,f,q,inout a); }
+  if a.kind != "save" || len(a.place) == 0 { return "wireWork.rules.reqCommon"; }
+  let expected: i64 = cm_field(d,o,"expectedRevision");
+  if sh_f(d.tape,expected,0) != 0 {
+    a.expected = cm_int(d,expected);
+    if a.expected < 0 { return "wireWork.rules.revisionRequired"; }
+  }
+  let file: i64 = cm_field(d,o,"file");
+  let link: i64 = cm_field(d,o,"link");
+  let blocks: i64 = cm_field(d,o,"blocks");
+  let has_file: bool = w_truth(d.source,d.tape,file);
+  let has_link: bool = w_truth(d.source,d.tape,link);
+  if has_file || has_link {
+    if a.expected < 0 || blocks >= 0 || cm_field(d,o,"text") >= 0 || (has_file && has_link) { return "wireWork.rules.reqCommon"; }
+    return ru_file_action(v,d,file,link,f,q,inout a);
+  }
+  if f.ai { a.source = cm_str(d,cm_field(d,o,"aiSource"),"sessionId"); }
+  if blocks >= 0 {
+    if sh_f(d.tape,blocks,0) != 5 || cm_field(d,o,"text") >= 0 || cm_field(d,o,"engines") >= 0 || a.expected < 0 { return "wireWork.rules.reqCommon"; }
+    let ids: [i64] = cm_ids(d,blocks);
+    for i in 0..len(ids) {
+      let error: str = ru_input(d,ids[i],f,inout a);
+      if len(error) > 0 { return error; }
+    }
+    return "";
+  }
+  if ru_type(d,o,"engines") != 5 { return "wireWork.rules.reqCommonEngines"; }
+  a.legacy = true;
+  return ru_input(d,o,f,inout a);
+}
