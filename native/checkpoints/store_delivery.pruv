@@ -1,0 +1,486 @@
+// Only the engine channel and budget state are external facts. The decision table
+// covers open registration, early failure, a closed group with siblings, and expiry.
+const WD_RELEASE: i64 = 0;
+const WD_WAIT: i64 = 1;
+const WD_ARM: i64 = 2;
+const WD_QUEUE: i64 = 3;
+
+fn wd_batch(marked: bool, steering: bool, early: bool, live: bool, sibling: bool, expiry: bool) -> i64
+  ensures result == WD_RELEASE ==> !marked || (expiry && live)
+  ensures !marked || (expiry && live) ==> result == WD_RELEASE
+  ensures result == WD_WAIT ==> marked && !expiry && !steering && !early && live
+  ensures marked && !expiry && !steering && !early && live ==> result == WD_WAIT
+  ensures result == WD_ARM ==> marked && !expiry && !steering && !early && !live && sibling
+  ensures marked && !expiry && !steering && !early && !live && sibling ==> result == WD_ARM
+  ensures result == WD_QUEUE ==> marked && ((expiry && !live) || (!expiry && (steering || early || (!live && !sibling))))
+  ensures marked && ((expiry && !live) || (!expiry && (steering || early || (!live && !sibling)))) ==> result == WD_QUEUE
+{
+  if !marked || (expiry && live) {
+    return WD_RELEASE;
+  }
+  if expiry || steering || early {
+    return WD_QUEUE;
+  }
+  if live {
+    return WD_WAIT;
+  }
+  if sibling {
+    return WD_ARM;
+  }
+  return WD_QUEUE;
+}
+
+fn wd_marked(waiting: bool, canceled: bool, running: bool) -> bool
+  ensures result ==> waiting && !canceled && !running
+  ensures waiting && !canceled && !running ==> result
+  ensures running ==> !result
+{ return waiting && !canceled && !running; }
+
+fn wd_pending(running: bool, interrupted: bool, restart: bool, canceled: bool, delivered: bool, corrected: bool, sent: bool) -> bool
+  ensures result ==> !running && (!interrupted || restart) && !canceled && (!delivered || (corrected && !sent))
+  ensures !running && (!interrupted || restart) && !canceled && (!delivered || (corrected && !sent)) ==> result
+{ return !running && (!interrupted || restart) && !canceled && (!delivered || (corrected && !sent)); }
+
+fn wd_accept(pending: bool, queued: bool, flying: bool, duplicate: bool) -> bool
+  ensures result ==> pending && !queued && !flying && !duplicate
+  ensures pending && !queued && !flying && !duplicate ==> result
+  ensures queued || duplicate ==> !result
+{ return pending && !queued && !flying && !duplicate; }
+
+fn wd_live(status: str) -> bool
+  ensures result ==> string_eq(status,"running") || string_eq(status,"waiting-approval") || string_eq(status,"stopping")
+  ensures string_eq(status,"running") || string_eq(status,"waiting-approval") || string_eq(status,"stopping") ==> result
+{ return string_eq(status,"running") || string_eq(status,"waiting-approval") || string_eq(status,"stopping"); }
+
+fn wd_turn(turns: Vec<WdTurn>, id: str) -> i64 ensures -1 <= result && result < len(turns) {
+  for i in 0..len(turns) {
+    let turn: ref WdTurn = vec_get::<WdTurn>(turns,i);
+    if string_eq(turn.id,id) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+fn wd_target(rows: Vec<WdRow>, id: str) -> i64 ensures -1 <= result && result < len(rows) {
+  for i in 0..len(rows) {
+    let row: ref WdRow = vec_get::<WdRow>(rows,i);
+    if string_eq(row.id,id) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+fn wd_add_set(inout ids: HashSet<String>, id: str) -> () ! alloc {
+  if len(ids) < MAX_LEN {
+    let added: bool = set_insert::<String>(inout ids,string_from(id));
+  }
+}
+
+struct WdIndex { queued: HashSet<String>, flying: HashSet<String>, pending: HashSet<String> }
+
+fn wd_index(input: WdInput, target: i64, status: i64) -> WdIndex ! alloc {
+  let mut index: WdIndex = WdIndex { queued: set_new::<String>(), flying: set_new::<String>(), pending: set_new::<String>() };
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.children) {
+    let child: ref WdChild = vec_get::<WdChild>(input.children,i);
+    if set_contains::<String>(seen,child.id) {
+      continue;
+    }
+    wd_add_set(inout seen,child.id);
+    if !child.delivered && !child.dropped {
+      wd_add_set(inout index.pending,child.id);
+    }
+  }
+  for i in 0..len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+    if set_contains::<String>(seen,row.id) {
+      continue;
+    }
+    wd_add_set(inout seen,row.id);
+    let end: i64 = if i == target { status } else { wd_code(row.status) };
+    if wd_pending(end == WD_RUNNING,end == WD_INTERRUPTED,row.restart,row.canceled,row.delivered,row.corrected,row.correction_sent) {
+      wd_add_set(inout index.pending,row.id);
+    }
+  }
+  for i in 0..len(input.turns) {
+    let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
+    if !wd_live(turn.status) {
+      continue;
+    }
+    for j in 0..len(turn.steers) {
+      let steer: ref WdSteer = vec_get::<WdSteer>(turn.steers,j);
+      if string_eq(steer.status,"delivered") {
+        continue;
+      }
+      for k in 0..len(steer.ids) { wd_add_set(inout index.flying,vec_get::<String>(steer.ids,k)); }
+    }
+  }
+  for i in 0..len(input.queue) {
+    let entry: ref WdQueued = vec_get::<WdQueued>(input.queue,i);
+    for j in 0..len(entry.ids) { wd_add_set(inout index.queued,vec_get::<String>(entry.ids,j)); }
+  }
+  return index;
+}
+
+fn wd_budget(input: WdInput, row: WdRow) -> String ! alloc {
+  let i: i64 = wd_turn(input.turns,row.turn);
+  if i >= 0 {
+    let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
+    if string_eq(turn.budget_id,row.budget) {
+      return string_from(turn.budget);
+    }
+  }
+  let mut out: String = string_from("{");
+  let tmp5: String = wq_quote(input.session);
+  wd_pair(inout out,"sessionId",tmp5);
+  let tmp6: String = wq_quote(row.budget);
+  wd_pair(inout out,"budgetId",tmp6);
+  return sn_add(move out,"}");
+}
+
+fn wd_stamps(row: WdRow, index: i64, inout stamps: Vec<WdStamp>) -> () ! alloc {
+  let mut seen: HashSet<String> = set_new::<String>();
+  let write: bool = string_eq(row.mode,"write");
+  for j in 0..len(row.runs) {
+    let i: i64 = len(row.runs)-1-j;
+    let run: ref WdRun = vec_get::<WdRun>(row.runs,i);
+    if write {
+      if len(run.attempt) == 0 || set_contains::<String>(seen,run.attempt) {
+        continue;
+      }
+      wd_add_set(inout seen,run.attempt);
+    }
+    if !run.queued && len(stamps) < MAX_LEN { stamps = vec_push::<WdStamp>(move stamps,WdStamp { row: index, run: i }); }
+    if !write {
+      break;
+    }
+  }
+}
+
+fn wd_no_hold() -> WdHold ! alloc {
+  return WdHold { text: string_new(), i18n: string_new(), origin: string_new() };
+}
+
+fn wd_hold(h: WdHold, origin: str) -> WdHold ! alloc {
+  return WdHold { text: string_from(h.text), i18n: string_from(h.i18n), origin: string_from(origin) };
+}
+
+fn wd_held(h: WdHold) -> bool
+  ensures result ==> len(h.text) > 0 && !string_eq(h.text,"\"\"")
+  ensures len(h.text) > 0 && !string_eq(h.text,"\"\"") ==> result
+{ return len(h.text) > 0 && !string_eq(h.text,"\"\""); }
+
+fn wd_enqueue(input: WdInput, ids: Vec<String>, held: bool, hold: WdHold, announce: bool, inout index: WdIndex, inout out: WdChanges) -> () ! alloc {
+  let mut pending: Vec<String> = vec_new::<String>();
+  let mut chosen: HashSet<String> = set_new::<String>();
+  for i in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,i);
+    if wd_accept(set_contains::<String>(index.pending,id),set_contains::<String>(index.queued,id),
+      set_contains::<String>(index.flying,id),set_contains::<String>(chosen,id)) {
+      wr_push(inout pending,string_from(id));
+      wd_add_set(inout chosen,id);
+    }
+  }
+  if len(pending) == 0 || len(out.additions) >= len(input.fresh) {
+    return;
+  }
+  let id: ref str = vec_get::<String>(input.fresh,len(out.additions));
+  let mut budget: String = string_new();
+  for i in 0..len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+    if !set_contains::<String>(chosen,row.id) {
+      continue;
+    }
+    wd_stamps(row,i,inout out.stamps);
+    if len(budget) == 0 && len(row.budget) > 0 {
+      budget = wd_budget(input,row);
+    }
+  }
+  for i in 0..len(pending) { wd_add_set(inout index.queued,vec_get::<String>(pending,i)); }
+  let mut entry: String = string_from("{");
+  let tmp7: String = wq_quote(id);
+  wd_pair(inout entry,"id",tmp7);
+  wd_pair(inout entry,"text","\"\"");
+  let tmp8: String = wq_quote(input.at);
+  wd_pair(inout entry,"createdAt",tmp8);
+  if held {
+    wd_pair(inout entry,"state","\"held\"");
+  }
+  else { wd_pair(inout entry,"state","\"pending\""); }
+  let tmp9: String = wd_list(pending,len(pending),true);
+  wd_pair(inout entry,"delivery",tmp9);
+  wd_pair(inout entry,"budget",budget);
+  if wd_held(hold) {
+    wd_pair(inout entry,"heldReason",hold.text);
+    wd_pair(inout entry,"heldReasonI18n",hold.i18n);
+    if len(hold.origin) > 0 {
+      let tmp4: String = wq_quote(hold.origin);
+      wd_pair(inout entry,"heldFor",tmp4);
+    }
+  }
+  wr_push(inout out.additions,sn_add(move entry,"}"));
+  if held && announce {
+    wr_push(inout out.notify,string_from(id));
+  }
+}
+
+fn wd_hold_kind(budget: bool, ended: bool, recovery: bool) -> i64
+  ensures result == 1 ==> budget
+  ensures budget ==> result == 1
+  ensures result == 2 ==> !budget && ended && recovery
+  ensures !budget && ended && recovery ==> result == 2
+  ensures result == 3 ==> !budget && ended && !recovery
+  ensures !budget && ended && !recovery ==> result == 3
+  ensures result == 0 ==> !budget && !ended
+  ensures !budget && !ended ==> result == 0
+{
+  if budget {
+    return 1;
+  }
+  if !ended {
+    return 0;
+  }
+  if recovery {
+    return 2;
+  }
+  return 3;
+}
+
+fn wd_rule(input: WdInput, budget: WdHold, force_pending: bool) -> WdHold ! alloc {
+  if len(input.turns) == 0 {
+    return wd_hold(budget,"");
+  }
+  let last: ref WdTurn = vec_get::<WdTurn>(input.turns,len(input.turns)-1);
+  let ended: bool = !force_pending && !wd_live(last.status) && !string_eq(last.status,"completed") && !string_eq(last.status,"unknown");
+  let recovery: bool = string_eq(last.status,"failed") && string_eq(input.recovery,last.id);
+  let kind: i64 = wd_hold_kind(wd_held(budget),ended,recovery);
+  if kind == 1 {
+    return wd_hold(budget,"");
+  }
+  if kind == 2 {
+    if len(last.origin) > 0 {
+      return wd_hold(input.recovery_hold,last.origin);
+    }
+    return wd_hold(input.recovery_hold,last.id);
+  }
+  if kind == 3 {
+    return wd_hold(input.after,"");
+  }
+  return wd_no_hold();
+}
+
+fn wd_deadline(ended: i64, first: i64, wait: i64) -> i64
+  requires -9000000000000000 <= ended && ended <= 9000000000000000 && -9000000000000000 <= first && first <= 9000000000000000
+  requires 0 <= wait && wait <= 9000000000000000
+  ensures ended >= first ==> result == ended+wait
+  ensures ended < first ==> result == first+wait
+{
+  if ended >= first {
+    return ended+wait;
+  }
+  return first+wait;
+}
+
+fn wd_ms(v: i64) -> i64 ensures -9000000000000000 <= result && result <= 9000000000000000 {
+  if v < -9000000000000000 || v > 9000000000000000 {
+    return 0;
+  }
+  return v;
+}
+
+// An empty group releases a timer, an open group leaves it alone, and an unready
+// closed group arms it only once. Session timers are owned by the desktop.
+fn wd_group(input: WdInput, turn_id: str, target: i64, status: i64, all: bool, boot: bool, expiry: bool,
+  inout index: WdIndex, inout out: WdChanges) -> () ! alloc {
+  let mut marked: Vec<i64> = vec_new::<i64>();
+  let mut ids: Vec<String> = vec_new::<String>();
+  let mut early: bool = false;
+  let mut sibling: bool = false;
+  let mut first: i64 = 9000000000000000;
+  let mut budget: WdHold = wd_no_hold();
+  for i in 0..len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+    if !all && !string_eq(turn_id,row.turn) {
+      continue;
+    }
+    let end: i64 = if i == target { status } else { wd_code(row.status) };
+    if end == WD_RUNNING && !row.canceled {
+      sibling = true;
+    }
+    if !wd_marked(row.waiting || i == target,row.canceled,end == WD_RUNNING) {
+      continue;
+    }
+    wr_int(inout marked,i);
+    wr_push(inout ids,string_from(row.id));
+    if end == WD_FAILED || end == WD_TIMEOUT {
+      early = true;
+    }
+    let completed: i64 = if (i == target && !string_eq(input.kind,"settle")) || row.completed == 0 { input.now } else { row.completed };
+    if completed < first {
+      first = completed;
+    }
+    if !input.steering && !wd_held(budget) && wd_held(row.hold) {
+      budget = wd_hold(row.hold,"");
+    }
+  }
+  if !all {
+    let t: i64 = wd_turn(input.turns,turn_id);
+    let mut live: bool = false;
+    let mut ended: i64 = 0;
+    if t >= 0 {
+      let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,t);
+      live = wd_live(turn.status);
+      ended = turn.completed;
+    }
+    let action: i64 = wd_batch(len(marked) > 0,input.steering,early,live,sibling,expiry);
+    if action == WD_WAIT {
+      return;
+    }
+    let mut at: i64 = 0;
+    if action == WD_ARM && input.wait >= 0 && input.wait <= 9000000000000000 {
+      at = wd_deadline(wd_ms(ended),wd_ms(first),input.wait);
+    }
+    if !expiry && len(out.timers) < MAX_LEN {
+      out.timers = vec_push::<WdTimer>(move out.timers,WdTimer { turn: string_from(turn_id), at: at });
+    }
+    if action != WD_QUEUE {
+      return;
+    }
+  }
+  if len(marked) == 0 {
+    return;
+  }
+  for i in 0..len(marked) { wr_int(inout out.leaving,vec_get::<i64>(marked,i)); }
+  if boot {
+    wd_enqueue(input,ids,true,input.restored,false,inout index,inout out);
+    out.changed = true;
+    return;
+  }
+  for i in 0..len(ids) { wr_push(inout out.reset,string_from(vec_get::<String>(ids,i))); }
+  let hold: WdHold = wd_rule(input,budget,all);
+  let held: bool = wd_held(hold);
+  wd_enqueue(input,ids,held,hold,true,inout index,inout out);
+  if expiry || string_eq(input.kind,"ended") {
+    out.persist = true; out.changed = true;
+  }
+  if expiry && !held {
+    out.drain = true;
+  }
+}
+
+fn wd_leftover(input: WdInput, inout index: WdIndex, inout out: WdChanges) -> () ! alloc {
+  for i in 0..len(input.queue) {
+    let q: ref WdQueued = vec_get::<WdQueued>(input.queue,i);
+    if !string_eq(q.state,"pending") || q.text || q.files > 0 || len(q.ids) == 0 {
+      continue;
+    }
+    let mut rest: Vec<String> = vec_new::<String>();
+    let mut released: Vec<String> = vec_new::<String>();
+    for j in 0..len(q.ids) {
+      let id: ref str = vec_get::<String>(q.ids,j);
+      if wr_one_of(input.resumed,id) {
+        wr_push(inout released,string_from(id));
+      }
+      else { wr_push(inout rest,string_from(id)); }
+    }
+    let mut hold: WdHold = wd_no_hold();
+    for j in 0..len(input.rows) {
+      let row: ref WdRow = vec_get::<WdRow>(input.rows,j);
+      if !wr_one_of(rest,row.id) {
+        continue;
+      }
+      if row.apply_only {
+        hold = wd_hold(row.applied,"");
+      }
+      else { hold = wd_hold(row.hold,""); }
+      if wd_held(hold) {
+        break;
+      }
+    }
+    if !wd_held(hold) {
+      continue;
+    }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if len(released) == 0 {
+      wd_put(inout fields,"state","\"held\"");
+      wd_put(inout fields,"heldReason",hold.text);
+      wd_put(inout fields,"heldReasonI18n",hold.i18n);
+      wr_push(inout out.notify,string_from(q.id));
+    } else {
+      let tmp10: String = wd_list(released,len(released),true);
+      wd_put(inout fields,"delivery",tmp10);
+      // The split detaches rest from this entry. Other entries still exclude their IDs.
+      let mut kept: HashSet<String> = set_new::<String>();
+      for j in 0..len(input.queue) {
+        if j == i {
+          continue;
+        }
+        let other: ref WdQueued = vec_get::<WdQueued>(input.queue,j);
+        for k in 0..len(other.ids) { wd_add_set(inout kept,vec_get::<String>(other.ids,k)); }
+      }
+      for j in 0..len(released) { wd_add_set(inout kept,vec_get::<String>(released,j)); }
+      let prior: HashSet<String> = replace(inout index.queued,move kept);
+      wd_enqueue(input,rest,true,hold,true,inout index,inout out);
+      for j in 0..len(rest) {
+        let id: ref str = vec_get::<String>(rest,j);
+        if set_contains::<String>(prior,id) {
+          wd_add_set(inout index.queued,id);
+        }
+      }
+    }
+    if len(out.edits) < MAX_LEN { out.edits = vec_push::<WdEdit>(move out.edits,WdEdit { index: i, fields: move fields }); }
+    out.changed = true;
+    out.persist = true;
+  }
+}
+
+fn wd_batches(input: WdInput, target: i64, status: i64, interrupted: bool, inout out: WdChanges) -> () ! alloc {
+  let mut index: WdIndex = wd_index(input,target,status);
+  if string_eq(input.kind,"enqueue") || string_eq(input.kind,"news") {
+    if string_eq(input.kind,"news") {
+      wr_push(inout out.reset,string_from(input.id));
+    }
+    wd_enqueue(input,input.requested,string_eq(input.state,"held"),input.hold,false,inout index,inout out);
+  } else if string_eq(input.kind,"boot") {
+    wd_group(input,"",-1,0,true,true,false,inout index,inout out);
+  } else if string_eq(input.kind,"ended") {
+    wd_leftover(input,inout index,inout out);
+    let all: bool = !string_eq(input.state,"completed");
+    out.clear_timers = all;
+    wd_group(input,input.id,-1,0,all,false,false,inout index,inout out);
+  } else if string_eq(input.kind,"opened") {
+    let mut seen: HashSet<String> = set_new::<String>();
+    for i in 0..len(input.rows) {
+      let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+      if !wd_marked(row.waiting,row.canceled,string_eq(row.status,"running")) || set_contains::<String>(seen,row.turn) {
+        continue;
+      }
+      wd_add_set(inout seen,row.turn);
+      wd_group(input,row.turn,-1,0,false,false,false,inout index,inout out);
+      out.persist = true;
+      out.changed = true;
+    }
+  } else if string_eq(input.kind,"expire") {
+    wd_group(input,input.id,-1,0,false,false,true,inout index,inout out);
+  } else if target >= 0 && target < len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,target);
+    if string_eq(input.kind,"applied") || (string_eq(input.kind,"write") && input.recovered) {
+      let mut ids: Vec<String> = vec_new::<String>();
+      wr_push(inout ids,string_from(row.id));
+      if string_eq(input.kind,"applied") {
+        wr_push(inout out.reset,string_from(row.id));
+        let mut hold: WdHold = wd_no_hold();
+        if !input.steering {
+          hold = wd_hold(row.applied,"");
+        }
+        wd_enqueue(input,ids,wd_held(hold),hold,true,inout index,inout out);
+      } else if interrupted { wd_enqueue(input,ids,true,input.interrupted,false,inout index,inout out); }
+      else { wd_enqueue(input,ids,true,input.restored,false,inout index,inout out); }
+    } else if out.deliver || string_eq(input.kind,"settle") {
+      wr_int(inout out.waiting,target);
+      wd_group(input,row.turn,target,status,false,false,false,inout index,inout out);
+    }
+  }
+}

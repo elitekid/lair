@@ -1,3 +1,4 @@
+import { settlementNative, applySettlement, type Settlement, type SettlementInput } from './store-settlement';
 import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
@@ -315,6 +316,36 @@ export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input:
     JSON.stringify(input.requestSource) ?? '', new Date().toISOString()];
   const facts = [Number(input.preparing), Number(save), ATTACHMENTS_PER_REQUEST, input.kept];
   return commitSessions(db, ctx, rows, () => swNative().swQueueAct(db, command, facts, ...rows.sessionValues()));
+}
+
+/** Unlike queue edits, completed work remains live on a failed save. Retry with the
+ * same input and fresh turn data, publishing exactly once even if expansion fails. */
+export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session, input: SettlementInput): { changes: Settlement; error?: unknown } {
+  const rows = new SaveRows();
+  const native = settlementNative();
+  const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
+  let changes: Settlement | undefined;
+  let published = false;
+  let error: unknown;
+  try {
+    if (save) writeSession(db, ctx, session, false, undefined, rows);
+    commitSessions(db, ctx, rows, () => {
+      const result = native.swDelegationAct(db, input, save, ...rows.sessionValues());
+      changes = result.changes;
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
+        // Synchronous task-ingest callbacks must observe the same row as the database.
+        published = true;
+        applySettlement(session, changes, input);
+      }
+      return result.saved;
+    });
+  } catch (reason) {
+    // A pack or detail read can fail before the first native save attempt.
+    changes ??= native.wdAct(input);
+    if (!published) applySettlement(session, changes, input);
+    error = reason;
+  }
+  return { changes: changes!, error };
 }
 
 export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {

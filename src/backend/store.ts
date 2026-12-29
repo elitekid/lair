@@ -516,6 +516,10 @@ export class SessionStore {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);
   }
 
+  settleDelegation(session: Session, input: import('./store-settlement').SettlementInput) {
+    return saving.settleDelegation(this.db, this.state, session, input);
+  }
+
   queueAct(session: Session, facts: saving.QueueFacts) {
     return saving.queueAct(this.db, this.state, session, facts);
   }

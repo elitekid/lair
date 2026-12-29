@@ -1,8 +1,8 @@
 import {
-  appendDelegation, attachActivity, cancelReview, clearMainApply, discardPlaces, finishCommand, finishWorker, markApplied, markCorrection,
-  markLaunched, markRestartNotice, publishOperation, recordCommandExit, recordCommandOutput, recordFailure, recordHandoff, recordLaunch,
+  appendDelegation, cancelReview, clearMainApply, discardPlaces, markApplied, markCorrection,
+  markLaunched, markRestartNotice, publishOperation, recordHandoff, recordLaunch,
   recordMainApply, recordNoWriteApply, recordPriorUsage, recordProcessCheck, recordWorkerProcess, releasePlace, releaseUnknown,
-  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply, stampCommandEnd, undoDelegationStart,
+  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply, undoDelegationStart,
 } from './delegation-state';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
 import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireText } from '../shared/i18n/wire';
@@ -25,7 +25,8 @@ import { carryReport, workerTask } from './delegation/contract';
 import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
 import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
-import { autoMain, firstToolTracker, keepWorkerOutput, openRun, runForLaunch, settleRun } from './delegation/runs';
+import { autoMain, firstToolTracker, openRun, runForLaunch } from './delegation/runs';
+import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
@@ -180,8 +181,8 @@ import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
 import type { RecordScopeRequest, SessionTurnsWithRecords } from '../shared/turn-diff';
 import { FIRST_ATTEMPT } from '../shared/delegation-types';
-import { commandProcessState, markUnknown, readCommandResult, recordCommandEndError, recordOutputFileError, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey, type WriteRecovery } from './delegation-restore';
-import { removeSettledAnswer, sweepAnswers, writeAnswer } from './delegation/answer-file';
+import { commandProcessState, markUnknown, readCommandResult, recoverDelegationsAtBoot, resumeWriteReviews, restoreCommandEnd, type UnknownReasonKey, type WriteRecovery } from './delegation-restore';
+import { sweepAnswers, writeAnswer } from './delegation/answer-file';
 import { makeSlug, readMcpServers } from './mcp-registry';
 import { initEnginePaths } from './engine-paths';
 import { logLine, logTargetSwitch } from './app-log';
@@ -313,7 +314,7 @@ import { prepareAgyTerminal } from './agy-home';
 import { findGrokBinary } from './grok-engine';
 import { grokHomesFor, prepareGrokHome } from './grok-home';
 import { waitUntil } from './wait-until';
-import { OUTPUT_TAIL_CHARS, runCommand, type CommandOutcome, type CommandRun } from './command-run';
+import { runCommand, type CommandOutcome, type CommandRun } from './command-run';
 import { captureStartId } from './process-tree';
 import { configureShellScripts } from './shell-delegation-check';
 import { startCommandRequest, type CommandStartDeps } from './command-start';
@@ -564,7 +565,11 @@ export class SessionService {
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied), applyOnly: this.applyOnlyDelivery,
+  private readonly deliveryBatches = new DeliveryBatches({
+    session: id => this.sessions.get(id), closing: () => this.closing,
+    commit: (session, input) => this.store.settleDelegation(session, input),
+    saveFailed: (error, result) => this.delegationSaveFailed(error, result),
+    changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied), applyOnly: this.applyOnlyDelivery,
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -999,7 +1004,7 @@ export class SessionService {
       activity: this.delegationActivity,
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
-      settleDelivery: (session, id) => this.deliveryBatches.settle(session, id),
+      finish: (session, command) => this.deliveryBatches.finish(session, command),
       drain: session => this.drain(session),
       chargeForWrite: (sessionId, turnId, human, what) => this.budget.chargeForWrite(sessionId, turnId, human, what),
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
@@ -2619,9 +2624,15 @@ export class SessionService {
     return session && item?.write ? { session, item, write: item.write } : undefined;
   }
 
+  private delegationSaveFailed(error: unknown, result: boolean): void {
+    this.storage.set(error);
+    if (result) this.reportError(`위임 결과를 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(error) }));
+    else this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`);
+  }
+
   private saveSessionQuietly(session: Session, delegationId?: string): boolean {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
-    catch (error) { this.storage.set(error); this.reportError(`위임 기록을 저장하지 못했습니다. ${message(error)}`); return false; }
+    catch (error) { this.delegationSaveFailed(error, false); return false; }
     return true;
   }
 
@@ -2655,36 +2666,10 @@ export class SessionService {
     const session = this.sessions.get(sessionId);
     const running = session?.delegations?.find(candidate => candidate.id === id);
     if (!session || !running || running.status !== 'running') return;
-    const reason = entry?.command?.reason;
-    stampCommandEnd(running, new Date().toISOString());
-    // Classify shutdown stops as interrupted only with cleanup confirmation (reaped). Without termination evidence the outcome is unknown.
-    // If the supervisor disappeared after launch without a final report (phase 'unconfirmed'), record unknown without inferring failure or stop.
-    // Definite prelaunch failures (phase 'not-started') and legacy failures without phase remain failures.
-    const unconfirmed = outcome.phase === 'unconfirmed';
-    const item = finishCommand(running, unconfirmed ? 'unknown' : outcome.failure ? 'failed' : reason === 'closing' || this.closing ? (outcome.reaped ? 'interrupted' : 'unknown') : reason === 'timeout' ? 'timeout'
-      : reason === 'user' || reason === 'delete' ? 'stopped' : outcome.code === 0 ? 'completed' : 'failed');
-    // Record unknown with process unchecked until checkUnknownCommands runs below. Flag shutdown unknowns for one main notification after restart and skip delivery below.
-    if (item.status === 'unknown') {
-      const closingNow = reason === 'closing' || this.closing;
-      if (closingNow) markRestartNotice(item);
-      markUnknown(item, unconfirmed ? 'wireWork.unknown.noReport' : 'wireWork.unknown.notReaped', 'unchecked');
-    }
-    const resultFileError = outcome.resultFileError ? redactProviderKeys(outcome.resultFileError).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-    recordCommandExit(item, resultFileError, outcome);
-    const tail = outcome.tail.slice(-OUTPUT_TAIL_CHARS).replace(/^[\uDC00-\uDFFF]/, '');
-    recordCommandOutput(item, tail, outcome.truncated);
-    if (outcome.fileError) recordOutputFileError(item, outcome.fileError, outcome.fileErrorI18n);
-    recordCommandEndError(item, { failure: outcome.failure, failureI18n: outcome.failureI18n, failed: item.status === 'failed', code: outcome.code, signal: outcome.signal, reaped: outcome.reaped, folderHeld: true });
-    // Defer interrupted and unknown shutdown outcomes. Notify once on restart via restartNotice.
-    const deliver = item.status !== 'interrupted' && !(item.status === 'unknown' && item.restartNotice === true);
-    if (deliver) this.deliveryBatches.settle(session, id);
-    // Save failures leave delegation status, exit code, and result in memory for retrySave to persist with all sessions.
-    // If the app exits first, constructor recovery uses the supervisor result file at restart. Neither path reruns the command.
-    try { this.store.save(session, { delegationId: id }); }
-    catch (reason2) { this.storage.set(reason2); this.reportError(`위임 결과를 저장하지 못했어. ${message(reason2)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(reason2) })); }
+    const { deliver, unknown } = this.deliveryBatches.finish(session, commandEnd(id, entry?.command?.reason, outcome));
     this.changed();
     // For unknown outcomes promptly check and record supervisor and shell presence. Release claims if gone and retain them if alive or unverifiable.
-    if (item.status === 'unknown') void this.checkUnknownCommands();
+    if (unknown) void this.checkUnknownCommands();
     // Run main applies waiting for this command before starting the queue.
     if (deliver) this.mainApplies.settleAll();
     if (deliver) this.drain(session);
@@ -2890,36 +2875,14 @@ export class SessionService {
     const session = this.sessions.get(sessionId);
     const running = session?.delegations?.find(entry => entry.id === id);
     if (!session || !running || running.status !== 'running') { this.releaseWrite(id); return; }
-    const error = outcome.error;
-    const worker = outcome.result ?? (error as { partial?: Partial<WorkerResult> } | undefined)?.partial;
-    // Classify shutdown errors as interrupted only with confirmed worker process tree cleanup (treeReaped === true). Otherwise record unknown.
-    const treeReaped = worker?.treeReaped ?? (error as { treeReaped?: boolean | null } | undefined)?.treeReaped;
-    const item = finishWorker(running, outcome.result ? 'completed' : this.closing ? (treeReaped === true ? 'interrupted' : 'unknown')
-      : error instanceof WorkerTimeoutError ? 'timeout' : error instanceof Error && error.name === 'AbortError' ? 'stopped' : 'failed');
-    if (item.status === 'unknown') {
-      markRestartNotice(item);
-      markUnknown(item, 'wireWork.unknown.workerNotReaped', 'unchecked');
+    const command = workerEnd(id, outcome, activity, this.store.directory, this.languages.textLanguageOf(session));
+    const { deliver, unknown } = this.deliveryBatches.finish(session, command);
+    if (unknown) {
       const hold = this.writeHolds.get(id);
       if (hold) { const marked = { ...hold, unconfirmed: true as const }; this.writeHolds.set(id, marked); this.markStuckWaiters(marked); }
     } else this.releaseWrite(id);
-    // Evaluate the last run. Reclassifying empty results as failures leaves delivery unchanged. Only interrupted and unknown outcomes skip delivery.
-    const deliver = item.status !== 'interrupted' && item.status !== 'unknown';
-    settleRun(item, { reply: outcome.result?.reply, partialReply: worker?.partialReply, endedAt: item.completedAt!, language: this.languages.textLanguageOf(session), worker });
-    if (!outcome.result && (item.status === 'failed' || item.status === 'timeout')) {
-      recordFailure(item, message(error).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => wireOf(error));
-    }
-    keepWorkerOutput(item, worker, { completed: Boolean(outcome.result), error });
-    // Retain engine-reported tool runs even without result text. Archive details outside the header like result text.
-    attachActivity(item, activity);
-    if (deliver) this.deliveryBatches.settle(session, id);
-    // Leave the answer available for restart if the database save fails.
-    try {
-      this.store.save(session, { delegationId: id });
-      removeSettledAnswer(this.store.directory, id, item.runs?.at(-1)?.id, item.status);
-    }
-    catch (reason) { this.storage.set(reason); this.reportError(`위임 결과를 저장하지 못했어. ${message(reason)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(reason) })); }
     this.changed();
-    if (deliver && item.mode === 'check') this.mainApplies.settleAll();
+    if (deliver && running.mode === 'check') this.mainApplies.settleAll();
     // On save errors the queue holds the result. Resume after retrying the save to deliver once.
     if (deliver) this.drain(session);
     this.budget.delegationDone(sessionId, id);

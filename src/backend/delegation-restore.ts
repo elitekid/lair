@@ -1,18 +1,20 @@
+import { commandData, outputData, redactedWire, restoredAnswer } from './delegation/settlement';
+import { changeDelivery, encodedFields, settlementInput, settlementNative } from './store-settlement';
 // Restore delegation outcomes from result files, mark unknown outcomes and clear correction flags.
 import {
   clearCorrection, clearMainApply, interruptAttempt, interruptOperation, markRestartNotice, queueRestartNotice, recordCommandOutput,
-  recordConflicts, recordFailure, recordMainApply, recordOutputError, recordUnknown, reopenReview, restoreAttemptAnswer, restoreCommandResult,
+  applyDelegationFields, recordConflicts, recordMainApply, recordUnknown, reopenReview, restoreAttemptAnswer, restoreCommandResult,
   restoreCommandStatus, restoreWorkerResult, resumeAutoApply, stampUnknownEnd,
 } from './delegation-state';
 import { queueDelivery } from './delivery-queue';
-import { isWireText, wire, wireKo, wireLocal, type WireText } from '../shared/i18n/wire';
+import { isWireText, wire, wireKo, type WireText } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import type { Delegation, DelegationStatus, Session, DelegationApplyPreview } from '../shared/contracts';
 import type { InstructionLanguage } from '../shared/engine-text';
 import { FIRST_ATTEMPT } from '../shared/delegation-types';
 import { commandResultFile, OUTPUT_TAIL_CHARS, redactedCommandTail } from './command-run';
 import { redactProviderKeys } from './provider-accounts';
-import { endRunOnly, lastAttemptRun, settleRun } from './delegation/runs';
+import { endRunOnly, lastAttemptRun } from './delegation/runs';
 import { readAnswer, takesAnswer } from './delegation/answer-file';
 import { applicableCandidate, attemptLive } from './delegation-write';
 import { captureStartId } from './process-tree';
@@ -67,53 +69,6 @@ function readOutputTail(path: string, chars: number): string {
 /** Only newer supervisor results include tail (up to 20,000 final characters) and fileError. Accept fileErrorI18n only with original fileError text and a valid wire message. */
 export interface CommandResultFile { code: number | null; signal: string | null; reaped: boolean; truncated: boolean; finishedAt?: string; stopReason: 'stop' | 'disconnect' | null; tail?: string; fileError?: string; fileErrorI18n?: WireText }
 
-/** Redact registered keys in translation string arguments too, preserving metadata so English views never fall back to Korean. */
-function redactedWire(i18n: WireText): WireText {
-  if (!i18n.args) return i18n;
-  const args: Record<string, string | number> = {};
-  for (const [name, value] of Object.entries(i18n.args)) args[name] = typeof value === 'string' ? redactProviderKeys(value) : value;
-  return { key: i18n.key, args };
-}
-
-/** Store the first 1,000 characters of the output file error with optional translation metadata. Clear stale metadata when absent. */
-export function recordOutputFileError(item: Delegation, raw: string, i18n?: WireText): void {
-  const clean = redactProviderKeys(raw);
-  recordOutputError(item, clean.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''),
-    () => i18n && raw.length <= 1000 ? (clean === raw ? i18n : redactedWire(i18n)) : undefined);
-}
-
-/** Post-command error inputs. failed controls the exit sentence. folderHeld selects the longer live cleanup warning with folder restrictions or the short recovery version. */
-export interface CommandEndErrorInput { failure?: string; failureI18n?: WireText; failed: boolean; code: number | null; signal: string | null; reaped: boolean; folderHeld: boolean }
-
-/**
- * Record exit and cleanup errors in item.error (original) and item.errorI18n (complete bilingual messages). Change nothing if there is no message.
- * Keep the existing Korean item.error and preserve external failure text in both languages if failureI18n is absent.
- */
-export function recordCommandEndError(item: Delegation, input: CommandEndErrorInput): void {
-  const parts: Array<{ raw: string; ko: string; en: string }> = [];
-  const add = (raw: string, text: WireText) => parts.push({ raw, ko: wireLocal(text, raw, 'ko'), en: wireLocal(text, raw, 'en') });
-  const failureKey = input.failureI18n?.key;
-  if (input.failure) {
-    // Distinguish supervisor and shell startup errors by runner key. Keep internal diagnostics in the original and show only execution status in both languages.
-    if (failureKey?.startsWith('wireWork.command.supervisor')) add(input.failure, wire('wireWork.command.supervisorFailed'));
-    else if (input.failureI18n) add(input.failure, input.failureI18n);
-    else parts.push({ raw: input.failure, ko: input.failure, en: input.failure });
-  } else if (input.failed) {
-    if (input.code !== null) add(`종료 코드 ${input.code}.`, wire('wireWork.command.exitCode', { code: input.code }));
-    else if (input.signal !== null) add(`셸이 신호(${input.signal})로 끝났어.`, wire('wireWork.command.exitSignal', { signal: input.signal }));
-    else add('셸이 신호(알 수 없음)로 끝났어.', wire('wireWork.command.exitSignalUnknown'));
-  }
-  if (!input.reaped) {
-    if (input.folderHeld) add('이 명령이 남긴 프로세스를 모두 끝냈는지 확인하지 못했어. 프로세스가 끝난 것을 확인하기 전에는 이 폴더를 다른 대화가 쓰지 못해.', wire('wireWork.command.notReapedFolder'));
-    else add('이 명령이 남긴 프로세스를 모두 끝냈는지 확인하지 못했어.', wire('wireWork.command.notReaped'));
-  }
-  if (!parts.length) return;
-  recordFailure(item, redactProviderKeys(parts.map(part => part.raw).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => {
-    const args = { reason: redactProviderKeys(parts.map(part => part.ko).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), reasonEn: redactProviderKeys(parts.map(part => part.en).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') };
-    return wire('wireWork.command.errorCombined', args);
-  }, failureKey);
-}
-
 /** Return the supervisor result only if its structure, delegation ID and attempt match the record. Otherwise return undefined. */
 export function readCommandResult(item: Delegation): CommandResultFile | undefined {
   if (!item.outputFile) return undefined;
@@ -149,7 +104,7 @@ export function restoreCommandEnd(item: Delegation, now: string): DelegationStat
   const fileTail = result.tail === undefined && item.outputFile ? readOutputTail(item.outputFile, OUTPUT_TAIL_CHARS) : '';
   const tail = result.tail !== undefined ? result.tail : redactedCommandTail(fileTail, fileTail.length >= OUTPUT_TAIL_CHARS);
   recordCommandOutput(item, tail);
-  if (result.fileError) recordOutputFileError(item, result.fileError, result.fileErrorI18n);
+  if (result.fileError) applyDelegationFields(item, settlementNative().wdOutputError(encodedFields(outputData(result.fileError, result.fileErrorI18n))));
   if (result.stopReason === 'disconnect') {
     if (result.reaped) return restoreCommandStatus(item, 'interrupted');
     markUnknown(item, 'wireWork.unknown.notReaped', 'unchecked');
@@ -163,7 +118,8 @@ export function restoreCommandEnd(item: Delegation, now: string): DelegationStat
     return item.status;
   }
   restoreCommandStatus(item, result.stopReason === 'stop' ? (item.stopReason === 'timeout' ? 'timeout' : 'stopped') : result.code === 0 ? 'completed' : 'failed');
-  recordCommandEndError(item, { failed: item.status === 'failed', code: result.code, signal: result.signal, reaped: result.reaped, folderHeld: false });
+  const fields = encodedFields(commandData({ ...result, folderHeld: false }));
+  applyDelegationFields(item, settlementNative().wdCommandErrors(fields, item.status === 'failed', result.reaped));
   return item.status;
 }
 /**
@@ -179,19 +135,21 @@ export function markWorkerUnknown(item: Delegation, now: string): void {
   stampUnknownEnd(item, now);
 }
 
+export const restoredHold = { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '앱이 꺼진 사이 끝난 위임 결과를 복원해 멈춰 뒀어. 이어서 실행하면 메인이 알아.', i18n: wire('wireWork.held.restoredDelegation') };
+
 /** Restore and hold results completed while offline. Use the same message for pending batches held on restart by delivery-batch.ts holdWaitingAtBoot. */
 export function holdRestored(ids: string[], holdDelivery: (ids: string[], text: string, i18n: WireText) => void): void {
-  holdDelivery(ids, '앱이 꺼진 사이 끝난 위임 결과를 복원해 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.restoredDelegation'));
+  holdDelivery(ids, restoredHold.text, restoredHold.i18n);
 }
 
-function restoreWorkerAnswer(item: Delegation, directory: string, language: InstructionLanguage): boolean {
+function restoreWorkerAnswer(session: Session, item: Delegation, directory: string, language: InstructionLanguage): boolean {
   if (item.mode === 'command' || item.mode === 'write') return false;
   const key = item.runs?.at(-1)?.id;
   if (!key || !takesAnswer(item)) return false;
   const answer = readAnswer(directory, item.id, key);
   if (!answer) return false;
   restoreWorkerResult(item, answer);
-  settleRun(item, { reply: answer.reply, endedAt: answer.at, language, worker: answer });
+  changeDelivery(session, settlementInput(session, restoredAnswer(item, answer, language)));
   return true;
 }
 
@@ -206,7 +164,7 @@ export interface WriteRecovery {
 export function recoverDelegationsAtBoot(session: Session, now: string, directory: string, language: InstructionLanguage,
   holdDelivery: (ids: string[], text: string, i18n: WireText) => void): { touched: boolean; review: boolean; writes: WriteRecovery[] } {
   const writes: WriteRecovery[] = [];
-  const restored = (session.delegations ?? []).filter(item => restoreWorkerAnswer(item, directory, language));
+  const restored = (session.delegations ?? []).filter(item => restoreWorkerAnswer(session, item, directory, language));
   const stale = (session.delegations ?? []).filter(item => item.status === 'running' && item.mode !== 'write');
   for (const item of stale) {
     if (item.mode === 'command') restoreCommandEnd(item, now);

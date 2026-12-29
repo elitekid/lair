@@ -5,8 +5,8 @@
 // Preserve whether arrays are replaced or changed in place, and whether a field is empty, undefined or absent.
 // Other code may still hold earlier arrays or records. Property order matters for saved JSON and fingerprints.
 import type {
-  Delegation, DelegationActivity, DelegationActivitySummary, DelegationApplyOp, DelegationAttempt, DelegationHandoffEvent,
-  DelegationOutcome, DelegationPriorUsage, DelegationRun, DelegationStatus, DelegationWrite, DeliveryAttempt, RunEnd,
+  Delegation, DelegationApplyOp, DelegationAttempt, DelegationHandoffEvent,
+  DelegationPriorUsage, DelegationRun, DelegationStatus, DelegationWrite, DeliveryAttempt, RunEnd,
 } from '../shared/delegation-types';
 import type { EngineId } from '../shared/core-types';
 import type { WireText } from '../shared/i18n/wire';
@@ -74,18 +74,6 @@ export function markDelivered(item: Delegation, turnId: string): boolean {
   return false;
 }
 
-/** Stamp first queue time on the last run, preserving it on requeue. For writes, stamp each candidate's last run. Skip missing runs. */
-export function stampQueuedRun(item: Delegation, at: string): void {
-  if (item.mode === 'write') {
-    const lastOf = new Map<string, DelegationRun>();
-    for (const run of item.runs ?? []) if (run.attemptId) lastOf.set(run.attemptId, run);
-    for (const run of lastOf.values()) run.times.queuedAt ??= at;
-    return;
-  }
-  const lastRun = item.runs?.[item.runs.length - 1];
-  if (lastRun) lastRun.times.queuedAt ??= at;
-}
-
 /** Restore the original history object on dispatch rollback. */
 export function rollbackDelivery(item: Delegation, correction: boolean, prior: Delegation['delivery']): void {
   if (correction) delete item.correctionDeliveredTurnId; else delete item.deliveredTurnId;
@@ -99,14 +87,6 @@ export function recordDeliveryTurn(item: Delegation, turnId: string): void {
 
 export function cancelDelivery(item: Delegation): void {
   item.deliveryCanceled = true;
-}
-
-export function waitForBatch(item: Delegation): void {
-  item.deliveryWait = true;
-}
-
-export function leaveBatch(item: Delegation): void {
-  delete item.deliveryWait;
 }
 
 export function markCorrection(item: Delegation, at: string, resetDelivery: boolean): void {
@@ -128,13 +108,6 @@ export function queueRestartNotice(item: Delegation, notice: boolean): void {
 }
 
 // ---- Worker runs and results ----
-
-/** Save activity details and summary even on failure, timeout or stop without result text. Add nothing if there was no activity. */
-export function attachActivity(item: Delegation, taken: { activity: DelegationActivity[]; summary: DelegationActivitySummary }): void {
-  if (taken.summary.total <= 0) return;
-  item.activitySummary = taken.summary;
-  if (taken.activity.length) item.activity = taken.activity;
-}
 
 /** On quota or overload reassignment, replace engine, model, policy layer, effort, speed and account. Write candidates reassign independently. */
 export function retargetDelegation(item: Delegation, target: { engine: EngineId; model: string; policySource: PolicyLayer; effort?: string; speed?: string }, account: { id: string; name: string } | undefined): void {
@@ -185,50 +158,6 @@ export function recordRunEnd(run: DelegationRun, end: RunEnd, endedAt: string): 
   run.times.endedAt = endedAt;
 }
 
-export function recordRunReport(run: DelegationRun, end: RunEnd, parsed: Pick<DelegationRun, 'reportState' | 'report'>, contractMet: boolean, endedAt: string): void {
-  run.end = end;
-  run.reportState = parsed.reportState;
-  if (parsed.report) run.report = parsed.report;
-  run.contractMet = contractMet;
-  run.times.endedAt = endedAt;
-}
-
-export function recordResult(item: Delegation, reply: string): void {
-  item.result = reply.slice(0, 70_000).replace(/[\uD800-\uDBFF]$/, '');
-  if (reply.length > 70_000) item.resultTruncated = true;
-}
-
-/** Keep the run outcome even when a completed worker returned an empty answer. */
-export function recordRunResult(item: Delegation, outcome: DelegationOutcome | undefined, reply: string | undefined,
-  empty?: { message: () => string; i18n: () => WireText }): void {
-  if (outcome) item.outcome = outcome;
-  else delete item.outcome;
-  if (reply === undefined) return;
-  recordResult(item, reply);
-  if (empty) {
-    item.status = 'failed';
-    delete item.result;
-    item.error = empty.message();
-    item.errorI18n = empty.i18n();
-  }
-}
-
-export function retainWorkerOutput(item: Delegation, worker: WorkerOutput | undefined, partial: boolean, limit: number, input: { completed: boolean; error?: unknown }): void {
-  if (partial && worker?.partialReply?.trim()) {
-    item.partialResult = worker.partialReply.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
-  }
-  if (worker?.toolFailures?.length) item.toolFailures = worker.toolFailures.slice(0, 20);
-  if (worker?.usage !== undefined) item.usage = worker.usage;
-  if (worker?.models?.length) item.engineModels = worker.models;
-  if (worker?.costUsd !== undefined) item.costUsd = worker.costUsd;
-  const leftover = input.completed ? worker?.leftover : (input.error as { leftover?: string } | undefined)?.leftover;
-  if (leftover) item.leftover = leftover.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
-}
-
-export function recordEmptyFailure(item: Delegation, failure: { error: string; errorI18n: WireText }): void {
-  Object.assign(item, failure);
-}
-
 /** Copy the earlier entries before generating the new ID and timestamp. */
 export function recordHandoff(item: Delegation, event: () => DelegationHandoffEvent): void {
   item.handoffs = [...(item.handoffs ?? []), event()];
@@ -252,45 +181,15 @@ export function recordCommandStop(item: Delegation, reason: NonNullable<Delegati
   item.stopReason = reason;
 }
 
-/** Commands record completion before classification. Workers record it after assigning status. */
-export function stampCommandEnd(item: Delegation, at: string): void {
-  item.completedAt = at;
-}
-
-export function finishCommand(item: Delegation, status: DelegationStatus): Delegation {
-  item.status = status;
-  if (item.status === 'interrupted') { item.restartNotice = true; item.interruption = 'app-exit'; }
-  return item;
-}
-
-export function finishWorker(item: Delegation, status: DelegationStatus): Delegation {
-  item.status = status;
-  item.completedAt = new Date().toISOString();
-  if (item.status === 'interrupted') { item.restartNotice = true; item.interruption = 'app-exit'; }
-  return item;
-}
-
-export function recordCommandExit(item: Delegation, resultFileError: string | undefined, outcome: { failure?: string; code: number | null }): void {
-  if (resultFileError !== undefined) item.resultFileError = resultFileError;
-  if (!outcome.failure) item.exitCode = outcome.code;
-}
-
 export function recordCommandOutput(item: Delegation, tail: string, truncated = false): void {
   if (tail) item.result = tail;
   if (truncated) item.outputTruncated = true;
 }
 
-export function recordOutputError(item: Delegation, error: string, i18n: () => WireText | undefined): void {
-  item.outputFileError = error;
-  const text = i18n();
-  if (text) item.outputFileErrorI18n = text; else delete item.outputFileErrorI18n;
-}
-
-export function recordFailure(item: Delegation | DelegationAttempt, error: string, i18n: () => WireText | undefined, failureKey?: string): void {
+export function recordAttemptFailure(item: DelegationAttempt, error: string, i18n: () => WireText | undefined): void {
   item.error = error;
   const text = i18n();
   if (text) item.errorI18n = text; else delete item.errorI18n;
-  if (failureKey && item.errorI18n?.args) item.errorI18n.args.failureKey = failureKey;
 }
 
 export function recordUnknown(item: Delegation, text: WireText, reason: () => string, processState?: Delegation['unknownProcess']): void {
@@ -438,7 +337,7 @@ export function settleAttempt(target: DelegationAttempt, got: { status: Delegati
     if (!target.reapFailed) { delete target.pid; delete target.pidStartedAt; }
     delete target.resultUnknown;
   }
-  if (error) recordFailure(target, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
+  if (error) recordAttemptFailure(target, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
   if (afterId) target.afterCheckpoint = afterId;
   if (files) target.files = files; else delete target.files;
   if (filesError) { target.filesError = filesError; if (filesErrorI18n) target.filesErrorI18n = filesErrorI18n; else delete target.filesErrorI18n; } else { delete target.filesError; delete target.filesErrorI18n; }
@@ -447,12 +346,6 @@ export function settleAttempt(target: DelegationAttempt, got: { status: Delegati
 
 export function recordIgnoredFiles(target: DelegationAttempt, ignoredNew: string[] | undefined): void {
   if (ignoredNew) target.ignoredNew = ignoredNew; else delete target.ignoredNew;
-}
-
-export function finishWriteReview(item: Delegation, status: () => DelegationStatus): void {
-  item.applyReview = 'main';
-  item.status = status();
-  item.completedAt = new Date().toISOString();
 }
 
 /** Copy only the records and write objects about to expire, before saving. */
@@ -643,4 +536,41 @@ export function trimPreview(item: Delegation, waiting: boolean, previewChars: nu
   if (item.task.length > previewChars) item.task = item.task.slice(0, previewChars).replace(/[\uD800-\uDBFF]$/, '');
   // Include only the start of write delegation worker replies. Stored replies are already capped at 10,000 characters.
   for (const attempt of item.write?.attempts ?? []) if (attempt.reply && attempt.reply.length > 1000) attempt.reply = attempt.reply.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+type SettlementFields = { name: string; value: string }[];
+
+export function applyDelegationFields(target: object, fields: SettlementFields, originals?: Record<string, unknown>, encoded?: SettlementFields): void {
+  const record = target as Record<string, unknown>;
+  for (const { name, value } of fields) {
+    if (!value) { delete record[name]; continue; }
+    const key = name === 'activitySummary' ? 'summary' : name;
+    const original = originals?.[key];
+    if (name === 'toolFailures' && Array.isArray(original)) {
+      record[name] = original.slice(0, JSON.parse(value).length);
+    } else if (original && typeof original === 'object' && name !== 'rulesLoaded'
+      && encoded?.some(field => field.name === key && field.value === value)) {
+      record[name] = original;
+    } else record[name] = JSON.parse(value);
+  }
+}
+
+/** Preserve the registered object, runs array, individual runs and their time objects. */
+export function applySettlementRows(session: Holder, changes: {
+  target: number; fields: SettlementFields; run: SettlementFields; times: SettlementFields;
+  waiting: number[]; leaving: number[]; stamps: { row: number; run: number }[];
+}, at: string, originals?: Record<string, unknown>, encoded?: SettlementFields): void {
+  const rows = session.delegations ?? [];
+  if (changes.target >= 0) {
+    const item = rows[changes.target];
+    applyDelegationFields(item, changes.fields, originals, encoded);
+    const last = item.runs?.at(-1);
+    if (last) {
+      applyDelegationFields(last, changes.run, originals, encoded);
+      applyDelegationFields(last.times, changes.times);
+    }
+  }
+  for (const index of changes.waiting) rows[index].deliveryWait = true;
+  for (const index of changes.leaving) delete rows[index].deliveryWait;
+  for (const { row, run } of changes.stamps) rows[row].runs![run].times.queuedAt = at;
 }

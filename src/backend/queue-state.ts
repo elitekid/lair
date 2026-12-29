@@ -240,3 +240,17 @@ export function setBudget(item: QueuedRequest, ref: BudgetRef): void {
 export function setDelivery(item: QueuedRequest, ids: string[]): void {
   item.delivery = ids;
 }
+
+/** Holds edit existing entries. New deliveries replace the array and retain earlier objects. */
+export function applyDeliveryChanges(session: Holder, changes: {
+  edits: { index: number; fields: { name: string; value: string }[] }[]; additions: string[];
+}): void {
+  for (const { index, fields } of changes.edits) {
+    const entry = session.queue![index] as unknown as Record<string, unknown>;
+    for (const { name, value } of fields) {
+      if (value) entry[name] = JSON.parse(value);
+      else delete entry[name];
+    }
+  }
+  if (changes.additions.length) session.queue = [...(session.queue ?? []), ...changes.additions.map(value => JSON.parse(value))];
+}

@@ -1,0 +1,540 @@
+// Status codes are internal. Only the original wire spellings reach stored records.
+const WD_RUNNING: i64 = 0;
+const WD_COMPLETED: i64 = 1;
+const WD_FAILED: i64 = 2;
+const WD_TIMEOUT: i64 = 3;
+const WD_STOPPED: i64 = 4;
+const WD_INTERRUPTED: i64 = 5;
+const WD_UNKNOWN: i64 = 6;
+
+fn wd_code(status: str) -> i64
+  ensures result == WD_COMPLETED ==> string_eq(status,"completed")
+  ensures string_eq(status,"completed") ==> result == WD_COMPLETED
+  ensures result == WD_FAILED ==> string_eq(status,"failed")
+  ensures string_eq(status,"failed") ==> result == WD_FAILED
+  ensures result == WD_TIMEOUT ==> string_eq(status,"timeout")
+  ensures string_eq(status,"timeout") ==> result == WD_TIMEOUT
+  ensures result == WD_STOPPED ==> string_eq(status,"stopped")
+  ensures string_eq(status,"stopped") ==> result == WD_STOPPED
+  ensures result == WD_INTERRUPTED ==> string_eq(status,"interrupted")
+  ensures string_eq(status,"interrupted") ==> result == WD_INTERRUPTED
+  ensures result == WD_UNKNOWN ==> string_eq(status,"unknown")
+  ensures string_eq(status,"unknown") ==> result == WD_UNKNOWN
+{
+  if string_eq(status,"completed") {
+    return WD_COMPLETED;
+  }
+  if string_eq(status,"failed") {
+    return WD_FAILED;
+  }
+  if string_eq(status,"timeout") {
+    return WD_TIMEOUT;
+  }
+  if string_eq(status,"stopped") {
+    return WD_STOPPED;
+  }
+  if string_eq(status,"interrupted") {
+    return WD_INTERRUPTED;
+  }
+  if string_eq(status,"unknown") {
+    return WD_UNKNOWN;
+  }
+  return WD_RUNNING;
+}
+
+fn wd_status(code: i64) -> str {
+  if code == WD_COMPLETED {
+    return "completed";
+  }
+  if code == WD_FAILED {
+    return "failed";
+  }
+  if code == WD_TIMEOUT {
+    return "timeout";
+  }
+  if code == WD_STOPPED {
+    return "stopped";
+  }
+  if code == WD_INTERRUPTED {
+    return "interrupted";
+  }
+  if code == WD_UNKNOWN {
+    return "unknown";
+  }
+  return "running";
+}
+
+pub fn wd_run_end(status: str) -> String ! alloc
+  ensures string_eq(result,"ok") ==> string_eq(status,"completed")
+  ensures string_eq(status,"completed") ==> string_eq(result,"ok")
+  ensures string_eq(result,"unknown") ==> string_eq(status,"running") || string_eq(status,"unknown")
+  ensures string_eq(status,"running") || string_eq(status,"unknown") ==> string_eq(result,"unknown")
+  ensures string_eq(result,"failed") ==> string_eq(status,"failed")
+  ensures string_eq(status,"failed") ==> string_eq(result,"failed")
+  ensures string_eq(result,"timeout") ==> string_eq(status,"timeout")
+  ensures string_eq(status,"timeout") ==> string_eq(result,"timeout")
+  ensures string_eq(result,"stopped") ==> string_eq(status,"stopped")
+  ensures string_eq(status,"stopped") ==> string_eq(result,"stopped")
+  ensures string_eq(result,"interrupted") ==> string_eq(status,"interrupted")
+  ensures string_eq(status,"interrupted") ==> string_eq(result,"interrupted")
+{
+  if string_eq(status,"completed") {
+    return string_from("ok");
+  }
+  if string_eq(status,"running") {
+    return string_from("unknown");
+  }
+  if string_eq(status,"unknown") {
+    return string_from("unknown");
+  }
+  if string_eq(status,"failed") {
+    return string_from("failed");
+  }
+  if string_eq(status,"timeout") {
+    return string_from("timeout");
+  }
+  if string_eq(status,"stopped") {
+    return string_from("stopped");
+  }
+  if string_eq(status,"interrupted") {
+    return string_from("interrupted");
+  }
+  return string_new();
+}
+
+fn wd_worker_status(success: bool, closing: bool, reaped: bool, timeout: bool, abort: bool) -> i64
+  ensures result == WD_COMPLETED ==> success
+  ensures success ==> result == WD_COMPLETED
+  ensures result == WD_INTERRUPTED ==> !success && closing && reaped
+  ensures !success && closing && reaped ==> result == WD_INTERRUPTED
+  ensures result == WD_UNKNOWN ==> !success && closing && !reaped
+  ensures !success && closing && !reaped ==> result == WD_UNKNOWN
+  ensures result == WD_TIMEOUT ==> !success && !closing && timeout
+  ensures !success && !closing && timeout ==> result == WD_TIMEOUT
+  ensures result == WD_STOPPED ==> !success && !closing && !timeout && abort
+  ensures !success && !closing && !timeout && abort ==> result == WD_STOPPED
+  ensures result == WD_FAILED ==> !success && !closing && !timeout && !abort
+  ensures !success && !closing && !timeout && !abort ==> result == WD_FAILED
+{
+  if success {
+    return WD_COMPLETED;
+  }
+  if closing {
+    if reaped {
+      return WD_INTERRUPTED;
+    }
+    return WD_UNKNOWN;
+  }
+  if timeout {
+    return WD_TIMEOUT;
+  }
+  if abort {
+    return WD_STOPPED;
+  }
+  return WD_FAILED;
+}
+
+fn wd_command_status(unconfirmed: bool, failure: bool, closing: bool, reaped: bool, timeout: bool, stopped: bool, zero: bool) -> i64
+  ensures result == WD_UNKNOWN ==> unconfirmed || (!failure && closing && !reaped)
+  ensures unconfirmed || (!failure && closing && !reaped) ==> result == WD_UNKNOWN
+  ensures result == WD_FAILED ==> !unconfirmed && (failure || (!closing && !timeout && !stopped && !zero))
+  ensures !unconfirmed && (failure || (!closing && !timeout && !stopped && !zero)) ==> result == WD_FAILED
+  ensures result == WD_INTERRUPTED ==> !unconfirmed && !failure && closing && reaped
+  ensures !unconfirmed && !failure && closing && reaped ==> result == WD_INTERRUPTED
+  ensures result == WD_TIMEOUT ==> !unconfirmed && !failure && !closing && timeout
+  ensures !unconfirmed && !failure && !closing && timeout ==> result == WD_TIMEOUT
+  ensures result == WD_STOPPED ==> !unconfirmed && !failure && !closing && !timeout && stopped
+  ensures !unconfirmed && !failure && !closing && !timeout && stopped ==> result == WD_STOPPED
+  ensures result == WD_COMPLETED ==> !unconfirmed && !failure && !closing && !timeout && !stopped && zero
+  ensures !unconfirmed && !failure && !closing && !timeout && !stopped && zero ==> result == WD_COMPLETED
+{
+  if unconfirmed {
+    return WD_UNKNOWN;
+  }
+  if failure {
+    return WD_FAILED;
+  }
+  if closing {
+    if reaped {
+      return WD_INTERRUPTED;
+    }
+    return WD_UNKNOWN;
+  }
+  if timeout {
+    return WD_TIMEOUT;
+  }
+  if stopped {
+    return WD_STOPPED;
+  }
+  if zero {
+    return WD_COMPLETED;
+  }
+  return WD_FAILED;
+}
+
+fn wd_write_status(completed: bool, failed: bool, timeout: bool, stopped: bool, uniform: i64, recovered: bool) -> i64
+  requires uniform == WD_RUNNING || uniform == WD_UNKNOWN || uniform == WD_INTERRUPTED
+  ensures result == WD_COMPLETED ==> completed
+  ensures completed ==> result == WD_COMPLETED
+  ensures result == WD_FAILED ==> !completed && (failed || (!timeout && !stopped && uniform == WD_INTERRUPTED && recovered))
+  ensures !completed && (failed || (!timeout && !stopped && uniform == WD_INTERRUPTED && recovered)) ==> result == WD_FAILED
+  ensures result == WD_TIMEOUT ==> !completed && !failed && timeout
+  ensures !completed && !failed && timeout ==> result == WD_TIMEOUT
+  ensures result == WD_STOPPED ==> !completed && !failed && !timeout && stopped
+  ensures !completed && !failed && !timeout && stopped ==> result == WD_STOPPED
+  ensures result == WD_INTERRUPTED ==> !completed && !failed && !timeout && !stopped && uniform == WD_INTERRUPTED && !recovered
+  ensures !completed && !failed && !timeout && !stopped && uniform == WD_INTERRUPTED && !recovered ==> result == WD_INTERRUPTED
+  ensures result == WD_UNKNOWN ==> !completed && !failed && !timeout && !stopped && uniform == WD_UNKNOWN
+  ensures !completed && !failed && !timeout && !stopped && uniform == WD_UNKNOWN ==> result == WD_UNKNOWN
+  ensures result == WD_RUNNING ==> !completed && !failed && !timeout && !stopped && uniform == WD_RUNNING
+  ensures !completed && !failed && !timeout && !stopped && uniform == WD_RUNNING ==> result == WD_RUNNING
+{
+  if completed {
+    return WD_COMPLETED;
+  }
+  if failed {
+    return WD_FAILED;
+  }
+  if timeout {
+    return WD_TIMEOUT;
+  }
+  if stopped {
+    return WD_STOPPED;
+  }
+  if uniform == WD_INTERRUPTED && recovered {
+    return WD_FAILED;
+  }
+  return uniform;
+}
+
+struct WdSummary { status: i64, interrupted: bool, first_error: i64 }
+
+fn wd_attempt_status(attempts: Vec<WdAttempt>, recovered: bool) -> WdSummary
+  ensures -1 <= result.first_error && result.first_error < len(attempts)
+  ensures result.interrupted ==> (exists k in 0..len(attempts): string_eq(attempts[k].status,"interrupted"))
+  ensures (exists k in 0..len(attempts): string_eq(attempts[k].status,"interrupted")) ==> result.interrupted
+{
+  let mut first_error: i64 = -1;
+  let mut interrupted: bool = false;
+  let mut completed: bool = false;
+  let mut failed: bool = false;
+  let mut timeout: bool = false;
+  let mut stopped: bool = false;
+  let mut unknown: bool = len(attempts) > 0;
+  let mut running: bool = len(attempts) > 0;
+  for i in 0..len(attempts)
+    invariant -1 <= first_error && first_error < i
+    invariant interrupted ==> (exists k in 0..i: string_eq(attempts[k].status,"interrupted"))
+    invariant !interrupted ==> (forall k in 0..i: !string_eq(attempts[k].status,"interrupted"))
+  {
+    let a: ref WdAttempt = vec_get::<WdAttempt>(attempts,i);
+    let code: i64 = wd_code(a.status);
+    if first_error < 0 && wd_has(a.error) {
+      first_error = i;
+    }
+    if code == WD_INTERRUPTED {
+      interrupted = true;
+    }
+    if code == WD_COMPLETED {
+      completed = true;
+    }
+    if code == WD_FAILED {
+      failed = true;
+    }
+    if code == WD_TIMEOUT {
+      timeout = true;
+    }
+    if code == WD_STOPPED {
+      stopped = true;
+    }
+    if code != WD_UNKNOWN {
+      unknown = false;
+    }
+    if code != WD_RUNNING {
+      running = false;
+    }
+  }
+  let uniform: i64 = if unknown { WD_UNKNOWN } else if running { WD_RUNNING } else { WD_INTERRUPTED };
+  return WdSummary { status: wd_write_status(completed,failed,timeout,stopped,uniform,recovered),
+    interrupted: interrupted, first_error: first_error };
+}
+
+pub fn wd_aggregate(attempts: Vec<WdAttempt>, recovered: bool) -> String ! alloc {
+  let summary: WdSummary = wd_attempt_status(attempts,recovered);
+  let name: str = wd_status(summary.status);
+  return string_from(name);
+}
+
+fn wd_deliver(status: i64, restart: bool) -> bool
+  ensures result ==> status != WD_INTERRUPTED && (status != WD_UNKNOWN || !restart)
+  ensures status != WD_INTERRUPTED && (status != WD_UNKNOWN || !restart) ==> result
+{ return status != WD_INTERRUPTED && (status != WD_UNKNOWN || !restart); }
+
+fn wd_close(input: WdInput, status: i64, command: bool, restart: bool, missing: bool, inout out: WdChanges) -> () ! alloc {
+  let at: String = wq_quote(input.at);
+  if command {
+    wd_put(inout out.fields,"completedAt",at);
+  }
+  let status_name: str = wd_status(status);
+  let tmp11: String = wq_quote(status_name);
+  wd_put(inout out.fields,"status",tmp11);
+  if !command {
+    wd_put(inout out.fields,"completedAt",at);
+  }
+  if status == WD_INTERRUPTED || (status == WD_UNKNOWN && restart) {
+    wd_put(inout out.fields,"restartNotice","true");
+  }
+  if status == WD_INTERRUPTED {
+    wd_put(inout out.fields,"interruption","\"app-exit\"");
+  }
+  if status == WD_UNKNOWN {
+    let key: str = if missing { "missing" } else { "unknown" };
+    let wire: str = if missing { "missingWire" } else { "unknownWire" };
+    let got1: String = wd_get(input.data,key);
+    wd_put(inout out.fields,"unknownReason",got1);
+    let got2: String = wd_get(input.data,wire);
+    wd_put(inout out.fields,"unknownReasonI18n",got2);
+    wd_put(inout out.fields,"unknownProcess","\"unchecked\"");
+    out.unknown = true;
+  }
+}
+
+fn wd_failure(inout fields: Vec<WdField>, error: str, wire: str) -> () ! alloc {
+  let tmp12: String = wd_slice(error,4000,false);
+  wd_put(inout fields,"error",tmp12);
+  wd_put(inout fields,"errorI18n",wire);
+}
+
+pub fn wd_output_error(data: Vec<WdField>) -> Vec<WdField> ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let raw: String = wd_get(data,"fileError");
+  if len(raw) == 0 {
+    return move fields;
+  }
+  let tmp13: String = wd_slice(raw,1000,false);
+  wd_put(inout fields,"outputFileError",tmp13);
+  let got3: String = wd_get(data,"fileLength");
+  let got3_view1: ref str = got3;
+  let size: ShInt = sh_integer(str_bytes(got3_view1));
+  let got4: String = wd_get(data,"fileWire");
+  if size.ok && size.v <= 1000 {
+    wd_put(inout fields,"outputFileErrorI18n",got4);
+  }
+  else { wd_put(inout fields,"outputFileErrorI18n",""); }
+  return move fields;
+}
+
+fn wd_error_kind(failure: bool, supervisor: bool, failed: bool, code: bool, signal: bool) -> i64
+  ensures result == 1 ==> failure && supervisor
+  ensures failure && supervisor ==> result == 1
+  ensures result == 2 ==> failure && !supervisor
+  ensures failure && !supervisor ==> result == 2
+  ensures result == 3 ==> !failure && failed && code
+  ensures !failure && failed && code ==> result == 3
+  ensures result == 4 ==> !failure && failed && !code && signal
+  ensures !failure && failed && !code && signal ==> result == 4
+  ensures result == 5 ==> !failure && failed && !code && !signal
+  ensures !failure && failed && !code && !signal ==> result == 5
+  ensures result == 0 ==> !failure && !failed
+  ensures !failure && !failed ==> result == 0
+{
+  if failure { if supervisor { return 1; } return 2; }
+  if !failed {
+    return 0;
+  }
+  if code {
+    return 3;
+  }
+  if signal {
+    return 4;
+  }
+  return 5;
+}
+
+fn wd_variant(data: Vec<WdField>, prefix: str, language: str) -> String ! alloc {
+  let name: String = sn_add(string_from(prefix),language);
+  let got5: String = wd_get(data,name);
+  return wd_slice(got5,4000,false);
+}
+
+pub fn wd_command_errors(data: Vec<WdField>, failed: bool, reaped: bool) -> Vec<WdField> ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let key: String = wd_get(data,"failureKey");
+  let got7: String = wd_get(data,"code");
+  let got6: String = wd_get(data,"signal");
+  let key_view2: ref str = key;
+  let kind: i64 = wd_error_kind(wd_true(data,"failure"),starts(str_bytes(key_view2),1,len(key),"wireWork.command.supervisor"),failed,
+    !string_eq(got7,"null"),!string_eq(got6,"null"));
+  if kind == 0 && reaped {
+    return move fields;
+  }
+  let mut prefix: String = string_from("cleanup");
+  if kind == 1 {
+    prefix = string_from("supervisor");
+  }
+  else if kind == 2 {
+    prefix = string_from("failure");
+  }
+  else if kind == 3 {
+    prefix = string_from("exit");
+  }
+  else if kind == 4 {
+    prefix = string_from("signal");
+  }
+  else if kind == 5 {
+    prefix = string_from("unknownSignal");
+  }
+  if kind != 0 && !reaped {
+    wr_add(inout prefix,"Plus");
+  }
+  let mut args: String = string_from("{");
+  let tmp14: String = wd_variant(data,prefix,"ko");
+  wd_pair(inout args,"reason",tmp14);
+  let tmp15: String = wd_variant(data,prefix,"en");
+  wd_pair(inout args,"reasonEn",tmp15);
+  if wd_has(key) {
+    wd_pair(inout args,"failureKey",key);
+  }
+  let wire: String = sn_add(sn_add(string_from("{\"key\":\"wireWork.command.errorCombined\",\"args\":"),args),"}}");
+  let tmp16: String = wd_variant(data,prefix,"raw");
+  wd_put(inout fields,"error",tmp16);
+  wd_put(inout fields,"errorI18n",wire);
+  return move fields;
+}
+
+fn wd_command(input: WdInput, row: WdRow, inout out: WdChanges) -> i64 ! alloc {
+  let reason: String = wd_get(input.data,"reason");
+  let closing: bool = input.closing || string_eq(reason,"\"closing\"");
+  let got8: String = wd_get(input.data,"phase");
+  let missing: bool = string_eq(got8,"\"unconfirmed\"");
+  let failure: bool = wd_true(input.data,"failure");
+  let reaped: bool = wd_true(input.data,"reaped");
+  let code: String = wd_get(input.data,"code");
+  let status: i64 = wd_command_status(missing,failure,closing,reaped,string_eq(reason,"\"timeout\""),
+    string_eq(reason,"\"user\"") || string_eq(reason,"\"delete\""),string_eq(code,"0"));
+  wd_close(input,status,true,closing,missing,inout out);
+  let result_error: String = wd_get(input.data,"resultFileError");
+  if len(result_error) > 0 {
+    let tmp5: String = wd_slice(result_error,1000,false);
+    wd_put(inout out.fields,"resultFileError",tmp5);
+  }
+  if !failure {
+    wd_put(inout out.fields,"exitCode",code);
+  }
+  let got9: String = wd_get(input.data,"tail");
+  let tail: String = wd_slice(got9,input.limit,true);
+  if len(tail) > 2 {
+    wd_put(inout out.fields,"result",tail);
+  }
+  if wd_true(input.data,"truncated") {
+    wd_put(inout out.fields,"outputTruncated","true");
+  }
+  wd_extend(inout out.fields,wd_output_error(input.data));
+  wd_extend(inout out.fields,wd_command_errors(input.data,status == WD_FAILED,reaped));
+  out.deliver = wd_deliver(status,closing || row.restart);
+  return status;
+}
+
+fn wd_result(inout fields: Vec<WdField>, body: str) -> () ! alloc {
+  let mut cut: bool = false;
+  let text: String = wd_clip(body,70000,false,true,inout cut);
+  wd_put(inout fields,"result",text);
+  if cut {
+    wd_put(inout fields,"resultTruncated","true");
+  }
+}
+
+fn wd_write(input: WdInput, summary: WdSummary, inout out: WdChanges) -> () ! alloc {
+  let status: i64 = summary.status;
+  wd_put(inout out.fields,"applyReview","\"main\"");
+  let status_name: str = wd_status(status);
+  let tmp17: String = wq_quote(status_name);
+  wd_put(inout out.fields,"status",tmp17);
+  let tmp18: String = wq_quote(input.at);
+  wd_put(inout out.fields,"completedAt",tmp18);
+  let mut body: String = string_from("\"");
+  if input.recovered && summary.interrupted {
+    let got10: String = wd_get(input.data,"headline");
+    wr_add(inout body,wd_inner(got10));
+    wr_add(inout body,"\\n");
+  }
+  let got11: String = wd_get(input.data,"body");
+  wr_add(inout body,wd_inner(got11));
+  let diff: String = wd_get(input.data,"diff");
+  if wd_has(diff) {
+    wr_add(inout body,wd_inner(diff));
+  }
+  else if wd_true(input.data,"omitted") {
+    let omission: String = wd_get(input.data,"omission");
+    wr_add(inout body,wd_inner(omission));
+  }
+  let footer: str = if wd_true(input.data,"applicable") { "pick" } else { "off" };
+  let got12: String = wd_get(input.data,footer);
+  wr_add(inout body,wd_inner(got12));
+  let tmp19: String = sn_add(move body,"\"");
+  wd_result(inout out.fields,tmp19);
+  let i: i64 = summary.first_error;
+  if (status == WD_FAILED || status == WD_TIMEOUT) && i >= 0 && i < len(input.attempts) {
+    let a: ref WdAttempt = vec_get::<WdAttempt>(input.attempts,i);
+    wd_failure(inout out.fields,a.error,a.i18n);
+  }
+  out.deliver = !input.recovered;
+}
+
+fn wd_activity(input: WdInput, inout fields: Vec<WdField>) -> () ! alloc {
+  if input.total <= 0 {
+    return;
+  }
+  let got13: String = wd_get(input.data,"summary");
+  wd_put(inout fields,"activitySummary",got13);
+  let activity: String = wd_get(input.data,"activity");
+  if len(activity) > 2 {
+    wd_put(inout fields,"activity",activity);
+  }
+}
+
+// The pure entry also serves recovery and callers staging a session for a larger transaction.
+pub fn wd_act(input: WdInput) -> WdChanges ! alloc {
+  let mut out: WdChanges = wd_empty();
+  let mut target: i64 = -1;
+  let mut status: i64 = WD_RUNNING;
+  let mut interrupted: bool = false;
+  let worker: bool = string_eq(input.kind,"worker");
+  let command: bool = string_eq(input.kind,"command");
+  let write: bool = string_eq(input.kind,"write");
+  let restore: bool = string_eq(input.kind,"restoreAnswer");
+  let activity: bool = string_eq(input.kind,"activity");
+  if worker || command || write || restore || activity || string_eq(input.kind,"settle") || string_eq(input.kind,"applied") {
+    target = wd_target(input.rows,input.id);
+    if target < 0 || target >= len(input.rows) {
+      return move out;
+    }
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,target);
+    status = wd_code(row.status);
+    if (worker || command || write) && status != WD_RUNNING {
+      return move out;
+    }
+    out.target = target;
+    out.persist = worker || command || write || activity;
+    if command {
+      status = wd_command(input,row,inout out);
+    }
+    else if worker || restore {
+      status = wd_worker(input,row,restore,inout out);
+    }
+    else if write {
+      let summary: WdSummary = wd_attempt_status(input.attempts,input.recovered);
+      status = summary.status;
+      interrupted = summary.interrupted;
+      wd_write(input,summary,inout out);
+    }
+    if worker || write || activity {
+      wd_activity(input,inout out.fields);
+    }
+    if restore || activity || ((worker || command) && !out.deliver) {
+      return move out;
+    }
+  }
+  wd_batches(input,target,status,interrupted,inout out);
+  return move out;
+}
