@@ -439,7 +439,7 @@ export function planReply(state: ActionState, run: number, name: string, answer:
 
 export function judgeAdmission(entry: AppActionEntry, args: Record<string, unknown>, self: string, origin: boolean,
   remote: boolean, plan: boolean, generated: ReadonlySet<string>, create: ReturnType<typeof createInput>, cards: CardInput, single?: RunStart) {
-  const policy = actionPolicy(entry.name, defaultAppActionBase(entry));
+  const policy = actionPolicy(entry.name, defaultAppActionBase(entry), args);
   const validate = entry.channel === 'screen' || plan ? entry : undefined;
   const input = checkInput(validate, args, generated, !!single);
   const ids = [args.sessionId, ...(Array.isArray(args.sessionIds) ? args.sessionIds : [])];

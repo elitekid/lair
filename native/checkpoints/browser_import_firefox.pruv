@@ -1,0 +1,381 @@
+// Firefox key4.db: DER-wrapped master keys and login fields. Values never reach a message.
+const BI_MAX_ITERATIONS: i64 = 10000000;
+const BI_DER_LIMIT: i64 = 1099511627776;
+
+// One DER item in b[at..end]. A failed read has ok false.
+struct BiTlv { ok: bool, tag: i64, at: i64, end: i64 }
+
+fn bi_bad_tlv() -> BiTlv ensures !result.ok { return BiTlv { ok: false, tag: -1, at: 0, end: 0 }; }
+
+fn bi_tlv(b: [u8], off: i64, stop: i64) -> BiTlv
+  ensures result.ok ==> 0 <= off && off+2 <= result.at && result.at <= result.end && result.end <= stop && stop <= len(b)
+{
+  if off < 0 || stop < off || stop > len(b) || stop-off < 2 { return bi_bad_tlv(); }
+  let tag: i64 = i64(b[off]);
+  let mut size: i64 = i64(b[off+1]);
+  let mut pos: i64 = off+2;
+  if size >= 128 {
+    let n: i64 = size-128;
+    if n < 1 || n > 4 || n > stop-pos { return bi_bad_tlv(); }
+    size = 0;
+    for i in 0..n invariant 0 <= size && size < (1 << (8*i)) && pos+n <= stop && stop <= len(b) && 0 <= pos && n <= 4 {
+      size = size*256+i64(b[pos+i]);
+    }
+    pos = pos+n;
+  }
+  if size > stop-pos { return bi_bad_tlv(); }
+  return BiTlv { ok: true, tag: tag, at: pos, end: pos+size };
+}
+
+// Every child of a constructed item must read.
+fn bi_kids_ok(b: [u8], lo: i64, hi: i64) -> bool {
+  if lo < 0 || hi > len(b) || lo > hi { return false; }
+  let mut off: i64 = lo;
+  while off < hi invariant 0 <= off && off <= hi && hi <= len(b) decreases hi-off {
+    let t: BiTlv = bi_tlv(b,off,hi);
+    if !t.ok { return false; }
+    off = t.end;
+  }
+  return true;
+}
+
+// The n-th child, or a failed item.
+fn bi_child(b: [u8], lo: i64, hi: i64, n: i64) -> BiTlv
+  ensures result.ok ==> 0 <= result.at && result.at <= result.end && result.end <= len(b)
+{
+  if lo < 0 || hi > len(b) { return bi_bad_tlv(); }
+  let mut off: i64 = lo;
+  let mut i: i64 = 0;
+  while off >= 0 && off < hi invariant 0 <= i && i <= n || n < 0 decreases hi-off {
+    let t: BiTlv = bi_tlv(b,off,hi);
+    if !t.ok { break; }
+    if i == n { return t; }
+    if i >= n { break; }
+    i = i+1;
+    off = t.end;
+  }
+  return bi_bad_tlv();
+}
+
+// Children of an item that has the expected tag, all of them readable.
+fn bi_sequence(b: [u8], t: BiTlv) -> bool ensures result ==> t.ok {
+  return t.ok && t.tag == 48 && bi_kids_ok(b,t.at,t.end);
+}
+
+fn bi_has(t: BiTlv, tag: i64) -> bool ensures result ==> t.ok { return t.ok && t.tag == tag; }
+
+fn bi_int(b: [u8], t: BiTlv) -> i64 ensures 0 <= result && result <= BI_DER_LIMIT {
+  if !t.ok || t.at < 0 || t.end > len(b) || t.at > t.end { return 0; }
+  let mut v: i64 = 0;
+  for i in t.at..t.end invariant 0 <= v && v <= BI_DER_LIMIT && 0 <= t.at && t.end <= len(b) {
+    v = minimum(v*256+i64(b[i]),BI_DER_LIMIT);
+  }
+  return v;
+}
+
+// Appends "." and v, up to a length no real identifier reaches.
+fn bi_dot(take out: String, v: i64) -> String ! alloc {
+  if len(out) > 4096 { return move out; }
+  let next: String = add_text(move out,".");
+  if len(next) > 8192 { return move next; }
+  return string_push_int(move next,v);
+}
+
+// Dotted form of an object identifier. An empty body gives an empty name, which matches nothing.
+fn bi_oid(b: [u8], t: BiTlv) -> String ! alloc {
+  let mut out: String = string_new();
+  if !t.ok || t.at < 0 || t.end > len(b) || t.at >= t.end { return move out; }
+  let first: i64 = i64(b[t.at]);
+  out = string_push_int(move out,first/40);
+  out = bi_dot(move out,first%40);
+  let mut v: i64 = 0;
+  for i in t.at+1..t.end invariant 0 <= v && v <= BI_DER_LIMIT && 0 <= t.at && t.end <= len(b) {
+    let c: i64 = i64(b[i]);
+    v = minimum(v*128+(c%128),BI_DER_LIMIT);
+    if c < 128 {
+      out = bi_dot(move out,v);
+      v = 0;
+    }
+  }
+  return move out;
+}
+
+// status: 0 plain text, 1 could not decrypt, 2 unsupported structure.
+fn bi_aes_cbc(key: [u8], iv: [u8], data: [u8]) -> BiPlain ! alloc {
+  if len(key) != 32 || len(iv) != 16 || len(data) > 1073741824 { return bi_none(1); }
+  let aes: crate::cipher::Aes = crate::cipher::aes_new(key);
+  let mut out: [u8] = alloc(len(data),0);
+  let n: i64 = crate::cipher::aes_cbc_decrypt(aes,iv,data,inout out);
+  if n < 0 || n > len(out) { return bi_none(1); }
+  return BiPlain { status: 0, data: bi_bytes(subview(out,0,n)) };
+}
+
+fn bi_des_cbc(key: [u8], iv: [u8], data: [u8]) -> BiPlain ! alloc {
+  if len(key) != 24 || len(iv) != 8 || len(data) > 1073741824 { return bi_none(1); }
+  let des: crate::cipher::Des3 = crate::cipher::des3_new(key);
+  let mut out: [u8] = alloc(len(data),0);
+  let n: i64 = crate::cipher::des3_cbc_decrypt(des,iv,data,inout out);
+  if n < 0 || n > len(out) { return bi_none(1); }
+  return BiPlain { status: 0, data: bi_bytes(subview(out,0,n)) };
+}
+
+fn bi_join(a: [u8], b: [u8]) -> [u8] ! alloc
+  requires len(a) <= 67108864 && len(b) <= 67108864
+  ensures len(result) == len(a)+len(b)
+{
+  let n: i64 = len(a)+len(b);
+  let mut out: [u8] = alloc(n,0);
+  for i in 0..len(a) invariant len(out) == n && len(a) <= n { out[i] = a[i]; }
+  for i in 0..len(b) invariant len(out) == n && len(a)+len(b) == n { out[len(a)+i] = b[i]; }
+  return move out;
+}
+
+fn bi_sha1(data: [u8]) -> [u8] ! alloc
+  ensures len(result) == 20
+{
+  let h: [u8; 20] = crate::digest::sha1_digest(data);
+  let mut out: [u8] = alloc(20,0);
+  for i in 0..20 invariant len(out) == 20 { out[i] = i64(h[i]); }
+  return move out;
+}
+
+fn bi_hmac1(key: [u8], data: [u8]) -> [u8] ! alloc
+  ensures len(result) == 20
+{
+  let h: [u8; 20] = crate::digest::hmac_sha1(key,data);
+  let mut out: [u8] = alloc(20,0);
+  for i in 0..20 invariant len(out) == 20 { out[i] = i64(h[i]); }
+  return move out;
+}
+
+// The legacy PBE-SHA1-3DES key derivation of NSS.
+fn bi_legacy(k: [u8], salt: [u8], iterations: i64, data: [u8]) -> BiPlain ! alloc
+  requires 1 <= iterations && iterations <= BI_MAX_ITERATIONS && len(k) <= 64 && len(salt) <= 1048576
+{
+  let joined: [u8] = bi_join(k,salt);
+  let mut h: [u8] = bi_sha1(joined);
+  for i in 1..iterations invariant len(h) == 20 { h = bi_sha1(h); }
+  let pad: i64 = if len(salt) < 20 { 20-len(salt) } else { 0 };
+  let zeros: [u8] = alloc(pad,0);
+  let s: [u8] = bi_join(salt,zeros);
+  let salted: [u8] = bi_join(s,salt);
+  let b1: [u8] = bi_hmac1(h,salted);
+  let s1: [u8] = bi_hmac1(h,s);
+  let again: [u8] = bi_join(s1,salt);
+  let b2: [u8] = bi_hmac1(h,again);
+  let m: [u8] = bi_join(b1,b2);
+  return bi_des_cbc(subview(m,0,24),subview(m,32,40),data);
+}
+
+// The SHA-256 of the checkpoints module, which uses the processor's SHA instructions where there are any.
+// pkgs/digest does not, and takes about three times as long over a primary password's iterations.
+trusted rust type BiSha = "::pruv_crypto::crypto::Sha256";
+trusted rust fn bi_sha_begin() -> BiSha ensures true = "::pruv_crypto::crypto::sha256_begin";
+trusted rust fn bi_sha_update(inout h: BiSha, chunk: [u8]) -> () ensures true = "::pruv_crypto::crypto::sha256_update";
+trusted rust fn bi_sha_copy(h: BiSha) -> BiSha ensures true = "::pruv_crypto::sha256_copy";
+trusted rust fn bi_sha_finish(take h: BiSha, inout out: [u8]) -> ()
+  requires len(out) >= 32
+  ensures len(out) == len(old(out))
+  = "::pruv_crypto::crypto::sha256_finish_into";
+
+// The first 32 bytes of PBKDF2-HMAC-SHA256 (RFC 8018). The password is one hash block at most, so it is the HMAC
+// key as it is. Each round is two compressions started from the keyed states, without allocating.
+fn bi_pbkdf2_sha256(password: [u8], salt: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
+  requires 1 <= iterations && len(out) == 32 && len(password) <= 64
+  ensures len(out) == 32
+{
+  let mut pad: [u8] = alloc(64,54);
+  for i in 0..len(password) invariant len(pad) == 64 && len(password) <= 64 { pad[i] = pad[i] ^ password[i]; }
+  let mut inner: BiSha = bi_sha_begin();
+  bi_sha_update(inout inner,pad);
+  for i in 0..64 invariant len(pad) == 64 { pad[i] = pad[i] ^ 106; }
+  let mut outer: BiSha = bi_sha_begin();
+  bi_sha_update(inout outer,pad);
+  let mut index: [u8] = alloc(4,0);
+  index[3] = 1;
+  let mut u: [u8] = alloc(32,0);
+  let mut first: BiSha = bi_sha_copy(inner);
+  bi_sha_update(inout first,salt);
+  bi_sha_update(inout first,index);
+  bi_sha_finish(move first,inout u);
+  let mut second: BiSha = bi_sha_copy(outer);
+  bi_sha_update(inout second,u);
+  bi_sha_finish(move second,inout u);
+  for i in 0..32 invariant len(out) == 32 && len(u) == 32 { out[i] = u[i]; }
+  for round in 1..iterations invariant len(out) == 32 && len(u) == 32 {
+    let mut a: BiSha = bi_sha_copy(inner);
+    bi_sha_update(inout a,u);
+    bi_sha_finish(move a,inout u);
+    let mut b: BiSha = bi_sha_copy(outer);
+    bi_sha_update(inout b,u);
+    bi_sha_finish(move b,inout u);
+    for i in 0..32 invariant len(out) == 32 && len(u) == 32 { out[i] = out[i] ^ u[i]; }
+  }
+  // A foreign handle has to be consumed; these results are not used.
+  bi_sha_finish(move inner,inout u);
+  bi_sha_finish(move outer,inout u);
+}
+
+// hash: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512.
+fn bi_pbkdf2(hash: i64, password: [u8], salt: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
+  requires 1 <= iterations && len(out) == 32 && len(password) <= 64
+  ensures len(out) == 32
+{
+  if hash == 2 { bi_pbkdf2_sha256(password,salt,iterations,inout out); }
+  else if hash == 3 { crate::digest::pbkdf2_hmac_sha384(password,salt,iterations,inout out); }
+  else if hash == 4 { crate::digest::pbkdf2_hmac_sha512(password,salt,iterations,inout out); }
+  else { crate::digest::pbkdf2_hmac_sha1(password,salt,iterations,inout out); }
+}
+
+// PBES2 with PBKDF2 and AES-256-CBC.
+fn bi_pbes2(der: [u8], params: BiTlv, cipher: [u8], k: [u8]) -> BiPlain ! alloc
+  requires len(k) <= 64
+{
+  if !bi_sequence(der,params) { return bi_none(2); }
+  let kdf: BiTlv = bi_child(der,params.at,params.end,0);
+  let enc: BiTlv = bi_child(der,params.at,params.end,1);
+  if !bi_sequence(der,kdf) { return bi_none(2); }
+  let kdf_oid: BiTlv = bi_child(der,kdf.at,kdf.end,0);
+  let kdf_params: BiTlv = bi_child(der,kdf.at,kdf.end,1);
+  if !bi_has(kdf_oid,6) { return bi_none(2); }
+  let name: String = bi_oid(der,kdf_oid);
+  if name != "1.2.840.113549.1.5.12" || !bi_sequence(der,kdf_params) { return bi_none(2); }
+  let salt: BiTlv = bi_child(der,kdf_params.at,kdf_params.end,0);
+  let iter: BiTlv = bi_child(der,kdf_params.at,kdf_params.end,1);
+  if !bi_has(salt,4) || !bi_has(iter,2) { return bi_none(2); }
+  let iterations: i64 = bi_int(der,iter);
+  if iterations < 1 || iterations > BI_MAX_ITERATIONS { return bi_none(2); }
+  let mut key_length: i64 = 32;
+  let mut hash: i64 = 1;
+  let mut off: i64 = iter.end;
+  while off < kdf_params.end invariant 0 <= off && off <= len(der) && kdf_params.end <= len(der) decreases kdf_params.end-off {
+    let t: BiTlv = bi_tlv(der,off,kdf_params.end);
+    if !t.ok { break; }
+    if t.tag == 2 { key_length = bi_int(der,t); }
+    else if t.tag == 48 {
+      if !bi_kids_ok(der,t.at,t.end) { return bi_none(2); }
+      let id: BiTlv = bi_child(der,t.at,t.end,0);
+      if !bi_has(id,6) { return bi_none(2); }
+      let prf: String = bi_oid(der,id);
+      if prf == "1.2.840.113549.2.9" { hash = 2; }
+      else if prf == "1.2.840.113549.2.10" { hash = 3; }
+      else if prf == "1.2.840.113549.2.11" { hash = 4; }
+      else { return bi_none(2); }
+    }
+    off = t.end;
+  }
+  if !bi_sequence(der,enc) { return bi_none(2); }
+  let enc_oid: BiTlv = bi_child(der,enc.at,enc.end,0);
+  let iv_item: BiTlv = bi_child(der,enc.at,enc.end,1);
+  if !bi_has(enc_oid,6) { return bi_none(2); }
+  let cipher_name: String = bi_oid(der,enc_oid);
+  if cipher_name != "2.16.840.1.101.3.4.1.42" || key_length != 32 || !bi_has(iv_item,4) { return bi_none(2); }
+  // A 14-byte IV is the content of its own DER OCTET STRING.
+  let n: i64 = iv_item.end-iv_item.at;
+  if n != 14 && n != 16 { return bi_none(2); }
+  let mut iv: [u8] = alloc(16,0);
+  let shift: i64 = 16-n;
+  if shift == 2 { iv[0] = 4; iv[1] = 14; }
+  for i in 0..n invariant len(iv) == 16 && n+shift == 16 && 0 <= shift && 0 <= iv_item.at && iv_item.end <= len(der) && iv_item.at+n <= iv_item.end {
+    iv[shift+i] = der[iv_item.at+i];
+  }
+  let mut key: [u8] = alloc(32,0);
+  bi_pbkdf2(hash,k,subview(der,salt.at,salt.end),u32(iterations),inout key);
+  return bi_aes_cbc(key,iv,cipher);
+}
+
+// Decode a DER encrypted item with the database key k. Unknown algorithms are unsupported.
+fn bi_entry_plain(der: [u8], k: [u8]) -> BiPlain ! alloc
+  requires len(k) <= 64
+{
+  let top: BiTlv = bi_tlv(der,0,len(der));
+  if !bi_sequence(der,top) { return bi_none(2); }
+  let algorithm: BiTlv = bi_child(der,top.at,top.end,0);
+  let sealed: BiTlv = bi_child(der,top.at,top.end,1);
+  if !bi_has(sealed,4) || !bi_sequence(der,algorithm) { return bi_none(2); }
+  let cipher: ref [u8] = subview(der,sealed.at,sealed.end);
+  let oid_item: BiTlv = bi_child(der,algorithm.at,algorithm.end,0);
+  let params: BiTlv = bi_child(der,algorithm.at,algorithm.end,1);
+  if !bi_has(oid_item,6) { return bi_none(2); }
+  let oid: String = bi_oid(der,oid_item);
+  if oid == "1.2.840.113549.1.5.13" { return bi_pbes2(der,params,cipher,k); }
+  if oid == "1.2.840.113549.1.12.5.1.3" {
+    if !bi_sequence(der,params) { return bi_none(2); }
+    let salt: BiTlv = bi_child(der,params.at,params.end,0);
+    let iter: BiTlv = bi_child(der,params.at,params.end,1);
+    if !bi_has(salt,4) || !bi_has(iter,2) || salt.end-salt.at > 1048576 { return bi_none(2); }
+    let iterations: i64 = bi_int(der,iter);
+    if iterations < 1 || iterations > BI_MAX_ITERATIONS { return bi_none(2); }
+    return bi_legacy(k,subview(der,salt.at,salt.end),iterations,cipher);
+  }
+  return bi_none(2);
+}
+
+// A master key of key4.db with its key ID. aes false means 3DES.
+pub struct BiNssKey { id: [u8], key: [u8], aes: bool }
+
+// Read the database key from the password check, then unwrap every master key. cells hold hex pairs:
+// the check (global salt, encrypted "password-check") and after it (encrypted key, key ID).
+fn bi_nss_keys(cells: Vec<String>, primary: str, inout table: Vec<BiNssKey>) -> i64 ! alloc {
+  if len(cells) < 2 || len(primary) > 1048576 { return BI_FAILED; }
+  let salt: [u8] = bi_unhex(vec_get::<String>(cells,0));
+  let item: [u8] = bi_unhex(vec_get::<String>(cells,1));
+  if len(salt) > 1048576 { return BI_UNSUPPORTED; }
+  let joined: [u8] = bi_join(salt,str_bytes(primary));
+  let mut k: [u8] = alloc(0,0);
+  if len(salt) == 48 {
+    let wide: [u8; 48] = crate::digest::sha384_digest(joined);
+    let mut got: [u8] = alloc(48,0);
+    for i in 0..48 invariant len(got) == 48 { got[i] = i64(wide[i]); }
+    k = move got;
+  } else {
+    k = bi_sha1(joined);
+  }
+  if len(k) > 64 { return BI_FAILED; }
+  let check: BiPlain = bi_entry_plain(item,k);
+  if check.status == 2 { return BI_UNSUPPORTED; }
+  if check.status != 0 || !bi_same(check.data,str_bytes("password-check")) {
+    return if len(primary) > 0 { BI_PRIMARY_WRONG } else { BI_PRIMARY_REQUIRED };
+  }
+  let mut at: i64 = 2;
+  while at < len(cells)-1 invariant 2 <= at && len(k) <= 64 decreases len(cells)-at {
+    let wrapped: [u8] = bi_unhex(vec_get::<String>(cells,at));
+    let id: [u8] = bi_unhex(vec_get::<String>(cells,at+1));
+    let plain: BiPlain = bi_entry_plain(wrapped,k);
+    if plain.status == 0 && len(table) < 1024 && (len(plain.data) == 32 || len(plain.data) == 24) {
+      let aes: bool = len(plain.data) == 32;
+      table = vec_push::<BiNssKey>(move table,BiNssKey { id: move id, key: bi_bytes(plain.data), aes: aes });
+    }
+    at = at+2;
+  }
+  if len(table) == 0 { return BI_UNSUPPORTED; }
+  return BI_OK;
+}
+
+// One encrypted field of logins.json. status 1 means it could not be read.
+fn bi_login_field(table: Vec<BiNssKey>, text: str) -> BiPlain ! alloc {
+  let der: [u8] = bi_b64_decode(str_bytes(text));
+  let top: BiTlv = bi_tlv(der,0,len(der));
+  if !bi_sequence(der,top) { return bi_none(1); }
+  let id_item: BiTlv = bi_child(der,top.at,top.end,0);
+  let algorithm: BiTlv = bi_child(der,top.at,top.end,1);
+  let sealed: BiTlv = bi_child(der,top.at,top.end,2);
+  if !bi_has(id_item,4) || !bi_sequence(der,algorithm) { return bi_none(1); }
+  let oid_item: BiTlv = bi_child(der,algorithm.at,algorithm.end,0);
+  let iv_item: BiTlv = bi_child(der,algorithm.at,algorithm.end,1);
+  if !bi_has(oid_item,6) || !bi_has(iv_item,4) || !bi_has(sealed,4) { return bi_none(1); }
+  let oid: String = bi_oid(der,oid_item);
+  let aes: bool = oid == "2.16.840.1.101.3.4.1.42";
+  if !aes && oid != "1.2.840.113549.3.7" { return bi_none(1); }
+  let id: ref [u8] = subview(der,id_item.at,id_item.end);
+  let iv: ref [u8] = subview(der,iv_item.at,iv_item.end);
+  let data: ref [u8] = subview(der,sealed.at,sealed.end);
+  // The later of two keys with one ID wins.
+  for back in 0..len(table) {
+    let entry: ref BiNssKey = vec_get::<BiNssKey>(table,len(table)-1-back);
+    if entry.aes != aes || !bi_same(entry.id,id) { continue; }
+    if aes { return bi_aes_cbc(entry.key,iv,data); }
+    return bi_des_cbc(entry.key,iv,data);
+  }
+  return bi_none(1);
+}

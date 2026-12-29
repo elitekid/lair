@@ -46,6 +46,22 @@ pub fn copy_system(src: &str, dst: &str, err: &mut i64) {
         *err = 1;
     }
 }
+// PBKDF2 (browser_import_firefox.pruv) starts every round from the two keyed states.
+pub fn sha256_copy(state: &Sha256) -> Sha256 {
+    state.clone()
+}
+// The same copy with the OS error number (0 copied, -1 without one), for callers that tell a missing source from a locked one.
+pub fn copy_code(src: &str, dst: &str) -> i64 {
+    // namespaced is the Windows \\?\ form; other systems take the path as it is.
+    #[cfg(windows)]
+    let copied = std::fs::copy(filesystem::namespaced(src), filesystem::namespaced(dst));
+    #[cfg(not(windows))]
+    let copied = std::fs::copy(src, dst);
+    match copied {
+        Ok(_) => 0,
+        Err(e) => e.raw_os_error().map_or(-1, i64::from),
+    }
+}
 // resolve() of a path that names its drive or server in full. An error reads as empty.
 pub fn resolve_full(path: &str) -> String {
     let mut err = 0;

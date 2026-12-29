@@ -123,12 +123,13 @@ pub fn sd_receipt_dropped(inout s: SessionDb) -> StoreResult ! fs, alloc {
 
 // ── Copy of another browser's database ──
 
-// Open with write access for WAL replay. Close unless the check returns ok.
-pub fn sd_copy_open(path: str) -> SessionDb ! fs, alloc {
-  let Some(db) = sq_create(path) else { return sd_unopened(); };
-  let mut answer: StoreResult = sd_word(db,"PRAGMA quick_check(1)");
-  if answer.code == 0 && answer.message != "ok" { answer.code = 4; }
-  return sd_hold(move db,move answer,0);
+// Open with write access for WAL replay. Close unless the check returns ok. The login import (browser_import*.pruv) calls these.
+fn sd_copy_open(path: str) -> Option<SqConn> ! fs, alloc {
+  let Some(db) = sq_create(path) else { return None::<SqConn>; };
+  let answer: StoreResult = sd_word(db,"PRAGMA quick_check(1)");
+  if answer.code == 0 && answer.message == "ok" { return Some::<SqConn>(move db); }
+  let closed: bool = sq_close(move db);
+  return None::<SqConn>;
 }
 
 // The last field of a batch gives the starting rowid for the next batch. value holds that id or -1 at the end.
@@ -173,8 +174,7 @@ fn sd_optional(take sql: String, names: HashSet<String>, name: str, fallback: st
 fn sd_unsupported() -> Sl_Rows ! alloc { return sl_empty(st_status(4,0)); }
 
 // Password rows contain the exclusion reason (empty if none), URL, username and encrypted password in hex. Omit rows marked never save.
-pub fn sd_copy_logins(inout s: SessionDb, after: i64) -> Sl_Rows ! fs, alloc {
-  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+fn sd_copy_logins(db: SqConn, after: i64) -> Sl_Rows ! fs, alloc {
   let mut names: HashSet<String> = set_new::<String>();
   let err: i64 = st_columns(db,"logins",inout names);
   if err != 0 { return sl_empty(st_db_failure(db,err)); }
@@ -205,8 +205,7 @@ fn sd_cookie_version(db: SqConn) -> i64 ! fs, alloc {
   return found.value;
 }
 
-pub fn sd_copy_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
-  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+fn sd_copy_cookies(db: SqConn, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
   let mut names: HashSet<String> = set_new::<String>();
   let err: i64 = st_columns(db,"cookies",inout names);
   if err != 0 { return sl_empty(st_db_failure(db,err)); }
@@ -231,8 +230,7 @@ pub fn sd_copy_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_Rows ! fs
 
 // Firefox cookies use the same fields with encrypted value and host always empty.
 // originAttributes starts with '^' followed by name=value pairs joined by & using predefined English names.
-pub fn sd_copy_firefox_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
-  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+fn sd_copy_firefox_cookies(db: SqConn, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
   let mut names: HashSet<String> = set_new::<String>();
   let err: i64 = st_columns(db,"moz_cookies",inout names);
   if err != 0 { return sl_empty(st_db_failure(db,err)); }
@@ -260,8 +258,7 @@ pub fn sd_copy_firefox_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_R
 }
 
 // The global salt and check value precede pairs of keys and their ids in hex. Skip rows with nonbinary keys.
-pub fn sd_copy_nss_keys(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
-  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+fn sd_copy_nss_keys(db: SqConn) -> Sl_Rows ! fs, alloc {
   let answer: Sl_Rows = sl_read(db,"SELECT a, b FROM (SELECT 0 n, coalesce((SELECT CASE typeof(item1) WHEN 'blob' THEN hex(item1) END FROM metaData WHERE id = 'password'),'') a, coalesce((SELECT CASE typeof(item2) WHEN 'blob' THEN hex(item2) END FROM metaData WHERE id = 'password'),'') b UNION ALL SELECT 1, hex(a11), hex(a102) FROM nssPrivate WHERE typeof(a11) = 'blob' AND typeof(a102) = 'blob') ORDER BY n",2,0,"","",-1,0);
   if answer.code != 0 || len(answer.cells) < 2 { return sd_unsupported(); }
   if len(vec_get::<String>(answer.cells,0)) == 0 || len(vec_get::<String>(answer.cells,1)) == 0 { return sd_unsupported(); }

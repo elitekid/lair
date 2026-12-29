@@ -8,7 +8,7 @@ import { t as recoveryText } from '../shared/i18n/recovery.js';
 import { engineDisplayName, engineIdOf } from './engine-label.js';
 import { summaryIndex } from './sub-sessions.js';
 import { scheduleLinkedIds, scheduleMenuEntries, type ScheduleMenuEntry } from './schedule-marks.js';
-import { busyIds, buildScheduleList, dayName, folderName, githubEventLabel, leaveForm, listBack, loginLabel, loginRemoved, paintList, repeatLabel, resetScheduleListView, reveal, setListDetail, setScheduleListDeps, triggerText, whenText } from './schedule-list.js';
+import { accountAutoLabel, busyIds, buildScheduleList, dayName, folderName, githubEventLabel, leaveForm, listBack, loginLabel, loginRemoved, paintList, pinnedTargetNote, repeatLabel, resetScheduleListView, reveal, setListDetail, setScheduleListDeps, triggerText, whenText } from './schedule-list.js';
 import { goTo } from './attention.js';
 import { panelBack, panelSeg } from './panel-kit.js';
 import { toast } from './modals.js';
@@ -872,7 +872,7 @@ function paintForm() {
   const paintChat = () => {
     const same = isChatSame();
     chatHint.textContent = t(draft.chat === CHAT_NONE ? 'workPanels.schedule.chat.hintNone' : same ? 'workPanels.schedule.chat.hintSame' : 'workPanels.schedule.chat.hintNew');
-    chatNote.textContent = same ? t('workPanels.schedule.chat.pinnedTarget') : '';
+    chatNote.textContent = same ? pinnedTargetNote() : '';
     chatNote.hidden = !same;
     // Show schedule differences only for a specific conversation. Recompare against current form engine, account and folder.
     chatDiff.replaceChildren(...chatDiffLines(draft).map(line => node('div', 'cron-preview-hint', line)));
@@ -902,7 +902,7 @@ function paintForm() {
     accountBox.replaceChildren();
     if (pickedChatId(draft) !== undefined) {
       // For a specific continuation, keep the conversation account or use automatic. Automatic switches only if that account is blocked.
-      const chatSelectOptions = [{ value: 'auto', label: t('workPanels.schedule.accountAuto') }, { value: '', label: t('workPanels.schedule.accountChat') }];
+      const chatSelectOptions = [{ value: 'auto', label: accountAutoLabel() }, { value: '', label: t('workPanels.schedule.accountChat') }];
       const chatAccount = selectOf(chatSelectOptions, draft.account === 'auto' ? 'auto' : '', value => { draft.account = value; paintSummary(); },
         t('workPanels.schedule.account'));
       accountBox.append(node('span', 'cron-preview-label', t('workPanels.schedule.account')), chatAccount);
@@ -919,7 +919,7 @@ function paintForm() {
     // Require selection even without extra accounts. Show a placeholder for null and block saving.
     const removed = loginRemoved(engine);
     const options = [
-      { value: 'auto', label: t('workPanels.schedule.accountAuto') },
+      { value: 'auto', label: accountAutoLabel() },
       ...(draft.account === null ? [{ value: UNSET_ACCOUNT, label: t('workPanels.schedule.accountUnset') }] : []),
       { value: '', label: removed ? t('workPanels.schedule.loginRemovedNamed', { name: loginLabel(engine) }) : loginLabel(engine) },
       ...accounts.map(item => ({ value: item.id, label: item.name })),
@@ -986,8 +986,8 @@ function paintForm() {
     const accountText = accountBox.querySelector('select')?.selectedOptions[0]?.textContent ?? '';
     const values = {
       chat: draft.chatOptions.find(item => item.value === draft.chat)?.label ?? '',
-      model: draft.tier ? [t('workPanels.schedule.engineAny'), t(`workPanels.schedule.tier.${draft.tier}`), t('workPanels.schedule.accountAuto')].join(' · ')
-        : pickedChatId(draft) ? t('workPanels.schedule.chat.pinnedTarget')
+      model: draft.tier ? [t('workPanels.schedule.engineAny'), t(`workPanels.schedule.tier.${draft.tier}`), accountAutoLabel()].join(' · ')
+        : pickedChatId(draft) ? pinnedTargetNote()
         : [targetLabel(choice.engine, choice.model), ...(choice.effort ? [choice.effort] : []), ...(accountText ? [accountText] : [])].join(' · '),
       folder: folderSelect.selectedOptions[0]?.textContent || t('workPanels.schedule.noFolders'),
     };

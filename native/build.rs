@@ -410,7 +410,18 @@ fn generate(module: &str) {
             std::fs::copy(regex.join(file), out.join("regex").join(file)).unwrap();
         }
         let text = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(&manifest, text.replacen(r#""dependencies":{"#, r#""dependencies":{"regex":{"path":"regex","version":"0.1"},"#, 1)).unwrap();
+        // The decryption of other browsers' logins (browser_import*.pruv) uses the digest and cipher packages.
+        let mut packages = String::from(r#""dependencies":{"regex":{"path":"regex","version":"0.1"},"#);
+        for name in ["digest", "cipher"] {
+            std::fs::create_dir_all(out.join(name)).unwrap();
+            for file in ["pruv.json".to_owned(), format!("{name}.pruv")] {
+                let source = root.join("pkgs").join(name).join(&file);
+                println!("cargo:rerun-if-changed={}", source.display());
+                std::fs::copy(source, out.join(name).join(file)).unwrap();
+            }
+            packages.push_str(&format!(r#""{name}":{{"path":"{name}","version":"0.1"}},"#));
+        }
+        std::fs::write(&manifest, text.replacen(r#""dependencies":{"#, &packages, 1)).unwrap();
         let input = out.join("checkpoints.pruv");
         // Append the same libuv Windows error table file used by assets.
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
@@ -420,7 +431,7 @@ fn generate(module: &str) {
         let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
         parts.sort();
-        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex; mod digest; mod cipher;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(parts.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         // The CJK bigram kernel of the archive import (archive_text.pruv) lives once in bm25/index.pruv. It stays private here.
         println!("cargo:rerun-if-changed=../bm25/index.pruv");
@@ -439,6 +450,8 @@ fn generate(module: &str) {
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-state", "TfApplyJob", "--napi-state", "TfPlanJob", "--napi-state", "Connector", "--napi-state", "Script", "--napi-sync", "script_send", "--napi-loop", "script_next", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // MCP stdio servers (mcp_stdio.pruv): reads wait on the event loop, start and end run on their own lanes.
             .args(["--napi-state", "McpStdio", "--napi-sync", "mcp_send", "--napi-loop", "mcp_next", "--napi-loop", "mcp_leave"])
+            // One login import from another browser (browser_import*.pruv).
+            .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.

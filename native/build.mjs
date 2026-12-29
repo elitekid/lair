@@ -84,6 +84,14 @@ export async function buildNative(out, modules, cross) {
       throw new Error(`engineimport 0.4.0 소스 지문이 달라: ${digest}`);
     }
   }
+  // checkpoints compiles these two Pruv packages into its own unit (login import hashes and ciphers).
+  if (compiler && names.includes('checkpoints')) {
+    for (const [name, expected] of Object.entries(cryptoDigests)) {
+      const root = join(compiler.root, 'pkgs', name);
+      const digest = sourceDigest(root, readdirSync(root).filter(file => file.endsWith('.pruv') || file === 'pruv.json'));
+      if (digest !== expected) throw new Error(`${name} 소스 지문이 달라: ${digest}`);
+    }
+  }
   // Disable unused SQLite memory statistics and shared page cache cleanup to avoid global locks on each allocation and page read.
   const env = {
     ...(compiler && { PRUVC: compiler.binary, PRUV_ROOT: compiler.root, LAIR_PRUV_CACHE: compiler.proofCache }),
@@ -326,6 +334,7 @@ const bridgeDigests = {
   checkpoints: '4ef1955a0b5ff0bfccbe12b12bc43e54a1bf8343606c01d3ab1d997759071224',
   ocr: 'b83617ea3b8b9e789322a5a6b0f6ea1b9615825c73d2ed3034c9e8f5e9d23b10',
 };
+const cryptoDigests = { digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba', cipher: '5feb3547a095ed7db48260c21af1f844c3bb9170baa4e066da903e20788611c8' };
 
 // Point Cargo path dependencies (native/<module>/pruv/...) at the pinned Pruv sources. Windows junctions require no administrator privileges.
 function linkPruv(root, link) {

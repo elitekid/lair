@@ -249,13 +249,6 @@ function withResult(existing: ChildResult[] | undefined, added: ChildResult): Ch
   return pruneChildResults(existing ? existing.concat(added) : [added]);
 }
 
-/** On the pre-save clone, timestamp cancellation of undelivered child results carried by user-removed queue items. Leave unchanged if none qualify. */
-export function dropResults(next: Session, removed: QueuedRequest[], at: string): void {
-  const ids = new Set(removed.flatMap(item => item.delivery ?? []));
-  const open = (item: ChildResult): boolean => ids.has(item.id) && !item.deliveredTurnId && !item.droppedAt;
-  if (next.childResults?.some(open)) next.childResults = pruneChildResults(next.childResults.map(item => open(item) ? { ...item, droppedAt: at } : item));
-}
-
 // Terminals may send several states together. Notify for each and reconcile layout once using the final state.
 export function syncTerminalMove(child: Session, before: string | null, after: string | undefined, final: boolean, deps: Pick<SubSessionDeps, 'childPane'>): after is string {
   if (!after || after === before) return false;

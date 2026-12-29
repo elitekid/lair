@@ -14,7 +14,9 @@ import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
 import { sessionHead, unreadFacts } from './turn-facts';
 import { deferredOf, lazyReply, withReply, storedText } from './turn-detail';
-import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
+import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, type QueueResult, swNative, swMaskedArchive, readRemovedDelegationRecords, appendColdRows, type DelegationItem } from './store-delegations';
+import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
+import type { QueuedRequest } from '../shared/queued-request';
 import type { CompactionItem } from './store-compactions';
 
 interface Outcome { sessionId: string; turn: Turn; threadId?: string; costTotalUsd?: number }
@@ -113,7 +115,7 @@ export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return co
 
 const NEED_FULL = 34, NEED_DETAILS = 35;
 
-function commitSessions(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result, inside?: () => void): Result {
+function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
   // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.
   return check(runSessionRows(db, ctx, rows, () => {
     try {
@@ -200,7 +202,7 @@ function fillStale(ctx: SaveState, rows: SaveRows, stale: string[]): void {
   }
 }
 
-export function runSessionRows(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => Result): Result {
+export function runSessionRows<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T): T {
   let result = run();
   if (result.code === NEED_FULL) {
     expandTurns(db, ctx, rows, result.rows);
@@ -284,6 +286,35 @@ export function saveHead(db: SessionDb, ctx: SaveState, session: Session, withTu
   if (!unreadFacts(session)) turnInput(rows, session, HEAD);
   planHead(rows, session);
   commitSessions(db, ctx, rows, () => swNative().swSaveHead(db, ...rows.sessionValues()));
+}
+
+export interface QueueFacts {
+  kind: 'queue-edit' | 'queue-cancel' | 'queue-clear' | 'queue-resume';
+  itemId: string; text: string; sentFrom?: QueuedRequest['sentFrom']; requestSource?: QueuedRequest['requestSource'];
+  preparing: boolean; kept: number; withTurns: boolean; currentTurnId?: string;
+}
+
+export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input: QueueFacts): QueueResult {
+  const rows = new SaveRows();
+  const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
+  const resume = input.kind === 'queue-resume';
+  if (save) {
+    if (input.currentTurnId !== undefined) {
+      refuseArchived(ctx, session.id);
+      // queueTurn identified the current row. Avoid a separate native position lookup.
+      turnInput(rows, session, SINGLE, session.turns.findIndex(turn => turn.id === input.currentTurnId));
+    } else if (resume || input.withTurns) {
+      if (!ctx.packs.has(session.id)) turnInput(rows, session, FULL);
+      // Packed turns are never written, so a resume that would record on one is refused.
+      else if (!turnsAsStored(db, ctx, session) || (resume && session.recovery)) throw archivedError();
+    } else if (!unreadFacts(session)) turnInput(rows, session, HEAD);
+  }
+  planHead(rows, session);
+  // Quote before crossing the UTF-8 boundary so even unpaired UTF-16 surrogates round-trip.
+  const command = [input.kind, input.itemId, JSON.stringify(input.text), JSON.stringify(input.sentFrom) ?? '',
+    JSON.stringify(input.requestSource) ?? '', new Date().toISOString()];
+  const facts = [Number(input.preparing), Number(save), ATTACHMENTS_PER_REQUEST, input.kept];
+  return commitSessions(db, ctx, rows, () => swNative().swQueueAct(db, command, facts, ...rows.sessionValues()));
 }
 
 export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {

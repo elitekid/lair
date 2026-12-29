@@ -99,7 +99,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { appendItem, dropEmptyQueue, dropUnsetQueue, holdItem, keepDeliveries, publishQueueClone, pushItem, queueCloneOf, releaseItem, removeEntries, removeHeld, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
+import { appendItem, applyQueueResult, dropEmptyQueue, holdItem, keepDeliveries, publishQueueClone, pushItem, queueCloneOf, releaseItem, removeEntries, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -167,15 +167,15 @@ import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
-import { currentDelegation, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
+import { currentDelegation, DELIVERED_KEPT, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, markSteerCut, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
 import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, takeQueueBatch, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
-import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
+import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, undelivered, type DeliveryDeps } from './delivery-queue';
+import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
 import type { RecordScopeRequest, SessionTurnsWithRecords } from '../shared/turn-diff';
@@ -237,7 +237,7 @@ import { dispatchAttachmentSource, findDispatchAttachment, receiptHasLegacyNullA
 import { MAX_FOLDER_ROOT_HISTORY, SessionStore, STORE_VERSION, storableActivity, storableChanges, recoverySettingsOf, type AppSettings, type FirstRunRecord, type KeptFiles, type ReceiptAccept, type StoredReceipt } from './store';
 import { checkFolderRoot, createRealFolder as createRealFolderUnder, delegationFolder, folderLock, pathWithinProject, sessionPathWithin, SnapshotPathChecks, type PathChecks, validateWorkspace, within } from './workspace';
 import { placeFolder as placeFolderOf, projectFolder as projectFolderOf, type PlaceDeps } from './folder-placement';
-import { firstRunOpen, firstRunRoute } from './first-run-route';
+import { firstRunOpen, firstRunRoute, markFirstRun } from './first-run-route';
 import { resolved } from './broad-scope';
 import { ENGINE_UPDATE_HOLD, PREP_HOLD } from './admin-holds';
 import { createSessionCreator } from './session-create';
@@ -3353,7 +3353,7 @@ export class SessionService {
     const record = this.firstRun;
     const link = record.firstRequest;
     const accountBlock = this.firstRunAccountBlock();
-    return { finished: record.finishedAt !== undefined, later: record.later === true, step: record.step, route: firstRunRoute(record), ready: this.firstRunBlocker() === null,
+    return { finished: record.finishedAt !== undefined, later: record.later === true, step: record.step, route: firstRunRoute(record), ready: this.firstRunBlocker() === null, termsAgreed: record.terms !== undefined,
       ...(accountBlock ? { accountBlock } : {}),
       trustedRoot: record.trustedRoot ?? null, trusted: this.trusted(),
       firstRequest: link ? { sessionId: link.sessionId, turnId: link.turnId, title: this.sessions.get(link.sessionId)?.title ?? '',
@@ -3394,21 +3394,11 @@ export class SessionService {
       this.setWorkspace(canonical);
       next.trustedRoot = canonical;
       if (current.step === 2 && this.workspace.path === canonical) next.step = 3;
-    } else if (request.action === 'route') {
-      // Change only the chosen path, preserving step, trust, and first request. Store null explicitly for back navigation
-      // to distinguish missing legacy fields. Otherwise records reaching step two imply local setup and prevent returning to path selection.
-      next.route = request.route;
-    } else if (request.action === 'finish') {
-      // Finish only when ready. Otherwise reject without writing anything.
-      const blocker = this.firstRunBlocker(true);
-      if (blocker) throw new WireError(wire('wireRequests.service.onboardingBlocked', { reason: wireLocal(blocker.i18n, blocker.text, 'ko'), ...{ reasonEn: wireLocal(blocker.i18n, blocker.text, 'en') } }), `아직 안내를 마칠 수 없어. ${blocker.text}`);
-      next.finishedAt = new Date().toISOString();
-      next.finishedWith = 'completed';
     } else {
-      // An explicit user skip in the confirmation dialog completes setup regardless of readiness.
-      next.finishedAt = new Date().toISOString();
-      next.finishedWith = 'skipped';
-      if (request.later) next.later = true;
+      // Finish only when ready. Otherwise reject without writing anything.
+      const blocker = request.action === 'finish' && this.firstRunBlocker(true);
+      if (blocker) throw new WireError(wire('wireRequests.service.onboardingBlocked', { reason: wireLocal(blocker.i18n, blocker.text, 'ko'), ...{ reasonEn: wireLocal(blocker.i18n, blocker.text, 'en') } }), `아직 안내를 마칠 수 없어. ${blocker.text}`);
+      markFirstRun(next, request);
     }
     this.store.saveFirstRun(next);
     this.firstRun = next;
@@ -6484,31 +6474,23 @@ export class SessionService {
 
   /** Edit, cancel, resume, or clear only unstarted queue items. */
   private queueAction(session: Session, request: QueueRequest, sentFrom?: SentFrom): Snapshot {
-    const next = request.kind === 'queue-resume' ? this.store.copyForSave(session) : { ...session };
-    const queue = next.queue ?? [];
-    if (request.kind === 'queue-edit' || request.kind === 'queue-cancel') {
-      // Freeze queued items during send attachment checks. They will either leave the queue or remain unchanged.
-      if (this.preparing.has(session.id)) throw new WireError(wire('wireRequests.service.queueCancelPreparing'), '대기를 보내기 시작해 첨부를 확인하고 있어. 잠시 뒤 다시 시도해 줘.');
-      const removed = changeQueuedItem(next, request, sentFrom);
-      if (removed) dropResults(next, [removed], new Date().toISOString());
-    } else if (request.kind === 'queue-resume') {
-      if (!queue.some(entry => entry.state === 'held')) return this.snapshot(session.id);
-      // On AI resume, assign the AI origin to released items so drain/startTurn enforce narrower approval and chain limits.
-      this.deliveryBatches.resume(queue, sentFrom);
-      // Clear scheduled continuation when the user resumes the queue.
+    const preparing = this.preparing.has(session.id);
+    const result = this.store.queueAct(session, {
+      kind: request.kind, itemId: 'itemId' in request ? request.itemId : '',
+      text: request.kind === 'queue-edit' ? request.text : '', sentFrom,
+      requestSource: request.kind === 'queue-edit' ? incomingRequestSource(session, sentFrom, request.text).requestSource : undefined,
+      preparing, kept: DELIVERED_KEPT,
+      withTurns: this.active.has(session.id) || preparing || Boolean(this.storage.error),
+      currentTurnId: request.kind === 'queue-resume' ? undefined : this.queueTurn(session),
+    });
+    refuseQueueAction(result.refusal);
+    if (!result.changed) return this.snapshot(session.id);
+    applyQueueResult(session, result);
+    if (request.kind === 'queue-resume') {
       this.invalidatePlanning(session.id);
-      cancelRecoveryIn(next);
-    } else {
-      removeHeld(next);
-      dropResults(next, queue.filter(entry => entry.state === 'held'), new Date().toISOString());
+      this.deliveryBatches.resume(result.released);
+      if (result.recoveryEnd) this.clearRecoveryTimer(session.id);
     }
-    dropEmptyQueue(next);
-    if (request.kind === 'queue-resume') this.store.save(next); else this.saveHead(next, this.queueTurn(next));
-    shareQueue(session, next);
-    dropUnsetQueue(session);
-    session.pendingAttachments = structuredClone(next.pendingAttachments);
-    if (next.childResults !== session.childResults && request.kind !== 'queue-resume') session.childResults = next.childResults;
-    if (!next.recovery && session.recovery) this.forgetRecovery(session, next);
     this.changed();
     if (request.kind === 'queue-resume') this.drain(session);
     else if (request.kind !== 'queue-edit') { checkReport(session.id, this.subSessionDeps); this.budget.maybeClose(session); } // Run the same closure check after cancel or clear.
