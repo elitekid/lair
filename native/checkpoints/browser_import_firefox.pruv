@@ -167,19 +167,70 @@ fn bi_legacy(k: [u8], salt: [u8], iterations: i64, data: [u8]) -> BiPlain ! allo
   return bi_des_cbc(subview(m,0,24),subview(m,32,40),data);
 }
 
-// hash: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512.
-fn bi_pbkdf2(hash: i64, password: [u8], salt: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
-  requires 1 <= iterations && len(out) == 32
+// The SHA-256 of the checkpoints module, which uses the processor's SHA instructions where there are any.
+// pkgs/digest does not, and takes about three times as long over a primary password's iterations.
+trusted rust type BiSha = "::pruv_crypto::crypto::Sha256";
+trusted rust fn bi_sha_begin() -> BiSha ensures true = "::pruv_crypto::crypto::sha256_begin";
+trusted rust fn bi_sha_update(inout h: BiSha, chunk: [u8]) -> () ensures true = "::pruv_crypto::crypto::sha256_update";
+trusted rust fn bi_sha_copy(h: BiSha) -> BiSha ensures true = "::pruv_crypto::sha256_copy";
+trusted rust fn bi_sha_finish(take h: BiSha, inout out: [u8]) -> ()
+  requires len(out) >= 32
+  ensures len(out) == len(old(out))
+  = "::pruv_crypto::crypto::sha256_finish_into";
+
+// The first 32 bytes of PBKDF2-HMAC-SHA256 (RFC 8018). The password is one hash block at most, so it is the HMAC
+// key as it is. Each round is two compressions started from the keyed states, without allocating.
+fn bi_pbkdf2_sha256(password: [u8], salt: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
+  requires 1 <= iterations && len(out) == 32 && len(password) <= 64
   ensures len(out) == 32
 {
-  if hash == 2 { crate::digest::pbkdf2_hmac_sha256(password,salt,iterations,inout out); }
+  let mut pad: [u8] = alloc(64,54);
+  for i in 0..len(password) invariant len(pad) == 64 && len(password) <= 64 { pad[i] = pad[i] ^ password[i]; }
+  let mut inner: BiSha = bi_sha_begin();
+  bi_sha_update(inout inner,pad);
+  for i in 0..64 invariant len(pad) == 64 { pad[i] = pad[i] ^ 106; }
+  let mut outer: BiSha = bi_sha_begin();
+  bi_sha_update(inout outer,pad);
+  let mut index: [u8] = alloc(4,0);
+  index[3] = 1;
+  let mut u: [u8] = alloc(32,0);
+  let mut first: BiSha = bi_sha_copy(inner);
+  bi_sha_update(inout first,salt);
+  bi_sha_update(inout first,index);
+  bi_sha_finish(move first,inout u);
+  let mut second: BiSha = bi_sha_copy(outer);
+  bi_sha_update(inout second,u);
+  bi_sha_finish(move second,inout u);
+  for i in 0..32 invariant len(out) == 32 && len(u) == 32 { out[i] = u[i]; }
+  for round in 1..iterations invariant len(out) == 32 && len(u) == 32 {
+    let mut a: BiSha = bi_sha_copy(inner);
+    bi_sha_update(inout a,u);
+    bi_sha_finish(move a,inout u);
+    let mut b: BiSha = bi_sha_copy(outer);
+    bi_sha_update(inout b,u);
+    bi_sha_finish(move b,inout u);
+    for i in 0..32 invariant len(out) == 32 && len(u) == 32 { out[i] = out[i] ^ u[i]; }
+  }
+  // A foreign handle has to be consumed; these results are not used.
+  bi_sha_finish(move inner,inout u);
+  bi_sha_finish(move outer,inout u);
+}
+
+// hash: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512.
+fn bi_pbkdf2(hash: i64, password: [u8], salt: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
+  requires 1 <= iterations && len(out) == 32 && len(password) <= 64
+  ensures len(out) == 32
+{
+  if hash == 2 { bi_pbkdf2_sha256(password,salt,iterations,inout out); }
   else if hash == 3 { crate::digest::pbkdf2_hmac_sha384(password,salt,iterations,inout out); }
   else if hash == 4 { crate::digest::pbkdf2_hmac_sha512(password,salt,iterations,inout out); }
   else { crate::digest::pbkdf2_hmac_sha1(password,salt,iterations,inout out); }
 }
 
 // PBES2 with PBKDF2 and AES-256-CBC.
-fn bi_pbes2(der: [u8], params: BiTlv, cipher: [u8], k: [u8]) -> BiPlain ! alloc {
+fn bi_pbes2(der: [u8], params: BiTlv, cipher: [u8], k: [u8]) -> BiPlain ! alloc
+  requires len(k) <= 64
+{
   if !bi_sequence(der,params) { return bi_none(2); }
   let kdf: BiTlv = bi_child(der,params.at,params.end,0);
   let enc: BiTlv = bi_child(der,params.at,params.end,1);
