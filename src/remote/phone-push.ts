@@ -141,7 +141,7 @@ export function createPush(host: PushHost) {
       if (ok) call?.resolve(value ?? undefined);
       else {
         // Native file errors read like Node's. Callers tell them apart from other failures by `syscall`.
-        const file = /^(E[A-Z0-9]+): [^,]*, (\w+)/.exec(String(value));
+        const file = /^(E[A-Z0-9]+|UNKNOWN): [^,]*, (\w+)/.exec(String(value));
         call?.reject(Object.assign(new Error(String(value)), file && { code: file[1], syscall: file[2] }));
       }
     }
