@@ -500,6 +500,14 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(taken);
+        // Approval pins must use the same single-line memory text as the migration splitter.
+        println!("cargo:rerun-if-changed=../checkpoints/archive_text.pruv");
+        println!("cargo:rerun-if-changed=../checkpoints/memory_split.pruv");
+        let archive = std::fs::read_to_string("../checkpoints/archive_text.pruv").unwrap().replace("\r\n", "\n");
+        let memory = std::fs::read_to_string("../checkpoints/memory_split.pruv").unwrap().replace("\r\n", "\n");
+        sources.push(archive.lines().find(|line| line.starts_with("struct ArSpan ")).unwrap().to_owned());
+        sources.extend(["ar_space", "ar_trim"].map(|name| pruv_function(&archive, name)));
+        sources.extend(["ms_text", "ms_trim_text", "ms_break", "ms_plain", "ms_single"].map(|name| pruv_function(&memory, name)));
         sources.extend(names.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
