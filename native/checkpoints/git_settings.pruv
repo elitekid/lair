@@ -1,0 +1,1335 @@
+// One worker per settings request. Only public settings and cacheable summaries cross N-API.
+pub struct GsReply {
+  error: String, text: String, invalidate: String, missing: bool, io: GsIo,
+  remotes: Vec<GsCount>, version: String, auth_text: String, auth_kind: String
+}
+pub struct GsCount { host: String, projects: i64 }
+pub struct GsRead {
+  folders: Vec<String>, folder: String, part: String, data_dir: String, locale: String,
+  cached: bool, remotes: Vec<GsCount>, version: String, auth_text: String, auth_kind: String
+}
+pub struct GsEdit { local: bool, clear: bool, has_name: bool, has_email: bool, name: String, email: String }
+
+fn gs_error(code: str) -> GsReply ! alloc {
+  return GsReply { error: string_from(code), text: string_new(), invalidate: string_new(), missing: false, io: gs_no_fault(),
+    remotes: vec_new::<GsCount>(), version: string_new(), auth_text: string_new(), auth_kind: string_new() };
+}
+
+fn gs_done(o: [u8]) -> GsReply ! alloc {
+  let mut r: GsReply = gs_error("");
+  r.text = lossy(o);
+  return move r;
+}
+
+fn gs_bool(inout o: [u8], value: bool) -> () ! alloc {
+  if value { gj(inout o,"true"); } else { gj(inout o,"false"); }
+}
+
+fn gs_field(inout o: [u8], prefix: str, value: str) -> () ! alloc {
+  gj(inout o,prefix);
+  ar_quote(inout o,value);
+}
+
+fn gs_trim(text: str) -> String ! alloc { return lossy(gh_trim(str_bytes(text))); }
+
+// Capture groups are unnamed. Their offsets are UTF-16, including on non-ASCII paths.
+struct GsMatch { text: [u16], rows: Vec<i64> }
+fn gs_match(text: str, pattern: str, flags: str) -> GsMatch ! alloc {
+  let u: [u16] = wb_units(text);
+  let rows: Vec<i64> = crate::regex::exec(wb_units(pattern),wb_units(flags),u,0,TF_BUDGET);
+  return GsMatch { text: move u, rows: move rows };
+}
+
+fn gs_group(m: GsMatch, group: i64) -> String ! alloc
+  requires 0 <= group && group <= 10
+{
+  if tf_at(m.rows,0) != 0 { return string_new(); }
+  let a: i64 = tf_at(m.rows,3+group*3);
+  let b: i64 = tf_at(m.rows,4+group*3);
+  if a < 0 || b < a || b > len(m.text) { return string_new(); }
+  return qk_text(subview(m.text,a,b),false);
+}
+
+fn gs_test(text: str, pattern: str, flags: str) -> bool ! alloc {
+  let m: GsMatch = gs_match(text,pattern,flags);
+  return tf_at(m.rows,0) == 0;
+}
+
+fn gs_host_byte(c: i64, inside: bool) -> bool {
+  return (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122) || (inside && (c == 45 || c == 46));
+}
+
+fn gs_valid(host: str) -> bool
+  ensures result ==> 1 <= len(host) && len(host) <= 253 && (forall i in 0..len(host): gs_host_byte(host[i],i > 0 && i+1 < len(host)))
+  ensures 1 <= len(host) && len(host) <= 253 && (forall i in 0..len(host): gs_host_byte(host[i],i > 0 && i+1 < len(host))) ==> result
+{
+  if len(host) == 0 || len(host) > 253 { return false; }
+  for i in 0..len(host) invariant forall j in 0..i: gs_host_byte(host[j],j > 0 && j+1 < len(host)) {
+    if !gs_host_byte(host[i],i > 0 && i+1 < len(host)) { return false; }
+  }
+  return true;
+}
+
+// Discard the entire authority except the host. A one-unit scp prefix is a drive.
+pub fn gs_remote_host(raw: str) -> String ! alloc {
+  let url: String = gs_trim(raw);
+  let web: GsMatch = gs_match(url,"^[a-z][a-z0-9+.-]*://(?:[^@/\\s]*@)?(\\[[^\\]]+\\]|[^/:?#\\s]+)","i");
+  let mut host: String = gs_group(web,1);
+  if len(host) == 0 {
+    let scp: GsMatch = gs_match(url,"^(?:[^@/\\s]+@)?([^/:\\s]+):(?!//)","");
+    host = gs_group(scp,1);
+    if len(wb_units(host)) <= 1 { return string_new(); }
+  }
+  let view: ref str = host;
+  let b: ref [u8] = str_bytes(view);
+  let lo: i64 = if len(b) > 0 && b[0] == 91 { 1 } else { 0 };
+  let hi: i64 = if len(b) > lo && b[len(b)-1] == 93 { len(b)-1 } else { len(b) };
+  let lowered: String = gh_lower(subview(b,lo,hi));
+  if lowered == "ssh.github.com" { return string_from("github.com"); }
+  return move lowered;
+}
+
+// Keep explicit environment replacement, argument boundaries and cancellation from github.pruv.
+fn gs_call(tool: ToolCall, folder: str) -> ToolCall ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut values: Vec<String> = vec_new::<String>();
+  for i in 0..len(tool.names) {
+    if i >= len(tool.values) { break; }
+    cw_push(inout names,string_from(vec_get::<String>(tool.names,i)));
+    cw_push(inout values,string_from(vec_get::<String>(tool.values,i)));
+  }
+  return ToolCall { program: string_from(tool.program), folder: string_from(folder), names: move names, values: move values };
+}
+
+fn gs_git_args(words: str) -> Vec<String> ! alloc {
+  return gh_more(gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager"),words);
+}
+
+fn gs_config_args(words: str, key: str) -> Vec<String> ! alloc {
+  return gh_add(gs_git_args(words),string_from(key));
+}
+
+fn gs_config(flag: Stop, git: ToolCall, words: str, key: str, value: str, write: bool) -> GhRan ! proc, alloc {
+  let mut args: Vec<String> = gs_config_args(words,key);
+  if write { args = gh_add(move args,string_from(value)); }
+  return gh_exec(flag,git,args,GH_GIT_CAP,5000);
+}
+
+// Plan only independent reads. The same command builders drive scheduling and consumption.
+struct GsCommand { args: Vec<String>, cap: i64, ms: i64, agent: bool, remote: bool }
+struct GsJob { call: ToolCall, cmd: GsCommand }
+struct GsRun { jobs: Vec<GsJob>, ready: Vec<GhRan> }
+
+fn gs_serial() -> GsRun ! alloc {
+  return GsRun { jobs: vec_new::<GsJob>(), ready: vec_new::<GhRan>() };
+}
+
+fn gs_command(take args: Vec<String>, cap: i64, ms: i64) -> GsCommand ! alloc {
+  return GsCommand { args: move args, cap: cap, ms: ms, agent: false, remote: false };
+}
+
+fn gs_schedule(inout jobs: Vec<GsJob>, tool: ToolCall, folder: str, take cmd: GsCommand) -> () ! alloc {
+  if len(jobs) < MAX_LEN {
+    jobs = vec_push::<GsJob>(move jobs,GsJob { call: gs_call(tool,folder), cmd: move cmd });
+  }
+}
+
+fn gs_launch(flag: Stop, call: ToolCall, cmd: GsCommand) -> GhRan ! proc, alloc {
+  if cmd.agent && len(cmd.args) > 0 {
+    let agent_cap: i64 = maximum(0,minimum(cmd.cap,1048576));
+    let agent_ms: i64 = maximum(1,minimum(cmd.ms,10000));
+    return gs_program(flag,call,vec_get::<String>(cmd.args,0),agent_cap,agent_ms);
+  }
+  let cap: i64 = maximum(0,minimum(cmd.cap,67108864));
+  let ms: i64 = maximum(1,minimum(cmd.ms,86400000));
+  return gh_exec(flag,call,cmd.args,cap,ms);
+}
+
+fn gs_run_at(flag: Stop, jobs: Vec<GsJob>, i: i64) -> GhRan ! proc, alloc
+  requires 0 <= i && i < len(jobs)
+{
+  let job: ref GsJob = vec_get::<GsJob>(jobs,i);
+  return gs_launch(flag,job.call,job.cmd);
+}
+
+fn gs_run(flag: Stop, take jobs: Vec<GsJob>) -> GsRun ! proc, alloc {
+  let n: i64 = len(jobs);
+  let mut ready: Vec<GhRan> = vec_new::<GhRan>();
+  let mut weights: [i64] = alloc(n,0);
+  for i in 0..n invariant len(ready) == i && len(weights) == n {
+    let job: ref GsJob = vec_get::<GsJob>(jobs,i);
+    if job.cmd.remote { weights[i] = 1; }
+    ready = vec_push::<GhRan>(move ready,GhRan { spawned: false, code: -1, late: false, full: false, out: no_bytes(), err: no_bytes() });
+  }
+  if n > 0 {
+    let w: i64 = minimum(n,16);
+    par for i in 0..n workers w budget 4 weight weights {
+      ready[i] = gs_run_at(flag,jobs,i);
+    }
+  }
+  return GsRun { jobs: move jobs, ready: move ready };
+}
+
+// Compare argv as a vector so argument boundaries are exact. Consume duplicates in input order.
+fn gs_ready_index(jobs: Vec<GsJob>, program: str, folder: str, cmd: GsCommand) -> i64 {
+  for i in 0..len(jobs) {
+    let job: ref GsJob = vec_get::<GsJob>(jobs,i);
+    if job.cmd.agent == cmd.agent && job.cmd.cap == cmd.cap && job.cmd.ms == cmd.ms
+      && string_eq(job.call.program,program) && string_eq(job.call.folder,folder) && gs_same(job.cmd.args,cmd.args) { return i; }
+  }
+  return -1;
+}
+
+fn gs_exec_in(flag: Stop, inout run: GsRun, call: ToolCall, folder: str, cmd: GsCommand) -> GhRan ! proc, alloc {
+  let i: i64 = gs_ready_index(run.jobs,call.program,folder,cmd);
+  if i >= 0 && i < len(run.jobs) && i < len(run.ready) {
+    let gone: GsJob = vec_remove::<GsJob>(inout run.jobs,i);
+    let ran: GhRan = vec_remove::<GhRan>(inout run.ready,i);
+    return move ran;
+  }
+  if !string_eq(folder,call.folder) { return gs_launch(flag,gs_call(call,folder),cmd); }
+  return gs_launch(flag,call,cmd);
+}
+
+fn gs_exec(flag: Stop, inout run: GsRun, call: ToolCall, cmd: GsCommand) -> GhRan ! proc, alloc {
+  return gs_exec_in(flag,inout run,call,call.folder,cmd);
+}
+
+fn gs_author_read(scope: str) -> GsCommand ! alloc {
+  let words: str = if scope == "global" { "config --global --null --get-regexp" }
+    else if scope == "local" { "config --local --null --get-regexp" } else { "config --null --get-regexp" };
+  return gs_command(gs_config_args(words,"^user\\.(name|email)$"),GH_GIT_CAP,5000);
+}
+
+fn gs_schedule_author(inout jobs: Vec<GsJob>, git: ToolCall, folder: str) -> () ! alloc {
+  gs_schedule(inout jobs,git,git.folder,gs_author_read("global"));
+  if len(folder) > 0 {
+    gs_schedule(inout jobs,git,folder,gs_author_read("effective"));
+    gs_schedule(inout jobs,git,folder,gs_author_read("local"));
+  }
+}
+
+struct GsAuthor { code: i64, name: String, email: String }
+fn gs_values(flag: Stop, inout run: GsRun, git: ToolCall, folder: str, scope: str) -> GsAuthor ! proc, alloc {
+  let ran: GhRan = gs_exec_in(flag,inout run,git,folder,gs_author_read(scope));
+  let mut a: GsAuthor = GsAuthor { code: ran.code, name: string_new(), email: string_new() };
+  if ran.code != 0 { return move a; }
+  for row in ran.out.split_byte(0) {
+    let at: i64 = find_byte(row,10,0,len(row));
+    let end: i64 = if at >= 0 && at < len(row) { at } else { len(row) };
+    let key: String = lossy(subview(row,0,end));
+    let value: String = lossy(gh_trim(subview(row,minimum(end+1,len(row)),len(row))));
+    if key == "user.name" { a.name = move value; }
+    else if key == "user.email" { a.email = move value; }
+  }
+  return move a;
+}
+
+fn gs_fields(inout o: [u8], a: GsAuthor) -> () ! alloc {
+  if len(a.name) > 0 { gs_field(inout o,"\"name\":",a.name); }
+  if len(a.email) > 0 {
+    if len(a.name) > 0 { gj(inout o,","); }
+    gs_field(inout o,"\"email\":",a.email);
+  }
+}
+
+fn gs_author_json(flag: Stop, inout run: GsRun, git: ToolCall, folder: str, inout o: [u8]) -> () ! proc, alloc {
+  let global: GsAuthor = gs_values(flag,inout run,git,git.folder,"global");
+  gj(inout o,"{\"global\":{");
+  gs_fields(inout o,global);
+  gj(inout o,"}");
+  if len(folder) > 0 {
+    let effective: GsAuthor = gs_values(flag,inout run,git,folder,"effective");
+    let local: GsAuthor = gs_values(flag,inout run,git,folder,"local");
+    if local.code != 128 && local.code != -1 {
+      gj(inout o,",\"project\":{");
+      gs_fields(inout o,effective);
+      if len(effective.name) > 0 || len(effective.email) > 0 { gj(inout o,","); }
+      gs_field(inout o,"\"folder\":",folder);
+      gj(inout o,",\"localName\":"); gs_bool(inout o,len(local.name) > 0);
+      gj(inout o,",\"localEmail\":"); gs_bool(inout o,len(local.email) > 0);
+      gj(inout o,"}");
+    }
+  }
+  gj(inout o,"}");
+}
+
+pub fn gs_author(flag: Stop, git: ToolCall, folder: str) -> GsReply ! proc, alloc {
+  let mut jobs: Vec<GsJob> = vec_new::<GsJob>();
+  gs_schedule_author(inout jobs,git,folder);
+  let mut run: GsRun = gs_run(flag,move jobs);
+  let mut o: [u8] = no_bytes();
+  gs_author_json(flag,inout run,git,folder,inout o);
+  return gs_done(o);
+}
+
+fn gs_value(s: str) -> bool ! alloc {
+  if len(s) == 0 || s[0] == 45 || len(gh_trim(str_bytes(s))) == 0 || len(wb_units(s)) > 200 { return false; }
+  for i in 0..len(s) { if s[i] < 32 || s[i] == 127 { return false; } }
+  return true;
+}
+
+pub fn gs_set_author(flag: Stop, git: ToolCall, folder: str, a: GsEdit) -> GsReply ! proc, alloc {
+  if a.local && len(folder) == 0 { return gs_error("noRepo"); }
+  if !a.local && a.clear { return gs_error("globalClear"); }
+  let both: bool = !a.has_name && !a.has_email;
+  if !a.clear && (both || (a.has_name && !gs_value(a.name)) || (a.has_email && !gs_value(a.email))) { return gs_error("value"); }
+  let cwd: ref str = if a.local { folder } else { git.folder };
+  let repo: ToolCall = gs_call(git,cwd);
+  let words: str = if a.clear { "config --local --unset-all" } else if a.local { "config --local --replace-all" } else { "config --global --replace-all" };
+  for i in 0..2 {
+    if !both && ((i == 0 && !a.has_name) || (i == 1 && !a.has_email)) { continue; }
+    let key: str = if i == 0 { "user.name" } else { "user.email" };
+    let value: ref str = if i == 0 { a.name } else { a.email };
+    let ran: GhRan = gs_config(flag,repo,words,key,value,!a.clear);
+    if ran.code == 128 && a.local { return gs_error("noRepo"); }
+    if ran.code != 0 && !(a.clear && ran.code == 5) { return gs_error("failed"); }
+  }
+  if a.local { return gs_author(flag,git,folder); }
+  return gs_author(flag,git,"");
+}
+
+// execFile limits stdout and stderr separately. Keep only the fields used by ssh-add and xcode-select.
+fn gs_program(flag: Stop, call: ToolCall, option: str, cap: i64, ms: i64) -> GhRan ! proc, alloc
+  requires 0 <= cap && cap <= 1048576 && 1 <= ms && ms <= 10000
+{
+  let mut names: ProcessArgs = proc_args_new();
+  let mut values: ProcessArgs = proc_args_new();
+  for i in 0..len(call.names) {
+    if i >= len(call.values) || proc_args_len(names) >= 65536 || proc_args_len(values) >= 65536 { break; }
+    names = gh_arg(move names,vec_get::<String>(call.names,i));
+    values = gh_arg(move values,vec_get::<String>(call.values,i));
+  }
+  let mut args: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  vec_push::<ref [u8]>(inout args,str_bytes(option));
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let program: ref str = call.program;
+  let s: ExecStatus = proc_exec(program,args,"",names,values,false,input,-1,inout out,cap,inout err,cap,false,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
+  let full: bool = s.overflow || s.err_total > cap;
+  let clean: bool = s.exited && !s.timed_out && !s.cancelled && !full;
+  return GhRan { spawned: s.spawned, code: if clean { s.code } else { -1 }, late: s.timed_out, full: full, out: move out, err: move err };
+}
+
+fn gs_helper(line: str) -> str ! alloc {
+  let first: String = gs_trim(line);
+  if first.starts_with("!") { return "other"; }
+  let m: GsMatch = gs_match(first,"(?:^|[\\\\/])git-credential-([a-z0-9-]+?)(?:\\.exe)?(?=[\"'\\s]|$)","i");
+  let mut name: String = gs_group(m,1);
+  if len(name) == 0 {
+    name = gs_group(gs_match(first,"^([^\\\\/\\s]+?)(?:\\.exe)?(?=\\s|$)","i"),1);
+  }
+  let low: String = text_lower(name);
+  if low == "osxkeychain" { return "osxkeychain"; }
+  if low == "manager" || low == "manager-core" || low == "manager-ui" { return "manager"; }
+  if low == "libsecret" { return "libsecret"; }
+  if low == "store" { return "store"; }
+  if low == "cache" { return "cache"; }
+  if low == "wincred" { return "wincred"; }
+  return "other";
+}
+
+fn gs_git_version() -> GsCommand ! alloc {
+  return gs_command(gs_git_args("--version"),GH_GIT_CAP,5000);
+}
+
+fn gs_helpers() -> GsCommand ! alloc {
+  return gs_command(gs_config_args("config --get-all","credential.helper"),GH_GIT_CAP,5000);
+}
+
+fn gs_agent() -> GsCommand ! alloc {
+  return GsCommand { args: gh_args("-l"), cap: 65536, ms: 5000, agent: true, remote: false };
+}
+
+fn gs_local(flag: Stop, inout run: GsRun, git: ToolCall, ssh: ToolCall, folder: str, inout o: [u8]) -> () ! proc, alloc {
+  gj(inout o,"\"git\":{\"found\":");
+  gs_bool(inout o,len(git.program) > 0);
+  if len(git.program) > 0 {
+    gs_field(inout o,",\"path\":",git.program);
+    let ran: GhRan = gs_exec(flag,inout run,git,gs_git_version());
+    let line: String = lossy(gh_trim(ran.out));
+    if ran.code == 0 && len(line) > 0 {
+      let version: String = gs_group(gs_match(line,"^git version\\s+([\\s\\S]+)$","i"),1);
+      if len(version) == 0 { gs_field(inout o,",\"version\":",line); }
+      else { gs_field(inout o,",\"version\":",version); }
+    }
+  }
+  let helpers: GhRan = gs_exec(flag,inout run,git,gs_helpers());
+  let mut first: String = string_from("none");
+  let mut plain: bool = false;
+  if helpers.code == 0 {
+    let b: ref [u8] = helpers.out;
+    let end: i64 = if len(b) > 0 && b[len(b)-1] == 10 { len(b)-1 } else { len(b) };
+    let list: String = lossy(subview(b,0,end));
+    for line in list.split("\n") {
+      if len(gh_trim(str_bytes(line))) == 0 { first = string_from("none"); plain = false; continue; }
+      let kind: str = gs_helper(line);
+      if first == "none" { first = string_from(kind); }
+      if kind == "store" { plain = true; }
+    }
+  }
+  gs_field(inout o,"},\"https\":{\"helper\":",first);
+  gj(inout o,",\"plaintext\":"); gs_bool(inout o,plain);
+  let agent: GhRan = gs_exec(flag,inout run,ssh,gs_agent());
+  let mut keys: i64 = 0;
+  if agent.code == 0 {
+    for row in agent.out.split_byte(10) invariant 0 <= keys && keys <= 65536 {
+      if len(gh_trim(row)) > 0 && keys < 65536 { keys = keys+1; }
+    }
+  }
+  let state: str = if keys > 0 { "keys" } else if agent.code == 0 || agent.code == 1 { "empty" } else if agent.code == 2 { "none" } else { "unknown" };
+  gs_field(inout o,"},\"ssh\":{\"agent\":",state);
+  if keys > 0 { gj(inout o,",\"keys\":"); gj_number(inout o,keys); }
+  gj(inout o,"},\"author\":");
+  gs_author_json(flag,inout run,git,folder,inout o);
+}
+
+fn gs_pub(name: str) -> bool {
+  return gh_word(str_bytes(name),len(name)-4,".pub") && !name.contains("/") && !name.contains("\\");
+}
+
+fn gs_key(dir: str, name: str) -> String ! fs, alloc {
+  if !gs_pub(name) { return string_new(); }
+  let path: String = join(is_windows(),dir,name);
+  let info: CwStat = cw_stat(path);
+  if info.code != 0 || info.kind != 1 || info.size > 16384 { return string_new(); }
+  let leaf: String = basename(is_windows(),info.real);
+  if len(info.real) > 0 && !gs_pub(leaf) { return string_new(); }
+  // open_read refuses a substituted symlink. Never retry through the original link.
+  let target: ref str = if len(info.real) > 0 { info.real } else { path };
+  let mut data: [u8] = no_bytes();
+  let read_ok: bool = ot_bytes(target,16384,inout data);
+  if !read_ok || len(data) > 16384 { return string_new(); }
+  let mut key: String = string_new();
+  for row in data.split_byte(10) {
+    let line: ref [u8] = gh_trim(row);
+    if len(line) == 0 { continue; }
+    if len(key) > 0 { return string_new(); }
+    key = lossy(line);
+  }
+  if !gs_test(key,"^(?:ssh-|ecdsa-|sk-)\\S*\\s+\\S+","") { return string_new(); }
+  return move key;
+}
+
+fn gs_pair(line: str) -> String ! alloc {
+  let m: GsMatch = gs_match(line,"^\\s*(\\S+)\\s+(\\S+)","");
+  if tf_at(m.rows,0) != 0 { return string_new(); }
+  let kind: String = gs_group(m,1);
+  let blob: String = gs_group(m,2);
+  return ssv_join(kind," ",blob);
+}
+
+fn gs_found(name: str, key: str) -> GsReply ! alloc {
+  let mut o: [u8] = no_bytes();
+  if len(name) == 0 { gj(inout o,"{\"file\":null}"); }
+  else {
+    gs_field(inout o,"{\"file\":",name);
+    gs_field(inout o,",\"key\":",key);
+    gj(inout o,"}");
+  }
+  return gs_done(o);
+}
+
+pub fn gs_ssh_key(flag: Stop, ssh: ToolCall) -> GsReply ! proc, fs, alloc {
+  let dir: String = join(is_windows(),ssh.folder,".ssh");
+  let agent: GhRan = gs_program(flag,ssh,"-L",65536,5000);
+  let mut pairs: Vec<String> = vec_new::<String>();
+  if agent.code == 0 {
+    for line in agent.out.split_byte(10) {
+      let raw: String = lossy(line);
+      let pair: String = gs_pair(raw);
+      if len(pair) > 0 { cw_push(inout pairs,move pair); }
+    }
+  }
+  if len(pairs) > 0 {
+    let mut err: i64 = 0;
+    let mut items: Vec<DirItem> = tf_readdir(dir,inout err);
+    ot_sorted(inout items);
+    let mut seen: i64 = 0;
+    for i in 0..len(items) invariant 0 <= seen && seen <= 50 {
+      if seen >= 50 || err != 0 { break; }
+      let item: ref DirItem = vec_get::<DirItem>(items,i);
+      let file: ref str = item.name;
+      if !gh_word(str_bytes(file),len(item.name)-4,".pub") { continue; }
+      seen = seen+1;
+      let key: String = gs_key(dir,item.name);
+      let pair: String = gs_pair(key);
+      if len(key) > 0 && cw_has(pairs,pair) { return gs_found(item.name,key); }
+    }
+  }
+  let defaults: str = "id_ed25519.pub id_ecdsa.pub id_rsa.pub";
+  for name in defaults.split(" ") {
+    let key: String = gs_key(dir,name);
+    if len(key) > 0 { return gs_found(name,key); }
+  }
+  return gs_found("","");
+}
+
+// Counting and checking share the same per-repository deadline and concurrency limit.
+fn gs_remote_read() -> GsCommand ! alloc {
+  return GsCommand { args: gs_config_args("config --get-regexp","^remote\\..*\\.url$"),
+    cap: GH_GIT_CAP, ms: 3000, agent: false, remote: true };
+}
+
+fn gs_schedule_remotes(inout jobs: Vec<GsJob>, git: ToolCall, folders: Vec<String>, start: i64, end: i64) -> () ! alloc
+  requires 0 <= start && start <= end && end <= len(folders)
+{
+  for i in start..end {
+    gs_schedule(inout jobs,git,vec_get::<String>(folders,i),gs_remote_read());
+  }
+}
+
+fn gs_remote_config(flag: Stop, inout run: GsRun, git: ToolCall, folder: str) -> String ! proc, alloc {
+  let ran: GhRan = gs_exec_in(flag,inout run,git,folder,gs_remote_read());
+  if ran.code != 0 { return string_new(); }
+  return lossy(ran.out);
+}
+
+struct GsPick { folder: String, remote: String, url: String }
+
+fn gs_pick(flag: Stop, git: ToolCall, folders: Vec<String>, host: str) -> GsPick ! proc, alloc {
+  let mut pick: GsPick = GsPick { folder: string_new(), remote: string_new(), url: string_new() };
+  let n: i64 = minimum(len(folders),50);
+  let mut run: GsRun = gs_serial();
+  for i in 0..n {
+    // Finish this group before checking for a hit in folder order.
+    if i % 4 == 0 {
+      let mut jobs: Vec<GsJob> = vec_new::<GsJob>();
+      gs_schedule_remotes(inout jobs,git,folders,i,minimum(i+4,n));
+      run = gs_run(flag,move jobs);
+    }
+    let folder: ref str = vec_get::<String>(folders,i);
+    let config: String = gs_remote_config(flag,inout run,git,folder);
+    for line in config.split("\n") {
+      let m: GsMatch = gs_match(line,"^remote\\.(.+)\\.url (.+)\\r?$","");
+      let remote: String = gs_group(m,1);
+      if len(remote) == 0 || remote.starts_with("-") || (len(pick.remote) > 0 && remote != "origin") { continue; }
+      let url: String = gs_group(m,2);
+      let found: String = gs_remote_host(url);
+      if !string_eq(found,host) { continue; }
+      pick.folder = string_from(folder);
+      pick.remote = move remote;
+      pick.url = move url;
+      if pick.remote == "origin" { break; }
+    }
+    if len(pick.remote) > 0 { break; }
+  }
+  return move pick;
+}
+
+fn gs_classify(ran: GhRan) -> str ! alloc {
+  if ran.full || (!ran.late && ran.code == 0) { return "ok"; }
+  if ran.late { return "timeout"; }
+  let text: String = lossy(ran.err);
+  if gh_has(ran.err,"remote host identification has changed") { return "hostkey-changed"; }
+  if gs_test(text,"Host key verification failed|No .* host key is known","i") { return "hostkey"; }
+  if gs_test(text,"Authentication failed|could not read Username|terminal prompts disabled|Permission denied \\(publickey|HTTP\\s*40[13]\\b|error:\\s*40[13]\\b","i") { return "auth"; }
+  if gs_test(text,"Could not resolve host|nodename nor servname|Connection refused|timed out|Network is unreachable","i") { return "network"; }
+  if gs_test(text,"not found|does not appear to be a git repository","i") { return "missing"; }
+  return "error";
+}
+
+fn gs_ssh_info(inout o: [u8], raw: str) -> () ! alloc {
+  let url: String = gs_trim(raw);
+  let scheme: GsMatch = gs_match(url,"^ssh://(?:([^@/\\s]*)@)?(?:\\[[^\\]]+\\]|[^/:?#\\s]+)(?::(\\d{1,5}))?(?:[/?#]|$)","i");
+  let user: String = if tf_at(scheme.rows,0) == 0 { gs_group(scheme,1) } else { gs_group(gs_match(url,"^([^@/\\s]+)@[^/:\\s]+:(?!//)",""),1) };
+  if !gs_test(user,"^[A-Za-z0-9._-]{1,64}$","") { return; }
+  gs_field(inout o,",\"ssh\":{\"user\":",user);
+  let digits: String = gs_group(scheme,2);
+  let mut port: i64 = 0;
+  for i in 0..len(digits) invariant 0 <= port && port <= 99999 {
+    if port > 9999 || digits[i] < 48 || digits[i] > 57 { return; }
+    port = port*10+digits[i]-48;
+  }
+  if port >= 1 && port <= 65535 { gj(inout o,",\"port\":"); gj_number(inout o,port); }
+  gj(inout o,"}");
+}
+
+fn gs_env(git: ToolCall, name: str) -> String ! alloc {
+  for i in 0..len(git.names) {
+    if i < len(git.values) && string_eq(vec_get::<String>(git.names,i),name) { return string_from(vec_get::<String>(git.values,i)); }
+  }
+  return string_new();
+}
+
+// Insert before any existing BatchMode option. Do not reinterpret a wrapper's arguments.
+fn gs_batch(flag: Stop, repo: ToolCall) -> String ! proc, alloc {
+  let env: String = gs_env(repo,"GIT_SSH_COMMAND");
+  let mut command: String = gs_trim(env);
+  if len(command) == 0 {
+    let configured: GhRan = gs_config(flag,repo,"config --get","core.sshCommand","",false);
+    if configured.code == 0 { command = lossy(gh_trim(configured.out)); }
+  }
+  if len(command) == 0 {
+    if len(gs_env(repo,"GIT_SSH")) == 0 { return string_from("ssh -o BatchMode=yes"); }
+    return string_new();
+  }
+  let m: GsMatch = gs_match(command,"^(?:\"([^\"]*)\"|'([^']*)'|(\\S+))","");
+  let mut program: String = string_new();
+  for i in 1..4 {
+    let part: String = gs_group(m,i);
+    if len(part) > 0 { program = move part; break; }
+  }
+  if !gs_test(program,"(?:^|[\\\\/])ssh(?:\\.exe)?$","i") { return string_new(); }
+  let token: String = gs_group(m,0);
+  let view: ref str = command;
+  if len(token) > len(view) { return string_new(); }
+  let rest: String = ot_string(str_bytes(view),len(token),len(view));
+  return ssv_join(token," -o BatchMode=yes",rest);
+}
+
+pub fn gs_check(flag: Stop, git: ToolCall, folders: Vec<String>, host: str) -> GsReply ! proc, alloc {
+  if !gs_valid(host) { return gs_error("hostShape"); }
+  let pick: GsPick = gs_pick(flag,git,folders,host);
+  if len(pick.remote) == 0 { return gs_error("noProject"); }
+  let mut repo: ToolCall = gs_call(git,pick.folder);
+  let batch: String = gs_batch(flag,repo);
+  cw_push(inout repo.names,string_from("GIT_ASKPASS"));
+  cw_push(inout repo.values,string_new());
+  cw_push(inout repo.names,string_from("SSH_ASKPASS"));
+  cw_push(inout repo.values,string_new());
+  cw_push(inout repo.names,string_from("SSH_ASKPASS_REQUIRE"));
+  cw_push(inout repo.values,string_from("never"));
+  cw_push(inout repo.names,string_from("GCM_INTERACTIVE"));
+  cw_push(inout repo.values,string_from("never"));
+  if len(batch) > 0 {
+    cw_push(inout repo.names,string_from("GIT_SSH_COMMAND"));
+    cw_push(inout repo.values,move batch);
+  }
+  let args: Vec<String> = gh_add(gs_git_args("ls-remote --heads"),string_from(pick.remote));
+  let ran: GhRan = gh_exec(flag,repo,args,262144,15000);
+  let status: str = gs_classify(ran);
+  let https: bool = gs_test(pick.url,"^https?://","i");
+  let project: String = basename(is_windows(),pick.folder);
+  let mut o: [u8] = no_bytes();
+  gs_field(inout o,"{\"host\":",host);
+  gs_field(inout o,",\"result\":",status);
+  gs_field(inout o,",\"transport\":",if https { "https" } else { "ssh" });
+  if len(project) > 0 { gs_field(inout o,",\"project\":",project); }
+  else { gs_field(inout o,",\"project\":",pick.folder); }
+  if !https && (status == "hostkey" || status == "hostkey-changed") { gs_ssh_info(inout o,pick.url); }
+  gj(inout o,"}");
+  return gs_done(o);
+}
+
+fn gs_linux_id(text: str, prefix: str) -> String ! alloc {
+  for line in text.split("\n") {
+    if !line.starts_with(prefix) || len(line) < len(prefix) { continue; }
+    let raw: ref [u8] = str_bytes(line);
+    let part: ref [u8] = subview(raw,len(prefix),len(line));
+    let b: ref [u8] = gh_trim(part);
+    let lo: i64 = if len(b) > 0 && (b[0] == 34 || b[0] == 39) { 1 } else { 0 };
+    let hi: i64 = if len(b) > lo && (b[len(b)-1] == 34 || b[len(b)-1] == 39) { len(b)-1 } else { len(b) };
+    return gh_lower(subview(b,lo,hi));
+  }
+  return string_new();
+}
+
+fn gs_linux(text: str) -> str ! alloc {
+  let id0: String = gs_linux_id(text,"ID=");
+  let like: String = gs_linux_id(text,"ID_LIKE=");
+  let ids: String = ssv_join(id0," ",like);
+  let view: ref str = ids;
+  let b: ref [u8] = str_bytes(view);
+  let mut start: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= start && start <= i {
+    if i < len(b) && gh_blank(b,i) == 0 { continue; }
+    let id: String = lossy(gh_trim(subview(b,start,i)));
+    if id == "debian" || id == "ubuntu" { return "sudo apt install git"; }
+    if id == "fedora" || id == "rhel" || id == "centos" { return "sudo dnf install git"; }
+    if id == "arch" { return "sudo pacman -S git"; }
+    if id == "suse" || id.starts_with("opensuse") { return "sudo zypper install git"; }
+    start = i+1;
+  }
+  return "";
+}
+
+fn gs_plan(flag: Stop, tool: str, platform: str, installer: ToolCall, inout o: [u8]) -> () ! proc, fs, alloc {
+  let git: bool = tool == "git";
+  let mut page: String = string_from("https://cli.github.com");
+  let mut command: String = string_new();
+  if platform == "darwin" {
+    if git {
+      let ran: GhRan = gs_program(flag,installer,"--install",1048576,10000);
+      if ran.code == 0 { gj(inout o,"{\"kind\":\"dialog\"}"); return; }
+      if gh_has(ran.err,"already installed") { gj(inout o,"{\"kind\":\"dialog\",\"installed\":true}"); return; }
+      page = string_from("https://git-scm.com/download/mac");
+    } else if len(installer.program) > 0 { command = string_from("brew install gh"); }
+  } else if platform == "win32" {
+    if len(installer.program) > 0 {
+      command = ssv_join("winget install --id ",if git { "Git.Git" } else { "GitHub.cli" }," -e --source winget");
+    } else if git { page = string_from("https://git-scm.com/download/win"); }
+  } else if git {
+    let release: CwText = cw_read("/etc/os-release",67108864);
+    command = string_from(gs_linux(release.text));
+    page = string_from("https://git-scm.com/download/linux");
+  } else { page = string_from("https://github.com/cli/cli/blob/trunk/docs/install_linux.md"); }
+  if len(command) > 0 { gs_field(inout o,"{\"kind\":\"terminal\",\"command\":",command); }
+  else { gs_field(inout o,"{\"kind\":\"page\",\"url\":",page); }
+  gj(inout o,"}");
+}
+
+pub fn gs_install(flag: Stop, tool: str, platform: str, installer: ToolCall) -> GsReply ! proc, fs, alloc {
+  let mut o: [u8] = no_bytes();
+  gs_field(inout o,"{\"tool\":",tool);
+  gj(inout o,",\"plan\":");
+  gs_plan(flag,tool,platform,installer,inout o);
+  gj(inout o,"}");
+  return gs_done(o);
+}
+
+// Preserve the ordered helper lists, including resets, embedded newlines and duplicate values.
+struct GsSaved { host: String, helper: Vec<String>, gist: Vec<String> }
+struct GsBackup { error: String, rows: Vec<GsSaved> }
+
+fn gs_same(a: Vec<String>, b: Vec<String>) -> bool
+  ensures result ==> len(a) == len(b) && (forall i in 0..len(a): string_eq(a[i],b[i]))
+  ensures len(a) == len(b) && (forall i in 0..len(a): string_eq(a[i],b[i])) ==> result
+{
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) invariant forall k in 0..i: string_eq(a[k],b[k]) {
+    if !string_eq(vec_get::<String>(a,i),vec_get::<String>(b,i)) { return false; }
+  }
+  return true;
+}
+
+// Failure may discard a new snapshot only after reading both keys successfully and
+// proving that every value, at its original index, survived setup-git unchanged.
+fn gs_discard(previous: bool, read_ok: bool, a: Vec<String>, b: Vec<String>, helper: Vec<String>, gist: Vec<String>) -> bool
+  ensures result ==> !previous && read_ok && len(a) == len(helper) && len(b) == len(gist)
+    && (forall i in 0..len(a): string_eq(a[i],helper[i])) && (forall j in 0..len(b): string_eq(b[j],gist[j]))
+  ensures !previous && read_ok && len(a) == len(helper) && len(b) == len(gist)
+    && (forall i in 0..len(a): string_eq(a[i],helper[i])) && (forall j in 0..len(b): string_eq(b[j],gist[j])) ==> result
+{
+  return !previous && read_ok && gs_same(a,helper) && gs_same(b,gist);
+}
+
+fn gs_list(doc: crate::json::JsonDocument, id: i64, inout list: Vec<String>) -> bool ! alloc {
+  if crate::access::kind(doc,id) != 5 { return false; }
+  let end: i64 = gj_end(doc,id);
+  let mut j: i64 = gj_first(doc,id);
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    if crate::access::kind(doc,j) != 4 || len(list) >= MAX_LEN { return false; }
+    let Some(text) = json_text(doc,j) else { return false; };
+    list = vec_push::<String>(move list,move text);
+    j = gj_next(doc,j);
+  }
+  return true;
+}
+
+fn gs_object_end(doc: crate::json::JsonDocument, id: i64) -> i64
+  ensures result <= len(doc.tape)/6
+{
+  if id < 0 || id >= len(doc.tape)/6 || crate::access::kind(doc,id) != 6 { return 0; }
+  return gj_next(doc,id);
+}
+
+fn gs_decode(doc: crate::json::JsonDocument, inout rows: Vec<GsSaved>) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let hosts: i64 = gj_get(doc,0,"hosts");
+  if gj_int(doc,gj_get(doc,0,"version")) != 1 || crate::access::kind(doc,hosts) != 6 { return false; }
+  let end: i64 = gs_object_end(doc,hosts);
+  let mut j: i64 = gj_first(doc,hosts);
+  while j+1 < end invariant 0 <= j && j <= len(doc.tape)/6 && end <= len(doc.tape)/6 decreases end-j {
+    let entry: i64 = j+1;
+    let Some(host) = json_text(doc,j) else { return false; };
+    let mut helper: Vec<String> = vec_new::<String>();
+    let mut gist: Vec<String> = vec_new::<String>();
+    if !gs_list(doc,gj_get(doc,entry,"helper"),inout helper) { return false; }
+    if !gs_list(doc,gj_get(doc,entry,"gist"),inout gist) { return false; }
+    if len(rows) >= MAX_LEN { return false; }
+    rows = vec_push::<GsSaved>(move rows,GsSaved { host: move host, helper: move helper, gist: move gist });
+    j = gj_next(doc,entry);
+  }
+  return true;
+}
+
+pub struct GsIo { os: i64, error_name: String, syscall: String, path: String, dest: String }
+
+fn gs_no_fault() -> GsIo ! alloc {
+  return GsIo { os: 0, error_name: string_new(), syscall: string_new(), path: string_new(), dest: string_new() };
+}
+
+fn gs_fault(call: str, path: str, dest: str, err: i64) -> GsIo ! fs, alloc {
+  let os: i64 = last_os_error();
+  return GsIo { os: os, error_name: os_error_name(is_windows(),os,err), syscall: string_from(call), path: string_from(path), dest: string_from(dest) };
+}
+
+fn gs_failed(code: str, take why: GsIo) -> GsReply ! alloc {
+  let mut r: GsReply = gs_error(code);
+  if len(why.syscall) > 0 { r.error = string_from("io"); }
+  r.io = move why;
+  return move r;
+}
+
+fn gs_backup(path: str, inout why: GsIo) -> GsBackup ! fs, alloc {
+  let mut rows: Vec<GsSaved> = vec_new::<GsSaved>();
+  let mut error: String = string_new();
+  if len(path) > 0 {
+    let info: CwStat = cw_stat(path);
+    if info.code != 3 {
+      let mut data: [u8] = no_bytes();
+      let target: ref str = if len(info.real) > 0 { info.real } else { path };
+      if info.code != 0 {
+        why = gs_fault("open",path,"",2);
+        error = string_from("io");
+      } else if info.kind == 2 {
+        why.syscall = string_from("read");
+        why.error_name = string_from("EISDIR");
+        error = string_from("io");
+      } else if info.kind != 1 || info.size > crate::json::MAX_INPUT {
+        error = string_from("failed");
+      } else if !ot_bytes(target,crate::json::MAX_INPUT,inout data) {
+        why = gs_fault("open",path,"",2);
+        error = string_from("failed");
+      } else if cw_bom(data) { error = string_from("syntax"); }
+      else {
+        match crate::parse::parse_json(data) {
+          crate::json::JsonParse::Failed(e) => { error = string_from("syntax"); }
+          crate::json::JsonParse::Parsed(doc) => {
+            if !gs_decode(doc,inout rows) { error = string_from("failed"); }
+          }
+        }
+      }
+    }
+  }
+  return GsBackup { error: move error, rows: move rows };
+}
+
+fn gs_lookup(backup: GsBackup, host: str) -> i64
+  ensures -1 <= result && result < len(backup.rows)
+{
+  if len(backup.error) > 0 { return -1; }
+  for i in 0..len(backup.rows) {
+    let row: ref GsSaved = vec_get::<GsSaved>(backup.rows,i);
+    if string_eq(row.host,host) { return i; }
+  }
+  return -1;
+}
+
+fn gs_pretty(inout o: [u8], list: Vec<String>) -> () ! alloc {
+  gj(inout o,"[");
+  for i in 0..len(list) {
+    if i > 0 { gj(inout o,","); }
+    gj(inout o,"\n        ");
+    let text: String = wq_quote(vec_get::<String>(list,i));
+    gj(inout o,text);
+  }
+  if len(list) > 0 { gj(inout o,"\n      "); }
+  gj(inout o,"]");
+}
+
+fn gs_write(path: str, backup: GsBackup, omit: i64, inout why: GsIo) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut o: [u8] = no_bytes();
+  gj(inout o,"{\n  \"version\": 1,\n  \"hosts\": {");
+  let mut some: bool = false;
+  for i in 0..len(backup.rows) {
+    if i == omit { continue; }
+    let row: ref GsSaved = vec_get::<GsSaved>(backup.rows,i);
+    if some { gj(inout o,","); }
+    some = true;
+    let name: String = wq_quote(row.host);
+    gj(inout o,"\n    "); gj(inout o,name);
+    gj(inout o,": {\n      \"helper\": "); gs_pretty(inout o,row.helper);
+    gj(inout o,",\n      \"gist\": "); gs_pretty(inout o,row.gist);
+    gj(inout o,"\n    }");
+  }
+  if !some {
+    w_unlink(path,inout err);
+    if err == 0 || err == 1 { return true; }
+    why = gs_fault("unlink",path,"",err);
+    return false;
+  }
+  gj(inout o,"\n  }\n}\n");
+  if len(o) > crate::json::MAX_INPUT { return false; }
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 { return false; }
+  let base: String = ssv_join(path,".",suffix);
+  let temp: String = cw_concat(base,".tmp");
+  let Some(f) = create_new_mode(temp,384,inout err) else {
+    why = gs_fault("open",temp,"",err);
+    return false;
+  };
+  write_all(inout f,o,inout err);
+  if err != 0 { why = gs_fault("write","","",err); }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if err == 0 && closed != 0 { why = gs_fault("close","","",closed); }
+  if err == 0 && closed == 0 {
+    w_rename(temp,path,inout err);
+    if err == 0 { return true; }
+    why = gs_fault("rename",temp,path,err);
+  }
+  w_unlink(temp,inout err);
+  return false;
+}
+
+fn gs_global_read(key: str) -> GsCommand ! alloc {
+  return gs_command(gs_config_args("config --global --null --get-all",key),GH_GIT_CAP,5000);
+}
+
+fn gs_global(flag: Stop, inout run: GsRun, git: ToolCall, key: str, inout values: Vec<String>) -> bool ! proc, alloc {
+  let ran: GhRan = gs_exec(flag,inout run,git,gs_global_read(key));
+  if ran.code == 1 { return true; }
+  if ran.code != 0 { return false; }
+  let b: ref [u8] = ran.out;
+  let mut start: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= start && start <= i {
+    if i < len(b) && b[i] != 0 { continue; }
+    if i < len(b) || start < i { cw_push(inout values,lossy(subview(b,start,i))); }
+    start = i+1;
+  }
+  return true;
+}
+
+fn gs_restore(flag: Stop, git: ToolCall, key: str, values: Vec<String>) -> bool ! proc, alloc {
+  let unset: GhRan = gs_config(flag,git,"config --global --unset-all",key,"",false);
+  if unset.code != 0 && unset.code != 5 { return false; }
+  for i in 0..len(values) {
+    let added: GhRan = gs_config(flag,git,"config --global --add",key,vec_get::<String>(values,i),true);
+    if added.code != 0 { return false; }
+  }
+  return true;
+}
+
+// Public summaries of gh_auth's allowlisted fields. raw is the same host list the PR reads cache, so both share one cache.
+struct GsLogin { host: String, summary: String }
+struct GsAuth { kind: String, hosts: Vec<GsLogin>, version: String, account: String, raw: String }
+
+fn gs_gh_version() -> GsCommand ! alloc {
+  return gs_command(gh_args("--version"),16384,10000);
+}
+
+fn gs_version(ran: GhRan) -> String ! alloc {
+  for row in ran.out.split_byte(10) {
+    let line: String = lossy(gh_trim(row));
+    let version: String = gs_group(gs_match(line,"^gh version (\\S+)","i"),1);
+    if len(version) > 0 { return move version; }
+    return move line;
+  }
+  return string_new();
+}
+
+fn gs_login(doc: crate::json::JsonDocument, id: i64, user: str, inout selected: String) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let list: i64 = gj_get(doc,id,"accounts");
+  let mut o: [u8] = no_bytes();
+  gj(inout o,"{\"accounts\":[");
+  let mut j: i64 = gj_first(doc,list);
+  let end: i64 = gj_end(doc,list);
+  let mut comma: bool = false;
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    let login: i64 = gj_get(doc,j,"login");
+    let token: String = gj_string(doc,gj_get(doc,j,"tokenSource"));
+    let env: bool = gh_env_token(token);
+    let source: str = if env { "env" } else { "gh" };
+    if len(user) > 0 && len(selected) == 0 && gj_is(doc,login,user) { selected = string_from(source); }
+    if comma { gj(inout o,","); }
+    comma = true;
+    gj_field(inout o,"{\"user\":",doc,login);
+    gj_true(inout o,",\"active\":",doc,gj_get(doc,j,"active"));
+    gs_field(inout o,",\"source\":",source);
+    let trimmed: String = gs_trim(token);
+    let low: String = text_lower(trimmed);
+    if !env && len(low) > 0 && low != "keyring" { gj(inout o,",\"plaintext\":true"); }
+    gj(inout o,"}");
+    j = gj_next(doc,j);
+  }
+  let ok: bool = gj_is(doc,gj_get(doc,id,"state"),"success");
+  gs_field(inout o,"],\"state\":",if ok { "ok" } else { "error" });
+  gj(inout o,"}");
+  return lossy(o);
+}
+
+fn gs_gh_status() -> GsCommand ! alloc {
+  return gs_command(gh_auth_args(),262144,15000);
+}
+
+fn gs_auth(flag: Stop, inout run: GsRun, gh: ToolCall, host: str, user: str) -> GsAuth ! proc, alloc {
+  let mut a: GsAuth = GsAuth { kind: string_from("missing"), hosts: vec_new::<GsLogin>(), version: string_new(), account: string_new(), raw: string_new() };
+  if len(gh.program) == 0 { return move a; }
+  let ran: GhRan = gs_exec(flag,inout run,gh,gs_gh_status());
+  let status: GhReply = gh_auth_result(move ran);
+  if status.fail == GF_START { return move a; }
+  if status.kind == 1 {
+    a.kind = string_from("old");
+    // Old gh requires its own follow-up. The parallel version probe belongs to services.
+    a.version = gs_version(gs_launch(flag,gh,gs_gh_version()));
+    return move a;
+  }
+  a.kind = string_from("error");
+  if status.fail != 0 { return move a; }
+  gs_hosts(status.text,host,user,inout a);
+  return move a;
+}
+
+fn gs_hosts(raw: str, host: str, user: str, inout a: GsAuth) -> () ! alloc {
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(e) => {}
+    crate::json::JsonParse::Parsed(doc) => {
+      a.kind = string_from("ok");
+      a.raw = string_from(raw);
+      let end: i64 = gs_object_end(doc,0);
+      let mut j: i64 = 1;
+      while j+1 < end invariant 0 <= j && j <= len(doc.tape)/6 && end <= len(doc.tape)/6 decreases end-j {
+        let Some(name) = json_text(doc,j) else { break; };
+        let mut selected: String = string_new();
+        let summary: String = gs_login(doc,j+1,user,inout selected);
+        if string_eq(name,host) { a.account = move selected; }
+        if len(a.hosts) < MAX_LEN {
+          a.hosts = vec_push::<GsLogin>(move a.hosts,GsLogin { host: move name, summary: move summary });
+        }
+        j = gj_next(doc,j+1);
+      }
+    }
+  }
+}
+
+fn gs_login_index(hosts: Vec<GsLogin>, host: str) -> i64
+  ensures -1 <= result && result < len(hosts)
+{
+  for i in 0..len(hosts) {
+    let item: ref GsLogin = vec_get::<GsLogin>(hosts,i);
+    if string_eq(item.host,host) { return i; }
+  }
+  return -1;
+}
+
+fn gs_state(inout o: [u8], hosts: Vec<GsLogin>, kind: str, index: i64) -> () ! alloc {
+  if kind == "missing" || kind == "old" { return; }
+  gj(inout o,",\"gh\":");
+  if kind == "error" { gj(inout o,"{\"accounts\":[],\"state\":\"error\"}"); }
+  else if index < 0 || index >= len(hosts) { gj(inout o,"{\"accounts\":[],\"state\":\"login\"}"); }
+  else {
+    let item: ref GsLogin = vec_get::<GsLogin>(hosts,index);
+    gj(inout o,item.summary);
+  }
+}
+
+fn gs_cache(inout reply: GsReply, a: GsAuth) -> () ! alloc {
+  reply.missing = a.kind == "missing";
+  reply.auth_kind = string_from(a.kind);
+  reply.auth_text = string_from(a.raw);
+  reply.version = string_from(a.version);
+}
+
+fn gs_no_gh() -> GsReply ! alloc {
+  let mut r: GsReply = gs_error("noGh");
+  r.missing = true;
+  return move r;
+}
+
+fn gs_change(flag: Stop, gh: ToolCall, op: str, host: str, user: str) -> GsReply ! proc, alloc {
+  let mut run: GsRun = gs_serial();
+  let before: GsAuth = gs_auth(flag,inout run,gh,host,user);
+  if before.kind == "missing" { return gs_no_gh(); }
+  if before.kind != "ok" { return gs_error("ghFailed"); }
+  if len(before.account) == 0 { return gs_error("noAccount"); }
+  if before.account == "env" { return gs_error("envToken"); }
+  let mut args: Vec<String> = gh_args(if op == "switch" { "auth switch --hostname" } else { "auth logout --hostname" });
+  args = gh_add(move args,string_from(host));
+  args = gh_add(move args,string_from("--user"));
+  args = gh_add(move args,string_from(user));
+  let ran: GhRan = gh_exec(flag,gh,args,65536,20000);
+  if !ran.spawned { return gs_no_gh(); }
+  if ran.code != 0 { return gs_error("ghFailed"); }
+  let after: GsAuth = gs_auth(flag,inout run,gh,host,"");
+  let mut o: [u8] = no_bytes();
+  gs_field(inout o,"{\"host\":",host);
+  gs_state(inout o,after.hosts,after.kind,gs_login_index(after.hosts,host));
+  gj(inout o,"}");
+  let mut r: GsReply = gs_done(o);
+  gs_cache(inout r,after);
+  return move r;
+}
+
+pub fn gs_account(flag: Stop, gh: ToolCall, op: str, host: str, user: str) -> GsReply ! proc, alloc {
+  if !gs_valid(host) || !gs_test(user,"^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?(?:\\[bot\\])?$","") { return gs_error("accountShape"); }
+  if len(gh.program) == 0 { return gs_error("noGh"); }
+  let lowered: String = text_lower(host);
+  let mut r: GsReply = gs_change(flag,gh,op,lowered,user);
+  r.invalidate = move lowered;
+  return move r;
+}
+
+fn gs_credential(inout o: [u8], linked: bool, backup: bool) -> () ! alloc {
+  gj(inout o,",\"credential\":{\"gh\":"); gs_bool(inout o,linked);
+  gj(inout o,",\"backup\":"); gs_bool(inout o,backup);
+  gj(inout o,"}");
+}
+
+// The original values enter the file verbatim, including every empty reset.
+fn gs_snapshot(host: str, take helper: Vec<String>, take gist: Vec<String>) -> GsSaved ! alloc
+  ensures string_eq(result.host,host) && len(result.helper) == len(helper) && len(result.gist) == len(gist)
+  ensures forall i in 0..len(helper): string_eq(result.helper[i],helper[i])
+  ensures forall j in 0..len(gist): string_eq(result.gist[j],gist[j])
+{
+  return GsSaved { host: string_from(host), helper: move helper, gist: move gist };
+}
+
+fn gs_setup(flag: Stop, git: ToolCall, gh: ToolCall, host: str, key: str, gist_key: str, path: str, inout backup: GsBackup, inout why: GsIo) -> str ! proc, fs, alloc {
+  let existed: bool = gs_lookup(backup,host) >= 0;
+  if !existed {
+    let mut serial: GsRun = gs_serial();
+    let mut helper: Vec<String> = vec_new::<String>();
+    let mut gist: Vec<String> = vec_new::<String>();
+    if !gs_global(flag,inout serial,git,key,inout helper) { return "failed"; }
+    if !gs_global(flag,inout serial,git,gist_key,inout gist) { return "failed"; }
+    if len(backup.rows) >= MAX_LEN { return "failed"; }
+    backup.rows = vec_push::<GsSaved>(move backup.rows,gs_snapshot(host,move helper,move gist));
+    if !gs_write(path,backup,-1,inout why) { return "failed"; }
+  }
+  let args: Vec<String> = gh_add(gh_args("auth setup-git --hostname"),string_from(host));
+  let ran: GhRan = gh_exec(flag,gh,args,65536,20000);
+  if ran.spawned && ran.code == 0 { return ""; }
+  // A partial change or failed comparison keeps the record for a later undo.
+  if !existed && len(backup.rows) > 0 {
+    let mut jobs: Vec<GsJob> = vec_new::<GsJob>();
+    gs_schedule(inout jobs,git,git.folder,gs_global_read(key));
+    gs_schedule(inout jobs,git,git.folder,gs_global_read(gist_key));
+    let mut run: GsRun = gs_run(flag,move jobs);
+    let last: i64 = len(backup.rows)-1;
+    let row: ref GsSaved = vec_get::<GsSaved>(backup.rows,last);
+    let mut current: Vec<String> = vec_new::<String>();
+    let mut other: Vec<String> = vec_new::<String>();
+    let got: bool = gs_global(flag,inout run,git,key,inout current);
+    let got_gist: bool = gs_global(flag,inout run,git,gist_key,inout other);
+    if gs_discard(existed,got && got_gist,row.helper,row.gist,current,other) {
+      let mut ignored: GsIo = gs_no_fault();
+      let removed: bool = gs_write(path,backup,last,inout ignored);
+    }
+  }
+  if !ran.spawned { return "noGh"; }
+  return "ghFailed";
+}
+
+fn gs_link_result(flag: Stop, git: ToolCall, host: str, key: str, backed: bool) -> GsReply ! proc, alloc {
+  let mut run: GsRun = gs_serial();
+  let mut values: Vec<String> = vec_new::<String>();
+  if !gs_global(flag,inout run,git,key,inout values) { return gs_error("failed"); }
+  let mut linked: bool = false;
+  for i in 0..len(values) {
+    let value: ref str = vec_get::<String>(values,i);
+    if value.contains("auth git-credential") { linked = true; break; }
+  }
+  let mut o: [u8] = no_bytes();
+  gs_field(inout o,"{\"host\":",host);
+  gs_credential(inout o,linked,backed);
+  gj(inout o,"}");
+  return gs_done(o);
+}
+
+fn gs_backup_file(dir: str) -> String ! alloc {
+  if len(dir) == 0 { return string_new(); }
+  return join(is_windows(),dir,"git-credential-backup.json");
+}
+
+pub fn gs_link(flag: Stop, git: ToolCall, gh: ToolCall, raw: str, undo: bool, dir: str) -> GsReply ! proc, fs, alloc {
+  let host: String = gh_lower(gh_trim(str_bytes(raw)));
+  if !gs_valid(host) { return gs_error("hostShape"); }
+  if len(dir) == 0 { return gs_error("noDataDir"); }
+  let path: String = gs_backup_file(dir);
+  let mut why: GsIo = gs_no_fault();
+  let mut backup: GsBackup = gs_backup(path,inout why);
+  if len(backup.error) > 0 { return gs_failed(backup.error,move why); }
+  let key: String = ssv_join("credential.https://",host,".helper");
+  let gist: String = ssv_join("credential.https://gist.",host,".helper");
+  if undo {
+    let i: i64 = gs_lookup(backup,host);
+    if i < 0 { return gs_error("noRestore"); }
+    let row: ref GsSaved = vec_get::<GsSaved>(backup.rows,i);
+    if !gs_restore(flag,git,key,row.helper) { return gs_error("failed"); }
+    if !gs_restore(flag,git,gist,row.gist) { return gs_error("failed"); }
+    if !gs_write(path,backup,i,inout why) { return gs_failed("failed",move why); }
+    return gs_link_result(flag,git,host,key,false);
+  }
+  if len(gh.program) == 0 { return gs_error("noGh"); }
+  let mut run: GsRun = gs_serial();
+  let auth: GsAuth = gs_auth(flag,inout run,gh,host,"");
+  let mut r: GsReply = gs_error("");
+  if auth.kind == "missing" { r = gs_no_gh(); }
+  else if auth.kind != "ok" { r = gs_error("ghFailed"); }
+  else if gs_login_index(auth.hosts,host) < 0 { r = gs_error("noLogin"); }
+  else {
+    let error: str = gs_setup(flag,git,gh,host,key,gist,path,inout backup,inout why);
+    if len(error) > 0 { r = gs_failed(error,move why); }
+    else { r = gs_link_result(flag,git,host,key,true); }
+  }
+  gs_cache(inout r,auth);
+  if r.error == "noGh" { r.missing = true; }
+  return move r;
+}
+
+// Counts are by project, not by remote. A set within one project collapses aliases.
+struct GsCounts { names: Vec<String>, totals: HashMap<String,i64> }
+fn gs_count(inout c: GsCounts, host: str, add: i64) -> () ! alloc
+  requires 0 <= add && add <= 50
+{
+  if len(c.totals) >= MAX_LEN { return; }
+  let mut n: i64 = add;
+  match map_get::<String,i64>(c.totals,host) {
+    Some(found) => { if found >= 0 && found <= 50 { n = minimum(50,found+add); } }
+    None => { cw_push(inout c.names,string_from(host)); }
+  }
+  c.totals = map_insert::<String,i64>(move c.totals,string_from(host),n);
+}
+
+fn gs_project(inout c: GsCounts, listing: str) -> () ! alloc {
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for line in listing.split("\n") {
+    let b: ref [u8] = str_bytes(line);
+    let i: i64 = find_byte(b,32,0,len(b));
+    if i <= 0 || i >= len(b) { continue; }
+    let url: String = lossy(subview(b,i+1,len(b)));
+    let host: String = gs_remote_host(url);
+    if len(host) == 0 || len(seen) >= MAX_LEN { continue; }
+    if let Some(used) = map_get::<String,bool>(seen,host) { continue; }
+    gs_count(inout c,host,1);
+    seen = map_insert::<String,bool>(move seen,move host,true);
+  }
+}
+
+fn gs_remote_counts(flag: Stop, inout run: GsRun, git: ToolCall, q: GsRead, inout c: GsCounts) -> () ! proc, alloc {
+  if q.cached {
+    for i in 0..len(q.remotes) {
+      let row: ref GsCount = vec_get::<GsCount>(q.remotes,i);
+      if row.projects > 0 && row.projects <= 50 { gs_count(inout c,row.host,row.projects); }
+    }
+    return;
+  }
+  for i in 0..minimum(50,len(q.folders)) {
+    let listing: String = gs_remote_config(flag,inout run,git,vec_get::<String>(q.folders,i));
+    gs_project(inout c,listing);
+  }
+}
+
+fn gs_rows(c: GsCounts, locale: str) -> Vec<GsCount> ! alloc {
+  let mut rows: Vec<GsCount> = vec_new::<GsCount>();
+  for i in 0..len(c.names) {
+    let name: ref str = vec_get::<String>(c.names,i);
+    if let Some(n) = map_get::<String,i64>(c.totals,name) {
+      if len(rows) < MAX_LEN { rows = vec_push::<GsCount>(move rows,GsCount { host: string_from(name), projects: n }); }
+    }
+  }
+  vec_sort_by::<GsCount>(inout rows,|a: GsCount, b: GsCount| -> i64 {
+    if a.projects > b.projects { return -1; }
+    if a.projects < b.projects { return 1; }
+    return path_order(locale,a.host,b.host,false,false);
+  });
+  return move rows;
+}
+
+fn gs_service(host: str, known: bool) -> str {
+  if host == "github.com" { return "github"; }
+  if host == "gitlab.com" { return "gitlab"; }
+  if host == "bitbucket.org" { return "bitbucket"; }
+  if host == "dev.azure.com" || host == "ssh.dev.azure.com" || host.ends_with(".visualstudio.com") { return "azure"; }
+  if known || host.ends_with(".ghe.com") { return "github-enterprise"; }
+  return "other";
+}
+
+fn gs_linked_read() -> GsCommand ! alloc {
+  return gs_command(gs_config_args("config --global --null --get-regexp","^credential\\..*\\.helper$"),GH_GIT_CAP,5000);
+}
+
+fn gs_linked(flag: Stop, inout run: GsRun, git: ToolCall) -> Vec<String> ! proc, alloc {
+  let mut linked: Vec<String> = vec_new::<String>();
+  let helpers: GhRan = gs_exec(flag,inout run,git,gs_linked_read());
+  if helpers.code != 0 { return move linked; }
+  for row in helpers.out.split_byte(0) {
+    let split_at: i64 = find_byte(row,10,0,len(row));
+    if split_at <= 0 || split_at >= len(row) { continue; }
+    let value: String = lossy(subview(row,split_at+1,len(row)));
+    if !value.contains("auth git-credential") { continue; }
+    let key: String = lossy(subview(row,0,split_at));
+    let host: String = gs_group(gs_match(key,"^credential\\.https://(\\S+)\\.helper$","i"),1);
+    if len(host) > 0 { cw_push(inout linked,text_lower(host)); }
+  }
+  return move linked;
+}
+
+fn gs_known_auth(flag: Stop, inout run: GsRun, gh: ToolCall, q: GsRead) -> GsAuth ! proc, alloc {
+  if len(q.auth_kind) == 0 { return gs_auth(flag,inout run,gh,"",""); }
+  let mut a: GsAuth = GsAuth { kind: string_from(q.auth_kind), hosts: vec_new::<GsLogin>(), version: string_from(q.version), account: string_new(), raw: string_new() };
+  if a.kind == "ok" { gs_hosts(q.auth_text,"","",inout a); }
+  return move a;
+}
+
+fn gs_services(flag: Stop, inout run: GsRun, git: ToolCall, gh: ToolCall, q: GsRead, inout o: [u8], inout r: GsReply) -> () ! proc, fs, alloc {
+  let mut c: GsCounts = GsCounts { names: vec_new::<String>(), totals: map_new::<String,i64>() };
+  gs_remote_counts(flag,inout run,git,q,inout c);
+  let a: GsAuth = gs_known_auth(flag,inout run,gh,q);
+  gs_cache(inout r,a);
+  if len(q.version) > 0 { r.version = string_from(q.version); }
+  else if a.kind != "missing" && len(gh.program) > 0 {
+    let version: String = gs_version(gs_exec(flag,inout run,gh,gs_gh_version()));
+    if len(a.version) == 0 { r.version = move version; }
+  }
+  let linked: Vec<String> = gs_linked(flag,inout run,git);
+  let path: String = gs_backup_file(q.data_dir);
+  let mut ignored: GsIo = gs_no_fault();
+  let backup: GsBackup = gs_backup(path,inout ignored);
+  for i in 0..len(a.hosts) {
+    let login: ref GsLogin = vec_get::<GsLogin>(a.hosts,i);
+    gs_count(inout c,login.host,0);
+  }
+  let rows: Vec<GsCount> = gs_rows(c,q.locale);
+  gj(inout o,"\"hosts\":[");
+  for i in 0..len(rows) {
+    let row: ref GsCount = vec_get::<GsCount>(rows,i);
+    let index: i64 = gs_login_index(a.hosts,row.host);
+    let service: str = gs_service(row.host,index >= 0);
+    if i > 0 { gj(inout o,","); }
+    gs_field(inout o,"{\"host\":",row.host);
+    gs_field(inout o,",\"service\":",service);
+    gj(inout o,",\"projects\":"); gj_number(inout o,row.projects);
+    if service == "github" || service == "github-enterprise" {
+      gs_state(inout o,a.hosts,a.kind,index);
+      gs_credential(inout o,cw_has(linked,row.host),gs_lookup(backup,row.host) >= 0);
+    }
+    gj(inout o,"}");
+    if row.projects > 0 && len(r.remotes) < MAX_LEN {
+      r.remotes = vec_push::<GsCount>(move r.remotes,GsCount { host: string_from(row.host), projects: row.projects });
+    }
+  }
+  gj(inout o,"],\"gh\":{\"found\":");
+  gs_bool(inout o,a.kind != "missing");
+  if a.kind != "missing" && len(r.version) > 0 { gs_field(inout o,",\"version\":",r.version); }
+  if a.kind == "old" { gj(inout o,",\"old\":true"); }
+  gj(inout o,"}");
+}
+
+pub fn gs_read(flag: Stop, git: ToolCall, gh: ToolCall, ssh: ToolCall, q: GsRead) -> GsReply ! proc, fs, alloc {
+  let mut jobs: Vec<GsJob> = vec_new::<GsJob>();
+  if q.part != "services" {
+    if len(git.program) > 0 { gs_schedule(inout jobs,git,git.folder,gs_git_version()); }
+    gs_schedule(inout jobs,git,git.folder,gs_helpers());
+    gs_schedule(inout jobs,ssh,ssh.folder,gs_agent());
+    gs_schedule_author(inout jobs,git,q.folder);
+  }
+  if q.part != "local" {
+    if len(gh.program) > 0 {
+      if len(q.auth_kind) == 0 { gs_schedule(inout jobs,gh,gh.folder,gs_gh_status()); }
+      if len(q.version) == 0 { gs_schedule(inout jobs,gh,gh.folder,gs_gh_version()); }
+    }
+    gs_schedule(inout jobs,git,git.folder,gs_linked_read());
+    // Weighted jobs come last so a full remote budget cannot delay other reads.
+    if !q.cached { gs_schedule_remotes(inout jobs,git,q.folders,0,minimum(50,len(q.folders))); }
+  }
+  let mut run: GsRun = gs_run(flag,move jobs);
+  let mut o: [u8] = no_bytes();
+  let mut r: GsReply = gs_error("");
+  gj(inout o,"{");
+  if q.part != "services" { gs_local(flag,inout run,git,ssh,q.folder,inout o); }
+  if q.part != "local" {
+    if q.part != "services" { gj(inout o,","); }
+    gs_services(flag,inout run,git,gh,q,inout o,inout r);
+  }
+  gj(inout o,"}");
+  r.text = lossy(o);
+  return move r;
+}

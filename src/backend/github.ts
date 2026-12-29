@@ -11,7 +11,7 @@ import { redactProviderKeys } from './provider-accounts.js';
 import { wire, WireError, wireLocal, type WireText } from '../shared/i18n/wire.js';
 import { withEngineFolders } from './engine-path.js';
 import { findGit, gitEnvironment, gitRun, gitRunBytes, pushFailure } from './git-changes.js';
-import { GH_FAIL, GH_READ, ghClassifyNative, ghReadNative, ghRunNative, gitDraftNative, gitIdentityNative, type GhAsk, type GhReply } from './github-native.js';
+import { GH_FAIL, GH_READ, ghClassifyNative, ghReadNative, ghRunNative, ghEnvTokenNative, gitDraftNative, gitIdentityNative, type GhAsk, type GhReply } from './github-native.js';
 import { withinPath } from './path-compare.js';
 import { githubPrCreateId, githubPrId, type SessionStore } from './store.js';
 import { AI_RESULT_BYTES, alignOffset, bytesOf, fitSlice, largestFit, offsetOf } from './requests/ai-result.js';
@@ -89,7 +89,7 @@ async function slot<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-function ghEnvironment(): NodeJS.ProcessEnv {
+export function ghEnvironment(): NodeJS.ProcessEnv {
   return { ...withEngineFolders(process.env), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1', GH_SPINNER_DISABLED: '1', CLICOLOR: '0' };
 }
 
@@ -180,8 +180,14 @@ export async function ghAuth(refresh = false): Promise<GhAuth> {
   return value;
 }
 
-/** Clear the authentication cache after switching accounts or signing out in Git settings. */
-export function clearGhAuthCache(): void { authCache = null; }
+/** Git settings reads through and fills the same authentication cache, so PR reads and settings judge one login list. */
+export function cachedGhAuth(): GhAuth | undefined {
+  return authCache && Date.now() - authCache.at < AUTH_CACHE_MS ? authCache.value : undefined;
+}
+/** undefined drops the cache; the next read asks gh again. */
+export function storeGhAuth(value: GhAuth | undefined): void {
+  authCache = value ? { value, at: Date.now() } : null;
+}
 
 /**
  * After a gh account change, clear authentication and that host's repository identification (repoCache) and last connection status (lastStatus).
@@ -208,14 +214,12 @@ async function readAuth(): Promise<GhAuth> {
   return { kind: 'error', reason: read.reason || 'gh 로그인 상태를 읽지 못했어.', ...(read.reason ? {} : { reasonI18n: wire('wireGithub.gh.authUnreadable') }) };
 }
 
-export const ENV_TOKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/;
-
 /** Whether this login works for the host, or why it does not. */
 function hostLogin(auth: Extract<GhAuth, { kind: 'ok' }>, host: string): { login: string } | { problem: string; problemI18n: WireText } {
   const entry = auth.hosts[host];
   if (!entry) return { problem: `${host} 에 gh 로그인이 없어.`, problemI18n: wire('wireGithub.gh.noLogin', { host }) };
   if (entry.state === 'success') return { login: entry.login };
-  if (ENV_TOKEN.test(entry.tokenSource)) return { problem: `환경 변수 토큰(${entry.tokenSource})이 저장된 로그인을 가리고 있어. 환경 변수 토큰이 유효한지 확인하거나 환경 변수를 지워 줘.`, problemI18n: wire('wireGithub.gh.envToken', { source: entry.tokenSource }) };
+  if (ghEnvTokenNative(entry.tokenSource)) return { problem: `환경 변수 토큰(${entry.tokenSource})이 저장된 로그인을 가리고 있어. 환경 변수 토큰이 유효한지 확인하거나 환경 변수를 지워 줘.`, problemI18n: wire('wireGithub.gh.envToken', { source: entry.tokenSource }) };
   return { problem: `${host} 의 gh 로그인이 ${entry.state || '정상이 아닌 상태'}야.`, problemI18n: entry.state ? wire('wireGithub.gh.loginState', { host, state: entry.state }) : wire('wireGithub.gh.loginStateBad', { host }) };
 }
 

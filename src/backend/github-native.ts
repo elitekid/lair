@@ -31,6 +31,7 @@ interface GithubNative {
   ghRun(flag: Stop, call: ToolCall, args: string[], cap: number, ms: number): Promise<GhOutput>;
   ghRead(flag: Stop, call: ToolCall, ask: GhAsk): Promise<GhReply>;
   ghClassify(text: string): GhReply;
+  ghEnvToken(source: string): boolean;
 }
 
 const native = (): GithubNative => checkpoints() as unknown as GithubNative;
@@ -69,6 +70,8 @@ export function ghReadNative(gh: string, folder: string, env: NodeJS.ProcessEnv,
   const whole: GhAsk = { host: '', base: '', head: '', branch: '', number: 0, search: '', folder: '', now: '', ms: 0, ...ask };
   return withStop(signal, flag => native().ghRead(flag, toolCall(gh, folder, env), whole));
 }
+
+export const ghEnvTokenNative = (source: string): boolean => native().ghEnvToken(source);
 
 export function ghClassifyNative(text: string): GhReply {
   return native().ghClassify(text);

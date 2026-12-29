@@ -1098,11 +1098,23 @@ fn gh_hosts(doc: crate::json::JsonDocument, hosts: i64, inout o: [u8]) -> () ! a
   gj(inout o,"}");
 }
 
-// gh auth status prints its JSON whatever the exit code is. Older versions do not know the flag.
+// Logins that come from an environment variable cannot be switched or signed out here.
+pub fn gh_env_token(source: str) -> bool {
+  return source == "GH_TOKEN" || source == "GITHUB_TOKEN" || source == "GH_ENTERPRISE_TOKEN" || source == "GITHUB_ENTERPRISE_TOKEN";
+}
+
+fn gh_auth_args() -> Vec<String> ! alloc { return gh_args("auth status --json hosts"); }
+
 fn gh_auth(flag: Stop, call: ToolCall, ms: i64) -> GhReply ! proc, alloc {
-  let mut out: GhReply = gh_reply(0);
   let time: i64 = if ms >= 1 && ms <= 600000 { ms } else { 15000 };
-  let mut ran: GhRan = gh_exec(flag,call,gh_args("auth status --json hosts"),262144,time);
+  let ran: GhRan = gh_exec(flag,call,gh_auth_args(),262144,time);
+  return gh_auth_result(move ran);
+}
+
+// gh auth status prints its JSON whatever the exit code is. Older versions do not know the flag.
+fn gh_auth_result(take raw: GhRan) -> GhReply ! alloc {
+  let mut out: GhReply = gh_reply(0);
+  let mut ran: GhRan = move raw;
   if !ran.spawned { out.fail = GF_START; return move out; }
   let text: [u8] = gh_both(ran);
   if gh_has(text,"unknown flag") { out.fail = GF_SAID; out.kind = 1; return move out; }
