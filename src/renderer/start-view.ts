@@ -14,6 +14,7 @@ import { noteInSettings, settingsOpen } from './settings-view.js';
 import { boardLater, boardWasOpen, forgetBoard, renderBoard, rememberBoardOpen, type BoardHooks } from './start-board.js';
 import { START_GATED, wireStartGate } from './start-gate.js';
 import { leaveWork } from './start-work.js';
+import { termsPending } from './terms-gate.js';
 import { app, refreshAllAndWait, scheduleRender, setGuidePlace } from './state.js';
 import { messageOf } from './util.js';
 import { inputOpen } from './view-only.js';
@@ -37,6 +38,8 @@ function decide(snapshot: Snapshot | null = app.snapshot): Decision {
   if (connectRequested && !remoteWindow()) return 'connect';
   if (snapshot.firstRun.finished) return 'none';
   if (remoteWindow()) return inputOpen() ? 'board' : 'none';
+  // The terms of use come before the route, including a saved or previous connection to another computer.
+  if (!snapshot.firstRun.termsAgreed) return 'board';
   const route = snapshot.firstRun.route;
   if (route === 'local') return 'board';
   const history = hostHistory();
@@ -101,7 +104,8 @@ function tell(): void {
   const mode = currentMode();
   showNote(mode === 'pending' ? startText('start.gate.pending')
     : mode === 'connect' ? startText('start.gate.connect')
-      : startText('start.gate.board'));
+      // Esc does not close the board before the terms are agreed to, so do not offer it.
+      : startText(termsPending(app.snapshot) ? 'start.gate.terms' : 'start.gate.board'));
 }
 
 /** Require an attached, unblocked, visible focus target and an enabled button. */
@@ -241,7 +245,7 @@ async function skipFromStart(): Promise<void> {
  * The connect menu saves the remote route from the board and opens setup, focuses its heading if already there and returns false during preparation.
  * Remote boards omit computer selection.
  */
-const canConnect = (): boolean => { const mode = currentMode(); return mode === 'connect' || (mode === 'board' && !remoteWindow() && !busy); };
+const canConnect = (): boolean => { const mode = currentMode(); return mode === 'connect' || (mode === 'board' && !remoteWindow() && !busy && !termsPending(app.snapshot)); };
 function menuConnect(): boolean {
   if (!canConnect()) return false;
   if (currentMode() === 'connect') { requestAnimationFrame(() => { if (!settingsOpen() && !modalOpen()) $('start-connect-title')?.focus(); }); return true; }

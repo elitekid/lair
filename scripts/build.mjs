@@ -66,7 +66,7 @@ await writeThemeTokenCopies();
   // Wire dictionaries (src/shared/i18n/wire*.ts) are part of the remote contract. Key or argument changes affect the fingerprint.
   // Include both validators extracted from contracts for question answers and tool form responses from remote computers and phones.
   // Session state sends run and attachment permission fields from src/shared/session-run.ts to remote computers.
-  const files = ['src/shared/contracts.ts', 'src/shared/evidence-types.ts', 'src/shared/app-action-wire.ts', 'src/shared/delegation-types.ts', 'src/desktop/preload.ts', 'src/remote/shared.ts', 'src/desktop/guest-mode.ts', 'src/renderer/drafts.ts',
+  const files = ['src/shared/contracts.ts', 'src/shared/first-run.ts', 'src/shared/evidence-types.ts', 'src/shared/app-action-wire.ts', 'src/shared/delegation-types.ts', 'src/desktop/preload.ts', 'src/remote/shared.ts', 'src/desktop/guest-mode.ts', 'src/renderer/drafts.ts',
     'src/shared/i18n/wire.ts', 'src/shared/i18n/wire-engine.ts', 'src/shared/i18n/wire-work.ts', 'src/shared/i18n/wire-remote.ts', 'src/shared/i18n/wire-door.ts',
     'src/shared/i18n/wire-mcp.ts', 'src/shared/i18n/wire-github.ts', 'src/shared/i18n/wire-requests.ts', 'src/shared/i18n/wire-setup.ts', 'src/shared/i18n/wire-extra.ts',
     'src/shared/i18n/wire-docs.ts',

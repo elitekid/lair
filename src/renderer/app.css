@@ -6443,6 +6443,7 @@ button.pane-set-reset:focus-visible { outline: 2px solid var(--focus-ring); outl
 .sb-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .sb-check { display: flex; align-items: center; gap: 8px; font-size: var(--ux-fs-md); }
 .sb-consent { gap: 4px; }
+.sb-consent + .sb-consent { margin-top: 14px; }
 .sb-consent .sb-check { align-items: flex-start; color: var(--text-primary); font-size: var(--text-base); line-height: 1.6; }
 .sb-consent .sb-check > input { flex: none; margin: 4px 0 0; accent-color: var(--action); }
 /* Show three consent statements as small secondary bullets slightly indented past the checkbox text. Collapse leading spaces via whitespace rules. */

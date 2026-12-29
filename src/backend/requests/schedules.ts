@@ -368,6 +368,14 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     return (session.queue ?? []).some(item => item.state === 'pending' || item.state === 'waiting');
   }
 
+  /** A deferred run of an automatic schedule picks its account again, so it follows the current account switching setting. */
+  function deferredLaunch(schedule: StoredSchedule): ScheduleRun | undefined {
+    const run = schedule.deferredRetry?.run;
+    if (!run?.start || schedule.account !== 'auto') return run;
+    const { start: _stored, ...rest } = run;
+    return rest;
+  }
+
   /** Check in-memory occupancy first and reuse folder checks only within the same tick. */
   function scheduleRunning(schedule: StoredSchedule, paths?: ProjectChecks, retryTarget?: string): boolean {
     if (scheduleStarting.has(schedule.id)) return true;
@@ -376,7 +384,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const last = !retryTarget && !schedule.script && schedule.lastSessionId ? deps.session(schedule.lastSessionId) : undefined;
     const targetId = retryTarget ?? sameTargetId(schedule.chat);
     const chat = targetId ? deps.session(targetId) : undefined;
-    if (chat && joins(chat, schedule, () => schedule.deferredRetry?.run.start ?? pickScheduleStart(schedule, chat, Date.now(), deps.engineEnabled(), deps.startOptions))) return false;
+    if (chat && joins(chat, schedule, () => deferredLaunch(schedule)?.start ?? pickScheduleStart(schedule, chat, Date.now(), deps.engineEnabled(), deps.startOptions))) return false;
     if ((last && sessionOccupied(last)) || (chat && sessionOccupied(chat))) return true;
     const lastGate = last ? deps.chatGate(last, paths) : undefined;
     if (lastGate?.busy) return true;
@@ -689,7 +697,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
             && !scheduleRunning(current, paths, current.deferredRetry?.run.sessionId)) {
             const { deferred, deferredBudget, deferredRetry, ...rest } = current;
             const consumedOnce = deferred.trigger !== 'manual' && current.repeat.kind === 'once' && !current.nextAt;
-            const launch = deferredRetry?.run ?? startingRun(rest, deferred, now);
+            const launch = deferredLaunch(current) ?? startingRun(rest, deferred, now);
             commitScheduleRun(rest, [], launch, consumedOnce ? { done: true } : 'keep', undefined, deferredBudget, deferredRetry);
             current = schedules.get(item.id)!;
           }
@@ -878,7 +886,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       if (!given) throw new WireError(scheduleStartUnavailable());
       let start: ScheduleStart = given;
       if (!humanPress && start.choice?.allBlocked) {
-        stopRunForLimit(scheduleId, run.id, scheduleAllBlocked(start), { start });
+        stopRunForLimit(scheduleId, run.id, scheduleAllBlocked(start), { start, retryEvent: run });
         scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id);
         return;
       }

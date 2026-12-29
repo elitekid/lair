@@ -546,7 +546,7 @@ const appMenu = createAppMenu({
   sendFind,
   guestState: () => connections.state(frontTarget()),
   computers: () => computers.list(),
-  openComputerWindow: targetId => { void mainWindow.openTargetWindowFrom(windowRegistry.lastFocused()?.ctx ?? null, targetId); },
+  openComputerWindow: targetId => { void mainWindow.openTargetWindowFrom(windowRegistry.lastFocused()?.ctx ?? null, targetId, () => callBackend({ kind: 'snapshot' })); },
 });
 /** targets/computers-ipc.ts lists and disconnects computers and signals changes. Refresh the focused window's computer submenu on changes. */
 const computers = createComputers({ handle: ipc.handle, connections, themeTransfer: themeCustom.transfer, hosts: () => (existsSync(join(dataDirectory, 'remote-client.json')) ? guestModule().readGuestConfig(dataDirectory).hosts : []),
