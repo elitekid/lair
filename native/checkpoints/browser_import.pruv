@@ -1,0 +1,871 @@
+// Login import from another browser. Pruv holds the whole job; the worker asks for one event at a time
+// and posts it unchanged. Databases are read only from copies in the job's temporary directory.
+trusted rust fn bi_copy(src: str, dst: str) -> i64 ! fs ensures true = "::pruv_fs::copy_code";
+
+const BI_LOGIN_BATCH: i64 = 200;
+const BI_COOKIE_BATCH: i64 = 1000;
+
+// Stages. Each step either queues events or moves to another stage.
+const BI_START: i64 = 0;
+const BI_FILE: i64 = 1;
+const BI_FILE_READ: i64 = 2;
+const BI_CH_BEGIN: i64 = 10;
+const BI_CH_LOGINS: i64 = 11;
+const BI_CH_LOGIN_FILE: i64 = 12;
+const BI_CH_LOGIN_ROWS: i64 = 13;
+const BI_CH_COOKIES: i64 = 14;
+const BI_CH_COOKIE_FILE: i64 = 15;
+const BI_CH_COOKIE_ROWS: i64 = 16;
+const BI_FF_KEYS: i64 = 20;
+const BI_FF_LOGINS: i64 = 21;
+const BI_FF_COOKIES: i64 = 22;
+const BI_FF_COOKIE_FILE: i64 = 23;
+const BI_FF_COOKIE_ROWS: i64 = 24;
+const BI_DONE: i64 = 90;
+const BI_END: i64 = 99;
+
+pub struct BiAsk {
+  platform: String, home: String, local: String, roaming: String, config: String, temp_dir: String,
+  browser_id: String, profile_id: String, passwords: bool, cookies: bool, primary: String,
+  security: String, secret_tool: String, kwallet_query: String, powershell: String
+}
+
+// The detected browser and profile the request names.
+pub struct BiSource {
+  found: bool, firefox: bool, root: String, path: String, service: String, account: String,
+  apps: Vec<String>, folder: String, entry: String
+}
+
+pub struct BiSkip { reason: String, count: i64 }
+
+pub struct BiJob {
+  platform: String, home: String, local: String, roaming: String, config: String, temp_dir: String,
+  browser_id: String, profile_id: String, passwords: bool, cookies: bool, primary: String,
+  security: String, secret_tool: String, kwallet_query: String, powershell: String,
+  file_path: String, real_path: String, dev: f64, ino: f64, size: f64, mtime_ms: f64,
+  stage: i64, queue: Vec<String>, head: i64,
+  firefox: bool, root: String, profile: String, service: String, account: String,
+  apps: Vec<String>, folder: String, entry: String, keys: BiKeys, table: Vec<BiNssKey>,
+  db: Option<SqConn>, cells: Vec<String>, at: i64, after: i64, last: bool, now: f64,
+  batch: String, count: i64, file_index: i64, found: bool, skips: Vec<BiSkip>
+}
+
+fn bi_source() -> BiSource ! alloc {
+  return BiSource { found: false, firefox: false, root: string_new(), path: string_new(), service: string_new(),
+    account: string_new(), apps: vec_new::<String>(), folder: string_new(), entry: string_new() };
+}
+
+fn bi_job(take ask: BiAsk, path: str, take file: BrowserIdentity, stage: i64) -> BiJob ! fs, alloc {
+  return BiJob { platform: string_from(ask.platform), home: string_from(ask.home), local: string_from(ask.local), roaming: string_from(ask.roaming),
+    config: string_from(ask.config), temp_dir: string_from(ask.temp_dir), browser_id: string_from(ask.browser_id),
+    profile_id: string_from(ask.profile_id), passwords: ask.passwords, cookies: ask.cookies, primary: string_from(ask.primary),
+    security: string_from(ask.security), secret_tool: string_from(ask.secret_tool), kwallet_query: string_from(ask.kwallet_query),
+    powershell: string_from(ask.powershell), file_path: string_from(path), real_path: string_from(file.real_path), dev: file.dev,
+    ino: file.ino, size: file.size, mtime_ms: file.mtime_ms, stage: stage, queue: vec_new::<String>(), head: 0,
+    firefox: false, root: string_new(), profile: string_new(), service: string_new(), account: string_new(),
+    apps: vec_new::<String>(), folder: string_new(), entry: string_new(), keys: bi_keys(), table: vec_new::<BiNssKey>(),
+    db: None::<SqConn>, cells: vec_new::<String>(), at: 0, after: -1, last: false, now: 0.0,
+    batch: string_new(), count: 0, file_index: 0, found: false, skips: vec_new::<BiSkip>() };
+}
+
+pub fn bi_open(take ask: BiAsk) -> BiJob ! fs, alloc {
+  let none: BrowserIdentity = BrowserIdentity { real_path: string_new(), dev: 0.0, ino: 0.0, size: 0.0, mtime_ms: 0.0 };
+  return bi_job(move ask,"",move none,BI_START);
+}
+
+// A password export file chosen by the user. It is read by browser_file.
+pub fn bi_open_file(path: str, take expected: BrowserIdentity) -> BiJob ! fs, alloc {
+  let ask: BiAsk = BiAsk { platform: string_new(), home: string_new(), local: string_new(), roaming: string_new(),
+    config: string_new(), temp_dir: string_new(), browser_id: string_new(), profile_id: string_new(),
+    passwords: true, cookies: false, primary: string_new(), security: string_new(), secret_tool: string_new(),
+    kwallet_query: string_new(), powershell: string_new() };
+  return bi_job(move ask,path,move expected,BI_FILE);
+}
+
+// ── Events ──
+
+fn bi_emit(inout job: BiJob, take text: String) -> () ! alloc {
+  if len(job.queue) >= 1048576 { return; }
+  let queue: Vec<String> = replace(inout job.queue,vec_new::<String>());
+  job.queue = vec_push::<String>(move queue,move text);
+}
+
+fn bi_phase(inout job: BiJob, name: str) -> () ! alloc {
+  let mut s: String = string_from("{\"t\":\"phase\",\"phase\":\"");
+  s = add_text(move s,name);
+  bi_emit(inout job,add_text(move s,"\"}"));
+}
+
+fn bi_part_done(inout job: BiJob, part: str, code: i64) -> () ! alloc {
+  let mut s: String = string_from("{\"t\":\"part-done\",\"part\":\"");
+  s = add_text(add_text(move s,part),"\"");
+  if code != BI_OK {
+    let name: str = bi_code(code);
+    s = add_text(add_text(add_text(move s,",\"error\":\""),name),"\"");
+  }
+  bi_emit(inout job,add_text(move s,"}"));
+}
+
+fn bi_fatal(inout job: BiJob, code: i64) -> () ! alloc {
+  let mut s: String = string_from("{\"t\":\"fatal\",\"error\":\"");
+  let name: str = bi_code(code);
+  s = add_text(move s,name);
+  bi_emit(inout job,add_text(move s,"\"}"));
+  job.stage = BI_END;
+}
+
+fn bi_items(inout job: BiJob, kind: str, items: str) -> () ! alloc {
+  let mut s: String = string_from("{\"t\":\"");
+  s = add_text(add_text(move s,kind),"\",\"items\":");
+  bi_emit(inout job,add_text(add_text(move s,items),"}"));
+}
+
+// Queue the current batch, if any.
+fn bi_flush(inout job: BiJob, kind: str) -> () ! alloc {
+  if job.count == 0 { return; }
+  let batch: String = replace(inout job.batch,string_new());
+  let items: String = add_text(move batch,"]");
+  bi_items(inout job,kind,items);
+  job.count = 0;
+}
+
+fn bi_add(inout job: BiJob, take item: String) -> () ! alloc {
+  let batch: String = replace(inout job.batch,string_new());
+  let next: String = add_text(move batch,if job.count == 0 { "[" } else { "," });
+  job.batch = add_text(move next,item);
+  if job.count < 1048576 { job.count = job.count+1; }
+}
+
+fn bi_skip(inout job: BiJob, reason: str, n: i64) -> () ! alloc {
+  for i in 0..len(job.skips) {
+    if let Some(s) = vec_at_mut::<BiSkip>(inout job.skips,i) {
+      if s.reason == reason {
+        if s.count <= 1099511627776 && 0 <= n && n <= 1099511627776 { s.count = s.count+n; }
+        return;
+      }
+    }
+  }
+  if len(job.skips) < 64 {
+    let skips: Vec<BiSkip> = replace(inout job.skips,vec_new::<BiSkip>());
+    job.skips = vec_push::<BiSkip>(move skips,BiSkip { reason: string_from(reason), count: n });
+  }
+}
+
+fn bi_flush_skips(inout job: BiJob, part: str) -> () ! alloc {
+  let skips: Vec<BiSkip> = replace(inout job.skips,vec_new::<BiSkip>());
+  for i in 0..len(skips) {
+    let skip: ref BiSkip = vec_get::<BiSkip>(skips,i);
+    if skip.count <= 0 { continue; }
+    let mut s: String = string_from("{\"t\":\"skip\",\"part\":\"");
+    s = add_text(add_text(move s,part),"\",\"reason\":\"");
+    s = add_text(add_text(move s,skip.reason),"\",\"count\":");
+    if len(s) <= 4096 { s = string_push_int(move s,skip.count); }
+    bi_emit(inout job,add_text(move s,"}"));
+  }
+}
+
+// ── Copied databases ──
+
+fn bi_close(inout job: BiJob) -> () ! fs, alloc {
+  let slot: Option<SqConn> = replace(inout job.db,None::<SqConn>);
+  match slot {
+    Some(db) => { let closed: bool = sq_close(move db); }
+    None => {}
+  }
+}
+
+// ENOENT is absent; EBUSY, EPERM and EACCES mean the browser holds the file.
+fn bi_copy_code(win: bool, os: i64) -> i64 ! alloc {
+  if os == 0 { return BI_OK; }
+  if os == 2 || (win && os == 3) { return BI_NOT_FOUND; }
+  if win {
+    let name: String = os_error_name(true,os,0);
+    if name == "EBUSY" || name == "EPERM" || name == "EACCES" { return BI_BUSY; }
+    return BI_FAILED;
+  }
+  if os == 16 || os == 1 || os == 13 { return BI_BUSY; }
+  return BI_FAILED;
+}
+
+// The main file and any -wal and -journal companions under matching names.
+fn bi_copy_set(win: bool, source: str, dest: str) -> i64 ! fs, alloc {
+  let main: i64 = bi_copy_code(win,bi_copy(source,dest));
+  if main != BI_OK { return main; }
+  for i in 0..2 {
+    let suffix: str = if i == 0 { "-wal" } else { "-journal" };
+    let from: String = add_text(string_from(source),suffix);
+    let to: String = add_text(string_from(dest),suffix);
+    let code: i64 = bi_copy_code(win,bi_copy(from,to));
+    if code != BI_OK && code != BI_NOT_FOUND { return code; }
+  }
+  return BI_OK;
+}
+
+// Open a checked copy, writable for WAL replay. A copy that fails the check is made again once.
+fn bi_open_db(inout job: BiJob, source: str) -> i64 ! fs, alloc {
+  let win: bool = job.platform == "win32";
+  let temp: String = string_from(job.temp_dir);
+  let mut err: i64 = 0;
+  mkdir_mode(temp,true,448,inout err);
+  if err != 0 { return BI_FAILED; }
+  for attempt in 0..2 {
+    let suffix: String = temp_suffix(inout err);
+    if err != 0 { return BI_FAILED; }
+    let name: String = add_text(string_from("db-"),suffix);
+    let dir: String = join(win,temp,name);
+    mkdir_mode(dir,false,448,inout err);
+    if err != 0 { return BI_FAILED; }
+    let dest: String = join(win,dir,"db");
+    let code: i64 = bi_copy_set(win,source,dest);
+    if code != BI_OK {
+      w_remove(dir,true,inout err);
+      return code;
+    }
+    let opened: Option<SqConn> = sd_copy_open(dest);
+    match opened {
+      Some(db) => {
+        job.db = Some::<SqConn>(move db);
+        job.cells = vec_new::<String>();
+        job.at = 0;
+        job.after = -1;
+        job.last = false;
+        job.now = f64(bi_now_ns()/1000000)/1000.0;
+        return BI_OK;
+      }
+      None => { w_remove(dir,true,inout err); }
+    }
+  }
+  return BI_BUSY;
+}
+
+// One page of the copied table. kind: 0 logins, 1 Chromium cookies, 2 Firefox cookies, 3 key4.db keys.
+fn bi_page(inout job: BiJob, kind: i64) -> Sl_Rows ! fs, alloc {
+  let after: i64 = job.after;
+  let now: f64 = job.now;
+  let Some(db) = inout job.db else { return sl_empty(st_failure(21)); };
+  if kind == 0 { return sd_copy_logins(db,after); }
+  if kind == 1 { return sd_copy_cookies(db,after,now); }
+  if kind == 2 { return sd_copy_firefox_cookies(db,after,now); }
+  return sd_copy_nss_keys(db);
+}
+
+// Make cells[at..] hold at least one row. 1 a row is ready, 0 the table ended, else a negated failure code.
+// kind: 0 logins, 1 Chromium cookies, 2 Firefox cookies.
+fn bi_fill(inout job: BiJob, kind: i64) -> i64 ! fs, alloc
+  ensures result >= 0-BI_UNSUPPORTED
+  ensures result == 1 ==> 0 <= job.at && job.at < len(job.cells)
+{
+  for n in 0..1048576 {
+    if job.at >= 0 && job.at < len(job.cells) { return 1; }
+    if job.last { return 0; }
+    let mut page: Sl_Rows = bi_page(inout job,kind);
+    if page.code != 0 { return 0-(if page.code == 4 { BI_UNSUPPORTED } else { BI_FAILED }); }
+    let cells: Vec<String> = replace(inout page.cells,vec_new::<String>());
+    job.cells = move cells;
+    job.at = 0;
+    if page.value < 0 { job.last = true; } else { job.after = page.value; }
+  }
+  return 0-BI_FAILED;
+}
+
+fn bi_cell(job: BiJob, offset: i64) -> String ! alloc {
+  if offset < 0 || offset > 16 || job.at < 0 || job.at > len(job.cells) || offset >= len(job.cells)-job.at { return string_new(); }
+  return string_from(vec_get::<String>(job.cells,job.at+offset));
+}
+
+// ── Detection ──
+
+fn bi_text(doc: crate::json::JsonDocument, object: i64, key: str) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let id: i64 = gj_get(doc,object,key);
+  if id < 0 { return string_new(); }
+  return gj_string(doc,id);
+}
+
+fn bi_find(doc: crate::json::JsonDocument, list: i64, key: str) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+  ensures result == -1 || (0 <= result && result < len(doc.tape)/6)
+{
+  if list < 0 || list >= len(doc.tape)/6 || crate::access::kind(doc,list) != 5 { return -1; }
+  let stop: i64 = sh_stop(doc.tape,list);
+  let mut j: i64 = list+1;
+  while j >= 0 && j < stop invariant stop <= len(doc.tape)/6 decreases stop-j {
+    let id: String = bi_text(doc,j,"id");
+    if id == key { return j; }
+    j = gj_next(doc,j);
+  }
+  return -1;
+}
+
+fn bi_descriptor(doc: crate::json::JsonDocument, browser_id: str, profile_id: str) -> BiSource ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let mut out: BiSource = bi_source();
+  let browser: i64 = bi_find(doc,0,browser_id);
+  if browser < 0 { return move out; }
+  let profile: i64 = bi_find(doc,gj_get(doc,browser,"profiles"),profile_id);
+  if profile < 0 { return move out; }
+  out.found = true;
+  out.firefox = bi_text(doc,browser,"family") == "firefox";
+  out.root = bi_text(doc,browser,"root");
+  out.path = bi_text(doc,profile,"path");
+  out.service = bi_text(doc,browser,"keychainService");
+  out.account = bi_text(doc,browser,"keychainAccount");
+  let apps: i64 = gj_get(doc,browser,"secretApplications");
+  if apps >= 0 && apps < len(doc.tape)/6 && crate::access::kind(doc,apps) == 5 {
+    let stop: i64 = sh_stop(doc.tape,apps);
+    let mut j: i64 = apps+1;
+    while j >= 0 && j < stop invariant stop <= len(doc.tape)/6 decreases stop-j {
+      if len(out.apps) < 4 { out.apps = vec_push::<String>(move out.apps,gj_string(doc,j)); }
+      j = gj_next(doc,j);
+    }
+  }
+  let wallet: i64 = gj_get(doc,browser,"kwallet");
+  out.folder = bi_text(doc,wallet,"folder");
+  out.entry = bi_text(doc,wallet,"entry");
+  return move out;
+}
+
+// Keep the descriptor of the detected profile in the job.
+fn bi_adopt(inout job: BiJob, source: BiSource) -> () ! alloc {
+  job.firefox = source.firefox;
+  job.root = string_from(source.root);
+  job.profile = string_from(source.path);
+  job.service = string_from(source.service);
+  job.account = string_from(source.account);
+  let mut apps: Vec<String> = vec_new::<String>();
+  for i in 0..len(source.apps) { if len(apps) < 4 { apps = vec_push::<String>(move apps,string_from(vec_get::<String>(source.apps,i))); } }
+  job.apps = move apps;
+  job.folder = string_from(source.folder);
+  job.entry = string_from(source.entry);
+}
+
+// Detect again so that the screen never passes a path.
+fn bi_start(inout job: BiJob) -> () ! fs, alloc {
+  let ask: BrowserSourcesAsk = BrowserSourcesAsk { platform: string_from(job.platform), home: string_from(job.home),
+    local: string_from(job.local), roaming: string_from(job.roaming), config: string_from(job.config) };
+  let list: String = browser_sources(ask);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bi_view(list));
+  let mut found: bool = false;
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(doc) => {
+      let source: BiSource = bi_descriptor(doc,job.browser_id,job.profile_id);
+      found = source.found;
+      bi_adopt(inout job,source);
+    }
+  }
+  if !found { bi_fatal(inout job,BI_NOT_FOUND); return; }
+  if !job.firefox {
+    bi_phase(inout job,"keys");
+    job.stage = BI_CH_BEGIN;
+  } else if job.passwords {
+    bi_phase(inout job,"keys");
+    job.stage = BI_FF_KEYS;
+  } else {
+    job.stage = if job.cookies { BI_FF_COOKIES } else { BI_DONE };
+  }
+}
+
+fn bi_file_read(inout job: BiJob) -> () ! fs, alloc {
+  let expected: BrowserIdentity = BrowserIdentity { real_path: string_from(job.real_path), dev: job.dev,
+    ino: job.ino, size: job.size, mtime_ms: job.mtime_ms };
+  let result: BrowserFileResult = browser_file(job.file_path,expected);
+  job.stage = BI_DONE;
+  if len(result.error) > 0 {
+    let code: i64 = if result.error == "not-found" { BI_NOT_FOUND } else { BI_BAD_FILE };
+    bi_part_done(inout job,"passwords",code);
+    return;
+  }
+  for i in 0..len(result.batches) { bi_items(inout job,"logins",vec_get::<String>(result.batches,i)); }
+  if result.empty > 0 {
+    bi_skip(inout job,"no-password",result.empty);
+    bi_flush_skips(inout job,"passwords");
+  }
+  bi_part_done(inout job,"passwords",BI_OK);
+}
+
+// ── Chromium ──
+
+// Make the key for a value before it is decrypted. Each tool runs at most once per job.
+fn bi_prepare(inout job: BiJob, value: [u8], hash: [u8]) -> i64 ! fs, proc, alloc {
+  if job.platform == "darwin" && bi_prefix(value,"v10") {
+    if job.keys.mac_state == 0 {
+      job.keys.mac_state = 1;
+      let code: i64 = bi_mac_key(job.security,job.service,job.account,inout job.keys);
+      if code != BI_OK { job.keys.mac_state = 2; }
+    }
+    return if job.keys.mac_state == 2 { BI_DENIED } else { BI_OK };
+  }
+  if job.platform == "win32" && bi_prefix(value,"v10") {
+    if job.keys.win_state == 0 {
+      job.keys.win_state = 1;
+      let code: i64 = bi_win_key(job.powershell,job.root,inout job.keys);
+      if code != BI_OK { job.keys.win_state = 2; }
+    }
+    return if job.keys.win_state == 2 { BI_DENIED } else { BI_OK };
+  }
+  if job.platform != "linux" || !bi_prefix(value,"v11") { return BI_OK; }
+  if len(job.keys.v11) > 0 { return BI_OK; }
+  if !job.keys.secret_done {
+    job.keys.secret_done = true;
+    bi_secret_keys(job.secret_tool,job.apps,inout job.keys);
+  }
+  job.keys.v11 = bi_match(job.keys.secret,job.keys.secret_count,value,hash);
+  if len(job.keys.v11) > 0 { return BI_OK; }
+  // KDE Wallet waits until here so that it does not prompt when secret-tool has the key.
+  if !job.keys.wallet_done {
+    job.keys.wallet_done = true;
+    bi_wallet_keys(job.kwallet_query,job.folder,job.entry,inout job.keys);
+  }
+  if job.keys.secret_count == 0 && job.keys.wallet_count == 0 {
+    return if job.keys.secret_missing && job.keys.wallet_missing { BI_TOOL_MISSING } else { BI_DENIED };
+  }
+  job.keys.v11 = bi_match(job.keys.wallet,job.keys.wallet_count,value,hash);
+  return BI_OK;
+}
+
+fn bi_value(job: BiJob, value: [u8]) -> BiPlain ! alloc {
+  if job.platform == "win32" {
+    if bi_prefix(value,"v20") { return bi_none(2); }
+    if !bi_prefix(value,"v10") { return bi_none(3); }
+    if len(job.keys.win) != 32 { return bi_none(1); }
+    return bi_gcm(crate::cipher::aes_new(job.keys.win),value);
+  }
+  let linux: bool = job.platform == "linux";
+  if job.platform != "darwin" && !linux { return bi_none(3); }
+  if bi_prefix(value,"v10") {
+    if linux {
+      let mut key: [u8] = alloc(16,0);
+      bi_derive(str_bytes("peanuts"),1,inout key);
+      return bi_cbc(crate::cipher::aes_new(key),value);
+    }
+    if len(job.keys.mac) != 16 { return bi_none(1); }
+    return bi_cbc(crate::cipher::aes_new(job.keys.mac),value);
+  }
+  if !linux || !bi_prefix(value,"v11") { return bi_none(3); }
+  if len(job.keys.v11) != 16 { return bi_none(1); }
+  return bi_cbc(crate::cipher::aes_new(job.keys.v11),value);
+}
+
+fn bi_reason(status: i64) -> str {
+  if status == 2 { return "abe"; }
+  if status == 3 { return "unknown-format"; }
+  return "undecryptable";
+}
+
+// A failed part drops the batch that was not queued yet and keeps what was already sent.
+fn bi_end_part(inout job: BiJob, part: str, code: i64, next: i64) -> () ! fs, alloc {
+  bi_close(inout job);
+  job.batch = string_new();
+  job.count = 0;
+  bi_flush_skips(inout job,part);
+  bi_part_done(inout job,part,code);
+  job.stage = next;
+}
+
+fn bi_after_logins(job: BiJob) -> i64 {
+  return if job.cookies { BI_CH_COOKIES } else { BI_DONE };
+}
+
+fn bi_login_file(inout job: BiJob) -> () ! fs, alloc {
+  let next: i64 = bi_after_logins(job);
+  if job.file_index >= 2 {
+    let code: i64 = if job.found { BI_OK } else { BI_NOT_FOUND };
+    bi_end_part(inout job,"passwords",code,next);
+    return;
+  }
+  let win: bool = job.platform == "win32";
+  let name: str = if job.file_index == 0 { "Login Data" } else { "Login Data For Account" };
+  let path: String = join(win,job.profile,name);
+  if !bs_kind(path,1) {
+    if job.file_index < 2 { job.file_index = job.file_index+1; }
+    return;
+  }
+  job.found = true;
+  let code: i64 = bi_open_db(inout job,path);
+  if code != BI_OK {
+    bi_end_part(inout job,"passwords",code,next);
+    return;
+  }
+  job.stage = BI_CH_LOGIN_ROWS;
+}
+
+fn bi_login_json(url: str, username: str, password: str) -> String ! alloc {
+  let mut s: String = tf_json(string_from("{\"url\":"),url);
+  s = tf_json(add_text(move s,",\"username\":"),username);
+  s = tf_json(add_text(move s,",\"password\":"),password);
+  return add_text(move s,"}");
+}
+
+// One row of Login Data. True when this step is over.
+fn bi_login_row(inout job: BiJob) -> bool ! fs, proc, alloc {
+  let skip: String = bi_cell(job,0);
+  let url: String = bi_cell(job,1);
+  let username: String = bi_cell(job,2);
+  let sealed: String = bi_cell(job,3);
+  job.at = minimum(job.at,1099511627776)+4;
+  if len(skip) > 0 { bi_skip(inout job,skip,1); return false; }
+  let value: [u8] = bi_unhex(sealed);
+  let none: [u8] = alloc(0,0);
+  let code: i64 = bi_prepare(inout job,value,none);
+  if code != BI_OK {
+    let next: i64 = bi_after_logins(job);
+    bi_end_part(inout job,"passwords",code,next);
+    return true;
+  }
+  let plain: BiPlain = bi_value(job,value);
+  if plain.status != 0 { let reason: str = bi_reason(plain.status); bi_skip(inout job,reason,1); return false; }
+  match str_from_utf8_view(plain.data) {
+    Some(password) => { bi_add(inout job,bi_login_json(url,username,password)); }
+    None => { bi_skip(inout job,"undecryptable",1); }
+  }
+  if job.count >= BI_LOGIN_BATCH { bi_flush(inout job,"logins"); return true; }
+  return false;
+}
+
+// Read rows until one batch of logins is full or the file ends.
+fn bi_login_rows(inout job: BiJob) -> () ! fs, proc, alloc {
+  for n in 0..1099511627776 {
+    let ready: i64 = bi_fill(inout job,0);
+    if ready < 0 {
+      let next: i64 = bi_after_logins(job);
+      bi_end_part(inout job,"passwords",0-ready,next);
+      return;
+    }
+    if ready == 0 {
+      bi_flush(inout job,"logins");
+      bi_close(inout job);
+      if job.file_index < 2 { job.file_index = job.file_index+1; }
+      job.stage = BI_CH_LOGIN_FILE;
+      return;
+    }
+    if bi_login_row(inout job) { return; }
+  }
+}
+
+fn bi_cookie_file(inout job: BiJob) -> () ! fs, alloc {
+  let win: bool = job.platform == "win32";
+  let network: String = join(win,job.profile,"Network");
+  let mut path: String = join(win,network,"Cookies");
+  if !bs_kind(path,1) { path = join(win,job.profile,"Cookies"); }
+  if !bs_kind(path,1) { bi_end_part(inout job,"cookies",BI_NOT_FOUND,BI_DONE); return; }
+  let code: i64 = bi_open_db(inout job,path);
+  if code != BI_OK { bi_end_part(inout job,"cookies",code,BI_DONE); return; }
+  job.stage = BI_CH_COOKIE_ROWS;
+}
+
+// The expiry is SQLite's number text. A value JSON cannot write means an endless expiry.
+fn bi_number(text: str) -> ref str from(text) {
+  if len(text) > 0 && text[0] >= 48 && text[0] <= 57 { return path_view(text,0,len(text)); }
+  if len(text) > 1 && text[0] == 45 && text[1] >= 48 && text[1] <= 57 { return path_view(text,0,len(text)); }
+  return path_view("1e999",0,5);
+}
+
+// One cookie object from the current row with its value already decoded.
+fn bi_cookie_json(job: BiJob, value: str) -> String ! alloc {
+  let name: String = bi_cell(job,1);
+  let path: String = bi_cell(job,5);
+  let url: String = bi_cell(job,6);
+  let domain: String = bi_cell(job,7);
+  let secure: String = bi_cell(job,8);
+  let http: String = bi_cell(job,9);
+  let same: String = bi_cell(job,10);
+  let expires: String = bi_cell(job,11);
+  let mut s: String = tf_json(string_from("{\"url\":"),url);
+  s = tf_json(add_text(move s,",\"name\":"),name);
+  s = tf_json(add_text(move s,",\"value\":"),value);
+  s = tf_json(add_text(move s,",\"path\":"),path);
+  s = add_text(move s,if secure == "1" { ",\"secure\":true" } else { ",\"secure\":false" });
+  s = add_text(move s,if http == "1" { ",\"httpOnly\":true" } else { ",\"httpOnly\":false" });
+  s = tf_json(add_text(move s,",\"sameSite\":"),same);
+  if len(domain) > 0 { s = tf_json(add_text(move s,",\"domain\":"),domain); }
+  if len(expires) > 0 { s = add_text(add_text(move s,",\"expirationDate\":"),bi_number(expires)); }
+  return add_text(move s,"}");
+}
+
+// One row of Cookies. True when this step is over.
+fn bi_cookie_row(inout job: BiJob) -> bool ! fs, proc, alloc {
+  let skip: String = bi_cell(job,0);
+  if len(skip) > 0 {
+    job.at = minimum(job.at,1099511627776)+12;
+    bi_skip(inout job,skip,1);
+    return false;
+  }
+  let sealed: String = bi_cell(job,3);
+  let value: [u8] = bi_unhex(sealed);
+  let mut item: String = string_new();
+  if len(value) == 0 {
+    let plain_hex: String = bi_cell(job,2);
+    let raw: [u8] = bi_unhex(plain_hex);
+    let open: String = lossy(raw);
+    item = bi_cookie_json(job,open);
+  } else {
+    let host: String = bi_cell(job,4);
+    let mut hash: [u8] = alloc(0,0);
+    if len(host) > 0 { hash = sha256(bi_view(host)); }
+    let code: i64 = bi_prepare(inout job,value,hash);
+    if code != BI_OK { bi_end_part(inout job,"cookies",code,BI_DONE); return true; }
+    let plain: BiPlain = bi_value(job,value);
+    if plain.status != 0 {
+      job.at = minimum(job.at,1099511627776)+12;
+      let reason: str = bi_reason(plain.status);
+      bi_skip(inout job,reason,1);
+      return false;
+    }
+    let mut start: i64 = 0;
+    if len(hash) > 0 {
+      if len(plain.data) < 32 || len(hash) != 32 || !bi_same(subview(plain.data,0,32),hash) {
+        job.at = minimum(job.at,1099511627776)+12;
+        bi_skip(inout job,"undecryptable",1);
+        return false;
+      }
+      start = 32;
+    }
+    match str_from_utf8_view(subview(plain.data,start,len(plain.data))) {
+      Some(text) => { item = bi_cookie_json(job,text); }
+      None => {}
+    }
+  }
+  job.at = minimum(job.at,1099511627776)+12;
+  if len(item) == 0 { bi_skip(inout job,"undecryptable",1); return false; }
+  bi_add(inout job,move item);
+  if job.count >= BI_COOKIE_BATCH { bi_flush(inout job,"cookies"); return true; }
+  return false;
+}
+
+// Read rows until one batch of cookies is full or the file ends. The worker waits for the insertion of a
+// batch before it asks for the next one.
+fn bi_cookie_rows(inout job: BiJob) -> () ! fs, proc, alloc {
+  for n in 0..1099511627776 {
+    let ready: i64 = bi_fill(inout job,1);
+    if ready < 0 { bi_end_part(inout job,"cookies",0-ready,BI_DONE); return; }
+    if ready == 0 {
+      bi_flush(inout job,"cookies");
+      bi_end_part(inout job,"cookies",BI_OK,BI_DONE);
+      return;
+    }
+    if bi_cookie_row(inout job) { return; }
+  }
+}
+
+// ── Firefox ──
+
+fn bi_firefox_keys(inout job: BiJob) -> () ! fs, alloc {
+  let next: i64 = if job.cookies { BI_FF_COOKIES } else { BI_DONE };
+  let win: bool = job.platform == "win32";
+  let path: String = join(win,job.profile,"key4.db");
+  let mut code: i64 = bi_open_db(inout job,path);
+  if code == BI_OK {
+    let page: Sl_Rows = bi_page(inout job,3);
+    if page.code != 0 { code = if page.code == 4 { BI_UNSUPPORTED } else { BI_FAILED }; }
+    else { code = bi_nss_keys(page.cells,job.primary,inout job.table); }
+    bi_close(inout job);
+  }
+  if code == BI_PRIMARY_REQUIRED || code == BI_PRIMARY_WRONG { bi_fatal(inout job,code); return; }
+  if code != BI_OK {
+    bi_part_done(inout job,"passwords",code);
+    job.stage = next;
+    return;
+  }
+  bi_phase(inout job,"reading-passwords");
+  job.stage = BI_FF_LOGINS;
+}
+
+// A missing logins.json means there is nothing to import.
+struct BiRead { code: i64, missing: bool, data: [u8] }
+
+fn bi_read(path: str) -> BiRead ! fs, alloc {
+  let mut err: i64 = 0;
+  let empty: [u8] = alloc(0,0);
+  let target: String = realpath(path,inout err);
+  if err != 0 { return BiRead { code: if err == 1 { BI_OK } else { BI_FAILED }, missing: err == 1, data: move empty }; }
+  let Some(file) = browser_open(target,inout err) else { return BiRead { code: BI_FAILED, missing: false, data: move empty }; };
+  let Some(info) = stat(file,inout err) else { return BiRead { code: BI_FAILED, missing: false, data: move empty }; };
+  if info.kind != 1 || info.size < 0 || info.size > 2147483647 { return BiRead { code: BI_FAILED, missing: false, data: move empty }; }
+  let mut data: [u8] = alloc(info.size,0);
+  if read_exact(inout file,0,inout data,info.size) != 0 { return BiRead { code: BI_FAILED, missing: false, data: move empty }; }
+  return BiRead { code: BI_OK, missing: false, data: move data };
+}
+
+// Strict UTF-8 without a leading byte order mark; None for other bytes.
+fn bi_clean(data: [u8]) -> Option<String> ! alloc {
+  let start: i64 = if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3 } else { 0 };
+  match str_from_utf8_view(subview(data,start,len(data))) {
+    Some(text) => { return Some(string_from(text)); }
+    None => { return None; }
+  }
+}
+
+fn bi_member(doc: crate::json::JsonDocument, object: i64, key: str) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let id: i64 = gj_get(doc,object,key);
+  if id < 0 || id >= len(doc.tape)/6 || crate::access::kind(doc,id) != 4 { return string_new(); }
+  return gj_string(doc,id);
+}
+
+fn bi_entry(inout job: BiJob, doc: crate::json::JsonDocument, at: i64, inout unreadable: i64, inout without: i64) -> () ! alloc
+  requires crate::json::doc_members(doc) && 0 <= at && at < len(doc.tape)/6
+  requires 0 <= unreadable && 0 <= without
+  ensures 0 <= unreadable && 0 <= without
+{
+  if crate::access::kind(doc,at) != 6 { return; }
+  let host_id: i64 = gj_get(doc,at,"hostname");
+  if host_id < 0 || host_id >= len(doc.tape)/6 || crate::access::kind(doc,host_id) != 4 { return; }
+  let host: String = gj_string(doc,host_id);
+  if r_tag(bi_view(host),0,"chrome://") { return; }
+  let sealed: String = bi_member(doc,at,"encryptedPassword");
+  if len(sealed) == 0 { without = minimum(without,1099511627776)+1; return; }
+  let plain: BiPlain = bi_login_field(job.table,sealed);
+  if plain.status != 0 { unreadable = minimum(unreadable,1099511627776)+1; return; }
+  let Some(password) = bi_clean(plain.data) else { unreadable = minimum(unreadable,1099511627776)+1; return; };
+  if len(password) == 0 { without = minimum(without,1099511627776)+1; return; }
+  let user: String = bi_member(doc,at,"encryptedUsername");
+  let mut username: String = string_new();
+  if len(user) > 0 {
+    let read: BiPlain = bi_login_field(job.table,user);
+    if read.status != 0 { unreadable = minimum(unreadable,1099511627776)+1; return; }
+    let Some(name) = bi_clean(read.data) else { unreadable = minimum(unreadable,1099511627776)+1; return; };
+    username = move name;
+  }
+  bi_add(inout job,bi_login_json(host,username,password));
+  if job.count >= BI_LOGIN_BATCH { bi_flush(inout job,"logins"); }
+}
+
+fn bi_entries(inout job: BiJob, doc: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 6 { return; }
+  let list: i64 = gj_get(doc,0,"logins");
+  if list < 0 || list >= len(doc.tape)/6 || crate::access::kind(doc,list) != 5 { return; }
+  let stop: i64 = sh_stop(doc.tape,list);
+  let mut j: i64 = list+1;
+  let mut unreadable: i64 = 0;
+  let mut without: i64 = 0;
+  while j >= 0 && j < stop invariant stop <= len(doc.tape)/6 && 0 <= unreadable && 0 <= without decreases stop-j {
+    bi_entry(inout job,doc,j,inout unreadable,inout without);
+    j = gj_next(doc,j);
+  }
+  bi_flush(inout job,"logins");
+  if unreadable > 0 { bi_skip(inout job,"undecryptable",unreadable); }
+  if without > 0 { bi_skip(inout job,"no-password",without); }
+}
+
+fn bi_firefox_logins(inout job: BiJob) -> () ! fs, alloc {
+  let next: i64 = if job.cookies { BI_FF_COOKIES } else { BI_DONE };
+  let win: bool = job.platform == "win32";
+  let path: String = join(win,job.profile,"logins.json");
+  let read: BiRead = bi_read(path);
+  let mut code: i64 = read.code;
+  if code == BI_OK && !read.missing {
+    let text: String = lossy(read.data);
+    let parsed: crate::json::JsonParse = crate::parse::parse_json(bi_view(text));
+    match parsed {
+      crate::json::JsonParse::Failed(error) => { code = BI_BAD_FILE; }
+      crate::json::JsonParse::Parsed(doc) => {
+        // JSON.parse('null').logins throws.
+        if crate::access::kind(doc,0) == 0 { code = BI_BAD_FILE; }
+        else { bi_entries(inout job,doc); }
+      }
+    }
+  }
+  bi_end_part(inout job,"passwords",code,next);
+}
+
+fn bi_firefox_cookie_file(inout job: BiJob) -> () ! fs, alloc {
+  let win: bool = job.platform == "win32";
+  let path: String = join(win,job.profile,"cookies.sqlite");
+  let code: i64 = bi_open_db(inout job,path);
+  if code != BI_OK { bi_end_part(inout job,"cookies",code,BI_DONE); return; }
+  // Fixed report order.
+  bi_skip(inout job,"container",0);
+  bi_skip(inout job,"partitioned",0);
+  job.stage = BI_FF_COOKIE_ROWS;
+}
+
+fn bi_firefox_cookie_rows(inout job: BiJob) -> () ! fs, alloc {
+  for n in 0..1099511627776 {
+    let ready: i64 = bi_fill(inout job,2);
+    if ready < 0 {
+      job.skips = vec_new::<BiSkip>();
+      bi_end_part(inout job,"cookies",0-ready,BI_DONE);
+      return;
+    }
+    if ready == 0 {
+      bi_flush(inout job,"cookies");
+      bi_end_part(inout job,"cookies",BI_OK,BI_DONE);
+      return;
+    }
+    let skip: String = bi_cell(job,0);
+    if len(skip) > 0 {
+      job.at = minimum(job.at,1099511627776)+12;
+      bi_skip(inout job,if skip == "container" { "container" } else { "partitioned" },1);
+      continue;
+    }
+    let plain_hex: String = bi_cell(job,2);
+    let raw: [u8] = bi_unhex(plain_hex);
+    let value: String = lossy(raw);
+    let item: String = bi_cookie_json(job,value);
+    job.at = minimum(job.at,1099511627776)+12;
+    bi_add(inout job,move item);
+    if job.count >= BI_COOKIE_BATCH { bi_flush(inout job,"cookies"); return; }
+  }
+}
+
+// ── Steps ──
+
+fn bi_step(inout job: BiJob) -> () ! fs, proc, alloc {
+  let stage: i64 = job.stage;
+  if stage == BI_START { bi_start(inout job); }
+  else if stage == BI_FILE {
+    bi_phase(inout job,"reading-passwords");
+    job.stage = BI_FILE_READ;
+  } else if stage == BI_FILE_READ { bi_file_read(inout job); }
+  else if stage == BI_CH_BEGIN {
+    job.stage = if job.passwords { BI_CH_LOGINS } else if job.cookies { BI_CH_COOKIES } else { BI_DONE };
+  } else if stage == BI_CH_LOGINS {
+    bi_phase(inout job,"reading-passwords");
+    job.file_index = 0;
+    job.found = false;
+    job.stage = BI_CH_LOGIN_FILE;
+  } else if stage == BI_CH_LOGIN_FILE { bi_login_file(inout job); }
+  else if stage == BI_CH_LOGIN_ROWS { bi_login_rows(inout job); }
+  else if stage == BI_CH_COOKIES {
+    bi_phase(inout job,"reading-cookies");
+    job.stage = BI_CH_COOKIE_FILE;
+  } else if stage == BI_CH_COOKIE_FILE { bi_cookie_file(inout job); }
+  else if stage == BI_CH_COOKIE_ROWS { bi_cookie_rows(inout job); }
+  else if stage == BI_FF_KEYS { bi_firefox_keys(inout job); }
+  else if stage == BI_FF_LOGINS { bi_firefox_logins(inout job); }
+  else if stage == BI_FF_COOKIES {
+    bi_phase(inout job,"reading-cookies");
+    job.stage = BI_FF_COOKIE_FILE;
+  } else if stage == BI_FF_COOKIE_FILE { bi_firefox_cookie_file(inout job); }
+  else if stage == BI_FF_COOKIE_ROWS { bi_firefox_cookie_rows(inout job); }
+  else if stage == BI_DONE {
+    bi_emit(inout job,string_from("{\"t\":\"done\"}"));
+    job.stage = BI_END;
+  } else { job.stage = BI_END; }
+}
+
+// The next event as JSON, or empty when the job has nothing more to say. The flag is the shape Node-API
+// asks of an fs entry; cancel is the termination of the worker process.
+pub fn bi_next(inout job: BiJob, flag: Stop) -> String ! fs, proc, alloc {
+  // A step that queues nothing changes the stage, and there are fewer than 64 stages.
+  for round in 0..64 {
+    if job.head >= 0 && job.head < len(job.queue) {
+      let text: String = string_from(vec_get::<String>(job.queue,job.head));
+      job.head = job.head+1;
+      if job.head == len(job.queue) {
+        job.queue = vec_new::<String>();
+        job.head = 0;
+      }
+      return move text;
+    }
+    if job.stage == BI_END { break; }
+    bi_step(inout job);
+  }
+  return string_new();
+}

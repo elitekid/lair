@@ -1,22 +1,27 @@
 // Import utilityProcess entry point. Keep stdout and stderr silent.
+// native/checkpoints/browser_import*.pruv holds the job; this shell posts its events and waits for cookie acks.
 import type { BrowserImportError } from '../../../shared/browser-import';
 import { storeNative } from '../../../backend/store-native';
 import type { FileIdentity } from './file-identity';
-import { openFirefoxKeys } from './firefox-nss';
-import { readFirefoxCookies, readFirefoxLogins } from './firefox-read';
-import { readChromium } from './chromium-read';
-import { ImportFailure } from './protocol';
-import type { DetectedBrowser, ImportLogin, ImportPart, ImportSink, ReadContext, WorkerEvent, WorkerRequest } from './protocol';
+import type { DetectedBrowser, WorkerEvent, WorkerRequest } from './protocol';
+
+declare const importJob: unique symbol;
+interface ImportJob { readonly [importJob]: true }
 
 interface ImportNative {
   browserSources(request: { platform: string; home: string; local: string; roaming: string; config: string }): Promise<string>;
-  browserFile(path: string, expected: Pick<FileIdentity, 'realPath' | 'dev' | 'ino' | 'size' | 'mtimeMs'>):
-    Promise<{ error: '' | 'bad-file' | 'not-found'; batches: string[]; empty: number }>;
+  biOpen(ask: {
+    platform: string; home: string; local: string; roaming: string; config: string; tempDir: string;
+    browserId: string; profileId: string; passwords: boolean; cookies: boolean; primary: string;
+    security: string; secretTool: string; kwalletQuery: string; powershell: string;
+  }): ImportJob;
+  biOpenFile(path: string, expected: Pick<FileIdentity, 'realPath' | 'dev' | 'ino' | 'size' | 'mtimeMs'>): ImportJob;
+  biNext(job: ImportJob, flag: { cancel(): void }): Promise<string>;
+  PruvCancel: new () => { cancel(): void };
 }
 
 const port = process.parentPort!;
 const send = (e: WorkerEvent): void => port.postMessage(e);
-const codeOf = (e: unknown): BrowserImportError => (e instanceof ImportFailure ? e.code : 'failed');
 
 // Wait for main process ack after each cookie batch.
 let earlyAcks = 0;
@@ -26,16 +31,10 @@ port.on('message', e => {
   if (waiter) { const w = waiter; waiter = null; w(); } else earlyAcks++;
 });
 
-const sink: ImportSink = {
-  logins: items => send({ t: 'logins', items }),
-  cookies: items => {
-    send({ t: 'cookies', items });
-    if (earlyAcks > 0) { earlyAcks--; return Promise.resolve(); }
-    return new Promise<void>(resolve => { waiter = resolve; });
-  },
-  skip: (part, reason, count) => send({ t: 'skip', part, reason, count }),
-  phase: phase => send({ t: 'phase', phase }),
-};
+function acked(): Promise<void> {
+  if (earlyAcks > 0) { earlyAcks--; return Promise.resolve(); }
+  return new Promise<void>(resolve => { waiter = resolve; });
+}
 
 /** Allow pending messages to drain before exit. */
 function finish(code: number): void {
@@ -47,88 +46,42 @@ const publicBrowser = (b: DetectedBrowser) => ({
   profiles: b.profiles.map(p => ({ id: p.id, name: p.name, logins: p.logins, cookies: p.cookies })),
 });
 
-async function readPart(part: ImportPart, run: () => Promise<void>): Promise<void> {
-  try {
-    await run();
-    send({ t: 'part-done', part });
-  } catch (e) {
-    send({ t: 'part-done', part, error: codeOf(e) });
-  }
-}
+const places = ({ platform, home, env }: Pick<WorkerRequest, 'platform' | 'home' | 'env'>) => ({
+  platform, home, local: env.LOCALAPPDATA ?? '', roaming: env.APPDATA ?? '', config: env.XDG_CONFIG_HOME ?? '',
+});
 
-async function sources({ platform, home, env }: Pick<WorkerRequest, 'platform' | 'home' | 'env'>): Promise<DetectedBrowser[]> {
-  return JSON.parse(await storeNative<ImportNative>().browserSources({
-    platform, home, local: env.LOCALAPPDATA ?? '', roaming: env.APPDATA ?? '', config: env.XDG_CONFIG_HOME ?? '',
-  })) as DetectedBrowser[];
+function open(native: ImportNative, req: Extract<WorkerRequest, { op: 'read' }>): ImportJob {
+  if (req.source.kind === 'file') return native.biOpenFile(req.source.file.path, req.source.file);
+  return native.biOpen({
+    ...places(req), tempDir: req.tempDir, browserId: req.source.browserId, profileId: req.source.profileId,
+    passwords: req.passwords, cookies: req.cookies, primary: req.primaryPassword ?? '',
+    security: '/usr/bin/security', secretTool: 'secret-tool', kwalletQuery: 'kwallet-query', powershell: 'powershell.exe',
+  });
 }
 
 async function run(req: WorkerRequest): Promise<void> {
+  const native = storeNative<ImportNative>();
   if (req.op === 'sources') {
-    send({ t: 'sources', browsers: (await sources(req)).map(publicBrowser) });
+    const browsers = JSON.parse(await native.browserSources(places(req))) as DetectedBrowser[];
+    send({ t: 'sources', browsers: browsers.map(publicBrowser) });
     send({ t: 'done' });
     return;
   }
-  if (req.source.kind === 'file') {
-    const { file } = req.source;
-    sink.phase('reading-passwords');
-    await readPart('passwords', async () => {
-      const result = await storeNative<ImportNative>().browserFile(file.path, file);
-      if (result.error) throw new ImportFailure(result.error);
-      for (const batch of result.batches) sink.logins(JSON.parse(batch) as ImportLogin[]);
-      if (result.empty) sink.skip('passwords', 'no-password', result.empty);
-    });
-    send({ t: 'done' });
-    return;
+  const job = open(native, req);
+  const flag = new native.PruvCancel();
+  for (;;) {
+    const text = await native.biNext(job, flag);
+    if (!text) return;
+    const event = JSON.parse(text) as WorkerEvent;
+    send(event);
+    if (event.t === 'cookies') await acked();
   }
-
-  const found = await sources(req);
-  const ctx: ReadContext = { platform: req.platform, tempDir: req.tempDir, sink };
-  const { browserId, profileId } = req.source;
-  const browser = found.find(b => b.id === browserId);
-  const profile = browser?.profiles.find(p => p.id === profileId);
-  if (!browser || !profile) {
-    send({ t: 'fatal', error: 'not-found' });
-    return;
-  }
-
-  if (browser.family === 'chromium') {
-    sink.phase('keys');
-    await readChromium(browser, profile, ctx, { passwords: req.passwords, cookies: req.cookies }, (part, error) => {
-      send(error ? { t: 'part-done', part, error } : { t: 'part-done', part });
-    });
-    send({ t: 'done' });
-    return;
-  }
-
-  if (req.passwords) {
-    sink.phase('keys');
-    let keys: Awaited<ReturnType<typeof openFirefoxKeys>> | null = null;
-    try {
-      keys = await openFirefoxKeys(profile, req.primaryPassword, ctx);
-    } catch (e) {
-      const code = codeOf(e);
-      if (code === 'primary-required' || code === 'primary-wrong') {
-        send({ t: 'fatal', error: code });
-        return;
-      }
-      send({ t: 'part-done', part: 'passwords', error: code });
-    }
-    if (keys) {
-      const k = keys;
-      sink.phase('reading-passwords');
-      await readPart('passwords', () => readFirefoxLogins(profile, k, ctx));
-    }
-  }
-  if (req.cookies) {
-    sink.phase('reading-cookies');
-    await readPart('cookies', () => readFirefoxCookies(profile, ctx));
-  }
-  send({ t: 'done' });
 }
 
 /** Report only codes for uncaught failures. */
-function fail(e: unknown): void {
-  send({ t: 'fatal', error: codeOf(e) });
+function fail(): void {
+  const error: BrowserImportError = 'failed';
+  send({ t: 'fatal', error });
   finish(1);
 }
 
