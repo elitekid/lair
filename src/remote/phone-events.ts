@@ -1039,7 +1039,7 @@ export class PhoneEvents {
       this.emit('engines.changed', { engines });
     }
     const changed: Json = {};
-    // Apply the settingsOf projection to keep raw paths and addresses out of events.
+    // Apply the settingsMetaOf projection to keep raw paths and addresses out of events.
     // Cache and compare the v2 original. emit downgrades it for v1 connections on send.
     for (const [key, value] of Object.entries(settingsMetaOf(meta.settings, 2))) {
       const json = JSON.stringify(value);
