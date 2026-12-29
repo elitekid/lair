@@ -48,11 +48,6 @@ export function firstRunOpen(snapshot: Snapshot | null | undefined): boolean {
   return Boolean(snapshot && !snapshot.firstRun.finished);
 }
 
-/** The first-run screen on this computer still waits for the person to agree to the terms of use. A connected host is not asked from here. */
-export function termsPending(snapshot: Snapshot | null | undefined): boolean {
-  return firstRunOpen(snapshot) && window.lair?.remote.mode !== 'remote' && !snapshot!.firstRun.termsAgreed;
-}
-
 /**
  * Check for unfinished setup where supported. Always allow local guidance. Open host guidance and show Resume remotely only with full input access.
  * Hide it for read-only remote windows.

@@ -18,6 +18,7 @@ import { addressTunnels, listenFailed, reachableAddresses, reachableWebOrigins, 
 import { DISCOVERY_PORTS, DEFAULT_TAILSCALE_SERVE_PORT, returnAddress, isValidServePort, reachDiagnosis, routeGuide } from '../remote/route-guide.js';
 import { legacyReachCert } from './backend-text.js';
 import { closeContextMenuIn, registerContextMenu, type MenuGroup, type MenuItem } from './context-menu.js';
+import { refuseUntilTerms } from './terms-gate.js';
 import { confirmDialog, promptModal, toast } from './modals.js';
 import { openPopover, type PopoverHandle } from './popover.js';
 import { remoteBlockedText, remoteEnableNotice, remoteListenFailures, remoteListenText, remoteProblemText } from './remote-status-text.js';
@@ -1700,7 +1701,7 @@ async function returnInvite() {
 }
 
 async function connectNearby(peer: typeof nearby[number]) {
-  if (pendingAddress || connecting) return;
+  if (pendingAddress || connecting || refuseUntilTerms()) return;
   pendingAddress = peer.address;
   nearError = failedAddress = '';
   renderRemoteSettings(true);
@@ -1738,9 +1739,9 @@ function nearbyRows(value: RemoteStatus): HTMLElement[] {
     rows.push(cvRow('near-' + peer.hostId, peer.name, [descText(hint)],
       button(t(failed ? 'remote.near.fix' : 'remote.near.connect'), () => {
         const saved = hosts.find(item => item.hostId === peer.hostId);
-        if (saved && !bothWays) void window.lair.remote.guest({ kind: 'switch', hostId: saved.hostId }).catch(error => {
+        if (saved && !bothWays) { if (!refuseUntilTerms()) void window.lair.remote.guest({ kind: 'switch', hostId: saved.hostId }).catch(error => {
           failedAddress = peer.address; nearError = plain(error); renderRemoteSettings(true);
-        });
+        }); }
         else void connectNearby(peer);
       }, { disabled: !!pendingAddress || connecting || busy })));
   }
@@ -2265,6 +2266,7 @@ async function submitHostAddress(hostId: string, current: boolean): Promise<void
  */
 const hostFailures = new Map<string, string>();
 export function switchToHost(entry: Pick<RemoteHostEntry, 'hostId' | 'hostName'>): void {
+  if (refuseUntilTerms()) return;
   if (!settingsPageVisible() && switchWindowTo(entry.hostId)) return;
   hostFailures.delete(entry.hostId);
   renderHosts(true);
@@ -2485,7 +2487,7 @@ function tsFailBox(): HTMLElement | null {
 }
 
 async function connect(skipTsGuard = false): Promise<void> {
-  if (connecting) return;
+  if (connecting || refuseUntilTerms()) return;
   tsFail = null;
   connectFail = null;
   if (sshWanted()) { await runSshConnect(sshContext); return; }

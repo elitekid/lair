@@ -6,7 +6,7 @@
  * the first host connection time. This module selects the view from snapshots and host lists.
  */
 import type { Snapshot } from '../shared/contracts.js';
-import { confirmSkip, sendSkip, termsPending } from './first-run.js';
+import { confirmSkip, sendSkip } from './first-run.js';
 import { setInert } from './inert.js';
 import { confirmDialog } from './modals.js';
 import { connectBusy, connectOnStart, discardConnectInput, hostHistory, mountConnectBody, onConnectBusy, onHostsRead, startConnectDirty } from './remote-settings.js';
@@ -14,6 +14,7 @@ import { noteInSettings, settingsOpen } from './settings-view.js';
 import { boardLater, boardWasOpen, forgetBoard, renderBoard, rememberBoardOpen, type BoardHooks } from './start-board.js';
 import { START_GATED, wireStartGate } from './start-gate.js';
 import { leaveWork } from './start-work.js';
+import { termsPending } from './terms-gate.js';
 import { app, refreshAllAndWait, scheduleRender, setGuidePlace } from './state.js';
 import { messageOf } from './util.js';
 import { inputOpen } from './view-only.js';
