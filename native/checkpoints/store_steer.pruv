@@ -1,0 +1,334 @@
+// The owner projects only the chain entries involved in this operation.
+// The same changes drive persistence and publication, including failed writes.
+pub struct WsQueued { seq: i64, delivery: bool, ids: Vec<String> }
+pub struct WsStep {
+  id: String, seq: i64, item: bool, body: String, order: Vec<String>, delivery: bool, ids: Vec<String>,
+  fresh: String, matches: bool, agy: bool, cancelled: bool, status: String, created: String
+}
+pub struct WsAttempt { index: i64, extra: String, pending: bool, prior: Vec<String>, order: Vec<String> }
+pub struct WsOrder { keys: Vec<String> }
+pub struct WsInput {
+  child_orders: Vec<WsOrder>,
+  kind: String, now: String, turn: String, position: i64, turn_order: Vec<String>, head_order: Vec<String>,
+  batch: Vec<WsBatch>, expected: Vec<WsPlan>, messages: Vec<WsMessage>, users: Vec<String>,
+  status: String, index: i64, steer_order: Vec<String>, outcome: String, unsent: bool,
+  active: bool, current: bool, adopt: String, quiet: bool, parent: bool, clears: bool, restart: String, cut: String,
+  delivery: bool, ids: Vec<String>, at: String, attempts: Vec<WsAttempt>, limit: i64, ack: Vec<WdInput>,
+  queue: Vec<WsQueued>, steps: Vec<WsStep>, claim: i64
+}
+pub struct WsSlot { source: i64, seq: i64, step: i64, fields: Vec<WdField>, delivery: bool, ids: Vec<String> }
+pub struct WsRestored { id: String, seq: i64 }
+pub struct WsChanges {
+  refusal: i64, changed: bool, notify: bool, after: bool, updated: String, replace_queue: bool,
+  queue: Vec<WsSlot>, writes: Vec<WsWrite>, own: Vec<WdField>, drop_ids: Vec<String>,
+  steer: Vec<WdField>, turn: Vec<WdField>, early: Vec<WdField>, failed: Vec<WdField>,
+  retry: bool, refused: String, claim: i64, restored: Vec<WsRestored>, behind: Vec<i64>,
+  children: Vec<WdEdit>, records: Vec<WdEdit>, ack: WdChanges
+}
+pub struct WsResult { saved: Sw_Result, changes: WsChanges }
+
+fn ws_empty(claim: i64) -> WsChanges ! alloc
+  ensures !result.retry && !result.after && !result.changed && result.refusal == 0
+  ensures result.claim == claim && len(result.writes) == 0 && len(result.queue) == 0
+{
+  return WsChanges { refusal: 0, changed: false, notify: false, after: false, updated: string_new(), replace_queue: false,
+    queue: vec_new::<WsSlot>(), writes: vec_new::<WsWrite>(), own: vec_new::<WdField>(), drop_ids: vec_new::<String>(),
+    steer: vec_new::<WdField>(), turn: vec_new::<WdField>(), early: vec_new::<WdField>(), failed: vec_new::<WdField>(),
+    retry: false, refused: string_new(), claim: claim, restored: vec_new::<WsRestored>(), behind: vec_new::<i64>(),
+    children: vec_new::<WdEdit>(), records: vec_new::<WdEdit>(), ack: wd_empty() };
+}
+
+fn ws_original(i: i64) -> WsSlot ! alloc {
+  return WsSlot { source: i, seq: -1, step: -1, fields: vec_new::<WdField>(), delivery: false, ids: vec_new::<String>() };
+}
+
+fn ws_push_slot(inout queue: Vec<WsSlot>, take slot: WsSlot) -> () ! alloc
+  ensures len(old(queue)) < MAX_LEN ==> len(queue) == len(old(queue))+1
+  ensures len(old(queue)) == MAX_LEN ==> len(queue) == MAX_LEN
+{
+  if len(queue) < MAX_LEN { queue = vec_push::<WsSlot>(move queue,move slot); }
+}
+
+fn ws_queue(input: WsInput) -> Vec<WsSlot> ! alloc
+  ensures len(result) == len(input.queue)
+{
+  let mut queue: Vec<WsSlot> = vec_new::<WsSlot>();
+  for i in 0..len(input.queue) invariant len(queue) == i {
+    let q: ref WsQueued = vec_get::<WsQueued>(input.queue,i);
+    ws_push_slot(inout queue,WsSlot { source: i, seq: q.seq, step: -1, fields: vec_new::<WdField>(), delivery: q.delivery, ids: wr_copy_strings(q.ids) });
+  }
+  return move queue;
+}
+
+// Negative sequence denotes an entry never restored by this chain.
+fn ws_before(prior: i64, seq: i64) -> bool
+  ensures result ==> prior >= 0 && prior < seq
+  ensures prior >= 0 && prior < seq ==> result
+{ return prior >= 0 && prior < seq; }
+
+fn ws_prune(inout slot: WsSlot, ids: HashSet<String>) -> bool ! alloc
+  ensures result == (!slot.delivery || len(slot.ids) > 0)
+{
+  if !slot.delivery { return true; }
+  let mut left: Vec<String> = vec_new::<String>();
+  for i in 0..len(slot.ids) {
+    let id: ref str = vec_get::<String>(slot.ids,i);
+    if !set_contains::<String>(ids,id) { wr_push(inout left,string_from(id)); }
+  }
+  slot.ids = move left;
+  return len(slot.ids) > 0;
+}
+
+fn ws_back(step: WsStep, index: i64, created: str) -> WsSlot ! alloc
+  requires index >= 0
+  ensures result.step == index && result.source == -1 && result.seq == step.seq && result.delivery == step.delivery
+{
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let at: String = wq_quote(created);
+  if step.delivery {
+    let id: String = wq_quote(step.fresh);
+    wd_put(inout fields,"id",id);
+    wd_put(inout fields,"text","\"\"");
+  }
+  wd_put(inout fields,"createdAt",at);
+  wd_put(inout fields,"state","\"pending\"");
+  return WsSlot { source: -1, seq: step.seq, step: index, fields: move fields, delivery: step.delivery, ids: wr_copy_strings(step.ids) };
+}
+
+// Move a sorted run of returning user steps past earlier restorations once.
+// A sequence reversal (retained agy entries) or a delivery that can remove
+// earlier slots starts a fresh scan of the surviving queue.
+struct WsCursor { pending: Vec<WsSlot>, offset: i64, last: i64 }
+
+fn ws_move_prefix(inout cursor: WsCursor, seq: i64, inout queue: Vec<WsSlot>) -> () ! alloc {
+  let offset: i64 = cursor.offset;
+  if offset < 0 || offset >= len(cursor.pending) { return; }
+  for i in offset..len(cursor.pending) {
+    if i >= len(cursor.pending) { break; }
+    if seq >= 0 && !ws_before(vec_get::<WsSlot>(cursor.pending,i).seq,seq) { break; }
+    let slot: WsSlot = replace(inout cursor.pending[i],ws_original(-1));
+    ws_push_slot(inout queue,move slot);
+    cursor.offset = i+1;
+  }
+}
+
+fn ws_without(take queue: Vec<WsSlot>, ids: HashSet<String>) -> Vec<WsSlot> ! alloc {
+  let mut prior: Vec<WsSlot> = move queue;
+  let mut kept: Vec<WsSlot> = vec_new::<WsSlot>();
+  for i in 0..len(prior) {
+    if i >= len(prior) { break; }
+    let mut slot: WsSlot = replace(inout prior[i],ws_original(-1));
+    if ws_prune(inout slot,ids) { ws_push_slot(inout kept,move slot); }
+  }
+  return move kept;
+}
+
+fn ws_restore(step: WsStep, index: i64, now: str, refuse: bool, inout cursor: WsCursor, inout out: WsChanges) -> () ! alloc
+  requires index >= 0
+  ensures out.retry == old(out.retry) && out.after == old(out.after)
+  ensures len(out.drop_ids) == len(old(out.drop_ids))
+  ensures step.matches && old(out.claim) > 0 ==> out.claim == old(out.claim)-1
+  ensures !step.matches || old(out.claim) <= 0 ==> out.claim == old(out.claim)
+{
+  if step.delivery || step.seq <= cursor.last {
+    ws_move_prefix(inout cursor,-1,inout out.queue);
+    let prior: Vec<WsSlot> = replace(inout out.queue,vec_new::<WsSlot>());
+    if step.delivery {
+      let mut ids: HashSet<String> = set_new::<String>();
+      for j in 0..len(step.ids) { wd_add_set(inout ids,vec_get::<String>(step.ids,j)); }
+      cursor.pending = ws_without(move prior,ids);
+    }
+    else { cursor.pending = move prior; }
+    cursor.offset = 0;
+  }
+  ws_move_prefix(inout cursor,step.seq,inout out.queue);
+  cursor.last = step.seq;
+  let created: ref str = if len(step.created) > 0 { step.created } else { now };
+  ws_push_slot(inout out.queue,ws_back(step,index,created));
+  let id: ref str = if step.delivery { step.fresh } else { step.id };
+  if refuse { out.refused = string_from(id); }
+  if step.matches && out.claim > 0 { out.claim = out.claim-1; }
+  if len(out.restored) < MAX_LEN {
+    out.restored = vec_push::<WsRestored>(move out.restored,WsRestored { id: string_from(id), seq: step.seq });
+  }
+}
+
+fn ws_release_step(agy: bool, cancelled: bool, delivered: bool, sending: bool) -> i64
+  ensures (result == 0) == (agy && !(cancelled && !delivered))
+  ensures (result == 2) == ((cancelled && !delivered) || (!agy && sending))
+  ensures (result == 1) == (!agy && !sending && !(cancelled && !delivered))
+  ensures 0 <= result && result <= 2
+{
+  if cancelled && !delivered { return 2; }
+  if agy { return 0; }
+  if sending { return 2; }
+  return 1;
+}
+
+fn ws_return(input: WsInput, release: bool, inout out: WsChanges) -> () ! alloc
+  ensures out.changed == (len(out.drop_ids) > 0)
+  ensures out.retry == old(out.retry) && out.after == old(out.after)
+{
+  let mut cursor: WsCursor = WsCursor { pending: ws_queue(input), offset: 0, last: -1 };
+  for i in 0..len(input.steps)
+    invariant out.retry == old(out.retry) && out.after == old(out.after)
+  {
+    let step: ref WsStep = vec_get::<WsStep>(input.steps,i);
+    let mut action: i64 = 2;
+    if release {
+      action = ws_release_step(step.agy,step.cancelled,string_eq(step.status,"delivered"),string_eq(step.status,"sending"));
+    } else if i > 0 {
+      if input.unsent || (!step.item && !step.delivery) { continue; }
+      wr_int(inout out.behind,i-1);
+    }
+    if action == 0 { continue; }
+    wr_push(inout out.drop_ids,string_from(step.id));
+    if action == 2 { ws_restore(step,i,input.now,!release && input.unsent && i == 0,inout cursor,inout out); }
+  }
+  ws_move_prefix(inout cursor,-1,inout out.queue);
+  out.replace_queue = len(out.restored) > 0;
+  out.changed = len(out.drop_ids) > 0;
+}
+
+// The cap and correction/apply classification come from the shared run record.
+fn ws_attempt(row: WsAttempt, turn: str, at: str, state: str, limit: i64) -> String ! alloc {
+  let mut attempt: String = string_from("{\"via\":\"steer\"");
+  let id: String = wq_quote(turn);
+  let time: String = wq_quote(at);
+  let value: String = wq_quote(state);
+  wd_pair(inout attempt,"turnId",id);
+  wd_pair(inout attempt,"at",time);
+  wd_pair(inout attempt,"state",value);
+  if len(row.extra) > 0 {
+    let extra: String = wq_quote(row.extra);
+    wd_pair(inout attempt,"extra",extra);
+  }
+  let mut list: Vec<String> = vec_new::<String>();
+  let keep: i64 = maximum(1,minimum(limit,MAX_LEN));
+  let first: i64 = maximum(0,len(row.prior)+1-keep);
+  for i in first..len(row.prior) {
+    wr_push(inout list,string_from(vec_get::<String>(row.prior,i)));
+  }
+  wr_push(inout list,sn_add(move attempt,"}"));
+  let body: String = wd_list(list,len(list),false);
+  return sn_add(sn_add(string_from("{\"attempts\":"),body),"}");
+}
+
+// Only these places of the changes are passed, so the records cannot alter the verdicts.
+fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acked: WdChanges,
+  inout children: Vec<WdEdit>, inout queue: Vec<WsSlot>, inout replace_queue: bool) -> () ! alloc
+  requires string_eq(state,"accepted") || string_eq(state,"refused") || string_eq(state,"unknown")
+{
+  let mut corrections: Vec<String> = vec_new::<String>();
+  for i in 0..len(input.attempts) {
+    let fact: ref WsAttempt = vec_get::<WsAttempt>(input.attempts,i);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    let delivery: String = ws_attempt(fact,input.turn,input.at,state,input.limit);
+    wd_put(inout fields,"delivery",delivery);
+    if len(input.ack) > 0 {
+      let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
+      if fact.index >= 0 && fact.index < len(ack.rows) {
+        let row: ref WdRow = vec_get::<WdRow>(ack.rows,fact.index);
+        let mut patch: WdPatch = wd_patch(fact.index);
+        patch.fields = move fields;
+        if fact.pending {
+          let id: String = wq_quote(input.turn);
+          if row.delivered { wd_put(inout patch.fields,"correctionDeliveredTurnId",id); }
+          else {
+            wd_put(inout patch.fields,"deliveredTurnId",id);
+            wd_ack_row(row,true,inout patch,inout corrections);
+          }
+        }
+        if len(acked.patches) < MAX_LEN {
+          acked.patches = vec_push::<WdPatch>(move acked.patches,move patch);
+        }
+      }
+    } else { wd_edit(inout records,fact.index,fields); }
+  }
+  if len(input.ack) == 0 { return; }
+  let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
+  let mut received: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.ids) { wd_add_set(inout received,vec_get::<String>(input.ids,i)); }
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(ack.children) {
+    let child: ref WdChild = vec_get::<WdChild>(ack.children,i);
+    if !set_contains::<String>(received,child.id) || set_contains::<String>(seen,child.id) { continue; }
+    wd_add_set(inout seen,child.id);
+    if !child.delivered {
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      let id: String = wq_quote(input.turn);
+      let at: String = wq_quote(input.at);
+      wd_put(inout fields,"deliveredTurnId",id);
+      wd_put(inout fields,"deliveredAt",at);
+      wd_edit(inout children,i,fields);
+    }
+  }
+  queue = ws_without(ws_queue(input),received);
+  replace_queue = true;
+  if len(corrections) > 0 {
+    let mut index: WdIndex = wd_delivery_index(ack,-1,0,acked.patches,received,input.position,input.index);
+    wd_queue_corrections(ack,corrections,inout index,inout acked);
+  }
+}
+
+fn ws_process(event: bool, found: bool, delivered: bool, sending: bool, accepted: bool) -> bool
+  ensures result == (found && ((event && !delivered) || (!event && (sending || accepted))))
+{
+  if event { return found && !delivered; }
+  return found && (sending || accepted);
+}
+
+fn ws_clear(event: bool, delivery: bool, quiet: bool, parent: bool, clears: bool) -> bool
+  ensures result == (!delivery && ((event && clears) || (!event && !quiet && (parent || clears))))
+{
+  if event { return !delivery && clears; }
+  return !delivery && !quiet && (parent || clears);
+}
+
+fn ws_change(input: WsInput) -> WsChanges ! alloc
+  ensures result.retry ==> string_eq(input.kind,"reply") && string_eq(input.outcome,"rejected") && !input.unsent
+  ensures result.after ==> result.retry || input.unsent
+  ensures result.after ==> string_eq(input.kind,"reply") && string_eq(input.outcome,"rejected") && !input.active
+{
+  let mut out: WsChanges = ws_empty(input.claim);
+  if len(input.batch) > 0 {
+    ws_batch(input,vec_get::<WsBatch>(input.batch,0),inout out);
+    return move out;
+  }
+  if string_eq(input.kind,"release") {
+    ws_return(input,true,inout out);
+    return move out;
+  }
+  let event: bool = string_eq(input.kind,"event");
+  if !event && !string_eq(input.kind,"reply") { return move out; }
+  let sending: bool = string_eq(input.status,"sending");
+  let accepted: bool = string_eq(input.outcome,"accepted");
+  if !ws_process(event,input.index >= 0,string_eq(input.status,"delivered"),sending,accepted) { return move out; }
+  out.changed = true;
+  out.notify = !event || input.delivery;
+  if event || accepted {
+    if event {
+      wd_put(inout out.steer,"status","\"delivered\"");
+      if len(input.cut) > 0 { wd_put(inout out.steer,"cut",input.cut); }
+      if input.delivery { ws_records(input,"accepted",inout out.records,inout out.ack,inout out.children,inout out.queue,inout out.replace_queue); }
+    } else {
+      if sending { wd_put(inout out.steer,"status","\"accepted\""); }
+      if input.current && len(input.adopt) > 0 { wd_put(inout out.early,"sentFrom",input.adopt); }
+    }
+    if ws_clear(event,input.delivery,input.quiet,input.parent,input.clears) { wd_put(inout out.turn,"noParentReport",""); }
+    if (event || sending) && len(input.restart) > 0 { wd_put(inout out.turn,"restartAsk",input.restart); }
+  } else {
+    wd_put(inout out.failed,"status","\"unknown\"");
+    let rejected: bool = string_eq(input.outcome,"rejected");
+    if rejected {
+      ws_return(input,false,inout out);
+      out.retry = !input.unsent;
+      out.after = !input.active;
+    } else { wd_put(inout out.steer,"status","\"unknown\""); }
+    if len(input.at) > 0 && input.delivery && !(rejected && input.unsent) {
+      if rejected { ws_records(input,"refused",inout out.records,inout out.ack,inout out.children,inout out.queue,inout out.replace_queue); }
+      else { ws_records(input,"unknown",inout out.records,inout out.ack,inout out.children,inout out.queue,inout out.replace_queue); }
+    }
+  }
+  return move out;
+}

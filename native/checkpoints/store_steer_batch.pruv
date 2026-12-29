@@ -1,0 +1,228 @@
+// A plan contains only positions, ids and boundaries between user messages.
+// Missing account and model are distinct from empty JSON strings.
+pub struct WsTarget { engine: String, model: String, account: String }
+pub struct WsItem {
+  id: String, state: String, continuation: bool, refused: bool, target: WsTarget,
+  text: bool, nonblank: bool, files: bool, ids: Vec<String>
+}
+pub struct WsBatch {
+  manual: bool, wanted: String, available: bool, blocked: bool, files: bool,
+  run: WsTarget, items: Vec<WsItem>, via: String, sender: String, cut: bool
+}
+pub struct WsGroup { before: i64, ids: Vec<String> }
+pub struct WsPlan { refusal: i64, selected: Vec<i64>, keys: Vec<String>, groups: Vec<WsGroup> }
+pub struct WsMessage { group: i64, id: String, included: Vec<String>, sources: String }
+pub struct WsWrite { item: i64, message: i64, record: String }
+
+pub fn ws_same_target(run: WsTarget, pick: WsTarget) -> bool
+  ensures result ==> string_eq(run.engine,pick.engine) && string_eq(run.model,pick.model) && string_eq(run.account,pick.account)
+  ensures string_eq(run.engine,pick.engine) && string_eq(run.model,pick.model) && string_eq(run.account,pick.account) ==> result
+{
+  return string_eq(run.engine,pick.engine) && string_eq(run.model,pick.model) && string_eq(run.account,pick.account);
+}
+
+fn ws_matches(run: WsTarget, item: WsItem) -> bool
+  ensures result == (len(item.target.engine) == 0 || ws_same_target(run,item.target))
+{ return len(item.target.engine) == 0 || ws_same_target(run,item.target); }
+
+pub fn ws_steerable(item: WsItem, run: WsTarget, files: bool) -> bool
+  ensures result ==> string_eq(item.state,"pending") && !item.continuation && (len(item.target.engine) == 0 || ws_same_target(run,item.target)) && ((item.files && files) || (!item.files && (item.nonblank || len(item.ids) > 0)))
+  ensures string_eq(item.state,"pending") && !item.continuation && (len(item.target.engine) == 0 || ws_same_target(run,item.target)) && ((item.files && files) || (!item.files && (item.nonblank || len(item.ids) > 0))) ==> result
+{
+  if !string_eq(item.state,"pending") || item.continuation || !ws_matches(run,item) { return false; }
+  if item.files { return files; }
+  return item.nonblank || len(item.ids) > 0;
+}
+
+fn ws_refusal(found: bool, continuation: bool, waiting: bool, ready: bool, attach: bool, matches: bool) -> i64
+  ensures 0 <= result && result <= 6
+  ensures (result == 1) == !found
+  ensures (result == 2) == (found && continuation)
+  ensures (result == 3) == (found && !continuation && waiting)
+  ensures (result == 4) == (found && !continuation && !waiting && !ready)
+  ensures (result == 5) == (found && !continuation && !waiting && ready && !attach)
+  ensures (result == 6) == (found && !continuation && !waiting && ready && attach && !matches)
+  ensures (result == 0) == (found && !continuation && !waiting && ready && attach && matches)
+{
+  if !found { return 1; }
+  if continuation { return 2; }
+  if waiting { return 3; }
+  if !ready { return 4; }
+  if !attach { return 5; }
+  if !matches { return 6; }
+  return 0;
+}
+
+fn ws_flush(inout groups: Vec<WsGroup>, before: i64, inout ids: Vec<String>) -> () ! alloc {
+  if len(ids) > 0 && len(groups) < MAX_LEN {
+    let values: Vec<String> = replace(inout ids,vec_new::<String>());
+    groups = vec_push::<WsGroup>(move groups,WsGroup { before: before, ids: move values });
+  }
+}
+
+pub fn ws_plan(batch: WsBatch) -> WsPlan ! alloc
+  ensures 0 <= result.refusal && result.refusal <= 6
+  ensures result.refusal != 0 ==> batch.manual && len(result.selected) == 0
+  ensures batch.manual ==> len(result.selected) <= 1
+  ensures len(result.selected) == len(result.keys)
+  ensures forall k in 0..len(result.selected): 0 <= result.selected[k] && result.selected[k] < len(batch.items)
+  ensures forall k in 1..len(result.selected): result.selected[k-1] < result.selected[k]
+  ensures !batch.manual ==> (forall k in 0..len(result.selected): !batch.items[result.selected[k]].refused && !batch.items[result.selected[k]].continuation && string_eq(batch.items[result.selected[k]].state,"pending"))
+{
+  let mut selected: Vec<i64> = vec_new::<i64>();
+  let mut keys: Vec<String> = vec_new::<String>();
+  let mut groups: Vec<WsGroup> = vec_new::<WsGroup>();
+  let mut ids: Vec<String> = vec_new::<String>();
+  let mut refusal: i64 = if batch.manual { ws_refusal(false,false,false,false,false,false) } else { 0 };
+  for i in 0..len(batch.items)
+    invariant len(selected) <= i && len(selected) == len(keys)
+    invariant (batch.manual && refusal == 1 && len(selected) == 0) || (!batch.manual && refusal == 0)
+    invariant forall k in 0..len(selected): 0 <= selected[k] && selected[k] < i
+    invariant forall k in 1..len(selected): selected[k-1] < selected[k]
+    invariant !batch.manual ==> (forall k in 0..len(selected): !batch.items[selected[k]].refused && !batch.items[selected[k]].continuation && string_eq(batch.items[selected[k]].state,"pending"))
+  {
+    let item: ref WsItem = vec_get::<WsItem>(batch.items,i);
+    if batch.manual {
+      if !string_eq(item.id,batch.wanted) { continue; }
+      refusal = ws_refusal(true,item.continuation,string_eq(item.state,"waiting"),
+        batch.available && (item.nonblank || item.files),!item.files || batch.files,ws_matches(batch.run,item));
+      if refusal != 0 || batch.blocked { break; }
+    } else if batch.blocked || !batch.available || item.refused || !ws_steerable(item,batch.run,batch.files) { continue; }
+    selected = vec_push::<i64>(move selected,i);
+    keys = vec_push::<String>(move keys,string_from(item.id));
+    for j in 0..len(item.ids) { wr_push(inout ids,string_from(vec_get::<String>(item.ids,j))); }
+    if item.text || item.files { ws_flush(inout groups,i,inout ids); }
+    if batch.manual { break; }
+  }
+  ws_flush(inout groups,len(batch.items),inout ids);
+  return WsPlan { refusal: refusal, selected: move selected, keys: move keys, groups: move groups };
+}
+
+fn ws_equal(a: Vec<String>, b: Vec<String>) -> bool
+  ensures result ==> len(a) == len(b) && (forall i in 0..len(a): string_eq(a[i],b[i]))
+  ensures len(a) == len(b) && (forall i in 0..len(a): string_eq(a[i],b[i])) ==> result
+{
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) invariant forall j in 0..i: string_eq(a[j],b[j]) {
+    if !string_eq(vec_get::<String>(a,i),vec_get::<String>(b,i)) { return false; }
+  }
+  return true;
+}
+
+// Composition may omit stale results and split groups. It cannot introduce an
+// id or cross a user step. Recheck selection including the original positions.
+fn ws_agrees(plan: WsPlan, expected: WsPlan, messages: Vec<WsMessage>) -> bool ! alloc {
+  if len(plan.selected) != len(expected.selected) || !ws_equal(plan.keys,expected.keys) || len(plan.groups) != len(expected.groups) { return false; }
+  for i in 0..len(plan.selected) {
+    if vec_get::<i64>(plan.selected,i) != vec_get::<i64>(expected.selected,i) { return false; }
+  }
+  let mut at: i64 = 0;
+  for i in 0..len(plan.groups) invariant 0 <= at && at <= len(messages) {
+    let a: ref WsGroup = vec_get::<WsGroup>(plan.groups,i);
+    let b: ref WsGroup = vec_get::<WsGroup>(expected.groups,i);
+    if a.before != b.before || !ws_equal(a.ids,b.ids) { return false; }
+    let mut seen: HashSet<String> = set_new::<String>();
+    for j in at..len(messages) invariant 0 <= at && at <= len(messages) {
+      let m: ref WsMessage = vec_get::<WsMessage>(messages,j);
+      if m.group != i { break; }
+      if len(m.included) == 0 { return false; }
+      for k in 0..len(m.included) {
+        let id: ref str = vec_get::<String>(m.included,k);
+        if !wr_one_of(a.ids,id) || set_contains::<String>(seen,id) { return false; }
+        wd_add_set(inout seen,id);
+      }
+      at = j+1;
+    }
+  }
+  return at == len(messages);
+}
+
+fn ws_message(m: WsMessage, now: str, cut: bool) -> String ! alloc {
+  let mut record: String = string_from("{");
+  let id: String = wq_quote(m.id);
+  let at: String = wq_quote(now);
+  let ids: String = wd_list(m.included,len(m.included),true);
+  let source: String = sn_add(sn_add(string_from("{\"result\":"),m.sources),"}");
+  wd_pair(inout record,"id",id);
+  wd_pair(inout record,"text","\"\"");
+  wd_pair(inout record,"createdAt",at);
+  wd_pair(inout record,"status","\"sending\"");
+  wd_pair(inout record,"delivery",ids);
+  if cut { wd_pair(inout record,"deliveryCut","true"); }
+  else { wd_pair(inout record,"deliveryCut","false"); }
+  wd_pair(inout record,"requestSource",source);
+  return sn_add(move record,"}");
+}
+
+fn ws_append(inout writes: Vec<WsWrite>, item: i64, message: i64, take record: String) -> () ! alloc {
+  if len(writes) < MAX_LEN {
+    writes = vec_push::<WsWrite>(move writes,WsWrite { item: item, message: message, record: move record });
+  }
+}
+
+// Move the picked entries from the queue into steering steps. The caller decides whether the change counts.
+fn ws_take(input: WsInput, batch: WsBatch, plan: WsPlan, inout own: Vec<WdField>, inout queue: Vec<WsSlot>, inout writes: Vec<WsWrite>) -> () ! alloc
+  requires len(input.users) == len(batch.items)
+{
+  let mut taken: HashSet<String> = set_new::<String>();
+  for i in 0..len(plan.keys) { wd_add_set(inout taken,vec_get::<String>(plan.keys,i)); }
+  let sender: ref str = wq_sender(batch.sender,batch.manual && string_eq(batch.via,"ai"));
+  wd_put(inout own,"delivery","");
+  if batch.manual {
+    wd_put(inout own,"heldReason","");
+    wd_put(inout own,"heldReasonI18n","");
+    wd_put(inout own,"heldFor","");
+    wd_put(inout own,"state","\"pending\"");
+    if len(sender) > 0 { wd_put(inout own,"sentFrom",sender); }
+  }
+  let mut group: i64 = 0;
+  let mut message: i64 = 0;
+  let mut selected: i64 = 0;
+  for i in 0..len(batch.items)+1
+    invariant 0 <= group && group <= len(plan.groups) && 0 <= message && message <= len(input.messages)
+    invariant 0 <= selected && selected <= len(plan.selected)
+  {
+    if group < len(plan.groups) && vec_get::<WsGroup>(plan.groups,group).before == i {
+      for j in message..len(input.messages) invariant 0 <= message && message <= len(input.messages) {
+        let m: ref WsMessage = vec_get::<WsMessage>(input.messages,j);
+        if m.group != group { break; }
+        let record: String = ws_message(m,input.now,batch.cut);
+        ws_append(inout writes,-1,j,move record);
+        message = j+1;
+      }
+      group = group+1;
+    }
+    if i >= len(batch.items) { break; }
+    let item: ref WsItem = vec_get::<WsItem>(batch.items,i);
+    if !set_contains::<String>(taken,item.id) { ws_push_slot(inout queue,ws_original(i)); }
+    if selected < len(plan.selected) && vec_get::<i64>(plan.selected,selected) == i {
+      selected = selected+1;
+      if item.text || item.files {
+        let user: ref str = vec_get::<String>(input.users,i);
+        if len(sender) > 0 {
+          ws_append(inout writes,i,-1,wq_set(user,"sentFrom",sender));
+        } else { ws_append(inout writes,i,-1,string_from(user)); }
+      }
+    }
+  }
+}
+
+fn ws_batch(input: WsInput, batch: WsBatch, inout out: WsChanges) -> () ! alloc
+  requires !out.changed && len(out.writes) == 0
+  ensures out.retry == old(out.retry) && out.after == old(out.after)
+  ensures out.refusal != 0 ==> !out.changed && len(out.writes) == 0
+  ensures !out.changed ==> len(out.writes) == 0
+{
+  let plan: WsPlan = ws_plan(batch);
+  out.refusal = plan.refusal;
+  if plan.refusal != 0 || len(plan.selected) == 0 { return; }
+  if len(input.expected) > 0 {
+    if !ws_agrees(plan,vec_get::<WsPlan>(input.expected,0),input.messages) { return; }
+  } else if len(plan.groups) > 0 || len(input.messages) > 0 { return; }
+  if len(input.users) != len(batch.items) { return; }
+  ws_take(input,batch,plan,inout out.own,inout out.queue,inout out.writes);
+  out.changed = true;
+  out.replace_queue = true;
+  out.notify = true;
+  out.updated = string_from(input.now);
+}

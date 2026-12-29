@@ -107,7 +107,7 @@ fn wf_single(continuation: bool, folder: bool, execution: bool, topic: bool, loc
   ensures continuation || folder || execution || topic || (local && scheduled) ==> result
 { return continuation || folder || execution || topic || (local && scheduled); }
 
-fn wf_sender(a: WfSender, b: WfSender) -> bool
+pub fn wf_sender(a: WfSender, b: WfSender) -> bool
   ensures result ==> string_eq(a.via,b.via)
   ensures result && string_eq(a.via,"remote") ==> string_eq(a.device,b.device) && a.ai == b.ai && string_eq(a.title,b.title)
   ensures result && string_eq(a.via,"ai") ==> string_eq(a.session,b.session) && string_eq(a.turn,b.turn) && string_eq(a.chain,b.chain) && a.position == b.position

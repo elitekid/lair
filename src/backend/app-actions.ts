@@ -34,6 +34,7 @@ import { alignOffset, clipChars, compactRewind, fitListRows, fitSlice, largestFi
 import { message } from './requests/common';
 import { wireReason } from './wire-reason';
 import { fillEditOmitted, joinCardLines, scheduleLinkDetails, scheduleSaveDetails, scheduleSaveProblem, taskImportDetails, PRECHECK_COMMAND_MAX, type CardParts } from './schedules';
+import { sameSentFrom } from './sent-from';
 
 export { actionTargetNames } from './app-action-names';
 
@@ -341,18 +342,6 @@ export function readSentFrom(value: unknown): SentFrom | undefined {
       chainId: value.chainId, chainCount: count, root };
   }
   return readRoot(value);
-}
-
-/** Two unknown origins match. A single unknown prevents merging or injecting messages. */
-export function sameSentFrom(a: SentFrom | undefined, b: SentFrom | undefined): boolean {
-  if (!a || !b) return !a && !b;
-  if (a.via !== b.via) return false;
-  // On the same device, keep human messages and AI messages from different chat titles separate so queue merging cannot misattribute senders.
-  if (a.via === 'remote' && b.via === 'remote') return a.deviceId === b.deviceId && Boolean(a.ai) === Boolean(b.ai) && a.ai?.sessionTitle === b.ai?.sessionTitle;
-  if (a.via === 'ai' && b.via === 'ai') return a.sessionId === b.sessionId && a.turnId === b.turnId && a.chainId === b.chainId && a.chainCount === b.chainCount;
-  // Separate scheduled runs from local user messages so injected text cannot route screen commands to the foreground window instead of the user's window.
-  if (a.via === 'local' && b.via === 'local') return (a.scheduled === true) === (b.scheduled === true);
-  return true;
 }
 
 /** Requests started solely by delegated or child results without user text or attachments have no user screen for commands. */

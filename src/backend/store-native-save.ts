@@ -1,3 +1,4 @@
+import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
 import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
 import { applyQueueFlow } from './queue-state';
@@ -367,6 +368,49 @@ export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, comma
   }
   if (!published && changes!.changed) applyQueueFlow(session, changes!);
   return { changed: changes!.changed, batch: changes!.batch.map(index => queue[index]) };
+}
+
+/** Keep the original rows for detail expansion. The caller supplies publication
+ * only for changes that must survive a failed save and precede ingest callbacks. */
+export function steerFlow(db: SessionDb, ctx: SaveState, session: Session, input: SteerInput, mode: SteerSave,
+  publish?: (changes: SteerChanges) => void): { changes: SteerChanges; error?: unknown } {
+  const native = steerNative();
+  const save = mode !== 'none' && !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
+  const single = mode === 'single';
+  const rows = new SaveRows();
+  let changes: SteerChanges | undefined;
+  let published = false;
+  const apply = () => {
+    if (!published && changes?.changed && publish) {
+      published = true;
+      publish(changes);
+    }
+  };
+  try {
+    if (save) {
+      for (const step of input.steps) step.body = JSON.stringify(step.original);
+      if (!single || input.delivery) {
+        input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
+      }
+      if (single) {
+        refuseArchived(ctx, session.id);
+        rows.targets.add(session.id);
+        turnInput(rows, session, SINGLE, input.position);
+        if (input.delivery) planHead(rows, session);
+      } else writeSession(db, ctx, session, false, undefined, rows);
+    }
+    commitSessions(db, ctx, rows, () => {
+      const result = native.swSteer(db, input, save, single, ...rows.sessionValues());
+      changes = result.changes;
+      if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) apply();
+      return result.saved;
+    });
+  } catch (error) {
+    changes ??= native.swSteer(db, input, false, single, ...new SaveRows().sessionValues()).changes;
+    apply();
+    return changes.changed ? { changes, error } : { changes };
+  }
+  return { changes: changes! };
 }
 
 /** Unlike queue edits, completed work remains live on a failed save. Retry with the

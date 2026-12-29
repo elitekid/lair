@@ -60,7 +60,7 @@ export function markBudgetEnded(item: Delegation): void {
 // ---- Delivery and corrections ----
 
 /** Delivery attempts retained per delegation. Drop oldest first on overflow. */
-const DELIVERY_ATTEMPTS_KEPT = 20;
+export const DELIVERY_ATTEMPTS_KEPT = 20;
 
 /** Append an attempt to deliver a delegation result to the main model in a new history array. deliveredTurnId remains authoritative. */
 export function recordDeliveryAttempt(item: Delegation, attempt: DeliveryAttempt): void {
@@ -459,6 +459,10 @@ function applyDelegationFields(target: object, fields: SettlementFields, origina
 }
 
 type SettlementEdits = { index: number; fields: SettlementFields }[];
+
+export function applySteerAttempts(session: Holder, edits: SettlementEdits): void {
+  for (const edit of edits) applyDelegationFields(session.delegations![edit.index], edit.fields);
+}
 
 /** Preserve the registered object, runs array, individual runs and their time objects. */
 export function applySettlementRows(session: Holder, changes: {

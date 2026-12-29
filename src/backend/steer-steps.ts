@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/contracts';
-import { sameSentFrom } from './app-actions';
+import { sameSentFrom } from './sent-from';
 import { clearsOnSteer } from './delivery-queue';
-import { insertItemAt, removeDeliveries } from './queue-state';
+import { applySteerQueue, publishQueueClone } from './queue-state';
+import { applySteerFields, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
+import { order } from './store-settlement';
+import { cancelAskForSteer } from './restart-tool';
+import { applySteerAttempts } from './delegation-state';
+import { attemptExtra, deliveryPending } from './run-record';
+import type { SteerOutcome } from './engine-contract';
 
 /** One engine steering step. User steps carry the queue item they came from so a refusal puts the same item back. Delivery steps and app notices omit it. */
 export interface SteerStep { session: Session; turn: Turn; id: string; text: string; delivery?: string[]; item?: QueuedRequest; seq: number }
@@ -28,12 +34,6 @@ export function takeRetry(chain: SteerChain | undefined): boolean {
 export function reopenChain(chain: SteerChain | undefined): void {
   chain?.refused.clear();
   if (chain) delete chain.retry;
-}
-
-/** Let the turn report to the parent chat once it accepts text that asks for it. Delegation and child results leave the setting alone. */
-export function clearQuiet(session: Session, turn: Turn, step: SteerStep): void {
-  if (step.delivery || step.item?.noParentReport) return;
-  if (step.item?.parentReport || clearsOnSteer(session, step.item?.sentFrom)) delete turn.noParentReport;
 }
 
 /** The steering record shown on the turn for a user step. */
@@ -75,44 +75,123 @@ export function claimOrigin(chain: SteerChain, turn: Turn, from: SentFrom | unde
   else chain.claim = { from: structuredClone(from), live: 1 };
 }
 
-/** On rejection or rollback decrement matching claims and release at zero. */
-export function releaseClaim(chain: SteerChain, step: SteerStep): void {
-  const claim = chain.claim;
-  if (!claim || !step.item?.sentFrom || !sameSentFrom(claim.from, step.item.sentFrom)) return;
-  if (--claim.live <= 0) delete chain.claim;
+/** Only project the result of shared restart policy. No live ask is touched. */
+export function restartFact(turn: Turn, steer: Steer): string {
+  if (!turn.restartAsk) return '';
+  const probe = { restartAsk: { ...turn.restartAsk } } as Turn;
+  cancelAskForSteer(probe, steer);
+  return probe.restartAsk?.state !== turn.restartAsk.state ? JSON.stringify(probe.restartAsk) : '';
 }
 
-/** Restore steering near the queue front in original send order, after earlier restorations for this turn and before later steps. Return the queue item ID. */
-export function restoreSteer(next: Session, chain: SteerChain, step: SteerStep, createdAt: string): string {
-  let item: QueuedRequest;
-  if (step.delivery) {
-    // Restore rejected delivery batches to pending. Remove matching IDs from held items created if the turn finished first.
-    removeDeliveries(next, new Set(step.delivery));
-    item = { id: randomUUID(), text: '', createdAt, state: 'pending', delivery: step.delivery };
-  } else item = { ...structuredClone(step.item ?? { id: step.id, text: step.text }), createdAt, state: 'pending' };
-  const queue = next.queue ?? [];
-  let index = 0;
-  while (index < queue.length && (chain.restored.get(queue[index]!.id) ?? Infinity) < step.seq) index++;
-  chain.restored.set(item.id, step.seq);
-  insertItemAt(next, index, item);
-  return item.id;
-}
-
-/** Take the unsent steps off the chain. App notices stay on it, because only messages and results have a place in the queue. */
-export function takeUnsent(chain: SteerChain): SteerStep[] {
-  const steps = chain.steps.filter(step => step.item || step.delivery);
-  chain.steps = chain.steps.filter(step => !step.item && !step.delivery);
-  return steps;
-}
-
-/** Put steps the engine has not taken back in the queue in their send order. Return the queue item IDs. */
-export function returnSteps(next: Session, turn: Turn, chain: SteerChain, steps: readonly SteerStep[]): string[] {
-  const back = steps.map(step => {
-    const createdAt = turn.steers?.find(item => item.id === step.id)?.createdAt ?? new Date().toISOString();
-    releaseClaim(chain, step);
-    return restoreSteer(next, chain, step, createdAt);
+export function attemptFacts(session: Session, input: SteerInput, applyOnly: ReadonlySet<string>): void {
+  if (!input.ids.length) return;
+  const ids = new Set(input.ids);
+  session.delegations?.forEach((item, index) => {
+    if (ids.has(item.id)) input.attempts.push({
+      index, extra: attemptExtra(item, applyOnly) ?? '', pending: deliveryPending(item),
+      prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),
+    });
   });
-  turn.steers = turn.steers?.filter(item => !steps.some(step => step.id === item.id));
-  if (!turn.steers?.length) delete turn.steers;
-  return back;
+}
+
+export function queueFacts(session: Session, chain?: SteerChain) {
+  return (session.queue ?? []).map(item => ({
+    seq: chain?.restored.get(item.id) ?? -1, delivery: !!item.delivery, ids: item.delivery ?? [],
+  }));
+}
+
+export function returnFacts(input: SteerInput, session: Session, turn: Turn, chain: SteerChain,
+  steps: SteerStep[], agy: SteerStep[] = []): void {
+  input.claim = chain.claim?.live ?? 0;
+  input.queue = queueFacts(session, chain);
+  const records = new Map<string, Steer>();
+  for (const steer of turn.steers ?? []) if (!records.has(steer.id)) records.set(steer.id, steer);
+  const project = (step: SteerStep, retained: boolean): StepFacts => {
+    const record = records.get(step.id);
+    const from = step.item?.sentFrom;
+    return {
+      id: step.id, seq: step.seq, item: !!step.item, order: order(step.item ?? {}),
+      original: step.delivery ? {} : step.item ?? { id: step.id, text: step.text }, body: '',
+      delivery: !!step.delivery, ids: step.delivery ?? [], fresh: step.delivery ? randomUUID() : '',
+      matches: !!(chain.claim && from && sameSentFrom(chain.claim.from, from)), agy: retained,
+      cancelled: !!record?.cancelled, status: record?.status ?? '', created: record?.createdAt ?? '',
+    };
+  };
+  input.steps = [...agy.map(step => project(step, true)), ...steps.map(step => project(step, false))];
+}
+
+export function publishRestored(chain: SteerChain, changes: SteerChanges): void {
+  for (const { id, seq } of changes.restored) chain.restored.set(id, seq);
+  if (chain.claim) {
+    if (changes.claim) chain.claim.live = changes.claim;
+    else delete chain.claim;
+  }
+}
+
+export function dropSteers(turn: Turn | undefined, ids: string[]): void {
+  if (!turn?.steers || !ids.length) return;
+  const removed = new Set(ids);
+  turn.steers = turn.steers.filter(item => !removed.has(item.id));
+  if (!turn.steers.length) delete turn.steers;
+}
+
+/** Keep the active chain in JS. The decision includes what to retain on a
+ * failed save, including the identity and ordering of the unsent steps. */
+export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, chain: SteerChain, step: SteerStep,
+  outcome: SteerOutcome | undefined, started: string | undefined, active: boolean, current: boolean,
+  applyOnly: ReadonlySet<string>, noteRefs: () => void, failed: (error: unknown) => void) {
+  const input = steerInput('reply', session, turn, step.id);
+  const steer = turn.steers?.[input.index];
+  input.outcome = outcome?.kind ?? '';
+  if (!steer) return;
+  // A late acceptance can still supply references and an origin.
+  const mode = input.status === 'sending' || input.outcome === 'accepted' ? 'full' : 'none';
+  input.unsent = outcome?.kind === 'rejected' && outcome.sent === false;
+  input.active = active;
+  input.current = current;
+  input.claim = chain.claim?.live ?? 0;
+  input.delivery = !!step.delivery;
+  input.ids = step.delivery ?? [];
+  input.at = started ?? '';
+  if (outcome?.kind === 'accepted') {
+    noteRefs();
+    const from = step.item?.sentFrom;
+    input.adopt = adoptableOrigin(turn, chain.claim, from) ? JSON.stringify(from) : '';
+    input.quiet = !!step.item?.noParentReport;
+    input.parent = !!step.item?.parentReport;
+    input.clears = clearsOnSteer(session, from);
+    input.restart = restartFact(turn, steer);
+    // noteRefs may have appended activity after the old final property.
+    input.turnOrder = steerTurnOrder(turn);
+  } else if (mode === 'full') {
+    attemptFacts(session, input, applyOnly);
+    if (outcome) returnFacts(input, session, turn, chain, [step, ...chain.steps]);
+  }
+  let behind: SteerStep[] = [];
+  const { changes, error } = commit(session, input, mode, result => {
+    applySteerFields(turn, result.early);
+    applySteerAttempts(session, result.records);
+    if (result.retry) chain.retry = true;
+    if (result.refused) chain.refused.add(result.refused);
+    if (result.behind.length) {
+      const indices = new Set(result.behind);
+      behind = result.behind.map(index => chain.steps[index]);
+      chain.steps = chain.steps.filter((_, index) => !indices.has(index));
+    }
+    publishRestored(chain, result);
+  });
+  if (error !== undefined) {
+    failed(error);
+    chain.steps.unshift(...behind);
+    applySteerFields(steer, changes.failed);
+    return { notify: !!changes.failed.length, after: false };
+  }
+  if (!changes.changed) return;
+  applySteerFields(turn, changes.turn);
+  turn.steers = structuredClone(turn.steers);
+  applySteerFields(turn.steers![input.index], changes.steer);
+  dropSteers(turn, changes.dropIds);
+  if (changes.replaceQueue) applySteerQueue(session, changes.queue, input.steps);
+  publishQueueClone(session, session);
+  return { notify: changes.notify, after: changes.after };
 }

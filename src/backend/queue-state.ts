@@ -22,6 +22,19 @@ export function replaceOrDeleteQueue(session: Holder, queue: QueuedRequest[]): v
   if (queue.length) session.queue = queue; else delete session.queue;
 }
 
+/** A source refers to the current queue, a step to the retained chain.
+ * Reuse untouched entries and preserve undefined properties of restored items. */
+export function applySteerQueue(session: Holder, slots: {
+  source: number; step: number; fields: { name: string; value: string }[]; delivery: boolean; ids: string[];
+}[], steps: { original: Partial<QueuedRequest> }[] = []): void {
+  const queue = slots.map(slot => {
+    const item = slot.source >= 0 ? session.queue![slot.source] : { ...steps[slot.step].original } as QueuedRequest;
+    for (const field of slot.fields) Reflect.set(item, field.name, JSON.parse(field.value));
+    return slot.delivery ? { ...item, delivery: slot.ids } : item;
+  });
+  replaceOrDeleteQueue(session, queue);
+}
+
 /** Publish only a committed queue delta. Retain live objects for every unchanged entry. */
 export function applyQueueResult(session: Session, result: {
   from: number[]; items: string[]; pendingAttachments: string; childResults: string;
@@ -83,13 +96,6 @@ export function prependItems(session: Holder, items: QueuedRequest[]): void {
   session.queue = [...items, ...(session.queue ?? [])];
 }
 
-/** Insert into the current array at index, creating it if absent. */
-export function insertItemAt(session: Holder, index: number, item: QueuedRequest): void {
-  const queue = session.queue ?? [];
-  queue.splice(index, 0, item);
-  session.queue = queue;
-}
-
 /** Overwrite one position of the current array. */
 export function setItemAt(session: Holder, index: number, item: QueuedRequest): void {
   session.queue![index] = item;
@@ -109,17 +115,6 @@ export function removeEntries(session: Holder, entries: readonly QueuedRequest[]
 /** Remove items by ID. The queue becomes a new array, possibly empty. */
 export function removeIds(session: Holder, ids: ReadonlySet<string>): void {
   session.queue = (session.queue ?? []).filter(item => !ids.has(item.id));
-}
-
-/**
- * Take these delegation IDs out of delivery entries and remove entries left without any. Every surviving delivery entry is
- * a new object. The queue becomes a new array, possibly empty.
- */
-export function removeDeliveries(session: Holder, ids: ReadonlySet<string>): void {
-  session.queue = (session.queue ?? []).flatMap(item => {
-    const left = item.delivery?.filter(id => !ids.has(id));
-    return !item.delivery || left!.length ? [item.delivery ? { ...item, delivery: left } : item] : [];
-  });
 }
 
 /**

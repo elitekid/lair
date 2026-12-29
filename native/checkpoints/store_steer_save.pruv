@@ -1,0 +1,149 @@
+// Patch only the selected turn and changed head members. A retry receives the
+// same immutable input and the expanded, still unmodified, serialized rows.
+fn ws_turn(raw: str, input: WsInput, changes: WsChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let steers: Vec<String> = wq_elements(wd_view(raw,ranges,"steers"));
+  let mut body: String = string_from("[");
+  let mut count: i64 = 0;
+  for i in 0..len(steers) invariant 0 <= count && count <= i {
+    let entry: ref str = vec_get::<String>(steers,i);
+    if len(changes.drop_ids) > 0 {
+      let id: String = wq_id(entry,"id");
+      if wr_one_of(changes.drop_ids,id) { continue; }
+    }
+    if count > 0 { wr_add(inout body,","); }
+    if i == input.index && len(changes.steer) > 0 {
+      let value: String = wd_merge(entry,wd_ranges(entry),input.steer_order,changes.steer);
+      wr_add(inout body,value);
+    } else { wr_add(inout body,entry); }
+    count = count+1;
+  }
+  for i in 0..len(changes.writes) invariant 0 <= count && count <= len(steers)+i {
+    if count > 0 { wr_add(inout body,","); }
+    wr_add(inout body,vec_get::<WsWrite>(changes.writes,i).record);
+    count = count+1;
+  }
+  let mut list: String = wq_queue_value(move body,count);
+  if count == 0 && len(input.batch) > 0 { list = string_from("[]"); }
+  wd_put(inout fields,"steers",list);
+  wd_extend(inout fields,changes.early);
+  wd_extend(inout fields,changes.turn);
+  return wd_merge(raw,ranges,input.turn_order,fields);
+}
+
+fn ws_head(raw: str, input: WsInput, changes: WsChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if len(changes.updated) > 0 {
+    let at: String = wq_quote(changes.updated);
+    wd_put(inout fields,"updatedAt",at);
+  }
+  if changes.replace_queue {
+    let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+    let mut body: String = string_from("[");
+    for i in 0..len(changes.queue) {
+      let slot: ref WsSlot = vec_get::<WsSlot>(changes.queue,i);
+      if slot.source >= len(entries) { return string_new(); }
+      let mut restored: String = string_new();
+      if slot.source < 0 {
+        if slot.step < 0 || slot.step >= len(input.steps) { return string_new(); }
+        let step: ref WsStep = vec_get::<WsStep>(input.steps,slot.step);
+        restored = wd_merge(step.body,wd_ranges(step.body),step.order,slot.fields);
+      }
+      let source: ref str = if slot.source >= 0 { vec_get::<String>(entries,slot.source) } else { restored };
+      if i > 0 { wr_add(inout body,","); }
+      if slot.delivery {
+        let ids: String = wd_list(slot.ids,len(slot.ids),true);
+        let next: String = wq_set(source,"delivery",ids);
+        wr_add(inout body,next);
+      } else { wr_add(inout body,source); }
+    }
+    for i in 0..len(changes.ack.additions) {
+      if len(body) > 1 { wr_add(inout body,","); }
+      wr_add(inout body,vec_get::<String>(changes.ack.additions,i));
+    }
+    let queue: String = wq_queue_value(move body,len(changes.queue)+len(changes.ack.additions));
+    wd_put(inout fields,"queue",queue);
+  }
+  if len(changes.children) > 0 {
+    let mut children: Vec<String> = wq_elements(wd_view(raw,ranges,"childResults"));
+    for i in 0..len(changes.children) {
+      let edit: ref WdEdit = vec_get::<WdEdit>(changes.children,i);
+      if edit.index < 0 || edit.index >= len(children) || edit.index >= len(input.child_orders) { return string_new(); }
+      let child: ref str = vec_get::<String>(children,edit.index);
+      let order: ref WsOrder = vec_get::<WsOrder>(input.child_orders,edit.index);
+      let next: String = wd_merge(child,wd_ranges(child),order.keys,edit.fields);
+      let at: i64 = edit.index;
+      let old_child: String = replace(inout children[at],move next);
+    }
+    let list: String = wd_list(children,len(children),false);
+    wd_put(inout fields,"childResults",list);
+  }
+  // Removing the final queued result also removes the property. If ack then
+  // creates a correction, its new queue belongs at the end of the head.
+  let mut removed: Vec<String> = vec_new::<String>();
+  if changes.replace_queue && len(changes.queue) == 0 && len(changes.ack.additions) > 0 {
+    wr_push(inout removed,string_from("queue"));
+  }
+  return wd_merge_keys(raw,ranges,input.head_order,fields,removed);
+}
+
+fn ws_patch(input: WsInput, changes: WsChanges, inout heads: Vec<String>, inout cold: Vec<String>,
+  inout texts: Vec<String>, plan: Vec<i64>) -> bool ! alloc {
+  if len(heads) == 3 {
+    let next: String = ws_head(vec_get::<String>(heads,1),input,changes);
+    if len(next) == 0 { return false; }
+    let previous: String = replace(inout heads[1],move next);
+  } else if len(heads) != 0 || !string_eq(input.kind,"event") || input.delivery { return false; }
+  if len(input.ack) > 0 {
+    let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
+    if len(cold) != 4+2*len(ack.rows) { return false; }
+    wd_records(inout cold,ack,changes.ack);
+  }
+  for i in 0..len(changes.records) {
+    let edit: ref WdEdit = vec_get::<WdEdit>(changes.records,i);
+    if i >= len(input.attempts) || edit.index < 0 || edit.index >= len(cold) { return false; }
+    let slot: i64 = 5+2*edit.index;
+    if slot >= len(cold) { return false; }
+    let row: ref str = vec_get::<String>(cold,slot);
+    let fact: ref WsAttempt = vec_get::<WsAttempt>(input.attempts,i);
+    let next: String = wd_merge(row,wd_ranges(row),fact.order,edit.fields);
+    let previous: String = replace(inout cold[slot],move next);
+  }
+  if input.position < 0 { return string_eq(input.kind,"release"); }
+  let single: bool = len(plan) >= 5 && vec_get::<i64>(plan,1) == 1;
+  let at: i64 = if single { 0 } else { input.position };
+  if at >= len(texts) { return false; }
+  let raw: ref str = vec_get::<String>(texts,at);
+  let id: String = wq_id(raw,"id");
+  if !string_eq(id,input.turn) { return false; }
+  let next: String = ws_turn(raw,input,changes);
+  let previous: String = replace(inout texts[at],move next);
+  return true;
+}
+
+fn ws_persist(inout s: SessionDb, input: WsInput, changes: WsChanges, single: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
+  let mut heads: Vec<String> = move head;
+  let mut records: Vec<String> = move cold;
+  let mut turns: Vec<String> = move texts;
+  if !ws_patch(input,changes,inout heads,inout records,inout turns,plan) {
+    let mut refused: Sw_Result = sw_empty();
+    refused.code = 2; refused.value = 25; refused.message = sq_error_text(25);
+    return move refused;
+  }
+  if single { return sw_save_turn(inout s,heads,notice,records,compact,ids,turns,plan); }
+  return sw_write_session(inout s,heads,notice,records,compact,ids,turns,plan);
+}
+
+pub fn sw_steer(inout s: SessionDb, input: WsInput, save: bool, single: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WsResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save && result.changes.changed
+{
+  let changes: WsChanges = ws_change(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && changes.changed {
+    saved = ws_persist(inout s,input,changes,single,move head,notice,move cold,compact,ids,move texts,plan);
+  }
+  return WsResult { saved: move saved, changes: move changes };
+}

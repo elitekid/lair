@@ -393,6 +393,13 @@ fn wd_queue_corrections(input: WdInput, ids: Vec<String>, inout index: WdIndex, 
   }
 }
 
+fn wd_ack_row(row: WdRow, delivered: bool, inout p: WdPatch, inout corrections: Vec<String>) -> () ! alloc {
+  if wd_due_correction(false,false,delivered,row.corrected,row.correction_sent) {
+    if string_eq(row.status,"interrupted") { wd_put(inout p.fields,"restartNotice","true"); }
+    wr_push(inout corrections,string_from(row.id));
+  }
+}
+
 // Recovery only stages notices. An active channel may append a correction.
 // No command in this family starts a request or schedules a fresh execution.
 fn wd_recover(input: WdInput) -> WdChanges ! alloc
@@ -418,10 +425,7 @@ fn wd_recover(input: WdInput) -> WdChanges ! alloc
         if cleared { out.changed = true; }
       }
     } else if string_eq(input.kind,"ack") {
-      if wr_one_of(input.requested,row.id) && wd_due_correction(false,false,row.delivered,row.corrected,row.correction_sent) {
-        if string_eq(row.status,"interrupted") { wd_put(inout p.fields,"restartNotice","true"); }
-        wr_push(inout notices.corrections,string_from(row.id));
-      }
+      if wr_one_of(input.requested,row.id) { wd_ack_row(row,row.delivered,inout p,inout notices.corrections); }
     } else if i < len(input.observations) {
       let fact: ref WdObservation = vec_get::<WdObservation>(input.observations,i);
       if boot { wd_boot_row(input,row,fact,inout p,inout notices,inout out); }

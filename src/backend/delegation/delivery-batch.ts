@@ -1,18 +1,20 @@
-import { changeDelivery, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
-import { markDelivered, recordDeliveryAttempt } from '../delegation-state';
+import { applySettlement, changeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
+import { recordDeliveryAttempt } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
-import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
+import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { correctionHold, restoredHold } from '../delegation-restore';
-import { childResultOf, composeDelivery, type DeliveryDeps } from '../delivery-queue';
-import { dropEmptyQueue, dropUnsetQueue, publishQueueClone, removeDeliveries, replaceOrDeleteQueue } from '../queue-state';
+import { clearsOnSteer, composeDelivery, type DeliveryDeps } from '../delivery-queue';
+import { applySteerQueue, dropUnsetQueue, publishQueueClone } from '../queue-state';
 import { message } from '../requests/common';
-import { attemptExtra, deliveryPending, markChildDelivered } from '../run-record';
+import { attemptExtra } from '../run-record';
 import { queueHoldAfter } from '../run-end';
-import { releaseClaim, restoreSteer, steerOf, type SteerChain } from '../steer-steps';
-import { copySession } from '../turn-detail';
+import { attemptFacts, dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
+import { markSteerCut } from '../send-cancel';
+import { applySteerFields, pickedTarget, runningTarget, steerInput, steerItem, steerNative,
+  type SteerBatch, type SteerCommit, type SteerMessage, type SteerPlan } from '../store-steer';
 
 /** Service dependencies for steering queued items. Active identifies a running request. */
 export interface SteerBatchDeps<Active extends { controller: AbortController; canReadMore?: boolean }> {
@@ -29,86 +31,94 @@ export interface SteerBatchDeps<Active extends { controller: AbortController; ca
   delivery: DeliveryDeps;
   /** Raise the turn's budget to the size the user picked for the item. */
   raise: (turn: Turn, item: QueuedRequest, session: Session) => void;
-  save: (session: Session) => void;
+  commit: SteerCommit;
   reportError: (message: string) => void;
   changed: () => void;
   deliverSteer: (session: Session, turn: Turn, id: string, text: string, active: Active, delivery?: string[], item?: QueuedRequest) => void;
 }
 
-/** Whether the turn runs on this engine, model and account. */
+/** Both schedule joins and follow-up acceptance use the same native predicates as queue selection. */
 export function sameTarget(turn: Turn, pick: NonNullable<QueuedRequest['execution']>): boolean {
-  const run = turn.execution;
-  return pick.engine === run?.engine && pick.model === run.model && pick.account === run.account?.id;
+  return steerNative().wsSameTarget(runningTarget(turn), pickedTarget(pick));
 }
 
-/** Whether the running engine can take this item now. Held, waiting and AI follow-up items keep waiting, as do schedule runs with another engine, model or account. */
 export function steerable(item: QueuedRequest, turn: Turn, files: boolean): boolean {
-  if (item.state !== 'pending' || item.continuation) return false;
-  if (item.execution && !sameTarget(turn, item.execution)) return false;
-  return item.attachments?.length ? files : Boolean(item.text.trim() || item.delivery?.length);
+  return steerNative().wsSteerable(steerItem(item), runningTarget(turn), files);
 }
 
-/**
- * Hand queued items to the running engine in arrival order. Items it cannot take stay queued without stopping later ones. Adjacent results share one message,
- * split only at the delivery size limit. Write to the engine only after persisting the move from queue to steering history. only restricts the call to one item.
- */
-export function steerQueued<Active extends { controller: AbortController; canReadMore?: boolean }>(deps: SteerBatchDeps<Active>, live: Session, only?: QueuedRequest): void {
-  const session = deps.session(live.id);
-  if (!session?.queue?.length || deps.closing() || deps.storageError() || deps.preparing(session.id)) return;
-  const target = deps.steerTarget(session);
-  if (!target || target.active.controller.signal.aborted) return;
-  const { active, turn } = target;
-  const files = deps.steerFiles(turn);
-  const refused = deps.refused(active);
-  const items = only ? [only] : session.queue.filter(item => !refused?.has(item.id) && steerable(item, turn, files));
-  if (!items.length) return;
-  // Use tools captured at request start to decide truncation. Without tools, include full results.
-  const cutLong = active.canReadMore === true;
-  const now = new Date().toISOString();
-  const steps: Array<{ steer: Steer; text: string; item?: QueuedRequest }> = [];
-  const included = new Set<string>();
-  let results: string[] = [];
-  const flush = (): void => {
-    for (let ids = results; ids.length;) {
-      const composed = composeDelivery(deps.delivery, session, ids, { cutLong });
+type ManualSend = { id: string; sender?: SentFrom };
+
+function composeGroups(deps: DeliveryDeps, session: Session, groups: SteerPlan['groups'], cutLong: boolean) {
+  const messages: (SteerMessage & { text: string })[] = [];
+  groups.forEach((group, index) => {
+    for (let ids = group.ids; ids.length;) {
+      const composed = composeDelivery(deps, session, ids, { cutLong });
       if (!composed.included.length) break;
-      for (const id of composed.included) included.add(id);
-      steps.push({ steer: { id: randomUUID(), text: '', createdAt: now, status: 'sending', delivery: composed.included, deliveryCut: cutLong, requestSource: { result: composed.sources } }, text: composed.steerText });
+      messages.push({ group: index, id: randomUUID(), included: composed.included,
+        sources: JSON.stringify(composed.sources), text: composed.steerText });
       ids = composed.deferred;
     }
-    results = [];
-  };
-  for (const item of items) {
-    if (item.delivery) results.push(...item.delivery);
-    if (!item.text && !item.attachments?.length) continue;
-    flush();
-    const { delivery: _results, ...own } = item;
-    steps.push({ steer: steerOf(own, now), text: item.text, item: own });
-  }
-  flush();
-  const taken = new Set(items.map(item => item.id));
-  for (const item of items) deps.raise(turn, item, session);
-  // Copy only the queue and target request's steering list. Share other references because persistence leaves inputs unchanged.
-  // Results no longer awaiting delivery leave the queue with the item.
-  const queue = session.queue.filter(item => !taken.has(item.id));
-  const steers = [...(turn.steers ?? []), ...steps.map(step => step.steer)];
-  const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
-  replaceOrDeleteQueue(next, queue);
-  try { deps.save(next); }
-  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`); return; }
-  // Assign the same saved arrays to the active objects so completion writes preserve these changes.
-  replaceOrDeleteQueue(session, queue);
-  session.updatedAt = now;
-  if (steers.length) turn.steers = steers;
-  deps.changed();
-  for (const step of steps) deps.deliverSteer(session, turn, step.steer.id, step.text, active, step.steer.delivery, step.item);
+  });
+  return messages;
 }
 
-/**
- * Record steering delivery attempts in delegation history. at marks the start of the engine write.
- * Pass all instances of a conversation, including saved copies and retained objects, to record each attempt once per instance.
- * Include correction and apply distinctions in every state as for accepted attempts.
- */
+export function steerQueued<Active extends { controller: AbortController; canReadMore?: boolean }>(
+  deps: SteerBatchDeps<Active>, live: Session, only?: ManualSend): number {
+  const session = deps.session(live.id) ?? live;
+  const queue = session.queue ?? [];
+  if (!only && !queue.length) return 0;
+  const target = deps.steerTarget(session);
+  const turn = target?.turn;
+  const active = target?.active;
+  const snapshot = (current: typeof target): SteerBatch => {
+    const refused = active && deps.refused(active);
+    return {
+      manual: !!only, wanted: only?.id ?? '',
+      available: !!current && current.active === active && current.turn === turn && !deps.preparing(session.id),
+      blocked: deps.closing() || !!deps.storageError() || !!active?.controller.signal.aborted || deps.session(live.id) !== session,
+      files: !!turn && deps.steerFiles(turn), run: runningTarget(turn),
+      items: (session.queue ?? []).map(item => steerItem(item, refused)),
+      via: only?.sender?.via ?? '', sender: JSON.stringify(only?.sender) ?? '', cut: active?.canReadMore === true,
+    };
+  };
+  const batch = snapshot(target);
+  const input = steerInput('batch', session, turn);
+  // Judge first without save rows: composition, budgets and the save all depend on what gets picked.
+  const plan = steerNative().wsPlan(batch);
+  if (!plan.selected.length) return plan.refusal;
+  if (!turn || !active) return 0;
+  const messages = composeGroups(deps.delivery, session, plan.groups, batch.cut);
+  for (const index of plan.selected) deps.raise(turn, queue[index], session);
+  input.batch = [snapshot(deps.steerTarget(session))];
+  input.expected = [plan];
+  input.messages = messages;
+  const current = session.queue ?? [];
+  input.users = Array<string>(current.length).fill('');
+  for (const index of plan.selected) {
+    if (current[index]) input.users[index] = JSON.stringify(steerOf(current[index], input.now));
+  }
+  const { changes, error } = deps.commit(session, input, 'full');
+  if (error !== undefined) {
+    deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`);
+    return 0;
+  }
+  if (!changes.changed) return changes.refusal;
+  const prior = session.queue!;
+  applySteerQueue(session, changes.queue);
+  session.updatedAt = changes.updated;
+  const writes = changes.writes.map(write => {
+    const steer: Steer = JSON.parse(write.record);
+    const item = write.item >= 0 ? { ...prior[write.item] } : undefined;
+    if (item) applySteerFields(item, changes.own);
+    return { steer, item, text: item?.text ?? messages[write.message].text };
+  });
+  if (writes.length) turn.steers = [...(turn.steers ?? []), ...writes.map(write => write.steer)];
+  if (changes.notify) deps.changed();
+  for (const { steer, text, item } of writes) deps.deliverSteer(session, turn, steer.id, text, active, steer.delivery, item);
+  return 0;
+}
+
+/** Record attempts at finalization for writes still awaiting an engine answer. */
 export function recordSteerAttempts(sessions: readonly Session[], ids: readonly string[], turnId: string, at: string, state: DeliveryAttempt['state'], applyOnly?: ReadonlySet<string>): void {
   for (const session of sessions) for (const item of session.delegations ?? []) {
     if (!ids.includes(item.id)) continue;
@@ -117,39 +127,49 @@ export function recordSteerAttempts(sessions: readonly Session[], ids: readonly 
   }
 }
 
-/** Service dependencies for handling engine acceptance of delegation steering. */
 export interface SteeredDeps {
-  /** Check first acknowledgments for deferred corrections, after removing the accepted entries. */
-  acknowledge: (session: Session, ids: string[]) => boolean;
-  /** Delegation IDs resending only application outcomes. */
+  commit: SteerCommit;
   applyOnly: ReadonlySet<string>;
-  /** Engine write start time from the in-memory chain, or undefined if unknown. */
   startedAt: (sessionId: string, steerId: string) => string | undefined;
+  acknowledge: (session: Session) => SettlementInput;
+  reset: (ids: string[]) => void;
 }
 
-/**
- * On steered, mark child results delivered and record accepted attempts for every delegation, including duplicates for visibility.
- * Mark only undelivered delegations as delivered to this request and remove matching held entries. If an unknown outcome recovered during initial delivery
- * and only a correction marker exists, schedule one correction upon confirmation. Return true if queued for steering.
- */
-export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn: Turn, steer: { id: string; delivery: string[] }): boolean {
-  const at = deps.startedAt(session.id, steer.id) ?? new Date().toISOString();
-  const firstDeliveries: string[] = [];
-  for (const id of steer.delivery) { const child = childResultOf(session, id); if (child) markChildDelivered(child, turn.id, at); }
-  for (const item of session.delegations ?? []) {
-    if (!steer.delivery.includes(item.id)) continue;
-    const extra = attemptExtra(item, deps.applyOnly);
-    recordDeliveryAttempt(item, { via: 'steer', turnId: turn.id, at, state: 'accepted', ...(extra ? { extra } : {}) });
-    if (!deliveryPending(item)) continue;
-    const first = !item.deliveredTurnId;
-    markDelivered(item, turn.id);
-    if (first) firstDeliveries.push(item.id);
+/** The native ack consumes the same settlement facts as DeliveryBatches. Publish
+ * even on error so the request end sees every confirmed delivery. */
+export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn: Turn, id: string,
+  messageId: string | undefined, rewind: 'message' | 'turn' | undefined, full: boolean) {
+  const input = steerInput('event', session, turn, id);
+  const steer = turn.steers?.[input.index];
+  if (!steer) return;
+  // Avoid opening a deferred reply or projecting the head on a repeat event.
+  const mode = input.status === 'delivered' ? 'none' : full ? 'full' : 'single';
+  if (mode !== 'none') {
+    const marked = { ...steer };
+    markSteerCut(marked, turn, messageId, rewind);
+    if (marked.cut !== steer.cut) input.cut = JSON.stringify(marked.cut);
+    input.clears = clearsOnSteer(session, steer.sentFrom);
+    input.restart = restartFact(turn, steer);
+    if (input.delivery) {
+      input.at = deps.startedAt(session.id, id) ?? new Date().toISOString();
+      attemptFacts(session, input, deps.applyOnly);
+      input.queue = queueFacts(session);
+      input.childOrders = (session.childResults ?? []).map(child => ({ keys: order(child) }));
+      input.ack = [deps.acknowledge(session)];
+    }
   }
-  if (session.queue) {
-    removeDeliveries(session, new Set(steer.delivery));
-    dropEmptyQueue(session);
-  }
-  return firstDeliveries.length > 0 && deps.acknowledge(session, firstDeliveries);
+  const { changes, error } = deps.commit(session, input, mode, result => {
+    applySteerFields(steer, result.steer);
+    applySteerFields(turn, result.turn);
+    for (const edit of result.children) applySteerFields(session.childResults![edit.index], edit.fields);
+    if (result.replaceQueue) applySteerQueue(session, result.queue);
+    if (input.ack.length) {
+      applySettlement(session, result.ack, input.ack[0]);
+      deps.reset(result.ack.reset);
+    }
+  });
+  if (error !== undefined) throw error;
+  return { notify: changes.notify, corrected: changes.ack.steer.length > 0 };
 }
 
 /**
@@ -171,48 +191,38 @@ export function holdUnconfirmedSteers(session: Session, turn: Turn, startedAt: R
 /** Service dependencies for returning steering steps to the queue at request end. */
 export interface ReleaseSteerDeps {
   session: (id: string) => Session | undefined;
-  save: (session: Session) => void;
+  commit: SteerCommit;
   /** Report persistence failure as a write blockage. */
   storageFailed: (error: unknown) => void;
   reportError: (message: string) => void;
 }
 
-/**
- * At request end, synchronously requeue all unstarted writes on the current conversation before the next run.
- * Unsent results remain pending. Handle started writes against the current conversation when their responses arrive.
- */
+/** Release the retained agy entries and unstarted chain in their original order.
+ * A different live conversation needs its own save before request finalization. */
 export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Turn, chain: SteerChain | undefined): void {
   if (!chain) return;
-  // Also return steps accepted by agy but cancelled before model invocation.
-  const cancelled = new Set(turn.steers?.filter(item => item.cancelled && item.status !== 'delivered').map(item => item.id));
-  const steps = (chain.agySteps ?? []).filter(step => cancelled.has(step.id));
+  const agy = chain.agySteps ?? [];
   delete chain.agySteps;
-  steps.push(...chain.steps.splice(0));
-  if (!steps.length) return;
+  const steps = chain.steps;
+  if (!steps.length && !agy.length) return;
   const live = deps.session(session.id) ?? session;
-  const next = copySession(live);
-  const nextTurn = next.turns.find(item => item.id === turn.id);
-  for (const step of steps) {
-    const steer = turn.steers?.find(item => item.id === step.id);
-    if (!steer || (steer.status !== 'sending' && !cancelled.has(step.id))) continue;
-    if (nextTurn?.steers) nextTurn.steers = nextTurn.steers.filter(item => item.id !== step.id);
-    restoreSteer(next, chain, step, steer.createdAt);
-    releaseClaim(chain, step);
-  }
-  if (nextTurn?.steers && !nextTurn.steers.length) delete nextTurn.steers;
-  // Update both active and current objects because store.finish subsequently saves the same object.
-  for (const target of new Set([live, session])) {
-    const targetTurn = target.turns.find(item => item.id === turn.id);
-    if (targetTurn?.steers) {
-      targetTurn.steers = targetTurn.steers.filter(item => !steps.some(step => step.id === item.id));
-      if (!targetTurn.steers.length) delete targetTurn.steers;
+  const current = live.turns.find(entry => entry.id === turn.id);
+  const input = steerInput('release', live, current);
+  returnFacts(input, live, turn, chain, steps, agy);
+  const separate = live !== session && (steps.length > 0 || input.steps.some(step => step.cancelled));
+  const { error } = deps.commit(live, input, separate ? 'full' : 'none', changes => {
+    chain.steps.length = 0;
+    publishRestored(chain, changes);
+    if (changes.replaceQueue) applySteerQueue(live, changes.queue, input.steps);
+    for (const target of new Set([live, session])) {
+      dropSteers(target.turns.find(entry => entry.id === turn.id), changes.dropIds);
+      publishQueueClone(target, live);
+      dropUnsetQueue(target);
     }
-    publishQueueClone(target, next);
-    dropUnsetQueue(target);
-  }
-  if (live !== session) {
-    try { deps.save(live); }
-    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했습니다. ${message(error)}`); }
+  });
+  if (error !== undefined) {
+    deps.storageFailed(error);
+    deps.reportError(`되돌린 추가 지시를 저장하지 못했습니다. ${message(error)}`);
   }
 }
 
@@ -286,8 +296,8 @@ export class DeliveryBatches {
     return this.act(session, command, true);
   }
 
-  acknowledge(session: Session, ids: string[]): boolean {
-    return this.act(session, { kind: 'ack', ids, hold: correctionHold }, false).steer.length > 0;
+  acknowledge(session: Session): SettlementInput {
+    return settlementInput(session, { kind: 'ack', hold: correctionHold, steering: this.deps.steering(session) });
   }
 
   resetResumed(ids: string[]): void {

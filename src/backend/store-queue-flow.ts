@@ -3,6 +3,7 @@ import type { WireText } from '../shared/i18n/wire';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { order, turnRow } from './store-settlement';
 import { unreadFacts } from './turn-facts';
+import { senderRow } from './sent-from';
 import type { SaveResult } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 
@@ -14,16 +15,6 @@ export type QueueFlow =
 export interface FlowChanges {
   changed: boolean; keepOnError: boolean; from: number[]; edits: number[];
   fields: { name: string; value: string }[]; batch: number[];
-}
-
-function senderRow(sender: QueuedRequest['sentFrom']) {
-  const remote = sender?.via === 'remote' ? sender : undefined;
-  const ai = sender?.via === 'ai' ? sender : undefined;
-  return {
-    via: sender?.via ?? '', scheduled: sender?.via === 'local' && !!sender.scheduled,
-    device: remote?.deviceId ?? '', ai: !!remote?.ai, title: JSON.stringify(remote?.ai?.sessionTitle) ?? '',
-    session: ai?.sessionId ?? '', turn: ai?.turnId ?? '', chain: ai?.chainId ?? '', position: ai?.chainCount ?? 0,
-  };
 }
 
 // Keep the first row for each requested ID, as Array.find does. Supply both

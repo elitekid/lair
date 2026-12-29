@@ -85,6 +85,10 @@ fn wd_flying(input: WdInput) -> HashSet<String> ! alloc {
 }
 
 fn wd_flying_turns(turns: Vec<WdTurn>) -> HashSet<String> ! alloc {
+  return wd_other_flying(turns,-1,-1);
+}
+
+fn wd_other_flying(turns: Vec<WdTurn>, received_turn: i64, received_step: i64) -> HashSet<String> ! alloc {
   let mut flying: HashSet<String> = set_new::<String>();
   for i in 0..len(turns) {
     let turn: ref WdTurn = vec_get::<WdTurn>(turns,i);
@@ -93,7 +97,7 @@ fn wd_flying_turns(turns: Vec<WdTurn>) -> HashSet<String> ! alloc {
     }
     for j in 0..len(turn.steers) {
       let steer: ref WdSteer = vec_get::<WdSteer>(turn.steers,j);
-      if string_eq(steer.status,"delivered") {
+      if (i == received_turn && j == received_step) || string_eq(steer.status,"delivered") {
         continue;
       }
       for k in 0..len(steer.ids) { wd_add_set(inout flying,vec_get::<String>(steer.ids,k)); }
@@ -103,7 +107,14 @@ fn wd_flying_turns(turns: Vec<WdTurn>) -> HashSet<String> ! alloc {
 }
 
 fn wd_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPatch>) -> WdIndex ! alloc {
-  let mut index: WdIndex = WdIndex { queued: set_new::<String>(), flying: wd_flying(input), pending: set_new::<String>() };
+  let received: HashSet<String> = set_new::<String>();
+  return wd_delivery_index(input,target,status,patches,received,-1,-1);
+}
+
+// During acceptance the original snapshot still contains the acknowledged
+// step and its queue entries. Exclude exactly those from the correction index.
+fn wd_delivery_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPatch>, received: HashSet<String>, turn: i64, step: i64) -> WdIndex ! alloc {
+  let mut index: WdIndex = WdIndex { queued: set_new::<String>(), flying: wd_other_flying(input.turns,turn,step), pending: set_new::<String>() };
   let mut seen: HashSet<String> = set_new::<String>();
   for i in 0..len(input.children) {
     let child: ref WdChild = vec_get::<WdChild>(input.children,i);
@@ -111,7 +122,7 @@ fn wd_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPatch>) -> 
       continue;
     }
     wd_add_set(inout seen,child.id);
-    if !child.delivered && !child.dropped {
+    if !child.delivered && !child.dropped && !set_contains::<String>(received,child.id) {
       wd_add_set(inout index.pending,child.id);
     }
   }
@@ -128,7 +139,10 @@ fn wd_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPatch>) -> 
   }
   for i in 0..len(input.queue) {
     let entry: ref WdQueued = vec_get::<WdQueued>(input.queue,i);
-    for j in 0..len(entry.ids) { wd_add_set(inout index.queued,vec_get::<String>(entry.ids,j)); }
+    for j in 0..len(entry.ids) {
+      let id: ref str = vec_get::<String>(entry.ids,j);
+      if !set_contains::<String>(received,id) { wd_add_set(inout index.queued,id); }
+    }
   }
   return index;
 }

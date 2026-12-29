@@ -28,7 +28,7 @@ import { directArguments, directSameKey, retryDirectFields, retryTask, selection
 import { autoMain, firstToolTracker, openRun, runForLaunch } from './delegation/runs';
 import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
-import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
+import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -62,7 +62,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, clearQuiet, newSteerChain, reopenChain, returnSteps, steerOf, takeRetry, takeUnsent, type SteerChain, type SteerStep } from './steer-steps';
+import { claimOrigin, enqueueSteer, finishSteer, markSteerStart, newSteerChain, reopenChain, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -161,7 +161,7 @@ import { claudeSkillOverrides, codexSkillsOffArgs, setSkillsOff } from './skills
 import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_TEXT, ENDING_WIRE, sessionRunOf, type SessionRunBlock } from './session-run';
 import { askWithFreshNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk, settleRestartNotices } from './restart-blockers';
 import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
-import { cancelAskForSteer, nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
+import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, withoutSentContext, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
 import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
@@ -169,13 +169,13 @@ import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
 import { currentDelegation, DELIVERED_KEPT, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
-import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, markSteerCut, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
+import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
 import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, composeDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, composeDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -557,14 +557,18 @@ export class SessionService {
   /** Redeliver only the apply outcome for delegations whose candidate results were already delivered. The flag is in memory, so restart includes candidate results again. */
   private readonly applyOnlyDelivery = new Set<string>();
   private readonly deliveryDeps: DeliveryDeps = { ...this.languages, textTable: () => this.textTable, applyOnlyDelivery: this.applyOnlyDelivery };
-  private readonly steeredDeps: SteeredDeps = { acknowledge: (session, ids) => this.deliveryBatches.acknowledge(session, ids), applyOnly: this.applyOnlyDelivery,
+  private readonly commitSteer: SessionStore['steerFlow'] = (...args) => this.store.steerFlow(...args);
+  private readonly steeredDeps: SteeredDeps = {
+    commit: this.commitSteer, applyOnly: this.applyOnlyDelivery,
+    acknowledge: session => this.deliveryBatches.acknowledge(session),
+    reset: ids => this.deliveryBatches.resetResumed(ids),
     startedAt: (sessionId, steerId) => { const run = this.active.get(sessionId); return run ? this.steerChains.get(run)?.started.get(steerId) : undefined; } };
   private readonly aiTargetsDelegationDeps: AiTargetsDelegationDeps = { runs: () => this.delegationRuns, session: id => this.sessions.get(id), attemptLive };
   private readonly steerBatchDeps: SteerBatchDeps<ActiveRun> = { session: id => this.sessions.get(id), closing: () => this.closing, storageError: () => this.storage.error, preparing: id => this.preparing.has(id),
-    steerTarget: session => this.steerTarget(session), delivery: this.deliveryDeps, save: session => this.store.save(session), reportError: text => this.reportError(text), changed: () => this.changed(),
+    steerTarget: session => this.steerTarget(session), delivery: this.deliveryDeps, commit: this.commitSteer, reportError: text => this.reportError(text), changed: () => this.changed(),
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
-  private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
+  private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), commit: this.commitSteer, storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
   private readonly deliveryBatches = new DeliveryBatches({
     session: id => this.sessions.get(id), closing: () => this.closing,
     commit: (session, input) => this.store.settleDelegation(session, input),
@@ -2809,7 +2813,7 @@ export class SessionService {
     if (takeRetry(active && this.steerChains.get(active))) this.drain(session);
   }
 
-  private steerQueued(live: Session, only?: QueuedRequest): void { steerQueued(this.steerBatchDeps, live, only); }
+  private steerQueued(live: Session): void { steerQueued(this.steerBatchDeps, live); }
 
   /** The engine of a running request started taking input. Queue results waiting for a batch, then hand over everything queued so far. */
   private steerOpened(live: Session): void {
@@ -5840,24 +5844,16 @@ export class SessionService {
   /** Insert one queued item into the current run regardless of position. */
   private queueSend(session: Session, request: QueueSendRequest, sentFrom?: SentFrom): Snapshot {
     const item = session.queue?.find(entry => entry.id === request.itemId);
-    if (!item) throw new WireError(wire('wireRequests.service.queueItemMissing'), '대기 항목을 찾을 수 없어. 이미 실행을 시작했을 수 있어.');
-    this.refuseDiscardedRequest(session.id, item.id);
-    // AI-provided next instructions require standalone requests. Inserting mid-run would lose continuation.
-    if (item.continuation) throw new WireError(wire('wireRequests.service.queueContinuationNoSteer'), 'AI가 남긴 다음 지시는 지금 끼워 보낼 수 없어. 다음 차례로 보내거나 지워 줘.');
-    // Send-now cannot wake waiting items. Match rejection text to the wait type via waitingSendRefusal, including child concurrency limits.
-    if (item.state === 'waiting') throw waitingSendRefusal(item.waitingFor);
-    const target = this.steerTarget(session);
-    if (!target || this.preparing.has(session.id) || (!item.text.trim() && !item.attachments?.length)) {
-      throw new WireError(wire('wireRequests.service.queueSteerNotNow'), '지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.');
+    if (item) this.refuseDiscardedRequest(session.id, item.id);
+    const refusal = steerQueued(this.steerBatchDeps, session, { id: request.itemId, sender: sentFrom });
+    switch (refusal) {
+      case 1: throw new WireError(wire('wireRequests.service.queueItemMissing'), '대기 항목을 찾을 수 없어. 이미 실행을 시작했을 수 있어.');
+      case 2: throw new WireError(wire('wireRequests.service.queueContinuationNoSteer'), 'AI가 남긴 다음 지시는 지금 끼워 보낼 수 없어. 다음 차례로 보내거나 지워 줘.');
+      case 3: throw waitingSendRefusal(item!.waitingFor);
+      case 4:
+      case 6: throw new WireError(wire('wireRequests.service.queueSteerNotNow'), '지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.');
+      case 5: throw new WireError(wire('wireRequests.service.queueSteerNoAttach'), '이 엔진은 돌고 있는 요청에 첨부를 받지 못해. 다음 차례로 기다릴게.');
     }
-    if (item.attachments?.length && !this.steerFiles(target.turn)) {
-      throw new WireError(wire('wireRequests.service.queueSteerNoAttach'), '이 엔진은 돌고 있는 요청에 첨부를 받지 못해. 다음 차례로 기다릴게.');
-    }
-    // An AI pressing send-now becomes the sender. UI and remote sends preserve the item's origin.
-    const { heldReason: _text, heldReasonI18n: _i18n, heldFor: _for, ...rest } = item;
-    const picked: QueuedRequest = { ...rest, state: 'pending', ...(sentFrom?.via === 'ai' ? { sentFrom: structuredClone(sentFrom) } : {}) };
-    if (!steerable(picked, target.turn, true)) throw new WireError(wire('wireRequests.service.queueSteerNotNow'), '지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.');
-    this.steerQueued(session, picked);
     return this.snapshot(session.id);
   }
 
@@ -5905,52 +5901,17 @@ export class SessionService {
     const turn = session?.turns.find(item => item.id === originTurn.id);
     if (!session || !turn) return;
     if (outcome?.kind === 'accepted' && attachments?.length) void noteSteerImages(turn, turn.execution?.engine ?? 'codex', attachments, this.copyHome(origin.id)).then(noted => { if (noted) this.changed(session.id); });
-    const steer = turn.steers?.find(item => item.id === id);
-    if (!steer) return;
-    // Only engine-accepted human text supplies an originless turn's origin. Save just the origin if already delivered. Leave unset on rejection or silence.
-    const adopt = outcome?.kind === 'accepted' && this.active.get(session.id) === active && turn.id === active.turnId && adoptableOrigin(turn, chain.claim, item?.sentFrom);
-    const sending = steer.status === 'sending';
-    let behind: SteerStep[] = [];
-    // Codex can report the text as read before it answers this call. What acceptance changes on the turn still applies then.
-    if (!sending && outcome?.kind !== 'accepted') return;
-    if (outcome?.kind === 'accepted') noteChatRefs(turn, refs);
-    const next = this.store.copyForSave(session);
-    const nextTurn = next.turns.find(item => item.id === turn.id)!;
-    if (outcome?.kind === 'accepted') clearQuiet(session, nextTurn, step);
-    if (adopt) nextTurn.sentFrom = structuredClone(item!.sentFrom!);
-    // Preserve delivered state if the event arrived first. Include only the origin change in the same save below.
-    if (sending && outcome?.kind === 'accepted') {
-      const accepted = nextTurn.steers!.find(item => item.id === id)!;
-      accepted.status = 'accepted';
-      // Cancel pending restart if user text was accepted after invocation.
-      cancelAskForSteer(nextTurn, accepted);
-    } else if (sending && outcome?.kind === 'rejected') {
-      // A refusal by the engine itself may pass, so try again at its next event. Later steps wait with it, or they would overtake it.
-      // The connection refuses only what this run can never take.
-      if (outcome.sent !== false) { chain.retry = true; behind = takeUnsent(chain); }
-      const [back] = returnSteps(next, nextTurn, chain, [step, ...behind]);
-      if (outcome.sent === false) chain.refused.add(back!);
-    } else if (sending) nextTurn.steers!.find(item => item.id === id)!.status = 'unknown';
-    // For delegation writes record explicit rejection as refused and silence or exceptions as unknown. Skip unsent connector refusals (sent false). The steered event records accepted.
-    if (sending && started && delivery && outcome?.kind !== 'accepted' && !(outcome?.kind === 'rejected' && outcome.sent === false)) recordSteerAttempts([next, session], delivery, turn.id, started, outcome ? 'refused' : 'unknown', this.applyOnlyDelivery);
-    // Engine acceptance of human text stands even if saving fails. Update the active turn first so final save or retry includes it.
-    if (adopt) turn.sentFrom = structuredClone(item!.sentFrom!);
-    try { this.store.save(next); }
-    catch (error) {
-      this.storage.set(error);
-      this.reportError(`추가 지시의 전달 결과를 저장하지 못했습니다. ${message(error)}`);
-      chain.steps.unshift(...behind);
-      if (outcome?.kind === 'rejected' || !outcome) { steer.status = 'unknown'; this.changed(); }
-      return;
+    const result = finishSteer(this.commitSteer, session, turn, chain, step, outcome, started,
+      this.active.has(session.id), this.active.get(session.id) === active && turn.id === active.turnId,
+      this.applyOnlyDelivery, () => noteChatRefs(turn, refs), error => {
+        this.storage.set(error);
+        this.reportError(`추가 지시의 전달 결과를 저장하지 못했습니다. ${message(error)}`);
+      });
+    if (result?.notify) this.changed();
+    if (result?.after) {
+      const last = session.turns.at(-1);
+      if (last) this.afterRun(session, last);
     }
-    turn.steers = structuredClone(nextTurn.steers);
-    if (!turn.steers) delete turn.steers;
-    if (nextTurn.restartAsk) turn.restartAsk = structuredClone(nextTurn.restartAsk);
-    if (!nextTurn.noParentReport) delete turn.noParentReport;
-    publishQueueClone(session, next);
-    this.changed();
-    // For late rejection after finalization, run the queue on successful completion of the last request and hold otherwise.
-    if (outcome?.kind === 'rejected' && !this.active.has(session.id)) { const last = session.turns.at(-1); if (last) this.afterRun(session, last); }
   }
 
   /**
@@ -9576,19 +9537,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         this.saveRunTurn(session, turn); this.changedGlobal(session.id);
       }
     } else if (event.kind === 'steered') {
-      // The engine confirmed insertion of a follow-up into the conversation.
-      const steer = turn.steers?.find(item => item.id === event.id);
-      if (steer && steer.status !== 'delivered') {
-        steer.status = 'delivered';
-        markSteerCut(steer, turn, event.messageId, turn.execution && this.engines[turn.execution.engine]?.capabilities.rewind);
-        if (!steer.delivery && clearsOnSteer(session, steer.sentFrom)) delete turn.noParentReport;
-        cancelAskForSteer(turn, steer);
-        // On delegation batch insertion record the attempt, mark delivery to this request, remove matching held queue items, and schedule corrections (delivery-batch.ts acceptSteeredDelivery).
-        const corrected = steer.delivery ? acceptSteeredDelivery(this.steeredDeps, session, turn, { id: steer.id, delivery: steer.delivery }) : false;
-        this.saveRunTurn(session, turn, Boolean(steer.delivery));
-        if (steer.delivery) this.changed();
-        if (corrected) this.steerQueued(session);
-      }
+      const result = acceptSteeredDelivery(this.steeredDeps, session, turn, event.id, event.messageId,
+        turn.execution && this.engines[turn.execution.engine]?.capabilities.rewind, !!this.storage.error);
+      if (result?.notify) this.changed();
+      if (result?.corrected) this.steerQueued(session);
     } else if (event.kind === 'steer-cancelled') {
       if (markSteerCancelled(turn, event.id)) this.saveRunTurn(session, turn);
     } else if (event.kind === 'files') {
