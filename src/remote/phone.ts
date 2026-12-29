@@ -7,7 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve as resolvePath, sep } from 'node:path';
 import * as v from 'valibot';
-import { ANSWER_DETAILS } from '../shared/requests/answer-detail';
 import {
   MEMORY_PASTE_APPS, type MigrateCheckupView, type MigrateFirstWorkRequest, type MigrateFirstWorkResult, type MigrateHistoryRequest, type MigrateHistoryView,
   type MigrateMcpImportRequest, type MigrateMcpImportResult, type MigrateMcpScanRequest, type MigrateMcpScanView, type MigrateMemoryApplyRequest, type MigrateMemoryApplyResult,
@@ -25,7 +24,7 @@ import type { BoardAppAction } from '../shared/requests/board-actions';
 import type { RemoteBrowserCapture, RemoteBrowserRequest } from '../shared/preview-bridge';
 import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
 import type { BoardFileVariant } from '../shared/board-video';
-import { ACTIONS, EVENTS, BOARD_FILE_VARIANTS_PHONE, BOARD_UPLOAD_SOURCES_PHONE, type UploadCommitBoardResponse, ANSWER_DETAILS_PHONE, ANSWER_LANGUAGE_PHONE, DELEGATION_PRESET_PHONE, MEMORY_PASTE_APPS_PHONE, CONTRACT_ACCEPTS, BASE_FEATURES, TAG_NAME_MAX, TAG_PRESET_COLORS, RelocateBlockCodes, PROJECT_FILTER_ACTIVITIES_PHONE, PROJECT_FILTER_STATES_PHONE, Settings as PhoneSettings, SettingsProposalItemView, SettingsProposalView, SettingsTopicsView as SettingsTopicsPhoneView, type ActionName, type Feature, type PolicyScope, type PushPrefs } from './phone-contract';
+import { ACTIONS, EVENTS, BOARD_FILE_VARIANTS_PHONE, BOARD_UPLOAD_SOURCES_PHONE, type UploadCommitBoardResponse, ANSWER_LANGUAGE_PHONE, DELEGATION_PRESET_PHONE, MEMORY_PASTE_APPS_PHONE, CONTRACT_ACCEPTS, BASE_FEATURES, TAG_NAME_MAX, TAG_PRESET_COLORS, RelocateBlockCodes, PROJECT_FILTER_ACTIVITIES_PHONE, PROJECT_FILTER_STATES_PHONE, Settings as PhoneSettings, SettingsProposalItemView, SettingsProposalView, SettingsTopicsView as SettingsTopicsPhoneView, type ActionName, type Feature, type PolicyScope, type PushPrefs } from './phone-contract';
 import type { ReleaseNotesView } from '../shared/requests/release-notes';
 import type { PaneSetRecord, PaneSetResult, PaneSetsSaveRequest } from '../shared/requests/pane-sets';
 import type { TrashView } from '../shared/requests/trash';
@@ -264,7 +263,6 @@ export const PHONE_FEATURES = [...BASE_FEATURES, 'files', 'upload', 'media', 'ca
 const NOTE_CONFLICT_PREFIX = 'LAIR_NOTE_CONFLICT:';
 const tagColorsSame: [typeof TAG_PRESET_COLORS, typeof CONVERSATION_COLORS] = [CONVERSATION_COLORS, TAG_PRESET_COLORS]; void tagColorsSame;
 const tagNameMaxSame: [typeof TAG_NAME_MAX, typeof CONVERSATION_TAG_NAME_MAX] = [CONVERSATION_TAG_NAME_MAX, TAG_NAME_MAX]; void tagNameMaxSame;
-const answerDetailsSame: [typeof ANSWER_DETAILS_PHONE, typeof ANSWER_DETAILS] = [ANSWER_DETAILS, ANSWER_DETAILS_PHONE]; void answerDetailsSame;
 // For migration, tsc checks paste app lists, action arguments against PC requests and PC result compatibility with phone shapes.
 // Check results from PC to phone only because openEnum accepts additional values. Catch unsupported PC additions here.
 const memoryPasteAppsSame: [typeof MEMORY_PASTE_APPS_PHONE, typeof MEMORY_PASTE_APPS] = [MEMORY_PASTE_APPS, MEMORY_PASTE_APPS_PHONE]; void memoryPasteAppsSame;
@@ -1938,6 +1936,7 @@ export function createPhone(host: PhoneHost) {
     'settings.setAutoCompact': async ctx => none(request(ctx, 'set-auto-compact', { percent: ctx.args.percent })),
     // PC request validation handles shared settings and refusals.
     'settings.setAnswerDetail': async ctx => none(request(ctx, 'set-answer-detail', { value: ctx.args.value })),
+    'settings.setTokenUsage': async ctx => none(request(ctx, 'set-view-options', { tokenUsage: ctx.args.enabled })),
     'settings.setAppActions': async ctx => none(request(ctx, 'set-app-actions', { enabled: ctx.args.enabled })),
     'settings.setSubSessionRunning': async ctx => none(request(ctx, 'set-sub-session-running', { limit: ctx.args.limit })),
     'settings.setOutputFolder': async ctx => none(request(ctx, 'set-output-folder', { enabled: ctx.args.enabled })),

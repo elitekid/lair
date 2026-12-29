@@ -1688,7 +1688,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 화면의 대화 색을 제목 줄(header)이나 배경(background)에 표시합니다. 배경색 강도는 mild, medium, strong 중에서 고릅니다.',
   },
   'request.set-view-options': {
-    doc: '문서 변경 표시와 빈 칸이 없을 때 대화를 여는 방식을 바꾼다.',
+    doc: '문서 변경 표시, 답 아래 토큰 사용량 표시(tokenUsage), 빈 칸이 없을 때 대화를 여는 방식을 바꾼다.',
   },
   'request.settings-apply-from': {
     doc: '다른 컴퓨터의 설정 값을 이 컴퓨터에 맞춘다.',

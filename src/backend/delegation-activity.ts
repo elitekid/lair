@@ -1,6 +1,5 @@
 // Aggregate worker tool calls for live progress (count and latest title) and retain details and a summary on completion.
 // Use only callbacks for running status and UI notifications, without a service object. Each event takes constant time. Copy the full list just once at the end.
-import type { Delegation } from '../shared/contracts';
 import { DELEGATION_ACTIVITY_MAX, DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX, WORKER_ACTIVITY_KINDS, WORKER_ACTIVITY_STATES,
   type DelegationActivity, type DelegationActivitySummary, type DelegationProgress, type WorkerActivityKind, type WorkerActivityState } from '../shared/delegation-types';
 
@@ -33,13 +32,6 @@ interface Run {
   kinds: Record<WorkerActivityKind, number>;
   states: Record<WorkerActivityState, number>;
   capped: boolean;
-}
-
-/** Save activity details and summary even on failure, timeout or stop without result text. Add nothing if there was no activity. */
-export function attachActivity(item: Delegation, taken: { activity: DelegationActivity[]; summary: DelegationActivitySummary }): void {
-  if (taken.summary.total <= 0) return;
-  item.activitySummary = taken.summary;
-  if (taken.activity.length) item.activity = taken.activity;
 }
 
 export interface DelegationActivityTracker {

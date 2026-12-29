@@ -31,6 +31,16 @@ const GRAB_KEY = 'lair-next.screen.grab';
 const readGrab = (): boolean => {
   try { return localStorage.getItem(GRAB_KEY) !== '0'; } catch { return true; }
 };
+/** Set when this device could not decode video above 1080p from this host. Choosing original quality clears it. */
+const LIMIT_KEY = 'lair-next.screen.decodeLimit';
+const readLimit = (): boolean => {
+  try { return localStorage.getItem(LIMIT_KEY) === '1'; } catch { return false; }
+};
+const writeLimit = (value: boolean): void => {
+  try { if (value) localStorage.setItem(LIMIT_KEY, '1'); else localStorage.removeItem(LIMIT_KEY); } catch { /* Fail and fall back again next time. */ }
+};
+/** Larger than any 1080p quality or lock screen video (up to 1920×1200). */
+const overLimit = (size: { width: number; height: number }): boolean => size.width > 1920 || size.height > 1200;
 const qualityLabel = (value: ScreenQuality): string => value === 'original' ? t('workPanels.screen.quality.original') : value;
 
 let root: HTMLElement | null = null;
@@ -50,6 +60,13 @@ let decoder: VideoDecoder | null = null;
 let configKey = '';
 let waitingKey = true;
 let keyRequested = false;
+let limited = false;
+/** A 1080p limit was sent. Block keyframe requests until the smaller configuration arrives, or the host resends the large video. */
+let awaitingSmaller = false;
+/** Configured video size, whether that size ever drew, and when it last failed after drawing. */
+let configSize = { width: 0, height: 0 };
+let configDrew = false;
+let largeFailedAt = 0;
 /** Block coordinate input after screen changes until drawing a new keyframe. */
 let pointerHold = false;
 /** Timestamp of the unblocking keyframe. Select only video matching the current monitor and layout. Reselect on generation changes or decoder flushes. */
@@ -91,9 +108,28 @@ function ack(entry: { gen: number; bytes: number; ts?: number }, frame: boolean,
 }
 
 function requestKey(): void {
-  if (keyRequested) return;
+  if (keyRequested || awaitingSmaller) return;
   keyRequested = true;
   send({ t: 'keyframe' });
+}
+
+/** Ask the host for at most 1080p on this connection. Older hosts apply it as a chosen quality. */
+function sendLimit(): void {
+  awaitingSmaller = true;
+  send({ t: 'quality', quality: '1080p', fallback: true });
+}
+
+/** Return true after lowering quality. A large size that never drew, or failed twice within a minute, is one this device cannot decode. */
+function limitAfterError(): boolean {
+  if (limited || !overLimit(configSize)) return false;
+  const now = performance.now();
+  if (configDrew && !(largeFailedAt && now - largeFailedAt < 60_000)) { largeFailedAt = now; return false; }
+  limited = true;
+  writeLimit(true);
+  send({ t: 'guest-log', text: `remote screen · cannot decode ${configSize.width}×${configSize.height}, limiting to 1080p` });
+  toast(t('workPanels.screen.decodeLimited'), 7000);
+  sendLimit();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +149,7 @@ function newDecoder(): VideoDecoder {
       }
       context.drawImage(frame, 0, 0);
       frame.close();
+      configDrew = true;
       frames++;
       // Report the first drawn frame once so the web connection card can confirm video in this window. Only the web bridge listens.
       if (!videoSeenReported) { videoSeenReported = true; window.dispatchEvent(new CustomEvent('lair-screen-video-seen')); }
@@ -136,7 +173,8 @@ function newDecoder(): VideoDecoder {
       releasePending();
       holdKeyTs = null;
       waitingKey = true;
-      requestKey();
+      // The browser may reclaim an idle or hidden decoder. That says nothing about this size.
+      if (error.name === 'QuotaExceededError' || !limitAfterError()) requestKey();
     },
   });
   return next;
@@ -158,6 +196,9 @@ function base64Bytes(text: string): Uint8Array {
 function onConfig(value: { gen: number; codec: string; description: string | null; width: number; height: number; bytes: number; layout?: number; displayId?: string | null }): void {
   const entry = { gen: value.gen, bytes: value.bytes || 0 };
   if (value.gen !== gen) { ack(entry, false); return; }
+  // Video sent before the host applied the limit. Never hand it to the decoder that just failed on this size.
+  if (limited && overLimit(value)) { awaitingSmaller = true; ack(entry, false); return; }
+  awaitingSmaller = false;
   configView = typeof value.layout === 'number' ? { layout: value.layout, displayId: value.displayId ?? null } : null;
   const key = `${value.codec}|${value.description ?? ''}|${value.width}x${value.height}`;
   if (key !== configKey || !decoder || decoder.state !== 'configured') {
@@ -167,6 +208,8 @@ function onConfig(value: { gen: number; codec: string; description: string | nul
       decoder.configure({ codec: value.codec, codedWidth: value.width, codedHeight: value.height, optimizeForLatency: true,
         ...(value.description ? { description: base64Bytes(value.description) } : {}) });
       configKey = key;
+      configDrew &&= value.width === configSize.width && value.height === configSize.height;
+      configSize = { width: value.width, height: value.height };
     } catch (error) {
       console.error(`remote screen decoder configure failed · ${String(error)}`);
       configKey = '';
@@ -328,6 +371,9 @@ function onPortMessage(value: Record<string, unknown>): void {
       waitingKey = true;
       keyRequested = false;
       sentKeys.clear();
+      awaitingSmaller = false;
+      // Older hosts would replace a chosen 720p with the limit.
+      if (limited && (value.state as ScreenState | null)?.quality !== '720p') sendLimit();
       // Reset five-second statistics on every reconnect hello to exclude disconnection time from the next stall.
       drawnWindow = 0;
       windowAt = performance.now();
@@ -617,7 +663,12 @@ function build(hostName: string): HTMLElement {
     option.value = value;
     quality.append(option);
   }
-  quality.addEventListener('change', () => { send({ t: 'quality', quality: quality.value }); ime.focus({ preventScroll: true }); });
+  quality.addEventListener('change', () => {
+    // Choosing original tries full size again and forgets an earlier decode failure.
+    if (quality.value === 'original') { limited = false; awaitingSmaller = false; largeFailedAt = 0; writeLimit(false); }
+    send({ t: 'quality', quality: quality.value });
+    ime.focus({ preventScroll: true });
+  });
   const pasteButton = toolButton(t('workPanels.screen.paste'), t('workPanels.screen.pasteTitle'), () => { paste(); ime.focus({ preventScroll: true }); });
   const copyButton = toolButton(t('workPanels.screen.copyGet'), t('workPanels.screen.copyGetTitle'), () => { send({ t: 'clipboard-get' }); ime.focus({ preventScroll: true }); });
   const grabButton = toolButton('', t('workPanels.screen.grabTitle'), () => {
@@ -680,6 +731,10 @@ export function openRemoteScreen(hostName: string): void {
   pointerHold = false;
   holdKeyTs = null;
   grab = readGrab();
+  limited = readLimit();
+  awaitingSmaller = false;
+  configDrew = false;
+  largeFailedAt = 0;
   actual = false;
   drawnWindow = 0;
   windowAt = performance.now();

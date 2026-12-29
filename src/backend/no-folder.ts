@@ -2,6 +2,7 @@
 // Give each chat a separate direct child directory. Everything under the root automatically inherits broad scope.
 // Recognize only the exact legacy shared path (no-folder-cwd). Never create chat directories under it to avoid inheriting legacy rules.
 // Accept only the data path and required functions. Import broad-scope in this direction only.
+import { rebaseDirectory } from './delegation-state';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
@@ -126,7 +127,7 @@ export function rebaseNoFolder(session: { noFolder?: true; projectPath: string; 
   if (!session.noFolder) return;
   // A previous version may have saved only the new projectPath. Correct delegation folders still pointing to the legacy shared path too.
   if (session.projectPath === current) {
-    if (legacy) for (const item of session.delegations ?? []) if (item.directory === legacy) item.directory = current;
+    if (legacy) for (const item of session.delegations ?? []) if (item.directory === legacy) rebaseDirectory(item, current);
     return;
   }
   const old = session.projectPath;
@@ -136,7 +137,7 @@ export function rebaseNoFolder(session: { noFolder?: true; projectPath: string; 
     if (record.to === old) record.to = current;
   }
   // Update this chat's delegation records using the old neutral path to avoid stale result paths and out-of-scope follow-up rejections.
-  for (const item of session.delegations ?? []) if (item.directory === old || item.directory === legacy) item.directory = current;
+  for (const item of session.delegations ?? []) if (item.directory === old || item.directory === legacy) rebaseDirectory(item, current);
 }
 
 /**

@@ -134,6 +134,8 @@ export class ScreenHost {
   private stableStatsStreak = 0;
   /** Whether network conditions may lower quality because the user has made no explicit choice. */
   private qualityAuto = true;
+  /** The current viewer cannot decode original video. Cleared for each viewer and by an explicit quality choice. */
+  private viewerLimited = false;
   /** Consecutive 5-second samples indicating that native quality is too demanding. */
   private slowStreak = 0;
   /** Prevent reuse after input ends or recovery is exhausted until a new run starts. */
@@ -245,6 +247,9 @@ export class ScreenHost {
     return displays.find(item => String(item.id) === this.displayId) ?? screen.getPrimaryDisplay();
   }
 
+  /** The chosen quality under the current viewer's decode limit. */
+  private effectiveQuality(): ScreenQuality { return this.viewerLimited && this.quality === 'original' ? '1080p' : this.quality; }
+
   private state(): HostScreenState {
     if (screenTestPattern()) {
       // Test video skips OS display and permission queries.
@@ -263,7 +268,7 @@ export class ScreenHost {
     const inputProblem: ScreenProblem | null = this.linuxInputBlock() ? this.linuxInputBlock()
       : this.robot === null ? ScreenHost.ROBOT_LOAD_PROBLEM
       : permissions.input ? null : screenProblem(wire('wireRemote.screen.noAccessibilityView'), '연결한 컴퓨터에 손쉬운 사용 권한이 없어 조작은 못 하고 보기만 돼. 연결한 컴퓨터 앞에서 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 Lair를 켜 줘.');
-    return { displays: this.displayList(), layout: this.layout, displayId: String(this.targetDisplay().id), quality: this.quality,
+    return { displays: this.displayList(), layout: this.layout, displayId: String(this.targetDisplay().id), quality: this.effectiveQuality(),
       problem: problem?.sentence ?? this.problem, ...(problem ? { problemI18n: problem.i18n } : {}),
       inputProblem: inputProblem?.sentence ?? null, ...(inputProblem ? { inputProblemI18n: inputProblem.i18n } : {}),
       encoder: this.encoder.kind, encoderName: this.encoder.name, size: this.size, hostOs: process.platform };
@@ -315,6 +320,9 @@ export class ScreenHost {
     this.captureRestartBudget = 2;
     this.stableStatsStreak = 0;
     this.slowStreak = 0;
+    // Recapture below if a reused window still runs at the previous viewer's limit.
+    const wasLimited = this.viewerLimited;
+    this.viewerLimited = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     this.options.setControlLocked(true);
     this.inputOpened = false;
@@ -341,7 +349,7 @@ export class ScreenHost {
     if (this.captureRecoveryExhausted) this.stopCapture();
     // Recapture on reuse if monitors or layout changed while idle. Stale layout metadata prevents the guest from unblocking input.
     const stale = !this.streamView || this.streamView.layout !== this.layout || this.streamView.displayId !== this.displayId;
-    if (this.capture && this.captureLoaded) { if (!this.size || this.captureProblem || stale) this.scheduleRestart(0); }
+    if (this.capture && this.captureLoaded) { if (!this.size || this.captureProblem || stale || wasLimited) this.scheduleRestart(0); }
     else this.ensureCapture();
     this.openSecure();
   }
@@ -546,9 +554,16 @@ export class ScreenHost {
         return;
       case 'quality':
         if (screenTestPattern()) { this.pushState(); return; }
-        this.quality = command.quality;
-        // Never automatically lower or restore an explicit quality choice.
-        this.qualityAuto = false;
+        if (command.fallback) {
+          // Limit this viewer only. The restarted stream starts a new generation, which the viewer waits for.
+          this.viewerLimited = true;
+          this.options.log('원격 화면 · 보는 쪽이 원본 영상을 풀지 못해 이번 연결은 1080p로 낮춰 다시 시작한다');
+        } else {
+          this.viewerLimited = false;
+          this.quality = command.quality;
+          // Never automatically lower or restore an explicit quality choice.
+          this.qualityAuto = false;
+        }
         this.scheduleRestart(0);
         this.pushState();
         return;
@@ -692,7 +707,7 @@ export class ScreenHost {
     if (reason === 'encoder-failed') this.options.log('원격 화면 · 부호화기 설정 실패 · 찍기를 다시 시작한다');
     // Settings may pass capability checks but fail repeatedly at runtime until disconnect. Lower native 4K capture to 1080p to avoid repeating the same candidate.
     // The next startStream reads its cap from this.quality. pushState updates the toolbar on the restarted stream's 'started' report.
-    if (reason === 'encoder-failed' && this.quality === 'original') {
+    if (reason === 'encoder-failed' && this.effectiveQuality() === 'original') {
       this.quality = '1080p';
       // Exclude encoder failures from automatic restoration because they persist across connections.
       this.qualityAuto = false;
@@ -734,7 +749,7 @@ export class ScreenHost {
     if (!source) { this.captureProblem = screenProblem(wire('wireRemote.screen.noSource'), '찍을 화면을 찾지 못했어.'); this.pushState(); return; }
     this.pendingSource = source;
     this.displayId = String(display.id);
-    const limit = SCREEN_QUALITY_LIMIT[this.quality];
+    const limit = SCREEN_QUALITY_LIMIT[this.effectiveQuality()];
     const command = { t: 'start', run, sourceId: source.id, width: limit.width, height: limit.height, fps: 30, layout: this.layout, displayId: this.displayId };
     this.streamView = { layout: this.layout, displayId: this.displayId };
     if (win.isDestroyed() || this.capture !== win) return;

@@ -1707,14 +1707,10 @@ html[data-theme-icons] :is(.attention-btn:has(> .attention-count:not(.hidden)), 
 /* Move shared delegation tray rows (dot, mode, engine, title, elapsed time with emphasis at three and seven minutes)
    into cards below the delegating request. Also spell out delays. Reuse .lair-compaction for result arrival. */
 /* Match the 48rem reply limit from .message.assistant .message-body in lair/css/06-chat.css. Use 100% in narrow panes. */
-.lair-delegations { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 48rem; }
-/* Collapse successful delegation groups to one line and fold completed question cards. */
-.ld-bundle-wrap { display: flex; flex-direction: column; gap: 6px; }
-.ld-bundle-cards { display: flex; flex-direction: column; gap: 6px; }
-.ld-bundle-cards[hidden], .lair-question-done[hidden], .lair-question .lair-approval-note[hidden] { display: none; }
-.ld-bundle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--ux-r-float); background: var(--bg-tertiary); color: var(--text-secondary); font: inherit; font-size: 0.82rem; text-align: left; cursor: pointer; }
-.ld-bundle:hover { color: var(--text-primary); }
-.ld-bundle-toggle, .lair-question-toggle { color: var(--text-secondary); font-size: 0.78rem; }
+.lair-delegations { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 48rem; }
+/* Fold completed question cards. */
+.lair-question-done[hidden], .lair-question .lair-approval-note[hidden] { display: none; }
+.lair-question-toggle { color: var(--text-secondary); font-size: 0.78rem; }
 .lair-question-toggle { margin-left: 0; padding: 0 4px; border: 0; background: transparent; font: inherit; font-size: 0.78rem; cursor: pointer; }
 .lair-question-toggle:hover { color: var(--text-primary); text-decoration: underline; }
 .lair-question.is-collapsed { padding-top: 6px; padding-bottom: 6px; }
@@ -1725,10 +1721,9 @@ html[data-theme-icons] :is(.attention-btn:has(> .attention-count:not(.hidden)), 
 .lair-question.is-collapsed > .lair-approval-head > .lair-question-brief { flex-shrink: 1000; }
 /* Prevent icon and title shrinkage in collapsed headers. */
 .lair-question.is-collapsed > .lair-approval-head > .lair-approval-icon, .lair-question.is-collapsed > .lair-approval-head > .lair-approval-title { flex: 0 0 auto; white-space: nowrap; }
-.lair-question-toggle, .ld-bundle-toggle { flex-shrink: 0; white-space: nowrap; }
+.lair-question-toggle { flex-shrink: 0; white-space: nowrap; }
 .lair-question-brief { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-secondary); font-size: 0.82rem; }
 .lair-question-brief[hidden] { display: none; }
-.ld-bundle-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ld-target { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
 .ld-target-icon { display: inline-flex; flex-shrink: 0; }
 /* Show the assignee in muted plain text at right. Ellipsize before the title. */
@@ -1943,14 +1938,7 @@ body.pane-split #header { padding-left: calc(16px + var(--tb-left)); padding-rig
 .tl-kind-head.open .tl-kind-arrow { transform: rotate(90deg); }
 .tl-kind-body { padding-left: 12px; }
 .tl-kind-body:not(.open) { display: none; }
-/* Collapse executed commands with only failures below the header. Keep expanded entries as a borderless single-line list. */
-.tl-kind-command .tl-kind-body:not(.open) { display: block; }
-.tool-log-wrapper .tl-kind-command .tl-kind-body:not(.open) .tool-item.error { display: block; }
-.tool-log-wrapper .tl-kind-command .tl-kind-body:not(.open) .tool-item:not(.error) { display: none; }
-.tool-log-wrapper.notes-open .tl-kind-command .tl-kind-body:not(.open) .tool-item:not(.error) { display: none; }
-.tl-kind-command .tl-kind-body:not(.open) .tool-item.expanded .tool-item-body { display: none; }
-.tl-kind-command.has-failed .tl-kind-body:not(.open) { border-left: 2px solid var(--danger); margin-left: 12px; padding-left: 0; }
-html[data-answer-detail="simple"] .tl-kind-command .tl-kind-body:not(.open) { display: none; }
+/* Keep expanded entries as a borderless single-line list. */
 .tl-kind-body .tool-item { border: 0; background: none; border-radius: 0; }
 .tl-kind-body .tool-item > .tool-item-header { padding-top: 1px; padding-bottom: 1px; }
 .tl-kind-command .tool-item.error > .tool-item-header .tool-item-label { color: var(--text-primary); }
@@ -3358,50 +3346,35 @@ label.lair-imported-folders-row > .lair-imported-folders-name > input { flex: no
 .lair-elicitation-host { color: var(--text-primary); font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
 .lair-elicitation-address { color: var(--text-secondary); font-size: 0.78rem; overflow-wrap: anywhere; word-break: break-all; }
 
-/* Progress history follows reply text and starts collapsed, hiding progress explanations too.
-   Expand via the bottom progress row, result header or tail to see explanations and tool headers chronologically. Click tool headers for commands and output. */
+/* Progress history sits inside the work row and starts collapsed, hiding progress explanations too.
+   Expand the row to see explanations and tool headers chronologically. Click tool headers for commands and output. */
 .tool-log-wrapper.notes-open { display: block; margin: 6px 0 4px; }
-/* Reserve no empty space for history-only bubbles while progress is collapsed. */
-.message.assistant:has(> .message-body > .tool-log-wrapper:only-child:not(.notes-open)) { display: none; }
-.tool-log-wrapper:not(.notes-open) .tool-log { display: none; }
 .tool-log-wrapper.notes-open .tool-log .tool-item { display: block; }
 /* Embedded subagent cards retain .lair-delegation styling with only row gaps. Fit within scroll width. */
 .tool-log > .lair-delegation.is-native { margin: 6px 0; max-width: 100%; box-sizing: border-box; }
-.tool-log-wrapper.notes-open .tool-log { max-height: 24rem; overflow-y: auto; overscroll-behavior: contain; }
 .work-group .work-detail .tool-log-wrapper .tool-log { max-height: none; overflow: visible; }
-.tool-item-body { max-height: 240px; }
-/* In compact mode expand long command output and diff rows with the activity area without inner scroll boxes. Keep 06-chat.css intact. */
-html[data-answer-detail="simple"] .tool-item-body { max-height: none; overflow-y: visible; }
+/* Expand long command output and diff rows with the activity area without inner scroll boxes. Keep 06-chat.css intact. */
+.tool-item-body { max-height: none; overflow-y: visible; }
 /* Align AI-viewed image previews to header text (16px icon + 6px gap + 10px inset). Reserve a small loading area and remove it on failure. */
 .tool-item .tool-item-image { padding: 0 10px 6px 32px; min-height: 24px; }
 .tool-item .tool-item-image .inline-screenshot { display: inline-block; max-width: 100%; margin-top: 0; border-radius: var(--ux-r-row); }
 .tool-item .tool-item-image .inline-screenshot img { width: auto; max-width: 100%; max-height: 96px; object-fit: contain; border-radius: var(--ux-r-row); cursor: zoom-in; }
-/* Bottom progress, result header and tail share progress buttons matching shared chip density and color. */
+/* Small text buttons for the evidence row and similar places. */
 .tl-toggle { flex: none; padding: 2px 8px; border: 1px solid var(--border); border-radius: var(--ux-r-control); background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: 0.74rem; white-space: nowrap; cursor: pointer; }
 .tl-toggle:hover { background: var(--bg-primary); }
 .tl-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .tl-toggle.hidden { display: none; }
-.rc-head .rc-log-toggle { margin-left: auto; }
 .rc-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* For finished requests without result cards, move the small gray completed chip from above the reply to a trailing row. Choose icons by final tone. */
-.tl-tail { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; color: var(--text-secondary); font-size: 0.74rem; min-width: 0; }
-/* Below replies place the tail left and time and usage far right. Wrap the right group below in narrow panes. */
+/* Below replies place time and usage far right. */
 .tl-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; margin-top: 6px; min-width: 0; }
-.tl-foot > .tl-tail { flex: 1 1 auto; margin: 0; }
 .tl-foot-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 6px; margin-left: auto; min-width: 0; color: var(--text-secondary); font-size: 0.7rem; }
 .tl-foot-meta .msg-time, .tl-foot-meta .message-meta,
 .message.assistant .tl-foot-meta .msg-time { margin: 0; padding: 0; }
 .tl-foot-sep { opacity: 0.6; user-select: none; }
-.tl-tail-icon { display: inline-flex; flex: none; color: var(--success); }
-.tl-tail.tone-warn .tl-tail-icon { color: var(--warn); }
-.tl-tail.tone-error .tl-tail-icon { color: var(--danger); }
-.tl-tail.tone-stopped .tl-tail-icon { color: var(--text-secondary); }
-.tl-tail-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* Allow bottom progress status to shrink. Keep sibling time and buttons right-aligned. Show a shield for pending approval instead of a dot. */
 .si-head .streaming-label { flex: 0 1 auto; min-width: 0; }
 .streaming-indicator:not(.needs-you) .si-head .streaming-label { color: var(--text-primary); }
 .si-time { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.si-actions { display: inline-flex; flex: none; margin-left: auto; }
 .si-wait-icon { display: none; flex: none; color: var(--warn); }
 .streaming-indicator.needs-you .si-wait-icon { display: inline-flex; }
 .streaming-indicator.needs-you .dot-pulse { display: none; }
@@ -3638,8 +3611,6 @@ html[data-answer-detail="simple"] .tool-item-body { max-height: none; overflow-y
 /* One ellipsized line hides current activity while history is folded. Wrap streaming progress up to four lines and expose full text via title. */
 .nf-live { white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .nf-live.hidden { display: none; }
-/* Hide top progress when history already shows the same explanation from activity or replies. A child-combinator :has limits recalculation to one bubble. */
-.message-body:has(> .tool-log-wrapper.notes-open) > .nf-live { display: none; }
 /* End history with progress descriptions collected from replies. Use a small gray heading and muted description rows. */
 .tl-collected-head { margin: 6px 0 2px; padding: 0 8px; font-size: 0.72rem; color: var(--text-tertiary); }
 .tl-collected .tl-narration { font-size: 0.86em; color: var(--text-secondary); opacity: 0.8; }
@@ -6507,20 +6478,12 @@ button.pane-set-reset:focus-visible { outline: 2px solid var(--focus-ring); outl
 .browser-import-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; }
 .browser-vault-pane .browser-autofill-bar { flex-wrap: wrap; }
 
-/* Reply detail levels. Compact mode folds only successful completed items. Preserve approvals, questions, failures, running, incomplete and unverified items, remaining work, file views and delegation views. */
-.laa-summary { display: none; list-style: none; }
+/* Fold only successful completed items. Preserve approvals, questions, failures, running, incomplete and unverified items, remaining work, file views and delegation views. */
 .ld-command, .ld-command-dir { margin: 2px 0 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
 .ld-command { color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.78rem; }
 .ld-command-dir { color: var(--text-tertiary); font-size: 0.74rem; white-space: nowrap; }
-.ld-task-rest { display: none; }
-html[data-answer-detail="full"] .ld-task { display: block; -webkit-line-clamp: unset; line-clamp: unset; white-space: pre-wrap; overflow: visible; }
-html[data-answer-detail="full"] .ld-task-rest { display: inline; }
-html[data-answer-detail="simple"] .laa-summary { display: list-item; }
-html[data-answer-detail="simple"] .laa-activity:not(.is-open, .work-detail .laa-activity) > .laa-line.is-quiet:not(.is-expanded) { display: none; }
-/* In compact mode hide the duplicate progress history button since .work-line shares its expanded state. */
-html[data-answer-detail="simple"] .si-log-toggle { display: none; }
-html[data-answer-detail="simple"] .lair-delegation.is-completed > .dd-by-human { display: none; }
-html[data-answer-detail="simple"] .lair-delegation.is-native.is-completed > .ld-delivery { display: none; }
+.lair-delegation.is-completed > .dd-by-human { display: none; }
+.lair-delegation.is-native.is-completed > .ld-delivery { display: none; }
 
 /* One plain work row per reply (work-line.ts), collapsed by default. Show the current step on one line while running. Expand history between row and reply without pills. */
 .work-group { margin: 0 0 6px; }
@@ -6534,7 +6497,6 @@ html[data-answer-detail="simple"] .lair-delegation.is-native.is-completed > .ld-
 .work-group.is-open .work-detail { display: block; }
 /* Keep inner history expanded since the work row controls visibility. */
 .work-detail .tool-log-wrapper:not(.notes-open) .tool-log, .work-detail .tool-log-wrapper:not(.notes-open) { display: block; }
-html[data-answer-detail] .work-detail .laa-summary { display: none; }
 
 /* Send to another computer (send-to-computer.ts) combines computer, destination chat and content selection in one dialog. */
 .stc-modal { width: 520px; max-width: calc(100vw - 32px); }
@@ -6596,20 +6558,17 @@ html[data-answer-detail] .work-detail .laa-summary { display: none; }
 .tp-progress { display: flex; flex-direction: column; gap: 6px; }
 .tp-bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .tp-bar-fill { height: 100%; width: 0; background: var(--accent-active); }
-html[data-answer-detail="simple"] .lair-delegation.is-completed > .ld-result:not([data-open="1"]) { display: none; }
-html[data-answer-detail="simple"] .lair-delegation.is-completed > .ld-task { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
-html[data-answer-detail="simple"] .lair-delegation.is-completed { padding-top: 6px; padding-bottom: 6px; }
-html[data-answer-detail="simple"] .lair-delegation.is-completed > .ld-foot { margin-top: 2px; justify-content: flex-end; }
-html[data-answer-detail="simple"] .lair-delegations { gap: 4px; }
-html[data-answer-detail="simple"] .lair-result-card.tone-ok .rc-section:has(> .rc-files) > .rc-label,
-html[data-answer-detail="simple"] .lair-result-card.tone-ok .rc-file-dir,
-html[data-answer-detail="simple"] .lair-result-card.tone-ok .rc-file-meta { display: none; }
-html[data-answer-detail="simple"] .lair-result-card.tone-ok .rc-file-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-html[data-answer-detail="simple"] .lair-result-card.tone-ok .rc-file-actions { margin: 0 0 0 auto; }
-html[data-answer-detail="simple"] :is(.tl-foot-sep, .tl-foot-meta > :not(:first-child)) { display: none; }
-/* Image previews in long logs expanded automatically in detailed mode start only near the viewport for older content-visibility:auto bubbles. activity.ts fetches images then. */
+.lair-delegation.is-completed > .ld-result:not([data-open="1"]) { display: none; }
+.lair-delegation.is-completed > .ld-task { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
+.lair-delegation.is-completed { padding-top: 6px; padding-bottom: 6px; }
+.lair-delegation.is-completed > .ld-foot { margin-top: 2px; justify-content: flex-end; }
+.lair-result-card.tone-ok .rc-section:has(> .rc-files) > .rc-label,
+.lair-result-card.tone-ok .rc-file-dir,
+.lair-result-card.tone-ok .rc-file-meta { display: none; }
+.lair-result-card.tone-ok .rc-file-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lair-result-card.tone-ok .rc-file-actions { margin: 0 0 0 auto; }
+/* Work row thumbnails (styles/work-simple-rows.css) start this animation only near the viewport for older content-visibility:auto bubbles. activity.ts fetches images then. */
 @keyframes viewed-image-seen { from { opacity: 0.999; } to { opacity: 1; } }
-html[data-answer-detail="full"] .tool-log-wrapper.notes-open .tool-item-image { animation: viewed-image-seen 1ms; }
 
 /* ===== Markdown change markers =====
    Tint shared success, danger and link tokens lightly. Add a 3px left rule and symbols (+, minus, ~) so meaning survives without color. Avoid brand orange. */
@@ -6866,8 +6825,6 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 .work-line .work-line-ask { flex: none; order: 1; margin-right: -2px; }
 .work-line .work-line-ask.hidden { display: none; }
 
-/* Default and detailed tail checks match the compact work row completion mark with a gap before time. */
-.tl-tail .work-line-outcome { margin-right: 6px; }
 /* Sticky type filter atop @ suggestions (mention.ts) uses joined buttons with fill only on the current type. Switch by Tab or click. */
 .lair-mention-pop .mention-kinds { position: sticky; top: -4px; z-index: 1; display: flex; overflow-x: auto; margin: -4px -4px 4px; padding: 6px 8px 6px; background: var(--bg-secondary); border-bottom: 1px solid var(--border); }
 .mention-kind { flex: none; padding: 3px 9px; margin-left: -1px; border: 1px solid var(--border); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--ux-fs-sm); cursor: pointer; }
@@ -6959,21 +6916,6 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 }
 .request-source-fold::first-line { font-size: var(--ux-fs-sm); color: var(--text-tertiary); }
 .request-source-relay + .lair-request-actions:not(.is-pending) { display: none; }
-
-/* When only time and reply actions follow a folded request, keep them together on one line. */
-.messages > .request-source.request-source-relay:not(.is-expanded) {
-  & + .message.assistant,
-  & + .lair-request-actions:not(.is-pending) + .message.assistant {
-    &:has(> .message-body > .tl-foot:first-child):not(:has(> .message-body > :not(.tl-foot, .message-actions))) {
-      contain-intrinsic-size: auto 26px;
-      margin-block-start: calc(4px - var(--space-4));
-
-      & > .message-body { flex-direction: row-reverse; align-items: center; }
-      & > .message-body > .tl-foot { flex: 1; margin-block-start: 0; }
-      & > .message-body > .message-actions { margin-block-start: 0; }
-    }
-  }
-}
 
 /* Set preview preserves the composer slot and moves only the composer into the panel. */
 #row-ui-motion #ui-motion-speed { width: 6em; }

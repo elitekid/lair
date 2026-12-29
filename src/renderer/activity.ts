@@ -1,10 +1,9 @@
-// Each turn has one log after the reply, collapsed by default including narration. Toggles appear on the bottom progress line, result header and footer.
+// Each turn has one log inside the reply's work row, collapsed by default including narration.
 // Expanding shows narration and tool headers chronologically. Click a tool header to see the stored command and output.
 // The chip above the reply was removed.
 // Approval status, live command output and reasoning summaries extend the original display.
 import { syncChatFold } from './chat-folds.js';
 import { chatRefDisplay } from './chat-ref-display.js';
-import { outcomeMark } from './work-line.js';
 import type { Activity, NativeAgent, Session, Turn } from '../shared/contracts.js';
 import { nativeAgentCard } from './delegation.js';
 import { icon } from './icon-render.js';
@@ -17,7 +16,6 @@ import { activityOutcome, finishedState, type ActivityOutcome } from '../shared/
 import { active, app, openSession, scheduleRender } from './state.js';
 import { basename, formatElapsed, node } from './util.js';
 import { endedProgressKey } from './backend-text.js';
-import { t as convoText } from '../shared/i18n/convo.js';
 import { t } from '../shared/i18n/work-git.js';
 import { chatRefNoteText, isRetryNoticeTitle, isThinkingTitle } from './backend-text.js';
 import { t as wireText, wire, wireLocal } from '../shared/i18n/wire.js';
@@ -25,12 +23,11 @@ import { appActionTitle, knownLabel } from './app-action-title.js';
 import { makeImageOpenable, openConversationImage, openViewedImages } from './image-gallery.js';
 import { createThumbCache } from './thumbs.js';
 import { viewedImageMissed, type ViewedImage, type ViewedImageGroup } from './work-viewed.js';
-import { answerDetail } from './answer-detail.js';
 import { activityFilePath, collectFileRows, fileRowKey, appendFileStats, type FileRow, addToKind, kindGroupOf, kindSections, type KindBuckets } from './activity-kinds.js';
 
-/** Only user toggles set notes. Otherwise follow the reply detail level (expanded in detailed view). */
-interface OpenState { notes?: boolean; rows: Set<string>; groups: Set<string>; scroll?: number; /** False while the user reads earlier live entries. Do not scroll to the bottom on redraw. */ stick?: boolean }
-/** Keep expansion and log scroll positions across renders without persisting them. */
+/** Only user toggles set notes. Logs are collapsed otherwise. */
+interface OpenState { notes?: boolean; rows: Set<string>; groups: Set<string> }
+/** Keep expansion across renders without persisting it. */
 const opened = new Map<string, OpenState>();
 function openState(key: string): OpenState {
   let state = opened.get(key);
@@ -125,19 +122,18 @@ function replyProgressOf(turn: Turn): string[] {
 /**
  * Bottom progress line priority starts with the oldest pending request, then running subtasks, running tools,
  * last non-final narration (without the convention only), writing, thinking, completed tools, narration alone and turn progress text.
- * For exactly one running subtask include subStartedAt. The progress line updates elapsed seconds separately.
+ * The progress line updates elapsed seconds separately.
  */
 export interface LiveLabel {
   label: string;
   title: string;
-  subStartedAt?: string;
-  /** Compact view only. Omit generic working labels when progress text exists. */
+  /** Omit generic working labels when progress text exists. */
   generic?: boolean;
-  /** Compact view only. Retain the previous label when nothing new arrives to prevent flicker. */
+  /** Retain the previous label when nothing new arrives to prevent flicker. */
   keep?: boolean;
 }
 
-/** Describe the tool in compact view without internal names or raw commands. */
+/** Describe the tool without internal names or raw commands. */
 function simpleToolLabel(activity: Activity): string {
   const key = activity.titleI18n?.key;
   if (key === 'wireWork.activity.runAppAction' || key?.startsWith('wireWork.activity.appTool.')) return wireLocal(activity.titleI18n, activity.title);
@@ -226,24 +222,13 @@ function simplePendingText(pending: NonNullable<Turn['approvals']>[number]): str
   }
 }
 
-export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undefined, simple: boolean, noFolder: boolean): LiveLabel {
+export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undefined, noFolder: boolean): LiveLabel {
   const agents = list.filter(entry => entry.kind === 'agent' && activityOutcome(entry) === 'running');
-  const subStartedAt = agents.length === 1 ? agents[0].startedAt : undefined;
-  const result = (text: string, label = clip(text)) => ({ label, title: text, ...(subStartedAt ? { subStartedAt } : {}) });
+  const result = (text: string, label = clip(text)) => ({ label, title: text });
   const working = () => ({ ...result(t('workGit.act.live.working')), generic: true });
   const pending = (turn.approvals ?? []).filter(approval => approval.status === 'pending')
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
-  if (pending && simple) return result(simplePendingText(pending));
-  if (pending) {
-    const text = pending.kind === 'question' ? `${t('workGit.act.live.question')}: ${pending.questions?.[0]?.question ?? ''}`.replace(/: $/, '')
-      : pending.kind === 'elicitation' ? `${t('workGit.act.live.elicitation')}: ${pending.elicitation?.message ?? ''}`.replace(/: $/, '')
-        : pending.kind === 'browser-handoff' ? `${t('workGit.act.live.handoff')}: ${chatRefDisplay(pending.reason ?? '')}`.replace(/: $/, '')
-          : pending.kind === 'browser-origin' ? `${t('workGit.act.live.approval')}: ${t('workGit.act.live.openOrigin')} · ${pending.origin || pending.url || ''}`.replace(/ · $/, '')
-            : pending.kind === 'app-action' ? `${t('workGit.act.live.approval')}: ${pendingAppActionTitle(pending)}`
-            : pending.kind === 'command' ? `${t('workGit.act.live.approval')}: ${pending.command || t('workGit.act.live.runCommand')}`
-              : `${t('workGit.act.live.approval')}: ${pending.command || t('workGit.act.live.fileChange')}`;
-    return result(text);
-  }
+  if (pending) return result(simplePendingText(pending));
   if (agents.length) {
     const last = agents[agents.length - 1];
     const recent = wireLocal(last.titleI18n, last.title);
@@ -252,8 +237,8 @@ export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undef
   }
   const latest = [...list].reverse().find(entry => TOOL_KINDS.has(entry.kind) && activityOutcome(entry) === 'running');
   const running = latest && unwrapped(latest);
-  if (running && simple && noFolder) return result(simpleProgressLabel(running, list));
-  if (running?.kind === 'command' && simple) return result(simpleToolLabel(running));
+  if (running && noFolder) return result(simpleProgressLabel(running, list));
+  if (running?.kind === 'command') return result(simpleToolLabel(running));
   if (running) {
     const browser = browserToolName(running);
     if (browser) return result(browser);
@@ -272,7 +257,7 @@ export function liveLabel(turn: Turn, list: Activity[], writing: boolean | undef
   if (growing(turn) && writing === true && view.body.trim() && !view.live) return result(t('workGit.act.live.writing'));
   // Without active tools or narration, prefer active thinking or the next step after a completed tool over initial progress.
   if (list.some(entry => entry.kind === 'reasoning' && entry.status === 'running')) return result(t('workGit.act.live.thinking'));
-  if (list.some(entry => TOOL_KINDS.has(entry.kind))) return simple ? { ...result(t('workGit.act.live.next')), keep: true } : result(t('workGit.act.live.next'));
+  if (list.some(entry => TOOL_KINDS.has(entry.kind))) return { ...result(t('workGit.act.live.next')), keep: true };
   // Use initial progress only for empty replies with notices alone. An active notice title takes priority. Any post-send notice
   // (such as compaction or retry) makes pre-send progress stale, so omit it. Retain sending text
   // if only pre-send notices such as material preparation or conversation references exist.
@@ -408,7 +393,7 @@ function loadViewedImage(slot: HTMLElement) {
 let viewedImageSeenWired = false;
 
 /**
- * Avoid fetching every image at once in long logs automatically expanded in detailed view.
+ * Avoid fetching every thumbnail at once.
  * Fetch when viewed-image-seen starts, which happens only near the viewport outside content-visibility:auto skipping.
  * No listener filter is needed. loadViewedImage ignores unregistered and already loaded (data-state) elements.
  */
@@ -428,9 +413,9 @@ function loadViewedImagesIn(wrapper: HTMLElement) {
 
 /**
  * Placeholder for an image viewed by the AI. Fill cached images immediately, otherwise fetch only while expanded.
- * toggleLog fetches on expansion. Request each row once without awaiting the result.
+ * Request each row once without awaiting the result.
  */
-export function viewedImageSlot(image: ViewedImage, open: boolean, group?: ViewedImageGroup): HTMLElement | null {
+export function viewedImageSlot(image: ViewedImage, group?: ViewedImageGroup): HTMLElement | null {
   const remembered = viewedImageUrls.get(viewedKey(image));
   if (remembered === null) {
     group?.missed.add(image.activityId);
@@ -440,7 +425,6 @@ export function viewedImageSlot(image: ViewedImage, open: boolean, group?: Viewe
   const slot = node('div', 'tool-item-image');
   viewedImages.set(slot, { image, group });
   if (remembered !== undefined) settleViewedImage(slot, image, remembered);
-  else if (open) loadViewedImage(slot);
   return slot;
 }
 
@@ -496,7 +480,7 @@ function toolRow(sessionId: string, turn: Turn, activity: Activity, finished: bo
   row.append(header);
   // Keep image previews outside the header so clicks do not expand the row.
   if (preview && activity.imagePath) {
-    const slot = viewedImageSlot({ sessionId, turnId: turn.id, activityId: activity.id, path: activity.imagePath }, Boolean(state?.notes));
+    const slot = viewedImageSlot({ sessionId, turnId: turn.id, activityId: activity.id, path: activity.imagePath });
     if (slot) row.append(slot);
   }
   const body = rowBody(activity);
@@ -692,15 +676,9 @@ function nativePlaces(list: Activity[], agents: NativeAgent[]): { after: Map<str
   return { after, loose };
 }
 
-/** Include the pane number in log IDs to distinguish split views of the same conversation. */
-export function logElementId(paneId: string, turnId: string): string {
-  return `tl-log-${paneId}-${turnId}`;
-}
-
 /** Whether this log is expanded. Exclude from render keys since toggles update DOM directly and rerendering loses the focused button. */
-export function logOpen(sessionId: string, turnId: string, paneId?: string): boolean {
-  if (paneId) return opened.get(`${paneId}:${sessionId}:${turnId}`)?.notes ?? false;
-  return opened.get(`${sessionId}:${turnId}`)?.notes ?? (answerDetail() === 'full');
+export function logOpen(sessionId: string, turnId: string, paneId: string): boolean {
+  return opened.get(`${paneId}:${sessionId}:${turnId}`)?.notes ?? false;
 }
 
 /** Remember compact completed-work file list expansion across renders. Undefined means collapsed by default. */
@@ -715,59 +693,12 @@ export function setWorkFilesOpen(sessionId: string, turnId: string, open: boolea
   groups.add(`list:changed:${open ? 'open' : 'shut'}`);
 }
 
-/** Log toggle label without a number when zero. */
-function logText(open: boolean, count: number): string {
-  if (open) return convoText('convo.log.hide');
-  return count ? convoText('convo.log.showCount', { n: count }) : convoText('convo.log.show');
-}
-
-/** Sync text and ARIA to turn state. Count visible activities plus collected progress lines. At zero show only the log label. */
-export function syncLogToggle(button: HTMLButtonElement, paneId: string, session: Session, turn: Turn) {
-  const open = logOpen(session.id, turn.id);
-  const count = (turn.activity?.filter(entry => !hiddenEntry(turn, entry)).length ?? 0) + replyProgressOf(turn).length;
-  button.dataset.sessionId = session.id;
-  button.dataset.turnId = turn.id;
-  button.dataset.count = String(count);
-  const text = logText(open, count);
-  if (button.textContent !== text) button.textContent = text;
-  syncChatFold(button, open);
-  button.setAttribute('aria-controls', logElementId(paneId, turn.id));
-}
-
-/** Sync logs and toggles across all panes displaying the same conversation and turn. */
-function toggleLog(button: HTMLButtonElement) {
-  const { sessionId, turnId } = button.dataset;
-  if (!sessionId || !turnId) return;
-  // Save the inverse of current visibility (expanded in detailed view) as the user choice.
-  setLogOpen(sessionId, turnId, !logOpen(sessionId, turnId));
-}
-
-/** Set log or work line expansion for buttons and AI screen commands across all panes showing this turn. */
-export function setLogOpen(sessionId: string, turnId: string, next: boolean, work?: { paneId: string; group: HTMLElement; opener: HTMLElement }) {
-  if (work) {
-    // Distinguish opening row details from opening the work log even within one pane.
-    const showLog = next && work.opener.classList.contains('work-line');
-    if (logOpen(sessionId, turnId, work.paneId) !== showLog) openState(`${work.paneId}:${sessionId}:${turnId}`).notes = showLog;
-    paintWorkGroup(work.group, next, work.opener);
-    return;
-  }
-  const state = openState(`${sessionId}:${turnId}`);
-  state.notes = next;
-  // Sync all panes showing this turn using attribute selectors to avoid scanning and comparing the entire document.
-  const same = `[data-session-id="${CSS.escape(sessionId)}"][data-turn-id="${CSS.escape(turnId)}"]`;
-  const wrappers = Array.from(document.querySelectorAll<HTMLElement>(`.tool-log-wrapper${same}`));
-  // Finish class writes before reading scrollHeight to avoid forced layouts from interleaved reads and writes.
-  for (const wrapper of wrappers) wrapper.classList.toggle('notes-open', next);
-  document.querySelectorAll<HTMLButtonElement>(`[data-log-toggle]${same}`).forEach(item => paintToggle(item, next));
-  if (!next) return;
-  for (const wrapper of wrappers) loadViewedImagesIn(wrapper);
-  for (const wrapper of wrappers) {
-    if (wrapper.classList.contains('finished')) continue;
-    const log = wrapper.querySelector<HTMLElement>('.tool-log');
-    if (!log) continue;
-    state.stick = true;
-    log.scrollTop = log.scrollHeight;
-  }
+/** Set work line expansion for clicks and AI screen commands. */
+export function setLogOpen(sessionId: string, turnId: string, next: boolean, work: { paneId: string; group: HTMLElement; opener: HTMLElement }) {
+  // Distinguish opening row details from opening the work log even within one pane.
+  const showLog = next && work.opener.classList.contains('work-line');
+  if (logOpen(sessionId, turnId, work.paneId) !== showLog) openState(`${work.paneId}:${sessionId}:${turnId}`).notes = showLog;
+  paintWorkGroup(work.group, next, work.opener);
 }
 
 /** Sync the work-line.ts expansion indicator. */
@@ -784,64 +715,11 @@ function paintWorkGroup(group: HTMLElement, open: boolean, opener: HTMLElement) 
   }
 }
 
-/** Sync button text and aria-expanded with expansion state. Read count from data-count. */
-function paintToggle(item: HTMLButtonElement, open: boolean) {
-  const text = logText(open, Number(item.dataset.count));
-  if (item.textContent !== text) item.textContent = text;
-  const wrapper = document.getElementById(item.getAttribute('aria-controls') ?? '');
-  const log = item.classList.contains('rc-log-toggle') ? wrapper?.firstElementChild : undefined;
-  syncChatFold(item, open, log instanceof HTMLElement ? log : undefined, wrapper ?? item);
-}
-
-/** syncLogToggle fills the button. The bottom progress line creates it once and updates only text and ARIA. */
-export function createLogToggle(extraClass = ''): HTMLButtonElement {
-  const button = node('button', `tl-toggle${extraClass ? ` ${extraClass}` : ''}`);
-  button.type = 'button';
-  button.dataset.logToggle = 'true';
-  button.addEventListener('click', () => toggleLog(button));
-  return button;
-}
-
-/** Result card or footer toggle. Return null without content. */
-export function logButton(paneId: string, session: Session, turn: Turn, extraClass = ''): HTMLButtonElement | null {
-  if (!hasLogContent(turn)) return null;
-  const button = createLogToggle(extraClass);
-  syncLogToggle(button, paneId, session, turn);
-  return button;
-}
-
 /**
- * Finished turn footer for absent or headerless result cards includes status icon, text, elapsed time and log toggle.
- * Successful turns (tone ok) show only elapsed time and the toggle without status icon or text.
- * Use finishedState text, icon and color otherwise. Omit time for unknown results and unsent turns.
+ * One log per reply, collapsed by default. Omit empty logs on older turns.
+ * Row and category expansion is remembered across renders.
  */
-export function tailLine(paneId: string, session: Session, turn: Turn, keepElapsed = false): HTMLElement | null {
-  const outcome = finishedState(turn);
-  if (!outcome) return null;
-  // Skip the footer for successful turns without log content or a card since time and usage already appear.
-  // Headerless cards (keepElapsed) retain footer time even without a log.
-  if (outcome.tone === 'ok' && !hasLogContent(turn) && !(keepElapsed && finishedElapsed(turn))) return null;
-  const line = node('div', `tl-tail tone-${outcome.tone}`);
-  const elapsed = finishedElapsed(turn);
-  if (outcome.tone === 'ok') {
-    // Successful turns show only elapsed time and the log toggle without an icon or completion label.
-    line.append(outcomeMark('ok'));
-    if (elapsed) line.append(node('span', 'tl-tail-label', elapsed));
-  } else {
-    const iconName = outcome.tone === 'warn' ? 'warning' : outcome.tone === 'error' ? 'x-circle' : 'stop';
-    line.insertAdjacentHTML('beforeend', `<span class="tl-tail-icon" aria-hidden="true">${icon(iconName, 14)}</span>`);
-    line.append(node('span', 'tl-tail-label', `${outcome.label}${elapsed ? ` · ${elapsed}` : ''}`));
-  }
-  const button = logButton(paneId, session, turn);
-  if (button) line.append(button);
-  return line;
-}
-
-/**
- * One log after each reply, collapsed by default. Omit empty logs on older turns.
- * Remember log and row expansion and internal scroll position for restoration after rendering (followActivityLogs).
- */
-export function activityLog(paneId: string, session: Session, turn: Turn, listed?: (path: string) => boolean): HTMLElement | null {
+export function activityLog(session: Session, turn: Turn, listed?: (path: string) => boolean): HTMLElement | null {
   if (!hasLogContent(turn)) return null;
   const list = turn.activity ?? [];
   const key = `${session.id}:${turn.id}`;
@@ -851,17 +729,11 @@ export function activityLog(paneId: string, session: Session, turn: Turn, listed
   // Mirror the bottom progress line's waiting state on the log while approval is pending.
   const waiting = !finished && (turn.approvals ?? []).some(approval => approval.status === 'pending');
 
-  const wrapper = node('div', `tool-log-wrapper${finished ? ` finished tone-${outcomeState?.tone ?? 'ok'}` : ''}${waiting ? ' needs-you' : ''}${logOpen(session.id, turn.id) ? ' notes-open' : ''}`);
-  wrapper.id = logElementId(paneId, turn.id);
+  const wrapper = node('div', `tool-log-wrapper${finished ? ` finished tone-${outcomeState?.tone ?? 'ok'}` : ''}${waiting ? ' needs-you' : ''}`);
   wrapper.dataset.sessionId = session.id;
   wrapper.dataset.turnId = turn.id;
 
   const log = node('div', 'tool-log');
-  log.addEventListener('scroll', () => {
-    const own = openState(key);
-    own.scroll = log.scrollTop;
-    own.stick = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
-  });
   if (turn.rules) log.append(rulesRow(session, turn));
   // Include final narration in the log for turns following the convention since marked lines were removed from the reply.
   const narration = narrationOn(turn);
@@ -909,8 +781,8 @@ export function activityLog(paneId: string, session: Session, turn: Turn, listed
   for (const file of files.values()) {
     addToKind(buckets, 'changed', toolRow(session.id, turn, file.last, finished, state, key, false, file), file.mark);
   }
-  // Store only categories differing from default expansion in OpenState.groups across renders.
-  log.append(...kindSections(buckets, fileApproval, state?.groups ?? new Set(), (id, open) => { const own = openState(key); own.groups.delete(`${id}:open`); own.groups.delete(`${id}:shut`); own.groups.add(`${id}:${open ? 'open' : 'shut'}`); }));
+  // Store only manually expanded categories in OpenState.groups across renders.
+  log.append(...kindSections(buckets, fileApproval, state?.groups ?? new Set(), (id, open) => { const own = openState(key); if (open) own.groups.add(`${id}:open`); else own.groups.delete(`${id}:open`); }));
   if (turn.activityDropped) {
     log.append(progressRow({ id: 'dropped', kind: 'notice', status: 'completed', startedAt: turn.createdAt,
       title: t('workGit.act.dropped', { n: turn.activityDropped }) }, finished, state, key));
@@ -937,20 +809,9 @@ export function paintCollected(log: HTMLElement, turn: Turn) {
   }
 }
 
-/**
- * Restore expanded log scrolling after rendering. Follow the newest live entry at the bottom.
- * Restore the reading position in completed logs even when redrawn at completion.
- */
+/** Sync cached work rows with the remembered expansion after rendering. */
 export function followActivityLogs(container: HTMLElement) {
-  // Bubble keys omit expansion so cached nodes may retain stale state after another pane toggles. Sync with remembered state.
-  container.querySelectorAll<HTMLElement>('.tool-log-wrapper').forEach(wrapper => {
-    if (wrapper.closest('.progress-log')) return;
-    const open = logOpen(wrapper.dataset.sessionId ?? '', wrapper.dataset.turnId ?? '');
-    if (wrapper.classList.contains('notes-open') !== open) wrapper.classList.toggle('notes-open', open);
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-log-toggle]').forEach(item => {
-    paintToggle(item, logOpen(item.dataset.sessionId ?? '', item.dataset.turnId ?? ''));
-  });
+  // Bubble keys omit expansion so cached nodes may retain stale state after an AI screen command.
   const paneId = container.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;
   if (paneId) container.querySelectorAll<HTMLElement>('.work-group').forEach(group => {
     const open = logOpen(group.dataset.sessionId ?? '', group.dataset.turnId ?? '', paneId);
@@ -958,21 +819,4 @@ export function followActivityLogs(container: HTMLElement) {
     const line = group.querySelector<HTMLElement>('.work-line');
     if (line) paintWorkGroup(group, open, line);
   });
-  container.querySelectorAll<HTMLElement>('.tool-log-wrapper.notes-open').forEach(wrapper => {
-    // Fetch previews for logs opened here via a remembered user toggle in another pane too.
-    // Skip automatic detailed expansion to avoid request bursts in long logs. toggleLog fetches on manual expansion.
-    if (opened.get(`${wrapper.dataset.sessionId}:${wrapper.dataset.turnId}`)?.notes === true) loadViewedImagesIn(wrapper);
-    const log = wrapper.querySelector<HTMLElement>('.tool-log');
-    if (!log) return;
-    const own = opened.get(`${wrapper.dataset.sessionId}:${wrapper.dataset.turnId}`);
-    // Follow live logs unless the user scrolled up (stick false), in which case restore their reading position.
-    if (!wrapper.classList.contains('finished') && own?.stick !== false) { log.scrollTop = log.scrollHeight; return; }
-    const saved = own?.scroll;
-    if (saved !== undefined && log.scrollTop !== saved) log.scrollTop = saved;
-  });
-}
-
-/** Sync log expansion across existing conversation panes on detail level changes without recreating elements. */
-export function repaintActivityLogs(): void {
-  document.querySelectorAll<HTMLElement>('.messages').forEach(followActivityLogs);
 }

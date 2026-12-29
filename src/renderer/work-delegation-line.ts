@@ -22,7 +22,7 @@ interface Row {
 interface Actions extends ViewedDeps {
   startDelegationTicker: () => void;
   approvalLine: (session: Session, item: Delegation, pending: NonNullable<Delegation['pendingApproval']>) => HTMLElement;
-  cards: (session: Session, items: Delegation[], groupTail: undefined, progress: 'row' | 'child') => HTMLElement[];
+  cards: (session: Session, items: Delegation[], progress: 'row' | 'child') => HTMLElement[];
   file: (session: Session, turn: Turn, path: string, opener: HTMLElement) => void;
   openImages: ReplyFilesDeps['openImages'];
   name: (item: Delegation) => string;
@@ -79,7 +79,7 @@ function delegated(session: Session, item: Delegation, actions: Actions, progres
       + (item.completedAt ? duration(item.createdAt, item.completedAt) : '') + (wait ? ' · ' + label('wait') : ''),
     since: item.status === 'running' ? item.createdAt : undefined,
     approval: item.pendingApproval ? () => actions.approvalLine(session, item, item.pendingApproval!) : undefined,
-    detail: root => root.append(...actions.cards(session, [item], undefined, progress)),
+    detail: root => root.append(...actions.cards(session, [item], progress)),
   };
 }
 
@@ -422,7 +422,7 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
     if (row) {
       const latest = row.delegationId && paneSession(pane);
       const currentItem = latest && latest.id === session.id && latest.delegations?.find(item => item.id === row.delegationId);
-      if (latest && currentItem) selected.append(...actions.cards(latest, [currentItem], undefined, 'row'));
+      if (latest && currentItem) selected.append(...actions.cards(latest, [currentItem], 'row'));
       else if (child && row.child) {
         selected.append(child.body);
         if (child !== previous?.child) void child.load();

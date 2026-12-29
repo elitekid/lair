@@ -1,4 +1,9 @@
 // Restore delegation outcomes from result files, mark unknown outcomes and clear correction flags.
+import {
+  clearCorrection, clearMainApply, interruptAttempt, interruptOperation, markRestartNotice, queueRestartNotice, recordCommandOutput,
+  recordConflicts, recordFailure, recordMainApply, recordOutputError, recordUnknown, reopenReview, restoreAttemptAnswer, restoreCommandResult,
+  restoreCommandStatus, restoreWorkerResult, resumeAutoApply, stampUnknownEnd,
+} from './delegation-state';
 import { queueDelivery } from './delivery-queue';
 import { isWireText, wire, wireKo, wireLocal, type WireText } from '../shared/i18n/wire';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
@@ -15,25 +20,17 @@ import { captureStartId } from './process-tree';
 /** Clear the correction flag if initial delivery is unconfirmed (no deliveredTurnId). The next delivery carries the restored final result for the first time. Return true if cleared. */
 export function clearUnconfirmedCorrection(item: Delegation): boolean {
   if (item.deliveredTurnId || (item.correctedAt === undefined && item.correctionDeliveredTurnId === undefined)) return false;
-  delete item.correctedAt; delete item.correctionDeliveredTurnId;
+  clearCorrection(item);
   return true;
 }
 
 export type UnknownReasonKey = 'wireWork.unknown.fileMissingAlive' | 'wireWork.unknown.fileMissingGone' | 'wireWork.unknown.fileMissingUnchecked' | 'wireWork.unknown.worker' | 'wireWork.unknown.notReaped'
   | 'wireWork.unknown.noReport' | 'wireWork.unknown.workerNotReaped' | 'wireWork.unknown.workerAlive' | 'wireWork.unknown.workerGone' | 'wireWork.unknown.workerUnchecked';
 
-/** Clear unknown fields when an unknown outcome becomes final. */
-function clearUnknown(item: Delegation): void {
-  delete item.unknownReason; delete item.unknownReasonI18n; delete item.unknownProcess; delete item.unknownReleasedAt;
-}
-
 /** Mark the outcome unknown with a one-line Korean reason and wire key. processState records the command process check. */
 export function markUnknown(item: Delegation, key: UnknownReasonKey, processState?: NonNullable<Delegation['unknownProcess']>): void {
   const text = wire(key);
-  item.status = 'unknown';
-  item.unknownReason = wireKo(text);
-  item.unknownReasonI18n = text;
-  if (processState) item.unknownProcess = processState; else delete item.unknownProcess;
+  recordUnknown(item, text, () => wireKo(text), processState);
 }
 
 export function processExists(pid: number): boolean {
@@ -81,8 +78,8 @@ function redactedWire(i18n: WireText): WireText {
 /** Store the first 1,000 characters of the output file error with optional translation metadata. Clear stale metadata when absent. */
 export function recordOutputFileError(item: Delegation, raw: string, i18n?: WireText): void {
   const clean = redactProviderKeys(raw);
-  item.outputFileError = clean.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
-  if (i18n && raw.length <= 1000) item.outputFileErrorI18n = clean === raw ? i18n : redactedWire(i18n); else delete item.outputFileErrorI18n;
+  recordOutputError(item, clean.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''),
+    () => i18n && raw.length <= 1000 ? (clean === raw ? i18n : redactedWire(i18n)) : undefined);
 }
 
 /** Post-command error inputs. failed controls the exit sentence. folderHeld selects the longer live cleanup warning with folder restrictions or the short recovery version. */
@@ -111,10 +108,10 @@ export function recordCommandEndError(item: Delegation, input: CommandEndErrorIn
     else add('이 명령이 남긴 프로세스를 모두 끝냈는지 확인하지 못했어.', wire('wireWork.command.notReaped'));
   }
   if (!parts.length) return;
-  item.error = redactProviderKeys(parts.map(part => part.raw).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '');
-  const args = { reason: redactProviderKeys(parts.map(part => part.ko).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), reasonEn: redactProviderKeys(parts.map(part => part.en).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') };
-  item.errorI18n = wire('wireWork.command.errorCombined', args);
-  if (failureKey && item.errorI18n.args) item.errorI18n.args.failureKey = failureKey;
+  recordFailure(item, redactProviderKeys(parts.map(part => part.raw).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => {
+    const args = { reason: redactProviderKeys(parts.map(part => part.ko).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), reasonEn: redactProviderKeys(parts.map(part => part.en).join(' ')).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') };
+    return wire('wireWork.command.errorCombined', args);
+  }, failureKey);
 }
 
 /** Return the supervisor result only if its structure, delegation ID and attempt match the record. Otherwise return undefined. */
@@ -144,31 +141,28 @@ export function restoreCommandEnd(item: Delegation, now: string): DelegationStat
     const pid = item.supervisor?.pid;
     const gone = pid !== undefined && !processExists(pid);
     markUnknown(item, gone ? 'wireWork.unknown.fileMissingGone' : 'wireWork.unknown.fileMissingUnchecked', gone ? 'gone' : 'unchecked');
-    item.completedAt ??= now;
+    stampUnknownEnd(item, now);
     return item.status;
   }
-  clearUnknown(item);
-  item.completedAt = result.finishedAt ?? now;
-  item.exitCode = result.code;
-  if (result.truncated) item.outputTruncated = true;
+  restoreCommandResult(item, result.finishedAt ?? now, result.code, result.truncated);
   // New results contain the actual tail. Read the output file end only for older results missing this field. Output beyond 64 MB is truncated there.
   const fileTail = result.tail === undefined && item.outputFile ? readOutputTail(item.outputFile, OUTPUT_TAIL_CHARS) : '';
   const tail = result.tail !== undefined ? result.tail : redactedCommandTail(fileTail, fileTail.length >= OUTPUT_TAIL_CHARS);
-  if (tail) item.result = tail;
+  recordCommandOutput(item, tail);
   if (result.fileError) recordOutputFileError(item, result.fileError, result.fileErrorI18n);
   if (result.stopReason === 'disconnect') {
-    if (result.reaped) { item.status = 'interrupted'; item.interruption = 'app-exit'; return item.status; }
+    if (result.reaped) return restoreCommandStatus(item, 'interrupted');
     markUnknown(item, 'wireWork.unknown.notReaped', 'unchecked');
     return item.status;
   }
   // The result's stop flag lacks a reason. Use stopReason recorded before sending stop, defaulting to stopped.
   // As in finishCommand, a shutdown stop means interrupted with confirmed cleanup and unknown otherwise.
   if (result.stopReason === 'stop' && item.stopReason === 'closing') {
-    if (result.reaped) { item.status = 'interrupted'; item.interruption = 'app-exit'; return item.status; }
+    if (result.reaped) return restoreCommandStatus(item, 'interrupted');
     markUnknown(item, 'wireWork.unknown.notReaped', 'unchecked');
     return item.status;
   }
-  item.status = result.stopReason === 'stop' ? (item.stopReason === 'timeout' ? 'timeout' : 'stopped') : result.code === 0 ? 'completed' : 'failed';
+  restoreCommandStatus(item, result.stopReason === 'stop' ? (item.stopReason === 'timeout' ? 'timeout' : 'stopped') : result.code === 0 ? 'completed' : 'failed');
   recordCommandEndError(item, { failed: item.status === 'failed', code: result.code, signal: result.signal, reaped: result.reaped, folderHeld: false });
   return item.status;
 }
@@ -182,7 +176,7 @@ export function markWorkerUnknown(item: Delegation, now: string): void {
   if (pid === undefined) markUnknown(item, 'wireWork.unknown.worker', 'unchecked');
   else if (!processExists(pid)) markUnknown(item, 'wireWork.unknown.workerGone', 'gone');
   else markUnknown(item, 'wireWork.unknown.workerUnchecked', 'unchecked');
-  item.completedAt ??= now;
+  stampUnknownEnd(item, now);
 }
 
 /** Restore and hold results completed while offline. Use the same message for pending batches held on restart by delivery-batch.ts holdWaitingAtBoot. */
@@ -196,17 +190,7 @@ function restoreWorkerAnswer(item: Delegation, directory: string, language: Inst
   if (!key || !takesAnswer(item)) return false;
   const answer = readAnswer(directory, item.id, key);
   if (!answer) return false;
-  clearUnknown(item);
-  delete item.interruption;
-  delete item.restartNotice;
-  delete item.partialResult;
-  delete item.error;
-  delete item.errorI18n;
-  item.status = 'completed';
-  item.completedAt = answer.at;
-  item.usage = answer.usage;
-  item.engineModels = answer.models;
-  item.costUsd = answer.costUsd;
+  restoreWorkerResult(item, answer);
   settleRun(item, { reply: answer.reply, endedAt: answer.at, language, worker: answer });
   return true;
 }
@@ -241,7 +225,7 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
   // Likewise hold one notification for restored complete, failed, stopped or unknown outcomes. Suggest delegating again for unknown outcomes.
   const notices = (session.delegations ?? []).filter(item => item.mode !== 'write' && item.status !== 'running' && !item.deliveredTurnId && !item.restartQueued
     && (restored.includes(item) || stale.includes(item) || (item.restartNotice === true && (item.status === 'interrupted' ? item.interruption === 'app-exit' : item.status === 'unknown'))));
-  for (const item of notices) { if (item.status === 'interrupted' || item.status === 'unknown') item.restartNotice = true; item.restartQueued = true; }
+  for (const item of notices) queueRestartNotice(item, item.status === 'interrupted' || item.status === 'unknown');
   const noticeIds = (pick: (item: Delegation) => boolean) => notices.filter(pick).map(item => item.id);
   const interruptedIds = noticeIds(item => item.status === 'interrupted');
   const unknownIds = noticeIds(item => item.status === 'unknown');
@@ -254,7 +238,7 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
   const correctionIds = (session.delegations ?? []).filter(item => item.mode !== 'write' && item.status !== 'running' && item.deliveredTurnId
     && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined && !notices.includes(item)).map(item => item.id);
   if (correctionIds.length) {
-    for (const item of session.delegations ?? []) if (correctionIds.includes(item.id) && item.status === 'interrupted') item.restartNotice = true;
+    for (const item of session.delegations ?? []) if (correctionIds.includes(item.id) && item.status === 'interrupted') markRestartNotice(item);
     const queued = session.queue?.length ?? 0;
     const queuedIds = (session.queue ?? []).reduce((sum, entry) => sum + (entry.delivery?.length ?? 0), 0);
     holdDelivery(correctionIds, '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.correctedDelegation'));
@@ -267,7 +251,7 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
     const ops: Array<{ id: string; wasWriting: boolean }> = [];
     for (const op of item.write.ops ?? []) if (op.stage === 'preparing' || op.stage === 'writing') {
       ops.push({ id: op.id, wasWriting: op.stage === 'writing' });
-      op.stage = 'interrupted'; op.completedAt ??= now; touched = true;
+      interruptOperation(op, now); touched = true;
     }
     const write = item.write;
     const plan = item.mainApply;
@@ -278,13 +262,13 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
       && write.attempts.some(candidate => candidate.index === plan.attempt && candidate.id === last.attemptId);
     if (plan?.state === 'scheduled') {
       if (ops.length || started || stopped || write.outcome) {
-        delete item.mainApply;
+        clearMainApply(item);
         if (!stopped && write.outcome?.kind === 'applied' && last?.id === write.outcome.opId && last.files.some(file => file.skip === 'conflict')) {
-          item.mainApply = { ...plan, state: 'partial' };
+          recordMainApply(item, { ...plan, state: 'partial' });
         }
         touched = true;
       } else if (plan.by === 'user') {
-        plan.by = 'auto';
+        resumeAutoApply(plan);
         touched = true;
       }
     }
@@ -297,10 +281,9 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
       if ((pending?.state === 'partial' || pending?.state === 'conflict') && !pending.conflicts && last?.kind === 'apply'
           && write.attempts.some(candidate => candidate.index === pending.attempt && candidate.id === last.attemptId)) {
         const count = last.files.filter(file => file.skip === 'conflict').length;
-        if (count) pending.conflicts = count;
+        if (count) recordConflicts(pending, count);
       }
-      item.applyReview = 'main';
-      delete item.deliveredTurnId;
+      reopenReview(item);
       const key = item.budgetId ?? '';
       const group = reviews.get(key) ?? [];
       group.push(item.id);
@@ -317,15 +300,12 @@ export function recoverDelegationsAtBoot(session: Session, now: string, director
       const answer = !openRun?.end || openRun.end === 'ok' ? readAnswer(directory, item.id, attempt.id) : undefined;
       touched = true;
       if (answer) {
-        attempt.reply = answer.reply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-        attempt.usage = answer.usage;
-        attempt.engineModels = answer.models;
-        attempt.costUsd = answer.costUsd;
+        restoreAttemptAnswer(attempt, answer);
         answered.push(attempt.id);
         // Leave it open: captureAttempt settles it after checking worker exit, and another shutdown before that finds it again.
         continue;
       }
-      attempt.status = 'interrupted'; attempt.completedAt ??= now;
+      interruptAttempt(attempt, now);
       // Close the candidate's open last run in the same save without overwriting closed runs.
       if (openRun && !openRun.end) endRunOnly(openRun, 'interrupted', now);
     }
@@ -349,7 +329,7 @@ export async function resumeWriteReviews(sessions: Session[],
       if (!attempt?.place && attempt?.placeRemoved?.reason !== 'expired') continue;
       try {
         const result = await preview(session.id, item.id, attempt.id);
-        if (item.mainApply === plan && result.conflicts > 0) plan.conflicts = result.conflicts;
+        if (item.mainApply === plan && result.conflicts > 0) recordConflicts(plan, result.conflicts);
       } catch { /* Continue delivering other results even if the copy was removed or the conversation disappeared. */ }
     }
     drain(session);

@@ -1,15 +1,6 @@
-// answerDetail display levels and request types. The backend validates input.
-
-/** Reply display levels from simple through standard to full detail. */
-export const ANSWER_DETAILS = ['simple', 'standard', 'full'] as const;
-export type AnswerDetail = (typeof ANSWER_DETAILS)[number];
+// Deprecated set-answer-detail request kept so older remote views and phones get no error.
 
 /**
- * Immediately set delegation card, result card and progress detail across conversations, panes and web. Choose simple (default), standard or full. Preserve reply content and model instructions. Return the UI Snapshot.
+ * Deprecated. The reply detail setting was removed. Any value is accepted and nothing changes. Return the UI Snapshot.
  */
-export type AnswerDetailRequest = { kind: 'set-answer-detail'; value: AnswerDetail };
-
-/** Snapshot field defaulting to simple when omitted. */
-export interface AnswerDetailFields {
-  answerDetail?: AnswerDetail;
-}
+export type AnswerDetailRequest = { kind: 'set-answer-detail'; value: string };

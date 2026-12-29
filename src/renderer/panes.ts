@@ -17,8 +17,7 @@ import { ensureDelegationTicker } from './delegation.js';
 import { refreshProgress, tickProgress } from './work-delegation-line.js';
 import { renderSubStrip } from './sub-session-strip.js';
 import { budgetClockNeeded, renderBudgetBar } from './budget-bar.js';
-import { createLogToggle, hasLogContent, liveLabel, syncLogToggle } from './activity.js';
-import { answerDetail } from './answer-detail.js';
+import { liveLabel } from './activity.js';
 import { asyncQuestionWaiting } from './async-question.js';
 import { asyncQuestionStatusText, paintWorkLine } from './work-status.js';
 import { fillExample, focusComposer, promptRaw, setupPending, syncComposer, temporaryLine, temporaryLineTitle } from './composer.js';
@@ -393,7 +392,6 @@ function paneHost(pane: Pane): HTMLElement {
             <span class="si-wait-icon" data-role="streaming-wait" aria-hidden="true"></span>
             <span class="streaming-label" data-role="streaming-label">${panesText('panes.host.thinking')}</span>
             <span class="si-time" data-role="streaming-time"></span>
-            <span class="si-actions" data-role="streaming-actions"></span>
           </div>
         </div>
         <span class="sr-only" data-role="streaming-sr" role="status" aria-live="polite"></span>
@@ -1518,17 +1516,16 @@ function sweepAnnouncers() {
   for (const id of Array.from(indicatorClocks.keys())) if (peekPane?.id !== id && !app.panes.some(pane => pane.id === id)) indicatorClocks.delete(id);
 }
 
-/** Per-pane clock values. since is the ISO reference time, sub selects subtask elapsed format and writingUntil ends the writing indicator (zero if absent). */
-const indicatorClocks = new Map<string, { turnId?: string; since: string; sub: boolean; writingUntil: number }>();
+/** Per-pane clock values. since is the ISO reference time and writingUntil ends the writing indicator (zero if absent). */
+const indicatorClocks = new Map<string, { turnId?: string; since: string; writingUntil: number }>();
 
 /** Shared time formatting for events and clock ticks. */
-function elapsedText(since: string, sub: boolean): string {
-  const time = formatElapsed(Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000)));
-  return sub ? ` · ${panesText('panes.live.subtask', { time })}` : ` · ${time}`;
+function elapsedText(since: string): string {
+  return ` · ${formatElapsed(Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000)))}`;
 }
 
 /** Store clock values and schedule a timer for attached panes. Detached panes schedule via renderPane → updateIndicator on reattachment. */
-function noteClock(pane: Pane, clock: { turnId?: string; since: string; sub: boolean; writingUntil: number }) {
+function noteClock(pane: Pane, clock: { turnId?: string; since: string; writingUntil: number }) {
   indicatorClocks.set(pane.id, clock);
   // Skip timers while viewing older requests because the clock skips hidden progress rows.
   if (!pane.anchor && pane.host?.isConnected) ensureIndicatorTicker();
@@ -1557,16 +1554,6 @@ function updateIndicator(pane: Pane) {
   const turnSession = turn ? paneSession(pane) : undefined;
   const browserTab = turnSession ? browserTabFor(turnSession.id) : undefined;
   syncPaneBrowserMini(pane, Boolean(turn), browserTab);
-  const slot = indicator.querySelector<HTMLElement>('[data-role="streaming-actions"]')!;
-  const toggle = slot.querySelector<HTMLButtonElement>('[data-log-toggle]');
-  // When the bottom button's request (dataset.turnId) stops running due to completion, a new request or automatic compaction, only if that button had focus
-  // move focus to the completed request's card or trailing row button. Never scroll even for offscreen buttons. Leave focus alone without a target.
-  // syncLogToggle below retargets the button to the new request.
-  if (toggle && !pane.anchor && document.activeElement === toggle && toggle.dataset.turnId && toggle.dataset.turnId !== turn?.id) {
-    const next = Array.from(pane.host.querySelectorAll<HTMLButtonElement>('.messages [data-log-toggle]'))
-      .find(item => item.dataset.turnId === toggle.dataset.turnId && item.dataset.sessionId === toggle.dataset.sessionId);
-    next?.focus({ preventScroll: true });
-  }
   indicator.classList.toggle('hidden', hide);
   const label = indicator.querySelector<HTMLElement>('[data-role="streaming-label"]')!;
   const time = indicator.querySelector<HTMLElement>('[data-role="streaming-time"]')!;
@@ -1576,11 +1563,11 @@ function updateIndicator(pane: Pane) {
     if (label.textContent !== text) label.textContent = text;
     if (label.title !== title) label.title = title;
   };
-  const setTime = (iso: string, sub: boolean) => {
-    const text = elapsedText(iso, sub);
+  const setTime = (iso: string) => {
+    const text = elapsedText(iso);
     if (time.textContent !== text) time.textContent = text;
   };
-  // Compact view hides the bottom row via .chat-container.has-work-line when a bubble contains a work row. Disable when absent or only progress is needed.
+  // The bottom row is hidden via .chat-container.has-work-line when a bubble contains a work row. Disable when absent or only progress is needed.
   const chatBox = pane.host.querySelector<HTMLElement>(':scope > .chat-container');
   const setWorkLineShown = (on: boolean) => { chatBox?.classList.toggle('has-work-line', on); };
   // Check and announce completion before branching on compaction. Use the completed request's status for the announcement.
@@ -1609,12 +1596,11 @@ function updateIndicator(pane: Pane) {
   if (compaction) {
     label.classList.remove('hidden');
     setLabel(compaction.restart ? panesText('panes.live.compactRestart') : compaction.kind === 'summary' ? panesText('panes.live.compactSummary') : panesText('panes.live.compacting'));
-    setTime(compaction.createdAt, false);
-    noteClock(pane, { since: compaction.createdAt, sub: false, writingUntil: 0 });
+    setTime(compaction.createdAt);
+    noteClock(pane, { since: compaction.createdAt, writingUntil: 0 });
     announce(pane.id, sr, label.textContent ?? '', false);
     indicator.classList.remove('needs-you');
     setWorkLineShown(false);
-    toggle?.classList.add('hidden');
     return;
   }
   if (!turn) {
@@ -1629,17 +1615,15 @@ function updateIndicator(pane: Pane) {
   const stopping = turn.status === 'stopping';
   // Waiting for a taken-over tab's return uses the approval needs-you style. Compute priority at render time as stopping, approval wait, takeover, then ordinary text.
   // Takeover alone leaves progress unchanged because requests independent of that tab keep running. Browser cards and panels show tab takeover.
-  // Only compact view uses the same warning for browser turns handed to users (waiting in turn.browser.waits) and pending async questions. Keep detailed and default stages unchanged.
-  const simple = answerDetail() === 'simple';
-  const takenOver = !stopping && !waiting && Boolean(turn.browser?.waits?.some(item => item.state === 'waiting' && (simple || item.kind === 'takeover')));
-  const asking = simple && !stopping && !waiting && !takenOver && Boolean(session && asyncQuestionWaiting(session));
+  // Browser turns handed to users (waiting in turn.browser.waits) and pending async questions use the same warning.
+  const takenOver = !stopping && !waiting && Boolean(turn.browser?.waits?.some(item => item.state === 'waiting'));
+  const asking = !stopping && !waiting && !takenOver && Boolean(session && asyncQuestionWaiting(session));
   const wasAttention = indicator.classList.contains('needs-you');
   indicator.classList.toggle('needs-you', waiting || takenOver || asking);
   // CSS draws user wait indicators via data-kind. Use hollow circles for approval and takeover and a question mark for questions, the only literal character.
   const questioning = waiting && (turn.approvals ?? []).some(item => item.status === 'pending' && (item.kind === 'question' || item.kind === 'elicitation'));
   const waitKind = asking || questioning ? 'ask' : 'approval';
   if (wait.dataset.kind !== waitKind) { wait.dataset.kind = waitKind; wait.textContent = waitKind === 'ask' ? '?' : ''; }
-  let sub: string | undefined;
   let generic = false;
   if (stopping) setLabel(panesText('panes.live.stopping'));
   else if (takenOver) { const text = panesText('panes.live.browserTakenOver'); setLabel(text, text); }
@@ -1650,33 +1634,24 @@ function updateIndicator(pane: Pane) {
     let grow = writing.get(pane.id);
     if (!grow || grow.turnId !== turn.id) { grow = { turnId: turn.id, length, at: 0 }; writing.set(pane.id, grow); }
     if (length !== grow.length) { grow.length = length; grow.at = Date.now(); }
-    const live = liveLabel(turn, turn.activity ?? [], Date.now() - grow.at < WRITING_MS, simple, session?.noFolder === true);
-    // In compact view retain the previous wording for stages without new text (next step) to avoid flicker.
+    const live = liveLabel(turn, turn.activity ?? [], Date.now() - grow.at < WRITING_MS, session?.noFolder === true);
+    // Retain the previous wording for stages without new text (next step) to avoid flicker.
     if (!(live.keep && label.textContent && !wasAttention)) setLabel(live.label, live.title);
-    // Compact view always measures from request start without switching to subtask timing.
-    sub = simple ? undefined : live.subStartedAt;
     generic = Boolean(live.generic);
   }
-  // Show subtask elapsed time for exactly one running subtask and request elapsed time otherwise. Compact view always uses request time.
-  setTime(sub ?? turn.createdAt, Boolean(sub));
+  // Elapsed time is always measured from request start, without switching to subtask timing.
+  setTime(turn.createdAt);
   // Hide generic working text, showing only a gray dot and time. Keep screen reader text unchanged.
   label.classList.toggle('hidden', generic && !waiting && !takenOver && !asking && !stopping);
   const grown = writing.get(pane.id);
   const writingUntil = !stopping && grown && Date.now() - grown.at < WRITING_MS ? grown.at + WRITING_MS : 0;
-  noteClock(pane, { turnId: turn.id, since: sub ?? turn.createdAt, sub: Boolean(sub), writingUntil });
-  // In compact view show the same status and time in the bubble's work row and hide the bottom row. Keep the bottom row visible until the bubble exists.
-  setWorkLineShown(simple && paintWorkLine(pane.host, turn.id, { text: label.textContent ?? '', generic, attention: !stopping && (waiting || takenOver || asking), kind: waitKind, since: turn.createdAt }));
+  noteClock(pane, { turnId: turn.id, since: turn.createdAt, writingUntil });
+  // Show the same status and time in the bubble's work row and hide the bottom row. Keep the bottom row visible until the bubble exists.
+  setWorkLineShown(paintWorkLine(pane.host, turn.id, { text: label.textContent ?? '', generic, attention: !stopping && (waiting || takenOver || asking), kind: waitKind, since: turn.createdAt }));
   announce(pane.id, sr, label.textContent ?? '', waiting || stopping || takenOver || asking, turn.id);
   const announcer = announcers.get(pane.id);
   if (announcer) { announcer.running = true; announcer.turnId = turn.id; announcer.watchedSessionId = session?.id; }
   setBusy(true);
-  // Show the button only for nonempty progress logs. Create once and update only text (count and expansion) and ARIA.
-  const show = Boolean(session && hasLogContent(turn));
-  if (show && session) {
-    const button = toggle ?? slot.appendChild(createLogToggle('si-log-toggle'));
-    button.classList.remove('hidden');
-    syncLogToggle(button, pane.id, session, turn);
-  } else toggle?.classList.add('hidden');
   // The browser card (browser-mini.ts) floats outside progress at the pane's bottom right. syncPaneBrowserMini manages removal.
 }
 
@@ -1711,7 +1686,7 @@ function tickIndicators() {
     ticked += 1;
     if (clock.writingUntil && Date.now() >= clock.writingUntil) { updateIndicator(pane); continue; }
     // Find time elements by shared data-role within the pane host for both bottom progress and compact bubble work rows.
-    const text = elapsedText(clock.since, clock.sub);
+    const text = elapsedText(clock.since);
     // Write time alone without a separator in work rows, matching elapsedLabel in work-status.ts.
     if (clock.turnId) tickProgress(pane, clock.turnId);
     const bare = text.replace(/^ · /, '');

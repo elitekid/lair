@@ -1,5 +1,4 @@
 import { tickProgressRows } from './work-delegation-line.js';
-import { syncChatFold } from './chat-folds.js';
 import { t as policyText } from '../shared/i18n/policy.js';
 // Delegation cards and delivery rows follow earlier tray conventions for headers, timing and delays
 // (including 3- and 7-minute thresholds and delay and extended delay labels). Place cards under the originating turn
@@ -21,7 +20,6 @@ import { jumpToTurnMessage } from './chat.js';
 import { openPopover, type PopoverHandle } from './popover.js';
 import { active, app, openSession, paneSession, refreshAllAndWait, scheduleRender, sessionPanes, type Pane } from './state.js';
 import { } from './view-only.js';
-import { answerDetail } from './answer-detail.js';
 import { flashMessage, formatElapsed, formatRelativeTime, messageOf, node } from './util.js';
 import { reviveTurns } from './turn-park.js';
 import { activitySection, autoReadIds, commandOutput, delegationResult, resultMarkdown, saveDelegationFile } from './delegation-result.js';
@@ -645,13 +643,6 @@ function delegationCard(session: Session, item: Delegation, auto: ReadonlySet<st
       commandNodes.push(dir);
     }
   }
-  // Append additional task lines as text nodes hidden except in detailed view. Leave command delegations unchanged.
-  if (item.mode !== 'command') {
-    const lines = item.task.split('\n');
-    const at = lines.findIndex(line => line.trim());
-    const rest = at >= 0 ? lines.slice(at + 1).join('\n').trim() : '';
-    if (rest) task.append(node('span', 'ld-task-rest', `\n${rest}`));
-  }
   // Order task, result status, then necessary actions.
   const status = node('div', 'ld-status');
   status.append(state);
@@ -744,7 +735,7 @@ function delegationCard(session: Session, item: Delegation, auto: ReadonlySet<st
   return card;
 }
 
-// Handle turn and direct delegations once per group. Cards added on expansion use the same opening path.
+// Handle the direct delegation group's card clicks once.
 function bindDelegationOpen(group: HTMLElement, session: Session, items: Delegation[]) {
   group.addEventListener('click', event => {
     const target = event.target;
@@ -771,106 +762,15 @@ export function delegationsOf(session: Session, turn: Turn): Delegation[] {
   return (session.delegations ?? []).filter(item => item.turnId === turn.id);
 }
 
-/** Compact view folds only successful completed delegations with normal reports, no pending approvals and fully applied writes into the work line. */
-export function quietDelegation(item: Delegation): boolean {
-  // Keep startChoice and fallback reasons ungrouped so users need not open both group and card to see why.
-  return item.status === 'completed' && !item.pendingApproval && !item.startChoice && !item.fallback && (item.mode !== 'write' || item.mainApply?.state === 'done')
-    && item.outcome !== 'partial' && item.outcome !== 'blocked' && item.outcome !== 'unstructured' && item.outcome !== 'empty';
-}
-
-/**
- * Attach one turn's cards together without inter-turn spacing. Groups preceding steering instructions take a suffix
- * based on the first delegation ID to distinguish groups.
- */
-export function delegationCards(session: Session, items: Delegation[], groupTail?: string, progress?: 'row' | 'child'): HTMLElement[] {
+/** One turn's delegation cards, shown inside the work row. */
+export function delegationCards(session: Session, items: Delegation[], progress: 'row' | 'child'): HTMLElement[] {
   if (!items.length) return [];
   const group = node('div', 'lair-delegations');
-  if (!progress) bindDelegationOpen(group, session, items);
-  group.dataset.msgId = groupTail ? `delegations:${items[0].turnId}:${groupTail}` : `delegations:${items[0].turnId}`;
+  group.dataset.msgId = `delegations:${items[0].turnId}`;
   group.dataset.ts = items[0].createdAt;
   const auto = autoReadIds(session.delegations ?? items);
-  // Bundle two or more successful completions with normal reports, no pending approvals and fully applied writes. Build regular cards on expansion.
-  // Leave single cards ungrouped to avoid collapsing a lone success while cards with reasons remain expanded.
-  // Partition bundled and remaining cards in one pass.
-  const quiet: Delegation[] = [];
-  const rest: Delegation[] = [];
-  const quietFlags = items.map(quietDelegation);
-  const bundled = quietFlags.filter(Boolean).length >= 2;
-  items.forEach((item, at) => (bundled && quietFlags[at] ? quiet : rest).push(item));
-  // Key expansion by group ID independent of membership so completion changing the first delegation preserves expansion.
-  if (quiet.length) group.append(bundleRow(session, quiet, auto, `${session.id}:${group.dataset.msgId}`));
-  group.append(...rest.map(item => delegationCard(session, item, auto, progress)));
+  group.append(...items.map(item => delegationCard(session, item, auto, progress)));
   return [group];
-}
-
-/** Expanded bundles keyed by conversation ID and group ID survive redraws. */
-const openBundles = new Set<string>();
-/** Explicit user collapses override detailed view's default expansion as with opened and closed in delegation-result.ts. */
-const closedBundles = new Set<string>();
-const BUNDLE_MEMORY = 50;
-/** Expansion sync per visible bundle button, released with the button. */
-const bundlePainters = new WeakMap<HTMLElement, () => void>();
-
-/** Evict oldest insertions first above the limit. */
-function remember(set: Set<string>, key: string): void {
-  set.delete(key);
-  set.add(key);
-  if (set.size > BUNDLE_MEMORY) set.delete(set.values().next().value as string);
-}
-
-const bundleOpen = (key: string): boolean => openBundles.has(key) || (answerDetail() === 'full' && !closedBundles.has(key));
-
-/** On reply detail changes sync only visible bundle expansion without recreating elements. */
-export function repaintBundleFolds(): void {
-  document.querySelectorAll<HTMLElement>('.lair-delegations .ld-bundle').forEach(button => bundlePainters.get(button)?.());
-}
-
-/** Show completed delegation count and per-mode counts in first appearance order, e.g. two research and one write. */
-function bundleLabel(items: Delegation[]): string {
-  const counts = new Map<Delegation['mode'], number>();
-  for (const item of items) counts.set(item.mode, (counts.get(item.mode) ?? 0) + 1);
-  return [resultText('result.deleg.bundle.label', { n: items.length }), ...[...counts].map(([mode, n]) => `${modeLabel(mode)} ${n}`)].join(' · ');
-}
-
-/** The successful bundle button is .ld-bundle with space-separated data-delegation-ids for budget-bar and attention DOM activation. */
-function bundleRow(session: Session, items: Delegation[], auto: ReadonlySet<string>, key: string): HTMLElement {
-  const wrap = node('div', 'ld-bundle-wrap');
-  const button = node('button', 'ld-bundle');
-  button.type = 'button';
-  button.dataset.delegationIds = items.map(item => item.id).join(' ');
-  const label = node('span', 'ld-bundle-label', bundleLabel(items));
-  const toggle = node('span', 'ld-bundle-toggle');
-  const list = node('div', 'ld-bundle-cards');
-  const paint = () => {
-    const open = bundleOpen(key);
-    toggle.textContent = resultText(open ? 'result.deleg.bundle.hide' : 'result.deleg.bundle.show');
-    if (open && !list.childElementCount) list.append(...items.map(item => delegationCard(session, item, auto)));
-    if (!open) list.replaceChildren();
-    list.hidden = !open;
-    syncChatFold(button, open, list);
-  };
-  button.addEventListener('click', () => {
-    // Invert visible state so a hidden pane missing detail changes still responds correctly on first click despite stale memory.
-    const open = button.getAttribute('aria-expanded') !== 'true';
-    // Remember collapses regardless of detail level.
-    if (open) { remember(openBundles, key); closedBundles.delete(key); } else { openBundles.delete(key); remember(closedBundles, key); }
-    // On expansion release bottom following and preserve the clicked row's screen position as in delegation-result.ts toggleResultOpen.
-    const scroller = button.closest<HTMLElement>('.chat-container');
-    const paneId = button.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;
-    const pane = paneId ? app.panes.find(item => item.id === paneId) : undefined;
-    const before = open && scroller ? button.getBoundingClientRect().top : 0;
-    if (open && pane) pane.follow = false;
-    paint();
-    if (open && scroller) {
-      const shift = button.getBoundingClientRect().top - before;
-      if (shift) scroller.scrollTop += shift;
-    }
-  });
-  bundlePainters.set(button, paint);
-  button.append(label, toggle);
-  paint();
-  wrap.append(button, list);
-  return wrap;
 }
 
 /** User-created delegations (origin 'direct') lack matching turns. Collect them oldest first at conversation end. */
@@ -898,10 +798,9 @@ export function delegationBusyKey(): string {
 /** Include card dependencies (delivery queue items and stopping state) in the turn fragment key. */
 export function delegationKey(session: Session, items: Delegation[]): unknown {
   if (!items.length) return null;
-  // Include detail level since hidden panes may miss repaints on changes.
   // Include batch wait text because sibling delegations and main turn state affect it.
   // Include the folder since moving conversations affects the execution row comparison of item.directory and session.projectPath in delegationCard.
-  return [session.projectPath, items, items.filter(item => item.deliveryWait === true).map(item => waitReason(session, item)), delegationChangeBlock(), answerDetail() === 'full', (session.queue ?? []).filter(entry => entry.delivery).map(entry => [entry.delivery, entry.state]),
+  return [session.projectPath, items, items.filter(item => item.deliveryWait === true).map(item => waitReason(session, item)), delegationChangeBlock(), (session.queue ?? []).filter(entry => entry.delivery).map(entry => [entry.delivery, entry.state]),
     session.turns.flatMap(turn => turn.steers ?? []).filter(steer => steer.delivery).map(steer => [steer.delivery, steer.status]),
     items.filter(item => stopping.has(item.id) || releasing.has(item.id) || (item.pendingApproval && answering.has(item.pendingApproval.id))).map(item => [item.id, stopping.has(item.id), releasing.has(item.id)])];
 }
@@ -1190,20 +1089,14 @@ export function reviveDelegation(pane: Pane, delegationId: string): void {
   if (item) reviveTurns(pane, [item.turnId]);
 }
 
-/** Navigate to a rendered card and briefly highlight it. Expand a collapsed bundle once to search. Return false immediately if missing. */
+/** Navigate to a rendered card and briefly highlight it. Return false immediately if missing. */
 function focusDelegationCard(pane: Pane, delegationId: string): boolean {
   reviveDelegation(pane, delegationId);
-  const find = () => pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
-  let card = find();
-  if (!card) {
-    const bundle = pane.host?.querySelector<HTMLElement>(`.ld-bundle[data-delegation-ids~="${CSS.escape(delegationId)}"]`);
-    if (bundle?.getAttribute('aria-expanded') === 'false') { bundle.click(); card = find(); }
-  }
+  const card = pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
   if (!card || card.getClientRects().length === 0) return false; // Open in the panel if hidden inside a collapsed work line.
-  const found = card;
   pane.follow = false;
-  found.scrollIntoView({ block: 'center' });
-  flashMessage(found);
+  card.scrollIntoView({ block: 'center' });
+  flashMessage(card);
   return true;
 }
 
@@ -1214,10 +1107,10 @@ export function showDelegation(pane: Pane, session: Session, item: Delegation, o
   return 'panel';
 }
 
-/** delegation-bundle toggles the containing bundle like a user click. Return grouped IDs or null if absent from the pane. */
+/** delegation-bundle toggles the work row's finished group like a user click. Return grouped IDs or null if absent from the pane. */
 export function setDelegationBundle(pane: Pane, delegationId: string, open: boolean): string[] | null {
   reviveDelegation(pane, delegationId);
-  const bundle = pane.host?.querySelector<HTMLElement>(`:is(.ld-bundle, .progress-fold)[data-delegation-ids~="${CSS.escape(delegationId)}"]`);
+  const bundle = pane.host?.querySelector<HTMLElement>(`.progress-fold[data-delegation-ids~="${CSS.escape(delegationId)}"]`);
   if (!bundle) return null;
   const ids = bundle.dataset.delegationIds!.split(' ');
   if ((bundle.getAttribute('aria-expanded') === 'true') !== open) bundle.click();

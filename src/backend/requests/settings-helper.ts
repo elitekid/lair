@@ -10,7 +10,6 @@ import { SETTINGS_TOPICS } from '../../shared/settings-topics';
 import { SETTINGS, SETTING_IDS, isSettingId, NEW_CHAT_EFFORT_SEP, type SettingValue } from '../../shared/settings-catalog';
 import type { AppTool } from '../engine-contract';
 import { engineText, ENGINE_TEXT, type AnswerLanguageSetting, type InstructionLanguage } from '../../shared/engine-text';
-import type { AnswerDetail } from '../../shared/requests/answer-detail';
 import type { EmptyPaneOpen } from '../../shared/requests/view-options';
 import { randomUUID } from 'node:crypto';
 import type { RolePolicy, PresetId } from '../../shared/role-policy';
@@ -34,7 +33,7 @@ function withoutSpeedColumn(value: string): string {
 }
 
 /** Settings fields read by the assistant and quick setup. The service passes settings directly. */
-export type SettingsHelperView = Readonly<Pick<AppSettings, 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'autoCompactTokens' | 'claudeUserMcp' | 'codexUserMcp' | 'delegation' | 'newChat' | 'osNotifications' | 'recovery' | 'quickSetup' | 'approvalConsent' | 'engineEnabled'>>;
+export type SettingsHelperView = Readonly<Pick<AppSettings, 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'autoCompactTokens' | 'claudeUserMcp' | 'codexUserMcp' | 'delegation' | 'newChat' | 'osNotifications' | 'recovery' | 'quickSetup' | 'approvalConsent' | 'engineEnabled'>>;
 
 /** The service wraps synchronous callbacks at construction. Call them as needed and return their values unchanged. */
 export interface SettingsHelperDeps {
@@ -79,7 +78,7 @@ export interface SettingsHelperDeps {
   /** Validate via readAppRequest (inputs/app-request.ts), assertRemoteVisible for remote callers, then assertTemporaryAllowed. Return the validated request. */
   checkAction(action: AppRequest, remote: boolean): AppRequest;
   /** Seven basic settings writes via appSettings. */
-  appSettings: Pick<AppSettingRequests, 'setAnswerLanguage' | 'setAnswerDetail' | 'setViewOptions' | 'setNewChatDefault' | 'setNewChatApproval' | 'setNotifications' | 'setAutoCompact'>;
+  appSettings: Pick<AppSettingRequests, 'setAnswerLanguage' | 'setViewOptions' | 'setNewChatDefault' | 'setNewChatApproval' | 'setNotifications' | 'setAutoCompact'>;
   /** Two user MCP settings writes via mcpRequests. */
   mcp: Pick<McpRequests, 'setClaudeUserMcp' | 'setCodexUserMcp'>;
   /** Two delegationPolicy operations for enabling delegation and saving role policies. */
@@ -214,8 +213,8 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
     let action: AppRequest;
     switch (item.id) {
       case 'answer-language': action = { kind: 'set-answer-language', value: value as AnswerLanguageSetting }; break;
-      case 'answer-detail': action = { kind: 'set-answer-detail', value: value as AnswerDetail }; break;
       case 'change-marks': action = { kind: 'set-view-options', changeMarks: value as boolean }; break;
+      case 'token-usage': action = { kind: 'set-view-options', tokenUsage: value as boolean }; break;
       case 'empty-pane-open': action = { kind: 'set-view-options', emptyPaneOpen: value as EmptyPaneOpen }; break;
       case 'new-chat-model': {
         const [choice, effort, speed] = String(value).split('|'), slash = choice.indexOf('/');
@@ -265,8 +264,7 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
     }
     switch (action.kind) {
       case 'set-answer-language': deps.appSettings.setAnswerLanguage(action.value); break;
-      case 'set-answer-detail': deps.appSettings.setAnswerDetail(action.value); break;
-      case 'set-view-options': deps.appSettings.setViewOptions({ changeMarks: action.changeMarks, emptyPaneOpen: action.emptyPaneOpen }); break;
+      case 'set-view-options': deps.appSettings.setViewOptions({ changeMarks: action.changeMarks, tokenUsage: action.tokenUsage, emptyPaneOpen: action.emptyPaneOpen }); break;
       case 'set-new-chat-default': deps.appSettings.setNewChatDefault(action.engine, action.model, action.account, action.effort, true, action.speed); break;
       case 'set-new-chat-approval': deps.appSettings.setNewChatApproval(action.approval, action.consent, action.by); break;
       case 'set-notifications': deps.appSettings.setNotifications(action.os); break;

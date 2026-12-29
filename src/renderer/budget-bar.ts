@@ -12,7 +12,6 @@ import { reviveTurns } from './turn-park.js';
 import { icon } from './icon-render.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as budgetText } from '../shared/i18n/budget.js';
-import { answerDetail } from './answer-detail.js';
 import { budgetDisplayParts, budgetShownMinutes, type BudgetPart } from '../logic/budget-display.js';
 
 /** Last budget rendered per pane. Identical references skip JSON comparison. */
@@ -142,16 +141,12 @@ function shownMinutes(budget: RequestBudget): number {
   return budgetShownMinutes(budget, Date.now());
 }
 
-/** Expand paused or incomplete tasks by default and collapse completed ones. */
+/** Expand paused tasks by default and collapse the rest. */
 function collapsedOf(sessionId: string, budget: RequestBudget): boolean {
   const chosen = cardFolds.get(sessionId);
   if (chosen !== undefined) return chosen;
-  if (budget.state === 'halted') return false;
-  // Collapse in compact mode and expand in detailed mode. Incomplete status stays visible in the header. The fold render key applies changes next render.
-  const level = answerDetail();
-  if (level === 'simple') return true;
-  if (level === 'full') return false;
-  return !incompleteOf(budget.card);
+  // Incomplete status stays visible in the header.
+  return budget.state !== 'halted';
 }
 
 async function decide(sessionId: string, budgetId: string, choice: 'extend' | 'end', size?: BudgetSize): Promise<void> {
@@ -282,22 +277,12 @@ export function workCardDetail(session: Session, turn: Turn): HTMLElement | null
 /** Center and briefly highlight the delegation card in this pane. Wait up to five seconds for rendering. */
 function jumpToDelegation(pane: Pane, delegationId: string): void {
   const deadline = Date.now() + 5000;
-  let opened = false;
   const tryJump = () => {
     const find = () => pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
     // The card's request may be parked far from the viewport.
     const item = paneSession(pane)?.delegations?.find(entry => entry.id === delegationId);
     if (item) reviveTurns(pane, [item.turnId]);
-    let card = find();
-    // Successful delegations sit in a collapsed group. If missing, expand once and retry without importing delegation.ts.
-    if (!card && !opened) {
-      const bundle = pane.host?.querySelector<HTMLElement>(`.ld-bundle[data-delegation-ids~="${CSS.escape(delegationId)}"]`);
-      if (bundle) {
-        opened = true;
-        if (bundle.getAttribute('aria-expanded') === 'false') bundle.click();
-        card = find();
-      }
-    }
+    const card = find();
     if (!card) { if (Date.now() < deadline) window.setTimeout(tryJump, 60); return; }
     pane.follow = false;
     card.scrollIntoView({ block: 'center' });

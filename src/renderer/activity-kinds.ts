@@ -3,15 +3,12 @@
 import { syncChatFold } from './chat-folds.js';
 import type { Activity } from '../shared/contracts.js';
 import { t } from '../shared/i18n/work-git.js';
-import { answerDetail } from './answer-detail.js';
 import { icon } from './icon-render.js';
 import { node } from './util.js';
 
 export type KindGroup = 'read' | 'changed' | 'command' | 'app' | 'delegate' | 'web';
 const ORDER: KindGroup[] = ['changed', 'command', 'read', 'app', 'delegate', 'web'];
 const ICON: Record<KindGroup, string> = { read: 'eye', changed: 'pencil-simple', command: 'terminal-window', app: 'squares-four', delegate: 'git-branch', web: 'globe' };
-/** Expand these kinds initially. Others expand on failure, pending or running activity. Users rarely inspect commands, so keep them collapsed and use CSS to show only failures below the heading. */
-const OPEN_BY_DEFAULT = new Set<KindGroup>(['changed']);
 
 export function kindGroupOf(activity: Activity): KindGroup {
   switch (activity.kind) {
@@ -108,8 +105,6 @@ export function kindSections(buckets: KindBuckets, fileApproval: boolean, toggle
     if (!bucket) continue;
     const id = `kind:${group}`;
     const approval = bucket.waiting > 0 || (group === 'changed' && fileApproval);
-    const simple = answerDetail() === 'simple';
-    const base = simple ? approval : OPEN_BY_DEFAULT.has(group) || bucket.waiting + bucket.running + (group === 'command' ? 0 : bucket.failed) > 0;
     const section = node('div', `tl-kind tl-kind-${group}${bucket.failed ? ' has-failed' : ''}`);
     const head = node('div', 'tl-kind-head');
     head.setAttribute('role', 'button');
@@ -128,7 +123,7 @@ export function kindSections(buckets: KindBuckets, fileApproval: boolean, toggle
       head.classList.toggle('open', open); body.classList.toggle('open', open);
       syncChatFold(head, open, body);
     };
-    paint(simple && approval ? true : toggled.has(`${id}:open`) ? true : toggled.has(`${id}:shut`) ? false : base);
+    paint(approval || toggled.has(`${id}:open`));
     const toggle = () => {
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(head)) return;

@@ -107,12 +107,7 @@ import { wireQuoteContextMenu } from './context-menu-quote.js';
 import { wireGitPanelContextMenus } from './context-menu-git-panel.js';
 import { wireTerminalContextMenus } from './context-menu-terminal.js';
 import { messageOf, node } from './util.js';
-import { setAnswerDetail } from './answer-detail.js';
 import { syncMdChangesEnabled } from './md-changes/view.js';
-import { repaintResultFolds } from './delegation-result.js';
-import { repaintQuestionFolds } from './question.js';
-import { repaintBundleFolds } from './delegation.js';
-import { repaintActivityLogs } from './activity.js';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 let lastFocusKey = '';
@@ -215,8 +210,6 @@ function renderBanner() {
 
 let sidebarAt = 0;
 function render() {
-  // Only when reply display depth changes, sync the HTML attribute and existing disclosures without rerendering messages.
-  if (setAnswerDetail(app.snapshot?.answerDetail)) { repaintResultFolds(); repaintActivityLogs(); repaintQuestionFolds(); repaintBundleFolds(); }
   // When document change indicators change, clear disabled tab state, timers and caches and sync buttons here without another subscription.
   syncMdChangesEnabled();
   // With a terminal selected, open chats in the last selected chat pane (state.ts chatPaneFor).

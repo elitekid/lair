@@ -1,3 +1,4 @@
+import { markDelivered, stampQueuedRun } from './delegation-state';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { incomingRequestSource, requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
@@ -11,11 +12,10 @@ import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import { DELIVERY_RESULT_FULL, DELIVERY_RESULT_HEAD, deliveryBlock as batchBlock, deliveryHead, deliverySteerTail } from '../shared/delivery-text';
 import { isAcpEngine } from '../logic/engines';
 import { followupChainLine, receivingRule, remainingLines, reportLines, stillRunningLines } from './delegation/contract';
-import { stampQueuedRun } from './delegation/runs';
 import { codexAppToolsReach } from './codex-app-server';
 import { applyDeliveryBlock, writeDeliveryBlock } from './delegation-write';
 import { archivedTask, deliveryView, redactedCommandItem, viewDelegation, type DelegationTextTable } from './delegation-texts';
-import { deliveryPending, markChildDelivered, markDelivered } from './run-record';
+import { deliveryPending, markChildDelivered } from './run-record';
 import { turnUserText } from './handoff';
 import { identifier } from './requests/common';
 import { delegationBudgetRef } from './budget-ref';

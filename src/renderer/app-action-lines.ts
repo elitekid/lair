@@ -17,10 +17,6 @@ const PLAN_SUMMARY_LONG = 80;
 /** Synthetic action displaying the app's summary verbatim instead of a dictionary name. */
 const SYNTHETIC = new Set(['plan', 'plan.needs-pick']);
 
-/** Request IDs with expanded action counts in compact mode. Preserve across renders and evict oldest first at capacity. */
-const openTurns = new Set<string>();
-const OPEN_TURNS_MAX = 500;
-
 interface Entry {
   item: AppActionRecord;
   /** Row text */
@@ -43,12 +39,12 @@ function outcomeName(outcome: string): string {
 }
 
 /** Text for one record. The UI does not interpret summary contents. */
-function entryOf(item: AppActionRecord, simple: boolean): Entry {
+function entryOf(item: AppActionRecord): Entry {
   const display = item.display;
   const key = display?.detailI18n?.key;
-  const summary = SYNTHETIC.has(item.action) && (!simple || key?.startsWith('wireWork.appAction.planLine'));
-  const name = summary ? undefined : appActionName(item.action) ?? (simple ? t('appActions.live.fallback') : undefined);
-  if (!name || (!simple && !item.ok && !display)) {
+  const summary = SYNTHETIC.has(item.action) && key?.startsWith('wireWork.appAction.planLine');
+  const name = summary ? undefined : appActionName(item.action) ?? t('appActions.live.fallback');
+  if (!name) {
     const text = display?.detailI18n ? lineText(display.detailI18n, item.summary).trim() || item.summary : item.summary;
     return { item, text, simple: false, raw: true, count: 1 };
   }
@@ -57,8 +53,7 @@ function entryOf(item: AppActionRecord, simple: boolean): Entry {
   const reason = !item.ok && key && key !== 'wireWork.appAction.planStep'
     && !key.startsWith('wireWork.appAction.planBlocked') && !key.startsWith('wireWork.appAction.unknownAction')
     && item.code !== 'invalid';
-  const detail = simple ? (reason ? lineText(display?.detailI18n, '').trim() : undefined)
-    : display?.detail === undefined ? undefined : lineText(display.detailI18n, display.detail).trim();
+  const detail = reason ? lineText(display?.detailI18n, '').trim() : undefined;
   if (item.ok && (!outcome || outcome === 'done') && !detail) return { item, text: name, simple: true, raw: false, count: 1 };
   const shown = outcome && outcome !== 'done' ? outcome : item.ok ? '' : 'failed';
   const tail = [shown ? outcomeName(shown) : '', detail ?? ''].filter(Boolean).join(' ');
@@ -77,10 +72,7 @@ function mergeable(prev: Entry, next: Entry): boolean {
 
 function lineOf(entry: Entry): HTMLElement {
   const { item } = entry;
-  // Compact mode collapses quiet rows with success, a completed or absent result and no undo or folder selection button.
-  const quiet = item.ok && (!item.display?.outcome || item.display.outcome === 'done') && item.action !== 'plan.needs-pick'
-    && !(item.undo?.kind === 'layout' && hasPaneSizeMemo(item.undo.id));
-  const line = node('li', `laa-line${item.ok ? '' : ' is-failed'}${quiet ? ' is-quiet' : ''}`);
+  const line = node('li', `laa-line${item.ok ? '' : ' is-failed'}`);
   const mark = node('span', 'laa-line-icon');
   mark.setAttribute('role', 'img');
   const started = item.ok && item.display?.outcome && item.display.outcome !== 'done';
@@ -100,8 +92,6 @@ function lineOf(entry: Entry): HTMLElement {
       const expanded = text.classList.toggle('is-clamped') === false;
       toggle.textContent = t(expanded ? 'appActions.details.less' : 'appActions.details.more');
       toggle.setAttribute('aria-expanded', String(expanded));
-      // Keep user-expanded rows visible even in compact mode. CSS checks is-expanded.
-      line.classList.toggle('is-expanded', expanded);
     });
     line.append(toggle);
   }
@@ -147,47 +137,20 @@ function lineOf(entry: Entry): HTMLElement {
  * Show one row per AI app tool action for this request below the reply, or return null if none.
  * Merge consecutive identical rows in one pass.
  */
-export function appActionLines(turn: Turn, simple = false): HTMLElement | null {
+export function appActionLines(turn: Turn): HTMLElement | null {
   // Memories saved at the user's word have their own line (memorySavedLines).
   const list = turn.appActions?.filter(item => !(item.ok && item.undo?.kind === 'memory'));
   if (!list?.length) return null;
   ensureContextMenus();
   const entries: Entry[] = [];
   for (const item of list) {
-    const entry = entryOf(item, simple);
+    const entry = entryOf(item);
     const last = entries[entries.length - 1];
     if (last && mergeable(last, entry)) last.count++;
     else entries.push(entry);
   }
   const box = node('ul', 'laa-activity');
   box.setAttribute('aria-label', t('appActions.activity.aria'));
-  const lines = entries.map(lineOf);
-  const quiet = lines.filter(line => line.classList.contains('is-quiet')).length;
-  const total = entries.reduce((sum, entry) => sum + entry.count, 0);
-  const failed = entries.reduce((sum, entry) => sum + (entry.item.ok ? 0 : entry.count), 0);
-  if (quiet > 0) {
-    // CSS shows this summary only in compact mode. Clicking expands quiet rows. Remember expansion by request ID across renders.
-    const summary = node('li', 'laa-summary');
-    const toggle = node('button', 'tl-toggle');
-    toggle.type = 'button';
-    const paint = (open: boolean): void => {
-      box.classList.toggle('is-open', open);
-      toggle.textContent = open ? t('appActions.activity.summaryHide') : t('appActions.activity.summary', { n: total, failed });
-      toggle.setAttribute('aria-expanded', String(open));
-    };
-    toggle.addEventListener('click', () => {
-      const open = !box.classList.contains('is-open');
-      if (open) {
-        openTurns.delete(turn.id);
-        openTurns.add(turn.id);
-        if (openTurns.size > OPEN_TURNS_MAX) openTurns.delete(openTurns.values().next().value as string);
-      } else openTurns.delete(turn.id);
-      paint(open);
-    });
-    paint(openTurns.has(turn.id));
-    summary.append(toggle);
-    box.append(summary);
-  }
-  box.append(...lines);
+  box.append(...entries.map(lineOf));
   return box;
 }

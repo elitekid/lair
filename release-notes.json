@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "fixed",
+        "ko": "원격 화면에서 보는 PC가 큰 화면 영상을 풀지 못해 까맣게 남으면 그 연결을 1080p로 낮춰 다시 받고, 다음부터는 1080p로 시작합니다. 화질에서 원본을 고르면 다시 시도합니다.",
+        "en": "Remote screen: if the viewing PC cannot decode the large video and stays black, it now receives 1080p instead and starts at 1080p from then on. Choose Original in Quality to try again."
+      },
+      {
         "kind": "notice",
         "ko": "Windows에서 이름만 적은 MCP 서버 명령은 이제 서버의 작업 폴더에서 찾지 않습니다. 그 폴더에 둔 프로그램은 전체 경로로 적어 주세요.",
         "en": "Windows: an MCP server command given by name only is no longer looked up in the server's working folder. For a program kept there, enter its full path."
@@ -30,6 +35,11 @@
         "kind": "fixed",
         "ko": "AI가 설정을 맞출 때 모든 항목이 거절되면 완료가 아니라 실패로 기록합니다.",
         "en": "A settings copy by the AI with every item rejected is recorded as failed, not done."
+      },
+      {
+        "kind": "improved",
+        "ko": "‘작업 기록 펼치기’ 세 단계를 없애고 간단한 화면 하나로 합쳤습니다. 답 아래 토큰 사용량은 ‘토큰 사용량 표시’로 켜고 끕니다(기본 켜짐).",
+        "en": "The three ‘Show work details’ levels are gone in favour of one simple view. ‘Show token usage’ turns the usage under each answer on or off (on by default)."
       }
     ]
   },

@@ -66,7 +66,7 @@ const BRIDGE = [
 ];
 // List readable top-level fields from backend snapshot(), excluding update markers and deltas. Add new Snapshot fields here.
 const SNAPSHOT_PARTS = [
-  'about', 'answerDetail', 'answerLanguage', 'appActionsEnabled', 'appInstructions', 'approvalConsented', 'archived', 'attention', 'autoCompact', 'autoCompactTokens',
+  'about', 'answerLanguage', 'appActionsEnabled', 'appInstructions', 'approvalConsented', 'archived', 'attention', 'autoCompact', 'autoCompactTokens',
   'budgetUnit', 'claudeUserMcp', 'commonMemoryEdges', 'commonMemoryStamp', 'delegation', 'directDelegations', 'documents', 'draft', 'engine',
   'engineEnabled', 'engineLogins', 'engineUpdates', 'engines', 'firstRun', 'folderRoot', 'folderStatus', 'folders', 'handoffPlan',
   'localProviders', 'mcp', 'newChatDefault', 'notifications', 'olderTurns', 'outputFolderOff', 'outputRoot', 'projectFilters', 'projectGroups',
@@ -606,7 +606,8 @@ export async function buildAppActions({ output = OUTPUT } = {}) {
     for (const variant of variants) {
       for (const kind of variant.kinds) {
         // Users can also read effect history via request. Keep it under history in the AI catalog.
-        if (channel === 'request' && kind === 'list-effects') continue;
+        // set-answer-detail is a deprecated no-op kept for older remote views and phones.
+        if (channel === 'request' && (kind === 'list-effects' || kind === 'set-answer-detail')) continue;
         const key = `${channel}.${kind}`;
         const group = groups.get(key) ?? { channel, kind, variants: [] };
         group.variants.push(variant);

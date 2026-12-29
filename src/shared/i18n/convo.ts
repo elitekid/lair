@@ -78,7 +78,6 @@ const ko = defineKo({
   'convo.restore.regenerateHint': '같은 입력으로 새 분기 대화에서 답을 다시 받습니다. 파일도 이 요청 이전으로 되돌릴 수 있습니다. 대화 끝에 붙이는 "다시 요청"과는 다릅니다.',
 
   // Activity log button (activity.ts)
-  'convo.log.show': '진행 기록 ›',
   'convo.work.done': '작업 기록 · {elapsed}',
   'convo.progress.child': '하위',
   'convo.progress.delegate': '위임',
@@ -123,8 +122,6 @@ const ko = defineKo({
   'convo.work.deleg.progress': '도구 {tools}회',
   'convo.work.deleg.progressLast': '도구 {tools}회 · {last}',
   'convo.work.partial': '일부 확인 못 함',
-  'convo.log.showCount': (p: { n: number }) => `진행 기록 ${p.n} ›`,
-  'convo.log.hide': '진행 기록 닫기',
 
   // Workspace in a new conversation pane (worktree-ui.ts)
   'convo.place.label': '작업 위치',
@@ -217,7 +214,6 @@ const en = defineEn(ko, {
   'convo.restore.regenerate': 'Get another reply',
   'convo.restore.regenerateHint': 'Get a fresh reply to the same input on a new branch. You can also rewind files to before this request. This differs from “Ask again” at the end of the chat.',
 
-  'convo.log.show': 'Progress log ›',
   'convo.work.done': 'Work log · {elapsed}',
   'convo.progress.child': 'Subchat',
   'convo.progress.delegate': 'Delegation',
@@ -262,8 +258,6 @@ const en = defineEn(ko, {
   'convo.work.deleg.progress': '{tools} tool calls',
   'convo.work.deleg.progressLast': '{tools} tool calls · {last}',
   'convo.work.partial': 'Some not verified',
-  'convo.log.showCount': (p: { n: number }) => `Progress log ${p.n} ›`,
-  'convo.log.hide': 'Hide progress log',
 
   'convo.place.label': 'Work location',
   'convo.place.folder': 'This folder',

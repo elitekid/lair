@@ -10,7 +10,6 @@ import { ROLE_IDS, ROLE_USES, ROLE_POLICY_MAX_BYTES, PRESET_IDS } from '../share
 import { QUICK_SETUP_IDS } from '../shared/settings-catalog';
 import { MAX_ACCOUNTS } from './accounts';
 import { ANSWER_LANGUAGE_SETTINGS } from '../shared/engine-text';
-import { ANSWER_DETAILS } from '../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS, MENTION_KINDS } from '../shared/requests/view-options';
 import { TRASH_KEEP_DAYS } from '../shared/requests/trash';
 import { AUTO_BACKUP_DAYS, AUTO_BACKUP_KEEP } from '../shared/requests/auto-backup';
@@ -53,7 +52,6 @@ export function settingsRuleValues(): Record<string, unknown> {
     S_QUICK_SETUP_IDS: QUICK_SETUP_IDS,
     S_MAX_ACCOUNTS: MAX_ACCOUNTS,
     S_ANSWER_LANGUAGE_SETTINGS: ANSWER_LANGUAGE_SETTINGS,
-    S_ANSWER_DETAILS: ANSWER_DETAILS,
     S_EMPTY_PANE_OPENS: EMPTY_PANE_OPENS,
     S_MENTION_KINDS: MENTION_KINDS,
     S_LOCAL_PROVIDER_KINDS: LOCAL_PROVIDER_KINDS,
