@@ -1,9 +1,8 @@
 import { markDelivered, stampQueuedRun } from './delegation-state';
-import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
-import { incomingRequestSource, requestTitle } from './request-source';
+import { requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
 import { randomUUID } from 'node:crypto';
-import type { AppRequest, ChildResult, Delegation, SentFrom, Session, Turn } from '../shared/contracts';
+import type { ChildResult, Delegation, SentFrom, Session, Turn } from '../shared/contracts';
 import type { QueuedRequest } from '../shared/queued-request';
 import { chatRefText } from '../shared/chat-ref';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
@@ -19,7 +18,7 @@ import { deliveryPending, markChildDelivered } from './run-record';
 import { turnUserText } from './handoff';
 import { identifier } from './requests/common';
 import { delegationBudgetRef } from './budget-ref';
-import { appendItem, applyEdit, removeEntries, replaceItemAt } from './queue-state';
+import { appendItem } from './queue-state';
 
 const DELIVERY_LIMIT = 80_000;
 /** Prefix corrected results with this line when a delegation previously reported as unknown regains a final state. Never rerun the work. */
@@ -167,14 +166,6 @@ export function markDeliveredAny(session: Session, id: string, turnId: string, a
   if (child) { markChildDelivered(child, turnId, at); return false; }
   const item = session.delegations?.find(entry => entry.id === id);
   return item ? markDelivered(item, turnId) : false;
-}
-
-// Edit queued text for queueAction.
-export function editQueuedItem(session: Pick<Session, 'parent'>, item: QueuedRequest, text: string, sentFrom: SentFrom | undefined): void {
-  if (item.delivery) throw new WireError(wire('wireRequests.deliveryQueue.editDeliveryDenied'), '위임 결과 항목은 고칠 수 없어. 취소하면 그 결과는 보내지 않아.');
-  if (!text.trim() && !item.attachments?.length) throw new WireError(wire('wireRequests.deliveryQueue.textRequired'), '보낼 내용을 적어 줘.');
-  // Attribute edits to the editor. Never let AI edits retain user attribution and broaden approval scope. Leave unknown sources unknown.
-  applyEdit(item, text, incomingRequestSource(session, sentFrom, text).requestSource, sentFrom);
 }
 
 /** For batch ID processing only. Keep the first record per ID like find. */
@@ -325,25 +316,4 @@ export function deliveryBlock(deps: DeliveryDeps, session: Session, head: Delega
   // Prefix a correction to the earlier unknown-result notice when redelivering a recovered result.
   return item.deliveredTurnId && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined
     ? `${engineText(CORRECTION_NOTICE_TEXT, language)(item.id.slice(0, 8))}\n\n${block}` : block;
-}
-
-export function changeQueuedItem(next: Session, request: Extract<AppRequest, { kind: 'queue-edit' | 'queue-cancel' }>, sentFrom?: SentFrom): QueuedRequest | undefined {
-  const queue = next.queue ?? [];
-  const index = queue.findIndex(entry => entry.id === request.itemId);
-  const item = queue[index];
-  if (!item) throw new WireError(wire('wireRequests.service.queueItemMissing'), '대기 항목을 찾을 수 없어. 이미 실행을 시작했을 수 있어.');
-  if (request.kind === 'queue-edit') {
-    const edited = structuredClone(item);
-    editQueuedItem(next, edited, request.text, sentFrom);
-    replaceItemAt(next, index, edited);
-    return;
-  }
-  removeEntries(next, [item]);
-  // Return canceled attachments to pending attachments in the composer.
-  if (item.attachments?.length) {
-    const pending = next.pendingAttachments ?? [];
-    if (pending.length + item.attachments.length > ATTACHMENTS_PER_REQUEST) throw new WireError(wire('wireRequests.service.queueCancelAttachFull'), '입력창의 첨부가 많아 이 대기의 첨부를 돌려줄 수 없어. 첨부를 줄인 뒤 다시 취소해 줘.');
-    next.pendingAttachments = [...pending, ...item.attachments];
-  }
-  return item;
 }

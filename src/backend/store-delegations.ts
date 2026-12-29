@@ -7,9 +7,16 @@ export interface SaveResult {
   code: number; value: number; message: string; rows: string[]; notices: string[];
   stale: string[]; temporary: string[]; nested: boolean; draft: string;
 }
+export interface QueueResult extends SaveResult {
+  refusal: number; changed: boolean; from: number[]; items: string[];
+  pendingAttachments: string; childResults: string; released: string[];
+  recoveryTurnId: string; recoveryEnd: 'cancelled' | '';
+}
 /** Draft result. value is a SQLite error code or the new version on accepted save. draft appears only on reads or version mismatch (17). */
 export interface DraftResult { code: number; value: number; message: string; draft: string }
 export interface SaveNative {
+  swQueueAct(db: SessionDb, command: string[], facts: number[], headRows: string[], noticeRows: string[], coldDelRows: string[],
+    coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): QueueResult;
   swForget(db: SessionDb, id: string): void;
   swDelegationMeta(db: SessionDb, delegationMetaRows: string[]): SaveResult;
   swSettled(db: SessionDb, settledRows: string[]): SaveResult;
@@ -100,7 +107,7 @@ export class SaveRows {
   }
 }
 
-export function commitSaveRows(result: SaveResult): SaveResult {
+export function commitSaveRows<T extends SaveResult>(result: T): T {
   if (result.code === 19) return result;
   if (result.code === 2) throw sqliteError(result);
   if (result.code !== 0) throw new Error(result.message);

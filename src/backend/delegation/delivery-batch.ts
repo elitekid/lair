@@ -1,12 +1,12 @@
 import { leaveBatch, markDelivered, recordDeliveryAttempt, waitForBatch } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
-import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
+import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
 import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
-import { dropEmptyQueue, dropUnsetQueue, holdItem, publishQueueClone, releaseItem, removeDeliveries, replaceOrDeleteQueue, resumeQueuedAsAi, setDelivery } from '../queue-state';
+import { dropEmptyQueue, dropUnsetQueue, holdItem, publishQueueClone, removeDeliveries, replaceOrDeleteQueue, setDelivery } from '../queue-state';
 import { RUNNING, message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered } from '../run-record';
 import { queueHoldAfter } from '../run-end';
@@ -257,13 +257,9 @@ export class DeliveryBatches {
 
   constructor(private readonly deps: BatchDeps) {}
 
-  /** Put held items back to pending on the user's or an AI's resume. An AI resume takes over their origin. */
-  resume(queue: QueuedRequest[], sentFrom: SentFrom | undefined): void {
-    for (const item of queue) if (item.state === 'held') {
-      releaseItem(item);
-      if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
-      for (const id of item.delivery ?? []) this.resumed.add(id);
-    }
+  /** Remember deliveries released by a committed resume. */
+  resume(ids: readonly string[]): void {
+    for (const id of ids) this.resumed.add(id);
   }
 
   /** The user ended the request of these results, which is later than any resume of them. Entries the end held

@@ -1,0 +1,655 @@
+// Queue decisions operate on the current input only. One step per original position;
+// removing a step from the output never renumbers the remaining input positions.
+const WQ_EDIT: i64 = 1;
+const WQ_CANCEL: i64 = 2;
+const WQ_CLEAR: i64 = 3;
+const WQ_RESUME: i64 = 4;
+
+const WQ_KEEP: i64 = 0;
+const WQ_REWRITE: i64 = 1;
+const WQ_REMOVE: i64 = 2;
+const WQ_RELEASE: i64 = 3;
+
+struct WqItem { matches: bool, held: bool, delivery: bool, attachments: i64 }
+struct WqStep { action: i64, held: bool, use_sender: bool, restore: i64 }
+
+fn wq_kind(name: str) -> i64 {
+  if string_eq(name,"queue-edit") { return WQ_EDIT; }
+  if string_eq(name,"queue-cancel") { return WQ_CANCEL; }
+  if string_eq(name,"queue-clear") { return WQ_CLEAR; }
+  if string_eq(name,"queue-resume") { return WQ_RESUME; }
+  return 0;
+}
+
+fn wq_first(items: Vec<WqItem>) -> i64
+  ensures 0 <= result && result <= len(items)
+  ensures forall k in 0..result: !items[k].matches
+  ensures result < len(items) ==> items[result].matches
+  ensures result == len(items) ==> (forall k in 0..len(items): !items[k].matches)
+  ensures (forall k in 0..len(items): !items[k].matches) ==> result == len(items)
+{
+  for i in 0..len(items) invariant forall k in 0..i: !items[k].matches {
+    if vec_get::<WqItem>(items,i).matches { return i; }
+  }
+  return len(items);
+}
+
+fn wq_has_held(items: Vec<WqItem>) -> bool
+  ensures result ==> (exists k in 0..len(items): items[k].held)
+  ensures (exists k in 0..len(items): items[k].held) ==> result
+{
+  for i in 0..len(items) invariant forall k in 0..i: !items[k].held {
+    if vec_get::<WqItem>(items,i).held { return true; }
+  }
+  return false;
+}
+
+fn wq_full(pending: i64, attached: i64, limit: i64) -> bool
+  requires 0 <= pending && pending <= MAX_LEN && 0 <= attached && attached <= MAX_LEN
+  ensures result ==> attached > 0 && pending+attached > limit
+  ensures attached > 0 && pending+attached > limit ==> result
+{
+  return attached > 0 && pending+attached > limit;
+}
+
+// The earlier refusal always wins, even if a later test also fails.
+fn wq_refusal(kind: i64, preparing: bool, missing: bool, delivery: bool, blank: bool, attached: i64, pending: i64, limit: i64) -> i64
+  requires 0 <= pending && pending <= MAX_LEN && 0 <= attached && attached <= MAX_LEN
+  ensures 0 <= result && result <= 5
+  ensures result == 1 ==> (kind == WQ_EDIT || kind == WQ_CANCEL) && preparing
+  ensures (kind == WQ_EDIT || kind == WQ_CANCEL) && preparing ==> result == 1
+  ensures result == 2 ==> (kind == WQ_EDIT || kind == WQ_CANCEL) && !preparing && missing
+  ensures (kind == WQ_EDIT || kind == WQ_CANCEL) && !preparing && missing ==> result == 2
+  ensures result == 3 ==> kind == WQ_EDIT && !preparing && !missing && delivery
+  ensures kind == WQ_EDIT && !preparing && !missing && delivery ==> result == 3
+  ensures result == 4 ==> kind == WQ_EDIT && !preparing && !missing && !delivery && blank && attached == 0
+  ensures kind == WQ_EDIT && !preparing && !missing && !delivery && blank && attached == 0 ==> result == 4
+  ensures result == 5 ==> kind == WQ_CANCEL && !preparing && !missing && wq_full(pending,attached,limit)
+  ensures kind == WQ_CANCEL && !preparing && !missing && wq_full(pending,attached,limit) ==> result == 5
+  ensures result == 0 && kind == WQ_EDIT ==> !missing && !delivery && !preparing && (!blank || attached > 0)
+  ensures result == 0 && kind == WQ_CANCEL ==> !missing && !preparing && !wq_full(pending,attached,limit)
+  ensures kind == WQ_EDIT && !missing && !delivery && !preparing && (!blank || attached > 0) ==> result == 0
+  ensures kind == WQ_CANCEL && !missing && !preparing && !wq_full(pending,attached,limit) ==> result == 0
+  ensures kind != WQ_EDIT && kind != WQ_CANCEL ==> result == 0
+{
+  if kind != WQ_EDIT && kind != WQ_CANCEL { return 0; }
+  if preparing { return 1; }
+  if missing { return 2; }
+  if kind == WQ_EDIT {
+    if delivery { return 3; }
+    if blank && attached == 0 { return 4; }
+  } else if wq_full(pending,attached,limit) { return 5; }
+  return 0;
+}
+
+fn wq_action(kind: i64, target: bool, held: bool) -> i64
+  ensures result == WQ_REWRITE ==> kind == WQ_EDIT && target
+  ensures kind == WQ_EDIT && target ==> result == WQ_REWRITE
+  ensures result == WQ_REMOVE ==> (kind == WQ_CANCEL && target) || (kind == WQ_CLEAR && held)
+  ensures (kind == WQ_CANCEL && target) || (kind == WQ_CLEAR && held) ==> result == WQ_REMOVE
+  ensures result == WQ_RELEASE ==> kind == WQ_RESUME && held
+  ensures kind == WQ_RESUME && held ==> result == WQ_RELEASE
+  ensures result == WQ_KEEP ==> !((kind == WQ_EDIT || kind == WQ_CANCEL) && target) && !((kind == WQ_CLEAR || kind == WQ_RESUME) && held)
+  ensures !((kind == WQ_EDIT || kind == WQ_CANCEL) && target) && !((kind == WQ_CLEAR || kind == WQ_RESUME) && held) ==> result == WQ_KEEP
+{
+  if kind == WQ_EDIT && target { return WQ_REWRITE; }
+  if (kind == WQ_CANCEL && target) || (kind == WQ_CLEAR && held) { return WQ_REMOVE; }
+  if kind == WQ_RESUME && held { return WQ_RELEASE; }
+  return WQ_KEEP;
+}
+
+pred fn wq_steps(items: Vec<WqItem>, steps: Vec<WqStep>, kind: i64, target: i64, ai: bool) -> bool {
+  return len(steps) <= len(items) && (forall k in 0..len(steps):
+    steps[k].action == wq_action(kind,k == target,items[k].held)
+    && steps[k].held == (items[k].held && kind != WQ_CLEAR && kind != WQ_RESUME && !(kind == WQ_CANCEL && k == target))
+    && steps[k].use_sender == (kind == WQ_RESUME && items[k].held && ai)
+    && (kind == WQ_CANCEL && k == target ==> steps[k].restore == items[k].attachments)
+    && (kind != WQ_CANCEL || k != target ==> steps[k].restore == 0));
+}
+
+fn wq_plan(items: Vec<WqItem>, kind: i64, target: i64, ai: bool) -> Vec<WqStep> ! alloc
+  requires kind == WQ_EDIT || kind == WQ_CANCEL ==> 0 <= target && target < len(items)
+  requires kind == WQ_EDIT ==> !items[target].delivery
+  ensures len(result) == len(items)
+  ensures wq_steps(items,result,kind,target,ai)
+  ensures kind == WQ_EDIT ==> (forall k in 0..len(items): (k == target ==> result[k].action == WQ_REWRITE && !items[k].delivery) && (k != target ==> result[k].action == WQ_KEEP))
+  ensures kind == WQ_CANCEL ==> (forall k in 0..len(items): (k == target ==> result[k].action == WQ_REMOVE && result[k].restore == items[k].attachments) && (k != target ==> result[k].action == WQ_KEEP))
+  ensures kind == WQ_CLEAR ==> (forall k in 0..len(items): !result[k].held && (items[k].held ==> result[k].action == WQ_REMOVE) && (!items[k].held ==> result[k].action == WQ_KEEP))
+  ensures kind == WQ_RESUME ==> (forall k in 0..len(items): !result[k].held && (items[k].held ==> result[k].action == WQ_RELEASE && result[k].use_sender == ai) && (!items[k].held ==> result[k].action == WQ_KEEP))
+{
+  let mut steps: Vec<WqStep> = vec_new::<WqStep>();
+  for i in 0..len(items)
+    invariant len(steps) == i
+    invariant wq_steps(items,steps,kind,target,ai)
+  {
+    let item: WqItem = vec_get::<WqItem>(items,i);
+    let action: i64 = wq_action(kind,i == target,item.held);
+    let restore: i64 = if kind == WQ_CANCEL && i == target { item.attachments } else { 0 };
+    steps = vec_push::<WqStep>(move steps,WqStep { action: action, held: item.held && action != WQ_REMOVE && action != WQ_RELEASE,
+      use_sender: action == WQ_RELEASE && ai, restore: restore });
+  }
+  return move steps;
+}
+
+// Stable projection. Strict order and the exact retained count exclude duplicates and omissions.
+fn wq_sources(steps: Vec<WqStep>) -> Vec<i64> ! alloc
+  ensures len(result) == count(k in 0..len(steps): steps[k].action != WQ_REMOVE)
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(steps) && steps[result[k]].action != WQ_REMOVE
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+  ensures forall j in 0..len(steps): steps[j].action != WQ_REMOVE ==> (exists k in 0..len(result): result[k] == j)
+  ensures (forall k in 0..len(steps): steps[k].action != WQ_REMOVE) ==> len(result) == len(steps)
+  ensures (forall k in 0..len(steps): steps[k].action != WQ_REMOVE) ==> (forall j in 0..len(result): result[j] == j)
+{
+  let mut from: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(steps)
+    invariant len(from) <= i
+    invariant len(from) == count(k in 0..i: steps[k].action != WQ_REMOVE)
+    invariant forall k in 0..len(from): 0 <= from[k] && from[k] < i && steps[from[k]].action != WQ_REMOVE
+    invariant forall k in 1..len(from): from[k-1] < from[k]
+    invariant forall j in 0..i: steps[j].action != WQ_REMOVE ==> (exists k in 0..len(from): from[k] == j)
+    invariant (forall k in 0..i: steps[k].action != WQ_REMOVE) ==> len(from) == i
+    invariant (forall k in 0..i: steps[k].action != WQ_REMOVE) ==> (forall j in 0..len(from): from[j] == j)
+  {
+    if vec_get::<WqStep>(steps,i).action != WQ_REMOVE { from = vec_push::<i64>(move from,i); }
+  }
+  return move from;
+}
+
+// Inputs are compact JSON.stringify output. Use the same unbounded scanner as sw_split.
+// A missing member is the empty view, distinct from every serialized JSON value.
+fn wq_member(text: str, name: str) -> SwMember
+  ensures result.found ==> 1 <= result.key && result.key < result.value && result.value < result.end && result.end < len(text)
+{
+  let b: ref [u8] = str_bytes(text);
+  let mut at: i64 = 1;
+  while at < len(b) invariant 1 <= at && at <= len(b)+1 decreases len(b)+1-at {
+    let m: SwMember = sw_member(b,at);
+    if !m.found || m.end >= len(b) { break; }
+    if sw_named(b,m,name) { return m; }
+    if b[m.end] != 44 { break; }
+    at = m.end+1;
+  }
+  return SwMember { found: false, key: 0, colon: 0, value: 0, end: 0 };
+}
+
+fn wq_field(text: str, name: str) -> ref str from(text) {
+  let m: SwMember = wq_member(text,name);
+  return path_view(text,m.value,m.end);
+}
+
+fn wq_id(text: str, name: str) -> String ! alloc {
+  let m: SwMember = wq_member(text,name);
+  if let Some(value) = sw_decoded(text,m.value,m.end) { return move value; }
+  return string_new();
+}
+
+fn wq_elements(text: str) -> Vec<String> ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut values: Vec<String> = vec_new::<String>();
+  if len(b) < 2 || b[0] != 91 { return move values; }
+  let mut at: i64 = 1;
+  while at < len(b)-1
+    invariant 1 <= at && at <= len(b) && len(values) < at
+    decreases len(b)-at
+  {
+    let end: i64 = sw_value_end(b,at);
+    if end >= len(b) { break; }
+    values = vec_push::<String>(move values,sv_put_at(string_new(),text,at,end));
+    if b[end] != 44 { break; }
+    at = end+1;
+  }
+  return move values;
+}
+
+fn wq_parse(raw: Vec<String>, wanted: str) -> Vec<WqItem> ! alloc
+  ensures len(result) == len(raw)
+  ensures forall k in 0..len(result): 0 <= result[k].attachments && result[k].attachments <= MAX_LEN
+{
+  let mut items: Vec<WqItem> = vec_new::<WqItem>();
+  for i in 0..len(raw)
+    invariant len(items) == i
+    invariant forall k in 0..len(items): 0 <= items[k].attachments && items[k].attachments <= MAX_LEN
+  {
+    let text: ref str = vec_get::<String>(raw,i);
+    let id: String = wq_id(text,"id");
+    let state: ref str = wq_field(text,"state");
+    let delivery: ref str = wq_field(text,"delivery");
+    let files: Vec<String> = wq_elements(wq_field(text,"attachments"));
+    items = vec_push::<WqItem>(move items,WqItem { matches: string_eq(id,wanted), held: string_eq(state,"\"held\""),
+      delivery: len(delivery) > 0, attachments: len(files) });
+  }
+  return move items;
+}
+
+// Only [lo,hi) changes. This includes zero-width insertions and whole-member deletions.
+fn wq_splice(text: str, lo: i64, hi: i64, value: str) -> String ! alloc
+  requires 0 <= lo && lo <= hi && hi <= len(text)
+  requires is_char_boundary(text,lo) && is_char_boundary(text,hi)
+  requires lo+len(value)+len(text)-hi <= MAX_LEN
+  ensures len(result) == lo+len(value)+len(text)-hi
+  ensures forall k in 0..lo: result[k] == text[k]
+  ensures forall k in 0..len(value): result[lo+k] == value[k]
+  ensures forall k in hi..len(text): result[lo+len(value)+k-hi] == text[k]
+{
+  let mut out: String = string_from(subview(text,0,lo));
+  out = string_push_str(move out,value);
+  out = string_push_str(move out,subview(text,hi,len(text)));
+  return move out;
+}
+
+// A delete consumes exactly one adjacent comma if present. With only one member, both braces remain.
+struct WqCut { lo: i64, hi: i64 }
+
+fn wq_delete(key: i64, end: i64, size: i64) -> WqCut
+  requires 1 <= key && key < end && end < size
+  ensures 1 <= result.lo && result.lo <= key && end <= result.hi && result.hi < size
+  ensures key > 1 ==> result.lo == key-1 && result.hi == end
+  ensures key == 1 && end < size-1 ==> result.lo == key && result.hi == end+1
+  ensures key == 1 && end == size-1 ==> result.lo == key && result.hi == end
+{
+  if key > 1 { return WqCut { lo: key-1, hi: end }; }
+  if end < size-1 { return WqCut { lo: key, hi: end+1 }; }
+  return WqCut { lo: key, hi: end };
+}
+
+// The empty value deletes the key. New keys are appended in assignment order.
+// All names are literal ASCII identifiers.
+fn wq_set(text: str, name: str, value: str) -> String ! alloc {
+  let m: SwMember = wq_member(text,name);
+  if len(text) < 2 { return string_from(text); }
+  let mut lo: i64 = len(text)-1;
+  let mut hi: i64 = lo;
+  let mut addition: String = string_new();
+  if m.found {
+    if len(value) == 0 {
+      let cut: WqCut = wq_delete(m.key,m.end,len(text));
+      lo = cut.lo;
+      hi = cut.hi;
+    } else {
+      lo = m.value;
+      hi = m.end;
+    }
+  } else {
+    if len(value) == 0 { return string_from(text); }
+    if len(text) > 2 { addition = string_from(","); }
+    addition = sn_add(move addition,"\"");
+    addition = sn_add(move addition,name);
+    addition = sn_add(move addition,"\":");
+    addition = sn_add(move addition,value);
+  }
+  if lo < 0 || hi < lo || hi > len(text) || !is_char_boundary(text,lo) || !is_char_boundary(text,hi) { return string_from(text); }
+  if m.found && lo+len(value)+len(text)-hi <= MAX_LEN { return wq_splice(text,lo,hi,value); }
+  if !m.found && len(text)+len(addition) <= MAX_LEN { return wq_splice(text,lo,hi,addition); }
+  return string_from(text);
+}
+
+fn wq_quote(text: str) -> String ! alloc {
+  return sn_add(sw_json_text(string_from("\""),text),"\"");
+}
+
+fn wq_edit(text: str, edit: str, sender: str, source: str, ai: bool) -> String ! alloc {
+  let mut out: String = wq_set(text,"text",edit);
+  out = wq_set(out,"requestSource",source);
+  out = wq_set(out,"sentFrom",sender);
+  out = wq_set(out,"originApproval","");
+  if ai { return wq_set(out,"aiWritten","true"); }
+  return wq_set(out,"aiWritten","");
+}
+
+fn wq_sender(sender: str, use_sender: bool) -> ref str from(sender)
+  ensures use_sender ==> string_eq(result,sender)
+  ensures !use_sender ==> len(result) == 0
+{
+  if use_sender { return subview(sender,0,len(sender)); }
+  return subview(sender,0,0);
+}
+
+fn wq_release(text: str, sender: str) -> String ! alloc {
+  let mut out: String = wq_set(text,"state","\"pending\"");
+  out = wq_set(out,"heldReason","");
+  out = wq_set(out,"heldReasonI18n","");
+  out = wq_set(out,"heldFor","");
+  if len(sender) > 0 {
+    out = wq_set(out,"sentFrom",sender);
+    out = wq_set(out,"chainHeld","");
+    out = wq_set(out,"originApproval","");
+  }
+  return move out;
+}
+
+// Append the cancelled item's complete array body after all existing attachments.
+fn wq_append_files(pending: str, files: str) -> String ! alloc
+  requires len(pending) > 2 && len(files) > 2 && len(pending)+len(files) <= MAX_LEN
+  requires is_char_boundary(pending,len(pending)-1) && is_char_boundary(files,1)
+  ensures len(result) == len(pending)+len(files)-1
+  ensures forall k in 0..len(pending)-1: result[k] == pending[k]
+  ensures result[len(pending)-1] == 44
+  ensures forall k in 1..len(files): result[len(pending)+k-1] == files[k]
+{
+  let mut out: String = string_from(subview(pending,0,len(pending)-1));
+  out = string_push_str(move out,",");
+  return string_push_str(move out,subview(files,1,len(files)));
+}
+
+fn wq_restore(pending: str, files: str) -> String ! alloc
+  ensures len(pending) <= 2 ==> string_eq(result,files)
+{
+  if len(pending) > 2 && len(files) > 2 && len(pending)+len(files) <= MAX_LEN
+    && is_char_boundary(pending,len(pending)-1) && is_char_boundary(files,1) {
+    return wq_append_files(pending,files);
+  }
+  return string_from(files);
+}
+
+// A retry carries only save metadata. Never expose a tentative mutation to the session owner.
+pub struct Sw_Queue_Result {
+  code: i64, value: i64, message: String, rows: Vec<String>, nested: bool,
+  notices: Vec<String>, stale: Vec<String>, temporary: Vec<String>, draft: String,
+  refusal: i64, changed: bool, from: Vec<i64>, items: Vec<String>,
+  pending_attachments: String, child_results: String, released: Vec<String>,
+  recovery_turn_id: String, recovery_end: String
+}
+
+pub pred fn wq_clean(r: Sw_Queue_Result) -> bool {
+  return !r.changed && len(r.from) == 0 && len(r.items) == 0 && len(r.pending_attachments) == 0
+    && len(r.child_results) == 0 && len(r.released) == 0 && len(r.recovery_turn_id) == 0 && len(r.recovery_end) == 0;
+}
+
+fn wq_empty(refusal: i64) -> Sw_Queue_Result ! alloc
+  ensures result.code == 0 && result.refusal == refusal && wq_clean(result)
+{
+  return Sw_Queue_Result { code: 0, value: 0, message: string_new(), rows: vec_new::<String>(), nested: false,
+    notices: vec_new::<String>(), stale: vec_new::<String>(), temporary: vec_new::<String>(), draft: string_new(),
+    refusal: refusal, changed: false, from: vec_new::<i64>(), items: vec_new::<String>(), pending_attachments: string_new(),
+    child_results: string_new(), released: vec_new::<String>(), recovery_turn_id: string_new(), recovery_end: string_new() };
+}
+
+fn wq_answer(take saved: Sw_Result, take changes: Sw_Queue_Result) -> Sw_Queue_Result ! alloc
+  requires len(changes.from) == len(changes.items)
+  ensures result.code == saved.code && result.refusal == changes.refusal
+  ensures len(result.rows) == len(saved.rows) && len(result.stale) == len(saved.stale)
+  ensures len(result.from) == len(result.items)
+  ensures result.code != 0 || result.refusal != 0 ==> wq_clean(result)
+  ensures result.changed ==> saved.code == 0 && changes.refusal == 0 && changes.changed
+  ensures saved.code == 0 && changes.refusal == 0 && changes.changed ==> result.changed
+{
+  let mut out: Sw_Queue_Result = move changes;
+  if saved.code != 0 || out.refusal != 0 {
+    let refusal: i64 = out.refusal;
+    out = wq_empty(refusal);
+  }
+  out.code = saved.code;
+  out.value = saved.value;
+  out.nested = saved.nested;
+  let message: String = move saved.message;
+  let rows: Vec<String> = move saved.rows;
+  let notices: Vec<String> = move saved.notices;
+  let stale: Vec<String> = move saved.stale;
+  let temporary: Vec<String> = move saved.temporary;
+  let draft: String = move saved.draft;
+  out.message = move message;
+  out.rows = move rows;
+  out.notices = move notices;
+  out.stale = move stale;
+  out.temporary = move temporary;
+  out.draft = move draft;
+  return move out;
+}
+
+fn wq_invalid() -> Sw_Queue_Result ! alloc
+  ensures result.code != 0 && wq_clean(result)
+{
+  let mut out: Sw_Queue_Result = wq_empty(0);
+  out.code = 2;
+  out.value = 25;
+  out.message = sq_error_text(25);
+  return move out;
+}
+
+fn wq_delivery(text: str, release: bool, inout released: Vec<String>, inout removed: HashSet<String>) -> () ! alloc {
+  let ids: Vec<String> = wq_elements(wq_field(text,"delivery"));
+  for i in 0..len(ids) {
+    let raw: ref str = vec_get::<String>(ids,i);
+    if let Some(id) = sw_decoded(raw,0,len(raw)) {
+      if release {
+        if len(released) < MAX_LEN { released = vec_push::<String>(move released,move id); }
+      } else if len(removed) < MAX_LEN {
+        let added: bool = set_insert::<String>(inout removed,move id);
+      }
+    }
+  }
+}
+
+fn wq_present(text: str, name: str) -> bool {
+  let value: ref str = wq_field(text,name);
+  return len(value) > 0 && !string_eq(value,"\"\"") && !string_eq(value,"null");
+}
+
+struct WqChild { id: String, drop_now: bool, finished: bool }
+
+// Timestamp open child results first. Prune by ID in array order only when a drop occurred.
+fn wq_children(head: str, removed: HashSet<String>, now: str, kept: i64) -> String ! alloc
+  requires 0 <= kept && kept <= MAX_LEN
+{
+  if len(removed) == 0 { return string_new(); }
+  let raw: Vec<String> = wq_elements(wq_field(head,"childResults"));
+  let mut children: Vec<WqChild> = vec_new::<WqChild>();
+  let mut dropped: bool = false;
+  let mut finished: i64 = 0;
+  for i in 0..len(raw) invariant len(children) == i && 0 <= finished && finished <= i {
+    let text: ref str = vec_get::<String>(raw,i);
+    let id: String = wq_id(text,"id");
+    let done: bool = wq_present(text,"deliveredTurnId") || wq_present(text,"droppedAt");
+    let drop_now: bool = !done && set_contains::<String>(removed,id);
+    if drop_now { dropped = true; }
+    if done || drop_now { finished = finished+1; }
+    children = vec_push::<WqChild>(move children,WqChild { id: move id, drop_now: drop_now, finished: done || drop_now });
+  }
+  if !dropped { return string_new(); }
+  let mut cut: HashSet<String> = set_new::<String>();
+  for i in 0..len(children) invariant 0 <= finished && finished <= MAX_LEN && len(cut) <= i {
+    if finished <= kept { break; }
+    let child: ref WqChild = vec_get::<WqChild>(children,i);
+    if child.finished {
+      let added: bool = set_insert::<String>(inout cut,string_from(child.id));
+      finished = finished-1;
+    }
+  }
+  let stamp: String = wq_quote(now);
+  let mut out: String = string_from("[");
+  for i in 0..len(children) {
+    let child: ref WqChild = vec_get::<WqChild>(children,i);
+    if set_contains::<String>(cut,child.id) { continue; }
+    let text: ref str = vec_get::<String>(raw,i);
+    if len(out) > 1 { out = sn_add(move out,","); }
+    if child.drop_now {
+      let updated: String = wq_set(text,"droppedAt",stamp);
+      out = sn_add(move out,updated);
+    } else { out = sn_add(move out,text); }
+  }
+  return sn_add(move out,"]");
+}
+
+// The deletion sentinel is never the JSON array "[]".
+fn wq_queue_value(take body: String, size: i64) -> String ! alloc
+  requires size >= 0
+  ensures size == 0 ==> len(result) == 0
+  ensures len(result) == 0 ==> size == 0
+{
+  if size == 0 { return string_new(); }
+  if len(body) >= MAX_LEN { return move body; }
+  return string_push_str(move body,"]");
+}
+
+fn wq_render(raw: Vec<String>, steps: Vec<WqStep>, edit: str, sender: str, source: str, ai: bool,
+  inout out: Sw_Queue_Result) -> String ! alloc
+  requires len(raw) == len(steps)
+  requires len(out.items) == 0
+  ensures len(out.items) == len(out.from)
+  ensures forall k in 0..len(out.from): 0 <= out.from[k] && out.from[k] < len(steps) && steps[out.from[k]].action != WQ_REMOVE
+  ensures forall k in 1..len(out.from): out.from[k-1] < out.from[k]
+  ensures forall k in 0..len(out.from): steps[out.from[k]].action == WQ_KEEP ==> len(out.items[k]) == 0
+  ensures len(result) == 0 ==> len(out.from) == 0
+  ensures len(out.from) == 0 ==> len(result) == 0
+{
+  let from: Vec<i64> = wq_sources(steps);
+  let mut body: String = string_from("[");
+  for i in 0..len(from)
+    invariant len(out.items) == i
+    invariant forall k in 0..i: steps[from[k]].action == WQ_KEEP ==> len(out.items[k]) == 0
+  {
+    let at: i64 = vec_get::<i64>(from,i);
+    let text: ref str = vec_get::<String>(raw,at);
+    let step: WqStep = vec_get::<WqStep>(steps,at);
+    let mut updated: String = string_new();
+    if step.action == WQ_REWRITE { updated = wq_edit(text,edit,sender,source,ai); }
+    if step.action == WQ_RELEASE {
+      let assigned: ref str = wq_sender(sender,step.use_sender);
+      updated = wq_release(text,assigned);
+    }
+    if i > 0 { body = sn_add(move body,","); }
+    if step.action == WQ_KEEP { body = sn_add(move body,text); }
+    else { body = sn_add(move body,updated); }
+    out.items = vec_push::<String>(move out.items,move updated);
+  }
+  out.from = move from;
+  return wq_queue_value(move body,len(out.from));
+}
+
+fn wq_effects(head: str, raw: Vec<String>, steps: Vec<WqStep>, now: str, kept: i64, inout out: Sw_Queue_Result) -> () ! alloc
+  requires len(raw) == len(steps) && 0 <= kept && kept <= MAX_LEN
+  ensures len(out.from) == len(old(out.from)) && len(out.items) == len(old(out.items))
+{
+  let mut removed: HashSet<String> = set_new::<String>();
+  for i in 0..len(steps)
+    invariant len(out.from) == len(old(out.from)) && len(out.items) == len(old(out.items))
+  {
+    let step: WqStep = vec_get::<WqStep>(steps,i);
+    if step.action != WQ_REMOVE && step.action != WQ_RELEASE { continue; }
+    let text: ref str = vec_get::<String>(raw,i);
+    wq_delivery(text,step.action == WQ_RELEASE,inout out.released,inout removed);
+    if step.restore > 0 {
+      let pending: ref str = wq_field(head,"pendingAttachments");
+      let files: ref str = wq_field(text,"attachments");
+      out.pending_attachments = wq_restore(pending,files);
+    }
+  }
+  out.child_results = wq_children(head,removed,now,kept);
+}
+
+// sh_text handles both escaped ASCII whitespace and the full JS Unicode whitespace set.
+fn wq_blank(edit: str) -> bool {
+  let b: ref [u8] = str_bytes(edit);
+  if len(b) < 2 { return true; }
+  let text: ShText = sh_text(subview(b,1,len(b)-1),0);
+  return text.blank;
+}
+
+fn wq_changes(refusal: i64, kind: i64, held: bool) -> bool
+  ensures result ==> refusal == 0 && (kind != WQ_RESUME || held)
+  ensures refusal == 0 && (kind != WQ_RESUME || held) ==> result
+{
+  return refusal == 0 && (kind != WQ_RESUME || held);
+}
+
+// command = [kind, item ID, edit text JSON, sender JSON, source JSON, ISO time].
+// facts = [preparing, save, attachment limit, finished child limit].
+fn wq_prepare(head: str, command: Vec<String>, facts: Vec<i64>, inout next: String) -> Sw_Queue_Result ! alloc
+  requires len(command) == 6 && len(facts) == 4
+  ensures result.refusal != 0 || result.code != 0 || !result.changed ==> wq_clean(result)
+  ensures len(result.from) == len(result.items)
+{
+  let kind: i64 = wq_kind(vec_get::<String>(command,0));
+  let kept: i64 = vec_get::<i64>(facts,3);
+  if kind == 0 || kept < 0 || kept > MAX_LEN { return wq_invalid(); }
+  let raw: Vec<String> = wq_elements(wq_field(head,"queue"));
+  let items: Vec<WqItem> = wq_parse(raw,vec_get::<String>(command,1));
+  let target: i64 = wq_first(items);
+  let edit: ref str = vec_get::<String>(command,2);
+  let sender: ref str = vec_get::<String>(command,3);
+  let source: ref str = vec_get::<String>(command,4);
+  let mut attached: i64 = 0;
+  let mut delivery: bool = false;
+  if target < len(items) {
+    attached = vec_get::<WqItem>(items,target).attachments;
+    delivery = vec_get::<WqItem>(items,target).delivery;
+  }
+  let pending: Vec<String> = wq_elements(wq_field(head,"pendingAttachments"));
+  let blank: bool = wq_blank(edit);
+  let refusal: i64 = wq_refusal(kind,vec_get::<i64>(facts,0) != 0,target == len(items),delivery,blank,attached,len(pending),vec_get::<i64>(facts,2));
+  if !wq_changes(refusal,kind,kind == WQ_RESUME && wq_has_held(items)) { return wq_empty(refusal); }
+
+  let via: ref str = wq_field(sender,"via");
+  let ai: bool = string_eq(via,"\"ai\"");
+  let steps: Vec<WqStep> = wq_plan(items,kind,target,ai);
+  let mut out: Sw_Queue_Result = wq_empty(0);
+  let queue: String = wq_render(raw,steps,edit,sender,source,ai,inout out);
+  wq_effects(head,raw,steps,vec_get::<String>(command,5),kept,inout out);
+  let mut updated: String = wq_set(head,"queue",queue);
+  if len(out.pending_attachments) > 0 { updated = wq_set(updated,"pendingAttachments",out.pending_attachments); }
+  if len(out.child_results) > 0 { updated = wq_set(updated,"childResults",out.child_results); }
+  let recovery: ref str = wq_field(head,"recovery");
+  if kind == WQ_RESUME && len(recovery) > 0 {
+    out.recovery_turn_id = wq_id(recovery,"turnId");
+    out.recovery_end = string_from("cancelled");
+    updated = wq_set(updated,"recovery","");
+  }
+  next = move updated;
+  out.changed = true;
+  out.code = 0;
+  out.refusal = 0;
+  return move out;
+}
+
+// Patch before fingerprint comparison, including previews. A stale preview triggers 35;
+// the retry starts with the original head and the newly filled text and patches it again.
+fn wq_patch_turn(inout texts: Vec<String>, turn_id: str, end: str) -> () ! alloc {
+  if len(end) == 0 { return; }
+  let quoted: String = wq_quote(end);
+  for i in 0..len(texts) {
+    if i >= len(texts) { break; }
+    let id: String = wq_id(vec_get::<String>(texts,i),"id");
+    if string_eq(id,turn_id) {
+      let patched: String = wq_set(vec_get::<String>(texts,i),"recoveryEnd",quoted);
+      let prior: String = replace(inout texts[i],move patched);
+      return;
+    }
+  }
+}
+
+// Exactly one head and at most one group. Other entries in ids may be deferred detail sources.
+fn wq_same_session(head_rows: Vec<String>, ids: Vec<String>, plan: Vec<i64>) -> bool ! alloc {
+  if len(head_rows) != 3 { return false; }
+  let id: ref str = vec_get::<String>(head_rows,0);
+  let stored: String = wq_id(vec_get::<String>(head_rows,1),"id");
+  if len(id) == 0 || !string_eq(id,stored) { return false; }
+  if len(plan) == 0 { return true; }
+  if len(plan) < 5 || vec_get::<i64>(plan,4) != len(plan) { return false; }
+  let session: i64 = vec_get::<i64>(plan,0);
+  return session >= 0 && session < len(ids) && string_eq(vec_get::<String>(ids,session),id);
+}
+
+fn wq_should_save(code: i64, refusal: i64, changed: bool, save: bool) -> bool
+  ensures result ==> code == 0 && refusal == 0 && changed && save
+  ensures code == 0 && refusal == 0 && changed && save ==> result
+{
+  return code == 0 && refusal == 0 && changed && save;
+}
+
+pub fn sw_queue_act(inout s: SessionDb, command: Vec<String>, facts: Vec<i64>, take head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Queue_Result ! fs, alloc
+  ensures result.refusal != 0 || result.code != 0 ==> wq_clean(result)
+  ensures len(result.from) == len(result.items)
+{
+  if len(command) != 6 || len(facts) != 4 || len(head_rows) != 3 || !wq_same_session(head_rows,ids,plan) { return wq_invalid(); }
+  let mut next: String = string_new();
+  let changes: Sw_Queue_Result = wq_prepare(vec_get::<String>(head_rows,1),command,facts,inout next);
+  if !wq_should_save(changes.code,changes.refusal,changes.changed,vec_get::<i64>(facts,1) != 0) { return move changes; }
+
+  let mut heads: Vec<String> = move head_rows;
+  let prior: String = replace(inout heads[1],move next);
+  let mut turns: Vec<String> = move texts;
+  wq_patch_turn(inout turns,changes.recovery_turn_id,changes.recovery_end);
+
+  let saved: Sw_Result = sw_write_session(inout s,heads,notice_rows,cold_del_rows,cold_compact_rows,ids,turns,plan);
+  return wq_answer(move saved,move changes);
+}
