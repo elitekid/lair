@@ -1,17 +1,32 @@
 // Project batch metadata independently of the save plan, which may omit packed turns.
 import { randomUUID } from 'node:crypto';
 import type { Delegation, DelegationAttempt, DelegationStatus, Session } from '../shared/contracts';
-import { REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION, type RunEnd } from '../shared/delegation-types';
+import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION, type RunEnd } from '../shared/delegation-types';
 import type { WireText } from '../shared/i18n/wire';
 import { platformCode } from './checkpoint-native';
 import type { SaveResult } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { applySettlementRows } from './delegation-state';
+import { turnsOnce, unreadFacts } from './turn-facts';
 import { applyDeliveryChanges } from './queue-state';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
 type Field = { name: string; value: string };
+type Edit = { index: number; fields: Field[] };
+export interface WriteRecovery {
+  delegationId: string;
+  attemptIds: string[];
+  answered: string[];
+  ops: Array<{ id: string; wasWriting: boolean }>;
+}
+export interface RecoveryFacts {
+  result?: Record<string, unknown>; answer?: Record<string, unknown>; answers?: Map<string, Record<string, unknown>>;
+  exists?: boolean; marker?: string | null; watched?: boolean; checked?: boolean;
+  held?: boolean; unconfirmed?: boolean; target?: string;
+}
 export interface Settlement {
+  patches: { index: number; dropKeys: string[]; fields: Field[]; runs: Edit[]; clocks: Edit[]; ops: Edit[]; candidates: Edit[]; plan: Field[] }[];
+  writes: WriteRecovery[]; review: boolean; pending: boolean; steer: string[]; release: string[]; claims: { id: string; key: string }[];
   target: number; fields: Field[]; run: Field[]; times: Field[];
   waiting: number[]; leaving: number[]; stamps: { row: number; run: number }[];
   edits: { index: number; fields: Field[] }[]; additions: string[];
@@ -19,11 +34,12 @@ export interface Settlement {
   deliver: boolean; unknown: boolean; changed: boolean; drain: boolean; persist: boolean;
 }
 export interface SettlementCommand {
-  kind: 'worker' | 'command' | 'write' | 'restoreAnswer' | 'activity' | 'settle' | 'applied' | 'news' | 'boot' | 'ended' | 'opened' | 'expire' | 'enqueue';
+  kind: 'worker' | 'command' | 'write' | 'recover' | 'recheck' | 'orphan' | 'ack' | 'unconfirmed' | 'activity' | 'settle' | 'applied' | 'ended' | 'opened' | 'expire' | 'enqueue';
   id?: string; ids?: string[]; state?: string; recovered?: boolean; at?: string;
   data?: Record<string, unknown>; attempts?: DelegationAttempt[];
   answerFolder?: string; details?: Record<string, string>[]; limit?: number;
-  total?: number; hold?: Hold;
+  total?: number; hold?: Hold; observations?: Map<string, RecoveryFacts>;
+  restored?: Hold; interrupted?: Hold; missing?: Hold; steering?: boolean;
 }
 interface BatchFacts {
   closing: boolean; steering: boolean; wait: number; resumed: ReadonlySet<string>;
@@ -50,30 +66,63 @@ function order(value: object): string[] {
   return Object.values(value).includes(undefined) ? Object.keys(value).map(key => JSON.stringify(key)) : [];
 }
 
+function observation(item: Delegation, facts: RecoveryFacts = {}) {
+  const plan = item.mainApply;
+  const write = item.write;
+  const process = item.mode === 'command' ? item.supervisor : item.worker;
+  return {
+    checked: !!facts.checked, watched: !!facts.watched, present: !!facts.exists, pid: process?.pid !== undefined,
+    started: process?.startedAt ?? '', marker: facts.marker ?? '', captured: facts.marker != null,
+    held: !!facts.held, unconfirmed: !!facts.unconfirmed, target: facts.target ?? '',
+    reason: item.unknownReasonI18n?.key ?? '', process: item.unknownProcess ?? '', released: item.unknownReleasedAt ?? '',
+    stop: item.stopReason ?? '', attempt: item.attempt ?? FIRST_ATTEMPT, retry: item.retryOf ?? '',
+    queued: !!item.restartQueued, exit: item.interruption === 'app-exit', hasResult: item.result !== undefined,
+    completed: item.completedAt != null, result: encodedFields(facts.result ?? {}),
+    originals: facts.answer, answer: encodedFields(facts.answer ?? {}),
+    write: !!write, review: item.applyReview ?? '', outcome: write?.outcome?.kind ?? '',
+    applied: write?.outcome?.kind === 'applied' ? write.outcome.opId : '',
+    plan: plan?.state ?? '', planAt: plan?.at ?? '', by: plan?.by ?? '', conflicts: plan?.conflicts ?? 0,
+    choice: plan?.attempt ?? -1, planOrder: order(plan ?? {}),
+    ops: (write?.ops ?? []).map(op => ({ id: op.id, kind: op.kind, stage: op.stage, attempt: op.attemptId,
+      started: op.startedAt, completed: op.completedAt != null, order: order(op), skips: op.files.map(file => file.skip ?? '') })),
+    candidates: (write?.attempts ?? []).map(candidate => ({
+      id: candidate.id, index: candidate.index, status: candidate.status, order: order(candidate),
+      completed: candidate.completedAt != null, pid: candidate.pid !== undefined, place: candidate.place !== undefined,
+      removed: candidate.placeRemoved?.reason ?? '', listed: !!candidate.files, files: candidate.files?.length ?? 0,
+      error: !!candidate.filesError, blocked: !!candidate.blocked, reapFailed: !!candidate.reapFailed,
+      answer: encodedFields(facts.answers?.get(candidate.id) ?? {}),
+    })),
+  };
+}
+
 export function settlementInput(session: Session, command: SettlementCommand, batch?: BatchFacts) {
   const now = Date.now();
   const rows = session.delegations ?? [];
   const queue = session.queue ?? [];
   const budget = batch?.hold;
-  // An unread chat without batch markers needs no turn data during boot.
-  const skipTurns = command.kind === 'activity' || command.kind === 'restoreAnswer'
-    || (command.kind === 'boot' && !rows.some(item => item.deliveryWait));
-  const turns = skipTurns ? [] : session.turns;
+  const recovery = command.kind === 'recover' || command.kind === 'recheck' || command.kind === 'orphan';
+  // Only in-flight steers and originating budgets require turns during recovery.
+  const skipTurns = command.kind === 'activity' || command.kind === 'orphan'
+    || (recovery && unreadFacts(session)?.open === 0 && !rows.some(item => item.budgetId));
+  const turns = skipTurns ? [] : recovery ? turnsOnce(session) : session.turns;
+  const capacity = recovery || command.kind === 'ack' || command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1;
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
     session: session.id, recovery: session.recovery?.turnId ?? '',
     headOrder: Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key)),
     now, at: command.at ?? new Date(now).toISOString(), recovered: !!command.recovered,
-    closing: !!batch?.closing, steering: !!batch?.steering, wait: batch?.wait ?? 0,
+    closing: !!batch?.closing, steering: command.steering ?? !!batch?.steering, wait: batch?.wait ?? 0,
     // The native projection only reads data. Retain owner references for unchanged nested values.
     originals: command.data, data: encodedFields(command.data ?? {}), total: command.total ?? 0, limit: command.limit ?? 0,
     details: (command.details ?? []).map(entry => ({ fields: encodedFields(entry) })),
     attempts: candidates(command.attempts ?? []), limits: REPORT_LIMITS,
     marker: '<<<' + REPORT_MARKER + ' ' + REPORT_VERSION + ' ', endMarker: REPORT_END,
     answerFolder: command.answerFolder ?? '', platform: platformCode(process.platform),
-    hold: holdValue(command.hold), restored: holdValue(batch?.restored), interrupted: holdValue(batch?.interrupted),
+    hold: holdValue(command.hold), restored: holdValue(command.restored ?? batch?.restored),
+    interrupted: holdValue(command.interrupted ?? batch?.interrupted), missing: holdValue(command.missing),
+    observations: recovery ? rows.map(item => observation(item, command.observations?.get(item.id))) : [],
     after: holdValue(batch?.after), recoveryHold: holdValue(batch?.recovery),
-    fresh: Array.from({ length: command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1 }, () => randomUUID()),
+    fresh: Array.from({ length: capacity }, () => randomUUID()),
     resumed: [...(batch?.resumed ?? [])],
     rows: rows.map(item => ({
       id: item.id, turn: item.turnId, status: item.status, mode: item.mode, order: order(item),
@@ -85,7 +134,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
         (command.kind === 'applied' && item.id === command.id) || (command.kind === 'ended' && batch?.applyOnly?.has(item.id))
           ? budget?.(session, item, true) : undefined),
       applyOnly: !!batch?.applyOnly?.has(item.id),
-      runs: (item.runs ?? []).map(run => ({ id: run.id, attempt: run.attemptId ?? '', queued: run.times.queuedAt != null,
+      runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null,
         order: order(run), timeOrder: order(run.times) })),
     })),
     turns: turns.map(turn => ({
@@ -106,8 +155,6 @@ interface SettlementNative {
   wdAggregate(attempts: ReturnType<typeof candidates>, recovered: boolean): DelegationStatus;
   wdRunEnd(status: DelegationStatus): RunEnd;
   wdEmptyDetail(details: { fields: Field[] }[], tool: string, usage: string, absent: boolean): string;
-  wdCommandErrors(data: Field[], failed: boolean, reaped: boolean): Field[];
-  wdOutputError(data: Field[]): Field[];
 }
 export const settlementNative = () => storeNative<SettlementNative>();
 
@@ -116,7 +163,7 @@ export function aggregateAttempts(attempts: DelegationAttempt[], recovered: bool
 }
 
 export function applySettlement(session: Session, changes: Settlement, input: SettlementInput): void {
-  applySettlementRows(session, changes, input.at, input.originals, input.data);
+  applySettlementRows(session, changes, input.at, input.originals, input.data, input.observations);
   applyDeliveryChanges(session, changes);
 }
 

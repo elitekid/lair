@@ -80,8 +80,26 @@ fn wd_add_set(inout ids: HashSet<String>, id: str) -> () ! alloc {
 
 struct WdIndex { queued: HashSet<String>, flying: HashSet<String>, pending: HashSet<String> }
 
-fn wd_index(input: WdInput, target: i64, status: i64) -> WdIndex ! alloc {
-  let mut index: WdIndex = WdIndex { queued: set_new::<String>(), flying: set_new::<String>(), pending: set_new::<String>() };
+fn wd_flying(input: WdInput) -> HashSet<String> ! alloc {
+  let mut flying: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.turns) {
+    let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
+    if !wd_live(turn.status) {
+      continue;
+    }
+    for j in 0..len(turn.steers) {
+      let steer: ref WdSteer = vec_get::<WdSteer>(turn.steers,j);
+      if string_eq(steer.status,"delivered") {
+        continue;
+      }
+      for k in 0..len(steer.ids) { wd_add_set(inout flying,vec_get::<String>(steer.ids,k)); }
+    }
+  }
+  return move flying;
+}
+
+fn wd_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPatch>) -> WdIndex ! alloc {
+  let mut index: WdIndex = WdIndex { queued: set_new::<String>(), flying: wd_flying(input), pending: set_new::<String>() };
   let mut seen: HashSet<String> = set_new::<String>();
   for i in 0..len(input.children) {
     let child: ref WdChild = vec_get::<WdChild>(input.children,i);
@@ -100,21 +118,8 @@ fn wd_index(input: WdInput, target: i64, status: i64) -> WdIndex ! alloc {
     }
     wd_add_set(inout seen,row.id);
     let end: i64 = if i == target { status } else { wd_code(row.status) };
-    if wd_pending(end == WD_RUNNING,end == WD_INTERRUPTED,row.restart,row.canceled,row.delivered,row.corrected,row.correction_sent) {
+    if wd_eligible(row,patches,i,end) {
       wd_add_set(inout index.pending,row.id);
-    }
-  }
-  for i in 0..len(input.turns) {
-    let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
-    if !wd_live(turn.status) {
-      continue;
-    }
-    for j in 0..len(turn.steers) {
-      let steer: ref WdSteer = vec_get::<WdSteer>(turn.steers,j);
-      if string_eq(steer.status,"delivered") {
-        continue;
-      }
-      for k in 0..len(steer.ids) { wd_add_set(inout index.flying,vec_get::<String>(steer.ids,k)); }
     }
   }
   for i in 0..len(input.queue) {
@@ -305,7 +310,14 @@ fn wd_group(input: WdInput, turn_id: str, target: i64, status: i64, all: bool, b
     if !all && !string_eq(turn_id,row.turn) {
       continue;
     }
-    let end: i64 = if i == target { status } else { wd_code(row.status) };
+    let mut end: i64 = if i == target { status } else { wd_code(row.status) };
+    if boot {
+      let patch: i64 = wd_patch_at(out.patches,i);
+      if patch >= 0 {
+        let change: ref WdPatch = vec_get::<WdPatch>(out.patches,patch);
+        end = wd_patched_status(change,end);
+      }
+    }
     if end == WD_RUNNING && !row.canceled {
       sibling = true;
     }
@@ -437,14 +449,9 @@ fn wd_leftover(input: WdInput, inout index: WdIndex, inout out: WdChanges) -> ()
 }
 
 fn wd_batches(input: WdInput, target: i64, status: i64, interrupted: bool, inout out: WdChanges) -> () ! alloc {
-  let mut index: WdIndex = wd_index(input,target,status);
-  if string_eq(input.kind,"enqueue") || string_eq(input.kind,"news") {
-    if string_eq(input.kind,"news") {
-      wr_push(inout out.reset,string_from(input.id));
-    }
+  let mut index: WdIndex = wd_index(input,target,status,out.patches);
+  if string_eq(input.kind,"enqueue") {
     wd_enqueue(input,input.requested,string_eq(input.state,"held"),input.hold,false,inout index,inout out);
-  } else if string_eq(input.kind,"boot") {
-    wd_group(input,"",-1,0,true,true,false,inout index,inout out);
   } else if string_eq(input.kind,"ended") {
     wd_leftover(input,inout index,inout out);
     let all: bool = !string_eq(input.state,"completed");

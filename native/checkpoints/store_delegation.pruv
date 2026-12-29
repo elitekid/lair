@@ -3,7 +3,7 @@
 pub struct WdField { name: String, value: String }
 pub struct WdDetail { fields: Vec<WdField> }
 pub struct WdHold { text: String, i18n: String, origin: String }
-pub struct WdRun { id: String, attempt: String, queued: bool, order: Vec<String>, time_order: Vec<String> }
+pub struct WdRun { id: String, end: String, attempt: String, queued: bool, order: Vec<String>, time_order: Vec<String> }
 pub struct WdRow {
   id: String, turn: String, status: String, mode: String, order: Vec<String>, completed: i64,
   canceled: bool, waiting: bool, restart: bool, delivered: bool, corrected: bool, correction_sent: bool,
@@ -22,12 +22,15 @@ pub struct WdInput {
   now: i64, at: String, recovered: bool, closing: bool, steering: bool, wait: i64, data: Vec<WdField>, total: i64, limit: i64,
   details: Vec<WdDetail>, attempts: Vec<WdAttempt>, limits: WdLimits, marker: String, end_marker: String,
   answer_folder: String, platform: i64, hold: WdHold, restored: WdHold, interrupted: WdHold, after: WdHold, recovery_hold: WdHold,
+  missing: WdHold, observations: Vec<WdObservation>,
   fresh: Vec<String>, resumed: Vec<String>, rows: Vec<WdRow>, turns: Vec<WdTurn>, children: Vec<WdChild>, queue: Vec<WdQueued>
 }
 pub struct WdEdit { index: i64, fields: Vec<WdField> }
 pub struct WdStamp { row: i64, run: i64 }
 pub struct WdTimer { turn: String, at: i64 }
 pub struct WdChanges {
+  patches: Vec<WdPatch>, writes: Vec<WdRecovery>, review: bool, pending: bool,
+  steer: Vec<String>, release: Vec<String>, claims: Vec<WdClaim>,
   target: i64, fields: Vec<WdField>, run: Vec<WdField>, times: Vec<WdField>,
   waiting: Vec<i64>, leaving: Vec<i64>, stamps: Vec<WdStamp>, edits: Vec<WdEdit>, additions: Vec<String>,
   reset: Vec<String>, notify: Vec<String>, timers: Vec<WdTimer>, clear_timers: bool,
@@ -36,7 +39,9 @@ pub struct WdChanges {
 pub struct WdResult { saved: Sw_Result, changes: WdChanges }
 
 fn wd_empty() -> WdChanges ! alloc {
-  return WdChanges { target: -1, fields: vec_new::<WdField>(), run: vec_new::<WdField>(), times: vec_new::<WdField>(),
+  return WdChanges { patches: vec_new::<WdPatch>(), writes: vec_new::<WdRecovery>(), review: false, pending: false,
+    steer: vec_new::<String>(), release: vec_new::<String>(), claims: vec_new::<WdClaim>(),
+    target: -1, fields: vec_new::<WdField>(), run: vec_new::<WdField>(), times: vec_new::<WdField>(),
     waiting: vec_new::<i64>(), leaving: vec_new::<i64>(), stamps: vec_new::<WdStamp>(), edits: vec_new::<WdEdit>(),
     additions: vec_new::<String>(), reset: vec_new::<String>(), notify: vec_new::<String>(), timers: vec_new::<WdTimer>(),
     clear_timers: false, deliver: false, unknown: false, changed: false, drain: false, persist: false };
@@ -88,7 +93,7 @@ fn wd_extend(inout dst: Vec<WdField>, data: Vec<WdField>) -> () ! alloc {
 }
 
 fn wd_pair(inout out: String, name: str, value: str) -> () ! alloc {
-  if len(value) == 0 {
+  if len(value) == 0 || string_eq(value,"undefined") {
     return;
   }
   if len(out) > 1 {
@@ -152,7 +157,13 @@ fn wd_view(raw: str, ranges: Vec<SwMember>, name: str) -> ref str from(raw) {
 }
 
 fn wd_merge(raw: str, ranges: Vec<SwMember>, order: Vec<String>, fields: Vec<WdField>) -> String ! alloc {
-  if len(fields) == 0 {
+  let empty: Vec<String> = vec_new::<String>();
+  return wd_merge_keys(raw,ranges,order,fields,empty);
+}
+
+// A deleted and reassigned property moves to the end in JS. Keep it out of the original slots.
+fn wd_merge_keys(raw: str, ranges: Vec<SwMember>, order: Vec<String>, fields: Vec<WdField>, drop_keys: Vec<String>) -> String ! alloc {
+  if len(fields) == 0 && len(drop_keys) == 0 {
     return string_from(raw);
   }
   let mut seen: [u8] = alloc(len(fields),0);
@@ -169,10 +180,10 @@ fn wd_merge(raw: str, ranges: Vec<SwMember>, order: Vec<String>, fields: Vec<WdF
     let source_key: ref str = path_view(raw,m.key,m.colon);
     let key: ref str = if pos < len(order) { vec_get::<String>(order,pos) } else { source_key };
     let present: bool = at < len(ranges) && string_eq(key,source_key);
-    let mut matched: bool = false;
+    let mut matched: bool = len(key) >= 2 && wr_one_of(drop_keys,path_view(key,1,len(key)-1));
     for j in 0..len(fields) invariant len(seen) == len(fields) {
       let f: ref WdField = vec_get::<WdField>(fields,j);
-      if len(key) >= 2 && string_eq(path_view(key,1,len(key)-1),f.name) {
+      if !matched && len(key) >= 2 && string_eq(path_view(key,1,len(key)-1),f.name) {
         wd_pair(inout out,f.name,f.value);
         seen[j] = 1;
         matched = true;
@@ -213,6 +224,7 @@ fn wd_stamp(stamps: Vec<WdStamp>, row: i64, run: i64) -> bool
 
 fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> String ! alloc {
   let runs: Vec<String> = wq_elements(raw);
+  let patch: i64 = wd_patch_at(changes.patches,index);
   let mut out: String = string_from("[");
   for i in 0..len(runs) {
     if i > 0 {
@@ -221,7 +233,7 @@ fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> 
     let source: ref str = vec_get::<String>(runs,i);
     let last: bool = index == changes.target && i == len(runs)-1;
     let stamp: bool = wd_stamp(changes.stamps,index,i);
-    if (!last && !stamp) || i >= len(row.runs) {
+    if (!last && !stamp && patch < 0) || i >= len(row.runs) {
       wr_add(inout out,source); continue;
     }
     let run: ref WdRun = vec_get::<WdRun>(row.runs,i);
@@ -229,6 +241,11 @@ fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> 
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     if last {
       wd_extend(inout times,changes.times); wd_extend(inout fields,changes.run);
+    }
+    if patch >= 0 && patch < len(changes.patches) {
+      let p: ref WdPatch = vec_get::<WdPatch>(changes.patches,patch);
+      wd_edits_at(p.runs,i,inout fields);
+      wd_edits_at(p.clocks,i,inout times);
     }
     if stamp {
       let tmp2: String = wq_quote(at);
@@ -269,14 +286,26 @@ fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> ()
     if wr_has_int(changes.leaving,i) {
       wd_put(inout fields,"deliveryWait","");
     }
-    if history || len(fields) > 0 {
+    let patch: i64 = wd_patch_at(changes.patches,i);
+    if history || len(fields) > 0 || patch >= 0 {
       let raw: ref str = vec_get::<String>(cold,slot);
       let ranges: Vec<SwMember> = wd_ranges(raw);
+      let mut drop_keys: Vec<String> = vec_new::<String>();
+      if patch >= 0 && patch < len(changes.patches) {
+        let p: ref WdPatch = vec_get::<WdPatch>(changes.patches,patch);
+        wd_extend(inout fields,p.fields);
+        drop_keys = wr_copy_strings(p.drop_keys);
+        history = history || len(p.runs) > 0 || len(p.clocks) > 0;
+        if i < len(input.observations) {
+          let fact: ref WdObservation = vec_get::<WdObservation>(input.observations,i);
+          wd_write_fields(raw,ranges,fact,p,inout fields);
+        }
+      }
       if history {
         let tmp3: String = wd_history(wd_view(raw,ranges,"runs"),row,i,input.at,changes);
         wd_put(inout fields,"runs",tmp3);
       }
-      let next: String = wd_merge(raw,ranges,row.order,fields);
+      let next: String = wd_merge_keys(raw,ranges,row.order,fields,drop_keys);
       let prior: String = replace(inout cold[slot],move next);
     }
   }

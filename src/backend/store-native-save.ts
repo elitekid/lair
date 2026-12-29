@@ -328,7 +328,9 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   let published = false;
   let error: unknown;
   try {
-    if (save) writeSession(db, ctx, session, false, undefined, rows);
+    // Recovery can touch only the head and delegation records of a still-unread chat.
+    if (save && (input.kind === 'recover' || input.kind === 'recheck') && unreadFacts(session)) planHead(rows, session);
+    else if (save) writeSession(db, ctx, session, false, undefined, rows);
     commitSessions(db, ctx, rows, () => {
       const result = native.swDelegationAct(db, input, save, ...rows.sessionValues());
       changes = result.changes;

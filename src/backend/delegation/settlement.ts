@@ -1,6 +1,5 @@
 // Convert engine errors, translated messages and redacted values before entering Pruv.
 import { answerFolder } from './answer-file';
-import type { Delegation } from '../../shared/contracts';
 import { engineText, type InstructionLanguage } from '../../shared/engine-text';
 import { wire, wireKo, wireLocal, wireOf, type WireText } from '../../shared/i18n/wire';
 import { WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, type WorkerPartial, type WorkerResult } from '../engine-contract';
@@ -45,8 +44,8 @@ function workerData(worker: WorkerPartial | undefined, language: InstructionLang
   };
 }
 
-export function restoredAnswer(item: Delegation, answer: WorkerPartial & { reply: string; at: string }, language: InstructionLanguage): SettlementCommand {
-  return { kind: 'restoreAnswer', id: item.id, at: answer.at, data: { ...workerData(answer, language), reply: answer.reply } };
+export function restoredAnswer(answer: WorkerPartial & { reply: string; at: string }, language: InstructionLanguage) {
+  return { ...workerData(answer, language), reply: answer.reply, at: answer.at };
 }
 
 export function workerEnd(id: string, outcome: { result?: WorkerResult; error?: unknown }, activity: Activity,

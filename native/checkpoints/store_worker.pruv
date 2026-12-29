@@ -134,8 +134,8 @@ fn wd_run_facts(data: Vec<WdField>, inout run: Vec<WdField>, inout times: Vec<Wd
   wd_copy(inout times,data,"firstToolAt");
 }
 
-fn wd_close_run(input: WdInput, row: WdRow, status: i64, inout out: WdChanges) -> i64 ! alloc {
-  let reply: String = wd_get(input.data,"reply");
+fn wd_close_run(input: WdInput, row: WdRow, data: Vec<WdField>, encoded_at: str, status: i64, inout out: WdChanges) -> i64 ! alloc {
+  let reply: String = wd_get(data,"reply");
   if len(row.runs) == 0 {
     wd_put(inout out.fields,"outcome","");
     if len(reply) > 0 {
@@ -144,8 +144,8 @@ fn wd_close_run(input: WdInput, row: WdRow, status: i64, inout out: WdChanges) -
     return status;
   }
   let last: ref WdRun = vec_get::<WdRun>(row.runs,len(row.runs)-1);
-  wd_run_facts(input.data,inout out.run,inout out.times);
-  let fallback: String = wd_get(input.data,"partialReply");
+  wd_run_facts(data,inout out.run,inout out.times);
+  let fallback: String = wd_get(data,"partialReply");
   let text: ref str = if len(reply) == 0 { fallback } else { reply };
   let parsed: WdReport = wd_parse_report(text,last.id,input);
   let judged: WdJudgment = wd_judge(status == WD_COMPLETED,parsed.empty,parsed.reported,parsed.missing);
@@ -167,8 +167,7 @@ fn wd_close_run(input: WdInput, row: WdRow, status: i64, inout out: WdChanges) -
     wd_put(inout out.run,"contractMet","true");
   }
   else { wd_put(inout out.run,"contractMet","false"); }
-  let tmp37: String = wq_quote(input.at);
-  wd_put(inout out.times,"endedAt",tmp37);
+  wd_put(inout out.times,"endedAt",encoded_at);
   let outcome_name: str = wd_outcome(judged.outcome);
   wd_put(inout out.fields,"outcome",outcome_name);
   if len(reply) == 0 {
@@ -177,9 +176,9 @@ fn wd_close_run(input: WdInput, row: WdRow, status: i64, inout out: WdChanges) -
   if judged.outcome == WD_EMPTY {
     wd_put(inout out.fields,"status","\"failed\"");
     wd_put(inout out.fields,"result","");
-    let got19: String = wd_get(input.data,"empty");
+    let got19: String = wd_get(data,"empty");
     wd_put(inout out.fields,"error",got19);
-    let got20: String = wd_get(input.data,"emptyWire");
+    let got20: String = wd_get(data,"emptyWire");
     wd_put(inout out.fields,"errorI18n",got20);
     return WD_FAILED;
   }
@@ -187,15 +186,13 @@ fn wd_close_run(input: WdInput, row: WdRow, status: i64, inout out: WdChanges) -
   return status;
 }
 
-fn wd_worker(input: WdInput, row: WdRow, restore: bool, inout out: WdChanges) -> i64 ! alloc {
-  if restore {
-    return wd_close_run(input,row,wd_code(row.status),inout out);
-  }
+fn wd_worker(input: WdInput, row: WdRow, inout out: WdChanges) -> i64 ! alloc {
   let success: bool = wd_true(input.data,"completed");
   let initial: i64 = wd_worker_status(success,input.closing,wd_true(input.data,"treeReaped"),wd_true(input.data,"timeout"),wd_true(input.data,"abort"));
   wd_close(input,initial,false,true,false,inout out);
   out.deliver = wd_deliver(initial,true);
-  let status: i64 = wd_close_run(input,row,initial,inout out);
+  let at: String = wq_quote(input.at);
+  let status: i64 = wd_close_run(input,row,input.data,at,initial,inout out);
   let failed: bool = !success && (status == WD_FAILED || status == WD_TIMEOUT);
   let got22: String = wd_get(input.data,"error");
   let got21: String = wd_get(input.data,"errorI18n");

@@ -1,0 +1,148 @@
+// A confirmed absence releases an unconfirmed reservation. It never proves
+// completion. Only a matching supervisor result can change the terminal state.
+const WD_UNCHECKED: i64 = 0;
+const WD_ALIVE: i64 = 1;
+const WD_GONE: i64 = 2;
+
+fn wd_process(pid: bool, present: bool, captured: bool, recorded: bool, same: bool) -> i64
+  ensures result == WD_GONE ==> pid && ((!present && !captured) || (captured && recorded && !same))
+  ensures pid && ((!present && !captured) || (captured && recorded && !same)) ==> result == WD_GONE
+  ensures result == WD_ALIVE ==> pid && captured && recorded && same
+  ensures pid && captured && recorded && same ==> result == WD_ALIVE
+  ensures result == WD_UNCHECKED ==> !pid || (present && !captured) || (captured && !recorded)
+  ensures !pid || (present && !captured) || (captured && !recorded) ==> result == WD_UNCHECKED
+{
+  if !pid { return WD_UNCHECKED; }
+  if !present && !captured { return WD_GONE; }
+  if captured && recorded {
+    if same { return WD_ALIVE; }
+    return WD_GONE;
+  }
+  return WD_UNCHECKED;
+}
+
+fn wd_process_name(state: i64) -> str {
+  if state == WD_ALIVE { return "alive"; }
+  if state == WD_GONE { return "gone"; }
+  return "unchecked";
+}
+
+fn wd_reason(key: str, command: bool, state: i64) -> str {
+  if wr_starts(key,"wireWork.unknown.fileMissing") {
+    if state == WD_ALIVE { return "fileMissingAlive"; }
+    if state == WD_GONE { return "fileMissingGone"; }
+    return "fileMissingUnchecked";
+  }
+  if !command && wr_starts(key,"wireWork.unknown.worker") && !string_eq(key,"wireWork.unknown.workerNotReaped") {
+    if state == WD_ALIVE { return "workerAlive"; }
+    if state == WD_GONE { return "workerGone"; }
+    return "workerUnchecked";
+  }
+  return "";
+}
+
+fn wd_retried(input: WdInput, row: WdRow, fact: WdObservation) -> bool {
+  let original: ref str = if len(fact.retry) > 0 { fact.retry } else { row.id };
+  for i in 0..len(input.observations) {
+    let other: ref WdObservation = vec_get::<WdObservation>(input.observations,i);
+    if string_eq(other.retry,original) && other.attempt > fact.attempt { return true; }
+  }
+  return false;
+}
+
+fn wd_late(watching: bool, retry: bool, valid: bool, previous: bool, reaped: bool) -> bool
+  ensures result ==> watching && !retry && valid && (!previous || reaped)
+  ensures watching && !retry && valid && (!previous || reaped) ==> result
+  ensures retry || (previous && !reaped) ==> !result
+{ return watching && !retry && valid && (!previous || reaped); }
+
+// 1 queues now, 2 marks the in-flight initial notice for acknowledgment, 0 does neither.
+fn wd_correction(terminal: bool, marked: bool, delivered: bool, flying: bool) -> i64
+  ensures result == 1 ==> terminal && !marked && delivered
+  ensures terminal && !marked && delivered ==> result == 1
+  ensures result == 2 ==> terminal && !marked && !delivered && flying
+  ensures terminal && !marked && !delivered && flying ==> result == 2
+  ensures result == 0 ==> !terminal || marked || (!delivered && !flying)
+  ensures !terminal || marked || (!delivered && !flying) ==> result == 0
+  ensures marked ==> result == 0
+{
+  if !terminal || marked { return 0; }
+  if delivered { return 1; }
+  if flying { return 2; }
+  return 0;
+}
+
+fn wd_claim(command: bool, check: bool, gone: bool, released: bool, held: bool, resolved: bool) -> bool
+  ensures result ==> (command || check) && !gone && !released && !held && resolved
+  ensures (command || check) && !gone && !released && !held && resolved ==> result
+  ensures gone || released ==> !result
+{ return (command || check) && !gone && !released && !held && resolved; }
+
+fn wd_recheck(input: WdInput, row: WdRow, fact: WdObservation, flying: bool, inout p: WdPatch, inout out: WdChanges) -> bool ! alloc {
+  if !string_eq(row.status,"unknown") || string_eq(row.mode,"write") { return false; }
+  if !fact.checked { out.pending = true; return false; }
+  let command: bool = string_eq(row.mode,"command");
+  let gone: bool = string_eq(fact.process,"gone");
+  let released: bool = len(fact.released) > 0;
+  let mut restored: bool = false;
+  if command && fact.watched {
+    let again: bool = wd_retried(input,row,fact);
+    let previous: bool = string_eq(fact.reason,"wireWork.unknown.notReaped");
+    let reaped: bool = wd_true(fact.result,"reaped");
+    if wd_late(fact.watched,again,wd_matches(row,fact),previous,reaped) {
+      let status: i64 = wd_restore_command(input,fact,true,inout p);
+      let correction: i64 = wd_correction(status != WD_UNKNOWN,row.corrected,row.delivered,flying);
+      if status != WD_UNKNOWN {
+        if reaped && fact.unconfirmed { wr_push(inout out.release,string_from(row.id)); }
+        if correction != 0 {
+          let now: String = wq_quote(input.at);
+          wd_put(inout p.fields,"correctedAt",now);
+        }
+        if correction == 1 {
+          wd_put(inout p.fields,"correctionDeliveredTurnId","");
+          if status == WD_INTERRUPTED { wd_put(inout p.fields,"restartNotice","true"); }
+        }
+        out.changed = true;
+        return correction == 1;
+      }
+      restored = true;
+      if released {
+        let stamp: String = wq_quote(fact.released);
+        wd_put(inout p.fields,"unknownReleasedAt",stamp);
+      }
+      if gone { wd_put(inout p.fields,"unknownProcess","\"gone\""); }
+      if !previous { out.changed = true; }
+    } else if (released || gone) && !again { out.pending = true; }
+  }
+  if gone { return false; }
+  let state: i64 = wd_process(fact.pid,fact.present,fact.captured,len(fact.started) > 0,string_eq(fact.marker,fact.started));
+  let name: str = wd_process_name(state);
+  if (restored && state != WD_UNCHECKED) || (!restored && !string_eq(fact.process,name)) {
+    let value: String = wq_quote(name);
+    wd_put(inout p.fields,"unknownProcess",value);
+    out.changed = true;
+  }
+  let suffix: str = wd_reason(fact.reason,command,state);
+  if !restored && len(suffix) > 0 {
+    let key: String = sn_add(string_from("wireWork.unknown."),suffix);
+    if !string_eq(key,fact.reason) {
+      wd_unknown(input.data,suffix,name,inout p);
+      out.changed = true;
+    }
+  }
+  if state == WD_GONE {
+    if fact.unconfirmed {
+      wr_push(inout out.release,string_from(row.id));
+      out.changed = true;
+    }
+    if command { out.pending = true; }
+  } else {
+    out.pending = true;
+    if wd_claim(command,string_eq(row.mode,"check"),false,released,fact.held,len(fact.target) > 0) && len(out.claims) < MAX_LEN {
+      let claim: WdClaim = WdClaim { id: string_from(row.id), key: string_from(fact.target) };
+      out.claims = vec_push::<WdClaim>(move out.claims,move claim);
+      out.changed = true;
+    }
+  }
+  return false;
+}

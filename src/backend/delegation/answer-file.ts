@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { Delegation, Session } from '../../shared/contracts';
+import type { Session } from '../../shared/contracts';
 import type { WorkerResult } from '../engine-contract';
-import { answerListNative, answerReadNative, answerRemoveNative, answerSettledNative, answerTakesNative, answerWriteNative } from '../files-native';
+import { answerListNative, answerReadNative, answerRemoveNative, answerSettledNative, answerWriteNative } from '../files-native';
 import { redactProviderKeysDeep } from '../provider-accounts';
 
 type Answer = Pick<WorkerResult, 'reply' | 'usage' | 'models' | 'costUsd'>;
@@ -30,11 +30,6 @@ export function readAnswer(directory: string, delegationId: string, key: string)
     const { at, reply, usage, models, costUsd } = answer;
     return { delegationId, key, at, reply, usage, models, costUsd };
   } catch { return undefined; }
-}
-
-export function takesAnswer(item: Delegation): boolean {
-  const byExit = item.restartNotice === true && (item.status !== 'interrupted' || item.interruption === 'app-exit');
-  return answerTakesNative(item.status, byExit, item.result !== undefined, Boolean(item.deliveredTurnId) || item.restartQueued === true);
 }
 
 /** Call only after saving the outcome. */

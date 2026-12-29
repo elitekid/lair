@@ -6,7 +6,7 @@
 // Other code may still hold earlier arrays or records. Property order matters for saved JSON and fingerprints.
 import type {
   Delegation, DelegationApplyOp, DelegationAttempt, DelegationHandoffEvent,
-  DelegationPriorUsage, DelegationRun, DelegationStatus, DelegationWrite, DeliveryAttempt, RunEnd,
+  DelegationPriorUsage, DelegationRun, DelegationWrite, DeliveryAttempt, RunEnd,
 } from '../shared/delegation-types';
 import type { EngineId } from '../shared/core-types';
 import type { WireText } from '../shared/i18n/wire';
@@ -89,24 +89,6 @@ export function cancelDelivery(item: Delegation): void {
   item.deliveryCanceled = true;
 }
 
-export function markCorrection(item: Delegation, at: string, resetDelivery: boolean): void {
-  item.correctedAt = at;
-  if (resetDelivery) delete item.correctionDeliveredTurnId;
-}
-
-export function clearCorrection(item: Delegation): void {
-  delete item.correctedAt; delete item.correctionDeliveredTurnId;
-}
-
-export function markRestartNotice(item: Delegation): void {
-  item.restartNotice = true;
-}
-
-export function queueRestartNotice(item: Delegation, notice: boolean): void {
-  if (notice) item.restartNotice = true;
-  item.restartQueued = true;
-}
-
 // ---- Worker runs and results ----
 
 /** On quota or overload reassignment, replace engine, model, policy layer, effort, speed and account. Write candidates reassign independently. */
@@ -181,68 +163,14 @@ export function recordCommandStop(item: Delegation, reason: NonNullable<Delegati
   item.stopReason = reason;
 }
 
-export function recordCommandOutput(item: Delegation, tail: string, truncated = false): void {
-  if (tail) item.result = tail;
-  if (truncated) item.outputTruncated = true;
-}
-
 export function recordAttemptFailure(item: DelegationAttempt, error: string, i18n: () => WireText | undefined): void {
   item.error = error;
   const text = i18n();
   if (text) item.errorI18n = text; else delete item.errorI18n;
 }
 
-export function recordUnknown(item: Delegation, text: WireText, reason: () => string, processState?: Delegation['unknownProcess']): void {
-  item.status = 'unknown';
-  item.unknownReason = reason();
-  item.unknownReasonI18n = text;
-  if (processState) item.unknownProcess = processState; else delete item.unknownProcess;
-}
-
-export function stampUnknownEnd(item: Delegation, now: string): void {
-  item.completedAt ??= now;
-}
-
 export function releaseUnknown(item: Delegation, at: string): void {
   item.unknownReleasedAt = at;
-}
-
-export function recordProcessCheck(item: Delegation, state: NonNullable<Delegation['unknownProcess']>): void {
-  item.unknownProcess = state;
-}
-
-/** Clear unknown fields when an unknown outcome becomes final. */
-function clearUnknown(item: Delegation): void {
-  delete item.unknownReason; delete item.unknownReasonI18n; delete item.unknownProcess; delete item.unknownReleasedAt;
-}
-
-export function restoreCommandResult(item: Delegation, completedAt: string, code: number | null, truncated: boolean): void {
-  clearUnknown(item);
-  item.completedAt = completedAt;
-  item.exitCode = code;
-  if (truncated) item.outputTruncated = true;
-}
-
-export function restoreCommandStatus(item: Delegation, status: DelegationStatus): DelegationStatus {
-  item.status = status;
-  if (status === 'interrupted') item.interruption = 'app-exit';
-  return item.status;
-}
-
-type Answer = WorkerOutput & { reply: string; at: string };
-
-export function restoreWorkerResult(item: Delegation, answer: Answer): void {
-  clearUnknown(item);
-  delete item.interruption;
-  delete item.restartNotice;
-  delete item.partialResult;
-  delete item.error;
-  delete item.errorI18n;
-  item.status = 'completed';
-  item.completedAt = answer.at;
-  item.usage = answer.usage;
-  item.engineModels = answer.models;
-  item.costUsd = answer.costUsd;
 }
 
 // ---- Write candidates ----
@@ -308,18 +236,6 @@ export function reassignAttempt(attempt: DelegationAttempt, engine: EngineId, mo
   if (next.account) attempt.account = next.account; else delete attempt.account;
 }
 
-export function restoreAttemptAnswer(attempt: DelegationAttempt, answer: Answer): void {
-  attempt.reply = answer.reply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-  attempt.usage = answer.usage;
-  attempt.engineModels = answer.models;
-  attempt.costUsd = answer.costUsd;
-}
-
-export function interruptAttempt(attempt: DelegationAttempt, now: string): void {
-  attempt.status = 'interrupted';
-  attempt.completedAt ??= now;
-}
-
 export function releasePlace(attempt: Pick<DelegationAttempt, 'place' | 'placeRemoved'>, at: string, reason: string): void {
   attempt.placeRemoved = { at, reason };
   delete attempt.place;
@@ -377,11 +293,6 @@ export function replaceRecoveredOperation(target: DelegationWrite, id: string, c
   if (slot >= 0) target.ops![slot] = copy;
 }
 
-export function interruptOperation(op: DelegationApplyOp, now: string): void {
-  op.stage = 'interrupted';
-  op.completedAt ??= now;
-}
-
 /** Failure of the initial save leaves the completion time untouched. */
 export function failOperation(op: DelegationApplyOp, error: () => string, completed: boolean): void {
   op.stage = 'failed';
@@ -436,17 +347,8 @@ export function clearMainApply(item: Delegation): void {
   delete item.mainApply;
 }
 
-export function resumeAutoApply(plan: MainApply): void {
-  plan.by = 'auto';
-}
-
 export function recordConflicts(plan: MainApply, count: number): void {
   plan.conflicts = count;
-}
-
-export function reopenReview(item: Delegation): void {
-  item.applyReview = 'main';
-  delete item.deliveredTurnId;
 }
 
 export function scheduleAutoApply(item: Delegation, attempt: number, at: () => string): void {
@@ -540,10 +442,11 @@ export function trimPreview(item: Delegation, waiting: boolean, previewChars: nu
 
 type SettlementFields = { name: string; value: string }[];
 
-export function applyDelegationFields(target: object, fields: SettlementFields, originals?: Record<string, unknown>, encoded?: SettlementFields): void {
+function applyDelegationFields(target: object, fields: SettlementFields, originals?: Record<string, unknown>, encoded?: SettlementFields): void {
   const record = target as Record<string, unknown>;
   for (const { name, value } of fields) {
     if (!value) { delete record[name]; continue; }
+    if (value === 'undefined') { record[name] = undefined; continue; }
     const key = name === 'activitySummary' ? 'summary' : name;
     const original = originals?.[key];
     if (name === 'toolFailures' && Array.isArray(original)) {
@@ -555,11 +458,16 @@ export function applyDelegationFields(target: object, fields: SettlementFields, 
   }
 }
 
+type SettlementEdits = { index: number; fields: SettlementFields }[];
+
 /** Preserve the registered object, runs array, individual runs and their time objects. */
 export function applySettlementRows(session: Holder, changes: {
+  patches: { index: number; dropKeys: string[]; fields: SettlementFields; runs: SettlementEdits; clocks: SettlementEdits;
+    candidates: SettlementEdits; ops: SettlementEdits; plan: SettlementFields }[];
   target: number; fields: SettlementFields; run: SettlementFields; times: SettlementFields;
   waiting: number[]; leaving: number[]; stamps: { row: number; run: number }[];
-}, at: string, originals?: Record<string, unknown>, encoded?: SettlementFields): void {
+}, at: string, originals?: Record<string, unknown>, encoded?: SettlementFields,
+  observations?: { originals?: Record<string, unknown>; answer: SettlementFields }[]): void {
   const rows = session.delegations ?? [];
   if (changes.target >= 0) {
     const item = rows[changes.target];
@@ -569,6 +477,22 @@ export function applySettlementRows(session: Holder, changes: {
       applyDelegationFields(last, changes.run, originals, encoded);
       applyDelegationFields(last.times, changes.times);
     }
+  }
+  for (const patch of changes.patches) {
+    const item = rows[patch.index];
+    const plan = item.mainApply;
+    for (const key of patch.dropKeys) Reflect.deleteProperty(item, key);
+    // The restored run and its delegation share the usage object from the same answer.
+    const source = observations?.[patch.index];
+    applyDelegationFields(item, patch.fields, source?.originals, source?.answer);
+    if (patch.plan.length && plan) {
+      if (!item.mainApply) item.mainApply = { ...plan };
+      applyDelegationFields(item.mainApply, patch.plan);
+    }
+    for (const edit of patch.ops) applyDelegationFields(item.write!.ops![edit.index], edit.fields);
+    for (const edit of patch.candidates) applyDelegationFields(item.write!.attempts[edit.index], edit.fields);
+    for (const edit of patch.runs) applyDelegationFields(item.runs![edit.index], edit.fields, source?.originals, source?.answer);
+    for (const edit of patch.clocks) applyDelegationFields(item.runs![edit.index].times, edit.fields);
   }
   for (const index of changes.waiting) rows[index].deliveryWait = true;
   for (const index of changes.leaving) delete rows[index].deliveryWait;

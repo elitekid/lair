@@ -502,9 +502,12 @@ pub fn wd_act(input: WdInput) -> WdChanges ! alloc {
   let worker: bool = string_eq(input.kind,"worker");
   let command: bool = string_eq(input.kind,"command");
   let write: bool = string_eq(input.kind,"write");
-  let restore: bool = string_eq(input.kind,"restoreAnswer");
+  if string_eq(input.kind,"recover") || string_eq(input.kind,"recheck") || string_eq(input.kind,"orphan") ||
+    string_eq(input.kind,"ack") || string_eq(input.kind,"unconfirmed") {
+    return wd_recover(input);
+  }
   let activity: bool = string_eq(input.kind,"activity");
-  if worker || command || write || restore || activity || string_eq(input.kind,"settle") || string_eq(input.kind,"applied") {
+  if worker || command || write || activity || string_eq(input.kind,"settle") || string_eq(input.kind,"applied") {
     target = wd_target(input.rows,input.id);
     if target < 0 || target >= len(input.rows) {
       return move out;
@@ -519,8 +522,8 @@ pub fn wd_act(input: WdInput) -> WdChanges ! alloc {
     if command {
       status = wd_command(input,row,inout out);
     }
-    else if worker || restore {
-      status = wd_worker(input,row,restore,inout out);
+    else if worker {
+      status = wd_worker(input,row,inout out);
     }
     else if write {
       let summary: WdSummary = wd_attempt_status(input.attempts,input.recovered);
@@ -531,7 +534,7 @@ pub fn wd_act(input: WdInput) -> WdChanges ! alloc {
     if worker || write || activity {
       wd_activity(input,inout out.fields);
     }
-    if restore || activity || ((worker || command) && !out.deliver) {
+    if activity || ((worker || command) && !out.deliver) {
       return move out;
     }
   }

@@ -5,8 +5,8 @@ import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shar
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
-import { clearUnconfirmedCorrection, restoredHold } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
+import { correctionHold, restoredHold } from '../delegation-restore';
+import { childResultOf, composeDelivery, type DeliveryDeps } from '../delivery-queue';
 import { dropEmptyQueue, dropUnsetQueue, publishQueueClone, removeDeliveries, replaceOrDeleteQueue } from '../queue-state';
 import { message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered } from '../run-record';
@@ -119,8 +119,8 @@ export function recordSteerAttempts(sessions: readonly Session[], ids: readonly 
 
 /** Service dependencies for handling engine acceptance of delegation steering. */
 export interface SteeredDeps {
-  /** Queue a correction via enqueueCorrection. Return true when pending and eligible for steering. */
-  enqueueCorrection: (session: Session, item: Delegation) => boolean;
+  /** Check first acknowledgments for deferred corrections, after removing the accepted entries. */
+  acknowledge: (session: Session, ids: string[]) => boolean;
   /** Delegation IDs resending only application outcomes. */
   applyOnly: ReadonlySet<string>;
   /** Engine write start time from the in-memory chain, or undefined if unknown. */
@@ -134,7 +134,7 @@ export interface SteeredDeps {
  */
 export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn: Turn, steer: { id: string; delivery: string[] }): boolean {
   const at = deps.startedAt(session.id, steer.id) ?? new Date().toISOString();
-  const corrections: Delegation[] = [];
+  const firstDeliveries: string[] = [];
   for (const id of steer.delivery) { const child = childResultOf(session, id); if (child) markChildDelivered(child, turn.id, at); }
   for (const item of session.delegations ?? []) {
     if (!steer.delivery.includes(item.id)) continue;
@@ -143,15 +143,13 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     if (!deliveryPending(item)) continue;
     const first = !item.deliveredTurnId;
     markDelivered(item, turn.id);
-    if (first && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) corrections.push(item);
+    if (first) firstDeliveries.push(item.id);
   }
   if (session.queue) {
     removeDeliveries(session, new Set(steer.delivery));
     dropEmptyQueue(session);
   }
-  let attach = false;
-  for (const item of corrections) attach = deps.enqueueCorrection(session, item) || attach;
-  return attach;
+  return firstDeliveries.length > 0 && deps.acknowledge(session, firstDeliveries);
 }
 
 /**
@@ -163,8 +161,10 @@ export function holdUnconfirmedSteers(session: Session, turn: Turn, startedAt: R
   for (const steer of turn.steers ?? []) {
     if (!steer.delivery || steer.status === 'delivered') continue;
     if (steer.status !== 'unknown') recordSteerAttempts([session], steer.delivery, turn.id, startedAt?.get(steer.id) ?? steer.createdAt, 'unknown', applyOnly);
-    for (const item of session.delegations ?? []) if (steer.delivery.includes(item.id)) clearUnconfirmedCorrection(item);
-    queueDelivery(session, steer.delivery, 'held', '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', wire('wireWork.held.deliveryUnconfirmed'));
+    changeDelivery(session, settlementInput(session, {
+      kind: 'unconfirmed', ids: steer.delivery,
+      hold: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', i18n: wire('wireWork.held.deliveryUnconfirmed') },
+    }));
   }
 }
 
@@ -238,8 +238,6 @@ export interface BatchDeps {
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
 
-type QueuedState = 'pending' | 'held';
-
 // Retain only desktop timer handles and explicit user resumes between calls.
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -262,17 +260,17 @@ export class DeliveryBatches {
   }
 
   private act(session: Session, command: SettlementCommand, persist: boolean): Settlement {
-    const batch = command.kind !== 'boot' && command.kind !== 'activity' && command.kind !== 'news'
+    const batch = command.kind !== 'activity' && command.kind !== 'ack'
       && !(command.kind === 'write' && command.recovered);
     const last = batch ? session.turns.at(-1) : undefined;
     const input = settlementInput(session, command, {
-      closing: this.deps.closing(), steering: batch && this.deps.steering(session), wait: BATCH_WAIT_MS, resumed: this.resumed,
+      closing: this.deps.closing(), steering: (batch || command.kind === 'ack') && this.deps.steering(session), wait: BATCH_WAIT_MS, resumed: this.resumed,
       hold: batch ? this.deps.budgetHold : undefined, applyOnly: this.deps.applyOnly, restored: restoredHold,
       interrupted: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', i18n: wire('wireWork.held.exitWriteDelegation') },
       after: last && queueHoldAfter(last, false), recovery: last && queueHoldAfter(last, true),
     });
     const { changes, error } = persist ? this.deps.commit(session, input) : { changes: changeDelivery(session, input), error: undefined };
-    for (const id of changes.reset) this.resumed.delete(id);
+    this.resetResumed(changes.reset);
     if (changes.clearTimers) this.releaseSession(session.id);
     for (const { turn, at } of changes.timers) {
       const key = `${session.id}:${turn}`;
@@ -288,8 +286,12 @@ export class DeliveryBatches {
     return this.act(session, command, true);
   }
 
-  queueNews(session: Session, id: string, state: QueuedState, reason?: string, i18n?: WireText): void {
-    this.act(session, { kind: 'news', id, ids: [id], state, hold: reason ? { text: reason, i18n } : undefined }, false);
+  acknowledge(session: Session, ids: string[]): boolean {
+    return this.act(session, { kind: 'ack', ids, hold: correctionHold }, false).steer.length > 0;
+  }
+
+  resetResumed(ids: string[]): void {
+    for (const id of ids) this.resumed.delete(id);
   }
 
   settle(session: Session, id: string): void {
@@ -306,10 +308,6 @@ export class DeliveryBatches {
 
   runEnded(session: Session, turn: Turn): void {
     if (this.act(session, { kind: 'ended', id: turn.id, state: turn.status }, true).changed) this.deps.changed();
-  }
-
-  holdWaitingAtBoot(session: Session): boolean {
-    return this.act(session, { kind: 'boot' }, false).changed;
   }
 
   /** Clear conversation batch timers on deletion, stop or failure. */
@@ -329,7 +327,7 @@ export class DeliveryBatches {
 
   /**
    * Defer notification to a microtask so settle, runEnded or expire can finish saving synchronously.
-   * Skip holdWaitingAtBoot because restart holds are silent and recoverAtBoot handles parent reporting via checkReport.
+   * Skip boot recovery because restart holds are silent and recoverAtBoot handles parent reporting via checkReport.
    */
   private announceHeld(session: Session, queueItemId: string): void {
     const notify = this.deps.held;

@@ -1,0 +1,152 @@
+// Only reconciliation work leaves recovery. A previously started reservation
+// cannot survive as scheduled, including a crash before the last op was closed.
+fn wd_reopen(active: bool, stopped: bool, completed: bool, locked: bool, allowed: bool, applicable: bool) -> bool
+  ensures result ==> active && !stopped && completed && !locked && allowed && applicable
+  ensures active && !stopped && completed && !locked && allowed && applicable ==> result
+{ return active && !stopped && completed && !locked && allowed && applicable; }
+
+fn wd_reservation(scheduled: bool, active: bool, stopped: bool, outcome: bool, user: bool) -> i64
+  ensures result == 1 ==> scheduled && (active || stopped || outcome)
+  ensures scheduled && (active || stopped || outcome) ==> result == 1
+  ensures result == 2 ==> scheduled && !active && !stopped && !outcome && user
+  ensures scheduled && !active && !stopped && !outcome && user ==> result == 2
+  ensures result == 0 ==> !scheduled || (!active && !stopped && !outcome && !user)
+  ensures !scheduled || (!active && !stopped && !outcome && !user) ==> result == 0
+  ensures active && scheduled ==> result == 1
+{
+  if !scheduled { return 0; }
+  if active || stopped || outcome { return 1; }
+  if user { return 2; }
+  return 0;
+}
+
+fn wd_review(row: WdRow, fact: WdObservation, interrupted: bool, undo: bool, inout p: WdPatch) -> bool ! alloc {
+  let stopped: bool = row.canceled || string_eq(fact.review,"canceled") || undo;
+  let scheduled: bool = string_eq(fact.plan,"scheduled");
+  let applied: bool = string_eq(fact.outcome,"applied");
+  let mut same: bool = false;
+  let mut started: bool = false;
+  let mut applicable: bool = false;
+  let mut recorded: bool = false;
+  let mut conflicts: i64 = 0;
+  if len(fact.ops) > 0 {
+    let last: ref WdOperation = vec_get::<WdOperation>(fact.ops,len(fact.ops)-1);
+    recorded = applied && string_eq(last.id,fact.applied);
+    for j in 0..len(last.skips) invariant 0 <= conflicts && conflicts <= j {
+      if string_eq(vec_get::<String>(last.skips,j),"conflict") { conflicts = conflicts+1; }
+    }
+    if string_eq(last.kind,"apply") {
+      for j in 0..len(fact.candidates) {
+        let c: ref WdCandidate = vec_get::<WdCandidate>(fact.candidates,j);
+        if c.index == fact.choice && string_eq(c.id,last.attempt) { same = true; break; }
+      }
+      started = scheduled && same && str_cmp(last.started,fact.plan_at) >= 0;
+    }
+  }
+  let active: bool = interrupted || started;
+  let action: i64 = wd_reservation(scheduled,active,stopped,len(fact.outcome) > 0,string_eq(fact.by,"user"));
+  let mut partial: bool = string_eq(fact.plan,"partial");
+  if action == 1 {
+    wr_push(inout p.drop_keys,string_from("mainApply"));
+    if !stopped && recorded && conflicts > 0 {
+      // Preserve insertion order before a possibly new applyReview.
+      wd_put(inout p.fields,"mainApply","undefined");
+      wd_put(inout p.plan,"state","\"partial\"");
+      partial = true;
+    }
+  } else if action == 2 { wd_put(inout p.plan,"by","\"auto\""); }
+  for j in 0..len(fact.candidates) {
+    let c: ref WdCandidate = vec_get::<WdCandidate>(fact.candidates,j);
+    let available: bool = c.place || string_eq(c.removed,"expired");
+    if available && string_eq(c.status,"completed") && !c.blocked && !c.reap_failed && !c.error && c.files > 0 {
+      applicable = true;
+      break;
+    }
+  }
+  let locked: bool = (scheduled && action != 1) || string_eq(fact.plan,"done");
+  let allowed: bool = len(fact.outcome) == 0 || (applied && partial);
+  if !wd_reopen(active,stopped,string_eq(row.status,"completed"),locked,allowed,applicable) { return false; }
+  if (partial || string_eq(fact.plan,"conflict")) && fact.conflicts == 0 && same && conflicts > 0 {
+    let count: String = string_push_int(string_new(),conflicts);
+    wd_put(inout p.plan,"conflicts",count);
+  }
+  wd_put(inout p.fields,"applyReview","\"main\"");
+  wd_put(inout p.fields,"deliveredTurnId","");
+  return true;
+}
+
+fn wd_collect_candidate(running: bool, live: bool, interrupted: bool, listed: bool, error: bool, owned: bool) -> bool
+  ensures result ==> running && (live || (interrupted && !listed && !error && owned))
+  ensures running && (live || (interrupted && !listed && !error && owned)) ==> result
+{ return running && (live || (interrupted && !listed && !error && owned)); }
+
+fn wd_last_candidate(runs: Vec<WdRun>, id: str) -> i64
+  ensures -1 <= result && result < len(runs)
+{
+  for j in 0..len(runs) {
+    let i: i64 = len(runs)-1-j;
+    let run: ref WdRun = vec_get::<WdRun>(runs,i);
+    if string_eq(run.attempt,id) { return i; }
+  }
+  return -1;
+}
+
+fn wd_take_answer(available: bool, closed: bool, ok: bool) -> bool
+  ensures result ==> available && (!closed || ok)
+  ensures available && (!closed || ok) ==> result
+  ensures closed && !ok ==> !result
+{ return available && (!closed || ok); }
+
+fn wd_recover_write(input: WdInput, row: WdRow, fact: WdObservation, inout p: WdPatch, inout out: WdChanges) -> bool ! alloc {
+  let mut recovery: WdRecovery = WdRecovery { delegation_id: string_from(row.id), attempt_ids: vec_new::<String>(),
+    answered: vec_new::<String>(), ops: vec_new::<WdRecoveryOp>() };
+  let now: String = wq_quote(input.at);
+  let mut undo: bool = false;
+  for i in 0..len(fact.ops) {
+    let op: ref WdOperation = vec_get::<WdOperation>(fact.ops,i);
+    if string_eq(op.kind,"undo") { undo = true; }
+    let writing: bool = string_eq(op.stage,"writing");
+    if !writing && !string_eq(op.stage,"preparing") { continue; }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"stage","\"interrupted\"");
+    if !op.completed { wd_put(inout fields,"completedAt",now); }
+    wd_edit(inout p.ops,i,fields);
+    if len(recovery.ops) < MAX_LEN {
+      let item: WdRecoveryOp = WdRecoveryOp { id: string_from(op.id), was_writing: writing };
+      recovery.ops = vec_push::<WdRecoveryOp>(move recovery.ops,move item);
+    }
+  }
+  let review: bool = wd_review(row,fact,len(recovery.ops) > 0,undo,inout p);
+  let running: bool = string_eq(row.status,"running");
+  for i in 0..len(fact.candidates) {
+    let c: ref WdCandidate = vec_get::<WdCandidate>(fact.candidates,i);
+    let live: bool = string_eq(c.status,"preparing") || string_eq(c.status,"running");
+    if !wd_collect_candidate(running,live,string_eq(c.status,"interrupted"),c.listed,c.error,c.place || c.pid) { continue; }
+    wr_push(inout recovery.attempt_ids,string_from(c.id));
+    let last: i64 = wd_last_candidate(row.runs,c.id);
+    let mut closed: bool = false;
+    let mut ok: bool = false;
+    if last >= 0 {
+      let run: ref WdRun = vec_get::<WdRun>(row.runs,last);
+      closed = len(run.end) > 0;
+      ok = string_eq(run.end,"ok");
+    }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if wd_take_answer(len(c.answer) > 0,closed,ok) {
+      let reply: String = wd_get(c.answer,"reply");
+      let text: String = wd_slice(reply,10000,false);
+      wd_put(inout fields,"reply",text);
+      wd_answer_fields(c.answer,inout fields);
+      wr_push(inout recovery.answered,string_from(c.id));
+    } else {
+      wd_put(inout fields,"status","\"interrupted\"");
+      if !c.completed { wd_put(inout fields,"completedAt",now); }
+      wd_end_open(row,last,WD_INTERRUPTED,input.at,inout p);
+    }
+    wd_edit(inout p.candidates,i,fields);
+  }
+  if running || len(recovery.ops) > 0 {
+    if len(out.writes) < MAX_LEN { out.writes = vec_push::<WdRecovery>(move out.writes,move recovery); }
+  }
+  return review;
+}
