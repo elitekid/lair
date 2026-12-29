@@ -161,7 +161,7 @@ export function stampDispatched(session: Session, turn: Turn, engine: string, ap
 }
 
 /** Delivered or canceled child results retained on the parent. Never remove undelivered results. */
-const DELIVERED_KEPT = 50;
+export const DELIVERED_KEPT = 50;
 
 /**
  * Retain only the latest DELIVERED_KEPT delivered or canceled child results. Preserve all undelivered results and those just delivered by keepTurnId

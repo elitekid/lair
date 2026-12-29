@@ -3,7 +3,7 @@
 //
 // Callers rely on two properties of each function: whether it replaces the queue array or changes it in place, and whether it
 // leaves an empty array, an undefined property or no property. Other code may still hold the earlier array or item.
-import type { SentFrom } from '../shared/core-types';
+import type { Session } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
 import type { QueuedRequest } from '../shared/queued-request';
 import type { BudgetRef } from '../shared/request-budget';
@@ -20,6 +20,22 @@ export function replaceQueue(session: Holder, queue: QueuedRequest[]): void {
 /** Replace the queue, removing the property when nothing is left. */
 export function replaceOrDeleteQueue(session: Holder, queue: QueuedRequest[]): void {
   if (queue.length) session.queue = queue; else delete session.queue;
+}
+
+/** Publish only a committed queue delta. Retain live objects for every unchanged entry. */
+export function applyQueueResult(session: Session, result: {
+  from: number[]; items: string[]; pendingAttachments: string; childResults: string;
+  recoveryTurnId: string; recoveryEnd: 'cancelled' | '';
+}): void {
+  const prior = session.queue;
+  replaceOrDeleteQueue(session, result.from.map((index, i) => result.items[i] ? JSON.parse(result.items[i]) : prior![index]));
+  if (result.pendingAttachments) session.pendingAttachments = JSON.parse(result.pendingAttachments);
+  if (result.childResults) session.childResults = JSON.parse(result.childResults);
+  if (result.recoveryEnd) {
+    const turn = session.turns.find(item => item.id === result.recoveryTurnId);
+    if (turn) turn.recoveryEnd = result.recoveryEnd;
+    delete session.recovery;
+  }
 }
 
 /** A copy of the session carrying another queue. The original stays untouched. */
@@ -79,13 +95,6 @@ export function setItemAt(session: Holder, index: number, item: QueuedRequest): 
   session.queue![index] = item;
 }
 
-/** Swap one item in a new array, leaving the earlier array as it was. */
-export function replaceItemAt(session: Holder, index: number, item: QueuedRequest): void {
-  const queue = session.queue!.slice();
-  session.queue = queue;
-  queue[index] = item;
-}
-
 /** Keep only these positions, in the given order, removing the property when none are given. */
 export function keepItemsAt(session: Holder, indexes: readonly number[]): void {
   if (indexes.length) session.queue = indexes.map(index => session.queue![index]!);
@@ -95,11 +104,6 @@ export function keepItemsAt(session: Holder, indexes: readonly number[]): void {
 /** Remove these item objects. The queue becomes a new array, possibly empty. */
 export function removeEntries(session: Holder, entries: readonly QueuedRequest[]): void {
   session.queue = (session.queue ?? []).filter(item => !entries.includes(item));
-}
-
-/** Remove every held item. The queue becomes a new array, possibly empty. */
-export function removeHeld(session: Holder): void {
-  session.queue = (session.queue ?? []).filter(item => item.state !== 'held');
 }
 
 /** Remove items by ID. The queue becomes a new array, possibly empty. */
@@ -235,23 +239,4 @@ export function setBudget(item: QueuedRequest, ref: BudgetRef): void {
 
 export function setDelivery(item: QueuedRequest, ids: string[]): void {
   item.delivery = ids;
-}
-
-/** Apply an edit and attribute it to the editor. An unknown editor stays unknown. */
-export function applyEdit(item: QueuedRequest, text: string, requestSource: QueuedRequest['requestSource'], sentFrom: SentFrom | undefined): void {
-  item.text = text;
-  if (requestSource) item.requestSource = requestSource;
-  else delete item.requestSource;
-  if (sentFrom) item.sentFrom = structuredClone(sentFrom); else delete item.sentFrom;
-  // A changed source must never inherit the previous source's history approval.
-  delete item.originApproval;
-  // Exclude AI edits from reply language detection.
-  if (sentFrom?.via === 'ai') item.aiWritten = true; else delete item.aiWritten;
-}
-
-/** When AI resumes a held item, attribute it to that AI and clear the chain stop and previous source's history approval. */
-export function resumeQueuedAsAi(item: QueuedRequest, sentFrom: SentFrom): void {
-  item.sentFrom = structuredClone(sentFrom);
-  delete item.chainHeld;
-  delete item.originApproval;
 }

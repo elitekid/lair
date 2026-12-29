@@ -516,6 +516,10 @@ export class SessionStore {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);
   }
 
+  queueAct(session: Session, facts: saving.QueueFacts) {
+    return saving.queueAct(this.db, this.state, session, facts);
+  }
+
   putDelegationTexts(sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {
     return saving.putDelegationTexts(this.db, this.state, sessionId, items);
   }
