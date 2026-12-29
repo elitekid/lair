@@ -1,0 +1,71 @@
+// A send is visible as a queued item, then as a turn, then as a steer.
+// Return indices so IDs, queue states and localized wire text retain their original JS spelling.
+pub struct AjTurn { id: String, steers: Vec<McpPair> }
+pub struct AjSummary {
+  key: String, pending: i64, held: i64, waiting: i64, count: i64, place: i64,
+  queued: i64, turn: i64, steer: i64, wrap: bool, queue_held: bool, stopped: bool
+}
+
+fn aj_summary(stop: bool, previous: Vec<String>, request: str, queue: Vec<McpPair>, turns: Vec<AjTurn>) -> AjSummary ! alloc {
+  let mut pending: i64 = 0;
+  let mut held: i64 = 0;
+  let mut waiting: i64 = 0;
+  let mut at: i64 = -1;
+  for i in 0..len(queue)
+    invariant 0 <= pending && pending <= i && 0 <= held && held <= i && 0 <= waiting && waiting <= i
+  {
+    let item: ref McpPair = vec_get::<McpPair>(queue,i);
+    if item.value == "pending" { pending = pending+1; }
+    if item.value == "held" { held = held+1; }
+    if item.value == "waiting" { waiting = waiting+1; }
+    if at < 0 && len(request) > 0 && string_eq(item.name,request) { at = i; }
+  }
+  let mut out: AjSummary = AjSummary {
+    key: string_from("sendUnknown"), pending: pending, held: held, waiting: waiting,
+    count: 0, place: 0, queued: -1, turn: -1, steer: -1, wrap: held > 0, queue_held: false, stopped: false
+  };
+  if stop {
+    let running: bool = mi_list_has(previous,"running") || mi_list_has(previous,"waiting-approval") || mi_list_has(previous,"stopping");
+    out.stopped = running;
+    out.wrap = false;
+    out.queue_held = held > 0 || (running && pending > 0);
+    out.count = if running { held+pending } else { held };
+    if running {
+      out.key = if out.queue_held { string_from("stopDoneHeld") } else { string_from("stopDone") };
+    } else {
+      out.key = if held > 0 { string_from("stopNoneHeld") } else { string_from("stopNone") };
+    }
+    return move out;
+  }
+  if len(request) == 0 { return move out; }
+  if 0 <= at && at < len(queue) {
+    let item: ref McpPair = vec_get::<McpPair>(queue,at);
+    out.queued = at;
+    if item.value == "waiting" { out.key = string_from("sendWaiting"); }
+    else if item.value == "held" { out.key = string_from("sendHeld"); out.wrap = false; }
+    else { out.key = string_from("sendPending"); out.place = at+1; }
+    return move out;
+  }
+  for i in 0..len(turns) {
+    let turn: ref AjTurn = vec_get::<AjTurn>(turns,i);
+    if string_eq(turn.id,request) {
+      out.key = string_from("sendStarted");
+      out.turn = i;
+      return move out;
+    }
+  }
+  for i in 0..len(turns) {
+    let turn: ref AjTurn = vec_get::<AjTurn>(turns,i);
+    for j in 0..len(turn.steers) {
+      let steer: ref McpPair = vec_get::<McpPair>(turn.steers,j);
+      if !string_eq(steer.name,request) { continue; }
+      out.turn = i;
+      out.steer = j;
+      if steer.value == "unknown" { out.key = string_from("sendSteerUnknown"); }
+      else if steer.value == "accepted" || steer.value == "delivered" { out.key = string_from("sendSteerAdded"); }
+      else { out.key = string_from("sendSteerSending"); }
+      return move out;
+    }
+  }
+  return move out;
+}

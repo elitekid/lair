@@ -1,0 +1,224 @@
+// Writes use the same rule_io and rule_write operations as the editor. Keep the full
+// file identity in this call, including timestamps that would lose precision in JS.
+fn rr_saved(domain: str, path: str, real: str, conflict: bool, size: i64, version: str, text: str, shown: bool) -> String ! alloc {
+  if string_eq(domain,"common") { return string_from(if conflict { "conflict" } else { "saved" }); }
+  let mut body: String = string_from("{");
+  if !string_eq(domain,"rule") && len(version) > 0 { cm_val(inout body,"version",cm_quote(version)); }
+  if string_eq(domain,"memory") || string_eq(domain,"forgot") { rr_paths(inout body,path,path,size); }
+  else { let linked: String = cm_quote(real); rr_paths(inout body,path,linked,size); }
+  if shown { cm_val(inout body,"text",cm_quote(text)); }
+  if string_eq(domain,"rule") { cm_val(inout body,"version",cm_quote(version)); }
+  cm_put(inout body,"editable","true");
+  let mut out: String = string_from("{");
+  if string_eq(domain,"forgot") { wr_add(inout out,"\"conflict\":"); }
+  else {
+    if !string_eq(domain,"rule") { wr_add(inout out,"\"save\":{"); }
+    out = sa_field(move out,"\"kind\":",if conflict { "conflict" } else { "saved" });
+    wr_add(inout out,",\"view\":");
+  }
+  wr_add(inout out,body);
+  if string_eq(domain,"rule") || string_eq(domain,"forgot") { return sn_add(move out,"}}"); }
+  return sn_add(move out,"}}}");
+}
+
+fn rr_temp(path: str, uuid: str) -> String ! alloc {
+  let leaf: String = basename(is_windows(),path);
+  let mut name: String = sn_add(string_from("."),leaf);
+  wr_add(inout name,".lair-");
+  wr_add(inout name,uuid);
+  wr_add(inout name,".tmp");
+  let parent: String = w_parent(is_windows(),path);
+  return join(is_windows(),parent,name);
+}
+fn rr_write_error(w: FileWritten, create: bool) -> RrIssue ! alloc {
+  if create {
+    if w.code == F_PARENT { return rr_issue("wireWork.rules.createFolderChanged"); }
+    if w.code == F_DENIED { return rr_issue("wireWork.rules.createNoWrite"); }
+  } else {
+    if w.code == F_NO_WRITE { return rr_issue("wireWork.edit.noWrite"); }
+    if w.code == C_NOT_FILE { return rr_issue("wireWork.edit.tempNotFile"); }
+    if w.code == F_PARENT { return rr_issue("wireWork.edit.folderChangedRule"); }
+    if w.code == F_DENIED { return rr_issue("wireWork.edit.folderNoWriteRule"); }
+  }
+  return rr_io(w.code,w.why.call,w.why.at);
+}
+
+fn rr_written(plan: RrPlan, data: [u8]) -> String ! alloc {
+  let content: RuleContent = rule_content(data);
+  let first: i64 = tf_clamp(content.first,len(data));
+  let text: String = lossy(subview(data,first,len(data)));
+  return rr_saved(plan.domain,plan.display,plan.real,false,len(data),content.version,text,content.first >= 0);
+}
+fn rr_create(flag: Stop, plan: RrPlan, platform: i64, uuid: str, text: str, inout out: RrReply) -> () ! fs, alloc {
+  let data: ref [u8] = str_bytes(text);
+  if len(data) > 2097152 { out.issue = rr_issue("wireWork.rules.createLimit"); return; }
+  let w: FileWritten = rule_write(flag,RuleWrite { path: string_from(plan.real), temp: rr_temp(plan.real,uuid),
+    platform: platform, create: true, data: copy(data), mode: 0, dev_hi: 0, dev_lo: 0, ino_hi: 0, ino_lo: 0,
+    size: 0, mt: 0, mr: 0, ct: 0, cr: 0 });
+  if w.code == F_EXISTS {
+    let r: RuleResult = rr_read(flag,plan.real,platform,0,"");
+    if r.code == 17 { out.issue = rr_issue("wireWork.rules.createExistingTooLarge"); return; }
+    if r.code != 0 && r.code != 21 { out.issue = rr_read_error(r.code,plan.real); return; }
+    let held: String = rr_body(r);
+    out.answer = rr_saved(plan.domain,plan.display,plan.real,true,r.size,r.version,held,r.first >= 0);
+  } else if w.code != 0 { out.issue = rr_write_error(w,true); }
+  else { out.answer = rr_written(plan,data); }
+}
+
+fn rr_all_crlf(b: [u8]) -> bool {
+  let mut found: bool = false;
+  for i in 0..len(b) {
+    if b[i] != 10 { continue; }
+    if i == 0 || b[i-1] != 13 { return false; }
+    found = true;
+  }
+  return found;
+}
+fn rr_bytes(r: RuleResult, text: str, index: bool) -> [u8] ! alloc {
+  let mut body: String = string_new();
+  if r.first == 3 { body = sn_addc(move body,65279); }
+  if !index && rr_all_crlf(r.data) {
+    let lf: String = text.replace("\r\n","\n");
+    let value: ref str = lf;
+    if len(value) <= 549755813887 {
+      let windows: String = value.replace("\n","\r\n");
+      wr_add(inout body,windows);
+    }
+  } else { wr_add(inout body,text); }
+  let result_text: ref str = body;
+  return copy(str_bytes(result_text));
+}
+
+// The index body has already been filtered against the requested version. Its mixed
+// line endings follow the index rule, independently of the ordinary editor rule.
+fn rr_replace(flag: Stop, plan: RrPlan, platform: i64, uuid: str, text: str, index: bool, inout out: RrReply) -> () ! fs, alloc {
+  for attempt in 0..3 {
+    let r: RuleResult = rr_read(flag,plan.real,platform,0,plan.version);
+    if r.code == 17 { out.issue = rr_issue("wireWork.edit.tooLargeRule"); return; }
+    if r.code == 21 { out.issue = rr_issue("wireWork.edit.notUtf8Rule"); return; }
+    if r.code != 0 { out.issue = rr_read_error(r.code,plan.real); return; }
+    if r.conflict {
+      if index { out.issue = rr_issue("wireWork.rules.memoryIndexChanged"); }
+      else { let kept: String = rr_body(r); out.answer = rr_saved(plan.domain,plan.display,plan.real,true,r.size,r.version,kept,true); }
+      return;
+    }
+    let data: [u8] = rr_bytes(r,text,index);
+    if len(data) > 2097152 { out.issue = rr_issue("wireWork.edit.saveLimitRule"); return; }
+    if sh_eq(data,r.data) {
+      if !index { let done: String = rr_body(r); out.answer = rr_saved(plan.domain,plan.display,plan.real,false,r.size,r.version,done,true); }
+      return;
+    }
+    let request: RuleWrite = RuleWrite { path: string_from(plan.real), temp: rr_temp(plan.real,uuid),
+      platform: platform, create: false, data: move data, mode: r.mode, dev_hi: r.dev_hi, dev_lo: r.dev_lo,
+      ino_hi: r.ino_hi, ino_lo: r.ino_lo, size: r.size, mt: r.mt, mr: r.mr, ct: r.ct, cr: r.cr };
+    let w: FileWritten = rule_write(flag,request);
+    if w.code == F_AGAIN { continue; }
+    if w.code != 0 { out.issue = rr_write_error(w,false); return; }
+    if !index { out.answer = rr_written(plan,request.data); }
+    return;
+  }
+  out.issue = rr_issue("wireWork.edit.keepChangingRule");
+}
+
+// encodeURI, not encodeURIComponent. The caller already excluded path separators.
+fn rr_uri(name: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(name);
+  let hex: ref [u8] = str_bytes("0123456789ABCDEF");
+  let mut out: String = string_new();
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if sh_alnum(c) || c == 33 || c == 35 || c == 36 || (c >= 38 && c <= 47) || c == 58 || c == 59 || c == 61 || c == 63 || c == 64 || c == 95 || c == 126 {
+      out = sn_addc(move out,c);
+    } else {
+      wr_add(inout out,"%");
+      out = sn_addc(move out,hex[c/16]);
+      out = sn_addc(move out,hex[c%16]);
+    }
+  }
+  return move out;
+}
+fn rr_link(prefix: str, name: str) -> String ! alloc {
+  return sn_add(sn_add(string_from(prefix),name),")");
+}
+struct RrIndex { lines: i64, text: String }
+fn rr_index(text: str, name: str) -> RrIndex ! alloc {
+  let a: String = rr_link("](",name);
+  let b: String = rr_link("](./",name);
+  let encoded: String = rr_uri(name);
+  let c: String = rr_link("](",encoded);
+  let nl: str = if text.contains("\r\n") { "\r\n" } else { "\n" };
+  let data: ref [u8] = str_bytes(text);
+  let mut from: i64 = 0;
+  let mut kept: bool = false;
+  let mut lines: i64 = 0;
+  let mut out: String = string_new();
+  for i in 0..len(data)+1 invariant 0 <= from && from <= i && 0 <= lines && lines <= i {
+    if i < len(data) && data[i] != 10 { continue; }
+    let mut end: i64 = i;
+    if i < len(data) && i > from && data[i-1] == 13 { end = i-1; }
+    let line: ref [u8] = subview(data,from,end);
+    if ms_has(line,a) || ms_has(line,b) || ms_has(line,c) { lines = lines+1; }
+    else {
+      if kept { wr_add(inout out,nl); }
+      out = sh_push(move out,line);
+      kept = true;
+    }
+    from = i+1;
+  }
+  return RrIndex { lines: lines, text: move out };
+}
+
+fn rr_forget(v: RuleView, flag: Stop, active: Vec<RvAccount>, plan: RrPlan, platform: i64, uuid: str, inout out: RrReply) -> () ! fs, alloc {
+  if plan.name == "MEMORY.md" { out.issue = rr_issue("wireWork.rules.memoryIndexKeep"); return; }
+  let current: RrTarget = rr_target(v,flag,active,plan.path,platform,false);
+  if current.fatal { out.issue = rr_copy(current.problem); return; }
+  if !string_eq(current.version,plan.version) {
+    out.answer = rr_saved("forgot",plan.display,plan.path,true,maximum(0,current.size),current.version,current.text,len(current.version) > 0);
+    return;
+  }
+  let parent: String = w_parent(is_windows(),plan.path);
+  let path: String = join(is_windows(),parent,"MEMORY.md");
+  let index: RrTarget = rr_target(v,flag,active,path,platform,true);
+  if index.fatal { out.issue = rr_copy(index.problem); return; }
+  if !rv_allowed(v,active,index.real) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  let mut lines: i64 = 0;
+  if index.found && len(index.version) > 0 {
+    // encodeURI throws on malformed UTF-16 before touching either file.
+    let spelled: String = cm_quote(plan.name);
+    if !string_eq(plan.quoted,spelled) { out.issue = rr_issue("URIError"); return; }
+    let edit: RrIndex = rr_index(index.text,plan.name);
+    lines = edit.lines;
+    if lines > 0 {
+      let save: RrPlan = RrPlan { domain: string_from("memory"), kind: string_from("write"), path: move path,
+        real: string_from(index.real), name: string_from("MEMORY.md"), version: string_from(index.version), busy: string_new(),
+        display: string_new(), quoted: string_new() };
+      out.touched = true;
+      rr_replace(flag,save,platform,uuid,edit.text,true,inout out);
+      if rr_failed(out.issue) { return; }
+    }
+  }
+  // Delete only after the checked index replacement succeeded. rule_io rechecks
+  // the target version and identity immediately before unlink.
+  out.touched = true;
+  let gone: RuleResult = rr_read(flag,plan.path,platform,3,plan.version);
+  if gone.code == 17 { out.issue = rr_issue("wireWork.rules.removeTooLarge"); return; }
+  if gone.code == 0 || gone.code == 21 {
+    out.issue = rr_issue(if lines > 0 { "wireWork.rules.memoryForgetConflictIndexed" } else { "wireWork.rules.memoryForgetConflict" });
+    return;
+  }
+  if gone.code != 20 { out.issue = rr_read_error(gone.code,plan.path); return; }
+  let mut answer: String = sn_add(string_from("{\"forgot\":{\"name\":"),plan.quoted);
+  answer = m_int(sn_add(move answer,",\"indexLines\":"),lines);
+  out.answer = sn_add(move answer,"}}");
+}
+
+pub fn rr_commit(v: RuleView, flag: Stop, active: Vec<RvAccount>, plan: RrPlan, platform: i64, uuid: str, text: str) -> RrOut ! fs, alloc {
+  let mut out: RrReply = rr_reply();
+  if plan.kind == "forget" { rr_forget(v,flag,active,plan,platform,uuid,inout out); }
+  else {
+    out.touched = true;
+    if plan.kind == "create" { rr_create(flag,plan,platform,uuid,text,inout out); }
+    else { rr_replace(flag,plan,platform,uuid,text,false,inout out); }
+  }
+  return rr_flat(inout out);
+}

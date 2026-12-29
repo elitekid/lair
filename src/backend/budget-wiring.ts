@@ -570,7 +570,7 @@ export class BudgetWiring {
   }
 
   /**
-   * For budgetGate in app-actions.ts, check halts and charge one delegation for cross-chat instructions without writing a work card.
+   * For the app action instruction charge in app-actions.ts, check halts and charge one delegation for cross-chat instructions without writing a work card.
    * Uncharged actions such as self-messages and scheduled runs only check halts.
    */
   chargeAction(session: Session, turn: Turn, what: { delegations?: number }): { refuse?: string; refuseText?: string; refuseI18n?: WireText } {

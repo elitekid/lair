@@ -1,0 +1,969 @@
+// One snapshot per approval comparison. app-actions compares JSON.stringify(from) after approval.
+// mi_* from mcp-import.pruv read JSON, quote strings and count JS UTF-16 units.
+struct AacCard { before: [u8], after: [u8], extra: [u8] }
+
+fn aac_add(take s: String, text: str) -> String ! alloc {
+  if len(s) > MAX_LEN-len(text) { return move s; }
+  return string_push_str(move s,text);
+}
+
+fn aac_comma(inout out: [u8]) -> () ! alloc {
+  if len(out) > 0 { mi_byte(inout out,44); }
+}
+
+fn aac_text(inout out: [u8], value: str) -> () ! alloc {
+  aac_comma(inout out);
+  mi_quote(inout out,value);
+}
+
+fn aac_key(inout out: [u8], key: str) -> () ! alloc {
+  aac_comma(inout out);
+  let full: String = aac_add(string_from("wireWork.appActionChange."),key);
+  mi_put(inout out,"{\"key\":");
+  mi_quote(inout out,full);
+}
+
+fn aac_wire(inout out: [u8], key: str) -> () ! alloc {
+  aac_key(inout out,key);
+  mi_byte(inout out,125);
+}
+
+fn aac_arg(inout out: [u8], key: str, field: str, value: str) -> () ! alloc {
+  aac_key(inout out,key);
+  mi_put(inout out,",\"args\":{");
+  mi_quote(inout out,field);
+  mi_byte(inout out,58);
+  mi_quote(inout out,value);
+  mi_put(inout out,"}}");
+}
+
+fn aac_count(inout out: [u8], key: str, count: i64) -> () ! alloc {
+  aac_key(inout out,key);
+  let n: String = string_push_int(string_new(),count);
+  mi_put(inout out,",\"args\":{\"count\":");
+  mi_put(inout out,n);
+  mi_put(inout out,"}}");
+}
+
+fn aac_details(inout card: AacCard, text: str) -> () ! alloc {
+  mi_put(inout card.extra,",\"details\":");
+  mi_quote(inout card.extra,text);
+}
+
+fn aac_finish(card: AacCard) -> String ! alloc {
+  if len(card.before) == 0 || len(card.after) == 0 { return string_new(); }
+  let mut out: [u8] = mi_bytes("{\"from\":[");
+  mi_run(inout out,card.before,0,len(card.before));
+  mi_put(inout out,"],\"to\":[");
+  mi_run(inout out,card.after,0,len(card.after));
+  mi_byte(inout out,93);
+  mi_run(inout out,card.extra,0,len(card.extra));
+  mi_byte(inout out,125);
+  return lossy(out);
+}
+
+fn aac_kind(d: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 { return -1; }
+  return mi_kind(d,id);
+}
+
+fn aac_type(d: crate::json::JsonDocument, id: i64, key: str) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  return aac_kind(d,mi_field(d,id,key));
+}
+
+fn aac_is(d: crate::json::JsonDocument, id: i64, key: str, expected: str) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let value: String = mi_text(d,id,key);
+  return string_eq(value,expected);
+}
+
+fn aac_bool(kind: i64) -> bool { return kind == 1 || kind == 2; }
+
+fn aac_on(inout out: [u8], value: bool) -> () ! alloc {
+  aac_wire(inout out,if value { "on" } else { "off" });
+}
+
+fn aac_toggle(inout card: AacCard, before: bool, next: i64) -> () ! alloc {
+  if !aac_bool(next) { return; }
+  aac_on(inout card.before,before);
+  aac_on(inout card.after,next == 2);
+}
+
+fn aac_switch(d: crate::json::JsonDocument, name: str, a: i64, s: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let enabled: i64 = aac_type(d,a,"enabled");
+  if string_eq(name,"request.set-notifications") {
+    aac_toggle(inout card,aac_type(d,s,"osNotifications") == 2,aac_type(d,a,"os"));
+  } else if string_eq(name,"request.set-output-folder") {
+    aac_toggle(inout card,aac_type(d,s,"outputFolderOff") != 2,enabled);
+  } else if string_eq(name,"request.set-claude-user-mcp") {
+    aac_toggle(inout card,aac_type(d,s,"claudeUserMcp") == 2,enabled);
+  } else if string_eq(name,"request.set-release-notes-after-update") {
+    aac_toggle(inout card,aac_type(d,s,"showAfterUpdate") != 1,enabled);
+  } else if string_eq(name,"request.set-app-actions") {
+    aac_toggle(inout card,aac_type(d,s,"appActionsOn") == 2,enabled);
+  } else if string_eq(name,"request.set-session-pinned") && t >= 0 {
+    aac_toggle(inout card,aac_type(d,t,"pinned") == 2,aac_type(d,a,"pinned"));
+  } else if string_eq(name,"request.set-engine-enabled") && aac_type(d,a,"engine") == 4 {
+    let engine: String = mi_text(d,a,"engine");
+    aac_toggle(inout card,aac_type(d,mi_field(d,s,"enabled"),engine) == 2,enabled);
+  } else if string_eq(name,"request.set-engine-auto-update") {
+    let saved: i64 = mi_field(d,s,"engineAutoUpdate");
+    if aac_type(d,a,"engine") == 4 && aac_bool(enabled) {
+      let engine: String = mi_text(d,a,"engine");
+      aac_toggle(inout card,aac_type(d,mi_field(d,saved,"engines"),engine) != 1,enabled);
+    } else {
+      aac_toggle(inout card,aac_type(d,saved,"on") == 2,aac_type(d,a,"on"));
+    }
+  }
+}
+
+fn aac_view(d: crate::json::JsonDocument, a: i64, side: i64, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if aac_bool(aac_type(d,a,"changeMarks")) {
+    aac_wire(inout out,"viewMarksLabel");
+    aac_text(inout out," ");
+    aac_on(inout out,aac_type(d,side,"changeMarks") != 1);
+  }
+  if aac_bool(aac_type(d,a,"tokenUsage")) {
+    if len(out) > 0 { aac_text(inout out," · "); }
+    aac_wire(inout out,"viewUsageLabel");
+    aac_text(inout out," ");
+    aac_on(inout out,aac_type(d,side,"tokenUsage") != 1);
+  }
+  if aac_type(d,a,"emptyPaneOpen") == 4 {
+    if len(out) > 0 { aac_text(inout out," · "); }
+    aac_wire(inout out,"viewPaneLabel");
+    aac_text(inout out,": ");
+    let pane: String = mi_text(d,side,"emptyPaneOpen");
+    if aac_type(d,side,"emptyPaneOpen") <= 0 || string_eq(pane,"grow") { aac_wire(inout out,"paneGrow"); }
+    else if string_eq(pane,"sidebar") { aac_wire(inout out,"paneSidebar"); }
+    else if string_eq(pane,"new-set") { aac_wire(inout out,"paneNewSet"); }
+    else { aac_text(inout out,pane); }
+  }
+}
+
+// Intl formatting comes from the host. Stored zero denotes the engine default.
+fn aac_compact(d: crate::json::JsonDocument, a: i64, s: i64, t: i64, p: i64, layer: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let tokens: i64 = mi_field(d,a,"tokens");
+  let kind: i64 = aac_kind(d,tokens);
+  let inherit: bool = layer && aac_type(d,tokens,"inherit") == 2;
+  if kind != 0 && kind != 3 && !inherit { return; }
+  let mut owner: i64 = s;
+  if layer {
+    if (t >= 0) == (p >= 0) { return; }
+    owner = if p >= 0 { p } else { t };
+    let key: str = if p >= 0 { "compactLayerProject" } else { "compactLayerSession" };
+    let title: String = mi_text(d,owner,if p >= 0 { "name" } else { "title" });
+    aac_arg(inout card.before,key,"name",title);
+    aac_text(inout card.before,": ");
+    aac_arg(inout card.after,key,"name",title);
+    aac_text(inout card.after,": ");
+  }
+  let old: i64 = mi_field(d,owner,"autoCompactTokens");
+  let stored: String = if old >= 0 { mi_raw(d,old) } else { string_new() };
+  if layer && old < 0 { aac_wire(inout card.before,"compactInherit"); }
+  else if aac_kind(d,old) <= 0 || string_eq(stored,"0") { aac_wire(inout card.before,"compactDefault"); }
+  else {
+    let shown: String = mi_text(d,owner,"formatted");
+    aac_arg(inout card.before,"compactTokens","value",shown);
+  }
+  if inherit { aac_wire(inout card.after,"compactInherit"); }
+  else if kind == 0 { aac_wire(inout card.after,"compactDefault"); }
+  else {
+    let shown: String = mi_text(d,0,"formatted");
+    aac_arg(inout card.after,"compactTokens","value",shown);
+  }
+}
+
+fn aac_running(d: crate::json::JsonDocument, id: i64, inout out: [u8]) -> () ! alloc {
+  if mi_kind(d,id) == 3 {
+    let raw: String = mi_raw(d,id);
+    aac_text(inout out,raw);
+  } else {
+    let value: String = mi_string(d,id);
+    if string_eq(value,"unlimited") { aac_wire(inout out,"budgetUnlimited"); }
+  }
+}
+
+fn aac_favorite(d: crate::json::JsonDocument, a: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let saved: i64 = mi_field(d,0,"favorite");
+  let on: i64 = aac_type(d,a,"on");
+  if t < 0 || saved < 0 || !aac_bool(on) || aac_type(d,a,"path") != 4 { return; }
+  let path: String = mi_text(d,saved,"path");
+  aac_text(inout card.before,path);
+  aac_text(inout card.before," · ");
+  aac_toggle(inout card,aac_type(d,saved,"on") == 2,on);
+}
+
+fn aac_value(d: crate::json::JsonDocument, id: i64, fallback: str, inout out: [u8]) -> () ! alloc {
+  if mi_kind(d,id) != 4 { aac_wire(inout out,fallback); return; }
+  let value: String = mi_string(d,id);
+  aac_text(inout out,value);
+}
+
+fn aac_model_label(d: crate::json::JsonDocument, engine: i64, model: i64, account: i64, effort: i64, inout out: [u8]) -> () ! alloc {
+  let label: String = mi_string(d,engine);
+  if mi_kind(d,engine) == 4 { aac_text(inout out,label); } else { aac_text(inout out,"codex"); }
+  aac_text(inout out," · ");
+  aac_value(d,model,"modelDefault",inout out);
+  aac_text(inout out," · ");
+  aac_value(d,account,"modelDefault",inout out);
+  aac_text(inout out," · ");
+  aac_value(d,effort,"modelDefault",inout out);
+}
+
+fn aac_model(d: crate::json::JsonDocument, a: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let model: i64 = mi_field(d,a,"model");
+  if t < 0 || mi_kind(d,model) != 4 { return; }
+  let previous: i64 = mi_field(d,t,"engine");
+  let login: i64 = mi_field(d,t,"account");
+  let old: i64 = mi_field(d,t,"effort");
+  aac_model_label(d,previous,mi_field(d,t,"model"),login,old,inout card.before);
+  let mut engine: i64 = mi_field(d,a,"engine");
+  if mi_kind(d,engine) != 4 { engine = previous; }
+  // An account is only inherited across a change within the same engine.
+  let mut account: i64 = mi_field(d,a,"account");
+  let chosen: String = mi_string(d,engine);
+  let current: String = mi_string(d,previous);
+  if account < 0 && (engine == previous || (mi_kind(d,previous) == 4 && string_eq(chosen,current))) { account = login; }
+  let effort: i64 = mi_field(d,a,"effort");
+  aac_model_label(d,engine,model,account,if effort < 0 { old } else { effort },inout card.after);
+}
+
+fn aac_narrows(inout card: AacCard, value: bool) -> () ! alloc {
+  mi_put(inout card.extra,if value { ",\"narrows\":true" } else { ",\"narrows\":false" });
+}
+
+fn aac_approval(d: crate::json::JsonDocument, a: i64, s: i64, t: i64, defaults: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut next: String = mi_text(d,a,"approval");
+  let full: bool = string_eq(next,"full");
+  let mut old: String = mi_text(d,s,"approval");
+  if aac_type(d,s,"approval") <= 0 { old = string_from("full"); }
+  if defaults {
+    if !full { return; }
+    if string_eq(old,"ask") { aac_wire(inout card.before,"approvalAsk"); }
+    else if string_eq(old,"workspace") { aac_wire(inout card.before,"approvalWorkspace"); }
+    else { aac_wire(inout card.before,"approvalFull"); }
+    aac_wire(inout card.after,"approvalFull");
+    mi_put(inout card.extra,",\"pin\":{\"consent\":true,\"applyAll\":true}");
+    return;
+  }
+  if t < 0 || (!full && !string_eq(next,"workspace")) { return; }
+  if aac_type(d,t,"settingsAssistant") == 2 {
+    old = string_from("ask");
+    next = string_from("ask");
+  } else if aac_type(d,t,"approvalOverride") == 4 { old = mi_text(d,t,"approvalOverride"); }
+  aac_text(inout card.before,old);
+  aac_text(inout card.after,next);
+  aac_narrows(inout card,string_eq(old,"full") && string_eq(next,"workspace"));
+  // Consent is checked against the request even when the settings assistant stays in ask.
+  if full && aac_type(d,s,"consent") != 2 { mi_put(inout card.extra,",\"denied\":\"no-consent\""); }
+}
+
+fn aac_session(d: crate::json::JsonDocument, name: str, a: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if t < 0 { return; }
+  if string_eq(name,"request.rename-session") && aac_type(d,a,"title") == 4 {
+    let old: String = mi_text(d,t,"title");
+    let next: String = mi_text(d,a,"title");
+    aac_text(inout card.before,old);
+    aac_text(inout card.after,next);
+  } else if string_eq(name,"request.set-file-favorite") { aac_favorite(d,a,t,inout card); }
+  else if string_eq(name,"request.set-session-model") { aac_model(d,a,t,inout card); }
+  else if string_eq(name,"request.set-session-effort") {
+    let effort: i64 = mi_field(d,a,"effort");
+    if aac_kind(d,effort) != 0 && aac_kind(d,effort) != 4 { return; }
+    aac_value(d,mi_field(d,t,"effort"),"effortDefault",inout card.before);
+    aac_value(d,effort,"effortDefault",inout card.after);
+  }
+}
+
+fn aac_number(d: crate::json::JsonDocument, id: i64) -> f64 ! alloc {
+  if mi_kind(d,id) != 3 { return 0.0; }
+  let raw: String = mi_raw(d,id);
+  let Some(value) = mi_float(raw) else { return 0.0; };
+  return value;
+}
+
+fn aac_limit(i: i64) -> String ! alloc {
+  if i == 0 { return string_from("timeMinutes"); }
+  if i == 1 { return string_from("delegations"); }
+  if i == 2 { return string_from("commands"); }
+  if i == 3 { return string_from("reviews"); }
+  return string_from("checks");
+}
+
+fn aac_budget_label(i: i64) -> String ! alloc {
+  if i == 0 { return string_from("budgetTime"); }
+  if i == 1 { return string_from("budgetDelegations"); }
+  if i == 2 { return string_from("budgetCommands"); }
+  if i == 3 { return string_from("budgetReviews"); }
+  return string_from("budgetChecks");
+}
+
+fn aac_limits(d: crate::json::JsonDocument, id: i64, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if aac_kind(d,id) <= 0 { aac_wire(inout out,"budgetUnlimited"); return; }
+  for i in 0..5 {
+    let key: String = aac_limit(i);
+    let value: i64 = mi_field(d,id,key);
+    let raw: String = mi_raw(d,value);
+    let shown: String = aac_add(string_from(" "),raw);
+    if i > 0 { aac_text(inout out," · "); }
+    let label: String = aac_budget_label(i);
+    aac_wire(inout out,label);
+    aac_text(inout out,shown);
+  }
+}
+
+fn aac_budget(d: crate::json::JsonDocument, a: i64, s: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let now: i64 = mi_field(d,s,"requestBudget");
+  let next: i64 = mi_field(d,a,"limits");
+  let kind: i64 = aac_kind(d,next);
+  if kind != 0 && kind != 6 { return; }
+  let mut reduced: bool = false;
+  let mut raised: bool = false;
+  if kind == 6 {
+    for i in 0..5 {
+      let key: String = aac_limit(i);
+      let unit: i64 = mi_field(d,next,key);
+      if mi_kind(d,unit) != 3 { return; }
+      let before: f64 = aac_number(d,mi_field(d,now,key));
+      let after: f64 = aac_number(d,unit);
+      if after < before { reduced = true; }
+      if after > before { raised = true; }
+    }
+  }
+  aac_limits(d,now,inout card.before);
+  aac_limits(d,next,inout card.after);
+  aac_narrows(inout card,kind == 6 && (aac_kind(d,now) <= 0 || (reduced && !raised)));
+}
+
+fn aac_extend(d: crate::json::JsonDocument, a: i64, t: i64, ko: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let budget: i64 = mi_field(d,t,"budget");
+  if budget < 0 || !aac_is(d,a,"choice","extend") { return; }
+  let id: String = mi_text(d,budget,"id");
+  if aac_type(d,a,"budgetId") != 4 || !aac_is(d,a,"budgetId",id) { return; }
+  let title: String = aac_add(mi_text(d,t,"title")," · ");
+  aac_text(inout card.before,title);
+  aac_text(inout card.before,if ko { "예산 한도에 도달해 멈춤" } else { "stopped at the budget" });
+  let reason: String = mi_text(d,budget,"reason");
+  for i in 0..5 {
+    let counter: String = if i == 0 { string_from("time") } else { aac_limit(i) };
+    if string_eq(reason,counter) {
+      aac_text(inout card.before," (");
+      let label: String = aac_budget_label(i);
+      aac_wire(inout card.before,label);
+      aac_text(inout card.before,")");
+    }
+  }
+  if aac_is(d,a,"size","unlimited") {
+    aac_text(inout card.after,if ko { "제한을 풀고 작업 재개" } else { "Remove the limit and resume the work" });
+  } else {
+    let mut size: String = mi_text(d,0,"size");
+    if mi_field(d,a,"size") < 0 { size = string_from("1"); }
+    let mut line: String = string_from(if ko { "" } else { "Add " });
+    line = aac_add(move line,size);
+    line = aac_add(move line,if ko { "묶음 늘리고 작업 재개" } else { " unit(s) and resume the work" });
+    aac_text(inout card.after,line);
+  }
+  aac_details(inout card,if ko { "승인하면 멈춘 예산을 늘리고 이 대화의 작업이 바로 다시 시작됩니다." }
+    else { "If you approve, the stopped budget is raised and the work of this conversation starts again right away." });
+}
+
+// Session relocation. A failed workspace check still pins the exact source and proposed path.
+fn aac_project_name(d: crate::json::JsonDocument, id: i64) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  if aac_kind(d,id) != 4 { return string_from("—"); }
+  let key: String = mi_string(d,id);
+  let entry: i64 = mi_field(d,mi_field(d,0,"names"),key);
+  if mi_kind(d,entry) == 4 { return mi_string(d,entry); }
+  return move key;
+}
+
+fn aac_project_id(d: crate::json::JsonDocument, id: i64, inout out: [u8]) -> () ! alloc {
+  mi_put(inout out,",\"projectId\":");
+  if aac_kind(d,id) != 4 { mi_put(inout out,"null"); return; }
+  let key: String = mi_string(d,id);
+  mi_quote(inout out,key);
+}
+
+fn aac_relocate(d: crate::json::JsonDocument, a: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if t < 0 { return; }
+  let source: String = mi_text(d,t,"projectPath");
+  let old: i64 = mi_field(d,t,"projectId");
+  let chosen: i64 = mi_field(d,a,"projectId");
+  let explicit: bool = aac_kind(d,chosen) == 0 || aac_kind(d,chosen) == 4;
+  let mut dest: i64 = if explicit { chosen } else { old };
+  aac_text(inout card.before,source);
+  mi_put(inout card.extra,",\"pin\":{\"expectFrom\":");
+  mi_quote(inout card.extra,source);
+  if aac_type(d,a,"noFolder") == 2 {
+    aac_wire(inout card.after,"noFolder");
+    mi_put(inout card.extra,",\"noFolder\":true");
+    aac_project_id(d,dest,inout card.extra);
+  } else if aac_type(d,a,"projectPath") != 4 { return; }
+  else if aac_type(d,0,"real") != 4 {
+    let path: String = mi_text(d,a,"projectPath");
+    aac_text(inout card.after,path);
+    mi_put(inout card.extra,",\"projectPath\":");
+    mi_quote(inout card.extra,path);
+    aac_project_id(d,dest,inout card.extra);
+  } else {
+    let real: String = mi_text(d,0,"real");
+    if !explicit && aac_type(d,0,"containing") == 4 { dest = mi_field(d,0,"containing"); }
+    let left: String = mi_string(d,old);
+    let right: String = mi_string(d,dest);
+    let mut label: String = string_from(real);
+    if (aac_kind(d,old) == 4) != (aac_kind(d,dest) == 4) || !string_eq(left,right) {
+      let before: String = aac_project_name(d,old);
+      let after: String = aac_project_name(d,dest);
+      label = aac_add(move label," · ");
+      label = aac_add(move label,before);
+      label = aac_add(move label," → ");
+      label = aac_add(move label,after);
+    }
+    aac_text(inout card.after,label);
+    aac_project_id(d,dest,inout card.extra);
+    mi_put(inout card.extra,",\"projectPath\":");
+    mi_quote(inout card.extra,real);
+  }
+  mi_byte(inout card.extra,125);
+}
+
+fn aac_folders(d: crate::json::JsonDocument, title: str, list: i64, inout out: [u8]) -> () ! alloc {
+  let items: Vec<i64> = mi_elements(d,list);
+  aac_text(inout out,title);
+  if len(items) == 0 { aac_wire(inout out,"none"); return; }
+  let mut paths: [u8] = no_bytes();
+  for i in 0..len(items) {
+    let path: String = mi_string(d,vec_get::<i64>(items,i));
+    if i > 0 { mi_put(inout paths," · "); }
+    mi_put(inout paths,path);
+  }
+  let shown: String = lossy(paths);
+  aac_text(inout out,shown);
+}
+
+fn aac_project(d: crate::json::JsonDocument, name: str, a: i64, p: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if p < 0 { return; }
+  if string_eq(name,"request.set-project-folders") {
+    if aac_type(d,a,"folders") != 5 { return; }
+    let title: String = aac_add(mi_text(d,p,"name"),": ");
+    aac_folders(d,title,mi_field(d,p,"folders"),inout card.before);
+    aac_folders(d,title,mi_field(d,0,"paths"),inout card.after);
+    return;
+  }
+  let path: i64 = if string_eq(name,"request.rename-project") { mi_field(d,0,"renamed") } else { mi_field(d,a,"path") };
+  if mi_kind(d,path) != 4 { return; }
+  let before: String = mi_text(d,p,"path");
+  let after: String = mi_string(d,path);
+  aac_text(inout card.before,before);
+  aac_text(inout card.after,after);
+  mi_put(inout card.extra,",\"pin\":{\"expectFrom\":");
+  mi_quote(inout card.extra,before);
+  if aac_type(d,a,"planId") == 4 {
+    let plan: String = mi_text(d,a,"planId");
+    aac_text(inout card.after," · ");
+    aac_arg(inout card.after,"plan","id",plan);
+    mi_put(inout card.extra,",\"planId\":");
+    mi_quote(inout card.extra,plan);
+  }
+  mi_byte(inout card.extra,125);
+}
+
+// Match the first item, including empty but present string keys.
+fn aac_find(d: crate::json::JsonDocument, rows: Vec<i64>, field: str, key: i64) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  if mi_kind(d,key) != 4 { return -1; }
+  let wanted: String = mi_string(d,key);
+  for i in 0..len(rows) {
+    let row: i64 = vec_get::<i64>(rows,i);
+    let value: String = mi_text(d,row,field);
+    if string_eq(value,wanted) { return row; }
+  }
+  return -1;
+}
+
+fn aac_color(d: crate::json::JsonDocument, a: i64) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  let color: String = mi_text(d,a,"color");
+  let b: [u8] = mi_bytes(color);
+  if len(b) == 7 && b[0] == 35 {
+    for i in 1..7 {
+      let c: i64 = b[i];
+      if !mi_hex(c) { return string_new(); }
+    }
+    return color.to_lowercase();
+  }
+  let colors: Vec<i64> = mi_elements(d,mi_field(d,0,"colors"));
+  for i in 0..len(colors) {
+    let preset: String = mi_string(d,vec_get::<i64>(colors,i));
+    if string_eq(preset,color) { return string_from(color); }
+  }
+  return string_new();
+}
+
+fn aac_tag_label(inout out: [u8], name: str, color: str) -> () ! alloc {
+  if len(name) > 0 {
+    aac_text(inout out,name);
+    aac_wire(inout out,"tagOpen");
+  }
+  if len(color) > 0 && color[0] == 35 { aac_text(inout out,color); }
+  else {
+    let key: String = aac_add(string_from("color."),color);
+    aac_wire(inout out,key);
+  }
+  if len(name) > 0 { aac_text(inout out,")"); }
+}
+
+fn aac_tag(d: crate::json::JsonDocument, tag: i64, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if tag < 0 { aac_wire(inout out,"tagNone"); return; }
+  let name: String = mi_text(d,tag,"name");
+  let color: String = mi_text(d,tag,"color");
+  aac_tag_label(inout out,name,color);
+}
+
+fn aac_tags(d: crate::json::JsonDocument, name: str, a: i64, t: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let tags: Vec<i64> = mi_elements(d,mi_field(d,0,"tags"));
+  let tag_id: i64 = mi_field(d,a,"tagId");
+  let old: i64 = aac_find(d,tags,"id",tag_id);
+  if string_eq(name,"request.delete-tag") {
+    if old < 0 { return; }
+    aac_tag(d,old,inout card.before);
+    aac_wire(inout card.after,"tagDeleted");
+    return;
+  }
+  let attach: bool = string_eq(name,"request.set-session-tag");
+  if attach && (t < 0 || (aac_kind(d,tag_id) != 0 && old < 0)) { return; }
+  let mut color: String = aac_color(d,a);
+  let raw: String = mi_text(d,a,"name");
+  let mut title: String = mi_trimmed(raw);
+  if string_eq(name,"request.update-tag") {
+    let kind: i64 = aac_type(d,a,"name");
+    if old < 0 || (kind > 0 && kind != 4) { return; }
+    if kind < 0 { title = mi_text(d,old,"name"); }
+    if mi_field(d,a,"color") < 0 { color = mi_text(d,old,"color"); }
+    if len(color) == 0 { return; }
+    aac_tag(d,old,inout card.before);
+    aac_tag_label(inout card.after,title,color);
+    return;
+  }
+  if !attach && (len(color) == 0 || len(title) == 0 || (mi_field(d,a,"sessionId") >= 0 && t < 0)) { return; }
+  if t >= 0 {
+    let session: String = mi_text(d,t,"title");
+    let current: i64 = aac_find(d,tags,"id",mi_field(d,t,"tagId"));
+    aac_arg(inout card.before,"tagSessionScope","title",session);
+    aac_text(inout card.before,": ");
+    aac_tag(d,current,inout card.before);
+    if attach { aac_tag(d,old,inout card.after); }
+    else { aac_tag_label(inout card.after,title,color); }
+  } else {
+    aac_count(inout card.before,"tagListScope",len(tags));
+    aac_count(inout card.after,"tagListScope",len(tags)+1);
+    aac_text(inout card.after," (+ ");
+    aac_tag_label(inout card.after,title,color);
+    aac_text(inout card.after,")");
+  }
+}
+
+// Credit details are rendered by resetCreditFactsText with its existing clock and locale.
+fn aac_numeric_count(inout out: [u8], key: str, count: f64) -> () ! alloc {
+  let text: String = mi_number_text(count);
+  aac_key(inout out,key);
+  mi_put(inout out,",\"args\":{\"count\":");
+  mi_put(inout out,text);
+  mi_put(inout out,"}}");
+}
+
+fn aac_credit(d: crate::json::JsonDocument, a: i64, reset: bool, ko: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let facts: i64 = mi_field(d,0,"credit");
+  if facts < 0 || aac_type(d,a,"engine") != 4 || aac_type(d,a,"account") != 4 { return; }
+  let primary: bool = aac_is(d,a,"account","default");
+  let mut name: String = mi_text(d,facts,"name");
+  if primary {
+    if aac_type(d,facts,"alias") == 4 { name = mi_text(d,facts,"alias"); }
+    else { name = aac_add(move name,if ko { " 기본 계정" } else { " default account" }); }
+  }
+  if !reset {
+    let use_credit: bool = aac_type(d,facts,if primary { "loginUse" } else { "creditUse" }) == 2;
+    aac_toggle(inout card,use_credit,aac_type(d,a,"on"));
+  } else if mi_field(d,facts,"count") < 0 {
+    aac_wire(inout card.before,"resetUnknown");
+    aac_wire(inout card.after,"resetUseOne");
+  } else {
+    let count: f64 = aac_number(d,mi_field(d,facts,"count"));
+    aac_numeric_count(inout card.before,"resetCount",count);
+    aac_numeric_count(inout card.after,"resetCount",if count > 1.0 { count-1.0 } else { 0.0 });
+  }
+  mi_put(inout card.extra,",\"details\":{\"name\":");
+  mi_quote(inout card.extra,name);
+  mi_put(inout card.extra,if reset { ",\"balance\":false}" } else { ",\"balance\":true}" });
+}
+
+fn aac_archive(d: crate::json::JsonDocument, ko: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let fact: i64 = mi_field(d,0,"archive");
+  if fact < 0 { return; }
+  let name: String = mi_text(d,fact,"fileName");
+  let files: f64 = aac_number(d,mi_field(d,fact,"fileCount"));
+  let chats: f64 = aac_number(d,mi_field(d,fact,"conversations"));
+  if files > 1.0 {
+    let count: String = mi_number_text(files-1.0);
+    aac_key(inout card.before,"archiveMore");
+    mi_put(inout card.before,",\"args\":{\"name\":");
+    mi_quote(inout card.before,name);
+    mi_put(inout card.before,",\"count\":");
+    mi_put(inout card.before,count);
+    mi_put(inout card.before,"}}");
+  } else { aac_text(inout card.before,name); }
+  aac_text(inout card.before," · ");
+  if chats == 1.0 { aac_wire(inout card.before,"archiveConversationOne"); }
+  else { aac_numeric_count(inout card.before,"archiveConversations",chats); }
+  aac_wire(inout card.after,"archiveDeleted");
+  aac_details(inout card,if ko { "이 파일만 넣은 대화를 지웁니다. 다른 파일도 넣은 대화는 남습니다. 지운 뒤 이전 버전으로 되돌릴 수 없습니다." }
+    else { "Conversations only this file put in are deleted. Conversations other files also put in stay. It cannot be reverted to the earlier state afterwards." });
+}
+
+// A scan may have hundreds of rows. Index once, preserving Array.find's first match.
+fn aac_index(d: crate::json::JsonDocument, list: i64) -> HashMap<String,i64> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut rows: HashMap<String,i64> = map_new::<String,i64>();
+  let items: Vec<i64> = mi_elements(d,list);
+  for i in 0..len(items) {
+    let item: i64 = vec_get::<i64>(items,i);
+    let key: String = mi_text(d,item,"key");
+    if !map_contains::<String,i64>(rows,key) { mi_note(inout rows,key,item); }
+  }
+  return move rows;
+}
+
+fn aac_same_scan(d: crate::json::JsonDocument, scan: i64, source: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if scan < 0 || aac_type(d,source,"id") != 4 || aac_type(d,source,"rowId") != 4 { return false; }
+  let id: String = mi_text(d,scan,"scanId");
+  let row: String = mi_text(d,scan,"rowId");
+  return aac_is(d,source,"id",id) && aac_is(d,source,"rowId",row);
+}
+
+fn aac_rule_targets(d: crate::json::JsonDocument, row: i64, ko: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let writes: Vec<i64> = mi_elements(d,mi_field(d,row,"writes"));
+  let unit: str = if ko { "줄" } else { " lines" };
+  for i in 0..len(writes) {
+    let item: i64 = vec_get::<i64>(writes,i);
+    let display: String = mi_text(d,item,"display");
+    let action: String = mi_text(d,item,"action");
+    if i > 0 { mi_put(inout out,", "); }
+    mi_put(inout out,display);
+    let link: bool = string_eq(action,"replace-link");
+    let strip: bool = string_eq(action,"strip");
+    if link { mi_put(inout out,if ko { " 본문을 빼고 연결 한 줄만 남김 -" } else { " body removed, link kept -" }); }
+    else if strip { mi_put(inout out,if ko { " 이 파일에서 글을 뺌 -" } else { " text removed -" }); }
+    else { mi_put(inout out," +"); }
+    let lines: String = mi_raw(d,mi_field(d,item,if link || strip { "removedLines" } else { "addedLines" }));
+    mi_put(inout out,lines);
+    mi_put(inout out,unit);
+  }
+  let common: i64 = mi_field(d,row,"common");
+  if mi_kind(d,common) == 6 {
+    if len(writes) > 0 { mi_put(inout out,", "); }
+    let added: String = mi_raw(d,mi_field(d,common,"addedLines"));
+    mi_put(inout out,if ko { "기억 +" } else { "memory +" });
+    mi_put(inout out,added);
+    mi_put(inout out,unit);
+  }
+}
+
+fn aac_rule_marks(d: crate::json::JsonDocument, row: i64, ko: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let condition: bool = !aac_is(d,row,"condition","always");
+  if condition { mi_put(inout out,if ko { " (조건 사라짐" } else { " (condition lost" }); }
+  let notes: Vec<i64> = mi_elements(d,mi_field(d,row,"notes"));
+  for i in 0..len(notes) {
+    let note: i64 = vec_get::<i64>(notes,i);
+    if !aac_is(d,note,"code","hidden-chars") { continue; }
+    mi_put(inout out,if condition { ", " } else { " (" });
+    let count: i64 = mi_field(d,note,"count");
+    if ko { mi_put(inout out,"숨은 문자 "); }
+    if aac_kind(d,count) <= 0 { mi_put(inout out,"0"); }
+    else {
+      let value: String = mi_raw(d,count);
+      mi_put(inout out,value);
+    }
+    mi_put(inout out,if ko { "개)" } else { " hidden characters)" });
+    return;
+  }
+  if condition { mi_byte(inout out,41); }
+}
+
+fn aac_common(d: crate::json::JsonDocument, a: i64, scan: i64, ko: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  mi_put(inout out,if ko { "\n기억 적용: " } else { "\nmemory applied: " });
+  let engines: Vec<i64> = mi_elements(d,mi_field(d,a,"commonEngines"));
+  let mut claude: bool = false;
+  let mut codex: bool = false;
+  for i in 0..len(engines) {
+    let engine: String = mi_string(d,vec_get::<i64>(engines,i));
+    if !string_eq(engine,"claude") && !string_eq(engine,"codex") { continue; }
+    if claude || codex { mi_put(inout out,", "); }
+    mi_put(inout out,engine);
+    if string_eq(engine,"claude") { claude = true; } else { codex = true; }
+  }
+  if !claude && !codex { mi_put(inout out,"-"); }
+  mi_put(inout out," -> ");
+  let targets: Vec<i64> = mi_elements(d,mi_field(d,scan,"targets"));
+  let mut any: bool = false;
+  for i in 0..len(targets) {
+    let target: i64 = vec_get::<i64>(targets,i);
+    let engine: String = mi_text(d,target,"engine");
+    if !(claude && string_eq(engine,"claude")) && !(codex && string_eq(engine,"codex")) { continue; }
+    let mut path: String = mi_text(d,target,"realPath");
+    if len(path) == 0 { path = mi_text(d,target,"path"); }
+    if any { mi_put(inout out,", "); }
+    mi_put(inout out,path);
+    any = true;
+  }
+  if !any { mi_put(inout out,"-"); }
+}
+
+fn aac_rules(d: crate::json::JsonDocument, a: i64, ko: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let scan: i64 = mi_field(d,0,"rules");
+  if !aac_same_scan(d,scan,a) || aac_type(d,a,"keys") != 5 { return; }
+  let keys: Vec<i64> = mi_elements(d,mi_field(d,a,"keys"));
+  let rows: HashMap<String,i64> = aac_index(d,mi_field(d,scan,"candidates"));
+  let mut lines: [u8] = no_bytes();
+  let mut added: [u8] = no_bytes();
+  let mut user: bool = false;
+  let mut first: bool = true;
+  for i in 0..len(keys) {
+    let entry: i64 = vec_get::<i64>(keys,i);
+    if mi_kind(d,entry) != 4 { continue; }
+    let key: String = mi_string(d,entry);
+    if !first { mi_put(inout lines,"\n"); }
+    first = false;
+    let Some(row) = map_get::<String,i64>(rows,key) else { mi_put(inout lines,key); continue; };
+    let kind: String = mi_text(d,row,"kind");
+    if string_eq(kind,"user-move") || string_eq(kind,"user-copy") { user = true; }
+    let display: String = mi_text(d,row,"display");
+    mi_put(inout lines,display);
+    mi_put(inout lines," -> ");
+    aac_rule_targets(d,row,ko,inout lines);
+    aac_rule_marks(d,row,ko,inout lines);
+    // 2,000 UTF-16 units take at most 6,000 UTF-8 bytes.
+    if len(added) < 6000 {
+      let text: String = mi_text(d,row,"added");
+      if len(text) > 0 {
+        if len(added) > 0 { mi_put(inout added,"\n\n"); }
+        mi_put(inout added,text);
+      }
+    }
+  }
+  if user { aac_common(d,a,scan,ko,inout lines); }
+  let body: String = lossy(added);
+  let preview: String = mi_label(body,2000);
+  let details: String = lossy(lines);
+  aac_wire(inout card.before,"rulesCurrent");
+  aac_text(inout card.after,preview);
+  aac_details(inout card,details);
+}
+
+// Only displayed items are pinned. Sensitive-data and AI consent checks stay in the memory store.
+fn aac_memory_line(d: crate::json::JsonDocument, item: i64, hit: i64, app: str, text: str, project: bool, ko: bool) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut line: String = string_from(if ko { "전역" } else { "global" });
+  if project {
+    let id: i64 = mi_field(d,item,"projectId");
+    if mi_kind(d,id) == 4 { line = aac_project_name(d,id); }
+    else { line = string_from(if ko { "프로젝트" } else { "project" }); }
+  }
+  let source: i64 = mi_field(d,hit,"origin");
+  let mut origin: String = string_from(app);
+  if source >= 0 {
+    origin = mi_text(d,source,if aac_type(d,source,"tool") > 0 { "tool" } else { "app" });
+    let display: String = mi_text(d,source,"display");
+    if len(display) > 0 {
+      if len(origin) > 0 { origin = aac_add(move origin," "); }
+      origin = aac_add(move origin,display);
+    }
+  }
+  if len(origin) == 0 { origin = string_from("-"); }
+  line = aac_add(move line," · ");
+  line = aac_add(move line,origin);
+  line = aac_add(move line," -> ");
+  return aac_add(move line,text);
+}
+
+fn aac_pin_item(d: crate::json::JsonDocument, item: i64, key: str, text: str, project: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  aac_comma(inout out);
+  mi_put(inout out,"{\"key\":");
+  mi_quote(inout out,key);
+  mi_put(inout out,if project { ",\"scope\":\"project\"" } else { ",\"scope\":\"global\"" });
+  let id: i64 = mi_field(d,item,"projectId");
+  if mi_kind(d,id) == 4 { aac_project_id(d,id,inout out); }
+  mi_put(inout out,",\"text\":");
+  mi_quote(inout out,text);
+  let confirmed: i64 = aac_type(d,item,"confirmSensitive");
+  if aac_bool(confirmed) {
+    mi_put(inout out,if confirmed == 2 { ",\"confirmSensitive\":true" } else { ",\"confirmSensitive\":false" });
+  }
+  mi_byte(inout out,125);
+}
+
+fn aac_skipped(inout lines: [u8], n: i64, ko: bool) -> () ! alloc {
+  if n <= 0 { return; }
+  if len(lines) > 0 { mi_put(inout lines,"\n"); }
+  let count: String = string_push_int(string_new(),n);
+  if ko { mi_put(inout lines,"카드에 다 담지 못해 이번에 저장하지 않는 항목 "); }
+  mi_put(inout lines,count);
+  mi_put(inout lines,if ko { "개. 다시 확인한 뒤 나눠서 올리세요." }
+    else { " item(s) did not fit on the card and are not saved this time. Scan again and upload in smaller batches." });
+}
+
+fn aac_memory(d: crate::json::JsonDocument, a: i64, ko: bool, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if aac_type(d,a,"items") != 5 { return; }
+  let source: i64 = mi_field(d,a,"source");
+  let kind: String = mi_text(d,source,"kind");
+  let mut candidates: i64 = -1;
+  let mut app: String = string_new();
+  if string_eq(kind,"row") {
+    let scan: i64 = mi_field(d,0,"memory");
+    if aac_same_scan(d,scan,source) { candidates = mi_field(d,scan,"candidates"); }
+  } else if string_eq(kind,"paste") && aac_type(d,0,"paste") == 5 {
+    candidates = mi_field(d,0,"paste");
+    app = mi_text(d,source,"app");
+  } else { return; }
+  let rows: HashMap<String,i64> = aac_index(d,candidates);
+  let items: Vec<i64> = mi_elements(d,mi_field(d,a,"items"));
+  let mut lines: [u8] = no_bytes();
+  let mut pins: [u8] = no_bytes();
+  let mut size: i64 = 0;
+  let mut shown: i64 = 0;
+  for i in 0..len(items)
+    invariant 0 <= shown && shown <= i && 0 <= size && size <= 1800
+  {
+    let item: i64 = vec_get::<i64>(items,i);
+    if aac_type(d,item,"key") != 4 { continue; }
+    let key: String = mi_text(d,item,"key");
+    let Some(hit) = map_get::<String,i64>(rows,key) else { continue; };
+    let edited: String = mi_text(d,item,"text");
+    let mut text: String = ms_single(edited);
+    if len(text) == 0 { text = mi_text(d,hit,"text"); }
+    let project: bool = aac_is(d,item,"scope","project");
+    let line: String = aac_memory_line(d,item,hit,app,text,project,ko);
+    let width: i64 = mi_units(line);
+    let gap: i64 = if shown > 0 { 1 } else { 0 };
+    if width < 0 || width > 1800-size-gap { break; }
+    if shown > 0 { mi_put(inout lines,"\n"); }
+    mi_put(inout lines,line);
+    aac_pin_item(d,item,key,text,project,inout pins);
+    size = size+gap+width;
+    shown = shown+1;
+  }
+  aac_skipped(inout lines,len(items)-shown,ko);
+  aac_wire(inout card.before,"memoryCurrent");
+  if shown == 1 { aac_wire(inout card.after,"memoryAddedOne"); }
+  else { aac_count(inout card.after,"memoryAdded",shown); }
+  let details: String = lossy(lines);
+  aac_details(inout card,details);
+  mi_put(inout card.extra,",\"pin\":{\"items\":[");
+  mi_run(inout card.extra,pins,0,len(pins));
+  mi_put(inout card.extra,"]}");
+}
+
+fn aac_build(d: crate::json::JsonDocument, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let name: String = mi_text(d,0,"name");
+  let a: i64 = mi_field(d,0,"args");
+  let s: i64 = mi_field(d,0,"settings");
+  let t: i64 = mi_field(d,0,"session");
+  let p: i64 = mi_field(d,0,"project");
+  let ko: bool = aac_type(d,0,"ko") == 2;
+  if string_eq(name,"request.set-view-options") {
+    aac_view(d,a,s,inout card.before);
+    aac_view(d,a,a,inout card.after);
+  } else if string_eq(name,"request.set-auto-compact") || string_eq(name,"request.set-auto-compact-override") {
+    aac_compact(d,a,s,t,p,string_eq(name,"request.set-auto-compact-override"),inout card);
+  } else if string_eq(name,"request.set-sub-session-running") {
+    let running: i64 = mi_field(d,s,"subSessionRunning");
+    let default_limit: i64 = mi_field(d,s,"defaultRunning");
+    aac_running(d,if aac_kind(d,running) <= 0 { default_limit } else { running },inout card.before);
+    aac_running(d,mi_field(d,a,"limit"),inout card.after);
+  } else if string_eq(name,"request.set-session-approval") || string_eq(name,"request.set-new-chat-approval") {
+    aac_approval(d,a,s,t,string_eq(name,"request.set-new-chat-approval"),inout card);
+  } else if string_eq(name,"request.set-request-budget") { aac_budget(d,a,s,inout card); }
+  else if string_eq(name,"request.budget-decide") { aac_extend(d,a,t,ko,inout card); }
+  else if string_eq(name,"request.relocate-session") { aac_relocate(d,a,t,inout card); }
+  else if string_eq(name,"request.relocate-project") || string_eq(name,"request.rename-project") || string_eq(name,"request.set-project-folders") {
+    aac_project(d,name,a,p,inout card);
+  } else if string_eq(name,"request.set-session-tag") || string_eq(name,"request.create-tag") || string_eq(name,"request.update-tag") || string_eq(name,"request.delete-tag") {
+    aac_tags(d,name,a,t,inout card);
+  } else if string_eq(name,"request.account-credit-use") || string_eq(name,"request.account-reset-credit") {
+    aac_credit(d,a,string_eq(name,"request.account-reset-credit"),ko,inout card);
+  } else if string_eq(name,"request.migrate-archive-delete") { aac_archive(d,ko,inout card); }
+  else if string_eq(name,"request.migrate-rules-apply") { aac_rules(d,a,ko,inout card); }
+  else if string_eq(name,"request.migrate-memory-apply") { aac_memory(d,a,ko,inout card); }
+  else if string_eq(name,"request.rename-session") || string_eq(name,"request.set-session-model") || string_eq(name,"request.set-session-effort") || string_eq(name,"request.set-file-favorite") {
+    aac_session(d,name,a,t,inout card);
+  } else { aac_switch(d,name,a,s,t,inout card); }
+}
+
+// Empty output means no value comparison. A malformed snapshot must not bypass a consent check.
+pub fn aac_change(snapshot: str) -> String ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(snapshot));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("invalid snapshot"); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let mut card: AacCard = AacCard { before: no_bytes(), after: no_bytes(), extra: no_bytes() };
+      aac_build(doc,inout card);
+      return aac_finish(card);
+    }
+  }
+}

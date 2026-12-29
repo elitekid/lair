@@ -1,0 +1,229 @@
+// Rule rows use the same SQL as sa_list. Keep the row id and expiration
+// private, including when a filtered block is split on save.
+struct RuBlock {
+  id: String, project: String, imported: bool, inferred: bool, source: String, title: String,
+  text: String, engines: Vec<String>, enabled: bool, expiry: String
+}
+struct RuScope { blocks: Vec<RuBlock>, at: String, revision: i64, expired: i64 }
+
+fn ru_bool(value: bool) -> str ! alloc { return if value { "true" } else { "false" }; }
+
+fn ru_put(inout out: String, key: str, value: str) -> () ! alloc {
+  if len(value) > 0 { cm_val(inout out,key,cm_quote(value)); }
+}
+
+fn ru_clone(b: RuBlock) -> RuBlock ! alloc {
+  return RuBlock { id: string_from(b.id), project: string_from(b.project), imported: b.imported, inferred: b.inferred,
+    source: string_from(b.source), title: string_from(b.title), text: string_from(b.text),
+    engines: wr_copy_strings(b.engines), enabled: b.enabled, expiry: string_from(b.expiry) };
+}
+
+fn ru_push(inout blocks: Vec<RuBlock>, take b: RuBlock) -> () ! alloc {
+  if len(blocks) < MAX_LEN { blocks = vec_push::<RuBlock>(move blocks,move b); }
+}
+
+fn ru_block(d: crate::json::JsonDocument, o: i64, engines: Vec<String>, row: bool) -> RuBlock ! alloc {
+  let e: i64 = cm_field(d,o,"engines");
+  let names: Vec<String> = if sh_f(d.tape,e,0) == 5 { cm_strings(d,e) } else { wr_copy_strings(engines) };
+  let how: String = cm_str(d,o,"how");
+  let source: String = if row { cm_str(d,cm_field(d,o,"source"),"sessionId") } else { cm_str(d,o,"sourceSessionId") };
+  return RuBlock { id: if row { cm_str(d,o,"id") } else { string_new() }, project: cm_str(d,o,"projectId"),
+    imported: if row { how == "imported" } else { cm_true(d,o,"imported") }, inferred: false, source: move source,
+    title: cm_str(d,o,"title"), text: cm_str(d,o,"text"), engines: move names,
+    enabled: sh_f(d.tape,cm_field(d,o,"enabled"),0) != 1, expiry: if row { cm_str(d,o,"expiresAt") } else { string_new() } };
+}
+
+fn ru_scope(d: crate::json::JsonDocument, rows: crate::json::JsonDocument, place: str, at: str, engines: Vec<String>) -> RuScope ! alloc {
+  let o: i64 = cm_field(d,cm_field(d,0,"settings"),place);
+  let rev: i64 = cm_int(d,cm_field(d,o,"revision"));
+  let mut result_scope: RuScope = RuScope { blocks: vec_new::<RuBlock>(), at: cm_str(d,o,"updatedAt"),
+    revision: if rev >= 0 { rev } else { 0 }, expired: 0 };
+  let ids: [i64] = cm_ids(rows,0);
+  if len(ids) == 0 {
+    let old: [i64] = cm_ids(d,cm_field(d,o,"blocks"));
+    for i in 0..len(old) { ru_push(inout result_scope.blocks,ru_block(d,old[i],engines,false)); }
+  }
+  for i in 0..len(ids) {
+    let name: String = cm_str(rows,ids[i],"place");
+    if !string_eq(name,place) { continue; }
+    if len(result_scope.at) == 0 { result_scope.at = cm_str(rows,ids[i],"updatedAt"); }
+    let b: RuBlock = ru_block(rows,ids[i],engines,true);
+    if len(b.expiry) > 0 && str_cmp(b.expiry,at) <= 0 {
+      if result_scope.expired < MAX_LEN { result_scope.expired = result_scope.expired+1; }
+    } else { ru_push(inout result_scope.blocks,move b); }
+  }
+  return move result_scope;
+}
+
+fn ru_same_block(a: RuBlock, b: RuBlock) -> bool {
+  if !string_eq(a.text,b.text) || !string_eq(a.project,b.project) || !string_eq(a.title,b.title) ||
+    a.enabled != b.enabled || a.imported != b.imported || !string_eq(a.source,b.source) || len(a.engines) != len(b.engines) { return false; }
+  for i in 0..len(a.engines) invariant len(a.engines) == len(b.engines) {
+    if !string_eq(vec_get::<String>(a.engines,i),vec_get::<String>(b.engines,i)) { return false; }
+  }
+  return true;
+}
+
+// An empty id on an add is filled by Node's randomUUID. The order vector
+// references those ids by add index, so allocation needs no second planning pass.
+fn ru_columns(b: RuBlock, id: str, place: str, at: str, expiry: str) -> String ! alloc {
+  let mut out: String = sa_field(string_from("{\"id\":"),"",id);
+  ru_put(inout out,"place",place);
+  ru_put(inout out,"at",at);
+  out = sa_field(move out,",\"scope\":",if len(b.project) > 0 { "project" } else { "global" });
+  ru_put(inout out,"projectId",b.project);
+  out = sa_field(move out,",\"text\":",b.text);
+  cm_val(inout out,"engines",cm_json(b.engines,true));
+  cm_put(inout out,"enabled",ru_bool(b.enabled));
+  ru_put(inout out,"title",b.title);
+  out = sa_field(move out,",\"how\":",if b.imported { "imported" } else { "manual" });
+  ru_put(inout out,"sourceSessionId",b.source);
+  ru_put(inout out,"expiresAt",expiry);
+  return sn_add(move out,"}");
+}
+
+fn ru_changes(at: str, remove: Vec<String>, edits: Vec<String>, adds: Vec<String>, order: Vec<String>, adopt: bool) -> String ! alloc {
+  let mut out: String = sa_field(string_from("{\"at\":"),"",at);
+  cm_val(inout out,"remove",cm_json(remove,true));
+  cm_val(inout out,"edits",cm_json(edits,false));
+  cm_val(inout out,"adds",cm_json(adds,false));
+  cm_val(inout out,"order",cm_json(order,false));
+  if adopt { cm_put(inout out,"adopt","true"); }
+  return sn_add(move out,"}");
+}
+
+// Claim by id first. For equal content consume the unused rows in stored
+// order, then assign the remaining rows to edits without an explicit id.
+fn ru_match(old: Vec<RuBlock>, blocks: Vec<RuBlock>, ids: HashMap<String,i64>) -> [i64] ! alloc {
+  let mut picked: [i64] = alloc(len(blocks),-1);
+  let mut used: [i64] = alloc(len(old),0);
+  for i in 0..len(blocks) invariant len(picked) == len(blocks) && len(used) == len(old) {
+    let b: ref RuBlock = vec_get::<RuBlock>(blocks,i);
+    if let Some(at) = map_get::<String,i64>(ids,b.id) {
+      if at >= 0 && at < len(used) && used[at] == 0 { picked[i] = at; used[at] = 1; }
+    }
+  }
+  let mut heads: HashMap<String,i64> = map_new::<String,i64>();
+  let mut chain: [i64] = alloc(len(old),-1);
+  for i in 0..len(old) invariant len(chain) == len(old) && len(used) == len(old) {
+    let at: i64 = len(old)-1-i;
+    if used[at] != 0 || len(heads) >= MAX_LEN { continue; }
+    let row: ref RuBlock = vec_get::<RuBlock>(old,at);
+    if len(row.id) == 0 { used[at] = 1; continue; }
+    let key: String = ru_columns(row,"","","","");
+    if let Some(head) = map_get::<String,i64>(heads,key) { chain[at] = head; }
+    heads = map_insert::<String,i64>(move heads,move key,at);
+  }
+  for i in 0..len(blocks) invariant len(picked) == len(blocks) && len(used) == len(old) {
+    if picked[i] >= 0 { continue; }
+    let b: ref RuBlock = vec_get::<RuBlock>(blocks,i);
+    let key: String = ru_columns(b,"","","","");
+    if let Some(at) = map_get::<String,i64>(heads,key) {
+      if at >= 0 && at < len(chain) && at < len(used) && len(heads) < MAX_LEN {
+        picked[i] = at;
+        used[at] = 1;
+        heads = map_insert::<String,i64>(move heads,move key,chain[at]);
+      }
+    }
+  }
+  let mut next: i64 = 0;
+  for i in 0..len(blocks) invariant len(picked) == len(blocks) && 0 <= next && next <= len(used) {
+    let b: ref RuBlock = vec_get::<RuBlock>(blocks,i);
+    if picked[i] >= 0 || len(b.id) > 0 { continue; }
+    while next < len(used) && used[next] != 0 invariant 0 <= next && next <= len(used) decreases len(used)-next {
+      next = next+1;
+    }
+    if next == len(used) { break; }
+    picked[i] = next;
+    next = next+1;
+  }
+  return move picked;
+}
+
+fn ru_rows_change(old: Vec<RuBlock>, blocks: Vec<RuBlock>, place: str, at: str) -> String ! alloc {
+  let mut ids: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(old) {
+    let row: ref RuBlock = vec_get::<RuBlock>(old,i);
+    if len(row.id) > 0 && len(ids) < MAX_LEN { ids = map_insert::<String,i64>(move ids,string_from(row.id),i); }
+  }
+  let picked: [i64] = ru_match(old,blocks,ids);
+  let mut used: [i64] = alloc(len(old),0);
+  let mut remove: Vec<String> = vec_new::<String>();
+  let mut edits: Vec<String> = vec_new::<String>();
+  let mut adds: Vec<String> = vec_new::<String>();
+  let mut order: Vec<String> = vec_new::<String>();
+  for i in 0..len(blocks) invariant len(used) == len(old) {
+    if i >= len(picked) { break; }
+    let b: ref RuBlock = vec_get::<RuBlock>(blocks,i);
+    let j: i64 = picked[i];
+    if j >= 0 && j < len(old) {
+      let row: ref RuBlock = vec_get::<RuBlock>(old,j);
+      used[j] = 1;
+      if !ru_same_block(row,b) { wr_push(inout edits,ru_columns(b,row.id,"","","")); }
+      wr_push(inout order,cm_quote(row.id));
+    } else {
+      let mut expiry: String = string_new();
+      if let Some(at_old) = map_get::<String,i64>(ids,b.id) {
+        if at_old >= 0 && at_old < len(old) {
+          let original: ref RuBlock = vec_get::<RuBlock>(old,at_old);
+          expiry = string_from(original.expiry);
+        }
+      }
+      wr_push(inout order,gh_int(len(adds)));
+      wr_push(inout adds,ru_columns(b,"",place,at,expiry));
+    }
+  }
+  for i in 0..len(old) {
+    let row: ref RuBlock = vec_get::<RuBlock>(old,i);
+    if i < len(used) && used[i] == 0 && len(row.id) > 0 { wr_push(inout remove,string_from(row.id)); }
+  }
+  return ru_changes(at,remove,edits,adds,order,false);
+}
+
+// Preserve the order of keys in legacy settings while clearing their blocks.
+fn ru_adoption(d: crate::json::JsonDocument, at: str, engines: Vec<String>) -> String ! alloc {
+  let mut adds: Vec<String> = vec_new::<String>();
+  let mut order: Vec<String> = vec_new::<String>();
+  for i in 0..2 {
+    let place: str = if i == 0 { "user" } else { "workspace" };
+    let setting: i64 = cm_field(d,0,place);
+    let stamp: String = cm_str(d,setting,"updatedAt");
+    let ids: [i64] = cm_ids(d,cm_field(d,setting,"blocks"));
+    for j in 0..len(ids) {
+      let b: RuBlock = ru_block(d,ids[j],engines,false);
+      wr_push(inout order,gh_int(len(adds)));
+      wr_push(inout adds,ru_columns(b,"",place,stamp,""));
+    }
+  }
+  if len(adds) == 0 { return string_from("{}"); }
+  let mut settings: String = string_from("{");
+  let mut i: i64 = sh_first(d.tape,0);
+  let end: i64 = sh_stop(d.tape,0);
+  while i < end-1 invariant 0 <= i && end <= len(d.tape)/6 decreases end-i {
+    let place: String = lossy(sh_in(d.source,d.tape,i));
+    let mut setting: String = string_from("{");
+    let mut j: i64 = sh_first(d.tape,i+1);
+    let stop: i64 = sh_stop(d.tape,i+1);
+    while j < stop-1 invariant 0 <= j && stop <= len(d.tape)/6 decreases stop-j {
+      let key: String = lossy(sh_in(d.source,d.tape,j));
+      if key == "blocks" { cm_put(inout setting,key,"[]"); }
+      else { cm_val(inout setting,key,cm_raw(d,j+1)); }
+      j = sh_next(d.tape,j+1);
+    }
+    if cm_field(d,i+1,"blocks") < 0 { cm_put(inout setting,"blocks","[]"); }
+    cm_val(inout settings,place,sn_add(move setting,"}"));
+    i = sh_next(d.tape,i+1);
+  }
+  let empty: Vec<String> = vec_new::<String>();
+  let mut out: String = string_from("{");
+  cm_val(inout out,"change",ru_changes(at,empty,empty,adds,order,true));
+  cm_val(inout out,"settings",sn_add(move settings,"}"));
+  return sn_add(move out,"}");
+}
+
+pub fn ru_adopt(settings: str, at: str, engines: Vec<String>) -> String ! alloc {
+  match crate::parse::parse_json(str_bytes(settings)) {
+    crate::json::JsonParse::Failed(error) => { return string_from("{}"); }
+    crate::json::JsonParse::Parsed(d) => { return ru_adoption(d,at,engines); }
+  }
+}

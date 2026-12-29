@@ -9,7 +9,6 @@
   "src/shared/commands.ts:menuCommandIds",
   "src/shared/common-memory.ts:hasCandidatePrefix",
   "src/shared/common-memory.ts:memoryChars",
-  "src/shared/common-memory.ts:normalizeMemoryText",
   "src/shared/common-memory.ts:sensitiveReason",
   "src/shared/delivery-text.ts:delegationStatusLabels",
   "src/shared/delivery-text.ts:deliveryBlock",

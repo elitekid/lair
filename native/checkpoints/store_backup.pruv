@@ -8,9 +8,9 @@ fn sb_close(take db: SqConn, take answer: StoreResult) -> StoreResult ! fs, allo
 }
 
 pub fn sb_install_lock(path: str) -> SessionDb ! fs, alloc {
-  let Some(db) = sq_create(path) else { return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false }; };
+  let Some(db) = sq_create(path) else { return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() }; };
   let answer: StoreResult = st_apply(db,"PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
-  return SessionDb { db: Some::<SqConn>(move db), version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false };
+  return SessionDb { db: Some::<SqConn>(move db), version: 0, opened: move answer, book: rb_empty(), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
 }
 
 fn sb_health_text(text: str) -> String ! alloc {

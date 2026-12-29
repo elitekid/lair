@@ -94,13 +94,6 @@ const extReaders = EXT_LOCATIONS.flatMap((loc, index) => Object.entries(loc.read
 
 const keyOf = (path: string): string => createHash('sha256').update(path).digest('hex').slice(0, 32);
 
-/** List up to 30 .md files in a rule folder through depth 3. Skip linked directories. */
-export async function ruleFolderFiles(folder: string): Promise<Array<{ path: string; rel: string }>> {
-  const native = migrateNative();
-  const found = await native.cwFolderFiles(new native.PruvCancel(), folder);
-  return found.paths.map((path, index) => ({ path, rel: found.rels[index]! }));
-}
-
 const fileView = (file: NativeCheckFile, lineEngines: readonly EngineImportEngine[]): CheckupRuleFile => ({
   key: file.key, scope: file.user ? 'user' : 'project', path: file.path, display: file.display,
   ...(file.above ? { above: true as const } : {}), ...(file.inFolder ? { inFolder: true as const } : {}), ...(file.link ? { link: true as const } : {}),

@@ -1,0 +1,116 @@
+// Match JS strings, including a form ending halfway through a surrogate pair.
+// Each start stores the farthest end of any matching literal. Coalesce touching ranges.
+fn rr_matches(text: [u16], form: [u16], inout ends: [i64]) -> () ! alloc
+  ensures len(ends) == len(old(ends))
+{
+  if len(form) == 0 || len(form) > len(text) || len(ends) != len(text) { return; }
+  let table: [i64] = tf_prefix(form,true);
+  if len(table) != len(form) { return; }
+  let mut k: i64 = 0;
+  for i in 0..len(text) invariant 0 <= k && k < len(form) && k <= i && len(ends) == len(text) {
+    while k > 0 && form[k] != text[i] invariant 0 <= k && k < len(form) && k <= i decreases k {
+      let n: i64 = table[k-1];
+      k = if n >= 0 && n < k { n } else { 0 };
+    }
+    if form[k] == text[i] { k = k+1; }
+    if k == len(form) {
+      let at: i64 = i+1-k;
+      if ends[at] < i+1 { ends[at] = i+1; }
+      let n: i64 = table[k-1];
+      k = if n >= 0 && n < k { n } else { 0 };
+    }
+  }
+}
+
+fn rr_mask(text: [u16], forms: [u16], lengths: Vec<i64>) -> [u16] ! alloc {
+  let mut ends: [i64] = alloc(len(text),0);
+  let mut from: i64 = 0;
+  for i in 0..len(lengths) invariant 0 <= from && from <= len(forms) && len(ends) == len(text) {
+    let n: i64 = vec_get::<i64>(lengths,i);
+    if n < 0 || n > len(forms)-from { return alloc(0,0); }
+    rr_matches(text,subview(forms,from,from+n),inout ends);
+    from = from+n;
+  }
+  let mark: [u16] = wb_units("<redacted>");
+  let mut out: [u16] = alloc(0,0);
+  let mut end: i64 = 0;
+  for i in 0..len(ends) invariant 0 <= end && end <= len(text) {
+    if ends[i] <= end || ends[i] > len(text) { continue; }
+    if end == 0 || i > end {
+      tf_emit(inout out,text,end,i);
+      tf_emit(inout out,mark,0,len(mark));
+    }
+    end = ends[i];
+  }
+  tf_emit(inout out,text,end,len(text));
+  return move out;
+}
+
+pub struct RrPage { offset: i64, end: i64, total: i64, next: i64, body: [u16] }
+fn rr_empty_page() -> RrPage ! alloc {
+  let body: [u16] = alloc(0,0);
+  return RrPage { offset: -1, end: 0, total: 0, next: -1, body: move body };
+}
+
+fn rr_pair(s: [u16], at: i64) -> bool {
+  return at > 0 && at < len(s) && s[at-1] >= 55296 && s[at-1] <= 56319 && s[at] >= 56320 && s[at] <= 57343;
+}
+
+// JSON.stringify escapes unpaired units as six bytes, even at a trial cut inside a pair.
+fn rr_cost(s: [u16]) -> i64 ensures 0 <= result && result <= 6*len(s) {
+  let mut bytes: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(s) invariant 0 <= i && i <= len(s) && 0 <= bytes && bytes <= 6*i decreases len(s)-i {
+    let c: i64 = s[i];
+    i = i+1;
+    if c == 34 || c == 92 || c == 8 || c == 9 || c == 10 || c == 12 || c == 13 { bytes = bytes+2; }
+    else if c < 32 { bytes = bytes+6; }
+    else if c < 128 { bytes = bytes+1; }
+    else if c < 2048 { bytes = bytes+2; }
+    else if i < len(s) && rr_pair(s,i) { bytes = bytes+4; i = i+1; }
+    else if c >= 55296 && c <= 57343 { bytes = bytes+6; }
+    else { bytes = bytes+3; }
+  }
+  return bytes;
+}
+
+fn rr_fits(s: [u16], head: str, start: i64, end: i64, bytes: i64) -> bool ! alloc {
+  if start < 0 || start > end || end > len(s) { return false; }
+  let mut tail: String = string_from("{");
+  cm_val(inout tail,"offset",gh_int(start));
+  cm_val(inout tail,"end",gh_int(end));
+  cm_val(inout tail,"total",gh_int(len(s)));
+  if end < len(s) { cm_val(inout tail,"nextOffset",gh_int(end)); }
+  cm_put(inout tail,"text","\"\"");
+  // Nonempty head: replace its closing brace with the comma before the tail.
+  let prefix: i64 = if len(head) > 2 { len(head)-1 } else { 0 };
+  return prefix+len(tail)+1+rr_cost(subview(s,start,end)) <= bytes;
+}
+
+fn rr_slice(s: [u16], head: str, offset: f64, bytes: i64) -> RrPage ! alloc {
+  if !f64_is_finite(offset) || offset < 0.0 || offset > 9007199254740991.0 || f64_floor(offset) != offset || bytes < 1 { return rr_empty_page(); }
+  let mut start: i64 = tf_slice_index(offset,len(s));
+  if start > 0 && rr_pair(s,start) { start = start-1; }
+  let mut end: i64 = start+minimum(len(s)-start,bytes);
+  // Test the final page first: it drops nextOffset. Reproduce largestFit's exact probes.
+  if end > start && !rr_fits(s,head,start,end,bytes) {
+    let mut low: i64 = start+1;
+    let mut high: i64 = end-1;
+    while low < high invariant start < low && low <= len(s) && start <= high && high <= len(s) decreases high-low {
+      let mid: i64 = low+(high-low+1)/2;
+      if rr_fits(s,head,start,mid,bytes) { low = mid; }
+      else { high = mid-1; }
+    }
+    end = low;
+    if rr_pair(s,end) { end = if end-1 > start { end-1 } else { end+1 }; }
+  }
+  let mut body: [u16] = alloc(0,0);
+  tf_emit(inout body,s,start,end);
+  return RrPage { offset: start, end: end, total: len(s), next: if end < len(s) { end } else { -1 }, body: move body };
+}
+
+pub fn rr_page(text: [u16], head: str, offset: f64, bytes: i64, forms: [u16], lengths: Vec<i64>) -> RrPage ! alloc {
+  if len(lengths) == 0 { return rr_slice(text,head,offset,bytes); }
+  let clean: [u16] = rr_mask(text,forms,lengths);
+  return rr_slice(clean,head,offset,bytes);
+}

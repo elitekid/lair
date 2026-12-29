@@ -1,0 +1,337 @@
+// A borrowed view owns the only read cache. Match the entire identity stamp
+// before reusing a decoded body and its content version.
+pub struct RuCopy { real: String, stamp: String, version: String, text: String }
+pub struct RuPart { scope: String, index: i64, project: bool, root: String, text: String }
+pub struct RuText {
+  engine: String, account: String, folder: String, origin: String, workspace: String, home: String, custom: bool,
+  worker: bool, preview: bool, ai: bool, has_links: bool, off: bool, parts: Vec<RuPart>,
+  base: String, memory: String, answer: String
+}
+struct RuAssembly {
+  seen: Vec<String>, keys: Vec<String>, files: Vec<String>, sources: Vec<String>, versions: Vec<String>,
+  remaining: i64, linked: String, blocked: bool
+}
+
+fn ru_source(inout v: RuleView, flag: Stop, q: RuPaths, f: RuFile) -> RuCopy ! fs, alloc {
+  let mut at: i64 = -1;
+  for i in 0..len(v.copies) {
+    let c: ref RuCopy = vec_get::<RuCopy>(v.copies,i);
+    if !string_eq(c.real,f.real) { continue; }
+    if string_eq(c.stamp,f.stamp) {
+      return RuCopy { real: string_from(c.real), stamp: string_from(c.stamp), version: string_from(c.version), text: string_from(c.text) };
+    }
+    at = i;
+  }
+  let read: RrTarget = rr_target(v,flag,q.active,f.real,q.platform,true);
+  if len(read.version) > 0 && f.size <= 2097152 && string_eq(read.real,f.real) {
+    let copy_row: RuCopy = RuCopy { real: string_from(read.real), stamp: string_from(f.stamp),
+      version: string_from(read.version), text: string_from(read.text) };
+    if at < 0 && len(v.copies) >= 16 {
+      at = v.oldest;
+      v.oldest = if at >= 15 || at < 0 { 0 } else { at+1 };
+    }
+    if at < 0 && len(v.copies) < MAX_LEN { v.copies = vec_push::<RuCopy>(move v.copies,move copy_row); }
+    else if let Some(slot) = vec_at_mut::<RuCopy>(inout v.copies,at) {
+      slot.real = string_from(read.real);
+      slot.stamp = string_from(f.stamp);
+      slot.version = string_from(read.version);
+      slot.text = string_from(read.text);
+    }
+  }
+  return RuCopy { real: string_from(read.real), stamp: string_from(f.stamp), version: string_from(read.version), text: string_from(read.text) };
+}
+
+// instructionKey strips exactly one leading source comment after normalizing newlines.
+fn ru_key(text: str) -> String ! alloc {
+  let normal: String = rule_body(str_bytes(text));
+  let raw: ref str = normal;
+  let b: ref [u8] = str_bytes(raw);
+  let line: i64 = find_byte(b,10,0,len(b));
+  if line > 14 && line < len(b) && text_at(b,0,"<!-- from ") && text_at(b,line-4," -->") {
+    return lossy(subview(b,line+1,len(b)));
+  }
+  return move normal;
+}
+
+fn ru_outside(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= i {
+    if b[i] == 10 { start = i+1; }
+    else if b[i] != 32 && b[i] != 9 && !text_at(b,i,"\r\n") { break; }
+  }
+  return lossy(subview(b,start,len(b)));
+}
+
+// Match only the first YAML header. JS multiline also recognizes CR, LS and PS.
+fn ru_selective(text: str) -> bool ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let start: i64 = if text_at(b,0,"---\r\n") { 5 } else { 4 };
+  if start >= len(b) || (start == 4 && !text_at(b,0,"---\n")) { return false; }
+  for i in start..len(b) {
+    if b[i] != 10 || !text_at(b,i+1,"---") { continue; }
+    if i+4 != len(b) && !text_at(b,i+4,"\n") && !text_at(b,i+4,"\r\n") { continue; }
+    let end: i64 = if i > start && b[i-1] == 13 { i-1 } else { i };
+    if end <= start { return false; }
+    let head: ref [u8] = subview(b,start,end);
+    for j in 0..len(head) {
+      if j != 0 && head[j-1] != 10 && head[j-1] != 13 && !rv_separator(head,j-3) { continue; }
+      if text_at(head,j,"paths:") { return true; }
+      if j+10 <= len(head) && text_at(head,j,"inclusion:") {
+        let k: i64 = skip_spaces(head,j+10);
+        if text_at(head,k,"manual") || text_at(head,k,"fileMatch") { return true; }
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+fn ru_imports(v: RuleView, path: str, text: str) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if !ms_at_ci(str_bytes(path),len(path)-9,"claude.md") { return move out; }
+  let visible: [u8] = cw_outside_fences(str_bytes(text));
+  let body: String = lossy(visible);
+  let dir: String = w_parent(v.win,path);
+  if cw_agents_link(body,"CLAUDE.md") { wr_push(inout out,join(v.win,dir,"AGENTS.md")); }
+  if cw_agents_link(body,".claude/CLAUDE.md") {
+    let parent: String = w_parent(v.win,dir);
+    wr_push(inout out,join(v.win,parent,"AGENTS.md"));
+  }
+  let home: String = ru_default(v);
+  let full: String = sn_add(string_from("@"),home);
+  let mut start: i64 = 0;
+  for i in 0..len(visible)+1 invariant 0 <= start && start <= i {
+    if i < len(visible) && visible[i] != 10 { continue; }
+    let line: ref [u8] = subview(visible,start,i);
+    let span: WrSpan = wr_trimmed(line);
+    let value: String = lossy(subview(line,span.lo,span.hi));
+    if value == "@~/AGENTS.md" || string_eq(value,full) { wr_push(inout out,string_from(home)); break; }
+    start = i+1;
+  }
+  return move out;
+}
+
+fn ru_paragraph(inout text: String, body: str) -> () ! alloc {
+  if len(body) == 0 { return; }
+  if len(text) > 0 { wr_add(inout text,"\n\n"); }
+  wr_add(inout text,body);
+}
+
+fn ru_include(inout v: RuleView, flag: Stop, q: RuPaths, ask: RuText, f: RuFile, user: bool, linked: bool, inout a: RuAssembly) -> Vec<String> ! fs, alloc {
+  if !f.file || len(f.real) == 0 || (!linked && wr_one_of(a.seen,f.real)) { return vec_new::<String>(); }
+  let read: RuCopy = ru_source(inout v,flag,q,f);
+  if len(read.version) == 0 { return vec_new::<String>(); }
+  let mut text: String = string_from(read.text);
+  if let Some(shown) = rv_text(v,q.active,read.text) { text = move shown; }
+  if !linked && ru_selective(text) { return vec_new::<String>(); }
+  if !user && a.remaining >= 0 {
+    if a.remaining == 0 { return vec_new::<String>(); }
+    let raw: ref str = text;
+    let bytes: ref [u8] = str_bytes(raw);
+    if a.remaining < len(bytes) {
+      let cut: String = lossy(subview(bytes,0,a.remaining));
+      text = move cut;
+      a.remaining = 0;
+    } else { a.remaining = a.remaining-len(bytes); }
+  }
+  let key: String = ru_key(text);
+  let omitted: bool = linked && (wr_one_of(a.seen,read.real) || wr_one_of(a.keys,key));
+  let mut source: String = string_new();
+  if ask.preview && (!ask.ai || user) {
+    source = sa_field(string_from("{\"path\":"),"",f.path);
+    source = sa_field(move source,",\"realPath\":",read.real);
+    if ask.ai && user {
+      let version: String = sa_field(string_from(source),",\"version\":",read.version);
+      wr_push(inout a.versions,sn_add(move version,"}"));
+    }
+    if !ask.ai {
+      source = sa_field(move source,",\"text\":",text);
+      source = sa_field(move source,",\"scope\":",if user { "user" } else { "workspace" });
+      source = sa_field(move source,",\"version\":",read.version);
+    }
+  }
+  let mut tidy: bool = false;
+  let mut marked: bool = false;
+  if !omitted {
+    wr_push(inout a.seen,string_from(read.real));
+    if text.contains("lair:rules:start") {
+      let scan: RuleScan = rules_find(text);
+      if scan.code == 0 && scan.start_line >= 0 {
+        if ask.preview && !ask.ai { source = sa_field(move source,",\"marked\":",scan.body); }
+        if len(scan.body) > 0 {
+          marked = true;
+          let removed: RuleRemoval = rules_remove(text);
+          let outside: String = ru_outside(removed.text);
+          if ask.preview && !ask.ai { source = sa_field(move source,",\"outside\":",outside); }
+          if len(outside) > 0 { wr_push(inout a.keys,ru_key(outside)); }
+          wr_push(inout a.keys,ru_key(scan.body));
+          if ask.preview && !ask.ai {
+            if user { tidy = !ru_shared(v,flag,q,ask.engine,f.path,read.real); }
+            else { tidy = ru_project(v,q,f.path) && within_path(q.root,read.real,true,q.platform); }
+          }
+        }
+      }
+    }
+    wr_push(inout a.keys,move key);
+    if linked { a.linked = string_from(text); }
+  }
+  if ask.preview { wr_push(inout a.files,string_from(f.path)); }
+  if ask.preview && !ask.ai {
+    cm_put(inout source,"linked",if linked { "true" } else { "false" });
+    if omitted { cm_put(inout source,"omitted","true"); }
+    if !string_eq(text,read.text) { source = sa_field(move source,",\"fileText\":",read.text); }
+    if !omitted && (len(ask.folder) == 0 || !within_path(ask.folder,read.real,true,q.platform)) { cm_put(inout source,"outsideFolder","true"); }
+    if marked { cm_put(inout source,"canTidy",if tidy { "true" } else { "false" }); }
+    wr_push(inout a.sources,sn_add(move source,"}"));
+  }
+  if !linked && ask.engine == "claude" { return ru_imports(v,f.path,text); }
+  return vec_new::<String>();
+}
+
+fn ru_extra(inout v: RuleView, flag: Stop, q: RuPaths, ask: RuText, path: str, user: bool, linked: bool, inout a: RuAssembly) -> () ! fs, alloc {
+  let spot: RrSpot = ru_at(v,q,path);
+  if spot.blocked { if linked { a.blocked = true; } return; }
+  if !spot.file { return; }
+  let f: RuFile = RuFile { path: string_from(path), real: string_from(spot.real), file: true, size: spot.size, stamp: string_from(spot.stamp) };
+  // Every import is an AGENTS.md, which cannot itself declare Claude imports.
+  let unused: Vec<String> = ru_include(inout v,flag,q,ask,f,user,linked,inout a);
+}
+
+fn ru_group(inout v: RuleView, flag: Stop, q: RuPaths, ask: RuText, spec: CwEngine, user: bool, folder: str, inout a: RuAssembly) -> () ! fs, alloc {
+  let files: Vec<RuFile> = ru_detailed(v,flag,q,spec,user,folder);
+  for i in 0..len(files) {
+    let f: ref RuFile = vec_get::<RuFile>(files,i);
+    let imports: Vec<String> = ru_include(inout v,flag,q,ask,f,user,false,inout a);
+    for j in 0..len(imports) { ru_extra(inout v,flag,q,ask,vec_get::<String>(imports,j),user,false,inout a); }
+  }
+}
+
+fn ru_inside(ask: RuText, root: str, platform: i64) -> bool ! fs, alloc {
+  return len(ask.folder) > 0 && len(root) > 0 && (within_path(root,ask.folder,true,platform) || within_path(root,ask.origin,true,platform));
+}
+
+fn ru_indices(user: Vec<String>, workspace: Vec<String>) -> String ! alloc {
+  let mut out: String = string_from("{");
+  cm_val(inout out,"user",cm_json(user,false));
+  cm_val(inout out,"workspace",cm_json(workspace,false));
+  return sn_add(move out,"}");
+}
+
+fn ru_assemble(inout v: RuleView, flag: Stop, q: RuPaths, ask: RuText, spec: CwEngine) -> String ! fs, alloc {
+  let link: String = ru_lookup(q.links,ask.engine);
+  let mut parts: Vec<i64> = vec_new::<i64>();
+  if !ask.off {
+    let workspace: bool = ru_inside(ask,ask.workspace,q.platform);
+    for i in 0..len(ask.parts) {
+      let part: ref RuPart = vec_get::<RuPart>(ask.parts,i);
+      if part.scope == "workspace" && !workspace { continue; }
+      if part.project && !ru_inside(ask,part.root,q.platform) { continue; }
+      if !wr_blank(part.text) && len(parts) < MAX_LEN { parts = vec_push::<i64>(move parts,i); }
+    }
+  }
+  if !ask.preview && len(parts) == 0 && len(link) == 0 { return string_from("{}"); }
+  let mut a: RuAssembly = RuAssembly { seen: vec_new::<String>(), keys: vec_new::<String>(), files: vec_new::<String>(),
+    sources: vec_new::<String>(), versions: vec_new::<String>(), remaining: if spec.has_limit { spec.limit } else { -1 },
+    linked: string_new(), blocked: false };
+  let home: String = ru_home(spec,ask.custom,ask.home);
+  ru_group(inout v,flag,q,ask,spec,true,home,inout a);
+  if len(ask.folder) > 0 && !(ask.worker && ask.engine == "codex") { ru_group(inout v,flag,q,ask,spec,false,ask.folder,inout a); }
+  if len(link) > 0 { ru_extra(inout v,flag,q,ask,link,true,true,inout a); }
+  let mut user: Vec<String> = vec_new::<String>();
+  let mut work: Vec<String> = vec_new::<String>();
+  let mut du: Vec<String> = vec_new::<String>();
+  let mut dw: Vec<String> = vec_new::<String>();
+  let mut rules: String = string_new();
+  for i in 0..len(parts) {
+    let at: i64 = vec_get::<i64>(parts,i);
+    if at < 0 || at >= len(ask.parts) { continue; }
+    let part: ref RuPart = vec_get::<RuPart>(ask.parts,at);
+    let key: String = ru_key(part.text);
+    if wr_one_of(a.keys,key) {
+      if part.scope == "user" { wr_push(inout du,gh_int(part.index)); }
+      else { wr_push(inout dw,gh_int(part.index)); }
+    } else {
+      wr_push(inout a.keys,move key);
+      if part.scope == "user" { wr_push(inout user,gh_int(part.index)); }
+      else { wr_push(inout work,gh_int(part.index)); }
+      ru_paragraph(inout rules,part.text);
+    }
+  }
+  let mut common: String = string_from(a.linked);
+  ru_paragraph(inout common,rules);
+  let mut out: String = string_from("{");
+  if len(common) > 0 { cm_val(inout out,"common",cm_quote(common)); }
+  if !ask.preview { return sn_add(move out,"}"); }
+  let default_path: String = ru_default(v);
+  let global: String = ru_global_path(v,spec,home);
+  cm_val(inout out,"defaultPath",cm_quote(default_path));
+  cm_val(inout out,"globalPath",cm_quote(global));
+  let mut create: String = string_from(global);
+  if ask.has_links {
+    let mut pending: Vec<String> = vec_new::<String>();
+    let mut available: Vec<String> = vec_new::<String>();
+    for i in 0..len(q.active) {
+      let item: ref RvAccount = vec_get::<RvAccount>(q.active,i);
+      let path: String = ru_lookup(q.links,item.id);
+      let allowed: bool = ru_available(v,q,path,inout pending);
+      if allowed { wr_push(inout available,string_from(item.id)); }
+    }
+    if len(pending) > 0 { return ru_retry(pending); }
+    cm_val(inout out,"linkEngines",cm_json(available,true));
+    if len(link) > 0 && !a.blocked && wr_one_of(available,ask.engine) {
+      cm_val(inout out,"link",cm_quote(link));
+      create = string_from(link);
+    }
+  }
+  let dir: String = w_parent(v.win,create);
+  let mut err: i64 = 0;
+  let real: String = realpath(dir,inout err);
+  if err == 0 && len(real) > 0 {
+    let leaf: String = basename(v.win,create);
+    let path: String = join(v.win,real,leaf);
+    cm_val(inout out,"creationPath",cm_quote(path));
+  }
+  let mut text: String = string_from(ask.base);
+  ru_paragraph(inout text,common);
+  ru_paragraph(inout text,ask.memory);
+  ru_paragraph(inout text,ask.answer);
+  cm_val(inout out,"text",cm_quote(text));
+  cm_val(inout out,"included",ru_indices(user,work));
+  cm_val(inout out,"duplicates",ru_indices(du,dw));
+  cm_val(inout out,"files",cm_json(a.files,true));
+  cm_val(inout out,"sources",cm_json(a.sources,false));
+  if !ask.ai { cm_val(inout out,"ruleText",cm_quote(rules)); }
+  cm_val(inout out,"versions",cm_json(a.versions,false));
+  return sn_add(move out,"}");
+}
+
+pub fn ru_text(inout v: RuleView, flag: Stop, q: RuPaths, ask: RuText) -> String ! fs, alloc {
+  if !rv_account(q.active,ask.engine,ask.account) { return string_from("{}"); }
+  for i in 0..len(q.engines) {
+    let spec: ref CwEngine = vec_get::<CwEngine>(q.engines,i);
+    if string_eq(spec.name,ask.engine) { return ru_assemble(inout v,flag,q,ask,spec); }
+  }
+  return string_from("{}");
+}
+
+// engineRequestText can only run once the common text is known. Finish
+// that delivery here, including the AI page, without rereading any files.
+pub struct RuDelivery {
+  text: String, answer: String, offset: i64, end: i64, total: i64, next: i64, body: [u16]
+}
+
+pub fn ru_delivered(base: str, context: str, after: Vec<String>, head: str, offset: f64, bytes: i64, forms: [u16], lengths: Vec<i64>) -> RuDelivery ! alloc {
+  let mut text: String = string_from(base);
+  ru_paragraph(inout text,context);
+  let mut answer: String = string_new();
+  let mut page: RrPage = rr_empty_page();
+  if len(head) > 0 {
+    page = rr_page(wb_units(text),head,offset,bytes,forms,lengths);
+    text = string_new();
+  } else {
+    for i in 0..len(after) { ru_paragraph(inout answer,vec_get::<String>(after,i)); }
+  }
+  let body: [u16] = move page.body; page.body = alloc(0,0);
+  return RuDelivery { text: move text, answer: move answer, offset: page.offset, end: page.end, total: page.total, next: page.next, body: move body };
+}

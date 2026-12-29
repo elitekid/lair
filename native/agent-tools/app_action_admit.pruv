@@ -1,0 +1,323 @@
+// Catalog schemas enter once per action. Only top-level scalar spellings participate
+// in enum and variant matching. Object/array arguments stay in the caller.
+pub struct AjSpec {
+  name: String, scalar: String, types: Vec<String>, choices: Vec<String>, enumerated: bool,
+  maximum: String, minimum: String, limit: String
+}
+pub struct AjVariant { tests: Vec<McpPair>, required: Vec<String> }
+pub struct AjSchema { fields: Vec<AjSpec>, required: Vec<String>, variants: Vec<AjVariant>, generated: Vec<String> }
+pub struct AjArg { name: String, tag: String, raw: String, units: i64, integer: bool, finite: bool }
+pub struct AjIssue { issue: String, field: String, position: i64 }
+
+fn aj_issue(code: str, key: str, at: i64) -> AjIssue ! alloc {
+  return AjIssue { issue: string_from(code), field: string_from(key), position: at };
+}
+
+fn aj_arg(args: Vec<AjArg>, name: str) -> i64 {
+  for i in 0..len(args) {
+    let a: ref AjArg = vec_get::<AjArg>(args,i);
+    if string_eq(a.name,name) { return i; }
+  }
+  return -1;
+}
+
+fn aj_missing(t: AjTables, schema: AjSchema, keys: Vec<String>, args: Vec<AjArg>, screen: bool) -> String ! alloc {
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !screen && (mi_list_has(t.stripped,key) || mi_list_has(schema.generated,key)) { continue; }
+    if aj_arg(args,key) < 0 { return string_from(key); }
+  }
+  return string_new();
+}
+
+fn aj_matches(tests: Vec<McpPair>, args: Vec<AjArg>) -> bool {
+  for i in 0..len(tests) {
+    let item: ref McpPair = vec_get::<McpPair>(tests,i);
+    let j: i64 = aj_arg(args,item.name);
+    if j < 0 || j >= len(args) { return false; }
+    let a: ref AjArg = vec_get::<AjArg>(args,j);
+    if len(a.raw) == 0 || !string_eq(a.raw,item.value) { return false; }
+  }
+  return true;
+}
+
+fn aj_plan_type(spec: AjSpec, arg: AjArg) -> bool {
+  if len(spec.types) == 0 { return true; }
+  for i in 0..len(spec.types) {
+    let tag: ref str = vec_get::<String>(spec.types,i);
+    if string_eq(tag,arg.tag) || (arg.integer && tag == "integer") { return true; }
+    if tag != "string" && tag != "number" && tag != "integer" && tag != "boolean" && tag != "object" && tag != "array" && tag != "null" { return true; }
+  }
+  return false;
+}
+
+fn aj_outside(spec: AjSpec, arg: AjArg) -> bool {
+  if spec.enumerated && !mi_list_has(spec.choices,arg.raw) { return true; }
+  if arg.tag != "number" { return false; }
+  let Some(x) = mi_float(arg.raw) else { return true; };
+  if let Some(low) = mi_float(spec.minimum) { if x < low { return true; } }
+  if let Some(high) = mi_float(spec.maximum) { if x > high { return true; } }
+  return false;
+}
+
+fn aj_validate(t: AjTables, schema: AjSchema, args: Vec<AjArg>, screen: bool, bytes: i64) -> AjIssue ! alloc {
+  if screen && aj_arg(args,t.preview) >= 0 { return aj_issue("reserved",t.preview,-1); }
+  let missing: String = aj_missing(t,schema,schema.required,args,screen);
+  if len(missing) > 0 { return aj_issue("required",missing,-1); }
+  if !screen {
+    for i in 0..len(schema.variants) {
+      let v: ref AjVariant = vec_get::<AjVariant>(schema.variants,i);
+      if !aj_matches(v.tests,args) { continue; }
+      let key: String = aj_missing(t,schema,v.required,args,false);
+      if len(key) > 0 { return aj_issue("required",key,-1); }
+      break;
+    }
+  }
+  for i in 0..len(args) {
+    let arg: ref AjArg = vec_get::<AjArg>(args,i);
+    let mut known: bool = false;
+    for j in 0..len(schema.fields) {
+      let spec: ref AjSpec = vec_get::<AjSpec>(schema.fields,j);
+      if !string_eq(arg.name,spec.name) { continue; }
+      known = true;
+      if !screen {
+        if !aj_plan_type(spec,arg) { return aj_issue("type",arg.name,i); }
+        break;
+      }
+      if !string_eq(arg.tag,spec.scalar) || !arg.finite { return aj_issue("type",arg.name,i); }
+      if arg.tag == "string" {
+        if let Some(limit) = mi_float(spec.limit) {
+          if f64(arg.units) > limit { return aj_issue("length",arg.name,i); }
+        }
+      }
+      if aj_outside(spec,arg) { return aj_issue("value",arg.name,i); }
+      break;
+    }
+    if screen && !known { return aj_issue("unknown",arg.name,i); }
+  }
+  if screen && bytes > t.byte_limit { return aj_issue("bytes","",-1); }
+  return aj_issue("","",-1);
+}
+
+// slot -1 means no validation. Append on the first call and use the assigned slot thereafter.
+fn aj_check(inout s: AjRules, slot: i64, take schema: AjSchema, args: Vec<AjArg>, screen: bool, bytes: i64) -> AjIssue ! alloc {
+  // Standalone runners have their own lifetime, independent of plan schema slots.
+  if slot == -2 { return aj_validate(s.tables,schema,args,screen,bytes); }
+  if slot < 0 { return aj_issue("","",-1); }
+  if slot == len(s.schemas) && len(s.schemas) < MAX_LEN {
+    s.schemas = vec_push::<AjSchema>(move s.schemas,move schema);
+  }
+  if slot >= len(s.schemas) { return aj_issue("schema","",-1); }
+  let stored: ref AjSchema = vec_get::<AjSchema>(s.schemas,slot);
+  return aj_validate(s.tables,stored,args,screen,bytes);
+}
+
+// Creation fills engine, account and parent after admission. The plan checks those final arguments.
+pub fn aj_params(inout s: AjRules, slot: i64, take schema: AjSchema, args: Vec<AjArg>) -> AjIssue ! alloc {
+  return aj_check(inout s,slot,move schema,args,false,0);
+}
+
+pub struct AjAsk {
+  name: String, kind: String, channel: String, ai: String, base: String, origin: bool,
+  ko: String, en: String, instruction: String, parts: Vec<String>, send: bool, targets: Vec<bool>, offset: bool,
+  slot: i64, bytes: i64, remote: bool, approval: String, consent: bool, on: String, style: String,
+  action: String, decision: String, raise: bool, parent: bool, own_parent: bool, this_parent: bool,
+  path: bool, place: bool, folderless: bool, other_session: bool, project_rules: bool, common_count: i64
+}
+
+pub struct AjDecision {
+  run: i64, jobs: Vec<String>, count: i64, bound: i64, trail: Vec<String>, engine_choice: i64,
+  title_ko: String, title_en: String, standalone: String, instruct: bool, digest: String, targets: Vec<i64>,
+  page: String, retry: bool, guide: bool, remote: bool, limit: i64, display: String,
+  effect: String, grade: String, unknown_origin: bool, issue: String, field: String, position: i64,
+  irreversible: bool, tidy: bool, undo: String, ask: bool, workspace: bool, full: bool, automatic: bool,
+  probe: String, questions: Vec<String>, relation: String, resolve_parent: bool, parent_by: bool, here: bool, user_rules: bool, creation: String, title_issue: bool, follow: Vec<String>, roles: Vec<String>, details: String, create_lines: String
+}
+
+fn aj_destructive(t: AjTables, name: str, kind: str) -> bool ! alloc {
+  if string_eq(name,t.revoke) { return true; }
+  if mi_starts(str_bytes(kind),0,"undo") || mi_list_has(t.reversible,name) { return false; }
+  let b: ref [u8] = str_bytes(kind);
+  let mut start: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= start && start <= i {
+    if i < len(b) && b[i] != 45 { continue; }
+    let part: String = lossy(subview(b,start,i));
+    if part == "delete" || part == "remove" || part == "discard" || part == "restore" || part == "merge"
+      || part == "clean" || part == "purge" || part == "clear" || part == "reset" || part == "overwrite" { return true; }
+    start = i+1;
+  }
+  return false;
+}
+
+fn aj_tidy(kind: str) -> bool {
+  return kind == "rename-session" || kind == "set-session-pinned" || kind == "set-file-favorite"
+    || kind == "move-session-folder" || kind == "reorder-session-folders" || kind == "set-session-project" || kind == "mark-seen";
+}
+
+// The target conversation is looked up at card time, after the chain and budget checks.
+// Compute the answer for every approval mode here. Probe only data that can still override it.
+fn aj_probe(a: AjAsk) -> String ! alloc {
+  if a.name == "screen.chat-approval-full" || a.name == "app.records-restore" { return string_from("always"); }
+  if a.name == "request.set-session-approval" && a.approval != "ask" && a.approval != "workspace" { return string_from("override"); }
+  if a.name == "request.set-new-chat-approval" {
+    if a.approval == "full" { return string_from("always"); }
+    if a.consent { return string_from("consent"); }
+  }
+  if a.name == "request.set-approval-consent" && a.on != "false" { return string_from("consent"); }
+  if a.name == "request.quick-setup" && a.style == "autonomous" { return string_from("always"); }
+  if a.name == "request.settings-proposal" && a.action != "decline" {
+    if a.action == "revert" { return string_from("revert"); }
+    return string_from("apply");
+  }
+  if a.name == "request.respond-approval" && a.decision == "accept" {
+    if a.raise { return string_from("always"); }
+    return string_from("card");
+  }
+  return string_new();
+}
+
+pub struct AjProposal { id: String, before: String, after: String }
+fn aj_raise(inout s: AjRules, probe: str, actions: Vec<String>, items: Vec<AjProposal>, picked: Vec<String>) -> bool ! alloc {
+  if probe == "card" {
+    for i in 0..len(actions) {
+      if mi_list_has(s.tables.raises,vec_get::<String>(actions,i)) { return true; }
+    }
+  }
+  for i in 0..len(items) {
+    let item: ref AjProposal = vec_get::<AjProposal>(items,i);
+    if item.id != "approval" { continue; }
+    if probe == "revert" {
+      if item.before == "full" { return true; }
+    } else if item.after == "full" {
+      let index: String = string_push_int(string_new(),i);
+      if mi_list_has(picked,index) { return true; }
+    }
+  }
+  return false;
+}
+
+fn aj_relation(a: AjAsk) -> String ! alloc {
+  if a.name == "request.create-session" && a.parent && !a.own_parent && !a.this_parent { return string_from("parentOnlyThis"); }
+  if a.name == "request.session-set-parent" {
+    if !a.own_parent { return string_from("parentOnlyThis"); }
+    return string_from("owner");
+  }
+  if a.name == "request.session-children" { return string_from("children"); }
+  if a.name == "request.session-detach-parent" && a.other_session { return string_from("detach"); }
+  return string_new();
+}
+
+fn aj_effective(name: str, base: str, flags: AjFlags, grade: str) -> String ! alloc {
+  if len(grade) == 0 { return aj_effect(name,base,flags); }
+  if grade == "view" || grade == "setting" { return string_from("low"); }
+  return string_from(grade);
+}
+
+// Hash the trimmed fields separated by NUL, with no trailing separator.
+// An empty branch still reruns the original request. Empty ordinary sends have no duplicate key.
+fn aj_digest(kind: str, parts: Vec<String>) -> String ! alloc {
+  if len(kind) == 0 { return string_new(); }
+  if kind != "resume" && kind != "branch" && len(parts) > 0 {
+    let last: String = mi_trimmed(vec_get::<String>(parts,len(parts)-1));
+    if len(last) == 0 { return string_new(); }
+  }
+  let mut hash: Sha256 = sha256_begin();
+  if kind == "resume" { sha256_update(inout hash,str_bytes("resume")); }
+  else {
+    for i in 0..len(parts) {
+      let text: String = mi_trimmed(vec_get::<String>(parts,i));
+      if i+1 == len(parts) {
+        let view: ref str = text;
+        sha256_update(inout hash,str_bytes(view));
+      } else { hash_field(inout hash,text); }
+    }
+  }
+  let bytes: [u8] = sha256_finish(move hash);
+  return hex_text(bytes);
+}
+
+fn aj_user_rules(project: bool, count: i64) -> bool { return !project && count != 0; }
+
+// The latest scan can change while the host checks memory consent. Check the selected
+// keys together at that point, without copying memory contents or proposal text.
+pub fn aj_scan(current: bool, keys: Vec<String>, candidates: Vec<String>, sensitive: Vec<String>) -> String ! alloc {
+  if !current { return string_from("missing"); }
+  let mut available: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(candidates) { mi_mark(inout available,vec_get::<String>(candidates,i)); }
+  let mut picked: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !map_contains::<String,bool>(available,key) { return string_from("missing"); }
+    mi_mark(inout picked,key);
+  }
+  for i in 0..len(sensitive) {
+    let key: ref str = vec_get::<String>(sensitive,i);
+    if map_contains::<String,bool>(picked,key) { return string_from("sensitive"); }
+  }
+  return string_new();
+}
+
+fn aj_targets(a: AjAsk) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(a.targets) {
+    // Global settings omit the singular target on standalone cards only.
+    if i == 0 && a.name == "request.set-new-chat-approval" && a.slot < 0 { continue; }
+    if vec_get::<bool>(a.targets,i) { mi_int(inout out,i); }
+    if len(out) >= 10 { break; }
+  }
+  return move out;
+}
+
+fn aj_page(a: AjAsk) -> String ! alloc {
+  if a.name == "bridge.sessionTurns" || a.name == "request.snapshot" { return string_from("longValue"); }
+  if a.name == "request.migrate-rules-preview" { return string_from("whole"); }
+  if a.name == "request.task-dry-run-get" { return string_from("report"); }
+  if a.offset && a.channel != "screen" { return string_from("list"); }
+  return string_new();
+}
+
+fn aj_display(effect: str, grade: str) -> String ! alloc {
+  if effect == "read" { return string_from("read"); }
+  if grade == "view" { return string_from("view"); }
+  return string_from("change");
+}
+
+pub fn aj_admit(inout s: AjRules, a: AjAsk, flags: AjFlags, create: AjCreate, cards: AjCards, keys: Vec<String>, take schema: AjSchema, args: Vec<AjArg>) -> AjDecision ! alloc {
+  let grade: String = aj_grade(a.channel,a.ai);
+  let effect: String = aj_effective(a.name,a.base,flags,grade);
+  let problem: AjIssue = aj_check(inout s,a.slot,move schema,args,len(grade) > 0,a.bytes);
+  let probe: String = aj_probe(a);
+  let force: bool = probe == "always";
+  let need: bool = effect != "read" && grade != "view" && !mi_list_has(s.tables.cardless,a.name);
+  let remote: bool = a.name == "request.send" && a.remote;
+  let mut questions: Vec<String> = vec_new::<String>();
+  if a.name == "request.respond-approval" {
+    mi_push(inout questions,string_from("question"));
+    mi_push(inout questions,string_from("elicitation"));
+  }
+  let tidy: bool = a.channel == "request" && aj_tidy(a.kind);
+  let mut undo: String = string_new();
+  let kind: ref str = a.kind;
+  if a.channel == "request" && mi_starts(str_bytes(kind),0,"set-") && !(a.kind == "set-new-chat-approval" && a.approval == "full") {
+    undo = string_from("setting");
+  } else if tidy { undo = string_from("same"); }
+  let parent: bool = a.name == "request.create-session" && a.parent;
+  let origin: bool = !a.origin && effect != "read";
+  let workspace: bool = force || (need && !remote && effect != "low");
+  let full: bool = force || (need && !remote);
+  let instruct: bool = len(a.instruction) > 0 && (a.instruction != "branch" || a.send);
+  let digest: String = if instruct { aj_digest(a.instruction,a.parts) } else { string_new() };
+  let limit: i64 = if a.name == "history.read-delegation" { s.tables.delegation_bytes } else { s.tables.result_bytes };
+  return AjDecision {
+    run: -1, jobs: vec_new::<String>(), count: 0, bound: 0, trail: vec_new::<String>(), engine_choice: -1,
+    title_ko: af_clean(a.ko,80), title_en: af_clean(a.en,80), standalone: ap_standalone(a,effect), instruct: instruct, digest: move digest,
+    targets: aj_targets(a), page: aj_page(a), retry: !a.offset && effect == "read", guide: a.name == "request.worktree-merge-view" && a.action == "merge",
+    remote: remote, limit: limit, display: aj_display(effect,grade),
+    effect: move effect, grade: move grade, unknown_origin: origin, issue: string_from(problem.issue), field: string_from(problem.field), position: problem.position,
+    irreversible: aj_destructive(s.tables,a.name,a.kind), tidy: tidy, undo: move undo,
+    ask: force || need, workspace: workspace, full: full, automatic: force, probe: move probe, questions: move questions,
+    relation: aj_relation(a), resolve_parent: parent && a.this_parent, parent_by: parent, here: parent && a.path && !a.place && !a.folderless,
+    user_rules: a.name == "request.migrate-rules-apply" && aj_user_rules(a.project_rules,a.common_count),
+    creation: aj_create_check(create), title_issue: aj_request_title(create), follow: aj_follow(create), roles: aj_roles(keys), details: aj_details(a.name,cards), create_lines: aj_create_lines(create)
+  };
+}

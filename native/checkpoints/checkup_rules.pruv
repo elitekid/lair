@@ -52,15 +52,6 @@ fn cw_rule_folder(flag: Stop, folder: str) -> CwFolderList ! fs, alloc {
   return move out;
 }
 
-pub struct CwFolderFiles { paths: Vec<String>, rels: Vec<String> }
-
-pub fn cw_folder_files(flag: Stop, folder: str) -> CwFolderFiles ! fs, alloc {
-  let mut found: CwFolderList = cw_rule_folder(flag,folder);
-  let paths: Vec<String> = replace(inout found.paths,vec_new::<String>());
-  let rels: Vec<String> = replace(inout found.rels,vec_new::<String>());
-  return CwFolderFiles { paths: move paths, rels: move rels };
-}
-
 // ---- Probes and candidates
 
 // found is false for a folder, a missing path and a special file. problem: 0 none, 1 broken, 2 too-large.
