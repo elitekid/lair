@@ -1242,6 +1242,8 @@ Rules
   worker: { ko: {
     researchHow: '작업 폴더의 파일을 읽고 찾는 도구만 쓸 수 있다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
     researchReadHow: '작업 폴더의 파일을 경로로 읽을 수만 있다. 파일 찾기·내용 검색·폴더 목록 도구는 없다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
+    /** Sent to an agy worker whose turn agy ended by refusing a tool. */
+    afterDenial: '도구 호출 하나가 이 실행에 없는 권한이라 거부되어 차례가 끝났다. 그 호출이나 같은 권한이 필요한 다른 호출은 하지 않는다. 허용된 것만으로 맡은 일을 마치고, 처음 지시한 형식의 마지막 답 전체를 쓴다.',
     generateHow: '도구 없이 글로만 답한다.',
     /**
      * Append web guidance to other how text (such as Codex research) only for web-enabled research workers. Conditional wording combined with read-only and network warnings discouraged tool calls
@@ -1255,6 +1257,7 @@ Rules
   }, en: {
     researchHow: "You may use only tools that read and search files in the working folder. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
     researchReadHow: "You can only read files in the working folder by path. You have no tool that finds files, searches contents or lists folders. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
+    afterDenial: 'A tool call was refused because this run does not have that permission, and that ended your turn. Do not make that call, or another one needing the same permission. Finish the job with what you are allowed to do and write the whole final answer in the format first asked for.',
     generateHow: 'Answer in text only, without tools.',
     /** Web note appended to other how texts (Codex research etc.). Added only for research workers with the web on. Stated as a fact, not a condition (see the ko note). */
     webHow: 'For this job you can use the web search tool (search and page opening). Find and open outside sources with this web search tool, not with shell commands (curl and the like). The shell cannot reach the internet. Give the source address with anything you find on the web.',

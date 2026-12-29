@@ -25,6 +25,11 @@
         "kind": "fixed",
         "ko": "Antigravity 위임 작업자가 파일을 검색할 수 있다고 잘못 안내하던 것을 고쳤습니다. 조사·쓰기 작업자에는 읽을 파일 경로를 알려 주도록 안내합니다.",
         "en": "Antigravity delegation workers were described as able to search files when they cannot. Lair now says to give research and write workers the file paths."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 위임 작업자가 허용받지 못한 동작 뒤에 답 없이 끝나던 것을 고쳤습니다. 같은 대화를 한 번 이어 마저 답하게 합니다.",
+        "en": "An Antigravity delegation worker no longer ends without an answer after a refused action. Lair continues the same conversation once so it can finish."
       }
     ]
   },
