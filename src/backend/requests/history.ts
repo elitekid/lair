@@ -624,7 +624,7 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
 
   /** Direct children of the parent conversation. Mask hold reasons and last errors before limiting to 200 characters. */
   function listChildren(sessionId: unknown, offset: unknown): Record<string, unknown> {
-    if (typeof sessionId !== 'string') throw chatNotFound(sessionId);
+    if (typeof sessionId !== 'string' || !deps.sessionTagId(sessionId)) throw chatNotFound(sessionId);
     const found = deps.listChildren(sessionId).map(child => ({ sessionId: child.sessionId, title: shown(child.title, 120), state: child.state, ...(child.lastReportedAt ? { lastReportedAt: child.lastReportedAt } : {}),
       ...(child.worktreeId ? { worktreeId: child.worktreeId } : {}), ...(child.heldCount !== undefined ? { heldCount: child.heldCount } : {}),
       ...(child.heldReason ? { heldReason: shown(child.heldReason, 200) } : {}), ...(child.lastError ? { lastError: shown(child.lastError, 200) } : {}) }));

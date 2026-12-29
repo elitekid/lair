@@ -93,7 +93,8 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
       return await (side === 'local' ? deps.local(request) : deps.route.call(to, 'lair:request', [request], true)) as SettingsApplyItem[];
     } catch (error) {
       // Report missing responses after dispatch separately as unconfirmed because application is uncertain. Preserve earlier completed results.
-      const reason = (error as { appActionCode?: string } | null)?.appActionCode === 'unconfirmed' ? 'unconfirmed' as const : 'failed' as const;
+      const lost = error as { appActionCode?: unknown; unconfirmed?: unknown } | null;
+      const reason = lost?.appActionCode === 'unconfirmed' || lost?.unconfirmed === true ? 'unconfirmed' as const : 'failed' as const;
       return changes.map(change => ({ key: change.key, status: 'rejected' as const, reason }));
     }
   }

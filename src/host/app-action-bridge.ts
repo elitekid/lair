@@ -14,7 +14,7 @@ import type { AiReadMark } from '../shared/core-types';
 import type { IpcChannel } from '../shared/ipc-channels';
 import { BOARD_CHANNELS } from '../shared/requests/boards';
 import { turnUserText } from '../backend/handoff';
-import { describeReceived } from '../backend/inputs/common';
+import { describeReceived, validId } from '../backend/inputs/common';
 import { compactRewind } from '../backend/requests/ai-result';
 import { NOTE_CHANNELS } from '../shared/requests/notes';
 import { APP_SETTING_CHANNELS } from '../shared/requests/app-setting-actions';
@@ -91,6 +91,8 @@ export type AppActionComputer = { local: true } | { local: false; hostId: string
 export interface RemoteScreenSender { deviceId: string; connectionId: string; doorInstanceId: string; pageId?: number }
 
 const CHANNELS = new Set<string>(APP_ACTION_CHANNELS);
+/** Expected shape shown when a conversation or request ID is not the full one. */
+const FULL_ID = 'UUID string(36)';
 /** Named backend requests require a 'lair:<kind>' effect table entry and dispatch to the matching deps handler. */
 type DomainChannel = 'notes' | 'boards' | 'history' | 'app';
 const DOMAIN_TABLES: Record<DomainChannel, Record<string, unknown>> = { notes: NOTE_CHANNELS, boards: BOARD_CHANNELS, history: HISTORY_CHANNELS, app: APP_SETTING_CHANNELS };
@@ -390,8 +392,10 @@ export function createAppActionBridge(deps: AppActionBridgeDeps) {
 
   /** Classify errors for the AI in order of precedence. Check gate appActionCode, cross-computer appActionCode with its message and key, remote refusal codes, then failed. */
   const failure = (id: string, error: unknown): Failure => {
-    const tagged = error !== null && typeof error === 'object' ? error as { appActionCode?: unknown; code?: unknown } : {};
+    const tagged = error !== null && typeof error === 'object' ? error as { appActionCode?: unknown; code?: unknown; unconfirmed?: unknown } : {};
     if (tagged.appActionCode === 'closed') return fail(id, tagged.appActionCode);
+    // A local request that timed out may still finish.
+    if (tagged.unconfirmed === true && error instanceof Error) return fail(id, 'unconfirmed', error.message, wireOf(error));
     if (typeof tagged.appActionCode === 'string' && PASS_CODES.has(tagged.appActionCode) && error instanceof Error && error.message.length <= FAILURE_MESSAGE_MAX) {
       return fail(id, tagged.appActionCode as Failure['code'], error.message, wireOf(error));
     }
@@ -449,6 +453,11 @@ export function createAppActionBridge(deps: AppActionBridgeDeps) {
     }
     const { sessionId, requestId, text, requestTitle } = body;
     if (typeof sessionId !== 'string' || typeof requestId !== 'string' || typeof text !== 'string') return fail(id, 'invalid');
+    // Short IDs are expanded only for this computer. The other one would refuse them without saying why.
+    if (!validId(sessionId)) {
+      const shortId = wire('wireWork.aiResult.sessionTurnsArg', { field: 'sessionId', expected: FULL_ID, received: describeReceived(sessionId) });
+      return fail(id, 'invalid', wireKo(shortId), shortId);
+    }
     const aiSender: RemoteAiSender = from.via === 'ai' ? { sessionId: from.sessionId, sessionTitle: from.sessionTitle } : {};
     const result = await callComputer(call, target, 'lair:request', [{ kind: 'send', sessionId, requestId, text, ...(typeof requestTitle === 'string' ? { requestTitle } : {}), [AI_SENDER_FIELD]: aiSender }], true);
     return remoteSendResult(target.name, sessionId, requestId, result);
@@ -562,9 +571,11 @@ export function createAppActionBridge(deps: AppActionBridgeDeps) {
           return body.activityOffset !== undefined ? badArg('activityOffset', 'undefined (with activityId)') : badArg('activityId', 'non-empty string');
         }
         if (byPart && body.part !== 'prompt' && body.part !== 'answer') return badArg('part', '"prompt" | "answer"');
+        // Name the bad ID here. The turn read itself only answers that the request is invalid.
+        if (method === 'sessionTurns' && !validId(sessionId)) return badArg('sessionId', FULL_ID, sessionId);
         if (method === 'sessionTurns' && Array.isArray(body.turnIds)) {
-          const index = body.turnIds.findIndex(id => typeof id !== 'string');
-          if (index >= 0) return badArg(`turnIds[${index}]`, 'string', body.turnIds[index]);
+          const index = body.turnIds.findIndex(id => !validId(id));
+          if (index >= 0) return badArg(`turnIds[${index}]`, FULL_ID, body.turnIds[index]);
         }
         const shaped = (value: unknown): unknown => (byPart ? partResult(value, body) ?? noTurns()
           : byActivity ? activityResult(value, body) ?? (body.activityId !== undefined && Array.isArray(value) && value.length > 0 ? missing('activityId') : noTurns()) : pageBridgeResult(method, value, body.offset));
