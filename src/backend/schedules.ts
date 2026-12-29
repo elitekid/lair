@@ -713,6 +713,8 @@ export interface ScheduleStartOptions {
   preferredAccount(engine: EngineId): string | undefined;
   recoveryOrder(): readonly RecoveryStep[];
   startFallback(): boolean | undefined;
+  /** recovery.chatAccountSwitch. While off, automatic selection never leaves an engine's one account. */
+  accountSwitch(): boolean;
   accounts: StartAccountDeps;
   models(engine: EngineId): readonly Pick<EngineModel, 'id'>[];
 }
@@ -759,6 +761,7 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
   const tier = input.engineAny?.tier;
   const first = tier ? options.scheduleEngine() ?? options.defaultEngine() : base.engine;
   const { groups } = buffer;
+  const pinned = !options.accountSwitch();
   function add(engine: EngineId, step?: RecoveryStep): void {
     if (!isEngineOn(engine, enabled)) return;
     let group = groups[buffer.count];
@@ -776,9 +779,12 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
     if (!models.length) return;
     const fixed = tier ? undefined : step?.account;
     group.engine = engine;
-    group.preferred = tier || !step ? (same && !tier ? same.account : options.preferredAccount(engine))
-      : fixed === 'default' ? undefined : fixed;
-    group.fixed = fixed !== undefined;
+    // Without account switching each engine keeps one account: the continued chat's, a fallback line's on another engine, else the new chat default.
+    group.preferred = pinned ? (same?.engine === engine ? same.account
+      : fixed !== undefined && engine !== first ? (fixed === 'default' ? undefined : fixed) : options.preferredAccount(engine))
+      : tier || !step ? (same && !tier ? same.account : options.preferredAccount(engine))
+        : fixed === 'default' ? undefined : fixed;
+    group.fixed = pinned || fixed !== undefined;
     group.fallback = !!step;
     group.effort = tier || step ? undefined : base.effort;
     buffer.count++;
@@ -828,11 +834,11 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
   if (blocked) {
     const reset = data[g + 6];
     choice = { engine, reason, scope, allBlocked: true, resetAt: Number.isFinite(reset) ? new Date(reset).toISOString() : undefined };
-    if (!fixed) choice.fromAccount = choiceAccount(engine, preferred, accounts);
+    if (!fixed || pinned) choice.fromAccount = choiceAccount(engine, preferred, accounts);
   } else if (moved) {
     choice = { engine: first, toEngine: engine, toModel: model, fromAccount: choiceAccount(first, proof.preferred, accounts),
       toAccount: choiceAccount(engine, account, accounts), reason, scope };
-  } else if (result >= 0 && data[g + 2] >= 0) {
+  } else if (result >= 0 && data[g + 2] >= 0 && (!pinned || result % 2)) {
     choice = { engine, reason: flags & 2 ? 'no-model' : reason, scope: flags & 2 ? undefined : scope,
       fromAccount: choiceAccount(engine, preferred, accounts), toAccount: choiceAccount(engine, account, accounts) };
     if (result % 2) choice.credit = true;
@@ -841,7 +847,7 @@ function pickAutoStart(input: ScheduleInput, same: ScheduleStart | undefined, no
   for (let k = 0; k < buffer.count; k++) {
     const group = groups[k];
     const h = group.head;
-    if ((data[h + 4] === 3 || h === head) && !group.fixed && data[h + 2] >= 0) {
+    if ((data[h + 4] === 3 || h === head) && (!group.fixed || pinned) && data[h + 2] >= 0) {
       refreshStoredPreferred(group.engine, group.preferred, now, accounts);
     }
   }

@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "계정 자동 전환을 켜지 않았으면 '자동' 계정 예약도 같은 엔진의 다른 계정으로 넘어가지 않습니다. 이미 저장한 예약에도 적용됩니다.",
+        "en": "With automatic account switching off, a schedule set to Automatic no longer moves to another account of the same engine. Saved schedules follow this too."
+      }
+    ]
   },
   "versions": [
     {

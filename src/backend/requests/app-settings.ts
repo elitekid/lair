@@ -89,6 +89,7 @@ export function createScheduleStartOptions(
     },
     recoveryOrder: () => settings().recovery?.order ?? [],
     startFallback: () => settings().recovery?.startFallback,
+    accountSwitch: () => settings().recovery?.chatAccountSwitch === true,
     accounts,
     models: engine => {
       const ids = new Set(accounts.engineInfo(engine).models?.map(model => model.id));
