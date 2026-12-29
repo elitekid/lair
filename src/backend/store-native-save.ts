@@ -324,10 +324,11 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   const rows = new SaveRows();
   const native = settlementNative();
   const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
-  // Judge before planning rows. Most request ends, channel openings and rechecks save nothing,
-  // and planning would serialize the whole chat.
-  const probe = native.wdAct(input);
-  if (!probe.persist) {
+  // Most request ends, channel openings and rechecks save nothing, and planning rows would serialize
+  // the whole chat, so those are judged first. A finished run always saves and skips the extra pass.
+  const finished = input.kind === 'worker' || input.kind === 'command' || input.kind === 'write';
+  const probe = finished ? undefined : native.wdAct(input);
+  if (probe && !probe.persist) {
     applySettlement(session, probe, input);
     return { changes: probe };
   }
@@ -351,7 +352,7 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
     });
   } catch (reason) {
     // A pack or detail read can fail before the first native save attempt.
-    changes ??= judged === input ? probe : native.wdAct(judged);
+    changes ??= probe && judged === input ? probe : native.wdAct(judged);
     if (!published) applySettlement(session, changes, judged);
     error = reason;
   }
