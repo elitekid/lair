@@ -79,6 +79,9 @@ jobs:
     container:
       image: ${{ matrix.image }}
       options: --privileged --shm-size=1g
+      # rockylinux:9 sets no PATH, so the path added by setup-node would otherwise be the only entry.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     env:
       URL: ${{ matrix.arch == 'x64' && inputs.rpm_x64_url || matrix.arch == 'arm64' && inputs.rpm_arm64_url || '' }}
     steps:
