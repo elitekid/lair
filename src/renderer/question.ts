@@ -4,7 +4,6 @@ import type { Approval } from '../shared/contracts.js';
 import { registerDictationField } from './dictation-field.js';
 import { icon } from './icon-render.js';
 import { node } from './util.js';
-import { answerDetail } from './answer-detail.js';
 import { app } from './state.js';
 import { openReplyLink, renderMarkdownCached } from './markdown.js';
 import { appendWithReplyPaths, replyPathLink } from './reply-paths.js';
@@ -18,8 +17,6 @@ let bodySeq = 0;
 
 /** Remember expanded completed cards by approval ID across renders. */
 const openDone = new Set<string>();
-/** Explicitly collapsed completed cards override the detailed view's default expansion. */
-const closedDone = new Set<string>();
 const DONE_MEMORY = 50;
 
 /** Evict oldest entries first above the limit. */
@@ -29,25 +26,18 @@ function rememberDone(set: Set<string>, id: string): void {
   if (set.size > DONE_MEMORY) set.delete(set.values().next().value as string);
 }
 
-const doneOpen = (id: string): boolean => openDone.has(id) || (answerDetail() === 'full' && !closedDone.has(id));
-
-/** Update only the DOM for one completed card using remembered expansion and detail level. */
+/** Update only the DOM for one completed card using remembered expansion. */
 function paintDone(card: HTMLElement): void {
   const toggle = card.querySelector<HTMLButtonElement>(':scope > .lair-approval-head > .lair-question-toggle');
   const id = card.dataset.approvalId ?? '';
   if (!toggle) return;
-  const open = doneOpen(id);
+  const open = openDone.has(id);
   toggle.setAttribute('aria-expanded', String(open));
   toggle.textContent = chatText(open ? 'chat.question.hide' : 'chat.question.show');
   card.querySelectorAll<HTMLElement>(':scope > .lair-question-done, :scope > .lair-approval-note').forEach(part => { part.hidden = !open; });
   const brief = card.querySelector<HTMLElement>(':scope > .lair-approval-head > .lair-question-brief');
   if (brief) brief.hidden = open;
   card.classList.toggle('is-collapsed', !open);
-}
-
-/** On surrounding detail level changes, adjust only visible completed cards' expansion. */
-export function repaintQuestionFolds(): void {
-  document.querySelectorAll<HTMLElement>('.lair-question.is-done-fold').forEach(paintDone);
 }
 
 /** Status names resolved from translations at use time. */
@@ -135,8 +125,7 @@ export function questionCard(approval: Approval, options: QuestionCardOptions): 
     toggle.addEventListener('click', () => {
       // Toggle the currently displayed state.
       const open = toggle.getAttribute('aria-expanded') !== 'true';
-      // Remember explicit collapse at every detail level.
-      if (open) { rememberDone(openDone, approval.id); closedDone.delete(approval.id); } else { openDone.delete(approval.id); rememberDone(closedDone, approval.id); }
+      if (open) rememberDone(openDone, approval.id); else openDone.delete(approval.id);
       // On expansion stop following the pane bottom and preserve the clicked button's screen position.
       const scroller = card.closest<HTMLElement>('.chat-container');
       const paneId = card.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;

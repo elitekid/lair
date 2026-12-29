@@ -63,7 +63,8 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
   function merge(local: SettingsSnapshot, remote: SettingsSnapshot): SettingsCompareRow[] {
     const localRows = new Map(local.rows.map(row => [row.key, row]));
     const remoteRows = new Map(remote.rows.map(row => [row.key, row]));
-    const keys = [...new Set([...local.rows.map(row => row.key), ...remote.rows.map(row => row.key)])];
+    // Older computers still list the removed reply detail setting.
+    const keys = [...new Set([...local.rows.map(row => row.key), ...remote.rows.map(row => row.key)])].filter(key => key !== 'answerDetail');
     return keys.map((key): SettingsCompareRow => {
       const mine = localRows.get(key);
       const theirs = remoteRows.get(key);

@@ -4,7 +4,6 @@
 // Copy nested objects before writing because the settings draft is a shallow copy.
 import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, ENGINE_IDS, type AutoCompactTokens, type EngineId, type RecoverySettings } from '../../shared/contracts';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
-import { ANSWER_DETAILS } from '../../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS } from '../../shared/requests/view-options';
 import { BUDGET_UNIT_RANGE, type BudgetLimits } from '../../shared/request-budget';
 import type { SettingsGroup, SettingsValue } from '../../shared/requests/settings-compare';
@@ -15,7 +14,7 @@ import { recoverySettingOf, recoverySettingsOf, type AppSettings } from '../stor
 import { runningSettingOf } from '../sub-sessions';
 
 /** Only the settings fields needed for reads. */
-export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'newChat'>>;
+export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'newChat'>>;
 type Stored = SettingsReadView;
 type StringMap = Record<string, string>;
 
@@ -81,11 +80,8 @@ export const SETTING_KEYS: Readonly<Record<string, SettingKeySpec>> = {
     group: 'chat', read: s => s.answerLanguage ?? 'screen', parse: oneOf<AnswerLanguageSetting>(ANSWER_LANGUAGE_SETTINGS),
     write: (d, v) => { if (v === 'screen') delete d.answerLanguage; else d.answerLanguage = v as AnswerLanguageSetting; },
   },
-  answerDetail: {
-    group: 'chat', read: s => s.answerDetail ?? 'simple', parse: oneOf(ANSWER_DETAILS),
-    write: (d, v) => { if (v === 'simple') delete d.answerDetail; else d.answerDetail = v as AppSettings['answerDetail']; },
-  },
   changeMarks: { group: 'chat', read: s => s.changeMarks !== false, parse: bool, write: (d, v) => { if (v) delete d.changeMarks; else d.changeMarks = false; } },
+  tokenUsage: { group: 'chat', read: s => s.tokenUsage !== false, parse: bool, write: (d, v) => { if (v) delete d.tokenUsage; else d.tokenUsage = false; } },
   emptyPaneOpen: {
     group: 'chat', read: s => s.emptyPaneOpen ?? 'grow', parse: oneOf(EMPTY_PANE_OPENS),
     write: (d, v) => { if (v === 'grow') delete d.emptyPaneOpen; else d.emptyPaneOpen = v as AppSettings['emptyPaneOpen']; },

@@ -19,7 +19,7 @@ import { engineAccountRowId, revealSetting, type SettingsPlace } from './setting
 import { openChanges, type ChangesTurn } from './changes.js';
 import { versionFolder } from './version-folder.js';
 import { failedCommands, finishedState } from '../shared/turn-outcome.js';
-import { finishedElapsed, logButton } from './activity.js';
+import { finishedElapsed } from './activity.js';
 import { displayText, turnDisplay } from '../logic/narration.js';
 import { openInEmptyPane } from './pane-place.js';
 import { app, createAccountField, drafts, isTemporarySession, ensureApprovalConsent, focusPane, livePane, openSession, paneSession, refreshAllAndWait, refreshPane, scheduleRender, sessionBlock, type Pane } from './state.js';
@@ -29,7 +29,6 @@ import { uiLocale } from '../shared/i18n/core.js';
 import { t as resultText } from '../shared/i18n/result.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { otherAccounts, recoveryCard, turnLimitResetsAt } from './recovery-view.js';
-import { answerDetail } from './answer-detail.js';
 import { asyncReplyDisplay } from '../shared/async-reply.js';
 
 /** Use the request's engine name in failure guidance. */
@@ -436,23 +435,21 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
   const outcome = finishedState(turn);
   // Distinguish requests unsent due to shutdown from user stops.
   const notSent = state === 'interrupted' && turn.interruption === 'app-exit';
-  // Omit headers for normal completions excluding unsent requests. The chat.ts footer shows elapsed time and progress history.
+  // Omit headers for normal completions excluding unsent requests. The chat.ts work row shows elapsed time and progress history.
   const headless = state === 'completed' && !notSent;
-  // In simple view apply is-quiet only to normal completions with no details needed to understand the reply. chat.ts folds these cards into the work row.
+  // Apply is-quiet only to normal completions with no details needed to understand the reply. chat.ts folds these cards into the work row.
   // Keep cards visible for generated images, reports, partial completion, failed commands or browser confirmation text.
   // Keep command errors, browser confirmations and concurrent file notices on the card. Derive headers from request status and evidence of incomplete work.
   const incomplete = outcome?.tone === 'warn' || Boolean(turn.browser?.blocked);
   const quiet = headless && !incomplete && !commands.failed.length && !turn.generated?.length && !keepVisible && !report && !browserEvidenceText(turn);
-  const simple = answerDetail() === 'simple';
-  const simpleCompleted = simple && state === 'completed';
-  const simpleWarning = simpleCompleted && incomplete;
+  const simpleWarning = state === 'completed' && incomplete;
   const simpleHeadline = simpleWarning ? resultText('result.simple.partial') : undefined;
   const warnedCard = (outcome?.tone === 'warn' && state !== 'unknown') || (!headless && simpleWarning);
   const card = node('section', `lair-result-card is-${state}${outcome ? ` tone-${outcome.tone}` : ''}${warnedCard ? ' is-warned' : ''}${headless ? ' is-headless' : ''}${quiet ? ' is-quiet' : ''}`);
   card.dataset.resultTurn = turn.id;
   card.setAttribute('aria-label', resultText('result.card.label'));
-  // In simple view only, add a top status line to visible cards without headers to clarify state.
-  if (headless && !quiet && simple) {
+  // Add a top status line to visible cards without headers to clarify state.
+  if (headless && !quiet) {
     const stateText = simpleHeadline ?? (turn.generated?.length ? resultText('result.simple.generated') : outcome?.label ?? resultText('result.card.done'));
     card.append(node('p', simpleWarning ? 'rc-simple-state is-warned' : 'rc-simple-state', stateText));
   }
@@ -467,13 +464,10 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
       : notSent ? resultText('result.card.notSent') : simpleHeadline ?? outcome?.label ?? resultText('result.card.done');
     head.append(node('span', simpleWarning ? 'rc-state is-warned' : 'rc-state', stateText));
     // Put file and line counts in the body changes row. Place elapsed time after status except for unsent or unknown outcomes (finishedElapsed).
-    // Place the progress history button on the header right.
-    // For failed requests in simple view show time and progress history only in the work row. Keep them on cards in default and detailed views without that row.
-    const inWorkLine = state === 'failed' && simple;
+    // For failed requests show time only in the work row.
+    const inWorkLine = state === 'failed';
     const elapsed = notSent || inWorkLine ? '' : finishedElapsed(turn);
     if (elapsed) head.append(node('span', 'rc-meta rc-time', `· ${elapsed}`));
-    const toggle = inWorkLine ? null : logButton(pane.id, session, turn, 'rc-log-toggle');
-    if (toggle) head.append(toggle);
     card.append(head);
   }
 

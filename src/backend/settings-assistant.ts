@@ -11,7 +11,7 @@ import { effectiveAutoCompact } from './context-cap';
 
 /** Read values and their associated originals together. */
 export interface SettingContext {
-  settings: Readonly<Pick<AppSettings, 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'autoCompactTokens' | 'claudeUserMcp' | 'codexUserMcp' | 'delegation' | 'newChat' | 'osNotifications' | 'recovery'>>;
+  settings: Readonly<Pick<AppSettings, 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'autoCompactTokens' | 'claudeUserMcp' | 'codexUserMcp' | 'delegation' | 'newChat' | 'osNotifications' | 'recovery'>>;
   defaults: { engine: EngineId; models: Record<EngineId, string>; efforts?: Partial<Record<EngineId, string>>; speeds?: Partial<Record<EngineId, string>>; accounts: Partial<Record<EngineId, string | null>> };
   session?: Session;
   projectPolicy?: RolePolicy;
@@ -31,8 +31,8 @@ export function readSetting(id: SettingId, context: SettingContext): { value?: S
   }
   switch (id) {
     case 'answer-language': return { value: s.answerLanguage ?? 'screen' };
-    case 'answer-detail': return { value: s.answerDetail ?? 'simple' };
     case 'change-marks': return { value: s.changeMarks !== false };
+    case 'token-usage': return { value: s.tokenUsage !== false };
     case 'empty-pane-open': return { value: s.emptyPaneOpen ?? 'grow' };
     case 'new-chat-model': return { value: `${d.engine}/${d.models[d.engine]}${d.speeds?.[d.engine] ? `|${d.efforts?.[d.engine] ?? ''}|${d.speeds[d.engine]}` : d.efforts?.[d.engine] ? `|${d.efforts[d.engine]}` : ''}`,
       key: comparisonKey({ engine: d.engine, models: d.models, efforts: d.efforts ?? {}, speeds: d.speeds ?? {}, accounts: d.accounts }), record: structuredClone(s.newChat ?? null) };

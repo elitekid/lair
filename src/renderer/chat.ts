@@ -18,8 +18,8 @@ import { sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel.js
 import { syncCancelNotice } from './send-cancel.js';
 import { engineIdOf } from './engine-label.js';
 import { displayText, foldsAsProgress, narrationOn, splitProgress, turnDisplay, type TurnDisplay } from '../logic/narration.js';
-import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, tailLine, viewedImageSlot, workFilesOpen } from './activity.js';
-import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
+import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, viewedImageSlot, workFilesOpen } from './activity.js';
+import { ensureDelegationTicker, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { settingsProposalCards,settingsProposalKey, settingsProposalsOf } from './settings-proposal.js';
 import { settingsStartBlock } from './settings-assistant-start.js';
@@ -44,7 +44,6 @@ import { browserActionCard, browserHandoffCard, browserOriginCard, mcpToolCard }
 import { elicitationCard } from './elicitation.js';
 import { appActionCard, approvalsKey, closeCardMenuIn, patchPlanCards, sentFromKey } from './app-action-approval.js';
 import { appActionLines } from './app-action-lines.js';
-import { answerDetail } from './answer-detail.js';
 import { workGroup } from './work-line.js';
 import { versionFolder } from './version-folder.js';
 import { t as resultI18n } from '../shared/i18n/result.js';
@@ -1148,18 +1147,15 @@ const replyFilesDeps: ReplyFilesDeps = {
   openImages: openResultImages,
 };
 
-function assistantMessage(pane: Pane, session: Session, turn: Turn, movedNotes = 0, hideBody = false, replyNoteId?: string, delegations: Delegation[] = []): HTMLElement | null {
+function assistantMessage(pane: Pane, session: Session, turn: Turn, movedNotes = 0, hideBody = false, replyNoteId?: string, delegations: Delegation[] = []): HTMLElement {
   const approvals = turn.approvals || [];
   const running = active(turn.status);
-  const simple = answerDetail() === 'simple';
-  const preparedFiles = simple && !running ? changedFiles(turn) : undefined;
+  const preparedFiles = !running ? changedFiles(turn) : undefined;
   const shownFiles = preparedFiles ?? [];
-  const log = activityLog(pane.id, session, turn, shownFiles.length ? listedPaths(shownFiles, session.projectPath) : undefined);
+  const log = activityLog(session, turn, shownFiles.length ? listedPaths(shownFiles, session.projectPath) : undefined);
   // For interrupted or unknown outcomes, omit the top status when the result card header already shows it.
   // result-card renders copied plan cards without buttons.
   const card = resultCard(pane, session, turn, preparedFiles);
-  const hasBody = Boolean(log || turn.reply || turn.resultFiles?.length || turn.error || turn.persistenceError || approvals.length || turn.appActions?.length || turn.asyncQuestions?.length || (answerDetail() === 'simple' && delegations.length));
-  if (!simple && running && !hasBody) return null;
   const stub = turn.status === 'interrupted' || turn.status === 'unknown';
   const message = node('div', `message assistant${stub ? ' msg-cancelled-stub' : ''}`);
   message.dataset.msgId = `${turn.id}:reply`;
@@ -1227,89 +1223,69 @@ function assistantMessage(pane: Pane, session: Session, turn: Turn, movedNotes =
   for (const approval of approvals) if (!approval.auto && approval.status === 'pending' && approval.kind === 'question') body.append(approvalCard(pane, session, turn, approval));
   let liveEl: HTMLElement | null = null;
   if (growing) {
-    const text = simple && view.body ? '' : view.live ?? '';
+    const text = view.body ? '' : view.live ?? '';
     const live = node('div', `nf-live${text ? '' : ' hidden'}`, text);
     live.dataset.role = 'live';
     if (view.live) live.title = view.live;
-    if (simple) liveEl = live; else body.append(live);
+    liveEl = live;
   }
-  // Compact task history already ends with final progress. Show it separately only without a task row.
   const lastEl = !growing && view.last ? node('div', 'nf-last', chatText('chat.progress.last', { last: view.last })) : null;
-  if (lastEl && !simple) body.append(lastEl);
-  // Collapsed evidence row below the answer shows source and citation counts. List supplied sources even while running.
+  // Collapsed evidence row shows source and citation counts. List supplied sources even while running.
   const evidence = evidenceLine(session.id, turn, growing);
-  if (evidence && !simple) body.append(evidence);
-  // Show AI app tool activity immediately below the answer above progress history.
-  const appActionList = appActionLines(turn, simple);
+  // AI app tool activity goes into the task row above progress history.
+  const appActionList = appActionLines(turn);
   const workDetail: HTMLElement[] = [];
-  if (appActionList) { if (simple) workDetail.push(appActionList); else body.append(appActionList); }
+  if (appActionList) workDetail.push(appActionList);
   // When the limit card shows the reset time, omit the duplicate red warning.
   const limitShownByCard = turn.failure === 'usage-limit' && Boolean(card) && Boolean(limitResetLabel(turn));
   if (turn.error && !limitShownByCard) { const error = node('div', `message-content message-error${turn.status === 'interrupted' ? ' is-stopped' : ''}`, wireLocal(turn.errorI18n, turn.error)); body.append(error); }
   // Order answer, progress history, then result card or footer. Progress history also includes
   // automatic approval groups without individual rows.
   // Result file chips belong in the result card.
-  if (log) {
-    if (simple) workDetail.push(log); else body.append(log);
-  }
-  // In compact mode fold only headerless successful is-quiet cards into the task row.
+  if (log) workDetail.push(log);
+  // Fold only headerless successful is-quiet cards into the task row.
   // Keep generated image, partial, unverified, failed and interrupted cards outside the bubble.
-  const cardInWork = simple && Boolean(card) && card!.classList.contains('is-headless') && card!.classList.contains('is-quiet');
+  const cardInWork = Boolean(card) && card!.classList.contains('is-headless') && card!.classList.contains('is-quiet');
   if (cardInWork) workDetail.push(card!);
-  // Show imported terminal tool counts and truncation in expanded compact task history when available, otherwise in the footer.
+  // Imported terminal tool counts and truncation show in the expanded task history.
   const imported = !running && turn.imported && (turn.imported.tools || turn.imported.clipped)
     ? [turn.imported.tools ? chatText('chat.import.tools', { n: turn.imported.tools }) : '', turn.imported.clipped ? chatText('chat.import.clipped') : ''].filter(Boolean).join(' ') : '';
-  // In compact mode move evidence, final progress and import notices to the task row end when present. Otherwise retain their positions.
+  // Evidence, final progress and import notices go at the task row end.
   // For completed requests show only the changed file count when collapsed and list names first when expanded. Omit while running.
   const filesList = shownFiles.length ? changedFilesList(shownFiles, { openFile: (path, opener) => openWorkFile(session, turn, path, opener), bindMenu: (button, path) => workFileMenus.set(button, { target: { sessionId: session.id, turnId: turn.id, resultPath: path }, path, open: () => openWorkFile(session, turn, path, button) }), open: workFilesOpen(session.id, turn.id), onToggle: open => setWorkFilesOpen(session.id, turn.id, open) }, turn, session.projectPath) : null;
-  const workCard = simple ? workCardDetail(session, turn) : null;
+  const workCard = workCardDetail(session, turn);
   if (workCard) workDetail.unshift(workCard);
-  const hasWorkLine = simple;
-  if (hasWorkLine) {
-    if (evidence) workDetail.push(evidence);
-    if (lastEl) workDetail.push(lastEl);
-    if (imported) workDetail.push(node('p', 'lair-inline-note', imported));
-  } else {
-    if (evidence) body.append(evidence);
-    if (lastEl) body.append(lastEl);
-  }
-  const work = simple ? workGroup(session, turn, liveEl, [...(filesList ? [filesList] : []), ...workDetail], { elapsed: finishedElapsed(turn), files: shownFiles.length, partial: filesPartial(turn, shownFiles), refs: !liveEl && hasWorkLine ? evidenceRefCount(turn) : 0, open: logOpen(session.id, turn.id, pane.id), statusEls: liveEl ? workStatusEls(turn) : undefined, outcome: liveEl ? undefined : turn.status === 'completed' ? 'ok' : turn.status === 'failed' ? 'error' : undefined }) : null;
-  if (work) {
-    const pending = Array.from(body.querySelectorAll<HTMLElement>(':scope > .lair-approval.is-pending, :scope > .lair-async-questions:has(.is-pending), :scope > .lair-browser-waits:has(.is-pending)'));
-    if (card && !cardInWork && turn.status === 'failed') pending.push(card);
-    attachProgress(pane, session, turn, delegations, work, pending, {
-      openImages: openResultImages,
-      cards: delegationCards, approvalLine, startDelegationTicker, viewedImageSlot, file: openWorkFile, log: (open, opener) => setLogOpen(session.id, turn.id, open, { paneId: pane.id, group: work, opener }), name: progressDelegationName,
-    });
-    body.prepend(work);
-  }
-  if (card && !cardInWork && !(work && turn.status === 'failed')) body.append(card);
+  if (evidence) workDetail.push(evidence);
+  if (lastEl) workDetail.push(lastEl);
+  if (imported) workDetail.push(node('p', 'lair-inline-note', imported));
+  const work = workGroup(session, turn, liveEl, [...(filesList ? [filesList] : []), ...workDetail], { elapsed: finishedElapsed(turn), files: shownFiles.length, partial: filesPartial(turn, shownFiles), refs: !liveEl ? evidenceRefCount(turn) : 0, open: logOpen(session.id, turn.id, pane.id), statusEls: liveEl ? workStatusEls(turn) : undefined, outcome: liveEl ? undefined : turn.status === 'completed' ? 'ok' : turn.status === 'failed' ? 'error' : undefined });
+  const pending = Array.from(body.querySelectorAll<HTMLElement>(':scope > .lair-approval.is-pending, :scope > .lair-async-questions:has(.is-pending), :scope > .lair-browser-waits:has(.is-pending)'));
+  if (card && !cardInWork && turn.status === 'failed') pending.push(card);
+  attachProgress(pane, session, turn, delegations, work, pending, {
+    openImages: openResultImages,
+    cards: delegationCards, approvalLine, startDelegationTicker, viewedImageSlot, file: openWorkFile, log: (open, opener) => setLogOpen(session.id, turn.id, open, { paneId: pane.id, group: work, opener }), name: progressDelegationName,
+  });
+  body.prepend(work);
+  if (card && !cardInWork && turn.status !== 'failed') body.append(card);
   // Show memories saved at the user's word below the result card, or directly below the answer without one.
   const savedMemory = memorySavedLines(session, turn);
   if (savedMemory) body.append(savedMemory);
-  // For successful headerless cards put elapsed time and progress controls at bottom left.
-  const tail = (!card || card.classList.contains('is-headless')) && !running && !work ? tailLine(pane.id, session, turn, Boolean(card)) : null;
   if (turn.persistenceError) {
     body.append(node('p', 'lair-inline-error', chatText('chat.persistence.failed', { error: turn.persistenceError })));
   }
   if (!running) {
-    // Group timestamp and usage on one line at the footer's left when present. Wrap the right group on narrow screens.
+    // Group timestamp and usage on one line. Usage appears only while the token usage setting is on.
     const time = timeElement(turn.completedAt || turn.createdAt);
-    const meta = usageMeta(turn);
-    if (tail || time || meta) {
+    const meta = app.snapshot?.viewOptions?.tokenUsage !== false ? usageMeta(turn) : null;
+    if (time || meta) {
       const foot = node('div', 'tl-foot');
-      if (tail) foot.append(tail);
-      if (time || meta) {
-        const right = node('div', 'tl-foot-meta');
-        if (time) right.append(time);
-        if (time && meta) right.append(node('span', 'tl-foot-sep', '·'));
-        if (meta) right.append(meta);
-        foot.append(right);
-      }
+      const right = node('div', 'tl-foot-meta');
+      if (time) right.append(time);
+      if (time && meta) right.append(node('span', 'tl-foot-sep', '·'));
+      if (meta) right.append(meta);
+      foot.append(right);
       body.append(foot);
     }
-    // Imported terminal answers show tool counts only and one notice for text truncated at the limit.
-    if (imported && !hasWorkLine) body.append(node('p', 'lair-inline-note', imported));
     // Omit for failed, interrupted or unknown outcomes.
     // Their result cards handle resending.
     const actions = turn.status === 'completed' ? replyActions(pane, session, turn, displayText(full)) : null;
@@ -1422,7 +1398,7 @@ function patchReply(message: HTMLElement | undefined, view: TurnDisplay, turn: T
   } : null);
   // Skip identical text to avoid recalculating line wrapping for every chunk.
   // Current status from work-status.ts fills the task row even without progress text, preventing a lone arrow.
-  const liveText = answerDetail() === 'simple' && view.body ? '' : view.live || '';
+  const liveText = view.body ? '' : view.live || '';
   if (live.textContent !== liveText) { live.textContent = liveText; live.title = liveText; }
   live.classList.toggle('hidden', !liveText);
   const workLine = live.closest('.work-group')?.querySelector<HTMLElement>('.work-line.is-running') ?? null;
@@ -1605,10 +1581,8 @@ function steerNode(pane: Pane, session: Session, turn: Turn, steer: Steer, ids: 
 /** TurnNodes with cached fragments keyed by stable ID, each storing a key and element. */
 type PieceNodes = TurnNodes & { pieces?: Map<string, { key: string; nodes: HTMLElement[] }> };
 
-type Segment = Array<{ kind: 'notes'; notes: TurnDisplay['notes'] } | { kind: 'cards'; items: Delegation[] }>;
-
 /**
- * Sort follow-ups by time. Traverse updates by start time and delegations by creation time in their original list orders,
+ * Sort follow-ups by time. Traverse updates by start time in their original list order,
  * assigning each before the first later instruction. Segment k, where k counts instructions, holds the rest.
  */
 /** Sort instructions chronologically and return the segment preceding the next instruction after at. Use the instruction count for trailing or unknown times. */
@@ -1621,35 +1595,24 @@ function steerPlace(turn: Turn) {
   return { steers, stamps, place, time };
 }
 
-function steerLayout(turn: Turn, notes: TurnDisplay['notes'], delegations: Delegation[]) {
+function steerLayout(turn: Turn, notes: TurnDisplay['notes']) {
   const { steers, stamps, time } = steerPlace(turn);
   const started = new Map<string, string | undefined>();
   if (notes.length) {
     for (const item of turn.activity ?? []) if (!started.has(item.id)) started.set(item.id, item.startedAt);
   }
   const noteTimes = notes.map(note => time(started.get(note.id)));
-  const cardTimes = delegations.map(item => time(item.createdAt));
-  const segments: Segment[] = steers.map(() => []);
+  const segments: TurnDisplay['notes'][] = steers.map(() => []);
   // If the next item follows the instruction, defer subsequent items too. Preserve list order even with reversed timestamps.
-  let n = 0, c = 0;
+  let n = 0;
   for (const [index, stamp] of stamps.entries()) {
-    const segment = segments[index];
-    while (noteTimes[n] < stamp || cardTimes[c] < stamp) {
-      const last = segment.at(-1);
-      if (noteTimes[n] < stamp && (c === cardTimes.length || noteTimes[n] <= cardTimes[c])) {
-        if (last?.kind === 'notes') last.notes.push(notes[n++]);
-        else segment.push({ kind: 'notes', notes: [notes[n++]] });
-      } else {
-        if (last?.kind === 'cards') last.items.push(delegations[c++]);
-        else segment.push({ kind: 'cards', items: [delegations[c++]] });
-      }
-    }
+    while (noteTimes[n] < stamp) segments[index].push(notes[n++]);
   }
-  return { steers, segments, movedNotes: n, movedCards: c };
+  return { steers, segments, movedNotes: n };
 }
 
 /**
- * Each turn groups request content, answer bubble, delegation cards and subsequent compaction rows. Reuse elements with unchanged keys.
+ * Each turn groups request content, answer bubble and subsequent compaction rows. Reuse elements with unchanged keys.
  * Include only values read by request elements so the request bubble survives streaming and completion.
  * Only disconnection and restart affect request UI state. Patch the answer body alone when only visible text grows.
  */
@@ -1693,8 +1656,8 @@ function turnEntry(pane: Pane, session: Session, turn: Turn, shared: string, div
     layoutNotes.splice(at < 0 ? layoutNotes.length : at, 0, { id: same.id, text: sameText, truncated: false });
   }
   // Skip segmentation without follow-ups.
-  const layout = turn.steers?.length ? steerLayout(turn, layoutNotes, answerDetail() === 'simple' ? [] : delegations) : null;
-  const bodyMoved = Boolean(same && layout?.segments.some(segment => segment.some(part => part.kind === 'notes' && part.notes.some(note => note.id === same.id))));
+  const layout = turn.steers?.length ? steerLayout(turn, layoutNotes) : null;
+  const bodyMoved = Boolean(same && layout?.segments.some(segment => segment.some(note => note.id === same.id)));
   const movedNotes = (layout?.movedNotes ?? 0) - (bodyMoved ? 1 : 0);
   const view = bodyMoved ? { ...full, body: '' } : full;
   const text = viewText(view);
@@ -1706,20 +1669,18 @@ function turnEntry(pane: Pane, session: Session, turn: Turn, shared: string, div
   // Render from saved state and sync cached elements via followActivityLogs.
   // Exclude running plan step states and results. Patch changed rows below via approvalsKey and patchPlanCards.
   // Include only async question IDs and collapse decisions. Selections and input must preserve the bubble.
-  const unified = answerDetail() === 'simple';
-  const restCards = unified ? [] : delegations.slice(layout?.movedCards ?? 0);
   const replyKey = JSON.stringify([shared, { ...turn, reply: undefined, progress: undefined, steers: undefined, requestSource: undefined, approvals: approvalsKey(turn.approvals), asyncQuestions: undefined }, asyncQuestionKey(session, turn), Boolean(turn.reply),
     // During streaming patch body presence and progress in place. Include public updates in the key.
     growing ? null : [Boolean(view.body), view.last ?? null], view.notes.slice(movedNotes), bodyMoved, narrationOn(turn) ? null : replyTailNoteId(turn),
     responding, errors, restartKey, session.branch?.kind === 'compare' ? session.branch.compare : null,
     // Rebuild only answer fragments whose result file expansion changed.
-    cardExpansionKey(turn.id), answerDetail(),
+    cardExpansionKey(turn.id), app.snapshot?.viewOptions?.tokenUsage !== false,
     // Per-request limit time, continuation row and alternative account button, or null if inapplicable
-    recoveryKey(session, turn), unified && session.turns.at(-1)?.id === turn.id,
-    unified ? reportedChildren(session, turn)?.map(r => [r.id, r.kind, r.deliveredTurnId, r.droppedAt]) : null,
-    unified && delegations.length ? progressKey(pane, session, delegations, delegationKey) : null,
+    recoveryKey(session, turn), session.turns.at(-1)?.id === turn.id,
+    reportedChildren(session, turn)?.map(r => [r.id, r.kind, r.deliveredTurnId, r.droppedAt]),
+    delegations.length ? progressKey(pane, session, delegations, delegationKey) : null,
     // Rebuild the task row when its read-only budget card changes, including verification state.
-    answerDetail() === 'simple' ? turnWorkCard(session, turn) : null,
+    turnWorkCard(session, turn),
     // Include follow-up times for resolved cards so a new instruction moves earlier cards out of the answer into the preceding fragment.
     turn.steers?.length && (turn.approvals?.some(item => item.status !== 'pending') || turn.browser?.waits?.some(item => item.state !== 'waiting')) ? turn.steers.map(steer => steer.createdAt) : null]);
   // Finish revealing remaining text before switching to completed rendering to prevent the tail appearing all at once.
@@ -1740,19 +1701,17 @@ function turnEntry(pane: Pane, session: Session, turn: Turn, shared: string, div
       // Also close command and file approval menus (.lair-approval) when discarding their bubble.
       for (const old of cached.reply.nodes) closeContextMenuIn(old, '.lair-approval[data-attempt-id]');
     }
-    const message = assistantMessage(pane, session, turn, movedNotes, bodyMoved, replyNoteId, delegations);
-    reply = { key: replyKey, text, nodes: message ? [message] : [] };
+    reply = { key: replyKey, text, nodes: [assistantMessage(pane, session, turn, movedNotes, bodyMoved, replyNoteId, delegations)] };
   } else {
     patchPlanCards(reply.nodes[0], turn);
     // Update matching answer IDs on reused elements outside the key to avoid rebuilding after every message even without follow-ups.
     const content = reply.nodes[0]?.querySelector<HTMLElement>(':scope > .message-body > [data-role="reply"]');
     if (content && content.dataset.noteId !== replyNoteId) { if (replyNoteId) content.dataset.noteId = replyNoteId; else delete content.dataset.noteId; }
   }
-  const tailCards = restCards;
   const proposals = settingsProposalsOf(session, turn.id);
-  const tailKey = JSON.stringify([shared, after, delegationKey(session, tailCards), settingsProposalKey(session, proposals), Boolean(pane.anchor)]);
+  const tailKey = JSON.stringify([shared, after, settingsProposalKey(session, proposals), Boolean(pane.anchor)]);
   const tail = cached?.tail.key === tailKey ? cached.tail
-    : { key: tailKey, nodes: [...delegationCards(session, tailCards), ...settingsProposalCards(session, proposals), ...after.map(item => compactionRow(session, item, pane))] };
+    : { key: tailKey, nodes: [...settingsProposalCards(session, proposals), ...after.map(item => compactionRow(session, item, pane))] };
   const pieces = new Map<string, { key: string; nodes: HTMLElement[] }>();
   const middle: HTMLElement[] = [];
   if (layout) {
@@ -1776,14 +1735,13 @@ function turnEntry(pane: Pane, session: Session, turn: Turn, shared: string, div
     layout.steers.forEach((steer, index) => {
       // Place resolved cards in the first update fragment starting after their response time. Put leftovers separately just before the instruction.
       const cards = slots[index];
-      for (const part of layout.segments[index]) {
-        if (part.kind === 'notes') {
-          const last = startOf(part.notes.at(-1)!.id);
-          const mine = cards.splice(0, cards.filter(item => item.at < last).length);
-          const entry = piece(`${turn.id}:notes:${part.notes[0].id}`, [part.notes, growing, turn.evidence, cardsKey(mine), mine.length ? [shared, responding, errors] : null], () => [notesPiece(pane, session, turn, part.notes, mine)]);
-          // Patch only changed running plan rows in reused fragments as in answer bubbles because keys omit these steps.
-          if (mine.length) patchPlanCards(entry.nodes[0], turn);
-        } else piece(`delegations:${turn.id}:${part.items[0].id}`, [shared, delegationKey(session, part.items)], () => delegationCards(session, part.items, part.items[0].id));
+      const notes = layout.segments[index];
+      if (notes.length) {
+        const last = startOf(notes.at(-1)!.id);
+        const mine = cards.splice(0, cards.filter(item => item.at < last).length);
+        const entry = piece(`${turn.id}:notes:${notes[0].id}`, [notes, growing, turn.evidence, cardsKey(mine), mine.length ? [shared, responding, errors] : null], () => [notesPiece(pane, session, turn, notes, mine)]);
+        // Patch only changed running plan rows in reused fragments as in answer bubbles because keys omit these steps.
+        if (mine.length) patchPlanCards(entry.nodes[0], turn);
       }
       if (cards.length) patchPlanCards(piece(`settled:${steer.id}`, [shared, cardsKey(cards), responding, errors], () => [settledPiece(pane, session, turn, steer.id, cards)]).nodes[0], turn);
       const cancelSteer = cancelTarget?.turnId === turn.id && cancelTarget.steerId === steer.id;
@@ -2160,7 +2118,6 @@ bindTurnPark({
     if (messages && opener && !pane.showingNew && messages.dataset.sessionId === paneSession(pane)?.id) {
       renderMessages(pane, messages, opener);
       // Kept elements missed document-wide updates while detached.
-      repaintBundleFolds();
       ensureDelegationTicker();
     } else scheduleRender();
   },
@@ -2211,8 +2168,8 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
     session.recovery ?? null]);
   const restoreBusyNow = restoreBusy(session.id);
   const delegationBusyNow = delegationBusyKey();
-  // Include detail level to redraw once when task rows, progress, results and completed delegations change placement.
-  const detailNow = answerDetail();
+  // Include the token usage setting so toggling it redraws answer footers at once.
+  const tokenUsageNow = app.snapshot?.viewOptions?.tokenUsage !== false;
   const proposalsNow = JSON.stringify(settingsProposalKey(session));
   const respondingNow = [...app.responding].join('\u0000');
   const approvalErrorsNow = JSON.stringify([...app.approvalErrors]);
@@ -2227,7 +2184,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   // import-card.ts supplies continuation state only for imported last requests outside history. Use a constant empty string otherwise to avoid unrelated redraws.
   const cardNow = pane.anchor ? '' : importCardKey(session);
   const inputsNow = (): unknown[] => [session, pane.turnLimit, pane.anchor, pane.anchorRecords, pane.olderTurnIds, pane.expandedRestart, pane.documents, session.turns, session.turns.length,
-    session.queue, session.compactions, session.relocations, session.restores, session.delegations, session.childResults, shared, restoreBusyNow, delegationBusyNow, detailNow, proposalsNow,
+    session.queue, session.compactions, session.relocations, session.restores, session.delegations, session.childResults, shared, restoreBusyNow, delegationBusyNow, tokenUsageNow, proposalsNow,
     respondingNow, approvalErrorsNow, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow];
   // Capture previously rendered session state before overwriting renderedInputs below.
   const previousSession = pane.renderedInputs?.[0] as Session | undefined;
@@ -2265,7 +2222,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   // History requests remain unchanged after loading. Key only by ID to avoid redraws on recent streaming updates.
   // Include history delegations and compactions absent from pane state for redraws. Use null outside history.
   const key = JSON.stringify([shared, hidden, after, folded, foldedDay, anchor ? anchor.map(turn => turn.id) : [pane.turnLimit, shown, session.queue], anchor ? pane.anchorRecords : null, session.compactions,
-    session.relocations, session.restores, restoreBusyNow, session.delegations, session.childResults?.map(r => [r.id, r.kind, r.deliveredTurnId, r.droppedAt]), delegationBusyNow, detailNow, proposalsNow, respondingNow, approvalErrorsNow,
+    session.relocations, session.restores, restoreBusyNow, session.delegations, session.childResults?.map(r => [r.id, r.kind, r.deliveredTurnId, r.droppedAt]), delegationBusyNow, tokenUsageNow, proposalsNow, respondingNow, approvalErrorsNow,
     // Refresh attachment chips even on completed or stopped requests when reading finishes later.
     pane.documents ? shown.flatMap(turn => turn.attachments ?? []).map(item => pane.documents?.[item.id]) : null, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow, session.budget?.card ?? null]);
   if (key === pane.renderedKey) { pane.renderedInputs = inputsNow(); return; }
@@ -2438,7 +2395,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   const changed = reconcile(messages, desired);
   turnsPlaced(pane);
   // Close menus from detached app cards, destination rows, inline path links and result file rows.
-  closeContextMenuIfDetached('.laa-card, .laa-sent, a.md-path, .rc-file, .work-file-name, .message.user, .message.assistant, .lair-import-card, .ld-bundle, .request-source');
+  closeContextMenuIfDetached('.laa-card, .laa-sent, a.md-path, .rc-file, .work-file-name, .message.user, .message.assistant, .lair-import-card, .request-source');
   if (scroller && readingTop !== undefined) {
     const sameNote = anchorAt?.noteId === undefined ? undefined
       : Array.from(messages.querySelectorAll<HTMLElement>('[data-note-id]')).find(item => item.dataset.noteId === anchorAt?.noteId && item.getBoundingClientRect().height !== 0);

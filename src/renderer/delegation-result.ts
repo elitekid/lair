@@ -2,7 +2,6 @@ import { syncChatFold } from './chat-folds.js';
 import type { Delegation, DelegationActivity, Session } from '../shared/contracts.js';
 import { messageOf, node } from './util.js';
 import { app } from './state.js';
-import { answerDetail } from './answer-detail.js';
 import { toast } from './modals.js';
 import { t as resultText } from '../shared/i18n/result.js';
 import { t as chatText } from '../shared/i18n/chat.js';
@@ -36,20 +35,10 @@ let cacheChars = 0;
 const pending = new Map<string, Promise<ResultEntry | null>>();
 /** Delegation IDs expanded in full. Evict oldest first. */
 const opened = new Set<string>();
-/** IDs manually collapsed even at detailed verbosity, with the same limit. User choices override verbosity. */
-const closed = new Set<string>();
 
-/** Expand if manually expanded or in detailed mode unless manually collapsed. */
+/** Expand only if manually expanded. */
 function resultOpen(id: string): boolean {
-  return opened.has(id) || (answerDetail() === 'full' && !closed.has(id));
-}
-
-/**
- * When verbosity changes, sync expansion on existing result areas without recreating elements.
- * Even in detailed mode, avoid automatically reading older idle results to prevent an IPC burst.
- */
-export function repaintResultFolds(): void {
-  document.querySelectorAll<HTMLElement>('.ld-result[data-foldable]').forEach(area => paint(area, resultOpen(area.dataset.delegationId ?? '')));
+  return opened.has(id);
 }
 
 /** Thin wrapper for rendering panel results with the card body's Markdown formatting. */
@@ -167,13 +156,10 @@ function paint(area: HTMLElement, open: boolean): void {
 function toggleResultOpen(delegationId: string, pressed: HTMLElement): void {
   const open = !resultOpen(delegationId);
   if (open) {
-    closed.delete(delegationId);
     opened.add(delegationId);
     if (opened.size > OPEN_MAX) opened.delete(opened.values().next().value as string);
   } else {
     opened.delete(delegationId);
-    closed.add(delegationId);
-    if (closed.size > OPEN_MAX) closed.delete(closed.values().next().value as string);
   }
   const scroller = pressed.closest<HTMLElement>('.chat-container');
   const paneId = pressed.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;

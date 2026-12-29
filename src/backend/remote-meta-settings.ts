@@ -17,7 +17,7 @@ import { STORE_VERSION, recoverySettingsOf, type AppSettings } from './store';
 /** Accept only values and callbacks needed for settings, excluding full service and settings objects. */
 export interface RemoteMetaSettingsDeps {
   settings: Pick<AppSettings, 'newChat' | 'scheduleDefault' | 'engineLogins' | 'approvalConsent' | 'autoCompactTokens' | 'claudeUserMcp' | 'osNotifications' | 'tags'
-    | 'answerDetail' | 'subSessionRunning' | 'outputFolderOff' | 'recovery' | 'engineEnabled' | 'releaseNotes' | 'projectGroups' | 'projectFilters'
+    | 'tokenUsage' | 'subSessionRunning' | 'outputFolderOff' | 'recovery' | 'engineEnabled' | 'releaseNotes' | 'projectGroups' | 'projectFilters'
     | 'requestBudget'>;
   workspaceState: () => WorkspaceState;
   sessions: () => Iterable<Pick<Session, 'approvalOverride' | 'settingsAssistant'>>;
@@ -53,7 +53,7 @@ export function remoteMetaSettings(deps: RemoteMetaSettingsDeps) {
   const { scheduleDefault: _scheduleDefault, ...newChatDefault } = deps.newChatDefault();
   return {
     // Seven common-settings values and ranges follow desktop snapshot logic, SUB_SESSION_LIMITS, recoverySettingsOf and engineEnabledMap.
-    answerDetail: settings.answerDetail ?? 'simple',
+    tokenUsage: settings.tokenUsage !== false,
     subSessionRunning: { value: runningValue, min: SUB_SESSION_LIMITS.runningMin, max: Math.max(SUB_SESSION_LIMITS.legacyRunningMax, runningValue), ...(unlimited ? { unlimited } : {}) },
     outputFolderEnabled: settings.outputFolderOff !== true, recovery: recoverySettingsOf(settings.recovery),
     // Mobile engine switches include only released engines (PUBLIC_ENGINE_IDS), excluding retired engines.

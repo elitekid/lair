@@ -136,8 +136,6 @@ const ko = defineKo({
   'appActions.activity.okLabel': '완료',
   'appActions.activity.repeat': (p: { n: number }) => `· ${p.n}회`,
   'appActions.activity.repeatAria': (p: { n: number }) => `같은 기록 ${p.n}건`,
-  'appActions.activity.summary': (p: { n: number; failed: number }) => `앱 동작 ${p.n}회${p.failed ? ` · 실패 ${p.failed}회` : ''} ›`,
-  'appActions.activity.summaryHide': '접기',
   // Brief rejection reasons returned to AI by the screen command runner
   'appActions.screen.closed': '이 화면 명령은 AI가 실행할 수 없습니다.',
   'appActions.screen.dialog': '확인 창이 떠 있어 실행하지 않았습니다.',
@@ -517,8 +515,6 @@ const en = defineEn(ko, {
   'appActions.activity.okLabel': 'Done',
   'appActions.activity.repeat': (p: { n: number }) => `· ${p.n}×`,
   'appActions.activity.repeatAria': (p: { n: number }) => `${p.n} identical records`,
-  'appActions.activity.summary': (p: { n: number; failed: number }) => `${p.n} app ${p.n === 1 ? 'action' : 'actions'}${p.failed ? ` · ${p.failed} failed` : ''} ›`,
-  'appActions.activity.summaryHide': 'Hide',
   'appActions.screen.closed': 'The AI can\'t run this screen command.',
   'appActions.screen.dialog': 'A dialog is open, so it was not run.',
   'appActions.screen.start': 'The start screen is showing, so it was not run.',

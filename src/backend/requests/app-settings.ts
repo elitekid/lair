@@ -11,7 +11,6 @@ import { assertEngineOn, assertPublicEngine } from '../engine-switch';
 import { LOCAL_MODELS_PUBLIC } from '../../shared/engine-release-data';
 import { explicitSpeed, keepSpeed, type SpeedLists } from './session-model';
 import type { AnswerLanguageSetting } from '../../shared/engine-text';
-import type { AnswerDetail } from '../../shared/requests/answer-detail';
 import { MENTION_KINDS, VIEW_OPTION_DEFAULTS, type ViewOptions } from '../../shared/requests/view-options';
 import type { BudgetLimits } from '../../shared/request-budget';
 import { wire, WireError, type WireText } from '../../shared/i18n/wire';
@@ -24,7 +23,7 @@ import { recheckCodexAccountCleanup } from '../codex-home';
 import { checkSaveRoot } from '../save-locations';
 
 /** Editable settings fields in the commitSettings draft. */
-export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
+export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
 
 /** Call service-supplied arrow functions on demand. */
 export interface AppSettingDeps {
@@ -283,21 +282,16 @@ export function createAppSettingRequests(deps: AppSettingDeps) {
       return deps.snapshot();
     },
 
-    /** Apply answer display detail immediately without changing text or model instructions. Omit the simple default. */
-    setAnswerDetail(value: AnswerDetail): Snapshot {
-      deps.commitSettings(draft => {
-        if (value === 'simple') delete draft.answerDetail;
-        else draft.answerDetail = value;
-      });
-      deps.changed('settings');
-      return deps.snapshot();
-    },
+    /** Current snapshot without saving or notifying, for deprecated requests. */
+    unchanged: (): Snapshot => deps.snapshot(),
 
     /** Apply supplied display settings immediately and omit defaults. */
-    setViewOptions(changes: Partial<Pick<ViewOptions, 'changeMarks' | 'emptyPaneOpen'>>): Snapshot {
+    setViewOptions(changes: Partial<Pick<ViewOptions, 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen'>>): Snapshot {
       deps.commitSettings(draft => {
         if (changes.changeMarks === true) delete draft.changeMarks;
         else if (changes.changeMarks === false) draft.changeMarks = false;
+        if (changes.tokenUsage === true) delete draft.tokenUsage;
+        else if (changes.tokenUsage === false) draft.tokenUsage = false;
         if (changes.emptyPaneOpen === 'grow') delete draft.emptyPaneOpen;
         else if (changes.emptyPaneOpen) draft.emptyPaneOpen = changes.emptyPaneOpen;
       });
@@ -381,16 +375,17 @@ export type AppSettingRequests = ReturnType<typeof createAppSettingRequests>;
 export { createSettingsCompareRequests, settingsCompareHandlers, type SettingsCompareKind } from '../settings-compare/requests';
 
 /** Resolve saved display settings with defaults for missing fields. */
-export function viewOptionsOf(settings: Pick<AppSettings, 'changeMarks' | 'emptyPaneOpen' | 'mentionHidden'>): ViewOptions {
+export function viewOptionsOf(settings: Pick<AppSettings, 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'mentionHidden'>): ViewOptions {
   return {
     changeMarks: settings.changeMarks !== false,
+    tokenUsage: settings.tokenUsage !== false,
     emptyPaneOpen: settings.emptyPaneOpen ?? VIEW_OPTION_DEFAULTS.emptyPaneOpen,
     mentionHidden: MENTION_KINDS.filter(kind => settings.mentionHidden?.includes(kind)),
   };
 }
 
-/** Fields spread into Snapshot. Omit simple answerDetail and include the fully resolved engineEnabled table. */
-export function appSettingViews(settings: Pick<AppSettings, 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'mentionHidden' | 'engineEnabled' | 'scheduleDefault'>) {
+/** Fields spread into Snapshot. Include the fully resolved engineEnabled table. */
+export function appSettingViews(settings: Pick<AppSettings, 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'mentionHidden' | 'engineEnabled' | 'scheduleDefault'>) {
   return {
     ...(publicScheduleDefault(settings.scheduleDefault) ? { scheduleDefault: settings.scheduleDefault } : {}),
     viewOptions: viewOptionsOf(settings),
@@ -398,7 +393,6 @@ export function appSettingViews(settings: Pick<AppSettings, 'autoCompactTokens' 
     autoCompactTokens: effectiveAutoCompact(settings.autoCompactTokens), autoCompact: autoCompactToPhone(effectiveAutoCompact(settings.autoCompactTokens)),
     outputFolderOff: settings.outputFolderOff === true,
     ...(settings.outputRoot ? { outputRoot: settings.outputRoot } : {}), ...(settings.worktreeRoot ? { worktreeRoot: settings.worktreeRoot } : {}),
-    ...(settings.answerDetail ? { answerDetail: settings.answerDetail } : {}),
   };
 }
 
@@ -417,8 +411,9 @@ export function appSettingHandlers(a: AppSettingRequests, checkEngine: (engine: 
     'set-output-folder': request => a.setOutputFolder(request.enabled),
     'set-save-locations': request => a.setSaveLocations(request),
     'set-answer-language': request => a.setAnswerLanguage(request.value),
-    'set-answer-detail': request => a.setAnswerDetail(request.value),
-    'set-view-options': request => a.setViewOptions({ changeMarks: request.changeMarks, emptyPaneOpen: request.emptyPaneOpen }),
+    // Deprecated: change nothing for older views and phones.
+    'set-answer-detail': () => a.unchanged(),
+    'set-view-options': request => a.setViewOptions({ changeMarks: request.changeMarks, tokenUsage: request.tokenUsage, emptyPaneOpen: request.emptyPaneOpen }),
     // Before selection, recheck lingering Codex processes only for recorded cleanup failures. Otherwise just look up the Map.
     'set-new-chat-default': async request => {
       if (request.scheduleDefault !== undefined) return a.setScheduleDefault(request.scheduleDefault);

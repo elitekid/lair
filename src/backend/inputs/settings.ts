@@ -4,7 +4,6 @@ import { SCHEDULE_MODEL_TIERS } from '../../shared/schedules';
 import { AUTO_COMPACT_LEGACY, ENGINE_IDS, type AppRequest, type AutoCompactTokens, type EngineId, type RecoveryStep } from '../../shared/contracts';
 import { RECOVERY_ORDER_MAX } from '../../shared/recovery-types';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
-import { ANSWER_DETAILS, type AnswerDetail } from '../../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS, type EmptyPaneOpen } from '../../shared/requests/view-options';
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-types';
 import { WireError, wire } from '../../shared/i18n/wire';
@@ -67,10 +66,12 @@ const enabledSchema = v.object({ enabled: booleanSchema });
 const saveRootSchema = v.optional(v.nullable(pathTextSchema));
 const saveLocationsSchema = v.object({ outputRoot: saveRootSchema, worktreeRoot: saveRootSchema });
 const setAnswerLanguageSchema = v.object({ value: answerLanguageSchema });
-const setAnswerDetailSchema = v.object({ value: v.picklist(ANSWER_DETAILS) });
+// Deprecated request: accept any string so older views and phones get no error.
+const setAnswerDetailSchema = v.object({ value: v.string() });
 // Update only supplied view fields. The reader requires at least one.
 const setViewOptionsSchema = v.object({
   changeMarks: v.optional(booleanSchema),
+  tokenUsage: v.optional(booleanSchema),
   emptyPaneOpen: v.optional(v.picklist(EMPTY_PANE_OPENS)),
 });
 const subSessionRunningSchema = v.union([v.literal(SUB_SESSION_UNLIMITED), v.pipe(v.number(), v.integer(), v.minValue(SUB_SESSION_LIMITS.runningMin), v.maxValue(SUB_SESSION_LIMITS.runningMax))]);
@@ -228,11 +229,12 @@ export const SETTINGS_INPUTS = {
   },
   'set-answer-detail': r => {
     if (!fits(setAnswerDetailSchema, r)) return undefined;
-    return { kind: 'set-answer-detail', value: r.value as AnswerDetail };
+    return { kind: 'set-answer-detail', value: r.value as string };
   },
   'set-view-options': r => {
-    if (!fits(setViewOptionsSchema, r) || (r.changeMarks === undefined && r.emptyPaneOpen === undefined)) return undefined;
+    if (!fits(setViewOptionsSchema, r) || (r.changeMarks === undefined && r.tokenUsage === undefined && r.emptyPaneOpen === undefined)) return undefined;
     return { kind: 'set-view-options', ...(r.changeMarks !== undefined ? { changeMarks: r.changeMarks as boolean } : {}),
+      ...(r.tokenUsage !== undefined ? { tokenUsage: r.tokenUsage as boolean } : {}),
       ...(r.emptyPaneOpen !== undefined ? { emptyPaneOpen: r.emptyPaneOpen as EmptyPaneOpen } : {}) };
   },
   'set-auto-compact': r => {

@@ -603,17 +603,10 @@
           <section class="cv-section" aria-labelledby="cv-h-display">
             <div class="cv-section-head"><h3 id="cv-h-display" data-i18n="shell.cv.sectionDisplay"></h3></div>
             <div class="sp-card cv-card">
-            <!-- Control how far delegation cards, result cards and progress logs expand without changing reply content or model instructions. -->
-            <div id="row-answer-detail" class="sp-row">
-              <div class="sp-label"><span class="cv-name" data-i18n="shell.rowAnswerDetail.spLabel"></span></div>
-              <div class="cv-side">
-                <label class="sr-only" for="answer-detail" data-i18n="shell.rowAnswerDetail.spLabel"></label>
-                <select id="answer-detail" class="lair-input lair-auto-compact">
-                  <option value="simple" data-i18n="shell.answerDetail.optionSimple"></option>
-                  <option value="standard" data-i18n="shell.answerDetail.optionStandard"></option>
-                  <option value="full" data-i18n="shell.answerDetail.optionFull"></option>
-                </select>
-              </div>
+            <!-- Token usage shown next to the time under each finished answer. -->
+            <div id="row-token-usage" class="sp-row">
+              <div class="sp-label"><span class="cv-name" data-i18n="shell.rowTokenUsage.spLabel"></span></div>
+              <label class="toggle"><input type="checkbox" id="token-usage" data-i18n-aria-label="shell.rowTokenUsage.spLabel"><span class="toggle-slider"></span></label>
             </div>
             <!-- Disabling document change indicators disables both the highlight button and version comparisons. -->
             <div id="row-change-marks" class="sp-row">
