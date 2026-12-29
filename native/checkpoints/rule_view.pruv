@@ -150,14 +150,6 @@ pub fn rv_allowed(v: RuleView, active: Vec<RvAccount>, path: str) -> bool ! allo
   return rv_permit(len(active) > 0,rv_pair(b,active),rv_homes(v,active,b),rv_tool(v,active,b));
 }
 
-pub fn rv_paths(v: RuleView, active: Vec<RvAccount>, paths: Vec<String>) -> Vec<bool> ! alloc {
-  let mut out: Vec<bool> = vec_new::<bool>();
-  for i in 0..len(paths) invariant len(out) == i {
-    out = vec_push::<bool>(move out,rv_allowed(v,active,vec_get::<String>(paths,i)));
-  }
-  return move out;
-}
-
 // A block's leading marker requires LF. Fragment boundaries use JS multiline anchors.
 fn rv_marker(b: [u8], start: i64, end: i64) -> String ! alloc {
   if start < 0 || start >= len(b) || end < 0 || end > len(b) || end-start <= 14 { return string_new(); }

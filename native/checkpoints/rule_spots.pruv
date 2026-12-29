@@ -34,15 +34,3 @@ fn rr_spot(path: str) -> RrSpot ! fs, alloc {
   return RrSpot { real: move real, file: true, size: info.size, stamp: move stamp, foreign: false, index: 0, blocked: false };
 }
 
-pub fn rr_spots(v: RuleView, flag: Stop, active: Vec<RvAccount>, paths: Vec<String>) -> Vec<RrSpot> ! fs, alloc {
-  let mut out: Vec<RrSpot> = vec_new::<RrSpot>();
-  for i in 0..len(paths) {
-    let path: ref str = vec_get::<String>(paths,i);
-    if !rv_allowed(v,active,path) { continue; }
-    let mut spot: RrSpot = rr_spot(path);
-    spot.index = i;
-    spot.blocked = len(spot.real) > 0 && !rv_allowed(v,active,spot.real);
-    if len(out) < MAX_LEN { out = vec_push::<RrSpot>(move out,move spot); }
-  }
-  return move out;
-}

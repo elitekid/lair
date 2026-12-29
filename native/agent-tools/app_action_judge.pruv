@@ -40,7 +40,7 @@ pub fn aj_effect(name: str, base: str, flags: AjFlags) -> String ! alloc {
   return string_from(base);
 }
 
-pub fn aj_grade(channel: str, ai: str) -> String ! alloc {
+fn aj_grade(channel: str, ai: str) -> String ! alloc {
   if channel != "screen" { return string_new(); }
   if ai == "view" || ai == "setting" || ai == "read" || ai == "change" { return string_from(ai); }
   return string_from("closed");

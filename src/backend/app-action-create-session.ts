@@ -168,11 +168,6 @@ export function createSessionLimitWarning(name: string, args: Record<string, unk
     'This account is at its usage limit, so the first request may fail. Pass account to choose a different account.');
 }
 
-/** Whether any post-creation work remains. */
-export function hasCreateExtras(name: string, args: Record<string, unknown>): boolean {
-  return name === CREATE_SESSION && !!createNative().ajCreateCheck(createInput(args));
-}
-
 /** Copy arguments without module-specific fields for backend dispatch. Return other actions unchanged. */
 export function stripCreateExtras(name: string, args: Record<string, unknown>): Record<string, unknown> {
   if (name !== CREATE_SESSION) return args;

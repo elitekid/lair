@@ -121,7 +121,7 @@ const VIEW_NAME = /^(list|read|get|search|tree|locate|find|status|preview|quick|
  */
 export function defaultAppActionBase(entry: AppActionEntry): 'read' | 'change' {
   const { channel, kind } = entry;
-  // screenGrade classifies screen commands separately from data reads.
+  // Screen commands are graded separately (aj_grade) from data reads.
   if (channel === 'screen') return 'change';
   if (channel === 'request') return Object.hasOwn(REQUEST_POLICY, kind) && REQUEST_POLICY[kind as keyof typeof REQUEST_POLICY].access === 'view' ? 'read' : 'change';
   if (channel === 'bridge') return kind === 'searchSessions' || kind === 'sessionTurns' ? 'read' : 'change';
@@ -132,11 +132,6 @@ export function defaultAppActionBase(entry: AppActionEntry): 'read' | 'change' {
   if (channel === 'history') return HISTORY_CHANNELS[`lair:${kind}` as keyof typeof HISTORY_CHANNELS] === 'view' ? 'read' : 'change';
   if (channel === 'app') return APP_SETTING_CHANNELS[`lair:${kind}` as keyof typeof APP_SETTING_CHANNELS] === 'view' ? 'read' : 'change';
   return VIEW_NAME.test(kind) || kind === 'check-ignored' || kind === 'scripts' || kind === 'exists' ? 'read' : 'change';
-}
-
-/** Return undefined outside screen and 'closed' for missing or unknown screen grades. */
-export function screenGrade(entry: AppActionEntry): ScreenCommandAi | undefined {
-  return judgeApi().ajGrade(entry.channel, stringValue(entry.ai)) || undefined;
 }
 
 // Outcome classification
@@ -387,7 +382,6 @@ interface JudgeApi {
   ajRulesNew(tables: ReturnType<typeof judgeTables>): JudgeState;
   ajOutcome(state: JudgeState, name: string, result: ReturnType<typeof resultFacts>, page: ReturnType<typeof pageFacts>): ResultDecision;
   ajNear(state: JudgeState, raw: string, lower: string, names: { name: string; value: string }[], max: number): string[];
-  ajGrade(channel: string, ai: string): ScreenCommandAi | '';
 }
 const judgeApi = () => agentTools() as unknown as JudgeApi;
 let judgeState: JudgeState | undefined;
@@ -441,10 +435,6 @@ export function judgeResult(name: string, result: unknown, screen = false): Resu
   const lean = leanResults.get(name);
   if (lean && data.ok === true && Object.keys(data).every(key => key === 'ok' || key === 'sessionId')) return lean;
   return judgeApi().ajOutcome(rules(), name, resultFacts(name, data, screen), pageFacts(data));
-}
-
-export function judgeAppActionOutcome(name: string, result: unknown): AppActionOutcome {
-  return judgeResult(name, result).outcome;
 }
 
 let candidates: readonly AppActionEntry[] | undefined;

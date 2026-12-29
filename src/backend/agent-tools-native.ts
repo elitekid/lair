@@ -51,7 +51,6 @@ interface AgentFiles {
   skillNames(stop: Stop, targets: Array<{ destPath: string; root: string; folderName: string }>, platform: number): Promise<string[]>;
   skillPaths(stop: Stop, cwd: string, asks: SkillAsk[]): Promise<string[]>;
   skillText(path: string, limit: number): Promise<{ state: number; issue: FileFailure; path: string; name: string; text: string; truncated: boolean }>;
-  ruleMarked(paths: string[]): Promise<number>;
   captureWrite(folder: string, full: string, temp: string, data: Buffer, thumb: string, preview: string, small: Buffer): Promise<FileFailure>;
   captureRead(path: string): Promise<Uint8Array | null>;
   browserFolders(root: string, downloads: boolean): Promise<Array<{ path: string; bytes: number; newest: number }>>;
@@ -69,8 +68,6 @@ interface AgentText {
   mcpUrlProblem(url: string): number;
   mcpSlugBase(label: string): string;
   normalizeBody(text: string): string;
-  rulesFind(text: string): { code: number; startLine: number; endLine: number; body: string };
-  rulesRemove(text: string): { code: number; text: string };
   mcpTables(file: string, path: string, slash: string): { user: string; project: string };
   codexFileNames(file: string): string[];
   mcpNameUsed(claude: string, shared: string, codex: string, path: string, slash: string, name: string): boolean;
@@ -81,10 +78,10 @@ interface AgentText {
 type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
   'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
-  'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'ruleMarked', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
+  'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
   'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',
 ];
-const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
+const TEXT: (keyof AgentText)[] = ['normalizeBody', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint', 'mcpScanNew', 'mcpScanArgs', 'mcpScanFinish', 'mcpUrlProblem', 'mcpSlugBase'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */
