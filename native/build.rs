@@ -264,7 +264,7 @@ fn generate(module: &str) {
     }
     let emit = if matches!(
         module,
-        "assets" | "blur" | "jpeg" | "md_diff" | "action_search"
+        "assets" | "blur" | "jpeg" | "md_diff"
     ) {
         "rs"
     } else {
@@ -459,7 +459,7 @@ fn generate(module: &str) {
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.
-            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "WrState", "--napi-state", "WrRun", "--napi-state", "WuRules"])
+            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "RuleView", "--napi-state", "WrState", "--napi-state", "WrRun", "--napi-state", "WuRules"])
             // Git and gh children (github.pruv, candidate.pruv) and shell commands (commands.pruv, connector.pruv, script.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end", "mcp_start", "mcp_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
@@ -516,11 +516,19 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(taken);
+        // Approval pins must use the same single-line memory text as the migration splitter.
+        println!("cargo:rerun-if-changed=../checkpoints/archive_text.pruv");
+        println!("cargo:rerun-if-changed=../checkpoints/memory_split.pruv");
+        let archive = std::fs::read_to_string("../checkpoints/archive_text.pruv").unwrap().replace("\r\n", "\n");
+        let memory = std::fs::read_to_string("../checkpoints/memory_split.pruv").unwrap().replace("\r\n", "\n");
+        sources.push(archive.lines().find(|line| line.starts_with("struct ArSpan ")).unwrap().to_owned());
+        sources.extend(["ar_space", "ar_trim"].map(|name| pruv_function(&archive, name)));
+        sources.extend(["ms_text", "ms_trim_text", "ms_break", "ms_plain", "ms_single"].map(|name| pruv_function(&memory, name)));
         sources.extend(names.iter().map(|n| std::fs::read_to_string(n).unwrap()));
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         let input = out.join("agent_tools.pruv");
         std::fs::write(&input, sources.join("\n")).unwrap();
-        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan"]);
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string", "--napi-state", "McpScan", "--napi-state", "AppFind", "--napi-state", "AjRules", "--napi-state", "AaState"]);
         // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
         for source in &sources {
             let lines: Vec<_> = source.lines().collect();

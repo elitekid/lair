@@ -1,0 +1,73 @@
+// Only clipped previews enter the card. Lengths are JS UTF-16 units.
+pub struct AjCreate {
+  title: String, bad_title: bool, text: String, text_length: i64, text_trimmed: i64, text_max: i64,
+  tag: String, tag_length: i64, tag_trimmed: i64, tag_max: i64, request: String, request_length: i64, request_max: i64,
+  title_value: String, tag_value: String, text_value: String
+}
+
+fn aj_create_check(a: AjCreate) -> String ! alloc {
+  if a.title != "undefined" && (a.title != "string" || a.bad_title) { return string_from("title"); }
+  if a.text != "undefined" && (a.text != "string" || a.text_trimmed == 0 || a.text_length > a.text_max) { return string_from("text"); }
+  if a.tag != "undefined" {
+    if a.tag != "string" || a.tag_trimmed == 0 || a.tag_length > a.tag_max { return string_from("tag"); }
+    return string_from("lookup");
+  }
+  if a.title != "undefined" || a.text != "undefined" { return string_from("ready"); }
+  return string_new();
+}
+
+// Run only after validation and successful tag resolution. The host supplies the new ID.
+fn aj_follow(a: AjCreate) -> Vec<String> ! alloc {
+  let mut plan: Vec<String> = vec_new::<String>();
+  if a.title == "string" { mi_push(inout plan,string_from("title")); }
+  if a.tag == "string" { mi_push(inout plan,string_from("tag")); }
+  if a.text == "string" { mi_push(inout plan,string_from("text")); }
+  return move plan;
+}
+
+pub fn aj_request_title(a: AjCreate) -> bool {
+  return a.request != "undefined" && (a.request != "string" || a.request_length > a.request_max);
+}
+
+// Preserve the caller's engine spellings. Negative indices denote the explicit engine,
+// the parent, the default or a refusal. No enabled owner is valid for explicit custom IDs.
+pub fn aj_engine(explicit: bool, engine: str, model: bool, parent: str, has_parent: bool, fallback: str, owners: Vec<String>) -> i64 {
+  if explicit {
+    if len(owners) == 0 || mi_list_has(owners,engine) { return -1; }
+    return -4;
+  }
+  if !model {
+    if has_parent { return -2; }
+    return -3;
+  }
+  if len(owners) == 0 { return -5; }
+  for i in 0..len(owners) { if string_eq(vec_get::<String>(owners,i),parent) { return i; } }
+  for i in 0..len(owners) { if string_eq(vec_get::<String>(owners,i),fallback) { return i; } }
+  return 0;
+}
+
+pub fn aj_account(uses: Vec<String>, login: str) -> i64 {
+  let mut signed_out: i64 = -1;
+  for i in 0..len(uses) {
+    let state: ref str = vec_get::<String>(uses,i);
+    if state == "ok" || state == "limited" { return i; }
+    if state == "logged-out" && signed_out < 0 { signed_out = i; }
+  }
+  if login == "unusable" || login == "logged-out" { return signed_out; }
+  return -1;
+}
+
+pub struct AjTag { id: String, name: String, display: String }
+
+// An exact ID wins even after a duplicate name. Name folding stays with JS to preserve contextual case.
+fn aj_tag(id: str, folded: str, tags: Vec<AjTag>) -> i64 {
+  let mut found: i64 = -1;
+  for i in 0..len(tags) {
+    let tag: ref AjTag = vec_get::<AjTag>(tags,i);
+    if string_eq(tag.id,id) { return i; }
+    if string_eq(tag.name,folded) || string_eq(tag.display,folded) {
+      if found == -1 { found = i; } else { found = -2; }
+    }
+  }
+  return found;
+}

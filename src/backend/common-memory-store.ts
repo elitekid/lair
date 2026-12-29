@@ -1,12 +1,11 @@
 import { pendingSaveRows } from './store-native-save';
 import { randomUUID } from 'node:crypto';
-import type { SessionDb } from './store-native';
+import { storeNative, type MemoryFacts, type MemoryNative, type RuleViewAccounts, type RuleViewConfig, type SessionDb } from './store-native';
 import { autoCall, findSame } from './store-native-auto';
-import type { CommonMemory, CommonMemoryHow, CommonMemoryLogEntry, CommonMemoryScope, CommonMemorySource, EngineId, MemoryCandidate, TurnMemoryDelivery } from '../shared/contracts';
+import type { CommonMemory, CommonMemoryHow, CommonMemoryScope, CommonMemorySource, EngineId, MemoryCandidate, TurnMemoryDelivery } from '../shared/contracts';
 import { COMMON_MEMORY_LIMITS, SHORT_MEMORY_LIMIT, memoryChars } from '../shared/common-memory';
 import { singleLineMemory } from '../logic/memory-line';
 import type { WireText } from '../shared/i18n/wire';
-import { readMemoryOrigins, type MemoryOriginRow } from './store-migrate';
 import { parseExpiry } from './expiry';
 
 export const ID_TEXT = /^[A-Za-z0-9_-]{1,80}$/;
@@ -31,11 +30,19 @@ type MemoryRemove = { ok: true; removedId: string } | { ok: false; code: 'stale'
 type Delivery = Pick<CommonMemory, 'id' | 'rev' | 'scope' | 'text'> & { expiresAt: string | null };
 const live = (ms?: number) => ms === undefined ? undefined : new Date(ms).toISOString();
 
-type MemoryRevisionRow = { id: string; rev: number; scope?: CommonMemoryScope; sessionId?: string; text?: string; expiresAt?: string; engines?: EngineId[]; enabled?: false; title?: string; deleted?: true; latest?: true };
 
 export class CommonMemoryTables {
   // Read the default clock from SQLite after acquiring the write lock.
   constructor(private readonly db: SessionDb, private readonly now?: () => string) {}
+
+  /** One shared memory request, validated and stored natively on this connection and clock. */
+  request(config: RuleViewConfig, active: RuleViewAccounts, facts: Omit<MemoryFacts, 'at'>, action: string) {
+    const native = storeNative<MemoryNative>();
+    // The connection keeps the rule view; its homes and table do not change while the app runs.
+    if (!this.ruled) this.ruled = native.cmRules(this.db, config);
+    return native.cmRequest(this.db, active, { ...facts, at: this.now?.() ?? '' }, action);
+  }
+  private ruled = false;
 
   list(liveAt?: number): CommonMemory[] {
     return autoCall(this.db, 'saList', { live: live(liveAt) });
@@ -60,9 +67,6 @@ export class CommonMemoryTables {
   usage(scope: CommonMemoryScope, owner?: string, except?: string): number {
     return autoCall(this.db, 'saUsage', { scope, owner, except, at: this.now?.() });
   }
-  origins(ids: ReadonlySet<string>): Map<string, MemoryOriginRow> {
-    return readMemoryOrigins(this.db, ids);
-  }
   projectIdsWithMemory(): string[] {
     return autoCall(this.db, 'saProjectIdsWithMemory', {});
   }
@@ -82,28 +86,8 @@ export class CommonMemoryTables {
   edit(id: string, rev: number, change: MemoryEdit, itemLimit?: number): MemoryWrite {
     return autoCall(this.db, 'saEdit', { ...change, id, rev, ...this.writeValues(change.expiresAt, itemLimit) });
   }
-  expire(id: string, rev: number): MemoryWrite {
-    return autoCall(this.db, 'saExpire', { id, rev, ...this.writeValues() });
-  }
-  extend(id: string, rev: number, expiresAt: string | null): MemoryWrite {
-    return autoCall(this.db, 'saExtend', { id, rev, ...this.writeValues(expiresAt) });
-  }
-  move(id: string, rev: number, scope: CommonMemoryScope, owner?: string): MemoryWrite {
-    return autoCall(this.db, 'saMove', { id, rev, scope, owner, ...this.writeValues() });
-  }
   remove(id: string, rev: number): MemoryRemove {
     return autoCall(this.db, 'saRemove', { id, rev, at: this.now?.() });
-  }
-  logs(limit: number): CommonMemoryLogEntry[] {
-    return autoCall(this.db, 'saLogs', { limit });
-  }
-  revision(id: string, rev: number): MemoryRevisionRow {
-    return autoCall(this.db, 'saRevision', { id, rev });
-  }
-  /** revision for a whole list in one query, in the order asked. One query per row is cheaper below two rows. */
-  revisions(items: ReadonlyArray<{ id: string; rev: number }>): MemoryRevisionRow[] {
-    if (items.length < 2) return items.map(({ id, rev }) => this.revision(id, rev));
-    return autoCall(this.db, 'saRevisions', { items: items.map(({ id, rev }) => ({ id, rev })) });
   }
   /** Save shared rules in one transaction. adopt also clears the rules an older version kept in settings. */
   saveRules(change: { at: string; remove: string[]; edits: Array<Omit<RuleRow, 'place' | 'at' | 'expiresAt'>>; adds: RuleRow[]; order: string[]; adopt?: true }): void {

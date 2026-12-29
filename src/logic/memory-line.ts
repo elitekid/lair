@@ -1,4 +1,4 @@
-/** Same as normalizeMemoryText on one line, with line breaks replaced by a space. */
+/** Trim and strip control characters like the native memory save, on one line with line breaks replaced by a space. */
 export function singleLineMemory(text: string): string | undefined {
   const clean = text
     .replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ')

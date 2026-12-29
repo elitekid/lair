@@ -3,8 +3,8 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppActionChannel, AppActionOutcome, ScreenCommandAi } from '../shared/app-action-wire';
-import { APP_ACTION_CHANNELS } from '../shared/app-action-wire';
-import type { EngineLanguage } from '../shared/engine-text';
+import { APP_ACTION_CHANNELS, SCREEN_COMMAND_ARGS_MAX_BYTES, SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_PREVIEW_ARG } from '../shared/app-action-wire';
+import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
 import { t as appActionText } from '../shared/i18n/app-actions';
 import { BOARD_CHANNELS } from '../shared/requests/boards';
 import { NOTE_CHANNELS } from '../shared/requests/notes';
@@ -14,7 +14,10 @@ import { REQUEST_POLICY } from '../shared/request-policy';
 import { ENGINE_IDS } from '../shared/contracts';
 import { LOCAL_MODEL_ACTIONS, LOCAL_MODELS_PUBLIC } from '../shared/engine-release-data';
 import { isPublicEngine } from '../logic/engines';
-import { appActionEffect, DESCRIBED_APP_ACTIONS, describeAppAction, type AppActionEffect } from './app-action-descriptions';
+import { actionFlags, actionPolicy, appActionEffect, CARDLESS_ACTIONS, describeAppAction, DESCRIBED_APP_ACTIONS, type AppActionEffect } from './app-action-descriptions';
+import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
+import type { createInput, CreateCheck, ExtraKey } from './app-action-create-session';
+import { agentTools } from './agent-tools-native';
 import { englishAppAction } from './app-action-english';
 
 export interface AppActionEntry {
@@ -37,8 +40,6 @@ export interface AppActionEntry {
    */
   ai?: ScreenCommandAi;
 }
-
-export interface AppActionFound { entry: AppActionEntry; summary: string; effect: AppActionEffect }
 
 /** Look beside dist/backend/index.cjs or in build output when running from src/backend. */
 const CATALOG_FILE = 'app-actions.json';
@@ -116,11 +117,11 @@ const VIEW_NAME = /^(list|read|get|search|tree|locate|find|status|preview|quick|
 
 /**
  * Estimate base without arguments from request-policy.ts access for requests (view maps to read), otherwise mirror readAction in src/host/request-gate.ts.
- * Use only for search display. At execution the caller recomputes base through the gate.
+ * The host independently enforces its request gate at dispatch.
  */
 export function defaultAppActionBase(entry: AppActionEntry): 'read' | 'change' {
   const { channel, kind } = entry;
-  // screenGrade classifies screen commands separately from data reads.
+  // Screen commands are graded separately (aj_grade) from data reads.
   if (channel === 'screen') return 'change';
   if (channel === 'request') return Object.hasOwn(REQUEST_POLICY, kind) && REQUEST_POLICY[kind as keyof typeof REQUEST_POLICY].access === 'view' ? 'read' : 'change';
   if (channel === 'bridge') return kind === 'searchSessions' || kind === 'sessionTurns' ? 'read' : 'change';
@@ -133,35 +134,9 @@ export function defaultAppActionBase(entry: AppActionEntry): 'read' | 'change' {
   return VIEW_NAME.test(kind) || kind === 'check-ignored' || kind === 'scripts' || kind === 'exists' ? 'read' : 'change';
 }
 
-const CHANNEL_RANK: Record<AppActionChannel, number> = { request: 0, changes: 1, bridge: 2, 'project-files': 3, 'common-memory': 4, memory: 5, 'common-rules': 6, 'project-rules': 7, notes: 10, boards: 11, history: 12, app: 13, screen: 14 };
-const CHANNEL_ORDER: readonly AppActionChannel[] = [...APP_ACTION_CHANNELS].sort((a, b) => CHANNEL_RANK[a] - CHANNEL_RANK[b]);
-
-/** Return undefined outside screen and 'closed' for missing or unknown screen grades. */
-export function screenGrade(entry: AppActionEntry): ScreenCommandAi | undefined {
-  if (entry.channel !== 'screen') return undefined;
-  return entry.ai === 'view' || entry.ai === 'setting' || entry.ai === 'read' || entry.ai === 'change' ? entry.ai : 'closed';
-}
-
-/** Search groups screen view and setting under low changes (view always cardless). Map read to reads, change to carded changes and closed to closed. */
-function entryEffect(entry: AppActionEntry, language: EngineLanguage): AppActionEffect {
-  const grade = screenGrade(entry);
-  if (grade) return grade === 'closed' ? 'closed' : grade === 'read' ? 'read' : grade === 'change' ? 'change' : 'low';
-  return appActionEffect(entry.name, {}, defaultAppActionBase(entry), language).effect;
-}
-
-export function foundAppAction(entry: AppActionEntry, language: EngineLanguage): AppActionFound {
-  const summary = appActionSummary(entry, language);
-  const effect = entryEffect(entry, language);
-  if (entry.name.startsWith('screen.pane-set-') && entry.ai !== 'read') {
-    const guide = appActionText.in(language === 'ko' ? 'ko' : 'en', 'appActions.tools.paneSetRequest');
-    return { entry, summary: `${guide} ${summary}`, effect };
-  }
-  return { entry, summary, effect };
-}
-
 // Outcome classification
 
-/** Map outcome values to verdicts. BY_ACTION takes precedence when the same word means different things across return contracts. */
+/** Map outcome values after applying action-specific decisions in aj_verdict. */
 const OUTCOME_COMMON: Readonly<Record<string, AppActionOutcome>> = {
   done: 'done', applied: 'done', nothing: 'done', cleaned: 'done', undone: 'done', discarded: 'done', merged: 'done', synced: 'done', rechecked: 'done',
   written: 'done', trashed: 'done', updated: 'done', pass: 'done',
@@ -176,86 +151,6 @@ const OUTCOME_COMMON: Readonly<Record<string, AppActionOutcome>> = {
 /** These ScreenCommandResult.ok:false codes indicate unmet preconditions because the app rejected execution before it began. */
 const SCREEN_CODES: ReadonlySet<string> = new Set(['hidden', 'blocked', 'target-not-visible', 'not-ready', 'no-window', 'remote-denied', 'closed']);
 
-/**
- * Detect failed moves in ProjectFilesResult. Return undefined to continue with other rules when relevant fields are absent.
- * For trash, trashed false means blocked. Approval alone without confirmation of the move means unknown.
- */
-function judgeProjectFiles(name: string, record: Record<string, unknown>): AppActionOutcome | undefined {
-  switch (name) {
-    case 'project-files.trash':
-      if (record.trashed === false) return 'blocked';
-      return record.trashed !== true && 'trash' in record ? 'unknown' : undefined;
-  }
-}
-
-/**
- * Detect board conflicts and skips. Return undefined if the relevant fields are absent.
- * Result budgets can truncate lists. Prefer total counts and fall back to list lengths.
- * With board-move conflicts, zero appliedCount means conflict. With board-attach skips, zero addedCount means failed. Otherwise each is partial.
- */
-function judgeBoards(name: string, record: Record<string, unknown>): AppActionOutcome | undefined {
-  const countOf = (count: unknown, list: unknown) => (typeof count === 'number' ? count : Array.isArray(list) ? list.length : 0);
-  switch (name) {
-    case 'boards.board-move':
-      if (countOf(record.conflictCount, record.conflicts) <= 0) return undefined;
-      return countOf(record.appliedCount, record.applied) > 0 ? 'partial' : 'conflict';
-    case 'boards.board-attach':
-      if (countOf(record.skippedCount, record.skipped) <= 0) return undefined;
-      return countOf(record.addedCount, record.added) > 0 ? 'partial' : 'failed';
-    default: return undefined;
-  }
-}
-
-/**
- * Check history and settings failures or partial results before generic failed handling. Return undefined without relevant fields.
- * remove-unused-files with errors fails if removed is zero, otherwise it is partial. Enabling capture-shortcut-set without registration is partial because settings persisted.
- * Disabling succeeds. Unsupported set-close-behavior fails, while unsupported close-behavior reads are valid OS capability reports.
- */
-function judgeHistoryApp(name: string, record: Record<string, unknown>): AppActionOutcome | undefined {
-  switch (name) {
-    case 'history.remove-unused-files': {
-      const failedCount = typeof record.failedCount === 'number' ? record.failedCount : Array.isArray(record.failed) ? record.failed.length : 0;
-      if (failedCount <= 0) return undefined;
-      return typeof record.removed === 'number' && record.removed > 0 ? 'partial' : 'failed';
-    }
-    // enabled is the saved request value. With enabled false, no registration is expected, so return done.
-    case 'app.capture-shortcut-set': {
-      const video = record.record as { enabled?: unknown; registered?: unknown } | undefined;
-      return (record.enabled === true && record.registered === false) || (video?.enabled === true && video.registered === false) ? 'partial' : undefined;
-    }
-    case 'app.set-close-behavior': return record.supported === false ? 'failed' : undefined;
-    // Setting a link handler fails if the app is still not current, including failed or canSet false reads. Failed import rows imply partial or failed.
-    case 'app.link-handler-set': return record.isDefault === false ? 'failed' : undefined;
-    case 'app.records-import': {
-      const failedCount = typeof record.failedCount === 'number' ? record.failedCount : 0;
-      if (failedCount <= 0) return undefined;
-      return typeof record.imported === 'number' && record.imported > 0 ? 'partial' : 'failed';
-    }
-    default: return undefined;
-  }
-}
-
-/**
- * Detect version conflicts, partial writes and blocked saves. Return undefined without relevant fields.
- * project-rules.write and memory.write use save.kind 'conflict'. memory.forget uses the conflict field.
- * common-rules.save and resolve are blocked pending first-write consent since no files were written. Skipped or externally modified (drift) targets imply partial.
- * Both persist shared text and target records before writing files, including resolve adopt, so even all same or drift results can reflect saved changes.
- */
-function judgeSaves(name: string, record: Record<string, unknown>): AppActionOutcome | undefined {
-  switch (name) {
-    case 'project-rules.write':
-    case 'memory.write': return (record.save as { kind?: unknown } | undefined)?.kind === 'conflict' ? 'conflict' : undefined;
-    case 'memory.forget': return record.conflict !== undefined && record.conflict !== null ? 'conflict' : undefined;
-    case 'common-rules.save':
-    case 'common-rules.resolve': {
-      if (Array.isArray(record.consent) && record.consent.length > 0) return 'blocked';
-      const actions = Array.isArray(record.results) ? record.results.map(item => (item as { action?: unknown } | null)?.action) : [];
-      return actions.some(action => action === 'skipped' || action === 'drift') ? 'partial' : undefined;
-    }
-    default: return undefined;
-  }
-}
-
 /** Treat {partial:true, error} from these actions as partial success before applying generic error handling. */
 const PARTIAL_APP_ACTIONS: ReadonlySet<string> = new Set([
   'app.remove-restore-leftover', 'app.remote-device-rename', 'app.remote-device-view-only', 'app.remote-device-revoke',
@@ -263,82 +158,452 @@ const PARTIAL_APP_ACTIONS: ReadonlySet<string> = new Set([
   'app.remote-tailscale-serve', 'app.remote-device-revoke-all',
 ]);
 
-/**
- * Read AppActionOutcome without mutating the result. Check screen commands, error or ok:false, then failed objects like changes.commit's {failed:{…}} (empty arrays pass).
- * Finally check outcome, treating unknown values as unknown and absent fields as done.
- */
-export function judgeAppActionOutcome(name: string, result: unknown): AppActionOutcome {
-  if (result === null || typeof result !== 'object' || Array.isArray(result)) return 'done';
-  const record = result as Record<string, unknown>;
-  if (name.startsWith('screen.')) {
-    if (record.ok === false) {
-      // Unverified results after dispatch are unknown and must not be retried. failed means execution failed fully or partially.
-      if (record.code === 'unconfirmed') return 'unknown';
-      return typeof record.code === 'string' && SCREEN_CODES.has(record.code) ? 'blocked' : 'failed';
-    }
-    return record.status === 'started' ? 'accepted' : 'done';
-  }
-  if (record.ok === false) return 'failed';
-  // Settings copies report each item. An unconfirmed write may have been applied, and nothing was copied if every item was rejected.
-  if (name === 'request.settings-apply-from' && Array.isArray(record.items)) {
-    const items = record.items as ({ status?: unknown; reason?: unknown } | null)[];
-    if (items.some(item => item?.reason === 'unconfirmed')) return 'unknown';
-    if (items.length && items.every(item => item?.status === 'rejected')) return 'failed';
-  }
-  // Dry runs return only acceptance. Keep accepted until task-dry-run-get retrieves the result.
-  if (name === 'request.task-dry-run' && record.status === 'accepted') return 'accepted';
-  // Partial deletions also include error. Recognize partial success before the generic error rule.
-  if (PARTIAL_APP_ACTIONS.has(name) && record.partial === true) return 'partial';
-  if (typeof record.error === 'string' ? record.error.length > 0 : record.error !== undefined && record.error !== null && record.error !== false) return 'failed';
-  if (name.startsWith('history.') || name.startsWith('app.')) {
-    const verdict = judgeHistoryApp(name, record);
-    if (verdict) return verdict;
-  }
-  const saveVerdict = judgeSaves(name, record);
-  if (saveVerdict) return saveVerdict;
-  const failed = record.failed;
-  if (Array.isArray(failed) ? failed.length > 0 : failed !== null && typeof failed === 'object' && Object.keys(failed).length > 0) return 'failed';
-  if (name.startsWith('project-files.')) {
-    const verdict = judgeProjectFiles(name, record);
-    if (verdict) return verdict;
-  }
-  if (name.startsWith('boards.')) {
-    const verdict = judgeBoards(name, record);
-    if (verdict) return verdict;
-  }
-  if ('outcome' in record) {
-    const outcome = record.outcome;
-    // For reset redemption only reset means done. Failed resets are failures and unverified results remain unknown.
-    if (name === 'request.account-reset-credit') {
-      if (outcome === 'reset') return 'done';
-      return outcome === 'nothingToReset' || outcome === 'noCredit' || outcome === 'alreadyRedeemed' || outcome === 'unsupported' || outcome === 'busy' || outcome === 'unavailable' ? 'failed' : 'unknown';
-    }
-    // Treat nonstrings such as compound delegation results and unlisted values as unknown.
-    return typeof outcome === 'string' ? OUTCOME_COMMON[outcome] ?? 'unknown' : 'unknown';
-  }
-  return 'done';
+/** Actions whose pending card may raise a chat to full access. */
+const RAISE_ACTIONS: ReadonlySet<string> = new Set(['request.set-session-approval', 'request.set-new-chat-approval', 'request.set-approval-consent',
+  'request.quick-setup', 'request.settings-proposal', 'request.respond-approval', 'screen.chat-approval-full', 'app.records-restore']);
+/** Exempt reversible pairs and reads such as list-restore-leftovers from irreversible name matches. */
+const REVERSIBLE_PAIR: ReadonlySet<string> = new Set(['boards.board-delete-cards', 'boards.board-restore-cards', 'app.list-restore-leftovers', 'app.records-restore-inspect']);
+/** Strip model-supplied gate and origin fields. The main process derives origin, the channel and kind determine kind, and obsolete allowParent is ignored. */
+export const STRIPPED_ARGS: ReadonlySet<string> = new Set(['by', 'byDevice', 'byFrom', 'remote', 'actor', 'sentFrom', 'kind', 'appAction', 'tempVisible', 'noApprovalMode', 'noElicitation', 'allowParent', 'planStepToken', 'budgetSize', 'omitMissingFolders']);
+/** Check remote device status before approval to show how many devices will be revoked. */
+const REVOKE_ALL = 'app.remote-device-revoke-all';
+
+export const RESULT_BYTES = 4 * 1024;
+/** Room for the largest page of history.read-delegation and its wrapper. */
+const DELEGATION_RESULT_BYTES = 17 * 1024;
+
+function judgeTables() {
+  return { lean: resultFacts('', { ok: true }, false), outcomes: Object.entries(OUTCOME_COMMON).map(([name, value]) => ({ name, value })),
+    blocked: [...SCREEN_CODES], partial: [...PARTIAL_APP_ACTIONS], cardless: [...CARDLESS_ACTIONS], raises: [...RAISE_ACTIONS],
+    reversible: [...REVERSIBLE_PAIR], revoke: REVOKE_ALL, stripped: [...STRIPPED_ARGS], preview: SCREEN_PREVIEW_ARG, byteLimit: SCREEN_COMMAND_ARGS_MAX_BYTES,
+    dataLimit: SCREEN_COMMAND_DATA_MAX_BYTES, resultBytes: RESULT_BYTES, delegationBytes: DELEGATION_RESULT_BYTES };
 }
 
-const defaults = new WeakMap<readonly AppActionEntry[], AppActionEntry[]>();
-
-/** Rotate representative entries across channels, preferring descriptions. Build descriptions and argument schemas only for displayed results. */
-export function defaultActions(catalog: readonly AppActionEntry[]): AppActionEntry[] {
-  const cached = defaults.get(catalog);
-  if (cached) return cached;
-  const groups = CHANNEL_ORDER.map(channel => catalog.filter(entry => entry.channel === channel).sort((a, b) =>
-    Number(DESCRIBED_APP_ACTIONS.has(b.name)) - Number(DESCRIBED_APP_ACTIONS.has(a.name)) || (a.name < b.name ? -1 : 1)));
-  const picked: AppActionEntry[] = [];
-  for (let round = 0; groups.some(group => round < group.length); round++) {
-    for (const group of groups) if (round < group.length) picked.push(group[round]);
-  }
-  defaults.set(catalog, picked);
-  return picked;
+interface CheckIssue {
+  issue: '' | 'reserved' | 'required' | 'unknown' | 'type' | 'length' | 'value' | 'bytes' | 'schema';
+  field: string;
+  position: number;
 }
 
-export function searchFields(entry: AppActionEntry) {
+export interface ActionDecision extends CheckIssue {
+  titleKo: string;
+  titleEn: string;
+  standalone: '' | 'read' | 'single';
+  instruct: boolean;
+  digest: string;
+  targets: string[];
+  page: '' | 'longValue' | 'whole' | 'report' | 'list';
+  retry: boolean;
+  guide: boolean;
+  remote: boolean;
+  limit: number;
+  display: 'read' | 'view' | 'change';
+  effect: AppActionEffect;
+  grade: ScreenCommandAi | '';
+  unknownOrigin: boolean;
+  irreversible: boolean;
+  tidy: boolean;
+  undo: '' | 'setting' | 'same';
+  ask: boolean;
+  workspace: boolean;
+  full: boolean;
+  automatic: boolean;
+  probe: '' | 'always' | 'override' | 'consent' | 'card' | 'revert' | 'apply';
+  questions: string[];
+  relation: '' | 'parentOnlyThis' | 'owner' | 'children' | 'detach';
+  resolveParent: boolean;
+  parentBy: boolean;
+  here: boolean;
+  userRules: boolean;
+  creation: CreateCheck;
+  follow: ExtraKey[];
+  titleIssue: boolean;
+  roles: ReadonlyMap<string, string>;
+  details: string;
+  createLines: string;
+}
+
+const stringValue = (v: unknown) => typeof v === 'string' ? v : '';
+const boolValue = (v: unknown) => typeof v === 'boolean' ? String(v) : '';
+const numberValue = (v: unknown) => typeof v === 'number' ? String(v) : '';
+const arraySize = (v: unknown) => Array.isArray(v) ? v.length : 0;
+const objectValue = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+
+const scalar = (value: unknown) => typeof value === 'number' ? String(value) : value !== null && typeof value === 'object' ? '' : JSON.stringify(value) ?? '';
+
+function actionSchema(entry?: AppActionEntry, generated?: ReadonlySet<string>) {
+  const params = entry?.params;
   return {
-    name: entry.name, channel: entry.channel, desc: DESCRIBED_APP_ACTIONS.has(entry.name),
-    text: [describeAppAction(entry.name, 'ko'), describeAppAction(entry.name, 'en'), englishAppAction(entry.name), entry.doc].filter(Boolean).join(' ').toLowerCase(),
-    keys: Object.keys(entry.params.properties).map(key => key.toLowerCase()),
+    fields: Object.entries(params?.properties ?? {}).flatMap(([name, value]) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+      const spec = value as Record<string, unknown>;
+      return [{
+        name, scalar: stringValue(spec.type), types: (Array.isArray(spec.type) ? spec.type : [spec.type]).filter((v): v is string => typeof v === 'string'),
+        choices: Array.isArray(spec.enum) ? spec.enum.map(scalar) : [], enumerated: Array.isArray(spec.enum),
+        maximum: numberValue(spec.maximum), minimum: numberValue(spec.minimum), limit: numberValue(spec.maxLength),
+      }];
+    }),
+    required: params?.required ?? [],
+    variants: (params?.variants ?? []).map(({ when, required }) => ({
+      tests: Object.entries(when).map(([name, value]) => ({ name, value: scalar(value) })), required,
+    })),
+    generated: [...generated ?? []],
   };
+}
+const emptySchema = actionSchema();
+const slots = new WeakMap<AppActionEntry, number>();
+let nextSlot = 0;
+
+function checkInput(entry: AppActionEntry | undefined, args: Record<string, unknown>, generated: ReadonlySet<string>, standalone = false) {
+  const slot = entry ? standalone ? -2 : slots.get(entry) ?? nextSlot : -1;
+  const schema = slot === -2 || slot === nextSlot ? actionSchema(entry, generated) : emptySchema;
+  const values = entry ? Object.entries(args).flatMap(([name, value]) => value === undefined ? [] : [{
+    name, tag: entry.channel === 'screen' ? typeof value : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value,
+    raw: scalar(value), units: stringValue(value).length, integer: Number.isInteger(value), finite: typeof value !== 'number' || Number.isFinite(value),
+  }]) : [];
+  return { slot, schema, values };
+}
+
+function checked<T extends CheckIssue>(entry: AppActionEntry | undefined, input: ReturnType<typeof checkInput>, reply: T): T {
+  if (reply.issue === 'schema') throw new Error('App action schema slot mismatch');
+  if (entry && input.slot === nextSlot) slots.set(entry, nextSlot++);
+  // Native UTF-8 conversion cannot round-trip a lone UTF-16 surrogate in an unknown key.
+  if (reply.position >= 0) reply.field = input.values[reply.position].name;
+  return reply;
+}
+
+// The order of these fields is also the duplicate-key wire format.
+const INSTRUCTIONS = new Map<string, [string, string[]]>([
+  ['request.send', ['text', ['itemId', 'text']]], ['request.prepare-send', ['text', ['itemId', 'text']]],
+  ['request.queue-edit', ['text', ['itemId', 'text']]], ['request.repeat-turn', ['id', ['turnId']]],
+  ['request.queue-send', ['id', ['itemId']]], ['request.queue-resume', ['resume', []]],
+  ['request.branch-create', ['branch', ['atTurnId', 'input.text', 'input.send.text', 'input.send.extra']]],
+]);
+export const instructionAction = (name: string) => INSTRUCTIONS.has(name);
+const actionTitles = new WeakMap<AppActionEntry, { titleKo: string; titleEn: string }>();
+
+function admissionFacts(entry: AppActionEntry, args: Record<string, unknown>, base: AppActionEffect, slot: number,
+  self: string, origin: boolean, remote: boolean, ids: unknown[]) {
+  const { name, kind, channel } = entry;
+  const { sessionId } = args;
+  let bytes = 0;
+  if (channel === 'screen') {
+    const { sessionId: _target, ...values } = args;
+    bytes = Buffer.byteLength(JSON.stringify(values));
+  }
+  const instruction = INSTRUCTIONS.get(name);
+  const send = objectValue(args.input).send;
+  const knownTitle = actionTitles.has(entry);
+  return {
+    name, kind, channel, ai: stringValue(entry.ai), base, origin, slot,
+    ko: knownTitle ? '' : appActionSummary(entry, 'ko'), en: knownTitle ? '' : appActionSummary(entry, 'en'),
+    instruction: instruction?.[0] ?? '', send: !!send && typeof send === 'object' && !Array.isArray(send),
+    parts: instruction?.[1].map(path => stringValue(path.split('.').reduce<unknown>((value, key) => objectValue(value)[key], args))) ?? [],
+    targets: ids.map(id => typeof id === 'string' && id !== self), offset: Object.hasOwn(entry.params.properties, 'offset'),
+    bytes,
+    remote, approval: stringValue(args.approval), consent: args.consent === true, on: boolValue(args.on),
+    style: stringValue(objectValue(args.answers).workStyle), action: stringValue(args.action),
+    decision: stringValue(args.decision), raise: args.raiseToFull === true,
+    parent: args.parentSessionId !== undefined, ownParent: args.parentSessionId === self, thisParent: args.parentSessionId === 'this',
+    path: typeof args.projectPath === 'string', place: args.place !== undefined, folderless: args.noFolder === true,
+    otherSession: typeof sessionId === 'string' && sessionId !== self, projectRules: args.commonEngines === undefined,
+    commonCount: Array.isArray(args.commonEngines) ? args.commonEngines.length : -1,
+  };
+}
+
+// Only key names cross here. The original values are formatted after visibleArgs and live title lookup.
+function argumentKeys(args: Record<string, unknown>): string[] {
+  const names = new Set<string>();
+  function visit(value: unknown, depth: number): void {
+    if (depth > 6 || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < Math.min(50, value.length); i++) visit(value[i], depth + 1);
+    } else {
+      for (const [key, child] of Object.entries(value)) { names.add(key); visit(child, depth + 1); }
+    }
+  }
+  visit(args, -1);
+  return [...names];
+}
+
+export type CardDecision = Pick<ActionDecision, 'roles' | 'details' | 'createLines'>;
+type NativeCard = Omit<CardDecision, 'roles'> & { roles: string[] };
+
+export function judgeCard(name: string, args: Record<string, unknown>, cards: CardInput, create: ReturnType<typeof createInput>): CardDecision {
+  const keys = argumentKeys(args);
+  const reply = judgeApi().ajCard(name, cards, create, keys);
+  return { ...reply, roles: new Map(keys.map((key, index) => [key, reply.roles[index]])) };
+}
+
+export interface CardInput {
+  paths: Record<string, string>[];
+  captures: Record<string, string | boolean | number>[];
+  logins: Record<string, string>[];
+  approval: string;
+}
+
+// The state is local to one AppActionRunner. The global rule cache below is
+// used by catalog and plan callers only.
+export interface ActionState { readonly __run: unique symbol }
+export interface ActionOrigin {
+  chain: string; prefix: string; inherited: number; parent: string; here: string; there: string;
+  missing: boolean; temporary: boolean; own: boolean;
+}
+interface RunStart {
+  state: ActionState;
+  origin: ActionOrigin;
+  input: { explicit: boolean; engine: string; hasModel: boolean; parent: string; hasParent: boolean; fallback: string; owners: string[];
+    now: number; closed: boolean; turn: string; child: boolean; edit: boolean; hasId: boolean; ko: boolean; foreignOwner: boolean; missingSession: boolean };
+  access: { mode: string; automatic: boolean; consent: boolean; elevated: boolean; question: string; actions: string[];
+    proposals: { id: string; before: string; after: string }[]; picked: string[] };
+}
+export interface ActionEvent {
+  uses: string[]; login: string;
+  answer: string; closed: boolean; enabled: boolean; now: number; here: string;
+  shown: string; current: string; empty: boolean; denied: boolean; invalid: boolean; detail: boolean;
+  devices: string; door: string; unavailable: boolean; tag: string; folded: string; tags: { id: string; name: string; display: string }[];
+}
+export interface ActionJobs {
+  jobs: string[]; count: number; bound: number; trail: string[];
+  index?: number; step?: ExtraKey; code?: string; outcome?: AppActionOutcome; success?: boolean;
+  recorded?: ResultDecision['recorded']; list?: ResultDecision['list']; text?: string; hint?: string; guide?: boolean;
+}
+type NativeAdmission = Omit<ActionDecision, 'roles' | 'targets'> & {
+  roles: string[]; targets: number[]; engineChoice: number; run: number; jobs: string[]; count: number; bound: number; trail: string[];
+};
+export interface QueueDecision {
+  key: string; pending: number; held: number; waiting: number; count: number; place: number;
+  queued: number; turn: number; steer: number; wrap: boolean; queueHeld: boolean; stopped: boolean;
+}
+interface QueuePair { name: string; value: string }
+interface PlanRaw {
+  object: boolean; known: boolean; shell: boolean; name: string; channel: string; alone: boolean;
+  command: boolean; args: boolean; remote: boolean; project: boolean; common: number;
+}
+interface PlanSpec extends Pick<ActionDecision, 'effect' | 'instruct' | 'digest' | 'creation' | 'follow' | 'ask' | 'workspace' |
+  'full' | 'automatic' | 'probe' | 'questions' | 'irreversible' | 'guide'> {
+  name: string; target: boolean; path: boolean; action: string; tree: string; valid: boolean;
+  method: string; units: number; nul: boolean;
+}
+export interface PlanEvent {
+  answer: string; stopped: boolean; closed: boolean; enabled: boolean; automatic: boolean; now: number; present: boolean; origin: ActionOrigin;
+  path: string; registered: boolean; dir: boolean; head: string; fingerprint: string; approval: string;
+  tag: string; folded: string; tags: ActionEvent['tags']; human: boolean;
+}
+export interface PlanJobs {
+  run: number; id: string; jobs: string[]; indices: number[]; text: string; error: boolean;
+  count: number; bound: number; trail: string[]; added: number; skipped: number; irreversible: boolean;
+  previews: number[]; light: number[]; fingerprint: boolean; later: boolean; head: string;
+  recorded: ResultDecision['recorded']; code: string; outcome: AppActionOutcome; child: number; part: ExtraKey; compact: boolean;
+  reason: string; failed: number; overall: AppActionOutcome; read: boolean; guide: boolean; accepted: number;
+  left: string; dirty: boolean; completed: number[]; statuses: ('done' | 'failed' | 'skipped' | 'not-run')[]; outcomes: AppActionOutcome[]; small: number[];
+}
+interface RunApi {
+  aaQueue(state: ActionState, run: number, found: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): ActionJobs & QueueDecision;
+  aaNew(tables: ReturnType<typeof judgeTables>, initial: number, extend: number, window: number): ActionState;
+  aaStart(state: ActionState, input: RunStart['input'], origin: ActionOrigin, access: RunStart['access'],
+    ask: ReturnType<typeof admissionFacts>, flags: ReturnType<typeof actionFlags>, create: ReturnType<typeof createInput>,
+    cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): NativeAdmission;
+  aaResume(state: ActionState, run: number, access: RunStart['access'], closed: boolean, now: number): ActionJobs;
+  aaNext(state: ActionState, run: number, event: ActionEvent): ActionJobs;
+  aaReply(state: ActionState, run: number, reply: { answer: string; sent: boolean; created: boolean; delegationGone: boolean; masked: string },
+    result: ReturnType<typeof resultFacts>, page: ReturnType<typeof pageFacts>): ActionJobs;
+  aaAbandon(state: ActionState, run: number): boolean;
+  aaExtend(state: ActionState, chain: string, shown: number, accepted: boolean, closed: boolean): boolean;
+  aaLimit(state: ActionState, chain: string): number;
+  apOutline(size: number, combined: boolean, session: boolean, limit: number, bytes: number, maximum: number, raw: PlanRaw[]): { issue: string; checks: string[] };
+  apStart(state: ActionState, turn: string, spelling: string, specs: PlanSpec[]): PlanJobs;
+  apProjects(state: ActionState, run: number, paths: { ok: boolean; path: string; registered: boolean; problem: boolean }[]): PlanJobs;
+  apReady(state: ActionState, run: number, mode: string, automatic: boolean, closed: boolean, knownOrigin: boolean,
+    bases: { found: boolean; problem: boolean; preview: boolean; error: boolean; head: string; fingerprint: string; dirty: boolean }[]): PlanJobs;
+  apProbe(state: ActionState, run: number, access: RunStart['access']): PlanJobs;
+  apNext(state: ActionState, run: number, event: PlanEvent): PlanJobs;
+  apReply(state: ActionState, run: number, answer: string, sent: boolean, created: boolean, result: ReturnType<typeof resultFacts>): PlanJobs;
+  apQueue(state: ActionState, run: number, found: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): PlanJobs & QueueDecision;
+  apStop(state: ActionState, approval: string): string;
+  apAbandon(state: ActionState, run: number): boolean;
+  apFinish(state: ActionState, run: number, text: string, error: boolean, closed: boolean[], keep: number): string[];
+}
+export const runApi = () => agentTools() as unknown as RunApi;
+export const newActionState = (initial: number, extend: number, window: number) => runApi().aaNew(judgeTables(), initial, extend, window);
+
+export function actionReply(state: ActionState, run: number, name: string, result: unknown, screen: boolean, reply: Parameters<RunApi['aaReply']>[2]) {
+  const data = objectValue(result);
+  return runApi().aaReply(state, run, reply, resultFacts(name, data, screen), pageFacts(data));
+}
+
+export function planReply(state: ActionState, run: number, name: string, answer: string, sent: boolean, result: unknown) {
+  const data = objectValue(result);
+  return runApi().apReply(state, run, answer, sent, typeof data.sessionId === 'string', resultFacts(name, data, false));
+}
+
+export function judgeAdmission(entry: AppActionEntry, args: Record<string, unknown>, self: string, origin: boolean,
+  remote: boolean, plan: boolean, generated: ReadonlySet<string>, create: ReturnType<typeof createInput>, cards: CardInput, single?: RunStart) {
+  const policy = actionPolicy(entry.name, defaultAppActionBase(entry), args);
+  const validate = entry.channel === 'screen' || plan ? entry : undefined;
+  const input = checkInput(validate, args, generated, !!single);
+  const ids = [args.sessionId, ...(Array.isArray(args.sessionIds) ? args.sessionIds : [])];
+  const facts = admissionFacts(entry, args, policy.effect, input.slot, self, origin, remote, ids);
+  const keys = argumentKeys(args);
+  const raw = checked(single ? undefined : validate, input, single
+    ? runApi().aaStart(single.state, single.input, single.origin, single.access, facts, actionFlags(args), create, cards, keys, input.schema, input.values)
+    : judgeApi().ajAdmit(rules(), facts, actionFlags(args), create, cards, keys, input.schema, input.values));
+  const titles = actionTitles.get(entry) ?? { titleKo: raw.titleKo, titleEn: raw.titleEn };
+  actionTitles.set(entry, titles);
+
+  const decision: ActionDecision = { ...raw, ...titles, targets: raw.targets.map(index => ids[index] as string), roles: new Map(keys.map((key, index) => [key, raw.roles[index]])) };
+  return { decision, closed: policy.closed, engineChoice: raw.engineChoice, run: raw.run, first: { jobs: raw.jobs, count: raw.count, bound: raw.bound, trail: raw.trail } };
+}
+
+export function judgeFilledParams(entry: AppActionEntry, args: Record<string, unknown>, generated: ReadonlySet<string>): CheckIssue {
+  const input = checkInput(entry, args, generated);
+  return checked(entry, input, judgeApi().ajParams(rules(), input.slot, input.schema, input.values));
+}
+
+interface JudgeState { readonly __judge: unique symbol }
+interface JudgeApi {
+  ajAdmit(state: JudgeState, ask: ReturnType<typeof admissionFacts>, flags: ReturnType<typeof actionFlags>, create: ReturnType<typeof createInput>,
+    cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): NativeAdmission;
+  ajCard(name: string, cards: CardInput, create: ReturnType<typeof createInput>, keys: string[]): NativeCard;
+  ajParams(state: JudgeState, slot: number, schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): CheckIssue;
+  ajRulesNew(tables: ReturnType<typeof judgeTables>): JudgeState;
+  aaInvalid(state: JudgeState, multiple: boolean, known: boolean, shell: boolean, raw: string, lower: string, names: { name: string; value: string }[], max: number):
+    { issue: 'usePlan' | 'shellAction' | 'argsObjectSingle' | 'unknown'; near: string[] };
+}
+const judgeApi = () => agentTools() as unknown as JudgeApi;
+let judgeState: JudgeState | undefined;
+const rules = () => judgeState ??= judgeApi().ajRulesNew(judgeTables());
+
+// Preserve absent vs null, explicit false and empty arrays. Pass counts without copying files or large page bodies.
+function resultFacts(name: string, r: Record<string, unknown>, screen: boolean) {
+  const video = objectValue(r.record);
+  return {
+    dataBytes: screen && r.data !== undefined ? Buffer.byteLength(JSON.stringify(r.data) ?? '') : 0,
+    ok: boolValue(r.ok), code: stringValue(r.code), status: stringValue(r.status), partial: r.partial === true,
+    error: r.error === null ? 'null' : boolValue(r.error) || typeof r.error, errorSize: stringValue(r.error).length,
+    failed: arraySize(r.failed), failedKeys: Object.keys(objectValue(r.failed)).length,
+    outcome: stringValue(r.outcome), reported: 'outcome' in r, trash: 'trash' in r, trashed: boolValue(r.trashed),
+    conflict: r.conflict != null, save: stringValue(objectValue(r.save).kind), consent: arraySize(r.consent),
+    actions: Array.isArray(r.results) && name.startsWith('common-rules.') ? r.results.map(item => stringValue(item?.action)) : [],
+    items: Array.isArray(r.items) && name === 'request.settings-apply-from'
+      ? r.items.map(item => ({ name: stringValue(item?.status), value: stringValue(item?.reason) })) : [],
+    enabled: r.enabled === true, registered: boolValue(r.registered), video: video.enabled === true, videoRegistered: boolValue(video.registered),
+    supported: boolValue(r.supported), current: boolValue(r.isDefault), failures: numberValue(r.failedCount),
+    removed: numberValue(r.removed), imported: numberValue(r.imported),
+    conflicts: arraySize(r.conflicts), conflictCount: numberValue(r.conflictCount), applied: arraySize(r.applied), appliedCount: numberValue(r.appliedCount),
+    skipped: arraySize(r.skipped), skippedCount: numberValue(r.skippedCount), added: arraySize(r.added), addedCount: numberValue(r.addedCount),
+  };
+}
+
+function pageFacts(r: Record<string, unknown>) {
+  const end = r.nextOffset ?? r.total;
+  const safe = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
+  const valid = safe(r.offset) && safe(end);
+  return {
+    keys: valid ? Object.keys(r) : [], items: Array.isArray(r.items) ? r.items.length : -1,
+    sessions: Array.isArray(r.sessions) ? r.sessions.length : -1, start: safe(r.offset) ? r.offset : 0, end: safe(end) ? end : 0,
+    valid, next: Object.hasOwn(r, 'nextOffset'), numeric: safe(r.nextOffset),
+  };
+}
+
+export interface ResultDecision {
+  outcome: AppActionOutcome;
+  list: '' | 'items' | 'sessions';
+  oversized: boolean;
+  success: boolean;
+  recorded: 'done' | 'unknown' | 'failed';
+}
+
+let candidates: readonly AppActionEntry[] | undefined;
+export function nearActionNames(catalog: readonly AppActionEntry[], raw: string, max = 3): string[] {
+  return invalidAction(catalog, raw, false, false, false, max).near;
+}
+
+export function invalidAction(catalog: readonly AppActionEntry[], raw: string, multiple: boolean, known: boolean, shell: boolean, max = 3) {
+  const names = candidates === catalog ? [] : catalog.map(({ name }) => ({ name, value: name.toLowerCase() }));
+  const result = judgeApi().aaInvalid(rules(), multiple, known, shell, raw, raw.toLowerCase(), names, catalog.length ? max : 0);
+  if (catalog.length) candidates = catalog;
+  return result;
+}
+
+// The same catalog promise backs run and find. Resolve guide bodies directly from ENGINE_TEXT.
+const CHANNEL_RANK: Record<AppActionChannel, number> = { request: 0, changes: 1, bridge: 2, 'project-files': 3, 'common-memory': 4, memory: 5, 'common-rules': 6, 'project-rules': 7, notes: 10, boards: 11, history: 12, app: 13, screen: 14 };
+const GUIDE_TOPICS = {
+  'guide.memory': 'memory', 'guide.questions': 'question', 'guide.new-work': 'newWork', 'guide.app-actions': 'appActions',
+  'guide.sub-conversations': 'subSessions', 'guide.server-lifetime': 'processLifetime', 'guide.delegation': 'delegationGuide',
+  'guide.run-app-action': 'runAppActionGuide', 'guide.browser': 'browserGuide',
+} as const;
+type Guide = typeof GUIDE_TOPICS[keyof typeof GUIDE_TOPICS] | 'worktreeMergeGuide' | 'taskScriptGuide';
+interface Finder { readonly __appFind: unique symbol }
+interface FindAsk { topic: string; lower: string; scoped: boolean; channel: string; offset: number; language: string }
+interface FindName { name: string; channel: string; desc: boolean }
+interface FindRow { id: number; ko: string; en: string; ai: string; effect: string; params: string; hidden: string[]; extraKo: string; extraEn: string }
+interface FindField { lower: string; text: string; keys: string }
+interface FindPair { name: string; value: string }
+interface FindReply { need: number; ids: number[]; labels: boolean; text: string; guide: Guide | ''; reuse: boolean }
+interface FindNative {
+  appFindNew(channels: { name: string; rank: number }[], topics: FindPair[], ko: string, en: string): Finder;
+  appFind(state: Finder, ask: FindAsk, loaded: boolean, names: FindName[], rows: FindRow[], fields: FindField[], labels: FindPair[]): FindReply;
+}
+
+let finder: Finder | undefined;
+let catalogData: readonly AppActionEntry[] | undefined;
+// Pruv marks only exact names, guide keys and initial default pages. Never retain free-form queries.
+const direct = new Map<string, Pick<FindReply, 'text' | 'guide'>>();
+
+function findText({ text, guide }: Pick<FindReply, 'text' | 'guide'>, language: EngineLanguage): string {
+  if (!guide) return text;
+  const body = engineText(ENGINE_TEXT.appRules, language)[guide]();
+  return text.slice(0, -1) + ',"guide":' + JSON.stringify(body) + '}';
+}
+
+function findField(entry: AppActionEntry): FindField {
+  return {
+    lower: entry.name.toLowerCase(),
+    text: [describeAppAction(entry.name, 'ko'), describeAppAction(entry.name, 'en'), englishAppAction(entry.name), entry.doc].filter(Boolean).join(' ').toLowerCase(),
+    keys: Object.keys(entry.params.properties).map(key => key.toLowerCase()).join('\0'),
+  };
+}
+
+/** Cold calls supply only the data requested by Pruv. A warm lookup takes one synchronous call. */
+export async function findAppAction(query: string, channel: unknown, offset: unknown, language: EngineLanguage,
+  hidden: Readonly<Record<string, ReadonlySet<string>>>, create: string, extra: (language: EngineLanguage) => Record<string, unknown>): Promise<string | undefined> {
+  // Clip in UTF-16 before replacing malformed input, then use JS case folding (including contextual sigma).
+  const topic = query.trim().replace(/[\0\uD800-\uDFFF]/gu, '\uFFFD');
+  const ask = { topic, lower: topic.toLowerCase(), language, scoped: channel !== undefined,
+    channel: typeof channel === 'string' ? channel.replace(/[\0\uD800-\uDFFF]/gu, '\uFFFD') : '',
+    offset: typeof offset === 'number' && Number.isSafeInteger(offset) ? offset : 0 };
+  const key = ask.offset === 0 ? JSON.stringify([language, ask.scoped, ask.channel, topic]) : '';
+  const cached = key && direct.get(key);
+  if (cached) return findText(cached, language);
+  const api = agentTools() as unknown as FindNative;
+  const state = finder ??= api.appFindNew(APP_ACTION_CHANNELS.map(name => ({ name, rank: CHANNEL_RANK[name] })),
+    Object.entries(GUIDE_TOPICS).map(([name, value]) => ({ name, value })),
+    appActionText.in('ko', 'appActions.tools.paneSetRequest'), appActionText.in('en', 'appActions.tools.paneSetRequest'));
+  // Include names on the first catalog call. Let Pruv handle possible refusals and guides before any I/O.
+  let reply = !catalogData && (!ask.scoped || Object.hasOwn(CHANNEL_RANK, ask.channel)) && !Object.hasOwn(GUIDE_TOPICS, topic)
+    ? undefined : api.appFind(state, ask, false, [], [], [], []);
+  if (!reply || reply.need === 1) {
+    const catalog = await loadAppActionCatalog();
+    // Concurrent first calls share the load. Supply all requested data synchronously after it resolves.
+    const names = catalogData ? [] : catalog.map(({ name, channel }) => ({ name, channel, desc: DESCRIBED_APP_ACTIONS.has(name) }));
+    reply = api.appFind(state, ask, true, names, [], [], []);
+    catalogData = catalog;
+  }
+  if (reply.need === 2 || reply.need === 3) {
+    const catalog = catalogData!;
+    const rows = reply.ids.map(id => {
+      const entry = catalog[id];
+      return { id, ko: appActionSummary(entry, 'ko'), en: appActionSummary(entry, 'en'), ai: typeof entry.ai === 'string' ? entry.ai : '',
+        effect: appActionEffect(entry.name, {}, defaultAppActionBase(entry)).effect,
+        params: JSON.stringify(entry.params), hidden: Array.from(hidden[entry.name] ?? []),
+        extraKo: entry.name === create ? JSON.stringify(extra('ko')) : '', extraEn: entry.name === create ? JSON.stringify(extra('en')) : '' };
+    });
+    reply = api.appFind(state, ask, false, [], rows, reply.need === 3 ? catalog.map(findField) : [],
+      reply.labels ? Object.entries(APP_ACTION_ARGS_ENGLISH).map(([name, value]) => ({ name, value })) : []);
+  }
+  if (reply.need === 4) return undefined;
+  if (reply.need !== 0) throw new Error('No action entry fits the reply.');
+  if (key && reply.reuse) direct.set(key, { text: reply.text, guide: reply.guide });
+  return findText(reply, language);
 }

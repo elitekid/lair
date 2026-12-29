@@ -1,0 +1,185 @@
+// Static overrides are expanded once for both base effects, including catalog searches.
+pub struct AjClosed { names: Vec<String> }
+pub struct AjFlags { mode: bool, seen: String, dry: bool, refresh: bool }
+
+fn aj_column(inout out: [u8], names: Vec<String>, read: str, change: str, index: i64) -> () ! alloc {
+  for i in 0..len(names) {
+    let comma: bool = len(out) > 1;
+    af_key(inout out,vec_get::<String>(names,i),comma);
+    mi_put(inout out,"{\"read\":");
+    mi_quote(inout out,read);
+    mi_put(inout out,",\"change\":");
+    mi_quote(inout out,change);
+    mi_put(inout out,",\"closed\":");
+    let number: String = string_push_int(string_new(),index);
+    mi_put(inout out,number);
+    mi_byte(inout out,125);
+  }
+}
+
+pub fn aj_effects(reads: Vec<String>, low: Vec<String>, closed: Vec<AjClosed>) -> String ! alloc {
+  let mut out: [u8] = mi_bytes("{");
+  aj_column(inout out,low,"read","low",-1);
+  aj_column(inout out,reads,"read","read",-1);
+  // Later JSON keys win. The first closed rule has highest precedence.
+  for i in 0..len(closed) {
+    let index: i64 = len(closed)-1-i;
+    let rule: ref AjClosed = vec_get::<AjClosed>(closed,index);
+    aj_column(inout out,rule.names,"closed","closed",index);
+  }
+  mi_byte(inout out,125);
+  return lossy(out);
+}
+
+pub fn aj_effect(name: str, base: str, flags: AjFlags) -> String ! alloc {
+  if base == "closed" { return string_from(base); }
+  if name == "app.browser-storage-mode" && flags.mode { return string_from("change"); }
+  if name == "changes.read-github" && (flags.seen == "true" || flags.seen == "\"true\"" || flags.seen == "1") { return string_from("change"); }
+  if (name == "request.relocate-project" || name == "request.rename-project") && flags.dry { return string_from("read"); }
+  if name == "request.skills-list" && flags.refresh { return string_from("change"); }
+  return string_from(base);
+}
+
+fn aj_grade(channel: str, ai: str) -> String ! alloc {
+  if channel != "screen" { return string_new(); }
+  if ai == "view" || ai == "setting" || ai == "read" || ai == "change" { return string_from(ai); }
+  return string_from("closed");
+}
+
+pub struct AjTables {
+  lean: AjResult, outcomes: Vec<McpPair>, blocked: Vec<String>, partial: Vec<String>, cardless: Vec<String>,
+  raises: Vec<String>, reversible: Vec<String>, revoke: String, stripped: Vec<String>,
+  preview: String, byte_limit: i64, data_limit: i64, result_bytes: i64, delegation_bytes: i64
+}
+pub struct AjRules {
+  tables: AjTables, schemas: Vec<AjSchema>, names: Vec<McpPair>
+}
+
+pub fn aj_rules_new(take tables: AjTables) -> AjRules ! alloc {
+  return AjRules { tables: move tables, schemas: vec_new::<AjSchema>(), names: vec_new::<McpPair>() };
+}
+
+// Do not serialize arbitrary nested results or cross the bridge for individual rows.
+pub struct AjResult {
+  ok: String, code: String, status: String, data_bytes: i64, partial: bool, error: String, error_size: i64, failed: i64, failed_keys: i64,
+  outcome: String, reported: bool, trash: bool, trashed: String, conflict: bool, save: String,
+  consent: i64, actions: Vec<String>, items: Vec<McpPair>,
+  enabled: bool, registered: String, video: bool, video_registered: String,
+  supported: String, current: String, failures: String, removed: String, imported: String,
+  conflicts: i64, conflict_count: String, applied: i64, applied_count: String,
+  skipped: i64, skipped_count: String, added: i64, added_count: String
+}
+
+fn aj_positive(number: str, count: i64) -> bool {
+  if len(number) == 0 { return count > 0; }
+  if number == "Infinity" { return true; }
+  let Some(value) = mi_float(number) else { return false; };
+  return value > 0.0;
+}
+
+// The original early exit is count <= 0, which is false for NaN.
+fn aj_nonzero(number: str, count: i64) -> bool {
+  return number == "NaN" || aj_positive(number,count);
+}
+
+fn aj_verdict(t: AjTables, name: str, r: AjResult) -> String ! alloc {
+  if mi_starts(str_bytes(name),0,"screen.") {
+    if r.ok == "false" {
+      if r.code == "unconfirmed" { return string_from("unknown"); }
+      if mi_list_has(t.blocked,r.code) { return string_from("blocked"); }
+      return string_from("failed");
+    }
+    if r.status == "started" { return string_from("accepted"); }
+    return string_from("done");
+  }
+  if r.ok == "false" { return string_from("failed"); }
+  if name == "request.settings-apply-from" && len(r.items) > 0 {
+    let mut rejected: bool = true;
+    for i in 0..len(r.items) {
+      let item: ref McpPair = vec_get::<McpPair>(r.items,i);
+      if item.value == "unconfirmed" { return string_from("unknown"); }
+      if item.name != "rejected" { rejected = false; }
+    }
+    if rejected { return string_from("failed"); }
+  }
+  if name == "request.task-dry-run" && r.status == "accepted" { return string_from("accepted"); }
+  if r.partial && mi_list_has(t.partial,name) { return string_from("partial"); }
+  if r.error != "undefined" && r.error != "false" && r.error != "null" && (r.error != "string" || r.error_size > 0) { return string_from("failed"); }
+  if name == "history.remove-unused-files" && aj_nonzero(r.failures,r.failed) {
+    if aj_positive(r.removed,0) { return string_from("partial"); }
+    return string_from("failed");
+  }
+  if name == "app.capture-shortcut-set" && ((r.enabled && r.registered == "false") || (r.video && r.video_registered == "false")) { return string_from("partial"); }
+  if name == "app.set-close-behavior" && r.supported == "false" { return string_from("failed"); }
+  if name == "app.link-handler-set" && r.current == "false" { return string_from("failed"); }
+  if name == "app.records-import" && aj_nonzero(r.failures,0) {
+    if aj_positive(r.imported,0) { return string_from("partial"); }
+    return string_from("failed");
+  }
+  if (name == "project-rules.write" || name == "memory.write") && r.save == "conflict" { return string_from("conflict"); }
+  if name == "memory.forget" && r.conflict { return string_from("conflict"); }
+  if name == "common-rules.save" || name == "common-rules.resolve" {
+    if r.consent > 0 { return string_from("blocked"); }
+    if mi_list_has(r.actions,"skipped") || mi_list_has(r.actions,"drift") { return string_from("partial"); }
+  }
+  if r.failed > 0 || r.failed_keys > 0 { return string_from("failed"); }
+  if name == "project-files.trash" {
+    if r.trashed == "false" { return string_from("blocked"); }
+    if r.trashed != "true" && r.trash { return string_from("unknown"); }
+  }
+  if name == "boards.board-move" && aj_nonzero(r.conflict_count,r.conflicts) {
+    if aj_positive(r.applied_count,r.applied) { return string_from("partial"); }
+    return string_from("conflict");
+  }
+  if name == "boards.board-attach" && aj_nonzero(r.skipped_count,r.skipped) {
+    if aj_positive(r.added_count,r.added) { return string_from("partial"); }
+    return string_from("failed");
+  }
+  if !r.reported { return string_from("done"); }
+  if name == "request.account-reset-credit" {
+    if r.outcome == "reset" { return string_from("done"); }
+    if r.outcome == "nothingToReset" || r.outcome == "noCredit" || r.outcome == "alreadyRedeemed"
+      || r.outcome == "unsupported" || r.outcome == "busy" || r.outcome == "unavailable" { return string_from("failed"); }
+    return string_from("unknown");
+  }
+  for i in 0..len(t.outcomes) {
+    let row: ref McpPair = vec_get::<McpPair>(t.outcomes,i);
+    if string_eq(row.name,r.outcome) { return string_from(row.value); }
+  }
+  return string_from("unknown");
+}
+
+// Select a fixed list before the first redaction callback. Reject extra keys and non-final
+// nextOffset fields because the fast path rebuilds the tail in enumeration order.
+pub struct AjPage {
+  keys: Vec<String>, items: i64, sessions: i64, start: i64, end: i64, valid: bool, next: bool, numeric: bool
+}
+
+fn aj_list(page: AjPage) -> String ! alloc {
+  if !page.valid || page.start < -9007199254740991 || page.start > 9007199254740991 { return string_new(); }
+  let mut key: String = string_from("items");
+  let mut size: i64 = page.items;
+  if size < 0 { key = string_from("sessions"); size = page.sessions; }
+  if size <= 0 || size > MAX_LEN || page.end != page.start+size { return string_new(); }
+  if page.next && !page.numeric { return string_new(); }
+  for i in 0..len(page.keys) {
+    let item: ref str = vec_get::<String>(page.keys,i);
+    if item == "nextOffset" {
+      if i+1 != len(page.keys) { return string_new(); }
+    } else if !string_eq(item,key) && item != "query" && item != "truncated" && item != "tookMs"
+      && item != "skipped" && item != "offset" && item != "total" { return string_new(); }
+  }
+  return move key;
+}
+
+pub struct AjVerdict { outcome: String, list: String, oversized: bool, success: bool, recorded: String }
+
+fn aj_decide(t: AjTables, name: str, r: AjResult, take list: String) -> AjVerdict ! alloc {
+  let outcome: String = aj_verdict(t,name,r);
+  let success: bool = outcome == "done" || outcome == "accepted";
+  let mut recorded: String = string_from("failed");
+  if success { recorded = string_from("done"); }
+  else if outcome == "unknown" || outcome == "partial" { recorded = string_from("unknown"); }
+  return AjVerdict { outcome: move outcome, list: move list, oversized: r.data_bytes > t.data_limit,
+    success: success, recorded: move recorded };
+}

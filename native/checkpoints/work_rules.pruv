@@ -1,4 +1,4 @@
-// Rule import candidates (migrate/work-rules.ts and rule-targets.ts): what a scan row can bring over and the
+// Rule import candidates (migrate/work-rules.ts): what a scan row can bring over and the
 // text each target would get. TS supplies the check results, the shared rule view and the location table, and
 // answers the allowed and sensitive judgments for a batch of paths, the same way as the rule collector.
 

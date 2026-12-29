@@ -1,0 +1,834 @@
+// Search kernel. Only the matched field contributes, even on repeated occurrences.
+fn segment(s: str, w: str) -> bool
+ requires len(s) <= 4096 && len(w) <= 1024
+{
+ let mut first: usize = 0;
+ for i in 0..len(s)
+  invariant first <= usize(i)
+ {
+  if s[i] == 45 || s[i] == 46 {
+   if usize(i) - first == usize(len(w)) && is_char_boundary(s, i64(first)) && is_char_boundary(s, i) {
+    if subview(s, first, usize(i)) == w { return true; }
+   }
+   first = usize(i) + 1;
+  }
+ }
+ if first <= usize(len(s)) && usize(len(s)) - first == usize(len(w)) && is_char_boundary(s, i64(first)) {
+  return subview(s, first, usize(len(s))) == w;
+ }
+ return false;
+}
+
+fn weigh(name: str, doc: str, keys: str, w: str) -> u32
+ requires len(name) <= 4096 && len(w) <= 1024
+ ensures result <= 8
+{
+ let mut score: u32 = 0;
+ if name.contains(w) {
+  if segment(name, w) { score = 5; } else { score = 3; }
+ }
+ if doc.contains(w) { score = score + 2; }
+ if keys.contains(w) { score = score + 1; }
+ return score;
+}
+
+fn score_term(whole: u32, parts: u32, hits: u32) -> u32
+ requires whole <= 8 && parts <= 1600 && hits <= 200
+ ensures result <= 2200
+{
+ if parts > whole { return parts + 3 * hits; }
+ if whole == 0 { return 0; }
+ return whole + 3;
+}
+fn emit_item(inout out: String, item: str, comma: bool) -> () ! alloc
+ requires len(out) <= 8192 && len(item) <= 8192
+{
+ if comma { out = string_push_str(move out, ","); }
+ out = string_push_str(move out, item);
+}
+fn finish(inout out: String, count: i64, next: i64, extras: str, total: i64) -> () ! alloc
+ requires len(out) <= 8192 && len(extras) <= 8192 && count >= 0 && next >= 0 && total >= 0
+{
+ out = string_push_str(move out, "],\"matched\":");
+ out = string_push_int(move out, count);
+ if next < count {
+  out = string_push_str(move out, ",\"truncated\":true,\"nextOffset\":");
+  out = string_push_int(move out, next);
+ }
+ out = string_push_str(move out, extras);
+ out = string_push_str(move out, ",\"total\":");
+ out = string_push_int(move out, total);
+ out = string_push_str(move out, "}");
+}
+
+const AF_LIMIT: i64 = 20;
+const AF_BYTES: i64 = 8192;
+const AF_RESERVE: i64 = 120;
+
+pub struct AfName { name: String, channel: String, desc: bool }
+pub struct AfField { lower: String, text: String, keys: String }
+pub struct AfPosting { ids: Vec<i64> }
+pub struct AfScore { whole: u32, parts: u32, hits: u32, points: i64 }
+
+// Consecutive UTF-8 characters, including the last pair.
+fn af_pairs(text: str, inout grams: HashMap<String,i64>, inout lists: Vec<AfPosting>, id: i64) -> () ! alloc {
+  let mut prev: i64 = -1;
+  let mut start: i64 = 0;
+  for end in 1..len(text)+1 invariant -1 <= prev && prev <= start && 0 <= start && start < end {
+    if !is_char_boundary(text,end) { continue; }
+    let first: i64 = prev;
+    prev = start;
+    start = end;
+    if first < 0 || !is_char_boundary(text,first) { continue; }
+    let key: ref str = subview(text,first,end);
+    let mut slot: i64 = len(lists);
+    if let Some(n) = map_get::<String,i64>(grams,key) { slot = n; }
+    else {
+      if len(lists) >= MAX_LEN { return; }
+      mi_note(inout grams,key,slot);
+      lists = vec_push::<AfPosting>(move lists,AfPosting { ids: vec_new::<i64>() });
+    }
+    match vec_at_mut::<AfPosting>(inout lists,slot) {
+      Some(list) => {
+        let n: i64 = len(list.ids);
+        if n == 0 || vec_get::<i64>(list.ids,n-1) != id { mi_int(inout list.ids,id); }
+      }
+      None => {}
+    }
+  }
+}
+
+// -1 scans every row for a single character, -2 means no row can match.
+fn af_candidates(s: AppFind, word: str) -> i64 {
+  let mut prev: i64 = -1;
+  let mut start: i64 = 0;
+  let mut best: i64 = -1;
+  let mut count: i64 = len(s.fields)+1;
+  for end in 1..len(word)+1 invariant -1 <= prev && prev <= start && 0 <= start && start < end {
+    if !is_char_boundary(word,end) { continue; }
+    let first: i64 = prev;
+    prev = start;
+    start = end;
+    if first < 0 || !is_char_boundary(word,first) { continue; }
+    let key: ref str = subview(word,first,end);
+    let Some(n) = map_get::<String,i64>(s.grams,key) else { return -2; };
+    if n < 0 || n >= len(s.lists) { return -2; }
+    let list: ref AfPosting = vec_get::<AfPosting>(s.lists,n);
+    if len(list.ids) < count { best = n; count = len(list.ids); }
+  }
+  return best;
+}
+
+fn af_weigh_one(fields: Vec<AfField>, inout scores: Vec<AfScore>, id: i64, word: str, part: bool) -> () {
+  if id < 0 || id >= len(fields) || len(word) > 1024 { return; }
+  let row: ref AfField = vec_get::<AfField>(fields,id);
+  if len(row.lower) > 4096 { return; }
+  let points: u32 = weigh(row.lower,row.text,row.keys,word);
+  if points == 0 { return; }
+  match vec_at_mut::<AfScore>(inout scores,id) {
+    Some(term) => {
+      if !part { term.whole = points; }
+      else if term.parts <= 1592 && term.hits < 200 {
+        term.parts = term.parts+points;
+        term.hits = term.hits+1;
+      }
+    }
+    None => {}
+  }
+}
+
+fn af_weigh(s: AppFind, inout scores: Vec<AfScore>, word: str, part: bool) -> () {
+  let slot: i64 = af_candidates(s,word);
+  if slot == -1 {
+    for i in 0..len(s.fields) { af_weigh_one(s.fields,inout scores,i,word,part); }
+  } else if 0 <= slot && slot < len(s.lists) {
+    let list: ref AfPosting = vec_get::<AfPosting>(s.lists,slot);
+    for i in 0..len(list.ids) { af_weigh_one(s.fields,inout scores,vec_get::<i64>(list.ids,i),word,part); }
+  }
+}
+
+fn af_words(text: str, parts: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let b: ref [u8] = str_bytes(text);
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= len(b) {
+    if i < start { continue; }
+    let c: i64 = b[i];
+    let mut width: i64 = 1;
+    if parts {
+      if c != 45 { continue; }
+    } else {
+      width = js_space(b,i);
+      if width == 0 {
+        if c == 44 || c == 46 || c == 59 || c == 58 || c == 47 || c == 39 || c == 34 || c == 40 || c == 41 { width = 1; }
+        else if i+1 < len(b) && c == 194 && b[i+1] == 183 { width = 2; }
+        else { continue; }
+      }
+    }
+    if start < i { mi_push(inout out,lossy(subview(b,start,i))); }
+    start = i+width;
+  }
+  if start < len(b) { mi_push(inout out,lossy(subview(b,start,len(b)))); }
+  return move out;
+}
+
+fn af_sum(inout scores: Vec<AfScore>) -> () {
+  let n: i64 = len(scores);
+  for i in 0..n {
+    match vec_at_mut::<AfScore>(inout scores,i) {
+      Some(t) => {
+        if t.whole <= 8 && t.parts <= 1600 && t.hits <= 200 && t.points <= 9223372036854775807-2200 {
+          t.points = t.points+i64(score_term(t.whole,t.parts,t.hits));
+        }
+        t.whole = 0;
+        t.parts = 0;
+        t.hits = 0;
+      }
+      None => {}
+    }
+  }
+}
+
+fn af_rank(s: AppFind, words: Vec<String>) -> Vec<i64> ! alloc {
+  let mut scores: Vec<AfScore> = vec_new::<AfScore>();
+  for i in 0..len(s.names) invariant len(scores) == i {
+    scores = vec_push::<AfScore>(move scores,AfScore { whole: 0, parts: 0, hits: 0, points: 0 });
+  }
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(words) { mi_mark(inout seen,vec_get::<String>(words,i)); }
+  for i in 0..len(words) {
+    let word: ref str = vec_get::<String>(words,i);
+    af_weigh(s,inout scores,word,false);
+    if word.contains("-") {
+      let parts: Vec<String> = af_words(word,true);
+      // Count repeated parts within a token. Only earlier tokens suppress a part.
+      for j in 0..len(parts) {
+        let part: ref str = vec_get::<String>(parts,j);
+        if !map_contains::<String,bool>(seen,part) { af_weigh(s,inout scores,part,true); }
+      }
+      for j in 0..len(parts) { mi_mark(inout seen,vec_get::<String>(parts,j)); }
+    }
+    af_sum(inout scores);
+  }
+  let mut order: Vec<i64> = vec_new::<i64>();
+  let mut points: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(scores) {
+    if i >= len(s.names) { break; }
+    let t: ref AfScore = vec_get::<AfScore>(scores,i);
+    let row: ref AfName = vec_get::<AfName>(s.names,i);
+    if t.points > 0 { mi_int(inout order,i); }
+    let mut total: i64 = t.points;
+    if row.desc && total < 9223372036854775807 { total = total+1; }
+    mi_int(inout points,total);
+  }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 {
+    if a < 0 || b < 0 || a >= len(points) || b >= len(points) || a >= len(s.names) || b >= len(s.names) { return 0; }
+    let x: i64 = vec_get::<i64>(points,a);
+    let y: i64 = vec_get::<i64>(points,b);
+    if x != y { return if x > y { -1 } else { 1 }; }
+    let left: ref AfName = vec_get::<AfName>(s.names,a);
+    let right: ref AfName = vec_get::<AfName>(s.names,b);
+    return str_cmp(left.name,right.name);
+  });
+  return move order;
+}
+
+pub struct AfChannel { name: String, rank: i64 }
+pub struct AfAsk { topic: String, lower: String, scoped: bool, channel: String, offset: i64, language: String }
+pub struct AfRow {
+  id: i64, ko: String, en: String, ai: String, effect: String, params: String,
+  hidden: Vec<String>, extra_ko: String, extra_en: String
+}
+pub struct AfCache { listed: String, short: String, first: String }
+pub struct AppFind {
+  channels: Vec<AfChannel>, topics: Vec<McpPair>, pane_ko: String, pane_en: String,
+  ready: bool, names: Vec<AfName>, by_name: HashMap<String,i64>, defaults: Vec<i64>,
+  fields: Vec<AfField>, grams: HashMap<String,i64>, lists: Vec<AfPosting>,
+  slots: Vec<i64>, rows: Vec<AfRow>, ko: Vec<AfCache>, en: Vec<AfCache>, labels: HashMap<String,String>
+}
+
+pub fn app_find_new(take channels: Vec<AfChannel>, take topics: Vec<McpPair>, take ko: String, take en: String) -> AppFind ! alloc {
+  return AppFind {
+    channels: move channels, topics: move topics, pane_ko: move ko, pane_en: move en,
+    ready: false, names: vec_new::<AfName>(), by_name: map_new::<String,i64>(), defaults: vec_new::<i64>(),
+    fields: vec_new::<AfField>(), grams: map_new::<String,i64>(), lists: vec_new::<AfPosting>(),
+    slots: vec_new::<i64>(), rows: vec_new::<AfRow>(), ko: vec_new::<AfCache>(), en: vec_new::<AfCache>(), labels: map_new::<String,String>()
+  };
+}
+
+fn af_cache() -> AfCache ! alloc {
+  return AfCache { listed: string_new(), short: string_new(), first: string_new() };
+}
+
+fn af_supply(inout s: AppFind, rows: Vec<AfRow>, labels: Vec<McpPair>) -> () ! alloc {
+  for i in 0..len(labels) {
+    let item: ref McpPair = vec_get::<McpPair>(labels,i);
+    if len(s.labels) < MAX_LEN {
+      s.labels = map_insert::<String,String>(move s.labels,string_from(item.name),string_from(item.value));
+    }
+  }
+  for i in 0..len(rows) {
+    let row: ref AfRow = vec_get::<AfRow>(rows,i);
+    let id: i64 = row.id;
+    if id < 0 || id >= len(s.slots) || vec_get::<i64>(s.slots,id) >= 0 { continue; }
+    if len(s.rows) >= MAX_LEN || len(s.ko) >= MAX_LEN || len(s.en) >= MAX_LEN { break; }
+    let at: i64 = len(s.rows);
+    s.slots[id] = at;
+    s.rows = vec_push::<AfRow>(move s.rows,AfRow {
+      id: id, ko: string_from(row.ko), en: string_from(row.en), ai: string_from(row.ai), effect: string_from(row.effect),
+      params: string_from(row.params), hidden: mi_copy(row.hidden), extra_ko: string_from(row.extra_ko), extra_en: string_from(row.extra_en)
+    });
+    s.ko = vec_push::<AfCache>(move s.ko,af_cache());
+    s.en = vec_push::<AfCache>(move s.en,af_cache());
+  }
+}
+
+fn af_channel(channels: Vec<AfChannel>, name: str) -> i64 {
+  for i in 0..len(channels) {
+    let channel: ref AfChannel = vec_get::<AfChannel>(channels,i);
+    if string_eq(name,channel.name) { return channel.rank; }
+  }
+  return -1;
+}
+
+struct AfPick { id: i64, rank: i64, round: i64 }
+
+// Sort each channel by override and JS name order. Interleave equal positions by channel priority.
+fn af_defaults(names: Vec<AfName>, channels: Vec<AfChannel>) -> Vec<i64> ! alloc {
+  let mut picks: Vec<AfPick> = vec_new::<AfPick>();
+  for c in 0..len(channels) {
+    let ch: ref AfChannel = vec_get::<AfChannel>(channels,c);
+    let mut group: Vec<i64> = vec_new::<i64>();
+    for i in 0..len(names) {
+      let row: ref AfName = vec_get::<AfName>(names,i);
+      if string_eq(row.channel,ch.name) { mi_int(inout group,i); }
+    }
+    vec_sort_by::<i64>(inout group,|a: i64, b: i64| -> i64 {
+      if a < 0 || b < 0 || a >= len(names) || b >= len(names) { return 0; }
+      let left: ref AfName = vec_get::<AfName>(names,a);
+      let right: ref AfName = vec_get::<AfName>(names,b);
+      if left.desc != right.desc { return if left.desc { -1 } else { 1 }; }
+      let x: ref str = left.name;
+      let y: ref str = right.name;
+      return u16_cmp(str_bytes(x),str_bytes(y));
+    });
+    for j in 0..len(group) {
+      if len(picks) >= MAX_LEN { break; }
+      picks = vec_push::<AfPick>(move picks,AfPick { id: vec_get::<i64>(group,j), rank: ch.rank, round: j });
+    }
+  }
+  vec_sort_by::<AfPick>(inout picks,|a: AfPick, b: AfPick| -> i64 {
+    if a.round != b.round { return if a.round < b.round { -1 } else { 1 }; }
+    return if a.rank < b.rank { -1 } else if a.rank > b.rank { 1 } else { 0 };
+  });
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(picks) {
+    let pick: ref AfPick = vec_get::<AfPick>(picks,i);
+    mi_int(inout out,pick.id);
+  }
+  return move out;
+}
+
+// Remove parenthesized doc references together with their leading whitespace.
+fn af_ref_end(b: [u8], at: i64) -> i64
+  requires 0 <= at && at < len(b)
+  ensures at <= result && result <= len(b)
+{
+  let width: i64 = if b[at] == 40 { 1 } else if text_at(b,at,"（") { 3 } else { 0 };
+  if width == 0 || at+width > len(b) { return at; }
+  let p: i64 = skip_spaces(b,at+width);
+  if !text_at(b,p,"같은 문서") && !text_at(b,p,"docs/") { return at; }
+  for i in p..len(b) {
+    if b[i] == 41 { return i+1; }
+    if i+3 <= len(b) && text_at(b,i,"）") { return i+3; }
+  }
+  return at;
+}
+
+fn af_clean(text: str, limit: i64) -> String ! alloc
+  requires 1 <= limit && limit <= 1000000
+{
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = no_bytes();
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) decreases len(b)-i {
+    let at: i64 = skip_spaces(b,i);
+    if at >= len(b) { break; }
+    let end: i64 = af_ref_end(b,at);
+    if end > at { i = end; continue; }
+    if at > i && len(out) > 0 {
+      if at-i == js_space(b,i) { put_text(inout out,subview(b,i,at)); }
+      else { mi_byte(inout out,32); }
+    }
+    mi_byte(inout out,b[at]);
+    i = at+1;
+  }
+  let full: String = lossy(out);
+  if mi_units(full) <= limit { return move full; }
+  let mut short: String = mi_label(full,limit-1);
+  if len(short) <= MAX_LEN-3 { short = string_push_str(move short,"…"); }
+  return move short;
+}
+
+fn af_description(labels: HashMap<String,String>, text: str, ko: bool) -> String ! alloc {
+  if !ko {
+    if let Some(value) = map_get::<String,String>(labels,text) { return af_clean(value,120); }
+  }
+  return af_clean(text,120);
+}
+
+fn af_key(inout out: [u8], name: str, comma: bool) -> () ! alloc {
+  if comma { mi_byte(inout out,44); }
+  mi_quote(inout out,name);
+  mi_byte(inout out,58);
+}
+
+fn af_objects(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let list: Vec<i64> = mi_elements(doc,id);
+  for i in 0..len(list) { if mi_kind(doc,vec_get::<i64>(list,i)) == 6 { return true; } }
+  return false;
+}
+
+// A property map preserves even names like "description". Arrays of records spend
+// a depth level at their parent only. Scalar enums keep every choice.
+fn af_shape(doc: crate::json::JsonDocument, id: i64, depth: i64, properties: bool, labels: HashMap<String,String>, ko: bool, inout out: [u8], fuel: i64) -> () ! alloc
+  requires crate::json::doc_members(doc) && 0 <= depth && depth <= 12 && fuel >= 0
+  decreases fuel
+{
+  let kind: i64 = mi_kind(doc,id);
+  if fuel == 0 || (kind != 5 && kind != 6) {
+    let raw: String = mi_raw(doc,id);
+    mi_put(inout out,raw);
+    return;
+  }
+  if kind == 5 {
+    let items: Vec<i64> = mi_elements(doc,id);
+    mi_byte(inout out,91);
+    for i in 0..len(items) {
+      if i >= 40 { break; }
+      if i > 0 { mi_byte(inout out,44); }
+      let child: i64 = vec_get::<i64>(items,i);
+      if mi_kind(doc,child) == 6 { af_shape(doc,child,depth,false,labels,ko,inout out,fuel-1); }
+      else {
+        let raw: String = mi_raw(doc,child);
+        mi_put(inout out,raw);
+      }
+    }
+    mi_byte(inout out,93);
+    return;
+  }
+  let members: Vec<MiMember> = mi_members(doc,id);
+  mi_byte(inout out,123);
+  let mut comma: bool = false;
+  for i in 0..len(members) {
+    let m: ref MiMember = vec_get::<MiMember>(members,i);
+    let tag: i64 = mi_kind(doc,m.id);
+    if properties {
+      af_key(inout out,m.name,comma);
+      af_shape(doc,m.id,depth,false,labels,ko,inout out,fuel-1);
+    } else if string_eq(m.name,"description") {
+      let text: String = mi_string(doc,m.id);
+      if len(text) == 0 { continue; }
+      let shown: String = af_description(labels,text,ko);
+      af_key(inout out,m.name,comma);
+      mi_quote(inout out,shown);
+    } else if tag == 6 || (tag == 5 && af_objects(doc,m.id)) {
+      if depth == 0 { continue; }
+      af_key(inout out,m.name,comma);
+      af_shape(doc,m.id,depth-1,tag == 6 && string_eq(m.name,"properties"),labels,ko,inout out,fuel-1);
+    } else {
+      af_key(inout out,m.name,comma);
+      if tag == 5 && !string_eq(m.name,"enum") { af_shape(doc,m.id,depth,false,labels,ko,inout out,fuel-1); }
+      else {
+        let raw: String = mi_raw(doc,m.id);
+        mi_put(inout out,raw);
+      }
+    }
+    comma = true;
+  }
+  mi_byte(inout out,125);
+}
+
+fn af_extras(text: str) -> Vec<McpPair> ! alloc {
+  let mut pairs: Vec<McpPair> = vec_new::<McpPair>();
+  if len(text) == 0 { return move pairs; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(text));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {}
+    crate::json::JsonParse::Parsed(doc) => {
+      let members: Vec<MiMember> = mi_members(doc,0);
+      for i in 0..len(members) {
+        let m: ref MiMember = vec_get::<MiMember>(members,i);
+        mi_pair(inout pairs,McpPair { name: string_from(m.name), value: mi_raw(doc,m.id) });
+      }
+    }
+  }
+  return move pairs;
+}
+
+// Object.assign keeps the position of an existing property such as account.
+fn af_properties(doc: crate::json::JsonDocument, row: AfRow, depth: i64, labels: HashMap<String,String>, ko: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc) && 0 <= depth && depth <= 12
+{
+  let props: i64 = mi_field(doc,0,"properties");
+  let members: Vec<MiMember> = mi_members(doc,props);
+  let extra: Vec<McpPair> = if ko { af_extras(row.extra_ko) } else { af_extras(row.extra_en) };
+  let mut comma: bool = false;
+  for i in 0..len(members) {
+    let m: ref MiMember = vec_get::<MiMember>(members,i);
+    if mi_list_has(row.hidden,m.name) { continue; }
+    af_key(inout out,m.name,comma);
+    comma = true;
+    let mut replaced: bool = false;
+    for j in 0..len(extra) {
+      let pair: ref McpPair = vec_get::<McpPair>(extra,j);
+      if string_eq(m.name,pair.name) {
+        mi_put(inout out,pair.value);
+        replaced = true;
+        break;
+      }
+    }
+    if !replaced { af_shape(doc,m.id,depth,false,labels,ko,inout out,40); }
+  }
+  for i in 0..len(extra) {
+    let pair: ref McpPair = vec_get::<McpPair>(extra,i);
+    if mi_field(doc,props,pair.name) >= 0 && !mi_list_has(row.hidden,pair.name) { continue; }
+    af_key(inout out,pair.name,comma);
+    mi_put(inout out,pair.value);
+    comma = true;
+  }
+}
+
+fn af_params(doc: crate::json::JsonDocument, row: AfRow, depth: i64, variants: bool, labels: HashMap<String,String>, ko: bool, inout out: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc) && 0 <= depth && depth <= 12
+{
+  mi_put(inout out,"{\"properties\":{");
+  af_properties(doc,row,depth,labels,ko,inout out);
+  mi_byte(inout out,125);
+  let keys: Vec<i64> = mi_elements(doc,mi_field(doc,0,"required"));
+  let mut wrote: bool = false;
+  for i in 0..len(keys) {
+    let key: String = mi_string(doc,vec_get::<i64>(keys,i));
+    if mi_list_has(row.hidden,key) { continue; }
+    if wrote { mi_byte(inout out,44); } else { mi_put(inout out,",\"required\":["); }
+    mi_quote(inout out,key);
+    wrote = true;
+  }
+  if wrote { mi_byte(inout out,93); }
+  if variants {
+    let id: i64 = mi_field(doc,0,"variants");
+    let list: Vec<i64> = mi_elements(doc,id);
+    if len(list) > 0 {
+      let raw: String = mi_raw(doc,id);
+      mi_put(inout out,",\"variants\":");
+      mi_put(inout out,raw);
+    }
+  }
+  mi_byte(inout out,125);
+}
+
+fn af_effect(name: AfName, row: AfRow) -> String ! alloc {
+  if !string_eq(name.channel,"screen") { return string_from(row.effect); }
+  if string_eq(row.ai,"view") || string_eq(row.ai,"setting") { return string_from("low"); }
+  if string_eq(row.ai,"read") || string_eq(row.ai,"change") { return string_from(row.ai); }
+  return string_from("closed");
+}
+
+fn af_head(name: AfName, row: AfRow, ko: bool, pane: str) -> String ! alloc {
+  let mut words: [u8] = no_bytes();
+  let action: ref str = name.name;
+  if mi_starts(str_bytes(action),0,"screen.pane-set-") && !string_eq(row.ai,"read") {
+    mi_put(inout words,pane);
+    mi_byte(inout words,32);
+  }
+  if ko { mi_put(inout words,row.ko); } else { mi_put(inout words,row.en); }
+  let raw: String = lossy(words);
+  let summary: String = af_clean(raw,400);
+  let effect: String = af_effect(name,row);
+  let mut out: [u8] = mi_bytes("{\"name\":");
+  mi_quote(inout out,action);
+  mi_put(inout out,",\"summary\":");
+  mi_quote(inout out,summary);
+  mi_put(inout out,",\"effect\":");
+  mi_quote(inout out,effect);
+  mi_put(inout out,",\"params\":");
+  return lossy(out);
+}
+
+// The last exact-name fallback has no total. If even it overflows, preserve
+// the JSON-escaped prefix within the same shrinking limits as limited().
+fn af_preview(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut room: i64 = AF_BYTES*4/5-40;
+  while room > 0 && room < len(b) invariant 0 <= room && room <= 8192 decreases room {
+    let mut end: i64 = room;
+    while end > 0 && end < len(b) && b[end] >= 128 && b[end] < 192
+      invariant 0 <= end && end <= len(b) decreases end { end = end-1; }
+    while end >= 3 && text_at(b,end-3,"�") invariant 0 <= end && end <= len(b) decreases end { end = end-3; }
+    let prefix: String = lossy(subview(b,0,end));
+    let mut out: [u8] = mi_bytes("{\"ok\":true,\"truncated\":true,\"preview\":");
+    mi_quote(inout out,prefix);
+    mi_byte(inout out,125);
+    if len(out) <= AF_BYTES { return lossy(out); }
+    room = room*4/5;
+  }
+  return string_from("{\"ok\":true,\"truncated\":true}");
+}
+
+fn af_render(doc: crate::json::JsonDocument, row: AfRow, head: str, labels: HashMap<String,String>, ko: bool, total: i64, exact: bool, room: i64) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  // The four exact attempts and the final depth-zero preview share one parse.
+  // A listed row starts at depth 3. The short form drops variants before reducing depth.
+  for step in 0..5 {
+    if !exact && step == 0 { continue; }
+    let depth: i64 = if step == 0 { 12 } else if step <= 2 { 3 } else if step == 3 { 1 } else { 0 };
+    let mut out: [u8] = no_bytes();
+    if exact { mi_put(inout out,"{\"actions\":["); }
+    mi_put(inout out,head);
+    af_params(doc,row,depth,step <= 1,labels,ko,inout out);
+    mi_byte(inout out,125);
+    if !exact {
+      if step >= 3 || len(out) <= room { return lossy(out); }
+      continue;
+    }
+    mi_put(inout out,"],\"matched\":1");
+    if step > 0 { mi_put(inout out,",\"truncated\":true"); }
+    if step < 4 {
+      let number: String = string_push_int(string_new(),total);
+      mi_put(inout out,",\"total\":");
+      mi_put(inout out,number);
+    }
+    mi_byte(inout out,125);
+    if len(out) <= AF_BYTES { return lossy(out); }
+    if step == 4 {
+      let text: String = lossy(out);
+      return af_preview(text);
+    }
+  }
+  return string_new();
+}
+
+fn af_make(s: AppFind, id: i64, slot: i64, ko: bool, exact: bool, room: i64) -> String ! alloc {
+  if id < 0 || id >= len(s.names) || slot < 0 || slot >= len(s.rows) { return string_new(); }
+  let name: ref AfName = vec_get::<AfName>(s.names,id);
+  let row: ref AfRow = vec_get::<AfRow>(s.rows,slot);
+  let head: String = if ko { af_head(name,row,ko,s.pane_ko) } else { af_head(name,row,ko,s.pane_en) };
+  let params: ref str = row.params;
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(params));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => { return af_render(doc,row,head,s.labels,ko,len(s.names),exact,room); }
+  }
+}
+
+// Form 0 is a regular list item, 1 the retry, 2 the first default item.
+fn af_saved(cache: Vec<AfCache>, slot: i64, form: i64) -> String ! alloc {
+  if slot < 0 || slot >= len(cache) { return string_new(); }
+  let item: ref AfCache = vec_get::<AfCache>(cache,slot);
+  if form == 1 { return string_from(item.short); }
+  if form == 2 { return string_from(item.first); }
+  return string_from(item.listed);
+}
+
+fn af_save(inout cache: Vec<AfCache>, slot: i64, form: i64, text: str) -> () ! alloc {
+  match vec_at_mut::<AfCache>(inout cache,slot) {
+    Some(item) => {
+      if form == 2 { item.first = string_from(text); }
+      else if form == 1 { item.short = string_from(text); }
+      else { item.listed = string_from(text); }
+    }
+    None => {}
+  }
+}
+
+fn af_item(inout s: AppFind, id: i64, ko: bool, form: i64) -> String ! alloc {
+  if id < 0 || id >= len(s.names) || id >= len(s.slots) { return string_new(); }
+  let slot: i64 = vec_get::<i64>(s.slots,id);
+  if slot < 0 || slot >= len(s.rows) { return string_new(); }
+  if form != 0 {
+    let cached: String = if ko { af_saved(s.ko,slot,form) } else { af_saved(s.en,slot,form) };
+    if len(cached) > 0 { return move cached; }
+  }
+  let mut text: String = if ko { af_saved(s.ko,slot,0) } else { af_saved(s.en,slot,0) };
+  if len(text) == 0 {
+    text = af_make(s,id,slot,ko,false,MAX_LEN);
+    if ko { af_save(inout s.ko,slot,0,text); } else { af_save(inout s.en,slot,0,text); }
+  }
+  let room: i64 = if form == 1 { AF_BYTES-720 } else { AF_BYTES-AF_RESERVE-3 };
+  if (form == 1 || form == 2) && len(text) > room {
+    text = af_make(s,id,slot,ko,false,room);
+    if ko { af_save(inout s.ko,slot,form,text); } else { af_save(inout s.en,slot,form,text); }
+  }
+  return move text;
+}
+
+struct AfPage { ids: Vec<i64>, matched: i64, other: String }
+
+// Look at the first eight global hits before filtering the channel. Offset counts
+// matching rows, including all rows beyond the byte or item cutoff.
+fn af_page(names: Vec<AfName>, order: Vec<i64>, ch: str, off: i64, hints: bool) -> AfPage ! alloc
+  requires 0 <= off && off <= MAX_LEN
+{
+  let mut ids: Vec<i64> = vec_new::<i64>();
+  let mut other: [u8] = no_bytes();
+  let mut shown: i64 = 0;
+  let mut matched: i64 = 0;
+  for i in 0..len(order) invariant 0 <= matched && matched <= i && 0 <= shown && shown <= 5 {
+    let id: i64 = vec_get::<i64>(order,i);
+    if id < 0 || id >= len(names) { continue; }
+    let row: ref AfName = vec_get::<AfName>(names,id);
+    if len(ch) > 0 && !string_eq(ch,row.channel) {
+      if hints && off == 0 && i < 8 && shown < 5 {
+        if shown == 0 { mi_put(inout other,",\"otherChannels\":["); }
+        else { mi_byte(inout other,44); }
+        mi_put(inout other,"{\"channel\":");
+        mi_quote(inout other,row.channel);
+        mi_put(inout other,",\"name\":");
+        mi_quote(inout other,row.name);
+        mi_byte(inout other,125);
+        shown = shown+1;
+      }
+      continue;
+    }
+    matched = matched+1;
+    if matched > off && len(ids) < AF_LIMIT { mi_int(inout ids,id); }
+  }
+  if shown > 0 { mi_byte(inout other,93); }
+  return AfPage { ids: move ids, matched: matched, other: lossy(other) };
+}
+
+fn af_select(s: AppFind, words: Vec<String>, ch: str, off: i64, search: bool) -> AfPage ! alloc
+  requires 0 <= off && off <= MAX_LEN
+{
+  if len(words) == 0 { return af_page(s.names,s.defaults,ch,off,search); }
+  let order: Vec<i64> = af_rank(s,words);
+  return af_page(s.names,order,ch,off,true);
+}
+
+// Charge both braces of the otherChannels object instead of its leading comma.
+// A failed first fit retries the entire page with short rows and the same rank.
+fn af_list(inout s: AppFind, page: AfPage, ko: bool, off: i64, search: bool) -> String ! alloc
+  requires 0 <= off && off <= MAX_LEN
+{
+  for attempt in 0..2 {
+    let mut size: i64 = 2+len(page.other);
+    if len(page.other) > 0 { size = size+1; }
+    let mut out: String = string_from("{\"actions\":[");
+    let mut count: i64 = 0;
+    for i in 0..len(page.ids) invariant 0 <= count && count <= i && 0 <= size && size <= MAX_LEN+3 {
+      let form: i64 = if attempt > 0 { 1 } else if !search && i == 0 { 2 } else { 0 };
+      let item: String = af_item(inout s,vec_get::<i64>(page.ids,i),ko,form);
+      if len(item) == 0 { return string_new(); }
+      if size+len(item)+1 > AF_BYTES-AF_RESERVE || len(out) > AF_BYTES { break; }
+      size = size+len(item)+1;
+      emit_item(inout out,item,count > 0);
+      count = count+1;
+    }
+    if search && count == 0 && page.matched > off { continue; }
+    if len(out) > AF_BYTES || len(page.other) > AF_BYTES || page.matched < 0 { return string_new(); }
+    finish(inout out,page.matched,off+count,page.other,len(s.names));
+    return move out;
+  }
+  return string_new();
+}
+
+// need: 0 reply, 1 catalog names, 2 missing schemas and/or translations,
+// 3 search fields and missing schemas, 4 invalid channel, 5 no item fits.
+pub struct AfReply { need: i64, ids: Vec<i64>, labels: bool, text: String, guide: String, reuse: bool }
+
+fn af_need(code: i64, take ids: Vec<i64>, labels: bool) -> AfReply ! alloc {
+  return AfReply { need: code, ids: move ids, labels: labels, text: string_new(), guide: string_new(), reuse: false };
+}
+
+fn af_reply(take text: String, guide: str, reuse: bool) -> AfReply ! alloc {
+  let code: i64 = if len(text) == 0 { 5 } else { 0 };
+  return AfReply { need: code, ids: vec_new::<i64>(), labels: false, text: move text, guide: string_from(guide), reuse: reuse };
+}
+
+fn af_topic(topics: Vec<McpPair>, topic: str) -> String ! alloc {
+  for i in 0..len(topics) {
+    let pair: ref McpPair = vec_get::<McpPair>(topics,i);
+    if string_eq(pair.name,topic) { return string_from(pair.value); }
+  }
+  return string_new();
+}
+
+fn af_exact(s: AppFind, id: i64, ko: bool, topic: str) -> AfReply ! alloc {
+  let mut ids: Vec<i64> = vec_new::<i64>();
+  if id < 0 || id >= len(s.slots) || id >= len(s.names) { return af_need(5,move ids,false); }
+  let slot: i64 = vec_get::<i64>(s.slots,id);
+  if slot < 0 { mi_int(inout ids,id); }
+  let labels: bool = !ko && len(s.labels) == 0;
+  if labels || len(ids) > 0 { return af_need(2,move ids,labels); }
+  let text: String = af_make(s,id,slot,ko,true,AF_BYTES);
+  if topic == "request.worktree-merge" || topic == "request.worktree-merge-view" { return af_reply(move text,"worktreeMergeGuide",true); }
+  if topic == "request.task-action-set" { return af_reply(move text,"taskScriptGuide",true); }
+  return af_reply(move text,"",true);
+}
+
+fn af_index(inout s: AppFind, take fields: Vec<AfField>) -> () ! alloc {
+  for i in 0..len(fields) {
+    let row: ref AfField = vec_get::<AfField>(fields,i);
+    af_pairs(row.lower,inout s.grams,inout s.lists,i);
+    af_pairs(row.keys,inout s.grams,inout s.lists,i);
+    af_pairs(row.text,inout s.grams,inout s.lists,i);
+  }
+  s.fields = move fields;
+}
+
+pub fn app_find(inout s: AppFind, ask: AfAsk, loaded: bool, take names: Vec<AfName>, rows: Vec<AfRow>, take fields: Vec<AfField>, labels: Vec<McpPair>) -> AfReply ! alloc {
+  if ask.scoped && af_channel(s.channels,ask.channel) < 0 { return af_need(4,vec_new::<i64>(),false); }
+  let ko: bool = string_eq(ask.language,"ko");
+  if ask.offset <= 0 {
+    let guide: String = af_topic(s.topics,ask.topic);
+    if len(guide) > 0 {
+      let mut out: [u8] = mi_bytes("{\"topic\":");
+      mi_quote(inout out,ask.topic);
+      mi_byte(inout out,125);
+      return af_reply(lossy(out),guide,true);
+    }
+  }
+  if !s.ready {
+    if !loaded { return af_need(1,vec_new::<i64>(),false); }
+    for i in 0..len(names) {
+      let row: ref AfName = vec_get::<AfName>(names,i);
+      mi_note(inout s.by_name,row.name,i);
+      mi_int(inout s.slots,-1);
+    }
+    s.names = move names;
+    s.ready = true;
+  }
+  af_supply(inout s,rows,labels);
+  if ask.offset <= 0 {
+    if let Some(id) = map_get::<String,i64>(s.by_name,ask.topic) {
+      if 0 <= id && id < len(s.names) {
+        let row: ref AfName = vec_get::<AfName>(s.names,id);
+        if !ask.scoped || string_eq(row.channel,ask.channel) { return af_exact(s,id,ko,ask.topic); }
+      }
+    }
+  }
+  let search: bool = len(ask.topic) > 0;
+  let mut missing: Vec<i64> = vec_new::<i64>();
+  let translate: bool = !ko && len(s.labels) == 0;
+  if search && len(s.fields) < len(s.names) {
+    if len(fields) != len(s.names) {
+      for i in 0..len(s.slots) {
+        if vec_get::<i64>(s.slots,i) < 0 { mi_int(inout missing,i); }
+      }
+      return af_need(3,move missing,translate);
+    }
+    af_index(inout s,move fields);
+  }
+  let off: i64 = if ask.offset < 0 { 0 } else if ask.offset > len(s.names) { len(s.names) } else { ask.offset };
+  let words: Vec<String> = af_words(ask.lower,false);
+  if len(words) == 0 && len(s.defaults) == 0 { s.defaults = af_defaults(s.names,s.channels); }
+  let page: AfPage = af_select(s,words,ask.channel,off,search);
+  for i in 0..len(page.ids) {
+    let id: i64 = vec_get::<i64>(page.ids,i);
+    if id >= 0 && id < len(s.slots) && vec_get::<i64>(s.slots,id) < 0 { mi_int(inout missing,id); }
+  }
+  if len(missing) > 0 || (translate && len(page.ids) > 0) { return af_need(2,move missing,translate); }
+  let text: String = af_list(inout s,page,ko,off,search);
+  return af_reply(move text,"",!search && off == 0);
+}

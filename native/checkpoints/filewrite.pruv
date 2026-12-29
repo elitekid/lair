@@ -210,7 +210,15 @@ fn m_head(text: str, inout kind: String, inout note: String) -> () ! alloc {
 }
 
 pub struct MemoryAsk { path: String, platform: i64, locale: String }
-pub struct MemoryReply { code: i64, present: bool, names: Vec<String>, kinds: Vec<String>, notes: Vec<String>, sizes: Vec<f64>, times: Vec<f64>, call: String, at: String }
+pub struct MemoryReply { code: i64, present: bool, names: Vec<String>, kinds: Vec<String>, notes: Vec<String>, sizes: Vec<i64>, times: Vec<i64>, call: String, at: String }
+// Nearest millisecond, halves up, as Math.round gives. Integers because a nested reply cannot hold f64.
+fn rr_millis(ns: i64) -> i64 {
+  if ns >= 9000000000000000000 { return ns/1000000; }
+  let n: i64 = ns+500000;
+  let ms: i64 = n/1000000;
+  if n < 0 && n%1000000 != 0 { return ms-1; }
+  return ms;
+}
 fn m_item(flag: Stop, q: MemoryAsk, name: str, inout out: MemoryReply) -> bool ! fs, alloc {
   let path: String = join(is_windows(),q.path,name);
   let mut err: i64 = 0;
@@ -229,8 +237,8 @@ fn m_item(flag: Stop, q: MemoryAsk, name: str, inout out: MemoryReply) -> bool !
   out.names = vec_push::<String>(move out.names,string_from(name));
   out.kinds = vec_push::<String>(move out.kinds,move kind);
   out.notes = vec_push::<String>(move out.notes,move note);
-  out.sizes = vec_push::<f64>(move out.sizes,f64(info.size));
-  out.times = vec_push::<f64>(move out.times,info.mtime_ms);
+  out.sizes = vec_push::<i64>(move out.sizes,info.size);
+  out.times = vec_push::<i64>(move out.times,rr_millis(info.mtime_ns));
   return true;
 }
 fn m_order(q: MemoryAsk, a: DirItem, b: DirItem) -> i64 { return path_order(q.locale,a.name,b.name,false,false); }
@@ -256,9 +264,12 @@ fn m_list(flag: Stop, q: MemoryAsk, inout out: MemoryReply, inout why: FileFault
   }
   return 0;
 }
-pub fn memory_list(flag: Stop, q: MemoryAsk) -> MemoryReply ! fs, alloc {
-  let mut out: MemoryReply = MemoryReply { code: 0, present: false, names: vec_new::<String>(), kinds: vec_new::<String>(), notes: vec_new::<String>(),
-    sizes: vec_new::<f64>(), times: vec_new::<f64>(), call: string_new(), at: string_new() };
+fn rr_empty_list() -> MemoryReply ! alloc {
+  return MemoryReply { code: 0, present: false, names: vec_new::<String>(), kinds: vec_new::<String>(), notes: vec_new::<String>(),
+    sizes: vec_new::<i64>(), times: vec_new::<i64>(), call: string_new(), at: string_new() };
+}
+fn memory_list(flag: Stop, q: MemoryAsk) -> MemoryReply ! fs, alloc {
+  let mut out: MemoryReply = rr_empty_list();
   let mut why: FileFault = c_fault();
   let code: i64 = m_list(flag,q,inout out,inout why);
   out.call = string_from(why.call);

@@ -49,9 +49,6 @@ interface FilesNative {
   fileRead(flag: Stop, ask: ReadAsk): Promise<ReadReply>;
   ruleWrite(flag: Stop, ask: RuleWrite): Promise<FileWritten>;
   newFile(flag: Stop, ask: { folder: string; trusted: string; name: string; platform: number; data: Buffer }): Promise<FileWritten>;
-  memoryList(flag: Stop, ask: { path: string; platform: number; locale: string }): Promise<{
-    code: number; present: boolean; names: string[]; kinds: string[]; notes: string[]; sizes: Float64Array; times: Float64Array; call: string; at: string;
-  }>;
   linkedImage(root: string, path: string, platform: number, strict: boolean): { code: number; location: number; real: string; size: number; image: number; head: Buffer };
   imageKind(head: Buffer): number;
   answerWrite(folder: string, name: string, tempName: string, data: Buffer, platform: number): Failed;
@@ -166,9 +163,6 @@ export function ruleWriteNative(path: string, temp: string, data: Buffer, initia
 }
 export const newFileNative = (folder: string, trusted: string, name: string, data: Uint8Array) =>
   native().newFile(stop(), { folder, trusted, name, platform: platform(), data: viewOf(data) });
-
-const locale = new Intl.DateTimeFormat().resolvedOptions().locale;
-export const memoryListNative = (path: string) => native().memoryList(stop(), { path, platform: platform(), locale });
 
 /** strict keeps the resolved file inside root. */
 export const linkedImageNative = (root: string, path: string, strict: boolean) => native().linkedImage(root, path, platform(), strict);

@@ -1,0 +1,212 @@
+// Match the non-Unicode /i expression on ASCII letters. A "key" after tab, set
+// or pane is visible, but a later occurrence can still require masking.
+fn aj_secret(name: str) -> bool ! alloc {
+  let bytes: ref [u8] = str_bytes(name);
+  let mut lower: [u8] = no_bytes();
+  for i in 0..len(bytes) {
+    let c: i64 = bytes[i];
+    mi_byte(inout lower,if 65 <= c && c <= 90 { c+32 } else { c });
+  }
+  for i in 0..len(lower) {
+    if text_at(lower,i,"token") || text_at(lower,i,"secret") || text_at(lower,i,"password")
+      || text_at(lower,i,"apikey") || text_at(lower,i,"auth") || text_at(lower,i,"credential") { return true; }
+    if text_at(lower,i,"key") && !text_at(lower,i-3,"tab") && !text_at(lower,i-3,"set") && !text_at(lower,i-4,"pane") { return true; }
+  }
+  return false;
+}
+
+// Index the original JS names. In particular, distinct malformed names must not collapse.
+fn aj_roles(names: Vec<String>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(names) {
+    let name: ref str = vec_get::<String>(names,i);
+    if aj_secret(name) { mi_push(inout out,string_from("mask")); }
+    else if name == "sessionId" || name == "sessionIds" { mi_push(inout out,string_from("chat")); }
+    else if name == "expiresAt" { mi_push(inout out,string_from("expiry")); }
+    else { mi_push(inout out,string_from("plain")); }
+  }
+  return move out;
+}
+
+// Card values are quoted by JSON.stringify in JS. Only nonempty strings have a value.
+// Keep this assembly independent of the user's locale and the redactor.
+fn aj_line(inout out: [u8], key: str) -> () ! alloc {
+  if len(out) > 1 { mi_put(inout out,",\"\\n\","); }
+  mi_put(inout out,"{\"key\":\"wireWork.appActionCard.");
+  mi_put(inout out,key);
+  mi_byte(inout out,34);
+}
+
+fn aj_line_value(inout out: [u8], key: str, arg: str, value: str) -> () ! alloc {
+  if len(value) == 0 { return; }
+  aj_line(inout out,key);
+  mi_put(inout out,",\"args\":{");
+  af_key(inout out,arg,false);
+  mi_put(inout out,value);
+  mi_put(inout out,"}}");
+}
+
+fn aj_source(inout out: [u8], label: str, value: str) -> () ! alloc {
+  if len(value) == 0 { return; }
+  if len(out) > 0 { mi_put(inout out,",\", \""); }
+  mi_put(inout out,",{\"key\":\"wireWork.appActionCard.label.");
+  mi_put(inout out,label);
+  mi_put(inout out,"\"},\" \",");
+  mi_put(inout out,value);
+}
+
+pub struct AjPaths {
+  destination: String, capture: String, turn: String, workspace: String, result_path: String,
+  generated: String, reply_image: String, reply_file: String, source: String, attachment: String,
+  target_session: String, source_path: String, version: String, source_folder: String, session: String,
+  id: String, delegation: String, image: String, folder: String, uploads: String, tab: String, account: String, secret: String
+}
+
+fn aj_paths(action: str, v: AjPaths) -> String ! alloc {
+  let mut out: [u8] = mi_bytes("[");
+  if action == "app.records-backup" { aj_line_value(inout out,"pathBackupFolder","path",v.destination); }
+  else { aj_line_value(inout out,"pathSaveTo","path",v.destination); }
+  let mut ids: [u8] = no_bytes();
+  if action == "app.save-capture" {
+    aj_source(inout ids,"captureId",v.capture);
+    aj_source(inout ids,"turn",v.turn);
+  } else if action == "app.save-file-copy" {
+    aj_source(inout ids,"workspaceFile",v.workspace);
+    aj_source(inout ids,"resultFile",v.result_path);
+    aj_source(inout ids,"generatedImage",v.generated);
+    aj_source(inout ids,"replyImage",v.reply_image);
+    aj_source(inout ids,"replyFile",v.reply_file);
+    aj_source(inout ids,"projectSource",v.source);
+    aj_source(inout ids,"attachmentId",v.attachment);
+    aj_source(inout ids,"conversation",v.target_session);
+  } else if action == "app.save-version-copy" {
+    aj_source(inout ids,"sourcePath",v.source_path);
+    aj_source(inout ids,"version",v.version);
+    aj_source(inout ids,"folder",v.source_folder);
+  } else if action == "app.export-session" { aj_source(inout ids,"conversation",v.session); }
+  else if action == "app.note-export" { aj_source(inout ids,"noteId",v.id); }
+  else if action == "app.delegation-export" {
+    aj_source(inout ids,"delegationId",v.delegation);
+    aj_source(inout ids,"conversation",v.session);
+  } else if action == "app.save-diagnostics" { aj_source(inout ids,"diagnosticsId",v.id); }
+  if len(ids) > 0 {
+    aj_line(inout out,"pathSourceHead");
+    mi_byte(inout out,125);
+    mi_run(inout out,ids,0,len(ids));
+  }
+  if action == "app.board-add-image" { aj_line_value(inout out,"pathPicture","path",v.image); }
+  if action == "app.records-import" || action == "app.records-import-inspect" {
+    aj_line_value(inout out,"pathImportFolder","path",v.folder);
+    if len(v.folder) > 0 { aj_line_value(inout out,"pathUploadsFolder","path",v.uploads); }
+  }
+  if action == "app.browser-print" || action == "app.browser-pdf" { aj_line_value(inout out,"pathBrowserTab","tab",v.tab); }
+  if action == "app.provider-key-clear" { aj_line_value(inout out,"pathAccountClear","id",v.account); }
+  if action == "app.mcp-secret-clear" { aj_line_value(inout out,"pathSecretClear","name",v.secret); }
+  if len(out) == 1 { return string_new(); }
+  mi_byte(inout out,93);
+  return lossy(out);
+}
+
+pub struct AjCapture {
+  kind: String, strip: String, display: String, window: String,
+  x: String, y: String, width: String, height: String, record: bool, minutes: i64
+}
+
+fn aj_capture(v: AjCapture) -> String ! alloc {
+  let mut out: [u8] = mi_bytes("[");
+  let display: bool = len(v.display) > 0;
+  if v.kind == "window" {
+    aj_line_value(inout out,"captureWindow","id",v.window);
+  } else if v.kind == "area" {
+    let mut edge: String = string_new();
+    if v.strip == "top" { edge = string_from("Top"); }
+    else if v.strip == "bottom" { edge = string_from("Bottom"); }
+    else if v.strip == "left" { edge = string_from("Left"); }
+    else if v.strip == "right" { edge = string_from("Right"); }
+    if len(edge) > 0 {
+      let mut name: [u8] = mi_bytes("captureStrip");
+      mi_put(inout name,edge);
+      if display { mi_put(inout name,"Display"); } else { mi_put(inout name,"Primary"); }
+      let key: String = lossy(name);
+      if display { aj_line_value(inout out,key,"display",v.display); }
+      else { aj_line(inout out,key); mi_byte(inout out,125); }
+    } else {
+      if display {
+        aj_line(inout out,"captureAreaDisplay");
+        mi_put(inout out,",\"args\":{\"display\":");
+        mi_put(inout out,v.display);
+        mi_byte(inout out,44);
+      } else {
+        aj_line(inout out,"captureAreaPrimary");
+        mi_put(inout out,",\"args\":{");
+      }
+      mi_put(inout out,"\"x\":"); mi_quote(inout out,v.x);
+      mi_put(inout out,",\"y\":"); mi_quote(inout out,v.y);
+      mi_put(inout out,",\"width\":"); mi_quote(inout out,v.width);
+      mi_put(inout out,",\"height\":"); mi_quote(inout out,v.height);
+      mi_put(inout out,"}}");
+    }
+  } else if display { aj_line_value(inout out,"captureWholeDisplay","display",v.display); }
+  else { aj_line(inout out,"captureWholePrimary"); mi_byte(inout out,125); }
+  if v.record {
+    let minutes: String = string_push_int(string_new(),v.minutes);
+    aj_line_value(inout out,"captureRecordLimit","minutes",minutes);
+  }
+  mi_byte(inout out,93);
+  return lossy(out);
+}
+
+pub struct AjLogin {
+  label: String, address: String, client: String, scopes: String, preset: String, server: String, redirect: String
+}
+pub struct AjCards {
+  paths: Vec<AjPaths>, captures: Vec<AjCapture>, logins: Vec<AjLogin>, approval: String
+}
+
+fn aj_fixed(inout out: [u8], key: str) -> () ! alloc {
+  aj_line(inout out,key);
+  mi_byte(inout out,125);
+}
+
+// Admission prepares static details once. Rebuild only if visibleArgs changed the source.
+fn aj_details(name: str, card: AjCards) -> String ! alloc {
+  if len(card.paths) > 0 { return aj_paths(name,vec_get::<AjPaths>(card.paths,0)); }
+  if len(card.captures) > 0 { return aj_capture(vec_get::<AjCapture>(card.captures,0)); }
+  let mut out: [u8] = mi_bytes("[");
+  if name == "request.set-new-chat-approval" && card.approval == "full" {
+    aj_fixed(inout out,"approvalFullWarn");
+    aj_fixed(inout out,"approvalFullScope");
+    aj_fixed(inout out,"approvalFullConsent");
+  } else if name == "request.secret-store" { aj_fixed(inout out,"secretStore"); }
+  else if name == "request.mcp-login" { aj_fixed(inout out,"mcpLogin"); }
+  else if len(card.logins) > 0 {
+    let v: ref AjLogin = vec_get::<AjLogin>(card.logins,0);
+    aj_line_value(inout out,"mcpName","value",v.label);
+    aj_line_value(inout out,"mcpAddress","value",v.address);
+    if len(v.client) > 0 { aj_line_value(inout out,"mcpClientId","value",v.client); }
+    else { aj_fixed(inout out,"mcpClientIdAuto"); }
+    if len(v.scopes) > 0 { aj_line_value(inout out,"mcpScopes","value",v.scopes); }
+    else { aj_fixed(inout out,"mcpScopesNone"); }
+    aj_line_value(inout out,"mcpPreset","value",v.preset);
+    aj_line_value(inout out,"mcpAuthServer","value",v.server);
+    aj_line_value(inout out,"mcpRedirectHost","value",v.redirect);
+  } else { return string_new(); }
+  mi_byte(inout out,93);
+  return lossy(out);
+}
+
+fn aj_create_lines(a: AjCreate) -> String ! alloc {
+  let mut out: [u8] = mi_bytes("[");
+  aj_line_value(inout out,"createTitle","value",a.title_value);
+  aj_line_value(inout out,"createTag","value",a.tag_value);
+  aj_line_value(inout out,"createText","value",a.text_value);
+  if len(out) == 1 { return string_new(); }
+  mi_byte(inout out,93);
+  return lossy(out);
+}
+
+pub struct AjCardReply { roles: Vec<String>, details: String, create_lines: String }
+
+pub fn aj_card(name: str, card: AjCards, create: AjCreate, keys: Vec<String>) -> AjCardReply ! alloc {
+  return AjCardReply { roles: aj_roles(keys), details: aj_details(name,card), create_lines: aj_create_lines(create) };
+}

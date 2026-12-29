@@ -1,0 +1,393 @@
+// RuleView and one snapshot of the service facts per request. Return a save plan only
+// after resolving the key of the shared Node write lock. The commit owns the version check.
+pub struct RrSpec { engine: String, files: Vec<String> }
+pub struct RrLabel { key: String, text: String }
+pub struct RrAsk {
+  domain: String, kind: String, session: String, turn: String, project: String,
+  path: String, name: String, quoted: String, version: String, has_version: bool, units: i64,
+  ai: bool, page: bool, offset: f64, bytes: i64, lengths: Vec<i64>, labels: Vec<RrLabel>,
+  platform: i64, locale: String, active: Vec<RvAccount>, account: String, engine: String,
+  reported: bool, category: String, folder: String, closing: bool, inside: bool,
+  names: Vec<String>, creatable: Vec<String>, specs: Vec<RrSpec>
+}
+pub struct RrIssue { key: String, code: i64, why: FileFault }
+pub struct RrItem { item: String, issue: RrIssue }
+pub struct RrPlan { domain: String, kind: String, path: String, real: String, name: String, version: String, busy: String, display: String, quoted: String }
+// What the host receives. An entry result cannot nest records, so this is RrReply laid out flat.
+pub struct RrOut {
+  key: String, code: i64, call: String, at: String, answer: String,
+  offset: i64, end: i64, total: i64, next: i64, body: [u16],
+  items: Vec<String>, item_keys: Vec<String>, item_codes: Vec<i64>, item_calls: Vec<String>, item_ats: Vec<String>,
+  present: bool, names: Vec<String>, kinds: Vec<String>, notes: Vec<String>, sizes: Vec<i64>, times: Vec<i64>,
+  dir: String, inside: String, resolved: String, closing: bool,
+  plan_domain: String, plan_kind: String, plan_path: String, plan_real: String, plan_name: String,
+  plan_version: String, plan_busy: String, plan_display: String, plan_quoted: String, touched: bool
+}
+pub struct RrReply {
+  issue: RrIssue, answer: String, page: RrPage, items: Vec<RrItem>, memory: Vec<MemoryReply>, dir: String,
+  inside: String, resolved: String, closing: bool, plan: RrPlan, touched: bool
+}
+
+fn rr_issue(key: str) -> RrIssue ! alloc {
+  return RrIssue { key: string_from(key), code: 0, why: c_fault() };
+}
+fn rr_io(code: i64, call: str, path: str) -> RrIssue ! alloc {
+  return RrIssue { key: string_new(), code: code, why: FileFault { call: string_from(call), at: string_from(path) } };
+}
+// A field cannot be moved out of a local record that stays in use.
+fn rr_copy(issue: RrIssue) -> RrIssue ! alloc {
+  return RrIssue { key: string_from(issue.key), code: issue.code, why: FileFault { call: string_from(issue.why.call), at: string_from(issue.why.at) } };
+}
+fn rr_failed(issue: RrIssue) -> bool { return issue.code != 0 || len(issue.key) != 0; }
+fn rr_reply() -> RrReply ! alloc {
+  return RrReply { issue: rr_issue(""), answer: string_new(), page: rr_empty_page(), items: vec_new::<RrItem>(),
+    memory: vec_new::<MemoryReply>(), dir: string_new(), inside: string_new(), resolved: string_new(), closing: false,
+    plan: RrPlan { domain: string_new(), kind: string_new(), path: string_new(), real: string_new(),
+      name: string_new(), version: string_new(), busy: string_new(), display: string_new(), quoted: string_new() }, touched: false };
+}
+// Node encodes a lone surrogate as U+FFFD for the filesystem, while the reply
+// still carries the caller's JS spelling. quoted is JSON.stringify(path or name).
+fn rr_display(q: RrAsk, path: str) -> String ! alloc {
+  if q.domain == "rule" { return string_from(q.quoted); }
+  if q.domain == "memory" && len(path) >= len(q.name) {
+    let base: ref str = path_view(path,0,len(path)-len(q.name));
+    let prefix: String = sw_json_text(string_from("\""),base);
+    return sv_put_at(move prefix,q.quoted,1,len(q.quoted));
+  }
+  return cm_quote(path);
+}
+
+fn rr_plan(q: RrAsk, kind: str, path: str, real: str, busy: str) -> RrPlan ! alloc {
+  return RrPlan { domain: string_from(q.domain), kind: string_from(kind), path: string_from(path), real: string_from(real),
+    name: string_from(q.name), version: string_from(q.version), busy: string_from(busy),
+    display: rr_display(q,path), quoted: string_from(q.quoted) };
+}
+
+fn rr_read(flag: Stop, path: str, platform: i64, action: i64, version: str) -> RuleResult ! fs, alloc {
+  return rule_io(flag,RuleRequest { path: string_from(path), platform: platform, action: action,
+    offset: 0.0, want: 0.0, version: string_from(version) });
+}
+fn rr_read_error(code: i64, path: str) -> RrIssue ! alloc {
+  if code == 22 { return rr_issue("wireWork.rules.fileMissing"); }
+  if code == 19 { return rr_issue("wireWork.rules.removeNoPermission"); }
+  return rr_io(code,"",path);
+}
+fn rr_body(read: RuleResult) -> String ! alloc {
+  if read.first < 0 || read.first > len(read.data) { return string_new(); }
+  return lossy(subview(read.data,read.first,len(read.data)));
+}
+
+// A missing leaf can be created in the real parent. A dangling link still exists.
+// lstat errors other than ENOENT abort the request. Opening errors belong to the row.
+struct RrTarget {
+  found: bool, real: String, size: i64, version: String, text: String, fatal: bool, problem: RrIssue
+}
+fn rr_target(v: RuleView, flag: Stop, active: Vec<RvAccount>, path: str, platform: i64, guard: bool) -> RrTarget ! fs, alloc {
+  let mut t: RrTarget = RrTarget { found: false, real: string_from(path), size: -1, version: string_new(),
+    text: string_new(), fatal: false, problem: rr_issue("") };
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    if code != 3 { t.fatal = true; t.problem = rr_io(code,"lstat",path); return move t; }
+    let parent: String = w_parent(is_windows(),path);
+    err = 0;
+    let dir: String = realpath(parent,inout err);
+    if err != 0 { t.problem = rr_issue("wireWork.rules.targetNoFolder"); }
+    else { let leaf: String = basename(is_windows(),path); t.real = join(is_windows(),dir,leaf); }
+    return move t;
+  };
+  t.found = true;
+  let real: String = realpath(path,inout err);
+  if err != 0 { t.problem = rr_issue("wireWork.rules.targetLinkBroken"); return move t; }
+  t.real = string_from(real);
+  if guard && !rv_allowed(v,active,real) { t.problem = rr_issue("wireWork.rules.reqCommonEngines"); return move t; }
+  let r: RuleResult = rr_read(flag,real,platform,0,"");
+  if r.code == 17 { t.size = r.size; t.problem = rr_issue("wireWork.rules.targetTooLarge"); }
+  else if r.code == 21 { t.size = r.size; t.problem = rr_issue("wireWork.rules.targetNotUtf8"); }
+  else if r.code != 0 { t.problem = rr_read_error(r.code,real); }
+  else { t.size = r.size; t.text = rr_body(r); t.version = string_from(r.version); }
+  return move t;
+}
+
+fn rr_lock(q: RrAsk, real: str) -> String ! fs, alloc {
+  if q.domain == "memory" { return string_new(); }
+  if q.domain == "rule" {
+    if q.category == "user" { return string_from("wireWork.rules.lockUserRule"); }
+    if q.category == "managed" { return string_from("wireWork.rules.lockManaged"); }
+    if q.category == "memory" { return string_from("wireWork.rules.lockMemory"); }
+    if q.category != "project" && q.category != "local" { return string_from("wireWork.rules.lockUnknownKind"); }
+    if len(q.folder) == 0 { return string_from("wireWork.rules.lockNoFolder"); }
+  }
+  if !within_path(q.folder,real,true,q.platform) {
+    return string_from(if q.domain == "rule" { "wireWork.rules.lockOutsideWorkspace" } else { "wireWork.rules.lockOutsideProject" });
+  }
+  let mut err: i64 = 0;
+  let ok: bool = path_access(real,2,inout err);
+  if !ok { return string_from("wireWork.rules.lockNoWrite"); }
+  return string_new();
+}
+
+fn rr_paths(inout body: String, path: str, real: str, size: i64) -> () ! alloc {
+  cm_put(inout body,"path",path);
+  cm_put(inout body,"realPath",real);
+  cm_val(inout body,"size",gh_int(size));
+}
+fn rr_label(inout body: String, q: RrAsk, field: str, key: str) -> () ! alloc {
+  if len(key) == 0 { return; }
+  for i in 0..len(q.labels) {
+    let label: ref RrLabel = vec_get::<RrLabel>(q.labels,i);
+    if !string_eq(label.key,key) { continue; }
+    cm_val(inout body,field,cm_quote(label.text));
+    if !q.page {
+      let tag: String = sn_add(string_from(field),"I18n");
+      cm_val(inout body,tag,sn_add(sa_field(string_from("{"),"\"key\":",key),"}"));
+    }
+    return;
+  }
+}
+
+fn rr_view(q: RrAsk, forms: [u16], path: str, real: str, size: i64, version: str, text: str, notice: str, inout out: RrReply) -> () ! fs, alloc {
+  let shown: bool = len(version) > 0;
+  let changed: bool = q.page && q.ai && q.has_version && (!shown || !string_eq(q.version,version));
+  let mut body: String = string_from("{");
+  if q.page && shown { cm_val(inout body,"version",cm_quote(version)); }
+  if changed { cm_put(inout body,"changed","true"); }
+  let display: String = rr_display(q,path);
+  let linked: String = cm_quote(real);
+  rr_paths(inout body,display,linked,size);
+  if !q.page && shown {
+    cm_val(inout body,"text",cm_quote(text));
+    cm_val(inout body,"version",cm_quote(version));
+  }
+  if !shown { rr_label(inout body,q,"notice",notice); }
+  let mut lock: String = string_new();
+  if !shown { lock = string_from("wireWork.rules.lockNotShown"); }
+  else if len(notice) == 0 { lock = rr_lock(q,real); }
+  cm_put(inout body,"editable",if len(lock) == 0 { "true" } else { "false" });
+  if shown { rr_label(inout body,q,"notice",notice); }
+  rr_label(inout body,q,"lock",lock);
+  let head: String = sn_add(move body,"}");
+  if q.page && shown {
+    let offset: f64 = if changed || !q.ai { 0.0 } else { q.offset };
+    out.page = rr_page(wb_units(text),head,offset,q.bytes,forms,q.lengths);
+    if out.page.offset < 0 { out.issue = rr_issue("wireWork.aiResult.offsetInvalid"); return; }
+  }
+  if q.page || q.domain == "rule" { out.answer = move head; }
+  else { out.answer = sn_add(sn_add(string_from("{\"view\":"),head),"}"); }
+}
+
+fn rr_file_view(v: RuleView, flag: Stop, q: RrAsk, forms: [u16], path: str, inout out: RrReply) -> () ! fs, alloc {
+  let r: RuleResult = rr_read(flag,path,q.platform,1,"");
+  if r.code != 0 && r.code != 17 && r.code != 21 { out.issue = rr_read_error(r.code,path); return; }
+  if q.domain == "rule" {
+    out.resolved = string_from(r.actual);
+    if !rv_allowed(v,q.active,r.actual) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+    out.inside = w_parent(is_windows(),r.actual);
+  }
+  if r.code == 0 { let whole: String = lossy(r.data); rr_view(q,forms,path,r.actual,r.size,r.version,whole,"",inout out); }
+  else {
+    let notice: str = if r.code == 17 { "wireWork.rules.tooLarge" } else { "wireWork.rules.notUtf8" };
+    rr_view(q,forms,path,r.actual,r.size,"","",notice,inout out);
+  }
+}
+
+fn rr_valid_write(q: RrAsk) -> bool {
+  let version: ref str = q.version;
+  return sh_hex(str_bytes(version),64) && q.units >= 0 && q.units <= 2097152;
+}
+fn rr_rule(v: RuleView, flag: Stop, q: RrAsk, forms: [u16], inout out: RrReply) -> () ! fs, alloc {
+  let path: ref str = q.path;
+  if !cm_id(q.session) || !cm_id(q.turn) || !target_absolute(path,q.platform) || u16_len(str_bytes(path)) > 4096 {
+    out.issue = rr_issue("wireWork.rules.reqRuleFile"); return;
+  }
+  if !rv_account(q.active,q.engine,q.account) || !rv_allowed(v,q.active,path) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  if !q.reported { out.issue = rr_issue("wireWork.rules.ruleFileNotReported"); return; }
+  if q.kind == "read" { rr_file_view(v,flag,q,forms,path,inout out); return; }
+  if q.kind != "write" || !rr_valid_write(q) { out.issue = rr_issue("wireWork.edit.invalidTextRule"); return; }
+  if q.closing { out.issue = rr_issue("wireWork.rules.closing"); return; }
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 {
+    let code: i64 = fail_code(err);
+    if code == 3 { out.issue = rr_issue("wireWork.rules.fileMissing"); }
+    else { out.issue = rr_io(code,"realpath",path); }
+    return;
+  }
+  out.resolved = string_from(real);
+  if !rv_allowed(v,q.active,real) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  out.inside = w_parent(is_windows(),real);
+  let lock: String = rr_lock(q,real);
+  if len(lock) > 0 { out.issue = rr_issue(lock); return; }
+  out.plan = rr_plan(q,"write",path,real,"wireWork.rules.savingRule");
+}
+
+fn rr_engine(q: RrAsk, name: str) -> String ! alloc {
+  for i in 0..len(q.specs) {
+    let spec: ref RrSpec = vec_get::<RrSpec>(q.specs,i);
+    if wr_one_of(spec.files,name) { return string_from(spec.engine); }
+  }
+  return string_new();
+}
+fn rr_empty_version() -> String ! alloc { return w_sha(no_bytes()); }
+
+fn rr_project_list(v: RuleView, flag: Stop, q: RrAsk, inout out: RrReply) -> () ! fs, alloc {
+  for i in 0..len(q.names) {
+    let name: ref str = vec_get::<String>(q.names,i);
+    let engine: String = rr_engine(q,name);
+    let path: String = join(is_windows(),q.folder,name);
+    if len(engine) == 0 || !rv_allowed(v,q.active,path) { continue; }
+    let t: RrTarget = rr_target(v,flag,q.active,path,q.platform,false);
+    if t.fatal { out.issue = rr_copy(t.problem); return; }
+    if !rv_allowed(v,q.active,t.real) || (!t.found && !wr_one_of(q.creatable,name)) { continue; }
+    let mut item: String = string_from("{");
+    if q.ai && !rr_failed(t.problem) {
+      if t.found { cm_val(inout item,"version",cm_quote(t.version)); }
+      else { let none: String = rr_empty_version(); cm_val(inout item,"version",cm_quote(none)); }
+    }
+    cm_val(inout item,"name",cm_quote(name));
+    cm_val(inout item,"engine",cm_quote(engine));
+    cm_put(inout item,"exists",if t.found { "true" } else { "false" });
+    if t.size >= 0 { cm_val(inout item,"size",gh_int(t.size)); }
+    if t.found && compare_paths(t.real,path,q.platform) != 0 { cm_val(inout item,"link",cm_quote(t.real)); }
+    if len(out.items) < MAX_LEN {
+      let row: RrItem = RrItem { item: sn_add(move item,"}"), issue: rr_copy(t.problem) };
+      out.items = vec_push::<RrItem>(move out.items,move row);
+    }
+  }
+}
+
+fn rr_project(v: RuleView, flag: Stop, q: RrAsk, forms: [u16], inout out: RrReply) -> () ! fs, alloc {
+  if !cm_id(q.project) { out.issue = rr_issue("wireWork.rules.reqProject"); return; }
+  if q.kind != "list" {
+    if !wr_one_of(q.names,q.name) { out.issue = rr_issue("wireWork.rules.reqProjectName"); return; }
+    if q.kind != "read" && (q.kind != "write" || !rr_valid_write(q)) { out.issue = rr_issue("wireWork.rules.reqProject"); return; }
+  }
+  if !q.reported { out.issue = rr_issue("wireWork.rules.projectNotFound"); return; }
+  if len(q.folder) == 0 { out.issue = rr_issue("wireWork.rules.projectFolder"); return; }
+  if q.kind == "list" { rr_project_list(v,flag,q,inout out); return; }
+  let path: String = join(is_windows(),q.folder,q.name);
+  let engine: String = rr_engine(q,q.name);
+  if !rv_allowed(v,q.active,path) || len(engine) == 0 { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  let t: RrTarget = rr_target(v,flag,q.active,path,q.platform,false);
+  if t.fatal { out.issue = rr_copy(t.problem); return; }
+  if !rv_allowed(v,q.active,t.real) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  out.inside = w_parent(is_windows(),t.real);
+  out.closing = q.kind == "write";
+  if (!t.found || q.kind == "write") && rr_failed(t.problem) { out.issue = rr_copy(t.problem); return; }
+  if !t.found {
+    if !wr_one_of(q.creatable,q.name) { out.issue = rr_issue("wireWork.rules.projectFileMissing"); return; }
+    let empty: String = rr_empty_version();
+    if q.kind == "read" { rr_view(q,forms,path,t.real,0,empty,"","wireWork.rules.newFile",inout out); return; }
+    if !string_eq(q.version,empty) {
+      let said: String = cm_quote(path);
+      out.answer = rr_saved("project",said,t.real,true,0,empty,"",true);
+      return;
+    }
+    if !within_path(q.folder,t.real,true,q.platform) { out.issue = rr_issue("wireWork.rules.outsideCreate"); return; }
+    out.plan = rr_plan(q,"create",path,t.real,"wireWork.rules.savingProject");
+    return;
+  }
+  if q.kind == "read" {
+    if q.ai && len(t.version) > 0 { rr_view(q,forms,path,t.real,t.size,t.version,t.text,"",inout out); }
+    else { rr_file_view(v,flag,q,forms,path,inout out); }
+    return;
+  }
+  let lock: String = rr_lock(q,t.real);
+  if len(lock) > 0 { out.issue = rr_issue(lock); return; }
+  out.plan = rr_plan(q,"write",path,t.real,"wireWork.rules.savingProject");
+}
+
+fn rr_memory(v: RuleView, flag: Stop, q: RrAsk, forms: [u16], checked: str, inout out: RrReply) -> () ! fs, alloc {
+  if !cm_id(q.session) || !cm_id(q.turn) { out.issue = rr_issue("wireWork.rules.reqMemory"); return; }
+  if q.kind != "list" {
+    if !m_name(q.name) { out.issue = rr_issue("wireWork.rules.reqMemoryName"); return; }
+    if q.kind != "read" {
+      let version: ref str = q.version;
+      if !sh_hex(str_bytes(version),64) { out.issue = rr_issue("wireWork.rules.reqMemoryVersion"); return; }
+      if q.kind != "forget" && (q.kind != "write" || !rr_valid_write(q)) { out.issue = rr_issue("wireWork.rules.reqMemory"); return; }
+    }
+  }
+  if !rv_account(q.active,"claude",q.account) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+  if len(q.folder) == 0 { out.issue = rr_issue("wireWork.rules.memoryNotReported"); return; }
+  let mut err: i64 = 0;
+  let mut dir: String = string_from(checked);
+  if len(checked) == 0 {
+    dir = realpath(q.folder,inout err);
+    if err != 0 {
+      let code: i64 = fail_code(err);
+      if code != 3 { out.issue = rr_io(code,"realpath",q.folder); }
+      else if q.kind == "list" { out.dir = string_from(q.folder); }
+      else { out.issue = rr_issue("wireWork.rules.memoryDirGone"); }
+      return;
+    }
+    if !rv_allowed(v,q.active,dir) { out.issue = rr_issue("wireWork.rules.reqCommonEngines"); return; }
+    // fileRoot is a service callback that depends on the resolved path. Ask it before listing or opening.
+    if q.inside { out.inside = move dir; return; }
+  }
+  if q.kind == "list" {
+    let list: MemoryReply = memory_list(flag,MemoryAsk { path: string_from(dir), platform: q.platform, locale: string_from(q.locale) });
+    if list.code == C_FOLDER { out.issue = rr_issue("wireWork.rules.memoryFolderNotReal"); }
+    else if list.code != 0 { out.issue = rr_io(list.code,list.call,list.at); }
+    else if len(out.memory) < MAX_LEN { out.dir = move dir; out.memory = vec_push::<MemoryReply>(move out.memory, move list); }
+    return;
+  }
+  let path: String = join(is_windows(),dir,q.name);
+  let Some(info) = lstat(path,inout err) else { out.issue = rr_issue("wireWork.rules.memoryFileNotFound"); return; };
+  if info.kind != 1 { out.issue = rr_issue("wireWork.rules.memoryFileNotFound"); return; }
+  if q.kind == "read" { rr_file_view(v,flag,q,forms,path,inout out); return; }
+  out.closing = true;
+  out.plan = rr_plan(q,q.kind,path,path,"wireWork.rules.savingMemory");
+}
+
+fn rr_flat(inout r: RrReply) -> RrOut ! alloc {
+  let mut list: MemoryReply = rr_empty_list();
+  if let Some(one) = vec_pop::<MemoryReply>(inout r.memory) { list = move one; }
+  let mut items: Vec<String> = vec_new::<String>();
+  let mut item_keys: Vec<String> = vec_new::<String>();
+  let mut item_codes: Vec<i64> = vec_new::<i64>();
+  let mut item_calls: Vec<String> = vec_new::<String>();
+  let mut item_ats: Vec<String> = vec_new::<String>();
+  for i in 0..len(r.items) {
+    let row: ref RrItem = vec_get::<RrItem>(r.items,i);
+    if len(items) >= MAX_LEN || len(item_keys) >= MAX_LEN || len(item_codes) >= MAX_LEN || len(item_calls) >= MAX_LEN || len(item_ats) >= MAX_LEN { break; }
+    items = vec_push::<String>(move items,string_from(row.item));
+    item_keys = vec_push::<String>(move item_keys,string_from(row.issue.key));
+    item_codes = vec_push::<i64>(move item_codes,row.issue.code);
+    item_calls = vec_push::<String>(move item_calls,string_from(row.issue.why.call));
+    item_ats = vec_push::<String>(move item_ats,string_from(row.issue.why.at));
+  }
+  let answer: String = move r.answer; r.answer = string_new();
+  let body: [u16] = move r.page.body; r.page.body = alloc(0,0);
+  let dir: String = move r.dir; r.dir = string_new();
+  let inside: String = move r.inside; r.inside = string_new();
+  let resolved: String = move r.resolved; r.resolved = string_new();
+  let plan_domain: String = move r.plan.domain; r.plan.domain = string_new();
+  let plan_kind: String = move r.plan.kind; r.plan.kind = string_new();
+  let plan_path: String = move r.plan.path; r.plan.path = string_new();
+  let plan_real: String = move r.plan.real; r.plan.real = string_new();
+  let plan_name: String = move r.plan.name; r.plan.name = string_new();
+  let plan_version: String = move r.plan.version; r.plan.version = string_new();
+  let plan_busy: String = move r.plan.busy; r.plan.busy = string_new();
+  let plan_display: String = move r.plan.display; r.plan.display = string_new();
+  let plan_quoted: String = move r.plan.quoted; r.plan.quoted = string_new();
+  let names: Vec<String> = move list.names; list.names = vec_new::<String>();
+  let kinds: Vec<String> = move list.kinds; list.kinds = vec_new::<String>();
+  let notes: Vec<String> = move list.notes; list.notes = vec_new::<String>();
+  let sizes: Vec<i64> = move list.sizes; list.sizes = vec_new::<i64>();
+  let times: Vec<i64> = move list.times; list.times = vec_new::<i64>();
+  return RrOut { key: string_from(r.issue.key), code: r.issue.code, call: string_from(r.issue.why.call), at: string_from(r.issue.why.at),
+    answer: move answer, offset: r.page.offset, end: r.page.end, total: r.page.total, next: r.page.next, body: move body,
+    items: move items, item_keys: move item_keys, item_codes: move item_codes, item_calls: move item_calls, item_ats: move item_ats,
+    present: list.present, names: move names, kinds: move kinds, notes: move notes, sizes: move sizes, times: move times,
+    dir: move dir, inside: move inside, resolved: move resolved, closing: r.closing,
+    plan_domain: move plan_domain, plan_kind: move plan_kind, plan_path: move plan_path, plan_real: move plan_real,
+    plan_name: move plan_name, plan_version: move plan_version, plan_busy: move plan_busy, plan_display: move plan_display,
+    plan_quoted: move plan_quoted, touched: r.touched };
+}
+pub fn rr_request(v: RuleView, flag: Stop, q: RrAsk, forms: [u16], checked: str) -> RrOut ! fs, alloc {
+  let mut out: RrReply = rr_reply();
+  if q.domain == "rule" { rr_rule(v,flag,q,forms,inout out); }
+  else if q.domain == "project" { rr_project(v,flag,q,forms,inout out); }
+  else { rr_memory(v,flag,q,forms,checked,inout out); }
+  return rr_flat(inout out);
+}

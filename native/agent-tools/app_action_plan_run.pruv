@@ -1,0 +1,433 @@
+// Only a terminal batch carries the complete row metadata. Localized text
+// and redacted result objects stay attached to the driver's card rows.
+fn ap_end(inout p: ApPlan, inout b: ApBatch, reason: str) -> () ! alloc {
+  p.stage = string_new();
+  ap_not_run(inout p,inout b);
+  b.reason = string_from(reason);
+  let mut skipped: i64 = 0;
+  let mut accepted: i64 = 0;
+  let mut view: bool = false;
+  let mut merge: bool = false;
+  for i in 0..len(p.steps) invariant 0 <= skipped && skipped <= i && 0 <= accepted && accepted <= i {
+    let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+    mi_push(inout b.statuses,string_from(row.status));
+    mi_push(inout b.outcomes,string_from(row.outcome));
+    if row.spec.effect != "read" { b.read = false; }
+    if row.spec.name == "request.worktree-merge" { merge = true; }
+    if row.status == "done" {
+      mi_int(inout b.completed,i+1);
+      if row.spec.guide { view = true; }
+    }
+    if row.status == "skipped" { skipped = skipped+1; }
+    if row.outcome == "accepted" { accepted = accepted+1; }
+    if row.status == "failed" { b.failed = i; }
+    if row.spec.name == "request.send" || row.spec.name == "request.stop"
+      || (row.spec.name == "request.create-session" && len(row.spec.creation) > 0 && len(p.steps) <= 6) {
+      mi_int(inout b.small,i);
+    }
+  }
+  b.guide = view && !merge;
+  b.skipped = skipped;
+  b.accepted = accepted;
+  let failed: i64 = b.failed;
+  if len(reason) == 0 { b.overall = string_from("done"); }
+  else if failed >= 0 && failed < len(p.steps) && (len(b.completed) == 0 || vec_get::<ApStep>(p.steps,failed).outcome == "unknown") {
+    b.overall = string_from(vec_get::<ApStep>(p.steps,failed).outcome);
+  } else { b.overall = string_from("partial"); }
+  ap_job(inout b,-1,"summary");
+  ap_refresh(p,inout b);
+  ap_job(inout b,-1,"activity");
+  if reason == "aborted" && failed < 0 { ap_job(inout b,-1,"ended"); }
+  else { ap_job(inout b,-1,"finish"); }
+}
+
+fn ap_failed(inout p: ApPlan, inout b: ApBatch, op: str, outcome: str, code: str) -> () ! alloc {
+  let i: i64 = p.at;
+  if let Some(row) = vec_at_mut::<ApStep>(inout p.steps,i) {
+    row.status = string_from("failed");
+    row.outcome = string_from(outcome);
+    if op == "result" {
+      if row.merge == "merge" {
+        b.dirty = row.dirty;
+        b.left = if outcome == "partial" { string_from("recovery") } else { string_from("restored") };
+      } else if row.merge == "sync-base" {
+        b.left = if outcome == "conflict" { string_from("conflict") } else { string_from("sync") };
+      } else if row.spec.name == "request.copy-change" { b.left = string_from("backup"); }
+    } else if outcome == "unknown" && op != "interrupted" { b.left = string_from("unknown"); }
+  }
+  b.outcome = string_from(outcome);
+  b.code = string_from(code);
+  ap_job(inout b,i,op);
+  if op == "interrupted" { ap_end(inout p,inout b,"aborted"); return; }
+  ap_refresh(p,inout b);
+  ap_end(inout p,inout b,"failure");
+}
+
+fn ap_dispatch(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  ap_job(inout b,i,"available");
+  if row.spec.instruct {
+    if p.own { ap_job(inout b,i,"pause"); } else { ap_job(inout b,i,"charge"); }
+  }
+  if len(row.merge) > 0 { ap_job(inout b,i,"token"); }
+  ap_job(inout b,i,"call");
+  if row.merge == "merge" || row.merge == "sync-base" { ap_job(inout b,i,"longWait"); }
+  if len(row.merge) > 0 { ap_job(inout b,i,"exempt"); }
+  if row.spec.name == "request.stop" { ap_job(inout b,i,"statuses"); }
+  ap_wait(inout p,inout b,"send");
+}
+
+fn ap_checked(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let instruct: bool = vec_get::<ApStep>(p.steps,i).spec.instruct;
+  if let Some(row) = vec_at_mut::<ApStep>(inout p.steps,i) { row.status = string_from("running"); }
+  ap_job(inout b,i,"rowRunning");
+  ap_refresh(p,inout b);
+  if instruct { ap_wait(inout p,inout b,"reserve"); }
+  else {
+    ap_job(inout b,i,"localOrigin");
+    ap_job(inout b,i,"yieldClaim");
+    ap_dispatch(inout p,inout b);
+  }
+}
+
+// Ordinary rechecks and claims are resolved Promises. Emit their boundaries
+// inline. A failed guard interrupts the remaining jobs before any dispatch.
+fn ap_step(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { ap_end(inout p,inout b,""); return; }
+  if p.stop { ap_end(inout p,inout b,"user"); return; }
+  p.chain = string_new();
+  p.key = string_new();
+  p.child = 0;
+  ap_job(inout b,i,"guard");
+  ap_checks(inout p,inout b);
+}
+
+fn ap_checks(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  if len(row.merge) > 0 {
+    b.fingerprint = row.merge == "merge" && ap_at(p.prints,row.spec.tree) >= 0;
+    ap_job(inout b,i,"live");
+  } else if len(row.path) > 0 && row.status != "skipped" { ap_job(inout b,i,"path"); }
+  if len(row.merge) > 0 || len(row.path) > 0 || row.status == "skipped" {
+    ap_wait(inout p,inout b,"recheck");
+  } else {
+    ap_job(inout b,i,"yieldCheck");
+    ap_checked(inout p,inout b);
+  }
+}
+
+fn ap_continue(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  ap_refresh(p,inout b);
+  if p.at < MAX_LEN { p.at = p.at+1; }
+  ap_step(inout p,inout b);
+}
+
+fn ap_mismatch(p: ApPlan, row: ApStep, e: ApEvent) -> String ! alloc {
+  if row.status == "skipped" { return string_new(); }
+  if len(row.path) > 0 && !string_eq(row.path,e.path) { return string_from("pathChanged"); }
+  if len(row.merge) == 0 { return string_new(); }
+  if !e.dir { return string_from("noTree"); }
+  if len(e.head) == 0 && (row.merge == "merge" || row.merge == "sync-base") { return string_from("noHead"); }
+  let head: i64 = ap_at(p.heads,row.spec.tree);
+  if head >= 0 && head < len(p.heads) {
+    if !string_eq(vec_get::<McpPair>(p.heads,head).value,e.head) { return string_from("headChanged"); }
+  }
+  if row.merge == "merge" {
+    let print: i64 = ap_at(p.prints,row.spec.tree);
+    if print >= 0 && print < len(p.prints) {
+      if !string_eq(vec_get::<McpPair>(p.prints,print).value,e.fingerprint) { return string_from("dirtyChanged"); }
+    }
+  }
+  return string_new();
+}
+
+fn ap_recheck(inout p: ApPlan, inout b: ApBatch, e: ApEvent) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  let issue: String = ap_mismatch(p,row,e);
+  if len(issue) > 0 { ap_failed(inout p,inout b,issue,"blocked",""); return; }
+  if row.status == "skipped" || (len(row.path) > 0 && e.registered) {
+    if row.status != "skipped" { ap_job(inout b,i,"meantime"); }
+    if let Some(item) = vec_at_mut::<ApStep>(inout p.steps,i) {
+      item.status = string_from("skipped");
+      item.outcome = string_from("done");
+    }
+    ap_job(inout b,i,"skip");
+    ap_continue(inout p,inout b);
+    return;
+  }
+  if row.merge == "merge" {
+    b.head = string_from(e.head);
+    ap_job(inout b,i,"expectHead");
+  }
+  ap_checked(inout p,inout b);
+}
+
+fn ap_reserve(inout book: AaBook, inout p: ApPlan, inout b: ApBatch, e: ApEvent) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let resumed: bool = p.stage == "extend";
+  if resumed && (e.answer != "accepted" || e.closed) {
+    b.bound = p.bound;
+    ap_job(inout b,i,"yieldClaim");
+    ap_failed(inout p,inout b,"claimError","blocked","chain-limit");
+    return;
+  }
+  if !resumed {
+    let issue: String = ap_receiver(e.origin,e.present);
+    if len(issue) > 0 {
+      ap_job(inout b,i,"yieldClaim");
+      if issue == "missing" { ap_failed(inout p,inout b,issue,"blocked","invalid"); }
+      else { ap_failed(inout p,inout b,issue,"blocked","closed"); }
+      return;
+    }
+    let key: String = ap_key(vec_get::<ApStep>(p.steps,i).spec,e.origin);
+    p.key = move key;
+    p.own = e.origin.own;
+  }
+  let mut claim: AaReservation = aa_reserve(inout book,e.origin,p.key,false,e.automatic,e.now,resumed,p.bound);
+  b.bound = claim.bound;
+  b.count = claim.count;
+  if claim.issue == "extend" {
+    p.bound = claim.bound;
+    let trail: Vec<String> = replace(inout claim.trail,vec_new::<String>());
+    b.trail = move trail;
+    ap_wait(inout p,inout b,"extend");
+  } else if len(claim.issue) > 0 {
+    ap_job(inout b,i,"yieldClaim");
+    ap_failed(inout p,inout b,"claimError","blocked",claim.issue);
+  } else {
+    p.chain = string_from(e.origin.chain);
+    ap_job(inout b,i,"stamp");
+    if len(p.key) > 0 { ap_wait(inout p,inout b,"mark"); }
+    else {
+      ap_job(inout b,i,"yieldClaim");
+      ap_dispatch(inout p,inout b);
+    }
+  }
+}
+
+fn ap_after(inout p: ApPlan, inout b: ApBatch, e: ApEvent) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  let tree: String = string_from(row.spec.tree);
+  if len(e.head) > 0 { ap_put(inout p.heads,tree,e.head); }
+  if p.later {
+    // A failed refresh pins an empty fingerprint, distinct from an absent read.
+    if len(e.fingerprint) == 0 { ap_put(inout p.prints,tree,"\"\""); }
+    else { ap_put(inout p.prints,tree,e.fingerprint); }
+  }
+  ap_continue(inout p,inout b);
+}
+
+fn ap_result(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let outcome: String = string_from(p.verdict);
+  if outcome != "done" && outcome != "accepted" { ap_failed(inout p,inout b,"result",outcome,""); return; }
+  b.outcome = string_from(outcome);
+  if let Some(row) = vec_at_mut::<ApStep>(inout p.steps,i) {
+    row.status = string_from("done");
+    row.outcome = string_from(outcome);
+    b.compact = row.spec.name == "request.send" || row.spec.name == "request.stop";
+  }
+  ap_job(inout b,i,"result");
+  if i < len(p.steps) {
+    let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+    if len(row.merge) > 0 && row.merge != "clean" {
+      for j in 0..len(p.steps) {
+        let next: ref ApStep = vec_get::<ApStep>(p.steps,j);
+        if j > i && next.merge == "merge" && string_eq(row.spec.tree,next.spec.tree) { b.later = true; break; }
+      }
+      p.later = b.later;
+      ap_wait(inout p,inout b,"after");
+      return;
+    }
+  }
+  ap_continue(inout p,inout b);
+}
+
+fn ap_follow(inout p: ApPlan, inout b: ApBatch) -> () ! alloc {
+  let i: i64 = p.at;
+  if i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  let child: i64 = p.child;
+  if child >= 0 && child < len(row.spec.follow) {
+    b.child = child;
+    b.part = string_from(vec_get::<String>(row.spec.follow,child));
+    ap_wait(inout p,inout b,"follow");
+    return;
+  }
+  ap_job(inout b,i,"followDone");
+  ap_result(inout p,inout b);
+}
+
+fn ap_failure(inout book: AaBook, inout p: ApPlan, inout b: ApBatch, code: str) -> () ! alloc {
+  if code == "unconfirmed" { ap_failed(inout p,inout b,"failure","unknown",code); return; }
+  aa_rollback(inout book,p.chain,p.key);
+  if code == "failed" { ap_failed(inout p,inout b,"failure","failed",code); }
+  else { ap_failed(inout p,inout b,"failure","blocked",code); }
+}
+
+// Observe effects before releasing an exemption or rolling back a confirmed
+// rejection. Timeouts and interrupted sends retain both the mark and count.
+fn ap_answer(t: AjTables, inout book: AaBook, inout p: ApPlan, inout b: ApBatch, answer: str, sent: bool, created: bool, result: AjResult) -> () ! alloc {
+  let i: i64 = p.at;
+  if p.stage != "send" || i < 0 || i >= len(p.steps) { return; }
+  let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+  let verdict: AjVerdict = aj_decide(t,row.spec.name,result,string_new());
+  let mut code: String = string_from(answer);
+  if code == "unconfirmed" && row.spec.effect == "read" { code = string_from("failed"); }
+  if sent && (row.spec.effect == "low" || row.spec.effect == "change") {
+    if code == "timeout" || code == "aborted" || code == "unconfirmed" { b.recorded = string_from("unknown"); }
+    else if code == "ok" { b.recorded = string_from(verdict.recorded); }
+    else { b.recorded = string_from("failed"); }
+    ap_job(inout b,i,"effect");
+  }
+  ap_job(inout b,i,"settle");
+  if code == "aborted" { ap_failed(inout p,inout b,"interrupted","unknown",""); return; }
+  if code == "timeout" { ap_failed(inout p,inout b,"timeout","unknown","timeout"); return; }
+  if code != "ok" {
+    if code != "unconfirmed" && len(p.chain) > 0 {
+      b.code = string_from(code);
+      ap_wait(inout p,inout b,"release");
+    } else { ap_failure(inout book,inout p,inout b,code); }
+    return;
+  }
+  let queue: bool = row.spec.name == "request.send" || row.spec.name == "request.stop";
+  let place: bool = created && verdict.success && row.spec.name == "request.create-session";
+  let follow: bool = len(row.spec.creation) > 0;
+  p.verdict = string_from(verdict.outcome);
+  if queue {
+    ap_wait(inout p,inout b,"queue");
+    return;
+  }
+  ap_job(inout b,i,"draw");
+  if place {
+    ap_job(inout b,i,"placement");
+    if follow { ap_follow(inout p,inout b); return; }
+  }
+  ap_result(inout p,inout b);
+}
+
+pub fn ap_reply(inout s: AaState, run: i64, answer: str, sent: bool, created: bool, result: AjResult) -> ApBatch ! alloc {
+  let mut b: ApBatch = ap_batch(run,"");
+  let at: i64 = ap_slot(s.plans,run);
+  let mut plans: Vec<ApPlan> = replace(inout s.plans,vec_new::<ApPlan>());
+  if let Some(p) = vec_at_mut::<ApPlan>(inout plans,at) {
+    ap_answer(s.rules.tables,inout s.book,inout p,inout b,answer,sent,created,result);
+  }
+  s.plans = move plans;
+  return move b;
+}
+
+fn ap_advance(inout s: AaState, inout p: ApPlan, inout b: ApBatch, e: ApEvent) -> () ! alloc {
+  let i: i64 = p.at;
+  if p.stage == "destination" || p.stage == "creation" || p.stage == "allow" {
+    let ok: bool = ap_projected(inout s.book,inout p,inout b,e);
+    if ok && i >= 0 && i < len(p.steps) {
+      p.at = i+1;
+      ap_preflight(inout s.records,inout p,inout b);
+    }
+    return;
+  }
+  if p.stage == "open" {
+    if e.answer == "declined" { ap_reject(inout p,inout b,"declined"); }
+    else if e.answer != "accepted" { ap_reject(inout p,inout b,"closed"); }
+    else if e.closed { ap_reject(inout p,inout b,"ended"); }
+    else if !e.enabled { ap_reject(inout p,inout b,"disabled"); }
+    else if p.blocked { ap_reject(inout p,inout b,"blockedAfter"); }
+    else {
+      p.approval = string_from(e.approval);
+      ap_started(inout s.records,p.id);
+      ap_running(inout p,inout b);
+    }
+    return;
+  }
+  if i < 0 || i >= len(p.steps) || !p.running { return; }
+  if e.answer == "guard" {
+    if p.stop || e.stopped { ap_end(inout p,inout b,"user"); }
+    else if e.closed { ap_end(inout p,inout b,"aborted"); }
+    else if !e.enabled { ap_failed(inout p,inout b,"off","blocked","off"); }
+    else if !p.known_origin && e.human { ap_checks(inout p,inout b); }
+    else { ap_failed(inout p,inout b,"changed","blocked",""); }
+  } else if e.answer == "check" && e.closed { ap_end(inout p,inout b,"aborted"); }
+  else if p.stage == "recheck" { ap_recheck(inout p,inout b,e); }
+  else if p.stage == "reserve" || p.stage == "extend" { ap_reserve(inout s.book,inout p,inout b,e); }
+  else if p.stage == "mark" {
+    let duplicate: bool = aa_duplicate_at(inout s.book,p.key,e.now,true);
+    if duplicate {
+      aa_rollback(inout s.book,p.chain,"");
+      ap_failed(inout p,inout b,"repeat","blocked","duplicate");
+    } else { ap_dispatch(inout p,inout b); }
+  } else if p.stage == "send" && e.answer == "unavailable" {
+    aa_rollback(inout s.book,p.chain,"");
+    ap_failed(inout p,inout b,"unavailable","failed","unavailable");
+  } else if p.stage == "send" && e.answer == "budget" {
+    aa_rollback(inout s.book,p.chain,p.key);
+    ap_failed(inout p,inout b,"budget","blocked","budget");
+  } else if p.stage == "release" { ap_failure(inout s.book,inout p,inout b,e.answer); }
+  else if p.stage == "follow" {
+    if e.answer == "ok" && p.child < MAX_LEN {
+      p.child = p.child+1;
+      ap_follow(inout p,inout b);
+    } else {
+      b.child = p.child;
+      p.verdict = if e.answer == "unknown" { string_from("unknown") } else { string_from("partial") };
+      ap_job(inout b,i,"followFailed");
+      ap_result(inout p,inout b);
+    }
+  } else if p.stage == "after" { ap_after(inout p,inout b,e); }
+}
+
+pub fn ap_next(inout s: AaState, run: i64, e: ApEvent) -> ApBatch ! alloc {
+  let mut b: ApBatch = ap_batch(run,"");
+  let at: i64 = ap_slot(s.plans,run);
+  let mut plans: Vec<ApPlan> = replace(inout s.plans,vec_new::<ApPlan>());
+  if let Some(p) = vec_at_mut::<ApPlan>(inout plans,at) { ap_advance(inout s,inout p,inout b,e); }
+  s.plans = move plans;
+  return move b;
+}
+
+// Queue reads happen after the effect observer and the dispatch microtask.
+pub fn ap_queue(inout s: AaState, run: i64, found: bool, previous: Vec<String>, request: str, queue: Vec<McpPair>, turns: Vec<AjTurn>) -> ApBatch ! alloc {
+  let mut b: ApBatch = ap_batch(run,"");
+  let at: i64 = ap_slot(s.plans,run);
+  let mut plans: Vec<ApPlan> = replace(inout s.plans,vec_new::<ApPlan>());
+  if let Some(p) = vec_at_mut::<ApPlan>(inout plans,at) {
+    let i: i64 = p.at;
+    if p.stage == "queue" && i >= 0 && i < len(p.steps) {
+      if found {
+        let row: ref ApStep = vec_get::<ApStep>(p.steps,i);
+        let q: AjSummary = aj_summary(row.spec.name == "request.stop",previous,request,queue,turns);
+        b.key = string_from(q.key);
+        b.pending = q.pending;
+        b.held = q.held;
+        b.waiting = q.waiting;
+        b.count = q.count;
+        b.place = q.place;
+        b.queued = q.queued;
+        b.turn = q.turn;
+        b.steer = q.steer;
+        b.wrap = q.wrap;
+        b.queue_held = q.queue_held;
+        b.stopped = q.stopped;
+        let lean: AjVerdict = aj_decide(s.rules.tables,row.spec.name,s.rules.tables.lean,string_new());
+        p.verdict = string_from(lean.outcome);
+      }
+      ap_job(inout b,i,"draw");
+      ap_result(inout p,inout b);
+    }
+  }
+  s.plans = move plans;
+  return move b;
+}

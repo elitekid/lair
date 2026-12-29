@@ -56,12 +56,6 @@ export interface MigrateLedger {
   alreadyProjects(runId: string): number;
 }
 
-export interface MemoryOriginRow { tool?: string; app?: string; display?: string; at: string }
-
-export function readMemoryOrigins(db: SessionDb, ids: ReadonlySet<string>): Map<string, MemoryOriginRow> {
-  return new Map(calls.readMemoryOrigins<Array<[string, MemoryOriginRow]>>(db, { ids: [...ids] }));
-}
-
 export function createMigrateLedger(db: SessionDb): MigrateLedger {
   return {
     insertRun(run) {

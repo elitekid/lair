@@ -1,14 +1,13 @@
 // Rule files, project instructions, shared rules and engine file memory.
 // Avoid service and runtime imports. Read only commonRules and update it via commitSettings. The runtime calls ruleHandlers.
-import { createHash } from 'node:crypto';
-import { access, lstat, readdir, realpath } from 'node:fs/promises';
-import { agentTools, type RuleSpot } from '../agent-tools-native';
-import { constants as fsConstants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { platformCode, utf16 } from '../checkpoint-native';
+import { fileError } from '../files-native';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { ENGINE_IDS, type EngineId, type RuleFile, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesTarget, type CommonRulesView, type RuleScope, RULE_SCOPES, type MemoryAction, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRuleName, type ProjectRulesAction, type ProjectRulesResult, type Session } from '../../shared/contracts';
-import { message, identifier } from './common';
-import { wire, wireOf, WireError, type WireText } from '../../shared/i18n/wire';
+import { join } from 'node:path';
+import { ENGINE_IDS, type EngineId, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesView, type CommonRulesTarget, type RuleScope, type SentFrom, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRulesResult, type Session } from '../../shared/contracts';
+import { message } from './common';
+import { wire, wireOf, WireError, type WireKey } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
 import type { ProviderLink } from '../local-context';
 import { engineRequestText, type EngineInputDeps, type EngineInputRequest } from '../engine-input';
@@ -16,35 +15,28 @@ import type { createOutputResolver } from '../output-folder';
 import { pinRunFolders } from '../project-folders';
 import { pickContextBlocks } from '../sent-context';
 import type { MemoryContext } from '../memory-context';
-import { CREATABLE_PROJECT_RULES, COMMON_RULE_TITLE_LIMIT, COMMON_RULE_FILE_TEXT_LIMIT, type CommonRuleBlock, type InstructionPreview, type NewChatPreview } from '../../shared/rules-types';
+import { CREATABLE_PROJECT_RULES, COMMON_RULE_TITLE_LIMIT, COMMON_RULE_FILE_TEXT_LIMIT, type InstructionPreview, type NewChatPreview } from '../../shared/rules-types';
 import type { AppSettings } from '../store';
 import { previousAnswerLanguage } from '../../logic/answer-language';
 import { answerLanguageLine, resolveAnswerLanguage } from '../../shared/engine-text';
 import { appInstructionsInfo, appRulesPending, codexRulesBody, appRulesText } from '../app-rules-delivery';
 import { canReadMoreOn } from '../delivery-queue';
-import { saveRuleRows, settingsWithRules, type RuleBlock } from '../rule-rows';
-import type { CommonMemoryTables, MemoryEdit } from '../common-memory-store';
-import type { CommonMemory } from '../../shared/common-memory-types';
-import { RULES_END, findBlock, removeBlock, rulesOverLimit } from '../common-rules';
-import { SHORT_MEMORY_LIMIT, memoryChars, sensitiveReason } from '../../shared/common-memory';
-import { memoryWriteStop } from '../memory-consent';
+import { resolvedNames, rulePlan, saveRuleRows, type RulePlan } from '../rule-rows';
+import type { CommonMemoryTables } from '../common-memory-store';
+import { storeNative, type MemoryNative, type RuleViewConfig, type RuleViewState, type RuleIssue, type RuleReply, type RulePage, type RuleRequestFacts, type CommonRulePaths, type CommonRuleFacts, type CommonRuleChecked, type MemoryTurnFacts } from '../store-native';
+import { COMMON_MEMORY_LIMITS, SHORT_MEMORY_LIMIT, SENSITIVE_PATTERNS } from '../../shared/common-memory';
 import type { AppRulesDelivery } from '../engine-contract';
-import { hasAgentsLink, outsideFences } from '../migrate/rule-targets';
-import { ruleFolderFiles } from '../migrate/work-checkup';
-import { instructionKey as ruleKey } from '../../logic/app-instructions';
 import { RULE_PLACES, userBase } from '../migrate/other-tool-rules';
 import { ENGINE_RULE_FILES } from '../migrate/engine-rule-files';
 import { opencodeConfigDir } from '../mcp-import-sources';
-import { within } from '../workspace';
-import { type FileAccess, memoryFileName } from '../files';
+import type { FileAccess } from '../files';
 import { outsideFolder, type FileTargetDeps } from '../file-targets';
-import { samePath } from '../path-compare';
 import type { DomainHandlers } from './types';
 import { originPath, type WorktreeAt } from '../worktree-origin';
-import { alignOffset, fitSlice, offsetOf } from './ai-result';
-import { redactProviderKeys } from '../provider-accounts';
+import { AI_RESULT_BYTES } from './ai-result';
+import { providerRedactionForms, redactedValueCount } from '../provider-accounts';
 
-/** AI action read fields. The main process bridge sets forAi and offsetOf validates offset on use. */
+/** AI action read fields. The main process bridge sets forAi. */
 interface PreviewRun {
   input: EngineInputDeps & { output: ReturnType<typeof createOutputResolver> };
   tools(session: Session, turn: EngineInputRequest['turn']): EngineInputRequest['appTools'];
@@ -56,149 +48,127 @@ interface RulePreview {
     run: PreviewRun; accountHome?: string; delivery?: AppRulesDelivery; noActions?: boolean; full?: boolean; locale?: string;
   };
 }
-type AiReadArgs = { forAi?: true; offset?: number };
 const isForAi = (value: unknown): boolean => (value as { forAi?: unknown } | null | undefined)?.forAi === true;
-const aiReadArgs = (v: Record<string, unknown>): AiReadArgs => v.forAi === true ? { forAi: true, ...(v.offset !== undefined ? { offset: v.offset as number } : {}) } : {};
 
-/**
- * Return the revision first in head and a page of text. Mask linked account keys before slicing to avoid exposing fragments across pages.
- * offset, end, total and nextOffset are UTF-16 positions in the masked text.
- */
-function textPage(head: Record<string, unknown>, raw: string, offset: unknown): Record<string, unknown> {
-  const text = redactProviderKeys(raw);
-  const total = text.length;
-  const start = alignOffset(text, Math.min(offsetOf(offset), total));
-  const build = (body: string, end: number) => ({ ...head, offset: start, end, total, ...(end < total ? { nextOffset: end } : {}), text: body });
-  const { body, end } = fitSlice(text, start, build);
-  return build(body, end);
+// Include legacy notice and lock strings in the native page's JSON byte budget.
+const viewLabels = {
+  'wireWork.rules.lockNotShown': /* i18n-keep: fallback for older clients */ '내용을 보일 수 없는 파일이라 고치지 않아.',
+  'wireWork.rules.lockNoWrite': /* i18n-keep: fallback for older clients */ '쓰기 권한이 없는 파일이라 고치지 않아.',
+  'wireWork.rules.newFile': /* i18n-keep: fallback for older clients */ '아직 없는 파일이야. 저장하면 새로 만들어.',
+  'wireWork.rules.lockOutsideProject': /* i18n-keep: fallback for older clients */ '프로젝트 폴더 밖 파일을 가리키는 링크라 읽기만 해.',
+  'wireWork.rules.lockUserRule': /* i18n-keep: fallback for older clients */ '다른 앱과 CLI도 같이 읽는 사용자 규칙이라 여기서는 읽기만 해.',
+  'wireWork.rules.lockManaged': /* i18n-keep: fallback for older clients */ '관리 정책 파일은 앱이 고치지 않아.',
+  'wireWork.rules.lockMemory': /* i18n-keep: fallback for older clients */ '자동 기억은 적용된 규칙 아래 "기억 열기"에서 고쳐.',
+  'wireWork.rules.lockUnknownKind': /* i18n-keep: fallback for older clients */ '엔진이 알린 종류를 앱이 몰라서 읽기만 해.',
+  'wireWork.rules.lockNoFolder': /* i18n-keep: fallback for older clients */ '이 대화의 작업 폴더를 확인할 수 없어서 읽기만 해.',
+  'wireWork.rules.lockOutsideWorkspace': /* i18n-keep: fallback for older clients */ '이 대화의 작업 폴더 밖 파일이라 읽기만 해.',
+  'wireWork.rules.tooLarge': /* i18n-keep: fallback for older clients */ '2 MiB를 넘는 파일은 내용을 보이지 않아.',
+  'wireWork.rules.notUtf8': /* i18n-keep: fallback for older clients */ 'UTF-8 텍스트가 아니어서 내용을 보이지 않아.',
+} satisfies Partial<Record<WireKey, string>>;
+const labels = Object.entries(viewLabels).map(([key, text]) => ({ key, text }));
+const fallback: Partial<Record<WireKey, string>> = {
+  ...viewLabels,
+  'wireWork.rules.reqMemory': /* i18n-keep: fallback for older clients */ '기억 요청을 확인할 수 없어.',
+  'wireWork.rules.reqMemoryName': /* i18n-keep: fallback for older clients */ '기억 파일 이름을 확인할 수 없어.',
+  'wireWork.rules.reqMemoryVersion': /* i18n-keep: fallback for older clients */ '기억 파일의 버전을 확인할 수 없어.',
+  'wireWork.rules.reqProject': /* i18n-keep: fallback for older clients */ '프로젝트 지시 요청을 확인할 수 없어.',
+  'wireWork.rules.reqProjectName': /* i18n-keep: fallback for older clients */ '지시 파일 이름을 확인할 수 없어.',
+  'wireWork.edit.invalidTextRule': /* i18n-keep: fallback for older clients */ '저장할 규칙 글을 확인할 수 없어.',
+  'wireWork.rules.closing': /* i18n-keep: fallback for older clients */ '앱 종료 중이야.',
+  'wireWork.rules.fileMissing': /* i18n-keep: fallback for older clients */ '규칙 파일이 옮겨졌거나 없어졌어.',
+  'wireWork.rules.savingRule': /* i18n-keep: fallback for older clients */ '같은 규칙 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.',
+  'wireWork.rules.projectNotFound': /* i18n-keep: fallback for older clients */ '프로젝트를 찾을 수 없어. 목록을 다시 열어 줘.',
+  'wireWork.rules.projectFileMissing': /* i18n-keep: fallback for older clients */ '지시 파일이 옮겨졌거나 없어졌어.',
+  'wireWork.rules.outsideCreate': /* i18n-keep: fallback for older clients */ '프로젝트 폴더 밖이라 만들지 않아.',
+  'wireWork.rules.savingProject': /* i18n-keep: fallback for older clients */ '같은 지시 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.',
+  'wireWork.rules.memoryNotReported': /* i18n-keep: fallback for older clients */ '이 요청에 Claude가 알린 기억 폴더가 아니야.',
+  'wireWork.rules.memoryDirGone': /* i18n-keep: fallback for older clients */ '기억 폴더가 없어졌어.',
+  'wireWork.rules.memoryFileNotFound': /* i18n-keep: fallback for older clients */ '기억 파일을 찾지 못했어. 목록을 다시 열어 줘.',
+  'wireWork.rules.savingMemory': /* i18n-keep: fallback for older clients */ '같은 기억 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.',
+  'wireWork.rules.memoryIndexKeep': /* i18n-keep: fallback for older clients */ 'MEMORY.md는 잊을 수 없어.',
+  'wireWork.rules.memoryIndexChanged': /* i18n-keep: fallback for older clients */ '색인(MEMORY.md)이 방금 바뀌어 잊지 않았어. 다시 해 줘.',
+  'wireWork.rules.reqRuleFile': /* i18n-keep: fallback for older clients */ '열 규칙 파일을 확인할 수 없어.',
+  'wireWork.rules.ruleFileNotReported': /* i18n-keep: fallback for older clients */ '이 요청에 엔진이 알린 규칙 파일이 아니야.',
+  'wireWork.aiResult.offsetInvalid': /* i18n-keep: fallback for older clients */ 'offset 은 0 이상의 정수여야 합니다.',
+  'wireWork.rules.memoryForgetConflict': /* i18n-keep: fallback for older clients */ '파일이 방금 바뀌어 지우지 않았어. 목록을 다시 열어 확인해 줘.',
+  'wireWork.rules.memoryForgetConflictIndexed': /* i18n-keep: fallback for older clients */ '색인 줄은 뺐지만 파일이 방금 바뀌어 지우지 않았어. 목록을 다시 열어 확인해 줘.',
+  'wireWork.rules.memoryFolderNotReal': /* i18n-keep: fallback for older clients */ '기억 폴더가 실제 폴더가 아니야.',
+  'wireWork.rules.targetNoFolder': /* i18n-keep: fallback for older clients */ '파일을 둘 폴더가 없어.',
+  'wireWork.rules.targetLinkBroken': /* i18n-keep: fallback for older clients */ '링크가 가리키는 파일이 없어.',
+  'wireWork.rules.targetTooLarge': /* i18n-keep: fallback for older clients */ '2 MiB를 넘는 파일이야.',
+  'wireWork.rules.targetNotUtf8': /* i18n-keep: fallback for older clients */ 'UTF-8 텍스트가 아니야.',
+  'wireWork.rules.removeNoPermission': /* i18n-keep: fallback for older clients */ '이 폴더에서 지울 권한이 없어.',
+  'wireWork.rules.removeTooLarge': /* i18n-keep: fallback for older clients */ '2 MiB를 넘는 파일은 지우지 않아.',
+  'wireWork.rules.createLimit': /* i18n-keep: fallback for older clients */ '규칙 파일은 2 MiB까지만 저장해.',
+  'wireWork.rules.createExistingTooLarge': /* i18n-keep: fallback for older clients */ '2 MiB를 넘는 규칙 파일은 고치지 않아.',
+  'wireWork.rules.createFolderChanged': /* i18n-keep: fallback for older clients */ '규칙 파일을 둘 폴더가 바뀌었어.',
+  'wireWork.rules.createNoWrite': /* i18n-keep: fallback for older clients */ '이 폴더에 쓸 권한이 없어서 규칙 파일을 만들지 않았어.',
+  'wireWork.edit.tooLargeRule': /* i18n-keep: fallback for older clients */ '2 MiB를 넘는 규칙 파일은 고치지 않아.',
+  'wireWork.edit.notUtf8Rule': /* i18n-keep: fallback for older clients */ 'UTF-8 텍스트가 아닌 규칙 파일은 고치지 않아.',
+  'wireWork.edit.saveLimitRule': /* i18n-keep: fallback for older clients */ '규칙 파일은 2 MiB까지만 저장해.',
+  'wireWork.edit.noWrite': /* i18n-keep: fallback for older clients */ '쓰기 권한이 없는 파일이라 고치지 않았어.',
+  'wireWork.edit.tempNotFile': /* i18n-keep: fallback for older clients */ '저장할 임시 파일이 일반 파일이 아니야.',
+  'wireWork.edit.folderChangedRule': /* i18n-keep: fallback for older clients */ '규칙 파일이 있는 폴더가 바뀌었어. 다시 열어 줘.',
+  'wireWork.edit.folderNoWriteRule': /* i18n-keep: fallback for older clients */ '이 폴더에 쓸 권한이 없어서 규칙 파일을 고치지 않았어.',
+  'wireWork.edit.keepChangingRule': /* i18n-keep: fallback for older clients */ '저장하는 동안 규칙 파일이 계속 바뀌었어. 잠시 뒤 다시 저장해 줘.',
+};
+
+const ruleError = (key: string) => new WireError({ key }, fallback[key as WireKey]);
+function requestError(issue: RuleIssue) {
+  if (issue.key === 'URIError') return new URIError('URI malformed');
+  if (issue.key) return ruleError(issue.key);
+  if (issue.code) return fileError({ code: issue.code, why: { call: issue.call, at: issue.at } });
 }
 
-/**
- * AI instruction or memory file with revision first and UI wire text omitted. Leave files without text unpaged.
- * If expected from the previous page differs from the current revision, set changed and restart at the first page regardless of offset.
- */
-function ruleViewPage(view: RuleFileView, offset: unknown, expected?: string): Record<string, unknown> {
-  const { version, text, noticeI18n: _noticeI18n, lockI18n: _lockI18n, ...rest } = view;
-  const changed = expected !== undefined && expected !== version;
-  const head = { ...(version !== undefined ? { version } : {}), ...(changed ? { changed: true } : {}), ...rest };
-  return text === undefined ? head : textPage(head, text, changed ? undefined : offset);
+const locale = new Intl.DateTimeFormat().resolvedOptions().locale;
+const field = (value: unknown) => typeof value === 'string' ? value : '';
+const pageOffset = (value: unknown) => value == null ? 0 : typeof value === 'number' ? value : -1;
+function masks(enabled: boolean) {
+  const keys = enabled ? providerRedactionForms() : [];
+  return { forms: utf16(keys.join('')), lengths: keys.map(key => key.length) };
 }
 
-const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+function paged(head: Record<string, unknown>, { offset, end, total, next, body }: RulePage) {
+  if (offset < 0) throw ruleError('wireWork.aiResult.offsetInvalid');
+  return { ...head, offset, end, total, ...(next >= 0 ? { nextOffset: next } : {}),
+    text: Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('utf16le') };
+}
 
-/** Editing restriction with legacy text (lock) and a localized UI wire key (lockI18n). */
-type RuleLock = { lock: string; lockI18n: WireText };
-const NOT_SHOWN_LOCK: RuleLock = { lock: /* i18n-keep: fallback for older clients without lockI18n */ '내용을 보일 수 없는 파일이라 고치지 않아.', lockI18n: wire('wireWork.rules.lockNotShown') };
-const NO_WRITE_LOCK: RuleLock = { lock: /* i18n-keep: fallback for older clients without lockI18n */ '쓰기 권한이 없는 파일이라 고치지 않아.', lockI18n: wire('wireWork.rules.lockNoWrite') };
+// Common rule previews still supply the head from the engine and settings.
+function textPage(head: Record<string, unknown>, raw: string, offset: unknown) {
+  const { forms, lengths } = masks(true);
+  return paged(head, native().rrPage(utf16(raw), JSON.stringify(head), pageOffset(offset), AI_RESULT_BYTES, forms, lengths));
+}
 
-/** Memory requests require a nonhidden .md filename without path separators. */
-function memoryAction(value: unknown): MemoryAction {
-  const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined;
-  if (!v || typeof v.sessionId !== 'string' || !identifier.test(v.sessionId) || typeof v.turnId !== 'string' || !identifier.test(v.turnId)) {
-    throw new WireError(wire('wireWork.rules.reqMemory'), '기억 요청을 확인할 수 없어.');
+function ruleReply(result: RuleReply): unknown {
+  const error = requestError(result);
+  if (error) throw error;
+  if (result.dir) {
+    return { folder: { dir: result.dir, exists: result.present, files: result.names.map((name, i) => ({
+      name, size: result.sizes[i], modifiedAt: new Date(result.times[i]!).toISOString(),
+      ...(result.kinds[i] ? { type: result.kinds[i] } : {}), ...(result.notes[i] ? { description: result.notes[i] } : {}),
+    })) } };
   }
-  const base = { sessionId: v.sessionId, turnId: v.turnId };
-  if (v.kind === 'list') return { kind: 'list', ...base };
-  if (typeof v.name !== 'string' || !memoryFileName(v.name)) throw new WireError(wire('wireWork.rules.reqMemoryName'), '기억 파일 이름을 확인할 수 없어.');
-  if (v.kind === 'read') return { kind: 'read', ...base, name: v.name, ...aiReadArgs(v), ...(v.forAi === true && typeof v.version === 'string' ? { version: v.version } : {}) };
-  if (typeof v.version !== 'string' || !/^[a-f\d]{64}$/.test(v.version)) throw new WireError(wire('wireWork.rules.reqMemoryVersion'), '기억 파일의 버전을 확인할 수 없어.');
-  if (v.kind === 'forget') return { kind: 'forget', ...base, name: v.name, version: v.version };
-  if (v.kind === 'write' && typeof v.text === 'string' && v.text.length <= 2 * 1024 * 1024) return { kind: 'write', ...base, name: v.name, version: v.version, text: v.text };
-  throw new WireError(wire('wireWork.rules.reqMemory'), '기억 요청을 확인할 수 없어.');
+  if (!result.answer) return { files: result.items.map((item, i) => {
+    const row = JSON.parse(item) as ProjectRuleItem;
+    const problem = requestError({ key: result.itemKeys[i]!, code: result.itemCodes[i]!, call: result.itemCalls[i]!, at: result.itemAts[i]! });
+    if (!problem) return row;
+    const problemI18n = wireOf(problem);
+    return { ...row, problem: problem.message, ...(problemI18n ? { problemI18n } : {}) };
+  }) };
+  const answer = JSON.parse(result.answer);
+  // An unreadable conflict originally carried own properties with undefined values.
+  if (answer.conflict && !('version' in answer.conflict)) answer.conflict = { version: undefined, ...answer.conflict, text: undefined };
+  if (answer.save && !('text' in answer.save.view)) answer.save.view.text = undefined;
+  return result.offset < 0 ? answer : paged(answer, result);
 }
 
-/** Project instruction requests accept only predefined filenames. */
-function projectRulesAction(value: unknown): ProjectRulesAction & AiReadArgs {
-  const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined;
-  if (!v || typeof v.projectId !== 'string' || !identifier.test(v.projectId)) throw new WireError(wire('wireWork.rules.reqProject'), '프로젝트 지시 요청을 확인할 수 없어.');
-  if (v.kind === 'list') return { kind: 'list', projectId: v.projectId, ...aiReadArgs(v) };
-  if (!PROJECT_RULE_NAMES.includes(v.name as ProjectRuleName)) throw new WireError(wire('wireWork.rules.reqProjectName'), '지시 파일 이름을 확인할 수 없어.');
-  const name = v.name as ProjectRuleName;
-  if (v.kind === 'read') return { kind: 'read', projectId: v.projectId, name, ...aiReadArgs(v), ...(v.forAi === true && typeof v.version === 'string' ? { version: v.version } : {}) };
-  if (v.kind === 'write' && typeof v.version === 'string' && /^[a-f\d]{64}$/.test(v.version) && typeof v.text === 'string' && v.text.length <= 2 * 1024 * 1024) {
-    return { kind: 'write', projectId: v.projectId, name, version: v.version, text: v.text };
-  }
-  throw new WireError(wire('wireWork.rules.reqProject'), '프로젝트 지시 요청을 확인할 수 없어.');
-}
-
-/** Return the empty file revision for missing instructions. Saving with this revision creates a file only if absent. */
-const EMPTY_RULE_VERSION = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
-
-/** Instruction files that can be created when missing. Show others only when present. */
-const CREATABLE_RULES: ReadonlySet<ProjectRuleName> = new Set<ProjectRuleName>(CREATABLE_PROJECT_RULES);
-
-/** The 32 KiB per-scope limit covers combined body text including disabled blocks. */
-function ruleBlock(value: unknown): CommonRuleBlock {
-  const block = value as Partial<CommonRuleBlock> | null;
-  if (typeof block?.text !== 'string' || (block.enabled !== undefined && typeof block.enabled !== 'boolean')) throw new WireError(wire('wireWork.rules.reqCommon'));
-  if (block.text.includes(RULES_END) || /<!--\s*lair:rules:start/.test(block.text)) throw new WireError(wire('wireWork.rules.reqCommonMarker'));
-  const engines = block.engines === undefined ? ENGINE_IDS : block.engines;
-  if (!Array.isArray(engines) || engines.some(engine => !ENGINE_IDS.includes(engine))) throw new WireError(wire('wireWork.rules.reqCommonEngines'));
-  if (block.title !== undefined && (typeof block.title !== 'string' || block.title.length > COMMON_RULE_TITLE_LIMIT)) throw new WireError(wire('wireWork.rules.reqCommon'));
-  if (block.projectId !== undefined && (typeof block.projectId !== 'string' || !identifier.test(block.projectId))) throw new WireError(wire('wireWork.rules.reqCommon'));
-  return { ...(block.projectId ? { projectId: block.projectId } : {}), ...(typeof block.imported === 'boolean' ? { imported: block.imported } : {}),
-    ...(typeof block.sourceSessionId === 'string' && identifier.test(block.sourceSessionId) ? { sourceSessionId: block.sourceSessionId } : {}),
-    ...(block.title?.trim() ? { title: block.title.trim() } : {}), text: block.text, engines: ENGINE_IDS.filter(engine => engines.includes(engine)), enabled: block.enabled !== false };
-}
-
+type RuleRead = Extract<CommonRulesAction, { kind: 'read' }>;
 type RuleSave = Extract<CommonRulesAction, { kind: 'save' }>;
-type ParsedRulesAction = Extract<CommonRulesAction, { kind: 'read' }> |
-  { kind: 'file'; scope: RuleScope; file: NonNullable<RuleSave['file']>; expectedRevision: number } |
-  ({ kind: 'save'; scope: RuleScope; expectedRevision: number | null; link?: RuleSave['link'] } & ({ blocks: CommonRuleBlock[] } | { text: string; engines: EngineId[] }));
-
-function commonRulesAction(value: unknown): ParsedRulesAction {
-  const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined;
-  if (!v || (v.scope !== undefined && !RULE_SCOPES.includes(v.scope as RuleScope))) throw new WireError(wire('wireWork.rules.reqCommon'));
-  const scope = v.scope as RuleScope | undefined;
-  if (v.kind === 'read') {
-    if (v.engine !== undefined) {
-      if (!ENGINE_IDS.includes(v.engine as EngineId) || (v.sessionId !== undefined && (typeof v.sessionId !== 'string' || !identifier.test(v.sessionId)))) {
-        throw new WireError(wire('wireWork.rules.reqCommon'));
-      }
-      const newChat = v.newChat as NewChatPreview | undefined;
-      if (newChat !== undefined && (v.sessionId !== undefined || !newChat || typeof newChat !== 'object' || Array.isArray(newChat)
-        || [newChat.projectPath, newChat.projectId, newChat.model, newChat.account].some(item => item !== undefined && typeof item !== 'string')
-        || [newChat.temporary, newChat.memoryOff, newChat.webOff].some(item => item !== undefined && typeof item !== 'boolean'))) {
-        throw new WireError(wire('wireWork.rules.reqCommon'));
-      }
-      return { kind: 'read', engine: v.engine as EngineId, ...(v.sessionId ? { sessionId: v.sessionId } : { newChat }), ...aiReadArgs(v) };
-    }
-    if (v.forAi !== true) return { kind: 'read' };
-    const index = v.blockIndex ?? 0;
-    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) throw new WireError(wire('wireWork.rules.reqCommon'));
-    return { kind: 'read', scope, blockIndex: index, ...aiReadArgs(v),
-      ...(typeof v.revision === 'number' && Number.isSafeInteger(v.revision) && v.revision >= 0 ? { revision: v.revision } : {}) };
-  }
-  if (v.kind !== 'save' || !scope) throw new WireError(wire('wireWork.rules.reqCommon'));
-  const expectedRevision = expectedRevisionOf(v.expectedRevision);
-  if (v.file || v.link) {
-    if (expectedRevision === null || v.blocks !== undefined || v.text !== undefined || (v.file && v.link)) throw new WireError(wire('wireWork.rules.reqCommon'));
-    const { file, link } = v as RuleSave;
-    if (file && (scope === 'user' || file.keep) && (file.account === undefined || typeof file.account === 'string') && ENGINE_IDS.includes(file.engine) && typeof file.path === 'string' && (file.version === null || (typeof file.version === 'string' && /^[a-f0-9]{64}$/.test(file.version)))
-      && (file.keep ? (file.keep === 'rule' || file.keep === 'file') && Number.isSafeInteger(file.blockIndex) && !!file.version : typeof file.text === 'string' && file.text.length <= COMMON_RULE_FILE_TEXT_LIMIT)) {
-      return { kind: 'file', file, scope, expectedRevision };
-    }
-    if (scope === 'user' && link && Array.isArray(link.engines) && link.engines.length && link.engines.every(engine => ENGINE_IDS.includes(engine))
-      && typeof link.path === 'string' && (!link.path || isAbsolute(link.path) && /\.md$/i.test(link.path))) {
-      return { kind: 'save', link, scope, blocks: [], expectedRevision };
-    }
-    throw new WireError(wire('wireWork.rules.reqCommon'));
-  }
-  if (v.blocks !== undefined) {
-    if (!Array.isArray(v.blocks) || v.text !== undefined || v.engines !== undefined || expectedRevision === null) throw new WireError(wire('wireWork.rules.reqCommon'));
-    return { kind: 'save', scope, blocks: v.blocks.map(ruleBlock), expectedRevision };
-  }
-  if (!Array.isArray(v.engines)) throw new WireError(wire('wireWork.rules.reqCommonEngines'));
-  const { text, engines } = ruleBlock(v);
-  return { kind: 'save', scope, text, engines, expectedRevision };
-}
-
-/** Revision read before save or undo. Reject missing revisions from older clients with an error code. Explicit null bypasses checking for phone protocol v1. */
-function expectedRevisionOf(value: unknown): number | null {
-  if (value === null) return null;
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
-  throw new WireError(wire('wireWork.rules.revisionRequired'), /* i18n-keep: for AI */ 'expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.', 'rules-revision-required');
-}
+type RuleSource = { sessionId?: string; turnId?: string };
+type Assembled = Pick<InstructionPreview, 'defaultPath' | 'globalPath' | 'link' | 'linkEngines' | 'creationPath' | 'text' | 'included' | 'duplicates' | 'files' | 'sources' | 'ruleText'> & {
+  common?: string; versions: { path: string; realPath: string; version: string }[];
+};
 
 /** Settings accessed by rule requests. */
 type RuleSettingKey = 'commonRules' | 'appActionsEnabled' | 'answerLanguage';
@@ -206,7 +176,7 @@ type RuleSettingKey = 'commonRules' | 'appActionsEnabled' | 'answerLanguage';
 /** The service wraps these dependencies in arrow functions at construction. Call them at point of use. */
 export interface RuleRequestDeps {
   /** Use only the required file methods. Call deps.files.<name>(…) on the original service object to preserve method binding. */
-  files: Pick<FileAccess, 'readRuleFile' | 'readRuleTarget' | 'writeRuleFile' | 'replaceRuleFile' | 'removeRuleFile' | 'listMemoryFolder'>;
+  files: Pick<FileAccess, 'readRuleTarget' | 'replaceRuleFile' | 'removeRuleFile'>;
   /** Look up a session by ID (sessions.get). */
   session(id: string): Session | undefined;
   /** Look up a project by ID (projects.get). */
@@ -232,100 +202,44 @@ export interface RuleRequestDeps {
 type Accounts = ReadonlyMap<EngineId, string[]>;
 
 // Reuse the import table for tool rule locations. AGENTS.md is shared across tools.
-const pathKey = (path: string) => '/' + path.replace(/\\/g, '/').toLowerCase().replace(/^\/+/, '');
 const toolRoots = { home: homedir(), env: process.env, platform: process.platform };
-const toolPaths = RULE_PLACES.map(({ base, path, shape, tool, suffix }) => {
-  const root = userBase(base, toolRoots);
-  return { path: pathKey(root ? join(root, path) : path), anchored: Boolean(root), shape, tool, suffix };
-});
-function homeFor(engine: EngineId): string | undefined {
+function engineHomes(): Partial<Record<EngineId, string>> {
   const home = homedir();
   const env = process.env;
-  const homes: Partial<Record<EngineId, string>> = {
+  return {
     claude: env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude'),
     codex: env.CODEX_HOME?.trim() || join(home, '.codex'),
     opencode: opencodeConfigDir(env, home),
     kiro: env.KIRO_HOME?.trim() || join(home, '.kiro'),
     qwen: env.QWEN_HOME?.trim() || join(home, '.qwen'),
   };
-  return homes[engine];
 }
 
-const homePaths = (['codex', 'claude', 'opencode', 'kiro', 'qwen'] as const).map(id => ({
-  id, root: pathKey(homeFor(id)!).replace(/\/+$/, ''),
-}));
-
-function allowedPath(path: string, active: Accounts) {
-  if (!active.size) return false;
-  const key = pathKey(path.startsWith('~/') ? join(toolRoots.home, path.slice(2)) : path);
-  const account = /\/engine-homes\/([^/]+)\/([^/]+)(?:\/|$)/.exec(key);
-  if (account && !active.get(account[1] as EngineId)?.includes(account[2])) return false;
-  for (const { id, root } of homePaths) {
-    if ((key === root || key.startsWith(root + '/')) && !active.get(id)?.includes('default')) return false;
-  }
-  if (key.endsWith('/agent.md')) return active.has('grok');
-  if (key.endsWith('/agents.override.md') || key.endsWith('/.codex/agents.md')) return active.has('codex');
-  if (/\/claude(?:\.local)?\.md$/.test(key) || key.endsWith('/.claude/agents.md') || key.includes('/.claude/rules/')) return active.has('claude');
-  if (key.includes('/.agents/rules/') || key.endsWith('/.agents/agents.md')) return active.has('agy');
-  if (key.includes('/.kiro/steering/') || key.endsWith('/.kiro/agents.md')) return active.has('kiro');
-  if (/\/qwen(?:\.local)?\.md$/.test(key) || key.endsWith('/.qwen/agents.md') || key.includes('/.qwen/rules/')) return active.has('qwen');
-  if (key.endsWith('/.config/opencode/agents.md')) return active.has('opencode');
-  for (const item of toolPaths) {
-    if (item.anchored && !key.startsWith(item.path)) continue;
-    const file = item.anchored ? key === item.path : key.endsWith(item.path);
-    const tree = item.shape === 'tree' || item.shape === 'file-or-tree';
-    const suffix = !item.suffix || item.suffix.some(ext => key.endsWith(ext));
-    if (item.shape === 'mode-file' || item.shape === 'mode-tree') {
-      const at = key.lastIndexOf(item.path);
-      if (at < 0 || !suffix) continue;
-      const rest = key.slice(at + item.path.length);
-      if (!rest || rest.startsWith('/') || rest.includes('/') !== (item.shape === 'mode-tree')) continue;
-    } else if (!file && !(tree && suffix && key.includes(item.path + '/'))) continue;
-    return active.has(item.tool as EngineId);
-  }
-  return true;
+const startupHomes = engineHomes();
+const config: RuleViewConfig = {
+  home: toolRoots.home, win: toolRoots.platform === 'win32',
+  homes: (['codex', 'claude', 'opencode', 'kiro', 'qwen'] as const).map(id => ({ id, root: startupHomes[id]! })),
+  places: RULE_PLACES.map(({ base, path, shape, tool, suffix }) => ({ path, root: userBase(base, toolRoots) ?? '', shape, tool, suffix: suffix ?? [] })),
+};
+const accountsOf = (active?: Accounts) => Array.from(active ?? [], ([id, accounts]) => ({ id, accounts }));
+const native = () => storeNative<MemoryNative>();
+let state: RuleViewState | undefined;
+const view = () => state ??= native().rvOpen(config);
+// An async entry holds its state until it settles, so it borrows one no synchronous check uses.
+const spareViews: RuleViewState[] = [];
+async function borrowView<T>(run: (lent: RuleViewState) => Promise<T>): Promise<T> {
+  const lent = spareViews.pop() ?? native().rvOpen(config);
+  const result = await run(lent);
+  spareViews.push(lent);
+  return result;
 }
-
-async function ruleSpots(paths: string[]): Promise<RuleSpot[]> {
-  const spots = await agentTools().ruleSpots(paths);
-  // Node spells a target whose name is not text with replacement characters. The path rules must see where it points.
-  await Promise.all(spots.map(async (spot, index) => { if (spot.foreign) spot.real = await realpath(paths[index]).catch(() => ''); }));
-  return spots;
-}
-
-// Imported fragments appended to a file end just before the next source line. Open and edit the original text.
-function instructionPieces(text: string, active: Accounts, hidden: boolean) {
-  if (hidden && !text.includes('<!-- from ')) return [];
-  return text.split(/(?=^<!-- from [^\r\n]+ -->\r?$)/m).filter(piece => {
-    const source = /^<!-- from ([^\r\n]+) -->\r?$/m.exec(piece)?.[1];
-    const visible = !source || allowedPath(source, active);
-    return hidden ? !visible : visible;
-  });
-}
-
-function instructionFileText(text: string, active: Accounts) {
-  return text.includes('<!-- from ') ? instructionPieces(text, active, false).join('') : text;
-}
-
-function visibleBlock(block: CommonRuleBlock, active: Accounts) {
-  // Blocks without targets do not belong to hidden engines. Preserve them in saves and listings.
-  if (block.engines.length && !block.engines.some(id => active.has(id))) return false;
-  const source = /^<!-- from ([^\n]+) -->\r?\n/.exec(block.text)?.[1];
-  return !source || allowedPath(source, active);
-}
-
-// Visible block IDs depend on active engines and signed-in accounts. Include targets only in UI and AI optimistic locks, leaving stored revisions unchanged.
-function viewRevision(revision: number, active?: Accounts) {
-  return active ? createHash('sha256').update(JSON.stringify([revision, ...active])).digest().readUIntBE(0, 6) : revision;
-}
+const allowedPath = (path: string, active: Accounts) => native().rvAllowed(view(), accountsOf(active), path);
 
 function requireTarget(allowed: unknown): asserts allowed {
   if (!allowed) throw new WireError(wire('wireWork.rules.reqCommonEngines'));
 }
 
 export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts, worktreeAt: WorktreeAt) {
-  /** Linked files and revisions from settings with the rules stored in the memory table. */
-  const rulesNow = () => settingsWithRules(deps.rulesSettings(), deps.memories).commonRules;
   /** Track real paths of rule files being saved to prevent concurrent saves to one file. */
   const ruleWrites = new Set<string>();
   /** insideOnly marks a connected device that may not open files outside the workspace. */
@@ -342,289 +256,242 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     finally { if (touched) deps.rulesChanged(); }
   }
 
-  /**
-   * Open only rule files the engine reported for this request. Reject unrecorded paths.
-   * Allow reads outside the workspace because the engine read the file, unless insideOnly. Return editability and any restriction.
-   */
-  async function readRuleFile(sessionId: unknown, turnId: unknown, path: unknown, insideOnly = false): Promise<RuleFileView> {
-    const { session, file } = reportedRuleFile(sessionId, turnId, path);
-    const view = await deps.files.readRuleFile(file.path);
-    requireTarget(allowedPath(view.realPath, activeAccounts()));
-    requireInside(dirname(view.realPath), insideOnly);
-    const lock = view.text === undefined ? NOT_SHOWN_LOCK : await ruleLock(session, file, view.realPath);
-    return { ...view, editable: !lock, ...(lock ?? {}) };
-  }
-
-  /**
-   * Write only engine-reported project or personal rule files whose resolved paths lie inside this session's workspace.
-   * If the revision changed, return the current content without writing. That reply reads the file, so insideOnly applies here too.
-   */
-  function writeRuleFile(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, insideOnly = false): Promise<RuleFileSave> {
-    return tracked(touch => writeRuleFileRun(sessionId, turnId, path, version, text, touch, insideOnly));
-  }
-
-  async function writeRuleFileRun(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, touch: () => void, insideOnly: boolean): Promise<RuleFileSave> {
-    const { session, file } = reportedRuleFile(sessionId, turnId, path);
-    if (typeof version !== 'string' || !/^[a-f\d]{64}$/.test(version) || typeof text !== 'string' || text.length > 2 * 1024 * 1024) {
-      throw new WireError(wire('wireWork.edit.invalidTextRule'), '저장할 규칙 글을 확인할 수 없어.');
-    }
-    if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'), '앱 종료 중이야.');
-    let realPath: string;
-    try { realPath = await realpath(file.path); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new WireError(wire('wireWork.rules.fileMissing'), '규칙 파일이 옮겨졌거나 없어졌어.');
-      throw error;
-    }
-    requireTarget(allowedPath(realPath, activeAccounts()));
-    requireInside(dirname(realPath), insideOnly);
-    const lock = await ruleLock(session, file, realPath);
-    if (lock) throw new WireError(lock.lockI18n, lock.lock);
-    // Serialize saves per file. Revision checks prevent later saves from overwriting earlier changes.
-    if (ruleWrites.has(realPath)) throw new WireError(wire('wireWork.rules.savingRule'), '같은 규칙 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.');
-    ruleWrites.add(realPath);
-    try {
-      // Mark every write attempt because directory sync may throw after the write succeeds.
+  function fileRequest<T>(domain: RuleRequestFacts['domain'], value: unknown, inside: boolean, page = false): Promise<T> {
+    return tracked(async touch => {
+      const action = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+      const { kind, sessionId, turnId, projectId, path, name, version, text, offset, forAi } = action;
+      const session = domain !== 'project' && typeof sessionId === 'string' ? deps.session(sessionId) : undefined;
+      const turn = session?.turns.find(item => item.id === turnId);
+      const file = domain === 'rule' ? turn?.rules?.files?.find(item => item.path === path) : undefined;
+      const account = turn?.execution ? turn.execution.account?.id : session?.account;
+      const active = accountsOf(activeAccounts());
+      const project = domain === 'project' && typeof projectId === 'string' ? deps.project(projectId) : undefined;
+      let folder = domain === 'memory' ? turn?.rules?.memoryDir ?? '' : '';
+      let folderError: unknown;
       try {
-        const result = await deps.files.writeRuleFile(realPath, version, text);
-        return { kind: result.conflict ? 'conflict' : 'saved', view: { ...result.view, path: file.path, realPath, editable: true } };
-      } finally { touch(); }
-    } finally { ruleWrites.delete(realPath); }
-  }
+        if (project) folder = deps.checkedProject(project.path, '프로젝트 폴더');
+        else if (session && (file?.kind === 'project' || file?.kind === 'local')) folder = deps.checkedProject(session.projectPath);
+      } catch (error) { folderError = error; }
 
-  /**
-   * List, read and edit only designated instruction filenames directly under the project root.
-   * Edit symlinks only if their targets are writable and inside the project. Missing CLAUDE.md and AGENTS.md use the empty file revision for creation.
-   */
-  async function projectRules(value: unknown, insideOnly = false): Promise<ProjectRulesResult> {
-    return tracked(touch => projectRulesRun(value, touch, insideOnly));
-  }
-
-  async function projectRulesRun(value: unknown, touch: () => void, insideOnly: boolean): Promise<ProjectRulesResult> {
-    const action = projectRulesAction(value);
-    const active = activeAccounts();
-    const project = deps.project(action.projectId);
-    if (!project) throw new WireError(wire('wireWork.rules.projectNotFound'), '프로젝트를 찾을 수 없어. 목록을 다시 열어 줘.');
-    let folder: string;
-    try { folder = deps.checkedProject(project.path, '프로젝트 폴더'); }
-    catch (error) { throw new WireError(wire('wireWork.rules.projectFolder', { detail: wireReason(error).reason, ...{ detailEn: wireReason(error).reasonEn } }), `프로젝트 폴더를 확인할 수 없어. ${message(error)}`); }
-    if (action.kind === 'list') {
-      const files: Array<ProjectRuleItem & { version?: string }> = [];
-      for (const name of PROJECT_RULE_NAMES) {
-        const engine = [...active.keys()].find(id => {
-          const spec = ENGINE_RULE_FILES[id];
-          return spec.files.includes(name) || spec.fallback.includes(name);
-        });
-        const path = join(folder, name);
-        if (!engine || !allowedPath(path, active)) continue;
-        const read = await deps.files.readRuleTarget(path);
-        if (!allowedPath(read.realPath, active)) continue;
-        if (!read.exists && !CREATABLE_RULES.has(name)) continue;
-        const linked = read.exists && !samePath(read.realPath, path);
-        // Include the same revisions in AI listings as in individual reads.
-        const version = !action.forAi ? undefined : read.exists ? read.version : read.problem ? undefined : EMPTY_RULE_VERSION;
-        files.push({ ...(version !== undefined ? { version } : {}), name, engine, exists: read.exists,
-          ...(read.size !== undefined ? { size: read.size } : {}),
-          ...(linked ? { link: read.realPath } : {}),
-            ...(read.problem ? { problem: read.problem, ...(read.problemI18n ? { problemI18n: read.problemI18n } : {}) } : {}) });
+      const api = native();
+      const stop = new api.PruvCancel();
+      const facts: RuleRequestFacts = {
+        domain, kind: field(kind), session: field(sessionId), turn: field(turnId), project: field(projectId),
+        path: field(path), name: field(name), quoted: JSON.stringify(field(domain === 'rule' ? path : name)),
+        version: field(version), hasVersion: typeof version === 'string',
+        units: typeof text === 'string' ? text.length : -1, ai: forAi === true, page: page && kind === 'read',
+        offset: pageOffset(offset), bytes: AI_RESULT_BYTES, lengths: [], labels, platform: platformCode(process.platform),
+        locale, active, account: account ?? 'default', engine: turn?.execution?.engine ?? session?.engine ?? 'codex',
+        reported: !!(file || project), category: file?.kind ?? '', folder, closing: deps.closing(), inside,
+        names: PROJECT_RULE_NAMES, creatable: CREATABLE_PROJECT_RULES,
+        specs: project ? active.map(({ id }) => {
+          const spec = ENGINE_RULE_FILES[id as EngineId];
+          return { engine: id, files: [...spec.files, ...spec.fallback] };
+        }) : [],
+      };
+      // A connected device's file root depends on the resolved directory. Do not enumerate it until allowed.
+      let checked = '';
+      let result: RuleReply;
+      for (;;) {
+        const count = redactedValueCount();
+        const { forms, lengths } = masks(facts.page);
+        result = await borrowView(lent => api.rrRequest(lent, stop, { ...facts, lengths }, forms, checked));
+        if (result.resolved) {
+          const latest = activeAccounts();
+          if (JSON.stringify(active) !== JSON.stringify(accountsOf(latest))) requireTarget(allowedPath(result.resolved, latest));
+        }
+        if (result.inside) {
+          requireInside(result.inside, inside);
+          if (domain === 'memory') { checked = result.inside; continue; }
+        }
+        // A provider may have registered another secret while the file was open.
+        if (result.offset >= 0 && count !== redactedValueCount()) continue;
+        break;
       }
-      return { files };
-    }
-    const path = join(folder, action.name);
-    requireTarget(allowedPath(path, active) && [...active.keys()].some(id =>
-      ENGINE_RULE_FILES[id].files.includes(action.name) || ENGINE_RULE_FILES[id].fallback.includes(action.name)));
-    const target = await deps.files.readRuleTarget(path);
-    requireTarget(allowedPath(target.realPath, active));
-    // A link under the project root can lead anywhere.
-    requireInside(dirname(target.realPath), insideOnly);
-    if (action.kind === 'read') {
-      if (!target.exists) {
-        if (target.problem && target.problemI18n) throw new WireError(target.problemI18n, target.problem);
-        if (target.problem) throw new Error(target.problem);
-        if (!CREATABLE_RULES.has(action.name)) throw new WireError(wire('wireWork.rules.projectFileMissing'), '지시 파일이 옮겨졌거나 없어졌어.');
-        return { view: { path, realPath: target.realPath, size: 0, text: '', version: EMPTY_RULE_VERSION, editable: true,
-          notice: '아직 없는 파일이야. 저장하면 새로 만들어.', noticeI18n: wire('wireWork.rules.newFile') } };
+      if (result.key === 'wireWork.rules.projectFolder') {
+        const { reason, reasonEn } = wireReason(folderError);
+        const details = { detail: reason, detailEn: reasonEn };
+        throw new WireError(wire('wireWork.rules.projectFolder', details), `프로젝트 폴더를 확인할 수 없어. ${message(folderError)}`);
       }
-      // Reuse target text and revision for AI to avoid reading and hashing twice. Reread for UI and rare missing-text cases to include guidance.
-      const view: RuleFileView = action.forAi && target.text !== undefined && target.version !== undefined
-        ? { path, realPath: target.realPath, size: target.size ?? Buffer.byteLength(target.text, 'utf8'), text: target.text, version: target.version }
-        : await deps.files.readRuleFile(path);
-      const lock = view.text === undefined ? NOT_SHOWN_LOCK : await projectRuleLock(folder, view.realPath);
-      return { view: { ...view, editable: !lock, ...(lock ?? {}) } };
-    }
-    if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'), '앱 종료 중이야.');
-    if (target.problem) throw target.problemI18n ? new WireError(target.problemI18n, target.problem) : new Error(target.problem);
-    const realPath = target.realPath;
-    if (!target.exists) {
-      if (!CREATABLE_RULES.has(action.name)) throw new WireError(wire('wireWork.rules.projectFileMissing'), '지시 파일이 옮겨졌거나 없어졌어.');
-      // Deletion after reading invalidates a nonempty revision. Preserve edits and report the missing file as a conflict.
-      if (action.version !== EMPTY_RULE_VERSION) {
-        return { save: { kind: 'conflict', view: { version: EMPTY_RULE_VERSION, path, realPath, size: 0, text: '', editable: true } } };
-      }
-      if (!within(folder, realPath)) throw new WireError(wire('wireWork.rules.outsideCreate'), '프로젝트 폴더 밖이라 만들지 않아.');
-    } else {
-      const lock = await projectRuleLock(folder, realPath);
-      if (lock) throw new WireError(lock.lockI18n, lock.lock);
-    }
-    if (ruleWrites.has(realPath)) throw new WireError(wire('wireWork.rules.savingProject'), '같은 지시 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.');
-    ruleWrites.add(realPath);
-    try {
-      // Mark every write attempt regardless of outcome.
+      if (result.closing && deps.closing()) throw ruleError('wireWork.rules.closing');
+      const plan = { domain: result.planDomain, kind: result.planKind, path: result.planPath, real: result.planReal, name: result.planName,
+        version: result.planVersion, busy: result.planBusy, display: result.planDisplay, quoted: result.planQuoted };
+      if (!plan.real) return ruleReply(result) as T;
+      if (ruleWrites.has(plan.real)) throw ruleError(plan.busy);
+      ruleWrites.add(plan.real);
       try {
-        if (!target.exists) {
-          const created = await deps.files.replaceRuleFile(realPath, null, () => Buffer.from(action.text, 'utf8'));
-          return { save: { kind: created.conflict ? 'conflict' : 'saved',
-            view: { version: created.version, path, realPath, size: created.size, text: created.text, editable: true } } };
-        }
-        const result = await deps.files.writeRuleFile(realPath, action.version, action.text);
-        // Put version before the body on saves and conflicts so truncated AI previews retain the revision for resubmission.
-        return { save: { kind: result.conflict ? 'conflict' : 'saved', view: { version: result.view.version, ...result.view, path, realPath, editable: true } } };
-      } finally { touch(); }
-    } finally { ruleWrites.delete(realPath); }
+        const saved = await borrowView(lent => api.rrCommit(lent, stop, active, plan, facts.platform, randomUUID(), field(text)));
+        if (saved.touched) touch();
+        return ruleReply(saved) as T;
+      } finally { ruleWrites.delete(plan.real); }
+    });
   }
 
-  /** Project instructions are read-only when the resolved file is outside the project or unwritable. */
-  async function projectRuleLock(folder: string, realPath: string): Promise<RuleLock | undefined> {
-    if (!within(folder, realPath)) return { lock: /* i18n-keep: fallback for older clients without lockI18n */ '프로젝트 폴더 밖 파일을 가리키는 링크라 읽기만 해.', lockI18n: wire('wireWork.rules.lockOutsideProject') };
-    if (!await access(realPath, fsConstants.W_OK).then(() => true, () => false)) return NO_WRITE_LOCK;
-    return undefined;
+  function readRuleFile(sessionId: unknown, turnId: unknown, path: unknown, insideOnly = false) {
+    return fileRequest<RuleFileView>('rule', { kind: 'read', sessionId, turnId, path }, insideOnly);
+  }
+  function writeRuleFile(sessionId: unknown, turnId: unknown, path: unknown, version: unknown, text: unknown, insideOnly = false) {
+    return fileRequest<RuleFileSave>('rule', { kind: 'write', sessionId, turnId, path, version, text }, insideOnly);
+  }
+  const projectRules = (value: unknown, insideOnly = false) => fileRequest<ProjectRulesResult>('project', value, insideOnly);
+  const projectRulesForAi = (value: unknown, insideOnly = false) => fileRequest<unknown>('project', value, insideOnly, true);
+  const memory = (value: unknown, insideOnly = false) => fileRequest<MemoryResult>('memory', value, insideOnly);
+  const memoryForAi = (value: unknown, insideOnly = false) => fileRequest<unknown>('memory', value, insideOnly, true);
+
+  const memoryView = () => ({ config, active: accountsOf(activeAccounts()) });
+
+  function paths(active: Accounts, memory?: RulePreview, root = deps.targets.workspacePath() ?? ''): CommonRulePaths {
+    const roots = engineHomes();
+    const engines = ENGINE_IDS.map(name => {
+      const table = ENGINE_RULE_FILES[name];
+      return {
+        name, walk: { root: 0, git: 1, folder: 2 }[table.walk], files: table.files, first: table.pick === 'first',
+        fallback: table.fallback, folders: table.ruleFolders, rootOnly: table.rootOnly ?? [],
+        hasLimit: table.combinedLimit !== undefined, limit: table.combinedLimit ?? 0,
+        hasHome: !!table.home, home: roots[name] ?? '', homeFiles: table.home?.files ?? [],
+        homeFolders: table.home?.folders ?? [], homeFirst: table.home?.pick === 'first',
+      };
+    });
+    const homes = Array.from(active, ([id, [account]]) => ({
+      id, root: (account && account !== 'default' ? memory?.accountHome(account) : undefined) ?? roots[id] ?? '',
+    }));
+    const links = Object.entries(deps.rulesSettings().commonRules?.user?.links ?? {}).map(([id, path]) => ({ id, root: path ?? '' }));
+    return { platform: platformCode(process.platform), engines, active: accountsOf(active), homes, links, root, names: PROJECT_RULE_NAMES, foreign: [] };
   }
 
-  const defaultPath = join(homedir(), 'AGENTS.md');
-  function globalPath(engine: EngineId, accountHome?: string) {
-    const home = accountHome ?? homeFor(engine);
-    const name = ENGINE_RULE_FILES[engine].home?.files.find(file => !file.includes('.override.'));
-    return home && name ? join(home, name) : defaultPath;
-  }
-
-  // Avoid rereading and hashing during transmission. Reflect replacements, link changes and content edits on the next request.
-  type RuleRead = Awaited<ReturnType<FileAccess['readRuleTarget']>>;
-  const copies = new Map<string, { stamp: string; read: RuleRead }>();
-  async function readSource({ real: path, file, size, stamp }: RuleSpot) {
-    if (!file) return;
-    const copy = copies.get(path);
-    if (copy?.stamp === stamp) return copy.read;
-    const read = await deps.files.readRuleTarget(path).catch(() => undefined);
-    if (read?.version && size <= 2 * 1024 * 1024) {
-      if (copies.size >= 16 && !copy) copies.delete(copies.keys().next().value!);
-      copies.set(path, { stamp, read });
-    }
-    return read;
-  }
-
-  // Use current file contents for runs and previews. Skip file access for runs without settings.
-  async function commonRulesText(engine: EngineId, folder: string, preview?: InstructionPreview, accountHome?: string, worker = false, account?: string, selection?: Accounts, memoryOff = false): Promise<string | undefined> {
-    const settings = rulesNow();
-    if (!settings && !preview) return undefined;
-    const active = selection ?? activeAccounts();
-    if (!active.get(engine)?.includes(account ?? 'default')) return undefined;
-    const link = settings?.user?.links?.[engine];
-    const root = deps.targets.workspacePath();
-    // A managed worktree or copy stands for the folder it was made from, so the rules of that folder follow it.
-    const origin = originPath(folder, worktreeAt, id => deps.project(id)?.path);
-    const parts: { scope: RuleScope; index: number; text: string }[] = [];
-    for (const scope of RULE_SCOPES) {
-      const setting = settings?.[scope];
-      if (memoryOff || !setting || (scope === 'workspace' && (!folder || !root || !(within(root, folder) || within(root, origin))))) continue;
-      setting.blocks.filter(block => visibleBlock(block, active)).forEach((block, index) => {
-        if (block.projectId) {
-          const project = deps.project(block.projectId);
-          if (!project || !folder || !(within(project.path, folder) || within(project.path, origin))) return;
-        }
-        if (!block.enabled || !block.engines.includes(engine)) return;
-        const text = instructionFileText(block.text, active);
-        if (text.trim()) parts.push({ scope, index, text });
-      });
-    }
-    if (!parts.length && !link && !preview) return undefined;
-    const targets = await Promise.all([
-      commonRuleTargets('user', active, engine, undefined, accountHome),
-      ...(folder && !(worker && engine === 'codex') ? [commonRuleTargets('workspace', active, engine, folder)] : []),
-    ]);
+  // Supply the same conversation facts as the shared-memory request. cm_consent
+  // decides which of the source turns must contain a person's own words.
+  function sourceTurns(source?: RuleSource): MemoryTurnFacts[] {
+    const words = (text: string, from: SentFrom | undefined, message: unknown, delivery = false) => ({
+      text, via: from?.via ?? '', scheduled: !!(from && 'scheduled' in from && from.scheduled),
+      ai: !!(from && 'ai' in from && from.ai), message: !!message, delivery,
+    });
+    const turns: MemoryTurnFacts[] = [];
     const seen = new Set<string>();
-    const texts = new Set<string>();
-    const sources: InstructionPreview['sources'] = [];
-    let remaining = ENGINE_RULE_FILES[engine].combinedLimit;
-    // Resolve every listed file in one call. Imports found while reading are looked up one at a time.
-    const listed = [...targets[0], ...targets[1] ?? []].map(target => target.path).concat(link ? [link] : []).filter(path => allowedPath(path, active));
-    const spots = new Map<string, RuleSpot>((await ruleSpots(listed)).map((spot, index) => [listed[index], spot]));
-    async function include(path: string, scope: RuleScope, linked = false) {
-      if (!allowedPath(path, active)) return;
-      const spot = spots.get(path) ?? (await ruleSpots([path]))[0];
-      const real = spot.real;
-      if (real && !allowedPath(real, active)) {
-        if (preview && linked) delete preview.link;
-        return;
-      }
-      if (!real || (!linked && seen.has(real))) return;
-      const read = await readSource(spot);
-      if (!read?.version || read.text === undefined) return;
-      let text = instructionFileText(read.text, active);
-      // Exclude path-specific and manual rules from always-on rules.
-      const header = !linked && text.startsWith('---') && text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-      if (header && /^(?:paths:|inclusion:\s*(?:manual|fileMatch))/m.test(header)) return;
-      if (scope === 'workspace' && remaining !== undefined) {
-        if (!remaining) return;
-        const bytes = Buffer.from(text);
-        if (bytes.length > remaining) text = bytes.subarray(0, remaining).toString('utf8');
-        remaining = Math.max(0, remaining - bytes.length);
-      }
-      const body = ruleKey(text);
-      const marked = findBlock(text).block?.body;
-      if (linked && (seen.has(read.realPath) || texts.has(body))) {
-        if (preview) sources.push({ path, realPath: read.realPath, text, scope, version: read.version, linked, omitted: true, fileText: text !== read.text ? read.text : undefined });
-        return;
-      }
-      seen.add(read.realPath);
-      const outside = marked ? removeBlock(text).replace(/^(?:[ \t]*\r?\n)+/, '') : undefined;
-      if (outside) texts.add(ruleKey(outside));
-      if (marked) texts.add(ruleKey(marked));
-      texts.add(body);
-      sources.push({ path, realPath: read.realPath, text, scope, version: read.version, marked, outside, linked,
-        fileText: preview && text !== read.text ? read.text : undefined, ...(preview && !(folder && within(folder, read.realPath)) ? { outsideFolder: true as const } : {}) });
-      if (engine === 'claude' && !linked && /CLAUDE\.md$/i.test(path)) {
-        const visible = outsideFences(text);
-        if (hasAgentsLink(visible, 'CLAUDE.md')) await include(join(dirname(path), 'AGENTS.md'), scope);
-        if (hasAgentsLink(visible, '.claude/CLAUDE.md')) await include(join(dirname(path), '..', 'AGENTS.md'), scope);
-        if (visible.split(/\r?\n/).some(line => ['@~/AGENTS.md', '@' + defaultPath].includes(line.trim()))) await include(defaultPath, scope);
-      }
+    let id = source?.sessionId;
+    let turnId = source?.turnId;
+    while (typeof id === 'string' && !seen.has(id)) {
+      seen.add(id);
+      const session = deps.session(id);
+      if (!session) break;
+      const turn = session.turns.find(item => item.id === turnId);
+      const branch = session.branch;
+      turns.push({
+        found: !!turn, temporary: !!session.temporary, off: !!session.memoryOff, continuation: !!turn?.continuation,
+        recovery: !!turn?.recovery, automatic: !!turn?.autoContinue, first: branch?.first?.id === turnId, branch: branch?.kind ?? '',
+        prompt: words(turn?.prompt ?? '', turn?.sentFrom, turn?.requestSource?.message),
+        merged: turn?.merged?.map(part => words(part.text, turn?.sentFrom, part.requestSource?.message)) ?? [],
+        steers: turn?.steers?.map(part => words(part.text, part.sentFrom, part.requestSource?.message, !!part.delivery?.length)) ?? [],
+      });
+      id = branch?.fromSessionId;
+      turnId = branch?.atTurnId;
     }
-    for (const target of targets[0]) await include(target.path, 'user');
-    for (const target of targets[1] ?? []) await include(target.path, 'workspace');
-    if (link) await include(link, 'user', true);
-    const rules: string[] = [];
-    for (const { scope, index, text } of parts) {
-      const key = ruleKey(text);
-      if (texts.has(key)) { preview?.duplicates[scope].push(index); continue; }
-      texts.add(key);
-      preview?.included[scope].push(index);
-      rules.push(text);
-    }
-    if (preview) {
-      preview.files = sources.map(item => item.path);
-      preview.sources = sources;
-      preview.ruleText = rules.join('\n\n');
-    }
-    return [...sources.filter(item => item.linked && !item.omitted).map(item => item.text), ...rules].filter(Boolean).join('\n\n') || undefined;
+    return turns;
   }
 
-  function projectRuleTarget(root: string, path: string) {
-    return PROJECT_RULE_NAMES.some(name => samePath(path, join(root, name)));
+  function plan(mode: CommonRuleFacts['mode'], q: CommonRulePaths, filter: boolean, ai: boolean, input: {
+    action?: unknown; checked?: Omit<CommonRuleChecked, 'replacement'>; place?: RuleScope;
+    engine?: EngineId; account?: string; session?: Session; projectPath?: string; linked?: boolean;
+  }): RulePlan {
+    const { session, action, checked, projectPath, place } = input;
+    const facts: CommonRuleFacts = {
+      mode, filter, ai, at: new Date().toISOString(), engines: ENGINE_IDS, closing: deps.closing(), storage: deps.storageError(),
+      ...COMMON_MEMORY_LIMITS, short: SHORT_MEMORY_LIMIT, title: COMMON_RULE_TITLE_LIMIT, fileLimit: COMMON_RULE_FILE_TEXT_LIMIT,
+      patterns: SENSITIVE_PATTERNS, turns: ai ? sourceTurns((action as { aiSource?: RuleSource } | null)?.aiSource) : [],
+      engine: input.engine ?? '', found: !!session, sessionEngine: session?.engine ?? '',
+      account: input.account ?? session?.account ?? 'default', busy: !!checked && ruleWrites.has(checked.real), linked: !!input.linked,
+    };
+    const result = rulePlan(deps.memories, config, q, facts, {
+      settings: deps.rulesSettings().commonRules, action, checked, place, projectPath,
+      session: session && { projectPath: session.projectPath, temporary: session.temporary, memoryOff: session.memoryOff,
+        webOff: session.web?.off === true, settingsAssistant: !!session.settingsAssistant },
+    });
+    const { key } = result;
+    if (key === 'wireWork.rules.revisionRequired') {
+      throw new WireError(wire(key), /* i18n-keep: for AI */ 'expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.', 'rules-revision-required');
+    }
+    if (key === 'wireWork.rules.conflict') throw conflict(result);
+    if (key === 'wireWork.rules.storageStopped') throw new WireError(wire(key, { detail: facts.storage }));
+    if (key === 'wireWork.memory.itemLimit') throw new WireError(wire(key, { limit: SHORT_MEMORY_LIMIT, chars: result.chars! }));
+    if (key) throw new WireError({ key });
+    return result;
   }
 
-  async function instructions(engine: EngineId, sessionId: string | undefined, memory: RulePreview, newChat?: NewChatPreview, active = activeAccounts()) {
-    const session = sessionId ? deps.session(sessionId) : undefined;
-    if (sessionId && !session) throw new WireError(wire('wireWork.rules.reqCommon'));
-    const selected = session?.engine === engine ? session.account ?? 'default' : newChat?.account;
-    const accountId = selected ?? active.get(engine)?.[0];
-    requireTarget(accountId && active.get(engine)?.includes(accountId));
-    const account = accountId === 'default' ? undefined : accountId;
-    const path = newChat?.projectPath ?? (newChat?.projectId ? deps.project(newChat.projectId)?.path : undefined);
-    const folder = session?.projectPath ?? (path ? deps.checkedProject(path) : newChat ? '' : deps.targets.workspacePath() ?? '');
+  function conflict(result: RulePlan) {
+    return new WireError(wire('wireWork.rules.conflict', { scope: result.scope!, revision: result.revision! }), undefined, 'rules-conflict');
+  }
+
+  // Keep this synchronous from the revision check through both writes.
+  function commit(result: RulePlan, touch: () => void) {
+    if (!result.setting) return;
+    const { scope, setting } = result;
+    deps.commitSettings(draft => { draft.commonRules = { ...draft.commonRules, [scope!]: setting }; });
+    if (result.change) saveRuleRows(deps.memories, result.change);
+    touch();
+  }
+
+  // Rule file lookups run off the backend thread. Names only Node can spell go back with its spelling.
+  async function looked<T>(q: CommonRulePaths, run: (lent: RuleViewState, paths: CommonRulePaths) => Promise<string>): Promise<T> {
+    for (let paths = q;;) {
+      const data = JSON.parse(await borrowView(lent => run(lent, paths))) as T & { foreign?: string[] };
+      if (!data.foreign) return data;
+      paths = { ...paths, foreign: [...paths.foreign, ...await resolvedNames(data.foreign)] };
+    }
+  }
+
+  // The plan leaves the settings list empty. Fill it after the save has been committed.
+  async function listed(result: RulePlan, q: CommonRulePaths, filter: boolean): Promise<RulePlan['answer']> {
+    if (result.list) {
+      const found = await looked<Record<RuleScope, CommonRulesTarget[]>>(q, (lent, paths) => native().ruTargetLists(lent, new (native().PruvCancel)(), paths, filter));
+      const { scopes } = result.answer as CommonRulesView;
+      scopes.user.targets = found.user;
+      scopes.workspace.targets = found.workspace;
+    }
+    return result.answer;
+  }
+
+  async function assemble(q: CommonRulePaths, result: RulePlan, folder: string, accountHome: string | undefined, worker: boolean,
+    off: boolean, preview?: { base: string; memory?: string; answer: string; ai?: boolean }): Promise<Assembled> {
+    const api = native();
+    const engine = result.engine!;
+    const origin = originPath(folder, worktreeAt, id => deps.project(id)?.path);
+    const parts = result.parts!.map(({ projectId, ...part }) => ({
+      ...part, project: !!projectId, root: projectId ? deps.project(projectId)?.path ?? '' : '',
+    }));
+    const ask = {
+      engine, account: result.account!, folder, origin, workspace: deps.targets.workspacePath() ?? '',
+      home: accountHome ?? '', custom: accountHome !== undefined, worker, preview: !!preview, ai: !!preview?.ai,
+      hasLinks: !!deps.rulesSettings().commonRules?.user?.links, off, parts,
+      base: preview?.base ?? '', memory: preview?.memory ?? '', answer: preview?.answer ?? '',
+    };
+    const read = (paths: CommonRulePaths) => borrowView(lent => api.ruText(lent, new api.PruvCancel(), paths, ask));
+    const data = JSON.parse(await read(q)) as Assembled & { foreign?: string[] };
+    return data.foreign ? JSON.parse(await read({ ...q, foreign: await resolvedNames(data.foreign) })) as Assembled : data;
+  }
+
+  async function commonRulesText(engine: EngineId, folder: string, preview?: InstructionPreview, accountHome?: string,
+    worker = false, account = 'default', selection?: Accounts, memoryOff = false): Promise<string | undefined> {
+    const q = paths(selection ?? activeAccounts());
+    const result = plan('text', q, true, false, { engine, account });
+    const data = await assemble(q, result, folder, accountHome, worker, memoryOff,
+      preview && { base: preview.base, memory: preview.memoryText, answer: preview.answer ?? '' });
+    if (preview && data.sources) {
+      const { included, duplicates, files, sources, ruleText } = data;
+      Object.assign(preview, { included, duplicates, files, sources, ruleText });
+    }
+    return data.common;
+  }
+
+  async function instructions(result: RulePlan, q: CommonRulePaths, session: Session | undefined, memory: RulePreview,
+    newChat: NewChatPreview | undefined, active: Accounts, ai: boolean, offset: unknown) {
+    const engine = result.engine!;
+    const account = result.account === 'default' ? undefined : result.account;
+    const folder = result.check ? deps.checkedProject(result.folder!) : result.folder!;
     const { language, binding, light, text, run, accountHome, delivery, noActions, full, locale, ...details } = memory.preview(session, engine, { ...newChat, account });
     const on = deps.rulesSettings().appActionsEnabled !== false;
     const source = session ?? newChat;
     const sections = {
-      engine, memory: !light && !source?.temporary && !source?.memoryOff, web: session ? session.web?.off !== true : !newChat?.webOff,
+      engine, memory: !light && result.memory, web: result.web,
       guides: canReadMoreOn(on, session ?? { temporary: newChat?.temporary || undefined }, engine, { threadId: binding?.threadId }),
     };
     const version = appInstructionsInfo(language, on && !noActions, sections).version;
@@ -636,28 +503,15 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const answerLanguage = resolveAnswerLanguage({ locale, setting: deps.rulesSettings().answerLanguage ?? 'screen',
       previous: session ? previousAnswerLanguage(session) : undefined });
     const answer = answerLanguageLine(answerLanguage, language);
-    const preview: InstructionPreview = { ...details, base, answer, memoryText: text, defaultPath, globalPath: globalPath(engine, accountHome),
-      link: deps.rulesSettings().commonRules?.user?.links?.[engine], text: '', included: { user: [], workspace: [] },
-      duplicates: { user: [], workspace: [] }, files: [], sources: [] };
-    const links = deps.rulesSettings().commonRules?.user?.links;
-    if (links) {
-      const ids = [...active.keys()];
-      const allowed = await Promise.all(ids.map(id => linkAvailable(links[id], active)));
-      preview.linkEngines = ids.filter((_, index) => allowed[index]);
-      if (!preview.linkEngines.includes(engine)) delete preview.link;
-    }
-    const common = await commonRulesText(engine, folder, preview, accountHome, false, accountId, active, source?.memoryOff);
-    const pathToCreate = preview.link ?? preview.globalPath;
-    const parent = await realpath(dirname(pathToCreate)).catch(() => undefined);
-    if (parent) preview.creationPath = join(parent, basename(pathToCreate));
     const project = source?.projectId ? deps.project(source.projectId) : undefined;
-    const root = project?.path ?? deps.targets.workspacePath();
-    for (const file of preview.sources) {
-      // Other engines also read linked shared files, so Lair leaves them untouched.
-      if (file.marked) file.canTidy = file.scope === 'user' ? !await sharedRule(engine, file.path, file.realPath) : Boolean(root && projectRuleTarget(root, file.path) && within(root, file.realPath));
-    }
-    let context = [common, text, answer].filter(Boolean).join('\n\n');
-    if (session && !session.settingsAssistant) {
+    const data = await assemble({ ...q, root: project?.path ?? q.root }, result, folder, accountHome, false, !!result.off, { base, memory: text, answer, ai });
+    const { common, defaultPath, globalPath, link, included, duplicates, files, sources, linkEngines, ruleText, creationPath, versions } = data;
+    // Preserve insertion order of optional properties for the UI and the AI byte budget.
+    const preview: InstructionPreview = { ...details, base, answer, memoryText: text, defaultPath, globalPath,
+      link, text: data.text, included, duplicates, files, sources,
+      ...(linkEngines ? { linkEngines } : {}), ruleText, ...(creationPath ? { creationPath } : {}) };
+    const head = ai ? { engine, included, files, reused: preview.reused, link, globalPath, defaultPath, creationPath, duplicates, versions } : undefined;
+    if (result.run && session) {
       const prepared = await run.input.output(session, engine, true);
       const turn: EngineInputRequest['turn'] = {
         id: '', prompt: '', status: 'running', reply: '', progress: '', usage: null, createdAt: session.createdAt, answerLanguage,
@@ -666,481 +520,87 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
           folders: session.noFolder ? undefined : pinRunFolders(engine, project, true, { dataDirectory: run.dataDirectory }) },
       };
       // Preserve runtime memory and delivery fingerprints. Reuse previously collected file contents.
-      const result = await engineRequestText({ ...run.input, commonRules: async () => ({ text: common, active }), memoryText: () => text,
+      let tail: string[] = [];
+      const delivered = await engineRequestText({ ...run.input, commonRules: async () => ({ text: common, active }), memoryText: () => text,
         pickBlocks: (_, __, thread, blocks) => pickContextBlocks(engine, thread, binding, blocks).send,
       }, { session, turn, language, reattached: [], resumeThreadId: binding?.threadId,
         appTools: run.tools(session, turn), preview(_before, after) {
-          preview.answer = after.filter(Boolean).join('\n\n');
+          tail = after.map(field);
         } });
-      context = result.context ?? '';
-    }
-    preview.text = [base, context].filter(Boolean).join('\n\n');
-    return preview;
+      const { forms, lengths } = masks(ai);
+      const final = native().ruDelivered(base, delivered.context ?? '', tail, head ? JSON.stringify(head) : '', pageOffset(offset), AI_RESULT_BYTES, forms, lengths);
+      if (head) return paged(head, final);
+      preview.text = final.text;
+      preview.answer = final.answer;
+    } else if (head) return textPage(head, preview.text, offset);
+    return { ...result.answer, preview };
   }
 
-  async function saveGlobal(action: Extract<ParsedRulesAction, { kind: 'file' }>, touch: () => void, memory?: RulePreview) {
-    const { file, expectedRevision } = action;
-    const { engine, version, path, keep, blockIndex } = file;
-    const active = activeAccounts();
-    const account = file.account ?? active.get(engine)?.[0];
-    requireTarget(account && active.get(engine)?.includes(account) && allowedPath(path, active));
-    const accountHome = account !== 'default' && memory ? memory.accountHome(account) : undefined;
-    const targets = await commonRuleTargets('user', active, engine, undefined, accountHome);
-    const link = deps.rulesSettings().commonRules?.user?.links?.[engine];
-    const project = keep && file.projectId && deps.project(file.projectId);
-    const root = project ? deps.checkedProject(project.path) : keep && deps.targets.workspacePath();
-    const projectTarget = root && projectRuleTarget(root, path);
-    const userTarget = path === link || path === globalPath(engine, accountHome) || targets.some(target => target.path === path)
-      || (engine === 'claude' && (path === defaultPath || targets.some(target => path === join(dirname(target.path), 'AGENTS.md') || path === join(dirname(target.path), '..', 'AGENTS.md'))));
-    if (!projectTarget && !userTarget) throw new WireError(wire('wireWork.rules.reqCommon'));
-    const read = await deps.files.readRuleTarget(path);
-    requireTarget(allowedPath(read.realPath, active));
-    if (read.problemI18n) throw new WireError(read.problemI18n);
-    if (projectTarget && root && !within(root, read.realPath)) throw new WireError(wire('wireWork.rules.lockOutsideProject'));
-    const { scope } = action;
-    const { blocks, revision } = commonScopeSetting(scope, active);
-    const conflict = () => new WireError(wire('wireWork.rules.conflict', { scope, revision }), undefined, 'rules-conflict');
-    if (revision !== expectedRevision || read.realPath !== (file.realPath ?? (version === null ? path : undefined)) || (read.exists ? read.version : null) !== version) throw conflict();
-    if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'));
-    if (ruleWrites.has(read.realPath)) throw new WireError(wire('wireWork.rules.savingRule'));
-    if (keep) {
-      // When the workspace is home, a project-like path such as ~/AGENTS.md may have user scope.
-      if ((!projectTarget || userTarget) && await sharedRule(engine, path, read.realPath)) throw new WireError(wire('wireWork.rules.linkedCopy'));
-      const index = blockIndex!;
-      const block = blocks[index];
-      const marked = findBlock(read.text ?? '').block;
-      if (!marked || !block || !block.enabled || !block.engines.includes(engine) || ruleKey(marked.body) !== ruleKey(block.text)) throw conflict();
-      if (keep === 'file') {
-        saveRules({ kind: 'save', scope, blocks: blocks.filter((_, i) => i !== index), expectedRevision }, touch, active);
-        return;
-      }
-    }
-    ruleWrites.add(read.realPath);
-    try {
-      const result = version === null
-        ? await deps.files.replaceRuleFile(read.realPath, null, () => Buffer.from(file.text!))
-        : await deps.files.writeRuleFile(read.realPath, version, keep ? removeBlock(read.text!) : file.text!);
-      if (result.conflict) throw conflict();
-      touch();
-    } finally { ruleWrites.delete(read.realPath); }
-  }
-
-  /** Lair skips user rule files that are links or resolve to the same file as another engine's rules or a linked shared file. */
-  async function sharedRule(engine: EngineId, path: string, real: string) {
-    if ((await lstat(path).catch(() => undefined))?.isSymbolicLink()) return true;
-    const others = new Set(Object.values(deps.rulesSettings().commonRules?.user?.links ?? {}).filter((item): item is string => Boolean(item)));
-    // Collect all user-scoped files read by other engines, including home files, rules directories and AGENTS.md followed by Claude.
-    await Promise.all(ENGINE_IDS.filter(id => id !== engine).map(async id => {
-      const home = homeFor(id);
-      const table = ENGINE_RULE_FILES[id].home;
-      if (!home || !table) { others.add(defaultPath); return; }
-      for (const name of table.files) others.add(join(home, name));
-      if (id === 'claude') others.add(join(home, 'AGENTS.md')).add(defaultPath);
-      await Promise.all(table.folders.map(async folder => {
-        for (const name of await readdir(join(home, folder)).catch(() => [])) others.add(join(home, folder, name));
-      }));
+  async function saveGlobal(action: RuleSave, first: RulePlan, q: CommonRulePaths, memory: RulePreview | undefined,
+    ai: boolean, touch: () => void) {
+    const file = action.file!;
+    const accountHome = first.account !== 'default' ? memory?.accountHome(first.account!) : undefined;
+    const project = file.keep && file.projectId ? deps.project(file.projectId) : undefined;
+    const root = project ? deps.checkedProject(project.path) : q.root;
+    const api = native();
+    const stop = new api.PruvCancel();
+    const checked = await borrowView(lent => api.ruGlobal(lent, stop, { ...q, root }, {
+      engine: file.engine, home: accountHome ?? '', custom: accountHome !== undefined, path: file.path, keep: file.keep || '',
     }));
-    const reals = await Promise.all([...others].map(other => realpath(other).catch(() => other)));
-    return reals.some(other => samePath(other, real));
+    const error = requestError(checked);
+    if (error) {
+      // The shared-file reader surfaced the wire text without editor fallback strings.
+      const problem = wireOf(error);
+      throw problem ? new WireError(problem) : error;
+    }
+    const { replacement, ...read } = checked;
+    const result = plan('checked', q, !!memory, ai, { action, checked: read });
+    if (!result.write) {
+      commit(result, touch);
+      return listed(result, q, !!memory);
+    }
+    ruleWrites.add(read.real);
+    try {
+      const write = { domain: 'common', kind: result.kind!, path: file.path, real: read.real, name: '',
+        version: file.version ?? '', busy: '', display: '', quoted: '' };
+      const pending = borrowView(lent => api.rrCommit(lent, stop, q.active, write, q.platform, randomUUID(), result.replace ? replacement : file.text!));
+      const saved = await pending;
+      const failure = requestError(saved);
+      if (failure) throw failure;
+      if (saved.answer === 'conflict') throw conflict(result);
+      touch();
+    } finally { ruleWrites.delete(read.real); }
+    const after = paths(activeAccounts(), memory);
+    return listed(plan('after', after, !!memory, ai, { action: { scope: action.scope } }), after, !!memory);
   }
 
-  async function linkAvailable(path: string | undefined, active: Accounts) {
-    if (!path) return true;
-    if (!allowedPath(path, active)) return false;
-    const resolved = await realpath(path).catch(() => undefined);
-    return !resolved || allowedPath(resolved, active);
-  }
-
-  async function checkLink(link: NonNullable<RuleSave['link']>) {
-    const active = activeAccounts();
-    const saved = deps.rulesSettings().commonRules?.user?.links;
-    const paths = [link.path, ...link.engines.map(engine => saved?.[engine])];
-    requireTarget((await Promise.all(paths.map(path => linkAvailable(path, active)))).every(Boolean));
-  }
-
-  function commonRules(value: unknown, memory?: RulePreview): Promise<CommonRulesView> {
+  function commonRequest(value: unknown, memory: RulePreview | undefined, ai: boolean): Promise<unknown> {
     return tracked(async touch => {
-      const action = commonRulesAction(value);
-      if (action.kind === 'save' && action.link) await checkLink(action.link);
-      if (action.kind === 'file') await saveGlobal(action, touch, memory);
-      // Internal import and undo read the entire stored list and actual revision.
-      const accounts = activeAccounts();
-      const active = memory ? accounts : undefined;
-      if (action.kind === 'save') saveRules(action, touch, active);
-      const scopes = {} as CommonRulesView['scopes'];
-      if (action.kind === 'read' && action.engine && memory && active) {
-        for (const scope of RULE_SCOPES) scopes[scope] = { ...commonScopeSetting(scope, active), targets: [] };
-        return { scopes, preview: await instructions(action.engine, action.sessionId, memory, action.newChat, active) };
+      let active = activeAccounts();
+      let q = paths(active, memory);
+      const read = value as RuleRead | null;
+      const session = typeof read?.sessionId === 'string' ? deps.session(read.sessionId) : undefined;
+      const chat = read?.newChat;
+      const projectPath = typeof chat?.projectId === 'string' ? deps.project(chat.projectId)?.path : undefined;
+      let result = plan('request', q, !!memory, ai, { action: value, session, projectPath });
+      if (result.links) {
+        const links = result.links;
+        requireTarget((await looked<{ ok: boolean }>(q, (lent, paths) => native().ruLinkCheck(lent, new (native().PruvCancel)(), paths, links))).ok);
+        // Another save may have landed during the check. Plan again from the current accounts and links.
+        active = activeAccounts();
+        q = paths(active, memory);
+        result = plan('request', q, !!memory, ai, { action: value, session, projectPath, linked: true });
       }
-      for (const scope of RULE_SCOPES) {
-        const targets = (await Promise.all([...accounts].map(([id, ids]) => {
-          const account = ids[0];
-          if (!memory && account !== 'default') return [];
-          const home = scope === 'user' && account !== 'default' && memory ? memory.accountHome(account) : undefined;
-          return commonRuleTargets(scope, accounts, id, undefined, home, false);
-        }))).flat();
-        scopes[scope] = { ...commonScopeSetting(scope, active), targets };
-      }
-      return { scopes };
+      if (result.file) return saveGlobal(value as RuleSave, result, q, memory, ai, touch);
+      commit(result, touch);
+      if (result.engine && memory) return instructions(result, q, session, memory, chat, active, ai, read?.offset);
+      if (result.page !== undefined) return textPage(result.answer as Record<string, unknown>, result.page, result.restart ? undefined : read?.offset);
+      return listed(result, q, !!memory);
     });
   }
 
-  /** No await between revision check and save. Older UIs change only the first block's text and targets. */
-  function saveRules(action: Extract<ParsedRulesAction, { kind: 'save' }>, touch: () => void, active: Accounts | undefined, source?: string): void {
-    if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'));
-    if (deps.storageError()) throw new WireError(wire('wireWork.rules.storageStopped', { detail: deps.storageError() }));
-    const { scope, expectedRevision } = action;
-    const current = rulesNow()?.[scope];
-    const saved = current?.revision ?? 0;
-    const revision = viewRevision(saved, active);
-    if (expectedRevision !== null && expectedRevision !== revision) {
-      throw new WireError(wire('wireWork.rules.conflict', { scope, revision }), undefined, 'rules-conflict');
-    }
-    const links = { ...current?.links };
-    if (active) requireTarget(active.size);
-    if (action.link) {
-      for (const engine of action.link.engines) {
-        if (active) requireTarget(active.has(engine) && (!links[engine] || allowedPath(links[engine]!, active)) && (!action.link.path || allowedPath(action.link.path, active)));
-        if (action.link.path) links[engine] = action.link.path;
-        else delete links[engine];
-      }
-    }
-    const originals: RuleBlock[] = current?.blocks ?? [];
-    let blocks = originals;
-    if (!action.link) {
-      const visible = active ? originals.filter(block => visibleBlock(block, active)) : originals;
-      const input = 'blocks' in action ? action.blocks : [
-        { ...visible[0], text: action.text, engines: action.engines, enabled: visible[0]?.enabled ?? true },
-        ...visible.slice(1),
-      ];
-      if (!active) blocks = input;
-      else {
-        // Match unchanged rows first so deletion or reordering cannot move hidden engines between rows.
-        const previous = new Set(visible);
-        const key = (block: CommonRuleBlock) => JSON.stringify([instructionFileText(block.text, active), block.projectId, block.title, block.enabled, block.engines.filter(id => active.has(id))]);
-        const matched = new Map<string, CommonRuleBlock[]>();
-        for (const item of [...visible].reverse()) {
-          const id = key(item);
-          const group = matched.get(id) ?? [];
-          group.push(item);
-          matched.set(id, group);
-        }
-        const rows = input.map(block => {
-          const engines = block.engines.filter(id => active.has(id));
-          requireTarget(visibleBlock(block, active));
-          const prior = matched.get(key(block))?.pop();
-          if (prior) previous.delete(prior);
-          return { block, engines, prior };
-        });
-        // With the same number of rows, an edited row keeps the identity, and so the end time, of the row it replaced.
-        const replaced = (index: number): Pick<RuleBlock, 'id'> => rows.length === visible.length && previous.has(visible[index]) ? { id: visible[index].id } : {};
-        const next = rows.map(({ block, engines, prior }, index) => prior ?? {
-          ...block, ...replaced(index), engines, ...(source ? { sourceSessionId: source, imported: undefined } : {}),
-        });
-        const onlyRemoved = rows.length < visible.length && rows.every(row => row.prior);
-        let index = 0;
-        blocks = [];
-        for (const block of originals) {
-          if (!visibleBlock(block, active)) { blocks.push(block); continue; }
-          // Apply edits, deletions and deduplication only to visible targets. Preserve hidden text and sources.
-          if (previous.has(block)) {
-            const hidden = block.engines.filter(id => !active.has(id));
-            if (hidden.length) blocks.push({ ...block, engines: hidden });
-            for (const text of instructionPieces(block.text, active, true)) {
-              blocks.push({ ...block, text, engines: block.engines.filter(id => active.has(id)) });
-            }
-            if (onlyRemoved) continue;
-          }
-          if (index < next.length) blocks.push(next[index++]);
-        }
-        for (; index < next.length; index++) blocks.push(next[index]);
-      }
-    }
-    if (!action.link && rulesOverLimit(blocks)) throw new WireError(wire('wireWork.rules.reqCommonSize'));
-    bumpRules(scope, 1, links);
-    if (!action.link) saveRuleRows(deps.memories, scope, blocks);
-    touch();
-  }
-
-  /** Raise a scope's revision so a screen that read the old rules cannot save over the new ones. */
-  function bumpRules(scope: RuleScope, by: number, links = deps.rulesSettings().commonRules?.[scope]?.links): void {
-    const setting = { blocks: [], ...(Object.keys(links ?? {}).length ? { links } : {}), updatedAt: new Date().toISOString(), revision: (deps.rulesSettings().commonRules?.[scope]?.revision ?? 0) + by };
-    deps.commitSettings(draft => { draft.commonRules = { ...draft.commonRules, [scope]: setting }; });
-  }
-
-  /** How the memory list treats entries limited to some engines. Engines the user is not signed in to stay hidden, as in the rule list. */
-  function memoryView() {
-    const active = activeAccounts();
-    const hiddenOf = (row: { engines?: EngineId[] }) => (row.engines ?? []).filter(id => !active.has(id));
-    return {
-      /** The entry without hidden engines and text, or undefined when all of it is hidden. */
-      show<T extends { text?: string; engines?: EngineId[] }>(row: T): T | undefined {
-        if (!row.engines) return row;
-        const text = row.text ?? '';
-        if (!visibleBlock({ text, engines: row.engines, enabled: true }, active)) return undefined;
-        return { ...row, ...(row.text === undefined ? {} : { text: instructionFileText(text, active) }), engines: row.engines.filter(id => active.has(id)) };
-      },
-      /** Only engines the user can see may be chosen. */
-      allowed: (engines: readonly EngineId[]) => engines.every(id => active.has(id)),
-      /** Put the hidden engines and text of the stored entry back into an edit. */
-      merge(row: CommonMemory, change: MemoryEdit): MemoryEdit {
-        if (!row.engines) return change;
-        const pieces = instructionPieces(row.text, active, true);
-        return { ...change, text: change.text === instructionFileText(row.text, active) ? row.text : pieces.length ? [change.text, ...pieces].join('\n') : change.text,
-          ...(change.engines ? { engines: [...change.engines, ...hiddenOf(row)] } : {}) };
-      },
-      /** What must stay after the visible part is deleted. */
-      rest(row: CommonMemory): Pick<MemoryEdit, 'text' | 'engines'> | undefined {
-        const hidden = hiddenOf(row);
-        if (hidden.length) return { text: row.text, engines: hidden };
-        const pieces = row.engines ? instructionPieces(row.text, active, true) : [];
-        return pieces.length ? { text: pieces.join('') } : undefined;
-      },
-    };
-  }
-
-  function commonScopeSetting(scope: RuleScope, active?: Accounts): Omit<CommonRulesView['scopes'][RuleScope], 'targets'> {
-    const setting = rulesNow()?.[scope];
-    const stored = (setting?.blocks ?? []).map(({ id: _id, ...block }: RuleBlock): CommonRuleBlock => block);
-    const blocks = !active ? stored : stored.filter(block => visibleBlock(block, active))
-      .map(block => ({ ...block, text: instructionFileText(block.text, active), engines: block.engines.filter(id => active.has(id)) }));
-    return { blocks: blocks.map(block => !block.imported && /^<!-- from [^\n]+ -->\r?\n/.test(block.text) ? { ...block, imported: true } : block), text: blocks[0]?.text ?? '', engines: blocks[0]?.engines ?? (active ? [...active.keys()] : [...ENGINE_IDS]),
-      ...(setting ? { updatedAt: setting.updatedAt } : {}), revision: viewRevision(setting?.revision ?? 0, active) };
-  }
-
-  /** AI reads one block at a time. Avoid copying the full text into responses even after saving. */
-  async function commonRulesForAi(value: unknown, memory: RulePreview): Promise<unknown> {
-    const action = commonRulesAction(value);
-    if (action.kind === 'save' && action.link) await checkLink(action.link);
-    const active = activeAccounts();
-    const summary = (scope: RuleScope) => {
-      const { revision, blocks, engines } = commonScopeSetting(scope, active);
-      return { revision, blockCount: blocks.length, size: blocks.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0), engines };
-    };
-    if (action.kind === 'file') {
-      await tracked(touch => saveGlobal(action, touch, memory));
-      return { scope: action.scope, ...summary(action.scope) };
-    }
-    if (action.kind === 'save') {
-      const { sessionId: id, turnId } = (value as { aiSource?: { sessionId?: string; turnId?: string } }).aiSource ?? {};
-      if (!action.link) {
-        const session = id ? deps.session(id) : undefined;
-        const stop = memoryWriteStop(session, session?.turns.find(turn => turn.id === turnId), other => deps.session(other));
-        if (stop) throw new WireError(stop.errorI18n);
-        const current = commonScopeSetting(action.scope, active).blocks;
-        const kept = new Set(current.flatMap(block => [block.text, block.title]));
-        const written = 'blocks' in action ? action.blocks.flatMap(block => [block.text, block.title]) : [action.text];
-        if (written.some(text => text && !kept.has(text) && sensitiveReason(text))) throw new WireError(wire('wireWork.memory.sensitive'));
-        // An AI writes short items. It may still shorten a long item that a person wrote.
-        const texts = 'blocks' in action ? action.blocks.map(block => block.text) : [action.text];
-        const limit = Math.max(SHORT_MEMORY_LIMIT, ...current.filter(block => !texts.includes(block.text)).map(block => memoryChars(block.text)));
-        const long = texts.find(text => !kept.has(text) && memoryChars(text) > limit);
-        if (long !== undefined) throw new WireError(wire('wireWork.memory.itemLimit', { limit: SHORT_MEMORY_LIMIT, chars: memoryChars(long) }));
-      }
-      saveRules(action, deps.rulesChanged, active, id);
-      return { scope: action.scope, ...summary(action.scope) };
-    }
-    if (action.engine) {
-      const { text, included, files, reused, link, globalPath, defaultPath, creationPath, sources, duplicates } = await instructions(action.engine, action.sessionId, memory, action.newChat, active);
-      return textPage({ engine: action.engine, included, files, reused, link, globalPath, defaultPath, creationPath, duplicates,
-        versions: sources.filter(item => item.scope === 'user').map(({ path, realPath, version }) => ({ path, realPath, version })) }, text, action.offset);
-    }
-    if (!action.scope) return { scopes: Object.fromEntries(RULE_SCOPES.map(scope => [scope, summary(scope)])) };
-    const { revision, blocks } = commonScopeSetting(action.scope, active);
-    const changed = action.revision !== undefined && action.revision !== revision;
-    const blockIndex = changed ? 0 : action.blockIndex ?? 0;
-    const head = { revision, ...(changed ? { changed: true } : {}), scope: action.scope, blockCount: blocks.length, blockIndex };
-    if (!blocks.length) return head;
-    const block = blocks[blockIndex];
-    if (!block) throw new WireError(wire('wireWork.rules.reqCommon'));
-    return textPage({ ...head, title: block.title, engines: block.engines, enabled: block.enabled, projectId: block.projectId, sourceSessionId: block.sourceSessionId, imported: block.imported }, block.text, changed ? undefined : action.offset);
-  }
-
-  /** Apply per-engine file precedence and Git boundaries. */
-  async function commonRuleTargets(scope: RuleScope, active: Accounts, only?: EngineId, root = deps.targets.workspacePath(), accountHome?: string, detailed = true): Promise<CommonRulesTarget[]> {
-    if (scope === 'workspace' && !root) return [];
-    const groups = await Promise.all((only ? [only] : [...active.keys()]).map(async engine => {
-      const table = ENGINE_RULE_FILES[engine];
-      const folder = scope === 'user' ? accountHome ?? homeFor(engine) : root;
-      const names = scope === 'user' ? table.home : table;
-      const targets: CommonRulesTarget[] = [];
-      if (!folder || !names) return targets;
-      const folders = [folder];
-      const gitAt = (dirs: readonly string[]) => agentTools().ruleMarked(dirs.map(dir => join(dir, '.git')));
-      if (scope === 'workspace' && detailed && table.walk !== 'folder') {
-        const above: string[] = [];
-        for (let cursor = folder; dirname(cursor) !== cursor; cursor = dirname(cursor)) above.push(dirname(cursor));
-        // A git walk ends at the nearest repository below the file system root, and stays in the folder without one.
-        const end = table.walk === 'git' ? await gitAt([folder, ...above].slice(0, above.length)) : above.length;
-        if (end > 0) folders.unshift(...above.slice(0, end).reverse());
-      }
-      const collect = async (candidates: readonly string[]) => {
-        const listed = folders.map(dir => candidates.flatMap(name => {
-          if (scope === 'workspace' && table.rootOnly?.includes(name) && dir !== folders[0]) return [];
-          const path = join(dir, name);
-          if (!allowedPath(path, active)) return [];
-          if (scope === 'workspace' && engine === 'claude' && samePath(path, join(homedir(), '.claude', 'CLAUDE.md'))) return [];
-          return [path];
-        }));
-        const spots = await ruleSpots(listed.flat());
-        let at = 0;
-        for (const paths of listed) {
-          let taken = false;
-          for (const path of paths) {
-            const { real, file, size } = spots[at++];
-            if (taken || !real || !allowedPath(real, active) || names.pick === 'first' && !(file && size > 0)) continue;
-            targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
-            taken = names.pick === 'first';
-          }
-        }
-      };
-      await collect(names.files);
-      if (!targets.length && scope === 'workspace') await collect(table.fallback);
-      if (!targets.length && engine === 'opencode' && scope === 'user' && active.get('claude')?.includes('default')) {
-        const path = join(homedir(), '.claude', 'CLAUDE.md');
-        const [{ real }] = await ruleSpots([path]);
-        if (real && allowedPath(real, active)) targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
-      }
-      if (detailed) {
-        const near = new Set([folder]);
-        if (scope === 'workspace' && table.ruleFolders.length) {
-          const nearest = [...folders].reverse();
-          const at = await gitAt(nearest);
-          if (at >= 0) near.add(nearest[at]);
-        }
-        for (const dir of near) {
-          for (const sub of scope === 'user' ? table.home?.folders ?? [] : table.ruleFolders) {
-            if (table.rootOnly?.includes(sub) && dir !== folders[0]) continue;
-            for (const { path } of await ruleFolderFiles(join(dir, sub))) {
-              if (!allowedPath(path, active)) continue;
-              targets.push({ engine, path, realPath: path, exists: true, state: 'plain', consented: false });
-            }
-          }
-        }
-      }
-      return targets;
-    }));
-    return groups.flat();
-  }
-
-  /**
-   * List, read, edit and forget only regular .md files directly in the automatic memory folder Claude reported for this request.
-   * Use revision-checked replacement as for rule files. When forgetting an unchanged file, remove index entries before deleting it.
-   */
-  function memory(value: unknown, insideOnly = false): Promise<MemoryResult> {
-    return tracked(touch => memoryRun(value, touch, insideOnly));
-  }
-
-  /** Limit AI memory reads to revision and paged text. Leave other actions unchanged. */
-  async function memoryForAi(value: unknown, insideOnly = false): Promise<unknown> {
-    const action = memoryAction(value);
-    const result = await memory(value, insideOnly);
-    return action.kind === 'read' && result.view ? ruleViewPage(result.view, action.offset, action.version) : result;
-  }
-
-  /** Limit AI project instruction reads to revision and paged text. projectRulesRun supplies listing revisions. */
-  async function projectRulesForAi(value: unknown, insideOnly = false): Promise<unknown> {
-    const action = projectRulesAction(value);
-    const result = await projectRules(value, insideOnly);
-    return action.kind === 'read' && result.view ? ruleViewPage(result.view, action.offset, action.version) : result;
-  }
-
-  async function memoryRun(value: unknown, touch: () => void, insideOnly: boolean): Promise<MemoryResult> {
-    const action = memoryAction(value);
-    const session = deps.session(action.sessionId);
-    const turn = session?.turns.find(item => item.id === action.turnId);
-    const account = turn?.execution ? turn.execution.account?.id : session?.account;
-    const active = activeAccounts();
-    requireTarget(active.get('claude')?.includes(account ?? 'default'));
-    const reported = turn?.rules?.memoryDir;
-    if (!reported) throw new WireError(wire('wireWork.rules.memoryNotReported'), '이 요청에 Claude가 알린 기억 폴더가 아니야.');
-    let dir: string;
-    try { dir = await realpath(reported); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (action.kind === 'list') return { folder: { dir: reported, exists: false, files: [] } };
-      throw new WireError(wire('wireWork.rules.memoryDirGone'), '기억 폴더가 없어졌어.');
-    }
-    requireTarget(allowedPath(dir, active));
-    requireInside(dir, insideOnly);
-    if (action.kind === 'list') return { folder: { dir, ...(await deps.files.listMemoryFolder(dir)) } };
-    const path = join(dir, action.name);
-    const info = await lstat(path).catch(() => undefined);
-    if (!info?.isFile() || info.isSymbolicLink()) throw new WireError(wire('wireWork.rules.memoryFileNotFound'), '기억 파일을 찾지 못했어. 목록을 다시 열어 줘.');
-    if (action.kind === 'read') {
-      const view = await deps.files.readRuleFile(path);
-      return { view: { ...view, editable: view.text !== undefined, ...(view.text === undefined ? NOT_SHOWN_LOCK : {}) } };
-    }
-    if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'), '앱 종료 중이야.');
-    if (ruleWrites.has(path)) throw new WireError(wire('wireWork.rules.savingMemory'), '같은 기억 파일을 저장하고 있어. 끝난 뒤 다시 해 줘.');
-    ruleWrites.add(path);
-    try {
-      if (action.kind === 'write') {
-        try {
-          const result = await deps.files.writeRuleFile(path, action.version, action.text);
-          return { save: { kind: result.conflict ? 'conflict' : 'saved', view: { version: result.view.version, ...result.view, path, realPath: path, editable: true } } };
-        } finally { touch(); }
-      }
-      if (action.name === 'MEMORY.md') throw new WireError(wire('wireWork.rules.memoryIndexKeep'), 'MEMORY.md는 잊을 수 없어.');
-      const current = await deps.files.readRuleTarget(path);
-      const conflict = () => ({ conflict: { version: current.version, path, realPath: path, size: current.size ?? 0, text: current.text, editable: true } });
-      if (current.version !== action.version) return conflict();
-      // Remove references from the index (MEMORY.md) before deleting the file.
-      let indexLines = 0;
-      const index = await deps.files.readRuleTarget(join(dir, 'MEMORY.md'), path => allowedPath(path, active));
-      requireTarget(allowedPath(index.realPath, active));
-      if (index.exists && index.text !== undefined && index.version) {
-        const targets = [`](${action.name})`, `](./${action.name})`, `](${encodeURI(action.name)})`];
-        const refers = (line: string) => targets.some(target => line.includes(target));
-        indexLines = index.text.split(/\r?\n/).filter(refers).length;
-        if (indexLines) {
-          let written: Awaited<ReturnType<typeof deps.files.replaceRuleFile>>;
-          try {
-            written = await deps.files.replaceRuleFile(index.realPath, index.version, (before, bytes) => {
-              const nl = before.includes('\r\n') ? '\r\n' : '\n';
-              const next = before.split(/\r?\n/).filter(line => !refers(line)).join(nl);
-              return bytes.subarray(0, 3).equals(UTF8_BOM) ? Buffer.concat([UTF8_BOM, Buffer.from(next, 'utf8')]) : Buffer.from(next, 'utf8');
-            });
-          } finally { touch(); }
-          if (written.conflict) throw new WireError(wire('wireWork.rules.memoryIndexChanged'), '색인(MEMORY.md)이 방금 바뀌어 잊지 않았어. 다시 해 줘.');
-        }
-      }
-      let removed: Awaited<ReturnType<typeof deps.files.removeRuleFile>>;
-      try { removed = await deps.files.removeRuleFile(path, action.version); } finally { touch(); }
-      if (removed.conflict) throw new WireError(wire(indexLines ? 'wireWork.rules.memoryForgetConflictIndexed' : 'wireWork.rules.memoryForgetConflict'),
-        `${indexLines ? '색인 줄은 뺐지만 ' : ''}파일이 방금 바뀌어 지우지 않았어. 목록을 다시 열어 확인해 줘.`);
-      return { forgot: { name: action.name, indexLines } };
-    } finally { ruleWrites.delete(path); }
-  }
-
-  /** Rule files reported by the engine for this request. Never open or write unrecorded paths. */
-  function reportedRuleFile(sessionId: unknown, turnId: unknown, path: unknown): { session: Session; file: RuleFile } {
-    if (typeof sessionId !== 'string' || !identifier.test(sessionId) || typeof turnId !== 'string' || !identifier.test(turnId)
-      || typeof path !== 'string' || !isAbsolute(path) || path.length > 4096) throw new WireError(wire('wireWork.rules.reqRuleFile'), '열 규칙 파일을 확인할 수 없어.');
-    const session = deps.session(sessionId);
-    const turn = session?.turns.find(item => item.id === turnId);
-    const file = turn?.rules?.files?.find(item => item.path === path);
-    const active = activeAccounts();
-    const account = turn?.execution ? turn.execution.account?.id : session?.account;
-    requireTarget(active.get(turn?.execution?.engine ?? session?.engine ?? 'codex')?.includes(account ?? 'default') && allowedPath(path, active));
-    if (!session || !file) throw new WireError(wire('wireWork.rules.ruleFileNotReported'), '이 요청에 엔진이 알린 규칙 파일이 아니야.');
-    return { session, file };
-  }
-
-  /** Editing restriction, absent for editable files. realPath resolves symlinks. */
-  async function ruleLock(session: Session, file: RuleFile, realPath: string): Promise<RuleLock | undefined> {
-    // lock provides fallback text for older clients without lockI18n.
-    if (file.kind === 'user') return { lock: '다른 앱과 CLI도 같이 읽는 사용자 규칙이라 여기서는 읽기만 해.', lockI18n: wire('wireWork.rules.lockUserRule') };
-    if (file.kind === 'managed') return { lock: '관리 정책 파일은 앱이 고치지 않아.', lockI18n: wire('wireWork.rules.lockManaged') };
-    if (file.kind === 'memory') return { lock: '자동 기억은 적용된 규칙 아래 "기억 열기"에서 고쳐.', lockI18n: wire('wireWork.rules.lockMemory') };
-    if (file.kind !== 'project' && file.kind !== 'local') return { lock: '엔진이 알린 종류를 앱이 몰라서 읽기만 해.', lockI18n: wire('wireWork.rules.lockUnknownKind') };
-    let folder: string;
-    try { folder = deps.checkedProject(session.projectPath); }
-    catch { return { lock: '이 대화의 작업 폴더를 확인할 수 없어서 읽기만 해.', lockI18n: wire('wireWork.rules.lockNoFolder') }; }
-    if (!within(folder, realPath)) return { lock: '이 대화의 작업 폴더 밖 파일이라 읽기만 해.', lockI18n: wire('wireWork.rules.lockOutsideWorkspace') };
-    if (!await access(realPath, fsConstants.W_OK).then(() => true, () => false)) return NO_WRITE_LOCK;
-    return undefined;
-  }
+  const commonRules = (value: unknown, memory?: RulePreview) => commonRequest(value, memory, false) as Promise<CommonRulesView>;
+  const commonRulesForAi = (value: unknown, memory: RulePreview) => commonRequest(value, memory, true);
 
   // The runtime calls five handlers via ruleHandlers and three AI variants (forAi). Keep remaining functions private.
   return {
@@ -1160,7 +620,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     commonRules,
     memoryView,
     /** The memory list changed a rule. An expired rule also counts in the revision, so step past it. */
-    ruleEdited(place: RuleScope) { bumpRules(place, 2); deps.rulesChanged(); },
+    ruleEdited(place: RuleScope) { commit(plan('bump', paths(new Map(), undefined, ''), false, false, { place }), deps.rulesChanged); },
     memory,
     projectRules,
     commonRulesForAi,
