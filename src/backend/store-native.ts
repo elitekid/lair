@@ -86,7 +86,7 @@ export interface CommonRuleFacts {
   mode: 'request' | 'text' | 'bump' | 'checked' | 'after'; filter: boolean; ai: boolean; closing: boolean;
   storage: string; at: string; engines: readonly string[]; item: number; scope: number; short: number; title: number;
   fileLimit: number; patterns: MemoryFacts['patterns']; turns: MemoryTurnFacts[];
-  engine: string; found: boolean; sessionEngine: string; account: string; busy: boolean;
+  engine: string; found: boolean; sessionEngine: string; account: string; busy: boolean; linked: boolean;
 }
 interface RuleTextInput {
   engine: string; account: string; folder: string; origin: string; workspace: string; home: string; custom: boolean;
@@ -100,6 +100,8 @@ export interface CommonRuleChecked extends RuleIssue {
 export interface MemoryNative {
   ruAdopt(settings: string, at: string, engines: readonly string[]): string;
   ruSavePlan(db: SessionDb, config: RuleViewConfig, paths: CommonRulePaths, facts: CommonRuleFacts, raw: string): StoreResult;
+  ruLinkCheck(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, links: string[]): Promise<string>;
+  ruTargetLists(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, filter: boolean): Promise<string>;
   ruText(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, input: RuleTextInput): Promise<string>;
   ruDelivered(base: string, context: string, after: string[], head: string, offset: number, bytes: number, forms: Uint16Array, lengths: number[]): RulePage & { text: string; answer: string };
   ruGlobal(state: RuleViewState, flag: RuleStop, paths: CommonRulePaths, input: { engine: string; home: string; custom: boolean; path: string; keep: string }): Promise<CommonRuleChecked>;

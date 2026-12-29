@@ -5,7 +5,7 @@ import { platformCode, utf16 } from '../checkpoint-native';
 import { fileError } from '../files-native';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ENGINE_IDS, type EngineId, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesView, type RuleScope, type SentFrom, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRulesResult, type Session } from '../../shared/contracts';
+import { ENGINE_IDS, type EngineId, type RuleFileSave, type RuleFileView, type CommonRulesAction, type CommonRulesView, type CommonRulesTarget, type RuleScope, type SentFrom, type MemoryResult, PROJECT_RULE_NAMES, type Project, type ProjectRuleItem, type ProjectRulesResult, type Session } from '../../shared/contracts';
 import { message } from './common';
 import { wire, wireOf, WireError, type WireKey } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
@@ -391,7 +391,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
 
   function plan(mode: CommonRuleFacts['mode'], q: CommonRulePaths, filter: boolean, ai: boolean, input: {
     action?: unknown; checked?: Omit<CommonRuleChecked, 'replacement'>; place?: RuleScope;
-    engine?: EngineId; account?: string; session?: Session; projectPath?: string;
+    engine?: EngineId; account?: string; session?: Session; projectPath?: string; linked?: boolean;
   }): RulePlan {
     const { session, action, checked, projectPath, place } = input;
     const facts: CommonRuleFacts = {
@@ -399,7 +399,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       ...COMMON_MEMORY_LIMITS, short: SHORT_MEMORY_LIMIT, title: COMMON_RULE_TITLE_LIMIT, fileLimit: COMMON_RULE_FILE_TEXT_LIMIT,
       patterns: SENSITIVE_PATTERNS, turns: ai ? sourceTurns((action as { aiSource?: RuleSource } | null)?.aiSource) : [],
       engine: input.engine ?? '', found: !!session, sessionEngine: session?.engine ?? '',
-      account: input.account ?? session?.account ?? 'default', busy: !!checked && ruleWrites.has(checked.real),
+      account: input.account ?? session?.account ?? 'default', busy: !!checked && ruleWrites.has(checked.real), linked: !!input.linked,
     };
     const result = rulePlan(deps.memories, config, q, facts, {
       settings: deps.rulesSettings().commonRules, action, checked, place, projectPath,
@@ -430,6 +430,26 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     touch();
   }
 
+  // Rule file lookups run off the backend thread. Names only Node can spell go back with its spelling.
+  async function looked<T>(q: CommonRulePaths, run: (lent: RuleViewState, paths: CommonRulePaths) => Promise<string>): Promise<T> {
+    for (let paths = q;;) {
+      const data = JSON.parse(await borrowView(lent => run(lent, paths))) as T & { foreign?: string[] };
+      if (!data.foreign) return data;
+      paths = { ...paths, foreign: [...paths.foreign, ...await resolvedNames(data.foreign)] };
+    }
+  }
+
+  // The plan leaves the settings list empty. Fill it after the save has been committed.
+  async function listed(result: RulePlan, q: CommonRulePaths, filter: boolean): Promise<RulePlan['answer']> {
+    if (result.list) {
+      const found = await looked<Record<RuleScope, CommonRulesTarget[]>>(q, (lent, paths) => native().ruTargetLists(lent, new (native().PruvCancel)(), paths, filter));
+      const { scopes } = result.answer as CommonRulesView;
+      scopes.user.targets = found.user;
+      scopes.workspace.targets = found.workspace;
+    }
+    return result.answer;
+  }
+
   async function assemble(q: CommonRulePaths, result: RulePlan, folder: string, accountHome: string | undefined, worker: boolean,
     off: boolean, preview?: { base: string; memory?: string; answer: string; ai?: boolean }): Promise<Assembled> {
     const api = native();
@@ -446,7 +466,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     };
     const read = (paths: CommonRulePaths) => borrowView(lent => api.ruText(lent, new api.PruvCancel(), paths, ask));
     const data = JSON.parse(await read(q)) as Assembled & { foreign?: string[] };
-    return data.foreign ? JSON.parse(await read({ ...q, foreign: resolvedNames(data.foreign) })) as Assembled : data;
+    return data.foreign ? JSON.parse(await read({ ...q, foreign: await resolvedNames(data.foreign) })) as Assembled : data;
   }
 
   async function commonRulesText(engine: EngineId, folder: string, preview?: InstructionPreview, accountHome?: string,
@@ -537,7 +557,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const result = plan('checked', q, !!memory, ai, { action, checked: read });
     if (!result.write) {
       commit(result, touch);
-      return result;
+      return listed(result, q, !!memory);
     }
     ruleWrites.add(read.real);
     try {
@@ -550,23 +570,32 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       if (saved.answer === 'conflict') throw conflict(result);
       touch();
     } finally { ruleWrites.delete(read.real); }
-    return plan('after', paths(activeAccounts(), memory), !!memory, ai, { action: { scope: action.scope } });
+    const after = paths(activeAccounts(), memory);
+    return listed(plan('after', after, !!memory, ai, { action: { scope: action.scope } }), after, !!memory);
   }
 
   function commonRequest(value: unknown, memory: RulePreview | undefined, ai: boolean): Promise<unknown> {
     return tracked(async touch => {
-      const active = activeAccounts();
-      const q = paths(active, memory);
+      let active = activeAccounts();
+      let q = paths(active, memory);
       const read = value as RuleRead | null;
       const session = typeof read?.sessionId === 'string' ? deps.session(read.sessionId) : undefined;
       const chat = read?.newChat;
       const projectPath = typeof chat?.projectId === 'string' ? deps.project(chat.projectId)?.path : undefined;
-      const result = plan('request', q, !!memory, ai, { action: value, session, projectPath });
-      if (result.file) return (await saveGlobal(value as RuleSave, result, q, memory, ai, touch)).answer;
+      let result = plan('request', q, !!memory, ai, { action: value, session, projectPath });
+      if (result.links) {
+        const links = result.links;
+        requireTarget((await looked<{ ok: boolean }>(q, (lent, paths) => native().ruLinkCheck(lent, new (native().PruvCancel)(), paths, links))).ok);
+        // Another save may have landed during the check. Plan again from the current accounts and links.
+        active = activeAccounts();
+        q = paths(active, memory);
+        result = plan('request', q, !!memory, ai, { action: value, session, projectPath, linked: true });
+      }
+      if (result.file) return saveGlobal(value as RuleSave, result, q, memory, ai, touch);
       commit(result, touch);
       if (result.engine && memory) return instructions(result, q, session, memory, chat, active, ai, read?.offset);
       if (result.page !== undefined) return textPage(result.answer as Record<string, unknown>, result.page, result.restart ? undefined : read?.offset);
-      return result.answer;
+      return listed(result, q, !!memory);
     });
   }
 

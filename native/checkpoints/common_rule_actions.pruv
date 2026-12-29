@@ -2,7 +2,7 @@
 pub struct RuFacts {
   mode: String, filter: bool, ai: bool, closing: bool, storage: String, at: String, engines: Vec<String>,
   item: i64, scope: i64, short: i64, title: i64, file_limit: i64, patterns: CmPatterns, turns: Vec<CmTurn>,
-  engine: String, found: bool, session_engine: String, account: String, busy: bool
+  engine: String, found: bool, session_engine: String, account: String, busy: bool, linked: bool
 }
 struct RuAction {
   kind: String, place: String, expected: i64, index: i64, engine: String, account: String,

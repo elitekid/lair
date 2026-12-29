@@ -1,5 +1,6 @@
 // One synchronous snapshot for both scopes. Only commitSettings and the
 // existing sa_save_rules transaction run after the revision has been accepted.
+// No rule file is looked up here: this runs on the backend thread.
 fn ru_fail(key: str) -> StoreResult ! alloc {
   return cm_result(sn_add(sa_field(string_from("{\"key\":"),"",key),"}"));
 }
@@ -58,7 +59,7 @@ fn ru_engines(blocks: Vec<RuBlock>, q: RuPaths, f: RuFacts) -> String ! alloc {
   return cm_json(ids,true);
 }
 
-fn ru_scope_view(v: RuleView, q: RuPaths, f: RuFacts, s: RuScope, place: str, targets: bool, single: bool, inout pending: Vec<String>) -> String ! fs, alloc {
+fn ru_scope_view(v: RuleView, q: RuPaths, f: RuFacts, s: RuScope, place: str, single: bool) -> String ! alloc {
   let blocks: Vec<RuBlock> = ru_visible(v,q,s.blocks,f.filter);
   let mut out: String = string_from("{");
   let rev: i64 = ru_rev(s,q.active,f.filter);
@@ -84,11 +85,7 @@ fn ru_scope_view(v: RuleView, q: RuPaths, f: RuFacts, s: RuScope, place: str, ta
     cm_val(inout out,"engines",ru_engines(blocks,q,f));
     ru_put(inout out,"updatedAt",s.at);
     cm_val(inout out,"revision",gh_int(rev));
-    if targets {
-      let list: String = ru_targets(v,q,string_eq(place,"user"),f.filter,inout pending);
-      cm_put(inout out,"targets",list);
-    }
-    else { cm_put(inout out,"targets","[]"); }
+    cm_put(inout out,"targets","[]");
   }
   return sn_add(move out,"}");
 }
@@ -305,7 +302,7 @@ fn ru_file_check(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocume
   return cm_result(sn_add(move reply,"}"));
 }
 
-fn ru_update(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, inout a: RuAction, inout s: RuScope, inout out: String) -> StoreResult ! fs, alloc {
+fn ru_update(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, inout a: RuAction, inout s: RuScope, inout out: String) -> StoreResult ! alloc {
   let filter: bool = f.filter || a.kind == "file";
   let rev: i64 = ru_rev(s,q.active,filter);
   if a.kind == "file" {
@@ -321,12 +318,12 @@ fn ru_update(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, 
   if a.kind == "link" {
     wr_push(inout paths,string_from(a.path));
     for i in 0..len(a.targets) { wr_push(inout paths,ru_lookup(q.links,vec_get::<String>(a.targets,i))); }
-    let mut pending: Vec<String> = vec_new::<String>();
-    for i in 0..len(paths) {
-      let allowed: bool = ru_available(v,q,vec_get::<String>(paths,i),inout pending);
-      if !allowed { return ru_fail("wireWork.rules.reqCommonEngines"); }
+    // The host resolves these with ru_link_check, then plans again.
+    if !f.linked {
+      let mut need: String = string_from("{");
+      cm_val(inout need,"links",cm_json(paths,true));
+      return cm_result(sn_add(move need,"}"));
     }
-    if len(pending) > 0 { return cm_result(ru_retry(pending)); }
   }
   if f.closing { return ru_fail("wireWork.rules.closing"); }
   if len(f.storage) > 0 { return ru_fail("wireWork.rules.storageStopped"); }
@@ -372,7 +369,7 @@ fn ru_preview_input(d: crate::json::JsonDocument, f: RuFacts, q: RuPaths, inout 
   cm_put(inout out,"run",ru_bool(f.found && !cm_true(d,session,"settingsAssistant")));
 }
 
-fn ru_result(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, rows: crate::json::JsonDocument, inout a: RuAction) -> StoreResult ! fs, alloc {
+fn ru_result(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, rows: crate::json::JsonDocument, inout a: RuAction) -> StoreResult ! alloc {
   let mut user: RuScope = ru_scope(d,rows,"user",f.at,f.engines);
   let mut workspace: RuScope = ru_scope(d,rows,"workspace",f.at,f.engines);
   let mut out: String = string_from("{");
@@ -392,25 +389,25 @@ fn ru_result(v: RuleView, q: RuPaths, f: RuFacts, d: crate::json::JsonDocument, 
     if a.kind == "preview" { ru_preview_input(d,f,q,inout out); }
     if a.kind == "text" || f.ai { return cm_result(sn_add(move out,"}")); }
   }
-  let mut pending: Vec<String> = vec_new::<String>();
   if f.ai && len(a.place) > 0 {
     if a.kind == "read" {
       if a.place == "user" { return ru_block_page(v,q,a,user); }
       return ru_block_page(v,q,a,workspace);
     }
     let mut summary: String = string_new();
-    if a.place == "user" { summary = ru_scope_view(v,q,f,user,"user",false,true,inout pending); }
-    else { summary = ru_scope_view(v,q,f,workspace,"workspace",false,true,inout pending); }
+    if a.place == "user" { summary = ru_scope_view(v,q,f,user,"user",true); }
+    else { summary = ru_scope_view(v,q,f,workspace,"workspace",true); }
     cm_put(inout out,"answer",summary);
   } else {
     let mut scopes: String = string_from("{");
-    let personal: String = ru_scope_view(v,q,f,user,"user",a.kind != "preview",false,inout pending);
-    let local: String = ru_scope_view(v,q,f,workspace,"workspace",a.kind != "preview",false,inout pending);
+    let personal: String = ru_scope_view(v,q,f,user,"user",false);
+    let local: String = ru_scope_view(v,q,f,workspace,"workspace",false);
     cm_put(inout scopes,"user",personal);
     cm_put(inout scopes,"workspace",local);
-    if len(pending) > 0 { return cm_result(ru_retry(pending)); }
     let reply: String = sn_add(string_from("{\"scopes\":"),scopes);
     cm_val(inout out,"answer",sn_add(move reply,"}}"));
+    // The host fills both target lists with ru_target_lists.
+    if !f.ai && a.kind != "preview" { cm_put(inout out,"list","true"); }
   }
   return cm_result(sn_add(move out,"}"));
 }

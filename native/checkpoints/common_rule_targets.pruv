@@ -209,6 +209,28 @@ fn ru_targets(v: RuleView, q: RuPaths, user: bool, filter: bool, inout pending: 
   return cm_json(targets,false);
 }
 
+// The next two entries look up files off the backend thread for ru_save_plan.
+// Names only Node can spell come back as {foreign}.
+pub fn ru_link_check(v: RuleView, flag: Stop, q: RuPaths, paths: Vec<String>) -> String ! fs, alloc {
+  let mut pending: Vec<String> = vec_new::<String>();
+  for i in 0..len(paths) {
+    if !ru_available(v,q,vec_get::<String>(paths,i),inout pending) { return string_from("{\"ok\":false}"); }
+  }
+  if len(pending) > 0 { return ru_retry(pending); }
+  return string_from("{\"ok\":true}");
+}
+
+pub fn ru_target_lists(v: RuleView, flag: Stop, q: RuPaths, filter: bool) -> String ! fs, alloc {
+  let mut pending: Vec<String> = vec_new::<String>();
+  let user: String = ru_targets(v,q,true,filter,inout pending);
+  let local: String = ru_targets(v,q,false,filter,inout pending);
+  if len(pending) > 0 { return ru_retry(pending); }
+  let mut out: String = string_from("{");
+  cm_put(inout out,"user",user);
+  cm_put(inout out,"workspace",local);
+  return sn_add(move out,"}");
+}
+
 fn ru_alias(path: str, real: str, platform: i64) -> bool ! fs, alloc {
   let mut err: i64 = 0;
   let resolved: String = realpath(path,inout err);
