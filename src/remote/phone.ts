@@ -80,7 +80,7 @@ type Result = { ok: true; value?: unknown } | { ok: false; error: { code: string
 
 /** Only locally produced JSON may be embedded directly in the HTTP envelope. */
 export class PhoneJson {
-  constructor(readonly body: string) {}
+  constructor(readonly body: string | Uint8Array) {}
 }
 
 export class PhoneRefusal extends Error {
@@ -599,14 +599,14 @@ export function createPhone(host: PhoneHost) {
     if (!ctx.tracked) guardCtx(ctx);
     return result;
   };
-  const readMetaText = async (ctx: Ctx): Promise<string> => {
+  const readTextCtx = async (ctx: Ctx, request: Json): Promise<string> => {
     guardCtx(ctx);
-    const result = await host.readText({ kind: 'remote-meta' }, ctx.auth);
+    const result = await host.readText(request, ctx.auth);
     if (!ctx.tracked) guardCtx(ctx);
     return result;
   };
   const phoneMeta = async (ctx: Ctx, kind: 'attention.list' | 'engines.status' | 'settings.get') => {
-    const [answer, screen] = await Promise.all([readMetaText(ctx),
+    const [answer, screen] = await Promise.all([readTextCtx(ctx, { kind: 'remote-meta' }),
       kind === 'settings.get' && process.versions.electron ? main(ctx, 'remote:screen-settings', { kind: 'get' }) : undefined]);
     const body = processes().phoneMeta(kind, answer, ctx.structuredApprovals === true, ctx.more?.browser === true,
       ctx.contract ?? 1, screen === undefined ? '' : JSON.stringify(screen));
@@ -951,10 +951,13 @@ export function createPhone(host: PhoneHost) {
     },
     'session.turns': async ctx => {
       const sessionId = String(ctx.args.sessionId);
-      const turns = await readCtx<Array<Parameters<typeof turnOf>[0]>>(ctx, { kind: 'session-turns', sessionId, turnIds: ctx.args.turnIds });
+      const turns = await readTextCtx(ctx, { kind: 'session-turns', sessionId, turnIds: ctx.args.turnIds });
       // Fetch only the header with turnLimit 1 for the workspace and worktree context required by Turn.rewind.
-      const context = turnContextOf(await readCtx<RemoteOpen>(ctx, { kind: 'remote-open', sessionId, turnLimit: 1 }));
-      return { rev: host.events.rev(sessionId), turns: turns.map(turn => turnOf(turn, context, ctx.structuredApprovals === true, { browser: ctx.more?.browser === true })) };
+      const open = await readTextCtx(ctx, { kind: 'remote-open', sessionId, turnLimit: 1 });
+      const body = processes().phoneTurns(turns, open, JSON.stringify(host.events.rev(sessionId)),
+        ctx.structuredApprovals === true, ctx.more?.browser === true);
+      if (!body.length) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
+      return new PhoneJson(body);
     },
     'search.sessions': async ctx => {
       const result = await readCtx<SearchResult>(ctx, { kind: 'search-sessions', query: ctx.args.query, budgetMs: HEAVY_BUDGET_MS });

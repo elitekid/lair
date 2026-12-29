@@ -1,0 +1,988 @@
+// Only the first nonempty line of asyncReplyDisplay reaches a phone summary.
+// Validate every row, but decode only the first question. The remote gateway
+// runs in its own process/worker with the default Korean UI language.
+fn phone_turn_tag(s: [u16], at: i64, tag: str) -> bool {
+  if at < 0 || at > len(s)-len(tag) { return false; }
+  for i in 0..len(tag) {
+    if s[at+i] != i64(tag[i]) { return false; }
+  }
+  return true;
+}
+
+fn phone_turn_question(d: crate::json::JsonDocument) -> [u16] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut line: [u16] = alloc(0,0);
+  let list: bool = rg_kind(d,0) == 5;
+  let mut j: i64 = if list { 1 } else { 0 };
+  let mut first: i64 = -1;
+  while j < len(d.tape)/6
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases len(d.tape)/6-j
+  {
+    let row: [i64; 13] = crate::access::fields(d,j,["question","answer","questionItemId","","","","","","","","","",""]);
+    if rg_kind(d,row[0]) != 4 || rg_kind(d,row[1]) != 4 || (row[2] >= 0 && rg_kind(d,row[2]) != 4) {
+      return move line;
+    }
+    if first < 0 { first = row[0]; }
+    j = phone_next(d,j);
+  }
+  if first >= 0 {
+    phone_literal(inout line,"질문: ");
+    let question: [u16] = phone_units(d,first);
+    phone_append(inout line,question,0,len(question));
+  }
+  return move line;
+}
+
+// The embedded JSON is itself JS text. Escape lone units for the UTF-8
+// parser without repairing an illegal backslash escape or a raw control.
+fn phone_turn_inner_json(s: [u16], start: i64, end: i64) -> [u8] ! alloc
+  requires 0 <= start && start <= end && end <= len(s)
+{
+  let mut bytes: [u8] = alloc(0,0);
+  let mut escape: bool = false;
+  let mut i: i64 = start;
+  while i < end
+    invariant start <= i && i <= end
+    decreases end-i
+  {
+    let c: i64 = s[i];
+    i = i+1;
+    if c < 128 { arr_push(inout bytes,c); }
+    else if c < 2048 { arr_push(inout bytes,192+c/64,128+c%64); }
+    else if c >= 55296 && c <= 56319 && i < end && s[i] >= 56320 && s[i] <= 57343 {
+      let v: i64 = 65536+(c-55296)*1024+(s[i]-56320);
+      arr_push(inout bytes,240+v/262144,128+(v/4096)%64,128+(v/64)%64,128+v%64);
+      i = i+1;
+    } else if c >= 55296 && c <= 57343 && !escape {
+      arr_push(inout bytes,92,117,phone_hex(c/4096),phone_hex((c/256)%16),phone_hex((c/16)%16),phone_hex(c%16));
+    } else { arr_push(inout bytes,224+c/4096,128+(c/64)%64,128+c%64); }
+    escape = c == 92 && !escape;
+  }
+  return move bytes;
+}
+
+fn phone_turn_block(s: [u16], start: i64, end: i64, open_len: i64, close: str) -> [u16] ! alloc
+  requires 0 <= start && start <= end && end <= len(s) && 0 <= open_len
+{
+  let empty: [u16] = alloc(0,0);
+  let mut b: i64 = end;
+  while b > start && phone_space(s[b-1])
+    invariant start <= b && b <= end
+    decreases b-start
+  { b = b-1; }
+  if b-start < len(close) || b-start-len(close) < open_len || !phone_turn_tag(s,b-len(close),close) {
+    return move empty;
+  }
+  b = b-len(close);
+  let mut a: i64 = start+open_len;
+  while a < b && phone_space(s[a])
+    invariant start <= a && a <= b
+    decreases b-a
+  { a = a+1; }
+  while b > a && phone_space(s[b-1])
+    invariant a <= b && b <= end
+    decreases b-a
+  { b = b-1; }
+  let bytes: [u8] = phone_turn_inner_json(s,a,b);
+  match crate::parse::parse_json(bytes) {
+    crate::json::JsonParse::Failed(error) => { return move empty; }
+    crate::json::JsonParse::Parsed(d) => { return phone_turn_question(d); }
+  }
+}
+
+fn phone_turn_first(s: [u16], limit: i64) -> [u16] ! alloc {
+  let open: str = "<send_user_message_question_reply>";
+  let close: str = "</send_user_message_question_reply>";
+  let mut a: i64 = 0;
+  let mut paragraph: i64 = 0;
+  while a < len(s) && phone_space(s[a])
+    invariant 0 <= paragraph && paragraph <= a && a <= len(s)
+    decreases len(s)-a
+  {
+    if s[a] == 10 && a+1 < len(s) && s[a+1] == 10 { a = a+2; paragraph = a; }
+    else { a = a+1; }
+  }
+  if a < len(s) && phone_turn_tag(s,a,open) {
+    // A complete block can contain blank lines. Only the whole-message
+    // parser trims leading whitespace, and only if the first unit is <= 32.
+    let whole: bool = a == 0 || s[0] <= 32;
+    if whole {
+      let line: [u16] = phone_turn_block(s,a,len(s),len(open),close);
+      if len(line) > 0 { return phone_first(line,limit); }
+    }
+    if paragraph == a {
+      let mut b: i64 = a;
+      while b < len(s)
+        invariant a <= b && b <= len(s)
+        decreases len(s)-b
+      {
+        if s[b] == 10 && b+1 < len(s) && s[b+1] == 10 { break; }
+        b = b+1;
+      }
+      if b < len(s) || !whole {
+        let part: [u16] = phone_turn_block(s,a,b,len(open),close);
+        if len(part) > 0 { return phone_first(part,limit); }
+      }
+    }
+  }
+  return phone_first(s,limit);
+}
+
+fn phone_turn_summary(inout out: [u8], d: crate::json::JsonDocument, prompt: i64, status: i64, error: i64) -> () ! alloc {
+  let text: [u16] = phone_units(d,prompt);
+  let mut summary: [u16] = phone_turn_first(text,80);
+  if len(summary) == 0 { phone_literal(inout summary,"요청"); }
+  phone_literal(inout summary," · ");
+  if phone_is(d,status,"idle") { phone_literal(inout summary,"쉬는 중"); }
+  else if phone_is(d,status,"running") { phone_literal(inout summary,"답하는 중"); }
+  else if phone_is(d,status,"waiting-approval") { phone_literal(inout summary,"승인 기다리는 중"); }
+  else if phone_is(d,status,"stopping") { phone_literal(inout summary,"멈추는 중"); }
+  else if phone_is(d,status,"completed") { phone_literal(inout summary,"끝남"); }
+  else if phone_is(d,status,"failed") {
+    phone_literal(inout summary,"실패");
+    if phone_truth(d,error) {
+      let message: [u16] = phone_units(d,error);
+      let line: [u16] = phone_first(message,80);
+      phone_literal(inout summary," · ");
+      phone_append(inout summary,line,0,len(line));
+    }
+  } else if phone_is(d,status,"interrupted") { phone_literal(inout summary,"중단됨"); }
+  else if phone_is(d,status,"unknown") { phone_literal(inout summary,"결과 확인 안 됨"); }
+  else {
+    let label: [u16] = phone_units(d,status);
+    phone_append(inout summary,label,0,len(label));
+  }
+  phone_cut(inout summary,200);
+  phone_key(inout out,"summary");
+  phone_quote(inout out,summary);
+}
+
+fn phone_turn_rows(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, keys: [str; 13], assigned: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,j,keys,assigned);
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_turn_object(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, keys: [str; 13], assigned: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,123);
+  phone_fields(inout out,d,id,keys,assigned);
+  arr_push(inout out,125);
+}
+
+fn phone_turn_attachments(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 || crate::access::array_length(d,id) <= 0 { return; }
+  phone_key(inout out,"attachments");
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,j,["id","name","path","size","mode","createdAt","","","","","","",""],6);
+    phone_turn_object(inout out,d,rg_field(d,j,"scene"),"scene",["clipId","ms","kind","durationMs","","","","","","","","",""],4);
+    phone_put(inout out,d,j,"durationMs");
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_turn_steer(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,id,["id","text","createdAt","status","cancelled","delivery","attachments","","","","","",""]);
+  let cancelled: bool = phone_truth(d,at[4]);
+  let count: i64 = crate::access::array_length(d,at[5]);
+  let mut summary: [u16] = alloc(0,0);
+  phone_value(inout out,d,"id",at[0],false);
+  if count > 0 {
+    let number: String = string_push_int(string_new(),count);
+    phone_literal(inout summary,"위임 결과 ");
+    phone_literal(inout summary,number);
+    phone_literal(inout summary,"건");
+    if cancelled { phone_literal(inout summary," · 중단하며 취소됨"); }
+    else if phone_is(d,at[3],"unknown") { phone_literal(inout summary," · 전달 여부 확인 못 함"); }
+    phone_key(inout out,"text");
+    phone_quote(inout out,summary);
+  } else {
+    phone_value(inout out,d,"text",at[1],false);
+    let text: [u16] = phone_units(d,at[1]);
+    let line: [u16] = phone_turn_first(text,150);
+    if cancelled { phone_literal(inout summary,"추가 지시(중단하며 취소됨): "); }
+    else { phone_literal(inout summary,"추가 지시: "); }
+    phone_append(inout summary,line,0,len(line));
+  }
+  phone_value(inout out,d,"createdAt",at[2],false);
+  if cancelled {
+    phone_key(inout out,"status");
+    phone_write(inout out,"\"cancelled\"");
+  } else { phone_value(inout out,d,"status",at[3],false); }
+  phone_cut(inout summary,200);
+  phone_key(inout out,"summary");
+  phone_quote(inout out,summary);
+  if count > 0 { phone_value(inout out,d,"delivery",at[5],false); }
+  phone_turn_attachments(inout out,d,at[6]);
+}
+
+fn phone_turn_details(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  let mut started: bool = false;
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let raw: i64 = rg_field(d,j,"raw");
+    if rg_kind(d,raw) == 4 {
+      if !started {
+        phone_key(inout out,"detailItemsI18n");
+        arr_push(inout out,91);
+        started = true;
+      }
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_key(inout out,"raw");
+      phone_scrub_value(inout out,d,raw);
+      phone_wire(inout out,d,j,"text",true);
+      let label: i64 = rg_field(d,j,"label");
+      if rg_kind(d,label) == 4 { phone_value(inout out,d,"label",label,false); }
+      arr_push(inout out,125);
+    }
+    j = phone_next(d,j);
+  }
+  if started { arr_push(inout out,93); }
+}
+
+fn phone_turn_activity(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,id,["id","kind","status","title","startedAt","detailItemsI18n","","","","","","",""]);
+  phone_value(inout out,d,"id",at[0],false);
+  phone_value(inout out,d,"kind",at[1],false);
+  phone_value(inout out,d,"status",at[2],false);
+  phone_value(inout out,d,"title",at[3],false);
+  phone_value(inout out,d,"startedAt",at[4],false);
+  let kind: i64 = at[1];
+  let mut summary: [u16] = alloc(0,0);
+  if phone_is(d,kind,"note") { phone_literal(inout summary,"설명"); }
+  else if phone_is(d,kind,"reasoning") { phone_literal(inout summary,"추론"); }
+  else if phone_is(d,kind,"plan") { phone_literal(inout summary,"계획"); }
+  else if phone_is(d,kind,"command") { phone_literal(inout summary,"명령"); }
+  else if phone_is(d,kind,"file-change") { phone_literal(inout summary,"파일 변경"); }
+  else if phone_is(d,kind,"tool") { phone_literal(inout summary,"도구"); }
+  else if phone_is(d,kind,"web-search") { phone_literal(inout summary,"웹 검색"); }
+  else if phone_is(d,kind,"image") { phone_literal(inout summary,"이미지"); }
+  else if phone_is(d,kind,"agent") { phone_literal(inout summary,"보조 에이전트"); }
+  else if phone_is(d,kind,"notice") { phone_literal(inout summary,"알림"); }
+  else {
+    let label: [u16] = phone_units(d,kind);
+    phone_append(inout summary,label,0,len(label));
+  }
+  let title: [u16] = phone_units(d,at[3]);
+  let line: [u16] = phone_first(title,180);
+  phone_literal(inout summary,": ");
+  phone_append(inout summary,line,0,len(line));
+  phone_cut(inout summary,200);
+  phone_key(inout out,"summary");
+  phone_quote(inout out,summary);
+  phone_fields(inout out,d,id,["action","detail","truncated","exitCode","durationMs","diffStat","completedAt","searchExempt","titleCut","progressOnly","imagePath","shellDelegation","sessionId"],0);
+  phone_wire(inout out,d,id,"titleI18n",false);
+  phone_wire(inout out,d,id,"detailI18n",false);
+  phone_turn_details(inout out,d,at[5]);
+}
+
+fn phone_turn_agent(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,id,["id","state","startedAt","parentThreadId","callId","path","task","requestedModel","requestedEffort","model","configuredModel","configuredEffort","error"],3);
+  phone_put(inout out,d,id,"completedAt");
+  let has: i64 = rg_field(d,id,"hasResult");
+  if rg_kind(d,has) > 0 { phone_value(inout out,d,"hasResult",has,false); }
+  else if phone_truth(d,rg_field(d,id,"result")) {
+    phone_key(inout out,"hasResult");
+    phone_write(inout out,"true");
+  }
+  phone_true(inout out,d,id,"resultTruncated");
+}
+
+fn phone_turn_action(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,id,["id","action","summary","at","ok","auto","","","","","","",""],6);
+  let display: i64 = rg_field(d,id,"display");
+  if !phone_truth(d,display) { return; }
+  let mark: i64 = len(out);
+  phone_key(inout out,"display");
+  arr_push(inout out,123);
+  let start: i64 = len(out);
+  phone_fields(inout out,d,display,["effect","outcome","detail","","","","","","","","","",""],0);
+  phone_wire(inout out,d,display,"detailI18n",false);
+  if len(out) == start && mark <= len(out) { arr_truncate(inout out,mark); }
+  else { arr_push(inout out,125); }
+}
+
+fn phone_turn_items(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 || crate::access::array_length(d,id) <= 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    if string_eq(name,"steers") { phone_turn_steer(inout out,d,j); }
+    else if string_eq(name,"activity") { phone_turn_activity(inout out,d,j); }
+    else if string_eq(name,"nativeAgents") { phone_turn_agent(inout out,d,j); }
+    else if string_eq(name,"chatRefs") {
+      phone_fields(inout out,d,j,["id","title","readAt","excerpt","chars","","","","","","","",""],3);
+      phone_true(inout out,d,j,"trimmed");
+      phone_put(inout out,d,j,"missing");
+    } else if string_eq(name,"appActions") { phone_turn_action(inout out,d,j); }
+    else if string_eq(name,"asyncQuestions") {
+      phone_assign(inout out,d,j,"id");
+      phone_assign(inout out,d,j,"at");
+      phone_turn_rows(inout out,d,rg_field(d,j,"questions"),"questions",["title","options","","","","","","","","","","",""],1);
+      phone_put(inout out,d,j,"text");
+    } else if string_eq(name,"overlaps") {
+      phone_turn_overlap(inout out,d,j);
+    }
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+// A record is hidden exactly when its kind or its mark says temporary.
+fn phone_turn_hidden(temporary_kind: bool, marked: bool) -> bool
+  ensures result ==> temporary_kind || marked
+  ensures temporary_kind || marked ==> result
+{
+  return temporary_kind || marked;
+}
+
+// The only writer of another conversation's id, title and paths. It reads the
+// record itself, so no caller can decide what is hidden.
+fn phone_turn_overlap(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let temporary: bool = phone_is(d,rg_field(d,id,"kind"),"temporary");
+  let marked: bool = phone_truth(d,rg_field(d,id,"temporary"));
+  if phone_turn_hidden(temporary,marked) {
+    phone_assign(inout out,d,id,"kind");
+    return;
+  }
+  phone_fields(inout out,d,id,["sessionId","title","kind","turnId","paths","more","","","","","","",""],3);
+}
+
+// A wire list is atomic. Validate each element as it is written and discard
+// the field if there is a bad entry or no translated entry at all.
+fn phone_turn_wire_item(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if rg_kind(d,id) != 6 { return false; }
+  let key: i64 = rg_field(d,id,"key");
+  let width: i64 = rg_width(d,key);
+  if width < 1 || width > 200 { return false; }
+  let args: i64 = rg_field(d,id,"args");
+  let stop: i64 = phone_end(d,args,6);
+  if args >= 0 && stop == 0 { return false; }
+  arr_push(inout out,123);
+  phone_value(inout out,d,"key",key,false);
+  if stop > 0 {
+    phone_key(inout out,"args");
+    arr_push(inout out,123);
+    let mut j: i64 = args+1;
+    while j+1 < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let k: i64 = rg_kind(d,j+1);
+      if k != 3 && k != 4 { return false; }
+      phone_member(inout out,d,j);
+      phone_scrub_value(inout out,d,j+1);
+      j = phone_next(d,j+1);
+    }
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+  return true;
+}
+
+fn phone_turn_wire_list(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, count: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 || count <= 0 || crate::access::array_length(d,id) != count { return; }
+  let mark: i64 = len(out);
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut any: bool = false;
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    if rg_kind(d,j) == 0 { phone_write(inout out,"null"); }
+    else {
+      let valid: bool = phone_turn_wire_item(inout out,d,j);
+      if !valid { any = false; break; }
+      any = true;
+    }
+    j = phone_next(d,j);
+  }
+  if !any && mark <= len(out) { arr_truncate(inout out,mark); }
+  else { arr_push(inout out,93); }
+}
+
+fn phone_turn_scrub_list(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    phone_scrub_value(inout out,d,j);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_turn_source(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,id,["n","name","kind","origin","attachmentId","projectId","sourceId","mode","included","total","","",""],4);
+  let omitted: i64 = rg_field(d,id,"omitted");
+  let count: i64 = crate::access::array_length(d,omitted);
+  if count > 0 {
+    phone_turn_scrub_list(inout out,d,omitted,"omitted");
+    phone_turn_wire_list(inout out,d,rg_field(d,id,"omittedI18n"),"omittedI18n",count);
+  }
+  let notes: i64 = rg_field(d,id,"notes");
+  let size: i64 = crate::access::array_length(d,notes);
+  if size > 0 {
+    phone_turn_scrub_list(inout out,d,notes,"notes");
+    phone_turn_wire_list(inout out,d,rg_field(d,id,"notesI18n"),"notesI18n",size);
+  }
+}
+
+fn phone_turn_evidence_rows(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, web: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    if web {
+      if string_eq(name,"searches") {
+        phone_fields(inout out,d,j,["i","q","status","","","","","","","","","",""],3);
+        let error: i64 = rg_field(d,j,"error");
+        if phone_truth(d,error) {
+          phone_key(inout out,"error");
+          phone_scrub_value(inout out,d,error);
+        }
+      } else if string_eq(name,"sources") {
+        phone_fields(inout out,d,j,["n","url","host","title","","","","","","","","",""],3);
+        phone_true(inout out,d,j,"outOfScope");
+      } else {
+        phone_assign(inout out,d,j,"url");
+        phone_assign(inout out,d,j,"state");
+        phone_turn_object(inout out,d,rg_field(d,j,"ref"),"ref",["n","turnId","","","","","","","","","","",""],1);
+        phone_true(inout out,d,j,"outOfScope");
+      }
+    } else if string_eq(name,"sources") { phone_turn_source(inout out,d,j); }
+    else if string_eq(name,"cited") {
+      phone_assign(inout out,d,j,"s");
+      phone_assign(inout out,d,j,"c");
+      phone_turn_object(inout out,d,rg_field(d,j,"loc"),"loc",["kind","page","from","to","sheet","range","row1","row2","col1","col2","","",""],1);
+      phone_put(inout out,d,j,"turnId");
+    } else {
+      phone_assign(inout out,d,j,"name");
+      phone_assign(inout out,d,j,"origin");
+      phone_clean(inout out,d,j,"reason",false);
+      phone_wire(inout out,d,j,"reasonI18n",true);
+    }
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_turn_evidence(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"evidence");
+  arr_push(inout out,123);
+  phone_turn_evidence_rows(inout out,d,rg_field(d,id,"sources"),"sources",false);
+  phone_turn_evidence_rows(inout out,d,rg_field(d,id,"cited"),"cited",false);
+  phone_fields(inout out,d,id,["unknown","citedDropped","itemsDropped","sourcesDropped","","","","","","","","",""],1);
+  let skipped: i64 = rg_field(d,id,"skipped");
+  if crate::access::array_length(d,skipped) > 0 {
+    phone_turn_evidence_rows(inout out,d,skipped,"skipped",false);
+  }
+  let web: i64 = rg_field(d,id,"web");
+  if phone_truth(d,web) {
+    phone_key(inout out,"web");
+    arr_push(inout out,123);
+    let policy: i64 = rg_field(d,web,"policy");
+    phone_key(inout out,"policy");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,policy,"control");
+    phone_true(inout out,d,policy,"off");
+    phone_put(inout out,d,policy,"sites");
+    arr_push(inout out,125);
+    phone_turn_evidence_rows(inout out,d,rg_field(d,web,"searches"),"searches",true);
+    phone_turn_evidence_rows(inout out,d,rg_field(d,web,"sources"),"sources",true);
+    phone_turn_evidence_rows(inout out,d,rg_field(d,web,"cited"),"cited",true);
+    phone_put(inout out,d,web,"dropped");
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+}
+
+// These two projections belong to sourceListOf. EvidenceSource is a
+// different record: turn evidence must not gain a path or live read state.
+fn phone_turn_source_read(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"read");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"state");
+  phone_assign(inout out,d,id,"kind");
+  let missing: i64 = rg_field(d,id,"missing");
+  let notes: i64 = rg_field(d,id,"notes");
+  phone_turn_scrub_list(inout out,d,missing,"missing");
+  phone_turn_scrub_list(inout out,d,notes,"notes");
+  phone_turn_wire_list(inout out,d,rg_field(d,id,"missingI18n"),"missingI18n",crate::access::array_length(d,missing));
+  phone_turn_wire_list(inout out,d,rg_field(d,id,"notesI18n"),"notesI18n",crate::access::array_length(d,notes));
+  let progress: i64 = rg_field(d,id,"progress");
+  if phone_truth(d,progress) {
+    phone_key(inout out,"progress");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,progress,["done","total","unit","","","","","","","","","",""],3);
+    phone_wire(inout out,d,progress,"unitI18n",true);
+    arr_push(inout out,125);
+  }
+  let reason: i64 = rg_field(d,id,"reason");
+  if phone_truth(d,reason) {
+    phone_key(inout out,"reason");
+    phone_scrub_value(inout out,d,reason);
+    phone_wire(inout out,d,id,"reasonI18n",true);
+  }
+  phone_fields(inout out,d,id,["chunkCount","charCount","pages","lines","blocks","finishedAt","","","","","","",""],0);
+  phone_turn_rows(inout out,d,rg_field(d,id,"sheets"),"sheets",["name","rows","cols","","","","","","","","","",""],3);
+  phone_turn_object(inout out,d,rg_field(d,id,"ocr"),"ocr",["units","confidence","blurry","","","","","","","","","",""],3);
+  arr_push(inout out,125);
+}
+
+// Empty means omit. Resolve each argument independently, as node:path does.
+// Reject a different root, a parent or a sibling before joining the suffix.
+// Compare Windows components case-insensitively and retain target spelling.
+fn phone_turn_project_relative(project: str, path: str, mode: str) -> String ! fs, alloc {
+  if !string_eq(mode,"reference") || len(project) == 0 || len(path) == 0 { return string_new(); }
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let base: String = fi_resolve(win,"",project,inout err);
+  if err != 0 { return string_new(); }
+  let target: String = fi_resolve(win,"",path,inout err);
+  if err != 0 || !so_absolute(win,base) || !so_absolute(win,target) { return string_new(); }
+  let a: i64 = fi_root(base);
+  let b: i64 = fi_root(target);
+  if !so_same(es_span(base,0,a),es_span(target,0,b),win) { return string_new(); }
+  let sep: i64 = if win { 0 } else { 47 };
+  let left: Vec<String> = fi_split(base,a,sep);
+  let right: Vec<String> = fi_split(target,b,sep);
+  if len(left) >= len(right) { return string_new(); }
+  for i in 0..len(left) {
+    if i >= len(left) || i >= len(right) { return string_new(); }
+    if !so_same(vec_get::<String>(left,i),vec_get::<String>(right,i),win) { return string_new(); }
+  }
+  let mut rel: String = string_new();
+  for j in len(left)..len(right) {
+    if j < 0 || j >= len(right) { return string_new(); }
+    if len(rel) > 0 { rel = es_add(move rel,"/"); }
+    rel = es_add(move rel,vec_get::<String>(right,j));
+  }
+  if string_eq(rel,"..") || rel.starts_with("../") || so_absolute(win,rel) { return string_new(); }
+  return move rel;
+}
+
+fn phone_turn_execution(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"execution");
+  arr_push(inout out,123);
+  phone_fields(inout out,d,id,["engine","model","projectPath","sandbox","","","","","","","","",""],4);
+  let account: i64 = rg_field(d,id,"account");
+  if phone_truth(d,account) {
+    phone_turn_object(inout out,d,account,"account",["id","name","","","","","","","","","","",""],2);
+  } else {
+    let login: i64 = rg_field(d,id,"engineLoginName");
+    if rg_kind(d,login) == 4 {
+      phone_key(inout out,"engineLoginName");
+      phone_scrub_value(inout out,d,login);
+    }
+  }
+  phone_put(inout out,d,id,"approval");
+  phone_assign(inout out,d,id,"effort");
+  arr_push(inout out,125);
+}
+
+fn phone_turn_handoff(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { return; }
+  phone_key(inout out,"handoff");
+  arr_push(inout out,123);
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if !crate::access::key_is(d,j,"text") {
+      phone_member(inout out,d,j);
+      phone_raw(inout out,d,j+1);
+    }
+    j = phone_next(d,j+1);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_turn_delivery(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"delivery");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"delegationIds");
+  phone_assign(inout out,d,id,"chars");
+  let children: i64 = rg_field(d,id,"childIds");
+  if crate::access::array_length(d,children) > 0 { phone_value(inout out,d,"childIds",children,false); }
+  arr_push(inout out,125);
+}
+
+fn phone_turn_restart(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"restartAsk");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"id");
+  phone_assign(inout out,d,id,"next");
+  phone_turn_rows(inout out,d,rg_field(d,id,"documents"),"documents",["name","path","source","mode","","","","","","","","",""],3);
+  phone_fields(inout out,d,id,["askedAt","state","reason","stateReason","","","","","","","","",""],2);
+  arr_push(inout out,125);
+}
+
+fn phone_turn_origin(inout out: [u8], d: crate::json::JsonDocument, copied: i64, imported: i64, sent: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_turn_object(inout out,d,copied,"copiedFrom",["sessionId","turnId","","","","","","","","","","",""],2);
+  if phone_truth(d,imported) {
+    phone_key(inout out,"imported");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,imported,"engine");
+    let tools: i64 = rg_field(d,imported,"tools");
+    if phone_truth(d,tools) { phone_value(inout out,d,"tools",tools,false); }
+    phone_true(inout out,d,imported,"clipped");
+    arr_push(inout out,125);
+  }
+  if phone_truth(d,sent) {
+    phone_key(inout out,"sentFrom");
+    arr_push(inout out,123);
+    let via: i64 = rg_field(d,sent,"via");
+    phone_value(inout out,d,"via",via,false);
+    if phone_is(d,via,"remote") { phone_put(inout out,d,sent,"deviceName"); }
+    else if phone_is(d,via,"ai") { phone_fields(inout out,d,sent,["sessionId","sessionTitle","chainCount","","","","","","","","","",""],1); }
+    arr_push(inout out,125);
+  }
+}
+
+fn phone_turn_checkpoint(inout out: [u8], d: crate::json::JsonDocument, slot: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let id: i64 = rg_field(d,slot,"files");
+  if phone_truth(d,id) {
+    let stop: i64 = phone_end(d,id,5);
+    if stop == 0 { return; }
+    phone_key(inout out,"changedFiles");
+    arr_push(inout out,91);
+    let mut j: i64 = id+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,j,["path","kind","source","added","removed","","","","","","","",""],3);
+      phone_true(inout out,d,j,"uncertain");
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+    }
+    arr_push(inout out,93);
+    phone_value(inout out,d,"changedFilesDropped",rg_field(d,slot,"filesDropped"),true);
+    if phone_truth(d,rg_field(d,slot,"filesPartial")) {
+      phone_key(inout out,"changedFilesPartial");
+      phone_write(inout out,"true");
+    }
+  }
+  phone_turn_items(inout out,d,rg_field(d,slot,"crossEdits"),"overlaps");
+}
+
+// Both documents are JSON.stringify output. Equal strings have identical
+// tokens, including escapes for isolated UTF-16 units. No path normalization
+// is allowed for the checkpoint directory or worktree comparison.
+fn phone_turn_same(d: crate::json::JsonDocument, id: i64, header: crate::json::JsonDocument, other: i64) -> bool {
+  if id < 0 || other < 0 { return id < 0 && other < 0; }
+  let a: crate::access::Span = crate::access::raw_span(d,id);
+  let b: crate::access::Span = crate::access::raw_span(header,other);
+  if a.status != 0 || b.status != 0 || a.end-a.start != b.end-b.start { return false; }
+  return eq_range(d.source,a.start,header.source,b.start,a.end-a.start);
+}
+
+struct PhoneTurnContext {
+  session: bool, english: bool, assistant: bool, project: i64, worktree: i64
+}
+
+fn phone_turn_context(d: crate::json::JsonDocument) -> PhoneTurnContext ! alloc
+  requires crate::json::doc_members(d)
+{
+  let session: i64 = rg_field(d,rg_field(d,0,"state"),"session");
+  let at: [i64; 13] = crate::access::fields(d,session,["projectPath","worktreeId","instructionLanguage","settingsAssistant","","","","","","","","",""]);
+  return PhoneTurnContext { session: phone_truth(d,session), english: phone_is(d,at[2],"en"),
+    assistant: phone_truth(d,at[3]), project: at[0], worktree: at[1] };
+}
+
+fn phone_turn_rewind(inout out: [u8], d: crate::json::JsonDocument, slot: i64, execution: i64, header: crate::json::JsonDocument, ctx: PhoneTurnContext) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !ctx.session { return; }
+  phone_key(inout out,"rewind");
+  if !phone_truth(d,execution) || !phone_truth(d,slot) {
+    phone_write(inout out,"{\"available\":false}");
+    return;
+  }
+  let entries: i64 = rg_field(d,rg_field(d,slot,"kept"),"entries");
+  if !phone_truth(d,rg_field(d,slot,"before")) && crate::access::array_length(d,entries) <= 0 {
+    phone_write(inout out,"{\"available\":false");
+    let missing: i64 = rg_field(d,slot,"beforeMissing");
+    if phone_truth(d,missing) {
+      let mut reason: [u16] = alloc(0,0);
+      phone_literal(inout reason,"이 요청 이전의 파일 상태를 남기지 못해 되돌릴 수 없습니다. ");
+      let detail: [u16] = phone_units(d,missing);
+      phone_append(inout reason,detail,0,len(detail));
+      phone_key(inout out,"reason");
+      phone_quote(inout out,reason);
+    }
+    arr_push(inout out,125);
+    return;
+  }
+  let tree: i64 = rg_field(d,slot,"worktreeId");
+  let both_empty: bool = !phone_truth(d,tree) && !phone_truth(header,ctx.worktree);
+  if !phone_turn_same(d,rg_field(d,slot,"dir"),header,ctx.project)
+    || (!both_empty && !phone_turn_same(d,tree,header,ctx.worktree)) {
+    phone_write(inout out,"{\"available\":false,\"reason\":\"대화가 다른 폴더로 옮겨져 이 요청 이전으로는 되돌릴 수 없습니다.\"}");
+  } else { phone_write(inout out,"{\"available\":true}"); }
+}
+
+fn phone_turn_memory(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"memory");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"state");
+  phone_put(inout out,d,id,"reason");
+  let count: i64 = crate::access::array_length(d,rg_field(d,id,"items"));
+  if count >= 0 {
+    let number: String = string_push_int(string_new(),count);
+    phone_key(inout out,"count");
+    phone_write(inout out,number);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_turn_rules(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  phone_key(inout out,"rules");
+  arr_push(inout out,123);
+  phone_turn_object(inout out,d,rg_field(d,id,"app"),"app",["version","chars","","","","","","","","","","",""],2);
+  phone_turn_rows(inout out,d,rg_field(d,id,"files"),"files",["path","kind","label","tokens","","","","","","","","",""],2);
+  phone_put(inout out,d,id,"memoryDir");
+  arr_push(inout out,125);
+}
+
+fn phone_turn_start(inout out: [u8], d: crate::json::JsonDocument, turn: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,turn,["id","prompt","createdAt","progress","status","usage","error","attachments","merged","steers","activity","changes","resultFiles"]);
+  phone_value(inout out,d,"id",at[0],false);
+  phone_value(inout out,d,"prompt",at[1],false);
+  phone_value(inout out,d,"createdAt",at[2],false);
+  let status: i64 = at[4];
+  let growing: bool = phone_is(d,status,"running") || phone_is(d,status,"stopping") || phone_is(d,status,"waiting-approval");
+  let reply: [u16] = phone_reply(d,turn,growing);
+  phone_key(inout out,"reply");
+  phone_quote(inout out,reply);
+  phone_key(inout out,"progress");
+  if rg_kind(d,at[3]) > 0 { phone_raw(inout out,d,at[3]); }
+  else { phone_write(inout out,"\"\""); }
+  phone_value(inout out,d,"status",status,false);
+  phone_key(inout out,"usage");
+  if at[5] < 0 { phone_write(inout out,"null"); }
+  else { phone_raw(inout out,d,at[5]); }
+  phone_turn_summary(inout out,d,at[1],status,at[6]);
+  phone_wire(inout out,d,turn,"progressI18n",false);
+  phone_turn_attachments(inout out,d,at[7]);
+  if crate::access::array_length(d,at[8]) > 0 {
+    phone_turn_rows(inout out,d,at[8],"merged",["id","text","createdAt","","","","","","","","","",""],3);
+  }
+  phone_turn_items(inout out,d,at[9],"steers");
+  phone_turn_items(inout out,d,at[10],"activity");
+  phone_fields(inout out,d,turn,["activityDropped","completedAt","error","failure","changesDropped","costUsd","dispatch","interruption","unknownResolvedAt","persistenceError","","",""],0);
+  phone_turn_rows(inout out,d,at[11],"changes",["path","kind","added","removed","","","","","","","","",""],4);
+  phone_turn_rows(inout out,d,at[12],"resultFiles",["path","source","","","","","","","","","","",""],2);
+  phone_put(inout out,d,turn,"suggestions");
+  let report: i64 = rg_field(d,turn,"report");
+  let verified: i64 = rg_field(d,report,"verified");
+  let remaining: i64 = rg_field(d,report,"remaining");
+  if crate::access::array_length(d,verified) > 0 || crate::access::array_length(d,remaining) > 0 {
+    phone_key(inout out,"report");
+    arr_push(inout out,123);
+    phone_value(inout out,d,"verified",verified,false);
+    phone_value(inout out,d,"remaining",remaining,false);
+    arr_push(inout out,125);
+  }
+}
+
+fn phone_turn_finish(inout out: [u8], d: crate::json::JsonDocument, turn: i64, header: crate::json::JsonDocument, ctx: PhoneTurnContext) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,turn,["nativeAgents","continuation","startChoice","chatRefs","execution","engineModels","context","handoff","relocated","delivery","appActions","asyncQuestions","restartAsk"]);
+  phone_turn_items(inout out,d,at[0],"nativeAgents");
+  phone_value(inout out,d,"continuation",at[1],true);
+  phone_value(inout out,d,"startChoice",at[2],true);
+  phone_turn_items(inout out,d,at[3],"chatRefs");
+  phone_turn_execution(inout out,d,at[4]);
+  phone_value(inout out,d,"engineModels",at[5],true);
+  phone_turn_object(inout out,d,at[6],"context",["tokens","max","","","","","","","","","","",""],2);
+  phone_turn_handoff(inout out,d,at[7]);
+  phone_turn_object(inout out,d,at[8],"relocated",["from","to","","","","","","","","","","",""],2);
+  phone_turn_delivery(inout out,d,at[9]);
+  phone_turn_items(inout out,d,at[10],"appActions");
+  phone_turn_items(inout out,d,at[11],"asyncQuestions");
+  phone_turn_restart(inout out,d,at[12]);
+  let tail: [i64; 13] = crate::access::fields(d,turn,["copiedFrom","imported","sentFrom","checkpoint","answerLanguage","evidence","memory","memoryAuto","rules","","","",""]);
+  phone_turn_origin(inout out,d,tail[0],tail[1],tail[2]);
+  phone_turn_checkpoint(inout out,d,tail[3]);
+  if !phone_truth(d,tail[0]) && !phone_truth(d,tail[1]) {
+    phone_turn_rewind(inout out,d,tail[3],at[4],header,ctx);
+  }
+  phone_turn_object(inout out,d,tail[4],"answerLanguage",["code","name","reason","changedFrom","","","","","","","","",""],3);
+  phone_turn_evidence(inout out,d,tail[5]);
+  phone_turn_memory(inout out,d,tail[6]);
+  if rg_kind(d,tail[7]) == 2 { phone_value(inout out,d,"memoryAuto",tail[7],false); }
+  phone_turn_rules(inout out,d,tail[8]);
+}
+
+fn phone_turn_body(inout out: [u8], d: crate::json::JsonDocument, header: crate::json::JsonDocument, rev: str, structured: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+  requires crate::json::doc_members(header)
+{
+  let stop: i64 = phone_end(d,0,5);
+  if stop == 0 || rg_kind(header,rg_field(header,0,"state")) != 6 { return; }
+  let ctx: PhoneTurnContext = phone_turn_context(header);
+  phone_write(inout out,"{\"rev\":");
+  phone_write(inout out,rev);
+  phone_write(inout out,",\"turns\":[");
+  let mut turn: i64 = 1;
+  while turn < stop
+    invariant 1 <= turn && turn <= len(d.tape)/6
+    decreases stop-turn
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_turn_start(inout out,d,turn);
+    phone_turn_approvals(inout out,d,turn,ctx.english,ctx.session,ctx.assistant,structured,browser);
+    phone_turn_finish(inout out,d,turn,header,ctx);
+    arr_push(inout out,125);
+    turn = phone_next(d,turn);
+  }
+  arr_push(inout out,93,125);
+}
+
+// Validate the revision before embedding its JSON directly in the envelope.
+// As with phone_meta, the empty string signals an unconfirmed result.
+pub fn phone_turns(turns_json: str, open_json: str, rev_json: str, structured: bool, browser: bool) -> [u8] ! alloc {
+  let none: [u8] = alloc(0,0);
+  let mut out: [u8] = alloc(0,0);
+  match es_json(rev_json) {
+    crate::json::JsonParse::Failed(bad_rev) => { return move none; }
+    crate::json::JsonParse::Parsed(rev) => { if rg_kind(rev,0) != 6 { return move none; } }
+  }
+  match es_json(turns_json) {
+    crate::json::JsonParse::Failed(bad_turns) => { return move none; }
+    crate::json::JsonParse::Parsed(d) => {
+      match es_json(open_json) {
+        crate::json::JsonParse::Failed(bad_open) => { return move none; }
+        crate::json::JsonParse::Parsed(header) => {
+          phone_turn_body(inout out,d,header,rev_json,structured,browser);
+        }
+      }
+    }
+  }
+  return move out;
+}

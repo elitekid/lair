@@ -28,6 +28,8 @@ export interface RemoteNative {
   pushNew(dataDir: string, textsJson: string): PushState;
   pushStep(state: PushState, inputJson: string): string;
   phoneMeta(kind: 'attention.list' | 'engines.status' | 'settings.get', answerJson: string, structured: boolean, browser: boolean, contract: number, screenJson: string): string;
+  /** UTF-8 body of the session.turns result; empty on failure. */
+  phoneTurns(turnsJson: string, openJson: string, revJson: string, structured: boolean, browser: boolean): Uint8Array;
   /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
   parseAuthorizedKeyLines(text: string): number[];
   /** One [start, end) UTF-16 range per removed line, including its separator. */
@@ -41,5 +43,5 @@ export interface RemoteNative {
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
-  'PushState', 'pushNew', 'pushStep', 'phoneMeta',
+  'PushState', 'pushNew', 'pushStep', 'phoneMeta', 'phoneTurns',
 ];

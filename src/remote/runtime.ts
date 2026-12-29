@@ -216,7 +216,7 @@ function reply(response: ServerResponse, status: number, body: unknown): void {
   replyJson(response, status, JSON.stringify(body));
 }
 
-function replyJson(response: ServerResponse, status: number, text: string): void {
+function replyJson(response: ServerResponse, status: number, text: string | Buffer): void {
   if (response.headersSent) return;
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
   response.end(text);
@@ -2446,7 +2446,10 @@ async function handleCall(tunnel: Tunnel, request: IncomingMessage, response: Se
         memoryExpiry: phoneFeatureOf(caller.id, callerAuth, request, 'common-memory-expiry') });
     // Omit result when absent as required by the phone contract. Preserve explicit null.
     if (result.ok && result.value instanceof PhoneJson) {
-      replyJson(response, 200, `{"id":${JSON.stringify(id)},"ok":true,"result":${result.value.body}}`);
+      const head = `{"id":${JSON.stringify(id)},"ok":true,"result":`;
+      // A native byte body goes out as is, without a round trip through a UTF-16 string.
+      replyJson(response, 200, typeof result.value.body === 'string' ? `${head}${result.value.body}}`
+        : Buffer.concat([Buffer.from(head), result.value.body, Buffer.from('}')]));
     } else if (result.ok) reply(response, 200, { id, ok: true, result: result.value });
     else reply(response, statusFor(result.error.code), { id, ok: false, error: result.error });
     return;

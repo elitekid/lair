@@ -15,7 +15,15 @@ fn phone_append(inout out: [u16], text: [u16], a: i64, b: i64) -> () ! alloc {
   }
 }
 
-fn phone_cut(inout s: [u16], limit: i64) -> () ! alloc {
+// A cut text never exceeds the limit, keeps the original units before the
+// ellipsis, and a text within the limit is left alone.
+fn phone_cut(inout s: [u16], limit: i64) -> () ! alloc
+  ensures limit > 0 ==> len(s) <= limit
+  ensures (limit <= 0 || len(old(s)) <= limit) ==> len(s) == len(old(s))
+  ensures (limit <= 0 || len(old(s)) <= limit) ==> forall i in 0..len(s): s[i] == old(s)[i]
+  ensures limit > 0 && len(old(s)) > limit ==> len(s) >= 1 && len(s) >= limit-1 && s[len(s)-1] == 8230
+  ensures forall i in 0..len(s): i+1 < len(s) ==> s[i] == old(s)[i]
+{
   if limit <= 0 || len(s) <= limit { return; }
   let mut stop: i64 = limit-1;
   if stop > 0 && s[stop-1] >= 55296 && s[stop-1] <= 56319 { stop = stop-1; }

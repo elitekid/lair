@@ -1,0 +1,850 @@
+// UTF-16 throughout, including map keys. A half-open span always refers to the
+// input of the current pass, never to a re-encoded copy of the JSON string.
+fn phone_reply_skip(s: [u16], start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut p: i64 = start;
+  while p < len(s) && phone_space(s[p])
+    invariant start <= p && p <= len(s)
+    decreases len(s)-p
+  { p = p+1; }
+  return p;
+}
+
+fn phone_reply_end(s: [u16], start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut p: i64 = len(s);
+  while p > start && phone_space(s[p-1])
+    invariant start <= p && p <= len(s)
+    decreases p-start
+  { p = p-1; }
+  return p;
+}
+
+// Pruv has no borrowed [u16] view, so trimming returns the half-open span.
+struct PhoneReplySpan { a: i64, b: i64 }
+
+fn phone_reply_trim(s: [u16]) -> PhoneReplySpan
+  ensures 0 <= result.a && result.a <= result.b && result.b <= len(s)
+{
+  let a: i64 = phone_reply_skip(s,0);
+  return PhoneReplySpan { a: a, b: phone_reply_end(s,a) };
+}
+
+fn phone_reply_lf(s: [u16], a: i64) -> i64
+  requires 0 <= a && a <= len(s)
+  ensures a <= result && result <= len(s)
+{
+  for i in a..len(s) { if s[i] == 10 { return i; } }
+  return len(s);
+}
+
+fn phone_reply_break(c: i64) -> bool {
+  return c == 10 || c == 13 || c == 8232 || c == 8233;
+}
+
+fn phone_reply_lower(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c+32; }
+  return c;
+}
+
+fn phone_reply_exact(s: [u16], word: str, partial: bool) -> bool {
+  let mut p: i64 = 0;
+  for u in word.encode_utf16() invariant 0 <= p && p <= len(s) {
+    if p == len(s) { return partial; }
+    if s[p] != i64(u) { return false; }
+    p = p+1;
+  }
+  return p == len(s);
+}
+
+fn phone_reply_title(s: [u16], word: str) -> bool {
+  let mut p: i64 = 0;
+  for u in word.encode_utf16() invariant 0 <= p && p <= len(s) {
+    if p == len(s) || s[p] != i64(u) { return false; }
+    p = p+1;
+  }
+  return p == len(s) || s[p] == 32;
+}
+
+// Only ASCII needles are passed here.
+fn phone_reply_contains(s: [u16], needle: str) -> bool {
+  for i in 0..len(s) {
+    if len(needle) > len(s)-i { return false; }
+    let mut same: bool = true;
+    for j in 0..len(needle) {
+      if s[i+j] != needle[j] { same = false; break; }
+    }
+    if same { return true; }
+  }
+  return false;
+}
+
+fn phone_reply_run(s: [u16], start: i64, c: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut p: i64 = start;
+  while p < len(s) && s[p] == c
+    invariant start <= p && p <= len(s)
+    decreases len(s)-p
+  { p = p+1; }
+  return p;
+}
+
+fn phone_reply_word(c: i64) -> bool {
+  return es_digit(c) || phone_letter(c) || c == 95;
+}
+
+// DELIM_LINE and DELIM_PART. A single '<' can be junk only when
+// the next unit is not '<'. The exact streaming prefixes '<' and '<<'
+// are also prefixes of every canonical delimiter.
+fn phone_reply_delimiter(s: [u16], partial: bool) -> i64 {
+  if partial && len(s) > 0 && len(s) < 3 && phone_reply_run(s,0,60) == len(s) { return 1; }
+  let mut i: i64 = 0;
+  while i < len(s) && i < 4
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let c: i64 = s[i];
+    if c == 60 && i+1 < len(s) && s[i+1] == 60 { break; }
+    if phone_reply_word(c) || phone_space(c) || c == 96 { return 0; }
+    i = i+1;
+  }
+  let open: i64 = phone_reply_run(s,i,60);
+  if open-i < 3 { return 0; }
+  let a: i64 = phone_reply_skip(s,open);
+  let mut p: i64 = a;
+  while p < len(s) && phone_reply_word(s[p])
+    invariant a <= p && p <= len(s)
+    decreases len(s)-p
+  { p = p+1; }
+  if partial && p == len(s) { return phone_reply_name(subview(s,a,p),true); }
+  if p == a || phone_reply_run(s,phone_reply_skip(s,p),62) != len(s) { return 0; }
+  return phone_reply_name(subview(s,a,p),false);
+}
+
+fn phone_reply_bold(s: [u16], p: i64) -> i64
+  requires 0 <= p && p <= len(s)
+  ensures p <= result && result <= len(s)
+{
+  if p+1 < len(s) && (s[p] == 42 || s[p] == 95) && s[p+1] == s[p] {
+    return phone_reply_skip(s,p+2);
+  }
+  return p;
+}
+
+// REPORT_LABELS permits zero or more spaces at each heading word
+// boundary. CANDIDATE_LINE has literal spaces, optional expiry and a
+// non-dotAll capture anchored at the end of the original line.
+fn phone_reply_label(s: [u16], word: str, candidate: bool) -> bool {
+  let mut p: i64 = phone_reply_bold(s,0);
+  for u in word.encode_utf16() invariant 0 <= p && p <= len(s) {
+    if !candidate && i64(u) == 32 { p = phone_reply_skip(s,p); }
+    else {
+      if p == len(s) || phone_reply_lower(s[p]) != phone_reply_lower(i64(u)) { return false; }
+      p = p+1;
+    }
+  }
+  p = phone_reply_skip(s,p);
+  if candidate && p < len(s) && s[p] == 91 {
+    p = phone_reply_skip(s,p+1);
+    if p == len(s) || s[p] != 126 { return false; }
+    p = p+1;
+    while p < len(s) && s[p] != 93
+      invariant 0 <= p && p <= len(s)
+      decreases len(s)-p
+    { p = p+1; }
+    if p == len(s) { return false; }
+    p = phone_reply_skip(s,p+1);
+  }
+  p = phone_reply_bold(s,p);
+  if p == len(s) || (s[p] != 58 && s[p] != 65306) { return false; }
+  if !candidate { return true; }
+  p = phone_reply_bold(s,phone_reply_skip(s,p+1));
+  for i in p..len(s) { if phone_reply_break(s[i]) { return false; } }
+  return true;
+}
+
+fn phone_reply_bullet(c: i64) -> bool {
+  return c == 45 || c == 42 || c == 8226 || c == 183;
+}
+
+fn phone_reply_candidate(s: [u16]) -> bool {
+  let mut p: i64 = phone_reply_skip(s,0);
+  if p+1 < len(s) && phone_reply_bullet(s[p]) && phone_space(s[p+1]) {
+    p = phone_reply_skip(s,p+1);
+  }
+  return phone_reply_scopes(subview(s,p,len(s)));
+}
+
+// For a chip, symbolic bullets can repeat and need no trailing space.
+fn phone_reply_bullet_end(s: [u16], chip: bool) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  if len(s) == 0 { return 0; }
+  let mut p: i64 = 0;
+  if es_digit(s[0]) {
+    while p < len(s) && es_digit(s[p])
+      invariant 0 <= p && p <= len(s)
+      decreases len(s)-p
+    { p = p+1; }
+    if p == len(s) || (s[p] != 46 && s[p] != 41) { return 0; }
+    p = p+1;
+  } else {
+    while p < len(s) && (phone_reply_bullet(s[p]) || s[p] == 9642 || s[p] == 9702)
+      invariant 0 <= p && p <= len(s)
+      decreases len(s)-p
+    {
+      p = p+1;
+      if !chip { break; }
+    }
+    if p == 0 { return 0; }
+    if chip { return phone_reply_skip(s,p); }
+  }
+  if p == len(s) || !phone_space(s[p]) { return 0; }
+  return phone_reply_skip(s,p);
+}
+
+fn phone_reply_br(s: [u16], i: i64) -> i64
+  requires 0 <= i && i < len(s)
+  ensures i <= result && result <= len(s)
+{
+  if s[i] != 60 { return i; }
+  let mut p: i64 = i+1;
+  if p < len(s) && s[p] == 47 { p = p+1; }
+  if p+1 >= len(s) || phone_reply_lower(s[p]) != 98 || phone_reply_lower(s[p+1]) != 114 { return i; }
+  p = phone_reply_skip(s,p+2);
+  if p < len(s) && s[p] == 47 { p = p+1; }
+  if p < len(s) && s[p] == 62 { return p+1; }
+  return i;
+}
+
+fn phone_reply_breaks(s: [u16]) -> [u16] ! alloc {
+  let mut out: [u16] = alloc(0,0);
+  let mut p: i64 = 0;
+  while p < len(s)
+    invariant 0 <= p && p <= len(s)
+    decreases len(s)-p
+  {
+    let end: i64 = phone_reply_br(s,p);
+    if end > p { arr_push(inout out,32); p = end; }
+    else { arr_push(inout out,s[p]); p = p+1; }
+  }
+  return move out;
+}
+
+fn phone_reply_chip(s: [u16]) -> bool {
+  let mut a: i64 = 0;
+  let mut b: i64 = len(s);
+  if b == 0 { return false; }
+  let left: i64 = s[0];
+  let right: i64 = s[b-1];
+  if left == 34 || left == 39 || left == 8220 || left == 8216 || left == 12300 || left == 12302 { a = 1; }
+  if right == 34 || right == 39 || right == 8221 || right == 8217 || right == 12301 || right == 12303 { b = b-1; }
+  if a >= b { return false; }
+  let t: PhoneReplySpan = phone_reply_trim(subview(s,a,b));
+  return phone_reply_chip_text(subview(s,a+t.a,a+t.b));
+}
+
+fn phone_reply_chip_text(text: [u16]) -> bool {
+  if len(text) == 0 || len(text) > 60 { return false; }
+  let hashes: i64 = phone_reply_run(text,0,35);
+  if hashes > 0 && hashes <= 6 && hashes < len(text) && phone_space(text[hashes]) { return false; }
+  for i in 0..len(text) { if text[i] == 96 { return false; } }
+  return true;
+}
+
+// A body projection only needs the block end, not the extracted values.
+// A tentative gap is discarded only when another line extends the block.
+struct PhoneReplyBlock { kind: i64, seen: bool, bullets: bool, gap: bool, count: i64 }
+
+fn phone_reply_block(kind: i64) -> PhoneReplyBlock {
+  return PhoneReplyBlock { kind: kind, seen: false, bullets: false, gap: false, count: 0 };
+}
+
+fn phone_reply_accept(inout state: PhoneReplyBlock, line: [u16], raw: [u16]) -> bool ! alloc {
+  if len(raw) == 0 {
+    if state.seen {
+      if state.kind == 3 || (state.kind == 1 && (!state.bullets || state.count >= 3)) { state.kind = 0; }
+      else { state.gap = true; }
+    }
+    return false;
+  }
+  if state.kind == 1 {
+    if state.gap && phone_reply_bullet_end(raw,true) == 0 { state.kind = 0; return false; }
+    state.gap = false;
+    let replaced: [u16] = phone_reply_breaks(raw);
+    let t: PhoneReplySpan = phone_reply_trim(replaced);
+    if t.a == t.b { return state.seen; }
+    let start: i64 = phone_reply_bullet_end(subview(replaced,t.a,t.b),true);
+    if !state.seen { state.bullets = start > 0; }
+    if !phone_reply_chip(subview(replaced,t.a+start,t.b)) { state.kind = 0; return false; }
+    if state.count < 3 { state.count = state.count+1; }
+  } else if state.kind == 2 {
+    let start: i64 = phone_reply_bullet_end(raw,false);
+    if !phone_reply_labels(subview(raw,start,len(raw))) {
+      if !state.seen && state.count < 2 && len(raw) <= 120 {
+        state.count = state.count+1;
+        return false;
+      }
+      if !state.seen || start == 0 { state.kind = 0; return false; }
+    }
+  } else if !phone_reply_candidate(line) && !(state.seen && phone_reply_fragment(line)) {
+    state.kind = 0;
+    return false;
+  }
+  state.seen = true;
+  return true;
+}
+
+// Replay a disjoint retained span with CRLF normalization. For report
+// leads only the nonblank lines preceding the first heading survive.
+fn phone_reply_keep(inout out: [u16], s: [u16], leads: bool) -> () ! alloc {
+  let mut p: i64 = 0;
+  while p < len(s)
+    invariant 0 <= p && p <= len(s)+1
+    decreases len(s)-p
+  {
+    let end: i64 = phone_reply_lf(s,p);
+    let mut b: i64 = end;
+    if end < len(s) && b > p && s[b-1] == 13 { b = b-1; }
+    if !leads || phone_reply_skip(subview(s,p,b),0) < b-p {
+      phone_append(inout out,s,p,b);
+      if end < len(s) { arr_push(inout out,10); }
+    }
+    p = end+1;
+  }
+}
+
+struct PhoneReplyFence { symbol: i64, width: i64 }
+
+// Block parsing trims both ends. Progress parsing permits up to three
+// initial spaces and its (.*)$ excludes all JS line terminators.
+fn phone_reply_fenced(inout fence: PhoneReplyFence, line: [u16], progress: bool) -> bool {
+  let mut a: i64 = 0;
+  if progress {
+    a = phone_reply_run(line,0,32);
+    if a > 3 { return fence.width > 0; }
+  }
+  if a == len(line) || (line[a] != 96 && line[a] != 126) { return fence.width > 0; }
+  let end: i64 = phone_reply_run(line,a,line[a]);
+  if end-a < 3 { return fence.width > 0; }
+  if progress {
+    for i in end..len(line) { if phone_reply_break(line[i]) { return fence.width > 0; } }
+  }
+  if fence.width == 0 {
+    fence.symbol = line[a];
+    fence.width = end-a;
+  } else if line[a] == fence.symbol && end-a >= fence.width && phone_reply_skip(line,end) == len(line) {
+    fence.width = 0;
+  }
+  return true;
+}
+
+// One scan for all delimiter kinds. For visibleReply the first match
+// terminates the body. For splitReply each mark starts a fresh block,
+// even when an earlier block of the same kind was already consumed.
+fn phone_reply_blocks(s: [u16], visible: bool, growing: bool) -> [u16] ! alloc {
+  let mut out: [u16] = alloc(0,0);
+  let mut fence: PhoneReplyFence = PhoneReplyFence { symbol: 0, width: 0 };
+  let mut state: PhoneReplyBlock = phone_reply_block(0);
+  let mut kept: i64 = 0;
+  let mut p: i64 = 0;
+  while p < len(s)
+    invariant 0 <= kept && kept <= p && p <= len(s)+1
+    decreases len(s)-p
+  {
+    let end: i64 = phone_reply_lf(s,p);
+    let mut b: i64 = end;
+    if end < len(s) && b > p && s[b-1] == 13 { b = b-1; }
+    let t: PhoneReplySpan = phone_reply_trim(subview(s,p,b));
+    let fenced: bool = phone_reply_fenced(inout fence,subview(s,p+t.a,p+t.b),false);
+    let mut kind: i64 = 0;
+    if !fenced { kind = phone_reply_delimiter(subview(s,p+t.a,p+t.b),growing && end == len(s)); }
+    if kind > 0 {
+      phone_reply_keep(inout out,subview(s,kept,p),false);
+      if visible {
+        let cut: i64 = phone_reply_end(out,0);
+        arr_truncate(inout out,cut);
+        return move out;
+      }
+      state = phone_reply_block(kind);
+      kept = end+1;
+    } else if state.kind != 0 {
+      let lead: bool = state.kind == 2 && !state.seen && state.count > 0;
+      let accepted: bool = phone_reply_accept(inout state,subview(s,p,b),subview(s,p+t.a,p+t.b));
+      if accepted {
+        if lead { phone_reply_keep(inout out,subview(s,kept,p),true); }
+        kept = end+1;
+      }
+    }
+    p = end+1;
+  }
+  if kept == 0 { return copy(s); }
+  if kept < len(s) { phone_reply_keep(inout out,subview(s,kept,len(s)),false); }
+  let cut: i64 = phone_reply_end(out,0);
+  arr_truncate(inout out,cut);
+  return move out;
+}
+
+// Only a changed filter joins with LF. A trailing empty line counts
+// here, including when the previous line was the last plan marker.
+fn phone_reply_plans(take s: [u16], growing: bool) -> [u16] ! alloc {
+  let mut fence: PhoneReplyFence = PhoneReplyFence { symbol: 0, width: 0 };
+  let mut out: [u16] = alloc(0,0);
+  let mut changed: bool = false;
+  let mut first: bool = true;
+  let mut p: i64 = 0;
+  while p <= len(s)
+    invariant 0 <= p && p <= len(s)+1
+    decreases len(s)+1-p
+  {
+    let end: i64 = phone_reply_lf(s,p);
+    let mut b: i64 = end;
+    if end < len(s) && b > p && s[b-1] == 13 { b = b-1; }
+    let t: PhoneReplySpan = phone_reply_trim(subview(s,p,b));
+    let fenced: bool = phone_reply_fenced(inout fence,subview(s,p+t.a,p+t.b),false);
+    if !fenced && t.b-t.a > 1 && phone_reply_plan(subview(s,p+t.a,p+t.b),growing && end == len(s)) {
+      changed = true;
+    } else {
+      if !first { arr_push(inout out,10); }
+      phone_append(inout out,s,p,b);
+      first = false;
+    }
+    p = end+1;
+  }
+  if !changed { return move s; }
+  return move out;
+}
+
+fn phone_reply_visible(s: [u16], growing: bool) -> [u16] ! alloc {
+  if !phone_reply_contains(s,"<") { return copy(s); }
+  let body: [u16] = phone_reply_blocks(s,true,growing);
+  if !phone_reply_contains(body,"<") { return move body; }
+  return phone_reply_plans(move body,growing);
+}
+
+// splitProgress's shortcut preserves spaces and fence-like text even
+// where a full scan would treat a line differently. Return -1 to scan.
+fn phone_reply_fast(s: [u16]) -> i64
+  ensures result == -1 || result == len(s) || (0 < result && result+2 <= len(s))
+{
+  if len(s) > 0 && phone_space(s[0]) { return -1; }
+  let mut mark: i64 = len(s);
+  let mut lf: i64 = -1;
+  let mut spaces: bool = false;
+  let mut fence: bool = false;
+  for i in 0..len(s)
+    invariant mark == len(s) || (0 < mark && mark+2 <= len(s))
+    invariant -1 <= lf && lf < i
+  {
+    let c: i64 = s[i];
+    if c == 10 {
+      if mark != len(s) || (spaces && i > lf+1) { return -1; }
+      if i >= 3 && s[i-1] == 10 && s[i-2] == 10 && s[i-3] == 10 { return -1; }
+      spaces = true;
+      lf = i;
+    } else if !phone_space(c) { spaces = false; }
+    if i >= 2 && (c == 96 || c == 126) && s[i-1] == c && s[i-2] == c { fence = true; }
+    if c == phone_reply_mark() {
+      if mark != len(s) || i == 0 || s[i-1] != 10 || i+1 >= len(s) || s[i+1] != 32 { return -1; }
+      mark = i;
+    }
+    if mark != len(s) && (c == 124 || fence) { return -1; }
+  }
+  return mark;
+}
+
+fn phone_reply_cell(s: [u16]) -> bool {
+  let t: PhoneReplySpan = phone_reply_trim(s);
+  return phone_reply_cell_text(subview(s,t.a,t.b));
+}
+
+fn phone_reply_cell_text(cell: [u16]) -> bool {
+  let mut a: i64 = 0;
+  if len(cell) > 0 && cell[0] == 58 { a = 1; }
+  let b: i64 = phone_reply_run(cell,a,45);
+  return b-a >= 3 && (b == len(cell) || (b+1 == len(cell) && cell[b] == 58));
+}
+
+fn phone_reply_separator(line: [u16]) -> bool {
+  if !phone_reply_contains(line,"|") { return false; }
+  let t: PhoneReplySpan = phone_reply_trim(line);
+  return phone_reply_cells(subview(line,t.a,t.b));
+}
+
+fn phone_reply_cells(s: [u16]) -> bool {
+  let mut a: i64 = 0;
+  let mut b: i64 = len(s);
+  if b > 0 && s[0] == 124 { a = 1; }
+  if b > a && s[b-1] == 124 { b = b-1; }
+  let first: i64 = a;
+  for i in first..b invariant 0 <= a && a <= i {
+    if s[i] == 124 {
+      if !phone_reply_cell(subview(s,a,i)) { return false; }
+      a = i+1;
+    }
+  }
+  return phone_reply_cell(subview(s,a,b));
+}
+
+fn phone_reply_list(line: [u16]) -> bool {
+  if len(line) < 2 { return false; }
+  if line[0] == 45 || line[0] == 42 || line[0] == 43 { return line[1] == 32; }
+  let mut p: i64 = 0;
+  while p < len(line) && p < 9 && es_digit(line[p])
+    invariant 0 <= p && p <= len(line)
+    decreases len(line)-p
+  { p = p+1; }
+  return p > 0 && p+1 < len(line) && (line[p] == 46 || line[p] == 41) && line[p+1] == 32;
+}
+
+fn phone_reply_marked(s: [u16]) -> bool {
+  return len(s) >= 2 && s[0] == phone_reply_mark() && s[1] == 32;
+}
+
+// Only the first piece can be body. Preserve the last nonblank progress
+// span without allocating every intervening piece.
+struct PhoneReplyPieces { body: i64, a: i64, b: i64 }
+
+fn phone_reply_pieces(s: [u16]) -> PhoneReplyPieces
+  ensures -1 <= result.body && result.body <= len(s)
+  ensures 0 <= result.a && result.a <= result.b && result.b <= len(s)
+{
+  let mut body: i64 = len(s);
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  let mut p: i64 = 0;
+  if len(s) >= 2 && phone_reply_marked(s) { p = 2; body = -1; }
+  for i in 0..len(s)
+    invariant -1 <= body && body <= len(s)
+    invariant 0 <= p && p <= len(s)
+    invariant 0 <= a && a <= b && b <= len(s)
+  {
+    let c: i64 = s[i];
+    if i < p || (c != 46 && c != 33 && c != 63 && c != 12290 && c != 8230) { continue; }
+    if i+3 >= len(s) || s[i+1] != 32 || s[i+2] != phone_reply_mark() || s[i+3] != 32 { continue; }
+    if body == len(s) { body = i+1; }
+    else { a = p; b = i+1; }
+    p = i+4;
+  }
+  if body < len(s) && phone_reply_skip(s,p) < len(s) { a = p; b = len(s); }
+  return PhoneReplyPieces { body: body, a: a, b: b };
+}
+
+struct PhoneReplySplit { body: [u16], a: i64, b: i64, ends: bool }
+
+fn phone_reply_scan(s: [u16], growing: bool) -> PhoneReplySplit ! alloc {
+  let mut out: [u16] = alloc(0,0);
+  let mut fence: PhoneReplyFence = PhoneReplyFence { symbol: 0, width: 0 };
+  let mut table: bool = false;
+  let mut blanks: i64 = 0;
+  let mut solid: i64 = 0;
+  let mut last: i64 = 0;
+  let mut stop: i64 = 0;
+  let mut ends: bool = false;
+  let mut p: i64 = 0;
+  while p <= len(s)
+    invariant 0 <= p && p <= len(s)+1
+    invariant 0 <= blanks && blanks <= 2
+    invariant 0 <= solid && solid <= len(out)
+    decreases len(s)+1-p
+  {
+    let end: i64 = phone_reply_lf(s,p);
+    let size: i64 = end-p;
+    let fenced: bool = phone_reply_fenced(inout fence,subview(s,p,end),true);
+    let indent: bool = size > 0 && (s[p] == 32 || s[p] == 9);
+    if fenced || !phone_reply_contains(subview(s,p,end),"|") { table = false; }
+    else if !indent && !table {
+      table = phone_reply_separator(subview(s,p,end));
+      if !table && end < len(s) {
+        let next: i64 = phone_reply_lf(s,end+1);
+        table = phone_reply_separator(subview(s,end+1,next));
+      }
+    }
+    let protected: bool = fenced || table || indent || (size > 0 && (s[p] == 62 || s[p] == 124)) || phone_reply_list(subview(s,p,end));
+    let mut n: i64 = size;
+    if !protected {
+      if growing && end == len(s) && size == 1 && s[p] == phone_reply_mark() { break; }
+      let parts: PhoneReplyPieces = phone_reply_pieces(subview(s,p,end));
+      n = parts.body;
+      if parts.a < parts.b { last = p+parts.a; stop = p+parts.b; }
+    }
+    if n >= 0 {
+      let blank: bool = !fenced && phone_reply_skip(subview(s,p,p+n),0) == n;
+      if blank {
+        if len(out) > 0 && !ends && blanks < 2 {
+          arr_push(inout out,10);
+          if len(out) <= ES_MAX-n { arr_append(inout out,s,p,n); }
+          blanks = blanks+1;
+        }
+      } else {
+        if len(out) > 0 {
+          if ends { arr_push(inout out,10); }
+          arr_push(inout out,10);
+        }
+        phone_append(inout out,s,p,p+n);
+        blanks = 0;
+        solid = len(out);
+        ends = false;
+      }
+    }
+    if n < size {
+      arr_truncate(inout out,solid);
+      blanks = 0;
+      ends = true;
+    }
+    p = end+1;
+  }
+  // The final trim also removes blank lines in an unclosed fence.
+  let cut: i64 = phone_reply_lf(out,phone_reply_end(out,0));
+  arr_truncate(inout out,cut);
+  return PhoneReplySplit { body: move out, a: last, b: stop, ends: ends };
+}
+
+fn phone_reply_split(s: [u16], growing: bool) -> PhoneReplySplit ! alloc {
+  let mark: i64 = phone_reply_fast(s);
+  if mark < 0 { return phone_reply_scan(s,growing); }
+  let mut end: i64 = len(s);
+  let mut start: i64 = len(s);
+  if mark < len(s) {
+    end = mark-1;
+    if phone_reply_skip(s,mark+2) < len(s) { start = mark+2; }
+  }
+  let cut: i64 = phone_reply_lf(subview(s,0,end),phone_reply_end(subview(s,0,end),0));
+  let body: [u16] = copy(subview(s,0,cut));
+  return PhoneReplySplit { body: move body, a: start, b: len(s), ends: mark < len(s) };
+}
+
+fn phone_reply_same(a: [u16], b: [u16]) -> bool {
+  return len(a) == len(b) && eq_range(a,0,b,0,len(a));
+}
+
+fn phone_reply_questions(d: crate::json::JsonDocument, approvals: i64) -> HashMap<[u16],i64> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut questions: HashMap<[u16],i64> = map_new::<[u16],i64>();
+  let stop: i64 = phone_end(d,approvals,5);
+  if stop == 0 { return move questions; }
+  let mut j: i64 = approvals+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let kind: i64 = rg_field(d,j,"kind");
+    if phone_is(d,kind,"question") || phone_is(d,kind,"elicitation") {
+      let item: i64 = rg_field(d,j,"itemId");
+      if rg_kind(d,item) == 4 && len(questions) < ES_MAX {
+        let key: [u16] = phone_units(d,item);
+        questions = map_insert::<[u16],i64>(move questions,move key,1);
+      }
+    }
+    j = phone_next(d,j);
+  }
+  return move questions;
+}
+
+fn phone_reply_asks(d: crate::json::JsonDocument, tool: i64, kind: i64, questions: HashMap<[u16],i64>) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let asks: i64 = rg_field(d,tool,"asksUser");
+  if rg_kind(d,asks) == 2 { return true; }
+  if asks < 0 {
+    let title: [u16] = phone_units(d,rg_field(d,tool,"title"));
+    if phone_reply_asking(title,phone_is(d,kind,"plan")) { return true; }
+  }
+  if len(questions) > 0 {
+    let key: [u16] = phone_units(d,rg_field(d,tool,"id"));
+    if let Some(value) = map_get::<[u16],i64>(questions,key) { return true; }
+  }
+  return false;
+}
+
+struct PhoneReplyGroup { next: i64, fold: bool }
+
+// Consume exactly the interval before the next note. The presence of
+// any matching noteId overrides the entire fallback group, even when
+// the two groups disagree about a question.
+fn phone_reply_group(d: crate::json::JsonDocument, start: i64, stop: i64, id: [u16], questions: HashMap<[u16],i64>) -> PhoneReplyGroup ! alloc
+  requires crate::json::doc_members(d)
+  requires 0 <= start && start <= len(d.tape)/6 && stop <= len(d.tape)/6
+  ensures start <= result.next && result.next <= len(d.tape)/6
+{
+  let mut j: i64 = start;
+  let mut matched: bool = false;
+  let mut asking: bool = false;
+  let mut fallback: bool = false;
+  let mut pending: bool = false;
+  while j < stop
+    invariant start <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let kind: i64 = rg_field(d,j,"kind");
+    if phone_is(d,kind,"note") { break; }
+    if !phone_is(d,kind,"reasoning") && !phone_is(d,kind,"notice") {
+      let link: i64 = rg_field(d,j,"noteId");
+      let mut same: bool = false;
+      if rg_kind(d,link) == 4 {
+        let name: [u16] = phone_units(d,link);
+        same = phone_reply_same(name,id);
+      }
+      if same {
+        matched = true;
+        if !asking { asking = phone_reply_asks(d,j,kind,questions); }
+      } else if !matched && !phone_truth(d,link) {
+        fallback = true;
+        if !pending { pending = phone_reply_asks(d,j,kind,questions); }
+      }
+    }
+    j = phone_next(d,j);
+  }
+  let fold: bool = if matched { !asking } else { fallback && !pending };
+  return PhoneReplyGroup { next: j, fold: fold };
+}
+
+fn phone_reply_short(s: [u16]) -> bool ! alloc {
+  if len(s) == 0 || len(s) > phone_reply_fold_chars() { return false; }
+  let mut lines: i64 = 1;
+  let mut marked: bool = false;
+  for i in 0..len(s) invariant 1 <= lines && lines <= i+1 {
+    if s[i] == 10 { lines = lines+1; }
+    if s[i] == phone_reply_mark() { marked = true; }
+  }
+  if lines > phone_reply_fold_lines() { return false; }
+  if !marked { return true; }
+  let split: PhoneReplySplit = phone_reply_split(s,false);
+  return split.a == split.b;
+}
+
+struct PhoneReplyNote { id: [u16], text: [u16], progress: bool, truncated: bool, duplicate: bool }
+
+fn phone_reply_note(d: crate::json::JsonDocument, j: i64, raw: [u16]) -> PhoneReplyNote ! alloc
+  requires crate::json::doc_members(d)
+{
+  let ids: [i64; 13] = crate::access::fields(d,j,["id","title","detail","progressOnly","truncated","","","","","","","",""]);
+  let key: [u16] = phone_units(d,ids[0]);
+  let source: i64 = if phone_truth(d,ids[2]) { ids[2] } else { ids[1] };
+  let text: [u16] = phone_units(d,source);
+  let progress: bool = phone_truth(d,ids[3]);
+  let truncated: bool = phone_truth(d,ids[4]);
+  let t: PhoneReplySpan = phone_reply_trim(text);
+  let duplicate: bool = !truncated && phone_reply_same(subview(text,t.a,t.b),raw);
+  return PhoneReplyNote { id: move key, text: move text, progress: progress, truncated: truncated, duplicate: duplicate };
+}
+
+fn phone_reply_join(inout out: [u16], part: [u16]) -> () ! alloc {
+  if phone_reply_skip(part,0) == len(part) { return; }
+  if len(out) > 0 { arr_push(inout out,10,10); }
+  phone_append(inout out,part,0,len(part));
+}
+
+fn phone_reply_public(inout out: [u16], s: [u16]) -> () ! alloc {
+  if phone_reply_contains(s,"<<<") {
+    let body: [u16] = phone_reply_blocks(s,false,false);
+    let split: PhoneReplySplit = phone_reply_split(body,false);
+    phone_reply_join(inout out,split.body);
+  } else {
+    let split: PhoneReplySplit = phone_reply_split(s,false);
+    phone_reply_join(inout out,split.body);
+  }
+}
+
+fn phone_reply_first(inout out: [u16], s: [u16], strip: bool) -> () ! alloc {
+  let mut p: i64 = 0;
+  while p < len(s)
+    invariant 0 <= p && p <= len(s)+1
+    decreases len(s)-p
+  {
+    let end: i64 = phone_reply_lf(s,p);
+    let mut a: i64 = p;
+    if strip && end-p >= 2 && phone_reply_marked(subview(s,p,end)) { a = p+2; }
+    let t: PhoneReplySpan = phone_reply_trim(subview(s,a,end));
+    if t.a < t.b { phone_append(inout out,s,a+t.a,a+t.b); return; }
+    p = end+1;
+  }
+}
+
+fn phone_reply_recent(inout out: [u16], note: PhoneReplyNote, folded: bool) -> () ! alloc {
+  if !folded && note.progress { phone_reply_first(inout out,note.text,true); return; }
+  let split: PhoneReplySplit = phone_reply_split(note.text,false);
+  if split.a < split.b { phone_append(inout out,note.text,split.a,split.b); }
+  else if folded { phone_reply_first(inout out,note.text,false); }
+}
+
+// displayText consumes neither live nor replyProgress. Delay the last-note
+// fallback until we know that no public text and no reply progress won.
+fn phone_reply_display(d: crate::json::JsonDocument, turn: i64, growing: bool, raw: [u16], reply: [u16]) -> [u16] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let split: PhoneReplySplit = phone_reply_split(reply,growing);
+  let mut out: [u16] = alloc(0,0);
+  let mut notes: Vec<PhoneReplyNote> = vec_new::<PhoneReplyNote>();
+  let mut folded: HashMap<[u16],i64> = map_new::<[u16],i64>();
+  let activity: i64 = rg_field(d,turn,"activity");
+  let stop: i64 = phone_end(d,activity,5);
+  if stop > 0 {
+    let questions: HashMap<[u16],i64> = phone_reply_questions(d,rg_field(d,turn,"approvals"));
+    let mut j: i64 = activity+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let next: i64 = phone_next(d,j);
+      if !phone_is(d,rg_field(d,j,"kind"),"note") { j = next; continue; }
+      let note: PhoneReplyNote = phone_reply_note(d,j,raw);
+      j = next;
+      let t: PhoneReplySpan = phone_reply_trim(note.text);
+      if !note.progress && !note.truncated && phone_reply_short(subview(note.text,t.a,t.b)) {
+        let group: PhoneReplyGroup = phone_reply_group(d,j,stop,note.id,questions);
+        j = group.next;
+        if group.fold && len(folded) < ES_MAX {
+          let key: [u16] = copy(note.id);
+          folded = map_insert::<[u16],i64>(move folded,move key,1);
+        }
+      }
+      if len(notes) < ES_MAX { notes = vec_push::<PhoneReplyNote>(move notes,move note); }
+    }
+  }
+
+  // The TS Set applies to every occurrence of an id, including earlier
+  // notes. Read the saved units in order after the fold set is complete.
+  let mut last_folded: bool = false;
+  let mut duplicate: bool = false;
+  for i in 0..len(notes) {
+    if i >= len(notes) { break; }
+    let note: ref PhoneReplyNote = vec_get::<PhoneReplyNote>(notes,i);
+    last_folded = false;
+    if let Some(value) = map_get::<[u16],i64>(folded,note.id) { last_folded = true; }
+    duplicate = note.duplicate;
+    if !last_folded && !note.progress && !duplicate { phone_reply_public(inout out,note.text); }
+  }
+  let hidden: bool = last_folded && duplicate && (growing || !phone_is(d,rg_field(d,turn,"status"),"completed"));
+  if !hidden { phone_reply_join(inout out,split.body); }
+  if !growing && len(out) == 0 {
+    if (!hidden || split.ends) && split.a < split.b { phone_append(inout out,reply,split.a,split.b); }
+    else if len(notes) > 0 { phone_reply_recent(inout out,vec_get::<PhoneReplyNote>(notes,len(notes)-1),last_folded); }
+  }
+  return move out;
+}
+
+fn phone_reply(d: crate::json::JsonDocument, turn: i64, growing: bool) -> [u16] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let source: [u16] = phone_units(d,rg_field(d,turn,"reply"));
+  let reply: [u16] = phone_reply_visible(source,growing);
+  let rules: i64 = rg_field(d,turn,"rules");
+  let app: i64 = rg_field(d,rules,"app");
+  if rg_kind(d,rg_field(d,app,"narration")) != 2 {
+    if phone_reply_skip(reply,0) == len(reply) {
+      let empty: [u16] = alloc(0,0);
+      return move empty;
+    }
+    return move reply;
+  }
+  let t: PhoneReplySpan = phone_reply_trim(source);
+  return phone_reply_display(d,turn,growing,subview(source,t.a,t.b),reply);
+}

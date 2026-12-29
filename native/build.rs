@@ -167,6 +167,201 @@ fn pruv_function(source: &str, name: &str) -> String {
     source[start..end].to_owned()
 }
 
+#[path = "phone_reply_tables.rs"]
+mod phone_reply_tables;
+
+// Read literal data only. An unsupported initializer must stop the build, never
+// silently remove an approval option, a localization or a tool row.
+mod phone_approval_tables {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+
+    type Table = BTreeMap<String, String>;
+
+    fn read(name: &str) -> String {
+        let path = format!("../../src/{name}.ts");
+        println!("cargo:rerun-if-changed={path}");
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")).replace("\r\n", "\n")
+    }
+
+    fn between<'a>(s: &'a str, head: &str, tail: &str) -> &'a str {
+        let (before, rest) = s.split_once(head).expect(head);
+        assert!(before.is_empty() || before.ends_with('\n'), "{head}");
+        assert!(!rest.contains(head), "duplicate {head}");
+        rest.split_once(tail).expect(head).0.trim()
+    }
+
+    fn literal(s: &str) -> (String, &str) {
+        let mut chars = s.trim_start().chars();
+        let quote = chars.next().expect("missing string");
+        assert!(matches!(quote, '\'' | '"'), "expected quoted literal: {s}");
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            if c == quote {
+                return (value, chars.as_str().trim_start());
+            }
+            value.push(match c {
+                '\\' => match chars.next().unwrap() {
+                    c @ ('\'' | '"' | '\\') => c,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    _ => panic!("unsupported escape: {s}"),
+                },
+                c if c.is_control() => panic!("control character: {s}"),
+                _ => c,
+            });
+        }
+        panic!("unterminated literal: {s}");
+    }
+
+    fn list(s: &str) -> Vec<String> {
+        let mut rest = s.strip_prefix('[').unwrap().strip_suffix(']').unwrap().trim();
+        let mut values = Vec::new();
+        while !rest.is_empty() {
+            let (value, tail) = literal(rest);
+            values.push(value);
+            if tail.is_empty() { break; }
+            rest = tail.strip_prefix(',').expect("list separator").trim_start();
+        }
+        assert!(!values.is_empty());
+        values
+    }
+
+    fn rows(s: &str) -> impl Iterator<Item = (String, &str)> {
+        s.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("//")).map(|line| {
+            let (key, rest) = literal(line);
+            (key, rest.strip_prefix(':').expect(line).trim_start())
+        })
+    }
+
+    fn dictionary(s: &str, en: bool, browser: bool) -> Table {
+        let head = match (browser, en) {
+            (true, false) => "const ko = defineKo({",
+            (true, true) => "const en = defineEn(ko, {",
+            (false, false) => "export const ko = defineKo({",
+            (false, true) => "export const en = defineEn(ko, {",
+        };
+        let mut table = Table::new();
+        for (key, rhs) in rows(between(s, head, "\n});")) {
+            if browser && !key.starts_with("browser.approval.status.")
+                && !key.starts_with("browser.approval.handoff.status.")
+                && key != "browser.approval.origin.title" && key != "browser.approval.handoff.noReason"
+            {
+                // Other browser messages can be functions and are never read by the phone.
+                continue;
+            }
+            let (value, tail) = literal(rhs);
+            assert!(key.is_ascii(), "non-ASCII dictionary key: {key}");
+            for part in value.split('{').skip(1) {
+                if let Some((name, _)) = part.split_once('}') {
+                    assert!(!name.contains('|'), "ambiguous placeholder: {key}");
+                }
+            }
+            let tail = if let Some(cast) = tail.strip_prefix("as unknown as ") {
+                literal(cast).1
+            } else {
+                tail.strip_prefix("as never").unwrap_or(tail)
+            };
+            let end = tail.strip_prefix(',').expect(rhs).trim_start();
+            assert!(end.is_empty() || end.starts_with("//"), "{rhs}");
+            assert!(table.insert(key.clone(), value).is_none(), "duplicate {key}");
+        }
+        assert!(!table.is_empty(), "{head}");
+        table
+    }
+
+    fn wire_tables() -> (Table, Table) {
+        let wire = read("shared/i18n/wire");
+        let mut ko = Table::new();
+        let mut en = Table::new();
+        let modules = |head, suffix: &str| {
+            between(&wire, head, "};").split(',').map(|item| {
+                item.trim().strip_prefix("...").unwrap().strip_suffix(suffix).unwrap()
+            }).collect::<Vec<_>>()
+        };
+        let names = modules("const ko = {", ".ko");
+        assert_eq!(names, modules("const en = {", ".en"));
+        for name in names {
+            let head = format!("import * as {name} from './");
+            let module = between(&wire, &head, "';");
+            assert!(module.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+            let source = read(&format!("shared/i18n/{module}"));
+            let left = dictionary(&source, false, false);
+            let right = dictionary(&source, true, false);
+            assert!(left.keys().eq(right.keys()), "{module}: translation keys differ");
+            ko.extend(left);
+            en.extend(right);
+        }
+        // Encode an optional legacy argument name in the same placeholder.
+        for (key, rhs) in rows(between(&wire, "export const LEGACY_ARGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {", "};")) {
+            let pairs = rhs.strip_prefix('{').unwrap().strip_suffix("},").unwrap();
+            for pair in pairs.split(',') {
+                let (name, raw) = pair.trim().split_once(':').unwrap();
+                let (old, tail) = literal(raw);
+                assert!(tail.is_empty() && !old.contains(['{', '}', '|']));
+                assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                for table in [&mut ko, &mut en] {
+                    let value = table.get_mut(&key).expect(&key);
+                    *value = value.replace(&format!("{{{name}}}"), &format!("{{{name}|{old}}}"));
+                }
+            }
+        }
+        (ko, en)
+    }
+
+    pub fn generate() -> String {
+        let scopes = list(between(&read("shared/schedule-lists"), "export const BROWSER_ORIGIN_SCOPES = ", " as const;"));
+        let kinds = list(between(&read("logic/approval-rows"), "export const TOOL_KINDS = new Set<Activity['kind']>(", ");"));
+        let answered = read("logic/answered-source");
+        let host = between(&answered, "export const LEGACY_LOCAL_ANSWER = ", ";");
+        let host = if host.starts_with("/*") { host.split_once("*/").unwrap().1 } else { host };
+        let (local, tail) = literal(host);
+        assert!(tail.is_empty());
+        let mut out = format!(
+            "fn phone_ap_host(d: crate::json::JsonDocument, id: i64) -> bool ! alloc {{ return phone_is(d,id,{local:?}); }}\n\
+             fn phone_ap_tool(d: crate::json::JsonDocument, id: i64) -> bool ! alloc {{\n\
+             let kinds: [str; {}] = {kinds:?};\n\
+             for i in 0..len(kinds) {{ if phone_is(d,id,kinds[i]) {{ return true; }} }} return false;\n}}\n\
+             fn phone_ap_scopes(inout out: [u8], origin: bool, remember: bool) -> () ! alloc {{\n\
+             let scopes: [str; {}] = {scopes:?};\n\
+             for i in 0..len(scopes) {{ phone_ap_scope(inout out,scopes[i],origin,remember); }}\n}}\n",
+            kinds.len(), scopes.len()
+        );
+        let browser = read("shared/i18n/browser");
+        let ko = dictionary(&browser, false, true);
+        let en = dictionary(&browser, true, true);
+        assert!(ko.keys().eq(en.keys()), "browser approval translations differ");
+        for key in ["origin.title", "handoff.noReason", "handoff.status.agent"] {
+            assert!(ko.contains_key(&format!("browser.approval.{key}")), "{key}");
+        }
+        out.push_str("fn phone_ap_browser_text(inout out: [u16], key: str, english: bool) -> () ! alloc {\n");
+        for (key, value) in ko {
+            writeln!(out, "if string_eq(key,{key:?}) {{ phone_ap_tx(inout out,english,{value:?},{:?}); return; }}", en[&key]).unwrap();
+        }
+        out.push_str("phone_literal(inout out,key);\n}\n");
+
+        // A plan result or problem may reference any wire key. Split sorted
+        // tables into small fixed arrays so only one chunk is used per lookup.
+        let (ko, en) = wire_tables();
+        let keys: Vec<_> = ko.keys().collect();
+        let mut lookup = String::from("fn phone_ap_wire_text(inout out: [u16], d: crate::json::JsonDocument, args: i64, key: str, english: bool) -> bool ! alloc requires crate::json::doc_members(d) {\n");
+        for (i, chunk) in keys.chunks(128).enumerate() {
+            let count = chunk.len();
+            let pad = |mut row: Vec<String>| { row.resize(128, String::new()); row };
+            let names = pad(chunk.iter().map(|k| (*k).clone()).collect());
+            let left = pad(chunk.iter().map(|k| ko[*k].clone()).collect());
+            let right = pad(chunk.iter().map(|k| en[*k].clone()).collect());
+            writeln!(out, "fn phone_ap_chunk_{i}(inout out: [u16], d: crate::json::JsonDocument, args: i64, key: str, english: bool) -> bool ! alloc requires crate::json::doc_members(d) {{\n\
+                return phone_ap_translate(inout out,d,args,key,english,{count},{names:?},{left:?},{right:?});\n}}").unwrap();
+            writeln!(lookup, "if str_cmp(key,{:?}) <= 0 {{ return phone_ap_chunk_{i}(inout out,d,args,key,english); }}", chunk.last().unwrap()).unwrap();
+        }
+        out.push_str(&lookup);
+        out.push_str("return false;\n}\n");
+        out
+    }
+}
+
 // Join the engine setup sources into one module so installs, sources and homes call each other directly.
 fn engine_setup(
     output: &std::path::Path,
@@ -180,12 +375,17 @@ fn engine_setup(
     let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest;\n");
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv",
-        "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv"] {
+        "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
+        "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
         source.push('\n');
     }
+    println!("cargo:rerun-if-changed=../phone_reply_tables.rs");
+    source.push_str(&phone_reply_tables::phone_reply_tables().expect("phone reply tables"));
+    source.push('\n');
+    source.push_str(&phone_approval_tables::generate());
     let input = out.join("setup.pruv");
     std::fs::write(&input, source).unwrap();
     let mut command = pruvc();

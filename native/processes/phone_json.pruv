@@ -30,10 +30,39 @@ fn phone_truth(d: crate::json::JsonDocument, id: i64) -> bool {
   return k >= 2;
 }
 
+// Decodes one quoted string token in a single pass. Plain ASCII, the common
+// case, skips the general per-character step.
+fn phone_decode(a: [u8], start: i64, end: i64) -> [u16] ! alloc
+  requires 0 <= start && start <= end && end <= len(a) && end <= crate::json::MAX_INPUT
+{
+  let mut out: [u16] = alloc(0,0);
+  if end-start < 2 { return move out; }
+  arr_reserve(inout out,end-start-2);
+  let stop: i64 = end-1;
+  let mut p: i64 = start+1;
+  while p < stop
+    invariant start < p && p <= end && stop == end-1
+    decreases stop-p
+  {
+    let c: i64 = a[p];
+    if c < 128 && c != 92 {
+      arr_push(inout out,c);
+      p = p+1;
+    } else {
+      let s: crate::jstr::Step = crate::jstr::step(a,p,stop);
+      let v: i64 = s.value;
+      if v <= 65535 { arr_push(inout out,v); }
+      else { arr_push(inout out,55296+(v-65536)/1024,56320+(v-65536)%1024); }
+      p = s.next;
+    }
+  }
+  return move out;
+}
+
 fn phone_units(d: crate::json::JsonDocument, id: i64) -> [u16] ! alloc {
   if rg_kind(d,id) == 4 {
     let span: crate::access::Span = crate::access::raw_span(d,id);
-    if span.status == 0 { return crate::jstr::string_units(d.source,span.start,span.end); }
+    if span.status == 0 { return phone_decode(d.source,span.start,span.end); }
   }
   let empty: [u16] = alloc(0,0);
   return move empty;
