@@ -42,22 +42,26 @@ For how Lair handles your data, see the [privacy policy](https://lair.one/privac
 
 Use the command for your platform to install Lair for the first time. The scripts stop if Lair is running or already installed. They also stop with an error on unsupported operating systems or CPUs.
 
-**macOS (Apple Silicon) or Linux (x64 or arm64)**
+**macOS (Apple Silicon or Intel) or Linux (x64 or arm64)**
 
 ```sh
 curl -fsSL https://updates.lair.one/install.sh | sh
 ```
 
-**Windows (x64, PowerShell 5.1 or later)**
+**Windows (x64 or ARM64, PowerShell 5.1 or later)**
 
 ```powershell
 irm https://updates.lair.one/install.ps1 | iex
 ```
 
+On Windows 11 ARM64, `install.ps1` picks the ARM64 build automatically. Direct download: https://updates.lair.one/latest/Lair-win32-arm64-setup.exe
+
 The scripts select the latest release from [lair.json](https://updates.lair.one/lair.json) and verify the download before installing it.
 
 - On macOS and Windows, the script checks the SHA-256 hash and uses the operating system to verify the code signature against the pinned Lair signer. On macOS, it installs Lair at `/Applications/Lair.app` or, if you lack write access to `/Applications`, at `~/Applications/Lair.app`.
-- Linux requires glibc, Python 3 and OpenSSL 3. The script verifies the update feed’s Ed25519 signature and checks the download’s SHA-256 hash against the signed feed. It installs the `.deb` package if `apt-get` is available and you have the required permissions. Otherwise, it unpacks the `.tar.gz` archive into `~/.local/opt/lair`. If your system restricts user namespaces, ask an administrator to set the `chrome-sandbox` permissions as described in the archive’s `README-LINUX.txt`.
+- Linux requires glibc, Python 3 and OpenSSL 3. The script verifies the update feed’s Ed25519 signature and checks the download’s SHA-256 hash against the signed feed. It installs the `.deb` package if `apt-get` is available and you have the required permissions. Otherwise, except on the RPM systems below, it unpacks the `.tar.gz` archive into `~/.local/opt/lair`. If your system restricts user namespaces, ask an administrator to set the `chrome-sandbox` permissions as described in the archive’s `README-LINUX.txt`.
+- Fedora, RHEL and openSUSE family: the script installs the `.rpm` package with `dnf` or `zypper` when you have the required permissions. Lair downloads later `.rpm` releases and shows the command to install them. The packages are not GPG-signed; the script checks them against the signed update feed.
+- AppImage (x64 and arm64): download it from https://updates.lair.one/latest/Lair-linux-x64.AppImage (or `-arm64`), run `chmod +x`, then start it. It updates inside the app. It needs unprivileged user namespaces and FUSE (`fusermount3`); on Ubuntu 23.10 and later, use the `.deb` instead. The AppImage does not install the `lair` command.
 
 Use Lair’s built-in updater for future releases. For `.deb` installations, Lair downloads the new package to your Downloads folder and shows the `sudo apt install` command to run. `.tar.gz` installs update inside the app. The exception is when you set root setuid permissions on `chrome-sandbox` and the new version ships a different one: Lair then downloads the archive for you to extract and reinstall.
 
