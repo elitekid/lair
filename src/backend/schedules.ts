@@ -177,7 +177,7 @@ export function scheduleSaveDetails(args: Record<string, unknown>, titleOf?: (se
   if (input.effort) engine += ` · ${clipValue(input.effort)}`;
   const tier = input.engineAny?.tier;
   const anyLabel = (lang: 'ko' | 'en') => tier ? [workText.in(lang, 'workPanels.schedule.engineAny'),
-    workText.in(lang, `workPanels.schedule.tier.${tier}`), workText.in(lang, 'workPanels.schedule.accountAuto')].join(' · ') : '';
+    workText.in(lang, `workPanels.schedule.tier.${tier}`), workText.in(lang, 'workPanels.schedule.accountAutoPlain')].join(' · ') : '';
   const engineLine = tier ? scheduleStartReason(anyLabel('ko'), anyLabel('en'), 'schedule-engine-any') : input.account
     ? wire('wireWork.appActionCard.scheduleEngineAccount', { engine, account: clipValue(input.account) })
     : wire('wireWork.appActionCard.scheduleEngine', { engine });

@@ -886,7 +886,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       if (!given) throw new WireError(scheduleStartUnavailable());
       let start: ScheduleStart = given;
       if (!humanPress && start.choice?.allBlocked) {
-        stopRunForLimit(scheduleId, run.id, scheduleAllBlocked(start), { start });
+        stopRunForLimit(scheduleId, run.id, scheduleAllBlocked(start), { start, retryEvent: run });
         scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id);
         return;
       }
