@@ -159,7 +159,8 @@ fn bi_tool(program: str, args: Vec<String>, stdin: [u8]) -> BiRun ! proc, alloc 
   drop_stop(move flag);
   let mut missing: bool = false;
   if !s.spawned { missing = bi_absent(program); }
-  let ok: bool = s.spawned && s.exited && !s.timed_out && !s.overflow && s.code == 0;
+  // A pipe that could not be read (error) may leave a cut password.
+  let ok: bool = s.spawned && s.exited && s.error == 0 && !s.timed_out && !s.overflow && s.code == 0;
   return BiRun { ok: ok, missing: missing, out: move out };
 }
 

@@ -177,12 +177,14 @@ fn bi_close(inout job: BiJob) -> () ! fs, alloc {
 // ENOENT is absent; EBUSY, EPERM and EACCES mean the browser holds the file.
 fn bi_copy_code(win: bool, os: i64) -> i64 ! alloc {
   if os == 0 { return BI_OK; }
-  if os == 2 || (win && os == 3) { return BI_NOT_FOUND; }
   if win {
+    // Windows has many numbers for a missing path; go by the name Node gave them.
     let name: String = os_error_name(true,os,0);
+    if name == "ENOENT" { return BI_NOT_FOUND; }
     if name == "EBUSY" || name == "EPERM" || name == "EACCES" { return BI_BUSY; }
     return BI_FAILED;
   }
+  if os == 2 { return BI_NOT_FOUND; }
   if os == 16 || os == 1 || os == 13 { return BI_BUSY; }
   return BI_FAILED;
 }
