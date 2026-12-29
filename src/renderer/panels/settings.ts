@@ -8,6 +8,7 @@ import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, 
 import { compactChoices, exactTokens, freeCompactSupported, globalAutoCompact, readCompactInput, renderCompactRanges } from '../auto-compact-settings.js';
 import type { AnswerLanguageSetting } from '../../shared/engine-text.js';
 import { type EmptyPaneOpen } from '../../shared/requests/view-options.js';
+import type { ComputerUseChoice, ComputerUseEngine } from '../../shared/computer-use.js';
 import { renderSpeechSettings } from '../dictation.js';
 import { renderReadSettings } from '../read-aloud.js';
 import { isWebClient, setWebNotify, webNotifyOn, webNotifyPermission } from '../web-notify.js';
@@ -70,7 +71,7 @@ const recheckBusy = createBusy(() => document.getElementById('engine-recheck'), 
   delay: SLOW_CHECK_DELAY,
 });
 
-type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'tokenUsage' | 'changeMarks' | 'emptyPaneOpen' | 'appActions' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
+type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'tokenUsage' | 'changeMarks' | 'emptyPaneOpen' | 'appActions' | 'computerUse' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
 // Track pending saves for settings rows without global busy names to avoid reverting new choices during saves.
 const rowSaving = new Set<RowBusy>();
 
@@ -283,6 +284,8 @@ export function renderSettings() {
     for (const id of ['row-output-root', 'row-worktree-root']) el(id).hidden = !hostSupports(GUEST_FEATURE_SAVE_LOCATIONS);
     renderSaveLocations();
   }
+  // Settings search skips hidden rows, so set this before the page is opened.
+  el('row-computer-use').hidden = snapshot?.computerUse === undefined;
   // Backup page
   if (on('data-backup')) {
     // Show path matching only for conversations imported from earlier Lair versions.
@@ -362,6 +365,15 @@ export function renderSettings() {
     if (!rowSaving.has('appActions')) appActions.checked = snapshot?.appActionsEnabled !== false;
     appActions.disabled = !snapshot || app.backendUnavailable || rowSaving.has('appActions');
     lockWhy(appActions);
+    const computerUse = snapshot?.computerUse;
+    document.querySelectorAll<HTMLSelectElement>('[data-computer-engine]').forEach(select => {
+      // Offer Lair's tool only where the host has it.
+      const lair = select.querySelector<HTMLOptionElement>('option[value="lair"]');
+      if (lair) lair.hidden = lair.disabled = !computerUse?.lair;
+      if (!rowSaving.has('computerUse')) select.value = computerUse?.choices[select.dataset.computerEngine as ComputerUseEngine] ?? 'engine';
+      select.disabled = !computerUse || app.backendUnavailable || rowSaving.has('computerUse');
+      lockWhy(select);
+    });
     // App action consent suppresses confirmation cards for AI app actions when enabled.
     const consent = el<HTMLInputElement>('approval-consent');
     if (!rowSaving.has('approvalConsent')) consent.checked = Boolean(snapshot?.approvalConsented);
@@ -760,6 +772,17 @@ async function saveAppActions(enabled: boolean): Promise<void> {
   });
 }
 
+async function saveComputerUse(engine: ComputerUseEngine, choice: ComputerUseChoice): Promise<void> {
+  await saveSetting({
+    row: 'row-computer-use',
+    busy: { row: 'computerUse' },
+    blocked: () => app.snapshot?.computerUse === undefined || app.backendUnavailable || !inputOpen(),
+    same: () => app.snapshot?.computerUse?.choices[engine] === choice,
+    task: () => window.lair.request({ kind: 'set-computer-use', engine, choice }),
+    retry: () => saveComputerUse(engine, choice),
+  });
+}
+
 /** Toggle app action consent. Confirm only on enablement and revert the checkbox on cancellation. */
 async function saveApprovalConsent(on: boolean): Promise<void> {
   const box = el<HTMLInputElement>('approval-consent');
@@ -1140,6 +1163,7 @@ export function wireSettingsWorkspace() {
     });
   }
   el<HTMLInputElement>('app-actions').addEventListener('change', () => { void saveAppActions(el<HTMLInputElement>('app-actions').checked); });
+  document.querySelectorAll<HTMLSelectElement>('[data-computer-engine]').forEach(select => select.addEventListener('change', () => { void saveComputerUse(select.dataset.computerEngine as ComputerUseEngine, select.value as ComputerUseChoice); }));
   el<HTMLInputElement>('approval-consent').addEventListener('change', () => { void saveApprovalConsent(el<HTMLInputElement>('approval-consent').checked); });
   el<HTMLInputElement>('rn-after').addEventListener('change', () => { void saveReleaseNotesAfter(el<HTMLInputElement>('rn-after').checked); });
   el<HTMLSelectElement>('ui-language').addEventListener('change', () => {

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Lair Contract</title>
+<!-- Controls are grey on purpose: the only saturated colours in the window are the targets. -->
+<style>
+  * { box-sizing: border-box; accent-color: #666; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; color: #111; font: 14px sans-serif; }
+  main { display: grid; grid-template-columns: 370px 370px 390px; gap: 12px; padding: 12px; }
+  section { margin: 0 0 8px; }
+  .row { display: flex; align-items: center; gap: 10px; height: 34px; }
+  .row > .label { width: 90px; text-align: right; }
+  .above { margin: 4px 0 8px; }
+  .above > div, .above > label { display: block; margin: 0 0 3px; line-height: 18px; }
+  input[type=text], input[type=password], textarea, select { font: inherit; width: 220px; padding: 3px 6px; border: 1px solid #888; }
+  textarea { height: 48px; resize: none; }
+  button { font: inherit; padding: 3px 12px; border: 1px solid #777; background: #eee; color: #111; border-radius: 4px; }
+  button:disabled { color: #999; background: #f6f6f6; }
+  p { margin: 2px 0; height: 18px; line-height: 18px; }
+  ul { list-style: none; margin: 0; padding: 0; width: 220px; }
+  li { height: 32px; line-height: 30px; padding: 0 10px; border: 1px solid #aaa; background: #f3f3f3; user-select: none; }
+  canvas { display: block; border: 0; outline: 1px solid #999; background: #fff; touch-action: none; }
+  #entries { height: 110px; width: 220px; overflow-y: auto; border: 1px solid #999; }
+  #entries button { display: block; width: 100%; height: 28px; }
+  dialog { border: 1px solid #555; padding: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <section>
+      <div class="row"><label class="label" for="fullName">Full name</label><input id="fullName" type="text" data-field="fullName"></div>
+      <!-- Email and City have no programmatic label: the text above or left of them is what names them. -->
+      <div class="above"><div>Email</div><input type="text" data-field="email"></div>
+      <div class="row"><span class="label">City</span><input type="text" data-field="city"></div>
+      <div class="row"><button id="save">Save profile</button></div>
+      <p role="status" id="saveStatus"></p>
+    </section>
+    <section lang="ko">
+      <div class="row"><label class="label" for="koName">이름</label><input id="koName" type="text" data-field="koName"></div>
+      <div class="above"><label for="koNick">별명</label><input id="koNick" type="text" data-field="koNick"></div>
+      <div class="above"><label for="koMemo">메모</label><textarea id="koMemo" data-field="koMemo"></textarea></div>
+      <div class="row"><button id="koSave">저장</button></div>
+      <p role="status" id="koStatus"></p>
+    </section>
+    <section>
+      <div class="row"><label class="label" for="password">Password</label><input id="password" type="password" data-field="password"></div>
+      <div class="row"><button id="signIn">Sign in</button></div>
+      <p role="status" id="signStatus"></p>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <div class="row"><input id="news" type="checkbox"><label for="news">Subscribe to news</label></div>
+      <div class="row">
+        <input id="standard" type="radio" name="shipping" value="standard" checked><label for="standard">Standard shipping</label>
+        <input id="express" type="radio" name="shipping" value="express"><label for="express">Express shipping</label>
+      </div>
+      <div class="row"><label class="label" for="country">Country</label>
+        <select id="country"><option>Japan</option><option>Korea</option><option>Canada</option></select></div>
+      <div class="row"><button id="apply">Apply options</button></div>
+      <p role="status" id="optionStatus"></p>
+    </section>
+    <section>
+      <div class="row"><label class="label" for="volume">Volume</label><input id="volume" type="range" min="0" max="100" value="20" style="width:220px"></div>
+      <p role="status" id="volumeStatus"></p>
+    </section>
+    <section>
+      <div class="row"><span class="label">Apple</span><button data-delete="Apple">Delete</button></div>
+      <div class="row"><span class="label">Banana</span><button data-delete="Banana">Delete</button></div>
+      <p role="status" id="deleteStatus"></p>
+    </section>
+    <section>
+      <select id="fruits" multiple size="6" aria-label="Fruits">
+        <option>Cherry</option><option>Mango</option><option>Papaya</option><option>Kiwi</option><option>Peach</option><option>Plum</option>
+      </select>
+      <div class="row"><button id="add">Add selected</button></div>
+      <p role="status" id="addStatus"></p>
+    </section>
+    <section>
+      <div class="row"><button id="openDialog">Open dialog</button></div>
+      <p role="status" id="dialogStatus"></p>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <ul id="tasks">
+        <li draggable="true">Alpha task</li>
+        <li draggable="true">Bravo task</li>
+        <li draggable="true">Charlie task</li>
+      </ul>
+      <p role="status" id="orderStatus"></p>
+    </section>
+    <section>
+      <canvas id="draw" width="360" height="150" role="img" aria-label="Drawing area"></canvas>
+      <p role="status" id="drawStatus"></p>
+    </section>
+    <section>
+      <canvas id="targets" width="360" height="180" role="img" aria-label="Target area"></canvas>
+      <p role="status" id="targetStatus"></p>
+      <p role="status" id="orangeStatus"></p>
+    </section>
+    <section>
+      <div class="row"><button id="prepare">Prepare</button><button id="collect" disabled>Collect</button><button id="order" disabled>Submit order</button></div>
+      <p role="status" id="jobStatus"></p>
+    </section>
+    <section>
+      <div id="entries"></div>
+      <p role="status" id="entryStatus"></p>
+    </section>
+  </div>
+</main>
+
+<dialog id="dialog" aria-label="Confirmation">
+  <div class="row"><label class="label" for="reason">Reason</label><input id="reason" type="text" data-field="reason"></div>
+  <div class="row"><button id="cancel">Cancel</button><button id="confirm">Confirm</button></div>
+</dialog>
+<script src="page.js"></script>
+</body>
+</html>

@@ -148,6 +148,28 @@ fn aac_view(d: crate::json::JsonDocument, a: i64, side: i64, inout out: [u8]) ->
   }
 }
 
+fn aac_computer_choice(inout out: [u8], choice: str) -> () ! alloc {
+  if string_eq(choice,"lair") { aac_wire(inout out,"computerLair"); }
+  else if string_eq(choice,"off") { aac_wire(inout out,"off"); }
+  else { aac_wire(inout out,"computerEngine"); }
+}
+
+// The host resolves the choice in effect.
+fn aac_computer(d: crate::json::JsonDocument, a: i64, inout card: AacCard) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if aac_type(d,a,"engine") != 4 || aac_type(d,a,"choice") != 4 { return; }
+  let engine: String = mi_text(d,a,"engine");
+  let before: String = mi_text(d,0,"computer");
+  let after: String = mi_text(d,a,"choice");
+  aac_text(inout card.before,engine);
+  aac_text(inout card.before," · ");
+  aac_computer_choice(inout card.before,before);
+  aac_text(inout card.after,engine);
+  aac_text(inout card.after," · ");
+  aac_computer_choice(inout card.after,after);
+}
+
 // Intl formatting comes from the host. Stored zero denotes the engine default.
 fn aac_compact(d: crate::json::JsonDocument, a: i64, s: i64, t: i64, p: i64, layer: bool, inout card: AacCard) -> () ! alloc
   requires crate::json::doc_members(d)
@@ -929,7 +951,8 @@ fn aac_build(d: crate::json::JsonDocument, inout card: AacCard) -> () ! alloc
   if string_eq(name,"request.set-view-options") {
     aac_view(d,a,s,inout card.before);
     aac_view(d,a,a,inout card.after);
-  } else if string_eq(name,"request.set-auto-compact") || string_eq(name,"request.set-auto-compact-override") {
+  } else if string_eq(name,"request.set-computer-use") { aac_computer(d,a,inout card); }
+  else if string_eq(name,"request.set-auto-compact") || string_eq(name,"request.set-auto-compact-override") {
     aac_compact(d,a,s,t,p,string_eq(name,"request.set-auto-compact-override"),inout card);
   } else if string_eq(name,"request.set-sub-session-running") {
     let running: i64 = mi_field(d,s,"subSessionRunning");

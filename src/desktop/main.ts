@@ -41,7 +41,6 @@ import { createIpcRegister } from './ipc-register';
 import type { BoardShotSink } from './preview-browser';
 import { createBrowserIpcDeps, registerBrowserIpc } from './browser/ipc';
 import { createAgentBoardShot, createAppActionOrigin } from './app-action-origin';
-import type { BrowserCancel, BrowserForget } from '../shared/preview-agent';
 import { registerEditorIpc } from './editor-ipc';
 import { RemoteHost, type AppRequestFromDoor } from './remote-host';
 import { createRemoteLifecycleChannels } from './remote-lifecycle';
@@ -51,7 +50,7 @@ import { createRemoteCanvas } from './remote-canvas';
 import { remoteOutside } from './remote-outside';
 import { createPcChannels } from './remote-pc';
 import { macDevDockIconPath, notificationIconPath } from './app-icon';
-import { ScreenHost, screenFiles, screenPermissionInfo } from './screen-host';
+import { openScreenPermission, ScreenHost, screenFiles, screenPermissionInfo } from './screen-host';
 import { createAppLifecycle } from './app-lifecycle';
 import { createMainWindow } from './main-window';
 import { createRemoteStatusShown } from './remote-status-shown';
@@ -77,6 +76,7 @@ import { wire, wireLocal, wireOf, WireError, type WireText } from '../shared/i18
 import { t as systemText } from '../shared/i18n/desktop-system';
 import { screenLanguage } from '../shared/engine-text';
 import { createBrowserCalls } from './browser/agent-call';
+import { createComputerCalls } from './computer/calls';
 import { createFrontWindow } from './front-window';
 import { answerDesktopFrames, releaseTaskFrames } from './browser/task-frames';
 import { type RegistryAuthContext, type RemoteStatus } from '../remote/shared';
@@ -285,6 +285,7 @@ const mainWindow = createMainWindow({ dataDirectory, appBuild, pagePath, pageUrl
 const { createWindow, syncTray } = mainWindow;
 /** Route backend AI browser calls by tab ID to the owning window or use the last focused local browser when omitted. */
 const browserCalls = createBrowserCalls(mainWindow.browserRoutes);
+const computerCalls = createComputerCalls({ post: result => backendProcess.process()?.postMessage(result), openPermission: which => void openScreenPermission(which), log: line => logLine('main', line) });
 /** For menu commands, find, diagnostics and notification opens without a requesting window, front-window.ts selects the focused page at dispatch. */
 const { sendCommand, sendFind, showDiagnostics, showCaptureShortcuts } = createFrontWindow({ registry: windowRegistry, send: windowSend, targetId: 'local',
   createWindow: () => createWindow(), unavailable: () => lifecycle.quitting() || lifecycle.closed() });
@@ -295,7 +296,7 @@ const openLairDoor = (link: Pick<LairCommandDoorDeps, 'backendReady' | 'callBack
 const changedForward = createChangedForward({ toLocal, remoteHost: () => remoteHost });
 /** Run cleanup once on will-quit or just before app.exit. */
 const finalCleanup = createQuitCleanup({ disposeCaptureShortcut: () => disposeCaptureShortcut, flushUiZoom: () => uiZoom.flush(), disposeChangedForward: () => changedForward.dispose(),
-  disposeBrowsers: () => { releaseTaskFrames(); for (const browser of mainWindow.previewBrowsers()) browser.dispose(); }, flushWindows: () => mainWindow.flushWindowState(), destroyTray: () => mainWindow.destroyTray(), disposeDoor: () => lairDoor?.dispose(), disposeComputers: () => computers.dispose(),
+  disposeBrowsers: () => { computerCalls.dispose(); releaseTaskFrames(); for (const browser of mainWindow.previewBrowsers()) browser.dispose(); }, flushWindows: () => mainWindow.flushWindowState(), destroyTray: () => mainWindow.destroyTray(), disposeDoor: () => lairDoor?.dispose(), disposeComputers: () => computers.dispose(),
   removeInstanceRecord: () => removeOwnInstanceRecord(dataDirectory),
   stopHostKeeper: () => {
     // Unsubscribe from power events during the same cleanup.
@@ -307,7 +308,7 @@ const backendProcess = createBackendProcess({ ipc, dataDirectory, hostBootGenera
   hostId: () => remoteHost!.hostId, uiLanguage: () => uiLanguageNow, backendLocale, installDirectory,
   toLocal, remoteHost: () => remoteHost, previewBrowsers: () => mainWindow.previewBrowsers(), dataLock: () => lifecycle.dataLock(),
   link: backendLink, closing: () => lifecycle.backendClosing() || lifecycle.closed(),
-  update: () => updateHealth,
+  update: () => updateHealth, endComputerUse: () => computerCalls.dispose(),
   log: line => logLine('main', line) });
 const updateHealth = createUpdateHealth({ appBuildInfo, appBuild, updateFeedArgument, dataDirectory, dataArgument: launch.dataArgument, ipc,
   setQuitting: on => lifecycle.setQuitting(on), backendClosing: () => lifecycle.backendClosing(), closed: () => lifecycle.closed(),
@@ -1217,8 +1218,8 @@ function startInstance(): void {
       } else if (message.kind === 'terminal-state' && typeof message.sessionId === 'string' && message.temporary !== true) {
         // Engine terminal status here serves only remote phone notifications. Drop when disabled. The UI has separate events.
         remoteHost?.sendAppEvent('remote:terminal-state', [{ sessionId: message.sessionId, title: message.title, before: message.before, after: message.after }]);
-      } else if (message.kind === 'browser-call') {
-        browserCalls.answer(message, result => backendProcess.process()?.postMessage(result), line => logLine('main', line));
+      } else if (computerCalls.handle(message) || browserCalls.handle(message, result => backendProcess.process()?.postMessage(result), line => logLine('main', line))) {
+        return;
       } else if (message.kind === 'clip-frames-call' || message.kind === 'task-frame-release' || message.kind === 'task-op-call' || message.kind === 'task-handoff') {
         answerDesktopFrames(message, () => lifecycle.quitting() || lifecycle.backendClosing(), result => backendProcess.process()?.postMessage(result), line => logLine('main', line), dataDirectory);
       } else if (message.kind === 'hidden-pty') {
@@ -1231,10 +1232,6 @@ function startInstance(): void {
         appActionBridge.handleMessage(message, reply => {
           try { backendProcess.process()?.postMessage({ kind: 'app-action-result', reply }); } catch (error) { logLine('main', `앱 동작 결과를 실행부에 보내지 못했어 · ${error instanceof Error ? error.message : String(error)}`); }
         });
-      } else if (message.kind === 'browser-cancel') {
-        browserCalls.cancel(message as unknown as BrowserCancel);
-      } else if (message.kind === 'browser-forget') {
-        browserCalls.forget(message as unknown as BrowserForget);
       } else if (message.kind === 'notice') {
         const i18n = wireOf(message);
         toLocal('lair:error', [message.error ?? t('desktop.backend.checkSaveState'), false, ...(i18n ? [i18n] : [])]);

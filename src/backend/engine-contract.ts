@@ -274,7 +274,7 @@ export interface McpRelay {
 // Register only tools with progress labels. run_app_action uses a separate key for action-specific titles.
 type NamedAppTool = Extract<WireKey, `wireWork.activity.appTool.${string}`> extends `wireWork.activity.appTool.${infer Name}` ? Name : never;
 const mcpToolNames = [
-  'delegate', 'apply_delegation', 'restart_and_continue', 'ai_targets', 'find_app_action', 'run_app_action', 'work_card', 'mcp_find', 'mcp_call',
+  'delegate', 'apply_delegation', 'restart_and_continue', 'ai_targets', 'find_app_action', 'run_app_action', 'work_card', 'mcp_find', 'mcp_call', 'computer',
 ] as const satisfies readonly (NamedAppTool | 'run_app_action')[];
 export const APP_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(mcpToolNames);
 

@@ -3,6 +3,8 @@ import { attemptAccount } from './delegation-write';
 import { redactProviderKeys } from './provider-accounts';
 import { REQUEST_ONLY_WINDOW_IDS } from './limits';
 import { LIMIT_REFRESH_MS, LIMIT_STALE_MS } from '../logic/limit-now';
+import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
+import type { AppTool } from './engine-contract';
 
 /**
  * Pure functions for the main AI's view of available execution targets, independent of the service.
@@ -288,4 +290,11 @@ export function shouldRefreshLimits(limits: AiLimitsView, now: number): boolean 
   if (!limits.applicable || !limits.stale || limits.checking) return false;
   const attempted = limits.attemptedAt ? Date.parse(limits.attemptedAt) : NaN;
   return !Number.isFinite(attempted) || now - attempted > LIMITS_RETRY_MS;
+}
+
+export function aiTargetsTool(language: EngineLanguage, call: AppTool['call']): AppTool {
+  const text = engineText(ENGINE_TEXT.aiTargetsTool, language);
+  return { name: 'ai_targets', description: text.description,
+    inputSchema: { type: 'object', properties: { refresh: { type: 'boolean', description: text.refresh } }, additionalProperties: false },
+    annotations: { readOnlyHint: true }, call };
 }

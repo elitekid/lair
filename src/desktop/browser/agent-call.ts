@@ -133,5 +133,14 @@ export function createBrowserCalls(routes: BrowserRoutes) {
       text: engineText(RT.commandFailed, call.language)(error instanceof Error ? error.message : String(error)) }));
   }
 
-  return { answer, cancel, forget };
+  /** Route backend messages for the AI browser. Return false for messages of other features. */
+  function handle(message: { kind?: unknown }, post: (result: BrowserResult) => void, log: (line: string) => void): boolean {
+    if (message.kind === 'browser-call') answer(message, post, log);
+    else if (message.kind === 'browser-cancel') cancel(message as unknown as BrowserCancel);
+    else if (message.kind === 'browser-forget') forget(message as unknown as BrowserForget);
+    else return false;
+    return true;
+  }
+
+  return { handle };
 }

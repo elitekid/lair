@@ -1,0 +1,5 @@
+{
+  "computer-judge": ["win32", "linux"],
+  "computer-windows": ["win32"],
+  "computer-linux": ["linux"]
+}

@@ -20,6 +20,12 @@ async function main() {
     const archs = execFileSync('/usr/bin/lipo', ['-archs', join(dist, 'documents', 'vision.node')], { encoding: 'utf8' }).trim().split(' ');
     if (!archs.includes(process.arch === 'x64' ? 'x86_64' : 'arm64')) throw new Error(archs.join(' '));
   });
+  await check('computer use helper architecture', () => {
+    for (const name of ['helper', 'permission']) {
+      const archs = execFileSync('/usr/bin/lipo', ['-archs', join(dist, 'computer-use', name)], { encoding: 'utf8' }).trim().split(' ');
+      if (!archs.includes(process.arch === 'x64' ? 'x86_64' : 'arm64')) throw new Error(`${name}: ${archs.join(' ')}`);
+    }
+  });
   await check('remote input (robotjs)', () => { require(join(dist, 'screen', 'native', platform, 'robotjs.node')); });
   await check('terminal (node-pty spawns a shell)', () => new Promise((resolve, reject) => {
     const child = require(join(dist, 'terminal', 'node_modules', 'node-pty')).spawn('/bin/sh', ['-c', 'echo lair-pty'], {});

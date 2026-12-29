@@ -10,6 +10,7 @@ import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
 import { engineEnabledMap } from '../logic/engines';
 import type { AppSettings } from './store';
 import { agentTools } from './agent-tools-native';
+import { computerChoice } from './computer-tool';
 import { resetCreditFactsText } from './reset-credit-facts';
 import { validateWorkspace } from './workspace';
 import { policyProject } from './role-policy-resolve';
@@ -28,7 +29,7 @@ export function drawCardParts(parts: ReadonlyArray<string | WireText>, language:
 
 export interface AppActionChangeDeps {
   favoriteState?(session: Session, path: string, scope: FavoriteScope, owner: string): { path: string; on: boolean };
-  settings(): Readonly<Pick<AppSettings, 'osNotifications' | 'outputFolderOff' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'claudeUserMcp' | 'autoCompactTokens' | 'subSessionRunning' | 'requestBudget' | 'newChat' | 'releaseNotes' | 'tags' | 'engineLogins' | 'engineEnabled' | 'engineAutoUpdate' | 'approvalConsent'>>;
+  settings(): Readonly<Pick<AppSettings, 'osNotifications' | 'computerUse' | 'outputFolderOff' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'claudeUserMcp' | 'autoCompactTokens' | 'subSessionRunning' | 'requestBudget' | 'newChat' | 'releaseNotes' | 'tags' | 'engineLogins' | 'engineEnabled' | 'engineAutoUpdate' | 'approvalConsent'>>;
   session(id: string): Session | undefined;
   appActionsOn(): boolean;
   projects(): ReadonlyMap<string, Project>;
@@ -75,6 +76,8 @@ export function appActionChange(deps: AppActionChangeDeps, name: string, args: R
     folders: name === 'request.set-project-folders' ? p.folders?.map(folder => String(folder.path ?? '')) : undefined };
   const facts: Record<string, unknown> = { name, args, ko: language === 'ko', settings, session, project, formatted: formatted(args.tokens) };
   if (name.endsWith('-tag')) Object.assign(facts, { tags: s.tags, colors: [...CONVERSATION_COLORS, ...CONVERSATION_LEGACY_COLORS] });
+  // The choice in effect depends on the platform default and whether this computer has Lair's tool.
+  if (name === 'request.set-computer-use' && typeof args.engine === 'string') facts.computer = computerChoice(s, args.engine);
   if (name === 'request.budget-decide' && args.size !== undefined) facts.size = String(args.size);
   if (name === 'request.set-file-favorite' && t && typeof args.path === 'string' && typeof args.on === 'boolean') {
     const scope = args.scope === 'session' || args.scope === 'project' ? args.scope : t.projectId ? 'project' : 'session';

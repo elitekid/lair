@@ -1458,6 +1458,7 @@ button.fl-crumb:focus-visible { outline: 2px solid var(--ux-focus-ring); outline
 .lair-setup-trust { display: flex; align-items: flex-start; gap: 8px; font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.5; cursor: pointer; }
 .lair-setup-trust input { margin-top: 3px; flex-shrink: 0; }
 .lair-setup-side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#row-computer-use > .lair-setup-side { flex-wrap: wrap; gap: 8px 20px; }
 .lair-setup-error { margin: var(--space-2) 0 0; font-size: var(--text-xs); color: var(--danger); }
 .lair-setup-footer { display: flex; justify-content: flex-end; margin-top: var(--space-3); }
 .lair-setup-footer .btn { padding: 4px 10px; font-size: var(--ux-fs-sm); color: var(--text-tertiary); }

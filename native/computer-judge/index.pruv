@@ -1,0 +1,433 @@
+// One flat record per snapshot row. Parent is a handle, all result positions are indexes.
+pub struct Item {
+  id: i64, key: String, parent: i64, depth: i64, flags: i64,
+  role: String, name: String, value: String, ident: String,
+  x: f64, y: f64, w: f64, h: f64
+}
+pub struct Found { index: i64, echo: bool }
+pub struct Choice { index: i64, count: i64 }
+struct Query { role: String, word: String }
+
+fn add(inout out: String, text: str) -> () ! alloc {
+  if len(out) <= 1099511627776-len(text) { out = string_push_str(move out,text); }
+}
+
+pub fn norm(text: str) -> String ! alloc {
+  let first: String = text.replace("…","");
+  let second: String = first.replace("...","");
+  let clean: ref str = second.trim();
+  return clean.to_lowercase();
+}
+
+// Swift compares canonically equivalent spellings, including decomposed Hangul.
+fn folded(text: str) -> String ! alloc {
+  let lower: String = norm(text);
+  return lower.nfc();
+}
+
+fn known(r: str) -> bool {
+  return r=="role" || r=="radio" || r=="tab" || r=="checkbox" || r=="switch" ||
+    r=="select" || r=="dropdown" || r=="combobox" || r=="popup" || r=="popupbutton" ||
+    r=="input" || r=="textbox" || r=="field" || r=="textfield" || r=="textarea" ||
+    r=="searchfield" || r=="securetextfield" || r=="text" || r=="statictext" ||
+    r=="button" || r=="radiobutton" || r=="menuitem" || r=="menubutton" || r=="link" ||
+    r=="slider" || r=="image" || r=="cell" || r=="row" || r=="column" || r=="window" ||
+    r=="sheet" || r=="dialog" || r=="webarea" || r=="heading" || r=="group" || r=="list" ||
+    r=="table" || r=="outline" || r=="toolbar" || r=="menu" || r=="menubar" ||
+    r=="incrementor" || r=="datefield" || r=="progressindicator" || r=="tabgroup" ||
+    r=="disclosuretriangle" || r=="colorwell" || r=="browser" || r=="scrollarea" || r=="popover";
+}
+
+fn no_ax(s: str) -> String ! alloc {
+  if len(s)>=2 && s.starts_with("ax") && is_char_boundary(s,2) {
+    return string_from(subview(s,2,len(s)));
+  }
+  return string_from(s);
+}
+
+// Only horizontal spaces are trimmed after a role prefix.
+fn horizontal(s: str) -> String ! alloc {
+  let mut a: i64 = len(s);
+  let mut b: i64 = 0;
+  for (i,c) in s.char_indices() {
+    let n: i64 = i64(c);
+    if n==9 || n==32 || n==160 || n==5760 || (n>=8192 && n<=8202) ||
+       n==8239 || n==8287 || n==12288 { continue; }
+    if a==len(s) { a=i; }
+    b=i+i64(c.len_utf8());
+  }
+  if a<0 || a>=b || b>len(s) || !is_char_boundary(s,a) || !is_char_boundary(s,b) { return string_new(); }
+  return string_from(subview(s,a,b));
+}
+
+fn parse_query(s: str) -> Query ! alloc {
+  let i: i64 = find_byte(s,58,0,len(s));
+  if i>=0 && i<len(s) && is_char_boundary(s,i) && is_char_boundary(s,i+1) {
+    let prefix: ref str = subview(s,0,i);
+    let k: String = prefix.to_lowercase();
+    let role: String = no_ax(k);
+    if known(role) {
+      let rest: ref str = subview(s,i+1,len(s));
+      if k=="role" {
+        let trimmed: String = horizontal(rest);
+        let lower: String = trimmed.to_lowercase();
+        return Query { role:no_ax(lower), word:string_new() };
+      }
+      return Query { role:move role, word:folded(rest) };
+    }
+  }
+  return Query { role:string_new(), word:folded(s) };
+}
+
+fn field(r: str) -> bool {
+  return r=="TextField" || r=="TextArea" || r=="SearchField" || r=="SecureTextField" || r=="ComboBox";
+}
+fn mark(r: str) -> bool { return r=="CheckBox" || r=="RadioButton" || r=="Switch"; }
+fn fills(r: str) -> bool {
+  return field(r) || mark(r) || r=="PopUpButton" || r=="Slider" || r=="DateField" || r=="Incrementor";
+}
+fn action(r: str) -> bool {
+  return r=="Button" || r=="TextField" || r=="TextArea" || r=="CheckBox" || r=="RadioButton" ||
+    r=="PopUpButton" || r=="MenuItem" || r=="ComboBox" || r=="SearchField" || r=="MenuButton" ||
+    r=="Link" || r=="Slider" || r=="Image" || r=="Cell" || r=="Row" || r=="Tab";
+}
+fn kind(r: str, role: str) -> bool ! alloc {
+  if len(role)==0 { return true; }
+  let actual: String = r.to_lowercase();
+  if actual==role { return true; }
+  if role=="radio" || role=="tab" { return r=="RadioButton"; }
+  if role=="checkbox" || role=="switch" { return r=="CheckBox" || r=="Switch"; }
+  if role=="select" || role=="dropdown" || role=="combobox" || role=="popup" || role=="popupbutton" {
+    return r=="PopUpButton" || r=="ComboBox" || r=="MenuButton";
+  }
+  if role=="text" && r=="StaticText" { return true; }
+  return field(r) && (role=="input" || role=="textbox" || role=="field" || role=="textfield" ||
+                      role=="textarea" || role=="searchfield" || role=="text");
+}
+
+fn midx(e: Item) -> f64 { return e.x+e.w/2.0; }
+fn midy(e: Item) -> f64 { return e.y+e.h/2.0; }
+fn level(a: Item, b: Item) -> bool {
+  return f64_abs(midy(a)-midy(b)) < f64_max(6.0,f64_min(a.h,b.h)/2.0);
+}
+fn enabled(e: Item) -> bool { return (e.flags & 1)!=0; }
+fn identity(a: Item, b: Item) -> bool {
+  return a.id==b.id || (len(a.key)>0 && a.key==b.key);
+}
+
+fn name_for(nodes: [Item], e: Item) -> String ! alloc {
+  if len(e.name)>0 || !fills(e.role) { return string_from(e.name); }
+  let right: bool = mark(e.role);
+  let mut distance: f64 = 1000000000.0;
+  let mut chosen: i64 = -1;
+  for i in 0..len(nodes) {
+    let t: ref Item = nodes[i];
+    let written_name: ref str = t.name;
+    if t.role!="StaticText" || len(written_name)==0 || written_name.chars().count()>=60 { continue; }
+    let row: bool = f64_abs(midy(t)-midy(e)) < f64_max(8.0,f64_min(e.h,40.0)/2.0);
+    let mut d: f64 = 1000000000.0;
+    if right {
+      if row && t.x>=e.x+e.w-2.0 { d=t.x-(e.x+e.w); if d>40.0 { continue; } }
+    } else if row && t.x+t.w<=e.x+4.0 {
+      d=e.x-(t.x+t.w);
+      if d>200.0 { continue; }
+    } else if t.y+t.h<=e.y+4.0 && e.y-(t.y+t.h)<24.0 && f64_abs(t.x-e.x)<24.0 {
+      d=20.0+e.y-(t.y+t.h);
+    }
+    if d<distance { distance=d; chosen=i; }
+  }
+  if chosen>=0 && chosen<len(nodes) { return string_from(nodes[chosen].name); }
+  return string_new();
+}
+
+pub fn label(nodes: [Item]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(nodes) invariant len(out)==i {
+    let name: String = name_for(nodes,nodes[i]);
+    out=vec_push::<String>(move out,move name);
+  }
+  return move out;
+}
+
+fn was_entered(nodes: [Item], e: Item, entered: [i64]) -> bool {
+  if (e.flags & 2)!=0 { return true; }
+  for j in 0..len(entered) {
+    let i: i64 = entered[j];
+    if i>=0 && i<len(nodes) && identity(nodes[i],e) { return true; }
+  }
+  return false;
+}
+
+struct Hit { index: i64, exact: bool, echo: bool, active: bool }
+fn priority(h: Hit) -> i64 {
+  if h.echo { return if h.active { 2 } else { 3 }; }
+  return if h.active { 0 } else { 1 };
+}
+
+pub fn find(nodes: [Item], query: str, press: bool, entered: [i64]) -> Vec<Found> ! alloc {
+  let q: Query = parse_query(query);
+  let mut hits: Vec<Hit> = vec_new::<Hit>();
+  let mut any_exact: bool = false;
+  let mut out: Vec<Found> = vec_new::<Found>();
+  for i in 0..len(nodes) invariant len(hits)<=i && len(out)<=i {
+    let e: ref Item = nodes[i];
+    if !kind(e.role,q.role) { continue; }
+    if len(q.word)==0 {
+      out=vec_push::<Found>(move out,Found { index:i, echo:false });
+      continue;
+    }
+    let shown: String = name_for(nodes,e);
+    let name: String = folded(shown);
+    let value: String = folded(e.value);
+    let id: String = folded(e.ident);
+    let exact: bool = name==q.word || value==q.word || id==q.word;
+    let named: bool = name.contains(q.word);
+    if !exact && !named && !value.contains(q.word) { continue; }
+    let echo: bool = len(q.role)==0 && field(e.role) && !named && id!=q.word && was_entered(nodes,e,entered);
+    if echo && press { continue; }
+    if exact { any_exact=true; }
+    hits=vec_push::<Hit>(move hits,Hit { index:i, exact:exact, echo:echo, active:action(e.role) });
+  }
+  if len(q.word)==0 { return move out; }
+  if len(hits)==0 && len(q.role)==0 {
+    let bare: String = no_ax(q.word);
+    let mut fallback: Vec<Found> = vec_new::<Found>();
+    for i in 0..len(nodes) invariant len(fallback)<=i {
+      let actual: String = nodes[i].role.to_lowercase();
+      if actual==bare {
+        fallback=vec_push::<Found>(move fallback,Found { index:i, echo:false });
+      }
+    }
+    return move fallback;
+  }
+  vec_sort_by_key::<Hit>(inout hits,priority);
+  let mut picked: Vec<Found> = vec_new::<Found>();
+  for i in 0..len(hits) invariant len(picked)<=i {
+    let h: Hit = vec_get::<Hit>(hits,i);
+    if h.exact==any_exact { picked=vec_push::<Found>(move picked,Found { index:h.index, echo:h.echo }); }
+  }
+  return move picked;
+}
+
+// Resolve noncontiguous parent handles once per snapshot, independently of document order.
+fn parents(nodes: [Item]) -> [i64] ! alloc {
+  let mut ids: HashMap<i64,i64> = map_new::<i64,i64>();
+  for i in 0..len(nodes) invariant len(ids)<=i {
+    ids=map_insert::<i64,i64>(move ids,nodes[i].id,i);
+  }
+  let mut up: [i64] = alloc(len(nodes),-1);
+  for i in 0..len(nodes) invariant len(up)==len(nodes) {
+    if nodes[i].parent<0 { continue; }
+    match map_get::<i64,i64>(ids,nodes[i].parent) {
+      Some(p) => { up[i]=p; }
+      None => {}
+    }
+  }
+  return move up;
+}
+fn parent(up: [i64], i: i64) -> i64 {
+  if i<0 || i>=len(up) { return -1; }
+  return up[i];
+}
+fn shared_container(r: str) -> bool {
+  return r!="Window" && r!="WebArea" && r!="List" && r!="Table" && r!="Outline" &&
+    r!="Toolbar" && r!="SplitGroup" && r!="ScrollArea";
+}
+fn same(nodes: [Item], up: [i64], i: i64, j: i64) -> bool {
+  if i<0 || i>=len(nodes) || j<0 || j>=len(nodes) { return false; }
+  let a: ref Item = nodes[i];
+  let b: ref Item = nodes[j];
+  if identity(a,b) { return true; }
+  let w: f64 = f64_min(a.x+a.w,b.x+b.w)-f64_max(a.x,b.x);
+  let h: f64 = f64_min(a.y+a.h,b.y+b.h)-f64_max(a.y,b.y);
+  if w>0.0 && h>0.0 && w*h>0.6*f64_min(a.w*a.h,b.w*b.h) { return true; }
+  if a.role==b.role { return false; }
+  let mut p: i64 = i;
+  for k in 0..2 {
+    p=parent(up,p);
+    if p<0 || p>=len(nodes) { break; }
+    if !shared_container(nodes[p].role) { continue; }
+    let mut q: i64 = j;
+    for m in 0..2 {
+      q=parent(up,q);
+      if q<0 || q>=len(nodes) { break; }
+      if identity(nodes[p],nodes[q]) { return true; }
+    }
+  }
+  return false;
+}
+
+fn exact_name(e: Item, name: str, word: str) -> bool ! alloc {
+  let a: String = folded(name);
+  let b: String = folded(e.value);
+  let c: String = folded(e.ident);
+  return a==word || b==word || c==word;
+}
+// These bits implement the successive nonempty filters in rivals, most significant first.
+fn rank(nodes: [Item], e: Item, word: str, fill: bool) -> i64 ! alloc {
+  let mut score: i64 = 0;
+  if len(word)>0 {
+    let name: String = name_for(nodes,e);
+    if exact_name(e,name,word) { score=8; }
+  }
+  if fill && fills(e.role) { score=score+4; }
+  if action(e.role) || e.role=="Switch" || e.role=="SecureTextField" { score=score+2; }
+  if e.role=="MenuItem" { score=score+1; }
+  return score;
+}
+fn inside(nodes: [Item], up: [i64], i: i64, dialog: i64) -> bool {
+  if dialog<0 || dialog>=len(nodes) { return false; }
+  let mut p: i64 = i;
+  for k in 0..25 {
+    if p<0 || p>=len(nodes) { break; }
+    if identity(nodes[p],nodes[dialog]) { return true; }
+    p=parent(up,p);
+  }
+  return false;
+}
+
+// A table cell that only holds a button or link of its own name: that is what is meant, and pressing the cell is
+// another thing. Only kinds that never borrow the words beside them count, so the name is their own.
+fn only_holds(nodes: [Item], up: [i64], found: [Found], scores: [i64], top: i64, i: i64) -> bool ! alloc {
+  if i<0 || i>=len(nodes) || len(scores)!=len(found) || nodes[i].role!="Cell" { return false; }
+  for k in 0..len(found) {
+    if scores[k]!=top { continue; }
+    let j: i64 = found[k].index;
+    if j<0 || j>=len(nodes) { continue; }
+    let r: ref str = nodes[j].role;
+    if r!="Button" && r!="Link" && r!="MenuButton" && r!="Tab" { continue; }
+    let held: ref str = nodes[j].name;
+    let cell: ref str = nodes[i].name;
+    if held==cell && same(nodes,up,i,j) { return true; }
+  }
+  return false;
+}
+
+pub fn rivals(nodes: [Item], query: str, found: [Found], fill: bool, off: bool, dialogs: [i64]) -> Vec<i64> ! alloc {
+  let q: Query = parse_query(query);
+  let mut scores: [i64] = alloc(len(found),-1);
+  let mut top: i64 = -1;
+  for k in 0..len(found) invariant len(scores)==len(found) {
+    let i: i64 = found[k].index;
+    if i<0 || i>=len(nodes) || found[k].echo { continue; }
+    let e: ref Item = nodes[i];
+    if (!off && !enabled(e)) || e.w<=0.0 || e.h<=0.0 { continue; }
+    let s: i64 = rank(nodes,e,q.word,fill);
+    scores[k]=s;
+    if s>top { top=s; }
+  }
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if top<0 { return move out; }
+  let up: [i64] = parents(nodes);
+  for k in 0..len(found) invariant len(out)<=k {
+    if scores[k]!=top { continue; }
+    let i: i64 = found[k].index;
+    if only_holds(nodes,up,found,scores,top,i) { continue; }
+    let mut duplicate: bool = false;
+    for j in 0..len(out) {
+      if same(nodes,up,vec_get::<i64>(out,j),i) { duplicate=true; break; }
+    }
+    if !duplicate {
+      out=vec_push::<i64>(move out,i);
+      if len(out)>40 { break; }
+    }
+  }
+  if len(out)>1 && len(dialogs)>0 {
+    let d: i64 = dialogs[len(dialogs)-1];
+    let mut front: Vec<i64> = vec_new::<i64>();
+    for k in 0..len(out) invariant len(front)<=k {
+      let i: i64 = vec_get::<i64>(out,k);
+      if inside(nodes,up,i,d) { front=vec_push::<i64>(move front,i); }
+    }
+    if len(front)>0 { return move front; }
+  }
+  return move out;
+}
+
+fn display_name(nodes: [Item], e: Item) -> String ! alloc {
+  let name: String = name_for(nodes,e);
+  if len(name)==0 { return string_from(e.value); }
+  return move name;
+}
+
+fn prefer(nodes: [Item], i: i64, current: i64) -> bool ! alloc {
+  if i<0 || i>=len(nodes) { return false; }
+  if current<0 || current>=len(nodes) { return true; }
+  if enabled(nodes[i])!=enabled(nodes[current]) { return enabled(nodes[i]); }
+  let a: String = display_name(nodes,nodes[i]);
+  let b: String = display_name(nodes,nodes[current]);
+  return a.chars().count()<b.chars().count();
+}
+
+pub fn best(nodes: [Item], indexes: [i64]) -> i64 ! alloc {
+  let mut winner: i64 = -1;
+  for j in 0..len(indexes) {
+    if prefer(nodes,indexes[j],winner) { winner=indexes[j]; }
+  }
+  return winner;
+}
+
+fn anchor_present(nodes: [Item], e: Item) -> bool ! alloc {
+  if e.w<=0.0 { return false; }
+  let mut text: String = name_for(nodes,e);
+  add(inout text,e.value);
+  let clean: String = norm(text);
+  return len(clean)>0;
+}
+
+// Distance only counts steps on the candidate side of the common ancestor.
+fn distance_to(nodes: [Item], up: [i64], i: i64, ancestors: [i64]) -> i64 {
+  let mut p: i64 = i;
+  for d in 0..25 {
+    if p<0 || p>=len(nodes) { break; }
+    for k in 0..len(ancestors) {
+      let j: i64 = ancestors[k];
+      if j>=0 && j<len(nodes) && identity(nodes[p],nodes[j]) { return d; }
+    }
+    p=parent(up,p);
+  }
+  return 99;
+}
+
+pub fn near(nodes: [Item], candidates: [i64], anchors: [i64]) -> Choice ! alloc {
+  let up: [i64] = parents(nodes);
+  let mut targets: [i64] = alloc(0,0);
+  let mut ancestors: [i64] = alloc(0,0);
+  for k in 0..len(anchors) {
+    let a: i64 = anchors[k];
+    if a<0 || a>=len(nodes) || !anchor_present(nodes,nodes[a]) { continue; }
+    arr_push(inout targets,a);
+    let mut p: i64 = a;
+    for step in 0..25 {
+      if p<0 || p>=len(nodes) { break; }
+      arr_push(inout ancestors,p);
+      p=parent(up,p);
+    }
+    if len(targets)>=12 { break; }
+  }
+  let mut least: i64 = 100;
+  let mut row: bool = false;
+  let mut winner: i64 = -1;
+  let mut count: i64 = 0;
+  for k in 0..len(candidates) invariant 0<=count && count<=k {
+    let i: i64 = candidates[k];
+    if i<0 || i>=len(nodes) { continue; }
+    let d: i64 = distance_to(nodes,up,i,ancestors);
+    if d>least { continue; }
+    let mut aligned: bool = false;
+    for j in 0..len(targets) {
+      let a: i64 = targets[j];
+      if a>=0 && a<len(nodes) && level(nodes[i],nodes[a]) { aligned=true; break; }
+    }
+    if d<least || (aligned && !row) {
+      winner=i;
+      least=d;
+      row=aligned;
+      count=1;
+    } else if row==aligned {
+      count=count+1;
+      if prefer(nodes,i,winner) { winner=i; }
+    }
+  }
+  return Choice { index:winner, count:count };
+}

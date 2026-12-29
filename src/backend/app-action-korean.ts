@@ -1541,6 +1541,13 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.set-app-actions': {
     doc: 'AI 가 앱 기능을 도구로 쓰게 할지 켜고 끈다.',
   },
+  'request.set-computer-use': {
+    doc: '엔진 하나의 컴퓨터 조작 방식을 고른다.',
+    args: {
+      engine: '바꿀 엔진(claude·codex·agy·grok)',
+      choice: 'lair 는 Lair 의 computer 도구(macOS·Windows·Linux(X11) 데스크톱 앱에서만, 그 밖에는 engine 으로 동작), engine 은 엔진 자체 동작 그대로, off 는 컴퓨터 조작 안 함',
+    },
+  },
   'request.set-approval-consent': {
     doc: '전체 허용 최초 동의를 기록한다.',
   },

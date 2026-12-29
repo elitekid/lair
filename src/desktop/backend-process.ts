@@ -53,6 +53,8 @@ export interface BackendProcessDeps {
   remoteHost(): RemoteHost | undefined;
   /** Cancel pending commands in every window's preview browser on backend exit. */
   previewBrowsers(): PreviewBrowser[];
+  /** Stop operating apps on backend exit. */
+  endComputerUse(): void;
   dataLock(): DataLock | null;
   link: Pick<ReturnType<typeof createBackendLink>, 'failPending' | 'markReady' | 'respond'>;
   closing(): boolean;
@@ -174,6 +176,7 @@ export function createBackendProcess(deps: BackendProcessDeps) {
       backendExited = true;
       startupMarks.stop();
       for (const browser of deps.previewBrowsers()) browser.cancelAll();
+      deps.endComputerUse();
       abortChromeCalls();
       uploadCopies.dropWaiting();
       releaseTaskFrames();

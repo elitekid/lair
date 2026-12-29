@@ -1183,13 +1183,7 @@ font:600 13px -apple-system,'Segoe UI','Malgun Gothic',sans-serif;white-space:no
   // Host window settings
   // -------------------------------------------------------------------------
 
-  /** Users grant permissions in System Settings. Open the relevant pane and prompt once for Accessibility to list the app. */
-  async openPermission(which: 'screen' | 'input'): Promise<void> {
-    if (process.platform !== 'darwin') return;
-    if (which === 'input') { try { systemPreferences.isTrustedAccessibilityClient(true); } catch { /* Unknown. */ } }
-    else { await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).catch(() => undefined); }
-    await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${which === 'input' ? 'Privacy_Accessibility' : 'Privacy_ScreenCapture'}`);
-  }
+  openPermission(which: 'screen' | 'input'): Promise<void> { return openScreenPermission(which); }
 
   /** Clear the keycode row reserved for typing under Linux X11. Only log failures. */
   private clearX11Rows(): void {
@@ -1215,6 +1209,14 @@ font:600 13px -apple-system,'Segoe UI','Malgun Gothic',sans-serif;white-space:no
 export function screenTestPattern(): boolean {
   if (app.isPackaged) return false;
   return process.env.LAIR_NEXT_SCREEN_TEST_PATTERN === '1';
+}
+
+/** Users grant permissions in System Settings. Open the relevant pane and prompt once for Accessibility to list the app. */
+export async function openScreenPermission(which: 'screen' | 'input'): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  if (which === 'input') { try { systemPreferences.isTrustedAccessibilityClient(true); } catch { /* Unknown. */ } }
+  else { await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).catch(() => undefined); }
+  await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${which === 'input' ? 'Privacy_Accessibility' : 'Privacy_ScreenCapture'}`);
 }
 
 /** Host settings read macOS remote screen permissions even before first use. Windows requires no app permission. */

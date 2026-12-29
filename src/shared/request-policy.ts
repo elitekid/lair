@@ -189,6 +189,7 @@ export const REQUEST_POLICY = {
   'update-project-filter': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'delete-project-filter': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'set-app-actions': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
+  'set-computer-use': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'set-new-chat-default': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'role-policy-read': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
   'new-chat-default-read': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },

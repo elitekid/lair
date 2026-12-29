@@ -15,7 +15,7 @@ import { SCREEN_ENGINES, type RoleId, type ResolvedPolicy, type WorkerModeId } f
 import { HANDOFF_REASONS, limitEventState, workerLimitReason, workerLimitState, workerLimitTarget } from './worker-limit';
 import { resolveWorkerAccount } from './delegation/worker-account';
 import { policyProject, startFallbackOrder, selectRoleTarget, targetAccountId, resolveDelegationTarget, spreadRoleTargets, parseDelegateTarget, targetAllowed, targetReadiness, engineListedModel, DEFAULT_ACCOUNT, type PolicyReadiness, type ResolvedTarget } from './role-policy-resolve';
-import { buildAiTargets, runningDelegations, shouldRefreshLimits, type AiTargetsAccountInput, type AiTargetsDelegationDeps, type AiTargetsInput, type AiTargetsRequestInput } from './ai-targets';
+import { aiTargetsTool, buildAiTargets, runningDelegations, shouldRefreshLimits, type AiTargetsAccountInput, type AiTargetsDelegationDeps, type AiTargetsInput, type AiTargetsRequestInput } from './ai-targets';
 import { aiTargetEngines, hasDelegableExtraAccount } from './ai-targets-input';
 import { activeWorkerModes, requestRulesBlock } from './delegation/rules-text';
 import { delegationSteerTextHandlers, type DelegationSteerTextKind } from './requests/delegation-steer-text';
@@ -295,6 +295,7 @@ import { BROWSER_DOWNLOADS_FOLDER, captureListed, pruneDownloads, readCapture } 
 import { createBrowserEvidenceLive } from './browser-evidence-live';
 import { createEffectIntent } from './automation/effect-gate';
 import { finishBrowserCall, type BrowserCallReply } from './browser-call-result';
+import { computerChoice, computerUseView, createComputerTool } from './computer-tool';
 import { createBrowserAppTools } from './browser-run';
 import { type BrowserAction, type BrowserCall, type BrowserCancel, type BrowserForget, type BrowserResult } from '../shared/preview-agent';
 import { compareDiffBase, excludedAt, RestoreService } from './file-restore';
@@ -2073,11 +2074,7 @@ export class SessionService {
     }
     // Always provide the task card tool to record deliverables and completion criteria first and report budget usage even with delegation disabled.
     tools.push(this.budget.cardTool(session, turn));
-    const targetsText = engineText(ENGINE_TEXT.aiTargetsTool, this.languages.engineLanguageOf(session));
-    tools.push({ name: 'ai_targets', description: targetsText.description,
-      inputSchema: { type: 'object', properties: { refresh: { type: 'boolean', description: targetsText.refresh } }, additionalProperties: false },
-      annotations: { readOnlyHint: true },
-      call: async args => this.aiTargetsFor(session, turn, args, { policy, policyInvalid }) });
+    tools.push(aiTargetsTool(this.languages.engineLanguageOf(session), async args => this.aiTargetsFor(session, turn, args, { policy, policyInvalid })));
     if (setting.enabled || session.delegations?.some(item => item.mode === 'write')) {
       tools.push({ name: 'apply_delegation', description: engineText(ENGINE_TEXT.applyTool, this.languages.engineLanguageOf(session)).description, inputSchema: applySchema(this.languages.engineLanguageOf(session)),
         call: async args => this.scheduleMainApply(session.id, turn.id, args) });
@@ -2085,6 +2082,8 @@ export class SessionService {
     tools.push({ name: 'restart_and_continue', description: restartDescription(this.languages.engineLanguageOf(session)), inputSchema: restartSchema(this.languages.engineLanguageOf(session)),
       call: (args, signal) => this.startRestartAsk(session.id, turn.id, args, signal) });
     if (appActionToolsOn(this.appActionsOn(), session, engine)) tools.push(...this.appActions.tools(session, turn, this.languages.engineLanguageOf(session)));
+    const computer = computerChoice(this.settings, engine) === 'lair' && turn.attemptId ? createComputerTool({ sessionId: session.id, turnId: turn.id, attemptId: turn.attemptId }, this.languages.engineLanguageOf(session), engine) : undefined;
+    if (computer) tools.push(computer);
     // gatewayTools filters out session types barred from mcp_find and mcp_call.
     tools.push(...this.mcpRequests.gatewayTools(session, turn));
     if (engine === 'codex') tools.push(...(bound?.threadId && !bound.browserTools ? [] : this.browserAppTools(session, turn, this.legacyBrowserTools(session, turn)) ?? []));
@@ -3335,6 +3334,7 @@ export class SessionService {
       claudeUserMcp: this.settings.claudeUserMcp === true,
       mcp: this.mcpRequests.view(),
       appActionsEnabled: this.appActionsOn(),
+      computerUse: computerUseView(this.settings),
       delegation: this.delegationPolicy.setting(),
       engine: this.engineInfo.codex, engines: this.engineViews(), engineUpdates: this.engineRequests.updatesView(), firstRun: this.firstRunState(),
       draft: chosen ? this.store.readDraft(chosen.id) : null,
@@ -10062,7 +10062,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     await this.mcpRequests.settleForClose(skillRuns);
   }
 
-  /** AI app tools default to enabled. Persist only false. */
   private appActionsOn(): boolean { return this.settings.appActionsEnabled !== false; }
 
   status(): BackendStatus {

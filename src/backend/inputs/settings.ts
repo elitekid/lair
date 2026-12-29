@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { SCHEDULE_MODEL_TIERS } from '../../shared/schedules';
 import { AUTO_COMPACT_LEGACY, ENGINE_IDS, type AppRequest, type AutoCompactTokens, type EngineId, type RecoveryStep } from '../../shared/contracts';
 import { RECOVERY_ORDER_MAX } from '../../shared/recovery-types';
+import { COMPUTER_USE_CHOICES, COMPUTER_USE_ENGINES, type ComputerUseChoice, type ComputerUseEngine } from '../../shared/computer-use';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
 import { EMPTY_PANE_OPENS, type EmptyPaneOpen } from '../../shared/requests/view-options';
 import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../../shared/delegation-types';
@@ -20,7 +21,7 @@ import { approvalModeSchema, BY_MAX, engineSchema, fits, idSchema, modelSchema, 
 
 type SettingsInputKind = 'open-settings-assistant' | 'settings-proposal' | 'quick-setup' | 'check-local-providers' | 'set-local-providers'
   | 'set-role-policy' | 'role-policy-read' | 'new-chat-default-read' | 'set-delegation'
-  | 'set-notifications' | 'set-app-actions' | 'set-output-folder' | 'set-save-locations' | 'set-answer-language' | 'set-answer-detail' | 'set-view-options' | 'set-auto-compact'
+  | 'set-notifications' | 'set-app-actions' | 'set-computer-use' | 'set-output-folder' | 'set-save-locations' | 'set-answer-language' | 'set-answer-detail' | 'set-view-options' | 'set-auto-compact'
   | 'set-new-chat-default' | 'set-engine-enabled' | 'set-engine-auto-update' | 'set-new-chat-approval' | 'set-approval-consent'
   | 'first-run' | 'set-recovery' | 'recovery-read' |'set-sub-session-running' | 'set-request-budget'
   | 'release-notes-seen' | 'set-release-notes-after-update';
@@ -63,6 +64,7 @@ const setDelegationSchema = v.object({
 
 const setNotificationsSchema = v.object({ os: booleanSchema });
 const enabledSchema = v.object({ enabled: booleanSchema });
+const setComputerUseSchema = v.object({ engine: v.picklist(COMPUTER_USE_ENGINES), choice: v.picklist(COMPUTER_USE_CHOICES) });
 const saveRootSchema = v.optional(v.nullable(pathTextSchema));
 const saveLocationsSchema = v.object({ outputRoot: saveRootSchema, worktreeRoot: saveRootSchema });
 const setAnswerLanguageSchema = v.object({ value: answerLanguageSchema });
@@ -206,6 +208,10 @@ export const SETTINGS_INPUTS = {
   'set-app-actions': r => {
     if (!fits(enabledSchema, r)) return undefined;
     return { kind: 'set-app-actions', enabled: r.enabled as boolean };
+  },
+  'set-computer-use': r => {
+    if (!fits(setComputerUseSchema, r)) return undefined;
+    return { kind: 'set-computer-use', engine: r.engine as ComputerUseEngine, choice: r.choice as ComputerUseChoice };
   },
   'set-output-folder': r => {
     if (!fits(enabledSchema, r)) return undefined;

@@ -291,7 +291,7 @@ export const GROK_APP_TEXT = {
     en: 'Call Lair app tools with the lair_app__ prefix (e.g. lair_app__browser_open); write the names exactly as shown and use only the tools currently provided.',
   },
   appImageText: {
-    ko: '이 엔진은 그림을 못 읽는다. 화면 내용은 lair_app__browser_read 로 확인한다. 좌표를 짐작해 누르지 않는다.',
-    en: 'This engine cannot read images. Check page content with lair_app__browser_read. Do not guess coordinates to click.',
+    ko: '이 엔진은 그림을 못 읽는다. 브라우저 화면은 lair_app__browser_read 로, Mac 앱 창은 lair_app__computer 의 요소 목록과 ocr() 로 확인한다. 좌표를 짐작해 누르지 않는다.',
+    en: 'This engine cannot read images. Check a browser page with lair_app__browser_read, and a Mac app window with the element list and ocr() of lair_app__computer. Do not guess coordinates to click.',
   },
 } as const;

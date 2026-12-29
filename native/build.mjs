@@ -59,17 +59,20 @@ export async function buildNative(out, modules, cross) {
   const cargo = (cwd, dir, args, env) => execFileSync('cargo',
     ['build', '--release', '--locked', '--target-dir', dir, ...args],
     { cwd, stdio: 'inherit', env: { ...process.env, PATH, PRUV_FIRST_LINK: undefined, ...env } });
-  // Discover modules via native/<name>/Cargo.toml as in desktop packaging.
-  const names = modules ?? (await readdir('native')).filter(name => existsSync(join('native', name, 'Cargo.toml')));
-  if (requireProcesses && (!names.includes('processes') || !existsSync('native/processes/Cargo.toml'))) {
-    throw new Error(`${platform} 빌드 목록과 native/processes/Cargo.toml을 확인해 줘. processes는 필수야.`);
-  }
   // Run pruvc on the build host. macOS defaults to the current architecture. Set LAIR_MAC_UNIVERSAL=1 for dual-architecture app bundles.
   const mac = [['darwin-arm64', 'aarch64-apple-darwin'], ['darwin-x64', 'x86_64-apple-darwin']];
   const targets = windows ? [[windows, windows === 'win32-arm64' ? WINDOWS_ARM64 : 'x86_64-pc-windows-gnu']]
     : cross ? cross.map(name => [name, LINUX_CROSS[name]])
     : process.platform !== 'darwin' ? [[platform, '']]
     : mac.filter(([name]) => process.env.LAIR_MAC_UNIVERSAL === '1' || name === platform);
+  // Modules listed in platforms.json ship only for those systems. An explicit module list still builds one elsewhere (test builds).
+  const platforms = JSON.parse(readFileSync(new URL('./platforms.json', import.meta.url), 'utf8'));
+  const shipped = module => targets.some(([name]) => !platforms[module] || platforms[module].includes(name.split('-')[0]));
+  // Discover modules via native/<name>/Cargo.toml as in desktop packaging.
+  const names = modules ?? (await readdir('native')).filter(name => existsSync(join('native', name, 'Cargo.toml')) && shipped(name));
+  if (requireProcesses && (!names.includes('processes') || !existsSync('native/processes/Cargo.toml'))) {
+    throw new Error(`${platform} 빌드 목록과 native/processes/Cargo.toml을 확인해 줘. processes는 필수야.`);
+  }
   // Skip lld symbol ordering on Linux x64 because it raised incremental RSS above TypeScript for PTY and concurrent runs.
   const orderProcesses = name => name === 'darwin-arm64';
   const needOrderTool = names.includes('processes') && targets.some(([name]) => orderProcesses(name));

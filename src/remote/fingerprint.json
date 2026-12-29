@@ -1,6 +1,6 @@
 {
-  "version": 72,
-  "fingerprint": "65117ea77b9d6447",
+  "version": 73,
+  "fingerprint": "292bbaf19c8b9bfa",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/first-run.ts",
@@ -35,6 +35,7 @@
     "src/shared/preview-agent.ts",
     "src/shared/core-types.ts",
     "src/shared/schedules.ts",
+    "src/shared/requests/ai-tools.ts",
     "src/shared/requests/schedules.ts",
     "src/shared/requests/task-actions.ts",
     "src/shared/task-actions.ts",

@@ -52,7 +52,7 @@ function valueText(key: string, value: SettingsValue | undefined): string {
   if (typeof value === 'string') return key === 'newChat.engine' ? engineName(value) : lookup(`settingsCompare.enum.${key}.${value}`) ?? value;
   if (key === 'requestBudget') return t('settingsCompare.value.budget', { time: Number(value.timeMinutes), delegations: Number(value.delegations), commands: Number(value.commands), reviews: Number(value.reviews), checks: Number(value.checks) });
   const entries = Object.entries(value);
-  return entries.length ? entries.map(([engine, item]) => `${engineName(engine)}: ${String(item)}`).join(', ') : t('settingsCompare.value.none');
+  return entries.length ? entries.map(([engine, item]) => `${engineName(engine)}: ${lookup(`settingsCompare.enum.${key}.${String(item)}`) ?? String(item)}`).join(', ') : t('settingsCompare.value.none');
 }
 
 type Phase = 'pick' | 'loading' | 'compare' | 'applying' | 'result' | 'error';

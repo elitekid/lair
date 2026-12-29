@@ -31,6 +31,7 @@ def system_powershell():
 ROOT = Path(__file__).resolve().parent.parent
 # Exclude platform modules selected separately and server-only dist/server from checks for missing DIST entries.
 DIST_PACKAGED_ELSEWHERE = (
+    "dist/computer-use/",
     "dist/screen/native/",
     "dist/server/",
     "dist/speech/LICENSE-",
@@ -628,8 +629,11 @@ MAC_EXCLUDED_NATIVES = ("ocr",)
 
 def target_modules(modules, platform):
     if platform.startswith("darwin-"):
-        return [module for module in modules if module not in MAC_EXCLUDED_NATIVES]
-    return modules
+        modules = [module for module in modules if module not in MAC_EXCLUDED_NATIVES]
+    # native/build.mjs reads the same file.
+    platforms = json.loads((ROOT / "native/platforms.json").read_text(encoding="utf-8"))
+    system = platform.split("-")[0]
+    return [module for module in modules if system in platforms.get(module, (system,))]
 
 
 def check_natives(app, platform):
@@ -654,6 +658,11 @@ def is_tesseract_file(name):
     return name.startswith((
         f"{DOCUMENTS_DIST}/lang/", f"{DOCUMENTS_DIST}/LICENSE-tesseract",
     ))
+
+
+def computer_files(platform=""):
+    """The computer use runner ships with Windows and Linux; macOS packages its own helper instead."""
+    return () if platform.startswith("darwin-") else ("dist/computer-use/runner.cjs",)
 
 
 def documents_files(platform=None):
@@ -747,7 +756,7 @@ def inspect_build():
     inputs = input_paths()
     for path in inputs:
         regular(path)
-    packaged = (*DIST, *terminal_files(), *web_files(), *documents_files())
+    packaged = (*DIST, *terminal_files(), *web_files(), *documents_files(), *computer_files())
     outputs = [ROOT / name for name in packaged]
     for path in outputs:
         if not path.is_file():
@@ -770,7 +779,7 @@ def inspect_build():
     phosphor_notice = ROOT / "dist/renderer/LICENSE-phosphor.txt"
     if phosphor_notice.read_text(encoding="utf-8") != expected_phosphor_notice_text():
         fail("dist/renderer/LICENSE-phosphor.txt가 vendor/phosphor 원본과 달라. 저장소에서 npm run build 후 다시 실행해 줘.")
-    return input_hashes(), {name: digest(ROOT / name) for name in (*DIST, *terminal_files(), *web_files(), *documents_files())}
+    return input_hashes(), {name: digest(ROOT / name) for name in packaged}
 
 
 def cached_download(url, target):
@@ -1011,7 +1020,7 @@ def main():
     app = bundle / "resources" / "app"
     app.mkdir(exist_ok=False)
     app_hashes = {}
-    for relative_path in (*DIST, *terminal_files(), *web_files(), *documents_files(platform)):
+    for relative_path in (*DIST, *terminal_files(), *web_files(), *documents_files(platform), *computer_files("win32-x64")):
         source = ROOT / relative_path
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)

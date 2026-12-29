@@ -7,6 +7,8 @@ import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shar
 import { EMPTY_PANE_OPENS } from '../../shared/requests/view-options';
 import { BUDGET_UNIT_RANGE, type BudgetLimits } from '../../shared/request-budget';
 import type { SettingsGroup, SettingsValue } from '../../shared/requests/settings-compare';
+import { COMPUTER_USE_CHOICES, COMPUTER_USE_ENGINES, type ComputerUseChoices } from '../../shared/computer-use';
+import { savedComputerChoice } from '../computer-tool';
 import { effectiveAutoCompact } from '../context-cap';
 import { validEffort, validModel } from '../inputs/common';
 import { isSubSessionRunning } from '../inputs/settings';
@@ -14,7 +16,7 @@ import { recoverySettingOf, recoverySettingsOf, type AppSettings } from '../stor
 import { runningSettingOf } from '../sub-sessions';
 
 /** Only the settings fields needed for reads. */
-export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'newChat'>>;
+export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'computerUse' | 'newChat'>>;
 type Stored = SettingsReadView;
 type StringMap = Record<string, string>;
 
@@ -114,6 +116,14 @@ export const SETTING_KEYS: Readonly<Record<string, SettingKeySpec>> = {
     },
   },
   appActionsEnabled: { group: 'app', read: s => s.appActionsEnabled !== false, parse: bool, write: (d, v) => { if (v) delete d.appActionsEnabled; else d.appActionsEnabled = false; } },
+  computerUse: {
+    group: 'app', read: s => Object.fromEntries(COMPUTER_USE_ENGINES.map(engine => [engine, savedComputerChoice(s, engine)])),
+    parse: value => {
+      const map = engineMap(value, item => (COMPUTER_USE_CHOICES as readonly string[]).includes(item));
+      return map && Object.keys(map).every(engine => (COMPUTER_USE_ENGINES as readonly string[]).includes(engine)) ? map : undefined;
+    },
+    write: (d, v) => { d.computerUse = { ...d.computerUse, ...v as ComputerUseChoices }; },
+  },
   'newChat.engine': {
     group: 'newChat', read: s => s.newChat?.engine ?? null, parse: value => (value === null ? null : oneOf<EngineId>(ENGINE_IDS)(value)),
     needs: v => (typeof v === 'string' ? [v] : []),

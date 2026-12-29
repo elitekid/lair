@@ -808,7 +808,7 @@ def stage_app(arch, archive, run_directory, version, tag, settings, source_hashe
     app = stage / "resources" / "app"
     app.mkdir(parents=True, exist_ok=False)
     app_hashes = {}
-    for relative_path in (*common.DIST, *common.terminal_files(), *common.web_files(), *common.documents_files(f"linux-{arch}")):
+    for relative_path in (*common.DIST, *common.terminal_files(), *common.web_files(), *common.documents_files(f"linux-{arch}"), *common.computer_files(f"linux-{arch}")):
         source = ROOT / relative_path
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)

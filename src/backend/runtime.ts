@@ -9,6 +9,7 @@ import { SessionService, SendReceiptPendingError } from './service';
 import { runSessionEdits } from './requests/session-edits';
 import { aiCallScope, leanScope, readSentFrom } from './app-actions';
 import { clipFramesExchange } from './clip-frames-exchange';
+import { bindComputer, receiveComputerResult } from './computer-tool';
 import { createHistoryRequests } from './requests/history';
 import type { DomainRequest } from './requests/types';
 import { childrenDetail } from './sub-sessions';
@@ -331,6 +332,10 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
   if (options.previewBrowser) taskOpsExchange.bind(message => port.postMessage(message));
   // Receive extracted video card segment frames via 'clip-frames-result'.
   if (options.previewBrowser) clipFramesExchange.bind(message => port.postMessage(message));
+  // Computer use needs the helper that ships with the desktop app. The Linux bridge works on X11 only and refuses Wayland with the same test.
+  const wayland = process.platform === 'linux' && (process.env.XDG_SESSION_TYPE?.toLowerCase() === 'wayland'
+    || process.env.XDG_SESSION_TYPE?.toLowerCase() !== 'x11' && process.env.WAYLAND_DISPLAY !== undefined);
+  if (options.previewBrowser && ['darwin', 'win32', 'linux'].includes(process.platform) && !wayland) bindComputer(message => port.postMessage(message));
   // Likewise forward AI app actions to the main process and receive 'app-action-result'. Without this channel server tools reject with a reason.
   if (!server) service.bindAppActionBridge(message => port.postMessage(message));
   warmResourceSummary(directory);
@@ -514,6 +519,10 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     }
     if ((data as { kind?: unknown } | null)?.kind === 'task-op-result' || (data as { kind?: unknown } | null)?.kind === 'task-handoff-closed') {
       taskOpsExchange.receive(data);
+      return;
+    }
+    if ((data as { kind?: unknown } | null)?.kind === 'computer-result') {
+      receiveComputerResult(data);
       return;
     }
     if ((data as { kind?: unknown } | null)?.kind === 'clip-frames-result') {

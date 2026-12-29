@@ -1,0 +1,105 @@
+// The first step supplies the initial picture. Keep the three preceding pictures so the
+// oldest available frame is compared with the new one, even when one capture was empty.
+pub struct TileMotion { last: f64, since: f64, starts: i64 }
+pub struct Activity { time: f64, amount: i64 }
+pub struct Settling {
+  start: f64, moved: bool, frames: i64, first: [u8], second: [u8], third: [u8],
+  motion: Vec<TileMotion>, history: Vec<Activity>
+}
+
+pub fn settle_start(now: f64) -> Settling ! alloc {
+  let mut motion: Vec<TileMotion> = vec_new::<TileMotion>();
+  for i in 0..336 invariant len(motion)==i {
+    let tile: TileMotion = TileMotion { last:-1000000000.0, since:-1000000000.0, starts:0 };
+    motion=vec_push::<TileMotion>(move motion,move tile);
+  }
+  let first: [u8] = alloc(0,0);
+  let second: [u8] = alloc(0,0);
+  let third: [u8] = alloc(0,0);
+  return Settling { start:now, moved:false, frames:0, first:move first, second:move second,
+    third:move third, motion:move motion, history:vec_new::<Activity>() };
+}
+
+fn save_picture(inout s: Settling, data: [u8]) -> () ! alloc {
+  let mut picture: [u8] = alloc(len(data),0);
+  copy_range(inout picture,0,data,0,len(data));
+  if s.frames==0 { s.first=move picture; s.frames=1; return; }
+  if s.frames==1 { s.second=move picture; s.frames=2; return; }
+  if s.frames==2 { s.third=move picture; s.frames=3; return; }
+  let hole: [u8] = alloc(0,0);
+  let next: [u8] = replace(inout s.second,move hole);
+  let last: [u8] = replace(inout s.third,move picture);
+  s.first=move next;
+  s.second=move last;
+}
+
+// Compare the peak with the upper median in the last 1500 ms.
+fn steady(inout s: Settling, now: f64, amount: i64) -> bool ! alloc {
+  let mut recent: Vec<Activity> = vec_new::<Activity>();
+  let mut values: [i64] = alloc(0,0);
+  for i in 0..len(s.history) invariant len(recent)<=i {
+    let record: Activity = vec_get::<Activity>(s.history,i);
+    if record.time<now-1500.0 { continue; }
+    arr_push(inout values,record.amount);
+    recent=vec_push::<Activity>(move recent,move record);
+  }
+  if len(recent)>=1099511627776 { return false; }
+  recent=vec_push::<Activity>(move recent,Activity { time:now, amount:amount });
+  s.history=move recent;
+  arr_push(inout values,amount);
+  arr_sort(inout values);
+  if len(values)==0 { return false; }
+  let mid: i64 = values[len(values)/2];
+  return f64(values[len(values)-1])<=f64(mid)*1.7+6.0 && mid<=56;
+}
+
+pub fn settle_step(inout s: Settling, data: [u8], now: f64, last_input: f64) -> bool ! alloc {
+  if s.frames==0 || len(data)!=12096 || len(s.first)!=12096 {
+    save_picture(inout s,data);
+    return false;
+  }
+  let mut fresh: i64 = 0;
+  let mut young: i64 = 0;
+  let mut wide: i64 = 0;
+  for i in 0..336
+    invariant 0<=fresh && fresh<=i && 0<=young && young<=i && 0<=wide && wide<=i
+    invariant len(s.first)==12096
+  {
+    let mut changed: i64 = 0;
+    for j in 0..36 invariant 0<=changed && changed<=j {
+      let k: i64 = i*36+j;
+      if delta(s.first[k],data[k])>7 { changed=changed+1; }
+    }
+    let mut began: bool = false;
+    match vec_at_mut::<TileMotion>(inout s.motion,i) {
+      Some(tile) => {
+        if changed>5 {
+          if now-tile.last>600.0 {
+            tile.since=now;
+            if tile.starts<3 { tile.starts=tile.starts+1; }
+            began=true;
+          }
+          tile.last=now;
+        }
+        if tile.starts<=2 {
+          if now-tile.since<350.0 { fresh=fresh+1; }
+          if now-tile.last<100.0 {
+            if now-tile.since<900.0 { young=young+1; }
+            if now-tile.since<3000.0 { wide=wide+1; }
+          }
+        }
+      }
+      None => {}
+    }
+    if began { s.moved=true; }
+  }
+  save_picture(inout s,data);
+  let amount: i64 = if fresh>young { fresh } else { young };
+  let stable: bool = steady(inout s,now,amount);
+  if now-s.start>1700.0 && wide<=84 && stable { return true; }
+  let wait: f64 = if s.moved { 400.0 } else { 700.0 };
+  return fresh<=6 && young<=6 && wide<=84 && now-f64_max(s.start,last_input)>wait;
+}
+
+// A consuming entry releases the opaque handle and all of its owned buffers.
+pub fn settle_end(take s: Settling) -> () {}

@@ -130,6 +130,7 @@ function indexTitle(item: IndexItem): string {
   if (modelTitle) return modelTitle;
   if (item.row === 'row-role-policy') return policyText('policy.heading');
   if (item.row === 'row-app-actions') return appActionsText('appActions.search.title');
+  if (item.row === 'row-computer-use') return appActionsText('appActions.computerUse.label');
   const recovery = item.k ? RECOVERY_TITLES[item.k] : undefined;
   if (recovery) return recoveryText(recovery);
   if (item.title) return item.title;
@@ -149,6 +150,7 @@ function indexWords(item: IndexItem): string {
   if (modelWords) return modelWords;
   if (item.row === 'row-role-policy') return policyText('policy.search');
   if (item.row === 'row-app-actions') return appActionsText('appActions.search.words');
+  if (item.row === 'row-computer-use') return appActionsText('appActions.computerUse.words');
   const words = item.k ? settingsText(`settings.search.${item.k}.words`) : '';
   return item.row === 'row-notify-os' && isWebClient() ? `${words} ${t('shell.rowNotifyOs.spLabelWeb')}` : words;
 }
@@ -196,6 +198,7 @@ const INDEX: IndexItem[] = [
   { page: 'delegation', row: 'row-sub-session-running', k: 'subSessionRunning' },
   { page: 'delegation', row: 'row-request-budget', k: 'requestBudget' },
   { page: 'conversation', row: 'row-app-actions' },
+  { page: 'conversation', row: 'row-computer-use' },
   { page: 'conversation', row: 'row-recovery-resume', k: 'recoveryResume' },
   { page: 'conversation', row: 'row-recovery-limit', k: 'recoveryLimit' },
   { page: 'conversation', row: 'row-recovery-overload', k: 'recoveryOverload' },
@@ -930,7 +933,7 @@ export function setSettingsHostName(name: string): void {
 let results: IndexItem[] = [];
 
 /** Exclude potentially hidden rows from search to avoid missing-item notices. Older connected computers have no trash, automatic backups or archive. */
-const MAYBE_HIDDEN_ROWS = new Set(['row-close-behavior', 'row-capture-shortcut', 'row-capture-record-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep', 'row-theme-video']);
+const MAYBE_HIDDEN_ROWS = new Set(['row-computer-use', 'row-close-behavior', 'row-capture-shortcut', 'row-capture-record-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep', 'row-theme-video']);
 /** Check hidden attributes from the row through ancestors immediately under .sv-page. Ignore page-level hiding above. */
 function rowHidden(row: string | undefined): boolean {
   if (!row || !MAYBE_HIDDEN_ROWS.has(row)) return false;

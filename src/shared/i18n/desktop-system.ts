@@ -291,6 +291,18 @@ const ko = defineKo({
   'desktopSystem.update.rendererGone': '화면 프로세스가 갑자기 종료됐습니다({reason}, 종료 코드 {code}).',
   'desktopSystem.device.thisComputer': '이 컴퓨터',
   'desktopSystem.records.restorePlanFailed': '복원 계획을 처리하지 못했습니다. {error}',
+  'desktopSystem.computer.title': 'Lair 컴퓨터 조작 표시',
+  'desktopSystem.computer.working': 'Lair가 컴퓨터를 조작하는 중입니다',
+  'desktopSystem.computer.workingIn': 'Lair가 조작하는 앱: {app}',
+  'desktopSystem.computer.shared.text': '창 글을 전달',
+  'desktopSystem.computer.shared.image': '창 화면과 글을 전달',
+  'desktopSystem.computer.shared.checking': '입력 중단, 결과 확인 중',
+  'desktopSystem.computer.permission': 'Lair에 권한을 켜면 이어서 합니다: {names}',
+  'desktopSystem.computer.permissionScreen': '화면 및 시스템 오디오 녹음',
+  'desktopSystem.computer.permissionInput': '손쉬운 사용',
+  'desktopSystem.computer.openSettings': '설정 열기',
+  'desktopSystem.computer.stop': '멈추기',
+  'desktopSystem.computer.stopTitle': '멈추기 ({keys})',
 });
 const en = defineEn(ko, {
   'desktopSystem.update.urlNotAllowed': 'This address is not allowed (only https can be used): {url}',
@@ -568,6 +580,18 @@ const en = defineEn(ko, {
   'desktopSystem.update.rendererGone': 'The display process stopped ({reason}, exit code {code}).',
   'desktopSystem.device.thisComputer': 'This computer',
   'desktopSystem.records.restorePlanFailed': 'Could not process the restore plan. {error}',
+  'desktopSystem.computer.title': 'Lair computer use',
+  'desktopSystem.computer.working': 'Lair is using the computer',
+  'desktopSystem.computer.workingIn': 'Lair is working in {app}',
+  'desktopSystem.computer.shared.text': 'sent window text',
+  'desktopSystem.computer.shared.image': 'sent window image and text',
+  'desktopSystem.computer.shared.checking': 'input stopped, checking',
+  'desktopSystem.computer.permission': 'Turn on Lair to continue: {names}',
+  'desktopSystem.computer.permissionScreen': 'Screen & System Audio Recording',
+  'desktopSystem.computer.permissionInput': 'Accessibility',
+  'desktopSystem.computer.openSettings': 'Open Settings',
+  'desktopSystem.computer.stop': 'Stop',
+  'desktopSystem.computer.stopTitle': 'Stop ({keys})',
 });
 
 export const t = makeText(ko, en);

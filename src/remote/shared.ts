@@ -129,8 +129,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 70. Work scans report conversations left to move and history lists moved chats. Removed set-view-options.mentionHidden. Move history counts may include importedProjects. Kept the minimum since views fill missing move counts and older hosts only omit the moved list and the project split.
  * 71. Removed the screen delegation role from delegation policies. Kept the minimum: across 70 and 71 a resolved policy shows as unreadable on phones, and older clients that still send the role get their preset save refused.
  * 72. Removed snapshot answerDetail; set-answer-detail is accepted and ignored. Added viewOptions.tokenUsage and phone settings.setTokenUsage. Kept the minimum since older hosts reject only the new setting and older views show defaults.
+ * 73. Added set-computer-use and the per-engine computer use choice in the snapshot. Kept the minimum since older hosts reject only the new request and older views ignore the field.
  */
-export const REMOTE_VERSION = 72;
+export const REMOTE_VERSION = 73;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.

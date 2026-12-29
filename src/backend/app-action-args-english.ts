@@ -3,6 +3,8 @@
 // The build rejects missing, unused or duplicate keys and empty translations. Use consistent wording for fixed notes.
 // Use "omit for this request's chat" and "shape is checked at run time".
 export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
+  '바꿀 엔진(claude·codex·agy·grok)': 'Engine to change (claude, codex, agy or grok)',
+  'lair 는 Lair 의 computer 도구(macOS·Windows·Linux(X11) 데스크톱 앱에서만, 그 밖에는 engine 으로 동작), engine 은 엔진 자체 동작 그대로, off 는 컴퓨터 조작 안 함': "lair is Lair's computer tool (macOS, Windows and Linux (X11) desktop app only; elsewhere it behaves as engine), engine leaves the engine's own behavior as is, off means no computer use",
   '다른 대화에서 AI가 보낼 때 카드에 보일 한 줄 제목.': 'One-line title shown on the card when sent by an AI from another chat.',
   '이 대화의 자동 압축 기준: 50000~2000000 사이 정수는 그 토큰 수, null 은 엔진 기본, 생략하면 프로젝트·전역을 따른다(부모 대화 값은 물려받지 않음).': "This chat's auto-compact threshold: a whole number from 50000 to 2000000 sets that token count, null uses the engine default, and omitting it follows the project or global setting (a parent chat's value is not inherited).",
   'screen.theme-read에서 확인한 테마 ID': 'Theme ID from screen.theme-read',

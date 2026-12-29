@@ -35,6 +35,7 @@ import { captureStartId, terminateProcessTree, type TerminateResult } from './pr
 import { attachWindowsJob } from './win-job';
 import { checkWritePath } from './write-guard';
 import { codexSkillsOffArgs } from './skills-off';
+import { codexComputerOffArgs } from './computer-tool';
 import type { Attachment, SessionWebPolicy, Usage } from '../shared/contracts';
 import type { InstructionLanguage } from '../shared/engine-text';
 import { normalizeSites } from '../shared/web-sources';
@@ -248,7 +249,7 @@ async function buildCodexSpec(input: EngineInput, binary: string, env: NodeJS.Pr
   const engineArgs = ['app-server', '--stdio', ...accountArgs, ...questionArgs, '-c', `approval_policy="${configApprovalPolicy}"`,
     '-c', `sandbox_mode="${sandboxMode}"`, '-c', 'approvals_reviewer="user"',
     // Version 0.163 hides MCP tools inside exec so models can miss lair_app. Always expose the bundle directly in request tools. Empty bundles have no effect.
-    '-c', 'features.code_mode.direct_only_tool_namespaces=["mcp__lair_app"]', ...webArgs(input.web), ...(readOnly ? ['--disable', 'plugins', '--disable', 'apps'] : []), ...codexSkillsOffArgs(input.projectPath),
+    '-c', 'features.code_mode.direct_only_tool_namespaces=["mcp__lair_app"]', ...webArgs(input.web), ...(readOnly ? ['--disable', 'plugins', '--disable', 'apps'] : []), ...codexSkillsOffArgs(input.projectPath), ...codexComputerOffArgs(),
     ...(input.ephemeral ? EPHEMERAL_CODEX_ARGS : []), ...((options.worker && options.shellOff) || input.minimal === true ? ['-c', 'features.shell_tool=false'] : []),
     // For main conversations apply only when sandboxMode differs from danger-full-access.
     ...(process.platform === 'win32' && (options.worker ? !options.shellOff && (readOnly || workerMode === 'write') : sandboxMode !== 'danger-full-access') ? WINDOWS_SANDBOX_ARGS : []),

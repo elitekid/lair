@@ -422,6 +422,7 @@ import type { Relocation } from './relocation';
 export type { Relocation } from './relocation';
 
 import type { AutoCompactFields } from './context-limits';
+import type { AiToolRequest, AiToolView } from './requests/ai-tools';
 import type { AutoCompactReadResult, AutoCompactRequest, CreateSessionAutoCompact, SessionAutoCompactFields } from './requests/auto-compact';
 export { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, AUTO_COMPACT_TOKENS, type AutoCompactFields, type AutoCompactTokens, type ModelCompactRange, type SetAutoCompactBody } from './context-limits';
 
@@ -1539,7 +1540,7 @@ export const TURN_WINDOW = 30;
 
 
 
-export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AppSettingSnapshot, ScheduleDefaultFields, ProjectGroupFields, AutoCompactFields, ChangeStampFields {
+export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AppSettingSnapshot, AiToolView, ScheduleDefaultFields, ProjectGroupFields, AutoCompactFields, ChangeStampFields {
   /** App-wide chat tags in menu order. Tags without name use the default color label (i18n sidebar.convColor.<id>). */
   tags: ConversationTag[];
   draft: Draft | null;
@@ -1632,8 +1633,6 @@ export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AppSetting
   claudeUserMcp: boolean;
   /** MCP connection summaries excluding commands, addresses, environment and headers. */
   mcp: McpView;
-  /** Allow AI to use app features as tools. Defaults to enabled. Persist only false. */
-  appActionsEnabled?: boolean;
   /** Delegation enablement and target stored separately from new-chat defaults. */
   delegation: { enabled: boolean; engine: EngineId; model: string; /** Accepted command delegation consent version. Reject command mode if absent. */ commandConsentVersion?: number;
     /** User-registered shell delegation script names. Block and label matching shell calls. Absent if none registered. */
@@ -1959,8 +1958,8 @@ export type AppRequest =
   | ReplySummaryRequest
   | PaneSetRequest
   | ProjectGroupRequest
-  /** Toggle AI access to app features as tools. Block this action for AI requests. */
-  | { kind: 'set-app-actions'; enabled: boolean }
+  /** App-wide AI tool settings. */
+  | AiToolRequest
   | SetNewChatDefaultRequest
   | RolePolicyActionRequest
   | NewChatDefaultReadRequest

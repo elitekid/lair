@@ -107,6 +107,8 @@ const ko = defineKo({
   'settingsAi.item.skills.desc': 'Lair 대화에서 사용할 스킬은 설정의 스킬 화면에서 켜고 끕니다.',
   'settingsAi.item.app-actions.name': 'AI가 앱 기능 사용',
   'settingsAi.item.app-actions.desc': 'AI가 대화에서 앱 설정·대화·프로젝트를 바꾸거나 다른 대화에 지시할 수 있게 할지는 설정의 대화 화면에서 직접 켜고 끕니다.',
+  'settingsAi.item.computer-use.name': '컴퓨터 조작',
+  'settingsAi.item.computer-use.desc': '엔진마다 컴퓨터 조작 방식(Lair 도구·엔진 기본·끔)은 설정의 대화 화면에서 직접 고릅니다. Lair 도구는 Mac·Windows·Linux(X11) 데스크톱 앱에서 고를 수 있습니다.',
 
   'settingsAi.value.on': '켬',
   'settingsAi.value.off': '끔',
@@ -273,6 +275,8 @@ const en = defineEn(ko, {
   'settingsAi.item.skills.desc': 'Turn skills for Lair chats on or off on the Skills page in Settings.',
   'settingsAi.item.app-actions.name': 'AI uses app actions',
   'settingsAi.item.app-actions.desc': 'Whether the AI may change app settings, chats, and projects, or instruct other chats, from a conversation is turned on or off on the Chat page in Settings.',
+  'settingsAi.item.computer-use.name': 'Computer use',
+  'settingsAi.item.computer-use.desc': 'Computer use (Lair tool, engine default or off) is chosen for each engine on the Chat page in Settings. The Lair tool is offered in the desktop app on Mac, Windows and Linux (X11).',
 
   'settingsAi.value.on': 'On',
   'settingsAi.value.off': 'Off',

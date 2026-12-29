@@ -21,14 +21,16 @@ import type { StartAccountDeps } from '../start-account';
 import type { AppRequestHandlers } from './types';
 import { recheckCodexAccountCleanup } from '../codex-home';
 import { checkSaveRoot } from '../save-locations';
+import { bindComputerSettings } from '../computer-tool';
+import type { ComputerUseChoice, ComputerUseEngine } from '../../shared/computer-use';
 
 /** Editable settings fields in the commitSettings draft. */
-export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
+export type AppSettingDraft = Pick<AppSettings, 'osNotifications' | 'appActionsEnabled' | 'computerUse' | 'autoCompactTokens' | 'outputFolderOff' | 'outputRoot' | 'worktreeRoot' | 'answerLanguage' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'scheduleDefault' | 'newChat' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'subSessionRunning' | 'requestBudget' | 'releaseNotes'>;
 
 /** Call service-supplied arrow functions on demand. */
 export interface AppSettingDeps {
   /** Read-only view of relevant settings. */
-  settings(): Readonly<Pick<AppSettings, 'newChat' | 'scheduleDefault' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'releaseNotes'>>;
+  settings(): Readonly<Pick<AppSettings, 'newChat' | 'scheduleDefault' | 'approvalConsent' | 'quickSetup' | 'engineEnabled' | 'engineAutoUpdate' | 'releaseNotes' | 'computerUse'>>;
   /**
    * Apply edit to a fresh copy of current settings and persist it before updating memory.
    * Failure leaves memory unchanged. Replace nested objects and arrays instead of mutating them.
@@ -102,6 +104,7 @@ export function createScheduleStartOptions(
 }
 
 export function createAppSettingRequests(deps: AppSettingDeps) {
+  bindComputerSettings(deps.settings);
   return {
     /** New chats default to Codex and the engine's default model when no preference is saved. */
     newChatDefault(): Snapshot['newChatDefault'] {
@@ -368,6 +371,12 @@ export function createAppSettingRequests(deps: AppSettingDeps) {
       deps.changed();
       return deps.snapshot();
     },
+
+    setComputerUse(engine: ComputerUseEngine, choice: ComputerUseChoice): Snapshot {
+      deps.commitSettings(draft => { draft.computerUse = { ...draft.computerUse, [engine]: choice }; });
+      deps.changed();
+      return deps.snapshot();
+    },
   };
 }
 
@@ -398,7 +407,7 @@ export function appSettingViews(settings: Pick<AppSettings, 'autoCompactTokens' 
 }
 
 /** Request kinds matching appSettingHandlers entries. */
-export type AppSettingKind = 'set-notifications' | 'set-app-actions' | 'set-auto-compact' | 'set-output-folder' | 'set-save-locations' | 'set-answer-language' | 'set-answer-detail' | 'set-view-options' | 'set-new-chat-default' | 'new-chat-default-read' | 'set-engine-enabled' | 'set-engine-auto-update' | 'set-new-chat-approval' | 'set-approval-consent' | 'set-sub-session-running' | 'set-request-budget' | 'release-notes-seen' | 'set-release-notes-after-update';
+export type AppSettingKind = 'set-notifications' | 'set-app-actions' | 'set-computer-use' | 'set-auto-compact' | 'set-output-folder' | 'set-save-locations' | 'set-answer-language' | 'set-answer-detail' | 'set-view-options' | 'set-new-chat-default' | 'new-chat-default-read' | 'set-engine-enabled' | 'set-engine-auto-update' | 'set-new-chat-approval' | 'set-approval-consent' | 'set-sub-session-running' | 'set-request-budget' | 'release-notes-seen' | 'set-release-notes-after-update';
 
 /**
  * checkEngine starts a background version check on enablement because disabled engines skip checks.
@@ -408,6 +417,7 @@ export function appSettingHandlers(a: AppSettingRequests, checkEngine: (engine: 
   return {
     'set-notifications': request => a.setNotifications(request.os),
     'set-app-actions': request => a.setAppActions(request.enabled),
+    'set-computer-use': request => a.setComputerUse(request.engine, request.choice),
     'set-auto-compact': request => a.setAutoCompact(autoCompactOfRequest(request)),
     'set-output-folder': request => a.setOutputFolder(request.enabled),
     'set-save-locations': request => a.setSaveLocations(request),

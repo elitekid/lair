@@ -28,7 +28,7 @@ const FULL_BASE_LOAD_TOKENS = 21_000;
 /** Base overhead with reduced app and built-in tools in lightweight mode. */
 const LIGHT_BASE_LOAD_TOKENS = 15_000;
 /** App tool names such as delegate and prefixes such as browser_ omitted in lightweight mode. */
-const LIGHT_DROPPED_APP_TOOLS = ['delegate', 'work_card', 'ai_targets', 'apply_delegation'];
+const LIGHT_DROPPED_APP_TOOLS = ['delegate', 'work_card', 'ai_targets', 'apply_delegation', 'computer'];
 const LIGHT_DROPPED_APP_TOOL_PREFIX = 'browser_';
 /** Claude built-ins disabled in lightweight mode. Keep ToolSearch for deferred tools. */
 export const LIGHT_DISALLOWED_CLAUDE_TOOLS = ['Agent', 'Task', 'AskUserQuestion', 'NotebookEdit', 'WebFetch', 'WebSearch', 'TodoWrite'];

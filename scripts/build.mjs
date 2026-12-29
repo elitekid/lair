@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { chmod, cp, mkdir, copyFile, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { buildNative } from '../native/build.mjs';
+import { buildComputerUse } from '../native/computer-use/build.mjs';
 import { writeRustNotices } from './rust-notices.mjs';
 import { buildDocuments } from '../src/documents/build.mjs';
 import { checkDictionaryTypes, checkMigrated, fillHtml, loadRuntimeLookups, reportRemaining } from './i18n-check.mjs';
@@ -76,6 +77,7 @@ await writeThemeTokenCopies();
     // Schedule and base types extracted from contracts.
     'src/shared/core-types.ts', 'src/shared/schedules.ts',
     // Schedule request variants extracted from contracts.
+    'src/shared/requests/ai-tools.ts',
     'src/shared/requests/schedules.ts',
     // Script action requests sent to remote computers.
     'src/shared/requests/task-actions.ts',
@@ -237,6 +239,7 @@ await copyFile('src/dialog/popup-window.html', 'dist/dialog/popup-window.html');
 // Collect the document processing worker, assets and notices in dist/documents/.
 await buildDocuments();
 await buildNative('dist/documents');
+await buildComputerUse('dist/computer-use');
 await writeRustNotices('dist/documents/LICENSE-rust.txt');
 
 // Generate dist/backend/app-actions.json from contracts for the backend to read at runtime. Fail the build on errors.
@@ -305,6 +308,8 @@ await Promise.all([
   // The main process sends this version's notes to connected computers in update state (src/desktop/update/current-notes.ts).
   shrunk({ entryPoints: ['src/desktop/main.ts'], outfile: 'dist/desktop/main.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron', 'original-fs'], target: 'node22', define: releaseNotesDefine() }),
   // The app runs the lair CLI as a Node bundle with ELECTRON_RUN_AS_NODE=1, so it must avoid importing electron.
+  // The computer use runner of Windows and Linux, run by the app executable as Node.
+  shrunk({ entryPoints: ['src/computer-use/runner.ts'], outfile: 'dist/computer-use/runner.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
   shrunk({ entryPoints: ['src/cli/lair.ts'], outfile: 'dist/cli/lair.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
   // qr-read.ts launches the two-factor QR reader worker from the directory containing main.cjs.
   shrunk({ entryPoints: ['src/desktop/browser/qr-worker.ts'], outfile: 'dist/desktop/qr-worker.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),

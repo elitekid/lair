@@ -40,6 +40,9 @@ SPEECH_NATIVE = f"dist/speech/native/darwin-{ARCH}/index.node"
 SPEECH_LIST = "dist/speech/native.json"
 SPEECH_FILES = (SPEECH_NATIVE, "dist/speech/LICENSE-whisper.node", "dist/speech/LICENSE-whisper.cpp",
                 "dist/speech/LICENSE-silero-vad", "dist/speech/ggml-silero-v6.2.0.bin")
+# Programs the desktop starts for computer use.
+COMPUTER_HELPER = "dist/computer-use/helper"
+COMPUTER_FILES = (COMPUTER_HELPER, "dist/computer-use/permission")
 MIC_USAGE = {
     "en": "Lair uses the microphone to turn your speech into text. Audio isn't saved and is processed only on this computer or a computer you connected to.",
     "ko": "말한 내용을 글로 받아쓰는 데 마이크를 사용합니다. 녹음은 저장하지 않고 이 컴퓨터나 연결한 컴퓨터에서만 처리합니다.",
@@ -53,6 +56,7 @@ NOTARY_PROFILE = os.environ.get("LAIR_MAC_NOTARY_PROFILE", "").strip()
 NOTARY_KEYCHAIN = os.environ.get("LAIR_MAC_NOTARY_KEYCHAIN", "").strip()
 ENTITLEMENTS = ROOT / "scripts" / "mac-entitlements.plist"
 HELPER_ENTITLEMENTS = ROOT / "scripts" / "mac-entitlements-helper.plist"
+COMPUTER_ENTITLEMENTS = ROOT / "scripts" / "mac-entitlements-computer.plist"
 MACHO_MAGIC = {bytes.fromhex(value) for value in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca")}
 
 
@@ -118,9 +122,13 @@ def sign_app(app_path):
     vision = app_path / "Contents" / "Resources" / "app" / common.VISION_NATIVE
     if not is_macho(vision):
         common.fail(f"Vision 부품이 Mach-O 파일이 아니야: {vision}")
+    computer = [app_path / "Contents" / "Resources" / "app" / name for name in COMPUTER_FILES]
+    for item in computer:
+        if not is_macho(item):
+            common.fail(f"컴퓨터 조작 부품이 Mach-O 파일이 아니야: {item}")
     if not SIGN_IDENTITY:
         # Sign modules under Resources explicitly too. Developer ID builds include them in loose below.
-        run("/usr/bin/codesign", "--force", "--sign", "-", str(vision))
+        run("/usr/bin/codesign", "--force", "--sign", "-", str(vision), *map(str, computer))
         run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_path))
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_path))
         signature = run("/usr/bin/codesign", "-dv", str(app_path))
@@ -141,7 +149,7 @@ def sign_app(app_path):
     mains = {bundle_executable(item) for item in [*bundles, app_path]}
     loose = [item for item in files if item.resolve() not in mains and is_macho(item)]
     for item in sorted(loose, key=lambda value: len(value.parts), reverse=True):
-        run(*base, str(item))
+        run(*base, *(["--entitlements", str(COMPUTER_ENTITLEMENTS)] if item == computer[0] else []), str(item))
     for item in sorted(bundles, key=lambda value: len(value.parts), reverse=True):
         run(*base, *(["--entitlements", str(HELPER_ENTITLEMENTS)] if item.suffix == ".app" else []), str(item))
     run(*base, "--entitlements", str(ENTITLEMENTS), str(app_path))
@@ -287,6 +295,12 @@ def main():
         if common.digest(ROOT / built) != common.digest(ROOT / vendor):
             common.fail(f"{built}가 vendor 사본과 달라. 저장소에서 npm run build 후 다시 실행해 줘.")
         built_hashes[built] = common.digest(ROOT / built)
+    newest_input = max(path.stat().st_mtime_ns for path in common.input_paths())
+    for name in COMPUTER_FILES:
+        common.regular(ROOT / name)
+        if (ROOT / name).stat().st_mtime_ns < newest_input:
+            common.fail(f"{name}가 소스나 빌드 설정보다 오래됐어. 저장소에서 npm run build 후 다시 실행해 줘.")
+        built_hashes[name] = common.digest(ROOT / name)
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     electron = package.get("devDependencies", {}).get("electron")
     if not isinstance(electron, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", electron):
@@ -332,14 +346,14 @@ def main():
             common.fail(f"Electron 고지가 비었거나 원본과 달라: {notice}")
     app.mkdir(exist_ok=False)
     app_hashes = {}
-    for relative_path in (*common.DIST, *common.terminal_files(), *common.web_files(), *common.documents_files(f"darwin-{runtime['arch']}"), *SPEECH_FILES):
+    for relative_path in (*common.DIST, *common.terminal_files(), *common.web_files(), *common.documents_files(f"darwin-{runtime['arch']}"), *SPEECH_FILES, *COMPUTER_FILES):
         source = ROOT / relative_path
         target = app / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         with source.open("rb") as incoming, target.open("xb") as outgoing:
             shutil.copyfileobj(incoming, outgoing, common.CHUNK)
-        # The document worker launches the Vision helper executable as a child process.
-        if relative_path == common.VISION_NATIVE:
+        # The document worker and the desktop launch these executables as child processes.
+        if relative_path in (common.VISION_NATIVE, *COMPUTER_FILES):
             target.chmod(0o755)
         actual = common.digest(target)
         if actual != built_hashes[relative_path]:
@@ -440,7 +454,7 @@ def main():
     # Sign and verify the modified bundle (ad hoc or Developer ID). With a notarization profile, notarize and staple the ticket.
     cpu = ARCH_LABELS[ARCH][1]
     for binary in (app_path / "Contents" / "MacOS" / APP_NAME, app / SPEECH_NATIVE, app / f"dist/screen/native/darwin-{ARCH}/robotjs.node",
-                   app / f"{common.PTY_DIST}/prebuilds/darwin-{ARCH}/pty.node"):
+                   app / f"{common.PTY_DIST}/prebuilds/darwin-{ARCH}/pty.node", *(app / name for name in COMPUTER_FILES)):
         if cpu not in run("/usr/bin/lipo", "-archs", str(binary)).split():
             common.fail(f"{ARCH} 앱에 맞지 않는 실행 파일이야: {binary}")
     signing = sign_app(app_path)

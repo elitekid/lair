@@ -1,0 +1,213 @@
+fn short(s: str, limit: i64) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut used: i64 = 0;
+  for c in s.chars() invariant 0<=used && used<=index(c) {
+    if used>=limit { add(inout out,"…"); break; }
+    if i64(c)==10 { add(inout out,"⏎"); }
+    else if len(out)<=1099511627772 { out=string_push_char(move out,c); }
+    used=used+1;
+  }
+  return move out;
+}
+
+fn number(inout text: String, v: i64) -> () ! alloc {
+  if len(text)<=1099511627756 { text=string_push_int(move text,v); }
+}
+pub fn line(e: Item, name: str, ox: f64, oy: f64) -> String ! alloc {
+  let mut text: String = string_new();
+  for i in 0..8 { if i<e.depth { add(inout text," "); } }
+  add(inout text,e.role);
+  if len(name)>0 {
+    let title: String = short(name,120);
+    add(inout text," \"");
+    add(inout text,title);
+    add(inout text,"\"");
+  }
+  if len(e.value)>0 {
+    let value: String = short(e.value,300);
+    add(inout text," =");
+    add(inout text,value);
+  }
+  add(inout text," @");
+  number(inout text,f64_sat::<i64>(midx(e)-ox));
+  add(inout text,",");
+  number(inout text,f64_sat::<i64>(midy(e)-oy));
+  add(inout text," ");
+  number(inout text,f64_sat::<i64>(e.w));
+  add(inout text,"x");
+  number(inout text,f64_sat::<i64>(e.h));
+  if !enabled(e) { add(inout text," disabled"); }
+  if (e.flags & 2)!=0 { add(inout text," focused"); }
+  if (e.flags & 4)!=0 { add(inout text," selected"); }
+  return move text;
+}
+
+struct Neighbor { text: String, row: bool, distance: f64 }
+struct Words { seen: i64, words: Vec<Neighbor> }
+fn remember(inout bag: Words, word: str, own: str, row: bool, d: f64) -> () ! alloc {
+  if len(word)==0 || word=="0" || word=="1" || word.chars().count()>=80 { return; }
+  let clean: String = folded(word);
+  if clean==own { return; }
+  for i in 0..len(bag.words) {
+    let n: ref Neighbor = vec_get::<Neighbor>(bag.words,i);
+    if n.row==row && n.text==word { return; }
+  }
+  if len(bag.words)<1099511627776 {
+    let n: Neighbor = Neighbor { text:string_from(word), row:row, distance:d };
+    bag.words=vec_push::<Neighbor>(move bag.words,move n);
+  }
+}
+
+// Inspect raw children in the same depth-first order as AX, before any inferred labels.
+fn collect(nodes: [Item], id: i64, e: Item, own: str, fuel: i64, inout bag: Words) -> () ! alloc
+  requires fuel>=0
+  decreases fuel
+{
+  if fuel==0 || bag.seen>80 || len(bag.words)>40 { return; }
+  for j in 0..len(nodes) {
+    let c: ref Item = nodes[j];
+    if c.parent!=id { continue; }
+    if bag.seen<81 { bag.seen=bag.seen+1; }
+    let row: bool = level(e,c);
+    let d: f64 = f64_abs(midx(e)-midx(c));
+    remember(inout bag,c.name,own,row,d);
+    remember(inout bag,c.value,own,row,d);
+    collect(nodes,c.id,e,own,fuel-1,inout bag);
+  }
+}
+fn closer(a: Neighbor, b: Neighbor) -> i64 {
+  if a.row!=b.row { return if a.row { -1 } else { 1 }; }
+  if a.row && a.distance<b.distance { return -1; }
+  if a.row && a.distance>b.distance { return 1; }
+  return 0;
+}
+
+fn beside(nodes: [Item], i: i64, name: str) -> String ! alloc {
+  if i<0 || i>=len(nodes) { return string_new(); }
+  let own: String = folded(name);
+  let up: [i64] = parents(nodes);
+  let mut p: i64 = i;
+  for step in 0..5 {
+    p=parent(up,p);
+    if p<0 || p>=len(nodes) { break; }
+    let mut bag: Words = Words { seen:0, words:vec_new::<Neighbor>() };
+    collect(nodes,nodes[p].id,nodes[i],own,7,inout bag);
+    if len(bag.words)==0 { continue; }
+    vec_sort_by::<Neighbor>(inout bag.words,closer);
+    let mut text: String = string_new();
+    let mut row: bool = false;
+    for k in 0..len(bag.words) {
+      let w: ref Neighbor = vec_get::<Neighbor>(bag.words,k);
+      if k>=6 || (row && !w.row) { break; }
+      if k>0 { add(inout text," "); }
+      add(inout text,w.text);
+      row=w.row;
+    }
+    return short(text,70);
+  }
+  return string_new();
+}
+
+pub fn took(nodes: [Item], query: str, i: i64, count: i64, always: bool) -> Option<String> ! alloc {
+  if i<0 || i>=len(nodes) { return None; }
+  let e: ref Item = nodes[i];
+  let q: Query = parse_query(query);
+  let name: String = name_for(nodes,e);
+  if !always && count<2 && (len(q.word)==0 || exact_name(e,name,q.word)) { return None; }
+  let by: String = beside(nodes,i,name);
+  let title: String = if len(name)>0 { short(name,60) } else { short(e.value,60) };
+  let mut text: String = string_from("\"");
+  add(inout text,query);
+  add(inout text,"\" took ");
+  add(inout text,e.role);
+  add(inout text," \"");
+  add(inout text,title);
+  add(inout text,"\"");
+  if len(by)>0 {
+    add(inout text," beside \"");
+    add(inout text,by);
+    add(inout text,"\"");
+  }
+  if count>1 {
+    add(inout text," (");
+    number(inout text,count);
+    add(inout text," things fit)");
+  }
+  return Some(move text);
+}
+
+// Vision can provide a range box. Reader only supplies line boxes, so return original positions.
+fn written_word(raw: str) -> String ! alloc {
+  let s: ref str = raw.trim();
+  let i: i64 = find_byte(s,58,0,len(s));
+  if i>=0 && i<len(s) && is_char_boundary(s,i) && is_char_boundary(s,i+1) {
+    let p: ref str = subview(s,0,i);
+    let k: String = p.to_lowercase();
+    if known(k) { return horizontal(subview(s,i+1,len(s))); }
+  }
+  return string_from(s);
+}
+
+fn simple_word(s: str) -> bool {
+  for c in s.chars() {
+    if !c.is_letter() && !c.is_numeric() && !c.is_whitespace() { return false; }
+  }
+  return true;
+}
+
+fn bare_text(s: str, plain: bool) -> String ! alloc {
+  let text: String = folded(s);
+  let mut out: String = string_new();
+  for c in text.chars() {
+    if plain {
+      if !c.is_letter() && !c.is_numeric() { continue; }
+    } else if c.is_whitespace() { continue; }
+    if len(out)>1099511627772 { break; }
+    out=string_push_char(move out,c);
+  }
+  return move out;
+}
+fn latin(c: i64) -> bool { return (65<=c && c<=90) || (97<=c && c<=122); }
+
+fn literal_match(text: str, word: str, spaced: bool, loose: bool) -> bool {
+  if len(word)==0 { return false; }
+  let mut seen: bool = false;
+  for (i,c) in text.char_indices() {
+    let end: i64 = i+len(word);
+    if end>len(text) { break; }
+    if !eq_range(text,i,word,0,len(word)) { continue; }
+    seen=true;
+    if i>0 && latin(i64(c)) && latin(text[i-1]) { continue; }
+    if end<len(text) && latin(text[end]) && latin(text[end-1]) { continue; }
+    return true;
+  }
+  return !seen && spaced && loose;
+}
+
+fn lower_text(s: str) -> String ! alloc {
+  let lower: String = s.to_lowercase();
+  return lower.nfc();
+}
+pub fn written(query: str, lines: [String]) -> Vec<i64> ! alloc {
+  let w: String = written_word(query);
+  let plain: bool = simple_word(w);
+  let needle: String = bare_text(w,plain);
+  let mut same: Vec<i64> = vec_new::<i64>();
+  if len(needle)==0 { return move same; }
+  let lower: String = lower_text(w);
+  let spaced: bool = w.contains(" ");
+  let mut part: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(lines) invariant len(same)<=i && len(part)<=i {
+    let text: String = bare_text(lines[i],plain);
+    if text==needle {
+      same=vec_push::<i64>(move same,i);
+    } else {
+      let source: String = lower_text(lines[i]);
+      if literal_match(source,lower,spaced,text.contains(needle)) {
+        part=vec_push::<i64>(move part,i);
+      }
+    }
+  }
+  if len(same)>0 { return move same; }
+  return move part;
+}

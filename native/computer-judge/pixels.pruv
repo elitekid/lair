@@ -1,0 +1,343 @@
+// The bridge supplies packed BGRA. Areas are relative to the frame, including partial crops.
+pub struct Picture { width: i64, height: i64, at: f64 }
+pub struct Area { x: f64, y: f64, w: f64, h: f64 }
+pub struct Blob { x: f64, y: f64, w: f64, h: f64, n: i64, vx: f64, vy: f64 }
+pub struct Moving { x: f64, y: f64, w: f64, h: f64, n: i64, vx: f64, vy: f64, color: String }
+struct Part { x: f64, y: f64, w: f64, h: f64, n: i64, rgb: i64 }
+
+fn valid(p: Picture, data: [u8]) -> bool {
+  return p.width>0 && p.width<=1000000000 && p.height>0 && p.height<=1000000000 &&
+    len(data)==p.width*p.height*4;
+}
+fn clip(p: Picture, area: Area, integral: bool) -> Area {
+  let mut x: f64 = f64_max(0.0,area.x);
+  let mut y: f64 = f64_max(0.0,area.y);
+  let mut right: f64 = f64_min(f64(p.width),area.x+area.w);
+  let mut bottom: f64 = f64_min(f64(p.height),area.y+area.h);
+  if right<=x || bottom<=y { return Area { x:0.0, y:0.0, w:0.0, h:0.0 }; }
+  if integral {
+    x=f64_floor(x);
+    y=f64_floor(y);
+    right=f64_ceil(right);
+    bottom=f64_ceil(bottom);
+  }
+  return Area { x:x, y:y, w:right-x, h:bottom-y };
+}
+fn pixel(data: [u8], width: i64, x: i64, y: i64) -> i64
+  ensures 0<=result && result<=16777215
+{
+  if width<=0 || width>1000000000 || x<0 || x>=width || y<0 || y>=1000000000 { return 0; }
+  let i: i64 = (y*width+x)*4;
+  if i<0 || i>len(data)-4 { return 0; }
+  return data[i]+256*data[i+1]+65536*data[i+2];
+}
+fn red(v: i64) -> i64 ensures 0<=result && result<=255 { return (v >> 16) & 255; }
+fn green(v: i64) -> i64 ensures 0<=result && result<=255 { return (v >> 8) & 255; }
+fn blue(v: i64) -> i64 ensures 0<=result && result<=255 { return v & 255; }
+fn delta(a: i64, b: i64) -> i64
+  requires 0<=a && a<=255 && 0<=b && b<=255
+{
+  return if a>b { a-b } else { b-a };
+}
+fn far(a: i64, b: i64, tolerance: i64) -> bool {
+  return delta(red(a),red(b))>tolerance || delta(green(a),green(b))>tolerance ||
+         delta(blue(a),blue(b))>tolerance;
+}
+
+fn color_name(name: str) -> i64 {
+  if name=="red" { return 1; }
+  if name=="orange" { return 2; }
+  if name=="yellow" { return 3; }
+  if name=="green" { return 4; }
+  if name=="cyan" { return 5; }
+  if name=="blue" { return 6; }
+  if name=="purple" { return 7; }
+  if name=="pink" { return 8; }
+  if name=="black" { return 9; }
+  if name=="white" { return 10; }
+  if name=="gray" || name=="grey" { return 11; }
+  return 0;
+}
+fn hex_rgb(s: str) -> i64 {
+  let start: i64 = if s.starts_with("#") { 1 } else { 0 };
+  if len(s)!=start+6 { return -1; }
+  let mut v: i64 = 0;
+  for i in start..len(s) invariant 0<=v && v<=16777215 {
+    let c: i64 = s[i];
+    let mut digit: i64 = 0;
+    if c>=48 && c<=57 { digit=c-48; }
+    else if c>=97 && c<=102 { digit=c-87; }
+    else { return -1; }
+    v=(v*16+digit) & 16777215;
+  }
+  return v;
+}
+fn rgb_name(rgb: i64) -> String ! alloc {
+  let digits: str = "0123456789abcdef";
+  let mut s: String = string_from("#");
+  for i in 0..6 invariant len(s)<=1+4*i {
+    let d: i64 = (rgb >> (20-4*i)) & 15;
+    let c: i64 = digits[d];
+    s=string_push_char(move s,c);
+  }
+  return move s;
+}
+
+fn bin(v: i64) -> i64 ensures 4<=result && result<=252 {
+  let m: i64 = v & 248;
+  if m<0 || m>248 { return 4; }
+  return m+4;
+}
+
+// A sector offset is at most 60 degrees; stating it keeps the hue sum provably small.
+fn turn(v: i64) -> i64 ensures -60<=result && result<=60 {
+  if v < -60 { return -60; }
+  if v>60 { return 60; }
+  return v;
+}
+
+// The Swift lookup table represents each 5-bit channel by the center of its bin.
+fn family(rgb: i64) -> i64 {
+  let r: i64 = bin(red(rgb));
+  let g: i64 = bin(green(rgb));
+  let b: i64 = bin(blue(rgb));
+  let mut hi: i64 = r;
+  let mut lo: i64 = r;
+  if g>hi { hi=g; }
+  if b>hi { hi=b; }
+  if g<lo { lo=g; }
+  if b<lo { lo=b; }
+  let d: i64 = hi-lo;
+  if hi<45 { return 9; }
+  if d*100<hi*14 || d<=0 { return if hi>225 { 10 } else { 11 }; }
+  let mut hue: i64 = 0;
+  if hi==r { hue=turn(60*(g-b)/d); }
+  else if hi==g { hue=120+turn(60*(b-r)/d); }
+  else { hue=240+turn(60*(r-g)/d); }
+  if hue<0 { hue=hue+360; }
+  if hue<14 || hue>=346 { return if d*100>hi*55 { 1 } else { 8 }; }
+  if hue<42 { return 2; }
+  if hue<68 { return 3; }
+  if hue<165 { return 4; }
+  if hue<195 { return 5; }
+  if hue<258 { return 6; }
+  if hue<292 || (hue<320 && hi<170) { return 7; }
+  return 8;
+}
+
+fn larger(a: Part, b: Part) -> i64 {
+  if a.n>b.n { return -1; }
+  if a.n<b.n { return 1; }
+  return 0;
+}
+
+fn visit(inout mask: [u8], inout stack: [i64], i: i64) -> () ! alloc {
+  if i>=0 && i<len(mask) && mask[i]!=0 {
+    mask[i]=0;
+    arr_push(inout stack,i);
+  }
+}
+
+// A sample represents a 2x2 square. Count each one exactly once, with four-way adjacency.
+// For motion the most frequent original RGB is the color of the component.
+fn components(inout mask: [u8], w: i64, minimum: i64, data: [u8], stride: i64, motion: bool) -> Vec<Part> ! alloc {
+  let mut parts: Vec<Part> = vec_new::<Part>();
+  if w<=0 || w>1000000000 { return move parts; }
+  let mut stack: [i64] = alloc(0,0);
+  let size: i64 = len(mask);
+  for seed in 0..size invariant len(parts)<=seed {
+    if seed>=len(mask) || mask[seed]==0 { continue; }
+    let mut left: i64 = w;
+    let mut right: i64 = 0;
+    let mut top: i64 = size;
+    let mut bottom: i64 = 0;
+    let mut sx: f64 = 0.0;
+    let mut sy: f64 = 0.0;
+    let mut n: i64 = 0;
+    let mut hist: HashMap<i64,i64> = map_new::<i64,i64>();
+    let mut rgb: i64 = 0;
+    let mut peak: i64 = 0;
+    visit(inout mask,inout stack,seed);
+    for step in 0..size
+      invariant 0<=n && n<=step
+      invariant 0<=left && left<=1000000000 && 0<=right && right<=1000000000
+      invariant 0<=top && top<=1099511627776 && 0<=bottom && bottom<=1099511627776
+    {
+      if len(stack)==0 { break; }
+      let i: i64 = stack[len(stack)-1];
+      stack=truncate(stack,len(stack)-1);
+      if i<0 || i>=size { continue; }
+      let x: i64 = i%w;
+      let y: i64 = i/w;
+      if x<0 || x>=w || y<0 || y>size { continue; }
+      n=n+1;
+      sx=sx+f64(x);
+      sy=sy+f64(y);
+      if x<left { left=x; }
+      if x>right { right=x; }
+      if y<top { top=y; }
+      if y>bottom { bottom=y; }
+      if motion {
+        let k: i64 = pixel(data,stride,2*x,2*y);
+        let mut count: i64 = 1;
+        match map_get::<i64,i64>(hist,k) {
+          Some(prev) => { if prev>=0 && prev<size { count=prev+1; } }
+          None => {}
+        }
+        if len(hist)<1099511627776 { hist=map_insert::<i64,i64>(move hist,k,count); }
+        if count>peak { peak=count; rgb=k; }
+      }
+      if x>0 { visit(inout mask,inout stack,i-1); }
+      if x<w-1 { visit(inout mask,inout stack,i+1); }
+      visit(inout mask,inout stack,i-w);
+      visit(inout mask,inout stack,i+w);
+    }
+    if n>0 && n*4>=minimum {
+      let part: Part = Part { x:sx/f64(n)*2.0+1.0, y:sy/f64(n)*2.0+1.0,
+        w:f64(right-left+1)*2.0, h:f64(bottom-top+1)*2.0, n:n*4, rgb:rgb };
+      parts=vec_push::<Part>(move parts,move part);
+    }
+  }
+  return move parts;
+}
+
+pub fn blobs(p: Picture, data: [u8], region: Area, color: str, tolerance: f64, minimum: f64) -> Option<Vec<Blob>> ! alloc {
+  let lower: String = color.to_lowercase();
+  let named: i64 = color_name(lower);
+  let rgb: i64 = hex_rgb(lower);
+  if named==0 && rgb<0 { return None; }
+  let mut out: Vec<Blob> = vec_new::<Blob>();
+  let r: Area = clip(p,region,false);
+  let w: i64 = f64_sat::<i64>(r.w)/2;
+  let h: i64 = f64_sat::<i64>(r.h)/2;
+  let x0: i64 = f64_sat::<i64>(r.x);
+  let y0: i64 = f64_sat::<i64>(r.y);
+  if !valid(p,data) || w<=0 || h<=0 || w>500000000 || h>500000000 ||
+     x0<0 || x0>1000000000 || y0<0 || y0>1000000000 { return Some(move out); }
+  let size: i64 = w*h;
+  if size<0 || size>len(data) { return Some(move out); }
+  let tol: i64 = f64_sat::<i64>(tolerance);
+  let mut mask: [u8] = alloc(size,0);
+  for y in 0..h invariant len(mask)==size {
+    for x in 0..w invariant len(mask)==size {
+      let k: i64 = pixel(data,p.width,x0+2*x,y0+2*y);
+      let i: i64 = y*w+x;
+      if i<0 || i>=size { continue; }
+      if named!=0 {
+        if family(k)==named { mask[i]=1; }
+      } else if !far(k,rgb,tol) { mask[i]=1; }
+    }
+  }
+  let mut parts: Vec<Part> = components(inout mask,w,f64_sat::<i64>(minimum),data,p.width,false);
+  vec_sort_by::<Part>(inout parts,larger);
+  for i in 0..len(parts) invariant len(out)==i {
+    let v: Part = vec_get::<Part>(parts,i);
+    out=vec_push::<Blob>(move out,Blob { x:v.x+r.x, y:v.y+r.y, w:v.w, h:v.h, n:v.n, vx:0.0, vy:0.0 });
+  }
+  return Some(move out);
+}
+
+fn track(v: Part, was: Vec<Part>, dt: f64, age: f64) -> Moving ! alloc {
+  let mut nearest: f64 = -1.0;
+  let mut vx: f64 = 0.0;
+  let mut vy: f64 = 0.0;
+  for j in 0..len(was) {
+    let prev: Part = vec_get::<Part>(was,j);
+    if far(prev.rgb,v.rgb,24) { continue; }
+    let dx: f64 = v.x-prev.x;
+    let dy: f64 = v.y-prev.y;
+    let distance: f64 = dx*dx+dy*dy;
+    if nearest<0.0 || distance<nearest {
+      nearest=distance;
+      vx=dx/dt*1000.0;
+      vy=dy/dt*1000.0;
+    }
+  }
+  return Moving { x:v.x+vx*age/1000.0, y:v.y+vy*age/1000.0, w:v.w, h:v.h,
+    n:v.n, vx:vx, vy:vy, color:rgb_name(v.rgb) };
+}
+
+pub fn moving(a: Picture, first: [u8], b: Picture, second: [u8], c: Picture, third: [u8], age: f64) -> Vec<Moving> ! alloc {
+  let mut out: Vec<Moving> = vec_new::<Moving>();
+  if !valid(a,first) || !valid(b,second) || !valid(c,third) { return move out; }
+  let w: i64 = a.width/2;
+  let h: i64 = a.height/2;
+  if w<=0 || h<=0 || w>500000000 || h>500000000 ||
+     w!=b.width/2 || w!=c.width/2 || h!=b.height/2 || h!=c.height/2 { return move out; }
+  let size: i64 = w*h;
+  if size<0 || size>len(first) { return move out; }
+  let mut previous: [u8] = alloc(size,0);
+  let mut current: [u8] = alloc(size,0);
+  for y in 0..h invariant len(previous)==size && len(current)==size {
+    for x in 0..w invariant len(previous)==size && len(current)==size {
+      let i: i64 = y*w+x;
+      if i<0 || i>=size { continue; }
+      let q: i64 = pixel(second,b.width,2*x,2*y);
+      let r: i64 = pixel(third,c.width,2*x,2*y);
+      if !far(q,r,24) { continue; }
+      let p: i64 = pixel(first,a.width,2*x,2*y);
+      if far(q,p,24) { previous[i]=1; }
+      if far(r,p,24) { current[i]=1; }
+    }
+  }
+  let was: Vec<Part> = components(inout previous,w,48,second,b.width,true);
+  let mut now: Vec<Part> = components(inout current,w,48,third,c.width,true);
+  vec_sort_by::<Part>(inout now,larger);
+  let dt: f64 = f64_max(1.0,c.at-b.at);
+  for i in 0..len(now) invariant len(out)==i {
+    if i>=40 { break; }
+    let v: Part = vec_get::<Part>(now,i);
+    let m: Moving = track(v,was,dt,age);
+    out=vec_push::<Moving>(move out,move m);
+  }
+  return move out;
+}
+
+pub fn sample(p: Picture, data: [u8], area: Area) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let r: Area = clip(p,area,true);
+  let x0: i64 = f64_sat::<i64>(r.x);
+  let y0: i64 = f64_sat::<i64>(r.y);
+  let w: i64 = f64_sat::<i64>(r.w);
+  let h: i64 = f64_sat::<i64>(r.h);
+  if !valid(p,data) || w<=8 || h<=8 || w>1000000000 || h>1000000000 ||
+     x0<0 || y0<0 || x0>1000000000 || y0>1000000000 { return move out; }
+  for j in 0..((h+2)/3) {
+    let y: i64 = y0+3*j;
+    for k in 0..((w+4)/5) {
+      let x: i64 = x0+y%5+5*k;
+      if x>=x0+w { break; }
+      let rgb: i64 = pixel(data,p.width,x,y);
+      arr_push(inout out,green(rgb));
+    }
+  }
+  return move out;
+}
+
+pub fn differ(a: [u8], b: [u8]) -> f64 {
+  if len(a)!=len(b) { return 1.0; }
+  if len(a)==0 { return 0.0; }
+  let mut changed: i64 = 0;
+  for i in 0..len(a) invariant 0<=changed && changed<=i {
+    if delta(a[i],b[i])>12 { changed=changed+1; }
+  }
+  return f64(changed)/f64(len(a));
+}
+
+pub fn tiles(p: Picture, data: [u8], area: Area) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let r: Area = clip(p,area,true);
+  if !valid(p,data) || r.w<=160.0 || r.h<=96.0 { return move out; }
+  arr_reserve(inout out,12096);
+  for ty in 0..14 {
+    for tx in 0..24 {
+      for i in 0..36 {
+        let x: i64 = f64_sat::<i64>(r.x+r.w*(f64(tx*6+i%6)+0.5)/144.0);
+        let y: i64 = f64_sat::<i64>(r.y+r.h*(f64(ty*6+i/6)+0.5)/84.0);
+        let rgb: i64 = pixel(data,p.width,x,y);
+        arr_push(inout out,(blue(rgb)+2*green(rgb)+red(rgb))/4);
+      }
+    }
+  }
+  return move out;
+}

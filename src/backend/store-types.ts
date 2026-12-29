@@ -1,5 +1,6 @@
 import type { SubSessionRunning } from '../shared/sub-session-types';
 import type { ScheduleDefault } from '../shared/new-chat-default';
+import type { ComputerUseChoices } from '../shared/computer-use';
 import type { DelegationActivity, EngineLoginSetting, LocalProviderSetting } from '../shared/contracts';
 import type { ProjectFilter, ProjectGroup } from '../shared/requests/project-groups';
 import type { ConversationTag } from '../shared/conversation-color';
@@ -127,6 +128,8 @@ export interface AppSettings {
   codexUserMcp?: boolean;
   /** Allow AI to use app features as tools by default. Store only false. */
   appActionsEnabled?: boolean;
+  /** Computer use choice per engine. Store every choice made so that a new default does not change it (COMPUTER_USE_DEFAULTS). */
+  computerUse?: ComputerUseChoices;
   /** Up to 200 skills disabled in Lair conversations. Optional field requires no storage format bump. */
   skillsOff?: SkillOff[];
   /** Custom skills registered with Lair. destPath exists only in settings. */

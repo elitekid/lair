@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "new",
+        "ko": "Mac·Windows·Linux(X11)에서 AI가 앱을 직접 조작해 일을 끝낼 수 있습니다. 설정의 '컴퓨터 조작'에서 엔진마다 Lair 도구·엔진 기본·끔을 고르고, 화면 위 '멈추기'로 멈춥니다.",
+        "en": "On Mac, Windows and Linux (X11), the AI can operate apps for you. In Settings, pick Lair's tool, the engine's default or off for each engine. Stop it from the bar at the top of the screen."
+      },
+      {
         "kind": "fixed",
         "ko": "계정 자동 전환을 켜지 않았으면 '자동' 계정 예약도 같은 엔진의 다른 계정으로 넘어가지 않습니다. 이미 저장한 예약에도 적용됩니다.",
         "en": "With automatic account switching off, a schedule set to Automatic no longer moves to another account of the same engine. Saved schedules follow this too."

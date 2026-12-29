@@ -50,6 +50,7 @@ export const SETTING_IDS = [
   'recovery-order',
   'skills',
   'app-actions',
+  'computer-use',
 ] as const;
 export type SettingId = typeof SETTING_IDS[number];
 export type SettingScope = 'global' | 'project' | 'session';
@@ -125,6 +126,7 @@ export const SETTINGS: Readonly<Record<SettingId, SettingDef>> = {
   'skills': def('skills', 'global', 'open', 'none', 'mcp-skills'),
   // Only open the settings location because applying from a card requires a backend connection.
   'app-actions': def('app-actions', 'global', 'open', 'none', 'conversation', 'row-app-actions'),
+  'computer-use': def('computer-use', 'global', 'open', 'none', 'conversation', 'row-computer-use'),
 };
 
 export function isSettingId(value: unknown): value is SettingId {
