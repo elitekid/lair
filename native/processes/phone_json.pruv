@@ -1,0 +1,170 @@
+// Each tape record is six words. Step over whole subtrees, including values
+// we won't send. A key record is immediately followed by its value.
+fn phone_next(d: crate::json::JsonDocument, id: i64) -> i64
+  requires 0 <= id && id < len(d.tape)/6
+  ensures id < result && result <= len(d.tape)/6
+{
+  return d.tape[6*id+3];
+}
+
+fn phone_end(d: crate::json::JsonDocument, id: i64, kind: i64) -> i64
+  ensures result == 0 || (0 <= id && id < result && result <= len(d.tape)/6)
+{
+  if id < 0 || id >= len(d.tape)/6 || d.tape[6*id] != kind { return 0; }
+  return phone_next(d,id);
+}
+
+fn phone_is(d: crate::json::JsonDocument, id: i64, text: str) -> bool ! alloc {
+  return crate::access::string_is(d,id,text) == 1;
+}
+
+// Input is JSON.stringify output. Zero has just one spelling, and all
+// numbers on the tape are finite. Empty arrays and objects are truthy.
+fn phone_truth(d: crate::json::JsonDocument, id: i64) -> bool {
+  if id < 0 || id >= len(d.tape)/6 { return false; }
+  let k: i64 = d.tape[6*id];
+  let a: i64 = d.tape[6*id+1];
+  let b: i64 = d.tape[6*id+2];
+  if k == 3 { return b-a != 1 || d.source[a] != 48; }
+  if k == 4 { return b-a > 2; }
+  return k >= 2;
+}
+
+// Decodes one quoted string token in a single pass. Plain ASCII, the common
+// case, skips the general per-character step.
+fn phone_decode(a: [u8], start: i64, end: i64) -> [u16] ! alloc
+  requires 0 <= start && start <= end && end <= len(a) && end <= crate::json::MAX_INPUT
+{
+  let mut out: [u16] = alloc(0,0);
+  if end-start < 2 { return move out; }
+  arr_reserve(inout out,end-start-2);
+  let stop: i64 = end-1;
+  let mut p: i64 = start+1;
+  while p < stop
+    invariant start < p && p <= end && stop == end-1
+    decreases stop-p
+  {
+    let c: i64 = a[p];
+    if c < 128 && c != 92 {
+      arr_push(inout out,c);
+      p = p+1;
+    } else {
+      let s: crate::jstr::Step = crate::jstr::step(a,p,stop);
+      let v: i64 = s.value;
+      if v <= 65535 { arr_push(inout out,v); }
+      else { arr_push(inout out,55296+(v-65536)/1024,56320+(v-65536)%1024); }
+      p = s.next;
+    }
+  }
+  return move out;
+}
+
+fn phone_units(d: crate::json::JsonDocument, id: i64) -> [u16] ! alloc {
+  if rg_kind(d,id) == 4 {
+    let span: crate::access::Span = crate::access::raw_span(d,id);
+    if span.status == 0 { return phone_decode(d.source,span.start,span.end); }
+  }
+  let empty: [u16] = alloc(0,0);
+  return move empty;
+}
+
+fn phone_write(inout out: [u8], text: str) -> () ! alloc {
+  if len(out) <= 1099511627776-len(text) { arr_append(inout out,text,0,len(text)); }
+}
+
+// Copy keys as well as values verbatim, preserving all escapes and number text.
+fn phone_raw(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if id < 0 || id >= len(d.tape)/6 { return; }
+  let a: i64 = d.tape[6*id+1];
+  let b: i64 = d.tape[6*id+2];
+  if len(out) <= 1099511627776-(b-a) { arr_append(inout out,d.source,a,b-a); }
+}
+
+fn phone_sep(inout out: [u8]) -> () ! alloc {
+  if len(out) == 0 { return; }
+  let last: i64 = out[len(out)-1];
+  if last != 123 && last != 91 { arr_push(inout out,44); }
+}
+
+// Only static ASCII contract names go here. Dynamic keys use their source spans.
+fn phone_key(inout out: [u8], name: str) -> () ! alloc {
+  phone_sep(inout out);
+  arr_push(inout out,34);
+  phone_write(inout out,name);
+  arr_push(inout out,34,58);
+}
+
+fn phone_member(inout out: [u8], d: crate::json::JsonDocument, key: i64) -> () ! alloc {
+  phone_sep(inout out);
+  phone_raw(inout out,d,key);
+  arr_push(inout out,58);
+}
+
+// Assignment keeps null. put omits both null and an absent field.
+fn phone_value(inout out: [u8], d: crate::json::JsonDocument, name: str, id: i64, optional: bool) -> () ! alloc {
+  if id < 0 || (optional && rg_kind(d,id) == 0) { return; }
+  phone_key(inout out,name);
+  phone_raw(inout out,d,id);
+}
+
+fn phone_assign(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_value(inout out,d,name,rg_field(d,id,name),false);
+}
+
+fn phone_put(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_value(inout out,d,name,rg_field(d,id,name),true);
+}
+
+// access::fields resolves up to 13 names in a single pass. Emit them in
+// contract order, first the assigned fields and then the optional ones.
+fn phone_fields(inout out: [u8], d: crate::json::JsonDocument, id: i64, keys: [str; 13], assigned: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let ids: [i64; 13] = crate::access::fields(d,id,keys);
+  for i in 0..13 {
+    if len(keys[i]) == 0 { break; }
+    phone_value(inout out,d,keys[i],ids[i],i >= assigned);
+  }
+}
+
+fn phone_hex(v: i64) -> i64
+  requires 0 <= v && v < 16
+  ensures 48 <= result && result <= 102
+{
+  if v < 10 { return 48+v; }
+  return 87+v;
+}
+
+// JSON.stringify on transformed JS strings. Rejoin pairs after edits (e.g.
+// removing ** between two surrogates) and escape unpaired units in lowercase.
+fn phone_quote(inout out: [u8], s: [u16]) -> () ! alloc {
+  arr_push(inout out,34);
+  let mut i: i64 = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let c: i64 = s[i];
+    i = i+1;
+    if c == 34 || c == 92 { arr_push(inout out,92,c); }
+    else if c == 8 { arr_push(inout out,92,98); }
+    else if c == 9 { arr_push(inout out,92,116); }
+    else if c == 10 { arr_push(inout out,92,110); }
+    else if c == 12 { arr_push(inout out,92,102); }
+    else if c == 13 { arr_push(inout out,92,114); }
+    else if c >= 55296 && c <= 56319 && i < len(s) && s[i] >= 56320 && s[i] <= 57343 {
+      let v: i64 = 65536+(c-55296)*1024+(s[i]-56320);
+      arr_push(inout out,240+v/262144,128+(v/4096)%64,128+(v/64)%64,128+v%64);
+      i = i+1;
+    } else if c < 32 || (c >= 55296 && c <= 57343) {
+      arr_push(inout out,92,117,phone_hex(c/4096),phone_hex((c/256)%16),phone_hex((c/16)%16),phone_hex(c%16));
+    } else if c < 128 { arr_push(inout out,c); }
+    else if c < 2048 { arr_push(inout out,192+c/64,128+c%64); }
+    else { arr_push(inout out,224+c/4096,128+(c/64)%64,128+c%64); }
+  }
+  arr_push(inout out,34);
+}

@@ -16,11 +16,26 @@ export interface RegistryResult {
   dest: string;
 }
 
+declare const pushState: unique symbol;
+export type PushState = { readonly [pushState]: true };
+declare const phoneState: unique symbol;
+export type PhoneStateHandle = { readonly [phoneState]: true };
+
 export interface RemoteNative {
   registryLoad(folder: string, nowMs: number, until: string): Promise<RegistryResult>;
   registryWrite(folder: string, body: string, makeFolder: boolean): Promise<RegistryResult>;
   registryReplace(folder: string, stamp: string, at: string): Promise<RegistryResult>;
   registryFinish(folder: string): Promise<RegistryResult>;
+  readonly PushState: Function;
+  pushNew(dataDir: string, textsJson: string): PushState;
+  pushStep(state: PushState, inputJson: string): string;
+  phoneMeta(kind: 'attention.list' | 'engines.status' | 'settings.get', answerJson: string, structured: boolean, browser: boolean, contract: number, screenJson: string): string;
+  readonly PhoneState: Function;
+  phoneNew(epoch: string): PhoneStateHandle;
+  phoneStep(state: PhoneStateHandle, eventJson: string, payload: string): Uint8Array;
+  phoneGeneration(state: PhoneStateHandle, sessionJson: string): number;
+  /** UTF-8 body of the session.turns result; empty on failure. */
+  phoneTurnsAt(state: PhoneStateHandle, turnsJson: string, openJson: string, sessionJson: string, structured: boolean, browser: boolean): Uint8Array;
   /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
   parseAuthorizedKeyLines(text: string): number[];
   /** One [start, end) UTF-16 range per removed line, including its separator. */
@@ -34,4 +49,6 @@ export interface RemoteNative {
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
+  'PushState', 'pushNew', 'pushStep', 'phoneMeta',
+  'PhoneState', 'phoneNew', 'phoneStep', 'phoneGeneration', 'phoneTurnsAt',
 ];

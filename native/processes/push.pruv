@@ -1,0 +1,1988 @@
+// Only owned values survive a step. Remove a job before resuming it and give it
+// a fresh operation number whenever it yields again.
+const PS_PROGRESS: i64 = 15000;
+const PS_PHONE: i64 = 120000;
+const PS_PC: i64 = 7200000;
+
+pub struct PsPrefs {
+  json: String, content: String, scope: String, issues: bool, minor: bool,
+  away: i64, channels: bool, auto: bool, approvals: bool, questions: bool, progress: bool
+}
+pub struct PsEntry {
+  id: String, hash: String, token: String, has_token: bool, title: bool, security: bool,
+  prefs: PsPrefs, lang: String, updated: String, revision: i64
+}
+pub struct PsPart { id: String, hash: String, sessions: Vec<String> }
+pub struct PsBinding { id: String, hash: String, phone: bool }
+struct PsWorld {
+  now: i64, iso: String, uuid: String, enabled: bool, reset: bool, epoch: i64, host: String,
+  devices: Vec<PsBinding>, active: Vec<String>
+}
+pub struct PsNotice {
+  kind: String, target: String, legacy: String, session: String, turn: String, terminal: bool,
+  title: String, has_title: bool, event: String, auto: bool, outcome: String
+}
+pub struct PsItem {
+  serial: i64, at: i64, deadline: i64, pc: bool, hash: String, epoch: i64, stamp: String, notice: PsNotice
+}
+// Zero means disarmed. Positive values preserve each timer map's insertion order.
+pub struct PsBox { id: String, items: Vec<PsItem>, idle: i64, retry: i64 }
+pub struct PsRequest { id: String, why: String, call: i64 }
+pub struct PsClock { id: String, at: i64 }
+pub struct PsTrack { id: String, serial: i64, timer: bool, busy: bool, running: bool, failures: i64, sent: Vec<PsClock> }
+pub struct PsInfo { status: String, turn: String, started: String, updated: String, steps: String, ko: String, en: String }
+pub struct PsTicket { id: String, hash: String, token: String, revision: i64, ticket: String }
+pub struct PsPresence { asked: bool, known: bool, front: bool, locked: bool, idle: f64 }
+const PS_DROP: i64 = 0;
+const PS_SEND: i64 = 1;
+const PS_MOBILE: i64 = 2;
+const PS_DESK: i64 = 3;
+const PS_ASK: i64 = 4;
+pub struct PsVerdict { id: String, hash: String, action: i64, away: i64 }
+pub struct PsCounts { sent: i64, kept: i64, expired: i64, binding: i64, handled: i64, filtered: i64, unknown: i64, reconnected: i64 }
+
+// Route identifies the caller of the shared send path. Phase identifies the pending effect.
+const PS_NOTIFY: i64 = 1;
+const PS_RECHECK: i64 = 2;
+const PS_TEST: i64 = 3;
+const PS_PROBE: i64 = 4;
+const PS_RECEIPT: i64 = 5;
+const PS_PRESENCE: i64 = 1;
+const PS_CAPTURE: i64 = 2;
+const PS_PENDING: i64 = 3;
+const PS_TEXT: i64 = 4;
+const PS_POST: i64 = 5;
+const PS_OPEN: i64 = 6;
+const PS_WAIT: i64 = 7;
+pub struct PsJob {
+  route: i64, phase: i64, op: i64, call: i64, epoch: i64, device: String, why: String,
+  pc: PsPresence, bindings: Vec<PsBinding>, verdicts: Vec<PsVerdict>, cursor: i64, away: i64,
+  list: Vec<PsItem>, item: PsItem, count: PsCounts, restored: bool, expected: i64,
+  targets: Vec<String>, send_epoch: i64, messages: Vec<PsTicket>, track: i64, info: PsInfo
+}
+struct PsOut { ops: String, done: String }
+pub struct PushState {
+  folder: String, texts: String, serial: i64,
+  loaded: bool, error: String, entries: Vec<PsEntry>,
+  parts_loaded: bool, parts_error: String, parts: Vec<PsPart>,
+  boxes: Vec<PsBox>, requests: Vec<PsRequest>, jobs: Vec<PsJob>,
+  tracks: Vec<PsTrack>, last: Vec<PsClock>
+}
+
+pub fn push_new(data_dir: str, texts_json: str) -> PushState ! fs, alloc {
+  return PushState {
+    folder: rg_join(data_dir,"remote"), texts: rg_copy(texts_json), serial: 0,
+    loaded: false, error: string_new(), entries: vec_new::<PsEntry>(),
+    parts_loaded: false, parts_error: string_new(), parts: vec_new::<PsPart>(),
+    boxes: vec_new::<PsBox>(), requests: vec_new::<PsRequest>(), jobs: vec_new::<PsJob>(),
+    tracks: vec_new::<PsTrack>(), last: vec_new::<PsClock>()
+  };
+}
+
+fn ps_inc(n: i64) -> i64 {
+  if n >= 9007199254740991 { return 1; }
+  return n+1;
+}
+fn ps_serial(inout s: PushState) -> i64 {
+  s.serial = ps_inc(s.serial);
+  return s.serial;
+}
+fn ps_after(now: i64, delay: i64) -> i64 {
+  if now < 0 || now > 9007199254740991 || delay < 0 || delay > PS_PC { return now; }
+  return now+delay;
+}
+fn ps_num(n: i64) -> String ! alloc { return string_push_int(string_new(),n); }
+fn ps_eq(a: str, b: str) -> bool { return string_eq(a,b); }
+fn ps_in(value: str, options: str) -> bool {
+  for word in options.split(' ') { if string_eq(value,word) { return true; } }
+  return false;
+}
+fn ps_contains(ids: Vec<String>, id: str) -> bool {
+  for i in 0..len(ids) { if ps_eq(vec_get::<String>(ids,i),id) { return true; } }
+  return false;
+}
+fn ps_field(d: crate::json::JsonDocument, id: i64, key: str) -> String ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  return rg_string(d,rg_field(d,id,key));
+}
+fn ps_true(d: crate::json::JsonDocument, id: i64, key: str) -> bool
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  return rg_kind(d,rg_field(d,id,key)) == 2;
+}
+fn ps_int(d: crate::json::JsonDocument, id: i64, key: str) -> i64
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let n: crate::access::Number = crate::access::number(d,rg_field(d,id,key));
+  return n.integer;
+}
+fn ps_length(d: crate::json::JsonDocument, id: i64) -> i64 ensures 0 <= result && result <= ES_MAX {
+  let n: i64 = crate::access::array_length(d,id);
+  if n < 0 || n > ES_MAX { return 0; }
+  return n;
+}
+// Walk long participation lists once. array_at would restart at the first
+// session for each index. Tape slot 4 identifies the immediate parent.
+fn ps_strings(d: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let mut ids: Vec<String> = vec_new::<String>();
+  if id < 0 || id >= len(d.tape)/6 || rg_kind(d,id) != 5 { return move ids; }
+  let end: i64 = d.tape[6*id+3];
+  if end <= id || end > len(d.tape)/6 { return move ids; }
+  for i in id+1..end {
+    if d.tape[6*i+4] == id && rg_kind(d,i) == 4 && len(ids) < ES_MAX {
+      ids = vec_push::<String>(move ids,rg_string(d,i));
+    }
+  }
+  return move ids;
+}
+// Object keys have a different tape tag from string values.
+fn ps_key(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 || id >= len(d.tape)/6 { return string_new(); }
+  let a: i64 = d.tape[6*id+1];
+  let b: i64 = d.tape[6*id+2];
+  if a < 0 || b < a || b > len(d.source) || b > crate::json::MAX_INPUT { return string_new(); }
+  match crate::jstr::string_text_owned(d.source,a,b) {
+    crate::jstr::Text::Decoded(v) => { return string_from(v); }
+    crate::jstr::Text::InternalInvariant(code) => { return string_new(); }
+  }
+}
+
+fn ps_put(inout out: String, value: str) -> () ! alloc { out = rg_add(move out,value); }
+fn ps_quote(inout out: String, value: str) -> () ! alloc { out = rg_quote(move out,value); }
+fn ps_sep(inout out: String) -> () ! alloc { if len(out) > 0 { ps_put(inout out,","); } }
+fn ps_raw(inout out: String, name: str, value: str) -> () ! alloc {
+  ps_sep(inout out);
+  ps_quote(inout out,name);
+  ps_put(inout out,":");
+  ps_put(inout out,value);
+}
+fn ps_raw_owned(inout out: String, name: str, take value: String) -> () ! alloc {
+  ps_raw(inout out,name,value);
+}
+fn ps_append(inout out: String, take value: String) -> () ! alloc { ps_put(inout out,value); }
+fn ps_number(inout out: String, value: i64) -> () ! alloc {
+  if len(out) <= ES_MAX-20 { out = string_push_int(move out,value); }
+}
+fn ps_prop(inout out: String, name: str, value: str) -> () ! alloc {
+  let quoted: String = rg_quote(string_new(),value);
+  ps_raw(inout out,name,quoted);
+}
+fn ps_obj(fields: str) -> String ! alloc { return so_wrap("{",fields,"}"); }
+fn ps_op(inout o: PsOut, body: str) -> () ! alloc {
+  ps_sep(inout o.ops);
+  ps_put(inout o.ops,"[");
+  ps_put(inout o.ops,body);
+  ps_put(inout o.ops,"]");
+}
+fn ps_log(inout o: PsOut, line: str) -> () ! alloc { let op: String = rg_quote(string_from("\"log\","),line); ps_op(inout o,op); }
+fn ps_done(inout o: PsOut, call: i64, ok: bool, value: str) -> () ! alloc {
+  if call <= 0 { return; }
+  ps_sep(inout o.done);
+  ps_put(inout o.done,"[");
+  ps_number(inout o.done,call);
+  ps_put(inout o.done,if ok { ",true," } else { ",false," });
+  if ok { ps_put(inout o.done,value); } else { ps_quote(inout o.done,value); }
+  ps_put(inout o.done,"]");
+}
+fn ps_void(inout o: PsOut, call: i64) -> () ! alloc { ps_done(inout o,call,true,"null"); }
+fn ps_timer(inout o: PsOut, key: str, delay: f64) -> () ! alloc {
+  let mut op: String = rg_quote(string_from("\"timer\","),key);
+  ps_put(inout op,",");
+  ps_append(inout op,string_push_f64(string_new(),delay));
+  ps_op(inout o,op);
+}
+fn ps_clear(inout o: PsOut, key: str) -> () ! alloc { let op: String = rg_quote(string_from("\"clear\","),key); ps_op(inout o,op); }
+
+fn ps_world(d: crate::json::JsonDocument) -> PsWorld ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let w: i64 = rg_field(d,0,"world");
+  let rows: i64 = rg_field(d,w,"devices");
+  let mut devices: Vec<PsBinding> = vec_new::<PsBinding>();
+  let n: i64 = ps_length(d,rows);
+  for i in 0..n {
+    let row: i64 = crate::access::array_at(d,rows,i);
+    if rg_kind(d,crate::access::array_at(d,row,2)) != 1 { continue; }
+    let b: PsBinding = PsBinding { id: rg_string(d,crate::access::array_at(d,row,0)),
+      hash: rg_string(d,crate::access::array_at(d,row,1)), phone: rg_kind(d,crate::access::array_at(d,row,3)) == 2 };
+    if len(devices) < ES_MAX { devices = vec_push::<PsBinding>(move devices,move b); }
+  }
+  return PsWorld { now: ps_int(d,0,"now"), iso: ps_field(d,0,"iso"), uuid: ps_field(d,0,"uuid"),
+    enabled: ps_true(d,w,"enabled"), reset: ps_true(d,w,"reset"), epoch: ps_int(d,w,"epoch"), host: ps_field(d,w,"hostId"),
+    devices: move devices, active: ps_strings(d,rg_field(d,w,"active")) };
+}
+fn ps_bound(devices: Vec<PsBinding>, id: str, hash: str) -> bool {
+  for i in 0..len(devices) {
+    let b: ref PsBinding = vec_get::<PsBinding>(devices,i);
+    if ps_eq(b.id,id) { return ps_eq(b.hash,hash); }
+  }
+  return false;
+}
+fn ps_valid(w: PsWorld, epoch: i64, bindings: Vec<PsBinding>) -> bool {
+  if !w.enabled || w.reset || w.epoch != epoch { return false; }
+  for i in 0..len(bindings) {
+    let b: ref PsBinding = vec_get::<PsBinding>(bindings,i);
+    if !ps_bound(w.devices,b.id,b.hash) { return false; }
+  }
+  return true;
+}
+fn ps_entry(rows: Vec<PsEntry>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsEntry>(rows,i).id,id) { return i; } }
+  return -1;
+}
+fn ps_part(rows: Vec<PsPart>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsPart>(rows,i).id,id) { return i; } }
+  return -1;
+}
+fn ps_track(rows: Vec<PsTrack>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsTrack>(rows,i).id,id) { return i; } }
+  return -1;
+}
+fn ps_clock(rows: Vec<PsClock>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsClock>(rows,i).id,id) { return i; } }
+  return -1;
+}
+fn ps_box(rows: Vec<PsBox>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsBox>(rows,i).id,id) { return i; } }
+  return -1;
+}
+fn ps_binding(rows: Vec<PsBinding>, id: str) -> i64 {
+  for i in 0..len(rows) { if ps_eq(vec_get::<PsBinding>(rows,i).id,id) { return i; } }
+  return -1;
+}
+
+// Canonical preference JSON is also the revision comparison key. Empty means legacy.
+fn ps_legacy() -> PsPrefs ! alloc {
+  return PsPrefs { json: string_new(), content: string_new(), scope: string_new(), issues: false, minor: false,
+    away: 0, channels: false, auto: false, approvals: true, questions: true, progress: false };
+}
+fn ps_prefs(text: str, d: crate::json::JsonDocument, id: i64) -> PsPrefs ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if rg_kind(d,id) != 6 { return ps_legacy(); }
+  let content: String = ps_field(d,id,"content");
+  let scope: String = ps_field(d,id,"result");
+  if !ps_in(content,"kind title preview") || !ps_in(scope,"all participated off") { return ps_legacy(); }
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"content",content);
+  ps_prop(inout fields,"result",scope);
+  let required: str = "issues minor skipAtPc";
+  for key in required.split(' ') {
+    let k: i64 = rg_kind(d,rg_field(d,id,key));
+    if k != 1 && k != 2 { return ps_legacy(); }
+    ps_raw(inout fields,key,if k == 2 { "true" } else { "false" });
+  }
+  let minutes: f64 = rg_number(text,d,rg_field(d,id,"awayMinutes"));
+  if minutes != 1.0 && minutes != 3.0 && minutes != 5.0 && minutes != 10.0 { return ps_legacy(); }
+  let away: i64 = f64_sat::<i64>(minutes);
+  ps_raw_owned(inout fields,"awayMinutes",ps_num(away));
+  let channels: i64 = rg_field(d,id,"channels");
+  if channels >= 0 {
+    if rg_number(text,d,channels) != 1.0 { return ps_legacy(); }
+    ps_raw(inout fields,"channels","1");
+  }
+  let optional: str = "autoTurns approvals questions progress";
+  for key in optional.split(' ') {
+    let child: i64 = rg_field(d,id,key);
+    if child < 0 { continue; }
+    let k: i64 = rg_kind(d,child);
+    if k != 1 && k != 2 { return ps_legacy(); }
+    ps_raw(inout fields,key,if k == 2 { "true" } else { "false" });
+  }
+  return PsPrefs { json: ps_obj(fields), content: move content, scope: move scope,
+    issues: ps_true(d,id,"issues"), minor: ps_true(d,id,"minor"), away: if ps_true(d,id,"skipAtPc") { away } else { 0 },
+    channels: channels >= 0, auto: ps_true(d,id,"autoTurns"), approvals: rg_kind(d,rg_field(d,id,"approvals")) != 1,
+    questions: rg_kind(d,rg_field(d,id,"questions")) != 1, progress: ps_true(d,id,"progress") };
+}
+// Stored flags are read with JavaScript truthiness.
+fn ps_truthy(text: str, d: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let kind: i64 = rg_kind(d,id);
+  if kind == 3 { return rg_number(text,d,id) != 0.0; }
+  if kind == 4 { return rg_width(d,id) > 0; }
+  return kind == 2 || kind == 5 || kind == 6;
+}
+fn ps_decode_entry(text: str, d: crate::json::JsonDocument, id: i64, device: str, iso: str, setting: bool) -> PsEntry ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let token: i64 = rg_field(d,id,"token");
+  let width: i64 = rg_width(d,token);
+  let present: bool = width >= 0 && (!setting || (width > 0 && width <= 400));
+  let language: i64 = rg_field(d,id,"language");
+  let updated: i64 = rg_field(d,id,"updatedAt");
+  return PsEntry { id: rg_copy(device), hash: ps_field(d,id,"keyHash"),
+    token: if present { rg_string(d,token) } else { string_new() }, has_token: present,
+    title: ps_true(d,id,"includeTitle"), security: ps_truthy(text,d,rg_field(d,id,"security")),
+    prefs: ps_prefs(text,d,rg_field(d,id,"prefs")),
+    lang: if rg_one_of(d,language,"ko en") { rg_string(d,language) } else { string_new() },
+    updated: if !setting && rg_kind(d,updated) == 4 { rg_string(d,updated) } else { rg_copy(iso) },
+    revision: if setting { 1 } else { ps_int(d,id,"revision") } };
+}
+fn ps_entry_json(e: PsEntry) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"deviceId",e.id);
+  ps_prop(inout fields,"keyHash",e.hash);
+  if e.has_token { ps_prop(inout fields,"token",e.token); } else { ps_raw(inout fields,"token","null"); }
+  ps_raw(inout fields,"includeTitle",if e.title { "true" } else { "false" });
+  if e.security { ps_raw(inout fields,"security","true"); }
+  if len(e.prefs.json) > 0 { ps_raw(inout fields,"prefs",e.prefs.json); }
+  if len(e.lang) > 0 { ps_prop(inout fields,"language",e.lang); }
+  ps_prop(inout fields,"updatedAt",e.updated);
+  ps_raw_owned(inout fields,"revision",ps_num(e.revision));
+  return ps_obj(fields);
+}
+fn ps_file_json(s: PushState, parts: bool) -> String ! alloc {
+  let mut out: String = string_new();
+  if parts {
+    for i in 0..len(s.parts) {
+      let row: ref PsPart = vec_get::<PsPart>(s.parts,i);
+      let mut sessions: String = string_new();
+      for j in 0..len(row.sessions) {
+        ps_sep(inout sessions);
+        ps_quote(inout sessions,vec_get::<String>(row.sessions,j));
+      }
+      let mut fields: String = string_new();
+      ps_prop(inout fields,"keyHash",row.hash);
+      ps_raw_owned(inout fields,"sessions",so_wrap("[",sessions,"]"));
+      ps_raw_owned(inout out,row.id,ps_obj(fields));
+    }
+  } else {
+    for i in 0..len(s.entries) {
+      let row: ref PsEntry = vec_get::<PsEntry>(s.entries,i);
+      ps_raw_owned(inout out,row.id,ps_entry_json(row));
+    }
+  }
+  return ps_obj(out);
+}
+fn ps_decode_file(inout s: PushState, text: str, d: crate::json::JsonDocument, parts: bool, iso: str) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let stop: i64 = crate::access::members_end(d,0);
+  if stop < 1 { return; }
+  let mut j: i64 = 1;
+  while j < stop
+    invariant 1 <= j && j <= stop && stop <= len(d.tape)/6
+    invariant stop == d.tape[3] && d.tape[0] == 6
+    invariant crate::access::member_at(d,0,j,stop)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(d,0,j,stop);
+    let key: String = ps_key(d,j);
+    if parts {
+      let hash: i64 = rg_field(d,j+1,"keyHash");
+      let sessions: i64 = rg_field(d,j+1,"sessions");
+      if rg_kind(d,hash) == 4 && rg_kind(d,sessions) == 5 && len(s.parts) < ES_MAX {
+        let row: PsPart = PsPart { id: move key, hash: rg_string(d,hash), sessions: ps_strings(d,sessions) };
+        s.parts = vec_push::<PsPart>(move s.parts,move row);
+      }
+    } else if len(s.entries) < ES_MAX {
+      let row: PsEntry = ps_decode_entry(text,d,j+1,key,iso,false);
+      s.entries = vec_push::<PsEntry>(move s.entries,move row);
+    }
+    j = next;
+  }
+}
+fn ps_path(s: PushState, parts: bool) -> String ! alloc {
+  return rg_join(s.folder,if parts { "push-participation.json" } else { "push.json" });
+}
+fn ps_errno(os: i64) -> String ! alloc {
+  if os == 1 { return rg_copy("EPERM"); }
+  if os == 2 { return rg_copy("ENOENT"); }
+  if os == 13 { return rg_copy("EACCES"); }
+  if os == 17 { return rg_copy("EEXIST"); }
+  if os == 20 { return rg_copy("ENOTDIR"); }
+  if os == 21 { return rg_copy("EISDIR"); }
+  if os == 24 { return rg_copy("EMFILE"); }
+  if os == 28 { return rg_copy("ENOSPC"); }
+  if os == 30 { return rg_copy("EROFS"); }
+  return rg_copy("EIO");
+}
+fn ps_reason(name: str) -> String ! alloc {
+  if ps_eq(name,"EPERM") { return rg_copy("operation not permitted"); }
+  if ps_eq(name,"ENOENT") { return rg_copy("no such file or directory"); }
+  if ps_eq(name,"EACCES") { return rg_copy("permission denied"); }
+  if ps_eq(name,"EEXIST") { return rg_copy("file already exists"); }
+  if ps_eq(name,"ENOTDIR") { return rg_copy("not a directory"); }
+  if ps_eq(name,"EISDIR") { return rg_copy("illegal operation on a directory"); }
+  if ps_eq(name,"EMFILE") { return rg_copy("too many open files"); }
+  if ps_eq(name,"ENOSPC") { return rg_copy("no space left on device"); }
+  if ps_eq(name,"EROFS") { return rg_copy("read-only file system"); }
+  return rg_copy("i/o error");
+}
+fn ps_file_error(fail: EsFail) -> String ! alloc {
+  let mut code: String = rg_copy(fail.name);
+  if len(code) == 0 { code = ps_errno(fail.os); }
+  let reason: String = ps_reason(code);
+  let mut out: String = so_wrap(code,": ",reason);
+  if fail.call == ES_READ || ps_eq(code,"EISDIR") { return rg_add(move out,", read"); }
+  if fail.call == ES_WRITE { return rg_add(move out,", write"); }
+  if fail.call == ES_MKDIR { ps_put(inout out,", mkdir '"); }
+  else if fail.call == ES_RENAME { ps_put(inout out,", rename '"); }
+  else { ps_put(inout out,", open '"); }
+  ps_put(inout out,fail.path);
+  if len(fail.dest) > 0 { ps_put(inout out,"' -> '"); ps_put(inout out,fail.dest); }
+  return rg_add(move out,"'");
+}
+fn ps_load(inout s: PushState, inout o: PsOut, iso: str, parts: bool) -> () ! fs, alloc {
+  if (parts && s.parts_loaded) || (!parts && s.loaded) { return; }
+  let path: String = ps_path(s,parts);
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 && !ps_eq(fail.name,"ENOENT") && (is_windows() || fail.os != 2) {
+    if parts { s.parts_error = ps_file_error(fail); } else { s.error = ps_file_error(fail); }
+    return;
+  }
+  if parts {
+    s.parts_loaded = true;
+    s.parts_error = string_new();
+    s.parts = vec_new::<PsPart>();
+  } else {
+    s.loaded = true;
+    s.error = string_new();
+    s.entries = vec_new::<PsEntry>();
+  }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Parsed(d) => { ps_decode_file(inout s,text,d,parts,iso); }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  if !parts { ps_sync(inout s,inout o); }
+}
+// Temporary file then rename, without flushing: a lost write is repeated by the
+// next handshake, and a flush would stall the gateway for milliseconds.
+fn ps_replace(path: str, data: str) -> EsFail ! fs, alloc {
+  let token: String = rg_token();
+  let dotted: String = so_wrap(".",token,".tmp");
+  let temp: String = so_cat(path,dotted);
+  let mut err: i64 = 0;
+  let Some(opened) = create_new_mode(temp,384,inout err) else { return es_failed(ES_OPEN,err,temp); };
+  let mut f: WriteFile = move opened;
+  let mut out: EsFail = es_ok();
+  write_all(inout f,str_bytes(data),inout err);
+  if err != 0 { out = es_failed(ES_WRITE,err,temp); }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if out.code == 0 && closed != 0 { out = es_failed(ES_WRITE,closed,temp); }
+  if out.code == 0 { out = rg_move(temp,path); }
+  if out.code != 0 {
+    let mut ignored: i64 = 0;
+    unlink(temp,inout ignored);
+  }
+  return move out;
+}
+fn ps_write(s: PushState, parts: bool) -> String ! fs, alloc {
+  if parts && len(s.parts_error) > 0 { return rg_copy(s.parts_error); }
+  if !parts && len(s.error) > 0 { return rg_copy(s.error); }
+  let mut err: i64 = 0;
+  mkdir_mode(s.folder,true,448,inout err);
+  if err != 0 { let failed: EsFail = es_failed(ES_MKDIR,err,s.folder); return ps_file_error(failed); }
+  let path: String = ps_path(s,parts);
+  let data: String = ps_file_json(s,parts);
+  let fail: EsFail = ps_replace(path,data);
+  if fail.code != 0 { return ps_file_error(fail); }
+  return string_new();
+}
+fn ps_log_error(inout o: PsOut, prefix: str, message: str) -> () ! alloc {
+  let line: String = so_cat(prefix,message);
+  ps_log(inout o,line);
+}
+fn ps_save(s: PushState, inout o: PsOut, parts: bool) -> () ! fs, alloc {
+  let err: String = ps_write(s,parts);
+  if len(err) == 0 { return; }
+  if parts { ps_log_error(inout o,"참여한 대화를 저장하지 못했어 · ",err); }
+  else { ps_log_error(inout o,"알림 주소를 저장하지 못했어 · ",err); }
+}
+
+// JS trim and \s use es_space (including BOM). Only title and ID cuts count
+// UTF-16 code units. Preview clipping counts full Unicode code points.
+fn ps_cut(text: str, limit: i64, wide: bool) -> String ! alloc {
+  let mut used: i64 = 0;
+  for (i,c) in text.char_indices() invariant 0 <= used && used <= ES_MAX+2 {
+    if used > ES_MAX { break; }
+    used = used + (if wide && i64(c) > 65535 { 2 } else { 1 });
+    if used > limit { return rg_copy(es_span(text,0,i64(i))); }
+  }
+  return rg_copy(text);
+}
+// slice(0,8) can end on a high surrogate. Keep it as an escape in the
+// serialized string. Buffer.byteLength counts it as a three-byte replacement.
+fn ps_split_unit(id: str) -> i64 {
+  let mut width: i64 = 0;
+  for c in id.chars() invariant 0 <= width && width <= 9 {
+    if width >= 8 { break; }
+    let code: i64 = i64(c);
+    if width == 7 && code > 65535 { return 55296+(code-65536)/1024; }
+    width = width+in_width(code);
+  }
+  return 0;
+}
+fn ps_id_json(prefix: str, id: str, tail: str) -> String ! alloc {
+  let tag: String = ps_cut(id,8,true);
+  let start: String = so_cat(prefix,tag);
+  let high: i64 = ps_split_unit(id);
+  if high < 55296 || high > 56319 {
+    let full: String = so_cat(start,tail);
+    return rg_quote(string_new(),full);
+  }
+  let left: String = rg_quote(string_new(),start);
+  let right: String = rg_quote(string_new(),tail);
+  let mut encoded: String = rg_copy(es_span(left,0,len(left)-1));
+  ps_put(inout encoded,"\\ud");
+  encoded = in_put(move encoded,ps_hex((high/256)%16));
+  encoded = in_put(move encoded,ps_hex((high/16)%16));
+  encoded = in_put(move encoded,ps_hex(high%16));
+  return rg_add(move encoded,es_span(right,1,len(right)));
+}
+fn ps_device_log(inout o: PsOut, prefix: str, id: str, tail: str) -> () ! alloc {
+  let json: String = ps_id_json(prefix,id,tail);
+  let op: String = so_cat("\"log\",",json);
+  ps_op(inout o,op);
+}
+fn ps_clip(text: str) -> String ! alloc { return ps_cut(so_trimmed(text),80,false); }
+// Check the original units before the JSON decoder replaces a lone surrogate
+// with U+FFFD. A high half at the cut is removed even when it had no low half.
+fn ps_title(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let units: [u16] = rg_units(d,id);
+  let mut end: i64 = len(units);
+  if end > 80 { end = 80; }
+  if end > 0 && end <= len(units) {
+    let last: i64 = i64(units[end-1]);
+    if last >= 55296 && last <= 56319 { end = end-1; }
+  }
+  let text: String = rg_string(d,id);
+  return ps_cut(text,end,true);
+}
+fn ps_links(text: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  let mut bracket: i64 = -1;
+  let mut close_at: i64 = -1;
+  for i in 0..len(text)
+    invariant 0 <= start && start <= i
+    invariant -1 <= bracket && bracket < i && -1 <= close_at && close_at < i
+  {
+    let c: i64 = i64(text[i]);
+    if close_at >= 0 {
+      if c == 41 {
+        let mut from: i64 = bracket;
+        if from > start && es_octet(text,from-1) == 33 { from = from-1; }
+        ps_put(inout out,es_span(text,start,from));
+        ps_put(inout out,es_span(text,bracket+1,close_at));
+        start = i+1;
+        bracket = -1;
+        close_at = -1;
+      }
+    } else if c == 91 && bracket < 0 { bracket = i; }
+    else if c == 93 && bracket >= 0 {
+      if es_octet(text,i+1) == 40 { close_at = i; } else { bracket = -1; }
+    }
+  }
+  return rg_add(move out,es_span(text,start,len(text)));
+}
+fn ps_markers(text: str) -> i64 {
+  let mut p: i64 = so_skip_spaces(text,0);
+  for i in 0..len(text) {
+    if p < 0 || p >= len(text) { break; }
+    let c: i64 = es_octet(text,p);
+    let mut end: i64 = p+1;
+    if c == 35 || c == 62 {
+      for j in p+1..len(text) {
+        if es_octet(text,j) != c || (c == 35 && j-p >= 6) { break; }
+        end = j+1;
+      }
+    } else if es_digit(c) {
+      let digits: i64 = so_digits_end(text,p);
+      if digits < 0 || digits >= len(text) { break; }
+      let mark: i64 = es_octet(text,digits);
+      if mark != 46 && mark != 41 { break; }
+      end = digits+1;
+    } else if c != 45 && c != 42 && c != 43 { break; }
+    if c != 62 && es_space(text,end) == 0 { break; }
+    p = so_skip_spaces(text,end);
+  }
+  return p;
+}
+fn ps_markdown(text: str) -> String ! alloc {
+  let plain: String = ps_links(text);
+  let start: i64 = ps_markers(plain);
+  let mut out: String = string_new();
+  let mut space: bool = false;
+  let mut found: bool = false;
+  for (offset,c) in plain.char_indices() {
+    let i: i64 = i64(offset);
+    if i < start { continue; }
+    let n: i64 = i64(c);
+    if n == 96 || n == 42 || n == 126 || n == 124 { continue; }
+    if n == 95 && (es_octet(plain,i-1) == 95 || es_octet(plain,i+1) == 95) { continue; }
+    if es_space(plain,i) > 0 { space = len(out) > 0; continue; }
+    if space { ps_put(inout out," "); space = false; }
+    out = in_put(move out,n);
+    if c.is_letter() || c.is_numeric() { found = true; }
+  }
+  if !found { return string_new(); }
+  return ps_clip(out);
+}
+fn ps_line(text: str, reply: bool) -> String ! alloc {
+  let mut fence: bool = false;
+  for raw in text.split('\n') {
+    let start: i64 = so_skip_spaces(raw,0);
+    if !reply {
+      let line: String = ps_clip(raw);
+      if len(line) > 0 { return move line; }
+    } else if es_matches(raw,start,"~~~",false) || es_matches(raw,start,"```",false) {
+      fence = !fence;
+    } else if !fence {
+      let line: String = ps_markdown(raw);
+      if len(line) > 0 { return move line; }
+    }
+  }
+  return string_new();
+}
+fn ps_hex(n: i64) -> i64 {
+  if n < 0 || n > 15 { return 48; }
+  return if n < 10 { 48+n } else { 87+n };
+}
+fn ps_done_key(host: str, session: str) -> String ! alloc {
+  let tag: String = ps_cut(host,8,true);
+  let extra: i64 = if ps_split_unit(host) > 0 { 3 } else { 0 };
+  if len(tag)+extra+len(session)+11 <= 64 {
+    let tail: String = so_wrap(":",session,":done");
+    return ps_id_json("lair:",host,tail);
+  }
+  let bytes: [u8; 32] = crate::digest::sha256_digest(str_bytes(session));
+  let mut hex: String = string_new();
+  for i in 0..8 {
+    let b: i64 = i64(bytes[i]);
+    hex = in_put(move hex,ps_hex(b/16));
+    hex = in_put(move hex,ps_hex(b%16));
+  }
+  let tail: String = so_wrap(":",hex,":done");
+  return ps_id_json("lair:",host,tail);
+}
+fn ps_done_kind(kind: str) -> bool { return ps_in(kind,"result ended"); }
+fn ps_participated(parts: Vec<PsPart>, entry: PsEntry, session: str) -> bool {
+  let at: i64 = ps_part(parts,entry.id);
+  if at < 0 || at >= len(parts) { return false; }
+  let row: ref PsPart = vec_get::<PsPart>(parts,at);
+  return ps_eq(row.hash,entry.hash) && ps_contains(row.sessions,session);
+}
+fn ps_passes(parts: Vec<PsPart>, e: PsEntry, n: PsNotice) -> bool {
+  if n.auto && !e.prefs.auto { return false; }
+  if len(e.prefs.json) == 0 { return true; }
+  if ps_eq(n.kind,"approval") { return e.prefs.approvals; }
+  if ps_eq(n.kind,"question") { return e.prefs.questions; }
+  if ps_in(n.kind,"checks failed unknown budget") { return e.prefs.issues; }
+  if ps_in(n.kind,"held ended") { return e.prefs.minor; }
+  if ps_eq(n.kind,"result") {
+    return ps_eq(e.prefs.scope,"all") || (ps_eq(e.prefs.scope,"participated") && ps_participated(parts,e,n.session));
+  }
+  return true;
+}
+// Phones without a language predate wire translations. Their Korean strings
+// intentionally differ in wording and punctuation from the ko dictionary.
+fn ps_fixed(texts: str, lang: str, key: str, fallback: str) -> String ! alloc {
+  if len(lang) > 0 {
+    let parsed: crate::json::JsonParse = es_json(texts);
+    match parsed {
+      crate::json::JsonParse::Parsed(d) => {
+        let name: String = so_cat("wireRemote.push.",key);
+        let value: String = ps_field(d,rg_field(d,0,lang),name);
+        if len(value) > 0 { return move value; }
+      }
+      crate::json::JsonParse::Failed(err) => {}
+    }
+  }
+  return rg_copy(fallback);
+}
+fn ps_label(texts: str, e: PsEntry, k: str) -> String ! alloc {
+  if ps_eq(k,"approval") { return ps_fixed(texts,e.lang,k,"승인이 필요합니다"); }
+  if ps_eq(k,"question") { return ps_fixed(texts,e.lang,k,"질문에 답해 주세요"); }
+  if ps_eq(k,"failed") { return ps_fixed(texts,e.lang,k,"요청이 실패했습니다"); }
+  if ps_eq(k,"unknown") { return ps_fixed(texts,e.lang,k,"결과를 확인해 주세요"); }
+  if ps_eq(k,"result") { return ps_fixed(texts,e.lang,k,"답변이 끝났습니다"); }
+  if ps_eq(k,"held") { return ps_fixed(texts,e.lang,k,"대기 요청이 멈췄습니다"); }
+  if ps_eq(k,"delegation") { return ps_fixed(texts,e.lang,"delegationApproval","위임이 명령 승인을 기다립니다"); }
+  if ps_eq(k,"ended") { return ps_fixed(texts,e.lang,k,"터미널이 종료되었습니다"); }
+  if ps_eq(k,"budget") { return ps_fixed(texts,e.lang,k,"예산 한도에 도달했습니다"); }
+  if ps_eq(k,"checks") && len(e.prefs.json) > 0 { return ps_fixed(texts,e.lang,"checksFail","검사가 실패했습니다"); }
+  return ps_fixed(texts,e.lang,"other","확인할 일이 있습니다");
+}
+fn ps_preview(d: crate::json::JsonDocument, value: i64, kind: str, lang: str) -> String ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if value < 0 { return string_new(); }
+  if ps_eq(kind,"result") { let raw: String = ps_field(d,value,"reply"); return ps_line(raw,true); }
+  if !ps_eq(kind,"failed") { return string_new(); }
+  if ps_eq(lang,"en") { let raw: String = ps_field(d,value,"errorEn"); return ps_line(raw,false); }
+  if ps_eq(lang,"ko") { let raw: String = ps_field(d,value,"errorKo"); return ps_line(raw,false); }
+  let raw: String = ps_field(d,value,"error"); return ps_line(raw,false);
+}
+fn ps_message(texts: str, host: str, e: PsEntry, n: PsNotice, line: str) -> String ! alloc {
+  let legacy: bool = len(e.prefs.json) == 0;
+  let done: bool = ps_done_kind(n.kind);
+  let mut data: String = string_from("\"v\":1");
+  ps_prop(inout data,"pc",host);
+  if !legacy && len(n.event) > 0 { ps_prop(inout data,"eventId",n.event); }
+  ps_prop(inout data,"kind",n.kind);
+  if !legacy && ps_eq(n.kind,"checks") && len(n.outcome) > 0 { ps_prop(inout data,"outcome",n.outcome); }
+  if legacy { ps_raw(inout data,"target",n.legacy); } else { ps_raw(inout data,"target",n.target); }
+
+  let mut title: String = ps_cut(n.title,80,true);
+  if !legacy { title = ps_clip(title); }
+  if (legacy && (!e.title || !n.has_title)) || (!legacy && (len(title) == 0 || ps_eq(e.prefs.content,"kind"))) {
+    title = string_from("Lair");
+  }
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"to",e.token);
+  ps_prop(inout fields,"title",title);
+  if ps_eq(e.prefs.content,"preview") && len(line) > 0 { ps_prop(inout fields,"body",line); }
+  else { let label: String = ps_label(texts,e,n.kind); ps_prop(inout fields,"body",label); }
+  ps_raw_owned(inout fields,"data",ps_obj(data));
+  if legacy || !done { ps_prop(inout fields,"sound","default"); }
+  if !e.prefs.channels { ps_prop(inout fields,"channelId","default"); }
+  else if done { ps_prop(inout fields,"channelId","lair-done"); }
+  else if ps_in(n.kind,"approval question delegation") { ps_prop(inout fields,"channelId","lair-urgent"); }
+  else { ps_prop(inout fields,"channelId","lair-issue"); }
+  if legacy {
+    ps_prop(inout fields,"priority",if ps_in(n.kind,"approval question") { "high" } else { "default" });
+  } else {
+    ps_prop(inout fields,"priority",if done { "normal" } else { "high" });
+    ps_prop(inout fields,"interruptionLevel",if done { "passive" } else { "active" });
+    ps_prop(inout fields,"threadId",host);
+    if done && len(n.session) > 0 {
+      let key: String = ps_done_key(host,n.session);
+      ps_raw(inout fields,"tag",key);
+      ps_raw(inout fields,"collapseId",key);
+    }
+  }
+  return ps_obj(fields);
+}
+fn ps_progress_message(host: str, session: str, e: PsEntry, info: PsInfo) -> String ! alloc {
+  let mut data: String = string_from("\"kind\":\"progress\"");
+  ps_prop(inout data,"hostId",host);
+  ps_prop(inout data,"sessionId",session);
+  ps_prop(inout data,"turnId",info.turn);
+  ps_prop(inout data,"state",info.status);
+  ps_prop(inout data,"startedAt",info.started);
+  ps_prop(inout data,"updatedAt",info.updated);
+  if len(info.steps) > 0 { ps_raw(inout data,"steps",info.steps); }
+  if e.title && !ps_eq(e.prefs.content,"kind") {
+    let step: String = if ps_eq(e.lang,"en") { ps_clip(info.en) } else { ps_clip(info.ko) };
+    if len(step) > 0 { ps_prop(inout data,"step",step); }
+  }
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"to",e.token);
+  ps_raw_owned(inout fields,"data",ps_obj(data));
+  ps_prop(inout fields,"priority","high");
+  return ps_obj(fields);
+}
+
+fn ps_empty_notice() -> PsNotice ! alloc {
+  return PsNotice { kind: string_new(), target: string_from("{}"), legacy: string_from("{}"), session: string_new(),
+    turn: string_new(), terminal: false, title: string_new(), has_title: false, event: string_new(), auto: false, outcome: string_new() };
+}
+fn ps_copy_notice(n: PsNotice) -> PsNotice ! alloc {
+  return PsNotice { kind: rg_copy(n.kind), target: rg_copy(n.target), legacy: rg_copy(n.legacy), session: rg_copy(n.session),
+    turn: rg_copy(n.turn), terminal: n.terminal, title: rg_copy(n.title), has_title: n.has_title,
+    event: rg_copy(n.event), auto: n.auto, outcome: rg_copy(n.outcome) };
+}
+fn ps_copy_item(item: PsItem) -> PsItem ! alloc {
+  return PsItem { serial: item.serial, at: item.at, deadline: item.deadline, pc: item.pc, hash: rg_copy(item.hash),
+    epoch: item.epoch, stamp: rg_copy(item.stamp), notice: ps_copy_notice(item.notice) };
+}
+fn ps_job(route: i64, call: i64, epoch: i64) -> PsJob ! alloc {
+  return PsJob { route: route, phase: 0, op: 0, call: call, epoch: epoch, device: string_new(), why: string_new(),
+    pc: PsPresence { asked: false, known: false, front: false, locked: false, idle: 0.0 },
+    bindings: vec_new::<PsBinding>(), verdicts: vec_new::<PsVerdict>(), cursor: 0, away: 0,
+    list: vec_new::<PsItem>(), item: PsItem { serial: 0, at: 0, deadline: 0, pc: false, hash: string_new(),
+      epoch: epoch, stamp: string_new(), notice: ps_empty_notice() },
+    count: PsCounts { sent: 0, kept: 0, expired: 0, binding: 0, handled: 0, filtered: 0, unknown: 0, reconnected: 0 },
+    restored: false, expected: 0, targets: vec_new::<String>(), send_epoch: epoch, messages: vec_new::<PsTicket>(),
+    track: 0, info: PsInfo { status: string_new(), turn: string_new(), started: string_new(), updated: string_new(),
+      steps: string_new(), ko: string_new(), en: string_new() } };
+}
+fn ps_suspend(inout s: PushState, take job: PsJob) -> () ! alloc {
+  if job.op > 0 && len(s.jobs) < ES_MAX { s.jobs = vec_push::<PsJob>(move s.jobs,move job); }
+}
+fn ps_cancel(inout o: PsOut, prefix: str, id: str) -> () ! alloc {
+  let key: String = so_cat(prefix,id);
+  ps_clear(inout o,key);
+}
+fn ps_schedule(inout o: PsOut, prefix: str, id: str, delay: f64) -> () ! alloc {
+  let key: String = so_cat(prefix,id);
+  ps_timer(inout o,key,delay);
+}
+fn ps_ask(inout s: PushState, inout o: PsOut, inout j: PsJob, phase: i64, args: str) -> () ! alloc {
+  j.phase = phase;
+  let serial: i64 = ps_serial(inout s);
+  j.op = serial;
+  let mut op: String = string_new();
+  if phase == PS_PRESENCE { ps_quote(inout op,"pc"); }
+  else if phase == PS_TEXT { ps_quote(inout op,"turnText"); }
+  else if phase == PS_OPEN { ps_quote(inout op,"open"); }
+  else if phase == PS_POST { ps_quote(inout op,"post"); }
+  else { ps_quote(inout op,"pending"); }
+  ps_put(inout op,",");
+  ps_number(inout op,j.op);
+  if len(args) > 0 { ps_put(inout op,","); ps_put(inout op,args); }
+  ps_op(inout o,op);
+}
+fn ps_args(first: str, second: str) -> String ! alloc {
+  let mut args: String = rg_quote(string_new(),first);
+  ps_put(inout args,",");
+  return rg_quote(move args,second);
+}
+fn ps_pending_args(n: PsNotice, stamp: str) -> String ! alloc {
+  let mut target: String = rg_copy(n.target);
+  if len(stamp) > 0 && len(n.target) >= 2 {
+    target = rg_copy(es_span(n.target,0,len(n.target)-1));
+    ps_put(inout target,",\"stateAt\":");
+    ps_quote(inout target,stamp);
+    ps_put(inout target,"}");
+  }
+  ps_put(inout target,",");
+  return rg_quote(move target,n.kind);
+}
+
+// Progress tracking is keyed by session, with a serial to distinguish an old
+// in-flight read from a new track for the same session.
+fn ps_record(inout rows: Vec<PsClock>, id: str, now: i64) -> () ! alloc {
+  let at: i64 = ps_clock(rows,id);
+  match vec_at_mut::<PsClock>(inout rows,at) {
+    Some(row) => { row.at = now; return; }
+    None => {}
+  }
+  if len(rows) < ES_MAX { rows = vec_push::<PsClock>(move rows,PsClock { id: rg_copy(id), at: now }); }
+}
+fn ps_stop(inout s: PushState, inout o: PsOut, id: str, ended: bool, now: i64) -> () ! alloc {
+  let at: i64 = ps_track(s.tracks,id);
+  if at < 0 || at >= len(s.tracks) { return; }
+  let old: PsTrack = vec_remove::<PsTrack>(inout s.tracks,at);
+  if old.timer { ps_cancel(inout o,"progress:",id); }
+  let index: i64 = ps_clock(s.last,id);
+  if index >= 0 && index < len(s.last) {
+    if !ended { let gone: PsClock = vec_remove::<PsClock>(inout s.last,index); }
+  } else if ended { ps_record(inout s.last,id,now); }
+  if ended && len(s.last) > 100 {
+    let size: i64 = len(s.last);
+    for i in (0..size).rev() {
+      if i >= len(s.last) { continue; }
+      let clock: ref PsClock = vec_get::<PsClock>(s.last,i);
+      let expired: bool = ps_after(clock.at,PS_PROGRESS) < now && ps_track(s.tracks,clock.id) < 0;
+      if expired { let gone: PsClock = vec_remove::<PsClock>(inout s.last,i); }
+    }
+  }
+}
+fn ps_clear_progress(inout s: PushState, inout o: PsOut) -> () ! alloc {
+  for i in 0..len(s.tracks) {
+    let track: ref PsTrack = vec_get::<PsTrack>(s.tracks,i);
+    if track.timer { ps_cancel(inout o,"progress:",track.id); }
+  }
+  s.tracks = vec_new::<PsTrack>();
+  s.last = vec_new::<PsClock>();
+}
+fn ps_subscribers(entries: Vec<PsEntry>, active: Vec<String>) -> Vec<String> ! alloc {
+  let mut ids: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    let e: ref PsEntry = vec_get::<PsEntry>(entries,i);
+    if e.prefs.progress && len(e.token) > 0 && !ps_contains(active,e.id) { so_add(inout ids,e.id); }
+  }
+  return move ids;
+}
+fn ps_sync(inout s: PushState, inout o: PsOut) -> () ! alloc {
+  let empty: Vec<String> = vec_new::<String>();
+  let ids: Vec<String> = ps_subscribers(s.entries,empty);
+  let size: i64 = len(s.tracks);
+  for i in 0..size {
+    if len(ids) == 0 {
+      if len(s.tracks) == 0 { break; }
+      let id: String = rg_copy(vec_get::<PsTrack>(s.tracks,0).id);
+      ps_stop(inout s,inout o,id,false,0);
+    } else {
+      match vec_at_mut::<PsTrack>(inout s.tracks,i) {
+        Some(track) => {
+          let n: i64 = len(track.sent);
+          for k in (0..n).rev() {
+            if k < len(track.sent) && !ps_contains(ids,vec_get::<PsClock>(track.sent,k).id) {
+              let gone: PsClock = vec_remove::<PsClock>(inout track.sent,k);
+            }
+          }
+        }
+        None => {}
+      }
+    }
+  }
+}
+fn ps_arm_progress(inout track: PsTrack, inout o: PsOut, delay: f64) -> () ! alloc {
+  track.timer = true;
+  ps_schedule(inout o,"progress:",track.id,delay);
+}
+fn ps_progress(inout s: PushState, inout o: PsOut, w: PsWorld, id: str) -> () ! fs, alloc {
+  if !w.enabled || w.reset { return; }
+  ps_load(inout s,inout o,w.iso,false);
+  let mut at: i64 = ps_track(s.tracks,id);
+  if at < 0 {
+    let targets: Vec<String> = ps_subscribers(s.entries,w.active);
+    if len(targets) == 0 || len(s.tracks) >= ES_MAX { return; }
+    let serial: i64 = ps_serial(inout s);
+    let track: PsTrack = PsTrack { id: rg_copy(id), serial: serial, timer: false, busy: false, running: false,
+      failures: 0, sent: vec_new::<PsClock>() };
+    at = len(s.tracks);
+    if at < ES_MAX { s.tracks = vec_push::<PsTrack>(move s.tracks,move track); }
+  }
+  let index: i64 = ps_clock(s.last,id);
+  let mut last: i64 = 0;
+  if index >= 0 && index < len(s.last) { last = vec_get::<PsClock>(s.last,index).at; }
+  let delay: f64 = f64(ps_after(last,PS_PROGRESS))-f64(w.now);
+  match vec_at_mut::<PsTrack>(inout s.tracks,at) {
+    Some(track) => {
+      if !track.busy && !track.timer { ps_arm_progress(inout track,inout o,if delay > 0.0 { delay } else { 0.0 }); }
+    }
+    None => {}
+  }
+}
+fn ps_probe(inout s: PushState, inout o: PsOut, w: PsWorld, id: str) -> () ! alloc {
+  let at: i64 = ps_track(s.tracks,id);
+  let mut j: PsJob = ps_job(PS_PROBE,0,w.epoch);
+  match vec_at_mut::<PsTrack>(inout s.tracks,at) {
+    Some(track) => {
+      if !track.timer { return; }
+      track.timer = false;
+      track.busy = true;
+      j.track = track.serial;
+    }
+    None => { return; }
+  }
+  j.targets = ps_subscribers(s.entries,w.active);
+  if len(j.targets) == 0 { ps_stop(inout s,inout o,id,false,0); return; }
+  j.item.notice.session = rg_copy(id);
+  ps_record(inout s.last,id,w.now);
+  let args: String = rg_quote(string_new(),id);
+  ps_ask(inout s,inout o,inout j,PS_OPEN,args);
+  ps_suspend(inout s,move j);
+}
+fn ps_status(status: str) -> String ! alloc {
+  if ps_in(status,"running waiting-approval stopping") { return rg_copy("running"); }
+  if ps_eq(status,"completed") { return rg_copy("done"); }
+  if ps_in(status,"failed unknown") { return rg_copy("failed"); }
+  if ps_eq(status,"interrupted") { return rg_copy("stopped"); }
+  return rg_copy("");
+}
+fn ps_finish_probe(inout s: PushState, inout o: PsOut, w: PsWorld, j: PsJob, failed: bool) -> () ! alloc {
+  let id: ref str = j.item.notice.session;
+  let at: i64 = ps_track(s.tracks,id);
+  match vec_at_mut::<PsTrack>(inout s.tracks,at) {
+    Some(track) => {
+      if track.serial != j.track { return; }
+      track.busy = false;
+      if w.reset || w.epoch != j.epoch || !w.enabled { return; }
+      if failed { track.failures = ps_inc(track.failures); }
+      if (failed && track.running && track.failures < 3) || (!failed && ps_eq(j.info.status,"running")) {
+        ps_arm_progress(inout track,inout o,f64(PS_PROGRESS));
+        return;
+      }
+    }
+    None => { return; }
+  }
+  ps_stop(inout s,inout o,id,true,w.now);
+}
+fn ps_opened(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument, ev: i64) -> bool ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let failed: bool = !ps_true(d,ev,"ok");
+  if failed {
+    let message: String = ps_field(d,ev,"message");
+    ps_log_error(inout o,"폰 진행 푸시 실패 · ",message);
+  }
+  if failed || w.reset || w.epoch != j.epoch || !w.enabled {
+    ps_finish_probe(inout s,inout o,w,j,failed);
+    return false;
+  }
+  let value: i64 = rg_field(d,ev,"value");
+  let turn: i64 = rg_field(d,value,"turn");
+  let status: String = ps_field(d,turn,"status");
+  j.info.status = ps_status(status);
+  let running: bool = ps_eq(j.info.status,"running");
+  let at: i64 = ps_track(s.tracks,j.item.notice.session);
+  let mut to: Vec<String> = vec_new::<String>();
+  match vec_at_mut::<PsTrack>(inout s.tracks,at) {
+    Some(track) => {
+      if track.serial != j.track { return false; }
+      track.failures = 0;
+      if running { track.running = true; }
+      if track.running && len(j.info.status) > 0 && ps_true(d,value,"found") {
+        for i in 0..len(j.targets) {
+          let id: ref str = vec_get::<String>(j.targets,i);
+          if running { ps_record(inout track.sent,id,w.now); }
+          if running || ps_clock(track.sent,id) >= 0 { so_add(inout to,id); }
+        }
+      }
+    }
+    None => { return false; }
+  }
+  if len(to) == 0 {
+    j.info.status = string_new();
+    ps_finish_probe(inout s,inout o,w,j,false);
+    return false;
+  }
+  j.targets = move to;
+  if running { ps_record(inout s.last,j.item.notice.session,w.now); }
+  j.info.turn = ps_field(d,turn,"id");
+  j.info.started = ps_field(d,turn,"createdAt");
+  j.info.updated = rg_copy(w.iso);
+  if !running && rg_kind(d,rg_field(d,turn,"completedAt")) == 4 { j.info.updated = ps_field(d,turn,"completedAt"); }
+  if rg_kind(d,rg_field(d,turn,"steps")) == 3 { j.info.steps = ps_num(ps_int(d,turn,"steps")); }
+  if rg_width(d,rg_field(d,turn,"step")) > 0 {
+    j.info.ko = ps_field(d,turn,"stepKo");
+    j.info.en = ps_field(d,turn,"stepEn");
+  }
+  return true;
+}
+
+// Deferred notifications. The old acts list shares a single limit across act
+// and issue. Done is a separate insertion-ordered list keyed by session.
+fn ps_has_pc(items: Vec<PsItem>) -> bool {
+  for i in 0..len(items) { if vec_get::<PsItem>(items,i).pc { return true; } }
+  return false;
+}
+fn ps_has_done(items: Vec<PsItem>, session: str) -> bool {
+  for i in 0..len(items) {
+    let item: ref PsItem = vec_get::<PsItem>(items,i);
+    if ps_done_kind(item.notice.kind) && ps_eq(item.notice.session,session) { return true; }
+  }
+  return false;
+}
+fn ps_drop(inout s: PushState, inout o: PsOut, id: str) -> () ! alloc {
+  let at: i64 = ps_box(s.boxes,id);
+  if at < 0 || at >= len(s.boxes) { return; }
+  let row: PsBox = vec_remove::<PsBox>(inout s.boxes,at);
+  if row.idle > 0 { ps_cancel(inout o,"idle:",id); }
+  if row.retry > 0 { ps_cancel(inout o,"retry:",id); }
+}
+fn ps_clear_timers(boxes: Vec<PsBox>, inout o: PsOut, retry: bool) -> () ! alloc {
+  let mut last: i64 = 0;
+  for i in 0..len(boxes) {
+    let mut next: i64 = 0;
+    let mut index: i64 = -1;
+    for k in 0..len(boxes) {
+      let row: ref PsBox = vec_get::<PsBox>(boxes,k);
+      let order: i64 = if retry { row.retry } else { row.idle };
+      if order > last && (next == 0 || order < next) { next = order; index = k; }
+    }
+    if index < 0 || index >= len(boxes) { break; }
+    ps_cancel(inout o,if retry { "retry:" } else { "idle:" },vec_get::<PsBox>(boxes,index).id);
+    last = next;
+  }
+}
+fn ps_clear_all(inout s: PushState, inout o: PsOut) -> () ! alloc {
+  ps_clear_progress(inout s,inout o);
+  ps_clear_timers(s.boxes,inout o,false);
+  ps_clear_timers(s.boxes,inout o,true);
+  s.boxes = vec_new::<PsBox>();
+}
+fn ps_arm_idle(inout row: PsBox, inout o: PsOut, away: i64, idle: f64, serial: i64) -> () ! alloc {
+  let key: String = so_cat("idle:",row.id);
+  if row.idle > 0 { ps_clear(inout o,key); }
+  else { row.idle = serial; }
+  let secs: f64 = f64(away)*60.0-idle+1.0;
+  ps_timer(inout o,key,if secs > 1.0 { secs*1000.0 } else { 1000.0 });
+}
+fn ps_enqueue(inout row: PsBox, inout o: PsOut, take item: PsItem) -> () ! alloc {
+  let done: bool = ps_done_kind(item.notice.kind);
+  let mut first: i64 = -1;
+  let mut replace_at: i64 = -1;
+  let mut total: i64 = 0;
+  for i in 0..len(row.items) {
+    let prev: ref PsItem = vec_get::<PsItem>(row.items,i);
+    if ps_eq(prev.notice.event,item.notice.event) { return; }
+    if ps_done_kind(prev.notice.kind) == done {
+      if first < 0 { first = i; }
+      total = ps_inc(total);
+      if done && ps_eq(prev.notice.session,item.notice.session) { replace_at = i; }
+    }
+  }
+  if replace_at < 0 && total >= 50 { replace_at = first; }
+  if replace_at >= 0 && replace_at < len(row.items) { let gone: PsItem = vec_remove::<PsItem>(inout row.items,replace_at); }
+  let mut line: String = string_from(" · 종류 ");
+  ps_put(inout line,item.notice.kind);
+  ps_put(inout line,if item.pc { " · 이유 PC 앞 · 기한 7200초 · 미룬 건수 " } else { " · 이유 폰 앱이 앞 · 기한 120초 · 미룬 건수 " });
+  if len(row.items) < ES_MAX { row.items = vec_push::<PsItem>(move row.items,move item); }
+  ps_number(inout line,len(row.items));
+  ps_device_log(inout o,"폰 알림 미룸 · 기기 ",row.id,line);
+}
+fn ps_defer(inout s: PushState, inout o: PsOut, id: str, take value: PsItem, now: i64, away: i64, idle: f64) -> () ! alloc {
+  let mut item: PsItem = move value;
+  let serial: i64 = ps_serial(inout s);
+  item.serial = serial;
+  item.at = now;
+  item.deadline = ps_after(now,if item.pc { PS_PC } else { PS_PHONE });
+  let mut at: i64 = ps_box(s.boxes,id);
+  if at < 0 && len(s.boxes) < ES_MAX {
+    at = len(s.boxes);
+    let row: PsBox = PsBox { id: rg_copy(id), items: vec_new::<PsItem>(), idle: 0, retry: 0 };
+    s.boxes = vec_push::<PsBox>(move s.boxes,move row);
+  }
+  match vec_at_mut::<PsBox>(inout s.boxes,at) {
+    Some(row) => {
+      ps_enqueue(inout row,inout o,move item);
+      if away > 0 { ps_arm_idle(inout row,inout o,away,idle,serial); }
+    }
+    None => {}
+  }
+}
+// Check identity again after a pending or PC lookup. An arrival may have
+// replaced the completion for this session or evicted the oldest item.
+fn ps_current(inout s: PushState, id: str, serial: i64, action: i64, now: i64) -> bool {
+  let at: i64 = ps_box(s.boxes,id);
+  match vec_at_mut::<PsBox>(inout s.boxes,at) {
+    Some(row) => {
+      let size: i64 = len(row.items);
+      for i in 0..size {
+        if i >= len(row.items) || vec_get::<PsItem>(row.items,i).serial != serial { continue; }
+        if action == PS_DROP { let gone: PsItem = vec_remove::<PsItem>(inout row.items,i); }
+        else if action == PS_MOBILE || action == PS_DESK {
+          match vec_at_mut::<PsItem>(inout row.items,i) {
+            Some(item) => {
+              item.pc = action == PS_DESK;
+              item.deadline = ps_after(now,if item.pc { PS_PC } else { PS_PHONE });
+            }
+            None => {}
+          }
+        }
+        return true;
+      }
+    }
+    None => {}
+  }
+  return false;
+}
+fn ps_request(inout s: PushState, inout o: PsOut, id: str, why: str, call: i64) -> () ! alloc {
+  let at: i64 = ps_box(s.boxes,id);
+  if at < 0 || at >= len(s.boxes) || len(vec_get::<PsBox>(s.boxes,at).items) == 0 {
+    ps_void(inout o,call);
+    return;
+  }
+  let req: PsRequest = PsRequest { id: rg_copy(id), why: rg_copy(why), call: call };
+  if len(s.requests) < ES_MAX { s.requests = vec_push::<PsRequest>(move s.requests,move req); }
+}
+fn ps_snapshot(items: Vec<PsItem>) -> Vec<PsItem> ! alloc {
+  let mut list: Vec<PsItem> = vec_new::<PsItem>();
+  for i in 0..len(items) {
+    let item: ref PsItem = vec_get::<PsItem>(items,i);
+    let mut at: i64 = len(list);
+    for k in 0..len(list) {
+      let other: ref PsItem = vec_get::<PsItem>(list,k);
+      if other.at > item.at || (other.at == item.at && ps_done_kind(other.notice.kind) && !ps_done_kind(item.notice.kind)) {
+        at = k;
+        break;
+      }
+    }
+    if at >= 0 && at <= len(list) && len(list) < ES_MAX { vec_insert::<PsItem>(inout list,at,ps_copy_item(item)); }
+  }
+  return move list;
+}
+fn ps_front(inout o: PsOut, pc: PsPresence, id: str, kind: str, away: i64) -> i64 ! alloc {
+  let front: bool = pc.known && pc.front && !pc.locked && pc.idle < f64(away)*60.0;
+  let mut line: String = string_from(" · 종류 ");
+  ps_put(inout line,kind);
+  if pc.known {
+    ps_put(inout line,if pc.front { " · 작업 창 앞" } else { " · 작업 창 뒤" });
+    ps_put(inout line,if pc.locked { " · 잠금 예 · 마지막 입력 " } else { " · 잠금 아니오 · 마지막 입력 " });
+    let base: f64 = f64_floor(pc.idle);
+    let rounded: f64 = if pc.idle-base >= 0.5 { base+1.0 } else { base };
+    ps_number(inout line,f64_sat::<i64>(rounded));
+    ps_put(inout line,"초 전 · 기준 ");
+    ps_number(inout line,away);
+    ps_put(inout line,"분");
+  } else { ps_put(inout line," · 상태를 모름(조회 실패·시간 초과·작업 창 없음)"); }
+  ps_put(inout line,if front { " → 미룸" } else { " → 바로 보냄" });
+  ps_device_log(inout o,"폰 알림 PC 앞 판단 · 기기 ",id,line);
+  return if front { PS_DESK } else { PS_SEND };
+}
+fn ps_judge(s: PushState, inout o: PsOut, w: PsWorld, pc: PsPresence, id: str, n: PsNotice, inout away: i64) -> i64 ! alloc {
+  let index: i64 = ps_entry(s.entries,id);
+  if index < 0 || index >= len(s.entries) { return PS_DROP; }
+  let e: ref PsEntry = vec_get::<PsEntry>(s.entries,index);
+  if len(e.token) == 0 || !ps_passes(s.parts,e,n) { return PS_DROP; }
+  if ps_contains(w.active,id) {
+    return if ps_in(n.kind,"approval question failed unknown budget") { PS_MOBILE } else { PS_DROP };
+  }
+  if e.prefs.away == 0 || n.terminal || ps_eq(n.kind,"checks") { return PS_SEND; }
+  away = e.prefs.away;
+  if !pc.asked { return PS_ASK; }
+  return ps_front(inout o,pc,id,n.kind,away);
+}
+fn ps_summary(inout o: PsOut, j: PsJob) -> () ! alloc {
+  let c: ref PsCounts = j.count;
+  let mut line: String = string_from(" · 계기 ");
+  ps_put(inout line,j.why);
+  ps_put(inout line," · 대상 ");
+  ps_number(inout line,len(j.list));
+  ps_put(inout line,"건 → 보냄 ");
+  ps_number(inout line,c.sent);
+  ps_put(inout line," · 유지 ");
+  ps_number(inout line,c.kept);
+  ps_put(inout line,"(처리 확인 못 함 ");
+  ps_number(inout line,c.unknown);
+  ps_put(inout line,") · 버림: 기한 ");
+  ps_number(inout line,c.expired);
+  ps_put(inout line,", 기기 결속 ");
+  ps_number(inout line,c.binding);
+  ps_put(inout line,", 처리됨 ");
+  ps_number(inout line,c.handled);
+  ps_put(inout line,", 거름 ");
+  ps_number(inout line,c.filtered);
+  ps_put(inout line,", 다시 연결 ");
+  ps_number(inout line,c.reconnected);
+  ps_device_log(inout o,"폰 알림 다시 보기 · 기기 ",j.device,line);
+}
+fn ps_rechecked(inout s: PushState, inout o: PsOut, j: PsJob) -> () ! alloc {
+  ps_summary(inout o,j);
+  let index: i64 = ps_entry(s.entries,j.device);
+  let mut away: i64 = 0;
+  if index >= 0 && index < len(s.entries) { away = vec_get::<PsEntry>(s.entries,index).prefs.away; }
+  let serial: i64 = ps_serial(inout s);
+  let at: i64 = ps_box(s.boxes,j.device);
+  match vec_at_mut::<PsBox>(inout s.boxes,at) {
+    Some(row) => {
+      if ps_has_pc(row.items) {
+        if away > 0 && (j.pc.known || row.idle == 0) { ps_arm_idle(inout row,inout o,away,j.pc.idle,serial); }
+      } else if row.idle > 0 {
+        ps_cancel(inout o,"idle:",row.id);
+        row.idle = 0;
+      }
+      if j.count.unknown > 0 && row.retry == 0 {
+        ps_schedule(inout o,"retry:",row.id,30000.0);
+        row.retry = serial;
+      }
+    }
+    None => {}
+  }
+  if j.restored && !ps_eq(j.why,"발송 막힘 뒤") { ps_request(inout s,inout o,j.device,"발송 막힘 뒤",0); }
+  ps_void(inout o,j.call);
+}
+fn ps_next_item(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob) -> () ! alloc {
+  let start: i64 = j.cursor;
+  if start >= 0 && start < len(j.list) {
+    let size: i64 = len(j.list);
+    for i in start..size {
+      if i >= len(j.list) { break; }
+      j.cursor = i+1;
+      let item: PsItem = ps_copy_item(vec_get::<PsItem>(j.list,i));
+      if !ps_current(inout s,j.device,item.serial,PS_SEND,0) { continue; }
+      if w.now >= item.deadline { j.count.expired = ps_inc(j.count.expired); }
+      else if ps_eq(j.why,"연결 닫힘") && !item.pc && ps_contains(w.active,j.device) { j.count.reconnected = ps_inc(j.count.reconnected); }
+      else if w.reset || item.epoch != w.epoch || !ps_bound(w.devices,j.device,item.hash) { j.count.binding = ps_inc(j.count.binding); }
+      else {
+        let args: String = ps_pending_args(item.notice,item.stamp);
+        j.item = move item;
+        ps_ask(inout s,inout o,inout j,PS_PENDING,args);
+        return;
+      }
+      let removed: bool = ps_current(inout s,j.device,item.serial,PS_DROP,0);
+    }
+  }
+  ps_rechecked(inout s,inout o,j);
+}
+// Keep later requests in order while a per-device job is suspended. Different
+// devices can issue pending queries in the same step.
+fn ps_busy(jobs: Vec<PsJob>, id: str) -> bool {
+  for i in 0..len(jobs) {
+    let job: ref PsJob = vec_get::<PsJob>(jobs,i);
+    if job.route == PS_RECHECK && ps_eq(job.device,id) { return true; }
+  }
+  return false;
+}
+fn ps_pump(inout s: PushState, inout o: PsOut, w: PsWorld) -> () ! fs, alloc {
+  let count: i64 = len(s.requests);
+  let mut index: i64 = 0;
+  for i in 0..count {
+    if index < 0 || index >= len(s.requests) { break; }
+    if ps_busy(s.jobs,vec_get::<PsRequest>(s.requests,index).id) { index = index+1; continue; }
+    let req: PsRequest = vec_remove::<PsRequest>(inout s.requests,index);
+    let at: i64 = ps_box(s.boxes,req.id);
+    if at < 0 || at >= len(s.boxes) { ps_void(inout o,req.call); continue; }
+    if !w.enabled || w.reset { ps_drop(inout s,inout o,req.id); ps_void(inout o,req.call); continue; }
+    let mut j: PsJob = ps_job(PS_RECHECK,req.call,w.epoch);
+    j.device = rg_copy(req.id);
+    j.why = rg_copy(req.why);
+    j.list = ps_snapshot(vec_get::<PsBox>(s.boxes,at).items);
+    if len(j.list) == 0 { ps_void(inout o,req.call); continue; }
+    ps_load(inout s,inout o,w.iso,false);
+    ps_load(inout s,inout o,w.iso,true);
+    ps_next_item(inout s,inout o,w,inout j);
+    ps_suspend(inout s,move j);
+  }
+}
+
+// Captures bind Expo replies to the exact registration and registry generation.
+fn ps_ticket_valid(s: PushState, w: PsWorld, t: PsTicket, epoch: i64) -> bool {
+  if w.reset || w.epoch != epoch || !ps_bound(w.devices,t.id,t.hash) { return false; }
+  let index: i64 = ps_entry(s.entries,t.id);
+  if index < 0 || index >= len(s.entries) { return false; }
+  let e: ref PsEntry = vec_get::<PsEntry>(s.entries,index);
+  return len(e.token) > 0 && e.revision == t.revision && ps_eq(e.hash,t.hash) && ps_eq(e.token,t.token);
+}
+fn ps_drop_token(inout s: PushState, inout o: PsOut, w: PsWorld, t: PsTicket, epoch: i64) -> () ! fs, alloc {
+  if w.reset || w.epoch != epoch { return; }
+  ps_load(inout s,inout o,w.iso,false);
+  if !ps_ticket_valid(s,w,t,epoch) { return; }
+  let index: i64 = ps_entry(s.entries,t.id);
+  match vec_at_mut::<PsEntry>(inout s.entries,index) {
+    Some(e) => {
+      e.token = string_new();
+      e.has_token = false;
+      e.updated = rg_copy(w.iso);
+      e.revision = ps_inc(e.revision);
+    }
+    None => { return; }
+  }
+  ps_sync(inout s,inout o);
+  ps_save(s,inout o,false);
+}
+fn ps_capture_ticket(inout messages: Vec<PsTicket>, id: str, hash: str, token: str, revision: i64, ticket: str) -> () ! alloc {
+  let t: PsTicket = PsTicket { id: rg_copy(id), hash: rg_copy(hash), token: rg_copy(token), revision: revision, ticket: rg_copy(ticket) };
+  if len(messages) < ES_MAX { messages = vec_push::<PsTicket>(move messages,move t); }
+}
+fn ps_posted(inout s: PushState, inout o: PsOut, w: PsWorld, j: PsJob, d: crate::json::JsonDocument, ev: i64) -> i64 ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let receipts: bool = j.route == PS_RECEIPT;
+  let value: i64 = rg_field(d,ev,"value");
+  let data: i64 = rg_field(d,value,"data");
+  if !ps_true(d,ev,"ok") || rg_kind(d,value) == 0 || (!receipts && rg_kind(d,data) > 0 && rg_kind(d,data) != 5) {
+    let mut message: String = ps_field(d,ev,"message");
+    if ps_true(d,ev,"ok") {
+      message = string_from("(answer.data ?? []).entries is not a function or its return value is not iterable");
+      if rg_kind(d,value) == 0 { message = string_from("Cannot read properties of null (reading 'data')"); }
+    }
+    if receipts { ps_log_error(inout o,"알림 영수증 확인 실패 · ",message); }
+    else { ps_log_error(inout o,"알림을 보내지 못했어 · ",message); }
+    return 0;
+  }
+  let mut next: PsJob = ps_job(PS_RECEIPT,0,j.send_epoch);
+  for i in 0..len(j.messages) {
+    let t: ref PsTicket = vec_get::<PsTicket>(j.messages,i);
+    if !ps_ticket_valid(s,w,t,j.send_epoch) || (!receipts && !w.enabled) { continue; }
+    let row: i64 = if receipts { rg_field(d,data,t.ticket) } else { crate::access::array_at(d,data,i) };
+    if row < 0 { continue; }
+    let status: String = ps_field(d,row,"status");
+    let detail: i64 = rg_field(d,row,"details");
+    let error: String = ps_field(d,detail,"error");
+    if receipts {
+      if ps_eq(status,"error") && ps_eq(error,"DeviceNotRegistered") {
+        ps_log(inout o,"알림 영수증: 기기 등록이 없어 그 알림 주소를 지웠어.");
+        ps_drop_token(inout s,inout o,w,t,j.send_epoch);
+      }
+      continue;
+    }
+    if rg_kind(d,row) == 0 {
+      ps_log(inout o,"알림을 보내지 못했어 · Cannot read properties of null (reading 'status')");
+      return 0;
+    }
+    let ticket: String = ps_field(d,row,"id");
+    if ps_eq(status,"ok") && len(ticket) > 0 {
+      ps_capture_ticket(inout next.messages,t.id,t.hash,t.token,t.revision,ticket);
+    } else if ps_eq(error,"DeviceNotRegistered") {
+      ps_log(inout o,"알림: 기기 등록이 없어 그 알림 주소를 지웠어.");
+      ps_drop_token(inout s,inout o,w,t,j.send_epoch);
+    } else {
+      let mut line: String = string_from("알림을 보내지 못했어 · ");
+      if rg_kind(d,rg_field(d,detail,"error")) == 4 { ps_put(inout line,error); }
+      else if rg_kind(d,rg_field(d,row,"status")) == 4 { ps_put(inout line,status); }
+      else { ps_put(inout line,"알 수 없음"); }
+      ps_log(inout o,line);
+    }
+  }
+  let sent: i64 = len(next.messages);
+  if sent > 0 {
+    next.phase = PS_WAIT;
+    let serial: i64 = ps_serial(inout s);
+    next.op = serial;
+    let key: String = ps_num(next.op);
+    ps_schedule(inout o,"receipt:",key,60000.0);
+    ps_suspend(inout s,move next);
+  }
+  return sent;
+}
+fn ps_receipts(inout s: PushState, inout o: PsOut, w: PsWorld, old: PsJob) -> () ! fs, alloc {
+  if w.reset { return; }
+  ps_load(inout s,inout o,w.iso,false);
+  let mut j: PsJob = ps_job(PS_RECEIPT,0,old.epoch);
+  let mut ids: String = string_new();
+  for i in 0..len(old.messages) {
+    let t: ref PsTicket = vec_get::<PsTicket>(old.messages,i);
+    if !ps_ticket_valid(s,w,t,old.epoch) { continue; }
+    ps_sep(inout ids);
+    ps_quote(inout ids,t.ticket);
+    ps_capture_ticket(inout j.messages,t.id,t.hash,t.token,t.revision,t.ticket);
+  }
+  if len(ids) == 0 { return; }
+  let body: String = so_wrap("{\"ids\":[",ids,"]}");
+  let args: String = ps_args("https://exp.host/--/api/v2/push/getReceipts",body);
+  ps_ask(inout s,inout o,inout j,PS_POST,args);
+  ps_suspend(inout s,move j);
+}
+
+fn ps_expected(s: PushState, w: PsWorld, j: PsJob) -> bool {
+  if w.reset || w.epoch != j.send_epoch || ps_contains(w.active,j.device) || !ps_bound(w.devices,j.device,j.item.hash) { return false; }
+  let at: i64 = ps_entry(s.entries,j.device);
+  if at < 0 || at >= len(s.entries) { return false; }
+  let e: ref PsEntry = vec_get::<PsEntry>(s.entries,at);
+  return len(e.token) > 0 && ps_eq(e.hash,j.item.hash) && e.revision == j.expected;
+}
+fn ps_restore(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob) -> () ! alloc {
+  if w.reset || j.item.epoch != w.epoch || !ps_bound(w.devices,j.device,j.item.hash) { return; }
+  let at: i64 = ps_box(s.boxes,j.device);
+  if ps_done_kind(j.item.notice.kind) && at >= 0 && at < len(s.boxes) && ps_has_done(vec_get::<PsBox>(s.boxes,at).items,j.item.notice.session) { return; }
+  ps_defer(inout s,inout o,j.device,ps_copy_item(j.item),w.now,0,0.0);
+  j.restored = true;
+}
+fn ps_sent(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, sent: i64) -> () ! alloc {
+  if j.route == PS_TEST { ps_done(inout o,j.call,true,if sent > 0 { "true" } else { "false" }); return; }
+  if j.route == PS_PROBE {
+    let mut line: String = so_wrap("폰 진행 푸시 · 상태 ",j.info.status," · 대상 ");
+    ps_number(inout line,len(j.targets));
+    ps_put(inout line,"대 · 성공 ");
+    ps_number(inout line,sent);
+    ps_log(inout o,line);
+    ps_finish_probe(inout s,inout o,w,j,false);
+    return;
+  }
+  let mut logline: String = so_wrap("폰 알림 발송 · 종류 ",j.item.notice.kind," · 경로 ");
+  if j.route == PS_RECHECK {
+    if sent > 0 { j.count.sent = ps_inc(j.count.sent); }
+    ps_append(inout logline,so_wrap("다시 보기(",j.why,") · 대상 1대 · 성공 "));
+    ps_number(inout logline,j.count.sent);
+    ps_log(inout o,logline);
+    ps_next_item(inout s,inout o,w,inout j);
+  } else {
+    ps_put(inout logline,"바로 · 대상 ");
+    ps_number(inout logline,len(j.targets));
+    ps_put(inout logline,"대 · 성공 ");
+    ps_number(inout logline,sent);
+    ps_log(inout o,logline);
+    ps_void(inout o,j.call);
+  }
+}
+fn ps_build(s: PushState, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument, value: i64) -> String ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let mut batch: String = string_new();
+  for i in 0..len(j.targets) {
+    if i >= len(j.targets) { break; }
+    let id: ref str = vec_get::<String>(j.targets,i);
+    let index: i64 = ps_entry(s.entries,id);
+    if index < 0 || index >= len(s.entries) { continue; }
+    let e: ref PsEntry = vec_get::<PsEntry>(s.entries,index);
+    if len(e.token) == 0 || !ps_bound(j.bindings,id,e.hash) { continue; }
+    if j.route == PS_PROBE {
+      if !e.prefs.progress { continue; }
+      ps_sep(inout batch);
+      ps_append(inout batch,ps_progress_message(w.host,j.item.notice.session,e,j.info));
+    } else {
+      if j.route != PS_TEST && !ps_passes(s.parts,e,j.item.notice) { continue; }
+      let line: String = ps_preview(d,value,j.item.notice.kind,e.lang);
+      ps_sep(inout batch);
+      ps_append(inout batch,ps_message(s.texts,w.host,e,j.item.notice,line));
+    }
+    let device: String = rg_copy(id);
+    ps_capture_ticket(inout j.messages,device,e.hash,e.token,e.revision,"");
+  }
+  return move batch;
+}
+fn ps_send_ready(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument, value: i64) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if ps_valid(w,j.send_epoch,j.bindings) {
+    if j.route == PS_RECHECK && !ps_expected(s,w,j) { ps_restore(inout s,inout o,w,inout j); }
+    else {
+      let batch: String = ps_build(s,w,inout j,d,value);
+      if len(batch) > 0 {
+        let body: String = so_wrap("[",batch,"]");
+        let args: String = ps_args("https://exp.host/--/api/v2/push/send",body);
+        ps_ask(inout s,inout o,inout j,PS_POST,args);
+        return;
+      }
+    }
+  }
+  ps_sent(inout s,inout o,w,inout j,0);
+}
+fn ps_bind(inout rows: Vec<PsBinding>, b: PsBinding) -> () ! alloc {
+  if len(rows) < ES_MAX {
+    rows = vec_push::<PsBinding>(move rows,PsBinding { id: rg_copy(b.id), hash: rg_copy(b.hash), phone: b.phone });
+  }
+}
+fn ps_send(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if w.reset { ps_sent(inout s,inout o,w,inout j,0); return; }
+  j.send_epoch = w.epoch;
+  j.bindings = vec_new::<PsBinding>();
+  j.messages = vec_new::<PsTicket>();
+  ps_load(inout s,inout o,w.iso,false);
+  let mut preview: bool = false;
+  for i in 0..len(j.targets) {
+    if i >= len(j.targets) { break; }
+    let id: String = rg_copy(vec_get::<String>(j.targets,i));
+    let at: i64 = ps_binding(w.devices,id);
+    if at >= 0 && at < len(w.devices) { ps_bind(inout j.bindings,vec_get::<PsBinding>(w.devices,at)); }
+    let index: i64 = ps_entry(s.entries,id);
+    if index >= 0 && index < len(s.entries) && ps_eq(vec_get::<PsEntry>(s.entries,index).prefs.content,"preview") { preview = true; }
+  }
+  if preview && ps_in(j.item.notice.kind,"result failed") && len(j.item.notice.session) > 0 && len(j.item.notice.turn) > 0 && !j.item.notice.terminal {
+    let args: String = ps_args(j.item.notice.session,j.item.notice.turn);
+    ps_ask(inout s,inout o,inout j,PS_TEXT,args);
+    return;
+  }
+  ps_send_ready(inout s,inout o,w,inout j,d,-1);
+}
+
+// Attention has a fixed target key order. Direct notify preserves the caller's
+// order, omitting checksNumber only from the legacy copy.
+fn ps_old_target(text: str, d: crate::json::JsonDocument, id: i64) -> String ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let stop: i64 = crate::access::members_end(d,id);
+  if stop < 0 { return string_from("{}"); }
+  let mut fields: String = string_new();
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= id && id < j && j <= stop && stop <= len(d.tape)/6
+    invariant stop == d.tape[6*id+3] && d.tape[6*id] == 6
+    invariant crate::access::member_at(d,id,j,stop)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(d,id,j,stop);
+    let name: String = ps_key(d,j);
+    if !ps_eq(name,"checksNumber") { ps_raw_owned(inout fields,name,rg_raw(string_new(),text,d,j+1)); }
+    j = next;
+  }
+  return ps_obj(fields);
+}
+fn ps_notice(text: str, d: crate::json::JsonDocument, ev: i64, attention: bool, uuid: str) -> PsNotice ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let source: i64 = if attention { rg_field(d,ev,"event") } else { ev };
+  let target: i64 = if attention { source } else { rg_field(d,ev,"target") };
+  let mut n: PsNotice = ps_empty_notice();
+  n.event = rg_copy(uuid);
+  n.kind = ps_field(d,source,"kind");
+  n.auto = ps_true(d,source,"auto");
+  let title: i64 = rg_field(d,source,"title");
+  n.has_title = rg_width(d,title) > 0;
+  n.title = ps_title(d,title);
+  n.session = ps_field(d,target,"sessionId");
+  n.turn = ps_field(d,target,"turnId");
+  if attention {
+    n.terminal = ps_true(d,ev,"terminal");
+    let checks: i64 = rg_field(d,source,"checks");
+    n.outcome = ps_field(d,checks,"outcome");
+    let mut fields: String = string_new();
+    ps_prop(inout fields,"sessionId",n.session);
+    let keys: str = "turnId queueItemId approvalId delegationId";
+    for key in keys.split(' ') {
+      let id: String = ps_field(d,source,key);
+      if len(id) > 0 { ps_prop(inout fields,key,id); }
+    }
+    if n.terminal { ps_raw(inout fields,"terminal","true"); }
+    n.legacy = ps_obj(fields);
+    let number: i64 = rg_field(d,checks,"number");
+    if ps_eq(n.kind,"checks") && number >= 0 { ps_raw_owned(inout fields,"checksNumber",rg_raw(string_new(),text,d,number)); }
+    n.target = ps_obj(fields);
+  } else {
+    n.terminal = ps_true(d,target,"terminal");
+    n.outcome = ps_field(d,ev,"outcome");
+    n.target = rg_raw(string_new(),text,d,target);
+    n.legacy = ps_old_target(text,d,target);
+  }
+  return move n;
+}
+fn ps_add_verdict(inout rows: Vec<PsVerdict>, id: str, hash: str, action: i64, away: i64) -> () ! alloc {
+  if action == PS_DROP || len(rows) >= ES_MAX { return; }
+  let v: PsVerdict = PsVerdict { id: rg_copy(id), hash: rg_copy(hash), action: action, away: away };
+  rows = vec_push::<PsVerdict>(move rows,move v);
+}
+fn ps_commit(inout s: PushState, inout o: PsOut, w: PsWorld, j: PsJob, v: PsVerdict, stamp: str) -> () ! alloc {
+  let item: PsItem = PsItem { serial: 0, at: 0, deadline: 0, pc: v.action == PS_DESK, hash: rg_copy(v.hash),
+    epoch: j.epoch, stamp: rg_copy(stamp), notice: ps_copy_notice(j.item.notice) };
+  ps_defer(inout s,inout o,v.id,move item,w.now,v.away,j.pc.idle);
+}
+fn ps_verdicts(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument, state: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let start: i64 = j.cursor;
+  let size: i64 = len(j.verdicts);
+  if start >= 0 && start < size {
+    for i in start..size {
+      if i >= len(j.verdicts) { break; }
+      let v: ref PsVerdict = vec_get::<PsVerdict>(j.verdicts,i);
+      if v.action == PS_SEND {
+        let device: String = rg_copy(v.id);
+        so_add(inout j.targets,device);
+      }
+      else if j.item.notice.terminal && ps_eq(j.item.notice.kind,"approval") {
+        if i != start || j.phase != PS_CAPTURE {
+          j.cursor = i;
+          let args: String = ps_pending_args(j.item.notice,"");
+          ps_ask(inout s,inout o,inout j,PS_CAPTURE,args);
+          return;
+        }
+        if rg_kind(d,state) == 6 && !ps_true(d,state,"pending") { continue; }
+        let stamp: String = ps_field(d,state,"stateAt");
+        ps_commit(inout s,inout o,w,j,v,stamp);
+      } else { ps_commit(inout s,inout o,w,j,v,""); }
+    }
+  }
+  if len(j.targets) == 0 { ps_void(inout o,j.call); return; }
+  ps_send(inout s,inout o,w,inout j,d);
+}
+// The first PC-dependent device suspends the scan. Resume its exact verdict
+// using the captured threshold. Later devices use the new world and cached PC.
+fn ps_notify(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let start: i64 = j.cursor;
+  let size: i64 = len(j.bindings);
+  if start >= 0 && start < size {
+    for i in start..size {
+      if i >= len(j.bindings) { break; }
+      let id: String = rg_copy(vec_get::<PsBinding>(j.bindings,i).id);
+      let hash: String = rg_copy(vec_get::<PsBinding>(j.bindings,i).hash);
+      let mut away: i64 = 0;
+      let mut action: i64 = PS_DROP;
+      if i == start && j.phase == PS_PRESENCE {
+        away = j.away;
+        action = ps_front(inout o,j.pc,id,j.item.notice.kind,away);
+      } else if ps_bound(w.devices,id,hash) {
+        action = ps_judge(s,inout o,w,j.pc,id,j.item.notice,inout away);
+      }
+      if action == PS_ASK {
+        j.cursor = i;
+        j.away = away;
+        ps_ask(inout s,inout o,inout j,PS_PRESENCE,"");
+        return;
+      }
+      ps_add_verdict(inout j.verdicts,id,hash,action,away);
+    }
+  }
+  if !ps_valid(w,j.epoch,j.bindings) { ps_void(inout o,j.call); return; }
+  j.cursor = 0;
+  ps_verdicts(inout s,inout o,w,inout j,d,-1);
+}
+fn ps_rejudge(inout s: PushState, inout o: PsOut, w: PsWorld, inout j: PsJob, d: crate::json::JsonDocument, value: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let mut action: i64 = PS_DROP;
+  if j.phase == PS_PRESENCE {
+    action = ps_front(inout o,j.pc,j.device,j.item.notice.kind,j.away);
+  } else if rg_kind(d,value) != 6 {
+    j.count.unknown = ps_inc(j.count.unknown);
+    j.count.kept = ps_inc(j.count.kept);
+    ps_next_item(inout s,inout o,w,inout j);
+    return;
+  } else if !ps_true(d,value,"pending") {
+    let removed: bool = ps_current(inout s,j.device,j.item.serial,PS_DROP,0);
+    j.count.handled = ps_inc(j.count.handled);
+    ps_next_item(inout s,inout o,w,inout j);
+    return;
+  } else {
+    let mut away: i64 = 0;
+    action = ps_judge(s,inout o,w,j.pc,j.device,j.item.notice,inout away);
+    if action == PS_ASK {
+      j.away = away;
+      ps_ask(inout s,inout o,inout j,PS_PRESENCE,"");
+      return;
+    }
+  }
+  let change: i64 = if action == PS_SEND { PS_DROP } else { action };
+  if ps_current(inout s,j.device,j.item.serial,change,w.now) {
+    if action == PS_DROP { j.count.filtered = ps_inc(j.count.filtered); }
+    else if action != PS_SEND { j.count.kept = ps_inc(j.count.kept); }
+    else {
+      let at: i64 = ps_entry(s.entries,j.device);
+      if at < 0 || at >= len(s.entries) { j.count.filtered = ps_inc(j.count.filtered); }
+      else {
+        j.expected = vec_get::<PsEntry>(s.entries,at).revision;
+        j.send_epoch = w.epoch;
+        if ps_expected(s,w,j) {
+          j.targets = vec_new::<String>();
+          so_add(inout j.targets,j.device);
+          ps_send(inout s,inout o,w,inout j,d);
+          return;
+        }
+        j.count.binding = ps_inc(j.count.binding);
+      }
+    }
+  }
+  ps_next_item(inout s,inout o,w,inout j);
+}
+fn ps_result(inout s: PushState, inout o: PsOut, w: PsWorld, text: str, d: crate::json::JsonDocument, ev: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let op: i64 = ps_int(d,ev,"op");
+  let size: i64 = len(s.jobs);
+  for i in 0..size {
+    if i >= len(s.jobs) || vec_get::<PsJob>(s.jobs,i).op != op || vec_get::<PsJob>(s.jobs,i).phase == PS_WAIT { continue; }
+    let mut j: PsJob = vec_remove::<PsJob>(inout s.jobs,i);
+    j.op = 0;
+    let value: i64 = if ps_true(d,ev,"ok") { rg_field(d,ev,"value") } else { -1 };
+    if j.phase == PS_POST {
+      let sent: i64 = ps_posted(inout s,inout o,w,j,d,ev);
+      if j.route != PS_RECEIPT { ps_sent(inout s,inout o,w,inout j,sent); }
+    } else if j.phase == PS_TEXT { ps_send_ready(inout s,inout o,w,inout j,d,value); }
+    else if j.phase == PS_OPEN {
+      if ps_opened(inout s,inout o,w,inout j,d,ev) { ps_send(inout s,inout o,w,inout j,d); }
+    } else if j.phase == PS_CAPTURE { ps_verdicts(inout s,inout o,w,inout j,d,value); }
+    else {
+      if j.phase == PS_PRESENCE {
+        j.pc.asked = true;
+        j.pc.known = rg_kind(d,value) == 6;
+        j.pc.front = ps_true(d,value,"windowInFront");
+        j.pc.locked = ps_true(d,value,"locked");
+        if j.pc.known { j.pc.idle = rg_number(text,d,rg_field(d,value,"idleSeconds")); }
+      }
+      if j.route == PS_NOTIFY { ps_notify(inout s,inout o,w,inout j,d); }
+      else { ps_rejudge(inout s,inout o,w,inout j,d,value); }
+    }
+    ps_suspend(inout s,move j);
+    return;
+  }
+}
+fn ps_fired(inout s: PushState, inout o: PsOut, w: PsWorld, key: str) -> () ! fs, alloc {
+  if es_matches(key,0,"progress:",false) { ps_probe(inout s,inout o,w,es_span(key,9,len(key))); return; }
+  if es_matches(key,0,"receipt:",false) {
+    let size: i64 = len(s.jobs);
+    for i in 0..size {
+      if i >= len(s.jobs) || vec_get::<PsJob>(s.jobs,i).phase != PS_WAIT { continue; }
+      let op: String = ps_num(vec_get::<PsJob>(s.jobs,i).op);
+      if ps_eq(op,es_span(key,8,len(key))) {
+        let job: PsJob = vec_remove::<PsJob>(inout s.jobs,i);
+        ps_receipts(inout s,inout o,w,job);
+        return;
+      }
+    }
+    return;
+  }
+  let retry: bool = es_matches(key,0,"retry:",false);
+  if !retry && !es_matches(key,0,"idle:",false) { return; }
+  let id: ref str = es_span(key,if retry { 6 } else { 5 },len(key));
+  let at: i64 = ps_box(s.boxes,id);
+  match vec_at_mut::<PsBox>(inout s.boxes,at) {
+    Some(row) => {
+      if retry { if row.retry == 0 { return; } row.retry = 0; }
+      else { if row.idle == 0 { return; } row.idle = 0; }
+    }
+    None => { return; }
+  }
+  ps_request(inout s,inout o,id,if retry { "조회 재시도" } else { "입력 타이머" },0);
+}
+
+// Registration and participation mutations run entirely inside the step.
+fn ps_set(inout s: PushState, inout o: PsOut, w: PsWorld, text: str, d: crate::json::JsonDocument, ev: i64, id: str, call: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if len(s.error) > 0 { ps_done(inout o,call,false,s.error); return; }
+  let mut e: PsEntry = ps_decode_entry(text,d,ev,id,w.iso,true);
+  let index: i64 = ps_entry(s.entries,id);
+  let mut changed: bool = len(e.prefs.json) > 0;
+  if index >= 0 && index < len(s.entries) {
+    let prev: ref PsEntry = vec_get::<PsEntry>(s.entries,index);
+    changed = !ps_eq(prev.prefs.json,e.prefs.json);
+    if !changed && ps_eq(prev.hash,e.hash) && ps_eq(prev.token,e.token) && prev.has_token == e.has_token
+      && prev.title == e.title && prev.security == e.security && ps_eq(prev.lang,e.lang) {
+      ps_void(inout o,call);
+      return;
+    }
+    e.revision = ps_inc(prev.revision);
+    match vec_at_mut::<PsEntry>(inout s.entries,index) {
+      Some(slot) => { *slot = move e; }
+      None => {}
+    }
+  } else if len(s.entries) < ES_MAX { s.entries = vec_push::<PsEntry>(move s.entries,move e); }
+  ps_sync(inout s,inout o);
+  ps_save(s,inout o,false);
+  if changed { ps_request(inout s,inout o,id,"설정 바뀜",0); }
+  ps_void(inout o,call);
+}
+fn ps_registration(inout s: PushState, inout o: PsOut, w: PsWorld, text: str, d: crate::json::JsonDocument, ev: i64, kind: str, id: str, call: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if w.reset { ps_done(inout o,call,false,"registry-reset"); return; }
+  ps_load(inout s,inout o,w.iso,false);
+  if ps_eq(kind,"set") { ps_set(inout s,inout o,w,text,d,ev,id,call); return; }
+  let hash: String = ps_field(d,ev,"keyHash");
+  let at: i64 = ps_entry(s.entries,id);
+  let matched: bool = at >= 0 && at < len(s.entries) && ps_eq(vec_get::<PsEntry>(s.entries,at).hash,hash);
+  if ps_eq(kind,"prefsOf") {
+    if matched && at >= 0 && at < len(s.entries) && len(vec_get::<PsEntry>(s.entries,at).prefs.json) > 0 {
+      ps_done(inout o,call,true,vec_get::<PsEntry>(s.entries,at).prefs.json);
+    } else { ps_void(inout o,call); }
+    return;
+  }
+  if !matched || at < 0 || at >= len(s.entries) || len(vec_get::<PsEntry>(s.entries,at).token) == 0 {
+    ps_done(inout o,call,true,"false");
+    return;
+  }
+  if ps_eq(kind,"registered") { ps_done(inout o,call,true,if ps_bound(w.devices,id,hash) { "true" } else { "false" }); return; }
+  let mut j: PsJob = ps_job(PS_TEST,call,w.epoch);
+  let session: str = "00000000-0000-0000-0000-000000000000";
+  j.item.notice.kind = string_from("result");
+  j.item.notice.event = rg_copy(w.uuid);
+  j.item.notice.title = ps_fixed(s.texts,vec_get::<PsEntry>(s.entries,at).lang,"testTitle","시험 알림");
+  j.item.notice.has_title = len(j.item.notice.title) > 0;
+  j.item.notice.session = rg_copy(session);
+  j.item.notice.target = so_wrap("{\"sessionId\":\"",session,"\"}");
+  j.item.notice.legacy = rg_copy(j.item.notice.target);
+  so_add(inout j.targets,id);
+  ps_send(inout s,inout o,w,inout j,d);
+  ps_suspend(inout s,move j);
+}
+fn ps_join_session(inout parts: Vec<PsPart>, id: str, hash: str, session: str) -> bool ! alloc {
+  let index: i64 = ps_part(parts,id);
+  match vec_at_mut::<PsPart>(inout parts,index) {
+    Some(row) => {
+      if !ps_eq(row.hash,hash) {
+        row.hash = rg_copy(hash);
+        row.sessions = vec_new::<String>();
+      }
+      if ps_contains(row.sessions,session) { return false; }
+      so_add(inout row.sessions,session);
+      return true;
+    }
+    None => {}
+  }
+  let mut sessions: Vec<String> = vec_new::<String>();
+  so_add(inout sessions,session);
+  let row: PsPart = PsPart { id: rg_copy(id), hash: rg_copy(hash), sessions: move sessions };
+  if len(parts) < ES_MAX { parts = vec_push::<PsPart>(move parts,move row); }
+  return true;
+}
+fn ps_delete_session(inout parts: Vec<PsPart>, session: str) -> bool {
+  let mut changed: bool = false;
+  let n: i64 = len(parts);
+  for i in 0..n {
+    match vec_at_mut::<PsPart>(inout parts,i) {
+      Some(row) => {
+        let size: i64 = len(row.sessions);
+        for k in 0..size {
+          if k < len(row.sessions) && ps_eq(vec_get::<String>(row.sessions,k),session) {
+            let gone: String = vec_remove::<String>(inout row.sessions,k);
+            changed = true;
+            break;
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  return changed;
+}
+fn ps_participation(inout s: PushState, inout o: PsOut, w: PsWorld, d: crate::json::JsonDocument, ev: i64, kind: str, id: str, session: str) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let hash: String = ps_field(d,ev,"keyHash");
+  if ps_eq(kind,"participate") && (len(session) == 0 || w.reset || !ps_bound(w.devices,id,hash)) { return; }
+  if ps_eq(kind,"forgetSession") { ps_stop(inout s,inout o,session,false,0); }
+  ps_load(inout s,inout o,w.iso,true);
+  let mut changed: bool = false;
+  if ps_eq(kind,"participate") { changed = ps_join_session(inout s.parts,id,hash,session); }
+  else if ps_eq(kind,"forgetSession") { changed = ps_delete_session(inout s.parts,session); }
+  else if rg_field(d,ev,"deviceId") < 0 {
+    s.parts = vec_new::<PsPart>();
+    changed = true;
+  } else {
+    let at: i64 = ps_part(s.parts,id);
+    if at >= 0 && at < len(s.parts) {
+      let gone: PsPart = vec_remove::<PsPart>(inout s.parts,at);
+      changed = true;
+    }
+  }
+  if changed { ps_save(s,inout o,true); }
+  if ps_eq(kind,"forget") {
+    ps_load(inout s,inout o,w.iso,false);
+    let at: i64 = ps_entry(s.entries,id);
+    if at >= 0 && at < len(s.entries) {
+      let gone: PsEntry = vec_remove::<PsEntry>(inout s.entries,at);
+      ps_drop(inout s,inout o,id);
+      ps_sync(inout s,inout o);
+      ps_save(s,inout o,false);
+    }
+  }
+}
+
+fn ps_event(inout s: PushState, inout o: PsOut, w: PsWorld, text: str, d: crate::json::JsonDocument) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let ev: i64 = rg_field(d,0,"ev");
+  let kind: String = ps_field(d,ev,"t");
+  let id: String = ps_field(d,ev,"deviceId");
+  let session: String = ps_field(d,ev,"sessionId");
+  let call: i64 = ps_int(d,ev,"call");
+  if ps_eq(kind,"result") { ps_result(inout s,inout o,w,text,d,ev); }
+  else if ps_eq(kind,"timer") { let key: String = ps_field(d,ev,"key"); ps_fired(inout s,inout o,w,key); }
+  else if ps_in(kind,"set registered prefsOf test") { ps_registration(inout s,inout o,w,text,d,ev,kind,id,call); }
+  else if ps_in(kind,"participate forgetParticipation forgetSession forget") {
+    ps_participation(inout s,inout o,w,d,ev,kind,id,session);
+    ps_void(inout o,call);
+  } else if ps_eq(kind,"progress") { ps_progress(inout s,inout o,w,session); }
+  else if ps_eq(kind,"clearProgress") { ps_clear_progress(inout s,inout o); }
+  else if ps_eq(kind,"clearDeferred") { ps_clear_all(inout s,inout o); }
+  else if ps_eq(kind,"connectionClosed") {
+    if w.reset { ps_void(inout o,call); }
+    else if ps_binding(w.devices,id) < 0 { ps_drop(inout s,inout o,id); ps_void(inout o,call); }
+    else { ps_request(inout s,inout o,id,"연결 닫힘",call); }
+  } else if ps_eq(kind,"pcAway") {
+    let mut ids: Vec<String> = vec_new::<String>();
+    for i in 0..len(s.boxes) {
+      let row: ref PsBox = vec_get::<PsBox>(s.boxes,i);
+      if ps_has_pc(row.items) { so_add(inout ids,row.id); }
+    }
+    for i in 0..len(ids) { ps_request(inout s,inout o,vec_get::<String>(ids,i),"PC 앞 벗어남",0); }
+  } else if ps_in(kind,"attention notify") {
+    if !w.enabled || w.reset { ps_void(inout o,call); return; }
+    let attention: bool = ps_eq(kind,"attention");
+    let mut j: PsJob = ps_job(PS_NOTIFY,call,w.epoch);
+    j.item.notice = ps_notice(text,d,ev,attention,w.uuid);
+    if attention && ps_eq(j.item.notice.kind,"schedule") { ps_void(inout o,call); return; }
+    for i in 0..len(w.devices) {
+      let b: ref PsBinding = vec_get::<PsBinding>(w.devices,i);
+      if b.phone { ps_bind(inout j.bindings,b); }
+    }
+    ps_load(inout s,inout o,w.iso,false);
+    ps_load(inout s,inout o,w.iso,true);
+    ps_notify(inout s,inout o,w,inout j,d);
+    ps_suspend(inout s,move j);
+  }
+}
+
+pub fn push_step(inout state: PushState, input_json: str) -> String ! fs, alloc {
+  let mut o: PsOut = PsOut { ops: string_new(), done: string_new() };
+  let parsed: crate::json::JsonParse = es_json(input_json);
+  match parsed {
+    crate::json::JsonParse::Failed(err) => { return string_from("{\"ops\":[],\"done\":[],\"error\":\"Invalid push input\"}"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let world: PsWorld = ps_world(d);
+      ps_event(inout state,inout o,world,input_json,d);
+      ps_pump(inout state,inout o,world);
+    }
+  }
+  let mut out: String = so_wrap("{\"ops\":[",o.ops,"],\"done\":[");
+  ps_put(inout out,o.done);
+  // Every registered device needs its binding in the next world, phone or not.
+  let mut ids: String = string_new();
+  for i in 0..len(state.entries) {
+    ps_sep(inout ids);
+    ps_quote(inout ids,vec_get::<PsEntry>(state.entries,i).id);
+  }
+  ps_put(inout out,"],\"ids\":[");
+  ps_put(inout out,ids);
+  // Once the file is read and nobody takes progress, change signals need no step.
+  let mut wanted: bool = !state.loaded;
+  for i in 0..len(state.entries) {
+    let e: ref PsEntry = vec_get::<PsEntry>(state.entries,i);
+    if len(e.token) > 0 && e.prefs.progress { wanted = true; }
+  }
+  ps_put(inout out,if wanted { "],\"progress\":true}" } else { "],\"progress\":false}" });
+  return move out;
+}

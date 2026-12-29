@@ -1,0 +1,1336 @@
+// Session rows and open views. Offsets refer to the final JSON bytes, including
+// the opening quote of each member name and excluding the following separator.
+pub struct PvObj { text: [u8], at: [i64] }
+pub struct PvName { id: [u8], name: [u8] }
+pub struct PvNames { known: bool, list: Vec<PvName>, index: HashMap<String,i64> }
+
+fn pv_bytes(inout out: [u8], value: [u8]) -> () ! alloc {
+  if len(out) <= 1099511627776-len(value) { arr_append(inout out,value,0,len(value)); }
+}
+
+fn pv_token(d: crate::json::JsonDocument, id: i64) -> [u8] ! alloc {
+  let mut token: [u8] = alloc(0,0);
+  phone_raw(inout token,d,id);
+  return move token;
+}
+
+fn pv_names_new() -> PvNames ! alloc {
+  return PvNames { known: false, list: vec_new::<PvName>(), index: map_new::<String,i64>() };
+}
+
+fn pv_names_note(inout names: PvNames, d: crate::json::JsonDocument, projects: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  names = pv_names_new();
+  names.known = true;
+  let stop: i64 = phone_end(d,projects,5);
+  if stop == 0 { return; }
+  let mut j: i64 = projects+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let id: i64 = rg_field(d,j,"id");
+    let entry: PvName = PvName { id: pv_token(d,id), name: pv_token(d,rg_field(d,j,"name")) };
+    if len(names.index) < 1099511627776 && len(names.list) < 1099511627776 {
+      let key: String = es_text(entry.id);
+      let slot: i64 = len(names.list);
+      names.index = map_insert::<String,i64>(move names.index,move key,slot);
+      names.list = vec_push::<PvName>(move names.list,move entry);
+    }
+    j = phone_next(d,j);
+  }
+}
+
+fn pv_names_of(names: PvNames, id: [u8]) -> [u8] ! alloc {
+  let mut token: [u8] = alloc(0,0);
+  let key: String = es_text(id);
+  if let Some(slot) = map_get::<String,i64>(names.index,key) {
+    if 0 <= slot && slot < len(names.list) {
+      let entry: ref PvName = vec_get::<PvName>(names.list,slot);
+      pv_bytes(inout token,entry.name);
+    }
+  }
+  return move token;
+}
+
+fn pv_paths(inout out: [u8], d: crate::json::JsonDocument, folders: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,91);
+  let stop: i64 = phone_end(d,folders,5);
+  if stop > 0 {
+    let mut j: i64 = folders+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      let path: i64 = rg_field(d,j,"path");
+      if path < 0 { phone_write(inout out,"null"); } else { phone_raw(inout out,d,path); }
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out,93);
+}
+
+fn pv_projects(inout out: [u8], d: crate::json::JsonDocument, projects: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,91);
+  let stop: i64 = phone_end(d,projects,5);
+  if stop > 0 {
+    let mut j: i64 = projects+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      let end: i64 = phone_end(d,j,6);
+      let mut k: i64 = j+1;
+      while k+1 < end
+        invariant 0 <= k && k <= len(d.tape)/6
+        decreases end-k
+      {
+        phone_member(inout out,d,k);
+        if crate::access::key_is(d,k,"folders") && phone_truth(d,k+1) { pv_paths(inout out,d,k+1); }
+        else { phone_raw(inout out,d,k+1); }
+        k = phone_next(d,k+1);
+      }
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out,93);
+}
+
+fn pv_default(inout out: [u8], d: crate::json::JsonDocument, id: i64, fallback: str) -> () ! alloc {
+  if rg_kind(d,id) <= 0 { phone_write(inout out,fallback); }
+  else { phone_raw(inout out,d,id); }
+}
+
+fn pv_draft(inout out: [u8], d: crate::json::JsonDocument, draft: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_write(inout out,"{\"text\":");
+  pv_default(inout out,d,rg_field(d,draft,"text"),"\"\"");
+  phone_write(inout out,",\"revision\":");
+  pv_default(inout out,d,rg_field(d,draft,"revision"),"0");
+  arr_push(inout out,125);
+}
+
+// Close the previous span before emitting the next comma. This also lets
+// existing nested writers append directly into the view, even for large turns.
+fn pv_key(inout out: PvObj, name: str) -> () ! alloc {
+  let end: i64 = len(out.text);
+  if len(out.at) > 0 { arr_push(inout out.at,end); }
+  phone_key(inout out.text,name);
+  let start: i64 = len(out.text);
+  arr_push(inout out.at,start-len(name)-3,start);
+}
+
+fn pv_end(inout out: PvObj) -> () ! alloc {
+  let end: i64 = len(out.text);
+  if len(out.at) > 0 { arr_push(inout out.at,end); }
+  arr_push(inout out.text,125);
+}
+
+fn pv_value(inout out: PvObj, d: crate::json::JsonDocument, name: str, id: i64, optional: bool) -> () ! alloc {
+  if id < 0 || (optional && rg_kind(d,id) == 0) { return; }
+  pv_key(inout out,name);
+  phone_raw(inout out.text,d,id);
+}
+
+fn pv_put(inout out: PvObj, d: crate::json::JsonDocument, item: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pv_value(inout out,d,name,rg_field(d,item,name),true);
+}
+
+fn pv_or(inout out: PvObj, d: crate::json::JsonDocument, name: str, id: i64, fallback: str) -> () ! alloc {
+  pv_key(inout out,name);
+  pv_default(inout out.text,d,id,fallback);
+}
+
+fn pv_bool(inout out: [u8], value: bool) -> () ! alloc {
+  if value { phone_write(inout out,"true"); } else { phone_write(inout out,"false"); }
+}
+
+fn pv_flag(inout out: PvObj, name: str, value: bool) -> () ! alloc {
+  pv_key(inout out,name);
+  pv_bool(inout out.text,value);
+}
+
+fn pv_object(inout out: PvObj, d: crate::json::JsonDocument, id: i64, name: str, keys: [str; 13], assigned: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,id) { return; }
+  pv_key(inout out,name);
+  arr_push(inout out.text,123);
+  phone_fields(inout out.text,d,id,keys,assigned);
+  arr_push(inout out.text,125);
+}
+
+// Called after the required row fields. An invalid wire rolls back its comma.
+fn pv_wire(inout out: PvObj, d: crate::json::JsonDocument, row: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mark: i64 = len(out.text);
+  phone_wire(inout out.text,d,row,name,false);
+  if len(out.text) > mark { arr_push(inout out.at,mark,mark+1,mark+4+len(name)); }
+}
+
+fn pv_status(inout text: [u16], d: crate::json::JsonDocument, status: i64, row: bool, asking: bool) -> () ! alloc {
+  if row && phone_is(d,status,"idle") { phone_literal(inout text,"쉬는 중"); }
+  else if phone_is(d,status,"running") {
+    if row { phone_literal(inout text,"답하는 중"); } else { phone_literal(inout text,"실행 중"); }
+  } else if row && phone_is(d,status,"waiting-approval") {
+    if asking { phone_literal(inout text,"질문 기다리는 중"); } else { phone_literal(inout text,"승인 기다리는 중"); }
+  }
+  else if row && phone_is(d,status,"stopping") { phone_literal(inout text,"멈추는 중"); }
+  else if phone_is(d,status,"completed") { phone_literal(inout text,"끝남"); }
+  else if phone_is(d,status,"failed") { phone_literal(inout text,"실패"); }
+  else if phone_is(d,status,"interrupted") { phone_literal(inout text,"중단됨"); }
+  else if phone_is(d,status,"unknown") { phone_literal(inout text,"결과 확인 안 됨"); }
+  else if !row && phone_is(d,status,"timeout") { phone_literal(inout text,"시간 초과"); }
+  else if !row && phone_is(d,status,"stopped") { phone_literal(inout text,"멈춤"); }
+  else { phone_ap_text(inout text,d,status); }
+}
+
+fn pv_marks(inout out: [u8], d: crate::json::JsonDocument, marks: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,91);
+  let stop: i64 = phone_end(d,marks,5);
+  if stop > 0 {
+    let mut j: i64 = marks+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,j,["id","name","kind","nextAt","","","","","","","","",""],4);
+      phone_true(inout out,d,j,"paused");
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out,93);
+}
+
+fn pv_membership(inout out: PvObj, d: crate::json::JsonDocument, origin: i64, project: i64, names: PvNames, cleared: bool) -> bool ! alloc {
+  pv_key(inout out,"worktree");
+  if origin < 0 { phone_write(inout out.text,"null"); }
+  else {
+    phone_write(inout out.text,"{\"projectId\":");
+    phone_raw(inout out.text,d,origin);
+    if rg_kind(d,origin) == 4 {
+      let source: [u8] = pv_names_of(names,pv_token(d,origin));
+      if len(source) > 0 {
+        phone_key(inout out.text,"projectName");
+        pv_bytes(inout out.text,source);
+      }
+    }
+    arr_push(inout out.text,125);
+  }
+  if phone_truth(d,project) {
+    let name: [u8] = pv_names_of(names,pv_token(d,project));
+    if !names.known || len(name) > 0 {
+      pv_value(inout out,d,"projectId",project,false);
+      if len(name) > 0 {
+        pv_key(inout out,"projectName");
+        pv_bytes(inout out.text,name);
+      }
+      return rg_kind(d,project) == 4;
+    }
+  }
+  if cleared {
+    pv_key(inout out,"projectId");
+    phone_write(inout out.text,"null");
+    pv_key(inout out,"projectName");
+    phone_write(inout out.text,"null");
+  }
+  return false;
+}
+
+// A nonnegative session means rowOf is being spread into viewOf. Overwrite
+// createdAt in place if present, and leave terminal for its later insertion.
+fn pv_row_fields(inout out: PvObj, d: crate::json::JsonDocument, row: i64, rev: [u8], names: PvNames, cleared: bool, session: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out.text,123);
+  let a: [i64; 13] = crate::access::fields(d,row,["id","title","pinned","projectPath","model","updatedAt","status","unread","queued","held","compacting","summarizing","asking"]);
+  pv_value(inout out,d,"id",a[0],false);
+  pv_value(inout out,d,"title",a[1],false);
+  pv_flag(inout out,"pinned",rg_kind(d,a[2]) == 2);
+  pv_value(inout out,d,"projectPath",a[3],false);
+  pv_value(inout out,d,"model",a[4],false);
+  pv_value(inout out,d,"updatedAt",a[5],false);
+  pv_value(inout out,d,"status",a[6],false);
+  pv_flag(inout out,"unread",rg_kind(d,a[7]) == 2);
+  pv_or(inout out,d,"queued",a[8],"0");
+  pv_or(inout out,d,"held",a[9],"0");
+  pv_flag(inout out,"compacting",rg_kind(d,a[10]) == 2);
+  pv_flag(inout out,"summarizing",rg_kind(d,a[11]) == 2);
+  pv_flag(inout out,"asking",rg_kind(d,a[12]) == 2);
+  let b: [i64; 13] = crate::access::fields(d,row,["delegating","preview","folderId","noFolder","tagId","parentId","openQuestion","browserWait","unreadOutcome","delegatingCommands","chatFolderPath","scheduleMarks","branch"]);
+  pv_or(inout out,d,"delegating",b[0],"0");
+  pv_value(inout out,d,"preview",b[1],false);
+  pv_key(inout out,"rev");
+  pv_bytes(inout out.text,rev);
+  let mut summary: [u16] = phone_units(d,a[1]);
+  phone_literal(inout summary," · ");
+  pv_status(inout summary,d,a[6],true,phone_truth(d,a[12]));
+  phone_cut(inout summary,200);
+  pv_key(inout out,"summary");
+  phone_quote(inout out.text,summary);
+  pv_value(inout out,d,"folderId",b[2],true);
+  pv_flag(inout out,"noFolder",rg_kind(d,b[3]) == 2);
+  pv_or(inout out,d,"tagId",b[4],"null");
+  pv_or(inout out,d,"parentId",b[5],"null");
+  pv_flag(inout out,"openQuestion",rg_kind(d,b[6]) == 2);
+  pv_flag(inout out,"browserWait",rg_kind(d,b[7]) == 2);
+  pv_key(inout out,"unreadOutcome");
+  if phone_truth(d,b[8]) {
+    arr_push(inout out.text,123);
+    phone_assign(inout out.text,d,b[8],"at");
+    phone_assign(inout out.text,d,b[8],"answerOnly");
+    arr_push(inout out.text,125);
+  } else { phone_write(inout out.text,"null"); }
+  pv_or(inout out,d,"delegatingCommands",b[9],"0");
+  pv_or(inout out,d,"chatFolderPath",b[10],"null");
+  pv_key(inout out,"scheduleMarks");
+  pv_marks(inout out.text,d,b[11]);
+  pv_or(inout out,d,"branchRootId",rg_field(d,b[12],"rootId"),"null");
+  let c: [i64; 13] = crate::access::fields(d,row,["worktreeOriginProjectId","projectId","engine","account","createdAt","workingSince","previewKind","previewI18n","approval","effort","lockedReason","lockedReasonI18n","terminal"]);
+  let seen: bool = pv_membership(inout out,d,c[0],c[1],names,cleared);
+  pv_value(inout out,d,"engine",c[2],true);
+  pv_value(inout out,d,"account",c[3],true);
+  let created: bool = rg_kind(d,c[4]) > 0;
+  if session < 0 { pv_value(inout out,d,"createdAt",c[4],true); }
+  else if created { pv_value(inout out,d,"createdAt",rg_field(d,session,"createdAt"),false); }
+  pv_value(inout out,d,"workingSince",c[5],true);
+  pv_value(inout out,d,"previewKind",c[6],true);
+  if c[7] >= 0 { pv_wire(inout out,d,row,"previewI18n"); }
+  pv_value(inout out,d,"approval",c[8],true);
+  pv_or(inout out,d,"effort",c[9],"null");
+  pv_value(inout out,d,"lockedReason",c[10],true);
+  if rg_kind(d,c[10]) > 0 && c[11] >= 0 { pv_wire(inout out,d,row,"lockedReasonI18n"); }
+  if session >= 0 {
+    pv_put(inout out,d,session,"customTitle");
+    if !created { pv_value(inout out,d,"createdAt",rg_field(d,session,"createdAt"),false); }
+  } else if phone_truth(d,c[12]) {
+    pv_key(inout out,"terminal");
+    arr_push(inout out.text,123);
+    if !phone_truth(d,b[3]) { phone_value(inout out.text,d,"cwd",a[3],false); }
+    phone_fields(inout out.text,d,c[12],["state","started","doneAt","","","","","","","","","",""],0);
+    arr_push(inout out.text,125);
+  }
+  return seen;
+}
+
+fn pv_row(inout out: [u8], d: crate::json::JsonDocument, row: i64, rev: [u8], names: PvNames, cleared: bool) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut text: [u8] = alloc(0,0);
+  let mut at: [i64] = alloc(0,0);
+  arr_reserve(inout text,512);
+  arr_reserve(inout at,128);
+  let mut obj: PvObj = PvObj { text: move text, at: move at };
+  let seen: bool = pv_row_fields(inout obj,d,row,rev,names,cleared,-1);
+  pv_end(inout obj);
+  pv_bytes(inout out,obj.text);
+  return seen;
+}
+
+// The attachment and wire writers include the source member name. Reuse
+// their whole projection and splice only its value when the name changes.
+fn pv_attachments(inout out: PvObj, d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pv_key(inout out,name);
+  let mut field: [u8] = alloc(0,0);
+  phone_turn_attachments(inout field,d,id);
+  let start: i64 = len("\"attachments\":");
+  if len(field) > start { pv_bytes(inout out.text,subview(field,start,len(field))); }
+  else { phone_write(inout out.text,"[]"); }
+}
+
+fn pv_alias_wire(inout out: [u8], d: crate::json::JsonDocument, id: i64, source: str, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut field: [u8] = alloc(0,0);
+  phone_wire(inout field,d,id,source,false);
+  let start: i64 = len(source)+3;
+  if len(field) > start {
+    phone_key(inout out,name);
+    pv_bytes(inout out,subview(field,start,len(field)));
+  }
+}
+
+fn pv_wait_kind(d: crate::json::JsonDocument, wait: i64) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  if phone_truth(d,rg_field(d,wait,"prep")) { return rg_copy("prep"); }
+  if phone_truth(d,rg_field(d,wait,"children")) { return rg_copy("children"); }
+  if phone_truth(d,rg_field(d,wait,"engineUpdate")) { return rg_copy("engine-update"); }
+  if phone_truth(d,rg_field(d,wait,"admin")) { return rg_copy("admin"); }
+  return rg_copy("folder");
+}
+
+fn pv_queue(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,item,["id","text","createdAt","state","","","","","","","","",""],4);
+  let state: i64 = rg_field(d,item,"state");
+  let wait: i64 = rg_field(d,item,"waitingFor");
+  let waiting: bool = phone_is(d,state,"waiting");
+  let kind: String = pv_wait_kind(d,wait);
+  let held: i64 = rg_field(d,item,"heldReason");
+  let delivery: i64 = rg_field(d,item,"delivery");
+  let n: i64 = crate::access::array_length(d,delivery);
+  let mut summary: [u16] = alloc(0,0);
+  if n > 0 {
+    phone_literal(inout summary,"위임 결과 전달 ");
+    phone_ap_number(inout summary,n);
+    phone_literal(inout summary,"개");
+  } else {
+    phone_literal(inout summary,"대기 요청: ");
+    let line: [u16] = phone_first(phone_units(d,rg_field(d,item,"text")),150);
+    if len(line) == 0 { phone_literal(inout summary,"(글 없음)"); }
+    else { phone_ap_add(inout summary,line); }
+  }
+  if phone_is(d,state,"held") {
+    phone_literal(inout summary," · 멈춤");
+    if phone_truth(d,held) { phone_literal(inout summary,": "); phone_ap_first(inout summary,d,held,60); }
+  } else if n <= 0 && waiting {
+    if string_eq(kind,"folder") { phone_literal(inout summary," · 폴더 대기"); }
+    else if string_eq(kind,"prep") { phone_literal(inout summary," · 준비 대기"); }
+    else { phone_literal(inout summary," · 작업 대기"); }
+    if phone_truth(d,wait) {
+      phone_literal(inout summary,": ");
+      let stuck: i64 = rg_field(d,wait,"stuck");
+      let label: i64 = if phone_truth(d,stuck) { stuck } else { rg_field(d,wait,"title") };
+      phone_ap_first(inout summary,d,label,60);
+    }
+  }
+  phone_ap_summary(inout out,move summary);
+  phone_turn_attachments(inout out,d,rg_field(d,item,"attachments"));
+  phone_value(inout out,d,"heldReason",held,true);
+  phone_wire(inout out,d,item,"heldReasonI18n",false);
+  if phone_truth(d,delivery) { phone_value(inout out,d,"delivery",delivery,false); }
+  phone_put(inout out,d,item,"continuation");
+  if waiting && phone_truth(d,wait) {
+    phone_key(inout out,"waitKind");
+    arr_push(inout out,34);
+    phone_write(inout out,kind);
+    phone_write(inout out,"\",\"waitingFor\":{\"kind\":\"");
+    phone_write(inout out,kind);
+    arr_push(inout out,34);
+    let admin: i64 = rg_field(d,wait,"admin");
+    let id: i64 = if phone_truth(d,admin) { admin } else { rg_field(d,wait,"sessionId") };
+    if phone_truth(d,id) { phone_value(inout out,d,"id",id,false); }
+    arr_push(inout out,125);
+    phone_value(inout out,d,"waitTitle",rg_field(d,wait,"title"),false);
+    pv_alias_wire(inout out,d,wait,"titleI18n","waitTitleI18n");
+    phone_value(inout out,d,"waitStuck",rg_field(d,wait,"stuck"),true);
+    pv_alias_wire(inout out,d,wait,"stuckI18n","waitStuckI18n");
+  }
+}
+
+fn pv_run_summary(inout out: [u8], d: crate::json::JsonDocument, item: i64, take prefix: [u16]) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut summary: [u16] = move prefix;
+  phone_literal(inout summary," · ");
+  pv_status(inout summary,d,rg_field(d,item,"status"),false,false);
+  let error: i64 = rg_field(d,item,"error");
+  if phone_truth(d,error) {
+    phone_literal(inout summary," · ");
+    phone_ap_first(inout summary,d,error,80);
+  }
+  phone_ap_summary(inout out,move summary);
+}
+
+fn pv_compaction(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,item,["id","engine","model","status","createdAt","","","","","","","",""],5);
+  let restart: i64 = rg_field(d,item,"restart");
+  let mut prefix: [u16] = alloc(0,0);
+  if phone_truth(d,restart) { phone_literal(inout prefix,"여기서 새로 시작"); }
+  else if phone_is(d,rg_field(d,item,"kind"),"summary") { phone_literal(inout prefix,"넘길 요약"); }
+  else { phone_literal(inout prefix,"context 압축"); }
+  pv_run_summary(inout out,d,item,move prefix);
+  phone_fields(inout out,d,item,["trigger","kind","source","completedAt","preTokens","postTokens","hasSummary","summaryChars","error","afterTurnId","durationMs","",""],0);
+  phone_wire(inout out,d,item,"errorI18n",false);
+  if phone_truth(d,restart) {
+    phone_key(inout out,"restart");
+    arr_push(inout out,123);
+    phone_turn_rows(inout out,d,rg_field(d,restart,"documents"),"documents",["name","path","source","mode","","","","","","","","",""],3);
+    phone_put(inout out,d,restart,"auto");
+    phone_put(inout out,d,restart,"reason");
+    phone_true(inout out,d,restart,"newWork");
+    arr_push(inout out,125);
+  }
+}
+
+// Write attempts and operations have different file contracts. In both cases
+// keep only the public fields; operation checkpoints and copy paths stay local.
+fn pv_write_files(inout out: [u8], d: crate::json::JsonDocument, files: i64, op: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,files,5);
+  if stop == 0 { return; }
+  phone_key(inout out,"files");
+  arr_push(inout out,91);
+  let mut j: i64 = files+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    if op { phone_fields(inout out,d,j,["path","action","result","merged","","","","","","","","",""],3); }
+    else { phone_fields(inout out,d,j,["path","kind","added","removed","binary","","","","","","","",""],2); }
+    phone_clean(inout out,d,j,"reason",true);
+    if !op { phone_wire(inout out,d,j,"reasonI18n",true); }
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn pv_write_records(inout out: [u8], d: crate::json::JsonDocument, item: i64, name: str, op: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let records: i64 = rg_field(d,item,name);
+  let stop: i64 = phone_end(d,records,5);
+  if stop == 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = records+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    if op {
+      phone_fields(inout out,d,j,["id","kind","attemptId","stage","startedAt","by","undoOf","completedAt","","","","",""],5);
+    } else {
+      phone_fields(inout out,d,j,["id","index","engine","model","status","startedAt","completedAt","resultUnknown","reply","partialReply","error","ignoredNew",""],6);
+      phone_clean(inout out,d,j,"filesError",true);
+      phone_clean(inout out,d,j,"blocked",true);
+      phone_wire(inout out,d,j,"filesErrorI18n",true);
+      phone_wire(inout out,d,j,"blockedI18n",true);
+      phone_key(inout out,"hasPlace");
+      pv_bool(inout out,phone_truth(d,rg_field(d,j,"place")));
+    }
+    pv_write_files(inout out,d,rg_field(d,j,"files"),op);
+    if op { phone_clean(inout out,d,j,"error",true); }
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn pv_write(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,item) { return; }
+  phone_key(inout out,"write");
+  arr_push(inout out,123);
+  pv_write_records(inout out,d,item,"attempts",false);
+  pv_write_records(inout out,d,item,"ops",true);
+  let outcome: i64 = rg_field(d,item,"outcome");
+  if phone_is(d,rg_field(d,outcome,"kind"),"applied") {
+    phone_turn_object(inout out,d,outcome,"outcome",["kind","at","attemptId","opId","by","","","","","","","",""],4);
+  } else {
+    phone_turn_object(inout out,d,outcome,"outcome",["kind","at","","","","","","","","","","",""],2);
+  }
+  arr_push(inout out,125);
+}
+
+fn pv_request(inout out: [u8], d: crate::json::JsonDocument, item: i64, name: str, direct: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,item) { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,123);
+  if direct { phone_fields(inout out,d,item,["requestId","clientRequestId","task","at","approval","","","","","","","",""],0); }
+  phone_fields(inout out,d,item,["role","mode","folder","timeoutMinutes","","","","","","","","",""],0);
+  phone_turn_object(inout out,d,rg_field(d,item,"target"),"target",["engine","model","effort","account","","","","","","","","",""],0);
+  arr_push(inout out,125);
+}
+
+fn pv_extras(inout out: [u8], d: crate::json::JsonDocument, item: i64, command: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"executor");
+  if command { phone_write(inout out,"{\"kind\":\"shell\"}"); }
+  else { phone_write(inout out,"{\"kind\":\"worker\"}"); }
+  phone_fields(inout out,d,item,["unknownReleasedAt","task","command","description","timeoutMinutes","role","policySource","effort","fallback","origin","retryOf","attempt",""],0);
+  phone_assign(inout out,d,item,"exitCode");
+  if phone_truth(d,rg_field(d,item,"fallback")) { phone_wire(inout out,d,item,"fallbackI18n",false); }
+  phone_put(inout out,d,item,"startChoice");
+  phone_turn_object(inout out,d,rg_field(d,item,"account"),"account",["id","name","","","","","","","","","","",""],2);
+  let direct: i64 = rg_field(d,item,"direct");
+  pv_request(inout out,d,rg_field(d,item,"requested"),"requested",false);
+  pv_request(inout out,d,direct,"direct",true);
+  phone_turn_object(inout out,d,rg_field(d,item,"resolved"),"resolved",["by","filled","","","","","","","","","","",""],1);
+  phone_turn_object(inout out,d,rg_field(d,item,"pendingApproval"),"pendingApproval",["id","command","cwd","reason","at","","","","","","","",""],5);
+  pv_write(inout out,d,rg_field(d,item,"write"));
+  let main: i64 = rg_field(d,item,"mainApply");
+  if phone_truth(d,main) {
+    phone_key(inout out,"mainApply");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,main,["attempt","at","state","","","","","","","","","",""],3);
+    if !phone_is(d,rg_field(d,main,"state"),"conflict") { phone_put(inout out,d,main,"detail"); }
+    phone_put(inout out,d,main,"by");
+    phone_put(inout out,d,main,"conflicts");
+    arr_push(inout out,125);
+  }
+  phone_fields(inout out,d,item,["deadlineAt","correctedAt","correctionDeliveredTurnId","","","","","","","","","",""],0);
+  let events: i64 = rg_field(d,item,"handoffs");
+  if crate::access::array_length(d,events) > 0 {
+    phone_turn_rows(inout out,d,events,"handoffs",["from","to","reason","cause","id","at","","","","","","",""],3);
+  }
+  phone_true(inout out,d,item,"deliveryWait");
+  phone_true(inout out,d,item,"deliveryCanceled");
+  phone_put(inout out,d,item,"followupOf");
+  phone_put(inout out,d,item,"followupCount");
+  phone_put(inout out,d,direct,"continueOf");
+  phone_true(inout out,d,item,"followupAllowed");
+  phone_turn_object(inout out,d,rg_field(d,item,"activitySummary"),"activitySummary",["total","read","search","list","command","web","edit","other","failed","unconfirmed","capped","",""],0);
+}
+
+fn pv_delegation(inout out: [u8], d: crate::json::JsonDocument, item: i64, contract: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mode: i64 = rg_field(d,item,"mode");
+  let command: bool = phone_is(d,mode,"command");
+  let check: bool = phone_is(d,mode,"check");
+  phone_assign(inout out,d,item,"id");
+  phone_assign(inout out,d,item,"turnId");
+  phone_key(inout out,"engine");
+  pv_default(inout out,d,rg_field(d,item,"engine"),"\"claude\"");
+  phone_key(inout out,"model");
+  pv_default(inout out,d,rg_field(d,item,"model"),"\"shell\"");
+  if contract < 2 && (command || check || phone_is(d,mode,"write")) {
+    phone_key(inout out,"mode");
+    phone_write(inout out,"\"research\"");
+  } else { phone_value(inout out,d,"mode",mode,false); }
+  phone_fields(inout out,d,item,["directory","status","createdAt","","","","","","","","","",""],3);
+  phone_key(inout out,"usage");
+  pv_default(inout out,d,rg_field(d,item,"usage"),"null");
+  let mut prefix: [u16] = alloc(0,0);
+  if command { phone_literal(inout prefix,"위임(명령)"); }
+  else if check || phone_is(d,mode,"research") { phone_literal(inout prefix,"위임(조사)"); }
+  else { phone_literal(inout prefix,"위임(생성)"); }
+  pv_run_summary(inout out,d,item,move prefix);
+  phone_fields(inout out,d,item,["completedAt","hasResult","resultTruncated","error","costUsd","deliveredTurnId","outcome","","","","","",""],0);
+  if phone_truth(d,rg_field(d,item,"error")) { phone_wire(inout out,d,item,"errorI18n",false); }
+  let reason: i64 = rg_field(d,item,"unknownReason");
+  if phone_truth(d,reason) {
+    phone_value(inout out,d,"unknownReason",reason,true);
+    phone_wire(inout out,d,item,"unknownReasonI18n",false);
+  }
+  let process: i64 = rg_field(d,item,"unknownProcess");
+  if rg_one_of(d,process,"alive gone unchecked") { phone_value(inout out,d,"unknownProcess",process,false); }
+  if contract >= 2 { pv_extras(inout out,d,item,command); }
+}
+
+// Object.keys enumerates array indices first, then other names in insertion
+// order. Reassigning a progress entry changes its value but keeps its position.
+fn pv_array_index(token: [u8]) -> i64 {
+  if len(token) < 3 || len(token) > 12 || (len(token) > 3 && token[1] == 48) { return -1; }
+  let mut n: i64 = 0;
+  let stop: i64 = len(token)-1;
+  for i in 1..stop
+    invariant 0 <= n && n < 4294967295
+  {
+    let c: i64 = token[i];
+    if c < 48 || c > 57 { return -1; }
+    n = n*10+c-48;
+    if n >= 4294967295 { return -1; }
+  }
+  return n;
+}
+
+fn pv_progress_entry(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_member(inout out,d,rg_field(d,item,"id"));
+  arr_push(inout out,123);
+  phone_fields(inout out,d,rg_field(d,item,"progress"),["tools","last","at","","","","","","","","","",""],0);
+  arr_push(inout out,125);
+}
+
+fn pv_progress(inout out: PvObj, d: crate::json::JsonDocument, items: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,items,5);
+  if stop == 0 { return; }
+  let mut numeric: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut latest: HashMap<String,i64> = map_new::<String,i64>();
+  let mut indices: [i64] = alloc(0,0);
+  let mut order: [i64] = alloc(0,0);
+  let mut found: bool = false;
+  let mut j: i64 = items+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if phone_is(d,rg_field(d,j,"status"),"running") && phone_truth(d,rg_field(d,j,"progress")) {
+      found = true;
+      let id: i64 = rg_field(d,j,"id");
+      let token: [u8] = pv_token(d,id);
+      let index: i64 = pv_array_index(token);
+      if index >= 0 {
+        if !map_contains::<i64,i64>(numeric,index) { arr_push(inout indices,index); }
+        if len(numeric) < 1099511627776 { numeric = map_insert::<i64,i64>(move numeric,index,j); }
+      } else if !phone_is(d,id,"__proto__") {
+        let key: String = es_text(token);
+        if !map_contains::<String,i64>(latest,key) { arr_push(inout order,id); }
+        if len(latest) < 1099511627776 { latest = map_insert::<String,i64>(move latest,move key,j); }
+      }
+    }
+    j = phone_next(d,j);
+  }
+  if !found { return; }
+  pv_key(inout out,"delegationProgress");
+  arr_push(inout out.text,123);
+  arr_sort(inout indices);
+  for i in 0..len(indices) {
+    if let Some(node) = map_get::<i64,i64>(numeric,indices[i]) { pv_progress_entry(inout out.text,d,node); }
+  }
+  for i in 0..len(order) {
+    let key: String = es_text(pv_token(d,order[i]));
+    if let Some(node) = map_get::<String,i64>(latest,key) { pv_progress_entry(inout out.text,d,node); }
+  }
+  arr_push(inout out.text,125);
+}
+
+// Backend clocks use toISOString(). Reuse the registry parser for those
+// values. Normalize ISO offsets, extended years and fractional seconds before
+// parsing other ISO timestamps. A Gregorian cycle is exactly 146097 days.
+fn pv_iso(u: [u16]) -> i64 ! alloc {
+  let standard: i64 = rg_time(u);
+  if standard != RG_BAD { return standard; }
+  let mut year: i64 = rg_digits(u,0,4);
+  let mut p: i64 = 4;
+  if rg_unit(u,0,43) || rg_unit(u,0,45) {
+    let hi: i64 = rg_digits(u,1,2);
+    let lo: i64 = rg_digits(u,3,4);
+    if hi < 0 || hi > 99 || lo < 0 || lo > 9999 { return RG_BAD; }
+    year = hi*10000+lo;
+    if rg_unit(u,0,45) {
+      if year == 0 { return RG_BAD; }
+      year = 0-year;
+    }
+    p = 7;
+  } else if year < 0 || year > 9999 { return RG_BAD; }
+  if year < -271821 || year > 275760 { return RG_BAD; }
+  let cycles: i64 = (year+400000)/400-1005;
+  let within: i64 = year-cycles*400;
+  if within < 2000 || within > 2399 || cycles < -700 || cycles > 700 { return RG_BAD; }
+  let mut stamp: [u16] = alloc(0,0);
+  phone_ap_number(inout stamp,within);
+  if p == len(u) { phone_literal(inout stamp,"-01-01"); }
+  else {
+    if !rg_unit(u,p,45) || p+3 > len(u) { return RG_BAD; }
+    phone_append(inout stamp,u,p,p+3);
+    p = p+3;
+    if p == len(u) { phone_literal(inout stamp,"-01"); }
+    else {
+      if !rg_unit(u,p,45) || p+3 > len(u) { return RG_BAD; }
+      phone_append(inout stamp,u,p,p+3);
+      p = p+3;
+    }
+  }
+  let mut offset: i64 = 0;
+  if p == len(u) || (p+1 == len(u) && (rg_unit(u,p,90) || rg_unit(u,p,122))) {
+    phone_literal(inout stamp,"T00:00:00");
+  } else {
+    if !(rg_unit(u,p,84) || rg_unit(u,p,116) || rg_unit(u,p,32)) || p+6 > len(u) { return RG_BAD; }
+    arr_push(inout stamp,84);
+    phone_append(inout stamp,u,p+1,p+6);
+    p = p+6;
+    if rg_unit(u,p,58) {
+      if p+3 > len(u) { return RG_BAD; }
+      phone_append(inout stamp,u,p,p+3);
+      p = p+3;
+      if p < len(u) && rg_unit(u,p,46) {
+        arr_push(inout stamp,46);
+        p = p+1;
+        let first: i64 = p;
+        while p < len(u) && es_digit(u[p])
+          invariant 0 <= first && first <= p && p <= len(u)
+          decreases len(u)-p
+        {
+          if p-first < 3 { arr_push(inout stamp,u[p]); }
+          p = p+1;
+        }
+        if p == first { return RG_BAD; }
+      }
+    } else { phone_literal(inout stamp,":00"); }
+    if rg_unit(u,p,43) || rg_unit(u,p,45) {
+      let h: i64 = rg_digits(u,p+1,2);
+      let m: i64 = if rg_unit(u,p+3,58) { p+4 } else { p+3 };
+      let minute: i64 = rg_digits(u,m,2);
+      if m+2 != len(u) || h < 0 || h > 23 || minute < 0 || minute > 59 { return RG_BAD; }
+      offset = h*3600000+minute*60000;
+      if rg_unit(u,p,45) { offset = 0-offset; }
+    } else if p+1 != len(u) || !(rg_unit(u,p,90) || rg_unit(u,p,122)) { return RG_BAD; }
+  }
+  arr_push(inout stamp,90);
+  let base: i64 = rg_time(stamp);
+  if base < 0 || base > 20000000000000 || offset < -86400000 || offset > 86400000 { return RG_BAD; }
+  let ms: i64 = base+cycles*12622780800000-offset;
+  if ms < -8640000000000000 || ms > 8640000000000000 { return RG_BAD; }
+  return ms;
+}
+
+fn pv_number(d: crate::json::JsonDocument, id: i64) -> f64 {
+  if rg_kind(d,id) != 3 { return 0.0; }
+  let span: crate::access::Span = crate::access::raw_span(d,id);
+  if span.status != 0 { return 0.0; }
+  let Some(value) = str_from_utf8_view(subview(d.source,span.start,span.end)) else { return 0.0; };
+  return so_number(value);
+}
+
+fn pv_computed(inout out: [u8], n: f64) -> () ! alloc {
+  if !f64_is_finite(n) { phone_write(inout out,"null"); }
+  else if n >= -9007199254740991.0 && n <= 9007199254740991.0 && f64_floor(n) == n {
+    let number: String = string_push_int(string_new(),i64(n));
+    phone_write(inout out,number);
+  } else {
+    let text: String = string_push_f64(string_new(),n);
+    phone_write(inout out,text);
+  }
+}
+
+fn pv_auto(inout out: [u8], d: crate::json::JsonDocument, budget: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let auto: i64 = rg_field(d,budget,"autoContinue");
+  if !phone_truth(d,auto) { return; }
+  phone_key(inout out,"autoContinue");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,auto,"count");
+  phone_true(inout out,d,auto,"stopped");
+  arr_push(inout out,125);
+}
+
+fn pv_part(inout out: [u8], d: crate::json::JsonDocument, used: i64, limits: i64, kind: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_sep(inout out);
+  phone_write(inout out,"{\"kind\":\"");
+  phone_write(inout out,kind);
+  arr_push(inout out,34);
+  phone_value(inout out,d,"used",rg_field(d,used,kind),false);
+  phone_value(inout out,d,"limit",rg_field(d,limits,kind),false);
+  arr_push(inout out,125);
+}
+
+fn pv_budget(inout out: [u8], d: crate::json::JsonDocument, budget: i64, halted: bool, now_ms: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,123);
+  phone_fields(inout out,d,budget,["id","openedAt","state","","","","","","","","","",""],3);
+  let limits: i64 = rg_field(d,budget,"limits");
+  let used: i64 = rg_field(d,budget,"used");
+  phone_turn_object(inout out,d,limits,"limits",["timeMinutes","delegations","commands","reviews","checks","","","","","","","",""],5);
+  phone_turn_object(inout out,d,used,"used",["activeMs","delegations","commands","reviews","checks","tools","failures","retries","","","","",""],8);
+  phone_true(inout out,d,budget,"unlimited");
+  let since: i64 = rg_field(d,budget,"activeSince");
+  phone_value(inout out,d,"activeSince",since,true);
+  phone_turn_object(inout out,d,rg_field(d,budget,"halt"),"halt",["reason","at","","","","","","","","","","",""],2);
+  pv_auto(inout out,d,budget);
+  let mut running: f64 = 0.0;
+  if phone_truth(d,since) {
+    let start: i64 = pv_iso(phone_units(d,since));
+    if start != RG_BAD && now_ms > start { running = f64(now_ms)-f64(start); }
+  }
+  let active: i64 = rg_field(d,used,"activeMs");
+  let cap: i64 = if rg_kind(d,rg_field(d,budget,"unlimited")) == 2 { -1 } else { limits };
+  phone_key(inout out,"parts");
+  phone_write(inout out,"[{\"kind\":\"time\",\"used\":");
+  if active < 0 { phone_write(inout out,"null"); }
+  else { pv_computed(inout out,f64_floor((pv_number(d,active)+running)/60000.0)); }
+  phone_value(inout out,d,"limit",rg_field(d,cap,"timeMinutes"),false);
+  arr_push(inout out,125);
+  pv_budget_counts(inout out,d,used,cap);
+  if halted { pv_part(inout out,d,used,-1,"tools"); }
+  if pv_number(d,rg_field(d,used,"failures")) > 0.0 { pv_part(inout out,d,used,-1,"failures"); }
+  if halted && pv_number(d,rg_field(d,used,"retries")) > 0.0 { pv_part(inout out,d,used,-1,"retries"); }
+  arr_push(inout out,93,125);
+}
+
+fn pv_card(inout out: [u8], d: crate::json::JsonDocument, card: i64, budget: i64, halted: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,123);
+  phone_fields(inout out,d,card,["deliverable","done","updatedAt","","","","","","","","","",""],3);
+  let targets: i64 = rg_field(d,card,"targets");
+  let verify: i64 = rg_field(d,card,"verify");
+  let stop: i64 = phone_end(d,verify,5);
+  let mut planned: i64 = 0;
+  if stop > 0 {
+    let mut j: i64 = verify+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6 && 0 <= planned && planned <= j
+      decreases stop-j
+    {
+      if phone_is(d,rg_field(d,j,"status"),"planned") { planned = planned+1; }
+      j = phone_next(d,j);
+    }
+  }
+  phone_key(inout out,"pending");
+  let unknown: i64 = rg_field(d,targets,"unknown");
+  let count: f64 = pv_number(d,unknown);
+  let pending: f64 = count+f64(planned);
+  if rg_kind(d,unknown) == 3 && pending == count { phone_raw(inout out,d,unknown); }
+  else { pv_computed(inout out,pending); }
+  phone_turn_object(inout out,d,targets,"targets",["confirmed","candidate","unknown","note","","","","","","","","",""],0);
+  phone_turn_rows(inout out,d,verify,"verify",["label","status","","","","","","","","","","",""],2);
+  phone_put(inout out,d,card,"conflicts");
+  phone_put(inout out,d,card,"state");
+  if halted { phone_key(inout out,"halted"); phone_write(inout out,"true"); }
+  phone_put(inout out,d,rg_field(d,card,"by"),"turnId");
+  pv_auto(inout out,d,budget);
+  arr_push(inout out,125);
+}
+
+// The final non-delivery steer decides cancellation, even when its sender
+// disqualifies it. Do not fall back to the main message in that case.
+fn pv_last(skip_delivery: bool, d: crate::json::JsonDocument, items: i64) -> i64
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,items,5);
+  if stop == 0 { return -1; }
+  let mut last: i64 = -1;
+  let mut j: i64 = items+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if !skip_delivery || !phone_truth(d,rg_field(d,j,"delivery")) { last = j; }
+    j = phone_next(d,j);
+  }
+  return last;
+}
+
+fn pv_person(d: crate::json::JsonDocument, sender: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !phone_truth(d,sender) { return true; }
+  let via: i64 = rg_field(d,sender,"via");
+  if phone_is(d,via,"local") { return !phone_truth(d,rg_field(d,sender,"scheduled")); }
+  return phone_is(d,via,"remote") && !phone_truth(d,rg_field(d,sender,"ai"));
+}
+
+fn pv_cancel(inout out: PvObj, d: crate::json::JsonDocument, turn: i64, compactions: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if turn < 0 { return; }
+  let at: [i64; 13] = crate::access::fields(d,turn,["id","copiedFrom","imported","delivery","merged","recovery","status","sentFrom","steers","","","",""]);
+  if phone_truth(d,at[1]) || phone_truth(d,at[2]) || phone_truth(d,at[3]) || phone_truth(d,at[4]) || phone_truth(d,at[5]) { return; }
+  if phone_is(d,at[6],"unknown") || phone_is(d,rg_field(d,at[7],"via"),"ai") { return; }
+  let stop: i64 = phone_end(d,compactions,5);
+  if stop > 0 {
+    let mut j: i64 = compactions+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      if phone_turn_same(d,rg_field(d,j,"afterTurnId"),d,at[0]) || phone_turn_same(d,rg_field(d,j,"coversTurnId"),d,at[0]) { return; }
+      j = phone_next(d,j);
+    }
+  }
+  let steer: i64 = pv_last(true,d,at[8]);
+  if steer >= 0 && !pv_person(d,rg_field(d,steer,"sentFrom")) { return; }
+  pv_key(inout out,"sendCancelTarget");
+  arr_push(inout out.text,123);
+  phone_value(inout out.text,d,"turnId",at[0],false);
+  if steer >= 0 { phone_value(inout out.text,d,"steerId",rg_field(d,steer,"id"),false); }
+  arr_push(inout out.text,125);
+}
+
+fn pv_proposal(inout out: [u8], d: crate::json::JsonDocument, proposal: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_fields(inout out,d,proposal,["id","turnId","createdAt","","","","","","","","","",""],3);
+  let items: i64 = rg_field(d,proposal,"items");
+  let stop: i64 = phone_end(d,items,5);
+  phone_key(inout out,"items");
+  arr_push(inout out,91);
+  if stop > 0 {
+    let mut j: i64 = items+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_fields(inout out,d,j,["id","risk","reason","state","","","","","","","","",""],4);
+      pv_setting(inout out,d,rg_field(d,j,"id"));
+      phone_turn_object(inout out,d,rg_field(d,j,"target"),"target",["sessionId","projectId","","","","","","","","","","",""],0);
+      phone_fields(inout out,d,j,["from","to","actual","needs","problem","at","","","","","","",""],0);
+      let detail: i64 = rg_field(d,j,"detail");
+      if phone_truth(d,detail) {
+        phone_key(inout out,"detail");
+        phone_scrub_value(inout out,d,detail);
+      }
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out,93);
+  phone_fields(inout out,d,proposal,["note","topic","revertedAt","","","","","","","","","",""],0);
+}
+
+fn pv_topic(inout out: [u8], d: crate::json::JsonDocument, done: i64, current: i64, linked: bool, only: bool, name: str) -> () ! alloc {
+  if only && !linked { return; }
+  let stop: i64 = phone_end(d,done,5);
+  let mut completed: bool = false;
+  if stop > 0 {
+    let mut j: i64 = done+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      if phone_is(d,j,name) { completed = true; break; }
+      j = phone_next(d,j);
+    }
+  }
+  phone_sep(inout out);
+  phone_write(inout out,"{\"id\":\"");
+  phone_write(inout out,name);
+  phone_write(inout out,"\",\"done\":");
+  pv_bool(inout out,completed);
+  phone_key(inout out,"current");
+  pv_bool(inout out,phone_is(d,current,name));
+  arr_push(inout out,125);
+}
+
+fn pv_pending(d: crate::json::JsonDocument, items: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,items,5);
+  if stop == 0 { return false; }
+  let mut j: i64 = items+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if phone_is(d,rg_field(d,j,"state"),"pending") { return true; }
+    j = phone_next(d,j);
+  }
+  return false;
+}
+
+fn pv_show_end(d: crate::json::JsonDocument, assistant: i64, proposals: i64, last: i64, topic: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let saved: i64 = rg_field(d,assistant,"topics");
+  if phone_truth(d,saved) && phone_turn_same(d,rg_field(d,saved,"turnId"),d,last) {
+    return phone_truth(d,rg_field(d,saved,"show"));
+  }
+  let stop: i64 = phone_end(d,proposals,5);
+  let mut found: bool = false;
+  if stop > 0 {
+    let mut j: i64 = proposals+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      if phone_turn_same(d,rg_field(d,j,"turnId"),d,last) {
+        found = true;
+        if pv_pending(d,rg_field(d,j,"items")) { return false; }
+      }
+      j = phone_next(d,j);
+    }
+  }
+  return found || pv_review(d,topic);
+}
+
+fn pv_turn_topic(d: crate::json::JsonDocument, turn: i64, prior: i64) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut topic: i64 = rg_field(d,turn,"settingsTopic");
+  if !phone_truth(d,topic) { topic = prior; }
+  let steers: i64 = rg_field(d,turn,"steers");
+  let stop: i64 = phone_end(d,steers,5);
+  if stop > 0 {
+    let mut j: i64 = steers+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let next: i64 = rg_field(d,j,"settingsTopic");
+      if phone_truth(d,next) && phone_is(d,rg_field(d,j,"status"),"delivered") { topic = next; }
+      j = phone_next(d,j);
+    }
+  }
+  return topic;
+}
+
+fn pv_running(d: crate::json::JsonDocument, turn: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let status: i64 = rg_field(d,turn,"status");
+  return phone_is(d,status,"running") || phone_is(d,status,"waiting-approval") || phone_is(d,status,"stopping");
+}
+
+fn pv_topics(inout out: [u8], d: crate::json::JsonDocument, assistant: i64, turns: i64, last: i64, queue: i64, proposals: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let id: i64 = rg_field(d,last,"id");
+  let mut busy: bool = crate::access::array_length(d,queue) > 0;
+  let mut topic: i64 = -1;
+  let mut matched: bool = false;
+  let stop: i64 = phone_end(d,turns,5);
+  if stop > 0 {
+    let mut j: i64 = turns+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      if pv_running(d,j) { busy = true; }
+      // topicOfTurn starts at findIndex(last.id). Retain the latest marker
+      // through that first match, including the last delivered steer.
+      if !matched {
+        topic = pv_turn_topic(d,j,topic);
+        matched = phone_turn_same(d,rg_field(d,j,"id"),d,id);
+      }
+      j = phone_next(d,j);
+    }
+  }
+  let current: i64 = if pv_running(d,last) { topic } else { -1 };
+  let linked: bool = phone_truth(d,rg_field(d,assistant,"fromSessionId"));
+  phone_write(inout out,"{\"items\":[");
+  pv_topic_rows(inout out,d,rg_field(d,assistant,"doneTopics"),current,linked);
+  phone_write(inout out,"],\"showEnd\":");
+  let show: bool = !busy && last >= 0 && phone_is(d,rg_field(d,last,"status"),"completed") && pv_show_end(d,assistant,proposals,id,topic);
+  pv_bool(inout out,show);
+  arr_push(inout out,125);
+}
+
+fn pv_restore(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_value(inout out,d,"opId",rg_field(d,item,"id"),false);
+  phone_fields(inout out,d,item,["kind","stage","wrote","trashed","skipped","at","","","","","","",""],6);
+  phone_value(inout out,d,"turnId",rg_field(d,item,"targetTurnId"),true);
+  phone_put(inout out,d,item,"unknown");
+  phone_put(inout out,d,item,"resolved");
+}
+
+fn pv_rows(inout out: PvObj, d: crate::json::JsonDocument, items: i64, name: str, contract: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pv_key(inout out,name);
+  arr_push(inout out.text,91);
+  let stop: i64 = phone_end(d,items,5);
+  if stop > 0 {
+    let mut skip: i64 = 0;
+    if string_eq(name,"restores") {
+      let n: i64 = crate::access::array_length(d,items);
+      if n > 20 { skip = n-20; }
+    }
+    let mut j: i64 = items+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      if skip > 0 { skip = skip-1; }
+      else {
+        phone_sep(inout out.text);
+        arr_push(inout out.text,123);
+        if string_eq(name,"queue") { pv_queue(inout out.text,d,j); }
+        else if string_eq(name,"compactions") { pv_compaction(inout out.text,d,j); }
+        else if string_eq(name,"relocations") {
+          phone_fields(inout out.text,d,j,["id","from","to","at","afterTurnId","deliveredTurnId","","","","","","",""],4);
+        } else if string_eq(name,"delegations") { pv_delegation(inout out.text,d,j,contract); }
+        else if string_eq(name,"restores") { pv_restore(inout out.text,d,j); }
+        else if string_eq(name,"settingsProposals") { pv_proposal(inout out.text,d,j); }
+        arr_push(inout out.text,125);
+      }
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out.text,93);
+}
+
+// Keep the original older IDs, then IDs outside the transmitted suffix.
+// The set matters if the input contains the same ID on both sides of the cut.
+fn pv_shown(d: crate::json::JsonDocument, turns: i64, first_shown: i64) -> HashMap<String,i64> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut shown: HashMap<String,i64> = map_new::<String,i64>();
+  let stop: i64 = phone_end(d,turns,5);
+  if stop == 0 || first_shown <= 0 { return move shown; }
+  let mut j: i64 = turns+1;
+  let mut pos: i64 = 0;
+  while j < stop
+    invariant 0 <= pos && pos <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if pos >= first_shown && len(shown) < 1099511627776 {
+      let key: String = es_text(pv_token(d,rg_field(d,j,"id")));
+      shown = map_insert::<String,i64>(move shown,move key,1);
+    }
+    pos = pos+1;
+    j = phone_next(d,j);
+  }
+  return move shown;
+}
+
+fn pv_older(inout out: PvObj, d: crate::json::JsonDocument, older: i64, turns: i64, first_shown: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut files: bool = rg_kind(d,rg_field(d,older,"files")) == 2;
+  pv_key(inout out,"olderTurnIds");
+  arr_push(inout out.text,91);
+  let ids: i64 = rg_field(d,older,"ids");
+  let end: i64 = phone_end(d,ids,5);
+  if end > 0 {
+    let mut k: i64 = ids+1;
+    while k < end
+      invariant 0 <= k && k <= len(d.tape)/6
+      decreases end-k
+    {
+      phone_sep(inout out.text);
+      phone_raw(inout out.text,d,k);
+      k = phone_next(d,k);
+    }
+  }
+  let stop: i64 = phone_end(d,turns,5);
+  if first_shown > 0 && stop > 0 {
+    let shown: HashMap<String,i64> = pv_shown(d,turns,first_shown);
+    let mut j: i64 = turns+1;
+    let mut pos: i64 = 0;
+    while j < stop && pos < first_shown
+      invariant 0 <= pos && pos <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let id: i64 = rg_field(d,j,"id");
+      let key: String = es_text(pv_token(d,id));
+      if !map_contains::<String,i64>(shown,key) {
+        phone_sep(inout out.text);
+        if id < 0 { phone_write(inout out.text,"null"); } else { phone_raw(inout out.text,d,id); }
+        if crate::access::array_length(d,rg_field(d,j,"attachments")) > 0 || crate::access::array_length(d,rg_field(d,j,"resultFiles")) > 0 {
+          files = true;
+        }
+      }
+      pos = pos+1;
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out.text,93);
+  pv_flag(inout out,"olderHasFiles",files);
+}
+
+fn pv_composer(inout out: PvObj, d: crate::json::JsonDocument, state: i64, session: i64, assistant: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pv_put(inout out,d,session,"seenAt");
+  pv_value(inout out,d,"lockReason",rg_field(d,state,"sessionLockReason"),true);
+  pv_flag(inout out,"relocatable",rg_kind(d,rg_field(d,state,"sessionRelocatable")) == 2);
+  pv_flag(inout out,"steerable",rg_kind(d,rg_field(d,state,"steerable")) == 2);
+  pv_object(inout out,d,rg_field(d,state,"handoffPlan"),"handoffPlan",["to","by","omitted","covered","source","","","","","","","",""],5);
+  pv_key(inout out,"draft");
+  pv_draft(inout out.text,d,rg_field(d,0,"draft"));
+  pv_attachments(inout out,d,rg_field(d,session,"pendingAttachments"),"pendingAttachments");
+  let scenes: i64 = rg_field(d,session,"excludedScenes");
+  if crate::access::array_length(d,scenes) > 0 { pv_attachments(inout out,d,scenes,"excludedScenes"); }
+  pv_or(inout out,d,"approvalOverride",rg_field(d,session,"approvalOverride"),"null");
+  // !raiseToFullAllowed("command", session, "ask")
+  pv_flag(inout out,"approvalFixed",phone_truth(d,assistant));
+  pv_or(inout out,d,"speed",rg_field(d,session,"speed"),"null");
+  pv_or(inout out,d,"mcpOff",rg_field(d,session,"mcpOff"),"[]");
+  let canceled: i64 = rg_field(d,session,"lastCanceled");
+  if phone_truth(d,canceled) {
+    pv_key(inout out,"lastCanceled");
+    arr_push(inout out.text,123);
+    phone_fields(inout out.text,d,canceled,["id","at","title","files","","","","","","","","",""],4);
+    phone_true(inout out.text,d,canceled,"freshThread");
+    phone_true(inout out.text,d,canceled,"steer");
+    arr_push(inout out.text,125);
+  }
+}
+
+fn pv_records(inout out: PvObj, d: crate::json::JsonDocument, state: i64, session: i64, last: i64, queue: i64, contract: i64, now_ms: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let compactions: i64 = rg_field(d,session,"compactions");
+  pv_cancel(inout out,d,last,compactions);
+  let budget: i64 = rg_field(d,session,"budget");
+  let status: i64 = rg_field(d,budget,"state");
+  let visible: bool = phone_truth(d,budget) && !phone_is(d,status,"closed");
+  let halted: bool = phone_is(d,status,"halted");
+  if visible {
+    pv_key(inout out,"budget");
+    pv_budget(inout out.text,d,budget,halted,now_ms);
+  }
+  pv_rows(inout out,d,queue,"queue",contract);
+  pv_rows(inout out,d,compactions,"compactions",contract);
+  pv_rows(inout out,d,rg_field(d,session,"relocations"),"relocations",contract);
+  let delegations: i64 = rg_field(d,session,"delegations");
+  pv_rows(inout out,d,delegations,"delegations",contract);
+  if contract >= 2 { pv_progress(inout out,d,delegations); }
+  let card: i64 = rg_field(d,budget,"card");
+  if visible && phone_truth(d,card) {
+    pv_key(inout out,"workCard");
+    pv_card(inout out.text,d,card,budget,halted);
+  }
+  pv_object(inout out,d,rg_field(d,state,"recordScope"),"recordScope",["delegations","compactions","","","","","","","","","","",""],2);
+  pv_object(inout out,d,rg_field(d,session,"terminal"),"terminal",["state","started","stateAt","lastPrompt","doneAt","launchedAt","","","","","","",""],0);
+  pv_put(inout out,d,state,"usage");
+  pv_object(inout out,d,rg_field(d,0,"folderStatus"),"folderStatus",["missing","branch","commit","worktree","","","","","","","","",""],0);
+}
+
+fn pv_view(inout out: PvObj, d: crate::json::JsonDocument, rev: [u8], names: PvNames, contract: i64, now_ms: i64, turns: [u8], first_shown: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_truncate(inout out.text,0);
+  arr_truncate(inout out.at,0);
+  let state: i64 = rg_field(d,0,"state");
+  let session: i64 = rg_field(d,state,"session");
+  let seen: bool = pv_row_fields(inout out,d,rg_field(d,0,"row"),rev,names,false,session);
+  let assistant: i64 = rg_field(d,session,"settingsAssistant");
+  pv_composer(inout out,d,state,session,assistant);
+  let all: i64 = rg_field(d,session,"turns");
+  let last: i64 = pv_last(false,d,all);
+  let queue: i64 = rg_field(d,session,"queue");
+  pv_records(inout out,d,state,session,last,queue,contract,now_ms);
+  if rg_kind(d,rg_field(d,session,"sourcesOff")) == 2 { pv_flag(inout out,"sourcesOff",true); }
+  let web: i64 = rg_field(d,session,"web");
+  if phone_truth(d,web) {
+    pv_key(inout out,"web");
+    arr_push(inout out.text,123);
+    phone_true(inout out.text,d,web,"off");
+    phone_put(inout out.text,d,web,"sites");
+    arr_push(inout out.text,125);
+  }
+  if rg_kind(d,rg_field(d,session,"memoryOff")) == 2 { pv_flag(inout out,"memoryOff",true); }
+  let restores: i64 = rg_field(d,session,"restores");
+  if crate::access::array_length(d,restores) > 0 { pv_rows(inout out,d,restores,"restores",contract); }
+  pv_put(inout out,d,session,"startChoice");
+  pv_object(inout out,d,rg_field(d,session,"branch"),"branch",["rootId","fromSessionId","atTurnId","kind","startOp","","","","","","","",""],4);
+  let proposals: i64 = rg_field(d,session,"settingsProposals");
+  if crate::access::array_length(d,proposals) > 0 { pv_rows(inout out,d,proposals,"settingsProposals",contract); }
+  if phone_truth(d,assistant) {
+    pv_key(inout out,"settingsTopics");
+    pv_topics(inout out.text,d,assistant,all,last,queue,proposals);
+  }
+  pv_key(inout out,"turns");
+  pv_bytes(inout out.text,turns);
+  pv_older(inout out,d,rg_field(d,state,"olderTurns"),all,first_shown);
+  pv_end(inout out);
+}

@@ -1,0 +1,1135 @@
+// Turn approvals use UTF-16 for transformed text and the original JSON spans
+// for values that are passed through, including numeric interpolation.
+fn phone_ap_tx(inout s: [u16], english: bool, ko: str, en: str) -> () ! alloc {
+  if english { phone_literal(inout s,en); } else { phone_literal(inout s,ko); }
+}
+
+fn phone_ap_add(inout s: [u16], text: [u16]) -> () ! alloc {
+  phone_append(inout s,text,0,len(text));
+}
+
+fn phone_ap_number(inout s: [u16], n: i64) -> () ! alloc {
+  let text: String = string_push_int(string_new(),n);
+  phone_literal(inout s,text);
+}
+
+fn phone_ap_text(inout s: [u16], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if rg_kind(d,id) == 3 {
+    let span: crate::access::Span = crate::access::raw_span(d,id);
+    if span.status == 0 {
+      for i in span.start..span.end { arr_push(inout s,d.source[i]); }
+    }
+  } else { phone_ap_add(inout s,phone_units(d,id)); }
+}
+
+fn phone_ap_first(inout s: [u16], d: crate::json::JsonDocument, id: i64, limit: i64) -> () ! alloc {
+  let text: [u16] = phone_units(d,id);
+  phone_ap_add(inout s,phone_first(text,limit));
+}
+
+fn phone_ap_status(inout s: [u16], d: crate::json::JsonDocument, status: i64, english: bool) -> () ! alloc {
+  if phone_is(d,status,"pending") { phone_ap_tx(inout s,english,"기다리는 중","waiting"); }
+  else if phone_is(d,status,"accepted") { phone_ap_tx(inout s,english,"허용함","allowed"); }
+  else if phone_is(d,status,"declined") { phone_ap_tx(inout s,english,"거절함","declined"); }
+  else if phone_is(d,status,"expired") { phone_ap_tx(inout s,english,"만료됨","expired"); }
+  else { phone_ap_text(inout s,d,status); }
+}
+
+fn phone_ap_summary(inout out: [u8], take text: [u16]) -> () ! alloc {
+  let mut s: [u16] = move text;
+  phone_cut(inout s,200);
+  phone_key(inout out,"summary");
+  phone_quote(inout out,s);
+}
+
+// A folded plan renders wireLocal before taking the first line. Match only
+// complete {name} placeholders. The generator adds |oldName for renamed args.
+fn phone_ap_fill(inout s: [u16], d: crate::json::JsonDocument, args: i64, template: str) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(template)
+    invariant 0 <= start && start <= i && i <= len(template)
+    invariant is_char_boundary(template,start)
+    decreases len(template)-i
+  {
+    if template[i] != 123 { i = i+1; continue; }
+    let mut end: i64 = i+1;
+    let mut bar: i64 = i;
+    while end < len(template) && template[end] != 125 && template[end] != 123
+      invariant i < end && end <= len(template) && i <= bar && bar < end
+      decreases len(template)-end
+    {
+      if template[end] == 124 { bar = end; }
+      end = end+1;
+    }
+    if end == len(template) || template[end] != 125 || end == i+1 { i = end; continue; }
+    let stop: i64 = if bar > i { bar } else { end };
+    if !is_char_boundary(template,i) || !is_char_boundary(template,i+1) || !is_char_boundary(template,stop)
+      || !is_char_boundary(template,end) || !is_char_boundary(template,end+1) { return false; }
+    let mut arg: i64 = rg_field(d,args,subview(template,i+1,stop));
+    if arg < 0 && bar > i && is_char_boundary(template,bar+1) {
+      arg = rg_field(d,args,subview(template,bar+1,end));
+    }
+    if arg < 0 { return false; }
+    phone_literal(inout s,subview(template,start,i));
+    phone_ap_text(inout s,d,arg);
+    i = end+1;
+    start = i;
+  }
+  phone_literal(inout s,subview(template,start,len(template)));
+  return true;
+}
+
+// The generator pads the last chunk; only the first count rows are real.
+fn phone_ap_translate(inout s: [u16], d: crate::json::JsonDocument, args: i64, key: str,
+  english: bool, count: i64, keys: [str; 128], ko: [str; 128], en: [str; 128]) -> bool ! alloc
+  requires crate::json::doc_members(d)
+  requires 0 <= count && count <= 128
+{
+  let mut lo: i64 = 0;
+  let mut hi: i64 = count;
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= len(keys)
+    decreases hi-lo
+  {
+    let mid: i64 = (lo+hi)/2;
+    let cmp: i64 = str_cmp(key,keys[mid]);
+    if cmp < 0 { hi = mid; }
+    else if cmp > 0 { lo = mid+1; }
+    else {
+      if english { return phone_ap_fill(inout s,d,args,en[mid]); }
+      return phone_ap_fill(inout s,d,args,ko[mid]);
+    }
+  }
+  return false;
+}
+
+fn phone_ap_local(inout s: [u16], d: crate::json::JsonDocument, wire: i64, fallback: i64, english: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if rg_kind(d,wire) == 6 {
+    let key: i64 = rg_field(d,wire,"key");
+    let args: i64 = rg_field(d,wire,"args");
+    let stop: i64 = phone_end(d,args,6);
+    let mut valid: bool = args < 0 || stop > 0;
+    if stop > 0 {
+      let mut j: i64 = args+1;
+      while j+1 < stop
+        invariant 0 <= j && j <= len(d.tape)/6
+        decreases stop-j
+      {
+        let kind: i64 = rg_kind(d,j+1);
+        if kind != 3 && kind != 4 { valid = false; break; }
+        j = phone_next(d,j+1);
+      }
+    }
+    // Dictionary keys are ASCII. Values and substitutions always use units.
+    if valid && phone_truth(d,key) && rg_kind(d,key) == 4 {
+      let name: String = rg_string(d,key);
+      if len(name) <= 200 {
+        let mut text: [u16] = alloc(0,0);
+        if phone_ap_wire_text(inout text,d,args,name,english) {
+          phone_ap_add(inout s,phone_first(text,160));
+          return;
+        }
+      }
+    }
+  }
+  phone_ap_first(inout s,d,fallback,160);
+}
+
+fn phone_ap_keep_step(d: crate::json::JsonDocument, action: i64) -> bool ! alloc {
+  return phone_is(d,action,"request.worktree-merge") || phone_is(d,action,"request.add-project");
+}
+
+// Structured app-action cards. A clipped plain-text field must never have
+// fragments beside it that would restore the omitted text.
+fn phone_ap_fit(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, limit: i64) -> bool ! alloc {
+  if id < 0 { return false; }
+  let mut text: [u16] = phone_units(d,id);
+  let clipped: bool = len(text) > limit;
+  phone_key(inout out,name);
+  if clipped {
+    phone_cut(inout text,limit);
+    phone_quote(inout out,text);
+  } else { phone_raw(inout out,d,id); }
+  return clipped;
+}
+
+fn phone_ap_card_preview(inout out: [u8], d: crate::json::JsonDocument, preview: i64, keep: bool) -> bool ! alloc {
+  let stop: i64 = phone_end(d,preview,5);
+  if stop == 0 || preview+1 >= stop { return false; }
+  phone_key(inout out,"preview");
+  arr_push(inout out,91);
+  let mut room: i64 = 600;
+  let mut clipped: bool = false;
+  let mut j: i64 = preview+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    invariant 0 <= room && room <= 600
+    decreases stop-j
+  {
+    let mut line: [u16] = phone_units(d,j);
+    if len(line) > 200 { clipped = true; phone_cut(inout line,200); }
+    if keep || len(line)+1 <= room {
+      if !keep { room = room-len(line)-1; }
+      phone_sep(inout out);
+      phone_quote(inout out,line);
+    } else { clipped = true; }
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+  return clipped;
+}
+
+fn phone_ap_card_plan(inout out: [u8], d: crate::json::JsonDocument, plan: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"plan");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,plan,"id");
+  phone_assign(inout out,d,plan,"title");
+  phone_key(inout out,"steps");
+  arr_push(inout out,91);
+  let steps: i64 = rg_field(d,plan,"steps");
+  let stop: i64 = phone_end(d,steps,5);
+  let mut clipped: bool = false;
+  if stop > 0 {
+    let mut j: i64 = steps+1;
+    let mut n: i64 = 0;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6 && 0 <= n && n <= 30
+      decreases stop-j
+    {
+      if n == 30 { clipped = true; break; }
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      let at: [i64; 13] = crate::access::fields(d,j,["action","title","status","target","irreversible","problem","result","preview","","","","",""]);
+      phone_value(inout out,d,"action",at[0],false);
+      phone_value(inout out,d,"title",at[1],false);
+      phone_value(inout out,d,"status",at[2],false);
+      phone_value(inout out,d,"target",at[3],true);
+      phone_value(inout out,d,"irreversible",at[4],true);
+      let problem: bool = phone_ap_fit(inout out,d,at[5],"problem",300);
+      let result: bool = phone_ap_fit(inout out,d,at[6],"result",300);
+      if !problem { phone_wire(inout out,d,j,"problemI18n",false); }
+      if !result { phone_wire(inout out,d,j,"resultI18n",false); }
+      let preview: bool = phone_ap_card_preview(inout out,d,at[7],phone_ap_keep_step(d,at[0]));
+      clipped = clipped || problem || result || preview;
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+      n = n+1;
+    }
+  }
+  arr_push(inout out,93);
+  phone_assign(inout out,d,plan,"state");
+  phone_put(inout out,d,plan,"stopRequested");
+  let summary: bool = phone_ap_fit(inout out,d,rg_field(d,plan,"summary"),"summary",300);
+  arr_push(inout out,125);
+  return clipped || summary;
+}
+
+fn phone_ap_card(inout out: [u8], d: crate::json::JsonDocument, info: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"appAction");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,info,"action");
+  phone_assign(inout out,d,info,"title");
+  phone_put(inout out,d,info,"targets");
+  let change: i64 = rg_field(d,info,"change");
+  if phone_truth(d,change) {
+    phone_key(inout out,"change");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,change,["from","to","fromI18n","toI18n","","","","","","","","",""],2);
+    arr_push(inout out,125);
+  }
+  phone_fields(inout out,d,info,["undo","undoI18n","irreversible","external","","","","","","","","",""],0);
+  let details: i64 = rg_field(d,info,"details");
+  let mut clipped: bool = phone_ap_fit(inout out,d,details,"details",2000);
+  if details >= 0 && !clipped { phone_put(inout out,d,info,"detailsI18n"); }
+  let plan: i64 = rg_field(d,info,"plan");
+  if phone_truth(d,plan) {
+    let shortened: bool = phone_ap_card_plan(inout out,d,plan);
+    clipped = clipped || shortened;
+  }
+  let chain: i64 = rg_field(d,info,"chain");
+  if phone_truth(d,chain) {
+    phone_key(inout out,"chain");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,chain,["count","limit","extend","path","","","","","","","","",""],4);
+    let short: bool = phone_ap_fit(inout out,d,rg_field(d,chain,"next"),"next",300);
+    clipped = clipped || short;
+    arr_push(inout out,125);
+  }
+  if clipped { phone_key(inout out,"truncated"); phone_write(inout out,"true"); }
+  arr_push(inout out,125);
+}
+
+// Keep logical line boundaries separate from embedded newlines in targets,
+// changes or undo text. For a plan, tags are step (0), essential (1), other (2).
+struct PhoneApLines { text: [u16], ends: [i64], tags: [u8] }
+
+fn phone_ap_lines() -> PhoneApLines ! alloc {
+  let text: [u16] = alloc(0,0);
+  let ends: [i64] = alloc(0,0);
+  let tags: [u8] = alloc(0,0);
+  return PhoneApLines { text: move text, ends: move ends, tags: move tags };
+}
+
+fn phone_ap_end(inout lines: PhoneApLines, tag: i64) -> () ! alloc
+  requires 0 <= tag && tag <= 2
+{
+  let n: i64 = len(lines.text);
+  arr_push(inout lines.ends,n);
+  arr_push(inout lines.tags,tag);
+}
+
+fn phone_ap_line(inout lines: PhoneApLines, text: [u16]) -> () ! alloc {
+  phone_ap_add(inout lines.text,text);
+  phone_ap_end(inout lines,0);
+}
+
+fn phone_ap_join(lines: PhoneApLines, start: i64, stop: i64) -> [u16] ! alloc {
+  let mut text: [u16] = alloc(0,0);
+  let mut a: i64 = 0;
+  for i in 0..len(lines.ends) {
+    if i >= stop { break; }
+    let b: i64 = lines.ends[i];
+    if i >= start {
+      if i > start { arr_push(inout text,10); }
+      phone_append(inout text,lines.text,a,b);
+    }
+    a = b;
+  }
+  return move text;
+}
+
+fn phone_ap_command(lines: PhoneApLines, english: bool) -> [u16] ! alloc {
+  let mut text: [u16] = alloc(0,0);
+  let mut a: i64 = 0;
+  for i in 0..len(lines.ends)
+    invariant 0 <= a && a <= len(lines.text)
+  {
+    let b: i64 = lines.ends[i];
+    if b < a || b > len(lines.text) { break; }
+    if i > 0 { arr_push(inout text,10); }
+    if b+i+1 > 1420 {
+      let rest: i64 = len(lines.ends)-i;
+      phone_literal(inout text,"… ");
+      phone_ap_number(inout text,rest);
+      if english {
+        if rest == 1 { phone_literal(inout text," more line"); }
+        else { phone_literal(inout text," more lines"); }
+        phone_literal(inout text,". Check them in the Lair app on the PC.");
+      } else { phone_literal(inout text,"줄 더 있습니다. PC 의 Lair 앱에서 확인하세요."); }
+      break;
+    }
+    phone_append(inout text,lines.text,a,b);
+    a = b;
+  }
+  return move text;
+}
+
+fn phone_ap_step_status(inout text: [u16], d: crate::json::JsonDocument, id: i64, english: bool) -> () ! alloc {
+  if phone_is(d,id,"pending") { phone_ap_tx(inout text,english,"대기","waiting"); }
+  else if phone_is(d,id,"running") { phone_ap_tx(inout text,english,"실행 중","running"); }
+  else if phone_is(d,id,"done") { phone_ap_tx(inout text,english,"완료","done"); }
+  else if phone_is(d,id,"failed") { phone_ap_tx(inout text,english,"실패","failed"); }
+  else if phone_is(d,id,"skipped") { phone_ap_tx(inout text,english,"건너뜀","skipped"); }
+  else if phone_is(d,id,"not-run") { phone_ap_tx(inout text,english,"실행 안 함","not run"); }
+  else { phone_ap_text(inout text,d,id); }
+}
+
+fn phone_ap_step(d: crate::json::JsonDocument, at: [i64; 13], n: i64, english: bool) -> [u16] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut text: [u16] = alloc(0,0);
+  phone_ap_number(inout text,n);
+  phone_literal(inout text,". ");
+  phone_ap_text(inout text,d,at[1]);
+  if phone_truth(d,at[3]) {
+    phone_literal(inout text," · ");
+    phone_ap_text(inout text,d,at[3]);
+  }
+  phone_literal(inout text," · ");
+  phone_ap_step_status(inout text,d,at[2],english);
+  if phone_truth(d,at[4]) { phone_ap_tx(inout text,english," · 되돌릴 수 없음"," · cannot be undone"); }
+  if phone_truth(d,at[5]) {
+    phone_ap_tx(inout text,english," · 문제: "," · problem: ");
+    phone_ap_local(inout text,d,at[8],at[5],english);
+  }
+  if phone_truth(d,at[6]) {
+    phone_literal(inout text," · ");
+    phone_ap_local(inout text,d,at[9],at[6],english);
+  }
+  phone_cut(inout text,300);
+  return move text;
+}
+
+fn phone_ap_matches(s: [u16], i: i64, word: str) -> bool {
+  if i < 0 || i > len(s) { return false; }
+  let mut j: i64 = i;
+  for u in word.encode_utf16()
+    invariant i <= j && j <= len(s)
+  {
+    if j == len(s) { return false; }
+    let c: i64 = s[j];
+    let lower: i64 = if 65 <= c && c <= 90 { c+32 } else { c };
+    if lower != i64(u) { return false; }
+    j = j+1;
+  }
+  return true;
+}
+
+fn phone_ap_essential(s: [u16]) -> bool {
+  let words: [str; 16] = ["커밋","commit","방식","method","message","기준","base","원본","source","경로","path","→","버립니다","지웁니다","discard","delete"];
+  for i in 0..len(s) {
+    for j in 0..len(words) {
+      if phone_ap_matches(s,i,words[j]) { return true; }
+    }
+  }
+  return false;
+}
+
+fn phone_ap_previews(inout lines: PhoneApLines, d: crate::json::JsonDocument, preview: i64, special: bool) -> () ! alloc {
+  let stop: i64 = phone_end(d,preview,5);
+  if stop == 0 { return; }
+  let mut j: i64 = preview+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let raw: [u16] = phone_units(d,j);
+    let keep: bool = special && phone_ap_essential(raw);
+    let limit: i64 = if keep { 120 } else { 200 };
+    phone_literal(inout lines.text,"   ");
+    phone_ap_add(inout lines.text,phone_first(raw,limit));
+    let tag: i64 = if keep { 1 } else { 2 };
+    phone_ap_end(inout lines,tag);
+    j = phone_next(d,j);
+  }
+}
+
+fn phone_ap_external(inout lines: PhoneApLines, d: crate::json::JsonDocument, info: i64, english: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if phone_truth(d,rg_field(d,info,"external")) {
+    phone_ap_tx(inout lines.text,english,"이 요청에서 AI가 외부 웹 자료를 읽었습니다","The AI read outside web material in this request");
+    phone_ap_end(inout lines,0);
+  }
+}
+
+fn phone_ap_plan_reason(inout lines: PhoneApLines, d: crate::json::JsonDocument, info: i64, plan: i64,
+  irreversible: bool, problem: bool, english: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let state: i64 = rg_field(d,plan,"state");
+  phone_ap_tx(inout lines.text,english,"계획 상태: ","Plan state: ");
+  if phone_is(d,state,"waiting") { phone_ap_tx(inout lines.text,english,"허용 기다리는 중","Waiting for approval"); }
+  else if phone_is(d,state,"running") {
+    phone_ap_tx(inout lines.text,english,"실행 중","Running");
+    if phone_truth(d,rg_field(d,plan,"stopRequested")) {
+      phone_ap_tx(inout lines.text,english," · 멈추기 요청함(지금 단계가 끝나면 멈춥니다)"," · stop requested (stops when the current step ends)");
+    }
+  } else if phone_is(d,state,"finished") { phone_ap_tx(inout lines.text,english,"끝남","Finished"); }
+  else if phone_is(d,state,"stopped") { phone_ap_tx(inout lines.text,english,"멈춤","Stopped"); }
+  else if phone_is(d,state,"rejected") { phone_ap_tx(inout lines.text,english,"거절·취소됨","Declined or cancelled"); }
+  else { phone_ap_text(inout lines.text,d,state); }
+  phone_ap_end(inout lines,0);
+  let summary: i64 = rg_field(d,plan,"summary");
+  if phone_truth(d,summary) {
+    let first: [u16] = phone_first(phone_units(d,summary),300);
+    if len(first) > 0 { phone_ap_line(inout lines,first); }
+  }
+  if irreversible {
+    phone_ap_tx(inout lines.text,english,"되돌리기: 되돌릴 수 없는 단계가 있습니다","Undo: some steps cannot be undone");
+    phone_ap_end(inout lines,0);
+  }
+  if problem {
+    phone_ap_tx(inout lines.text,english,"문제가 있는 단계가 있어 허용해도 실행되지 않습니다","Some steps have problems, so allowing will not run them");
+    phone_ap_end(inout lines,0);
+  }
+  phone_ap_external(inout lines,d,info,english);
+}
+
+// Reserve all mandatory lines before distributing the two independent
+// budgets. Saturation above 9000 leaves both budgets exhausted.
+fn phone_ap_reserve(rows: PhoneApLines, tag: i64) -> i64
+  ensures 0 <= result && result <= 9001
+{
+  let mut size: i64 = 0;
+  let mut a: i64 = 0;
+  for i in 0..len(rows.ends)
+    invariant 0 <= a && a <= len(rows.text) && 0 <= size && size <= 9000
+  {
+    let b: i64 = rows.ends[i];
+    if b < a || b > len(rows.text) || i >= len(rows.tags) { break; }
+    if rows.tags[i] == tag {
+      size = size+b-a+1;
+      if size > 9000 { return 9001; }
+    }
+    a = b;
+  }
+  return size;
+}
+
+fn phone_ap_trimmed(inout details: [u16], english: bool) -> () ! alloc {
+  phone_ap_tx(inout details,english,"\n   … (미리보기 줄임)","\n   … (preview shortened)");
+}
+
+fn phone_ap_distribute(inout lines: PhoneApLines, inout details: [u16], rows: PhoneApLines, more: [u16], shown: i64, english: bool) -> () ! alloc
+  requires 1 <= shown && shown <= 30
+{
+  let keep: i64 = phone_ap_reserve(rows,1);
+  let mut budget: i64 = 9000-keep-phone_ap_reserve(rows,0);
+  let reserved: i64 = len(lines.text)+len(lines.ends)+len(more)+1+keep;
+  let share: i64 = (1420-reserved)/shown-1;
+  let width: i64 = if share < 16 { 16 } else if share > 200 { 200 } else { share };
+  let mut room: i64 = 0;
+  let mut trimmed: bool = false;
+  let mut a: i64 = 0;
+  for i in 0..len(rows.ends)
+    invariant 0 <= a && a <= len(rows.text)
+    invariant -9002 <= budget && budget <= 9000 && 0 <= room && room <= 600
+  {
+    let b: i64 = rows.ends[i];
+    if b < a || b > len(rows.text) || i >= len(rows.tags) { break; }
+    let tag: i64 = rows.tags[i];
+    let size: i64 = b-a+1;
+    if tag == 0 {
+      if trimmed { phone_ap_trimmed(inout details,english); }
+      trimmed = false;
+      room = 600;
+      let mut base: [u16] = alloc(0,0);
+      phone_append(inout base,rows.text,a,b);
+      phone_cut(inout base,width);
+      phone_ap_line(inout lines,base);
+    } else if tag == 1 {
+      phone_append(inout lines.text,rows.text,a,b);
+      phone_ap_end(inout lines,0);
+    } else if size <= room && size <= budget {
+      room = room-size;
+      budget = budget-size;
+    } else {
+      trimmed = true;
+      a = b;
+      continue;
+    }
+    if i > 0 { arr_push(inout details,10); }
+    phone_append(inout details,rows.text,a,b);
+    a = b;
+  }
+  if trimmed { phone_ap_trimmed(inout details,english); }
+  if len(more) > 0 {
+    arr_push(inout details,10);
+    phone_ap_add(inout details,more);
+    phone_ap_line(inout lines,more);
+  }
+}
+
+fn phone_ap_plan(inout lines: PhoneApLines, inout details: [u16], d: crate::json::JsonDocument, info: i64,
+  plan: i64, steps: i64, english: bool) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut rows: PhoneApLines = phone_ap_lines();
+  let mut irreversible: bool = phone_truth(d,rg_field(d,info,"irreversible"));
+  let mut problem: bool = false;
+  let mut n: i64 = 0;
+  let stop: i64 = phone_end(d,steps,5);
+  if stop > 0 {
+    let mut j: i64 = steps+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6 && 0 <= n && n < j
+      decreases stop-j
+    {
+      let at: [i64; 13] = crate::access::fields(d,j,["action","title","status","target","irreversible","problem","result","preview","problemI18n","resultI18n","","",""]);
+      irreversible = irreversible || phone_truth(d,at[4]);
+      problem = problem || phone_truth(d,at[5]);
+      n = n+1;
+      if n <= 30 {
+        phone_ap_line(inout rows,phone_ap_step(d,at,n,english));
+        phone_ap_previews(inout rows,d,at[7],phone_ap_keep_step(d,at[0]));
+      }
+      j = phone_next(d,j);
+    }
+  }
+  phone_ap_plan_reason(inout lines,d,info,plan,irreversible,problem,english);
+  let end: i64 = len(lines.ends);
+  let mut more: [u16] = alloc(0,0);
+  if n > 30 {
+    phone_ap_tx(inout more,english,"… 외 ","… and ");
+    phone_ap_number(inout more,n-30);
+    phone_ap_tx(inout more,english,"단계"," more steps");
+    n = 30;
+  }
+  if n > 0 { phone_ap_distribute(inout lines,inout details,rows,more,n,english); }
+  let extra: i64 = rg_field(d,info,"details");
+  if phone_truth(d,extra) {
+    arr_push(inout details,10);
+    phone_ap_first(inout details,d,extra,300);
+  }
+  return end;
+}
+
+fn phone_ap_names(inout text: [u16], d: crate::json::JsonDocument, id: i64, chain: bool) -> () ! alloc {
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if j > id+1 {
+      if chain { phone_literal(inout text," → "); } else { phone_literal(inout text,", "); }
+    }
+    let mut name: [u16] = phone_units(d,j);
+    if chain { phone_cut(inout name,80); }
+    phone_ap_add(inout text,name);
+    j = phone_next(d,j);
+  }
+}
+
+fn phone_ap_chain(inout lines: PhoneApLines, d: crate::json::JsonDocument, chain: i64, english: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_ap_tx(inout lines.text,english,"횟수: ","Count: ");
+  phone_ap_text(inout lines.text,d,rg_field(d,chain,"count"));
+  arr_push(inout lines.text,47);
+  phone_ap_text(inout lines.text,d,rg_field(d,chain,"limit"));
+  phone_ap_end(inout lines,0);
+  phone_ap_tx(inout lines.text,english,"허용하면 늘어날 횟수: ","Added if allowed: ");
+  phone_ap_text(inout lines.text,d,rg_field(d,chain,"extend"));
+  phone_ap_end(inout lines,0);
+  let path: i64 = rg_field(d,chain,"path");
+  if crate::access::array_length(d,path) > 0 {
+    phone_ap_tx(inout lines.text,english,"지나온 대화: ","Chats passed: ");
+    phone_ap_names(inout lines.text,d,path,true);
+    phone_ap_end(inout lines,0);
+  }
+  let next: i64 = rg_field(d,chain,"next");
+  if phone_truth(d,next) {
+    phone_ap_tx(inout lines.text,english,"보내려던 글: ","Text to send: ");
+    phone_ap_first(inout lines.text,d,next,300);
+    phone_ap_end(inout lines,0);
+  }
+}
+
+fn phone_ap_reason(inout lines: PhoneApLines, d: crate::json::JsonDocument, info: i64, english: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let targets: i64 = rg_field(d,info,"targets");
+  if crate::access::array_length(d,targets) > 0 {
+    phone_ap_tx(inout lines.text,english,"대상: ","Target: ");
+    phone_ap_names(inout lines.text,d,targets,false);
+    phone_ap_end(inout lines,0);
+  }
+  let change: i64 = rg_field(d,info,"change");
+  if phone_truth(d,change) {
+    phone_ap_tx(inout lines.text,english,"바뀌는 값: ","Change: ");
+    phone_ap_text(inout lines.text,d,rg_field(d,change,"from"));
+    phone_literal(inout lines.text," → ");
+    phone_ap_text(inout lines.text,d,rg_field(d,change,"to"));
+    phone_ap_end(inout lines,0);
+  }
+  let undo: i64 = rg_field(d,info,"undo");
+  if phone_truth(d,rg_field(d,info,"irreversible")) || !phone_truth(d,undo) {
+    phone_ap_tx(inout lines.text,english,"되돌리기: 되돌릴 수 없습니다","Undo: cannot be undone");
+  } else {
+    phone_ap_tx(inout lines.text,english,"되돌리기: ","Undo: ");
+    phone_ap_text(inout lines.text,d,undo);
+  }
+  phone_ap_end(inout lines,0);
+  phone_ap_external(inout lines,d,info,english);
+}
+
+fn phone_ap_arguments(inout lines: PhoneApLines, source: [u16]) -> () ! alloc {
+  let mut a: i64 = 0;
+  for i in 0..6
+    invariant 0 <= a && a <= len(source)
+  {
+    let mut b: i64 = a;
+    while b < len(source) && source[b] != 10
+      invariant a <= b && b <= len(source)
+      decreases len(source)-b
+    { b = b+1; }
+    phone_ap_line(inout lines,phone_first(subview(source,a,b),200));
+    if b == len(source) { break; }
+    a = b+1;
+  }
+}
+
+fn phone_ap_command_summary(inout out: [u8], d: crate::json::JsonDocument, status: i64, command: [u16], english: bool) -> () ! alloc {
+  let mut text: [u16] = alloc(0,0);
+  phone_ap_tx(inout text,english,"명령 승인 ","Command approval ");
+  phone_ap_status(inout text,d,status,english);
+  phone_literal(inout text,": ");
+  let mut first: [u16] = copy(command);
+  phone_cut(inout first,150);
+  phone_ap_add(inout text,first);
+  phone_ap_summary(inout out,move text);
+}
+
+fn phone_ap_fold(inout out: [u8], d: crate::json::JsonDocument, info: i64, status: i64, english: bool, auto: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let plan: i64 = rg_field(d,info,"plan");
+  let steps: i64 = rg_field(d,plan,"steps");
+  let chain: i64 = rg_field(d,info,"chain");
+  let title: i64 = rg_field(d,info,"title");
+  let action: i64 = rg_field(d,info,"action");
+  let mut head: [u16] = alloc(0,0);
+  if phone_truth(d,plan) {
+    phone_ap_tx(inout head,english,"앱 기능 계획 · ","App action plan · ");
+    if rg_kind(d,title) > 0 { phone_ap_text(inout head,d,title); }
+    else { phone_ap_text(inout head,d,rg_field(d,plan,"title")); }
+    phone_literal(inout head," · ");
+    phone_ap_number(inout head,crate::access::array_length(d,steps));
+    phone_ap_tx(inout head,english,"단계"," steps");
+  } else {
+    phone_ap_tx(inout head,english,"앱 기능 · ","App action · ");
+    phone_ap_text(inout head,d,title);
+    if !phone_truth(d,chain) && phone_truth(d,action) {
+      phone_literal(inout head," (");
+      phone_ap_text(inout head,d,action);
+      arr_push(inout head,41);
+    }
+  }
+  let command: [u16] = phone_first(head,300);
+  phone_ap_command_summary(inout out,d,status,command,english);
+  let mut lines: PhoneApLines = phone_ap_lines();
+  phone_ap_line(inout lines,command);
+  let mut details: [u16] = alloc(0,0);
+  let mut end: i64 = 0;
+  if phone_truth(d,plan) {
+    end = phone_ap_plan(inout lines,inout details,d,info,plan,steps,english);
+  } else if phone_truth(d,chain) {
+    phone_ap_chain(inout lines,d,chain,english);
+    end = len(lines.ends);
+  } else {
+    phone_ap_reason(inout lines,d,info,english);
+    end = len(lines.ends);
+    details = phone_units(d,rg_field(d,info,"details"));
+    if len(details) > 0 {
+      phone_ap_arguments(inout lines,details);
+      phone_cut(inout details,2000);
+    }
+  }
+  phone_key(inout out,"command");
+  phone_quote(inout out,phone_ap_command(lines,english));
+  if !auto {
+    phone_key(inout out,"reason");
+    phone_quote(inout out,phone_ap_join(lines,1,end));
+    if len(details) > 0 { phone_key(inout out,"details"); phone_quote(inout out,details); }
+  }
+}
+
+fn phone_ap_mcp(inout out: [u8], d: crate::json::JsonDocument, mcp: i64, status: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut text: [u16] = alloc(0,0);
+  phone_literal(inout text,"MCP ");
+  phone_ap_text(inout text,d,rg_field(d,mcp,"label"));
+  phone_literal(inout text," · ");
+  phone_ap_text(inout text,d,rg_field(d,mcp,"tool"));
+  let command: [u16] = phone_first(text,300);
+  phone_ap_command_summary(inout out,d,status,command,false);
+  phone_key(inout out,"command");
+  phone_quote(inout out,command);
+}
+
+fn phone_ap_answered(inout out: [u8], d: crate::json::JsonDocument, item: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let from_id: i64 = rg_field(d,item,"answeredFrom");
+  let device: i64 = rg_field(d,item,"answeredDevice");
+  let name: i64 = rg_field(d,item,"answeredBy");
+  let local: bool = phone_is(d,from_id,"local");
+  if !local && phone_truth(d,device) {
+    phone_key(inout out,"answeredBy");
+    phone_write(inout out,"{\"by\":\"device\"");
+    phone_value(inout out,d,"deviceId",device,false);
+    phone_key(inout out,"name");
+    if rg_kind(d,name) > 0 { phone_raw(inout out,d,name); }
+    else { phone_write(inout out,"\"\""); }
+    arr_push(inout out,125);
+  } else if local || (!phone_is(d,from_id,"device") && phone_ap_host(d,name)) {
+    phone_key(inout out,"answeredBy");
+    phone_write(inout out,"{\"by\":\"pc\"}");
+  }
+}
+
+fn phone_ap_pairs(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, left: str, right: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,91);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_assign(inout out,d,j,left);
+    phone_assign(inout out,d,j,right);
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_ap_questions(inout out: [u8], d: crate::json::JsonDocument, questions: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,questions,5);
+  if stop == 0 { return; }
+  phone_key(inout out,"questions");
+  arr_push(inout out,91);
+  let mut j: i64 = questions+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,j,["question","header","multiSelect","","","","","","","","","",""],3);
+    phone_ap_pairs(inout out,d,rg_field(d,j,"options"),"options","label","description");
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+fn phone_ap_object(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, keys: [str; 13], assigned: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let value: i64 = rg_field(d,id,name);
+  if !phone_truth(d,value) { return; }
+  phone_key(inout out,name);
+  arr_push(inout out,123);
+  phone_fields(inout out,d,value,keys,assigned);
+  arr_push(inout out,125);
+}
+
+fn phone_ap_browser_action(inout out: [u8], d: crate::json::JsonDocument, info: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"browserAction");
+  arr_push(inout out,123);
+  phone_fields(inout out,d,info,["risks","op","origin","url","","","","","","","","",""],4);
+  phone_ap_object(inout out,d,info,"target",["role","name","","","","","","","","","","",""],2);
+  phone_fields(inout out,d,info,["destination","text","dialog","","","","","","","","","",""],0);
+  phone_ap_object(inout out,d,info,"fill",["part","kinds","count","section","index","","","","","","","",""],3);
+  phone_true(inout out,d,info,"insecure");
+  phone_true(inout out,d,info,"remember");
+  phone_ap_pairs(inout out,d,rg_field(d,info,"files"),"files","name","size");
+  phone_ap_object(inout out,d,info,"image",["id","width","height","","","","","","","","","",""],3);
+  phone_ap_object(inout out,d,info,"rect",["x","y","width","height","","","","","","","","",""],4);
+  arr_push(inout out,125);
+}
+
+fn phone_ap_scope(inout out: [u8], scope: str, origin: bool, remember: bool) -> () ! alloc {
+  if origin {
+    if string_eq(scope,"project-all") { return; }
+  } else if !string_eq(scope,"once") && !(remember && string_eq(scope,"project")) { return; }
+  let mut text: [u16] = alloc(0,0);
+  phone_literal(inout text,scope);
+  phone_sep(inout out);
+  phone_quote(inout out,text);
+}
+
+fn phone_ap_browser(inout out: [u8], d: crate::json::JsonDocument, item: i64, kind: i64, pending: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let origin: bool = phone_is(d,kind,"browser-origin");
+  let action: bool = phone_is(d,kind,"browser-action");
+  if !origin && !action && !phone_is(d,kind,"browser-handoff") { return; }
+  phone_fields(inout out,d,item,["url","tabId","handoffNext","scope","","","","","","","","",""],0);
+  let info: i64 = rg_field(d,item,"browserAction");
+  if action && phone_truth(d,info) { phone_ap_browser_action(inout out,d,info); }
+  if pending && (origin || action) {
+    let remember: bool = rg_kind(d,rg_field(d,info,"remember")) == 2;
+    phone_key(inout out,"scopes");
+    arr_push(inout out,91);
+    phone_ap_scopes(inout out,origin,remember);
+    arr_push(inout out,93);
+  }
+}
+
+fn phone_ap_waits(inout out: [u8], d: crate::json::JsonDocument, turn: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let waits: i64 = rg_field(d,rg_field(d,turn,"browser"),"waits");
+  let stop: i64 = phone_end(d,waits,5);
+  if stop == 0 || waits+1 >= stop { return; }
+  phone_key(inout out,"browserWaits");
+  arr_push(inout out,91);
+  let mut j: i64 = waits+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,j,["id","kind","at","state","","","","","","","","",""],4);
+    let reason: i64 = rg_field(d,j,"reason");
+    if rg_kind(d,reason) == 4 {
+      phone_key(inout out,"reason");
+      phone_scrub_value(inout out,d,reason);
+    }
+    phone_fields(inout out,d,j,["url","endedAt","auto","","","","","","","","","",""],0);
+    arr_push(inout out,125);
+    j = phone_next(d,j);
+  }
+  arr_push(inout out,93);
+}
+
+// Resolve the browser override in the original summary slot, before the
+// remaining approval fields. A handoff reason is scrubbed once for both uses.
+fn phone_ap_what(inout out: [u8], d: crate::json::JsonDocument, item: i64, at: [i64; 13],
+  clean: [u16], english: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let kind: i64 = at[2];
+  let status: i64 = at[4];
+  let origin: bool = phone_is(d,kind,"browser-origin");
+  let handoff: bool = phone_is(d,kind,"browser-handoff");
+  let mut text: [u16] = alloc(0,0);
+  if browser && (origin || handoff) {
+    let suffix: String = rg_string(d,status);
+    if origin {
+      phone_ap_browser_text(inout text,"browser.approval.origin.title",english);
+      phone_literal(inout text,": ");
+      let url: i64 = if phone_truth(d,at[10]) { at[10] } else { rg_field(d,item,"url") };
+      phone_ap_first(inout text,d,url,150);
+      phone_literal(inout text," · ");
+      let origin_key: String = rg_add(rg_copy("browser.approval.status."),suffix);
+      phone_ap_browser_text(inout text,origin_key,english);
+    } else {
+      if phone_is(d,status,"accepted") && phone_is(d,rg_field(d,item,"handoffNext"),"agent") {
+        phone_ap_browser_text(inout text,"browser.approval.handoff.status.agent",english);
+      } else {
+        let handoff_key: String = rg_add(rg_copy("browser.approval.handoff.status."),suffix);
+        phone_ap_browser_text(inout text,handoff_key,english);
+      }
+      phone_literal(inout text,": ");
+      let first: [u16] = phone_first(clean,150);
+      if len(first) == 0 { phone_ap_browser_text(inout text,"browser.approval.handoff.noReason",english); }
+      else { phone_ap_add(inout text,first); }
+    }
+  } else {
+    let form: bool = phone_is(d,kind,"elicitation");
+    let question: bool = phone_is(d,kind,"question");
+    let file: bool = phone_is(d,kind,"file-change");
+    if form { phone_literal(inout text,"도구 요청 "); }
+    else if origin { phone_literal(inout text,"브라우저 바깥 주소 승인 "); }
+    else if handoff { phone_literal(inout text,"브라우저 넘겨받기 "); }
+    else if question { phone_literal(inout text,"질문 "); }
+    else if file { phone_literal(inout text,"파일 변경 승인 "); }
+    else { phone_literal(inout text,"명령 승인 "); }
+    phone_ap_status(inout text,d,status,false);
+    if !file { phone_literal(inout text,": "); }
+    if form { phone_ap_first(inout text,d,rg_field(d,rg_field(d,item,"elicitation"),"message"),150); }
+    else if origin {
+      phone_ap_first(inout text,d,at[10],150);
+      phone_literal(inout text," · 앱에서 답해 주세요");
+    } else if handoff {
+      phone_ap_add(inout text,phone_first(clean,150));
+      phone_literal(inout text," · 이 컴퓨터의 Lair 앱에서 진행해 주세요");
+    } else if question {
+      let qs: i64 = at[12];
+      let stop: i64 = phone_end(d,qs,5);
+      if stop > 0 && qs+1 < stop { phone_ap_first(inout text,d,rg_field(d,qs+1,"question"),150); }
+    } else if !file { phone_ap_first(inout text,d,at[7],150); }
+  }
+  phone_ap_summary(inout out,move text);
+}
+
+fn phone_ap_regular(inout out: [u8], d: crate::json::JsonDocument, item: i64, at: [i64; 13],
+  english: bool, structured: bool, browser: bool, auto: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let handoff: bool = phone_is(d,at[2],"browser-handoff");
+  let mut clean: [u16] = alloc(0,0);
+  if handoff {
+    let raw: [u16] = phone_units(d,at[8]);
+    clean = phone_scrub(move raw);
+  }
+  phone_ap_what(inout out,d,item,at,clean,english,browser);
+  if !auto { phone_value(inout out,d,"itemId",at[6],true); }
+  phone_value(inout out,d,"command",at[7],true);
+  if auto { return; }
+  if handoff && rg_kind(d,at[8]) == 4 {
+    phone_key(inout out,"reason");
+    phone_quote(inout out,clean);
+  } else { phone_value(inout out,d,"reason",at[8],true); }
+  phone_value(inout out,d,"details",at[9],true);
+  phone_value(inout out,d,"origin",at[10],true);
+  phone_value(inout out,d,"resolvedAt",at[11],true);
+  if !handoff { phone_wire(inout out,d,item,"reasonI18n",false); }
+  phone_ap_questions(inout out,d,at[12]);
+  let names: [str; 4] = ["answers","elicitation","action","content"];
+  for i in 0..len(names) {
+    let value: i64 = rg_field(d,item,names[i]);
+    if phone_truth(d,value) { phone_value(inout out,d,names[i],value,false); }
+  }
+  if structured && phone_is(d,at[2],"command") && phone_truth(d,at[7]) {
+    phone_ap_object(inout out,d,item,"repeat",["tool","","","","","","","","","","","",""],1);
+  }
+}
+
+fn phone_ap_item(inout out: [u8], d: crate::json::JsonDocument, item: i64, english: bool, structured: bool,
+  browser: bool, has_session: bool, raise_mode: bool, auto: bool, rowless: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,item,["id","attemptId","kind","cwd","status","createdAt","itemId","command","reason","details","origin","resolvedAt","questions"]);
+  let kind: i64 = at[2];
+  let status: i64 = at[4];
+  let app: bool = phone_is(d,kind,"app-action");
+  let mcp: bool = phone_is(d,kind,"mcp-tool");
+  let info: i64 = if app { rg_field(d,item,"appAction") } else { -1 };
+  let card: bool = structured && app && phone_truth(d,info);
+  phone_sep(inout out);
+  arr_push(inout out,123);
+  phone_value(inout out,d,"id",at[0],false);
+  if !auto { phone_value(inout out,d,"attemptId",at[1],false); }
+  if mcp || (app && !card) {
+    phone_key(inout out,"kind");
+    phone_write(inout out,"\"command\"");
+  } else { phone_value(inout out,d,"kind",kind,false); }
+  phone_value(inout out,d,"cwd",at[3],false);
+  if auto { phone_value(inout out,d,"at",at[5],false); }
+  else {
+    phone_value(inout out,d,"status",status,false);
+    phone_value(inout out,d,"createdAt",at[5],false);
+  }
+  if card {
+    let mut text: [u16] = alloc(0,0);
+    phone_ap_status(inout text,d,status,english);
+    phone_literal(inout text,": ");
+    phone_ap_first(inout text,d,rg_field(d,info,"title"),150);
+    phone_ap_summary(inout out,move text);
+    phone_ap_card(inout out,d,info);
+  } else if mcp { phone_ap_mcp(inout out,d,rg_field(d,item,"mcp"),status); }
+  else if app { phone_ap_fold(inout out,d,info,status,english,auto); }
+  else { phone_ap_regular(inout out,d,item,at,english,structured,browser,auto); }
+  if auto {
+    if rowless { phone_key(inout out,"rowless"); phone_write(inout out,"true"); }
+    arr_push(inout out,125);
+    return;
+  }
+  if app || mcp {
+    phone_value(inout out,d,"itemId",at[6],true);
+    phone_value(inout out,d,"resolvedAt",at[11],true);
+  }
+  phone_ap_answered(inout out,d,item);
+  if structured {
+    let grants: [str; 2] = ["allowedFor","allowedBy"];
+    for i in 0..len(grants) {
+      let grant: i64 = rg_field(d,item,grants[i]);
+      if phone_is(d,grant,"session") { phone_value(inout out,d,grants[i],grant,false); }
+    }
+  }
+  let pending: bool = phone_is(d,status,"pending");
+  if pending && has_session {
+    phone_key(inout out,"canRaise");
+    if raise_mode && (phone_is(d,kind,"command") || phone_is(d,kind,"file-change")) { phone_write(inout out,"true"); }
+    else { phone_write(inout out,"false"); }
+  }
+  if browser { phone_ap_browser(inout out,d,item,kind,pending); }
+  arr_push(inout out,125);
+}
+
+// Index all approvals, including manual and expired ones. Only the last
+// tape node per itemId can be represented by a tool activity. Using UTF-16
+// keys avoids merging distinct device-supplied IDs with lone surrogates.
+fn phone_ap_shown(d: crate::json::JsonDocument, turn: i64, approvals: i64, candidates: bool) -> HashMap<i64,bool> ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut shown: HashMap<i64,bool> = map_new::<i64,bool>();
+  if !candidates { return move shown; }
+  let activity: i64 = rg_field(d,turn,"activity");
+  let stop: i64 = phone_end(d,activity,5);
+  let end: i64 = phone_end(d,approvals,5);
+  if stop == 0 || end == 0 || activity+1 >= stop { return move shown; }
+  let mut last: HashMap<[u16],i64> = map_new::<[u16],i64>();
+  let mut j: i64 = approvals+1;
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases end-j
+  {
+    let id: i64 = rg_field(d,j,"itemId");
+    if phone_truth(d,id) && len(last) < 1099511627776 {
+      let key: [u16] = phone_units(d,id);
+      last = map_insert::<[u16],i64>(move last,move key,j);
+    }
+    j = phone_next(d,j);
+  }
+  let mut k: i64 = activity+1;
+  while k < stop
+    invariant 0 <= k && k <= len(d.tape)/6
+    decreases stop-k
+  {
+    if phone_ap_tool(d,rg_field(d,k,"kind")) {
+      let name: [u16] = phone_units(d,rg_field(d,k,"id"));
+      if let Some(node) = map_get::<[u16],i64>(last,name) {
+        if len(shown) < 1099511627776 { shown = map_insert::<i64,bool>(move shown,node,true); }
+      }
+    }
+    k = phone_next(d,k);
+  }
+  return move shown;
+}
+
+fn phone_turn_approvals(inout out: [u8], d: crate::json::JsonDocument, turn: i64, english: bool, has_session: bool, settings_assistant: bool, structured: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let approvals: i64 = rg_field(d,turn,"approvals");
+  let stop: i64 = phone_end(d,approvals,5);
+  let mut autos: [i64] = alloc(0,0);
+  let mut candidates: bool = false;
+  if stop > 0 {
+    let mode: i64 = rg_field(d,rg_field(d,turn,"execution"),"approval");
+    let raise_mode: bool = !settings_assistant && !phone_is(d,mode,"full");
+    let mut started: bool = false;
+    let mut j: i64 = approvals+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let auto: bool = phone_truth(d,rg_field(d,j,"auto"));
+      let accepted: bool = auto && phone_is(d,rg_field(d,j,"status"),"accepted");
+      if auto {
+        arr_push(inout autos,j);
+        candidates = candidates || accepted;
+      }
+      if !auto || (structured && accepted && phone_is(d,rg_field(d,j,"allowedBy"),"session")) {
+        if !started {
+          phone_key(inout out,"approvals");
+          arr_push(inout out,91);
+          started = true;
+        }
+        phone_ap_item(inout out,d,j,english,structured,browser,has_session,raise_mode,false,false);
+      }
+      j = phone_next(d,j);
+    }
+    if started { arr_push(inout out,93); }
+  }
+  if browser { phone_ap_waits(inout out,d,turn); }
+  if len(autos) > 0 {
+    let shown: HashMap<i64,bool> = phone_ap_shown(d,turn,approvals,candidates);
+    phone_key(inout out,"autoApprovals");
+    arr_push(inout out,91);
+    for i in 0..len(autos) {
+      let item: i64 = autos[i];
+      let rowless: bool = phone_is(d,rg_field(d,item,"status"),"accepted") && !map_contains::<i64,bool>(shown,item);
+      phone_ap_item(inout out,d,item,english,false,false,false,false,true,rowless);
+    }
+    arr_push(inout out,93);
+  }
+}

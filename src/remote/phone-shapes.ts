@@ -1686,11 +1686,9 @@ export function withoutNullAccounts(accounts: Record<string, unknown>): Record<s
   return Object.fromEntries(Object.entries(accounts).filter(([, value]) => value !== null));
 }
 
-export interface ScreenSettings { terminal: { shellId?: string; look: string; theme: string; fontSize: number; composer: boolean }; sidebarMode: string }
-
 /**
  * Project only about.update within about, preserving the other fields.
- * Exclude logPath, previousPath, download URLs and signatures. Share the projection across settingsOf and settings.changed.
+ * Exclude logPath, previousPath, download URLs and signatures. The native settings.get read (phone_meta.pruv) applies the same projection.
  */
 export function settingsMetaOf(settings: RemoteMeta['settings'], contract = 1): Json {
   const out = clone(settings) as unknown as Json;
@@ -1747,9 +1745,4 @@ export function updateViewOf(update: UpdateStatus): Json {
     view.lastResult = last;
   }
   return view;
-}
-
-/** Screen settings reflect values reported by the host window. */
-export function settingsOf(settings: RemoteMeta['settings'], screen: ScreenSettings, contract = 1): Json {
-  return { ...settingsMetaOf(settings, contract), screen: clone(screen) };
 }

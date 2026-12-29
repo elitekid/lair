@@ -1,3 +1,4 @@
+import { withJsonReplies } from './door-json';
 import { startBackendRuntime, type DoorPort, type ParentPort } from './runtime';
 import { acceptHiddenPtyEvent, bindHiddenPty } from './hidden-pty';
 import { dropInheritedAgentEnv } from '../host/inherited-env';
@@ -20,13 +21,13 @@ interface ElectronDoorPort {
 }
 
 function wrapDoorPort(native: ElectronDoorPort): DoorPort {
-  return {
+  return withJsonReplies({
     postMessage: message => native.postMessage(message),
     onMessage: callback => native.on('message', event => callback(event.data)),
     onClose: callback => native.on('close', callback),
     start: () => native.start(),
     close: () => native.close(),
-  };
+  });
 }
 
 function adaptParentPort(electron: ElectronParentPort): ParentPort {
