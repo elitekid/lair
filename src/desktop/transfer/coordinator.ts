@@ -391,6 +391,8 @@ export function createTransferCoordinator(deps: Dependencies) {
       } catch (error) {
         if (flow.kind === 'themes') flow.phase = 'preview';
         const lost = error as { appActionCode?: unknown; unconfirmed?: unknown } | null;
+        // A status check that fails after an unconfirmed theme apply leaves the outcome just as unknown.
+        if (throwUnconfirmed && flow.themeUnconfirmed) throw Object.assign(error as Error, { unconfirmed: true });
         if (throwUnconfirmed && (lost?.appActionCode === 'unconfirmed' || lost?.unconfirmed === true)) throw error;
         return errorResult(error);
       }

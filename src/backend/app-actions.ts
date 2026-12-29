@@ -1622,7 +1622,7 @@ export class AppActionRunner {
     return { args, generated, judged, view: grade === 'view' };
   }
 
-  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children. Allow session-set-parent only for parentless or direct children with caller as parent. Return refusal reasons. */
+  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children. Allow session-set-parent only for parentless or direct children with caller as parent. Child lists need an existing conversation. Return refusal reasons. */
   private childRelation(session: Session, entry: AppActionEntry, args: Record<string, unknown>): WireText | undefined {
     if (entry.name === 'request.create-session' && args.parentSessionId !== undefined) {
       if (args.parentSessionId !== session.id) return wire('wireWork.appAction.parentOnlyThis');
@@ -1633,6 +1633,8 @@ export class AppActionRunner {
       const owner = typeof args.sessionId === 'string' ? this.host.session(args.sessionId)?.parent?.sessionId : undefined;
       if (owner !== undefined && owner !== session.id) return wire('wireWork.appAction.attachOnlyFree');
     }
+    // The backend answers a missing conversation with a bare not-found, so say here what to do instead.
+    if (entry.name === 'request.session-children' && typeof args.sessionId === 'string' && !this.host.session(args.sessionId)) return wire('wireWork.aiResult.chatNotFoundDetail', { field: 'sessionId', received: describeReceived(args.sessionId) });
     const foreign = typeof args.sessionId === 'string' && args.sessionId !== session.id && this.host.session(args.sessionId)?.parent?.sessionId !== session.id;
     if (foreign && entry.name === 'request.session-detach-parent') return wire('wireWork.appAction.detachOnlyOwn');
     return undefined;
