@@ -1328,7 +1328,7 @@ pub fn sa_mark_auto_done(inout s: SessionDb, args: str) -> StoreResult ! fs, all
   return move out;
 }
 
-// Follow normalizeMemoryText in order. Collapse whitespace around line breaks, remove control characters, then trim both ends.
+// Memory text rule. Collapse whitespace around line breaks, remove control characters, then trim both ends.
 fn sa_add_str(take s: String, t: str) -> String ! alloc { if len(s) >= MAX_LEN-len(t) { return move s; } return string_push_str(move s,t); }
 fn sa_addc(take s: String, c: i64) -> String ! alloc { if len(s) >= MAX_LEN-4 || c < 0 || c > 1114111 || (c >= 55296 && c <= 57343) { return move s; } return string_push_char(move s,c); }
 fn sa_normalize(body: str) -> String ! alloc {

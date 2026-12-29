@@ -116,7 +116,6 @@ export const calls = {
   setItemUndo: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgSetItemUndo(db, JSON.stringify(args))),
   setRunState: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgSetRunState(db, JSON.stringify(args))),
   alreadyProjects: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgAlreadyProjects(db, JSON.stringify(args))),
-  readMemoryOrigins: <T>(db: SessionDb, args: unknown): T => decode<T>(storeNative<Native>().sgReadMemoryOrigins(db, JSON.stringify(args))),
   transferReceiveNote: <T>(db: SessionDb, args: unknown, overwrite: boolean): T => decode<T>(storeNative<Native>().sgTransferReceiveNote(db, JSON.stringify(args), overwrite)),
   transferReceiveBoard: <T>(db: SessionDb, args: unknown, overwrite: boolean): T => decode<T>(storeNative<Native>().sgTransferReceiveBoard(db, JSON.stringify(args), overwrite)),
   transferReceiveCard: <T>(db: SessionDb, args: unknown, overwrite: boolean): T => decode<T>(storeNative<Native>().sgTransferReceiveCard(db, JSON.stringify(args), overwrite)),

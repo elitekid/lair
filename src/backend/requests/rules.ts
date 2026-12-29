@@ -257,11 +257,11 @@ let state: RuleViewState | undefined;
 const view = () => state ??= native().rvOpen(config);
 const allowedPath = (path: string, active: Accounts) => native().rvAllowed(view(), accountsOf(active), path);
 const allowedPaths = (paths: string[], active: Accounts) => native().rvPaths(view(), accountsOf(active), paths);
-const instructionFileText = (text: string, active: Accounts) => native().rvText(view(), accountsOf(active), text);
+const instructionFileText = (text: string, active: Accounts) => native().rvText(view(), accountsOf(active), text) ?? text;
 
 function projectBlocks(blocks: CommonRuleBlock[], active?: Accounts, revision = 0, expected: number | null = null, split = -1, legacy = false, targets: EngineId[] = [], paths: string[] = []) {
   return native().rvScope(view(), accountsOf(active), !!active, revision,
-    blocks.map(({ text, engines, projectId, title, enabled }) => ({ text, engines, meta: JSON.stringify([projectId, title, enabled]) })),
+    blocks.map(({ text, engines, projectId, title, enabled }) => ({ text, engines, meta: split < 0 ? '' : JSON.stringify([projectId, title, enabled]) })),
     targets, paths, split, legacy, expected ?? -1);
 }
 
@@ -499,7 +499,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
           if (!project || !folder || !(within(project.path, folder) || within(project.path, origin))) return;
         }
         if (!block.enabled || !block.engines.includes(engine)) return;
-        const text = rows[i].text;
+        const text = rows[i].same ? block.text : rows[i].text;
         if (text.trim()) parts.push({ scope, index, text });
       });
     }
@@ -813,7 +813,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const { rows, revision, changed } = projectBlocks(stored, active, setting?.revision, expected);
     const blocks: CommonRuleBlock[] = stored.flatMap(({ id: _id, ...block }, i) => {
       const row = rows[i];
-      return row.visible ? [{ ...block, text: row.text, engines: row.engines, ...(row.imported ? { imported: true } : {}) }] : [];
+      return row.visible ? [{ ...block, text: row.same ? block.text : row.text, engines: row.engines, ...(row.imported ? { imported: true } : {}) }] : [];
     });
     const result: Omit<CommonRulesView['scopes'][RuleScope], 'targets'> = { blocks, text: blocks[0]?.text ?? '', engines: blocks[0]?.engines ?? (active ? [...active.keys()] : [...ENGINE_IDS]),
       ...(setting ? { updatedAt: setting.updatedAt } : {}), revision };

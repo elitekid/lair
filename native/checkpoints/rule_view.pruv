@@ -227,10 +227,11 @@ fn rv_pieces(v: RuleView, active: Vec<RvAccount>, text: str) -> RvPieces ! alloc
   return move out;
 }
 
-pub fn rv_text(v: RuleView, active: Vec<RvAccount>, text: str) -> String ! alloc {
-  if !text.contains("<!-- from ") { return string_from(text); }
+// None keeps the input text.
+pub fn rv_text(v: RuleView, active: Vec<RvAccount>, text: str) -> Option<String> ! alloc {
+  if !text.contains("<!-- from ") { return None::<String>; }
   let pieces: RvPieces = rv_pieces(v,active,text);
-  return move pieces.shown;
+  return Some::<String>(move pieces.shown);
 }
 
 fn rv_revision(revision: i64, active: Vec<RvAccount>) -> i64 ! alloc {
@@ -254,7 +255,7 @@ fn rv_revision(revision: i64, active: Vec<RvAccount>) -> i64 ! alloc {
 }
 
 pub struct RvBlock { text: String, engines: Vec<String>, meta: String }
-pub struct RvRow { visible: bool, text: String, engines: Vec<String>, hidden: Vec<String>, pieces: Vec<String>, imported: bool }
+pub struct RvRow { visible: bool, text: String, engines: Vec<String>, hidden: Vec<String>, pieces: Vec<String>, imported: bool, same: bool }
 pub struct RvPick { index: i64, part: i64, keep: i64 }
 pub struct RvScope { picks: Vec<RvPick>, first: i64, rows: Vec<RvRow>, revision: i64, changed: bool, allowed: bool }
 
@@ -264,7 +265,8 @@ fn rv_visible(targeted: bool, matched: bool, source_allowed: bool) -> bool
   return (!targeted || matched) && source_allowed;
 }
 
-fn rv_row(v: RuleView, active: Vec<RvAccount>, text: str, engines: Vec<String>, filter: bool) -> RvRow ! alloc {
+// same: the shown text equals the input. Without keep it is left empty so it does not cross back.
+fn rv_row(v: RuleView, active: Vec<RvAccount>, text: str, engines: Vec<String>, filter: bool, keep: bool) -> RvRow ! alloc {
   let mut shown: Vec<String> = vec_new::<String>();
   let mut hidden: Vec<String> = vec_new::<String>();
   for i in 0..len(engines) {
@@ -275,12 +277,13 @@ fn rv_row(v: RuleView, active: Vec<RvAccount>, text: str, engines: Vec<String>, 
   let source: String = rv_leading(text);
   let visible: bool = rv_visible(len(engines) > 0,len(shown) > 0,!filter || len(source) == 0 || rv_allowed(v,active,source));
   let mut parts: RvPieces = RvPieces { shown: string_new(), hidden: vec_new::<String>() };
-  if filter && text.contains("<!-- from ") { parts = rv_pieces(v,active,text); }
-  else { parts.shown = string_from(text); }
-  let first: String = rv_leading(parts.shown);
+  let same: bool = !filter || !text.contains("<!-- from ");
+  if !same { parts = rv_pieces(v,active,text); }
+  else if keep { parts.shown = string_from(text); }
+  let first: String = if same { rv_leading(text) } else { rv_leading(parts.shown) };
   let body: String = move parts.shown;
   let pieces: Vec<String> = move parts.hidden;
-  return RvRow { visible: visible, text: move body, engines: move shown, hidden: move hidden, pieces: move pieces, imported: len(first) > 0 };
+  return RvRow { visible: visible, text: move body, engines: move shown, hidden: move hidden, pieces: move pieces, imported: len(first) > 0, same: same };
 }
 
 // Project both sides of a save together so matching never calls back for individual rows.
@@ -299,7 +302,7 @@ pub fn rv_scope(v: RuleView, active: Vec<RvAccount>, filter: bool, revision: i64
   }
   for i in 0..len(blocks) invariant len(rows) == i {
     let b: ref RvBlock = vec_get::<RvBlock>(blocks,i);
-    rows = vec_push::<RvRow>(move rows,rv_row(v,active,b.text,b.engines,filter));
+    rows = vec_push::<RvRow>(move rows,rv_row(v,active,b.text,b.engines,filter,false));
   }
   let mut plan: RvPlan = RvPlan { picks: vec_new::<RvPick>(), first: -1, allowed: allowed };
   let changed: bool = expected >= 0 && rev != expected;
@@ -320,7 +323,9 @@ fn rv_identity(rows: Vec<RvRow>, blocks: Vec<RvBlock>, i: i64, meta: i64) -> Str
   if i < 0 || i >= len(rows) || meta < 0 || meta >= len(blocks) { return string_new(); }
   let row: ref RvRow = vec_get::<RvRow>(rows,i);
   let b: ref RvBlock = vec_get::<RvBlock>(blocks,meta);
-  let mut key: String = cm_quote(row.text);
+  if i >= len(blocks) { return string_new(); }
+  let own: ref RvBlock = vec_get::<RvBlock>(blocks,i);
+  let mut key: String = if row.same { cm_quote(own.text) } else { cm_quote(row.text) };
   wr_add(inout key,b.meta);
   let engines: String = cm_json(row.engines,true);
   return sn_add(move key,engines);

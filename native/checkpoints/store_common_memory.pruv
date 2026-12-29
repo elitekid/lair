@@ -87,7 +87,7 @@ fn cm_copy(inout out: String, d: crate::json::JsonDocument, o: i64, key: str) ->
   cm_put(inout out,key,raw);
 }
 fn cm_id(id: str) -> bool { return sh_uuid(str_bytes(id)); }
-fn cm_parsed(s: str, book: RuleBook) -> String ! alloc {
+fn cm_dispatch(s: str, book: RuleBook) -> String ! alloc {
   let rs: ref [u8] = str_bytes(book.text);
   let rule: i64 = rb_rule(book,"mExpiryCheck");
   let name: ref [u8] = sh_in(rs,book.tape,sh_opt(rs,book.tape,rule,"fn"));
@@ -121,7 +121,7 @@ fn cm_show(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument, o:
   let text: String = cm_str(d,o,"text");
   let e: i64 = cm_field(d,o,"engines");
   let engines: Vec<String> = cm_strings(d,e);
-  return rv_row(v,active,text,engines,sh_f(d.tape,e,0) == 5);
+  return rv_row(v,active,text,engines,sh_f(d.tape,e,0) == 5,true);
 }
 
 fn cm_words(part: CmWords) -> bool ! alloc {
@@ -215,7 +215,7 @@ fn cm_hidden(row: RvRow, text: str, edit: bool) -> String ! alloc {
   return move body;
 }
 
-fn cm_changed(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument, old: str, removed: str, f: CmFacts) -> StoreResult ! alloc {
+fn cm_changed(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument, old: str, add: bool, removed: str, f: CmFacts) -> StoreResult ! alloc {
   if !cm_true(d,0,"ok") {
     let mut fail: String = string_from("{\"ok\":false");
     cm_copy(inout fail,d,0,"code");
@@ -234,7 +234,7 @@ fn cm_changed(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument,
   let mut places: Vec<String> = vec_new::<String>();
   if len(old) > 0 {
     wr_push(inout places,string_from(old));
-    if len(place) > 0 && !string_eq(place,old) { wr_push(inout places,string_from(place)); }
+    if !add && len(place) > 0 && !string_eq(place,old) { wr_push(inout places,string_from(place)); }
   }
   let mut out: String = string_from("{\"ok\":true,\"kind\":\"changed\"");
   if len(removed) > 0 { cm_val(inout out,"removedId",cm_quote(removed)); }
@@ -246,7 +246,7 @@ fn cm_changed(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument,
     else {
       let text: String = cm_str(d,m,"text");
       let engines: Vec<String> = cm_strings(d,cm_field(d,m,"engines"));
-      let full: RvRow = rv_row(v,active,text,engines,false);
+      let full: RvRow = rv_row(v,active,text,engines,false,true);
       cm_val(inout out,"memory",cm_render(d,m,full,false,true,expired));
     }
   }
@@ -267,8 +267,10 @@ fn cm_write(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts,
   let scope: String = cm_str(d,0,"scope");
   let known: bool = scope == "global" || scope == "project" || scope == "session";
   let old: String = cm_str(prior,0,"place");
-  let row: RvRow = cm_show(v,active,prior,0);
-  if !row.visible || ((edit || moving || removing) && cm_true(d,0,"liveOnly") && cm_expired(prior,0,f.iso)) {
+  // The row of an id sent with add only names the rule list to refresh.
+  let row: RvRow = if add { rv_row(v,active,"",vec_new::<String>(),false,true) } else { cm_show(v,active,prior,0) };
+  let mutates: bool = edit || moving || removing || kind == "expire" || kind == "extend";
+  if mutates && (!row.visible || ((edit || moving || removing) && cm_true(d,0,"liveOnly") && cm_expired(prior,0,f.iso))) {
     return cm_error("not-found","gone","");
   }
   let expiry: i64 = cm_field(d,0,"expiresAt");
@@ -351,7 +353,7 @@ fn cm_write(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts,
     if sh_f(d.tape,expiry,0) == 0 { cm_put(inout args,"expiresAt","null"); }
     else {
       let raw: String = gj_string(d,expiry);
-      let iso: String = cm_parsed(raw,s.book);
+      let iso: String = cm_dispatch(raw,s.book);
       if len(iso) == 0 { return cm_bad("badExpiresAt"); }
       let now: String = cm_quote(f.iso);
       if str_cmp(iso,now) <= 0 { return cm_bad("expiresPast"); }
@@ -389,7 +391,7 @@ fn cm_write(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts,
   if written.code != 0 { return move written; }
   let data: ref str = written.message;
   match crate::parse::parse_json(str_bytes(data)) {
-    crate::json::JsonParse::Parsed(result_doc) => { return cm_changed(v,active,result_doc,old,removed,f); }
+    crate::json::JsonParse::Parsed(result_doc) => { return cm_changed(v,active,result_doc,old,add,removed,f); }
     crate::json::JsonParse::Failed(error) => { return st_failure(11); }
   }
 }
@@ -491,7 +493,7 @@ fn cm_run(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, d
   if kind == "list" || kind == "list-log" || kind == "read-revisions" { return cm_read(inout s,v,active,f,d,kind); }
   let id: String = cm_str(d,0,"id");
   let mut prior: StoreResult = cm_result(string_from("null"));
-  if kind != "add" && cm_id(id) {
+  if cm_id(id) {
     let args: String = sn_add(sa_field(string_from("{\"id\":"),"",id),"}");
     prior = sa_get(inout s,args);
     if prior.code != 0 { return move prior; }
@@ -503,11 +505,24 @@ fn cm_run(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, d
   }
 }
 
-// N-API admits only one state parameter. Reuse the same rule projection with the DB as the sole handle.
-pub fn cm_request(inout s: SessionDb, take config: RvConfig, active: Vec<RvAccount>, facts: CmFacts, action: str) -> StoreResult ! fs, alloc {
+// N-API admits only one state parameter, so the connection keeps the rule view built once by cm_rules.
+pub fn cm_rules(inout s: SessionDb, take config: RvConfig) -> bool ! alloc {
   let view: RuleView = rv_open(move config);
+  if len(s.rules) == 0 { s.rules = vec_push::<RuleView>(move s.rules,move view); }
+  return true;
+}
+
+pub fn cm_request(inout s: SessionDb, active: Vec<RvAccount>, facts: CmFacts, action: str) -> StoreResult ! fs, alloc {
+  let Some(view) = vec_pop::<RuleView>(inout s.rules) else { return cm_bad("badRequest"); };
+  // The view is moved out while the request writes through the same state.
+  let answer: StoreResult = cm_entry(inout s,view,active,facts,action);
+  if len(s.rules) < MAX_LEN { s.rules = vec_push::<RuleView>(move s.rules,move view); }
+  return move answer;
+}
+
+fn cm_entry(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, action: str) -> StoreResult ! fs, alloc {
   match crate::parse::parse_json(str_bytes(action)) {
     crate::json::JsonParse::Failed(error) => { return cm_bad("badRequest"); }
-    crate::json::JsonParse::Parsed(d) => { return cm_run(inout s,view,active,facts,d); }
+    crate::json::JsonParse::Parsed(d) => { return cm_run(inout s,v,active,f,d); }
   }
 }

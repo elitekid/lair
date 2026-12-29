@@ -43,7 +43,7 @@ export interface RuleViewConfig {
 }
 export type RuleViewAccounts = { id: string; accounts: string[] }[];
 type ViewBlock = { text: string; engines: EngineId[] };
-export type RuleViewRow = ViewBlock & { visible: boolean; hidden: EngineId[]; pieces: string[]; imported: boolean };
+export type RuleViewRow = ViewBlock & { visible: boolean; hidden: EngineId[]; pieces: string[]; imported: boolean; /** text is left empty when it equals the input. */ same: boolean };
 type Words = { text: string; via: string; scheduled: boolean; ai: boolean; message: boolean; delivery: boolean };
 export interface MemoryTurnFacts {
   found: boolean; temporary: boolean; off: boolean; continuation: boolean; recovery: boolean; automatic: boolean;
@@ -59,8 +59,9 @@ export interface MemoryNative {
   rvOpen(config: RuleViewConfig): RuleViewState;
   rvAllowed(state: RuleViewState, active: RuleViewAccounts, path: string): boolean;
   rvPaths(state: RuleViewState, active: RuleViewAccounts, paths: string[]): boolean[];
-  rvText(state: RuleViewState, active: RuleViewAccounts, text: string): string;
+  rvText(state: RuleViewState, active: RuleViewAccounts, text: string): string | null | undefined;
   rvScope(state: RuleViewState, active: RuleViewAccounts, filter: boolean, revision: number, blocks: (ViewBlock & { meta: string })[], targets: string[], paths: string[], split: number, legacy: boolean, expected: number):
     { rows: RuleViewRow[]; revision: number; changed: boolean; allowed: boolean; first: number; picks: { index: number; part: number; keep: number }[] };
-  cmRequest(db: SessionDb, config: RuleViewConfig, active: RuleViewAccounts, facts: MemoryFacts, action: string): StoreResult;
+  cmRules(db: SessionDb, config: RuleViewConfig): boolean;
+  cmRequest(db: SessionDb, active: RuleViewAccounts, facts: MemoryFacts, action: string): StoreResult;
 }

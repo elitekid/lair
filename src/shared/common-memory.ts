@@ -11,16 +11,6 @@ export const EXPIRY_TIMER_MAX_DELAY_MS = 2147483647;
 /** Count Unicode code points instead of code units. */
 export const memoryChars = (text: string): number => [...text].length;
 
-/** Trim whitespace and strip control characters but keep line breaks and tabs. Return undefined for empty text. */
-export function normalizeMemoryText(text: string): string | undefined {
-  const clean = text
-    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
-    .trim();
-  return clean || undefined;
-}
-
 function luhn(digits: string): boolean {
   let sum = 0;
   let double = false;

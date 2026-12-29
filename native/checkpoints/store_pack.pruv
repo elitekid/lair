@@ -603,7 +603,7 @@ pub fn sp_scratch_open(id: str, values: str) -> SessionDb ! fs, alloc {
   let mut out: StoreResult = st_apply(db,"CREATE TABLE sessions (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE turns (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turn_details (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turns_start (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)) WITHOUT ROWID; CREATE TABLE delegation_texts (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id)); CREATE TABLE delegation_tasks (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id))");
   sn_step(db,inout out,"INSERT INTO sessions(id,record) VALUES (?1,'{}')",id,1,0);
   if out.code != 0 { return sd_hold(move db,move out,0); }
-  return SessionDb { db: Some::<SqConn>(move db), version: 1, opened: move out, book: rb_open(values), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false };
+  return SessionDb { db: Some::<SqConn>(move db), version: 1, opened: move out, book: rb_open(values), kept: dk_none(), cold: map_new::<String,SwList>(), written: map_new::<String,SwPrints>(), pending_notices: false, rules: vec_new::<RuleView>() };
 }
 
 // Block numbers of a pack with their table and row range: a JSON array of [seq,tbl,first,last].
