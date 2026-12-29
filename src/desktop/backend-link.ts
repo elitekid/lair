@@ -13,11 +13,16 @@ export const CLOSE_TIMEOUT_CODE = 'LAIR_CLOSE_TIMEOUT';
 export const EXPORT_PENDING_CODE = 'LAIR_EXPORT_PENDING';
 /** Four potentially uncertain saves cover copies, conversations, notes and diagnostics. */
 const EXPORT_KINDS = new Set(['export-file', 'export-session', 'export-delegation', 'export-note', 'save-diagnostics']);
-const exportPending = (text: string): Error => Object.assign(new Error(text), { code: EXPORT_PENDING_CODE });
+/** `unconfirmed` tells the AI action bridge the work may still finish, so it must not be repeated. Screens read `code`. */
+const exportPending = (text: string): Error => Object.assign(new Error(text), { code: EXPORT_PENDING_CODE, unconfirmed: true });
 /** A missing backend reply by the deadline triggers forced termination during shutdown preflight.
  * Tag mutations with code 'timeout' so local, remote and web clients recognize uncertain outcomes independently of text.
  * Omit it on reads. The remote file body route rethrows coded errors and would return timeout with HTTP 200. */
-export class BackendTimeoutError extends Error { constructor(message: string, readonly code?: 'timeout') { super(message); } }
+export class BackendTimeoutError extends Error {
+  /** Set on reads too: some changing requests are not in REQUEST_POLICY. The action runner knows which actions only read. */
+  readonly unconfirmed = true;
+  constructor(message: string, readonly code?: 'timeout') { super(message); }
+}
 /** Collect change kinds from the request classification table once at module load. */
 const CHANGE_KINDS: ReadonlySet<string> = new Set(Object.entries(REQUEST_POLICY).filter(([, policy]) => policy.access === 'change').map(([kind]) => kind));
 /** Backend exit or disconnection rejected pending calls without an explicit reply. Verify exit and terminate if needed. */

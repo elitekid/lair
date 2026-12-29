@@ -10,6 +10,11 @@
         "kind": "improved",
         "ko": "AI가 어느 대화든 하위 대화 목록을 읽을 수 있고, 없는 대화를 부르면 지운 대화일 수 있다는 안내를 받습니다.",
         "en": "The AI can list the sub-conversations of any conversation, and is told a missing conversation may have been deleted."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 시킨 바꾸는 작업의 확인이 늦어지면 실패가 아니라 ‘확인 안 됨’으로 남아, 이미 끝난 일을 다시 시키지 않습니다.",
+        "en": "When confirming a change made by the AI takes too long, it is recorded as unconfirmed, not failed, so finished work is not repeated."
       }
     ]
   },

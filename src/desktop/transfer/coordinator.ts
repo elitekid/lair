@@ -355,7 +355,8 @@ export function createTransferCoordinator(deps: Dependencies) {
     return flow.pending as Promise<TransferFlowStartResult>;
   }
 
-  async function apply(owner: string, input: TransferFlowApply): Promise<TransferFlowApplyResult> {
+  /** throwUnconfirmed: the AI needs the error itself to record an unknown outcome, while the UI keeps its failed result. */
+  async function apply(owner: string, input: TransferFlowApply, throwUnconfirmed = false): Promise<TransferFlowApplyResult> {
     const flow = flows.get(input?.flowId);
     if (!flow || flow.owner !== owner || !flow.packageId) return failed('not-found');
     if (flow.themeResult) return { ok: true, result: flow.themeResult };
@@ -389,6 +390,8 @@ export function createTransferCoordinator(deps: Dependencies) {
         return { ok: true, result };
       } catch (error) {
         if (flow.kind === 'themes') flow.phase = 'preview';
+        const lost = error as { appActionCode?: unknown; unconfirmed?: unknown } | null;
+        if (throwUnconfirmed && (lost?.appActionCode === 'unconfirmed' || lost?.unconfirmed === true)) throw error;
         return errorResult(error);
       }
     };
@@ -553,7 +556,7 @@ export function createTransferCoordinator(deps: Dependencies) {
       flow.dest = pin.target;
     }
     return apply(owner, { flowId: flow.id, choices: action.choices ?? [], boardTarget: action.kind === 'transfer-boards' ? action.boardTarget : undefined,
-      projectTarget: action.kind === 'transfer-sessions' || action.kind === 'transfer-pane-sets' ? action.projectTarget : undefined });
+      projectTarget: action.kind === 'transfer-sessions' || action.kind === 'transfer-pane-sets' ? action.projectTarget : undefined }, true);
   }
 
   return {

@@ -390,8 +390,10 @@ export function createAppActionBridge(deps: AppActionBridgeDeps) {
 
   /** Classify errors for the AI in order of precedence. Check gate appActionCode, cross-computer appActionCode with its message and key, remote refusal codes, then failed. */
   const failure = (id: string, error: unknown): Failure => {
-    const tagged = error !== null && typeof error === 'object' ? error as { appActionCode?: unknown; code?: unknown } : {};
+    const tagged = error !== null && typeof error === 'object' ? error as { appActionCode?: unknown; code?: unknown; unconfirmed?: unknown } : {};
     if (tagged.appActionCode === 'closed') return fail(id, tagged.appActionCode);
+    // A local request that timed out may still finish.
+    if (tagged.unconfirmed === true && error instanceof Error) return fail(id, 'unconfirmed', error.message, wireOf(error));
     if (typeof tagged.appActionCode === 'string' && PASS_CODES.has(tagged.appActionCode) && error instanceof Error && error.message.length <= FAILURE_MESSAGE_MAX) {
       return fail(id, tagged.appActionCode as Failure['code'], error.message, wireOf(error));
     }

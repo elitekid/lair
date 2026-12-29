@@ -338,6 +338,7 @@ const SAID = {
   planBlocked: (language: EngineLanguage, problems: string) => tx(language, `실행할 수 없는 단계가 있어 계획을 실행하지 않았습니다 — ${problems}`, `The plan was not run because some steps cannot run — ${problems}`),
   stepsBlocked: (language: EngineLanguage) => tx(language, '실행할 수 없는 단계가 있어 실행하지 않았습니다.', 'Some steps cannot run, so nothing was run.'),
   turnedOff: (language: EngineLanguage) => tx(language, '앱 기능 사용이 꺼져 멈췄습니다.', 'App actions were turned off; stopped.'),
+  stepUnknown: (language: EngineLanguage) => tx(language, '이 단계가 실제로 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 새로 요청하세요.', 'It is unknown whether this step actually ran. Check the state before asking again.'),
   abortedUnknown: (language: EngineLanguage) => tx(language, '요청이 멈춰 결과를 확인하지 못했습니다.', 'The request stopped; the result was not confirmed.'),
   unavailable: (language: EngineLanguage) => tx(language, '이 실행 환경에서는 앱 동작을 쓸 수 없습니다.', 'App actions are not available in this environment.'),
 };
@@ -1621,7 +1622,7 @@ export class AppActionRunner {
     return { args, generated, judged, view: grade === 'view' };
   }
 
-  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children and child lists to the caller or anything below it. Allow session-set-parent only for parentless or direct children with caller as parent. Return refusal reasons. */
+  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children. Allow session-set-parent only for parentless or direct children with caller as parent. Return refusal reasons. */
   private childRelation(session: Session, entry: AppActionEntry, args: Record<string, unknown>): WireText | undefined {
     if (entry.name === 'request.create-session' && args.parentSessionId !== undefined) {
       if (args.parentSessionId !== session.id) return wire('wireWork.appAction.parentOnlyThis');
@@ -2175,10 +2176,10 @@ export class AppActionRunner {
       return { text: JSON.stringify({ ok: false, outcome: 'unknown', code: 'timeout', message: tx(language, '앱이 120초 안에 답하지 않아 결과를 확인하지 못했습니다. 실행됐는지 알 수 없습니다.', 'The app did not answer within 120 seconds; whether it ran is unknown.'), ...asked }), isError: true };
     }
     if (!reply.ok) {
-      // Mark unverified screen commands and remote sends as unknown after dispatch to prevent retries.
-      const unconfirmed = (entry.channel === 'screen' || remoteSend) && reply.code === 'unconfirmed';
+      // Mark unverified screen commands, remote sends and changes that may still finish as unknown after dispatch to prevent retries.
+      const unconfirmed = reply.code === 'unconfirmed';
       // The main process confirmed no execution. Restore the chain count and remove the duplicate record to allow retries.
-      // Keep both records for unknown remote outcomes because execution may have occurred on the other computer.
+      // Keep both records for unknown outcomes because execution may have occurred.
       if (!unconfirmed) this.unclaim(claim, true);
       const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
       const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
@@ -2188,7 +2189,8 @@ export class AppActionRunner {
         detail: clip(seenText || reply.code, 300),
         ...(reply.message && reply.messageI18n ? { detailI18n: reply.messageI18n } : {}),
       }, reply.code);
-      return { text: JSON.stringify(redactValue({ ok: false, ...(unconfirmed ? { outcome: 'unknown' } : {}), code: reply.code, message: failText, ...(unconfirmed ? { hint: tx(language, /* i18n-keep: App action result for the model only. */ '다시 보내지 마세요. data.callId 가 있으면 screen.call-result 로 확인하세요.', 'Do not send again. If data.callId is present, check with screen.call-result.') } : {}), ...(reply.data ? { data: reply.data } : {}) }, text => this.host.redact(text))), isError: true };
+      return { text: JSON.stringify(redactValue({ ok: false, ...(unconfirmed ? { outcome: 'unknown' } : {}), code: reply.code, message: failText, ...(unconfirmed ? { hint: entry.channel === 'screen' || remoteSend ? tx(language, /* i18n-keep: App action result for the model only. */ '다시 보내지 마세요. data.callId 가 있으면 screen.call-result 로 확인하세요.', 'Do not send again. If data.callId is present, check with screen.call-result.')
+        : tx(language, /* i18n-keep: App action result for the model only. */ '이미 끝났을 수 있습니다. 다시 부르지 말고 먼저 상태를 확인하세요.', 'It may already have finished. Do not call it again; check the state first.') } : {}), ...(reply.data ? { data: reply.data } : {}) }, text => this.host.redact(text))), isError: true };
     }
     // Forward screen data verbatim. Enforce the main process limit again, omitting data and returning failure above 3,000 bytes.
     if (entry.channel === 'screen' && isRecord(reply.result) && reply.result.data !== undefined
@@ -2741,14 +2743,16 @@ export class AppActionRunner {
       if (reply === 'timeout') {
         // Execution is uncertain after timeout. Stop without retrying.
         fail('unknown', tx(language, `앱이 ${Math.round(wait / 60_000)}분 안에 답하지 않아 결과를 확인하지 못했습니다. 다시 실행하지 않았습니다.`, `The app did not answer within ${Math.round(wait / 60_000)} min; the result is unknown and it was not run again.`), undefined, 'timeout', wire('wireWork.appAction.planStepTimeout', { minutes: Math.round(wait / 60_000) }));
-        leftover = tx(language, '이 단계가 실제로 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 새로 요청하세요.', 'It is unknown whether this step actually ran. Check the state before asking again.');
+        leftover = SAID.stepUnknown(language);
         break;
       }
       if (!reply.ok) {
-        this.unclaim(claim, true);
+        const unconfirmed = reply.code === 'unconfirmed';
+        if (!unconfirmed) this.unclaim(claim, true);
+        else leftover = SAID.stepUnknown(language);
         const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
         const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
-        fail(reply.code === 'failed' ? 'failed' : 'blocked', failText || reply.code, reply.data ? { data: reply.data } : undefined, reply.code, reply.message ? reply.messageI18n : undefined, seenText || reply.code);
+        fail(unconfirmed ? 'unknown' : reply.code === 'failed' ? 'failed' : 'blocked', failText || reply.code, reply.data ? { data: reply.data } : undefined, reply.code, reply.message ? reply.messageI18n : undefined, seenText || reply.code);
         break;
       }
       const summaryTarget = remoteComputerOf(step.entry.name, step.args) === undefined && (step.entry.name === 'request.send' || step.entry.name === 'request.stop') ? this.host.session(summaryId) : undefined;
@@ -3036,12 +3040,13 @@ export class AppActionRunner {
     if (reply === 'aborted') return fail(SAID.abortedUnknown(language), { unknown: true }); // Cancellation after dispatch may still mean the action ran.
     if (reply === 'timeout') return fail(tx(language, /* i18n-keep: App action result for the model only. */ '앱이 제때 답하지 않아 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 필요할 때만 다시 하세요.', 'The app did not answer in time; it is unknown whether it ran. Check the state before redoing it.'), { unknown: true });
     if (!reply.ok) {
-      this.unclaim(claim, true);
+      const unconfirmed = reply.code === 'unconfirmed';
+      if (!unconfirmed) this.unclaim(claim, true);
       const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en') || reply.code;
       const failI18n = reply.message && isWireText(reply.messageI18n) ? reply.messageI18n : undefined;
       const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en') || reply.code;
-      note(entry.name, `${label} · ${seenText}`, false, true, undefined, { effect: 'change', outcome: 'failed', detail: clip(seenText, 300), ...(failI18n ? { detailI18n: failI18n } : {}) });
-      return fail(this.host.redact(clip(failText, 300)), failI18n ? { i18n: failI18n } : {});
+      note(entry.name, `${label} · ${seenText}`, false, true, undefined, { effect: 'change', outcome: unconfirmed ? 'unknown' : 'failed', detail: clip(seenText, 300), ...(failI18n ? { detailI18n: failI18n } : {}) });
+      return fail(this.host.redact(clip(failText, 300)), { ...(failI18n ? { i18n: failI18n } : {}), ...(unconfirmed ? { unknown: true } : {}) });
     }
     const { result, i18n } = sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, language, false);
     const outcome = judgeAppActionOutcome(entry.name, result);
@@ -3055,7 +3060,10 @@ export class AppActionRunner {
   private async executeAction(call: AppActionCall, signal: AbortSignal, wait: number, entry: AppActionEntry,
     effect: AppActionEffect, view: boolean, turn: Turn, hide?: (text: string) => string): Promise<AppActionReply | 'aborted' | 'timeout'> {
     if (signal.aborted) return 'aborted';
-    const reply = await this.exchange(call, signal, wait, hide);
+    const answered = await this.exchange(call, signal, wait, hide);
+    // A read that timed out changed nothing, so it is a plain failure that can be retried.
+    const reply = typeof answered !== 'string' && !answered.ok && answered.code === 'unconfirmed' && effect === 'read' && entry.channel !== 'screen'
+      ? { ...answered, code: 'failed' as const } : answered;
     if (!view && (effect === 'low' || effect === 'change')) {
       const outcome = typeof reply === 'string' || (!reply.ok && reply.code === 'unconfirmed') ? 'unknown'
         : reply.ok ? judgeAppActionOutcome(entry.name, reply.result) : 'failed';

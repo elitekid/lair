@@ -125,7 +125,8 @@ export function registerFileOutput(deps: FileOutputDependencies): { isBusy(): bo
       // Resolve backend localization keys in the UI language before wrapping strips i18n fields.
       const reason = error instanceof Error ? error.message : String(error);
       const keyed = wireOf(error);
-      throw new Error(t('desktopSystem.output.completionUnverified', { label, message: keyed ? wireLocal(keyed, reason) : reason }));
+      throw Object.assign(new Error(t('desktopSystem.output.completionUnverified', { label, message: keyed ? wireLocal(keyed, reason) : reason })),
+        (error as { unconfirmed?: unknown } | null)?.unconfirmed === true ? { unconfirmed: true } : {});
     }
   }
 
