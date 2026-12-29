@@ -139,8 +139,11 @@ export function createPush(host: PushHost) {
       const call = calls.get(id);
       calls.delete(id);
       if (ok) call?.resolve(value ?? undefined);
-      // Native storage errors start with the OS error name, which Node callers read as `code`.
-      else call?.reject(Object.assign(new Error(String(value)), { code: /^E[A-Z0-9]+(?=:|$)/.exec(String(value))?.[0] }));
+      else {
+        // Native file errors read like Node's. Callers tell them apart from other failures by `syscall`.
+        const file = /^(E[A-Z0-9]+): [^,]*, (\w+)/.exec(String(value));
+        call?.reject(Object.assign(new Error(String(value)), file && { code: file[1], syscall: file[2] }));
+      }
     }
   }
 
