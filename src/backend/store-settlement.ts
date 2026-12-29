@@ -122,7 +122,8 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
   const skipTurns = command.kind === 'activity' || command.kind === 'orphan' || quiet;
   const turns = skipTurns ? [] : recovery ? turnsOnce(session) : session.turns;
   // One lookup table: finding each delegation's request by scanning grows with delegations times requests.
-  const turnOf = batch?.hold ? new Map(turns.map(turn => [turn.id, turn])) : undefined;
+  // Reversed so that the first of two turns with one id wins, as find did.
+  const turnOf = batch?.hold ? new Map([...turns].reverse().map(turn => [turn.id, turn])) : undefined;
   const capacity = recovery || command.kind === 'ack' || command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1;
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
