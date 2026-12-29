@@ -19,14 +19,12 @@ import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
 import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
 import { SHELL_ACTIONS } from '../shared/app-action-coverage';
 import { inputRedactor, visibleArgs, appActionCardTitle, appActionEffect, appActionHumanName, APP_ACTION_TOOL_NAMES, CARDLESS_ACTIONS, describeAppAction, PLAN_ALONE_ACTIONS, shellActionNotice, type AppActionEffect } from './app-action-descriptions';
-import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
 import { argLabelKey } from './app-action-arg-labels';
 import { memoryWriteStop } from './memory-consent';
 import { lastRulesScan } from './migrate/work-rules';
 import { localExpiryText } from './expiry';
 import { createSessionCardLines, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, hasCreateExtras, resolveThisParent, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
-import { searchActions } from './app-action-search';
-import { appActionSummary, defaultActions, defaultAppActionBase, foundAppAction, getAppAction, judgeAppActionOutcome, loadAppActionCatalog, screenGrade, type AppActionEntry } from './app-action-catalog';
+import { appActionSummary, defaultAppActionBase, getAppAction, judgeAppActionOutcome, loadAppActionCatalog, screenGrade, findAppAction, type AppActionEntry } from './app-action-catalog';
 import type { AppTool, ApprovalDecision } from './engine-contract';
 import { describeReceived } from './inputs/common';
 import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provider-accounts';
@@ -191,14 +189,6 @@ export function holdExempt<T>(map: Map<string, T>, key: string, token: T): () =>
 
 type Send = (message: AppActionBridgeMessage) => void;
 
-const FIND_LIMIT = 20;
-const FIND_BYTES = 8 * 1024;
-/** Map find guide topics named by compact app instructions to full sections in ENGINE_TEXT.appRules. */
-const GUIDE_TOPICS = new Map<string, 'memory' | 'question' | 'newWork' | 'appActions' | 'subSessions' | 'processLifetime' | 'delegationGuide' | 'runAppActionGuide' | 'browserGuide'>([
-  ['guide.memory', 'memory'], ['guide.questions', 'question'], ['guide.new-work', 'newWork'], ['guide.app-actions', 'appActions'],
-  ['guide.sub-conversations', 'subSessions'], ['guide.server-lifetime', 'processLifetime'],
-  ['guide.delegation', 'delegationGuide'], ['guide.run-app-action', 'runAppActionGuide'], ['guide.browser', 'browserGuide'],
-]);
 /** Exclude transfer reads from plans when the next call needs a returned ID or continuation offset. */
 const PLAN_SINGLE_TRANSFER: ReadonlySet<string> = new Set(['request.transfer-notes-inspect', 'request.transfer-boards-inspect', 'request.transfer-sessions-inspect', 'request.transfer-pane-sets-inspect',
   'request.transfer-folder-retarget', 'request.transfer-preview', 'request.transfer-candidates', 'request.transfer-themes-inspect']);
@@ -258,10 +248,6 @@ function userRulesStop(args: Record<string, unknown>): WireText | undefined {
 }
 // tabKey(s), setKey and paneKey identify UI elements and can appear unmasked on cards.
 const SECRET_KEY = /token|secret|password|apikey|(?<!tab|set|pane)key|auth|credential/i;
-/** Depth of argument schemas in find results. Exact names have unlimited depth. */
-const PARAM_DEPTH = 3;
-const PARAM_DEPTH_FULL = 12;
-const PARAM_LIST_MAX = 40;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /** Short ID format (6–35 hex digits or hyphens, shorter than a 36-character UUID). */
 const SHORT_REF = /^[0-9a-f-]{6,35}$/i;
@@ -549,27 +535,6 @@ export function withoutDocRefs(text: string): string {
   return text.replace(/\s*[（(]\s*(?:같은 문서|docs\/)[^）)]*[）)]/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
-/** Preserve nested required, items and variants. Beyond the depth limit, drop only deeper properties. */
-function shapeParam(raw: unknown, depth: number, language: EngineLanguage): unknown {
-  if (Array.isArray(raw)) return raw.slice(0, PARAM_LIST_MAX).map(item => isRecord(item) ? shapeParam(item, depth, language) : item);
-  if (!isRecord(raw)) return raw;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === 'description') {
-      // For non-Korean instructions, look up the translation before stripping references and clipping. Fall back to the original.
-      if (typeof value === 'string' && value) out.description = clip(withoutDocRefs(language === 'ko' ? value : (Object.hasOwn(APP_ACTION_ARGS_ENGLISH, value) ? APP_ACTION_ARGS_ENGLISH[value] : value)), 120);
-    } else if (key === 'properties' && isRecord(value)) {
-      if (depth > 0) out.properties = Object.fromEntries(Object.entries(value).map(([name, item]) => [name, shapeParam(item, depth - 1, language)]));
-    } else if (isRecord(value) || (Array.isArray(value) && value.some(isRecord))) {
-      if (depth > 0) out[key] = shapeParam(value, depth - 1, language);
-    } else {
-      // Keep every enum value so the AI knows all allowed choices.
-      out[key] = Array.isArray(value) && key !== 'enum' ? value.slice(0, PARAM_LIST_MAX) : value;
-    }
-  }
-  return out;
-}
-
 /** The app supplies these fields and discards model values. */
 const APP_FILLED: Readonly<Record<string, ReadonlySet<string>>> = { 'request.send': new Set(['requestId']), 'request.prepare-send': new Set(['requestId']), 'request.schedule-save': new Set(['requestId']) };
 
@@ -742,47 +707,6 @@ const CARD_DETAILS: Readonly<Record<string, (args: Record<string, unknown>, titl
 };
 /** Resolve relative paths in attachment lists against the receiving conversation's workspace. */
 const PATH_ARGS: Readonly<Record<string, string>> = { 'bridge.attachWorkspaceFiles': 'paths' };
-
-/** Preserve type, enum, nested required and short descriptions within the depth limit, including variants. */
-function compactParams(entry: AppActionEntry, language: EngineLanguage, depth = PARAM_DEPTH, variants = true): Record<string, unknown> {
-  const properties: Record<string, unknown> = {};
-  // Hide app-supplied fields such as send request IDs because model-generated IDs can fail validation on the first send.
-  const hidden = APP_FILLED[entry.name];
-  for (const [key, raw] of Object.entries(entry.params.properties)) if (!hidden?.has(key)) properties[key] = shapeParam(raw, depth, language);
-  if (entry.name === CREATE_SESSION) Object.assign(properties, createSessionParams(language));
-  const required = entry.params.required?.filter(key => !hidden?.has(key));
-  return {
-    properties,
-    ...(required?.length ? { required } : {}),
-    ...(variants && entry.params.variants?.length ? { variants: entry.params.variants } : {}),
-  };
-}
-
-const exactTexts = new WeakMap<AppActionEntry, Map<EngineLanguage, string>>();
-const itemTexts = new WeakMap<AppActionEntry, Map<EngineLanguage, string>>();
-
-function renderAction(entry: AppActionEntry, language: EngineLanguage, depth = PARAM_DEPTH, variants = true): string {
-  const { summary, effect } = foundAppAction(entry, language);
-  return JSON.stringify({ name: entry.name, summary: clip(withoutDocRefs(summary), 400), effect,
-    params: compactParams(entry, language, depth, variants) });
-}
-
-function listedAction(entry: AppActionEntry, language: EngineLanguage): string {
-  let texts = itemTexts.get(entry);
-  if (!texts) itemTexts.set(entry, texts = new Map());
-  let text = texts.get(language);
-  if (!text) texts.set(language, text = renderAction(entry, language));
-  return text;
-}
-
-/** Listed action with fewer variants and levels when it alone would exceed a reply page. The default room leaves space for the other-channel hints. */
-function shortAction(entry: AppActionEntry, language: EngineLanguage, room = FIND_BYTES - 720): string {
-  const fits = (text: string) => Buffer.byteLength(text) <= room;
-  const full = listedAction(entry, language);
-  if (fits(full)) return full;
-  const flat = renderAction(entry, language, PARAM_DEPTH, false);
-  return fits(flat) ? flat : renderAction(entry, language, 1, false);
-}
 
 /**
  * Validate screen commands against generated params for required and unknown keys, types, finite numbers, string lengths and the 4,096-byte JSON limit.
@@ -972,12 +896,7 @@ function longValueText(shown: { result: unknown }, offset: unknown, key = 'longV
 }
 
 /** Share engine-text.ts appRules.worktreeMergeGuide between search guide and preview nextStep. */
-const MERGE_GUIDE_ACTIONS: ReadonlySet<string> = new Set(['request.worktree-merge', 'request.worktree-merge-view']);
 const mergeGuide = (language: EngineLanguage): string => engineText(ENGINE_TEXT.appRules, language).worktreeMergeGuide();
-/** Include appRules.taskScriptGuide from engine-text.ts only in guide for searches by this name. */
-const TASK_GUIDE_ACTION = 'request.task-action-set';
-const taskScriptGuide = (language: EngineLanguage): string => engineText(ENGINE_TEXT.appRules, language).taskScriptGuide();
-
 /**
  * Bound the model-facing JSON reply and append merge instructions as nextStep when attach is true.
  * Redact the fixed app guide too, but exclude it from the cap so lengthy instructions survive.
@@ -1372,58 +1291,11 @@ export class AppActionRunner {
   /** Filter the catalog loaded asynchronously once and return names, descriptions, effects and argument schemas as compact JSON. */
   async find(args: Record<string, unknown>, language: EngineLanguage, refused?: (message: string, i18n: WireText) => void): Promise<ToolResult> {
     const query = typeof args.query === 'string' ? clipChars(args.query, 200) : '';
-    const channel = args.channel;
-    if (channel !== undefined && (typeof channel !== 'string' || !(CHANNELS as readonly string[]).includes(channel))) {
-      const message = tx(language, `channel 은 ${CHANNELS.join(', ')} 중 하나여야 합니다.`, `channel must be one of ${CHANNELS.join(', ')}.`);
-      refused?.(message, wire('wireWork.appAction.findChannelInvalid', { channels: CHANNELS.join(', ') }));
-      return { text: message, isError: true };
-    }
-    const offset = typeof args.offset === 'number' && Number.isSafeInteger(args.offset) && args.offset > 0 ? args.offset : 0;
-    // Exact guide topics return the full app instruction section regardless of channel.
-    const topic = query.trim();
-    const section = offset === 0 ? GUIDE_TOPICS.get(topic) : undefined;
-    if (section) return { text: JSON.stringify({ topic, guide: engineText(ENGINE_TEXT.appRules, language)[section]() }) };
-    const catalog = await loadAppActionCatalog();
-    // For exact action names return only that schema at unlimited depth within 8 KB.
-    // Route offset > 0 through normal search. Exact results have a single page with matched equal to 1.
-    const exactEntry = offset === 0 ? getAppAction(catalog, query.trim()) : undefined;
-    if (exactEntry && (!channel || exactEntry.channel === channel)) {
-      const cacheable = !MERGE_GUIDE_ACTIONS.has(exactEntry.name) && exactEntry.name !== TASK_GUIDE_ACTION;
-      const cached = cacheable && exactTexts.get(exactEntry)?.get(language);
-      if (cached) return { text: cached };
-      const { effect, summary } = foundAppAction(exactEntry, language);
-      const head = { name: exactEntry.name, summary: clip(withoutDocRefs(summary), 400), effect };
-      // Keep the fixed guide separate from the 400-character summary and outside the 8 KB cap. Limit only remaining fields such as argument schemas.
-      const guide = MERGE_GUIDE_ACTIONS.has(exactEntry.name) ? mergeGuide(language) : exactEntry.name === TASK_GUIDE_ACTION ? taskScriptGuide(language) : undefined;
-      const shapes: Array<[number, boolean]> = [[PARAM_DEPTH_FULL, true], [PARAM_DEPTH, true], [PARAM_DEPTH, false], [1, false]];
-      for (const [index, [depth, variants]] of shapes.entries()) {
-        const found = { actions: [{ ...head, params: compactParams(exactEntry, language, depth, variants) }], matched: 1, ...(index > 0 ? { truncated: true } : {}), total: catalog.length };
-        const text = JSON.stringify(found);
-        if (Buffer.byteLength(text, 'utf8') > FIND_BYTES) continue;
-        if (guide !== undefined) return { text: JSON.stringify({ ...found, guide }) };
-        let texts = exactTexts.get(exactEntry);
-        if (!texts) exactTexts.set(exactEntry, texts = new Map());
-        texts.set(language, text);
-        return { text };
-      }
-      return { text: JSON.stringify({ ...JSON.parse(limited({ actions: [{ ...head, params: compactParams(exactEntry, language, 0, false) }], matched: 1, truncated: true }, FIND_BYTES)), guide }) };
-    }
-    const budget = FIND_BYTES - 120;
-    if (topic) return { text: searchActions(catalog, topic, channel ?? '', offset, language, listedAction, shortAction, FIND_LIMIT, budget) };
-    const listed = defaultActions(catalog);
-    const matches = channel ? listed.filter(entry => entry.channel === channel) : listed;
-    let size = 2;
-    const items: string[] = [];
-    for (const entry of matches.slice(offset, offset + FIND_LIMIT)) {
-      const item = items.length ? listedAction(entry, language) : shortAction(entry, language, budget - size - 1);
-      const bytes = Buffer.byteLength(item) + 1;
-      if (size + bytes > budget) break;
-      items.push(item);
-      size += bytes;
-    }
-    const next = offset + items.length;
-    const more = next < matches.length ? `,"truncated":true,"nextOffset":${next}` : '';
-    return { text: `{"actions":[${items.join(',')}],"matched":${matches.length}${more},"total":${catalog.length}}` };
+    const text = await findAppAction(query, args.channel, args.offset, language, APP_FILLED, CREATE_SESSION, createSessionParams);
+    if (text !== undefined) return { text };
+    const message = tx(language, `channel 은 ${CHANNELS.join(', ')} 중 하나여야 합니다.`, `channel must be one of ${CHANNELS.join(', ')}.`);
+    refused?.(message, wire('wireWork.appAction.findChannelInvalid', { channels: CHANNELS.join(', ') }));
+    return { text: message, isError: true };
   }
 
   /** Whether the AI's action can raise access to full. These need a card whatever the mode or consent. */

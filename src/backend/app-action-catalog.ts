@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppActionChannel, AppActionOutcome, ScreenCommandAi } from '../shared/app-action-wire';
 import { APP_ACTION_CHANNELS } from '../shared/app-action-wire';
-import type { EngineLanguage } from '../shared/engine-text';
+import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
 import { t as appActionText } from '../shared/i18n/app-actions';
 import { BOARD_CHANNELS } from '../shared/requests/boards';
 import { NOTE_CHANNELS } from '../shared/requests/notes';
@@ -14,7 +14,9 @@ import { REQUEST_POLICY } from '../shared/request-policy';
 import { ENGINE_IDS } from '../shared/contracts';
 import { LOCAL_MODEL_ACTIONS, LOCAL_MODELS_PUBLIC } from '../shared/engine-release-data';
 import { isPublicEngine } from '../logic/engines';
-import { appActionEffect, DESCRIBED_APP_ACTIONS, describeAppAction, type AppActionEffect } from './app-action-descriptions';
+import { appActionEffect, describeAppAction, DESCRIBED_APP_ACTIONS } from './app-action-descriptions';
+import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
+import { agentTools } from './agent-tools-native';
 import { englishAppAction } from './app-action-english';
 
 export interface AppActionEntry {
@@ -37,8 +39,6 @@ export interface AppActionEntry {
    */
   ai?: ScreenCommandAi;
 }
-
-export interface AppActionFound { entry: AppActionEntry; summary: string; effect: AppActionEffect }
 
 /** Look beside dist/backend/index.cjs or in build output when running from src/backend. */
 const CATALOG_FILE = 'app-actions.json';
@@ -133,30 +133,10 @@ export function defaultAppActionBase(entry: AppActionEntry): 'read' | 'change' {
   return VIEW_NAME.test(kind) || kind === 'check-ignored' || kind === 'scripts' || kind === 'exists' ? 'read' : 'change';
 }
 
-const CHANNEL_RANK: Record<AppActionChannel, number> = { request: 0, changes: 1, bridge: 2, 'project-files': 3, 'common-memory': 4, memory: 5, 'common-rules': 6, 'project-rules': 7, notes: 10, boards: 11, history: 12, app: 13, screen: 14 };
-const CHANNEL_ORDER: readonly AppActionChannel[] = [...APP_ACTION_CHANNELS].sort((a, b) => CHANNEL_RANK[a] - CHANNEL_RANK[b]);
-
 /** Return undefined outside screen and 'closed' for missing or unknown screen grades. */
 export function screenGrade(entry: AppActionEntry): ScreenCommandAi | undefined {
   if (entry.channel !== 'screen') return undefined;
   return entry.ai === 'view' || entry.ai === 'setting' || entry.ai === 'read' || entry.ai === 'change' ? entry.ai : 'closed';
-}
-
-/** Search groups screen view and setting under low changes (view always cardless). Map read to reads, change to carded changes and closed to closed. */
-function entryEffect(entry: AppActionEntry, language: EngineLanguage): AppActionEffect {
-  const grade = screenGrade(entry);
-  if (grade) return grade === 'closed' ? 'closed' : grade === 'read' ? 'read' : grade === 'change' ? 'change' : 'low';
-  return appActionEffect(entry.name, {}, defaultAppActionBase(entry), language).effect;
-}
-
-export function foundAppAction(entry: AppActionEntry, language: EngineLanguage): AppActionFound {
-  const summary = appActionSummary(entry, language);
-  const effect = entryEffect(entry, language);
-  if (entry.name.startsWith('screen.pane-set-') && entry.ai !== 'read') {
-    const guide = appActionText.in(language === 'ko' ? 'ko' : 'en', 'appActions.tools.paneSetRequest');
-    return { entry, summary: `${guide} ${summary}`, effect };
-  }
-  return { entry, summary, effect };
 }
 
 // Outcome classification
@@ -319,26 +299,85 @@ export function judgeAppActionOutcome(name: string, result: unknown): AppActionO
   return 'done';
 }
 
-const defaults = new WeakMap<readonly AppActionEntry[], AppActionEntry[]>();
-
-/** Rotate representative entries across channels, preferring descriptions. Build descriptions and argument schemas only for displayed results. */
-export function defaultActions(catalog: readonly AppActionEntry[]): AppActionEntry[] {
-  const cached = defaults.get(catalog);
-  if (cached) return cached;
-  const groups = CHANNEL_ORDER.map(channel => catalog.filter(entry => entry.channel === channel).sort((a, b) =>
-    Number(DESCRIBED_APP_ACTIONS.has(b.name)) - Number(DESCRIBED_APP_ACTIONS.has(a.name)) || (a.name < b.name ? -1 : 1)));
-  const picked: AppActionEntry[] = [];
-  for (let round = 0; groups.some(group => round < group.length); round++) {
-    for (const group of groups) if (round < group.length) picked.push(group[round]);
-  }
-  defaults.set(catalog, picked);
-  return picked;
+// The same catalog promise backs run and find. Resolve guide bodies directly from ENGINE_TEXT.
+const CHANNEL_RANK: Record<AppActionChannel, number> = { request: 0, changes: 1, bridge: 2, 'project-files': 3, 'common-memory': 4, memory: 5, 'common-rules': 6, 'project-rules': 7, notes: 10, boards: 11, history: 12, app: 13, screen: 14 };
+const GUIDE_TOPICS = {
+  'guide.memory': 'memory', 'guide.questions': 'question', 'guide.new-work': 'newWork', 'guide.app-actions': 'appActions',
+  'guide.sub-conversations': 'subSessions', 'guide.server-lifetime': 'processLifetime', 'guide.delegation': 'delegationGuide',
+  'guide.run-app-action': 'runAppActionGuide', 'guide.browser': 'browserGuide',
+} as const;
+type Guide = typeof GUIDE_TOPICS[keyof typeof GUIDE_TOPICS] | 'worktreeMergeGuide' | 'taskScriptGuide';
+interface Finder { readonly __appFind: unique symbol }
+interface FindAsk { topic: string; lower: string; scoped: boolean; channel: string; offset: number; language: string }
+interface FindName { name: string; channel: string; desc: boolean }
+interface FindRow { id: number; ko: string; en: string; ai: string; effect: string; params: string; hidden: string[]; extraKo: string; extraEn: string }
+interface FindField { lower: string; text: string; keys: string }
+interface FindPair { name: string; value: string }
+interface FindReply { need: number; ids: number[]; labels: boolean; text: string; guide: Guide | ''; reuse: boolean }
+interface FindNative {
+  appFindNew(channels: { name: string; rank: number }[], topics: FindPair[], ko: string, en: string): Finder;
+  appFind(state: Finder, ask: FindAsk, loaded: boolean, names: FindName[], rows: FindRow[], fields: FindField[], labels: FindPair[]): FindReply;
 }
 
-export function searchFields(entry: AppActionEntry) {
+let finder: Finder | undefined;
+let catalogData: readonly AppActionEntry[] | undefined;
+// Pruv marks only exact names, guide keys and initial default pages. Never retain free-form queries.
+const direct = new Map<string, Pick<FindReply, 'text' | 'guide'>>();
+
+function findText({ text, guide }: Pick<FindReply, 'text' | 'guide'>, language: EngineLanguage): string {
+  if (!guide) return text;
+  const body = engineText(ENGINE_TEXT.appRules, language)[guide]();
+  return text.slice(0, -1) + ',"guide":' + JSON.stringify(body) + '}';
+}
+
+function findField(entry: AppActionEntry): FindField {
   return {
-    name: entry.name, channel: entry.channel, desc: DESCRIBED_APP_ACTIONS.has(entry.name),
+    lower: entry.name.toLowerCase(),
     text: [describeAppAction(entry.name, 'ko'), describeAppAction(entry.name, 'en'), englishAppAction(entry.name), entry.doc].filter(Boolean).join(' ').toLowerCase(),
-    keys: Object.keys(entry.params.properties).map(key => key.toLowerCase()),
+    keys: Object.keys(entry.params.properties).map(key => key.toLowerCase()).join('\0'),
   };
 }
+
+/** Cold calls supply only the data requested by Pruv. A warm lookup takes one synchronous call. */
+export async function findAppAction(query: string, channel: unknown, offset: unknown, language: EngineLanguage,
+  hidden: Readonly<Record<string, ReadonlySet<string>>>, create: string, extra: (language: EngineLanguage) => Record<string, unknown>): Promise<string | undefined> {
+  // Clip in UTF-16 before replacing malformed input, then use JS case folding (including contextual sigma).
+  const topic = query.trim().replace(/[\0\uD800-\uDFFF]/gu, '\uFFFD');
+  const ask = { topic, lower: topic.toLowerCase(), language, scoped: channel !== undefined,
+    channel: typeof channel === 'string' ? channel.replace(/[\0\uD800-\uDFFF]/gu, '\uFFFD') : '',
+    offset: typeof offset === 'number' && Number.isSafeInteger(offset) ? offset : 0 };
+  const key = ask.offset === 0 ? JSON.stringify([language, ask.scoped, ask.channel, topic]) : '';
+  const cached = key && direct.get(key);
+  if (cached) return findText(cached, language);
+  const api = agentTools() as unknown as FindNative;
+  const state = finder ??= api.appFindNew(APP_ACTION_CHANNELS.map(name => ({ name, rank: CHANNEL_RANK[name] })),
+    Object.entries(GUIDE_TOPICS).map(([name, value]) => ({ name, value })),
+    appActionText.in('ko', 'appActions.tools.paneSetRequest'), appActionText.in('en', 'appActions.tools.paneSetRequest'));
+  // Include names on the first catalog call. Let Pruv handle possible refusals and guides before any I/O.
+  let reply = !catalogData && (!ask.scoped || Object.hasOwn(CHANNEL_RANK, ask.channel)) && !Object.hasOwn(GUIDE_TOPICS, topic)
+    ? undefined : api.appFind(state, ask, false, [], [], [], []);
+  if (!reply || reply.need === 1) {
+    const catalog = await loadAppActionCatalog();
+    // Concurrent first calls share the load. Supply all requested data synchronously after it resolves.
+    const names = catalogData ? [] : catalog.map(({ name, channel }) => ({ name, channel, desc: DESCRIBED_APP_ACTIONS.has(name) }));
+    reply = api.appFind(state, ask, true, names, [], [], []);
+    catalogData = catalog;
+  }
+  if (reply.need === 2 || reply.need === 3) {
+    const catalog = catalogData!;
+    const rows = reply.ids.map(id => {
+      const entry = catalog[id];
+      return { id, ko: appActionSummary(entry, 'ko'), en: appActionSummary(entry, 'en'), ai: typeof entry.ai === 'string' ? entry.ai : '',
+        effect: appActionEffect(entry.name, {}, defaultAppActionBase(entry)).effect,
+        params: JSON.stringify(entry.params), hidden: Array.from(hidden[entry.name] ?? []),
+        extraKo: entry.name === create ? JSON.stringify(extra('ko')) : '', extraEn: entry.name === create ? JSON.stringify(extra('en')) : '' };
+    });
+    reply = api.appFind(state, ask, false, [], rows, reply.need === 3 ? catalog.map(findField) : [],
+      reply.labels ? Object.entries(APP_ACTION_ARGS_ENGLISH).map(([name, value]) => ({ name, value })) : []);
+  }
+  if (reply.need === 4) return undefined;
+  if (reply.need !== 0) throw new Error('No action entry fits the reply.');
+  if (key && reply.reuse) direct.set(key, { text: reply.text, guide: reply.guide });
+  return findText(reply, language);
+}
+
