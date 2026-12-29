@@ -15,6 +15,11 @@
         "kind": "fixed",
         "ko": "첫 실행에서 위임을 자동으로 켜지 않고, 마지막 화면의 체크칸을 선택한 경우에만 켭니다. 이미 켜 둔 설정은 그대로입니다.",
         "en": "First-run setup no longer turns delegation on by itself; it is on only if you check the box on the last page. Existing settings are unchanged."
+      },
+      {
+        "kind": "fixed",
+        "ko": "위임이 한도 때문에 다른 대상으로 넘어갈 때 실행 이력에 이전 계정이 적히던 문제를 고쳤습니다.",
+        "en": "When a delegation moved to another target after a usage limit, its run history could show the previous account."
       }
     ]
   },

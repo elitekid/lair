@@ -1,0 +1,391 @@
+// One invocation owns these projections and changes. No delegation cache lives on SessionDb.
+// Field values are JSON.stringify output. The empty view means absence or deletion.
+pub struct WdField { name: String, value: String }
+pub struct WdDetail { fields: Vec<WdField> }
+pub struct WdHold { text: String, i18n: String, origin: String }
+pub struct WdRun { id: String, end: String, attempt: String, queued: bool, order: Vec<String>, time_order: Vec<String> }
+pub struct WdRow {
+  id: String, turn: String, status: String, mode: String, order: Vec<String>, completed: i64,
+  canceled: bool, waiting: bool, restart: bool, delivered: bool, corrected: bool, correction_sent: bool,
+  budget: String, hold: WdHold, applied: WdHold, apply_only: bool, runs: Vec<WdRun>
+}
+pub struct WdSteer { status: String, ids: Vec<String> }
+pub struct WdTurn {
+  id: String, status: String, completed: i64, origin: String, budget: String, budget_id: String, steers: Vec<WdSteer>
+}
+pub struct WdChild { id: String, delivered: bool, dropped: bool }
+pub struct WdQueued { id: String, state: String, ids: Vec<String>, text: bool, files: i64, order: Vec<String> }
+pub struct WdAttempt { status: String, error: String, i18n: String }
+pub struct WdLimits { block: i64, raw: i64, summary: i64, missing_items: i64, missing_chars: i64, evidence_items: i64, evidence_chars: i64 }
+pub struct WdInput {
+  kind: String, id: String, state: String, requested: Vec<String>, session: String, recovery: String, head_order: Vec<String>,
+  now: i64, at: String, recovered: bool, closing: bool, steering: bool, wait: i64, data: Vec<WdField>, total: i64, limit: i64,
+  details: Vec<WdDetail>, attempts: Vec<WdAttempt>, limits: WdLimits, marker: String, end_marker: String,
+  answer_folder: String, platform: i64, hold: WdHold, restored: WdHold, interrupted: WdHold, after: WdHold, recovery_hold: WdHold,
+  missing: WdHold, observations: Vec<WdObservation>,
+  fresh: Vec<String>, resumed: Vec<String>, rows: Vec<WdRow>, turns: Vec<WdTurn>, children: Vec<WdChild>, queue: Vec<WdQueued>
+}
+pub struct WdEdit { index: i64, fields: Vec<WdField> }
+pub struct WdStamp { row: i64, run: i64 }
+pub struct WdTimer { turn: String, at: i64 }
+pub struct WdChanges {
+  patches: Vec<WdPatch>, writes: Vec<WdRecovery>, review: bool, pending: bool,
+  steer: Vec<String>, release: Vec<String>, claims: Vec<WdClaim>,
+  target: i64, fields: Vec<WdField>, run: Vec<WdField>, times: Vec<WdField>,
+  waiting: Vec<i64>, leaving: Vec<i64>, stamps: Vec<WdStamp>, edits: Vec<WdEdit>, additions: Vec<String>,
+  reset: Vec<String>, notify: Vec<String>, timers: Vec<WdTimer>, clear_timers: bool,
+  deliver: bool, unknown: bool, changed: bool, drain: bool, persist: bool
+}
+pub struct WdResult { saved: Sw_Result, changes: WdChanges }
+
+fn wd_empty() -> WdChanges ! alloc {
+  return WdChanges { patches: vec_new::<WdPatch>(), writes: vec_new::<WdRecovery>(), review: false, pending: false,
+    steer: vec_new::<String>(), release: vec_new::<String>(), claims: vec_new::<WdClaim>(),
+    target: -1, fields: vec_new::<WdField>(), run: vec_new::<WdField>(), times: vec_new::<WdField>(),
+    waiting: vec_new::<i64>(), leaving: vec_new::<i64>(), stamps: vec_new::<WdStamp>(), edits: vec_new::<WdEdit>(),
+    additions: vec_new::<String>(), reset: vec_new::<String>(), notify: vec_new::<String>(), timers: vec_new::<WdTimer>(),
+    clear_timers: false, deliver: false, unknown: false, changed: false, drain: false, persist: false };
+}
+
+fn wd_lookup(data: Vec<WdField>, name: str) -> i64
+  ensures -1 <= result && result < len(data)
+{
+  for i in 0..len(data) {
+    let f: ref WdField = vec_get::<WdField>(data,i);
+    if string_eq(f.name,name) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// Returns an owned copy: a result cannot borrow from a list of owned fields.
+fn wd_get(data: Vec<WdField>, name: str) -> String ! alloc {
+  let i: i64 = wd_lookup(data,name);
+  if i < 0 {
+    return string_new();
+  }
+  let f: ref WdField = vec_get::<WdField>(data,i);
+  let value: ref str = f.value;
+  return string_from(value);
+}
+
+fn wd_put(inout data: Vec<WdField>, name: str, value: str) -> () ! alloc {
+  let i: i64 = wd_lookup(data,name);
+  let next: WdField = WdField { name: string_from(name), value: string_from(value) };
+  if i >= 0 {
+    let old_field: WdField = replace(inout data[i],move next);
+  } else if len(data) < MAX_LEN { data = vec_push::<WdField>(move data,move next); }
+}
+
+fn wd_copy(inout dst: Vec<WdField>, data: Vec<WdField>, name: str) -> () ! alloc {
+  let value: String = wd_get(data,name);
+  if len(value) > 0 {
+    wd_put(inout dst,name,value);
+  }
+}
+
+fn wd_extend(inout dst: Vec<WdField>, data: Vec<WdField>) -> () ! alloc {
+  for i in 0..len(data) {
+    let f: ref WdField = vec_get::<WdField>(data,i);
+    wd_put(inout dst,f.name,f.value);
+  }
+}
+
+fn wd_pair(inout out: String, name: str, value: str) -> () ! alloc {
+  if len(value) == 0 || string_eq(value,"undefined") {
+    return;
+  }
+  if len(out) > 1 {
+    wr_add(inout out,",");
+  }
+  wr_add(inout out,"\"");
+  wr_add(inout out,name);
+  wr_add(inout out,"\":");
+  wr_add(inout out,value);
+}
+
+fn wd_list(values: Vec<String>, count: i64, quote: bool) -> String ! alloc {
+  let mut out: String = string_from("[");
+  for i in 0..len(values) {
+    if i >= count {
+      break;
+    }
+    if i > 0 {
+      wr_add(inout out,",");
+    }
+    let value: ref str = vec_get::<String>(values,i);
+    if quote {
+      let tmp1: String = wq_quote(value);
+      wr_add(inout out,tmp1);
+    }
+    else { wr_add(inout out,value); }
+  }
+  return sn_add(move out,"]");
+}
+
+// Read the serialized object once. Keep spans into the source, including every
+// unknown member. A missing slot in order is an own property with value undefined.
+fn wd_ranges(raw: str) -> Vec<SwMember> ! alloc {
+  let b: ref [u8] = str_bytes(raw);
+  let mut ranges: Vec<SwMember> = vec_new::<SwMember>();
+  let mut at: i64 = 1;
+  while at < len(b)-1
+    invariant 1 <= at && at <= len(b)+1 && len(ranges) < at
+    decreases len(b)+1-at
+  {
+    let m: SwMember = sw_member(b,at);
+    if !m.found || m.end >= len(b) {
+      break;
+    }
+    let next: i64 = m.end+1;
+    ranges = vec_push::<SwMember>(move ranges,move m);
+    at = next;
+  }
+  return move ranges;
+}
+
+fn wd_view(raw: str, ranges: Vec<SwMember>, name: str) -> ref str from(raw) {
+  let b: ref [u8] = str_bytes(raw);
+  for i in 0..len(ranges) {
+    let m: SwMember = vec_get::<SwMember>(ranges,i);
+    if m.key >= 0 && m.colon > m.key && m.colon <= len(b) && sw_named(b,m,name) {
+      return path_view(raw,m.value,m.end);
+    }
+  }
+  return subview(raw,0,0);
+}
+
+fn wd_merge(raw: str, ranges: Vec<SwMember>, order: Vec<String>, fields: Vec<WdField>) -> String ! alloc {
+  let empty: Vec<String> = vec_new::<String>();
+  return wd_merge_keys(raw,ranges,order,fields,empty);
+}
+
+// A deleted and reassigned property moves to the end in JS. Keep it out of the original slots.
+fn wd_merge_keys(raw: str, ranges: Vec<SwMember>, order: Vec<String>, fields: Vec<WdField>, drop_keys: Vec<String>) -> String ! alloc {
+  if len(fields) == 0 && len(drop_keys) == 0 {
+    return string_from(raw);
+  }
+  let mut seen: [u8] = alloc(len(fields),0);
+  let mut out: String = string_from("{");
+  let mut at: i64 = 0;
+  let count: i64 = if len(order) > 0 { len(order) } else { len(ranges) };
+  for pos in 0..count
+    invariant 0 <= at && at <= len(ranges) && len(seen) == len(fields)
+  {
+    let mut m: SwMember = SwMember { found: false, key: 0, colon: 0, value: 0, end: 0 };
+    if at < len(ranges) {
+      m = vec_get::<SwMember>(ranges,at);
+    }
+    let source_key: ref str = path_view(raw,m.key,m.colon);
+    let key: ref str = if pos < len(order) { vec_get::<String>(order,pos) } else { source_key };
+    let present: bool = at < len(ranges) && string_eq(key,source_key);
+    let mut matched: bool = len(key) >= 2 && wr_one_of(drop_keys,path_view(key,1,len(key)-1));
+    for j in 0..len(fields) invariant len(seen) == len(fields) {
+      let f: ref WdField = vec_get::<WdField>(fields,j);
+      if !matched && len(key) >= 2 && string_eq(path_view(key,1,len(key)-1),f.name) {
+        wd_pair(inout out,f.name,f.value);
+        seen[j] = 1;
+        matched = true;
+        break;
+      }
+    }
+    if present {
+      if !matched {
+        if len(out) > 1 {
+          wr_add(inout out,",");
+        }
+        out = sv_put_at(move out,raw,m.key,m.end);
+      }
+      at = at+1;
+    }
+  }
+  for i in 0..len(fields) invariant len(seen) == len(fields) {
+    if seen[i] == 0 {
+      let f: ref WdField = vec_get::<WdField>(fields,i);
+      wd_pair(inout out,f.name,f.value);
+    }
+  }
+  return sn_add(move out,"}");
+}
+
+fn wd_stamp(stamps: Vec<WdStamp>, row: i64, run: i64) -> bool
+  ensures result ==> (exists k in 0..len(stamps): stamps[k].row == row && stamps[k].run == run)
+  ensures (exists k in 0..len(stamps): stamps[k].row == row && stamps[k].run == run) ==> result
+{
+  for i in 0..len(stamps) invariant forall k in 0..i: stamps[k].row != row || stamps[k].run != run {
+    let s: WdStamp = vec_get::<WdStamp>(stamps,i);
+    if s.row == row && s.run == run {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn wd_history(raw: str, row: WdRow, index: i64, at: str, changes: WdChanges) -> String ! alloc {
+  let runs: Vec<String> = wq_elements(raw);
+  let patch: i64 = wd_patch_at(changes.patches,index);
+  let mut out: String = string_from("[");
+  for i in 0..len(runs) {
+    if i > 0 {
+      wr_add(inout out,",");
+    }
+    let source: ref str = vec_get::<String>(runs,i);
+    let last: bool = index == changes.target && i == len(runs)-1;
+    let stamp: bool = wd_stamp(changes.stamps,index,i);
+    if (!last && !stamp && patch < 0) || i >= len(row.runs) {
+      wr_add(inout out,source); continue;
+    }
+    let run: ref WdRun = vec_get::<WdRun>(row.runs,i);
+    let mut times: Vec<WdField> = vec_new::<WdField>();
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if last {
+      wd_extend(inout times,changes.times); wd_extend(inout fields,changes.run);
+    }
+    if patch >= 0 && patch < len(changes.patches) {
+      let p: ref WdPatch = vec_get::<WdPatch>(changes.patches,patch);
+      wd_edits_at(p.runs,i,inout fields);
+      wd_edits_at(p.clocks,i,inout times);
+    }
+    if stamp {
+      let tmp2: String = wq_quote(at);
+      wd_put(inout times,"queuedAt",tmp2);
+    }
+    let ranges: Vec<SwMember> = wd_ranges(source);
+    if len(times) > 0 {
+      let clock: ref str = wd_view(source,ranges,"times");
+      let tmp1: String = wd_merge(clock,wd_ranges(clock),run.time_order,times);
+      wd_put(inout fields,"times",tmp1);
+    }
+    let tmp2: String = wd_merge(source,ranges,run.order,fields);
+    wr_add(inout out,tmp2);
+  }
+  return sn_add(move out,"]");
+}
+
+fn wd_records(inout cold: Vec<String>, input: WdInput, changes: WdChanges) -> () ! alloc {
+  for i in 0..len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+    let mut history: bool = i == changes.target && (len(changes.run) > 0 || len(changes.times) > 0);
+    for j in 0..len(changes.stamps) {
+      if vec_get::<WdStamp>(changes.stamps,j).row == i {
+        history = true; break;
+      }
+    }
+    let slot: i64 = 5+2*i;
+    if slot >= len(cold) {
+      break;
+    }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if i == changes.target {
+      wd_extend(inout fields,changes.fields);
+    }
+    if wr_has_int(changes.waiting,i) {
+      wd_put(inout fields,"deliveryWait","true");
+    }
+    if wr_has_int(changes.leaving,i) {
+      wd_put(inout fields,"deliveryWait","");
+    }
+    let patch: i64 = wd_patch_at(changes.patches,i);
+    if history || len(fields) > 0 || patch >= 0 {
+      let raw: ref str = vec_get::<String>(cold,slot);
+      let ranges: Vec<SwMember> = wd_ranges(raw);
+      let mut drop_keys: Vec<String> = vec_new::<String>();
+      if patch >= 0 && patch < len(changes.patches) {
+        let p: ref WdPatch = vec_get::<WdPatch>(changes.patches,patch);
+        wd_extend(inout fields,p.fields);
+        drop_keys = wr_copy_strings(p.drop_keys);
+        history = history || len(p.runs) > 0 || len(p.clocks) > 0;
+        if i < len(input.observations) {
+          let fact: ref WdObservation = vec_get::<WdObservation>(input.observations,i);
+          wd_write_fields(raw,ranges,fact,p,inout fields);
+        }
+      }
+      if history {
+        let tmp3: String = wd_history(wd_view(raw,ranges,"runs"),row,i,input.at,changes);
+        wd_put(inout fields,"runs",tmp3);
+      }
+      let next: String = wd_merge_keys(raw,ranges,row.order,fields,drop_keys);
+      let prior: String = replace(inout cold[slot],move next);
+    }
+  }
+}
+
+fn wd_head(raw: str, input: WdInput, changes: WdChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  let mut body: String = string_from("[");
+  for i in 0..len(entries) {
+    let source: ref str = vec_get::<String>(entries,i);
+    if i > 0 {
+      wr_add(inout body,",");
+    }
+    let mut edited: bool = false;
+    for j in 0..len(changes.edits) {
+      let edit: ref WdEdit = vec_get::<WdEdit>(changes.edits,j);
+      if edit.index == i && i < len(input.queue) {
+        let q: ref WdQueued = vec_get::<WdQueued>(input.queue,i);
+        let tmp3: String = wd_merge(source,wd_ranges(source),q.order,edit.fields);
+        wr_add(inout body,tmp3);
+        edited = true;
+        break;
+      }
+    }
+    if !edited {
+      wr_add(inout body,source);
+    }
+  }
+  for i in 0..len(changes.additions) {
+    if len(body) > 1 {
+      wr_add(inout body,",");
+    }
+    wr_add(inout body,vec_get::<String>(changes.additions,i));
+  }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let tmp4: String = sn_add(move body,"]");
+  wd_put(inout fields,"queue",tmp4);
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+fn wd_remove_answer(saved: bool, code: i64, worker: bool, key: bool, settled: bool) -> bool
+  ensures result ==> saved && code == 0 && worker && key && settled
+  ensures saved && code == 0 && worker && key && settled ==> result
+  ensures code != 0 ==> !result
+{
+  return saved && code == 0 && worker && key && settled;
+}
+
+// Save failures, including requests for full rows or deferred details, retain the computed delta.
+// The owner publishes only the last attempt. Never remove an answer inside an outer transaction.
+pub fn sw_delegation_act(inout s: SessionDb, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WdResult ! fs, alloc {
+  let changes: WdChanges = wd_act(input);
+  let mut saved: Sw_Result = sw_empty();
+  if save && changes.persist {
+    let mut heads: Vec<String> = move head;
+    let mut rows: Vec<String> = move cold;
+    if len(heads) != 3 || len(rows) != 4+2*len(input.rows) {
+      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
+    } else {
+      if len(changes.edits) > 0 || len(changes.additions) > 0 {
+        let updated: String = wd_head(vec_get::<String>(heads,1),input,changes);
+        let prior: String = replace(inout heads[1],move updated);
+      }
+      wd_records(inout rows,input,changes);
+      saved = sw_write_session(inout s,heads,notice,rows,compact,ids,texts,plan);
+    }
+  }
+  let target: i64 = changes.target;
+  if target >= 0 && target < len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,target);
+    if len(row.runs) > 0 {
+      let run: ref WdRun = vec_get::<WdRun>(row.runs,len(row.runs)-1);
+      let status: String = wd_get(changes.fields,"status");
+      let settled: bool = answer_settled(path_view(status,1,len(status)-1));
+      if wd_remove_answer(changes.persist && !saved.nested && len(input.answer_folder) > 0,saved.code,string_eq(input.kind,"worker"),len(run.id) > 0,settled) {
+        let name: String = sn_add(sn_add(sn_add(string_from(row.id),"."),run.id),".json");
+        let ignored: i64 = answer_remove(input.answer_folder,name,input.platform);
+      }
+    }
+  }
+  return WdResult { saved: move saved, changes: move changes };
+}

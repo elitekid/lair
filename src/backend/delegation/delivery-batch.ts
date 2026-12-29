@@ -1,13 +1,14 @@
-import { leaveBatch, markDelivered, recordDeliveryAttempt, waitForBatch } from '../delegation-state';
+import { changeDelivery, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
+import { markDelivered, recordDeliveryAttempt } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
 import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
-import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
-import { dropEmptyQueue, dropUnsetQueue, holdItem, publishQueueClone, removeDeliveries, replaceOrDeleteQueue, setDelivery } from '../queue-state';
-import { RUNNING, message } from '../requests/common';
+import { correctionHold, restoredHold } from '../delegation-restore';
+import { childResultOf, composeDelivery, type DeliveryDeps } from '../delivery-queue';
+import { dropEmptyQueue, dropUnsetQueue, publishQueueClone, removeDeliveries, replaceOrDeleteQueue } from '../queue-state';
+import { message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered } from '../run-record';
 import { queueHoldAfter } from '../run-end';
 import { releaseClaim, restoreSteer, steerOf, type SteerChain } from '../steer-steps';
@@ -118,8 +119,8 @@ export function recordSteerAttempts(sessions: readonly Session[], ids: readonly 
 
 /** Service dependencies for handling engine acceptance of delegation steering. */
 export interface SteeredDeps {
-  /** Queue a correction via enqueueCorrection. Return true when pending and eligible for steering. */
-  enqueueCorrection: (session: Session, item: Delegation) => boolean;
+  /** Check first acknowledgments for deferred corrections, after removing the accepted entries. */
+  acknowledge: (session: Session, ids: string[]) => boolean;
   /** Delegation IDs resending only application outcomes. */
   applyOnly: ReadonlySet<string>;
   /** Engine write start time from the in-memory chain, or undefined if unknown. */
@@ -133,7 +134,7 @@ export interface SteeredDeps {
  */
 export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn: Turn, steer: { id: string; delivery: string[] }): boolean {
   const at = deps.startedAt(session.id, steer.id) ?? new Date().toISOString();
-  const corrections: Delegation[] = [];
+  const firstDeliveries: string[] = [];
   for (const id of steer.delivery) { const child = childResultOf(session, id); if (child) markChildDelivered(child, turn.id, at); }
   for (const item of session.delegations ?? []) {
     if (!steer.delivery.includes(item.id)) continue;
@@ -142,15 +143,13 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     if (!deliveryPending(item)) continue;
     const first = !item.deliveredTurnId;
     markDelivered(item, turn.id);
-    if (first && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) corrections.push(item);
+    if (first) firstDeliveries.push(item.id);
   }
   if (session.queue) {
     removeDeliveries(session, new Set(steer.delivery));
     dropEmptyQueue(session);
   }
-  let attach = false;
-  for (const item of corrections) attach = deps.enqueueCorrection(session, item) || attach;
-  return attach;
+  return firstDeliveries.length > 0 && deps.acknowledge(session, firstDeliveries);
 }
 
 /**
@@ -162,8 +161,10 @@ export function holdUnconfirmedSteers(session: Session, turn: Turn, startedAt: R
   for (const steer of turn.steers ?? []) {
     if (!steer.delivery || steer.status === 'delivered') continue;
     if (steer.status !== 'unknown') recordSteerAttempts([session], steer.delivery, turn.id, startedAt?.get(steer.id) ?? steer.createdAt, 'unknown', applyOnly);
-    for (const item of session.delegations ?? []) if (steer.delivery.includes(item.id)) clearUnconfirmedCorrection(item);
-    queueDelivery(session, steer.delivery, 'held', '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', wire('wireWork.held.deliveryUnconfirmed'));
+    changeDelivery(session, settlementInput(session, {
+      kind: 'unconfirmed', ids: steer.delivery,
+      hold: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', i18n: wire('wireWork.held.deliveryUnconfirmed') },
+    }));
   }
 }
 
@@ -222,33 +223,22 @@ export const BATCH_WAIT_MS = 90_000;
 export interface BatchDeps {
   session: (id: string) => Session | undefined;
   closing: () => boolean;
-  save: (session: Session) => void;
+  commit: (session: Session, input: SettlementInput) => { changes: Settlement; error?: unknown };
+  saveFailed: (error: unknown, result: boolean) => void;
   changed: () => void;
   /** Hand queued items to the running engine, or start a request when idle. */
   drain: (session: Session) => void;
   /** Whether a request is running on an engine that takes input mid-run. */
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
-  budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
+  budgetHold?: (session: Session, item: Delegation, applied?: boolean, turn?: Turn | null) => { text: string; i18n: WireText } | undefined;
   /** Delegations whose queued entry only carries an apply result. */
   applyOnly?: ReadonlySet<string>;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
 
-type QueuedState = 'pending' | 'held';
-
-/** Finished delegations marked for batching, optionally restricted to turnId. */
-function waitingOf(session: Session, turnId?: string): Delegation[] {
-  return (session.delegations ?? []).filter(item => item.deliveryWait === true && !item.deliveryCanceled && item.status !== 'running' && (turnId === undefined || item.turnId === turnId));
-}
-
-/**
- * Group results by originating main request (turnId) into one queue entry.
- * While a request runs on an engine that takes input mid-run, results queue at once for steering. The batching below applies otherwise.
- * Registration closes when the request leaves RUNNING or the ID denotes direct delegation. A closed batch is ready when no sibling is running.
- * For closed, unready batches with marked results, own one deadline timer per conversation and turnId. The service only requests cancellation.
- */
+// Retain only desktop timer handles and explicit user resumes between calls.
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Delegations whose held result the user resumed, in memory only. A run that ends without taking it must not hold it again,
@@ -269,78 +259,58 @@ export class DeliveryBatches {
     for (const itemId of heldItems) this.announceHeld(session, itemId);
   }
 
-  /** Queue a delegation again with news, such as a correction. A resume of the earlier entry does not cover it. */
-  queueNews(session: Session, id: string, state: QueuedState, reason?: string, i18n?: WireText): void {
-    this.resumed.delete(id);
-    queueDelivery(session, [id], state, reason, i18n);
-  }
-
-  /** Mark a finished delegation and check its batch. The calling finish function handles persistence, notification, steering and new requests after queueing. */
-  settle(session: Session, id: string): void {
-    const item = session.delegations?.find(entry => entry.id === id);
-    if (!item) return;
-    waitForBatch(item);
-    this.queueReady(session, item.turnId);
-  }
-
-  /** Queue the apply result of an already delivered candidate at once. A paused or ended budget holds it like any late result. */
-  queueApplied(session: Session, id: string): void {
-    const item = session.delegations?.find(entry => entry.id === id);
-    if (!item) return;
-    this.resumed.delete(id); // The apply outcome is new, so it is judged again.
-    const hold = this.deps.steering(session) ? undefined : this.deps.budgetHold?.(session, item, true);
-    const before = session.queue?.length ?? 0;
-    queueDelivery(session, [id], hold ? 'held' : 'pending', hold?.text, hold?.i18n);
-    const fresh = hold && (session.queue?.length ?? 0) > before ? session.queue?.at(-1) : undefined;
-    if (fresh) this.announceHeld(session, fresh.id);
-  }
-
-  /** The channel of a running request opened. Queue results still waiting for their batch so they go in with it. */
-  steerOpened(session: Session): void {
-    const turnIds = new Set(waitingOf(session).map(item => item.turnId));
-    for (const turnId of turnIds) this.queueReady(session, turnId);
-    if (turnIds.size) this.afterQueued(session, 'pending', false);
-  }
-
-  /** Before afterRunRest, on failure, unknown outcome or stop, clear batch timers and queue marked results as pending for afterRunRest to hold. */
-  runEnded(session: Session, turn: Turn): void {
-    this.holdLeftOver(session);
-    let queued: QueuedState | undefined;
-    if (turn.status !== 'completed') {
-      this.releaseSession(session.id);
-      const items = waitingOf(session);
-      if (items.length) queued = this.queue(session, items, 'pending');
-    } else queued = this.queueReady(session, turn.id);
-    if (queued) this.afterQueued(session, queued, false);
-  }
-
-  /** Results queued for the finished request but not taken by it follow the idle rule again: hold those of a paused or ended budget. */
-  private holdLeftOver(session: Session): void {
-    for (const item of session.queue ?? []) {
-      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
-      // A returned steer can bundle resumed results with others. Only the others are judged.
-      const rest = item.delivery.filter(id => !this.resumed.has(id));
-      const hold = (session.delegations ?? []).filter(entry => rest.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
-      if (!hold) continue;
-      if (rest.length === item.delivery.length) {
-        holdItem(item, hold.text, hold.i18n);
-        this.announceHeld(session, item.id);
-      } else {
-        setDelivery(item, item.delivery.filter(id => this.resumed.has(id)));
-        queueDelivery(session, rest, 'held', hold.text, hold.i18n);
-        this.announceHeld(session, session.queue!.at(-1)!.id);
-      }
-      this.afterQueued(session, 'held', false);
+  private act(session: Session, command: SettlementCommand, persist: boolean): Settlement {
+    const batch = command.kind !== 'activity' && command.kind !== 'ack'
+      && !(command.kind === 'write' && command.recovered);
+    const last = batch ? session.turns.at(-1) : undefined;
+    const input = settlementInput(session, command, {
+      closing: this.deps.closing(), steering: (batch || command.kind === 'ack') && this.deps.steering(session), wait: BATCH_WAIT_MS, resumed: this.resumed,
+      hold: batch ? this.deps.budgetHold : undefined, applyOnly: this.deps.applyOnly, restored: restoredHold,
+      interrupted: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', i18n: wire('wireWork.held.exitWriteDelegation') },
+      after: last && queueHoldAfter(last, false), recovery: last && queueHoldAfter(last, true),
+    });
+    const { changes, error } = persist ? this.deps.commit(session, input) : { changes: changeDelivery(session, input), error: undefined };
+    this.resetResumed(changes.reset);
+    if (changes.clearTimers) this.releaseSession(session.id);
+    for (const { turn, at } of changes.timers) {
+      const key = `${session.id}:${turn}`;
+      if (!at) this.release(key);
+      else if (!this.timers.has(key)) this.timers.set(key, setTimeout(() => this.expire(session.id, turn, key), Math.max(0, at - Date.now())));
     }
+    for (const id of changes.notify) this.announceHeld(session, id);
+    if (error !== undefined) this.deps.saveFailed(error, command.kind === 'command' || command.kind === 'worker');
+    return changes;
   }
 
-  /** After startup recovery, group marked results into one held entry and clear markers without restoring timers. Return true if added. */
-  holdWaitingAtBoot(session: Session): boolean {
-    const items = waitingOf(session);
-    if (!items.length) return false;
-    for (const item of items) leaveBatch(item);
-    holdRestored(items.map(item => item.id), (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
-    return true;
+  finish(session: Session, command: SettlementCommand): Settlement {
+    return this.act(session, command, true);
+  }
+
+  acknowledge(session: Session, ids: string[]): boolean {
+    return this.act(session, { kind: 'ack', ids, hold: correctionHold }, false).steer.length > 0;
+  }
+
+  resetResumed(ids: string[]): void {
+    for (const id of ids) this.resumed.delete(id);
+  }
+
+  settle(session: Session, id: string): void {
+    this.act(session, { kind: 'settle', id }, false);
+  }
+
+  queueApplied(session: Session, id: string): void {
+    this.act(session, { kind: 'applied', id }, false);
+  }
+
+  steerOpened(session: Session): void {
+    // Every request passes here, and a chat without delegations has nothing to judge.
+    if (!session.delegations?.length) return;
+    if (this.act(session, { kind: 'opened' }, true).changed) this.deps.changed();
+  }
+
+  runEnded(session: Session, turn: Turn): void {
+    if (!session.delegations?.length) return;
+    if (this.act(session, { kind: 'ended', id: turn.id, state: turn.status }, true).changed) this.deps.changed();
   }
 
   /** Clear conversation batch timers on deletion, stop or failure. */
@@ -358,48 +328,9 @@ export class DeliveryBatches {
     this.timers.delete(key);
   }
 
-  /** Queue ready marked results for this turnId together and return their status. Set a timer if closed but unready. */
-  private queueReady(session: Session, turnId: string): QueuedState | undefined {
-    const key = `${session.id}:${turnId}`;
-    const marked = waitingOf(session, turnId);
-    if (!marked.length) { this.release(key); return undefined; }
-    if (this.deps.steering(session)) { this.release(key); return this.queue(session, marked, 'rule'); }
-    const turn = session.turns.find(entry => entry.id === turnId);
-    // On failed or timeout, immediately queue all finished marked results even while siblings or the main request are running.
-    // The calling finish function uses normal steering. stopped does not trigger early delivery.
-    const early = marked.some(entry => entry.status === 'failed' || entry.status === 'timeout');
-    if (turn && RUNNING.has(turn.status) && !early) return undefined;
-    // Exclude cancelled delegations with suppressed delivery even while still stopping.
-    if (!early && (session.delegations ?? []).some(item => item.turnId === turnId && item.status === 'running' && !item.deliveryCanceled)) { this.arm(session, turn, key, marked); return undefined; }
-    this.release(key);
-    return this.queue(session, marked, 'rule');
-  }
-
-  /**
-   * Clear markers and queue one entry. Under rule, use held with queueHoldAfter only when the latest request failed or was stopped, otherwise pending.
-   * A result arriving after an unknown outcome starts at once like any other new message.
-   * For failure with session.recovery, include the recovery wait message and failure chain origin (heldFor) as in afterRunRest so successful recovery releases it.
-   * Under pending, queue as pending for afterRunRest to hold.
-   */
-  private queue(session: Session, items: Delegation[], how: 'rule' | 'pending'): QueuedState {
-    const last = session.turns.at(-1);
-    const ended = how !== 'pending' && last && !RUNNING.has(last.status) && last.status !== 'completed' && last.status !== 'unknown' ? last : undefined;
-    const waiting = ended?.status === 'failed' && session.recovery?.turnId === ended.id;
-    // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
-    const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
-    const hold = budgetHold ?? (ended ? queueHoldAfter(ended, waiting) : undefined);
-    for (const item of items) { leaveBatch(item); this.resumed.delete(item.id); }
-    const before = session.queue?.length ?? 0;
-    queueDelivery(session, items.map(item => item.id), hold ? 'held' : 'pending', hold?.text, hold?.i18n, !budgetHold && waiting ? ended?.recovery?.origin ?? ended?.id : undefined);
-    // Notify only for newly created held entries. Already queued IDs add no entry.
-    const fresh = hold && (session.queue?.length ?? 0) > before ? session.queue?.at(-1) : undefined;
-    if (fresh) this.announceHeld(session, fresh.id);
-    return hold ? 'held' : 'pending';
-  }
-
   /**
    * Defer notification to a microtask so settle, runEnded or expire can finish saving synchronously.
-   * Skip holdWaitingAtBoot because restart holds are silent and recoverAtBoot handles parent reporting via checkReport.
+   * Skip boot recovery because restart holds are silent and recoverAtBoot handles parent reporting via checkReport.
    */
   private announceHeld(session: Session, queueItemId: string): void {
     const notify = this.deps.held;
@@ -414,33 +345,15 @@ export class DeliveryBatches {
     });
   }
 
-  /** After queueing, save and notify, then steer or start a request for pending results. With send false, stop after notification and let afterRunRest continue. */
-  private afterQueued(session: Session, state: QueuedState, send: boolean): void {
-    this.deps.save(session);
-    this.deps.changed();
-    if (send && state === 'pending') this.deps.drain(session);
-  }
-
-  private arm(session: Session, turn: Turn | undefined, key: string, marked: Delegation[]): void {
-    if (this.timers.has(key)) return;
-    const ended = turn?.completedAt ? Date.parse(turn.completedAt) : 0;
-    const first = Math.min(...marked.map(item => Date.parse(item.completedAt ?? '') || Date.now()));
-    const delay = Math.max(0, Math.max(Number.isNaN(ended) ? 0 : ended, first) + BATCH_WAIT_MS - Date.now());
-    const sessionId = session.id;
-    const turnId = turn?.id ?? marked[0]!.turnId;
-    this.timers.set(key, setTimeout(() => this.expire(sessionId, turnId, key), delay));
-  }
-
   /** At deadline, recheck markers and request status. Group finished marked results only. Running delegations form later batches under the same rules. */
   private expire(sessionId: string, turnId: string, key: string): void {
     this.timers.delete(key);
     try {
       const session = this.deps.session(sessionId);
       if (!session || this.deps.closing()) return;
-      const turn = session.turns.find(entry => entry.id === turnId);
-      const marked = waitingOf(session, turnId);
-      if (!marked.length || (turn && RUNNING.has(turn.status))) return;
-      this.afterQueued(session, this.queue(session, marked, 'rule'), true);
+      const changes = this.act(session, { kind: 'expire', id: turnId }, true);
+      if (changes.changed) this.deps.changed();
+      if (changes.drain) this.deps.drain(session);
     } catch (error) { logLine('backend', /* i18n-keep: App log hidden from the UI */ `위임 결과 묶음 시한 처리에 실패했어. ${message(error)}`); }
   }
 }

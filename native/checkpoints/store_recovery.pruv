@@ -1,0 +1,452 @@
+// Observations are indexed exactly like rows. Each patch applies once, both to the
+// serialized record and to its live owner, including nested objects retained by callers.
+pub struct WdObservation {
+  checked: bool, watched: bool, present: bool, pid: bool, started: String, marker: String, captured: bool,
+  held: bool, unconfirmed: bool, target: String, reason: String, process: String, released: String,
+  stop: String, attempt: i64, retry: String, queued: bool, exit: bool, has_result: bool, completed: bool,
+  result: Vec<WdField>, answer: Vec<WdField>, write: bool, review: String, outcome: String, applied: String,
+  plan: String, plan_at: String, by: String, conflicts: i64, choice: i64, plan_order: Vec<String>,
+  ops: Vec<WdOperation>, candidates: Vec<WdCandidate>
+}
+pub struct WdOperation {
+  id: String, kind: String, stage: String, attempt: String, started: String, completed: bool, order: Vec<String>, skips: Vec<String>
+}
+pub struct WdCandidate {
+  id: String, index: i64, status: String, order: Vec<String>, completed: bool, pid: bool, place: bool, removed: String,
+  listed: bool, files: i64, error: bool, blocked: bool, reap_failed: bool, answer: Vec<WdField>
+}
+pub struct WdPatch {
+  index: i64, drop_keys: Vec<String>, fields: Vec<WdField>, runs: Vec<WdEdit>, clocks: Vec<WdEdit>,
+  ops: Vec<WdEdit>, candidates: Vec<WdEdit>, plan: Vec<WdField>
+}
+pub struct WdRecoveryOp { id: String, was_writing: bool }
+pub struct WdRecovery { delegation_id: String, attempt_ids: Vec<String>, answered: Vec<String>, ops: Vec<WdRecoveryOp> }
+pub struct WdClaim { id: String, key: String }
+
+fn wd_patch(index: i64) -> WdPatch ! alloc {
+  return WdPatch { index: index, drop_keys: vec_new::<String>(), fields: vec_new::<WdField>(), runs: vec_new::<WdEdit>(),
+    clocks: vec_new::<WdEdit>(), ops: vec_new::<WdEdit>(), candidates: vec_new::<WdEdit>(), plan: vec_new::<WdField>() };
+}
+
+fn wd_patch_at(patches: Vec<WdPatch>, index: i64) -> i64
+  ensures -1 <= result && result < len(patches)
+{
+  for i in 0..len(patches) {
+    let p: ref WdPatch = vec_get::<WdPatch>(patches,i);
+    if p.index == index { return i; }
+  }
+  return -1;
+}
+
+fn wd_edit(inout edits: Vec<WdEdit>, index: i64, fields: Vec<WdField>) -> () ! alloc {
+  if len(fields) > 0 && len(edits) < MAX_LEN {
+    let mut copy: Vec<WdField> = vec_new::<WdField>();
+    wd_extend(inout copy,fields);
+    let edit: WdEdit = WdEdit { index: index, fields: move copy };
+    edits = vec_push::<WdEdit>(move edits,move edit);
+  }
+}
+
+fn wd_edits_at(edits: Vec<WdEdit>, index: i64, inout fields: Vec<WdField>) -> () ! alloc {
+  for i in 0..len(edits) {
+    let e: ref WdEdit = vec_get::<WdEdit>(edits,i);
+    if e.index == index { wd_extend(inout fields,e.fields); }
+  }
+}
+
+fn wd_write_list(raw: str, fact: WdObservation, ops: bool, edits: Vec<WdEdit>) -> String ! alloc {
+  let entries: Vec<String> = wq_elements(raw);
+  let mut body: String = string_from("[");
+  for i in 0..len(entries) {
+    let source: ref str = vec_get::<String>(entries,i);
+    if i > 0 { wr_add(inout body,","); }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_edits_at(edits,i,inout fields);
+    if len(fields) > 0 && ops && i < len(fact.ops) {
+      let op: ref WdOperation = vec_get::<WdOperation>(fact.ops,i);
+      let value: String = wd_merge(source,wd_ranges(source),op.order,fields);
+      wr_add(inout body,value);
+    } else if len(fields) > 0 && !ops && i < len(fact.candidates) {
+      let candidate: ref WdCandidate = vec_get::<WdCandidate>(fact.candidates,i);
+      let value: String = wd_merge(source,wd_ranges(source),candidate.order,fields);
+      wr_add(inout body,value);
+    } else { wr_add(inout body,source); }
+  }
+  return sn_add(move body,"]");
+}
+
+fn wd_write_fields(raw: str, ranges: Vec<SwMember>, fact: WdObservation, p: WdPatch, inout fields: Vec<WdField>) -> () ! alloc {
+  if len(p.plan) > 0 {
+    let plan: ref str = wd_view(raw,ranges,"mainApply");
+    let next: String = wd_merge(plan,wd_ranges(plan),fact.plan_order,p.plan);
+    wd_put(inout fields,"mainApply",next);
+  }
+  if len(p.ops) == 0 && len(p.candidates) == 0 { return; }
+  let write: ref str = wd_view(raw,ranges,"write");
+  let parts: Vec<SwMember> = wd_ranges(write);
+  let mut updates: Vec<WdField> = vec_new::<WdField>();
+  if len(p.ops) > 0 {
+    let ops: String = wd_write_list(wd_view(write,parts,"ops"),fact,true,p.ops);
+    wd_put(inout updates,"ops",ops);
+  }
+  if len(p.candidates) > 0 {
+    let attempts: String = wd_write_list(wd_view(write,parts,"attempts"),fact,false,p.candidates);
+    wd_put(inout updates,"attempts",attempts);
+  }
+  let order: Vec<String> = vec_new::<String>();
+  let next: String = wd_merge(write,parts,order,updates);
+  wd_put(inout fields,"write",next);
+}
+
+fn wd_present(p: WdPatch, name: str, previous: bool) -> bool {
+  let i: i64 = wd_lookup(p.fields,name);
+  if i >= 0 {
+    let f: ref WdField = vec_get::<WdField>(p.fields,i);
+    return len(f.value) > 0;
+  }
+  return previous && !wr_one_of(p.drop_keys,name);
+}
+
+fn wd_patched_status(p: WdPatch, previous: i64) -> i64 {
+  let i: i64 = wd_lookup(p.fields,"status");
+  if i >= 0 {
+    let f: ref WdField = vec_get::<WdField>(p.fields,i);
+    return wd_code(wd_inner(f.value));
+  }
+  return previous;
+}
+
+fn wd_eligible(row: WdRow, patches: Vec<WdPatch>, index: i64, status: i64) -> bool {
+  let i: i64 = wd_patch_at(patches,index);
+  if i < 0 {
+    return wd_pending(status == WD_RUNNING,status == WD_INTERRUPTED,row.restart,row.canceled,row.delivered,row.corrected,row.correction_sent);
+  }
+  let p: ref WdPatch = vec_get::<WdPatch>(patches,i);
+  let end: i64 = wd_patched_status(p,status);
+  return wd_pending(end == WD_RUNNING,end == WD_INTERRUPTED,wd_present(p,"restartNotice",row.restart),row.canceled,
+    wd_present(p,"deliveredTurnId",row.delivered),wd_present(p,"correctedAt",row.corrected),wd_present(p,"correctionDeliveredTurnId",row.correction_sent));
+}
+
+fn wd_clear_flags(row: WdRow, inout p: WdPatch) -> bool ! alloc
+  ensures result ==> !row.delivered && (row.corrected || row.correction_sent)
+  ensures !row.delivered && (row.corrected || row.correction_sent) ==> result
+{
+  if row.delivered || (!row.corrected && !row.correction_sent) { return false; }
+  wd_put(inout p.fields,"correctedAt","");
+  wd_put(inout p.fields,"correctionDeliveredTurnId","");
+  return true;
+}
+
+fn wd_drop_unknown(inout p: WdPatch) -> () ! alloc {
+  wr_push(inout p.drop_keys,string_from("unknownReason"));
+  wr_push(inout p.drop_keys,string_from("unknownReasonI18n"));
+  wr_push(inout p.drop_keys,string_from("unknownProcess"));
+  wr_push(inout p.drop_keys,string_from("unknownReleasedAt"));
+}
+
+fn wd_unknown(data: Vec<WdField>, suffix: str, state: str, inout p: WdPatch) -> () ! alloc {
+  let key: String = sn_add(string_from(suffix),"Wire");
+  let reason: String = wd_get(data,suffix);
+  let wire: String = wd_get(data,key);
+  let process: String = wq_quote(state);
+  wd_put(inout p.fields,"status","\"unknown\"");
+  wd_put(inout p.fields,"unknownReason",reason);
+  wd_put(inout p.fields,"unknownReasonI18n",wire);
+  wd_put(inout p.fields,"unknownProcess",process);
+}
+
+fn wd_accept_result(identity: bool, attempt: bool, integer: bool, null_code: bool, reaped: bool) -> bool
+  ensures result ==> identity && attempt && (integer || null_code) && reaped
+  ensures identity && attempt && (integer || null_code) && reaped ==> result
+{ return identity && attempt && (integer || null_code) && reaped; }
+
+fn wd_matches(row: WdRow, fact: WdObservation) -> bool ! alloc {
+  let id: String = wd_get(fact.result,"delegationId");
+  let expected: String = wq_quote(row.id);
+  let attempt: String = wd_get(fact.result,"attempt");
+  let number: String = string_push_int(string_new(),fact.attempt);
+  let reaped: String = wd_get(fact.result,"reaped");
+  return wd_accept_result(string_eq(id,expected),string_eq(number,attempt),wd_true(fact.result,"integer"),
+    wd_true(fact.result,"nullCode"),string_eq(reaped,"true") || string_eq(reaped,"false"));
+}
+
+// Disconnect and closing stop share the same cleanup requirement. A timeout only
+// applies to a recorded stop. A normal exit still wins over a stale stop request.
+fn wd_restored_status(valid: bool, disconnect: bool, stop: bool, closing: bool, reaped: bool, timeout: bool, zero: bool) -> i64
+  ensures result == WD_UNKNOWN ==> !valid || ((disconnect || (stop && closing)) && !reaped)
+  ensures !valid || ((disconnect || (stop && closing)) && !reaped) ==> result == WD_UNKNOWN
+  ensures result == WD_INTERRUPTED ==> valid && (disconnect || (stop && closing)) && reaped
+  ensures valid && (disconnect || (stop && closing)) && reaped ==> result == WD_INTERRUPTED
+  ensures result == WD_TIMEOUT ==> valid && !disconnect && stop && !closing && timeout
+  ensures valid && !disconnect && stop && !closing && timeout ==> result == WD_TIMEOUT
+  ensures result == WD_STOPPED ==> valid && !disconnect && stop && !closing && !timeout
+  ensures valid && !disconnect && stop && !closing && !timeout ==> result == WD_STOPPED
+  ensures result == WD_COMPLETED ==> valid && !disconnect && !stop && zero
+  ensures valid && !disconnect && !stop && zero ==> result == WD_COMPLETED
+  ensures result == WD_FAILED ==> valid && !disconnect && !stop && !zero
+  ensures valid && !disconnect && !stop && !zero ==> result == WD_FAILED
+  ensures result != WD_RUNNING
+{
+  return wd_command_status(!valid,false,disconnect || (stop && closing),reaped,stop && timeout,stop,zero);
+}
+
+fn wd_restore_command(input: WdInput, fact: WdObservation, valid: bool, inout p: WdPatch) -> i64 ! alloc
+  ensures result != WD_RUNNING
+{
+  let reason: String = wd_get(fact.result,"stopReason");
+  let reaped: bool = wd_true(fact.result,"reaped");
+  let code: String = wd_get(fact.result,"code");
+  let status: i64 = wd_restored_status(valid,string_eq(reason,"\"disconnect\""),string_eq(reason,"\"stop\""),
+    string_eq(fact.stop,"closing"),reaped,string_eq(fact.stop,"timeout"),string_eq(code,"0"));
+  let now: String = wq_quote(input.at);
+  if !valid {
+    if fact.pid && !fact.present { wd_unknown(input.data,"fileMissingGone","gone",inout p); }
+    else { wd_unknown(input.data,"fileMissingUnchecked","unchecked",inout p); }
+    if !fact.completed { wd_put(inout p.fields,"completedAt",now); }
+    return status;
+  }
+  wd_drop_unknown(inout p);
+  if wd_true(fact.result,"dated") {
+    let at: String = wd_get(fact.result,"finishedAt");
+    wd_put(inout p.fields,"completedAt",at);
+  } else { wd_put(inout p.fields,"completedAt",now); }
+  wd_put(inout p.fields,"exitCode",code);
+  if wd_true(fact.result,"truncated") { wd_put(inout p.fields,"outputTruncated","true"); }
+  let tail: String = wd_get(fact.result,"tail");
+  if wd_has(tail) { wd_put(inout p.fields,"result",tail); }
+  let file: String = wd_get(fact.result,"fileError");
+  if wd_has(file) {
+    wd_extend(inout p.fields,wd_output_error(fact.result));
+    let size: String = wd_get(fact.result,"originalLength");
+    let value: ref str = size;
+    let length: ShInt = sh_integer(str_bytes(value));
+    if !length.ok || length.v > 1000 { wd_put(inout p.fields,"outputFileErrorI18n",""); }
+  }
+  if status == WD_UNKNOWN {
+    wd_unknown(input.data,"notReaped","unchecked",inout p);
+  } else {
+    let name: str = wd_status(status);
+    let encoded: String = wq_quote(name);
+    wd_put(inout p.fields,"status",encoded);
+    if status == WD_INTERRUPTED { wd_put(inout p.fields,"interruption","\"app-exit\""); }
+    else { wd_extend(inout p.fields,wd_command_errors(fact.result,status == WD_FAILED,reaped)); }
+  }
+  return status;
+}
+
+fn wd_answer_fields(answer: Vec<WdField>, inout fields: Vec<WdField>) -> () ! alloc {
+  // Explicit assignment of absent usage creates an own undefined property in JS.
+  wd_put(inout fields,"usage","undefined");
+  wd_put(inout fields,"engineModels","undefined");
+  wd_put(inout fields,"costUsd","undefined");
+  wd_copy(inout fields,answer,"usage");
+  wd_copy(inout fields,answer,"engineModels");
+  wd_copy(inout fields,answer,"costUsd");
+}
+
+fn wd_restore_answer(input: WdInput, row: WdRow, answer: Vec<WdField>, inout p: WdPatch) -> i64 ! alloc {
+  wd_drop_unknown(inout p);
+  wr_push(inout p.drop_keys,string_from("interruption"));
+  wr_push(inout p.drop_keys,string_from("restartNotice"));
+  wr_push(inout p.drop_keys,string_from("partialResult"));
+  wr_push(inout p.drop_keys,string_from("error"));
+  wr_push(inout p.drop_keys,string_from("errorI18n"));
+  let at: String = wd_get(answer,"at");
+  wd_put(inout p.fields,"status","\"completed\"");
+  wd_put(inout p.fields,"completedAt",at);
+  wd_answer_fields(answer,inout p.fields);
+  let mut changes: WdChanges = wd_empty();
+  let status: i64 = wd_close_run(input,row,answer,at,WD_COMPLETED,inout changes);
+  wd_extend(inout p.fields,changes.fields);
+  if len(row.runs) > 0 {
+    wd_edit(inout p.runs,len(row.runs)-1,changes.run);
+    wd_edit(inout p.clocks,len(row.runs)-1,changes.times);
+  }
+  return status;
+}
+
+fn wd_end_open(row: WdRow, index: i64, status: i64, at: str, inout p: WdPatch) -> () ! alloc {
+  if index < 0 || index >= len(row.runs) { return; }
+  let run: ref WdRun = vec_get::<WdRun>(row.runs,index);
+  if len(run.end) != 0 { return; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  let name: str = wd_status(status);
+  let end: String = wd_run_end(name);
+  let encoded: String = wq_quote(end);
+  let clock: String = wq_quote(at);
+  wd_put(inout fields,"end",encoded);
+  wd_put(inout times,"endedAt",clock);
+  wd_edit(inout p.runs,index,fields);
+  wd_edit(inout p.clocks,index,times);
+}
+
+fn wd_stale(input: WdInput, row: WdRow, fact: WdObservation, inout p: WdPatch) -> i64 ! alloc
+  ensures result != WD_RUNNING
+{
+  let mut status: i64 = WD_UNKNOWN;
+  if string_eq(row.mode,"command") {
+    status = wd_restore_command(input,fact,wd_matches(row,fact),inout p);
+  } else {
+    if !fact.pid { wd_unknown(input.data,"worker","unchecked",inout p); }
+    else if !fact.present { wd_unknown(input.data,"workerGone","gone",inout p); }
+    else { wd_unknown(input.data,"workerUnchecked","unchecked",inout p); }
+    if !fact.completed {
+      let now: String = wq_quote(input.at);
+      wd_put(inout p.fields,"completedAt",now);
+    }
+  }
+  if status == WD_UNKNOWN || status == WD_INTERRUPTED {
+    wd_end_open(row,len(row.runs)-1,status,input.at,inout p);
+  }
+  return status;
+}
+
+struct WdNotices {
+  interrupted: Vec<String>, restored: Vec<String>, unknown: Vec<String>, corrections: Vec<String>, reviews: Vec<i64>
+}
+
+fn wd_notice(write: bool, running: bool, delivered: bool, queued: bool, recovered: bool, restart: bool, exit: bool, unknown: bool) -> bool
+  ensures result ==> !write && !running && !delivered && !queued && (recovered || (restart && (exit || unknown)))
+  ensures !write && !running && !delivered && !queued && (recovered || (restart && (exit || unknown))) ==> result
+  ensures queued || delivered || running ==> !result
+{ return !write && !running && !delivered && !queued && (recovered || (restart && (exit || unknown))); }
+
+fn wd_due_correction(write: bool, running: bool, delivered: bool, marked: bool, sent: bool) -> bool
+  ensures result ==> !write && !running && delivered && marked && !sent
+  ensures !write && !running && delivered && marked && !sent ==> result
+  ensures sent || !delivered ==> !result
+{ return !write && !running && delivered && marked && !sent; }
+
+fn wd_boot_row(input: WdInput, row: WdRow, fact: WdObservation, inout p: WdPatch, inout notices: WdNotices, inout out: WdChanges) -> () ! alloc {
+  let write: bool = string_eq(row.mode,"write");
+  let exit: bool = row.restart && (!string_eq(row.status,"interrupted") || fact.exit);
+  let worker: bool = !write && !string_eq(row.mode,"command");
+  let take_answer: bool = worker && len(fact.answer) > 0 && answer_takes(row.status,exit,fact.has_result,row.delivered || fact.queued);
+  let mut status: i64 = wd_code(row.status);
+  let stale: bool = !write && status == WD_RUNNING;
+  if take_answer {
+    status = wd_restore_answer(input,row,fact.answer,inout p);
+  } else if stale { status = wd_stale(input,row,fact,inout p); }
+  if take_answer || stale { out.changed = true; }
+  if status != WD_RUNNING {
+    let cleared: bool = wd_clear_flags(row,inout p);
+    if cleared { out.changed = true; }
+  }
+  if wd_notice(write,status == WD_RUNNING,row.delivered,fact.queued,take_answer || stale,row.restart,
+    status == WD_INTERRUPTED && fact.exit,status == WD_UNKNOWN) {
+    if status == WD_INTERRUPTED || status == WD_UNKNOWN { wd_put(inout p.fields,"restartNotice","true"); }
+    wd_put(inout p.fields,"restartQueued","true");
+    if status == WD_INTERRUPTED { wr_push(inout notices.interrupted,string_from(row.id)); }
+    else if status == WD_UNKNOWN { wr_push(inout notices.unknown,string_from(row.id)); }
+    else { wr_push(inout notices.restored,string_from(row.id)); }
+    out.changed = true;
+  }
+  if wd_due_correction(write,status == WD_RUNNING,row.delivered,row.corrected,row.correction_sent) {
+    if status == WD_INTERRUPTED { wd_put(inout p.fields,"restartNotice","true"); }
+    wr_push(inout notices.corrections,string_from(row.id));
+  }
+  if write && fact.write {
+    let review: bool = wd_recover_write(input,row,fact,inout p,inout out);
+    if review { wr_int(inout notices.reviews,p.index); out.review = true; }
+    if review || len(p.ops) > 0 || len(p.candidates) > 0 || len(p.plan) > 0 || len(p.drop_keys) > 0 { out.changed = true; }
+  }
+}
+
+fn wd_boot_queue(input: WdInput, notices: WdNotices, inout index: WdIndex, inout out: WdChanges) -> () ! alloc {
+  wd_enqueue(input,notices.interrupted,true,input.interrupted,false,inout index,inout out);
+  wd_enqueue(input,notices.restored,true,input.restored,false,inout index,inout out);
+  wd_enqueue(input,notices.unknown,true,input.missing,false,inout index,inout out);
+  let before: i64 = len(out.additions);
+  wd_enqueue(input,notices.corrections,true,input.hold,false,inout index,inout out);
+  if len(out.additions) != before { out.changed = true; }
+  let none: WdHold = wd_no_hold();
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(notices.reviews) {
+    let pos: i64 = vec_get::<i64>(notices.reviews,i);
+    if pos < 0 || pos >= len(input.rows) { continue; }
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,pos);
+    if set_contains::<String>(seen,row.budget) { continue; }
+    wd_add_set(inout seen,row.budget);
+    let mut ids: Vec<String> = vec_new::<String>();
+    for j in 0..len(notices.reviews) {
+      let k: i64 = vec_get::<i64>(notices.reviews,j);
+      if k < 0 || k >= len(input.rows) { continue; }
+      let other: ref WdRow = vec_get::<WdRow>(input.rows,k);
+      if string_eq(other.budget,row.budget) { wr_push(inout ids,string_from(other.id)); }
+    }
+    wd_enqueue(input,ids,false,none,false,inout index,inout out);
+  }
+  wd_group(input,"",-1,0,true,true,false,inout index,inout out);
+}
+
+fn wd_queue_corrections(input: WdInput, ids: Vec<String>, inout index: WdIndex, inout out: WdChanges) -> () ! alloc {
+  let mut hold: WdHold = wd_no_hold();
+  if !input.steering { hold = wd_hold(input.hold,""); }
+  for i in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,i);
+    let mut one: Vec<String> = vec_new::<String>();
+    wr_push(inout one,string_from(id));
+    wr_push(inout out.reset,string_from(id));
+    wd_enqueue(input,one,!input.steering,hold,false,inout index,inout out);
+    if input.steering { wr_push(inout out.steer,string_from(id)); }
+  }
+}
+
+// Recovery only stages notices. An active channel may append a correction.
+// No command in this family starts a request or schedules a fresh execution.
+fn wd_recover(input: WdInput) -> WdChanges ! alloc
+  requires string_eq(input.kind,"recover") || string_eq(input.kind,"recheck") || string_eq(input.kind,"orphan") || string_eq(input.kind,"ack") || string_eq(input.kind,"unconfirmed")
+  ensures !result.deliver && !result.drain
+  ensures !input.steering ==> len(result.steer) == 0
+  ensures result.persist ==> result.changed && (string_eq(input.kind,"recover") || string_eq(input.kind,"recheck"))
+  ensures result.changed && (string_eq(input.kind,"recover") || string_eq(input.kind,"recheck")) ==> result.persist
+{
+  let mut out: WdChanges = wd_empty();
+  let mut notices: WdNotices = WdNotices { interrupted: vec_new::<String>(), restored: vec_new::<String>(),
+    unknown: vec_new::<String>(), corrections: vec_new::<String>(), reviews: vec_new::<i64>() };
+  let boot: bool = string_eq(input.kind,"recover");
+  let check: bool = string_eq(input.kind,"recheck");
+  let mut flying: HashSet<String> = set_new::<String>();
+  if check { flying = wd_flying(input); }
+  for i in 0..len(input.rows) {
+    let row: ref WdRow = vec_get::<WdRow>(input.rows,i);
+    let mut p: WdPatch = wd_patch(i);
+    if string_eq(input.kind,"unconfirmed") {
+      if wr_one_of(input.requested,row.id) {
+        let cleared: bool = wd_clear_flags(row,inout p);
+        if cleared { out.changed = true; }
+      }
+    } else if string_eq(input.kind,"ack") {
+      if wr_one_of(input.requested,row.id) && wd_due_correction(false,false,row.delivered,row.corrected,row.correction_sent) {
+        if string_eq(row.status,"interrupted") { wd_put(inout p.fields,"restartNotice","true"); }
+        wr_push(inout notices.corrections,string_from(row.id));
+      }
+    } else if i < len(input.observations) {
+      let fact: ref WdObservation = vec_get::<WdObservation>(input.observations,i);
+      if boot { wd_boot_row(input,row,fact,inout p,inout notices,inout out); }
+      else if check {
+        let queue: bool = wd_recheck(input,row,fact,set_contains::<String>(flying,row.id),inout p,inout out);
+        if queue { wr_push(inout notices.corrections,string_from(row.id)); }
+      } else if string_eq(input.id,row.id) && string_eq(row.status,"running") && !string_eq(row.mode,"write") {
+        let status: i64 = wd_stale(input,row,fact,inout p);
+        if status == WD_UNKNOWN || status == WD_INTERRUPTED { wd_put(inout p.fields,"restartNotice","true"); }
+      }
+    }
+    if len(p.fields) > 0 || len(p.drop_keys) > 0 || len(p.plan) > 0 || len(p.ops) > 0 || len(p.candidates) > 0 || len(p.runs) > 0 {
+      if len(out.patches) < MAX_LEN { out.patches = vec_push::<WdPatch>(move out.patches,move p); }
+    }
+  }
+  if boot || len(notices.corrections) > 0 || string_eq(input.kind,"unconfirmed") {
+    let mut index: WdIndex = wd_index(input,-1,0,out.patches);
+    if boot { wd_boot_queue(input,notices,inout index,inout out); }
+    else if string_eq(input.kind,"unconfirmed") {
+      wd_enqueue(input,input.requested,true,input.hold,false,inout index,inout out);
+    } else { wd_queue_corrections(input,notices.corrections,inout index,inout out); }
+  }
+  out.persist = (boot || check) && out.changed;
+  out.drain = false;
+  out.deliver = false;
+  if !input.steering { out.steer = vec_new::<String>(); }
+  return out;
+}

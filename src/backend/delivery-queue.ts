@@ -1,7 +1,7 @@
-import { markDelivered, stampQueuedRun } from './delegation-state';
+import { markDelivered } from './delegation-state';
 import { requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
-import { randomUUID } from 'node:crypto';
+import { changeDelivery, settlementInput } from './store-settlement';
 import type { ChildResult, Delegation, SentFrom, Session, Turn } from '../shared/contracts';
 import type { QueuedRequest } from '../shared/queued-request';
 import { chatRefText } from '../shared/chat-ref';
@@ -17,9 +17,6 @@ import { archivedTask, deliveryView, redactedCommandItem, viewDelegation, type D
 import { deliveryPending, markChildDelivered } from './run-record';
 import { turnUserText } from './handoff';
 import { identifier } from './requests/common';
-import { delegationBudgetRef } from './budget-ref';
-import { appendItem } from './queue-state';
-
 const DELIVERY_LIMIT = 80_000;
 /** Prefix corrected results with this line when a delegation previously reported as unknown regains a final state. Never rerun the work. */
 const CORRECTION_NOTICE_TEXT = {
@@ -77,26 +74,8 @@ export function canReadMoreOn(appActionsOn: boolean, session: Pick<Session, 'tem
 
 /** Append a delegation result delivery to the queue. The caller saves it. */
 export function queueDelivery(session: Session, ids: string[], state: 'pending' | 'held', heldReason?: string, heldReasonI18n?: WireText, heldFor?: string): void {
-  // Skip IDs already queued to prevent duplicate entries.
-  const index = ids.length > 1 ? deliveryIndex(session) : undefined;
-  let pending: string[];
-  if (index) {
-    const queued = new Set<string>();
-    for (const entry of session.queue ?? []) for (const id of entry.delivery ?? []) queued.add(id);
-    pending = ids.filter(id => !queued.has(id) && undelivered(session, id, index));
-  } else {
-    pending = ids.filter(id => undelivered(session, id) && !(session.queue ?? []).some(item => item.delivery?.includes(id)));
-  }
-  if (!pending.length) return;
-  const at = new Date().toISOString();
-  const chosen = pending.length > 1 ? new Set(pending) : undefined;
-  // Record the actual enqueue time in run history, independent of delegation completion time.
-  for (const item of session.delegations ?? []) if (chosen ? chosen.has(item.id) : pending.includes(item.id)) stampQueuedRun(item, at);
-  // Retain the originating turn's budget on the item. Never combine different budgets in one turn.
-  const owner = (session.delegations ?? []).find(item => (chosen ? chosen.has(item.id) : pending.includes(item.id)) && item.budgetId);
-  const budget = owner ? delegationBudgetRef(session, owner) : undefined;
-  appendItem(session, { id: randomUUID(), text: '', createdAt: at, state, delivery: pending, ...(budget ? { budget } : {}),
-    ...(heldReason ? { heldReason, ...(heldReasonI18n ? { heldReasonI18n } : {}), ...(heldFor ? { heldFor } : {}) } : {}) });
+  changeDelivery(session, settlementInput(session, { kind: 'enqueue', ids, state,
+    hold: heldReason ? { text: heldReason, i18n: heldReasonI18n, heldFor } : undefined }));
 }
 
 /**

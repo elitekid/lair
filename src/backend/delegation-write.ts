@@ -1,8 +1,9 @@
+import { aggregateAttempts } from './store-settlement';
 // Write delegations handle copy creation, candidate snapshot comparison, apply decisions, apply and undo operations, and cleanup.
 // service.ts owns persistence, reservations and session lists. This module handles disk and checkpoint storage, writing to the original only in runChange for apply or undo.
 import {
-  beginWriting, expireUndo, failOperation, finishOperation, finishWriteReview, recordFailure, recordFileResult, recordOperationError,
-  recordResult, recordSnapshotError, refuseFile, releasePlace, stampOperationEnd, withExpiredUndo,
+  beginWriting, expireUndo, failOperation, finishOperation, recordFileResult, recordOperationError,
+  recordSnapshotError, refuseFile, releasePlace, stampOperationEnd, withExpiredUndo,
 } from './delegation-state';
 import { WRITE_BLOCKED_MAX } from '../shared/delegation-write-limits';
 import { execFile } from 'node:child_process';
@@ -1058,30 +1059,8 @@ export function writeApplyWaiting(item: Delegation): number {
 /** Active candidates including preparation, counted toward the limit. */
 export const liveAttempts = (item: Pick<Delegation, 'write'>) => (item.write?.attempts ?? []).filter(attemptLive).length;
 
-/** Overall status is completed for any success, the common failure if uniform, otherwise failed > timeout > stopped. mapInterrupted treats shutdown recovery as failed. */
 export function aggregateStatus(attempts: DelegationAttempt[], mapInterrupted = false): DelegationStatus {
-  const states = attempts.map(attempt => (attempt.status === 'preparing' ? 'running' : attempt.status) as DelegationStatus);
-  if (states.includes('completed')) return 'completed';
-  const unique = new Set(states);
-  let status: DelegationStatus;
-  if (unique.size === 1) status = states[0];
-  else status = unique.has('failed') ? 'failed' : unique.has('timeout') ? 'timeout' : unique.has('stopped') ? 'stopped' : 'interrupted';
-  return status === 'interrupted' && mapInterrupted ? 'failed' : status;
-}
-
-/**
- * Even for one candidate the main agent checks user instructions before applying.
- */
-export function settleWriteRecord(item: Delegation, opts: { recovered: boolean; language: InstructionLanguage; diffs: Map<string, string>; omitted: boolean; sessionId?: string }): void {
-  const { recovered, language, diffs, omitted, sessionId } = opts;
-  finishWriteReview(item, () => aggregateStatus(item.write!.attempts, recovered));
-  const cutShort = recovered && item.write!.attempts.some(attempt => attempt.status === 'interrupted');
-  const body = writeResultBody(item, diffs, omitted && !diffs.size, language, cutShort ? engineText(SERVICE_ENGINE_TEXT.writeResult, language).recoveredHeadline : undefined,
-    item.write!.attempts.some(applicableCandidate) ? { kind: 'pick' } : { kind: 'off', sessionId });
-  recordResult(item, body);
-  const firstFailed = item.write!.attempts.find(attempt => attempt.error);
-  const firstError = firstFailed?.error;
-  if ((item.status === 'failed' || item.status === 'timeout') && firstError) recordFailure(item, firstError.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => firstFailed.errorI18n);
+  return aggregateAttempts(attempts, mapInterrupted);
 }
 
 /** Path limit for main apply results. Summarize overflow as a count of additional paths. */
@@ -1155,10 +1134,15 @@ export type WriteApplyMode = { kind: 'off'; sessionId?: string } | { kind: 'pick
  * diffs maps candidate IDs to unified diffs. The caller omits diffs exceeding DIFF_TEXT_LIMIT in total. deliveryBlock guards closing markers to prevent results being read as instructions.
  */
 export function writeResultBody(item: Delegation, diffs: ReadonlyMap<string, string>, diffOmitted: boolean, language: InstructionLanguage, headline?: string, applyMode: WriteApplyMode = { kind: 'off' }): string {
+  const parts = writeResultParts(item, diffs, language, applyMode);
+  const footer = applyMode.kind === 'off' ? parts.off : parts.pick;
+  return (headline ? headline + '\n' : '') + parts.body + (parts.diff || (diffOmitted ? parts.omission : '')) + footer;
+}
+
+export function writeResultParts(item: Delegation, diffs: ReadonlyMap<string, string>, language: InstructionLanguage, applyMode: WriteApplyMode = { kind: 'off' }) {
   const write = item.write!;
   const W = engineText(SERVICE_ENGINE_TEXT.writeResult, language);
   const lines: string[] = [];
-  if (headline) lines.push(headline);
   lines.push(W.head(write.attempts.length, `${originLabel(item.engine!, language)} ${item.model}`));
   for (const attempt of write.attempts) {
     const totals = lineTotals(attempt.files);
@@ -1190,18 +1174,23 @@ export function writeResultBody(item: Delegation, diffs: ReadonlyMap<string, str
         + (attempt.toolFailures.length > 5 ? ` (+${attempt.toolFailures.length - 5})` : '')));
     }
   }
+  const diff: string[] = [];
   if (diffs.size) {
-    lines.push('', W.diffHead);
-    for (const attempt of write.attempts) { const text = diffs.get(attempt.id); if (text) lines.push(W.diffOf(attempt.index), text.trimEnd()); }
-  } else if (diffOmitted) lines.push('', W.diffOmitted(DIFF_TEXT_LIMIT.toLocaleString('en-US')));
+    diff.push('', '', W.diffHead);
+    for (const attempt of write.attempts) { const text = diffs.get(attempt.id); if (text) diff.push(W.diffOf(attempt.index), text.trimEnd()); }
+  }
   const A = engineText(ENGINE_TEXT.applyTool, language);
   // When only new ignored files keep a copy alive, the card has no apply button. Direct users to inspect the copy.
   const keptOnly = !write.attempts.some(attempt => attempt.files?.length) && write.attempts.some(attempt => attempt.place && attempt.ignoredNew?.length);
   // With policy disabled include the actual session ID when known and applicable candidates exist so the AI can use schedule-apply directly.
   const applicable = write.attempts.filter(applicableCandidate).map(attempt => ({ index: attempt.index, id: attempt.id }));
   const offText = keptOnly ? W.keptOnly : applyMode.kind === 'off' && applyMode.sessionId && applicable.length ? W.applyByAction(applyMode.sessionId, item.id, applicable) : W.notApplied;
-  lines.push('', applyMode.kind === 'auto' ? A.autoApplied(applyMode.attempt) : applyMode.kind === 'pick' ? A.notAppliedMain : offText);
-  return lines.join('\n');
+  return {
+    body: lines.join('\n'), headline: W.recoveredHeadline, diff: diff.join('\n'),
+    omission: '\n\n' + W.diffOmitted(DIFF_TEXT_LIMIT.toLocaleString('en-US')), applicable: applicable.length > 0,
+    pick: '\n\n' + (applyMode.kind === 'auto' ? A.autoApplied(applyMode.attempt) : A.notAppliedMain),
+    off: '\n\n' + offText,
+  };
 }
 
 /** Write-mode deliveryBlock for the engine. Reuse other delegation marker attributes with only the mode set to write. */

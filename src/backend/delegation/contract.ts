@@ -1,18 +1,14 @@
-// Centralized delegation contract and report evaluation.
+// Delegation contract input and report presentation. Settlement evaluates reports in store_report.pruv.
 // Pure functions accept only required values. Model-facing text lives in texts.ts.
 import { randomBytes } from 'node:crypto';
 import {
-  CONTRACT_LIMITS, FOLLOWUP_LIMIT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION,
-  type Delegation, type DelegationOutcome, type DelegationRun, type DelegationStatus, type ReportOutcome, type ReportState, type RunEnd, type WorkerReport,
+  CONTRACT_LIMITS, FOLLOWUP_LIMIT,
+  type Delegation, type DelegationOutcome, type DelegationRun, type ReportOutcome, type WorkerReport,
 } from '../../shared/delegation-types';
 import { engineText, type InstructionLanguage } from '../../shared/engine-text';
 import type { WorkerCapabilities } from '../../shared/worker-capabilities';
 import { remainingFollowups } from './followup';
 import { DELEGATION_TEXT } from './texts';
-
-const REPORT_OUTCOMES: readonly string[] = ['done', 'partial', 'blocked'];
-/** Character limit for raw JSON when a missing entry has a nonstring item. */
-const MISSING_INVALID_CHARS = 300;
 
 /** Parse done and returns from tool input. Return a rejection with a leading code on invalid input. */
 export function parseContractInput(args: { done?: unknown; returns?: unknown }, mode: string, language: InstructionLanguage):
@@ -129,138 +125,6 @@ export function carryReport(prev: { body: string; reportState: 'structured' | 'u
   while (out.length > FOLLOWUP_CARRY_TOTAL && evidenceCount > 0) { evidenceCount -= 1; out = render(); }
   while (out.length > FOLLOWUP_CARRY_TOTAL && summaryLen > 0) { summaryLen = Math.max(0, summaryLen - (out.length - FOLLOWUP_CARRY_TOTAL)); out = render(); }
   return out;
-}
-
-function clip(value: string, max: number): { text: string; cut: boolean } {
-  return value.length > max ? { text: value.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''), cut: true } : { text: value, cut: false };
-}
-
-/** Strip plain or JSON code fences and surrounding whitespace. */
-function stripFence(raw: string): string {
-  let text = raw.trim();
-  if (text.startsWith('```')) {
-    const newline = text.indexOf('\n');
-    text = newline === -1 ? '' : text.slice(newline + 1);
-    text = text.trim();
-  }
-  if (text.endsWith('```')) text = text.slice(0, -3).trim();
-  return text;
-}
-
-/** Parse the final report block using only the last marker for this run ID to avoid scanning long text with a regex. */
-export function parseReport(text: string, runId: string): { body: string; reportState: 'structured' | 'unstructured' | 'empty'; report?: WorkerReport } {
-  const whole = text.trim();
-  const unstructured = () => ({ body: whole, reportState: whole ? 'unstructured' as const : 'empty' as const });
-  const marker = `<<<${REPORT_MARKER} ${REPORT_VERSION} ${runId}>>>`;
-  const at = text.lastIndexOf(marker);
-  if (at === -1) return unstructured();
-
-  const before = text.slice(0, at);
-  const after = text.slice(at + marker.length);
-  const endAt = after.indexOf(REPORT_END);
-  const candidate = endAt === -1 ? after : after.slice(0, endAt);
-  const tail = endAt === -1 ? '' : after.slice(endAt + REPORT_END.length);
-  if (candidate.length > REPORT_LIMITS.raw) return { body: whole, reportState: 'unstructured' };
-
-  let value: unknown;
-  try { value = JSON.parse(stripFence(candidate)); } catch { return { body: whole, reportState: 'unstructured' }; }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { body: whole, reportState: 'unstructured' };
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.outcome !== 'string' || !REPORT_OUTCOMES.includes(raw.outcome)) return { body: whole, reportState: 'unstructured' };
-
-  let truncated = false;
-  const formatIssues: string[] = [];
-  const summary = clip(typeof raw.summary === 'string' ? raw.summary : '', REPORT_LIMITS.summary);
-  if (summary.cut) truncated = true;
-
-  const missing: { item: string; reason: string }[] = [];
-  // Treat string missing as one item. Reject other nonarrays (numbers, objects, null) to avoid falsely reporting completion.
-  if (raw.missing !== undefined && !Array.isArray(raw.missing) && typeof raw.missing !== 'string') return { body: whole, reportState: 'unstructured' };
-  if (typeof raw.missing === 'string') {
-    if (raw.missing.trim()) {
-      const item = clip(raw.missing, REPORT_LIMITS.missingChars);
-      if (item.cut) truncated = true;
-      missing.push({ item: item.text, reason: '' });
-      formatIssues.push('missing-string');
-    }
-  } else if (Array.isArray(raw.missing)) {
-    if (raw.missing.length > REPORT_LIMITS.missingItems) truncated = true;
-    for (const entry of raw.missing.slice(0, REPORT_LIMITS.missingItems)) {
-      if (typeof entry === 'string') {
-        const item = clip(entry, REPORT_LIMITS.missingChars);
-        if (item.cut) truncated = true;
-        missing.push({ item: item.text, reason: '' });
-        if (!formatIssues.includes('missing-string')) formatIssues.push('missing-string');
-      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const fields = entry as Record<string, unknown>;
-        if (typeof fields.item !== 'string') {
-          // Use the raw JSON prefix for unreadable names to retain missing items.
-          const shown = clip(JSON.stringify(entry), MISSING_INVALID_CHARS);
-          if (shown.cut) truncated = true;
-          missing.push({ item: shown.text, reason: '' });
-          if (!formatIssues.includes('missing-invalid')) formatIssues.push('missing-invalid');
-          continue;
-        }
-        const item = clip(fields.item, REPORT_LIMITS.missingChars);
-        const reason = clip(typeof fields.reason === 'string' ? fields.reason : '', REPORT_LIMITS.missingChars);
-        if (item.cut || reason.cut) truncated = true;
-        missing.push({ item: item.text, reason: reason.text });
-      }
-    }
-  }
-
-  const evidence: string[] = [];
-  if (Array.isArray(raw.evidence)) {
-    const strings = raw.evidence.filter((entry): entry is string => typeof entry === 'string');
-    if (strings.length > REPORT_LIMITS.evidenceItems) truncated = true;
-    for (const entry of strings.slice(0, REPORT_LIMITS.evidenceItems)) {
-      const clipped = clip(entry, REPORT_LIMITS.evidenceChars);
-      if (clipped.cut) truncated = true;
-      evidence.push(clipped.text);
-    }
-  }
-
-  const report: WorkerReport = { outcome: raw.outcome as ReportOutcome, summary: summary.text, missing, evidence };
-  if (formatIssues.length) report.formatIssues = formatIssues;
-  // Drop trailing evidence entries one by one, then trailing missing entries until serialized output fits.
-  if (JSON.stringify(report).length > REPORT_LIMITS.block) {
-    truncated = true;
-    report.truncated = true;
-    while (JSON.stringify(report).length > REPORT_LIMITS.block) {
-      if (report.evidence.length) report.evidence.pop();
-      else if (report.missing.length) report.missing.pop();
-      else break;
-    }
-  }
-  if (truncated) report.truncated = true;
-
-  const body = `${before}${tail}`.trim();
-  return { body, reportState: !body && !report.summary ? 'empty' : 'structured', report };
-}
-
-/** Map delegation state to engine outcome. Running is unfinished and maps to unknown. */
-export function runEndOf(status: DelegationStatus): RunEnd {
-  switch (status) {
-    case 'completed': return 'ok';
-    case 'failed': return 'failed';
-    case 'timeout': return 'timeout';
-    case 'stopped': return 'stopped';
-    case 'interrupted': return 'interrupted';
-    case 'unknown': return 'unknown';
-    case 'running': return 'unknown';
-  }
-}
-
-/** Evaluate engine outcome, app code (only for ok) and contract fulfillment. */
-export function judgeRun(end: RunEnd, parsed: { reportState: ReportState; report?: WorkerReport }): { outcome?: DelegationOutcome; contractMet: boolean } {
-  if (end !== 'ok') return { contractMet: false };
-  if (parsed.reportState === 'empty') return { outcome: 'empty', contractMet: false };
-  if (parsed.reportState === 'structured' && parsed.report) {
-    const reported = parsed.report.outcome;
-    const outcome: DelegationOutcome = reported === 'done' && parsed.report.missing.length > 0 ? 'partial' : reported;
-    return { outcome, contractMet: outcome === 'done' };
-  }
-  return { outcome: 'unstructured', contractMet: false };
 }
 
 /**

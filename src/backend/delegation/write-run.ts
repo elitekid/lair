@@ -1,6 +1,6 @@
 import {
-  appendDelegation, attachActivity, endPreparation, markLaunched, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
-  recordAttemptProcess, recordFailure, recordIgnoredFiles, recordLaunch, recordPreparedPlace, recordWriteBase, releasePlace,
+  appendDelegation, endPreparation, markLaunched, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
+  recordAttemptProcess, recordAttemptFailure, recordIgnoredFiles, recordLaunch, recordPreparedPlace, recordWriteBase, releasePlace,
   removeDelegationId, settleAttempt, stopPreparedPlace, undoDelegationStart,
 } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
@@ -21,16 +21,16 @@ import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { removeSettledAnswer, writeAnswer } from './answer-file';
-import { closeAttemptRun, emptyFailure, endRunOnly, firstToolTracker, lastAttemptRun, openRun, runForLaunch } from './runs';
+import { closeAttemptRun, endRunOnly, firstToolTracker, lastAttemptRun, openRun, runForLaunch } from './runs';
 import { followupFields, retryLineage, type FollowupPlan } from './followup';
 import { selectionFields } from './direct-request';
 import { effectiveCapabilities } from './capabilities';
-import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, settleWriteRecord, workerDirectory, type WriteScope } from '../delegation-write';
+import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, writeResultParts, workerDirectory, type WriteScope } from '../delegation-write';
 import { clipText } from '../delegation-paths';
 import { WorkerTimeoutError, type AccountRef, type CodingEngine, type WorkerPartial, type WorkerResult } from '../engine-contract';
 import type { DelegationActivityTracker } from '../delegation-activity';
-import { queueDelivery } from '../delivery-queue';
-import { holdRestored } from '../delegation-restore';
+import { emptyFailure } from './settlement';
+import type { DeliveryBatches } from './delivery-batch';
 import { RUNNING, message } from '../requests/common';
 import type { DelegationPolicy } from '../requests/delegation-policy';
 import { delegationFolder, within } from '../workspace';
@@ -150,7 +150,7 @@ export interface WriteRunDeps {
   markWorkerLimited: (engine: EngineId, accountId: string | undefined, error: unknown) => void;
   handoffTarget: (session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
     mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note?: string) => { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined;
-  settleDelivery: (session: Session, id: string) => void;
+  finish: DeliveryBatches['finish'];
   drain: (session: Session) => void;
   /** Identify scheduled requests via fromScheduleRun in schedule-credit-stop.ts to prevent automatic post-quota credit use. */
   fromSchedule: (sessionId: string, turnId: string) => boolean;
@@ -396,7 +396,7 @@ export class WriteRunner {
       // Record leftover copy locations after failed preparation. Set placeRemoved only on actual removal.
       const completedAt = endPreparation(found.attempt, status, leftover);
       closeOpenAttemptRun(found.item, attemptId, status, completedAt);
-      if (error) recordFailure(found.attempt, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
+      if (error) recordAttemptFailure(found.attempt, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
       this.deps.saveSessionQuietly(found.session, id);
       this.deps.changed();
     };
@@ -541,7 +541,10 @@ export class WriteRunner {
   /** On shutdown, persist received activities and clear tracking timers without changing status or recovery policy. */
   private keepWriteActivity(sessionId: string, id: string): void {
     const found = this.deps.writeItem(sessionId, id);
-    if (found) { attachActivity(found.item, this.deps.activity.take(id)); this.deps.saveSessionQuietly(found.session, id); }
+    if (found) {
+      const activity = this.deps.activity.take(id);
+      this.deps.finish(found.session, { kind: 'activity', id, data: { ...activity }, total: activity.summary.total });
+    }
     this.deps.activity.drop(id);
   }
 
@@ -663,16 +666,14 @@ export class WriteRunner {
     const item = session?.delegations?.find(entry => entry.id === id);
     if (this.deps.closing()) { this.keepWriteActivity(sessionId, id); return; }
     if (!session || !item?.write || item.status !== 'running' || item.write.attempts.some(attemptLive)) return;
-    settleWriteRecord(item, { recovered, language: this.deps.textLanguageOf(session), diffs, omitted, sessionId });
-    attachActivity(item, this.deps.activity.take(id));
+    const language = this.deps.textLanguageOf(session);
+    const parts = writeResultParts(item, diffs, language);
+    const activity = this.deps.activity.take(id);
     this.deps.dropRun(id);
-    // Hold shutdown recovery results for one delivery to the main conversation when the user resumes.
-    if (recovered && item.write.attempts.some(attempt => attempt.status === 'interrupted')) queueDelivery(session, [id], 'held', '앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.', wire('wireWork.held.exitWriteDelegation'));
-    else if (recovered) holdRestored([id], (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
-    else this.deps.settleDelivery(session, id); // delivery-batch.ts queues one entry after all delegations for this request finish.
-    this.deps.saveSessionQuietly(session, id);
+    const { deliver } = this.deps.finish(session, { kind: 'write', id, recovered, attempts: item.write.attempts,
+      total: activity.summary.total, data: { ...activity, ...parts, omitted } });
     this.deps.changed();
-    if (!recovered) this.deps.drain(session);
+    if (deliver) this.deps.drain(session);
     this.deps.delegationDone(sessionId, id);
   }
 }

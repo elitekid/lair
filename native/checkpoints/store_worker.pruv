@@ -1,0 +1,230 @@
+fn wd_fact(inout text: String, key: str, value: str) -> () ! alloc {
+  if len(text) > 0 {
+    wr_add(inout text," · ");
+  }
+  wr_add(inout text,key);
+  wr_add(inout text,"=");
+  wr_add(inout text,value);
+}
+
+fn wd_diagnostic(inout text: String, fields: Vec<WdField>, key: str) -> () ! alloc {
+  let value: String = wd_get(fields,key);
+  if len(value) > 0 {
+    wd_fact(inout text,key,wd_inner(value));
+  }
+}
+
+// Return quoted JSON so even isolated UTF-16 code units survive N-API.
+pub fn wd_empty_detail(details: Vec<WdDetail>, tool: str, usage: str, absent: bool) -> String ! alloc {
+  let mut detail: String = string_new();
+  for i in 0..len(details) {
+    if i > 2 {
+      break;
+    }
+    let d: ref WdDetail = vec_get::<WdDetail>(details,i);
+    let value: String = wd_get(d.fields,"value");
+    if len(value) > 0 {
+      let clipped: String = wd_slice(value,200,false);
+      wd_fact(inout detail,"value",wd_inner(clipped));
+      break;
+    }
+    let got14: String = wd_get(d.fields,"name");
+    if !string_eq(got14,"\"Error\"") {
+      wd_diagnostic(inout detail,d.fields,"name");
+    }
+    wd_diagnostic(inout detail,d.fields,"code");
+    wd_diagnostic(inout detail,d.fields,"exitCode");
+    wd_diagnostic(inout detail,d.fields,"signal");
+    let got15: String = wd_get(d.fields,"stderr");
+    let stderr: String = wd_trim(got15);
+    if len(stderr) > 2 {
+      let clipped: String = wd_slice(stderr,500,true);
+      let tmp30: String = sn_add(string_from("…"),wd_inner(clipped));
+      wd_fact(inout detail,"stderr",tmp30);
+    }
+    let got16: String = wd_get(d.fields,"message");
+    let message: String = wd_trim(got16);
+    if i > 0 && len(message) > 2 {
+      let clipped: String = wd_slice(message,300,false);
+      wd_fact(inout detail,"message",wd_inner(clipped));
+    }
+  }
+  if len(tool) > 0 {
+    let tmp31: String = wq_quote(tool);
+    let last: String = wd_slice(tmp31,300,false);
+    wd_fact(inout detail,"lastToolFailure",wd_inner(last));
+  }
+  if len(usage) > 0 {
+    let tmp32: String = wq_quote(usage);
+    let summary: String = wd_prefix(tmp32,200);
+    wd_fact(inout detail,"usage",wd_inner(summary));
+  }
+  if len(detail) > 0 {
+    return wd_wrap(detail);
+  }
+  if absent {
+    return wq_quote("error=undefined");
+  }
+  return wq_quote("no detail");
+}
+
+fn wd_empty_failure(input: WdInput, failures: Vec<String>, inout fields: Vec<WdField>) -> () ! alloc {
+  let mut tool: String = string_new();
+  if len(failures) > 0 {
+    tool = string_from(vec_get::<String>(failures,len(failures)-1));
+  }
+  let got17: String = wd_get(input.data,"usage");
+  let detail: String = wd_empty_detail(input.details,tool,got17,wd_true(input.data,"absent"));
+  let got18: String = wd_get(input.data,"emptyPrefix");
+  let prefix: ref str = wd_inner(got18);
+  let text: String = sn_add(string_from(prefix),wd_inner(detail));
+  let tmp33: String = wd_wrap(text);
+  wd_put(inout fields,"error",tmp33);
+  let wire: String = sn_add(sn_add(string_from("{\"key\":\"wireWork.deleg.emptyFailure\",\"args\":{\"detail\":"),detail),"}}");
+  wd_put(inout fields,"errorI18n",wire);
+}
+
+// rulesLoaded and usage use plain JS slice, retaining a split high surrogate.
+fn wd_prefix(value: str, limit: i64) -> String ! alloc {
+  let body: ref str = wd_inner(value);
+  let b: ref [u8] = str_bytes(body);
+  let span: ShText = sh_text(b,limit);
+  if span.units <= limit {
+    return string_from(value);
+  }
+  let mut prefix: String = sv_put_at(string_from("\""),body,0,span.at);
+  let i: i64 = span.at;
+  if i+4 <= len(b) && b[i] >= 240 && sh_text(subview(b,0,i),0).units < limit {
+    let cp: i64 = (b[i]%8)*262144+(b[i+1]%64)*4096+(b[i+2]%64)*64+b[i+3]%64;
+    if cp >= 65536 && cp <= 1114111 {
+      let high: i64 = 55296+(cp-65536)/1024;
+      wr_add(inout prefix,"\\ud");
+      prefix = sn_addc(move prefix,cw_hex(high/256%16));
+      prefix = sn_addc(move prefix,cw_hex(high/16%16));
+      prefix = sn_addc(move prefix,cw_hex(high%16));
+    }
+  }
+  return sn_add(move prefix,"\"");
+}
+
+fn wd_run_facts(data: Vec<WdField>, inout run: Vec<WdField>, inout times: Vec<WdField>) -> () ! alloc {
+  wd_copy(inout run,data,"usage");
+  wd_copy(inout run,data,"subUsage");
+  wd_copy(inout run,data,"usageScope");
+  wd_copy(inout run,data,"costUsd");
+  wd_copy(inout run,data,"boundary");
+  let rules: String = wd_get(data,"rulesLoaded");
+  if len(rules) > 0 {
+    let paths: Vec<String> = wq_elements(rules);
+    let mut list: String = string_from("[");
+    for i in 0..len(paths) {
+      if i >= 100 {
+        break;
+      }
+      if i > 0 {
+        wr_add(inout list,",");
+      }
+      let tmp34: String = wd_prefix(vec_get::<String>(paths,i),4096);
+      wr_add(inout list,tmp34);
+    }
+    let tmp35: String = sn_add(move list,"]");
+    wd_put(inout run,"rulesLoaded",tmp35);
+  }
+  wd_copy(inout run,data,"modelCalls");
+  wd_copy(inout times,data,"firstToolAt");
+}
+
+fn wd_close_run(input: WdInput, row: WdRow, data: Vec<WdField>, encoded_at: str, status: i64, inout out: WdChanges) -> i64 ! alloc {
+  let reply: String = wd_get(data,"reply");
+  if len(row.runs) == 0 {
+    wd_put(inout out.fields,"outcome","");
+    if len(reply) > 0 {
+      wd_result(inout out.fields,reply);
+    }
+    return status;
+  }
+  let last: ref WdRun = vec_get::<WdRun>(row.runs,len(row.runs)-1);
+  wd_run_facts(data,inout out.run,inout out.times);
+  let fallback: String = wd_get(data,"partialReply");
+  let text: ref str = if len(reply) == 0 { fallback } else { reply };
+  let parsed: WdReport = wd_parse_report(text,last.id,input);
+  let judged: WdJudgment = wd_judge(status == WD_COMPLETED,parsed.empty,parsed.reported,parsed.missing);
+  let status_name: str = wd_status(status);
+  let end: String = wd_run_end(status_name);
+  let tmp36: String = wq_quote(end);
+  wd_put(inout out.run,"end",tmp36);
+  if parsed.empty {
+    wd_put(inout out.run,"reportState","\"empty\"");
+  }
+  else if parsed.reported == 0 {
+    wd_put(inout out.run,"reportState","\"unstructured\"");
+  }
+  else { wd_put(inout out.run,"reportState","\"structured\""); }
+  if len(parsed.report) > 0 {
+    wd_put(inout out.run,"report",parsed.report);
+  }
+  if judged.contract_met {
+    wd_put(inout out.run,"contractMet","true");
+  }
+  else { wd_put(inout out.run,"contractMet","false"); }
+  wd_put(inout out.times,"endedAt",encoded_at);
+  let outcome_name: str = wd_outcome(judged.outcome);
+  wd_put(inout out.fields,"outcome",outcome_name);
+  if len(reply) == 0 {
+    return status;
+  }
+  if judged.outcome == WD_EMPTY {
+    wd_put(inout out.fields,"status","\"failed\"");
+    wd_put(inout out.fields,"result","");
+    let got19: String = wd_get(data,"empty");
+    wd_put(inout out.fields,"error",got19);
+    let got20: String = wd_get(data,"emptyWire");
+    wd_put(inout out.fields,"errorI18n",got20);
+    return WD_FAILED;
+  }
+  wd_result(inout out.fields,parsed.body);
+  return status;
+}
+
+fn wd_worker(input: WdInput, row: WdRow, inout out: WdChanges) -> i64 ! alloc {
+  let success: bool = wd_true(input.data,"completed");
+  let initial: i64 = wd_worker_status(success,input.closing,wd_true(input.data,"treeReaped"),wd_true(input.data,"timeout"),wd_true(input.data,"abort"));
+  wd_close(input,initial,false,true,false,inout out);
+  out.deliver = wd_deliver(initial,true);
+  let at: String = wq_quote(input.at);
+  let status: i64 = wd_close_run(input,row,input.data,at,initial,inout out);
+  let failed: bool = !success && (status == WD_FAILED || status == WD_TIMEOUT);
+  let got22: String = wd_get(input.data,"error");
+  let got21: String = wd_get(input.data,"errorI18n");
+  if failed {
+    wd_failure(inout out.fields,got22,got21);
+  }
+  let partial: String = wd_get(input.data,"partialReply");
+  if !success && len(partial) > 0 && !wq_blank(partial) {
+    let tmp10: String = wd_slice(partial,input.limit,false);
+    wd_put(inout out.fields,"partialResult",tmp10);
+  }
+  let got23: String = wd_get(input.data,"toolFailures");
+  let failures: Vec<String> = wq_elements(got23);
+  if len(failures) > 0 {
+    let tmp11: String = wd_list(failures,20,false);
+    wd_put(inout out.fields,"toolFailures",tmp11);
+  }
+  wd_copy(inout out.fields,input.data,"usage");
+  let got24: String = wd_get(input.data,"engineModels");
+  if len(got24) > 2 {
+    wd_copy(inout out.fields,input.data,"engineModels");
+  }
+  wd_copy(inout out.fields,input.data,"costUsd");
+  let key: str = if success { "leftover" } else { "errorLeftover" };
+  let leftover: String = wd_get(input.data,key);
+  if wd_has(leftover) {
+    let tmp12: String = wd_slice(leftover,500,false);
+    wd_put(inout out.fields,"leftover",tmp12);
+  }
+  let got25: String = wd_get(out.fields,"error");
+  if failed && wq_blank(got25) {
+    wd_empty_failure(input,failures,inout out.fields);
+  }
+  return status;
+}

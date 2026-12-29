@@ -1,10 +1,8 @@
 // Handle delegation approval cancellation, delegation stops, send preparation cancellation, approval expiry and pre-send withdrawal plans without a service object.
-import { markRestartNotice } from './delegation-state';
 import type { Attachment, Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
-import { endRunOnly } from './delegation/runs';
-import { markWorkerUnknown, restoreCommandEnd } from './delegation-restore';
+import { orphanResult } from './delegation-restore';
 import type { ApprovalDecision } from './engine-contract';
 import { copySession } from './turn-detail';
 
@@ -34,12 +32,7 @@ export function cancelSessionDelegationApprovals(approvals: Map<string, Delegati
 export function recoverOrphanRunning(session: Session | undefined, delegationId: string, now: string): Delegation | undefined {
   const item = session?.delegations?.find(entry => entry.id === delegationId);
   if (!item || item.status !== 'running' || item.mode === 'write') return undefined;
-  if (item.mode === 'command') restoreCommandEnd(item, now); else markWorkerUnknown(item, now);
-  // Reread state narrowed to running above because both recovery paths can change it.
-  const status = item.status as Delegation['status'];
-  const lastRun = item.runs?.[item.runs.length - 1];
-  if (lastRun && !lastRun.end && (status === 'unknown' || status === 'interrupted')) endRunOnly(lastRun, status, now);
-  if (status === 'unknown' || status === 'interrupted') markRestartNotice(item);
+  orphanResult(session!, item, now);
   return item;
 }
 
