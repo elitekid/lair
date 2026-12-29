@@ -20,6 +20,11 @@
         "kind": "fixed",
         "ko": "AI가 다른 컴퓨터 대화를 줄인 번호로 부르면 까닭 없이 거절하지 않고 전체 번호가 필요하다고 알려 줍니다.",
         "en": "When the AI uses a shortened ID for a chat on another computer, the refusal now says the full ID is needed."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 테마를 보낸 뒤 결과 확인이 끊기면 실패가 아니라 ‘확인 안 됨’으로 남깁니다.",
+        "en": "A theme the AI sent is recorded as unconfirmed, not failed, when checking the result is cut off."
       }
     ]
   },
