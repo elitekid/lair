@@ -139,13 +139,7 @@ function targetElement(pane: Pane, target: AttentionTarget): HTMLElement | null 
   if (target.kind === 'held' && target.queueItemId) return find(`[data-role="message-queue"] .queue-item[data-qid="${CSS.escape(target.queueItemId)}"]`);
   // Jump to the delegation card for pending delegated command approval.
   if (target.delegationId) {
-    const cardSelector = `[data-msg-id="${CSS.escape(`delegation:${target.delegationId}`)}"]`;
-    let card = find(cardSelector);
-    // Successful delegations are grouped. If collapsed, click the group button to expand and search again without importing delegation.ts.
-    if (!card) {
-      const bundle = find(`.ld-bundle[data-delegation-ids~="${CSS.escape(target.delegationId)}"]`);
-      if (bundle?.getAttribute('aria-expanded') === 'false') { bundle.click(); card = find(cardSelector); }
-    }
+    const card = find(`[data-msg-id="${CSS.escape(`delegation:${target.delegationId}`)}"]`);
     if (card) return card;
   }
   if (target.approvalId) {

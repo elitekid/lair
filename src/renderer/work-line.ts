@@ -15,8 +15,8 @@ function summaryEl(elapsed: string, files: number, refs: number, partial: boolea
   return text;
 }
 
-/** Completion indicator (check or exclamation) shared by compact work rows and other footer rows. Only aria-label and hover text, no visible text. */
-export function outcomeMark(outcome: 'ok' | 'error'): HTMLElement {
+/** Completion indicator (check or exclamation) for work rows. Only aria-label and hover text, no visible text. */
+function outcomeMark(outcome: 'ok' | 'error'): HTMLElement {
   const label = convoText(outcome === 'ok' ? 'convo.work.endedOk' : 'convo.work.endedError');
   const mark = node('span', `work-line-outcome is-${outcome}`);
   mark.innerHTML = icon(outcome === 'ok' ? 'check' : 'exclamation-mark', 12);

@@ -186,10 +186,9 @@ export function wireTurnPark(pane: ParkPane, messages: HTMLElement, scroller: HT
     state.movedAt = performance.now();
     if (state.parked.size) schedule(pane, state); else later(pane, state);
   };
-  // Mark the direct child containing the event. Activity logs keep their own expansion and scroll position in activity.ts.
+  // Mark the direct child containing the event.
   const onTouch = (event: Event) => {
     if (!(event.target instanceof Element) || event.target === messages) return;
-    if (event.type === 'scroll' && event.target.classList.contains('tool-log')) return;
     let item: Element | null = event.target;
     while (item && item.parentElement !== messages) item = item.parentElement;
     if (item) state.touched.add(item);

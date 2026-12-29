@@ -11,7 +11,6 @@ import type { QuickSetupId } from '../shared/settings-catalog';
 import type { FavoriteScope } from '../shared/requests/file-favorites';
 import type { WireText, WireTexts } from '../shared/i18n/wire';
 import type { AnswerLanguageSetting } from '../shared/engine-text';
-import type { AnswerDetail } from '../shared/requests/answer-detail';
 import type { AutoBackupSettings } from '../shared/requests/auto-backup';
 import type { ArchiveSettings } from '../shared/requests/archive';
 import type { EmptyPaneOpen, MentionKind } from '../shared/requests/view-options';
@@ -91,10 +90,10 @@ export interface AppSettings {
   recovery?: { autoResume?: false; onLimit?: 'wait' | 'fallback'; overloadFallback?: true; order?: RecoveryStep[]; startFallback?: true; chatAccountSwitch?: true };
   /** Reply language defaults to the UI language. Store only overrides. */
   answerLanguage?: AnswerLanguageSetting;
-  /** Detail level around replies. Defaults to standard. Store only simple or full. */
-  answerDetail?: AnswerDetail;
   /** Document change indicators default to enabled. Store only false. */
   changeMarks?: false;
+  /** Token usage under finished answers is shown by default. Store only false. */
+  tokenUsage?: false;
   /** Behavior when no empty slot is available for opening. Defaults to grow. Store only sidebar or new-set. */
   emptyPaneOpen?: EmptyPaneOpen;
   /** Reserved categories retained from older @ visibility settings. */

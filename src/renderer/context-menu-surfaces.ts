@@ -556,13 +556,13 @@ export function wireChatContextMenus(): void {
     },
   });
 
-  // Trigger existing expand and collapse buttons for completed delegation groups and question cards.
+  // Trigger existing expand and collapse buttons for completed question cards.
   registerContextMenu({
-    selector: '.lair-delegations .ld-bundle, .lair-question.is-done-fold',
+    selector: '.lair-question.is-done-fold',
     longPress: true,
     build: (el, ctx) => {
-      const button = el.matches('.ld-bundle') ? el as HTMLButtonElement : el.querySelector<HTMLButtonElement>(':scope > .lair-approval-head > .lair-question-toggle');
-      const label = button?.matches('.ld-bundle') ? button.querySelector('.ld-bundle-toggle')?.textContent ?? '' : button?.textContent ?? '';
+      const button = el.querySelector<HTMLButtonElement>(':scope > .lair-approval-head > .lair-question-toggle');
+      const label = button?.textContent ?? '';
       const open = button?.getAttribute('aria-expanded') === 'true';
       return nonEmpty([selectionGroup(ctx), button ? [{ label, icon: open ? 'arrow-up' : 'arrow-down', run: () => button.click() }] : []]);
     },

@@ -7,7 +7,6 @@ import { renderRolePolicy } from '../role-policy-view.js';
 import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, COMMAND_CONSENT_VERSION, ENGINE_LABELS, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
 import { compactChoices, exactTokens, freeCompactSupported, globalAutoCompact, readCompactInput, renderCompactRanges } from '../auto-compact-settings.js';
 import type { AnswerLanguageSetting } from '../../shared/engine-text.js';
-import type { AnswerDetail } from '../../shared/requests/answer-detail.js';
 import { type EmptyPaneOpen } from '../../shared/requests/view-options.js';
 import { renderSpeechSettings } from '../dictation.js';
 import { renderReadSettings } from '../read-aloud.js';
@@ -71,7 +70,7 @@ const recheckBusy = createBusy(() => document.getElementById('engine-recheck'), 
   delay: SLOW_CHECK_DELAY,
 });
 
-type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'appActions' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
+type RowBusy = 'subSessionRunning' | 'answerLanguage' | 'tokenUsage' | 'changeMarks' | 'emptyPaneOpen' | 'appActions' | 'approvalConsent' | 'notifyHost' | 'requestBudget' | 'releaseNotesAfter';
 // Track pending saves for settings rows without global busy names to avoid reverting new choices during saves.
 const rowSaving = new Set<RowBusy>();
 
@@ -344,12 +343,11 @@ export function renderSettings() {
     if (!rowSaving.has('answerLanguage')) answerLanguage.value = answerState?.setting ?? 'screen';
     answerLanguage.disabled = !answerState || app.backendUnavailable || rowSaving.has('answerLanguage');
     lockWhy(answerLanguage);
-    // Reply detail level is a backend app setting shared by desktop, web and connected computers. Default to standard.
-    const answerDetail = el<HTMLSelectElement>('answer-detail');
-    if (!rowSaving.has('answerDetail')) answerDetail.value = snapshot?.answerDetail ?? 'simple';
-    answerDetail.disabled = !snapshot || app.backendUnavailable || rowSaving.has('answerDetail');
-    lockWhy(answerDetail);
     // Read display preferences only from snapshot.viewOptions and preserve new choices during saving.
+    const tokenUsage = el<HTMLInputElement>('token-usage');
+    if (!rowSaving.has('tokenUsage')) tokenUsage.checked = snapshot?.viewOptions?.tokenUsage !== false;
+    tokenUsage.disabled = !snapshot || app.backendUnavailable || rowSaving.has('tokenUsage');
+    lockWhy(tokenUsage);
     const changeMarks = el<HTMLInputElement>('change-marks');
     if (!rowSaving.has('changeMarks')) changeMarks.checked = snapshot?.viewOptions?.changeMarks !== false;
     changeMarks.disabled = !snapshot || app.backendUnavailable || rowSaving.has('changeMarks');
@@ -718,14 +716,14 @@ async function saveAnswerLanguage(value: AnswerLanguageSetting): Promise<void> {
   });
 }
 
-async function saveAnswerDetail(value: AnswerDetail): Promise<void> {
+async function saveTokenUsage(enabled: boolean): Promise<void> {
   await saveSetting({
-    row: 'row-answer-detail',
-    busy: { row: 'answerDetail' },
+    row: 'row-token-usage',
+    busy: { row: 'tokenUsage' },
     blocked: () => app.backendUnavailable || !inputOpen(),
-    same: () => (app.snapshot?.answerDetail ?? 'standard') === value,
-    task: () => window.lair.request({ kind: 'set-answer-detail', value }),
-    retry: () => saveAnswerDetail(value),
+    same: () => (app.snapshot ? app.snapshot.viewOptions?.tokenUsage !== false : null) === enabled,
+    task: () => window.lair.request({ kind: 'set-view-options', tokenUsage: enabled }),
+    retry: () => saveTokenUsage(enabled),
   });
 }
 
@@ -1162,7 +1160,7 @@ export function wireSettingsWorkspace() {
     void saveUiLanguage(select.value);
   });
   el<HTMLSelectElement>('answer-language').addEventListener('change', () => { void saveAnswerLanguage(el<HTMLSelectElement>('answer-language').value as AnswerLanguageSetting); });
-  el<HTMLSelectElement>('answer-detail').addEventListener('change', () => { void saveAnswerDetail(el<HTMLSelectElement>('answer-detail').value as AnswerDetail); });
+  el<HTMLInputElement>('token-usage').addEventListener('change', () => { void saveTokenUsage(el<HTMLInputElement>('token-usage').checked); });
   el<HTMLInputElement>('change-marks').addEventListener('change', () => { void saveChangeMarks(el<HTMLInputElement>('change-marks').checked); });
   el<HTMLSelectElement>('empty-pane-open').addEventListener('change', () => { void saveEmptyPaneOpen(el<HTMLSelectElement>('empty-pane-open').value as EmptyPaneOpen); });
   el<HTMLInputElement>('workspace-path').addEventListener('input', () => { workspaceEdited = true; scheduleRender(); });

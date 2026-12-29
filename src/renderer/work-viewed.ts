@@ -1,6 +1,6 @@
 // Compact view adds a viewed image count and small thumbnails below the work row.
 // Reuse viewedImageSlot from activity.ts for preview loading, thumbnails and enlargement.
-// Create slots with open=false. Populate previously fetched images immediately and load others near the viewport via viewed-image-seen animation.
+// Slots show previously fetched images immediately and load others near the viewport via viewed-image-seen animation.
 import type { Session, Turn } from '../shared/contracts.js';
 import { t as convoText } from '../shared/i18n/convo.js';
 import { node } from './util.js';
@@ -13,7 +13,7 @@ export interface ViewedImageGroup { rows: readonly ViewedImage[]; missed: Set<st
 
 /** Have chat.ts supply components as in work-line.ts to avoid circular imports from calling activity.ts directly. */
 export interface ViewedDeps {
-  viewedImageSlot: (image: ViewedImage, open: boolean, group: ViewedImageGroup) => HTMLElement | null;
+  viewedImageSlot: (image: ViewedImage, group: ViewedImageGroup) => HTMLElement | null;
 }
 
 /** AI-viewed images row with one latest entry per path, or null if none. */
@@ -35,7 +35,7 @@ export function viewedImagesRow(session: Pick<Session, 'id'>, turn: Turn, runnin
   const thumbs = node('span', 'work-thumbs');
   const group: ViewedImageGroup = { rows, missed: new Set() };
   for (const item of all ? rows : rows.slice(-THUMBS_MAX)) {
-    const slot = deps.viewedImageSlot(item, false, group);
+    const slot = deps.viewedImageSlot(item, group);
     if (!slot) continue;
     slot.classList.add('work-thumb');
     thumbs.append(slot);

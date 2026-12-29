@@ -23,9 +23,7 @@ import { chooseDictationMicrophone, dictationMicrophoneSnapshot } from './dictat
 import { readAloudSnapshot, readingState, readTurn, saveReadAloudSettings } from './read-aloud.js';
 import { enterWorkspace } from './projects.js';
 import { refreshVisibleTrees } from './files-panel.js';
-import { answerDetail } from './answer-detail.js';
 import { progressViews } from './work-delegation-line.js';
-import { logOpen, setLogOpen } from './activity.js';
 import { dockPaneTitle } from './pane-dock-interactions.js';
 import { paneGestureActive } from './pane-drag.js';
 import { closeInSetOf } from './pane-place.js';
@@ -364,9 +362,7 @@ const answerWorkToggle: Handler = async (args, pane) => {
     if (open) view.select('log'); else view.close();
     return done({ turnId: turn.id, open: Boolean(view.state().selected) });
   }
-  if (answerDetail() === 'simple') return noTarget();
-  setLogOpen(session.id, turn.id, open);
-  return done({ turnId: turn.id, open: logOpen(session.id, turn.id) });
+  return noTarget();
 };
 
 const restoreSizes: Handler = async (args, _pane, context) => {

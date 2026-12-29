@@ -291,7 +291,7 @@ export const FEATURES = [
   'list-marks',
   // Use remote.status for the gateway status bar only when advertised.
   'remote-status',
-  // Require this feature for settings.get fields answerDetail, subSessionRunning, outputFolderEnabled, recovery, engineEnabled and appActionsEnabled, plus settings.set* and engine.setEnabled.
+  // Require this feature for settings.get fields tokenUsage, subSessionRunning, outputFolderEnabled, recovery, engineEnabled and appActionsEnabled, plus settings.set* and engine.setEnabled.
   'common-settings',
   // Require this feature for engines.status account provider and hasKey, secret.store, account.createProvider, account.provider.update, account.provider.models and account.resetCredit.
   'accounts-more',
@@ -3079,8 +3079,6 @@ export const ConversationTag = v.object({ id: Id, color: v.string(), name: v.opt
 export const TAG_PRESET_COLORS = ['red', 'orange', 'amber', 'yellow', 'lime', 'green', 'emerald', 'teal', 'sky', 'blue', 'indigo', 'violet', 'purple', 'pink', 'brown', 'gray'] as const;
 /** Maximum tag name length. phone.ts checks parity with PC CONVERSATION_TAG_NAME_MAX at compile time. */
 export const TAG_NAME_MAX = 24;
-/** Reply detail levels. phone.ts checks parity with ANSWER_DETAILS in src/shared/requests/answer-detail.ts at compile time. */
-export const ANSWER_DETAILS_PHONE = ['simple', 'standard', 'full'] as const;
 /** One disconnection recovery step matching PC RecoveryStep. */
 const RecoveryStepShape = v.object({ engine: openEnum(ENGINE_IDS), model: v.string(), account: v.optional(v.string()) });
 const RECOVERY_ON_LIMIT = ['stop', 'wait', 'fallback'] as const;
@@ -4282,8 +4280,8 @@ export const Settings = v.object({
   }),
   storage: v.object({ error: v.string(), errorI18n: v.optional(WireTextShape), pendingResults: v.number() }),
   // Optional common-settings fields for older PC compatibility. Preserve PC values and ranges.
-  /** Reply detail level, defaulting to standard. */
-  answerDetail: v.optional(v.picklist(ANSWER_DETAILS_PHONE)),
+  /** Whether token usage shows under finished answers. */
+  tokenUsage: v.optional(v.boolean()),
   /** AI app features enabled by this PC. Use PC defaults if unset. */
   appActionsEnabled: v.optional(v.boolean()),
   /** Concurrent child sessions per parent and PC-supported range. unlimited means no limit, and value and max then only fill older readers. */
@@ -6160,8 +6158,15 @@ export const ACTIONS = {
     feature: 'remote-status',
   }),
   // common-settings changes use strict phone schemas. PC request validation enforces values and rejections such as last-engine when disabling the last engine.
+  // Deprecated: accepted from older phones and changes nothing.
   'settings.setAnswerDetail': action({
-    args: v.object({ value: v.picklist(ANSWER_DETAILS_PHONE) }),
+    args: v.object({ value: v.string() }),
+    result: NoResult,
+    permission: 'change',
+    feature: 'common-settings',
+  }),
+  'settings.setTokenUsage': action({
+    args: v.object({ enabled: v.boolean() }),
     result: NoResult,
     permission: 'change',
     feature: 'common-settings',

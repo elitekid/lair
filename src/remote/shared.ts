@@ -128,8 +128,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 69. Page dialogs of browser tabs carry a number (PreviewTab.dialog.seq) and remote:browser dialog answers repeat it. Kept the minimum since hosts refuse only dialog answers from older views, which cannot tell which dialog they showed.
  * 70. Work scans report conversations left to move and history lists moved chats. Removed set-view-options.mentionHidden. Move history counts may include importedProjects. Kept the minimum since views fill missing move counts and older hosts only omit the moved list and the project split.
  * 71. Removed the screen delegation role from delegation policies. Kept the minimum: across 70 and 71 a resolved policy shows as unreadable on phones, and older clients that still send the role get their preset save refused.
+ * 72. Removed snapshot answerDetail; set-answer-detail is accepted and ignored. Added viewOptions.tokenUsage and phone settings.setTokenUsage. Kept the minimum since older hosts reject only the new setting and older views show defaults.
  */
-export const REMOTE_VERSION = 71;
+export const REMOTE_VERSION = 72;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.
@@ -1157,8 +1158,8 @@ export interface RemoteMeta {
     /** Preserve legacy phone auto-compaction percentages (50 or 70). Backend remote-meta-settings converts desktop autoCompactTokens. */
     & { autoCompact: 50 | 70 | null }
     /** Shared settings (common-settings) are optional because older PCs omit them. */
-    & Partial<Pick<Snapshot, 'answerDetail' | 'recovery' | 'mcp'>>
-    & { subSessionRunning?: { value: number; min: number; max: number; unlimited?: boolean }; outputFolderEnabled?: boolean; engineEnabled?: { engine: EngineId; enabled: boolean }[];
+    & Partial<Pick<Snapshot, 'recovery' | 'mcp'>>
+    & { tokenUsage?: boolean; subSessionRunning?: { value: number; min: number; max: number; unlimited?: boolean }; outputFolderEnabled?: boolean; engineEnabled?: { engine: EngineId; enabled: boolean }[];
       /** Default budget size (budget-parts) and quick setup questionnaire (settings-quick-setup). Only carry results computed by the PC. */
       budgetDefaultSize?: BudgetSize; quickSetup?: { items: QuickSetupItem[] };
       /** Default budget unit for request-budget-settings uses budgetUnitOf like snapshot budgetUnit. */

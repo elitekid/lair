@@ -93,7 +93,7 @@ const pageTarget = (page: SettingsPage): Target => HOST_PAGES.has(page) ? 'host'
  * When mode is specified show only in that window type.
  */
 /** k selects settings.search.<k>.words containing Korean and English terms and the corresponding .title. Use inline title for product names alone. */
-type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' | 'sidebarMode' | 'suggest' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'replySummaryModel' | 'codex' | 'claude' | 'grok' | 'userMcp' | 'codexUserMcp' | 'mcpList' | 'skills' | 'moreEngines'
+type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' | 'sidebarMode' | 'suggest' | 'answerLanguage' | 'tokenUsage' | 'changeMarks' | 'emptyPaneOpen' | 'replySummaryModel' | 'codex' | 'claude' | 'grok' | 'userMcp' | 'codexUserMcp' | 'mcpList' | 'skills' | 'moreEngines'
   | 'accountsCodex' | 'accountsClaude' | 'accountsGrok' | 'accountsAgy'
   | 'autoCompact' | 'subSessionRunning' | 'requestBudget' | 'recoveryResume' | 'recoveryLimit' | 'recoveryOverload' | 'recoveryOrder' | 'delegation' | 'delegationScripts' | 'workspace' | 'outputFolder' | 'commonRules' | 'appInstructions'
   | 'terminalShell' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readRate'
@@ -171,7 +171,7 @@ const INDEX: IndexItem[] = [
   { page: 'keyboard', row: 'row-capture-shortcut', mode: 'local', k: 'captureShortcut' },
   { page: 'keyboard', row: 'row-capture-record-shortcut', mode: 'local', k: 'captureRecordShortcut' },
   { page: 'conversation', row: 'row-answer-language', k: 'answerLanguage' },
-  { page: 'conversation', row: 'row-answer-detail', k: 'answerDetail' },
+  { page: 'conversation', row: 'row-token-usage', k: 'tokenUsage' },
   { page: 'conversation', row: 'row-change-marks', k: 'changeMarks' },
   { page: 'conversation', row: 'row-empty-pane-open', k: 'emptyPaneOpen' },
   { page: 'conversation', row: 'row-reply-summary-model', k: 'replySummaryModel' },

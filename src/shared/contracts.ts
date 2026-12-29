@@ -90,7 +90,7 @@ export type { SessionWebPolicy } from './requests/session-context';
 import type { TrashRequest, TrashView } from './requests/trash';
 import type { AutoBackupRequest, AutoBackupView } from './requests/auto-backup';
 import type { ArchiveRequest, ArchiveView, ArchivedState } from './requests/archive';
-import type { AnswerDetailFields, AnswerDetailRequest } from './requests/answer-detail';
+import type { AnswerDetailRequest } from './requests/answer-detail';
 import type { AppSettingRequest } from './requests/view-options';
 import type { WorktreeReadRequest } from './requests/worktrees';
 import type { NewChatDefaultReadRequest, NewChatDefaultSnapshot, ScheduleDefaultFields, SetNewChatDefaultRequest } from './new-chat-default';
@@ -1536,7 +1536,7 @@ export const TURN_WINDOW = 30;
 
 
 
-export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AnswerDetailFields, AppSettingSnapshot, ScheduleDefaultFields, ProjectGroupFields, AutoCompactFields, ChangeStampFields {
+export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AppSettingSnapshot, ScheduleDefaultFields, ProjectGroupFields, AutoCompactFields, ChangeStampFields {
   /** App-wide chat tags in menu order. Tags without name use the default color label (i18n sidebar.convColor.<id>). */
   tags: ConversationTag[];
   draft: Draft | null;

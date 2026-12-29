@@ -1,5 +1,4 @@
 import type { EngineId } from './core-types';
-import { ANSWER_DETAILS } from './requests/answer-detail';
 import { EMPTY_PANE_OPENS } from './requests/view-options';
 
 /**
@@ -17,8 +16,8 @@ import { EMPTY_PANE_OPENS } from './requests/view-options';
 export const SETTING_IDS = [
   // App-wide settings applied directly.
   'answer-language',
-  'answer-detail',
   'change-marks',
+  'token-usage',
   'empty-pane-open',
   'new-chat-model',
   'approval',
@@ -93,8 +92,8 @@ const def = (id: SettingId, scope: SettingScope, apply: 'request' | 'open', type
 
 export const SETTINGS: Readonly<Record<SettingId, SettingDef>> = {
   'answer-language': def('answer-language', 'global', 'request', 'enum', 'conversation', 'row-answer-language', { values: ANSWER_LANGUAGE_VALUES }),
-  'answer-detail': def('answer-detail', 'global', 'request', 'enum', 'conversation', 'row-answer-detail', { values: ANSWER_DETAILS }),
   'change-marks': def('change-marks', 'global', 'request', 'bool', 'conversation', 'row-change-marks'),
+  'token-usage': def('token-usage', 'global', 'request', 'bool', 'conversation', 'row-token-usage'),
   'empty-pane-open': def('empty-pane-open', 'global', 'request', 'enum', 'conversation', 'row-empty-pane-open', { values: EMPTY_PANE_OPENS }),
   'new-chat-model': def('new-chat-model', 'global', 'request', 'enum', 'conversation', 'row-new-chat-model', { dynamic: 'new-chat-model' }),
   'approval': def('approval', 'global', 'request', 'enum', 'conversation', 'row-new-chat-approval', { values: APPROVAL_VALUES }),
