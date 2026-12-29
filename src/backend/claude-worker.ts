@@ -168,7 +168,7 @@ export function workerPrompt(input: WorkerInput): string {
     const W = engineText(MORE_ENGINE_TEXT.claudeWriteWorker, input.instructionLanguage);
     return W.prompt(W.how, input.answerLanguageLine ? `${input.answerLanguageLine}\n\n` : '', input.task);
   }
-  const how = input.mode === 'research' ? T.researchHow : T.generateHow;
+  const how = input.mode !== 'research' ? T.generateHow : input.capabilities.search === false ? T.researchReadHow : T.researchHow;
   return T.prompt(how, input.task, input.answerLanguageLine ? `${input.answerLanguageLine}\n\n` : '');
 }
 

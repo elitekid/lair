@@ -25,6 +25,7 @@ export const DELEGATION_TEXT = {
       shellLine: (shell: string): string => shell === 'read-only' ? '셸은 읽기 전용이고 인터넷에 접속하지 못한다. 파일을 바꾸는 명령은 막힌다.' : '',
       finishShell: (limit?: number): string => `한 명령으로 많은 파일을 출력하지 않는다. rg 로 필요한 줄을 찾거나 몇 개씩 나눠 읽는다.${limit ? ` 명령 출력은 약 ${groupDigits(limit)}자를 넘으면 잘린다.` : ''} 출력이 잘렸으면 잘린 파일만 다시 나눠 읽는다.`,
       finishNoShell: '셸 명령은 쓸 수 없다. 검색 도구로 줄을 찾고 파일 읽기 도구로 필요한 범위만 읽는다.',
+      finishNoSearch: '셸 명령, 파일 찾기·내용 검색·폴더 목록 도구가 없다. 지시에 적힌 경로를 파일 읽기 도구로 읽고, 경로를 몰라 확인하지 못한 것은 missing 에 적는다.',
       finishParallel: '여러 파일은 한 번에 여러 도구를 함께 불러 읽는다.',
       finishPartial: '시간이나 도구 한계로 끝내 못 채우면 그때만 partial 로 보고하고, 못 채운 완료 조건을 missing 에 이유와 함께 적는다. 추정으로 메우지 않는다.',
       finishScope: '범위 밖이라 확인하지 않은 것은 summary 에 적고 missing 에 넣지 않는다.',
@@ -48,6 +49,7 @@ export const DELEGATION_TEXT = {
       shellLine: (shell: string): string => shell === 'read-only' ? 'The shell is read-only and cannot reach the internet. Commands that change files are blocked.' : '',
       finishShell: (limit?: number): string => `Do not print many files with one command. Find the lines you need with rg, or read a few files at a time.${limit ? ` Command output is truncated beyond about ${groupDigits(limit)} characters.` : ''} If output was truncated, re-read only the truncated files in smaller parts.`,
       finishNoShell: 'You cannot run shell commands. Find lines with the search tool and read only the range you need with the file-reading tool.',
+      finishNoSearch: 'You have no shell commands and no tool that finds files, searches contents or lists folders. Read the paths given in the job with the file-reading tool, and put anything you could not check for lack of a path in missing.',
       finishParallel: 'Read several files by calling several tools together at once.',
       finishPartial: 'Only if you truly cannot meet a condition because of time or tool limits, report partial and list each unmet done condition in missing with the reason. Do not fill gaps with guesses.',
       finishScope: 'Things you did not check because they are out of scope go in summary, not in missing.',
@@ -156,7 +158,8 @@ export const DELEGATION_TEXT = {
   ability: {
     ko: {
       line: (label: string, modes: string, have: string, lack: string): string => `${label}(${modes}): 있음 — ${have}. 없음 — ${lack}.`,
-      filesScope: '파일 읽기·검색(범위 안)', filesCopy: '사본 안 파일 읽기',
+      filesScope: '파일 읽기·검색(범위 안)', filesScopeKnown: '경로를 아는 파일 읽기(범위 안)', filesCopy: '사본 안 파일 읽기',
+      noSearch: '파일 찾기·내용 검색·폴더 목록(읽거나 고칠 파일 경로를 task 에 적는다)',
       shellReadOnly: '읽기 전용 셸', shellApproval: '셸(대화의 승인 방식을 따름)', shellCopy: '사본 안 셸',
       writeCopy: '사본 안 파일 쓰기', web: '웹(대화 정책)',
       noShell: '셸', noWrite: '파일 쓰기', noWeb: '웹',
@@ -166,7 +169,8 @@ export const DELEGATION_TEXT = {
     },
     en: {
       line: (label: string, modes: string, have: string, lack: string): string => `${label} (${modes}): has — ${have}. lacks — ${lack}.`,
-      filesScope: 'file reading and search (inside the scope)', filesCopy: 'reading files inside the copy',
+      filesScope: 'file reading and search (inside the scope)', filesScopeKnown: 'reading files at known paths (inside the scope)', filesCopy: 'reading files inside the copy',
+      noSearch: 'finding files, searching contents and listing folders (name the files to read or edit in task)',
       shellReadOnly: 'read-only shell', shellApproval: 'shell (follows the conversation approval mode)', shellCopy: 'shell inside the copy',
       writeCopy: 'writing files inside the copy', web: 'web (conversation policy)',
       noShell: 'shell', noWrite: 'writing files', noWeb: 'web',

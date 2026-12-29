@@ -44,7 +44,7 @@ export function newRunId(): string {
 /** Choose completion guidance by shell type, command output limit and file read access. */
 function methodLines(have: WorkerCapabilities, text: typeof DELEGATION_TEXT.contract.ko): string[] {
   const lines: string[] = [];
-  if (have.shell === 'none') lines.push(text.finishNoShell);
+  if (have.shell === 'none') lines.push(have.search === false ? text.finishNoSearch : text.finishNoShell);
   else {
     const shell = text.shellLine(have.shell);
     if (shell) lines.push(shell);

@@ -1241,6 +1241,7 @@ Rules
   /** Delegation worker text (src/backend/claude-worker.ts workerPrompt). Workers need a separate answer language line because they receive no app instructions. */
   worker: { ko: {
     researchHow: '작업 폴더의 파일을 읽고 찾는 도구만 쓸 수 있다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
+    researchReadHow: '작업 폴더의 파일을 경로로 읽을 수만 있다. 파일 찾기·내용 검색·폴더 목록 도구는 없다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
     generateHow: '도구 없이 글로만 답한다.',
     /**
      * Append web guidance to other how text (such as Codex research) only for web-enabled research workers. Conditional wording combined with read-only and network warnings discouraged tool calls
@@ -1253,6 +1254,7 @@ Rules
       + `${languageLine}[맡긴 일]\n${task}`,
   }, en: {
     researchHow: "You may use only tools that read and search files in the working folder. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
+    researchReadHow: "You can only read files in the working folder by path. You have no tool that finds files, searches contents or lists folders. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
     generateHow: 'Answer in text only, without tools.',
     /** Web note appended to other how texts (Codex research etc.). Added only for research workers with the web on. Stated as a fact, not a condition (see the ko note). */
     webHow: 'For this job you can use the web search tool (search and page opening). Find and open outside sources with this web search tool, not with shell commands (curl and the like). The shell cannot reach the internet. Give the source address with anything you find on the web.',

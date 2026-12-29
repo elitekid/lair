@@ -21,6 +21,8 @@ export interface WorkerCapabilities {
   appTools: false;
   priorResults: false;
   followup: false;
+  /** False when the engine can read a known path but cannot list folders, find files or search contents. Omitted otherwise. */
+  search?: false;
   /** Approximate command output characters delivered to the model, omitted if unknown. */
   commandOutputLimit?: number;
 }
