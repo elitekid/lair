@@ -12,7 +12,8 @@ import { LOCATE_RUN_BUDGET_MS } from './engine-locate';
 import { agyRulePath, findAgyBinaryForRun, prepareAgyHome, rulesFor, type AgyRules } from './agy-home';
 import { wire, WireError } from '../shared/i18n/wire';
 import { AGY_STDERR_KEEP, agyActivityKind, deniedNote, launchAgy } from './agy-stream';
-import type { AgyResult, AgyStepUsage, AgyUsage } from './engine-rpc-native';
+import type { AgyDenied, AgyResult, AgyStepUsage, AgyUsage } from './engine-rpc-native';
+import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { stderrDiagnosticTail } from './provider-accounts';
 
 export const AGY_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -107,13 +108,24 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
       // Checks allow commands and deny write tools without --dangerously-skip-permissions.
       rules = rulesFor('check', { caps: input.capabilities });
     }
-    const args = [`-p=${workerPrompt(input)}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
+    const argsFor = (prompt: string) => [`-p=${prompt}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
       ...modeArgs];
+    let args = argsFor(workerPrompt(input));
 
     let reply = '';
     let conversationModel: string | undefined;
+    let conversationId: string | undefined;
+    // In print mode agy ends the turn when it auto-denies a tool it would have to ask about (in research, a read outside the folder),
+    // so no text follows that tool. The same conversation is then continued, once.
+    let textSinceTool = false;
+    let resumed = false;
+    let earlierDenied: AgyDenied[] = [];
+    /** Text of the cut run, kept for partial results in case the continuation stops before writing any. */
+    let earlierReply = '';
+    let unreaped = false;
+    const cutByDenial = (result: AgyResult) => !resumed && !textSinceTool && result.denied.length > 0 && conversationId !== undefined;
     const answerOf = (result: AgyResult) => {
-      const note = deniedNote(result.denied, input.textLanguage);
+      const note = deniedNote([...earlierDenied, ...result.denied], input.textLanguage);
       const body = (result.response || reply).trim();
       return { reply: note ? `${body}${body ? '\n\n' : ''}${note}` : body, usage: agyUsage(result), ...(conversationModel ? { models: [conversationModel] } : {}) };
     };
@@ -135,7 +147,7 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
     };
     /** On failure, cancellation or timeout, include usage, boundaries and up to WORKER_PARTIAL_REPLY_MAX characters of partial text. Prefer final response over accumulated text_delta. This text is incomplete. */
     const partialOf = (result?: AgyResult): WorkerPartial => {
-      const received = result?.response?.trim() ? result.response : reply;
+      const received = result?.response?.trim() ? result.response : reply.trim() ? reply : earlierReply;
       return { ...(received.trim() ? { partialReply: received.slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '') } : {}), usage: usageSoFar(result), boundary, usageScope: USAGE_SCOPE };
     };
     // Check for cancellation during executable, HOME and path setup before creating the internal controller and forward it again just after creation.
@@ -149,51 +161,64 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
     if (left <= 0) throw new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000));
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, left);
     try {
-      let run;
-      try {
-        run = await launchAgy({
-          binary, args, cwd, env: prepared.env, home: prepared.home, rules, signal: controller.signal,
-          onSpawn: (pid, at) => input.onPid?.(pid, at),
-          onEvent: event => {
-            if (event.kind === 'init') conversationModel = event.model ?? conversationModel;
-            else if (event.kind === 'text') { reply += event.delta; noteStepUsage(event.stepUsage); }
-            else if (event.kind === 'usage') noteStepUsage(event.stepUsage);
-            else if (event.kind === 'result' && !timedOut && !input.signal.aborted && !agyFailed(event.result)) input.onAnswer?.(answerOf(event.result));
-            else if (event.kind === 'tool') {
-              noteStepUsage(event.stepUsage);
-              if (input.onActivity && !announced.has(event.id) && announced.size < 5000) {
-                announced.add(event.id);
-                input.onActivity({ id: event.id, title: `${event.name}${event.target ? ` ${event.target}` : ''}`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), kind: agyActivityKind(event.name), tool: event.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/, '') });
+      for (;;) {
+        let run;
+        try {
+          run = await launchAgy({
+            binary, args, cwd, env: prepared.env, home: prepared.home, rules, signal: controller.signal,
+            onSpawn: (pid, at) => input.onPid?.(pid, at),
+            onEvent: event => {
+              if (event.kind === 'init') { conversationModel = event.model ?? conversationModel; conversationId = event.conversationId ?? conversationId; }
+              else if (event.kind === 'text') { reply += event.delta; textSinceTool ||= event.delta.trim().length > 0; noteStepUsage(event.stepUsage); }
+              else if (event.kind === 'usage') noteStepUsage(event.stepUsage);
+              else if (event.kind === 'result' && !timedOut && !input.signal.aborted && !agyFailed(event.result) && !cutByDenial(event.result)) input.onAnswer?.(answerOf(event.result));
+              else if (event.kind === 'tool') {
+                textSinceTool = false;
+                noteStepUsage(event.stepUsage);
+                if (input.onActivity && !announced.has(event.id) && announced.size < 5000) {
+                  announced.add(event.id);
+                  input.onActivity({ id: event.id, title: `${event.name}${event.target ? ` ${event.target}` : ''}`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), kind: agyActivityKind(event.name), tool: event.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/, '') });
+                }
               }
-            }
-          },
-        });
-      } catch (error) {
-        if (timedOut) throw withPartial(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000)), partialOf());
-        if (input.signal.aborted) throw withPartial(abortError(), partialOf());
-        throw error instanceof Error ? withPartial(error, partialOf()) : error;
+            },
+          });
+        } catch (error) {
+          if (timedOut) throw withPartial(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000)), partialOf());
+          if (input.signal.aborted) throw withPartial(abortError(), partialOf());
+          throw error instanceof Error ? withPartial(error, partialOf()) : error;
+        }
+        const outcome = await run.done;
+        // Forward the tree cleanup result unchanged even on cancellation or timeout. Omission means no cleanup ran.
+        const mark = unreaped ? { treeReaped: false } : outcome.treeReaped !== undefined ? { treeReaped: outcome.treeReaped } : {};
+        if (timedOut) throw withPartial(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000)), partialOf(outcome.result), mark);
+        if (input.signal.aborted) throw withPartial(abortError(), partialOf(outcome.result), mark);
+        const result = outcome.result;
+        // Keep the exit code and last 500 stderr characters for delegation records when the error message is empty.
+        const stderrTail = stderrDiagnosticTail(outcome.stderr, AGY_STDERR_KEEP);
+        if (outcome.failure) throw withPartial(Object.assign(outcome.failure, { exitCode: outcome.exitCode, signal: outcome.signal, ...(stderrTail ? { stderr: stderrTail } : {}) }), partialOf(result), mark);
+        if (!result) {
+          const tail = outcome.stderr.replace(/^[\uDC00-\uDFFF]/, '').trim().split('\n').slice(-3).join('\n').slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
+          throw withPartial(NOT_SIGNED_IN.test(outcome.stderr) ? notSignedInError()
+            : new WireError(wire('wireEngine.failure.agyNoResult', { code: String(outcome.signal ?? outcome.exitCode), tail: tail ? `\n${tail}` : '' }),
+              `agy 가 결과를 알리지 않고 끝났습니다(종료 코드 ${String(outcome.signal ?? outcome.exitCode)}).${tail ? `\n${tail}` : ''}`), partialOf(), mark);
+        }
+        if (agyFailed(result)) {
+          const reason = (result.error || result.response || result.status).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
+          throw withPartial(NOT_SIGNED_IN.test(reason) ? notSignedInError()
+            : new WireError(wire('wireExtra.agy.workerFailed', { reason }), `agy 작업자가 실패했습니다. ${reason}`), partialOf(result), mark);
+        }
+        if (cutByDenial(result)) {
+          resumed = true;
+          earlierDenied = result.denied;
+          earlierReply = result.response.trim() ? result.response : reply;
+          unreaped = outcome.treeReaped === false;
+          reply = '';
+          // A resumed run reports usage for the whole conversation, so its final result replaces this one.
+          args = [...argsFor(engineText(ENGINE_TEXT.worker, input.instructionLanguage).afterDenial), '--conversation', conversationId!];
+          continue;
+        }
+        return { ...answerOf(result), boundary, usageScope: USAGE_SCOPE, ...mark };
       }
-      const outcome = await run.done;
-      // Forward the tree cleanup result unchanged even on cancellation or timeout. Omission means no cleanup ran.
-      const mark = outcome.treeReaped !== undefined ? { treeReaped: outcome.treeReaped } : {};
-      if (timedOut) throw withPartial(new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000)), partialOf(outcome.result), mark);
-      if (input.signal.aborted) throw withPartial(abortError(), partialOf(outcome.result), mark);
-      const result = outcome.result;
-      // Keep the exit code and last 500 stderr characters for delegation records when the error message is empty.
-      const stderrTail = stderrDiagnosticTail(outcome.stderr, AGY_STDERR_KEEP);
-      if (outcome.failure) throw withPartial(Object.assign(outcome.failure, { exitCode: outcome.exitCode, signal: outcome.signal, ...(stderrTail ? { stderr: stderrTail } : {}) }), partialOf(result), mark);
-      if (!result) {
-        const tail = outcome.stderr.replace(/^[\uDC00-\uDFFF]/, '').trim().split('\n').slice(-3).join('\n').slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
-        throw withPartial(NOT_SIGNED_IN.test(outcome.stderr) ? notSignedInError()
-          : new WireError(wire('wireEngine.failure.agyNoResult', { code: String(outcome.signal ?? outcome.exitCode), tail: tail ? `\n${tail}` : '' }),
-            `agy 가 결과를 알리지 않고 끝났습니다(종료 코드 ${String(outcome.signal ?? outcome.exitCode)}).${tail ? `\n${tail}` : ''}`), partialOf(), mark);
-      }
-      if (agyFailed(result)) {
-        const reason = (result.error || result.response || result.status).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
-        throw withPartial(NOT_SIGNED_IN.test(reason) ? notSignedInError()
-          : new WireError(wire('wireExtra.agy.workerFailed', { reason }), `agy 작업자가 실패했습니다. ${reason}`), partialOf(result), mark);
-      }
-      return { ...answerOf(result), boundary, usageScope: USAGE_SCOPE, ...mark };
     } finally {
       clearTimeout(deadline);
       input.signal.removeEventListener('abort', onAbort);
