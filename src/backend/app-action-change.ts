@@ -74,7 +74,7 @@ function tagChange(tags: readonly ConversationTag[], deps: AppActionChangeDeps, 
 export interface AppActionChangeDeps {
   favoriteState?(session: Session, path: string, scope: FavoriteScope, owner: string): { path: string; on: boolean };
   /** Read-only settings fields used by the card. */
-  settings(): Readonly<Pick<AppSettings, 'osNotifications' | 'outputFolderOff' | 'changeMarks' | 'emptyPaneOpen' | 'claudeUserMcp' | 'autoCompactTokens' | 'subSessionRunning' | 'requestBudget' | 'newChat' | 'releaseNotes' | 'tags' | 'engineLogins' | 'engineEnabled' | 'engineAutoUpdate' | 'approvalConsent'>>;
+  settings(): Readonly<Pick<AppSettings, 'osNotifications' | 'outputFolderOff' | 'changeMarks' | 'tokenUsage' | 'emptyPaneOpen' | 'claudeUserMcp' | 'autoCompactTokens' | 'subSessionRunning' | 'requestBudget' | 'newChat' | 'releaseNotes' | 'tags' | 'engineLogins' | 'engineEnabled' | 'engineAutoUpdate' | 'approvalConsent'>>;
   /** Look up only required card fields by session ID. Return undefined if missing. */
   session(id: string): Session | undefined;
   /** Whether app actions are enabled. */
@@ -117,22 +117,23 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
     case 'request.set-notifications': return typeof args.os === 'boolean' ? { from: onOff(settings.osNotifications === true), to: onOff(args.os) } : undefined;
     case 'request.set-output-folder': return typeof args.enabled === 'boolean' ? { from: onOff(settings.outputFolderOff !== true), to: onOff(args.enabled) } : undefined;
     case 'request.set-view-options': {
-      const marks = typeof args.changeMarks === 'boolean', pane = typeof args.emptyPaneOpen === 'string';
-      if (!marks && !pane) return undefined;
+      const marks = typeof args.changeMarks === 'boolean', usage = typeof args.tokenUsage === 'boolean', pane = typeof args.emptyPaneOpen === 'string';
+      if (!marks && !usage && !pane) return undefined;
       const paneText = (value: unknown): Parts => {
         const key = ({ grow: 'wireWork.appActionChange.paneGrow', sidebar: 'wireWork.appActionChange.paneSidebar', 'new-set': 'wireWork.appActionChange.paneNewSet' } as const)[String(value) as EmptyPaneOpen];
         return key ? [wire(key)] : [String(value)];
       };
-      const side = (marksOn: boolean, paneValue: unknown): Parts => {
+      const side = (marksOn: boolean, usageOn: boolean, paneValue: unknown): Parts => {
         const items: Parts[] = [
           ...(marks ? [[wire('wireWork.appActionChange.viewMarksLabel'), ' ', ...onOff(marksOn)]] : []),
+          ...(usage ? [[wire('wireWork.appActionChange.viewUsageLabel'), ' ', ...onOff(usageOn)]] : []),
           ...(pane ? [[wire('wireWork.appActionChange.viewPaneLabel'), ': ', ...paneText(paneValue)]] : []),
         ];
         return items.flatMap((item, index): Parts => [...(index ? [' · '] : []), ...item]);
       };
       return {
-        from: side(settings.changeMarks !== false, settings.emptyPaneOpen ?? 'grow'),
-        to: side(args.changeMarks === true, args.emptyPaneOpen),
+        from: side(settings.changeMarks !== false, settings.tokenUsage !== false, settings.emptyPaneOpen ?? 'grow'),
+        to: side(args.changeMarks === true, args.tokenUsage === true, args.emptyPaneOpen),
       };
     }
     case 'request.set-engine-enabled': return typeof args.enabled === 'boolean' && typeof args.engine === 'string' ? { from: onOff(isEngineOn(args.engine, engineEnabledMap(settings.engineEnabled))), to: onOff(args.enabled) } : undefined;
