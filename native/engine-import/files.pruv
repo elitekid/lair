@@ -1071,7 +1071,7 @@ pub fn agy_history(b: [u8], title: str, lim: crate::Limits) -> crate::data::Reco
     invariant 0 <= i && i <= len(b)+1
     invariant len(b) - i <= w && 1 <= w && w <= crate::limits::WINDOW_MAX
     invariant crate::turns::ok(c) && c.begun <= w - len(b) + i
-    invariant crate::turns::tools_within(c, crate::json::MAX_RECORDS * (w - len(b) + i))
+    invariant crate::turns::tools_within(c, crate::limits::ROW_TOOLS_MAX * (w - len(b) + i))
     decreases len(b)+1-i
   {
     if interrupted() { return crate::data::fail("read-failed"); }
@@ -1088,7 +1088,8 @@ pub fn agy_history(b: [u8], title: str, lim: crate::Limits) -> crate::data::Reco
     match crate::parse::parse_json(bytes) {
       crate::json::JsonParse::Failed(e) => {}
       crate::json::JsonParse::Parsed(d) => {
-        if crate::data::kind(d,0) == 6 { agy_step(d,inout c,inout model); }
+        // A record with more values than ROW_TOOLS_MAX is skipped, like a line that does not parse.
+        if len(d.tape)/6 <= crate::limits::ROW_TOOLS_MAX && crate::data::kind(d,0) == 6 { agy_step(d,inout c,inout model); }
       }
     }
   }

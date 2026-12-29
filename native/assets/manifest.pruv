@@ -108,18 +108,21 @@ pub fn digest_file(r: Stop, path: str, compact: bool) -> FileDigest ! fs, alloc 
   return FileDigest { code: 0, error: 0, os: 0, digest: hex_text(buf) };
 }
 
+// The largest build record or manifest read into memory (32 MiB); the JSON parser itself takes more.
+const RECORD_MAX: i64 = 33554432;
+
 fn read_record(r: Stop, path: str) -> Option<[u8]> ! fs, alloc {
   let mut err: i64 = 0;
   let Some(f) = open_read(path,inout err) else { return None; };
   let mut chunk: [u8] = alloc(CHUNK / 4,0);
   let mut data: [u8] = alloc(0,0);
-  while len(data) <= crate::json::MAX_INPUT
-    invariant len(data) <= crate::json::MAX_INPUT
-    decreases crate::json::MAX_INPUT+1-len(data)
+  while len(data) <= RECORD_MAX
+    invariant len(data) <= RECORD_MAX
+    decreases RECORD_MAX+1-len(data)
   {
     if cancelled(r) { break; }
     let n: i64 = read_next(inout f,inout chunk,inout err);
-    if err != 0 || n > crate::json::MAX_INPUT-len(data) { break; }
+    if err != 0 || n > RECORD_MAX-len(data) { break; }
     if n == 0 { close(move f); return Some(move data); }
     arr_append(inout data,chunk,0,n);
   }
@@ -173,7 +176,7 @@ fn read_manifest(r: Stop, path: str, inout h: Sha) -> Option<[u8]> ! fs, alloc
   if cancelled(r) { close(move f); return None; }
   let Some(info) = stat(f,inout err) else { close(move f); return None; };
   let n: i64 = info.size;
-  if info.kind != 1 || n < 0 || n > crate::json::MAX_INPUT || cancelled(r) { close(move f); return None; }
+  if info.kind != 1 || n < 0 || n > RECORD_MAX || cancelled(r) { close(move f); return None; }
   let capacity: i64 = if n <= CHUNK { n+1 } else { CHUNK };
   let mut chunk: [u8] = alloc(capacity,0);
   let mut data: [u8] = alloc(0,0);
