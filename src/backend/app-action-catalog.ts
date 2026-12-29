@@ -279,9 +279,12 @@ export function judgeAppActionOutcome(name: string, result: unknown): AppActionO
     return record.status === 'started' ? 'accepted' : 'done';
   }
   if (record.ok === false) return 'failed';
-  // Settings copies report each item. An unconfirmed write may have been applied.
-  if (name === 'request.settings-apply-from' && Array.isArray(record.items)
-    && record.items.some(item => (item as { reason?: unknown } | null)?.reason === 'unconfirmed')) return 'unknown';
+  // Settings copies report each item. An unconfirmed write may have been applied, and nothing was copied if every item was rejected.
+  if (name === 'request.settings-apply-from' && Array.isArray(record.items)) {
+    const items = record.items as ({ status?: unknown; reason?: unknown } | null)[];
+    if (items.some(item => item?.reason === 'unconfirmed')) return 'unknown';
+    if (items.length && items.every(item => item?.status === 'rejected')) return 'failed';
+  }
   // Dry runs return only acceptance. Keep accepted until task-dry-run-get retrieves the result.
   if (name === 'request.task-dry-run' && record.status === 'accepted') return 'accepted';
   // Partial deletions also include error. Recognize partial success before the generic error rule.

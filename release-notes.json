@@ -25,6 +25,11 @@
         "kind": "fixed",
         "ko": "AI가 테마를 보낸 뒤 결과 확인이 끊기면 실패가 아니라 ‘확인 안 됨’으로 남깁니다.",
         "en": "A theme the AI sent is recorded as unconfirmed, not failed, when checking the result is cut off."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 설정을 맞출 때 모든 항목이 거절되면 완료가 아니라 실패로 기록합니다.",
+        "en": "A settings copy by the AI with every item rejected is recorded as failed, not done."
       }
     ]
   },
