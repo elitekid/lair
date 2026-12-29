@@ -159,12 +159,12 @@ fn rr_view(q: RrAsk, forms: [u16], path: str, real: str, size: i64, version: str
     cm_val(inout body,"text",cm_quote(text));
     cm_val(inout body,"version",cm_quote(version));
   }
-  if (!shown || q.page) { rr_label(inout body,q,"notice",notice); }
+  if !shown { rr_label(inout body,q,"notice",notice); }
   let mut lock: String = string_new();
   if !shown { lock = string_from("wireWork.rules.lockNotShown"); }
   else if len(notice) == 0 { lock = rr_lock(q,real); }
   cm_put(inout body,"editable",if len(lock) == 0 { "true" } else { "false" });
-  if shown && !q.page { rr_label(inout body,q,"notice",notice); }
+  if shown { rr_label(inout body,q,"notice",notice); }
   rr_label(inout body,q,"lock",lock);
   let head: String = sn_add(move body,"}");
   if q.page && shown {
