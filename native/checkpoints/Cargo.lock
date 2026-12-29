@@ -60,6 +60,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom",
+ "libc",
  "miniz_oxide",
  "napi",
  "napi-build",
@@ -74,6 +75,7 @@ dependencies = [
  "sha2",
  "simdutf",
  "simdutf8",
+ "subtle",
  "tz-rs",
  "tzdb",
  "unicode-normalization",
