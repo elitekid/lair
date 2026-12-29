@@ -1,0 +1,331 @@
+// Only the rows being saved carry bodies. Selection needs UTF-16 lengths and
+// delivery metadata, never message text, file contents or completed replies.
+pub struct WfDelivery {
+  id: String, child: bool, received: bool, dropped: bool, created: String,
+  delegation: bool, status: String, restart: bool, canceled: bool, delivered: bool,
+  corrected: bool, correction_sent: bool, completed: String, has_completed: bool
+}
+pub struct WfSender {
+  via: String, scheduled: bool, device: String, ai: bool, title: String,
+  session: String, turn: String, chain: String, position: i64
+}
+pub struct WfItem {
+  state: String, held_for: String, created: String, delivery: bool, results: Vec<WfDelivery>,
+  units: i64, files: i64, continuation: bool, folder: bool, execution: bool, topic: bool,
+  sender: WfSender, ai_written: bool, budget: bool, owner: String, budget_id: String, order: Vec<String>
+}
+pub struct WfInput {
+  kind: String, origin: String, turn_id: String, reason: String, i18n: String, status: String, timed: bool,
+  stopped: String, user_first: bool, limit: i64, queue: Vec<WfItem>, turns: Vec<WdTurn>
+}
+// All positions refer to the input array. A hold or release assigns the same
+// fields to each edited position. A drain retains the original surviving objects.
+pub struct WfChanges {
+  changed: bool, keep_on_error: bool, from: Vec<i64>, edits: Vec<i64>, fields: Vec<WdField>, batch: Vec<i64>
+}
+pub struct WfResult { saved: Sw_Result, changes: WfChanges }
+
+// A child masks a delegation with the same id, including when already received.
+fn wf_available(child: bool, received: bool, dropped: bool, delegation: bool, pending: bool, flying: bool) -> bool
+  ensures result ==> !flying && ((child && !received && !dropped) || (!child && delegation && pending))
+  ensures !flying && ((child && !received && !dropped) || (!child && delegation && pending)) ==> result
+{
+  if flying { return false; }
+  if child { return !received && !dropped; }
+  return delegation && pending;
+}
+
+fn wf_undelivered(rows: Vec<WfDelivery>, flying: HashSet<String>) -> bool {
+  for i in 0..len(rows) {
+    let row: ref WfDelivery = vec_get::<WfDelivery>(rows,i);
+    let pending: bool = wd_pending(string_eq(row.status,"running"),string_eq(row.status,"interrupted"),
+      row.restart,row.canceled,row.delivered,row.corrected,row.correction_sent);
+    if wf_available(row.child,row.received,row.dropped,row.delegation,pending,set_contains::<String>(flying,row.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The cutoff prefers a delegation's completion time, falling back to child creation.
+fn wf_all_later(rows: Vec<WfDelivery>, stopped: str) -> bool {
+  for i in 0..len(rows) {
+    let row: ref WfDelivery = vec_get::<WfDelivery>(rows,i);
+    if row.has_completed {
+      if str_cmp(row.completed,stopped) <= 0 { return false; }
+    } else if str_cmp(row.created,stopped) <= 0 { return false; }
+  }
+  return true;
+}
+
+fn wf_late(timed: bool, interrupted: bool, unknown: bool, delivery: bool, newer: bool, later: bool) -> bool
+  ensures result ==> timed && ((!delivery && (interrupted || unknown) && newer) || (delivery && unknown && later))
+  ensures timed && ((!delivery && (interrupted || unknown) && newer) || (delivery && unknown && later)) ==> result
+{
+  if !timed { return false; }
+  if delivery { return unknown && later; }
+  return (interrupted || unknown) && newer;
+}
+
+fn wf_action(kind: str, pending: bool, held: bool, same: bool, late: bool, delivery: bool, available: bool) -> i64
+  ensures result == WQ_REWRITE ==> string_eq(kind,"hold") && pending && !late
+  ensures string_eq(kind,"hold") && pending && !late ==> result == WQ_REWRITE
+  ensures result == WQ_RELEASE ==> string_eq(kind,"release") && held && same
+  ensures string_eq(kind,"release") && held && same ==> result == WQ_RELEASE
+  ensures result == WQ_REMOVE ==> string_eq(kind,"drain") && delivery && !available
+  ensures string_eq(kind,"drain") && delivery && !available ==> result == WQ_REMOVE
+  ensures result == WQ_KEEP ==> (!string_eq(kind,"hold") || !pending || late) && (!string_eq(kind,"release") || !held || !same) && (!string_eq(kind,"drain") || !delivery || available)
+  ensures (!string_eq(kind,"hold") || !pending || late) && (!string_eq(kind,"release") || !held || !same) && (!string_eq(kind,"drain") || !delivery || available) ==> result == WQ_KEEP
+  ensures result == WQ_KEEP || result == WQ_REWRITE || result == WQ_RELEASE || result == WQ_REMOVE
+{
+  if string_eq(kind,"hold") && pending && !late { return WQ_REWRITE; }
+  if string_eq(kind,"release") && held && same { return WQ_RELEASE; }
+  if string_eq(kind,"drain") && delivery && !available { return WQ_REMOVE; }
+  return WQ_KEEP;
+}
+
+fn wf_steps(input: WfInput) -> Vec<WqStep> ! alloc
+  ensures len(result) == len(input.queue)
+{
+  let flying: HashSet<String> = wd_flying_turns(input.turns);
+  let mut steps: Vec<WqStep> = vec_new::<WqStep>();
+  for i in 0..len(input.queue) invariant len(steps) == i {
+    let item: ref WfItem = vec_get::<WfItem>(input.queue,i);
+    let late: bool = wf_late(input.timed,string_eq(input.status,"interrupted"),string_eq(input.status,"unknown"),
+      item.delivery,str_cmp(item.created,input.stopped) > 0,input.timed && wf_all_later(item.results,input.stopped));
+    let available: bool = string_eq(input.kind,"drain") && wf_undelivered(item.results,flying);
+    let held: bool = string_eq(item.state,"held");
+    let action: i64 = wf_action(input.kind,string_eq(item.state,"pending"),held,string_eq(item.held_for,input.origin),late,item.delivery,available);
+    steps = vec_push::<WqStep>(move steps,WqStep { action: action, held: action == WQ_REWRITE || (held && action == WQ_KEEP),
+      use_sender: false, restore: 0 });
+  }
+  return move steps;
+}
+
+fn wf_single(continuation: bool, folder: bool, execution: bool, topic: bool, local: bool, scheduled: bool) -> bool
+  ensures result ==> continuation || folder || execution || topic || (local && scheduled)
+  ensures continuation || folder || execution || topic || (local && scheduled) ==> result
+{ return continuation || folder || execution || topic || (local && scheduled); }
+
+fn wf_sender(a: WfSender, b: WfSender) -> bool
+  ensures result ==> string_eq(a.via,b.via)
+  ensures result && string_eq(a.via,"remote") ==> string_eq(a.device,b.device) && a.ai == b.ai && string_eq(a.title,b.title)
+  ensures result && string_eq(a.via,"ai") ==> string_eq(a.session,b.session) && string_eq(a.turn,b.turn) && string_eq(a.chain,b.chain) && a.position == b.position
+  ensures result && string_eq(a.via,"local") ==> a.scheduled == b.scheduled
+  ensures string_eq(a.via,b.via) && string_eq(a.via,"remote") && string_eq(a.device,b.device) && a.ai == b.ai && string_eq(a.title,b.title) ==> result
+  ensures string_eq(a.via,b.via) && string_eq(a.via,"ai") && string_eq(a.session,b.session) && string_eq(a.turn,b.turn) && string_eq(a.chain,b.chain) && a.position == b.position ==> result
+  ensures string_eq(a.via,b.via) && string_eq(a.via,"local") && a.scheduled == b.scheduled ==> result
+  ensures string_eq(a.via,b.via) && !string_eq(a.via,"remote") && !string_eq(a.via,"ai") && !string_eq(a.via,"local") ==> result
+{
+  if !string_eq(a.via,b.via) { return false; }
+  if string_eq(a.via,"remote") { return string_eq(a.device,b.device) && a.ai == b.ai && string_eq(a.title,b.title); }
+  if string_eq(a.via,"ai") {
+    return string_eq(a.session,b.session) && string_eq(a.turn,b.turn) && string_eq(a.chain,b.chain) && a.position == b.position;
+  }
+  if string_eq(a.via,"local") { return a.scheduled == b.scheduled; }
+  return true;
+}
+
+fn wf_budget(a: WfItem, b: WfItem) -> bool
+  ensures result ==> a.budget == b.budget && (!a.budget || (string_eq(a.owner,b.owner) && string_eq(a.budget_id,b.budget_id)))
+  ensures a.budget == b.budget && (!a.budget || (string_eq(a.owner,b.owner) && string_eq(a.budget_id,b.budget_id))) ==> result
+{
+  return a.budget == b.budget && (!a.budget || (string_eq(a.owner,b.owner) && string_eq(a.budget_id,b.budget_id)));
+}
+
+// Take the first pending entry even if it alone exceeds a limit. Never skip
+// over an incompatible entry to fill unused space with a later one.
+fn wf_take(first: bool, single: bool, source: bool, budget: bool, units: i64, files: i64, limit: i64) -> bool
+  ensures result ==> first || (!single && source && budget && units <= 50000 && files <= limit)
+  ensures first || (!single && source && budget && units <= 50000 && files <= limit) ==> result
+{
+  return first || (!single && source && budget && units <= 50000 && files <= limit);
+}
+
+fn wf_pass(user_first: bool, pass: i64, delivery: bool) -> bool
+  ensures result ==> (!user_first && pass == 0) || (user_first && ((pass == 0 && !delivery) || (pass == 1 && delivery)))
+  ensures (!user_first && pass == 0) || (user_first && ((pass == 0 && !delivery) || (pass == 1 && delivery))) ==> result
+{
+  if !user_first { return pass == 0; }
+  if delivery { return pass == 1; }
+  return pass == 0;
+}
+
+// 'head' determines the budget. 'origin' is the first non-delivery sender.
+fn wf_batch(queue: Vec<WfItem>, steps: Vec<WqStep>, user_first: bool, limit: i64) -> Vec<i64> ! alloc
+  requires len(queue) == len(steps)
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(queue) && steps[result[k]].action != WQ_REMOVE && string_eq(queue[result[k]].state,"pending")
+{
+  let mut batch: Vec<i64> = vec_new::<i64>();
+  let mut head: i64 = -1;
+  let mut origin: i64 = -1;
+  let mut units: i64 = 0;
+  let mut files: i64 = 0;
+  let passes: i64 = if user_first { 2 } else { 1 };
+  for pass in 0..passes
+    invariant -1 <= head && head < len(queue) && -1 <= origin && origin < len(queue)
+    invariant 0 <= units && units <= MAX_LEN && 0 <= files && files <= MAX_LEN
+    invariant forall k in 0..len(batch): 0 <= batch[k] && batch[k] < len(queue) && steps[batch[k]].action != WQ_REMOVE && string_eq(queue[batch[k]].state,"pending")
+  {
+    for i in 0..len(queue)
+      invariant -1 <= head && head < len(queue) && -1 <= origin && origin < len(queue)
+      invariant 0 <= units && units <= MAX_LEN && 0 <= files && files <= MAX_LEN
+      invariant forall k in 0..len(batch): 0 <= batch[k] && batch[k] < len(queue) && steps[batch[k]].action != WQ_REMOVE && string_eq(queue[batch[k]].state,"pending")
+    {
+      let item: ref WfItem = vec_get::<WfItem>(queue,i);
+      if vec_get::<WqStep>(steps,i).action == WQ_REMOVE || !string_eq(item.state,"pending") || !wf_pass(user_first,pass,item.delivery) { continue; }
+      let single: bool = wf_single(item.continuation,item.folder,item.execution,item.topic,string_eq(item.sender.via,"local"),item.sender.scheduled);
+      let mut source: bool = true;
+      if origin >= 0 && !item.delivery {
+        let prior: ref WfItem = vec_get::<WfItem>(queue,origin);
+        source = prior.ai_written == item.ai_written && wf_sender(prior.sender,item.sender);
+      }
+      let budget: bool = head < 0 || wf_budget(vec_get::<WfItem>(queue,head),item);
+      let gap: i64 = if head >= 0 && item.units > 0 { 2 } else { 0 };
+      let size: i64 = units+gap+maximum(0,minimum(item.units,MAX_LEN));
+      let count: i64 = files+maximum(0,minimum(item.files,MAX_LEN));
+      if !wf_take(head < 0,single,source,budget,size,count,limit) || len(batch) >= MAX_LEN { return move batch; }
+      batch = vec_push::<i64>(move batch,i);
+      if single { return move batch; }
+      if head < 0 { head = i; }
+      if origin < 0 && !item.delivery { origin = i; }
+      units = minimum(size,MAX_LEN);
+      files = minimum(count,MAX_LEN);
+    }
+  }
+  return move batch;
+}
+
+fn wf_edits(steps: Vec<WqStep>) -> Vec<i64> ! alloc
+  ensures len(result) == count(k in 0..len(steps): steps[k].action == WQ_REWRITE || steps[k].action == WQ_RELEASE)
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(steps) && (steps[result[k]].action == WQ_REWRITE || steps[result[k]].action == WQ_RELEASE)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+  ensures forall j in 0..len(steps): steps[j].action == WQ_REWRITE || steps[j].action == WQ_RELEASE ==> (exists k in 0..len(result): result[k] == j)
+{
+  let mut edits: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(steps)
+    invariant len(edits) <= i
+    invariant len(edits) == count(k in 0..i: steps[k].action == WQ_REWRITE || steps[k].action == WQ_RELEASE)
+    invariant forall k in 0..len(edits): 0 <= edits[k] && edits[k] < i && (steps[edits[k]].action == WQ_REWRITE || steps[edits[k]].action == WQ_RELEASE)
+    invariant forall k in 1..len(edits): edits[k-1] < edits[k]
+    invariant forall j in 0..i: steps[j].action == WQ_REWRITE || steps[j].action == WQ_RELEASE ==> (exists k in 0..len(edits): edits[k] == j)
+  {
+    let step: WqStep = vec_get::<WqStep>(steps,i);
+    if step.action == WQ_REWRITE || step.action == WQ_RELEASE { edits = vec_push::<i64>(move edits,i); }
+  }
+  return move edits;
+}
+
+// JSON string literals distinguish a missing origin from the empty string.
+fn wf_origin(status: str, origin: str, turn: str) -> i64
+  ensures result == 1 ==> string_eq(status,"failed") && len(origin) > 2
+  ensures string_eq(status,"failed") && len(origin) > 2 ==> result == 1
+  ensures result == 2 ==> string_eq(status,"failed") && len(origin) == 0 && len(turn) > 2
+  ensures string_eq(status,"failed") && len(origin) == 0 && len(turn) > 2 ==> result == 2
+  ensures 0 <= result && result <= 2
+{
+  if !string_eq(status,"failed") { return 0; }
+  if len(origin) > 2 { return 1; }
+  if len(origin) == 0 && len(turn) > 2 { return 2; }
+  return 0;
+}
+
+// The same field list drives both raw JSON persistence and the owner's queue clone.
+// An omitted hold origin leaves a previous one intact. Release removes it.
+fn wf_fields(input: WfInput) -> Vec<WdField> ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if string_eq(input.kind,"hold") {
+    wd_put(inout fields,"state","\"held\"");
+    wd_put(inout fields,"heldReason",input.reason);
+    wd_put(inout fields,"heldReasonI18n",input.i18n);
+    let origin: i64 = wf_origin(input.status,input.origin,input.turn_id);
+    if origin == 1 { wd_put(inout fields,"heldFor",input.origin); }
+    if origin == 2 { wd_put(inout fields,"heldFor",input.turn_id); }
+  } else if string_eq(input.kind,"release") {
+    wd_put(inout fields,"state","\"pending\"");
+    wd_put(inout fields,"heldReason","");
+    wd_put(inout fields,"heldReasonI18n","");
+    wd_put(inout fields,"heldFor","");
+  }
+  return move fields;
+}
+
+fn wf_keep(kind: str) -> bool
+  ensures result ==> string_eq(kind,"hold") || string_eq(kind,"drain")
+  ensures string_eq(kind,"hold") || string_eq(kind,"drain") ==> result
+{ return string_eq(kind,"hold") || string_eq(kind,"drain"); }
+
+fn wf_plan(input: WfInput) -> WfChanges ! alloc
+  ensures result.changed ==> len(result.edits) > 0 || len(result.from) != len(input.queue)
+  ensures len(result.edits) > 0 || len(result.from) != len(input.queue) ==> result.changed
+  ensures result.keep_on_error == wf_keep(input.kind)
+  ensures result.keep_on_error ==> string_eq(input.kind,"hold") || string_eq(input.kind,"drain")
+  ensures string_eq(input.kind,"hold") || string_eq(input.kind,"drain") ==> result.keep_on_error
+  ensures forall k in 0..len(result.from): 0 <= result.from[k] && result.from[k] < len(input.queue)
+  ensures forall k in 1..len(result.from): result.from[k-1] < result.from[k]
+  ensures forall k in 0..len(result.edits): 0 <= result.edits[k] && result.edits[k] < len(input.queue)
+  ensures forall k in 0..len(result.batch): 0 <= result.batch[k] && result.batch[k] < len(input.queue) && string_eq(input.queue[result.batch[k]].state,"pending")
+{
+  let steps: Vec<WqStep> = wf_steps(input);
+  let from: Vec<i64> = wq_sources(steps);
+  let edits: Vec<i64> = wf_edits(steps);
+  let changed: bool = len(edits) > 0 || len(from) != len(input.queue);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if len(edits) > 0 { fields = wf_fields(input); }
+  let mut batch: Vec<i64> = vec_new::<i64>();
+  if string_eq(input.kind,"drain") { batch = wf_batch(input.queue,steps,input.user_first,input.limit); }
+  return WfChanges { changed: changed, keep_on_error: wf_keep(input.kind), from: move from,
+    edits: move edits, fields: move fields, batch: move batch };
+}
+
+fn wf_head(raw: str, queue: Vec<WfItem>, changes: WfChanges) -> String ! alloc
+  requires forall k in 0..len(changes.from): 0 <= changes.from[k] && changes.from[k] < len(queue)
+{
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  if len(entries) != len(queue) { return string_new(); }
+  let mut body: String = string_from("[");
+  let mut edit: i64 = 0;
+  for i in 0..len(changes.from) invariant 0 <= edit && edit <= len(changes.edits) {
+    let at: i64 = vec_get::<i64>(changes.from,i);
+    let source: ref str = vec_get::<String>(entries,at);
+    if i > 0 { wr_add(inout body,","); }
+    if edit < len(changes.edits) && vec_get::<i64>(changes.edits,edit) == at {
+      let item: ref WfItem = vec_get::<WfItem>(queue,at);
+      let updated: String = wd_merge(source,wd_ranges(source),item.order,changes.fields);
+      wr_add(inout body,updated);
+      edit = edit+1;
+    } else { wr_add(inout body,source); }
+  }
+  let value: String = wq_queue_value(move body,len(changes.from));
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"queue",value);
+  let order: Vec<String> = vec_new::<String>();
+  return wd_merge(raw,ranges,order,fields);
+}
+
+// The snapshot for retries is still the original one. Keep the failure policy
+// with the delta even when expanding a deferred detail fails in the caller.
+pub fn sw_queue_flow(inout s: SessionDb, input: WfInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WfResult ! fs, alloc
+  ensures result.changes.keep_on_error ==> string_eq(input.kind,"hold") || string_eq(input.kind,"drain")
+  ensures string_eq(input.kind,"hold") || string_eq(input.kind,"drain") ==> result.changes.keep_on_error
+  ensures result.saved.code != 0 ==> save && result.changes.changed
+{
+  let changes: WfChanges = wf_plan(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && changes.changed {
+    let mut heads: Vec<String> = move head;
+    let mut updated: String = string_new();
+    if len(heads) == 3 {
+      updated = wf_head(vec_get::<String>(heads,1),input.queue,changes);
+    }
+    if len(updated) == 0 || len(heads) != 3 {
+      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
+    } else {
+      let prior: String = replace(inout heads[1],move updated);
+      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
+    }
+  }
+  return WfResult { saved: move saved, changes: move changes };
+}

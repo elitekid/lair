@@ -180,12 +180,11 @@ export function withAttachments(item: QueuedRequest, attachments: NonNullable<Qu
   return { ...item, attachments };
 }
 
-/** Hold the item. Without a localization key drop the earlier one. Without an origin leave heldFor as it is. */
-export function holdItem(item: QueuedRequest, reason: string, reasonI18n: WireText | undefined, heldFor?: string): void {
+/** Hold a folder or budget wait. Without a localization key drop the earlier one. */
+export function holdItem(item: QueuedRequest, reason: string, reasonI18n: WireText | undefined): void {
   item.state = 'held';
   item.heldReason = reason;
   if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n;
-  if (heldFor) item.heldFor = heldFor;
 }
 
 /** Return a held item to pending. */
@@ -253,4 +252,16 @@ export function applyDeliveryChanges(session: Holder, changes: {
     }
   }
   if (changes.additions.length) session.queue = [...(session.queue ?? []), ...changes.additions.map(value => JSON.parse(value))];
+}
+
+/** Holds and releases publish a detached queue. Pruning retains the surviving objects. */
+export function applyQueueFlow(session: Session, changes: {
+  from: number[]; edits: number[]; fields: { name: string; value: string }[];
+}): void {
+  if (!changes.edits.length) return keepItemsAt(session, changes.from);
+  const next = queueCloneOf(session);
+  applyDeliveryChanges(next, {
+    edits: changes.edits.map(index => ({ index, fields: changes.fields })), additions: [],
+  });
+  shareQueue(session, next);
 }

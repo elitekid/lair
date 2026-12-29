@@ -1,4 +1,6 @@
 import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
+import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
+import { applyQueueFlow } from './queue-state';
 import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
@@ -316,6 +318,55 @@ export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input:
     JSON.stringify(input.requestSource) ?? '', new Date().toISOString()];
   const facts = [Number(input.preparing), Number(save), ATTACHMENTS_PER_REQUEST, input.kept];
   return commitSessions(db, ctx, rows, () => swNative().swQueueAct(db, command, facts, ...rows.sessionValues()));
+}
+
+/** Pruning is visible to save listeners. Hold and release replace the queue after save. */
+export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, command: QueueFlow, report: (error: unknown) => void) {
+  const queue = session.queue;
+  if (!queue?.length) return { changed: false, batch: [] };
+  const native = flowNative();
+  const input = flowInput(session, queue, command);
+  const rows = new SaveRows();
+  const drain = command.kind === 'drain';
+  // Judge first: a command that changes nothing must not serialize the conversation.
+  const judged = native.swQueueFlow(db, input, false, ...rows.sessionValues()).changes;
+  if (!judged.changed) return { changed: false, batch: judged.batch.map(index => queue[index]) };
+  const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
+  let preparation: { error: unknown } | undefined;
+  try {
+    if (save) {
+      // Unread turns are already stored. A hold never needs to open a pack,
+      // even if the archive folder has disappeared.
+      if (unreadFacts(session) || (command.kind === 'hold' && ctx.packs.has(session.id))) planHead(rows, session);
+      else writeSession(db, ctx, session, false, undefined, rows);
+    }
+  } catch (error) {
+    // Still judge the command once. Only a change that needs a save can fail here.
+    preparation = { error };
+  }
+  let changes: FlowChanges | undefined;
+  let published = false;
+  try {
+    const values = preparation ? new SaveRows() : rows;
+    commitSessions(db, ctx, values, () => {
+      const result = native.swQueueFlow(db, input, save && !preparation, ...values.sessionValues());
+      changes = result.changes;
+      if (drain && changes.changed && result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
+        applyQueueFlow(session, changes);
+        published = true;
+      }
+      return result.saved;
+    });
+    if (preparation && changes!.changed) throw preparation.error;
+  } catch (error) {
+    if (!changes) throw error;
+    if (!published && drain && changes.keepOnError) applyQueueFlow(session, changes);
+    report(error);
+    if (!drain && changes.keepOnError) applyQueueFlow(session, changes);
+    return { changed: changes.keepOnError, batch: [] };
+  }
+  if (!published && changes!.changed) applyQueueFlow(session, changes!);
+  return { changed: changes!.changed, batch: changes!.batch.map(index => queue[index]) };
 }
 
 /** Unlike queue edits, completed work remains live on a failed save. Retry with the

@@ -63,7 +63,7 @@ function candidates(attempts: DelegationAttempt[]) {
 }
 
 // JSON.stringify omits undefined properties. Retain their positions if settlement assigns one.
-function order(value: object): string[] {
+export function order(value: object): string[] {
   return Object.values(value).includes(undefined) ? Object.keys(value).map(key => JSON.stringify(key)) : [];
 }
 
@@ -96,7 +96,7 @@ function observation(item: Delegation, facts: RecoveryFacts = {}) {
   };
 }
 
-const turnRow = (turn: Turn) => ({
+export const turnRow = (turn: Turn) => ({
   id: turn.id, status: turn.status, completed: Date.parse(turn.completedAt ?? '') || 0, origin: turn.recovery?.origin ?? '',
   budget: JSON.stringify(turn.budget) ?? '', budgetId: turn.budget?.budgetId ?? '',
   steers: (turn.steers ?? []).map(steer => ({ status: steer.status, ids: steer.delivery ?? [] })),

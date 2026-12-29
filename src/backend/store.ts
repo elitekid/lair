@@ -524,6 +524,10 @@ export class SessionStore {
     return saving.queueAct(this.db, this.state, session, facts);
   }
 
+  queueFlow(session: Session, command: import('./store-queue-flow').QueueFlow, report: (error: unknown) => void) {
+    return saving.queueFlow(this.db, this.state, session, command, report);
+  }
+
   putDelegationTexts(sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {
     return saving.putDelegationTexts(this.db, this.state, sessionId, items);
   }

@@ -81,9 +81,13 @@ fn wd_add_set(inout ids: HashSet<String>, id: str) -> () ! alloc {
 struct WdIndex { queued: HashSet<String>, flying: HashSet<String>, pending: HashSet<String> }
 
 fn wd_flying(input: WdInput) -> HashSet<String> ! alloc {
+  return wd_flying_turns(input.turns);
+}
+
+fn wd_flying_turns(turns: Vec<WdTurn>) -> HashSet<String> ! alloc {
   let mut flying: HashSet<String> = set_new::<String>();
-  for i in 0..len(input.turns) {
-    let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
+  for i in 0..len(turns) {
+    let turn: ref WdTurn = vec_get::<WdTurn>(turns,i);
     if !wd_live(turn.status) {
       continue;
     }

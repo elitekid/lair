@@ -398,7 +398,7 @@ const SENTENCE_PAIRS = {
   notice: [[0, 2]],
   refuse: [[0, 1]],
   setProgress: [[1, 2]],
-  'this.holdQueue': [[1, 4]],
+  'this.holdQueue': [[1, 3]],
   'this.holdWaiting': [[2, 3]],
   // Scheduled items in the same session use holdWaiting(deps, session, item ID, message, key) in src/backend/folder-wait.ts.
   holdWaiting: [[3, 4]],

@@ -3,13 +3,11 @@ import type { AttentionEvent, QueuedRequest, RecoveryEnd, Session, Turn } from '
 import { WireError, wire, wireOf, type WireText } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
 import { personSent } from '../logic/send-cancel';
-import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { displayText, turnDisplay } from '../logic/narration';
 import { firstLine, message } from './requests/common';
 import { EngineFailure, ExecutionUnknownError } from './engine-contract';
 import { redactProviderKeys } from './provider-accounts';
-import { deliveryOnly, sameSentFrom } from './app-actions';
-import { sameBudgetRef } from './budget-ref';
+import { deliveryOnly } from './app-actions';
 import { wireReason } from './wire-reason';
 import { holdForOrigin, setHeldReason } from './queue-state';
 
@@ -133,16 +131,6 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
         : { text: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed') };
 }
 
-/** Whether a message came after the request was stopped or lost, so that end was not about it. After a stop, results stay paused with the work they belong to. */
-export function arrivedAfterStop(turn: Turn, item: QueuedRequest, session: Pick<Session, 'delegations' | 'childResults'>): boolean {
-  const stoppedAt = turn.stopRequestedAt ?? turn.completedAt;
-  if (stoppedAt === undefined || (turn.status !== 'interrupted' && turn.status !== 'unknown')) return false;
-  if (!item.delivery) return item.createdAt > stoppedAt;
-  // Queue entries for results can be newer than the results in them.
-  return turn.status === 'unknown' && item.delivery.every(id => (session.delegations?.find(entry => entry.id === id)?.completedAt
-    ?? session.childResults?.find(entry => entry.id === id)?.createdAt ?? '') > stoppedAt);
-}
-
 /** Replace chain-specific queue holds with generic failure text once the schedule is gone. */
 export function releaseHoldText(session: Session, origin: string): void {
   for (const item of session.queue ?? []) if (item.state === 'held' && item.heldFor === origin && (item.heldReasonI18n ? item.heldReasonI18n.key === 'wireWork.held.recoveryWaiting' : item.heldReason === RECOVERY_HOLD_REASON)) setHeldReason(item, RECOVERY_FAILED_HOLD_REASON, wire('wireWork.held.previousFailed'));
@@ -182,35 +170,6 @@ export function waitingSendRefusal(wait: QueuedRequest['waitingFor']): Error {
   if (wait?.admin) return new WireError(wire('wireRequests.runEnd.sendAdminWaiting', { name: wait.admin }), `진행 중인 작업(${wait.admin})이 끝나야 시작해. 지금 보낼 수 없어.`);
   if (wait?.children) return new WireError(wire('wireWork.request.sendChildrenWaiting'), '같은 부모의 하위 대화가 동시 상한만큼 돌고 있어 자리가 나야 시작해. 지금 보낼 수 없어.');
   return new WireError(wire('wireRequests.runEnd.sendFolderWaiting'), '같은 폴더를 쓰는 다른 대화가 끝나야 시작해. 지금 보낼 수 없어.');
-}
-
-/** Select entries for one request. Join text with blank lines and stop before exceeding 50,000 characters or 16 attachments. */
-export function takeQueueBatch(queue: QueuedRequest[] | undefined, userFirst = false): QueuedRequest[] {
-  const batch: QueuedRequest[] = [];
-  let length = 0;
-  let files = 0;
-  // After interruption (userFirst), process user entries before delegation results, preserving order within each type and the limits below.
-  const ordered = userFirst ? [...(queue ?? []).filter(item => !item.delivery), ...(queue ?? []).filter(item => item.delivery)] : queue ?? [];
-  for (const item of ordered) {
-    if (item.state !== 'pending') continue;
-    // Never merge an AI next instruction. Take it alone if first, otherwise stop before it.
-    // Apply the same rule to entries queued for folder access.
-    // Likewise isolate request-specific execution targets to avoid combining different targets.
-    // Run settings topic chip entries separately to keep one topic marker per turn.
-    // Schedule runs stay separate so each keeps its own request ID.
-    if (item.continuation || item.folderWait || item.execution || item.settingsTopic || (item.sentFrom?.via === 'local' && item.sentFrom.scheduled)) { if (!batch.length) batch.push(item); break; }
-    // Never merge different sources or aiWritten flags. Ignore source for delegation results since they contain no user message.
-    const batchOrigin = batch.find(entry => !entry.delivery);
-    if (batchOrigin && !item.delivery && (!sameSentFrom(batchOrigin.sentFrom, item.sentFrom) || Boolean(batchOrigin.aiWritten) !== Boolean(item.aiWritten))) break;
-    // Keep entries with different request budgets separate.
-    if (batch.length && !sameBudgetRef(batch[0]!.budget, item.budget)) break;
-    const added = (batch.length && item.text ? 2 : 0) + item.text.length;
-    if (batch.length && (length + added > 50_000 || files + (item.attachments?.length ?? 0) > ATTACHMENTS_PER_REQUEST)) break;
-    batch.push(item);
-    length += added;
-    files += item.attachments?.length ?? 0;
-  }
-  return batch;
 }
 
 /** Build startTurn request content from merged queue entries. head is batch[0]. */

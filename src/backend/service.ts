@@ -100,7 +100,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { appendItem, applyQueueResult, dropEmptyQueue, holdItem, keepDeliveries, publishQueueClone, pushItem, queueCloneOf, releaseItem, removeEntries, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
+import { appendItem, applyQueueResult, dropEmptyQueue, keepDeliveries, publishQueueClone, pushItem, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -171,7 +171,7 @@ import { writeKeyOrExplain } from './write-key';
 import { currentDelegation, DELIVERED_KEPT, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, markSteerCut, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
-import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, takeQueueBatch, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
+import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
@@ -682,7 +682,7 @@ export class SessionService {
     session: id => this.sessions.get(id),
     closing: () => this.closing,
     cancelMainApplies: live => this.mainApplies.cancel(live),
-    hold: live => this.holdQueue(live, stoppedHold().text, false, undefined, stoppedHold().i18n),
+    hold: live => this.holdQueue(live, stoppedHold().text, false, stoppedHold().i18n),
     report: id => checkReport(id, this.subSessionDeps),
     closeBudget: live => this.budget.maybeClose(live),
   };
@@ -1510,7 +1510,7 @@ export class SessionService {
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
-      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
+      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
       cancelRecovery: session => { this.dropRecovery(session, 'cancelled'); },
       busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id),
       preparingBudget: id => this.sendPreparing.get(id)?.budget,
@@ -4588,7 +4588,7 @@ export class SessionService {
       if (cancelledBeforeSend && receiptRefs.length) {
         try { for (const ref of receiptRefs) this.store.discardReceipts(ref.hostId, session.id, [ref.requestId]); this.changed(session.id); } catch { /* Any remaining receipt is rechecked under the same ID. */ }
       }
-      if (cancelledBeforeSend) { const why = stoppedHold(); this.holdQueue(session, why.text, false, undefined, why.i18n); } // Stopping holds text that arrived during preparation too.
+      if (cancelledBeforeSend) { const why = stoppedHold(); this.holdQueue(session, why.text, false, why.i18n); } // Stopping holds text that arrived during preparation too.
       if (haltedBeforeSend) { this.budget.holdForHalt(session, budgetRef, spec); this.changed(); return this.snapshot(session.id); }
       throw error;
     } finally {
@@ -6006,7 +6006,7 @@ export class SessionService {
     if (!this.closing && (session.queue ?? []).some(item => item.state === 'pending')) {
       // Skip separate queue hold notifications. Failure and unknown outcomes already triggered completion notices, and users initiated stops.
       const why = turn.status === 'completed' ? undefined : queueHoldAfter(turn, waiting);
-      if (why) this.holdQueue(session, why.text, false, turn.status === 'failed' ? turn.recovery?.origin ?? turn.id : undefined, why.i18n, item => !arrivedAfterStop(turn, item, session));
+      if (why) this.holdQueue(session, why.text, false, why.i18n, turn);
       if (!why || session.queue?.some(item => item.state === 'pending')) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
     }
     this.budget.afterQueue(this.autoContinueDeps, this.sessions.get(session.id) ?? session, turn); // Open continuation first after interruption and report to the parent only after it finishes. Once the queue is held and idle, close failed request budgets without scheduled recovery.
@@ -6027,14 +6027,7 @@ export class SessionService {
     if (this.restarting.has(session.id) || this.mainApplies.applying.has(session.id)) return;
     // Start nothing in sessions with scheduled continuation. Preserve queued items.
     if (session.recovery || this.planning.has(session.id)) return;
-    // Drop delegation result entries already delivered in full.
-    const stale = (session.queue ?? []).filter(item => item.delivery && !item.delivery.some(id => undelivered(session, id)));
-    if (stale.length) {
-      removeEntries(session, stale);
-      dropEmptyQueue(session);
-      try { this.store.save(session); } catch (error) { this.storage.set(error); return; }
-    }
-    const batch = takeQueueBatch(session.queue, userFirst);
+    const { batch } = this.store.queueFlow(session, { kind: 'drain', userFirst }, error => this.storage.set(error));
     const head = batch[0];
     if (!head) return;
     // Check run eligibility against any per-request target.
@@ -6048,29 +6041,25 @@ export class SessionService {
           return { text: `${ENGINE_LABELS[target.engine]} 준비가 필요해 멈춰 뒀어. ${problem}`, i18n: wire('wireWork.held.engineNotReady', { engine: ENGINE_LABELS[target.engine], problem: wireLocal(target.problemI18n ?? info?.detailI18n, problem, 'ko'), ...{ problemEn: wireLocal(target.problemI18n ?? info?.detailI18n, problem, 'en') } }) };
         })()
           : this.lockReasonOf(session);
-    if (blocked) { this.holdQueue(session, blocked.text, true, undefined, blocked.i18n); return; }
+    if (blocked) { this.holdQueue(session, blocked.text, true, blocked.i18n); return; }
     const receiptRefs = this.receiptRefsForIds(session.id, batch.map(item => item.id));
     for (const ref of receiptRefs) {
       const receipt = this.store.readReceipt(ref.hostId, ref.requestId);
       if (receipt && receiptHasLegacyNullAttachmentSha(receipt)) {
-        this.holdQueue(session, '접수에 첨부 확인 값이 없어. prepare-send로 새 접수를 준비해 줘.', true, undefined, wire('wireWork.held.prepareSend'));
+        this.holdQueue(session, '접수에 첨부 확인 값이 없어. prepare-send로 새 접수를 준비해 줘.', true, wire('wireWork.held.prepareSend'));
         return;
       }
     }
     void this.startTurn(session, queuedTurnSpec(batch, receiptRefs))
-      .catch(error => this.holdQueue(this.sessions.get(session.id) ?? session, `다음 요청을 시작하지 못해 멈춰 뒀어. ${message(error)}`, true, undefined, wire('wireWork.held.nextStartFailed', wireReason(error))));
+      .catch(error => this.holdQueue(this.sessions.get(session.id) ?? session, `다음 요청을 시작하지 못해 멈춰 뒀어. ${message(error)}`, true, wire('wireWork.held.nextStartFailed', wireReason(error))));
   }
 
   /** Hold all unstarted items. Block automatic runs even if saving fails. Post an attention notice if announce is set. */
-  private holdQueue(session: Session, reason: string, announce = true, heldFor?: string, reasonI18n?: WireText, only: (item: QueuedRequest) => boolean = () => true): void {
-    if (!(session.queue ?? []).some(item => item.state === 'pending' && only(item))) return;
-    // Only the queue changes. A full copy would need the pack of an archived conversation, and a missing folder can be the reason for the hold.
-    const next = this.archive.has(session.id) ? copySession(session, queueCloneOf(session)) : this.store.copyForSave(session);
-    // heldFor identifies the failed chain's origin. Release only those items when continuation finishes.
-    for (const item of next.queue ?? []) if (item.state === 'pending' && only(item)) holdItem(item, reason, reasonI18n, heldFor);
-    try { this.store.save(next); }
-    catch (error) { this.reportError(`대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.queueHoldNotSaved', { reason: message(error) })); }
-    publishQueueClone(session, next);
+  private holdQueue(session: Session, reason: string, announce = true, reasonI18n?: WireText, after?: Turn): void {
+    const { changed } = this.store.queueFlow(session, { kind: 'hold', reason, i18n: reasonI18n, after }, error => {
+      this.reportError(`대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.queueHoldNotSaved', { reason: message(error) }));
+    });
+    if (!changed) return;
     this.changed();
     const first = session.queue?.find(item => item.state === 'held');
     if (announce && first) this.announce(session, heldNotice(first.id, reason, reasonI18n));
@@ -6156,13 +6145,10 @@ export class SessionService {
   /** After a continuation completes, release only items held by that chain to pending. */
   private releaseHeldFor(live: Session, origin: string): void {
     const session = this.sessions.get(live.id) ?? live;
-    if (!(session.queue ?? []).some(item => item.state === 'held' && item.heldFor === origin)) return;
-    const next = this.store.copyForSave(session);
-    for (const item of next.queue ?? []) if (item.state === 'held' && item.heldFor === origin) releaseItem(item);
-    try { this.store.save(next); }
-    catch (error) { this.reportError(`보류한 대기를 해제한 상태를 저장하지 못했습니다. 자동으로 보내지는 않습니다. ${message(error)}`); return; }
-    publishQueueClone(session, next);
-    this.changedGlobal(session.id);
+    const { changed } = this.store.queueFlow(session, { kind: 'release', origin }, error => {
+      this.reportError(`보류한 대기를 해제한 상태를 저장하지 못했습니다. 자동으로 보내지는 않습니다. ${message(error)}`);
+    });
+    if (changed) this.changedGlobal(session.id);
   }
 
   /** Build an engine target by account ID or default login if unspecified. Never substitute a missing selection. */
@@ -7522,7 +7508,7 @@ export class SessionService {
     if (this.closing) return;
     // Compaction released the slot. Run pending applies first. drain skips applying sessions and settleMainApplies drains after completion.
     this.mainApplies.settleAll();
-    if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, undefined, stopped.i18n); }
+    if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, stopped.i18n); }
     else this.drain(session, session.turns.some(t => t.id === record.afterTurnId && this.budget.segmentEnded(t)));
     this.budget.afterCompaction(this.autoContinueDeps, this.sessions.get(session.id) ?? session, record.afterTurnId); // Evaluate interrupted turn continuation and close the budget held by compaction if no work remains.
     checkReport(session.id, this.subSessionDeps);
@@ -8140,7 +8126,7 @@ export class SessionService {
     if (this.closing) return;
     // Summary slot released. Run pending applies first. drain below skips applying sessions.
     this.mainApplies.settleAll();
-    if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, undefined, stopped.i18n); }
+    if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, stopped.i18n); }
     else this.drain(session);
     checkReport(session.id, this.subSessionDeps);
     this.budget.maybeClose(session);
