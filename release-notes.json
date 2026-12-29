@@ -10,6 +10,11 @@
         "kind": "new",
         "ko": "처음 설치해 시작할 때 이용약관 동의를 받습니다. 이미 설정을 마친 설치에는 묻지 않습니다.",
         "en": "First-run setup now asks you to agree to the Terms of Use. Installs that already finished setup are not asked."
+      },
+      {
+        "kind": "fixed",
+        "ko": "첫 실행에서 위임을 자동으로 켜지 않고, 마지막 화면의 체크칸을 선택한 경우에만 켭니다. 이미 켜 둔 설정은 그대로입니다.",
+        "en": "First-run setup no longer turns delegation on by itself; it is on only if you check the box on the last page. Existing settings are unchanged."
       }
     ]
   },

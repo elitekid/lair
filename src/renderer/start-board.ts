@@ -15,11 +15,13 @@ import { engineBrand } from './brand.js';
 import { focusComposer } from './composer.js';
 import { engineLoginBusy } from './engine-login.js';
 import { engineInstallButton, engineInstallStartKey } from './engine-install-view.js';
+import { delegationCompanies } from './delegation-companies.js';
 import { badge, ENGINE_WIDE, engineDisplayDetail, engineGuide, engineStateBadgeFor, hostName, remoteViewOnly, targetOf, termsPending, wireConnectedName } from './first-run.js';
 import { hostSupports } from './host-features.js';
 import { chooseFolder } from './host-folder.js';
 import { PRIVACY_URL, TERMS_URL } from './legal-links.js';
 import { t as commonText } from '../shared/i18n/common.js';
+import { t as shellText } from '../shared/i18n/shell.js';
 import { toast } from './modals.js';
 import { restartForWorkspace } from './panels.js';
 import { browserLinkHtml } from './remote-secrets.js';
@@ -47,8 +49,9 @@ const ui = {
   scene: 'auto' as 'auto' | 'connect',
   /** Final full access consent checkbox starts checked. Users may clear it. Never persist it. */
   consent: true,
-  /** Terms agreement box on the first screen starts unchecked and is never persisted. */
+  /** Terms agreement box on the first screen and delegation box on the final page start unchecked and are never persisted. */
   terms: false,
+  delegate: false,
   heroStarted: false,
   noticeOpen: false,
   /** Final suggested folders list expansion, initially collapsed. */
@@ -133,7 +136,7 @@ export function forgetBoard(): void {
   openFlag = false;
   ui.scene = 'auto'; ui.path = ''; ui.editFolder = false; ui.sceneKey = '';
   ui.link = null; ui.code = ''; ui.linkError = ''; ui.error = ''; ui.autoTried = false;
-  ui.heroStarted = false; ui.noticeOpen = false; ui.consent = true; ui.terms = false;
+  ui.heroStarted = false; ui.noticeOpen = false; ui.consent = true; ui.terms = false; ui.delegate = false;
   ui.foldCli = false; ui.suggestOpen = false;
   ui.row = ''; ui.optError = ''; ui.optErrorRow = ''; ui.pickEngine = ''; ui.optLink = false;
   ui.themeAsked = false; ui.openedUnfinished = false; ui.resuming = false; ui.renderedKey = '';
@@ -879,7 +882,7 @@ async function settle(): Promise<void> {
   if (snapshot.firstRun.finished && snapshot.firstRun.later) closeBoardAndFocus();
 }
 
-/** If checked, record consent before completion. On rejection keep the reason visible and leave setup unfinished. */
+/** If checked, record consent and turn on delegation before completion. On rejection keep the reason visible and leave setup unfinished. */
 async function finishNow(): Promise<void> {
   if (remoteViewOnly()) return;
   // Check before sending since early board closure clears the run between completion requests.
@@ -887,6 +890,8 @@ async function finishNow(): Promise<void> {
   const done = await run('finish', async () => {
     // Send only under the same conditions that show the checkbox to avoid recording hidden selections.
     if (ui.consent && app.snapshot && approvalUnchosen(app.snapshot)) await window.lair.request({ kind: 'set-approval-consent' });
+    // Command delegation keeps its own consent, so it is not accepted here.
+    if (ui.delegate && app.snapshot && offersDelegation(app.snapshot)) await window.lair.request({ kind: 'set-delegation', enabled: true });
     await window.lair.request({ kind: 'first-run', action: 'finish' });
   });
   if (!done) return;
@@ -985,29 +990,35 @@ function optionalHost(snapshot: Snapshot): OptHost {
   };
 }
 
-/** Full access consent starts checked. If cleared, ask separately on first send. */
-function consentBox(): HTMLElement {
+/** One checkbox with its sentence beside it and the remaining lines in a small list below. */
+function agreementBox(role: 'consent' | 'delegate', checked: boolean, change: (value: boolean) => void, sentence: string, lines: string[]): HTMLElement {
   const box = node('div', 'sb-checks sb-consent');
   const label = node('label', 'sb-check');
   const check = node('input');
-  check.type = 'checkbox'; check.dataset.role = 'consent'; check.checked = ui.consent; check.disabled = blocked();
-  check.addEventListener('change', () => { ui.consent = check.checked; });
-  // Place one sentence describing consent beside the checkbox and the remaining three in a small list below. Preserve wording.
-  const agreement = node('span', 'lair-wrap', startText('start.board.consent'));
-  agreement.id = 'sb-consent-label';
+  check.type = 'checkbox'; check.dataset.role = role; check.checked = checked; check.disabled = blocked();
+  check.addEventListener('change', () => { change(check.checked); });
+  const agreement = node('span', 'lair-wrap', sentence);
+  agreement.id = `sb-${role}-label`;
   const details = node('ul', 'sb-consent-details');
-  details.id = 'sb-consent-details';
-  details.append(
-    node('li', '', startText('start.board.consent.verification')),
-    node('li', '', startText('start.board.consent.responsibility')),
-    node('li', '', startText('start.board.consent.settings')),
-  );
+  details.id = `sb-${role}-details`;
+  details.append(...lines.map(line => node('li', '', line)));
   check.setAttribute('aria-labelledby', agreement.id);
   check.setAttribute('aria-describedby', details.id);
   label.append(check, agreement);
   box.append(label, details);
   return box;
 }
+
+/** Full access consent starts checked. If cleared, ask separately on first send. Preserve wording. */
+const consentBox = (): HTMLElement => agreementBox('consent', ui.consent, value => { ui.consent = value; }, startText('start.board.consent'),
+  [startText('start.board.consent.verification'), startText('start.board.consent.responsibility'), startText('start.board.consent.settings')]);
+
+/** Delegation is offered only while it is off and role defaults exist. Reopened boards use settings. */
+const offersDelegation = (snapshot: Snapshot): boolean => !snapshot.delegation?.enabled && Boolean(snapshot.delegation?.policy);
+
+/** Delegation starts unchecked and names the same recipients and usage as the settings dialog. */
+const delegationBox = (): HTMLElement => agreementBox('delegate', ui.delegate, value => { ui.delegate = value; }, startText('start.board.delegate'),
+  [shellText('shell.delegationDialog.sentBody', { companies: delegationCompanies() }), shellText('shell.delegationDialog.usageBody'), startText('start.board.delegate.settings')]);
 
 const openExternal = (url: string) => void window.lair.terminal.openLink(url).catch((reason: unknown) => toast(commonText('common.toast.openLinkFailed', { reason: messageOf(reason) }), 4000));
 
@@ -1086,6 +1097,7 @@ function optionalStage(snapshot: Snapshot, reopen: boolean): Stage {
   const buttons = picked ? actions(primary, linkButton(startText('start.suggest.skip'), 'finish-skip', () => { void finishNow(); })) : actions(primary);
   // Keep save and completion errors directly below the primary button to avoid pushing them below the list.
   const consent = !reopen && approvalUnchosen(snapshot) ? [consentBox()] : [];
+  if (!reopen && offersDelegation(snapshot)) consent.push(delegationBox());
   const failed = ui.error ? [alert(ui.error)] : [];
   return { key: reopen ? 'reopen' : 'optional', nodes: [...consent, buttons, ...failed, stepTitle(startText('start.board.optTitle')), ...(suggest ? [suggest] : []), list] };
 }
@@ -1134,7 +1146,7 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
   syncWorkScan(wanted, folderDone(snapshot) || Boolean(snapshot.workspace.path));
   const key = JSON.stringify([remote, inputOpen(), hostName(), snapshot.engines, snapshot.newChatDefault, snapshot.approvalConsented, ui.heroStarted, ui.noticeOpen, snapshot.engineLogins ?? null, hostSupports(GUEST_FEATURE_ACCOUNTS_V2),
     snapshot.firstRun, snapshot.workspace, snapshot.storage, ui.scene, ui.path, ui.editFolder, ui.busy, ui.error, ui.link, ui.linkBusy, ui.linkError, ui.foldCli,
-    ui.row, ui.optBusy, ui.optError, ui.optErrorRow, ui.pickEngine, ui.theme, ui.optLink, snapshot.delegation?.enabled ?? null, uiLanguageSettingNow(), false,
+    ui.row, ui.optBusy, ui.optError, ui.optErrorRow, ui.pickEngine, ui.theme, ui.optLink, snapshot.delegation?.enabled ?? null, Boolean(snapshot.delegation?.policy), uiLanguageSettingNow(), false,
     app.backendUnavailable, app.restarting, next.busy(), engineLoginBusy(), ENGINE_IDS.map(id => engineInstallStartKey(id)),
     workKey(), suggestKey()]);
   if (key === ui.renderedKey && root.childElementCount) return;

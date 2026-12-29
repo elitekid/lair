@@ -267,7 +267,7 @@ export function createDelegationPolicy(deps: DelegationPolicyDeps) {
   }
 
   /**
-   * Enable delegation and seed balanced role defaults from the first engine login.
+   * Seed balanced role defaults from the first engine login. Delegation stays off without consentedAt until the person turns it on.
    * Apply only during unfinished or deferred firstRun onboarding. Upgrades preserve settings for users who completed onboarding.
    * Preserve any saved delegation field, including explicit disabling, as with a quick settings preset selection.
    * Later logins preserve user edits. commandConsentVersion requires separate explicit consent.
@@ -287,7 +287,7 @@ export function createDelegationPolicy(deps: DelegationPolicyDeps) {
     const lead = policy.roles.implement?.targets?.[0];
     deps.commitSettings(draft => {
       if (draft.delegation) return; // Preserve a user choice made just before saving.
-      draft.delegation = { enabled: true, engine: lead?.engine ?? 'claude', model: lead?.model ?? 'sonnet', policy, consentedAt: new Date().toISOString() };
+      draft.delegation = { enabled: false, engine: lead?.engine ?? 'claude', model: lead?.model ?? 'sonnet', policy };
       markQuickSetup(draft, 'delegation-preset');
     });
     deps.changed();
