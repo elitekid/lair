@@ -1,4 +1,5 @@
 // Service-independent run records for duplicate detection, engine dispatch and result save retries.
+import { markDelivered, recordDeliveryAttempt, rollbackDelivery } from './delegation-state';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { AppRequest, ChildResult, Delegation, RequestReceiptView, ResultFile, Session, Turn } from '../shared/contracts';
@@ -16,19 +17,11 @@ import { within } from './workspace';
 /** Is holdKey a strict ancestor of ownKey? Exclude the same folder and descendants. within takes parent first. */
 export function holdAbove(holdKey: string, ownKey: string): boolean { return within(holdKey, ownKey) && !within(ownKey, holdKey); }
 
-/** Delivery attempts retained per delegation. Drop oldest first on overflow. */
-const DELIVERY_ATTEMPTS_KEPT = 20;
-
 /** Clear the delivery fingerprint (sent-context.ts) on engine compaction. Increment the request count for completed auto-compaction and return true when incremented so it can be saved immediately before shutdown. */
 export function noteCompacted(sent: { markCompacted(session: Session, slot: string, turnId: string): void }, session: Session, slot: string, turn: Turn, done?: { preTokens?: number }): boolean {
   sent.markCompacted(session, slot, turn.id);
   if (done) turn.autoCompactions = [...(turn.autoCompactions ?? []), done];
   return Boolean(done);
-}
-
-/** Append an attempt to deliver a delegation result to the main model in a new history array. deliveredTurnId remains authoritative. */
-export function recordDeliveryAttempt(item: Delegation, attempt: DeliveryAttempt): void {
-  item.delivery = { attempts: [...(item.delivery?.attempts ?? []), attempt].slice(-DELIVERY_ATTEMPTS_KEPT) };
 }
 
 /** Identify correction and apply-result-only redeliveries before recording delivery. */
@@ -49,13 +42,6 @@ export function deliveryPending(item: Delegation): boolean {
   // Never send results from delegations started by requests removed through message undo.
   if (item.deliveryCanceled) return false;
   return !item.deliveredTurnId || (item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined);
-}
-
-/** Record the carrying request in deliveredTurnId on first delivery. For corrections set correctionDeliveredTurnId, preserve prior delivery and return true. */
-export function markDelivered(item: Delegation, turnId: string): boolean {
-  if (!item.deliveredTurnId) { item.deliveredTurnId = turnId; return false; }
-  if (item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) { item.correctionDeliveredTurnId = turnId; return true; }
-  return false;
 }
 
 /** Record the child result's delivery request ID and time. If already recorded, do nothing and return false. */
@@ -165,9 +151,7 @@ export function stampDispatched(session: Session, turn: Turn, engine: string, ap
     turn.dispatch = 'pending';
     delete turn.dispatchedAt;
     for (const item of delivered) {
-      if (correctionIds.has(item.id)) delete item.correctionDeliveredTurnId; else delete item.deliveredTurnId;
-      const prior = priorAttempts.get(item);
-      if (prior) item.delivery = prior; else delete item.delivery;
+      rollbackDelivery(item, correctionIds.has(item.id), priorAttempts.get(item));
     }
     if (keptResults) session.childResults = keptResults;
     for (const item of children) { delete item.deliveredTurnId; delete item.deliveredAt; }

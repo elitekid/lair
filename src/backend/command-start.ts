@@ -1,4 +1,5 @@
 // Start command tool runs using only the required functions, without passing the service object.
+import { appendDelegation, recordCommandStop, recordSupervisor, undoDelegationStart } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -169,10 +170,10 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   const attempt = lineage?.attempt ?? FIRST_ATTEMPT;
   const delegation: Delegation = { id, turnId, mode: 'command', directory, task: description || firstLine(command, 300) || '명령', command, timeoutMinutes: minutes,
     ...(description ? { description } : {}), outputFile, attempt, ...(lineage ? { retryOf: lineage.retryOf } : {}), ...(charged.ref ? { budgetId: charged.ref.budgetId } : {}), status: 'running', createdAt: new Date().toISOString() };
-  session.delegations = [...(session.delegations ?? []), delegation];
+  appendDelegation(session, delegation);
   try { deps.saveSession(session, id); }
   catch (error) {
-    session.delegations = session.delegations.filter(item => item !== delegation);
+    undoDelegationStart(session, delegation);
     deps.releaseWrite(id);
     deps.storageSet(error);
     return refuse(R.saveFailed(message(error)));
@@ -185,7 +186,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
       const live = deps.sessions().get(sessionId);
       const item = live?.delegations?.find(candidate => candidate.id === id);
       if (!live || !item || item.status !== 'running') return;
-      item.supervisor = { pid: started.pid, ...(started.startedAt ? { startedAt: started.startedAt } : {}), ...(started.supervisorPid > 0 ? { supervisorPid: started.supervisorPid } : {}) };
+      recordSupervisor(item, started);
       try { deps.saveSession(live, id); } catch { /* Keep running if saving fails. */ }
     } });
   // Save the reason before sending stop so restoreCommandEnd can classify a result file's stop after a shutdown during cancellation.
@@ -195,7 +196,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     const live = deps.sessions().get(sessionId);
     const item = live?.delegations?.find(candidate => candidate.id === id);
     if (live && item && item.status === 'running' && !item.stopReason) {
-      item.stopReason = entry.reason;
+      recordCommandStop(item, entry.reason);
       try { deps.saveSession(live, id); } catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }
     }
     entry.run.stop();

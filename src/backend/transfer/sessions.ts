@@ -1,5 +1,6 @@
 // Collect, preview, import and undo session packages.
 // Inject only TransferSessionDeps. package.ts handles package structure and blobs, and schema.ts validates shape.
+import { appendDelegations, removeDelegatedTurns, replaceDelegations } from '../delegation-state';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -182,7 +183,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
     head.turns = full.turns.filter(turn => FINISHED.has(turn.status)).map(transferTurn);
     if (!head.turns.length) head.excluded = 'empty';
     const turnIds = new Set(head.turns.map(turn => turn.id));
-    head.delegations = (full.delegations ?? []).filter(item => item.status !== 'running' && turnIds.has(item.turnId)).map(transferDelegation);
+    replaceDelegations(head, (full.delegations ?? []).filter(item => item.status !== 'running' && turnIds.has(item.turnId)).map(transferDelegation));
     head.delegationTexts = head.delegations.flatMap((item): TransferDelegationText[] => {
       const saved = store.readDelegationText(session.id, item.id);
       const task = store.readDelegationTask(session.id, item.id);
@@ -371,7 +372,7 @@ function createFrom(input: SessionApplyInput, source: TransferSession, title: st
       if (customTitle) created.customTitle = true; else delete created.customTitle;
       if (tagId !== undefined) created.tagId = tagId;
       created.turns = converted.turns;
-      if (converted.delegations.length) created.delegations = converted.delegations;
+      if (converted.delegations.length) replaceDelegations(created, converted.delegations);
       created.createdAt = iso(source.createdAt);
       created.updatedAt = iso(source.updatedAt);
       created.seenAt = created.updatedAt;
@@ -415,7 +416,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
     install(store, stage, localId);
     deps.commitSession(localId, next => {
       next.turns = [...next.turns, ...converted.turns];
-      if (converted.delegations.length) next.delegations = [...(next.delegations ?? []), ...converted.delegations];
+      if (converted.delegations.length) appendDelegations(next, converted.delegations);
       next.updatedAt = iso(now);
     });
     try {
@@ -436,7 +437,7 @@ function appendTo(input: SessionApplyInput, source: TransferSession, localId: st
       try {
         deps.commitSession(localId, next => {
           next.turns = next.turns.filter(turn => !drop.has(turn.id));
-          if (next.delegations) next.delegations = next.delegations.filter(item => !drop.has(item.turnId));
+          removeDelegatedTurns(next, drop);
         });
       } catch { /* Failed removal leaves appended turns without an import record. */ }
       throw error;
@@ -524,7 +525,7 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
       const drop = new Set(ids);
       deps.commitSession(sessionId, next => {
         next.turns = next.turns.filter(turn => !drop.has(turn.id));
-        if (next.delegations) next.delegations = next.delegations.filter(item => !drop.has(item.turnId));
+        removeDelegatedTurns(next, drop);
       });
       changed(sessionId);
     }

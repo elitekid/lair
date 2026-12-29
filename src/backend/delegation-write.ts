@@ -1,5 +1,9 @@
 // Write delegations handle copy creation, candidate snapshot comparison, apply decisions, apply and undo operations, and cleanup.
 // service.ts owns persistence, reservations and session lists. This module handles disk and checkpoint storage, writing to the original only in runChange for apply or undo.
+import {
+  beginWriting, expireUndo, failOperation, finishOperation, finishWriteReview, recordFailure, recordFileResult, recordOperationError,
+  recordResult, recordSnapshotError, refuseFile, releasePlace, stampOperationEnd, withExpiredUndo,
+} from './delegation-state';
 import { WRITE_BLOCKED_MAX } from '../shared/delegation-write-limits';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -293,8 +297,7 @@ export function detachWritePlaces(
   for (const item of saved.delegations ?? []) for (const attempt of item.write?.attempts ?? []) {
     if (!attempt.place) continue;
     void removePlace(dataDir, attempt.place, item.write!.root).catch(() => undefined);
-    attempt.placeRemoved = { at: goneAt, reason: 'session-deleted' };
-    delete attempt.place;
+    releasePlace(attempt, goneAt, 'session-deleted');
   }
 }
 
@@ -682,40 +685,37 @@ export async function runChange(deps: ChangeDeps, op: DelegationApplyOp, steps: 
   const { vault, root } = deps;
   const tryPersist = (): boolean => { try { deps.persist(op); return true; } catch { return false; } };
   const fail = (error: string): { op: DelegationApplyOp; saved: boolean } => {
-    op.stage = 'failed';
-    op.error = error;
-    op.completedAt = new Date().toISOString();
+    failOperation(op, () => error, true);
     return { op, saved: tryPersist() };
   };
-  try { deps.persist(op); } catch (error) { op.stage = 'failed'; op.error = `작업 기록을 저장하지 못해 쓰지 않았습니다. ${reasonOf(error)}`; return { op, saved: false }; }
+  try { deps.persist(op); } catch (error) { failOperation(op, () => `작업 기록을 저장하지 못해 쓰지 않았습니다. ${reasonOf(error)}`, false); return { op, saved: false }; }
   const before = await deps.snapshot('before', op.id);
   if (!before.ok) {
     const why = before.reasonI18n ? wireReason(new WireError(before.reasonI18n, before.reason)) : { reason: before.reason, reasonEn: before.reason };
-    op.errorI18n = wire('wireWork.deleg.change.beforeSnapshot', why);
-    return fail(wireLocal(op.errorI18n, before.reason, 'ko'));
+    const text = recordSnapshotError(op, wire('wireWork.deleg.change.beforeSnapshot', why));
+    return fail(wireLocal(text, before.reason, 'ko'));
   }
-  op.beforeCheckpoint = before.record.id;
-  op.stage = 'writing';
+  beginWriting(op, before.record.id);
   try { deps.persist(op); } catch (error) { return fail(`작업 기록을 저장하지 못해 쓰지 않았습니다. ${reasonOf(error)}`); }
 
   let touched = 0;
   const settle = (file: DelegationApplyOp['files'][number], { code, detail }: { code: number; detail: string }, remove: boolean) => {
     switch (code) {
-      case 34: file.result = 'failed'; file.reason = '쓸 수 없는 경로입니다.'; file.reasonI18n = wire('wireWork.deleg.item.unsafePath'); return;
-      case 30: file.result = 'skipped'; file.reason = '이미 같아 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipSame'); file.skip = 'same'; break;
-      case 31: file.result = 'skipped'; file.reason = '직전에 원래 폴더에서 바뀌어 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipChanged'); break;
-      case 32: file.result = 'skipped'; file.reason = '앞 스냅숏에 내용이 없어 지우지 않음.'; file.reasonI18n = wire('wireWork.deleg.change.skipDeleteNoBefore'); break;
-      case 33: file.result = 'deleted'; break;
+      case 34: recordFileResult(file, 'failed', '쓸 수 없는 경로입니다.', wire('wireWork.deleg.item.unsafePath')); return;
+      case 30: recordFileResult(file, 'skipped', '이미 같아 건너뜁니다.', wire('wireWork.deleg.change.skipSame'), 'same'); break;
+      case 31: recordFileResult(file, 'skipped', '직전에 원래 폴더에서 바뀌어 건너뜁니다.', wire('wireWork.deleg.change.skipChanged')); break;
+      case 32: recordFileResult(file, 'skipped', '앞 스냅숏에 내용이 없어 지우지 않음.', wire('wireWork.deleg.change.skipDeleteNoBefore')); break;
+      case 33: recordFileResult(file, 'deleted'); break;
       default: {
         if (remove) { refuse(file, writeIoError(code, 'unlink', join(root, file.path))); return; }
         const reason = snapshotReason({ code, detail }, file.path);
-        if (reason) { file.result = 'failed'; file.reason = reason.text; file.reasonI18n = reason.i18n; } else file.result = 'written';
+        if (reason) { recordFileResult(file, 'failed', reason.text, reason.i18n); } else recordFileResult(file, 'written');
       }
     }
     touched += 1;
   };
   const refuse = (file: DelegationApplyOp['files'][number], error: unknown) => {
-    file.result = 'failed'; file.reason = reasonOf(error); const i18n = wireOf(error); if (i18n) file.reasonI18n = i18n;
+    refuseFile(file, () => reasonOf(error), () => wireOf(error));
     touched += 1;
   };
   const pending = op.files.flatMap((file, index) => file.result === 'pending' && steps[index] ? [{ file, step: steps[index] }] : []);
@@ -749,17 +749,16 @@ export async function runChange(deps: ChangeDeps, op: DelegationApplyOp, steps: 
   const wrote = op.files.some(file => file.result === 'written' || file.result === 'deleted');
   // For files without steps count only recorded failures as unmet. Exclude conflicts skipped by the apply plan.
   const unmet = op.files.some((file, index) => steps[index] ? file.result !== 'written' && file.result !== 'deleted' && !(file.result === 'skipped' && file.skip === 'same') : file.result === 'failed');
-  op.completedAt = new Date().toISOString();
+  stampOperationEnd(op, new Date().toISOString());
   if (!after.ok) {
-    op.stage = wrote ? 'partial' : 'failed';
+    finishOperation(op, wrote ? 'partial' : 'failed');
     const why = after.reasonI18n ? wireReason(new WireError(after.reasonI18n, after.reason)) : { reason: after.reason, reasonEn: after.reason };
-    op.errorI18n = wire('wireWork.deleg.change.afterSnapshot', why);
-    op.error = wireLocal(op.errorI18n, after.reason, 'ko');
+    const text = recordSnapshotError(op, wire('wireWork.deleg.change.afterSnapshot', why));
+    recordOperationError(op, wireLocal(text, after.reason, 'ko'));
     return { op, saved: tryPersist() };
   }
-  op.afterCheckpoint = after.record.id;
-  op.stage = !unmet ? 'done' : wrote ? 'partial' : 'failed';
-  try { deps.persist(op); } catch (error) { op.error = `작업 기록을 저장하지 못했습니다. ${reasonOf(error)}`; return { op, saved: false }; }
+  finishOperation(op, !unmet ? 'done' : wrote ? 'partial' : 'failed', after.record.id);
+  try { deps.persist(op); } catch (error) { recordOperationError(op, `작업 기록을 저장하지 못했습니다. ${reasonOf(error)}`); return { op, saved: false }; }
   return { op, saved: true };
 }
 
@@ -869,15 +868,13 @@ export async function reconcileInterrupted(deps: { vault: CheckpointVault; root:
   const bounds = op.kind === 'undo' ? pathBounds(sources, deps.baseId, deps.afterOf) : undefined;
   const checks: { file: DelegationApplyOp['files'][number]; step: NativeStep }[] = [];
   const unclear = (file: DelegationApplyOp['files'][number], error: unknown) => {
-    file.result = 'failed';
-    file.reason = `중단 뒤 내용을 확인하지 못했습니다. ${reasonOf(error)}`;
-    file.reasonI18n = wire('wireWork.deleg.recover.inspectFailed', wireReason(error));
+    refuseFile(file, () => `중단 뒤 내용을 확인하지 못했습니다. ${reasonOf(error)}`, () => wire('wireWork.deleg.recover.inspectFailed', wireReason(error)));
   };
   for (const file of op.files) {
     if (file.result !== 'pending') continue;
     changed = true;
-    if (!wasWriting) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); continue; }
-    if (!snapshotValidNative(file.path)) { file.result = 'failed'; file.reason = '쓸 수 없는 경로입니다.'; file.reasonI18n = wire('wireWork.deleg.item.unsafePath'); continue; }
+    if (!wasWriting) { recordFileResult(file, 'skipped', '쓰기 전에 중단', wire('wireWork.deleg.recover.notWritten')); continue; }
+    if (!snapshotValidNative(file.path)) { recordFileResult(file, 'failed', '쓸 수 없는 경로입니다.', wire('wireWork.deleg.item.unsafePath')); continue; }
     try {
       if (op.kind === 'apply') {
         const afterId = deps.afterOf(op.attemptId);
@@ -900,10 +897,10 @@ export async function reconcileInterrupted(deps: { vault: CheckpointVault; root:
   for (const [index, { file, step }] of checks.entries()) {
     const { code, fail } = found[index];
     const written = step.mark ? code === 0 && Boolean(step.sha) : code === 30 && !fail;
-    if (written) { file.result = file.action === 'delete' ? 'deleted' : 'written'; file.reason = '재시작 때 확인'; file.reasonI18n = wire('wireWork.deleg.recover.confirmed'); }
+    if (written) { recordFileResult(file, file.action === 'delete' ? 'deleted' : 'written', '재시작 때 확인', wire('wireWork.deleg.recover.confirmed')); }
     else if (fail) unclear(file, snapshotReadError(fail));
-    else if (code === (step.mark ? 30 : 0)) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); }
-    else { file.result = 'failed'; file.reason = '중단 뒤 내용이 달라 확인 못 함'; file.reasonI18n = wire('wireWork.deleg.recover.differs'); }
+    else if (code === (step.mark ? 30 : 0)) { recordFileResult(file, 'skipped', '쓰기 전에 중단', wire('wireWork.deleg.recover.notWritten')); }
+    else { recordFileResult(file, 'failed', '중단 뒤 내용이 달라 확인 못 함', wire('wireWork.deleg.recover.differs')); }
   }
   return changed;
 }
@@ -950,11 +947,8 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
       const at = new Date().toISOString();
       const ids = new Set(ready.map(({ item }) => item.id));
       // Leave originals untouched until save succeeds and preserve lazy reads of past replies.
-      const delegations = session.delegations?.map(item => ids.has(item.id) && item.write
-        ? { ...item, write: { ...item.write, undoExpiredAt: at } }
-        : item);
-      persist(copySession(session, { delegations }));
-      for (const { item } of ready) item.write!.undoExpiredAt = at;
+      persist(copySession(session, withExpiredUndo(session, ids, at)));
+      for (const { item } of ready) expireUndo(item.write!, at);
       changed();
     }
   }
@@ -982,8 +976,7 @@ async function expireUnapplied(dataDir: string, sessionId: string, item: Delegat
     mutate(sessionId, item.id, target => {
       const found = target.attempts.find(candidate => candidate.id === attempt.id);
       if (!found?.place) return;
-      found.placeRemoved = { at: new Date(now).toISOString(), reason: 'expired' };
-      delete found.place;
+      releasePlace(found, new Date(now).toISOString(), 'expired');
     });
   }
 }
@@ -1015,8 +1008,7 @@ export async function expireKeptPlaces(dataDir: string, sessions: ReadonlyMap<st
         const at = new Date(now).toISOString();
         mutate(session.id, item.id, target => {
           for (const attempt of target.attempts) if (attempt.place) {
-            attempt.placeRemoved = { at, reason: outcome.kind };
-            delete attempt.place;
+            releasePlace(attempt, at, outcome.kind);
           }
         });
         for (const place of places) await removePlace(dataDir, place, write.root);
@@ -1078,49 +1070,18 @@ export function aggregateStatus(attempts: DelegationAttempt[], mapInterrupted = 
 }
 
 /**
- * Record one candidate's final status and result for captureAttempt. Return the copy location to remove (removing) or undefined.
- * The caller then saves, notifies and removes the copy in that order.
- */
-export function settleAttempt(target: DelegationAttempt, got: { status: DelegationAttempt['status']; error?: string; errorI18n?: WireText; unconfirmed: boolean; afterId?: string;
-  files?: DelegationAttempt['files']; filesError?: string; filesErrorI18n?: WireText; blocked?: string; blockedI18n?: WireText; ignoredNew?: string[] }): NonNullable<DelegationAttempt['place']> | undefined {
-  const { status, error, errorI18n, unconfirmed, afterId, files, filesError, filesErrorI18n, blocked, blockedI18n, ignoredNew } = got;
-  target.status = status;
-  target.completedAt = new Date().toISOString();
-  if (unconfirmed) target.resultUnknown = true;
-  else {
-    // Retain pid when the caller marks reapFailed so retention and reassignment checks continue to protect this candidate.
-    if (!target.reapFailed) { delete target.pid; delete target.pidStartedAt; }
-    delete target.resultUnknown;
-  }
-  if (error) { target.error = error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''); if (errorI18n) target.errorI18n = errorI18n; else delete target.errorI18n; }
-  if (afterId) target.afterCheckpoint = afterId;
-  if (files) target.files = files; else delete target.files;
-  if (filesError) { target.filesError = filesError; if (filesErrorI18n) target.filesErrorI18n = filesErrorI18n; else delete target.filesErrorI18n; } else { delete target.filesError; delete target.filesErrorI18n; }
-  if (blocked) { target.blocked = blocked; if (blockedI18n) target.blockedI18n = blockedI18n; else delete target.blockedI18n; } else { delete target.blocked; delete target.blockedI18n; }
-  // Remove a copy immediately for an empty complete change list with no block. Preserve it if new ignored files might contain worker output.
-  const empty = Boolean(target.place && files && !files.length && !blocked);
-  if (empty && ignoredNew) target.ignoredNew = ignoredNew; else delete target.ignoredNew;
-  const removing = empty && !ignoredNew && !unconfirmed && !target.reapFailed && !filesError ? target.place : undefined;
-  if (removing) { target.placeRemoved = { at: new Date().toISOString(), reason: 'no-changes' }; delete target.place; }
-  return removing;
-}
-
-/**
  * Even for one candidate the main agent checks user instructions before applying.
  */
 export function settleWriteRecord(item: Delegation, opts: { recovered: boolean; language: InstructionLanguage; diffs: Map<string, string>; omitted: boolean; sessionId?: string }): void {
   const { recovered, language, diffs, omitted, sessionId } = opts;
-  item.applyReview = 'main';
-  item.status = aggregateStatus(item.write!.attempts, recovered);
-  item.completedAt = new Date().toISOString();
+  finishWriteReview(item, () => aggregateStatus(item.write!.attempts, recovered));
   const cutShort = recovered && item.write!.attempts.some(attempt => attempt.status === 'interrupted');
   const body = writeResultBody(item, diffs, omitted && !diffs.size, language, cutShort ? engineText(SERVICE_ENGINE_TEXT.writeResult, language).recoveredHeadline : undefined,
     item.write!.attempts.some(applicableCandidate) ? { kind: 'pick' } : { kind: 'off', sessionId });
-  item.result = body.slice(0, 70_000).replace(/[\uD800-\uDBFF]$/, '');
-  if (body.length > 70_000) item.resultTruncated = true;
+  recordResult(item, body);
   const firstFailed = item.write!.attempts.find(attempt => attempt.error);
   const firstError = firstFailed?.error;
-  if (item.status === 'failed' || item.status === 'timeout') { if (firstError) { item.error = firstError.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''); if (firstFailed.errorI18n) item.errorI18n = firstFailed.errorI18n; else delete item.errorI18n; } }
+  if ((item.status === 'failed' || item.status === 'timeout') && firstError) recordFailure(item, firstError.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => firstFailed.errorI18n);
 }
 
 /** Path limit for main apply results. Summarize overflow as a count of additional paths. */

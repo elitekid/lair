@@ -1,5 +1,6 @@
 // Connect request-wide budgets to the service through the narrow BudgetHost interface.
 // RequestBudgets in request-budget.ts owns state transitions. Provide dependencies, admission checks, delegation charges, work card tools and request handlers here.
+import { markBudgetEnded, transferBudget } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import type { AttentionEvent, QueuedRequest, SentFrom, Session, Snapshot, Turn } from '../shared/contracts';
 import type { Delegation } from '../shared/delegation-types';
@@ -226,7 +227,7 @@ export class BudgetWiring {
         if (item.state === 'held') releaseItem(item);
       }
       for (const turn of turns) turn.budget = { ...newRef };
-      for (const item of delegations) item.budgetId = newRef.budgetId;
+      for (const item of delegations) transferBudget(item, newRef.budgetId);
       this.host.save(session);
       this.host.changed();
       this.host.drain(session);
@@ -265,7 +266,7 @@ export class BudgetWiring {
       const waiting = (session.queue ?? []).filter(item => item.state !== 'held' && !item.text && !item.attachments?.length && item.delivery?.some(id => ids.has(id)));
       this.host.resultsEnded(session, ids, waiting.map(item => item.id));
       if (!held && !borrowed.length && !waiting.length) continue;
-      for (const item of borrowed) item.budgetEnded = true;
+      for (const item of borrowed) markBudgetEnded(item);
       for (const item of waiting) { holdItem(item, ENDED_REASON, ENDED_I18N); clearWaitingFor(item); }
       if (held) {
         // Not those just held above: they stay for the user to resume or cancel.
@@ -718,7 +719,7 @@ export class BudgetWiring {
       const next = this.host.session(ref.sessionId)?.budget;
       return held.has(item.id) && (next?.follows !== ref.budgetId || next.ended?.how === 'user-end');
     });
-    for (const item of ended) item.budgetEnded = true;
+    for (const item of ended) markBudgetEnded(item);
     if (ended.length) this.host.save(session);
     const borrowed = (session.queue ?? []).filter(item => item.budget && item.budget.sessionId !== session.id);
     for (const lenderId of new Set(borrowed.map(item => item.budget!.sessionId))) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
@@ -758,7 +759,7 @@ export class BudgetWiring {
       for (const item of items) setBudget(item, ref);
       for (const item of active) resume(item.budgetId!, `del:${item.id}`);
       // What the user ended stays on the removed budget, so its late results are still held.
-      for (const item of delegations) if (!item.budgetEnded) item.budgetId = ref.budgetId;
+      for (const item of delegations) if (!item.budgetEnded) transferBudget(item, ref.budgetId);
       for (const turn of running) resume(turn.budget!.budgetId, `turn:${turn.id}`);
       // Write candidates are charged to the delegating turn, so a finished one moves with its running delegation.
       const turnIds = new Set([...running.map(turn => turn.id), ...active.map(item => item.turnId)]);

@@ -1,4 +1,5 @@
 // Handle delegation approval cancellation, delegation stops, send preparation cancellation, approval expiry and pre-send withdrawal plans without a service object.
+import { markRestartNotice } from './delegation-state';
 import type { Attachment, Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
@@ -38,7 +39,7 @@ export function recoverOrphanRunning(session: Session | undefined, delegationId:
   const status = item.status as Delegation['status'];
   const lastRun = item.runs?.[item.runs.length - 1];
   if (lastRun && !lastRun.end && (status === 'unknown' || status === 'interrupted')) endRunOnly(lastRun, status, now);
-  if (status === 'unknown' || status === 'interrupted') item.restartNotice = true;
+  if (status === 'unknown' || status === 'interrupted') markRestartNotice(item);
   return item;
 }
 

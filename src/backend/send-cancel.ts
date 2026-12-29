@@ -1,4 +1,5 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
+import { cancelDelivery } from './delegation-state';
 import type { Attachment, EngineId, EngineThread, QueuedRequest, Session, Steer, Turn } from '../shared/contracts';
 import type { SteerCut } from '../shared/session-run';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
@@ -295,7 +296,7 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
 
 /** Mark delegations whose results must be withheld on the plan clone so the transaction saves the delegation table too. */
 function markDeliveryCanceled(next: Session, canceled: readonly string[]): void {
-  for (const item of next.delegations ?? []) if (canceled.includes(item.id)) item.deliveryCanceled = true;
+  for (const item of next.delegations ?? []) if (canceled.includes(item.id)) cancelDelivery(item);
 }
 
 /** Remove queued delivery of withheld delegation results. For partial matches remove only matching IDs. */
@@ -392,7 +393,7 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     for (const id of plan.canceledDelegations) {
       const item = live.delegations?.find(entry => entry.id === id);
       if (!item) continue;
-      item.deliveryCanceled = true;
+      cancelDelivery(item);
       if (item.status !== 'running') continue;
       try {
         deps.stopDelegation(live.id, id);

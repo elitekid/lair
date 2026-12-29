@@ -1,5 +1,6 @@
 // Applies scheduled by the main AI, the user or the automatic setting for write delegation candidates.
 // Only conversations that hold a schedule are visited when a folder is released, so the cost does not grow with the number of conversations.
+import { clearMainApply, finishMainApply } from './delegation-state';
 import type { AppRequest, DelegationApplyPreview, DelegationChangeResult, Session } from '../shared/contracts';
 import type { Delegation, DelegationWrite } from '../shared/delegation-types';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
@@ -85,7 +86,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
   function cancel(session: Session): void {
     for (const item of session.delegations ?? []) {
       if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled' || item.mainApply.by === 'user' || item.mainApply.by === 'auto') continue;
-      try { deps.mutateWrite(session.id, item.id, (_write, target) => { delete target.mainApply; }); } catch { /* Persist on next save. */ }
+      try { deps.mutateWrite(session.id, item.id, (_write, target) => clearMainApply(target)); } catch { /* Persist on next save. */ }
     }
   }
 
@@ -172,10 +173,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
     if (!current) return;
     const wasDelivered = Boolean(current.item.deliveredTurnId);
     try {
-      deps.mutateWrite(sessionId, id, (_write, item) => {
-        item.mainApply = { attempt: plan.attempt, at: new Date().toISOString(), state, ...(conflicts ? { conflicts } : {}), detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(plan.by ? { by: plan.by } : {}) };
-        delete item.deliveredTurnId;
-      });
+      deps.mutateWrite(sessionId, id, (_write, item) => finishMainApply(item, plan, state, conflicts, detail));
     } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했습니다. ${message(error)}`); return; }
     const session = deps.session(sessionId);
     if (!session) return;

@@ -1,3 +1,4 @@
+import { leaveBatch, markDelivered, recordDeliveryAttempt, waitForBatch } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
 import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
@@ -7,7 +8,7 @@ import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore'
 import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
 import { dropEmptyQueue, dropUnsetQueue, holdItem, publishQueueClone, releaseItem, removeDeliveries, replaceOrDeleteQueue, resumeQueuedAsAi, setDelivery } from '../queue-state';
 import { RUNNING, message } from '../requests/common';
-import { attemptExtra, deliveryPending, markChildDelivered, markDelivered, recordDeliveryAttempt } from '../run-record';
+import { attemptExtra, deliveryPending, markChildDelivered } from '../run-record';
 import { queueHoldAfter } from '../run-end';
 import { releaseClaim, restoreSteer, steerOf, type SteerChain } from '../steer-steps';
 import { copySession } from '../turn-detail';
@@ -282,7 +283,7 @@ export class DeliveryBatches {
   settle(session: Session, id: string): void {
     const item = session.delegations?.find(entry => entry.id === id);
     if (!item) return;
-    item.deliveryWait = true;
+    waitForBatch(item);
     this.queueReady(session, item.turnId);
   }
 
@@ -341,7 +342,7 @@ export class DeliveryBatches {
   holdWaitingAtBoot(session: Session): boolean {
     const items = waitingOf(session);
     if (!items.length) return false;
-    for (const item of items) delete item.deliveryWait;
+    for (const item of items) leaveBatch(item);
     holdRestored(items.map(item => item.id), (ids, text, i18n) => queueDelivery(session, ids, 'held', text, i18n));
     return true;
   }
@@ -391,7 +392,7 @@ export class DeliveryBatches {
     // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
     const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
     const hold = budgetHold ?? (ended ? queueHoldAfter(ended, waiting) : undefined);
-    for (const item of items) { delete item.deliveryWait; this.resumed.delete(item.id); }
+    for (const item of items) { leaveBatch(item); this.resumed.delete(item.id); }
     const before = session.queue?.length ?? 0;
     queueDelivery(session, items.map(item => item.id), hold ? 'held' : 'pending', hold?.text, hold?.i18n, !budgetHold && waiting ? ended?.recovery?.origin ?? ended?.id : undefined);
     // Notify only for newly created held entries. Already queued IDs add no entry.

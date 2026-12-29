@@ -1,3 +1,4 @@
+import { loadCheckpointWrite, loadDelegations, recordDeliveryTurn } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -105,7 +106,7 @@ export function archivedOutcome(db: SessionDb, raw: string): Outcome {
 
 export function checkpointWrite(db: SessionDb, item: Record<string, unknown>): boolean {
   const result = storeNative<Native>().slReadRecord(db, 'wCheckpointWrite', JSON.stringify(item));
-  if (result.code === 1) Object.assign(item, JSON.parse(result.message));
+  if (result.code === 1) loadCheckpointWrite(item, JSON.parse(result.message));
   return result.code === 0 || result.code === 1;
 }
 
@@ -432,7 +433,8 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const refs = () => [...(session.queue?.flatMap(entry => entry.delivery ?? []) ?? []),
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
       const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
-      Object.assign(session, delegated.records, compacted.records);
+      loadDelegations(session, delegated.records);
+      Object.assign(session, compacted.records);
       if (head.review && !inPack) {
         const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
           queue: session.queue?.map((entry, index) => ({
@@ -454,7 +456,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
           }),
         })));
         if (review.restore.length) {
-          for (const [index, turnId] of review.restore) session.delegations![index].deliveredTurnId = turnId;
+          for (const [index, turnId] of review.restore) recordDeliveryTurn(session.delegations![index], turnId);
           keepItemsAt(session, review.keep);
           repaired.add(id);
         }

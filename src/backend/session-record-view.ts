@@ -1,5 +1,6 @@
 // Select and format delegation and compaction records for conversation state using only required values.
 // Select from original arrays before cloning or stripping bodies. Preserve stored records and order.
+import { hideResult, showApproval, showProgress, trimPreview } from './delegation-state';
 import type { Compaction, Delegation, Session, Turn } from '../shared/contracts';
 import { RECORD_VIEW_RECENT_RESULTS, RESULT_AREA_MODES, type RecordScopeRequest } from '../shared/turn-diff';
 import { TASK_PREVIEW_CHARS, type DelegationViewLookups } from './delegation-texts';
@@ -113,16 +114,12 @@ export function pickRecords(session: Pick<Session, 'delegations' | 'compactions'
 /** Format clones only. Replace full results with hasResult, include progress and pending approvals, and limit instructions to 300 characters and candidate replies to 1000. */
 export function slimDelegations(items: Delegation[], lookups: DelegationViewLookups): void {
   for (const item of items) {
-    if (item.result !== undefined || item.archived?.result) item.hasResult = true;
-    delete item.result;
+    hideResult(item);
     const live = item.status === 'running' ? lookups.progress(item.id) : undefined;
-    if (live) item.progress = live;
+    if (live) showProgress(item, live);
     const waiting = lookups.pendingApproval(item.id);
-    if (waiting) item.pendingApproval = { id: waiting.id, command: redactProviderKeys(waiting.command), cwd: redactProviderKeys(waiting.cwd), reason: redactProviderKeys(waiting.reason), at: waiting.at };
-    if (writeApplyWaiting(item)) item.applyWaiting = true;
-    if (item.task.length > TASK_PREVIEW_CHARS) item.task = item.task.slice(0, TASK_PREVIEW_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-    // Include only the start of write delegation worker replies. Stored replies are already capped at 10,000 characters.
-    for (const attempt of item.write?.attempts ?? []) if (attempt.reply && attempt.reply.length > 1000) attempt.reply = attempt.reply.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
+    if (waiting) showApproval(item, { id: waiting.id, command: redactProviderKeys(waiting.command), cwd: redactProviderKeys(waiting.cwd), reason: redactProviderKeys(waiting.reason), at: waiting.at });
+    trimPreview(item, Boolean(writeApplyWaiting(item)), TASK_PREVIEW_CHARS);
   }
 }
 
