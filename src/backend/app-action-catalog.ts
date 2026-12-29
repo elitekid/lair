@@ -186,11 +186,9 @@ interface CheckIssue {
 }
 
 export interface ActionDecision extends CheckIssue {
-  leanOutcome: AppActionOutcome;
-  leanSuccess: boolean;
-  leanRecorded: ResultDecision['recorded'];
   titleKo: string;
   titleEn: string;
+  standalone: '' | 'read' | 'single';
   instruct: boolean;
   digest: string;
   targets: string[];
@@ -355,7 +353,7 @@ interface RunStart {
   state: ActionState;
   origin: ActionOrigin;
   input: { explicit: boolean; engine: string; hasModel: boolean; parent: string; hasParent: boolean; fallback: string; owners: string[];
-    now: number; closed: boolean; busy: boolean; child: boolean; edit: boolean; hasId: boolean; ko: boolean; foreignOwner: boolean; missingSession: boolean };
+    now: number; closed: boolean; turn: string; child: boolean; edit: boolean; hasId: boolean; ko: boolean; foreignOwner: boolean; missingSession: boolean };
   access: { mode: string; automatic: boolean; consent: boolean; elevated: boolean; question: string; actions: string[];
     proposals: { id: string; before: string; after: string }[]; picked: string[] };
 }
@@ -378,6 +376,28 @@ export interface QueueDecision {
   queued: number; turn: number; steer: number; wrap: boolean; queueHeld: boolean; stopped: boolean;
 }
 interface QueuePair { name: string; value: string }
+interface PlanRaw {
+  object: boolean; known: boolean; shell: boolean; name: string; channel: string; alone: boolean;
+  command: boolean; args: boolean; remote: boolean; project: boolean; common: number;
+}
+interface PlanSpec extends Pick<ActionDecision, 'effect' | 'instruct' | 'digest' | 'creation' | 'follow' | 'ask' | 'workspace' |
+  'full' | 'automatic' | 'probe' | 'questions' | 'irreversible' | 'guide'> {
+  name: string; target: boolean; path: boolean; action: string; tree: string; valid: boolean;
+  method: string; units: number; nul: boolean;
+}
+export interface PlanEvent {
+  answer: string; stopped: boolean; closed: boolean; enabled: boolean; automatic: boolean; now: number; present: boolean; origin: ActionOrigin;
+  path: string; registered: boolean; dir: boolean; head: string; fingerprint: string; approval: string;
+  tag: string; folded: string; tags: ActionEvent['tags']; human: boolean;
+}
+export interface PlanJobs {
+  run: number; id: string; jobs: string[]; indices: number[]; text: string; error: boolean;
+  count: number; bound: number; trail: string[]; added: number; skipped: number; irreversible: boolean;
+  previews: number[]; light: number[]; fingerprint: boolean; later: boolean; head: string;
+  recorded: ResultDecision['recorded']; code: string; outcome: AppActionOutcome; child: number; part: ExtraKey; compact: boolean;
+  reason: string; failed: number; overall: AppActionOutcome; read: boolean; guide: boolean; accepted: number;
+  left: string; dirty: boolean; completed: number[]; statuses: ('done' | 'failed' | 'skipped' | 'not-run')[]; outcomes: AppActionOutcome[]; small: number[];
+}
 interface RunApi {
   aaQueue(state: ActionState, run: number, found: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): ActionJobs & QueueDecision;
   aaNew(tables: ReturnType<typeof judgeTables>, initial: number, extend: number, window: number): ActionState;
@@ -391,11 +411,18 @@ interface RunApi {
   aaAbandon(state: ActionState, run: number): boolean;
   aaExtend(state: ActionState, chain: string, shown: number, accepted: boolean, closed: boolean): boolean;
   aaLimit(state: ActionState, chain: string): number;
-  aaCount(state: ActionState, chain: string, inherited: number): number;
-  aaDuplicate(state: ActionState, key: string, now: number, mark: boolean): boolean;
-  aaRelease(state: ActionState, chain: string, forget: string): boolean;
-  aaClaim(state: ActionState, origin: ActionOrigin, key: string, remote: boolean, automatic: boolean, now: number, resumed: boolean, prior: number):
-    { issue: string; count: number; bound: number; trail: string[] };
+  apOutline(size: number, combined: boolean, session: boolean, limit: number, bytes: number, maximum: number, raw: PlanRaw[]): { issue: string; checks: string[] };
+  apStart(state: ActionState, turn: string, spelling: string, specs: PlanSpec[]): PlanJobs;
+  apProjects(state: ActionState, run: number, paths: { ok: boolean; path: string; registered: boolean; problem: boolean }[]): PlanJobs;
+  apReady(state: ActionState, run: number, mode: string, automatic: boolean, closed: boolean, knownOrigin: boolean,
+    bases: { found: boolean; problem: boolean; preview: boolean; error: boolean; head: string; fingerprint: string; dirty: boolean }[]): PlanJobs;
+  apProbe(state: ActionState, run: number, access: RunStart['access']): PlanJobs;
+  apNext(state: ActionState, run: number, event: PlanEvent): PlanJobs;
+  apReply(state: ActionState, run: number, answer: string, sent: boolean, created: boolean, result: ReturnType<typeof resultFacts>): PlanJobs;
+  apQueue(state: ActionState, run: number, found: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): PlanJobs & QueueDecision;
+  apStop(state: ActionState, approval: string): string;
+  apAbandon(state: ActionState, run: number): boolean;
+  apFinish(state: ActionState, run: number, text: string, error: boolean, closed: boolean[], keep: number): string[];
 }
 export const runApi = () => agentTools() as unknown as RunApi;
 export const newActionState = (initial: number, extend: number, window: number) => runApi().aaNew(judgeTables(), initial, extend, window);
@@ -403,6 +430,11 @@ export const newActionState = (initial: number, extend: number, window: number) 
 export function actionReply(state: ActionState, run: number, name: string, result: unknown, screen: boolean, reply: Parameters<RunApi['aaReply']>[2]) {
   const data = objectValue(result);
   return runApi().aaReply(state, run, reply, resultFacts(name, data, screen), pageFacts(data));
+}
+
+export function planReply(state: ActionState, run: number, name: string, answer: string, sent: boolean, result: unknown) {
+  const data = objectValue(result);
+  return runApi().apReply(state, run, answer, sent, typeof data.sessionId === 'string', resultFacts(name, data, false));
 }
 
 export function judgeAdmission(entry: AppActionEntry, args: Record<string, unknown>, self: string, origin: boolean,
@@ -418,9 +450,7 @@ export function judgeAdmission(entry: AppActionEntry, args: Record<string, unkno
     : judgeApi().ajAdmit(rules(), facts, actionFlags(args), create, cards, keys, input.schema, input.values));
   const titles = actionTitles.get(entry) ?? { titleKo: raw.titleKo, titleEn: raw.titleEn };
   actionTitles.set(entry, titles);
-  if (!leanResults.has(entry.name)) leanResults.set(entry.name, {
-    outcome: raw.leanOutcome, success: raw.leanSuccess, recorded: raw.leanRecorded, list: '', oversized: false,
-  });
+
   const decision: ActionDecision = { ...raw, ...titles, targets: raw.targets.map(index => ids[index] as string), roles: new Map(keys.map((key, index) => [key, raw.roles[index]])) };
   return { decision, closed: policy.closed, engineChoice: raw.engineChoice, run: raw.run, first: { jobs: raw.jobs, count: raw.count, bound: raw.bound, trail: raw.trail } };
 }
@@ -430,21 +460,13 @@ export function judgeFilledParams(entry: AppActionEntry, args: Record<string, un
   return checked(entry, input, judgeApi().ajParams(rules(), input.slot, input.schema, input.values));
 }
 
-export function judgeRaise(probe: string, actions: string[], items: { id: string; before?: unknown; to?: unknown }[], picked: unknown) {
-  return judgeApi().ajRaise(rules(), probe, actions, items.map(row => ({
-    id: row.id, before: stringValue(row.before), after: stringValue(row.to),
-  })), Array.isArray(picked) ? picked.map(numberValue) : []);
-}
-
 interface JudgeState { readonly __judge: unique symbol }
 interface JudgeApi {
   ajAdmit(state: JudgeState, ask: ReturnType<typeof admissionFacts>, flags: ReturnType<typeof actionFlags>, create: ReturnType<typeof createInput>,
     cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): NativeAdmission;
   ajCard(name: string, cards: CardInput, create: ReturnType<typeof createInput>, keys: string[]): NativeCard;
   ajParams(state: JudgeState, slot: number, schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): CheckIssue;
-  ajRaise(state: JudgeState, probe: string, actions: string[], items: { id: string; before: string; after: string }[], picked: string[]): boolean;
   ajRulesNew(tables: ReturnType<typeof judgeTables>): JudgeState;
-  ajOutcome(state: JudgeState, name: string, result: ReturnType<typeof resultFacts>, page: ReturnType<typeof pageFacts>): ResultDecision;
   aaInvalid(state: JudgeState, multiple: boolean, known: boolean, shell: boolean, raw: string, lower: string, names: { name: string; value: string }[], max: number):
     { issue: 'usePlan' | 'shellAction' | 'argsObjectSingle' | 'unknown'; near: string[] };
 }
@@ -490,16 +512,6 @@ export interface ResultDecision {
   oversized: boolean;
   success: boolean;
   recorded: 'done' | 'unknown' | 'failed';
-}
-
-// One small verdict per catalog action. Neither session IDs nor actual results are cached.
-const leanResults = new Map<string, ResultDecision>();
-
-export function judgeResult(name: string, result: unknown, screen = false): ResultDecision {
-  const data = objectValue(result);
-  const lean = leanResults.get(name);
-  if (lean && data.ok === true && Object.keys(data).every(key => key === 'ok' || key === 'sessionId')) return lean;
-  return judgeApi().ajOutcome(rules(), name, resultFacts(name, data, screen), pageFacts(data));
 }
 
 let candidates: readonly AppActionEntry[] | undefined;
@@ -595,4 +607,3 @@ export async function findAppAction(query: string, channel: unknown, offset: unk
   if (key && reply.reuse) direct.set(key, { text: reply.text, guide: reply.guide });
   return findText(reply, language);
 }
-

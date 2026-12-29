@@ -1,10 +1,10 @@
 // Execute find_app_action and run_app_action for AI access to app features.
-// service.ts wires dependencies. Keep classification order, search, the main process bridge, origin helpers and plan execution here.
+// service.ts wires dependencies. Pruv returns ordered jobs for single calls and plans.
 // Search in memory. Avoid per-call snapshots, session and file listings, synchronous disk I/O and recurring timers.
 import { agentTools } from './agent-tools-native';
 import { autoApproves } from './session-approval';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { isWireText, wire, wireLocal, WireError, wireOf, type WireText } from '../shared/i18n/wire';
@@ -19,13 +19,13 @@ import { APPROVAL_RANK, REMOTE_AI_TITLE_MAX } from '../shared/core-types';
 import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
 import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
 import { SHELL_ACTIONS } from '../shared/app-action-coverage';
-import { inputRedactor, visibleArgs, appActionCardTitle, appActionHumanName, APP_ACTION_TOOL_NAMES, PLAN_ALONE_ACTIONS, shellActionNotice, type AppActionEffect } from './app-action-descriptions';
+import { inputRedactor, visibleArgs, appActionCardTitle, appActionHumanName, APP_ACTION_TOOL_NAMES, PLAN_ALONE_ACTIONS, shellActionNotice } from './app-action-descriptions';
 import { argLabelKey } from './app-action-arg-labels';
 import { memoryWriteStop } from './memory-consent';
 import { lastRulesScan } from './migrate/work-rules';
 import { localExpiryText } from './expiry';
-import { createEngineFacts, applyCreateEngine, createAccountFacts, createFollowCall, createFollowError, createProblem, tagFacts, type CreateStepRunner, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, createInput, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
-import { invalidAction, instructionAction, runApi, newActionState, actionReply, type ActionEvent, type ActionJobs, type ActionOrigin, type ActionState, type QueueDecision, judgeCard, type CardDecision, getAppAction, judgeAdmission, judgeResult, type ResultDecision, judgeFilledParams, judgeRaise, loadAppActionCatalog, nearActionNames, RESULT_BYTES, STRIPPED_ARGS, type ActionDecision, type CardInput, findAppAction, type AppActionEntry } from './app-action-catalog';
+import { createEngineFacts, applyCreateEngine, createAccountFacts, createFollowCall, createFollowError, createProblem, tagFacts, type CreateStepRunner, createSessionLimitWarning, createSessionPlace, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, CREATE_SESSION, createInput, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
+import { invalidAction, instructionAction, runApi, newActionState, actionReply, type ActionEvent, type ActionJobs, type ActionOrigin, type ActionState, type QueueDecision, judgeCard, type CardDecision, getAppAction, judgeAdmission, planReply, type PlanEvent, type PlanJobs, type ResultDecision, judgeFilledParams, loadAppActionCatalog, nearActionNames, RESULT_BYTES, STRIPPED_ARGS, type ActionDecision, type CardInput, findAppAction, type AppActionEntry } from './app-action-catalog';
 import type { AppTool, ApprovalDecision } from './engine-contract';
 import { describeReceived } from './inputs/common';
 import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provider-accounts';
@@ -190,9 +190,6 @@ export function holdExempt<T>(map: Map<string, T>, key: string, token: T): () =>
 
 type Send = (message: AppActionBridgeMessage) => void;
 
-/** Exclude transfer reads from plans when the next call needs a returned ID or continuation offset. */
-const PLAN_SINGLE_TRANSFER: ReadonlySet<string> = new Set(['request.transfer-notes-inspect', 'request.transfer-boards-inspect', 'request.transfer-sessions-inspect', 'request.transfer-pane-sets-inspect',
-  'request.transfer-folder-retarget', 'request.transfer-preview', 'request.transfer-candidates', 'request.transfer-themes-inspect']);
 const PLAN_RESULT_BYTES = 12 * 1024;
 /** Wait 10 minutes for merge or base updates and 2 minutes for other steps. On timeout report unknown without retrying. */
 const REPLY_WAIT_MS = 120_000;
@@ -211,11 +208,6 @@ const DETAIL_VALUE_MAX = 300;
 const DETAIL_MAX = 2000;
 /** Keep new commands fully visible for approval. Skip DETAIL_MAX truncation and exclude them from abbreviated plan cards. */
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['request.schedule-save', 'request.task-action-set', 'request.task-import']);
-
-/** Whether this moves another tool's user rules into memory. Project rules never carry commonEngines. */
-function movesUserRules(name: string, args: Record<string, unknown>): boolean {
-  return name === 'request.migrate-rules-apply' && actionNative().ajUserRules(args.commonEngines === undefined, Array.isArray(args.commonEngines) ? args.commonEngines.length : -1);
-}
 
 /** The reason these user rules cannot be saved: not found in the latest scan, or the text looks sensitive. */
 function userRulesStop(args: Record<string, unknown>): WireText | undefined {
@@ -436,15 +428,12 @@ function beforeStop(target: Session | undefined): string[] {
   return [...new Set(target?.turns.map(turn => turn.status))];
 }
 
-interface QueuePair { name: string; value: string }
 interface KeptResult { text: string; failed: boolean }
 interface ActionNative {
   ajKeep(rows: KeptResult[], total: number): string[];
   ajLimit(text: string, base: string, bytes: number): string;
-  ajUserRules(project: boolean, count: number): boolean;
   ajScan(current: boolean, keys: string[], candidates: string[], sensitive: string[]): '' | 'missing' | 'sensitive';
   ajRefs(ids: string[], candidates: string[], min: number, full: number, max: number): { first: number; queries: number[]; hits: number[] };
-  ajSummary(stop: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): QueueDecision;
 }
 const emptyCreate = createInput({});
 const actionNative = () => agentTools() as unknown as ActionNative;
@@ -452,16 +441,6 @@ type ActionSummary = { result: unknown; i18n?: WireText };
 
 function queueSummaryIn(summary: ActionSummary, language: EngineLanguage): unknown {
   return summary.i18n ? { ...summary.result as Record<string, unknown>, message: wireLocal(summary.i18n, '', language === 'ko' ? 'ko' : 'en') } : summary.result;
-}
-
-/** Render one queue decision in either language, keeping the original IDs and field order. */
-function sendStopSummary(target: Session | undefined, name: string, args: Record<string, unknown>, fallbackId: string, result: unknown, language: EngineLanguage, previous: string[] = []): ActionSummary {
-  if (!target || (name !== 'request.send' && name !== 'request.stop')) return { result };
-  const sessionId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : fallbackId;
-  const stop = name === 'request.stop';
-  const facts = queueFacts(target, args, stop);
-  const decision = actionNative().ajSummary(stop, previous, facts.request, facts.queue, facts.turns);
-  return drawQueue(target, sessionId, stop, decision, language);
 }
 
 function queueFacts(target: Session | undefined, args: Record<string, unknown>, stop: boolean) {
@@ -472,6 +451,7 @@ function queueFacts(target: Session | undefined, args: Record<string, unknown>, 
   };
 }
 
+/** Render one queue decision in either language, keeping the original IDs and field order. */
 function drawQueue(target: Session, sessionId: string, stop: boolean, decision: QueueDecision, language: EngineLanguage): ActionSummary {
   const queue = target.queue ?? [];
   const { pending, held, waiting, count, place, queueHeld } = decision;
@@ -873,12 +853,7 @@ function fitPlanResults(rows: { result?: unknown }[], selected: number[], failed
   });
 }
 
-// A dispatch-local verdict never leaves the runner or outlives its reply.
-type ExecutionReply = (AppActionReply & { verdict?: ResultDecision }) | 'aborted' | 'timeout';
-
-function replyOutcome(name: string, reply: Extract<ExecutionReply, { ok: true }>, summary: ActionSummary): ResultDecision {
-  return summary.i18n ? judgeResult(name, { ok: true }) : reply.verdict ?? judgeResult(name, summary.result);
-}
+type ExecutionReply = AppActionReply | 'aborted' | 'timeout';
 
 /**
  * Match the wire key for absent or finished delegations on stop. Tell only the AI which field was supplied and how to get the ID.
@@ -894,8 +869,6 @@ function explainReply(name: string, args: Record<string, unknown>, reply: Execut
 type ChildResult = Awaited<ReturnType<CreateStepRunner>>;
 interface Refusal { code: string; message: string; extra?: Record<string, unknown>; display?: AppActionDisplay }
 
-/** Reserve one instruction by incrementing the chain count and recording a duplicate key. Roll back if stopped before execution. */
-interface Claim { sentFrom: SentFrom | undefined; dupKey?: string; chainId?: string; /** Destination conversation for budget checks on instructions that start runs. */ targetId?: string }
 interface Admitted { args: Record<string, unknown>; generated: Set<string>; judged: ActionDecision }
 
 type MergeAction = 'merge' | 'sync-base' | 'clean' | 'recheck';
@@ -908,7 +881,6 @@ interface PlanStep {
   entry: AppActionEntry;
   args: Record<string, unknown>;
   generated: Set<string>;
-  effect: AppActionEffect;
   title: string;
   /** Store bilingual activity titles as keys and arguments so language changes apply. */
   titleEn: string;
@@ -925,33 +897,21 @@ interface PlanStep {
   skipped?: string;
   /** Engine-language skipped message for the tool response. */
   skippedEngine?: string;
-  /** Tag ID resolved before creating a chat for title, tag and text follow-ups. Absent means no tag. */
-  follow?: { tagId?: string };
+  tagId?: string;
   worktreeId?: string;
   mergeAction?: MergeAction;
   basis?: AppActionMergeBasis;
-  /** Fingerprint of uncommitted changes when building the merge card. */
-  expectFingerprint?: string;
-  /** Canonical project registration path displayed on the card. recheckStep recomputes and compares it just before execution. */
-  evidence?: string;
+  project?: AppActionProjectBasis;
 }
 
-interface PlanEntry {
-  id: string;
-  turnId: string;
-  state: 'waiting' | 'running' | 'done';
-  /** Reuse the completed tool reply if the same plan arrives again. */
-  result?: ToolResult;
-  /** Retain the open approval ID and card copy for stop requests. Clear on completion. */
-  approvalId?: string;
+interface PlanHandle {
   live?: AppActionPlanCard;
   session?: Session;
   turn?: Turn;
-  /** Cleanup needs only running status. Avoid retaining session copies replaced per request. */
   keep?: { session: Pick<Session, 'id'>; turn: Pick<Turn, 'id' | 'attemptId'> };
-  /** Result body evicted under the retention limit. Remove the fingerprint entry when the request ends. */
-  trimmed?: boolean;
 }
+
+const emptyOrigin: ActionOrigin = { chain: '', prefix: '', inherited: 0, parent: '', here: '', there: '', missing: false, temporary: false, own: false };
 
 /** Non-aborting signal for checking request completion based solely on whether the request is current. */
 const NEVER_ABORTED = new AbortController().signal;
@@ -967,8 +927,8 @@ export class AppActionRunner {
   }
   /** Calls on the same chainId share a pending continuation decision. */
   private readonly extending = new Map<string, Promise<boolean>>();
-  /** In-memory state by planId. Keep only the latest PLAN_KEEP completed plans. */
-  private readonly plans = new Map<string, PlanEntry>();
+  // Only host references. Native records own registration, results and eviction.
+  private readonly planHandles = new Map<string, PlanHandle>();
 
   constructor(private readonly host: AppActionHost) {}
 
@@ -1034,42 +994,14 @@ export class AppActionRunner {
    * Set stopRequested on the card and notify the UI.
    */
   requestPlanStop(approvalId: string): boolean {
-    for (const plan of this.plans.values()) {
-      if (plan.approvalId !== approvalId || plan.state !== 'running' || !plan.live || !plan.session || !plan.turn) continue;
-      if (!plan.live.stopRequested) {
-        plan.live.stopRequested = true;
-        this.host.refresh(plan.session, plan.turn);
-      }
-      return true;
+    const id = runApi().apStop(this.machine, JSON.stringify(approvalId ?? ''));
+    const plan = this.planHandles.get(id);
+    if (!plan?.live || !plan.session || !plan.turn) return false;
+    if (!plan.live.stopRequested) {
+      plan.live.stopRequested = true;
+      this.host.refresh(plan.session, plan.turn);
     }
-    return false;
-  }
-
-  /** Whether this request has a waiting or running plan. */
-  private planBusy(turnId: string): boolean {
-    for (const plan of this.plans.values()) if (plan.turnId === turnId && plan.state !== 'done') return true;
-    return false;
-  }
-
-  /**
-   * Evict completed plans oldest first above PLAN_KEEP. For live requests keep fingerprints and clear only result bodies
-   * to prevent replay as new plans. Drop those entries during the next cleanup after request completion without a timer.
-   */
-  private trimPlans(): void {
-    let finished = 0;
-    for (const plan of this.plans.values()) if (plan.state === 'done' && !plan.trimmed) finished += 1;
-    for (const [id, plan] of this.plans) {
-      if (plan.state !== 'done') continue;
-      const ended = !plan.keep || this.host.closed(plan.keep.session, plan.keep.turn, NEVER_ABORTED);
-      if (plan.trimmed) {
-        if (ended) this.plans.delete(id);
-        continue;
-      }
-      if (finished <= PLAN_KEEP) continue;
-      finished -= 1;
-      if (ended) this.plans.delete(id);
-      else { plan.result = undefined; plan.trimmed = true; }
-    }
+    return true;
   }
 
   /** Provide both tools with descriptions and argument help in the conversation language. */
@@ -1108,29 +1040,17 @@ export class AppActionRunner {
     return { text: message, isError: true };
   }
 
-  /** Keep both target reads in order. A question returns before the second read. */
-  private needsApprovalCard({ args, judged }: Pick<PlanStep, 'args' | 'judged'>, mode: ApprovalMode, autoApprove: boolean): boolean {
-    if (judged.questions.length && typeof args.sessionId === 'string') {
-      const targetTurn = this.host.session(args.sessionId)?.turns.find(turn => turn.id === args.turnId);
-      const approval = targetTurn?.approvals?.find(item => item.id === args.approvalId && item.attemptId === args.attemptId);
-      if (approval && judged.questions.includes(approval.kind)) return true;
-    }
-    const target = typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
-    switch (judged.probe) {
-      case 'override': if (target?.approvalOverride !== 'full') return true; break;
-      case 'consent': if (!this.host.consented()) return true; break;
-      case 'revert': case 'apply': {
-        const items = target?.settingsProposals?.find(item => item.id === args.proposalId)?.items ?? [];
-        if (judgeRaise(judged.probe, [], items, args.items)) return true;
-        break;
-      }
-      case 'card': {
-        const card = target?.turns.find(turn => turn.id === args.turnId)?.approvals?.find(item => item.id === args.approvalId)?.appAction;
-        if (card && judgeRaise(judged.probe, [card.action, ...card.plan?.steps.map(step => step.action) ?? []], [], undefined)) return true;
-        break;
-      }
-    }
-    return judged[autoApprove ? 'automatic' : mode];
+  private planAccess({ args, judged }: PlanStep, mode: ApprovalMode, automatic: boolean) {
+    const question = judged.questions.length && typeof args.sessionId === 'string'
+      ? this.host.session(args.sessionId)?.turns.find(row => row.id === args.turnId)?.approvals
+        ?.find(item => item.id === args.approvalId && item.attemptId === args.attemptId)?.kind ?? '' : '';
+    const target = typeof args.sessionId === 'string' && !judged.questions.includes(question) ? this.host.session(args.sessionId) : undefined;
+    const card = judged.probe === 'card' ? target?.turns.find(row => row.id === args.turnId)?.approvals?.find(item => item.id === args.approvalId)?.appAction : undefined;
+    const items = judged.probe === 'apply' || judged.probe === 'revert' ? target?.settingsProposals?.find(row => row.id === args.proposalId)?.items : undefined;
+    return { mode, automatic, question, elevated: target?.approvalOverride === 'full', consent: judged.probe === 'consent' && this.host.consented(),
+      actions: card ? [card.action, ...card.plan?.steps.map(step => step.action) ?? []] : [],
+      proposals: items?.map(item => ({ id: item.id, before: typeof item.before === 'string' ? item.before : '', after: typeof item.to === 'string' ? item.to : '' })) ?? [],
+      picked: items && Array.isArray(args.items) ? args.items.map(value => typeof value === 'number' ? String(value) : '') : [] };
   }
 
   /** Bind helpers for activity rows, refusals and common short replies to this request. */
@@ -1233,16 +1153,16 @@ export class AppActionRunner {
     return { args, generated, remote };
   }
 
-  private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage, plan: boolean): Admitted | { refuse: Refusal } {
-    const prepared = this.prepareArgs(session, entry, rawArgs, sessionIdArg, language);
+  private admitPlanStep(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, language: EngineLanguage): Admitted | { refuse: Refusal } {
+    const prepared = this.prepareArgs(session, entry, rawArgs, undefined, language);
     if ('refuse' in prepared) return prepared;
     const { args, generated, remote } = prepared;
-    const { decision: judged, closed } = judgeAdmission(entry, args, session.id, !!turn.sentFrom, remote, plan && entry.name !== CREATE_SESSION, generated,
+    const { decision: judged, closed } = judgeAdmission(entry, args, session.id, !!turn.sentFrom, remote, entry.name !== CREATE_SESSION, generated,
       entry.name === CREATE_SESSION ? createInput(args) : emptyCreate, cardInput(entry.name, args));
     return this.admissionValues(session, turn, entry, language, args, generated, judged, closed);
   }
 
-  /** Render denial keys and apply host-only memory and creation defaults. Also used by plans. */
+  /** Render denial keys and apply host-only memory and creation defaults. */
   private admissionValues(session: Session, turn: Turn, entry: AppActionEntry, language: EngineLanguage, args: Record<string, unknown>,
     generated: Set<string>, judged: ActionDecision, closed: ReturnType<typeof judgeAdmission>['closed']): Admitted | { refuse: Refusal } {
     const { grade } = judged;
@@ -1330,35 +1250,18 @@ export class AppActionRunner {
     return { field, expected: types.join('|'), message: tx(language, `${field} 의 형식이 올바르지 않습니다(${types.join('|')} 이어야 합니다).`,`${field} has the wrong type (expected ${types.join('|')}).`), i18n: wire('wireWork.appAction.fieldType', { field, type: types.join('|') }) };
   }
 
-  /**
-   * Read destination, chain and duplicate check inputs without mutation. Return undefined for non-instruction actions.
-   * Skip local destination lookup for remote sends. Track chains and duplicate keys locally since session IDs are unique across computers.
-   */
-  private instructInfo(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage):
-    undefined | { refuse: Refusal } | { targetId: string; target?: Session; remote?: string; from: SentFrom; chainId: string; root: SentFromRoot; dupKey?: string } {
-    if (!judged.instruct) return undefined;
-    const targetId = typeof args.sessionId === 'string' ? args.sessionId : session.id;
-    const remote = remoteComputerOf(entry.name, args);
-    const target = remote ? undefined : targetId === session.id ? session : this.host.session(targetId);
-    if (!remote && !target) {
+  private destinationError(issue: string, targetId: string, language: EngineLanguage): Refusal {
+    if (issue === 'missing') {
       const detail = wire('wireWork.appAction.receiverNotFoundDetail', { field: 'sessionId', received: describeReceived(targetId) });
       const message = wireLocal(detail, '', language === 'ko' ? 'ko' : 'en');
-      return { refuse: { code: 'invalid', message, extra: { field: 'sessionId' }, display: { outcome: 'failed', detail: message, detailI18n: detail } } };
+      return { code: 'invalid', message, extra: { field: 'sessionId' }, display: { outcome: 'failed', detail: message, detailI18n: detail } };
     }
-    if (target && (target.temporary)) {
+    if (issue === 'temporary') {
       const message = tx(language, '임시 대화에는 지시를 보낼 수 없습니다.', 'Instructions cannot be sent to temporary conversations.');
-      return { refuse: { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.closedTemporary') } } };
+      return { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.closedTemporary') } };
     }
-    const from = turn.sentFrom;
-    if (!from) {
-      const message = tx(language, '출처를 알 수 없는 요청이라 앱 기능을 바꿀 수 없습니다', 'The request origin is unknown, so app features cannot be changed.');
-      return { refuse: { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.originUnknown') } } };
-    }
-    const chainId = from.via === 'ai' ? from.chainId : turn.id;
-    const root: SentFromRoot = from.via === 'ai' ? from.root : from;
-    // Omit computer from duplicate keys so alternating host names and IDs still match the same globally unique session ID.
-    return { targetId, ...(target ? { target } : {}), ...(remote ? { remote } : {}), from, chainId, root,
-      ...(judged.digest ? { dupKey: JSON.stringify([targetId, entry.name]) + judged.digest } : {}) };
+    const message = tx(language, '출처를 알 수 없는 요청이라 앱 기능을 바꿀 수 없습니다', 'The request origin is unknown, so app features cannot be changed.');
+    return { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.originUnknown') } };
   }
 
   private originFacts(session: Session, turn: Turn, name: string, targetId: string, target: Session | undefined, remote: boolean): ActionOrigin {
@@ -1374,10 +1277,6 @@ export class AppActionRunner {
     };
   }
 
-  private chainCountOf(chainId: string, from: SentFrom): number {
-    return runApi().aaCount(this.machine, JSON.stringify(chainId), from.via === 'ai' ? from.chainCount : 0);
-  }
-
   private claimFailure(issue: string, limit: number, language: EngineLanguage): Refusal {
     if (issue === 'duplicate') {
       const message = tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.');
@@ -1386,48 +1285,6 @@ export class AppActionRunner {
     const message = tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 보내지 않았습니다. 사용자가 직접 이어서 보내야 합니다.`,
       `AI-to-AI instructions exceeded ${limit} in one chain; not sent. The user has to continue.`);
     return { code: 'chain-limit', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.chainLimit', { limit }) } };
-  }
-
-  /** Plan adapter. The same reservation and rollback operations back standalone calls. */
-  private async claim(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage, signal: AbortSignal, hide?: (text: string) => string): Promise<{ refuse: Refusal } | { claim: Claim }> {
-    const info = this.instructInfo(session, turn, entry, judged, args, language);
-    if (!info) return { claim: { sentFrom: turn.sentFrom } };
-    if ('refuse' in info) return info;
-    const { chainId, targetId, target, remote, dupKey } = info;
-    const origin = this.originFacts(session, turn, entry.name, targetId, target, !!remote);
-    const reserve = (resumed: boolean, prior: number) => runApi().aaClaim(this.machine, origin, dupKey ?? '', !!remote,
-      autoApproves(session, turn.execution?.approval, this.host.consented()), Date.now(), resumed, prior);
-    let row = reserve(false, 0);
-    if (row.issue === 'extend') {
-      const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, chainId, row, args, hide), signal);
-      if (!accepted || this.host.closed(session, turn, signal)) return { refuse: this.claimFailure('chain-limit', row.bound, language) };
-      origin.here = JSON.stringify(clip(session.title.trim() || session.id, 60));
-      row = reserve(true, row.bound);
-    }
-    if (row.issue) return { refuse: this.claimFailure(row.issue, row.bound, language) };
-    return { claim: { sentFrom: { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId, chainCount: row.count, root: info.root },
-      chainId, targetId, dupKey } };
-  }
-
-  /**
-   * Check the budget for single actions and plan steps just before dispatching run-starting instructions to the main process.
-   * Charge one delegation to the caller for another chat. For self-sends check only for a pause. Any refusal prevents dispatch.
-   * Destination requests inherit the sender's budget except parent-to-child requests, which use the child's budget (budget-wiring.ts startRef).
-   * Defer request.schedule-action run to requests/schedules.ts, which checks the caller's budget reference for pauses and charges one delegation.
-   */
-  private budgetGate(session: Session, turn: Turn, claim: Claim, _entry: AppActionEntry, _args: Record<string, unknown>): { refuse?: string; refuseText?: string; refuseI18n?: WireText } {
-    if (claim.targetId === undefined) return {};
-    return this.host.chargeBudget(session, turn, claim.targetId === session.id ? {} : { delegations: 1 });
-  }
-
-  /** Roll back the chain increment. Set forgetDup to remove the duplicate record when non-execution is confirmed. */
-  private unclaim(claim: Claim, forgetDup: boolean): void {
-    runApi().aaRelease(this.machine, claim.chainId === undefined ? '' : JSON.stringify(claim.chainId), forgetDup ? claim.dupKey ?? '' : '');
-    claim.chainId = undefined;
-  }
-
-  private duplicate(key: string, mark = false): boolean {
-    return runApi().aaDuplicate(this.machine, key, Date.now(), mark);
   }
 
   private askExtend(session: Session, turn: Turn, signal: AbortSignal, chainId: string, { count, bound: limit, trail }: Pick<ActionJobs, 'count' | 'bound' | 'trail'>,
@@ -1464,7 +1321,7 @@ export class AppActionRunner {
   /**
    * Check enablement and request status, validate the name and arguments, fill defaults, then check closure and AI permission changes.
    * Validate destination, chain and duplicates before approval. Recheck after waiting, dispatch to the main process, then classify and record.
-   * On rejection skip execution, return a brief reason and log activity with ok:false. runPlan prechecks each step in the same order.
+   * On rejection skip execution, return a brief reason and log activity with ok:false. Plan admission checks each step in the same order.
    */
   async run(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const language = this.host.engineLanguageOf(session);
@@ -1486,7 +1343,7 @@ export class AppActionRunner {
     const catalog = await loadAppActionCatalog();
     if (!this.host.enabled()) return off(rawName || (planned ? 'plan' : 'run_app_action'));
     if (this.host.closed(session, turn, signal)) return ended();
-    if (planned) return await this.runPlan(session, turn, input, signal, language, catalog);
+    if (planned) return await this.plan(session, turn, input, signal, language, catalog);
     const entry = typeof input.name === 'string' ? getAppAction(catalog, input.name) : undefined;
     const multiple = Array.isArray(input.name) || Array.isArray(input.actions) || Array.isArray(input.steps);
     const rawArgs = input.args === undefined ? {} : input.args;
@@ -1523,7 +1380,7 @@ export class AppActionRunner {
     const from = turn.sentFrom;
     const chainId = from?.via === 'ai' ? from.chainId : turn.id;
     const origin: ActionOrigin = instructionAction(entry.name) ? this.originFacts(session, turn, entry.name, targetId, target, remoteSend)
-      : { chain: '', prefix: '', inherited: 0, parent: '', here: '', there: '', missing: false, temporary: false, own: false };
+      : emptyOrigin;
     const owner = typeof args.sessionId === 'string' && entry.name.startsWith('request.session-') ? this.host.session(args.sessionId) : undefined;
     const accessFacts = (probe: boolean) => {
       const owner = probe && typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
@@ -1549,7 +1406,7 @@ export class AppActionRunner {
         state: machine, origin,
         input: { explicit: !!engine?.explicit, engine: engine?.engine ?? '', hasModel: !!engine?.hasModel, parent: engine?.parent ?? '',
           hasParent: engine?.parent !== undefined, fallback: engine?.fallback ?? '', owners: engine?.owners ?? [],
-          now: Date.now(), closed: isClosed(), busy: this.planBusy(turn.id), child, edit: typeof args.id === 'string', hasId: args.id !== undefined, ko: language === 'ko',
+          now: Date.now(), closed: isClosed(), turn: JSON.stringify(turn.id), child, edit: typeof args.id === 'string', hasId: args.id !== undefined, ko: language === 'ko',
           foreignOwner: entry.name === 'request.session-set-parent' ? owner?.parent?.sessionId !== undefined && owner.parent.sessionId !== session.id
             : typeof args.sessionId === 'string' && args.sessionId !== session.id && owner?.parent?.sessionId !== session.id,
           missingSession: typeof args.sessionId === 'string' && !owner },
@@ -1734,9 +1591,8 @@ export class AppActionRunner {
             case 'badShape': return refuse('invalid', shape!.message, entry.name, { field: shape!.path, expected: shape!.expected },
               { outcome: 'failed', detail: clip(shape!.message, 300), detailI18n: shape!.i18n });
             case 'temporary': case 'missing': {
-              const info = this.instructInfo(session, turn, entry, judged, args, language);
-              if (!info || !('refuse' in info)) throw new Error('Missing destination refusal');
-              return reject(info.refuse);
+              if (!remoteSend && targetId !== session.id) this.host.session(targetId);
+              return reject(this.destinationError(job, targetId, language));
             }
             case 'duplicate': case 'chain-limit': return reject(this.claimFailure(job, batch.bound, language));
             case 'extend': {
@@ -2047,41 +1903,56 @@ export class AppActionRunner {
 
   // Plans
 
-  /**
-   * Precheck every run_app_action plan step before any change. Reject the entire plan on any blocker. Approval mode determines whether to show one card or none.
-   * Execute in order until a non-done outcome. For repeated fingerprints of request, attempt and normalized steps, return the existing status or result without replay.
-   */
-  private async runPlan(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal, language: EngineLanguage, catalog: readonly AppActionEntry[]): Promise<ToolResult> {
+  private async plan(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal, language: EngineLanguage, catalog: readonly AppActionEntry[]): Promise<ToolResult> {
     const { refuse } = this.reporters(session, turn, language);
     const bad = (message: string, i18n: WireText, extra: Record<string, unknown> = {}): ToolResult => refuse('invalid', message, 'plan', extra, { outcome: 'failed', detail: message, detailI18n: i18n });
-    const plan = input.plan;
-    if (!isRecord(plan) || !Array.isArray(plan.steps) || plan.steps.length === 0) {
+    const plan = isRecord(input.plan) ? input.plan : {};
+    const rawSteps: unknown[] = Array.isArray(plan.steps) ? plan.steps : [];
+    const combined = input.name !== undefined || input.args !== undefined;
+    const sized = rawSteps.length > 0 && !combined && input.sessionId === undefined && rawSteps.length <= APP_ACTION_PLAN_MAX_STEPS;
+    const bytes = sized ? Buffer.byteLength(JSON.stringify(plan), 'utf8') : 0;
+    const entries = sized && bytes <= APP_ACTION_PLAN_MAX_BYTES ? Array.from(rawSteps, raw => {
+      const actionName = !isRecord(raw) ? '' : typeof raw.action === 'string' ? raw.action : typeof raw.name === 'string' ? raw.name : '';
+      const entry = actionName ? getAppAction(catalog, actionName) : undefined;
+      const args = isRecord(raw) && raw.args !== undefined ? raw.args : {};
+      const common = isRecord(args) ? args.commonEngines : undefined;
+      const name = entry?.name ?? '';
+      return { actionName, entry, rawArgs: args as Record<string, unknown>, facts: {
+        object: isRecord(raw), known: !!entry, shell: SHELL_NAMES.has(actionName), name, channel: entry?.channel ?? '',
+        alone: PLAN_ALONE_ACTIONS.has(name), command: COMMAND_ACTIONS.has(name), args: isRecord(args),
+        remote: isRecord(args) && !!remoteComputerOf(name, args), project: common === undefined, common: Array.isArray(common) ? common.length : -1,
+      } };
+    }) : [];
+    const api = runApi();
+    const { issue, checks } = api.apOutline(rawSteps.length, combined, input.sessionId !== undefined, APP_ACTION_PLAN_MAX_STEPS, bytes, APP_ACTION_PLAN_MAX_BYTES, entries.map(row => row.facts));
+    if (issue === 'shape') {
       return bad(tx(language, 'plan 은 {title, steps:[{action, args}]} 꼴이어야 하고 단계가 하나 이상 있어야 합니다.', 'plan must look like {title, steps:[{action, args}]} with at least one step.'), wire('wireWork.appAction.planShape'),
         { path: 'plan.steps', expected: '[{action, args}]', completedSteps: [] });
     }
-    if (input.name !== undefined || input.args !== undefined) {
+    if (issue === 'combined') {
       return bad(tx(language, 'plan 은 name·args 와 함께 쓸 수 없습니다.', 'plan cannot be combined with name or args.'), wire('wireWork.appAction.planExclusive'));
     }
-    if (input.sessionId !== undefined) {
-      { const i18n = wire('wireWork.appAction.planSessionId'); return bad(wireLocal(i18n, '', language === 'ko' ? 'ko' : 'en'), i18n); }
+    if (issue === 'session') {
+      const i18n = wire('wireWork.appAction.planSessionId');
+      return bad(wireLocal(i18n, '', language === 'ko' ? 'ko' : 'en'), i18n);
     }
-    if (plan.steps.length > APP_ACTION_PLAN_MAX_STEPS) {
+    if (issue === 'steps') {
       return bad(tx(language, `계획은 ${APP_ACTION_PLAN_MAX_STEPS}단계까지입니다. 나눠서 보내세요.`, `A plan has at most ${APP_ACTION_PLAN_MAX_STEPS} steps. Split it.`), wire('wireWork.appAction.planStepsMax', { max: APP_ACTION_PLAN_MAX_STEPS }));
     }
-    if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > APP_ACTION_PLAN_MAX_BYTES) {
+    if (issue === 'bytes') {
       return bad(tx(language, `계획 내용이 ${APP_ACTION_PLAN_MAX_BYTES / 1024}KB 를 넘었습니다. 나눠서 보내세요.`, `The plan is over ${APP_ACTION_PLAN_MAX_BYTES / 1024}KB. Split it.`), wire('wireWork.appAction.planBytesMax', { max: APP_ACTION_PLAN_MAX_BYTES / 1024 }));
     }
     const textLanguage = this.host.textLanguageOf(session);
-    const hide = inputRedactor(plan.steps);
+    const hide = inputRedactor(rawSteps);
     const redactPlan = (text: string) => this.host.redact(hide ? hide(text) : text);
     const givenTitle = typeof plan.title === 'string' && plan.title.trim() ? redactPlan(plan.title).trim() : undefined;
     const planTitle = clip((givenTitle ?? planDefaultTitle(textLanguage)).replace(/\s+/g, ' '), 120);
 
     // Check each step's name, arguments, closure, origin, mode and permission changes. Report the first blocked step and reject the entire plan.
     const steps: PlanStep[] = [];
-    for (const [index, raw] of plan.steps.entries()) {
+    for (const [index, { actionName, entry, rawArgs }] of entries.entries()) {
       const n = index + 1;
-      const actionName = !isRecord(raw) ? '' : typeof raw.action === 'string' ? raw.action : typeof raw.name === 'string' ? raw.name : '';
+      const check = checks[index];
       const stepPath = `plan.steps[${index}]`;
       // Precheck failures have empty completedSteps. Index path from zero and step from one.
       const stop = (code: string, message: string, extra: Record<string, unknown> = {}, inner?: WireText): ToolResult => {
@@ -2090,53 +1961,43 @@ export class AppActionRunner {
         const reasons = inner ? { n, reason: redactPlan(wireLocal(inner, '', 'ko')), reasonEn: redactPlan(wireLocal(inner, '', 'en')) } : undefined;
         return refuse(code, said, 'plan', { step: n, ...(actionName ? { action: clip(redactPlan(actionName), 80) } : {}), path: stepPath, completedSteps: [], ...redactValue(extra, redactPlan) as Record<string, unknown> }, reasons ? { outcome: 'failed', detail: said, detailI18n: wire('wireWork.appAction.planStep', reasons) } : undefined);
       };
-      if (!isRecord(raw)) return stop('invalid', tx(language, '단계는 {action, args} 객체여야 합니다.', 'A step must be an {action, args} object.'), { expected: '{action, args}' }, wire('wireWork.appAction.stepObject'));
-      const entry = actionName ? getAppAction(catalog, actionName) : undefined;
-      if (!entry && SHELL_NAMES.has(actionName)) return stop('invalid', shellActionNotice(language), undefined, wire('wireWork.appAction.shellAction'));
+      if (check === 'step') return stop('invalid', tx(language, '단계는 {action, args} 객체여야 합니다.', 'A step must be an {action, args} object.'), { expected: '{action, args}' }, wire('wireWork.appAction.stepObject'));
+      if (check === 'shell') return stop('invalid', shellActionNotice(language), undefined, wire('wireWork.appAction.shellAction'));
       if (!entry) {
         const near = nearActionNames(catalog, actionName).join(', ');
         const shownName = clip(redactPlan(actionName), 80);
         if (near) return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ `알 수 없는 동작 이름입니다: ${shownName}. 비슷한 이름: ${near}.`, `Unknown action name: ${shownName}. Similar names: ${near}.`), { path: `${stepPath}.action` }, wire('wireWork.appAction.unknownActionNearStep', { name: shownName, near }));
         return stop('invalid', tx(language, `알 수 없는 동작 이름입니다: ${shownName}.`, `Unknown action name: ${shownName}.`), { path: `${stepPath}.action` }, wire('wireWork.appAction.unknownAction', { name: shownName }));
       }
-      if (entry.channel === 'screen' || entry.channel === 'bridge') {
+      if (check === 'screen') {
         return stop('invalid', tx(language, '화면 명령과 첨부 동작은 계획에 넣을 수 없습니다. 따로 실행하세요.', 'Screen commands and attach actions cannot be part of a plan. Run them separately.'), undefined, wire('wireWork.appAction.planScreenForbidden'));
       }
-      // Exclude PLAN_ALONE_ACTIONS and automatic execution registration separately from CARDLESS_ACTIONS. Script task actions can appear in plans.
-      if (PLAN_ALONE_ACTIONS.has(entry.name) || (isRecord(raw.args) && movesUserRules(entry.name, raw.args)) || entry.name === 'app.runner-register'
-        || (COMMAND_ACTIONS.has(entry.name) && !autoApproves(session, turn.execution?.approval, this.host.consented()))) {
+      if (check === 'alone' || ((check === 'command' || check === 'commandArgs') && !autoApproves(session, turn.execution?.approval, this.host.consented()))) {
         return stop('invalid', tx(language, `${entry.name} 은 계획에 넣을 수 없습니다. 따로 실행하세요.`, `${entry.name} cannot be part of a plan. Run it on its own.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }
       // Exclude workspace moves because they pin the source path and project at card creation.
-      if (entry.name === 'request.relocate-session') {
+      if (check === 'relocate') {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ '작업 폴더 옮기기는 계획에 넣을 수 없습니다. 단독으로 부르세요.',
           'Moving a work folder cannot be part of a plan. Call it on its own.'), undefined, wire('wireWork.appAction.planRelocateForbidden'));
       }
       // Exclude update downloads because they return before completion and later steps cannot rely on the download.
-      if (entry.name === 'app.update-download') {
+      if (check === 'download') {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ `${entry.name} 은 계획에 넣을 수 없습니다. 따로 부르세요.`,
           `${entry.name} cannot be part of a plan. Call it on its own.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }
-      const rawArgs = raw.args === undefined ? {} : raw.args;
-      if (!isRecord(rawArgs)) return stop('invalid', tx(language, 'args 는 객체여야 합니다.', 'args must be an object.'), { path: `${stepPath}.args`, expected: 'object' }, wire('wireWork.appAction.argsObject'));
+      if (check === 'args' || check === 'commandArgs') return stop('invalid', tx(language, 'args 는 객체여야 합니다.', 'args must be an object.'), { path: `${stepPath}.args`, expected: 'object' }, wire('wireWork.appAction.argsObject'));
       // Remote sends run alone. Reject them in plans to keep approval and unknown outcome handling consistent.
-      if (remoteComputerOf(entry.name, rawArgs)) {
+      if (check === 'remote') {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ 'request.send (computer) 은 계획에 넣을 수 없습니다. 따로 부르세요.',
           'request.send (computer) cannot be part of a plan. Call it on its own.'), undefined, wire('wireWork.appAction.planActionForbidden', { action: 'request.send (computer)' }));
       }
-      const admitted = this.admit(session, turn, entry, rawArgs, undefined, language, true);
+      const admitted = this.admitPlanStep(session, turn, entry, rawArgs, language);
       if ('refuse' in admitted) return stop(admitted.refuse.code, admitted.refuse.message, admitted.refuse.extra, admitted.refuse.display?.detailI18n);
-      // As in standalone creation, apply name, tag and first message after creation. Validate input and tag existence before execution.
-      // Defer tag lookup until after checking for repeated plans in phase 3 so a renamed tag cannot replace an earlier success with failure.
-      const createFollowTag: PlanStep['follow'] = admitted.judged.creation ? {} : undefined;
-      // Require standalone reads for notes, boards, history, diagnostics and legacy records because successful plan outputs are capped at 256 bytes.
-      if (admitted.judged.effect === 'read' && (entry.channel === 'notes' || entry.channel === 'boards' || entry.channel === 'history'
-        || entry.name === 'app.build-diagnostics' || entry.name === 'app.list-restore-leftovers' || entry.name === 'app.remote-devices')) {
+      if (admitted.judged.standalone === 'read') {
         return stop('invalid', tx(language, '메모·보드·대화 기록 읽기와 진단·옛 기록 목록·원격 기기 목록은 계획에 넣을 수 없습니다. 읽기는 단일 호출로 하세요.',
           'Note, board and history reads, diagnostics, the old-records list and the remote device list cannot be part of a plan. Read with a single call.'), undefined, wire('wireWork.appAction.planReadForbidden'));
       }
-      // Require standalone transfer preview and candidate reads to preserve packageId, nextOffset and previewRevision beyond the 256-byte plan cap.
-      if (PLAN_SINGLE_TRANSFER.has(entry.name) || entry.name === 'request.snapshot' || entry.name === 'request.migrate-rules-preview') {
+      if (admitted.judged.standalone === 'single') {
         return stop('invalid', tx(language, /* i18n-keep: App action result for the model only. */ `${entry.name} 은 계획에 넣을 수 없습니다. 결과를 이어 쓸 수 있게 단독으로 부르세요.`,
           `${entry.name} cannot be part of a plan. Call it on its own so its result can be used.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }
@@ -2167,7 +2028,7 @@ export class AppActionRunner {
       const aligned = lineTexts !== undefined && lineTexts.every(text => !text.includes('\n')) && !general;
       // Reuse rendered lines to avoid rendering the same fragments twice.
       const details = joined !== undefined && general ? clip(joined, DETAIL_MAX) : joined;
-      steps.push({ entry, judged: admitted.judged, ...(createFollowTag ? { follow: createFollowTag } : {}), args: admitted.args, generated: admitted.generated, effect: admitted.judged.effect,
+      steps.push({ entry, judged: admitted.judged, args: admitted.args, generated: admitted.generated,
         title: this.stepTitle(entry, admitted.args, textLanguage),
         titleEn: this.stepTitle(entry, admitted.args, 'en'),
         titleKo: this.stepTitle(entry, admitted.args, 'ko'),
@@ -2177,134 +2038,141 @@ export class AppActionRunner {
         ...(aligned && partLines ? { previewI18n: partLines.slice(0, 6) } : {}) });
     }
 
-    // Fingerprint request, attempt and normalized steps for plan ID. Return existing pending or running status or the completed result.
-    const planId = createHash('sha256').update(stable([session.id, turn.id, turn.attemptId ?? '',
-      steps.map(step => [step.entry.name, Object.fromEntries(Object.entries(step.args).filter(([key]) => !step.generated.has(key)))])])).digest('hex').slice(0, 24);
-    // Check for repeats or other active plans again just before registration after async tag reads and merge previews to prevent concurrent duplicate runs.
-    const already = (): ToolResult | undefined => {
-      const known = this.plans.get(planId);
-      if (known) {
-        if (known.state === 'done' && known.result) {
-          let text = known.result.text;
-          try { const parsed: unknown = JSON.parse(text); if (isRecord(parsed)) text = JSON.stringify({ ...parsed, reused: true }); } catch { /* Keep the original text. */ }
-          return { text, ...(known.result.isError ? { isError: true } : {}) };
-        }
-        if (known.state === 'done') {
-          return { text: JSON.stringify({ ok: false, outcome: 'unknown', planId, reused: true, message: tx(language, '같은 계획이 이미 실행됐습니다(결과 본문은 보관 한도를 넘어 비웠습니다). 다시 실행하지 않았습니다. 바뀐 상태를 확인하고 새로 요청하세요.',
-            'The same plan already ran (its result body was dropped over the keep limit). Not run again. Check the state and request anew.') }), isError: true };
-        }
-        return { text: JSON.stringify({ ok: true, planId, state: known.live?.state ?? known.state, message: tx(language, '같은 계획이 이미 대기·실행 중입니다. 끝나면 결과가 그 호출의 답으로 옵니다. 다시 실행하지 않았습니다.',
-          'The same plan is already waiting or running; its result arrives as that call\'s answer. Not run again.') }) };
-      }
-      if (this.planBusy(turn.id)) {
-        const message = tx(language, '이 요청의 다른 계획이 대기·실행 중이라 실행하지 않았습니다.', 'Another plan of this request is waiting or running; nothing was run.');
-        return refuse('plan-running', message, 'plan', {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.planRunningAnother') });
-      }
-      return undefined;
+    // Keep JS UTF-16 key ordering and escaped lone surrogates on the wire.
+    const spelling = stable([session.id, turn.id, turn.attemptId ?? '',
+      steps.map(step => [step.entry.name, Object.fromEntries(Object.entries(step.args).filter(([key]) => !step.generated.has(key)))])]);
+    const machine = this.machine;
+    let batch = api.apStart(machine, JSON.stringify(turn.id), spelling, steps.map(({ entry, args, judged }) => {
+      const merge = entry.name === 'request.worktree-merge';
+      const message = merge && typeof args.message === 'string' ? args.message.trim() : '';
+      const tree = merge && typeof args.worktreeId === 'string' ? args.worktreeId : '';
+      const { effect, instruct, digest, creation, follow, ask, workspace, full, automatic, probe, questions, irreversible, guide } = judged;
+      return { name: entry.name, effect, instruct, digest, creation, follow, ask, workspace, full, automatic, probe, questions, irreversible, guide,
+        target: typeof args.sessionId === 'string', path: typeof args.path === 'string' && !!args.path,
+        action: merge && typeof args.action === 'string' ? args.action : '', tree, valid: ID.test(tree),
+        method: args.method === undefined ? 'squash' : typeof args.method === 'string' ? args.method : '', units: message.length, nul: message.includes('\0') };
+    }));
+    const { id: planId, run } = batch;
+    const next = (facts: Partial<PlanEvent>) => api.apNext(machine, run, {
+      answer: '', stopped: false, closed: false, enabled: true, automatic: false, now: Date.now(), present: false, origin: emptyOrigin,
+      path: '', registered: false, dir: false, head: '', fingerprint: '', approval: '', tag: '', folded: '', tags: [], human: false, ...facts,
+    });
+    const receiver = (step: PlanStep) => {
+      const targetId = typeof step.args.sessionId === 'string' ? step.args.sessionId : session.id;
+      const target = targetId === session.id ? session : this.host.session(targetId);
+      return this.originFacts(session, turn, step.entry.name, targetId, target, false);
     };
-    const reused = already();
-    if (reused) return reused;
-
-    // Check destinations, duplicates and projected chain totals across instruction steps before any change.
-    let planned = 0;
-    const dupKeys = new Set<string>();
-    let tagRows: Promise<readonly CreateTagRow[] | undefined> | undefined;
-    for (const [index, step] of steps.entries()) {
+    const stopAt = (index: number, code: string, message: string, inner?: WireText): ToolResult => {
+      const step = steps[index];
       const n = index + 1;
-      const stop = (code: string, message: string, inner?: WireText): ToolResult => {
-        const said = tx(language, `${n}번째 단계: `, `Step ${n}: `) + redactPlan(message);
-        const reasons = inner ? { n, reason: redactPlan(wireLocal(inner, '', 'ko')), reasonEn: redactPlan(wireLocal(inner, '', 'en')) } : undefined;
-        return refuse(code, said, 'plan', { step: n, action: step.entry.name, path: `plan.steps[${index}]`, completedSteps: [] }, reasons ?{ outcome: 'failed', detail: said, detailI18n: wire('wireWork.appAction.planStep', reasons) } : undefined);
-      };
-      // Validate creation title, tag and text with one tag list read per plan.
-      if (step.follow) {
-        const pre = await createSessionPrecheck(step.args, language, () => tagRows ??= this.readTags(session, turn, signal), step.judged.creation);
-        if (!pre.ok) return stop('invalid', pre.message, pre.i18n);
-        step.follow = { tagId: pre.tagId };
+      const said = tx(language, `${n}번째 단계: `, `Step ${n}: `) + redactPlan(message);
+      const reasons = inner ? { n, reason: redactPlan(wireLocal(inner, '', 'ko')), reasonEn: redactPlan(wireLocal(inner, '', 'en')) } : undefined;
+      return refuse(code, said, 'plan', { step: n, action: step.entry.name, path: `plan.steps[${index}]`, completedSteps: [] }, reasons ? { outcome: 'failed', detail: said, detailI18n: wire('wireWork.appAction.planStep', reasons) } : undefined);
+    };
+    let tagRows: Promise<readonly CreateTagRow[] | undefined> | undefined;
+    let tags: readonly CreateTagRow[] | undefined;
+    let registered = false;
+    try {
+      prepare: for (;;) {
+        for (const [pos, job] of batch.jobs.entries()) {
+          const index = batch.indices[pos];
+          const step = steps[index];
+          switch (job) {
+            case 'reuse': {
+              let text: string = JSON.parse(batch.text);
+              try { const parsed: unknown = JSON.parse(text); if (isRecord(parsed)) text = JSON.stringify({ ...parsed, reused: true }); } catch { /* Keep the original text. */ }
+              return { text, ...(batch.error ? { isError: true } : {}) };
+            }
+            case 'trimmed':
+              return { text: JSON.stringify({ ok: false, outcome: 'unknown', planId, reused: true, message: tx(language, '같은 계획이 이미 실행됐습니다(결과 본문은 보관 한도를 넘어 비웠습니다). 다시 실행하지 않았습니다. 바뀐 상태를 확인하고 새로 요청하세요.',
+                'The same plan already ran (its result body was dropped over the keep limit). Not run again. Check the state and request anew.') }), isError: true };
+            case 'active':
+              return { text: JSON.stringify({ ok: true, planId, state: this.planHandles.get(planId)?.live?.state ?? batch.reason, message: tx(language, '같은 계획이 이미 대기·실행 중입니다. 끝나면 결과가 그 호출의 답으로 옵니다. 다시 실행하지 않았습니다.',
+                'The same plan is already waiting or running; its result arrives as that call\'s answer. Not run again.') }) };
+            case 'busy': {
+              const message = tx(language, '이 요청의 다른 계획이 대기·실행 중이라 실행하지 않았습니다.', 'Another plan of this request is waiting or running; nothing was run.');
+              return refuse('plan-running', message, 'plan', {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.planRunningAnother') });
+            }
+            case 'tags':
+              tags = await (tagRows ??= this.readTags(session, turn, signal));
+              break;
+            case 'creation': {
+              const lookup = step.judged.creation === 'lookup';
+              const tag = lookup && tags ? tagFacts(step.args.tag as string, tags) : undefined;
+              await Promise.resolve();
+              batch = next({ answer: lookup && !tags ? 'unreadable' : 'ok', present: !!turn.sentFrom, ...tag,
+                origin: this.originFacts(session, turn, step.entry.name, session.id, session, false) });
+              continue prepare;
+            }
+            case 'rememberTag': step.tagId = tags![batch.child].id; break;
+            case 'destination':
+              batch = next({ origin: receiver(step), present: !!turn.sentFrom });
+              continue prepare;
+            case 'allow':
+              batch = next({ automatic: autoApproves(session, turn.execution?.approval, this.host.consented()) });
+              continue prepare;
+            case 'invalidCreate': case 'tagUnreadable': case 'tagMissing': case 'tagAmbiguous': {
+              const error = createProblem(job === 'invalidCreate' ? step.judged.creation : job, language);
+              return stopAt(index, 'invalid', error.message, error.i18n);
+            }
+            case 'missing': case 'temporary': case 'origin': case 'duplicate': {
+              const error = job === 'duplicate' ? this.claimFailure(job, batch.bound, language)
+                : this.destinationError(job, String(step.args.sessionId ?? session.id), language);
+              return stopAt(index, error.code, error.message, error.display?.detailI18n);
+            }
+            case 'planLimit': {
+              const limit = batch.bound;
+              return stopAt(index, 'chain-limit', tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
+            }
+            case 'missingPath':
+              step.problem = tx(language, '등록할 폴더 경로(path)가 없습니다.', 'The folder path to register is missing.');
+              step.problemI18n = wire('wireWork.appAction.projectPathMissing');
+              break;
+            case 'project': {
+              const path = String(step.args.path);
+              const basis = this.host.projectBasis(path);
+              step.project = basis;
+              if ('error' in basis) { step.problem = basis.error; step.problemI18n = basis.errorI18n; step.target = path; break; }
+              step.args.path = basis.path;
+              step.target = `${basis.name} · ${basis.path}`;
+              step.title = SAID.registerProject(textLanguage);
+              step.preview = [tx(textLanguage, `경로 ${basis.path}`, `Path ${basis.path}`), tx(textLanguage, `이름 ${basis.name}`, `Name ${basis.name}`)];
+              break;
+            }
+            case 'projects':
+              batch = api.apProjects(machine, run, steps.map(({ project }) => project && 'path' in project
+                ? { ok: true, path: JSON.stringify(project.path), registered: project.registered, problem: false }
+                : { ok: false, path: '', registered: false, problem: !!project?.error }));
+              continue prepare;
+            case 'already':
+              step.skipped = SAID.alreadyRegistered(textLanguage);
+              step.skippedEngine = SAID.alreadyRegistered(language);
+              step.preview.push(step.skipped);
+              break;
+            case 'register': registered = true; break prepare;
+            default: throw new Error(`Unexpected plan preparation job ${job}`);
+          }
+        }
+        throw new Error('Missing plan registration');
       }
-      const info = this.instructInfo(session, turn, step.entry, step.judged, step.args, language);
-      // A first message on creation adds one request.send to the same chain.
-      const sentBy = turn.sentFrom;
-      const followsSend = step.follow !== undefined && typeof step.args.text === 'string' && sentBy !== undefined;
-      if (!info && !followsSend) continue;
-      if (info && 'refuse' in info) return stop(info.refuse.code, info.refuse.message, info.refuse.display?.detailI18n);
-      if (info?.dupKey && (this.duplicate(info.dupKey) || dupKeys.has(info.dupKey))) {
-        return stop('duplicate', tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.'), wire('wireWork.appAction.duplicateSend'));
-      }
-      if (info?.dupKey) dupKeys.add(info.dupKey);
-      planned += 1;
-      const chain = info ? { chainId: info.chainId, from: info.from } : { chainId: sentBy!.via === 'ai' ? sentBy!.chainId : turn.id, from: sentBy! };
-      const limit = this.chainLimitOf(chain.chainId);
-      if (this.chainCountOf(chain.chainId, chain.from) + planned > limit && !autoApproves(session, turn.execution?.approval, this.host.consented())) {
-        return stop('chain-limit', tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
-      }
+    } finally {
+      if (!registered && run >= 0) api.apAbandon(machine, run);
     }
 
-    // Prepare each step synchronously by checking project registration paths and preparing worktree merge arguments.
-    const seenPaths = new Set<string>();
-    const kept: PlanStep[] = [];
-    let addCount = 0;
-    let addSkipped = 0;
-    for (const step of steps) {
-      if (step.entry.name === 'request.add-project') {
-        const path = typeof step.args.path === 'string' ? step.args.path : '';
-        if (!path) { step.problem = tx(language, '등록할 폴더 경로(path)가 없습니다.', 'The folder path to register is missing.'); step.problemI18n = wire('wireWork.appAction.projectPathMissing'); kept.push(step); continue; }
-        const basis = this.host.projectBasis(path);
-        if ('error' in basis) { step.problem = basis.error; step.problemI18n = basis.errorI18n; step.target = path; kept.push(step); continue; }
-        step.args.path = basis.path;
-        step.evidence = basis.path;
-        step.target = `${basis.name} · ${basis.path}`;
-        step.title = SAID.registerProject(textLanguage);
-        step.preview = [tx(textLanguage, `경로 ${basis.path}`, `Path ${basis.path}`), tx(textLanguage, `이름 ${basis.name}`, `Name ${basis.name}`)];
-        if (basis.registered || seenPaths.has(basis.path)) {
-          step.skipped = SAID.alreadyRegistered(textLanguage);
-          step.skippedEngine = SAID.alreadyRegistered(language);
-          step.preview.push(step.skipped);
-          addSkipped += 1;
-        }
-        seenPaths.add(basis.path);
-        addCount += 1;
-        kept.push(step);
-        continue;
-      }
-      if (step.entry.name === 'request.worktree-merge') {
-        const action = step.args.action;
-        const worktreeId = step.args.worktreeId;
-        if (action !== 'merge' && action !== 'sync-base' && action !== 'clean' && action !== 'recheck') {
-          step.problem = tx(language, 'action 은 merge·sync-base·clean·recheck 중 하나여야 합니다.', 'action must be one of merge, sync-base, clean, recheck.');
-          step.problemI18n = wire('wireWork.appAction.mergeActionInvalid');
-        } else if (typeof worktreeId !== 'string' || !ID.test(worktreeId) || (prefixLength(worktreeId) && referenceMatches([worktreeId], []).first >= 0)) {
-          step.problem = tx(language, /* i18n-keep: App action result for the model only. */ 'worktreeId 가 없거나 올바르지 않습니다. 줄임 번호는 안 되고 36자 전체 작업트리 번호를 쓰세요(history.list-worktrees 로 찾기).', 'worktreeId is missing or invalid. A shortened id does not work; use the full 36-character worktree id (find it with history.list-worktrees).');
-          step.problemI18n = wire('wireWork.appAction.worktreeIdInvalid');
-        } else {
-          step.mergeAction = action;
-          step.worktreeId = worktreeId;
-        }
-        // Only merge and cleanup are irreversible. Base updates and recovery checks are reversible.
-        step.irreversible = action === 'merge' || action === 'clean';
-      }
-      kept.push(step);
-    }
-    const raced = already();
-    if (raced) return raced;
-    // Register plan state for repeated plans and other change calls. Close it in finally.
-    const state: PlanEntry = { id: planId, turnId: turn.id, state: 'waiting', session, turn };
-    this.plans.set(planId, state);
+    const handle: PlanHandle = { session, turn };
+    this.planHandles.set(planId, handle);
     let result: ToolResult;
     try {
-      result = await this.drivePlan(session, turn, signal, language, planId, planTitle, kept, state, { hide, redactPlan, addCount, addSkipped, givenTitle: givenTitle !== undefined, catalog });
+      result = await this.planJobs(session, turn, signal, language, planId, planTitle, steps, batch, handle, next, receiver,
+        { hide, redactPlan, givenTitle: givenTitle !== undefined, catalog });
     } catch (error) {
       result = { text: JSON.stringify({ ok: false, code: 'failed', planId, message: tx(language, `계획을 실행하지 못했습니다: ${error instanceof Error ? clip(redactPlan(error.message), 200) : 'error'}`,
         `The plan could not be run: ${error instanceof Error ? clip(redactPlan(error.message), 200) : 'error'}`) }), isError: true };
     }
-    state.state = 'done';
-    state.result = result;
-    state.keep = { session: { id: session.id }, turn: { id: turn.id, attemptId: turn.attemptId } };
-    state.approvalId = undefined;
-    state.live = undefined;
-    state.session = undefined;
-    state.turn = undefined;
-    this.trimPlans();
+    this.planHandles.set(planId, { keep: { session: { id: session.id }, turn: { id: turn.id, attemptId: turn.attemptId } } });
+    const closed = Array.from(this.planHandles.values(), ({ keep }) => !!keep && this.host.closed(keep.session, keep.turn, NEVER_ABORTED));
+    const removed = api.apFinish(machine, run, JSON.stringify(result.text), !!result.isError, closed, PLAN_KEEP);
+    for (const id of removed) this.planHandles.delete(id);
     return result;
   }
 
@@ -2322,380 +2190,511 @@ export class AppActionRunner {
     return clip(appActionCardTitle(entry.name, language), 60);
   }
 
-  /** After runPlan validates steps and registers state, build the plan card, request approval if needed and execute sequentially to produce the tool reply. */
-  private async drivePlan(session: Session, turn: Turn, signal: AbortSignal, language: EngineLanguage, planId: string, planTitle: string, steps: PlanStep[],
-    state: PlanEntry, extra: { hide?: (text: string) => string; redactPlan: (text: string) => string; addCount: number; addSkipped: number; givenTitle: boolean; catalog: readonly AppActionEntry[] }): Promise<ToolResult> {
+  /** Execute a native batch in order. Only waits and interrupted guards replace the batch. */
+  private async planJobs(session: Session, turn: Turn, signal: AbortSignal, language: EngineLanguage, planId: string, planTitle: string, steps: PlanStep[],
+    batch: PlanJobs, handle: PlanHandle, next: (facts: Partial<PlanEvent>) => PlanJobs, receiver: (step: PlanStep) => ActionOrigin,
+    extra: { hide?: (text: string) => string; redactPlan: (text: string) => string; givenTitle: boolean; catalog: readonly AppActionEntry[] }): Promise<ToolResult> {
     const { note, refuse, ended, off } = this.reporters(session, turn, language);
     const textLanguage = this.host.textLanguageOf(session);
     const origin = turn.sentFrom;
     const mode = turn.execution?.approval ?? 'ask';
     const autoApprovePlan = autoApproves(session, mode, this.host.consented());
-
-    // Read worktree previews, fingerprints and holds two at a time, excluding the caller from holds. Skip base update previews after a planned merge of the same worktree.
-    const mergeSteps = steps.filter(step => step.mergeAction && step.worktreeId && !step.problem);
-    const mergedBefore = new Set<string>();
-    const lightFlags = mergeSteps.map(step => {
-      const light = step.mergeAction === 'sync-base' && mergedBefore.has(step.worktreeId!);
-      if (step.mergeAction === 'merge') mergedBefore.add(step.worktreeId!);
-      return light;
-    });
-    if (mergeSteps.length) {
-      const bases = await mapLimit(mergeSteps.map((step, index) => ({ step, light: lightFlags[index] })), PREVIEW_CONCURRENCY, async ({ step, light }) => {
-        if (signal.aborted) return undefined;
-        return await this.host.mergeBasis(step.worktreeId!, step.mergeAction!, session.id, light);
-      });
-      if (signal.aborted || this.host.closed(session, turn, signal)) return ended();
-      for (const [index, step] of mergeSteps.entries()) this.prepareMergeStep(step, bases[index], language, textLanguage, extra.redactPlan);
-    }
+    const { run } = batch;
+    const api = runApi();
+    const machine = this.machine;
+    const isClosed = () => signal.aborted || this.host.closed(session, turn, signal);
+    let live!: AppActionPlanCard;
+    let approvalId = '';
+    let cardShown = false;
     // Use the text language for card titles and problems and the engine language for tool replies.
     const engineTitle = (step: PlanStep): string => textLanguage === language ? step.title
-      : step.entry.name === 'request.add-project' && step.evidence !== undefined ? SAID.registerProject(language)
+      : step.entry.name === 'request.add-project' && step.project && 'path' in step.project ? SAID.registerProject(language)
         : language === 'ko' ? step.titleKo : step.titleEn;
-    // When a plan updates the base and merges the same worktree, initialize expectHead from the preview head and update it during execution.
-    const expectedHead = new Map<string, string>();
-    for (const step of mergeSteps) {
-      const head = step.basis?.preview?.head;
-      if (head && !expectedHead.has(step.worktreeId!)) expectedHead.set(step.worktreeId!, head);
-    }
-    // Track expected uncommitted fingerprints per worktree from card creation, refreshing immediately after any earlier step modifies it.
-    const expectedFingerprint = new Map<string, string>();
-    for (const step of mergeSteps) {
-      if (step.mergeAction === 'merge' && step.expectFingerprint !== undefined && !expectedFingerprint.has(step.worktreeId!)) expectedFingerprint.set(step.worktreeId!, step.expectFingerprint);
-    }
-
-    // Show one card row per step. Any problem blocks approval.
-    const cards = steps.map(step => {
-      const shownPreview = step.preview.map(line => clip(extra.redactPlan(line), 300));
-      // Include redacted fragments only when they render exactly like the redacted preview line clipped to 300 characters. Otherwise display preview.
-      const previewI18n = step.previewI18n?.map(line => redactCardParts(line, extra.redactPlan));
-      const keepI18n = previewI18n !== undefined && previewI18n.length === shownPreview.length && previewI18n.every((line, index) => drawCardParts(line, textLanguage) === shownPreview[index]);
-      const problem = step.problem ? humanText(step.problem, step.problemI18n, language, textLanguage) : undefined;
-      return {
-        action: step.entry.name, title: step.title,
-        ...(step.target ? { target: extra.redactPlan(step.target) } : {}),
-        ...(step.preview.length ? { preview: shownPreview } : {}),
-        ...(keepI18n && previewI18n ? { previewI18n } : {}),
-        ...(step.irreversible ? { irreversible: true } : {}),
-        ...(problem ? { problem: clip(extra.redactPlan(problem), 300) } : {}),
-        // Omit the wire key if masking or clipping changed the text so localization cannot restore the original.
-        ...(problem && step.problemI18n && clip(extra.redactPlan(problem), 300) === problem ? { problemI18n: step.problemI18n } : {}),
-        status: step.skipped ? 'skipped' as const : 'pending' as const,
-        ...(step.skipped ? { result: step.skipped } : {}),
-      };
-    });
-    const problems = steps.flatMap((step, index) => step.problem ? [{ n: index + 1, problem: extra.redactPlan(step.problem), problemI18n: step.problemI18n && extra.redactPlan(step.problem) === step.problem ? step.problemI18n : undefined }] : []);
-    const [blockedKo, blockedEn] = (['ko', 'en'] as const).map(lang => clip(problems.map(item => `${item.n}. ${this.stepTitle(steps[item.n - 1].entry, steps[item.n - 1].args, lang)}: ${clip(item.problemI18n ? wireLocal(item.problemI18n, item.problem, lang) : item.problem, 160)}`).join(' / '), 300));
-    const blockedReasons = problems.length && problems.every(item => item.problemI18n) ? { reason: blockedKo, reasonEn: blockedEn } : undefined;
-    const planCard: AppActionPlanCard = { id: planId, title: planTitle, steps: cards, state: 'waiting' };
-
-    // Ask once for the whole plan if any step requires approval. Preserve display rules for blocked plans.
-    const needCard = steps.some(step => this.needsApprovalCard(step, mode, autoApprovePlan)) ||
-      (!autoApprovePlan && problems.length > 0);
-    const stepName = (n: number): string => `${n}. ${engineTitle(steps[n - 1])}`;
-    // List blocked steps in the activity language for refusals without wire keys.
-    const shownProblems = (): string => problems.map(item => `${item.n}. ${steps[item.n - 1].title}: ${clip(humanText(item.problem, steps[item.n - 1].problemI18n, language, textLanguage), 160)}`).join(' / ');
-
-    if (problems.length && autoApprovePlan) {
-      this.setAll(planCard, 'not-run');
-      planCard.state = 'rejected';
-      const message = SAID.planBlocked(language, problems.map(item => `${stepName(item.n)}: ${clip(item.problem, 160)}`).join(' / '));
-      const said = textLanguage === language ? message : SAID.planBlocked(textLanguage, shownProblems());
-      return refuse('blocked', message, 'plan', { planId, problems: problems.map(item => ({ step: item.n, message: clip(item.problem, 300) })) }, { outcome: 'failed', detail: message, ...(blockedReasons ? { detailI18n: wire('wireWork.appAction.planBlocked', blockedReasons) } : {}) }, said);
-    }
-
-    let live: AppActionPlanCard = planCard;
-    let cardShown = false;
-    if (needCard) {
-      const card: AppActionCard = { action: 'plan', title: clip(planTitle, 500), plan: planCard };
-      if (steps.some(step => step.irreversible)) card.irreversible = true;
-      if (sawExternal(turn)) card.external = true;
-      // Resolve note titles and board names only when displaying the card and append them to step targets.
-      steps.forEach((step, index) => {
-        const named = this.host.names(step.entry.name, visibleArgs(step.entry.name, step.args));
-        if (named.length) cards[index].target = clip([...(cards[index].target ? [cards[index].target] : []), ...named.map(extra.redactPlan)].join(', '), 120);
+    const render = () => {
+      // Show one card row per step. Any problem blocks approval.
+      const cards = steps.map(step => {
+        const shownPreview = step.preview.map(line => clip(extra.redactPlan(line), 300));
+        // Include redacted fragments only when they render exactly like the redacted preview line clipped to 300 characters. Otherwise display preview.
+        const previewI18n = step.previewI18n?.map(line => redactCardParts(line, extra.redactPlan));
+        const keepI18n = previewI18n !== undefined && previewI18n.length === shownPreview.length && previewI18n.every((line, index) => drawCardParts(line, textLanguage) === shownPreview[index]);
+        const problem = step.problem ? humanText(step.problem, step.problemI18n, language, textLanguage) : undefined;
+        return {
+          action: step.entry.name, title: step.title,
+          ...(step.target ? { target: extra.redactPlan(step.target) } : {}),
+          ...(step.preview.length ? { preview: shownPreview } : {}),
+          ...(keepI18n && previewI18n ? { previewI18n } : {}),
+          ...(step.irreversible ? { irreversible: true } : {}),
+          ...(problem ? { problem: clip(extra.redactPlan(problem), 300) } : {}),
+          // Omit the wire key if masking or clipping changed the text so localization cannot restore the original.
+          ...(problem && step.problemI18n && clip(extra.redactPlan(problem), 300) === problem ? { problemI18n: step.problemI18n } : {}),
+          status: step.skipped ? 'skipped' as const : 'pending' as const,
+          ...(step.skipped ? { result: step.skipped } : {}),
+        };
       });
-      if (extra.addCount) {
-        const summary = extra.addSkipped
-          ? wire('wireWork.appActionCard.planRegisterProjectsSkipped', { count: extra.addCount, skipped: extra.addSkipped })
-          : wire('wireWork.appActionCard.planRegisterProjects', { count: extra.addCount });
-        card.details = clip(drawCardParts([summary], textLanguage), DETAIL_MAX);
-        card.detailsI18n = [summary];
-      }
-      state.state = 'waiting';
-      const answer = await this.ask(session, turn, signal, card, tx(textLanguage, `앱 동작 계획 승인이 필요합니다 · ${planTitle} (${steps.length}단계)`, `App action plan needs approval · ${planTitle} (${steps.length} steps)`),
-        approval => {
-          if (approval.appAction?.plan) live = approval.appAction.plan;
-          state.approvalId = approval.id;
-          state.live = live;
-        }, wire('wireWork.appAction.planBody', { title: planTitle, count: steps.length }));
-      cardShown = true;
-      if (answer !== 'accepted') {
-        this.setAll(live, 'not-run');
-        live.state = 'rejected';
-        live.summary = answer === 'declined' ? SAID.declined(textLanguage) : tx(textLanguage, '요청이 끝나 실행하지 않았습니다.', 'The request ended; nothing was run.');
-        this.host.refresh(session, turn);
-        const message = SAID.declined(language);
-        return answer === 'declined' ? refuse('declined', message, 'plan', { planId }, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.declined') }, live.summary) : ended();
-      }
-      // After waiting, recheck that this request is active, the setting remains enabled, origin is unchanged and no steps are blocked.
-      if (this.host.closed(session, turn, signal)) { this.setAll(live, 'not-run'); live.state = 'rejected'; this.host.refresh(session, turn); return ended(); }
-      if (!this.host.enabled()) { this.setAll(live, 'not-run'); live.state = 'rejected'; this.host.refresh(session, turn); return off('plan'); }
-      if (problems.length) {
-        this.setAll(live, 'not-run');
-        live.state = 'rejected';
-        live.summary = SAID.stepsBlocked(textLanguage);
-        this.host.refresh(session, turn);
-        const message = `${SAID.stepsBlocked(language)} ${problems.map(item => `${stepName(item.n)}: ${clip(item.problem, 160)}`).join(' / ')}`;
-        const said = textLanguage === language ? message : `${live.summary} ${shownProblems()}`;
-        return refuse('blocked', message, 'plan', { planId, problems: problems.map(item => ({ step: item.n, message: clip(item.problem, 300) })) }, { outcome: 'failed', detail: message, ...(blockedReasons ? { detailI18n: wire('wireWork.appAction.planBlockedAfterApproval', blockedReasons) } : {}) }, said);
-      }
-    }
-    live.state = 'running';
-    state.state = 'running';
-    if (cardShown) this.host.refresh(session, turn);
-
-    // Sequential execution
-    const outcomes: Array<{ outcome: AppActionOutcome; line: string; result?: unknown; code?: string }> = [];
+      const problems = steps.flatMap((step, index) => step.problem ? [{ n: index + 1, problem: extra.redactPlan(step.problem), problemI18n: step.problemI18n && extra.redactPlan(step.problem) === step.problem ? step.problemI18n : undefined }] : []);
+      const [blockedKo, blockedEn] = (['ko', 'en'] as const).map(lang => clip(problems.map(item => `${item.n}. ${this.stepTitle(steps[item.n - 1].entry, steps[item.n - 1].args, lang)}: ${clip(item.problemI18n ? wireLocal(item.problemI18n, item.problem, lang) : item.problem, 160)}`).join(' / '), 300));
+      const blockedReasons = problems.length && problems.every(item => item.problemI18n) ? { reason: blockedKo, reasonEn: blockedEn } : undefined;
+      const planCard: AppActionPlanCard = { id: planId, title: planTitle, steps: cards, state: 'waiting' };
+      const stepName = (n: number): string => `${n}. ${engineTitle(steps[n - 1])}`;
+      // List blocked steps in the activity language for refusals without wire keys.
+      const shownProblems = (): string => problems.map(item => `${item.n}. ${steps[item.n - 1].title}: ${clip(humanText(item.problem, steps[item.n - 1].problemI18n, language, textLanguage), 160)}`).join(' / ');
+      const blocked = (after: boolean): ToolResult => {
+        if (after) {
+          const message = `${SAID.stepsBlocked(language)} ${problems.map(item => `${stepName(item.n)}: ${clip(item.problem, 160)}`).join(' / ')}`;
+          const said = textLanguage === language ? message : `${live.summary} ${shownProblems()}`;
+          return refuse('blocked', message, 'plan', { planId, problems: problems.map(item => ({ step: item.n, message: clip(item.problem, 300) })) }, { outcome: 'failed', detail: message, ...(blockedReasons ? { detailI18n: wire('wireWork.appAction.planBlockedAfterApproval', blockedReasons) } : {}) }, said);
+        }
+        const message = SAID.planBlocked(language, problems.map(item => `${stepName(item.n)}: ${clip(item.problem, 160)}`).join(' / '));
+        const said = textLanguage === language ? message : SAID.planBlocked(textLanguage, shownProblems());
+        return refuse('blocked', message, 'plan', { planId, problems: problems.map(item => ({ step: item.n, message: clip(item.problem, 300) })) }, { outcome: 'failed', detail: message, ...(blockedReasons ? { detailI18n: wire('wireWork.appAction.planBlocked', blockedReasons) } : {}) }, said);
+      };
+      live = planCard;
+      return blocked;
+    };
+    let blocked!: ReturnType<typeof render>;
+    const payloads: Array<{ line: string; result?: unknown; code?: string }> = [];
     const redact = extra.redactPlan;
     const displayResult = (value: unknown) => extra.hide ? redactValue(value, extra.hide, 0, false) : value;
     // redactScreenText masks complete and overlapping values together on the original text to prevent leaking fragments.
     const redactScreen = (text: string): string => redactScreenText(text);
-    let stopReason: 'user' | 'failure' | 'aborted' | undefined;
-    let failedAt = -1;
-    let leftover: string | undefined;
-    // Step message when app feature access is disabled.
-    const offLine = SAID.turnedOff(language);
-    const offShown = SAID.turnedOff(textLanguage);
-    for (const [index, step] of steps.entries()) {
+    const fail = (index: number, line: string, result?: unknown, lineI18n?: WireText, shownLine = humanText(line, lineI18n, language, textLanguage)) => {
       const card = live.steps[index];
-      if (live.stopRequested) { stopReason = 'user'; break; }
-      if (signal.aborted || this.host.closed(session, turn, signal)) { stopReason = 'aborted'; break; }
-      // Use line for the tool reply and shownLine for the card.
-      const fail = (outcome: AppActionOutcome, line: string, result?: unknown, code?: string, lineI18n?: WireText, shownLine = humanText(line, lineI18n, language, textLanguage)): void => {
-        card.status = 'failed';
-        card.result = clip(extra.redactPlan(shownLine), 300);
-        // Omit the wire key when redaction or clipping changed the text so localization cannot restore the original.
-        if (lineI18n && card.result === shownLine) card.resultI18n = lineI18n;
-        outcomes[index] = { outcome, line, ...(result !== undefined ? { result } : {}), ...(code ? { code } : {}) };
-        failedAt = index;
-        stopReason = 'failure';
-        if (cardShown) this.host.refresh(session, turn);
-      };
-      if (!this.host.enabled()) { fail('blocked', offLine, undefined, 'off', undefined, offShown); break; }
-      // A human reply during a delegation result turn can change unknown origin to human without narrowing permissions. Continue since only reads passed prechecks.
-      const adopted = !origin && (turn.sentFrom?.via === 'local' || turn.sentFrom?.via === 'remote');
-      if (!adopted && !sameSentFrom(turn.sentFrom, origin)) { fail('blocked', tx(language, '요청의 출처가 바뀌어 멈췄습니다.', 'The request origin changed; stopped.'), undefined, undefined, wire('wireWork.appAction.planOriginChanged')); break; }
-      // Recheck expected values immediately before execution.
-      const why = await this.recheckStep(step, language, textLanguage, expectedHead, expectedFingerprint);
-      if (signal.aborted || this.host.closed(session, turn, signal)) { stopReason = 'aborted'; break; }
-      if (why) { fail('blocked', why.message, undefined, undefined, undefined, why.shown); break; }
-      if (step.skipped) {
-        card.status = 'skipped';
-        card.result = step.skipped;
-        outcomes[index] = { outcome: 'done', line: step.skippedEngine ?? step.skipped };
-        if (cardShown) this.host.refresh(session, turn);
-        continue;
-      }
-      card.status = 'running';
-      if (cardShown) this.host.refresh(session, turn);
-      const claimed = await this.claim(session, turn, step.entry, step.judged, step.args, language, signal, extra.redactPlan);
-      if ('refuse' in claimed) { fail('blocked', claimed.refuse.message, undefined, claimed.refuse.code, claimed.refuse.display?.detailI18n); break; }
-      const claim = claimed.claim;
-      if (claim.dupKey && this.duplicate(claim.dupKey, true)) {
-        this.unclaim(claim, false);
-        fail('blocked', tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없어 멈췄습니다.', 'The same text cannot be sent again within 30 seconds; stopped.'), undefined, 'duplicate', wire('wireWork.appAction.planDuplicateStopped'));
-        break;
-      }
-      if (!this.send) { this.unclaim(claim, false); fail('failed', SAID.unavailable(language), undefined, 'unavailable', undefined, SAID.unavailable(textLanguage)); break; }
-      const overBudget = this.budgetGate(session, turn, claim, step.entry, step.args);
-      if (overBudget.refuse) { this.unclaim(claim, true); fail('blocked', overBudget.refuse, undefined, 'budget', overBudget.refuseI18n, overBudget.refuseText); break; }
-      // Pass a one-use planStepToken with this merge call. STRIPPED_ARGS removes any model-supplied token.
-      const stepToken = step.worktreeId && step.mergeAction ? randomUUID() : undefined;
-      const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: step.entry.channel, kind: step.entry.kind,
-        args: { ...stripCreateExtras(step.entry.name, step.args), ...(stepToken ? { planStepToken: stepToken } : {}) },
-        sentFrom: claim.sentFrom ?? { via: 'local' } };
-      const wait = step.mergeAction === 'merge' || step.mergeAction === 'sync-base' ? MERGE_WAIT_MS : REPLY_WAIT_MS;
-      // Register the merge hold exemption only during dispatch for the matching token. Release on reply, interruption or timeout. Never register while awaiting approval.
-      const releaseExempt = stepToken ? this.host.exemptMerge(session, turn, step.worktreeId!, step.mergeAction!, stepToken) : undefined;
-      let reply: ExecutionReply;
-      const summaryId = typeof step.args.sessionId === 'string' && step.args.sessionId ? step.args.sessionId : session.id;
-      const previousStatuses = step.entry.name === 'request.stop' ? beforeStop(this.host.session(summaryId)) : [];
-      try { reply = explainReply(step.entry.name, step.args, await this.executeAction(call, signal, wait, step.entry, step.effect, false, turn, extra.hide)); }
-      finally { releaseExempt?.(); }
-      if (reply === 'aborted') { stopReason = 'aborted'; card.status = 'failed'; card.result = SAID.abortedUnknown(textLanguage); outcomes[index] = { outcome: 'unknown', line: SAID.abortedUnknown(language) }; failedAt = index; break; }
-      if (reply === 'timeout') {
-        // Execution is uncertain after timeout. Stop without retrying.
-        fail('unknown', tx(language, `앱이 ${Math.round(wait / 60_000)}분 안에 답하지 않아 결과를 확인하지 못했습니다. 다시 실행하지 않았습니다.`, `The app did not answer within ${Math.round(wait / 60_000)} min; the result is unknown and it was not run again.`), undefined, 'timeout', wire('wireWork.appAction.planStepTimeout', { minutes: Math.round(wait / 60_000) }));
-        leftover = SAID.stepUnknown(language);
-        break;
-      }
-      if (!reply.ok) {
-        const unconfirmed = reply.code === 'unconfirmed';
-        if (!unconfirmed) this.unclaim(claim, true);
-        else leftover = SAID.stepUnknown(language);
-        const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
-        const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
-        fail(unconfirmed ? 'unknown' : reply.code === 'failed' ? 'failed' : 'blocked', failText || reply.code, reply.data ? { data: reply.data } : undefined, reply.code, reply.message ? reply.messageI18n : undefined, seenText || reply.code);
-        break;
-      }
-      const summaryTarget = remoteComputerOf(step.entry.name, step.args) === undefined && (step.entry.name === 'request.send' || step.entry.name === 'request.stop') ? this.host.session(summaryId) : undefined;
-      const summarized = sendStopSummary(summaryTarget, step.entry.name, step.args, session.id, reply.result, language, previousStatuses);
-      const drawn = drawResultNotes(summarized.result, language);
-      let outcome = replyOutcome(step.entry.name, reply, summarized).outcome;
-      // Include placement and workspace for creation steps as for standalone calls.
-      let replyResult = step.entry.name === CREATE_SESSION && (outcome === 'done' || outcome === 'accepted') && isRecord(drawn) && typeof drawn.sessionId === 'string'
-        ? { ...drawn, ...createSessionPlace(this.host.session(drawn.sessionId)) } : drawn;
-      // After creation apply name, tag and first message. On failure keep the chat and mark this step stopped as in standalone calls.
-      let followFailure: CreateFollowFailure | undefined;
-      let followRan = false;
-      if (step.follow && (outcome === 'done' || outcome === 'accepted') && isRecord(drawn) && typeof drawn.sessionId === 'string') {
-        const followed = await createSessionFollow(drawn.sessionId, step.args, step.follow.tagId, language, (name, stepArgs) => this.followStep(session, turn, extra.catalog, name, stepArgs, signal, language, extra.redactPlan), step.judged.follow);
-        const { workFolderPending: _stale, ...beforePlace } = replyResult as Record<string, unknown>;
-        replyResult = { ...beforePlace, ...followed.result, ...createSessionPlace(this.host.session(drawn.sessionId)) };
-        followFailure = followed.failure;
-        followRan = true;
-        if (followFailure) outcome = followFailure.unknown ? 'unknown' : 'partial';
-      }
-      // Redact once before clipping to avoid exposing secret prefixes. Reuse the result for the summary and stored output.
-      const shown = redactValue(displayResult(replyResult), step.entry.channel === 'screen' ? redactScreen : text => this.host.redact(text));
-      const line = outcomeLine(outcome, shown, language);
-      const seen = textLanguage === language || followRan ? shown : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), step.entry.channel === 'screen' ? redactScreen : redact);
-      // Show localized failure text on follow-up failure cards. Keep engine-language recovery advice in message for the model.
-      const followDetail = followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) : '';
-      const shownLine = followFailure && followDetail ? `${outcomeLabel(outcome, textLanguage)} · ${followDetail}` : outcomeLine(outcome, seen, textLanguage);
-      if (outcome === 'done' || outcome === 'accepted') {
-        card.status = 'done';
-        card.result = clip(shownLine, 300);
-        // The row already includes the send or stop message. Store a compact copy without message to avoid truncation.
-        const kept = (step.entry.name === 'request.send' || step.entry.name === 'request.stop') && isRecord(shown)
-          ? Object.fromEntries(Object.entries(shown).filter(([key]) => key !== 'message'))
-          : shown;
-        outcomes[index] = { outcome, line, result: kept };
-        if (step.worktreeId && step.mergeAction !== 'clean') {
-          // Refresh expected HEAD and fingerprint once after an approved step changes this worktree. Read the fingerprint only for a later merge.
-          const wt = step.worktreeId;
-          const laterMerge = steps.slice(index + 1).some(next => next.worktreeId === wt && next.mergeAction === 'merge' && !next.problem);
-          const after = await this.host.mergeLive(wt, laterMerge);
-          if (after.head) expectedHead.set(wt, after.head);
-          // On read failure expect an empty string so a fingerprint mismatch stops the later merge.
-          if (laterMerge) expectedFingerprint.set(wt, after.fingerprint ?? '');
+      card.status = 'failed';
+      card.result = clip(extra.redactPlan(shownLine), 300);
+      // Omit the wire key when redaction or clipping changed the text so localization cannot restore the original.
+      if (lineI18n && card.result === shownLine) card.resultI18n = lineI18n;
+      payloads[index] = { line, result, code: batch.code };
+    };
+    const why = (index: number, ko: string, en: string) => fail(index, tx(language, ko, en), undefined, undefined, tx(textLanguage, ko, en));
+    let checked: Partial<PlanEvent> = {};
+    let from: SentFrom | undefined;
+    let sentFrom: SentFrom | undefined;
+    let facts = emptyOrigin;
+    let chainId = '';
+    let budget: ReturnType<AppActionHost['chargeBudget']> = {};
+    let token: string | undefined;
+    let call!: AppActionCall;
+    let wait = REPLY_WAIT_MS;
+    let release: (() => void) | undefined;
+    let summaryId = '';
+    let previous: string[] = [];
+    let reply: ExecutionReply = 'aborted';
+    let summarized: ActionSummary = { result: undefined };
+    let replyResult: unknown;
+    let createdId = '';
+    let followFailure: CreateFollowFailure | undefined;
+    let followRan = false;
+    let child!: ChildResult;
+    let childName = '';
+    let sent: string | undefined;
+    let summary = '';
+    let shownSummary = '';
+    let first = batch.jobs.indexOf('register') + 1;
+    try {
+      drive: for (;;) {
+        const offset = first;
+        first = 0;
+        for (let pos = offset; pos < batch.jobs.length; pos++) {
+          const job = batch.jobs[pos];
+          const index = batch.indices[pos];
+          const step = steps[index];
+          switch (job) {
+            case 'invalidAction':
+              step.problem = tx(language, 'action 은 merge·sync-base·clean·recheck 중 하나여야 합니다.', 'action must be one of merge, sync-base, clean, recheck.');
+              step.problemI18n = wire('wireWork.appAction.mergeActionInvalid');
+              break;
+            case 'invalidTree':
+              step.problem = tx(language, /* i18n-keep: App action result for the model only. */ 'worktreeId 가 없거나 올바르지 않습니다. 줄임 번호는 안 되고 36자 전체 작업트리 번호를 쓰세요(history.list-worktrees 로 찾기).', 'worktreeId is missing or invalid. A shortened id does not work; use the full 36-character worktree id (find it with history.list-worktrees).');
+              step.problemI18n = wire('wireWork.appAction.worktreeIdInvalid');
+              break;
+            case 'destructive': case 'reversible':
+              step.irreversible = job === 'destructive';
+              break;
+            case 'tree':
+              step.mergeAction = step.args.action as MergeAction;
+              step.worktreeId = step.args.worktreeId as string;
+              break;
+            case 'previews': {
+              const light = new Set(batch.light);
+              const bases = await mapLimit(batch.previews, PREVIEW_CONCURRENCY, async i => {
+                if (signal.aborted) return undefined;
+                return await this.host.mergeBasis(steps[i].worktreeId!, steps[i].mergeAction!, session.id, light.has(i));
+              });
+              batch.previews.forEach((i, pos) => { steps[i].basis = bases[pos]; });
+              break;
+            }
+            case 'ready':
+              batch = api.apReady(machine, run, mode, autoApprovePlan, batch.previews.length > 0 && isClosed(), !!origin,
+                batch.previews.length ? steps.map(({ basis }) => ({ found: !!basis, problem: !!basis?.problem, preview: !!basis?.preview,
+                  error: !!basis?.preview?.error, head: basis?.preview?.head ? JSON.stringify(basis.preview.head) : '',
+                  fingerprint: JSON.stringify(basis?.fingerprint) ?? '', dirty: (basis?.preview?.dirty ?? 0) > 0 })) : []);
+              continue drive;
+            case 'noBasis': case 'basis': case 'methodError': case 'messageError': case 'methodMerge': case 'squash':
+            case 'givenMessage': case 'defaultMessage': case 'mergeLines': case 'syncLines': case 'lightLines':
+            case 'syncConflict': case 'cleanLines': case 'recheckLines': case 'previewError':
+              this.mergeCardJob(job, step, language, textLanguage, redact);
+              break;
+            case 'render': blocked = render(); break;
+            case 'target': this.host.session(step.args.sessionId as string); break;
+            case 'probe':
+              batch = api.apProbe(machine, run, this.planAccess(step, mode, autoApprovePlan));
+              continue drive;
+            case 'open': {
+              const cards = live.steps;
+              const card: AppActionCard = { action: 'plan', title: clip(planTitle, 500), plan: live };
+              if (batch.irreversible) card.irreversible = true;
+              if (sawExternal(turn)) card.external = true;
+              // Resolve note titles and board names only when displaying the card and append them to step targets.
+              steps.forEach((step, index) => {
+                const named = this.host.names(step.entry.name, visibleArgs(step.entry.name, step.args));
+                if (named.length) cards[index].target = clip([...(cards[index].target ? [cards[index].target] : []), ...named.map(extra.redactPlan)].join(', '), 120);
+              });
+              if (batch.added) {
+                const summary = batch.skipped
+                  ? wire('wireWork.appActionCard.planRegisterProjectsSkipped', { count: batch.added, skipped: batch.skipped })
+                  : wire('wireWork.appActionCard.planRegisterProjects', { count: batch.added });
+                card.details = clip(drawCardParts([summary], textLanguage), DETAIL_MAX);
+                card.detailsI18n = [summary];
+              }
+              const answer = await this.ask(session, turn, signal, card, tx(textLanguage, `앱 동작 계획 승인이 필요합니다 · ${planTitle} (${steps.length}단계)`, `App action plan needs approval · ${planTitle} (${steps.length} steps)`),
+                approval => {
+                  if (approval.appAction?.plan) live = approval.appAction.plan;
+                  approvalId = JSON.stringify(approval.id);
+                  handle.live = live;
+                }, wire('wireWork.appAction.planBody', { title: planTitle, count: steps.length }));
+              cardShown = true;
+              const closed = answer === 'accepted' && this.host.closed(session, turn, signal);
+              const enabled = answer !== 'accepted' || closed || this.host.enabled();
+              batch = next({ answer, closed, enabled, approval: approvalId });
+              continue drive;
+            }
+            case 'notRun': live.steps[index].status = 'not-run'; break;
+            case 'reject':
+              live.state = 'rejected';
+              if (batch.reason === 'closed' || batch.reason === 'declined') {
+                live.summary = batch.reason === 'declined' ? SAID.declined(textLanguage) : tx(textLanguage, '요청이 끝나 실행하지 않았습니다.', 'The request ended; nothing was run.');
+              } else if (batch.reason === 'blockedAfter') live.summary = SAID.stepsBlocked(textLanguage);
+              break;
+            case 'refresh': this.host.refresh(session, turn); break;
+            case 'declined': {
+              const message = SAID.declined(language);
+              return refuse('declined', message, 'plan', { planId }, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.declined') }, live.summary);
+            }
+            case 'closed': case 'ended': return ended();
+            case 'disabled': return off('plan');
+            case 'blocked': case 'blockedAfter': return blocked(job === 'blockedAfter');
+            case 'running': live.state = 'running'; break;
+            case 'guard': {
+              checked = {};
+              token = undefined;
+              wait = REPLY_WAIT_MS;
+              previous = [];
+              const stopped = !!live.stopRequested;
+              const closed = !stopped && isClosed();
+              const enabled = stopped || closed || this.host.enabled();
+              const same = sameSentFrom(turn.sentFrom, origin);
+              if (!stopped && !closed && enabled && same) break;
+              batch = next({ answer: 'guard', stopped, closed, enabled, human: turn.sentFrom?.via === 'local' || turn.sentFrom?.via === 'remote' });
+              continue drive;
+            }
+            case 'path': {
+              const now = this.host.projectBasis(String(step.args.path));
+              if ('path' in now) checked = { path: JSON.stringify(now.path), registered: now.registered };
+              break;
+            }
+            case 'live': {
+              const current = await this.host.mergeLive(step.worktreeId!, batch.fingerprint);
+              checked = { dir: !!current.dir, head: current.head ? JSON.stringify(current.head) : '', fingerprint: JSON.stringify(current.fingerprint) ?? '' };
+              break;
+            }
+            case 'yieldCheck': case 'recheck': {
+              await Promise.resolve();
+              const closed = isClosed();
+              if (job === 'yieldCheck' && !closed) break;
+              batch = next({ answer: 'check', ...checked, closed });
+              continue drive;
+            }
+            case 'expectHead': step.args.expectHead = JSON.parse(batch.head); break;
+            case 'meantime':
+              step.skipped = SAID.registeredMeantime(textLanguage);
+              step.skippedEngine = SAID.registeredMeantime(language);
+              break;
+            case 'skip':
+              live.steps[index].status = 'skipped';
+              live.steps[index].result = step.skipped;
+              payloads[index] = { line: step.skippedEngine ?? step.skipped! };
+              break;
+            case 'rowRunning': live.steps[index].status = 'running'; break;
+            case 'localOrigin': sentFrom = turn.sentFrom; break;
+            case 'yieldClaim': await Promise.resolve(); break;
+            case 'reserve': {
+              facts = receiver(step);
+              from = turn.sentFrom;
+              chainId = from?.via === 'ai' ? from.chainId : turn.id;
+              const automatic = !facts.missing && !facts.temporary && !!from && autoApproves(session, turn.execution?.approval, this.host.consented());
+              batch = next({ origin: facts, present: !!from, automatic });
+              continue drive;
+            }
+            case 'extend': {
+              const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, chainId, batch, step.args, redact), signal);
+              const closed = accepted && this.host.closed(session, turn, signal);
+              facts.here = JSON.stringify(clip(session.title.trim() || session.id, 60));
+              const automatic = accepted && !closed && autoApproves(session, turn.execution?.approval, this.host.consented());
+              batch = next({ origin: facts, answer: accepted ? 'accepted' : 'declined', closed, automatic });
+              continue drive;
+            }
+            case 'stamp':
+              if (!from) throw new Error('Missing app action origin');
+              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId,
+                chainCount: batch.count, root: from.via === 'ai' ? from.root : from };
+              break;
+            case 'mark':
+              await Promise.resolve();
+              batch = next({});
+              continue drive;
+            case 'available':
+              if (this.send) break;
+              batch = next({ answer: 'unavailable' });
+              continue drive;
+            case 'pause': case 'charge':
+              budget = this.host.chargeBudget(session, turn, job === 'charge' ? { delegations: 1 } : {});
+              if (!budget.refuse) break;
+              batch = next({ answer: 'budget' });
+              continue drive;
+            case 'token': token = randomUUID(); break;
+            case 'call':
+              call = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: step.entry.channel, kind: step.entry.kind,
+                args: { ...stripCreateExtras(step.entry.name, step.args), ...(token ? { planStepToken: token } : {}) },
+                sentFrom: sentFrom ?? { via: 'local' } };
+              summaryId = typeof step.args.sessionId === 'string' && step.args.sessionId ? step.args.sessionId : session.id;
+              break;
+            case 'longWait': wait = MERGE_WAIT_MS; break;
+            case 'exempt': release = this.host.exemptMerge(session, turn, step.worktreeId!, step.mergeAction!, token!); break;
+            case 'statuses': previous = beforeStop(this.host.session(summaryId)); break;
+            case 'send': {
+              const dispatched = !signal.aborted;
+              reply = dispatched ? this.hostReply(call, step.entry, await this.exchange(call, signal, wait, extra.hide)) : 'aborted';
+              const raw = typeof reply !== 'string' && reply.ok ? reply.result : undefined;
+              summarized = { result: raw };
+              const answer = typeof reply === 'string' ? reply : reply.ok ? 'ok' : reply.code;
+              batch = planReply(machine, run, step.entry.name, answer, dispatched, raw);
+              continue drive;
+            }
+            case 'effect': this.recordActionEffect(call, step.entry, turn, batch.recorded, extra.hide); break;
+            case 'settle': {
+              await Promise.resolve();
+              reply = explainReply(step.entry.name, step.args, reply);
+              const cleanup = release;
+              release = undefined;
+              cleanup?.();
+              break;
+            }
+            case 'release': batch = next({ answer: batch.code }); continue drive;
+            case 'queue': {
+              const target = this.host.session(summaryId);
+              const stop = step.entry.name === 'request.stop';
+              const snapshot = queueFacts(target, step.args, stop);
+              const answer = api.apQueue(machine, run, !!target, previous, snapshot.request, snapshot.queue, snapshot.turns);
+              if (target) summarized = drawQueue(target, summaryId, stop, answer, language);
+              batch = answer;
+              continue drive;
+            }
+            case 'draw':
+              replyResult = drawResultNotes(summarized.result, language);
+              followFailure = undefined;
+              followRan = false;
+              sent = undefined;
+              break;
+            case 'placement':
+              createdId = (replyResult as { sessionId: string }).sessionId;
+              replyResult = { ...replyResult as Record<string, unknown>, ...createSessionPlace(this.host.session(createdId)) };
+              break;
+            case 'follow': {
+              const [name, args] = createFollowCall(createdId, step.args, step.tagId, batch.part);
+              childName = name;
+              child = await this.followStep(session, turn, extra.catalog, name, args, signal, language, redact);
+              if (child.ok && batch.part === 'text' && isRecord(child.result) && typeof child.result.status === 'string') sent = child.result.status;
+              batch = next({ answer: child.ok ? 'ok' : child.unknown ? 'unknown' : 'failed' });
+              continue drive;
+            }
+            case 'followDone': case 'followFailed': {
+              const followed = job === 'followFailed' && !child.ok
+                ? createFollowError(createdId, language, step.judged.follow, batch.child, childName, child)
+                : { result: { did: step.judged.follow, ...(sent !== undefined ? { sent } : {}) }, failure: undefined };
+              await Promise.resolve();
+              const { workFolderPending: _stale, ...beforePlace } = replyResult as Record<string, unknown>;
+              replyResult = { ...beforePlace, ...followed.result, ...createSessionPlace(this.host.session(createdId)) };
+              followFailure = followed.failure;
+              followRan = true;
+              break;
+            }
+            case 'result': {
+              const outcome = batch.outcome;
+              // Redact once before clipping to avoid exposing secret prefixes. Reuse the result for the summary and stored output.
+              const shown = redactValue(displayResult(replyResult), step.entry.channel === 'screen' ? redactScreen : text => this.host.redact(text));
+              const line = outcomeLine(outcome, shown, language);
+              const seen = textLanguage === language || followRan ? shown : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), step.entry.channel === 'screen' ? redactScreen : redact);
+              // Show localized failure text on follow-up failure cards. Keep engine-language recovery advice in message for the model.
+              const followDetail = followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) : '';
+              const shownLine = followFailure && followDetail ? `${outcomeLabel(outcome, textLanguage)} · ${followDetail}` : outcomeLine(outcome, seen, textLanguage);
+              if (batch.failed === index) { fail(index, line, shown, undefined, shownLine); break; }
+              const card = live.steps[index];
+              card.status = 'done';
+              card.result = clip(shownLine, 300);
+              // The row already includes the send or stop message. Store a compact copy without message to avoid truncation.
+              const kept = batch.compact && isRecord(shown)
+                ? Object.fromEntries(Object.entries(shown).filter(([key]) => key !== 'message'))
+                : shown;
+              payloads[index] = { line, result: kept };
+              break;
+            }
+            case 'after': {
+              const after = await this.host.mergeLive(step.worktreeId!, batch.later);
+              batch = next({ head: after.head ? JSON.stringify(after.head) : '', fingerprint: JSON.stringify(after.fingerprint) ?? '' });
+              continue drive;
+            }
+            case 'interrupted':
+              live.steps[index].status = 'failed';
+              live.steps[index].result = SAID.abortedUnknown(textLanguage);
+              payloads[index] = { line: SAID.abortedUnknown(language) };
+              break;
+            case 'timeout':
+              fail(index, tx(language, `앱이 ${Math.round(wait / 60_000)}분 안에 답하지 않아 결과를 확인하지 못했습니다. 다시 실행하지 않았습니다.`, `The app did not answer within ${Math.round(wait / 60_000)} min; the result is unknown and it was not run again.`), undefined, wire('wireWork.appAction.planStepTimeout', { minutes: Math.round(wait / 60_000) }));
+              break;
+            case 'failure': {
+              if (typeof reply === 'string' || reply.ok) throw new Error('Expected a failed plan reply');
+              const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
+              const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
+              fail(index, failText || batch.code, reply.data ? { data: reply.data } : undefined, reply.message ? reply.messageI18n : undefined, seenText || batch.code);
+              break;
+            }
+            case 'budget': fail(index, budget.refuse!, undefined, budget.refuseI18n, budget.refuseText); break;
+            case 'off': fail(index, SAID.turnedOff(language), undefined, undefined, SAID.turnedOff(textLanguage)); break;
+            case 'unavailable': fail(index, SAID.unavailable(language), undefined, undefined, SAID.unavailable(textLanguage)); break;
+            case 'missing': case 'temporary': case 'origin': case 'claimError': {
+              const error = job === 'claimError' ? this.claimFailure(batch.code, batch.bound, language)
+                : this.destinationError(job, String(step.args.sessionId ?? session.id), language);
+              fail(index, error.message, undefined, error.display?.detailI18n);
+              break;
+            }
+            case 'changed': fail(index, tx(language, '요청의 출처가 바뀌어 멈췄습니다.', 'The request origin changed; stopped.'), undefined, wire('wireWork.appAction.planOriginChanged')); break;
+            case 'repeat': fail(index, tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없어 멈췄습니다.', 'The same text cannot be sent again within 30 seconds; stopped.'), undefined, wire('wireWork.appAction.planDuplicateStopped')); break;
+            case 'pathChanged': why(index, '폴더 경로가 카드와 달라져 멈췄습니다.', 'The folder path changed since the card; stopped.'); break;
+            case 'noTree': why(index, '작업트리를 찾지 못해 멈췄습니다.', 'The worktree was not found; stopped.'); break;
+            case 'noHead': why(index, '작업트리의 HEAD 를 읽지 못해 멈췄습니다.','The worktree HEAD could not be read; stopped.'); break;
+            case 'headChanged': why(index, '작업트리의 HEAD 가 카드에 보인 것과 달라져 멈췄습니다. 새로 요청하세요.', 'The worktree HEAD differs from what the card showed; stopped. Request again.'); break;
+            case 'dirtyChanged': why(index, '커밋 안 한 변경이 카드를 만든 뒤 바뀌어 멈췄습니다. 새로 요청하세요.', 'Uncommitted changes changed after the card was made; stopped. Request again.'); break;
+            case 'summary': {
+              const { reason: stopReason, skipped: skippedCount, accepted: acceptedCount, failed: failedAt } = batch;
+              const allOk = !stopReason;
+              const doneCount = batch.completed.length;
+              const total = steps.length;
+              live.state = allOk ? 'finished' : 'stopped';
+              const failedStep = failedAt >= 0 ? failedAt + 1 : undefined;
+              const summaryIn = (said: EngineLanguage): string => {
+                const acceptedNote = acceptedCount ? ` ${wireLocal(wire('wireWork.appAction.planAcceptedNote', { count: acceptedCount }), '', said === 'ko' ? 'ko' : 'en')}` : '';
+                return (allOk
+                  ? tx(said, `${total}단계를 모두 마쳤습니다${skippedCount ? ` (건너뜀 ${skippedCount})` : ''}.`, `All ${total} steps finished${skippedCount ? ` (${skippedCount} skipped)` : ''}.`)
+                  : stopReason === 'user'
+                    ? tx(said, `멈추기를 눌러 ${doneCount}단계를 마치고 멈췄습니다. 남은 단계는 실행하지 않았습니다.`, `Stopped on request after ${doneCount} step(s). The remaining steps were not run.`)
+                    : stopReason === 'aborted'
+                      ? tx(said, `요청이 멈춰 ${doneCount}단계까지 실행했습니다.`, `The request stopped after ${doneCount} step(s).`)
+                      : tx(said, `${failedStep}번째 단계에서 멈췄습니다. ${doneCount}단계 완료, 나머지는 실행하지 않았습니다.`, `Stopped at step ${failedStep}. ${doneCount} step(s) done; the rest were not run.`)) + acceptedNote;
+              };
+              summary = summaryIn(language);
+              shownSummary = summaryIn(textLanguage);
+              live.summary = clip(shownSummary, 500);
+              break;
+            }
+            case 'activity': {
+              const { reason: stopReason, skipped: skippedCount, failed: failedAt } = batch;
+              const allOk = !stopReason;
+              const total = steps.length;
+              const doneCount = batch.completed.length;
+              const failedStep = failedAt >= 0 ? failedAt + 1 : undefined;
+              const auto = !cardShown;
+              const names = steps.map((step, index) => `${index + 1}. ${step.titleKo}`).join(', ');
+              const namesEn = steps.map((step, index) => `${index + 1}. ${step.titleEn}`).join(', ');
+              // Mark activity as 'read' only if every step is a read, otherwise 'change'.
+              const planEffect: AppActionDisplayEffect = batch.read ? 'read' : 'change';
+              // Store activity keys and arguments for language changes. Preserve AI titles and include Korean and English arguments for default titles and step names.
+              const titleArgs = extra.givenTitle ? { title: planTitle, titleEn: planTitle } : { title: planDefaultTitle('ko'), titleEn: planDefaultTitle('en') };
+              const namesArgs = { names, namesEn };
+              const planLine = allOk
+                ? skippedCount ? wire('wireWork.appAction.planLineAllSkipped', { ...titleArgs, total, skipped: skippedCount, ...namesArgs }) : wire('wireWork.appAction.planLineAll', { ...titleArgs, total, ...namesArgs })
+                : stopReason === 'user' ? wire('wireWork.appAction.planLineUser', { ...titleArgs, done: doneCount })
+                  : stopReason === 'aborted' ? wire('wireWork.appAction.planLineAborted', { ...titleArgs, done: doneCount })
+                    : wire('wireWork.appAction.planLineStopped', { ...titleArgs, step: failedStep ?? 0, done: doneCount });
+              const planLineText = allOk ? `${planTitle} · ${shownSummary} ${steps.map((step, index) => `${index + 1}. ${step.title}`).join(', ')}` : `${planTitle} · ${shownSummary}`;
+              // Save matching detail text because readAppActionDisplay preserves detailI18n only alongside detail.
+              note('plan', planLineText, allOk, auto, undefined, { effect: planEffect, detail: clip(planLineText, 300), detailI18n: planLine });
+              break;
+            }
+            case 'finish': {
+              const { failed: failedAt, overall, completed: completedSteps } = batch;
+              const allOk = !batch.reason;
+              const failedStep = failedAt >= 0 ? failedAt + 1 : undefined;
+              const leftover = this.leftoverText(batch, summarized.result, language);
+              const small = new Set(batch.small);
+              // Report completed, failed and unexecuted steps, remaining state after failure and original results including conflict files, commits and backup locations.
+              const selectedRows: number[] = [];
+              const rows = live.steps.map((card, index) => {
+                const outcome = payloads[index];
+                const keepFull = index === failedAt;
+                const smallSummary = small.has(index) && outcome?.result !== undefined;
+                // card.result uses the UI text language. Supply engine-language text in the tool reply when the languages differ.
+                const message = textLanguage === language || !card.result ? card.result : steps[index].skippedEngine ?? (outcome ? clip(redact(outcome.line), 300) : card.result);
+                const include = outcome?.result !== undefined && (keepFull || batch.statuses[index] === 'done');
+                if (include && !smallSummary) selectedRows.push(index);
+                return { step: index + 1, action: steps[index].entry.name, title: engineTitle(steps[index]), status: batch.statuses[index],
+                  ...(outcome ? { outcome: batch.outcomes[index] } : {}),
+                  ...(message && !(smallSummary && (keepFull || batch.statuses[index] === 'done')) ? { message } : {}),
+                  ...(outcome?.code ? { code: outcome.code } : {}),
+                  ...(include ? { result: outcome.result } : {}) };
+              });
+              fitPlanResults(rows, selectedRows, failedAt);
+              const answer = {
+                ok: allOk, outcome: overall, planId, state: live.state, message: summary,
+                ...(failedStep ? { failedStep, failedAction: steps[failedAt].entry.name } : {}),
+                ...(allOk ? {} : { completedSteps }),
+                ...(leftover ? { left: leftover } : {}),
+                steps: rows,
+              };
+              const planText = limitedWithMergeNextStep(redactValue(displayResult(answer), text => this.host.redact(text)), PLAN_RESULT_BYTES, { outcome: overall, planId, ok: allOk, ...(allOk ? {} : { completedSteps }) }, language, batch.guide, redact);
+              return { text: planText, ...(allOk ? {} : { isError: true }) };
+            }
+            default: throw new Error(`Unknown plan job ${job}`);
+          }
         }
-        if (cardShown) this.host.refresh(session, turn);
-        continue;
+        throw new Error('Missing plan wait');
       }
-      fail(outcome, line, shown, undefined, undefined, shownLine);
-      leftover = this.leftoverLine(step, outcome, reply.result, language);
-      break;
-    }
-
-    // Finalize the plan
-    for (let index = 0; index < live.steps.length; index += 1) {
-      if (live.steps[index].status === 'pending' || live.steps[index].status === 'running') live.steps[index].status = 'not-run';
-    }
-    const doneCount = live.steps.filter(card => card.status === 'done').length;
-    const skippedCount = live.steps.filter(card => card.status === 'skipped').length;
-    const total = steps.length;
-    const allOk = !stopReason && failedAt < 0;
-    live.state = allOk ? 'finished' : 'stopped';
-    const failedStep = failedAt >= 0 ? failedAt + 1 : undefined;
-    const acceptedCount = outcomes.filter(item => item?.outcome === 'accepted').length;
-    const summaryIn = (said: EngineLanguage): string => {
-      const acceptedNote = acceptedCount ? ` ${wireLocal(wire('wireWork.appAction.planAcceptedNote', { count: acceptedCount }), '', said === 'ko' ? 'ko' : 'en')}` : '';
-      return (allOk
-        ? tx(said, `${total}단계를 모두 마쳤습니다${skippedCount ? ` (건너뜀 ${skippedCount})` : ''}.`, `All ${total} steps finished${skippedCount ? ` (${skippedCount} skipped)` : ''}.`)
-        : stopReason === 'user'
-          ? tx(said, `멈추기를 눌러 ${doneCount}단계를 마치고 멈췄습니다. 남은 단계는 실행하지 않았습니다.`, `Stopped on request after ${doneCount} step(s). The remaining steps were not run.`)
-          : stopReason === 'aborted'
-            ? tx(said, `요청이 멈춰 ${doneCount}단계까지 실행했습니다.`, `The request stopped after ${doneCount} step(s).`)
-            : tx(said, `${failedStep}번째 단계에서 멈췄습니다. ${doneCount}단계 완료, 나머지는 실행하지 않았습니다.`, `Stopped at step ${failedStep}. ${doneCount} step(s) done; the rest were not run.`)) + acceptedNote;
-    };
-    const summary = summaryIn(language);
-    const shownSummary = summaryIn(textLanguage);
-    live.summary = clip(shownSummary, 500);
-    if (cardShown) this.host.refresh(session, turn);
-
-    const overall: AppActionOutcome = allOk ? 'done'
-      : failedAt >= 0 && doneCount === 0 ? outcomes[failedAt]?.outcome ?? 'failed'
-        : failedAt >= 0 && outcomes[failedAt]?.outcome === 'unknown' ? 'unknown' : 'partial';
-    const auto = !cardShown;
-    const names = steps.map((step, index) => `${index + 1}. ${step.titleKo}`).join(', ');
-    const namesEn = steps.map((step, index) => `${index + 1}. ${step.titleEn}`).join(', ');
-    // Mark activity as 'read' only if every step is a read, otherwise 'change'.
-    const planEffect: AppActionDisplayEffect = steps.every(step => step.effect === 'read') ? 'read' : 'change';
-    // Store activity keys and arguments for language changes. Preserve AI titles and include Korean and English arguments for default titles and step names.
-    const titleArgs = extra.givenTitle ? { title: planTitle, titleEn: planTitle } : { title: planDefaultTitle('ko'), titleEn: planDefaultTitle('en') };
-    const namesArgs = { names, namesEn };
-    const planLine = allOk
-      ? skippedCount ? wire('wireWork.appAction.planLineAllSkipped', { ...titleArgs, total, skipped: skippedCount, ...namesArgs }) : wire('wireWork.appAction.planLineAll', { ...titleArgs, total, ...namesArgs })
-      : stopReason === 'user' ? wire('wireWork.appAction.planLineUser', { ...titleArgs, done: doneCount })
-        : stopReason === 'aborted' ? wire('wireWork.appAction.planLineAborted', { ...titleArgs, done: doneCount })
-          : wire('wireWork.appAction.planLineStopped', { ...titleArgs, step: failedStep ?? 0, done: doneCount });
-    const planLineText = allOk ? `${planTitle} · ${shownSummary} ${steps.map((step, index) => `${index + 1}. ${step.title}`).join(', ')}` : `${planTitle} · ${shownSummary}`;
-    // Save matching detail text because readAppActionDisplay preserves detailI18n only alongside detail.
-    note('plan', planLineText, allOk, auto, undefined, { effect: planEffect, detail: clip(planLineText, 300), detailI18n: planLine });
-    if (stopReason === 'aborted' && failedAt < 0) return ended();
-
-    // Report completed, failed and unexecuted steps, remaining state after failure and original results including conflict files, commits and backup locations.
-    const selectedRows: number[] = [];
-    const rows = live.steps.map((card, index) => {
-      const outcome = outcomes[index];
-      const keepFull = index === failedAt;
-      const action = steps[index].entry.name;
-      // Include compact send and stop summaries verbatim regardless of the byte cap.
-      const smallSummary = (action === 'request.send' || action === 'request.stop' || (action === CREATE_SESSION && steps[index].follow !== undefined && total <= 6)) && outcome?.result !== undefined;
-      // card.result uses the UI text language. Supply engine-language text in the tool reply when the languages differ.
-      const message = textLanguage === language || !card.result ? card.result : steps[index].skippedEngine ?? (outcome ? clip(redact(outcome.line), 300) : card.result);
-      const include = outcome?.result !== undefined && (keepFull || card.status === 'done');
-      if (include && !smallSummary) selectedRows.push(index);
-      return { step: index + 1, action: steps[index].entry.name, title: engineTitle(steps[index]), status: card.status,
-        ...(outcome ? { outcome: outcome.outcome } : {}),
-        ...(message && !(smallSummary && (keepFull || card.status === 'done')) ? { message } : {}),
-        ...(outcome?.code ? { code: outcome.code } : {}),
-        ...(include ? { result: outcome.result } : {}) };
-    });
-    fitPlanResults(rows, selectedRows, failedAt);
-    // Count completed or accepted steps, excluding timeouts, interruptions and skips.
-    const completedSteps = live.steps.flatMap((card, index) => card.status === 'done' ? [index + 1] : []);
-    const answer = {
-      ok: allOk, outcome: overall, planId, state: live.state, message: summary,
-      ...(failedStep ? { failedStep, failedAction: steps[failedAt].entry.name } : {}),
-      ...(allOk ? {} : { completedSteps }),
-      ...(leftover ? { left: leftover } : {}),
-      steps: rows,
-    };
-    const viewDone = steps.some((step, index) => step.entry.name === 'request.worktree-merge-view' && step.args.action === 'merge' && live.steps[index].status === 'done') && !steps.some(step => step.entry.name === 'request.worktree-merge');
-    const planText = limitedWithMergeNextStep(redactValue(displayResult(answer), text => this.host.redact(text)), PLAN_RESULT_BYTES, { outcome: overall, planId, ok: allOk, ...(allOk ? {} : { completedSteps }) }, language, viewDone, redact);
-    return { text: planText, ...(allOk ? {} : { isError: true }) };
+    } finally { release?.(); }
   }
 
-  /** Update all plan step statuses together, preserving skipped steps. */
-  private setAll(card: AppActionPlanCard, status: 'not-run'): void {
-    for (const step of card.steps) if (step.status === 'pending' || step.status === 'running') step.status = status;
-  }
-
-  /** Populate worktree preview lines, real path, base branch and expected fingerprint. Fill missing merge and cleanup arguments. */
-  private prepareMergeStep(step: PlanStep, basis: AppActionMergeBasis | undefined, language: EngineLanguage, textLanguage: EngineLanguage, redact: (text: string) => string): void {
-    step.basis = basis;
-    if (!basis) { step.problem = tx(language, '작업트리를 확인하지 못했습니다.', 'The worktree could not be checked.'); step.problemI18n = wire('wireWork.appAction.worktreeCheckFailed'); return; }
-    if (basis.problem) { step.problem = basis.problem; step.problemI18n = basis.problemI18n; }
-    const dir = basis.dir ?? '';
-    step.target = [basis.branch, dir].filter(Boolean).join(' · ') || undefined;
-    const preview = basis.preview;
-    const action = step.mergeAction!;
-    const lines: string[] = [];
-    if (action === 'merge') {
-      const method = step.args.method === 'merge' ? 'merge' : 'squash';
-      if (step.args.method !== undefined && step.args.method !== 'squash' && step.args.method !== 'merge') {
-        if (!step.problem) { step.problem = tx(language, 'method 는 squash 나 merge 여야 합니다.', 'method must be squash or merge.'); step.problemI18n = wire('wireWork.appAction.mergeMethodInvalid'); }
-      }
-      const given = typeof step.args.message === 'string' ? step.args.message.trim() : '';
-      if (given && (given.length > 4000 || given.includes('\0')) && !step.problem) { step.problem = tx(language, '커밋 글은 4000자 이하여야 합니다.', 'The commit message must be 4000 characters or fewer.'); step.problemI18n = wire('wireWork.appAction.commitMessageTooLong'); }
-      step.args.method = method;
-      if (preview && !preview.error) {
-        const message = given || preview.message;
-        step.args.message = message;
+  /** Apply the selected merge arguments and render preview fragments. */
+  private mergeCardJob(job: string, step: PlanStep, language: EngineLanguage, textLanguage: EngineLanguage, redact: (text: string) => string): void {
+    const basis = step.basis!;
+    const preview = basis?.preview!;
+    const dir = basis?.dir ?? '';
+    const lines = step.preview;
+    switch (job) {
+      case 'noBasis': step.problem = tx(language, '작업트리를 확인하지 못했습니다.', 'The worktree could not be checked.'); step.problemI18n = wire('wireWork.appAction.worktreeCheckFailed'); break;
+      case 'basis':
+        if (basis.problem) { step.problem = basis.problem; step.problemI18n = basis.problemI18n; }
+        step.target = [basis.branch, dir].filter(Boolean).join(' · ') || undefined;
+        step.preview = [];
+        break;
+      case 'methodError': step.problem = tx(language, 'method 는 squash 나 merge 여야 합니다.', 'method must be squash or merge.'); step.problemI18n = wire('wireWork.appAction.mergeMethodInvalid'); break;
+      case 'messageError': step.problem = tx(language, '커밋 글은 4000자 이하여야 합니다.', 'The commit message must be 4000 characters or fewer.'); step.problemI18n = wire('wireWork.appAction.commitMessageTooLong'); break;
+      case 'previewError': step.problem = preview.error; step.problemI18n = preview.errorI18n; break;
+      case 'methodMerge': step.args.method = 'merge'; break;
+      case 'squash': step.args.method = 'squash'; break;
+      case 'givenMessage': step.args.message = (step.args.message as string).trim(); break;
+      case 'defaultMessage': step.args.message = preview.message; break;
+      case 'mergeLines': {
+        const message = step.args.message as string;
+        const method = step.args.method;
         step.args.expectHead = preview.head;
-        step.expectFingerprint = basis.fingerprint;
         lines.push(tx(textLanguage, `기준 ${preview.base}${preview.sourceBranch ? ` · 원본 브랜치 ${preview.sourceBranch}` : ''}`, `Base ${preview.base}${preview.sourceBranch ? ` · source branch ${preview.sourceBranch}` : ''}`));
         lines.push(tx(textLanguage, `커밋된 변경 중 바뀔 파일 ${preview.files.length + preview.dropped}개(커밋 안 한 변경 제외) · 작업트리 앞섬 ${preview.ahead}개 · 기준에 뒤처짐 ${preview.behind}개`,
           `${preview.files.length + preview.dropped} file(s) changed by commits (uncommitted changes excluded) · ${preview.ahead} ahead · ${preview.behind} behind`));
@@ -2706,77 +2705,41 @@ export class AppActionRunner {
           `Method ${method === 'merge' ? 'merge commit' : 'squash'} · message ${clip(redact(message), 120)}`));
         lines.push(tx(textLanguage, `작업트리 ${dir} → 원본 ${basis.sourceRoot ?? ''}`, `Worktree ${dir} → source ${basis.sourceRoot ?? ''}`));
         lines.push(tx(textLanguage, '충돌 여부는 실행해 봐야 알 수 있습니다. 충돌하면 원본은 합치기 전 상태로 돌려 놓고 멈춥니다.', 'Conflicts are only known when it runs. On conflict the source is restored and the plan stops.'));
-      } else if (preview?.error && step.problem === undefined) { step.problem = preview.error; step.problemI18n = preview.errorI18n; }
-    } else if (action === 'sync-base') {
-      if (preview && !preview.error) {
+        break;
+      }
+      case 'syncLines':
         lines.push(tx(textLanguage, `기준 ${preview.base} 에서 뒤처진 커밋 ${preview.behind}개를 작업트리로 받습니다 · 작업트리 앞섬 ${preview.ahead}개`,
           `Pulls ${preview.behind} commit(s) from ${preview.base} into the worktree · ${preview.ahead} ahead`));
         lines.push(tx(textLanguage, `기대하는 작업트리 HEAD ${redact(preview.head).slice(0, 12)}`, `Expected worktree HEAD ${redact(preview.head).slice(0, 12)}`));
-      } else if (preview?.error) { if (step.problem === undefined) { step.problem = preview.error; step.problemI18n = preview.errorI18n; } }
-      else lines.push(tx(textLanguage, '앞 단계가 합친 작업트리의 HEAD 를 기대값으로 기준을 받습니다.', 'Pulls the base, expecting the HEAD left by the earlier merge step.'));
-      lines.push(tx(textLanguage, '충돌하면 그 작업트리에 충돌이 남고 계획이 멈춥니다.', 'On conflict the conflict stays in that worktree and the plan stops.'));
-    } else if (action === 'clean') {
-      const discard = step.args.discard === true;
-      const deleteBranch = step.args.deleteBranch === true;
-      step.args.discard = discard;
-      step.args.deleteBranch = deleteBranch;
-      lines.push(tx(textLanguage, `작업트리를 정리합니다${discard ? ' · 합치지 않은 변경은 버립니다' : ''}${deleteBranch ? ' · 브랜치도 지웁니다' : ''}`,
-        `Cleans up the worktree${discard ? ' · discards unmerged changes' : ''}${deleteBranch ? ' · deletes the branch' : ''}`));
-    } else {
-      lines.push(tx(textLanguage, '중단된 합치기의 상태를 다시 확인합니다.', 'Rechecks the state of an interrupted merge.'));
+        break;
+      case 'lightLines': lines.push(tx(textLanguage, '앞 단계가 합친 작업트리의 HEAD 를 기대값으로 기준을 받습니다.', 'Pulls the base, expecting the HEAD left by the earlier merge step.')); break;
+      case 'syncConflict': lines.push(tx(textLanguage, '충돌하면 그 작업트리에 충돌이 남고 계획이 멈춥니다.', 'On conflict the conflict stays in that worktree and the plan stops.')); break;
+      case 'cleanLines': {
+        const discard = step.args.discard === true;
+        const deleteBranch = step.args.deleteBranch === true;
+        step.args.discard = discard;
+        step.args.deleteBranch = deleteBranch;
+        lines.push(tx(textLanguage, `작업트리를 정리합니다${discard ? ' · 합치지 않은 변경은 버립니다' : ''}${deleteBranch ? ' · 브랜치도 지웁니다' : ''}`,
+          `Cleans up the worktree${discard ? ' · discards unmerged changes' : ''}${deleteBranch ? ' · deletes the branch' : ''}`));
+        break;
+      }
+      case 'recheckLines': lines.push(tx(textLanguage, '중단된 합치기의 상태를 다시 확인합니다.', 'Rechecks the state of an interrupted merge.')); break;
     }
-    step.preview = lines;
   }
 
-  /**
-   * Reread expected values just before execution. Return a stop reason on any mismatch.
-   * Check canonical path and existing registration for projects. Check worktree existence and HEAD, plus uncommitted fingerprints for every merge.
-   * Use values refreshed immediately after an earlier worktree change so subsequent user edits stop execution on fingerprint mismatch.
-   */
-  private async recheckStep(step: PlanStep, language: EngineLanguage, textLanguage: EngineLanguage, expectedHead: Map<string, string>, expectedFingerprint: Map<string, string>): Promise<{ message: string; shown: string } | undefined> {
-    const why = (ko: string, en: string): { message: string; shown: string } => ({ message: tx(language, ko, en), shown: tx(textLanguage, ko, en) });
-    if (step.evidence !== undefined && !step.skipped) {
-      const now = this.host.projectBasis(String(step.args.path));
-      if (!('path' in now) || now.path !== step.evidence) return why('폴더 경로가 카드와 달라져 멈췄습니다.', 'The folder path changed since the card; stopped.');
-      if (now.registered) {
-        step.skipped = SAID.registeredMeantime(textLanguage);
-        step.skippedEngine = SAID.registeredMeantime(language);
-      }
-      return undefined;
-    }
-    if (step.worktreeId && step.mergeAction) {
-      const expectFingerprint = step.mergeAction === 'merge' ? expectedFingerprint.get(step.worktreeId) ?? step.expectFingerprint : undefined;
-      const live = await this.host.mergeLive(step.worktreeId, expectFingerprint !== undefined);
-      if (!live.dir) return why('작업트리를 찾지 못해 멈췄습니다.', 'The worktree was not found; stopped.');
-      // Cleanup and rechecks need no worktree HEAD so records can be cleaned up even after directory removal.
-      if (!live.head && (step.mergeAction === 'merge' || step.mergeAction === 'sync-base')) return why('작업트리의 HEAD 를 읽지 못해 멈췄습니다.','The worktree HEAD could not be read; stopped.');
-      const expect = expectedHead.get(step.worktreeId);
-      if (expect && live.head !== expect) return why('작업트리의 HEAD 가 카드에 보인 것과 달라져 멈췄습니다. 새로 요청하세요.', 'The worktree HEAD differs from what the card showed; stopped. Request again.');
-      if (step.mergeAction === 'merge') {
-        if (expectFingerprint !== undefined && live.fingerprint !== expectFingerprint) {
-          return why('커밋 안 한 변경이 카드를 만든 뒤 바뀌어 멈췄습니다. 새로 요청하세요.', 'Uncommitted changes changed after the card was made; stopped. Request again.');
-        }
-        // Expect the resulting HEAD if an earlier base update changed this worktree.
-        step.args.expectHead = expect ?? live.head;
-      }
-    }
-    return undefined;
-  }
-
-  /** Summarize remaining state after failure in one line. Include the original result separately in the tool reply. */
-  private leftoverLine(step: PlanStep, outcome: AppActionOutcome, result: unknown, language: EngineLanguage): string | undefined {
-    if (step.mergeAction === 'merge') {
-      const dirty = step.basis?.preview?.dirty ?? 0;
-      const kept = dirty > 0 ? tx(language, ' 합치기 전 자동 커밋은 작업트리에 남아 있을 수 있습니다.', ' The automatic commit made in the worktree before merging may remain.') : '';
-      if (outcome === 'partial') return tx(language, `원본에 복구가 필요합니다. 결과의 status 를 확인하세요.${kept}`, `The source needs recovery; see status in the result.${kept}`);
+  private leftoverText({ left, dirty }: PlanJobs, result: unknown, language: EngineLanguage): string | undefined {
+    if (left === 'unknown') return SAID.stepUnknown(language);
+    if (left === 'recovery' || left === 'restored') {
+      const kept = dirty ? tx(language, ' 합치기 전 자동 커밋은 작업트리에 남아 있을 수 있습니다.', ' The automatic commit made in the worktree before merging may remain.') : '';
+      if (left === 'recovery') return tx(language, `원본에 복구가 필요합니다. 결과의 status 를 확인하세요.${kept}`, `The source needs recovery; see status in the result.${kept}`);
       return tx(language, `원본은 합치기 전 상태로 돌렸습니다.${kept}`, `The source was restored to its state before merging.${kept}`);
     }
-    if (step.mergeAction === 'sync-base') {
-      return outcome === 'conflict'
+    if (left === 'sync' || left === 'conflict') {
+      return left === 'conflict'
         ? tx(language, '기준 받기 충돌이 그 작업트리에 남아 있습니다. 충돌을 풀고 커밋해야 합니다.', 'The sync conflict remains in that worktree; resolve and commit it.')
         : tx(language, '그 작업트리는 기준 받기 전 상태입니다.', 'That worktree is in its state before syncing.');
     }
-    if (step.entry.name === 'request.copy-change' && isRecord(result) && typeof result.backupDir === 'string') {
+    if (left === 'backup' && isRecord(result) && typeof result.backupDir === 'string') {
       return tx(language, `이미 쓴 파일은 그대로 남고 백업은 ${result.backupDir} 에 있습니다.`, `Files already written stay; the backup is at ${result.backupDir}.`);
     }
     return undefined;
@@ -2792,7 +2755,7 @@ export class AppActionRunner {
   }
 
   /**
-   * Run one creation follow-up (name, tag or first message) through the standalone path from admit through claim, duplicate, budgetGate and exchange.
+   * Run one creation follow-up (name, tag or first message) through the standalone path from admission through dispatch.
    * Skip approval because create-session already displayed these values. Return the failure reason or report uncertain execution on timeout.
    */
   private async followStep(session: Session, turn: Turn, catalog: readonly AppActionEntry[], name: string, args: Record<string, unknown>, signal: AbortSignal, language: EngineLanguage, hide?: (text: string) => string): Promise<{ ok: true; result: unknown } | { ok: false; message: string; unknown?: true; i18n?: WireText }> {
@@ -2803,24 +2766,6 @@ export class AppActionRunner {
     const result = await this.single(session, turn, catalog, entry, args, undefined, signal, language, this.host.textLanguageOf(session), true, hide);
     if ('text' in result) throw new Error('Unexpected standalone app action result');
     return result;
-  }
-
-  /** Plan-only dispatch. Single calls receive their effect and verdict from aa_reply. */
-  private async executeAction(call: AppActionCall, signal: AbortSignal, wait: number, entry: AppActionEntry,
-    effect: AppActionEffect, view: boolean, turn: Turn, hide?: (text: string) => string): Promise<ExecutionReply> {
-    if (signal.aborted) return 'aborted';
-    const answered = await this.exchange(call, signal, wait, hide);
-    // A read that timed out changed nothing, so it is a plain failure that can be retried.
-    const reply = typeof answered !== 'string' && !answered.ok && answered.code === 'unconfirmed' && effect === 'read' && entry.channel !== 'screen'
-      ? { ...answered, code: 'failed' as const } : answered;
-    const record = !view && (effect === 'low' || effect === 'change');
-    const verdict = (record || entry.channel === 'screen') && typeof reply !== 'string' && reply.ok
-      ? judgeResult(entry.name, reply.result, entry.channel === 'screen') : undefined;
-    if (record) {
-      const recorded = typeof reply === 'string' || (!reply.ok && reply.code === 'unconfirmed') ? 'unknown' : verdict?.recorded ?? 'failed';
-      this.recordActionEffect(call, entry, turn, recorded, hide);
-    }
-    return this.hostReply(call, entry, reply, verdict);
   }
 
   private recordActionEffect(call: AppActionCall, entry: AppActionEntry, turn: Turn, recorded: ResultDecision['recorded'], hide?: (text: string) => string) {
@@ -2841,7 +2786,7 @@ export class AppActionRunner {
     });
   }
 
-  private hostReply(call: AppActionCall, entry: AppActionEntry, reply: ExecutionReply, verdict?: ResultDecision): ExecutionReply {
+  private hostReply(call: AppActionCall, entry: AppActionEntry, reply: ExecutionReply): ExecutionReply {
     if (entry.name === 'request.schedule-local-log' && typeof reply !== 'string' && reply.ok) {
       const log = reply.result as ScheduleLocalLog;
       if (Array.isArray(log?.items)) {
@@ -2860,7 +2805,7 @@ export class AppActionRunner {
         return { id: call.id, ok: false, code: 'failed', message: wireLocal(messageI18n, '', 'ko'), messageI18n };
       }
     }
-    return typeof reply !== 'string' && reply.ok ? { ...reply, verdict } : reply;
+    return reply;
   }
 
   /** Send the call and await a matching ID until cancellation or waitMs timeout. Clear the timer immediately on completion. */

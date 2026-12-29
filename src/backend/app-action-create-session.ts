@@ -40,9 +40,6 @@ export type CreateCheck = '' | 'title' | 'text' | 'tag' | 'lookup' | 'ready';
 interface CreateNative {
   ajEngine(explicit: boolean, engine: string, model: boolean, parent: string, hasParent: boolean, fallback: string, owners: string[]): number;
   ajAccount(uses: AccountUse[], login: AccountUse): number;
-  ajTag(id: string, folded: string, tags: { id: string; name: string; display: string }[]): number;
-  ajFollow(input: ReturnType<typeof createInput>): ExtraKey[];
-  ajCreateCheck(input: ReturnType<typeof createInput>): CreateCheck;
   ajRequestTitle(input: ReturnType<typeof createInput>): boolean;
 }
 const createNative = () => agentTools() as unknown as CreateNative;
@@ -205,33 +202,15 @@ export interface CreateTagRow { id: string; name?: string; displayName?: string 
 
 const foldedTag = (name?: string) => name === undefined ? '' : JSON.stringify(name.trim().toLowerCase());
 
-/** Precheck success (tagId only when tag was supplied) or reason to reject before creation. */
-export type CreatePrecheck = { ok: true; tagId?: string } | { ok: false; message: string; i18n: WireText };
-
-/**
- * Validate title, tag and text before creation, matching rename-session and send limits and checking that the tag exists.
- * Reject invalid input to avoid partial creation. Call the supplied readTags function only for a supplied tag.
- */
-export async function createSessionPrecheck(args: Record<string, unknown>, language: EngineLanguage, readTags: () => Promise<readonly CreateTagRow[] | undefined>, check: CreateCheck = createNative().ajCreateCheck(createInput(args))): Promise<CreatePrecheck> {
-  if (check === 'lookup') {
-    const tags = await readTags();
-    if (!tags) return createProblem('tagUnreadable', language);
-    const facts = tagFacts(args.tag as string, tags);
-    const found = createNative().ajTag(facts.tag, facts.folded, facts.tags);
-    return found >= 0 ? { ok: true, tagId: tags[found].id } : createProblem(found === -2 ? 'tagAmbiguous' : 'tagMissing', language);
-  }
-  return !check || check === 'ready' ? { ok: true } : createProblem(check, language);
-}
-
 export function tagFacts(tag: string, rows: readonly CreateTagRow[]) {
   return { tag: JSON.stringify(tag), folded: foldedTag(tag), tags: rows.map(item => ({
     id: JSON.stringify(item.id), name: foldedTag(item.name), display: foldedTag(item.displayName),
   })) };
 }
 
-export function createProblem(check: CreateCheck | 'tagUnreadable' | 'tagMissing' | 'tagAmbiguous', language: EngineLanguage): Extract<CreatePrecheck, { ok: false }> {
+export function createProblem(check: CreateCheck | 'tagUnreadable' | 'tagMissing' | 'tagAmbiguous', language: EngineLanguage): { ok: false; message: string; i18n: WireText } {
   // message goes to the model. i18n is the wire key for the localized activity row.
-  const bad = (ko: string, en: string, i18n: WireText): Extract<CreatePrecheck, { ok: false }> => ({ ok: false, message: tx(language, ko, en), i18n });
+  const bad = (ko: string, en: string, i18n: WireText): { ok: false; message: string; i18n: WireText } => ({ ok: false, message: tx(language, ko, en), i18n });
   if (check === 'title') {
     return bad(/* i18n-keep: App action result for the model only. */ `title 은 앞뒤 공백을 뺀 1~${SESSION_TITLE_MAX}자 글이어야 하고 줄바꿈·제어 문자는 쓸 수 없습니다. 대화를 만들지 않았습니다.`,
       `title must be 1 to ${SESSION_TITLE_MAX} characters after trimming, with no line breaks or control characters. No conversation was created.`, wire('wireWork.appAction.createTitleInvalid', { max: SESSION_TITLE_MAX }));
@@ -264,7 +243,7 @@ export type CreateStepRunner = (name: string, args: Record<string, unknown>) => 
 export interface CreateShapeProblem { path: string; expected: string; message: string; i18n: WireText }
 
 /**
- * Validate AI creation arguments without side effects before approval using the backend schema. Leave title, tag and text to createSessionPrecheck.
+ * Validate AI creation arguments without side effects before approval using the backend schema. The caller checks title, tag and text during admission.
  * Call after filling engine, account and parentBy. Backend validation still runs immediately before execution.
  */
 export function createSessionShapeProblem(name: string, args: Record<string, unknown>, language: EngineLanguage, redact: (text: string) => string, titleIssue?: boolean): CreateShapeProblem | undefined {
@@ -321,25 +300,6 @@ export function createSessionPlace(created: { projectId?: string; folderId?: str
 
 /** Caller-only data for partial or unknown outcomes and activity rows when a follow-up stops. Never sent to the model. */
 export interface CreateFollowFailure { unknown: boolean; i18n: WireText }
-
-/**
- * After creation, apply the name, tag and first message in order. Stop on failure and keep the new conversation.
- * Report the failed step, reason and remaining steps (notRun). On timeout (unknown), advise checking status before any retry.
- * On success, return a brief summary of completed steps.
- */
-export async function createSessionFollow(sessionId: string, args: Record<string, unknown>, tagId: string | undefined, language: EngineLanguage, run: CreateStepRunner,
-  plan: readonly ExtraKey[] = createNative().ajFollow(createInput({ ...args, tag: tagId }))): Promise<{ result: Record<string, unknown>; failure?: CreateFollowFailure }> {
-  const did: ExtraKey[] = [];
-  const extra: Record<string, unknown> = {};
-  for (const [index, step] of plan.entries()) {
-    const [name, stepArgs] = createFollowCall(sessionId, args, tagId, step);
-    const done = await run(name, stepArgs);
-    if (!done.ok) return createFollowError(sessionId, language, plan, index, name, done);
-    did.push(step);
-    if (step === 'text' && typeof (done.result as { status?: unknown } | null)?.status === 'string') extra.sent = (done.result as { status: string }).status;
-  }
-  return { result: { did, ...extra } };
-}
 
 export function createFollowCall(sessionId: string, args: Record<string, unknown>, tagId: string | undefined, step: ExtraKey) {
   const calls: Record<ExtraKey, [string, Record<string, unknown>]> = {

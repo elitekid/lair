@@ -180,16 +180,5 @@ pub fn aa_extend(inout s: AaState, chain: str, shown: i64, accepted: bool, close
   return true;
 }
 
-// Plan adapters until plan execution moves into AaState.
+// Public chainLimitOf is also used outside the runner.
 pub fn aa_limit(inout s: AaState, chain: str) -> i64 { return aa_value(s.book.limits,chain,s.book.initial); }
-pub fn aa_count(inout s: AaState, chain: str, inherited: i64) -> i64 { return aa_total(s.book,chain,inherited); }
-pub fn aa_duplicate(inout s: AaState, key: str, now: i64, mark: bool) -> bool ! alloc {
-  return aa_duplicate_at(inout s.book,key,now,mark);
-}
-pub fn aa_release(inout s: AaState, chain: str, forget: str) -> bool ! alloc {
-  aa_rollback(inout s.book,chain,forget);
-  return true;
-}
-pub fn aa_claim(inout s: AaState, origin: AaOrigin, key: str, remote: bool, automatic: bool, now: i64, resumed: bool, prior: i64) -> AaReservation ! alloc {
-  return aa_reserve(inout s.book,origin,key,remote,automatic,now,resumed,prior);
-}

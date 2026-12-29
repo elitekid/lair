@@ -17,7 +17,7 @@ pub fn aa_invalid(inout rules: AjRules, multiple: bool, known: bool, shell: bool
 // in a wait or a terminal operation. Only the wait can advance this run.
 // Run slots are independent even when several cards on one chain are open.
 pub struct AaSlot { id: i64, run: AaRun }
-pub struct AaState { rules: AjRules, book: AaBook, runs: Vec<AaSlot>, serial: i64 }
+pub struct AaState { rules: AjRules, book: AaBook, runs: Vec<AaSlot>, plans: Vec<ApPlan>, records: Vec<ApRecord>, serial: i64 }
 pub struct AaRun {
   stage: String, name: String, origin: AaOrigin, key: String, reserved: bool, bound: i64,
   instruct: bool, remote: bool, screen: bool, preview: bool, revoke: bool, devices: String,
@@ -31,7 +31,7 @@ pub struct AaAccess {
   actions: Vec<String>, proposals: Vec<AjProposal>, picked: Vec<String>
 }
 pub struct AaInput {
-  now: i64, closed: bool, busy: bool, child: bool, edit: bool, has_id: bool, ko: bool,
+  now: i64, closed: bool, turn: String, child: bool, edit: bool, has_id: bool, ko: bool,
   foreign_owner: bool, missing_session: bool,
   explicit: bool, engine: String, has_model: bool, parent: String, has_parent: bool, fallback: String, owners: Vec<String>
 }
@@ -47,7 +47,7 @@ pub struct AaBatch {
 }
 
 pub fn aa_new(take tables: AjTables, initial: i64, extend: i64, window: i64) -> AaState ! alloc {
-  return AaState { rules: aj_rules_new(move tables), book: aa_book(initial,extend,window), runs: vec_new::<AaSlot>(), serial: 0 };
+  return AaState { rules: aj_rules_new(move tables), book: aa_book(initial,extend,window), runs: vec_new::<AaSlot>(), plans: vec_new::<ApPlan>(), records: vec_new::<ApRecord>(), serial: 0 };
 }
 
 fn aa_batch() -> AaBatch ! alloc {
@@ -245,7 +245,7 @@ pub fn aa_start(inout s: AaState, input: AaInput, take origin: AaOrigin, access:
     instruct: d.instruct, remote: d.remote, screen: a.channel == "screen", preview: a.channel == "screen" && d.grade == "change",
     revoke: string_eq(a.name,s.rules.tables.revoke), devices: string_new(), edit: input.edit, has_id: input.has_id,
     read: d.effect == "read", record: d.grade != "view" && (d.effect == "low" || d.effect == "change"),
-    card: card, child: input.child, busy: input.busy && d.effect != "read" && !input.child,
+    card: card, child: input.child, busy: ap_busy(s.records,input.turn) && d.effect != "read" && !input.child,
     ask: d.ask, workspace: d.workspace, full: d.full, automatic: d.automatic, probe: string_from(d.probe), questions: move questions,
     creation: string_from(d.creation), follow: move follow, at: 0, ko: input.ko, retry: d.retry, guide: d.guide, limit: d.limit,
     outcome: string_new(), success: false, list: string_new(), page: string_from(d.page), offset: a.offset

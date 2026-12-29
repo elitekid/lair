@@ -127,8 +127,7 @@ pub struct AjAsk {
 
 pub struct AjDecision {
   run: i64, jobs: Vec<String>, count: i64, bound: i64, trail: Vec<String>, engine_choice: i64,
-  lean_outcome: String, lean_success: bool, lean_recorded: String,
-  title_ko: String, title_en: String, instruct: bool, digest: String, targets: Vec<i64>,
+  title_ko: String, title_en: String, standalone: String, instruct: bool, digest: String, targets: Vec<i64>,
   page: String, retry: bool, guide: bool, remote: bool, limit: i64, display: String,
   effect: String, grade: String, unknown_origin: bool, issue: String, field: String, position: i64,
   irreversible: bool, tidy: bool, undo: String, ask: bool, workspace: bool, full: bool, automatic: bool,
@@ -178,7 +177,7 @@ fn aj_probe(a: AjAsk) -> String ! alloc {
 }
 
 pub struct AjProposal { id: String, before: String, after: String }
-pub fn aj_raise(inout s: AjRules, probe: str, actions: Vec<String>, items: Vec<AjProposal>, picked: Vec<String>) -> bool ! alloc {
+fn aj_raise(inout s: AjRules, probe: str, actions: Vec<String>, items: Vec<AjProposal>, picked: Vec<String>) -> bool ! alloc {
   if probe == "card" {
     for i in 0..len(actions) {
       if mi_list_has(s.tables.raises,vec_get::<String>(actions,i)) { return true; }
@@ -237,7 +236,7 @@ fn aj_digest(kind: str, parts: Vec<String>) -> String ! alloc {
   return hex_text(bytes);
 }
 
-pub fn aj_user_rules(project: bool, count: i64) -> bool { return !project && count != 0; }
+fn aj_user_rules(project: bool, count: i64) -> bool { return !project && count != 0; }
 
 // The latest scan can change while the host checks memory consent. Check the selected
 // keys together at that point, without copying memory contents or proposal text.
@@ -309,13 +308,9 @@ pub fn aj_admit(inout s: AjRules, a: AjAsk, flags: AjFlags, create: AjCreate, ca
   let instruct: bool = len(a.instruction) > 0 && (a.instruction != "branch" || a.send);
   let digest: String = if instruct { aj_digest(a.instruction,a.parts) } else { string_new() };
   let limit: i64 = if a.name == "history.read-delegation" { s.tables.delegation_bytes } else { s.tables.result_bytes };
-  // The lean snapshot only supplies ok and an optional sessionId. Its outcome can be
-  // prepared before dispatch even when recording must precede the live queue read.
-  let lean: AjVerdict = aj_decide(s.tables,a.name,s.tables.lean,string_new());
   return AjDecision {
     run: -1, jobs: vec_new::<String>(), count: 0, bound: 0, trail: vec_new::<String>(), engine_choice: -1,
-    lean_outcome: string_from(lean.outcome), lean_success: lean.success, lean_recorded: string_from(lean.recorded),
-    title_ko: af_clean(a.ko,80), title_en: af_clean(a.en,80), instruct: instruct, digest: move digest,
+    title_ko: af_clean(a.ko,80), title_en: af_clean(a.en,80), standalone: ap_standalone(a,effect), instruct: instruct, digest: move digest,
     targets: aj_targets(a), page: aj_page(a), retry: !a.offset && effect == "read", guide: a.name == "request.worktree-merge-view" && a.action == "merge",
     remote: remote, limit: limit, display: aj_display(effect,grade),
     effect: move effect, grade: move grade, unknown_origin: origin, issue: string_from(problem.issue), field: string_from(problem.field), position: problem.position,
