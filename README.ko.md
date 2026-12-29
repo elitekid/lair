@@ -42,22 +42,26 @@ Pruv GitHub: https://github.com/pruv-lang/pruv · [언어 명세](https://github
 
 Lair를 처음 설치할 때 플랫폼에 맞는 명령을 씁니다. Lair가 실행 중이거나 이미 설치돼 있으면 스크립트가 멈춥니다. 지원하지 않는 운영체제나 CPU에서는 오류를 내고 멈춥니다.
 
-**macOS (Apple Silicon) 또는 Linux (x64·arm64)**
+**macOS (Apple Silicon·Intel) 또는 Linux (x64·arm64)**
 
 ```sh
 curl -fsSL https://updates.lair.one/install.sh | sh
 ```
 
-**Windows (x64, PowerShell 5.1 이상)**
+**Windows (x64·ARM64, PowerShell 5.1 이상)**
 
 ```powershell
 irm https://updates.lair.one/install.ps1 | iex
 ```
 
+Windows 11 ARM64 에서는 `install.ps1` 이 ARM64 판을 알아서 받습니다. 직접 받기: https://updates.lair.one/latest/Lair-win32-arm64-setup.exe
+
 스크립트는 [lair.json](https://updates.lair.one/lair.json)에서 최신 판을 고르고, 받은 파일을 확인한 뒤 설치합니다.
 
 - macOS와 Windows에서는 SHA-256 해시를 확인하고, 운영체제 기능으로 코드 서명이 고정된 Lair 서명자의 것인지 확인합니다. macOS에서는 `/Applications/Lair.app`에 설치하고, `/Applications`에 쓸 권한이 없으면 `~/Applications/Lair.app`에 설치합니다.
-- Linux에는 glibc, Python 3, OpenSSL 3이 필요합니다. 스크립트는 업데이트 목록의 Ed25519 서명을 확인하고, 받은 파일의 SHA-256 해시를 서명된 목록과 대조합니다. `apt-get`이 있고 권한이 되면 `.deb` 패키지를 설치하고, 아니면 `.tar.gz`를 `~/.local/opt/lair`에 풉니다. 시스템이 사용자 네임스페이스를 제한하면 압축 파일의 `README-LINUX.txt`대로 `chrome-sandbox` 권한을 설정해 달라고 관리자에게 요청하세요.
+- Linux에는 glibc, Python 3, OpenSSL 3이 필요합니다. 스크립트는 업데이트 목록의 Ed25519 서명을 확인하고, 받은 파일의 SHA-256 해시를 서명된 목록과 대조합니다. `apt-get`이 있고 권한이 되면 `.deb` 패키지를 설치하고, 아래 rpm 계열을 빼고, 아니면 `.tar.gz`를 `~/.local/opt/lair`에 풉니다. 시스템이 사용자 네임스페이스를 제한하면 압축 파일의 `README-LINUX.txt`대로 `chrome-sandbox` 권한을 설정해 달라고 관리자에게 요청하세요.
+- Fedora·RHEL·openSUSE 계열: 권한이 되면 스크립트가 `dnf`나 `zypper`로 `.rpm` 패키지를 설치합니다. 이후 판은 Lair가 `.rpm`을 받아 설치 명령을 알려 줍니다. 패키지에 GPG 서명은 없고, 스크립트가 서명된 업데이트 목록과 대조합니다.
+- AppImage(x64·arm64): https://updates.lair.one/latest/Lair-linux-x64.AppImage (또는 `-arm64`)를 받아 `chmod +x` 뒤 실행합니다. 앱 안에서 업데이트합니다. 권한 없는 사용자 네임스페이스와 FUSE(`fusermount3`)가 필요하며, Ubuntu 23.10 이후에는 `.deb`를 쓰세요. `lair` 명령은 설치되지 않습니다.
 
 이후 판은 Lair 안의 업데이트 기능을 씁니다. `.deb`로 설치했으면 Lair가 새 패키지를 다운로드 폴더에 받고 실행할 `sudo apt install` 명령을 알려 줍니다. `.tar.gz`로 설치했으면 앱 안에서 바로 업데이트합니다. 다만 `chrome-sandbox`에 root setuid 권한을 설정했는데 새 판의 `chrome-sandbox`가 다르면, Lair는 압축 파일만 받아 주니 풀어서 다시 설치하세요.
 

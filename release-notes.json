@@ -1,47 +1,6 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "원격 화면에서 보는 PC가 큰 화면 영상을 풀지 못해 까맣게 남으면 그 연결을 1080p로 낮춰 다시 받고, 다음부터는 1080p로 시작합니다. 화질에서 원본을 고르면 다시 시도합니다.",
-        "en": "Remote screen: if the viewing PC cannot decode the large video and stays black, it now receives 1080p instead and starts at 1080p from then on. Choose Original in Quality to try again."
-      },
-      {
-        "kind": "notice",
-        "ko": "Windows에서 이름만 적은 MCP 서버 명령은 이제 서버의 작업 폴더에서 찾지 않습니다. 그 폴더에 둔 프로그램은 전체 경로로 적어 주세요.",
-        "en": "Windows: an MCP server command given by name only is no longer looked up in the server's working folder. For a program kept there, enter its full path."
-      },
-      {
-        "kind": "improved",
-        "ko": "AI가 어느 대화든 하위 대화 목록을 읽을 수 있고, 없는 대화를 부르면 지운 대화일 수 있다는 안내를 받습니다.",
-        "en": "The AI can list the sub-conversations of any conversation, and is told a missing conversation may have been deleted."
-      },
-      {
-        "kind": "fixed",
-        "ko": "AI가 시킨 바꾸는 작업의 확인이 늦어지면 실패가 아니라 ‘확인 안 됨’으로 남아, 이미 끝난 일을 다시 시키지 않습니다.",
-        "en": "When confirming a change made by the AI takes too long, it is recorded as unconfirmed, not failed, so finished work is not repeated."
-      },
-      {
-        "kind": "fixed",
-        "ko": "AI가 다른 컴퓨터 대화를 줄인 번호로 부르면 까닭 없이 거절하지 않고 전체 번호가 필요하다고 알려 줍니다.",
-        "en": "When the AI uses a shortened ID for a chat on another computer, the refusal now says the full ID is needed."
-      },
-      {
-        "kind": "fixed",
-        "ko": "AI가 테마를 보낸 뒤 결과 확인이 끊기면 실패가 아니라 ‘확인 안 됨’으로 남깁니다.",
-        "en": "A theme the AI sent is recorded as unconfirmed, not failed, when checking the result is cut off."
-      },
-      {
-        "kind": "fixed",
-        "ko": "AI가 설정을 맞출 때 모든 항목이 거절되면 완료가 아니라 실패로 기록합니다.",
-        "en": "A settings copy by the AI with every item rejected is recorded as failed, not done."
-      },
-      {
-        "kind": "improved",
-        "ko": "‘작업 기록 펼치기’ 세 단계를 없애고 간단한 화면 하나로 합쳤습니다. 답 아래 토큰 사용량은 ‘토큰 사용량 표시’로 켜고 끕니다(기본 켜짐).",
-        "en": "The three ‘Show work details’ levels are gone in favour of one simple view. ‘Show token usage’ turns the usage under each answer on or off (on by default)."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
@@ -50,8 +9,13 @@
       "items": [
         {
           "kind": "notice",
-          "ko": "위임 설정의 '화면 작업' 역할을 없앴습니다. 화면 일은 그 대화가 직접 하며, 따로 맡기려면 하위 대화를 만드세요. 숨겨졌던 화면 작업 대화는 하위 대화로 다시 보입니다.",
-          "en": "The 'Screen work' delegation role is gone. A chat does screen work itself; make a sub-chat to keep it separate. Hidden screen work chats show up again as sub-chats."
+          "ko": "'화면 작업' 위임 역할과 '작업 기록 펼치기' 세 단계를 없앴습니다. 숨겨졌던 화면 작업 대화는 하위 대화로 보이고, 답 아래 토큰 사용량은 '토큰 사용량 표시'로 켜고 끕니다.",
+          "en": "The 'Screen work' role and the 'Show work details' levels are gone. Hidden screen work chats show as sub-chats, and 'Show token usage' controls the usage under answers."
+        },
+        {
+          "kind": "notice",
+          "ko": "Windows에서 이름만 적은 MCP 서버 명령은 이제 서버의 작업 폴더에서 찾지 않습니다. 그 폴더에 둔 프로그램은 전체 경로로 적어 주세요.",
+          "en": "Windows: an MCP server command given by name only is no longer looked up in the server's working folder. For a program kept there, enter its full path."
         },
         {
           "kind": "new",
@@ -60,13 +24,8 @@
         },
         {
           "kind": "new",
-          "ko": "Intel Mac(macOS 13 이상)용 설치 파일과 Windows on ARM(ARM64)용 설치·휴대용 파일을 함께 냅니다. Intel Mac은 앱 안 업데이트도 Intel용 파일을 받습니다.",
-          "en": "Lair now ships for Intel Macs (macOS 13 or later), with Intel in-app updates, and adds an installer and portable package for Windows on ARM."
-        },
-        {
-          "kind": "new",
-          "ko": "Linux x64·arm64용 AppImage와 rpm을 함께 냅니다. AppImage는 앱 안에서 새 버전으로 바꾸고, rpm은 받기 링크를 보여 줍니다.",
-          "en": "Lair now ships an AppImage and an rpm for Linux x64 and arm64. The AppImage updates inside the app; the rpm shows a download link."
+          "ko": "Intel Mac(macOS 13 이상), Windows on ARM, Linux AppImage·rpm 파일을 함께 냅니다. Intel Mac과 AppImage는 앱 안에서 업데이트하고, rpm은 받기 링크를 보여 줍니다.",
+          "en": "Lair now ships for Intel Macs (macOS 13+) and Windows on ARM, plus Linux AppImage and rpm. Intel Macs and AppImage update in the app; rpm shows a download link."
         },
         {
           "kind": "improved",
@@ -80,18 +39,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "내장 브라우저에서 Google에 새로 로그인할 때 이메일을 넣자마자 거부되던 것을 고쳤습니다. Google 로그인 주소에서만 브라우저 이름에 Lair를 밝힙니다.",
-          "en": "Google no longer rejects a new sign-in in the built-in browser right after your email. Lair names itself only on Google's sign-in addresses."
-        },
-        {
-          "kind": "fixed",
           "ko": "API 키, 원격·알림·기기·엔진 경로 설정, 테마, 탭, 북마크 같은 저장 파일을 읽지 못하거나 손상되었을 때 덮어쓰거나 지우지 않습니다.",
           "en": "Saved files Lair can't read or finds damaged, such as API keys, remote, device and engine path settings, themes, tabs and bookmarks, are no longer overwritten."
-        },
-        {
-          "kind": "fixed",
-          "ko": "답에 적힌 폴더와 파일 이름(빈칸·괄호·한글, 이름만 적은 것)을 눌러 열 수 있고, 링크로 옮겨 둔 폴더의 파일도 열립니다. 못 여는 경로는 이유를 보여 줍니다.",
-          "en": "Folders and file names in replies, including names with spaces and files under moved-and-linked folders, now open with a click. A path that can't open shows why."
         },
         {
           "kind": "fixed",
@@ -105,8 +54,18 @@
         },
         {
           "kind": "fixed",
-          "ko": "내보내기 중에도 앱이 바로 종료됩니다. 영상 탭은 보던 위치에서 이어지고, Windows에서 영상 재생 때 창이 검게 깜빡일 수 있던 그리기 방식을 껐습니다.",
-          "en": "Quitting during an export is immediate. Video tabs keep your place, and a Windows video drawing method that could flash the window black is off."
+          "ko": "내장 브라우저의 Google 새 로그인 거부를 고쳤고, 답에 적힌 폴더·파일 이름(빈칸·괄호·한글)을 눌러 열 수 있습니다. 못 여는 경로는 이유를 보여 줍니다.",
+          "en": "Fixed Google refusing a new sign-in in the built-in browser. Folder and file names in replies, even with spaces, now open with a click, or show why they cannot."
+        },
+        {
+          "kind": "fixed",
+          "ko": "원격 화면이 까맣게 남으면 1080p로 낮춰 받습니다. 영상 탭은 보던 위치에서 이어지고, Windows 영상 재생의 검은 깜빡임과 내보내기 중 종료 지연을 고쳤습니다.",
+          "en": "A black remote screen now falls back to 1080p. Video tabs keep their place, and black flashes during Windows video and slow quitting during an export are fixed."
+        },
+        {
+          "kind": "fixed",
+          "ko": "AI가 시킨 작업의 확인이 늦거나 끊기면 '확인 안 됨', 모두 거절되면 실패로 남깁니다. 어느 대화든 하위 대화 목록을 읽고, 못 찾는 대화는 까닭을 알려 줍니다.",
+          "en": "AI actions that cannot be confirmed are recorded as unconfirmed, fully rejected ones as failed. The AI can list any chat's sub-chats and says why one is not found."
         }
       ]
     },
