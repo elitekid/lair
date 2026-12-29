@@ -1,0 +1,586 @@
+// A malformed envelope cannot supply an AjAsk. Keep the failure precedence
+// here, sharing the cached name index with plan diagnostics.
+pub struct AaInvalid { issue: String, near: Vec<String> }
+pub fn aa_invalid(inout rules: AjRules, multiple: bool, known: bool, shell: bool, raw: str, lower: str, take names: Vec<McpPair>, limit: i64) -> AaInvalid ! alloc {
+  if len(names) > 0 { rules.names = move names; }
+  let mut out: AaInvalid = AaInvalid { issue: string_from("argsObjectSingle"), near: vec_new::<String>() };
+  if multiple { out.issue = string_from("usePlan"); }
+  else if !known && shell { out.issue = string_from("shellAction"); }
+  else if !known {
+    out.issue = string_from("unknown");
+    out.near = aj_near(rules,raw,lower,limit);
+  }
+  return move out;
+}
+
+// The driver owns JS objects, translations, masking and waits. Each batch ends
+// in a wait or a terminal operation. Only the wait can advance this run.
+// Run slots are independent even when several cards on one chain are open.
+pub struct AaSlot { id: i64, run: AaRun }
+pub struct AaState { rules: AjRules, book: AaBook, runs: Vec<AaSlot>, serial: i64 }
+pub struct AaRun {
+  stage: String, name: String, origin: AaOrigin, key: String, reserved: bool, bound: i64,
+  instruct: bool, remote: bool, screen: bool, preview: bool, revoke: bool, devices: String,
+  edit: bool, has_id: bool, read: bool, record: bool, card: bool, child: bool, busy: bool,
+  ask: bool, workspace: bool, full: bool, automatic: bool, probe: String, questions: Vec<String>,
+  creation: String, follow: Vec<String>, at: i64, ko: bool, retry: bool, guide: bool, limit: i64,
+  outcome: String, success: bool, list: String, page: String, offset: bool
+}
+pub struct AaAccess {
+  mode: String, automatic: bool, consent: bool, elevated: bool, question: String,
+  actions: Vec<String>, proposals: Vec<AjProposal>, picked: Vec<String>
+}
+pub struct AaInput {
+  now: i64, closed: bool, busy: bool, child: bool, edit: bool, has_id: bool, ko: bool,
+  foreign_owner: bool, missing_session: bool,
+  explicit: bool, engine: String, has_model: bool, parent: String, has_parent: bool, fallback: String, owners: Vec<String>
+}
+pub struct AaEvent {
+  answer: String, closed: bool, enabled: bool, now: i64,
+  here: String, shown: String, current: String, empty: bool, denied: bool, invalid: bool,
+  detail: bool, devices: String, door: String, unavailable: bool, tag: String, folded: String, tags: Vec<AjTag>, uses: Vec<String>, login: String
+}
+pub struct AaBatch {
+  jobs: Vec<String>, count: i64, bound: i64, trail: Vec<String>, index: i64, step: String,
+  key: String, pending: i64, held: i64, waiting: i64, place: i64, queued: i64, turn: i64, steer: i64, wrap: bool, queue_held: bool, stopped: bool,
+  code: String, outcome: String, success: bool, recorded: String, list: String, text: String, hint: String, guide: bool
+}
+
+pub fn aa_new(take tables: AjTables, initial: i64, extend: i64, window: i64) -> AaState ! alloc {
+  return AaState { rules: aj_rules_new(move tables), book: aa_book(initial,extend,window), runs: vec_new::<AaSlot>(), serial: 0 };
+}
+
+fn aa_batch() -> AaBatch ! alloc {
+  return AaBatch { jobs: vec_new::<String>(), count: 0, bound: 0, trail: vec_new::<String>(), index: -1, step: string_new(),
+    key: string_new(), pending: 0, held: 0, waiting: 0, place: 0, queued: -1, turn: -1, steer: -1, wrap: false, queue_held: false, stopped: false,
+    code: string_new(), outcome: string_new(), success: false, recorded: string_new(), list: string_new(), text: string_new(), hint: string_new(), guide: false };
+}
+
+fn aa_job(inout b: AaBatch, op: str) -> () ! alloc { mi_push(inout b.jobs,string_from(op)); }
+
+fn aa_wait(inout r: AaRun, inout b: AaBatch, op: str) -> () ! alloc {
+  r.stage = string_from(op);
+  aa_job(inout b,op);
+}
+
+fn aa_end(inout r: AaRun, inout b: AaBatch, op: str) -> () ! alloc {
+  r.stage = string_new();
+  aa_job(inout b,op);
+}
+
+fn aa_drop(inout book: AaBook, inout r: AaRun, forget: bool) -> () ! alloc {
+  if !r.reserved { return; }
+  if forget { aa_rollback(inout book,r.origin.chain,r.key); }
+  else { aa_rollback(inout book,r.origin.chain,""); }
+  r.reserved = false;
+}
+
+fn aa_stop(inout book: AaBook, inout r: AaRun, inout b: AaBatch, reason: str, forget: bool) -> () ! alloc {
+  aa_drop(inout book,inout r,forget);
+  aa_end(inout r,inout b,reason);
+}
+
+fn aa_card(inout rules: AjRules, d: AaRun, access: AaAccess) -> bool ! alloc {
+  if mi_list_has(d.questions,access.question) { return true; }
+  if d.probe == "override" && !access.elevated { return true; }
+  if d.probe == "consent" && !access.consent { return true; }
+  if d.probe == "card" || d.probe == "apply" || d.probe == "revert" {
+    let raises: bool = aj_raise(inout rules,d.probe,access.actions,access.proposals,access.picked);
+    if raises { return true; }
+  }
+  if access.automatic { return d.automatic; }
+  if access.mode == "workspace" { return d.workspace; }
+  if access.mode == "full" { return d.full; }
+  return d.ask;
+}
+
+// Mark before the first host effect. charge and send are one synchronous
+// batch. A budget veto interrupts the batch and rolls back the mark.
+fn aa_dispatch(inout book: AaBook, inout r: AaRun, inout b: AaBatch, now: i64) -> () ! alloc {
+  let duplicate: bool = aa_duplicate_at(inout book,r.key,now,true);
+  if duplicate {
+    aa_stop(inout book,inout r,inout b,"duplicate",false);
+    return;
+  }
+  if r.instruct {
+    if r.origin.own { aa_job(inout b,"pause"); } else { aa_job(inout b,"charge"); }
+  }
+  if r.name == "request.stop" { aa_job(inout b,"statuses"); }
+  if !r.record && !r.child && len(r.page) == 0 && !r.guide && !r.offset && r.name != "request.create-session"
+    && r.name != "request.send" && r.name != "request.stop" { aa_job(inout b,"plain"); }
+  if r.record { aa_wait(inout r,inout b,"send"); }
+  else { aa_wait(inout r,inout b,"sendRead"); }
+}
+
+// An exceptional response (invalid schedule or denied change) interrupts
+// the batch. Successful synchronous reads need no round trip.
+fn aa_open(inout r: AaRun, inout b: AaBatch) -> () ! alloc {
+  aa_job(inout b,"change");
+  if r.revoke { aa_wait(inout r,inout b,"revoke"); }
+  else if r.name == "request.migrate-memory-apply" { aa_wait(inout r,inout b,"memoryPin"); }
+  else { aa_wait(inout r,inout b,"open"); }
+}
+
+fn aa_prepare(inout book: AaBook, inout r: AaRun, inout b: AaBatch, now: i64) -> () ! alloc {
+  if r.child { aa_dispatch(inout book,inout r,inout b,now); return; }
+  if !r.card {
+    aa_job(inout b,"auto");
+    if !r.read { aa_job(inout b,"pin"); }
+    aa_dispatch(inout book,inout r,inout b,now);
+  } else if r.preview { aa_wait(inout r,inout b,"screen"); }
+  else if r.name == "request.schedule-save" && r.edit { aa_wait(inout r,inout b,"schedule-list"); }
+  else {
+    if r.name == "request.schedule-save" && !r.has_id { aa_job(inout b,"validateSchedule"); }
+    aa_open(inout r,inout b);
+  }
+}
+
+fn aa_claim_run(inout book: AaBook, inout r: AaRun, inout b: AaBatch, now: i64, automatic: bool, resumed: bool) -> () ! alloc {
+  if !r.instruct {
+    if len(r.probe) > 0 || len(r.questions) > 0 {
+      aa_wait(inout r,inout b,"refreshAccess");
+    } else {
+      // Precompute the ordinary batch but only consume it after the claim
+      // microtask if the mode and consent still match and the turn is live.
+      aa_job(inout b,"guard");
+      aa_prepare(inout book,inout r,inout b,now);
+    }
+    return;
+  }
+  if r.origin.missing { aa_end(inout r,inout b,"missing"); return; }
+  if r.origin.temporary { aa_end(inout r,inout b,"temporary"); return; }
+  let mut claim: AaReservation = aa_reserve(inout book,r.origin,r.key,r.remote,automatic,now,resumed,r.bound);
+  b.bound = claim.bound;
+  b.count = claim.count;
+  r.bound = claim.bound;
+  if claim.issue == "extend" {
+    let trail: Vec<String> = replace(inout claim.trail,vec_new::<String>());
+    b.trail = move trail;
+    aa_wait(inout r,inout b,"extend");
+  } else if len(claim.issue) > 0 { aa_end(inout r,inout b,claim.issue); }
+  else {
+    r.reserved = true;
+    aa_job(inout b,"originStamp");
+    // An instruction requiring a card cannot mark the send until the
+    // answer. Dispatch without a card must mark atomically on resume.
+    if r.card && !r.child && len(r.probe) == 0 && len(r.questions) == 0 {
+      aa_job(inout b,"guard");
+      aa_prepare(inout book,inout r,inout b,now);
+    } else { aa_wait(inout r,inout b,"claimed"); }
+  }
+}
+
+fn aa_begin(inout book: AaBook, inout r: AaRun, inout b: AaBatch, input: AaInput, d: AjDecision, access: AaAccess) -> () ! alloc {
+  if d.effect == "closed" { aa_end(inout r,inout b,"forbidden"); return; }
+  if len(d.grade) > 0 && len(d.issue) > 0 { aa_end(inout r,inout b,"screenIssue"); return; }
+  if d.unknown_origin { aa_end(inout r,inout b,"origin"); return; }
+  if d.user_rules || r.name == "request.migrate-memory-apply" { aa_wait(inout r,inout b,"memory"); return; }
+  if r.name == "request.create-session" { aa_wait(inout r,inout b,"create"); return; }
+  if d.relation == "parentOnlyThis" || (d.relation == "owner" && input.foreign_owner)
+    || (d.relation == "children" && input.missing_session) || (d.relation == "detach" && input.foreign_owner) {
+    aa_end(inout r,inout b,"relation"); return;
+  }
+  if r.busy { aa_end(inout r,inout b,"busy"); return; }
+  if input.closed && !r.child { aa_end(inout r,inout b,"ended"); return; }
+  aa_claim_run(inout book,inout r,inout b,input.now,access.automatic,false);
+}
+
+fn aa_slot(runs: Vec<AaSlot>, id: i64) -> i64 {
+  for i in 0..len(runs) {
+    let slot: ref AaSlot = vec_get::<AaSlot>(runs,i);
+    if slot.id == id && len(slot.run.stage) > 0 { return i; }
+  }
+  return -1;
+}
+
+fn aa_save(inout runs: Vec<AaSlot>, id: i64, take r: AaRun) -> i64 ! alloc {
+  if len(r.stage) == 0 { return -1; }
+  let mut at: i64 = -1;
+  for i in 0..len(runs) {
+    if len(vec_get::<AaSlot>(runs,i).run.stage) == 0 { at = i; break; }
+  }
+  if at >= 0 {
+    if let Some(slot) = vec_at_mut::<AaSlot>(inout runs,at) {
+      slot.id = id;
+      slot.run = move r;
+    }
+    return id;
+  }
+  if len(runs) < MAX_LEN { runs = vec_push::<AaSlot>(move runs,AaSlot { id: id, run: move r }); return id; }
+  return -1;
+}
+
+pub fn aa_resume(inout s: AaState, run: i64, access: AaAccess, closed: bool, now: i64) -> AaBatch ! alloc {
+  let mut b: AaBatch = aa_batch();
+  let mut runs: Vec<AaSlot> = replace(inout s.runs,vec_new::<AaSlot>());
+  let at: i64 = aa_slot(runs,run);
+  if let Some(slot) = vec_at_mut::<AaSlot>(inout runs,at) {
+    if closed && !slot.run.child { aa_stop(inout s.book,inout slot.run,inout b,"ended",false); }
+    else {
+      let card: bool = aa_card(inout s.rules,slot.run,access);
+      slot.run.card = card;
+      aa_prepare(inout s.book,inout slot.run,inout b,now);
+    }
+  }
+  s.runs = move runs;
+  return move b;
+}
+
+// Return the prepared card data alongside the first batch. The raw args,
+// request IDs and host session objects stay in the driver's invocation.
+pub fn aa_start(inout s: AaState, input: AaInput, take origin: AaOrigin, access: AaAccess,
+  a: AjAsk, flags: AjFlags, create: AjCreate, cards: AjCards, keys: Vec<String>, take schema: AjSchema, args: Vec<AjArg>) -> AjDecision ! alloc {
+  let mut d: AjDecision = aj_admit(inout s.rules,a,flags,create,cards,keys,move schema,args);
+  if a.name == "request.create-session" && d.effect != "closed" && !d.unknown_origin {
+    d.engine_choice = aj_engine(input.explicit,input.engine,input.has_model,input.parent,input.has_parent,input.fallback,input.owners);
+  }
+  let card: bool = if access.automatic { d.automatic } else if access.mode == "workspace" { d.workspace } else if access.mode == "full" { d.full } else { d.ask };
+  let mut questions: Vec<String> = vec_new::<String>();
+  for i in 0..len(d.questions) { mi_push(inout questions,string_from(vec_get::<String>(d.questions,i))); }
+  let key: String = if len(d.digest) > 0 { aac_add(string_from(origin.prefix),d.digest) } else { string_new() };
+  let mut follow: Vec<String> = vec_new::<String>();
+  for i in 0..len(d.follow) { mi_push(inout follow,string_from(vec_get::<String>(d.follow,i))); }
+  let mut r: AaRun = AaRun {
+    stage: string_new(), name: string_from(a.name), origin: move origin, key: move key, reserved: false, bound: 0,
+    instruct: d.instruct, remote: d.remote, screen: a.channel == "screen", preview: a.channel == "screen" && d.grade == "change",
+    revoke: string_eq(a.name,s.rules.tables.revoke), devices: string_new(), edit: input.edit, has_id: input.has_id,
+    read: d.effect == "read", record: d.grade != "view" && (d.effect == "low" || d.effect == "change"),
+    card: card, child: input.child, busy: input.busy && d.effect != "read" && !input.child,
+    ask: d.ask, workspace: d.workspace, full: d.full, automatic: d.automatic, probe: string_from(d.probe), questions: move questions,
+    creation: string_from(d.creation), follow: move follow, at: 0, ko: input.ko, retry: d.retry, guide: d.guide, limit: d.limit,
+    outcome: string_new(), success: false, list: string_new(), page: string_from(d.page), offset: a.offset
+  };
+  let mut b: AaBatch = aa_batch();
+  if r.revoke { aa_job(inout b,"stripPreview"); }
+  aa_begin(inout s.book,inout r,inout b,input,d,access);
+  if s.serial < 9007199254740991 { s.serial = s.serial+1; }
+  let id: i64 = s.serial;
+  let saved: i64 = aa_save(inout s.runs,id,move r);
+  d.run = saved;
+  let jobs: Vec<String> = replace(inout b.jobs,vec_new::<String>());
+  let trail: Vec<String> = replace(inout b.trail,vec_new::<String>());
+  d.jobs = move jobs;
+  d.trail = move trail;
+  d.count = b.count;
+  d.bound = b.bound;
+  return move d;
+}
+
+// The body of a preview failure is rendered by the driver with the same
+// WireText and secret masker as the main process. Never retry a lookup.
+fn aa_revoke(inout book: AaBook, inout r: AaRun, inout b: AaBatch, e: AaEvent) -> () ! alloc {
+  let again: bool = r.stage == "recount";
+  if e.answer == "aborted" { aa_stop(inout book,inout r,inout b,"ended",!again); return; }
+  if e.answer == "timeout" || (e.answer == "ok" && !e.unavailable && len(e.devices) == 0) {
+    aa_stop(inout book,inout r,inout b,"unread",!again); return;
+  }
+  if e.answer != "ok" { aa_stop(inout book,inout r,inout b,"revokeError",!again); return; }
+  if e.unavailable {
+    b.outcome = string_from("blocked");
+    b.code = if e.door == "off" { string_from("revokeAllDoorOff") } else if e.door == "starting" { string_from("revokeAllStarting") } else { string_from("revokeAllDoorUnready") };
+    aa_stop(inout book,inout r,inout b,"nothing",!again); return;
+  }
+  if again && !string_eq(r.devices,e.devices) { aa_stop(inout book,inout r,inout b,"countChanged",false); return; }
+  if e.devices == "0" || e.devices == "NaN" {
+    b.code = string_from("revokeAllNothing");
+    b.outcome = string_from("done");
+    b.success = true;
+    aa_stop(inout book,inout r,inout b,"nothing",!again); return;
+  }
+  if e.closed { aa_stop(inout book,inout r,inout b,"ended",false); return; }
+  if again {
+    if !e.enabled { aa_stop(inout book,inout r,inout b,"off",false); return; }
+    aa_dispatch(inout book,inout r,inout b,e.now);
+  } else {
+    r.devices = string_from(e.devices);
+    aa_job(inout b,"counts");
+    aa_wait(inout r,inout b,"open");
+  }
+}
+
+fn aa_final(inout r: AaRun, inout b: AaBatch) -> () ! alloc {
+  b.outcome = string_from(r.outcome);
+  b.success = r.success;
+  b.list = string_from(r.list);
+  b.guide = r.guide && r.success;
+  if r.retry {
+    b.hint = if r.ko { string_from("결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.") }
+      else { string_from("The result was cut off. Call again with narrower arguments (fewer targets).") };
+  }
+  if r.name == "request.create-session" && r.success { aa_job(inout b,"placement"); }
+  if r.success && (r.name == "common-memory.add" || r.name == "common-memory.edit") { aa_job(inout b,"memoryUndo"); }
+  if r.screen { aa_job(inout b,"layoutUndo"); }
+  if r.page == "list" && len(b.list) > 0 { aa_job(inout b,"fixedList"); }
+  aa_job(inout b,"mask");
+  if !b.guide {
+    if r.page == "longValue" { aa_job(inout b,"longValue"); }
+    else if r.page == "whole" { aa_job(inout b,"whole"); }
+    else if r.page == "report" { aa_job(inout b,"report"); }
+    aa_job(inout b,"fit");
+    if r.offset { aa_job(inout b,"shrink"); }
+  }
+  aa_job(inout b,"activity");
+  aa_end(inout r,inout b,"finish");
+}
+
+fn aa_follow_next(inout r: AaRun, inout b: AaBatch) -> () ! alloc {
+  let i: i64 = r.at;
+  if i >= 0 && i < len(r.follow) {
+    b.index = i;
+    b.step = string_from(vec_get::<String>(r.follow,i));
+    aa_wait(inout r,inout b,"follow");
+    return;
+  }
+  aa_job(inout b,"followDone");
+  aa_final(inout r,inout b);
+}
+
+fn aa_advance(inout book: AaBook, inout r: AaRun, inout b: AaBatch, e: AaEvent) -> () ! alloc {
+  if r.stage == "memory" || r.stage == "create" {
+    if e.invalid { aa_end(inout r,inout b,"invalidAdmission"); return; }
+    if r.stage == "create" && len(e.uses) > 0 {
+      b.index = aj_account(e.uses,e.login);
+      if b.index >= 0 { aa_job(inout b,"account"); }
+    }
+    if r.busy { aa_end(inout r,inout b,"busy"); return; }
+    if r.stage == "create" {
+      if r.creation == "lookup" { aa_wait(inout r,inout b,"tags"); return; }
+      if r.creation != "ready" && len(r.creation) > 0 { aa_end(inout r,inout b,"badCreate"); return; }
+      aa_job(inout b,"shape");
+      aa_job(inout b,"guard");
+      aa_prepare(inout book,inout r,inout b,e.now); return;
+    }
+    if e.closed { aa_end(inout r,inout b,"ended"); return; }
+    aa_job(inout b,"guard");
+    aa_prepare(inout book,inout r,inout b,e.now);
+  } else if r.stage == "tags" {
+    if e.answer != "ok" { aa_end(inout r,inout b,"tagUnreadable"); return; }
+    let index: i64 = aj_tag(e.tag,e.folded,e.tags);
+    if index == -2 { aa_end(inout r,inout b,"tagAmbiguous"); return; }
+    if index < 0 { aa_end(inout r,inout b,"tagMissing"); return; }
+    b.index = index;
+    aa_job(inout b,"rememberTag");
+    aa_job(inout b,"shape");
+    aa_job(inout b,"guard");
+    aa_prepare(inout book,inout r,inout b,e.now);
+  } else if r.name == "request.create-session" && e.answer == "shape" {
+    if e.invalid { aa_end(inout r,inout b,"badShape"); return; }
+    aa_end(inout r,inout b,"ended");
+  } else if r.stage == "extend" {
+    if e.answer != "accepted" || e.closed {
+      b.bound = r.bound;
+      aa_end(inout r,inout b,"chain-limit"); return;
+    }
+    r.origin.here = string_from(e.here);
+    aa_claim_run(inout book,inout r,inout b,e.now,false,true);
+  } else if r.stage == "screen" {
+    if e.answer == "aborted" { aa_stop(inout book,inout r,inout b,"ended",true); return; }
+    if e.answer == "timeout" { aa_stop(inout book,inout r,inout b,"previewTimeout",true); return; }
+    if e.answer != "ok" {
+      b.outcome = if e.answer == "unconfirmed" { string_from("unknown") } else { string_from("failed") };
+      aa_stop(inout book,inout r,inout b,"previewError",true); return;
+    }
+    aa_job(inout b,"summary");
+    aa_open(inout r,inout b);
+  } else if r.stage == "schedule-list" || r.stage == "schedule-precheck-get" {
+    if e.closed { aa_stop(inout book,inout r,inout b,"ended",false); return; }
+    if e.answer == "missing" { aa_stop(inout book,inout r,inout b,"scheduleMissing",true); return; }
+    if r.stage == "schedule-list" && e.detail { aa_wait(inout r,inout b,"schedule-precheck-get"); return; }
+    if e.answer == "ok" { aa_job(inout b,"validateSchedule"); }
+    aa_open(inout r,inout b);
+  } else if e.answer == "change" && (r.stage == "open" || r.stage == "revoke" || r.stage == "memoryPin") {
+    if e.invalid { aa_stop(inout book,inout r,inout b,"scheduleInvalid",true); return; }
+    if e.denied { aa_stop(inout book,inout r,inout b,"consent",true); return; }
+  } else if r.stage == "memoryPin" {
+    if e.empty { aa_stop(inout book,inout r,inout b,"noMemory",true); return; }
+    aa_wait(inout r,inout b,"open");
+  } else if r.stage == "revoke" || r.stage == "recount" {
+    aa_revoke(inout book,inout r,inout b,e);
+  } else if r.stage == "open" {
+    if e.answer == "declined" { aa_stop(inout book,inout r,inout b,"declined",false); return; }
+    if e.answer != "accepted" || e.closed { aa_stop(inout book,inout r,inout b,"ended",false); return; }
+    if !e.enabled { aa_stop(inout book,inout r,inout b,"off",false); return; }
+    if len(e.shown) > 0 && !string_eq(e.shown,e.current) { aa_stop(inout book,inout r,inout b,"changed",false); return; }
+    if r.revoke { aa_wait(inout r,inout b,"recount"); return; }
+    aa_dispatch(inout book,inout r,inout b,e.now);
+  } else if r.stage == "release" {
+    b.code = string_from(e.answer);
+    b.outcome = string_from("failed");
+    if r.child { aa_stop(inout book,inout r,inout b,"childError",true); }
+    else { aa_stop(inout book,inout r,inout b,"failure",true); }
+  } else if (r.stage == "send" || r.stage == "sendRead") && e.answer == "budget" {
+    aa_stop(inout book,inout r,inout b,"budget",true);
+  } else if r.stage == "follow" {
+    if e.answer == "ok" && r.at >= 0 && r.at < len(r.follow) {
+      r.at = r.at+1;
+      aa_follow_next(inout r,inout b);
+    } else {
+      b.index = r.at;
+      r.outcome = if e.answer == "unknown" { string_from("unknown") } else { string_from("partial") };
+      r.success = false;
+      aa_job(inout b,"followFailed");
+      aa_job(inout b,"placement");
+      aa_final(inout r,inout b);
+    }
+  }
+}
+
+pub fn aa_next(inout s: AaState, run: i64, e: AaEvent) -> AaBatch ! alloc {
+  let mut b: AaBatch = aa_batch();
+  let mut runs: Vec<AaSlot> = replace(inout s.runs,vec_new::<AaSlot>());
+  let at: i64 = aa_slot(runs,run);
+  if let Some(slot) = vec_at_mut::<AaSlot>(inout runs,at) {
+    aa_advance(inout s.book,inout slot.run,inout b,e);
+  }
+  s.runs = move runs;
+  return move b;
+}
+
+// Exceptions from a host adapter propagate to its caller. Release only the
+// continuation slot, never infer non-execution from an exception.
+pub fn aa_abandon(inout s: AaState, run: i64) -> bool ! alloc {
+  let at: i64 = aa_slot(s.runs,run);
+  if let Some(slot) = vec_at_mut::<AaSlot>(inout s.runs,at) { slot.run.stage = string_new(); }
+  return true;
+}
+
+pub struct AaReply { answer: String, sent: bool, created: bool, delegation_gone: bool, masked: String }
+
+// Use JSON.stringify's escaped spelling verbatim, including lone surrogates.
+// Pages and translated queue results require the driver's masking callbacks.
+fn aa_plain(b: AaBatch, text: str, limit: i64) -> String ! alloc {
+  if len(text) == 0 { return string_new(); }
+  let mut out: [u8] = mi_bytes("{\"ok\":true,\"outcome\":");
+  mi_quote(inout out,b.outcome);
+  mi_put(inout out,",\"result\":");
+  mi_put(inout out,text);
+  mi_byte(inout out,125);
+  let full: String = lossy(out);
+  if len(full) <= limit { return move full; }
+  let mut base: [u8] = mi_bytes("{\"ok\":true,\"outcome\":");
+  mi_quote(inout base,b.outcome);
+  if len(b.hint) > 0 { mi_put(inout base,",\"hint\":"); mi_quote(inout base,b.hint); }
+  mi_put(inout base,",\"truncated\":true}");
+  let extra: String = lossy(base);
+  return aj_limit(full,extra,limit);
+}
+
+fn aa_answer(t: AjTables, inout r: AaRun, inout b: AaBatch, reply: AaReply, result: AjResult, page: AjPage) -> () ! alloc {
+  if r.stage != "send" && r.stage != "sendRead" { return; }
+  let verdict: AjVerdict = aj_decide(t,r.name,result,aj_list(page));
+  let mut code: String = string_from(reply.answer);
+  if code == "unconfirmed" && r.read && !r.screen { code = string_from("failed"); }
+  if r.record && reply.sent {
+    if code == "timeout" || code == "aborted" || code == "unconfirmed" { b.recorded = string_from("unknown"); }
+    else if code == "ok" { b.recorded = string_from(verdict.recorded); }
+    else { b.recorded = string_from("failed"); }
+    aa_job(inout b,"effect");
+  }
+  if r.record { aa_job(inout b,"settle"); }
+  if code == "timeout" || code == "aborted" {
+    b.outcome = string_from("unknown");
+    if r.child { aa_end(inout r,inout b,"childUnknown"); }
+    else if code == "timeout" {
+      if r.screen && !r.read { aa_job(inout b,"callId"); }
+      aa_end(inout r,inout b,"timeout");
+    } else { aa_end(inout r,inout b,"ended"); }
+    return;
+  }
+  if code != "ok" {
+    if code == "unconfirmed" {
+      b.outcome = string_from("unknown");
+      if r.screen || r.remote {
+        b.hint = if r.ko { string_from("다시 보내지 마세요. data.callId 가 있으면 screen.call-result 로 확인하세요.") }
+          else { string_from("Do not send again. If data.callId is present, check with screen.call-result.") };
+      } else {
+        b.hint = if r.ko { string_from("이미 끝났을 수 있습니다. 다시 부르지 말고 먼저 상태를 확인하세요.") }
+          else { string_from("It may already have finished. Do not call it again; check the state first.") };
+      }
+    } else {
+      // The effect observer sees the mark until executeAction would have
+      // resolved. A confirmed rejection can then release it for retries.
+      if r.reserved {
+        b.code = string_from(code);
+        aa_wait(inout r,inout b,"release");
+        return;
+      }
+      b.outcome = string_from("failed");
+    }
+    if r.name == "request.stop-delegation" && reply.delegation_gone { aa_job(inout b,"explain"); }
+    b.code = move code;
+    if r.child { aa_end(inout r,inout b,"childError"); }
+    else { aa_end(inout r,inout b,"failure"); }
+    return;
+  }
+  if r.screen && verdict.oversized { aa_end(inout r,inout b,"oversized"); return; }
+  r.outcome = string_from(verdict.outcome);
+  r.success = verdict.success;
+  r.list = string_from(verdict.list);
+  if !r.remote && (r.name == "request.send" || r.name == "request.stop") {
+    // Read the live queue only after recordEffect. The summary is an ok
+    // snapshot, so use that verdict if a target was found.
+    aa_wait(inout r,inout b,"queue");
+    return;
+  }
+  if r.child {
+    b.outcome = string_from(r.outcome);
+    b.success = r.success;
+    aa_end(inout r,inout b,"childResult"); return;
+  }
+  if reply.created && r.success && len(r.follow) > 0 {
+    aa_follow_next(inout r,inout b); return;
+  }
+  aa_final(inout r,inout b);
+  if len(reply.masked) > 0 {
+    let text: String = aa_plain(b,reply.masked,r.limit);
+    b.text = move text;
+  }
+}
+
+pub fn aa_reply(inout s: AaState, run: i64, reply: AaReply, result: AjResult, page: AjPage) -> AaBatch ! alloc {
+  let mut b: AaBatch = aa_batch();
+  let mut runs: Vec<AaSlot> = replace(inout s.runs,vec_new::<AaSlot>());
+  let at: i64 = aa_slot(runs,run);
+  if let Some(slot) = vec_at_mut::<AaSlot>(inout runs,at) {
+    aa_answer(s.rules.tables,inout slot.run,inout b,reply,result,page);
+  }
+  s.runs = move runs;
+  return move b;
+}
+
+// IDs are returned as indices so no UI or queue strings are rewritten.
+pub fn aa_queue(inout s: AaState, run: i64, found: bool, previous: Vec<String>, request: str, queue: Vec<McpPair>, turns: Vec<AjTurn>) -> AaBatch ! alloc {
+  let mut b: AaBatch = aa_batch();
+  let mut runs: Vec<AaSlot> = replace(inout s.runs,vec_new::<AaSlot>());
+  let at: i64 = aa_slot(runs,run);
+  if let Some(slot) = vec_at_mut::<AaSlot>(inout runs,at) {
+    if slot.run.stage == "queue" {
+      if found {
+        let q: AjSummary = aj_summary(slot.run.name == "request.stop",previous,request,queue,turns);
+        b.key = string_from(q.key);
+        b.pending = q.pending;
+        b.held = q.held;
+        b.waiting = q.waiting;
+        b.count = q.count;
+        b.place = q.place;
+        b.queued = q.queued;
+        b.turn = q.turn;
+        b.steer = q.steer;
+        b.wrap = q.wrap;
+        b.queue_held = q.queue_held;
+        b.stopped = q.stopped;
+        let lean: AjVerdict = aj_decide(s.rules.tables,slot.run.name,s.rules.tables.lean,string_new());
+        slot.run.outcome = string_from(lean.outcome);
+        slot.run.success = lean.success;
+        slot.run.list = string_new();
+      }
+      if slot.run.child {
+        b.outcome = string_from(slot.run.outcome);
+        b.success = slot.run.success;
+        aa_end(inout slot.run,inout b,"childResult");
+      } else { aa_final(inout slot.run,inout b); }
+    }
+  }
+  s.runs = move runs;
+  return move b;
+}

@@ -72,13 +72,27 @@ export function fillCreateEngine(name: string, args: Record<string, unknown>, la
   newChatEngine: () => EngineId | undefined;
 }): { message: string; i18n: WireText } | undefined {
   if (name !== CREATE_SESSION) return undefined;
+  const facts = createEngineFacts(args, deps);
+  const choice = createNative().ajEngine(facts.explicit, facts.engine, facts.hasModel, facts.parent ?? '', facts.parent !== undefined,
+    facts.fallback ?? '', facts.owners);
+  return applyCreateEngine(args, language, facts, choice);
+}
+
+export function createEngineFacts(args: Record<string, unknown>, deps: {
+  parent: (id: string) => { engine?: string } | undefined;
+  enginesWithModel: (model: string) => EngineId[];
+  newChatEngine: () => EngineId | undefined;
+}) {
   const model = typeof args.model === 'string' && args.model !== '' ? args.model : undefined;
   const explicit = args.engine !== undefined;
   const parent = !explicit && typeof args.parentSessionId === 'string' ? deps.parent(args.parentSessionId)?.engine : undefined;
   const fallback = explicit ? undefined : deps.newChatEngine();
   const owners = model === undefined || (explicit && typeof args.engine !== 'string') ? [] : deps.enginesWithModel(model);
-  const choice = createNative().ajEngine(explicit, typeof args.engine === 'string' ? args.engine : '', model !== undefined,
-    parent ?? '', parent !== undefined, fallback ?? '', owners);
+  return { model, explicit, engine: typeof args.engine === 'string' ? args.engine : '', hasModel: model !== undefined, parent, fallback, owners };
+}
+
+export function applyCreateEngine(args: Record<string, unknown>, language: EngineLanguage, facts: ReturnType<typeof createEngineFacts>, choice: number) {
+  const { model, parent, fallback, owners } = facts;
   if (choice === -4) {
     return { message: tx(language, /* i18n-keep: App action result for the model only. */ `모델 ${model} 은 ${owners.join(', ')} 엔진의 모델이라 engine ${String(args.engine)} 와 맞지 않습니다. 대화를 만들지 않았습니다. engine 을 맞추거나 ai_targets 목록에서 그 엔진의 모델 id 를 고르세요.`,
       `Model ${model} belongs to the ${owners.join(', ')} engine, not engine ${String(args.engine)}. No conversation was created. Match engine to the model or pick that engine's model id from ai_targets.`),
@@ -107,21 +121,33 @@ export function fillCreateAccount(name: string, args: Record<string, unknown>, d
   use: (engine: EngineId, account: string | undefined) => AccountUse;
 }): void {
   if (name !== CREATE_SESSION) return;
+  const facts = createAccountFacts(args, deps);
+  if (facts.uses.length) {
+    const choice = createNative().ajAccount(facts.uses, facts.loginUse);
+    if (choice >= 0) args.account = facts.candidates[choice];
+  }
+}
+
+export function createAccountFacts(args: Record<string, unknown>, deps: {
+  parent: (id: string) => { engine?: string; account?: string } | undefined;
+  newChatAccount: (engine: EngineId) => string | null | undefined;
+  use: (engine: EngineId, account: string | undefined) => AccountUse;
+}): {
+  candidates: string[]; uses: AccountUse[]; loginUse: AccountUse;
+} {
+  const none = { candidates: [], uses: [], loginUse: 'unusable' as const };
   delete args.accountAuto;
-  if (args.account !== undefined) return;
+  if (args.account !== undefined) return none;
   args.accountAuto = true;
   const engine = (typeof args.engine === 'string' ? args.engine : 'codex') as EngineId;
   const parent = typeof args.parentSessionId === 'string' ? deps.parent(args.parentSessionId) : undefined;
   const parentSame = parent && parent.engine === engine;
-  if (parentSame && !parent.account) return;
+  if (parentSame && !parent.account) return none;
   const fallback = deps.newChatAccount(engine);
   const candidates = [parentSame ? parent.account : undefined, fallback].filter((id): id is string => typeof id === 'string' && id !== '');
   const uses = candidates.map(id => deps.use(engine, id));
   const loginUse = deps.use(engine, undefined);
-  if (uses.length) {
-    const choice = createNative().ajAccount(uses, loginUse);
-    if (choice >= 0) args.account = candidates[choice];
-  }
+  return { candidates, uses, loginUse };
 }
 
 /**
@@ -187,8 +213,25 @@ export type CreatePrecheck = { ok: true; tagId?: string } | { ok: false; message
  * Reject invalid input to avoid partial creation. Call the supplied readTags function only for a supplied tag.
  */
 export async function createSessionPrecheck(args: Record<string, unknown>, language: EngineLanguage, readTags: () => Promise<readonly CreateTagRow[] | undefined>, check: CreateCheck = createNative().ajCreateCheck(createInput(args))): Promise<CreatePrecheck> {
+  if (check === 'lookup') {
+    const tags = await readTags();
+    if (!tags) return createProblem('tagUnreadable', language);
+    const facts = tagFacts(args.tag as string, tags);
+    const found = createNative().ajTag(facts.tag, facts.folded, facts.tags);
+    return found >= 0 ? { ok: true, tagId: tags[found].id } : createProblem(found === -2 ? 'tagAmbiguous' : 'tagMissing', language);
+  }
+  return !check || check === 'ready' ? { ok: true } : createProblem(check, language);
+}
+
+export function tagFacts(tag: string, rows: readonly CreateTagRow[]) {
+  return { tag: JSON.stringify(tag), folded: foldedTag(tag), tags: rows.map(item => ({
+    id: JSON.stringify(item.id), name: foldedTag(item.name), display: foldedTag(item.displayName),
+  })) };
+}
+
+export function createProblem(check: CreateCheck | 'tagUnreadable' | 'tagMissing' | 'tagAmbiguous', language: EngineLanguage): Extract<CreatePrecheck, { ok: false }> {
   // message goes to the model. i18n is the wire key for the localized activity row.
-  const bad = (ko: string, en: string, i18n: WireText): CreatePrecheck => ({ ok: false, message: tx(language, ko, en), i18n });
+  const bad = (ko: string, en: string, i18n: WireText): Extract<CreatePrecheck, { ok: false }> => ({ ok: false, message: tx(language, ko, en), i18n });
   if (check === 'title') {
     return bad(/* i18n-keep: App action result for the model only. */ `title 은 앞뒤 공백을 뺀 1~${SESSION_TITLE_MAX}자 글이어야 하고 줄바꿈·제어 문자는 쓸 수 없습니다. 대화를 만들지 않았습니다.`,
       `title must be 1 to ${SESSION_TITLE_MAX} characters after trimming, with no line breaks or control characters. No conversation was created.`, wire('wireWork.appAction.createTitleInvalid', { max: SESSION_TITLE_MAX }));
@@ -200,17 +243,10 @@ export async function createSessionPrecheck(args: Record<string, unknown>, langu
   if (check === 'tag') {
     return bad(/* i18n-keep: App action result for the model only. */ 'tag 는 이미 있는 태그의 번호나 이름(글)이어야 합니다(history.list-tags). 대화를 만들지 않았습니다.', 'tag must be the id or name of an existing tag (a string; see history.list-tags). No conversation was created.', wire('wireWork.appAction.createTagInvalid'));
   }
-  if (check !== 'lookup') return { ok: true };
-  const tag = args.tag as string;
-  const tags = await readTags();
-  if (!tags) {
+  if (check === 'tagUnreadable') {
     return bad(/* i18n-keep: App action result for the model only. */ '태그 목록을 읽지 못해 대화를 만들지 않았습니다. 다시 부르세요.', 'Could not read the tag list, so no conversation was created. Call again.', wire('wireWork.appAction.createTagUnreadable'));
   }
-  const found = createNative().ajTag(JSON.stringify(tag), foldedTag(tag), tags.map(item => ({
-    id: JSON.stringify(item.id), name: foldedTag(item.name), display: foldedTag(item.displayName),
-  })));
-  if (found >= 0) return { ok: true, tagId: tags[found].id };
-  if (found === -2) {
+  if (check === 'tagAmbiguous') {
     return bad(/* i18n-keep: App action result for the model only. */ `이름이 같은 태그가 여러 개라 번호로 줘야 합니다(history.list-tags). 대화를 만들지 않았습니다.`,
       'Several tags share that name; pass the tag id instead (history.list-tags). No conversation was created.', wire('wireWork.appAction.createTagAmbiguous'));
   }
@@ -293,31 +329,40 @@ export interface CreateFollowFailure { unknown: boolean; i18n: WireText }
  */
 export async function createSessionFollow(sessionId: string, args: Record<string, unknown>, tagId: string | undefined, language: EngineLanguage, run: CreateStepRunner,
   plan: readonly ExtraKey[] = createNative().ajFollow(createInput({ ...args, tag: tagId }))): Promise<{ result: Record<string, unknown>; failure?: CreateFollowFailure }> {
+  const did: ExtraKey[] = [];
+  const extra: Record<string, unknown> = {};
+  for (const [index, step] of plan.entries()) {
+    const [name, stepArgs] = createFollowCall(sessionId, args, tagId, step);
+    const done = await run(name, stepArgs);
+    if (!done.ok) return createFollowError(sessionId, language, plan, index, name, done);
+    did.push(step);
+    if (step === 'text' && typeof (done.result as { status?: unknown } | null)?.status === 'string') extra.sent = (done.result as { status: string }).status;
+  }
+  return { result: { did, ...extra } };
+}
+
+export function createFollowCall(sessionId: string, args: Record<string, unknown>, tagId: string | undefined, step: ExtraKey) {
   const calls: Record<ExtraKey, [string, Record<string, unknown>]> = {
     title: ['request.rename-session', { sessionId, title: args.title }],
     tag: ['request.set-session-tag', { sessionId, tagId }],
     text: ['request.send', { sessionId, text: args.text, requestTitle: args.requestTitle ?? '' }],
   };
-  const did: ExtraKey[] = [];
-  const extra: Record<string, unknown> = {};
-  for (const [index, step] of plan.entries()) {
-    const [name, stepArgs] = calls[step];
-    const done = await run(name, stepArgs);
-    if (!done.ok) {
-      const notRun = plan.slice(index + 1);
-      const unknown = done.unknown === true;
-      const message = unknown
-        ? tx(language, /* i18n-keep: App action result for the model only. */ `대화(${sessionId})는 만들어졌습니다. ${step} 단계가 실행됐는지 알 수 없습니다. 상태(history.session-state)를 확인한 뒤 필요할 때만 ${name} 로 하세요. 그 뒤 단계는 실행하지 않았습니다.`,
-          `The conversation (${sessionId}) was created. It is unknown whether the ${step} step ran. Check the state (history.session-state) and only then, if needed, use ${name}. Later steps were not run.`)
-        : tx(language, /* i18n-keep: App action result for the model only. */ `대화(${sessionId})는 만들어졌습니다. ${step} 단계만 ${name} 로 다시 하세요. 앞 단계는 이미 끝났고 뒤 단계는 실행하지 않았습니다.`,
-          `The conversation (${sessionId}) was created. Redo only the ${step} step with ${name}; earlier steps are done and later steps were not run.`);
-      return {
-        result: { did, step, stepError: done.message, ...(unknown ? { unknown: true } : {}), notRun, message },
-        failure: { unknown, i18n: done.i18n ?? wire(unknown ? 'wireWork.appAction.createFollowUnknown' : 'wireWork.appAction.createFollowFailed') },
-      };
-    }
-    did.push(step);
-    if (step === 'text' && typeof (done.result as { status?: unknown } | null)?.status === 'string') extra.sent = (done.result as { status: string }).status;
-  }
-  return { result: { did, ...extra } };
+  return calls[step];
+}
+
+export function createFollowError(sessionId: string, language: EngineLanguage, plan: readonly ExtraKey[], index: number, name: string,
+  done: Extract<Awaited<ReturnType<CreateStepRunner>>, { ok: false }>) {
+  const step = plan[index];
+  const did = plan.slice(0, index);
+  const notRun = plan.slice(index + 1);
+  const unknown = done.unknown === true;
+  const message = unknown
+    ? tx(language, /* i18n-keep: App action result for the model only. */ `대화(${sessionId})는 만들어졌습니다. ${step} 단계가 실행됐는지 알 수 없습니다. 상태(history.session-state)를 확인한 뒤 필요할 때만 ${name} 로 하세요. 그 뒤 단계는 실행하지 않았습니다.`,
+      `The conversation (${sessionId}) was created. It is unknown whether the ${step} step ran. Check the state (history.session-state) and only then, if needed, use ${name}. Later steps were not run.`)
+    : tx(language, /* i18n-keep: App action result for the model only. */ `대화(${sessionId})는 만들어졌습니다. ${step} 단계만 ${name} 로 다시 하세요. 앞 단계는 이미 끝났고 뒤 단계는 실행하지 않았습니다.`,
+      `The conversation (${sessionId}) was created. Redo only the ${step} step with ${name}; earlier steps are done and later steps were not run.`);
+  return {
+    result: { did, step, stepError: done.message, ...(unknown ? { unknown: true } : {}), notRun, message },
+    failure: { unknown, i18n: done.i18n ?? wire(unknown ? 'wireWork.appAction.createFollowUnknown' : 'wireWork.appAction.createFollowFailed') },
+  };
 }

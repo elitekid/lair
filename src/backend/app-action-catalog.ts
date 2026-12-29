@@ -256,9 +256,9 @@ const emptySchema = actionSchema();
 const slots = new WeakMap<AppActionEntry, number>();
 let nextSlot = 0;
 
-function checkInput(entry: AppActionEntry | undefined, args: Record<string, unknown>, generated: ReadonlySet<string>) {
-  const slot = entry ? slots.get(entry) ?? nextSlot : -1;
-  const schema = slot === nextSlot ? actionSchema(entry, generated) : emptySchema;
+function checkInput(entry: AppActionEntry | undefined, args: Record<string, unknown>, generated: ReadonlySet<string>, standalone = false) {
+  const slot = entry ? standalone ? -2 : slots.get(entry) ?? nextSlot : -1;
+  const schema = slot === -2 || slot === nextSlot ? actionSchema(entry, generated) : emptySchema;
   const values = entry ? Object.entries(args).flatMap(([name, value]) => value === undefined ? [] : [{
     name, tag: entry.channel === 'screen' ? typeof value : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value,
     raw: scalar(value), units: stringValue(value).length, integer: Number.isInteger(value), finite: typeof value !== 'number' || Number.isFinite(value),
@@ -281,6 +281,7 @@ const INSTRUCTIONS = new Map<string, [string, string[]]>([
   ['request.queue-send', ['id', ['itemId']]], ['request.queue-resume', ['resume', []]],
   ['request.branch-create', ['branch', ['atTurnId', 'input.text', 'input.send.text', 'input.send.extra']]],
 ]);
+export const instructionAction = (name: string) => INSTRUCTIONS.has(name);
 const actionTitles = new WeakMap<AppActionEntry, { titleKo: string; titleEn: string }>();
 
 function admissionFacts(entry: AppActionEntry, args: Record<string, unknown>, base: AppActionEffect, slot: number,
@@ -343,22 +344,85 @@ export interface CardInput {
   approval: string;
 }
 
+// The state is local to one AppActionRunner. The global rule cache below is
+// used by catalog and plan callers only.
+export interface ActionState { readonly __run: unique symbol }
+export interface ActionOrigin {
+  chain: string; prefix: string; inherited: number; parent: string; here: string; there: string;
+  missing: boolean; temporary: boolean; own: boolean;
+}
+interface RunStart {
+  state: ActionState;
+  origin: ActionOrigin;
+  input: { explicit: boolean; engine: string; hasModel: boolean; parent: string; hasParent: boolean; fallback: string; owners: string[];
+    now: number; closed: boolean; busy: boolean; child: boolean; edit: boolean; hasId: boolean; ko: boolean; foreignOwner: boolean; missingSession: boolean };
+  access: { mode: string; automatic: boolean; consent: boolean; elevated: boolean; question: string; actions: string[];
+    proposals: { id: string; before: string; after: string }[]; picked: string[] };
+}
+export interface ActionEvent {
+  uses: string[]; login: string;
+  answer: string; closed: boolean; enabled: boolean; now: number; here: string;
+  shown: string; current: string; empty: boolean; denied: boolean; invalid: boolean; detail: boolean;
+  devices: string; door: string; unavailable: boolean; tag: string; folded: string; tags: { id: string; name: string; display: string }[];
+}
+export interface ActionJobs {
+  jobs: string[]; count: number; bound: number; trail: string[];
+  index?: number; step?: ExtraKey; code?: string; outcome?: AppActionOutcome; success?: boolean;
+  recorded?: ResultDecision['recorded']; list?: ResultDecision['list']; text?: string; hint?: string; guide?: boolean;
+}
+type NativeAdmission = Omit<ActionDecision, 'roles' | 'targets'> & {
+  roles: string[]; targets: number[]; engineChoice: number; run: number; jobs: string[]; count: number; bound: number; trail: string[];
+};
+export interface QueueDecision {
+  key: string; pending: number; held: number; waiting: number; count: number; place: number;
+  queued: number; turn: number; steer: number; wrap: boolean; queueHeld: boolean; stopped: boolean;
+}
+interface QueuePair { name: string; value: string }
+interface RunApi {
+  aaQueue(state: ActionState, run: number, found: boolean, previous: string[], request: string, queue: QueuePair[], turns: { id: string; steers: QueuePair[] }[]): ActionJobs & QueueDecision;
+  aaNew(tables: ReturnType<typeof judgeTables>, initial: number, extend: number, window: number): ActionState;
+  aaStart(state: ActionState, input: RunStart['input'], origin: ActionOrigin, access: RunStart['access'],
+    ask: ReturnType<typeof admissionFacts>, flags: ReturnType<typeof actionFlags>, create: ReturnType<typeof createInput>,
+    cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): NativeAdmission;
+  aaResume(state: ActionState, run: number, access: RunStart['access'], closed: boolean, now: number): ActionJobs;
+  aaNext(state: ActionState, run: number, event: ActionEvent): ActionJobs;
+  aaReply(state: ActionState, run: number, reply: { answer: string; sent: boolean; created: boolean; delegationGone: boolean; masked: string },
+    result: ReturnType<typeof resultFacts>, page: ReturnType<typeof pageFacts>): ActionJobs;
+  aaAbandon(state: ActionState, run: number): boolean;
+  aaExtend(state: ActionState, chain: string, shown: number, accepted: boolean, closed: boolean): boolean;
+  aaLimit(state: ActionState, chain: string): number;
+  aaCount(state: ActionState, chain: string, inherited: number): number;
+  aaDuplicate(state: ActionState, key: string, now: number, mark: boolean): boolean;
+  aaRelease(state: ActionState, chain: string, forget: string): boolean;
+  aaClaim(state: ActionState, origin: ActionOrigin, key: string, remote: boolean, automatic: boolean, now: number, resumed: boolean, prior: number):
+    { issue: string; count: number; bound: number; trail: string[] };
+}
+export const runApi = () => agentTools() as unknown as RunApi;
+export const newActionState = (initial: number, extend: number, window: number) => runApi().aaNew(judgeTables(), initial, extend, window);
+
+export function actionReply(state: ActionState, run: number, name: string, result: unknown, screen: boolean, reply: Parameters<RunApi['aaReply']>[2]) {
+  const data = objectValue(result);
+  return runApi().aaReply(state, run, reply, resultFacts(name, data, screen), pageFacts(data));
+}
+
 export function judgeAdmission(entry: AppActionEntry, args: Record<string, unknown>, self: string, origin: boolean,
-  remote: boolean, plan: boolean, generated: ReadonlySet<string>, create: ReturnType<typeof createInput>, cards: CardInput) {
+  remote: boolean, plan: boolean, generated: ReadonlySet<string>, create: ReturnType<typeof createInput>, cards: CardInput, single?: RunStart) {
   const policy = actionPolicy(entry.name, defaultAppActionBase(entry));
   const validate = entry.channel === 'screen' || plan ? entry : undefined;
-  const input = checkInput(validate, args, generated);
+  const input = checkInput(validate, args, generated, !!single);
   const ids = [args.sessionId, ...(Array.isArray(args.sessionIds) ? args.sessionIds : [])];
   const facts = admissionFacts(entry, args, policy.effect, input.slot, self, origin, remote, ids);
   const keys = argumentKeys(args);
-  const raw = checked(validate, input, judgeApi().ajAdmit(rules(), facts, actionFlags(args), create, cards, keys, input.schema, input.values));
+  const raw = checked(single ? undefined : validate, input, single
+    ? runApi().aaStart(single.state, single.input, single.origin, single.access, facts, actionFlags(args), create, cards, keys, input.schema, input.values)
+    : judgeApi().ajAdmit(rules(), facts, actionFlags(args), create, cards, keys, input.schema, input.values));
   const titles = actionTitles.get(entry) ?? { titleKo: raw.titleKo, titleEn: raw.titleEn };
   actionTitles.set(entry, titles);
   if (!leanResults.has(entry.name)) leanResults.set(entry.name, {
     outcome: raw.leanOutcome, success: raw.leanSuccess, recorded: raw.leanRecorded, list: '', oversized: false,
   });
   const decision: ActionDecision = { ...raw, ...titles, targets: raw.targets.map(index => ids[index] as string), roles: new Map(keys.map((key, index) => [key, raw.roles[index]])) };
-  return { decision, closed: policy.closed };
+  return { decision, closed: policy.closed, engineChoice: raw.engineChoice, run: raw.run, first: { jobs: raw.jobs, count: raw.count, bound: raw.bound, trail: raw.trail } };
 }
 
 export function judgeFilledParams(entry: AppActionEntry, args: Record<string, unknown>, generated: ReadonlySet<string>): CheckIssue {
@@ -375,13 +439,14 @@ export function judgeRaise(probe: string, actions: string[], items: { id: string
 interface JudgeState { readonly __judge: unique symbol }
 interface JudgeApi {
   ajAdmit(state: JudgeState, ask: ReturnType<typeof admissionFacts>, flags: ReturnType<typeof actionFlags>, create: ReturnType<typeof createInput>,
-    cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): Omit<ActionDecision, 'roles' | 'targets'> & { roles: string[]; targets: number[] };
+    cards: CardInput, keys: string[], schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): NativeAdmission;
   ajCard(name: string, cards: CardInput, create: ReturnType<typeof createInput>, keys: string[]): NativeCard;
   ajParams(state: JudgeState, slot: number, schema: ReturnType<typeof actionSchema>, args: ReturnType<typeof checkInput>['values']): CheckIssue;
   ajRaise(state: JudgeState, probe: string, actions: string[], items: { id: string; before: string; after: string }[], picked: string[]): boolean;
   ajRulesNew(tables: ReturnType<typeof judgeTables>): JudgeState;
   ajOutcome(state: JudgeState, name: string, result: ReturnType<typeof resultFacts>, page: ReturnType<typeof pageFacts>): ResultDecision;
-  ajNear(state: JudgeState, raw: string, lower: string, names: { name: string; value: string }[], max: number): string[];
+  aaInvalid(state: JudgeState, multiple: boolean, known: boolean, shell: boolean, raw: string, lower: string, names: { name: string; value: string }[], max: number):
+    { issue: 'usePlan' | 'shellAction' | 'argsObjectSingle' | 'unknown'; near: string[] };
 }
 const judgeApi = () => agentTools() as unknown as JudgeApi;
 let judgeState: JudgeState | undefined;
@@ -439,10 +504,13 @@ export function judgeResult(name: string, result: unknown, screen = false): Resu
 
 let candidates: readonly AppActionEntry[] | undefined;
 export function nearActionNames(catalog: readonly AppActionEntry[], raw: string, max = 3): string[] {
-  if (!catalog.length) return [];
+  return invalidAction(catalog, raw, false, false, false, max).near;
+}
+
+export function invalidAction(catalog: readonly AppActionEntry[], raw: string, multiple: boolean, known: boolean, shell: boolean, max = 3) {
   const names = candidates === catalog ? [] : catalog.map(({ name }) => ({ name, value: name.toLowerCase() }));
-  const result = judgeApi().ajNear(rules(), raw, raw.toLowerCase(), names, max);
-  candidates = catalog;
+  const result = judgeApi().aaInvalid(rules(), multiple, known, shell, raw, raw.toLowerCase(), names, catalog.length ? max : 0);
+  if (catalog.length) candidates = catalog;
   return result;
 }
 

@@ -101,6 +101,8 @@ fn aj_validate(t: AjTables, schema: AjSchema, args: Vec<AjArg>, screen: bool, by
 
 // slot -1 means no validation. Append on the first call and use the assigned slot thereafter.
 fn aj_check(inout s: AjRules, slot: i64, take schema: AjSchema, args: Vec<AjArg>, screen: bool, bytes: i64) -> AjIssue ! alloc {
+  // Standalone runners have their own lifetime, independent of plan schema slots.
+  if slot == -2 { return aj_validate(s.tables,schema,args,screen,bytes); }
   if slot < 0 { return aj_issue("","",-1); }
   if slot == len(s.schemas) && len(s.schemas) < MAX_LEN {
     s.schemas = vec_push::<AjSchema>(move s.schemas,move schema);
@@ -124,6 +126,7 @@ pub struct AjAsk {
 }
 
 pub struct AjDecision {
+  run: i64, jobs: Vec<String>, count: i64, bound: i64, trail: Vec<String>, engine_choice: i64,
   lean_outcome: String, lean_success: bool, lean_recorded: String,
   title_ko: String, title_en: String, instruct: bool, digest: String, targets: Vec<i64>,
   page: String, retry: bool, guide: bool, remote: bool, limit: i64, display: String,
@@ -310,6 +313,7 @@ pub fn aj_admit(inout s: AjRules, a: AjAsk, flags: AjFlags, create: AjCreate, ca
   // prepared before dispatch even when recording must precede the live queue read.
   let lean: AjVerdict = aj_decide(s.tables,a.name,s.tables.lean,string_new());
   return AjDecision {
+    run: -1, jobs: vec_new::<String>(), count: 0, bound: 0, trail: vec_new::<String>(), engine_choice: -1,
     lean_outcome: string_from(lean.outcome), lean_success: lean.success, lean_recorded: string_from(lean.recorded),
     title_ko: af_clean(a.ko,80), title_en: af_clean(a.en,80), instruct: instruct, digest: move digest,
     targets: aj_targets(a), page: aj_page(a), retry: !a.offset && effect == "read", guide: a.name == "request.worktree-merge-view" && a.action == "merge",

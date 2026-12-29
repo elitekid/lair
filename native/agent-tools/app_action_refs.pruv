@@ -59,8 +59,7 @@ fn aj_compare(a: AjRank, b: AjRank) -> i64 {
 }
 
 // Long words already match on the first four characters. Preserve repeated words and catalog tie order.
-pub fn aj_near(inout s: AjRules, raw: str, lower: str, take names: Vec<McpPair>, limit: i64) -> Vec<String> ! alloc {
-  if len(names) > 0 { s.names = move names; }
+fn aj_near(s: AjRules, raw: str, lower: str, limit: i64) -> Vec<String> ! alloc {
   let mut out: Vec<String> = vec_new::<String>();
   let words: Vec<String> = aj_words(lower);
   if len(words) == 0 { return move out; }

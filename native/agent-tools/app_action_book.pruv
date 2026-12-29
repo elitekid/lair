@@ -1,0 +1,195 @@
+// One book per AppActionRunner, shared by plans, single calls and creation follow-ups.
+// Keys and path components are JSON spellings. No JS identifier or title has to
+// round-trip through a UTF-8 conversion as an unescaped string.
+pub struct AaRow { key: String, value: i64, order: i64, path: Vec<String> }
+pub struct AaBook {
+  chains: Vec<AaRow>, limits: Vec<AaRow>, recent: Vec<AaRow>, serial: i64,
+  initial: i64, extend: i64, window: i64
+}
+pub struct AaOrigin {
+  chain: String, prefix: String, inherited: i64, parent: String, here: String, there: String,
+  missing: bool, temporary: bool, own: bool
+}
+pub struct AaReservation { issue: String, count: i64, bound: i64, trail: Vec<String> }
+
+fn aa_book(initial: i64, extend: i64, window: i64) -> AaBook ! alloc {
+  return AaBook { chains: vec_new::<AaRow>(), limits: vec_new::<AaRow>(), recent: vec_new::<AaRow>(),
+    serial: 0, initial: initial, extend: extend, window: window };
+}
+
+fn aa_find(rows: Vec<AaRow>, key: str) -> i64 {
+  for i in 0..len(rows) {
+    let row: ref AaRow = vec_get::<AaRow>(rows,i);
+    if row.order > 0 && string_eq(row.key,key) { return i; }
+  }
+  return -1;
+}
+
+fn aa_value(rows: Vec<AaRow>, key: str, fallback: i64) -> i64 {
+  let at: i64 = aa_find(rows,key);
+  if at >= 0 && at < len(rows) { return vec_get::<AaRow>(rows,at).value; }
+  return fallback;
+}
+
+fn aa_oldest(rows: Vec<AaRow>) -> i64 {
+  let mut at: i64 = -1;
+  let mut first: i64 = 0;
+  for i in 0..len(rows) {
+    let row: ref AaRow = vec_get::<AaRow>(rows,i);
+    if row.order == 0 { return i; }
+    if at < 0 || row.order < first { first = row.order; at = i; }
+  }
+  return at;
+}
+
+fn aa_order(inout book: AaBook) -> i64 {
+  if book.serial < 9007199254740991 { book.serial = book.serial+1; }
+  return book.serial;
+}
+
+// Replacement order, not wall clock time, breaks ties between simultaneous sends.
+fn aa_store(inout rows: Vec<AaRow>, key: str, value: i64, order: i64, take path: Vec<String>, keep: i64) -> () ! alloc {
+  let mut at: i64 = aa_find(rows,key);
+  if at < 0 {
+    let oldest: i64 = aa_oldest(rows);
+    if len(rows) >= keep || (oldest >= 0 && oldest < len(rows) && vec_get::<AaRow>(rows,oldest).order == 0) { at = oldest; }
+  }
+  if at < 0 {
+    if len(rows) < MAX_LEN {
+      rows = vec_push::<AaRow>(move rows,AaRow { key: string_from(key), value: value, order: order, path: move path });
+    }
+  } else {
+    if let Some(row) = vec_at_mut::<AaRow>(inout rows,at) {
+      row.key = string_from(key);
+      row.value = value;
+      row.order = order;
+      row.path = move path;
+    }
+  }
+}
+
+// Limits have a separate insertion order. An accepted extension is visible
+// immediately, but the limit map is trimmed only on a successful reservation.
+fn aa_trim_limits(inout rows: Vec<AaRow>) -> () ! alloc {
+  if len(rows) <= 500 { return; }
+  vec_sort_by::<AaRow>(inout rows,aa_by_order);
+  if len(rows) > 500 { vec_truncate::<AaRow>(inout rows,500); }
+}
+
+fn aa_by_order(a: AaRow, b: AaRow) -> i64 {
+  return if a.order > b.order { -1 } else if a.order < b.order { 1 } else { 0 };
+}
+
+fn aa_duplicate_at(inout book: AaBook, key: str, now: i64, mark: bool) -> bool ! alloc {
+  if len(key) == 0 { return false; }
+  let window: i64 = book.window;
+  for i in 0..len(book.recent) {
+    if let Some(row) = vec_at_mut::<AaRow>(inout book.recent,i) {
+      if now >= -9007199254740991 && now <= 9007199254740991 && row.value >= -9007199254740991 && row.value <= 9007199254740991 && now-row.value > window {
+        row.order = 0;
+        row.key = string_new();
+      }
+    }
+  }
+  if aa_find(book.recent,key) >= 0 { return true; }
+  if mark {
+    let order: i64 = aa_order(inout book);
+    aa_store(inout book.recent,key,now,order,vec_new::<String>(),200);
+  }
+  return false;
+}
+
+fn aa_rollback(inout book: AaBook, chain: str, forget: str) -> () ! alloc {
+  if len(chain) > 0 {
+    let at: i64 = aa_find(book.chains,chain);
+    if let Some(row) = vec_at_mut::<AaRow>(inout book.chains,at) {
+      if row.value > 0 { row.value = row.value-1; }
+    }
+  }
+  if len(forget) > 0 {
+    let at: i64 = aa_find(book.recent,forget);
+    if let Some(row) = vec_at_mut::<AaRow>(inout book.recent,at) {
+      row.key = string_new();
+      row.order = 0;
+    }
+  }
+}
+
+fn aa_path_add(inout names: Vec<String>, name: str) -> () ! alloc {
+  if len(names) > 0 && string_eq(vec_get::<String>(names,len(names)-1),name) { return; }
+  mi_push(inout names,string_from(name));
+}
+
+fn aa_path(book: AaBook, origin: AaOrigin) -> Vec<String> ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let at: i64 = aa_find(book.chains,origin.chain);
+  if at >= 0 && at < len(book.chains) {
+    let row: ref AaRow = vec_get::<AaRow>(book.chains,at);
+    for i in 0..len(row.path) { mi_push(inout names,string_from(vec_get::<String>(row.path,i))); }
+  } else if len(origin.parent) > 0 { aa_path_add(inout names,origin.parent); }
+  aa_path_add(inout names,origin.here);
+  aa_path_add(inout names,origin.there);
+  let mut path: Vec<String> = vec_new::<String>();
+  for i in 0..len(names) {
+    if i >= len(names)-8 { mi_push(inout path,string_from(vec_get::<String>(names,i))); }
+  }
+  return move path;
+}
+
+fn aa_total(book: AaBook, chain: str, inherited: i64) -> i64 {
+  let count: i64 = aa_value(book.chains,chain,0);
+  return if count > inherited { count } else { inherited };
+}
+
+fn aa_reserve(inout book: AaBook, origin: AaOrigin, key: str, remote: bool, automatic: bool, now: i64, resumed: bool, prior: i64) -> AaReservation ! alloc {
+  let fallback: i64 = if resumed { prior } else { book.initial };
+  let bound: i64 = aa_value(book.limits,origin.chain,fallback);
+  let count: i64 = aa_total(book,origin.chain,origin.inherited);
+  let mut out: AaReservation = AaReservation { issue: string_new(), count: count, bound: bound, trail: vec_new::<String>() };
+  let mut duplicate: bool = false;
+  if !resumed { duplicate = aa_duplicate_at(inout book,key,now,false); }
+  if duplicate {
+    out.issue = string_from("duplicate");
+  } else if count >= bound && (resumed || !automatic) {
+    if remote || resumed { out.issue = string_from("chain-limit"); }
+    else {
+      out.issue = string_from("extend");
+      out.trail = aa_path(book,origin);
+    }
+  } else if count >= 9007199254740991 {
+    out.issue = string_from("chain-limit");
+  } else {
+    let path: Vec<String> = aa_path(book,origin);
+    let order: i64 = aa_order(inout book);
+    out.count = count+1;
+    aa_store(inout book.chains,origin.chain,count+1,order,move path,500);
+    aa_trim_limits(inout book.limits);
+  }
+  return move out;
+}
+
+// One completion per shared Promise. A waiter aborting does not resolve the card.
+pub fn aa_extend(inout s: AaState, chain: str, shown: i64, accepted: bool, closed: bool) -> bool ! alloc {
+  if !accepted || closed { return false; }
+  let value: i64 = aa_value(s.book.limits,chain,s.book.initial);
+  let extra: i64 = s.book.extend;
+  if value <= shown && value <= 9007199254740991 && extra >= 0 && extra <= 9007199254740991 {
+    let order: i64 = aa_order(inout s.book);
+    aa_store(inout s.book.limits,chain,value+extra,order,vec_new::<String>(),MAX_LEN);
+  }
+  return true;
+}
+
+// Plan adapters until plan execution moves into AaState.
+pub fn aa_limit(inout s: AaState, chain: str) -> i64 { return aa_value(s.book.limits,chain,s.book.initial); }
+pub fn aa_count(inout s: AaState, chain: str, inherited: i64) -> i64 { return aa_total(s.book,chain,inherited); }
+pub fn aa_duplicate(inout s: AaState, key: str, now: i64, mark: bool) -> bool ! alloc {
+  return aa_duplicate_at(inout s.book,key,now,mark);
+}
+pub fn aa_release(inout s: AaState, chain: str, forget: str) -> bool ! alloc {
+  aa_rollback(inout s.book,chain,forget);
+  return true;
+}
+pub fn aa_claim(inout s: AaState, origin: AaOrigin, key: str, remote: bool, automatic: bool, now: i64, resumed: bool, prior: i64) -> AaReservation ! alloc {
+  return aa_reserve(inout s.book,origin,key,remote,automatic,now,resumed,prior);
+}

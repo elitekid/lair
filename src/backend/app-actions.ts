@@ -24,8 +24,8 @@ import { argLabelKey } from './app-action-arg-labels';
 import { memoryWriteStop } from './memory-consent';
 import { lastRulesScan } from './migrate/work-rules';
 import { localExpiryText } from './expiry';
-import { createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, createInput, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
-import { judgeCard, type CardDecision, getAppAction, judgeAdmission, judgeResult, type ResultDecision, judgeFilledParams, judgeRaise, loadAppActionCatalog, nearActionNames, RESULT_BYTES, REVOKE_ALL, STRIPPED_ARGS, type ActionDecision, type CardInput, findAppAction, type AppActionEntry } from './app-action-catalog';
+import { createEngineFacts, applyCreateEngine, createAccountFacts, createFollowCall, createFollowError, createProblem, tagFacts, type CreateStepRunner, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, createInput, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
+import { invalidAction, instructionAction, runApi, newActionState, actionReply, type ActionEvent, type ActionJobs, type ActionOrigin, type ActionState, type QueueDecision, judgeCard, type CardDecision, getAppAction, judgeAdmission, judgeResult, type ResultDecision, judgeFilledParams, judgeRaise, loadAppActionCatalog, nearActionNames, RESULT_BYTES, STRIPPED_ARGS, type ActionDecision, type CardInput, findAppAction, type AppActionEntry } from './app-action-catalog';
 import type { AppTool, ApprovalDecision } from './engine-contract';
 import { describeReceived } from './inputs/common';
 import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provider-accounts';
@@ -201,15 +201,10 @@ const MERGE_WAIT_MS = 600_000;
 const PREVIEW_CONCURRENCY = 2;
 /** Completed plans retained in memory. */
 const PLAN_KEEP = 50;
-const DUP_KEEP = 200;
 const SUMMARY_MAX = 300;
 const CHANNELS = APP_ACTION_CHANNELS;
 /** Actions omitted from the catalog in favor of shell commands. Return shell guidance instead of an unknown action error. */
 const SHELL_NAMES: ReadonlySet<string> = new Set(SHELL_ACTIONS);
-/** Maximum chains tracked for cumulative counts. Evict oldest first. */
-const CHAIN_KEEP = 500;
-/** Conversation name count and next-message preview length on chain cards. */
-const CHAIN_PATH_MAX = 8;
 const CHAIN_NEXT_MAX = 120;
 /** Approval argument summaries allow 300 characters per value and 2,000 total. */
 const DETAIL_VALUE_MAX = 300;
@@ -378,11 +373,6 @@ export function unattendedScreen(turn: Pick<Turn, 'delivery' | 'prompt' | 'attac
   return deliveryOnly(turn) && !turn.steers?.some(steer => !steer.delivery?.length && personSent(steer.sentFrom));
 }
 
-/** The memory written by an AI save or edit. The activity row keeps its id and revision for undo. */
-function savedMemory(name: string, result: Record<string, unknown>): Pick<CommonMemory, 'id' | 'rev' | 'scope' | 'text'> | undefined {
-  return name === 'common-memory.add' || name === 'common-memory.edit' ? result.memory as CommonMemory | undefined : undefined;
-}
-
 /** Take the stricter approval mode (ask < workspace < full) to prevent AI instructions from raising privileges. */
 export function narrowerApproval(a: ApprovalMode, b: ApprovalMode): ApprovalMode {
   return APPROVAL_RANK[a] <= APPROVAL_RANK[b] ? a : b;
@@ -446,10 +436,6 @@ function beforeStop(target: Session | undefined): string[] {
   return [...new Set(target?.turns.map(turn => turn.status))];
 }
 
-interface QueueDecision {
-  key: string; pending: number; held: number; waiting: number; count: number; place: number;
-  queued: number; turn: number; steer: number; wrap: boolean; queueHeld: boolean; stopped: boolean;
-}
 interface QueuePair { name: string; value: string }
 interface KeptResult { text: string; failed: boolean }
 interface ActionNative {
@@ -472,11 +458,22 @@ function queueSummaryIn(summary: ActionSummary, language: EngineLanguage): unkno
 function sendStopSummary(target: Session | undefined, name: string, args: Record<string, unknown>, fallbackId: string, result: unknown, language: EngineLanguage, previous: string[] = []): ActionSummary {
   if (!target || (name !== 'request.send' && name !== 'request.stop')) return { result };
   const sessionId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : fallbackId;
-  const queue = target.queue ?? [];
   const stop = name === 'request.stop';
-  const requestId = typeof args.requestId === 'string' ? args.requestId : '';
-  const decision = actionNative().ajSummary(stop, previous, requestId, queue.map(item => ({ name: item.id, value: item.state })),
-    stop ? [] : target.turns.map(turn => ({ id: turn.id, steers: turn.steers?.map(item => ({ name: item.id, value: item.status ?? '' })) ?? [] })));
+  const facts = queueFacts(target, args, stop);
+  const decision = actionNative().ajSummary(stop, previous, facts.request, facts.queue, facts.turns);
+  return drawQueue(target, sessionId, stop, decision, language);
+}
+
+function queueFacts(target: Session | undefined, args: Record<string, unknown>, stop: boolean) {
+  return {
+    request: typeof args.requestId === 'string' ? args.requestId : '',
+    queue: target?.queue?.map(item => ({ name: item.id, value: item.state })) ?? [],
+    turns: stop || !target ? [] : target.turns.map(turn => ({ id: turn.id, steers: turn.steers?.map(item => ({ name: item.id, value: item.status ?? '' })) ?? [] })),
+  };
+}
+
+function drawQueue(target: Session, sessionId: string, stop: boolean, decision: QueueDecision, language: EngineLanguage): ActionSummary {
+  const queue = target.queue ?? [];
   const { pending, held, waiting, count, place, queueHeld } = decision;
   const base: WireText = { key: `wireWork.appAction.${decision.key}`, ...(count ? { args: { count } } : place ? { args: { place } } : {}) };
   const i18n = decision.wrap ? wire('wireWork.appAction.sendWithHeld', { base: wireLocal(base, '', 'ko'), held, ...{ baseEn: wireLocal(base, '', 'en') } }) : base;
@@ -894,11 +891,12 @@ function explainReply(name: string, args: Record<string, unknown>, reply: Execut
 
 // Internal plan types
 
+type ChildResult = Awaited<ReturnType<CreateStepRunner>>;
 interface Refusal { code: string; message: string; extra?: Record<string, unknown>; display?: AppActionDisplay }
 
 /** Reserve one instruction by incrementing the chain count and recording a duplicate key. Roll back if stopped before execution. */
 interface Claim { sentFrom: SentFrom | undefined; dupKey?: string; chainId?: string; /** Destination conversation for budget checks on instructions that start runs. */ targetId?: string }
-interface Admitted { args: Record<string, unknown>; generated: Set<string>; judged: ActionDecision; view: boolean }
+interface Admitted { args: Record<string, unknown>; generated: Set<string>; judged: ActionDecision }
 
 type MergeAction = 'merge' | 'sync-base' | 'clean' | 'recheck';
 
@@ -963,14 +961,10 @@ const NEVER_ABORTED = new AbortController().signal;
 export class AppActionRunner {
   private send: Send | null = null;
   private readonly waits = new Map<string, { finish(reply: AppActionReply): void; hideInput?: (text: string) => string }>();
-  /** Map destination session plus NUL and text hash to send time (ms). Reject repeats within 30 seconds and prune on access without timers. */
-  private readonly recent = new Map<string, number>();
-  /** Track cumulative AI run starts per chainId independently of depth. Evict oldest entries above 500 without a timer. */
-  private readonly chains = new Map<string, number>();
-  /** Track each chainId limit separately from its count. Start at APP_ACTION_CHAIN_LIMIT and add APP_ACTION_CHAIN_EXTEND per accepted continuation. */
-  private readonly limits = new Map<string, number>();
-  /** Keep the most recent CHAIN_PATH_MAX conversation names per chainId for the chain card. */
-  private readonly paths = new Map<string, string[]>();
+  private state?: ActionState;
+  private get machine(): ActionState {
+    return this.state ??= newActionState(APP_ACTION_CHAIN_LIMIT, APP_ACTION_CHAIN_EXTEND, APP_ACTION_DUP_WINDOW_MS);
+  }
   /** Calls on the same chainId share a pending continuation decision. */
   private readonly extending = new Map<string, Promise<boolean>>();
   /** In-memory state by planId. Keep only the latest PLAN_KEEP completed plans. */
@@ -979,7 +973,7 @@ export class AppActionRunner {
   constructor(private readonly host: AppActionHost) {}
 
   /** Child-result prechecks read the current chain limit, initially APP_ACTION_CHAIN_LIMIT plus any continuation grants. */
-  chainLimitOf(chainId: string): number { return this.limits.get(chainId) ?? APP_ACTION_CHAIN_LIMIT; }
+  chainLimitOf(chainId: string): number { return runApi().aaLimit(this.machine, JSON.stringify(chainId)); }
 
   /** Open a card and await response or expiry. Immediately pass the saved approval to onOpen so running plans can update their cards. */
   private async ask(session: Session, turn: Turn, signal: AbortSignal, card: AppActionCard, body: string, onOpen?: (approval: Approval) => void, bodyI18n?: WireText): Promise<'accepted' | 'declined' | 'closed'> {
@@ -1164,7 +1158,8 @@ export class AppActionRunner {
    * Strip gate and origin fields, default the target to this conversation and supply a send request ID.
    * Check closure, unknown origin and AI-request permission changes in order. Return refusal reasons synchronously so all steps can be checked before any change.
    */
-  private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage, plan = false): Admitted | { refuse: Refusal } {
+  private prepareArgs(session: Session, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage):
+    Pick<Admitted, 'args' | 'generated'> & { remote: boolean } | { refuse: Refusal } {
     const args: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(rawArgs)) if (!STRIPPED_ARGS.has(key)) args[key] = value;
     // Models often name the conversation to open in sessionId. Their own ID there still means the caller.
@@ -1235,8 +1230,21 @@ export class AppActionRunner {
       const base = (typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : session)?.projectPath;
       if (base) args[pathKey] = (args[pathKey] as unknown[]).map(item => typeof item === 'string' && item && !isAbsolute(item) ? resolve(base, item) : item);
     }
+    return { args, generated, remote };
+  }
+
+  private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage, plan: boolean): Admitted | { refuse: Refusal } {
+    const prepared = this.prepareArgs(session, entry, rawArgs, sessionIdArg, language);
+    if ('refuse' in prepared) return prepared;
+    const { args, generated, remote } = prepared;
     const { decision: judged, closed } = judgeAdmission(entry, args, session.id, !!turn.sentFrom, remote, plan && entry.name !== CREATE_SESSION, generated,
       entry.name === CREATE_SESSION ? createInput(args) : emptyCreate, cardInput(entry.name, args));
+    return this.admissionValues(session, turn, entry, language, args, generated, judged, closed);
+  }
+
+  /** Render denial keys and apply host-only memory and creation defaults. Also used by plans. */
+  private admissionValues(session: Session, turn: Turn, entry: AppActionEntry, language: EngineLanguage, args: Record<string, unknown>,
+    generated: Set<string>, judged: ActionDecision, closed: ReturnType<typeof judgeAdmission>['closed']): Admitted | { refuse: Refusal } {
     const { grade } = judged;
     if (judged.effect === 'closed') {
       const place = closed && tx(language, closed.place.ko, closed.place.en);
@@ -1287,7 +1295,7 @@ export class AppActionRunner {
     }
     // Default place to the AI-specified child chat directory. Otherwise specifying the app workspace root would open a new chat subdirectory.
     if (judged.here) args.place = 'here';
-    return { args, generated, judged, view: grade === 'view' };
+    return { args, generated, judged };
   }
 
   /** Apply the relationship decision, reading the live parent only at the original lookup points. */
@@ -1327,7 +1335,7 @@ export class AppActionRunner {
    * Skip local destination lookup for remote sends. Track chains and duplicate keys locally since session IDs are unique across computers.
    */
   private instructInfo(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage):
-    undefined | { refuse: Refusal } | { targetId: string; target?: Session; targetTitle: string; remote?: string; from: SentFrom; chainId: string; root: SentFromRoot; dupKey?: string } {
+    undefined | { refuse: Refusal } | { targetId: string; target?: Session; remote?: string; from: SentFrom; chainId: string; root: SentFromRoot; dupKey?: string } {
     if (!judged.instruct) return undefined;
     const targetId = typeof args.sessionId === 'string' ? args.sessionId : session.id;
     const remote = remoteComputerOf(entry.name, args);
@@ -1349,61 +1357,56 @@ export class AppActionRunner {
     const chainId = from.via === 'ai' ? from.chainId : turn.id;
     const root: SentFromRoot = from.via === 'ai' ? from.root : from;
     // Omit computer from duplicate keys so alternating host names and IDs still match the same globally unique session ID.
-    return { targetId, ...(target ? { target } : {}), targetTitle: target ? target.title.trim() || target.id : targetId, ...(remote ? { remote } : {}), from, chainId, root,
-      ...(judged.digest ? { dupKey: `${targetId}\0${entry.name}\0${judged.digest}` } : {}) };
+    return { targetId, ...(target ? { target } : {}), ...(remote ? { remote } : {}), from, chainId, root,
+      ...(judged.digest ? { dupKey: JSON.stringify([targetId, entry.name]) + judged.digest } : {}) };
   }
 
-  /** Use the larger cumulative chain count if another conversation has advanced it. */
+  private originFacts(session: Session, turn: Turn, name: string, targetId: string, target: Session | undefined, remote: boolean): ActionOrigin {
+    const from = turn.sentFrom;
+    return {
+      chain: JSON.stringify(from?.via === 'ai' ? from.chainId : turn.id),
+      prefix: JSON.stringify([targetId, name]),
+      inherited: from?.via === 'ai' ? from.chainCount : 0,
+      parent: from?.via === 'ai' && from.sessionTitle ? JSON.stringify(clip(from.sessionTitle, 60)) : '',
+      here: JSON.stringify(clip(session.title.trim() || session.id, 60)),
+      there: JSON.stringify(clip(target?.title.trim() || targetId, 60)),
+      missing: !remote && !target, temporary: !!target?.temporary, own: session.id === targetId,
+    };
+  }
+
   private chainCountOf(chainId: string, from: SentFrom): number {
-    return Math.max(this.chains.get(chainId) ?? 0, from.via === 'ai' ? from.chainCount : 0);
+    return runApi().aaCount(this.machine, JSON.stringify(chainId), from.via === 'ai' ? from.chainCount : 0);
   }
 
-  /**
-   * Reserve a send after destination, duplicate and cumulative limit checks. At the limit ask to continue only without full access or app consent, then increment.
-   * Return only origin for other actions. Undo the reservation with unclaim if stopped before execution.
-   */
+  private claimFailure(issue: string, limit: number, language: EngineLanguage): Refusal {
+    if (issue === 'duplicate') {
+      const message = tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.');
+      return { code: 'duplicate', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.duplicateSend') } };
+    }
+    const message = tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 보내지 않았습니다. 사용자가 직접 이어서 보내야 합니다.`,
+      `AI-to-AI instructions exceeded ${limit} in one chain; not sent. The user has to continue.`);
+    return { code: 'chain-limit', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.chainLimit', { limit }) } };
+  }
+
+  /** Plan adapter. The same reservation and rollback operations back standalone calls. */
   private async claim(session: Session, turn: Turn, entry: AppActionEntry, judged: ActionDecision, args: Record<string, unknown>, language: EngineLanguage, signal: AbortSignal, hide?: (text: string) => string): Promise<{ refuse: Refusal } | { claim: Claim }> {
     const info = this.instructInfo(session, turn, entry, judged, args, language);
     if (!info) return { claim: { sentFrom: turn.sentFrom } };
     if ('refuse' in info) return info;
-    // Reject duplicates before incrementing so refused sends consume no chain allowance.
-    if (info.dupKey && this.duplicate(info.dupKey)) {
-      const message = tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.');
-      return { refuse: { code: 'duplicate', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.duplicateSend') } } };
+    const { chainId, targetId, target, remote, dupKey } = info;
+    const origin = this.originFacts(session, turn, entry.name, targetId, target, !!remote);
+    const reserve = (resumed: boolean, prior: number) => runApi().aaClaim(this.machine, origin, dupKey ?? '', !!remote,
+      autoApproves(session, turn.execution?.approval, this.host.consented()), Date.now(), resumed, prior);
+    let row = reserve(false, 0);
+    if (row.issue === 'extend') {
+      const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, chainId, row, args, hide), signal);
+      if (!accepted || this.host.closed(session, turn, signal)) return { refuse: this.claimFailure('chain-limit', row.bound, language) };
+      origin.here = JSON.stringify(clip(session.title.trim() || session.id, 60));
+      row = reserve(true, row.bound);
     }
-    const { chainId, from } = info;
-    const chainLimitRefusal = (limit: number): { refuse: Refusal } => {
-      const message = tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 보내지 않았습니다. 사용자가 직접 이어서 보내야 합니다.`,
-        `AI-to-AI instructions exceeded ${limit} in one chain; not sent. The user has to continue.`);
-      return { refuse: { code: 'chain-limit', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.chainLimit', { limit }) } } };
-    };
-    let limit = this.limits.get(chainId) ?? APP_ACTION_CHAIN_LIMIT;
-    let chainCount = this.chainCountOf(chainId, from) + 1;
-    if (chainCount > limit && !autoApproves(session, turn.execution?.approval, this.host.consented())) {
-      // Remote sends have no confirmation card. Reject at the chain limit without offering continuation.
-      if (!info.target) return chainLimitRefusal(limit);
-      // Share one pending continuation card per chain at the limit. Stop waiting when this call's attempt ends.
-      const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, info.target, from, chainId, chainCount - 1, limit, args, language, hide), signal);
-      if (!accepted || this.host.closed(session, turn, signal)) return chainLimitRefusal(limit);
-      limit = this.limits.get(chainId) ?? limit;
-      chainCount = this.chainCountOf(chainId, from) + 1;
-      if (chainCount > limit) return chainLimitRefusal(limit);
-    }
-    this.chains.delete(chainId);
-    this.chains.set(chainId, chainCount);
-    const names = this.paths.get(chainId) ?? (from.via === 'ai' && from.sessionTitle ? [clip(from.sessionTitle, 60)] : []);
-    const here = clip(session.title.trim() || session.id, 60);
-    const trail = [...names];
-    if (trail[trail.length - 1] !== here) trail.push(here);
-    const there = clip(info.targetTitle, 60);
-    if (trail[trail.length - 1] !== there) trail.push(there);
-    this.paths.delete(chainId);
-    this.paths.set(chainId, trail.slice(-CHAIN_PATH_MAX));
-    while (this.chains.size > CHAIN_KEEP) this.chains.delete(this.chains.keys().next().value as string);
-    while (this.paths.size > CHAIN_KEEP) this.paths.delete(this.paths.keys().next().value as string);
-    while (this.limits.size > CHAIN_KEEP) this.limits.delete(this.limits.keys().next().value as string);
-    return { claim: { sentFrom: { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId, chainCount, root: info.root },
-      chainId, targetId: info.targetId, ...(info.dupKey ? { dupKey: info.dupKey } : {}) } };
+    if (row.issue) return { refuse: this.claimFailure(row.issue, row.bound, language) };
+    return { claim: { sentFrom: { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId, chainCount: row.count, root: info.root },
+      chainId, targetId, dupKey } };
   }
 
   /**
@@ -1419,42 +1422,30 @@ export class AppActionRunner {
 
   /** Roll back the chain increment. Set forgetDup to remove the duplicate record when non-execution is confirmed. */
   private unclaim(claim: Claim, forgetDup: boolean): void {
-    if (claim.chainId !== undefined) {
-      const now = this.chains.get(claim.chainId);
-      if (now !== undefined && now > 0) this.chains.set(claim.chainId, now - 1);
-      claim.chainId = undefined;
-    }
-    if (forgetDup && claim.dupKey) this.recent.delete(claim.dupKey);
+    runApi().aaRelease(this.machine, claim.chainId === undefined ? '' : JSON.stringify(claim.chainId), forgetDup ? claim.dupKey ?? '' : '');
+    claim.chainId = undefined;
   }
 
-  /** Open one continuation card per chain and extend the limit once on acceptance. Return false on refusal, cancellation or attempt end. */
-  private askExtend(session: Session, turn: Turn, signal: AbortSignal, target: Session, from: SentFrom, chainId: string, count: number, limit: number,
-    args: Record<string, unknown>, language: EngineLanguage, hide?: (text: string) => string): Promise<boolean> {
+  private duplicate(key: string, mark = false): boolean {
+    return runApi().aaDuplicate(this.machine, key, Date.now(), mark);
+  }
+
+  private askExtend(session: Session, turn: Turn, signal: AbortSignal, chainId: string, { count, bound: limit, trail }: Pick<ActionJobs, 'count' | 'bound' | 'trail'>,
+    args: Record<string, unknown>, hide?: (text: string) => string): Promise<boolean> {
     const pending = this.extending.get(chainId);
     if (pending) return pending;
     const run = (async (): Promise<boolean> => {
-      const names = [...(this.paths.get(chainId) ?? (from.via === 'ai' && from.sessionTitle ? [clip(from.sessionTitle, 60)] : []))];
-      const here = clip(session.title.trim() || session.id, 60);
-      if (names[names.length - 1] !== here) names.push(here);
-      const there = clip(target.title.trim() || target.id, 60);
-      if (names[names.length - 1] !== there) names.push(there);
+      const names = trail.map(name => JSON.parse(name) as string);
       const inputText = isRecord(args.input) ? args.input.text : undefined;
       const text = typeof args.text === 'string' ? args.text.trim() : typeof inputText === 'string' ? inputText.trim() : '';
       const shownIn = this.host.textLanguageOf(session);
       // Apply the plan's hide function to names and the next message, including provider key masking.
       const hidden = hide ?? ((value: string): string => this.host.redact(value));
       const card: AppActionCard = { action: 'chain.continue', title: clip(tx(shownIn, 'AI 간 지시가 한도에 도달했습니다. 계속할까요?', 'AI-to-AI instructions reached the limit. Continue?'), 500),
-        chain: { count, limit, extend: APP_ACTION_CHAIN_EXTEND, path: names.slice(-CHAIN_PATH_MAX).map(hidden),
+        chain: { count, limit, extend: APP_ACTION_CHAIN_EXTEND, path: names.map(hidden),
           ...(text ? { next: clip(hidden(text), CHAIN_NEXT_MAX) } : {}) } };
       const answer = await this.ask(session, turn, signal, card, tx(shownIn, `AI 간 지시 한도에 도달했습니다 · ${count}번째`, `AI-to-AI instruction limit reached · #${count}`), undefined, wire('wireWork.appAction.chainBody', { count }));
-      if (answer !== 'accepted' || this.host.closed(session, turn, signal)) return false;
-      // Skip extension if another path already raised the same limit.
-      const now = this.limits.get(chainId) ?? APP_ACTION_CHAIN_LIMIT;
-      if (now <= limit) {
-        this.limits.delete(chainId);
-        this.limits.set(chainId, now + APP_ACTION_CHAIN_EXTEND);
-      }
-      return true;
+      return runApi().aaExtend(this.machine, JSON.stringify(chainId), limit, answer === 'accepted', this.host.closed(session, turn, signal));
     })().catch(() => false).finally(() => { this.extending.delete(chainId); });
     this.extending.set(chainId, run);
     return run;
@@ -1471,87 +1462,6 @@ export class AppActionRunner {
   }
 
   /**
-   * Before approval, preview a change-grade screen command once with reserved preview:true to obtain data.summary capped at 300 characters.
-   * The screen handler only validates the target. Return the optional summary on success or the original failure or interruption result.
-   */
-  private async screenPreview(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, signal: AbortSignal, language: EngineLanguage,
-    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: AppActionRecord['undo'], display?: AppActionDisplay, code?: string) => void,
-    effect: AppActionDisplayEffect, previewId: string, unattended: boolean): Promise<string | ToolResult | undefined> {
-    const call: AppActionCall = { id: previewId, sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind,
-      args: { ...args, [SCREEN_PREVIEW_ARG]: true }, sentFrom: turn.sentFrom ?? { via: 'local' }, ...(unattended ? { unattended: true as const } : {}) };
-    const reply = await this.exchange(call, signal, REPLY_WAIT_MS);
-    if (reply === 'aborted') return { text: tx(language, /* i18n-keep: App action result for the model only. */ '요청이 이미 끝났거나 멈춰 실행하지 않았습니다.', 'The request already ended or was stopped; nothing was run.'), isError: true };
-    // The preview ID is the main process callId ledger key. Include it for later screen.call-result lookup if no reply arrives.
-    const textLanguage = this.host.textLanguageOf(session);
-    if (reply === 'timeout') {
-      const late = wire('wireWork.appAction.previewTimeout');
-      const lateText = wireLocal(late, '', textLanguage === 'ko' ? 'ko' : 'en');
-      note(entry.name, done(lateText), false, false, undefined, { effect, outcome: 'failed', detail: lateText, detailI18n: late });
-      return { text: JSON.stringify({ ok: false, outcome: 'unknown', code: 'timeout', message: tx(language, /* i18n-keep: App action result for the model only. */ '앱이 120초 안에 미리보기에 답하지 않았습니다. 아무것도 실행하지 않았습니다.', 'The app did not answer the preview within 120 seconds; nothing was run.'), data: { callId: previewId } }), isError: true };
-    }
-    if (!reply.ok) {
-      const unconfirmed = entry.channel === 'screen' && reply.code === 'unconfirmed';
-      // Include IDs only for unverified previews. Forward rejection data (tabs, lookupAction, nextOffset) as on the path without approval.
-      const asked = unconfirmed ? { data: { ...reply.data, callId: previewId } } : reply.data ? { data: reply.data } : {};
-      const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
-      const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
-      note(entry.name, done(seenText || reply.code), false, false, undefined, {
-        effect,
-        outcome: unconfirmed ? 'unknown' : 'failed',
-        detail: clip(seenText || reply.code, 300),
-        ...(reply.message && reply.messageI18n ? { detailI18n: reply.messageI18n } : {}),
-      }, reply.code);
-      return { text: JSON.stringify(redactValue({ ok: false, code: reply.code, message: failText, ...asked }, text => this.host.redact(text))), isError: true };
-    }
-    const data = isRecord(reply.result) && isRecord(reply.result.data) ? reply.result.data : undefined;
-    // Process screen truncation markers and redact before clipping the summary.
-    // redactScreenText masks full and overlapping values together on the original text to avoid leaving fragments.
-    return typeof data?.summary === 'string' && data.summary ? clip(redactScreenText(data.summary), DETAIL_VALUE_MAX) : undefined;
-  }
-
-  /**
-   * Preview revocation once with reserved preview:true through the same origin and gate. The handler only counts devices.
-   * Return card lines if devices can be revoked, otherwise a direct result without a card for disabled access, no devices or lookup failure.
-   */
-  private async revokeAllPreview(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, sentFrom: SentFrom, signal: AbortSignal, language: EngineLanguage,
-    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: AppActionRecord['undo'], display?: AppActionDisplay, code?: string) => void,
-    expected?: { devices: number },
-  ): Promise<{ lines: CardParts; counts: { devices: number } } | { result: ToolResult }> {
-    const shownIn = language === 'ko' ? 'ko' : 'en';
-    const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind,
-      args: { ...args, [SCREEN_PREVIEW_ARG]: true }, sentFrom };
-    const reply = await this.exchange(call, signal, REPLY_WAIT_MS);
-    if (reply === 'aborted') return { result: { text: tx(language, /* i18n-keep: App action result for the model only. */ '요청이 이미 끝났거나 멈춰 실행하지 않았습니다.', 'The request already ended or was stopped; nothing was run.'), isError: true } };
-    const textLanguage = this.host.textLanguageOf(session);
-    const failed = (code: string, message: string, i18n?: WireText): { result: ToolResult } => {
-      const said = humanText(message, i18n, language, textLanguage) || code;
-      note(entry.name, done(said), false, false, undefined, { effect: 'change', outcome: 'failed', detail: clip(said, 300), ...(i18n ? { detailI18n: i18n } : {}) }, code);
-      return { result: { text: JSON.stringify(redactValue({ ok: false, code, message }, text => this.host.redact(text))), isError: true } };
-    };
-    const unread = wire('wireWork.appAction.revokeAllUnread');
-    if (reply === 'timeout') return failed('timeout', wireLocal(unread, '', shownIn), unread);
-    if (!reply.ok) return failed(reply.code, wireLocal(reply.messageI18n, reply.message, shownIn), reply.message ? reply.messageI18n : undefined);
-    const found = isRecord(reply.result) ? reply.result : {};
-    const nothing = (outcome: 'done' | 'blocked', result: Record<string, unknown>, i18n: WireText): { result: ToolResult } => {
-      const message = wireLocal(i18n, '', shownIn);
-      const said = humanText(message, i18n, language, textLanguage);
-      note(entry.name, done(said), outcome === 'done', false, undefined, { effect: 'change', outcome, detail: clip(said, 300), detailI18n: i18n });
-      return { result: { text: JSON.stringify({ ok: true, outcome, result: { ...result, message } }) } };
-    };
-    // Distinguish disabled remote access (off) from unknown counts during startup, blocking or failure.
-    if (found.code === 'unavailable') return nothing('blocked', { code: 'unavailable', door: found.door },
-      wire(found.door === 'off' ? 'wireWork.appAction.revokeAllDoorOff' : found.door === 'starting' ? 'wireWork.appAction.revokeAllStarting' : 'wireWork.appAction.revokeAllDoorUnready'));
-    const { devices } = found;
-    if (typeof devices !== 'number') return failed('failed', wireLocal(unread, '', shownIn), unread);
-    if (expected && (devices !== expected.devices)) {
-      const changed = wire('wireWork.appAction.revokeAllChanged');
-      return failed('changed', wireLocal(changed, '', shownIn), changed);
-    }
-    if (!devices) return nothing('done', { revoked: 0 }, wire('wireWork.appAction.revokeAllNothing'));
-    return { lines: [wire('wireWork.appActionCard.revokeAllCounts', { devices })], counts: { devices } };
-  }
-
-  /**
    * Check enablement and request status, validate the name and arguments, fill defaults, then check closure and AI permission changes.
    * Validate destination, chain and duplicates before approval. Recheck after waiting, dispatch to the main process, then classify and record.
    * On rejection skip execution, return a brief reason and log activity with ok:false. runPlan prechecks each step in the same order.
@@ -1559,7 +1469,7 @@ export class AppActionRunner {
   async run(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const language = this.host.engineLanguageOf(session);
     const textLanguage = this.host.textLanguageOf(session);
-    const { note, refuse, ended, off } = this.reporters(session, turn, language);
+    const { refuse, ended, off } = this.reporters(session, turn, language);
 
     // Skip execution if disabled or the request has ended.
     const rawName = typeof input.name === 'string' ? input.name : '';
@@ -1577,56 +1487,79 @@ export class AppActionRunner {
     if (!this.host.enabled()) return off(rawName || (planned ? 'plan' : 'run_app_action'));
     if (this.host.closed(session, turn, signal)) return ended();
     if (planned) return await this.runPlan(session, turn, input, signal, language, catalog);
-    const bad = (message: string, i18n: WireText): ToolResult => refuse('invalid', message, rawName || 'run_app_action', {}, { outcome: 'failed', detail: message, detailI18n: i18n });
-    if (Array.isArray(input.name) || Array.isArray(input.actions) || Array.isArray(input.steps)) {
-      return bad(tx(language, '여러 단계는 plan {title, steps:[{action, args}]} 로 보내세요. name 에는 동작 이름 하나만 씁니다.', 'Send several steps as plan {title, steps:[{action, args}]}. name takes a single action name.'), wire('wireWork.appAction.usePlan'));
-    }
     const entry = typeof input.name === 'string' ? getAppAction(catalog, input.name) : undefined;
-    if (!entry && SHELL_NAMES.has(rawName)) return bad(shellActionNotice(language), wire('wireWork.appAction.shellAction'));
-    if (!entry) {
-      const near = nearActionNames(catalog, rawName).join(', ');
+    const multiple = Array.isArray(input.name) || Array.isArray(input.actions) || Array.isArray(input.steps);
+    const rawArgs = input.args === undefined ? {} : input.args;
+    if (multiple || !entry || !isRecord(rawArgs)) {
+      const problem = invalidAction(catalog, rawName, multiple, !!entry, SHELL_NAMES.has(rawName));
+      const near = problem.near.join(', ');
+      const bad = (message: string, i18n: WireText): ToolResult => refuse('invalid', message, rawName || 'run_app_action', {}, { outcome: 'failed', detail: message, detailI18n: i18n });
+      if (problem.issue === 'usePlan') return bad(tx(language, '여러 단계는 plan {title, steps:[{action, args}]} 로 보내세요. name 에는 동작 이름 하나만 씁니다.', 'Send several steps as plan {title, steps:[{action, args}]}. name takes a single action name.'), wire('wireWork.appAction.usePlan'));
+      if (problem.issue === 'shellAction') return bad(shellActionNotice(language), wire('wireWork.appAction.shellAction'));
+      if (problem.issue === 'argsObjectSingle') return bad(tx(language, 'args 는 객체여야 합니다. 동작은 하나씩 실행하세요.', 'args must be an object. Run one action at a time.'), wire('wireWork.appAction.argsObjectSingle'));
       if (near) return bad(tx(language, /* i18n-keep: App action result for the model only. */ `알 수 없는 동작 이름입니다: ${clip(rawName, 80)}. 비슷한 이름: ${near}. 이름이 확실하지 않으면 find_app_action 으로 찾으세요.`, `Unknown action name: ${clip(rawName, 80)}. Similar names: ${near}. If unsure, look it up with find_app_action.`), wire('wireWork.appAction.unknownActionNear', { name: clip(rawName, 80), near }));
       return bad(tx(language, `알 수 없는 동작 이름입니다: ${clip(rawName, 80)}. find_app_action 으로 이름을 찾으세요.`, `Unknown action name: ${clip(rawName, 80)}. Use find_app_action to look it up.`), wire('wireWork.appAction.unknownActionFind', { name: clip(rawName, 80) }));
     }
-    const rawArgs = input.args === undefined ? {} : input.args;
-    if (!isRecord(rawArgs)) return bad(tx(language, 'args 는 객체여야 합니다. 동작은 하나씩 실행하세요.', 'args must be an object. Run one action at a time.'), wire('wireWork.appAction.argsObjectSingle'));
+    const result = await this.single(session, turn, catalog, entry, rawArgs, input.sessionId, signal, language, textLanguage, false);
+    if (!('text' in result)) throw new Error('Unexpected creation step result');
+    return result;
+  }
 
-    // Fill arguments and check closure, origin, mode and permission changes.
-    const admitted = this.admit(session, turn, entry, rawArgs, input.sessionId, language);
-    if ('refuse' in admitted) return refuse(admitted.refuse.code, admitted.refuse.message, entry.name, admitted.refuse.extra, admitted.refuse.display);
-    const { args, generated, judged, view } = admitted;
-    // Strip model-supplied preview flags. Only the app can request a lookup in place of execution.
-    if (entry.name === REVOKE_ALL) delete args[SCREEN_PREVIEW_ARG];
+  /** Driver for standalone actions and creation steps. Jobs in each batch execute in order.
+   * Host object references never leave this invocation. Only native wait points replace the batch.
+   */
+  private async single(session: Session, turn: Turn, catalog: readonly AppActionEntry[], entry: AppActionEntry,
+    rawArgs: Record<string, unknown>, sessionIdArg: unknown, signal: AbortSignal, language: EngineLanguage, textLanguage: EngineLanguage,
+    child: boolean, hide?: (text: string) => string): Promise<ToolResult | ChildResult> {
+    const { note, refuse, ended, off } = this.reporters(session, turn, language);
+    const reject = (why: Refusal) => child ? { ok: false as const, message: why.message, i18n: why.display?.detailI18n }
+      : refuse(why.code, why.message, entry.name, why.extra, why.display);
+    const prepared = this.prepareArgs(session, entry, rawArgs, sessionIdArg, language);
+    if ('refuse' in prepared) return reject(prepared.refuse);
+    const { args, generated, remote } = prepared;
+    const targetId = typeof args.sessionId === 'string' ? args.sessionId : session.id;
+    const remoteSend = !!remoteComputerOf(entry.name, args);
+    const target = remoteSend || !instructionAction(entry.name) ? undefined : targetId === session.id ? session : this.host.session(targetId);
+    const from = turn.sentFrom;
+    const chainId = from?.via === 'ai' ? from.chainId : turn.id;
+    const origin: ActionOrigin = instructionAction(entry.name) ? this.originFacts(session, turn, entry.name, targetId, target, remoteSend)
+      : { chain: '', prefix: '', inherited: 0, parent: '', here: '', there: '', missing: false, temporary: false, own: false };
+    const owner = typeof args.sessionId === 'string' && entry.name.startsWith('request.session-') ? this.host.session(args.sessionId) : undefined;
+    const accessFacts = (probe: boolean) => {
+      const owner = probe && typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : undefined;
+      const approvals = entry.name === 'request.respond-approval' ? owner?.turns.find(row => row.id === args.turnId)?.approvals : undefined;
+      const question = approvals?.find(item => item.id === args.approvalId && item.attemptId === args.attemptId)?.kind ?? '';
+      const action = approvals?.find(item => item.id === args.approvalId)?.appAction;
+      const items = entry.name === 'request.settings-proposal' ? owner?.settingsProposals?.find(row => row.id === args.proposalId)?.items : undefined;
+      const mode = turn.execution?.approval ?? 'ask';
+      const consent = this.host.consented();
+      return { mode, automatic: autoApproves(session, mode, consent), consent, elevated: owner?.approvalOverride === 'full', question,
+          actions: action ? [action.action, ...action.plan?.steps.map(step => step.action) ?? []] : [],
+          proposals: items?.map(item => ({ id: item.id, before: typeof item.before === 'string' ? item.before : '', after: typeof item.to === 'string' ? item.to : '' })) ?? [],
+          picked: items && Array.isArray(args.items) ? args.items.map(value => typeof value === 'number' ? String(value) : '') : [] };
+    };
+    const access = accessFacts(false);
+    const isClosed = () => this.host.closed(session, turn, signal);
+    const machine = this.machine;
+    const engine = entry.name === CREATE_SESSION && from ? createEngineFacts(args, {
+      parent: id => this.host.session(id === 'this' ? session.id : id), enginesWithModel: model => this.host.enginesWithModel(model), newChatEngine: () => this.host.newChatEngine(),
+    }) : undefined;
+    const { decision: judged, closed, engineChoice, run, first } = judgeAdmission(entry, args, session.id, !!from, remote, false, generated,
+      entry.name === CREATE_SESSION ? createInput(args) : emptyCreate, cardInput(entry.name, args), {
+        state: machine, origin,
+        input: { explicit: !!engine?.explicit, engine: engine?.engine ?? '', hasModel: !!engine?.hasModel, parent: engine?.parent ?? '',
+          hasParent: engine?.parent !== undefined, fallback: engine?.fallback ?? '', owners: engine?.owners ?? [],
+          now: Date.now(), closed: isClosed(), busy: this.planBusy(turn.id), child, edit: typeof args.id === 'string', hasId: args.id !== undefined, ko: language === 'ko',
+          foreignOwner: entry.name === 'request.session-set-parent' ? owner?.parent?.sessionId !== undefined && owner.parent.sessionId !== session.id
+            : typeof args.sessionId === 'string' && args.sessionId !== session.id && owner?.parent?.sessionId !== session.id,
+          missingSession: typeof args.sessionId === 'string' && !owner },
+        access,
+      });
+    const targets = judged.targets;
     const title = tx(textLanguage, judged.titleKo, judged.titleEn);
     const done = (message: string): string => `${title} · ${message}`;
     // Distinguish reads, screen view commands and other changes in activity.
     const effect: AppActionDisplayEffect = judged.display;
-    // While a plan waits or runs, block other changes for this request but allow reads.
-    if (judged.effect !== 'read' && this.planBusy(turn.id)) {
-      const message = tx(language, '이 요청의 계획이 대기·실행 중이라 다른 바꾸기를 실행하지 않았습니다. 계획이 끝난 뒤 다시 요청하세요.',
-        'A plan of this request is waiting or running, so no other change was run. Try again after it ends.');
-      return refuse('plan-running', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.planRunningOther') });
-    }
-    // Before creating a chat, validate title, tag and text and check tag existence in app-action-create-session.ts.
-    const precheck = judged.creation ? await createSessionPrecheck(args, language, () => this.readTags(session, turn, signal), judged.creation) : undefined;
-    if (precheck && !precheck.ok) return refuse('invalid', precheck.message, entry.name, {}, { outcome: 'failed', detail: clip(precheck.message, 300), detailI18n: precheck.i18n });
-    // Validate chat creation input before the approval card.
-    const shape = createSessionShapeProblem(entry.name, args, language, text => this.host.redact(text), judged.titleIssue);
-    if (shape) return refuse('invalid', shape.message, entry.name, { field: shape.path, expected: shape.expected }, { outcome: 'failed', detail: clip(shape.message, 300), detailI18n: shape.i18n });
-    if (this.host.closed(session, turn, signal)) return ended();
-
-    // Check destination, chain and duplicates for instructions to any chat including this one. Only reads reach here with unknown origin.
-    const targets = judged.targets;
-    const claimed = await this.claim(session, turn, entry, judged, args, language, signal);
-    if ('refuse' in claimed) return refuse(claimed.refuse.code, claimed.refuse.message, entry.name, claimed.refuse.extra, claimed.refuse.display);
-    const claim = claimed.claim;
-    if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-
-    // Apply the same card requirements as for plan steps.
-    const mode: ApprovalMode = turn.execution?.approval ?? 'ask';
-    // Remote sends remain changes and skip local cards outside 'ask' chats. The destination computer handles approvals and questions.
-    const remoteSend = judged.remote;
-    const auto = !this.needsApprovalCard({ args, judged }, mode, autoApproves(session, mode, this.host.consented()));
     // Pin values read at card creation (or now without a card) over any matching model arguments at execution.
     let pin: Record<string, unknown> | undefined;
     // After approval pass the preview call ID in a reserved field to route the command only to the previewed window.
@@ -1640,7 +1573,8 @@ export class AppActionRunner {
     let shownFrom: string | undefined;
     // Keep saved values from schedule prechecks to populate omitted fields on edit cards.
     let scheduleBefore: (Omit<ScheduleListResult['schedules'][number], 'script' | 'local'> & { script?: unknown; local?: unknown }) | undefined;
-    // Build the same card before asking and after a parent directory refusal if no previous card was shown.
+    let preview: string | undefined;
+    let built: { card: AppActionCard; pin?: Record<string, unknown> } | undefined;
     const buildCard = (preview?: string): { card: AppActionCard; pin?: Record<string, unknown> } => {
       const card: AppActionCard = { action: entry.name, title: clip(appActionCardTitle(entry.name, textLanguage), 500) };
       const hideInput = inputRedactor([{ name: entry.name, args }]);
@@ -1689,212 +1623,426 @@ export class AppActionRunner {
       if (sawExternal(turn)) card.external = true;
       return { card, pin: change?.pin };
     };
-    if (auto) pin = judged.effect === 'read' ? undefined : this.host.change(entry.name, args)?.pin;
-    else {
-      // Preview change-grade screen commands once for a target summary. Return preview failures directly without showing a card.
-      let preview: string | undefined;
-      if (entry.channel === 'screen' && judged.grade === 'change') {
-        const previewId = randomUUID();
-        previewUnattended = unattendedScreen(turn);
-        const previewed = await this.screenPreview(session, turn, entry, args, signal, language, done, note, effect, previewId, previewUnattended);
-        if (typeof previewed !== 'string' && previewed !== undefined) { this.unclaim(claim, true); return previewed; }
-        preview = previewed;
-        previewedScreen = previewId;
-      }
-      // Check shared schedule save validation before displaying a card to avoid asking for approval of invalid inputs.
-      let invalid: WireText | undefined;
-      if (entry.name === 'request.schedule-save') {
-        let existing: (Omit<ScheduleListResult['schedules'][number], 'script' | 'local'> & { script?: unknown; local?: unknown }) | undefined;
-        if (typeof args.id === 'string') {
-          // Read only this schedule to avoid the 1 MiB list limit. Fetch script and local task details (command, URL and wake trigger) separately to match execution defaults.
-          const read = async (kind: 'schedule-list' | 'schedule-precheck-get', callArgs: Record<string, unknown>) => {
-            const reply = await this.exchange({ id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: 'request',
-              kind, args: callArgs, sentFrom: claim.sentFrom ?? { via: 'local' } }, signal, REPLY_WAIT_MS);
-            return reply !== 'aborted' && reply !== 'timeout' && reply.ok && isRecord(reply.result) ? reply.result : undefined;
-          };
-          const listed = await read('schedule-list', { id: args.id });
-          if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-          if (listed && Array.isArray(listed.schedules)) {
-            existing = (listed as unknown as ScheduleListResult).schedules.find(item => item.id === args.id);
-            if (!existing) invalid = wire('wireGithub.schedule.notFound');
-          }
-          if (existing && (existing.script || existing.local)) {
-            const detail = await read('schedule-precheck-get', { id: args.id });
-            if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-            // If details are unavailable, leave validation to execution since omitted values cannot be filled.
-            existing = detail ? { ...existing, script: detail.script, local: detail.local } : undefined;
-          }
-        }
-        scheduleBefore = existing;
-        if (args.id === undefined || existing) invalid ??= scheduleSaveProblem(args, existing);
-      }
-      if (invalid) { this.unclaim(claim, true); const said = wireLocal(invalid, '', language === 'ko' ? 'ko' : 'en'); return refuse('invalid', said, entry.name, {}, { effect, outcome: 'failed', detail: said, detailI18n: invalid }); }
-      // Even user requests require request.set-approval-consent before full chat access. Return the refusal before displaying a card.
-      if (this.host.change(entry.name, args)?.denied === 'no-consent') {
-        this.unclaim(claim, true);
-        const said = wireLocal(wire('wireWork.sessionApproval.noConsent'), '', language === 'ko' ? 'ko' : 'en');
-        return refuse('invalid', said, entry.name, {}, { effect, outcome: 'failed', detail: said, detailI18n: wire('wireWork.sessionApproval.noConsent') });
-      }
-      let revoke: { lines: CardParts; counts: { devices: number } } | undefined;
-      if (entry.name === REVOKE_ALL) {
-        const checked = await this.revokeAllPreview(session, turn, entry, args, claim.sentFrom ?? { via: 'local' }, signal, language, done, note);
-        if ('result' in checked) { this.unclaim(claim, true); return checked.result; }
-        if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-        revoke = checked;
-        approvedRevoke = checked.counts;
-      }
-      const built = buildCard(preview);
-      // Use the queried device count, ignoring model input. app-action-approval.ts keeps this description expanded.
-      if (revoke) { built.card.details = drawCardParts(revoke.lines, textLanguage); built.card.detailsI18n = revoke.lines; }
-      // If the latest scan cannot supply any memory entries for this row, reject before displaying a card that would fail after approval.
-      if (entry.name === 'request.migrate-memory-apply' && Array.isArray(built.pin?.items) && built.pin.items.length === 0) {
-        this.unclaim(claim, true);
-        const said = tx(language, /* i18n-keep: Model reply paired with detailI18n. */ '올릴 기억을 찾지 못했습니다. 그 줄을 다시 훑은 뒤 올리십시오.', 'No memories to add were found. Scan that row again, then add them.');
-        return refuse('invalid', said, entry.name, {}, { effect, outcome: 'failed', detail: said, detailI18n: wire('wireWork.appAction.memoryApplyNothing') });
-      }
-      const card = built.card;
-      pin = built.pin;
-      const answer = await this.ask(session, turn, signal, card, this.approvalBody(textLanguage, card.title), undefined, this.approvalBodyI18n(entry.name, card.title));
-      // After waiting, recheck the same request and setting. Skip execution on refusal or expiry.
-      if (answer === 'declined') {
-        this.unclaim(claim, false);
-        const message = SAID.declined(language);
-        return refuse('declined', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.declined') });
-      }
-      if (answer !== 'accepted' || this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-      if (!this.host.enabled()) { this.unclaim(claim, false); return off(entry.name); }
-      // Reread current values as when building the card. Stop if any displayed value changed.
-      if (card.change) {
-        // Compare raw fragments so switching the UI language during approval leaves equal values unchanged.
-        const now = this.host.change(entry.name, args);
-        if (!now || JSON.stringify(now.from) !== shownFrom) {
-          this.unclaim(claim, false);
-          const message = tx(language, '카드를 연 뒤 값이 바뀌어 실행하지 않았습니다. 다시 요청하세요', 'The value changed after the card was opened, so nothing was run. Request again.');
-          return refuse('changed', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.changedAfterCard') });
-        }
-      }
-      // Recount devices just before revoking all and stop on a mismatch with the card.
-      if (revoke) {
-        const again = await this.revokeAllPreview(session, turn, entry, args, claim.sentFrom ?? { via: 'local' }, signal, language, done, note, revoke.counts);
-        if ('result' in again) { this.unclaim(claim, false); return again.result; }
-        if (this.host.closed(session, turn, signal)) { this.unclaim(claim, false); return ended(); }
-        if (!this.host.enabled()) { this.unclaim(claim, false); return off(entry.name); }
-      }
-    }
-    if (claim.dupKey && this.duplicate(claim.dupKey, true)) {
-      this.unclaim(claim, false);
-      const message = tx(language, '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.');
-      return refuse('duplicate', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.duplicateSend') });
-    }
-    const overBudget = this.budgetGate(session, turn, claim, entry, args);
-    if (overBudget.refuse) {
-      this.unclaim(claim, true);
-      return refuse('budget', overBudget.refuse, entry.name, {}, overBudget.refuseI18n ? { outcome: 'failed', detail: overBudget.refuse, detailI18n: overBudget.refuseI18n } : undefined, overBudget.refuseText);
-    }
 
-    // Dispatch to the main process and await a matching ID. Missing channels were rejected earlier.
-    // Only reads from unknown origins in old records reach this point. Run them locally since they cannot increase permissions.
-    const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind, args: { ...stripCreateExtras(entry.name, pin ? { ...args, ...pin } : args), ...(previewedScreen ? { [SCREEN_PREVIEW_ARG]: previewedScreen } : {}), ...(approvedRevoke ? { approved: approvedRevoke } : {}) }, sentFrom: claim.sentFrom ?? { via: 'local' },
-      ...(entry.channel === 'screen' && (previewedScreen ? previewUnattended : unattendedScreen(turn)) ? { unattended: true as const } : {}) };
+    let batch: ActionJobs = first;
+    const next = (facts: Partial<ActionEvent>) => runApi().aaNext(machine, run, {
+      uses: [], login: '', answer: '', closed: false, enabled: false, now: Date.now(), here: '', shown: '', current: '',
+      empty: false, denied: false, invalid: false, detail: false, devices: '', door: '', unavailable: false, tag: '', folded: '', tags: [], ...facts,
+    });
+    const answerOf = (value: ExecutionReply) => typeof value === 'string' ? value : value.ok ? 'ok' : value.code;
+    const dataOf = (value: ExecutionReply) => typeof value !== 'string' && value.ok && isRecord(value.result) ? value.result : undefined;
+    const failed = (value: ExecutionReply) => {
+      if (typeof value === 'string' || value.ok) throw new Error('Expected a failed app action response');
+      return value;
+    };
+    const invalid = (i18n: WireText, message = wireLocal(i18n, '', language === 'ko' ? 'ko' : 'en')) =>
+      refuse('invalid', message, entry.name, {}, { effect, outcome: 'failed', detail: message, detailI18n: i18n });
+    const here = () => JSON.stringify(clip(session.title.trim() || session.id, 60));
     const summaryId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : session.id;
-    const previousStatuses = entry.name === 'request.stop' ? beforeStop(this.host.session(summaryId)) : [];
-    const reply = explainReply(entry.name, args, await this.executeAction(call, signal, REPLY_WAIT_MS, entry, judged.effect, view, turn));
-
-    // Classify and record activity, then return compact JSON. For single actions add outcome while preserving ok.
-    if (reply === 'aborted') return ended();
-    if (reply === 'timeout') {
-      const late = tx(textLanguage, '앱이 제때 답하지 않아 결과를 확인하지 못했습니다', 'The app did not answer in time');
-      note(entry.name, done(late), false, auto, undefined, { effect, outcome: 'unknown', detail: clip(late, 300) });
-      // Include call.id for non-read screen commands so screen.call-result can query the main process ledger later.
-      const asked = entry.channel === 'screen' && effect !== 'read' ? { data: { callId: call.id } } : {};
-      return { text: JSON.stringify({ ok: false, outcome: 'unknown', code: 'timeout', message: tx(language, '앱이 120초 안에 답하지 않아 결과를 확인하지 못했습니다. 실행됐는지 알 수 없습니다.', 'The app did not answer within 120 seconds; whether it ran is unknown.'), ...asked }), isError: true };
-    }
-    if (!reply.ok) {
-      // Mark unverified screen commands, remote sends and changes that may still finish as unknown after dispatch to prevent retries.
-      const unconfirmed = reply.code === 'unconfirmed';
-      // The main process confirmed no execution. Restore the chain count and remove the duplicate record to allow retries.
-      // Keep both records for unknown outcomes because execution may have occurred.
-      if (!unconfirmed) this.unclaim(claim, true);
-      const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en');
-      const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en');
-      note(entry.name, done(seenText || reply.code), false, auto, undefined, {
-        effect,
-        outcome: unconfirmed ? 'unknown' : 'failed',
-        detail: clip(seenText || reply.code, 300),
-        ...(reply.message && reply.messageI18n ? { detailI18n: reply.messageI18n } : {}),
-      }, reply.code);
-      return { text: JSON.stringify(redactValue({ ok: false, ...(unconfirmed ? { outcome: 'unknown' } : {}), code: reply.code, message: failText, ...(unconfirmed ? { hint: entry.channel === 'screen' || remoteSend ? tx(language, /* i18n-keep: App action result for the model only. */ '다시 보내지 마세요. data.callId 가 있으면 screen.call-result 로 확인하세요.', 'Do not send again. If data.callId is present, check with screen.call-result.')
-        : tx(language, /* i18n-keep: App action result for the model only. */ '이미 끝났을 수 있습니다. 다시 부르지 말고 먼저 상태를 확인하세요.', 'It may already have finished. Do not call it again; check the state first.') } : {}), ...(reply.data ? { data: reply.data } : {}) }, text => this.host.redact(text))), isError: true };
-    }
-    // Forward screen data verbatim. Enforce the main process limit again, omitting data and returning failure above 3,000 bytes.
-    if (reply.verdict?.oversized) {
-      const message = tx(language, /* i18n-keep: App action result for the model only. */ '화면 결과가 너무 커서 싣지 못했습니다.', 'The screen result was too large to include.');
-      const said = humanText(message, wire('wireWork.appAction.screenResultTooBig'), language, textLanguage);
-      note(entry.name, done(said), false, auto, undefined, { effect, outcome: 'failed', detail: clip(said, 300), detailI18n: wire('wireWork.appAction.screenResultTooBig') });
-      return { text: JSON.stringify({ ok: false, outcome: 'failed', code: 'failed', message }), isError: true };
-    }
-    // Forward remote send results verbatim without summarizing from a local conversation.
-    const summaryTarget = !remoteSend && (entry.name === 'request.send' || entry.name === 'request.stop') ? this.host.session(summaryId) : undefined;
-    const summarized = sendStopSummary(summaryTarget, entry.name, args, session.id, reply.result, language, previousStatuses);
-    let replyResult = drawResultNotes(summarized.result, language);
-    const resultDecision = replyOutcome(entry.name, reply, summarized);
-    let outcome = resultDecision.outcome;
-    let okRecord = resultDecision.success;
-    // After creation apply name, tag and first message in order. Keep the chat on failure and report partial or unknown with the failed and unattempted steps.
-    const createdId = isRecord(replyResult) && typeof replyResult.sessionId === 'string' ? replyResult.sessionId : undefined;
+    let sentFrom: SentFrom = from ?? { via: 'local' };
+    let auto = child;
+    let admissionError: Refusal | undefined;
+    let shape: ReturnType<typeof createSessionShapeProblem>;
+    let tags: readonly CreateTagRow[] | undefined;
+    let tagId: string | undefined;
+    let accounts: string[] = [];
+    let problem: WireText | undefined;
+    let budget: ReturnType<AppActionHost['chargeBudget']> = {};
+    let previousStatuses: string[] = [];
+    let call: AppActionCall;
+    let reply: ExecutionReply = 'aborted';
+    let asked: { data?: { callId: string } } = {};
+    let summarized: ActionSummary = { result: undefined };
+    let result: unknown;
+    let createdId: string | undefined;
     let followFailure: CreateFollowFailure | undefined;
-    const madeId = entry.name === CREATE_SESSION && okRecord ? createdId : undefined;
-    if (precheck && okRecord && createdId) {
-      const followed = await createSessionFollow(createdId, args, precheck.ok ? precheck.tagId : undefined, language, (name, stepArgs) => this.followStep(session, turn, catalog, name, stepArgs, signal, language), judged.follow);
-      replyResult = { ...(replyResult as Record<string, unknown>), ...followed.result };
-      followFailure = followed.failure;
-      if (followFailure) { outcome = followFailure.unknown ? 'unknown' : 'partial'; okRecord = false; }
-    }
-    // Read placement and workspace after sending the first message because sending may determine the chat directory.
-    if (madeId) replyResult = { ...(replyResult as Record<string, unknown>), ...createSessionPlace(this.host.session(madeId)) };
-    // Check warnings against the actual account selected at creation since automatic selection may switch accounts.
-    const made = okRecord && createdId ? this.host.session(createdId) : undefined;
-    const madeArgs = made ? { ...args, engine: made.engine, account: made.account } : args;
-    const limitWarning = okRecord && createdId ? createSessionLimitWarning(entry.name, madeArgs, language, (engine, account) => this.host.accountUse(engine, account)) : undefined;
-    if (limitWarning) replyResult = { ...(replyResult as Record<string, unknown>), warning: limitWarning };
-    const saved = okRecord && isRecord(reply.result) ? savedMemory(entry.name, reply.result) : undefined;
-    const undo: AppActionRecord['undo'] = saved ? { kind: 'memory', id: saved.id, rev: saved.rev, scope: saved.scope }
-      : entry.channel === 'screen' && isRecord(reply.result) && typeof reply.result.undo === 'string' && reply.result.undo ? { kind: 'layout', id: clip(reply.result.undo, 200) } : undefined;
-    // Use original results for classification and rollback. Redact a copy before clipping for the model.
-    // Mask secret fragments beside screen truncation markers and remove the markers.
-    // redactScreenText handles full and overlapping values together on the original text to prevent leaks.
-    const redact = (text: string): string => (entry.channel === 'screen' ? redactScreenText(text) : this.host.redact(text));
-    const takesOffset = Object.prototype.hasOwnProperty.call(entry.params.properties, 'offset');
-    const page = judged.page === 'list'
-      ? fixedPage(replyResult, resultDecision.list, outcome, redact) : undefined;
-    let shown = page?.shown ?? redactValue({ ok: true, outcome, result: replyResult ?? null }, redact) as { result: unknown };
-    const attachGuide = judged.guide && okRecord;
-    // Return this text unchanged within the limit, matching limited. Shrink oversized pages only if offset is supported to avoid repeating the same prefix.
-    let fitText = page?.text;
-    const resultBytes = judged.limit;
-    if (!attachGuide && !page) {
-      let text = (judged.page === 'longValue' ? longValueText(shown, args.offset) : undefined) ?? JSON.stringify(shown);
-      if (judged.page === 'whole' && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) {
-        text = longValueText({ ...shown, result: { longValue: shown.result } }, args.offset) ?? text;
+    let followResult: ChildResult | undefined;
+    let followName = '';
+    let sent: string | undefined;
+    let saved: CommonMemory | undefined;
+    let undo: AppActionRecord['undo'];
+    let page: ReturnType<typeof fixedPage>;
+    let shown!: { result: unknown };
+    let candidate: string | undefined;
+    let fitText: string | undefined;
+    let plain = false;
+    let maskedResult: { value: unknown } | undefined;
+    const redact = (text: string) => entry.channel === 'screen' ? redactScreenText(text) : this.host.redact(text);
+    const ui = () => this.host.textLanguageOf(session);
+    const modelText = (key: WireText | undefined, fallback = '') => wireLocal(key, fallback, language === 'ko' ? 'ko' : 'en');
+
+    try {
+      drive: for (;;) {
+        for (const job of batch.jobs) {
+          switch (job) {
+            case 'stripPreview': delete args[SCREEN_PREVIEW_ARG]; break;
+            case 'origin': case 'forbidden': case 'screenIssue': case 'relation': case 'memory': {
+              const values = this.admissionValues(session, turn, entry, language, args, generated, judged, closed);
+              if ('refuse' in values) admissionError = values.refuse;
+              if (run < 0) return reject(admissionError!);
+              batch = next({ invalid: !!admissionError, closed: isClosed() });
+              continue drive;
+            }
+            case 'create': {
+              if (judged.resolveParent) args.parentSessionId = session.id;
+              const issue = applyCreateEngine(args, language, engine!, engineChoice);
+              if (issue) {
+                admissionError = { code: 'invalid', message: issue.message, display: { outcome: 'failed', detail: clip(issue.message, 300), detailI18n: issue.i18n } };
+                batch = next({ invalid: true });
+                continue drive;
+              }
+              const facts = createAccountFacts(args, {
+                parent: id => this.host.session(id), newChatAccount: id => this.host.newChatAccount(id), use: (id, account) => this.host.accountUse(id, account),
+              });
+              accounts = facts.candidates;
+              const relation = judged.relation === 'parentOnlyThis' ? wire('wireWork.appAction.parentOnlyThis') : undefined;
+              if (relation) {
+                const message = modelText(relation);
+                admissionError = { code: 'invalid', message, display: { outcome: 'failed', detail: message, detailI18n: relation } };
+              }
+              batch = next({ invalid: !!admissionError, uses: facts.uses, login: facts.loginUse });
+              continue drive;
+            }
+            case 'account': args.account = accounts[batch.index!]; break;
+            case 'invalidAdmission': return reject(admissionError!);
+            case 'busy': {
+              const message = tx(language, '이 요청의 계획이 대기·실행 중이라 다른 바꾸기를 실행하지 않았습니다. 계획이 끝난 뒤 다시 요청하세요.',
+                'A plan of this request is waiting or running, so no other change was run. Try again after it ends.');
+              return refuse('plan-running', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.planRunningOther') });
+            }
+            case 'tags': {
+              tags = await this.readTags(session, turn, signal);
+              batch = next({ answer: tags ? 'ok' : 'unreadable', ...tagFacts(args.tag as string, tags ?? []) });
+              continue drive;
+            }
+            case 'rememberTag': tagId = tags![batch.index!].id; break;
+            case 'badCreate': case 'tagMissing': case 'tagUnreadable': case 'tagAmbiguous': {
+              await Promise.resolve();
+              const error = createProblem(job === 'badCreate' ? judged.creation : job, language);
+              return refuse('invalid', error.message, entry.name, {}, { outcome: 'failed', detail: clip(error.message, 300), detailI18n: error.i18n });
+            }
+            case 'shape': {
+              if (judged.parentBy) args.parentBy = 'ai';
+              if (judged.here) args.place = 'here';
+              if (judged.creation) await Promise.resolve();
+              shape = createSessionShapeProblem(entry.name, args, language, text => this.host.redact(text), judged.titleIssue);
+              const closed = isClosed();
+              if (!shape && !closed) break;
+              batch = next({ answer: 'shape', invalid: !!shape, closed });
+              continue drive;
+            }
+            case 'badShape': return refuse('invalid', shape!.message, entry.name, { field: shape!.path, expected: shape!.expected },
+              { outcome: 'failed', detail: clip(shape!.message, 300), detailI18n: shape!.i18n });
+            case 'temporary': case 'missing': {
+              const info = this.instructInfo(session, turn, entry, judged, args, language);
+              if (!info || !('refuse' in info)) throw new Error('Missing destination refusal');
+              return reject(info.refuse);
+            }
+            case 'duplicate': case 'chain-limit': return reject(this.claimFailure(job, batch.bound, language));
+            case 'extend': {
+              const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, chainId, batch, args, hide), signal);
+              batch = next({ answer: accepted ? 'accepted' : 'declined', closed: isClosed(), here: here() });
+              continue drive;
+            }
+            case 'originStamp': {
+              if (!from) throw new Error('Missing app action origin');
+              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId,
+                chainCount: batch.count, root: from.via === 'ai' ? from.root : from };
+              break;
+            }
+            case 'guard': case 'claimed': case 'refreshAccess': {
+              await Promise.resolve();
+              const stopped = isClosed();
+              const live = accessFacts(job === 'refreshAccess');
+              if (job === 'guard' && !stopped && live.mode === access.mode && live.automatic === access.automatic) break;
+              batch = runApi().aaResume(machine, run, live, stopped, Date.now());
+              continue drive;
+            }
+            case 'auto': auto = true; break;
+            case 'pin': pin = this.host.change(entry.name, args)?.pin; break;
+            case 'screen': case 'revoke': case 'recount': {
+              const id = randomUUID();
+              if (job === 'screen') { previewedScreen = id; previewUnattended = unattendedScreen(turn); }
+              reply = await this.exchange({ id, sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind,
+                args: { ...args, [SCREEN_PREVIEW_ARG]: true }, sentFrom, ...(previewUnattended ? { unattended: true as const } : {}) }, signal, REPLY_WAIT_MS);
+              const data = dataOf(reply);
+              // Resume after the preview helper's original promise boundary.
+              if (data || job !== 'screen') await Promise.resolve();
+              batch = next({ answer: answerOf(reply), closed: isClosed(), enabled: this.host.enabled(),
+                devices: typeof data?.devices === 'number' ? String(data.devices) : '', door: typeof data?.door === 'string' ? data.door : '', unavailable: data?.code === 'unavailable' });
+              continue drive;
+            }
+            case 'summary': {
+              const data = dataOf(reply)?.data;
+              if (isRecord(data) && typeof data.summary === 'string' && data.summary) preview = clip(redactScreenText(data.summary), DETAIL_VALUE_MAX);
+              break;
+            }
+            case 'schedule-list': case 'schedule-precheck-get': {
+              reply = await this.exchange({ id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: 'request',
+                kind: job, args: { id: args.id }, sentFrom }, signal, REPLY_WAIT_MS);
+              const data = dataOf(reply);
+              await Promise.resolve();
+              let answer = 'unavailable';
+              if (job === 'schedule-list' && Array.isArray(data?.schedules)) {
+                scheduleBefore = (data as unknown as ScheduleListResult).schedules.find(item => item.id === args.id);
+                answer = scheduleBefore ? 'ok' : 'missing';
+              } else if (job === 'schedule-precheck-get') {
+                scheduleBefore = data && scheduleBefore ? { ...scheduleBefore, script: data.script, local: data.local } : undefined;
+                if (scheduleBefore) answer = 'ok';
+              }
+              batch = next({ answer, closed: isClosed(), detail: !!(scheduleBefore?.script || scheduleBefore?.local) });
+              continue drive;
+            }
+            case 'validateSchedule': problem = scheduleSaveProblem(args, scheduleBefore); break;
+            case 'change': {
+              const denied = !problem && this.host.change(entry.name, args)?.denied === 'no-consent';
+              if (!problem && !denied) break;
+              batch = next({ answer: 'change', invalid: !!problem, denied });
+              continue drive;
+            }
+            case 'memoryPin': {
+              built = buildCard(preview);
+              batch = next({ empty: Array.isArray(built.pin?.items) && built.pin.items.length === 0 });
+              continue drive;
+            }
+            case 'scheduleInvalid': return invalid(problem!);
+            case 'scheduleMissing': return invalid(wire('wireGithub.schedule.notFound'));
+            case 'consent': return invalid(wire('wireWork.sessionApproval.noConsent'));
+            case 'noMemory': return invalid(wire('wireWork.appAction.memoryApplyNothing'), tx(language,
+              /* i18n-keep: App action result for the model only. */ '올릴 기억을 찾지 못했습니다. 그 줄을 다시 훑은 뒤 올리십시오.', 'No memories to add were found. Scan that row again, then add them.'));
+            case 'counts': approvedRevoke = { devices: dataOf(reply)!.devices as number }; break;
+            case 'open': {
+              const preparedCard = built ?? buildCard(preview);
+              const card = preparedCard.card;
+              pin = preparedCard.pin;
+              if (approvedRevoke) {
+                const lines = [wire('wireWork.appActionCard.revokeAllCounts', approvedRevoke)];
+                card.details = drawCardParts(lines, textLanguage);
+                card.detailsI18n = lines;
+              }
+              const answer = await this.ask(session, turn, signal, card, this.approvalBody(textLanguage, card.title), undefined, this.approvalBodyI18n(entry.name, card.title));
+              const closed = isClosed();
+              const enabled = this.host.enabled();
+              const current = answer === 'accepted' && !closed && enabled && card.change ? this.host.change(entry.name, args) : undefined;
+              batch = next({ answer, closed, enabled, shown: card.change ? shownFrom ?? '' : '', current: current ? JSON.stringify(current.from) : '' });
+              continue drive;
+            }
+            case 'declined': {
+              const message = SAID.declined(language);
+              return refuse('declined', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.declined') });
+            }
+            case 'changed': {
+              const message = tx(language, '카드를 연 뒤 값이 바뀌어 실행하지 않았습니다. 다시 요청하세요', 'The value changed after the card was opened, so nothing was run. Request again.');
+              return refuse('changed', message, entry.name, {}, { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.changedAfterCard') });
+            }
+            case 'ended': return ended();
+            case 'off': return off(entry.name);
+            case 'pause': case 'charge': {
+              budget = this.host.chargeBudget(session, turn, job === 'charge' ? { delegations: 1 } : {});
+              if (budget.refuse) { batch = next({ answer: 'budget' }); continue drive; }
+              break;
+            }
+            case 'budget': return child ? { ok: false, message: budget.refuse! }
+              : refuse('budget', budget.refuse!, entry.name, {}, budget.refuseI18n ? { outcome: 'failed', detail: budget.refuse!, detailI18n: budget.refuseI18n } : undefined, budget.refuseText);
+            case 'statuses': previousStatuses = beforeStop(this.host.session(summaryId)); break;
+            case 'plain': plain = true; break;
+            case 'send': case 'sendRead': {
+              call = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind,
+                args: { ...stripCreateExtras(entry.name, pin ? { ...args, ...pin } : args), ...(previewedScreen ? { [SCREEN_PREVIEW_ARG]: previewedScreen } : {}), ...(approvedRevoke ? { approved: approvedRevoke } : {}) },
+                sentFrom, ...(entry.channel === 'screen' && (previewedScreen ? previewUnattended : unattendedScreen(turn)) ? { unattended: true as const } : {}) };
+              const dispatched = !signal.aborted;
+              reply = dispatched ? this.hostReply(call, entry, await this.exchange(call, signal, REPLY_WAIT_MS)) : 'aborted';
+              if (job === 'sendRead') await Promise.resolve();
+              const raw = typeof reply !== 'string' && reply.ok ? reply.result : undefined;
+              summarized = { result: raw };
+              result = child || job === 'send' ? raw : drawResultNotes(raw, language);
+              createdId = isRecord(raw) && typeof raw.sessionId === 'string' ? raw.sessionId : undefined;
+              // Plain JSON needs one masking pass. Lists and long fields must use the
+              // original JS objects to mask rows before fitting offsets and pages.
+              if (plain && typeof reply !== 'string' && reply.ok && ['ok', 'outcome', 'result'].every(key => redact(key) === key)) {
+                maskedResult = { value: redactValue(result ?? null, redact, 1) };
+              }
+              batch = actionReply(machine, run, entry.name, raw, entry.channel === 'screen', {
+                answer: answerOf(reply), sent: dispatched, created: !!createdId,
+                delegationGone: typeof reply !== 'string' && !reply.ok && reply.messageI18n?.key === 'wireWork.stop.delegationGone',
+                masked: maskedResult ? JSON.stringify(maskedResult.value) ?? '' : '',
+              });
+              continue drive;
+            }
+            case 'effect': this.recordActionEffect(call!, entry, turn, batch.recorded!); break;
+            case 'settle': {
+              await Promise.resolve();
+              if (!child) result = drawResultNotes(summarized.result, language);
+              break;
+            }
+            case 'release': batch = next({ answer: batch.code }); continue drive;
+            case 'explain': reply = explainReply(entry.name, args, reply); break;
+            case 'callId': asked = { data: { callId: call!.id } }; break;
+            case 'timeout': {
+              const late = tx(textLanguage, '앱이 제때 답하지 않아 결과를 확인하지 못했습니다', 'The app did not answer in time');
+              note(entry.name, done(late), false, auto, undefined, { effect, outcome: 'unknown', detail: clip(late, 300) });
+              return { text: JSON.stringify({ ok: false, outcome: 'unknown', code: 'timeout', message: tx(language, '앱이 120초 안에 답하지 않아 결과를 확인하지 못했습니다. 실행됐는지 알 수 없습니다.', 'The app did not answer within 120 seconds; whether it ran is unknown.'), ...asked }), isError: true };
+            }
+            case 'oversized': {
+              const message = tx(language, /* i18n-keep: App action result for the model only. */ '화면 결과가 너무 커서 싣지 못했습니다.', 'The screen result was too large to include.');
+              const said = humanText(message, wire('wireWork.appAction.screenResultTooBig'), language, textLanguage);
+              note(entry.name, done(said), false, auto, undefined, { effect, outcome: 'failed', detail: clip(said, 300), detailI18n: wire('wireWork.appAction.screenResultTooBig') });
+              return { text: JSON.stringify({ ok: false, outcome: 'failed', code: 'failed', message }), isError: true };
+            }
+            case 'previewTimeout': {
+              const textLanguage = ui();
+              const previewId = previewedScreen!;
+              const late = wire('wireWork.appAction.previewTimeout');
+              const lateText = wireLocal(late, '', textLanguage === 'ko' ? 'ko' : 'en');
+              note(entry.name, done(lateText), false, false, undefined, { effect, outcome: 'failed', detail: lateText, detailI18n: late });
+              return { text: JSON.stringify({ ok: false, outcome: 'unknown', code: 'timeout', message: tx(language, /* i18n-keep: App action result for the model only. */ '앱이 120초 안에 미리보기에 답하지 않았습니다. 아무것도 실행하지 않았습니다.', 'The app did not answer the preview within 120 seconds; nothing was run.'), data: { callId: previewId } }), isError: true };
+            }
+            case 'unread': case 'countChanged': case 'revokeError': {
+              const failure = job === 'revokeError' ? failed(reply) : undefined;
+              const i18n = failure ? (failure.message ? failure.messageI18n : undefined)
+                : wire(job === 'countChanged' ? 'wireWork.appAction.revokeAllChanged' : 'wireWork.appAction.revokeAllUnread');
+              const code = failure?.code ?? (job === 'countChanged' ? 'changed' : reply === 'timeout' ? 'timeout' : 'failed');
+              const message = modelText(failure?.messageI18n ?? i18n, failure?.message);
+              const said = humanText(message, i18n, language, ui()) || code;
+              note(entry.name, done(said), false, false, undefined, { effect: 'change', outcome: 'failed', detail: clip(said, 300), ...(i18n ? { detailI18n: i18n } : {}) }, code);
+              return { text: JSON.stringify(redactValue({ ok: false, code, message }, text => this.host.redact(text))), isError: true };
+            }
+            case 'nothing': {
+              const i18n: WireText = { key: `wireWork.appAction.${batch.code}` };
+              const message = modelText(i18n);
+              const said = humanText(message, i18n, language, ui());
+              const body = batch.success ? { revoked: 0 } : { code: 'unavailable', door: dataOf(reply)?.door };
+              note(entry.name, done(said), batch.success!, false, undefined, { effect: 'change', outcome: batch.outcome!, detail: clip(said, 300), detailI18n: i18n });
+              return { text: JSON.stringify({ ok: true, outcome: batch.outcome, result: { ...body, message } }) };
+            }
+            case 'failure': case 'previewError': case 'childError': {
+              const error = failed(reply);
+              const code = batch.code || error.code;
+              const shownIn = job === 'failure' ? textLanguage : ui();
+              const failText = modelText(error.messageI18n, error.message);
+              const seen = wireLocal(error.messageI18n, error.message, shownIn === 'ko' ? 'ko' : 'en') || code;
+              const i18n = error.message ? error.messageI18n : undefined;
+              const unconfirmed = batch.outcome === 'unknown';
+              const label = child ? tx(shownIn, judged.titleKo, judged.titleEn) : title;
+              note(entry.name, `${label} · ${seen}`, false, auto, undefined, { effect: child ? 'change' : effect, outcome: batch.outcome!,
+                detail: clip(seen, 300), ...(i18n ? { detailI18n: i18n } : {}) }, child ? undefined : code);
+              if (child) return { ok: false, message: clip(this.host.redact(failText || code), 300), ...(i18n ? { i18n } : {}), ...(unconfirmed ? { unknown: true as const } : {}) };
+              const data = job === 'previewError' && unconfirmed ? { ...error.data, callId: previewedScreen } : error.data;
+              return { text: JSON.stringify(redactValue({ ok: false, ...(job === 'failure' && unconfirmed ? { outcome: 'unknown' } : {}),
+                code, message: failText, ...(batch.hint ? { hint: batch.hint } : {}), ...(data ? { data } : {}) }, text => this.host.redact(text))), isError: true };
+            }
+            case 'childUnknown': return { ok: false, unknown: true, message: reply === 'aborted' ? SAID.abortedUnknown(language)
+              : tx(language, /* i18n-keep: App action result for the model only. */ '앱이 제때 답하지 않아 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 필요할 때만 다시 하세요.', 'The app did not answer in time; it is unknown whether it ran. Check the state before redoing it.') };
+            case 'queue': {
+              const target = this.host.session(child ? String(args.sessionId) : summaryId);
+              const stop = entry.name === 'request.stop';
+              const facts = queueFacts(target, args, stop);
+              const answer = runApi().aaQueue(machine, run, !!target, previousStatuses, facts.request, facts.queue, facts.turns);
+              if (target) summarized = drawQueue(target, summaryId, stop, answer, language);
+              result = child ? summarized.result : drawResultNotes(summarized.result, language);
+              batch = answer;
+              continue drive;
+            }
+            case 'childResult': {
+              const shownIn = ui();
+              const label = tx(shownIn, judged.titleKo, judged.titleEn);
+              const seen = shownIn === language ? result : queueSummaryIn(summarized, shownIn);
+              const outcome = batch.outcome!;
+              note(entry.name, `${label} · ${outcomeLine(outcome, seen, shownIn)}`, batch.success!, true, undefined, { effect: 'change', outcome,
+                ...(summarized.i18n ? { detail: outcomeDetail(seen, shownIn), detailI18n: summarized.i18n } : {}) });
+              return batch.success ? { ok: true, result } : { ok: false, message: clip(this.host.redact(outcomeLine(outcome, result, language)), 300) };
+            }
+            case 'follow': {
+              const [name, values] = createFollowCall(createdId!, args, tagId, batch.step!);
+              followName = name;
+              followResult = await this.followStep(session, turn, catalog, name, values, signal, language);
+              if (batch.step === 'text' && followResult.ok && isRecord(followResult.result) && typeof followResult.result.status === 'string') sent = followResult.result.status;
+              batch = next({ answer: followResult.ok ? 'ok' : followResult.unknown ? 'unknown' : 'failed' });
+              continue drive;
+            }
+            case 'followDone': result = { ...result as Record<string, unknown>, did: judged.follow, ...(sent === undefined ? {} : { sent }) }; break;
+            case 'followFailed': {
+              if (!followResult || followResult.ok) throw new Error('Expected a failed creation step');
+              const failure = createFollowError(createdId!, language, judged.follow, batch.index!, followName, followResult);
+              result = { ...result as Record<string, unknown>, ...failure.result };
+              followFailure = failure.failure;
+              break;
+            }
+            case 'placement': {
+              if (!createdId) break;
+              const made = this.host.session(createdId);
+              result = { ...result as Record<string, unknown>, ...createSessionPlace(made) };
+              const madeArgs = made ? { ...args, engine: made.engine, account: made.account } : args;
+              const warning = batch.success && createSessionLimitWarning(entry.name, madeArgs, language, (engine, account) => this.host.accountUse(engine, account));
+              if (warning) result = { ...result as Record<string, unknown>, warning };
+              break;
+            }
+            case 'memoryUndo': {
+              const raw = dataOf(reply);
+              saved = raw?.memory as CommonMemory | undefined;
+              if (saved) undo = { kind: 'memory', id: saved.id, rev: saved.rev, scope: saved.scope };
+              break;
+            }
+            case 'layoutUndo': {
+              const id = dataOf(reply)?.undo;
+              if (typeof id === 'string' && id) undo = { kind: 'layout', id: clip(id, 200) };
+              break;
+            }
+            case 'fixedList': page = fixedPage(result, batch.list!, batch.outcome, redact); break;
+            case 'mask': {
+              const outcome = batch.outcome!;
+              if (batch.text && maskedResult && redact(outcome) === outcome) {
+                shown = { result: maskedResult.value };
+                fitText = batch.text;
+              } else {
+                shown = page?.shown ?? redactValue({ ok: true, outcome, result: result ?? null }, redact) as { result: unknown };
+                fitText = page?.text;
+              }
+              break;
+            }
+            case 'longValue': candidate = longValueText(shown, args.offset); break;
+            case 'whole': case 'report': {
+              candidate = JSON.stringify(shown);
+              if (args.offset !== undefined || Buffer.byteLength(candidate, 'utf8') > RESULT_BYTES) {
+                candidate = (job === 'whole' ? longValueText({ ...shown, result: { longValue: shown.result } }, args.offset)
+                  : longValueText(shown, args.offset, 'report')) ?? candidate;
+              }
+              break;
+            }
+            case 'fit': {
+              if (fitText !== undefined) break;
+              const text = candidate ?? JSON.stringify(shown);
+              if (Buffer.byteLength(text, 'utf8') <= judged.limit) fitText = text;
+              break;
+            }
+            case 'shrink': {
+              if (fitText === undefined) shown = shrinkPage(result, entry.channel === 'screen', args, batch.outcome, redact) ?? shown;
+              break;
+            }
+            case 'activity': {
+              const outcome = batch.outcome!;
+              // If a follow-up stops, render activity with a UI wire key, preferring the main process key over model text.
+              // Render other activity languages from the original. Reuse redacted fixed lists since they have no translatable guidance fields.
+              const seen = page || textLanguage === language ? shown.result
+                : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), redact);
+              // A saved memory shows its own text in the saved line, so no translated detail is attached.
+              const detail = saved ? clip(this.host.redact(saved.text), 300) : followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) || outcomeDetail(seen, textLanguage) : outcomeDetail(seen, textLanguage);
+              const detailI18n = saved ? undefined : followFailure ? followFailure.i18n : detail ? summarized.i18n ?? outcomeDetailI18n(shown.result) : undefined;
+              note(entry.name, done(followFailure && detail ? `${outcomeLabel(outcome, textLanguage)} · ${detail}` : outcomeLine(outcome, seen, textLanguage)),
+                batch.success!, auto, undo, { effect, outcome, ...(detail ? { detail } : {}), ...(detailI18n ? { detailI18n } : {}) });
+              break;
+            }
+            case 'finish': return { text: fitText ?? limitedWithMergeNextStep(shown, judged.limit,
+              { outcome: batch.outcome, ...(batch.hint ? { hint: batch.hint } : {}) }, language, !!batch.guide, redact) };
+            default: throw new Error(`Unknown app action operation ${job}`);
+          }
+        }
+        throw new Error('Missing app action wait');
       }
-      // For oversized results or explicit offsets, slice long fields as text and provide nextOffset.
-      const longField = judged.page === 'report' ? judged.page : undefined;
-      if (longField && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) text = longValueText(shown, args.offset, longField) ?? text;
-      if (Buffer.byteLength(text, 'utf8') <= resultBytes) fitText = text;
-      else if (takesOffset) shown = shrinkPage(replyResult, entry.channel === 'screen', args, outcome, redact) ?? shown;
+    } catch (error) {
+      if (run >= 0) runApi().aaAbandon(machine, run);
+      throw error;
     }
-    // If a follow-up stops, render activity with a UI wire key, preferring the main process key over model text.
-    // Render other activity languages from the original. Reuse redacted fixed lists since they have no translatable guidance fields.
-    const seen = page || textLanguage === language ? shown.result
-      : redactValue(drawResultNotes(queueSummaryIn(summarized, textLanguage), textLanguage), redact);
-    // A saved memory shows its own text in the saved line, so no translated detail is attached.
-    const detail = saved ? clip(this.host.redact(saved.text), 300) : followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) || outcomeDetail(seen, textLanguage) : outcomeDetail(seen, textLanguage);
-    const detailI18n = saved ? undefined : followFailure ? followFailure.i18n : detail ? summarized.i18n ?? outcomeDetailI18n(shown.result) : undefined;
-    note(entry.name, done(followFailure && detail ? `${outcomeLabel(outcome, textLanguage)} · ${detail}` : outcomeLine(outcome, seen, textLanguage)), okRecord, auto, undo, { effect, outcome, ...(detail ? { detail } : {}), ...(detailI18n ? { detailI18n } : {}) });
-    // For reads without offset support, suggest narrower arguments when clipped because the remainder is inaccessible. limited adds extra only on truncation.
-    // Restrict retry guidance to reads to avoid repeating changes.
-    const hint = !judged.retry ? {} : { hint: tx(language, /* i18n-keep: App action result for the model only. */ '결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.', 'The result was cut off. Call again with narrower arguments (fewer targets).') };
-    return { text: fitText ?? limitedWithMergeNextStep(shown, resultBytes, { outcome, ...hint }, language, attachGuide, redact) };
   }
 
   // Plans
@@ -2086,7 +2234,7 @@ export class AppActionRunner {
       if (info?.dupKey) dupKeys.add(info.dupKey);
       planned += 1;
       const chain = info ? { chainId: info.chainId, from: info.from } : { chainId: sentBy!.via === 'ai' ? sentBy!.chainId : turn.id, from: sentBy! };
-      const limit = this.limits.get(chain.chainId) ?? APP_ACTION_CHAIN_LIMIT;
+      const limit = this.chainLimitOf(chain.chainId);
       if (this.chainCountOf(chain.chainId, chain.from) + planned > limit && !autoApproves(session, turn.execution?.approval, this.host.consented())) {
         return stop('chain-limit', tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
       }
@@ -2634,18 +2782,6 @@ export class AppActionRunner {
     return undefined;
   }
 
-  /** Detect repeated text to the same chat within 30 seconds. Record the current time if mark is set and prune stale entries here. */
-  private duplicate(key: string, mark = false): boolean {
-    const now = Date.now();
-    for (const [item, at] of this.recent) if (now - at > APP_ACTION_DUP_WINDOW_MS) this.recent.delete(item);
-    const hit = this.recent.has(key);
-    if (mark && !hit) {
-      while (this.recent.size >= DUP_KEEP) this.recent.delete(this.recent.keys().next().value as string);
-      this.recent.set(key, now);
-    }
-    return hit;
-  }
-
   /** Read chat tags via main process history.list-tags without approval or activity. Return undefined on failure. */
   private async readTags(session: Session, turn: Turn, signal: AbortSignal): Promise<readonly CreateTagRow[] | undefined> {
     if (!this.send) return undefined;
@@ -2664,39 +2800,12 @@ export class AppActionRunner {
     const fail = (message: string, extra: { unknown?: true; i18n?: WireText } = {}): { ok: false; message: string; unknown?: true; i18n?: WireText } => ({ ok: false, message, ...extra });
     if (!entry) return fail(tx(language, /* i18n-keep: App action result for the model only. */ `알 수 없는 동작 이름입니다: ${name}`, `Unknown action name: ${name}`));
     if (!this.host.enabled() || this.host.closed(session, turn, signal)) return fail(tx(language, /* i18n-keep: App action result for the model only. */ '요청이 끝났거나 앱 기능이 꺼져 실행하지 않았습니다.', 'The request ended or app actions were turned off; not run.'));
-    const admitted = this.admit(session, turn, entry, args, undefined, language);
-    if ('refuse' in admitted) return fail(admitted.refuse.message, { i18n: admitted.refuse.display?.detailI18n });
-    const claimed = await this.claim(session, turn, entry, admitted.judged, admitted.args, language, signal, hide);
-    if ('refuse' in claimed) return fail(claimed.refuse.message, { i18n: claimed.refuse.display?.detailI18n });
-    const claim = claimed.claim;
-    if (claim.dupKey && this.duplicate(claim.dupKey, true)) { this.unclaim(claim, false); return fail(tx(language, /* i18n-keep: App action result for the model only. */ '같은 대화에 같은 글을 30초 안에 다시 보낼 수 없습니다.', 'The same text cannot be sent to the same conversation again within 30 seconds.'), { i18n: wire('wireWork.appAction.duplicateSend') }); }
-    const over = this.budgetGate(session, turn, claim, entry, admitted.args);
-    if (over.refuse) { this.unclaim(claim, true); return fail(over.refuse); }
-    const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind, args: admitted.args, sentFrom: claim.sentFrom ?? { via: 'local' } };
-    const reply = await this.executeAction(call, signal, REPLY_WAIT_MS, entry, admitted.judged.effect, admitted.view, turn);
-    const { note } = this.reporters(session, turn, language);
-    const textLanguage = this.host.textLanguageOf(session);
-    const label = tx(textLanguage, admitted.judged.titleKo, admitted.judged.titleEn);
-    if (reply === 'aborted') return fail(SAID.abortedUnknown(language), { unknown: true }); // Cancellation after dispatch may still mean the action ran.
-    if (reply === 'timeout') return fail(tx(language, /* i18n-keep: App action result for the model only. */ '앱이 제때 답하지 않아 실행됐는지 알 수 없습니다. 상태를 확인한 뒤 필요할 때만 다시 하세요.', 'The app did not answer in time; it is unknown whether it ran. Check the state before redoing it.'), { unknown: true });
-    if (!reply.ok) {
-      const unconfirmed = reply.code === 'unconfirmed';
-      if (!unconfirmed) this.unclaim(claim, true);
-      const failText = wireLocal(reply.messageI18n, reply.message, language === 'ko' ? 'ko' : 'en') || reply.code;
-      const failI18n = reply.message && isWireText(reply.messageI18n) ? reply.messageI18n : undefined;
-      const seenText = wireLocal(reply.messageI18n, reply.message, textLanguage === 'ko' ? 'ko' : 'en') || reply.code;
-      note(entry.name, `${label} · ${seenText}`, false, true, undefined, { effect: 'change', outcome: unconfirmed ? 'unknown' : 'failed', detail: clip(seenText, 300), ...(failI18n ? { detailI18n: failI18n } : {}) });
-      return fail(this.host.redact(clip(failText, 300)), { ...(failI18n ? { i18n: failI18n } : {}), ...(unconfirmed ? { unknown: true } : {}) });
-    }
-    const summarized = sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, language);
-    const { result, i18n } = summarized;
-    const { outcome, success: ok } = replyOutcome(entry.name, reply, summarized);
-    // Include send guidance in activity detail with a wire key as for standalone request.send. Name and tag steps have no guidance.
-    const seen = textLanguage === language ? result : sendStopSummary(this.host.session(String(admitted.args.sessionId)), entry.name, admitted.args, session.id, reply.result, textLanguage).result;
-    note(entry.name, `${label} · ${outcomeLine(outcome, seen, textLanguage)}`, ok, true, undefined, { effect: 'change', outcome, ...(i18n ? { detail: outcomeDetail(seen, textLanguage), detailI18n: i18n } : {}) });
-    return ok ? { ok: true, result } : fail(this.host.redact(clip(outcomeLine(outcome, result, language), 300)));
+    const result = await this.single(session, turn, catalog, entry, args, undefined, signal, language, this.host.textLanguageOf(session), true, hide);
+    if ('text' in result) throw new Error('Unexpected standalone app action result');
+    return result;
   }
 
+  /** Plan-only dispatch. Single calls receive their effect and verdict from aa_reply. */
   private async executeAction(call: AppActionCall, signal: AbortSignal, wait: number, entry: AppActionEntry,
     effect: AppActionEffect, view: boolean, turn: Turn, hide?: (text: string) => string): Promise<ExecutionReply> {
     if (signal.aborted) return 'aborted';
@@ -2709,22 +2818,30 @@ export class AppActionRunner {
       ? judgeResult(entry.name, reply.result, entry.channel === 'screen') : undefined;
     if (record) {
       const recorded = typeof reply === 'string' || (!reply.ok && reply.code === 'unconfirmed') ? 'unknown' : verdict?.recorded ?? 'failed';
-      const args = visibleArgs(entry.name, call.args, hide);
-      const schedule = isRecord(args.schedule) ? args.schedule : undefined;
-      const repeat = isRecord(schedule?.repeat) ? schedule.repeat : undefined;
-      const local = isRecord(schedule?.local) ? schedule.local : undefined;
-      const targetId = [args.id, args.sessionId, args.scheduleId, args.projectId, args.boardId, args.tabId]
-        .find((value): value is string => typeof value === 'string' && ID.test(value));
-      const savedId = entry.name === 'request.schedule-save' && typeof args.requestId === 'string'
-        ? this.host.savedScheduleId?.(args.requestId) : undefined;
-      this.host.recordEffect?.({
-        actor: { kind: 'ai', sessionId: call.sessionId, turnId: call.turnId, engine: turn.execution?.engine },
-        action: entry.name, target: savedId ?? (targetId ? this.host.redact(targetId) : schedule ? 'schedule' : call.channel),
-        args: schedule ? { repeatKind: repeat?.kind, seconds: repeat?.seconds, timeoutSeconds: local?.timeoutSeconds, hasPrecheck: Boolean(schedule.precheck) } : args,
-        result: recorded,
-        effectKey: call.id,
-      });
+      this.recordActionEffect(call, entry, turn, recorded, hide);
     }
+    return this.hostReply(call, entry, reply, verdict);
+  }
+
+  private recordActionEffect(call: AppActionCall, entry: AppActionEntry, turn: Turn, recorded: ResultDecision['recorded'], hide?: (text: string) => string) {
+    const args = visibleArgs(entry.name, call.args, hide);
+    const schedule = isRecord(args.schedule) ? args.schedule : undefined;
+    const repeat = isRecord(schedule?.repeat) ? schedule.repeat : undefined;
+    const local = isRecord(schedule?.local) ? schedule.local : undefined;
+    const targetId = [args.id, args.sessionId, args.scheduleId, args.projectId, args.boardId, args.tabId]
+      .find((value): value is string => typeof value === 'string' && ID.test(value));
+    const savedId = entry.name === 'request.schedule-save' && typeof args.requestId === 'string'
+      ? this.host.savedScheduleId?.(args.requestId) : undefined;
+    this.host.recordEffect?.({
+      actor: { kind: 'ai', sessionId: call.sessionId, turnId: call.turnId, engine: turn.execution?.engine },
+      action: entry.name, target: savedId ?? (targetId ? this.host.redact(targetId) : schedule ? 'schedule' : call.channel),
+      args: schedule ? { repeatKind: repeat?.kind, seconds: repeat?.seconds, timeoutSeconds: local?.timeoutSeconds, hasPrecheck: Boolean(schedule.precheck) } : args,
+      result: recorded,
+      effectKey: call.id,
+    });
+  }
+
+  private hostReply(call: AppActionCall, entry: AppActionEntry, reply: ExecutionReply, verdict?: ResultDecision): ExecutionReply {
     if (entry.name === 'request.schedule-local-log' && typeof reply !== 'string' && reply.ok) {
       const log = reply.result as ScheduleLocalLog;
       if (Array.isArray(log?.items)) {
