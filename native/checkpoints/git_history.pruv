@@ -1,0 +1,1466 @@
+// Git history. Each request owns one child runner and a request-local snapshot.
+// The snapshot distinguishes a failed read from a value that was never requested.
+const GL_OUT: i64 = 4194304;
+const GL_SMALL: i64 = 65536;
+const GL_SET: i64 = 2000;
+const GL_TIPS: i64 = 2000;
+const GL_FILES: i64 = 2000;
+const GL_TEXT: i64 = 2097152;
+
+pub struct GlAsk {
+  op: String, branch: String, push_full: String,
+  oid: String, has_oid: bool, parent: String, has_parent: bool,
+  path: String, old_path: String, has_old: bool, skip: String,
+  scope: String, base: String, probe: bool, has_tips: bool, tips: Vec<String>
+}
+
+// Rows are successive ref/oid/type/symref strings. Config holds key/value pairs.
+pub struct GlKnown {
+  tried: bool, refs: bool, rows: Vec<String>, lower: Vec<String>,
+  upstream: String, upstream_track: String, push: String, push_track: String,
+  configured: bool, config: Vec<String>, listed: bool, remotes: Vec<String>,
+  has_up: bool, up_ref: String, up_remote: String, full: String, up_oid: String, up_exists: bool,
+  has_push: bool, remote: String, target: String, source: String, push_oid: String, push_exists: bool
+}
+
+struct GlSpec { args: Vec<String>, ms: i64, cap: i64, data: String }
+struct GlRan { spawned: bool, code: i64, late: bool, full: bool, ms: i64, cap: i64, out: [u8], err: [u8] }
+struct GlReady { key: String, ran: GlRan }
+struct GlJob { call: ToolCall, failed: bool, ready: Vec<GlReady> }
+
+pub fn gl_is_history(kind: str) -> bool
+  ensures result == (string_eq(kind,"list-history") || string_eq(kind,"read-commit")
+    || string_eq(kind,"read-commit-file") || string_eq(kind,"list-file-history"))
+{
+  return string_eq(kind,"list-history") || string_eq(kind,"read-commit")
+    || string_eq(kind,"read-commit-file") || string_eq(kind,"list-file-history");
+}
+
+fn gl_path(path: str) -> bool
+  ensures result == (sp_relative(path) && within_units(path,4096)
+    && !(len(path) >= 2 && drive_letter(path[0]) && path[1] == 58))
+{
+  return sp_safe(path) && sl_units(str_bytes(path)) <= 4096
+    && !(len(path) >= 2 && drive_letter(path[0]) && path[1] == 58);
+}
+
+fn gl_hex(c: i64) -> bool { return (48 <= c && c <= 57) || (97 <= c && c <= 102); }
+
+fn gl_oid(b: [u8]) -> bool
+  ensures result == ((len(b) == 40 || len(b) == 64) && (forall i in 0..len(b): gl_hex(b[i])))
+{
+  if len(b) != 40 && len(b) != 64 { return false; }
+  for i in 0..len(b) invariant forall k in 0..i: gl_hex(b[k]) {
+    if !gl_hex(b[i]) { return false; }
+  }
+  return true;
+}
+
+fn gl_end(b: [u8], at: i64, sep: i64) -> i64
+  requires 0 <= sep && sep <= 255
+  requires 0 <= at && at <= len(b)
+  ensures at <= result && result <= len(b)
+  ensures forall i in at..result: b[i] != sep
+  ensures result < len(b) ==> b[result] == sep
+{
+  return find_byte(b,sep,at,len(b));
+}
+
+// An absent field reads as empty. The cursor after the last field is len+1.
+fn gl_next(b: [u8], inout at: i64, sep: i64) -> ref [u8] from(b)
+  requires 0 <= sep && sep <= 255
+  requires 0 <= at && at <= len(b)+1
+  ensures old(at) <= at && at <= len(b)+1
+  ensures old(at) <= len(b) ==> at > old(at)
+{
+  if at > len(b) { return subview(b,0,0); }
+  let lo: i64 = at;
+  let end: i64 = gl_end(b,lo,sep);
+  at = end+1;
+  return subview(b,lo,end);
+}
+
+fn gl_num(b: [u8], fallback: i64) -> i64 ! alloc {
+  let s: String = lossy(b);
+  if let Some(n) = str_parse_i64(string_into_str(move s)) { return n; }
+  return fallback;
+}
+
+fn gl_equal(b: [u8], s: str) -> bool { return gh_same(b,str_bytes(s)); }
+fn gl_q(inout o: [u8], s: str) -> () ! alloc { gj_quote(inout o,str_bytes(s)); }
+fn gl_prop(inout o: [u8], key: str, s: str) -> () ! alloc {
+  gj(inout o,","); gl_q(inout o,key); gj(inout o,":"); gl_q(inout o,s);
+}
+fn gl_number(inout o: [u8], key: str, n: i64) -> () ! alloc {
+  gj(inout o,","); gl_q(inout o,key); gj(inout o,":"); let number: String = gh_int(n); gj(inout o,number);
+}
+fn gl_bool(inout o: [u8], v: bool) -> () ! alloc {
+  if v { gj(inout o,"true"); } else { gj(inout o,"false"); }
+}
+fn gl_strings(inout o: [u8], list: Vec<String>) -> () ! alloc {
+  gj(inout o,"[");
+  for i in 0..len(list) {
+    if i > 0 { gj(inout o,","); }
+    gl_q(inout o,vec_get::<String>(list,i));
+  }
+  gj(inout o,"]");
+}
+
+fn gl_args(words: str) -> Vec<String> ! alloc {
+  return gh_more(gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager"),words);
+}
+
+fn gl_empty_run(ms: i64, cap: i64) -> GlRan ! alloc {
+  let out: [u8] = alloc(0,0);
+  let err: [u8] = alloc(0,0);
+  return GlRan { spawned: false, code: -1, late: false, full: false, ms: ms, cap: cap, out: move out, err: move err };
+}
+
+fn gl_exec(flag: Stop, call: ToolCall, args: Vec<String>, ms: i64, cap: i64, data: str) -> GlRan ! proc, alloc
+  requires 1 <= ms && ms <= 30000 && 0 <= cap && cap <= 8388608
+{
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let names: ProcessArgs = cmd_env(call,false);
+  let values: ProcessArgs = cmd_env(call,true);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) < 4096 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); }
+  }
+  let mut input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  if len(data) > 0 { vec_push::<ref [u8]>(inout input,str_bytes(data)); }
+  let program: ref str = call.program;
+  let folder: ref str = call.folder;
+  let s: ExecStatus = proc_exec(program,argv,folder,names,values,false,input,-1,
+    inout out,cap,inout err,65536,false,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
+  return GlRan { spawned: s.spawned, code: if s.exited { s.code } else { -1 }, late: s.timed_out,
+    full: s.overflow, ms: ms, cap: cap, out: move out, err: move err };
+}
+
+fn gl_key(args: Vec<String>, data: str) -> String ! alloc {
+  let mut key: String = string_new();
+  for i in 0..len(args) { key = add_text(add_text(move key,vec_get::<String>(args,i)),"\0"); }
+  return add_text(move key,data);
+}
+
+fn gl_spec(inout specs: Vec<GlSpec>, take args: Vec<String>, ms: i64, cap: i64) -> () ! alloc {
+  if len(specs) < 8 {
+    specs = vec_push::<GlSpec>(move specs,GlSpec { args: move args, ms: ms, cap: cap, data: string_new() });
+  }
+}
+
+fn gl_exec_at(flag: Stop, call: ToolCall, specs: Vec<GlSpec>, i: i64) -> GlReady ! proc, alloc
+  requires 0 <= i && i < len(specs)
+{
+  let spec: ref GlSpec = vec_get::<GlSpec>(specs,i);
+  let ms: i64 = maximum(1,minimum(30000,spec.ms));
+  let cap: i64 = maximum(0,minimum(8388608,spec.cap));
+  let key: String = gl_key(spec.args,spec.data);
+  let ran: GlRan = gl_exec(flag,call,spec.args,ms,cap,spec.data);
+  return GlReady { key: move key, ran: move ran };
+}
+
+fn gl_batch(flag: Stop, call: ToolCall, specs: Vec<GlSpec>) -> Vec<GlReady> ! proc, alloc
+  requires 2 <= len(specs) && len(specs) <= 8
+{
+  let n: i64 = len(specs);
+  let mut out: Vec<GlReady> = vec_new::<GlReady>();
+  for i in 0..n invariant len(out) == i {
+    out = vec_push::<GlReady>(move out,GlReady { key: string_new(), ran: gl_empty_run(0,0) });
+  }
+  par for i in 0..n workers n { out[i] = gl_exec_at(flag,call,specs,i); }
+  return move out;
+}
+
+fn gl_prefetch(flag: Stop, inout job: GlJob, specs: Vec<GlSpec>) -> () ! proc, alloc {
+  if job.failed || len(job.call.program) == 0 || len(specs) < 2 || len(specs) > 8 { return; }
+  let mut ready: Vec<GlReady> = gl_batch(flag,job.call,specs);
+  // A failed refs read can leave config and remote waiting while tracking starts.
+  if len(job.ready) == 0 { job.ready = move ready; return; }
+  for i in 0..len(specs) {
+    if len(ready) == 0 || len(job.ready) >= MAX_LEN { break; }
+    let item: GlReady = vec_remove::<GlReady>(inout ready,0);
+    job.ready = vec_push::<GlReady>(move job.ready,move item);
+  }
+}
+
+// Equal commands still have separate results. Apply spawn failure only in consumption order.
+fn gl_ready_index(ready: Vec<GlReady>, key: str) -> i64
+  ensures result == -1 || (0 <= result && result < len(ready))
+{
+  for i in 0..len(ready) {
+    let item: ref GlReady = vec_get::<GlReady>(ready,i);
+    if string_eq(item.key,key) { return i; }
+  }
+  return -1;
+}
+
+fn gl_run(flag: Stop, inout job: GlJob, args: Vec<String>, ms: i64, cap: i64, data: str) -> GlRan ! proc, alloc
+  requires 1 <= ms && ms <= 30000 && 0 <= cap && cap <= 8388608
+{
+  if job.failed || len(job.call.program) == 0 {
+    job.failed = true;
+    return gl_empty_run(ms,cap);
+  }
+  if len(job.ready) > 0 {
+    let key: String = gl_key(args,data);
+    let i: i64 = gl_ready_index(job.ready,key);
+    if i >= 0 {
+      let item: GlReady = vec_remove::<GlReady>(inout job.ready,i);
+      if !item.ran.spawned { job.failed = true; }
+      return move item.ran;
+    }
+  }
+  let ran: GlRan = gl_exec(flag,job.call,args,ms,cap,data);
+  if !ran.spawned { job.failed = true; }
+  return move ran;
+}
+
+fn gl_small(flag: Stop, inout job: GlJob, args: Vec<String>, cap: i64) -> GlRan ! proc, alloc
+  requires 0 <= cap && cap <= GL_OUT
+{
+  return gl_run(flag,inout job,args,10000,cap,"");
+}
+
+fn gl_line(flag: Stop, inout job: GlJob, args: Vec<String>) -> String ! proc, alloc {
+  let r: GlRan = gl_small(flag,inout job,args,GL_SMALL);
+  if r.code != 0 || r.late || r.full { return string_new(); }
+  return lossy(gh_trim(r.out));
+}
+
+fn gl_first(b: [u8]) -> String ! alloc {
+  let mut at: i64 = 0;
+  while at < len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)-at {
+    let row: ref [u8] = gl_next(b,inout at,10);
+    let line: ref [u8] = gh_trim(row);
+    if len(line) > 0 {
+      let text: String = lossy(line);
+      let s: ref str = text;
+      return string_from(path_view(s,0,gh_cut(str_bytes(s),300)));
+    }
+  }
+  return string_new();
+}
+
+// Wire messages are [key, number, detail]. TS supplies the localized and legacy texts.
+fn gl_message(inout o: [u8], key: str, n: i64, detail: str) -> () ! alloc {
+  gj(inout o,"["); gl_q(inout o,key); gj(inout o,","); let number: String = gh_int(n); gj(inout o,number);
+  gj(inout o,","); gl_q(inout o,detail); gj(inout o,"]");
+}
+
+fn gl_limit(inout o: [u8], r: GlRan) -> () ! alloc {
+  if r.late { gl_message(inout o,"timeout",r.ms/1000,""); }
+  else { gl_message(inout o,"outputLimit",r.cap/1048576+(if r.cap%1048576 >= 524288 { 1 } else { 0 }),""); }
+}
+
+fn gl_error(key: str) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"error\":"); gl_message(inout o,key,0,""); gj(inout o,"}");
+  return lossy(o);
+}
+
+fn gl_git_error(key: str, r: GlRan) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"error\":"); let detail: String = gl_first(r.err); gl_message(inout o,key,r.code,detail); gj(inout o,"}");
+  return lossy(o);
+}
+
+// Shared sync snapshot. Resolve only the requested targets. The caller can
+// reuse newly read values even if several JS consumers await the same request.
+fn gl_push(take list: Vec<String>, s: str) -> Vec<String> ! alloc {
+  if len(list) >= MAX_LEN { return move list; }
+  return vec_push::<String>(move list,string_from(s));
+}
+
+fn gl_find(rows: Vec<String>, name: str, width: i64) -> i64
+  requires width == 2 || width == 4
+  ensures result == -1 || (0 <= result && result+width <= len(rows))
+{
+  let mut i: i64 = len(rows);
+  while i >= width invariant 0 <= i && i <= len(rows) decreases i {
+    i = i-width;
+    if string_eq(vec_get::<String>(rows,i),name) { return i; }
+  }
+  return -1;
+}
+
+fn gl_sym(rows: Vec<String>, name: str) -> String ! alloc {
+  let mut current: String = string_from(name);
+  for step in 0..4 {
+    let i: i64 = gl_find(rows,current,4);
+    if i < 0 { break; }
+    let next: ref str = vec_get::<String>(rows,i+3);
+    if len(next) == 0 { break; }
+    current = string_from(next);
+  }
+  return move current;
+}
+
+fn gl_refs_args(branch: str) -> Vec<String> ! alloc {
+  let args: Vec<String> = gl_args("for-each-ref --format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)%00%(upstream)%00%(upstream:track,nobracket)%00%(push)%00%(push:track,nobracket) refs/remotes");
+  if len(branch) > 0 { return gh_add(move args,sp_text("refs/heads/",branch)); }
+  return move args;
+}
+
+fn gl_refs(flag: Stop, inout job: GlJob, branch: str, inout k: GlKnown) -> () ! proc, alloc {
+  if k.tried { return; }
+  k.tried = true;
+  let name: String = sp_text("refs/heads/",branch);
+  let r: GlRan = gl_run(flag,inout job,gl_refs_args(branch),30000,8388608,"");
+  if r.code != 0 || r.late || r.full { return; }
+  k.refs = true;
+  let mut pos: i64 = 0;
+  while pos < len(r.out) invariant 0 <= pos && pos <= len(r.out)+1 decreases len(r.out)-pos {
+    let row: ref [u8] = gl_next(r.out,inout pos,10);
+    let mut at: i64 = 0;
+    let key: ref [u8] = gl_next(row,inout at,0);
+    let id: ref [u8] = gl_next(row,inout at,0);
+    let kind: ref [u8] = gl_next(row,inout at,0);
+    let sym: ref [u8] = gl_next(row,inout at,0);
+    if len(branch) > 0 && gl_equal(key,name) {
+      let got_upstream: String = lossy(gl_next(row,inout at,0)); k.upstream = move got_upstream;
+      let got_upstream_track: String = lossy(gl_next(row,inout at,0)); k.upstream_track = move got_upstream_track;
+      let got_push: String = lossy(gl_next(row,inout at,0)); k.push = move got_push;
+      let got_push_track: String = lossy(gl_next(row,inout at,0)); k.push_track = move got_push_track;
+    } else if ms_at(key,0,"refs/remotes/") && gl_oid(id) && len(k.rows) <= MAX_LEN-4 && len(k.lower) < MAX_LEN {
+      k.rows = vec_push::<String>(move k.rows,lossy(key));
+      k.rows = vec_push::<String>(move k.rows,lossy(id));
+      k.rows = vec_push::<String>(move k.rows,lossy(kind));
+      k.rows = vec_push::<String>(move k.rows,lossy(sym));
+      k.lower = vec_push::<String>(move k.lower,gh_lower(key));
+    }
+  }
+  k.upstream = gl_sym(k.rows,k.upstream);
+  k.push = gl_sym(k.rows,k.push);
+}
+
+fn gl_config_args() -> Vec<String> ! alloc {
+  return gl_args("config --null --get-regexp ^(branch\\..*\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$");
+}
+
+fn gl_remote_args() -> Vec<String> ! alloc { return gl_args("remote"); }
+
+fn gl_config(flag: Stop, inout job: GlJob, inout k: GlKnown) -> () ! proc, alloc {
+  if k.configured { return; }
+  k.configured = true;
+  let r: GlRan = gl_small(flag,inout job,gl_config_args(),GL_OUT);
+  if (r.code != 0 && r.code != 1) || r.late || r.full { return; }
+  let mut pos: i64 = 0;
+  while pos < len(r.out) invariant 0 <= pos && pos <= len(r.out)+1 decreases len(r.out)-pos {
+    let row: ref [u8] = gl_next(r.out,inout pos,0);
+    if len(row) == 0 || len(k.config) > MAX_LEN-2 { continue; }
+    let end: i64 = gl_end(row,0,10);
+    // Git lowercases section and variable, preserving subsection case.
+    k.config = vec_push::<String>(move k.config,lossy(subview(row,0,end)));
+    k.config = vec_push::<String>(move k.config,lossy(subview(row,minimum(end+1,len(row)),len(row))));
+  }
+}
+
+fn gl_cfg(k: GlKnown, key: str) -> String ! alloc {
+  let i: i64 = gl_find(k.config,key,2);
+  if i < 0 { return string_new(); }
+  return lossy(gh_trim(str_bytes(vec_get::<String>(k.config,i+1))));
+}
+
+fn gl_remotes(flag: Stop, inout job: GlJob, inout k: GlKnown) -> () ! proc, alloc {
+  if k.listed { return; }
+  k.listed = true;
+  let r: GlRan = gl_small(flag,inout job,gl_remote_args(),GL_SMALL);
+  let mut pos: i64 = 0;
+  while pos < len(r.out) invariant 0 <= pos && pos <= len(r.out)+1 decreases len(r.out)-pos {
+    let line: ref [u8] = gl_next(r.out,inout pos,10);
+    let name: ref [u8] = gh_trim(line);
+    if len(name) > 0 && len(k.remotes) < MAX_LEN { k.remotes = vec_push::<String>(move k.remotes,lossy(name)); }
+  }
+}
+
+fn gl_has(list: Vec<String>, s: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),s) { return true; } }
+  return false;
+}
+
+fn gl_oid_args(name: str) -> Vec<String> ! alloc {
+  return gh_add(gl_args("rev-parse --verify --quiet"),sp_text(name,"^{commit}"));
+}
+
+// A cached miss is final. Non-commits and case-only matches still need rev-parse.
+struct GlOid { read: bool, id: String }
+fn gl_cached_oid(k: GlKnown, name: str) -> GlOid ! alloc {
+  if len(name) == 0 { return GlOid { read: false, id: string_new() }; }
+  if k.refs && wr_starts(name,"refs/remotes/") {
+    let i: i64 = gl_find(k.rows,name,4);
+    if i >= 0 {
+      if string_eq(vec_get::<String>(k.rows,i+2),"commit") {
+        return GlOid { read: false, id: string_from(vec_get::<String>(k.rows,i+1)) };
+      }
+    } else {
+      let lower: String = text_lower(name);
+      if !gl_has(k.lower,lower) { return GlOid { read: false, id: string_new() }; }
+    }
+  }
+  return GlOid { read: true, id: string_new() };
+}
+
+fn gl_commit_oid(flag: Stop, inout job: GlJob, name: str) -> String ! proc, alloc {
+  let id: String = gl_line(flag,inout job,gl_oid_args(name));
+  let s: ref str = id;
+  if !gl_oid(str_bytes(s)) { return string_new(); }
+  return move id;
+}
+
+fn gl_tracking_args(push: bool) -> Vec<String> ! alloc {
+  if push { return gl_args("rev-parse --symbolic-full-name @{push}"); }
+  return gl_args("rev-parse --symbolic-full-name @{upstream}");
+}
+
+fn gl_tracking(flag: Stop, inout job: GlJob, k: GlKnown, push: bool) -> String ! proc, alloc {
+  if !k.refs { return gl_line(flag,inout job,gl_tracking_args(push)); }
+  if push && !string_eq(k.push_track,"gone") { return string_from(k.push); }
+  if !push && !string_eq(k.upstream_track,"gone") { return string_from(k.upstream); }
+  return string_new();
+}
+
+fn gl_strip(name: str, prefix: str) -> ref str from(name) {
+  if wr_starts(name,prefix) { return path_view(name,len(prefix),len(name)); }
+  return subview(name,0,len(name));
+}
+
+fn gl_push_ref(k: GlKnown) -> String ! alloc {
+  return add_text(ssv_join("refs/remotes/",k.remote,"/"),k.target);
+}
+
+fn gl_push_target(branch: str, take remote: String, merge: str, dest: str, inout k: GlKnown) -> () ! alloc {
+  let short: ref str = gl_strip(merge,"refs/heads/");
+  let key: String = ssv_join("branch.",branch,".pushremote");
+  let explicit: String = gl_cfg(k,key);
+  let preferred: String = gl_cfg(k,"remote.pushdefault");
+  let mode: String = gl_cfg(k,"push.default");
+  if len(explicit) > 0 { k.remote = move explicit; k.source = string_from("branch.pushRemote"); }
+  else if len(preferred) > 0 { k.remote = move preferred; k.source = string_from("remote.pushDefault"); }
+  else if len(remote) > 0 && !string_eq(remote,".") { k.remote = move remote; k.source = string_from("upstream"); }
+  else if len(k.remotes) == 1 { k.remote = string_from(vec_get::<String>(k.remotes,0)); k.source = string_from("single-remote"); }
+  else if gl_has(k.remotes,"origin") { k.remote = string_from("origin"); k.source = string_from("origin"); }
+  else { k.source = string_from("none"); }
+  if string_eq(mode,"upstream") && len(merge) > 0 { k.target = string_from(short); }
+  else { k.target = string_from(branch); }
+  if wr_starts(dest,"refs/remotes/") {
+    let name: ref str = gl_strip(dest,"refs/remotes/");
+    let mut size: i64 = 0;
+    for i in 0..len(k.remotes) {
+      let item: ref str = vec_get::<String>(k.remotes,i);
+      if len(item) > size && len(item) < len(name) && name[len(item)] == 47 && wr_starts(name,item) { size = len(item); }
+    }
+    if size > 0 && size < len(name) {
+      if string_eq(k.source,"none") { k.source = string_from("upstream"); }
+      k.remote = string_from(path_view(name,0,size));
+      k.target = string_from(path_view(name,size+1,len(name)));
+    }
+  }
+}
+
+fn gl_upstream_oid(flag: Stop, inout job: GlJob, up: str, dest: str, read_push: bool, inout k: GlKnown) -> () ! proc, alloc {
+  if len(up) == 0 { return; }
+  let cached: GlOid = gl_cached_oid(k,up);
+  if cached.read && read_push {
+    let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+    gl_spec(inout specs,gl_oid_args(up),10000,GL_SMALL);
+    gl_spec(inout specs,gl_oid_args(dest),10000,GL_SMALL);
+    gl_prefetch(flag,inout job,specs);
+  }
+  if cached.read { let got: String = gl_commit_oid(flag,inout job,up); k.up_oid = move got; }
+  else { k.up_oid = string_from(cached.id); }
+  k.up_exists = len(k.up_oid) > 0;
+}
+
+fn gl_config_specs(inout specs: Vec<GlSpec>, k: GlKnown, push: bool) -> () ! alloc {
+  if !k.configured { gl_spec(inout specs,gl_config_args(),10000,GL_OUT); }
+  if push && !k.listed { gl_spec(inout specs,gl_remote_args(),10000,GL_SMALL); }
+}
+
+// Only sets and related pages need both targets immediately after reading refs.
+fn gl_sync_refs(flag: Stop, inout job: GlJob, branch: str, inout k: GlKnown) -> () ! proc, alloc {
+  if k.tried { job.failed = false; return; }
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  gl_spec(inout specs,gl_refs_args(branch),30000,8388608);
+  if !k.has_up || !k.has_push { gl_config_specs(inout specs,k,!k.has_push); }
+  gl_prefetch(flag,inout job,specs);
+  gl_refs(flag,inout job,branch,inout k);
+  job.failed = false;
+}
+
+fn gl_targets(flag: Stop, inout job: GlJob, branch: str, upstream: bool, push: bool, badge: bool, supplied: str, inout k: GlKnown) -> () ! proc, alloc {
+  let need_up: bool = upstream && !k.has_up;
+  let need_push: bool = push && !k.has_push;
+  if !need_up && !need_push { return; }
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  // gl_sync_refs has already queued all missing config and remote reads, if any.
+  if len(job.ready) == 0 { gl_config_specs(inout specs,k,need_push); }
+  if !k.refs {
+    if need_up { gl_spec(inout specs,gl_tracking_args(false),10000,GL_SMALL); }
+    if need_push && !badge { gl_spec(inout specs,gl_tracking_args(true),10000,GL_SMALL); }
+  }
+  gl_prefetch(flag,inout job,specs);
+  gl_config(flag,inout job,inout k);
+  let remote_key: String = ssv_join("branch.",branch,".remote");
+  let merge_key: String = ssv_join("branch.",branch,".merge");
+  let remote: String = gl_cfg(k,remote_key);
+  let merge: String = gl_cfg(k,merge_key);
+  let mut up: String = string_new();
+  let mut target: String = string_new();
+  if need_up {
+    k.has_up = true;
+    let full: String = gl_tracking(flag,inout job,k,false);
+    if len(remote) > 0 && len(merge) > 0 {
+      k.up_remote = string_from(remote);
+      if wr_starts(full,"refs/remotes/") { k.up_ref = string_from(gl_strip(full,"refs/remotes/")); }
+      else { k.up_ref = ssv_join(remote,"/",gl_strip(merge,"refs/heads/")); }
+      up = string_from(full);
+      k.full = move full;
+      if len(up) == 0 { k.up_exists = len(k.up_oid) > 0; }
+    }
+  }
+  let failed_before_push: bool = job.failed;
+  let read_remotes: bool = need_push && !k.listed;
+  if need_push {
+    k.has_push = true;
+    gl_remotes(flag,inout job,inout k);
+    let mut dest: String = string_from(supplied);
+    if !badge { dest = gl_tracking(flag,inout job,k,true); }
+    gl_push_target(branch,move remote,merge,dest,inout k);
+    if len(k.remote) > 0 { target = gl_push_ref(k); }
+  }
+  // The serial reader resolved the upstream OID before remote and push tracking.
+  let push_failed: bool = job.failed && !failed_before_push;
+  let mut cached: GlOid = gl_cached_oid(k,target);
+  if push_failed { job.failed = false; }
+  gl_upstream_oid(flag,inout job,up,target,cached.read && !push_failed,inout k);
+  if job.failed && !failed_before_push && read_remotes && k.refs {
+    // A failed upstream spawn would have left the remote list empty. A cached
+    // push OID may still be visible in the related page's tip labels.
+    k.remotes = vec_new::<String>();
+    k.remote = string_new();
+    let fallback: String = string_from(k.up_remote);
+    gl_push_target(branch,move fallback,merge,"",inout k);
+    target = string_new();
+    if len(k.remote) > 0 { target = gl_push_ref(k); }
+    cached = gl_cached_oid(k,target);
+  }
+  if push_failed { job.failed = true; }
+  if len(target) > 0 {
+    if cached.read { let got: String = gl_commit_oid(flag,inout job,target); k.push_oid = move got; }
+    else { k.push_oid = string_from(cached.id); }
+    k.push_exists = len(k.push_oid) > 0;
+  }
+}
+
+fn gl_up_json(inout o: [u8], k: GlKnown, full: bool) -> () ! alloc {
+  gj(inout o,"{\"ref\":"); gl_q(inout o,k.up_ref);
+  gl_prop(inout o,"remote",k.up_remote);
+  gj(inout o,",\"exists\":"); gl_bool(inout o,k.up_exists);
+  if full && len(k.full) > 0 { gl_prop(inout o,"full",k.full); }
+  if len(k.up_oid) > 0 { gl_prop(inout o,"oid",k.up_oid); }
+  gj(inout o,"}");
+}
+
+fn gl_push_json(inout o: [u8], k: GlKnown) -> () ! alloc {
+  gj(inout o,"{\"remote\":"); gl_q(inout o,k.remote);
+  gl_prop(inout o,"branch",k.target); gl_prop(inout o,"source",k.source);
+  gj(inout o,",\"exists\":"); gl_bool(inout o,k.push_exists);
+  if len(k.push_oid) > 0 { gl_prop(inout o,"oid",k.push_oid); }
+  gj(inout o,"}");
+}
+
+fn gl_track(s: str, key: str) -> i64 ! alloc {
+  let b: ref [u8] = str_bytes(s);
+  for i in 0..len(b) {
+    let start: i64 = i+len(key);
+    if start >= len(b) || !ms_at(b,i,key) { continue; }
+    let mut end: i64 = start;
+    while end < len(b) invariant start <= end && end <= len(b) decreases len(b)-end {
+      if b[end] < 48 || b[end] > 57 { break; }
+      end = end+1;
+    }
+    if end > start { return gl_num(subview(b,start,end),0); }
+  }
+  return 0;
+}
+
+fn gl_range_args(count: bool, first: str, exclude: str) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = gl_args("rev-list");
+  if count { args = gh_more(move args,"--count"); } else { args = gh_more(move args,"-n 2001"); }
+  args = gl_push(move args,first);
+  args = gh_more(move args,"--not");
+  return gh_more(gl_push(move args,exclude),"--");
+}
+
+fn gl_count(flag: Stop, inout job: GlJob, first: str, exclude: str) -> i64 ! proc, alloc {
+  let r: GlRan = gl_small(flag,inout job,gl_range_args(true,first,exclude),4096);
+  if r.code != 0 || r.late || r.full { return -1; }
+  let b: ref [u8] = gh_trim(r.out);
+  if len(b) == 0 { return 0; }
+  return gl_num(b,-1);
+}
+
+struct GlSet { ids: Vec<String>, total: i64, cut: bool }
+fn gl_set(n: i64) -> GlSet ! alloc { return GlSet { ids: vec_new::<String>(), total: n, cut: false }; }
+
+fn gl_range(flag: Stop, inout job: GlJob, first: str, exclude: str) -> GlSet ! proc, alloc {
+  let r: GlRan = gl_small(flag,inout job,gl_range_args(false,first,exclude),262144);
+  if r.code != 0 || r.late || r.full { return gl_set(-1); }
+  let mut ids: Vec<String> = vec_new::<String>();
+  let mut pos: i64 = 0;
+  let mut n: i64 = 0;
+  while pos < len(r.out) invariant 0 <= pos && pos <= len(r.out)+1 && 0 <= n && n <= pos decreases len(r.out)-pos {
+    let id: ref [u8] = gl_next(r.out,inout pos,10);
+    if !gl_oid(id) { continue; }
+    if len(ids) < GL_SET { ids = vec_push::<String>(move ids,lossy(id)); }
+    n = n+1;
+  }
+  let cut: bool = n > GL_SET;
+  if cut {
+    let total: i64 = gl_count(flag,inout job,first,exclude);
+    if total >= 0 { n = total; }
+  }
+  return GlSet { ids: move ids, total: n, cut: cut };
+}
+
+fn gl_base(k: GlKnown) -> String ! alloc {
+  if k.push_exists { return gl_push_ref(k); }
+  return sp_text("--remotes=",k.remote);
+}
+
+fn gl_counts_args(full: str) -> Vec<String> ! alloc {
+  return gh_more(gh_add(gl_args("rev-list --left-right --count"),sp_text("HEAD...",full)),"--");
+}
+
+// Append counts to either a page, a sync set or the count-only remote summary.
+// A summary without a supplied ref snapshot must use the full-set fallback.
+fn gl_counts(flag: Stop, inout job: GlJob, k: GlKnown, summary: bool, fast: bool, inout o: [u8]) -> () ! proc, alloc {
+  let mut ahead: i64 = -1;
+  let mut behind: i64 = -1;
+  let mut incoming: GlSet = gl_set(-1);
+  if k.up_exists && len(k.full) > 0 {
+    if k.refs {
+      ahead = gl_track(k.upstream_track,"ahead ");
+      behind = gl_track(k.upstream_track,"behind ");
+    } else {
+      if !fast {
+        let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+        gl_spec(inout specs,gl_counts_args(k.full),10000,4096);
+        gl_spec(inout specs,gl_range_args(false,k.full,"HEAD"),10000,262144);
+        gl_prefetch(flag,inout job,specs);
+      }
+      let counts: GlRan = gl_small(flag,inout job,gl_counts_args(k.full),4096);
+      let b: ref [u8] = gh_trim(counts.out);
+      let tab: i64 = gl_end(b,0,9);
+      if counts.code == 0 && tab < len(b) {
+        ahead = gl_num(subview(b,0,tab),-1);
+        behind = gl_num(subview(b,tab+1,len(b)),-1);
+      }
+    }
+    if !fast && (!k.refs || behind != 0) { incoming = gl_range(flag,inout job,k.full,"HEAD"); }
+  }
+  let mut sent: GlSet = gl_set(-1);
+  if len(k.remote) > 0 {
+    let base: String = gl_base(k);
+    let cached: bool = k.refs && k.push_exists && string_eq(k.push,base) && !string_eq(k.push_track,"gone");
+    let n: i64 = gl_track(k.push_track,"ahead ");
+    if cached && (fast || n == 0) { sent.total = n; }
+    else if fast {
+      let total: i64 = gl_count(flag,inout job,"HEAD",base);
+      sent.total = total;
+    } else { sent = gl_range(flag,inout job,"HEAD",base); }
+  }
+  if ahead >= 0 { gl_number(inout o,"ahead",ahead); }
+  if behind >= 0 { gl_number(inout o,"behind",behind); }
+  if sent.total >= 0 { gl_number(inout o,"unpushed",sent.total); }
+  if !summary {
+    gj(inout o,",\"marks\":{\"unpushed\":"); gl_strings(inout o,sent.ids);
+    gj(inout o,",\"incoming\":"); gl_strings(inout o,incoming.ids);
+  }
+  if incoming.cut || sent.cut || (fast && (sent.total > GL_SET || behind > GL_SET)) { gj(inout o,",\"truncated\":true"); }
+  if !summary { gj(inout o,"}"); }
+}
+
+fn gl_sync(flag: Stop, inout job: GlJob, q: GlAsk, inout k: GlKnown) -> String ! proc, alloc {
+  let summary: bool = string_eq(q.op,"summary");
+  let sets: bool = summary || string_eq(q.op,"sets");
+  let badge: bool = string_eq(q.op,"badge");
+  let fast: bool = summary && k.refs;
+  let send_refs: bool = !k.tried;
+  let send_config: bool = !k.configured;
+  let send_remotes: bool = !k.listed;
+  if sets { gl_sync_refs(flag,inout job,q.branch,inout k); }
+  else if string_eq(q.op,"refs") { gl_refs(flag,inout job,q.branch,inout k); }
+  if string_eq(q.op,"config") { gl_config(flag,inout job,inout k); }
+  gl_targets(flag,inout job,q.branch,sets || string_eq(q.op,"upstream"),sets || badge || string_eq(q.op,"push"),badge,q.push_full,inout k);
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"ok\":true");
+  if badge {
+    if len(k.remote) > 0 {
+      let base: String = gl_base(k);
+      let n: i64 = gl_count(flag,inout job,"HEAD",base);
+      if n >= 0 { gl_number(inout o,"badge",n); }
+    }
+  } else {
+    if send_refs && k.refs {
+      gj(inout o,",\"refs\":{\"rows\":"); gl_strings(inout o,k.rows);
+      gj(inout o,",\"lower\":"); gl_strings(inout o,k.lower);
+      gl_prop(inout o,"upstream",k.upstream); gl_prop(inout o,"upstreamTrack",k.upstream_track);
+      gl_prop(inout o,"push",k.push); gl_prop(inout o,"pushTrack",k.push_track); gj(inout o,"}");
+    }
+    if send_config && k.configured { gj(inout o,",\"config\":"); gl_strings(inout o,k.config); }
+    if send_remotes && k.listed { gj(inout o,",\"remotes\":"); gl_strings(inout o,k.remotes); }
+    if len(k.up_remote) > 0 { gj(inout o,",\"upstream\":"); gl_up_json(inout o,k,true); }
+    if k.has_push { gj(inout o,",\"push\":"); gl_push_json(inout o,k); }
+    if sets {
+      gj(inout o,",\"sets\":{\"push\":"); gl_push_json(inout o,k);
+      if len(k.up_remote) > 0 { gj(inout o,",\"upstream\":"); gl_up_json(inout o,k,false); }
+      gl_counts(flag,inout job,k,summary,fast,inout o);
+      gj(inout o,"}");
+    }
+  }
+  gj(inout o,"}");
+  if job.failed { return gl_error("missing"); }
+  return lossy(o);
+}
+
+// History lists keep tip order for --stdin while comparing membership as sets.
+struct GlTips { ids: Vec<String>, seen: HashMap<String,bool>, labels: [u8] }
+fn gl_tips() -> GlTips ! alloc {
+  let labels: [u8] = alloc(0,0);
+  return GlTips { ids: vec_new::<String>(), seen: map_new::<String,bool>(), labels: move labels };
+}
+
+fn gl_tip(inout t: GlTips, name: str, id: str) -> () ! alloc {
+  if len(t.ids) >= GL_TIPS || !gl_oid(str_bytes(id)) { return; }
+  if let Some(hit) = map_get::<String,bool>(t.seen,id) { return; }
+  if len(t.seen) < MAX_LEN { t.seen = map_insert::<String,bool>(move t.seen,string_from(id),true); }
+  if len(t.ids) > 0 { gj(inout t.labels,","); }
+  gj(inout t.labels,"{\"name\":"); gl_q(inout t.labels,name); gl_prop(inout t.labels,"oid",id); gj(inout t.labels,"}");
+  t.ids = gl_push(move t.ids,id);
+}
+
+fn gl_moved(t: GlTips, ids: Vec<String>) -> bool ! alloc {
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(ids) {
+    let id: ref str = vec_get::<String>(ids,i);
+    if let None = map_get::<String,bool>(t.seen,id) { return true; }
+    if len(seen) < MAX_LEN { seen = map_insert::<String,bool>(move seen,string_from(id),true); }
+  }
+  return len(t.seen) != len(seen);
+}
+
+fn gl_short(name: str, tags: bool) -> ref str from(name) {
+  if wr_starts(name,"refs/remotes/") { return gl_strip(name,"refs/remotes/"); }
+  if tags && wr_starts(name,"refs/tags/") { return gl_strip(name,"refs/tags/"); }
+  return gl_strip(name,"refs/heads/");
+}
+
+fn gl_all(b: [u8], inout t: GlTips) -> () ! alloc {
+  let mut pos: i64 = 0;
+  while pos < len(b) && len(t.ids) < GL_TIPS invariant 0 <= pos && pos <= len(b)+1 decreases len(b)-pos {
+    let line: ref [u8] = gl_next(b,inout pos,10);
+    let mut at: i64 = 0;
+    let id: ref [u8] = gl_next(line,inout at,32);
+    let kind: ref [u8] = gl_next(line,inout at,32);
+    let peeled: ref [u8] = gl_next(line,inout at,32);
+    let target: ref [u8] = gl_next(line,inout at,32);
+    let name: ref [u8] = gl_next(line,inout at,32);
+    if len(name) == 0 || (ms_at(name,0,"refs/remotes/") && ms_ends(name,"/HEAD")) { continue; }
+    let label: String = lossy(name);
+    if gl_equal(kind,"commit") {
+      let hash: String = lossy(id);
+      gl_tip(inout t,gl_short(label,true),hash);
+    } else if gl_equal(kind,"tag") && gl_equal(target,"commit") {
+      let hash: String = lossy(peeled);
+      gl_tip(inout t,gl_short(label,true),hash);
+    }
+  }
+}
+
+fn gl_all_args() -> Vec<String> ! alloc {
+  let args: Vec<String> = gh_add(gl_args("for-each-ref"),string_from("--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)"));
+  return gh_more(move args,"refs/heads refs/remotes refs/tags");
+}
+
+fn gl_resolve(flag: Stop, inout job: GlJob, q: GlAsk, branch: str, head: str, inout k: GlKnown) -> GlTips ! proc, alloc {
+  let mut t: GlTips = gl_tips();
+  gl_tip(inout t,"HEAD",head);
+  if string_eq(q.scope,"related") {
+    if len(branch) > 0 {
+      gl_targets(flag,inout job,branch,true,true,false,"",inout k);
+      if len(k.full) > 0 { gl_tip(inout t,gl_short(k.full,false),k.up_oid); }
+      else { gl_tip(inout t,k.up_ref,k.up_oid); }
+      let label: String = ssv_join(k.remote,"/",k.target);
+      gl_tip(inout t,label,k.push_oid);
+    }
+    if len(q.base) > 0 {
+      let name: String = sp_text("refs/heads/",q.base);
+      let id: String = gl_line(flag,inout job,gl_push(gl_args("show-ref --verify --hash"),name));
+      gl_tip(inout t,q.base,id);
+    }
+  } else if string_eq(q.scope,"all") {
+    let r: GlRan = gl_run(flag,inout job,gl_all_args(),20000,GL_OUT,"");
+    gl_all(r.out,inout t);
+  }
+  return move t;
+}
+
+fn gl_label(inout o: [u8], token: [u8], start: i64, kind: str, head: bool) -> () ! alloc {
+  if start < 0 || start > len(token) { return; }
+  if len(o) > 0 { gj(inout o,","); }
+  gj(inout o,"{\"name\":"); gj_quote(inout o,subview(token,start,len(token)));
+  gl_prop(inout o,"kind",kind);
+  if head { gj(inout o,",\"head\":true"); }
+  gj(inout o,"}");
+}
+
+fn gl_labels(inout o: [u8], b: [u8]) -> () ! alloc {
+  let mut labels: [u8] = alloc(0,0);
+  let mut pos: i64 = 0;
+  while pos < len(b) invariant 0 <= pos decreases len(b)-pos {
+    let mut end: i64 = pos;
+    while end < len(b) invariant pos <= end && end <= len(b) decreases len(b)-end {
+      if b[end] == 44 && end+1 < len(b) && b[end+1] == 32 { break; }
+      end = end+1;
+    }
+    let token: ref [u8] = gh_trim(subview(b,pos,end));
+    if ms_at(token,0,"HEAD -> refs/heads/") && len(token) > 19 { gl_label(inout labels,token,19,"branch",true); }
+    else if gl_equal(token,"HEAD") { gl_label(inout labels,token,0,"head",true); }
+    else if ms_at(token,0,"tag: refs/tags/") { gl_label(inout labels,token,15,"tag",false); }
+    else if ms_at(token,0,"refs/heads/") { gl_label(inout labels,token,11,"branch",false); }
+    else if ms_at(token,0,"refs/remotes/") && !ms_ends(token,"/HEAD") { gl_label(inout labels,token,13,"remote",false); }
+    pos = end+2;
+  }
+  gj(inout o,",\"refs\":["); gj_bytes(inout o,labels); gj(inout o,"]");
+}
+
+fn gl_id(inout o: [u8], id: [u8]) -> () ! alloc
+  requires len(id) >= 7
+{
+  gj(inout o,"{\"oid\":"); gj_quote(inout o,id);
+  gj(inout o,",\"short\":"); gj_quote(inout o,subview(id,0,7));
+}
+
+fn gl_parents(inout o: [u8], b: [u8]) -> () ! alloc {
+  gj(inout o,",\"parents\":[");
+  let mut at: i64 = 0;
+  let mut comma: bool = false;
+  while at < len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)-at {
+    let id: ref [u8] = gl_next(b,inout at,32);
+    if len(id) == 0 { continue; }
+    if comma { gj(inout o,","); }
+    gj_quote(inout o,id); comma = true;
+  }
+  gj(inout o,"]");
+}
+
+fn gl_author(inout o: [u8], author: [u8], at: [u8], subject: [u8]) -> () ! alloc {
+  gj(inout o,",\"author\":"); gj_quote(inout o,author);
+  gl_number(inout o,"at",gl_num(at,0));
+  gj(inout o,",\"subject\":"); gj_quote(inout o,subject);
+}
+
+fn gl_commits(inout o: [u8], b: [u8]) -> bool ! alloc {
+  let mut pos: i64 = 0;
+  let mut n: i64 = 0;
+  while pos < len(b) invariant 0 <= pos && pos <= len(b)+1 && 0 <= n && n <= 100 decreases len(b)-pos {
+    let row: ref [u8] = gl_next(b,inout pos,30);
+    if pos > len(b) { break; }
+    let mut at: i64 = 0;
+    while at < len(row) invariant 0 <= at && at <= len(row) decreases len(row)-at {
+      if row[at] != 10 { break; }
+      at = at+1;
+    }
+    let id: ref [u8] = gl_next(row,inout at,31);
+    if !gl_oid(id) { continue; }
+    if n == 100 { return true; }
+    if n > 0 { gj(inout o,","); }
+    gl_id(inout o,id);
+    let parents: ref [u8] = gl_next(row,inout at,31);
+    let author: ref [u8] = gl_next(row,inout at,31);
+    let date: ref [u8] = gl_next(row,inout at,31);
+    let subject: ref [u8] = gl_next(row,inout at,31);
+    let labels: ref [u8] = gl_next(row,inout at,31);
+    gl_parents(inout o,parents);
+    gl_author(inout o,author,date,subject);
+    gl_labels(inout o,labels);
+    gj(inout o,"}");
+    n = n+1;
+  }
+  return false;
+}
+
+fn gl_log_spec(skip: str, start: str, ids: Vec<String>, multi: bool) -> GlSpec ! alloc {
+  let mut args: Vec<String> = gl_args("log --format=%H%x1f%P%x1f%an%x1f%at%x1f%s%x1f%D%x1e --decorate=full");
+  if multi { args = gh_more(move args,"--topo-order"); }
+  args = gh_more(gl_push(gh_more(move args,"--skip"),skip),"-n 101");
+  let mut data: String = string_new();
+  if multi {
+    args = gh_more(move args,"--stdin --");
+    for i in 0..len(ids) {
+      data = add_text(add_text(move data,vec_get::<String>(ids,i)),"\n");
+    }
+  } else { args = gh_more(gl_push(move args,start),"--"); }
+  return GlSpec { args: move args, ms: 20000, cap: GL_OUT, data: move data };
+}
+
+fn gl_log(flag: Stop, inout job: GlJob, skip: str, start: str, ids: Vec<String>, multi: bool) -> GlRan ! proc, alloc {
+  let spec: GlSpec = gl_log_spec(skip,start,ids,multi);
+  let args: Vec<String> = wr_copy_strings(spec.args);
+  return gl_run(flag,inout job,args,20000,GL_OUT,spec.data);
+}
+
+fn gl_page_log(flag: Stop, inout job: GlJob, q: GlAsk, start: str, t: GlTips, multi: bool) -> GlRan ! proc, alloc {
+  if q.has_tips { return gl_log(flag,inout job,q.skip,start,q.tips,true); }
+  return gl_log(flag,inout job,q.skip,start,t.ids,multi);
+}
+
+fn gl_type_args(start: str) -> Vec<String> ! alloc { return gl_push(gl_args("cat-file -t"),start); }
+
+fn gl_tips_error(tips: Vec<String>) -> str {
+  for i in 0..len(tips) {
+    if !gl_oid(str_bytes(vec_get::<String>(tips,i))) { return "startIdInvalid"; }
+  }
+  if len(tips) == 0 || len(tips) > GL_TIPS { return "startInvalid"; }
+  return "";
+}
+
+// Commands of the first marked page that run ahead of consumption; an empty key marks one that did not run.
+struct GlAhead { first: GlReady, second: GlReady, third: GlReady }
+
+fn gl_no_ready() -> GlReady ! alloc { return GlReady { key: string_new(), ran: gl_empty_run(0,0) }; }
+
+fn gl_ready_run(flag: Stop, call: ToolCall, args: Vec<String>, ms: i64, cap: i64, data: str) -> GlReady ! proc, alloc
+  requires 1 <= ms && ms <= 30000 && 0 <= cap && cap <= 8388608
+{
+  let key: String = gl_key(args,data);
+  let ran: GlRan = gl_exec(flag,call,args,ms,cap,data);
+  return GlReady { key: move key, ran: move ran };
+}
+
+// Chain 0 reads the refs. Chain 1 runs what does not need them: the all-scope tips, the start check and the first page.
+fn gl_ahead(flag: Stop, call: ToolCall, q: GlAsk, branch: str, head: str, i: i64) -> GlAhead ! proc, alloc {
+  let mut out: GlAhead = GlAhead { first: gl_no_ready(), second: gl_no_ready(), third: gl_no_ready() };
+  if i == 0 {
+    let refs: GlReady = gl_ready_run(flag,call,gl_refs_args(branch),30000,8388608,"");
+    out.first = move refs;
+    return move out;
+  }
+  let mut t: GlTips = gl_tips();
+  gl_tip(inout t,"HEAD",head);
+  let mut start: String = string_from(head);
+  if q.has_tips {
+    if len(q.tips) > 0 { start = string_from(vec_get::<String>(q.tips,0)); }
+  } else if string_eq(q.scope,"all") {
+    let all: GlReady = gl_ready_run(flag,call,gl_all_args(),20000,GL_OUT,"");
+    gl_all(all.ran.out,inout t);
+    out.first = move all;
+  }
+  let kind: GlReady = gl_ready_run(flag,call,gl_type_args(start),10000,4096,"");
+  let found: bool = kind.ran.code == 0 && gl_equal(gh_trim(kind.ran.out),"commit");
+  out.second = move kind;
+  if !found { return move out; }
+  let mut spec: GlSpec = GlSpec { args: vec_new::<String>(), ms: 20000, cap: GL_OUT, data: string_new() };
+  if q.has_tips { spec = gl_log_spec(q.skip,start,q.tips,true); }
+  else { spec = gl_log_spec(q.skip,start,t.ids,true); }
+  let page: GlReady = gl_ready_run(flag,call,spec.args,20000,GL_OUT,spec.data);
+  out.third = move page;
+  return move out;
+}
+
+fn gl_keep(inout job: GlJob, take item: GlReady) -> () ! alloc {
+  if len(item.key) > 0 && len(job.ready) < MAX_LEN { job.ready = vec_push::<GlReady>(move job.ready,move item); }
+}
+
+fn gl_page_ahead(flag: Stop, inout job: GlJob, q: GlAsk, branch: str, head: str) -> () ! proc, alloc {
+  if job.failed || len(job.call.program) == 0 { return; }
+  let mut chains: Vec<GlAhead> = vec_new::<GlAhead>();
+  for i in 0..2 invariant len(chains) == i {
+    chains = vec_push::<GlAhead>(move chains,GlAhead { first: gl_no_ready(), second: gl_no_ready(), third: gl_no_ready() });
+  }
+  let call: ToolCall = ToolCall { program: string_from(job.call.program), folder: string_from(job.call.folder),
+    names: wr_copy_strings(job.call.names), values: wr_copy_strings(job.call.values) };
+  par for i in 0..2 workers 2 { chains[i] = gl_ahead(flag,call,q,branch,head,i); }
+  for i in 0..2 {
+    if len(chains) == 0 { break; }
+    let mut chain: GlAhead = vec_remove::<GlAhead>(inout chains,0);
+    let first: GlReady = move chain.first;
+    chain.first = gl_no_ready();
+    gl_keep(inout job,move first);
+    let second: GlReady = move chain.second;
+    chain.second = gl_no_ready();
+    gl_keep(inout job,move second);
+    let third: GlReady = move chain.third;
+    chain.third = gl_no_ready();
+    gl_keep(inout job,move third);
+  }
+}
+
+fn gl_page_refs(flag: Stop, inout job: GlJob, q: GlAsk, branch: str, head: str, inout k: GlKnown) -> () ! proc, alloc {
+  if !q.has_tips && string_eq(q.scope,"related") {
+    gl_sync_refs(flag,inout job,branch,inout k);
+    return;
+  }
+  if !k.tried { gl_page_ahead(flag,inout job,q,branch,head); }
+  gl_refs(flag,inout job,branch,inout k);
+  job.failed = false;
+}
+
+fn gl_page(flag: Stop, inout job: GlJob, q: GlAsk, head: str, inout k: GlKnown) -> String ! proc, alloc {
+  let multi: bool = q.has_tips || len(q.scope) > 0;
+  let marks: bool = multi && string_eq(q.skip,"0") && !q.probe;
+  let mut branch: String = string_new();
+  if marks || (!q.has_tips && string_eq(q.scope,"related")) {
+    branch = gl_line(flag,inout job,gl_args("symbolic-ref -q --short HEAD"));
+  }
+  let mut t: GlTips = gl_tips();
+  let mut start: String = string_from(head);
+  if q.has_tips {
+    let error: str = gl_tips_error(q.tips);
+    if len(error) > 0 {
+      // Invalid tips still read refs, but never start cat-file.
+      if marks && len(branch) > 0 { gl_refs(flag,inout job,branch,inout k); job.failed = false; }
+      return gl_error(error);
+    }
+    if len(q.tips) > 0 { start = string_from(vec_get::<String>(q.tips,0)); }
+  }
+  if marks && len(branch) > 0 { gl_page_refs(flag,inout job,q,branch,head,inout k); }
+  if multi && !q.has_tips { t = gl_resolve(flag,inout job,q,branch,head,inout k); }
+  else if !multi && q.has_oid {
+    if !gl_valid_id(q.oid) { return gl_error("startIdInvalid"); }
+    start = string_from(q.oid);
+  }
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"history\":{\"git\":\"ok\""); gl_prop(inout o,"start",start); gl_prop(inout o,"head",head);
+  if multi && !q.has_tips { gj(inout o,",\"tips\":["); gj_bytes(inout o,t.labels); gj(inout o,"]"); }
+  let exists_read: GlRan = gl_small(flag,inout job,gl_type_args(start),4096);
+  if exists_read.code != 0 || !gl_equal(gh_trim(exists_read.out),"commit") {
+    gj(inout o,",\"newer\":0,\"commits\":[],\"more\":false,\"note\":[\"startMissingReopen\"],\"incomplete\":[\"startMissing\"]}}");
+    return lossy(o);
+  }
+  let mut newer: i64 = 0;
+  if !string_eq(start,head) {
+    let args: Vec<String> = gh_add(gl_args("rev-list --count"),ssv_join(start,"..",head));
+    let count_read: GlRan = gl_small(flag,inout job,args,4096);
+    if count_read.code == 0 { newer = maximum(0,gl_num(gh_trim(count_read.out),0)); }
+  }
+  gl_number(inout o,"newer",newer);
+  let compare: bool = q.has_tips && len(q.scope) > 0;
+  let mut moved: bool = false;
+  if compare {
+    if !marks && string_eq(q.scope,"related") { branch = gl_line(flag,inout job,gl_args("symbolic-ref -q --short HEAD")); }
+    t = gl_resolve(flag,inout job,q,branch,head,inout k);
+    moved = gl_moved(t,q.tips);
+  }
+  gj(inout o,",\"commits\":[");
+  let mut more: bool = false;
+  if !q.probe {
+    let r: GlRan = gl_page_log(flag,inout job,q,start,t,multi);
+    if r.code != 0 && !r.late && !r.full {
+      gj(inout o,"],\"more\":false,\"incomplete\":");
+      let detail: String = gl_first(r.err);
+      gl_message(inout o,"readFailed",r.code,detail); gj(inout o,"}}");
+      return lossy(o);
+    }
+    more = gl_commits(inout o,r.out);
+    gj(inout o,"]");
+    if r.late || r.full { gj(inout o,",\"incomplete\":"); gl_limit(inout o,r); more = true; }
+    if marks && len(branch) > 0 {
+      let mut fields: [u8] = alloc(0,0);
+      gl_targets(flag,inout job,branch,true,true,false,"",inout k);
+      gl_counts(flag,inout job,k,false,false,inout fields);
+      if !job.failed { gj_bytes(inout o,fields); }
+      job.failed = false;
+    }
+  } else { gj(inout o,"]"); }
+  gj(inout o,",\"more\":"); gl_bool(inout o,more);
+  if compare { gj(inout o,",\"refsMoved\":"); gl_bool(inout o,moved); }
+  gj(inout o,"}}");
+  return lossy(o);
+}
+
+fn gl_files(inout o: [u8], b: [u8], cut: bool) -> bool ! alloc {
+  let mut at: i64 = 0;
+  let mut n: i64 = 0;
+  // Even a partial status following a complete path drops the last parsed
+  // entry on overflow. Keep its JSON offset until we see another path.
+  let mut last: i64 = len(o);
+  while at < len(b) invariant 0 <= at && at <= len(b)+1 && 0 <= n && n <= GL_FILES && 0 <= last decreases len(b)-at {
+    let code: i64 = b[at];
+    let status: ref [u8] = gl_next(b,inout at,0);
+    if at >= len(b) { break; }
+    let mut old: String = string_new();
+    if code == 82 || code == 67 {
+      let prior: ref [u8] = gl_next(b,inout at,0);
+      if at >= len(b) { break; }
+      if code == 82 { old = lossy(prior); }
+    }
+    let name: ref [u8] = gl_next(b,inout at,0);
+    if n == GL_FILES { return !cut; }
+    last = len(o);
+    if n > 0 { gj(inout o,","); }
+    gj(inout o,"{\"path\":"); gj_quote(inout o,name);
+    if code == 82 { gl_prop(inout o,"oldPath",old); gl_prop(inout o,"kind","renamed"); }
+    else if code == 65 || code == 67 { gl_prop(inout o,"kind","added"); }
+    else if code == 68 { gl_prop(inout o,"kind","deleted"); }
+    else { gl_prop(inout o,"kind","modified"); }
+    gj(inout o,"}"); n = n+1;
+  }
+  if cut { arr_truncate(inout o,last); }
+  return false;
+}
+
+fn gl_metadata(inout o: [u8], b: [u8], cut: bool) -> () ! alloc {
+  let mut at: i64 = 0;
+  let author: ref [u8] = gl_next(b,inout at,31);
+  let date: ref [u8] = gl_next(b,inout at,31);
+  let committer: ref [u8] = gl_next(b,inout at,31);
+  let stamp: ref [u8] = gl_next(b,inout at,31);
+  let subject: ref [u8] = gl_next(b,inout at,31);
+  gj(inout o,",\"author\":"); gj_quote(inout o,author); gl_number(inout o,"authorAt",gl_num(date,0));
+  gj(inout o,",\"committer\":"); gj_quote(inout o,committer); gl_number(inout o,"committerAt",gl_num(stamp,0));
+  gj(inout o,",\"subject\":"); gj_quote(inout o,subject);
+  let body: String = lossy(gh_trim(subview(b,minimum(at,len(b)),len(b))));
+  let s: ref str = body;
+  let bytes: ref [u8] = str_bytes(s);
+  let end: i64 = gh_cut(bytes,20000);
+  gj(inout o,",\"body\":"); gj_quote(inout o,subview(bytes,0,end));
+  if end < len(bytes) || cut { gj(inout o,",\"bodyTruncated\":true"); }
+}
+
+fn gl_detail(flag: Stop, inout job: GlJob, id: str, parent: str, parents: [u8]) -> String ! proc, alloc
+  requires len(id) >= 7
+{
+  let args: Vec<String> = gh_more(gl_push(gl_args("log -1 --format=%an%x1f%at%x1f%cn%x1f%ct%x1f%s%x1f%b"),id),"--");
+  let meta: GlRan = gl_run(flag,inout job,args,20000,1048576,"");
+  if meta.code != 0 && !meta.late && !meta.full { return gl_git_error("commitReadFailed",meta); }
+  let mut diff: Vec<String> = gl_args("diff-tree");
+  if len(parent) == 0 { diff = gh_more(move diff,"--root --no-commit-id"); }
+  diff = gh_more(move diff,"-r -M --name-status -z");
+  if len(parent) > 0 { diff = gl_push(move diff,parent); }
+  diff = gh_more(gl_push(move diff,id),"--");
+  let changed: GlRan = gl_run(flag,inout job,diff,20000,GL_OUT,"");
+  if changed.code != 0 && !changed.late && !changed.full { return gl_git_error("changedFilesFailed",changed); }
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"commit\":"); gl_id(inout o,str_bytes(id)); gl_parents(inout o,parents);
+  if len(parent) > 0 { gl_prop(inout o,"parent",parent); }
+  gl_metadata(inout o,meta.out,meta.late || meta.full);
+  gj(inout o,",\"files\":[");
+  let many: bool = gl_files(inout o,changed.out,changed.late || changed.full);
+  gj(inout o,"]");
+  if changed.late || changed.full { gj(inout o,",\"incomplete\":"); gl_limit(inout o,changed); }
+  else if meta.late || meta.full { gj(inout o,",\"incomplete\":"); gl_limit(inout o,meta); }
+  else if many { gj(inout o,",\"incomplete\":"); gl_message(inout o,"filesLimit",GL_FILES,""); }
+  gj(inout o,"}}");
+  return lossy(o);
+}
+
+struct GlSide { missing: bool, reason: [u8], text: [u8] }
+
+fn gl_absent() -> GlSide ! alloc {
+  let reason: [u8] = alloc(0,0);
+  let text: [u8] = alloc(0,0);
+  return GlSide { missing: true, reason: move reason, text: move text };
+}
+
+fn gl_blob_info(b: [u8]) -> str ! alloc {
+  if len(b) == 0 || (ms_ends(b,"missing") && (len(b) == 7 || (len(b) > 7 && !word_byte(b[len(b)-8])))) { return "absent"; }
+  let mut at: i64 = 0;
+  let id: ref [u8] = gl_next(b,inout at,32);
+  let kind: ref [u8] = gl_next(b,inout at,32);
+  if len(id) == 0 || len(kind) == 0 || at >= len(b) { return "info"; }
+  for i in 0..len(id) { if !gl_hex(id[i]) { return "info"; } }
+  for i in 0..len(kind) { if !word_byte(kind[i]) { return "info"; } }
+  for i in at..len(b) { if b[i] < 48 || b[i] > 57 { return "info"; } }
+  if gl_equal(kind,"commit") { return "submodule"; }
+  if !gl_equal(kind,"blob") { return "notFile"; }
+  if gl_num(subview(b,at,len(b)),GL_TEXT+1) > GL_TEXT { return "large"; }
+  return "";
+}
+
+fn gl_bom(b: [u8], i: i64) -> i64
+  requires 0 <= i && i <= len(b)
+  ensures i <= result && result <= len(b)
+  ensures result == i+3 || result == i
+  ensures (result == i+3) == (i+3 <= len(b) && b[i] == 239 && b[i+1] == 187 && b[i+2] == 191)
+{
+  if i+3 <= len(b) && b[i] == 239 && b[i+1] == 187 && b[i+2] == 191 { return i+3; }
+  return i;
+}
+
+fn gl_blob(flag: Stop, inout job: GlJob, id: str, path: str) -> GlSide ! proc, alloc {
+  let mut side: GlSide = gl_absent();
+  if len(id) == 0 { return move side; }
+  let spec: String = ssv_join(id,":",path);
+  let data: String = sp_text(spec,"\n");
+  let info: GlRan = gl_run(flag,inout job,gl_args("cat-file --batch-check"),10000,GL_SMALL,data);
+  side.missing = false;
+  if info.late || info.full { gl_limit(inout side.reason,info); return move side; }
+  let why: str = gl_blob_info(gh_trim(info.out));
+  if string_eq(why,"absent") { side.missing = true; return move side; }
+  if len(why) > 0 { gl_message(inout side.reason,why,GL_TEXT/1048576,""); return move side; }
+  let blob: GlRan = gl_run(flag,inout job,gl_push(gl_args("cat-file blob"),spec),20000,GL_TEXT+1,"");
+  if blob.late || blob.full { gl_limit(inout side.reason,blob); }
+  else if blob.code != 0 {
+    let detail: String = gl_first(blob.err);
+    gl_message(inout side.reason,"blob",0,detail);
+  } else if find_byte(blob.out,0,0,minimum(len(blob.out),8000)) < minimum(len(blob.out),8000) { gl_message(inout side.reason,"binary",0,""); }
+  else if !utf8_valid(blob.out) { gl_message(inout side.reason,"utf8",0,""); }
+  else {
+    // TextDecoder consumes one BOM and the view strips one more.
+    let start: i64 = gl_bom(blob.out,gl_bom(blob.out,0));
+    gj_quote(inout side.text,subview(blob.out,start,len(blob.out)));
+  }
+  return move side;
+}
+
+struct GlBlob { side: GlSide, failed: bool }
+
+fn gl_blob_at(flag: Stop, call: ToolCall, failed: bool, parent: str, prior: str, oid: str, path: str, i: i64) -> GlBlob ! proc, alloc {
+  let local: ToolCall = ToolCall { program: string_from(call.program), folder: string_from(call.folder),
+    names: wr_copy_strings(call.names), values: wr_copy_strings(call.values) };
+  let mut job: GlJob = GlJob { call: move local, failed: failed, ready: vec_new::<GlReady>() };
+  let mut side: GlSide = gl_absent();
+  if i == 0 { side = gl_blob(flag,inout job,parent,prior); }
+  else { side = gl_blob(flag,inout job,oid,path); }
+  return GlBlob { side: move side, failed: job.failed };
+}
+
+fn gl_sides(flag: Stop, call: ToolCall, failed: bool, parent: str, prior: str, oid: str, path: str) -> Vec<GlBlob> ! proc, alloc
+  ensures len(result) == 2
+{
+  let mut sides: Vec<GlBlob> = vec_new::<GlBlob>();
+  for i in 0..2 invariant len(sides) == i {
+    sides = vec_push::<GlBlob>(move sides,GlBlob { side: gl_absent(), failed: false });
+  }
+  par for i in 0..2 workers 2 { sides[i] = gl_blob_at(flag,call,failed,parent,prior,oid,path,i); }
+  return move sides;
+}
+
+fn gl_content(inout o: [u8], side: GlSide) -> () ! alloc {
+  if len(side.text) > 0 { gj_bytes(inout o,side.text); } else { gj(inout o,"\"\""); }
+}
+
+fn gl_file_json(q: GlAsk, prior: str, before: GlSide, after: GlSide) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"commitFile\":{\"path\":"); gl_q(inout o,q.path);
+  if !string_eq(prior,q.path) { gl_prop(inout o,"oldPath",prior); }
+  if before.missing { gl_prop(inout o,"kind","added"); }
+  else if after.missing { gl_prop(inout o,"kind","deleted"); }
+  else { gl_prop(inout o,"kind","modified"); }
+  gj(inout o,",\"before\":"); gl_content(inout o,before);
+  gj(inout o,",\"after\":"); gl_content(inout o,after);
+  gj(inout o,",\"viewable\":"); gl_bool(inout o,len(before.reason) == 0 && len(after.reason) == 0);
+  if len(before.reason) > 0 { gj(inout o,",\"reason\":"); gj_bytes(inout o,before.reason); }
+  else if len(after.reason) > 0 { gj(inout o,",\"reason\":"); gj_bytes(inout o,after.reason); }
+  gj(inout o,"}}");
+  return lossy(o);
+}
+
+fn gl_file(flag: Stop, inout job: GlJob, q: GlAsk, parent: str) -> String ! proc, alloc {
+  let mut prior: String = string_from(q.path);
+  if q.has_old { prior = string_from(q.old_path); }
+  let sides: Vec<GlBlob> = gl_sides(flag,job.call,job.failed,parent,prior,q.oid,q.path);
+  let left: ref GlBlob = vec_get::<GlBlob>(sides,0);
+  let right: ref GlBlob = vec_get::<GlBlob>(sides,1);
+  job.failed = job.failed || left.failed || right.failed;
+  // A failed spawn on the first side used to suppress the second read.
+  if left.failed {
+    let none: GlSide = gl_absent();
+    return gl_file_json(q,prior,left.side,none);
+  }
+  return gl_file_json(q,prior,left.side,right.side);
+}
+
+fn gl_valid_id(s: str) -> bool { return gl_oid(str_bytes(s)); }
+
+fn gl_commit(flag: Stop, inout job: GlJob, q: GlAsk, file: bool) -> String ! proc, alloc {
+  let args: Vec<String> = gh_more(gl_push(gl_args("rev-list --parents -n 1"),q.oid),"--");
+  let r: GlRan = gl_small(flag,inout job,args,GL_SMALL);
+  if r.code != 0 { return gl_git_error("commitMissingGit",r); }
+  let line: ref [u8] = gh_trim(r.out);
+  let mut at: i64 = 0;
+  let id: ref [u8] = gl_next(line,inout at,32);
+  if !gl_equal(id,q.oid) || len(q.oid) < 7 { return gl_error("commitMissing"); }
+  let parents: ref [u8] = subview(line,minimum(at,len(line)),len(line));
+  if q.has_parent && !gl_valid_id(q.parent) { return gl_error("parentIdInvalid"); }
+  let mut parent: String = string_new();
+  while at < len(line) invariant 0 <= at && at <= len(line)+1 decreases len(line)-at {
+    let p: ref [u8] = gl_next(line,inout at,32);
+    if !q.has_parent || gl_equal(p,q.parent) { parent = lossy(p); break; }
+  }
+  if q.has_parent && len(parent) == 0 { return gl_error("notParent"); }
+  if file { return gl_file(flag,inout job,q,parent); }
+  return gl_detail(flag,inout job,q.oid,parent,parents);
+}
+
+fn gl_escape(c: i64) -> i64
+  ensures -1 <= result && result <= 255
+{
+  if c == 116 { return 9; }
+  if c == 110 { return 10; }
+  if c == 114 { return 13; }
+  if c == 97 { return 7; }
+  if c == 98 { return 8; }
+  if c == 102 { return 12; }
+  if c == 118 { return 11; }
+  if c == 34 || c == 92 { return c; }
+  return -1;
+}
+
+// Decode octal escapes before converting the whole path to UTF-8.
+fn gl_unquote(b: [u8]) -> String ! alloc {
+  if len(b) == 0 || b[0] != 34 || b[len(b)-1] != 34 { return lossy(b); }
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 1;
+  while i < len(b)-1 invariant 1 <= i decreases len(b)-1-i {
+    if b[i] == 92 && i+2 < len(b) {
+      let c: i64 = b[i+1];
+      let simple: i64 = gl_escape(c);
+      if simple >= 0 { gj_byte(inout out,simple); i = i+2; continue; }
+      if i+4 < len(b) && c >= 48 && c <= 51 && b[i+2] >= 48 && b[i+2] <= 55 && b[i+3] >= 48 && b[i+3] <= 55 {
+        gj_byte(inout out,64*(c-48)+8*(b[i+2]-48)+b[i+3]-48);
+        i = i+4; continue;
+      }
+    }
+    gj_byte(inout out,b[i]); i = i+1;
+  }
+  return lossy(out);
+}
+
+fn gl_status(b: [u8]) -> bool {
+  if len(b) == 0 { return false; }
+  let c: i64 = b[0];
+  if c != 65 && c != 77 && c != 68 && c != 82 && c != 84 && c != 67 { return false; }
+  for i in 1..len(b) {
+    if b[i] == 9 { return true; }
+    if b[i] < 48 || b[i] > 57 { return false; }
+  }
+  return false;
+}
+
+fn gl_follow_path(inout o: [u8], row: [u8], start: i64, inout tracking: String) -> () ! alloc
+  requires 0 <= start && start <= len(row)+1
+{
+  let mut pos: i64 = start;
+  while pos < len(row) invariant 0 <= pos && pos <= len(row)+1 decreases len(row)-pos {
+    let line: ref [u8] = gl_next(row,inout pos,10);
+    if !gl_status(line) || len(line) == 0 { continue; }
+    let mut at: i64 = gl_end(line,0,9)+1;
+    let first: ref [u8] = gl_next(line,inout at,9);
+    let name: String = gl_unquote(first);
+    if line[0] == 82 && at <= len(line) {
+      let rest: ref [u8] = gl_next(line,inout at,9);
+      let dest: String = gl_unquote(rest);
+      gl_prop(inout o,"path",dest);
+      if len(name) > 0 { gl_prop(inout o,"oldPath",name); }
+      gl_prop(inout o,"kind","renamed");
+      tracking = move name;
+    } else {
+      gl_prop(inout o,"path",name);
+      if line[0] == 65 { gl_prop(inout o,"kind","added"); }
+      else if line[0] == 68 { gl_prop(inout o,"kind","deleted"); }
+      else { gl_prop(inout o,"kind","modified"); }
+    }
+    return;
+  }
+  gl_prop(inout o,"path",tracking); gl_prop(inout o,"kind","modified");
+}
+
+fn gl_follow_rows(inout o: [u8], b: [u8], path: str, cut: bool) -> bool ! alloc {
+  let mut tracking: String = string_from(path);
+  let mut pos: i64 = gl_end(b,0,30)+1;
+  let mut n: i64 = 0;
+  while pos < len(b) invariant 0 <= pos && pos <= len(b)+1 && 0 <= n && n <= pos decreases len(b)-pos {
+    let row: ref [u8] = gl_next(b,inout pos,30);
+    if cut && pos > len(b) { break; }
+    let mut lines: i64 = 0;
+    let header: ref [u8] = gl_next(row,inout lines,10);
+    let mut at: i64 = 0;
+    let id: ref [u8] = gl_next(header,inout at,31);
+    if !gl_oid(id) { continue; }
+    let author: ref [u8] = gl_next(header,inout at,31);
+    let date: ref [u8] = gl_next(header,inout at,31);
+    let subject: ref [u8] = gl_next(header,inout at,31);
+    if n > 0 { gj(inout o,","); }
+    gl_id(inout o,id); gl_author(inout o,author,date,subject);
+    gl_follow_path(inout o,row,lines,inout tracking);
+    gj(inout o,"}");
+    n = n+1;
+  }
+  return n >= 200 || cut;
+}
+
+fn gl_follow(flag: Stop, inout job: GlJob, prefix: str, rel: str) -> String ! proc, alloc {
+  let path: String = sp_text(prefix,rel);
+  let args: Vec<String> = gl_push(gl_args("log --follow -n 200 --name-status --format=%x1e%H%x1f%an%x1f%at%x1f%s HEAD --"),rel);
+  let r: GlRan = gl_run(flag,inout job,args,20000,GL_OUT,"");
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"fileHistory\":{\"path\":"); gl_q(inout o,path);
+  gj(inout o,",\"items\":[");
+  if r.code != 0 && !r.late && !r.full {
+    gj(inout o,"],\"more\":false,\"incomplete\":");
+    let detail: String = gl_first(r.err);
+    gl_message(inout o,"fileReadFailed",r.code,detail);
+  } else {
+    let more: bool = gl_follow_rows(inout o,r.out,path,r.late || r.full);
+    gj(inout o,"],\"more\":"); gl_bool(inout o,more);
+    if r.late || r.full { gj(inout o,",\"incomplete\":"); gl_limit(inout o,r); }
+  }
+  gj(inout o,"}}");
+  return lossy(o);
+}
+
+fn gl_empty(q: GlAsk, key: str) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  if string_eq(q.op,"list-history") {
+    gj(inout o,"{\"history\":{\"newer\":0,\"commits\":[],\"git\":");
+    if string_eq(key,"missing") || string_eq(key,"empty") { gl_q(inout o,key); }
+    else { gl_q(inout o,"none"); }
+  } else if string_eq(q.op,"list-file-history") {
+    gj(inout o,"{\"fileHistory\":{\"items\":[],\"path\":"); gl_q(inout o,q.path);
+  } else { return gl_error(key); }
+  gj(inout o,",\"more\":false,\"note\":"); gl_message(inout o,key,0,""); gj(inout o,"}}");
+  return lossy(o);
+}
+
+fn gl_read(flag: Stop, inout job: GlJob, q: GlAsk, inout k: GlKnown) -> String ! proc, alloc {
+  let list: bool = string_eq(q.op,"list-history");
+  let follow: bool = string_eq(q.op,"list-file-history");
+  let file: bool = string_eq(q.op,"read-commit-file");
+  if list {
+    let skip: ref str = q.skip;
+    let n: i64 = gl_num(str_bytes(skip),-1);
+    if n < 0 || n > 10000000 { return gl_error("positionInvalid"); }
+  } else if !follow && !gl_valid_id(q.oid) { return gl_error("commitIdInvalid"); }
+  if ((follow || file) && !gl_path(q.path)) || (file && q.has_old && !gl_path(q.old_path)) {
+    return gl_error("relativePathInvalid");
+  }
+  let repo: GlRan = gl_small(flag,inout job,gl_args("rev-parse --is-inside-work-tree --show-prefix"),GL_SMALL);
+  if job.failed { return gl_empty(q,"missing"); }
+  let mut at: i64 = 0;
+  let inside: ref [u8] = gl_next(repo.out,inout at,10);
+  if repo.code != 0 || !gl_equal(inside,"true") {
+    if gh_has(repo.err,"dubious ownership") { return gl_empty(q,"dubiousOwner"); }
+    return gl_empty(q,"notRepo");
+  }
+  if !list && !follow { return gl_commit(flag,inout job,q,file); }
+  let rev: GlRan = gl_small(flag,inout job,gl_args("rev-parse --verify --quiet HEAD^{commit}"),4096);
+  let head: ref [u8] = gh_trim(rev.out);
+  if rev.code != 0 || !gl_oid(head) { return gl_empty(q,"empty"); }
+  if follow {
+    let prefix: String = lossy(gl_next(repo.out,inout at,10));
+    return gl_follow(flag,inout job,prefix,q.path);
+  }
+  let hash: String = lossy(head);
+  return gl_page(flag,inout job,q,hash,inout k);
+}
+
+pub fn gl_history(flag: Stop, take call: ToolCall, q: GlAsk, take known: GlKnown) -> String ! proc, alloc {
+  let mut job: GlJob = GlJob { call: move call, failed: false, ready: vec_new::<GlReady>() };
+  let mut k: GlKnown = move known;
+  if gl_is_history(q.op) { return gl_read(flag,inout job,q,inout k); }
+  return gl_sync(flag,inout job,q,inout k);
+}
