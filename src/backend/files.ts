@@ -1,11 +1,11 @@
 import { attachmentLocationNative, imageRemapNative, ruleContentNative, ruleIoNative, safeNameNative, savePathValidNative, writeIoError } from './checkpoint-native';
-import { attachCopyNative, attachDescribeNative, attachDiscardNative, attachInspectNative, attachLinkNative, attachListNative, attachRemoveNative, copyIds, FILE_BODY, FILE_CODE, FILE_MEDIA, fileError, fileReadNative, fileStore, imageTypeNative, imageTypeOf, linkedImageNative, memoryListNative, newFileNative, ruleWriteNative, type FileContent, type FileReadOptions, type FileStore, type MadeCopy } from './files-native';
+import { attachCopyNative, attachDescribeNative, attachDiscardNative, attachInspectNative, attachLinkNative, attachListNative, attachRemoveNative, copyIds, FILE_BODY, FILE_CODE, FILE_MEDIA, fileError, fileReadNative, fileStore, imageTypeNative, imageTypeOf, linkedImageNative, newFileNative, ruleWriteNative, type FileContent, type FileReadOptions, type FileStore, type MadeCopy } from './files-native';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readlinkSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep, toNamespacedPath } from 'node:path';
-import type { Attachment, FileExport, FileInfo, FilePreview, MemoryFileItem, RuleFileView, ThumbnailSource, UnusedCleanup } from '../shared/contracts';
+import type { Attachment, FileExport, FileInfo, FilePreview, RuleFileView, ThumbnailSource, UnusedCleanup } from '../shared/contracts';
 import { OFFICE_THUMBNAIL_EXTENSIONS, fileKind } from '../shared/file-types';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from './input-limits';
@@ -185,13 +185,6 @@ async function readRuleBytes(path: string, version = '') {
   return { size, initial: initial as BigIntStats, first, conflict, bytes: code === 17 ? undefined : data, view: ruleView(data, result) };
 }
 
-export async function readRuleFileAt(path: string): Promise<RuleFileView> {
-  const { actual: realPath, size, code, data, version } = await ruleOperation(path, 1);
-  if (code === 17) return { path, realPath, size, notice: '2 MiB를 넘는 파일은 내용을 보이지 않아.', noticeI18n: wire('wireWork.rules.tooLarge') };
-  if (code === 21) return { path, realPath, size, notice: 'UTF-8 텍스트가 아니어서 내용을 보이지 않아.', noticeI18n: wire('wireWork.rules.notUtf8') };
-  return { path, realPath, size, text: data.toString('utf8'), version };
-}
-
 /** Rule chunk result with problem for oversized or non-text files, otherwise text and the next byte offset. */
 export type RuleChunk =
   | { realPath: string; size: number; problem: 'too-large' | 'not-text' }
@@ -205,10 +198,6 @@ export async function readRuleChunkAt(path: string, offset: number, maxBytes: nu
   return { realPath, size, text: data.toString('utf8'), nextOffset, more };
 }
 
-/** Automatic memory filenames must end in .md, contain no separators and be visible. */
-export function memoryFileName(name: string): boolean {
-  return typeof name === 'string' && name.length <= 255 && /\.md$/i.test(name) && !name.startsWith('.') && !/[/\\\u0000-\u001f]/.test(name);
-}
 /** Detect PNG, JPEG, WebP or GIF MIME types from header bytes. Return nothing otherwise. */
 export function imageType(bytes: Buffer): string | undefined { return imageTypeNative(bytes); }
 
@@ -824,12 +813,6 @@ export class FileAccess {
   }
 
   /**
-   * Open an engine-reported rule file read-only. Follow links like the engine, open the real file
-   * and return both paths. Skip workspace checks. The caller verifies the engine reported this path for the request.
-   */
-  async readRuleFile(path: string): Promise<RuleFileView> { return readRuleFileAt(path); }
-
-  /**
    * Edit one rule file at its resolved path. The caller verifies the engine reported it for this request
    * and it lies in the workspace. Write only if contents match the version read. Preserve BOM and CRLF.
    */
@@ -850,7 +833,7 @@ export class FileAccess {
    * Read the common rules target, resolving links. If missing, provide its creation location in the real directory.
    * Record the reason in problem if unreadable.
    */
-  async readRuleTarget(path: string, allowed?: (realPath: string) => boolean): Promise<{ exists: boolean; realPath: string; size?: number; text?: string; version?: string; problem?: string; problemI18n?: WireText }> {
+  async readRuleTarget(path: string): Promise<{ exists: boolean; realPath: string; size?: number; text?: string; version?: string; problem?: string; problemI18n?: WireText }> {
     const info = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error; });
     if (!info) {
       const folder = await realpath(dirname(path)).catch(() => undefined);
@@ -860,10 +843,6 @@ export class FileAccess {
     let realPath: string;
     try { realPath = await realpath(path); }
     catch { return { exists: true, realPath: path, problem: '링크가 가리키는 파일이 없어.', problemI18n: wire('wireWork.rules.targetLinkBroken') }; }
-    if (allowed && !allowed(realPath)) {
-      const problemI18n = wire('wireWork.rules.reqCommonEngines');
-      return { exists: true, realPath, problem: wireKo(problemI18n), problemI18n };
-    }
     try {
       const read = await readRuleBytes(realPath);
       if (!read.bytes) return { exists: true, realPath, size: read.size, problem: '2 MiB를 넘는 파일이야.', problemI18n: wire('wireWork.rules.targetTooLarge') };
@@ -919,18 +898,6 @@ export class FileAccess {
     if (result.code === 17) throw new WireError(wire('wireWork.rules.removeTooLarge'), '2 MiB를 넘는 파일은 지우지 않아.');
     if (result.code === 20) return { conflict: false, size: 0 };
     return { conflict: true, size: result.size, version: result.version, text: result.code === 21 ? undefined : result.data.toString('utf8') };
-  }
-
-  /**
-   * List regular .md files directly under the resolved automatic memory directory. Exclude links, subdirectories and hidden files.
-   * Read front matter type (also under metadata) and description. Put MEMORY.md first.
-   */
-  async listMemoryFolder(dir: string): Promise<{ exists: boolean; files: MemoryFileItem[] }> {
-    const list = await memoryListNative(dir);
-    if (list.code === 50) throw new WireError(wire('wireWork.rules.memoryFolderNotReal'), '기억 폴더가 실제 폴더가 아니야.');
-    if (list.code) throw fileError({ code: list.code, why: list });
-    return { exists: list.present, files: list.names.map((name, index) => ({ name, size: list.sizes[index], modifiedAt: new Date(Math.round(list.times[index])).toISOString(),
-      ...(list.kinds[index] ? { type: list.kinds[index] } : {}), ...(list.notes[index] ? { description: list.notes[index] } : {}) })) };
   }
 
   /** Create a missing rule file. If created concurrently, return its contents as a conflict without overwriting. */

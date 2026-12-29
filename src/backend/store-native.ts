@@ -55,7 +55,33 @@ export interface MemoryFacts {
   item: number; short: number; scope: number; title: number; bytes: number;
   patterns: { keys: string; secret: string; rrn: string; card: string; email: string; phones: string };
 }
+export interface RuleSpot { index: number; real: string; file: boolean; size: number; stamp: string; foreign: boolean; blocked: boolean }
+export interface RulePage { offset: number; end: number; total: number; next: number; body: Uint16Array }
+export interface RuleRequestFacts {
+  domain: 'rule' | 'project' | 'memory'; kind: string; session: string; turn: string; project: string;
+  path: string; name: string; quoted: string; version: string; hasVersion: boolean; units: number;
+  ai: boolean; page: boolean; offset: number; bytes: number; lengths: number[]; labels: { key: string; text: string }[];
+  platform: number; locale: string; active: RuleViewAccounts; account: string; engine: string;
+  reported: boolean; category: string; folder: string; closing: boolean; inside: boolean;
+  names: readonly string[]; creatable: readonly string[]; specs: { engine: string; files: string[] }[];
+}
+export interface RuleIssue { key: string; code: number; call: string; at: string }
+interface RuleWritePlan { domain: string; kind: string; path: string; real: string; name: string; version: string; busy: string; display: string; quoted: string }
+export interface RuleReply extends RuleIssue {
+  answer: string; offset: number; end: number; total: number; next: number; body: Uint16Array;
+  items: string[]; itemKeys: string[]; itemCodes: number[]; itemCalls: string[]; itemAts: string[];
+  present: boolean; names: string[]; kinds: string[]; notes: string[]; sizes: number[]; times: number[];
+  dir: string; inside: string; resolved: string; closing: boolean;
+  planDomain: string; planKind: string; planPath: string; planReal: string; planName: string;
+  planVersion: string; planBusy: string; planDisplay: string; planQuoted: string; touched: boolean;
+}
+interface RuleStop { cancel(): void }
 export interface MemoryNative {
+  PruvCancel: new () => RuleStop;
+  rrSpots(state: RuleViewState, flag: RuleStop, active: RuleViewAccounts, paths: string[]): Promise<RuleSpot[]>;
+  rrPage(text: Uint16Array, head: string, offset: number, bytes: number, forms: Uint16Array, lengths: number[]): RulePage;
+  rrRequest(state: RuleViewState, flag: RuleStop, facts: RuleRequestFacts, forms: Uint16Array, checked: string): Promise<RuleReply>;
+  rrCommit(state: RuleViewState, flag: RuleStop, active: RuleViewAccounts, plan: RuleWritePlan, platform: number, uuid: string, text: string): Promise<RuleReply>;
   rvOpen(config: RuleViewConfig): RuleViewState;
   rvAllowed(state: RuleViewState, active: RuleViewAccounts, path: string): boolean;
   rvPaths(state: RuleViewState, active: RuleViewAccounts, paths: string[]): boolean[];

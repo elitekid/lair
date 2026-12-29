@@ -966,7 +966,7 @@ interface Native {
 }
 
 /** Pruv [u16] views Uint16Array without copying. The buffer pool's 8-byte alignment satisfies the 2-byte requirement. */
-function utf16(text: string) {
+export function utf16(text: string) {
   const bytes = Buffer.from(text, 'utf16le');
   return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2);
 }
