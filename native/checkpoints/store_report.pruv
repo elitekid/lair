@@ -443,7 +443,7 @@ fn wd_parse_report(value: str, run: str, input: WdInput) -> WdReport ! alloc
   let candidate: String = wd_decode(raw,false);
   let block: ref str = wd_fence(candidate);
   let source: ref [u8] = str_bytes(block);
-  // The scanner nests at most 128 deep, like every stored record; a deeper block stays unstructured.
+  // Nesting is capped at 128, like stored records; a deeper block stays unstructured.
   if len(source) > 33554432 {
     return wd_plain(value);
   }

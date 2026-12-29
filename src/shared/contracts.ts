@@ -268,6 +268,7 @@ export type { Activity } from './session-run';
 import type { FileChangeSummary, FailureKind, FailureCause, AgentReport, RestartAsk, GeneratedImage, AsyncQuestion, TurnCompactionFields, TurnStartChoiceFields } from './turn-parts';
 export type { FileChangeSummary, FailureKind, FailureCause, AgentReport, RestartAsk, GeneratedImage, AsyncQuestion } from './turn-parts';
 
+import type { FirstRunRequest } from './first-run';
 import type { PendingRecovery, RecoveryEnd, RecoveryReadResult, RecoveryRequest, RecoverySettings, TurnRecovery } from './recovery-types';
 export type { RecoveryKind, RecoveryTarget, RecoveryStep, TurnRecovery, RecoveryEnd, PendingRecovery, RecoverySettings, RecoveryPatch, RecoveryReadResult, RecoveryRequest, StartFallbackNote } from './recovery-types';
 
@@ -1309,6 +1310,8 @@ export interface FirstRunState {
   /** Whether the trusted path matches the active working directory. */
   trusted: boolean;
   firstRequest: { sessionId: string; turnId: string; title: string; status: TurnStatus | 'missing' } | null;
+  /** The terms of use were agreed to on the first-run screen. Only unfinished setups are asked. */
+  termsAgreed: boolean;
 }
 
 /**
@@ -1783,14 +1786,7 @@ export type AppRequest =
   | { kind: 'engine-login-remove'; engine: EngineId; replacement?: string | null }
   /** Restore a removed engine login without changing the new chat default. */
   | { kind: 'engine-login-restore'; engine: EngineId }
-  /** Save the engine selected in step one as the default for new chats when advancing. */
-  | { kind: 'first-run'; action: 'go'; step: 1 | 2 | 3; engine?: EngineId }
-  | { kind: 'first-run'; action: 'trust'; path: string }
-  | { kind: 'first-run'; action: 'finish' }
-  /** User-confirmed skip. Finish regardless of readiness. */
-  | { kind: 'first-run'; action: 'skip'; /** Dismiss onboarding with Later without confirmation. Block sending until ready. */ later?: true }
-  /** Save the initial screen selection. null resets to unselected. */
-  | { kind: 'first-run'; action: 'route'; route: 'local' | 'remote' | null }
+  | FirstRunRequest
   /** terminal indicates an engine terminal chat. */
   | { kind: 'create-session'; /** Set by a local composer: the reply carries only the new conversation and its draft. Ignored for remote and AI callers. @gatewayOnly */ brief?: true; projectPath?: string; engine?: EngineId; model: string; effort?: string | null; /** Phone requests only. Reject unsupported effort levels to avoid silently using the engine default. */ effortStrict?: true; folderId?: string;
     /** Extra account ID. Explicit 'default' selects engine login and, like omission, is never stored on the chat. Reject null. */

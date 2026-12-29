@@ -1,5 +1,7 @@
 import { BrowserWindow, type WebContents } from 'electron';
+import type { Snapshot } from '../../shared/contracts';
 import { t } from '../../shared/i18n/desktop';
+import { t as startText } from '../../shared/i18n/start';
 import type { TargetSwitchOutcome, TargetWindowOpened } from '../../shared/window-bridge';
 import type { ConnectionRegistry } from './connection-registry';
 import type { Send } from './send';
@@ -262,9 +264,13 @@ export function createWindowSwitch(deps: WindowSwitchDeps) {
    * Pin the front page (from) when the menu requests another computer's window. Log connection or creation failures and send
    * lair:window-switch-state failed to that page for the usual notification. Only log if the page is absent or gone.
    */
-  async function openTargetWindowFrom(from: PageContext | null, targetId: string): Promise<void> {
-    try { await openTargetWindow(targetId); }
-    catch (error) {
+  async function openTargetWindowFrom(from: PageContext | null, targetId: string, localState: () => Promise<unknown>): Promise<void> {
+    try {
+      // The app menu reaches other computers too, so it waits for this computer's agreement to the terms of use.
+      const { firstRun } = await localState() as Snapshot;
+      if (!firstRun.finished && !firstRun.termsAgreed) throw new Error(startText('start.gate.terms'));
+      await openTargetWindow(targetId);
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       deps.log(`다른 컴퓨터 창 열기 오류 · ${message}`);
       if (from) notify(from, targetId, 'failed', message);

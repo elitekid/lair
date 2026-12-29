@@ -12,6 +12,7 @@ import { icon } from './icon-render.js';
 import { keyLabel } from './keybindings.js';
 import { toast } from './modals.js';
 import { openPopover, type PopoverHandle } from './popover.js';
+import { refuseUntilTerms } from './terms-gate.js';
 import { messageOf, node } from './util.js';
 
 type ConnectionState = ComputerEntry['state'];
@@ -249,6 +250,7 @@ export function wireRemoteSwitcher(deps: { connectNew: () => void }): (() => voi
    */
   async function pick(targetId: string, newWindow: boolean): Promise<void> {
     closeList(false);
+    if (targetId !== currentId && refuseUntilTerms()) return;
     const id = ++seq;
     const sendsSwitch = !newWindow && (targetId !== currentId || switching !== null || inflightSwitch !== 0);
     if (sendsSwitch) { switchSeq = id; inflightSwitch = id; }

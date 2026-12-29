@@ -1,10 +1,10 @@
 // Settings rendering, terminal appearance, delegation, language, workspace restart and persistence.
 import { renderAcpEngines } from '../acp-engines-view.js';
-import { isPublicEngine } from '../../logic/engines.js';
+import { delegationCompanies } from '../delegation-companies.js';
 import { openSettingsAssistant } from '../quick-setup.js';
 import { t as quickText } from '../../shared/i18n/quick-setup.js';
 import { renderRolePolicy } from '../role-policy-view.js';
-import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, COMMAND_CONSENT_VERSION, ENGINE_LABELS, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
+import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, COMMAND_CONSENT_VERSION, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
 import { compactChoices, exactTokens, freeCompactSupported, globalAutoCompact, readCompactInput, renderCompactRanges } from '../auto-compact-settings.js';
 import type { AnswerLanguageSetting } from '../../shared/engine-text.js';
 import { type EmptyPaneOpen } from '../../shared/requests/view-options.js';
@@ -862,18 +862,6 @@ function dialogItems(items: Array<[string, string]>): HTMLElement {
     list.append(item);
   }
   return list;
-}
-
-/** Recipient companies by engine for delegation confirmation in display order. Omit OpenCode because its recipient depends on the provider. */
-const ENGINE_COMPANIES: Record<Exclude<EngineId, 'opencode'>, string> = { claude: 'Anthropic', codex: 'OpenAI', agy: 'Google', gemini: 'Google', grok: 'xAI', copilot: 'GitHub', cursor: 'Anysphere', kiro: 'AWS', qwen: 'Alibaba Cloud' };
-/** Group engines by recipient in ENGINE_COMPANIES order, such as Google (Antigravity and Gemini CLI). */
-function delegationCompanies(): string {
-  const groups = new Map<string, string[]>();
-  for (const [engine, company] of Object.entries(ENGINE_COMPANIES) as Array<[EngineId, string]>) {
-    if (!isPublicEngine(engine)) continue;
-    groups.set(company, [...groups.get(company) ?? [], ENGINE_LABELS[engine]]);
-  }
-  return [...groups].map(([company, engines]) => shellText('shell.delegationDialog.company', { company, engines: engines.join('·') })).join(', ');
 }
 
 /** Confirm delegation or command delegation enablement using the same save request. Cancel or Escape saves nothing and restores switch focus. */

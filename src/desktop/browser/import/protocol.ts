@@ -57,32 +57,3 @@ export interface DetectedBrowser {
   /** Chromium Linux KWallet folder and entry names. */
   kwallet?: { folder: string; entry: string };
 }
-
-/** Reader output channel. Batch 200 logins or 1000 cookies. */
-export interface ImportSink {
-  logins(items: ImportLogin[]): void;
-  /** Wait for the main process acknowledgment. */
-  cookies(items: ImportCookie[]): Promise<void>;
-  skip(part: ImportPart, reason: BrowserImportSkip, count: number): void;
-  phase(phase: BrowserImportPhase): void;
-}
-
-/** Coded reader failure. Keep values out of the message. */
-export class ImportFailure extends Error {
-  constructor(readonly code: BrowserImportError) { super(code); }
-}
-
-export interface ReadContext { platform: NodeJS.Platform; tempDir: string; sink: ImportSink }
-
-// worker.ts uses the following module signatures.
-/** Share one Chromium job key across passwords and cookies so permission is requested only once per job. */
-export interface ChromiumKeyring { decrypt(value: Uint8Array): { ok: true; bytes: Buffer } | { ok: false; reason: 'undecryptable' | 'abe' | 'unknown-format' } }
-export type ReadChromiumLogins = (browser: DetectedBrowser, profile: DetectedProfile, ctx: ReadContext) => Promise<void>;
-export type ReadChromiumCookies = (browser: DetectedBrowser, profile: DetectedProfile, ctx: ReadContext) => Promise<void>;
-/** Parse only. On error throw ImportFailure('primary-required' | 'primary-wrong' | 'unsupported'). */
-export type OpenFirefoxKeys = (profile: DetectedProfile, primaryPassword: string | undefined, ctx: ReadContext) => Promise<FirefoxKeys>;
-export interface FirefoxKeys { decrypt(base64: string): Buffer | null }
-export type ReadFirefoxLogins = (profile: DetectedProfile, keys: FirefoxKeys, ctx: ReadContext) => Promise<void>;
-export type ReadFirefoxCookies = (profile: DetectedProfile, ctx: ReadContext) => Promise<void>;
-/** Copy into tempDir and return the copy connection for closeDbCopy. Copy, open or validation errors raise ImportFailure('browser-running'). */
-export type OpenDbCopy = (source: string, tempDir: string) => Promise<import('../../../backend/store-native').SessionDb>;

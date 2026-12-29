@@ -203,7 +203,7 @@ fn bf_zip(b: [u8], inout out: BrowserFileResult) -> bool ! alloc {
   return found;
 }
 
-pub fn browser_file(path: str, expected: BrowserIdentity) -> BrowserFileResult ! fs, alloc {
+fn browser_file(path: str, expected: BrowserIdentity) -> BrowserFileResult ! fs, alloc {
   let mut err: i64 = 0;
   let Some(bytes) = bf_read(path,expected,inout err) else {
     return bf_result(if err == 1 { "not-found" } else { "bad-file" });

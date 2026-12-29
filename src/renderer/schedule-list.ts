@@ -366,9 +366,14 @@ function chatText(schedule: ScheduleView): string {
   return '';
 }
 
+/** Automatic selection stays on one account while account switching is off, so the wording must not promise another. */
+const switchingOff = () => app.snapshot?.recovery?.chatAccountSwitch === false;
+export const accountAutoLabel = (): string => t(switchingOff() ? 'workPanels.schedule.accountAutoNoSwitch' : 'workPanels.schedule.accountAuto');
+export const pinnedTargetNote = (): string => t(switchingOff() ? 'workPanels.schedule.chat.pinnedTargetNoSwitch' : 'workPanels.schedule.chat.pinnedTarget');
+
 /** Account detail text. */
 function accountText(schedule: ScheduleView): string {
-  if (schedule.engineAny || schedule.account === 'auto') return t('workPanels.schedule.accountAuto');
+  if (schedule.engineAny || schedule.account === 'auto') return accountAutoLabel();
   return schedule.account ? (app.snapshot?.engines[schedule.engine]?.accounts ?? []).find(item => item.id === schedule.account)?.name ?? t('workPanels.schedule.deletedAccount')
     : loginRemoved(schedule.engine) ? t('workPanels.schedule.loginRemovedNamed', { name: loginLabel(schedule.engine) }) : loginLabel(schedule.engine);
 }
@@ -388,8 +393,8 @@ function readCard(schedule: ScheduleView, locked: boolean): HTMLElement {
   if (schedule.chat?.kind === 'same' || schedule.chat?.kind === 'none') cell(t('workPanels.schedule.read.chat'), escapeHtml(chatText(schedule)));
   const linked = schedule.chat?.kind === 'same' && Boolean(schedule.chat.sessionId);
   if (linked) {
-    cell(t('workPanels.schedule.read.engineModel'), escapeHtml(t('workPanels.schedule.chat.pinnedTarget')));
-    cell(t('workPanels.schedule.account'), escapeHtml(t(schedule.account === 'auto' ? 'workPanels.schedule.accountAuto' : 'workPanels.schedule.accountChat')));
+    cell(t('workPanels.schedule.read.engineModel'), escapeHtml(pinnedTargetNote()));
+    cell(t('workPanels.schedule.account'), escapeHtml(schedule.account === 'auto' ? accountAutoLabel() : t('workPanels.schedule.accountChat')));
   } else {
     cell(t('workPanels.schedule.read.engineModel'), schedule.engineAny
       ? escapeHtml(`${t('workPanels.schedule.engineAny')} · ${t(`workPanels.schedule.tier.${schedule.engineAny.tier}`)}`)
@@ -561,7 +566,7 @@ function rowView(schedule: ScheduleView, locked: boolean, soon: boolean): RowVie
     engineAny: !linked && Boolean(schedule.engineAny),
     sentence: local ? local.map(part => part.text).join('') : [
       `${repeatText(schedule.repeat)}${schedule.nextAt ? t('workPanels.schedule.next', { when: whenText(schedule.nextAt) }) : ''}`,
-      ...(schedule.engineAny || schedule.account === 'auto' ? [t('workPanels.schedule.accountAuto')] : []),
+      ...(schedule.engineAny || schedule.account === 'auto' ? [accountAutoLabel()] : []),
     ].join(' · '),
     // Local summaries already show disabled status. Omit the badge.
     badges: local ? [] : badges,

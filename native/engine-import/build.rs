@@ -10,7 +10,8 @@ fn main() {
     println!("cargo:rerun-if-changed=index.pruv");
     let compiler = env::var("PRUVC").unwrap();
     println!("cargo:rerun-if-changed={compiler}");
-    let source = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
+    let packages = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs");
+    let source = packages.join("engineimport");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Extend the public engineimport 0.4.0 package in OUT_DIR. Never mutate PRUV_ROOT.
     let root = out.join("engineimport");
@@ -20,17 +21,17 @@ fn main() {
         println!("cargo:rerun-if-changed={}", src.display());
         fs::copy(&src, root.join(path)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
     };
-    for name in [
-        "json",
-        "jstr",
-        "lex",
-        "parse",
-        "access",
-        "text",
-        "time",
-        "claudehead",
-        "tailtext",
-    ] {
+    // The package manifest reaches the shared JSON modules through ../json/lib.
+    for name in ["json", "jstr", "lex", "parse", "access"] {
+        let target = out.join("json/lib").join(name);
+        fs::create_dir_all(&target).unwrap();
+        for file in ["pruv.json".to_owned(), format!("{name}.pruv")] {
+            let src = packages.join("json/lib").join(name).join(&file);
+            println!("cargo:rerun-if-changed={}", src.display());
+            fs::copy(&src, target.join(file)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        }
+    }
+    for name in ["text", "time", "claudehead", "tailtext"] {
         fs::create_dir_all(root.join("lib").join(name)).unwrap();
         copy(&format!("lib/{name}/pruv.json"));
         let file = if matches!(name, "claudehead" | "tailtext") {
@@ -69,7 +70,7 @@ fn main() {
         fs::copy(name, root.join(name)).unwrap();
     }
     println!("cargo:rerun-if-changed=src/io.rs");
-    let adapter = source.join("adapter/src/lib.rs");
+    let adapter = packages.join("json/adapter/src/lib.rs");
     println!("cargo:rerun-if-changed={}", adapter.display());
     let code = fs::read_to_string(adapter).unwrap();
     fs::write(out.join("strings.rs"), &code).unwrap();

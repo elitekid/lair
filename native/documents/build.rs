@@ -12,8 +12,8 @@ fn main() {
     let compiler = env::var("PRUVC").unwrap();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let source = out.join("documents");
-    fs::create_dir_all(&source).unwrap();
-    let adapter = packages.join("engineimport/adapter/src/lib.rs");
+    fs::create_dir_all(source.join("zipfmt")).unwrap();
+    let adapter = packages.join("json/adapter/src/lib.rs");
     println!("cargo:rerun-if-changed={compiler}");
     println!("cargo:rerun-if-changed={}", pkg.display());
     println!("cargo:rerun-if-changed={}", adapter.display());
@@ -46,6 +46,7 @@ fn main() {
             fs::copy(e.path(), source.join(e.file_name())).unwrap();
         }
     }
+    fs::copy(pkg.join("zipfmt/records.pruv"), source.join("zipfmt/records.pruv")).unwrap();
     fs::copy("../bm25/index.pruv", source.join("bm25.pruv")).unwrap();
     // The separate native/ocr addon that loads Tesseract builds the OCR entry point (mod ocr).
     let package = fs::read_to_string(pkg.join("root.pruv")).unwrap().replace("\r\n", "\n").replacen("mod ocr;\n", "", 1);

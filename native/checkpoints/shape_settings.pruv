@@ -22,7 +22,7 @@ fn ss_shared_rules(take rules: String) -> String ! alloc {
 fn sh_rules_settings(take rules: String) -> String ! alloc {
   let mut s: String = ss_shared_rules(move rules);
   s = sn_add(move s,",'sWorkspace':{'o':{'!path':'abs','!trustedAt':'str','?overrideReleasedFor':'str'},'only':1,'fn':'s-workspace'}");
-  s = sn_add(move s,",'sFirstRun':{'o':{'!step':[1,2,3],'?route':['local','remote',null],'?trustedRoot':'abs','?firstRequest':{'o':{'!sessionId':'uuid','!turnId':'uuid'},'only':1},'?finishedAt':'ts','?finishedWith':['completed','skipped','existing'],'~later':'true'},'must':{'finishedAt':'finishedWith','finishedWith':'finishedAt'},'only':1,'fn':'s-first'}");
+  s = sn_add(move s,",'sFirstRun':{'o':{'!step':[1,2,3],'?route':['local','remote',null],'?trustedRoot':'abs','?firstRequest':{'o':{'!sessionId':'uuid','!turnId':'uuid'},'only':1},'~terms':{'o':{'!version':{'s':[1,40]},'!at':'ts'},'only':1},'?finishedAt':'ts','?finishedWith':['completed','skipped','existing'],'~later':'true'},'must':{'finishedAt':'finishedWith','finishedWith':'finishedAt'},'only':1,'fn':'s-first'}");
   s = sn_add(move s,",'sFirstWrite':{'o':{'!value':'@sFirstRun'}}");
   s = sn_add(move s,",'sKeptIds':{'a':{'o':{'!sessionId':'uuid'}}}");
   s = sn_add(move s,",'sKept':{'a':{'o':{'!sessionId':'uuid','!kept':'@keptFiles'},'only':1}}");

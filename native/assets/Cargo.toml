@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 sha1 = "=0.10.6"
 sha2 = "=0.10.9"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast","hazmat"] }
+# Constant-time compare in bridge/crypto.
+subtle = "=2.6.1"
 # Pruv bridge/crypto and bridge/fs are linked from PRUV_ROOT by the native build.
 getrandom = "=0.4.4"
 napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
