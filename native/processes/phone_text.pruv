@@ -1,0 +1,223 @@
+// Match JS trim and /\s/, including BOM but excluding NEL and U+180E.
+fn phone_space(c: i64) -> bool {
+  return (9 <= c && c <= 13) || c == 32 || c == 160 || c == 5760
+    || (8192 <= c && c <= 8202) || c == 8232 || c == 8233 || c == 8239
+    || c == 8287 || c == 12288 || c == 65279;
+}
+
+fn phone_literal(inout out: [u16], text: str) -> () ! alloc {
+  for u in text.encode_utf16() { arr_push(inout out,i64(u)); }
+}
+
+fn phone_append(inout out: [u16], text: [u16], a: i64, b: i64) -> () ! alloc {
+  if 0 <= a && a < b && b <= len(text) && len(out) <= 1099511627776-(b-a) {
+    arr_append(inout out,text,a,b-a);
+  }
+}
+
+fn phone_cut(inout s: [u16], limit: i64) -> () ! alloc {
+  if limit <= 0 || len(s) <= limit { return; }
+  let mut stop: i64 = limit-1;
+  if stop > 0 && s[stop-1] >= 55296 && s[stop-1] <= 56319 { stop = stop-1; }
+  arr_truncate(inout s,stop);
+  arr_push(inout s,8230);
+}
+
+// Start of the content after a Markdown heading, bullet or numbered list marker.
+fn phone_marker(s: [u16], a: i64, b: i64) -> i64
+  requires 0 <= a && a < b && b <= len(s)
+  ensures a <= result && result <= b
+{
+  let c: i64 = s[a];
+  let mut p: i64 = a+1;
+  if c == 35 {
+    while p < b && p-a < 6 && s[p] == 35
+      invariant a < p && p <= b
+      decreases b-p
+    { p = p+1; }
+  } else if es_digit(c) {
+    while p < b && es_digit(s[p])
+      invariant a < p && p <= b
+      decreases b-p
+    { p = p+1; }
+    if p >= b || s[p] != 46 { return a; }
+    p = p+1;
+  } else if c != 45 && c != 42 && c != 62 { return a; }
+  if p < b && phone_space(s[p]) { return p; }
+  return a;
+}
+
+fn phone_first(s: [u16], limit: i64) -> [u16] ! alloc {
+  let mut line: [u16] = alloc(0,0);
+  let mut a: i64 = 0;
+  while a < len(s) && phone_space(s[a])
+    invariant 0 <= a && a <= len(s)
+    decreases len(s)-a
+  { a = a+1; }
+  if a == len(s) { return move line; }
+  let mut b: i64 = a+1;
+  while b < len(s) && s[b] != 10
+    invariant a < b && b <= len(s)
+    decreases len(s)-b
+  { b = b+1; }
+  while b > a+1 && phone_space(s[b-1])
+    invariant a < b && b <= len(s)
+    decreases b-a
+  { b = b-1; }
+  // Strip ** pairs before the final trim. Do not fall through to a later
+  // line when the first nonempty one consists entirely of these markers.
+  let mut i: i64 = phone_marker(s,a,b);
+  let mut end: i64 = 0;
+  while i < b
+    invariant a <= i && i <= b && b <= len(s)
+    invariant 0 <= end && end <= len(line)
+    decreases b-i
+  {
+    let c: i64 = s[i];
+    if c == 42 && i+1 < b && s[i+1] == 42 { i = i+2; }
+    else {
+      if len(line) > 0 || !phone_space(c) { arr_push(inout line,c); }
+      if !phone_space(c) { end = len(line); }
+      i = i+1;
+    }
+  }
+  arr_truncate(inout line,end);
+  phone_cut(inout line,limit);
+  return move line;
+}
+
+fn phone_boundary(c: i64) -> bool {
+  return phone_space(c) || c == 34 || c == 39 || c == 40 || c == 58 || c == 61 || c == 91 || c == 44;
+}
+
+fn phone_letter(c: i64) -> bool {
+  return (65 <= c && c <= 90) || (97 <= c && c <= 122);
+}
+
+// PATH_START. The preceding delimiter is a lookbehind, never part of the match.
+fn phone_path(s: [u16], i: i64) -> bool
+  requires 0 <= i && i < len(s)
+{
+  if i > 0 && !phone_boundary(s[i-1]) { return false; }
+  if i+1 >= len(s) { return false; }
+  let c: i64 = s[i];
+  let next: i64 = s[i+1];
+  if c == 47 { return !phone_space(next); }
+  if c == 92 { return next == 92; }
+  if c == 126 { return next == 47; }
+  if !phone_letter(c) { return false; }
+  if next == 58 && i+2 < len(s) && (s[i+2] == 47 || s[i+2] == 92) { return true; }
+  let mut j: i64 = i+1;
+  while j < len(s)
+    invariant i < j && j <= len(s)
+    decreases len(s)-j
+  {
+    let v: i64 = s[j];
+    if v == 58 { return j+2 < len(s) && s[j+1] == 47 && s[j+2] == 47; }
+    if !phone_letter(v) && !es_digit(v) && v != 43 && v != 46 && v != 45 { return false; }
+    j = j+1;
+  }
+  return false;
+}
+
+fn phone_close(s: [u16], start: i64) -> i64
+  requires 0 <= start && start < len(s)
+  ensures result == -1 || (start < result && result < len(s))
+{
+  if start == 0 { return -1; }
+  let before: i64 = s[start-1];
+  if before != 40 && before != 34 && before != 39 { return -1; }
+  let mut depth: i64 = 0;
+  for i in start+1..len(s)
+    invariant 0 <= depth && depth <= i-start
+  {
+    if before == 40 {
+      if s[i] == 40 { depth = depth+1; }
+      else if s[i] == 41 {
+        if depth == 0 { return i; }
+        depth = depth-1;
+      }
+    } else if s[i] == before { return i; }
+  }
+  return -1;
+}
+
+fn phone_scrub(take s: [u16]) -> [u16] ! alloc {
+  // A replacement has no path starts. Resume at the closing delimiter so
+  // its lookbehind is retained for the next candidate.
+  let mut out: [u16] = alloc(0,0);
+  let mut run: i64 = 0;
+  let mut i: i64 = 0;
+  let mut count: i64 = 0;
+  while i < len(s) && count < 20
+    invariant 0 <= run && run <= i && i <= len(s)
+    invariant 0 <= count && count <= 20
+    decreases len(s)-i
+  {
+    if !phone_path(s,i) { i = i+1; continue; }
+    phone_append(inout out,s,run,i);
+    let end: i64 = phone_close(s,i);
+    if end < 0 {
+      let mut n: i64 = len(out);
+      while n > 0 && phone_boundary(out[n-1])
+        invariant 0 <= n && n <= len(out)
+        decreases n
+      { n = n-1; }
+      arr_truncate(inout out,n);
+      if n > 0 { arr_push(inout out,32); }
+      phone_literal(inout out,"(경로·주소는 그 컴퓨터에서 확인해 주세요)");
+      return move out;
+    }
+    phone_literal(inout out,"경로는 그 컴퓨터에서 확인");
+    run = end;
+    i = end;
+    count = count+1;
+  }
+  if run == 0 { return move s; }
+  phone_append(inout out,s,run,len(s));
+  return move out;
+}
+
+fn phone_scrub_value(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if rg_kind(d,id) != 4 { phone_raw(inout out,d,id); return; }
+  let text: [u16] = phone_units(d,id);
+  let clean: [u16] = phone_scrub(move text);
+  phone_quote(inout out,clean);
+}
+
+// Validate and project a WireText in one pass. Roll back the whole field if
+// any argument is invalid, even when earlier arguments were already written.
+fn phone_wire(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, scrub: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let wire: i64 = rg_field(d,id,name);
+  if rg_kind(d,wire) != 6 { return; }
+  let key: i64 = rg_field(d,wire,"key");
+  let width: i64 = rg_width(d,key);
+  if width < 1 || width > 200 { return; }
+  let args: i64 = rg_field(d,wire,"args");
+  let stop: i64 = phone_end(d,args,6);
+  if args >= 0 && stop == 0 { return; }
+  let mark: i64 = len(out);
+  phone_key(inout out,name);
+  arr_push(inout out,123);
+  phone_value(inout out,d,"key",key,false);
+  if stop > 0 {
+    phone_key(inout out,"args");
+    arr_push(inout out,123);
+    let mut j: i64 = args+1;
+    while j+1 < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      let k: i64 = rg_kind(d,j+1);
+      if k != 3 && k != 4 { arr_truncate(inout out,mark); return; }
+      phone_member(inout out,d,j);
+      if scrub && k == 4 { phone_scrub_value(inout out,d,j+1); }
+      else { phone_raw(inout out,d,j+1); }
+      j = phone_next(d,j+1);
+    }
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+}

@@ -39,7 +39,7 @@ import { CHROME_EVENT_CHANNELS } from '../shared/browser-chrome';
 import { SCREEN_CLIPBOARD_MAX, SCREEN_CLOSE, SCREEN_FRAME_KIND, SCREEN_HEADER, SCREEN_TEXT_MAX, type CaptureIn, type CaptureOut, type ScreenDoorIn, type ScreenDoorOut, type ScreenInput,
   type ScreenState, type ScreenWireIn, type ScreenWireOut } from './screen-protocol';
 import { ACTIONS as PHONE_ACTIONS, BASE_FEATURES, CONTRACT_ACCEPTS, DEFAULTS as PHONE_DEFAULTS, FEATURES as CONTRACT_FEATURES, HEADERS as PHONE_HEADERS } from './phone-contract';
-import { contractAccepted, createPhone, PHONE_FEATURES, withoutMemoryExpiry } from './phone';
+import { contractAccepted, createPhone, PHONE_FEATURES, PhoneJson, withoutMemoryExpiry } from './phone';
 import { webStaticAccess } from './web-static';
 import { deviceRefusal, type DeviceRefusal } from './refusal';
 import { closeRefusedPhoneScreen, phoneScreenRefusal } from './phone-screen';
@@ -213,7 +213,11 @@ const refuseWire = (status: number, code: string, i18n: WireText, message: strin
 
 function reply(response: ServerResponse, status: number, body: unknown): void {
   if (response.headersSent) return;
-  const text = JSON.stringify(body);
+  replyJson(response, status, JSON.stringify(body));
+}
+
+function replyJson(response: ServerResponse, status: number, text: string): void {
+  if (response.headersSent) return;
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
   response.end(text);
 }
@@ -2441,7 +2445,9 @@ async function handleCall(tunnel: Tunnel, request: IncomingMessage, response: Se
       { elicitation: phoneFeatureOf(caller.id, callerAuth, request, 'elicitation-answer'), browser: phoneFeatureOf(caller.id, callerAuth, request, 'browser-approvals'),
         memoryExpiry: phoneFeatureOf(caller.id, callerAuth, request, 'common-memory-expiry') });
     // Omit result when absent as required by the phone contract. Preserve explicit null.
-    if (result.ok) reply(response, 200, { id, ok: true, result: result.value });
+    if (result.ok && result.value instanceof PhoneJson) {
+      replyJson(response, 200, `{"id":${JSON.stringify(id)},"ok":true,"result":${result.value.body}}`);
+    } else if (result.ok) reply(response, 200, { id, ok: true, result: result.value });
     else reply(response, statusFor(result.error.code), { id, ok: false, error: result.error });
     return;
   }
@@ -3686,14 +3692,14 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
 
 /** Main establishes the direct runtime read channel at gateway startup. */
 let backendPort: DoorPort | null = null;
-const backendPending = new Map<string, { resolve: (value: unknown) => void; reject: (error: unknown) => void; timer: NodeJS.Timeout }>();
+const backendPending = new Map<string, { text: boolean; resolve: (value: unknown) => void; reject: (error: unknown) => void; timer: NodeJS.Timeout }>();
 
 function setBackendPort(next: DoorPort): void {
   const previous = backendPort;
   backendPort = next;
   if (previous) { try { previous.close(); } catch { /* Already closed */ } }
   next.onMessage(data => {
-    const message = data as { id?: unknown; value?: unknown; error?: unknown; code?: unknown; i18n?: unknown } | null;
+    const message = data as { id?: unknown; json?: unknown; value?: unknown; error?: unknown; code?: unknown; i18n?: unknown } | null;
     const pending = typeof message?.id === 'string' ? backendPending.get(message.id) : undefined;
     if (!pending) return;
     backendPending.delete(message!.id as string);
@@ -3703,6 +3709,12 @@ function setBackendPort(next: DoorPort): void {
       const shaped = deviceRefusal(message!.code, message!.error, undefined, message!.i18n);
       if (typeof message!.code === 'string' && message!.code !== shaped.code) log(`실행부 읽기 오류를 약속 코드로 바꿈 · ${message!.code} → ${shaped.code} · ${message!.error.split('\n')[0].slice(0, 300).replace(/[\uD800-\uDBFF]$/, '')}`);
       pending.reject(new Refusal(statusFor(shaped.code), shaped.code, shaped.message, undefined, shaped.i18n));
+    } else if (pending.text) {
+      try {
+        const json = typeof message!.json === 'string' ? message!.json : JSON.stringify(message!.value);
+        if (json === undefined) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
+        pending.resolve(json);
+      } catch (error) { pending.reject(error); }
     } else pending.resolve(message!.value);
   });
   next.onClose(() => {
@@ -3713,15 +3725,19 @@ function setBackendPort(next: DoorPort): void {
   next.start();
 }
 
-function readBackend<T>(request: Record<string, unknown>, ctx?: RegistryAuthContext): Promise<T> {
+function readBackendText(request: Record<string, unknown>, ctx?: RegistryAuthContext): Promise<string> {
+  return readBackend<string>(request, ctx, true);
+}
+
+function readBackend<T>(request: Record<string, unknown>, ctx?: RegistryAuthContext, text = false): Promise<T> {
   const target = backendPort;
   if (!target) return Promise.reject(refuseWire(503, 'internal', wire('wireDoor.refuse.runnerNotConnectedYet'), '연결한 컴퓨터의 실행부와 아직 이어지지 않았어. 잠시 뒤 다시 해 줘.'));
   const id = randomUUID();
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => { backendPending.delete(id); reject(refuseWire(504, 'internal', wire('wireDoor.refuse.responseSlow'), '연결한 컴퓨터 응답이 늦어지고 있어.')); }, 30_000);
-    backendPending.set(id, { resolve: value => resolve(value as T), reject, timer });
+    backendPending.set(id, { text, resolve: value => resolve(value as T), reject, timer });
     if (ctx) assertRegistryContext(ctx, { allowInternalRead: isInternalReadContext(ctx) });
-    target.postMessage({ id, request });
+    target.postMessage(text ? { id, request, json: true } : { id, request });
   });
 }
 
@@ -3843,6 +3859,7 @@ function terminalPush(value: unknown): void {
 
 const phone = createPhone({
   log,
+  readText: readBackendText,
   askMain: (device, channel, args, tracked) => askMain(device, channel, args, authContextFrom(device), undefined, tracked === true),
   read: (request, ctx) => readBackend(request, ctx),
   authContext: device => authContextFrom(device),

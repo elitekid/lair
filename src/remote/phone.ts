@@ -68,7 +68,8 @@ import type { PreviewHistoryRange, PreviewHistoryWho } from '../shared/preview-t
 import { maskIdentity, RUNTIME_SERVER_BLOCKED_PHONE_FEATURES, type RegistryAuthContext, type RemoteHostAction, type RemoteMeta, type RemoteOpen, type RemoteRows } from './shared';
 import type { ScheduleInput, ScheduleListResult, SchedulePrecheck } from '../shared/schedules';
 import type { DelegationBridge } from '../shared/delegation-bridge';
-import { attentionOf, attentionProblemsOf, delegationFileOf, delegationOf, enginesOf, fileVersionListOf, fileVersionViewOf, phoneAttention, evidenceOpenOf, memoryResultOf, memorySessionIds, projectsOf, rowOf, scheduleOf, scrub, scrubWireArgs, settingsOf, sourceListOf, turnContextOf, turnOf, updateViewOf, viewOf, type ScreenSettings } from './phone-shapes';
+import { processes } from '../backend/process-native';
+import { delegationFileOf, delegationOf, enginesOf, fileVersionListOf, fileVersionViewOf, evidenceOpenOf, memoryResultOf, memorySessionIds, projectsOf, rowOf, scheduleOf, scrub, scrubWireArgs, sourceListOf, turnContextOf, turnOf, updateViewOf, viewOf } from './phone-shapes';
 import { deviceRefusal, lowerRulesCode, phoneRefusal } from './refusal';
 import { isWireText, wire, wireKo, type WireText } from '../shared/i18n/wire';
 import type { PhoneEvents } from './phone-events';
@@ -76,6 +77,11 @@ import type { PhoneEvents } from './phone-events';
 type Json = Record<string, unknown>;
 type PhoneMainChannel = IpcChannel | `remote:${string}`;
 type Result = { ok: true; value?: unknown } | { ok: false; error: { code: string; message: string; detail?: unknown; i18n?: WireText } };
+
+/** Only locally produced JSON may be embedded directly in the HTTP envelope. */
+export class PhoneJson {
+  constructor(readonly body: string) {}
+}
 
 export class PhoneRefusal extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly detail?: unknown, readonly i18n?: WireText) { super(message); }
@@ -91,6 +97,7 @@ export interface PhoneHost {
   askMain(device: DeviceRecord, channel: PhoneMainChannel, args: unknown[], tracked?: boolean): Promise<unknown>;
   /** Read directly from the runtime. */
   read<T>(request: Json, ctx?: RegistryAuthContext): Promise<T>;
+  readText(request: Json, ctx: RegistryAuthContext): Promise<string>;
   /** Registry context at authentication. Keep the captured epoch across awaits. */
   authContext(device: DeviceRecord): RegistryAuthContext;
   assertRegistryContext(ctx: RegistryAuthContext): DeviceRecord;
@@ -591,6 +598,20 @@ export function createPhone(host: PhoneHost) {
     const result = await host.read<T>(request, ctx.auth);
     if (!ctx.tracked) guardCtx(ctx);
     return result;
+  };
+  const readMetaText = async (ctx: Ctx): Promise<string> => {
+    guardCtx(ctx);
+    const result = await host.readText({ kind: 'remote-meta' }, ctx.auth);
+    if (!ctx.tracked) guardCtx(ctx);
+    return result;
+  };
+  const phoneMeta = async (ctx: Ctx, kind: 'attention.list' | 'engines.status' | 'settings.get') => {
+    const [answer, screen] = await Promise.all([readMetaText(ctx),
+      kind === 'settings.get' && process.versions.electron ? main(ctx, 'remote:screen-settings', { kind: 'get' }) : undefined]);
+    const body = processes().phoneMeta(kind, answer, ctx.structuredApprovals === true, ctx.more?.browser === true,
+      ctx.contract ?? 1, screen === undefined ? '' : JSON.stringify(screen));
+    if (!body) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
+    return new PhoneJson(body);
   };
   const lanes = new Map<string, { tail: Promise<unknown>; count: number }>();
 
@@ -1267,13 +1288,7 @@ export function createPhone(host: PhoneHost) {
     'session.mcpServers': async ctx => listSessionMcp(ctx.args as { sessionId: string }, chatMoreHost(ctx)),
 
     // Attention
-    'attention.list': async ctx => {
-      const meta = await readCtx<RemoteMeta>(ctx, { kind: 'remote-meta' });
-      const browser = ctx.more?.browser === true;
-      const items = phoneAttention(meta.attention, browser);
-      // Report scheduling failures separately in problems, excluding them from items and badge.
-      return { items: items.map(item => attentionOf(item, ctx.structuredApprovals === true, browser)), badge: items.length, problems: attentionProblemsOf(meta.attention) };
-    },
+    'attention.list': ctx => phoneMeta(ctx, 'attention.list'),
     'attention.markAllSeen': async ctx => none(request(ctx, 'mark-all-seen')),
 
     // Schedules
@@ -1459,7 +1474,7 @@ export function createPhone(host: PhoneHost) {
     },
 
     // Engines, sign-in and accounts
-    'engines.status': async ctx => enginesOf(await engines(ctx)),
+    'engines.status': ctx => phoneMeta(ctx, 'engines.status'),
     // Check installed engine details before requesting updates because backend refusals include commands for users to run.
     'engine.update': async ctx => {
       const engine = String(ctx.args.engine);
@@ -1906,13 +1921,7 @@ export function createPhone(host: PhoneHost) {
     },
 
     // Settings
-    'settings.get': async ctx => {
-      // Use desktop defaults on servers because the screen settings endpoint is pc-only. Phones hide these fields without screen-settings in the handshake.
-      const defaultScreen = { terminal: { look: 'lair', theme: 'auto', fontSize: 13, composer: true }, sidebarMode: 'push' } as unknown as ScreenSettings;
-      const [meta, screen] = await Promise.all([readCtx<RemoteMeta>(ctx, { kind: 'remote-meta' }),
-        process.versions.electron ? main(ctx, 'remote:screen-settings', { kind: 'get' }) as Promise<ScreenSettings> : Promise.resolve(defaultScreen)]);
-      return settingsOf(meta.settings, screen, ctx.contract ?? 1);
-    },
+    'settings.get': ctx => phoneMeta(ctx, 'settings.get'),
     'settings.setWorkspace': async ctx => {
       const snapshot = await request(ctx, 'set-workspace', { path: onePath(ctx, ctx.args, ['workspace']) });
       host.notice(`${ctx.device.name}에서 앱 작업 폴더를 바꿨습니다.`);

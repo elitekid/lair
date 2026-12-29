@@ -3,6 +3,7 @@
  * Use a { message, port? } envelope and transfer list in place of Electron's event.data/event.ports.
  */
 import type { MessagePort } from 'node:worker_threads';
+import { withJsonReplies } from '../backend/door-json';
 import type { DoorPort as BackendDoorPort, ParentPort as BackendParentPort } from '../backend/runtime';
 import type { DoorPort as RemoteDoorPort, ParentPort as RemoteParentPort } from '../remote/runtime';
 
@@ -25,7 +26,7 @@ function wrapNativePort(native: MessagePort): BackendDoorPort {
 }
 
 export function wrapDoorPort(native: MessagePort): WrappedDoorPort {
-  return { port: wrapNativePort(native), native };
+  return { port: withJsonReplies(wrapNativePort(native)), native };
 }
 
 function extractPorts(data: unknown): MessagePort[] {
@@ -41,7 +42,7 @@ export function adaptBackendParentPort(native: MessagePort): BackendParentPort {
     onMessage: callback => {
       native.on('message', (data: unknown) => {
         const envelope = data as { message?: unknown };
-        const ports = extractPorts(data).map(wrapNativePort);
+        const ports = extractPorts(data).map(item => wrapDoorPort(item).port);
         callback(envelope?.message ?? data, ports[0]);
       });
     },

@@ -1,0 +1,548 @@
+// attention.list
+fn phone_label(inout out: [u16], d: crate::json::JsonDocument, kind: i64) -> () ! alloc {
+  if phone_is(d,kind,"approval") { phone_literal(inout out,"승인"); }
+  else if phone_is(d,kind,"question") { phone_literal(inout out,"질문"); }
+  else if phone_is(d,kind,"failed") { phone_literal(inout out,"실패"); }
+  else if phone_is(d,kind,"unknown") { phone_literal(inout out,"결과 확인 안 됨"); }
+  else if phone_is(d,kind,"held") { phone_literal(inout out,"멈춘 대기열"); }
+  else if phone_is(d,kind,"result") { phone_literal(inout out,"새 결과"); }
+  else if phone_is(d,kind,"delegation") { phone_literal(inout out,"위임 승인"); }
+  else if phone_is(d,kind,"checks") { phone_literal(inout out,"검사 결과"); }
+  else if phone_is(d,kind,"budget") { phone_literal(inout out,"예산 한도"); }
+  else {
+    let name: [u16] = phone_units(d,kind);
+    phone_append(inout out,name,0,len(name));
+  }
+}
+
+fn phone_detail(d: crate::json::JsonDocument, detail: i64, reason: i64, pc: bool, scrub: bool) -> [u16] ! alloc {
+  let source: i64 = if pc && rg_kind(d,reason) > 0 { reason } else { detail };
+  let text: [u16] = phone_units(d,source);
+  if !scrub { return move text; }
+  let clean: [u16] = phone_scrub(move text);
+  if !pc { return move clean; }
+  let mut out: [u16] = alloc(0,0);
+  phone_literal(inout out,"브라우저 넘겨받기 · ");
+  let first: [u16] = phone_first(clean,150);
+  phone_append(inout out,first,0,len(first));
+  phone_literal(inout out," · 이 컴퓨터의 Lair 앱에서 진행해 주세요");
+  return move out;
+}
+
+fn phone_summary(inout out: [u8], d: crate::json::JsonDocument, kind: i64, title: i64, detail: [u16]) -> () ! alloc {
+  let mut text: [u16] = alloc(0,0);
+  phone_label(inout text,d,kind);
+  phone_literal(inout text,": ");
+  if title < 0 { phone_literal(inout text,"undefined"); }
+  else if rg_kind(d,title) == 0 { phone_literal(inout text,"null"); }
+  else {
+    let name: [u16] = phone_units(d,title);
+    phone_append(inout text,name,0,len(name));
+  }
+  if len(detail) > 0 {
+    let first: [u16] = phone_first(detail,120);
+    phone_literal(inout text," · ");
+    phone_append(inout text,first,0,len(first));
+  }
+  phone_cut(inout text,200);
+  phone_key(inout out,"summary");
+  phone_quote(inout out,text);
+}
+
+fn phone_approval(inout out: [u8], d: crate::json::JsonDocument, id: i64, kind: i64, reason: i64, structured: bool, handoff: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"approval");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"id");
+  phone_assign(inout out,d,id,"attemptId");
+  if phone_is(d,kind,"mcp-tool") || (!structured && phone_is(d,kind,"app-action")) {
+    phone_key(inout out,"kind");
+    phone_write(inout out,"\"command\"");
+  } else { phone_value(inout out,d,"kind",kind,false); }
+  phone_assign(inout out,d,id,"cwd");
+  phone_put(inout out,d,id,"command");
+  if handoff && rg_kind(d,reason) == 4 {
+    phone_key(inout out,"reason");
+    phone_scrub_value(inout out,d,reason);
+  } else { phone_value(inout out,d,"reason",reason,true); }
+  phone_put(inout out,d,id,"origin");
+  arr_push(inout out,125);
+}
+
+fn phone_item(inout out: [u8], d: crate::json::JsonDocument, id: i64, kind: i64, structured: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64; 13] = crate::access::fields(d,id,["key","sessionId","sessionTitle","detail","at","approval","checks","turnId","queueItemId","request","count","approvalId","delegationId"]);
+  let approval: i64 = at[5];
+  let action: i64 = rg_field(d,approval,"kind");
+  let reason: i64 = rg_field(d,approval,"reason");
+  let handoff: bool = phone_is(d,action,"browser-handoff");
+  let pc: bool = handoff && !browser;
+  let scrub: bool = handoff || phone_is(d,kind,"browser-wait");
+  let detail: [u16] = phone_detail(d,at[3],reason,pc,scrub);
+  phone_sep(inout out);
+  arr_push(inout out,123);
+  phone_value(inout out,d,"key",at[0],false);
+  phone_value(inout out,d,"kind",kind,false);
+  phone_value(inout out,d,"sessionId",at[1],false);
+  phone_value(inout out,d,"sessionTitle",at[2],false);
+  if pc || (scrub && rg_kind(d,at[3]) == 4) {
+    phone_key(inout out,"detail");
+    phone_quote(inout out,detail);
+  } else { phone_value(inout out,d,"detail",at[3],false); }
+  phone_value(inout out,d,"at",at[4],false);
+  phone_summary(inout out,d,kind,at[2],detail);
+  phone_value(inout out,d,"turnId",at[7],true);
+  phone_value(inout out,d,"queueItemId",at[8],true);
+  phone_value(inout out,d,"request",at[9],true);
+  phone_value(inout out,d,"count",at[10],true);
+  phone_value(inout out,d,"approvalId",at[11],true);
+  phone_value(inout out,d,"delegationId",at[12],true);
+  if !scrub || browser { phone_wire(inout out,d,id,"detailI18n",scrub); }
+  phone_wire(inout out,d,id,"requestI18n",false);
+  if phone_truth(d,approval) { phone_approval(inout out,d,approval,action,reason,structured,handoff); }
+  if phone_truth(d,at[6]) {
+    phone_key(inout out,"checks");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,at[6],"number");
+    phone_assign(inout out,d,at[6],"outcome");
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_attention(inout out: [u8], d: crate::json::JsonDocument, id: i64, structured: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  // Keep just the record ids of schedule failures until after the badge.
+  let mut problems: [i64] = alloc(0,0);
+  let mut badge: i64 = 0;
+  phone_write(inout out,"{\"items\":[");
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    invariant 0 <= badge && badge <= j
+    decreases stop-j
+  {
+    let kind: i64 = rg_field(d,j,"kind");
+    if phone_is(d,kind,"schedule") {
+      if phone_truth(d,rg_field(d,j,"scheduleId")) { arr_push(inout problems,j); }
+    } else if browser || !phone_is(d,kind,"browser-wait") {
+      phone_item(inout out,d,j,kind,structured,browser);
+      badge = badge+1;
+    }
+    j = phone_next(d,j);
+  }
+  phone_write(inout out,"],\"badge\":");
+  let number: String = string_push_int(string_new(),badge);
+  phone_write(inout out,number);
+  phone_write(inout out,",\"problems\":[");
+  for i in 0..len(problems) {
+    let p: i64 = problems[i];
+    phone_sep(inout out);
+    arr_push(inout out,123);
+    phone_fields(inout out,d,p,["key","at","detail","sessionTitle","kind","scheduleId","","","","","","",""],6);
+    phone_wire(inout out,d,p,"detailI18n",false);
+    phone_put(inout out,d,p,"count");
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,93,125);
+}
+
+// engines.status
+fn phone_clean(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str, optional: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let value: i64 = rg_field(d,id,name);
+  if value < 0 || (optional && rg_kind(d,value) == 0) { return; }
+  phone_key(inout out,name);
+  phone_scrub_value(inout out,d,value);
+}
+
+fn phone_logout(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let note: i64 = rg_field(d,id,"logoutNote");
+  if rg_kind(d,note) != 4 { return; }
+  phone_key(inout out,"logoutNote");
+  phone_scrub_value(inout out,d,note);
+  phone_wire(inout out,d,id,"logoutNoteI18n",true);
+}
+
+fn phone_true(inout out: [u8], d: crate::json::JsonDocument, id: i64, name: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let field: i64 = rg_field(d,id,name);
+  if rg_kind(d,field) == 2 { phone_value(inout out,d,name,field,false); }
+}
+
+fn phone_account(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_sep(inout out);
+  arr_push(inout out,123);
+  phone_fields(inout out,d,id,["id","engine","name","createdAt","available","state","detail","usedBy","","","","",""],8);
+  if rg_kind(d,rg_field(d,id,"detail")) == 4 { phone_wire(inout out,d,id,"detailI18n",false); }
+  phone_logout(inout out,d,id);
+  phone_fields(inout out,d,id,["email","plan","models","limits","limitResetsAt","checkedAt","login","","","","","",""],0);
+  let provider: i64 = rg_field(d,id,"provider");
+  if phone_truth(d,provider) {
+    phone_key(inout out,"provider");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,provider,["kind","baseUrl","auth","api","models","needsKey","","","","","","",""],6);
+    arr_push(inout out,125);
+  }
+  phone_assign(inout out,d,id,"hasKey");
+  phone_true(inout out,d,id,"creditUse");
+  arr_push(inout out,125);
+}
+
+fn phone_engine(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  arr_push(inout out,123);
+  let at: [i64; 13] = crate::access::fields(d,id,["available","state","detail","minimumVersion","accounts","versionFull","channel","latest","update","sandbox","source","binaryPath","install"]);
+  phone_value(inout out,d,"available",at[0],false);
+  phone_value(inout out,d,"state",at[1],false);
+  if at[2] >= 0 {
+    phone_key(inout out,"detail");
+    phone_scrub_value(inout out,d,at[2]);
+  }
+  phone_value(inout out,d,"minimumVersion",at[3],false);
+  if rg_kind(d,at[2]) == 4 { phone_wire(inout out,d,id,"detailI18n",true); }
+  phone_logout(inout out,d,id);
+  phone_fields(inout out,d,id,["version","account","models","defaultModel","capabilities","limitResetsAt","checkedAt","limits","appLogin","login","","",""],0);
+  let accounts: i64 = at[4];
+  let stop: i64 = phone_end(d,accounts,5);
+  if stop > 0 {
+    phone_key(inout out,"accounts");
+    arr_push(inout out,91);
+    let mut j: i64 = accounts+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_account(inout out,d,j);
+      j = phone_next(d,j);
+    }
+    arr_push(inout out,93);
+  }
+  phone_value(inout out,d,"versionFull",at[5],true);
+  phone_value(inout out,d,"channel",at[6],true);
+  let latest: i64 = at[7];
+  if phone_truth(d,latest) {
+    phone_key(inout out,"latest");
+    arr_push(inout out,123);
+    phone_put(inout out,d,latest,"version");
+    phone_put(inout out,d,latest,"newer");
+    phone_put(inout out,d,latest,"checkedAt");
+    phone_clean(inout out,d,latest,"problem",true);
+    if rg_field(d,latest,"problem") >= 0 { phone_wire(inout out,d,latest,"problemI18n",true); }
+    arr_push(inout out,125);
+  }
+  let update: i64 = at[8];
+  if phone_truth(d,update) {
+    phone_key(inout out,"update");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,update,"ok");
+    phone_clean(inout out,d,update,"text",false);
+    phone_wire(inout out,d,update,"textI18n",true);
+    phone_put(inout out,d,update,"from");
+    phone_put(inout out,d,update,"to");
+    arr_push(inout out,125);
+  }
+  let sandbox: i64 = at[9];
+  if phone_truth(d,sandbox) {
+    phone_key(inout out,"sandbox");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,sandbox,"state");
+    phone_assign(inout out,d,sandbox,"cause");
+    phone_clean(inout out,d,sandbox,"text",false);
+    phone_wire(inout out,d,sandbox,"textI18n",true);
+    arr_push(inout out,125);
+  }
+  let source: i64 = at[10];
+  if phone_truth(d,source) {
+    phone_key(inout out,"source");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,source,"kind");
+    phone_assign(inout out,d,source,"label");
+    phone_wire(inout out,d,source,"labelI18n",false);
+    phone_put(inout out,d,rg_field(d,source,"update"),"by");
+    arr_push(inout out,125);
+  }
+  if phone_truth(d,at[11]) {
+    phone_key(inout out,"binaryPath");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,at[11],"path");
+    phone_assign(inout out,d,at[11],"from");
+    arr_push(inout out,125);
+  }
+  if phone_truth(d,at[12]) {
+    phone_key(inout out,"install");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,at[12],"phase");
+    phone_assign(inout out,d,at[12],"jobId");
+    phone_put(inout out,d,at[12],"action");
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_engines(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { return; }
+  arr_push(inout out,123);
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_member(inout out,d,j);
+    phone_engine(inout out,d,j+1);
+    j = phone_next(d,j+1);
+  }
+  arr_push(inout out,125);
+}
+
+// settings.get
+fn phone_changes(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"changes");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,id,"version");
+  phone_key(inout out,"items");
+  arr_push(inout out,91);
+  let items: i64 = rg_field(d,id,"items");
+  let stop: i64 = phone_end(d,items,5);
+  if stop > 0 {
+    let mut j: i64 = items+1;
+    while j < stop
+      invariant 0 <= j && j <= len(d.tape)/6
+      decreases stop-j
+    {
+      phone_sep(inout out);
+      arr_push(inout out,123);
+      phone_assign(inout out,d,j,"kind");
+      phone_assign(inout out,d,j,"ko");
+      phone_assign(inout out,d,j,"en");
+      arr_push(inout out,125);
+      j = phone_next(d,j);
+    }
+  }
+  arr_push(inout out,93,125);
+}
+
+fn phone_update(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  phone_key(inout out,"update");
+  arr_push(inout out,123);
+  let at: [i64; 13] = crate::access::fields(d,id,["phase","autoCheck","canApply","current","disabledReason","lastCheckedAt","lastError","failed","startupUpdate","waiting","available","progress","lastResult"]);
+  phone_value(inout out,d,"phase",at[0],false);
+  phone_value(inout out,d,"autoCheck",at[1],false);
+  phone_value(inout out,d,"canApply",at[2],false);
+  phone_key(inout out,"current");
+  arr_push(inout out,123);
+  phone_assign(inout out,d,at[3],"build");
+  phone_assign(inout out,d,at[3],"release");
+  arr_push(inout out,125);
+  if at[4] >= 0 {
+    phone_clean(inout out,d,id,"disabledReason",true);
+    phone_wire(inout out,d,id,"disabledReasonI18n",true);
+  }
+  phone_value(inout out,d,"lastCheckedAt",at[5],true);
+  if rg_kind(d,at[6]) > 0 {
+    phone_key(inout out,"lastError");
+    phone_scrub_value(inout out,d,at[6]);
+  }
+  phone_value(inout out,d,"failed",at[7],true);
+  phone_value(inout out,d,"startupUpdate",at[8],true);
+  phone_value(inout out,d,"waiting",at[9],true);
+  let available: i64 = at[10];
+  if phone_truth(d,available) {
+    phone_key(inout out,"available");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,available,["release","build","version","publishedAt","notes","size","storeChanges","","","","","",""],7);
+    let changes: i64 = rg_field(d,available,"changes");
+    if phone_truth(d,changes) { phone_changes(inout out,d,changes); }
+    phone_put(inout out,d,available,"linkReason");
+    arr_push(inout out,125);
+  }
+  let progress: i64 = at[11];
+  if phone_truth(d,progress) {
+    phone_key(inout out,"progress");
+    arr_push(inout out,123);
+    phone_assign(inout out,d,progress,"received");
+    phone_assign(inout out,d,progress,"total");
+    arr_push(inout out,125);
+  }
+  let last: i64 = at[12];
+  if phone_truth(d,last) {
+    phone_key(inout out,"lastResult");
+    arr_push(inout out,123);
+    phone_fields(inout out,d,last,["jobId","outcome","fromBuild","toBuild","at","","","","","","","",""],5);
+    phone_clean(inout out,d,last,"reason",true);
+    arr_push(inout out,125);
+  }
+  arr_push(inout out,125);
+}
+
+// Deleting and reinserting update in the TS object moves it to the end.
+fn phone_about(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { phone_raw(inout out,d,id); return; }
+  arr_push(inout out,123);
+  let mut update: i64 = -1;
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if crate::access::key_is(d,j,"update") { update = j+1; }
+    else {
+      phone_member(inout out,d,j);
+      phone_raw(inout out,d,j+1);
+    }
+    j = phone_next(d,j+1);
+  }
+  if phone_truth(d,update) { phone_update(inout out,d,update); }
+  arr_push(inout out,125);
+}
+
+fn phone_accounts(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { phone_raw(inout out,d,id); return; }
+  arr_push(inout out,123);
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if rg_kind(d,j+1) != 0 {
+      phone_member(inout out,d,j);
+      phone_raw(inout out,d,j+1);
+    }
+    j = phone_next(d,j+1);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_defaults(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { phone_raw(inout out,d,id); return; }
+  arr_push(inout out,123);
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    phone_member(inout out,d,j);
+    if crate::access::key_is(d,j,"accounts") { phone_accounts(inout out,d,j+1); }
+    else { phone_raw(inout out,d,j+1); }
+    j = phone_next(d,j+1);
+  }
+  arr_push(inout out,125);
+}
+
+fn phone_logins(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { return; }
+  let mut started: bool = false;
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    let name: i64 = rg_field(d,j+1,"name");
+    let removed: i64 = rg_field(d,j+1,"removed");
+    let credit: i64 = rg_field(d,j+1,"creditUse");
+    if (rg_kind(d,name) == 4 || rg_kind(d,removed) == 2 || rg_kind(d,credit) == 2) && !crate::access::key_is(d,j,"__proto__") {
+      if !started {
+        phone_key(inout out,"engineLogins");
+        arr_push(inout out,123);
+        started = true;
+      }
+      phone_member(inout out,d,j);
+      arr_push(inout out,123);
+      if rg_kind(d,name) == 4 {
+        phone_key(inout out,"name");
+        phone_scrub_value(inout out,d,name);
+      }
+      if rg_kind(d,removed) == 2 { phone_value(inout out,d,"removed",removed,false); }
+      if rg_kind(d,credit) == 2 { phone_value(inout out,d,"creditUse",credit,false); }
+      arr_push(inout out,125);
+    }
+    j = phone_next(d,j+1);
+  }
+  if started { arr_push(inout out,125); }
+}
+
+fn phone_settings(inout out: [u8], d: crate::json::JsonDocument, id: i64, contract: i64, screen: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,6);
+  if stop == 0 { return; }
+  arr_push(inout out,123);
+  let mut replaced: bool = false;
+  let mut j: i64 = id+1;
+  while j+1 < stop
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases stop-j
+  {
+    if crate::access::key_is(d,j,"engineLogins") && phone_truth(d,j+1) {
+      phone_logins(inout out,d,j+1);
+    } else {
+      phone_member(inout out,d,j);
+      if contract < 2 && crate::access::key_is(d,j,"newChatDefault") { phone_defaults(inout out,d,j+1); }
+      else if crate::access::key_is(d,j,"about") { phone_about(inout out,d,j+1); }
+      else if crate::access::key_is(d,j,"screen") { phone_write(inout out,screen); replaced = true; }
+      else { phone_raw(inout out,d,j+1); }
+    }
+    j = phone_next(d,j+1);
+  }
+  if !replaced { phone_key(inout out,"screen"); phone_write(inout out,screen); }
+  arr_push(inout out,125);
+}
+
+// Servers have no screen settings endpoint. Use the desktop defaults there.
+fn phone_screen(inout out: [u8], d: crate::json::JsonDocument, id: i64, contract: i64, screen: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if len(screen) == 0 {
+    phone_settings(inout out,d,id,contract,"{\"terminal\":{\"look\":\"lair\",\"theme\":\"auto\",\"fontSize\":13,\"composer\":true},\"sidebarMode\":\"push\"}");
+    return;
+  }
+  match es_json(screen) {
+    crate::json::JsonParse::Failed(error) => { return; }
+    crate::json::JsonParse::Parsed(value) => { phone_settings(inout out,d,id,contract,screen); }
+  }
+}
+
+// Inputs are JSON.stringify text when present. The empty string signals failure.
+pub fn phone_meta(kind: str, answer_json: str, structured: bool, browser: bool, contract: i64, screen_json: str) -> str ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  match es_json(answer_json) {
+    crate::json::JsonParse::Failed(error) => { let none: str = ""; return copy(none); }
+    crate::json::JsonParse::Parsed(d) => {
+      if string_eq(kind,"attention.list") {
+        phone_attention(inout out,d,rg_field(d,0,"attention"),structured,browser);
+      } else if string_eq(kind,"engines.status") {
+        phone_engines(inout out,d,rg_field(d,0,"engines"));
+      } else if string_eq(kind,"settings.get") {
+        phone_screen(inout out,d,rg_field(d,0,"settings"),contract,screen_json);
+      }
+    }
+  }
+  return crate::jstr::owned_text(move out);
+}

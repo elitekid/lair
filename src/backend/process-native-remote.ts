@@ -27,6 +27,7 @@ export interface RemoteNative {
   readonly PushState: Function;
   pushNew(dataDir: string, textsJson: string): PushState;
   pushStep(state: PushState, inputJson: string): string;
+  phoneMeta(kind: 'attention.list' | 'engines.status' | 'settings.get', answerJson: string, structured: boolean, browser: boolean, contract: number, screenJson: string): string;
   /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
   parseAuthorizedKeyLines(text: string): number[];
   /** One [start, end) UTF-16 range per removed line, including its separator. */
@@ -40,5 +41,5 @@ export interface RemoteNative {
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
-  'PushState', 'pushNew', 'pushStep',
+  'PushState', 'pushNew', 'pushStep', 'phoneMeta',
 ];
