@@ -294,6 +294,7 @@ export const SETTINGS_INPUTS = {
     if (fits(firstRunGoSchema, r)) return { kind: 'first-run', action: 'go', step: r.step as 1 | 2 | 3, ...(r.engine ? { engine: r.engine as EngineId } : {}) };
     if (fits(firstRunTrustSchema, r)) return { kind: 'first-run', action: 'trust', path: r.path as string };
     if (r.action === 'finish') return { kind: 'first-run', action: 'finish' };
+    if (r.action === 'terms') return { kind: 'first-run', action: 'terms' };
     if (fits(firstRunSkipSchema, r)) return { kind: 'first-run', action: 'skip', ...(r.later ? { later: true as const } : {}) };
     if (fits(firstRunRouteSchema, r)) return { kind: 'first-run', action: 'route', route: r.route as 'local' | 'remote' | null };
     return undefined;

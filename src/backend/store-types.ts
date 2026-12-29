@@ -159,6 +159,8 @@ export interface FirstRunRecord {
   route?: 'local' | 'remote' | null;
   trustedRoot?: string;
   firstRequest?: { sessionId: string; turnId: string };
+  /** Terms agreement given on the first-run screen: the terms' effective date and when. Absent on installs that finished setup before it was asked. */
+  terms?: { version: string; at: string };
   finishedAt?: string;
   finishedWith?: 'completed' | 'skipped' | 'existing';
   /** Onboarding deferred via the reminder option. Use only to block sending before setup completes. Older versions discard this flag and treat it as skipped. */

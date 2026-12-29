@@ -15,7 +15,7 @@ import { engineBrand } from './brand.js';
 import { focusComposer } from './composer.js';
 import { engineLoginBusy } from './engine-login.js';
 import { engineInstallButton, engineInstallStartKey } from './engine-install-view.js';
-import { badge, ENGINE_WIDE, engineDisplayDetail, engineGuide, engineStateBadgeFor, hostName, remoteViewOnly, targetOf, wireConnectedName } from './first-run.js';
+import { badge, ENGINE_WIDE, engineDisplayDetail, engineGuide, engineStateBadgeFor, hostName, remoteViewOnly, targetOf, termsPending, wireConnectedName } from './first-run.js';
 import { hostSupports } from './host-features.js';
 import { chooseFolder } from './host-folder.js';
 import { PRIVACY_URL, TERMS_URL } from './legal-links.js';
@@ -47,6 +47,8 @@ const ui = {
   scene: 'auto' as 'auto' | 'connect',
   /** Final full access consent checkbox starts checked. Users may clear it. Never persist it. */
   consent: true,
+  /** Terms agreement box on the first screen starts unchecked and is never persisted. */
+  terms: false,
   heroStarted: false,
   noticeOpen: false,
   /** Final suggested folders list expansion, initially collapsed. */
@@ -55,7 +57,7 @@ const ui = {
   path: '',
   /** Folder row reopened via change. */
   editFolder: false,
-  busy: '' as '' | 'check' | 'confirm' | 'choose' | 'trust' | 'finish' | 'later',
+  busy: '' as '' | 'terms' | 'check' | 'confirm' | 'choose' | 'trust' | 'finish' | 'later',
   /** Track the app account signing in until completion or selection of another account. */
   link: null as { engine: EngineId; id: string } | null,
   /** The only login was already set as default once this run; never retry on failure. */
@@ -131,7 +133,7 @@ export function forgetBoard(): void {
   openFlag = false;
   ui.scene = 'auto'; ui.path = ''; ui.editFolder = false; ui.sceneKey = '';
   ui.link = null; ui.code = ''; ui.linkError = ''; ui.error = ''; ui.autoTried = false;
-  ui.heroStarted = false; ui.noticeOpen = false; ui.consent = true;
+  ui.heroStarted = false; ui.noticeOpen = false; ui.consent = true; ui.terms = false;
   ui.foldCli = false; ui.suggestOpen = false;
   ui.row = ''; ui.optError = ''; ui.optErrorRow = ''; ui.pickEngine = ''; ui.optLink = false;
   ui.themeAsked = false; ui.openedUnfinished = false; ui.resuming = false; ui.renderedKey = '';
@@ -902,7 +904,7 @@ export async function boardLater(): Promise<void> {
   const snapshot = app.snapshot;
   if (!snapshot) return;
   if (snapshot.firstRun.finished) { closeBoardAndFocus(); return; }
-  if (remoteViewOnly()) return;
+  if (remoteViewOnly() || termsPending(snapshot)) return;
   const done = await run('later', () => window.lair.request({ kind: 'first-run', action: 'skip', later: true }));
   if (done) closeBoardAndFocus();
 }
@@ -1007,7 +1009,26 @@ function consentBox(): HTMLElement {
   return box;
 }
 
-function welcome(title: HTMLElement): HTMLElement {
+const openExternal = (url: string) => void window.lair.terminal.openLink(url).catch((reason: unknown) => toast(commonText('common.toast.openLinkFailed', { reason: messageOf(reason) }), 4000));
+
+/** Unchecked terms agreement above Start. The term inside the sentence opens the published page without toggling the box. */
+function termsBox(start: HTMLButtonElement): HTMLElement {
+  const box = node('div', 'sb-checks sb-consent sb-terms');
+  const label = node('label', 'sb-check');
+  const check = node('input');
+  check.type = 'checkbox'; check.dataset.role = 'terms'; check.checked = ui.terms; check.disabled = blocked();
+  check.addEventListener('change', () => { ui.terms = check.checked; start.disabled = !ui.terms || blocked(); });
+  const sentence = startText('start.board.termsAgree');
+  const term = startText('start.board.heroTerms');
+  const at = sentence.indexOf(term);
+  const agreement = node('span', 'lair-wrap');
+  agreement.append(sentence.slice(0, at), linkButton(term, 'terms-link', () => openExternal(TERMS_URL)), sentence.slice(at + term.length));
+  label.append(check, agreement);
+  box.append(label);
+  return box;
+}
+
+function welcome(title: HTMLElement, pending: boolean): HTMLElement {
   const hero = node('section', 'sb-hero');
   const logo = document.querySelector('.start-pending .start-logo')?.cloneNode(true);
   if (logo instanceof Element) {
@@ -1015,14 +1036,16 @@ function welcome(title: HTMLElement): HTMLElement {
     hero.append(logo);
   }
   const start = button(startText('start.board.title'), 'primary', 'hero-start', () => {
-    ui.heroStarted = true;
-    scheduleRender();
-  });
+    if (!pending) { ui.heroStarted = true; scheduleRender(); return; }
+    void run('terms', async () => {
+      await window.lair.request({ kind: 'first-run', action: 'terms' });
+      ui.heroStarted = true;
+    });
+  }, pending && !ui.terms);
   const foot = text(startText('start.board.heroLicense'), 'sb-foot');
-  const open = (url: string) => void window.lair.terminal.openLink(url).catch((reason: unknown) => toast(commonText('common.toast.openLinkFailed', { reason: messageOf(reason) }), 4000));
-  foot.append(' · ', linkButton(startText('start.board.heroTerms'), 'hero-terms', () => open(TERMS_URL)),
-    ' · ', linkButton(startText('start.board.heroPrivacy'), 'hero-privacy', () => open(PRIVACY_URL)));
-  hero.append(title, actions(start), foot);
+  foot.append(' · ', linkButton(startText('start.board.heroTerms'), 'hero-terms', () => openExternal(TERMS_URL)),
+    ' · ', linkButton(startText('start.board.heroPrivacy'), 'hero-privacy', () => openExternal(PRIVACY_URL)));
+  hero.append(title, ...(pending ? [termsBox(start)] : []), actions(start), ...(ui.error ? [alert(ui.error)] : []), foot);
   return hero;
 }
 
@@ -1127,7 +1150,9 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
   const board = node('div', 'sb-board');
   const view = accountView(snapshot);
   const connecting = view.kind === 'connect' || view.kind === 'detected';
-  const hero = connecting && !remote && !snapshot.firstRun.finished && !ui.heroStarted;
+  // Until the terms are agreed to, the first screen stays up even for a setup that already passed the account step.
+  const pending = termsPending(snapshot);
+  const hero = pending || (connecting && !remote && !snapshot.firstRun.finished && !ui.heroStarted);
   const title = node('h1', 'sb-title', startText(hero ? 'start.board.heroTitle' : 'start.board.title'));
   title.id = 'sb-title';
   title.tabIndex = -1;
@@ -1151,7 +1176,7 @@ export function renderBoard(root: HTMLElement, next: BoardHooks): void {
     if (!ui.busy && !ui.linkBusy && !ui.optBusy) ui.holdRole = '';
   }
   if (hero) {
-    board.append(welcome(title));
+    board.append(welcome(title, pending));
     mount('hero');
     return;
   }

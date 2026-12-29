@@ -506,6 +506,8 @@ const closedRule = (test: (name: string, args: Record<string, unknown>) => boole
 
 /** Close internal steps and UI helpers with equivalent AI routes. Match full channel.kind names to distinguish channels. First match wins. */
 const CLOSED_RULES: readonly ClosedRule[] = [
+  // Agreeing to the terms of use is the person's own act.
+  closedRule((name, args) => name === 'request.first-run' && args.action === 'terms', /* i18n-keep: AI rejection paired with English. */ '이용약관 동의는 사람이 첫 실행 화면에서 직접 합니다.', 'Only the person agrees to the terms of use, on the first-run screen.', /* i18n-keep: AI guidance location paired with English. */ '첫 실행 화면', 'The first-run screen'),
   // Only the user deletes for good. A shorter period deletes conversations at once, so it is closed too. session-trash.ts refuses both as well.
   closedRule(exact('request.purge-trash', 'request.set-trash-keep'), /* i18n-keep: AI rejection paired with English. */ '대화 영구 삭제와 휴지통 보관 기간은 사용자만 정합니다.', 'Only the user deletes conversations for good or changes how long the trash keeps them.', /* i18n-keep: AI guidance location paired with English. */ '휴지통', 'Trash'),
   closedRule(exact('request.reply-paths-check'), /* i18n-keep: Korean and English AI guidance. */ '답에 적힌 경로를 링크로 그릴지 정하는 화면 내부 확인입니다. 파일이 있는지는 파일 도구로 확인합니다.', 'The screen uses this to decide which written paths to draw as links. Check files with your file tools.', /* i18n-keep: Korean and English locations. */ '답변의 파일 링크', 'File links in replies'),

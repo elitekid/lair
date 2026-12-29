@@ -237,7 +237,7 @@ import { dispatchAttachmentSource, findDispatchAttachment, receiptHasLegacyNullA
 import { MAX_FOLDER_ROOT_HISTORY, SessionStore, STORE_VERSION, storableActivity, storableChanges, recoverySettingsOf, type AppSettings, type FirstRunRecord, type KeptFiles, type ReceiptAccept, type StoredReceipt } from './store';
 import { checkFolderRoot, createRealFolder as createRealFolderUnder, delegationFolder, folderLock, pathWithinProject, sessionPathWithin, SnapshotPathChecks, type PathChecks, validateWorkspace, within } from './workspace';
 import { placeFolder as placeFolderOf, projectFolder as projectFolderOf, type PlaceDeps } from './folder-placement';
-import { firstRunOpen, firstRunRoute } from './first-run-route';
+import { firstRunOpen, firstRunRoute, markFirstRun } from './first-run-route';
 import { resolved } from './broad-scope';
 import { ENGINE_UPDATE_HOLD, PREP_HOLD } from './admin-holds';
 import { createSessionCreator } from './session-create';
@@ -3353,7 +3353,7 @@ export class SessionService {
     const record = this.firstRun;
     const link = record.firstRequest;
     const accountBlock = this.firstRunAccountBlock();
-    return { finished: record.finishedAt !== undefined, later: record.later === true, step: record.step, route: firstRunRoute(record), ready: this.firstRunBlocker() === null,
+    return { finished: record.finishedAt !== undefined, later: record.later === true, step: record.step, route: firstRunRoute(record), ready: this.firstRunBlocker() === null, termsAgreed: record.terms !== undefined,
       ...(accountBlock ? { accountBlock } : {}),
       trustedRoot: record.trustedRoot ?? null, trusted: this.trusted(),
       firstRequest: link ? { sessionId: link.sessionId, turnId: link.turnId, title: this.sessions.get(link.sessionId)?.title ?? '',
@@ -3394,21 +3394,11 @@ export class SessionService {
       this.setWorkspace(canonical);
       next.trustedRoot = canonical;
       if (current.step === 2 && this.workspace.path === canonical) next.step = 3;
-    } else if (request.action === 'route') {
-      // Change only the chosen path, preserving step, trust, and first request. Store null explicitly for back navigation
-      // to distinguish missing legacy fields. Otherwise records reaching step two imply local setup and prevent returning to path selection.
-      next.route = request.route;
-    } else if (request.action === 'finish') {
-      // Finish only when ready. Otherwise reject without writing anything.
-      const blocker = this.firstRunBlocker(true);
-      if (blocker) throw new WireError(wire('wireRequests.service.onboardingBlocked', { reason: wireLocal(blocker.i18n, blocker.text, 'ko'), ...{ reasonEn: wireLocal(blocker.i18n, blocker.text, 'en') } }), `아직 안내를 마칠 수 없어. ${blocker.text}`);
-      next.finishedAt = new Date().toISOString();
-      next.finishedWith = 'completed';
     } else {
-      // An explicit user skip in the confirmation dialog completes setup regardless of readiness.
-      next.finishedAt = new Date().toISOString();
-      next.finishedWith = 'skipped';
-      if (request.later) next.later = true;
+      // Finish only when ready. Otherwise reject without writing anything.
+      const blocker = request.action === 'finish' && this.firstRunBlocker(true);
+      if (blocker) throw new WireError(wire('wireRequests.service.onboardingBlocked', { reason: wireLocal(blocker.i18n, blocker.text, 'ko'), ...{ reasonEn: wireLocal(blocker.i18n, blocker.text, 'en') } }), `아직 안내를 마칠 수 없어. ${blocker.text}`);
+      markFirstRun(next, request);
     }
     this.store.saveFirstRun(next);
     this.firstRun = next;
