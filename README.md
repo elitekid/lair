@@ -65,8 +65,6 @@ The scripts select the latest release from [lair.json](https://updates.lair.one/
 
 Use Lair’s built-in updater for future releases. For `.deb` installations, Lair downloads the new package to your Downloads folder and shows the `sudo apt install` command to run. `.tar.gz` installs update inside the app. The exception is when you set root setuid permissions on `chrome-sandbox` and the new version ships a different one: Lair then downloads the archive for you to extract and reinstall.
 
-> **Linux `.tar.gz` installs of 0.42.0–0.43.0:** the built-in updater in these versions cannot apply updates. Applying an update closes Lair without updating, and reopening it starts the old version with your chats and settings unchanged. To move to a newer version, quit Lair, move `~/.local/opt/lair` aside (or delete it), then run the install command above again. Your data stays in `~/.config/Lair`, outside the install folder. If the command installs the `.deb` package this time, Lair moves to `/opt/lair` and later updates are downloaded for you to install with `sudo apt install`; `.tar.gz` installs update inside the app again, except in the `chrome-sandbox` case above.
-
 ## Build from source
 
 To build from source, use Node.js 26.15.0 (pinned in `.nvmrc`), npm and at least one supported agent CLI that you have already signed in to. The desktop app runs on Electron's bundled Node.js 24. Native modules need your platform's build tools and Rust ([rustup](https://rustup.rs)).
