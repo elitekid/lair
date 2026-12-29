@@ -8036,7 +8036,8 @@ export type RemoteScreenClientMessage =
   | { t: 'keyframe' }
   | { t: 'flushed'; gen: number }
   | { t: 'select'; displayId: string }
-  | { t: 'quality'; quality: RemoteScreenQuality }
+  /** fallback marks a viewer that cannot decode original video: the PC limits this connection to 1080p without keeping the choice. Older PCs keep it. */
+  | { t: 'quality'; quality: RemoteScreenQuality; fallback?: boolean }
   /** Use session from hello and layout and displayId from current state. */
   | { t: 'input'; session: number; layout: number; displayId: string; event: RemoteScreenInput }
   | { t: 'clipboard-get' }

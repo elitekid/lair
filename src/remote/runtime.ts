@@ -3410,7 +3410,7 @@ function handleScreenMessage(viewer: ScreenViewer, raw: string): void {
       if (typeof message.displayId === 'string' && message.displayId.length <= 64) command({ kind: 'screen-command', session: viewer.session, command: { t: 'select', displayId: message.displayId } });
       return;
     case 'quality':
-      if (message.quality === 'original' || message.quality === '1080p' || message.quality === '720p') command({ kind: 'screen-command', session: viewer.session, command: { t: 'quality', quality: message.quality } });
+      if (message.quality === 'original' || message.quality === '1080p' || message.quality === '720p') command({ kind: 'screen-command', session: viewer.session, command: { t: 'quality', quality: message.quality, ...(message.fallback === true ? { fallback: true } : {}) } });
       return;
     case 'input': {
       const event = screenInput(message.event);
