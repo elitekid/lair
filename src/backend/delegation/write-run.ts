@@ -1,3 +1,8 @@
+import {
+  appendDelegation, attachActivity, endPreparation, markLaunched, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
+  recordAttemptProcess, recordFailure, recordIgnoredFiles, recordLaunch, recordPreparedPlace, recordWriteBase, releasePlace,
+  removeDelegationId, settleAttempt, stopPreparedPlace, undoDelegationStart,
+} from '../delegation-state';
 import { randomUUID } from 'node:crypto';
 import { WRITE_BLOCKED_MAX, WRITE_FILES_ERROR_MAX } from '../../shared/delegation-write-limits';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
@@ -16,14 +21,14 @@ import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { removeSettledAnswer, writeAnswer } from './answer-file';
-import { closeAttemptRun, emptyFailure, endRunOnly, firstToolTracker, lastAttemptRun, markLaunched, openRun, recordLaunch, runForLaunch } from './runs';
+import { closeAttemptRun, emptyFailure, endRunOnly, firstToolTracker, lastAttemptRun, openRun, runForLaunch } from './runs';
 import { followupFields, retryLineage, type FollowupPlan } from './followup';
 import { selectionFields } from './direct-request';
 import { effectiveCapabilities } from './capabilities';
-import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, settleAttempt, settleWriteRecord, workerDirectory, type WriteScope } from '../delegation-write';
+import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, settleWriteRecord, workerDirectory, type WriteScope } from '../delegation-write';
 import { clipText } from '../delegation-paths';
 import { WorkerTimeoutError, type AccountRef, type CodingEngine, type WorkerPartial, type WorkerResult } from '../engine-contract';
-import { attachActivity, type DelegationActivityTracker } from '../delegation-activity';
+import type { DelegationActivityTracker } from '../delegation-activity';
 import { queueDelivery } from '../delivery-queue';
 import { holdRestored } from '../delegation-restore';
 import { RUNNING, message } from '../requests/common';
@@ -286,10 +291,10 @@ export class WriteRunner {
       return refuse(human ? attached.refuseText! : attached.refuse);
     }
     if (attached.ref) delegation.budgetId = attached.ref.budgetId;
-    session.delegations = [...(session.delegations ?? []), delegation];
+    appendDelegation(session, delegation);
     try { this.deps.store.save(session, { delegationId: delegation.id }); }
     catch (error) {
-      session.delegations = session.delegations.filter(item => item !== delegation);
+      undoDelegationStart(session, delegation);
       this.deps.storageFailed(error);
       return refuse(R.saveFailed(message(error)));
     }
@@ -337,7 +342,7 @@ export class WriteRunner {
       this.deps.dropRun(id);
       // Before removing a failed preparation record, retrieve its budget reference and close the budget if its owner conversation is idle.
       this.deps.delegationDone(sessionId, id);
-      first.session.delegations = (first.session.delegations ?? []).filter(item => item.id !== id);
+      removeDelegationId(first.session, id);
       try { this.deps.store.save(first.session); } catch (error) { this.deps.storageFailed(error); }
       this.deps.changed();
       baselineDone(problem);
@@ -368,7 +373,7 @@ export class WriteRunner {
     } catch (error) { abandon(controller.signal.aborted ? stoppedText : check.signal.aborted ? timeoutText : message(error)); return; }
     finally { check.clear(); }
     if (problem) { abandon(problem); return; }
-    first.write.baseCheckpoint = base.id;
+    recordWriteBase(first.write, base.id);
     try { this.deps.store.save(first.session, { delegationId: id }); }
     catch (error) { this.deps.storageFailed(error); abandon(`위임 기록을 저장하지 못했어. ${message(error)}`); return; }
     baselineDone();
@@ -389,15 +394,9 @@ export class WriteRunner {
       const found = current();
       if (!found) return;
       // Record leftover copy locations after failed preparation. Set placeRemoved only on actual removal.
-      if (leftover) found.attempt.place = leftover;
-      found.attempt.status = status;
-      found.attempt.completedAt = new Date().toISOString();
-      delete found.attempt.pid; delete found.attempt.pidStartedAt;
-      closeOpenAttemptRun(found.item, attemptId, status, found.attempt.completedAt);
-      if (error) {
-        found.attempt.error = error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '');
-        if (errorI18n) found.attempt.errorI18n = errorI18n; else delete found.attempt.errorI18n;
-      }
+      const completedAt = endPreparation(found.attempt, status, leftover);
+      closeOpenAttemptRun(found.item, attemptId, status, completedAt);
+      if (error) recordFailure(found.attempt, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
       this.deps.saveSessionQuietly(found.session, id);
       this.deps.changed();
     };
@@ -436,8 +435,7 @@ export class WriteRunner {
       const removed = await removePlace(this.deps.store.directory, made.place, first.write.root).then(() => true, () => false);
       const live = removed ? undefined : current();
       if (live) {
-        live.attempt.place = made.place;
-        live.attempt.startCheckpoint = made.start.id;
+        recordPreparedPlace(live.attempt, made.place, made.start.id, false);
         this.deps.saveSessionQuietly(live.session, id);
       }
       return;
@@ -449,14 +447,11 @@ export class WriteRunner {
       const removed = await removePlace(this.deps.store.directory, made.place, first.write.root).then(() => true, () => false);
       const stopped = current();
       if (!stopped) return;
-      if (removed) stopped.attempt.placeRemoved = { at: new Date().toISOString(), reason: 'no-changes' };
-      else stopped.attempt.place = made.place;
+      stopPreparedPlace(stopped.attempt, made.place, removed);
       end('stopped');
       return;
     }
-    placed.attempt.place = made.place;
-    placed.attempt.startCheckpoint = made.start.id;
-    placed.attempt.status = 'running';
+    recordPreparedPlace(placed.attempt, made.place, made.start.id, true);
     this.deps.saveSessionQuietly(placed.session, id);
     this.deps.changed();
     // Copy preparation and reassigned runs share a deadline. If exhausted, time out before launching.
@@ -474,7 +469,7 @@ export class WriteRunner {
     let runId: string | undefined;
     const runOf = (): DelegationRun | undefined => (runId ? current()?.item.runs?.find(entry => entry.id === runId) : undefined);
     try {
-      placed.attempt.workerStarted = true;
+      markWorkerStarted(placed.attempt);
       // Empty starting directories disappear from snapshot copies. Launching there would report a missing executable.
       const startDir = workerDirectory(made.place, placed.write);
       await mkdir(startDir, { recursive: true });
@@ -492,8 +487,7 @@ export class WriteRunner {
         onPid: (pid, startedAt) => {
           const live = current();
           if (!live) return;
-          live.attempt.pid = pid;
-          live.attempt.pidStartedAt = startedAt;
+          recordAttemptProcess(live.attempt, pid, startedAt);
           const launched = runOf();
           if (launched) recordLaunch(launched, { pid, at: new Date().toISOString() });
           this.deps.saveSessionQuietly(live.session, id);
@@ -510,19 +504,13 @@ export class WriteRunner {
     const done = current();
     if (!done) return;
     // Store only the first 10,000 answer characters and include up to 6,000 in result text.
-    if (partial?.reply) done.attempt.reply = partial.reply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-    // Retain available answer fragments and tool diagnostics on failure or stop. Leave missing answers absent.
-    if (!outcome.result && partial?.partialReply?.trim()) done.attempt.partialReply = partial.partialReply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-    if (partial?.toolFailures?.length) done.attempt.toolFailures = partial.toolFailures.slice(0, 20);
-    if (partial?.usage !== undefined) done.attempt.usage = partial.usage;
-    if (partial?.models?.length) done.attempt.engineModels = partial.models;
-    if (partial?.costUsd !== undefined) done.attempt.costUsd = partial.costUsd;
+    recordAttemptOutput(done.attempt, partial, Boolean(outcome.result));
     // Resolve by run ID and record worker facts and outcome alongside candidate usage. Persist together below or during reassignment or captureAttempt.
     const doneRun = runId ? done.item.runs?.find(entry => entry.id === runId) : undefined;
     if (doneRun) closeAttemptRun(doneRun, { status, endedAt: new Date().toISOString(), worker: partial });
     // False cleanup status means surviving processes or verification failure. Flag the candidate and finalize the message in captureAttempt.
     reapFailed = reapVerdict(outcome.result, error, partial) === false;
-    if (reapFailed) done.attempt.reapFailed = true;
+    if (reapFailed) markReapFailure(done.attempt);
     if (partial || reapFailed) this.deps.saveSessionQuietly(done.session, id); // Persist replies and usage while awaiting the result snapshot.
     // After quota or overload without results, remove the copy and retry the same candidate on a fresh copy if another target exists. Skip reassignment on cleanup failure.
     if (status === 'failed' && handoff && !reapFailed && !controller.signal.aborted && !outcome.result) {
@@ -531,16 +519,7 @@ export class WriteRunner {
       const next = reason && live ? this.deps.handoffTarget(live.session, live.item, reason, { engine, model, ...(account ? { account } : {}) }, 'write', handoff, false, `후보 ${live.attempt.index}: `) : undefined;
       if (live && next) {
         const place = live.attempt.place;
-        // Retain previous account and usage separately across reassignment.
-        live.attempt.priorUsage = [...(live.attempt.priorUsage ?? []), { engine, model, ...(account ? { account } : {}),
-          ...(live.attempt.usage !== undefined ? { usage: live.attempt.usage } : {}), ...(live.attempt.engineModels?.length ? { engineModels: live.attempt.engineModels } : {}),
-          ...(live.attempt.costUsd !== undefined ? { costUsd: live.attempt.costUsd } : {}) }];
-        for (const key of ['place', 'startCheckpoint', 'workerStarted', 'pid', 'pidStartedAt', 'reply', 'partialReply', 'toolFailures', 'usage', 'engineModels', 'costUsd'] as const) delete live.attempt[key];
-        live.attempt.status = 'preparing';
-        live.attempt.engine = next.engine; live.attempt.model = next.model;
-        if (next.effort) live.attempt.effort = next.effort; else delete live.attempt.effort;
-        if (next.speed) live.attempt.speed = next.speed; else delete live.attempt.speed;
-        if (next.account) live.attempt.account = next.account; else delete live.attempt.account;
+        reassignAttempt(live.attempt, engine, model, account, next);
         this.deps.saveSessionQuietly(live.session, id);
         this.deps.changed();
         if (place) await removePlace(this.deps.store.directory, place, live.write.root).catch(() => undefined);
@@ -636,7 +615,7 @@ export class WriteRunner {
     if (!last) return;
     // Set cleanup failure last so collection blocks such as out-of-scope changes cannot overwrite it. Show collected changes but prevent application.
     if (reapFailed || last.attempt.reapFailed) {
-      last.attempt.reapFailed = true;
+      markReapFailure(last.attempt);
       blocked = engineText(SERVICE_ENGINE_TEXT.writeReapFailed, this.deps.textLanguageOf(last.session));
       blockedI18n = wire('wireWork.deleg.capture.reapFailed');
     }
@@ -646,7 +625,13 @@ export class WriteRunner {
     filesErrorI18n = clipDetailArgs(filesErrorI18n, WRITE_FILES_ERROR_MAX);
     blockedI18n = clipDetailArgs(blockedI18n, WRITE_BLOCKED_MAX);
     closeOpenAttemptRun(last.item, attemptId, status, new Date().toISOString());
-    const removing = settleAttempt(last.attempt, { status, error, errorI18n, unconfirmed, afterId, files, filesError, filesErrorI18n, blocked, blockedI18n, ignoredNew });
+    const target = last.attempt;
+    settleAttempt(target, { status, error, errorI18n, unconfirmed, afterId, files, filesError, filesErrorI18n, blocked, blockedI18n });
+    // Remove a copy immediately for an empty complete change list with no block. Preserve it if new ignored files might contain worker output.
+    const empty = Boolean(target.place && files && !files.length && !blocked);
+    recordIgnoredFiles(target, empty ? ignoredNew : undefined);
+    const removing = empty && !ignoredNew && !unconfirmed && !target.reapFailed && !filesError ? target.place : undefined;
+    if (removing) releasePlace(target, new Date().toISOString(), 'no-changes');
     const saved = this.deps.saveSessionQuietly(last.session, id);
     if (saved && !unconfirmed) removeSettledAnswer(this.deps.store.directory, id, attemptId, last.attempt.status);
     this.deps.changed();

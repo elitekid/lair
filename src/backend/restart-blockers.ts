@@ -1,4 +1,5 @@
 // Delegation blockers and notices for fresh starts, independent of the service object.
+import { recordDeliveryTurn } from './delegation-state';
 import type { Delegation, QueuedRequest, RestartAsk, Session } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { delegationUndelivered, steerLive } from './delivery-queue';
@@ -171,6 +172,6 @@ export function settleRestartNotices(target: Session, noticed: string[], turnId:
   const current = new Set(restartBlockersOf(target).notices.map(item => item.id));
   const ids = new Set(noticed.filter(id => current.has(id)));
   if (!ids.size) return;
-  for (const item of target.delegations ?? []) if (ids.has(item.id)) item.deliveredTurnId = turnId;
+  for (const item of target.delegations ?? []) if (ids.has(item.id)) recordDeliveryTurn(item, turnId);
   settleDeliveries(target, ids);
 }

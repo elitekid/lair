@@ -1,5 +1,6 @@
 // Move large completed delegation texts out of the header into delegation_texts and read them back.
 // Access tables only through supplied functions without a service object or SessionStore.
+import { archiveTexts } from './delegation-state';
 import type { Delegation, DelegationActivity, Session } from '../shared/contracts';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -93,13 +94,7 @@ export function archiveDelegations(session: Session, context: ArchiveContext): b
     }));
   } catch { return false; }
   for (const { item, texts, task } of picked) {
-    item.archived = { at: context.now, ...(texts?.result || item.archived?.result ? { result: true as const } : {}), ...(texts?.partialResult || item.archived?.partialResult ? { partialResult: true as const } : {}),
-      ...(texts?.activity || item.archived?.activity ? { activity: true as const } : {}), ...(task !== undefined || item.archived?.task ? { task: true as const } : {}) };
-    if (task !== undefined) item.task = task.slice(0, TASK_PREVIEW_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-    delete item.result;
-    delete item.partialResult;
-    delete item.activity;
-    for (const attempt of item.write?.attempts ?? []) { delete attempt.reply; delete attempt.partialReply; }
+    archiveTexts(item, texts, task, context.now, TASK_PREVIEW_CHARS);
   }
   return true;
 }

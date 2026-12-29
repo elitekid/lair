@@ -1,3 +1,4 @@
+import { replaceDelegations } from './delegation-state';
 import type { Session, SessionState, SessionSummary, Snapshot, Turn } from '../shared/contracts';
 import {
   OLDER_ID_SEPARATOR, RECORD_DIFF_KNOWN_MAX, SNAPSHOT_DIFF_FIELDS, SNAPSHOT_KNOWN_SESSIONS_MAX, SNAPSHOT_KNOWN_TEXT_MAX, TURN_DIFF_KNOWN_MAX, TURN_DIFF_TEXT_MAX,
@@ -124,7 +125,7 @@ export function diffSessionRecords(session: Session, records: unknown, sig?: Sig
   const out: Session = { ...session };
   if (checked.delegations && Array.isArray(session.delegations)) {
     const diffed = diffRecordArray(session.delegations, checked.delegations, 'delegation', sig);
-    if (diffed) { out.delegations = diffed.sent; recordDiff.delegationOrder = diffed.order; recordDiff.delegationSigs = diffed.sigs; }
+    if (diffed) { replaceDelegations(out, diffed.sent); recordDiff.delegationOrder = diffed.order; recordDiff.delegationSigs = diffed.sigs; }
   }
   if (checked.compactions && Array.isArray(session.compactions)) {
     const diffed = diffRecordArray(session.compactions, checked.compactions, 'compaction', sig);

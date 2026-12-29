@@ -1,3 +1,9 @@
+import {
+  appendDelegation, attachActivity, cancelReview, clearMainApply, discardPlaces, finishCommand, finishWorker, markApplied, markCorrection,
+  markLaunched, markRestartNotice, publishOperation, recordCommandExit, recordCommandOutput, recordFailure, recordHandoff, recordLaunch,
+  recordMainApply, recordNoWriteApply, recordPriorUsage, recordProcessCheck, recordWorkerProcess, releasePlace, releaseUnknown,
+  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply, stampCommandEnd, undoDelegationStart,
+} from './delegation-state';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
 import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireText } from '../shared/i18n/wire';
 
@@ -19,7 +25,7 @@ import { carryReport, workerTask } from './delegation/contract';
 import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
 import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
-import { autoMain, firstToolTracker, keepWorkerOutput, markLaunched, openRun, recordLaunch, retargetDelegation, runForLaunch, settleRun } from './delegation/runs';
+import { autoMain, firstToolTracker, keepWorkerOutput, openRun, runForLaunch, settleRun } from './delegation/runs';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
@@ -167,7 +173,7 @@ import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegation
 import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, takeQueueBatch, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
-import { attachActivity, createDelegationActivity } from './delegation-activity';
+import { createDelegationActivity } from './delegation-activity';
 import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
@@ -1907,7 +1913,7 @@ export class SessionService {
       if (account.error) continue;
       const label = (side: { engine: EngineId; model: string; account?: { name: string } }) => `${ENGINE_LABELS[side.engine]} ${side.model} · ${side.account?.name ?? '기본 계정'}`;
       const to = { engine: target.engine, model: target.model, ...(account.account ? { account: account.account } : {}) };
-      item.handoffs = [...(item.handoffs ?? []), { from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() }];
+      recordHandoff(item, () => ({ from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() }));
       if (update) retargetDelegation(item, target, account.account);
       this.saveSessionQuietly(session, item.id);
       this.changed();
@@ -1989,8 +1995,8 @@ export class SessionService {
       if (!next) throw error;
       // Retain the previous run's account and reported usage separately across handoffs.
       const partial = (error as { partial?: Partial<WorkerResult> } | undefined)?.partial;
-      item.priorUsage = [...(item.priorUsage ?? []), { ...before, ...(partial?.usage !== undefined ? { usage: partial.usage } : {}),
-        ...(partial?.models?.length ? { engineModels: partial.models } : {}), ...(partial?.costUsd !== undefined ? { costUsd: partial.costUsd } : {}) }];
+      recordPriorUsage(item, { ...before, ...(partial?.usage !== undefined ? { usage: partial.usage } : {}),
+        ...(partial?.models?.length ? { engineModels: partial.models } : {}), ...(partial?.costUsd !== undefined ? { costUsd: partial.costUsd } : {}) });
       this.saveSessionQuietly(session, item.id);
       // Rerunning the same record elsewhere after quota or overload counts as one delegation and one retry. End as stopped if denied.
       const over = this.budget.chargeItem(session, item, { delegations: 1, retries: 1, reviews: item.role === 'review' ? 1 : 0, checks: item.mode === 'check' ? 1 : 0 });
@@ -2552,10 +2558,10 @@ export class SessionService {
       return refuse(human ? charged.refuseText! : charged.refuse);
     }
     if (charged.ref) delegation.budgetId = charged.ref.budgetId;
-    session.delegations = [...(session.delegations ?? []), delegation];
+    appendDelegation(session, delegation);
     try { this.store.save(session, { delegationId: delegation.id }); }
     catch (error) {
-      session.delegations = session.delegations.filter(item => item !== delegation);
+      undoDelegationStart(session, delegation);
       this.releaseWrite(delegation.id);
       this.storage.set(error);
       return refuse(R.saveFailed(message(error)));
@@ -2647,28 +2653,26 @@ export class SessionService {
       }
     }
     const session = this.sessions.get(sessionId);
-    const item = session?.delegations?.find(candidate => candidate.id === id);
-    if (!session || !item || item.status !== 'running') return;
+    const running = session?.delegations?.find(candidate => candidate.id === id);
+    if (!session || !running || running.status !== 'running') return;
     const reason = entry?.command?.reason;
-    item.completedAt = new Date().toISOString();
+    stampCommandEnd(running, new Date().toISOString());
     // Classify shutdown stops as interrupted only with cleanup confirmation (reaped). Without termination evidence the outcome is unknown.
     // If the supervisor disappeared after launch without a final report (phase 'unconfirmed'), record unknown without inferring failure or stop.
     // Definite prelaunch failures (phase 'not-started') and legacy failures without phase remain failures.
     const unconfirmed = outcome.phase === 'unconfirmed';
-    item.status = unconfirmed ? 'unknown' : outcome.failure ? 'failed' : reason === 'closing' || this.closing ? (outcome.reaped ? 'interrupted' : 'unknown') : reason === 'timeout' ? 'timeout'
-      : reason === 'user' || reason === 'delete' ? 'stopped' : outcome.code === 0 ? 'completed' : 'failed';
-    if (item.status === 'interrupted') { item.restartNotice = true; item.interruption = 'app-exit'; }
+    const item = finishCommand(running, unconfirmed ? 'unknown' : outcome.failure ? 'failed' : reason === 'closing' || this.closing ? (outcome.reaped ? 'interrupted' : 'unknown') : reason === 'timeout' ? 'timeout'
+      : reason === 'user' || reason === 'delete' ? 'stopped' : outcome.code === 0 ? 'completed' : 'failed');
     // Record unknown with process unchecked until checkUnknownCommands runs below. Flag shutdown unknowns for one main notification after restart and skip delivery below.
     if (item.status === 'unknown') {
       const closingNow = reason === 'closing' || this.closing;
-      if (closingNow) item.restartNotice = true;
+      if (closingNow) markRestartNotice(item);
       markUnknown(item, unconfirmed ? 'wireWork.unknown.noReport' : 'wireWork.unknown.notReaped', 'unchecked');
     }
-    if (outcome.resultFileError) item.resultFileError = redactProviderKeys(outcome.resultFileError).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
-    if (!outcome.failure) item.exitCode = outcome.code;
+    const resultFileError = outcome.resultFileError ? redactProviderKeys(outcome.resultFileError).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '') : undefined;
+    recordCommandExit(item, resultFileError, outcome);
     const tail = outcome.tail.slice(-OUTPUT_TAIL_CHARS).replace(/^[\uDC00-\uDFFF]/, '');
-    if (tail) item.result = tail;
-    if (outcome.truncated) item.outputTruncated = true;
+    recordCommandOutput(item, tail, outcome.truncated);
     if (outcome.fileError) recordOutputFileError(item, outcome.fileError, outcome.fileErrorI18n);
     recordCommandEndError(item, { failure: outcome.failure, failureI18n: outcome.failureI18n, failed: item.status === 'failed', code: outcome.code, signal: outcome.signal, reaped: outcome.reaped, folderHeld: true });
     // Defer interrupted and unknown shutdown outcomes. Notify once on restart via restartNotice.
@@ -2693,7 +2697,7 @@ export class SessionService {
       const find = (): Delegation | undefined => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === id);
       const first = find();
       if (!first || first.status !== 'running') return;
-      first.worker = { pid };
+      recordWorkerProcess(first, { pid });
       const run = runId ? first.runs?.find(entry => entry.id === runId) : undefined;
       if (run) recordLaunch(run, { pid, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
       const session = this.sessions.get(sessionId);
@@ -2701,7 +2705,7 @@ export class SessionService {
       const startedAt = await captureStartId(pid);
       const item = find();
       if (!item || item.status !== 'running' || item.worker?.pid !== pid || !startedAt) return;
-      item.worker = { pid, startedAt };
+      recordWorkerProcess(item, { pid, startedAt });
       const live = this.sessions.get(sessionId);
       if (live) try { this.store.save(live, { delegationId: id }); } catch { /* Persist on next save. */ }
     } catch { /* Recording is optional. Continue execution. */ }
@@ -2772,14 +2776,14 @@ export class SessionService {
               const processBefore = item.unknownProcess;
               restoreCommandEnd(item, new Date().toISOString());
               // Preserve user release and prior gone findings if the file still indicates unknown.
-              if (item.status === 'unknown') { if (releasedAt) item.unknownReleasedAt = releasedAt; if (processBefore === 'gone') item.unknownProcess = 'gone'; }
+              if (item.status === 'unknown') { if (releasedAt) releaseUnknown(item, releasedAt); if (processBefore === 'gone') recordProcessCheck(item, 'gone'); }
               if (item.status !== before) {
                 // Release the command claim only with cleanup confirmation.
                 if (result.reaped) this.releaseUnknownHold(item.id);
                 // If the main session already received the unknown outcome, send one correction to the original request without rerunning the task.
                 if (notified && this.queueCorrection(session, item)) steerSessions.push(session);
                 // If the engine has the initial notice but has yet to acknowledge it, mark only. Schedule correction when acknowledgment is recorded (steered).
-                else if (!notified && item.correctedAt === undefined && inFlight) item.correctedAt = new Date().toISOString();
+                else if (!notified && item.correctedAt === undefined && inFlight) markCorrection(item, new Date().toISOString(), false);
                 touched = true;
                 continue;
               }
@@ -2792,7 +2796,7 @@ export class SessionService {
           const live = currentDelegation(this.sessions, session.id, item.id);
           if (!live || live.item.status !== 'unknown') continue;
           ({ session, item } = live);
-          if (item.unknownProcess !== state) { item.unknownProcess = state; touched = true; }
+          if (item.unknownProcess !== state) { recordProcessCheck(item, state); touched = true; }
           const key = item.unknownReasonI18n?.key ?? '';
           const next: UnknownReasonKey | undefined = key.startsWith('wireWork.unknown.fileMissing')
             ? (state === 'alive' ? 'wireWork.unknown.fileMissingAlive' : state === 'gone' ? 'wireWork.unknown.fileMissingGone' : 'wireWork.unknown.fileMissingUnchecked')
@@ -2844,8 +2848,7 @@ export class SessionService {
    */
   private queueCorrection(session: Session, item: Delegation): boolean {
     if (item.correctedAt !== undefined) return false;
-    item.correctedAt = new Date().toISOString();
-    delete item.correctionDeliveredTurnId;
+    markCorrection(item, new Date().toISOString(), true);
     return this.enqueueCorrection(session, item);
   }
 
@@ -2855,7 +2858,7 @@ export class SessionService {
    */
   private enqueueCorrection(session: Session, item: Delegation): boolean {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
-    if (item.status === 'interrupted') item.restartNotice = true;
+    if (item.status === 'interrupted') markRestartNotice(item);
     const running = Boolean(this.steering(session));
     this.deliveryBatches.queueNews(session, item.id, running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
@@ -2885,29 +2888,25 @@ export class SessionService {
     // Clear pending worker approvals. Release verification folder claims only on confirmed completion. Unknown outcomes retain an unconfirmed claim.
     cancelDelegationApprovals(this.delegationApprovals, id);
     const session = this.sessions.get(sessionId);
-    const item = session?.delegations?.find(entry => entry.id === id);
-    if (!session || !item || item.status !== 'running') { this.releaseWrite(id); return; }
+    const running = session?.delegations?.find(entry => entry.id === id);
+    if (!session || !running || running.status !== 'running') { this.releaseWrite(id); return; }
     const error = outcome.error;
     const worker = outcome.result ?? (error as { partial?: Partial<WorkerResult> } | undefined)?.partial;
     // Classify shutdown errors as interrupted only with confirmed worker process tree cleanup (treeReaped === true). Otherwise record unknown.
     const treeReaped = worker?.treeReaped ?? (error as { treeReaped?: boolean | null } | undefined)?.treeReaped;
-    item.status = outcome.result ? 'completed' : this.closing ? (treeReaped === true ? 'interrupted' : 'unknown')
-      : error instanceof WorkerTimeoutError ? 'timeout' : error instanceof Error && error.name === 'AbortError' ? 'stopped' : 'failed';
-    item.completedAt = new Date().toISOString();
-    if (item.status === 'interrupted') { item.restartNotice = true; item.interruption = 'app-exit'; }
+    const item = finishWorker(running, outcome.result ? 'completed' : this.closing ? (treeReaped === true ? 'interrupted' : 'unknown')
+      : error instanceof WorkerTimeoutError ? 'timeout' : error instanceof Error && error.name === 'AbortError' ? 'stopped' : 'failed');
     if (item.status === 'unknown') {
-      item.restartNotice = true;
+      markRestartNotice(item);
       markUnknown(item, 'wireWork.unknown.workerNotReaped', 'unchecked');
       const hold = this.writeHolds.get(id);
       if (hold) { const marked = { ...hold, unconfirmed: true as const }; this.writeHolds.set(id, marked); this.markStuckWaiters(marked); }
     } else this.releaseWrite(id);
     // Evaluate the last run. Reclassifying empty results as failures leaves delivery unchanged. Only interrupted and unknown outcomes skip delivery.
     const deliver = item.status !== 'interrupted' && item.status !== 'unknown';
-    settleRun(item, { reply: outcome.result?.reply, partialReply: worker?.partialReply, endedAt: item.completedAt, language: this.languages.textLanguageOf(session), worker });
+    settleRun(item, { reply: outcome.result?.reply, partialReply: worker?.partialReply, endedAt: item.completedAt!, language: this.languages.textLanguageOf(session), worker });
     if (!outcome.result && (item.status === 'failed' || item.status === 'timeout')) {
-      item.error = message(error).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '');
-      const i18n = wireOf(error);
-      if (i18n) item.errorI18n = i18n; else delete item.errorI18n;
+      recordFailure(item, message(error).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => wireOf(error));
     }
     keepWorkerOutput(item, worker, { completed: Boolean(outcome.result), error });
     // Retain engine-reported tool runs even without result text. Archive details outside the header like result text.
@@ -2969,7 +2968,7 @@ export class SessionService {
       if (plan.state !== 'conflict' && !(plan.state === 'partial' && write.outcome?.kind === 'applied')) return refuse(A.mergeInvalid);
       try {
         this.mutateWrite(sessionId, item.id, (_write, target) => {
-          target.mainApply = { attempt: number, at: new Date().toISOString(), state: 'done', detail: A.mergedDone };
+          recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'done', detail: A.mergedDone });
         });
       } catch (error) { return refuse(A.saveFailed(message(error))); }
       return { text: A.mergedDone };
@@ -3000,7 +2999,7 @@ export class SessionService {
     const attempt = write.attempts.find(candidate => candidate.index === number);
     if (!attempt) return refuse(A.attemptMissing(number, write.attempts.length));
     if (attempt.status !== 'completed') return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[attempt.status === 'preparing' ? 'running' : attempt.status]));
-    try { this.mutateWrite(sessionId, item.id, (_write, target) => { target.mainApply = { attempt: number, at: new Date().toISOString(), state: 'scheduled' }; }); }
+    try { this.mutateWrite(sessionId, item.id, (_write, target) => recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'scheduled' })); }
     catch (error) { return refuse(A.saveFailed(message(error))); }
     // Run immediately even mid-request.
     this.mainApplies.settle(session);
@@ -3073,7 +3072,7 @@ export class SessionService {
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status !== 'unknown' || item.mode === 'write' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationConfirmUnknownOnly'), '결과 불명인 위임만 끝난 것을 확인할 수 있어.');
     if (!item.unknownReleasedAt) {
-      item.unknownReleasedAt = new Date().toISOString();
+      releaseUnknown(item, new Date().toISOString());
       this.releaseUnknownHold(item.id);
       this.saveSessionQuietly(session);
       this.changed();
@@ -4844,7 +4843,7 @@ export class SessionService {
       const changed = await reconcileInterrupted({ vault: this.checkpoints, root: write.root, baseId: write.baseCheckpoint ?? '',
         afterOf: attemptId => write.attempts.find(candidate => candidate.id === attemptId)?.afterCheckpoint }, copy, entry.wasWriting, sources);
       if (!changed) continue;
-      try { this.mutateWrite(sessionId, delegationId, target => { const slot = target.ops?.findIndex(candidate => candidate.id === entry.id) ?? -1; if (slot >= 0) target.ops![slot] = copy; }); }
+      try { this.mutateWrite(sessionId, delegationId, target => replaceRecoveredOperation(target, entry.id, copy)); }
       catch (error) { this.reportError(`중단된 적용 작업의 파일 확인을 저장하지 못했습니다. ${message(error)}`); }
     }
   }
@@ -4929,7 +4928,7 @@ export class SessionService {
   private clearUserSchedule(sessionId: string, delegationId: string): void {
     const plan = this.writeItem(sessionId, delegationId)?.item.mainApply;
     if (plan?.state !== 'scheduled' && !plan?.conflicts) return;
-    try { this.mutateWrite(sessionId, delegationId, (_write, target) => { delete target.mainApply; }); } catch { /* Persist on next save. */ }
+    try { this.mutateWrite(sessionId, delegationId, (_write, target) => clearMainApply(target)); } catch { /* Persist on next save. */ }
   }
 
   private async delegationChangeLocked(request: Extract<AppRequest, { kind: 'delegation-change' }>, by?: 'main', options?: { merge?: boolean; verifyOnly?: boolean }): Promise<DelegationChangeResult> {
@@ -4939,7 +4938,7 @@ export class SessionService {
     const dropPlaces = async (reason: string, keepAttemptId?: string): Promise<void> => {
       const places = write.attempts.flatMap(candidate => candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed ? [candidate.place] : []);
       this.mutateWrite(session.id, item.id, target => {
-        for (const candidate of target.attempts) if (candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed) { candidate.placeRemoved = { at: at(), reason }; delete candidate.place; }
+        for (const candidate of target.attempts) if (candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed) releasePlace(candidate, at(), reason);
       });
       for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
     };
@@ -4954,21 +4953,14 @@ export class SessionService {
         // Preserve the apply outcome and remove only retained candidate copies.
         try {
           const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-          this.mutateWrite(session.id, item.id, (target, record) => {
-            if (record.mainApply) delete record.mainApply.conflicts;
-            for (const candidate of target.attempts) if (candidate.place) { candidate.placeRemoved = { at: at(), reason: 'discarded' }; delete candidate.place; }
-          });
+          this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, true));
           for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
         } catch (error) { return { outcome: 'failed', message: `사본을 지운 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.copyRemoveRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
         return { outcome: 'discarded', message: '남은 후보 사본을 지웠습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.keptCopiesRemoved') };
       }
       try {
         const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-        this.mutateWrite(session.id, item.id, (target, record) => {
-          if (record.mainApply) delete record.mainApply.conflicts;
-          target.outcome = { kind: 'discarded', at: at() };
-          for (const candidate of target.attempts) if (candidate.place) { candidate.placeRemoved = { at: at(), reason: 'discarded' }; delete candidate.place; }
-        });
+        this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, false));
         for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
       } catch (error) { return { outcome: 'failed', message: `버린 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.discardRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
       this.clearUserSchedule(session.id, item.id);
@@ -4982,10 +4974,7 @@ export class SessionService {
       if (fixed) return { outcome: 'blocked', ...fixed };
       if (attempt!.status !== 'completed') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
       try {
-        this.mutateWrite(session.id, item.id, (_write, target) => {
-          target.applyReview = 'main';
-          target.mainApply = { attempt: attempt!.index, at: at(), state: 'scheduled', by: 'auto' };
-        });
+        this.mutateWrite(session.id, item.id, (_write, target) => scheduleAutoApply(target, attempt!.index, at));
       }
       catch (error) { return { outcome: 'failed', message: `적용 예약을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.scheduleSaveFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
       return { outcome: 'scheduled', message: `후보 ${attempt!.index} 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.`, messageI18n: wire('wireWork.change.scheduled', { index: attempt!.index }) };
@@ -4995,10 +4984,7 @@ export class SessionService {
       if (plan?.state !== 'scheduled' || !aiCallScope.active()) return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
       if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
       try {
-        this.mutateWrite(session.id, item.id, (_write, target) => {
-          delete target.mainApply;
-          target.applyReview = 'canceled';
-        });
+        this.mutateWrite(session.id, item.id, (_write, target) => cancelReview(target));
       } catch (error) { return { outcome: 'failed', message: `예약 취소를 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.cancelSaveFailed', { detail: message(error) }) }; }
       return { outcome: 'nothing', message: '적용 예약을 취소했습니다.', messageI18n: wire('wireWork.change.scheduleCancelled') };
     }
@@ -5021,13 +5007,7 @@ export class SessionService {
       const mid = midTurnId();
       const deps = (turnId: string) => ({
         vault: this.checkpoints, root: write.root,
-        persist: (op: DelegationApplyOp) => this.mutateWrite(session.id, item.id, target => {
-          const ops = [...(target.ops ?? [])];
-          const index = ops.findIndex(entry => entry.id === op.id);
-          const copy = structuredClone(op);
-          if (index >= 0) ops[index] = copy; else ops.push(copy);
-          target.ops = ops;
-        }),
+        persist: (op: DelegationApplyOp) => this.mutateWrite(session.id, item.id, target => publishOperation(target, op)),
         // Mark pre-apply state external and post-apply state as an app operation (op) so versions attribute the change to this app, matching file-restore.ts.
         // Attribute mid-request main pre-apply snapshots to the request so rewind includes earlier request edits.
         snapshot: (phase: 'before' | 'after', opId: string) => {
@@ -5051,11 +5031,7 @@ export class SessionService {
           const doneAt = at();
           const op: DelegationApplyOp = { id: randomUUID(), kind: 'apply', attemptId: attempt!.id, ...(by ? { by } : {}), ...(skip ? { skipConflicts: true } : {}), stage: 'done', files, startedAt: doneAt, completedAt: doneAt };
           try {
-            this.mutateWrite(session.id, item.id, (target, delegation) => {
-              target.ops = [...(target.ops ?? []), structuredClone(op)];
-              target.outcome = { kind: 'applied', attemptId: attempt!.id, opId: op.id, at: doneAt, ...(by ? { by } : {}) };
-              if (mainDetail !== undefined) delegation.mainApply = { attempt: attempt!.index, at: doneAt, state: 'done', detail: mainDetail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(delegation.mainApply?.by ? { by: delegation.mainApply.by } : {}) };
-            });
+            this.mutateWrite(session.id, item.id, (target, delegation) => recordNoWriteApply(target, delegation, op, attempt!, doneAt, by, mainDetail));
           } catch (error) { return { outcome: 'failed', message: `결과 기록을 저장하지 못했습니다. 파일은 쓰지 않았습니다. ${message(error)}` }; }
           try { await dropPlaces('applied'); } catch { /* Record finalized. Clean leftover copies at next startup. */ }
           if (!by) this.clearUserSchedule(session.id, item.id);
@@ -5099,7 +5075,7 @@ export class SessionService {
             message: `${ran.op.error ?? '일부만 적용했습니다.'} ${summary} 사본은 그대로 두었습니다.`.trim(),
             messageI18n: ran.op.error ? wire('wireWork.change.applyStoppedDetail', { detail: ran.op.error, ...{ detailEn: wireLocal(ran.op.errorI18n, ran.op.error, 'en') }, ...counts }) : wire('wireWork.change.applyStopped', counts) };
         }
-        try { this.mutateWrite(session.id, item.id, target => { target.outcome = { kind: 'applied', attemptId: attempt!.id, opId: op.id, at: at(), ...(by ? { by } : {}) }; }); }
+        try { this.mutateWrite(session.id, item.id, target => markApplied(target, attempt!.id, op.id, at(), by)); }
         catch (error) { return { outcome: 'failed', op: ran.op, message: `파일은 적용했지만 결과 기록을 저장하지 못했습니다. ${summary} 사본은 그대로 두었습니다. ${message(error)}`,
           messageI18n: wire('wireWork.change.appliedRecordFailed', { written, deleted, skipped, detail: message(error) }) }; }
         // If main or automatic application skipped conflicts, retain the applied candidate's copy and delete the others.

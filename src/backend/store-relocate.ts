@@ -1,3 +1,4 @@
+import { mapDelegationPath } from './delegation-state';
 import type { Project, Session, SessionFolder, WorktreeRecord } from '../shared/contracts';
 import type { PathMap } from './project-relocate/map';
 import { replaceQueue, withAttachments } from './queue-state';
@@ -61,8 +62,8 @@ export function mapTurnPaths(turn: object, map: PathMap): boolean {
 export function mapDelegationPaths(item: object, map: PathMap): boolean {
   const write = (item as Json).write;
   if (!object(write)) return false;
-  let changed = mapText(write, 'root', map);
-  if (Array.isArray(write.attempts)) for (const attempt of write.attempts) if (object(attempt) && object(attempt.place) && mapText(attempt.place, 'dir', map)) changed = true;
+  let changed = mapDelegationPath(write, 'root', map);
+  if (Array.isArray(write.attempts)) for (const attempt of write.attempts) if (object(attempt) && object(attempt.place) && mapDelegationPath(attempt.place, 'dir', map)) changed = true;
   return changed;
 }
 

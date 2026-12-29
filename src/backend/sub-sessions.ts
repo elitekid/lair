@@ -1,5 +1,6 @@
 // Record and report subsession results, track their origins and recover them at startup.
 // Receive only the required functions through deps without the service object.
+import { publishDelegationClone } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { originPath } from './worktree-origin';
@@ -106,7 +107,7 @@ function headCopy(session: Session): Session {
 /** Replace results and queue with new arrays. Separately clone only delegations whose timestamps queueDelivery writes directly. */
 function deliveryCopy(session: Session): Session {
   const next = copySession(session);
-  if (session.delegations?.length) next.delegations = structuredClone(session.delegations);
+  if (session.delegations?.length) publishDelegationClone(next, session);
   return next;
 }
 
