@@ -16,11 +16,17 @@ export interface RegistryResult {
   dest: string;
 }
 
+declare const pushState: unique symbol;
+export type PushState = { readonly [pushState]: true };
+
 export interface RemoteNative {
   registryLoad(folder: string, nowMs: number, until: string): Promise<RegistryResult>;
   registryWrite(folder: string, body: string, makeFolder: boolean): Promise<RegistryResult>;
   registryReplace(folder: string, stamp: string, at: string): Promise<RegistryResult>;
   registryFinish(folder: string): Promise<RegistryResult>;
+  readonly PushState: Function;
+  pushNew(dataDir: string, textsJson: string): PushState;
+  pushStep(state: PushState, inputJson: string): string;
   /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
   parseAuthorizedKeyLines(text: string): number[];
   /** One [start, end) UTF-16 range per removed line, including its separator. */
@@ -34,4 +40,5 @@ export interface RemoteNative {
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
+  'PushState', 'pushNew', 'pushStep',
 ];

@@ -129,7 +129,11 @@ fn json_manifest(out: &std::path::Path, root: &std::path::Path, names: &[&str], 
     let mut dependencies = Vec::new();
     for name in names {
         // `select` is an engine import module that depends on the shared JSON package.
-        let lib = if *name == "select" { "pkgs/engineimport/lib" } else { "pkgs/json/lib" };
+        let lib = match *name {
+            "select" => "pkgs/engineimport/lib",
+            "digest" => "pkgs",
+            _ => "pkgs/json/lib",
+        };
         let source = root.join(lib).join(name);
         println!("cargo:rerun-if-changed={}", source.display());
         let target = out.join(lib).join(name);
@@ -173,9 +177,9 @@ fn engine_setup(
     let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
     let out = output.with_file_name("setup");
     std::fs::create_dir_all(&out).unwrap();
-    let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access"], "setup");
-    let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access;\n");
-    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv"] {
+    let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest"], "setup");
+    let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest;\n");
+    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
@@ -192,6 +196,7 @@ fn engine_setup(
         .arg("--manifest")
         .arg(manifest)
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
+        .args(["--napi-state", "PushState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
             "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
