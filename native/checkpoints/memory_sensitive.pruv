@@ -1,0 +1,70 @@
+// The JS regex driver consumes UTF-16. Patterns come from shared/common-memory; only the flags are chosen here.
+fn cm_test(units: [u16], pattern: str) -> i64 ! alloc {
+  let pat: [u16] = wb_units(pattern);
+  let flags: [u16] = alloc(0,0);
+  let rows: Vec<i64> = crate::regex::exec(pat,flags,units,0,TF_BUDGET);
+  return tf_at(rows,0);
+}
+
+fn cm_card(units: [u16]) -> bool {
+  let mut count_digits: i64 = 0;
+  let mut sum: i64 = 0;
+  for i in 0..len(units) invariant 0 <= count_digits && count_digits <= 19 && 0 <= sum && sum <= 9*count_digits {
+    let c: i64 = units[len(units)-1-i];
+    if c < 48 || c > 57 { continue; }
+    if count_digits == 19 { return false; }
+    let mut value: i64 = c-48;
+    if count_digits%2 == 1 {
+      value = value*2;
+      if value > 9 { value = value-9; }
+    }
+    sum = sum+value;
+    count_digits = count_digits+1;
+  }
+  return count_digits >= 13 && sum%10 == 0;
+}
+
+fn cm_sensitive(text: str, p: CmPatterns) -> str ! alloc {
+  let units: [u16] = wb_units(text);
+  let key_status: i64 = cm_test(units,p.keys);
+  if key_status == 0 { return "key"; }
+  if key_status != 1 { return "unchecked"; }
+  let secret: [u16] = wb_units(p.secret);
+  let flags: [u16] = wb_units("i");
+  let matches: Vec<i64> = crate::regex::exec(secret,flags,units,0,TF_BUDGET);
+  if tf_at(matches,0) == 0 {
+    let a: i64 = tf_at(matches,6);
+    let b: i64 = tf_at(matches,7);
+    if a >= 0 && a < b && b <= len(units) {
+      let raw: String = qk_text(subview(units,a,b),false);
+      let name: String = text_lower(raw);
+      if name == "token" || name == "토큰" { return "token"; }
+      if name == "secret" || wr_starts(name,"api") { return "key"; }
+    }
+    return "password";
+  }
+  let rrn_status: i64 = cm_test(units,p.rrn);
+  if rrn_status == 0 { return "rrn"; }
+  if rrn_status != 1 { return "unchecked"; }
+  if tf_at(matches,0) != 1 { return "unchecked"; }
+  let card: [u16] = wb_units(p.card);
+  let global: [u16] = wb_units("g");
+  let rows: Vec<i64> = crate::regex::match_all(card,global,units,0,TF_BUDGET);
+  if len(rows) < 2 || (tf_at(rows,0) != 0 && tf_at(rows,0) != 1) { return "unchecked"; }
+  if tf_at(rows,0) == 0 {
+    let mut r: i64 = 2;
+    while r < len(rows) invariant 2 <= r && r <= len(rows)+1 decreases len(rows)+1-r {
+      let a: i64 = tf_at(rows,r+1);
+      let b: i64 = tf_at(rows,r+2);
+      if a >= 0 && a < b && b <= len(units) && cm_card(subview(units,a,b)) { return "card"; }
+      r = tf_next(rows,r);
+    }
+  }
+  let email_status: i64 = cm_test(units,p.email);
+  if email_status == 0 { return "email"; }
+  if email_status != 1 { return "unchecked"; }
+  let phone_status: i64 = cm_test(units,p.phones);
+  if phone_status == 0 { return "phone"; }
+  if phone_status != 1 { return "unchecked"; }
+  return "";
+}

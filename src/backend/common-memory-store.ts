@@ -1,6 +1,6 @@
 import { pendingSaveRows } from './store-native-save';
 import { randomUUID } from 'node:crypto';
-import type { SessionDb } from './store-native';
+import { storeNative, type MemoryFacts, type MemoryNative, type RuleViewAccounts, type RuleViewConfig, type SessionDb } from './store-native';
 import { autoCall, findSame } from './store-native-auto';
 import type { CommonMemory, CommonMemoryHow, CommonMemoryLogEntry, CommonMemoryScope, CommonMemorySource, EngineId, MemoryCandidate, TurnMemoryDelivery } from '../shared/contracts';
 import { COMMON_MEMORY_LIMITS, SHORT_MEMORY_LIMIT, memoryChars } from '../shared/common-memory';
@@ -36,6 +36,11 @@ type MemoryRevisionRow = { id: string; rev: number; scope?: CommonMemoryScope; s
 export class CommonMemoryTables {
   // Read the default clock from SQLite after acquiring the write lock.
   constructor(private readonly db: SessionDb, private readonly now?: () => string) {}
+
+  /** One shared memory request, validated and stored natively on this connection and clock. */
+  request(config: RuleViewConfig, active: RuleViewAccounts, facts: Omit<MemoryFacts, 'at'>, action: string) {
+    return storeNative<MemoryNative>().cmRequest(this.db, config, active, { ...facts, at: this.now?.() ?? '' }, action);
+  }
 
   list(liveAt?: number): CommonMemory[] {
     return autoCall(this.db, 'saList', { live: live(liveAt) });

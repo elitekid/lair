@@ -23,8 +23,8 @@ import { answerLanguageLine, resolveAnswerLanguage } from '../../shared/engine-t
 import { appInstructionsInfo, appRulesPending, codexRulesBody, appRulesText } from '../app-rules-delivery';
 import { canReadMoreOn } from '../delivery-queue';
 import { saveRuleRows, settingsWithRules, type RuleBlock } from '../rule-rows';
-import type { CommonMemoryTables, MemoryEdit } from '../common-memory-store';
-import type { CommonMemory } from '../../shared/common-memory-types';
+import type { CommonMemoryTables } from '../common-memory-store';
+import { storeNative, type MemoryNative, type RuleViewConfig, type RuleViewState } from '../store-native';
 import { RULES_END, findBlock, removeBlock, rulesOverLimit } from '../common-rules';
 import { SHORT_MEMORY_LIMIT, memoryChars, sensitiveReason } from '../../shared/common-memory';
 import { memoryWriteStop } from '../memory-consent';
@@ -232,12 +232,7 @@ export interface RuleRequestDeps {
 type Accounts = ReadonlyMap<EngineId, string[]>;
 
 // Reuse the import table for tool rule locations. AGENTS.md is shared across tools.
-const pathKey = (path: string) => '/' + path.replace(/\\/g, '/').toLowerCase().replace(/^\/+/, '');
 const toolRoots = { home: homedir(), env: process.env, platform: process.platform };
-const toolPaths = RULE_PLACES.map(({ base, path, shape, tool, suffix }) => {
-  const root = userBase(base, toolRoots);
-  return { path: pathKey(root ? join(root, path) : path), anchored: Boolean(root), shape, tool, suffix };
-});
 function homeFor(engine: EngineId): string | undefined {
   const home = homedir();
   const env = process.env;
@@ -251,72 +246,35 @@ function homeFor(engine: EngineId): string | undefined {
   return homes[engine];
 }
 
-const homePaths = (['codex', 'claude', 'opencode', 'kiro', 'qwen'] as const).map(id => ({
-  id, root: pathKey(homeFor(id)!).replace(/\/+$/, ''),
-}));
+const config: RuleViewConfig = {
+  home: toolRoots.home, win: toolRoots.platform === 'win32',
+  homes: (['codex', 'claude', 'opencode', 'kiro', 'qwen'] as const).map(id => ({ id, root: homeFor(id)! })),
+  places: RULE_PLACES.map(({ base, path, shape, tool, suffix }) => ({ path, root: userBase(base, toolRoots) ?? '', shape, tool, suffix: suffix ?? [] })),
+};
+const accountsOf = (active?: Accounts) => Array.from(active ?? [], ([id, accounts]) => ({ id, accounts }));
+const native = () => storeNative<MemoryNative>();
+let state: RuleViewState | undefined;
+const view = () => state ??= native().rvOpen(config);
+const allowedPath = (path: string, active: Accounts) => native().rvAllowed(view(), accountsOf(active), path);
+const allowedPaths = (paths: string[], active: Accounts) => native().rvPaths(view(), accountsOf(active), paths);
+const instructionFileText = (text: string, active: Accounts) => native().rvText(view(), accountsOf(active), text);
 
-function allowedPath(path: string, active: Accounts) {
-  if (!active.size) return false;
-  const key = pathKey(path.startsWith('~/') ? join(toolRoots.home, path.slice(2)) : path);
-  const account = /\/engine-homes\/([^/]+)\/([^/]+)(?:\/|$)/.exec(key);
-  if (account && !active.get(account[1] as EngineId)?.includes(account[2])) return false;
-  for (const { id, root } of homePaths) {
-    if ((key === root || key.startsWith(root + '/')) && !active.get(id)?.includes('default')) return false;
-  }
-  if (key.endsWith('/agent.md')) return active.has('grok');
-  if (key.endsWith('/agents.override.md') || key.endsWith('/.codex/agents.md')) return active.has('codex');
-  if (/\/claude(?:\.local)?\.md$/.test(key) || key.endsWith('/.claude/agents.md') || key.includes('/.claude/rules/')) return active.has('claude');
-  if (key.includes('/.agents/rules/') || key.endsWith('/.agents/agents.md')) return active.has('agy');
-  if (key.includes('/.kiro/steering/') || key.endsWith('/.kiro/agents.md')) return active.has('kiro');
-  if (/\/qwen(?:\.local)?\.md$/.test(key) || key.endsWith('/.qwen/agents.md') || key.includes('/.qwen/rules/')) return active.has('qwen');
-  if (key.endsWith('/.config/opencode/agents.md')) return active.has('opencode');
-  for (const item of toolPaths) {
-    if (item.anchored && !key.startsWith(item.path)) continue;
-    const file = item.anchored ? key === item.path : key.endsWith(item.path);
-    const tree = item.shape === 'tree' || item.shape === 'file-or-tree';
-    const suffix = !item.suffix || item.suffix.some(ext => key.endsWith(ext));
-    if (item.shape === 'mode-file' || item.shape === 'mode-tree') {
-      const at = key.lastIndexOf(item.path);
-      if (at < 0 || !suffix) continue;
-      const rest = key.slice(at + item.path.length);
-      if (!rest || rest.startsWith('/') || rest.includes('/') !== (item.shape === 'mode-tree')) continue;
-    } else if (!file && !(tree && suffix && key.includes(item.path + '/'))) continue;
-    return active.has(item.tool as EngineId);
-  }
-  return true;
+function projectBlocks(blocks: CommonRuleBlock[], active?: Accounts, revision = 0, expected: number | null = null, split = -1, legacy = false, targets: EngineId[] = [], paths: string[] = []) {
+  return native().rvScope(view(), accountsOf(active), !!active, revision,
+    blocks.map(({ text, engines, projectId, title, enabled }) => ({ text, engines, meta: JSON.stringify([projectId, title, enabled]) })),
+    targets, paths, split, legacy, expected ?? -1);
 }
 
-async function ruleSpots(paths: string[]): Promise<RuleSpot[]> {
-  const spots = await agentTools().ruleSpots(paths);
-  // Node spells a target whose name is not text with replacement characters. The path rules must see where it points.
-  await Promise.all(spots.map(async (spot, index) => { if (spot.foreign) spot.real = await realpath(paths[index]).catch(() => ''); }));
-  return spots;
-}
-
-// Imported fragments appended to a file end just before the next source line. Open and edit the original text.
-function instructionPieces(text: string, active: Accounts, hidden: boolean) {
-  if (hidden && !text.includes('<!-- from ')) return [];
-  return text.split(/(?=^<!-- from [^\r\n]+ -->\r?$)/m).filter(piece => {
-    const source = /^<!-- from ([^\r\n]+) -->\r?$/m.exec(piece)?.[1];
-    const visible = !source || allowedPath(source, active);
-    return hidden ? !visible : visible;
-  });
-}
-
-function instructionFileText(text: string, active: Accounts) {
-  return text.includes('<!-- from ') ? instructionPieces(text, active, false).join('') : text;
-}
-
-function visibleBlock(block: CommonRuleBlock, active: Accounts) {
-  // Blocks without targets do not belong to hidden engines. Preserve them in saves and listings.
-  if (block.engines.length && !block.engines.some(id => active.has(id))) return false;
-  const source = /^<!-- from ([^\n]+) -->\r?\n/.exec(block.text)?.[1];
-  return !source || allowedPath(source, active);
-}
-
-// Visible block IDs depend on active engines and signed-in accounts. Include targets only in UI and AI optimistic locks, leaving stored revisions unchanged.
-function viewRevision(revision: number, active?: Accounts) {
-  return active ? createHash('sha256').update(JSON.stringify([revision, ...active])).digest().readUIntBE(0, 6) : revision;
+// Keep the sole filesystem implementation in agent-tools/rule-files.pruv. Resolve non-text targets with Node.
+async function ruleSpots(paths: string[], active: Accounts) {
+  const allowed = allowedPaths(paths, active);
+  const listed = paths.filter((_, i) => allowed[i]);
+  const spots = await agentTools().ruleSpots(listed);
+  await Promise.all(spots.map(async (spot, i) => { if (spot.foreign) spot.real = await realpath(listed[i]).catch(() => ''); }));
+  const real = allowedPaths(spots.map(spot => spot.real), active);
+  const result = new Map<string, RuleSpot & { blocked: boolean }>();
+  spots.forEach((spot, i) => result.set(listed[i], { ...spot, blocked: !!spot.real && !real[i] }));
+  return result;
 }
 
 function requireTarget(allowed: unknown): asserts allowed {
@@ -409,15 +367,21 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     catch (error) { throw new WireError(wire('wireWork.rules.projectFolder', { detail: wireReason(error).reason, ...{ detailEn: wireReason(error).reasonEn } }), `프로젝트 폴더를 확인할 수 없어. ${message(error)}`); }
     if (action.kind === 'list') {
       const files: Array<ProjectRuleItem & { version?: string }> = [];
-      for (const name of PROJECT_RULE_NAMES) {
+      const checked: { name: ProjectRuleName; engine: EngineId; path: string; read: Awaited<ReturnType<typeof deps.files.readRuleTarget>> }[] = [];
+      const permitted = allowedPaths(PROJECT_RULE_NAMES.map(name => join(folder, name)), active);
+      for (const [i, name] of PROJECT_RULE_NAMES.entries()) {
         const engine = [...active.keys()].find(id => {
           const spec = ENGINE_RULE_FILES[id];
           return spec.files.includes(name) || spec.fallback.includes(name);
         });
         const path = join(folder, name);
-        if (!engine || !allowedPath(path, active)) continue;
+        if (!engine || !permitted[i]) continue;
         const read = await deps.files.readRuleTarget(path);
-        if (!allowedPath(read.realPath, active)) continue;
+        checked.push({ name, engine, path, read });
+      }
+      const resolved = allowedPaths(checked.map(({ read }) => read.realPath), active);
+      for (const [i, { name, engine, path, read }] of checked.entries()) {
+        if (!resolved[i]) continue;
         if (!read.exists && !CREATABLE_RULES.has(name)) continue;
         const linked = read.exists && !samePath(read.realPath, path);
         // Include the same revisions in AI listings as in individual reads.
@@ -525,13 +489,17 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     for (const scope of RULE_SCOPES) {
       const setting = settings?.[scope];
       if (memoryOff || !setting || (scope === 'workspace' && (!folder || !root || !(within(root, folder) || within(root, origin))))) continue;
-      setting.blocks.filter(block => visibleBlock(block, active)).forEach((block, index) => {
+      const { rows } = projectBlocks(setting.blocks, active);
+      let index = -1;
+      setting.blocks.forEach((block, i) => {
+        if (!rows[i].visible) return;
+        index++;
         if (block.projectId) {
           const project = deps.project(block.projectId);
           if (!project || !folder || !(within(project.path, folder) || within(project.path, origin))) return;
         }
         if (!block.enabled || !block.engines.includes(engine)) return;
-        const text = instructionFileText(block.text, active);
+        const text = rows[i].text;
         if (text.trim()) parts.push({ scope, index, text });
       });
     }
@@ -545,13 +513,14 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const sources: InstructionPreview['sources'] = [];
     let remaining = ENGINE_RULE_FILES[engine].combinedLimit;
     // Resolve every listed file in one call. Imports found while reading are looked up one at a time.
-    const listed = [...targets[0], ...targets[1] ?? []].map(target => target.path).concat(link ? [link] : []).filter(path => allowedPath(path, active));
-    const spots = new Map<string, RuleSpot>((await ruleSpots(listed)).map((spot, index) => [listed[index], spot]));
+    const listed = [...targets[0], ...targets[1] ?? []].map(target => target.path).concat(link ? [link] : []);
+    const spots = await ruleSpots(listed, active);
+    const known = new Set(listed);
     async function include(path: string, scope: RuleScope, linked = false) {
-      if (!allowedPath(path, active)) return;
-      const spot = spots.get(path) ?? (await ruleSpots([path]))[0];
+      const spot = (known.has(path) ? spots : await ruleSpots([path], active)).get(path);
+      if (!spot) return;
       const real = spot.real;
-      if (real && !allowedPath(real, active)) {
+      if (spot.blocked) {
         if (preview && linked) delete preview.link;
         return;
       }
@@ -642,7 +611,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const links = deps.rulesSettings().commonRules?.user?.links;
     if (links) {
       const ids = [...active.keys()];
-      const allowed = await Promise.all(ids.map(id => linkAvailable(links[id], active)));
+      const allowed = await linksAvailable(ids.map(id => links[id]), active);
       preview.linkEngines = ids.filter((_, index) => allowed[index]);
       if (!preview.linkEngines.includes(engine)) delete preview.link;
     }
@@ -698,9 +667,9 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     if (read.problemI18n) throw new WireError(read.problemI18n);
     if (projectTarget && root && !within(root, read.realPath)) throw new WireError(wire('wireWork.rules.lockOutsideProject'));
     const { scope } = action;
-    const { blocks, revision } = commonScopeSetting(scope, active);
+    const { setting: { blocks, revision }, changed } = commonScopeSetting(scope, active, expectedRevision);
     const conflict = () => new WireError(wire('wireWork.rules.conflict', { scope, revision }), undefined, 'rules-conflict');
-    if (revision !== expectedRevision || read.realPath !== (file.realPath ?? (version === null ? path : undefined)) || (read.exists ? read.version : null) !== version) throw conflict();
+    if (changed || read.realPath !== (file.realPath ?? (version === null ? path : undefined)) || (read.exists ? read.version : null) !== version) throw conflict();
     if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'));
     if (ruleWrites.has(read.realPath)) throw new WireError(wire('wireWork.rules.savingRule'));
     if (keep) {
@@ -744,18 +713,18 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     return reals.some(other => samePath(other, real));
   }
 
-  async function linkAvailable(path: string | undefined, active: Accounts) {
-    if (!path) return true;
-    if (!allowedPath(path, active)) return false;
-    const resolved = await realpath(path).catch(() => undefined);
-    return !resolved || allowedPath(resolved, active);
+  async function linksAvailable(paths: (string | undefined)[], active: Accounts) {
+    const allowed = allowedPaths(paths.map(path => path ?? ''), active);
+    const resolved = await Promise.all(paths.map((path, i) => path && allowed[i] ? realpath(path).catch(() => '') : ''));
+    const real = allowedPaths(resolved, active);
+    return paths.map((path, i) => !path || allowed[i] && (!resolved[i] || real[i]));
   }
 
   async function checkLink(link: NonNullable<RuleSave['link']>) {
     const active = activeAccounts();
     const saved = deps.rulesSettings().commonRules?.user?.links;
     const paths = [link.path, ...link.engines.map(engine => saved?.[engine])];
-    requireTarget((await Promise.all(paths.map(path => linkAvailable(path, active)))).every(Boolean));
+    requireTarget((await linksAvailable(paths, active)).every(Boolean));
   }
 
   function commonRules(value: unknown, memory?: RulePreview): Promise<CommonRulesView> {
@@ -769,7 +738,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       if (action.kind === 'save') saveRules(action, touch, active);
       const scopes = {} as CommonRulesView['scopes'];
       if (action.kind === 'read' && action.engine && memory && active) {
-        for (const scope of RULE_SCOPES) scopes[scope] = { ...commonScopeSetting(scope, active), targets: [] };
+        for (const scope of RULE_SCOPES) scopes[scope] = { ...commonScopeSetting(scope, active).setting, targets: [] };
         return { scopes, preview: await instructions(action.engine, action.sessionId, memory, action.newChat, active) };
       }
       for (const scope of RULE_SCOPES) {
@@ -779,7 +748,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
           const home = scope === 'user' && account !== 'default' && memory ? memory.accountHome(account) : undefined;
           return commonRuleTargets(scope, accounts, id, undefined, home, false);
         }))).flat();
-        scopes[scope] = { ...commonScopeSetting(scope, active), targets };
+        scopes[scope] = { ...commonScopeSetting(scope, active).setting, targets };
       }
       return { scopes };
     });
@@ -792,70 +761,36 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const { scope, expectedRevision } = action;
     const current = rulesNow()?.[scope];
     const saved = current?.revision ?? 0;
-    const revision = viewRevision(saved, active);
-    if (expectedRevision !== null && expectedRevision !== revision) {
+    const originals: RuleBlock[] = current?.blocks ?? [];
+    const links = { ...current?.links };
+    const legacy = !('blocks' in action);
+    const input: RuleBlock[] = legacy ? [{ text: action.text, engines: action.engines, enabled: true }] : action.blocks;
+    const all = [...originals, ...input];
+    const link = action.link;
+    const { rows, picks, first, revision, allowed, changed } = projectBlocks(all, active, saved, expectedRevision, link ? -1 : originals.length, legacy, link?.engines,
+      link ? [link.path, ...link.engines.map(id => links[id] ?? '')] : []);
+    if (changed) {
       throw new WireError(wire('wireWork.rules.conflict', { scope, revision }), undefined, 'rules-conflict');
     }
-    const links = { ...current?.links };
-    if (active) requireTarget(active.size);
-    if (action.link) {
-      for (const engine of action.link.engines) {
-        if (active) requireTarget(active.has(engine) && (!links[engine] || allowedPath(links[engine]!, active)) && (!action.link.path || allowedPath(action.link.path, active)));
-        if (action.link.path) links[engine] = action.link.path;
+    requireTarget(allowed);
+    if (link) {
+      for (const engine of link.engines) {
+        if (link.path) links[engine] = link.path;
         else delete links[engine];
       }
     }
-    const originals: RuleBlock[] = current?.blocks ?? [];
-    let blocks = originals;
-    if (!action.link) {
-      const visible = active ? originals.filter(block => visibleBlock(block, active)) : originals;
-      const input = 'blocks' in action ? action.blocks : [
-        { ...visible[0], text: action.text, engines: action.engines, enabled: visible[0]?.enabled ?? true },
-        ...visible.slice(1),
-      ];
-      if (!active) blocks = input;
-      else {
-        // Match unchanged rows first so deletion or reordering cannot move hidden engines between rows.
-        const previous = new Set(visible);
-        const key = (block: CommonRuleBlock) => JSON.stringify([instructionFileText(block.text, active), block.projectId, block.title, block.enabled, block.engines.filter(id => active.has(id))]);
-        const matched = new Map<string, CommonRuleBlock[]>();
-        for (const item of [...visible].reverse()) {
-          const id = key(item);
-          const group = matched.get(id) ?? [];
-          group.push(item);
-          matched.set(id, group);
-        }
-        const rows = input.map(block => {
-          const engines = block.engines.filter(id => active.has(id));
-          requireTarget(visibleBlock(block, active));
-          const prior = matched.get(key(block))?.pop();
-          if (prior) previous.delete(prior);
-          return { block, engines, prior };
-        });
-        // With the same number of rows, an edited row keeps the identity, and so the end time, of the row it replaced.
-        const replaced = (index: number): Pick<RuleBlock, 'id'> => rows.length === visible.length && previous.has(visible[index]) ? { id: visible[index].id } : {};
-        const next = rows.map(({ block, engines, prior }, index) => prior ?? {
-          ...block, ...replaced(index), engines, ...(source ? { sourceSessionId: source, imported: undefined } : {}),
-        });
-        const onlyRemoved = rows.length < visible.length && rows.every(row => row.prior);
-        let index = 0;
-        blocks = [];
-        for (const block of originals) {
-          if (!visibleBlock(block, active)) { blocks.push(block); continue; }
-          // Apply edits, deletions and deduplication only to visible targets. Preserve hidden text and sources.
-          if (previous.has(block)) {
-            const hidden = block.engines.filter(id => !active.has(id));
-            if (hidden.length) blocks.push({ ...block, engines: hidden });
-            for (const text of instructionPieces(block.text, active, true)) {
-              blocks.push({ ...block, text, engines: block.engines.filter(id => active.has(id)) });
-            }
-            if (onlyRemoved) continue;
-          }
-          if (index < next.length) blocks.push(next[index++]);
-        }
-        for (; index < next.length; index++) blocks.push(next[index]);
-      }
-    }
+    // Native picks reference the original or proposed block, preserving its other metadata.
+    const blocks: RuleBlock[] = picks.map(({ index, part, keep }) => {
+      const block = all[index];
+      const row = rows[index];
+      if (part === -3) return block;
+      if (part === -1) return { ...block, engines: row.hidden };
+      if (part >= 0) return { ...block, text: row.pieces[part], engines: row.engines };
+      const next = legacy && index === originals.length
+        ? { ...originals[first], text: block.text, engines: block.engines, enabled: originals[first]?.enabled ?? true } : block;
+      return { ...next, ...(keep >= 0 ? { id: originals[keep].id } : {}), engines: row.engines,
+        ...(active && source ? { sourceSessionId: source, imported: undefined } : {}) };
+    });
     if (!action.link && rulesOverLimit(blocks)) throw new WireError(wire('wireWork.rules.reqCommonSize'));
     bumpRules(scope, 1, links);
     if (!action.link) saveRuleRows(deps.memories, scope, blocks);
@@ -868,44 +803,21 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     deps.commitSettings(draft => { draft.commonRules = { ...draft.commonRules, [scope]: setting }; });
   }
 
-  /** How the memory list treats entries limited to some engines. Engines the user is not signed in to stay hidden, as in the rule list. */
   function memoryView() {
-    const active = activeAccounts();
-    const hiddenOf = (row: { engines?: EngineId[] }) => (row.engines ?? []).filter(id => !active.has(id));
-    return {
-      /** The entry without hidden engines and text, or undefined when all of it is hidden. */
-      show<T extends { text?: string; engines?: EngineId[] }>(row: T): T | undefined {
-        if (!row.engines) return row;
-        const text = row.text ?? '';
-        if (!visibleBlock({ text, engines: row.engines, enabled: true }, active)) return undefined;
-        return { ...row, ...(row.text === undefined ? {} : { text: instructionFileText(text, active) }), engines: row.engines.filter(id => active.has(id)) };
-      },
-      /** Only engines the user can see may be chosen. */
-      allowed: (engines: readonly EngineId[]) => engines.every(id => active.has(id)),
-      /** Put the hidden engines and text of the stored entry back into an edit. */
-      merge(row: CommonMemory, change: MemoryEdit): MemoryEdit {
-        if (!row.engines) return change;
-        const pieces = instructionPieces(row.text, active, true);
-        return { ...change, text: change.text === instructionFileText(row.text, active) ? row.text : pieces.length ? [change.text, ...pieces].join('\n') : change.text,
-          ...(change.engines ? { engines: [...change.engines, ...hiddenOf(row)] } : {}) };
-      },
-      /** What must stay after the visible part is deleted. */
-      rest(row: CommonMemory): Pick<MemoryEdit, 'text' | 'engines'> | undefined {
-        const hidden = hiddenOf(row);
-        if (hidden.length) return { text: row.text, engines: hidden };
-        const pieces = row.engines ? instructionPieces(row.text, active, true) : [];
-        return pieces.length ? { text: pieces.join('') } : undefined;
-      },
-    };
+    return { config, active: accountsOf(activeAccounts()) };
   }
 
-  function commonScopeSetting(scope: RuleScope, active?: Accounts): Omit<CommonRulesView['scopes'][RuleScope], 'targets'> {
+  function commonScopeSetting(scope: RuleScope, active?: Accounts, expected?: number) {
     const setting = rulesNow()?.[scope];
-    const stored = (setting?.blocks ?? []).map(({ id: _id, ...block }: RuleBlock): CommonRuleBlock => block);
-    const blocks = !active ? stored : stored.filter(block => visibleBlock(block, active))
-      .map(block => ({ ...block, text: instructionFileText(block.text, active), engines: block.engines.filter(id => active.has(id)) }));
-    return { blocks: blocks.map(block => !block.imported && /^<!-- from [^\n]+ -->\r?\n/.test(block.text) ? { ...block, imported: true } : block), text: blocks[0]?.text ?? '', engines: blocks[0]?.engines ?? (active ? [...active.keys()] : [...ENGINE_IDS]),
-      ...(setting ? { updatedAt: setting.updatedAt } : {}), revision: viewRevision(setting?.revision ?? 0, active) };
+    const stored: RuleBlock[] = setting?.blocks ?? [];
+    const { rows, revision, changed } = projectBlocks(stored, active, setting?.revision, expected);
+    const blocks: CommonRuleBlock[] = stored.flatMap(({ id: _id, ...block }, i) => {
+      const row = rows[i];
+      return row.visible ? [{ ...block, text: row.text, engines: row.engines, ...(row.imported ? { imported: true } : {}) }] : [];
+    });
+    const result: Omit<CommonRulesView['scopes'][RuleScope], 'targets'> = { blocks, text: blocks[0]?.text ?? '', engines: blocks[0]?.engines ?? (active ? [...active.keys()] : [...ENGINE_IDS]),
+      ...(setting ? { updatedAt: setting.updatedAt } : {}), revision };
+    return { setting: result, changed };
   }
 
   /** AI reads one block at a time. Avoid copying the full text into responses even after saving. */
@@ -914,7 +826,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     if (action.kind === 'save' && action.link) await checkLink(action.link);
     const active = activeAccounts();
     const summary = (scope: RuleScope) => {
-      const { revision, blocks, engines } = commonScopeSetting(scope, active);
+      const { revision, blocks, engines } = commonScopeSetting(scope, active).setting;
       return { revision, blockCount: blocks.length, size: blocks.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0), engines };
     };
     if (action.kind === 'file') {
@@ -927,7 +839,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         const session = id ? deps.session(id) : undefined;
         const stop = memoryWriteStop(session, session?.turns.find(turn => turn.id === turnId), other => deps.session(other));
         if (stop) throw new WireError(stop.errorI18n);
-        const current = commonScopeSetting(action.scope, active).blocks;
+        const current = commonScopeSetting(action.scope, active).setting.blocks;
         const kept = new Set(current.flatMap(block => [block.text, block.title]));
         const written = 'blocks' in action ? action.blocks.flatMap(block => [block.text, block.title]) : [action.text];
         if (written.some(text => text && !kept.has(text) && sensitiveReason(text))) throw new WireError(wire('wireWork.memory.sensitive'));
@@ -946,8 +858,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         versions: sources.filter(item => item.scope === 'user').map(({ path, realPath, version }) => ({ path, realPath, version })) }, text, action.offset);
     }
     if (!action.scope) return { scopes: Object.fromEntries(RULE_SCOPES.map(scope => [scope, summary(scope)])) };
-    const { revision, blocks } = commonScopeSetting(action.scope, active);
-    const changed = action.revision !== undefined && action.revision !== revision;
+    const { setting: { revision, blocks }, changed } = commonScopeSetting(action.scope, active, action.revision);
     const blockIndex = changed ? 0 : action.blockIndex ?? 0;
     const head = { revision, ...(changed ? { changed: true } : {}), scope: action.scope, blockCount: blocks.length, blockIndex };
     if (!blocks.length) return head;
@@ -978,17 +889,17 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         const listed = folders.map(dir => candidates.flatMap(name => {
           if (scope === 'workspace' && table.rootOnly?.includes(name) && dir !== folders[0]) return [];
           const path = join(dir, name);
-          if (!allowedPath(path, active)) return [];
           if (scope === 'workspace' && engine === 'claude' && samePath(path, join(homedir(), '.claude', 'CLAUDE.md'))) return [];
           return [path];
         }));
-        const spots = await ruleSpots(listed.flat());
-        let at = 0;
+        const spots = await ruleSpots(listed.flat(), active);
         for (const paths of listed) {
           let taken = false;
           for (const path of paths) {
-            const { real, file, size } = spots[at++];
-            if (taken || !real || !allowedPath(real, active) || names.pick === 'first' && !(file && size > 0)) continue;
+            const spot = spots.get(path);
+            if (!spot || spot.blocked) continue;
+            const { real, file, size } = spot;
+            if (taken || !real || names.pick === 'first' && !(file && size > 0)) continue;
             targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
             taken = names.pick === 'first';
           }
@@ -998,8 +909,8 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       if (!targets.length && scope === 'workspace') await collect(table.fallback);
       if (!targets.length && engine === 'opencode' && scope === 'user' && active.get('claude')?.includes('default')) {
         const path = join(homedir(), '.claude', 'CLAUDE.md');
-        const [{ real }] = await ruleSpots([path]);
-        if (real && allowedPath(real, active)) targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
+        const spot = (await ruleSpots([path], active)).get(path);
+        if (spot?.real && !spot.blocked) targets.push({ engine, path, realPath: spot.real, exists: true, state: 'plain', consented: false });
       }
       if (detailed) {
         const near = new Set([folder]);
@@ -1011,8 +922,10 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         for (const dir of near) {
           for (const sub of scope === 'user' ? table.home?.folders ?? [] : table.ruleFolders) {
             if (table.rootOnly?.includes(sub) && dir !== folders[0]) continue;
-            for (const { path } of await ruleFolderFiles(join(dir, sub))) {
-              if (!allowedPath(path, active)) continue;
+            const files = await ruleFolderFiles(join(dir, sub));
+            const allowed = allowedPaths(files.map(file => file.path), active);
+            for (const [i, { path }] of files.entries()) {
+              if (!allowed[i]) continue;
               targets.push({ engine, path, realPath: path, exists: true, state: 'plain', consented: false });
             }
           }

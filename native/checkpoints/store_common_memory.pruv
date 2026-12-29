@@ -1,0 +1,513 @@
+// Only cm_request crosses the Node boundary. The existing sa_* functions own transactions.
+pub struct CmProject { id: String, name: String }
+pub struct CmWords { text: String, via: String, scheduled: bool, ai: bool, message: bool, delivery: bool }
+pub struct CmTurn {
+  found: bool, temporary: bool, off: bool, continuation: bool, recovery: bool, automatic: bool,
+  prompt: CmWords, merged: Vec<CmWords>, steers: Vec<CmWords>, first: bool, branch: String
+}
+pub struct CmPatterns { keys: String, secret: String, rrn: String, card: String, email: String, phones: String }
+pub struct CmFacts {
+  now: i64, iso: String, at: String, uuid: String, session: String, temporary: bool, project: String,
+  registered: bool, projects: Vec<CmProject>, turns: Vec<CmTurn>, engines: Vec<String>,
+  item: i64, short: i64, scope: i64, title: i64, bytes: i64, patterns: CmPatterns
+}
+
+fn cm_result(take message: String) -> StoreResult ! alloc {
+  return StoreResult { code: 0, value: 0, message: move message, missing: false };
+}
+
+fn cm_error(code: str, key: str, reason: str) -> StoreResult ! alloc {
+  let mut body: String = sa_field(string_from("{\"ok\":false,\"code\":"),"",code);
+  wr_add(inout body,",\"error\":\"\",\"errorI18n\":{\"key\":\"wireWork.memory.");
+  wr_add(inout body,key);
+  wr_add(inout body,"\"}");
+  if len(reason) > 0 { body = sa_field(move body,",\"sensitive\":",reason); }
+  return cm_result(sn_add(move body,"}"));
+}
+
+fn cm_bad(key: str) -> StoreResult ! alloc { return cm_error("invalid",key,""); }
+
+fn cm_field(d: crate::json::JsonDocument, o: i64, key: str) -> i64 {
+  return sv_member(d.source,d.tape,o,key);
+}
+fn cm_str(d: crate::json::JsonDocument, o: i64, key: str) -> String ! alloc {
+  return gj_string(d,cm_field(d,o,key));
+}
+fn cm_true(d: crate::json::JsonDocument, o: i64, key: str) -> bool {
+  return sh_f(d.tape,cm_field(d,o,key),0) == 2;
+}
+fn cm_int(d: crate::json::JsonDocument, id: i64) -> i64 {
+  if sh_f(d.tape,id,0) != 3 { return -1; }
+  let n: ShInt = sh_integer(sh_raw(d.source,d.tape,id));
+  if !n.ok { return -1; }
+  return n.v;
+}
+fn cm_raw(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  return lossy(sh_raw(d.source,d.tape,id));
+}
+fn cm_ids(d: crate::json::JsonDocument, id: i64) -> [i64] ! alloc {
+  let mut ids: [i64] = alloc(0,0);
+  let end: i64 = gj_end(d,id);
+  let mut i: i64 = gj_first(d,id);
+  while i < end invariant 0 <= i && end <= len(d.tape)/6 decreases end-i {
+    arr_push(inout ids,i);
+    i = sh_next(d.tape,i);
+  }
+  return move ids;
+}
+fn cm_strings(d: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let ids: [i64] = cm_ids(d,id);
+  let mut items: Vec<String> = vec_new::<String>();
+  for i in 0..len(ids) { wr_push(inout items,gj_string(d,ids[i])); }
+  return move items;
+}
+fn cm_quote(s: str) -> String ! alloc { return sa_field(string_new(),"",s); }
+fn cm_json(items: Vec<String>, strings: bool) -> String ! alloc {
+  let mut out: String = string_from("[");
+  for i in 0..len(items) {
+    if i > 0 { wr_add(inout out,","); }
+    let item: ref str = vec_get::<String>(items,i);
+    if strings { out = sa_field(move out,"",item); }
+    else { wr_add(inout out,item); }
+  }
+  return sn_add(move out,"]");
+}
+fn cm_put(inout out: String, key: str, raw: str) -> () ! alloc {
+  if len(raw) == 0 { return; }
+  if len(out) > 1 { wr_add(inout out,","); }
+  out = sa_field(move out,"",key);
+  wr_add(inout out,":");
+  wr_add(inout out,raw);
+}
+fn cm_val(inout out: String, key: str, take raw: String) -> () ! alloc {
+  cm_put(inout out,key,raw);
+}
+fn cm_copy(inout out: String, d: crate::json::JsonDocument, o: i64, key: str) -> () ! alloc {
+  let raw: String = cm_raw(d,cm_field(d,o,key));
+  cm_put(inout out,key,raw);
+}
+fn cm_id(id: str) -> bool { return sh_uuid(str_bytes(id)); }
+fn cm_parsed(s: str, book: RuleBook) -> String ! alloc {
+  let rs: ref [u8] = str_bytes(book.text);
+  let rule: i64 = rb_rule(book,"mExpiryCheck");
+  let name: ref [u8] = sh_in(rs,book.tape,sh_opt(rs,book.tape,rule,"fn"));
+  if len(name) < 17 { return string_new(); }
+  let clean: str = string_into_str(wr_trim(s));
+  return m_parse(subview(name,9,len(name)),str_bytes(clean));
+}
+
+fn cm_expired(d: crate::json::JsonDocument, o: i64, now: str) -> bool ! alloc {
+  let end: String = cm_str(d,o,"expiresAt");
+  let raw: ref str = end;
+  return len(raw) > 0 && sh_when(str_bytes(raw)) && str_cmp(raw,now) <= 0;
+}
+
+// Keep the order of fields in SQLite's JSON. Only replace the values that are filtered.
+fn cm_render(d: crate::json::JsonDocument, o: i64, row: RvRow, omit_source: bool, mark: bool, expired: bool) -> String ! alloc {
+  let mut out: String = string_from("{");
+  let mut i: i64 = sh_first(d.tape,o);
+  let end: i64 = sh_stop(d.tape,o);
+  while i < end-1 invariant 0 <= i && end <= len(d.tape)/6 decreases end-i {
+    let key: String = lossy(sh_in(d.source,d.tape,i));
+    if key == "text" { cm_val(inout out,key,cm_quote(row.text)); }
+    else if key == "engines" { cm_val(inout out,key,cm_json(row.engines,true)); }
+    else if !omit_source || key != "source" { cm_val(inout out,key,cm_raw(d,i+1)); }
+    i = sh_next(d.tape,i+1);
+  }
+  if mark { cm_put(inout out,"expired",if expired { "true" } else { "false" }); }
+  return sn_add(move out,"}");
+}
+fn cm_show(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument, o: i64) -> RvRow ! alloc {
+  let text: String = cm_str(d,o,"text");
+  let e: i64 = cm_field(d,o,"engines");
+  let engines: Vec<String> = cm_strings(d,e);
+  return rv_row(v,active,text,engines,sh_f(d.tape,e,0) == 5);
+}
+
+fn cm_words(part: CmWords) -> bool ! alloc {
+  if part.delivery || part.message || wr_blank(part.text) { return false; }
+  return len(part.via) == 0 || (part.via == "local" && !part.scheduled) || (part.via == "remote" && !part.ai);
+}
+fn cm_spoken(t: CmTurn) -> bool ! alloc {
+  if !t.continuation && !t.recovery && !t.automatic {
+    if len(t.merged) == 0 && cm_words(t.prompt) { return true; }
+    for i in 0..len(t.merged) { if cm_words(vec_get::<CmWords>(t.merged,i)) { return true; } }
+  }
+  for i in 0..len(t.steers) { if cm_words(vec_get::<CmWords>(t.steers,i)) { return true; } }
+  return false;
+}
+fn cm_consent(source: str, turns: Vec<CmTurn>) -> str ! alloc {
+  if !cm_id(source) { return "userOnly"; }
+  for i in 0..len(turns) {
+    let t: ref CmTurn = vec_get::<CmTurn>(turns,i);
+    if i == 0 && t.temporary { return "sessionTemporary"; }
+    if i == 0 && t.off { return "sessionOff"; }
+    if !t.found || !cm_spoken(t) { return "userOnly"; }
+    if !t.first || (t.branch != "regenerate" && t.branch != "compare") { return ""; }
+  }
+  return "userOnly";
+}
+
+// Normalize line endings before dropping controls. Keep tabs and internal whitespace.
+fn cm_clean(text: str, item: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if item < 0 || item > MAX_LEN || u16_len(b) > item*2 { return string_new(); }
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= len(b) {
+    if i < start { continue; }
+    let c: i64 = b[i];
+    let line: bool = rv_separator(b,i);
+    let control: bool = c == 194 && i+1 < len(b) && b[i+1] <= 159;
+    if !line && !control && (c >= 32 || c == 9 || c == 10) && c != 127 { continue; }
+    out = sh_push(move out,subview(b,start,i));
+    if line || c == 13 { wr_add(inout out,"\n"); }
+    if line && i+3 <= len(b) { start = i+3; }
+    else if control || (c == 13 && i+1 < len(b) && b[i+1] == 10) { start = i+2; }
+    else { start = i+1; }
+  }
+  out = sh_push(move out,subview(b,start,len(b)));
+  return wr_trim(out);
+}
+
+fn cm_limits(f: CmFacts, short: bool) -> String ! alloc {
+  let item: i64 = if short { f.short } else { f.item };
+  let mut out: String = m_int(string_from("{\"item\":"),item);
+  out = m_int(sn_add(move out,",\"scope\":"),f.scope);
+  return sn_add(move out,"}");
+}
+
+fn cm_options(d: crate::json::JsonDocument, f: CmFacts, active: Vec<RvAccount>, row: RvRow, inout args: String) -> bool ! alloc {
+  let e: i64 = cm_field(d,0,"engines");
+  if e >= 0 && sh_f(d.tape,e,0) != 0 {
+    if sh_f(d.tape,e,0) != 5 { return false; }
+    let mut list: Vec<String> = cm_strings(d,e);
+    if len(list) > len(f.engines) { return false; }
+    for i in 0..len(list) {
+      let id: ref str = vec_get::<String>(list,i);
+      if !wr_one_of(f.engines,id) || !rv_has(active,id) { return false; }
+      for j in 0..i { if string_eq(id,vec_get::<String>(list,j)) { return false; } }
+    }
+    for i in 0..len(row.hidden) { wr_push(inout list,string_from(vec_get::<String>(row.hidden,i))); }
+    cm_val(inout args,"engines",cm_json(list,true));
+  } else if e >= 0 { cm_put(inout args,"engines","null"); }
+  let enabled: i64 = cm_field(d,0,"enabled");
+  if enabled >= 0 {
+    if !sh_basic(3,d.source,d.tape,enabled) { return false; }
+    cm_copy(inout args,d,0,"enabled");
+  }
+  let t: i64 = cm_field(d,0,"title");
+  if t >= 0 {
+    let title: String = gj_string(d,t);
+    if sh_f(d.tape,t,0) != 4 || wr_count_points(title) > f.title || title.contains("\n") || title.contains("\r") { return false; }
+    let clean: String = wr_trim(title);
+    cm_val(inout args,"title",cm_quote(clean));
+  }
+  return true;
+}
+
+fn cm_hidden(row: RvRow, text: str, edit: bool) -> String ! alloc {
+  let mut body: String = string_from(text);
+  for i in 0..len(row.pieces) {
+    if edit { wr_add(inout body,"\n"); }
+    wr_add(inout body,vec_get::<String>(row.pieces,i));
+  }
+  return move body;
+}
+
+fn cm_changed(v: RuleView, active: Vec<RvAccount>, d: crate::json::JsonDocument, old: str, removed: str, f: CmFacts) -> StoreResult ! alloc {
+  if !cm_true(d,0,"ok") {
+    let mut fail: String = string_from("{\"ok\":false");
+    cm_copy(inout fail,d,0,"code");
+    cm_copy(inout fail,d,0,"error");
+    cm_copy(inout fail,d,0,"errorI18n");
+    let current: i64 = cm_field(d,0,"current");
+    if current >= 0 {
+      let row: RvRow = cm_show(v,active,d,current);
+      if row.visible { cm_val(inout fail,"current",cm_render(d,current,row,false,false,false)); }
+    }
+    cm_copy(inout fail,d,0,"usage");
+    return cm_result(sn_add(move fail,"}"));
+  }
+  let m: i64 = cm_field(d,0,"memory");
+  let place: String = cm_str(d,m,"place");
+  let mut places: Vec<String> = vec_new::<String>();
+  if len(old) > 0 {
+    wr_push(inout places,string_from(old));
+    if len(place) > 0 && !string_eq(place,old) { wr_push(inout places,string_from(place)); }
+  }
+  let mut out: String = string_from("{\"ok\":true,\"kind\":\"changed\"");
+  if len(removed) > 0 { cm_val(inout out,"removedId",cm_quote(removed)); }
+  else {
+    let row: RvRow = cm_show(v,active,d,m);
+    let updated: String = cm_str(d,m,"updatedAt");
+    let expired: bool = cm_expired(d,m,f.iso) || (len(f.at) == 0 && cm_expired(d,m,updated));
+    if row.visible { cm_val(inout out,"memory",cm_render(d,m,row,false,true,expired)); }
+    else {
+      let text: String = cm_str(d,m,"text");
+      let engines: Vec<String> = cm_strings(d,cm_field(d,m,"engines"));
+      let full: RvRow = rv_row(v,active,text,engines,false);
+      cm_val(inout out,"memory",cm_render(d,m,full,false,true,expired));
+    }
+  }
+  cm_val(inout out,"places",cm_json(places,true));
+  return cm_result(sn_add(move out,"}"));
+}
+
+fn cm_write(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, d: crate::json::JsonDocument, prior: crate::json::JsonDocument) -> StoreResult ! fs, alloc {
+  let kind: String = cm_str(d,0,"kind");
+  let add: bool = kind == "add";
+  let edit: bool = kind == "edit";
+  let moving: bool = kind == "move";
+  let removing: bool = kind == "delete";
+  let ai: bool = cm_true(d,0,"forAi");
+  let id: String = cm_str(d,0,"id");
+  let rev: i64 = cm_int(d,cm_field(d,0,"rev"));
+  let valid: bool = cm_id(id) && rev >= 1;
+  let scope: String = cm_str(d,0,"scope");
+  let known: bool = scope == "global" || scope == "project" || scope == "session";
+  let old: String = cm_str(prior,0,"place");
+  let row: RvRow = cm_show(v,active,prior,0);
+  if !row.visible || ((edit || moving || removing) && cm_true(d,0,"liveOnly") && cm_expired(prior,0,f.iso)) {
+    return cm_error("not-found","gone","");
+  }
+  let expiry: i64 = cm_field(d,0,"expiresAt");
+  let mut text: String = string_new();
+  if add || edit {
+    if edit && cm_field(d,0,"text") < 0 { text = string_from(row.text); }
+    else {
+      let raw: String = cm_str(d,0,"text");
+      text = cm_clean(raw,f.item);
+    }
+    if add && (!known || len(text) == 0) { return cm_bad("badTextScope"); }
+    if edit && (!valid || len(text) == 0) { return cm_bad("badEdit"); }
+  } else if moving {
+    if !valid || !known { return cm_bad("badMove"); }
+  } else if removing {
+    if !valid { return cm_bad("badDelete"); }
+  } else if kind == "expire" {
+    if !valid { return cm_bad("badExpire"); }
+  } else if kind == "extend" {
+    if !valid || expiry < 0 { return cm_bad("badExtend"); }
+  } else { return cm_bad("badRequest"); }
+
+  let mut args: String = string_from("{");
+  if len(f.at) > 0 { cm_val(inout args,"at",cm_quote(f.at)); }
+  cm_val(inout args,"limits",cm_limits(f,ai && (add || edit)));
+  let mut owner: String = string_new();
+  if add || moving {
+    cm_copy(inout args,d,0,"scope");
+    if scope == "project" {
+      owner = cm_str(d,0,"projectId");
+      if !cm_id(owner) || !f.registered { return cm_bad("projectNotRegistered"); }
+      cm_val(inout args,"projectId",cm_quote(owner));
+    } else if scope == "session" {
+      owner = cm_str(d,0,"sessionId");
+      if !cm_id(owner) || len(f.session) == 0 { return cm_error("not-found","sessionNotFound",""); }
+      if f.temporary { return cm_error("blocked","sessionTemporary",""); }
+      cm_val(inout args,"sessionId",cm_quote(owner));
+    }
+    if len(owner) > 0 { cm_val(inout args,"owner",cm_quote(owner)); }
+  }
+  if add {
+    cm_val(inout args,"id",cm_quote(f.uuid));
+    cm_put(inout args,"how","\"manual\"");
+  } else {
+    cm_copy(inout args,d,0,"id");
+    cm_copy(inout args,d,0,"rev");
+  }
+  if add || edit {
+    if ai {
+      let source: i64 = cm_field(d,0,"aiSource");
+      let sid: String = cm_str(d,source,"sessionId");
+      let stop: str = cm_consent(sid,f.turns);
+      if len(stop) > 0 { return cm_error("blocked",stop,""); }
+      if add {
+        let mut from: String = string_from("{");
+        cm_copy(inout from,d,source,"sessionId");
+        cm_copy(inout from,d,source,"turnId");
+        cm_val(inout args,"source",sn_add(move from,"}"));
+      }
+    }
+    if ai || !cm_true(d,0,"confirmSensitive") {
+      let mut reason: str = "";
+      if add || text != row.text { reason = cm_sensitive(text,f.patterns); }
+      let title: String = cm_str(d,0,"title");
+      let before: String = cm_str(prior,0,"title");
+      let clean: String = wr_trim(title);
+      if len(reason) == 0 && len(title) > 0 && (add || clean != before) { reason = cm_sensitive(title,f.patterns); }
+      // A regex failure is not permission to store unchecked text.
+      if reason == "unchecked" { return cm_error("sensitive","sensitive",""); }
+      if len(reason) > 0 { return cm_error("sensitive","sensitive",reason); }
+    }
+    if add && ai {
+      let lookup: String = sn_add(string_from(args),"}");
+      let same: StoreResult = sa_find_same(inout s,lookup,text);
+      if same.code != 0 { return move same; }
+      if same.message != "null" { return cm_bad("alreadyExists"); }
+    }
+  }
+  if (add || edit || kind == "extend") && expiry >= 0 {
+    if sh_f(d.tape,expiry,0) == 0 { cm_put(inout args,"expiresAt","null"); }
+    else {
+      let raw: String = gj_string(d,expiry);
+      let iso: String = cm_parsed(raw,s.book);
+      if len(iso) == 0 { return cm_bad("badExpiresAt"); }
+      let now: String = cm_quote(f.iso);
+      if str_cmp(iso,now) <= 0 { return cm_bad("expiresPast"); }
+      cm_put(inout args,"expiresAt",iso);
+      cm_put(inout args,"iso",iso);
+    }
+  }
+  let mut keep: bool = false;
+  let mut removed: String = string_new();
+  if add || edit {
+    if !cm_options(d,f,active,row,inout args) { return cm_bad("badOptions"); }
+    if edit && text == row.text { text = cm_str(prior,0,"text"); }
+    else if edit && len(row.pieces) > 0 { text = cm_hidden(row,text,true); }
+    cm_val(inout args,"text",cm_quote(text));
+  } else if removing {
+    removed = string_from(id);
+    if len(row.hidden) > 0 {
+      keep = true;
+      cm_copy(inout args,prior,0,"text");
+      cm_val(inout args,"engines",cm_json(row.hidden,true));
+    } else if len(row.pieces) > 0 {
+      keep = true;
+      text = cm_hidden(row,"",false);
+      cm_val(inout args,"text",cm_quote(text));
+    }
+  }
+  wr_add(inout args,"}");
+  let mut written: StoreResult = st_status(0,0);
+  if add { written = sa_add(inout s,args); }
+  else if edit || keep { written = sa_edit(inout s,args); }
+  else if moving { written = sa_move(inout s,args); }
+  else if removing { written = sa_remove(inout s,args); }
+  else if kind == "extend" { written = sa_extend(inout s,args); }
+  else { written = sa_expire(inout s,args); }
+  if written.code != 0 { return move written; }
+  let data: ref str = written.message;
+  match crate::parse::parse_json(str_bytes(data)) {
+    crate::json::JsonParse::Parsed(result_doc) => { return cm_changed(v,active,result_doc,old,removed,f); }
+    crate::json::JsonParse::Failed(error) => { return st_failure(11); }
+  }
+}
+
+fn cm_read(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, d: crate::json::JsonDocument, kind: str) -> StoreResult ! fs, alloc {
+  let mut list: CmList = cm_list_new(f);
+  let ai: bool = cm_true(d,0,"forAi");
+  let mut out: String = sa_field(string_from("{\"ok\":true,\"kind\":"),"",kind);
+  if string_eq(kind,"read-revisions") {
+    let items: i64 = cm_field(d,0,"items");
+    let ids: [i64] = cm_ids(d,items);
+    if sh_f(d.tape,items,0) != 5 || len(ids) > 500 { return cm_bad("badItems"); }
+    let mut asked: Vec<String> = vec_new::<String>();
+    for i in 0..len(ids) {
+      let id: String = cm_str(d,ids[i],"id");
+      let rev: i64 = cm_int(d,cm_field(d,ids[i],"rev"));
+      if !cm_id(id) || rev < 1 { return cm_bad("badItems"); }
+      let pair: String = sa_field(string_from("{\"id\":"),"",id);
+      wr_push(inout asked,sn_add(m_int(sn_add(move pair,",\"rev\":"),rev),"}"));
+    }
+    let mut args: String = string_from("{");
+    cm_val(inout args,"items",cm_json(asked,false));
+    wr_add(inout args,"}");
+    let found: StoreResult = sa_revisions(inout s,args);
+    if found.code != 0 { return move found; }
+    if !cm_collect(inout list,v,active,f,found.message,kind,false) { return st_failure(11); }
+    cm_val(inout out,"items",cm_json(list.rows,false));
+    return cm_result(sn_add(move out,"}"));
+  }
+  let offset_id: i64 = cm_field(d,0,"offset");
+  let mut offset: i64 = 0;
+  if ai && sh_f(d.tape,offset_id,0) > 0 { offset = cm_int(d,offset_id); }
+  if string_eq(kind,"list-log") {
+    let id: i64 = cm_field(d,0,"limit");
+    let limit: i64 = if id < 0 { 200 } else { cm_int(d,id) };
+    if limit < 1 || limit > 5000 { return cm_bad("badLimit"); }
+    let args: String = sn_add(m_int(string_from("{\"limit\":"),limit),"}");
+    let logs: StoreResult = sa_logs(inout s,args);
+    if logs.code != 0 { return move logs; }
+    if !cm_collect(inout list,v,active,f,logs.message,kind,ai) { return st_failure(11); }
+    if offset < 0 { return cm_result(string_from("{\"throw\":\"wireWork.aiResult.offsetInvalid\"}")); }
+    if ai { cm_page(inout out,"entries",list.rows,offset,f.bytes); }
+    else { cm_val(inout out,"entries",cm_json(list.rows,false)); }
+    return cm_result(sn_add(move out,"}"));
+  }
+  let sid: String = cm_str(d,0,"sessionId");
+  if cm_field(d,0,"sessionId") >= 0 && !cm_id(sid) { return cm_bad("badSessionId"); }
+  let own: bool = len(f.session) > 0 && !f.temporary;
+  let mut session: StoreResult = st_status(0,0);
+  if own {
+    let args: String = sn_add(sa_field(string_from("{\"sessionId\":"),"",f.session),"}");
+    session = sa_list_session(inout s,args);
+    if session.code != 0 { return move session; }
+  }
+  let all: StoreResult = sa_list(inout s,"{}");
+  if all.code != 0 { return move all; }
+  if !cm_collect(inout list,v,active,f,all.message,kind,ai) { return st_failure(11); }
+  if own {
+    if !cm_collect(inout list,v,active,f,session.message,kind,ai) { return st_failure(11); }
+  }
+  let mut origins: String = string_new();
+  if len(list.imported) > 0 {
+    let mut args: String = string_from("{");
+    cm_val(inout args,"ids",cm_json(list.imported,true));
+    wr_add(inout args,"}");
+    let ledger: StoreResult = sg_read_memory_origins(inout s,args);
+    if ledger.code != 0 { return move ledger; }
+    origins = cm_origins(inout list,ledger.message,ai);
+    if len(origins) == 0 { return st_failure(11); }
+  }
+  if offset < 0 { return cm_result(string_from("{\"throw\":\"wireWork.aiResult.offsetInvalid\"}")); }
+  if ai { cm_page(inout out,"memories",list.rows,offset,f.bytes); }
+  else {
+    cm_val(inout out,"memories",cm_json(list.rows,false));
+    let ids: StoreResult = sa_project_ids_with_memory(inout s,"{}");
+    if ids.code != 0 { return move ids; }
+    let projects: String = cm_projects(f,list,ids.message);
+    if len(projects) == 0 { return st_failure(11); }
+    cm_put(inout out,"projects",projects);
+  }
+  cm_val(inout out,"usage",cm_usage(list,ai));
+  if own {
+    let entry: String = sa_field(string_from("{\"id\":"),"",f.session);
+    cm_val(inout out,"session",sn_add(m_int(sn_add(move entry,",\"usage\":"),list.session),"}"));
+  }
+  if !ai { cm_val(inout out,"now",gh_int(f.now)); }
+  cm_val(inout out,"limits",cm_limits(f,ai));
+  if len(f.project) > 0 { cm_val(inout out,"currentProjectId",cm_quote(f.project)); }
+  if !ai && len(origins) > 2 { cm_put(inout out,"origins",origins); }
+  return cm_result(sn_add(move out,"}"));
+}
+
+fn cm_run(inout s: SessionDb, v: RuleView, active: Vec<RvAccount>, f: CmFacts, d: crate::json::JsonDocument) -> StoreResult ! fs, alloc {
+  let kind: String = cm_str(d,0,"kind");
+  if kind == "list-candidates" {
+    let out: String = m_int(string_from("{\"ok\":true,\"kind\":\"list-candidates\",\"now\":"),f.now);
+    return cm_result(sn_add(move out,",\"items\":[]}"));
+  }
+  if kind == "list" || kind == "list-log" || kind == "read-revisions" { return cm_read(inout s,v,active,f,d,kind); }
+  let id: String = cm_str(d,0,"id");
+  let mut prior: StoreResult = cm_result(string_from("null"));
+  if kind != "add" && cm_id(id) {
+    let args: String = sn_add(sa_field(string_from("{\"id\":"),"",id),"}");
+    prior = sa_get(inout s,args);
+    if prior.code != 0 { return move prior; }
+  }
+  let data: ref str = prior.message;
+  match crate::parse::parse_json(str_bytes(data)) {
+    crate::json::JsonParse::Failed(error) => { return st_failure(11); }
+    crate::json::JsonParse::Parsed(row) => { return cm_write(inout s,v,active,f,d,row); }
+  }
+}
+
+// N-API admits only one state parameter. Reuse the same rule projection with the DB as the sole handle.
+pub fn cm_request(inout s: SessionDb, take config: RvConfig, active: Vec<RvAccount>, facts: CmFacts, action: str) -> StoreResult ! fs, alloc {
+  let view: RuleView = rv_open(move config);
+  match crate::parse::parse_json(str_bytes(action)) {
+    crate::json::JsonParse::Failed(error) => { return cm_bad("badRequest"); }
+    crate::json::JsonParse::Parsed(d) => { return cm_run(inout s,view,active,facts,d); }
+  }
+}

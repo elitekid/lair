@@ -49,18 +49,28 @@ const PHONES = [
   /(?<![\w-])\+\d{1,3}[- .]?\(?\d{1,4}\)?(?:[- .]?\d{2,4}){2,3}(?![\d-])/,
 ];
 
+/** The same patterns as data for the native save check. */
+export const SENSITIVE_PATTERNS = {
+  keys: KEY_PATTERNS.map(pattern => pattern.source).join('|'), secret: SECRET_VALUE.source, rrn: RRN.source,
+  card: CARD.source, email: EMAIL.source, phones: PHONES.map(pattern => pattern.source).join('|'),
+};
+export const SENSITIVE_REASONS = {
+  key: '키처럼 보입니다.', token: '토큰처럼 보입니다.', password: '비밀번호처럼 보입니다.', rrn: '주민등록번호처럼 보입니다.',
+  card: '카드 번호처럼 보입니다.', email: '이메일 주소가 있습니다.', phone: '전화번호가 있습니다.',
+} as const;
+
 /** Return a readable reason for suspected sensitive information or undefined. Prompt again before saving without blocking. */
 export function sensitiveReason(text: string): string | undefined {
-  if (KEY_PATTERNS.some(pattern => pattern.test(text))) return '키처럼 보입니다.';
+  if (KEY_PATTERNS.some(pattern => pattern.test(text))) return SENSITIVE_REASONS.key;
   const secret = SECRET_VALUE.exec(text)?.[1].toLowerCase();
-  if (secret) return /token|토큰/.test(secret) ? '토큰처럼 보입니다.' : /secret|api/.test(secret) ? '키처럼 보입니다.' : '비밀번호처럼 보입니다.';
-  if (RRN.test(text)) return '주민등록번호처럼 보입니다.';
+  if (secret) return SENSITIVE_REASONS[/token|토큰/.test(secret) ? 'token' : /secret|api/.test(secret) ? 'key' : 'password'];
+  if (RRN.test(text)) return SENSITIVE_REASONS.rrn;
   for (const found of text.matchAll(CARD)) {
     const digits = found[0].replace(/\D/g, '');
-    if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) return '카드 번호처럼 보입니다.';
+    if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) return SENSITIVE_REASONS.card;
   }
-  if (EMAIL.test(text)) return '이메일 주소가 있습니다.';
-  if (PHONES.some(pattern => pattern.test(text))) return '전화번호가 있습니다.';
+  if (EMAIL.test(text)) return SENSITIVE_REASONS.email;
+  if (PHONES.some(pattern => pattern.test(text))) return SENSITIVE_REASONS.phone;
   return undefined;
 }
 

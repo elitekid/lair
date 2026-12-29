@@ -1,0 +1,237 @@
+// Accumulate only visible rows. Keep project and origin insertion order independent of hash iteration.
+struct CmList {
+  rows: Vec<String>, imported: Vec<String>, global: i64, session: i64,
+  projects: Vec<String>, used: HashMap<String,i64>, names: HashMap<String,String>
+}
+fn cm_list_new(f: CmFacts) -> CmList ! alloc {
+  let mut names: HashMap<String,String> = map_new::<String,String>();
+  for i in 0..len(f.projects) {
+    let p: ref CmProject = vec_get::<CmProject>(f.projects,i);
+    if len(names) < MAX_LEN { names = map_insert::<String,String>(move names,string_from(p.id),string_from(p.name)); }
+  }
+  return CmList { rows: vec_new::<String>(), imported: vec_new::<String>(), global: 0, session: 0,
+    projects: vec_new::<String>(), used: map_new::<String,i64>(), names: move names };
+}
+fn cm_count(inout list: CmList, scope: str, project: str, session: str, f: CmFacts, text: str) -> () ! alloc {
+  let n: i64 = wr_count_points(text);
+  if string_eq(scope,"global") && list.global <= MAX_LEN { list.global = list.global+n; }
+  if string_eq(scope,"session") && string_eq(session,f.session) && list.session <= MAX_LEN { list.session = list.session+n; }
+  if string_eq(scope,"project") && len(project) > 0 && len(list.used) < MAX_LEN {
+    let mut value: i64 = n;
+    match map_get::<String,i64>(list.used,project) {
+      Some(used) => { if used <= MAX_LEN { value = used+n; } }
+      None => { wr_push(inout list.projects,string_from(project)); }
+    }
+    list.used = map_insert::<String,i64>(move list.used,string_from(project),value);
+  }
+}
+fn cm_usage(list: CmList, ai: bool) -> String ! alloc {
+  let mut out: String = m_int(string_from("{\"global\":"),list.global);
+  if !ai {
+    let mut projects: String = string_from("{");
+    for i in 0..len(list.projects) {
+      let id: ref str = vec_get::<String>(list.projects,i);
+      if let Some(n) = map_get::<String,i64>(list.used,id) { cm_val(inout projects,id,gh_int(n)); }
+    }
+    cm_val(inout out,"projects",sn_add(move projects,"}"));
+  }
+  return sn_add(move out,"}");
+}
+
+fn cm_ai_item(d: crate::json::JsonDocument, o: i64, row: RvRow, expired: bool, project: str, list: CmList) -> String ! alloc {
+  let mut out: String = string_from("{");
+  cm_copy(inout out,d,o,"id");
+  cm_copy(inout out,d,o,"scope");
+  cm_copy(inout out,d,o,"projectId");
+  cm_copy(inout out,d,o,"sessionId");
+  cm_val(inout out,"text",cm_quote(row.text));
+  cm_copy(inout out,d,o,"rev");
+  cm_copy(inout out,d,o,"updatedAt");
+  cm_copy(inout out,d,o,"how");
+  cm_copy(inout out,d,o,"expiresAt");
+  cm_put(inout out,"expired",if expired { "true" } else { "false" });
+  if cm_field(d,o,"engines") >= 0 { cm_val(inout out,"engines",cm_json(row.engines,true)); }
+  cm_copy(inout out,d,o,"enabled");
+  cm_copy(inout out,d,o,"title");
+  cm_copy(inout out,d,o,"place");
+  if len(project) > 0 && gj_tag(d,cm_field(d,o,"scope"),"project") {
+    if let Some(name) = map_get::<String,String>(list.names,project) { cm_val(inout out,"projectName",cm_quote(name)); }
+  }
+  return sn_add(move out,"}");
+}
+
+fn cm_collect(inout list: CmList, v: RuleView, active: Vec<RvAccount>, f: CmFacts, raw: str, kind: str, ai: bool) -> bool ! alloc {
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(error) => { return false; }
+    crate::json::JsonParse::Parsed(d) => {
+      let ids: [i64] = cm_ids(d,0);
+      for i in 0..len(ids) {
+        let o: i64 = ids[i];
+        let row: RvRow = cm_show(v,active,d,o);
+        if !row.visible {
+          if string_eq(kind,"read-revisions") {
+            let mut stub: String = string_from("{");
+            cm_copy(inout stub,d,o,"id");
+            cm_copy(inout stub,d,o,"rev");
+            cm_copy(inout stub,d,o,"latest");
+            wr_push(inout list.rows,sn_add(move stub,"}"));
+          }
+          continue;
+        }
+        if !string_eq(kind,"list") {
+          wr_push(inout list.rows,cm_render(d,o,row,ai && string_eq(kind,"list-log"),false,false));
+          continue;
+        }
+        let expired: bool = cm_expired(d,o,f.iso);
+        let project: String = cm_str(d,o,"projectId");
+        if !expired && cm_field(d,o,"place") < 0 {
+          let scope: String = cm_str(d,o,"scope");
+          let session: String = cm_str(d,o,"sessionId");
+          cm_count(inout list,scope,project,session,f,row.text);
+        }
+        if gj_tag(d,cm_field(d,o,"how"),"imported") { wr_push(inout list.imported,cm_str(d,o,"id")); }
+        if ai {
+          let item: String = cm_ai_item(d,o,row,expired,project,list);
+          wr_push(inout list.rows,move item);
+        } else { wr_push(inout list.rows,cm_render(d,o,row,false,true,expired)); }
+      }
+      return true;
+    }
+  }
+}
+
+fn cm_projects(f: CmFacts, list: CmList, raw: str) -> String ! alloc {
+  let mut projects: Vec<String> = vec_new::<String>();
+  for i in 0..len(f.projects) {
+    let p: ref CmProject = vec_get::<CmProject>(f.projects,i);
+    let mut out: String = sa_field(string_from("{\"id\":"),"",p.id);
+    out = sa_field(move out,",\"name\":",p.name);
+    wr_push(inout projects,sn_add(move out,",\"registered\":true}"));
+  }
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let ids: Vec<String> = cm_strings(d,0);
+      for i in 0..len(ids) {
+        let id: ref str = vec_get::<String>(ids,i);
+        if map_contains::<String,String>(list.names,id) { continue; }
+        let out: String = sa_field(string_from("{\"id\":"),"",id);
+        wr_push(inout projects,sn_add(move out,",\"name\":\"\",\"registered\":false}"));
+      }
+    }
+  }
+  return cm_json(projects,false);
+}
+
+fn cm_origins(inout list: CmList, raw: str, ai: bool) -> String ! alloc {
+  let mut out: String = string_from("{");
+  match crate::parse::parse_json(str_bytes(raw)) {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let pairs: [i64] = cm_ids(d,0);
+      let mut by_id: HashMap<String,i64> = map_new::<String,i64>();
+      let mut keys: Vec<String> = vec_new::<String>();
+      for i in 0..len(pairs) {
+        let pair: [i64] = cm_ids(d,pairs[i]);
+        if len(pair) != 2 || len(by_id) >= MAX_LEN { continue; }
+        let id: String = gj_string(d,pair[0]);
+        match map_get::<String,i64>(by_id,id) {
+          Some(previous) => {}
+          None => { wr_push(inout keys,string_from(id)); }
+        }
+        by_id = map_insert::<String,i64>(move by_id,move id,pair[1]);
+      }
+      if !ai {
+        for i in 0..len(keys) {
+          let id: ref str = vec_get::<String>(keys,i);
+          if let Some(o) = map_get::<String,i64>(by_id,id) { cm_val(inout out,id,cm_raw(d,o)); }
+        }
+      } else {
+        let mut rows: Vec<String> = vec_new::<String>();
+        for i in 0..len(list.rows) {
+          let item: ref str = vec_get::<String>(list.rows,i);
+          let mut origin: String = string_from("{");
+          match crate::parse::parse_json(str_bytes(item)) {
+            crate::json::JsonParse::Failed(issue) => { return string_new(); }
+            crate::json::JsonParse::Parsed(entry) => {
+              let key: String = cm_str(entry,0,"id");
+              if let Some(o) = map_get::<String,i64>(by_id,key) {
+                cm_copy(inout origin,d,o,"tool");
+                cm_copy(inout origin,d,o,"app");
+                cm_copy(inout origin,d,o,"display");
+              }
+            }
+          }
+          if len(origin) > 1 && len(item) > 1 {
+            let bytes: ref [u8] = str_bytes(item);
+            let mut body: String = lossy(subview(bytes,0,len(bytes)-1));
+            cm_val(inout body,"origin",sn_add(move origin,"}"));
+            wr_push(inout rows,sn_add(move body,"}"));
+          } else { wr_push(inout rows,string_from(item)); }
+        }
+        list.rows = move rows;
+      }
+    }
+  }
+  return sn_add(move out,"}");
+}
+
+// Page size uses the generic "items" wrapper, not the eventual response field name.
+fn cm_tail(total: i64, offset: i64, count_items: i64) -> String ! alloc {
+  let mut out: String = m_int(string_from(",\"total\":"),total);
+  out = m_int(sn_add(move out,",\"offset\":"),offset);
+  if count_items == -1 { return m_int(sn_add(move out,",\"nextOffset\":"),total); }
+  if offset >= 0 && offset <= MAX_LEN && count_items >= 0 && count_items <= MAX_LEN && offset+count_items < total {
+    out = m_int(sn_add(move out,",\"nextOffset\":"),offset+count_items);
+  }
+  return move out;
+}
+
+fn cm_shrink(item: str, room: i64) -> String ! alloc {
+  match crate::parse::parse_json(str_bytes(item)) {
+    crate::json::JsonParse::Failed(error) => { return string_from(item); }
+    crate::json::JsonParse::Parsed(d) => {
+      let id: i64 = cm_field(d,0,"text");
+      if id < 0 { return string_from(item); }
+      let text: String = gj_string(d,id);
+      let span: crate::access::Span = crate::access::raw_span(d,id);
+      if span.status != 0 { return string_from(item); }
+      let mut lo: i64 = 0;
+      let mut hi: i64 = 200;
+      while lo < hi invariant 0 <= lo && lo <= hi && hi <= 200 decreases hi-lo {
+        let mid: i64 = (lo+hi+1)/2;
+        let part: String = sw_clip(text,mid,false);
+        let quoted: String = cm_quote(part);
+        if len(d.source)-span.end+span.start+len(quoted) <= room { lo = mid; }
+        else { hi = mid-1; }
+      }
+      let clipped: String = sw_clip(text,lo,false);
+      let before: String = lossy(subview(d.source,0,span.start));
+      let out: String = sa_field(move before,"",clipped);
+      return sh_push(move out,subview(d.source,span.end,len(d.source)));
+    }
+  }
+}
+
+fn cm_page(inout out: String, key: str, rows: Vec<String>, offset: i64, budget: i64) -> () ! alloc {
+  let total: i64 = len(rows);
+  let mut page: Vec<String> = vec_new::<String>();
+  if offset >= 0 && offset < total && budget >= 0 && budget <= MAX_LEN {
+    let head: String = cm_tail(total,offset,-1);
+    let mut room: i64 = budget-len("{\"items\":[]}")-len(head);
+    for i in offset..total invariant -3*MAX_LEN <= room && room <= MAX_LEN {
+      let item: ref str = vec_get::<String>(rows,i);
+      let size: i64 = if i == offset { len(item) } else { len(item)+1 };
+      if size > room { break; }
+      room = room-size;
+      wr_push(inout page,string_from(item));
+    }
+    if len(page) == 0 {
+      let tail: String = cm_tail(total,offset,1);
+      wr_push(inout page,cm_shrink(vec_get::<String>(rows,offset),budget-len("{\"items\":[]}")-len(tail)));
+    }
+  }
+  cm_val(inout out,key,cm_json(page,false));
+  let suffix: String = cm_tail(total,offset,len(page));
+  wr_add(inout out,suffix);
+}

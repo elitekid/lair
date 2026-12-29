@@ -1,0 +1,398 @@
+// The location table is fixed at startup. Accounts are a snapshot per request.
+pub struct RvAccount { id: String, accounts: Vec<String> }
+pub struct RvPlace { path: String, root: String, shape: String, tool: String, suffix: Vec<String> }
+pub struct RvHome { id: String, root: String }
+pub struct RvConfig { home: String, win: bool, homes: Vec<RvHome>, places: Vec<RvPlace> }
+pub struct RuleView {
+  home: String, win: bool, roots: Vec<RvHome>, tools: Vec<RvPlace>, homes: Vec<String>, places: Vec<String>
+}
+
+fn rv_key(path: str, root: bool) -> String ! alloc {
+  let forward: String = path.replace("\\","/");
+  let lower: String = text_lower(forward);
+  let view: ref str = lower;
+  let b: ref [u8] = str_bytes(view);
+  let mut start: i64 = 0;
+  while start < len(b) && b[start] == 47 invariant 0 <= start && start <= len(b) decreases len(b)-start {
+    start = start+1;
+  }
+  let mut end: i64 = len(b);
+  while root && start < end && b[end-1] == 47 invariant start <= end && end <= len(b) decreases end {
+    end = end-1;
+  }
+  if root && start == end { return string_new(); }
+  return sh_push(string_from("/"),subview(b,start,end));
+}
+
+pub fn rv_open(take config: RvConfig) -> RuleView ! alloc {
+  let mut homes: Vec<String> = vec_new::<String>();
+  let mut places: Vec<String> = vec_new::<String>();
+  for i in 0..len(config.homes) {
+    let h: ref RvHome = vec_get::<RvHome>(config.homes,i);
+    wr_push(inout homes,rv_key(h.root,true));
+  }
+  for i in 0..len(config.places) {
+    let p: ref RvPlace = vec_get::<RvPlace>(config.places,i);
+    if len(p.root) == 0 { wr_push(inout places,rv_key(p.path,false)); }
+    else {
+      let path: String = join(config.win,p.root,p.path);
+      wr_push(inout places,rv_key(path,false));
+    }
+  }
+  let home: String = move config.home;
+  let roots: Vec<RvHome> = move config.homes;
+  let tools: Vec<RvPlace> = move config.places;
+  return RuleView { home: move home, win: config.win, roots: move roots, tools: move tools,
+    homes: move homes, places: move places };
+}
+
+fn rv_has(active: Vec<RvAccount>, id: str) -> bool {
+  for i in 0..len(active) {
+    let a: ref RvAccount = vec_get::<RvAccount>(active,i);
+    if string_eq(a.id,id) { return true; }
+  }
+  return false;
+}
+
+fn rv_account(active: Vec<RvAccount>, id: str, account: str) -> bool {
+  for i in 0..len(active) {
+    let a: ref RvAccount = vec_get::<RvAccount>(active,i);
+    if string_eq(a.id,id) { return wr_one_of(a.accounts,account); }
+  }
+  return false;
+}
+
+// The first complete engine-homes pair wins, even for an unknown engine.
+fn rv_pair(b: [u8], active: Vec<RvAccount>) -> bool ! alloc {
+  for i in 0..len(b) {
+    if b[i] != 47 || !text_at(b,i,"/engine-homes/") { continue; }
+    let start: i64 = i+14;
+    if start >= len(b) { continue; }
+    let mid: i64 = find_byte(b,47,start,len(b));
+    if mid == start || mid+1 >= len(b) { continue; }
+    let end: i64 = find_byte(b,47,mid+1,len(b));
+    if end == mid+1 { continue; }
+    let id: String = lossy(subview(b,start,mid));
+    let account: String = lossy(subview(b,mid+1,end));
+    return rv_account(active,id,account);
+  }
+  return true;
+}
+
+fn rv_match(b: [u8], path: str, p: RvPlace) -> bool ! alloc {
+  let anchored: bool = len(p.root) > 0;
+  if anchored && !text_at(b,0,path) { return false; }
+  let mut suffix: bool = len(p.suffix) == 0;
+  for i in 0..len(p.suffix) {
+    if ms_ends(b,vec_get::<String>(p.suffix,i)) { suffix = true; break; }
+  }
+  if p.shape == "mode-file" || p.shape == "mode-tree" {
+    if !suffix { return false; }
+    let mut rest: i64 = -1;
+    for i in 0..len(b) { if b[i] == 47 && text_at(b,i,path) { rest = i+len(path); } }
+    if rest < 0 || rest >= len(b) || b[rest] == 47 { return false; }
+    return (find_byte(b,47,rest,len(b)) < len(b)) == (p.shape == "mode-tree");
+  }
+  if (anchored && len(b) == len(path)) || (!anchored && ms_ends(b,path)) { return true; }
+  if !suffix || (p.shape != "tree" && p.shape != "file-or-tree") { return false; }
+  let dir: String = sn_add(string_from(path),"/");
+  return ms_has(b,dir);
+}
+
+fn rv_tool(v: RuleView, active: Vec<RvAccount>, b: [u8]) -> bool ! alloc {
+  if ms_ends(b,"/agent.md") { return rv_has(active,"grok"); }
+  if ms_ends(b,"/agents.override.md") || ms_ends(b,"/.codex/agents.md") { return rv_has(active,"codex"); }
+  if ms_ends(b,"/claude.md") || ms_ends(b,"/claude.local.md") || ms_ends(b,"/.claude/agents.md") || ms_has(b,"/.claude/rules/") { return rv_has(active,"claude"); }
+  if ms_has(b,"/.agents/rules/") || ms_ends(b,"/.agents/agents.md") { return rv_has(active,"agy"); }
+  if ms_has(b,"/.kiro/steering/") || ms_ends(b,"/.kiro/agents.md") { return rv_has(active,"kiro"); }
+  if ms_ends(b,"/qwen.md") || ms_ends(b,"/qwen.local.md") || ms_ends(b,"/.qwen/agents.md") || ms_has(b,"/.qwen/rules/") { return rv_has(active,"qwen"); }
+  if ms_ends(b,"/.config/opencode/agents.md") { return rv_has(active,"opencode"); }
+  for i in 0..len(v.places) {
+    if i >= len(v.tools) { return false; }
+    let p: ref RvPlace = vec_get::<RvPlace>(v.tools,i);
+    if rv_match(b,vec_get::<String>(v.places,i),p) { return rv_has(active,p.tool); }
+  }
+  return true;
+}
+
+fn rv_homes(v: RuleView, active: Vec<RvAccount>, b: [u8]) -> bool {
+  for i in 0..len(v.homes) {
+    if i >= len(v.roots) { return false; }
+    let root: ref str = vec_get::<String>(v.homes,i);
+    let h: ref RvHome = vec_get::<RvHome>(v.roots,i);
+    if text_at(b,0,root) && (len(b) == len(root) || (len(root) < len(b) && b[len(root)] == 47)) {
+      if !rv_account(active,h.id,"default") { return false; }
+    }
+  }
+  return true;
+}
+
+fn rv_permit(signed: bool, account: bool, home: bool, tool: bool) -> bool
+  ensures result == (signed && account && home && tool)
+{
+  return signed && account && home && tool;
+}
+
+pub fn rv_allowed(v: RuleView, active: Vec<RvAccount>, path: str) -> bool ! alloc
+  ensures len(active) == 0 ==> !result
+{
+  if len(active) == 0 { return false; }
+  let raw: ref [u8] = str_bytes(path);
+  let mut key: String = string_new();
+  if len(raw) >= 2 && text_at(raw,0,"~/") {
+    let tail: String = lossy(subview(raw,2,len(raw)));
+    let full: String = join(v.win,v.home,tail);
+    key = rv_key(full,false);
+  } else { key = rv_key(path,false); }
+  let view: ref str = key;
+  let b: ref [u8] = str_bytes(view);
+  return rv_permit(len(active) > 0,rv_pair(b,active),rv_homes(v,active,b),rv_tool(v,active,b));
+}
+
+pub fn rv_paths(v: RuleView, active: Vec<RvAccount>, paths: Vec<String>) -> Vec<bool> ! alloc {
+  let mut out: Vec<bool> = vec_new::<bool>();
+  for i in 0..len(paths) invariant len(out) == i {
+    out = vec_push::<bool>(move out,rv_allowed(v,active,vec_get::<String>(paths,i)));
+  }
+  return move out;
+}
+
+// A block's leading marker requires LF. Fragment boundaries use JS multiline anchors.
+fn rv_marker(b: [u8], start: i64, end: i64) -> String ! alloc {
+  if start < 0 || start >= len(b) || end < 0 || end > len(b) || end-start <= 14 { return string_new(); }
+  if !text_at(b,start,"<!-- from ") || !text_at(b,end-4," -->") { return string_new(); }
+  return lossy(subview(b,start+10,end-4));
+}
+
+fn rv_leading(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if !text_at(b,0,"<!-- from ") { return string_new(); }
+  let end: i64 = find_byte(b,10,0,len(b));
+  if end == len(b) { return string_new(); }
+  if end > 0 && b[end-1] == 13 { return rv_marker(b,0,end-1); }
+  return rv_marker(b,0,end);
+}
+
+struct RvPieces { shown: String, hidden: Vec<String> }
+fn rv_separator(b: [u8], at: i64) -> bool {
+  return at >= 0 && at <= len(b)-3 && b[at] == 226 && b[at+1] == 128 && (b[at+2] == 168 || b[at+2] == 169);
+}
+
+// [^\r\n]+ can span Unicode line separators even though JS multiline anchors match them.
+// Resolve the greedy end again within each split piece, where the next marker is absent.
+fn rv_end(b: [u8], start: i64, end: i64) -> i64 {
+  if start < 0 || start >= end || end > len(b) { return -1; }
+  if text_at(b,end-4," -->") { return end; }
+  let mut mark: i64 = -1;
+  for i in start..end {
+    if rv_separator(b,i) && text_at(b,i-4," -->") { mark = i; }
+  }
+  return mark;
+}
+
+fn rv_piece(inout out: RvPieces, v: RuleView, active: Vec<RvAccount>, b: [u8]) -> () ! alloc {
+  if text_at(b,0,"<!-- from ") {
+    let end: i64 = find_byte(b,13,0,find_byte(b,10,0,len(b)));
+    let source: String = rv_marker(b,0,rv_end(b,0,end));
+    if len(source) > 0 && !rv_allowed(v,active,source) {
+      wr_push(inout out.hidden,lossy(b));
+      return;
+    }
+  }
+  out.shown = sh_push(move out.shown,b);
+}
+
+fn rv_pieces(v: RuleView, active: Vec<RvAccount>, text: str) -> RvPieces ! alloc {
+  let mut out: RvPieces = RvPieces { shown: string_new(), hidden: vec_new::<String>() };
+  let b: ref [u8] = str_bytes(text);
+  let mut start: i64 = 0;
+  let mut line: i64 = 0;
+  while line < len(b) invariant 0 <= start && start <= line && line <= len(b) decreases len(b)-line {
+    let mut end: i64 = line;
+    while end < len(b) && b[end] != 10 && b[end] != 13 invariant line <= end && end <= len(b) decreases len(b)-end {
+      end = end+1;
+    }
+    let mark: i64 = rv_end(b,line,end);
+    if mark > line && mark <= end {
+      for i in line..mark invariant 0 <= start && start <= i {
+        if i+14 >= mark || b[i] != 60 || (i != line && !rv_separator(b,i-3)) || !text_at(b,i,"<!-- from ") { continue; }
+        if start < i { rv_piece(inout out,v,active,subview(b,start,i)); }
+        start = i;
+      }
+    }
+    if end == len(b) { break; }
+    line = end+1;
+  }
+  rv_piece(inout out,v,active,subview(b,start,len(b)));
+  return move out;
+}
+
+pub fn rv_text(v: RuleView, active: Vec<RvAccount>, text: str) -> String ! alloc {
+  if !text.contains("<!-- from ") { return string_from(text); }
+  let pieces: RvPieces = rv_pieces(v,active,text);
+  return move pieces.shown;
+}
+
+fn rv_revision(revision: i64, active: Vec<RvAccount>) -> i64 ! alloc {
+  let mut input: String = m_int(string_from("["),revision);
+  for i in 0..len(active) {
+    let a: ref RvAccount = vec_get::<RvAccount>(active,i);
+    input = sa_field(move input,",[",a.id);
+    wr_add(inout input,",[");
+    for j in 0..len(a.accounts) {
+      if j > 0 { wr_add(inout input,","); }
+      input = sa_field(move input,"",vec_get::<String>(a.accounts,j));
+    }
+    wr_add(inout input,"]]");
+  }
+  wr_add(inout input,"]");
+  let data: ref str = input;
+  let mut h: Sl_Sha = sl_begin();
+  sl_update(inout h,str_bytes(data));
+  let b: [u8] = sl_finish(move h);
+  return b[0]*1099511627776+b[1]*4294967296+b[2]*16777216+b[3]*65536+b[4]*256+b[5];
+}
+
+pub struct RvBlock { text: String, engines: Vec<String>, meta: String }
+pub struct RvRow { visible: bool, text: String, engines: Vec<String>, hidden: Vec<String>, pieces: Vec<String>, imported: bool }
+pub struct RvPick { index: i64, part: i64, keep: i64 }
+pub struct RvScope { picks: Vec<RvPick>, first: i64, rows: Vec<RvRow>, revision: i64, changed: bool, allowed: bool }
+
+fn rv_visible(targeted: bool, matched: bool, source_allowed: bool) -> bool
+  ensures result == ((!targeted || matched) && source_allowed)
+{
+  return (!targeted || matched) && source_allowed;
+}
+
+fn rv_row(v: RuleView, active: Vec<RvAccount>, text: str, engines: Vec<String>, filter: bool) -> RvRow ! alloc {
+  let mut shown: Vec<String> = vec_new::<String>();
+  let mut hidden: Vec<String> = vec_new::<String>();
+  for i in 0..len(engines) {
+    let id: ref str = vec_get::<String>(engines,i);
+    if !filter || rv_has(active,id) { wr_push(inout shown,string_from(id)); }
+    else { wr_push(inout hidden,string_from(id)); }
+  }
+  let source: String = rv_leading(text);
+  let visible: bool = rv_visible(len(engines) > 0,len(shown) > 0,!filter || len(source) == 0 || rv_allowed(v,active,source));
+  let mut parts: RvPieces = RvPieces { shown: string_new(), hidden: vec_new::<String>() };
+  if filter && text.contains("<!-- from ") { parts = rv_pieces(v,active,text); }
+  else { parts.shown = string_from(text); }
+  let first: String = rv_leading(parts.shown);
+  let body: String = move parts.shown;
+  let pieces: Vec<String> = move parts.hidden;
+  return RvRow { visible: visible, text: move body, engines: move shown, hidden: move hidden, pieces: move pieces, imported: len(first) > 0 };
+}
+
+// Project both sides of a save together so matching never calls back for individual rows.
+pub fn rv_scope(v: RuleView, active: Vec<RvAccount>, filter: bool, revision: i64, blocks: Vec<RvBlock>, targets: Vec<String>, paths: Vec<String>, split: i64, legacy: bool, expected: i64) -> RvScope ! alloc {
+  let mut rows: Vec<RvRow> = vec_new::<RvRow>();
+  let mut rev: i64 = revision;
+  let mut allowed: bool = true;
+  if filter {
+    rev = rv_revision(revision,active);
+    allowed = len(active) > 0;
+    for i in 0..len(targets) { if !rv_has(active,vec_get::<String>(targets,i)) { allowed = false; } }
+    for i in 0..len(paths) {
+      let path: ref str = vec_get::<String>(paths,i);
+      if len(path) > 0 && !rv_allowed(v,active,path) { allowed = false; }
+    }
+  }
+  for i in 0..len(blocks) invariant len(rows) == i {
+    let b: ref RvBlock = vec_get::<RvBlock>(blocks,i);
+    rows = vec_push::<RvRow>(move rows,rv_row(v,active,b.text,b.engines,filter));
+  }
+  let mut plan: RvPlan = RvPlan { picks: vec_new::<RvPick>(), first: -1, allowed: allowed };
+  let changed: bool = expected >= 0 && rev != expected;
+  if !changed && allowed && split >= 0 && split <= len(blocks) {
+    rv_plan(inout plan,rows,blocks,split,legacy,filter);
+  }
+  let picks: Vec<RvPick> = move plan.picks;
+  return RvScope { picks: move picks, first: plan.first, rows: move rows, revision: rev, changed: changed, allowed: plan.allowed };
+}
+
+// Picks refer to the concatenation of originals and incoming blocks.
+// -3 retains an original, -2 writes an input, -1 retains hidden engines, >=0 retains one hidden fragment.
+fn rv_pick(inout picks: Vec<RvPick>, index: i64, part: i64, keep: i64) -> () ! alloc {
+  if len(picks) < MAX_LEN { picks = vec_push::<RvPick>(move picks,RvPick { index: index, part: part, keep: keep }); }
+}
+
+fn rv_identity(rows: Vec<RvRow>, blocks: Vec<RvBlock>, i: i64, meta: i64) -> String ! alloc {
+  if i < 0 || i >= len(rows) || meta < 0 || meta >= len(blocks) { return string_new(); }
+  let row: ref RvRow = vec_get::<RvRow>(rows,i);
+  let b: ref RvBlock = vec_get::<RvBlock>(blocks,meta);
+  let mut key: String = cm_quote(row.text);
+  wr_add(inout key,b.meta);
+  let engines: String = cm_json(row.engines,true);
+  return sn_add(move key,engines);
+}
+
+// Match duplicate keys in original order before assigning identity to a changed row.
+struct RvPlan { picks: Vec<RvPick>, first: i64, allowed: bool }
+fn rv_plan(inout view: RvPlan, rows: Vec<RvRow>, blocks: Vec<RvBlock>, split: i64, legacy: bool, filter: bool) -> () ! alloc {
+  if split < 0 || split > len(rows) { return; }
+  let mut visible: [i64] = alloc(0,0);
+  let mut input: [i64] = alloc(0,0);
+  for i in 0..len(rows) {
+    let row: ref RvRow = vec_get::<RvRow>(rows,i);
+    if i < split {
+      if !row.visible { continue; }
+      if view.first < 0 { view.first = i; }
+      arr_push(inout visible,i);
+    } else {
+      if !row.visible { view.allowed = false; return; }
+      arr_push(inout input,i);
+    }
+  }
+  if legacy {
+    for i in 0..len(visible) { if i > 0 { arr_push(inout input,visible[i]); } }
+  }
+  // A reverse chain gives each key a FIFO of original row indices.
+  let mut heads: HashMap<String,i64> = map_new::<String,i64>();
+  let mut chain: [i64] = alloc(split,-1);
+  if filter {
+    for i in 0..len(visible) invariant len(chain) == split {
+      let at: i64 = visible[len(visible)-1-i];
+      if at < 0 || at >= split || len(heads) >= MAX_LEN { continue; }
+      let key: String = rv_identity(rows,blocks,at,at);
+      if let Some(head) = map_get::<String,i64>(heads,key) { chain[at] = head; }
+      heads = map_insert::<String,i64>(move heads,move key,at);
+    }
+  }
+  let mut prior: [i64] = alloc(len(input),-1);
+  let mut used: [i64] = alloc(split,0);
+  let mut only_removed: bool = len(input) < len(visible);
+  for i in 0..len(input) invariant len(prior) == len(input) && len(used) == split {
+    let meta: i64 = if legacy && i == 0 && view.first >= 0 { view.first } else { input[i] };
+    let key: String = rv_identity(rows,blocks,input[i],meta);
+    let mut at: i64 = -1;
+    if let Some(head) = map_get::<String,i64>(heads,key) { at = head; }
+    if at >= 0 && at < split && at < len(chain) && len(heads) < MAX_LEN {
+      prior[i] = at;
+      used[at] = 1;
+      heads = map_insert::<String,i64>(move heads,move key,chain[at]);
+    } else { only_removed = false; }
+  }
+  let mut next: i64 = 0;
+  for i in 0..split invariant 0 <= next && next <= len(input) {
+    if i >= len(rows) || i >= len(used) { return; }
+    let row: ref RvRow = vec_get::<RvRow>(rows,i);
+    if !row.visible { rv_pick(inout view.picks,i,-3,-1); continue; }
+    if used[i] == 0 {
+      if len(row.hidden) > 0 { rv_pick(inout view.picks,i,-1,-1); }
+      for j in 0..len(row.pieces) { rv_pick(inout view.picks,i,j,-1); }
+      if only_removed { continue; }
+    }
+    if next < len(input) && next < len(prior) {
+      if prior[next] >= 0 { rv_pick(inout view.picks,prior[next],-3,-1); }
+      else {
+        let keep: i64 = if filter && len(input) == len(visible) && used[i] == 0 { i } else { -1 };
+        rv_pick(inout view.picks,input[next],-2,keep);
+      }
+      next = next+1;
+    }
+  }
+  for i in next..len(input) {
+    if i < len(prior) && prior[i] >= 0 { rv_pick(inout view.picks,prior[i],-3,-1); }
+    else { rv_pick(inout view.picks,input[i],-2,-1); }
+  }
+}
