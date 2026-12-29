@@ -311,6 +311,12 @@ fn ho_render(doc: crate::json::JsonDocument, id: i64, depth: i64, left: i64) -> 
 }
 
 fn ho_parse(text: str, depth: i64) -> HoFields ! alloc {
+  // The writer renders about 128 levels. Refuse a deeper file instead of saving it with values cut off.
+  if len(text) > 33554432 { return ho_fields(false); }
+  match crate::parse::scan(str_bytes(text),33554432,128) {
+    crate::parse::Checked::Rejected(position,kind) => { return ho_fields(false); }
+    crate::parse::Checked::Tape(tape) => {}
+  }
   let parsed: crate::json::JsonParse = es_json(text);
   match parsed {
     crate::json::JsonParse::Failed(error) => { return ho_fields(false); }

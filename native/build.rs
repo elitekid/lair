@@ -123,19 +123,22 @@ fn pruvc() -> Command {
     command
 }
 
-fn json_manifest(out: &std::path::Path, engine: &std::path::Path, names: &[&str], module: &str) -> PathBuf {
-    println!("cargo:rerun-if-changed={}", engine.join("lib").display());
-    // Mount the published JSON modules unchanged. The package loader
-    // resolves their sibling dependencies relative to each manifest.
+fn json_manifest(out: &std::path::Path, root: &std::path::Path, names: &[&str], module: &str) -> PathBuf {
+    // Mount the published JSON modules unchanged, in the folder layout of the Pruv sources. The package
+    // loader resolves their sibling dependencies relative to each manifest.
     let mut dependencies = Vec::new();
     for name in names {
-        let target = out.join(name);
+        // `select` is an engine import module that depends on the shared JSON package.
+        let lib = if *name == "select" { "pkgs/engineimport/lib" } else { "pkgs/json/lib" };
+        let source = root.join(lib).join(name);
+        println!("cargo:rerun-if-changed={}", source.display());
+        let target = out.join(lib).join(name);
         std::fs::create_dir_all(&target).unwrap();
         for file in ["pruv.json".to_owned(), format!("{name}.pruv")] {
-            std::fs::copy(engine.join("lib").join(name).join(&file), target.join(file))
+            std::fs::copy(source.join(&file), target.join(file))
                 .unwrap();
         }
-        dependencies.push(format!(r#""{name}":{{"path":"{name}","version":"0.1"}}"#));
+        dependencies.push(format!(r#""{name}":{{"path":"{lib}/{name}","version":"0.1"}}"#));
     }
     let manifest = out.join("pruv.json");
     std::fs::write(&manifest, format!(
@@ -167,10 +170,10 @@ fn engine_setup(
     fs: &std::path::Path,
     strings: &std::path::Path,
 ) {
-    let engine = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
+    let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
     let out = output.with_file_name("setup");
     std::fs::create_dir_all(&out).unwrap();
-    let manifest = json_manifest(&out, &engine, &["json", "jstr", "lex", "parse", "access"], "setup");
+    let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access;\n");
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv"] {
         println!("cargo:rerun-if-changed={name}");
@@ -273,9 +276,9 @@ fn generate(module: &str) {
         let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
         let engine = root.join("pkgs/engineimport");
         let fs = root.join("bridge/fs/src/lib.rs");
-        let strings = engine.join("adapter/src/lib.rs");
+        let strings = root.join("pkgs/json/adapter/src/lib.rs");
         let crypto = root.join("bridge/crypto/src/lib.rs");
-        for path in [&crypto, &engine.join("lib"), &engine.join("native/fs/src"), &strings, fs.parent().unwrap()] {
+        for path in [&crypto, &engine.join("native/fs/src"), &strings, fs.parent().unwrap()] {
             println!("cargo:rerun-if-changed={}", path.display());
         }
         let out = output.parent().unwrap();
@@ -284,7 +287,7 @@ fn generate(module: &str) {
             "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n#[allow(dead_code)] #[path = {strings:?}] mod strings;\n#[path = {crypto:?}] mod crypto;"
         )).unwrap();
 
-        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
         // Let pruvc own the file workers and their AbortSignal listeners.
         let read = |name: &str| {
             println!("cargo:rerun-if-changed={name}");
@@ -321,13 +324,14 @@ fn generate(module: &str) {
         let pkg = root.join("pkgs/documents");
         println!("cargo:rerun-if-changed={}", pkg.display());
         let source = output.with_file_name("documents");
-        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(source.join("zipfmt")).unwrap();
         for entry in std::fs::read_dir(&pkg).unwrap() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_file() {
                 std::fs::copy(entry.path(), source.join(entry.file_name())).unwrap();
             }
         }
+        std::fs::copy(pkg.join("zipfmt/records.pruv"), source.join("zipfmt/records.pruv")).unwrap();
         let rootfile = source.join("root.pruv");
         let text = std::fs::read_to_string(&rootfile).unwrap().replace("\r\n", "\n");
         let kept = ["stopped(", "jpeg_orientation("];
@@ -342,7 +346,7 @@ fn generate(module: &str) {
         for (name, path) in [
             ("pruv_fs", root.join("bridge/fs")),
             ("pruv_ocr", root.join("bridge/ocr")),
-            ("pruv_str", root.join("pkgs/engineimport/adapter")),
+            ("pruv_str", root.join("pkgs/json/adapter")),
         ] {
             command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
         }
@@ -368,7 +372,7 @@ fn generate(module: &str) {
             ),
             ("pruv_fs", "filesystem", root.join("bridge/fs/src/lib.rs")),
             // Used by the engine JSON package's string parser (jstr).
-            ("pruv_str", "strings", root.join("pkgs/engineimport/adapter/src/lib.rs")),
+            ("pruv_str", "strings", root.join("pkgs/json/adapter/src/lib.rs")),
             // Lowercase and normalize names to NFC for comparison, matching JS toLowerCase and normalize.
             ("pruv_text", "unicode", root.join("bridge/text/src/lib.rs")),
         ];
@@ -401,7 +405,7 @@ fn generate(module: &str) {
             }
         }
         let out = output.parent().unwrap();
-        let manifest = json_manifest(out, &root.join("pkgs/engineimport"), &["json", "jstr", "lex", "parse", "access"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
         // Mount the Pruv JS regex driver (bench/l3/pkgs/regex with regress from bridge/regex) as the regex package.
         let regex = root.join("bench/l3/pkgs/regex");
         std::fs::create_dir_all(out.join("regex")).unwrap();
@@ -466,12 +470,11 @@ fn generate(module: &str) {
     } else if module == "agent_tools" {
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
         let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
-        let engine = root.join("pkgs/engineimport");
         let mut mods = String::new();
         for (name, local, path) in [
             ("pruv_crypto", "crypto", root.join("bridge/crypto/src/lib.rs")),
             ("pruv_fs", "filesystem", root.join("bridge/fs/src/lib.rs")),
-            ("pruv_str", "strings", engine.join("adapter/src/lib.rs")),
+            ("pruv_str", "strings", root.join("pkgs/json/adapter/src/lib.rs")),
             ("pruv_text", "unicode", root.join("bridge/text/src/lib.rs")),
         ] {
             println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
@@ -482,7 +485,7 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed={}", root.join("bridge/collate/src").display());
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), mods).unwrap();
-        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
         // Path comparison and JS sort order live once in checkpoints/index.pruv. Take those functions from there instead of copying them.
         println!("cargo:rerun-if-changed=../checkpoints/index.pruv");
         let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
@@ -516,12 +519,12 @@ fn generate(module: &str) {
     } else if module == "codex_events" || module == "engine_events" {
         // Engine event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
-        let engine = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
-        let strings = engine.join("adapter/src/lib.rs");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let strings = root.join("pkgs/json/adapter/src/lib.rs");
         println!("cargo:rerun-if-changed={}", strings.parent().unwrap().display());
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), format!("#[allow(dead_code, unused_imports)] #[path = {strings:?}] mod strings;\n")).unwrap();
-        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "select"], module);
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "select"], module);
         let input = out.join(format!("{module}.pruv"));
         println!("cargo:rerun-if-changed=../event-text.pruv");
         let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
@@ -551,7 +554,7 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
         let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
         let fs = root.join("bridge/fs/src/lib.rs");
-        let strings = root.join("pkgs/engineimport/adapter/src/lib.rs");
+        let strings = root.join("pkgs/json/adapter/src/lib.rs");
         for path in [&fs, &strings] {
             println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
         }

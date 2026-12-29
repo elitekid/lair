@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 pruv_ocr = { path = "pruv/bridge/ocr" }
 pruv_fs = { path = "pruv/bridge/fs" }
-pruv_str = { package = "pruv-str-adapter", path = "pruv/pkgs/engineimport/adapter" }
+pruv_str = { package = "pruv-str-adapter", path = "pruv/pkgs/json/adapter" }
 napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
 napi-derive = "=3.8.0"
 

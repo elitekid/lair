@@ -16,6 +16,7 @@ dependencies = [
  "ryu-js",
  "sha1",
  "sha2",
+ "subtle",
  "unicode-normalization",
  "url",
  "windows-sys",

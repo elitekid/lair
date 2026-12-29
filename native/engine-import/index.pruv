@@ -3,7 +3,8 @@ pub fn home(engine: str, root: str) -> String ! alloc { return crate::files::hom
 pub fn setting_names() -> Vec<String> ! alloc { return crate::files::setting_names(); }
 pub fn sources(b: [u8]) -> Vec<crate::files::Source> ! alloc { return crate::files::sources(b); }
 
-pub fn export_limit() -> i64 { return crate::json::limit_input_bytes(); }
+// The official OpenCode export limit (32 MiB), the same as IMPORT_LIMITS.exportBytes in host.cjs.
+pub fn export_limit() -> i64 { return 33554432; }
 
 // The caller has opened and checked the file. One extra byte marks a partial first line.
 pub fn read_history(b: [u8], engine: str, title: str, model: str, lim: crate::Limits) -> crate::data::Record ! alloc
