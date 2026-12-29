@@ -176,7 +176,7 @@ export type HistoryAppAction =
       waiting?: boolean;
       /** Item offset. Pass nextOffset from the result. */
       offset?: number; forAi?: true }
-  /** List a parent's direct child chats with state (running, waiting, held, failed or idle), hold count and reasons, and last error. The parent must be the calling chat or a chat below it. */
+  /** List a parent's direct child chats with state (running, waiting, held, failed or idle), hold count and reasons, and last error. */
   | { kind: 'list-children'; sessionId: string;
       /** Item offset. Pass nextOffset from the result. */
       offset?: number; forAi?: true }

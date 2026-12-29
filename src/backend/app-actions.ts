@@ -1634,18 +1634,7 @@ export class AppActionRunner {
     }
     const foreign = typeof args.sessionId === 'string' && args.sessionId !== session.id && this.host.session(args.sessionId)?.parent?.sessionId !== session.id;
     if (foreign && entry.name === 'request.session-detach-parent') return wire('wireWork.appAction.detachOnlyOwn');
-    if (foreign && (entry.name === 'request.session-children' || entry.name === 'history.list-children') && !this.isBelow(args.sessionId as string, session.id)) return wire('wireWork.appAction.childrenOnlyOwn');
     return undefined;
-  }
-
-  /** Whether the conversation sits anywhere below ancestorId, stopping at a parent loop. */
-  private isBelow(id: string, ancestorId: string): boolean {
-    const seen = new Set<string>();
-    for (let at = this.host.session(id)?.parent?.sessionId; at !== undefined && !seen.has(at); at = this.host.session(at)?.parent?.sessionId) {
-      if (at === ancestorId) return true;
-      seen.add(at);
-    }
-    return false;
   }
 
   /**
