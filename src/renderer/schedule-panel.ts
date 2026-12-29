@@ -8,7 +8,7 @@ import { t as recoveryText } from '../shared/i18n/recovery.js';
 import { engineDisplayName, engineIdOf } from './engine-label.js';
 import { summaryIndex } from './sub-sessions.js';
 import { scheduleLinkedIds, scheduleMenuEntries, type ScheduleMenuEntry } from './schedule-marks.js';
-import { busyIds, buildScheduleList, dayName, folderName, githubEventLabel, leaveForm, listBack, loginLabel, loginRemoved, paintList, repeatLabel, resetScheduleListView, reveal, setListDetail, setScheduleListDeps, triggerText, whenText } from './schedule-list.js';
+import { accountAutoLabel, busyIds, buildScheduleList, dayName, folderName, githubEventLabel, leaveForm, listBack, loginLabel, loginRemoved, paintList, pinnedTargetNote, repeatLabel, resetScheduleListView, reveal, setListDetail, setScheduleListDeps, triggerText, whenText } from './schedule-list.js';
 import { goTo } from './attention.js';
 import { panelBack, panelSeg } from './panel-kit.js';
 import { toast } from './modals.js';
@@ -469,11 +469,6 @@ function row(label: string, control: HTMLElement, hint = ''): HTMLElement {
   return wrap;
 }
 
-/** Automatic selection stays on one account while account switching is off, so the label must not promise another. */
-function accountAutoLabel(): string {
-  return t(app.snapshot?.recovery?.chatAccountSwitch === false ? 'workPanels.schedule.accountAutoNoSwitch' : 'workPanels.schedule.accountAuto');
-}
-
 function selectOf(options: { value: string; label: string }[], value: string, onChange: (value: string) => void, label: string): HTMLSelectElement {
   const select = node('select', 'cron-preview-session');
   select.setAttribute('aria-label', label);
@@ -877,7 +872,7 @@ function paintForm() {
   const paintChat = () => {
     const same = isChatSame();
     chatHint.textContent = t(draft.chat === CHAT_NONE ? 'workPanels.schedule.chat.hintNone' : same ? 'workPanels.schedule.chat.hintSame' : 'workPanels.schedule.chat.hintNew');
-    chatNote.textContent = same ? t('workPanels.schedule.chat.pinnedTarget') : '';
+    chatNote.textContent = same ? pinnedTargetNote() : '';
     chatNote.hidden = !same;
     // Show schedule differences only for a specific conversation. Recompare against current form engine, account and folder.
     chatDiff.replaceChildren(...chatDiffLines(draft).map(line => node('div', 'cron-preview-hint', line)));
@@ -992,7 +987,7 @@ function paintForm() {
     const values = {
       chat: draft.chatOptions.find(item => item.value === draft.chat)?.label ?? '',
       model: draft.tier ? [t('workPanels.schedule.engineAny'), t(`workPanels.schedule.tier.${draft.tier}`), accountAutoLabel()].join(' · ')
-        : pickedChatId(draft) ? t('workPanels.schedule.chat.pinnedTarget')
+        : pickedChatId(draft) ? pinnedTargetNote()
         : [targetLabel(choice.engine, choice.model), ...(choice.effort ? [choice.effort] : []), ...(accountText ? [accountText] : [])].join(' · '),
       folder: folderSelect.selectedOptions[0]?.textContent || t('workPanels.schedule.noFolders'),
     };
