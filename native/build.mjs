@@ -26,8 +26,8 @@ export function processTables() {
   return { loginStopPlan: plans };
 }
 
-// PRUV_ROOT points to Pruv sources (engineimport 0.4.0, documents 0.2.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = 'ea50e3f2cc7eec3e8c3f71e208ca827f145898ec';
+// PRUV_ROOT points to Pruv sources (engineimport 0.5.0, documents 0.2.1, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
+const PRUV_PIN = '36e2beb1fb0f2142fa4fc8b8cde2738e0a5c7b7d';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -83,8 +83,8 @@ export async function buildNative(out, modules, cross) {
   }
   if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
-    if (digest !== 'e6a4442a28c58b7da9c0135413298d664374761aa64396d496f3f963c01cf652') {
-      throw new Error(`engineimport 0.4.0 소스 지문이 달라: ${digest}`);
+    if (digest !== 'e67d12c72e1fcfafca4b1aa0bfa1424ecf78f2eee150b11510b850db81c7df08') {
+      throw new Error(`engineimport 0.5.0 소스 지문이 달라: ${digest}`);
     }
   }
   // checkpoints compiles these two Pruv packages into its own unit (login import hashes and ciphers).
@@ -119,7 +119,7 @@ export async function buildNative(out, modules, cross) {
     }
     if (module === 'documents' || module === 'ocr') {
       const digest = parserDigest(join(compiler.root, 'pkgs/documents'), true);
-      if (digest !== 'd8c81960b0bbce74add75de25ddd1aa3937f356b5c3c112202fa7bdaffe24e44') throw new Error(`documents 0.2.0 소스 지문이 달라: ${digest}`);
+      if (digest !== '0f0500f8694f44efebdf4414563337ed9a7e1cfa2974843ce743b603dfb40dad') throw new Error(`documents 0.2.1 소스 지문이 달라: ${digest}`);
     }
     const dir = join(target, stamp, module);
     const lib = module.replaceAll('-', '_') + '_pruv';
@@ -402,7 +402,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== '500029a0612fd7f87c67974db4edb2e9a4f66d131c26d820589918042347edc9') {
+  if (digest !== '9911a9e64fcda35a148ab20adcb9ee2378584581fb42db07c36cbeefb00a9cd8') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);

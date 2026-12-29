@@ -13,7 +13,7 @@ fn main() {
     let packages = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs");
     let source = packages.join("engineimport");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // Extend the public engineimport 0.4.0 package in OUT_DIR. Never mutate PRUV_ROOT.
+    // Extend the public engineimport 0.5.0 package in OUT_DIR. Never mutate PRUV_ROOT.
     let root = out.join("engineimport");
     fs::create_dir_all(&root).unwrap();
     let copy = |path: &str| {
