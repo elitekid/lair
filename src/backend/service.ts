@@ -2568,11 +2568,11 @@ export class SessionService {
     }
     const controller = new AbortController();
     // Workers lack app instructions. Embed the same response language line using the delegating request's effective language.
-    const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; ref?: AccountRef }): Promise<WorkerResult> => {
+    const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef }): Promise<WorkerResult> => {
       // Handoff retries share the deadline. Time out when no time remains.
       const left = remainingMs(delegation);
       // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
-      const run = runForLaunch((this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id) ?? delegation).runs!, { engine: to.engine, model: to.model, effort: to.effort, speed: to.speed, account: delegation.account }, new Date().toISOString());
+      const run = runForLaunch((this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id) ?? delegation).runs!, { engine: to.engine, model: to.model, effort: to.effort, speed: to.speed, account: to.account }, new Date().toISOString());
       if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       // A new engine after handoff must also enforce the session web scope for research.
       const webRefused = mode === 'research' ? webRefusalKind(to.engine, this.engines[to.engine].capabilities, session.web) : undefined;

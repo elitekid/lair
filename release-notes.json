@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "위임이 한도 때문에 다른 대상으로 넘어갈 때 실행 이력에 이전 계정이 적히던 문제를 고쳤습니다.",
+        "en": "When a delegation moved to another target after a usage limit, its run history could show the previous account."
+      }
+    ]
   },
   "versions": [
     {
