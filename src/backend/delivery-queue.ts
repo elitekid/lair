@@ -168,6 +168,17 @@ export function markDeliveredAny(session: Session, id: string, turnId: string, a
   return item ? markDelivered(item, turnId) : false;
 }
 
+/** Turn the refusal number of the native queue call (store_queue.pruv wq_refusal) into its error. */
+export function refuseQueueAction(refusal: number): void {
+  switch (refusal) {
+    case 1: throw new WireError(wire('wireRequests.service.queueCancelPreparing'), '대기를 보내기 시작해 첨부를 확인하고 있어. 잠시 뒤 다시 시도해 줘.');
+    case 2: throw new WireError(wire('wireRequests.service.queueItemMissing'), '대기 항목을 찾을 수 없어. 이미 실행을 시작했을 수 있어.');
+    case 3: throw new WireError(wire('wireRequests.deliveryQueue.editDeliveryDenied'), '위임 결과 항목은 고칠 수 없어. 취소하면 그 결과는 보내지 않아.');
+    case 4: throw new WireError(wire('wireRequests.deliveryQueue.textRequired'), '보낼 내용을 적어 줘.');
+    case 5: throw new WireError(wire('wireRequests.service.queueCancelAttachFull'), '입력창의 첨부가 많아 이 대기의 첨부를 돌려줄 수 없어. 첨부를 줄인 뒤 다시 취소해 줘.');
+  }
+}
+
 /** For batch ID processing only. Keep the first record per ID like find. */
 export function deliveryIndex(session: Session, delivered = false) {
   const children = new Map<string, ChildResult>();

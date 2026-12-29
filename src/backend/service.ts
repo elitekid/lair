@@ -174,7 +174,7 @@ import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, qu
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -6493,13 +6493,7 @@ export class SessionService {
       withTurns: this.active.has(session.id) || preparing || Boolean(this.storage.error),
       currentTurnId: request.kind === 'queue-resume' ? undefined : this.queueTurn(session),
     });
-    switch (result.refusal) {
-      case 1: throw new WireError(wire('wireRequests.service.queueCancelPreparing'), '대기를 보내기 시작해 첨부를 확인하고 있어. 잠시 뒤 다시 시도해 줘.');
-      case 2: throw new WireError(wire('wireRequests.service.queueItemMissing'), '대기 항목을 찾을 수 없어. 이미 실행을 시작했을 수 있어.');
-      case 3: throw new WireError(wire('wireRequests.deliveryQueue.editDeliveryDenied'), '위임 결과 항목은 고칠 수 없어. 취소하면 그 결과는 보내지 않아.');
-      case 4: throw new WireError(wire('wireRequests.deliveryQueue.textRequired'), '보낼 내용을 적어 줘.');
-      case 5: throw new WireError(wire('wireRequests.service.queueCancelAttachFull'), '입력창의 첨부가 많아 이 대기의 첨부를 돌려줄 수 없어. 첨부를 줄인 뒤 다시 취소해 줘.');
-    }
+    refuseQueueAction(result.refusal);
     if (!result.changed) return this.snapshot(session.id);
     applyQueueResult(session, result);
     if (request.kind === 'queue-resume') {

@@ -254,7 +254,9 @@ fn wq_delete(key: i64, end: i64, size: i64) -> WqCut
 
 // The empty value deletes the key. New keys are appended in assignment order.
 // All names are literal ASCII identifiers.
-fn wq_set(text: str, name: str, value: str) -> String ! alloc {
+fn wq_set(text: str, name: str, value: str) -> String ! alloc
+  ensures len(text) >= 2 ==> len(result) >= 2
+{
   let m: SwMember = wq_member(text,name);
   if len(text) < 2 { return string_from(text); }
   let mut lo: i64 = len(text)-1;
@@ -287,7 +289,9 @@ fn wq_quote(text: str) -> String ! alloc {
   return sn_add(sw_json_text(string_from("\""),text),"\"");
 }
 
-fn wq_edit(text: str, edit: str, sender: str, source: str, ai: bool) -> String ! alloc {
+fn wq_edit(text: str, edit: str, sender: str, source: str, ai: bool) -> String ! alloc
+  ensures len(text) >= 2 ==> len(result) >= 2
+{
   let mut out: String = wq_set(text,"text",edit);
   out = wq_set(out,"requestSource",source);
   out = wq_set(out,"sentFrom",sender);
@@ -304,7 +308,9 @@ fn wq_sender(sender: str, use_sender: bool) -> ref str from(sender)
   return subview(sender,0,0);
 }
 
-fn wq_release(text: str, sender: str) -> String ! alloc {
+fn wq_release(text: str, sender: str) -> String ! alloc
+  ensures len(text) >= 2 ==> len(result) >= 2
+{
   let mut out: String = wq_set(text,"state","\"pending\"");
   out = wq_set(out,"heldReason","");
   out = wq_set(out,"heldReasonI18n","");
@@ -333,6 +339,8 @@ fn wq_append_files(pending: str, files: str) -> String ! alloc
 
 fn wq_restore(pending: str, files: str) -> String ! alloc
   ensures len(pending) <= 2 ==> string_eq(result,files)
+  ensures len(pending) > 2 && len(files) > 2 && len(pending)+len(files) <= MAX_LEN && is_char_boundary(pending,len(pending)-1) && is_char_boundary(files,1) ==> len(result) == len(pending)+len(files)-1
+  ensures len(pending) > 2 && len(files) > 2 && len(pending)+len(files) <= MAX_LEN && is_char_boundary(pending,len(pending)-1) && is_char_boundary(files,1) ==> (forall k in 0..len(pending)-1: result[k] == pending[k])
 {
   if len(pending) > 2 && len(files) > 2 && len(pending)+len(files) <= MAX_LEN
     && is_char_boundary(pending,len(pending)-1) && is_char_boundary(files,1) {
@@ -485,7 +493,11 @@ fn wq_render(raw: Vec<String>, steps: Vec<WqStep>, edit: str, sender: str, sourc
   inout out: Sw_Queue_Result) -> String ! alloc
   requires len(raw) == len(steps)
   requires len(out.items) == 0
+  requires forall k in 0..len(raw): len(raw[k]) >= 2
   ensures len(out.items) == len(out.from)
+  ensures len(out.from) == count(k in 0..len(steps): steps[k].action != WQ_REMOVE)
+  ensures forall j in 0..len(steps): steps[j].action != WQ_REMOVE ==> (exists k in 0..len(out.from): out.from[k] == j)
+  ensures forall k in 0..len(out.from): steps[out.from[k]].action != WQ_KEEP ==> len(out.items[k]) >= 2
   ensures forall k in 0..len(out.from): 0 <= out.from[k] && out.from[k] < len(steps) && steps[out.from[k]].action != WQ_REMOVE
   ensures forall k in 1..len(out.from): out.from[k-1] < out.from[k]
   ensures forall k in 0..len(out.from): steps[out.from[k]].action == WQ_KEEP ==> len(out.items[k]) == 0
@@ -497,16 +509,16 @@ fn wq_render(raw: Vec<String>, steps: Vec<WqStep>, edit: str, sender: str, sourc
   for i in 0..len(from)
     invariant len(out.items) == i
     invariant forall k in 0..i: steps[from[k]].action == WQ_KEEP ==> len(out.items[k]) == 0
+    invariant forall k in 0..i: steps[from[k]].action != WQ_KEEP ==> len(out.items[k]) >= 2
   {
     let at: i64 = vec_get::<i64>(from,i);
     let text: ref str = vec_get::<String>(raw,at);
     let step: WqStep = vec_get::<WqStep>(steps,at);
     let mut updated: String = string_new();
-    if step.action == WQ_REWRITE { updated = wq_edit(text,edit,sender,source,ai); }
     if step.action == WQ_RELEASE {
       let assigned: ref str = wq_sender(sender,step.use_sender);
       updated = wq_release(text,assigned);
-    }
+    } else if step.action != WQ_KEEP { updated = wq_edit(text,edit,sender,source,ai); }
     if i > 0 { body = sn_add(move body,","); }
     if step.action == WQ_KEEP { body = sn_add(move body,text); }
     else { body = sn_add(move body,updated); }
@@ -545,6 +557,17 @@ fn wq_blank(edit: str) -> bool {
   return text.blank;
 }
 
+// A stored queue entry is a JSON object. Anything shorter cannot carry an edit and is refused.
+fn wq_objects(raw: Vec<String>) -> bool
+  ensures result ==> (forall k in 0..len(raw): len(raw[k]) >= 2)
+  ensures (forall k in 0..len(raw): len(raw[k]) >= 2) ==> result
+{
+  for i in 0..len(raw) invariant forall k in 0..i: len(raw[k]) >= 2 {
+    if len(vec_get::<String>(raw,i)) < 2 { return false; }
+  }
+  return true;
+}
+
 fn wq_changes(refusal: i64, kind: i64, held: bool) -> bool
   ensures result ==> refusal == 0 && (kind != WQ_RESUME || held)
   ensures refusal == 0 && (kind != WQ_RESUME || held) ==> result
@@ -563,6 +586,7 @@ fn wq_prepare(head: str, command: Vec<String>, facts: Vec<i64>, inout next: Stri
   let kept: i64 = vec_get::<i64>(facts,3);
   if kind == 0 || kept < 0 || kept > MAX_LEN { return wq_invalid(); }
   let raw: Vec<String> = wq_elements(wq_field(head,"queue"));
+  if !wq_objects(raw) { return wq_invalid(); }
   let items: Vec<WqItem> = wq_parse(raw,vec_get::<String>(command,1));
   let target: i64 = wq_first(items);
   let edit: ref str = vec_get::<String>(command,2);
