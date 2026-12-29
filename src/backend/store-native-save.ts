@@ -1,4 +1,4 @@
-import { settlementNative, applySettlement, type Settlement, type SettlementInput } from './store-settlement';
+import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
 import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
@@ -324,6 +324,14 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
   const rows = new SaveRows();
   const native = settlementNative();
   const save = !ctx.isTemporary(session.id) && !ctx.removed.has(session.id);
+  // Judge before planning rows. Most request ends, channel openings and rechecks save nothing,
+  // and planning would serialize the whole chat.
+  const probe = native.wdAct(input);
+  if (!probe.persist) {
+    applySettlement(session, probe, input);
+    return { changes: probe };
+  }
+  const judged = withBudgetTurns(session, input);
   let changes: Settlement | undefined;
   let published = false;
   let error: unknown;
@@ -332,19 +340,19 @@ export function settleDelegation(db: SessionDb, ctx: SaveState, session: Session
     if (save && (input.kind === 'recover' || input.kind === 'recheck') && unreadFacts(session)) planHead(rows, session);
     else if (save) writeSession(db, ctx, session, false, undefined, rows);
     commitSessions(db, ctx, rows, () => {
-      const result = native.swDelegationAct(db, input, save, ...rows.sessionValues());
+      const result = native.swDelegationAct(db, judged, save, ...rows.sessionValues());
       changes = result.changes;
       if (result.saved.code !== NEED_FULL && result.saved.code !== NEED_DETAILS) {
         // Synchronous task-ingest callbacks must observe the same row as the database.
         published = true;
-        applySettlement(session, changes, input);
+        applySettlement(session, changes, judged);
       }
       return result.saved;
     });
   } catch (reason) {
     // A pack or detail read can fail before the first native save attempt.
-    changes ??= native.wdAct(input);
-    if (!published) applySettlement(session, changes, input);
+    changes ??= judged === input ? probe : native.wdAct(judged);
+    if (!published) applySettlement(session, changes, judged);
     error = reason;
   }
   return { changes: changes!, error };

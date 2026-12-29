@@ -1,6 +1,6 @@
 // Project batch metadata independently of the save plan, which may omit packed turns.
 import { randomUUID } from 'node:crypto';
-import type { Delegation, DelegationAttempt, DelegationStatus, Session } from '../shared/contracts';
+import type { Delegation, DelegationAttempt, DelegationStatus, Session, Turn } from '../shared/contracts';
 import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION, type RunEnd } from '../shared/delegation-types';
 import type { WireText } from '../shared/i18n/wire';
 import { platformCode } from './checkpoint-native';
@@ -8,6 +8,7 @@ import type { SaveResult } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { applySettlementRows } from './delegation-state';
 import { turnsOnce, unreadFacts } from './turn-facts';
+import { RUNNING } from './requests/common';
 import { applyDeliveryChanges } from './queue-state';
 
 export type Hold = { text: string; i18n?: WireText; heldFor?: string };
@@ -43,7 +44,7 @@ export interface SettlementCommand {
 }
 interface BatchFacts {
   closing: boolean; steering: boolean; wait: number; resumed: ReadonlySet<string>;
-  hold?: (session: Session, item: Delegation, applied?: boolean) => Hold | undefined;
+  hold?: (session: Session, item: Delegation, applied?: boolean, turn?: Turn | null) => Hold | undefined;
   applyOnly?: ReadonlySet<string>; restored: Hold; interrupted: Hold; after?: Hold; recovery?: Hold;
 }
 
@@ -95,16 +96,33 @@ function observation(item: Delegation, facts: RecoveryFacts = {}) {
   };
 }
 
+const turnRow = (turn: Turn) => ({
+  id: turn.id, status: turn.status, completed: Date.parse(turn.completedAt ?? '') || 0, origin: turn.recovery?.origin ?? '',
+  budget: JSON.stringify(turn.budget) ?? '', budgetId: turn.budget?.budgetId ?? '',
+  steers: (turn.steers ?? []).map(steer => ({ status: steer.status, ids: steer.delivery ?? [] })),
+});
+
+/** A queued entry takes its budget reference from the originating turn, which a quiet recovery was judged without. */
+export function withBudgetTurns(session: Session, input: SettlementInput): SettlementInput {
+  const recovery = input.kind === 'recover' || input.kind === 'recheck';
+  if (!recovery || input.turns.length || !session.delegations?.some(item => item.budgetId)) return input;
+  return { ...input, turns: turnsOnce(session).map(turnRow) };
+}
+
 export function settlementInput(session: Session, command: SettlementCommand, batch?: BatchFacts) {
   const now = Date.now();
   const rows = session.delegations ?? [];
   const queue = session.queue ?? [];
   const budget = batch?.hold;
   const recovery = command.kind === 'recover' || command.kind === 'recheck' || command.kind === 'orphan';
-  // Only in-flight steers and originating budgets require turns during recovery.
-  const skipTurns = command.kind === 'activity' || command.kind === 'orphan'
-    || (recovery && unreadFacts(session)?.open === 0 && !rows.some(item => item.budgetId));
+  // Judging a recovery needs turns only for steers in flight. With nothing running they are left out,
+  // and withBudgetTurns adds them if the judgment turns out to save.
+  const facts = recovery ? unreadFacts(session) : undefined;
+  const quiet = recovery && (facts ? facts.open === 0 : !session.turns.some(turn => RUNNING.has(turn.status)));
+  const skipTurns = command.kind === 'activity' || command.kind === 'orphan' || quiet;
   const turns = skipTurns ? [] : recovery ? turnsOnce(session) : session.turns;
+  // One lookup table: finding each delegation's request by scanning grows with delegations times requests.
+  const turnOf = batch?.hold ? new Map(turns.map(turn => [turn.id, turn])) : undefined;
   const capacity = recovery || command.kind === 'ack' || command.kind === 'opened' ? rows.length : command.kind === 'ended' ? queue.length + 1 : 1;
   return {
     kind: command.kind, id: command.id ?? '', state: command.state ?? '', requested: command.ids ?? [],
@@ -129,19 +147,15 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
       completed: Date.parse(item.completedAt ?? '') || 0, canceled: !!item.deliveryCanceled, waiting: item.deliveryWait === true,
       restart: item.restartNotice === true, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
       correctionSent: item.correctionDeliveredTurnId !== undefined, budget: item.budgetId ?? '',
-      hold: holdValue(item.budgetId ? budget?.(session, item) : undefined),
+      hold: holdValue(item.budgetId ? budget?.(session, item, false, turnOf?.get(item.turnId) ?? null) : undefined),
       applied: holdValue(
         (command.kind === 'applied' && item.id === command.id) || (command.kind === 'ended' && batch?.applyOnly?.has(item.id))
-          ? budget?.(session, item, true) : undefined),
+          ? budget?.(session, item, true, turnOf?.get(item.turnId) ?? null) : undefined),
       applyOnly: !!batch?.applyOnly?.has(item.id),
       runs: (item.runs ?? []).map(run => ({ id: run.id, end: run.end ?? '', attempt: run.attemptId ?? '', queued: run.times.queuedAt != null,
         order: order(run), timeOrder: order(run.times) })),
     })),
-    turns: turns.map(turn => ({
-      id: turn.id, status: turn.status, completed: Date.parse(turn.completedAt ?? '') || 0, origin: turn.recovery?.origin ?? '',
-      budget: JSON.stringify(turn.budget) ?? '', budgetId: turn.budget?.budgetId ?? '',
-      steers: (turn.steers ?? []).map(steer => ({ status: steer.status, ids: steer.delivery ?? [] })),
-    })),
+    turns: turns.map(turnRow),
     children: (session.childResults ?? []).map(child => ({ id: child.id, delivered: !!child.deliveredTurnId, dropped: !!child.droppedAt })),
     queue: queue.map(item => ({ id: item.id, state: item.state, ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0, order: order(item) })),
   };

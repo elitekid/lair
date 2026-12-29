@@ -231,7 +231,7 @@ export interface BatchDeps {
   /** Whether a request is running on an engine that takes input mid-run. */
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
-  budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
+  budgetHold?: (session: Session, item: Delegation, applied?: boolean, turn?: Turn | null) => { text: string; i18n: WireText } | undefined;
   /** Delegations whose queued entry only carries an apply result. */
   applyOnly?: ReadonlySet<string>;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
@@ -303,10 +303,13 @@ export class DeliveryBatches {
   }
 
   steerOpened(session: Session): void {
+    // Every request passes here, and a chat without delegations has nothing to judge.
+    if (!session.delegations?.length) return;
     if (this.act(session, { kind: 'opened' }, true).changed) this.deps.changed();
   }
 
   runEnded(session: Session, turn: Turn): void {
+    if (!session.delegations?.length) return;
     if (this.act(session, { kind: 'ended', id: turn.id, state: turn.status }, true).changed) this.deps.changed();
   }
 

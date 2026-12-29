@@ -568,7 +568,7 @@ export class SessionService {
     session: id => this.sessions.get(id), closing: () => this.closing,
     commit: (session, input) => this.store.settleDelegation(session, input),
     saveFailed: (error, result) => this.delegationSaveFailed(error, result),
-    changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied), applyOnly: this.applyOnlyDelivery,
+    changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied, turn) => this.budget.deliveryHold(session, item, applied, turn), applyOnly: this.applyOnlyDelivery,
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;

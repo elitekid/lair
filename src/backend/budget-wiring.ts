@@ -311,8 +311,8 @@ export class BudgetWiring {
    * A borrowed budget of another chat that is gone or replaced does not end this chat's request unless the user had ended it.
    * Otherwise return undefined, including unbudgeted delegations.
    */
-  deliveryHold(session: Session, item: Delegation, applied = false): { text: string; i18n: WireText } | undefined {
-    const ref = delegationBudgetRef(session, item);
+  deliveryHold(session: Session, item: Delegation, applied = false, turn?: Turn | null): { text: string; i18n: WireText } | undefined {
+    const ref = delegationBudgetRef(session, item, turn);
     if (!ref) return undefined;
     const budget = this.budgets.current(ref);
     if (budget?.state === 'halted') return { text: HOLD_REASON, i18n: HOLD_I18N };
