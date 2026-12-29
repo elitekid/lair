@@ -497,7 +497,7 @@ fn aa_answer(t: AjTables, inout r: AaRun, inout b: AaBatch, reply: AaReply, resu
           else { string_from("It may already have finished. Do not call it again; check the state first.") };
       }
     } else {
-      // The effect observer sees the mark until executeAction would have
+      // The effect observer sees the mark until the send job would have
       // resolved. A confirmed rejection can then release it for retries.
       if r.reserved {
         b.code = string_from(code);

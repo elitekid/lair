@@ -166,7 +166,7 @@ const REVERSIBLE_PAIR: ReadonlySet<string> = new Set(['boards.board-delete-cards
 /** Strip model-supplied gate and origin fields. The main process derives origin, the channel and kind determine kind, and obsolete allowParent is ignored. */
 export const STRIPPED_ARGS: ReadonlySet<string> = new Set(['by', 'byDevice', 'byFrom', 'remote', 'actor', 'sentFrom', 'kind', 'appAction', 'tempVisible', 'noApprovalMode', 'noElicitation', 'allowParent', 'planStepToken', 'budgetSize', 'omitMissingFolders']);
 /** Check remote device status before approval to show how many devices will be revoked. */
-export const REVOKE_ALL = 'app.remote-device-revoke-all';
+const REVOKE_ALL = 'app.remote-device-revoke-all';
 
 export const RESULT_BYTES = 4 * 1024;
 /** Room for the largest page of history.read-delegation and its wrapper. */

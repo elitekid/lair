@@ -6,7 +6,7 @@ pub struct AjSummary {
   queued: i64, turn: i64, steer: i64, wrap: bool, queue_held: bool, stopped: bool
 }
 
-pub fn aj_summary(stop: bool, previous: Vec<String>, request: str, queue: Vec<McpPair>, turns: Vec<AjTurn>) -> AjSummary ! alloc {
+fn aj_summary(stop: bool, previous: Vec<String>, request: str, queue: Vec<McpPair>, turns: Vec<AjTurn>) -> AjSummary ! alloc {
   let mut pending: i64 = 0;
   let mut held: i64 = 0;
   let mut waiting: i64 = 0;

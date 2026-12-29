@@ -221,7 +221,7 @@ fn rv_pieces(v: RuleView, active: Vec<RvAccount>, text: str) -> RvPieces ! alloc
 }
 
 // None keeps the input text.
-pub fn rv_text(v: RuleView, active: Vec<RvAccount>, text: str) -> Option<String> ! alloc {
+fn rv_text(v: RuleView, active: Vec<RvAccount>, text: str) -> Option<String> ! alloc {
   if !text.contains("<!-- from ") { return None::<String>; }
   let pieces: RvPieces = rv_pieces(v,active,text);
   return Some::<String>(move pieces.shown);
@@ -280,7 +280,7 @@ fn rv_row(v: RuleView, active: Vec<RvAccount>, text: str, engines: Vec<String>, 
 }
 
 // Project both sides of a save together so matching never calls back for individual rows.
-pub fn rv_scope(v: RuleView, active: Vec<RvAccount>, filter: bool, revision: i64, blocks: Vec<RvBlock>, targets: Vec<String>, paths: Vec<String>, split: i64, legacy: bool, expected: i64) -> RvScope ! alloc {
+fn rv_scope(v: RuleView, active: Vec<RvAccount>, filter: bool, revision: i64, blocks: Vec<RvBlock>, targets: Vec<String>, paths: Vec<String>, split: i64, legacy: bool, expected: i64) -> RvScope ! alloc {
   let mut rows: Vec<RvRow> = vec_new::<RvRow>();
   let mut rev: i64 = revision;
   let mut allowed: bool = true;

@@ -5,7 +5,7 @@ pub struct AjCreate {
   title_value: String, tag_value: String, text_value: String
 }
 
-pub fn aj_create_check(a: AjCreate) -> String ! alloc {
+fn aj_create_check(a: AjCreate) -> String ! alloc {
   if a.title != "undefined" && (a.title != "string" || a.bad_title) { return string_from("title"); }
   if a.text != "undefined" && (a.text != "string" || a.text_trimmed == 0 || a.text_length > a.text_max) { return string_from("text"); }
   if a.tag != "undefined" {
@@ -17,7 +17,7 @@ pub fn aj_create_check(a: AjCreate) -> String ! alloc {
 }
 
 // Run only after validation and successful tag resolution. The host supplies the new ID.
-pub fn aj_follow(a: AjCreate) -> Vec<String> ! alloc {
+fn aj_follow(a: AjCreate) -> Vec<String> ! alloc {
   let mut plan: Vec<String> = vec_new::<String>();
   if a.title == "string" { mi_push(inout plan,string_from("title")); }
   if a.tag == "string" { mi_push(inout plan,string_from("tag")); }
@@ -60,7 +60,7 @@ pub fn aj_account(uses: Vec<String>, login: str) -> i64 {
 pub struct AjTag { id: String, name: String, display: String }
 
 // An exact ID wins even after a duplicate name. Name folding stays with JS to preserve contextual case.
-pub fn aj_tag(id: str, folded: str, tags: Vec<AjTag>) -> i64 {
+fn aj_tag(id: str, folded: str, tags: Vec<AjTag>) -> i64 {
   let mut found: i64 = -1;
   for i in 0..len(tags) {
     let tag: ref AjTag = vec_get::<AjTag>(tags,i);

@@ -299,7 +299,7 @@ export function createSessionPlace(created: { projectId?: string; folderId?: str
 }
 
 /** Caller-only data for partial or unknown outcomes and activity rows when a follow-up stops. Never sent to the model. */
-export interface CreateFollowFailure { unknown: boolean; i18n: WireText }
+export interface CreateFollowFailure { i18n: WireText }
 
 export function createFollowCall(sessionId: string, args: Record<string, unknown>, tagId: string | undefined, step: ExtraKey) {
   const calls: Record<ExtraKey, [string, Record<string, unknown>]> = {
@@ -323,6 +323,6 @@ export function createFollowError(sessionId: string, language: EngineLanguage, p
       `The conversation (${sessionId}) was created. Redo only the ${step} step with ${name}; earlier steps are done and later steps were not run.`);
   return {
     result: { did, step, stepError: done.message, ...(unknown ? { unknown: true } : {}), notRun, message },
-    failure: { unknown, i18n: done.i18n ?? wire(unknown ? 'wireWork.appAction.createFollowUnknown' : 'wireWork.appAction.createFollowFailed') },
+    failure: { i18n: done.i18n ?? wire(unknown ? 'wireWork.appAction.createFollowUnknown' : 'wireWork.appAction.createFollowFailed') },
   };
 }

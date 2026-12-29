@@ -7,7 +7,7 @@ export interface Stop { cancel(): void }
 /** One skill to locate (native/agent-tools/skill-find.pruv). kind 0 searches folders, 1 the project chain of cwd, 2 the groups of each folder. */
 export interface SkillAsk { kind: number; name: string; folders: string[] }
 
-/** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rule-files.pruv, browser-files.pruv). */
+/** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rules.pruv, browser-files.pruv). */
 export interface FileFailure { code: number; os: number; name: string; path: string }
 export interface SkillSlot { dest: string; boundary: string; hash: string; dev: number; ino: number; account: string; codex: boolean }
 interface SkillEnv { locale: string; platform: number }

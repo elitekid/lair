@@ -183,7 +183,3 @@ fn aj_decide(t: AjTables, name: str, r: AjResult, take list: String) -> AjVerdic
   return AjVerdict { outcome: move outcome, list: move list, oversized: r.data_bytes > t.data_limit,
     success: success, recorded: move recorded };
 }
-
-pub fn aj_outcome(inout s: AjRules, name: str, r: AjResult, page: AjPage) -> AjVerdict ! alloc {
-  return aj_decide(s.tables,name,r,aj_list(page));
-}

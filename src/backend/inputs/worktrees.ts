@@ -80,7 +80,7 @@ export const WORKTREES_INPUTS = {
   'worktree-merge': r => {
     if (!fits(worktreeSchema, r)) return undefined;
     const worktreeId = r.worktreeId as string;
-    // drivePlan in app-actions.ts adds this one-time marker only to this step to check the merge lock exemption. The AI list omits fields outside the contract.
+    // planJobs in app-actions.ts adds this one-time marker only to this step to check the merge lock exemption. The AI list omits fields outside the contract.
     const stepToken = typeof r.planStepToken === 'string' && /^[\da-f-]{36}$/i.test(r.planStepToken) ? { planStepToken: r.planStepToken } : {};
     if (fits(mergeRunSchema, r)) {
       return { kind: 'worktree-merge', action: 'merge', worktreeId, method: r.method as 'squash' | 'merge', message: r.message as string, expectHead: r.expectHead as string, ...stepToken };

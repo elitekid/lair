@@ -2,10 +2,10 @@
 
 // real is empty when the path cannot be resolved. stamp changes when the file behind it is replaced or edited.
 // foreign: the path resolved to a name that is not text, so real is left for the caller to spell.
-pub struct RrSpot { real: String, file: bool, size: i64, stamp: String, foreign: bool, index: i64, blocked: bool }
+pub struct RrSpot { real: String, file: bool, size: i64, stamp: String, foreign: bool, blocked: bool }
 
 fn rr_no_spot(take real: String) -> RrSpot ! alloc {
-  return RrSpot { real: move real, file: false, size: 0, stamp: string_new(), foreign: false, index: 0, blocked: false };
+  return RrSpot { real: move real, file: false, size: 0, stamp: string_new(), foreign: false, blocked: false };
 }
 
 fn rr_stamp(take out: String, value: i64) -> String ! alloc {
@@ -20,7 +20,7 @@ fn rr_spot(path: str) -> RrSpot ! fs, alloc {
   if err != 0 {
     // Only a name that is not text fails without an OS error.
     let odd: bool = last_os_error() == 0;
-    return RrSpot { real: string_new(), file: false, size: 0, stamp: string_new(), foreign: odd, index: 0, blocked: false };
+    return RrSpot { real: string_new(), file: false, size: 0, stamp: string_new(), foreign: odd, blocked: false };
   }
   let Some(info) = lstat(real,inout err) else { return rr_no_spot(move real); };
   if info.kind != 1 { return rr_no_spot(move real); }
@@ -31,6 +31,6 @@ fn rr_spot(path: str) -> RrSpot ! fs, alloc {
   stamp = rr_stamp(move stamp,info.size);
   stamp = rr_stamp(move stamp,info.mtime_ns);
   stamp = rr_stamp(move stamp,info.ctime_ns);
-  return RrSpot { real: move real, file: true, size: info.size, stamp: move stamp, foreign: false, index: 0, blocked: false };
+  return RrSpot { real: move real, file: true, size: info.size, stamp: move stamp, foreign: false, blocked: false };
 }
 
