@@ -1,0 +1,402 @@
+// Chromium value keys from macOS Keychain, Linux secret storage or Windows DPAPI. Each key tool runs once per job,
+// and a failure is remembered. Keys and values never reach a message.
+trusted rust fn bi_now_ns() -> i64 ! fs ensures true = "::pruv_host::now_ns";
+
+const BI_TOOL_MS: i64 = 120000;
+const BI_TOOL_GRACE_MS: i64 = 2000;
+const BI_OUT: i64 = 1048576;
+// Sixteen bytes for each password that secret-tool or kwallet-query returns: two schemas, at most four
+// applications, each also without its trailing newline.
+const BI_KEY_SLOTS: i64 = 32;
+
+// Failure codes of one job. 0 means success.
+const BI_OK: i64 = 0;
+const BI_NOT_FOUND: i64 = 1;
+const BI_BUSY: i64 = 2;
+const BI_FAILED: i64 = 3;
+const BI_UNSUPPORTED: i64 = 4;
+const BI_BAD_FILE: i64 = 5;
+const BI_DENIED: i64 = 6;
+const BI_TOOL_MISSING: i64 = 7;
+const BI_PRIMARY_REQUIRED: i64 = 8;
+const BI_PRIMARY_WRONG: i64 = 9;
+
+fn bi_code(code: i64) -> str {
+  if code == BI_NOT_FOUND { return "not-found"; }
+  if code == BI_BUSY { return "browser-running"; }
+  if code == BI_UNSUPPORTED { return "unsupported"; }
+  if code == BI_BAD_FILE { return "bad-file"; }
+  if code == BI_DENIED { return "keystore-denied"; }
+  if code == BI_TOOL_MISSING { return "keystore-tool-missing"; }
+  if code == BI_PRIMARY_REQUIRED { return "primary-required"; }
+  if code == BI_PRIMARY_WRONG { return "primary-wrong"; }
+  return "failed";
+}
+
+// ── Bytes and text ──
+
+// str_bytes takes a str; an owned String passes here.
+fn bi_view(text: str) -> ref [u8] from(text) { return str_bytes(text); }
+
+fn bi_bytes(data: [u8]) -> [u8] ! alloc { return copy(data); }
+
+fn bi_same(a: [u8], b: [u8]) -> bool
+  ensures result ==> len(a) == len(b)
+{
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) invariant len(a) == len(b) { if a[i] != b[i] { return false; } }
+  return true;
+}
+
+fn bi_nibble(c: i64) -> i64 ensures 0 <= result && result <= 15 {
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 65 && c <= 70 { return c-55; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return 0;
+}
+
+// The copied database hands binary columns over as hex text.
+fn bi_unhex(text: str) -> [u8] ! alloc
+  ensures len(result) == len(text)/2
+{
+  let raw: ref [u8] = str_bytes(text);
+  let n: i64 = len(raw)/2;
+  let mut out: [u8] = alloc(n,0);
+  for i in 0..n invariant len(out) == n && 2*n <= len(raw) {
+    out[i] = bi_nibble(i64(raw[2*i]))*16+bi_nibble(i64(raw[2*i+1]));
+  }
+  return move out;
+}
+
+fn bi_b64_value(c: i64) -> i64 ensures -1 <= result && result <= 63 {
+  if c >= 65 && c <= 90 { return c-65; }
+  if c >= 97 && c <= 122 { return c-71; }
+  if c >= 48 && c <= 57 { return c+4; }
+  if c == 43 || c == 45 { return 62; }
+  if c == 47 || c == 95 { return 63; }
+  return -1;
+}
+
+// Buffer.from(text,'base64'): both alphabets, other characters are skipped and '=' ends the input.
+fn bi_b64_decode(text: [u8]) -> [u8] ! alloc
+  ensures len(result) <= len(text)
+{
+  let mut wide: [u8] = alloc(len(text),0);
+  let mut n: i64 = 0;
+  let mut held: i64 = 0;
+  let mut bits: i64 = 0;
+  for i in 0..len(text)
+    invariant len(wide) == len(text) && 0 <= n && n <= i && 0 <= bits && bits <= 6 && 0 <= held && held < 64 {
+    let c: i64 = i64(text[i]);
+    if c == 61 { break; }
+    let v: i64 = bi_b64_value(c);
+    if v < 0 { continue; }
+    if bits == 0 { held = v; bits = 6; continue; }
+    if bits == 6 { wide[n] = held*4+v/16; held = v%16; bits = 4; }
+    else if bits == 4 { wide[n] = (held%16)*16+v/4; held = v%4; bits = 2; }
+    else { wide[n] = (held%4)*64+v; held = 0; bits = 0; }
+    n = n+1;
+  }
+  let mut out: [u8] = alloc(n,0);
+  for i in 0..n invariant len(out) == n && n <= len(wide) { out[i] = wide[i]; }
+  return move out;
+}
+
+fn bi_b64_encode(data: [u8]) -> String ! alloc {
+  let all: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let mut out: String = string_new();
+  let mut i: i64 = 0;
+  while i < len(data) invariant 0 <= i && i <= len(data) decreases len(data)-i {
+    let left: i64 = len(data)-i;
+    let a: i64 = i64(data[i]);
+    let b: i64 = if left > 1 { i64(data[i+1]) } else { 0 };
+    let c: i64 = if left > 2 { i64(data[i+2]) } else { 0 };
+    let second: i64 = (a%4)*16+b/16;
+    let third: i64 = (b%16)*4+c/64;
+    out = add_text(move out,path_view(all,a/4,a/4+1));
+    out = add_text(move out,path_view(all,second,second+1));
+    if left > 1 { out = add_text(move out,path_view(all,third,third+1)); } else { out = add_text(move out,"="); }
+    if left > 2 { out = add_text(move out,path_view(all,c%64,c%64+1)); } else { out = add_text(move out,"="); }
+    i = if left > 2 { i+3 } else { len(data) };
+  }
+  return move out;
+}
+
+// ── Key tools ──
+
+struct BiRun { ok: bool, missing: bool, out: [u8] }
+
+// Whether a program that did not start is absent. Only reached after a failed start, so nothing runs here.
+fn bi_absent(program: str) -> bool ! proc, alloc {
+  let argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let names: ProcessArgs = proc_args_new();
+  let values: ProcessArgs = proc_args_new();
+  let mut err: i64 = 0;
+  let child: Option<LiveProcess> = proc_live_spawn(program,argv,false,"",names,values,true,false,0,inout err);
+  match child {
+    Some(p) => {
+      let mut tail: [u8] = alloc(0,0);
+      match proc_live_end(move p,0,inout tail) { Ok(code) => {} Err(code) => {} }
+      return false;
+    }
+    None => { return err == 3; }
+  }
+}
+
+// One bounded run without a shell. Arguments are passed as they are and secrets only through stdin.
+fn bi_tool(program: str, args: Vec<String>, stdin: [u8]) -> BiRun ! proc, alloc {
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) { if len(argv) < 16 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); } }
+  let mut input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  if len(stdin) > 0 { vec_push::<ref [u8]>(inout input,stdin); }
+  let names: ProcessArgs = proc_args_new();
+  let values: ProcessArgs = proc_args_new();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let flag: Stop = new_cancel(-1);
+  let s: ExecStatus = proc_exec(program,argv,"",names,values,true,input,-1,
+    inout out,BI_OUT,inout err,8192,false,BI_TOOL_MS,BI_TOOL_GRACE_MS,BI_TOOL_GRACE_MS,flag);
+  drop_stop(move flag);
+  let mut missing: bool = false;
+  if !s.spawned { missing = bi_absent(program); }
+  // A pipe that could not be read (error) may leave a cut password.
+  let ok: bool = s.spawned && s.exited && s.error == 0 && !s.timed_out && !s.overflow && s.code == 0;
+  return BiRun { ok: ok, missing: missing, out: move out };
+}
+
+fn bi_arg(take list: Vec<String>, text: str) -> Vec<String> ! alloc {
+  if len(list) >= 16 { return move list; }
+  return vec_push::<String>(move list,string_from(text));
+}
+
+// Without one trailing newline.
+fn bi_line(data: [u8]) -> i64 ensures 0 <= result && result <= len(data) {
+  if len(data) > 0 && data[len(data)-1] == 10 { return len(data)-1; }
+  return len(data);
+}
+
+fn bi_derive(password: [u8], iterations: u32, inout out: [u8]) -> () ! alloc
+  requires 1 <= iterations && len(out) == 16
+  ensures len(out) == 16
+{
+  crate::digest::pbkdf2_hmac_sha1(password,str_bytes("saltysalt"),iterations,inout out);
+}
+
+// Keys are kept as bytes (16 for CBC, 32 for GCM, empty if there is none). The expanded form has fixed-length
+// arrays, which a job state cannot hold, so each value expands its key.
+pub struct BiKeys {
+  mac_state: i64, mac: [u8],
+  win_state: i64, win: [u8],
+  secret_done: bool, secret: [u8], secret_count: i64, secret_missing: bool,
+  wallet_done: bool, wallet: [u8], wallet_count: i64, wallet_missing: bool,
+  v11: [u8]
+}
+
+fn bi_keys() -> BiKeys ! alloc {
+  let secret: [u8] = alloc(16*BI_KEY_SLOTS,0);
+  let wallet: [u8] = alloc(16*BI_KEY_SLOTS,0);
+  let mac: [u8] = alloc(0,0);
+  let win: [u8] = alloc(0,0);
+  let v11: [u8] = alloc(0,0);
+  return BiKeys { mac_state: 0, mac: move mac, win_state: 0, win: move win,
+    secret_done: false, secret: move secret, secret_count: 0, secret_missing: false,
+    wallet_done: false, wallet: move wallet, wallet_count: 0, wallet_missing: false, v11: move v11 };
+}
+
+fn bi_put_key(inout slots: [u8], inout count: i64, password: [u8]) -> () ! alloc
+  requires len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS
+  ensures len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS
+{
+  if len(password) == 0 || count >= BI_KEY_SLOTS { return; }
+  let mut key: [u8] = alloc(16,0);
+  bi_derive(password,1,inout key);
+  let at: i64 = 16*count;
+  for i in 0..16
+    invariant len(slots) == 16*BI_KEY_SLOTS && len(key) == 16 && 0 <= at && at+16 <= len(slots) {
+    slots[at+i] = key[i];
+  }
+  count = count+1;
+}
+
+// A password counts as it is printed and also without its trailing newline.
+fn bi_offer(inout slots: [u8], inout count: i64, password: [u8]) -> () ! alloc
+  requires len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS
+  ensures len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS
+{
+  bi_put_key(inout slots,inout count,password);
+  let stop: i64 = bi_line(password);
+  if stop != len(password) { bi_put_key(inout slots,inout count,subview(password,0,stop)); }
+}
+
+fn bi_mac_key(tool: str, service: str, account: str, inout keys: BiKeys) -> i64 ! proc, alloc {
+  if len(service) == 0 { return BI_DENIED; }
+  let mut args: Vec<String> = vec_new::<String>();
+  args = bi_arg(move args,"find-generic-password");
+  args = bi_arg(move args,"-w");
+  args = bi_arg(move args,"-s");
+  args = bi_arg(move args,service);
+  if len(account) > 0 {
+    args = bi_arg(move args,"-a");
+    args = bi_arg(move args,account);
+  }
+  let none: [u8] = alloc(0,0);
+  let run: BiRun = bi_tool(tool,args,none);
+  if !run.ok { return BI_DENIED; }
+  let stop: i64 = bi_line(run.out);
+  if stop == 0 { return BI_DENIED; }
+  let mut key: [u8] = alloc(16,0);
+  bi_derive(subview(run.out,0,stop),1003,inout key);
+  keys.mac = move key;
+  return BI_OK;
+}
+
+fn bi_secret_keys(tool: str, apps: Vec<String>, inout keys: BiKeys) -> () ! proc, alloc {
+  let mut slots: [u8] = alloc(16*BI_KEY_SLOTS,0);
+  let mut count: i64 = 0;
+  // A local, so the loops leave the other key fields as they are.
+  let mut missing: bool = keys.secret_missing;
+  for schema in 0..2
+    invariant len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS {
+    for i in 0..len(apps)
+      invariant len(slots) == 16*BI_KEY_SLOTS && 0 <= count && count <= BI_KEY_SLOTS {
+      if missing { break; }
+      let mut args: Vec<String> = vec_new::<String>();
+      args = bi_arg(move args,"lookup");
+      args = bi_arg(move args,"xdg:schema");
+      args = bi_arg(move args,if schema == 0 { "chrome_libsecret_os_crypt_password_v2" } else { "chrome_libsecret_os_crypt_password" });
+      args = bi_arg(move args,"application");
+      args = bi_arg(move args,vec_get::<String>(apps,i));
+      let none: [u8] = alloc(0,0);
+      let run: BiRun = bi_tool(tool,args,none);
+      if run.missing { missing = true; }
+      if run.ok { bi_offer(inout slots,inout count,run.out); }
+    }
+  }
+  keys.secret = move slots;
+  keys.secret_count = count;
+  keys.secret_missing = missing;
+}
+
+fn bi_wallet_keys(tool: str, folder: str, entry: str, inout keys: BiKeys) -> () ! proc, alloc {
+  if len(entry) == 0 && len(folder) == 0 {
+    keys.wallet_missing = true;
+    return;
+  }
+  let mut args: Vec<String> = vec_new::<String>();
+  args = bi_arg(move args,"-r");
+  args = bi_arg(move args,entry);
+  args = bi_arg(move args,"-f");
+  args = bi_arg(move args,folder);
+  args = bi_arg(move args,"kdewallet");
+  let none: [u8] = alloc(0,0);
+  let run: BiRun = bi_tool(tool,args,none);
+  if run.missing { keys.wallet_missing = true; }
+  if !run.ok { return; }
+  let mut slots: [u8] = alloc(16*BI_KEY_SLOTS,0);
+  let mut count: i64 = 0;
+  bi_offer(inout slots,inout count,subview(run.out,0,bi_line(run.out)));
+  keys.wallet = move slots;
+  keys.wallet_count = count;
+}
+
+// The DPAPI-wrapped value goes in and the key comes out as base64, only through the pipes.
+fn bi_dpapi(tool: str, wrapped: [u8]) -> BiRun ! proc, alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  args = bi_arg(move args,"-NoProfile");
+  args = bi_arg(move args,"-NonInteractive");
+  args = bi_arg(move args,"-Command");
+  args = bi_arg(move args,"$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$i=[Console]::In.ReadToEnd().Trim();$b=[Convert]::FromBase64String($i);$o=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser');[Console]::Out.Write([Convert]::ToBase64String($o))");
+  let text: String = bi_b64_encode(wrapped);
+  return bi_tool(tool,args,bi_view(text));
+}
+
+// os_crypt.encrypted_key in Local State, without its "DPAPI" tag. Empty if it is absent or has another form.
+fn bi_wrapped_key(root: str) -> [u8] ! fs, alloc {
+  let state: String = bs_text(true,root,"Local State");
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bi_view(state));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return alloc(0,0); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let crypt: i64 = crate::access::field(doc,0,"os_crypt");
+      let id: i64 = gj_get(doc,crypt,"encrypted_key");
+      if id < 0 || crate::access::kind(doc,id) != 4 { return alloc(0,0); }
+      let value: String = gj_string(doc,id);
+      let raw: [u8] = bi_b64_decode(bi_view(value));
+      if !r_tag(raw,0,"DPAPI") || len(raw) < 5 { return alloc(0,0); }
+      return bi_bytes(subview(raw,5,len(raw)));
+    }
+  }
+}
+
+fn bi_win_key(tool: str, root: str, inout keys: BiKeys) -> i64 ! fs, proc, alloc {
+  let wrapped: [u8] = bi_wrapped_key(root);
+  if len(wrapped) == 0 { return BI_DENIED; }
+  let run: BiRun = bi_dpapi(tool,wrapped);
+  if !run.ok { return BI_DENIED; }
+  let key: [u8] = bi_b64_decode(run.out);
+  if len(key) != 32 { return BI_DENIED; }
+  keys.win = move key;
+  return BI_OK;
+}
+
+// ── Values ──
+
+// 0 plain text, 1 undecryptable, 2 app bound (Windows v20), 3 unknown format.
+struct BiPlain { status: i64, data: [u8] }
+
+fn bi_none(status: i64) -> BiPlain ! alloc {
+  let data: [u8] = alloc(0,0);
+  return BiPlain { status: status, data: move data };
+}
+
+fn bi_is_utf8(data: [u8]) -> bool {
+  match str_from_utf8_view(data) {
+    Some(text) => { return true; }
+    None => { return false; }
+  }
+}
+
+// AES-128-CBC with the fixed all-space IV over the bytes after the 3-byte prefix. Padding must be valid.
+fn bi_cbc(aes: crate::cipher::Aes, value: [u8]) -> BiPlain ! alloc {
+  if len(value) < 19 || (len(value)-3)%16 != 0 || len(value) > 1073741824 { return bi_none(1); }
+  let iv: [u8] = alloc(16,32);
+  let body: ref [u8] = subview(value,3,len(value));
+  let mut out: [u8] = alloc(len(body),0);
+  let n: i64 = crate::cipher::aes_cbc_decrypt(aes,iv,body,inout out);
+  if n < 0 || n > len(out) { return bi_none(1); }
+  return BiPlain { status: 0, data: bi_bytes(subview(out,0,n)) };
+}
+
+// AES-256-GCM: 3-byte prefix, 12-byte nonce, ciphertext, 16-byte tag.
+fn bi_gcm(aes: crate::cipher::Aes, value: [u8]) -> BiPlain ! alloc {
+  if len(value) < 31 || len(value) > 1073741824 { return bi_none(1); }
+  let nonce: ref [u8] = subview(value,3,15);
+  let body: ref [u8] = subview(value,15,len(value)-16);
+  let tag: ref [u8] = subview(value,len(value)-16,len(value));
+  let aad: [u8] = alloc(0,0);
+  let mut out: [u8] = alloc(len(body),0);
+  let ok: bool = crate::cipher::aes_gcm_decrypt(aes,nonce,aad,body,tag,inout out);
+  if !ok { return bi_none(1); }
+  return BiPlain { status: 0, data: move out };
+}
+
+// A candidate value: cookies of newer Chromium start with the SHA-256 of their host (hash, empty if none).
+fn bi_accept(plain: [u8], hash: [u8]) -> bool {
+  if len(hash) == 0 { return bi_is_utf8(plain); }
+  if len(plain) < 32 || len(hash) != 32 { return false; }
+  return bi_same(subview(plain,0,32),hash) && bi_is_utf8(subview(plain,32,len(plain)));
+}
+
+// The first candidate key that decrypts this value becomes the v11 key, else empty. Later rows try again.
+fn bi_match(slots: [u8], count: i64, value: [u8], hash: [u8]) -> [u8] ! alloc {
+  if len(slots) != 16*BI_KEY_SLOTS || count < 0 || count > BI_KEY_SLOTS { return alloc(0,0); }
+  for i in 0..count invariant len(slots) == 16*BI_KEY_SLOTS && count <= BI_KEY_SLOTS {
+    let key: ref [u8] = subview(slots,16*i,16*i+16);
+    let aes: crate::cipher::Aes = crate::cipher::aes_new(key);
+    let plain: BiPlain = bi_cbc(aes,value);
+    if plain.status == 0 && bi_accept(plain.data,hash) { return bi_bytes(key); }
+  }
+  return alloc(0,0);
+}
+
+fn bi_prefix(value: [u8], tag: str) -> bool { return len(value) >= 3 && r_tag(value,0,tag); }
