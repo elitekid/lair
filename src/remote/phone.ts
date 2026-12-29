@@ -37,7 +37,6 @@ import type { FolderScopeInfo } from '../shared/requests/project-folders';
 import type { RelocateBlockCode, RelocatePlan } from '../shared/requests/project-relocate';
 import { PROJECT_FILTER_ACTIVITIES, PROJECT_FILTER_STATES, PROJECT_GROUP_MAX, PROJECT_GROUP_NAME_MAX, type ProjectFilterRule, type ProjectGroupRequest } from '../shared/requests/project-groups';
 import { computeProjectStats, effectiveRule, projectMatches, viewClock } from '../logic/project-view';
-import { PROJECT_FOLDER_LIMIT } from '../shared/project';
 import { ANSWER_LANGUAGE_VALUES, PRESET_VALUES } from '../shared/settings-catalog';
 import type { SettingsTopicsView } from '../logic/settings-topics';
 import { policyGet, policySet, type PolicyHost, type PolicySetArgs } from './phone-policy';
@@ -51,7 +50,7 @@ import type { BudgetSize, SetRequestBudgetRequest } from '../shared/request-budg
 import type { SystemResourcesSummary } from '../shared/requests/system-resources';
 import type { ResourcePercents } from '../logic/resource-percents';
 import { phoneResourcePercents } from '../backend/system-resources/wire-summary';
-import { CONVERSATION_COLORS, CONVERSATION_TAG_MAX, CONVERSATION_TAG_NAME_MAX } from '../shared/conversation-color';
+import { CONVERSATION_COLORS, CONVERSATION_TAG_NAME_MAX } from '../shared/conversation-color';
 import type { ApprovalMode } from '../shared/core-types';
 import { type Board, type BoardCard, type BoardChange, type BoardMoveResult, type BoardSummary, type Note, type NoteChange, type NoteSummary, type PreviewTab,
   BRANCH_MISSING_PREFIX, type AppRequest, type SettingsProposal, type SettingsProposalItem, type Approval, type BaseFileView, type FileVersionList, type FileVersionView, type Delegation, type Turn, type ChangesResult, type UpdateStatus, type CommonMemoryResult, type ElicitationValue, type EngineInfo, type EnginePathResult, type EvidenceOpen, type ResetCreditResult, type FilePreview, type ProjectSourceList, type MemoryResult, type ProjectFilesResult, type ProjectRulesResult, type RestorePlan, type RestoreRunResult, type SearchResult, type Snapshot } from '../shared/contracts';
@@ -69,7 +68,7 @@ import { maskIdentity, RUNTIME_SERVER_BLOCKED_PHONE_FEATURES, type RegistryAuthC
 import type { ScheduleInput, ScheduleListResult, SchedulePrecheck } from '../shared/schedules';
 import type { DelegationBridge } from '../shared/delegation-bridge';
 import { processes } from '../backend/process-native';
-import { delegationFileOf, delegationOf, enginesOf, fileVersionListOf, fileVersionViewOf, evidenceOpenOf, memoryResultOf, memorySessionIds, projectsOf, rowOf, scheduleOf, scrub, scrubWireArgs, sourceListOf, turnContextOf, turnOf, updateViewOf, viewOf } from './phone-shapes';
+import { delegationFileOf, delegationOf, enginesOf, fileVersionListOf, fileVersionViewOf, evidenceOpenOf, memoryResultOf, memorySessionIds, scheduleOf, scrub, scrubWireArgs, sourceListOf, updateViewOf } from './phone-shapes';
 import { deviceRefusal, lowerRulesCode, phoneRefusal } from './refusal';
 import { isWireText, wire, wireKo, type WireText } from '../shared/i18n/wire';
 import type { PhoneEvents } from './phone-events';
@@ -924,37 +923,29 @@ export function createPhone(host: PhoneHost) {
 
     // Session lists and views
     'sessions.list': async ctx => {
-      const result = await readCtx<RemoteRows>(ctx, { kind: 'remote-rows' });
-      host.events.noteProjects(result.projects ?? []);
-      return { sessions: result.rows.map(row => rowOf(row, host.events.rev(row.id), host.events.projectNames())), folders: result.folders ?? [],
-        // Use the same projectsOf projection in phone-shapes as events for additional folders. Use the PC limit constant.
-        projects: projectsOf(result.projects),
-        folderStatus: result.folderStatus ?? {}, tags: result.tags ?? [], tagMax: CONVERSATION_TAG_MAX, projectFolderMax: PROJECT_FOLDER_LIMIT };
+      const rows = await readTextCtx(ctx, { kind: 'remote-rows' });
+      return new PhoneJson(host.events.listSessions(rows));
     },
     'session.open': async ctx => {
       const sessionId = String(ctx.args.sessionId);
       // Reread if a draft event or other update changed the baseline mid-read so a new open revision cannot overwrite a newer draft with stale text.
-      let open: RemoteOpen;
+      let open: string;
       for (let attempt = 0; ; attempt++) {
         const generation = host.events.baseGeneration(sessionId);
-        open = await readCtx<RemoteOpen>(ctx, { kind: 'remote-open', sessionId, turnLimit: Number(ctx.args.turns ?? 10), showsTurns: true, ...(ctx.recordScope ? { recordScope: 'view' } : {}) });
+        open = await readTextCtx(ctx, { kind: 'remote-open', sessionId, turnLimit: Number(ctx.args.turns ?? 10), showsTurns: true, ...(ctx.recordScope ? { recordScope: 'view' } : {}) });
         if (host.events.baseGeneration(sessionId) === generation || attempt >= 2) break;
       }
-      if (!open.state.session || !open.row) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
-      const contract = ctx.contract ?? 1;
-      const structured = ctx.structuredApprovals === true;
-      const context = turnContextOf(open);
-      const turnMore = { browser: ctx.more?.browser === true };
-      const view = viewOf(open, host.events.bumpForOpen(sessionId), open.state.session.turns.map(turn => turnOf(turn, context, structured, turnMore)), host.events.projectNames(), contract);
-      host.events.opened(ctx.device.id, sessionId, open, view, contract, structured, ctx.recordScope === true, turnMore.browser);
-      return view;
+      const body = host.events.openSession(ctx.device.id, sessionId, open, ctx.contract ?? 1,
+        ctx.structuredApprovals === true, ctx.recordScope === true, ctx.more?.browser === true);
+      if (body === null) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
+      return new PhoneJson(body);
     },
     'session.turns': async ctx => {
       const sessionId = String(ctx.args.sessionId);
       const turns = await readTextCtx(ctx, { kind: 'session-turns', sessionId, turnIds: ctx.args.turnIds });
       // Fetch only the header with turnLimit 1 for the workspace and worktree context required by Turn.rewind.
       const open = await readTextCtx(ctx, { kind: 'remote-open', sessionId, turnLimit: 1 });
-      const body = processes().phoneTurns(turns, open, JSON.stringify(host.events.rev(sessionId)),
+      const body = host.events.turns(turns, open, sessionId,
         ctx.structuredApprovals === true, ctx.more?.browser === true);
       if (!body.length) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
       return new PhoneJson(body);

@@ -938,6 +938,19 @@ fn phone_turn_finish(inout out: [u8], d: crate::json::JsonDocument, turn: i64, h
   phone_turn_rules(inout out,d,tail[8]);
 }
 
+// One projected turn object. `d` holds the turn, `header` is the remote-open
+// answer the context came from. Both may be the same document.
+fn phone_turn_one(inout out: [u8], d: crate::json::JsonDocument, turn: i64, header: crate::json::JsonDocument, ctx: PhoneTurnContext, structured: bool, browser: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+  requires crate::json::doc_members(header)
+{
+  arr_push(inout out,123);
+  phone_turn_start(inout out,d,turn);
+  phone_turn_approvals(inout out,d,turn,ctx.english,ctx.session,ctx.assistant,structured,browser);
+  phone_turn_finish(inout out,d,turn,header,ctx);
+  arr_push(inout out,125);
+}
+
 fn phone_turn_body(inout out: [u8], d: crate::json::JsonDocument, header: crate::json::JsonDocument, rev: str, structured: bool, browser: bool) -> () ! alloc
   requires crate::json::doc_members(d)
   requires crate::json::doc_members(header)
@@ -954,11 +967,7 @@ fn phone_turn_body(inout out: [u8], d: crate::json::JsonDocument, header: crate:
     decreases stop-turn
   {
     phone_sep(inout out);
-    arr_push(inout out,123);
-    phone_turn_start(inout out,d,turn);
-    phone_turn_approvals(inout out,d,turn,ctx.english,ctx.session,ctx.assistant,structured,browser);
-    phone_turn_finish(inout out,d,turn,header,ctx);
-    arr_push(inout out,125);
+    phone_turn_one(inout out,d,turn,header,ctx,structured,browser);
     turn = phone_next(d,turn);
   }
   arr_push(inout out,93,125);
@@ -966,7 +975,7 @@ fn phone_turn_body(inout out: [u8], d: crate::json::JsonDocument, header: crate:
 
 // Validate the revision before embedding its JSON directly in the envelope.
 // As with phone_meta, the empty string signals an unconfirmed result.
-pub fn phone_turns(turns_json: str, open_json: str, rev_json: str, structured: bool, browser: bool) -> [u8] ! alloc {
+fn phone_turns(turns_json: str, open_json: str, rev_json: str, structured: bool, browser: bool) -> [u8] ! alloc {
   let none: [u8] = alloc(0,0);
   let mut out: [u8] = alloc(0,0);
   match es_json(rev_json) {

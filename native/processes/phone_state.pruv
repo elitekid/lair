@@ -1,0 +1,1383 @@
+// The event boundary owns no socket or registry objects. A step can suspend
+// only by moving a job into jobs. Its token is never reused after a reset.
+const PE_MEMORY: i64 = 600000;
+const PE_SPLIT: i64 = 131072;
+const PE_PATCH: i64 = 250;
+const PE_RESTORE: i64 = 1;
+const PE_NOTICE: i64 = 2;
+const PE_WATCH: i64 = 3;
+const PE_ROWS: i64 = 4;
+const PE_GROUP: i64 = 5;
+const PE_META: i64 = 6;
+const PE_TERMINALS: i64 = 7;
+
+fn pe_lag(backlog: i64, bulk: bool) -> bool
+  requires backlog >= 0
+  ensures result ==> (!bulk && backlog > 262144)
+  ensures (!bulk && backlog > 262144) ==> result
+{
+  return !bulk && backlog > 262144;
+}
+
+fn pe_replay(same: bool, integer: bool, after: i64, seq: i64, floor: i64) -> bool
+  requires floor >= 0
+  ensures result ==> (same && integer && after >= 0 && after <= seq && after >= floor)
+  ensures (same && integer && after >= 0 && after <= seq && after >= floor) ==> result
+{
+  return same && integer && after >= 0 && after <= seq && after >= floor;
+}
+
+fn pe_current(same: bool, start: i64, reg: i64) -> bool
+  ensures result ==> (same && start == reg)
+  ensures (same && start == reg) ==> result
+{
+  return same && start == reg;
+}
+
+// Raw control traffic (pong, device.changed, etc.) is legal before resume.
+fn pe_deliver(resumed: bool, open: bool) -> bool
+  ensures result ==> (resumed && open)
+  ensures (resumed && open) ==> result
+{
+  return resumed && open;
+}
+
+fn pe_slot_current(present: bool, ticket: i64, expected: i64) -> bool
+  ensures result ==> (present && ticket == expected)
+  ensures (present && ticket == expected) ==> result
+{
+  return present && ticket == expected;
+}
+
+fn pe_full_read(full: bool, settings: bool, dirty: bool, watching: bool) -> bool
+  ensures result ==> (full || (settings && (dirty || watching)))
+  ensures (full || (settings && (dirty || watching))) ==> result
+{
+  return full || (settings && (dirty || watching));
+}
+
+pub struct PeEntry { key: [u8], value: [u8] }
+// Ordered entries and a lookup index. Deletions leave holes until compaction.
+pub struct PeTable { entries: Vec<PeEntry>, index: HashMap<String,i64> }
+pub struct PeId { id: [u8], ticket: i64 }
+pub struct PeIds { list: Vec<PeId>, index: HashMap<String,i64> }
+// The comparison baseline of one watched session, built while installing it.
+pub struct PeBase {
+  row: [u8], header: PeTable, draft: [u8], queue: [u8], older: [u8], turns: PeTable
+}
+// A slot keeps the baseline as flat ordered lists: Pruv does not accept
+// deeper tables inside a connection. Lookup maps are rebuilt when comparing.
+pub struct PeSlot {
+  id: [u8], ticket: i64, ready: bool,
+  row: [u8], header: Vec<PeEntry>, draft: [u8], queue: [u8], older: [u8], turns: Vec<PeEntry>
+}
+// session is empty for regular frames and replay. A chunk owns a frozen
+// head and turn records, independent of any subsequent baseline updates.
+pub struct PeQueued { data: [u8], bulk: bool, session: [u8], seq: i64, turns: Vec<PeEntry> }
+pub struct PeConn {
+  id: [u8], device: [u8], contract: i64, structured: bool, scoped: bool, browser: bool,
+  resumed: bool, off: bool, killed: bool, bad: bool, scope: [u8],
+  watches: Vec<PeSlot>, version: i64, ticket: i64,
+  pending: i64, queued: i64, draining: bool, queue: Vec<PeQueued>, head: i64
+}
+pub struct PeVariants { high: [u8], low: [u8], browser: [u8], simple: [u8] }
+pub struct PeStored {
+  seq: i64, at: i64, attention: bool, bytes: i64, high: [u8], low: [u8], browser: [u8], simple: [u8]
+}
+pub struct PeJob {
+  token: i64, stage: i64, epoch: [u8], reg: i64, conn: [u8], version: i64,
+  message: [u8], restored: [u8], ids: PeIds, cursor: i64,
+  generation: i64, full: bool, meta: bool, terminals: bool, revs: HashMap<String,i64>,
+  watched: PeIds, watchers: PeIds, group: PeIds, scope: i64, base_gen: i64
+}
+pub struct PeClock { epoch: [u8], seq: i64, revs: HashMap<String,i64>, generations: HashMap<String,i64> }
+pub struct PhoneState {
+  clock: PeClock, active: bool, priming: bool, serial: i64, jobs: Vec<PeJob>,
+  conns: Vec<PeConn>, history: VecDeque<PeStored>, bytes: i64,
+  names: PvNames, rows: PeTable, projects: HashMap<String,i64>, lists: PeTable,
+  attention: [u8], engines: [u8], settings: PeTable, windows: PeTable,
+  dirty: PeIds, full: bool, settings_dirty: bool, meta: bool, terminals: bool,
+  flushing: bool, generation: i64, flush_timer: bool, stop_timer: bool,
+  dictation_timer: bool, dictation: [u8]
+}
+pub struct PeOut { now: i64, reg: i64, effects: [u8], blob: [u8], invalid: HashMap<String,i64> }
+
+fn pe_empty() -> [u8] ! alloc {
+  let out: [u8] = alloc(0,0);
+  return move out;
+}
+fn pe_text(t: str) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  phone_write(inout out,t);
+  return move out;
+}
+fn pe_add(inout out: [u8], b: [u8]) -> () ! alloc {
+  if len(out) <= ES_MAX-len(b) { arr_append(inout out,b,0,len(b)); }
+}
+fn pe_copy(b: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  pe_add(inout out,b);
+  return move out;
+}
+fn pe_eq(a: [u8], b: [u8]) -> bool {
+  return len(a) == len(b) && eq_range(a,0,b,0,len(a));
+}
+fn pe_span(d: crate::json::JsonDocument, id: i64) -> ref [u8] from(d) {
+  if id < 0 || id >= len(d.tape)/6 { return subview(d.source,0,0); }
+  return subview(d.source,d.tape[6*id+1],d.tape[6*id+2]);
+}
+fn pe_field(d: crate::json::JsonDocument, id: i64, key: str) -> [u8] ! alloc
+  requires crate::json::doc_members(d)
+{
+  return pe_copy(pe_span(d,rg_field(d,id,key)));
+}
+fn pe_true(d: crate::json::JsonDocument, key: str) -> bool
+  requires crate::json::doc_members(d)
+{
+  return rg_kind(d,rg_field(d,0,key)) == 2;
+}
+fn pe_int(d: crate::json::JsonDocument, key: str) -> i64
+  requires crate::json::doc_members(d)
+{
+  let n: crate::access::Number = crate::access::number(d,rg_field(d,0,key));
+  return n.integer;
+}
+fn pe_num(inout out: [u8], n: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),n);
+  phone_write(inout out,digits);
+}
+fn pe_prop(inout out: [u8], key: str, value: [u8]) -> () ! alloc {
+  if len(value) == 0 { return; }
+  phone_key(inout out,key);
+  pe_add(inout out,value);
+}
+fn pe_pair(inout out: [u8], key: [u8], value: [u8]) -> () ! alloc {
+  phone_sep(inout out);
+  pe_add(inout out,key);
+  arr_push(inout out,58);
+  pe_add(inout out,value);
+}
+fn pe_inc(n: i64) -> i64 {
+  if n >= 9007199254740991 { return 1; }
+  return n+1;
+}
+fn pe_plus(a: i64, b: i64) -> i64
+  ensures 0 <= result && result <= 9007199254740991
+{
+  if a < 0 || b < 0 || a > 9007199254740991-b { return 9007199254740991; }
+  return a+b;
+}
+fn pe_sub(a: i64, b: i64) -> i64
+  ensures result >= 0
+{
+  if b < 0 || a < b { return 0; }
+  return a-b;
+}
+fn pe_map() -> HashMap<String,i64> ! alloc { return map_new::<String,i64>(); }
+fn pe_get(m: HashMap<String,i64>, key: [u8], fallback: i64) -> i64 ! alloc {
+  let name: String = es_text(key);
+  if let Some(n) = map_get::<String,i64>(m,name) { return n; }
+  return fallback;
+}
+fn pe_set(inout m: HashMap<String,i64>, key: [u8], n: i64) -> () ! alloc {
+  if len(m) < ES_MAX { let name: String = es_text(key);
+    m = map_insert::<String,i64>(move m,move name,n); }
+}
+fn pe_ids() -> PeIds ! alloc { return PeIds { list: vec_new::<PeId>(), index: pe_map() }; }
+fn pe_include(inout ids: PeIds, id: [u8], ticket: i64) -> () ! alloc {
+  if len(ids.list) >= ES_MAX || pe_has(ids.index,id) { return; }
+  pe_set(inout ids.index,id,len(ids.list));
+  ids.list = vec_push::<PeId>(move ids.list,PeId { id: pe_copy(id), ticket: ticket });
+}
+fn pe_has(m: HashMap<String,i64>, key: [u8]) -> bool ! alloc {
+  let name: String = es_text(key);
+  return map_contains::<String,i64>(m,name);
+}
+fn pe_remove(inout m: HashMap<String,i64>, key: [u8]) -> bool ! alloc {
+  let name: String = es_text(key);
+  return map_remove::<String,i64>(inout m,name);
+}
+fn pe_table() -> PeTable ! alloc { return PeTable { entries: vec_new::<PeEntry>(), index: pe_map() }; }
+fn pe_same(t: PeTable, key: [u8], value: [u8]) -> bool ! alloc {
+  let i: i64 = pe_get(t.index,key,-1);
+  return i >= 0 && i < len(t.entries) && pe_eq(vec_get::<PeEntry>(t.entries,i).value,value);
+}
+fn pe_lookup(t: PeTable, key: [u8]) -> [u8] ! alloc {
+  let i: i64 = pe_get(t.index,key,-1);
+  if i >= 0 && i < len(t.entries) { return pe_copy(vec_get::<PeEntry>(t.entries,i).value); }
+  return pe_empty();
+}
+fn pe_store(inout t: PeTable, key: [u8], take value: [u8]) -> () ! alloc {
+  let i: i64 = pe_get(t.index,key,-1);
+  match vec_at_mut::<PeEntry>(inout t.entries,i) {
+    Some(entry) => { entry.value = move value; return; }
+    None => {}
+  }
+  if len(t.entries) >= ES_MAX { return; }
+  pe_set(inout t.index,key,len(t.entries));
+  t.entries = vec_push::<PeEntry>(move t.entries,PeEntry { key: pe_copy(key), value: move value });
+}
+fn pe_compact(inout t: PeTable) -> () ! alloc {
+  if len(t.entries) <= 2*len(t.index) { return; }
+  let mut kept: Vec<PeEntry> = vec_new::<PeEntry>();
+  let count: i64 = len(t.entries);
+  for i in 0..count {
+    match vec_at_mut::<PeEntry>(inout t.entries,i) {
+      Some(entry) => {
+        if len(entry.key) > 0 && len(kept) < ES_MAX {
+          pe_set(inout t.index,entry.key,len(kept));
+          let key: [u8] = move entry.key; entry.key = pe_empty();
+          let value: [u8] = move entry.value; entry.value = pe_empty();
+          kept = vec_push::<PeEntry>(move kept,PeEntry { key: move key, value: move value });
+        }
+      }
+      None => {}
+    }
+  }
+  t.entries = move kept;
+}
+
+pub fn phone_new(epoch: str) -> PhoneState ! alloc {
+  let quoted: String = rg_quote(string_new(),epoch);
+  return PhoneState {
+    clock: PeClock { epoch: pe_text(quoted), seq: 0, revs: pe_map(), generations: pe_map() },
+    active: false, priming: false, serial: 0, jobs: vec_new::<PeJob>(),
+    conns: vec_new::<PeConn>(), history: vec_new::<PeStored>(), bytes: 0,
+    names: pv_names_new(), rows: pe_table(), projects: pe_map(), lists: pe_table(),
+    attention: pe_empty(), engines: pe_empty(), settings: pe_table(), windows: pe_table(),
+    dirty: pe_ids(), full: false, settings_dirty: false, meta: false, terminals: false,
+    flushing: false, generation: 0, flush_timer: false, stop_timer: false,
+    dictation_timer: false, dictation: pe_empty()
+  };
+}
+fn pe_revision(clock: PeClock, n: i64) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"epoch\":");
+  pe_add(inout out,clock.epoch);
+  phone_write(inout out,",\"n\":");
+  pe_num(inout out,n);
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_moved(inout clock: PeClock, id: [u8]) -> () ! alloc {
+  let n: i64 = pe_inc(pe_get(clock.generations,id,0));
+  pe_set(inout clock.generations,id,n);
+}
+fn pe_bump(inout clock: PeClock, id: [u8]) -> [u8] ! alloc {
+  let n: i64 = pe_inc(pe_get(clock.revs,id,0));
+  pe_set(inout clock.revs,id,n);
+  return pe_revision(clock,n);
+}
+fn pe_rev_for(inout clock: PeClock, inout j: PeJob, id: [u8]) -> [u8] ! alloc {
+  let mut n: i64 = pe_get(clock.revs,id,0);
+  if pe_get(j.revs,id,-1) != n {
+    n = pe_inc(n);
+    pe_set(inout clock.revs,id,n);
+    pe_set(inout j.revs,id,n);
+  }
+  return pe_revision(clock,n);
+}
+pub fn phone_generation(state: PhoneState, session_json: str) -> i64 ! alloc {
+  return pe_get(state.clock.generations,str_bytes(session_json),0);
+}
+pub fn phone_turns_at(state: PhoneState, turns_json: str, open_json: str, session_json: str,
+                      structured: bool, browser: bool) -> [u8] ! alloc {
+  let rev: [u8] = pe_revision(state.clock,pe_get(state.clock.revs,str_bytes(session_json),0));
+  let text: String = string_from_utf8_lossy(rev);
+  return phone_turns(turns_json,open_json,text,structured,browser);
+}
+
+fn pe_effect(inout o: PeOut, name: str) -> () ! alloc {
+  phone_sep(inout o.effects);
+  phone_write(inout o.effects,"{\"e\":\"");
+  phone_write(inout o.effects,name);
+  arr_push(inout o.effects,34);
+}
+fn pe_blob(inout o: PeOut, data: [u8]) -> () ! alloc {
+  phone_key(inout o.effects,"o"); pe_num(inout o.effects,len(o.blob));
+  phone_key(inout o.effects,"n"); pe_num(inout o.effects,len(data));
+  pe_add(inout o.blob,data);
+}
+fn pe_body(inout o: PeOut, data: [u8]) -> () ! alloc {
+  pe_effect(inout o,"body");
+  pe_blob(inout o,data);
+  arr_push(inout o.effects,125);
+}
+fn pe_timer(inout o: PeOut, name: str, ms: i64) -> () ! alloc {
+  pe_effect(inout o,if ms < 0 { "clear" } else { "timer" });
+  phone_write(inout o.effects,",\"name\":\"");
+  phone_write(inout o.effects,name);
+  arr_push(inout o.effects,34);
+  if ms >= 0 { phone_key(inout o.effects,"ms"); pe_num(inout o.effects,ms); }
+  arr_push(inout o.effects,125);
+}
+fn pe_log(inout o: PeOut, prefix: str, error: [u8]) -> () ! alloc {
+  pe_effect(inout o,"log");
+  phone_write(inout o.effects,",\"m\":\"");
+  phone_write(inout o.effects,prefix);
+  if len(error) >= 2 { pe_add(inout o.effects,subview(error,1,len(error)-1)); }
+  arr_push(inout o.effects,34,125);
+}
+fn pe_conn_effect(inout o: PeOut, name: str, c: PeConn) -> () ! alloc {
+  pe_effect(inout o,name);
+  pe_prop(inout o.effects,"c",c.id);
+  arr_push(inout o.effects,125);
+}
+fn pe_job(s: PhoneState, o: PeOut, stage: i64) -> PeJob ! alloc {
+  return PeJob {
+    token: 0, stage: stage, epoch: pe_copy(s.clock.epoch), reg: o.reg,
+    conn: pe_empty(), version: 0, message: pe_empty(), restored: pe_empty(),
+    ids: pe_ids(), cursor: 0, generation: s.generation, full: false, meta: false,
+    terminals: false, revs: pe_map(), watched: pe_ids(), watchers: pe_ids(),
+    group: pe_ids(), scope: 0, base_gen: 0
+  };
+}
+fn pe_valid(s: PhoneState, o: PeOut, j: PeJob) -> bool {
+  return pe_current(pe_eq(s.clock.epoch,j.epoch),j.reg,o.reg);
+}
+fn pe_suspend(inout s: PhoneState, inout o: PeOut, take job: PeJob, request: [u8]) -> () ! alloc {
+  let mut j: PeJob = move job;
+  // Never alias an old operation number at the JS safe-integer boundary.
+  if s.serial >= 9007199254740991 || len(s.jobs) >= ES_MAX { return; }
+  s.serial = s.serial+1;
+  j.token = s.serial;
+  if j.stage == PE_RESTORE || j.stage == PE_NOTICE || j.stage == PE_TERMINALS {
+    if j.stage == PE_RESTORE { pe_effect(inout o,"lastRestore"); }
+    else if j.stage == PE_NOTICE { pe_effect(inout o,"restoreNotice"); }
+    else { pe_effect(inout o,"terminalList"); }
+    phone_key(inout o.effects,"job"); pe_num(inout o.effects,j.token);
+    if j.stage != PE_RESTORE { pe_prop(inout o.effects,"c",j.conn); }
+    if j.stage == PE_NOTICE { pe_prop(inout o.effects,"at",request); }
+  } else {
+    pe_effect(inout o,"read");
+    phone_key(inout o.effects,"t"); pe_num(inout o.effects,j.token);
+    if len(j.conn) == 0 { phone_write(inout o.effects,",\"c\":null"); }
+    else { pe_prop(inout o.effects,"c",j.conn); }
+    pe_blob(inout o,request);
+  }
+  arr_push(inout o.effects,125);
+  s.jobs = vec_push::<PeJob>(move s.jobs,move j);
+}
+
+fn pe_find(conns: Vec<PeConn>, id: [u8]) -> i64 {
+  for i in 0..len(conns) { if pe_eq(vec_get::<PeConn>(conns,i).id,id) { return i; } }
+  return -1;
+}
+fn pe_context(inout conns: Vec<PeConn>, inout o: PeOut, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let off: i64 = rg_field(d,0,"off");
+  let bad: i64 = rg_field(d,0,"bad");
+  let mut closed: HashMap<String,i64> = pe_map();
+  for i in 1..len(d.tape)/6 {
+    if d.tape[6*i+4] == off { pe_set(inout closed,pe_span(d,i),1); }
+    if d.tape[6*i+4] == bad { pe_set(inout o.invalid,pe_span(d,i),1); }
+  }
+  let n: i64 = len(conns);
+  for i in 0..n {
+    match vec_at_mut::<PeConn>(inout conns,i) {
+      Some(c) => {
+        c.off = c.killed || pe_has(closed,c.id);
+        c.bad = pe_has(o.invalid,c.id);
+      }
+      None => {}
+    }
+  }
+}
+fn pe_envelope(epoch: [u8], seq: i64, kind: str) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"type\":\"");
+  phone_write(inout out,kind);
+  phone_write(inout out,"\",\"epoch\":");
+  pe_add(inout out,epoch);
+  phone_write(inout out,",\"seq\":");
+  pe_num(inout out,seq);
+  return move out;
+}
+fn pe_frame(epoch: [u8], seq: i64, kind: str, payload: [u8]) -> [u8] ! alloc {
+  if len(payload) < 2 { return pe_empty(); }
+  if string_eq(kind,"settings.changed") {
+    match crate::parse::parse_json(payload) {
+      crate::json::JsonParse::Parsed(d) => { return pe_spread(epoch,seq,kind,d,true); }
+      crate::json::JsonParse::Failed(err) => {}
+    }
+  }
+  let mut out: [u8] = pe_envelope(epoch,seq,kind);
+  if len(payload) > 2 { arr_push(inout out,44); }
+  pe_add(inout out,subview(payload,1,len(payload)));
+  return move out;
+}
+// Object spread preserves the position of the original property. Integer
+// index keys sort ahead of all other keys, including the envelope.
+fn pe_index_key(key: [u8]) -> bool {
+  if len(key) < 3 || len(key) > 12 || (len(key) > 3 && key[1] == 48) { return false; }
+  let mut n: i64 = 0;
+  for i in 1..(len(key)-1) {
+    if key[i] < 48 || key[i] > 57 || n < 0 || n > 429496729 { return false; }
+    n = 10*n+key[i]-48;
+  }
+  return n < 4294967295;
+}
+fn pe_spread(epoch: [u8], seq: i64, kind: str, d: crate::json::JsonDocument, numbered: bool) -> [u8] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut out: [u8] = pe_text("{");
+  let stop: i64 = phone_end(d,0,6);
+  let mut k: i64 = 1;
+  while k+1 < stop
+    invariant 1 <= k && k <= len(d.tape)/6
+    decreases stop-k
+  {
+    if !pe_index_key(pe_span(d,k)) { break; }
+    phone_member(inout out,d,k); phone_raw(inout out,d,k+1);
+    k = phone_next(d,k+1);
+  }
+  let t: i64 = rg_field(d,0,"type");
+  phone_key(inout out,"type");
+  if t >= 0 { phone_raw(inout out,d,t); }
+  else { arr_push(inout out,34); phone_write(inout out,kind); arr_push(inout out,34); }
+  if numbered {
+    let e: i64 = rg_field(d,0,"epoch");
+    let n: i64 = rg_field(d,0,"seq");
+    phone_key(inout out,"epoch");
+    if e >= 0 { phone_raw(inout out,d,e); } else { pe_add(inout out,epoch); }
+    phone_key(inout out,"seq");
+    if n >= 0 { phone_raw(inout out,d,n); } else { pe_num(inout out,seq); }
+  }
+  while k+1 < stop
+    invariant 1 <= k && k <= len(d.tape)/6
+    decreases stop-k
+  {
+    if !crate::access::key_is(d,k,"type") && (!numbered || (!crate::access::key_is(d,k,"epoch") && !crate::access::key_is(d,k,"seq"))) {
+      phone_member(inout out,d,k); phone_raw(inout out,d,k+1);
+    }
+    k = phone_next(d,k+1);
+  }
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_write(inout c: PeConn, inout o: PeOut, text: [u8], drain: bool) -> () ! alloc {
+  if c.off { return; }
+  c.pending = pe_plus(c.pending,len(text));
+  pe_effect(inout o,"send");
+  pe_prop(inout o.effects,"c",c.id);
+  pe_blob(inout o,text);
+  phone_write(inout o.effects,if drain { ",\"drain\":true}" } else { ",\"drain\":false}" });
+}
+fn pe_clear_queue(inout c: PeConn) -> () ! alloc {
+  c.queue = vec_new::<PeQueued>();
+  c.head = 0;
+  c.queued = 0;
+}
+// Moves a waiting item out, leaving an empty hole behind.
+fn pe_pull(inout q: Vec<PeQueued>, at: i64) -> PeQueued ! alloc {
+  match vec_at_mut::<PeQueued>(inout q,at) {
+    Some(item) => {
+      let data: [u8] = move item.data; item.data = pe_empty();
+      let session: [u8] = move item.session; item.session = pe_empty();
+      let turns: Vec<PeEntry> = move item.turns; item.turns = vec_new::<PeEntry>();
+      return PeQueued { data: move data, bulk: item.bulk, session: move session, seq: item.seq, turns: move turns };
+    }
+    None => {}
+  }
+  return PeQueued { data: pe_empty(), bulk: false, session: pe_empty(), seq: 0, turns: vec_new::<PeEntry>() };
+}
+fn pe_drain(inout c: PeConn, inout o: PeOut, epoch: [u8]) -> () ! alloc {
+  if c.draining { return; }
+  if c.off { pe_clear_queue(inout c); return; }
+  if c.head < 0 || c.head >= len(c.queue) { return; }
+  let item: PeQueued = pe_pull(inout c.queue,c.head);
+  c.head = c.head+1;
+  if c.head >= len(c.queue) { c.queue = vec_new::<PeQueued>(); c.head = 0; }
+  else if c.head >= 64 && c.head >= len(c.queue)-c.head { let sent: i64 = c.head; vec_drain::<PeQueued>(inout c.queue,0,sent); c.head = 0; }
+  c.draining = true;
+  if len(item.session) > 0 {
+    let text: [u8] = pe_snapshot_frame(epoch,item);
+    pe_write(inout c,inout o,text,true);
+  } else {
+    if !item.bulk { c.queued = pe_sub(c.queued,len(item.data)); }
+    pe_write(inout c,inout o,item.data,true);
+  }
+}
+fn pe_send(inout c: PeConn, inout o: PeOut, epoch: [u8], text: [u8], bulk: bool) -> () ! alloc {
+  if c.off { return; }
+  let backlog: i64 = pe_plus(c.pending,c.queued);
+  if pe_lag(backlog,bulk) {
+    pe_effect(inout o,"log");
+    phone_write(inout o.effects,",\"m\":\"폰 소식 연결을 끊음 · 못 보낸 양 ");
+    pe_num(inout o.effects,backlog);
+    phone_write(inout o.effects,"B\"}");
+    c.off = true;
+    c.killed = true;
+    pe_conn_effect(inout o,"kill",c);
+    return;
+  }
+  // A draining write with an empty queue does not delay a regular frame.
+  if !bulk && len(c.queue) == 0 { pe_write(inout c,inout o,text,false); return; }
+  if len(c.queue) < ES_MAX {
+    c.queue = vec_push::<PeQueued>(move c.queue,PeQueued { data: pe_copy(text), bulk: bulk, session: pe_empty(), seq: 0, turns: vec_new::<PeEntry>() });
+    if !bulk { c.queued = pe_plus(c.queued,len(text)); }
+  }
+  pe_drain(inout c,inout o,epoch);
+}
+fn pe_to(inout clock: PeClock, inout c: PeConn, inout o: PeOut, kind: str, data: [u8]) -> () ! alloc {
+  if !c.resumed { return; }
+  clock.seq = pe_inc(clock.seq);
+  if !pe_deliver(c.resumed,!c.off) { return; }
+  let frame: [u8] = pe_frame(clock.epoch,clock.seq,kind,data);
+  pe_send(inout c,inout o,clock.epoch,frame,false);
+}
+fn pe_resync(clock: PeClock, inout c: PeConn, inout o: PeOut) -> () ! alloc {
+  let frame: [u8] = pe_frame(clock.epoch,clock.seq,"resync",str_bytes("{}"));
+  pe_send(inout c,inout o,clock.epoch,frame,false);
+}
+fn pe_prune(inout s: PhoneState, now: i64) -> () ! alloc {
+  let count: i64 = len(s.history);
+  for i in 0..count {
+    if len(s.history) == 0 { break; }
+    let at: i64 = vec_get::<PeStored>(s.history,0).at;
+    if (now < -9007199254740991 || at >= now-PE_MEMORY) && len(s.history) <= 5000 && s.bytes <= 8388608 { break; }
+    match vec_pop_front::<PeStored>(inout s.history) {
+      Some(old) => { s.bytes = pe_sub(s.bytes,old.bytes); }
+      None => { break; }
+    }
+  }
+}
+fn pe_stored(inout c: PeConn, inout o: PeOut, epoch: [u8], item: PeStored, bulk: bool) -> () ! alloc {
+  if !pe_deliver(c.resumed,!c.off) { return; }
+  if item.attention && c.browser {
+    if !c.structured && len(item.simple) > 0 { pe_send(inout c,inout o,epoch,item.simple,bulk); return; }
+    if len(item.browser) > 0 { pe_send(inout c,inout o,epoch,item.browser,bulk); return; }
+  }
+  let low: bool = if item.attention { !c.structured } else { c.contract < 2 };
+  if low && len(item.low) > 0 { pe_send(inout c,inout o,epoch,item.low,bulk); }
+  else { pe_send(inout c,inout o,epoch,item.high,bulk); }
+}
+fn pe_retain(inout s: PhoneState, inout o: PeOut, attention: bool, take frames: PeVariants) -> () ! alloc {
+  let size: i64 = len(frames.high)+len(frames.low)+len(frames.browser)+len(frames.simple);
+  let mut f: PeVariants = move frames;
+  let high: [u8] = move f.high; f.high = pe_empty();
+  let low: [u8] = move f.low; f.low = pe_empty();
+  let browser: [u8] = move f.browser; f.browser = pe_empty();
+  let simple: [u8] = move f.simple; f.simple = pe_empty();
+  let item: PeStored = PeStored {
+    seq: s.clock.seq, at: o.now, attention: attention, bytes: size,
+    high: move high, low: move low, browser: move browser, simple: move simple
+  };
+  // The item must reach current clients even if it alone exceeds the history limit.
+  let n: i64 = len(s.conns);
+  for i in 0..n {
+    match vec_at_mut::<PeConn>(inout s.conns,i) {
+      Some(c) => { pe_stored(inout c,inout o,s.clock.epoch,item,false); }
+      None => {}
+    }
+  }
+  if len(s.history) < ES_MAX {
+    s.history = vec_push::<PeStored>(move s.history,move item);
+    s.bytes = pe_plus(s.bytes,size);
+  }
+  pe_prune(inout s,o.now);
+}
+fn pe_variants(take high: [u8]) -> PeVariants ! alloc {
+  return PeVariants { high: move high, low: pe_empty(), browser: pe_empty(), simple: pe_empty() };
+}
+fn pe_emit(inout s: PhoneState, inout o: PeOut, kind: str, data: PeVariants) -> () ! alloc {
+  if !s.active || s.priming { return; }
+  s.clock.seq = pe_inc(s.clock.seq);
+  let frames: PeVariants = PeVariants {
+    high: pe_frame(s.clock.epoch,s.clock.seq,kind,data.high),
+    low: pe_frame(s.clock.epoch,s.clock.seq,kind,data.low),
+    browser: pe_frame(s.clock.epoch,s.clock.seq,kind,data.browser),
+    simple: pe_frame(s.clock.epoch,s.clock.seq,kind,data.simple)
+  };
+  pe_retain(inout s,inout o,string_eq(kind,"attention.changed"),move frames);
+}
+fn pe_one(inout s: PhoneState, inout o: PeOut, kind: str, take data: [u8]) -> () ! alloc {
+  let variants: PeVariants = pe_variants(move data);
+  pe_emit(inout s,inout o,kind,variants);
+}
+
+// Gregorian date in UTC, using March as the first month of a 400-year era.
+fn pe_pad(inout out: [u8], n: i64, width: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),n);
+  if width > len(digits) && width <= 6 { for i in len(digits)..width { arr_push(inout out,48); } }
+  phone_write(inout out,digits);
+}
+fn pe_iso(inout out: [u8], now: i64) -> () ! alloc {
+  if now < -8640000000000000 || now > 8640000000000000 { return; }
+  let ms: i64 = (now%86400000+86400000)%86400000;
+  let z: i64 = (now-ms)/86400000+719468;
+  let era: i64 = if z >= 0 { z/146097 } else { (z-146096)/146097 };
+  let day: i64 = z-era*146097;
+  if day < 0 || day >= 146097 { return; }
+  let y: i64 = (day-day/1460+day/36524-day/146096)/365;
+  let doy: i64 = day-(365*y+y/4-y/100);
+  let m: i64 = (5*doy+2)/153;
+  let dom: i64 = doy-(153*m+2)/5+1;
+  let month: i64 = if m < 10 { m+3 } else { m-9 };
+  let year: i64 = y+400*era+if month <= 2 { 1 } else { 0 };
+  if year < 0 { arr_push(inout out,45); pe_pad(inout out,-year,6); }
+  else if year > 9999 { arr_push(inout out,43); pe_pad(inout out,year,6); }
+  else { pe_pad(inout out,year,4); }
+  arr_push(inout out,45); pe_pad(inout out,month,2);
+  arr_push(inout out,45); pe_pad(inout out,dom,2);
+  arr_push(inout out,84); pe_pad(inout out,ms/3600000,2);
+  arr_push(inout out,58); pe_pad(inout out,(ms/60000)%60,2);
+  arr_push(inout out,58); pe_pad(inout out,(ms/1000)%60,2);
+  arr_push(inout out,46); pe_pad(inout out,ms%1000,3);
+  arr_push(inout out,90);
+}
+fn pe_resume(inout s: PhoneState, inout o: PeOut, at: i64, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if at < 0 || at >= len(s.conns) || vec_get::<PeConn>(s.conns,at).resumed { return; }
+  let mut j: PeJob = pe_job(s,o,PE_RESTORE);
+  j.message = pe_copy(d.source);
+  pe_prune(inout s,o.now);
+  let mut floor: i64 = s.clock.seq;
+  if len(s.history) > 0 { floor = pe_sub(vec_get::<PeStored>(s.history,0).seq,1); }
+  let after: crate::access::Number = crate::access::number(d,rg_field(d,0,"after"));
+  let same: bool = pe_eq(s.clock.epoch,pe_span(d,rg_field(d,0,"epoch")));
+  let replay: bool = floor >= 0 && pe_replay(same,after.has_integer,after.integer,s.clock.seq,floor);
+  match vec_at_mut::<PeConn>(inout s.conns,at) {
+    Some(c) => {
+      c.resumed = true;
+      pe_conn_effect(inout o,"resumed",c);
+      let mut hello: [u8] = pe_text("{\"type\":\"hello\",\"epoch\":");
+      pe_add(inout hello,s.clock.epoch);
+      phone_write(inout hello,",\"now\":\"");
+      pe_iso(inout hello,o.now);
+      arr_push(inout hello,34,125);
+      pe_send(inout c,inout o,s.clock.epoch,hello,false);
+      if replay {
+        for i in 0..len(s.history) {
+          let item: ref PeStored = vec_get::<PeStored>(s.history,i);
+          if item.seq > after.integer { pe_stored(inout c,inout o,s.clock.epoch,item,true); }
+        }
+      } else { pe_resync(s.clock,inout c,inout o); }
+      j.conn = pe_copy(c.id);
+      j.version = c.version;
+    }
+    None => { return; }
+  }
+  pe_suspend(inout s,inout o,move j,str_bytes(""));
+}
+
+fn pe_list_fields(inout out: [u8], inout cache: PeTable, d: crate::json::JsonDocument, http: bool) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let keys: [str; 4] = ["folders","projects","folderStatus","tags"];
+  let mut changed: bool = false;
+  for i in 0..4 {
+    let id: i64 = rg_field(d,0,keys[i]);
+    let mut raw: [u8] = pe_empty();
+    if rg_kind(d,id) <= 0 { phone_write(inout raw,if i == 2 { "{}" } else { "[]" }); }
+    else { phone_raw(inout raw,d,id); }
+    let name: [u8] = pe_text(keys[i]);
+    if !http && pe_same(cache,name,raw) { continue; }
+    changed = true;
+    phone_key(inout out,keys[i]);
+    if i == 1 { pv_projects(inout out,d,id); } else { pe_add(inout out,raw); }
+    if i == 3 { phone_key(inout out,"tagMax"); pe_num(inout out,pv_tag_max()); }
+    if !http { pe_store(inout cache,name,move raw); }
+  }
+  if http { phone_key(inout out,"projectFolderMax"); pe_num(inout out,pv_folder_max()); }
+  return changed;
+}
+fn pe_list(inout s: PhoneState, inout o: PeOut, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pv_names_note(inout s.names,d,rg_field(d,0,"projects"));
+  let mut out: [u8] = pe_text("{\"sessions\":[");
+  let rows: i64 = rg_field(d,0,"rows");
+  let stop: i64 = phone_end(d,rows,5);
+  if stop == 0 { return; }
+  let mut i: i64 = rows+1;
+  while i < stop
+    invariant 0 <= i && i <= len(d.tape)/6
+    decreases stop-i
+  {
+    let n: i64 = pe_get(s.clock.revs,pe_span(d,rg_field(d,i,"id")),0);
+    let rev: [u8] = pe_revision(s.clock,n);
+    phone_sep(inout out);
+    let project: bool = pv_row(inout out,d,i,rev,s.names,false);
+    i = phone_next(d,i);
+  }
+  arr_push(inout out,93);
+  let fields: bool = pe_list_fields(inout out,inout s.lists,d,true);
+  arr_push(inout out,125);
+  pe_body(inout o,out);
+}
+fn pe_row_key(d: crate::json::JsonDocument, row: i64, names: PvNames) -> [u8] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut key: [u8] = pe_copy(pe_span(d,row));
+  let project: i64 = rg_field(d,row,"projectId");
+  if phone_truth(d,project) {
+    let name: [u8] = pv_names_of(names,pe_span(d,project));
+    arr_push(inout key,124);
+    if len(name) > 2 { pe_add(inout key,name); }
+  }
+  return move key;
+}
+fn pe_removed(id: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"sessionId\":");
+  pe_add(inout out,id);
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_rows(inout s: PhoneState, inout o: PeOut, inout j: PeJob, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if j.full { pv_names_note(inout s.names,d,rg_field(d,0,"projects")); }
+  let mut seen: HashMap<String,i64> = pe_map();
+  let mut out: [u8] = pe_text("{\"rows\":[");
+  let mut changed: bool = false;
+  let rows: i64 = rg_field(d,0,"rows");
+  let stop: i64 = phone_end(d,rows,5);
+  if stop != 0 {
+    let mut i: i64 = rows+1;
+    while i < stop
+      invariant 0 <= i && i <= len(d.tape)/6
+      decreases stop-i
+    {
+      let id: [u8] = pe_field(d,i,"id");
+      if j.full { pe_set(inout seen,id,1); }
+      let key: [u8] = pe_row_key(d,i,s.names);
+      if !pe_same(s.rows,id,key) {
+        changed = true;
+        pe_store(inout s.rows,id,move key);
+        let rev: [u8] = pe_rev_for(inout s.clock,inout j,id);
+        phone_sep(inout out);
+        let cleared: bool = pe_has(s.projects,id);
+        let member: bool = pv_row(inout out,d,i,rev,s.names,cleared);
+        if member { pe_set(inout s.projects,id,1); }
+        else { let gone: bool = pe_remove(inout s.projects,id); }
+      }
+      i = phone_next(d,i);
+    }
+  }
+  let mut removed: PeIds = pe_ids();
+  if j.full {
+    for i in 0..len(s.rows.entries) {
+      let row: ref PeEntry = vec_get::<PeEntry>(s.rows.entries,i);
+      if len(row.key) > 0 && !pe_has(seen,row.key) { pe_include(inout removed,row.key,i); }
+    }
+  } else {
+    let missing: i64 = rg_field(d,0,"missing");
+    let end: i64 = phone_end(d,missing,5);
+    if end > 0 {
+      for i in missing+1..end {
+        if d.tape[6*i+4] != missing { continue; }
+        let at: i64 = pe_get(s.rows.index,pe_span(d,i),-1);
+        if at >= 0 { pe_include(inout removed,pe_span(d,i),at); }
+      }
+    }
+  }
+  phone_write(inout out,"],\"removed\":[");
+  for i in 0..len(removed.list) {
+    let row: ref PeId = vec_get::<PeId>(removed.list,i);
+    let gone: bool = pe_remove(inout s.rows.index,row.id);
+    let forgotten: bool = pe_remove(inout s.projects,row.id);
+    match vec_at_mut::<PeEntry>(inout s.rows.entries,row.ticket) {
+      Some(entry) => { entry.key = pe_empty(); entry.value = pe_empty(); }
+      None => {}
+    }
+    phone_sep(inout out); pe_add(inout out,row.id);
+  }
+  pe_compact(inout s.rows);
+  arr_push(inout out,93);
+  if j.full {
+    let fields: bool = pe_list_fields(inout out,inout s.lists,d,false);
+    changed = changed || fields;
+  }
+  arr_push(inout out,125);
+  if changed || len(removed.list) > 0 { pe_one(inout s,inout o,"sessions.changed",move out); }
+  for i in 0..len(removed.list) {
+    let payload: [u8] = pe_removed(vec_get::<PeId>(removed.list,i).id);
+    pe_one(inout s,inout o,"session.removed",move payload);
+  }
+}
+
+// The browser list contains every non-schedule item. It determines the
+// ordinary list too. Compare the source items, not just the wire projection.
+fn pe_attention(inout s: PhoneState, inout o: PeOut, d: crate::json::JsonDocument, id: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let stop: i64 = phone_end(d,id,5);
+  if stop == 0 { return; }
+  let mut browser: bool = false;
+  let mut low: bool = false;
+  let mut simple: bool = false;
+  let mut key: [u8] = pe_text("[[");
+  let mut i: i64 = id+1;
+  while i < stop
+    invariant 0 <= i && i <= len(d.tape)/6
+    decreases stop-i
+  {
+    let kind: i64 = rg_field(d,i,"kind");
+    if !phone_is(d,kind,"schedule") {
+      phone_sep(inout key); phone_raw(inout key,d,i);
+      let wait: bool = phone_is(d,kind,"browser-wait");
+      let approval: i64 = rg_field(d,rg_field(d,i,"approval"),"kind");
+      if wait || phone_is(d,approval,"browser-handoff") { browser = true; }
+      if phone_is(d,approval,"app-action") {
+        simple = true;
+        if !wait { low = true; }
+      }
+    }
+    i = phone_next(d,i);
+  }
+  let none: [u8] = pe_empty();
+  let mut data: PeVariants = pe_variants(move none);
+  phone_attention(inout data.high,d,id,true,false);
+  arr_push(inout key,93,44);
+  match crate::parse::parse_json(data.high) {
+    crate::json::JsonParse::Parsed(a) => { phone_raw(inout key,a,rg_field(a,0,"problems")); }
+    crate::json::JsonParse::Failed(err) => { return; }
+  }
+  arr_push(inout key,93);
+  if pe_eq(key,s.attention) { return; }
+  s.attention = move key;
+  if low { phone_attention(inout data.low,d,id,false,false); }
+  if browser {
+    phone_attention(inout data.browser,d,id,true,true);
+    if simple { phone_attention(inout data.simple,d,id,false,true); }
+  }
+  pe_emit(inout s,inout o,"attention.changed",data);
+}
+fn pe_settings(inout s: PhoneState, inout o: PeOut, d: crate::json::JsonDocument) -> () ! alloc {
+  let end: i64 = phone_end(d,0,6);
+  let open: [u8] = pe_text("{");
+  let mut data: PeVariants = pe_variants(move open);
+  let mut legacy: [u8] = pe_text("{");
+  let mut k: i64 = 1;
+  while k+1 < end
+    invariant 1 <= k && k <= len(d.tape)/6
+    decreases end-k
+  {
+    if !pe_same(s.settings,pe_span(d,k),pe_span(d,k+1)) {
+      let kept: [u8] = pe_copy(pe_span(d,k+1));
+      pe_store(inout s.settings,pe_span(d,k),move kept);
+      phone_member(inout data.high,d,k); phone_raw(inout data.high,d,k+1);
+      phone_member(inout legacy,d,k);
+      if crate::access::key_is(d,k,"newChatDefault") { phone_defaults(inout legacy,d,k+1); }
+      else { phone_raw(inout legacy,d,k+1); }
+    }
+    k = phone_next(d,k+1);
+  }
+  if len(data.high) <= 1 || s.priming { return; }
+  arr_push(inout data.high,125);
+  arr_push(inout legacy,125);
+  if !pe_eq(data.high,legacy) { data.low = move legacy; }
+  pe_emit(inout s,inout o,"settings.changed",data);
+}
+fn pe_meta(inout s: PhoneState, inout o: PeOut, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  pe_attention(inout s,inout o,d,rg_field(d,0,"attention"));
+  let mut engines: [u8] = pe_empty();
+  phone_engines(inout engines,d,rg_field(d,0,"engines"));
+  if !pe_eq(s.engines,engines) {
+    let mut payload: [u8] = pe_text("{\"engines\":");
+    pe_add(inout payload,engines); arr_push(inout payload,125);
+    s.engines = move engines;
+    pe_one(inout s,inout o,"engines.changed",move payload);
+  }
+  let mut settings: [u8] = pe_empty();
+  phone_settings(inout settings,d,rg_field(d,0,"settings"),2,"");
+  match crate::parse::parse_json(settings) {
+    crate::json::JsonParse::Parsed(meta) => { pe_settings(inout s,inout o,meta); }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+}
+
+fn pe_schedule(inout s: PhoneState, inout o: PeOut, delay: i64) -> () ! alloc {
+  if s.flush_timer || s.flushing { return; }
+  s.flush_timer = true;
+  pe_timer(inout o,"flush",delay);
+}
+fn pe_finish(inout s: PhoneState, inout o: PeOut, j: PeJob) -> () ! alloc {
+  if s.generation != j.generation { return; }
+  s.priming = false;
+  s.flushing = false;
+  if s.active && (len(s.dirty.list) > 0 || s.full || s.meta || s.terminals) { pe_schedule(inout s,inout o,PE_PATCH); }
+}
+fn pe_first(conns: Vec<PeConn>) -> i64 {
+  for i in 0..len(conns) { if vec_get::<PeConn>(conns,i).resumed { return i; } }
+  return -1;
+}
+fn pe_flush_tail(inout s: PhoneState, inout o: PeOut, take job: PeJob) -> () ! alloc {
+  let mut j: PeJob = move job;
+  if j.meta {
+    j.meta = false;
+    j.stage = PE_META;
+    j.conn = pe_empty();
+    pe_suspend(inout s,inout o,move j,str_bytes("{\"kind\":\"remote-meta\"}"));
+    return;
+  }
+  if j.terminals && pe_valid(s,o,j) {
+    let at: i64 = pe_first(s.conns);
+    if at >= 0 && at < len(s.conns) && !vec_get::<PeConn>(s.conns,at).bad {
+      j.conn = pe_copy(vec_get::<PeConn>(s.conns,at).id);
+      j.stage = PE_TERMINALS;
+      pe_suspend(inout s,inout o,move j,str_bytes(""));
+      return;
+    }
+  }
+  pe_finish(inout s,inout o,j);
+}
+// Capture connection membership once per watched session, then recompute
+// eligibility and turn limit for each scope after the preceding await.
+fn pe_group(s: PhoneState, inout j: PeJob, id: [u8], scoped: bool) -> i64 ! alloc {
+  j.group = pe_ids();
+  j.conn = pe_empty();
+  let mut count: i64 = 0;
+  for i in 0..len(s.conns) {
+    let c: ref PeConn = vec_get::<PeConn>(s.conns,i);
+    if c.scoped != scoped || !pe_has(j.watchers.index,c.id) { continue; }
+    let at: i64 = pe_slot(c,id);
+    if at < 0 || at >= len(c.watches) { continue; }
+    let slot: ref PeSlot = vec_get::<PeSlot>(c.watches,at);
+    if !slot.ready { continue; }
+    if len(j.group.list) == 0 {
+      if c.bad { return 0; }
+      j.conn = pe_copy(c.id);
+    }
+    pe_include(inout j.group,c.id,0);
+    if count < len(slot.turns) { count = len(slot.turns); }
+  }
+  if len(j.group.list) == 0 { return 0; }
+  if count >= 180 { return 200; }
+  return count+20;
+}
+fn pe_next_group(inout s: PhoneState, inout o: PeOut, take job: PeJob) -> () ! alloc {
+  let mut j: PeJob = move job;
+  let start: i64 = j.cursor;
+  let n: i64 = len(j.watched.list);
+  if start >= 0 && start < n {
+    for i in start..n {
+      if i >= len(j.watched.list) { break; }
+      let id: [u8] = pe_copy(vec_get::<PeId>(j.watched.list,i).id);
+      if i != start || j.scope == 0 {
+        j.watchers = pe_ids();
+        j.base_gen = pe_get(s.clock.generations,id,0);
+        j.scope = 0;
+        for k in 0..len(s.conns) {
+          let c: ref PeConn = vec_get::<PeConn>(s.conns,k);
+          if pe_ready(c,id) { pe_include(inout j.watchers,c.id,0); }
+        }
+      }
+      for scope in 0..2 {
+        if scope < j.scope { continue; }
+        let limit: i64 = pe_group(s,inout j,id,scope == 1);
+        if limit == 0 { continue; }
+        let request: [u8] = pe_open_request(id,limit,scope == 1);
+        j.stage = PE_GROUP;
+        j.cursor = i;
+        j.scope = scope+1;
+        pe_suspend(inout s,inout o,move j,request);
+        return;
+      }
+    }
+  }
+  pe_flush_tail(inout s,inout o,move j);
+}
+fn pe_watched(inout s: PhoneState, inout o: PeOut, take job: PeJob) -> () ! alloc {
+  let mut j: PeJob = move job;
+  for i in 0..len(s.conns) {
+    let c: ref PeConn = vec_get::<PeConn>(s.conns,i);
+    for k in 0..len(c.watches) {
+      let slot: ref PeSlot = vec_get::<PeSlot>(c.watches,k);
+      if slot.ready && (j.full || pe_has(j.ids.index,slot.id)) {
+        pe_include(inout j.watched,slot.id,0);
+      }
+    }
+  }
+  pe_next_group(inout s,inout o,move j);
+}
+fn pe_group_answer(inout s: PhoneState, inout o: PeOut, inout j: PeJob, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if j.cursor < 0 || j.cursor >= len(j.watched.list) { return; }
+  let id: [u8] = pe_copy(vec_get::<PeId>(j.watched.list,j.cursor).id);
+  if !pe_valid(s,o,j) { j.scope = 2; return; }
+  if pe_get(s.clock.generations,id,0) != j.base_gen {
+    pe_include(inout s.dirty,id,0);
+    j.scope = 2;
+    return;
+  }
+  let n: i64 = len(s.conns);
+  for i in 0..n {
+    match vec_at_mut::<PeConn>(inout s.conns,i) {
+      Some(c) => {
+        if pe_has(j.group.index,c.id) {
+          pe_diff(inout s.clock,s.names,inout j,inout c,inout o,id,d);
+        }
+      }
+      None => {}
+    }
+  }
+}
+fn pe_take_dirty(inout s: PhoneState) -> PeIds ! alloc {
+  let list: Vec<PeId> = move s.dirty.list; s.dirty.list = vec_new::<PeId>();
+  let index: HashMap<String,i64> = move s.dirty.index; s.dirty.index = pe_map();
+  s.full = false;
+  s.settings_dirty = false;
+  s.meta = false;
+  s.terminals = false;
+  return PeIds { list: move list, index: move index };
+}
+fn pe_flush(inout s: PhoneState, inout o: PeOut) -> () ! alloc {
+  s.flush_timer = false;
+  if !s.active { return; }
+  s.generation = pe_inc(s.generation);
+  s.flushing = true;
+  let mut j: PeJob = pe_job(s,o,PE_ROWS);
+  let mut watching: bool = false;
+  for i in 0..len(s.conns) {
+    if len(vec_get::<PeConn>(s.conns,i).watches) > 0 { watching = true; break; }
+  }
+  j.full = pe_full_read(s.full,s.settings_dirty,len(s.dirty.list) > 0,watching);
+  j.meta = s.meta;
+  j.terminals = s.terminals;
+  let taken: PeIds = pe_take_dirty(inout s);
+  j.ids = move taken;
+  if !j.full && len(j.ids.list) == 0 { pe_watched(inout s,inout o,move j); return; }
+  let mut request: [u8] = pe_text("{\"kind\":\"remote-rows\"");
+  if !j.full {
+    phone_write(inout request,",\"sessionIds\":[");
+    for i in 0..len(j.ids.list) {
+      phone_sep(inout request); pe_add(inout request,vec_get::<PeId>(j.ids.list,i).id);
+    }
+    arr_push(inout request,93);
+  }
+  arr_push(inout request,125);
+  pe_suspend(inout s,inout o,move j,request);
+}
+
+fn pe_failure(inout s: PhoneState, inout o: PeOut, take job: PeJob, error: [u8]) -> () ! alloc {
+  let mut j: PeJob = move job;
+  if j.stage == PE_WATCH {
+    pe_log(inout o,"폰 보는 대화 읽기 실패 · ",error);
+    j.cursor = pe_inc(j.cursor);
+    pe_next_watch(inout s,inout o,move j);
+  } else {
+    pe_log(inout o,"폰 소식 만들기 실패 · ",error);
+    pe_finish(inout s,inout o,j);
+  }
+}
+// An answer without these members must fail the read. Taken as data, an empty
+// one would remove every conversation from the phone or write broken JSON.
+fn pe_shaped(d: crate::json::JsonDocument, stage: i64, full: bool) -> bool
+  requires crate::json::doc_members(d)
+{
+  if stage == PE_ROWS {
+    return phone_end(d,rg_field(d,0,"rows"),5) > 0 && (full || phone_end(d,rg_field(d,0,"missing"),5) > 0);
+  }
+  if stage == PE_GROUP || stage == PE_WATCH { return phone_end(d,rg_field(d,0,"state"),6) > 0; }
+  if stage == PE_META {
+    return phone_end(d,rg_field(d,0,"attention"),5) > 0 && phone_end(d,rg_field(d,0,"engines"),6) > 0 &&
+           phone_end(d,rg_field(d,0,"settings"),6) > 0;
+  }
+  return true;
+}
+fn pe_answer(inout s: PhoneState, inout o: PeOut, take job: PeJob, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut j: PeJob = move job;
+  if j.stage == PE_WATCH {
+    pe_watch_answer(inout s,inout o,j,d);
+    j.cursor = pe_inc(j.cursor);
+    pe_next_watch(inout s,inout o,move j);
+  } else if j.stage == PE_ROWS {
+    if pe_valid(s,o,j) { pe_rows(inout s,inout o,inout j,d); }
+    pe_watched(inout s,inout o,move j);
+  } else if j.stage == PE_GROUP {
+    pe_group_answer(inout s,inout o,inout j,d);
+    pe_next_group(inout s,inout o,move j);
+  } else if j.stage == PE_META {
+    if pe_valid(s,o,j) { pe_meta(inout s,inout o,d); }
+    pe_flush_tail(inout s,inout o,move j);
+  } else if j.stage == PE_TERMINALS {
+    // The original checks the captured context, not membership, on return.
+    let bad: bool = pe_has(o.invalid,j.conn);
+    if pe_valid(s,o,j) && s.generation == j.generation && !bad {
+      let mut body: [u8] = pe_text("{\"items\":");
+      phone_raw(inout body,d,0); arr_push(inout body,125);
+      pe_one(inout s,inout o,"terminals.changed",move body);
+    }
+    pe_finish(inout s,inout o,j);
+  }
+}
+fn pe_continue(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, kind: str, payload: str) -> () ! alloc
+  requires crate::json::doc_members(ev)
+{
+  let read: bool = string_eq(kind,"read");
+  let token: i64 = pe_int(ev,if read { "t" } else { "job" });
+  let n: i64 = len(s.jobs);
+  for i in 0..n {
+    if i >= len(s.jobs) || vec_get::<PeJob>(s.jobs,i).token != token { continue; }
+    let stage: i64 = vec_get::<PeJob>(s.jobs,i).stage;
+    if (stage == PE_RESTORE) != string_eq(kind,"restored") || (stage == PE_NOTICE) != string_eq(kind,"restoreNotice") ||
+       (stage == PE_TERMINALS) != string_eq(kind,"terminalList") { return; }
+    let j: PeJob = vec_remove::<PeJob>(inout s.jobs,i);
+    if stage == PE_RESTORE || stage == PE_NOTICE { pe_restore(inout s,inout o,move j,payload,pe_true(ev,"first")); }
+    else if !pe_true(ev,"ok") { pe_failure(inout s,inout o,move j,pe_span(ev,rg_field(ev,0,"error"))); }
+    else {
+      match es_json(payload) {
+        crate::json::JsonParse::Failed(err) => {
+          let error: i64 = rg_field(ev,0,"error");
+          if rg_kind(ev,error) == 4 && phone_truth(ev,error) { pe_failure(inout s,inout o,move j,pe_span(ev,error)); }
+          else { pe_failure(inout s,inout o,move j,str_bytes("\"Invalid JSON\"")); }
+        }
+        crate::json::JsonParse::Parsed(d) => {
+          if pe_shaped(d,j.stage,j.full) { pe_answer(inout s,inout o,move j,d); }
+          else { pe_failure(inout s,inout o,move j,str_bytes("\"Invalid response\"")); }
+        }
+      }
+    }
+    return;
+  }
+}
+
+fn pe_clear_history(inout s: PhoneState) -> () ! alloc {
+  s.history = vec_new::<PeStored>();
+  s.bytes = 0;
+  s.clock.revs = pe_map();
+  s.rows = pe_table();
+  s.projects = pe_map();
+}
+fn pe_restart(inout s: PhoneState, epoch: [u8]) -> () ! alloc {
+  pe_clear_history(inout s);
+  s.clock.epoch = pe_copy(epoch);
+  s.clock.seq = 0;
+  s.lists = pe_table();
+  s.attention = pe_empty();
+  s.engines = pe_empty();
+  s.settings = pe_table();
+}
+fn pe_stop(inout s: PhoneState, inout o: PeOut) -> () ! alloc {
+  s.stop_timer = false;
+  if len(s.conns) > 0 { return; }
+  s.active = false;
+  pe_clear_history(inout s);
+  s.clock.generations = pe_map();
+  s.windows = pe_table();
+  let discarded: PeIds = pe_take_dirty(inout s);
+  pe_log(inout o,"폰 소식 만들기를 멈췄어(붙은 폰 없이 10분).",str_bytes(""));
+}
+fn pe_reset(inout s: PhoneState, inout o: PeOut, epoch: [u8]) -> () ! alloc {
+  s.conns = vec_new::<PeConn>();
+  if s.stop_timer { pe_timer(inout o,"stop",-1); s.stop_timer = false; }
+  if s.flush_timer { pe_timer(inout o,"flush",-1); s.flush_timer = false; }
+  if s.dictation_timer { pe_timer(inout o,"dictation",-1); s.dictation_timer = false; }
+  s.flushing = false;
+  s.generation = pe_inc(s.generation);
+  s.active = false;
+  s.priming = false;
+  pe_restart(inout s,epoch);
+  s.clock.generations = pe_map();
+  s.windows = pe_table();
+  let discarded: PeIds = pe_take_dirty(inout s);
+  // Preserve project names and suspended jobs. In particular a stale
+  // rejected read still logs its error, and cannot finish a newer flush.
+}
+fn pe_connect(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(ev)
+{
+  let c: PeConn = PeConn {
+    id: pe_field(ev,0,"c"), device: pe_field(ev,0,"device"), contract: pe_int(ev,"contract"),
+    structured: pe_true(ev,"structured"), scoped: pe_true(ev,"recordScope"), browser: pe_true(ev,"browser"),
+    resumed: false, off: false, killed: false, bad: false, scope: pe_empty(),
+    watches: vec_new::<PeSlot>(), version: 0, ticket: 0,
+    pending: 0, queued: 0, draining: false, queue: vec_new::<PeQueued>(), head: 0
+  };
+  if len(s.conns) < ES_MAX { s.conns = vec_push::<PeConn>(move s.conns,move c); }
+  if s.stop_timer { pe_timer(inout o,"stop",-1); s.stop_timer = false; }
+  if !s.active {
+    s.active = true;
+    pe_restart(inout s,pe_span(ev,rg_field(ev,0,"epoch")));
+    s.priming = true;
+    s.full = true;
+    s.meta = true;
+    pe_schedule(inout s,inout o,0);
+  }
+}
+fn pe_close(inout s: PhoneState, inout o: PeOut, at: i64) -> () ! alloc {
+  if at < 0 || at >= len(s.conns) { return; }
+  let old: PeConn = vec_remove::<PeConn>(inout s.conns,at);
+  if len(s.conns) == 0 && s.active {
+    s.stop_timer = true;
+    pe_timer(inout o,"stop",PE_MEMORY);
+  }
+}
+fn pe_signal(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, kind: str) -> () ! alloc
+  requires crate::json::doc_members(ev)
+{
+  if !s.active { return; }
+  if string_eq(kind,"terminals") { s.terminals = true; }
+  else {
+    if string_eq(kind,"changed") {
+      let session: i64 = rg_field(ev,0,"session");
+      if phone_truth(ev,session) { pe_include(inout s.dirty,pe_span(ev,session),0); }
+      else if pe_true(ev,"settingsOnly") { s.settings_dirty = true; }
+      else { s.full = true; }
+    }
+    s.meta = true;
+  }
+  pe_schedule(inout s,inout o,PE_PATCH);
+}
+fn pe_dictation(inout s: PhoneState, inout o: PeOut) -> () ! alloc {
+  let pending: [u8] = move s.dictation;
+  s.dictation = pe_empty();
+  if len(pending) == 0 { s.dictation_timer = false; return; }
+  match crate::parse::parse_json(pending) {
+    crate::json::JsonParse::Parsed(d) => {
+      let frame: [u8] = pe_spread(s.clock.epoch,0,"dictation.status",d,false);
+      let n: i64 = len(s.conns);
+      for i in 0..n {
+        match vec_at_mut::<PeConn>(inout s.conns,i) {
+          Some(c) => { if pe_deliver(c.resumed,!c.off) { pe_send(inout c,inout o,s.clock.epoch,frame,false); } }
+          None => {}
+        }
+      }
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  s.dictation_timer = true;
+  pe_timer(inout o,"dictation",PE_PATCH);
+}
+fn pe_device(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, kind: str, payload: str) -> () ! alloc
+  requires crate::json::doc_members(ev)
+{
+  let device: [u8] = pe_field(ev,0,"device");
+  let n: i64 = len(s.conns);
+  for i in 0..n {
+    if i >= len(s.conns) || !pe_eq(vec_get::<PeConn>(s.conns,i).device,device) { continue; }
+    match vec_at_mut::<PeConn>(inout s.conns,i) {
+      Some(c) => {
+        if string_eq(kind,"revoke") { pe_clear_queue(inout c); }
+        else if string_eq(kind,"deviceChanged") {
+          let mut frame: [u8] = pe_text("{\"type\":\"device.changed\"");
+          phone_assign(inout frame,ev,0,"permission");
+          arr_push(inout frame,125);
+          pe_send(inout c,inout o,s.clock.epoch,frame,false);
+        } else if string_eq(kind,"filesScope") {
+          if string_eq(payload,"null") { c.scope = pe_empty(); }
+          else { c.scope = pe_text(payload); }
+        } else if string_eq(kind,"files") && len(c.scope) > 0 {
+          let mut body: [u8] = pe_text("{\"scope\":");
+          pe_add(inout body,c.scope);
+          if pe_true(ev,"stopped") { phone_write(inout body,",\"stopped\":true"); }
+          arr_push(inout body,125);
+          pe_to(inout s.clock,inout c,inout o,"files.changed",body);
+        }
+      }
+      None => {}
+    }
+  }
+}
+fn pe_public(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, kind: str,
+             d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(ev)
+  requires crate::json::doc_members(d)
+{
+  if !s.active || s.priming { return; }
+  let name: String = rg_string(ev,rg_field(ev,0,"type"));
+  if string_eq(kind,"broadcast") {
+    if !string_eq(name,"app.status") && !string_eq(name,"app.notice") && !string_eq(name,"app.restarting") { return; }
+    s.clock.seq = pe_inc(s.clock.seq);
+    let frame: [u8] = pe_spread(s.clock.epoch,s.clock.seq,name,d,true);
+    let variants: PeVariants = pe_variants(move frame);
+    pe_retain(inout s,inout o,false,move variants);
+  } else if string_eq(kind,"screen") {
+    let mut body: [u8] = pe_text("{\"screen\":");
+    phone_raw(inout body,d,0); arr_push(inout body,125);
+    pe_one(inout s,inout o,"settings.changed",move body);
+  } else {
+    let except: [u8] = pe_field(ev,0,"except");
+    let n: i64 = len(s.conns);
+    for i in 0..n {
+      match vec_at_mut::<PeConn>(inout s.conns,i) {
+        Some(c) => {
+          if string_eq(kind,"paneSets") { pe_to(inout s.clock,inout c,inout o,"paneSets.changed",str_bytes("{}")); }
+          else if c.resumed && !pe_eq(c.device,except) {
+            s.clock.seq = pe_inc(s.clock.seq);
+            if pe_deliver(c.resumed,!c.off) {
+              let frame: [u8] = pe_spread(s.clock.epoch,s.clock.seq,name,d,true);
+              pe_send(inout c,inout o,s.clock.epoch,frame,false);
+            }
+          }
+        }
+        None => {}
+      }
+    }
+  }
+}
+fn pe_event(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, payload: str) -> () ! alloc
+  requires crate::json::doc_members(ev)
+{
+  o.now = pe_int(ev,"now");
+  o.reg = pe_int(ev,"reg");
+  pe_context(inout s.conns,inout o,ev);
+  let kind: String = rg_string(ev,rg_field(ev,0,"k"));
+  let at: i64 = pe_find(s.conns,pe_span(ev,rg_field(ev,0,"c")));
+  if string_eq(kind,"connect") { pe_connect(inout s,inout o,ev); }
+  else if string_eq(kind,"close") { pe_close(inout s,inout o,at); }
+  else if string_eq(kind,"reset") { pe_reset(inout s,inout o,pe_span(ev,rg_field(ev,0,"epoch"))); }
+  else if string_eq(kind,"raw") || string_eq(kind,"sent") {
+    match vec_at_mut::<PeConn>(inout s.conns,at) {
+      Some(c) => {
+        if string_eq(kind,"raw") { pe_send(inout c,inout o,s.clock.epoch,str_bytes(payload),false); }
+        else {
+          c.pending = pe_sub(c.pending,pe_int(ev,"n"));
+          if pe_true(ev,"drain") { c.draining = false; pe_drain(inout c,inout o,s.clock.epoch); }
+        }
+      }
+      None => {}
+    }
+  } else if string_eq(kind,"deviceChanged") || string_eq(kind,"revoke") || string_eq(kind,"filesScope") || string_eq(kind,"files") {
+    pe_device(inout s,inout o,ev,kind,payload);
+  } else if string_eq(kind,"read") || string_eq(kind,"restored") || string_eq(kind,"restoreNotice") || string_eq(kind,"terminalList") {
+    pe_continue(inout s,inout o,ev,kind,payload);
+  } else if string_eq(kind,"timer") {
+    let name: i64 = rg_field(ev,0,"name");
+    if phone_is(ev,name,"flush") { pe_flush(inout s,inout o); }
+    else if phone_is(ev,name,"stop") { pe_stop(inout s,inout o); }
+    else if phone_is(ev,name,"dictation") { pe_dictation(inout s,inout o); }
+  } else if string_eq(kind,"changed") || string_eq(kind,"meta") || string_eq(kind,"terminals") {
+    pe_signal(inout s,inout o,ev,kind);
+  } else if string_eq(kind,"dictation") {
+    s.dictation = pe_text(payload);
+    if !s.dictation_timer { pe_dictation(inout s,inout o); }
+  } else if string_eq(kind,"paneSets") {
+    pe_public(inout s,inout o,ev,kind,ev);
+  } else {
+    match es_json(payload) {
+      crate::json::JsonParse::Failed(err) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        if string_eq(kind,"message") { pe_message(inout s,inout o,at,d); }
+        else if string_eq(kind,"draft") {
+          pe_draft(inout s,inout o,pe_span(ev,rg_field(ev,0,"session")),pe_span(ev,rg_field(ev,0,"except")),d);
+        } else if string_eq(kind,"list") { pe_list(inout s,inout o,d); }
+        else if string_eq(kind,"open") { pe_open(inout s,inout o,ev,d); }
+        else if string_eq(kind,"broadcast") || string_eq(kind,"screen") || string_eq(kind,"panel") {
+          pe_public(inout s,inout o,ev,kind,d);
+        }
+      }
+    }
+  }
+}
+pub fn phone_step(inout state: PhoneState, event_json: str, payload: str) -> [u8] ! alloc {
+  let mut o: PeOut = PeOut { now: 0, reg: 0, effects: pe_text("["), blob: pe_empty(), invalid: pe_map() };
+  match es_json(event_json) {
+    crate::json::JsonParse::Parsed(ev) => { pe_event(inout state,inout o,ev,payload); }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  arr_push(inout o.effects,93);
+  let mut result_bytes: [u8] = pe_empty();
+  pe_num(inout result_bytes,len(o.effects));
+  arr_push(inout result_bytes,10);
+  pe_add(inout result_bytes,o.effects);
+  pe_add(inout result_bytes,o.blob);
+  return move result_bytes;
+}

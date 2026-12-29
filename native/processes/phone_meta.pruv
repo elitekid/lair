@@ -488,6 +488,7 @@ fn phone_logins(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! 
   if started { arr_push(inout out,125); }
 }
 
+// An empty `screen` leaves the screen settings alone (event projection).
 fn phone_settings(inout out: [u8], d: crate::json::JsonDocument, id: i64, contract: i64, screen: str) -> () ! alloc
   requires crate::json::doc_members(d)
 {
@@ -506,12 +507,12 @@ fn phone_settings(inout out: [u8], d: crate::json::JsonDocument, id: i64, contra
       phone_member(inout out,d,j);
       if contract < 2 && crate::access::key_is(d,j,"newChatDefault") { phone_defaults(inout out,d,j+1); }
       else if crate::access::key_is(d,j,"about") { phone_about(inout out,d,j+1); }
-      else if crate::access::key_is(d,j,"screen") { phone_write(inout out,screen); replaced = true; }
+      else if len(screen) > 0 && crate::access::key_is(d,j,"screen") { phone_write(inout out,screen); replaced = true; }
       else { phone_raw(inout out,d,j+1); }
     }
     j = phone_next(d,j+1);
   }
-  if !replaced { phone_key(inout out,"screen"); phone_write(inout out,screen); }
+  if !replaced && len(screen) > 0 { phone_key(inout out,"screen"); phone_write(inout out,screen); }
   arr_push(inout out,125);
 }
 

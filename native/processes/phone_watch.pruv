@@ -1,0 +1,734 @@
+// A slot is identified by the ticket assigned when it was created. The
+// version identifies the whole watch list (even an empty replacement).
+fn pe_slot(c: PeConn, id: [u8]) -> i64 {
+  for i in 0..len(c.watches) {
+    if pe_eq(vec_get::<PeSlot>(c.watches,i).id,id) { return i; }
+  }
+  return -1;
+}
+fn pe_ready(c: PeConn, id: [u8]) -> bool {
+  let at: i64 = pe_slot(c,id);
+  return at >= 0 && at < len(c.watches) && vec_get::<PeSlot>(c.watches,at).ready;
+}
+fn pe_ticket(c: PeConn, entry: PeId) -> bool {
+  let at: i64 = pe_slot(c,entry.id);
+  let mut ticket: i64 = 0;
+  if at >= 0 && at < len(c.watches) { ticket = vec_get::<PeSlot>(c.watches,at).ticket; }
+  return pe_slot_current(at >= 0 && at < len(c.watches),ticket,entry.ticket);
+}
+// A replacement snapshot drops the older one of that session, and a new watch
+// list drops snapshots of sessions no longer watched.
+fn pe_keeps(c: PeConn, at: i64, replace: [u8]) -> bool {
+  if at < 0 || at >= len(c.queue) { return false; }
+  let item: ref PeQueued = vec_get::<PeQueued>(c.queue,at);
+  if len(item.session) == 0 { return true; }
+  if len(replace) > 0 { return !pe_eq(item.session,replace); }
+  return pe_slot(c,item.session) >= 0;
+}
+fn pe_filter_queue(inout c: PeConn, replace: [u8]) -> () ! alloc {
+  if len(c.queue) == 0 { return; }
+  let mut kept: Vec<PeQueued> = vec_new::<PeQueued>();
+  let start: i64 = c.head;
+  let n: i64 = len(c.queue);
+  if start >= 0 && start < n {
+    for i in start..n {
+      if pe_keeps(c,i,replace) && len(kept) < ES_MAX {
+        let item: PeQueued = pe_pull(inout c.queue,i);
+        kept = vec_push::<PeQueued>(move kept,move item);
+      }
+    }
+  }
+  c.queue = move kept;
+  c.head = 0;
+}
+fn pe_session(d: crate::json::JsonDocument) -> i64
+  requires crate::json::doc_members(d)
+{
+  return rg_field(d,rg_field(d,0,"state"),"session");
+}
+fn pe_found(d: crate::json::JsonDocument) -> bool
+  requires crate::json::doc_members(d)
+{
+  return phone_truth(d,pe_session(d)) && phone_truth(d,rg_field(d,0,"row"));
+}
+fn pe_window(device: [u8], session: [u8]) -> [u8] ! alloc {
+  let mut key: [u8] = pe_copy(device);
+  arr_push(inout key,58);
+  pe_add(inout key,session);
+  return move key;
+}
+fn pe_start(d: crate::json::JsonDocument, oldest: [u8], count: i64) -> i64
+  requires crate::json::doc_members(d)
+{
+  let turns: i64 = rg_field(d,pe_session(d),"turns");
+  let end: i64 = phone_end(d,turns,5);
+  if end == 0 { return 0; }
+  let mut i: i64 = turns+1;
+  let mut n: i64 = 0;
+  while i < end
+    invariant 0 <= i && i <= len(d.tape)/6 && 0 <= n && n <= i
+    decreases end-i
+  {
+    if len(oldest) > 2 && pe_eq(oldest,pe_span(d,rg_field(d,i,"id"))) { return n; }
+    n = n+1;
+    i = phone_next(d,i);
+  }
+  return pe_sub(n,if count < 10 { 10 } else { count });
+}
+// Where each projected turn sits in the JSON array.
+pub struct PeSpan { id: [u8], start: i64, end: i64 }
+pub struct PeProjection { structured: bool, browser: bool, json: [u8], ids: Vec<PeSpan> }
+fn pe_project(d: crate::json::JsonDocument, start: i64, structured: bool, browser: bool) -> PeProjection ! alloc
+  requires crate::json::doc_members(d)
+{
+  let ctx: PhoneTurnContext = phone_turn_context(d);
+  let turns: i64 = rg_field(d,pe_session(d),"turns");
+  let end: i64 = phone_end(d,turns,5);
+  let mut json: [u8] = pe_text("[");
+  let mut ids: Vec<PeSpan> = vec_new::<PeSpan>();
+  if end > 0 {
+    let mut i: i64 = turns+1;
+    let mut n: i64 = 0;
+    while i < end
+      invariant 0 <= i && i <= len(d.tape)/6 && 0 <= n && n <= i
+      decreases end-i
+    {
+      if n >= start && len(ids) < ES_MAX {
+        phone_sep(inout json);
+        let start_at: i64 = len(json);
+        phone_turn_one(inout json,d,i,d,ctx,structured,browser);
+        ids = vec_push::<PeSpan>(move ids,PeSpan { id: pe_field(d,i,"id"), start: start_at, end: len(json) });
+      }
+      n = n+1;
+      i = phone_next(d,i);
+    }
+  }
+  arr_push(inout json,93);
+  return PeProjection { structured: structured, browser: browser, json: move json, ids: move ids };
+}
+fn pe_view(d: crate::json::JsonDocument, rev: [u8], names: PvNames, contract: i64, now: i64,
+           turns: PeProjection, first: i64) -> PvObj ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: [i64] = alloc(0,0);
+  let mut out: PvObj = PvObj { text: pe_empty(), at: move at };
+  pv_view(inout out,d,rev,names,contract,now,turns.json,first);
+  return move out;
+}
+fn pe_blank() -> PeBase ! alloc {
+  return PeBase { row: pe_empty(), header: pe_table(), draft: pe_empty(), queue: pe_empty(), older: pe_empty(), turns: pe_table() };
+}
+fn pe_vacant(id: [u8], ticket: i64) -> PeSlot ! alloc {
+  return PeSlot {
+    id: pe_copy(id), ticket: ticket, ready: false, row: pe_empty(), header: vec_new::<PeEntry>(),
+    draft: pe_empty(), queue: pe_empty(), older: pe_empty(), turns: vec_new::<PeEntry>()
+  };
+}
+fn pe_keep(inout slot: PeSlot, take base: PeBase) -> () ! alloc {
+  let mut b: PeBase = move base;
+  let row: [u8] = move b.row; b.row = pe_empty();
+  let draft: [u8] = move b.draft; b.draft = pe_empty();
+  let queue: [u8] = move b.queue; b.queue = pe_empty();
+  let older: [u8] = move b.older; b.older = pe_empty();
+  let header: Vec<PeEntry> = move b.header.entries; b.header.entries = vec_new::<PeEntry>();
+  let turns: Vec<PeEntry> = move b.turns.entries; b.turns.entries = vec_new::<PeEntry>();
+  slot.row = move row;
+  slot.draft = move draft;
+  slot.queue = move queue;
+  slot.older = move older;
+  slot.header = move header;
+  slot.turns = move turns;
+}
+// The last entry wins for a repeated id, as when the baseline was built.
+fn pe_positions(entries: Vec<PeEntry>) -> HashMap<String,i64> ! alloc {
+  let mut at: HashMap<String,i64> = pe_map();
+  for i in 0..len(entries) { pe_set(inout at,vec_get::<PeEntry>(entries,i).key,i); }
+  return move at;
+}
+fn pe_base(d: crate::json::JsonDocument, view: PvObj, turns: PeProjection) -> PeBase ! alloc
+  requires crate::json::doc_members(d)
+{
+  let mut b: PeBase = pe_blank();
+  b.row = pe_field(d,0,"row");
+  // VIEW_BODY is excluded from the header. Preserve view insertion order.
+  for i in 0..len(view.at)/3 {
+    let k: i64 = view.at[3*i];
+    let a: i64 = view.at[3*i+1];
+    let z: i64 = view.at[3*i+2];
+    if k < 0 || k >= a || a > z || z > len(view.text) { continue; }
+    let key: ref [u8] = subview(view.text,k,a-1);
+    if pe_eq(key,str_bytes("\"turns\"")) || pe_eq(key,str_bytes("\"rev\"")) { continue; }
+    let value: [u8] = pe_copy(subview(view.text,a,z));
+    if pe_eq(key,str_bytes("\"draft\"")) { b.draft = move value; }
+    else if pe_eq(key,str_bytes("\"queue\"")) { b.queue = move value; }
+    else if pe_eq(key,str_bytes("\"olderTurnIds\"")) { b.older = move value; }
+    else { pe_store(inout b.header,key,move value); }
+  }
+  for i in 0..len(turns.ids) {
+    let item: ref PeSpan = vec_get::<PeSpan>(turns.ids,i);
+    if item.start >= 0 && item.start <= item.end && item.end <= len(turns.json) && len(b.turns.entries) < ES_MAX {
+      // The order array contains every turn, the lookup map holds the last one per id.
+      pe_set(inout b.turns.index,item.id,len(b.turns.entries));
+      let entry: PeEntry = PeEntry { key: pe_copy(item.id), value: pe_copy(subview(turns.json,item.start,item.end)) };
+      b.turns.entries = vec_push::<PeEntry>(move b.turns.entries,move entry);
+    }
+  }
+  return move b;
+}
+fn pe_header(inout out: [u8], header: PeTable) -> () ! alloc {
+  arr_push(inout out,123);
+  for i in 0..len(header.entries) {
+    let entry: ref PeEntry = vec_get::<PeEntry>(header.entries,i);
+    pe_pair(inout out,entry.key,entry.value);
+  }
+  let optional: [str; 30] = ["folderId","projectId","projectName","engine","account","lockedReason","lockedReasonI18n",
+    "workingSince","previewI18n","customTitle","seenAt","lockReason","handoffPlan","terminal","usage","folderStatus",
+    "restores","branch","sourcesOff","web","memoryOff","recordScope","workCard","delegationProgress","excludedScenes",
+    "lastCanceled","sendCancelTarget","budget","settingsProposals","settingsTopics"];
+  for i in 0..30 {
+    let key: String = rg_quote(string_new(),optional[i]);
+    if !map_contains::<String,i64>(header.index,key) { pe_prop(inout out,optional[i],str_bytes("null")); }
+  }
+  arr_push(inout out,125);
+}
+fn pe_patch(id: [u8], rev: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"sessionId\":");
+  pe_add(inout out,id); pe_prop(inout out,"rev",rev);
+  return move out;
+}
+// A turn without an id leaves turnId out instead of writing an empty value.
+fn pe_turn_item(inout out: [u8], id: [u8], turn: [u8]) -> () ! alloc {
+  if len(id) == 0 { phone_write(inout out,"{\"turn\":"); pe_add(inout out,turn); }
+  else { phone_write(inout out,"{\"turnId\":"); pe_add(inout out,id); pe_prop(inout out,"turn",turn); }
+  arr_push(inout out,125);
+}
+fn pe_whole(id: [u8], turn: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = pe_empty();
+  pe_turn_item(inout out,id,turn);
+  return move out;
+}
+fn pe_chunk(inout clock: PeClock, inout c: PeConn, id: [u8], take head: [u8], take turns: Vec<PeEntry>) -> () ! alloc {
+  clock.seq = pe_inc(clock.seq);
+  if len(c.queue) < ES_MAX {
+    let item: PeQueued = PeQueued { data: move head, bulk: true, session: pe_copy(id), seq: clock.seq, turns: move turns };
+    c.queue = vec_push::<PeQueued>(move c.queue,move item);
+  }
+}
+fn pe_snapshot_frame(epoch: [u8], item: PeQueued) -> [u8] ! alloc {
+  let mut out: [u8] = pe_envelope(epoch,item.seq,"session.patch");
+  if len(item.data) > 1 {
+    arr_push(inout out,44);
+    pe_add(inout out,subview(item.data,1,len(item.data)));
+  }
+  phone_write(inout out,",\"turns\":[");
+  for i in 0..len(item.turns) {
+    let entry: ref PeEntry = vec_get::<PeEntry>(item.turns,i);
+    phone_sep(inout out);
+    pe_turn_item(inout out,entry.key,entry.value);
+  }
+  arr_push(inout out,93,125);
+  return move out;
+}
+fn pe_snapshot(inout clock: PeClock, inout c: PeConn, inout o: PeOut, names: PvNames,
+               id: [u8], rev: [u8], d: crate::json::JsonDocument, b: PeBase) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !pe_deliver(c.resumed,!c.off) { return; }
+  pe_filter_queue(inout c,id);
+  let mut part: [u8] = pe_patch(id,rev);
+  phone_key(inout part,"row");
+  let project: bool = pv_row(inout part,d,rg_field(d,0,"row"),rev,names,false);
+  phone_key(inout part,"view"); pe_header(inout part,b.header);
+  pe_prop(inout part,"draft",b.draft);
+  pe_prop(inout part,"queue",b.queue);
+  pe_prop(inout part,"olderTurnIds",b.older);
+  // Measure the head with its closing brace. Neither the turns key nor
+  // commas between turn records contribute to the split threshold.
+  let mut size: i64 = len(part)+1;
+  let mut group: Vec<PeEntry> = vec_new::<PeEntry>();
+  for i in 0..len(b.turns.entries) {
+    let t: ref PeEntry = vec_get::<PeEntry>(b.turns.entries,i);
+    let bytes: i64 = len("{\"turnId\":,\"turn\":}")+len(t.key)+len(t.value);
+    if len(group) > 0 && pe_plus(size,bytes) > PE_SPLIT {
+      pe_chunk(inout clock,inout c,id,move part,move group);
+      part = pe_patch(id,rev);
+      group = vec_new::<PeEntry>();
+      size = 0;
+    }
+    if len(group) < ES_MAX {
+      group = vec_push::<PeEntry>(move group,PeEntry { key: pe_copy(t.key), value: pe_copy(t.value) });
+    }
+    size = pe_plus(size,bytes);
+  }
+  pe_chunk(inout clock,inout c,id,move part,move group);
+  pe_drain(inout c,inout o,clock.epoch);
+}
+fn pe_install(inout clock: PeClock, inout c: PeConn, inout o: PeOut, names: PvNames, id: [u8], rev: [u8],
+              d: crate::json::JsonDocument, view: PvObj, turns: PeProjection) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: i64 = pe_slot(c,id);
+  if at < 0 { return; }
+  pe_moved(inout clock,id);
+  let base: PeBase = pe_base(d,view,turns);
+  pe_snapshot(inout clock,inout c,inout o,names,id,rev,d,base);
+  match vec_at_mut::<PeSlot>(inout c.watches,at) {
+    Some(slot) => { pe_keep(inout slot,move base); slot.ready = true; }
+    None => {}
+  }
+}
+fn pe_shares(c: PeConn, device: [u8], scoped: bool, id: [u8]) -> bool {
+  return !c.bad && c.scoped == scoped && pe_eq(device,c.device) && pe_slot(c,id) >= 0;
+}
+fn pe_open(inout s: PhoneState, inout o: PeOut, ev: crate::json::JsonDocument, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(ev)
+  requires crate::json::doc_members(d)
+{
+  if !pe_found(d) { return; }
+  let id: [u8] = pe_field(ev,0,"session");
+  let device: [u8] = pe_field(ev,0,"device");
+  let scoped: bool = pe_true(ev,"recordScope");
+  let contract: i64 = pe_int(ev,"contract");
+  let structured: bool = pe_true(ev,"structured");
+  let browser: bool = pe_true(ev,"browser");
+  let rev: [u8] = pe_bump(inout s.clock,id);
+  let turns: PeProjection = pe_project(d,0,structured,browser);
+  let view: PvObj = pe_view(d,rev,s.names,contract,o.now,turns,0);
+  if len(turns.ids) > 0 {
+    let key: [u8] = pe_window(device,id);
+    let first: [u8] = pe_copy(vec_get::<PeSpan>(turns.ids,0).id);
+    pe_store(inout s.windows,key,move first);
+  }
+  let mut built: Vec<PeProjection> = vec_new::<PeProjection>();
+  built = vec_push::<PeProjection>(move built,move turns);
+  let n: i64 = len(s.conns);
+  for i in 0..n {
+    if i >= len(s.conns) || !pe_shares(vec_get::<PeConn>(s.conns,i),device,scoped,id) { continue; }
+    match vec_at_mut::<PeConn>(inout s.conns,i) {
+      Some(c) => {
+        let mut at: i64 = len(built);
+        for k in 0..len(built) {
+          let item: ref PeProjection = vec_get::<PeProjection>(built,k);
+          if item.structured == c.structured && item.browser == c.browser { at = k; break; }
+        }
+        if at == len(built) && len(built) < ES_MAX {
+          built = vec_push::<PeProjection>(move built,pe_project(d,0,c.structured,c.browser));
+        }
+        if at >= 0 && at < len(built) {
+          let chosen: ref PeProjection = vec_get::<PeProjection>(built,at);
+          if at == 0 && c.contract == contract {
+            pe_install(inout s.clock,inout c,inout o,s.names,id,rev,d,view,chosen);
+          } else {
+            let again: PvObj = pe_view(d,rev,s.names,c.contract,o.now,chosen,0);
+            pe_install(inout s.clock,inout c,inout o,s.names,id,rev,d,again,chosen);
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  pe_body(inout o,view.text);
+}
+
+fn pe_header_diff(before: Vec<PeEntry>, after: PeTable) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{");
+  let known: HashMap<String,i64> = pe_positions(before);
+  for i in 0..len(before) {
+    let prev: ref PeEntry = vec_get::<PeEntry>(before,i);
+    let at: i64 = pe_get(after.index,prev.key,-1);
+    if at < 0 || at >= len(after.entries) { pe_pair(inout out,prev.key,str_bytes("null")); }
+    else {
+      let next: ref PeEntry = vec_get::<PeEntry>(after.entries,at);
+      if !pe_eq(prev.value,next.value) { pe_pair(inout out,prev.key,next.value); }
+    }
+  }
+  for i in 0..len(after.entries) {
+    let next: ref PeEntry = vec_get::<PeEntry>(after.entries,i);
+    if !pe_has(known,next.key) { pe_pair(inout out,next.key,next.value); }
+  }
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_activity_id(d: crate::json::JsonDocument, item: i64) -> [u8] ! alloc
+  requires crate::json::doc_members(d)
+{
+  let id: i64 = rg_field(d,item,"id");
+  if rg_kind(d,id) == 4 { return pe_copy(pe_span(d,id)); }
+  if id < 0 { return pe_text("\"undefined\""); }
+  let mut out: [u8] = pe_text("\"");
+  phone_raw(inout out,d,id);
+  arr_push(inout out,34);
+  return move out;
+}
+// False means an activity disappeared, so the whole turn is required.
+fn pe_activity(inout out: [u8], old: crate::json::JsonDocument, new: crate::json::JsonDocument) -> bool ! alloc
+  requires crate::json::doc_members(old)
+  requires crate::json::doc_members(new)
+{
+  let a: i64 = rg_field(old,0,"activity");
+  let b: i64 = rg_field(new,0,"activity");
+  if pe_eq(pe_span(old,a),pe_span(new,b)) { return true; }
+  let mut known: HashMap<String,i64> = pe_map();
+  let mut seen: HashMap<String,i64> = pe_map();
+  let end: i64 = phone_end(old,a,5);
+  if end > 0 {
+    let mut i: i64 = a+1;
+    while i < end
+      invariant 0 <= i && i <= len(old.tape)/6
+      decreases end-i
+    {
+      let key: [u8] = pe_activity_id(old,i);
+      pe_set(inout known,key,i);
+      i = phone_next(old,i);
+    }
+  }
+  let mut changed: [u8] = pe_text("[");
+  let stop: i64 = phone_end(new,b,5);
+  if stop > 0 {
+    let mut i: i64 = b+1;
+    while i < stop
+      invariant 0 <= i && i <= len(new.tape)/6
+      decreases stop-i
+    {
+      let key: [u8] = pe_activity_id(new,i);
+      let prev: i64 = pe_get(known,key,-1);
+      if prev >= 0 { pe_set(inout seen,key,1); }
+      if prev < 0 || !pe_eq(pe_span(old,prev),pe_span(new,i)) {
+        phone_sep(inout changed); phone_raw(inout changed,new,i);
+      }
+      i = phone_next(new,i);
+    }
+  }
+  if len(seen) != len(known) { return false; }
+  arr_push(inout changed,93);
+  if len(changed) > 2 { pe_prop(inout out,"activity",changed); }
+  return true;
+}
+fn pe_reply(inout out: [u8], old: [u16], new: [u16]) -> () ! alloc {
+  let prefix: bool = len(old) <= len(new) && eq_range(old,0,new,0,len(old));
+  if !prefix { phone_key(inout out,"reply"); phone_quote(inout out,new); }
+  else if len(new) > len(old) {
+    phone_key(inout out,"replyAppend");
+    phone_quote(inout out,subview(new,len(old),len(new)));
+  }
+}
+fn pe_turn_diff(id: [u8], old: crate::json::JsonDocument, new: crate::json::JsonDocument) -> [u8] ! alloc
+  requires crate::json::doc_members(old)
+  requires crate::json::doc_members(new)
+{
+  let mut known: HashMap<String,i64> = pe_map();
+  let end: i64 = phone_end(old,0,6);
+  let mut k: i64 = 1;
+  while k+1 < end
+    invariant 1 <= k && k <= len(old.tape)/6
+    decreases end-k
+  {
+    pe_set(inout known,pe_span(old,k),k+1);
+    k = phone_next(old,k+1);
+  }
+  let mut fields: [u8] = pe_text("{");
+  let stop: i64 = phone_end(new,0,6);
+  let mut i: i64 = 1;
+  while i+1 < stop
+    invariant 1 <= i && i <= len(new.tape)/6
+    decreases stop-i
+  {
+    let prev: i64 = pe_get(known,pe_span(new,i),-1);
+    let gone: bool = pe_remove(inout known,pe_span(new,i));
+    if !crate::access::key_is(new,i,"reply") && !crate::access::key_is(new,i,"activity") &&
+       !pe_eq(pe_span(old,prev),pe_span(new,i+1)) {
+      phone_member(inout fields,new,i); phone_raw(inout fields,new,i+1);
+    }
+    i = phone_next(new,i+1);
+  }
+  arr_push(inout fields,125);
+  let mut out: [u8] = pe_text("{\"turnId\":");
+  pe_add(inout out,id);
+  if len(known) > 0 { return pe_whole(id,new.source); }
+  if !pe_activity(inout out,old,new) { return pe_whole(id,new.source); }
+  let before: [u16] = phone_units(old,rg_field(old,0,"reply"));
+  let after: [u16] = phone_units(new,rg_field(new,0,"reply"));
+  pe_reply(inout out,before,after);
+  if len(fields) > 2 { pe_prop(inout out,"fields",fields); }
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_turn_patch(id: [u8], before: [u8], after: [u8]) -> [u8] ! alloc {
+  if len(id) == 0 { return pe_whole(id,after); }
+  match crate::parse::parse_json(before) {
+    crate::json::JsonParse::Parsed(old) => {
+      match crate::parse::parse_json(after) {
+        crate::json::JsonParse::Parsed(new) => { return pe_turn_diff(id,old,new); }
+        crate::json::JsonParse::Failed(err) => {}
+      }
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  return pe_whole(id,after);
+}
+fn pe_turn_patches(before: Vec<PeEntry>, after: PeTable) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("[");
+  let known: HashMap<String,i64> = pe_positions(before);
+  for i in 0..len(after.entries) {
+    let t: ref PeEntry = vec_get::<PeEntry>(after.entries,i);
+    let at: i64 = pe_get(known,t.key,-1);
+    if at < 0 || at >= len(before) {
+      let whole: [u8] = pe_whole(t.key,t.value);
+      phone_sep(inout out); pe_add(inout out,whole);
+    } else {
+      let prior: ref PeEntry = vec_get::<PeEntry>(before,at);
+      if !pe_eq(prior.value,t.value) {
+        let patch: [u8] = pe_turn_patch(t.key,prior.value,t.value);
+        phone_sep(inout out); pe_add(inout out,patch);
+      }
+    }
+  }
+  arr_push(inout out,93);
+  return move out;
+}
+fn pe_missing(before: Vec<PeEntry>, after: PeTable) -> bool ! alloc {
+  for i in 0..len(before) {
+    if !pe_has(after.index,vec_get::<PeEntry>(before,i).key) { return true; }
+  }
+  return false;
+}
+fn pe_new_base(d: crate::json::JsonDocument, clock: PeClock, names: PvNames, now: i64, c: PeConn, old: Vec<PeEntry>) -> PeBase ! alloc
+  requires crate::json::doc_members(d)
+{
+  let count: i64 = len(old);
+  let mut oldest: [u8] = pe_empty();
+  if count > 0 { oldest = pe_copy(vec_get::<PeEntry>(old,0).key); }
+  let start: i64 = pe_start(d,oldest,count);
+  let turns: PeProjection = pe_project(d,start,c.structured,c.browser);
+  let rev: [u8] = pe_revision(clock,0);
+  let view: PvObj = pe_view(d,rev,names,c.contract,now,turns,start);
+  return pe_base(d,view,turns);
+}
+fn pe_diff(inout clock: PeClock, names: PvNames, inout j: PeJob, inout c: PeConn, inout o: PeOut,
+           id: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let at: i64 = pe_slot(c,id);
+  if at < 0 || at >= len(c.watches) || !vec_get::<PeSlot>(c.watches,at).ready { return; }
+  if !pe_found(d) {
+    match vec_at_mut::<PeSlot>(inout c.watches,at) {
+      Some(slot) => { slot.ready = false; let blank: PeBase = pe_blank(); pe_keep(inout slot,move blank); }
+      None => {}
+    }
+    return;
+  }
+  if c.bad { return; }
+  let slot: ref PeSlot = vec_get::<PeSlot>(c.watches,at);
+  let next: PeBase = pe_new_base(d,clock,names,o.now,c,slot.turns);
+  let view: [u8] = pe_header_diff(slot.header,next.header);
+  let turns: [u8] = pe_turn_patches(slot.turns,next.turns);
+  let removed: bool = pe_missing(slot.turns,next.turns);
+  let row: bool = !pe_eq(slot.row,next.row);
+  let draft: bool = !pe_eq(slot.draft,next.draft);
+  let queue: bool = !pe_eq(slot.queue,next.queue);
+  let older: bool = !pe_eq(slot.older,next.older);
+  let mut project: [u8] = pe_empty();
+  let fields: HashMap<String,i64> = pe_positions(slot.header);
+  let found: i64 = pe_get(fields,str_bytes("\"projectId\""),-1);
+  if found >= 0 && found < len(slot.header) { project = pe_copy(vec_get::<PeEntry>(slot.header,found).value); }
+  if removed { pe_resync(clock,inout c,inout o); }
+  if !row && !removed && len(view) <= 2 && !draft && !queue && !older && len(turns) <= 2 { return; }
+  let rev: [u8] = pe_rev_for(inout clock,inout j,id);
+  let mut patch: [u8] = pe_patch(pe_span(d,rg_field(d,pe_session(d),"id")),rev);
+  if row {
+    phone_key(inout patch,"row");
+    let member: bool = pv_row(inout patch,d,rg_field(d,0,"row"),rev,names,len(project) > 0 && project[0] == 34);
+  }
+  if len(view) > 2 { pe_prop(inout patch,"view",view); }
+  if draft { pe_prop(inout patch,"draft",next.draft); }
+  if queue { pe_prop(inout patch,"queue",next.queue); }
+  if older { pe_prop(inout patch,"olderTurnIds",next.older); }
+  if len(turns) > 2 { pe_prop(inout patch,"turns",turns); }
+  arr_push(inout patch,125);
+  match vec_at_mut::<PeSlot>(inout c.watches,at) {
+    Some(current) => { pe_keep(inout current,move next); }
+    None => {}
+  }
+  pe_to(inout clock,inout c,inout o,"session.patch",patch);
+}
+fn pe_draft(inout s: PhoneState, inout o: PeOut, id: [u8], except: [u8], d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !s.active { return; }
+  pe_moved(inout s.clock,id);
+  let mut rev: [u8] = pe_empty();
+  let mut value: [u8] = pe_empty();
+  let mut patch: [u8] = pe_empty();
+  let n: i64 = len(s.conns);
+  for i in 0..n {
+    if i >= len(s.conns) || pe_eq(vec_get::<PeConn>(s.conns,i).device,except) || !pe_ready(vec_get::<PeConn>(s.conns,i),id) { continue; }
+    match vec_at_mut::<PeConn>(inout s.conns,i) {
+      Some(c) => {
+        if len(rev) == 0 {
+          rev = pe_bump(inout s.clock,id);
+          pv_draft(inout value,d,0);
+          patch = pe_patch(id,rev);
+          pe_prop(inout patch,"draft",value);
+          arr_push(inout patch,125);
+        }
+        let at: i64 = pe_slot(c,id);
+        let mut changed: bool = false;
+        match vec_at_mut::<PeSlot>(inout c.watches,at) {
+          Some(slot) => {
+            if !pe_eq(slot.draft,value) { slot.draft = pe_copy(value); changed = true; }
+          }
+          None => {}
+        }
+        if changed { pe_to(inout s.clock,inout c,inout o,"session.patch",patch); }
+      }
+      None => {}
+    }
+  }
+}
+
+fn pe_open_request(id: [u8], limit: i64, scoped: bool) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"kind\":\"remote-open\",\"sessionId\":");
+  pe_add(inout out,id);
+  phone_write(inout out,",\"turnLimit\":");
+  pe_num(inout out,limit);
+  if scoped { phone_write(inout out,",\"recordScope\":\"view\""); }
+  arr_push(inout out,125);
+  return move out;
+}
+fn pe_next_watch(inout s: PhoneState, inout o: PeOut, take job: PeJob) -> () ! alloc {
+  let mut j: PeJob = move job;
+  let at: i64 = pe_find(s.conns,j.conn);
+  if at < 0 || at >= len(s.conns) { return; }
+  let c: ref PeConn = vec_get::<PeConn>(s.conns,at);
+  let start: i64 = j.cursor;
+  if start < 0 || start >= len(j.ids.list) { return; }
+  let size: i64 = len(j.ids.list);
+  for i in start..size {
+    if i >= len(j.ids.list) { break; }
+    let fresh: ref PeId = vec_get::<PeId>(j.ids.list,i);
+    if !pe_ticket(c,fresh) { continue; }
+    let request: [u8] = pe_open_request(fresh.id,200,c.scoped);
+    j.cursor = i;
+    pe_suspend(inout s,inout o,move j,request);
+    return;
+  }
+}
+fn pe_watch_answer(inout s: PhoneState, inout o: PeOut, j: PeJob, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if !pe_valid(s,o,j) || j.cursor < 0 || j.cursor >= len(j.ids.list) { return; }
+  let item: ref PeId = vec_get::<PeId>(j.ids.list,j.cursor);
+  let at: i64 = pe_find(s.conns,j.conn);
+  match vec_at_mut::<PeConn>(inout s.conns,at) {
+    Some(c) => {
+      if !pe_ticket(c,item) || c.bad { return; }
+      if !pe_found(d) {
+        let payload: [u8] = pe_removed(item.id);
+        pe_to(inout s.clock,inout c,inout o,"session.removed",payload);
+        return;
+      }
+      let key: [u8] = pe_window(c.device,pe_span(d,rg_field(d,pe_session(d),"id")));
+      let oldest: [u8] = pe_lookup(s.windows,key);
+      let start: i64 = pe_start(d,oldest,10);
+      let turns: PeProjection = pe_project(d,start,c.structured,c.browser);
+      let rev: [u8] = pe_bump(inout s.clock,item.id);
+      let view: PvObj = pe_view(d,rev,s.names,c.contract,o.now,turns,start);
+      pe_install(inout s.clock,inout c,inout o,s.names,item.id,rev,d,view,turns);
+    }
+    None => {}
+  }
+}
+fn pe_watch(inout s: PhoneState, inout o: PeOut, at: i64, d: crate::json::JsonDocument, resume: bool) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let many: i64 = rg_field(d,0,if resume { "watchMany" } else { "sessionIds" });
+  let end: i64 = phone_end(d,many,5);
+  let mut ids: PeIds = pe_ids();
+  if end > 0 {
+    // Validate even beyond the pane limit, before changing the connection.
+    for i in many+1..end {
+      if d.tape[6*i+4] != many { continue; }
+      if rg_kind(d,i) != 4 || !phone_truth(d,i) { return; }
+      if len(ids.list) < pv_panes_max() { pe_include(inout ids,pe_span(d,i),0); }
+    }
+  } else {
+    let single: i64 = rg_field(d,0,if resume { "watch" } else { "sessionId" });
+    if rg_kind(d,single) == 4 && phone_truth(d,single) { pe_include(inout ids,pe_span(d,single),0); }
+    else if resume || rg_kind(d,single) != 0 { return; }
+  }
+  let mut j: PeJob = pe_job(s,o,PE_WATCH);
+  match vec_at_mut::<PeConn>(inout s.conns,at) {
+    Some(c) => {
+      if !c.resumed { return; }
+      j.conn = pe_copy(c.id);
+      let mut next: Vec<PeSlot> = vec_new::<PeSlot>();
+      for i in 0..len(ids.list) {
+        if len(next) >= ES_MAX { break; }
+        let item: ref PeId = vec_get::<PeId>(ids.list,i);
+        let prior: i64 = pe_slot(c,item.id);
+        if end > 0 && prior >= 0 && prior < len(c.watches) {
+          let kept: PeSlot = vec_remove::<PeSlot>(inout c.watches,prior);
+          next = vec_push::<PeSlot>(move next,move kept);
+        } else {
+          c.ticket = pe_inc(c.ticket);
+          pe_include(inout j.ids,item.id,c.ticket);
+          next = vec_push::<PeSlot>(move next,pe_vacant(item.id,c.ticket));
+        }
+      }
+      c.watches = move next;
+      c.version = pe_inc(c.version);
+      pe_filter_queue(inout c,str_bytes(""));
+      if len(j.ids.list) == 0 { return; }
+      if c.bad { c.watches = vec_new::<PeSlot>(); return; }
+    }
+    None => { return; }
+  }
+  pe_next_watch(inout s,inout o,move j);
+}
+fn pe_message(inout s: PhoneState, inout o: PeOut, at: i64, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  if at < 0 || at >= len(s.conns) { return; }
+  let kind: i64 = rg_field(d,0,"type");
+  if phone_is(d,kind,"ping") {
+    match vec_at_mut::<PeConn>(inout s.conns,at) {
+      Some(c) => { pe_send(inout c,inout o,s.clock.epoch,str_bytes("{\"type\":\"pong\"}"),false); }
+      None => {}
+    }
+  } else if phone_is(d,kind,"resume") { pe_resume(inout s,inout o,at,d); }
+  else if phone_is(d,kind,"watch") { pe_watch(inout s,inout o,at,d,false); }
+}
+fn pe_restore(inout s: PhoneState, inout o: PeOut, take job: PeJob, payload: str, first: bool) -> () ! alloc {
+  let mut j: PeJob = move job;
+  let at: i64 = pe_find(s.conns,j.conn);
+  if !pe_valid(s,o,j) || at < 0 || at >= len(s.conns) || vec_get::<PeConn>(s.conns,at).bad { return; }
+  if j.stage == PE_RESTORE {
+    match es_json(payload) {
+      crate::json::JsonParse::Parsed(d) => {
+        if phone_truth(d,0) {
+          let mut data: [u8] = pe_text("{");
+          phone_assign(inout data,d,0,"ok");
+          phone_assign(inout data,d,0,"message");
+          if phone_truth(d,rg_field(d,0,"messageI18n")) { phone_assign(inout data,d,0,"messageI18n"); }
+          phone_assign(inout data,d,0,"at");
+          arr_push(inout data,125);
+          j.restored = move data;
+          j.stage = PE_NOTICE;
+          pe_suspend(inout s,inout o,move j,pe_span(d,rg_field(d,0,"at")));
+          return;
+        }
+      }
+      crate::json::JsonParse::Failed(err) => {}
+    }
+  } else if first {
+    match vec_at_mut::<PeConn>(inout s.conns,at) {
+      Some(c) => { pe_to(inout s.clock,inout c,inout o,"app.restored",j.restored); }
+      None => { return; }
+    }
+  }
+  if at >= len(s.conns) || vec_get::<PeConn>(s.conns,at).version != j.version { return; }
+  match crate::parse::parse_json(j.message) {
+    crate::json::JsonParse::Parsed(message) => { pe_watch(inout s,inout o,at,message,true); }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+}

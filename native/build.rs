@@ -169,6 +169,8 @@ fn pruv_function(source: &str, name: &str) -> String {
 
 #[path = "phone_reply_tables.rs"]
 mod phone_reply_tables;
+#[path = "phone_view_tables.rs"]
+mod phone_view_tables;
 
 // Read literal data only. An unsupported initializer must stop the build, never
 // silently remove an approval option, a localization or a tool row.
@@ -376,7 +378,8 @@ fn engine_setup(
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest;\n");
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv",
         "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
-        "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv"] {
+        "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
+        "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
@@ -386,6 +389,9 @@ fn engine_setup(
     source.push_str(&phone_reply_tables::phone_reply_tables().expect("phone reply tables"));
     source.push('\n');
     source.push_str(&phone_approval_tables::generate());
+    source.push('\n');
+    println!("cargo:rerun-if-changed=../phone_view_tables.rs");
+    source.push_str(&phone_view_tables::phone_view_tables().expect("phone view tables"));
     let input = out.join("setup.pruv");
     std::fs::write(&input, source).unwrap();
     let mut command = pruvc();
@@ -397,7 +403,7 @@ fn engine_setup(
         .arg("--manifest")
         .arg(manifest)
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
-        .args(["--napi-state", "PushState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
+        .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
             "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")

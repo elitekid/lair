@@ -3803,7 +3803,7 @@ const pushes = createPush({
 
 const phoneEvents: PhoneEvents = new PhoneEvents({
   log,
-  read: (request, ctx) => readBackend(request, ctx),
+  readText: readBackendText,
   registryEpoch: () => registryEpoch,
   assertRegistryContext: ctx => assertRegistryContext(ctx),
   terminalPost: message => { if (!terminalPort) return false; terminalPort.postMessage(message); return true; },
