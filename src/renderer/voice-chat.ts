@@ -113,7 +113,7 @@ let echoes = 0;
 /** What was being read when the current speech began, so an echo stays an echo after playback stops. */
 let overheard = '';
 /** Queue speech heard during sending or behind an unconfirmed send. */
-const deferred: Array<{ text: string; complete: boolean }> = [];
+const deferred: Array<{ text: string; complete: boolean; card: boolean }> = [];
 /** The bound conversation as last read while no pane shows it. */
 let away: Session | null = null;
 let awayFor: string | null = null;
@@ -384,13 +384,14 @@ function autoBlock(text: string, complete: boolean): HoldReason | null {
   return null;
 }
 
-function heard(text: string, complete: boolean): void {
+/** card: the speech began while a card was waiting for the user. */
+function heard(text: string, complete: boolean, card = cardHeard): void {
+  cardHeard = false;
   // Keep speech heard during sending apart from the outgoing text, and from text whose send is unconfirmed.
-  if (phase === 'sending' || pending?.requestId) { deferred.push({ text, complete }); return; }
+  if (phase === 'sending' || pending?.requestId) { deferred.push({ text, complete, card }); return; }
   stopHold();
   phase = 'listening';
-  const reason = cardHeard ? 'composer.voice.cardHeld' : autoBlock(text, complete);
-  cardHeard = false;
+  const reason = card ? 'composer.voice.cardHeld' : autoBlock(text, complete);
   // Once something is held, what follows waits with it so nothing goes out unchecked.
   pending = { text: pending ? `${pending.text} ${text}` : text, reason: pending?.reason ?? reason };
   if (!pending.reason) startHold();
@@ -485,7 +486,7 @@ async function sendNow(): Promise<void> {
     if (!boundPane()) refreshAway();
   }
   phase = 'listening';
-  for (const next of deferred.splice(0)) heard(next.text, next.complete);
+  for (const next of deferred.splice(0)) heard(next.text, next.complete, next.card);
   paint();
   scheduleRender();
 }
@@ -494,7 +495,7 @@ function discard(): void {
   stopHold();
   pending = null;
   phase = 'listening';
-  for (const next of deferred.splice(0)) heard(next.text, next.complete);
+  for (const next of deferred.splice(0)) heard(next.text, next.complete, next.card);
   paint();
   scheduleRender();
 }
@@ -502,7 +503,8 @@ function discard(): void {
 /** Move the heard text into the input box to edit it. */
 function toInput(): void {
   if (!pending || !here()) return;
-  const text = pending.text;
+  // Speech queued behind it moves along, in the order it was said.
+  const text = [pending.text, ...deferred.splice(0).map(item => item.text)].join(' ');
   discard();
   insertVoiceText(text);
 }
@@ -681,7 +683,8 @@ export function syncVoiceChat(): void {
   if (!muted && dictationPhase() !== null && voiceListenState() === null) { endVoiceChat(); return; }
   if (bound.sessionId) {
     if (boundPane()) { away = null; awayFor = null; }
-    else if (awayFor !== bound.sessionId) { awayFor = bound.sessionId; refreshAway(); }
+    // The first read after leaving the chat does not wait, so a countdown ending just then can still send.
+    else if (awayFor !== bound.sessionId) { awayFor = bound.sessionId; awayAt = 0; refreshAway(); }
   }
   syncGate();
   // Pending cards during speech or transcription prevent automatic sending of that utterance. Cards during the countdown stop it.

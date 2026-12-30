@@ -76,14 +76,22 @@ export function voiceQuietMs(text: string): number {
 
 /** Whether most neighbouring word pairs of the heard text were read. A single word counts only against a very short reading, so "stop" still interrupts a long one. */
 function wordEcho(heard: string, spoken: string): boolean {
-  const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
+  const words = (text: string) => text.toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean);
   const said = words(heard);
   const source = words(spoken);
   if (said.length < 2) return said.length === 1 && source.length <= 3 && source.includes(said[0]);
   const read = ` ${source.join(' ')} `;
   let found = 0;
   for (let at = 0; at < said.length - 1; at++) if (read.includes(` ${said[at]} ${said[at + 1]} `)) found++;
-  return found / (said.length - 1) >= 0.5;
+  // A command often repeats a few words of the sentence ("merge the branch now"), so require most pairs.
+  if (found / (said.length - 1) >= 0.7) return true;
+  // Code names and compounds come back split or joined differently ("voiceChat", "type check"), so also compare the letters run together.
+  const letters = said.join('').replace(/'/g, '');
+  const run = source.join('').replace(/'/g, '');
+  if (letters.length < 8) return false;
+  let shared = 0;
+  for (let at = 0; at < letters.length - 3; at++) if (run.includes(letters.slice(at, at + 4))) shared++;
+  return shared / (letters.length - 3) >= 0.85;
 }
 
 /** Whether speech heard during playback is the played sentence picked up by the microphone. */
