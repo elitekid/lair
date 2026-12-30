@@ -25,6 +25,7 @@ import { HOLD_MS, dictationFieldEntry, dictationTargetOf, type DictationField, t
 import { wireDictationAnywhere } from './dictation-anywhere.js';
 import { paintDictationPreview, type DictationPreview } from './dictation-preview.js';
 import { multiText } from './multi-send.js';
+import { paneStashed } from './pane-sets.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
 import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
 
@@ -883,11 +884,13 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
       kept: keptKey(pane),
       save(text) {
         const draft = sessionId ? drafts.get(sessionId) : undefined;
+        // A pane kept by another set is not on screen but still owns its input.
+        const open = livePane(pane) || paneStashed(pane);
         if (multi) rememberDraft(joined(multiText(), text), pane, true);
-        else if (terminal && livePane(pane) && pane.terminal === terminal) rememberDraft(joined(terminal.draft, text), pane, false);
+        else if (terminal && open && pane.terminal === terminal) rememberDraft(joined(terminal.draft, text), pane, false);
         else if (!terminal && showingNew) {
           // A closed pane's draft already moved on, so add to the carried new chat text instead.
-          if (livePane(pane) && pane.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
+          if (open && pane.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
           else carryNewText(pane, text);
         } else if (!terminal && sessionId && draft) {
           drafts.edit(sessionId, joined(draft.text, text));

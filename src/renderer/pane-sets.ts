@@ -916,6 +916,9 @@ export function stashedShells() {
   return [...stashes.values()].flatMap(panes => panes.flatMap(pane => pane.terminal && !pane.terminal.engine ? [pane.terminal] : []));
 }
 
+/** Whether a pane that is off screen is still kept by another set, so it is not closed. */
+export function paneStashed(pane: Pane): boolean { return [...stashes.values()].some(panes => panes.includes(pane)); }
+
 /** Take a shell out of the sets not on screen without stopping it: leave their stashes and close its saved pane. A sole pane stays, empty. */
 export function releaseShell(terminalId: string): void {
   let found = setHoldingShell(terminalId);
