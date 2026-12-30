@@ -1263,6 +1263,7 @@ def main():
             f"- The on-device speech recognition component (whisper.node {WHISPER_NODE}: the original npm Vulkan and CPU builds) and its MIT notice are in resources\\app\\dist\\speech.\n"
             "- Without a usable GPU, the CPU build transcribes.\n"
         )
+        size_ko, size_en = "약 574MB", "about 574MB"
     else:
         speech_ko = (
             f"- 기기 안 음성 인식 부품(whisper.node {WHISPER_NODE}: npm 원본 Vulkan판, 계산 창 패치·AVX2로 다시 빌드한 CPU판)과 MIT 고지를 resources\\app\\dist\\speech 에 실었습니다.\n"
@@ -1272,6 +1273,9 @@ def main():
             f"- The on-device speech recognition component (whisper.node {WHISPER_NODE}: the original npm Vulkan build and a CPU build rebuilt with the compute window patch and AVX2) and its MIT notice are in resources\\app\\dist\\speech.\n"
             "- Without a usable GPU, the CPU build transcribes. The CPU build needs a CPU that supports AVX2.\n"
         )
+        speech_ko += "- Cohere·KoASR 모델은 transcribe.cpp(MIT)로 받아씁니다. 이 부품과 고지는 resources\\app\\dist\\speech\\node_modules 에 있습니다.\n"
+        speech_en += "- Cohere and KoASR models run on transcribe.cpp (MIT). The component and its notices are in resources\\app\\dist\\speech\\node_modules.\n"
+        size_ko, size_en = "모델에 따라 약 528MB~2.35GB", "about 528MB to 2.35GB depending on the model"
     readme = (
         f"Lair Windows {cpu} 휴대용판\n\n"
         "지원 범위\n"
@@ -1290,7 +1294,7 @@ def main():
         "- 긴 글은 인자 대신 표준 입력으로 주세요: type 글.txt | lair send <대화 번호> -\n\n"
         "음성 입력\n"
         f"{speech_ko}"
-        "- 음성 인식 모델(약 574MB)은 처음 쓸 때 받아 기록 폴더(아래 '기록과 제거' 참고)의 models 폴더에 저장합니다. 설정의 음성 입력에서 지울 수 있습니다.\n\n"
+        f"- 음성 인식 모델({size_ko})은 처음 쓸 때 받아 기록 폴더(아래 '기록과 제거' 참고)의 models 폴더에 저장합니다. 설정의 음성 입력에서 지울 수 있습니다.\n\n"
         "기록과 제거\n"
         "- 기록은 %APPDATA%\\Lair 에 저장합니다. 실행 폴더와 따로 있어서 실행 폴더를 지워도 기록은 남습니다. 이전 판을 쓰던 분은 기록이 %APPDATA%\\Lair Next Development 에 그대로 있고 앱도 그 폴더를 계속 씁니다.\n"
         "- 기록 형식이 바뀌는 갱신 때는 그 옆 \"<기록 폴더 이름> 갱신 전 백업\" 폴더(예: \"Lair 갱신 전 백업\")에 백업을 먼저 만듭니다.\n"
@@ -1323,7 +1327,7 @@ def main():
         "- Pass long text through standard input instead of arguments: type text.txt | lair send <conversation id> -\n\n"
         "Voice input\n"
         f"{speech_en}"
-        "- The speech recognition model (about 574MB) is downloaded on first use and saved in the models folder of the records folder (see \"Records and removal\" below). You can delete it under Voice input in the settings.\n\n"
+        f"- The speech recognition model ({size_en}) is downloaded on first use and saved in the models folder of the records folder (see \"Records and removal\" below). You can delete it under Voice input in the settings.\n\n"
         "Records and removal\n"
         "- Records are saved in %APPDATA%\\Lair. They are kept apart from the app folder and remain if you delete the app folder. If you used an earlier version, your records stay in %APPDATA%\\Lair Next Development and the app keeps using that folder.\n"
         "- When an update changes the record format, a backup is made first in the \"<record folder name> 갱신 전 백업\" folder next to it (for example \"Lair 갱신 전 백업\").\n"
