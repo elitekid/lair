@@ -4,33 +4,12 @@ import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';
-import type { SpeechStatus } from '../shared/contracts.js';
+import type { SpeechModelId, SpeechModelInfo, SpeechStatus } from '../shared/speech-types.js';
 import { registerContextMenu } from './context-menu.js';
 import { confirmDialog, toast } from './modals.js';
 import { messageOf } from './util.js';
 
-export interface SpeechModel {
-  id: string;
-  name: string;
-  bytes: number;
-  experimental?: boolean;
-  state: SpeechStatus['state'];
-  received: number;
-  selected: boolean;
-  recommended: boolean;
-  error?: string;
-}
-type ListedStatus = SpeechStatus & { model?: string; models?: SpeechModel[] };
-
-/** Without an id the request targets the selected model, which is all an older host knows. */
-interface SpeechModelApi {
-  speechDownload(id?: string): Promise<SpeechStatus>;
-  speechCancelDownload(id?: string): Promise<SpeechStatus>;
-  speechDelete(id?: string): Promise<SpeechStatus>;
-  speechSetModel(id: string): Promise<SpeechStatus>;
-}
-export const speechModelApi = (): SpeechModelApi => window.lair as unknown as SpeechModelApi;
-export const selectedModelId = (status: SpeechStatus | null): string | undefined => (status as ListedStatus | null)?.model;
+export const selectedModelId = (status: SpeechStatus | null): SpeechModelId | undefined => status?.model;
 export const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000).toLocaleString(uiLocale())}MB`;
 
 const NOTES = {
@@ -57,13 +36,13 @@ export interface SpeechModelLock {
 }
 
 let deps: SpeechModelDeps | null = null;
-let models: SpeechModel[] = [];
+let models: SpeechModelInfo[] = [];
 /** Models with a request in flight. */
-const pending = new Set<string>();
-const rows = new Map<string, HTMLElement>();
+const pending = new Set<SpeechModelId>();
+const rows = new Map<SpeechModelId, HTMLElement>();
 
-const modelOf = (id: string) => models.find(model => model.id === id);
-const percentOf = (model: SpeechModel) => model.bytes > 0 ? Math.floor(model.received / model.bytes * 100) : 0;
+const modelOf = (id: SpeechModelId) => models.find(model => model.id === id);
+const percentOf = (model: SpeechModelInfo) => model.bytes > 0 ? Math.floor(model.received / model.bytes * 100) : 0;
 const setText = (element: Element, text: string): void => { if (element.textContent !== text) element.textContent = text; };
 const part = <T extends HTMLElement = HTMLElement>(row: HTMLElement, name: string) => row.querySelector<T>(`[data-part="${name}"]`)!;
 
@@ -74,7 +53,7 @@ function span(name: string, className: string): HTMLSpanElement {
   return element;
 }
 
-async function request(id: string, run: () => Promise<SpeechStatus>, failed: (reason: string) => string, done?: string): Promise<void> {
+async function request(id: SpeechModelId, run: () => Promise<SpeechStatus>, failed: (reason: string) => string, done?: string): Promise<void> {
   if (pending.has(id)) return;
   pending.add(id);
   deps?.redraw();
@@ -85,7 +64,7 @@ async function request(id: string, run: () => Promise<SpeechStatus>, failed: (re
   finally { pending.delete(id); deps?.redraw(); }
 }
 
-async function remove(id: string): Promise<void> {
+async function remove(id: SpeechModelId): Promise<void> {
   const model = modelOf(id);
   if (!model) return;
   const web = window.lair.appInfo.version === 'web';
@@ -94,18 +73,18 @@ async function remove(id: string): Promise<void> {
     confirmLabel: commonText('common.delete'), danger: true });
   if (!ok) return;
   if (modelOf(id)?.selected) deps?.cancelRecording();
-  await request(id, () => speechModelApi().speechDelete(id), reason => composerText('composer.dict.deleteFailed', { reason }), composerText('composer.dict.deleted'));
+  await request(id, () => window.lair.speechDelete(id), reason => composerText('composer.dict.deleteFailed', { reason }), composerText('composer.dict.deleted'));
 }
 
-function act(id: string, action: Action): void {
-  const api = speechModelApi();
+function act(id: SpeechModelId, action: Action): void {
+  const api = window.lair;
   if (action === 'delete') void remove(id);
   else if (action === 'download') void request(id, () => api.speechDownload(id), reason => composerText('composer.dict.downloadStartFailed', { reason }));
   else if (action === 'cancel') void request(id, () => api.speechCancelDownload(id), reason => composerText('composer.dict.cancelDownloadFailed', { reason }));
   else void request(id, () => api.speechSetModel(id), reason => composerText('composer.dict.modelUseFailed', { reason }));
 }
 
-function buildRow(id: string): HTMLElement {
+function buildRow(id: SpeechModelId): HTMLElement {
   const row = document.createElement('div');
   row.className = 'sp-row speech-model-row';
   row.dataset.speechModel = id;
@@ -129,14 +108,14 @@ function buildRow(id: string): HTMLElement {
   return row;
 }
 
-function paintRow(row: HTMLElement, model: SpeechModel, lock: SpeechModelLock): void {
+function paintRow(row: HTMLElement, model: SpeechModelInfo, lock: SpeechModelLock): void {
   const { state } = model;
   const paused = state === 'missing' && model.received > 0;
   setText(part(row, 'name'), model.name);
   setText(part(row, 'selected'), model.selected && state === 'ready' ? composerText('composer.dict.modelSelected') : '');
   setText(part(row, 'recommended'), model.recommended ? composerText('composer.dict.modelRecommended') : '');
   setText(part(row, 'experimental'), model.experimental ? composerText('composer.dict.modelExperimental') : '');
-  const note = NOTES[model.id as keyof typeof NOTES];
+  const note = NOTES[model.id];
   setText(part(row, 'about'), note ? `${megabytes(model.bytes)} · ${composerText(note)}` : megabytes(model.bytes));
   const progress = state === 'verifying' ? composerText('composer.dict.stateVerifying') : paused ? composerText('composer.dict.statePaused', { percent: percentOf(model) }) : '';
   const noteLine = part(row, 'note');
@@ -165,7 +144,7 @@ function paintRow(row: HTMLElement, model: SpeechModel, lock: SpeechModelLock): 
 /** Draw one row per model under #row-speech-model. Return false to keep the single row. */
 export function renderSpeechModels(status: SpeechStatus | null, lock: SpeechModelLock): boolean {
   const holder = document.getElementById('row-speech-model')!;
-  models = status?.available ? (status as ListedStatus).models ?? [] : [];
+  models = status?.available ? status.models ?? [] : [];
   for (const [id, row] of rows) {
     if (modelOf(id)) continue;
     row.remove();

@@ -3,13 +3,17 @@ pub struct Word { heard: String, written: String }
 const MAX_BYTES: i64 = 1099511627776;
 
 fn filler(s: str) -> bool ! alloc {
-  if s == "음" || s == "음음" || s == "으음" || s == "흠" || s == "엄" || s == "어" || s == "어어" || s == "에" {
+  if s == "음" || s == "음음" || s == "으음" || s == "흠" || s == "어" || s == "어어" {
     return true;
   }
   if len(s) < 2 || len(s) > 3 { return false; }
+  // Preserve all-uppercase abbreviations.
+  let mut has_lower: bool = false;
+  for c in s.chars() { if 'a' <= c && c <= 'z' { has_lower = true; } }
+  if !has_lower { return false; }
   let lower: String = s.to_lowercase();
   return lower == "um" || lower == "umm" || lower == "uh" || lower == "uhm"
-    || lower == "er" || lower == "erm" || lower == "hmm" || lower == "mm";
+    || lower == "erm" || lower == "hmm";
 }
 
 // Only trailing punctuation can belong to a hesitation.
@@ -220,26 +224,38 @@ pub fn tidy(text: str, remove_fillers: bool, words: Vec<Word>) -> String ! alloc
 }
 
 // What the app knows about this computer and the models already on it.
-pub struct ModelFacts { chosen: String, installed: Vec<String>, memory_bytes: i64, gpu: bool }
+pub struct ModelFacts { chosen: String, installed: Vec<String>, memory_bytes: i64, unified_gpu: bool, vram_bytes: i64 }
 
 const LARGE_MEMORY: i64 = 8589934592;
+const MIN_VRAM: i64 = 3221225472;
 
-fn has(list: Vec<String>, id: str) -> bool {
-  for j in 0..len(list) {
+pub fn has_gpu(unified_gpu: bool, vram_bytes: i64) -> bool
+  ensures result == (unified_gpu || vram_bytes >= MIN_VRAM)
+{
+  return unified_gpu || vram_bytes >= MIN_VRAM;
+}
+
+fn has(list: Vec<String>, id: str) -> bool
+  ensures result == (exists k in 0..len(list): string_eq(list[k], id))
+{
+  for j in 0..len(list) invariant forall k in 0..j: !string_eq(list[k], id) {
     if string_eq(vec_get::<String>(list, j), id) { return true; }
   }
   return false;
 }
 
-// The default without asking any AI. A user's choice always wins, and an installed Whisper keeps
-// existing users on the model they already have. Experimental models are never chosen.
+// Honor a saved choice before the first download or while it is installed.
+// Automatic selection prefers an installed Whisper and excludes experimental models.
 pub fn choose_model(facts: ModelFacts) -> String ! alloc
-  ensures len(facts.chosen) > 0 ==> string_eq(result, facts.chosen)
+  ensures len(facts.chosen) > 0 && (len(facts.installed) == 0 ||
+    (exists k in 0..len(facts.installed): string_eq(facts.installed[k], facts.chosen))) ==> string_eq(result, facts.chosen)
   ensures len(result) > 0
 {
-  if len(facts.chosen) > 0 { return string_from(facts.chosen); }
+  if len(facts.chosen) > 0 && (len(facts.installed) == 0 || has(facts.installed, facts.chosen)) {
+    return string_from(facts.chosen);
+  }
   if has(facts.installed, "whisper-turbo") { return string_from("whisper-turbo"); }
-  let strong: bool = facts.gpu && facts.memory_bytes >= LARGE_MEMORY;
+  let strong: bool = has_gpu(facts.unified_gpu, facts.vram_bytes) && facts.memory_bytes >= LARGE_MEMORY;
   if strong && has(facts.installed, "cohere-2b") { return string_from("cohere-2b"); }
   if has(facts.installed, "cohere-nano") { return string_from("cohere-nano"); }
   if has(facts.installed, "cohere-2b") { return string_from("cohere-2b"); }
@@ -250,7 +266,7 @@ pub fn choose_model(facts: ModelFacts) -> String ! alloc
 // Short notification sounds pass speech detection and Whisper writes a broadcast phrase for them.
 // Such a phrase is dropped only when the detected sound is too short for anyone to have said it,
 // so a spoken "thank you" stays.
-const MS_PER_SYLLABLE: i64 = 120;
+const MS_PER_SYLLABLE: i64 = 115;
 
 // Letters and digits only, ASCII lowercased, so spacing and punctuation do not matter.
 fn bare(text: str) -> String ! alloc {
@@ -320,6 +336,154 @@ pub fn invented(text: str, voiced_ms: i64) -> bool ! alloc
   let all: String = bare(text);
   let count: i64 = syllables(all);
   if count == 0 || count > 3600000 || voiced_ms >= count * MS_PER_SYLLABLE { return false; }
-  if all.starts_with("자막제공") { return true; }
+  if all.starts_with("자막제공") { return voiced_ms < 600; }
   return only_phrases(all);
+}
+
+const PCM_RATE: i64 = 16000;
+const MAX_SECONDS: i64 = 30;
+const MAX_FRAMES: i64 = PCM_RATE * MAX_SECONDS;
+
+fn wave_tag(b: [u8], at: i64, tag: str) -> bool
+  requires 0 <= at && at + 4 <= len(b) && len(tag) == 4
+{
+  return load_le(b, at, 4) == load_le(str_bytes(tag), 0, 4);
+}
+
+fn pcm16(fmt: [u8]) -> bool {
+  if len(fmt) < 16 || load_le(fmt, 14, 2) != 16 { return false; }
+  let format: i64 = load_le(fmt, 0, 2);
+  if format == 1 { return true; }
+  // WAVE_FORMAT_EXTENSIBLE, 16 valid bits, KSDATAFORMAT_SUBTYPE_PCM.
+  return format == 65534 && len(fmt) >= 40 && load_le(fmt, 18, 2) == 16
+    && load_le(fmt, 24, 4) == 1 && load_le(fmt, 28, 4) == 1048576
+    && load_le(fmt, 32, 4) == 2852126848 && load_le(fmt, 36, 4) == 1905997824;
+}
+
+fn mono(data: [u8], frame: i64, channels: i64) -> f64
+  requires 1 <= channels && channels <= 65535
+  requires 0 <= frame && (frame+1)*channels*2 <= len(data)
+{
+  let base: i64 = frame*channels*2;
+  let mut sum: i64 = 0;
+  for ch in 0..channels
+    invariant -32768*ch <= sum && sum <= 32767*ch
+  {
+    let value: i64 = load_le(data, base + 2*ch, 2);
+    sum = sum + (if value < 32768 { value } else { value - 65536 });
+  }
+  return f64(sum) / f64(channels);
+}
+
+// Match Float32Array before interpolation. Nonzero PCM averages are normal
+// binary32 values, so round away 29 significand bits with ties to even.
+fn float_sample(value: f64) -> f64 {
+  let bits: u64 = f64_to_bits(value);
+  let tail: u64 = bits & 536870911;
+  let mut top: u64 = bits >> 29;
+  if tail > 268435456 || (tail == 268435456 && (top & 1) == 1) { top = top + 1; }
+  return f64_from_bits((top & 34359738367) << 29);
+}
+
+fn byte_rate(rate: i64, channels: i64) -> i64
+  requires 1 <= channels && channels <= 65535 && 1 <= rate && rate <= 4294967295
+{
+  return rate*channels*2;
+}
+
+fn frame_index(position: f64) -> i64 {
+  return f64_sat::<i64>(position);
+}
+
+fn output_frames(frames: i64, rate: i64) -> i64
+  requires 1 <= rate && rate <= 4294967295 && 0 <= frames && frames <= rate*MAX_SECONDS
+  ensures 0 <= result && result <= MAX_FRAMES
+  ensures result == (frames*PCM_RATE + rate - 1)/rate
+{
+  return (frames*PCM_RATE + rate - 1)/rate;
+}
+
+fn resample(data: [u8], channels: i64, rate: i64) -> [u8] ! alloc
+  requires 1 <= channels && channels <= 65535 && 1 <= rate && rate <= 4294967295
+  requires 0 < len(data) && len(data) <= 4294967295
+  ensures len(result) <= MAX_FRAMES*2 && len(result)%2 == 0
+{
+  let stride: i64 = channels*2;
+  let frames: i64 = len(data)/stride;
+  if frames*stride != len(data) || frames > rate*MAX_SECONDS { return alloc(0,0); }
+  if channels == 1 && rate == PCM_RATE { return copy(data); }
+  let count: i64 = output_frames(frames,rate);
+  let mut out: [u8] = alloc(count*2,0);
+  let step: f64 = f64(rate)/f64(PCM_RATE);
+  // Keep only the two interpolation endpoints, even for very low sample rates.
+  let mut previous: i64 = -1;
+  let mut left: f64 = 0.0;
+  let mut right: f64 = 0.0;
+  for i in 0..count {
+    let at: f64 = f64(i)*step;
+    let start: i64 = frame_index(at);
+    if start < 0 || start >= frames { return alloc(0,0); }
+    let mut sample: f64 = 0.0;
+    if rate < PCM_RATE {
+      if start != previous {
+        left = float_sample(mono(data,start,channels));
+        right = left;
+        if start+1 < frames { right = float_sample(mono(data,start+1,channels)); }
+        previous = start;
+      }
+      sample = left + (right-left)*(at-f64(start));
+    } else {
+      // Average the part of each input frame covered by this output interval.
+      let end: f64 = f64_min(f64(i+1)*step, f64(frames));
+      let stop: i64 = frame_index(f64_ceil(end));
+      let mut sum: f64 = 0.0;
+      for j in start..stop {
+        if j >= frames { return alloc(0,0); }
+        let weight: f64 = f64_min(end,f64(j+1)) - f64_max(at,f64(j));
+        sum = sum + mono(data,j,channels)*weight;
+      }
+      sample = sum/(end-at);
+    }
+    store_le(inout out, i*2, f64_sat::<i64>(f64_round(sample)), 2);
+  }
+  return move out;
+}
+
+pub fn decode_wave(b: [u8]) -> [u8] ! alloc
+  ensures len(result) <= MAX_FRAMES*2 && len(result)%2 == 0
+{
+  if len(b) < 44 || !wave_tag(b,0,"RIFF") || !wave_tag(b,8,"WAVE") || load_le(b,4,4)+8 != len(b) {
+    return alloc(0,0);
+  }
+  let mut channels: i64 = 0;
+  let mut rate: i64 = 0;
+  let mut offset: i64 = 0;
+  let mut size: i64 = 0;
+  let mut pos: i64 = 12;
+  while pos < len(b)
+    invariant 12 <= pos && pos <= len(b)+1
+    invariant 0 <= rate && rate <= 4294967295 && 0 <= channels && channels <= 65535
+    invariant rate > 0 ==> channels > 0
+    invariant 0 <= offset && 0 <= size && size <= 4294967295 && offset+size <= len(b)
+    decreases len(b)+1-pos
+  {
+    let start: i64 = pos+8;
+    if start > len(b) { return alloc(0,0); }
+    let n: i64 = load_le(b,pos+4,4);
+    if start+n > len(b) { return alloc(0,0); }
+    if wave_tag(b,pos,"fmt ") {
+      if rate != 0 || n < 16 || !pcm16(subview(b,start,start+n)) { return alloc(0,0); }
+      channels = load_le(b,start+2,2);
+      rate = load_le(b,start+4,4);
+      if channels == 0 || rate == 0 || load_le(b,start+12,2) != channels*2
+        || load_le(b,start+8,4) != byte_rate(rate,channels) { return alloc(0,0); }
+    } else if wave_tag(b,pos,"data") {
+      if offset != 0 { return alloc(0,0); }
+      offset = start;
+      size = n;
+    }
+    pos = start+n+n%2;
+  }
+  if rate == 0 || size == 0 { return alloc(0,0); }
+  return resample(subview(b,offset,offset+size),channels,rate);
 }

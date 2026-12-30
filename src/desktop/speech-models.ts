@@ -12,7 +12,7 @@ import { SPEECH_MODELS } from '../shared/speech-models';
 import type { SpeechLanguage, SpeechModelId, SpeechModelInfo, SpeechStatus, SpeechWord } from '../shared/speech-types';
 import { t } from '../shared/i18n/desktop-system';
 import { uiLocale } from '../shared/i18n/core';
-import { chooseModel } from './speech-rules';
+import { chooseModel, hasGpu as gpuRule } from './speech-rules';
 import { sha256File } from './update/download';
 
 export type Model = typeof SPEECH_MODELS[number];
@@ -87,18 +87,20 @@ export function saveCleanup(tidy: unknown, words: unknown): void {
   saveSettings(change);
 }
 
-const hardware = { memoryBytes: totalmem(), gpu: process.platform === 'darwin' && process.arch === 'arm64' };
-export const hasGpu = () => hardware.gpu;
+const hardware = { memoryBytes: totalmem(), unifiedGpu: process.platform === 'darwin' && process.arch === 'arm64', vramBytes: 0 };
+export const hasGpu = () => gpuRule(hardware.unifiedGpu, hardware.vramBytes);
 let sampling: Promise<void> | undefined;
 export function detectHardware(): Promise<void> {
-  return sampling ??= hardware.gpu ? Promise.resolve() : readSummary(app.getPath('userData'), true).then(summary => {
-    hardware.gpu = summary.gpus.some(device => !device.unified && (device.memoryTotal ?? 0) > 0);
+  return sampling ??= hardware.unifiedGpu ? Promise.resolve() : readSummary(app.getPath('userData'), true).then(summary => {
+    for (const device of summary.gpus) {
+      if (!device.unified) hardware.vramBytes = Math.max(hardware.vramBytes, device.memoryTotal ?? 0);
+    }
   }).catch(() => {});
 }
 
 export async function hardwareStatus() {
   const disk = await statfs(existsSync(directory()) ? directory() : app.getPath('userData')).catch(() => null);
-  return { ...hardware, diskFree: disk ? disk.bavail * disk.bsize : null };
+  return { memoryBytes: hardware.memoryBytes, gpu: hasGpu(), diskFree: disk ? disk.bavail * disk.bsize : null };
 }
 
 interface Download { controller: AbortController; received: number; verifying: boolean; done: Promise<void> }

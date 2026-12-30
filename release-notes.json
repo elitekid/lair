@@ -8,8 +8,13 @@
       },
       {
         "kind": "new",
-        "ko": "Mac과 Windows x64에서 받아쓰기 모델을 Whisper, Cohere Nano·2B, 실험용 KoASR 가운데 고를 수 있습니다. Windows ARM64에서는 Whisper를 씁니다. '음', '어' 같은 군말은 지우고, 대화로 부탁하면 자주 틀리는 단어를 원하는 표기로 바꿔 넣습니다.",
-        "en": "On Mac and Windows x64, choose Whisper Turbo, Cohere Nano or 2B, or experimental KoASR for dictation. Windows ARM64 uses Whisper. Hesitations like \"um\" are removed, and you can ask in chat to fix words that are often misheard."
+        "ko": "Mac과 Windows x64에서 받아쓰기 모델을 Whisper, Cohere Nano·2B, 실험용 KoASR 가운데 고를 수 있습니다.",
+        "en": "On Mac and Windows x64, you can choose Whisper, Cohere Nano or 2B, or experimental KoASR for dictation."
+      },
+      {
+        "kind": "improved",
+        "ko": "받아쓸 때 '음', '어' 같은 군말을 지웁니다. 자주 틀리는 단어는 대화로 부탁하면 원하는 표기로 바꿔 넣습니다.",
+        "en": "Dictation removes hesitations such as \"um\". Ask in chat to spell words that are often misheard your way."
       },
       {
         "kind": "new",

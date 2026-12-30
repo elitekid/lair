@@ -26,7 +26,7 @@ import { paintDictationPreview, type DictationPreview } from './dictation-previe
 import { multiText } from './multi-send.js';
 import { paneStashed } from './pane-sets.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
-import { megabytes, renderSpeechModels, selectedModelId, speechModelApi, wireSpeechModels } from './speech-settings.js';
+import { megabytes, renderSpeechModels, selectedModelId, wireSpeechModels } from './speech-settings.js';
 import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
 
 const isWeb = () => window.lair?.appInfo?.version === 'web';
@@ -1185,14 +1185,14 @@ async function offerDownload(status: SpeechStatus): Promise<void> {
 
 async function download(): Promise<void> {
   try {
-    speech = await speechModelApi().speechDownload(selectedModelId(speech));
+    speech = await window.lair.speechDownload(selectedModelId(speech));
     scheduleRender();
   } catch (reason) { toast(composerText('composer.dict.downloadStartFailed', { reason: messageOf(reason) })); }
 }
 
 /** Cancel download. On request failure, report why and keep the downloading state without implying cancellation. */
 async function cancelDownload(): Promise<void> {
-  try { speech = await speechModelApi().speechCancelDownload(selectedModelId(speech)); }
+  try { speech = await window.lair.speechCancelDownload(selectedModelId(speech)); }
   catch (reason) { toast(composerText('composer.dict.cancelDownloadFailed', { reason: messageOf(reason) })); }
   scheduleRender();
 }
@@ -1432,7 +1432,7 @@ export function wireDictation(): void {
       confirmLabel: commonText('common.delete'), danger: true }).then(async ok => {
       if (!ok) return;
       if (current) cancel();
-      try { speech = await speechModelApi().speechDelete(selectedModelId(speech)); toast(composerText('composer.dict.deleted')); }
+      try { speech = await window.lair.speechDelete(selectedModelId(speech)); toast(composerText('composer.dict.deleted')); }
       catch (reason) { toast(composerText('composer.dict.deleteFailed', { reason: messageOf(reason) })); }
       scheduleRender();
     });

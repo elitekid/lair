@@ -77,6 +77,16 @@ function assertCurrent(target: Selection): void {
   if (selection !== target) throw new Error(t('desktopSystem.speech.modelChanged'));
 }
 
+/**
+ * The first model used for dictation stays selected, so a download finishing later cannot switch models in the
+ * middle of a recording.
+ */
+function keepChoice(target: Selection): void {
+  try {
+    if (!settings().model) saveSettings({ model: target.model.id });
+  } catch (error) { logLine('main', `음성 모델 선택 기록 실패: ${error instanceof Error ? error.message : String(error)}`); }
+}
+
 function clean(text: string, state: SpeechStatus): string {
   return tidy(text, state.tidy, state.words);
 }
@@ -154,7 +164,9 @@ function startWorker(target: Selection): UtilityProcess {
 }
 
 function spawnWorker(model: Model, test = false): UtilityProcess {
-  const usable = natives.filter(item => !skipped.has(item.path));
+  let usable = natives.filter(item => !skipped.has(item.path));
+  // A Whisper comparison skips the GPU check. Before that check, Vulkan may only find a CPU path that takes minutes.
+  if (test && model.engine === 'whisper' && !gpuChecked && usable.some(item => !item.vulkan)) usable = usable.filter(item => !item.vulkan);
   const child = utilityProcess.fork(join(__dirname, '../speech/index.cjs'), [], {
     // Disable NVIDIA cooperative matrix 2 shaders to reduce first compilation per executable from 19 seconds to 2.6 with unchanged dictation speed (0.08 seconds per chunk).
     env: {
@@ -319,6 +331,8 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
   const previews: Array<() => void> = [];
   let transcribing = false;
   let closed = false;
+  // The default model can depend on the graphics memory, which arrives after the first status.
+  void hardware.then(() => broadcast());
   function nextChunk(): void {
     const next = finals.shift() ?? previews.shift();
     transcribing = !!next;
@@ -331,7 +345,8 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     });
   }, 5_000);
   const handle = async (request: SpeechRequest | null): Promise<unknown> => {
-    await hardware;
+    // The microphone button waits for this status, so it does not wait for the hardware sample.
+    if (request?.kind !== 'status') await hardware;
     if (closed) throw new Error(t('desktopSystem.speech.badRequest'));
     const state = status();
     const target = selection!;
@@ -394,6 +409,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         if (request.preheat === true && (checking || (worker && modelReady.has(worker)) || unavailableKind || state.state !== 'ready')) return undefined;
         if (request.source && !request.preheat) prepared.set(request.source, target);
         if (deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
+        if (!request.preheat) keepChoice(target);
         for (;;) {
           const before = fallbacks;
           try { await callWorker(target, { kind: 'prepare' }, 60_000); break; }
@@ -417,6 +433,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         const run = async () => {
           assertCurrent(target);
           if (closed || deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
+          keepChoice(target);
           await callWorker(target, { kind: 'prepare' }, 60_000);
           const partial = onPartial ? (text: string) => {
             if (selection === target) onPartial(clean(text, state));
