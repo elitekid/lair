@@ -233,7 +233,57 @@ impl Task for FileJob {
     }
 }
 
-// Previous-work scan. The kernel owns rows and walk state. JS owns timers.
+// One set of lanes per reader. JS holds promises and timers, so waiting
+// for a place never occupies a scan worker or a libuv thread.
+#[napi]
+pub struct ScanSlots {
+    plan: kernel::slots::Plan,
+    lanes: Vec<kernel::slots::Lane>,
+}
+#[napi]
+pub fn create_scan_slots(processors: u32, windows: bool) -> ScanSlots {
+    let plan = kernel::scan_plan(processors.into(), windows);
+    let lanes = (0..plan.lanes).map(|i| kernel::scan_lane(plan, i)).collect();
+    ScanSlots { plan, lanes }
+}
+#[napi(object, object_from_js = false)]
+pub struct ScanDecision {
+    pub ticket: i64,
+    pub place: i64,
+    pub delay: u32,
+}
+impl ScanSlots {
+    fn lane(&mut self, index: u32) -> Result<&mut kernel::slots::Lane> {
+        self.lanes
+            .get_mut(index as usize)
+            .ok_or_else(|| napi::Error::from_reason("invalid scan lane"))
+    }
+}
+#[napi]
+impl ScanSlots {
+    #[napi]
+    pub fn route(&self, kind: String) -> Vec<i64> {
+        kernel::scan_route(self.plan, &kind)
+    }
+    #[napi]
+    pub fn enter(&mut self, index: u32) -> Result<ScanDecision> {
+        let d = kernel::scan_enter(self.lane(index)?);
+        if d.place < 0 && d.ticket < 0 {
+            return Err(napi::Error::from_reason("scan tickets exhausted"));
+        }
+        Ok(ScanDecision {
+            ticket: d.ticket,
+            place: d.place,
+            delay: d.delay as u32,
+        })
+    }
+    #[napi]
+    pub fn update(&mut self, index: u32, place: i64, done: bool) -> Result<i64> {
+        Ok(kernel::scan_update(self.lane(index)?, place, done))
+    }
+}
+
+// Previous-work scan. The kernel owns rows and walk state.
 #[derive(Default)]
 struct ScanStrings {
     text: String,
@@ -343,7 +393,7 @@ impl Walk {
 }
 
 /// Scan jobs run on these threads instead of libuv's four. A scan keeps several long jobs going, and on libuv's
-/// pool they held up the app's own file requests. The host limits how many run at once, to this count at most.
+/// pool they held up the app's own file requests. The kernel admits at most this many jobs at once.
 const SCAN_THREADS: usize = 8;
 
 type ScanJob = Box<dyn FnOnce() + Send>;

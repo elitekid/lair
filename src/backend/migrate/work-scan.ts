@@ -23,7 +23,7 @@ import type { EngineImportDeps } from '../requests/engine-import';
 import { findAgyBinary } from '../agy-home';
 import { isPublicEngine } from '../../logic/engines';
 import { scanGuides } from './work-scan-guides';
-import { WORK_SCAN_ENGINES, type WorkScanBudget, type WorkScanSink, inspecting } from './work-scan-engines';
+import { WORK_SCAN_ENGINES, type WorkScanBudget, type WorkScanSink } from './work-scan-engines';
 
 /** Inputs for source listing, conversation listing and temporary folder checks. */
 export type WorkScanDeps = ImportSourceDeps & Pick<EngineImportDeps, 'sessionList' | 'isTemporary'>;
@@ -281,7 +281,7 @@ class WorkScan {
     try {
       await this.budget.spend(1);
       const roots = await this.roots;
-      facts = await inspecting(() => { this.controller.signal.throwIfAborted(); return inspectFolder(folder, roots); });
+      facts = await inspectFolder(folder, roots, this.controller.signal);
     } catch { /* Leave facts unset on cancellation or inspection failure. */ }
     await warmSensitiveFolders();
     if (this.controller.signal.aborted) return;

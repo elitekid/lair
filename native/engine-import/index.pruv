@@ -192,7 +192,37 @@ pub fn work(inout s: crate::rpc::Dialogue) -> crate::rpc::Step ! alloc
 
 pub fn cancel(inout s: crate::rpc::Dialogue) -> () { crate::rpc::cancel(inout s); }
 
-// Previous-work scan entry points. The logic lives in scan.pruv and board.pruv.
+// Previous-work scan entry points. Only the package root crosses the Rust boundary.
+pub fn scan_plan(processors: i64, win: bool) -> crate::slots::Plan
+  ensures crate::slots::configured(result)
+{
+  return crate::slots::plan(processors, win);
+}
+pub fn scan_route(p: crate::slots::Plan, kind: str) -> [i64] ! alloc
+  requires crate::slots::configured(p)
+  ensures 1 <= len(result) && len(result) <= 2
+{
+  return crate::slots::route(p, kind);
+}
+pub fn scan_lane(p: crate::slots::Plan, index: i64) -> crate::slots::Lane
+  requires crate::slots::configured(p) && 0 <= index && index < p.lanes
+  ensures crate::slots::valid(result)
+{
+  return crate::slots::lane(p, index);
+}
+pub fn scan_enter(inout s: crate::slots::Lane) -> crate::slots::Decision
+  requires crate::slots::valid(s)
+  ensures crate::slots::valid(s)
+{
+  return crate::slots::enter(inout s);
+}
+pub fn scan_update(inout s: crate::slots::Lane, place: i64, done: bool) -> i64
+  requires crate::slots::valid(s)
+  ensures crate::slots::valid(s)
+{
+  return crate::slots::update(inout s, place, done);
+}
+
 pub fn scan_scanner(take engine: String, take home: String, bound: Vec<String>, edge: i64) -> crate::scan::Scanner ! alloc {
   return crate::scan::scanner(move engine, move home, bound, edge);
 }

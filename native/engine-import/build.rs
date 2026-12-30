@@ -62,10 +62,10 @@ fn main() {
     let local = fs::read_to_string("index.pruv").unwrap();
     fs::write(
         root.join("root.pruv"),
-        format!("mod board;\nmod files;\nmod rpc;\nmod scan;\n{package}\n{local}"),
+        format!("mod board;\nmod files;\nmod rpc;\nmod scan;\nmod slots;\n{package}\n{local}"),
     )
     .unwrap();
-    for name in ["board.pruv", "files.pruv", "rpc.pruv", "scan.pruv"] {
+    for name in ["board.pruv", "files.pruv", "rpc.pruv", "scan.pruv", "slots.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         fs::copy(name, root.join(name)).unwrap();
     }

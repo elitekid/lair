@@ -1,10 +1,9 @@
 // Engine scanners for prior work in agy, claude, codex, grok, opencode and qwen.
 // The native scan reads history on worker threads in bounded slices. work-scan.ts handles rows, budgets and lifetime.
-import { availableParallelism } from 'node:os';
 import type { EngineImportEngine } from '../../shared/engine-import';
 import {
   makeCodexRunDeps, scanCodexPages, createScanner, scanRows, EngineImportError, IMPORT_LIMITS,
-  mapLimit, str, type ImportSource, type ScanAdds, type ScanSlice, type ScanThread, type ScanWalk, type Scanner,
+  mapLimit, str, type ImportSource, type ScanAdds, type ScanThread, type ScanWalk, type Scanner,
 } from '../engine-import';
 
 /** Where per-folder counts go. A folder may appear repeatedly. */
@@ -48,50 +47,11 @@ async function withScanner(context: ScanContext, work: (scanner: Scanner) => Pro
   try { await work(scanner); } finally { context.signal.removeEventListener('abort', abort); }
 }
 
-/** Walk steps and database counts of all scans running at once, and folder inspections with them where there are more
- * than two processors. They run on the engine-import module's own threads, which are at least this many, so they do not
- * hold up the app's file work on libuv's pool. With one or two processors, several jobs at once delayed the app's own
- * requests, so walks and counts run one at a time there and inspections have four slots of their own. Windows runs two:
- * opening a file waits longer there, and one at a time was slower than the earlier scan. A volume that
- * does not answer holds a job for as long as the system waits, so a walk or count that has run for STALLED_MS no longer
- * takes the one place, and inspections must keep going while up to three are held, as many as libuv's four allow. */
-const FEW_PROCESSORS = availableParallelism() <= 2;
-const STALLED_MS = 250;
-
-/** `slots` jobs run at once. Those running for STALLED_MS do not count, up to `most` running in all. */
-function lane(slots: number, most = slots): <T>(job: () => Promise<T>) => Promise<T> {
-  let running = 0;
-  let stalled = 0;
-  const waiting: Array<() => void> = [];
-  const wake = () => { waiting.shift()?.(); };
-  return async <T>(job: () => Promise<T>): Promise<T> => {
-    while (running - stalled >= slots || running >= most) await new Promise<void>(resolve => { waiting.push(resolve); });
-    running++;
-    let slow = false;
-    const timer = most > slots ? setTimeout(() => { slow = true; stalled++; wake(); }, STALLED_MS) : undefined;
-    try { return await job(); } finally {
-      clearTimeout(timer);
-      running--;
-      if (slow) stalled--;
-      wake();
-    }
-  };
-}
-
-export const pooled = FEW_PROCESSORS ? lane(process.platform === 'win32' ? 2 : 1, 4) : lane(4);
-export const inspecting = FEW_PROCESSORS ? lane(4) : pooled;
-/** There a step of a large project folder already reads its files on several threads, and two at once delayed the
- * app's own requests, so folder steps also queue one behind another. STALLED_MS counts here as it does above. */
-const spreading = FEW_PROCESSORS && process.platform === 'win32' ? lane(1, 4) : undefined;
-
-/** A job can wait for its place past a cancellation; it then ends without calling into the module. */
-const step = (walk: ScanWalk, signal: AbortSignal): Promise<ScanSlice> => pooled(() => { signal.throwIfAborted(); return walk.step(); });
-
 /** Run a walk to its end, charging each slice to the budget before using it. */
-async function drain(walk: ScanWalk, context: ScanContext, turn?: typeof spreading): Promise<string[]> {
+async function drain(walk: ScanWalk, context: ScanContext): Promise<string[]> {
   for (;;) {
     context.signal.throwIfAborted();
-    const slice = await (turn ? turn(() => step(walk, context.signal)) : step(walk, context.signal));
+    const slice = await walk.step(context.signal);
     context.signal.throwIfAborted();
     if (slice.spent) await context.budget.spend(slice.spent);
     send(context, slice.adds);
@@ -103,7 +63,7 @@ async function drain(walk: ScanWalk, context: ScanContext, turn?: typeof spreadi
 function scanProjectFiles(context: ScanContext): Promise<void> {
   return withScanner(context, async scanner => {
     const folders = await drain(scanner.walk('folders', ''), context);
-    await mapLimit(folders, IMPORT_LIMITS.parallel, async name => { await drain(scanner.walk('folder', name), context, spreading); });
+    await mapLimit(folders, IMPORT_LIMITS.parallel, async name => { await drain(scanner.walk('folder', name), context); });
   });
 }
 
@@ -142,7 +102,7 @@ function scanCodex(context: ScanContext): Promise<void> {
 /** Count the agy or OpenCode database by folder and charge the rows read. */
 function scanDatabase(context: ScanContext): Promise<void> {
   return withScanner(context, async scanner => {
-    const { count, adds } = await pooled(() => { context.signal.throwIfAborted(); return scanRows(context.source, scanner, context.env, context.signal); });
+    const { count, adds } = await scanRows(context.source, scanner, context.env, context.signal);
     context.signal.throwIfAborted();
     if (count === 0) return;
     await context.budget.spend(count);

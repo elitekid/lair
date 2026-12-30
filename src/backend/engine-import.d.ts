@@ -139,7 +139,7 @@ declare const scanEntries: unique symbol;
 export interface ScanAdds { readonly [scanEntries]: readonly ScanAdd[] }
 /** One bounded slice of a walk. spent counts entries examined, for the budget. */
 export interface ScanSlice { spent: number; done: boolean; names: string[]; adds: ScanAdds }
-export interface ScanWalk { step(): Promise<ScanSlice> }
+export interface ScanWalk { step(signal: AbortSignal): Promise<ScanSlice> }
 /** A Codex app server thread reduced to the fields counted. */
 export interface ScanThread {
   id: string;
@@ -170,7 +170,7 @@ export function scanRows(
 export interface ScanRepo { key: string; root: string; name: string }
 export interface ScanFacts { other?: 'unknown' | 'temporary' | 'missing'; branch?: string; repo?: ScanRepo }
 /** Classify a folder and read the .git directly inside it. roots are the resolved temporary folders. */
-export function inspectFolder(folder: string, roots: readonly string[]): Promise<ScanFacts>;
+export function inspectFolder(folder: string, roots: readonly string[], signal?: AbortSignal): Promise<ScanFacts>;
 export function readScanGuides(home: string, kiroHome: string): Promise<{ kiro: boolean; folders: string[] }>;
 
 export interface ScanRow {
