@@ -6,8 +6,8 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { CopyApplyFileResult, CopyApplyItem, CopyApplyPreview, CopyChangeResult, CopyCleanPreview } from '../shared/contracts';
-import { isWireText, wire, WireError, type WireText } from '../shared/i18n/wire';
-import { cleanPreviewNative, removeCopyNative, scanCopyNative, writeIoError } from './checkpoint-native';
+import { isWireText, wire, wireKo, WireError, type WireText } from '../shared/i18n/wire';
+import { cleanPreviewNative, removeCopyNative, scanCopyNative, snapshotValidNative, writeIoError } from './checkpoint-native';
 import { samePath } from './path-compare';
 import { wireReason } from './wire-reason';
 
@@ -259,6 +259,13 @@ export async function previewApply(sourceRoot: string | undefined, dir: string, 
       const inner = item.reason === undefined ? wireReason(new WireError(wire('wireWork.worktree.copy.reasonNotApplicable'))) : item.reasonI18n ? wireReason(new WireError(item.reasonI18n, item.reason)) : undefined;
       skipped.push({ path: item.path, reason: `${entry ? '바뀐' : '새'} 파일(${item.reason ?? '반영할 수 없어'})이라 반영하지 않아`,
         ...(inner ? { reasonI18n: entry ? wire('wireWork.worktree.copy.skipChanged', inner) : wire('wireWork.worktree.copy.skipNew', inner) } : {}) });
+      continue;
+    }
+    // The copy has no .git, so a name that opens the original's .git is an ordinary folder here. Never write it back.
+    // A backslash is a plain name character outside Windows, and Windows names cannot contain one.
+    if (!snapshotValidNative(item.path.replaceAll('\\', '-'))) {
+      const reasonI18n = wire('wireWork.deleg.item.unsafePath');
+      skipped.push({ path: item.path, reason: wireKo(reasonI18n), reasonI18n });
       continue;
     }
     if (entry && !entry.include) {

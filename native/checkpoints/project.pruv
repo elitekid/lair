@@ -47,7 +47,7 @@ fn project_child(a: str, b: str, win: bool) -> bool {
 // end is -1 for a path error or -2 for a name error. leaf marks the start of the final name.
 struct ProjectParts { end: i64, leaf: i64, stops: Vec<i64> }
 
-fn project_parts(path: str, write: bool, collect: bool) -> ProjectParts ! alloc {
+fn project_parts(path: str, write: bool, collect: bool, win: bool) -> ProjectParts ! alloc {
   let mut end: i64 = len(path);
   while end > 0 && path[end-1] == 47
     invariant 0 <= end && end <= len(path)
@@ -62,27 +62,26 @@ fn project_parts(path: str, write: bool, collect: bool) -> ProjectParts ! alloc 
   let mut base: i64 = 0;
   let mut start: i64 = 0;
   let mut bad: bool = false;
-  // Avoid rereading components. 1 means ".", 2 means "..", and 3–5 mean ".g", ".gi" and ".git".
+  // Avoid rereading dot components. 1 means ".", 2 means "..".
   let mut prefix: i64 = 0;
-  for i in 0..len(rel)+1 {
+  for i in 0..len(rel)+1
+    invariant 0 <= start && start <= len(rel)
+  {
     let c: i64 = if i < len(rel) { rel[i] } else { 47 };
     if c != 47 {
       if units > 4096 { break; }
       if c >= 240 { units = units+2; } else if c < 128 || c >= 192 { units = units+1; }
-      if c == 0 || c == 92 { bad = true; }
+      if w_bad_byte(c,win,true) { bad = true; }
       if i == start {
         prefix = if c == 46 { 1 } else { 0 };
       } else if prefix != 0 {
         if prefix == 1 && c == 46 { prefix = 2; }
-        else if prefix == 1 && (c == 103 || c == 71) { prefix = 3; }
-        else if prefix == 3 && (c == 105 || c == 73) { prefix = 4; }
-        else if prefix == 4 && (c == 116 || c == 84) { prefix = 5; }
         else { prefix = 0; }
       }
       continue;
     }
     if len(rel) == 0 { break; }
-    if i == start || prefix == 1 || prefix == 2 || ((write || start == 0) && prefix == 5)
+    if i == start || prefix == 1 || prefix == 2 || ((write || start == 0) && w_git_name(rel,start,win))
       || (write && (base > 4097 || units > base+255)) { bad = true; }
     if units > 4096 { break; }
     if len(parts) >= MAX_LEN { return ProjectParts { end: -1, leaf: 0, stops: move parts }; }
@@ -105,7 +104,7 @@ fn project_parent(folder: str, abs: str, win: bool) -> bool ! fs, alloc {
 
 // Check the new name only after validating both the source parent and final component.
 fn project_rename(rel: str, leaf: i64, abs: str, to: str, dir: bool, win: bool) -> ProjectReply ! fs, alloc {
-  let dest: ProjectParts = project_parts(to,true,false);
+  let dest: ProjectParts = project_parts(to,true,false,win);
   if dest.end == -1 { return project_reply("pathInvalid"); }
   if dest.end < 0 { return project_reply("nameInvalid"); }
   if !string_eq(path_view(rel,0,leaf),path_view(to,0,dest.leaf)) { return project_reply("renameSameFolder"); }
@@ -149,7 +148,9 @@ fn project_path(ask: ProjectAsk) -> ProjectReply ! fs, alloc {
   let renaming: bool = string_eq(ask.kind,"rename");
   let applying: bool = string_eq(ask.kind,"apply");
   let write: bool = create || renaming || applying || string_eq(ask.kind,"trash");
-  let parsed: ProjectParts = project_parts(ask.path,write,write);
+  // Saving text refuses .git at every depth like the other writes.
+  let edit: bool = string_eq(ask.kind,"write-text");
+  let parsed: ProjectParts = project_parts(ask.path,write || edit,write,ask.platform == 2);
   if parsed.end < 0 {
     if !write { return project_reply("pathUnverifiable"); }
     if parsed.end == -1 { return project_reply("pathInvalid"); }
@@ -159,7 +160,6 @@ fn project_path(ask: ProjectAsk) -> ProjectReply ! fs, alloc {
   let mut out: ProjectReply = project_reply("ok");
   if !write {
     if ask.blocked { return project_reply("blocked"); }
-    let edit: bool = string_eq(ask.kind,"write-text");
     let reading: bool = string_eq(ask.kind,"read-text");
     let list: bool = string_eq(ask.kind,"list-dir");
     let abs: String = if parsed.end == 0 { string_from(ask.folder) } else { join(win,ask.folder,rel) };
@@ -268,7 +268,7 @@ pub fn project_existing(flag: Stop, ask: ExistingAsk) -> ExistingReply ! fs, all
   for i in 0..len(ask.paths) {
     if cancelled(flag) { break; }
     let path: ref str = vec_get::<String>(ask.paths,i);
-    let parsed: ProjectParts = project_parts(path,false,false);
+    let parsed: ProjectParts = project_parts(path,false,false,win);
     if parsed.end <= 0 { continue; }
     let rel: ref str = path_view(path,0,parsed.end);
     let abs: String = join(win,ask.folder,rel);

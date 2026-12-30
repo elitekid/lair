@@ -140,6 +140,11 @@
         "kind": "fixed",
         "ko": "파일 보호와 관련된 보안 문제를 고쳤습니다.",
         "en": "Fixed a security issue in file protection."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI 파일 도구의 승인과 관련된 보안 문제를 고쳤습니다.",
+        "en": "Fixed a security issue in approvals for AI file tools."
       }
     ]
   },

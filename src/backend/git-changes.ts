@@ -11,7 +11,7 @@ import { withEngineFolders } from './engine-path.js';
 import { wire, WireError, type WireKey, type WireText } from '../shared/i18n/wire.js';
 import { badgeUnpushed, gitConfig, readBranchRefs, resolvePushTarget, syncSummary, upstreamOf } from './git-history.js';
 import { GitRefCache } from './git-ref-cache.js';
-import { abortError } from './checkpoint-native.js';
+import { abortError, snapshotValidNative } from './checkpoint-native.js';
 
 /** Reads for the changes panel and Git badges. Use only while synchronously checking and closing shared path components. */
 export function isChangesPanelRead(kind: string): boolean {
@@ -502,7 +502,7 @@ export class GitChanges {
     const trimmed = path.endsWith('/') ? path.slice(0, -1) : path;
     const parts = trimmed.split('/');
     if (!trimmed || trimmed.length > 4096 || trimmed.includes('\0') || trimmed.includes('\\') || parts.some(part => !part || part === '.' || part === '..')
-      || parts[0].toLowerCase() === '.git') throw new WireError(wire('wireWork.git.pathInvalid'), '파일 경로를 확인할 수 없어.');
+      || !snapshotValidNative(trimmed)) throw new WireError(wire('wireWork.git.pathInvalid'), '파일 경로를 확인할 수 없어.');
     if (repo.folderRel && trimmed !== repo.folderRel && !trimmed.startsWith(`${repo.folderRel}/`)) throw new WireError(wire('wireWork.git.pathOutside'), '연 폴더 밖 파일이라 다루지 않아.');
     const abs = join(repo.top, ...parts);
     const inside = relative(folder, abs);

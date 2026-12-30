@@ -2,7 +2,8 @@
 // within the working copy (root). Reject links, junctions, paths under .git and Windows spellings that cannot be verified.
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, join, parse, relative, sep } from 'node:path';
-import { withinPath } from './path-compare';
+import { snapshotValidNative } from './checkpoint-native';
+import { insideKey, withinKey, withinPath } from './path-compare';
 
 export type WriteCheck = { ok: true; real: string } | { ok: false; reason: string };
 
@@ -14,9 +15,23 @@ const REASON = {
 };
 const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
 
-/** Match .git case-insensitively after ignoring trailing dots and spaces on both macOS and Windows. */
+/**
+ * Match .git case-insensitively after ignoring trailing dots and spaces on both macOS and Windows. The proven path judge adds the
+ * other spellings that open .git (git~1, characters HFS+ ignores). A backslash left in a part is a plain name character on macOS.
+ */
 function isGitPart(part: string): boolean {
-  return part.replace(/[. ]+$/, '').toLowerCase() === '.git';
+  return part.replace(/[. ]+$/, '').toLowerCase() === '.git' || !snapshotValidNative(part.replaceAll('\\', '-'));
+}
+
+/**
+ * Is any of these paths a .git, or under one, below one of the roots? For approvals that name their target before the write.
+ * "Below" is judged as the workspace auto-approval judges it, so another Unicode or \\?\ spelling of a root is not outside here.
+ */
+export function intoGit(roots: string[], paths: string[]): boolean {
+  return paths.some(path => roots.some(root => {
+    const base = insideKey(root), key = insideKey(path);
+    return base !== null && key !== null && withinKey(base, key, false) && key.slice(base.length).split(sep).filter(Boolean).some(isGitPart);
+  }));
 }
 
 /** Windows spellings the app cannot verify as equivalent paths. */

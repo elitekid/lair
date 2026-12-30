@@ -12,6 +12,7 @@ import { hasLinkPiece, withinPath } from './path-compare';
 import { redactProviderKeys } from './provider-accounts';
 import { firstLine } from './requests/common';
 import { wireReason } from './wire-reason';
+import { intoGit } from './write-guard';
 
 /** Approval notification key. Use a file change or command label for empty commands. Render keyed command text in both languages here since this runs only when opening an approval. */
 function approvalNoticeI18n(request: EngineApproval): WireText {
@@ -106,7 +107,10 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     if (mode === 'full') return Promise.resolve(deps.autoApprove(session, turn, fields));
     if (mode === 'workspace' && request.targets) {
       // Only main runs (fromRun) extend access to extra directories. Delegated app commands retain their original scope.
-      return insideWorkspace(turn.execution!.projectPath, request.targets.paths, fromRun ? runFoldersOf(turn.execution) : undefined, deps.dataDirectory).then(inside => {
+      const root = turn.execution!.projectPath, extra = fromRun ? runFoldersOf(turn.execution) : undefined;
+      // Workspace mode would approve a .git inside these folders like any other file. Refuse those writes when the engine names the target.
+      if (intoGit([root, ...extra ?? []], request.targets.paths.map(path => resolve(root, path)))) return Promise.resolve('decline');
+      return insideWorkspace(root, request.targets.paths, extra, deps.dataDirectory).then(inside => {
         if (deps.approvalClosed(session, turn, request.signal)) return 'cancel' as const;
         return inside ? deps.autoApprove(session, turn, fields) : ask();
       });

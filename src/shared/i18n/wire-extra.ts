@@ -96,7 +96,7 @@ export const ko = defineKo({
   'wireExtra.browser.record.dropped': '한도로 제외한 단계 {n}개',
   // File opening, editing and version history errors (src/backend/project-files.ts, file-targets.ts and file-versions.ts)
   'wireExtra.files.regexInvalid': '정규식이 올바르지 않습니다. 식을 확인해 주세요.',
-  'wireExtra.files.nameInvalid': '쓸 수 없는 이름입니다. 빈 이름, ., .., \\ , .git은 안 됩니다.',
+  'wireExtra.files.nameInvalid': '쓸 수 없는 이름입니다. 빈 이름, ., .., \\ , .git은 안 됩니다. Windows에서는 : 도 안 됩니다.',
   'wireExtra.files.pathInvalid': '쓸 수 없는 경로입니다.',
   'wireExtra.files.fileMoved': '파일이 옮겨졌거나 없어졌습니다.',
   'wireExtra.files.linkParentNoManage': '링크이거나 폴더가 아닌 경로 안의 항목은 처리하지 않습니다.',
@@ -237,7 +237,7 @@ export const en = defineEn(ko, {
   'wireExtra.browser.record.dropped': '{n} step(s) omitted because of the limit',
   // File opening, editing and version history errors (src/backend/project-files.ts, file-targets.ts and file-versions.ts)
   'wireExtra.files.regexInvalid': "The regular expression isn't valid. Check the pattern.",
-  'wireExtra.files.nameInvalid': "That name can't be used. Empty names, ., .., \\ , and .git aren't allowed.",
+  'wireExtra.files.nameInvalid': "That name can't be used. Empty names, ., .., \\ , and .git aren't allowed. Windows also refuses :.",
   'wireExtra.files.pathInvalid': "That path can't be used.",
   'wireExtra.files.fileMoved': 'The file was moved or no longer exists.',
   'wireExtra.files.linkParentNoManage': "Paths inside a link or a non-folder aren't handled.",

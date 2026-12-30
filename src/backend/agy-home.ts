@@ -366,6 +366,19 @@ export async function agyRulePath(path: string): Promise<string> {
 
 export type AgyRuleKind = 'research' | 'generate' | 'write' | 'check' | 'main-full' | 'main-workspace' | 'main-ask';
 
+/** Every upper and lower case spelling of a name. */
+const casings = (name: string): string[] => [...name].reduce<string[]>((done, letter) =>
+  done.flatMap(head => [...new Set([letter.toLowerCase(), letter.toUpperCase()])].map(next => head + next)), ['']);
+
+/**
+ * agy compares a deny rule with the path as written, so a rule for .git lets .GIT through on a case-insensitive disk.
+ * Name every casing, and the Windows short name git~1. Characters HFS+ ignores cannot be listed; only the workspace approval route refuses them.
+ */
+function denyGitWrites(root: string): string[] {
+  const names = process.platform === 'linux' ? ['.git'] : [...casings('.git'), ...(process.platform === 'win32' ? casings('git~1') : [])];
+  return names.map(name => `write_file(${join(root, name)})`);
+}
+
 /**
  * Even full main access grants only writes, commands, web access and this run's MCP servers. Avoid --dangerously-skip-permissions to isolate runs sharing HOME.
  * agy reads these rules only at startup. Main ask mode explicitly denies writes and commands without an approval hook.
@@ -386,11 +399,11 @@ export function rulesFor(kind: AgyRuleKind, paths: { approvalHook?: boolean; mcp
     // Research uses --mode plan, so -p rejects even reads pending review. Allow reads only in the workspace.
     case 'research': return { allow: [...(paths.root ? [`read_file(${paths.root})`] : []), ...(allowCommand ? ['command(*)'] : [])], deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'generate': return { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] };
-    case 'write': return { allow: [`write_file(${needRoot()})`, ...(allowCommand ? ['command(*)'] : [])], deny: [`write_file(${join(needRoot(), '.git')})`, ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
+    case 'write': return { allow: [`write_file(${needRoot()})`, ...(allowCommand ? ['command(*)'] : [])], deny: [...denyGitWrites(needRoot()), ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'check': return { ...(allowCommand ? { allow: ['command(*)'] } : {}), deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'main-workspace': {
       const roots = [needRoot(), ...(paths.extra ?? [])];
-      return { allow: [...gateway, ...(paths.approvalHook ? [] : roots.map(root => `write_file(${root})`))], deny: [...roots.map(root => `write_file(${join(root, '.git')})`), ...mainDeny] };
+      return { allow: [...gateway, ...(paths.approvalHook ? [] : roots.map(root => `write_file(${root})`))], deny: [...roots.flatMap(denyGitWrites), ...mainDeny] };
     }
     case 'main-ask': return { ...(gateway.length ? { allow: gateway } : {}), deny: paths.approvalHook ? mainDeny : ['write_file(*)', ...mainDeny] };
     case 'main-full': return { allow: ['write_file(*)', 'command(*)', 'execute_url(*)', ...(paths.web ? ['read_url(*)'] : []), ...gateway], deny: [...(gateway.length ? [] : ['mcp(*)']), ...(paths.web ? [] : ['read_url(*)'])] };

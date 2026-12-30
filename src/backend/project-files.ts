@@ -140,7 +140,7 @@ async function projectPath(folder: string, kind: Parameters<typeof projectReques
   const result = await projectRequestNative({ folder, kind, path, dir, to, blocked });
   switch (result.status) {
     case 'pathInvalid': throw new WireError(wire('wireExtra.files.pathInvalid'), '쓸 수 없는 경로야.');
-    case 'nameInvalid': throw new WireError(wire('wireExtra.files.nameInvalid'), '쓸 수 없는 이름이야. 빈 이름, ., .., \\ , .git 은 안 돼.');
+    case 'nameInvalid': throw new WireError(wire('wireExtra.files.nameInvalid'), '쓸 수 없는 이름이야. 빈 이름, ., .., \\ , .git 은 안 돼. Windows 에서는 : 도 안 돼.');
     case 'pathUnverifiable': throw new WireError(wire('wireExtra.files.pathUnverifiable'), '파일 경로를 확인할 수 없어.');
     case 'outsideOpen': throw new WireError(wire('wireExtra.files.outsideOpen'), '연 폴더 밖을 가리키는 경로라 열지 않아.');
     case 'nameExists': throw new WireError(wire('wireExtra.files.nameExists'), '같은 이름이 이미 있어.');
