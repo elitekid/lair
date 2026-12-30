@@ -137,7 +137,7 @@ fn w_rule_data(q: RuleRequest, path: str, inout out: RuleResult) -> i64 ! fs, al
         }
         if !is_windows() {
           let parent: String = w_parent(false,path);
-          w_sync(parent,inout err);
+          c_sync_path(parent,inout err);
           if err != 0 { return fail_code(err); }
         }
         out.size = 0;

@@ -30,7 +30,7 @@ fn f_fill(path: str, mode: i64, data: [u8], keep: i64, inout id: FileId, inout w
     w_chmod(path,keep,inout err);
     if err != 0 { return c_fail(inout why,"chmod",path,err); }
   }
-  c_flush(inout to,inout err);
+  c_flush_at(inout to,path,inout err);
   if err != 0 { return c_fail(inout why,"fsync",path,err); }
   close_write(move to,inout err);
   if err != 0 { return c_fail(inout why,"close",path,err); }
@@ -120,7 +120,7 @@ fn f_new(q: NewFile, path: str, inout why: FileFault) -> i64 ! fs, alloc {
   write_all(inout to,q.data,inout err);
   let mut code: i64 = 0;
   if err != 0 { code = c_fail(inout why,"write",path,err); }
-  if code == 0 { c_flush(inout to,inout err); if err != 0 { code = c_fail(inout why,"fsync",path,err); } }
+  if code == 0 { c_flush_at(inout to,path,inout err); if err != 0 { code = c_fail(inout why,"fsync",path,err); } }
   if code != 0 { c_own(path,id); return code; }
   close_write(move to,inout err);
   if err != 0 { return c_fail(inout why,"close",path,err); }

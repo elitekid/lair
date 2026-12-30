@@ -115,6 +115,11 @@
         "kind": "fixed",
         "ko": "답이 끝난 직후에 '보낸 글 취소'를 누르면 아무 일도 안 일어난 것처럼 보이고, 바로 앱을 끄면 취소가 사라지던 문제를 고쳤습니다.",
         "en": "Fixed Cancel on a sent message seeming to do nothing just after a reply ended, and being lost if the app quit right then."
+      },
+      {
+        "kind": "fixed",
+        "ko": "macOS에서 SMB 같은 네트워크 폴더의 기존 파일을 저장할 때 실패하던 문제를 고쳤습니다.",
+        "en": "Fixed saving an existing file on network folders such as SMB shares failing on macOS."
       }
     ]
   },

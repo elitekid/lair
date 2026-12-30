@@ -3,6 +3,7 @@
 trusted rust fn c_link(target: str, path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::hardlink";
 trusted rust fn c_flush(inout f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::sync_file";
 trusted rust fn c_rmdir(path: str, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::filesystem::rmdir_if_empty";
+trusted rust fn c_fsync(path: str) -> bool ! fs ensures true = "::pruv_fs::path_fsync";
 
 // Result codes besides fail_code (3 to 7, 1000 up). 10 to 16 match rule_io.
 const C_LIMIT: i64 = 17;
@@ -66,10 +67,19 @@ fn c_make(path: str, platform: i64, fresh: bool, inout id: FileId, inout why: Fi
   if err != 0 && (fresh || err != 4) { return c_fail(inout why,"mkdir",path,err); }
   return c_folder(path,platform,inout id,inout why);
 }
+// macOS volumes such as SMB refuse the flush the bridge asks for. A refused one is retried by path.
+fn c_flush_at(inout f: WriteFile, path: str, inout err: i64) -> () ! fs {
+  c_flush(inout f,inout err);
+  if err != 0 && c_fsync(path) { err = 0; }
+}
+fn c_sync_path(path: str, inout err: i64) -> () ! fs {
+  w_sync(path,inout err);
+  if err != 0 && c_fsync(path) { err = 0; }
+}
 fn c_sync_dir(path: str, inout why: FileFault) -> i64 ! fs, alloc {
   if is_windows() { return 0; }
   let mut err: i64 = 0;
-  w_sync(path,inout err);
+  c_sync_path(path,inout err);
   if err != 0 { return c_fail(inout why,"open",path,err); }
   return 0;
 }
@@ -240,7 +250,7 @@ fn c_stage(q: AttachAsk, inout p: CopyPlace, inout code: i64, inout why: FileFau
 fn c_publish(q: AttachAsk, inout p: CopyPlace, take to: WriteFile, size: i64, inout why: FileFault) -> i64 ! fs, alloc {
   let mut out: WriteFile = move to;
   let mut err: i64 = 0;
-  c_flush(inout out,inout err);
+  c_flush_at(inout out,p.temp,inout err);
   if err != 0 { return c_fail(inout why,"fsync",p.temp,err); }
   let mut code: i64 = c_kept(p.dir,q.platform,p.dir_id,C_WHILE_COPY,inout why);
   if code != 0 { return code; }
