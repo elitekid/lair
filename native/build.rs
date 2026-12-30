@@ -421,7 +421,7 @@ fn engine_setup(
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "log_tail.pruv", "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
-        "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",
+        "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv", "phone_answer.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
         "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {

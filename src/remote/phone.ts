@@ -53,7 +53,7 @@ import { phoneResourcePercents } from '../backend/system-resources/wire-summary'
 import { CONVERSATION_COLORS, CONVERSATION_TAG_NAME_MAX } from '../shared/conversation-color';
 import type { ApprovalMode } from '../shared/core-types';
 import { type Board, type BoardCard, type BoardChange, type BoardMoveResult, type BoardSummary, type Note, type NoteChange, type NoteSummary, type PreviewTab,
-  BRANCH_MISSING_PREFIX, type AppRequest, type SettingsProposal, type SettingsProposalItem, type Approval, type BaseFileView, type FileVersionList, type FileVersionView, type Delegation, type Turn, type ChangesResult, type UpdateStatus, type CommonMemoryResult, type ElicitationValue, type EngineInfo, type EnginePathResult, type EvidenceOpen, type ResetCreditResult, type FilePreview, type ProjectSourceList, type MemoryResult, type ProjectFilesResult, type ProjectRulesResult, type RestorePlan, type RestoreRunResult, type SearchResult, type Snapshot } from '../shared/contracts';
+  BRANCH_MISSING_PREFIX, type AppRequest, type SettingsProposal, type SettingsProposalItem, type Approval, type BaseFileView, type FileVersionList, type FileVersionView, type Turn, type ChangesResult, type UpdateStatus, type CommonMemoryResult, type ElicitationValue, type EngineInfo, type EnginePathResult, type EvidenceOpen, type ResetCreditResult, type FilePreview, type ProjectSourceList, type MemoryResult, type ProjectFilesResult, type ProjectRulesResult, type RestorePlan, type RestoreRunResult, type SearchResult, type Snapshot } from '../shared/contracts';
 import type { ProviderModelsResult } from '../shared/requests/account-credits';
 import { checkElicitationResponse, sameElicitationContent } from '../logic/elicitation';
 import { appInstructionsViewNote } from '../logic/app-instructions';
@@ -68,7 +68,7 @@ import { maskIdentity, RUNTIME_SERVER_BLOCKED_PHONE_FEATURES, type RegistryAuthC
 import type { ScheduleInput, ScheduleListResult, SchedulePrecheck } from '../shared/schedules';
 import type { DelegationBridge } from '../shared/delegation-bridge';
 import { processes } from '../backend/process-native';
-import { delegationFileOf, delegationOf, enginesOf, fileVersionListOf, fileVersionViewOf, evidenceOpenOf, memoryResultOf, memorySessionIds, scheduleOf, scrub, scrubWireArgs, sourceListOf, updateViewOf } from './phone-shapes';
+import { answerBytes, answerObject, memorySessionIds, scheduleInput, scrub, scrubWireArgs, sourceInput } from './phone-shapes';
 import { deviceRefusal, lowerRulesCode, phoneRefusal } from './refusal';
 import { isWireText, wire, wireKo, type WireText } from '../shared/i18n/wire';
 import type { PhoneEvents } from './phone-events';
@@ -604,6 +604,15 @@ export function createPhone(host: PhoneHost) {
     if (!ctx.tracked) guardCtx(ctx);
     return result;
   };
+  function confirmed(body: Uint8Array): Uint8Array {
+    if (!body.length) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
+    return body;
+  }
+  // Receipts store and replay plain values. Only reads may embed native JSON directly.
+  function answer(ctx: Ctx, bytes: Uint8Array): Json | PhoneJson {
+    const body = confirmed(bytes);
+    return ctx.tracked ? answerObject(body) : new PhoneJson(body);
+  }
   const phoneMeta = async (ctx: Ctx, kind: 'attention.list' | 'engines.status' | 'settings.get') => {
     const [answer, screen] = await Promise.all([readTextCtx(ctx, { kind: 'remote-meta' }),
       kind === 'settings.get' && process.versions.electron ? main(ctx, 'remote:screen-settings', { kind: 'get' }) : undefined]);
@@ -733,7 +742,6 @@ export function createPhone(host: PhoneHost) {
       if (!open.state.session) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), /* i18n-keep: Fallback for legacy connections. */ '대화를 찾을 수 없어.');
       return open.state.session;
     },
-    scrub,
   });
   /** Reject removed actions as unknown. */
   const gone = (): never => { throw refuseWire(404, 'unknown-action', wire('wireDoor.refuse.unknownAction'), '연결한 컴퓨터가 모르는 동작이야.'); };
@@ -849,9 +857,9 @@ export function createPhone(host: PhoneHost) {
     // Conflict current bypasses markExpired. Populate expired using the same isExpired check as the list.
     const marked: CommonMemoryResult = !result.ok && result.current && result.current.expired === undefined
       ? { ...result, current: { ...result.current, expired: isExpired(result.current.expiresAt, Date.now()) } } : result;
-    return memoryResultOf(marked, await hiddenSessions(ctx, memorySessionIds(marked)));
+    const hidden = await hiddenSessions(ctx, memorySessionIds(marked));
+    return answer(ctx, answerBytes('memory', { result: marked, hidden: [...hidden] }));
   }
-  /** Return project source changes through the list projection. */
   /** Scrub actual project and file paths from backend source refusal messages before sending them to phones. */
   async function sourceCall<T>(work: Promise<T>): Promise<T> {
     try { return await work; }
@@ -870,8 +878,10 @@ export function createPhone(host: PhoneHost) {
       throw error;
     }
   }
+  /** Return project source changes through the list projection. */
   async function sourceList(ctx: Ctx, list: ProjectSourceList): Promise<unknown> {
-    return sourceListOf(list, await projectFolderOf(ctx, list.projectId));
+    const folder = await projectFolderOf(ctx, list.projectId);
+    return answer(ctx, answerBytes('sourceListOf', sourceInput(list, folder)));
   }
   const SOURCE_OUTSIDE = '프로젝트 폴더 안 파일만 자료로 넣을 수 있습니다.';
 
@@ -933,7 +943,7 @@ export function createPhone(host: PhoneHost) {
       for (let attempt = 0; ; attempt++) {
         const generation = host.events.baseGeneration(sessionId);
         open = await readTextCtx(ctx, { kind: 'remote-open', sessionId, turnLimit: Number(ctx.args.turns ?? 10), showsTurns: true, ...(ctx.recordScope ? { recordScope: 'view' } : {}) });
-        if (host.events.baseGeneration(sessionId) === generation || attempt >= 2) break;
+        if (!processes().phoneReread(generation, host.events.baseGeneration(sessionId), attempt)) break;
       }
       const body = host.events.openSession(ctx.device.id, sessionId, open, ctx.contract ?? 1,
         ctx.structuredApprovals === true, ctx.recordScope === true, ctx.more?.browser === true);
@@ -947,8 +957,7 @@ export function createPhone(host: PhoneHost) {
       const open = await readTextCtx(ctx, { kind: 'remote-open', sessionId, turnLimit: 1 });
       const body = host.events.turns(turns, open, sessionId,
         ctx.structuredApprovals === true, ctx.more?.browser === true);
-      if (!body.length) throw refuseWire(500, 'internal', wire('wireDoor.refuse.resultUnconfirmed'), '결과를 확인하지 못했어.');
-      return new PhoneJson(body);
+      return new PhoneJson(confirmed(body));
     },
     'search.sessions': async ctx => {
       const result = await readCtx<SearchResult>(ctx, { kind: 'search-sessions', query: ctx.args.query, budgetMs: HEAVY_BUDGET_MS });
@@ -1163,15 +1172,15 @@ export function createPhone(host: PhoneHost) {
     'delegation.release': async ctx => none(request(ctx, 'delegation-release', { sessionId: ctx.args.sessionId, delegationId: ctx.args.delegationId })),
     // phone-delegation.ts uses delegation-view for previews with view access and delegation-change with request() mutation checks.
     // The PC checks ownership by sessionId in service.ts writeItem. Propagate lookup failures unchanged.
-    'delegation.applyPreview': async ctx => delegationApplyPreview(ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
-    'delegation.apply': async ctx => delegationChange('delegation.apply', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
-    'delegation.scheduleApply': async ctx => delegationChange('delegation.scheduleApply', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
-    'delegation.cancelSchedule': async ctx => delegationChange('delegation.cancelSchedule', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
-    'delegation.discard': async ctx => delegationChange('delegation.discard', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
-    'delegation.undo': async ctx => delegationChange('delegation.undo', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx)),
+    'delegation.applyPreview': async ctx => answer(ctx, await delegationApplyPreview(ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
+    'delegation.apply': async ctx => answer(ctx, await delegationChange('delegation.apply', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
+    'delegation.scheduleApply': async ctx => answer(ctx, await delegationChange('delegation.scheduleApply', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
+    'delegation.cancelSchedule': async ctx => answer(ctx, await delegationChange('delegation.cancelSchedule', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
+    'delegation.discard': async ctx => answer(ctx, await delegationChange('delegation.discard', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
+    'delegation.undo': async ctx => answer(ctx, await delegationChange('delegation.undo', ctx.args as unknown as DelegationApplyArgs, delegationHost(ctx))),
     // phone-delegation.ts forwards delegate-direct, delegation-retry and delegation-approval. The PC checks delegation and approval ownership by sessionId.
-    'delegation.direct': async ctx => delegationDirect(ctx.args as unknown as DelegationDirectArgs, delegationDirectHost(ctx)),
-    'delegation.retry': async ctx => delegationRetry(ctx.args as unknown as { sessionId: string; delegationId: string }, delegationDirectHost(ctx)),
+    'delegation.direct': async ctx => answer(ctx, await delegationDirect(ctx.args as unknown as DelegationDirectArgs, delegationDirectHost(ctx))),
+    'delegation.retry': async ctx => answer(ctx, await delegationRetry(ctx.args as unknown as { sessionId: string; delegationId: string }, delegationDirectHost(ctx))),
     'delegation.approval': async ctx => delegationApproval(ctx.args as unknown as { sessionId: string; delegationId: string; approvalId: string; decision: 'accept' | 'decline' }, delegationDirectHost(ctx)),
     'attachment.remove': async ctx => none(request(ctx, 'remove-attachment', { sessionId: ctx.args.sessionId, attachmentId: ctx.args.attachmentId })),
     'queue.edit': async ctx => none(request(ctx, 'queue-edit', { sessionId: ctx.args.sessionId, itemId: ctx.args.itemId, text: ctx.args.text })),
@@ -1265,13 +1274,14 @@ export function createPhone(host: PhoneHost) {
 
     // For per-session approval mode and persistent grants, the PC handles eligibility, fixed values and first full-access consent. Propagate refusals.
     'session.setApproval': async ctx => setSessionApproval(ctx.args as { sessionId: string; approval: ApprovalMode | null }, chatMoreHost(ctx)),
-    'commandAllows.list': async ctx => listCommandAllows(ctx.args as { sessionId: string; offset?: number }, chatMoreHost(ctx)),
+    'commandAllows.list': async ctx => answer(ctx, await listCommandAllows(ctx.args as { sessionId: string; offset?: number }, chatMoreHost(ctx))),
     'commandAllows.remove': async ctx => removeCommandAllow(ctx.args as { sessionId: string; allowId: string }, chatMoreHost(ctx)),
 
     // phone-chat-more.ts delegates takeover, send cancellation, multi-session sends, budget answers, speed and MCP checks and limits to the PC.
     'turn.sendCancel': async ctx => cancelSentSend(ctx.args as { sessionId: string; turnId: string; steerId?: string }, chatMoreHost(ctx)),
     'turn.multiSend': async ctx => {
-      const result = await multiSendTargets(ctx.args as { text: string; targets: Array<{ sessionId: string; requestId: string; budgetSize?: BudgetSize }> }, chatMoreHost(ctx));
+      const body = await multiSendTargets(ctx.args as { text: string; targets: Array<{ sessionId: string; requestId: string; budgetSize?: BudgetSize }> }, chatMoreHost(ctx));
+      const result = answerObject(confirmed(body));
       // Count accepted target sessions as participation as in turn.send. Ignore tracking failures when returning results.
       for (const item of result.results as Array<{ sessionId: string; ok: boolean }>) if (item.ok) void host.push.participated(ctx.device, ctx.auth, item.sessionId).catch(() => undefined);
       return result;
@@ -1289,7 +1299,7 @@ export function createPhone(host: PhoneHost) {
     // Use the backend machine's timezone as in service.ts snapshot scheduleZone. Phones reload the list after changes without a new subscription.
     'schedules.list': async ctx => {
       const result = await main(ctx, 'lair:request', { kind: 'schedule-list' }) as ScheduleListResult;
-      return { schedules: result.schedules.map(scheduleOf), scheduleZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+      return answer(ctx, answerBytes('schedules', { schedules: result.schedules.map(scheduleInput), scheduleZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
     },
     'schedules.action': async ctx => none(request(ctx, 'schedule-action', { id: ctx.args.id, action: ctx.args.action })),
     // The PC validates schedule times, recurrence, limits, folders and accounts. Forward refusals unchanged.
@@ -1327,22 +1337,7 @@ export function createPhone(host: PhoneHost) {
     'record.compaction': async ctx => readCtx(ctx, { kind: 'read-compaction', sessionId: ctx.args.sessionId, compactionId: ctx.args.compactionId }),
     'record.delegation': async ctx => {
       const raw = await readCtx<Awaited<ReturnType<DelegationBridge['readDelegation']>>>(ctx, { kind: 'read-delegation', sessionId: ctx.args.sessionId, delegationId: ctx.args.delegationId });
-      const out: Json = { task: raw.task, result: raw.result };
-      if (raw.partialResult !== undefined) out.partialResult = raw.partialResult;
-      if (raw.missing) out.missing = true;
-      // Include optional detailed snapshots even for v1. delegationOf adapts them to the connection version.
-      if (raw.delegation) out.delegation = delegationOf(raw.delegation as Delegation, ctx.contract ?? 1);
-      if (raw.activity?.length) {
-        out.activity = raw.activity.map(item => {
-          const entry: Json = { id: item.id, kind: item.kind, tool: item.tool, state: item.state, at: item.at };
-          if (item.target !== undefined) entry.target = item.target;
-          if (item.exitCode !== undefined) entry.exitCode = item.exitCode;
-          if (item.outputTail !== undefined) entry.outputTail = item.outputTail;
-          if (item.outputTruncated) entry.outputTruncated = true;
-          return entry;
-        });
-      }
-      return out;
+      return answer(ctx, answerBytes('record-delegation', { raw, contract: ctx.contract ?? 1 }));
     },
     // phone-delegation.ts paginates delegation-steer-text by character. Read-only devices can fetch it.
     'record.delegationSteer': async ctx => delegationSteerText(ctx.args as unknown as { sessionId: string; turnId: string; steerId: string; offset?: number }, delegationHost(ctx)),
@@ -1358,7 +1353,7 @@ export function createPhone(host: PhoneHost) {
       const path = String(ctx.args.path);
       const result = await main(ctx, 'lair:request', { kind: 'branch-view', action: 'delegation-file', sessionId: ctx.args.sessionId, delegationId: ctx.args.delegationId, attemptId: ctx.args.attemptId, path }) as { baseFile?: BaseFileView };
       if (!result.baseFile || result.baseFile.path !== path) throw refuseWire(404, 'not-found', wire('wireRequests.service.filePathUnknown'), /* i18n-keep: Fallback for legacy connections. */ '파일 경로를 확인할 수 없어.');
-      return delegationFileOf(result.baseFile);
+      return answer(ctx, answerBytes('delegationFileOf', result.baseFile));
     },
 
     // Files
@@ -1404,7 +1399,7 @@ export function createPhone(host: PhoneHost) {
       const folder = await sessionFolder(ctx);
       const result = await main(ctx, 'lair:changes', { kind: 'list-file-versions', folder, path: ctx.args.path }) as { versions?: FileVersionList };
       if (!result.versions) throw versionMissing();
-      return fileVersionListOf(result.versions);
+      return answer(ctx, answerBytes('fileVersionListOf', result.versions));
     },
     'file.version': async ctx => {
       const folder = await sessionFolder(ctx);
@@ -1419,7 +1414,7 @@ export function createPhone(host: PhoneHost) {
       }
       const result = await main(ctx, 'lair:changes', { kind: 'read-file-version', folder, path: ctx.args.path, id, ...(base ? { base } : {}) }) as { version?: FileVersionView };
       if (!result.version) throw versionMissing();
-      return fileVersionViewOf(result.version);
+      return answer(ctx, answerBytes('fileVersionViewOf', result.version));
     },
     'file.canvas': async ctx => {
       const result = await main(ctx, 'lair:file-canvas', ctx.args.target);
@@ -1544,12 +1539,10 @@ export function createPhone(host: PhoneHost) {
     'login.restore': async ctx => none(request(ctx, 'engine-login-restore', { engine: ctx.args.engine })),
     // Return backend refusals for executable selection as rejected with the original backend message.
     'engine.setPath': async ctx => {
-      const result = await request(ctx, 'engine-path', { engine: ctx.args.engine, path: ctx.args.path }) as unknown as EnginePathResult;
-      const noted = (note: { text: string; textI18n?: WireText }): Json => ({ text: note.text, ...(isWireText(note.textI18n) ? { textI18n: { key: note.textI18n.key, ...(note.textI18n.args ? { args: scrubWireArgs(note.textI18n.args) } : {}) } } : {}) });
-      if (result.rejected) return { rejected: true, engine: result.engine, reason: result.reason, ...noted(result) };
-      const out: Json = { engines: enginesOf(result.engines as Record<string, EngineInfo>) };
-      if (result.warning) out.warning = { reason: result.warning.reason, ...noted(result.warning) };
-      return out;
+      const result = await request(ctx, 'engine-path', { engine: ctx.args.engine, path: ctx.args.path }) as unknown as EnginePathResult & Json;
+      // Success returns a whole snapshot; pass only what the projection reads.
+      const { rejected, engine, reason, text, textI18n, engines, warning } = result;
+      return answer(ctx, answerBytes('engine-path', { rejected, engine, reason, text, textI18n, engines, warning }));
     },
 
     // Terminals stream over the event connection.
@@ -1705,13 +1698,13 @@ export function createPhone(host: PhoneHost) {
     // phone-files.ts maps rename, trash, project replacement, document viewing and host editor actions to existing PC requests.
     'file.rename': async ctx => fileRename(ctx.args as { folder: string; from: string; to: string }, projectFilesHost(ctx)),
     'file.trash': async ctx => fileTrash(ctx.args as { folder: string; path: string }, projectFilesHost(ctx)),
-    'project.replacePreview': async ctx => replacePreview(ctx.args as unknown as ReplaceArgs, projectFilesHost(ctx)),
-    'project.replaceApply': async ctx => replaceApply(ctx.args as unknown as Parameters<typeof replaceApply>[0], projectFilesHost(ctx)),
+    'project.replacePreview': async ctx => answer(ctx, await replacePreview(ctx.args as unknown as ReplaceArgs, projectFilesHost(ctx))),
+    'project.replaceApply': async ctx => answer(ctx, await replaceApply(ctx.args as unknown as Parameters<typeof replaceApply>[0], projectFilesHost(ctx))),
     'file.document': async ctx => {
       // As in sources.evidence, report deleted or temporary sessions as missing for attachments and results. Project sources and workspace files are unaffected.
       const sessionId = (ctx.args.target as { sessionId?: unknown }).sessionId;
       if (typeof sessionId === 'string' && (await hiddenSessions(ctx, [sessionId])).has(sessionId)) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
-      return fileDocument(ctx.args as { target: unknown; view: unknown; expectSource?: string }, documentHost(ctx));
+      return answer(ctx, await fileDocument(ctx.args as { target: unknown; view: unknown; expectSource?: string }, documentHost(ctx)));
     },
     'host.editors': async ctx => hostEditors(editorHost(ctx)),
     // Read system-resources once per call without polling and compute percentages like the PC status bar. Read-only devices can query them.
@@ -1835,7 +1828,8 @@ export function createPhone(host: PhoneHost) {
     'sources.evidence': async ctx => {
       const sessionId = String(ctx.args.sessionId);
       if ((await hiddenSessions(ctx, [sessionId])).has(sessionId)) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
-      return evidenceOpenOf(await sourceCall(main(ctx, 'lair:request', { kind: 'source-view', action: 'evidence', sessionId, turnId: ctx.args.turnId, s: ctx.args.s, c: ctx.args.c, excerpt: true })) as EvidenceOpen);
+      const open = await sourceCall(main(ctx, 'lair:request', { kind: 'source-view', action: 'evidence', sessionId, turnId: ctx.args.turnId, s: ctx.args.s, c: ctx.args.c, excerpt: true })) as EvidenceOpen;
+      return answer(ctx, answerBytes('evidenceOpenOf', open));
     },
     'sources.add': async ctx => {
       // Always check for external paths here. The backend requires absolute paths and servers omit the remote flag when forwarding requests.
@@ -1852,7 +1846,8 @@ export function createPhone(host: PhoneHost) {
         inside = Boolean(rel) && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
       } catch { throw refuseWire(404, 'not-found', wire('wireDoor.refuse.thatFileNotFound'), '그 파일을 찾을 수 없어.'); }
       if (!inside) throw refuseWire(409, 'conflict', wire('wireDoor.refuse.sourceOutside'), SOURCE_OUTSIDE);
-      return sourceListOf(await sourceCall(request(ctx, 'source-change', { action: 'add', projectId: ctx.args.projectId, path: full })) as unknown as ProjectSourceList, folder);
+      const list = await sourceCall(request(ctx, 'source-change', { action: 'add', projectId: ctx.args.projectId, path: full })) as unknown as ProjectSourceList;
+      return answer(ctx, answerBytes('sourceListOf', sourceInput(list, folder)));
     },
     'sources.reread': async ctx => sourceList(ctx, await sourceCall(request(ctx, 'source-change', { action: 'reread', projectId: ctx.args.projectId, sourceId: ctx.args.sourceId })) as unknown as ProjectSourceList),
     'sources.remove': async ctx => sourceList(ctx, await sourceCall(request(ctx, 'source-change', { action: 'remove', projectId: ctx.args.projectId, sourceId: ctx.args.sourceId })) as unknown as ProjectSourceList),
@@ -2045,13 +2040,13 @@ export function createPhone(host: PhoneHost) {
     'settingsAssistant.topicsClose': async ctx => none(request(ctx, 'settings-topics-close', ctx.args)),
     'settingsAssistant.quickSetup': async ctx => none(request(ctx, 'quick-setup', ctx.args)),
     'settingsProposal.respond': async ctx => none(request(ctx, 'settings-proposal', ctx.args)),
-    // Use remote:update and remote:update-apply as remote desktop clients do. Project results via updateViewOf like settings.get about.update.
+    // Use remote:update and remote:update-apply as remote desktop clients do. Share the update projection with settings.get about.update.
     // Preserve PC details for blocking terminals, unsaved work or temporary sessions. Phones retry with resolve. update.folder requires the PC UI.
-    'update.status': async ctx => updateViewOf(await main(ctx, 'remote:update', { action: 'status' }) as UpdateStatus),
-    'update.check': async ctx => updateViewOf(await main(ctx, 'remote:update', { action: 'check' }) as UpdateStatus),
-    'update.download': async ctx => updateViewOf(await main(ctx, 'remote:update', { action: 'download' }) as UpdateStatus),
-    'update.cancel': async ctx => updateViewOf(await main(ctx, 'remote:update', { action: 'cancel' }) as UpdateStatus),
-    'update.auto': async ctx => updateViewOf(await main(ctx, 'remote:update', { action: 'auto', on: ctx.args.on }) as UpdateStatus),
+    'update.status': async ctx => answer(ctx, answerBytes('updateViewOf', await main(ctx, 'remote:update', { action: 'status' }) as UpdateStatus)),
+    'update.check': async ctx => answer(ctx, answerBytes('updateViewOf', await main(ctx, 'remote:update', { action: 'check' }) as UpdateStatus)),
+    'update.download': async ctx => answer(ctx, answerBytes('updateViewOf', await main(ctx, 'remote:update', { action: 'download' }) as UpdateStatus)),
+    'update.cancel': async ctx => answer(ctx, answerBytes('updateViewOf', await main(ctx, 'remote:update', { action: 'cancel' }) as UpdateStatus)),
+    'update.auto': async ctx => answer(ctx, answerBytes('updateViewOf', await main(ctx, 'remote:update', { action: 'auto', on: ctx.args.on }) as UpdateStatus)),
     'update.apply': async ctx => main(ctx, 'remote:update-apply', { ...(ctx.args.resolve !== undefined ? { resolve: ctx.args.resolve } : {}) }) as unknown,
     // Release note read status uses a shared backend request available on servers.
     'release.seen': async ctx => none(request(ctx, 'release-notes-seen', { version: ctx.args.version })),

@@ -2,21 +2,17 @@
 // Forward session.setApproval, commandAllows.list and remove, approval response fields (raiseToFull, scope, handoff) and handback request IDs to the PC.
 // The PC enforces full access eligibility, fixed modes, allowlist limits and scope. Propagate its errors for wire key conversion.
 // Also forward input (continuation, cancellation, multi-session sends, budgets) and session settings (speed, MCP) requests.
-// Avoid circular imports from phone.ts and phone-shapes.ts. ChatMoreHost supplies only the required operations.
+// Avoid circular imports from phone.ts. ChatMoreHost supplies only the required operations.
 import type { Session } from '../shared/contracts';
 import type { ApprovalMode } from '../shared/core-types';
 import type { BudgetSize } from '../shared/request-budget';
 import type { CommandAllowList } from '../shared/requests/command-allows';
 import type { McpServerSummary } from '../shared/mcp-types';
 import { sessionMcpLocked, sessionMcpServersOf } from '../logic/session-mcp-servers';
+import { answerBytes } from './phone-shapes';
 import type { MultiSendResult } from '../shared/requests/multi-send';
 
 type Json = Record<string, unknown>;
-
-/** Include optional contract fields only when present. */
-function put(target: Json, key: string, value: unknown): void {
-  if (value !== undefined && value !== null) target[key] = value;
-}
 
 // The contract defines scopes, risk types, actions, elicitation and wait lists. PC types derive from generated src/shared/schedule-lists.ts, so no assignment check is needed.
 
@@ -37,8 +33,6 @@ export interface ChatMoreHost {
   view(kind: string, fields: Json): Promise<unknown>;
   /** Current stored session or a not-found error from the host. Only the Pick fields below are read. */
   session(sessionId: string): Promise<Pick<Session, 'engine' | 'projectId' | 'mcpOff' | 'temporary' | 'settingsAssistant' | 'turns'>>;
-  /** Mask paths and URLs in outgoing free text, matching scrub without importing phone-shapes. */
-  scrub(text: string): string;
 }
 
 /** Set or clear (null) session approval mode. The PC rejects fixed modes, missing initial full access consent and missing sessions. */
@@ -48,18 +42,9 @@ export async function setSessionApproval(args: { sessionId: string; approval: Ap
 }
 
 /** Flatten one page of persistent command permissions from the PC. Continue via offset and nextOffset. */
-export async function listCommandAllows(args: { sessionId: string; offset?: number }, host: ChatMoreHost): Promise<Json> {
+export async function listCommandAllows(args: { sessionId: string; offset?: number }, host: ChatMoreHost): Promise<Uint8Array> {
   const list = await host.view('command-allows-list', { sessionId: args.sessionId, ...(args.offset !== undefined ? { offset: args.offset } : {}) }) as CommandAllowList;
-  const out: Json = {
-    items: list.items.map(item => {
-      const line: Json = { id: item.id, engine: item.engine, tool: item.tool, command: item.command, cwd: item.cwd, at: item.at };
-      if (item.from) line.from = item.from;
-      return line;
-    }),
-    total: list.total,
-  };
-  if (list.nextOffset !== undefined) out.nextOffset = list.nextOffset;
-  return out;
+  return answerBytes('command-allows', list);
 }
 
 /** Remove a persistent permission. The PC rejects missing entries. */
@@ -99,16 +84,10 @@ export async function cancelSentSend(args: { sessionId: string; turnId: string; 
  * Send the same text to multiple sessions. Propagate PC validation errors for target count, duplicates and text length.
  * Omit stageId, terminal and paths on phones. Preserve each PC result's code and i18n and mask paths in message.
  */
-export async function multiSendTargets(args: { text: string; targets: Array<{ sessionId: string; requestId: string; budgetSize?: BudgetSize }> }, host: ChatMoreHost): Promise<Json> {
+export async function multiSendTargets(args: { text: string; targets: Array<{ sessionId: string; requestId: string; budgetSize?: BudgetSize }> }, host: ChatMoreHost): Promise<Uint8Array> {
   const result = await host.change('multi-send', { text: args.text,
     targets: args.targets.map(target => ({ sessionId: target.sessionId, requestId: target.requestId, ...(target.budgetSize !== undefined ? { budgetSize: target.budgetSize } : {}) })) }) as MultiSendResult;
-  return { results: result.results.map((item): Json => {
-    if (item.ok) return { sessionId: item.sessionId, ok: true };
-    const line: Json = { sessionId: item.sessionId, ok: false, message: host.scrub(item.message) };
-    put(line, 'code', item.code);
-    if (item.i18n) line.i18n = { key: item.i18n.key, ...(item.i18n.args ? { args: Object.fromEntries(Object.entries(item.i18n.args).map(([name, value]) => [name, typeof value === 'string' ? host.scrub(value) : value])) } : {}) };
-    return line;
-  }) };
+  return answerBytes('multi-send', result);
 }
 
 /** Set the send budget or extend or end a paused budget. The PC validates size and paused state. */

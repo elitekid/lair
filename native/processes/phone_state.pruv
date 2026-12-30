@@ -279,6 +279,12 @@ fn pe_rev_for(inout clock: PeClock, inout j: PeJob, id: [u8]) -> [u8] ! alloc {
 pub fn phone_generation(state: PhoneState, session_json: str) -> i64 ! alloc {
   return pe_get(state.clock.generations,str_bytes(session_json),0);
 }
+pub fn phone_reread(before: i64, current: i64, attempt: i64) -> bool
+  ensures result ==> (before != current && attempt < 2)
+  ensures (before != current && attempt < 2) ==> result
+{
+  return before != current && attempt < 2;
+}
 pub fn phone_turns_at(state: PhoneState, turns_json: str, open_json: str, session_json: str,
                       structured: bool, browser: bool) -> [u8] ! alloc {
   let rev: [u8] = pe_revision(state.clock,pe_get(state.clock.revs,str_bytes(session_json),0));

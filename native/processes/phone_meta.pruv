@@ -342,7 +342,6 @@ fn phone_changes(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () !
 fn phone_update(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! alloc
   requires crate::json::doc_members(d)
 {
-  phone_key(inout out,"update");
   arr_push(inout out,123);
   let at: [i64; 13] = crate::access::fields(d,id,["phase","autoCheck","canApply","current","disabledReason","lastCheckedAt","lastError","failed","startupUpdate","waiting","available","progress","lastResult"]);
   phone_value(inout out,d,"phase",at[0],false);
@@ -414,7 +413,7 @@ fn phone_about(inout out: [u8], d: crate::json::JsonDocument, id: i64) -> () ! a
     }
     j = phone_next(d,j+1);
   }
-  if phone_truth(d,update) { phone_update(inout out,d,update); }
+  if phone_truth(d,update) { phone_key(inout out,"update"); phone_update(inout out,d,update); }
   arr_push(inout out,125);
 }
 

@@ -45,6 +45,9 @@ export interface RemoteNative {
   pushNew(dataDir: string, textsJson: string): PushState;
   pushStep(state: PushState, inputJson: string): string;
   phoneMeta(kind: 'attention.list' | 'engines.status' | 'settings.get', answerJson: string, structured: boolean, browser: boolean, contract: number, screenJson: string): string;
+  phoneAnswer(kind: string, inputJson: string): Uint8Array;
+  phoneScrubText(text: string): string;
+  phoneReread(before: number, current: number, attempt: number): boolean;
   readonly PhoneState: Function;
   phoneNew(epoch: string): PhoneStateHandle;
   phoneStep(state: PhoneStateHandle, eventJson: string, payload: string): Uint8Array;
@@ -103,6 +106,6 @@ export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'shRemoteCommand', 'ShConnect', 'shConnectNew', 'shConnectStep',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
   'DoorState', 'doorNew', 'doorStep', 'doorFront', 'doorAuth', 'doorCheck', 'doorRefusal', 'doorView',
-  'PushState', 'pushNew', 'pushStep', 'phoneMeta',
+  'PushState', 'pushNew', 'pushStep', 'phoneMeta', 'phoneAnswer', 'phoneScrubText', 'phoneReread',
   'PhoneState', 'phoneNew', 'phoneStep', 'phoneGeneration', 'phoneTurnsAt',
 ];
