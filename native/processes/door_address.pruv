@@ -7,3 +7,411 @@ fn dd_empty() -> DrConfig ! alloc {
     fingerprint: string_new()
   };
 }
+
+// ts_origin implements shared.ts channelOrigin, including label, port and
+// trailing-slash validation. HTTP accepts only the two explicit loopback
+// grammars, with IPv6 loopback reserved for development.
+fn dd_loopback(address: str, dev: bool) -> String ! alloc {
+  let text: ref str = so_trimmed(address);
+  if !es_matches(text,0,"http://",true) { return string_new(); }
+  let end: i64 = if text.ends_with("/") { len(text)-1 } else { len(text) };
+  let authority: ref str = es_span(text,7,end);
+  let mut host: String = string_new();
+  if es_matches(authority,0,"localhost",true) { host = rg_copy("localhost"); }
+  else if authority.starts_with("127.0.0.1") { host = rg_copy("127.0.0.1"); }
+  else if dev && authority.starts_with("[::1]") { host = rg_copy("[::1]"); }
+  else { return string_new(); }
+  let mut origin: String = so_cat("http://",host);
+  if len(authority) > len(host) {
+    if es_octet(authority,len(host)) != 58 { return string_new(); }
+    let digits: ref str = es_span(authority,len(host)+1,len(authority));
+    if len(digits) == 0 || len(digits) > 5 { return string_new(); }
+    let port: i64 = ts_decimal(digits);
+    if port < 1 { return string_new(); }
+    if port != 80 { ps_put(inout origin,":"); ps_number(inout origin,port); }
+  }
+  return move origin;
+}
+
+// Only call with a normalized origin. The authority includes a non-default port.
+fn dd_authority(origin: str) -> ref str from(origin) {
+  return es_span(origin,if origin.starts_with("https://") { 8 } else { 7 },len(origin));
+}
+
+fn dd_hostname(authority: str) -> ref str from(authority) {
+  if authority.starts_with("[::1]") { return es_span(authority,0,5); }
+  return so_before(authority,58);
+}
+
+fn dd_tailscale(origin: str) -> bool {
+  let host: ref str = dd_hostname(dd_authority(origin));
+  return host.ends_with(".ts.net");
+}
+
+// Stored Hosts are lowercase. Node's Latin-1 input can also be compared
+// without allocating a lowercase copy. U+00C0..DE except × map to +32.
+fn dd_host_matches(stored: str, value: str) -> bool {
+  if len(stored) != len(value) { return false; }
+  for i in 0..len(value) {
+    let c: i64 = value[i];
+    let latin: bool = i > 0 && value[i-1] == 195 && c >= 128 && c <= 158 && c != 151;
+    let lower: i64 = if latin { c+32 } else { es_fold(c) };
+    if lower != i64(stored[i]) { return false; }
+  }
+  return true;
+}
+
+fn dd_binding(c: DrConfig, tailscale: bool, host: str) -> i64 {
+  let value: ref str = so_trimmed(host);
+  let mut missing: i64 = -2;
+  for i in 0..len(c.bindings) {
+    let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+    if b.tailscale == tailscale {
+      missing = -1;
+      if dd_host_matches(b.host,value) { return i; }
+    }
+  }
+  return missing;
+}
+
+fn dd_origin_id(c: DrConfig, origin: str) -> i64 {
+  for i in 0..len(c.bindings) {
+    let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+    if string_eq(b.origin,origin) { return b.origin_id; }
+  }
+  return 0;
+}
+
+fn dd_id(text: str, d: crate::json::JsonDocument, ids: i64, origin: str) -> i64 ! alloc {
+  if rg_kind(d,ids) != 6 { return 0; }
+  let n: f64 = rg_number(text,d,ts_field(d,ids,origin));
+  if n >= 1.0 && n <= 9007199254740991.0 && f64_floor(n) == n { return i64(n); }
+  return 0;
+}
+
+// An invalid explicit list disables web access. Do not fall back to the
+// address list or keep an earlier prefix. Check duplicates even beyond 16.
+fn dd_bindings(c: DrConfig, text: str, d: crate::json::JsonDocument, web: i64) -> Vec<DrBinding> ! alloc {
+  let raw: i64 = ts_field(d,web,"bindings");
+  let ids: i64 = ts_field(d,web,"originIds");
+  let explicit: bool = ps_length(d,raw) > 0;
+  let items: [i64] = ts_values(d,raw);
+  let n: i64 = if explicit { len(items) } else { len(c.addresses) };
+  let mut out: Vec<DrBinding> = vec_new::<DrBinding>();
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..n {
+    let mut tailscale: bool = false;
+    let mut dev: bool = false;
+    let mut ssh: bool = false;
+    let mut origin: String = string_new();
+    let mut host: String = string_new();
+    if explicit {
+      if i >= len(items) { return vec_new::<DrBinding>(); }
+      let item: i64 = items[i];
+      let tunnel: String = ts_string(d,item,"tunnel");
+      tailscale = string_eq(tunnel,"tailscale");
+      if !tailscale && !string_eq(tunnel,"cloudflare") { return vec_new::<DrBinding>(); }
+      dev = ts_true(d,item,"development");
+      ssh = ts_true(d,item,"ssh");
+      if dev && c.packaged { return vec_new::<DrBinding>(); }
+      if ssh && (dev || tailscale || !c.ssh_mode) { return vec_new::<DrBinding>(); }
+      if c.ssh_mode && !tailscale && !ssh { return vec_new::<DrBinding>(); }
+      let address: String = ts_string(d,item,"channelOrigin");
+      if dev || ssh { origin = dd_loopback(address,dev); }
+      else { origin = ts_origin(address); }
+      if len(origin) == 0 { return vec_new::<DrBinding>(); }
+      let upstream: String = ts_string(d,item,"upstreamHost");
+      host = db_lower(upstream);
+      if ssh && !string_eq(host,dd_authority(origin)) { return vec_new::<DrBinding>(); }
+    } else {
+      if i >= len(c.addresses) { return vec_new::<DrBinding>(); }
+      origin = ts_origin(vec_get::<String>(c.addresses,i));
+      if len(origin) == 0 { continue; }
+      tailscale = dd_tailscale(origin);
+      if c.ssh_mode && !tailscale { continue; }
+      host = rg_copy(dd_authority(origin));
+    }
+    if len(host) == 0 || in_units(host) > 253 || string_eq(host,"all") {
+      return vec_new::<DrBinding>();
+    }
+    let key: String = so_cat(if tailscale { "ts " } else { "cf " },origin);
+    if map_contains::<String,i64>(seen,key) || len(seen) >= ES_MAX { return vec_new::<DrBinding>(); }
+    seen = map_insert::<String,i64>(move seen,move key,1);
+    if len(out) < 16 {
+      let id: i64 = dd_id(text,d,ids,origin);
+      let b: DrBinding = DrBinding {
+        tailscale: tailscale, origin: move origin, host: move host, dev: dev, ssh: ssh,
+        origin_id: id, canvas: string_new()
+      };
+      out = vec_push::<DrBinding>(move out,move b);
+    }
+  }
+  return move out;
+}
+
+fn dd_canvas_origin(b: DrBinding) -> String ! alloc {
+  if b.ssh { return string_new(); }
+  let authority: ref str = dd_authority(b.origin);
+  let host: ref str = dd_hostname(authority);
+  if b.dev {
+    let port: ref str = es_span(authority,len(host),len(authority));
+    return so_cat(if string_eq(host,"localhost") { "http://127.0.0.1" } else { "http://localhost" },port);
+  }
+  if !b.tailscale { return string_new(); }
+  let mut origin: String = so_wrap("https://",host,":");
+  ps_number(inout origin,DT_TAILSCALE_CANVAS_SERVE_PORT);
+  if string_eq(origin,b.origin) { return string_new(); }
+  return move origin;
+}
+
+fn dd_canvas_parent(inout rows: Vec<DrCanvas>, tailscale: bool, host: str, origin: str, parent: str) -> () ! alloc {
+  let n: i64 = len(rows);
+  for i in 0..n {
+    match vec_at_mut::<DrCanvas>(inout rows,i) {
+      Some(row) => {
+        if row.tailscale == tailscale && string_eq(row.host,host) {
+          so_add(inout row.parents,parent);
+          return;
+        }
+      }
+      None => {}
+    }
+  }
+  if len(rows) >= ES_MAX { return; }
+  let mut parents: Vec<String> = vec_new::<String>();
+  so_add(inout parents,parent);
+  let canvas: DrCanvas = DrCanvas {
+    tailscale: tailscale, host: rg_copy(host), origin: rg_copy(origin), parents: move parents
+  };
+  rows = vec_push::<DrCanvas>(move rows,move canvas);
+}
+
+// Workspace Hosts take precedence, including workspaces later in the list.
+fn dd_canvases(inout c: DrConfig) -> () ! alloc {
+  let n: i64 = len(c.bindings);
+  for i in 0..n {
+    if i >= len(c.bindings) { break; }
+    let origin: String = dd_canvas_origin(vec_get::<DrBinding>(c.bindings,i));
+    if len(origin) == 0 { continue; }
+    let tailscale: bool = vec_get::<DrBinding>(c.bindings,i).tailscale;
+    let host: ref str = dd_authority(origin);
+    if dd_binding(c,tailscale,host) >= 0 { continue; }
+    let parent: String = rg_copy(vec_get::<DrBinding>(c.bindings,i).origin);
+    dd_canvas_parent(inout c.canvases,tailscale,host,origin,parent);
+    match vec_at_mut::<DrBinding>(inout c.bindings,i) {
+      Some(b) => { b.canvas = rg_copy(origin); }
+      None => {}
+    }
+  }
+}
+
+fn dd_probe(doc: crate::json::JsonDocument, host_id: i64) -> String ! alloc {
+  let id: [u16] = phone_units(doc,host_id);
+  let mut input: [u8] = pe_text("[\"lair-canvas-probe\",");
+  phone_quote(inout input,id);
+  arr_push(inout input,93);
+  let bytes: [u8; 32] = crate::digest::sha256_digest(input);
+  let mut hex: String = string_new();
+  for i in 0..12 {
+    let b: i64 = i64(bytes[i]);
+    hex = in_put(move hex,ps_hex(b/16));
+    hex = in_put(move hex,ps_hex(b%16));
+  }
+  return move hex;
+}
+
+// The normalized origins are ASCII. In JS Array.sort(), the comma before
+// the ID sorts before every possible continuation of a shorter origin.
+fn dd_fingerprint(c: DrConfig) -> String ! alloc {
+  let mut pairs: String = string_new();
+  let mut last: String = string_new();
+  for step in 0..len(c.bindings) {
+    let mut next: String = string_new();
+    let mut id: i64 = 0;
+    for i in 0..len(c.bindings) {
+      let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+      if str_cmp(b.origin,last) <= 0 { continue; }
+      if len(next) == 0 || str_cmp(b.origin,next) < 0 {
+        next = rg_copy(b.origin);
+        id = b.origin_id;
+      }
+    }
+    if len(next) == 0 { break; }
+    ps_sep(inout pairs);
+    ps_put(inout pairs,"[");
+    ps_quote(inout pairs,next);
+    ps_put(inout pairs,",");
+    ps_number(inout pairs,id);
+    ps_put(inout pairs,"]");
+    last = move next;
+  }
+  return so_wrap("[",pairs,"]");
+}
+
+// id points at the envelope, both for door_new and for the config event.
+// settings, sshPairs and failure flags describe the full current snapshot.
+// App metadata is supplied at startup and retained when omitted on updates.
+fn dd_config(old: DrConfig, text: str, doc: crate::json::JsonDocument, id: i64) -> DrConfig ! alloc {
+  let settings: i64 = ts_field(doc,id,"settings");
+  let ts: i64 = ts_field(doc,settings,"tailscale");
+  let cf: i64 = ts_field(doc,settings,"cloudflare");
+  let web: i64 = ts_field(doc,settings,"web");
+  let host_id: i64 = ts_field(doc,settings,"hostId");
+  let mut c: DrConfig = dd_empty();
+  c.host_id = rg_string(doc,host_id);
+  c.host_name = ts_string(doc,settings,"hostName");
+  c.version = if ts_field(doc,id,"appVersion") < 0 { rg_copy(old.version) } else { ts_string(doc,id,"appVersion") };
+  c.build = if ts_field(doc,id,"appBuild") < 0 { rg_copy(old.build) } else { ts_string(doc,id,"appBuild") };
+  c.os = if ts_field(doc,id,"hostOs") < 0 { rg_copy(old.os) } else { ts_string(doc,id,"hostOs") };
+  c.packaged = if ts_field(doc,id,"packaged") < 0 { old.packaged } else { ts_true(doc,id,"packaged") };
+  c.ts_on = ts_true(doc,ts,"enabled");
+  c.cf_on = ts_true(doc,cf,"enabled");
+  c.ts_failed = ts_true(doc,id,"tsFailed");
+  c.cf_failed = ts_true(doc,id,"cfFailed");
+  c.via = if ts_field(doc,cf,"via") < 0 { rg_copy("cloudflare") } else { ts_string(doc,cf,"via") };
+  c.ssh_mode = c.cf_on && string_eq(c.via,"ssh");
+  c.addresses = ps_strings(doc,ts_field(doc,settings,"addresses"));
+  c.ssh_pairs = ps_strings(doc,ts_field(doc,id,"sshPairs"));
+  let bindings: Vec<DrBinding> = dd_bindings(c,text,doc,web);
+  c.bindings = move bindings;
+  dd_canvases(inout c);
+  c.probe = dd_probe(doc,host_id);
+  let fingerprint: String = dd_fingerprint(c);
+  c.fingerprint = move fingerprint;
+  return move c;
+}
+
+// For stale-link shutdown, list valid pairs once in settings order.
+fn dd_links(c: DrConfig) -> String ! alloc {
+  let mut seen: Vec<String> = vec_new::<String>();
+  let mut out: String = string_new();
+  for i in 0..len(c.bindings) {
+    let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+    if b.origin_id <= 0 || ps_contains(seen,b.origin) { continue; }
+    so_add(inout seen,b.origin);
+    ps_sep(inout out);
+    ps_put(inout out,"[");
+    ps_quote(inout out,b.origin);
+    ps_put(inout out,",");
+    ps_number(inout out,b.origin_id);
+    ps_put(inout out,"]");
+  }
+  return so_wrap("[",out,"]");
+}
+
+fn dd_stale_reason(c: DrConfig, device: DrDevice) -> String ! alloc {
+  if !device.cred.present || len(device.revoked) > 0 { return string_new(); }
+  if len(device.origin) == 0 || device.origin_id == 0 { return rg_copy("출처·번호 기록이 없음"); }
+  let id: i64 = dd_origin_id(c,device.origin);
+  if id == 0 { return rg_copy("출처가 지금 유효하지 않음"); }
+  if id != device.origin_id { return rg_copy("출처 번호가 달라짐"); }
+  return string_new();
+}
+
+fn dd_session_tunnel(c: DrConfig, b: DrBinding) -> String ! alloc {
+  if b.tailscale { return rg_copy("tailscale"); }
+  let host: ref str = dd_hostname(dd_authority(b.origin));
+  if ps_in(host,"127.0.0.1 localhost [::1]") { return rg_copy("direct"); }
+  if string_eq(c.via,"proxy") { return rg_copy("proxy"); }
+  return rg_copy("cloudflare");
+}
+
+fn dd_short_host_id(host_id: str) -> String ! alloc {
+  let mut clean: String = string_new();
+  for i in 0..len(host_id) {
+    let c: i64 = host_id[i];
+    if c >= 97 && c <= 122 { clean = in_put(move clean,c-32); }
+    else if so_alpha(c) || es_digit(c) { clean = in_put(move clean,c); }
+  }
+  let start: i64 = if len(clean) > 8 { len(clean)-8 } else { 0 };
+  let mid: i64 = if start+4 < len(clean) { start+4 } else { len(clean) };
+  return so_wrap(es_span(clean,start,mid),"-",es_span(clean,mid,len(clean)));
+}
+
+// reachableAddresses filters by normalized origin, but preserves the actual
+// saved strings, including their spelling, order and repetitions.
+fn dd_reachable(c: DrConfig, address: str) -> bool ! alloc {
+  let origin: String = ts_origin(address);
+  if len(origin) == 0 { return false; }
+  if dd_tailscale(origin) { return c.ts_on && !c.ts_failed; }
+  return !c.ssh_mode && c.cf_on && !c.cf_failed;
+}
+
+fn dd_link(c: DrConfig, code: str, preferred: str) -> String ! alloc {
+  let mut addresses: Vec<String> = vec_new::<String>();
+  let mut at: i64 = -1;
+  for i in 0..len(c.addresses) {
+    let address: ref str = vec_get::<String>(c.addresses,i);
+    if !dd_reachable(c,address) { continue; }
+    if at < 0 && len(preferred) > 0 && string_eq(address,preferred) { at = len(addresses); }
+    so_add(inout addresses,address);
+  }
+  let ssh: bool = at < 0 && c.ssh_mode;
+  if len(addresses) == 0 {
+    let mut route: bool = false;
+    if ssh {
+      for i in 0..len(c.ssh_pairs) {
+        if es_matches(vec_get::<String>(c.ssh_pairs,i),0,"s=",false) { route = true; break; }
+      }
+    }
+    if !route { return string_new(); }
+  }
+  let mut out: String = rg_copy("lair://pair?");
+  if at >= 0 && at < len(addresses) {
+    ps_put(inout out,"u=");
+    db_encode(inout out,vec_get::<String>(addresses,at));
+    ps_put(inout out,"&");
+  }
+  for i in 0..len(addresses) {
+    if i == at { continue; }
+    ps_put(inout out,"u=");
+    db_encode(inout out,vec_get::<String>(addresses,i));
+    ps_put(inout out,"&");
+  }
+  ps_put(inout out,"c=");
+  ps_put(inout out,code);
+  ps_put(inout out,"&pc=");
+  db_encode(inout out,c.host_id);
+  ps_put(inout out,"&n=");
+  db_encode(inout out,c.host_name);
+  if ssh {
+    for i in 0..len(c.ssh_pairs) {
+      ps_put(inout out,"&");
+      ps_put(inout out,vec_get::<String>(c.ssh_pairs,i));
+    }
+  }
+  return move out;
+}
+
+// Codes are generated from the ASCII-only CODE_ALPHABET.
+fn dd_group_code(code: str) -> String ! alloc {
+  let mut out: String = string_new();
+  for i in 0..len(code) {
+    if i > 0 && i%5 == 0 { ps_put(inout out,"-"); }
+    out = in_put(move out,i64(code[i]));
+  }
+  return move out;
+}
+
+// Only for the local pairing view. Never include codes in status effects.
+fn dd_pairing(s: DoorState, now: i64) -> String ! alloc {
+  if !s.has_pair || s.pair.used || s.locked { return rg_copy("null"); }
+  let expired: bool = s.pair.expires <= now;
+  let ended: bool = expired || s.pair.attempts >= 5;
+  let mut fields: String = string_new();
+  let mut link: String = string_new();
+  if !ended {
+    ps_prop(inout fields,"locator",s.pair.locator);
+    link = dd_link(s.config,s.pair.code,s.pair.preferred);
+  }
+  let grouped: String = dd_group_code(s.pair.code);
+  ps_prop(inout fields,"code",grouped);
+  let mut iso: [u8] = pe_empty();
+  pe_iso(inout iso,s.pair.expires);
+  let stamp: String = db_lossy(iso);
+  ps_prop(inout fields,"expiresAt",stamp);
+  ps_prop(inout fields,"link",link);
+  if ended { ps_prop(inout fields,"ended",if expired { "expired" } else { "locked" }); }
+  else { ps_raw(inout fields,"ended","null"); }
+  return ps_obj(fields);
+}

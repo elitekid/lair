@@ -110,3 +110,279 @@ fn db_done(inout o: DrOut, call: i64, ok: bool, value: str) -> () ! alloc {
   ps_put(inout body,value);
   db_op(inout o,body);
 }
+
+// so_trimmed uses the ECMAScript space list, including BOM and excluding NEL.
+fn db_trim(text: str) -> String ! alloc { return rg_copy(so_trimmed(text)); }
+
+fn db_lower(text: str) -> String ! alloc {
+  let trimmed: ref str = so_trimmed(text);
+  return trimmed.to_lowercase();
+}
+
+// Node has already decoded rawHeaders as Latin-1 strings. Only field names
+// are ASCII. Do not reinterpret the value bytes or trim a merged field here.
+fn db_scan(raw: str, key: str, merge: bool, inout count: i64) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut value: bool = false;
+  let mut hit: bool = false;
+  count = 0;
+  for line in raw.split('\n') {
+    if !value {
+      hit = len(line) == len(key) && es_matches(line,0,key,true);
+      value = true;
+    } else {
+      value = false;
+      if hit {
+        if count == 0 { ps_put(inout out,line); }
+        else if merge {
+          ps_put(inout out,if string_eq(key,"cookie") { "; " } else { ", " });
+          ps_put(inout out,line);
+        }
+        if count < ES_MAX { count = count+1; }
+      }
+    }
+  }
+  return move out;
+}
+
+fn db_header(raw: str, name: str, inout count: i64) -> String ! alloc {
+  let key: String = name.to_lowercase();
+  return db_scan(raw,key,false,inout count);
+}
+
+fn db_valid_value(value: str) -> bool {
+  return len(so_trimmed(value)) > 0 && so_find(value,0,",",false) < 0;
+}
+
+fn db_one(raw: str, name: str, inout ok: bool) -> String ! alloc {
+  let mut count: i64 = 0;
+  let value: String = db_header(raw,name,inout count);
+  ok = count == 1 && db_valid_value(value);
+  if !ok { return string_new(); }
+  return db_trim(value);
+}
+
+// The door only reads string-valued request headers. Node keeps the first
+// occurrence of these singleton fields and joins custom headers in wire order.
+fn db_merged(raw: str, name: str, inout found: bool) -> String ! alloc {
+  let key: String = name.to_lowercase();
+  let first: bool = ps_in(key,"age authorization content-length content-type etag expires from host if-modified-since if-unmodified-since last-modified location max-forwards proxy-authorization referer retry-after server user-agent");
+  let mut count: i64 = 0;
+  let value: String = db_scan(raw,key,!first,inout count);
+  found = count > 0;
+  return move value;
+}
+
+// The two x-lair names mirror WEB_CSRF_HEADER and WEB_PROTOCOL_HEADER.
+// The generated dt_* getters allocate, while this check must be pure.
+fn db_malformed(raw: str) -> i64 {
+  let names: [str; 8] = ["host","origin","cookie","lair-device-key","lair-remote-version",
+    "x-lair-web-csrf","x-lair-web","sec-websocket-protocol"];
+  let mut seen: [u8; 8] = [0; 8];
+  let mut value: bool = false;
+  let mut check: bool = false;
+  let mut bad: bool = false;
+  for line in raw.split('\n') {
+    if value {
+      if check && !db_valid_value(line) { bad = true; }
+      value = false;
+    } else {
+      value = true;
+      check = false;
+      for i in 0..len(names) {
+        if len(line) == len(names[i]) && es_matches(line,0,names[i],true) {
+          if seen[i] != 0 { return 1; }
+          seen[i] = 1;
+          check = true;
+          break;
+        }
+      }
+    }
+  }
+  // Duplicates take precedence even over earlier malformed values.
+  return if bad || (value && check) { 2 } else { 0 };
+}
+
+fn db_nibble(c: i64) -> i64 {
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 65 && c <= 70 { return c-55; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return -1;
+}
+
+// decodeURIComponent. Literal scalars are already complete UTF-8 sequences.
+// Only %HH contributes arbitrary bytes, and '+' stays literal. Validate
+// before copying so invalid encodings never turn into replacement characters.
+fn db_decode(encoded: str, inout ok: bool) -> String ! alloc {
+  ok = false;
+  let mut bytes: [u8] = pe_empty();
+  let mut i: i64 = 0;
+  while i < len(encoded)
+    invariant 0 <= i && i <= len(encoded)
+    decreases len(encoded)-i
+  {
+    let c: i64 = encoded[i];
+    if c == 37 {
+      if i+2 >= len(encoded) { return string_new(); }
+      let hi: i64 = db_nibble(i64(encoded[i+1]));
+      let lo: i64 = db_nibble(i64(encoded[i+2]));
+      if hi < 0 || hi > 15 || lo < 0 || lo > 15 { return string_new(); }
+      arr_push(inout bytes,hi*16+lo);
+      i = i+3;
+    } else {
+      arr_push(inout bytes,c);
+      i = i+1;
+    }
+  }
+  let Some(decoded) = str_from_utf8_view(bytes) else { return string_new(); };
+  ok = true;
+  return rg_copy(decoded);
+}
+
+// Validate the entire map, including entries following the requested name.
+fn db_cookie(raw: str, name: str, inout bad: bool, inout found: bool) -> String ! alloc {
+  let mut present: bool = false;
+  let cookies: String = db_merged(raw,"cookie",inout present);
+  return db_cookie_value(cookies,name,inout bad,inout found);
+}
+
+fn db_cookie_value(cookies: str, name: str, inout bad: bool, inout found: bool) -> String ! alloc {
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let mut result_text: String = string_new();
+  found = false;
+  bad = false;
+  if len(cookies) == 0 { return move result_text; }
+  bad = true;
+  let mut hit: bool = false;
+  for part in cookies.split(';') {
+    let idx: i64 = so_find(part,0,"=",false);
+    if idx <= 0 || idx >= len(part) { return string_new(); }
+    let key: ref str = so_trimmed(es_span(part,0,idx));
+    if len(key) == 0 || map_contains::<String,i64>(seen,key) || len(seen) >= ES_MAX { return string_new(); }
+    seen = map_insert::<String,i64>(move seen,string_from(key),1);
+    let encoded: ref str = so_trimmed(es_span(part,idx+1,len(part)));
+    let mut ok: bool = false;
+    let decoded: String = db_decode(encoded,inout ok);
+    if !ok { return string_new(); }
+    if string_eq(key,name) { hit = true; result_text = move decoded; }
+  }
+  bad = false;
+  found = hit;
+  return move result_text;
+}
+
+fn db_ipv4(ip: str) -> bool {
+  let mut parts: i64 = 0;
+  for part in ip.split('.') {
+    if parts >= 4 || len(part) == 0 || len(part) > 3 || (len(part) > 1 && part.starts_with("0")) { return false; }
+    let n: i64 = ts_decimal(part);
+    if n < 0 || n > 255 { return false; }
+    parts = parts+1;
+  }
+  return parts == 4;
+}
+
+// Count 16-bit groups on one side of "::". A dotted tail occupies two.
+fn db_groups(side: str, tail: bool) -> i64 {
+  if len(side) == 0 { return 0; }
+  let mut groups: i64 = 0;
+  let mut dotted: bool = false;
+  for part in side.split(':') {
+    if dotted || groups >= 8 || len(part) == 0 { return -1; }
+    if tail && so_find(part,0,".",false) >= 0 {
+      if !db_ipv4(part) { return -1; }
+      dotted = true;
+      groups = groups+2;
+    } else {
+      if len(part) > 4 { return -1; }
+      for i in 0..len(part) { if db_nibble(i64(part[i])) < 0 { return -1; } }
+      groups = groups+1;
+    }
+  }
+  return groups;
+}
+
+fn db_ip(text: str) -> bool {
+  if so_find(text,0,":",false) < 0 { return db_ipv4(text); }
+  let ip: ref str = so_before(text,37);
+  if len(ip) < len(text) {
+    if len(ip)+1 == len(text) { return false; }
+    for i in len(ip)+1..len(text) {
+      let c: i64 = text[i];
+      if !so_alpha(c) && !es_digit(c) && c != 45 && c != 46 && c != 58 { return false; }
+    }
+  }
+  let gap: i64 = so_find(ip,0,"::",false);
+  if gap < 0 { return db_groups(ip,true) == 8; }
+  if gap > len(ip)-2 { return false; }
+  let left: i64 = db_groups(es_span(ip,0,gap),false);
+  let right: i64 = db_groups(es_span(ip,gap+2,len(ip)),true);
+  return left >= 0 && left < 8 && right >= 0 && right < 8-left;
+}
+
+// Empty strings stand for null login, identity and throttle source.
+fn db_who(raw: str, tailscale: bool, trust_ip: bool) -> DrWho ! alloc {
+  let mut who: DrWho = DrWho {
+    tailscale: tailscale, identity: string_new(), login: string_new(), funnel: false, source: string_new()
+  };
+  let mut found: bool = false;
+  if tailscale {
+    let marker: String = db_merged(raw,"tailscale-funnel-request",inout found);
+    who.funnel = found;
+    if !found {
+      let login: String = db_merged(raw,"tailscale-user-login",inout found);
+      who.login = db_lower(login);
+      if len(who.login) > 0 { who.identity = so_cat("tailscale:",who.login); }
+    }
+  } else if trust_ip {
+    let value: String = db_merged(raw,"cf-connecting-ip",inout found);
+    let ip: ref str = so_trimmed(value);
+    if db_ip(ip) { who.source = ip.to_lowercase(); }
+  }
+  return move who;
+}
+
+fn db_normalize_code(text: str) -> String ! alloc {
+  let upper: String = text.to_uppercase();
+  let mut out: String = string_new();
+  for i in 0..len(upper) {
+    let c: i64 = upper[i];
+    if es_digit(c) || (c >= 65 && c <= 90) { out = in_put(move out,c); }
+  }
+  return move out;
+}
+
+// encodeURIComponent leaves only alphanumerics and -_.!~*'() unescaped.
+fn db_upper_hex(n: i64) -> i64 {
+  if n < 0 || n > 15 { return 48; }
+  return if n < 10 { 48+n } else { 55+n };
+}
+
+fn db_encode(inout out: String, text: str) -> () ! alloc {
+  for i in 0..len(text) {
+    let c: i64 = text[i];
+    if so_alpha(c) || es_digit(c) || c == 45 || c == 95 || c == 46 || c == 33 || c == 126
+      || c == 42 || c == 39 || c == 40 || c == 41 {
+      out = in_put(move out,c);
+    } else {
+      out = in_put(move out,37);
+      out = in_put(move out,db_upper_hex(c/16));
+      out = in_put(move out,db_upper_hex(c%16));
+    }
+  }
+}
+
+// Negative age is a session cookie, zero clears it. For remembered
+// credentials the caller supplies max(1, floor((expires-now)/1000)).
+fn db_set_cookie(name: str, value: str, secure: bool, age: i64) -> String ! alloc {
+  let mut out: String = so_cat(name,"=");
+  if age != 0 { db_encode(inout out,value); }
+  ps_put(inout out,"; Path=/; HttpOnly");
+  if secure { ps_put(inout out,"; Secure"); }
+  ps_put(inout out,"; SameSite=Lax");
+  if age >= 0 {
+    ps_put(inout out,"; Max-Age=");
+    ps_number(inout out,age);
+  }
+  return move out;
+}

@@ -1,12 +1,497 @@
-// Fail closed until the native registry and request checks are installed.
-pub fn door_front(state: DoorState, tailscale: bool, path: str, raw: str) -> String ! alloc {
-  return db_rejected(DR_WEB_UNAVAILABLE);
+// Request checks are synchronous. Mutation authentication consumes CSRF
+// before the upload-specific check, even if that later check fails.
+
+fn da_reset(phase: i64) -> i64 {
+  if phase == 3 { return DR_REGISTRY_CLEANUP_FAILED; }
+  if phase != 0 { return DR_REGISTRY_REBUILDING; }
+  return 0;
 }
 
-pub fn door_auth(inout state: DoorState, now: i64, kind: i64, tailscale: bool, target: str, after: i64, raw: str) -> String ! alloc {
-  return db_rejected(DR_REGISTRY_UNREADABLE);
+fn da_need(s: DoorState) -> i64 {
+  if s.phase != 0 { return da_reset(s.phase); }
+  if s.is_blocked || !s.ready { return DR_REGISTRY_UNREADABLE; }
+  return 0;
+}
+
+// ready is the registry flag. open separately gates the web routes.
+fn da_live(phase: i64, ready: bool, blocked: bool, current: i64, epoch: i64, key: [u8], hash: [u8],
+    revoked: bool, web: bool, expires: i64, now: i64) -> bool
+  ensures result == (phase == 0 && ready && !blocked && current == epoch
+    && len(key) == 32 && len(hash) == 32 && (forall i in 0..32: key[i] == hash[i])
+    && !revoked && (!web || expires > now))
+{
+  return phase == 0 && ready && !blocked && current == epoch && db_same(key,hash)
+    && !revoked && (!web || expires > now);
+}
+
+fn da_context(s: DoorState, now: i64, epoch: i64, device: str, hash: [u8]) -> i64 {
+  let row: i64 = da_need(s);
+  if row != 0 { return row; }
+  if epoch != s.epoch { return DR_REGISTRY_CHANGED; }
+  let at: i64 = dg_find(s.reg,device);
+  if at < 0 || at >= len(s.reg.devices) { return DR_DEVICE_REVOKED; }
+  let d: ref DrDevice = vec_get::<DrDevice>(s.reg.devices,at);
+  if len(d.revoked) > 0 { return DR_DEVICE_REVOKED; }
+  if da_live(s.phase,s.ready,s.is_blocked,s.epoch,epoch,d.hash,hash,len(d.revoked) > 0,d.cred.present,d.cred.expires,now) { return 0; }
+  if !db_same(d.hash,hash) { return DR_DEVICE_UNKNOWN; }
+  return DR_BROWSER_CREDENTIAL_EXPIRED;
 }
 
 pub fn door_check(state: DoorState, now: i64, epoch: i64, device: str, hash: str) -> i64 {
-  return DR_REGISTRY_UNREADABLE;
+  let mut bytes: [u8; 32] = [0; 32];
+  let ok: bool = dg_decode(hash,inout bytes);
+  if !ok {
+    // An invalid hash must not match a partial decode or outrank a reset.
+    let invalid: [u8; 0] = [0; 0];
+    return da_context(state,now,epoch,device,invalid);
+  }
+  return da_context(state,now,epoch,device,bytes);
+}
+
+fn da_origin_ok(stored: str, stored_id: i64, origin: str, current: i64) -> bool
+  ensures result == (len(stored) > 0 && current > 0 && stored_id == current && string_eq(stored,origin))
+{
+  return len(stored) > 0 && current > 0 && stored_id == current && string_eq(stored,origin);
+}
+
+fn da_csrf_ok(owner: str, device: str, key: [u8], hash: [u8], bound: i64, epoch: i64, expires: i64, now: i64) -> bool
+  ensures result == (string_eq(owner,device) && len(key) == 32 && len(hash) == 32
+    && (forall i in 0..32: key[i] == hash[i]) && bound == epoch && expires > now)
+{
+  return string_eq(owner,device) && db_same(key,hash) && bound == epoch && expires > now;
+}
+
+fn da_bound(entries: Vec<DrBound>, token: str, d: DrDevice, epoch: i64, now: i64) -> i64 {
+  for i in 0..len(entries) {
+    let e: ref DrBound = vec_get::<DrBound>(entries,i);
+    if string_eq(e.token,token) {
+      if da_csrf_ok(e.device,d.id,e.hash,d.hash,e.epoch,epoch,e.expires,now) { return i; }
+      return -1;
+    }
+  }
+  return -1;
+}
+
+// Only the index returned by da_bound can pass. A failed lookup changes nothing.
+fn da_csrf_take(inout entries: Vec<DrBound>, at: i64, token: str) -> bool
+  ensures result == (0 <= at && at < len(old(entries)) && len(token) > 0 && string_eq(old(entries)[at].token,token))
+  ensures result == (len(entries)+1 == len(old(entries)))
+  ensures !result ==> len(entries) == len(old(entries))
+{
+  if at < 0 || at >= len(entries) || len(token) == 0 { return false; }
+  if !string_eq(vec_get::<DrBound>(entries,at).token,token) { return false; }
+  let gone: DrBound = vec_remove::<DrBound>(inout entries,at);
+  return true;
+}
+
+fn da_secure(ssh: bool, dev: bool) -> bool
+  ensures result == (!ssh && !dev)
+{
+  return !ssh && !dev;
+}
+
+fn da_cookie_name(b: DrBinding, packaged: bool, prep: bool) -> String ! alloc {
+  if da_secure(b.ssh,b.dev && !packaged) {
+    if prep { return dt_web_prep_cookie(); }
+    return dt_web_device_cookie();
+  }
+  if b.ssh {
+    if prep { return dt_web_prep_cookie_ssh(); }
+    return dt_web_device_cookie_ssh();
+  }
+  if prep { return dt_web_prep_cookie_dev(); }
+  return dt_web_device_cookie_dev();
+}
+
+// SSH port forwarding permits any optional 1..5 decimal digits, including
+// leading zeroes. The web binding check separately requires the exact Host.
+fn da_ssh_host(ssh: bool, name: str, has_port: bool, port: str) -> bool
+  ensures result == (!ssh || ((string_eq(name,"localhost") || string_eq(name,"127.0.0.1"))
+    && ((!has_port && len(port) == 0) || (has_port && 1 <= len(port) && len(port) <= 5
+      && (forall i in 0..len(port): port[i] >= 48 && port[i] <= 57)))))
+{
+  if !ssh { return true; }
+  if !string_eq(name,"localhost") && !string_eq(name,"127.0.0.1") { return false; }
+  if !has_port { return len(port) == 0; }
+  if len(port) == 0 || len(port) > 5 { return false; }
+  for i in 0..len(port)
+    invariant forall k in 0..i: port[k] >= 48 && port[k] <= 57
+  {
+    if port[i] < 48 || port[i] > 57 { return false; }
+  }
+  return true;
+}
+
+fn da_ssh(ssh: bool, raw: str) -> bool ! alloc {
+  if !ssh { return true; }
+  let mut found: bool = false;
+  let value: String = db_merged(raw,"host",inout found);
+  let host: String = db_lower(value);
+  let sep: i64 = so_find(host,0,":",false);
+  if sep < 0 || sep >= len(host) { return da_ssh_host(ssh,host,false,""); }
+  return da_ssh_host(ssh,es_span(host,0,sep),true,es_span(host,sep+1,len(host)));
+}
+
+fn da_one(raw: str, name: str) -> String ! alloc {
+  let mut ok: bool = false;
+  let value: String = db_one(raw,name,inout ok);
+  if !ok { return string_new(); }
+  return move value;
+}
+
+fn da_host(raw: str) -> String ! alloc {
+  let value: String = da_one(raw,"host");
+  return value.to_lowercase();
+}
+
+fn da_malformed(raw: str) -> i64 {
+  let bad: i64 = db_malformed(raw);
+  if bad == 1 { return DR_DUP_SECURITY_HEADER; }
+  if bad != 0 { return DR_BAD_SECURITY_HEADER; }
+  return 0;
+}
+
+fn da_mixed(raw: str) -> i64 ! alloc {
+  let key: String = da_one(raw,"lair-device-key");
+  if len(key) > 0 { return DR_MIXED_DEVICE_KEY; }
+  let version: String = da_one(raw,"lair-remote-version");
+  if len(version) > 0 { return DR_MIXED_APP_HEADER; }
+  return 0;
+}
+
+fn da_legacy(raw: str) -> i64 ! alloc {
+  let row: i64 = da_malformed(raw);
+  if row != 0 { return row; }
+  let origin: String = da_one(raw,"origin");
+  if len(origin) > 0 { return DR_WEB_PATH_ONLY; }
+  let site: String = da_one(raw,"sec-fetch-site");
+  if len(site) > 0 && !string_eq(site,"none") { return DR_WEB_PATH_ONLY; }
+  let mut count: i64 = 0;
+  let cookies: String = db_header(raw,"cookie",inout count);
+  if count == 0 { return 0; }
+  let mut bad: bool = false;
+  let mut found: bool = false;
+  let unused: String = db_cookie(raw,"",inout bad,inout found);
+  if bad { return DR_COOKIE_MALFORMED; }
+  return DR_COOKIE_WEB_PATH_ONLY;
+}
+
+fn da_canvas(c: DrCanvas, probe: str) -> String ! alloc {
+  let mut parents: String = string_new();
+  for i in 0..len(c.parents) {
+    ps_sep(inout parents);
+    ps_quote(inout parents,vec_get::<String>(c.parents,i));
+  }
+  let mut f: String = string_new();
+  ps_prop(inout f,"origin",c.origin);
+  ps_raw_owned(inout f,"parents",so_wrap("[",parents,"]"));
+  ps_prop(inout f,"probe",probe);
+  return so_wrap("{\"canvas\":{",f,"}}");
+}
+
+pub fn door_front(state: DoorState, tailscale: bool, path: str, raw: str) -> String ! alloc {
+  if !da_ssh(!tailscale && state.config.ssh_mode,raw) { return db_rejected(DR_HOST_MISMATCH); }
+  let web: bool = string_eq(path,"/lair/web") || path.starts_with("/lair/web/");
+  if !state.open {
+    if web { return db_rejected(DR_WEB_UNAVAILABLE); }
+    return rg_copy("{}");
+  }
+  let host: String = da_host(raw);
+  if len(host) > 0 && dd_binding(state.config,tailscale,host) < 0 {
+    for i in 0..len(state.config.canvases) {
+      let c: ref DrCanvas = vec_get::<DrCanvas>(state.config.canvases,i);
+      if c.tailscale == tailscale && string_eq(c.host,host) { return da_canvas(c,state.config.probe); }
+    }
+  }
+  if !web {
+    let row: i64 = da_legacy(raw);
+    if row != 0 { return db_rejected(row); }
+  }
+  return rg_copy("{}");
+}
+
+// App authentication reads Node's merged headers, without headerOne trimming.
+fn da_key_shape(value: str) -> bool {
+  if len(value) != 43 { return false; }
+  for i in 0..43 {
+    let c: i64 = i64(value[i]);
+    if !so_alpha(c) && !es_digit(c) && c != 95 && c != 45 { return false; }
+  }
+  return true;
+}
+
+// Number() accepts unsigned hex, binary and octal, plus signed decimal
+// fractions and exponents. A radix value above the maximum cannot recover.
+fn da_contract_number(text: str) -> bool {
+  if len(text) == 0 { return DT_CONTRACT_MIN == 0; }
+  let mut base: i64 = 0;
+  if len(text) >= 2 && text[0] == 48 {
+    let c: i64 = i64(text[1]);
+    if c == 120 || c == 88 { base = 16; }
+    if c == 98 || c == 66 { base = 2; }
+    if c == 111 || c == 79 { base = 8; }
+  }
+  if base > 0 && base <= 16 {
+    if len(text) <= 2 { return false; }
+    let mut n: i64 = 0;
+    for i in 2..len(text)
+      invariant 0 <= n && n <= DT_CONTRACT_MAX
+    {
+      let digit: i64 = dg_digit(i64(text[i]));
+      if digit < 0 || digit >= base { return false; }
+      n = n*base+digit;
+      if n > DT_CONTRACT_MAX { return false; }
+    }
+    return n >= DT_CONTRACT_MIN;
+  }
+  let Some(value) = str_parse_f64(text) else { return false; };
+  if !(value >= f64(DT_CONTRACT_MIN) && value <= f64(DT_CONTRACT_MAX)) { return false; }
+  return f64(i64(value)) == value;
+}
+
+fn da_contract(raw: str) -> bool ! alloc {
+  let mut found: bool = false;
+  let value: String = db_merged(raw,"lair-contract",inout found);
+  if !found { return false; }
+  let text: String = db_trim(value);
+  return da_contract_number(text);
+}
+
+fn da_contract_error() -> String ! alloc {
+  let mut r: DrRefusal = db_refuse(DR_PHONE_CONTRACT_MISMATCH);
+  let mut f: String = string_new();
+  ps_raw_owned(inout f,"min",ps_num(DT_CONTRACT_MIN));
+  ps_raw_owned(inout f,"max",ps_num(DT_CONTRACT_MAX));
+  r.detail = so_wrap("{\"pcAccepts\":{",f,"}}");
+  let body: String = db_refusal_json(r);
+  return so_wrap("{\"r\":",body,"}");
+}
+
+fn da_app(s: DoorState, raw: str, contract: bool, inout at: i64) -> i64 ! alloc {
+  at = -1;
+  let row: i64 = da_need(s);
+  if row != 0 { return row; }
+  let mut found: bool = false;
+  let key: String = db_merged(raw,"lair-device-key",inout found);
+  if !found || !da_key_shape(key) { return DR_DEVICE_KEY_INVALID; }
+  let hash: [u8] = db_hash("lair-device-key:",key);
+  let i: i64 = dg_by_hash(s.reg,hash);
+  if i < 0 || i >= len(s.reg.devices) { return DR_DEVICE_UNKNOWN; }
+  let d: ref DrDevice = vec_get::<DrDevice>(s.reg.devices,i);
+  if len(d.revoked) > 0 { return DR_DEVICE_REVOKED; }
+  if d.cred.present { return DR_BROWSER_NO_DEVICE_KEY; }
+  if contract && d.phone && !da_contract(raw) { return DR_PHONE_CONTRACT_MISMATCH; }
+  at = i;
+  return 0;
+}
+
+fn da_mutation_origin(raw: str, b: DrBinding) -> i64 ! alloc {
+  let origin: String = da_one(raw,"origin");
+  if len(origin) == 0 || string_eq(origin,"null") { return DR_ORIGIN_REQUIRED; }
+  if !string_eq(origin,b.origin) { return DR_ORIGIN_MISMATCH; }
+  return 0;
+}
+
+// Public navigation, API and media reads have distinct no-Origin rules.
+fn da_read(raw: str, b: DrBinding, kind: i64) -> i64 ! alloc {
+  let origin: String = da_one(raw,"origin");
+  if len(origin) > 0 {
+    if !string_eq(origin,b.origin) || (kind != 9 && string_eq(origin,"null")) { return DR_ORIGIN_MISMATCH; }
+    return 0;
+  }
+  let site: String = da_one(raw,"sec-fetch-site");
+  let same: bool = string_eq(site,"same-origin");
+  if kind == 3 {
+    let name: String = dt_web_protocol_header();
+    let proto: String = da_one(raw,name);
+    let contract: String = dt_web_contract();
+    if same && string_eq(proto,contract) { return 0; }
+    return DR_FETCH_SITE_MISMATCH;
+  }
+  let dest: String = da_one(raw,"sec-fetch-dest");
+  if kind == 9 {
+    if same || (ps_in(site,"none cross-site same-site") && string_eq(dest,"document")) { return 0; }
+    return DR_FETCH_SITE_MISMATCH;
+  }
+  if same && (ps_in(dest,"image video audio empty") || (kind == 6 && string_eq(dest,"font"))) { return 0; }
+  return DR_FETCH_SITE_MISMATCH;
+}
+
+// The malformed-header pass already rejected duplicates and commas.
+fn da_upgrade(raw: str, b: DrBinding) -> i64 ! alloc {
+  let origin: String = da_one(raw,"origin");
+  if !string_eq(origin,b.origin) { return DR_ORIGIN_MISMATCH; }
+  let proto: String = da_one(raw,"sec-websocket-protocol");
+  let contract: String = dt_web_contract();
+  if !string_eq(proto,contract) { return DR_WEB_CONTRACT_MISMATCH; }
+  return 0;
+}
+
+// Shared with bootstrap/register/session/logout. Passing kind 3 here checks
+// the API read alone, before the caller's mutation-origin or session ACK.
+fn da_headers(c: DrConfig, kind: i64, tailscale: bool, raw: str, inout binding: i64) -> i64 ! alloc {
+  binding = -1;
+  if kind != 11 {
+    let bad: i64 = da_malformed(raw);
+    if bad != 0 { return bad; }
+    if kind == 8 {
+      let origin: String = da_one(raw,"origin");
+      if len(origin) == 0 { return DR_ORIGIN_REQUIRED; }
+    }
+    let mixed: i64 = da_mixed(raw);
+    if mixed != 0 { return mixed; }
+  }
+  let host: String = da_host(raw);
+  if len(host) == 0 { return DR_HOST_MISSING; }
+  let i: i64 = dd_binding(c,tailscale,host);
+  if i == -2 { return DR_ORIGIN_UNSET; }
+  if i < 0 || i >= len(c.bindings) { return DR_HOST_MISMATCH; }
+  binding = i;
+  let b: ref DrBinding = vec_get::<DrBinding>(c.bindings,i);
+  if kind == 4 || kind == 7 { return da_mutation_origin(raw,b); }
+  if kind == 8 { return da_upgrade(raw,b); }
+  if kind == 10 || kind == 11 { return 0; }
+  return da_read(raw,b,kind);
+}
+
+fn da_cookie(s: DoorState, b: DrBinding, raw: str, kind: i64, now: i64, inout at: i64) -> i64 ! alloc {
+  // For a media request with no Origin the media check itself reads the
+  // secret. All other reads reach authenticateCookie's reset check first.
+  let origin: String = da_one(raw,"origin");
+  let early: bool = (kind == 5 || kind == 6) && len(origin) == 0;
+  if !early && s.phase != 0 { return da_reset(s.phase); }
+  let name: String = da_cookie_name(b,s.config.packaged,false);
+  let mut bad: bool = false;
+  let mut found: bool = false;
+  let secret: String = db_cookie(raw,name,inout bad,inout found);
+  if bad { return DR_COOKIE_MALFORMED; }
+  if !found || !da_key_shape(secret) { return DR_NO_COOKIE; }
+  let row: i64 = da_need(s);
+  if row != 0 { return row; }
+  let hash: [u8] = db_hash("lair-web-credential:v1:",secret);
+  let i: i64 = dg_lookup(s.reg,hash,true);
+  if i < 0 || i >= len(s.reg.devices) { return DR_BROWSER_CREDENTIAL_MISSING; }
+  let d: ref DrDevice = vec_get::<DrDevice>(s.reg.devices,i);
+  if !d.cred.present { return DR_BROWSER_CREDENTIAL_MISSING; }
+  if len(d.revoked) > 0 { return DR_BROWSER_REVOKED; }
+  if d.cred.expires <= now { return DR_BROWSER_CREDENTIAL_EXPIRED_REGISTER; }
+  if !da_origin_ok(d.origin,d.origin_id,b.origin,dd_origin_id(s.config,b.origin)) { return DR_BROWSER_ORIGIN_DIFFERS; }
+  if kind == 8 {
+    // runtime.ts uses request.headers.origin here, before headerOne trimming.
+    let mut present: bool = false;
+    let actual: String = db_merged(raw,"origin",inout present);
+    if !present || string_eq(actual,"null") || !da_origin_ok(d.origin,d.origin_id,actual,dd_origin_id(s.config,actual)) {
+      return DR_BROWSER_ORIGIN_DIFFERS;
+    }
+  }
+  at = i;
+  return 0;
+}
+
+fn da_csrf(raw: str) -> String ! alloc {
+  let name: String = dt_web_csrf_header();
+  return da_one(raw,name);
+}
+
+fn da_web(inout s: DoorState, now: i64, kind: i64, tailscale: bool, raw: str, inout at: i64, inout binding: i64) -> i64 ! alloc {
+  at = -1;
+  binding = -1;
+  if kind < 3 || kind > 11 { return DR_DOOR_FAILED; }
+  if !s.open { return DR_WEB_UNAVAILABLE; }
+  let mutation: bool = kind == 4 || kind == 7;
+  if (mutation || kind == 10) && s.phase != 0 { return da_reset(s.phase); }
+  let row: i64 = da_headers(s.config,kind,tailscale,raw,inout binding);
+  if row != 0 || kind == 9 || kind == 11 { return row; }
+  if binding < 0 || binding >= len(s.config.bindings) { return DR_HOST_MISMATCH; }
+  let b: ref DrBinding = vec_get::<DrBinding>(s.config.bindings,binding);
+  let failure: i64 = da_cookie(s,b,raw,kind,now,inout at);
+  if failure != 0 { return failure; }
+  if mutation {
+    if at < 0 || at >= len(s.reg.devices) { return DR_BROWSER_CREDENTIAL_MISSING; }
+    let token: String = da_csrf(raw);
+    if len(token) == 0 { return DR_CSRF_INVALID; }
+    let index: i64 = da_bound(s.csrf,token,vec_get::<DrDevice>(s.reg.devices,at),s.epoch,now);
+    let taken: bool = da_csrf_take(inout s.csrf,index,token);
+    if !taken { return DR_CSRF_INVALID; }
+  }
+  return 0;
+}
+
+fn da_nearby(s: DoorState, now: i64, tailscale: bool, raw: str) -> String ! alloc {
+  let who: DrWho = db_who(raw,tailscale,false);
+  if !tailscale || len(who.login) == 0 || who.funnel || !s.ready || s.is_blocked {
+    return rg_copy("{\"reply\":{\"status\":403,\"body\":{}}}");
+  }
+  let mut f: String = rg_copy("\"lair\":true");
+  if s.has_pair && !s.pair.used && !s.locked && s.pair.expires > now && s.pair.attempts < 5 && len(s.pair.locator) > 0 {
+    let digest: [u8] = db_hash(s.config.host_id,s.pair.locator);
+    let locator: String = dg_hex(digest);
+    ps_prop(inout f,"locator",locator);
+  }
+  ps_prop(inout f,"hostId",s.config.host_id);
+  ps_prop(inout f,"name",s.config.host_name);
+  return so_wrap("{\"reply\":{\"status\":200,\"body\":{",f,"}}}");
+}
+
+fn da_grant(inout f: String, d: DrDevice, epoch: i64, web: bool) -> () ! alloc {
+  let key: String = dg_key(d);
+  ps_prop(inout f,"i",d.id);
+  ps_prop(inout f,"h",key);
+  ps_prop(inout f,"p",if d.full { "full" } else { "view-only" });
+  ps_raw_owned(inout f,"e",ps_num(epoch));
+  ps_raw(inout f,"web",if web { "true" } else { "false" });
+}
+
+fn da_web_result(s: DoorState, now: i64, kind: i64, target: str, at: i64, binding: i64) -> String ! alloc {
+  if binding < 0 || binding >= len(s.config.bindings) { return db_rejected(DR_HOST_MISMATCH); }
+  let b: ref DrBinding = vec_get::<DrBinding>(s.config.bindings,binding);
+  let mut f: String = string_new();
+  if kind == 9 || kind == 11 {
+    ps_prop(inout f,"origin",b.origin);
+    dg_nullable(inout f,"canvas",b.canvas);
+    return ps_obj(f);
+  }
+  if at < 0 || at >= len(s.reg.devices) { return db_rejected(DR_BROWSER_CREDENTIAL_MISSING); }
+  let d: ref DrDevice = vec_get::<DrDevice>(s.reg.devices,at);
+  // A bad upload binding still spends the one-time token.
+  if kind == 7 && da_bound(s.uploads,target,d,s.epoch,now) < 0 { return db_rejected(DR_CSRF_INVALID); }
+  da_grant(inout f,d,s.epoch,true);
+  ps_prop(inout f,"origin",b.origin);
+  ps_raw_owned(inout f,"originId",ps_num(d.origin_id));
+  dg_nullable(inout f,"canvas",b.canvas);
+  ps_raw(inout f,"touch",if kind >= 3 && kind <= 7 { "true" } else { "false" });
+  return ps_obj(f);
+}
+
+pub fn door_auth(inout state: DoorState, now: i64, kind: i64, tailscale: bool, target: str, after: i64, raw: str) -> String ! alloc {
+  let mut at: i64 = -1;
+  if kind == 1 || kind == 2 {
+    let row: i64 = da_app(state,raw,kind == 2,inout at);
+    if row == DR_PHONE_CONTRACT_MISMATCH { return da_contract_error(); }
+    if row != 0 { return db_rejected(row); }
+    if at < 0 || at >= len(state.reg.devices) { return db_rejected(DR_DEVICE_UNKNOWN); }
+    let d: ref DrDevice = vec_get::<DrDevice>(state.reg.devices,at);
+    let mut f: String = string_new();
+    da_grant(inout f,d,state.epoch,false);
+    ps_prop(inout f,"origin","");
+    ps_raw(inout f,"originId","0");
+    ps_raw(inout f,"canvas","null");
+    ps_raw(inout f,"touch",if kind == 2 && d.phone { "true" } else { "false" });
+    return ps_obj(f);
+  }
+  if kind == 12 { return da_nearby(state,now,tailscale,raw); }
+  if kind < 3 || kind > 11 { return db_rejected(DR_DOOR_FAILED); }
+  if !state.open { return db_rejected(DR_WEB_UNAVAILABLE); }
+  if kind != 9 && kind != 11 {
+    // The revision captured by the first call is the sole retry barrier.
+    let required: i64 = if after > 0 { after } else { state.revision };
+    if state.acked < required {
+      let digits: String = ps_num(required);
+      return so_wrap("{\"wait\":",digits,"}");
+    }
+  }
+  let mut binding: i64 = -1;
+  let failure: i64 = da_web(inout state,now,kind,tailscale,raw,inout at,inout binding);
+  if failure != 0 { return db_rejected(failure); }
+  return da_web_result(state,now,kind,target,at,binding);
 }

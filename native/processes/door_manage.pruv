@@ -2,3 +2,21 @@
 pub fn door_view(state: DoorState, now: i64) -> String ! alloc {
   return rg_copy("{\"open\":false,\"ready\":false,\"pairing\":null,\"devices\":[]}");
 }
+
+fn dm_event(inout s: DoorState, inout o: DrOut, text: str, doc: crate::json::JsonDocument, payload: str, now: i64) -> bool ! fs, alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  return false;
+}
+
+fn dm_task(inout s: DoorState, inout j: DrJob, now: i64) -> i64 ! fs, alloc {
+  return 2;
+}
+
+fn dm_saved(inout s: DoorState, inout o: DrOut, inout j: DrJob, now: i64) -> bool ! alloc {
+  return false;
+}
+
+fn dm_failed(inout s: DoorState, inout o: DrOut, inout j: DrJob) -> () ! alloc {}
+
+fn dm_finish(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now: i64) -> () ! alloc {}

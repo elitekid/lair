@@ -2,3 +2,21 @@
 fn dr_known_feature(name: str) -> bool {
   return dt_base_features(name) || dt_features(name);
 }
+
+fn dr_event(inout s: DoorState, inout o: DrOut, text: str, doc: crate::json::JsonDocument, payload: str, now: i64) -> bool ! fs, alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  return false;
+}
+
+fn dr_task(inout s: DoorState, inout j: DrJob, now: i64) -> i64 ! fs, alloc {
+  return 2;
+}
+
+fn dr_saved(inout s: DoorState, inout o: DrOut, inout j: DrJob, now: i64) -> bool ! alloc {
+  return false;
+}
+
+fn dr_failed(inout s: DoorState, inout o: DrOut, inout j: DrJob) -> () ! alloc {}
+
+fn dr_finish(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now: i64) -> () ! alloc {}

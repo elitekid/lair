@@ -4,3 +4,573 @@ fn dg_empty() -> DrRegistry ! alloc {
     spent_ids: vec_new::<DrSpent>()
   };
 }
+
+fn dg_iso(now: i64) -> String ! alloc {
+  let mut out: [u8] = pe_empty();
+  pe_iso(inout out,now);
+  return es_text(out);
+}
+
+fn dg_hex(hash: [u8]) -> String ! alloc {
+  let mut out: String = string_new();
+  for i in 0..len(hash) {
+    let b: i64 = i64(hash[i]);
+    out = in_put(move out,ps_hex(b/16));
+    out = in_put(move out,ps_hex(b%16));
+  }
+  return move out;
+}
+
+fn dg_digit(c: i64) -> i64 ensures -1 <= result && result <= 15 {
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 65 && c <= 70 { return c-55; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return -1;
+}
+
+// Also used by door_check, which cannot allocate. Invalid input never matches.
+fn dg_decode(text: str, inout hash: [u8]) -> bool {
+  if len(text) != 64 || len(hash) != 32 { return false; }
+  for i in 0..32 {
+    let hi: i64 = dg_digit(i64(text[2*i]));
+    let lo: i64 = dg_digit(i64(text[2*i+1]));
+    if hi < 0 || lo < 0 { return false; }
+    hash[i] = hi*16+lo;
+  }
+  return true;
+}
+
+// hash is authoritative. A non-allocating rekey invalidates the cached spelling.
+fn dg_key(d: DrDevice) -> String ! alloc {
+  if len(d.hash_text) == 64 { return rg_copy(d.hash_text); }
+  return dg_hex(d.hash);
+}
+
+// Most fields are ordinary UTF-8. Preserve exceptional JS strings (lone
+// surrogates, leading NUL) as NUL followed by a JSON string. Use the same
+// encoding for a present empty webOrigin, distinct from an absent field.
+fn dg_quoted(units: [u16]) -> String ! alloc {
+  let mut out: [u8] = pe_empty();
+  phone_quote(inout out,units);
+  return es_text(out);
+}
+
+fn dg_tag(json: str) -> String ! alloc {
+  let prefix: String = in_put(string_new(),0);
+  return so_cat(prefix,json);
+}
+
+fn dg_field(doc: crate::json::JsonDocument, id: i64, empty_origin: bool) -> String ! alloc {
+  if rg_kind(doc,id) != 4 { return string_new(); }
+  let value: String = rg_string(doc,id);
+  if (empty_origin && len(value) == 0) || (len(value) > 0 && value[0] == 0) || value.contains("�") {
+    let units: [u16] = rg_units(doc,id);
+    let json: String = dg_quoted(units);
+    let normal: String = rg_quote(string_new(),value);
+    if empty_origin && len(value) == 0 { return dg_tag(json); }
+    if (len(value) > 0 && value[0] == 0) || !string_eq(normal,json) { return dg_tag(json); }
+  }
+  return move value;
+}
+
+fn dg_new_text(value: str) -> String ! alloc {
+  if len(value) > 0 && value[0] == 0 {
+    let json: String = rg_quote(string_new(),value);
+    return dg_tag(json);
+  }
+  return rg_copy(value);
+}
+
+fn dg_prop(inout fields: String, name: str, value: str) -> () ! alloc {
+  if len(value) > 0 && value[0] == 0 {
+    // Never splice arbitrary device text into JSON.
+    let json: String = rg_copy(es_span(value,1,len(value)));
+    match es_json(json) {
+      crate::json::JsonParse::Parsed(doc) => {
+        if rg_kind(doc,0) == 4 {
+          let units: [u16] = rg_units(doc,0);
+          ps_raw_owned(inout fields,name,dg_quoted(units));
+          return;
+        }
+      }
+      crate::json::JsonParse::Failed(err) => {}
+    }
+  }
+  ps_prop(inout fields,name,value);
+}
+
+fn dg_time(doc: crate::json::JsonDocument, id: i64) -> i64 ! alloc {
+  let units: [u16] = rg_units(doc,id);
+  return rg_time(units);
+}
+
+fn dg_device(doc: crate::json::JsonDocument, item: i64) -> DrDevice ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let key: String = ps_field(doc,item,"keyHash");
+  let mut hash: [u8] = alloc(32,0);
+  let decoded: bool = dg_decode(key,inout hash);
+  if !decoded { hash = pe_empty(); }
+  let identity: i64 = rg_field(doc,item,"identity");
+  let revoked: i64 = rg_field(doc,item,"revokedAt");
+  let cred: i64 = rg_field(doc,item,"webCredential");
+  let expires: i64 = if cred >= 0 { rg_field(doc,cred,"expiresAt") } else { -1 };
+  let web: DrCred = DrCred {
+    present: cred >= 0, public: cred >= 0 && rg_one_of(doc,rg_field(doc,cred,"mode"),"public"),
+    expires: dg_time(doc,expires), expires_text: rg_string(doc,expires)
+  };
+  return DrDevice {
+    id: ps_field(doc,item,"id"), name: dg_field(doc,rg_field(doc,item,"name"),false),
+    phone: rg_one_of(doc,rg_field(doc,item,"kind"),"phone"),
+    os: dg_field(doc,rg_field(doc,item,"os"),false),
+    version: dg_field(doc,rg_field(doc,item,"appVersion"),false),
+    hash: move hash, hash_text: move key, full: rg_one_of(doc,rg_field(doc,item,"permission"),"full"),
+    registered: ps_field(doc,item,"registeredAt"), identity: dg_field(doc,identity,false),
+    has_identity: rg_kind(doc,identity) == 4, tunnel: ps_field(doc,item,"tunnel"),
+    via: ps_field(doc,item,"via"), admission: ps_field(doc,item,"admission"),
+    revoked: rg_string(doc,revoked), revoked_at: dg_time(doc,revoked), cred: move web,
+    origin: dg_field(doc,rg_field(doc,item,"webOrigin"),true), origin_id: ps_int(doc,item,"webOriginId")
+  };
+}
+
+// Only read the canonical output of rg_current. It filters removed accounts,
+// unknown optional properties and invalid origin IDs before they reach memory.
+fn dg_read(doc: crate::json::JsonDocument, inout ok: bool) -> DrRegistry ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let mut r: DrRegistry = dg_empty();
+  r.version = ps_int(doc,0,"version");
+  let devices: i64 = rg_field(doc,0,"devices");
+  for i in 0..ps_length(doc,devices) {
+    let item: i64 = crate::access::array_at(doc,devices,i);
+    let device: DrDevice = dg_device(doc,item);
+    if len(device.hash) != 32 { ok = false; return dg_empty(); }
+    if len(r.devices) < ES_MAX { r.devices = vec_push::<DrDevice>(move r.devices,move device); }
+  }
+  let records: i64 = rg_field(doc,0,"reissue");
+  for i in 0..ps_length(doc,records) {
+    let item: i64 = crate::access::array_at(doc,records,i);
+    let expires: i64 = rg_field(doc,item,"expiresAt");
+    let entry: DrReissue = DrReissue {
+      request: ps_field(doc,item,"requestId"), content: ps_field(doc,item,"contentHash"),
+      device: ps_field(doc,item,"deviceId"), expires: dg_time(doc,expires), expires_text: rg_string(doc,expires)
+    };
+    if len(r.reissue) < ES_MAX { r.reissue = vec_push::<DrReissue>(move r.reissue,move entry); }
+  }
+  let used: i64 = rg_field(doc,0,"spent");
+  for i in 0..ps_length(doc,used) {
+    let item: i64 = crate::access::array_at(doc,used,i);
+    let end: i64 = rg_field(doc,item,"until");
+    let entry: DrSpent = DrSpent {
+      request: ps_field(doc,item,"requestId"), until: dg_time(doc,end), until_text: rg_string(doc,end)
+    };
+    if len(r.spent_ids) < ES_MAX { r.spent_ids = vec_push::<DrSpent>(move r.spent_ids,move entry); }
+  }
+  ok = true;
+  return move r;
+}
+
+fn dg_parse(text: str, inout ok: bool) -> DrRegistry ! alloc {
+  ok = false;
+  match es_json(text) {
+    crate::json::JsonParse::Failed(err) => { return dg_empty(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let checked: RgResult = rg_current(text,doc);
+      if checked.kind != 1 { return dg_empty(); }
+      match es_json(checked.registry) {
+        crate::json::JsonParse::Failed(err) => { return dg_empty(); }
+        crate::json::JsonParse::Parsed(clean) => {
+          let r: DrRegistry = dg_read(clean,inout ok);
+          return move r;
+        }
+      }
+    }
+  }
+}
+
+fn dg_credential(c: DrCred) -> String ! alloc {
+  if !c.present { return rg_copy("null"); }
+  let mut fields: String = rg_copy("\"version\":1");
+  ps_prop(inout fields,"mode",if c.public { "public" } else { "remembered" });
+  ps_prop(inout fields,"expiresAt",c.expires_text);
+  return ps_obj(fields);
+}
+
+fn dg_nullable(inout fields: String, key: str, value: str) -> () ! alloc {
+  if len(value) == 0 { ps_raw(inout fields,key,"null"); }
+  else { ps_prop(inout fields,key,value); }
+}
+
+// The registry and devices mirror have DeviceRecord property order. Only
+// device-auth uses the smaller liveAuthPayload shape, including revoked rows.
+fn dg_record(d: DrDevice, live: bool, revision: i64, epoch: i64) -> String ! alloc {
+  let mut f: String = string_new();
+  if live {
+    ps_prop(inout f,"deviceId",d.id);
+    ps_raw_owned(inout f,"revision",ps_num(revision));
+    ps_raw_owned(inout f,"registryEpoch",ps_num(epoch));
+  } else {
+    ps_prop(inout f,"id",d.id);
+    dg_prop(inout f,"name",d.name);
+    ps_prop(inout f,"kind",if d.phone { "phone" } else { "desktop" });
+    dg_prop(inout f,"os",d.os);
+    dg_prop(inout f,"appVersion",d.version);
+  }
+  let key: String = dg_key(d);
+  ps_prop(inout f,"keyHash",key);
+  ps_prop(inout f,"permission",if d.full { "full" } else { "view-only" });
+  if !live {
+    ps_prop(inout f,"registeredAt",d.registered);
+    if d.has_identity { dg_prop(inout f,"identity",d.identity); }
+    else { ps_raw(inout f,"identity","null"); }
+    dg_nullable(inout f,"tunnel",d.tunnel);
+    ps_prop(inout f,"via",d.via);
+    if len(d.admission) > 0 { ps_prop(inout f,"admission",d.admission); }
+  }
+  dg_nullable(inout f,"revokedAt",d.revoked);
+  if live || d.cred.present { ps_raw_owned(inout f,"webCredential",dg_credential(d.cred)); }
+  if !live {
+    if len(d.origin) > 0 { dg_prop(inout f,"webOrigin",d.origin); }
+    if d.origin_id > 0 { ps_raw_owned(inout f,"webOriginId",ps_num(d.origin_id)); }
+  }
+  return ps_obj(f);
+}
+
+fn dg_devices(inout out: [u8], r: DrRegistry, live: bool, revision: i64, epoch: i64) -> () ! alloc {
+  arr_push(inout out,91);
+  for i in 0..len(r.devices) {
+    if i > 0 { arr_push(inout out,44); }
+    let row: String = dg_record(vec_get::<DrDevice>(r.devices,i),live,revision,epoch);
+    phone_write(inout out,row);
+  }
+  arr_push(inout out,93);
+}
+
+fn dg_public(r: DrRegistry) -> [u8] ! alloc {
+  let mut out: [u8] = pe_empty();
+  dg_devices(inout out,r,false,0,0);
+  return move out;
+}
+
+fn dg_live(r: DrRegistry, revision: i64, epoch: i64) -> [u8] ! alloc {
+  let mut out: [u8] = pe_empty();
+  dg_devices(inout out,r,true,revision,epoch);
+  return move out;
+}
+
+fn dg_body(r: DrRegistry) -> [u8] ! alloc {
+  let mut out: [u8] = pe_text("{\"version\":");
+  pe_num(inout out,r.version);
+  phone_write(inout out,",\"devices\":");
+  dg_devices(inout out,r,false,0,0);
+  phone_write(inout out,",\"reissue\":[");
+  for i in 0..len(r.reissue) {
+    let entry: ref DrReissue = vec_get::<DrReissue>(r.reissue,i);
+    if i > 0 { arr_push(inout out,44); }
+    let mut f: String = string_new();
+    ps_prop(inout f,"requestId",entry.request);
+    ps_prop(inout f,"contentHash",entry.content);
+    ps_prop(inout f,"deviceId",entry.device);
+    ps_prop(inout f,"expiresAt",entry.expires_text);
+    ps_prop(inout f,"kind","code");
+    let row: String = ps_obj(f);
+    phone_write(inout out,row);
+  }
+  phone_write(inout out,"],\"spent\":[");
+  for i in 0..len(r.spent_ids) {
+    let entry: ref DrSpent = vec_get::<DrSpent>(r.spent_ids,i);
+    if i > 0 { arr_push(inout out,44); }
+    let mut f: String = string_new();
+    ps_prop(inout f,"requestId",entry.request);
+    ps_prop(inout f,"until",entry.until_text);
+    let row: String = ps_obj(f);
+    phone_write(inout out,row);
+  }
+  arr_push(inout out,93,125);
+  return move out;
+}
+
+fn dg_copy_device(d: DrDevice) -> DrDevice ! alloc {
+  return DrDevice {
+    id: rg_copy(d.id), name: rg_copy(d.name), phone: d.phone, os: rg_copy(d.os),
+    version: rg_copy(d.version), hash: copy(d.hash), hash_text: dg_key(d), full: d.full,
+    registered: rg_copy(d.registered), identity: rg_copy(d.identity), has_identity: d.has_identity,
+    tunnel: rg_copy(d.tunnel), via: rg_copy(d.via), admission: rg_copy(d.admission),
+    revoked: rg_copy(d.revoked), revoked_at: d.revoked_at,
+    cred: DrCred { present: d.cred.present, public: d.cred.public, expires: d.cred.expires, expires_text: rg_copy(d.cred.expires_text) },
+    origin: rg_copy(d.origin), origin_id: d.origin_id
+  };
+}
+
+fn dg_copy_record(e: DrReissue) -> DrReissue ! alloc {
+  return DrReissue { request: rg_copy(e.request), content: rg_copy(e.content), device: rg_copy(e.device),
+    expires: e.expires, expires_text: rg_copy(e.expires_text) };
+}
+
+fn dg_copy_used(e: DrSpent) -> DrSpent ! alloc {
+  return DrSpent { request: rg_copy(e.request), until: e.until, until_text: rg_copy(e.until_text) };
+}
+
+fn dg_copy(r: DrRegistry) -> DrRegistry ! alloc {
+  let mut out: DrRegistry = dg_empty();
+  out.version = r.version;
+  for i in 0..len(r.devices) {
+    let d: DrDevice = dg_copy_device(vec_get::<DrDevice>(r.devices,i));
+    if len(out.devices) < ES_MAX { out.devices = vec_push::<DrDevice>(move out.devices,move d); }
+  }
+  for i in 0..len(r.reissue) {
+    let e: DrReissue = dg_copy_record(vec_get::<DrReissue>(r.reissue,i));
+    if len(out.reissue) < ES_MAX { out.reissue = vec_push::<DrReissue>(move out.reissue,move e); }
+  }
+  for i in 0..len(r.spent_ids) {
+    let e: DrSpent = dg_copy_used(vec_get::<DrSpent>(r.spent_ids,i));
+    if len(out.spent_ids) < ES_MAX { out.spent_ids = vec_push::<DrSpent>(move out.spent_ids,move e); }
+  }
+  return move out;
+}
+
+fn dg_find(r: DrRegistry, id: str) -> i64 {
+  for i in 0..len(r.devices) {
+    if string_eq(vec_get::<DrDevice>(r.devices,i).id,id) { return i; }
+  }
+  return -1;
+}
+
+fn dg_lookup(r: DrRegistry, hash: [u8], web_only: bool) -> i64 {
+  for i in 0..len(r.devices) {
+    let d: ref DrDevice = vec_get::<DrDevice>(r.devices,i);
+    if (!web_only || d.cred.present) && db_same(d.hash,hash) { return i; }
+  }
+  return -1;
+}
+
+fn dg_by_hash(r: DrRegistry, hash: [u8]) -> i64 { return dg_lookup(r,hash,false); }
+
+fn dg_reissue(r: DrRegistry, request: str) -> i64 {
+  for i in 0..len(r.reissue) {
+    if string_eq(vec_get::<DrReissue>(r.reissue,i).request,request) { return i; }
+  }
+  return -1;
+}
+
+fn dg_used(r: DrRegistry, request: str, now: i64) -> bool {
+  for i in 0..len(r.spent_ids) {
+    let e: ref DrSpent = vec_get::<DrSpent>(r.spent_ids,i);
+    if e.until > now && string_eq(e.request,request) { return true; }
+  }
+  return false;
+}
+
+fn dg_decision(record: bool, expired: bool, used: bool, same: bool, revoked: bool) -> i64
+  ensures 0 <= result && result <= 4
+  ensures (result == 0) == (!record && !used)
+  ensures (result == 1) == (record && !expired && same && !revoked)
+  ensures (result == 2) == ((record && expired) || (!record && used))
+  ensures (result == 3) == (record && !expired && !same)
+  ensures (result == 4) == (record && !expired && same && revoked)
+{
+  if !record { return if used { 2 } else { 0 }; }
+  if expired { return 2; }
+  if !same { return 3; }
+  if revoked { return 4; }
+  return 1;
+}
+
+fn dg_decide(r: DrRegistry, request: str, content: str, now: i64) -> i64 {
+  let index: i64 = dg_reissue(r,request);
+  if index < 0 || index >= len(r.reissue) {
+    return dg_decision(false,false,dg_used(r,request,now),false,false);
+  }
+  let e: ref DrReissue = vec_get::<DrReissue>(r.reissue,index);
+  let same: bool = string_eq(e.content,content);
+  if e.expires <= now || !same { return dg_decision(true,e.expires <= now,false,same,false); }
+  let at: i64 = dg_find(r,e.device);
+  let revoked: bool = at < 0 || at >= len(r.devices) || len(vec_get::<DrDevice>(r.devices,at).revoked) > 0;
+  return dg_decision(true,false,false,true,revoked);
+}
+
+fn dg_decision_row(decision: i64) -> i64 {
+  if decision == 2 { return DR_CODE_WINDOW_OR_CLEARED; }
+  if decision == 3 { return DR_REQUEST_CONFLICT; }
+  if decision == 4 { return DR_DEVICE_REVOKED_MEANWHILE; }
+  return 0;
+}
+
+// Keep the suffix of (unexpired history excluding replaced IDs ++ evictions).
+// Duplicates in the reissue array retain their order, just like Array.slice.
+fn dg_spend(inout r: DrRegistry, now: i64, all: bool) -> () ! alloc {
+  let mut moved: HashMap<String,i64> = pe_map();
+  let mut keep: Vec<DrReissue> = vec_new::<DrReissue>();
+  let mut recent: Vec<DrSpent> = vec_new::<DrSpent>();
+  let until: i64 = dg_after(now,86400000);
+  let stamp: String = dg_iso(until);
+  for i in 0..len(r.reissue) {
+    let e: ref DrReissue = vec_get::<DrReissue>(r.reissue,i);
+    if all || e.expires <= now {
+      if len(moved) < ES_MAX { moved = map_insert::<String,i64>(move moved,rg_copy(e.request),1); }
+      if len(recent) < ES_MAX {
+        recent = vec_push::<DrSpent>(move recent,DrSpent { request: rg_copy(e.request), until: until, until_text: rg_copy(stamp) });
+      }
+    } else if len(keep) < ES_MAX { keep = vec_push::<DrReissue>(move keep,dg_copy_record(e)); }
+  }
+  let mut history: Vec<DrSpent> = vec_new::<DrSpent>();
+  if len(recent) < 1000 {
+    for i in 0..len(r.spent_ids) {
+      let e: ref DrSpent = vec_get::<DrSpent>(r.spent_ids,i);
+      if e.until > now && !map_contains::<String,i64>(moved,e.request) && len(history) < ES_MAX {
+        history = vec_push::<DrSpent>(move history,dg_copy_used(e));
+      }
+    }
+  }
+  let mut out: Vec<DrSpent> = vec_new::<DrSpent>();
+  for i in 0..len(history) {
+    if len(history)-i+len(recent) <= 1000 && len(out) < ES_MAX {
+      out = vec_push::<DrSpent>(move out,dg_copy_used(vec_get::<DrSpent>(history,i)));
+    }
+  }
+  for i in 0..len(recent) {
+    if len(recent)-i <= 1000 && len(out) < ES_MAX {
+      out = vec_push::<DrSpent>(move out,dg_copy_used(vec_get::<DrSpent>(recent,i)));
+    }
+  }
+  r.spent_ids = move out;
+  r.reissue = move keep;
+}
+
+fn dg_prune(inout r: DrRegistry, now: i64) -> () ! alloc { dg_spend(inout r,now,false); }
+fn dg_spend_all(inout r: DrRegistry, now: i64) -> () ! alloc { dg_spend(inout r,now,true); }
+
+// DrJob.branch values shared with registration. Web jobs carry the checked
+// channel origin. The caller has already pruned the queue-head copy.
+const DG_CODE: i64 = 1;
+const DG_PASSWORD: i64 = 2;
+const DG_TAILSCALE: i64 = 3;
+const DG_APPROVED: i64 = 4;
+
+fn dg_after(now: i64, delay: i64) -> i64 {
+  if now > 8640000000000000 || delay < 0 || delay > 2592000000 { return now; }
+  return now+delay;
+}
+
+// A UTF-16 slice in clientInfo can leave a lone unit in a version. Recover
+// its spelling from the normalized ClientInfo JSON only when the decoded
+// values agree with the fields used to register this device.
+fn dg_info_text(inout d: DrDevice, info: DrInfo, doc: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let name: i64 = rg_field(doc,0,"deviceName");
+  let decoded_name: String = rg_string(doc,name);
+  if rg_kind(doc,name) == 4 && string_eq(decoded_name,info.name) {
+    d.name = dg_field(doc,name,false);
+  }
+  let app: i64 = rg_field(doc,0,"app");
+  if rg_kind(doc,app) == 6 {
+    let version: i64 = rg_field(doc,app,"version");
+    let decoded_version: String = rg_string(doc,version);
+    if rg_kind(doc,version) == 4 && string_eq(decoded_version,info.version) {
+      d.version = dg_field(doc,version,false);
+    }
+  }
+  let os: i64 = rg_field(doc,0,"os");
+  if rg_kind(doc,os) != 6 { return; }
+  let a: i64 = rg_field(doc,os,"name");
+  let b: i64 = rg_field(doc,os,"version");
+  if rg_kind(doc,a) != 4 || rg_kind(doc,b) != 4 { return; }
+  let os_name: String = rg_string(doc,a);
+  let os_version: String = rg_string(doc,b);
+  if !string_eq(os_name,info.os_name) || !string_eq(os_version,info.os_version) { return; }
+  let mut joined: [u16] = rg_units(doc,a);
+  let tail: [u16] = rg_units(doc,b);
+  arr_push(inout joined,32);
+  phone_append(inout joined,tail,0,len(tail));
+  let mut start: i64 = 0;
+  let mut end: i64 = len(joined);
+  while start < len(joined) && phone_space(joined[start])
+    invariant 0 <= start && start <= len(joined)
+    decreases len(joined)-start
+  { start = start+1; }
+  while end > start && phone_space(joined[end-1])
+    invariant start <= end && end <= len(joined)
+    decreases end-start
+  { end = end-1; }
+  let mut trimmed: [u16] = alloc(0,0);
+  phone_append(inout trimmed,joined,start,end);
+  let json: String = dg_quoted(trimmed);
+  let normal: String = rg_quote(string_new(),d.os);
+  if !string_eq(json,normal) { d.os = dg_tag(json); }
+}
+
+fn dg_add(inout r: DrRegistry, j: DrJob, id: str, hash: [u8], now: i64) -> () ! alloc {
+  if len(hash) != 32 || len(r.devices) >= ES_MAX || len(r.reissue) >= ES_MAX { return; }
+  let web: bool = len(j.origin) > 0;
+  let expires: i64 = if web { dg_after(now,if j.public { 43200000 } else { 2592000000 }) } else { 0 };
+  let mut stamp: String = string_new();
+  if web { stamp = dg_iso(expires); }
+  let joined: String = so_wrap(j.info.os_name," ",j.info.os_version);
+  let os: String = db_trim(joined);
+  let mut admission: String = string_new();
+  if j.branch == DG_TAILSCALE { admission = rg_copy("tailscale"); }
+  if j.branch == DG_APPROVED { admission = rg_copy("approved"); }
+  let mut d: DrDevice = DrDevice {
+    id: rg_copy(id), name: dg_new_text(j.info.name), phone: !web && j.info.phone,
+    os: dg_new_text(os), version: dg_new_text(j.info.version), hash: copy(hash), hash_text: dg_hex(hash),
+    full: true, registered: dg_iso(now), identity: dg_new_text(j.who.identity), has_identity: len(j.who.identity) > 0,
+    tunnel: rg_copy(if j.who.tailscale { "tailscale" } else { "cloudflare" }),
+    via: rg_copy(if j.branch == DG_PASSWORD { "password" } else { "code" }), admission: move admission,
+    revoked: string_new(), revoked_at: RG_BAD,
+    cred: DrCred { present: web, public: web && j.public, expires: expires, expires_text: move stamp },
+    origin: rg_copy(j.origin), origin_id: if web { j.origin_id } else { 0 }
+  };
+  if j.info.name.contains("�") || os.contains("�") || j.info.version.contains("�") {
+    match es_json(j.info.json) {
+      crate::json::JsonParse::Parsed(doc) => { dg_info_text(inout d,j.info,doc); }
+      crate::json::JsonParse::Failed(err) => {}
+    }
+  }
+  let end: i64 = dg_after(now,300000);
+  let record: DrReissue = DrReissue {
+    request: rg_copy(j.request), content: rg_copy(j.content), device: rg_copy(id),
+    expires: end, expires_text: dg_iso(end)
+  };
+  r.devices = vec_push::<DrDevice>(move r.devices,move d);
+  r.reissue = vec_push::<DrReissue>(move r.reissue,move record);
+}
+
+fn dg_replace_hash(inout dst: [u8], hash: [u8]) -> ()
+  ensures len(dst) == 32 && len(hash) == 32 ==> (forall k in 0..32: dst[k] == hash[k])
+{
+  if len(dst) != 32 || len(hash) != 32 { return; }
+  copy_range(inout dst,0,hash,0,32);
+}
+
+fn dg_rekey(inout r: DrRegistry, at: i64, hash: [u8]) -> ()
+  ensures len(r.devices) == len(old(r.devices))
+  ensures forall i in 0..len(r.devices): r.devices[i].full == old(r.devices)[i].full
+  ensures forall i in 0..len(r.devices): string_eq(r.devices[i].id,old(r.devices)[i].id)
+  ensures forall i in 0..len(r.devices): r.devices[i].cred.expires == old(r.devices)[i].cred.expires
+  ensures forall i in 0..len(r.devices): string_eq(r.devices[i].cred.expires_text,old(r.devices)[i].cred.expires_text)
+{
+  if len(hash) != 32 { return; }
+  match vec_at_mut::<DrDevice>(inout r.devices,at) {
+    Some(d) => {
+      if len(d.hash) == 32 {
+        dg_replace_hash(inout d.hash,hash);
+        d.hash_text = string_truncate(move d.hash_text,0);
+      }
+    }
+    None => {}
+  }
+}
+
+fn dg_drop_old(inout r: DrRegistry, now: i64) -> () {
+  if now < -9000000000000000000 { return; }
+  let cutoff: i64 = now-31536000000;
+  let count: i64 = len(r.devices);
+  for i in (0..count).rev() {
+    if i < len(r.devices) {
+      let d: ref DrDevice = vec_get::<DrDevice>(r.devices,i);
+      let drop: bool = len(d.revoked) > 0 && d.revoked_at < cutoff;
+      if drop { let gone: DrDevice = vec_remove::<DrDevice>(inout r.devices,i); }
+    }
+  }
+}

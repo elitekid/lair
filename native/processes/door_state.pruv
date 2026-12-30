@@ -1,20 +1,103 @@
-// Step 0 exports the native boundary. The TS registry remains authoritative.
-// Until loading and event dispatch move here the state stays closed.
+// Kinds 1..19 and 20..39 belong to registration and management. Negative
+// phases belong to this queue. A negative call denotes work without a caller.
+const DS_LOAD: i64 = 40;
+const DS_PASSWORD: i64 = 41;
+const DS_WAIT: i64 = 42;
+const DS_OPEN: i64 = 43;
+const DS_RESET: i64 = 44;
+const DS_BARRIER: i64 = 45;
+const DS_REPLACE: i64 = 46;
+const DS_CLEAN: i64 = 47;
+const DS_FINISH: i64 = 48;
+const DS_SESSION: i64 = 49;
+const DS_TIMER: i64 = 50;
+const DS_IDLE: i64 = -1;
+const DS_QUEUED: i64 = -2;
+const DS_WRITING: i64 = -3;
+const DS_ACK: i64 = -4;
+const DS_WEB_WAIT: i64 = -5;
+const DS_WEB_RESUME: i64 = -6;
+
+fn ds_password_newer(generation: i64, current: i64) -> bool
+  ensures result ==> generation > current
+  ensures (generation > current) ==> result
+{
+  return generation > current;
+}
+
+fn ds_acked(acked: i64, required: i64) -> bool
+  ensures result ==> acked >= required
+  ensures (acked >= required) ==> result
+{
+  return acked >= required;
+}
+
+fn ds_nibble(c: i64) -> i64
+  ensures -1 <= result && result <= 15
+{
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 97 && c <= 102 { return c-87; }
+  if c >= 65 && c <= 70 { return c-55; }
+  return -1;
+}
+
+fn ds_hash(text: str) -> [u8] ! alloc {
+  if len(text) != 64 { return pe_empty(); }
+  let mut bytes: [u8] = pe_empty();
+  for i in 0..32 {
+    let a: i64 = ds_nibble(i64(text[2*i]));
+    let b: i64 = ds_nibble(i64(text[2*i+1]));
+    if a < 0 || b < 0 { return pe_empty(); }
+    arr_push(inout bytes,16*a+b);
+  }
+  return move bytes;
+}
+
+fn ds_password(inout s: DoorState, generation: i64, hash: str) -> () ! alloc {
+  if ds_password_newer(generation,s.generation) {
+    s.generation = generation;
+    s.access = ds_hash(hash);
+    s.has_access = len(s.access) == 32;
+    s.wrongs = vec_new::<DrWrong>();
+  }
+}
+
+fn ds_empty_pair() -> DrPair ! alloc {
+  return DrPair {
+    serial: 0, code: string_new(), locator: string_new(), preferred: string_new(),
+    expires: 0, attempts: 0, used: false
+  };
+}
+
+fn ds_drop_pair(inout s: DoorState, inout o: DrOut) -> () ! alloc {
+  s.has_pair = false;
+  s.pair = ds_empty_pair();
+  db_op(inout o,"\"clear\",\"pair\"");
+}
+
 pub fn door_new(instance: str, now: i64, config_json: str) -> DoorState ! alloc {
-  return DoorState {
+  let mut s: DoorState = DoorState {
     instance: rg_copy(instance), open: false, ready: false,
     blocked: db_refuse(DR_REGISTRY_UNREADABLE), is_blocked: false,
     config: dd_empty(), reg: dg_empty(), epoch: 0, phase: 0, revision: 0, acked: 0,
     generation: 0, access: pe_empty(), has_access: false, locked: false,
-    pair: DrPair {
-      serial: 0, code: string_new(), locator: string_new(), preferred: string_new(),
-      expires: 0, attempts: 0, used: false
-    },
+    pair: ds_empty_pair(),
     has_pair: false, serial: 0, wrongs: vec_new::<DrWrong>(), preps: vec_new::<DrPrep>(),
     csrf: vec_new::<DrBound>(), uploads: vec_new::<DrBound>(), consents: vec_new::<DrConsent>(),
     jobs: vec_new::<DrJob>(), queue: vec_new::<i64>(), writing: 0, settled: string_new(),
     stale: vec_new::<DrStale>(), cleanup: 0, failed_tasks: vec_new::<String>(), marker: false
   };
+  match es_json(config_json) {
+    crate::json::JsonParse::Parsed(d) => {
+      let config: DrConfig = dd_config(s.config,config_json,d,0);
+      s.config = move config;
+      let password: i64 = rg_field(d,0,"password");
+      let hash: String = ps_field(d,password,"hash");
+      ds_password(inout s,ps_int(d,password,"generation"),hash);
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  return move s;
 }
 
 pub fn door_refusal(code: i64) -> String ! alloc {
@@ -22,16 +105,904 @@ pub fn door_refusal(code: i64) -> String ! alloc {
   return db_refusal_json(r);
 }
 
+fn ds_blank(id: i64, kind: i64, call: i64, epoch: i64) -> DrJob ! alloc {
+  return DrJob {
+    id: id, kind: kind, phase: 0, call: call, epoch: epoch, revision: 0,
+    who: DrWho { tailscale: false, identity: string_new(), login: string_new(), funnel: false, source: string_new() },
+    info: DrInfo { name: string_new(), phone: false, os_name: string_new(), os_version: string_new(), version: string_new(), json: string_new() },
+    request: string_new(), content: string_new(), branch: 0, public: false, origin: string_new(),
+    origin_id: 0, prep: string_new(), pair: 0, code_hash: pe_empty(), generation: 0, claimed: false,
+    fresh: false, intent: 0, closed: false, deferred: false, device: string_new(), target: string_new(),
+    name: string_new(), caller_hash: pe_empty(), secret: string_new(), body: string_new(),
+    has_next: false, next: dg_empty(), bad: false, refusal: db_refuse(DR_DOOR_FAILED)
+  };
+}
+
+fn ds_job(inout s: DoorState, kind: i64, call: i64) -> DrJob ! alloc {
+  if s.serial >= 9007199254740991 { return ds_blank(0,kind,call,s.epoch); }
+  s.serial = s.serial+1;
+  return ds_blank(s.serial,kind,call,s.epoch);
+}
+
+fn ds_park(inout s: DoorState, take j: DrJob) -> () ! alloc {
+  if j.id > 0 && len(s.jobs) < ES_MAX { s.jobs = vec_push::<DrJob>(move s.jobs,move j); }
+}
+
+fn ds_index(s: DoorState, id: i64) -> i64 {
+  for i in 0..len(s.jobs) {
+    if vec_get::<DrJob>(s.jobs,i).id == id { return i; }
+  }
+  return -1;
+}
+
+fn ds_take(inout s: DoorState, id: i64, inout found: bool) -> DrJob ! alloc {
+  let i: i64 = ds_index(s,id);
+  if i >= 0 && i < len(s.jobs) {
+    found = true;
+    let j: DrJob = vec_remove::<DrJob>(inout s.jobs,i);
+    return move j;
+  }
+  found = false;
+  return ds_blank(0,0,-1,s.epoch);
+}
+
+fn ds_iso(now: i64) -> String ! alloc {
+  let mut bytes: [u8] = pe_empty();
+  pe_iso(inout bytes,now);
+  return string_from_utf8_lossy(bytes);
+}
+
+fn ds_log(inout o: DrOut, message: str) -> () ! alloc {
+  let op: String = rg_quote(string_from("\"log\","),message);
+  db_op(inout o,op);
+}
+
+fn ds_reject(inout o: DrOut, call: i64, r: DrRefusal) -> () ! alloc {
+  if call < 0 { return; }
+  let body: String = db_refusal_json(r);
+  let value: String = so_wrap("{\"r\":",body,"}");
+  db_done(inout o,call,false,value);
+}
+
+fn ds_error(inout o: DrOut, call: i64, row: i64) -> () ! alloc {
+  let r: DrRefusal = db_refuse(row);
+  ds_reject(inout o,call,r);
+}
+
+fn ds_host_error(r: DrRefusal) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"message",r.message);
+  if len(r.key) > 0 {
+    let mut wire: String = string_new();
+    ps_prop(inout wire,"key",r.key);
+    if len(r.args) > 0 { ps_raw(inout wire,"args",r.args); }
+    ps_raw_owned(inout fields,"i18n",ps_obj(wire));
+  }
+  return so_wrap("{\"hostError\":{",fields,"}}");
+}
+
+fn ds_host_refuse(inout o: DrOut, call: i64, row: i64) -> () ! alloc {
+  let r: DrRefusal = db_refuse(row);
+  let value: String = ds_host_error(r);
+  db_done(inout o,call,false,value);
+}
+
+fn ds_op(name: str, id: i64) -> String ! alloc {
+  let mut op: String = rg_quote(string_new(),name);
+  ps_put(inout op,",");
+  ps_number(inout op,id);
+  return move op;
+}
+
+fn ds_data(inout o: DrOut, take head: String, data: [u8]) -> () ! alloc {
+  let mut op: String = move head;
+  let offset: i64 = db_blob(inout o,data);
+  ps_put(inout op,",");
+  ps_number(inout op,offset);
+  ps_put(inout op,",");
+  ps_number(inout op,len(data));
+  db_op(inout o,op);
+}
+
+fn ds_devices(s: DoorState, inout o: DrOut) -> () ! alloc {
+  let mut op: String = ds_op("devices",s.epoch);
+  ps_put(inout op,",");
+  ps_number(inout op,s.phase);
+  let data: [u8] = dg_public(s.reg);
+  ds_data(inout o,move op,data);
+}
+
+fn ds_write(inout s: DoorState, inout o: DrOut, take job: DrJob, make: bool) -> () ! alloc {
+  let mut j: DrJob = move job;
+  let mut op: String = ds_op("write",j.id);
+  ps_put(inout op,if make { ",true" } else { ",false" });
+  let data: [u8] = dg_body(j.next);
+  ds_data(inout o,move op,data);
+  s.writing = j.id;
+  j.phase = DS_WRITING;
+  j.has_next = true;
+  ds_park(inout s,move j);
+}
+
+// A single timer per outstanding revision. Give it a separate token so
+// an old timeout cannot reject a later retry of the same revision.
+fn ds_timer_name(id: i64) -> String ! alloc {
+  return string_push_int(string_from("ack:"),id);
+}
+
+fn ds_wait(inout s: DoorState, inout o: DrOut, take job: DrJob, revision: i64, idle: bool) -> () ! alloc {
+  let mut j: DrJob = move job;
+  j.revision = revision;
+  j.phase = if idle { DS_IDLE } else { DS_ACK };
+  let mut running: bool = false;
+  for i in 0..len(s.jobs) {
+    let pending: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if pending.kind == DS_TIMER && pending.revision == revision { running = true; break; }
+  }
+  if !running {
+    let mut clock: DrJob = ds_job(inout s,DS_TIMER,-1);
+    clock.revision = revision;
+    let name: String = ds_timer_name(clock.id);
+    let op: String = so_wrap("\"timer\",\"",name,"\",30000");
+    db_op(inout o,op);
+    ds_park(inout s,move clock);
+  }
+  ds_park(inout s,move j);
+}
+
+fn ds_publish(inout s: DoorState, inout o: DrOut, take j: DrJob) -> () ! alloc {
+  s.revision = ps_inc(s.revision);
+  let revision: i64 = s.revision;
+  let data: [u8] = dg_live(s.reg,revision,s.epoch);
+  ds_data(inout o,ds_op("auth",revision),data);
+  ds_wait(inout s,inout o,move j,revision,false);
+}
+
+fn ds_queue(inout s: DoorState, take job: DrJob) -> () ! alloc {
+  let mut j: DrJob = move job;
+  if len(s.queue) < ES_MAX {
+    j.phase = DS_QUEUED;
+    s.queue = vec_push::<i64>(move s.queue,j.id);
+    ds_park(inout s,move j);
+  }
+}
+
+// Capture the revision at entry, not when another write completes. Pump
+// once at the end of the event, also after callbacks that enqueue more work.
+fn ds_submit(inout s: DoorState, inout o: DrOut, take j: DrJob, idle: bool) -> () ! alloc {
+  let revision: i64 = s.revision;
+  if idle && !ds_acked(s.acked,revision) {
+    ds_wait(inout s,inout o,move j,revision,true);
+  } else { ds_queue(inout s,move j); }
+}
+
+fn ds_enqueue(inout s: DoorState, inout o: DrOut, take j: DrJob, idle: bool) -> () ! fs, alloc {
+  ds_submit(inout s,inout o,move j,idle);
+}
+
+fn ds_failed(inout s: DoorState, inout o: DrOut, take job: DrJob) -> () ! alloc {
+  let mut j: DrJob = move job;
+  if j.claimed && s.has_pair && j.pair == s.pair.serial { s.pair.used = false; }
+  j.next = dg_empty();
+  j.has_next = false;
+  j.bad = true;
+  // A handler can consume the error itself (host or background work)
+  // by setting call to -1. Otherwise the standard HTTP refusal follows.
+  if j.kind >= 1 && j.kind < 20 { dr_failed(inout s,inout o,inout j); }
+  else if j.kind >= 20 && j.kind < 40 { dm_failed(inout s,inout o,inout j); }
+  ds_reject(inout o,j.call,j.refusal);
+}
+
+fn ds_finish(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now: i64) -> () ! alloc {
+  let call: i64 = j.call;
+  if j.kind >= 1 && j.kind < 20 { dr_finish(inout s,inout o,move j,acked,now); }
+  else if j.kind >= 20 && j.kind < 40 { dm_finish(inout s,inout o,move j,acked,now); }
+  // The finally effects still run on timeout. Never roll back a durable save.
+  if !acked { ds_error(inout o,call,DR_DOOR_FAILED); }
+}
+
+fn ds_saved(inout s: DoorState, inout o: DrOut, take job: DrJob, now: i64) -> () ! alloc {
+  let mut j: DrJob = move job;
+  let mut publish: bool = false;
+  if j.kind >= 1 && j.kind < 20 { publish = dr_saved(inout s,inout o,inout j,now); }
+  else if j.kind >= 20 && j.kind < 40 { publish = dm_saved(inout s,inout o,inout j,now); }
+  if publish { ds_publish(inout s,inout o,move j); }
+  else { ds_finish(inout s,inout o,move j,true,now); }
+}
+
+// Keep the diagnostic (for door_view) separate from the public 503 row.
+// 'reason' is the fileError text when a native file operation failed.
+// 'message' is the localized status text when supplied by the runner.
+fn ds_diagnostic(key: str, reason: str, message: str) -> DrRefusal ! alloc {
+  let mut args: String = string_new();
+  let mut name: String = rg_copy(key);
+  if ps_in(key,"registryRecovery registryRecoveryDetail") {
+    ps_prop(inout args,"marker","registry.recovery-needed");
+    if ps_eq(key,"registryRecoveryDetail") { ps_prop(inout args,"reason",reason); }
+  } else if ps_in(key,"registryReplaceCut registryReplaceCutPhase") {
+    ps_prop(inout args,"marker","registry.replace-tx");
+    if ps_eq(key,"registryReplaceCutPhase") { ps_prop(inout args,"phase",reason); }
+  } else if ps_in(key,"registryInvalidSyntax registryMigrateFailed doorStartFailed") {
+    ps_prop(inout args,"reason",reason);
+  } else if !ps_in(key,"registryLeftBoth registryLeftTemp registryLeftBackup registryNotFile registryTooLarge registryInvalid registryReadTimeout") {
+    name = rg_copy("registryUnreadable");
+    ps_prop(inout args,"reason",reason);
+  }
+  let full: String = so_wrap("wireDoor.status.",name,"");
+  let mut r: DrRefusal = db_row(0,"",full,message);
+  if len(args) > 0 { r.args = ps_obj(args); }
+  if len(r.message) == 0 {
+    let fallback: DrRefusal = db_refuse(DR_REGISTRY_UNREADABLE);
+    r.message = rg_copy(fallback.message);
+  }
+  return move r;
+}
+
+fn ds_block(inout s: DoorState, inout o: DrOut, call: i64, take diagnostic: DrRefusal, cause: str, fatal: bool) -> () ! alloc {
+  s.ready = false;
+  s.is_blocked = true;
+  s.blocked = move diagnostic;
+  let mut line: String = rg_copy(if fatal { "원격 문을 켜지 못했어 · " } else { "원격 문을 켰지만 등록부를 읽지 못해 요청을 거절해 · " });
+  ps_put(inout line,s.blocked.message);
+  if len(cause) > 0 {
+    ps_put(inout line," (");
+    ps_put(inout line,cause);
+    ps_put(inout line,")");
+  }
+  ds_log(inout o,line);
+  if fatal {
+    let value: String = ds_host_error(s.blocked);
+    db_done(inout o,call,false,value);
+  } else { db_done(inout o,call,true,"null"); }
+}
+
+fn ds_ready(inout s: DoorState, inout o: DrOut, call: i64, migrated: bool) -> () ! alloc {
+  s.ready = true;
+  s.is_blocked = false;
+  ds_devices(s,inout o);
+  if migrated {
+    let mut line: String = rg_copy("옛 등록부(서명 1버전)를 새 모양으로 옮겼어 · 기기 ");
+    ps_number(inout line,len(s.reg.devices));
+    ps_put(inout line,"대");
+    ds_log(inout o,line);
+  }
+  db_done(inout o,call,true,"null");
+}
+
+fn ds_start(inout s: DoorState, inout o: DrOut, call: i64) -> () ! alloc {
+  if s.open || s.ready || s.is_blocked || s.writing != 0 {
+    ds_error(inout o,call,DR_DOOR_FAILED);
+    return;
+  }
+  let j: DrJob = ds_job(inout s,DS_LOAD,call);
+  let op: String = ds_op("load",j.id);
+  db_op(inout o,op);
+  s.writing = j.id;
+  ds_park(inout s,move j);
+}
+
+fn ds_loaded(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, payload: str) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let id: i64 = pe_int(d,"job");
+  if id <= 0 || id != s.writing { return; }
+  let at: i64 = ds_index(s,id);
+  if at < 0 || at >= len(s.jobs) || vec_get::<DrJob>(s.jobs,at).kind != DS_LOAD || vec_get::<DrJob>(s.jobs,at).phase != 0 { return; }
+  let mut j: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+  s.writing = 0;
+  let number: crate::access::Number = crate::access::number(d,rg_field(d,0,"kind"));
+  let kind: i64 = number.integer;
+  if !number.has_integer || kind < 0 || kind > 2 {
+    let key: String = ps_field(d,0,"key");
+    let reason: String = ps_field(d,0,"reason");
+    let message: String = ps_field(d,0,"message");
+    let cause: String = ps_field(d,0,"cause");
+    ds_block(inout s,inout o,j.call,ds_diagnostic(key,reason,message),cause,false);
+    return;
+  }
+  if kind != 0 {
+    let mut ok: bool = false;
+    let registry: DrRegistry = dg_parse(payload,inout ok);
+    if !ok {
+      ds_block(inout s,inout o,j.call,ds_diagnostic("registryInvalid","",""),"",false);
+      return;
+    }
+    if kind == 1 {
+      s.reg = move registry;
+      ds_ready(inout s,inout o,j.call,false);
+      return;
+    }
+    j.next = move registry;
+  }
+  // Fresh and v1 registries only become readable after the initial commit.
+  j.fresh = kind == 0;
+  ds_write(inout s,inout o,move j,true);
+}
+
+// Startup expiry is deliberately in-memory only, before the first publish.
+fn ds_expired(inout s: DoorState, now: i64) -> bool ! alloc {
+  let mut changed: bool = false;
+  let size: i64 = len(s.reg.devices);
+  for i in 0..size {
+    match vec_at_mut::<DrDevice>(inout s.reg.devices,i) {
+      Some(device) => {
+        if device.cred.present && len(device.revoked) == 0 && device.cred.expires <= now {
+          device.revoked = ds_iso(now);
+          device.revoked_at = now;
+          changed = true;
+        }
+      }
+      None => {}
+    }
+  }
+  return changed;
+}
+
+// Reset callers share a result, but each asynchronous step gets its own
+// token. Never accept a late completion for a different attempt or phase.
+fn ds_release(inout s: DoorState, inout o: DrOut, ok: bool, value: str, retry: bool) -> () ! alloc {
+  let committed: bool = s.phase == 2;
+  s.phase = if !ok && committed { 3 } else { 0 };
+  if ok {
+    s.is_blocked = false;
+    s.blocked = db_refuse(DR_REGISTRY_UNREADABLE);
+    s.failed_tasks = vec_new::<String>();
+  }
+  ds_devices(s,inout o);
+  if ok {
+    if retry { ds_log(inout o,"등록부 재생성 뒤 남은 연결 정리를 끝냈어."); }
+    else if s.marker { ds_log(inout o,"새 등록부는 확정했지만 표식 정리가 남았어. 연결 정리는 끝냈어."); }
+    else { ds_log(inout o,"읽지 못한 등록부를 옆에 두고 새 등록부로 시작했어."); }
+    s.marker = false;
+  }
+  let size: i64 = len(s.jobs);
+  let mut at: i64 = 0;
+  for i in 0..size {
+    if at < 0 || at >= len(s.jobs) { break; }
+    if vec_get::<DrJob>(s.jobs,at).kind != DS_RESET { at = at+1; continue; }
+    let waiting: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+    db_done(inout o,waiting.call,ok,value);
+  }
+}
+
+fn ds_reset_failure(inout s: DoorState, inout o: DrOut, r: DrRefusal) -> () ! alloc {
+  let value: String = ds_host_error(r);
+  ds_release(inout s,inout o,false,value,false);
+}
+
+fn ds_clean(inout s: DoorState, inout o: DrOut, retry: bool) -> () ! alloc {
+  let mut j: DrJob = ds_job(inout s,DS_CLEAN,-1);
+  j.fresh = !retry;
+  let mut op: String = ds_op("reset-clean",j.id);
+  if retry {
+    ps_put(inout op,",[");
+    for i in 0..len(s.failed_tasks) {
+      if i > 0 { ps_put(inout op,","); }
+      ps_quote(inout op,vec_get::<String>(s.failed_tasks,i));
+    }
+    ps_put(inout op,"]");
+  } else { ps_put(inout op,",null"); }
+  db_op(inout o,op);
+  ds_park(inout s,move j);
+}
+
+fn ds_marker(inout s: DoorState, retry: bool) -> () ! alloc {
+  let mut j: DrJob = ds_job(inout s,DS_FINISH,-1);
+  j.fresh = !retry;
+  ds_queue(inout s,move j);
+}
+
+fn ds_reset(inout s: DoorState, inout o: DrOut, call: i64) -> () ! alloc {
+  if s.locked { ds_host_refuse(inout o,call,DR_LOCKED_WHILE_SCREEN); return; }
+  if !s.ready && !s.is_blocked { ds_host_refuse(inout o,call,DR_DOOR_NOT_READY); return; }
+  if !s.is_blocked && s.phase == 0 { ds_host_refuse(inout o,call,DR_REGISTRY_READ_FINE); return; }
+  let waiter: DrJob = ds_job(inout s,DS_RESET,call);
+  ds_park(inout s,move waiter);
+  if s.phase == 1 || s.phase == 2 { return; }
+  if s.phase == 3 {
+    s.phase = 2;
+    ds_devices(s,inout o);
+    if s.marker { ds_marker(inout s,true); }
+    else { ds_clean(inout s,inout o,true); }
+    return;
+  }
+  s.phase = 1;
+  ds_devices(s,inout o);
+  let j: DrJob = ds_job(inout s,DS_BARRIER,-1);
+  let mut op: String = ds_op("reset-begin",j.id);
+  ps_put(inout op,",");
+  ps_number(inout op,s.epoch);
+  db_op(inout o,op);
+  ds_park(inout s,move j);
+}
+
+fn ds_barrier(inout s: DoorState, inout o: DrOut, id: i64, ok: bool, message: str) -> () ! alloc {
+  let at: i64 = ds_index(s,id);
+  if s.phase != 1 || at < 0 || at >= len(s.jobs) || vec_get::<DrJob>(s.jobs,at).kind != DS_BARRIER { return; }
+  let barrier: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+  if !ok {
+    let error: DrRefusal = db_row(0,"","",message);
+    ds_reset_failure(inout s,inout o,error);
+    return;
+  }
+  let j: DrJob = ds_job(inout s,DS_REPLACE,-1);
+  ds_queue(inout s,move j);
+}
+
+fn ds_replace(inout s: DoorState, inout o: DrOut, take job: DrJob, now: i64) -> () ! alloc {
+  let mut j: DrJob = move job;
+  let mut op: String = ds_op("replace",j.id);
+  let at: String = ds_iso(now);
+  let mut stamp: String = string_new();
+  for i in 0..len(at) {
+    let c: i64 = i64(at[i]);
+    stamp = in_put(move stamp,if c == 58 || c == 46 { 45 } else { c });
+  }
+  ps_put(inout op,",");
+  ps_quote(inout op,stamp);
+  ps_put(inout op,",");
+  ps_quote(inout op,at);
+  db_op(inout o,op);
+  s.writing = j.id;
+  j.phase = DS_WRITING;
+  ds_park(inout s,move j);
+}
+
+fn ds_replaced(inout s: DoorState, inout o: DrOut, marker: bool) -> () ! alloc {
+  s.reg = dg_empty();
+  s.ready = true;
+  s.epoch = ps_inc(s.epoch);
+  s.phase = 2;
+  s.marker = marker;
+  s.failed_tasks = vec_new::<String>();
+  s.preps = vec_new::<DrPrep>();
+  s.csrf = vec_new::<DrBound>();
+  s.uploads = vec_new::<DrBound>();
+  s.stale = vec_new::<DrStale>();
+  s.settled = string_new();
+  ds_devices(s,inout o);
+  let op: String = ds_op("reset-commit",s.epoch);
+  db_op(inout o,op);
+  ds_drop_pair(inout s,inout o);
+  db_op(inout o,"\"clear\",\"expiry\"");
+  ds_clean(inout s,inout o,false);
+}
+
+fn ds_cleaned(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let at: i64 = ds_index(s,pe_int(d,"job"));
+  if s.phase != 2 || at < 0 || at >= len(s.jobs) || vec_get::<DrJob>(s.jobs,at).kind != DS_CLEAN { return; }
+  let list: i64 = rg_field(d,0,"failed");
+  let failed: Vec<String> = ps_strings(d,list);
+  if rg_kind(d,list) != 5 || ps_length(d,list) != len(failed) { return; }
+  let j: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+  s.failed_tasks = move failed;
+  if len(s.failed_tasks) > 0 {
+    let error: DrRefusal = db_refuse(DR_REGISTRY_CLEANUP_UNFINISHED);
+    ds_reset_failure(inout s,inout o,error);
+  } else if s.marker { ds_marker(inout s,false); }
+  else { ds_release(inout s,inout o,true,"{\"host\":null}",!j.fresh); }
+}
+
+fn ds_reset_written(inout s: DoorState, inout o: DrOut, j: DrJob, ok: bool, kind: i64, message: str) -> () ! alloc {
+  if !ok {
+    if j.kind == DS_REPLACE && kind == 3 {
+      let reason: String = so_wrap("등록부를 복구하지 못했어(",message,"). registry.recovery-needed 표식을 남겼어.");
+      let recovery: DrRefusal = ds_diagnostic("registryRecoveryDetail",message,reason);
+      ds_reset_failure(inout s,inout o,recovery);
+    } else {
+      let error: DrRefusal = db_row(0,"","",message);
+      ds_reset_failure(inout s,inout o,error);
+    }
+  } else if j.kind == DS_REPLACE { ds_replaced(inout s,inout o,kind == 1); }
+  else if j.fresh { ds_release(inout s,inout o,true,"{\"host\":null}",false); }
+  else {
+    s.marker = false;
+    ds_clean(inout s,inout o,true);
+  }
+}
+
+fn ds_written(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, now: i64) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let id: i64 = pe_int(d,"job");
+  if id <= 0 || id != s.writing { return; }
+  let at: i64 = ds_index(s,id);
+  if at < 0 || at >= len(s.jobs) || vec_get::<DrJob>(s.jobs,at).phase != DS_WRITING { return; }
+  let mut j: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+  s.writing = 0;
+  let number: crate::access::Number = crate::access::number(d,rg_field(d,0,"kind"));
+  let kind: i64 = number.integer;
+  let ok: bool = pe_true(d,"ok") && number.has_integer && (kind == 0 || (j.kind == DS_REPLACE && kind == 1));
+  let message: String = ps_field(d,0,"message");
+  if j.kind == DS_REPLACE || j.kind == DS_FINISH {
+    ds_reset_written(inout s,inout o,j,ok,kind,message);
+    return;
+  }
+  if !ok {
+    if j.kind == DS_LOAD {
+      let key: String = rg_copy(if j.fresh { "doorStartFailed" } else { "registryMigrateFailed" });
+      let detail: String = so_wrap(if j.fresh { "원격 접속을 켜지 못했습니다. " } else { "옮긴 기기 연결 기록을 저장하지 못했습니다(" },message,if j.fresh { "" } else { ")." });
+      ds_block(inout s,inout o,j.call,ds_diagnostic(key,message,detail),"",j.fresh);
+    } else {
+      // Keep native error data out of the HTTP refusal. Management can
+      // use these fields for host errors and stale-credential diagnostics.
+      j.body = rg_copy(message);
+      j.content = ps_field(d,0,"code");
+      j.refusal = db_refuse(DR_DOOR_FAILED);
+      ds_failed(inout s,inout o,move j);
+    }
+    return;
+  }
+  let saved: DrRegistry = move j.next;
+  j.next = dg_empty();
+  s.reg = move saved;
+  j.has_next = false;
+  if j.kind == DS_LOAD { ds_ready(inout s,inout o,j.call,!j.fresh); return; }
+  ds_devices(s,inout o);
+  ds_saved(inout s,inout o,move j,now);
+}
+
+fn ds_need(s: DoorState) -> i64 {
+  if s.phase == 3 { return DR_REGISTRY_CLEANUP_FAILED; }
+  if s.phase != 0 { return DR_REGISTRY_REBUILDING; }
+  if s.is_blocked || !s.ready { return DR_REGISTRY_UNREADABLE; }
+  return 0;
+}
+
+fn ds_decide(inout s: DoorState, inout o: DrOut, take job: DrJob, now: i64) -> () ! fs, alloc {
+  let mut j: DrJob = move job;
+  let row: i64 = ds_need(s);
+  if row != 0 || j.epoch != s.epoch {
+    j.refusal = db_refuse(if row != 0 { row } else { DR_REGISTRY_CHANGED });
+    ds_failed(inout s,inout o,move j);
+    return;
+  }
+  j.next = dg_copy(s.reg);
+  j.has_next = true;
+  let mut action: i64 = 2;
+  if j.kind >= 1 && j.kind < 20 { action = dr_task(inout s,inout j,now); }
+  else if j.kind >= 20 && j.kind < 40 { action = dm_task(inout s,inout j,now); }
+  if action == 1 {
+    dg_drop_old(inout j.next,now);
+    ds_write(inout s,inout o,move j,false);
+  } else if action == 0 {
+    // A successful no-op can still require post-save effects (logout).
+    j.next = dg_empty();
+    j.has_next = false;
+    ds_saved(inout s,inout o,move j,now);
+  } else { ds_failed(inout s,inout o,move j); }
+}
+
+// Web registration serializes the entire branch, including owner/consent
+// and publication. The active job keeps its origin and request until finish.
+fn ds_web_busy(s: DoorState, request: str) -> bool {
+  for i in 0..len(s.jobs) {
+    let j: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if j.kind >= 1 && j.kind < 20 && j.phase != DS_WEB_WAIT && len(j.origin) > 0 && ps_eq(j.request,request) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Called after the second prepare-token check. Re-enter dr_event with the
+// same body and DS_WEB_RESUME so the check is not repeated after a sibling
+// has successfully consumed the token. Waiting jobs stay in arrival order.
+fn ds_web_wait(inout s: DoorState, take job: DrJob, payload: str) -> () ! alloc {
+  let mut j: DrJob = move job;
+  j.phase = DS_WEB_WAIT;
+  j.body = rg_copy(payload);
+  ds_park(inout s,move j);
+}
+
+fn ds_web_next(s: DoorState) -> i64 {
+  for i in 0..len(s.jobs) {
+    let j: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if j.phase == DS_WEB_WAIT && !ds_web_busy(s,j.request) { return i; }
+  }
+  return -1;
+}
+
+fn ds_web_resume(inout s: DoorState, inout o: DrOut, at: i64, now: i64) -> () ! fs, alloc {
+  if at < 0 || at >= len(s.jobs) { return; }
+  let mut j: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
+  let call: i64 = j.call;
+  let id: i64 = j.id;
+  let payload: String = move j.body;
+  j.body = string_new();
+  j.phase = DS_WEB_RESUME;
+  ds_park(inout s,move j);
+  let mut text: String = rg_copy("{\"t\":\"body\",\"call\":");
+  ps_number(inout text,call);
+  ps_put(inout text,",\"now\":");
+  ps_number(inout text,now);
+  ps_put(inout text,"}");
+  match es_json(text) {
+    crate::json::JsonParse::Parsed(d) => {
+      if dr_event(inout s,inout o,text,d,payload,now) { return; }
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  let mut found: bool = false;
+  let dropped: DrJob = ds_take(inout s,id,inout found);
+  ds_error(inout o,call,DR_DOOR_FAILED);
+}
+
+fn ds_pump(inout s: DoorState, inout o: DrOut, now: i64) -> () ! fs, alloc {
+  // A completion can enqueue a follow-up. Drain until the next I/O.
+  for i in 0..ES_MAX {
+    let web: i64 = ds_web_next(s);
+    if web >= 0 { ds_web_resume(inout s,inout o,web,now); continue; }
+    if s.writing != 0 || len(s.queue) == 0 { break; }
+    let id: i64 = vec_remove::<i64>(inout s.queue,0);
+    let mut found: bool = false;
+    let mut j: DrJob = ds_take(inout s,id,inout found);
+    if !found { continue; }
+    if j.kind == DS_PASSWORD {
+      ds_password(inout s,j.generation,j.body);
+      let mut op: String = rg_copy("\"send\",{\"kind\":\"password-applied\",\"generation\":");
+      ps_number(inout op,j.generation);
+      ps_put(inout op,",\"current\":");
+      ps_number(inout op,s.generation);
+      ps_put(inout op,"}");
+      db_op(inout o,op);
+    } else if j.kind == DS_REPLACE {
+      ds_replace(inout s,inout o,move j,now);
+    } else if j.kind == DS_FINISH {
+      let finish: String = ds_op("finish",j.id);
+      db_op(inout o,finish);
+      j.phase = DS_WRITING;
+      s.writing = id;
+      ds_park(inout s,move j);
+    } else { ds_decide(inout s,inout o,move j,now); }
+  }
+}
+
+fn ds_route(inout s: DoorState, inout o: DrOut, text: str, doc: crate::json::JsonDocument, payload: str, now: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_counts(doc)
+{
+  let t: String = ps_field(doc,0,"t");
+  if ps_eq(t,"owner") {
+    let at: i64 = ds_index(s,pe_int(doc,"job"));
+    if at < 0 || at >= len(s.jobs) { return; }
+    let kind: i64 = vec_get::<DrJob>(s.jobs,at).kind;
+    if kind < 1 || kind >= 20 || vec_get::<DrJob>(s.jobs,at).phase < 0 { return; }
+    let handled: bool = dr_event(inout s,inout o,text,doc,payload,now);
+    return;
+  }
+  if dr_event(inout s,inout o,text,doc,payload,now) { return; }
+  if dm_event(inout s,inout o,text,doc,payload,now) { return; }
+  // closed/replied refer to an existing call. They never open another.
+  if ps_in(t,"request action host") { ds_error(inout o,pe_int(doc,"call"),DR_DOOR_FAILED); }
+}
+
+// The session handler calls this between verifyWebApiRead and cookie
+// authentication. Only the internal resumption carries the "acked" payload.
+fn ds_session_wait(inout s: DoorState, inout o: DrOut, text: str, payload: str, call: i64) -> bool ! alloc {
+  let revision: i64 = s.revision;
+  if ps_eq(payload,"acked") || ds_acked(s.acked,revision) { return false; }
+  let mut j: DrJob = ds_job(inout s,DS_SESSION,call);
+  j.body = rg_copy(text);
+  ds_wait(inout s,inout o,move j,revision,false);
+  return true;
+}
+
+fn ds_resume(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now: i64) -> () ! fs, alloc {
+  if j.kind == DS_OPEN {
+    // Startup continues even if the initial publication timed out.
+    db_op(inout o,"\"timer\",\"web-cleanup\",0");
+  } else if j.kind == DS_WAIT {
+    if acked { db_done(inout o,j.call,true,"null"); }
+    else { ds_error(inout o,j.call,DR_DOOR_FAILED); }
+  } else if j.kind == DS_SESSION {
+    if !acked { ds_error(inout o,j.call,DR_DOOR_FAILED); return; }
+    let text: String = rg_copy(j.body);
+    match es_json(text) {
+      crate::json::JsonParse::Parsed(d) => { ds_route(inout s,inout o,text,d,"acked",now); }
+      crate::json::JsonParse::Failed(err) => { ds_error(inout o,j.call,DR_DOOR_FAILED); }
+    }
+  } else if j.phase == DS_IDLE {
+    if acked { ds_queue(inout s,move j); }
+    else { ds_failed(inout s,inout o,move j); }
+  } else { ds_finish(inout s,inout o,move j,acked,now); }
+}
+
+// Follow Map order across revisions and Promise order within a revision.
+// Clear every eligible timer before running any of the continuations.
+// A callback can start a new wait even for a just-timed-out revision.
+fn ds_wake(inout s: DoorState, inout o: DrOut, timeout: i64, now: i64) -> () ! fs, alloc {
+  let mut ids: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(s.jobs) {
+    let clock: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if clock.kind != DS_TIMER { continue; }
+    let eligible: bool = if timeout > 0 { clock.revision == timeout } else { ds_acked(s.acked,clock.revision) };
+    if !eligible { continue; }
+    if timeout == 0 {
+      let name: String = ds_timer_name(clock.id);
+      let op: String = rg_quote(string_from("\"clear\","),name);
+      db_op(inout o,op);
+    }
+    if len(ids) < ES_MAX { ids = vec_push::<i64>(move ids,clock.id); }
+    for p in 0..len(s.jobs) {
+      let pending: ref DrJob = vec_get::<DrJob>(s.jobs,p);
+      if pending.phase != DS_ACK && pending.phase != DS_IDLE { continue; }
+      if pending.revision == clock.revision && len(ids) < ES_MAX {
+        ids = vec_push::<i64>(move ids,pending.id);
+      }
+    }
+  }
+  for k in 0..len(ids) {
+    let id: i64 = vec_get::<i64>(ids,k);
+    let mut found: bool = false;
+    let j: DrJob = ds_take(inout s,id,inout found);
+    if !found || j.kind == DS_TIMER { continue; }
+    let acked: bool = ds_acked(s.acked,j.revision);
+    ds_resume(inout s,inout o,move j,acked,now);
+  }
+}
+
+fn ds_timeout(s: DoorState, name: str) -> i64 ! alloc {
+  for i in 0..len(s.jobs) {
+    let j: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if j.kind == DS_TIMER {
+      let timer: String = ds_timer_name(j.id);
+      if ps_eq(timer,name) { return j.revision; }
+    }
+  }
+  return 0;
+}
+
+fn ds_upload(inout s: DoorState, d: crate::json::JsonDocument, remove: bool) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let id: String = ps_field(d,0,"id");
+  let mut at: i64 = -1;
+  for i in 0..len(s.uploads) {
+    if ps_eq(vec_get::<DrBound>(s.uploads,i).token,id) { at = i; break; }
+  }
+  if remove {
+    if at >= 0 && at < len(s.uploads) { let old: DrBound = vec_remove::<DrBound>(inout s.uploads,at); }
+    return;
+  }
+  let hash: String = ps_field(d,0,"hash");
+  let entry: DrBound = DrBound {
+    token: move id, device: ps_field(d,0,"device"), hash: ds_hash(hash),
+    epoch: pe_int(d,"epoch"), expires: pe_int(d,"expires")
+  };
+  if at >= 0 && at < len(s.uploads) {
+    match vec_at_mut::<DrBound>(inout s.uploads,at) {
+      Some(slot) => { *slot = move entry; }
+      None => {}
+    }
+  } else {
+    if len(s.uploads) >= 512 { let first: DrBound = vec_remove::<DrBound>(inout s.uploads,0); }
+    if len(s.uploads) < ES_MAX { s.uploads = vec_push::<DrBound>(move s.uploads,move entry); }
+  }
+}
+
+fn ds_shutdown(inout s: DoorState, inout o: DrOut) -> () ! alloc {
+  db_op(inout o,"\"clear\",\"expiry\"");
+  ds_drop_pair(inout s,inout o);
+  db_op(inout o,"\"clear\",\"web-cleanup\"");
+  for i in 0..len(s.consents) {
+    let timer: String = so_wrap("consent:",vec_get::<DrConsent>(s.consents,i).id,"");
+    let clear: String = rg_quote(string_from("\"clear\","),timer);
+    db_op(inout o,clear);
+  }
+  for i in 0..len(s.jobs) {
+    let j: ref DrJob = vec_get::<DrJob>(s.jobs,i);
+    if j.kind == DS_TIMER {
+      let name: String = ds_timer_name(j.id);
+      let op: String = rg_quote(string_from("\"clear\","),name);
+      db_op(inout o,op);
+    }
+    if j.call >= 0 { ds_error(inout o,j.call,DR_DOOR_FAILED); }
+  }
+  s.jobs = vec_new::<DrJob>();
+  s.queue = vec_new::<i64>();
+  s.consents = vec_new::<DrConsent>();
+  s.preps = vec_new::<DrPrep>();
+  s.csrf = vec_new::<DrBound>();
+  s.uploads = vec_new::<DrBound>();
+  s.wrongs = vec_new::<DrWrong>();
+  s.access = pe_empty();
+  s.has_access = false;
+  s.open = false;
+  s.ready = false;
+  s.reg = dg_empty();
+  // Tombstone the handle. Ignore any late I/O, timers or ACKs.
+  s.writing = -1;
+}
+
+fn ds_opened(inout s: DoorState, inout o: DrOut, text: str, d: crate::json::JsonDocument, now: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if s.open || (!s.ready && !s.is_blocked) { return; }
+  s.open = true;
+  if ds_need(s) != 0 { return; }
+  if ds_expired(inout s,now) { ds_devices(s,inout o); }
+  // Management schedules the nearest remaining expiry on opened.
+  let handled: bool = dm_event(inout s,inout o,text,d,"",now);
+  let j: DrJob = ds_job(inout s,DS_OPEN,-1);
+  ds_publish(inout s,inout o,move j);
+}
+
+fn ds_event(inout s: DoorState, inout o: DrOut, text: str, d: crate::json::JsonDocument, payload: str) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let t: String = ps_field(d,0,"t");
+  let now: i64 = pe_int(d,"now");
+  let call: i64 = pe_int(d,"call");
+  if s.writing < 0 {
+    if ps_in(t,"start ack-wait request action host") { ds_error(inout o,call,DR_DOOR_FAILED); }
+    return;
+  }
+  if ps_eq(t,"start") { ds_start(inout s,inout o,call); }
+  else if ps_eq(t,"loaded") { ds_loaded(inout s,inout o,d,payload); }
+  else if ps_eq(t,"opened") { ds_opened(inout s,inout o,text,d,now); }
+  else if ps_eq(t,"config") {
+    let config: DrConfig = dd_config(s.config,text,d,0);
+    s.config = move config;
+    let handled: bool = dm_event(inout s,inout o,text,d,payload,now);
+  } else if ps_eq(t,"lock") {
+    s.locked = pe_true(d,"on");
+    if s.locked { ds_drop_pair(inout s,inout o); }
+    db_op(inout o,"\"status\"");
+  } else if ps_eq(t,"password") {
+    let mut j: DrJob = ds_job(inout s,DS_PASSWORD,-1);
+    j.generation = pe_int(d,"generation");
+    j.body = ps_field(d,0,"hash");
+    ds_queue(inout s,move j);
+  } else if ps_eq(t,"ack") {
+    let instance: String = ps_field(d,0,"instance");
+    let revision: i64 = pe_int(d,"revision");
+    if ps_eq(s.instance,instance) && revision > s.acked && revision <= s.revision {
+      s.acked = revision;
+      ds_wake(inout s,inout o,0,now);
+    }
+  } else if ps_eq(t,"ack-wait") {
+    let revision: i64 = pe_int(d,"revision");
+    if revision < 0 || revision > s.revision { ds_error(inout o,call,DR_DOOR_FAILED); }
+    else if ds_acked(s.acked,revision) { db_done(inout o,call,true,"null"); }
+    else {
+      let j: DrJob = ds_job(inout s,DS_WAIT,call);
+      ds_wait(inout s,inout o,move j,revision,false);
+    }
+  } else if ps_eq(t,"written") { ds_written(inout s,inout o,d,now); }
+  else if ps_eq(t,"barrier") {
+    let message: String = ps_field(d,0,"message");
+    ds_barrier(inout s,inout o,pe_int(d,"job"),pe_true(d,"ok"),message);
+  } else if ps_eq(t,"cleaned") { ds_cleaned(inout s,inout o,d); }
+  else if ps_in(t,"upload upload-end") { ds_upload(inout s,d,ps_eq(t,"upload-end")); }
+  else if ps_eq(t,"shutdown") { ds_shutdown(inout s,inout o); }
+  else {
+    if ps_eq(t,"host") {
+      let op: String = ps_field(d,rg_field(d,0,"request"),"op");
+      if ps_eq(op,"new-registry") { ds_reset(inout s,inout o,call); return; }
+    } else if ps_eq(t,"timer") {
+      let name: String = ps_field(d,0,"name");
+      if es_matches(name,0,"ack:",false) {
+        let revision: i64 = ds_timeout(s,name);
+        if revision > 0 { ds_wake(inout s,inout o,revision,now); }
+        return;
+      }
+    } else if ps_eq(t,"request") {
+      // Never allow an input payload to impersonate an ACK resumption.
+      ds_route(inout s,inout o,text,d,"",now);
+      return;
+    }
+    ds_route(inout s,inout o,text,d,payload,now);
+  }
+}
+
 pub fn door_step(inout state: DoorState, event_json: str, payload: str) -> [u8] ! fs, alloc {
   let mut o: DrOut = DrOut { ops: pe_text("["), blob: pe_empty() };
   match es_json(event_json) {
     crate::json::JsonParse::Parsed(ev) => {
-      // Complete unsupported calls without echoing event data or secrets.
-      if rg_kind(ev,rg_field(ev,0,"call")) == 3 {
-        let call: i64 = pe_int(ev,"call");
-        let value: String = db_rejected(DR_DOOR_FAILED);
-        db_done(inout o,call,false,value);
-      }
+      ds_event(inout state,inout o,event_json,ev,payload);
+      ds_pump(inout state,inout o,pe_int(ev,"now"));
     }
     crate::json::JsonParse::Failed(err) => {}
   }
