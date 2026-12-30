@@ -1,0 +1,234 @@
+pub pred fn wa_clean(c: WaChanges) -> bool {
+  return !c.changed && !c.replace_queue && !c.filter_files && len(c.from) == 0 && len(c.edits) == 0
+    && len(c.item) == 0 && len(c.steer) == 0 && len(c.updated) == 0 && len(c.pending) == 0
+    && len(c.recovery_end) == 0 && len(c.receipt) == 0 && len(c.execution) == 0;
+}
+
+fn wa_empty() -> WaChanges ! alloc
+  ensures wa_clean(result) && !result.keep_on_error
+{
+  return WaChanges { changed: false, keep_on_error: false, replace_queue: false, from: vec_new::<i64>(),
+    edits: vec_new::<WdEdit>(), item: string_new(), steer: string_new(), updated: string_new(),
+    filter_files: false, pending: vec_new::<i64>(), recovery_end: string_new(), receipt: string_new(), execution: string_new() };
+}
+
+fn wa_plan(input: WaInput) -> WaChanges ! alloc
+  ensures !result.changed ==> wa_clean(result)
+  ensures result.keep_on_error ==> wa_keep(input.kind)
+  ensures result.changed && wa_keep(input.kind) ==> result.keep_on_error
+  ensures result.changed && string_eq(input.kind,"drop") ==> len(result.from)+1 == len(input.queue)
+  ensures result.changed && string_eq(input.kind,"batch") ==> len(result.from) == len(input.queue)
+  ensures result.changed && !string_eq(input.kind,"drop") ==> len(result.from) >= len(input.queue) && (forall k in 0..len(input.queue): result.from[k] == k)
+  ensures result.changed && string_eq(input.kind,"wait") && (forall k in 0..len(input.queue): !string_eq(input.queue[k].id,input.id)) ==> len(result.from) == len(input.queue)+1
+  ensures result.changed && string_eq(input.kind,"wait") && (exists k in 0..len(input.queue): string_eq(input.queue[k].id,input.id)) ==> len(result.from) == len(input.queue)
+  ensures len(result.from) > len(input.queue) ==> len(result.from) == len(input.queue)+1 && result.from[len(input.queue)] == -1
+  ensures len(result.from) > len(input.queue) ==> (forall k in 0..len(input.queue): !string_eq(input.queue[k].id,input.id))
+{
+  let keep: bool = wa_keep(input.kind);
+  let target: i64 = wa_first(input.queue,input.id,keep);
+  let found: bool = target < len(input.queue);
+  if !wa_change(input.kind,found) { return wa_empty(); }
+  let accept: bool = wa_accept(input.kind);
+  let mut steer: bool = false;
+  if input.available {
+    let item: WsItem = wa_candidate(input);
+    steer = wa_steer(string_eq(input.kind,"follow"),input.available,item,input.run,input.files);
+  }
+  let append: bool = wa_append(accept,found,steer);
+  let drop: bool = string_eq(input.kind,"drop");
+  let folder: bool = string_eq(input.kind,"wait") || string_eq(input.kind,"batch");
+  let cancel: bool = folder && input.recovery;
+  if append && len(input.queue) == MAX_LEN { return wa_empty(); }
+  let mut out: WaChanges = wa_empty();
+  out.keep_on_error = keep;
+  out.changed = true;
+  out.replace_queue = !steer;
+  out.from = wa_sources(len(input.queue),target,drop,append);
+  if folder || string_eq(input.kind,"hold") { out.edits = wa_edits(input,target,cancel); }
+  if cancel { out.recovery_end = string_from("cancelled"); }
+  if append || steer { out.item = wa_item(input,input.request,false); }
+  if steer { out.steer = wa_item(input,input.request,true); }
+  if accept { out.updated = string_from(input.now); }
+  if string_eq(input.kind,"wait") || string_eq(input.kind,"follow") {
+    out.filter_files = true;
+    out.pending = wa_pending(input.pending,input.request.files);
+    if input.receipt {
+      if steer {
+        out.receipt = string_from("accepted");
+        out.execution = string_from(input.turn);
+      } else { out.receipt = string_from("queued"); }
+    }
+  }
+  return move out;
+}
+
+// The same source positions and field edits are applied to the serialized
+// head and to the owner's objects. Unknown members retain their raw bytes.
+fn wa_head(raw: str, input: WaInput, changes: WaChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  // A new folder wait adds queue before pendingAttachments. Follow-ups
+  // install pendingAttachments first. Existing properties keep their slots.
+  if string_eq(input.kind,"wait") { wd_put(inout fields,"queue",""); }
+  if changes.filter_files {
+    let files: Vec<String> = wq_elements(wd_view(raw,ranges,"pendingAttachments"));
+    if len(files) != len(input.pending) { return string_new(); }
+    let mut pending: String = string_from("[");
+    for i in 0..len(changes.pending) {
+      let at: i64 = vec_get::<i64>(changes.pending,i);
+      if at < 0 || at >= len(files) { return string_new(); }
+      if i > 0 { wr_add(inout pending,","); }
+      wr_add(inout pending,vec_get::<String>(files,at));
+    }
+    let value: String = sn_add(move pending,"]");
+    wd_put(inout fields,"pendingAttachments",value);
+  }
+  if len(changes.updated) > 0 {
+    let now: String = wq_quote(changes.updated);
+    wd_put(inout fields,"updatedAt",now);
+  }
+  if changes.replace_queue {
+    let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+    if len(entries) != len(input.queue) { return string_new(); }
+    let mut body: String = string_from("[");
+    let mut edit: i64 = 0;
+    for i in 0..len(changes.from) invariant 0 <= edit && edit <= len(changes.edits) {
+      let at: i64 = vec_get::<i64>(changes.from,i);
+      if i > 0 { wr_add(inout body,","); }
+      if at == -1 { wr_add(inout body,changes.item); continue; }
+      if at < 0 || at >= len(entries) { return string_new(); }
+      let row: ref str = vec_get::<String>(entries,at);
+      if edit < len(changes.edits) && vec_get::<WdEdit>(changes.edits,edit).index == at {
+        let patch: ref WdEdit = vec_get::<WdEdit>(changes.edits,edit);
+        let item: ref WaRow = vec_get::<WaRow>(input.queue,at);
+        let updated: String = wd_merge(row,wd_ranges(row),item.order,patch.fields);
+        wr_add(inout body,updated);
+        edit = edit+1;
+      } else { wr_add(inout body,row); }
+    }
+    let queue: String = wq_queue_value(move body,len(changes.from));
+    wd_put(inout fields,"queue",queue);
+  }
+  if len(changes.recovery_end) > 0 { wd_put(inout fields,"recovery",""); }
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+fn wa_turn(input: WaInput, changes: WaChanges, inout texts: Vec<String>, plan: Vec<i64>) -> bool ! alloc {
+  if len(changes.steer) == 0 {
+    wq_patch_turn(inout texts,input.stale,changes.recovery_end);
+    return true;
+  }
+  let single: bool = len(plan) >= 5 && vec_get::<i64>(plan,1) == 1;
+  let at: i64 = if single { 0 } else { input.position };
+  if at < 0 || at >= len(texts) { return false; }
+  let raw: ref str = vec_get::<String>(texts,at);
+  let id: String = wq_id(raw,"id");
+  if !string_eq(id,input.turn) { return false; }
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let entry: String = sn_add(sn_add(string_from("["),changes.steer),"]");
+  let steers: String = wq_restore(wd_view(raw,ranges,"steers"),entry);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"steers",steers);
+  let next: String = wd_merge(raw,ranges,input.turn_order,fields);
+  let prior: String = replace(inout texts[at],move next);
+  return true;
+}
+
+fn wa_session(session: str, head: Vec<String>, cold: Vec<String>, compact: Vec<String>) -> bool
+  ensures result ==> len(head) == 3 && len(cold) >= 4 && len(compact) >= 4 && string_eq(head[0],session) && string_eq(cold[0],session) && string_eq(compact[0],session)
+  ensures len(head) == 3 && len(cold) >= 4 && len(compact) >= 4 && string_eq(head[0],session) && string_eq(cold[0],session) && string_eq(compact[0],session) ==> result
+{
+  return len(head) == 3 && len(cold) >= 4 && len(compact) >= 4 && string_eq(vec_get::<String>(head,0),session)
+    && string_eq(vec_get::<String>(cold,0),session) && string_eq(vec_get::<String>(compact,0),session);
+}
+
+fn wa_invalid() -> Sw_Result ! alloc
+  ensures result.code != 0
+{
+  let mut out: Sw_Result = sw_empty();
+  out.code = 2; out.value = 25; out.message = sq_error_text(25);
+  return move out;
+}
+
+fn wa_single_group(size: i64, count: i64) -> bool
+  requires 4 <= size && size <= MAX_LEN
+  ensures result ==> 0 <= count && count <= MAX_LEN && size == 4+2*count
+  ensures 0 <= count && count <= MAX_LEN && size == 4+2*count ==> result
+{
+  if count < 0 || count > MAX_LEN { return false; }
+  return size == 4+2*count;
+}
+
+fn wa_write(inout s: SessionDb, input: WaInput, changes: WaChanges, head: Vec<String>, notice: Vec<String>, cold: Vec<String>,
+  compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  requires len(head) == 3 && len(cold) >= 4 && len(compact) >= 4
+  requires string_eq(head[0],input.session) && string_eq(cold[0],input.session) && string_eq(compact[0],input.session)
+  requires len(plan) > 0 ==> len(plan) >= 5 && plan[4] == len(plan) && 0 <= plan[0] && plan[0] < len(ids) && string_eq(ids[plan[0]],input.session)
+{
+  if !wa_accept(input.kind) { return sw_write_session(inout s,head,notice,cold,compact,ids,texts,plan); }
+  let mut draft: Vec<String> = vec_new::<String>();
+  wr_push(inout draft,string_from(input.session));
+  wr_push(inout draft,string_from(input.revision));
+  if string_eq(input.kind,"repeat") { wr_push(inout draft,string_from("null")); }
+  else { wr_push(inout draft,string_from(input.request.text)); }
+  wr_push(inout draft,string_from(input.last));
+  let mut receipt: Vec<String> = vec_new::<String>();
+  if len(changes.receipt) > 0 {
+    wr_push(inout receipt,string_from(input.host));
+    wr_push(inout receipt,string_from(input.receipt_id));
+    wr_push(inout receipt,string_from(input.session));
+    wr_push(inout receipt,string_from(changes.receipt));
+    wr_push(inout receipt,string_from(input.accepted_at));
+    wr_push(inout receipt,string_from(changes.execution));
+    wr_push(inout receipt,string_from("0"));
+  }
+  let mut write: Vec<String> = vec_new::<String>();
+  wr_push(inout write,string_from(input.session));
+  wr_push(inout write,string_from(input.revision));
+  wr_push(inout write,string_new());
+  return sw_accept(inout s,draft,head,notice,cold,compact,ids,texts,plan,receipt,write);
+}
+
+fn wa_persist(inout s: SessionDb, input: WaInput, changes: WaChanges, take head: Vec<String>, notice: Vec<String>,
+  cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
+  let mut heads: Vec<String> = move head;
+  let mut turns: Vec<String> = move texts;
+  if len(heads) != 3 { return wa_invalid(); }
+  let next: String = wa_head(vec_get::<String>(heads,1),input,changes);
+  if len(next) == 0 { return wa_invalid(); }
+  let prior: String = replace(inout heads[1],move next);
+  if !wa_session(input.session,heads,cold,compact) || !wq_same_session(heads,ids,plan) { return wa_invalid(); }
+  if !wa_single_group(len(cold),sw_count_value(vec_get::<String>(cold,3))) { return wa_invalid(); }
+  if !wa_single_group(len(compact),sw_count_value(vec_get::<String>(compact,3))) { return wa_invalid(); }
+  if !wa_turn(input,changes,inout turns,plan) { return wa_invalid(); }
+  return wa_write(inout s,input,changes,heads,notice,cold,compact,ids,turns,plan);
+}
+
+// sw_accept and sw_write_session own the transaction and rollback. Never
+// publish a tentative change on a rejected receipt, failed draft or retry.
+pub fn sw_admission(inout s: SessionDb, input: WaInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WaResult ! fs, alloc
+  ensures !result.changes.changed ==> wa_clean(result.changes)
+  ensures result.changes.keep_on_error ==> wa_keep(input.kind)
+  ensures result.saved.code != 0 && !wa_keep(input.kind) ==> wa_clean(result.changes)
+  ensures result.saved.code != 0 && result.changes.changed ==> result.changes.keep_on_error
+  ensures result.conflict ==> wa_clean(result.changes)
+  ensures (input.archived || input.removed) && wa_accept(input.kind) ==> wa_clean(result.changes)
+  ensures len(input.prior) > 0 || len(input.queued) > 0 ==> wa_clean(result.changes) && result.conflict == wa_conflict(input)
+{
+  if len(input.prior) > 0 || len(input.queued) > 0 {
+    return WaResult { saved: sw_empty(), changes: wa_empty(), conflict: wa_conflict(input) };
+  }
+  let mut changes: WaChanges = wa_plan(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if changes.changed && wa_accept(input.kind) {
+    let ready: i64 = sw_accept_ready(inout s,input.removed,input.revision);
+    saved.code = ready;
+    if saved.code == 0 && input.archived { saved.code = 29; }
+  }
+  if wq_should_save(saved.code,0,changes.changed,save) {
+    saved = wa_persist(inout s,input,changes,move head,notice,cold,compact,ids,move texts,plan);
+  }
+  if saved.code != 0 && !changes.keep_on_error { changes = wa_empty(); }
+  return WaResult { saved: move saved, changes: move changes, conflict: false };
+}

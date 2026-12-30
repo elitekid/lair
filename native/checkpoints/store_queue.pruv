@@ -642,7 +642,10 @@ fn wq_patch_turn(inout texts: Vec<String>, turn_id: str, end: str) -> () ! alloc
 }
 
 // Exactly one head and at most one group. Other entries in ids may be deferred detail sources.
-fn wq_same_session(head_rows: Vec<String>, ids: Vec<String>, plan: Vec<i64>) -> bool ! alloc {
+fn wq_same_session(head_rows: Vec<String>, ids: Vec<String>, plan: Vec<i64>) -> bool ! alloc
+  ensures result ==> len(head_rows) == 3
+  ensures result && len(plan) > 0 ==> len(plan) >= 5 && plan[4] == len(plan) && 0 <= plan[0] && plan[0] < len(ids) && string_eq(ids[plan[0]],head_rows[0])
+{
   if len(head_rows) != 3 { return false; }
   let id: ref str = vec_get::<String>(head_rows,0);
   let stored: String = wq_id(vec_get::<String>(head_rows,1),"id");

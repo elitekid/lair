@@ -206,13 +206,6 @@ export function holdForOrigin(item: QueuedRequest, origin: string, reason: strin
   setHeldReason(item, reason, reasonI18n);
 }
 
-/** Put the item in a folder wait. */
-export function markWaiting(item: QueuedRequest, waitingFor: NonNullable<QueuedRequest['waitingFor']>): void {
-  item.state = 'waiting';
-  item.waitingFor = waitingFor;
-  item.folderWait = true;
-}
-
 export function clearWaitingFor(item: QueuedRequest): void {
   delete item.waitingFor;
 }
@@ -220,10 +213,6 @@ export function clearWaitingFor(item: QueuedRequest): void {
 /** Record that the awaited resource cannot be confirmed released. Items may share one waitingFor object. */
 export function setStuck(item: QueuedRequest, stuck: string): void {
   item.waitingFor!.stuck = stuck;
-}
-
-export function setStartChoice(item: QueuedRequest, choice: QueuedRequest['startChoice']): void {
-  item.startChoice = choice;
 }
 
 /** Attach a copy of the budget reference. */
@@ -247,6 +236,16 @@ export function applyDeliveryChanges(session: Holder, changes: {
     }
   }
   if (changes.additions.length) session.queue = [...(session.queue ?? []), ...changes.additions.map(value => JSON.parse(value))];
+}
+
+/** Edits address the original positions. Folder waits publish a detached
+ * queue while appending during a run retains existing item identities. */
+export function applyAdmissionQueue(session: Holder, changes: {
+  from: number[]; edits: { index: number; fields: { name: string; value: string }[] }[];
+}, item: QueuedRequest | undefined, clone: boolean): void {
+  const source = clone ? queueCloneOf(session) : session;
+  applyDeliveryChanges(source, { edits: changes.edits, additions: [] });
+  replaceOrDeleteQueue(session, changes.from.map(index => index < 0 ? item! : source.queue![index]));
 }
 
 /** Holds and releases publish a detached queue. Pruning retains the surviving objects. */

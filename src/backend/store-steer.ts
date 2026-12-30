@@ -84,7 +84,6 @@ export type SteerCommit = (session: Session, input: SteerInput, mode: SteerSave,
 
 interface SteerNative {
   wsSameTarget(run: Target, pick: Target): boolean;
-  wsSteerable(item: ReturnType<typeof steerItem>, run: Target, files: boolean): boolean;
   wsPlan(batch: SteerBatch): SteerPlan;
   swSteer(db: SessionDb, input: SteerInput, save: boolean, single: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; changes: SteerChanges };

@@ -42,10 +42,6 @@ export function sameTarget(turn: Turn, pick: NonNullable<QueuedRequest['executio
   return steerNative().wsSameTarget(runningTarget(turn), pickedTarget(pick));
 }
 
-export function steerable(item: QueuedRequest, turn: Turn, files: boolean): boolean {
-  return steerNative().wsSteerable(steerItem(item), runningTarget(turn), files);
-}
-
 type ManualSend = { id: string; sender?: SentFrom };
 
 function composeGroups(deps: DeliveryDeps, session: Session, groups: SteerPlan['groups'], cutLong: boolean) {

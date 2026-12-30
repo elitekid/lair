@@ -2,18 +2,15 @@ import { ENGINE_LABELS } from '../shared/contracts';
 import { ADMIN_TASK_KEYS, ADMIN_TASKS, ENGINE_UPDATE_HOLD, PREP_HOLD } from './admin-holds';
 import { randomUUID } from 'node:crypto';
 import { wire, type WireText } from '../shared/i18n/wire';
-import type { Attachment, AttentionEvent, QueuedRequest, Session, Snapshot, Turn } from '../shared/contracts';
-import type { SentFrom } from '../shared/contracts';
+import type { Attachment, AttentionEvent, QueuedRequest, SentFrom, Session, Snapshot, Turn } from '../shared/contracts';
+import type { TurnStartSpec } from './turn-start-types';
 import type { EngineId } from '../shared/core-types';
-import type { BudgetRef, BudgetSize } from '../shared/request-budget';
 import type { BudgetWiring } from './budget-wiring';
-import type { ReceiptAccept, SessionStore } from './store';
-import { cancelRecoveryIn, queuedTurnSpec } from './run-end';
-import { chainedChoice } from './start-account';
+import type { SessionStore } from './store';
+import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, queuedTurnSpec } from './run-end';
+import { startRules } from './start-account';
 import { message } from './requests/common';
 import { heldNotice, wireReason } from './wire-reason';
-import { copySession } from './turn-detail';
-import { appendItem, clearHeldReason, clearWaitingFor, holdItem, markWaiting, publishQueueClone, removeIds, replaceQueue, setStartChoice, withQueue } from './queue-state';
 
 /** One write reservation. admin reserves space for management operations such as merging or cleanup. */
 /** unconfirmed retains the reservation until app restart when command completion, including cleanup of surviving processes, could not be verified. */
@@ -36,39 +33,15 @@ export interface FolderWaitDeps {
   noticeI18n: ReadonlyMap<string, WireText>;
   callerBudget: BudgetWiring['callerBudget'];
   invalidatePlanning: (sessionId: string) => void;
-  save: SessionStore['save'];
-  accept: SessionStore['accept'];
-  forgetRecovery: (live: Session, saved: Session) => void;
+  admit: SessionStore['admit'];
+  clearRecoveryTimer: (sessionId: string) => void;
   changed: (sessionId?: string) => void;
   snapshot: (sessionId: string) => Snapshot;
 }
 
-/** Request fields that survive a wait in the queue. */
-interface QueueableSpec { id: string; text: string; attachments: Attachment[]; sentFrom?: SentFrom; budget?: BudgetRef; budgetSize?: BudgetSize;
-  requestSource?: QueuedRequest['requestSource']; omitMissingFolders?: true;
-  execution?: QueuedRequest['execution']; startChoice?: QueuedRequest['startChoice']; noParentReport?: true; parentReport?: true; aiWritten?: true; settingsTopic?: string; originApproval?: QueuedRequest['originApproval'] }
-
-/** A pending queue item carrying everything the request was accepted with. */
-function queuedFrom(spec: QueueableSpec, budget: BudgetRef | undefined, now: string): QueuedRequest {
-  return { id: spec.id, text: spec.text, createdAt: now, state: 'pending',
-    ...(spec.attachments.length ? { attachments: spec.attachments } : {}),
-    ...(spec.sentFrom ? { sentFrom: structuredClone(spec.sentFrom) } : {}), ...(spec.originApproval ? { originApproval: spec.originApproval } : {}), ...(budget ? { budget } : {}),
-    ...(spec.budgetSize ? { budgetSize: spec.budgetSize } : {}), ...(spec.execution ? { execution: { ...spec.execution } } : {}),
-    ...(spec.startChoice ? { startChoice: structuredClone(spec.startChoice) } : {}),
-    // On wake, startTurn reads the flag suppressing delivery to the parent from the queued item.
-    ...(spec.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
-    ...(spec.requestSource ? { requestSource: spec.requestSource } : {}),
-    ...(spec.noParentReport ? { noParentReport: true as const } : {}), ...(spec.parentReport ? { parentReport: true as const } : {}), ...(spec.aiWritten ? { aiWritten: true as const } : {}),
-    ...(spec.settingsTopic ? { settingsTopic: spec.settingsTopic } : {}) };
-}
-
 /** Queue a scheduled run behind a running request, which takes it at once. If that request ends first, the run starts next with its own target. */
-export function queueForRun(deps: { accept: SessionStore['accept']; drain: (session: Session) => void }, session: Session, turn: Turn, spec: QueueableSpec): void {
-  const now = new Date().toISOString();
-  const queue = [...(session.queue ?? []), queuedFrom(spec, spec.budget ?? (turn.budget ? { ...turn.budget } : undefined), now)];
-  deps.accept({ ...withQueue(session, queue), updatedAt: now }, undefined, spec.text);
-  replaceQueue(session, queue);
-  session.updatedAt = now;
+export function queueForRun(deps: { admit: SessionStore['admit']; drain: (session: Session) => void }, session: Session, turn: Turn, spec: TurnStartSpec): void {
+  deps.admit(session, { kind: 'run', spec, fallback: turn.budget });
   deps.drain(session);
 }
 
@@ -76,41 +49,19 @@ export function queueForRun(deps: { accept: SessionStore['accept']; drain: (sess
  * Queue for folder access without starting. Mark existing queued items as waiting, or enqueue a new item preserving
  * the request ID, attachments and receipt. Never merge with other queued items.
  */
-export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: QueueableSpec & { draftRevision?: number; fromQueue?: QueuedRequest[]; receiptRef?: { hostId: string; requestId: string } },
+export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: TurnStartSpec,
   holder: WriteHold | NonNullable<QueuedRequest['waitingFor']>, notice?: string): Snapshot {
   const waitingFor = 'kind' in holder ? deps.waitingForOf(holder) : holder;
   // Store the delayed start notice (worktree or chat folder) with its UI localization fields because the text-to-i18n map evicts entries after 50.
   if (notice) deps.pendingNotices.set(session.id, { title: notice, i18n: deps.noticeI18n.get(notice) });
-  const now = new Date().toISOString();
-  const next = copySession(session);
-  let receipt: ReceiptAccept | undefined;
-  if (spec.fromQueue) {
-    const ids = new Set(spec.fromQueue.map(item => item.id));
-    for (const item of next.queue ?? []) {
-      if (!ids.has(item.id)) continue;
-      markWaiting(item, waitingFor);
-      // Record the chat account change on every batch item so each advance receipt can reconcile the old account with the current one on wake.
-      if (spec.startChoice) setStartChoice(item, chainedChoice(item.startChoice, spec.startChoice));
-      clearHeldReason(item);
-    }
-  } else {
-    // Prefer the budget reference passed to startTurn by the scheduled run. Otherwise retain the submitted request's reference on the queued item.
-    const senderBudget = spec.budget ? { ...spec.budget } : deps.callerBudget(spec.sentFrom, session);
-    if (!(next.queue ?? []).some(item => item.id === spec.id)) {
-      appendItem(next, { ...queuedFrom(spec, senderBudget, now), state: 'waiting', waitingFor, folderWait: true });
-    }
-    next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !spec.attachments.some(attachment => attachment.id === file.id));
-    next.updatedAt = now;
-    receipt = spec.receiptRef ? { hostId: spec.receiptRef.hostId, requestId: spec.receiptRef.requestId, state: 'queued' } : undefined;
-  }
-  // New requests queued for folder access also cancel scheduled continuation.
+  const fallback = !spec.fromQueue && !spec.budget ? deps.callerBudget(spec.sentFrom, session) : undefined;
   deps.invalidatePlanning(session.id);
-  cancelRecoveryIn(next);
-  if (spec.fromQueue) deps.save(next); else deps.accept(next, spec.draftRevision, spec.text, receipt);
-  if (!next.recovery && session.recovery) deps.forgetRecovery(session, next);
-  publishQueueClone(session, next);
-  session.pendingAttachments = structuredClone(next.pendingAttachments);
-  session.updatedAt = next.updatedAt;
+  const result = deps.admit(session, {
+    kind: spec.fromQueue ? 'batch' : 'wait', spec, fallback, waiting: waitingFor,
+    switches: spec.fromQueue && spec.startChoice ? startRules().slice(112, 120) : [],
+    legacy: RECOVERY_HOLD_REASON, failed: RECOVERY_FAILED_HOLD_REASON, failedI18n: wire('wireWork.held.previousFailed'),
+  });
+  if (result.cancelled) deps.clearRecoveryTimer(session.id);
   deps.changed();
   return deps.snapshot(session.id);
 }
@@ -142,7 +93,7 @@ export interface FolderWakeDeps {
   startTurn: (session: Session, spec: { id: string; text: string; attachments: Attachment[]; fromQueue: QueuedRequest[];
     receiptRefs?: Array<{ hostId: string; requestId: string }>; sentFrom?: SentFrom;
     execution?: QueuedRequest['execution']; startChoice?: QueuedRequest['startChoice']; settingsTopic?: string }) => Promise<unknown>;
-  save: SessionStore['save'];
+  admit: SessionStore['admit'];
   reportError: (message: string, i18n?: WireText) => void;
   changed: (sessionId?: string) => void;
   announce: (session: Session, event: Omit<AttentionEvent, 'sessionId' | 'title'>) => void;
@@ -212,12 +163,10 @@ function wakeAfterCheck(deps: FolderWakeDeps, check: Promise<void>): void {
  * Check whether its budget is now idle and can close. Never auto-start even if saving fails.
  */
 export function dropWaiting(deps: FolderWakeDeps, session: Session, itemId: string): void {
-  if (!(session.queue ?? []).some(item => item.id === itemId && item.state === 'waiting')) return;
-  const next = copySession(session);
-  removeIds(next, new Set([itemId]));
-  try { deps.save(next); }
-  catch (error) { deps.reportError(`폴더 대기를 지운 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) })); }
-  publishQueueClone(session, next);
+  const result = deps.admit(session, { kind: 'drop', id: itemId }, error => {
+    deps.reportError(`폴더 대기를 지운 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) }));
+  });
+  if (!result.changed) return;
   deps.changed();
   deps.closeBudget(session);
   deps.checkReport(session.id);
@@ -225,12 +174,10 @@ export function dropWaiting(deps: FolderWakeDeps, session: Session, itemId: stri
 
 /** Put a folder wait on manual hold after startup failure. Never auto-start even if saving fails. */
 export function holdWaiting(deps: FolderWakeDeps, session: Session, itemId: string, reason: string, reasonI18n?: WireText): void {
-  if (!(session.queue ?? []).some(item => item.id === itemId && item.state === 'waiting')) return;
-  const next = copySession(session);
-  for (const item of next.queue ?? []) if (item.id === itemId) { holdItem(item, reason, reasonI18n); clearWaitingFor(item); }
-  try { deps.save(next); }
-  catch (error) { deps.reportError(`폴더 대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) })); }
-  publishQueueClone(session, next);
+  const result = deps.admit(session, { kind: 'hold', id: itemId, reason, i18n: reasonI18n }, error => {
+    deps.reportError(`폴더 대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.folderWaitHoldNotSaved', { reason: message(error) }));
+  });
+  if (!result.changed) return;
   deps.changed();
   deps.announce(session, heldNotice(itemId, reason, reasonI18n));
   deps.checkReport(session.id);

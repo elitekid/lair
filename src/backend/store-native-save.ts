@@ -1,4 +1,5 @@
 import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
+import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
 import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
 import { applyQueueFlow } from './queue-state';
@@ -321,6 +322,64 @@ export function queueAct(db: SessionDb, ctx: SaveState, session: Session, input:
   return commitSessions(db, ctx, rows, () => swNative().swQueueAct(db, command, facts, ...rows.sessionValues()));
 }
 
+/** Use the same single-turn plan as accept. A detail retry always patches
+ * the original rows again, never a row containing the new item already. */
+export function admit(db: SessionDb, ctx: SaveState, session: Session, command: Admission, report?: (error: unknown) => void) {
+  const native = admissionNative();
+  const input = admissionInput(session, command);
+  const rows = new SaveRows();
+  // A matching repeat has to be checked before readiness and lock checks.
+  // A stale wake has no waiting row to serialize. Neither path opens turns.
+  if (input.prior || input.queued || ('id' in command && !session.queue?.some(item => item.id === command.id && item.state === 'waiting'))) {
+    const result = native.swAdmission(db, input, false, ...rows.sessionValues());
+    if (result.conflict) throw new WireError(wire('wireRequests.receipt.sameIdOtherContent'), '같은 요청 번호에 다른 내용이나 첨부가 들어왔어.');
+    return publishAdmission(session, command, result.changes);
+  }
+  const temporary = ctx.isTemporary(session.id);
+  const spec = 'spec' in command && command.kind !== 'batch' ? command.spec : undefined;
+  const revision = command.kind === 'wait' || command.kind === 'follow' ? command.spec.draftRevision : undefined;
+  input.revision = revision === undefined ? '' : countValue(revision);
+  input.removed = !temporary && ctx.removed.has(session.id);
+  let changes: AdmissionChanges | undefined;
+  try {
+    if (temporary && spec) ctx.refuseEndedTemporary(session.id);
+    input.archived = !!spec && !temporary && ctx.packs.has(session.id);
+    const save = !temporary && !input.removed && !input.archived;
+    if (save) {
+      input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
+      const current = 'currentTurnId' in command ? command.currentTurnId : undefined;
+      if (current !== undefined) {
+        turnInput(rows, session, SINGLE, session.turns.findIndex(turn => turn.id === current));
+        planHead(rows, session);
+      } else {
+        if (input.recovery && ctx.packs.has(session.id) && session.turns.some(turn => turn.id === input.stale)) throw archivedError();
+        writeSession(db, ctx, session, false, undefined, rows);
+      }
+      if (spec) input.last = JSON.stringify(session.turns.at(-1)?.prompt ?? null);
+      if (input.receipt) input.acceptedAt = new Date().toISOString();
+    }
+    commitSessions(db, ctx, rows, () => {
+      const result = native.swAdmission(db, input, save, ...rows.sessionValues());
+      changes = result.changes;
+      if (result.saved.code === 29) throw archivedError();
+      checkAcceptReady(result.saved.code);
+      return result.saved;
+    });
+    if (temporary && spec && changes!.changed) {
+      if (spec.receiptRef && changes!.receipt) ctx.temporaryLedger.acceptReceipt({
+        ...spec.receiptRef, state: changes!.receipt, executionId: changes!.execution || undefined,
+      }, session.id);
+      ctx.temporaryLedger.clearDraftIfSent(session.id, revision, command.kind === 'repeat' ? session.turns.at(-1)?.prompt : spec.text);
+    }
+  } catch (error) {
+    if (!report) throw error;
+    changes ??= native.swAdmission(db, input, false, ...new SaveRows().sessionValues()).changes;
+    if (changes.changed && !changes.keepOnError) throw error;
+    if (changes.keepOnError) report(error);
+  }
+  return publishAdmission(session, command, changes!);
+}
+
 /** Pruning is visible to save listeners. Hold and release replace the queue after save. */
 export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, command: QueueFlow, report: (error: unknown) => void) {
   const queue = session.queue;
@@ -580,6 +639,11 @@ export function cancelSentTurn(db: SessionDb, ctx: SaveState, next: Session, rem
   return retract(db, ctx, next, 'cancel', removedTurnId, draftText, expectedRevision, receipts, tombstones);
 }
 
+function checkAcceptReady(ready: number): void {
+  if (ready === 27) throw new WireError(wire('wireRecords.store.sendDraftRevisionInvalid'), '전송할 초안의 저장 버전을 확인할 수 없어.');
+  if (ready === 28) throw new WireError(wire('wireRecords.store.requestSessionRemoved'), '삭제한 대화라 요청을 받지 않았어.');
+}
+
 export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRevision?: number, sentText?: string, receipt?: ReceiptAccept | ReceiptAccept[], currentTurnId?: string): Draft {
   const ready = swNative().swAcceptReady(db, ctx.removed.has(session.id), draftRevision === undefined ? '' : countValue(draftRevision));
   if (ctx.isTemporary(session.id)) {
@@ -590,8 +654,7 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
     }
     return ctx.temporaryLedger.clearDraftIfSent(session.id, draftRevision, sentText ?? session.turns.at(-1)?.prompt);
   }
-  if (ready === 27) throw new WireError(wire('wireRecords.store.sendDraftRevisionInvalid'), '전송할 초안의 저장 버전을 확인할 수 없어.');
-  if (ready === 28) throw new WireError(wire('wireRecords.store.requestSessionRemoved'), '삭제한 대화라 요청을 받지 않았어.');
+  checkAcceptReady(ready);
   refuseArchived(ctx, session.id);
   const revision = String(draftRevision ?? '');
   const rows = new SaveRows();

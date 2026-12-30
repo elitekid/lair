@@ -524,6 +524,10 @@ export class SessionStore {
     return saving.queueAct(this.db, this.state, session, facts);
   }
 
+  admit(session: Session, command: import('./store-admission').Admission, report?: (error: unknown) => void) {
+    return saving.admit(this.db, this.state, session, command, report);
+  }
+
   steerFlow(session: Session, input: import('./store-steer').SteerInput, mode: import('./store-steer').SteerSave,
     publish?: (changes: import('./store-steer').SteerChanges) => void) {
     return saving.steerFlow(this.db, this.state, session, input, mode, publish);

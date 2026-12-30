@@ -1,0 +1,228 @@
+// Only the selected request and the queue fields needed for this command
+// cross the boundary. Text and optional values are JSON.stringify fragments.
+pub struct WaRow {
+  id: String, state: String, held_for: String, key: String, reason: String, choice: String, order: Vec<String>
+}
+pub struct WaRequest {
+  text: String, attachments: String, files: Vec<String>, sender: String, source: String,
+  budget: String, fallback: String, size: String, execution: String, choice: String, choice_order: Vec<String>,
+  approval: String, omit: bool, quiet: bool, parent: bool, ai: bool, topic: String
+}
+pub struct WaInput {
+  kind: String, session: String, id: String, now: String, request: WaRequest, queue: Vec<WaRow>,
+  prior: String, prior_files: String, queued: String, queued_files: String, selected: String,
+  pending: Vec<String>, batch: Vec<String>, waiting: String, switches: Vec<i64>, reason: String, i18n: String,
+  recovery: bool, origin: String, stale: String, legacy: String, failed: String, failed_i18n: String,
+  available: bool, files: bool, run: WsTarget, turn: String, position: i64, turn_order: Vec<String>,
+  head_order: Vec<String>, receipt: bool, host: String, receipt_id: String, accepted_at: String,
+  revision: String, last: String, removed: bool, archived: bool
+}
+pub struct WaChanges {
+  changed: bool, keep_on_error: bool, replace_queue: bool, from: Vec<i64>, edits: Vec<WdEdit>,
+  item: String, steer: String, updated: String, filter_files: bool, pending: Vec<i64>,
+  recovery_end: String, receipt: String, execution: String
+}
+pub struct WaResult { saved: Sw_Result, changes: WaChanges, conflict: bool }
+
+// A prior merged part or turn takes precedence over a queued copy. The owner
+// reads just the matching content before checking engine availability.
+pub fn wa_conflict(input: WaInput) -> bool
+  ensures result ==> (len(input.prior) > 0 && (!string_eq(input.prior,input.request.text) || !string_eq(input.prior_files,input.selected))) || (len(input.prior) == 0 && len(input.queued) > 0 && (!string_eq(input.queued,input.request.text) || !string_eq(input.queued_files,input.selected)))
+  ensures len(input.prior) > 0 && (!string_eq(input.prior,input.request.text) || !string_eq(input.prior_files,input.selected)) ==> result
+  ensures len(input.prior) == 0 && len(input.queued) > 0 && (!string_eq(input.queued,input.request.text) || !string_eq(input.queued_files,input.selected)) ==> result
+{
+  if len(input.prior) > 0 { return !string_eq(input.prior,input.request.text) || !string_eq(input.prior_files,input.selected); }
+  return len(input.queued) > 0 && (!string_eq(input.queued,input.request.text) || !string_eq(input.queued_files,input.selected));
+}
+
+fn wa_first(queue: Vec<WaRow>, id: str, waiting: bool) -> i64
+  ensures 0 <= result && result <= len(queue)
+  ensures forall k in 0..result: !string_eq(queue[k].id,id) || (waiting && !string_eq(queue[k].state,"waiting"))
+  ensures result < len(queue) ==> string_eq(queue[result].id,id) && (!waiting || string_eq(queue[result].state,"waiting"))
+  ensures result == len(queue) ==> (forall k in 0..len(queue): !string_eq(queue[k].id,id) || (waiting && !string_eq(queue[k].state,"waiting")))
+  ensures (forall k in 0..len(queue): !string_eq(queue[k].id,id) || (waiting && !string_eq(queue[k].state,"waiting"))) ==> result == len(queue)
+{
+  for i in 0..len(queue)
+    invariant forall k in 0..i: !string_eq(queue[k].id,id) || (waiting && !string_eq(queue[k].state,"waiting"))
+  {
+    let row: ref WaRow = vec_get::<WaRow>(queue,i);
+    if string_eq(row.id,id) && (!waiting || string_eq(row.state,"waiting")) { return i; }
+  }
+  return len(queue);
+}
+
+pub fn wa_keep(kind: str) -> bool
+  ensures result ==> string_eq(kind,"drop") || string_eq(kind,"hold")
+  ensures string_eq(kind,"drop") || string_eq(kind,"hold") ==> result
+{ return string_eq(kind,"drop") || string_eq(kind,"hold"); }
+
+pub fn wa_accept(kind: str) -> bool
+  ensures result ==> string_eq(kind,"wait") || string_eq(kind,"run") || string_eq(kind,"follow") || string_eq(kind,"repeat")
+  ensures string_eq(kind,"wait") || string_eq(kind,"run") || string_eq(kind,"follow") || string_eq(kind,"repeat") ==> result
+{ return string_eq(kind,"wait") || string_eq(kind,"run") || string_eq(kind,"follow") || string_eq(kind,"repeat"); }
+
+fn wa_change(kind: str, found: bool) -> bool
+  ensures result ==> string_eq(kind,"batch") || string_eq(kind,"wait") || (wa_keep(kind) && found) || (wa_accept(kind) && !found)
+  ensures string_eq(kind,"batch") || string_eq(kind,"wait") || (wa_keep(kind) && found) || (wa_accept(kind) && !found) ==> result
+{
+  if string_eq(kind,"batch") || string_eq(kind,"wait") { return true; }
+  if wa_keep(kind) { return found; }
+  return wa_accept(kind) && !found;
+}
+
+fn wa_append(accept: bool, found: bool, steer: bool) -> bool
+  ensures result ==> accept && !found && !steer
+  ensures accept && !found && !steer ==> result
+{ return accept && !found && !steer; }
+
+// -1 is the single new item. Every other position refers to the original
+// queue. A drop skips exactly the selected waiting row, even for repeated IDs.
+fn wa_sources(size: i64, target: i64, drop: bool, append: bool) -> Vec<i64> ! alloc
+  requires 0 <= target && target <= size && size <= MAX_LEN
+  requires drop ==> target < size
+  requires append ==> target == size && size < MAX_LEN
+  ensures drop ==> len(result) == size-1
+  ensures !drop && !append ==> len(result) == size
+  ensures append ==> len(result) == size+1 && result[size] == -1
+  ensures forall k in 0..len(result): (!drop && k < size ==> result[k] == k) && (drop && k < target ==> result[k] == k) && (drop && k >= target ==> result[k] == k+1)
+{
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  let end: i64 = if drop { size-1 } else { size };
+  for i in 0..end
+    invariant len(rows) == i
+    invariant forall k in 0..i: (!drop || k < target ==> rows[k] == k) && (drop && k >= target ==> rows[k] == k+1)
+  {
+    let at: i64 = if drop && i >= target { i+1 } else { i };
+    rows = vec_push::<i64>(move rows,at);
+  }
+  if append { rows = vec_push::<i64>(move rows,-1); }
+  return move rows;
+}
+
+fn wa_steer(follow: bool, available: bool, item: WsItem, run: WsTarget, files: bool) -> bool
+  ensures result ==> follow && available && ws_steerable(item,run,files)
+  ensures follow && available && ws_steerable(item,run,files) ==> result
+{ return follow && available && ws_steerable(item,run,files); }
+
+fn wa_candidate(input: WaInput) -> WsItem ! alloc {
+  let empty: WsTarget = WsTarget { engine: string_new(), model: string_new(), account: string_new() };
+  return WsItem { id: string_from(input.id), state: string_from("pending"), continuation: false,
+    refused: false, target: move empty, text: len(input.request.text) > 2, nonblank: !wq_blank(input.request.text),
+    files: len(input.request.files) > 0, ids: vec_new::<String>() };
+}
+
+fn wa_release(held: bool, same: bool, key: str, legacy: bool) -> bool
+  ensures result ==> held && same && (string_eq(key,"wireWork.held.recoveryWaiting") || (len(key) == 0 && legacy))
+  ensures held && same && (string_eq(key,"wireWork.held.recoveryWaiting") || (len(key) == 0 && legacy)) ==> result
+{ return held && same && (string_eq(key,"wireWork.held.recoveryWaiting") || (len(key) == 0 && legacy)); }
+
+// Use the chain_switch section of rating.start_rules. Missing account IDs
+// denote engine login, distinct from a present empty string.
+fn wa_chain(switches: Vec<i64>, bits: i64) -> bool
+  requires 0 <= bits && bits < 8
+  ensures result ==> len(switches) == 8 && switches[bits] != 0
+  ensures len(switches) == 8 && switches[bits] != 0 ==> result
+{ return len(switches) == 8 && vec_get::<i64>(switches,bits) != 0; }
+
+fn wa_choice(input: WaInput, previous: str) -> String ! alloc {
+  let next: ref str = input.request.choice;
+  let before: bool = string_eq(wq_field(previous,"chatSwitched"),"true");
+  let after: bool = string_eq(wq_field(next,"chatSwitched"),"true");
+  let mut bits: i64 = if before { 1 } else { 0 };
+  if before && after {
+    let linked: bool = string_eq(wq_field(wq_field(previous,"toAccount"),"id"),wq_field(wq_field(next,"fromAccount"),"id"));
+    bits = if linked { 7 } else { 3 };
+  }
+  if !wa_chain(input.switches,bits) { return string_from(next); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"fromAccount",wq_field(previous,"fromAccount"));
+  return wd_merge(next,wd_ranges(next),input.request.choice_order,fields);
+}
+
+fn wa_edits(input: WaInput, target: i64, cancel: bool) -> Vec<WdEdit> ! alloc {
+  let mut edits: Vec<WdEdit> = vec_new::<WdEdit>();
+  for i in 0..len(input.queue) {
+    let row: ref WaRow = vec_get::<WaRow>(input.queue,i);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if string_eq(input.kind,"hold") && i == target {
+      wd_put(inout fields,"state","\"held\"");
+      wd_put(inout fields,"heldReason",input.reason);
+      wd_put(inout fields,"heldReasonI18n",input.i18n);
+      wd_put(inout fields,"waitingFor","");
+    } else if string_eq(input.kind,"batch") && wr_one_of(input.batch,row.id) {
+      wd_put(inout fields,"state","\"waiting\"");
+      wd_put(inout fields,"waitingFor",input.waiting);
+      wd_put(inout fields,"folderWait","true");
+      if len(input.request.choice) > 0 {
+        let choice: String = wa_choice(input,row.choice);
+        wd_put(inout fields,"startChoice",choice);
+      }
+      wd_put(inout fields,"heldReason","");
+      wd_put(inout fields,"heldReasonI18n","");
+    } else if cancel && wa_release(string_eq(row.state,"held"),string_eq(row.held_for,input.origin),row.key,string_eq(row.reason,input.legacy)) {
+      wd_put(inout fields,"heldReason",input.failed);
+      wd_put(inout fields,"heldReasonI18n",input.failed_i18n);
+    }
+    wd_edit(inout edits,i,fields);
+  }
+  return move edits;
+}
+
+fn wa_pending(pending: Vec<String>, files: Vec<String>) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(pending)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut kept: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(pending)
+    invariant len(kept) <= i
+    invariant forall k in 0..len(kept): 0 <= kept[k] && kept[k] < i
+    invariant forall k in 1..len(kept): kept[k-1] < kept[k]
+  {
+    if !wr_one_of(files,vec_get::<String>(pending,i)) { kept = vec_push::<i64>(move kept,i); }
+  }
+  return move kept;
+}
+
+// Follow-ups put requestSource first. The steering record is a projection
+// of the retained pending item, which the chain needs if delivery fails.
+fn wa_item(input: WaInput, spec: WaRequest, steer: bool) -> String ! alloc {
+  let follow: bool = string_eq(input.kind,"follow");
+  let wait: bool = string_eq(input.kind,"wait");
+  let mut out: String = string_from("{");
+  if follow && !steer { wd_pair(inout out,"requestSource",spec.source); }
+  let id: String = wq_quote(input.id);
+  let now: String = wq_quote(input.now);
+  wd_pair(inout out,"id",id);
+  wd_pair(inout out,"text",spec.text);
+  wd_pair(inout out,"createdAt",now);
+  if steer {
+    wd_pair(inout out,"status","\"sending\"");
+    wd_pair(inout out,"requestSource",spec.source);
+    wd_pair(inout out,"attachments",spec.attachments);
+    wd_pair(inout out,"settingsTopic",spec.topic);
+    wd_pair(inout out,"sentFrom",spec.sender);
+    return sn_add(move out,"}");
+  }
+  if wait { wd_pair(inout out,"state","\"waiting\""); }
+  else { wd_pair(inout out,"state","\"pending\""); }
+  wd_pair(inout out,"attachments",spec.attachments);
+  wd_pair(inout out,"sentFrom",spec.sender);
+  if follow && string_eq(wq_field(spec.sender,"via"),"\"ai\"") { wd_pair(inout out,"aiWritten","true"); }
+  wd_pair(inout out,"originApproval",spec.approval);
+  if len(spec.budget) > 0 { wd_pair(inout out,"budget",spec.budget); }
+  else { wd_pair(inout out,"budget",spec.fallback); }
+  wd_pair(inout out,"budgetSize",spec.size);
+  wd_pair(inout out,"execution",spec.execution);
+  wd_pair(inout out,"startChoice",spec.choice);
+  if spec.omit { wd_pair(inout out,"omitMissingFolders","true"); }
+  if !follow { wd_pair(inout out,"requestSource",spec.source); }
+  if spec.quiet { wd_pair(inout out,"noParentReport","true"); }
+  if spec.parent { wd_pair(inout out,"parentReport","true"); }
+  if spec.ai { wd_pair(inout out,"aiWritten","true"); }
+  wd_pair(inout out,"settingsTopic",spec.topic);
+  if wait {
+    wd_pair(inout out,"waitingFor",input.waiting);
+    wd_pair(inout out,"folderWait","true");
+  }
+  return sn_add(move out,"}");
+}

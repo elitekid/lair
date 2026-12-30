@@ -28,7 +28,7 @@ import { directArguments, directSameKey, retryDirectFields, retryTask, selection
 import { autoMain, firstToolTracker, openRun, runForLaunch } from './delegation/runs';
 import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
-import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
+import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -62,7 +62,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { claimOrigin, enqueueSteer, finishSteer, markSteerStart, newSteerChain, reopenChain, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
+import { claimOrigin, enqueueSteer, finishSteer, markSteerStart, newSteerChain, reopenChain, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -100,7 +100,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { appendItem, applyQueueResult, dropEmptyQueue, keepDeliveries, publishQueueClone, pushItem, removeIds, replaceQueue, setStuck, shareQueue, withQueue } from './queue-state';
+import { applyQueueResult, dropEmptyQueue, keepDeliveries, publishQueueClone, pushItem, removeIds, replaceQueue, setStuck, withQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -731,9 +731,8 @@ export class SessionService {
     noticeI18n: this.noticeI18n,
     callerBudget: (sentFrom, recipient) => this.budget.callerBudget(sentFrom, recipient),
     invalidatePlanning: sessionId => this.invalidatePlanning(sessionId),
-    save: session => this.store.save(session),
-    accept: (session, draftRevision, text, receipt) => this.store.accept(session, draftRevision, text, receipt),
-    forgetRecovery: (live, saved) => this.forgetRecovery(live, saved),
+    admit: (session, command) => this.store.admit(session, command),
+    clearRecoveryTimer: sessionId => this.clearRecoveryTimer(sessionId),
     changed: sessionId => this.changed(sessionId),
     snapshot: sessionId => this.snapshot(sessionId),
   };
@@ -829,7 +828,7 @@ export class SessionService {
     pendingCheck: engine => this.engineRequests.pendingCheck(engine),
     receiptRefsForIds: (sessionId, requestIds) => this.receiptRefsForIds(sessionId, requestIds),
     startTurn: (session, spec) => this.startTurn(session, spec),
-    save: session => this.store.save(session),
+    admit: (session, command, report) => this.store.admit(session, command, report),
     reportError: (text, i18n) => this.reportError(text, i18n),
     changed: sessionId => this.changed(sessionId),
     announce: (session, event) => this.announce(session, event),
@@ -1077,7 +1076,7 @@ export class SessionService {
       createSession: (request, extra) => this.creator.createSessionFrom(request, extra),
       startTurn: (session, spec) => this.startTurn(session, spec),
       takesRun: (session, target) => { const turn = this.steering(session); return Boolean(turn && (!target || sameTarget(turn, target)) && !this.preparing.has(session.id) && !this.restarting.has(session.id) && !this.ending.has(session.id) && !this.lockReasonOf(session)); },
-      joinRun: (session, spec) => { queueForRun({ accept: this.store.accept.bind(this.store), drain: live => this.drain(live) }, session, this.steering(session)!, spec); this.changed(); },
+      joinRun: (session, spec) => { queueForRun({ admit: this.store.admit.bind(this.store), drain: live => this.drain(live) }, session, this.steering(session)!, spec); this.changed(); },
       sendText: (sessionId, requestId, text, scheduleSource) => this.handleRequest({ kind: 'send', sessionId, requestId, text }, false, false, undefined, scheduleSource).then(() => undefined),
       callerBudget: caller => this.budget.callerBudget(caller), scheduleBudget: ref => this.budget.scheduleStart(ref),
       scheduleFreshBudget: session => this.budget.scheduleFresh(session),
@@ -5747,36 +5746,26 @@ export class SessionService {
     const parentSent = sentFrom?.via === 'ai' && sentFrom.sessionId === session.parent?.sessionId;
     const budgetRef = sender ?? (!parentSent && turn?.budget && !this.budget.turnHalted(turn) ? { ...turn.budget } : undefined);
     const now = new Date().toISOString();
-    const item: QueuedRequest = { ...incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled), id: request.requestId, text: request.text, createdAt: now, state: 'pending',
-      ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(budgetRef ? { budget: budgetRef } : {}),
-      ...(request.budgetSize ? { budgetSize: request.budgetSize } : {}), ...(settingsTopic ? { settingsTopic } : {}) };
+    const spec = {
+      ...incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled),
+      id: request.requestId, text: request.text, attachments, sentFrom, budget: budgetRef, budgetSize: request.budgetSize,
+      settingsTopic, draftRevision: request.draftRevision, receiptRef,
+    };
     // Hand over what arrived earlier first. Work that is still preparing takes the queue once its engine is ready.
     this.steerQueued(session);
     if (this.preparing.has(session.id)) this.preparingSkipped.add(session.id);
     const target = this.preparing.has(session.id) ? undefined : this.steerTarget(session);
-    const steer = target && steerable(item, target.turn, this.steerFiles(target.turn)) ? target : undefined;
-    // Raise same-session budgets before copying for admission. Save other budget owners separately after acceptance.
+    // Raise same-session budgets before admission. Save other budget owners separately after acceptance.
     const ownBudget = budgetRef?.sessionId === session.id;
     if (ownBudget) this.budget.raise(budgetRef, request.budgetSize, true);
-    const next = steer ? this.store.copyForSave(session) : { ...session };
-    next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !attachments.some(entry => entry.id === file.id));
-    next.updatedAt = now;
-    if (steer) {
-      const nextTurn = next.turns.find(entry => entry.id === steer.turn.id)!;
-      nextTurn.steers = [...(nextTurn.steers ?? []), steerOf(item, now)];
-    } else appendItem(next, item);
-    const receipt: ReceiptAccept | undefined = receiptRef
-      ? { hostId: receiptRef.hostId, requestId: receiptRef.requestId, state: steer ? 'accepted' : 'queued', executionId: steer?.turn.id }
-      : undefined;
-    this.store.accept(next, request.draftRevision, request.text, receipt, this.queueTurn(next));
-    // Mirror changes on the active object so final persistence cannot overwrite them.
-    session.pendingAttachments = next.pendingAttachments;
-    session.updatedAt = now;
-    if (steer) steer.turn.steers = structuredClone(next.turns.find(entry => entry.id === steer.turn.id)!.steers);
-    else shareQueue(session, next);
+    const { changed, steer } = this.store.admit(session, {
+      kind: 'follow', spec, now, target: target?.turn, files: !!target && this.steerFiles(target.turn),
+      currentTurnId: this.queueTurn(session),
+    });
+    if (!changed) return this.snapshot(session.id);
     if (!ownBudget) this.budget.raise(budgetRef, request.budgetSize); // Save external budget owners after acceptance. Leave one unit or unspecified size unchanged.
     this.changed();
-    if (steer) this.deliverSteer(session, steer.turn, item.id, item.text, steer.active, undefined, item);
+    if (steer && target) this.deliverSteer(session, target.turn, steer.id, steer.text, target.active, undefined, steer);
     return this.snapshot(session.id);
   }
 
@@ -5794,13 +5783,11 @@ export class SessionService {
     const attachments = structuredClone(source.attachments ?? []);
     if (!text.trim() && !attachments.length) throw new WireError(wire('wireRequests.service.retryNothingToSend'), '이 답에는 다시 보낼 요청 글이나 첨부가 없어.');
     // Avoid duplicate creation on retries with accepted IDs. Search inside merged requests for queued items started together.
-    const prior = receivedRequest(session, request.requestId);
-    const queued = session.queue?.find(item => item.id === request.requestId);
+    const spec = { id: request.requestId, text, attachments, sentFrom };
+    const prior = receivedRequest(session, spec.id);
+    const queued = session.queue?.find(item => item.id === spec.id);
     if (prior || queued) {
-      const ids = prior ? prior.attachmentIds : (queued!.attachments ?? []).map(file => file.id);
-      if ((prior?.text ?? queued!.text) !== text || JSON.stringify(ids) !== JSON.stringify(attachments.map(file => file.id))) {
-        throw new WireError(wire('wireRequests.receipt.sameIdOtherContent'), '같은 요청 번호에 다른 내용이나 첨부가 들어왔어.');
-      }
+      this.store.admit(session, { kind: 'repeat', spec, prior, queued });
       return this.snapshot(session.id);
     }
     const target = this.targetOf(session) ?? { engine: engineId };
@@ -5810,15 +5797,7 @@ export class SessionService {
     const locked = this.lockFault(session);
     if (locked) throw locked;
     this.checkedProject(session.projectPath);
-    const now = new Date().toISOString();
-    const next = { ...session };
-    appendItem(next, { id: request.requestId, text, createdAt: now, state: 'pending',
-      ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}) });
-    next.updatedAt = now;
-    this.store.accept(next, undefined, undefined, undefined, this.queueTurn(next));
-    // Mirror changes on the active object so final persistence cannot overwrite them.
-    shareQueue(session, next);
-    session.updatedAt = now;
+    this.store.admit(session, { kind: 'repeat', spec, currentTurnId: this.queueTurn(session) });
     this.changed();
     this.drain(session);
     return this.snapshot(session.id);

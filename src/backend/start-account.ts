@@ -286,14 +286,6 @@ export function receiptHashSession<T extends { account?: string }>(live: T, stor
   return stored !== live.account && receiptAccountKept(stored, live.account, choice) ? { ...live, account: stored } : live;
 }
 
-/** Chain queued switch records from A→B and B→C into A→C because the prepared receipt names A. */
-export function chainedChoice(previous: StartChoice | undefined, next: StartChoice): StartChoice {
-  let bits = Number(!!previous?.chatSwitched);
-  if (bits && next.chatSwitched) bits |= 2 | (previous!.toAccount?.id === next.fromAccount?.id ? 4 : 0);
-  const chained = startRules()[112 + bits];
-  return chained ? { ...structuredClone(next), fromAccount: structuredClone(previous!.fromAccount) } : structuredClone(next);
-}
-
 /** Use the fixed account in a stored sequence row. If blank, select automatically starting with the engine login. */
 export function recoveryStartInput(step: RecoveryStep, creditsAllowed: boolean, now: number, deps: StartAccountDeps) {
   const preferred = step.account === 'default' ? undefined : step.account;

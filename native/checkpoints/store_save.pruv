@@ -1782,7 +1782,11 @@ pub fn sw_retract_ready(inout s: SessionDb, removed: bool, text: str, revision: 
   return 1;
 }
 
-pub fn sw_accept_ready(inout s: SessionDb, removed: bool, revision: str) -> i64 ! fs, alloc {
+pub fn sw_accept_ready(inout s: SessionDb, removed: bool, revision: str) -> i64 ! fs, alloc
+  ensures result == 0 || result == 27 || result == 28
+  ensures removed ==> result != 0
+  ensures result == 28 ==> removed
+{
   if len(revision) != 0 && !sw_count(revision) { return 27; }
   if removed { return 28; }
   return 0;
