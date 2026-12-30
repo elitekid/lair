@@ -74,8 +74,22 @@ export function voiceQuietMs(text: string): number {
   return DONE_END.test(said) ? QUIET_DONE_MS : QUIET_DEFAULT_MS;
 }
 
+/** Whether most neighbouring word pairs of the heard text were read. A single word counts only against a very short reading, so "stop" still interrupts a long one. */
+function wordEcho(heard: string, spoken: string): boolean {
+  const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
+  const said = words(heard);
+  const source = words(spoken);
+  if (said.length < 2) return said.length === 1 && source.length <= 3 && source.includes(said[0]);
+  const read = ` ${source.join(' ')} `;
+  let found = 0;
+  for (let at = 0; at < said.length - 1; at++) if (read.includes(` ${said[at]} ${said[at + 1]} `)) found++;
+  return found / (said.length - 1) >= 0.5;
+}
+
 /** Whether speech heard during playback is the played sentence picked up by the microphone. */
 export function voiceEcho(heard: string, spoken: string): boolean {
+  // Pairs of letters occur in almost any long English sentence, so spaced Latin text is compared by words.
+  if (/\p{Script=Latin}/u.test(heard) && !/\p{Script=Hangul}/u.test(heard)) return wordEcho(heard, spoken);
   const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const said = plain(heard);
   const source = plain(spoken);

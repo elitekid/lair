@@ -793,6 +793,7 @@ export function dropVoiceUtterance(): void {
   const recording = current;
   if (!recording?.voice) return;
   for (const batch of recording.pending) batch.dropped = true;
+  recording.pending.length = 0;
   if (recording.speaking) {
     recording.batch.dropped = true;
     resetUtterance(recording);
@@ -823,7 +824,8 @@ function fieldShut(recording: Recording): boolean {
 async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: () => void): Promise<boolean> {
   if (!inputOpen()) { toast(inputBlockReason(true)); return false; }
   const field: DictationField = entry?.field ?? promptInput();
-  if (current || field.disabled || (entry && (field.readOnly || !field.isConnected))) return false;
+  // Voice chat does not write into the box on screen, so its lock does not apply.
+  if (current || (!voice && field.disabled) || (entry && (field.readOnly || !field.isConnected))) return false;
   const pane = focusedPane();
   const { sessionId, showingNew, terminal } = pane;
   const generation = app.multiGeneration;

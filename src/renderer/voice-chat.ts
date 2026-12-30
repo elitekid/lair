@@ -16,7 +16,8 @@ import { registerContextMenu } from './context-menu.js';
 import { toast } from './modals.js';
 import { onReadAloudChange, pauseReading, readAloudAvailable, readNotice, readReply, readingSpoken, readingState, resumeReading, stopReading, type ReadEnd } from './read-aloud.js';
 import { speechLangForNotice, speechText } from './speech-text.js';
-import { app, drafts, focusedPane, newChatText, paneSession, scheduleRender, sessionExists, sessionPanes, setNewChatText, type Pane } from './state.js';
+import { app, carryNewText, drafts, focusedPane, newChatText, paneSession, scheduleRender, sessionExists, sessionPanes, setNewChatText, type Pane } from './state.js';
+import { multiActive } from './multi-send.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { paintVoiceBar, wireVoiceBar, type VoiceBarAction, type VoiceBarView } from './voice-bar.js';
 import { voiceEcho } from './voice-gate.js';
@@ -109,7 +110,9 @@ let cardHeard = false;
 /** Playback is paused while the speech that interrupted it is transcribed. */
 let interrupting = false;
 let echoes = 0;
-/** Queue speech heard during sending. */
+/** What was being read when the current speech began, so an echo stays an echo after playback stops. */
+let overheard = '';
+/** Queue speech heard during sending or behind an unconfirmed send. */
 const deferred: Array<{ text: string; complete: boolean }> = [];
 /** The bound conversation as last read while no pane shows it. */
 let away: Session | null = null;
@@ -117,6 +120,7 @@ let awayFor: string | null = null;
 let awayBusy = false;
 let awayDirty = false;
 let awayTimer = 0;
+let awayAt = 0;
 let stopChanges: (() => void) | null = null;
 
 // The bound conversation
@@ -136,29 +140,33 @@ function boundSession(): Session | null {
 function here(): boolean {
   if (!bound) return false;
   const focused = focusedPane();
-  if (focused.terminal) return false;
+  // The multi-chat input sends to every selected chat, so it never belongs to voice chat.
+  if (focused.terminal || multiActive()) return false;
   const sessionId = paneSession(focused)?.id ?? null;
   if (bound.sessionId === null) return focused.id === bound.paneId && (sessionId === null || phase === 'sending');
   return sessionId === bound.sessionId;
 }
 
-async function fetchAway(): Promise<void> {
+/** Read the bound conversation that is not on screen, at most once per gap however many changes arrive. */
+function refreshAway(): void {
+  if (awayTimer) return;
   if (awayBusy) { awayDirty = true; return; }
+  awayTimer = window.setTimeout(() => { awayTimer = 0; void fetchAway(); }, Math.max(0, awayAt + AWAY_GAP_MS - Date.now()));
+}
+
+async function fetchAway(): Promise<void> {
   const sessionId = bound?.sessionId;
-  if (!sessionId) return;
+  if (!sessionId || boundPane()) return;
   const epoch = chatEpoch;
   awayBusy = true;
+  awayAt = Date.now();
   try {
     const state = await window.lair.sessionState(sessionId, 3);
     if (epoch === chatEpoch && bound?.sessionId === sessionId) { away = state.session ?? null; scheduleRender(); }
   } catch { /* The next change reads it again. */ }
   finally {
     awayBusy = false;
-    if (awayDirty) {
-      awayDirty = false;
-      window.clearTimeout(awayTimer);
-      awayTimer = window.setTimeout(() => { void fetchAway(); }, AWAY_GAP_MS);
-    }
+    if (awayDirty) { awayDirty = false; refreshAway(); }
   }
 }
 
@@ -204,7 +212,11 @@ function toggleVoiceChat(): void {
   const pane = focusedPane();
   bound = { paneId: pane.id, sessionId: paneSession(pane)?.id ?? null, since: Date.now(), noticed: new Set() };
   muted = false;
-  stopChanges = window.lair.onChanged(sessionId => { if (sessionId && sessionId === bound?.sessionId && !boundPane()) void fetchAway(); });
+  // Finished replies and new approval cards arrive as changes without a chat ID.
+  stopChanges = window.lair.onChanged((sessionId, _change, scope) => {
+    if (scope === 'pane-sets' || scope === 'schedules' || (sessionId && sessionId !== bound?.sessionId) || boundPane()) return;
+    refreshAway();
+  });
   openMic();
 }
 
@@ -220,25 +232,37 @@ function stopHold(): void {
   holdTick = 0;
 }
 
+const joined = (before: string, text: string) => before.trim() ? `${before.replace(/\s+$/, '')} ${text}` : text;
+
+/** Append to a conversation's saved input. False when it has none. */
+function keepInDraft(sessionId: string, text: string): boolean {
+  const draft = drafts.get(sessionId);
+  if (!draft) return false;
+  drafts.edit(sessionId, joined(draft.text, text));
+  drafts.flushScheduled(sessionId);
+  return true;
+}
+
 /** Leave unsent speech in the input it was meant for. */
 function keepUnsent(text: string): void {
   if (here()) { insertVoiceText(text); return; }
-  const joined = (before: string) => before.trim() ? `${before.replace(/\s+$/, '')} ${text}` : text;
-  const sessionId = bound?.sessionId;
-  const draft = sessionId ? drafts.get(sessionId) : undefined;
-  if (sessionId && draft) { drafts.edit(sessionId, joined(draft.text)); drafts.flushScheduled(sessionId); return; }
+  if (bound?.sessionId) { keepInDraft(bound.sessionId, text); return; }
   const pane = boundPane();
-  if (pane?.showingNew) setNewChatText(joined(newChatText(pane)), pane);
+  if (pane?.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
+  else carryNewText(focusedPane(), text);
 }
 
 /** End voice chat, discarding active recordings and stopping playback while preserving AI runs. */
 export function endVoiceChat(): void {
   if (phase === 'off') return;
-  if (pending) keepUnsent(pending.text);
+  const unsent = [pending?.text, ...deferred.map(item => item.text)].filter(Boolean).join(' ');
+  if (unsent) keepUnsent(unsent);
   phase = 'off';
   stopHold();
   window.clearTimeout(missingTimer);
   window.clearTimeout(awayTimer);
+  awayTimer = 0;
+  awayAt = 0;
   stopChanges?.();
   stopChanges = null;
   deferred.length = 0;
@@ -248,6 +272,7 @@ export function endVoiceChat(): void {
   cardHeard = false;
   interrupting = false;
   echoes = 0;
+  overheard = '';
   generation++;
   chatEpoch++;
   bound = null;
@@ -268,7 +293,15 @@ export function voiceChatEscape(): boolean {
   // With another conversation on screen, Esc belongs to it.
   if (!here()) return false;
   const state = voiceListenState();
-  if (state === 'speaking' || state === 'transcribing') { cardHeard = false; dropVoiceUtterance(); resumeInterrupted(); paint(); return true; }
+  if (state === 'speaking' || state === 'transcribing') {
+    cardHeard = false;
+    dropVoiceUtterance();
+    resumeInterrupted();
+    // Earlier words that were waiting count down again.
+    if (phase === 'listening' && pending && !pending.reason) startHold();
+    paint();
+    return true;
+  }
   if (pending) { discard(); return true; }
   endVoiceChat();
   return true;
@@ -296,6 +329,7 @@ function openMic(): void {
 function onSpeech(mine: number): void {
   if (mine !== generation || !bound) return;
   if (phase === 'holding') { stopHold(); phase = 'listening'; }
+  overheard = phase === 'reading' ? readingSpoken() : '';
   if (phase === 'reading') { interrupting = true; pauseReading(); }
   const session = boundSession();
   if (session && voiceCardWaiting(session)) cardHeard = true;
@@ -313,8 +347,9 @@ function onResult(mine: number, result: VoiceListenResult): void {
   // Only voice chat itself cancels its recording.
   if (mine !== generation || !bound || result.kind === 'cancelled') return;
   if (result.kind === 'error') { endVoiceChat(); return; }
+  const echo = result.kind === 'text' && Boolean(overheard) && voiceEcho(result.text, overheard);
+  overheard = '';
   if (interrupting && phase === 'reading') {
-    const echo = result.kind === 'text' && voiceEcho(result.text, readingSpoken());
     if (echo || result.kind === 'empty') {
       if (echo) echoes++;
       resumeInterrupted();
@@ -327,6 +362,8 @@ function onResult(mine: number, result: VoiceListenResult): void {
     stopReading('user');
   }
   interrupting = false;
+  // Playback may have been stopped while its echo was being transcribed.
+  if (echo) { paint(); return; }
   if (result.kind === 'text') { heard(result.text, result.complete); return; }
   // Preserve card history for other speech still being transcribed.
   if (voiceListenState() === 'idle') cardHeard = false;
@@ -348,8 +385,8 @@ function autoBlock(text: string, complete: boolean): HoldReason | null {
 }
 
 function heard(text: string, complete: boolean): void {
-  // Keep speech heard during sending apart from the outgoing text.
-  if (phase === 'sending') { deferred.push({ text, complete }); return; }
+  // Keep speech heard during sending apart from the outgoing text, and from text whose send is unconfirmed.
+  if (phase === 'sending' || pending?.requestId) { deferred.push({ text, complete }); return; }
   stopHold();
   phase = 'listening';
   const reason = cardHeard ? 'composer.voice.cardHeld' : autoBlock(text, complete);
@@ -403,7 +440,8 @@ async function sendNow(): Promise<void> {
   if (!bound || !pending || phase === 'sending') return;
   stopHold();
   const input = voicePromptState();
-  const composer = here() && !input.text && !input.disabled;
+  // An unconfirmed send is retried directly under its ID.
+  const composer = !pending.requestId && here() && !input.text && !input.disabled;
   const session = composer ? null : boundSession();
   // A new chat is created by its first send, which only its input box can do.
   if (!composer && !session) {
@@ -422,9 +460,10 @@ async function sendNow(): Promise<void> {
   if (session) {
     const requestId = item.requestId ?? crypto.randomUUID();
     const result = await sendVoiceDirect(session, item.text, requestId);
-    if (mine !== chatEpoch || !bound) return;
+    // Voice chat ended meanwhile. Text that did not go out stays with its conversation.
+    if (mine !== chatEpoch || !bound) { if (result === 'unsent') keepInDraft(session.id, item.text); return; }
     if (result === 'sent') sent = { sessionId: session.id, requestId };
-    else if (result === 'unsent') pending = { text: item.text, reason: 'composer.voice.notSent' };
+    else if (result === 'unsent' && !item.requestId) pending = { text: item.text, reason: 'composer.voice.notSent' };
     // It may have arrived. Retrying under the same ID cannot run it twice.
     else pending = { text: item.text, reason: 'composer.voice.unconfirmed', requestId };
   } else {
@@ -443,7 +482,7 @@ async function sendNow(): Promise<void> {
     delete bound.watch;
     bound.since = Date.now();
     bound.noticed = new Set();
-    if (!boundPane()) void fetchAway();
+    if (!boundPane()) refreshAway();
   }
   phase = 'listening';
   for (const next of deferred.splice(0)) heard(next.text, next.complete);
@@ -455,6 +494,7 @@ function discard(): void {
   stopHold();
   pending = null;
   phase = 'listening';
+  for (const next of deferred.splice(0)) heard(next.text, next.complete);
   paint();
   scheduleRender();
 }
@@ -494,7 +534,11 @@ function unmute(): void {
 /** Do not record behind the settings screen. settings-view.ts calls this on opening and leaving it. */
 export function muteVoiceChatForSettings(open: boolean): void {
   if (open && phase !== 'off' && !muted) { mute(); mutedForSettings = true; }
-  else if (!open && mutedForSettings) { mutedForSettings = false; unmute(); }
+  else if (!open && mutedForSettings) {
+    mutedForSettings = false;
+    // A reply still being read goes on. The microphone reopens when it ends.
+    if (phase === 'reading') { muted = false; paint(); } else unmute();
+  }
 }
 
 // Reading replies
@@ -637,7 +681,7 @@ export function syncVoiceChat(): void {
   if (!muted && dictationPhase() !== null && voiceListenState() === null) { endVoiceChat(); return; }
   if (bound.sessionId) {
     if (boundPane()) { away = null; awayFor = null; }
-    else if (awayFor !== bound.sessionId) { awayFor = bound.sessionId; void fetchAway(); }
+    else if (awayFor !== bound.sessionId) { awayFor = bound.sessionId; refreshAway(); }
   }
   syncGate();
   // Pending cards during speech or transcription prevent automatic sending of that utterance. Cards during the countdown stop it.
