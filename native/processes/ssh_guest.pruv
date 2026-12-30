@@ -111,6 +111,11 @@ pub fn sh_app_key(flag: TsCancel, folder: str, key: str, device_name: str, keyge
   sh_arg(inout args,string_from("-f"));
   sh_arg(inout args,string_from(key));
   let ran: ShRan = sh_run(flag,tool,args,30000);
+  // Killed at teardown: neither file existed before, so a half-written pair must not block the next start.
+  if cancelled(flag) {
+    unlink(key,inout ignored);
+    unlink(public,inout ignored);
+  }
   if ran.code != 0 { return sh_key_answer(false,"failed"); }
   chmod(key,384,inout ignored);
   return sh_key_answer(true,"true");

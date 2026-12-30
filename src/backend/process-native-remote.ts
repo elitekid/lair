@@ -62,7 +62,7 @@ export interface RemoteNative {
   shLinuxPlan(flag: object): Promise<string>;
   /** Fixed elevation scripts: windows-enable, windows-allow, windows-admin, windows-client. */
   shScript(name: string): string;
-  /** list, add or remove device keys. Calls run one at a time. { elevate: true, line } asks for the administrator script. */
+  /** list, add or remove device keys; the caller runs them one at a time. { elevate: true, line } asks for the administrator script. */
   shKeys(flag: object, op: string, platform: string, systemRoot: string, programData: string, home: string,
     key: string, deviceId: string, deviceName: string, permitPort: number): Promise<string>;
   shParseKeys(text: string): string;

@@ -907,7 +907,8 @@ fn sh_elevate(line: str) -> String ! alloc {
   return ps_obj(fields);
 }
 
-// One entry for list, add and remove: its queue runs them one at a time, so changes keep each other.
+// One entry for list, add and remove; TypeScript runs them one at a time, so changes keep each other.
+// Parallel entries, like sh_app_key, so that quitting can stop the process they wait for.
 // add: key is a validated 'type base64' line. An administrators target asks TypeScript to elevate.
 pub fn sh_keys(flag: TsCancel, op: str, platform: str, system_root: str, program_data: str, home: str,
   key: str, device_id: str, device_name: str, permit_port: i64) -> String ! proc, fs, alloc {

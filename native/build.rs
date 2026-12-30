@@ -456,7 +456,7 @@ fn engine_setup(
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "session_markdown"])
         .args(["--napi-state", "ShConnect", "--napi-state", "ShPty"])
-        .args(["sh_probe", "sh_linux_plan", "sh_keyscan"].iter().flat_map(|name| ["--napi-parallel", name]))
+        .args(["sh_probe", "sh_linux_plan", "sh_keyscan", "sh_keys", "sh_app_key"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
