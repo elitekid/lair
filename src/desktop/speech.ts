@@ -168,7 +168,9 @@ function startWorker(target: Selection): UtilityProcess {
 }
 
 function spawnWorker(model: Model, test = false, without?: string): UtilityProcess {
-  const usable = natives.filter(item => !skipped.has(item.path) && item.path !== without);
+  // Exclusions come from Whisper failures. Other engines use these builds only for voice activity detection on the CPU
+  // and keep the whole list: on Windows without AVX2, the build left after excluding Vulkan crashes them.
+  const usable = natives.filter(item => (model.engine !== 'whisper' || !skipped.has(item.path)) && item.path !== without);
   const child = utilityProcess.fork(join(__dirname, '../speech/index.cjs'), [], {
     // Disable NVIDIA cooperative matrix 2 shaders to reduce first compilation per executable from 19 seconds to 2.6 with unchanged dictation speed (0.08 seconds per chunk).
     env: {
