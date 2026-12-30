@@ -2,8 +2,9 @@ import {
   appendDelegation, cancelReview, clearMainApply, discardPlaces, markApplied,
   markLaunched, publishOperation, recordHandoff, recordLaunch,
   recordMainApply, recordNoWriteApply, recordPriorUsage, recordWorkerProcess, releasePlace, releaseUnknown,
-  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply, undoDelegationStart,
+  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply,
 } from './delegation-state';
+import { startTaskRecord } from './store-start';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
 import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireText } from '../shared/i18n/wire';
 
@@ -22,10 +23,10 @@ import { delegationSteerTextHandlers, type DelegationSteerTextKind } from './req
 import { delegationInput, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
 import { DELEGATION_TEXT } from './delegation/texts';
 import { carryReport, workerTask } from './delegation/contract';
-import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
+import { prepareFollowup, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
-import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
-import { autoMain, firstToolTracker, openRun, runForLaunch } from './delegation/runs';
+import { directArguments, directSameKey, retryDirectFields, retryTask } from './delegation/direct-request';
+import { autoMain, firstToolTracker, runForLaunch } from './delegation/runs';
 import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
@@ -2370,6 +2371,7 @@ export class SessionService {
     outputFolder: OUTPUT_FOLDER,
     storeDirectory: () => this.store.directory,
     saveSession: (session, delegationId) => this.store.save(session, { delegationId }),
+    writeSessionWith: (session, run) => this.store.writeSessionWith(session, run),
     storageSet: fault => this.storage.set(fault),
     delegationApproval: (sessionId, delegationId, request, idle) => this.delegationApproval(sessionId, delegationId, request, idle),
     requestApproval: (...args) => this.approvalRoute.requestApproval(...args),
@@ -2550,33 +2552,29 @@ export class SessionService {
     const workerAccount = this.workerAccount(sessionId, turnId, setting.engine, targetAccountId({ engine: setting.engine, model: setting.model, account: selected.account }, this.delegationMain(session), policy.rules.delegationAccounts), !given.fromSchedule && (human || !this.fromSchedule(sessionId, turnId)));
     if (workerAccount.error) return refuse(human ? wireLocal(workerAccount.errorI18n, workerAccount.error, heard) : workerAccount.error);
     const recordRole = role ?? selected.listRole;
-    const delegation: Delegation = { id: randomUUID(), turnId, engine: setting.engine, model: setting.model, mode, directory, task, timeoutMinutes: minutes,
-      deadlineAt: new Date(startedAt + minutes * 60_000).toISOString(),
-      ...selectionFields(selected, workerAccount.account, recordRole, direct, direct ? undefined : requestedInput(args, given)),
-      ...(followup ? followupFields(followup.prev) : {}), ...retryLineage(session.delegations ?? [], earlierId),
-      status: 'running', createdAt: new Date().toISOString(),
-      runs: [openRun({ kind: followup ? 'followup' : 'initial', turnId, contract, engine: setting.engine, model: setting.model, effort: selected.effort, speed: selected.speed, account: workerAccount.account, assignedAt: new Date(startedAt).toISOString() })] };
+    const id = randomUUID();
     // Release claims only after confirming worker completion (finishDelegation). Do not start if another session holds an overlapping management claim.
     if (checkKey !== undefined) {
-      const checkHolder = this.reserveWrite(delegation.id, 'command', sessionId, checkKey);
+      const checkHolder = this.reserveWrite(id, 'command', sessionId, checkKey);
       if (checkHolder) return refuse(R.folderBusy(this.waitingForOf(checkHolder).title));
     }
     // Charge once immediately before worker launch. Count one delegation and also an audit or verification where applicable.
     const charged = this.budget.charge(session, turnId, human, { delegations: 1, reviews: recordRole === 'review' ? 1 : 0, checks: mode === 'check' ? 1 : 0 });
     if (charged.refuse) {
-      this.releaseWrite(delegation.id);
+      this.releaseWrite(id);
       if (direct && charged.refuseI18n) throw new WireError(charged.refuseI18n); // Throw localized errors for direct delegations. Reserve model text for AI delegations.
       return refuse(human ? charged.refuseText! : charged.refuse);
     }
-    if (charged.ref) delegation.budgetId = charged.ref.budgetId;
-    appendDelegation(session, delegation);
-    try { this.store.save(session, { delegationId: delegation.id }); }
-    catch (error) {
-      undoDelegationStart(session, delegation);
-      this.releaseWrite(delegation.id);
+    let delegation: Delegation;
+    try {
+      delegation = startTaskRecord(this.store, session, { id, turnId, mode, directory, task, minutes, startedAt, contract, setting, selected, account: workerAccount.account,
+        role: recordRole, direct, requested: direct ? undefined : requestedInput(args, given), followup: followup?.prev, earlierId, budget: charged.ref });
+    } catch (error) {
+      this.releaseWrite(id);
       this.storage.set(error);
       return refuse(R.saveFailed(message(error)));
     }
+    appendDelegation(session, delegation);
     const controller = new AbortController();
     // Workers lack app instructions. Embed the same response language line using the delegating request's effective language.
     const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef }): Promise<WorkerResult> => {

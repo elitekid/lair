@@ -1,5 +1,5 @@
 // Follow-up decisions receive dependencies through FollowupDeps without importing services or storage.
-// Model text lives in texts.ts. Compute refusal codes, lineage and new record values here.
+// Model text lives in texts.ts. Compute refusal codes and lineage here. store_start.pruv writes the lineage of new records.
 import type { Session } from '../../shared/contracts';
 import type { EngineId } from '../../shared/core-types';
 import { FIRST_ATTEMPT, FOLLOWUP_LIMIT, type Delegation, type DelegationAttempt, type WorkerReport } from '../../shared/delegation-types';
@@ -40,25 +40,6 @@ function fixedFieldsGiven(args: Record<string, unknown>, prev: Pick<Delegation, 
 
 /** Retry lineage starts at retryOf or the record's own ID. */
 const originOf = (item: Pick<Delegation, 'id' | 'retryOf'>): string => item.retryOf ?? item.id;
-
-/** Return the original ID and one more than the highest attempt number in its lineage. */
-export function nextAttempt(list: readonly Delegation[], prior: Delegation): { attempt: number; retryOf: string } {
-  const origin = originOf(prior);
-  const largest = list.filter(entry => originOf(entry) === origin).reduce((top, entry) => Math.max(top, entry.attempt ?? FIRST_ATTEMPT), FIRST_ATTEMPT);
-  return { attempt: Math.max(largest, prior.attempt ?? FIRST_ATTEMPT) + 1, retryOf: origin };
-}
-
-/**
- * Initialize retries with the original ID and attempt number. Carry forward follow-up lineage without incrementing or resetting it.
- * Compute the number synchronously at creation after awaits using current records and the previous ID to avoid duplicates. Return undefined if missing.
- */
-export interface RetryLineage { attempt: number; retryOf: string; followupOf?: string; followupCount?: number }
-export function retryLineage(list: readonly Delegation[], earlierId: string | undefined): RetryLineage | undefined {
-  const earlier = earlierId === undefined ? undefined : list.find(entry => entry.id === earlierId);
-  if (!earlier) return undefined;
-  return { ...nextAttempt(list, earlier), ...(earlier.followupOf !== undefined ? { followupOf: earlier.followupOf } : {}),
-    ...(earlier.followupCount !== undefined ? { followupCount: earlier.followupCount } : {}) };
-}
 
 /**
  * Find superseded IDs. A successor of X references X via followupOf or has a higher attempt in the same lineage (retryOf ?? id).
@@ -109,11 +90,6 @@ export function followupRefusal(session: Pick<Session, 'delegations'>, item: Del
   if (item.mode === 'write' && ((hasChangedCandidate(item) && !item.write?.outcome) || keptReapFailed(item))) return { code: 'write-pending' };
   if ((item.followupCount ?? 0) >= FOLLOWUP_LIMIT) return { code: 'chain-limit' };
   return undefined;
-}
-
-/** Lineage fields for a new follow-up. */
-export function followupFields(prev: Delegation): { followupOf: string; followupCount: number } {
-  return { followupOf: prev.id, followupCount: (prev.followupCount ?? 0) + 1 };
 }
 
 /** Format a model-facing refusal preserving its leading code. */

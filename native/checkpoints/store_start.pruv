@@ -1,0 +1,314 @@
+// The record of a new delegation: assembled, numbered and saved in one call.
+// Values arrive as JSON.stringify output unless noted. The empty view means absence.
+
+// One write candidate. 'id' is raw. 'run' is the id of the run opened for it.
+pub struct SwStartAttempt { id: String, engine: String, model: String, effort: String, speed: String, account: String, run: String }
+
+// 'kind' picks the layout: "task", "write" or "command". 'id', 'turn' and
+// 'earlier' (the retried record) are raw. 'distributed' means candidates have
+// their own targets, so one without an account must not inherit it.
+pub struct SwStartInput {
+  kind: String, id: String, turn: String, mode: String, engine: String, model: String, directory: String, task: String,
+  command: String, description: String, output_file: String, timeout: String, deadline: String, created: String,
+  assigned: String, contract: String, account: String, role: String, explicit_target: bool, policy_source: String,
+  start_choice: String, effort: String, speed: String, fallback: String, fallback_wire: String, resolved: String,
+  direct: String, requested: String, followup_of: String, followup_before: i64, earlier: String, budget: String,
+  run: String, root: String, git: String, scope_rel: String, start_rel: String, distributed: bool,
+  attempts: Vec<SwStartAttempt>
+}
+pub struct SwStartResult { saved: Sw_Result, record: String }
+
+struct SwStartLineage { found: bool, attempt: i64, retry_of: String, followup_of: String, followup_count: String }
+
+// ---- Numbering ----
+
+// A retry is one past the highest number of its lineage and of the retried record.
+fn sw_start_attempt(largest: i64, prior: i64) -> i64
+  requires 1 <= largest && largest < 9007199254740991 && prior < 9007199254740991
+  ensures result > largest
+  ensures result > prior
+  ensures result == largest+1 || result == prior+1
+{
+  return maximum(largest,prior)+1;
+}
+
+// A stored number, kept below the last safe integer so that adding one stays safe.
+fn sw_start_number(raw: str, fallback: i64) -> i64
+  requires 0 <= fallback && fallback < 9007199254740991
+  ensures 0 <= result && result < 9007199254740991
+{
+  if let Some(n) = str_parse_i64(raw) {
+    if n >= 0 && n < 9007199254740991 { return n; }
+  }
+  return fallback;
+}
+
+fn sw_start_followups(before: i64) -> i64
+  ensures 0 <= before && before < 9007199254740991 ==> result == before+1
+{
+  if before < 0 || before >= 9007199254740991 { return before; }
+  return before+1;
+}
+
+// ---- Retry lineage from the cold rows ----
+
+// A lineage starts at retryOf or the record's own id.
+fn sw_start_origin(raw: str) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let retry: ref str = wd_view(raw,ranges,"retryOf");
+  if len(retry) > 0 { return string_from(retry); }
+  let id: ref str = wd_view(raw,ranges,"id");
+  return string_from(id);
+}
+
+// The cold rows of one conversation: the id of record i is at 4+2*i, its JSON next.
+fn sw_start_lineage(cold: Vec<String>, earlier: str) -> SwStartLineage ! alloc {
+  let mut out: SwStartLineage = SwStartLineage { found: false, attempt: 1, retry_of: string_new(), followup_of: string_new(), followup_count: string_new() };
+  if len(earlier) == 0 { return move out; }
+  let mut prior: i64 = 1;
+  for i in 0..len(cold) invariant prior < 9007199254740991 {
+    if i < 4 || i % 2 != 0 || i >= len(cold)-1 { continue; }
+    if !string_eq(vec_get::<String>(cold,i),earlier) { continue; }
+    let raw: ref str = vec_get::<String>(cold,i+1);
+    let ranges: Vec<SwMember> = wd_ranges(raw);
+    out.found = true;
+    out.retry_of = sw_start_origin(raw);
+    prior = sw_start_number(wd_view(raw,ranges,"attempt"),1);
+    out.followup_of = string_from(wd_view(raw,ranges,"followupOf"));
+    out.followup_count = string_from(wd_view(raw,ranges,"followupCount"));
+    break;
+  }
+  if !out.found { return move out; }
+  let mut largest: i64 = 1;
+  for i in 0..len(cold) invariant 1 <= largest && largest < 9007199254740991 {
+    if i < 4 || i % 2 != 0 || i >= len(cold)-1 { continue; }
+    let raw: ref str = vec_get::<String>(cold,i+1);
+    let origin: String = sw_start_origin(raw);
+    if !string_eq(origin,out.retry_of) { continue; }
+    let ranges: Vec<SwMember> = wd_ranges(raw);
+    largest = maximum(largest,sw_start_number(wd_view(raw,ranges,"attempt"),1));
+  }
+  out.attempt = sw_start_attempt(largest,prior);
+  return move out;
+}
+
+// ---- Assembly ----
+
+// Fields in the order they were first put. Empty values are left out.
+fn sw_start_object(fields: Vec<WdField>) -> String ! alloc {
+  let mut out: String = string_from("{");
+  for i in 0..len(fields) {
+    let f: ref WdField = vec_get::<WdField>(fields,i);
+    wd_pair(inout out,f.name,f.value);
+  }
+  return sn_add(move out,"}");
+}
+
+fn sw_start_run(input: SwStartInput, id: str, kind: str, attempt: str, engine: str, model: str, effort: str, speed: str, account: str) -> String ! alloc {
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout times,"assignedAt",input.assigned);
+  let clock: String = sw_start_object(times);
+  let turn: String = wq_quote(input.turn);
+  let mut f: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout f,"id",id);
+  wd_put(inout f,"kind",kind);
+  wd_put(inout f,"attemptId",attempt);
+  wd_put(inout f,"turnId",turn);
+  wd_put(inout f,"contract",input.contract);
+  wd_put(inout f,"engine",engine);
+  wd_put(inout f,"model",model);
+  wd_put(inout f,"effort",effort);
+  wd_put(inout f,"speed",speed);
+  wd_put(inout f,"account",account);
+  wd_put(inout f,"times",clock);
+  wd_put(inout f,"launches","[]");
+  return sw_start_object(f);
+}
+
+// One run per write candidate, otherwise the single first run.
+fn sw_start_runs(input: SwStartInput) -> String ! alloc {
+  let mut runs: Vec<String> = vec_new::<String>();
+  if string_eq(input.kind,"write") {
+    for i in 0..len(input.attempts) {
+      let a: ref SwStartAttempt = vec_get::<SwStartAttempt>(input.attempts,i);
+      let attempt: String = wq_quote(a.id);
+      wr_push(inout runs,sw_start_run(input,a.run,"\"attempt\"",attempt,a.engine,a.model,a.effort,a.speed,a.account));
+    }
+  } else if len(input.followup_of) > 0 {
+    wr_push(inout runs,sw_start_run(input,input.run,"\"followup\"","",input.engine,input.model,input.effort,input.speed,input.account));
+  } else {
+    wr_push(inout runs,sw_start_run(input,input.run,"\"initial\"","",input.engine,input.model,input.effort,input.speed,input.account));
+  }
+  return wd_list(runs,len(runs),false);
+}
+
+// The write place and its candidates, all preparing.
+fn sw_start_write(input: SwStartInput) -> String ! alloc {
+  let mut list: Vec<String> = vec_new::<String>();
+  for i in 0..len(input.attempts) {
+    let a: ref SwStartAttempt = vec_get::<SwStartAttempt>(input.attempts,i);
+    let id: String = wq_quote(a.id);
+    let index: String = string_push_int(string_new(),i+1);
+    let mut f: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout f,"id",id);
+    wd_put(inout f,"index",index);
+    wd_put(inout f,"engine",a.engine);
+    wd_put(inout f,"model",a.model);
+    wd_put(inout f,"effort",a.effort);
+    wd_put(inout f,"speed",a.speed);
+    if len(a.account) > 0 { wd_put(inout f,"account",a.account); }
+    else if input.distributed { wd_put(inout f,"defaultAccount","true"); }
+    wd_put(inout f,"status","\"preparing\"");
+    wd_put(inout f,"startedAt",input.created);
+    wr_push(inout list,sw_start_object(f));
+  }
+  let attempts: String = wd_list(list,len(list),false);
+  let requested: String = string_push_int(string_new(),len(input.attempts));
+  let mut f: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout f,"root",input.root);
+  wd_put(inout f,"git",input.git);
+  wd_put(inout f,"scopeRel",input.scope_rel);
+  wd_put(inout f,"startRel",input.start_rel);
+  wd_put(inout f,"attemptsRequested",requested);
+  wd_put(inout f,"attempts",attempts);
+  return sw_start_object(f);
+}
+
+// Resolved account, role, selection layer, effort and skip reasons, evidence and source.
+fn sw_start_selection(inout f: Vec<WdField>, input: SwStartInput) -> () ! alloc {
+  wd_put(inout f,"account",input.account);
+  wd_put(inout f,"role",input.role);
+  if !input.explicit_target {
+    if len(input.policy_source) > 0 { wd_put(inout f,"policySource",input.policy_source); }
+    else { wd_put(inout f,"policySource","\"app\""); }
+  }
+  wd_put(inout f,"startChoice",input.start_choice);
+  wd_put(inout f,"effort",input.effort);
+  wd_put(inout f,"speed",input.speed);
+  if len(input.fallback) > 0 {
+    wd_put(inout f,"fallback",input.fallback);
+    wd_put(inout f,"fallbackI18n",input.fallback_wire);
+  }
+  wd_put(inout f,"resolved",input.resolved);
+  if len(input.direct) > 0 {
+    wd_put(inout f,"origin","\"direct\"");
+    wd_put(inout f,"direct",input.direct);
+  } else {
+    wd_put(inout f,"requested",input.requested);
+  }
+}
+
+// Follow-up fields, then the retry lineage. A retried record's own follow-up
+// values replace them where they already stand.
+fn sw_start_history(inout f: Vec<WdField>, input: SwStartInput, lineage: SwStartLineage) -> () ! alloc {
+  if len(input.followup_of) > 0 {
+    let count: String = string_push_int(string_new(),sw_start_followups(input.followup_before));
+    wd_put(inout f,"followupOf",input.followup_of);
+    wd_put(inout f,"followupCount",count);
+  }
+  if !lineage.found { return; }
+  let attempt: String = string_push_int(string_new(),lineage.attempt);
+  wd_put(inout f,"attempt",attempt);
+  wd_put(inout f,"retryOf",lineage.retry_of);
+  if len(lineage.followup_of) > 0 { wd_put(inout f,"followupOf",lineage.followup_of); }
+  if len(lineage.followup_count) > 0 { wd_put(inout f,"followupCount",lineage.followup_count); }
+}
+
+// Property order is part of the saved JSON and differs between the three kinds.
+fn sw_start_build(input: SwStartInput, lineage: SwStartLineage) -> String ! alloc {
+  let id: String = wq_quote(input.id);
+  let turn: String = wq_quote(input.turn);
+  let mut f: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout f,"id",id);
+  wd_put(inout f,"turnId",turn);
+  if string_eq(input.kind,"command") {
+    let mut number: i64 = 1;
+    if lineage.found { number = lineage.attempt; }
+    let attempt: String = string_push_int(string_new(),number);
+    wd_put(inout f,"mode",input.mode);
+    wd_put(inout f,"directory",input.directory);
+    wd_put(inout f,"task",input.task);
+    wd_put(inout f,"command",input.command);
+    wd_put(inout f,"timeoutMinutes",input.timeout);
+    wd_put(inout f,"description",input.description);
+    wd_put(inout f,"outputFile",input.output_file);
+    wd_put(inout f,"attempt",attempt);
+    if lineage.found { wd_put(inout f,"retryOf",lineage.retry_of); }
+    wd_put(inout f,"budgetId",input.budget);
+    wd_put(inout f,"status","\"running\"");
+    wd_put(inout f,"createdAt",input.created);
+    return sw_start_object(f);
+  }
+  wd_put(inout f,"engine",input.engine);
+  wd_put(inout f,"model",input.model);
+  wd_put(inout f,"mode",input.mode);
+  wd_put(inout f,"directory",input.directory);
+  if string_eq(input.kind,"write") {
+    wd_put(inout f,"timeoutMinutes",input.timeout);
+    wd_put(inout f,"status","\"running\"");
+    wd_put(inout f,"createdAt",input.created);
+    wd_put(inout f,"task",input.task);
+    wd_put(inout f,"deadlineAt",input.deadline);
+    sw_start_selection(inout f,input);
+    sw_start_history(inout f,input,lineage);
+    let write: String = sw_start_write(input);
+    wd_put(inout f,"write",write);
+  } else {
+    wd_put(inout f,"task",input.task);
+    wd_put(inout f,"timeoutMinutes",input.timeout);
+    wd_put(inout f,"deadlineAt",input.deadline);
+    sw_start_selection(inout f,input);
+    sw_start_history(inout f,input,lineage);
+    wd_put(inout f,"status","\"running\"");
+    wd_put(inout f,"createdAt",input.created);
+  }
+  let runs: String = sw_start_runs(input);
+  wd_put(inout f,"runs",runs);
+  wd_put(inout f,"budgetId",input.budget);
+  return sw_start_object(f);
+}
+
+// ---- Save ----
+
+// The new record goes after the others, so it takes the next sequence number.
+fn sw_start_append(inout cold: Vec<String>, id: str, record: str) -> bool ! alloc {
+  if len(cold) < 4 { return false; }
+  let count: i64 = sw_count_value(vec_get::<String>(cold,3));
+  if !wa_single_group(len(cold),count) { return false; }
+  if len(cold) >= MAX_LEN-2 { return false; }
+  let next: String = string_push_int(string_new(),count+1);
+  let prior: String = replace(inout cold[3],move next);
+  wr_push(inout cold,string_from(id));
+  wr_push(inout cold,string_from(record));
+  return true;
+}
+
+// A failed save hands out no record.
+fn sw_start_returned(record: str, code: i64) -> String ! alloc
+  ensures code != 0 ==> len(result) == 0
+{
+  if code != 0 { return string_new(); }
+  return string_from(record);
+}
+
+// sw_write_session owns the transaction. Temporary and removed conversations
+// come without rows: nothing is saved and the record is only assembled.
+pub fn sw_start(inout s: SessionDb, input: SwStartInput, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SwStartResult ! fs, alloc
+  ensures result.saved.code != 0 ==> len(result.record) == 0
+{
+  let mut rows: Vec<String> = move cold;
+  let lineage: SwStartLineage = sw_start_lineage(rows,input.earlier);
+  let record: String = sw_start_build(input,lineage);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save {
+    let added: bool = sw_start_append(inout rows,input.id,record);
+    if len(head) != 3 || !added {
+      saved = wa_invalid();
+    } else {
+      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
+    }
+  }
+  let returned: String = sw_start_returned(record,saved.code);
+  return SwStartResult { saved: move saved, record: move returned };
+}

@@ -1,16 +1,16 @@
 // Start command tool runs using only the required functions, without passing the service object.
-import { appendDelegation, recordCommandStop, recordSupervisor, undoDelegationStart } from './delegation-state';
+import { appendDelegation, recordCommandStop, recordSupervisor } from './delegation-state';
+import type { SessionStore } from './store';
+import { startCommandRecord } from './store-start';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { COMMAND_CONSENT_VERSION, type Delegation, type QueuedRequest, type Session, type Turn } from '../shared/contracts';
-import { FIRST_ATTEMPT } from '../shared/delegation-types';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { WireError } from '../shared/i18n/wire';
 import type { BudgetWiring } from './budget-wiring';
 import { runCommand, type CommandOutcome, type CommandRun } from './command-run';
-import { retryLineage } from './delegation/followup';
 import type { createApprovalRoute } from './approval-route';
 import type { DelegationPolicy } from './requests/delegation-policy';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
@@ -46,6 +46,8 @@ export interface CommandStartDeps {
   outputFolder: string;
   storeDirectory(): string;
   saveSession(session: Session, delegationId: string): void;
+  /** Saves a new record through the native call that assembles it (store-start.ts). */
+  writeSessionWith: SessionStore['writeSessionWith'];
   storageSet(fault: unknown): void;
   delegationApproval(sessionId: string, delegationId: string, request: EngineApproval, idle: boolean): Promise<ApprovalDecision>;
   requestApproval: ReturnType<typeof createApprovalRoute>['requestApproval'];
@@ -166,18 +168,17 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   }
   const outputFile = join(outputDirectory, `${id}.log`);
   // Create a new retry record with the original delegation ID and next attempt number, matching supervisor IPC and result files. Preserve the previous record's final state and result.
-  const lineage = retryLineage(session.delegations ?? [], typeof retry === 'string' ? retry : undefined);
-  const attempt = lineage?.attempt ?? FIRST_ATTEMPT;
-  const delegation: Delegation = { id, turnId, mode: 'command', directory, task: description || firstLine(command, 300) || '명령', command, timeoutMinutes: minutes,
-    ...(description ? { description } : {}), outputFile, attempt, ...(lineage ? { retryOf: lineage.retryOf } : {}), ...(charged.ref ? { budgetId: charged.ref.budgetId } : {}), status: 'running', createdAt: new Date().toISOString() };
-  appendDelegation(session, delegation);
-  try { deps.saveSession(session, id); }
-  catch (error) {
-    undoDelegationStart(session, delegation);
+  let delegation: Delegation;
+  try {
+    delegation = startCommandRecord(deps, session, { id, turnId, directory, task: description || firstLine(command, 300) || '명령', command, minutes, description, outputFile,
+      earlierId: typeof retry === 'string' ? retry : undefined, budget: charged.ref });
+  } catch (error) {
     deps.releaseWrite(id);
     deps.storageSet(error);
     return refuse(R.saveFailed(message(error)));
   }
+  appendDelegation(session, delegation);
+  const attempt = delegation.attempt!;
   const controller = new AbortController();
   // Send the delegation ID and attempt only via supervisor IPC and result files, never the shell environment. Record the reported shell PID, start marker and supervisor PID
   // to check process survival after a crash. A failed save does not stop execution. The next save includes these fields.

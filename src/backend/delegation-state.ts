@@ -36,11 +36,6 @@ export function appendDelegations(session: Holder, additions: Delegation[]): voi
   session.delegations = [...(session.delegations ?? []), ...additions];
 }
 
-/** Roll back an insertion by identity. Leave a new array even when empty. */
-export function undoDelegationStart(session: Holder, delegation: Delegation): void {
-  session.delegations = session.delegations!.filter(item => item !== delegation);
-}
-
 export function removeDelegationId(session: Holder, id: string): void {
   session.delegations = (session.delegations ?? []).filter(item => item.id !== id);
 }

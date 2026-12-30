@@ -1,8 +1,9 @@
 import {
   appendDelegation, endPreparation, markLaunched, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
   recordAttemptProcess, recordAttemptFailure, recordIgnoredFiles, recordLaunch, recordPreparedPlace, recordWriteBase, releasePlace,
-  removeDelegationId, settleAttempt, stopPreparedPlace, undoDelegationStart,
+  removeDelegationId, settleAttempt, stopPreparedPlace,
 } from '../delegation-state';
+import { startWriteRecord } from '../store-start';
 import { randomUUID } from 'node:crypto';
 import { WRITE_BLOCKED_MAX, WRITE_FILES_ERROR_MAX } from '../../shared/delegation-write-limits';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
@@ -21,9 +22,8 @@ import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { removeSettledAnswer, writeAnswer } from './answer-file';
-import { closeAttemptRun, endRunOnly, firstToolTracker, lastAttemptRun, openRun, runForLaunch } from './runs';
-import { followupFields, retryLineage, type FollowupPlan } from './followup';
-import { selectionFields } from './direct-request';
+import { closeAttemptRun, endRunOnly, firstToolTracker, lastAttemptRun, runForLaunch } from './runs';
+import type { FollowupPlan } from './followup';
 import { effectiveCapabilities } from './capabilities';
 import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, writeResultParts, workerDirectory, type WriteScope } from '../delegation-write';
 import { clipText } from '../delegation-paths';
@@ -134,7 +134,7 @@ export interface WriteRunDeps {
   bindWorker: (engine: EngineId, projectPath: string, memoryOff?: boolean) => WorkerRunner;
   /** Whether the engine supports write workers. */
   writeSupported: (engine: EngineId) => boolean;
-  store: Pick<SessionStore, 'save' | 'readCheckpoint' | 'directory'>;
+  store: Pick<SessionStore, 'save' | 'writeSessionWith' | 'readCheckpoint' | 'directory'>;
   checkpoints: CheckpointVault;
   storageFailed: (error: unknown) => void;
   reportError: (text: string) => void;
@@ -253,7 +253,6 @@ export class WriteRunner {
       en: 'The task with completion criteria and continuation context exceeds 20,000 characters. Shorten task or the completion criteria.',
     }, reader()));
     const id = randomUUID();
-    const now = new Date().toISOString();
     const recordRole = role ?? selected.listRole;
     // Distribute accounts synchronously only across multiple candidates selected from role lists without explicit targets.
     // Check each assigned account and reuse the first target and account if blocked. Single candidates keep the original selection.
@@ -267,22 +266,12 @@ export class WriteRunner {
       if (judged.error) return firstSlot;
       return { target, ...(judged.account ? { account: judged.account } : {}) };
     });
-    const delegation: Delegation = { id, turnId, engine: setting.engine, model: setting.model, mode: 'write', directory, timeoutMinutes: minutes, status: 'running', createdAt: now,
-      task: writeTask,
-      deadlineAt: new Date(startedAt + minutes * 60_000).toISOString(),
-      ...selectionFields(selected, workerAccount.account, recordRole, direct, direct ? undefined : requestedInput(args, given)),
-      ...(followup ? followupFields(followup.prev) : {}), ...retryLineage(session.delegations ?? [], earlierId),
-      write: { root: scope.root, git: scope.git, scopeRel: scope.scopeRel, startRel: scope.startRel, attemptsRequested: attempts,
-        attempts: Array.from({ length: attempts }, (_, index): DelegationAttempt => {
-          // Record separate targets and accounts only for distributed candidates. Mark defaultAccount to prevent inheriting the delegation account.
-          const slot = spread ? slots[index] : undefined;
-          if (!slot) return { id: randomUUID(), index: index + 1, engine: setting.engine, model: setting.model, ...(selected.effort ? { effort: selected.effort } : {}), ...(selected.speed ? { speed: selected.speed } : {}), ...(workerAccount.account ? { account: workerAccount.account } : {}), status: 'preparing', startedAt: now };
-          return { id: randomUUID(), index: index + 1, engine: slot.target.engine, model: slot.target.model, ...(slot.target.effort ? { effort: slot.target.effort } : {}),
-            ...(slot.target.speed ? { speed: slot.target.speed } : {}), ...(slot.account ? { account: slot.account } : { defaultAccount: true as const }), status: 'preparing', startedAt: now };
-        }) } };
-    // Open an attempt run per candidate for runAttempt to select.
-    delegation.runs = delegation.write!.attempts.map(attempt => openRun({ kind: 'attempt', attemptId: attempt.id, turnId, contract: parsedContract.contract, engine: attempt.engine, model: attempt.model,
-      ...(attempt.effort ? { effort: attempt.effort } : {}), ...(attempt.speed ? { speed: attempt.speed } : {}), ...(attempt.account ? { account: attempt.account } : {}), assignedAt: new Date(startedAt).toISOString() }));
+    // Record separate targets and accounts only for distributed candidates.
+    const candidates = Array.from({ length: attempts }, (_, index) => {
+      const slot = spread ? slots[index] : undefined;
+      if (!slot) return { engine: setting.engine, model: setting.model, effort: selected.effort, speed: selected.speed, account: workerAccount.account };
+      return { engine: slot.target.engine, model: slot.target.model, effort: slot.target.effort, speed: slot.target.speed, account: slot.account };
+    });
     // Record the associated budget. Reject paused budgets here and charge each candidate in runAttempt just before launch.
     const attached = this.deps.chargeForWrite(sessionId, turnId, human, {});
     if (attached.refuse) {
@@ -290,14 +279,16 @@ export class WriteRunner {
       if (direct && attached.refuseI18n) throw new WireError(attached.refuseI18n);
       return refuse(human ? attached.refuseText! : attached.refuse);
     }
-    if (attached.ref) delegation.budgetId = attached.ref.budgetId;
-    appendDelegation(session, delegation);
-    try { this.deps.store.save(session, { delegationId: delegation.id }); }
-    catch (error) {
-      undoDelegationStart(session, delegation);
+    let delegation: Delegation;
+    try {
+      delegation = startWriteRecord(this.deps.store, session, { id, turnId, mode: 'write', directory, task: writeTask, minutes, startedAt, contract: parsedContract.contract,
+        setting, selected, account: workerAccount.account, role: recordRole, direct, requested: direct ? undefined : requestedInput(args, given), followup: followup?.prev,
+        earlierId, budget: attached.ref }, { place: scope, candidates, distributed: Boolean(spread) });
+    } catch (error) {
       this.deps.storageFailed(error);
       return refuse(R.saveFailed(message(error)));
     }
+    appendDelegation(session, delegation);
     const controller = new AbortController();
     let baselineDone!: (problem?: BaselineProblem) => void;
     const baseline = new Promise<BaselineProblem | undefined>(resolveBaseline => { baselineDone = resolveBaseline; });
