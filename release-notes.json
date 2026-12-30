@@ -1,169 +1,74 @@
 {
   "next": {
-    "items": [
-    {
-      "kind": "new",
-      "ko": "내 API 키(OpenAI·Gemini·xAI)를 등록하면 음성 대화를 실시간 음성으로 바꿔 쓸 수 있습니다. 요금은 키로 청구되며 직접 켜기 전에는 꺼져 있습니다.",
-      "en": "Add your own OpenAI, Gemini or xAI key to use realtime voice in voice chat. It is billed to your key and stays off until you turn it on."
-    },
-      {
-        "kind": "fixed",
-        "ko": "일부 PDF에서 띄어쓰기가 깨지거나 본문·세로쓰기 글이 빠지던 문제를 고쳤습니다.",
-        "en": "Fixed broken spaces and missing text, including vertical Japanese, when reading some PDFs."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 설치 관리 도구가 Lair를 확인창 없이 제거할 수 있습니다.",
-        "en": "On Windows, package managers can now uninstall Lair without prompts."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows에서 조용한 제거(winget 등)가 켜져 있는 Lair를 정상 종료한 뒤 지웁니다. 끄기 전에 확인이 필요하면(작업 중 등) 아무것도 지우지 않습니다.",
-        "en": "On Windows, a quiet uninstall (winget and others) now closes a running Lair before removing it. If closing would need your confirmation, such as during work, nothing is removed."
-      },
-      {
-        "kind": "improved",
-        "ko": "다른 대화 알림을 제목 줄 대신 읽던 대화의 입력창 바로 위에 띄웁니다. 대화 본문은 밀리지 않습니다.",
-        "en": "Alerts about other chats now float just above the composer instead of the title bar. The conversation does not move."
-      },
-      {
-        "kind": "improved",
-        "ko": "음성 대화가 입력창 위 음성 줄로 바뀝니다. 다른 대화를 봐도 이어지고, 답을 읽는 중에 말을 걸면 멈추고 듣습니다. 보내기 전 대기 시간은 대화로 부탁해 바꿉니다.",
-        "en": "Voice chat now has its own line above the input. It continues while you view other chats, and talking over a reply stops it. Ask in chat to change the wait before sending."
-      },
-      {
-        "kind": "new",
-        "ko": "설정의 '음성'에서 군말 정리를 켜고 끄고 내 단어장을 고칠 수 있습니다. 정리해 넣은 받아쓰기는 입력창 위에서 원문을 보고 되돌릴 수 있습니다.",
-        "en": "Settings > Voice now has filler removal and your word list. When dictation is tidied up, you can view and restore the original above the input."
-      },
-      {
-        "kind": "fixed",
-        "ko": "알림음 같은 소리를 말로 알아듣고 없는 문장을 받아쓰던 문제를 고쳤습니다.",
-        "en": "Fixed dictation writing made-up sentences for notification sounds."
-      },
-      {
-        "kind": "new",
-        "ko": "Linux에서도 받아쓰기를 씁니다. Mac·Windows x64·Linux에서 Whisper, Cohere Nano·2B, 실험용 KoASR 모델을 고릅니다. Linux의 Whisper는 GPU가 없으면 느리고 AVX2 CPU가 필요합니다.",
-        "en": "Dictation now works on Linux. On Mac, Windows x64 and Linux, choose Whisper, Cohere Nano or 2B, or experimental KoASR. On Linux without a Vulkan GPU, Whisper is slow and needs AVX2."
-      },
-      {
-        "kind": "improved",
-        "ko": "받아쓸 때 '음', '어' 같은 군말을 지웁니다. 자주 틀리는 단어는 대화로 부탁하면 원하는 표기로 바꿔 넣습니다.",
-        "en": "Dictation removes hesitations such as \"um\". Ask in chat to spell words that are often misheard your way."
-      },
-      {
-        "kind": "new",
-        "ko": "Mac·Windows·Linux(X11)에서 AI가 앱을 직접 조작해 일을 끝낼 수 있습니다. 설정의 '컴퓨터 조작'에서 엔진마다 Lair 도구·엔진 기본·끔을 고르고, 화면 위 '멈추기'로 멈춥니다.",
-        "en": "On Mac, Windows and Linux (X11), the AI can operate apps for you. In Settings, pick Lair's tool, the engine's default or off for each engine. Stop it from the bar at the top of the screen."
-      },
-      {
-        "kind": "fixed",
-        "ko": "계정 자동 전환을 켜지 않았으면 '자동' 계정 예약도 같은 엔진의 다른 계정으로 넘어가지 않습니다. 이미 저장한 예약에도 적용됩니다.",
-        "en": "With automatic account switching off, a schedule set to Automatic no longer moves to another account of the same engine. Saved schedules follow this too."
-      },
-      {
-        "kind": "new",
-        "ko": "처음 설치해 시작할 때 이용약관 동의를 받습니다. 이미 설정을 마친 설치에는 묻지 않습니다.",
-        "en": "First-run setup now asks you to agree to the Terms of Use. Installs that already finished setup are not asked."
-      },
-      {
-        "kind": "fixed",
-        "ko": "첫 실행에서 위임을 자동으로 켜지 않고, 마지막 화면의 체크칸을 선택한 경우에만 켭니다. 이미 켜 둔 설정은 그대로입니다.",
-        "en": "First-run setup no longer turns delegation on by itself; it is on only if you check the box on the last page. Existing settings are unchanged."
-      },
-      {
-        "kind": "fixed",
-        "ko": "위임이 한도 때문에 다른 대상으로 넘어갈 때 실행 이력에 이전 계정이 적히던 문제를 고쳤습니다.",
-        "en": "When a delegation moved to another target after a usage limit, its run history could show the previous account."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 위임 작업자가 파일을 검색할 수 있다고 잘못 안내하던 것을 고쳤습니다. 조사·쓰기 작업자에는 읽을 파일 경로를 알려 주도록 안내합니다.",
-        "en": "Antigravity delegation workers were described as able to search files when they cannot. Lair now says to give research and write workers the file paths."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 위임 작업자가 허용받지 못한 동작 뒤에 답 없이 끝나던 것을 고쳤습니다. 같은 대화를 한 번 이어 마저 답하게 합니다.",
-        "en": "An Antigravity delegation worker no longer ends without an answer after a refused action. Lair continues the same conversation once so it can finish."
-      },
-      {
-        "kind": "fixed",
-        "ko": "사용자 지정 주소 연결에서 Claude 가 정가로 어림한 비용을 실제 비용처럼 보이던 것을 고쳤습니다. 이 연결의 비용은 표시하지 않고 토큰 사용량은 그대로 보입니다. 이미 저장된 금액은 남습니다.",
-        "en": "Custom address connections no longer show Claude's list price estimate as if it were your cost. No cost is shown for them and token usage is unchanged. Amounts already saved stay."
-      },
-      {
-        "kind": "fixed",
-        "ko": "'키 필요'를 끈 사용자 지정 주소 연결에서 Claude 대화가 'Not logged in'으로 실패하던 것을 고쳤습니다.",
-        "en": "Claude chats on a custom address connection without a key no longer fail with 'Not logged in'."
-      },
-      {
-        "kind": "fixed",
-        "ko": "사용자 지정 주소 모델에서도 추론 강도를 고를 수 있습니다(Claude Code·Codex). 고르지 않으면 지금처럼 보냅니다.",
-        "en": "You can now pick the reasoning effort for custom address models (Claude Code and Codex). Leaving it unset sends the same request as before."
-      },
-      {
-        "kind": "fixed",
-        "ko": "받아쓰기가 말이 없다고 판정한 임시 글은 남기지 않고, 짧은 알림음이 글로 들어가는 일을 줄였습니다. 음성 대화는 잘못 들은 듯한 말을 자동으로 보내지 않습니다.",
-        "en": "Dictation no longer keeps interim text when the final result finds no speech, and short notification sounds turn into text less often. Voice chat holds likely misheard phrases instead of sending them."
-      },
-      {
-        "kind": "improved",
-        "ko": "받아쓰는 동안 입력창은 그대로 두고 위에 미리보기를 보여 주며, 끝나면 확인한 글을 한 번만 넣습니다. 마지막 확인이 실패하면 들은 글을 넣거나 버릴 수 있습니다.",
-        "en": "While you dictate, the input stays as it is and a preview appears above it. The checked text is inserted once at the end. If the final check fails, you can insert or discard what was heard."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답이 끝난 직후에 '보낸 글 취소'를 누르면 아무 일도 안 일어난 것처럼 보이고, 바로 앱을 끄면 취소가 사라지던 문제를 고쳤습니다.",
-        "en": "Fixed Cancel on a sent message seeming to do nothing just after a reply ended, and being lost if the app quit right then."
-      },
-      {
-        "kind": "fixed",
-        "ko": "macOS에서 SMB 같은 네트워크 폴더의 기존 파일을 저장할 때 실패하던 문제를 고쳤습니다.",
-        "en": "Fixed saving an existing file on network folders such as SMB shares failing on macOS."
-      },
-      {
-        "kind": "fixed",
-        "ko": "SMB 공유처럼 하드 링크를 못 쓰는 폴더에서 새 규칙 파일 만들기, 내보내기, 첨부 저장이 실패하던 문제를 고쳤습니다.",
-        "en": "Fixed creating a new rules file, exporting and saving attachments failing on folders without hard links, such as SMB shares."
-      },
-      {
-        "kind": "fixed",
-        "ko": "macOS에서 FAT32·exFAT 드라이브(USB 메모리, SD 카드 등)에 규칙·작업 파일을 저장하거나 내보낼 때 실패하던 문제를 고쳤습니다.",
-        "en": "Fixed saving rules and work files and exporting failing on FAT32 and exFAT drives, such as USB sticks and SD cards, on macOS."
-      },
-      {
-        "kind": "fixed",
-        "ko": "SMB 같은 네트워크 폴더에 방금 저장한 파일을 바로 첨부하면 가끔 실패하던 문제를 고쳤습니다.",
-        "en": "Fixed attaching a file just saved to a network folder such as an SMB share sometimes failing."
-      },
-      {
-        "kind": "fixed",
-        "ko": "파일 보호와 관련된 보안 문제를 고쳤습니다.",
-        "en": "Fixed a security issue in file protection."
-      },
-      {
-        "kind": "fixed",
-        "ko": "AI 파일 도구의 승인과 관련된 보안 문제를 고쳤습니다.",
-        "en": "Fixed a security issue in approvals for AI file tools."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Antigravity 파일 쓰기와 관련된 보안 문제를 고쳤습니다. 승인을 묻는 설정에서는 파일 쓰기를 다시 묻습니다.",
-        "en": "Fixed a security issue with Antigravity file writes. Approval settings that ask now ask for file writes again."
-      },
-      {
-        "kind": "fixed",
-        "ko": "agy 조사·쓰기 작업자가 다시 각자의 작업 폴더 안에서 파일을 찾고, 내용을 검색하고, 파일 목록을 볼 수 있습니다.",
-        "en": "agy research and write workers can once again find files, search their contents and list files within their working folders."
-      },
-      {
-        "kind": "fixed",
-        "ko": "등록한 키 가림과 관련된 보안 문제를 고쳤습니다.",
-        "en": "Fixed a security issue in how registered keys are hidden."
-      }
-    ]
+    "items": []
   },
   "versions": [
+    {
+      "version": "0.47.0",
+      "date": "2026-12-30",
+      "items": [
+        {
+          "kind": "new",
+          "ko": "Mac·Windows·Linux(X11)에서 AI가 앱을 직접 조작해 일을 끝낼 수 있습니다. 설정의 '컴퓨터 조작'에서 엔진마다 Lair 도구·엔진 기본·끔을 고르고, 화면 위 '멈추기'로 멈춥니다.",
+          "en": "On Mac, Windows and Linux (X11), the AI can operate apps for you. In Settings, pick Lair's tool, the engine's default or off for each engine. Stop it from the bar at the top of the screen."
+        },
+        {
+          "kind": "new",
+          "ko": "음성 대화가 입력창 위 음성 줄로 바뀌어 다른 대화를 봐도 이어지고, 답을 읽는 중에 말을 걸면 멈추고 듣습니다. 내 API 키(OpenAI·Gemini·xAI)를 등록해 직접 켜면 실시간 음성을 쓸 수 있고 요금은 키로 청구됩니다.",
+          "en": "Voice chat has its own line above the input, continues across chats and stops when you talk over it. Add your OpenAI, Gemini or xAI key and turn it on for realtime voice, billed to your key."
+        },
+        {
+          "kind": "new",
+          "ko": "Linux에서도 받아쓰기를 씁니다. Mac·Windows x64·Linux에서 Whisper, Cohere Nano·2B, 실험용 KoASR 모델을 고릅니다. Linux의 Whisper는 GPU가 없으면 느리고 AVX2 CPU가 필요합니다.",
+          "en": "Dictation now works on Linux. On Mac, Windows x64 and Linux, choose Whisper, Cohere Nano or 2B, or experimental KoASR. On Linux without a Vulkan GPU, Whisper is slow and needs AVX2."
+        },
+        {
+          "kind": "improved",
+          "ko": "받아쓰기는 미리보기를 입력창 위에 보여 준 뒤 확인한 글을 넣고, '음'·'어' 같은 군말을 지우며 원문 되돌리기와 내 단어장을 제공합니다. 알림음 같은 소리가 글로 들어가는 일도 줄였습니다.",
+          "en": "Dictation previews above the input, then inserts the checked text, removes hesitations such as \"um\", and offers the original back and your own word list. Notification sounds turn into text less often."
+        },
+        {
+          "kind": "improved",
+          "ko": "다른 대화 알림을 제목 줄 대신 읽던 대화의 입력창 바로 위에 띄웁니다. 대화 본문은 밀리지 않습니다.",
+          "en": "Alerts about other chats now float just above the composer instead of the title bar. The conversation does not move."
+        },
+        {
+          "kind": "improved",
+          "ko": "처음 설치해 시작할 때 이용약관 동의를 받고, 위임은 마지막 화면의 체크칸을 선택한 경우에만 켭니다. 이미 설정을 마친 설치는 그대로입니다.",
+          "en": "First-run setup now asks you to agree to the Terms of Use, and turns delegation on only if you check the box on the last page. Installs that already finished setup are unchanged."
+        },
+        {
+          "kind": "fixed",
+          "ko": "파일 보호, AI 파일 도구 승인, Antigravity 파일 쓰기, 등록한 키 가림의 보안 문제를 고치고 Electron 45.8.3의 Chromium 수정을 반영했습니다. 승인을 묻는 설정에서는 Antigravity 파일 쓰기를 다시 묻습니다.",
+          "en": "Fixed security issues in file protection, AI file tool approvals, Antigravity file writes and key hiding, and added Electron 45.8.3 Chromium fixes. Ask settings ask again for Antigravity writes."
+        },
+        {
+          "kind": "fixed",
+          "ko": "SMB 같은 네트워크 폴더와 macOS의 FAT32·exFAT 드라이브에서 파일 저장, 새 규칙 파일 만들기, 내보내기, 첨부가 실패하던 문제를 고쳤습니다.",
+          "en": "Fixed saving files, creating a rules file, exporting and attaching failing on network folders such as SMB shares and on FAT32 and exFAT drives on macOS."
+        },
+        {
+          "kind": "fixed",
+          "ko": "사용자 지정 주소 연결에서 추론 강도를 고를 수 있고(Claude Code·Codex), '키 필요'를 끈 Claude 대화의 로그인 오류와 어림한 비용이 실제 비용처럼 보이던 문제를 고쳤습니다.",
+          "en": "Custom address connections now offer reasoning effort (Claude Code and Codex). Fixed the login error in Claude chats without a key and list price estimates shown as your cost."
+        },
+        {
+          "kind": "fixed",
+          "ko": "'자동' 계정 예약이 자동 전환을 끈 상태에서도 다른 계정으로 넘어가던 문제, 위임 이력의 계정 표시, Antigravity 작업자가 파일을 못 찾거나 답 없이 끝나던 문제를 고쳤습니다.",
+          "en": "Fixed Automatic schedules moving to another account with switching off, the account shown in delegation history, and Antigravity workers failing to find files or ending without an answer."
+        },
+        {
+          "kind": "fixed",
+          "ko": "Windows에서 winget 같은 설치 관리 도구로 확인창 없이 제거할 수 있습니다. 켜져 있는 Lair는 정상 종료한 뒤 지우고, 확인이 필요하면 아무것도 지우지 않습니다.",
+          "en": "On Windows, package managers such as winget can now uninstall Lair without prompts. A running Lair is closed first, and nothing is removed if closing needs your confirmation."
+        },
+        {
+          "kind": "fixed",
+          "ko": "일부 PDF에서 띄어쓰기가 깨지거나 글이 빠지던 문제와, 답이 끝난 직후의 '보낸 글 취소'가 먹지 않은 것처럼 보이거나 사라지던 문제를 고쳤습니다.",
+          "en": "Fixed broken spaces and missing text in some PDFs, and Cancel on a sent message seeming to do nothing or being lost just after a reply ended."
+        }
+      ]
+    },
     {
       "version": "0.46.0",
       "date": "2026-12-29",
