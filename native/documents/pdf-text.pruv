@@ -188,11 +188,12 @@ fn pdf_code_unit(c: i64) -> i64 {
   return if unit >= 55296 && unit <= 57343 { 65533 } else { unit };
 }
 
-fn pdf_txt_decode(adobe: [u8], c: i64, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics) -> Option<PdfTxtGlyph> {
+fn pdf_txt_decode(adobe: [u8], c: i64, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics) -> Option<PdfTxtGlyph> {
   let mut cp: i64 = -1;
   let mut start: i64 = 0;
   let mut count: i64 = 1;
-  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) } else { c };
+  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) }
+                 else if font.encoding == 6 { pdf_cmap_cid(codes,c) } else { c };
   if cid < 0 { return None; }
   let mut pos: i64 = -1;
   if c > 65535 {
@@ -225,6 +226,10 @@ fn pdf_txt_decode(adobe: [u8], c: i64, font: PdfFont, cmap: PdfCMap, metrics: Pd
     start = pos+1;
     if count < 1 || count > len(cmap.values)-start { return None; }
     cp = vec_get::<i64>(cmap.values,start);
+    // Chrome on macOS writes a font's blank glyph as U+0001 in ToUnicode
+    // (Apple SD Gothic Neo), the lowest code point that reaches it. A lone
+    // control character is never text, so it reads as the space it draws.
+    if count == 1 && cp >= 1 && cp <= 31 { cp = 32; }
   }
   let mut width: i64 = metrics.default_width;
   if width == -1 {
@@ -418,9 +423,9 @@ fn pdf_txt_compare(g_text: i64, inout s: PdfTxtPage) -> i64 ! alloc {
 
 // One glyph of pdf.js buildTextContentItem. extra is the TJ adjustment
 // in page units, nonzero only on the last glyph before a number.
-fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
   if s.truncated { return true; }
-  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,metrics) else { return false; };
+  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,codes,metrics) else { return false; };
   pdf_txt_current(inout s);
   let size: i64 = s.style.size;
   if g.width < 0 || g.width > 1000000 || size <= 0 || size > 10000000000 || k.sm <= 0 || k.sm > 10000000000 ||
@@ -429,7 +434,8 @@ fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, 
      k.word < -1000000000000000000 || k.word > 1000000000000000000 ||
      s.x < -1000000000000000000 || s.x > 1000000000000000000 { return false; }
   // pdf.js getCharUnicodeCategory on the unnormalized text.
-  let space: bool = pdf_txt_space(g.cp);
+  // Inside a replaced span every glyph writes, to mark where the text goes.
+  let space: bool = s.actual_depth == 0 && pdf_txt_space(g.cp);
   let mut mark: bool = pdf_txt_mn(g.cp);
   let mut tail: i64 = g.cp;
   for i in 1..g.count {
@@ -438,7 +444,7 @@ fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, 
     if pdf_txt_mn(v) { mark = true; }
     tail = v;
   }
-  if !space && !mark && pdf_txt_cf(tail) { return true; }
+  if !space && !mark && s.actual_depth == 0 && pdf_txt_cf(tail) { return true; }
   let mut g_text: i64 = g.width*size;
   let mut g_page: i64 = g.width*k.sm;
   let mut spacing: i64 = k.letter+extra;
@@ -473,6 +479,7 @@ fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, 
   if pdf_txt_last(false,inout s.item) {
     if !pdf_txt_put(32,inout s) { return false; }
   }
+  pdf_txt_actual_mark(pdf_txt_space(g.cp),inout s);
   if !pdf_txt_put_norm(g.cp,inout s) { return false; }
   for i in 1..g.count {
     if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s) { return false; }
@@ -483,7 +490,7 @@ fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, 
 
 // The end of a buildTextContentItem call: the buffered last code takes
 // extra, or with no characters the pen moves by Tc and extra alone.
-fn pdf_txt_build_end(adobe: [u8], extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+fn pdf_txt_build_end(adobe: [u8], extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
   if s.truncated {
     s.pend = -1;
     return true;
@@ -491,7 +498,7 @@ fn pdf_txt_build_end(adobe: [u8], extra: i64, k: PdfTxtShow, font: PdfFont, cmap
   if s.pend >= 0 {
     let c: i64 = s.pend;
     s.pend = -1;
-    return pdf_txt_glyph(adobe,c,extra,k,font,cmap,metrics,inout s);
+    return pdf_txt_glyph(adobe,c,extra,k,font,cmap,codes,metrics,inout s);
   }
   pdf_txt_current(inout s);
   if s.x < -1000000000000000000 || s.x > 1000000000000000000 ||
@@ -536,11 +543,11 @@ fn pdf_txt_escape(b: [u8], at: i64) -> PdfXrefNumber {
 
 // pdf.js applies the TJ adjustment to the last glyph of the strings
 // before it, so each code waits in s.pend until the next one or the end.
-fn pdf_txt_code_at(adobe: [u8], c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+fn pdf_txt_code_at(adobe: [u8], c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
   if s.pend >= 0 {
     let prev: i64 = s.pend;
     s.pend = -1;
-    if !pdf_txt_glyph(adobe,prev,0,k,font,cmap,metrics,inout s) { return false; }
+    if !pdf_txt_glyph(adobe,prev,0,k,font,cmap,codes,metrics,inout s) { return false; }
   }
   s.pend = c;
   return true;
@@ -561,7 +568,7 @@ fn pdf_txt_extra(n: i64, sm: i64) -> i64 {
 fn pdf_txt_quick(c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
   if c < 0 || c > 255 || font.bytes != 1 || font.encoding >= 34 || font.missing_file || s.truncated ||
      s.style.size != s.item.cur_size || s.style.face != s.item.cur_face ||
-     s.style.rise != 0 || s.item.prev_rise != 0 { return 0; }
+     s.style.rise != 0 || s.item.prev_rise != 0 || s.actual_depth != 0 { return 0; }
   let mut cp: i64 = -1;
   let mut pos: i64 = -1;
   if len(cmap.index) != 0 { pos = pdf_glyph_get(cmap.index,c); }
@@ -646,7 +653,7 @@ fn pdf_txt_quick(c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: P
   return 1;
 }
 
-fn pdf_txt_string(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
+fn pdf_txt_string(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
   if at < 0 || at >= len(b) || (b[at] != 40 && b[at] != 60) { return -1; }
   let hex: bool = b[at] == 60;
   let one: bool = font.bytes == 1 && font.encoding < 34 && !font.missing_file;
@@ -707,10 +714,11 @@ fn pdf_txt_string(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, c
       } else { depth = depth-1; }
     }
     if code < 0 || code > 255 { return -1; }
-    if font.encoding >= 34 {
+    if font.encoding >= 34 || font.encoding == 6 {
       if lead >= 0 { code = lead*256+code; }
       used = used+1;
-      if !pdf_adobe_code(adobe,font.encoding,code,used) {
+      let known: bool = if font.encoding == 6 { pdf_cmap_known(codes,code,used) } else { pdf_adobe_code(adobe,font.encoding,code,used) };
+      if !known {
         if ended { return p; }
         lead = if used >= 4 || code > 16777215 { -1 } else { code };
         if lead < 0 { used = 0; }
@@ -734,14 +742,14 @@ fn pdf_txt_string(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, c
       if quick > 0 { s.pend = code; }
     }
     if quick == 0 {
-      if !pdf_txt_code_at(adobe,code,k,font,cmap,metrics,inout s) { return -1; }
+      if !pdf_txt_code_at(adobe,code,k,font,cmap,codes,metrics,inout s) { return -1; }
     }
     if ended { return p; }
   }
   return -1;
 }
 
-fn pdf_txt_array(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
+fn pdf_txt_array(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
   if at < 0 || at >= len(b) || b[at] != 91 { return -1; }
   let mut p: i64 = at+1;
   let mut buffered: bool = false;
@@ -757,12 +765,12 @@ fn pdf_txt_array(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cm
       let op: i64 = pdf_dict_skip(b,start+1);
       if op < start+1 || op > len(b)-2 || !pdf_dict_word(b,op,"TJ") { return -1; }
       if buffered {
-        if !pdf_txt_build_end(adobe,0,k,font,cmap,metrics,inout s) { return -1; }
+        if !pdf_txt_build_end(adobe,0,k,font,cmap,codes,metrics,inout s) { return -1; }
       }
       return op+2;
     }
     if c == 40 || c == 60 {
-      let next: i64 = pdf_txt_string(adobe,b,start,k,font,cmap,metrics,inout s);
+      let next: i64 = pdf_txt_string(adobe,b,start,k,font,cmap,codes,metrics,inout s);
       if next <= start || next > len(b) { return -1; }
       buffered = true;
       p = next;
@@ -772,7 +780,7 @@ fn pdf_txt_array(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cm
       if amount.value != 0 {
         let extra: i64 = pdf_txt_extra(amount.value,k.sm);
         if extra < -100000000000000000 { return -1; }
-        if !pdf_txt_build_end(adobe,extra,k,font,cmap,metrics,inout s) { return -1; }
+        if !pdf_txt_build_end(adobe,extra,k,font,cmap,codes,metrics,inout s) { return -1; }
         buffered = false;
       }
       p = amount.next;
@@ -805,7 +813,12 @@ struct PdfTxtPage {
   line_x: i64, x: i64, y: i64,
   item: PdfTxtItem, pend: i64,
   tx: i64, ty: i64, plain: bool, saved: Vec<PdfTxtSaved>,
-  truncated: bool, chars: i64, text: String
+  truncated: bool, chars: i64, text: String,
+  // Marked content with /ActualText: how many levels are open (0 none), the
+  // replacement, and where the first glyph of the span wrote (-1 nowhere).
+  actual_depth: i64, actual: Vec<i64>, actual_mark: i64, actual_chars: i64,
+  // What the glyphs of the span wrote: a space first, a space last, other text.
+  actual_lead: bool, actual_trail: bool, actual_ink: bool
 }
 
 // Td is relative to the text line matrix, never to the end of a string.
@@ -841,9 +854,11 @@ fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFon
   if face < 0 || face >= len(fonts.faces) { return -1; }
   let font: ref PdfFont = vec_get::<PdfFont>(fonts.faces,face);
   if font.map_id < 0 || font.map_id >= len(fonts.maps) || font.metrics < 0 || font.metrics >= len(fonts.metrics) { return -1; }
+  if font.codes_id < 0 || font.codes_id >= len(fonts.maps) { return -1; }
   let cmap: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.map_id);
+  let codes: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.codes_id);
   let metrics: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,font.metrics);
-  if metrics.fine || (font.bytes != 1 && font.bytes != 2) { return -1; }
+  if metrics.fine || font.vertical || (font.bytes != 1 && font.bytes != 2) { return -1; }
   if s.chars < 0 || s.chars > PDF_TEXT_WINDOW || s.budget < s.chars { return -1; }
   // Tf size and spacing stay in text space; the show scales them by Tm.
   let size: i64 = s.style.size;
@@ -863,7 +878,7 @@ fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFon
   let mut next: i64 = -1;
   if b[at] == 91 {
     if double_quote { return -1; }
-    next = pdf_txt_array(adobe,b,at,k,font,cmap,metrics,inout s);
+    next = pdf_txt_array(adobe,b,at,k,font,cmap,codes,metrics,inout s);
   } else {
     // Scan the string once. Only a ' after it moves the line first, so that
     // rare operator alone rolls the glyphs back and replays them.
@@ -872,10 +887,15 @@ fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFon
     let truncated: bool = s.truncated;
     let x: i64 = s.x;
     let item: PdfTxtItem = pdf_txt_item_copy(s.item);
+    let actual_mark: i64 = s.actual_mark;
+    let actual_chars: i64 = s.actual_chars;
+    let lead: bool = s.actual_lead;
+    let trail: bool = s.actual_trail;
+    let ink: bool = s.actual_ink;
     if double_quote {
       if !pdf_txt_next_line(inout s) { return -1; }
     }
-    let end: i64 = pdf_txt_string(adobe,b,at,k,font,cmap,metrics,inout s);
+    let end: i64 = pdf_txt_string(adobe,b,at,k,font,cmap,codes,metrics,inout s);
     if end <= at || end > len(b) { return -1; }
     let op: i64 = pdf_dict_skip(b,end);
     if op < end || op >= len(b) { return -1; }
@@ -889,9 +909,14 @@ fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFon
         s.truncated = truncated;
         s.x = x;
         s.item = item;
+        s.actual_mark = actual_mark;
+        s.actual_chars = actual_chars;
+        s.actual_lead = lead;
+        s.actual_trail = trail;
+        s.actual_ink = ink;
         s.pend = -1;
         if !pdf_txt_next_line(inout s) { return -1; }
-        if pdf_txt_string(adobe,b,at,k,font,cmap,metrics,inout s) != end { return -1; }
+        if pdf_txt_string(adobe,b,at,k,font,cmap,codes,metrics,inout s) != end { return -1; }
       }
       next = op+1;
     } else if op <= len(b)-2 && pdf_dict_word(b,op,"Tj") {
@@ -899,7 +924,7 @@ fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFon
     } else {
       return -1;
     }
-    if !pdf_txt_build_end(adobe,0,k,font,cmap,metrics,inout s) { return -1; }
+    if !pdf_txt_build_end(adobe,0,k,font,cmap,codes,metrics,inout s) { return -1; }
   }
   if next <= at || next > len(b) || stopped() { return -1; }
   return next;
@@ -1373,6 +1398,216 @@ fn pdf_txt_marked(b: [u8], at: i64, next: i64) -> bool {
   return pdf_dict_word(b,next-3,"BMC") || pdf_dict_word(b,next-3,"BDC") || pdf_dict_word(b,next-3,"EMC");
 }
 
+// The value of /ActualText in the dictionary at a place, else -1.
+fn pdf_txt_actual_value(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key >= len(b) { return -1; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end <= key { return -1; }
+    let pos: i64 = pdf_dict_skip(b,end);
+    if pos < end || pos >= len(b) { return -1; }
+    if pdf_dict_name(b,key,end,"ActualText") { return pos; }
+    let next: i64 = pdf_dict_unknown(b,pos,pdf_dict_uint(b,pos));
+    if next <= pos || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// The bytes of a literal or hex string. False for anything else, a string
+// without an end or one too long to replace a span of glyphs.
+fn pdf_txt_actual_bytes(b: [u8], at: i64, inout out: [u8]) -> bool ! alloc {
+  if at < 0 || at >= len(b) || (b[at] != 40 && b[at] != 60) { return false; }
+  let hex: bool = b[at] == 60;
+  let mut high: i64 = -1;
+  let mut depth: i64 = 1;
+  let mut p: i64 = at+1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant -1 <= high && high <= 15
+    invariant 1 <= depth && depth <= 256
+    decreases len(b)-p
+  {
+    if len(out) > 8192 || (p%4096 == 0 && stopped()) { return false; }
+    let mut c: i64 = b[p];
+    p = p+1;
+    if hex {
+      if c == 62 {
+        if high >= 0 { arr_push(inout out,high*16); }
+        return true;
+      }
+      let d: i64 = pdf_dict_hex(c);
+      if d < 0 || d > 15 { continue; }
+      if high < 0 { high = d; continue; }
+      arr_push(inout out,high*16+d);
+      high = -1;
+      continue;
+    }
+    if c == 92 {
+      let escaped: PdfXrefNumber = pdf_txt_escape(b,p);
+      if escaped.next <= p || escaped.next > len(b) { return false; }
+      p = escaped.next;
+      if escaped.value < 0 { continue; }
+      c = escaped.value;
+    } else if c == 40 {
+      if depth >= 256 { return false; }
+      depth = depth+1;
+    } else if c == 41 {
+      if depth == 1 { return true; }
+      depth = depth-1;
+    }
+    if c < 0 || c > 255 { return false; }
+    arr_push(inout out,c);
+  }
+  return false;
+}
+
+// A control character other than white space draws as a space, as in
+// ToUnicode.
+fn pdf_txt_actual_push(cp: i64, inout out: Vec<i64>) -> () ! alloc {
+  let shown: i64 = if cp >= 1 && cp <= 31 && !pdf_txt_space(cp) { 32 } else { cp };
+  if len(out) < 65536 { out = vec_push::<i64>(move out,shown); }
+}
+
+// Decode a PDF text string: UTF-16BE or UTF-8 behind its byte order mark,
+// else the part of PDFDocEncoding that agrees with Latin-1. False when the
+// string has anything else, which leaves the glyphs as they read.
+fn pdf_txt_actual_scalars(t: [u8], inout out: Vec<i64>) -> bool ! alloc {
+  let n: i64 = len(t);
+  if n >= 2 && t[0] == 254 && t[1] == 255 {
+    let mut high: i64 = -1;
+    let mut p: i64 = 2;
+    while p < n-1
+      invariant 2 <= p && p <= n
+      invariant -1 <= high && high <= 1023
+      decreases n-p
+    {
+      let unit: i64 = t[p]*256+t[p+1];
+      p = p+2;
+      if unit >= 55296 && unit <= 56319 {
+        high = unit-55296;
+      } else if unit >= 56320 && unit <= 57343 {
+        if high < 0 { return false; }
+        pdf_txt_actual_push(65536+high*1024+(unit-56320),inout out);
+        high = -1;
+      } else {
+        high = -1;
+        if unit != 0 { pdf_txt_actual_push(unit,inout out); }
+      }
+    }
+    return true;
+  }
+  if n >= 3 && t[0] == 239 && t[1] == 187 && t[2] == 191 {
+    let mut p: i64 = 3;
+    while p < n
+      invariant 3 <= p && p <= n
+      decreases n-p
+    {
+      let c: i64 = t[p];
+      let size: i64 = if c < 128 { 1 } else if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { 0 };
+      if size == 0 || size > n-p { return false; }
+      let mut cp: i64 = if size == 1 { c } else if size == 2 { c-192 } else if size == 3 { c-224 } else { c-240 };
+      for i in 1..size
+        invariant 0 <= cp && cp < 4194304
+      {
+        let next: i64 = t[p+i];
+        if next < 128 || next > 191 || cp >= 65536 { return false; }
+        cp = cp*64+(next-128);
+      }
+      p = p+size;
+      if cp > 1114111 || (cp >= 55296 && cp <= 57343) { return false; }
+      if cp != 0 { pdf_txt_actual_push(cp,inout out); }
+    }
+    return true;
+  }
+  for i in 0..n {
+    let c: i64 = t[i];
+    if c == 0 || (c > 126 && c < 161) || c == 173 { return false; }
+    pdf_txt_actual_push(c,inout out);
+  }
+  return true;
+}
+
+// BMC and BDC open a level of marked content. The first one with an
+// /ActualText, its property list at a place, starts a replaced span. One of
+// white space and format characters alone keeps the glyphs, whose positions
+// already space the text.
+fn pdf_txt_actual_open(b: [u8], props: i64, inout s: PdfTxtPage) -> () ! alloc {
+  if s.actual_depth > 0 {
+    if s.actual_depth < 1000000000 { s.actual_depth = s.actual_depth+1; }
+    return;
+  }
+  let value: i64 = pdf_txt_actual_value(b,props);
+  if value < 0 { return; }
+  let mut raw: [u8] = alloc(0,0);
+  if !pdf_txt_actual_bytes(b,value,inout raw) { return; }
+  let mut scalars: Vec<i64> = vec_new::<i64>();
+  if !pdf_txt_actual_scalars(raw,inout scalars) { return; }
+  let mut blank: bool = len(scalars) > 0;
+  for i in 0..len(scalars) {
+    let cp: i64 = vec_get::<i64>(scalars,i);
+    if !pdf_txt_space(cp) && !pdf_txt_cf(cp) { blank = false; }
+  }
+  if blank { return; }
+  s.actual = move scalars;
+  s.actual_depth = 1;
+  s.actual_mark = -1;
+}
+
+fn pdf_txt_actual_mark(space: bool, inout s: PdfTxtPage) -> () {
+  if s.actual_depth == 0 || s.truncated { return; }
+  if s.actual_mark < 0 {
+    s.actual_mark = len(s.text);
+    s.actual_chars = s.chars;
+    s.actual_lead = space;
+    s.actual_ink = false;
+  }
+  s.actual_trail = space;
+  if !space { s.actual_ink = true; }
+}
+
+// EMC. Only here does the replacement take the place of what the glyphs of
+// its span wrote, so a span that never ends loses nothing.
+fn pdf_txt_actual_close(inout s: PdfTxtPage) -> bool ! alloc {
+  if s.actual_depth <= 0 { return true; }
+  s.actual_depth = s.actual_depth-1;
+  if s.actual_depth != 0 { return true; }
+  let mark: i64 = s.actual_mark;
+  s.actual_mark = -1;
+  if mark < 0 || s.truncated || mark > len(s.text) { return true; }
+  if !is_char_boundary(s.text,mark) { return false; }
+  s.text = string_truncate(move s.text,mark);
+  s.chars = s.actual_chars;
+  let text: Vec<i64> = replace(inout s.actual,vec_new::<i64>());
+  // A space beside other text in the span stays one, unless the replacement
+  // brings its own. A span of only such glyphs is replaced as a whole.
+  let n: i64 = len(text);
+  let mut lead: bool = s.actual_ink && s.actual_lead;
+  let mut trail: bool = s.actual_ink && s.actual_trail;
+  if n > 0 {
+    if pdf_txt_space(vec_get::<i64>(text,0)) { lead = false; }
+    if pdf_txt_space(vec_get::<i64>(text,n-1)) { trail = false; }
+  }
+  if lead {
+    if !pdf_txt_put(32,inout s) { return false; }
+  }
+  for i in 0..len(text) {
+    let cp: i64 = vec_get::<i64>(text,i);
+    if !pdf_txt_put_norm(cp,inout s) { return false; }
+  }
+  if trail {
+    if !pdf_txt_put(32,inout s) { return false; }
+  }
+  return true;
+}
+
 fn pdf_text_ops(adobe: [u8], data: [u8], at: i64, group: i64, fonts: PdfFonts, inout s: PdfTxtPage) -> Option<PdfInvoke> ! alloc {
   let mut inside: bool = false;
   if at < 0 || at > len(data) || group < 0 || group >= len(fonts.resources) { return None; }
@@ -1448,7 +1683,16 @@ fn pdf_text_ops(adobe: [u8], data: [u8], at: i64, group: i64, fonts: PdfFonts, i
       if next <= start || next > len(data) { next = pdf_txt_skip(data,start,inout s.style.rise); }
     }
     if next <= start || next > len(data) { return None; }
-    if pdf_txt_marked(data,start,next) { pdf_txt_flush(inout s.item); }
+    if pdf_txt_marked(data,start,next) {
+      pdf_txt_flush(inout s.item);
+      if pdf_dict_word(data,next-3,"EMC") {
+        if !pdf_txt_actual_close(inout s) { return None; }
+      } else {
+        // The tag of BDC comes first, then its property list.
+        let after: i64 = if pdf_dict_word(data,next-3,"BDC") { pdf_dict_name_end(data,start) } else { -1 };
+        pdf_txt_actual_open(data,if after > start { pdf_dict_skip(data,after) } else { -1 },inout s);
+      }
+    }
     if s.truncated { break; }
     p = next;
   }
@@ -1485,7 +1729,9 @@ fn pdf_txt_page(layout: PdfLayout, budget: i64) -> PdfTxtPage ! alloc {
     style: PdfTxtStyle { size: 0, word: 0, letter: 0, face: -1, font_name: -1, rise: 0 },
     leading: 0, line_x: 0, x: 0, y: 0, item: pdf_txt_item(), pend: -1,
     tx: 0, ty: 0, plain: true, saved: vec_new::<PdfTxtSaved>(),
-    truncated: false, chars: 0, text: string_new()
+    truncated: false, chars: 0, text: string_new(),
+    actual_depth: 0, actual: vec_new::<i64>(), actual_mark: -1, actual_chars: 0,
+    actual_lead: false, actual_trail: false, actual_ink: false
   };
 }
 
@@ -1606,7 +1852,9 @@ struct PdfFree {
 }
 struct PdfFreeItem {
   init: bool, has_prev: bool, prev: PdfAffine, prev_rise: f64, sp_old: bool, sp_new: bool,
-  width: f64, height: f64, total: f64, adv: f64, thr: f64, cur_size: f64, cur_face: i64
+  width: f64, height: f64, total: f64, adv: f64, thr: f64, cur_size: f64, cur_face: i64,
+  // In a column, height is what grows and width stays.
+  vertical: bool
 }
 struct PdfFreePage {
   gs: PdfFree, item: PdfFreeItem, saved: Vec<PdfFree>, depth: i64,
@@ -1632,7 +1880,7 @@ fn pdf_free_copy(g: PdfFree) -> PdfFree {
 fn pdf_free_item() -> PdfFreeItem {
   return PdfFreeItem {
     init: false, has_prev: false, prev: pdf_free_unit(), prev_rise: 0.0, sp_old: true, sp_new: true,
-    width: 0.0, height: 0.0, total: 0.0, adv: 1.0, thr: 0.0, cur_size: 0.0, cur_face: -1
+    width: 0.0, height: 0.0, total: 0.0, adv: 1.0, thr: 0.0, cur_size: 0.0, cur_face: -1, vertical: false
   };
 }
 
@@ -1640,7 +1888,7 @@ fn pdf_free_item_copy(i: PdfFreeItem) -> PdfFreeItem {
   return PdfFreeItem {
     init: i.init, has_prev: i.has_prev, prev: pdf_affine(i.prev), prev_rise: i.prev_rise,
     sp_old: i.sp_old, sp_new: i.sp_new, width: i.width, height: i.height, total: i.total,
-    adv: i.adv, thr: i.thr, cur_size: i.cur_size, cur_face: i.cur_face
+    adv: i.adv, thr: i.thr, cur_size: i.cur_size, cur_face: i.cur_face, vertical: i.vertical
   };
 }
 
@@ -1996,19 +2244,21 @@ fn pdf_free_last(space: bool, inout t: PdfFreeItem) -> bool {
 
 fn pdf_free_flush(inout t: PdfFreeItem) -> () {
   if !t.init { return; }
-  t.total = t.total+t.width*t.adv;
+  let run: f64 = if t.vertical { t.height } else { t.width };
+  t.total = t.total+run*t.adv;
   t.init = false;
 }
 
-fn pdf_free_ensure(m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
+fn pdf_free_ensure(vertical: bool, m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
   if s.item.init { return; }
   let at: PdfAffine = pdf_free_current(m,inout s);
-  s.item.width = 0.0;
+  s.item.width = if vertical { pdf_free_hypot(at.a,at.b) } else { 0.0 };
   s.item.total = 0.0;
-  s.item.height = pdf_free_hypot(at.c,at.d);
+  s.item.height = if vertical { 0.0 } else { pdf_free_hypot(at.c,at.d) };
   let adv: f64 = pdf_free_scale(s.gs);
   s.item.adv = adv;
   s.item.thr = s.gs.size;
+  s.item.vertical = vertical;
   s.item.init = true;
 }
 
@@ -2017,8 +2267,13 @@ fn pdf_free_rescale(inout s: PdfFreePage) -> () {
   if !s.item.init { return; }
   let adv: f64 = pdf_free_scale(s.gs);
   if adv == s.item.adv { return; }
-  s.item.total = s.item.total+s.item.width*s.item.adv;
-  s.item.width = 0.0;
+  if s.item.vertical {
+    s.item.total = s.item.total+s.item.height*s.item.adv;
+    s.item.height = 0.0;
+  } else {
+    s.item.total = s.item.total+s.item.width*s.item.adv;
+    s.item.width = 0.0;
+  }
   s.item.adv = adv;
 }
 
@@ -2030,11 +2285,13 @@ fn pdf_free_eol(inout s: PdfFreePage) -> i64 ! alloc {
 
 // pdf.js compareWithLastPosition: 0 when the glyph is off the page, -1 on
 // failure, else 1 after the space or line break before it.
-fn pdf_free_compare(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
+fn pdf_free_compare(w: f64, vertical: bool, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
   let cur: PdfAffine = pdf_free_current(m,inout s);
   let mut x: f64 = cur.e;
   let mut y: f64 = cur.f;
-  if x+w < s.left || x > s.right || y < s.bottom || y > s.top { return 0; }
+  if vertical {
+    if x < s.left || x > s.right || y+w < s.bottom || y > s.top { return 0; }
+  } else if x+w < s.left || x > s.right || y < s.bottom || y > s.top { return 0; }
   if !s.item.has_prev { return 1; }
   let mut lx: f64 = s.item.prev.e;
   let mut ly: f64 = s.item.prev.f;
@@ -2060,6 +2317,10 @@ fn pdf_free_compare(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc 
     let before: f64 = (s.item.prev.a*lx+s.item.prev.b*ly)/k;
     ly = (s.item.prev.c*lx+s.item.prev.d*ly)/k;
     lx = before;
+  }
+  if vertical {
+    let along: f64 = (ly-y)/s.item.adv;
+    return pdf_free_down(along,x-lx,inout s);
   }
   let ax: f64 = (x-lx)/s.item.adv;
   let ay: f64 = y-ly;
@@ -2096,10 +2357,92 @@ fn pdf_free_compare(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc 
   return 1;
 }
 
+// The same for vertical writing: along runs down the column, aside goes to
+// another one. The item's height grows with the text and its width is the
+// column's.
+fn pdf_free_down(along: f64, aside: f64, inout s: PdfFreePage) -> i64 ! alloc {
+  let run: f64 = if pdf_free_some(s.item.height) { s.item.height } else { s.item.total };
+  let side: f64 = if run > 0.0 { 1.0 } else if run < 0.0 { -1.0 } else { run };
+  let thr: f64 = s.item.thr;
+  let width: f64 = s.item.width;
+  if along < side*(thr*-0.2) {
+    if f64_abs(aside) > 0.5*width { return pdf_free_eol(inout s); }
+    pdf_free_reset(inout s.item);
+    pdf_free_flush(inout s.item);
+    return 1;
+  }
+  if f64_abs(aside) > width { return pdf_free_eol(inout s); }
+  if along <= side*(thr*0.03) { pdf_free_reset(inout s.item); }
+  if along <= side*(thr*0.102) {
+    if !s.item.sp_old && s.item.sp_new {
+      pdf_free_reset(inout s.item);
+      pdf_free_flush(inout s.item);
+      if !pdf_txt_put(32,inout s.out) { return -1; }
+    } else {
+      s.item.height = s.item.height+along;
+    }
+  } else {
+    let near: bool = side*(thr*0.102) <= along && along <= side*(thr*0.6);
+    if !near { pdf_free_flush(inout s.item); }
+    pdf_free_reset(inout s.item);
+    if !pdf_txt_put(32,inout s.out) { return -1; }
+    if near { s.item.height = s.item.height+along; }
+  }
+  if f64_abs(aside) > width*0.25 { pdf_free_flush(inout s.item); }
+  return 1;
+}
+
+// Move the text matrix up by y, as vertical writing does.
+fn pdf_free_drop(y: f64, inout g: PdfFree) -> () {
+  let e: f64 = g.tm.c*y+g.tm.e;
+  let f: f64 = g.tm.d*y+g.tm.f;
+  g.tm.e = e;
+  g.tm.f = f;
+}
+
+// One glyph of a vertical font. Every advance is the default of /DW2, one em
+// down.
+fn pdf_free_glyph_down(adobe: [u8], g: PdfTxtGlyph, c: i64, extra: f64, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
+  let w: f64 = 0.0-s.gs.size;
+  let word: f64 = if c == 32 { s.gs.word } else { 0.0 };
+  let spacing: f64 = s.gs.letter-extra-word;
+  if s.out.actual_depth == 0 && pdf_txt_space(g.cp) {
+    pdf_free_drop(spacing+w,inout s.gs);
+    let _spaced: bool = pdf_free_last(true,inout s.item);
+    return true;
+  }
+  let kind: i64 = pdf_free_kind(adobe,g,cmap);
+  if kind < 0 { return false; }
+  if kind == 2 && s.out.actual_depth == 0 { return true; }
+  if kind == 0 {
+    let shown: i64 = pdf_free_compare(w,true,m,inout s);
+    if shown < 0 { return false; }
+    if shown == 0 {
+      pdf_free_drop(w,inout s.gs);
+      return true;
+    }
+  }
+  pdf_free_ensure(true,m,inout s);
+  if kind != 1 {
+    pdf_free_drop(w,inout s.gs);
+    s.item.height = s.item.height+f64_abs(w);
+    if pdf_free_some(w) {
+      let at: PdfAffine = pdf_free_current(m,inout s);
+      s.item.prev = at;
+      s.item.prev_rise = s.gs.rise;
+      s.item.has_prev = true;
+    }
+  }
+  if !pdf_free_emit(adobe,g,cmap,inout s) { return false; }
+  if pdf_free_some(spacing) { pdf_free_drop(spacing,inout s.gs); }
+  return true;
+}
+
 // Advance of a code in thousandths of the text size.
-fn pdf_free_units(adobe: [u8], c: i64, g: PdfTxtGlyph, font: PdfFont, m: PdfMetrics) -> f64 {
+fn pdf_free_units(adobe: [u8], c: i64, g: PdfTxtGlyph, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, m: PdfMetrics) -> f64 {
   if !m.fine { return f64(g.width); }
-  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) } else { c };
+  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) }
+                 else if font.encoding == 6 { pdf_cmap_cid(codes,c) } else { c };
   let units: f64 = pdf_real_width(m,cid);
   if units != 0.0 || !font.missing_file || font.bytes != 1 || c < 0 || c > 255 || font.base < 0 { return units; }
   if c < len(font.differences) && font.differences[c] != 0 { return units; }
@@ -2124,6 +2467,7 @@ fn pdf_free_emit(adobe: [u8], g: PdfTxtGlyph, cmap: PdfCMap, inout s: PdfFreePag
   if pdf_free_last(false,inout s.item) {
     if !pdf_txt_put(32,inout s.out) { return false; }
   }
+  pdf_txt_actual_mark(pdf_txt_space(g.cp),inout s.out);
   if !pdf_txt_put_norm(g.cp,inout s.out) { return false; }
   for i in 1..g.count {
     if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s.out) { return false; }
@@ -2143,11 +2487,12 @@ fn pdf_free_advance(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
 }
 
 // One glyph of pdf.js buildTextContentItem.
-fn pdf_free_glyph(adobe: [u8], c: i64, extra: f64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
-  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,m) else { return false; };
+fn pdf_free_glyph(adobe: [u8], c: i64, extra: f64, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
+  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,codes,m) else { return false; };
+  if font.vertical { return pdf_free_glyph_down(adobe,g,c,extra,cmap,m,inout s); }
   let unit: f64 = if m.type3 { m.matrix.a } else { 0.001 };
-  let w: f64 = pdf_free_units(adobe,c,g,font,m)*(unit*s.gs.size);
-  let wide: bool = pdf_txt_space(g.cp);
+  let w: f64 = pdf_free_units(adobe,c,g,font,cmap,codes,m)*(unit*s.gs.size);
+  let wide: bool = s.out.actual_depth == 0 && pdf_txt_space(g.cp);
   let gap: PdfFreeGap = pdf_free_spacing(extra,c == 32,w,wide,inout s);
   let across: f64 = s.gs.hscale;
   if wide {
@@ -2157,16 +2502,16 @@ fn pdf_free_glyph(adobe: [u8], c: i64, extra: f64, font: PdfFont, cmap: PdfCMap,
   }
   let kind: i64 = pdf_free_kind(adobe,g,cmap);
   if kind < 0 { return false; }
-  if kind == 2 { return true; }
+  if kind == 2 && s.out.actual_depth == 0 { return true; }
   if kind == 0 {
-    let shown: i64 = pdf_free_compare(w,m,inout s);
+    let shown: i64 = pdf_free_compare(w,false,m,inout s);
     if shown < 0 { return false; }
     if shown == 0 {
       pdf_free_move(w*across,inout s);
       return true;
     }
   }
-  pdf_free_ensure(m,inout s);
+  pdf_free_ensure(false,m,inout s);
   let moved: f64 = if kind == 1 { 0.0 } else { w*across };
   pdf_free_advance(moved,m,inout s);
   if !pdf_free_emit(adobe,g,cmap,inout s) { return false; }
@@ -2191,8 +2536,13 @@ fn pdf_free_begin(inout s: PdfFreePage) -> () ! alloc {
 }
 
 // An empty string moves the position by its spacing.
-fn pdf_free_gap(extra: f64, inout s: PdfFreePage) -> () ! alloc {
+fn pdf_free_gap(extra: f64, vertical: bool, inout s: PdfFreePage) -> () ! alloc {
   pdf_free_begin(inout s);
+  if vertical {
+    let down: f64 = s.gs.letter-extra;
+    if !s.broken { pdf_free_drop(down,inout s.gs); }
+    return;
+  }
   let gap: PdfFreeGap = pdf_free_spacing(extra,false,0.0,false,inout s);
   if s.broken || !gap.moves { return; }
   let across: f64 = s.gs.hscale;
@@ -2201,21 +2551,21 @@ fn pdf_free_gap(extra: f64, inout s: PdfFreePage) -> () ! alloc {
 
 // End one buildTextContentItem call. Only its last glyph, held in s.last,
 // takes the extra spacing. Without a glyph the spacing moves the position.
-fn pdf_free_build(adobe: [u8], extra: f64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
+fn pdf_free_build(adobe: [u8], extra: f64, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
   let last: i64 = s.last;
   s.last = -1;
   if last < 0 {
-    pdf_free_gap(extra,inout s);
+    pdf_free_gap(extra,font.vertical,inout s);
     return true;
   }
   pdf_free_begin(inout s);
   if s.broken || s.out.truncated { return true; }
-  return pdf_free_glyph(adobe,last,extra,font,cmap,m,inout s);
+  return pdf_free_glyph(adobe,last,extra,font,cmap,codes,m,inout s);
 }
 
 // Show the character codes of one string, all but the last one, and return
 // its end. A full page stops inside the string.
-fn pdf_free_codes(adobe: [u8], b: [u8], at: i64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
+fn pdf_free_codes(adobe: [u8], b: [u8], at: i64, font: PdfFont, cmap: PdfCMap, codes: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
   if at < 0 || at >= len(b) || (b[at] != 40 && b[at] != 60) { return -1; }
   let hex: bool = b[at] == 60;
   let mut high: i64 = -1;
@@ -2274,10 +2624,11 @@ fn pdf_free_codes(adobe: [u8], b: [u8], at: i64, font: PdfFont, cmap: PdfCMap, m
       } else { depth = depth-1; }
     }
     if code < 0 || code > 255 { return -1; }
-    if font.encoding >= 34 {
+    if font.encoding >= 34 || font.encoding == 6 {
       if lead >= 0 { code = lead*256+code; }
       used = used+1;
-      if !pdf_adobe_code(adobe,font.encoding,code,used) {
+      let known: bool = if font.encoding == 6 { pdf_cmap_known(codes,code,used) } else { pdf_adobe_code(adobe,font.encoding,code,used) };
+      if !known {
         if ended { return p; }
         lead = if used >= 4 || code > 16777215 { -1 } else { code };
         if lead < 0 { used = 0; }
@@ -2295,7 +2646,7 @@ fn pdf_free_codes(adobe: [u8], b: [u8], at: i64, font: PdfFont, cmap: PdfCMap, m
     }
     let last: i64 = s.last;
     if last >= 0 {
-      if !pdf_free_glyph(adobe,last,0.0,font,cmap,m,inout s) { return -1; }
+      if !pdf_free_glyph(adobe,last,0.0,font,cmap,codes,m,inout s) { return -1; }
       if s.out.truncated { return p; }
     } else {
       pdf_free_begin(inout s);
@@ -2325,7 +2676,9 @@ fn pdf_free_text(adobe: [u8], b: [u8], at: i64, list: bool, fonts: PdfFonts, ino
   }
   let zero: bool = shape == 3 || (shape == 0 && !pdf_free_some(pdf_operand_value(b,at)));
   if zero {
-    pdf_free_gap(0.0,inout s);
+    let face: i64 = s.gs.face;
+    let vertical: bool = face >= 0 && face < len(fonts.faces) && vec_get::<PdfFont>(fonts.faces,face).vertical;
+    pdf_free_gap(0.0,vertical,inout s);
     return true;
   }
   pdf_free_begin(inout s);
@@ -2352,15 +2705,18 @@ fn pdf_free_show(adobe: [u8], b: [u8], at: i64, fonts: PdfFonts, inout s: PdfFre
   if at < 0 || at >= len(b) || face < 0 || face >= len(fonts.faces) { return false; }
   let font: ref PdfFont = vec_get::<PdfFont>(fonts.faces,face);
   if font.map_id < 0 || font.map_id >= len(fonts.maps) || font.metrics < 0 || font.metrics >= len(fonts.metrics) { return false; }
+  if font.codes_id < 0 || font.codes_id >= len(fonts.maps) { return false; }
   let cmap: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.map_id);
+  let codes: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.codes_id);
   let m: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,font.metrics);
   if font.bytes != 1 && font.bytes != 2 { return false; }
   if b[at] != 91 {
-    if pdf_free_codes(adobe,b,at,font,cmap,m,inout s) <= at { return false; }
+    if pdf_free_codes(adobe,b,at,font,cmap,codes,m,inout s) <= at { return false; }
     if s.broken { return true; }
-    return pdf_free_build(adobe,0.0,font,cmap,m,inout s);
+    return pdf_free_build(adobe,0.0,font,cmap,codes,m,inout s);
   }
-  let factor: f64 = (0.0-s.gs.size)/1000.0;
+  // TJ subtracts from x, and adds down the column of a vertical font.
+  let factor: f64 = (if font.vertical { s.gs.size } else { 0.0-s.gs.size })/1000.0;
   let mut held: bool = false;
   let mut p: i64 = at+1;
   let mut steps: i64 = 0;
@@ -2376,17 +2732,17 @@ fn pdf_free_show(adobe: [u8], b: [u8], at: i64, fonts: PdfFonts, inout s: PdfFre
     let c: i64 = b[start];
     let mut next: i64 = -1;
     if c == 93 {
-      if held { return pdf_free_build(adobe,0.0,font,cmap,m,inout s); }
+      if held { return pdf_free_build(adobe,0.0,font,cmap,codes,m,inout s); }
       return true;
     }
     if c == 40 || (c == 60 && !pdf_xref_word(b,start,"<<")) {
-      next = pdf_free_codes(adobe,b,start,font,cmap,m,inout s);
+      next = pdf_free_codes(adobe,b,start,font,cmap,codes,m,inout s);
       held = true;
     } else if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
       let n: PdfReal = pdf_real(b,start);
       next = n.next;
       if n.value != 0.0 && next > start {
-        if !pdf_free_build(adobe,n.value*factor,font,cmap,m,inout s) { return false; }
+        if !pdf_free_build(adobe,n.value*factor,font,cmap,codes,m,inout s) { return false; }
         held = false;
       }
     } else {
@@ -3499,8 +3855,15 @@ fn pdf_free_ops(adobe: [u8], b: [u8], at: i64, group: i64, fonts: PdfFonts, inou
         }
       }
       pdf_free_flush(inout s.item);
-    } else if op == 4345155 || op == 4342851 || op == 4541763 {
+    } else if op == 4345155 {
       pdf_free_flush(inout s.item);
+      pdf_txt_actual_open(b,-1,inout s.out);
+    } else if op == 4342851 {
+      pdf_free_flush(inout s.item);
+      pdf_txt_actual_open(b,last,inout s.out);
+    } else if op == 4541763 {
+      pdf_free_flush(inout s.item);
+      if !pdf_txt_actual_close(inout s.out) { return None; }
     }
     // An error in pdf.js ends the stream but keeps the text before it.
     if s.broken {

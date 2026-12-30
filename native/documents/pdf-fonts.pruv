@@ -6,8 +6,8 @@ struct PdfBinding { name: i64, face: i64 }
 // space_width its spaceWidth in thousandths of an em.
 struct PdfFont {
   bytes: i64, encoding: i64, base: i64, family: i64, differences: [i64],
-  map_id: i64, metrics: i64, has_encoding: bool, missing_file: bool, space_width: i64,
-  space_real: f64
+  map_id: i64, codes_id: i64, metrics: i64, has_encoding: bool, missing_file: bool, space_width: i64,
+  space_real: f64, vertical: bool
 }
 // collection is the Adobe table for a CID font without ToUnicode, else -1.
 // A fine face needs f64 advances: Type3, or a width that is not a small
@@ -125,7 +125,8 @@ struct PdfFonts {
   indices: HashMap<i64,i64>, faces: Vec<PdfFont>,
   names: HashMap<i64,i64>, bindings: HashMap<i64,i64>,
   resources: Vec<PdfResources>, indirect: HashMap<i64,i64>,
-  states: HashMap<i64,i64>, styles: Vec<PdfGState>, late: Vec<PdfLateFace>
+  states: HashMap<i64,i64>, styles: Vec<PdfGState>, late: Vec<PdfLateFace>,
+  codes: HashMap<i64,i64>
 }
 
 // Names of up to seven bytes pack exactly, below PDF_LONG_NAME. A nonzero
@@ -536,6 +537,8 @@ fn pdf_width_list(b: [u8], at: i64, cid: bool, inout w: PdfWidths) -> i64 ! allo
   return -1;
 }
 
+// A ToUnicode stream, or with bytes 0 an embedded /Encoding CMap. Empty for
+// anything that is not a readable stream.
 fn pdf_unicode(b: [u8], key: i64, bytes: i64, inout dir: PdfDirectory) -> Option<PdfCMap> ! alloc {
   let Some(row) = pdf_lookup(b,dir,key) else { return Some::<PdfCMap>(pdf_cmap_empty()); };
   if row.slot != 0 { return Some::<PdfCMap>(pdf_cmap_empty()); }
@@ -567,8 +570,10 @@ fn pdf_unicode(b: [u8], key: i64, bytes: i64, inout dir: PdfDirectory) -> Option
 // Every map lives as long as the document. One that its ranges grow far past
 // its own source counts against the areas, and is empty when they are spent.
 fn pdf_unicode_kept(data: [u8], bytes: i64, inout dir: PdfDirectory) -> Option<PdfCMap> ! alloc {
-  let Some(map) = pdf_cmap(data,bytes) else { return None; };
-  let size: i64 = 8*len(map.index)+8*len(map.values)+8*len(map.wide)-128*len(data);
+  let mut read: Option<PdfCMap> = None;
+  if bytes == 0 { read = pdf_cmap_codes(data); } else { read = pdf_cmap(data,bytes); }
+  let Some(map) = read else { return None; };
+  let size: i64 = 8*len(map.index)+8*len(map.values)+8*len(map.wide)+8*len(map.space)+8*len(map.cid)+8*len(map.cid_wide)-128*len(data);
   if size > 0 {
     let kept: bool = pdf_area_spend(size,inout dir);
     if !kept { return Some::<PdfCMap>(pdf_cmap_empty()); }
@@ -601,7 +606,7 @@ fn pdf_metrics(adobe: [u8], b: [u8], key: i64, face: PdfNode, family: i64, inout
   let mut descendant_unicode: i64 = -1;
   if face.subtype == 2 {
     // pdf.js takes the first descendant. -2 denotes a font translation error.
-    if face.relation != 3 || (face.encoding < 34 && face.encoding != 2) { return -2; }
+    if face.relation != 3 || (face.encoding < 34 && face.encoding != 2 && face.encoding != 6) { return -2; }
     let mut held: [u8] = alloc(0,0);
     source = 0;
     if len(face.faces) > 0 { arr_append(inout held,face.faces,0,len(face.faces)); }
@@ -690,8 +695,30 @@ fn pdf_error_font(inout fonts: PdfFonts) -> Option<PdfFont> ! alloc {
   fonts.metrics = vec_push::<PdfMetrics>(move fonts.metrics,pdf_no_metrics());
   return Some::<PdfFont>(PdfFont {
     bytes: 1, encoding: 0, base: 0, family: 0, differences: alloc(256,173),
-    map_id: 0, metrics: pos, has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0
+    map_id: 0, codes_id: 0, metrics: pos, has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0, vertical: false
   });
+}
+
+// The CMap stream a Type0 font carries for its /Encoding. Fonts share such
+// streams, so each is read once: 0 for no CMap, otherwise twice its place in
+// maps, plus one for vertical writing. -1 on failure.
+fn pdf_codes_of(b: [u8], source: i64, inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  match map_get::<i64,i64>(fonts.codes,source) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  if len(fonts.codes) >= PDF_XREF_OBJECTS { return -1; }
+  let Some(read) = pdf_unicode(b,source,0,inout dir) else { return -1; };
+  let mut own: i64 = 0;
+  if len(read.space) > 0 {
+    let place: i64 = len(fonts.maps);
+    if place >= PDF_XREF_OBJECTS || stopped() { return -1; }
+    own = 2*place;
+    if read.vertical { own = own+1; }
+    fonts.maps = vec_push::<PdfCMap>(move fonts.maps,move read);
+  }
+  fonts.codes = map_insert::<i64,i64>(move fonts.codes,source,own);
+  return own;
 }
 
 fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: PdfDirectory, inout fonts: PdfFonts) -> Option<PdfFont> ! alloc {
@@ -699,6 +726,14 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
   if face.subtype < 0 { return pdf_error_font(inout fonts); }
   // Any other name is a simple font of no known type.
   if face.subtype == 3 { face.subtype = 6; }
+  // A Type0 font may carry its CMap as a stream instead of naming one.
+  let source: i64 = face.encoding;
+  let mut own: i64 = 0;
+  if face.subtype == 2 && source >= 65536 {
+    own = pdf_codes_of(b,source,inout dir,inout fonts);
+    if own < 0 { return None; }
+    if own > 0 { face.encoding = 6; }
+  }
   if !pdf_resolve_encoding(b,inout face,inout dir) { return pdf_error_font(inout fonts); }
   if !pdf_resolve_metrics(b,inout face,inout dir) { return None; }
   // Many faces may keep the same glyphs.
@@ -725,6 +760,7 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
   let metrics: i64 = pdf_metrics(adobe,b,key,face,family,inout dir,inout fonts);
   if metrics == -2 { return pdf_error_font(inout fonts); }
   if metrics < 0 || metrics >= len(fonts.metrics) || stopped() { return None; }
+  let vertical: bool = face.subtype == 2 && (face.vertical || own%2 == 1);
   let mut index: i64 = 0;
   let resolved: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,metrics);
   let mut identity: bool = face.encoding == 2 && resolved.collection < 34;
@@ -740,7 +776,7 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
   if face.unicode == -3 { return pdf_error_font(inout fonts); }
   if face.unicode > 0 {
     if face.unicode >= 549755813888 { return None; }
-    let source_width: i64 = if face.encoding >= 34 { 4 } else { bytes };
+    let source_width: i64 = if face.encoding >= 34 || face.encoding == 6 { 4 } else { bytes };
     let id: i64 = 4*face.unicode+source_width;
     match map_get::<i64,i64>(fonts.unicode,id) {
       Some(found) => { index = found; }
@@ -782,8 +818,8 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
   let decode: i64 = if base < 0 && face.encoding == -1 { 0 } else { base };
   let mut font: PdfFont = PdfFont {
     bytes: bytes, encoding: face.encoding, base: decode, family: family,
-    differences: move differences, map_id: index, metrics: metrics,
-    has_encoding: has_encoding, missing_file: missing_file, space_width: 0, space_real: 0.0
+    differences: move differences, map_id: index, codes_id: own/2, metrics: metrics,
+    has_encoding: has_encoding, missing_file: missing_file, space_width: 0, space_real: 0.0, vertical: vertical
   };
   if bytes == 1 && metrics < len(fonts.metrics) {
     let m: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,metrics);
@@ -949,8 +985,8 @@ fn pdf_fallback_font(adobe: [u8], b: [u8], inout dir: PdfDirectory, inout fonts:
   let metrics: i64 = pdf_metrics(adobe,b,-1,face,1,inout dir,inout fonts);
   if metrics < 0 || metrics >= len(fonts.metrics) { return -1; }
   let mut font: PdfFont = PdfFont {
-    bytes: 1, encoding: 1, base: 1, family: 1, differences: alloc(0,0), map_id: 0, metrics: metrics,
-    has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0
+    bytes: 1, encoding: 1, base: 1, family: 1, differences: alloc(0,0), map_id: 0, codes_id: 0, metrics: metrics,
+    has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0, vertical: false
   };
   font.space_width = pdf_space_width(font,vec_get::<PdfMetrics>(fonts.metrics,metrics));
   if len(fonts.faces) >= PDF_XREF_OBJECTS || len(fonts.indices) >= PDF_XREF_OBJECTS { return -1; }

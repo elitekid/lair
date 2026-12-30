@@ -1,6 +1,6 @@
 // Encoding numbers on PdfNode and PdfFont are -1 (omitted), 0 (Standard),
 // 1 (WinAnsi), 2 (Identity-H/V), 3 (unknown), 4 (MacRoman), 5 (MacExpert,
-// which the reader cannot decode). Before font
+// which the reader cannot decode), 6 (a CMap the Type0 font embeds). Before font
 // loading, a packed reference (>= 65536) can stand in for an encoding.
 fn pdf_encoding_name(b: [u8], at: i64, end: i64) -> i64 {
   if pdf_dict_name(b,at,end,"StandardEncoding") { return 0; }
@@ -10,6 +10,12 @@ fn pdf_encoding_name(b: [u8], at: i64, end: i64) -> i64 {
   if pdf_dict_name(b,at,end,"MacExpertEncoding") { return 5; }
   // ADOBE_NAMES
   return 3;
+}
+
+// Whether a CMap name is one for vertical writing: V or ending in -V.
+fn pdf_encoding_vertical(b: [u8], at: i64, end: i64) -> bool {
+  if at < 0 || end > len(b) || end < 2 || at > end-2 || b[end-1] != 86 { return false; }
+  return end-at == 2 || b[end-2] == 45;
 }
 
 // Adobe glyph names for a single Unicode scalar. A multi-scalar mapping
@@ -654,6 +660,7 @@ fn pdf_encoding(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
   if b[at] == 47 {
     let end: i64 = pdf_dict_name_end(b,at);
     node.encoding = pdf_encoding_name(b,at,end);
+    node.vertical = pdf_encoding_vertical(b,at,end);
     return end;
   }
   if pdf_xref_word(b,at,"<<") { return pdf_encoding_dict(b,at,inout node); }
@@ -729,6 +736,7 @@ fn pdf_encoding_body(b: [u8], at: i64, plain: bool, mode: i64, inout node: PdfNo
   } else if b[pos] == 47 {
     next = pdf_dict_name_end(b,pos);
     node.encoding = pdf_encoding_name(b,pos,next);
+    node.vertical = pdf_encoding_vertical(b,pos,next);
   } else if !pdf_xref_word(b,pos,"<<") {
     node.encoding = -1;
     return true;

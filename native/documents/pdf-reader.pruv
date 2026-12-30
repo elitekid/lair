@@ -728,6 +728,8 @@ struct PdfNode {
   // then. flags is -2 when /Flags is not a plain integer.
   descriptor: i64, flags: i64, missing: i64, embedded: bool, widths_cid: bool,
   encoding: i64, unicode: i64, first: i64, dw: i64, widths: PdfWidths,
+  // vertical: the /Encoding name asks for vertical writing.
+  vertical: bool,
   // Deferred references use packed values from 65536. ordering is 1-4 for
   // Adobe Japan1, GB1, CNS1 and Korea1, and 5 for any other collection.
   widths_ref: i64, ordering: i64,
@@ -1255,7 +1257,7 @@ fn pdf_empty_node() -> PdfNode ! alloc {
     differences: alloc(0,0), family: 0, family_bare: 0, symbols: 0,
     descriptor: -1, flags: 0, missing: 0, embedded: false, widths_cid: false,
     encoding: -1, unicode: -1, first: -1, dw: -1, widths: pdf_no_widths(),
-    widths_ref: -1, ordering: 0, cid_widths: pdf_no_widths(), cid_ref: -1,
+    vertical: false, widths_ref: -1, ordering: 0, cid_widths: pdf_no_widths(), cid_ref: -1,
     changes: move changes, base_ref: 0,
     dw_fine: false, dw_real: 0.0, missing_fine: false, missing_real: 0.0,
     matrix: pdf_glyph_space(), matrix_ref: 0, bbox: 0.0, bbox_ref: 0,
@@ -1850,7 +1852,8 @@ fn pdf_tree(adobe: [u8], b: [u8], root: i64, pages: i64, limit: i64, budget: i64
     indices: map_new::<i64,i64>(), faces: vec_new::<PdfFont>(),
     names: map_new::<i64,i64>(), bindings: map_new::<i64,i64>(),
     resources: vec_new::<PdfResources>(), indirect: map_new::<i64,i64>(),
-    states: map_new::<i64,i64>(), styles: vec_new::<PdfGState>(), late: vec_new::<PdfLateFace>()
+    states: map_new::<i64,i64>(), styles: vec_new::<PdfGState>(), late: vec_new::<PdfLateFace>(),
+    codes: map_new::<i64,i64>()
   };
   for i in 0..PDF_XREF_OBJECTS {
     if total > 0 && count >= total { vec_truncate::<PdfStep>(inout stack,0); }
