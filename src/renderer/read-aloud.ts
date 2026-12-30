@@ -3,13 +3,14 @@
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { t as shellText } from '../shared/i18n/shell.js';
-import { dictationPhase } from './dictation.js';
+import { dictationPhase, voiceListenState } from './dictation.js';
 import { replyTextForReading } from './chat.js';
 import { hostSupports } from './host-features.js';
 import { renderMarkdown } from './markdown.js';
 import { toast } from './modals.js';
 import { KO_VOICE_PROBE, speechLangOfText, speechText } from './speech-text.js';
 import { sessionPanes, paneSession, type Pane } from './state.js';
+import type { Session, Turn } from '../shared/contracts.js';
 import { node } from './util.js';
 
 export type ReadEnd = 'done' | 'failed' | 'stopped-user' | 'stopped-dictation' | 'stopped-other';
@@ -305,7 +306,7 @@ function begin(target: ReadTarget | null, sentences: string[], voice: boolean, o
   speak(run);
 }
 
-function pauseReading(): void {
+export function pauseReading(): void {
   const run = current;
   if (!run || run.phase !== 'speaking') return;
   run.phase = 'paused';
@@ -322,7 +323,7 @@ function pauseReading(): void {
   }, PAUSE_CHECK_MS);
 }
 
-function resumeReading(): void {
+export function resumeReading(): void {
   const run = current;
   if (!run || run.phase !== 'paused') return;
   run.phase = 'speaking';
@@ -356,7 +357,12 @@ function paneOf(target: ReadTarget): Pane | undefined {
   return sessionPanes().find(pane => pane.id === target.paneId && pane.sessionId === target.sessionId && !pane.showingNew);
 }
 
-export function readTurn(target: ReadTarget & { turnId: string }, opts: { voice?: boolean; onEnd?: (end: ReadEnd) => void } = {}): 'started' | 'empty' | 'recording' | 'unavailable' {
+/** The sentence being read and the one before it, to tell an echo of the playback from new speech. */
+export function readingSpoken(): string {
+  return current ? current.sentences.slice(Math.max(0, current.index - 1), current.index + 1).join(' ') : '';
+}
+
+export function readTurn(target: ReadTarget & { turnId: string }): 'started' | 'empty' | 'recording' | 'unavailable' {
   if (dictationPhase() !== null) return 'recording';
   if (!readAloudAvailable()) return 'unavailable';
   const pane = paneOf(target);
@@ -365,15 +371,28 @@ export function readTurn(target: ReadTarget & { turnId: string }, opts: { voice?
   const turn = session?.turns.find(item => item.id === target.turnId) ?? pane?.anchor?.find(item => item.id === target.turnId);
   const sentences = session && turn ? sentencesOf(blocksOf(replyTextForReading(session, turn))) : [];
   if (!sentences.length) return 'empty';
-  begin(target, sentences, Boolean(opts.voice), opts.onEnd);
+  begin(target, sentences, false);
   return 'started';
 }
 
-export function readNotice(target: ReadTarget, text: string, opts: { voice: true; onEnd?: (end: ReadEnd) => void }): 'started' | 'recording' | 'unavailable' {
-  if (dictationPhase() !== null) return 'recording';
+// Voice chat reads its conversation whether or not a pane shows it, and may keep its own recording open meanwhile.
+const voiceBlocked = () => dictationPhase() !== null && voiceListenState() === null;
+type VoiceOptions = { onEnd?: (end: ReadEnd) => void };
+
+export function readReply(session: Session, turn: Turn, opts: VoiceOptions = {}): 'started' | 'empty' | 'recording' | 'unavailable' {
+  if (voiceBlocked()) return 'recording';
+  if (!readAloudAvailable()) return 'unavailable';
+  const sentences = sentencesOf(blocksOf(replyTextForReading(session, turn)));
+  if (!sentences.length) return 'empty';
+  begin({ paneId: '', sessionId: session.id, turnId: turn.id }, sentences, true, opts.onEnd);
+  return 'started';
+}
+
+export function readNotice(sessionId: string, text: string, opts: VoiceOptions = {}): 'started' | 'recording' | 'unavailable' {
+  if (voiceBlocked()) return 'recording';
   const sentences = sentencesOf([text]);
   if (!readAloudAvailable() || !sentences.length) return 'unavailable';
-  begin(target, sentences, opts.voice, opts.onEnd);
+  begin({ paneId: '', sessionId }, sentences, true, opts.onEnd);
   return 'started';
 }
 
@@ -384,7 +403,7 @@ export function syncReadAloud(): void {
   // paintReadButton already skips identical writes.
   paintReadButtons();
   const run = current;
-  if (!run?.target) return;
+  if (!run?.target || run.voice) return;
   if (!paneOf(run.target)) { stopReading('other'); return; }
   paintBar();
 }
@@ -420,7 +439,7 @@ export function pressReadButton(button: HTMLElement, fallback: Pane): void {
   else if (result === 'empty') toast(composerText('composer.read.empty'), 4000);
 }
 
-// Caption bar
+// Caption bar. Voice chat shows its own line instead.
 
 function barElement(): HTMLElement {
   if (bar) return bar;
@@ -442,12 +461,12 @@ function paintBar(): void {
   const state = readingState();
   const pane = state ? sessionPanes().find(item => item.id === state.paneId) : undefined;
   const slot = pane && !pane.terminal && !pane.showingNew ? pane.host?.querySelector<HTMLElement>(':scope > .chat-container > .pane-note-slot') : null;
-  if (!state || !slot) { bar?.remove(); return; }
+  if (!state || state.voice || !slot) { bar?.remove(); return; }
   const element = barElement();
   if (element.parentElement !== slot) slot.append(element);
   const [label, sentence, pause] = Array.from(element.children) as HTMLElement[];
   const head = composerText(state.phase === 'paused' ? 'composer.read.headPaused' : 'composer.read.headReading', { i: state.index + 1, n: state.total });
-  label.textContent = state.voice ? composerText('composer.voice.prefix', { text: head }) : head;
+  label.textContent = head;
   sentence.textContent = state.sentence;
   sentence.title = state.sentence;
   pause.textContent = composerText(state.phase === 'paused' ? 'composer.read.resume' : 'composer.read.pause');

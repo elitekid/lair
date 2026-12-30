@@ -703,14 +703,25 @@ export function voicePromptState(): { text: string; disabled: boolean } {
   return prompt ? { text: prompt.value.trim(), disabled: prompt.disabled } : { text: '', disabled: true };
 }
 
-/** Clear voice-inserted text and pane draft on cancellation before sending. */
-export function clearVoicePrompt(): void {
-  if (!prompt) return;
-  // Use the reference field's setter to clear both display and raw text.
-  setPromptRaw('');
-  rememberDraft('', focusedPane());
-  autoResize();
-  scheduleRender();
+/**
+ * Send speech to a conversation the input box does not show. Its draft and attachments stay untouched.
+ * Pass the same requestId to retry an unconfirmed send so it cannot run twice.
+ */
+export async function sendVoiceDirect(session: Session, text: string, requestId: string): Promise<'sent' | 'unsent' | 'unconfirmed'> {
+  if (app.sending.has(session.id) || app.pending.has(session.id) || !inputOpen()) return 'unsent';
+  if (!await ensureApprovalConsent(session)) return 'unsent';
+  setSending(session.id, true); scheduleRender();
+  try {
+    await window.lair.request({ kind: 'send', sessionId: session.id, requestId, text, attachmentIds: [], budgetSize: budgetChoiceOf(session.id) });
+    document.dispatchEvent(new CustomEvent('lair:send-accepted'));
+    return 'sent';
+  } catch (reason) {
+    const rejected = (reason instanceof Error ? reason.message : String(reason)).includes('LAIR_SEND_REJECTED:');
+    toast(composerText(rejected ? 'composer.send.rejected' : 'composer.send.unconfirmed', { reason: messageOf(reason) }), 6000);
+    return rejected ? 'unsent' : 'unconfirmed';
+  } finally {
+    setSending(session.id, false); scheduleRender();
+  }
 }
 
 /** Suppress voice submission for pending approvals, questions or unanswered asynchronous questions. */
@@ -1261,7 +1272,7 @@ function handoffNote(plan: HandoffPlan): { text: string; title: string } {
 /** If disabled is supplied disable the button and use its reason as title, e.g. refreshing at attachment capacity. */
 type NoteAction = { label: string; run: () => void; title?: string; disabled?: string };
 /** Show hint as the field placeholder instead of a floating notice. */
-type ComposerNote = { text: string; hint?: { placeholder: string; title?: string }; action?: NoteAction; second?: NoteAction; recorder?: RecorderNote };
+type ComposerNote = { text: string; hint?: { placeholder: string; title?: string }; action?: NoteAction; second?: NoteAction; recorder?: RecorderNote; full?: boolean };
 function composerNote(pane: Pane, session: Session | null): ComposerNote | null {
   // Recording, dictation and voice model downloads take precedence.
   const dictation = dictationNote();
@@ -1777,6 +1788,7 @@ function placeNote(pane: Pane, note: ComposerNote | null) {
   if (!note || !target) { element.classList.add('hidden'); element.remove(); releaseRecorderWave(element); return; }
   // Exclude dictation controls (cancel, waveform, elapsed time, finish) from status announcements because time changes frequently.
   element.classList.toggle('is-recorder', Boolean(note.recorder));
+  element.classList.toggle('is-full', Boolean(note.full));
   if (note.recorder) {
     element.setAttribute('aria-live', 'off');
     if (reuse) paintRecorderBar(element, note.recorder); else buildRecorderBar(element, note.recorder);

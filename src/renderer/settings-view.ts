@@ -22,7 +22,7 @@ import { t as keyboardText } from '../shared/i18n/keyboard.js';
 import { GUEST_FEATURE_GIT_SETTINGS, GUEST_FEATURE_HOST_ADMIN, GUEST_FEATURE_MIGRATE_SCAN, GUEST_FEATURE_OUTPUT_FOLDER, GUEST_FEATURE_SAVE_LOCATIONS } from '../remote/shared.js';
 import { hostLibraryAvailable } from './browser-web-library.js';
 import { stopDictationForSettings } from './dictation.js';
-import { endVoiceChat } from './voice-chat.js';
+import { muteVoiceChatForSettings } from './voice-chat.js';
 import { hostSupports, onHostFeaturesChange } from './host-features.js';
 import { wireGitSettings } from './git-settings-view.js';
 import { icon } from './icon-render.js';
@@ -629,8 +629,8 @@ export function openSettings(rawPlace: SettingsPlace = {}): void {
     returnFocus = active && active !== document.body && !view()?.contains(active) ? active : null;
     open = true;
     // Stop recording and insert dictated text to prevent invisible recording into a covered field.
-    // Revoke automatic sending first. Subsequent recording cleanup inserts transcription without sending.
-    endVoiceChat(true);
+    // Voice chat stays on with its microphone muted until settings close.
+    muteVoiceChatForSettings(true);
     stopDictationForSettings();
     for (const run of openHooks) { try { run(); } catch { /* Let other callbacks continue. */ } }
   }
@@ -743,6 +743,7 @@ function closeNow(): void {
   clearSearch();
   hideNotes();
   applyLayers();
+  muteVoiceChatForSettings(false);
   for (const run of closeHooks) { try { run(); } catch { /* Let other callbacks continue. */ } }
   const back = returnFocus;
   returnFocus = null;

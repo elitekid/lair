@@ -871,6 +871,9 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .lair-composer-note > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .lair-composer-note > button { flex: none; }
+/* The original dictation text is shown whole, scrolling when long, with its buttons below on narrow screens. */
+.lair-composer-note.is-full { flex-wrap: wrap; }
+.lair-composer-note.is-full > span { flex-basis: 12rem; display: block; -webkit-line-clamp: unset; line-clamp: unset; max-height: 6em; overflow-y: auto; }
 /* Dictation row contains cancel, waveform, time, optional execution location and done. Use 4px button corners without pills and orange only for done. */
 .lair-composer-note.is-recorder { gap: 10px; white-space: nowrap; max-width: 520px; } /* Cap row width to limit waveform stretch in wide panes. */
 .lair-composer-note.is-recorder > span { flex: 0 1 auto; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-line-clamp: unset; line-clamp: unset; }
@@ -907,8 +910,35 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .read-aloud-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .read-aloud-sentence { order: 3; flex: 1 1 100%; min-width: 0; color: var(--text-primary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .read-aloud-bar > button { flex: none; }
-/* Show active voice chat with the composer button's subtle pressed fill without adding brand color. */
-#voice-btn.active { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--text-primary); }
+/* Voice chat line above the input box (voice-bar.ts). */
+.lair-voice-bar { box-sizing: border-box; margin: 8px 16px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--ux-r-float);
+  background: var(--bg-tertiary); color: var(--text-primary); font-size: 0.85rem; line-height: 1.45; }
+.lair-voice-bar [hidden] { display: none; }
+.lair-voice-head { display: flex; align-items: center; gap: 8px; }
+.lair-voice-label { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.lair-voice-away { flex: 1 0 100%; color: var(--text-secondary); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lair-voice-state { font-weight: 600; }
+.lair-voice-hint { color: var(--text-secondary); font-size: 0.8rem; overflow-wrap: anywhere; }
+.lair-voice-wave { flex: none; display: flex; align-items: center; gap: 2px; width: 22px; height: 20px; }
+.lair-voice-wave > i { width: 3px; height: 30%; border-radius: 2px; background: var(--text-tertiary); }
+.lair-voice-bar.is-live .lair-voice-wave > i { height: 100%; background: var(--brand); }
+@media (prefers-reduced-motion: no-preference) {
+  .lair-voice-bar.is-live .lair-voice-wave > i { animation: lair-voice-wave 0.9s ease-in-out infinite; }
+  .lair-voice-bar.is-live .lair-voice-wave > i:nth-child(2n) { animation-delay: -0.3s; }
+  .lair-voice-bar.is-live .lair-voice-wave > i:nth-child(3n) { animation-delay: -0.6s; }
+}
+@keyframes lair-voice-wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
+.lair-voice-round { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--border); border-radius: 50%; background: transparent; color: var(--text-primary); cursor: pointer; }
+.lair-voice-round:hover:not(:disabled) { background: var(--bg-hover); }
+.lair-voice-round:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.lair-voice-round:disabled { opacity: 0.4; cursor: default; }
+.lair-voice-round.is-mute[aria-pressed="true"] { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text-tertiary); }
+.lair-voice-round.is-end { color: var(--danger); }
+.lair-voice-text { margin-top: 6px; max-height: 4.5em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lair-voice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.lair-voice-actions > .is-primary { border-color: var(--border-strong); font-weight: 600; }
+@media (max-width: 768px) { .lair-voice-bar { margin-inline: 8px; padding-inline: 8px; } }
 /* Wrap the five reply action buttons as a group so individual labels stay on one line in narrow panes. */
 .message-actions { flex-wrap: wrap; }
 .msg-action-btn { white-space: nowrap; }
@@ -6079,9 +6109,6 @@ button[aria-busy="true"] { cursor: progress; }
 @media (prefers-reduced-motion: reduce) {
   #mic-btn.recording::after { display: none; }
 }
-/* Long-running voice conversations change listening button color without pulsing. Dim when muted. */
-#mic-btn.listening { color: var(--danger); }
-#mic-btn.voice-muted { color: var(--text-tertiary); opacity: 0.6; }
 /* Use one app-wide microphone floating inside the focused field at right and one pill beneath it. Avoid per-field instances. */
 .dict-float-mic { position: fixed; z-index: 900; width: 28px; height: 28px; padding: 0; touch-action: none;
   border-radius: var(--ux-r-control); background: var(--bg-secondary); color: var(--text-secondary);

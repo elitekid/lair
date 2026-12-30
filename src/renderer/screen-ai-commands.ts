@@ -21,6 +21,7 @@ import { commitUiLanguage, uiLanguageSettingNow } from './panels/settings.js';
 import { anywhereSettings, setAnywhereSettings } from './dictation-anywhere.js';
 import { chooseDictationMicrophone, dictationMicrophoneSnapshot } from './dictation-microphone.js';
 import { readAloudSnapshot, readingState, readTurn, saveReadAloudSettings } from './read-aloud.js';
+import { saveVoiceChatSettings, VOICE_SEND_DELAYS, voiceChatSettings } from './voice-chat.js';
 import { enterWorkspace } from './projects.js';
 import { refreshVisibleTrees } from './files-panel.js';
 import { progressViews } from './work-delegation-line.js';
@@ -528,6 +529,16 @@ const readAloudSettings: Handler = async args => {
   return done({ voice: after.voice, rate: after.rate });
 };
 
+const voiceChatSettingsSet: Handler = async args => {
+  const bargeIn = typeof args.bargeIn === 'boolean' ? args.bargeIn : undefined;
+  const sendDelay = num(args, 'sendDelay');
+  if (bargeIn === undefined && sendDelay === undefined) return fail('failed', st('appActions.screen.noChange'));
+  if (sendDelay !== undefined && !VOICE_SEND_DELAYS.includes(sendDelay)) return invalid('sendDelay', VOICE_SEND_DELAYS.map(String));
+  const saved = saveVoiceChatSettings({ ...(bargeIn !== undefined ? { bargeIn } : {}), ...(sendDelay !== undefined ? { sendDelay } : {}) });
+  if (!saved) return fail('failed', st('appActions.screen.notSaved'));
+  return done({ ...voiceChatSettings() });
+};
+
 const dictationLanguage: Handler = async args => {
   const value = str(args, 'value');
   // The main process validates allowed languages in desktop/speech.ts set-language. Treat a different returned language as failure.
@@ -659,6 +670,7 @@ const screenSettings: Handler = async args => {
     // Include only the saved default external editor. Enumerate editors only for external-editor-default because it checks installation paths synchronously.
     externalEditor: savedEditorId() ?? '',
     readAloud: { voice: aloud.voice, rate: aloud.rate, rates: aloud.rates },
+    voiceChat: { ...voiceChatSettings(), sendDelays: VOICE_SEND_DELAYS },
     dictationLanguage: language,
     // Dictation microphone saved for this device or browser. Enumeration neither prompts for permission nor activates the microphone.
     dictationMicrophone: await dictationMicrophoneSnapshot(),
@@ -824,6 +836,7 @@ export const SCREEN_AI_HANDLERS: Record<ScreenAiCommandId, Handler> = {
   'set-conv-color-display': setConvColorDisplay,
   'set-theme-motion': setThemeMotion,
   'read-aloud-settings': readAloudSettings,
+  'voice-chat-settings': voiceChatSettingsSet,
   'dictation-language': dictationLanguage,
   'dictation-microphone': dictationMicrophone,
   'dictation-runner': dictationRunner,

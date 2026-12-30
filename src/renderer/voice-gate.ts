@@ -56,3 +56,31 @@ export function medianLevel(levels: number[], from: number): number {
   const sorted = levels.slice(Math.max(0, from)).sort((a, b) => a - b);
   return sorted[count >> 1];
 }
+
+// Silence that ends a voice chat utterance, judged from what has been transcribed so far.
+export const QUIET_DEFAULT_MS = 1500;
+const QUIET_DONE_MS = 800;
+const QUIET_OPEN_MS = 3000;
+// Connectives, particles and hesitations after which a speaker usually goes on.
+const OPEN_END = /(?:,|고|서|면|며|는데|은데|던데|니까|지만|거나|랑|그리고|그래서|근데|그런데|그러니까|(?:^|[^가-힣])(?:음|어|그)|\b(?:and|but|so|because|or|then|the|a|an|to|of|um|uh))$/i;
+const DONE_END = /(?:[.?!。？！]|다|요|까|죠|네|줘|해|래|봐|자)$/;
+
+/** Wait less after a finished sentence and longer after an unfinished one. */
+export function voiceQuietMs(text: string): number {
+  const said = text.trim();
+  if (!said) return QUIET_DEFAULT_MS;
+  // Transcripts often close a fragment with a period, so look for an open ending without it.
+  if (OPEN_END.test(said.replace(/[.…\s]+$/, ''))) return QUIET_OPEN_MS;
+  return DONE_END.test(said) ? QUIET_DONE_MS : QUIET_DEFAULT_MS;
+}
+
+/** Whether speech heard during playback is the played sentence picked up by the microphone. */
+export function voiceEcho(heard: string, spoken: string): boolean {
+  const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const said = plain(heard);
+  const source = plain(spoken);
+  if (said.length < 4) return said.length > 1 && source.includes(said);
+  let found = 0;
+  for (let at = 0; at < said.length - 1; at++) if (source.includes(said.slice(at, at + 2))) found++;
+  return found / (said.length - 1) >= 0.6;
+}

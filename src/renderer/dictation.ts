@@ -3,7 +3,7 @@
 // Composer dictation shows heard text above the box (dictation-preview.ts) and leaves the box alone.
 // On stop, transcribe only remaining chunks and insert the result once at the caret. Never send.
 // Voice chat recordings (Recording.voice) listen continuously. Create no chunks before speech begins
-// in voice-gate.ts. Transcribe each completed utterance, notify voice and keep listening on the same recording.
+// in voice-gate.ts. Transcribe at pauses, notify voice of each finished utterance and keep listening on the same recording.
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as attentionText } from '../shared/i18n/attention.js';
 import { t as composerText } from '../shared/i18n/composer.js';
@@ -28,7 +28,7 @@ import { multiText } from './multi-send.js';
 import { paneStashed } from './pane-sets.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
 import { megabytes, renderSpeechCleanup, renderSpeechModels, selectedModelId, wireSpeechModels } from './speech-settings.js';
-import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
+import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, QUIET_DEFAULT_MS, voiceQuietMs, type VoiceGate } from './voice-gate.js';
 
 const isWeb = () => window.lair?.appInfo?.version === 'web';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -45,7 +45,8 @@ const MAX_QUEUED = 8;
 const MIN_SPEECH_FRAMES = Math.ceil(300 / FRAME_MS);
 /** Composer preview interval for open chunks. Increase up to 1.5 times the previous preview latency when slow. */
 const PREVIEW_MS = 1500;
-const VOICE_QUIET_FRAMES = Math.round(1500 / FRAME_MS); // End a voice chat utterance after 1.5 seconds of silence following speech.
+// Voice chat cuts chunks after a second so its text is known early enough to judge where the sentence ends.
+const VOICE_MIN_CHUNK = RATE;
 const GATE_FRAMES = 17; // Ring length in voice-gate.ts (about 0.5 seconds)
 const PRE_ROLL = RATE / 2; // Include 0.5 seconds before confirmed speech onset.
 const IDLE_MAX = 2 * RATE; // Beyond this pre-speech buffer length, keep only the last second.
@@ -83,7 +84,7 @@ export interface RecorderNote {
 }
 
 /** One composer notification matching action and second in composer.ts. Render a recording bar if recorder exists. */
-export interface DictationNote { text: string; action?: { label: string; run: () => void }; second?: { label: string; run: () => void }; recorder?: RecorderNote }
+export interface DictationNote { text: string; action?: { label: string; run: () => void }; second?: { label: string; run: () => void }; recorder?: RecorderNote; /** Show the whole text instead of two clipped lines. */ full?: boolean }
 
 /** Composer field key. */
 const PROMPT_KEY = 'prompt';
@@ -112,7 +113,7 @@ interface Recording {
   /** Voice chat callback for each utterance. Continuous listening keeps recording between utterances. */
   voice?: VoiceHandler;
   /** Called on confirmed speech onset in voice chat. */
-  onSpeech?: (alone: boolean) => void;
+  onSpeech?: () => void;
   /** Whether speech onset is confirmed in voice chat. Until then, neither create chunks nor count speech. */
   speaking: boolean;
   gate: VoiceGate;
@@ -177,9 +178,8 @@ interface Recording {
 
 let speech: SpeechStatus | null = null;
 // Hooks registered by voice-chat.ts to avoid circular dependencies.
-let voiceNote: (() => DictationNote | null) | null = null;
-let voiceTap: (() => boolean) | null = null;
-let voiceMicState: (() => 'off' | 'listening' | 'muted' | 'reading') | null = null;
+let voiceActive: (() => boolean) | null = null;
+let voiceEchoCancel: (() => boolean) | null = null;
 /** Allow speech onset detection unless the field contains user text or is locked. Ongoing speech is unaffected. */
 let voiceGateOpen = true;
 let current: Recording | null = null;
@@ -535,8 +535,7 @@ function beginSpeech(recording: Recording): void {
   window.lair.speechPrepare().catch(reason => {
     endWithError(recording, messageOf(reason), composerText('composer.dict.loadFailed', { reason: messageOf(reason) }));
   });
-  // If the previous utterance is still being transcribed, send this one as its continuation.
-  recording.onSpeech?.(recording.pending.length === 0);
+  recording.onSpeech?.();
 }
 
 /** End voice chat recording on error. Stop capture, notify, then pass the error to voice. */
@@ -564,6 +563,11 @@ function resetUtterance(recording: Recording): void {
   recording.batch = newBatch();
 }
 
+/** Silence that ends a voice chat utterance. It depends on the words so far once all of them are transcribed. */
+function quietFrames(recording: Recording): number {
+  return Math.round((recording.queued > 0 ? QUIET_DEFAULT_MS : voiceQuietMs(recording.batch.texts.join(' '))) / FRAME_MS);
+}
+
 /** At utterance end, queue the remaining chunk, then delivery, then clear buffers to keep receiving audio. */
 function endUtterance(recording: Recording): void {
   if (current !== recording || !recording.speaking) return;
@@ -580,8 +584,7 @@ function endUtterance(recording: Recording): void {
 function deliver(recording: Recording, batch: Batch, level: number): void {
   const at = recording.pending.indexOf(batch);
   if (at >= 0) recording.pending.splice(at, 1);
-  // While finishing on settings open, finish collects text from these batches.
-  if (current !== recording || recording.phase !== 'recording' || batch.dropped) return;
+  if (current !== recording || batch.dropped) return;
   scheduleRender();
   const text = batch.texts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
   if (!text) {
@@ -655,7 +658,7 @@ function ingest(recording: Recording, block: Float32Array): void {
     if (!recording.chunkSpeech) {
       // Keep only 0.5 seconds of leading silence.
       if (chunk > RATE) recording.chunkStart = frames * FRAME - RATE / 2;
-    } else if (recording.silentRun >= PAUSE_FRAMES && chunk >= MIN_CHUNK) {
+    } else if (recording.silentRun >= PAUSE_FRAMES && (recording.voice ? chunk >= VOICE_MIN_CHUNK && recording.chunkSpeech >= MIN_SPEECH_FRAMES : chunk >= MIN_CHUNK)) {
       send(recording, recording.chunkStart, (frames - Math.floor(recording.silentRun / 2)) * FRAME);
     } else if (chunk >= MAX_CHUNK) {
       // After 13.5 seconds without pause, split at the quietest point in the last two seconds.
@@ -667,7 +670,7 @@ function ingest(recording: Recording, block: Float32Array): void {
   if (recording.voice) {
     // Voice chat survives 15 seconds of silence and the two-minute limit. On utterance end or two minutes, transcribe only that utterance and keep listening.
     if (recording.speaking) {
-      if (recording.length >= MAX_SAMPLES || recording.queued >= MAX_QUEUED || (recording.voiceSpeech >= MIN_SPEECH_FRAMES && recording.silentRun >= VOICE_QUIET_FRAMES)) endUtterance(recording);
+      if (recording.length >= MAX_SAMPLES || recording.queued >= MAX_QUEUED || (recording.voiceSpeech >= MIN_SPEECH_FRAMES && recording.silentRun >= quietFrames(recording))) endUtterance(recording);
     } else if (recording.length > IDLE_MAX) {
       // Avoid accumulating pre-speech audio. Shift only the last second, longer than the gate interval, to the front.
       const drop = recording.energy.length - IDLE_KEEP_FRAMES;
@@ -728,7 +731,7 @@ export function fieldDictationState(): FieldDictationState | null {
 /** 'dictation' means ordinary composer or field recording. 'other' means conversation recording or voice chat blocks a new start. */
 export function dictationBusy(): 'none' | 'dictation' | 'other' {
   if (current && !current.voice) return 'dictation';
-  return current || (voiceMicState?.() ?? 'off') !== 'off' ? 'other' : 'none';
+  return current || voiceActive?.() ? 'other' : 'none';
 }
 
 /** Start field recording via start(undefined, entry). Generate a key for unregistered fields. */
@@ -759,21 +762,17 @@ function onFieldDictation(listener: (tick?: boolean) => void): () => void {
   return () => { if (fieldListener === listener) fieldListener = null; };
 }
 
-/**
- * Hooks registered by voice-chat.ts. tap returns true when voice chat handles the composer microphone, always when enabled.
- * note supplies composer notification text. micState controls button appearance.
- */
-export function bindVoiceChat(hooks: { tap: () => boolean; note: () => DictationNote | null; micState: () => 'off' | 'listening' | 'muted' | 'reading' }): void {
-  voiceTap = hooks.tap;
-  voiceNote = hooks.note;
-  voiceMicState = hooks.micState;
+/** Hooks registered by voice-chat.ts. active hides the composer microphone. echoCancel applies to the next voice recording. */
+export function bindVoiceChat(hooks: { active: () => boolean; echoCancel: () => boolean }): void {
+  voiceActive = hooks.active;
+  voiceEchoCancel = hooks.echoCancel;
 }
 
 /**
  * Start continuous voice chat recording. False means startup failed (consent, model, locked input, etc.) with no result callbacks.
  * On success, call onResult per transcribed utterance and onSpeech on confirmed onset.
  */
-export async function startVoiceListening(onResult: VoiceHandler, onSpeech: (alone: boolean) => void): Promise<boolean> { return start(onResult, undefined, onSpeech); }
+export async function startVoiceListening(onResult: VoiceHandler, onSpeech: () => void): Promise<boolean> { return start(onResult, undefined, onSpeech); }
 
 /** Discard voice chat recording without retaining text when ending voice chat. Leave ordinary recording alone. */
 export function cancelVoiceListening(only?: VoiceHandler): void {
@@ -787,12 +786,6 @@ export function voiceListenState(): 'idle' | 'speaking' | 'transcribing' | null 
   if (!recording?.voice) return null;
   if (recording.speaking) return 'speaking';
   return recording.pending.length ? 'transcribing' : 'idle';
-}
-
-/** End and transcribe current speech on microphone press. */
-export function finishVoiceUtterance(): void {
-  const recording = current;
-  if (recording?.voice && recording.speaking && recording.phase === 'recording') endUtterance(recording);
 }
 
 /** Esc discards current speech and all utterances being transcribed. Keep recording. */
@@ -827,7 +820,7 @@ function fieldShut(recording: Recording): boolean {
     || (recording.isField && (!field.checkVisibility() || dictationTargetOf(field) !== field));
 }
 
-async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (alone: boolean) => void): Promise<boolean> {
+async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: () => void): Promise<boolean> {
   if (!inputOpen()) { toast(inputBlockReason(true)); return false; }
   const field: DictationField = entry?.field ?? promptInput();
   if (current || field.disabled || (entry && (field.readOnly || !field.isConnected))) return false;
@@ -864,8 +857,8 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
   } else if (entry) {
     open = () => liveField(recording) !== null;
   } else if (voice) {
-    // Insert only if the composer pane, session and multi-conversation generation still match those at startup.
-    open = sameChat;
+    // Voice chat never inserts through the recording.
+    open = () => true;
   } else {
     const chat = chatKey(pane);
     open = () => chatKey(focusedPane()) === chat;
@@ -918,7 +911,9 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
   let stream: MediaStream;
   try {
     // Capture raw audio. Automatic gain control boosts startup audio and distorts the first chunk.
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, ...dictationDeviceConstraint() } });
+    // Echo cancellation only for voice chat that keeps listening while replies are read aloud.
+    const echoCancellation = Boolean(voice) && Boolean(voiceEchoCancel?.());
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation, noiseSuppression: false, autoGainControl: false, channelCount: 1, ...dictationDeviceConstraint() } });
   } catch (reason) {
     const message = reason instanceof DOMException && (reason.name === 'NotAllowedError' || reason.name === 'SecurityError')
       ? micDenied()
@@ -970,14 +965,14 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     processor.connect(context.destination);
     void context.resume().catch(() => {});
     Object.assign(recording, { source, processor, phase: 'recording', startedAt: performance.now(), lastFrameAt: performance.now() });
-    // Update only composer guidance every 500ms, falling back to a full render without registration. Voice chat checks frame arrival every second
-    // and updates text only while speaking or transcribing. Listening alone requires no render.
+    // Update only composer guidance every 500ms, falling back to a full render without registration.
+    // Voice chat only checks every second that frames still arrive.
     recording.ticker = window.setInterval(() => {
       if (recording.voice) {
         if (performance.now() - recording.lastFrameAt > MIC_LOST_MS) {
           const message = composerText('composer.voice.micLost');
           endWithError(recording, message, message);
-        } else if (recording.speaking || recording.pending.length) (dictationTick ?? scheduleRender)();
+        }
         return;
       }
       if (!recording.isField) {
@@ -1024,17 +1019,15 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
   recording.endedAt = performance.now();
   stopCapture(recording);
   scheduleRender();
-  if (!notice && !recording.voice && performance.now() - recording.startedAt < MIN_PRESS_MS) {
+  if (!notice && performance.now() - recording.startedAt < MIN_PRESS_MS) {
     current = null;
     recording.composer?.release();
     scheduleRender();
     return true;
   }
   if (notice) toast(notice);
-  // Voice chat reaches here only on settings open. Collect all pending and current utterances since deliver skips while finishing.
-  const batches = [...recording.pending, recording.batch].filter(batch => !batch.dropped);
-  // Transcribe only confirmed voice chat speech. Discard unconfirmed noise.
-  if (!recording.voice || recording.speaking) send(recording, recording.chunkStart, recording.length);
+  const batch = recording.batch;
+  send(recording, recording.chunkStart, recording.length);
   await recording.queue;
   const composer = recording.composer;
   // Detach the keyboard noise monitor first because insert below emits input events.
@@ -1042,17 +1035,14 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
   if (current !== recording) return false;
   current = null;
   scheduleRender();
-  const text = batches.flatMap(batch => batch.texts).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  const failed = batches.find(batch => batch.failed)?.failed ?? '';
+  const text = batch.texts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const failed = batch.failed;
   if (!text) {
     if (failed) toast(composerText('composer.dict.failed', { reason: failed }));
-    // Show no message for silent voice chat recordings that were merely listening.
     // With no speech frames, offer Change microphone linking to the dictation microphone row in settings.
-    else if (recording.voice) { /* Finish silently. */ }
     else if (recording.voiceSpeech === 0) toast(noSpeechText(recording), 8000, undefined,
       { label: composerText('composer.dict.micChange'), run: () => revealSetting({ page: 'speech', row: 'speech-microphone-row' }) });
     else toast(noSpeechText(recording));
-    recording.voice?.(failed ? { kind: 'error', message: failed } : { kind: 'empty' });
     return !failed;
   }
   if (failed) toast(composerText('composer.dict.partialFailed', { reason: failed }));
@@ -1062,10 +1052,8 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
     // The user moved to another conversation. Its input receives the text.
     if (!recording.open()) { composer.save(text); return false; }
   }
-  const original = batches.flatMap(batch => batch.raws).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  const inserted = insert(recording, text, original);
-  recording.voice?.(inserted ? { kind: 'text', text, complete: !failed } : { kind: 'empty' });
-  return inserted && !failed;
+  const original = batch.raws.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  return insert(recording, text, original) && !failed;
 }
 
 /** On clipboard failure, keep the transcript in a modal instead of a toast. Allow copying the last visible text again until cancellation. */
@@ -1158,7 +1146,8 @@ export function insertVoiceText(text: string): boolean {
  */
 export function stopDictationForSettings(): void {
   const recording = current;
-  if (!recording) return;
+  // Voice chat mutes itself while settings are open.
+  if (!recording || recording.voice) return;
   if (recording.phase === 'starting') { recording.stopRequested = true; return; }
   if (recording.phase === 'recording') void finish(recording);
 }
@@ -1244,7 +1233,7 @@ function recordingNote(recording: Recording): string {
   return composerText('composer.dict.transcribing');
 }
 
-/** Composer notification row during recording, transcription or model download, then the original-text offer. Voice chat supplies its own recording row. */
+/** Composer notification row during recording, transcription or model download, then the original-text offer. Voice chat has its own line. */
 export function dictationNote(): DictationNote | null {
   if (current && !current.isField && !current.voice && current.open()) {
     // Show one line while opening the microphone, then cancel, waveform, time and done while recording or transcribing.
@@ -1255,28 +1244,23 @@ export function dictationNote(): DictationNote | null {
       action: { label: shellText('shell.speechCancel'), run: () => { void cancelDownload(); } } };
   }
   if (speech?.state === 'verifying') return { text: composerText('composer.dict.noteVerifying') };
-  return voiceNote?.() ?? originalOffer();
+  return originalOffer();
 }
 
 /** Render current microphone state for either composer (PROMPT_KEY) or field buttons. */
 function paintMic(button: HTMLButtonElement, key: string): void {
   const mine = current?.key === key;
-  // Voice chat turns the composer button into a listen/mute toggle. Use static listening for prolonged use instead of the recording pulse.
-  const voice = key === PROMPT_KEY ? voiceMicState?.() ?? 'off' : 'off';
-  const hearing = (voice === 'listening' || voice === 'muted') && voiceListenState() === 'speaking';
-  button.classList.toggle('hidden', !speech?.available);
-  button.classList.toggle('recording', voice === 'reading' ? false : voice !== 'off' ? hearing : mine && (current?.phase === 'starting' || current?.phase === 'recording'));
-  button.classList.toggle('listening', voice === 'listening' && !hearing);
-  button.classList.toggle('voice-muted', voice === 'muted');
-  button.classList.toggle('transcribing', voice === 'off' && mine && current?.phase === 'finishing');
+  // The voice chat line replaces the composer button.
+  button.classList.toggle('hidden', !speech?.available || (key === PROMPT_KEY && Boolean(voiceActive?.())));
+  button.classList.toggle('recording', mine && (current?.phase === 'starting' || current?.phase === 'recording'));
+  button.classList.toggle('transcribing', mine && current?.phase === 'finishing');
   // Read-only mode blocks dictation because it requests a change on the host.
   const closed = !current && !inputOpen();
-  button.disabled = voice === 'reading' ? false : current ? !mine : (closed || (key === PROMPT_KEY && promptInput().disabled));
-  const title = voice !== 'off' ? shellText(voice === 'reading' ? 'shell.micBtn.voiceStopRead' : voice === 'muted' ? 'shell.micBtn.voiceUnmute' : hearing ? 'shell.micBtn.voiceFinish' : 'shell.micBtn.voiceMute')
-    : closed ? inputBlockReason(true)
-      : current && !mine ? shellText('shell.micBtn.busyOther')
-        : current?.phase === 'finishing' ? shellText('shell.micBtn.finishing')
-          : mine ? shellText('shell.micBtn.recording') : shellText('shell.micBtn.title');
+  button.disabled = current ? !mine : (closed || (key === PROMPT_KEY && promptInput().disabled));
+  const title = closed ? inputBlockReason(true)
+    : current && !mine ? shellText('shell.micBtn.busyOther')
+      : current?.phase === 'finishing' ? shellText('shell.micBtn.finishing')
+        : mine ? shellText('shell.micBtn.recording') : shellText('shell.micBtn.title');
   if (button.title !== title) { button.title = title; button.setAttribute('aria-label', title); }
 }
 
@@ -1380,8 +1364,6 @@ export function wireDictation(): void {
   document.addEventListener('pointerdown', event => {
     const mic = micOf(event);
     if (!mic || event.button !== 0) return;
-    // When enabled, voice chat handles composer microphone taps immediately without pressed feedback.
-    if (mic.id === 'mic-btn' && voiceTap?.()) { event.preventDefault(); return; }
     // Preserve the field caret and selection.
     event.preventDefault();
     if (current) {
@@ -1412,7 +1394,6 @@ export function wireDictation(): void {
     const mic = micOf(event);
     if (!mic) return;
     if (event.detail !== 0 || (event as PointerEvent).pointerType) return;
-    if (voiceTap?.()) { event.preventDefault(); return; }
     if (current?.phase === 'recording') void finish(current);
     else if (!current) startFrom();
   }, true);

@@ -41,7 +41,7 @@ export function originalNote(chat: string, value: string, redraw: () => void, re
     return { text: composerText('composer.dict.tidied'), second: close,
       action: { label: composerText('composer.dict.showOriginal'), run: () => { shown.open = true; redraw(); } } };
   }
-  return { text: composerText('composer.dict.originalText', { text: shown.original }), second: close,
+  return { text: composerText('composer.dict.originalText', { text: shown.original }), full: true, second: close,
     action: { label: composerText('composer.dict.useOriginal'), run: () => {
       offer = null;
       replace(shown.start, shown.start + shown.text.length, shown.original);

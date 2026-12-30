@@ -459,8 +459,8 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   'find-in-chat': { run: () => { closePaletteIfOpen(); runFind('open'); }, visible: hasChat },
   'find-next': { run: () => { closePaletteIfOpen(); runFind('next'); }, visible: hasChat },
   'find-previous': { run: () => { closePaletteIfOpen(); runFind('previous'); }, visible: hasChat },
-  // Click the hidden voice chat button since it appears only when active. Check data-usable to avoid a circular import of voice-chat.ts.
-  'voice-chat': { run: press('voice-btn'), visible: () => button('voice-btn')?.dataset.usable === '1', checked: pressed('voice-btn') },
+  // Click the voice chat button, which hides while voice chat is on. Check data-usable to avoid a circular import of voice-chat.ts.
+  'voice-chat': { run: press('voice-btn'), visible: () => button('voice-btn')?.dataset.usable === '1', checked: () => button('voice-btn')?.getAttribute('aria-pressed') === 'true' },
   // Toggle the unified microphone in the focused field without clicking the chat microphone. Only notify if no field has focus.
   'dictation': { run: dictateAtFocus },
   'chat-instructions': { run: () => openInstructions(button('file-btn') ?? document.body), visible: live },
