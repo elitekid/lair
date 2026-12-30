@@ -1007,8 +1007,7 @@ export class SessionService {
       store: this.store, checkpoints: this.checkpoints, storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text), changed: () => this.changed(),
       trackRun: (id, run) => { this.delegationRuns.set(id, run); }, dropRun: id => this.dropDelegationRun(id),
       noSteerTail: (turn, session) => this.noSteerTail(turn, session),
-      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveSessionQuietly: (session, id) => this.saveSessionQuietly(session, id),
-      saveRunQuietly: (session, item, command) => this.saveRunQuietly(session, item, command),
+      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveRunQuietly: (session, item, command) => this.saveRunQuietly(session, item, command),
       activity: this.delegationActivity,
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
@@ -2639,9 +2638,10 @@ export class SessionService {
     return true;
   }
 
-  private saveRunQuietly(session: Session, item: Delegation, command: RunCommand): void {
+  private saveRunQuietly(session: Session, item: Delegation, command: RunCommand): boolean {
     try { saveRun(this.store, session, item, command); }
-    catch (error) { this.delegationSaveFailed(error, false); }
+    catch (error) { this.delegationSaveFailed(error, false); return false; }
+    return true;
   }
 
   /** Sentence appended to acceptance when the calling engine cannot receive mid-request instructions. */

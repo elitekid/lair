@@ -7,7 +7,6 @@
 import type {
   Delegation, DelegationApplyOp, DelegationAttempt, DelegationRun, DelegationWrite,
 } from '../shared/delegation-types';
-import type { EngineId } from '../shared/core-types';
 import type { WireText } from '../shared/i18n/wire';
 
 type Holder = { delegations?: Delegation[] };
@@ -61,102 +60,11 @@ export function cancelDelivery(item: Delegation): void {
   item.deliveryCanceled = true;
 }
 
-// ---- Worker runs and results ----
-
-type WorkerOutput = Pick<Delegation, 'toolFailures' | 'usage' | 'costUsd' | 'leftover'> & { partialReply?: string; reply?: string; models?: string[] };
-
-// ---- Completion, command results and recovery ----
-
-export function recordAttemptFailure(item: DelegationAttempt, error: string, i18n: () => WireText | undefined): void {
-  item.error = error;
-  const text = i18n();
-  if (text) item.errorI18n = text; else delete item.errorI18n;
-}
-
 // ---- Write candidates ----
-
-export function recordWriteBase(write: DelegationWrite, checkpoint: string): void {
-  write.baseCheckpoint = checkpoint;
-}
-
-export function endPreparation(attempt: DelegationAttempt, status: DelegationAttempt['status'], leftover: DelegationAttempt['place']): string {
-  if (leftover) attempt.place = leftover;
-  attempt.status = status;
-  attempt.completedAt = new Date().toISOString();
-  delete attempt.pid; delete attempt.pidStartedAt;
-  return attempt.completedAt;
-}
-
-export function recordPreparedPlace(attempt: DelegationAttempt, place: NonNullable<DelegationAttempt['place']>, checkpoint: string, running: boolean): void {
-  attempt.place = place;
-  attempt.startCheckpoint = checkpoint;
-  if (running) attempt.status = 'running';
-}
-
-/** A stop before launch records removal without clearing an earlier place. */
-export function stopPreparedPlace(attempt: DelegationAttempt, place: NonNullable<DelegationAttempt['place']>, removed: boolean): void {
-  if (removed) attempt.placeRemoved = { at: new Date().toISOString(), reason: 'no-changes' };
-  else attempt.place = place;
-}
-
-export function markWorkerStarted(attempt: DelegationAttempt): void {
-  attempt.workerStarted = true;
-}
-
-export function recordAttemptOutput(attempt: DelegationAttempt, partial: WorkerOutput | undefined, completed: boolean): void {
-  if (partial?.reply) attempt.reply = partial.reply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-  // Retain available answer fragments and tool diagnostics on failure or stop. Leave missing answers absent.
-  if (!completed && partial?.partialReply?.trim()) attempt.partialReply = partial.partialReply.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/, '');
-  if (partial?.toolFailures?.length) attempt.toolFailures = partial.toolFailures.slice(0, 20);
-  if (partial?.usage !== undefined) attempt.usage = partial.usage;
-  if (partial?.models?.length) attempt.engineModels = partial.models;
-  if (partial?.costUsd !== undefined) attempt.costUsd = partial.costUsd;
-}
-
-export function markReapFailure(attempt: DelegationAttempt): void {
-  attempt.reapFailed = true;
-}
-
-export function reassignAttempt(attempt: DelegationAttempt, engine: EngineId, model: string, account: DelegationAttempt['account'],
-  next: Pick<DelegationAttempt, 'engine' | 'model' | 'effort' | 'speed' | 'account'>): void {
-  // Retain previous account and usage separately across reassignment.
-  attempt.priorUsage = [...(attempt.priorUsage ?? []), { engine, model, ...(account ? { account } : {}),
-    ...(attempt.usage !== undefined ? { usage: attempt.usage } : {}), ...(attempt.engineModels?.length ? { engineModels: attempt.engineModels } : {}),
-    ...(attempt.costUsd !== undefined ? { costUsd: attempt.costUsd } : {}) }];
-  for (const key of ['place', 'startCheckpoint', 'workerStarted', 'pid', 'pidStartedAt', 'reply', 'partialReply', 'toolFailures', 'usage', 'engineModels', 'costUsd'] as const) delete attempt[key];
-  attempt.status = 'preparing';
-  attempt.engine = next.engine; attempt.model = next.model;
-  if (next.effort) attempt.effort = next.effort; else delete attempt.effort;
-  if (next.speed) attempt.speed = next.speed; else delete attempt.speed;
-  if (next.account) attempt.account = next.account; else delete attempt.account;
-}
 
 export function releasePlace(attempt: Pick<DelegationAttempt, 'place' | 'placeRemoved'>, at: string, reason: string): void {
   attempt.placeRemoved = { at, reason };
   delete attempt.place;
-}
-
-/** Record the final status and snapshot before the caller checks whether the copy can be removed. */
-export function settleAttempt(target: DelegationAttempt, got: { status: DelegationAttempt['status']; error?: string; errorI18n?: WireText; unconfirmed: boolean; afterId?: string;
-  files?: DelegationAttempt['files']; filesError?: string; filesErrorI18n?: WireText; blocked?: string; blockedI18n?: WireText }): void {
-  const { status, error, errorI18n, unconfirmed, afterId, files, filesError, filesErrorI18n, blocked, blockedI18n } = got;
-  target.status = status;
-  target.completedAt = new Date().toISOString();
-  if (unconfirmed) target.resultUnknown = true;
-  else {
-    // Retain pid when the caller marks reapFailed so retention and reassignment checks continue to protect this candidate.
-    if (!target.reapFailed) { delete target.pid; delete target.pidStartedAt; }
-    delete target.resultUnknown;
-  }
-  if (error) recordAttemptFailure(target, error.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), () => errorI18n);
-  if (afterId) target.afterCheckpoint = afterId;
-  if (files) target.files = files; else delete target.files;
-  if (filesError) { target.filesError = filesError; if (filesErrorI18n) target.filesErrorI18n = filesErrorI18n; else delete target.filesErrorI18n; } else { delete target.filesError; delete target.filesErrorI18n; }
-  if (blocked) { target.blocked = blocked; if (blockedI18n) target.blockedI18n = blockedI18n; else delete target.blockedI18n; } else { delete target.blocked; delete target.blockedI18n; }
-}
-
-export function recordIgnoredFiles(target: DelegationAttempt, ignoredNew: string[] | undefined): void {
-  if (ignoredNew) target.ignoredNew = ignoredNew; else delete target.ignoredNew;
 }
 
 /** Copy only the records and write objects about to expire, before saving. */
@@ -399,10 +307,11 @@ export function applySettlementRows(session: Holder, changes: {
   for (const { row, run } of changes.stamps) rows[row].runs![run].times.queuedAt = at;
 }
 
-export type RunChanges = { patches: Parameters<typeof applySettlementRows>[1]['patches']; addition: string };
+export type RunChanges = { patches: Parameters<typeof applySettlementRows>[1]['patches']; addition: string; write: SettlementFields };
 
 /** Splice what store_run.pruv judged for one record, keeping its existing objects, then append a new run. */
 export function applyRunChanges(item: Delegation, changes: RunChanges): void {
   applySettlementRows({ delegations: [item] }, { patches: changes.patches, target: -1, fields: [], run: [], times: [], waiting: [], leaving: [], stamps: [] }, '');
+  if (changes.write.length) applyDelegationFields(item.write!, changes.write);
   if (changes.addition) item.runs!.push(JSON.parse(changes.addition) as DelegationRun);
 }

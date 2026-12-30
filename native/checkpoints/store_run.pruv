@@ -8,7 +8,8 @@ pub struct SrInput {
   kind: String, id: String, record: String, attempt_id: String, run_id: String, at: String, now: String, data: Vec<WdField>
 }
 // One patch at index 0 when anything changes. 'addition' is a new run for the end of the list.
-pub struct SrChanges { patches: Vec<WdPatch>, addition: String }
+// 'write' edits the delegation's write object.
+pub struct SrChanges { patches: Vec<WdPatch>, addition: String, write: Vec<WdField> }
 pub struct SrResult { saved: Sw_Result, changes: SrChanges }
 
 // ---- Decisions ----
@@ -233,6 +234,15 @@ fn sr_handoff(input: SrInput, record: str, inout patch: WdPatch) -> () ! alloc {
   let usage: String = wd_get(input.data,"priorUsage");
   let models: String = wd_get(input.data,"priorModels");
   let dollars: String = wd_get(input.data,"priorCost");
+  let entry: String = sr_prior(engine,model,account,usage,models,dollars);
+  let mut used: Vec<String> = wq_elements(wd_view(record,ranges,"priorUsage"));
+  wr_push(inout used,move entry);
+  let list: String = wd_list(used,len(used),false);
+  wd_put(inout patch.fields,"priorUsage",list);
+}
+
+// The usage kept for an account and model being left.
+fn sr_prior(engine: str, model: str, account: str, usage: str, models: str, dollars: str) -> String ! alloc {
   let mut entry: String = string_from("{");
   wd_pair(inout entry,"engine",engine);
   wd_pair(inout entry,"model",model);
@@ -240,10 +250,7 @@ fn sr_handoff(input: SrInput, record: str, inout patch: WdPatch) -> () ! alloc {
   wd_pair(inout entry,"usage",usage);
   if len(models) > 2 { wd_pair(inout entry,"engineModels",models); }
   wd_pair(inout entry,"costUsd",dollars);
-  let mut used: Vec<String> = wq_elements(wd_view(record,ranges,"priorUsage"));
-  wr_push(inout used,sn_add(move entry,"}"));
-  let list: String = wd_list(used,len(used),false);
-  wd_put(inout patch.fields,"priorUsage",list);
+  return sn_add(move entry,"}");
 }
 
 // ---- Worker facts and the end of a run ----
@@ -275,6 +282,7 @@ fn sr_facts(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> () ! all
 pub fn wr_edit(input: SrInput) -> SrChanges ! alloc {
   let mut patch: WdPatch = wd_patch(0);
   let mut addition: String = string_new();
+  let mut write: Vec<WdField> = vec_new::<WdField>();
   let record: ref str = input.record;
   let ranges: Vec<SwMember> = wd_ranges(record);
   let running: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"");
@@ -298,11 +306,14 @@ pub fn wr_edit(input: SrInput) -> SrChanges ! alloc {
     wd_put(inout patch.fields,"unknownReleasedAt",input.at);
   } else if string_eq(input.kind,"facts") {
     sr_facts(input,runs,inout patch);
+  } else {
+    // base, placed, started, end, finished, reassign and capture (store_candidate.pruv).
+    sc_edit(input,record,runs,inout patch,inout write);
   }
-  let changed: bool = len(addition) > 0 || len(patch.fields) > 0 || len(patch.runs) > 0 || len(patch.clocks) > 0 || len(patch.candidates) > 0;
+  let changed: bool = len(addition) > 0 || len(write) > 0 || len(patch.fields) > 0 || len(patch.runs) > 0 || len(patch.clocks) > 0 || len(patch.candidates) > 0;
   let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
   if changed && len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
-  return SrChanges { patches: move patches, addition: move addition };
+  return SrChanges { patches: move patches, addition: move addition, write: move write };
 }
 
 // ---- Save ----
@@ -342,14 +353,17 @@ fn sr_record(raw: str, changes: SrChanges) -> String ! alloc {
     let list: String = wd_list(runs,len(runs),false);
     wd_put(inout fields,"runs",list);
   }
-  if len(p.candidates) > 0 {
+  if len(p.candidates) > 0 || len(changes.write) > 0 {
     let write: ref str = wd_view(raw,ranges,"write");
     let parts: Vec<SwMember> = wd_ranges(write);
-    let none: Vec<WdEdit> = vec_new::<WdEdit>();
-    let attempts: Vec<String> = sr_entries(wd_view(write,parts,"attempts"),p.candidates,none);
-    let list: String = wd_list(attempts,len(attempts),false);
     let mut updates: Vec<WdField> = vec_new::<WdField>();
-    wd_put(inout updates,"attempts",list);
+    wd_extend(inout updates,changes.write);
+    if len(p.candidates) > 0 {
+      let none: Vec<WdEdit> = vec_new::<WdEdit>();
+      let attempts: Vec<String> = sr_entries(wd_view(write,parts,"attempts"),p.candidates,none);
+      let list: String = wd_list(attempts,len(attempts),false);
+      wd_put(inout updates,"attempts",list);
+    }
     let next: String = wd_merge(write,parts,order,updates);
     wd_put(inout fields,"write",next);
   }
