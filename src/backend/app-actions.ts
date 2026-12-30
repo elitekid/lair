@@ -783,7 +783,7 @@ function outcomeLabel(outcome: AppActionOutcome, language: EngineLanguage): stri
   }
 }
 
-/** Summarize a step with outcome label, original message and conflict file count. The caller redacts secrets. */
+/** Summarize a step with outcome label, original message and conflict file count. It clips, so callers pass an already redacted result. */
 function outcomeLine(outcome: AppActionOutcome, result: unknown, language: EngineLanguage): string {
   return clip([outcomeLabel(outcome, language), ...outcomeDetailParts(result, language)].join(' · '), 300);
 }
@@ -1791,11 +1791,12 @@ export class AppActionRunner {
             case 'childResult': {
               const shownIn = ui();
               const label = tx(shownIn, judged.titleKo, judged.titleEn);
-              const seen = shownIn === language ? result : queueSummaryIn(summarized, shownIn);
+              // Redact before the summary lines clip; a value cut at the limit no longer matches and would survive.
+              const seen = redactValue(shownIn === language ? result : queueSummaryIn(summarized, shownIn), redact);
               const outcome = batch.outcome!;
               note(entry.name, `${label} · ${outcomeLine(outcome, seen, shownIn)}`, batch.success!, true, undefined, { effect: 'change', outcome,
                 ...(summarized.i18n ? { detail: outcomeDetail(seen, shownIn), detailI18n: summarized.i18n } : {}) });
-              return batch.success ? { ok: true, result } : { ok: false, message: clip(this.host.redact(outcomeLine(outcome, result, language)), 300) };
+              return batch.success ? { ok: true, result } : { ok: false, message: outcomeLine(outcome, redactValue(result, redact), language) };
             }
             case 'follow': {
               const [name, values] = createFollowCall(createdId!, args, tagId, batch.step!);
