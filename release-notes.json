@@ -125,6 +125,11 @@
         "kind": "fixed",
         "ko": "SMB 공유처럼 하드 링크를 못 쓰는 폴더에서 새 규칙 파일 만들기, 내보내기, 첨부 저장이 실패하던 문제를 고쳤습니다.",
         "en": "Fixed creating a new rules file, exporting and saving attachments failing on folders without hard links, such as SMB shares."
+      },
+      {
+        "kind": "fixed",
+        "ko": "macOS에서 FAT32·exFAT 드라이브(USB 메모리, SD 카드 등)에 규칙·작업 파일을 저장하거나 내보낼 때 실패하던 문제를 고쳤습니다.",
+        "en": "Fixed saving rules and work files and exporting failing on FAT32 and exFAT drives, such as USB sticks and SD cards, on macOS."
       }
     ]
   },

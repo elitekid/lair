@@ -106,7 +106,8 @@ export interface PendingSave {
   readonly temporary: string;
   readonly destination: string;
   readonly handle: FileHandle;
-  readonly identity: BigIntStats;
+  /** FAT and exFAT renumber a file once it holds data, so this is read again from handle after writing. */
+  identity: BigIntStats;
   readonly parent: BigIntStats;
   closed: boolean;
   renamed: boolean;
@@ -139,21 +140,22 @@ export async function openPending(destination: string, target: SaveTarget, mode 
  * If post-commit verification or directory sync fails, report SAVE_UNCONFIRMED without deleting or retrying.
  */
 export async function commitPending(pending: PendingSave, size: number, target: SaveTarget): Promise<void> {
-  const { temporary, destination, handle, identity } = pending;
+  const { temporary, destination, handle } = pending;
   const folder = dirname(destination);
   await handle.sync();
   let written = await handle.stat({ bigint: true });
-  if (!written.isFile() || !sameFile(written, identity) || written.size !== BigInt(size)) throw verifyFailed();
+  if (!written.isFile() || written.size !== BigInt(size)) throw verifyFailed();
+  pending.identity = written;
   if (target.mode === 'replace') {
     const current = await verifyReplace(destination, target.expected);
     await handle.chmod(Number(current.mode) & 0o777);
     written = await handle.stat({ bigint: true });
   }
-  await handle.close();
-  pending.closed = true;
+  // FAT and exFAT renumber an empty file when it is renamed, so an empty replacement keeps its handle until after that.
+  if (size || target.mode === 'create') { await handle.close(); pending.closed = true; }
   const left = await lstat(temporary, { bigint: true });
   // Skip timestamps after close because NTFS may update mtime when closing a write handle. Check only identity, size, regular path and parent directory. Same-size edits after close remain undetectable.
-  if (!left.isFile() || left.isSymbolicLink() || !sameFile(left, identity) || left.size !== written.size
+  if (!left.isFile() || left.isSymbolicLink() || !sameFile(left, written) || left.size !== written.size
     || !await isPlainPath(temporary) || !sameFile(await checkedFolder(folder), pending.parent)) throw verifyFailed();
   let copied = false;
   if (target.mode === 'create') {
@@ -167,13 +169,18 @@ export async function commitPending(pending: PendingSave, size: number, target: 
     pending.renamed = true;
   }
   try {
+    if (!pending.closed) {
+      written = await handle.stat({ bigint: true });
+      await handle.close();
+      pending.closed = true;
+    }
     // A copy is a new file that nothing has flushed yet.
     if (copied) {
       const made = await open(destination, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
       try { await made.sync(); } finally { await made.close(); }
     }
     const saved = await lstat(destination, { bigint: true });
-    if (!saved.isFile() || saved.isSymbolicLink() || (!copied && !sameFile(saved, identity)) || saved.size !== BigInt(size)) throw verifyFailed();
+    if (!saved.isFile() || saved.isSymbolicLink() || (!copied && !sameFile(saved, written)) || saved.size !== BigInt(size)) throw verifyFailed();
     if (target.mode === 'create') await unlink(temporary);
     await syncDirectory(folder);
   } catch (error) { throw unconfirmed(destination, error); }
@@ -181,10 +188,15 @@ export async function commitPending(pending: PendingSave, size: number, target: 
 
 /** Idempotently close and remove only our own matching temp file. Never remove after rename. */
 export async function abandonPending(pending: PendingSave): Promise<void> {
-  if (!pending.closed) { pending.closed = true; await pending.handle.close().catch(() => undefined); }
+  let mine = pending.identity;
+  if (!pending.closed) {
+    pending.closed = true;
+    mine = await pending.handle.stat({ bigint: true }).catch(() => mine);
+    await pending.handle.close().catch(() => undefined);
+  }
   if (pending.renamed) return;
   const left = await lstat(pending.temporary, { bigint: true }).catch(() => undefined);
-  if (left?.isFile() && sameFile(left, pending.identity)) await unlink(pending.temporary).catch(() => undefined);
+  if (left?.isFile() && sameFile(left, mine)) await unlink(pending.temporary).catch(() => undefined);
 }
 
 /** Write bytes to a temp file and commit. Remove only the temp file on failure. */

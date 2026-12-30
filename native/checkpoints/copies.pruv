@@ -207,6 +207,21 @@ fn c_own(path: str, id: FileId) -> () ! fs {
   let Some(now) = lstat(path,inout err) else { return; };
   if now.kind == 1 && c_same(c_of(now),id) { w_unlink(path,inout err); }
 }
+// FAT and exFAT give an empty file a number that changes once it holds data. A handle opened on the empty file follows it.
+fn c_watch(path: str, id: FileId, inout code: i64, inout why: FileFault) -> Option<ReadFile> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(found) = open_read(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
+  let file: ReadFile = move found;
+  let Some(held) = stat(file,inout err) else { code = c_fail(inout why,"stat",path,err); return None; };
+  if !c_same(c_of(held),id) { code = C_NOT_FILE; return None; }
+  return Some(move file);
+}
+// Call right after writing: id becomes the current number of the watched file, whatever its name points to now.
+fn c_follow(take file: ReadFile, inout id: FileId) -> () ! fs {
+  let mut err: i64 = 0;
+  let Some(now) = stat(file,inout err) else { return; };
+  id = c_of(now);
+}
 // Never expand deletion scope after a path replacement.
 fn c_clean(storage: str, keep: FileId, platform: i64, dir: str, dir_id: FileId, first: str, second: str, file_id: FileId) -> () ! fs, alloc {
   let mut why: FileFault = c_fault();
@@ -256,8 +271,11 @@ fn c_write_new(flag: Stop, p: CopyPlace, size: i64, inout id: FileId, inout why:
   let mut to: WriteFile = move made;
   let Some(info) = lstat(p.dest,inout err) else { return c_fail(inout why,"lstat",p.dest,err); };
   id = c_of(info);
+  let mut code: i64 = 0;
+  let Some(seen) = c_watch(p.dest,id,inout code,inout why) else { return code; };
   let mut sha: String = string_new();
-  let code: i64 = c_pump(flag,inout from,inout to,size,inout sha,inout why,p.temp,p.dest);
+  code = c_pump(flag,inout from,inout to,size,inout sha,inout why,p.temp,p.dest);
+  c_follow(move seen,inout id);
   if code != 0 { return code; }
   c_flush_at(inout to,p.dest,inout err);
   if err != 0 { return c_fail(inout why,"fsync",p.dest,err); }
@@ -315,8 +333,10 @@ fn c_store(flag: Stop, q: AttachAsk, inout p: CopyPlace, inout out: AttachReply)
     out.opened = true;
     let Some(made) = c_stage(q,inout p,inout code,inout out.why) else { return code; };
     let mut to: WriteFile = move made;
+    let Some(seen) = c_watch(p.temp,p.file_id,inout code,inout out.why) else { return code; };
     let mut err: i64 = 0;
     write_all(inout to,q.data,inout err);
+    c_follow(move seen,inout p.file_id);
     if err != 0 { return c_fail(inout out.why,"write",p.temp,err); }
     out.size = len(q.data);
     out.sha = w_sha(q.data);
@@ -339,7 +359,13 @@ fn c_store(flag: Stop, q: AttachAsk, inout p: CopyPlace, inout out: AttachReply)
     return code;
   };
   let mut to: WriteFile = move made;
+  let Some(seen) = c_watch(p.temp,p.file_id,inout code,inout out.why) else {
+    let good: bool = c_good(flag,q,inout src,info.size);
+    out.opened = good;
+    return code;
+  };
   code = c_pump(flag,inout src.file,inout to,info.size,inout out.sha,inout out.why,q.source,p.temp);
+  c_follow(move seen,inout p.file_id);
   if code != 0 {
     let write: bool = string_eq(out.why.call,"write");
     if write { let good: bool = c_good(flag,q,inout src,info.size); out.opened = good; }

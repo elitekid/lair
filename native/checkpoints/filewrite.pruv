@@ -24,13 +24,17 @@ fn f_fill(path: str, mode: i64, data: [u8], keep: i64, inout id: FileId, inout w
   let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
   if info.kind != 1 || info.size != 0 { return C_NOT_FILE; }
   id = c_of(info);
+  let mut code: i64 = 0;
+  let Some(seen) = c_watch(path,id,inout code,inout why) else { return code; };
   write_all(inout to,data,inout err);
+  c_follow(move seen,inout id);
   if err != 0 { return c_fail(inout why,"write",path,err); }
   if keep >= 0 {
     // The bridge changes modes by path only, so the name must still be this file.
-    let Some(there) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
-    if there.kind != 1 || !c_same(c_of(there),id) { return C_NOT_FILE; }
+    // FAT and exFAT also renumber an empty file when its mode changes.
+    let Some(named) = c_watch(path,id,inout code,inout why) else { return code; };
     w_chmod(path,keep,inout err);
+    c_follow(move named,inout id);
     if err != 0 { return c_fail(inout why,"chmod",path,err); }
   }
   c_flush_at(inout to,path,inout err);
@@ -124,9 +128,11 @@ fn f_new(q: NewFile, path: str, inout why: FileFault) -> i64 ! fs, alloc {
   let mut id: FileId = c_id();
   if let Some(info) = lstat(path,inout err) { if info.kind == 1 && info.size == 0 { id = c_of(info); } }
   if id.dev_hi < 0 || !f_trusted(q) { c_own(path,id); return F_WORK; }
+  let mut code: i64 = 0;
+  let Some(seen) = c_watch(path,id,inout code,inout why) else { c_own(path,id); return code; };
   err = 0;
   write_all(inout to,q.data,inout err);
-  let mut code: i64 = 0;
+  c_follow(move seen,inout id);
   if err != 0 { code = c_fail(inout why,"write",path,err); }
   if code == 0 { c_flush_at(inout to,path,inout err); if err != 0 { code = c_fail(inout why,"fsync",path,err); } }
   if code != 0 { c_own(path,id); return code; }
