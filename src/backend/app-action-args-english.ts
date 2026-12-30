@@ -3,6 +3,14 @@
 // The build rejects missing, unused or duplicate keys and empty translations. Use consistent wording for fixed notes.
 // Use "omit for this request's chat" and "shape is checked at run time".
 export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
+  '받아쓰기 모델 ID(생략하면 선택된 모델)': 'Dictation model ID (defaults to the selected model)',
+  '지정하면 해당 모델 상태를 requestedModel에도 담는다': 'Optionally include this model’s state as requestedModel',
+  '받아쓰기 모델 ID': 'Dictation model ID',
+  '이 컴퓨터의 PCM 16비트 WAV 파일 절대 경로(최대 30초, 16 MiB)': 'Absolute path to a 16-bit PCM WAV file on this computer (up to 30 seconds and 16 MiB)',
+  '군더더기를 제거하려면 참': 'True to remove fillers',
+  '단어 표기 목록 전체(최대 200쌍, 빈 배열로 초기화)': 'Full spelling list (up to 200 pairs, pass an empty array to clear)',
+  '들리는 말(1~80자)': 'Spoken form (1–80 characters)',
+  '대신 쓸 표기(1~80자)': 'Written replacement (1–80 characters)',
   '바꿀 엔진(claude·codex·agy·grok)': 'Engine to change (claude, codex, agy or grok)',
   'lair 는 Lair 의 computer 도구(macOS·Windows·Linux(X11) 데스크톱 앱에서만, 그 밖에는 engine 으로 동작), engine 은 엔진 자체 동작 그대로, off 는 컴퓨터 조작 안 함': "lair is Lair's computer tool (macOS, Windows and Linux (X11) desktop app only; elsewhere it behaves as engine), engine leaves the engine's own behavior as is, off means no computer use",
   '다른 대화에서 AI가 보낼 때 카드에 보일 한 줄 제목.': 'One-line title shown on the card when sent by an AI from another chat.',

@@ -115,7 +115,7 @@ await writeThemeTokenCopies();
     // Derive remote browser view actions from the shared table for gateway view/change checks.
     'src/logic/remote-browser-actions.ts',
     // Hash dictation language and model status types with the contracts that re-export them.
-    'src/shared/speech-types.ts',
+    'src/shared/speech-types.ts', 'src/shared/speech-models.ts',
     // Hash web connection status types with the contracts that re-export them.
     'src/shared/web-connection-types.ts',
     // Contracts re-export continuation types used in remote requests, sessions and settings.
@@ -317,7 +317,7 @@ await Promise.all([
   // The app runs the Chrome extension's Native Messaging host (src/desktop/browser/chrome/host.ts) with ELECTRON_RUN_AS_NODE=1.
   shrunk({ entryPoints: ['src/desktop/browser/chrome/host.ts'], outfile: 'dist/desktop/browser-bridge-host.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
   shrunk({ entryPoints: ['src/desktop/browser/import/worker.ts'], outfile: 'dist/desktop/browser-import-worker.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
-  shrunk({ entryPoints: ['src/speech/index.ts'], outfile: 'dist/speech/index.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
+  shrunk({ entryPoints: ['src/speech/index.ts'], outfile: 'dist/speech/index.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['transcribe-cpp', 'koffi'] }),
   // Omit optional ws dependencies (bufferutil, utf-8-validate) from the remote gateway helper.
   shrunk({ entryPoints: ['src/remote/index.ts'], outfile: 'dist/remote/index.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['bufferutil', 'utf-8-validate'] }),
   // The main process loads the guest connection module only for guest mode and connection registration.

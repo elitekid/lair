@@ -23,6 +23,7 @@ import type { CallBackendOptions } from './backend-link';
 import { listEditors, openInEditor } from './editors';
 import type { RemoteMark } from './file-input';
 import type { registerFileOutput } from './file-output';
+import { SPEECH_LOCAL_KINDS } from '../shared/speech-types';
 import type { SpeechRequest } from './speech';
 import type { registerTerminal } from './terminal';
 import { screenContentsOf } from './targets/screen-page';
@@ -189,16 +190,16 @@ export function createPcChannels(deps: PcDependencies): Record<'lair:preview-fil
     // Remote devices dictate through the host speech service. Desktop clients manage models in the host window.
     'remote:speech': { run: async (origin, [request]) => {
       const kind = (request as { kind?: unknown } | undefined)?.kind;
-      // Phones and trusted browsers (ctx.webTrusted) may download, cancel or delete models. Remote desktop windows use models on their own computer.
-      const phoneOnly = kind === 'download' || kind === 'cancel-download' || kind === 'delete';
-      if (phoneOnly && origin.kind === 'remote' && speechModelOwner(origin)) {
+      // Phones and trusted browsers (ctx.webTrusted) may manage host models and text cleanup. Remote desktop windows use models on their own computer.
+      if (SPEECH_LOCAL_KINDS.has(kind) && origin.kind === 'remote' && speechModelOwner(origin)) {
         deps.log(`원격 받아쓰기 모델 · ${origin.deviceName} · ${String(kind)}`);
         return deps.speech(request as SpeechRequest);
       }
       if (kind !== 'status' && kind !== 'set-language' && kind !== 'prepare') throw doorRefusal('invalid-args', wire('wireRemote.refuse.voiceNotRemote'), '원격에서 부를 수 없는 음성 요청이야.');
-      return deps.speech(request as SpeechRequest);
+      return deps.speech({ ...request as SpeechRequest, source: origin.kind === 'remote' ? `device:${origin.deviceId}` : undefined });
     } },
-    'internal:dictation': { run: async (_origin, [pcm, prompt, onPartial, preview]) => deps.speech({ kind: 'transcribe', pcm, prompt, preview, ...(typeof onPartial === 'function' ? { onPartial } : {}) }) },
+    'internal:dictation': { run: async (origin, [pcm, prompt, onPartial, preview]) => deps.speech({ kind: 'transcribe', pcm, prompt, preview,
+      source: origin.kind === 'remote' ? `device:${origin.deviceId}` : undefined, ...(typeof onPartial === 'function' ? { onPartial } : {}) }) },
     // Only remote gateway routes can use internal: channels. The gateway rejects calls through the app channel.
     'internal:file-source': { run: async (origin, [target]) => {
       const transfer = target && typeof target === 'object' && 'transferPackage' in target;

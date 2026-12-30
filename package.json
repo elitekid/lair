@@ -62,6 +62,7 @@
     "node-pty": "1.2.0-beta.15",
     "qrcode-generator": "2.0.4",
     "robotjs": "0.9.1",
+    "transcribe-cpp": "0.6.0",
     "valibot": "1.5.0",
     "ws": "8.22.0"
   },

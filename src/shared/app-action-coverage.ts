@@ -182,7 +182,7 @@ export const IPC_AI = {
   'lair:delegation-export': 'open', // app.delegation-export
   'lair:save-diagnostics': 'open', // app.save-diagnostics
   'lair:open-link': 'shell', // The AI opens URLs via the execution host's shell. Links in a remote connection window open on that window's computer.
-  'lair:speech': 'open', // screen.dictation-language, dictation-runner, dictation-microphone and dictation-anywhere select settings only. app.dictation-model-* handles status, downloads, cancellation and deletion (always confirm). Users dictate, test audio and request microphone access.
+  'lair:speech': 'open', // screen.dictation-language, dictation-runner, dictation-microphone and dictation-anywhere select settings only. app.dictation-model-* and app.dictation-settings manage local models, WAV tests and text cleanup. Users record and request microphone access.
   'lair:browser-continue-certificate': 'open', // app.browser-continue-certificate
   'lair:browser-answer-dialog': 'open', // browser_dialog answers prompts in AI tabs. Users answer prompts in their own tabs.
   'lair:browser-open-external': 'shell', // As with open-link, the AI opens URLs via the shell.
@@ -427,6 +427,9 @@ export const APP_AI_ONLY_AI = {
   'lair:dictation-model-status': 'open', // app.dictation-model-status reads dictation model status.
   'lair:dictation-model-download': 'open', // app.dictation-model-download starts a download.
   'lair:dictation-model-delete': 'open', // app.dictation-model-delete deletes a model (always confirm).
+  'lair:dictation-model-select': 'open', // app.dictation-model-select chooses the model.
+  'lair:dictation-model-test': 'open', // app.dictation-model-test transcribes a supplied WAV file.
+  'lair:dictation-settings': 'open', // app.dictation-settings updates text cleanup and spelling.
   'lair:dictation-model-cancel': 'open', // app.dictation-model-cancel cancels a download.
   'lair:remote-status': 'open', // app.remote-status reads connection status without codes, passwords or identities.
   'lair:remote-check': 'open', // app.remote-check runs the read-only connection readiness check from settings.

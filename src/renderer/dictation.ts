@@ -7,7 +7,6 @@
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as attentionText } from '../shared/i18n/attention.js';
 import { t as composerText } from '../shared/i18n/composer.js';
-import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import type { SpeechRunnerChoice, SpeechStatus } from '../shared/contracts.js';
 import { confirmDialog, promptModal, toast } from './modals.js';
@@ -27,6 +26,7 @@ import { paintDictationPreview, type DictationPreview } from './dictation-previe
 import { multiText } from './multi-send.js';
 import { paneStashed } from './pane-sets.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
+import { megabytes, renderSpeechModels, selectedModelId, speechModelApi, wireSpeechModels } from './speech-settings.js';
 import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
 
 const isWeb = () => window.lair?.appInfo?.version === 'web';
@@ -195,7 +195,6 @@ let languageSaving = false;
 let runnerSaving = false;
 
 const promptInput = () => el<HTMLTextAreaElement>('prompt-input');
-const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000).toLocaleString(uiLocale())}MB`;
 const percent = (status: SpeechStatus) => Math.floor(status.received / status.bytes * 100);
 const clock = (ms: number) => { const seconds = Math.floor(ms / 1000); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
 
@@ -1186,14 +1185,14 @@ async function offerDownload(status: SpeechStatus): Promise<void> {
 
 async function download(): Promise<void> {
   try {
-    speech = await window.lair.speechDownload();
+    speech = await speechModelApi().speechDownload(selectedModelId(speech));
     scheduleRender();
   } catch (reason) { toast(composerText('composer.dict.downloadStartFailed', { reason: messageOf(reason) })); }
 }
 
 /** Cancel download. On request failure, report why and keep the downloading state without implying cancellation. */
 async function cancelDownload(): Promise<void> {
-  try { speech = await window.lair.speechCancelDownload(); }
+  try { speech = await speechModelApi().speechCancelDownload(selectedModelId(speech)); }
   catch (reason) { toast(composerText('composer.dict.cancelDownloadFailed', { reason: messageOf(reason) })); }
   scheduleRender();
 }
@@ -1295,6 +1294,7 @@ export function renderSpeechSettings(): void {
   const lock = el('speech-lock');
   if (lock.textContent !== lockTitle) lock.textContent = lockTitle;
   lock.hidden = !locked;
+  el('speech-model-single').hidden = renderSpeechModels(status, { locked: lockTitle, busy: current !== null || languageSaving || runnerSaving });
   // Transcription computer for remote windows only.
   const runner = status?.runner;
   el('speech-runner-row').hidden = !runner;
@@ -1419,6 +1419,11 @@ export function wireDictation(): void {
     onClose: onSettingsClose,
     onPageVisibility: onSettingsPageVisibility,
   });
+  wireSpeechModels({
+    apply: status => { speech = status; scheduleRender(); },
+    redraw: scheduleRender,
+    cancelRecording: () => { if (current) cancel(); },
+  });
   el('speech-download').addEventListener('click', () => { void download(); });
   el('speech-cancel').addEventListener('click', () => { void cancelDownload(); });
   el('speech-delete').addEventListener('click', () => {
@@ -1427,7 +1432,7 @@ export function wireDictation(): void {
       confirmLabel: commonText('common.delete'), danger: true }).then(async ok => {
       if (!ok) return;
       if (current) cancel();
-      try { speech = await window.lair.speechDelete(); toast(composerText('composer.dict.deleted')); }
+      try { speech = await speechModelApi().speechDelete(selectedModelId(speech)); toast(composerText('composer.dict.deleted')); }
       catch (reason) { toast(composerText('composer.dict.deleteFailed', { reason: messageOf(reason) })); }
       scheduleRender();
     });

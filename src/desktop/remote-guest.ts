@@ -4,6 +4,7 @@
  * - Exchange requests with IDs, channels and arguments, replies and events over the app WebSocket.
  * - Reconnect with increasing delays from 2 to 30 seconds. Check receipts for uncertain mutations without automatic resubmission.
  */
+import { SPEECH_MAX_PCM_BYTES, type SpeechResult } from '../shared/speech-types';
 import { app } from 'electron';
 import { safeStorage, afterSecureStorageCheck } from './secure-storage';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1034,28 +1035,28 @@ export class GuestConnection {
   }
 
   /** Send one 16kHz mono 16-bit little-endian PCM chunk and UTF-8 base64url hint to host dictation (POST /lair/dictation). */
-  async dictate(pcm: unknown, prompt: unknown, onPartial?: (text: string) => void): Promise<{ text: string; ms: number }> {
+  async dictate(pcm: unknown, prompt: unknown, onPartial?: (text: string) => void): Promise<SpeechResult> {
     const bytes = pcm instanceof ArrayBuffer ? Buffer.from(pcm) : ArrayBuffer.isView(pcm) ? Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) : null;
-    if (!bytes || !bytes.length || bytes.length % 2 || bytes.length > 16_000 * 2 * 30) throw new Error(t('desktopRemote.guest.badAudio'));
+    if (!bytes || !bytes.length || bytes.length % 2 || bytes.length > SPEECH_MAX_PCM_BYTES) throw new Error(t('desktopRemote.guest.badAudio'));
     if (typeof prompt !== 'string' || prompt.length > 2000) throw new Error(t('desktopRemote.guest.badHint'));
     const prompted = { 'lair-prompt': Buffer.from(prompt, 'utf8').toString('base64url') };
-    if (!onPartial) return await this.answer('POST', '/lair/dictation', { raw: bytes, headers: prompted }, 70000) as { text: string; ms: number };
+    if (!onPartial) return await this.answer('POST', '/lair/dictation', { raw: bytes, headers: prompted }, 70000) as SpeechResult;
     // With Lair-Partial: 1 the host streams NDJSON. Older hosts ignore the header and return ordinary JSON.
     const response = await this.send('POST', '/lair/dictation', { ...prompted, 'lair-partial': '1', 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) }, bytes, 70000);
     if (!String(response.headers['content-type'] ?? '').includes('ndjson')) {
       const text = await readText(response, 1024 * 1024);
       let parsed: { ok?: boolean; result?: unknown; error?: { code?: string; message?: string; detail?: unknown; i18n?: unknown } };
       try { parsed = JSON.parse(text); } catch { throw new Error(t('desktopRemote.guest.unreadableBody', { status: response.statusCode ?? '' })); }
-      if (parsed.ok) return parsed.result as { text: string; ms: number };
+      if (parsed.ok) return parsed.result as SpeechResult;
       throw new RemoteCallError(parsed.error?.message ?? t('desktopRemote.guest.rejectedStatus', { status: response.statusCode ?? '' }), parsed.error?.code ?? 'rejected', parsed.error?.detail, parsed.error?.i18n);
     }
-    const done: { final: { text: string; ms: number } | null } = { final: null };
+    const done: { final: SpeechResult | null } = { final: null };
     const readLine = (line: string): void => {
       if (!line.trim()) return;
-      let item: { partial?: unknown; final?: unknown; text?: unknown; ms?: unknown; error?: { code?: string; message?: string; detail?: unknown; i18n?: unknown } };
+      let item: { partial?: unknown; final?: unknown; text?: unknown; raw?: unknown; ms?: unknown; error?: { code?: string; message?: string; detail?: unknown; i18n?: unknown } };
       try { item = JSON.parse(line); } catch { return; }
       if (item.error) throw new RemoteCallError(item.error.message ?? t('desktopRemote.guest.rejected'), item.error.code ?? 'rejected', item.error.detail, item.error.i18n);
-      if (item.final === true) done.final = { text: typeof item.text === 'string' ? item.text : '', ms: Number(item.ms) || 0 };
+      if (item.final === true) done.final = { text: typeof item.text === 'string' ? item.text : '', ms: Number(item.ms) || 0, ...(typeof item.raw === 'string' ? { raw: item.raw } : {}) };
       else if (typeof item.partial === 'string') { try { onPartial(item.partial); } catch { /* UI callback failures must not interrupt dictation. */ } }
     };
     let buffered = '';

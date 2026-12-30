@@ -1,6 +1,7 @@
 // Keep app.<kind> AI argument types and effects outside remote fingerprint files. See ./history-actions.ts for history.
 // src/host/request-gate.ts imports only legacy record, capture and storage tables to keep update status, shortcuts and close behavior local.
 import type { FileTarget } from '../contracts';
+import type { SpeechModelId, SpeechWord } from '../speech-types';
 
 /** Post-restore legacy record folder effects shared by the remote gateway and app settings. */
 export const RESTORE_LEFTOVER_CHANNELS = {
@@ -149,6 +150,9 @@ export const APP_SETTING_CHANNELS = {
   'lair:dictation-model-download': 'change',
   'lair:dictation-model-delete': 'change',
   'lair:dictation-model-cancel': 'change',
+  'lair:dictation-model-select': 'change',
+  'lair:dictation-model-test': 'change',
+  'lair:dictation-settings': 'change',
   ...RESTORE_LEFTOVER_CHANNELS,
   // Stage backgrounds, imported icons and notice files in memory for 10 minutes with read access. Only screen.theme-background and screen.theme-icons change the theme.
   'lair:theme-asset-stage': 'view',
@@ -307,14 +311,15 @@ export type AppSettingAppAction =
   | { kind: 'remote-open-permission-settings';
       /** screen selects Screen Recording and input selects Accessibility for remote control. */
       which: 'screen' | 'input' }
-  /** Read local dictation model state (missing, downloading, verifying or ready), size (bytes), download progress (received) and last download error (lastError). */
-  | { kind: 'dictation-model-status' }
-  /** Start downloading the dictation model (about 574 MB) and return immediately. Track progress with dictation-model-status. */
-  | { kind: 'dictation-model-download' }
-  /** Delete the local dictation model and partial downloads. Reuse requires a fresh download. Always require a user confirmation card. */
-  | { kind: 'dictation-model-delete' }
-  /** Stop the dictation model download and retain partial data to resume next time. */
-  | { kind: 'dictation-model-cancel' }
+  /** Read all model states and optionally include a specific model as requestedModel. */
+  | { kind: 'dictation-model-status'; model?: SpeechModelId }
+  /** Download actions default to the selected model and return its updated status. */
+  | { kind: 'dictation-model-download'; model?: SpeechModelId }
+  | { kind: 'dictation-model-delete'; model?: SpeechModelId }
+  | { kind: 'dictation-model-cancel'; model?: SpeechModelId }
+  | { kind: 'dictation-model-select'; model: SpeechModelId }
+  | { kind: 'dictation-model-test'; model: SpeechModelId; file: string }
+  | { kind: 'dictation-settings'; tidy?: boolean; words?: SpeechWord[] }
   /** Authorize an incoming device with one public key line starting with ssh-ed25519. Never send a private key. This grants SSH tunneling only to Lair's external listening port, excluding shell, commands and other ports. The device can then register with a pairing code. Always require a user confirmation card. */
   | { kind: 'remote-ssh-key-add';
       /** One public key line (ssh-ed25519 AAAA...). Never supply a private key. */

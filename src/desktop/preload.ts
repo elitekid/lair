@@ -1,3 +1,4 @@
+import { SPEECH_LOCAL_CHANGES as speechChange } from '../shared/speech-types';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { APP_COMMANDS, MAIN_COMMANDS, type AppCommand, type AppRequest, type AttentionEvent, type AttentionTarget, type FindAction, type LairBridge, type RecordsPhase, type SpeechStatus, type TerminalBridge, type TerminalScreen, type UiThemeState, type UpdateStatus } from '../shared/contracts';
 import type { MdDiffBridge, IpcChannel, IpcEventChannel, IpcInvokeChannel, IpcSendChannel } from '../shared/ipc-channels';
@@ -391,10 +392,13 @@ const bridge: LairBridge = {
   },
   request: (request: AppRequest) => invoke('lair:request', request),
   speechStatus: () => invoke('lair:speech', { kind: 'status' }),
-  speechDownload: () => invoke('lair:speech', { kind: 'download' }),
-  speechCancelDownload: () => invoke('lair:speech', { kind: 'cancel-download' }),
+  speechSetModel: model => invoke('lair:speech', { kind: speechChange.model, model }),
+  speechSetTidy: tidy => invoke('lair:speech', { kind: speechChange.tidy, tidy }),
+  speechSetWords: words => invoke('lair:speech', { kind: speechChange.words, words }),
+  speechDownload: model => invoke('lair:speech', { kind: speechChange.download, model }),
+  speechCancelDownload: model => invoke('lair:speech', { kind: speechChange.cancel, model }),
   speechSetRunner: choice => invoke('lair:speech', { kind: 'set-runner', choice }),
-  speechDelete: () => invoke('lair:speech', { kind: 'delete' }),
+  speechDelete: model => invoke('lair:speech', { kind: speechChange.delete, model }),
   providerKey: {
     status: () => invoke('lair:provider-key-status'),
     set: (accountId, key) => invoke('lair:provider-key-set', accountId, key),

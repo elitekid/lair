@@ -1,6 +1,6 @@
 {
-  "version": 73,
-  "fingerprint": "292bbaf19c8b9bfa",
+  "version": 74,
+  "fingerprint": "5ffb790898deefd0",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/first-run.ts",
@@ -63,6 +63,7 @@
     "src/shared/host-admin.ts",
     "src/logic/remote-browser-actions.ts",
     "src/shared/speech-types.ts",
+    "src/shared/speech-models.ts",
     "src/shared/web-connection-types.ts",
     "src/shared/recovery-types.ts",
     "src/shared/file-view-types.ts",

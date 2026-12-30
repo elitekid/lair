@@ -218,16 +218,37 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.dictation-model-cancel': {
-    doc: '진행 중인 음성 받아쓰기 모델 받기를 멈춘다; 받은 부분은 남아 다음 받기가 이어 받는다.',
+    doc: '받아쓰기 모델 받기를 멈춘다. 이미 받은 부분은 다음에 이어 받는다.',
+    args: { model: '받아쓰기 모델 ID(생략하면 선택된 모델)' },
   },
   'app.dictation-model-delete': {
-    doc: '이 컴퓨터에 받은 음성 받아쓰기 모델과 받다 만 파일을 지운다; 다시 쓰려면 새로 받아야 하며 늘 사용자 확인 카드를 거친다.',
+    doc: '이 컴퓨터에서 지정한 받아쓰기 모델과 받다 만 파일을 지운다.',
+    args: { model: '받아쓰기 모델 ID(생략하면 선택된 모델)' },
   },
   'app.dictation-model-download': {
-    doc: '음성 받아쓰기 모델(약 574MB) 받기를 시작하고 기다리지 않고 돌아온다; 진행은 dictation-model-status 로 본다.',
+    doc: '받아쓰기 모델 받기를 시작하고 즉시 돌아온다. 진행 상황은 app.dictation-model-status로 확인한다.',
+    args: { model: '받아쓰기 모델 ID(생략하면 선택된 모델)' },
   },
   'app.dictation-model-status': {
-    doc: '이 컴퓨터 음성 받아쓰기 모델의 상태(state missing·downloading·verifying·ready, 크기 bytes, 받은 양 received, 지난 받기 오류 lastError)를 읽는다.',
+    doc: '선택 모델과 전체 모델 상태, 추천 여부, 받은 용량과 오류, 문장 정리와 단어 설정, 메모리 용량(memoryBytes), GPU 유무(gpu), 디스크 여유 바이트(diskFree)를 읽는다.',
+    args: { model: '지정하면 해당 모델 상태를 requestedModel에도 담는다' },
+  },
+  'app.dictation-model-select': {
+    doc: '이 컴퓨터에서 쓸 받아쓰기 모델을 고른다. 모델은 따로 내려받는다.',
+    args: { model: '받아쓰기 모델 ID' },
+  },
+  'app.dictation-model-test': {
+    doc: '이미 받은 모델로 WAV 파일을 받아쓰고 원문(text)과 처리 시간(ms)을 돌려준다. 모델 선택은 유지한다.',
+    args: { model: '받아쓰기 모델 ID', file: '이 컴퓨터의 PCM 16비트 WAV 파일 절대 경로(최대 30초, 16 MiB)' },
+  },
+  'app.dictation-settings': {
+    doc: '받아쓰기의 군더더기 제거 여부와 단어 표기 목록 중 하나 이상을 바꾼다. 생략한 설정은 유지한다.',
+    args: {
+      tidy: '군더더기를 제거하려면 참',
+      words: '단어 표기 목록 전체(최대 200쌍, 빈 배열로 초기화)',
+      'words.heard': '들리는 말(1~80자)',
+      'words.written': '대신 쓸 표기(1~80자)',
+    },
   },
   'app.export-session': {
     doc: '대화 하나를 Markdown 파일로 이 컴퓨터의 destination 경로에 내보낸다(저장 창 대신 경로 인자); 이미 있는 파일은 덮어쓰지 않고 거절한다.',

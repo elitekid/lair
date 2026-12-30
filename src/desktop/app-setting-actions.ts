@@ -20,7 +20,8 @@ import type { RecordsAiActions } from './records-ai';
 import { remoteAiAction, type RemoteAiHost } from './remote-ai-actions';
 import { cloudflareAiAction } from './remote-routes/cloudflare-ipc';
 import { sshAiAction } from './remote-routes/ssh-ipc';
-import { speechModelRequest } from './speech';
+import { SPEECH_AI_REQUESTS as speechAi, SPEECH_LOCAL_CHANGES as speechChange } from '../shared/speech-types';
+import { speechModelRequest, type SpeechRequest } from './speech';
 
 /**
  * Main process handlers for AI app actions that save, copy, import, print or clear secrets.
@@ -200,10 +201,9 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
     return { cancelRequested: true, ...updateShape(manager.status()) };
   };
 
-  /** Start downloading and return immediately. Check dictation-model-status for completion and preserve its model path. */
-  const dictationModel = async (kind: unknown) => {
+  const dictation = (request: SpeechRequest) => {
     if (!speechModelRequest) throw new Error(t('desktop.screen.untrusted'));
-    return speechModelRequest({ kind: kind === 'dictation-model-status' ? 'status' : kind === 'dictation-model-download' ? 'download' : kind === 'dictation-model-delete' ? 'delete' : 'cancel-download' });
+    return speechModelRequest(request);
   };
 
   return {
@@ -263,8 +263,13 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
           return remoteAiAction(deps.remoteHost(), request, async url => { const { shell } = await import('electron'); await shell.openExternal(url); },
             origin.kind === 'remote' ? origin.deviceId : undefined);
         // Use the same speech.ts dictation model requests as settings.
-        case 'dictation-model-status': case 'dictation-model-download': case 'dictation-model-delete': case 'dictation-model-cancel':
-          return dictationModel(request.kind);
+        case 'dictation-model-status': return dictation({ kind: 'status', model: request.model });
+        case 'dictation-model-download': return dictation({ kind: speechChange.download, model: request.model });
+        case 'dictation-model-delete': return dictation({ kind: speechChange.delete, model: request.model });
+        case 'dictation-model-cancel': return dictation({ kind: speechChange.cancel, model: request.model });
+        case 'dictation-model-select': return dictation({ kind: speechChange.model, model: request.model });
+        case 'dictation-model-test': return dictation({ kind: speechAi.test, model: request.model, file: request.file });
+        case 'dictation-settings': return dictation({ kind: speechAi.settings, tidy: request.tidy, words: request.words });
         // Local SSH status, activation and device keys (remote-routes/ssh-ipc.ts). Omit links, codes, passwords and key material. Restrict device keys to the current external listening port.
         case 'remote-ssh-status': case 'remote-ssh-enable': case 'remote-ssh-allow-network': case 'remote-ssh-keys': case 'remote-ssh-key-add': case 'remote-ssh-key-remove': case 'remote-ssh-connect':
         case 'remote-ssh-public-key': case 'remote-ssh-key-create':

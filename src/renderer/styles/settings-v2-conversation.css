@@ -227,6 +227,12 @@
 .sv-page[data-page="speech"] #speech-state.cv-state-note { white-space: pre-line; }
 .sv-page[data-page="speech"] #speech-runner-state.cv-state-note:empty,
 .sv-page[data-page="speech"] #speech-state.cv-state-note:empty { display: none; }
+/* Model list: states are colored text without a border or fill. */
+.sv-page[data-page="speech"] .speech-model-tag { font-size: var(--ux-fs-sm); font-weight: 400; color: var(--text-secondary); white-space: nowrap; }
+.sv-page[data-page="speech"] .speech-model-tag.is-selected { color: var(--success); }
+.sv-page[data-page="speech"] .speech-model-tag.is-experimental { color: var(--warn); }
+.sv-page[data-page="speech"] .speech-model-tag:empty { display: none; }
+.sv-page[data-page="speech"] .speech-model-percent { font-size: var(--ux-fs-sm); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 /* Allow multiple download buttons to wrap. */
 .sv-page[data-page="speech"] #row-speech-model > .lair-setup-side { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 /* Put the dictation level meter and sound test button below microphone selection. Hide static descriptions when guidance appears. */

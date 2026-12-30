@@ -122,8 +122,8 @@ export type TurnStatus = 'running' | 'waiting-approval' | 'stopping' | 'complete
 export type { ApprovalMode } from './core-types';
 import type { ChildResult, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild, SubSessionRunning } from './sub-session-types';
 import type { WorktreeStage, WorktreeMergeMethod, WorktreeMergeStep, WorktreeMerged, WorktreeSetup, WorktreeCleanPreview, WorktreeMergeResult, WorktreeIncludePreview } from './worktree-types';
-import type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
-export type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
+import type { SpeechBridge } from './speech-types';
+export type { SpeechLanguage, SpeechModelId, SpeechModelInfo, SpeechRunnerChoice, SpeechStatus, SpeechWord } from './speech-types';
 import type { WebConnectionState } from './web-connection-types';
 export type { WebConnectionState } from './web-connection-types';
 import type { UiZoomBridge } from './ui-zoom';
@@ -2075,7 +2075,7 @@ export type AppRequest =
   | EngineImportRequest
   | MigrateRequest
 
-export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge, DelegationBridge, RecordsBridge, BoardClipBridge, BoardDragBridge, GitChangeBridge, WindowChromeBridge, SessionReadBridge<SessionState, Turn, Delegation, Compaction> {
+export interface LairBridge extends SpeechBridge, FileInfoBridge<FileTarget>, WireErrorBridge, DelegationBridge, RecordsBridge, BoardClipBridge, BoardDragBridge, GitChangeBridge, WindowChromeBridge, SessionReadBridge<SessionState, Turn, Delegation, Compaction> {
   /** UI language fixed on load by the main process on desktop or the current browser on web. */
   uiLanguage: UiLanguage;
   uiLanguageSetting: UiLanguageSetting;
@@ -2128,13 +2128,6 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
   request(request: Extract<AppRequest, { kind: 'engine-import-open' }>): Promise<EngineImportOpenResult>;
   request(request: Extract<AppRequest, { kind: MigrateRequest['kind'] }>): Promise<MigrateResult | Snapshot>;
   request<R extends Exclude<AppRequest,{ kind: 'request-receipt' } | { kind: 'engine-path' } | { kind: 'list-prepared' } | { kind: 'list-prepared-all' } | { kind: 'discard-prepared' } | { kind: 'dismiss-prepared' } | { kind: 'inspect-imported-folders' } | { kind: 'map-imported-folders' } | { kind: 'list-chat-folder-projects' } | { kind: 'worktree-status' } | { kind: 'folder-status' } | { kind: 'browser-capture' } | { kind: 'worktree-prep-view' } | { kind: 'worktree-prep' } | { kind: 'branch-view' } | { kind: 'branch-change' } | { kind: 'worktree-merge-view' } | { kind: 'worktree-merge' } | { kind: 'copy-view' } | { kind: 'copy-change' } | { kind: 'delegation-view' } | { kind: 'delegation-change' } | { kind: 'delegation-steer-text' } | { kind: 'restore-plan' } | { kind: 'restore-run' } | { kind: 'restore-undo' } | { kind: 'restore-trashed' } | { kind: 'source-view' } | { kind: 'source-change' } | { kind: 'browser-origins' } | { kind: 'command-allows-list' }>>(request: R): Promise<R extends { kind: 'list-effects' } ? ListEffectsResult : Snapshot>;
-  /** Dictation. Start downloads here and report progress through onSpeechStatus. */
-  speechStatus(): Promise<SpeechStatus>;
-  speechDownload(): Promise<SpeechStatus>;
-  speechCancelDownload(): Promise<SpeechStatus>;
-  /** Choose the dictation computer in remote windows. Reject in local windows. */
-  speechSetRunner(choice: SpeechRunnerChoice): Promise<SpeechStatus>;
-  speechDelete(): Promise<SpeechStatus>;
   /** Connected account keys for local Lair app windows only. Keys bypass lair:request. */
   providerKey: {
     status(): Promise<{ available: boolean; reason?: string }>;
@@ -2147,14 +2140,6 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
     set(key: string, value: string): Promise<{ ok: true }>;
     clear(key: string): Promise<{ ok: true }>;
   };
-  speechSetLanguage(language: SpeechLanguage): Promise<SpeechStatus>;
-  /** Preload the model when recording starts. */
-  speechPrepare(): Promise<void>;
-  /** Transcribe one chunk of 16 kHz mono 16-bit PCM. */
-  speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void): Promise<{ text: string; ms: number }>;
-  /** Copy the transcript to the clipboard if the chat changed during recording. */
-  speechCopy(text: string): Promise<void>;
-  onSpeechStatus(listener: (status: SpeechStatus) => void): () => void;
   /** purpose 'browse' selects another folder in the file browser. Only the window title differs. */
   chooseFolder(purpose?: 'browse' | 'folder-root'): Promise<string | null>;
   /** Local desktop only. Choose one engine executable without resolving links or aliases. Return null on cancellation. Unused on remote windows and web. */

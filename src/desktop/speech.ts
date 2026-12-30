@@ -1,31 +1,16 @@
 // Main process support for speech dictation.
-// Manage model downloads, verification, removal, language and microphone permissions. Delegate transcription to the speech worker.
 import { app, clipboard, systemPreferences, utilityProcess, type UtilityProcess } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import type { SpeechLanguage, SpeechStatus } from '../shared/contracts';
+import { SPEECH_AI_REQUESTS as speechAi, SPEECH_LOCAL_CHANGES as change, SPEECH_MAX_PCM_BYTES, type SpeechStatus, type SpeechResult } from '../shared/speech-types';
 import { logLine, logStream } from '../backend/app-log';
-import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { t } from '../shared/i18n/desktop-system';
-import { uiLocale } from '../shared/i18n/core';
 import type { IpcRegister } from './ipc-register';
-import { sha256File } from './update/download';
-
-const MODEL = {
-  file: 'ggml-large-v3-turbo-q5_0.bin',
-  bytes: 574_041_195,
-  sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
-  // Pin the commit URL to keep the file immutable.
-  url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin',
-};
-const LANGUAGES: SpeechLanguage[] = ['ko', 'auto', 'en'];
-const STALL_MS = 30_000;
-// The renderer splits PCM into 13.5-second chunks. Reject chunks longer than 30 seconds.
-const MAX_PCM_BYTES = 16_000 * 2 * 30;
+import { cancelDownload, closeDownloads, detectHardware, hardwareStatus, hasGpu, modelById, modelPath, modelStatus, removeModel,
+  saveCleanup, saveSettings, settings, startDownload, validLanguage, type Model } from './speech-models';
+import { readSpeechWave } from './speech-wave';
+import { invented, tidy } from './speech-rules';
 
 // scripts/build.mjs or scripts/package-windows-preview.py writes speech/native.json. Try loading components in listed order.
 const natives = (() => {
@@ -62,44 +47,38 @@ const [major = 0, minor = 0] = process.getSystemVersion().split('.').map(Number)
 const unavailableKind: 'noParts' | 'macVersion' | '' = !natives.length ? 'noParts'
   : process.platform === 'darwin' && (major < 13 || (major === 13 && minor < 3)) ? 'macVersion' : '';
 const unavailableText = (): string => unavailableKind === 'noParts' ? t('desktopSystem.speech.noParts') : unavailableKind === 'macVersion' ? t('desktopSystem.speech.macVersion') : '';
-// Keep models and dictation settings in userData/models/ so --data-dir test runs cannot change default models. Records backup and restore leave this directory alone.
-const directory = (): string => join(app.getPath('userData'), 'models');
-const modelPath = (): string => join(directory(), MODEL.file);
-const partPath = (): string => `${modelPath()}.part`;
-const settingsPath = (): string => join(directory(), 'speech.json');
 
-let download: { controller: AbortController; received: number; verifying: boolean } | null = null;
-let lastError = '';
+interface Selection { model: Model }
+let selection: Selection | undefined;
+let testing: { model: Model; child: UtilityProcess } | undefined;
 let worker: UtilityProcess | null = null;
+// A recently deselected worker may still have the file mapped when deletion arrives.
+const workers = new Map<UtilityProcess, { model: Model; exited: Promise<void> }>();
 // Distinguish fully prepared models from workers that only prepared shaders.
 const modelReady = new WeakSet<UtilityProcess>();
 const pending = new Map<string, { child: UtilityProcess; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; onPartial?: (text: string) => void }>();
 
-/** Set when speech.json could not be read, so this run never replaces it. */
-let keepSettings = false;
-
-function settings(): { language?: unknown; shaders?: unknown } {
-  try {
-    const value = readStoredJson(settingsPath());
-    if (value === undefined) return {};
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value as { language?: unknown; shaders?: unknown };
-    new StoredFileUnreadableError(settingsPath());
-  } catch { /* Show defaults and keep the file. */ }
-  keepSettings = true;
-  return {};
+function status(): SpeechStatus {
+  const state = modelStatus(unavailableText());
+  if (selection?.model.id !== state.model) {
+    resetSelection();
+    selection = { model: modelById(state.model) };
+  }
+  return state;
 }
 
-/** Merge language and shader records so neither overwrites the other. */
-function saveSettings(change: { language?: SpeechLanguage; shaders?: string }): void {
-  const current = settings();
-  if (keepSettings) throw new StoredFileUnreadableError(settingsPath());
-  mkdirSync(directory(), { recursive: true, mode: 0o700 });
-  writeFileSync(settingsPath(),JSON.stringify({ ...current, ...change }), { mode: 0o600 });
+function resetSelection(): void {
+  selection = undefined;
+  checking = null;
+  stopWorker();
 }
 
-function language(): SpeechLanguage {
-  const value = settings().language;
-  return LANGUAGES.includes(value as SpeechLanguage) ? value as SpeechLanguage : 'ko';
+function assertCurrent(target: Selection): void {
+  if (selection !== target) throw new Error(t('desktopSystem.speech.modelChanged'));
+}
+
+function clean(text: string, state: SpeechStatus): string {
+  return tidy(text, state.tidy, state.words);
 }
 
 // macOS caches compiled Metal shaders per app. Precompile only when the component, macOS version or launch type
@@ -126,7 +105,7 @@ function rememberShaders(): void {
 }
 
 function warmShaders(reason: string): void {
-  if (process.platform !== 'darwin' || unavailableKind || worker || warming) return;
+  if (selection?.model.engine !== 'whisper' || process.platform !== 'darwin' || unavailableKind || worker || warming) return;
   let key: string;
   let previous: unknown;
   try {
@@ -136,7 +115,7 @@ function warmShaders(reason: string): void {
   if (!key || previous === key) return;
   warming = true;
   logLine('main', `음성 셰이더 미리 준비 시작(${reason}): ${typeof previous === 'string' ? previous : '기록 없음'} → ${key}`);
-  post(startWorker(), { kind: 'shaders' }, 180_000).then(value => {
+  post(startWorker(selection), { kind: 'shaders' }, 180_000).then(value => {
     const ms = (value as { ms?: unknown } | undefined)?.ms;
     logLine('main', `음성 셰이더 미리 준비 끝(${typeof ms === 'number' ? (ms / 1000).toFixed(1) : '?'}초)`);
     rememberShaders();
@@ -144,101 +123,59 @@ function warmShaders(reason: string): void {
     .finally(() => { warming = false; });
 }
 
-function status(): SpeechStatus {
-  const ready = !download && existsSync(modelPath());
-  const part = existsSync(partPath()) ? statSync(partPath()).size : 0;
-  return {
-    available: !unavailableKind, ...(unavailableKind ? { unavailable: unavailableText() } : {}),
-    state: download ? (download.verifying ? 'verifying' : 'downloading') : ready ? 'ready' : 'missing',
-    path: modelPath(), bytes: MODEL.bytes, received: download ? download.received : ready ? MODEL.bytes : part,
-    ...(lastError ? { error: lastError } : {}), language: language(),
-  };
-}
-
-/** Resume interrupted downloads and rename to the model filename only after verifying size and SHA-256. */
-async function runDownload(broadcast: () => void): Promise<void> {
-  mkdirSync(directory(), { recursive: true, mode: 0o700 });
-  let offset = existsSync(partPath()) ? statSync(partPath()).size : 0;
-  if (offset > MODEL.bytes) { rmSync(partPath(), { force: true }); offset = 0; }
-  const controller = new AbortController();
-  const current = { controller, received: offset, verifying: false };
-  download = current;
-  lastError = '';
-  broadcast();
-  let stall: NodeJS.Timeout | undefined;
-  let stalled = false;
-  const watch = () => {
-    clearTimeout(stall);
-    stall = setTimeout(() => { stalled = true; controller.abort(); }, STALL_MS);
-  };
-  let last = 0;
-  try {
-    if (offset < MODEL.bytes) {
-      watch();
-      const response = await fetch(MODEL.url, { signal: controller.signal, ...(offset ? { headers: { Range: `bytes=${offset}-` } } : {}) });
-      // Restart from the beginning if the server rejects resumption.
-      if (offset && response.status === 200) { offset = 0; current.received = 0; }
-      else if (!response.ok) throw new Error(t('desktopSystem.speech.modelHttp', { status: response.status }));
-      if (!response.body) throw new Error(t('desktopSystem.speech.modelEmpty'));
-      await pipeline(Readable.fromWeb(response.body as WebReadableStream<Uint8Array>), async function* (source: AsyncIterable<Uint8Array>) {
-        for await (const chunk of source) {
-          watch();
-          current.received += chunk.byteLength;
-          if (Date.now() - last > 250) { last = Date.now(); broadcast(); }
-          yield chunk;
-        }
-      }, createWriteStream(partPath(),{ flags: offset ? 'a' : 'w', mode: 0o600 }), { signal: controller.signal });
-    }
-    clearTimeout(stall);
-    const size = statSync(partPath()).size;
-    if (size !== MODEL.bytes) throw new Error(t('desktopSystem.speech.modelSize', { size: size.toLocaleString(uiLocale()), total: MODEL.bytes.toLocaleString(uiLocale()) }));
-    current.verifying = true;
-    broadcast();
-    if (await sha256File(partPath()) !== MODEL.sha256) {
-      rmSync(partPath(), { force: true });
-      throw new Error(t('desktopSystem.speech.modelSha'));
-    }
-    renameSync(partPath(), modelPath());
-  } catch (error) {
-    if (stalled) lastError = t('desktopSystem.speech.stalled');
-    else if (!controller.signal.aborted) lastError = error instanceof Error ? error.message : String(error);
-  } finally {
-    clearTimeout(stall);
-    if (download === current) download = null;
-    broadcast();
-  }
-}
-
 /** The main process reports unexpected speech worker exits as app errors. */
 let reportError: (kind: string, message: string) => void = () => undefined;
+
+function release(child: UtilityProcess): Promise<void> {
+  // Do not deliver queued or partial results from a retired model.
+  for (const [id, request] of pending) {
+    if (request.child !== child) continue;
+    clearTimeout(request.timer);
+    pending.delete(id);
+    request.reject(new Error(t('desktopSystem.speech.modelChanged')));
+  }
+  const owner = workers.get(child);
+  if (!owner) return Promise.resolve();
+  const timer = setTimeout(() => child.kill(), 3000);
+  try { child.postMessage({ id: randomUUID(), request: { kind: 'dispose' } }); }
+  catch { child.kill(); }
+  return owner.exited.finally(() => clearTimeout(timer));
+}
 
 function stopWorker(): void {
   const current = worker;
   worker = null;
-  current?.kill();
+  if (current) void release(current);
 }
 
-function startWorker(): UtilityProcess {
-  if (worker) return worker;
+function startWorker(target: Selection): UtilityProcess {
+  assertCurrent(target);
+  return worker ??= spawnWorker(target.model);
+}
+
+function spawnWorker(model: Model, test = false): UtilityProcess {
   const usable = natives.filter(item => !skipped.has(item.path));
   const child = utilityProcess.fork(join(__dirname, '../speech/index.cjs'), [], {
     // Disable NVIDIA cooperative matrix 2 shaders to reduce first compilation per executable from 19 seconds to 2.6 with unchanged dictation speed (0.08 seconds per chunk).
     env: {
-      GGML_VK_DISABLE_COOPMAT2: '1', ...process.env, LAIR_SPEECH_MODEL: modelPath(), LAIR_SPEECH_NATIVE: JSON.stringify(usable),
-      ...(gpuOrder ? { GGML_VK_VISIBLE_DEVICES: gpuOrder.visible } : {}),
+      GGML_VK_DISABLE_COOPMAT2: '1', ...process.env, LAIR_SPEECH_ENGINE: model.engine,
+      LAIR_SPEECH_MODEL: modelPath(model), LAIR_SPEECH_NATIVE: JSON.stringify(usable),
+      ...(model.engine === 'whisper' && gpuOrder ? { GGML_VK_VISIBLE_DEVICES: gpuOrder.visible } : {}),
     },
     stdio: 'pipe', serviceName: 'Lair Speech',
   });
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  workers.set(child, { model, exited });
   const found: typeof seen = { devices: [], noGpu: false };
-  seen = found;
+  if (!test) seen = found;
   let rest = '';
   child.on('message', (message: { kind?: string; id?: string; value?: unknown; error?: string; text?: string }) => {
     if (!message.id) return;
-    // Forward partial results containing the full transcript so far only before the final reply.
-    if (message.kind === 'partial') { if (typeof message.text === 'string') pending.get(message.id)?.onPartial?.(message.text); return; }
-    if (message.kind !== 'response') return;
     const request = pending.get(message.id);
-    if (!request) return;
+    if (request?.child !== child) return;
+    // Forward partial results containing the full transcript so far only before the final reply.
+    if (message.kind === 'partial') { if (typeof message.text === 'string') request.onPartial?.(message.text); return; }
+    if (message.kind !== 'response') return;
     clearTimeout(request.timer);
     pending.delete(message.id);
     if (message.error) request.reject(new Error(message.error));
@@ -262,15 +199,17 @@ function startWorker(): UtilityProcess {
   });
   // The worker exits after 10 idle minutes. Relaunch on the next request.
   child.on('exit', code => {
+    workers.delete(child);
     output.end();
     errors.end();
     // Idle exits return 0 and app-initiated stops clear worker first. Report only other exits as errors.
     if (worker === child && code !== 0) reportError('음성 처리', `음성 처리 프로세스가 끝났어(${code}).`);
     else logLine('main', `음성 처리 종료(${code})`);
+    if (testing?.child === child) testing = undefined;
     if (worker === child) {
       worker = null;
-      if (code !== 0 && gpuOrder) { gpuOrder = null; fallbacks += 1; }
-      else if (code !== 0 && usable.length > 1) { skipped.add(usable[0]!.path); fallbacks += 1; }
+      if (code !== 0 && model.engine === 'whisper' && gpuOrder) { gpuOrder = null; fallbacks += 1; }
+      else if (code !== 0 && model.engine === 'whisper' && usable.length > 1) { skipped.add(usable[0]!.path); fallbacks += 1; }
     }
     for (const [id, request] of pending) {
       if (request.child !== child) continue;
@@ -279,7 +218,6 @@ function startWorker(): UtilityProcess {
       request.reject(new Error(t('desktopSystem.speech.workerEnded', { code: String(code) })));
     }
   });
-  worker = child;
   return child;
 }
 
@@ -297,7 +235,8 @@ function post(child: UtilityProcess, request: Record<string, unknown>, timeout: 
       resolve(value);
     } : resolve;
     pending.set(id, { child, resolve: complete, reject, timer, ...(onPartial ? { onPartial } : {}) });
-    child.postMessage({ id, request });
+    try { child.postMessage({ id, request }); }
+    catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
   });
 }
 
@@ -305,14 +244,15 @@ function post(child: UtilityProcess, request: Record<string, unknown>, timeout: 
  * Select based on the first component and device loaded. Try the next component if Vulkan finds no usable GPU.
  * If integrated graphics came first, reload with only the discrete GPU visible when available. Restore the original order if another device is selected.
  */
-async function checkGpu(): Promise<void> {
-  const loaded = await post(startWorker(), { kind: 'prepare' }, 60_000) as { native?: unknown } | undefined;
+async function checkGpu(target: Selection): Promise<void> {
+  const loaded = await post(startWorker(target), { kind: 'prepare' }, 60_000) as { native?: unknown } | undefined;
+  assertCurrent(target);
   const native = natives.find(item => item.path === loaded?.native);
   if (native?.vulkan && seen.noGpu && natives.some(item => item !== native && !skipped.has(item.path))) {
     skipped.add(native.path);
     stopWorker();
     gpuChecked = true;
-    await post(startWorker(), { kind: 'prepare' }, 60_000);
+    await post(startWorker(target), { kind: 'prepare' }, 60_000);
     return;
   }
   const devices = seen.devices;
@@ -322,20 +262,22 @@ async function checkGpu(): Promise<void> {
   const order = { visible: discrete.map(device => device.index).join(','), name: discrete[0]!.name };
   gpuOrder = order;
   stopWorker();
-  await post(startWorker(), { kind: 'prepare' }, 60_000).catch(() => {});
+  await post(startWorker(target), { kind: 'prepare' }, 60_000).catch(() => {});
+  assertCurrent(target);
   gpuChecked = true;
   const moved = seen.devices[0];
   if (gpuOrder === order && moved?.name === order.name && !moved.uma) return;
   gpuOrder = null;
   stopWorker();
-  await post(startWorker(), { kind: 'prepare' }, 60_000);
+  await post(startWorker(target), { kind: 'prepare' }, 60_000);
 }
 
 /** Wait for GPU detection before sending chunks so worker reloads during detection cannot interrupt transcription. */
-function callWorker(request: Record<string, unknown>, timeout: number, onPartial?: (text: string) => void): Promise<unknown> {
-  if (gpuChecked) return post(startWorker(), request, timeout, onPartial);
-  checking ??= checkGpu().finally(() => { checking = null; });
-  return checking.then(() => post(startWorker(), request, timeout, onPartial));
+function callWorker(target: Selection, request: Record<string, unknown>, timeout: number, onPartial?: (text: string) => void): Promise<unknown> {
+  assertCurrent(target);
+  if (target.model.engine !== 'whisper' || gpuChecked) return post(startWorker(target), request, timeout, onPartial);
+  checking ??= checkGpu(target).finally(() => { if (selection === target) checking = null; });
+  return checking.then(() => post(startWorker(target), request, timeout, onPartial));
 }
 
 /** Allow audio requests only from our window. Prompt on macOS if microphone permission is undecided. */
@@ -359,7 +301,19 @@ export let speechModelRequest: ((request: SpeechRequest) => Promise<unknown>) | 
 export function registerSpeech(options: { handle: IpcRegister['handle']; publish(status: SpeechStatus): void;
   reportError(kind: string, message: string): void; listen?: boolean }): { close(): void; handle(request: SpeechRequest | null): Promise<unknown> } {
   reportError = options.reportError;
-  const broadcast = () => options.publish(status());
+  const hardware = detectHardware();
+  const broadcast = () => { if (!closed) options.publish(status()); };
+  // Keep a recording on the selection it prepared, including later chunks sent after a switch.
+  const prepared = new Map<string, Selection>();
+  const deleting = new Map<Model, Promise<void>>();
+  async function deleteModel(model: Model): Promise<void> {
+    await cancelDownload(model);
+    if (selection?.model === model) resetSelection();
+    if (testing?.model === model) { void release(testing.child); testing = undefined; }
+    // On Windows a mapped model cannot be removed until the worker exits.
+    await Promise.all([...workers.values()].filter(owner => owner.model === model).map(owner => owner.exited));
+    removeModel(model);
+  }
   // Send one chunk at a time. Defer previews until after final results because phones reuse end-of-speech previews as final text.
   const finals: Array<() => void> = [];
   const previews: Array<() => void> = [];
@@ -370,65 +324,110 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     transcribing = !!next;
     next?.();
   }
-  // After a component or macOS change, precompile shaders in the background once the window opens if the model is installed.
-  const startup = setTimeout(() => { if (status().state === 'ready') warmShaders(
-    /* i18n-keep: Shader log reason in lair.log. */ '앱 시작'); }, 5_000);
+  const startup = setTimeout(() => {
+    void hardware.then(() => {
+      if (!closed && status().state === 'ready') warmShaders(
+        /* i18n-keep: Shader log reason in lair.log. */ '앱 시작');
+    });
+  }, 5_000);
   const handle = async (request: SpeechRequest | null): Promise<unknown> => {
+    await hardware;
+    if (closed) throw new Error(t('desktopSystem.speech.badRequest'));
+    const state = status();
+    const target = selection!;
+    const requested = () => request?.model === undefined ? target.model : modelById(request.model);
     switch (request?.kind) {
-      case 'status': return status();
-      case 'download':
+      case 'status': return state;
+      case change.download: {
         if (unavailableKind) throw new Error(unavailableText());
-        if (!download && !existsSync(modelPath())) {
-          void runDownload(broadcast);
-          // Compile shaders during the initial download to hide startup latency.
-          warmShaders(
-            /* i18n-keep: Shader log reason in lair.log. */ '모델 받는 동안');
-        }
-        return status();
-      case 'cancel-download':
-        download?.controller.abort();
-        return status();
-      case 'delete':
-        download?.controller.abort();
-        // Unload the model before deleting it.
-        stopWorker();
-        rmSync(modelPath(), { force: true });
-        rmSync(partPath(), { force: true });
-        lastError = '';
-        broadcast();
-        return status();
-      case 'set-language': {
-        if (!LANGUAGES.includes(request.language as SpeechLanguage)) throw new Error(t('desktopSystem.speech.badLanguage'));
-        saveSettings({ language: request.language as SpeechLanguage });
-        broadcast();
+        const model = requested();
+        if (deleting.has(model)) throw new Error(t('desktopSystem.speech.modelChanged'));
+        startDownload(model, broadcast);
+        if (model === target.model) warmShaders(
+          /* i18n-keep: Shader log reason in lair.log. */ '모델 받는 동안');
         return status();
       }
+      case change.cancel:
+        await cancelDownload(requested());
+        return status();
+      case change.delete: {
+        const model = requested();
+        if (!deleting.has(model)) {
+          deleting.set(model, deleteModel(model).finally(() => { deleting.delete(model); broadcast(); }));
+        }
+        await deleting.get(model);
+        return status();
+      }
+      case change.model:
+        saveSettings({ model: modelById(request.model).id });
+        broadcast();
+        return status();
+      case change.tidy:
+      case change.words:
+      case speechAi.settings:
+        saveCleanup(request.kind === change.words ? undefined : request.tidy, request.kind === change.tidy ? undefined : request.words);
+        broadcast();
+        return status();
+      case 'set-language':
+        if (!validLanguage(request.language)) throw new Error(t('desktopSystem.speech.badLanguage'));
+        saveSettings({ language: request.language });
+        broadcast();
+        return status();
+      case speechAi.test: {
+        const model = modelById(request.model);
+        if (!existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
+        const pcm = await readSpeechWave(request.file);
+        if (closed || deleting.has(model) || !existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
+        if (testing) throw new Error(t('desktopSystem.speech.testBusy'));
+        // A comparison must not evict the dictation model or change Whisper's GPU fallback order.
+        const child = spawnWorker(model, true);
+        testing = { model, child };
+        try {
+          await post(child, { kind: 'prepare' }, 60_000);
+          const { text, ms } = await post(child, { kind: 'transcribe', pcm, language: state.language }, 60_000) as SpeechResult;
+          return { text, ms };
+        } finally {
+          if (testing?.child === child) { testing = undefined; await release(child); }
+        }
+      }
       case 'prepare':
-        // Avoid extending the idle timeout when already prepared.
-        if (request.preheat === true && (checking || (worker && modelReady.has(worker)) || unavailableKind || download || !existsSync(modelPath()))) return undefined;
-        if (status().state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
-        // If the worker died during loading, undo GPU prioritization or skip the failed component and load the next one.
+        if (request.preheat === true && (checking || (worker && modelReady.has(worker)) || unavailableKind || state.state !== 'ready')) return undefined;
+        if (request.source && !request.preheat) prepared.set(request.source, target);
+        if (deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
         for (;;) {
           const before = fallbacks;
-          try { await callWorker({ kind: 'prepare' }, 60_000); break; }
+          try { await callWorker(target, { kind: 'prepare' }, 60_000); break; }
           catch (error) { if (fallbacks === before) throw error; }
         }
-        rememberShaders();
-        // Precompile shaders on discrete GPUs while the user speaks. Integrated GPUs take almost 5 seconds per run and would delay the first chunk.
-        if (seen.devices[0] && !seen.devices[0].uma) void callWorker({ kind: 'warm', language: language() }, 60_000).catch(() => {});
+        assertCurrent(target);
+        if (target.model.engine === 'whisper') rememberShaders();
+        // Prime discrete GPUs while the user speaks. Avoid delaying the first chunk on integrated GPUs.
+        if (target.model.engine === 'transcribe' ? hasGpu() : seen.devices[0] && !seen.devices[0].uma) {
+          void callWorker(target, { kind: 'warm', language: state.language }, 60_000).catch(() => {});
+        }
         return undefined;
       case 'transcribe': {
+        if (request.source && prepared.has(request.source)) assertCurrent(prepared.get(request.source)!);
         const pcm = request.pcm instanceof ArrayBuffer ? request.pcm
           : ArrayBuffer.isView(request.pcm) ? request.pcm.buffer.slice(request.pcm.byteOffset, request.pcm.byteOffset + request.pcm.byteLength) : null;
-        if (!pcm || pcm.byteLength % 2 || pcm.byteLength > MAX_PCM_BYTES) throw new Error(t('desktopSystem.speech.badChunk'));
+        if (!pcm || pcm.byteLength % 2 || pcm.byteLength > SPEECH_MAX_PCM_BYTES) throw new Error(t('desktopSystem.speech.badChunk'));
         if (typeof request.prompt !== 'string' || request.prompt.length > 2000) throw new Error(t('desktopSystem.speech.badHint'));
         const queue = request.preview === true ? previews : finals;
         const onPartial = typeof request.onPartial === 'function' ? request.onPartial as (text: string) => void : undefined;
         const run = async () => {
-          if (closed || download || !existsSync(modelPath())) throw new Error(t('desktopSystem.speech.needModel'));
-          // Exclude model loading from the recognition timeout.
-          await callWorker({ kind: 'prepare' }, 60_000);
-          return callWorker({ kind: 'transcribe', pcm, prompt: request.prompt, language: language(), ...(onPartial ? { partial: true } : {}) }, 60_000, onPartial);
+          assertCurrent(target);
+          if (closed || deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
+          await callWorker(target, { kind: 'prepare' }, 60_000);
+          const partial = onPartial ? (text: string) => {
+            if (selection === target) onPartial(clean(text, state));
+          } : undefined;
+          const { voicedMs, ...result } = await callWorker(target, { kind: 'transcribe', pcm, prompt: request.prompt, language: state.language,
+            ...(partial ? { partial: true } : {}) }, 60_000, partial) as SpeechResult & { voicedMs: number };
+          assertCurrent(target);
+          // A phrase nobody could have said in that time was made up from a sound, so there is nothing to keep.
+          if (invented(result.text, voicedMs)) return { text: '', ms: result.ms };
+          const text = clean(result.text, state);
+          return text === result.text ? result : { text, raw: result.text, ms: result.ms };
         };
         return new Promise((resolve, reject) => {
           const start = () => {
@@ -451,25 +450,44 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
       default: throw new Error(t('desktopSystem.speech.badRequest'));
     }
   };
-  // Expose prior download errors as lastError for AI actions. An error field would mark the current tool call as failed.
   speechModelRequest = async request => {
-    const result = await handle(request);
-    if (!result || typeof result !== 'object' || !('error' in result)) return result;
-    const { error, ...rest } = result as SpeechStatus;
-    return { ...rest, lastError: error };
+    if (request.kind === speechAi.test) return handle(request);
+    const result = await handle(request) as SpeechStatus;
+    // A top-level error would mark the tool call itself as failed.
+    const { error, ...rest } = result;
+    const statusResult = { ...rest, ...(error ? { lastError: error } : {}) };
+    if (request.kind !== 'status') return statusResult;
+    const id = request.model === undefined ? undefined : modelById(request.model).id;
+    return { ...statusResult, ...await hardwareStatus(), ...(id ? { requestedModel: result.models.find(item => item.id === id) } : {}) };
   };
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {
-      // Send partial results only to the requesting renderer, outside the lair:speech-status broadcast.
+      if (request?.kind === speechAi.test || request?.kind === speechAi.settings) throw new Error(t('desktopSystem.speech.badRequest'));
+      const sender = event.sender;
+      const source = `page:${sender.id}`;
       if (request?.kind === 'transcribe' && request.partial === true && typeof request.id === 'string' && request.id.length <= 100) {
         const { id } = request;
-        const sender = event.sender;
-        return handle({ ...request, onPartial: (text: string) => { if (!sender.isDestroyed()) sender.send('lair:speech-partial', { id, text }); } });
+        return handle({ ...request, source, onPartial: (text: string) => { if (!sender.isDestroyed()) sender.send('lair:speech-partial', { id, text }); } });
       }
-      return handle(request);
+      return handle({ ...request, source });
     });
   }
-  return { close() { closed = true; clearTimeout(startup); download?.controller.abort(); stopWorker(); }, handle };
+  return {
+    close() {
+      closed = true;
+      speechModelRequest = null;
+      clearTimeout(startup);
+      closeDownloads();
+      resetSelection();
+      prepared.clear();
+      if (testing) { void release(testing.child); testing = undefined; }
+    },
+    handle,
+  };
 }
 
-export interface SpeechRequest { kind?: unknown; language?: unknown; pcm?: unknown; prompt?: unknown; text?: unknown; choice?: unknown; onPartial?: unknown; id?: unknown; partial?: unknown; preview?: unknown; preheat?: unknown }
+export interface SpeechRequest {
+  kind?: unknown; model?: unknown; language?: unknown; tidy?: unknown; words?: unknown; file?: unknown;
+  pcm?: unknown; prompt?: unknown; text?: unknown; choice?: unknown; onPartial?: unknown; id?: unknown;
+  partial?: unknown; preview?: unknown; preheat?: unknown; source?: string;
+}

@@ -1,5 +1,6 @@
 /** Web bridge helpers for host restart, history backup, restore and import, app updates and dictation. */
-import type { LairImportPreview, LairImportResult, RecordsBackup, RecordsPhase, RemoteBlocker, RemoteResolve, SpeechLanguage, SpeechStatus, UpdateStatus } from '../shared/contracts';
+import type { LairImportPreview, LairImportResult, RecordsBackup, RecordsPhase, RemoteBlocker, RemoteResolve, SpeechStatus, UpdateStatus } from '../shared/contracts';
+import { SPEECH_MAX_PCM_BYTES, type SpeechChange, type SpeechResult } from '../shared/speech-types';
 import { backupMessage, importNothingDetail, importQuestion, importResultDetail, restoreQuestion, type BackupInspection } from '../desktop/records-text';
 import { t as remoteText } from '../shared/i18n/desktop-remote';
 import { t } from '../shared/i18n/web';
@@ -24,7 +25,6 @@ export type RecordAction = { kind: 'backup'; path: string } | { kind: 'restore';
 export type UpdateAction = { action: 'status' | 'check' | 'download' | 'cancel' | 'auto' | 'folder' | 'apply'; on?: boolean };
 
 const DAY_MS = 86_400_000;
-const DICTATION_MAX_BYTES = 16_000 * 2 * 30;
 
 /** One blocker description using the same translation keys as blockerLine in src/desktop/guest-mode.ts. */
 function blockerLine(item: RemoteBlocker): string {
@@ -283,12 +283,12 @@ export function createSystemBridge(deps: SystemDeps) {
     const blocked = speechBlock();
     // Return a known reason for unavailability even if the host fails to respond.
     const host = await call('remote:speech', [{ kind: 'status' }], { mutate: false }).catch(error => { if (blocked) return null; throw error; }) as SpeechStatus | null;
-    const base: SpeechStatus = host ?? { available: false, state: 'missing', path: '', bytes: 0, received: 0, language: 'auto' };
+    const base: SpeechStatus = host ?? { available: false, state: 'missing', path: '', bytes: 0, received: 0, language: 'auto', model: 'whisper-turbo', models: [], tidy: true, words: [] };
     if (blocked) return { ...base, available: false, unavailable: blocked, runner: { ...runnerOf(base), ready: false } };
     return { ...base, runner: runnerOf(base) };
   }
-  /** Request a model change (download, cancel, delete or set language) and return the updated state. */
-  async function speechChange(request: { kind: 'download' | 'cancel-download' | 'delete' } | { kind: 'set-language'; language: SpeechLanguage }): Promise<SpeechStatus> {
+  /** Apply a speech change on the host and return the updated state. */
+  async function speechChange(request: SpeechChange): Promise<SpeechStatus> {
     await call('remote:speech', [request], { mutate: true });
     return speechStatus();
   }
@@ -300,8 +300,8 @@ export function createSystemBridge(deps: SystemDeps) {
     return speechStatus();
   }
   /** Send one 16 kHz mono 16-bit PCM chunk for host transcription via POST /lair/web/dictation with the same CSRF handling as uploads. */
-  async function speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void): Promise<{ text: string; ms: number }> {
-    if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength || pcm.byteLength % 2 || pcm.byteLength > DICTATION_MAX_BYTES) throw new WebUiError(t('web.speech.requestFailed'));
+  async function speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void): Promise<SpeechResult> {
+    if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength || pcm.byteLength % 2 || pcm.byteLength > SPEECH_MAX_PCM_BYTES) throw new WebUiError(t('web.speech.requestFailed'));
     const csrf = await fetchFreshCsrf();
     const response = await webFetch('/lair/web/dictation', {
       method: 'POST',
@@ -313,13 +313,13 @@ export function createSystemBridge(deps: SystemDeps) {
     });
     // Stream partial results as NDJSON. Older hosts ignore the header and return plain JSON handled below.
     if (typeof onPartial === 'function' && response.ok && (response.headers.get('content-type') ?? '').includes('ndjson') && response.body) {
-      let final: { text: string; ms: number } | null = null;
+      let final: SpeechResult | null = null;
       const readLine = (line: string): void => {
         if (!line.trim()) return;
-        let item: { partial?: unknown; final?: unknown; text?: unknown; ms?: unknown; error?: unknown };
+        let item: { partial?: unknown; final?: unknown; text?: unknown; raw?: unknown; ms?: unknown; error?: unknown };
         try { item = JSON.parse(line); } catch { return; }
         if (item.error) throw dictationError(item);
-        if (item.final === true) final = { text: typeof item.text === 'string' ? item.text : '', ms: Number(item.ms) || 0 };
+        if (item.final === true) final = { text: typeof item.text === 'string' ? item.text : '', ms: Number(item.ms) || 0, ...(typeof item.raw === 'string' ? { raw: item.raw } : {}) };
         else if (typeof item.partial === 'string') { try { onPartial(item.partial); } catch { /* UI callback failures must not interrupt dictation. */ } }
       };
       const reader = response.body.getReader();
@@ -334,14 +334,14 @@ export function createSystemBridge(deps: SystemDeps) {
         }
         readLine(buffered + decoder.decode());
       } catch (error) { void reader.cancel().catch(() => undefined); throw error; }
-      const result = final as { text: string; ms: number } | null;
+      const result = final as SpeechResult | null;
       if (!result) throw new WebUiError(t('web.speech.requestFailed'));
       return result;
     }
-    const body = await response.json().catch(() => null) as { text?: unknown; ms?: unknown } | null;
+    const body = await response.json().catch(() => null) as { text?: unknown; raw?: unknown; ms?: unknown } | null;
     if (!response.ok) throw dictationError(body);
     if (typeof body?.text !== 'string') throw new WebUiError(t('web.speech.requestFailed'));
-    return { text: body.text, ms: Number(body.ms) || 0 };
+    return { text: body.text, ms: Number(body.ms) || 0, ...(typeof body.raw === 'string' ? { raw: body.raw } : {}) };
   }
 
   /** Reloading discards the web operation, so there is no current state to deliver at registration. */

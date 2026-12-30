@@ -247,7 +247,7 @@ const REMOTE_CHANNEL_GROUPS: Record<string, GroupSpec> = {
 const AI_APP_CHANNEL_GRADES: Record<string, Group> = gradesOf(APP_SETTING_CHANNELS, 'view');
 
 type RemoteOrigin = Origin & { kind: 'remote' };
-/** Both remote:speech and AI actions restrict remote speech model downloads, cancellation and deletion to phones and trusted web devices. Desktop guests use their own models. */
+/** Both remote:speech and AI actions restrict remote speech model changes and tests to phones and trusted web devices. Desktop guests use their own models. */
 export const speechModelOwner = (origin: RemoteOrigin): boolean => origin.deviceKind === 'phone' || origin.ctx.webTrusted === true;
 /**
  * Even with full access, allow these AI actions only when the predicate permits the device to perform the equivalent user action.
@@ -257,6 +257,9 @@ const AI_APP_REMOTE_ONLY_IF: Record<string, (origin: RemoteOrigin, request: unkn
   'lair:dictation-model-download': speechModelOwner,
   'lair:dictation-model-delete': speechModelOwner,
   'lair:dictation-model-cancel': speechModelOwner,
+  'lair:dictation-model-select': speechModelOwner,
+  'lair:dictation-model-test': speechModelOwner,
+  'lair:dictation-settings': speechModelOwner,
   'lair:remote-host-options': (_origin, request) => (request as { preventSleep?: unknown } | undefined)?.preventSleep === undefined,
   'lair:remote-check': () => false,
   'lair:remote-host-forget': () => false,

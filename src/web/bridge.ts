@@ -3,6 +3,7 @@ import { type AppCommand, type AppRequest, type AttentionEvent, type AttentionTa
   type LairBridge, type Note, type NoteChange, type NoteSearchHit, type NoteSummary, type PreparedChangeResult, type RequestReceiptView, type Snapshot, type SpeechStatus,
   type ConvColorDisplay, type UiThemePreference, type UiThemeState, type WebConnectionState, BOARD_THUMB_MAX_BYTES } from '../shared/contracts';
 import { BOARD_WEB_UPLOAD_SOURCES } from '../shared/board-types';
+import { SPEECH_LOCAL_CHANGES as speechChange } from '../shared/speech-types';
 import { BOARD_CLIP_BUNDLE_MAX_BYTES, BOARD_FILE_VARIANTS } from '../shared/board-video';
 import { CONVERSATION_COLOR_STRENGTHS, CONVERSATION_COLOR_STYLES, DEFAULT_CONVERSATION_COLOR_STRENGTH, type ConversationColorStrength, type ConversationColorStyle } from '../shared/conversation-color';
 import { REMOTE_LIBRARY_EVENT_CHANNELS, type IpcChannel, type IpcEventChannel } from '../shared/ipc-channels';
@@ -825,10 +826,13 @@ export function createWebBridge(session: WebBridgeSession, onLogout: () => Promi
     request: ((request: AppRequest) => forwardRequest(request).then(noteEngines)) as LairBridge['request'],
     // The browser captures microphone audio. The host handles dictation models and transcription (bridge-system.ts).
     speechStatus: () => systemBridge.speechStatus(),
-    speechDownload: () => systemBridge.speechChange({ kind: 'download' }),
-    speechCancelDownload: () => systemBridge.speechChange({ kind: 'cancel-download' }),
+    speechSetModel: model => systemBridge.speechChange({ kind: speechChange.model, model }),
+    speechSetTidy: tidy => systemBridge.speechChange({ kind: speechChange.tidy, tidy }),
+    speechSetWords: words => systemBridge.speechChange({ kind: speechChange.words, words }),
+    speechDownload: model => systemBridge.speechChange({ kind: speechChange.download, model }),
+    speechCancelDownload: model => systemBridge.speechChange({ kind: speechChange.cancel, model }),
     speechSetRunner: choice => systemBridge.speechSetRunner(choice),
-    speechDelete: () => systemBridge.speechChange({ kind: 'delete' }),
+    speechDelete: model => systemBridge.speechChange({ kind: speechChange.delete, model }),
     providerKey: {
       status: () => Promise.resolve({ available: false, reason: t('web.unsupported.providerKey') }),
       set: () => reject('providerKey'),

@@ -6131,10 +6131,10 @@ async function handleDictation(tunnel: Tunnel, request: IncomingMessage, respons
     if (!streamed) { streamed = true; response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' }); }
     response.write(`${JSON.stringify(line)}\n`);
   };
-  let value: { text?: unknown } | null;
+  let value: { text?: unknown; raw?: unknown } | null;
   try {
     value = await askMain(current, 'internal:dictation', [new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), prompt, streaming, preview], ctx, undefined, false, false, undefined,
-      streaming ? text => writeLine({ partial: text }) : undefined) as { text?: unknown } | null;
+      streaming ? text => writeLine({ partial: text }) : undefined) as { text?: unknown; raw?: unknown } | null;
   } catch (error) {
     // After streaming starts, report errors on the last line because status is fixed.
     if (!streamed) throw error;
@@ -6142,7 +6142,8 @@ async function handleDictation(tunnel: Tunnel, request: IncomingMessage, respons
     response.end();
     return;
   }
-  const answer = { text: typeof value?.text === 'string' ? value.text : '', ms: Date.now() - started };
+  const answer = { text: typeof value?.text === 'string' ? value.text : '', ms: Date.now() - started,
+    ...(!phone && typeof value?.raw === 'string' ? { raw: value.raw } : {}) };
   if (streaming) { writeLine({ final: true, ...answer }); response.end(); return; }
   // Return a flat response like other /lair/web/* routes.
   if (web) replyWeb(response, answer);

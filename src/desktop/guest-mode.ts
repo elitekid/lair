@@ -33,6 +33,7 @@ import { REMOTE_BROWSER_VIEW_ACTIONS } from '../logic/remote-browser-actions';
 import type { FileInfo, FilePreview, LairImportPreview, LairImportResult, RecordsBackup, RecordsPhase, RemoteBlocker, RemoteBrowserRequest, RemoteResolve, Snapshot, SpeechRunnerChoice,
   SpeechStatus } from '../shared/contracts';
 import { backupMessage, importNothingDetail, importQuestion, importResultDetail, restoreQuestion, type BackupInspection } from './records-text';
+import { SPEECH_LOCAL_KINDS } from '../shared/speech-types';
 import type { SpeechRequest } from './speech';
 import { SCREEN_CLIPBOARD_MAX } from '../remote/screen-protocol';
 import { CHOOSE_EDITOR_ID } from '../shared/external-open';
@@ -295,6 +296,7 @@ interface HostScope {
 /** Discard pageId state on close or switch without disturbing other pages' ports, streams or progress. */
 interface PageScope {
   ctx: PageContext;
+  speechRunner?: 'this' | 'host';
   /** Remember the last watch subscription and restore it on reconnect. */
   watches: Map<string, unknown>;
   /** Attachment, terminal copy and save progress. */
@@ -367,7 +369,7 @@ export function registerGuestIpc(deps: Deps): GuestIpc {
     deps.remote(channel, async (_ctx, connection, _event, ...args: unknown[]) => forward(connection, channel, args));
   }
 
-  // Manage models (download, cancel, delete) locally. Route dictation status, languages, preparation and conversion to one computer.
+  // Manage models and text cleanup locally. Route dictation status, languages, preparation and conversion to one computer.
   // Auto prefers a ready local model, then a ready host model. Cache host status for 10 seconds and refresh on updates.
   // Save the dictation target separately for each host.
   const readHostSpeech = async (hostId: string, connection: GuestConnection, fresh = false): Promise<SpeechStatus | null> => {
@@ -417,7 +419,7 @@ export function registerGuestIpc(deps: Deps): GuestIpc {
     const hostId = ctx.targetId;
     const scope = hostScope(hostId);
     const kind = request?.kind;
-    if (kind === 'download' || kind === 'cancel-download' || kind === 'delete') { await deps.speech.handle(request); return (await speechNow(hostId, connection)).status; }
+    if (SPEECH_LOCAL_KINDS.has(kind)) { await deps.speech.handle(request); return (await speechNow(hostId, connection)).status; }
     if (kind === 'copy') return deps.speech.handle(request);
     if (kind === 'status') return (await speechNow(hostId, connection)).status;
     if (kind === 'set-runner') {
@@ -427,14 +429,18 @@ export function registerGuestIpc(deps: Deps): GuestIpc {
       writeGuestPrefs(deps.dataDirectory, hostId, { ...readGuestPrefs(deps.dataDirectory, hostId), dictation: choice });
       return (await speechNow(hostId, connection, true)).status;
     }
+    if (kind !== 'prepare' && kind !== 'transcribe' && kind !== 'set-language') throw new Error(t('desktopRemote.mode.badSpeech'));
     // Invoke immediately using the saved target. Count preparations and conversions to block target changes until completion.
-    const { where } = await speechNow(hostId, connection);
+    const state = await speechNow(hostId, connection);
+    const page = pageScope(ctx);
+    if (kind === 'prepare') page.speechRunner = state.where;
+    const where = kind === 'transcribe' ? page.speechRunner ?? state.where : state.where;
     const dictation = kind === 'prepare' || kind === 'transcribe';
     // Send partial results only to the requesting page. lair:speech-status broadcasts to all pages.
     const partialId = kind === 'transcribe' && request?.partial === true && typeof request.id === 'string' && request.id.length <= 100 ? request.id : null;
     const onPartial = partialId === null ? undefined : (text: string): void => { deps.send.toOwner(ctx, 'lair:speech-partial', { id: partialId, text }); };
     if (where === 'this') {
-      if (dictation) { scope.dictating++; return counted(scope, deps.speech.handle(onPartial ? { ...request, onPartial } : request)); }
+      if (dictation) { scope.dictating++; return counted(scope, deps.speech.handle({ ...request, source: `page:${ctx.pageId}`, onPartial })); }
       const value = await deps.speech.handle(request);
       return kind === 'set-language' ? (await speechNow(hostId, connection)).status : value;
     }
