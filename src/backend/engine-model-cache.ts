@@ -98,17 +98,6 @@ function withRanges(models: EngineModel[], saved: { models: EngineModel[]; versi
   });
 }
 
-function readSavedModels(value: unknown): EngineModel[] | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { models } = value as Record<string, unknown>;
-  if (!Array.isArray(models) || !models.length) return undefined;
-  for (let i = 0; i < models.length; i++) {
-    const item = models[i];
-    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || typeof item.label !== 'string') return undefined;
-  }
-  return models;
-}
-
 export function createEngineModelCache(store: EngineModelStore) {
   // Only stored rows need the timestamp.
   const saved = new Map<string, { models: EngineModel[]; version?: string; fingerprint?: string }>();
@@ -151,21 +140,19 @@ export function createEngineModelCache(store: EngineModelStore) {
         console.error(`[lair-engine] 저장된 모델 목록을 읽지 못했어. ${error instanceof Error ? error.message : String(error)}`);
         return;
       }
-      let known: Set<string> | undefined;
-      // Validate the list directly from storage without allocating a [key, value] array per row.
-      rows.forEach((value, key) => {
-        const at = key.indexOf(':');
-        if (at >= 0) {
-          if (accountIds.length) known ??= new Set(accountIds);
-          if (!known?.has(key.slice(at + 1))) {
-            try { store.removeEngineModels(key); } catch { /* Retry at next startup. */ }
-            return;
-          }
+      const keys = [...rows.keys()];
+      const values = [...rows.values()];
+      const actions = processes().savedModelRows(keys, values, accountIds);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const action = actions[i];
+        if (action === -1) {
+          try { store.removeEngineModels(key); } catch { /* Retry at next startup. */ }
+        } else if (action) {
+          const row = values[i] as SavedModels;
+          saved.set(key, action === 2 ? { models: row.models, version: row.version } : { models: row.models });
         }
-        const models = readSavedModels(value);
-        const version = (value as Partial<SavedModels>)?.version;
-        if (models) saved.set(key, { models, ...(typeof version === 'string' ? { version } : {}) });
-      });
+      }
     },
     /** Prefill at startup and reuse when checks fail. */
     withSaved(key: string, info: EngineInfo): EngineInfo {
@@ -184,9 +171,9 @@ export function createEngineModelCache(store: EngineModelStore) {
     remember,
     /** Delete the saved row on account removal, locating it by account ID even without the engine. */
     forgetAccount(accountId: string): void {
-      for (const key of saved.keys()) {
-        const at = key.indexOf(':');
-        if (at < 0 || key.length !== at + 1 + accountId.length || !key.endsWith(accountId)) continue;
+      const keys = [...saved.keys()];
+      for (const index of processes().forgottenModelKeys(keys, accountId)) {
+        const key = keys[index];
         saved.delete(key);
         showingSaved.delete(key);
         try { store.removeEngineModels(key); } catch (error) { console.error(`[lair-engine] 지운 계정의 모델 목록을 지우지 못했어. ${error instanceof Error ? error.message : String(error)}`); }

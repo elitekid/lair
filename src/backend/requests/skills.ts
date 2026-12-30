@@ -10,7 +10,7 @@ import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EngineId, EngineInfo, Snapshot, LairCustomSkillsView, SkillBody, SkillEngine, SkillOff, SkillRow, SkillsView, SkillTranslateCode, SkillTranslateLastRun, SkillTranslatePlan, SkillTranslateResult, SkillTranslateTarget, SkillTranslations, Usage } from '../../shared/contracts';
 import { collectSkills, emptySkillsFolder, readSkillBody } from '../skills';
-import { assertCustomSkillMetadataLimit, claudeNameTargets, commitStagedRemovals, copyGlobalSkillToAccount, destForEnginePath, isGlobalSkill, markGlobalAccountCopyHandled, pendingGlobalAccountCopies, planGlobalRemovals, readClaudeCurrentNames, registerCustomSkill, removeGlobalAccountCopy, restoreStagedCopies, stageOwnedCopy, summarizeCustomSkills } from '../lair-custom-skills';
+import { assertCustomSkillMetadataLimit, claudeNameTargets, commitStagedRemovals, copyGlobalSkillToAccount, isGlobalSkill, markGlobalAccountCopyHandled, pendingGlobalAccountCopies, readClaudeCurrentNames, registerCustomSkill, removeGlobalAccountCopy, restoreStagedCopies, stageSkillRemovals, summarizeCustomSkills } from '../lair-custom-skills';
 import { accountHome } from '../accounts';
 import { catalogTranslation, isOfficialSkillSource } from '../skill-catalog';
 import { setLairCustomSkillContext, setLairCustomSkillNames, setSkillsOff } from '../skills-off';
@@ -576,21 +576,8 @@ export function createSkillRequests(deps: SkillRequestDeps) {
         const projectRoot = path ? await realpath(path).catch(() => path) : undefined;
         const record = globalRecord ?? list.find(item => item.id === id && item.projectId === projectId);
         if (!record) throw new WireError(wire('wireRequests.skills.registeredNotFound'), '등록한 스킬을 찾을 수 없어.');
-        const stagingParent = requests.customSkillStagingDir();
-        await mkdir(stagingParent, { recursive: true, mode: 0o700 });
-        // Reclaim both project locations or all global copies in the default Claude home, Claude account homes and Codex. Treat missing account homes as already removed.
-        const targets: Array<{ engine: 'claude' | 'codex'; slot: Parameters<typeof stageOwnedCopy>[0]; expected: string; boundary: string; stageIn?: string }> = globalRecord
-          ? await planGlobalRemovals(globalRecord, accountId => accountHome(deps.dataDir, 'claude', accountId))
-          : (['claude', 'codex'] as const).flatMap(eng => record.engines[eng] ? [{ engine: eng, slot: record.engines[eng]!, expected: destForEnginePath(eng, projectRoot!, record.folderName), boundary: projectRoot! }] : []);
-        const staged: Array<{ engine: 'claude' | 'codex'; stagedPath: string; destPath: string; slot: Parameters<typeof stageOwnedCopy>[0]; projectRoot: string }> = [];
-        let copiesPreserved = false;
-        try {
-        for (const target of targets) {
-          const stagedPath = await stageOwnedCopy(target.slot, target.boundary, target.expected, stagingParent, target.stageIn);
-          if (stagedPath) staged.push({ engine: target.engine, stagedPath, destPath: target.expected, slot: target.slot, projectRoot: target.boundary });
-          else copiesPreserved = true;
-        }
-        } catch (error) { await restoreStagedCopies(staged); throw error; }
+        await mkdir(requests.customSkillStagingDir(), { recursive: true, mode: 0o700 });
+        const { staged, preserved } = await stageSkillRemovals(record, projectRoot, accountId => accountHome(deps.dataDir, 'claude', accountId));
         const nextList = list.filter(item => item.id !== id);
         try {
           deps.writeSkillSetting('lairCustomSkills', nextList.length ? nextList : undefined);
@@ -600,7 +587,7 @@ export function createSkillRequests(deps: SkillRequestDeps) {
           await restoreStagedCopies(staged);
           throw error;
         }
-        if (await commitStagedRemovals(staged)) copiesPreserved = true;
+        const copiesPreserved = await commitStagedRemovals(staged) || preserved;
         const notice = copiesPreserved ? '등록은 해제했지만 수정되었거나 링크가 있는 사본은 남겨 두었어.' : undefined;
         return requests.lairCustomSkillsList(globalRecord ? requests.shownProjectId(projectId) : projectId, copiesPreserved ? { copiesPreserved: true, notice, noticeI18n: wire('wireRequests.skills.copiesPreserved') } : undefined);
       });

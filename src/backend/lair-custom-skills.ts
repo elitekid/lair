@@ -1,14 +1,13 @@
 // User-registered Lair skill directories under project realpaths (.claude/skills and .agents/skills).
 // Global skills use Claude homes and $HOME/.agents/skills.
 import { randomUUID } from 'node:crypto';
-import { agentTools, checkFileError, type FileFailure, type SkillSlot } from './agent-tools-native';
-import { lstat, rename } from 'node:fs/promises';
+import { agentTools, checkFileError, type FileFailure, type SkillSlot, type StagedSkill } from './agent-tools-native';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { LairCustomSkillCopy, LairCustomSkillRecord, LairCustomSkillSummary } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { validAccountId } from './accounts';
-import { hasLinkPiece, samePath, withinPath } from './path-compare';
+import { samePath, withinPath } from './path-compare';
 import { CUSTOM_SKILL_ID } from './input-limits';
 import { claudeConfigDir } from './claude-config-dir';
 
@@ -19,8 +18,6 @@ const MAX_REGISTRATIONS_TOTAL = 64 * 32;
 export const SKILL_FOLDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export type CustomSkillEngine = 'claude' | 'codex';
-
-export type OwnedCopyState = 'ok' | 'missing' | 'modified' | 'outside' | 'link' | 'path-mismatch';
 
 export interface SkillFrontmatter {
   displayName: string;
@@ -95,8 +92,8 @@ const skillEnv = {
   platform: process.platform === 'win32' ? 2 : process.platform === 'darwin' ? 1 : 0,
 };
 
-function nativeSlot(slot: CopySlot, boundary: string): SkillSlot {
-  return { dest: slot.destPath, boundary, hash: slot.contentHash, dev: slot.directoryDev ?? -1, ino: slot.directoryIno ?? -1, account: '', codex: false };
+function nativeSlot(slot: CopySlot, boundary: string, codex = false): SkillSlot {
+  return { dest: slot.destPath, boundary, hash: slot.contentHash, dev: slot.directoryDev ?? -1, ino: slot.directoryIno ?? -1, account: '', codex };
 }
 
 function savedSlot(slot: SkillSlot): CopySlot {
@@ -139,6 +136,8 @@ function checkSkill(issue: FileFailure, dest?: string): void {
       const engine = code === 56 ? 'Claude' : 'Codex';
       throw new WireError(wire('wireRequests.customSkills.engineFolderExists', { engine }), `${engine} 위치에 같은 폴더가 이미 있어.`);
     }
+    case 58: throw new WireError(wire('wireRequests.customSkills.unregisterPathChanged'), '사본 경로가 변경되어 해제를 멈췄어.');
+    case 59: throw new WireError(wire('wireRequests.customSkills.restoreKept', { path }), '원래 위치에 새 폴더가 있어 복구 사본은 보존했어. ' + path);
     default: checkFileError(issue, dest);
   }
 }
@@ -231,69 +230,37 @@ export async function registerCustomSkill(input: RegisterCustomSkillInput): Prom
   return { record, rollback };
 }
 
-export async function verifyOwnedCopy(
-  slot: CopySlot,
-  projectRoot: string,
-  expectedDest: string,
-  /** For backfill throw non-absence read errors when true. Registration and removal default to false, preserving unreadable copies as modified. */
-  strict = false,
-): Promise<OwnedCopyState> {
-  const reply = await agentTools().skillVerify(skillEnv, nativeSlot(slot, projectRoot), expectedDest, strict);
-  checkSkill(reply.issue);
-  return (['ok', 'missing', 'modified', 'outside', 'link', 'path-mismatch'] as const)[reply.state];
+export async function stageSkillRemovals(record: LairCustomSkillRecord, projectRoot: string | undefined, accountHome: (id: string) => string) {
+  const global = isGlobalSkill(record);
+  const { claude, codex } = record.engines;
+  const items: SkillSlot[] = [];
+  if (claude) items.push(nativeSlot(claude, global ? resolve(defaultClaudeHome()) : projectRoot!));
+  if (global) for (const [id, copy] of Object.entries(record.claudeAccountCopies ?? {})) items.push(nativeSlot(copy, accountHome(id)));
+  if (codex) items.push(nativeSlot(codex, global ? resolve(homedir()) : projectRoot!, true));
+
+  // Supply Node UUIDs in advance, but surface a generation failure only if staging needs that UUID.
+  const uuids: string[] = [];
+  let uuidError: unknown;
+  try { while (uuids.length < items.length) uuids.push(randomUUID()); }
+  catch (error) { uuidError = error; }
+  const { issue, staged, preserved } = await agentTools().skillStage(skillEnv, global, record.folderName, items, uuids);
+  if (issue.code === 60) throw uuidError;
+  checkSkill(issue);
+  return { staged, preserved };
 }
 
-/** Stage removal on the same device in stageIn or projectRoot by default. Global Codex copies use $HOME/.agents instead of the home root. */
-export async function stageOwnedCopy(slot: CopySlot, projectRoot: string, expectedDest: string, stagingParent: string, stageIn?: string): Promise<string | null> {
-  const state = await verifyOwnedCopy(slot, projectRoot, expectedDest);
-  if (state !== 'ok') return null;
-  const staged = join(stageIn ?? projectRoot, `.lair-skill-unlink-${randomUUID()}`);
-  const before = await lstat(slot.destPath);
-  if (before.dev !== slot.directoryDev || before.ino !== slot.directoryIno || await hasLinkPiece(slot.destPath, projectRoot)) return null;
-  await rename(slot.destPath, staged);
-  const moved = await lstat(staged);
-  if (moved.dev !== slot.directoryDev || moved.ino !== slot.directoryIno) { await rename(staged, slot.destPath); throw new WireError(wire('wireRequests.customSkills.unregisterPathChanged'), '사본 경로가 변경되어 해제를 멈췄어.'); }
-  return staged;
-}
-
-export async function commitStagedRemovals(staged: ReadonlyArray<{ stagedPath: string; slot: CopySlot; projectRoot: string }>): Promise<boolean> {
-  const reply = await agentTools().skillCommit(skillEnv, staged.map(item => nativeSlot({ ...item.slot, destPath: item.stagedPath }, item.projectRoot)));
+export async function commitStagedRemovals(staged: StagedSkill[]): Promise<boolean> {
+  const reply = await agentTools().skillCommit(skillEnv, staged.map(item => item.slot));
   checkSkill(reply.issue);
   return reply.state !== 0;
 }
 
-export async function restoreStagedCopies(staged: ReadonlyArray<{ engine: CustomSkillEngine; stagedPath: string; destPath: string }>): Promise<void> {
-  for (const item of staged) {
-    if (await lstat(item.destPath).catch(() => null)) throw new WireError(wire('wireRequests.customSkills.restoreKept', { path: item.stagedPath }), '원래 위치에 새 폴더가 있어 복구 사본은 보존했어. ' + item.stagedPath);
-    await rename(item.stagedPath, item.destPath);
-  }
+export async function restoreStagedCopies(staged: StagedSkill[]): Promise<void> {
+  checkSkill(await agentTools().skillRestore(staged));
 }
 
 export function destForEnginePath(engine: CustomSkillEngine, projectPath: string, folderName: string): string {
   return destForEngine(engine, resolve(projectPath), folderName);
-}
-
-/** One global copy to reclaim on removal. boundary is the trusted real home and stageIn holds temporary removal directories. */
-export interface GlobalRemoval { engine: CustomSkillEngine; slot: CopySlot; expected: string; boundary: string; stageIn?: string }
-
-/**
- * Resolve all global copies for removal across default Claude home, account homes and Codex. Omit copies whose homes disappeared as already absent.
- * accountHome resolves an account ID using accounts.ts accountHome bound to dataDir.
- */
-export async function planGlobalRemovals(record: LairCustomSkillRecord, accountHome: (id: string) => string, homes: { claudeHome?: string; codexHome?: string } = {}): Promise<GlobalRemoval[]> {
-  const entries: Array<{ engine: CustomSkillEngine; slot: CopySlot; home: string }> = [];
-  if (record.engines.claude) entries.push({ engine: 'claude', slot: record.engines.claude, home: resolve(homes.claudeHome ?? defaultClaudeHome()) });
-  for (const [id, slot] of Object.entries(record.claudeAccountCopies ?? {})) entries.push({ engine: 'claude', slot, home: accountHome(id) });
-  if (record.engines.codex) entries.push({ engine: 'codex', slot: record.engines.codex, home: resolve(homes.codexHome ?? homedir()) });
-  const roots = await agentTools().skillRoots(entries.map(item => item.home));
-  const out: GlobalRemoval[] = [];
-  entries.forEach(({ engine, slot }, i) => {
-    const boundary = roots[i];
-    if (!boundary) return;
-    const stageIn = engine === 'codex' ? join(boundary, '.agents') : undefined;
-    out.push({ engine, slot, expected: join(stageIn ?? boundary, 'skills', record.folderName), boundary, ...(stageIn ? { stageIn } : {}) });
-  });
-  return out;
 }
 
 /** Track successful or intentionally skipped account and record pairs in memory for this run. Leave transient failures unmarked for retry on later runs. */

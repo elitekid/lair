@@ -1,5 +1,6 @@
-// Memory import (migrate/work-memory.ts): the candidates a scan row or pasted text can bring into shared memory.
-// TS supplies the shared memory list and the sensitive judgments, and applies the selection with its storage.
+// Memory import (migrate/work-memory.ts): the candidates a scan row or pasted text can bring into shared memory,
+// and the order of checks, ledger rows and writes when a selection is applied. TS supplies the shared memory
+// list and the sensitive judgments, and runs the storage calls.
 
 // ---- Candidates
 
@@ -289,4 +290,154 @@ pub fn wm_paste_items(salt: str, app: str, text: str, paste_limit: i64, limit: i
     });
   }
   return move out;
+}
+
+// ---- Applying a selection
+
+// text is the single-line form of the chosen text and candidate_missing marks a key that no longer exists.
+pub struct WmItem {
+  key: String, found: bool, has_text: bool, text: String, project: bool, owner: String, confirm: bool, sensitive: bool
+}
+pub struct WmOutcome { key: String, result: String, code: String, memory: String }
+// op: 0 done, 1 find the same memory, 2 start a run, 3 log the planned row, 4 add the memory and complete the row,
+// 5 record a failed row. results, wrote, ran and inserted are set when done.
+pub struct WmAction {
+  op: i64, at: i64, seq: i64, code: String, results: Vec<WmOutcome>, wrote: bool, ran: bool, inserted: i64
+}
+pub struct WmApply {
+  items: Vec<WmItem>, projects: Vec<String>, short_limit: i64, at: i64, stage: i64, ran: bool, seq: i64,
+  inserted: i64, wrote: bool, seen: HashMap<String, bool>, results: Vec<WmOutcome>
+}
+
+pub fn wm_apply_new(take items: Vec<WmItem>, take projects: Vec<String>, short_limit: i64) -> WmApply ! alloc {
+  return WmApply {
+    items: move items, projects: move projects, short_limit: short_limit, at: 0, stage: 0, ran: false, seq: 0,
+    inserted: 0, wrote: false, seen: map_new::<String, bool>(), results: vec_new::<WmOutcome>()
+  };
+}
+
+fn wm_record(inout s: WmApply, key: str, result: str, code: str, memory: str) -> () ! alloc {
+  if len(s.results) < MAX_LEN {
+    s.results = vec_push::<WmOutcome>(move s.results,WmOutcome {
+      key: string_from(key), result: string_from(result), code: string_from(code), memory: string_from(memory)
+    });
+  }
+}
+
+fn wm_current(inout s: WmApply, result: str, code: str, memory: str) -> () ! alloc {
+  if s.at < 0 || s.at >= len(s.items) { return; }
+  let key: String = string_from(vec_get::<WmItem>(s.items,s.at).key);
+  wm_record(inout s,key,result,code,memory);
+}
+
+fn wm_action(s: WmApply, op: i64, code: str) -> WmAction ! alloc {
+  return WmAction {
+    op: op, at: s.at, seq: s.seq, code: string_from(code), results: vec_new::<WmOutcome>(), wrote: s.wrote,
+    ran: s.ran, inserted: s.inserted
+  };
+}
+
+fn wm_step_on(inout s: WmApply) -> () {
+  if s.at < MAX_LEN { s.at = s.at+1; }
+  s.stage = 0;
+}
+
+fn wm_registered(projects: Vec<String>, id: str) -> bool {
+  for i in 0..len(projects) { if string_eq(vec_get::<String>(projects,i),id) { return true; } }
+  return false;
+}
+
+// Judge items until one needs the store, then ask for the same-text lookup.
+fn wm_advance(inout s: WmApply) -> WmAction ! alloc {
+  for turn in 0..len(s.items) {
+    if s.at < 0 || s.at >= len(s.items) { break; }
+    let item: ref WmItem = vec_get::<WmItem>(s.items,s.at);
+    let key: String = string_from(item.key);
+    let view: ref str = key;
+    let mut repeated: bool = false;
+    if let Some(before) = map_get::<String, bool>(s.seen,view) { repeated = before; }
+    let mut result: String = string_from("failed");
+    let mut code: String = string_new();
+    if repeated {
+      result = string_from("already");
+    } else {
+      if len(s.seen) < MAX_LEN { s.seen = map_insert::<String, bool>(move s.seen,string_from(view),true); }
+      let other: ref WmItem = vec_get::<WmItem>(s.items,s.at);
+      if !other.found { code = string_from("memory-stale"); }
+      else if !other.has_text { code = string_from("empty"); }
+      else if wm_points(other.text) > s.short_limit { code = string_from("too-long"); }
+      else if other.project && (len(other.owner) == 0 || !wm_registered(s.projects,other.owner)) { code = string_from("project-unregistered"); }
+      else if other.sensitive && !other.confirm { result = string_from("needs_action"); code = string_from("sensitive"); }
+      else {
+        s.stage = 1;
+        return wm_action(s,1,"");
+      }
+    }
+    wm_record(inout s,view,result,code,"");
+    if s.at >= len(s.items) { break; }
+    s.at = s.at+1;
+  }
+  let mut done: WmAction = wm_action(s,0,"");
+  for i in 0..len(s.results) {
+    let r: ref WmOutcome = vec_get::<WmOutcome>(s.results,i);
+    if len(done.results) < MAX_LEN {
+      done.results = vec_push::<WmOutcome>(move done.results,WmOutcome {
+        key: string_from(r.key), result: string_from(r.result), code: string_from(r.code), memory: string_from(r.memory)
+      });
+    }
+  }
+  return move done;
+}
+
+fn wm_fail(inout s: WmApply) -> WmAction ! alloc {
+  wm_current(inout s,"failed","write-failed","");
+  wm_step_on(inout s);
+  return wm_advance(inout s);
+}
+
+fn wm_insert(inout s: WmApply) -> WmAction ! alloc {
+  if s.seq < MAX_LEN { s.seq = s.seq+1; }
+  s.stage = 3;
+  return wm_action(s,3,"");
+}
+
+// status answers the previous action: 0 done, 1 failed, 2 the same memory exists, 3 over the scope limit.
+// value is the new memory ID.
+pub fn wm_apply_next(inout s: WmApply, status: i64, value: str) -> WmAction ! alloc {
+  if s.stage == 1 {
+    if status == 2 {
+      wm_current(inout s,"already","","");
+      wm_step_on(inout s);
+      return wm_advance(inout s);
+    }
+    if status != 0 { return wm_fail(inout s); }
+    if s.ran { return wm_insert(inout s); }
+    s.stage = 2;
+    return wm_action(s,2,"");
+  }
+  if s.stage == 2 {
+    if status != 0 { return wm_fail(inout s); }
+    s.ran = true;
+    return wm_insert(inout s);
+  }
+  if s.stage == 3 {
+    if status != 0 { return wm_fail(inout s); }
+    if s.inserted < MAX_LEN { s.inserted = s.inserted+1; }
+    s.stage = 4;
+    return wm_action(s,4,"");
+  }
+  if s.stage == 4 {
+    if status == 0 {
+      s.wrote = true;
+      wm_current(inout s,"written","",value);
+      wm_step_on(inout s);
+      return wm_advance(inout s);
+    }
+    let code: ref str = if status == 3 { "limit" } else { "write-failed" };
+    wm_current(inout s,"failed",code,"");
+    s.stage = 5;
+    return wm_action(s,5,code);
+  }
+  if s.stage == 5 { wm_step_on(inout s); }
+  return wm_advance(inout s);
 }

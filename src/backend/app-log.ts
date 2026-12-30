@@ -1,9 +1,11 @@
 // Only the main process writes logs/lair.log in the data directory. The runner reads the tail for diagnostics.
 // Keep filenames and line formatting consistent across reads and writes.
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { writeIoError } from './checkpoint-native';
 import { redact } from './diagnostics';
+import { processes } from './process-native';
 import { redactProviderKeys } from './provider-accounts';
 
 export type LogSource = 'main' | 'backend' | 'speech' | 'screen' | 'terminal';
@@ -151,51 +153,15 @@ export interface LogTail {
   error?: string;
 }
 
-/** Read up to limit bytes from the end. Discard the partial first line when starting mid-file. */
-function readEnd(file: string, limit: number, need: number): string[] {
-  const handle = openSync(file, 'r');
-  try {
-    const length = fstatSync(handle).size;
-    const start = Math.max(0, length - limit);
-    const buffer = Buffer.alloc(length - start);
-    let read = 0;
-    while (read < buffer.length) {
-      const count = readSync(handle, buffer, read, buffer.length - read, start + read);
-      if (!count) break;
-      read += count;
-    }
-    const lines: string[] = [];
-    while (read > 0 && lines.length < need) {
-      const newline = buffer.lastIndexOf(0x0a, read - 1);
-      if (newline < 0 && start > 0) break;
-      const line = buffer.toString('utf8', newline + 1, read).trimEnd();
-      if (line) lines.push(line);
-      read = newline;
-    }
-    return lines.reverse();
-  } finally {
-    closeSync(handle);
-  }
-}
-
 /** Collect the last count lines for diagnostics, starting with the current log and working backward. */
 export function readLogTail(dataDirectory: string, count: number): LogTail {
-  const folder = logDirectory(dataDirectory);
-  const tail: LogTail = { directory: folder, files: [], lines: [] };
-  try {
-    for (const name of LOG_FILES) {
-      const file = join(folder, name);
-      let bytes: number;
-      try { bytes = statSync(file).size; } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-      tail.files.push({ name, bytes });
-      const need = count - tail.lines.length;
-      if (need > 0) tail.lines.unshift(...readEnd(file, 512 * 1024, need));
-    }
-  } catch (error) {
-    tail.error = error instanceof Error ? error.message : String(error);
+  const directory = logDirectory(dataDirectory);
+  const { files, lines, call, path, os, name } = processes().readLogTail(directory, LOG_FILES, count);
+  const tail: LogTail = { directory, files, lines };
+  if (call) {
+    const { message } = writeIoError({ os, errorName: name }, call, path);
+    // Calls on an open handle name no path, as in Node.
+    tail.error = path ? message : message.slice(0, -" ''".length);
   }
   return tail;
 }

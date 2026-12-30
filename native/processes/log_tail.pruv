@@ -1,0 +1,106 @@
+// The path stat reports the file list. The handle stat determines the window even if the log rotated.
+trusted rust fn log_size(path: str, inout os: i64) -> Option<i64> ! fs ensures true = "::lair_processes::setup_host::log_size";
+trusted rust fn log_open(path: str, inout os: i64) -> Option<ReadFile> ! fs ensures true = "::lair_processes::setup_host::log_open";
+trusted rust fn log_pread(inout f: ReadFile, offset: i64, inout buf: [u8], start: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= start && start <= len(buf)
+  ensures 0 <= result && result <= len(buf)-start = "::lair_processes::setup_host::log_pread";
+trusted rust fn log_close(take f: ReadFile) -> i64 ! fs ensures true = "::lair_processes::setup_host::log_close";
+
+const LOG_LIMIT: i64 = 524288;
+pub struct LogFile { name: String, bytes: f64 }
+pub struct LogTail {
+  files: Vec<LogFile>, lines: Vec<String>, call: String, path: String, os: i64, name: String
+}
+
+fn log_failure(inout out: LogTail, call: str, path: str, os: i64, err: i64) -> () ! alloc {
+  out.call = string_from(call);
+  out.path = string_from(path);
+  out.os = os;
+  out.name = os_error_name(is_windows(),os,err);
+}
+
+fn log_line(bytes: [u8], inout lines: Vec<String>) -> () ! alloc {
+  let mut line: String = es_text(bytes);
+  let mut end: i64 = len(line);
+  for i in 0..len(line) invariant 0 <= end && end <= len(line) {
+    if end >= 1 && es_space(line,end-1) == 1 { end = end-1; }
+    else if end >= 2 && es_space(line,end-2) == 2 { end = end-2; }
+    else if end >= 3 && es_space(line,end-3) == 3 { end = end-3; }
+    else { break; }
+  }
+  if end > 0 && end <= len(line) && is_char_boundary(line,end) && len(lines) < ES_MAX {
+    line = string_truncate(move line,end);
+    lines = vec_push::<String>(move lines,move line);
+  }
+}
+
+// Collect newest first across files. Only the beginning of a complete file starts a line.
+fn log_lines(bytes: [u8], whole: bool, count: f64, inout lines: Vec<String>) -> () ! alloc {
+  let mut end: i64 = len(bytes);
+  for step in 0..len(bytes) {
+    let i: i64 = len(bytes)-1-step;
+    if i < 0 || i >= len(bytes) || bytes[i] != 10 { continue; }
+    if i+1 < end && end <= len(bytes) {
+      log_line(subview(bytes,i+1,end),inout lines);
+      if f64(len(lines)) >= count { return; }
+    }
+    end = i;
+  }
+  if whole && end > 0 && end <= len(bytes) { log_line(subview(bytes,0,end),inout lines); }
+}
+
+fn log_end(path: str, count: f64, inout out: LogTail) -> () ! fs, alloc {
+  let mut os: i64 = 0;
+  let Some(opened) = log_open(path,inout os) else { log_failure(inout out,"open",path,os,0); return; };
+  let mut f: ReadFile = move opened;
+  let mut err: i64 = 0;
+  let Some(info) = stat(f,inout err) else {
+    let last: i64 = last_os_error();
+    log_failure(inout out,"fstat","",last,err);
+    let closed: i64 = log_close(move f);
+    if closed != 0 { log_failure(inout out,"close","",closed,0); }
+    return;
+  };
+  let size: i64 = if info.size > LOG_LIMIT { LOG_LIMIT } else { if info.size > 0 { info.size } else { 0 } };
+  let mut buf: [u8] = alloc(size,0);
+  let mut got: i64 = 0;
+  while got < size
+    invariant 0 <= got && got <= size && len(buf) == size && size <= LOG_LIMIT
+    decreases size-got
+  {
+    if info.size < size { break; }
+    let n: i64 = log_pread(inout f,info.size-(size-got),inout buf,got,inout err);
+    if err != 0 { let last: i64 = last_os_error(); log_failure(inout out,"read","",last,err); break; }
+    if n == 0 { break; }
+    got = got+n;
+  }
+  let closed: i64 = log_close(move f);
+  if closed != 0 { log_failure(inout out,"close","",closed,0); }
+  if len(out.call) == 0 && got > 0 && got <= len(buf) {
+    log_lines(subview(buf,0,got),info.size == size,count,inout out.lines);
+  }
+}
+
+pub fn read_log_tail(folder: str, names: Vec<String>, count: f64) -> LogTail ! fs, alloc {
+  let mut out: LogTail = LogTail { files: vec_new::<LogFile>(), lines: vec_new::<String>(),
+    call: string_new(), path: string_new(), os: 0, name: string_new() };
+  for i in 0..len(names) {
+    let path: String = join(is_windows(),folder,vec_get::<String>(names,i));
+    let mut os: i64 = 0;
+    let Some(size) = log_size(path,inout os) else {
+      let name: String = os_error_name(is_windows(),os,0);
+      if string_eq(name,"ENOENT") || (!is_windows() && os == 2) { continue; }
+      log_failure(inout out,"stat",path,os,0);
+      break;
+    };
+    if len(out.files) >= ES_MAX { break; }
+    let file: LogFile = LogFile { name: string_from(vec_get::<String>(names,i)), bytes: f64(size) };
+    out.files = vec_push::<LogFile>(move out.files,move file);
+    if count > f64(len(out.lines)) {
+      log_end(path,count,inout out);
+      if len(out.call) > 0 { break; }
+    }
+  }
+  vec_reverse::<String>(inout out.lines);
+  return move out;
+}

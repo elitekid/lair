@@ -36,6 +36,62 @@ pub fn same_models(previous_count: i64, count: i64, same_key: bool) -> bool {
   return previous_count == count && same_key;
 }
 
+// Only the first colon separates the engine from the complete account ID.
+fn model_account_start(key: str) -> i64 {
+  for i in 0..len(key) {
+    if key[i] == 58 { return i+1; }
+  }
+  return -1;
+}
+
+fn model_account(key: str, start: i64) -> ref str from(key) {
+  if start >= 0 && start <= len(key) && is_char_boundary(key,start) && is_char_boundary(key,len(key)) {
+    return subview(key,start,len(key));
+  }
+  return subview(key,0,0);
+}
+
+// -1 removes the row. 0 leaves it to saved_model_row, which decides what its value keeps.
+pub fn saved_model_plan(keys: [String], accounts: [String]) -> Vec<i64> ! alloc {
+  let mut known: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(accounts) {
+    let account: ref str = accounts[i];
+    if len(known) < 1099511627776 { known = map_insert::<String,i64>(move known,string_from(account),i); }
+  }
+  let mut actions: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keys) {
+    let mut action: i64 = 0;
+    let start: i64 = model_account_start(keys[i]);
+    if start >= 0 {
+      if let Some(slot) = map_get::<String,i64>(known,model_account(keys[i],start)) { action = 0; }
+      else { action = -1; }
+    }
+    if len(actions) < 1099511627776 { actions = vec_push::<i64>(move actions,action); }
+  }
+  return move actions;
+}
+
+// Each item contributes three JS type facts: object, string id and string label.
+// 0 ignores the row, 1 keeps the original array, 2 also keeps the original version.
+pub fn saved_model_row(object: bool, array: bool, items: [u8], version: bool) -> i64 {
+  if !object || !array || len(items) == 0 { return 0; }
+  for i in 0..len(items) {
+    if items[i] == 0 { return 0; }
+  }
+  return if version { 2 } else { 1 };
+}
+
+pub fn forgotten_model_keys(keys: [String], account: str) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keys) {
+    let start: i64 = model_account_start(keys[i]);
+    if start >= 0 && string_eq(model_account(keys[i],start),account) && len(out) < 1099511627776 {
+      out = vec_push::<i64>(move out,i);
+    }
+  }
+  return move out;
+}
+
 fn model_byte(c: i64, first: bool) -> bool {
   if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return true; }
   return !first && (c == 46 || c == 95 || c == 58 || c == 47 || c == 91 || c == 93 || c == 45);

@@ -56,6 +56,70 @@ pub fn same_models(a: Unknown<'_>, b: Unknown<'_>, previous: u32, count: u32) ->
     Ok(kernel::same_models(previous.into(), count.into(), identical(a, b)?))
 }
 
+fn object_value(value: Unknown<'_>) -> Result<Option<Object<'_>>> {
+    match value.get_type()? {
+        ValueType::Object => unsafe { value.cast::<Object>() }.map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn string_field(object: &Object<'_>, name: &str) -> Result<bool> {
+    match object.get::<Unknown>(name)? {
+        Some(value) => Ok(value.get_type()? == ValueType::String),
+        None => Ok(false),
+    }
+}
+
+// Project JS types only. Model arrays, their elements and string fields stay in JS.
+fn model_types(row: &Object<'_>, types: &mut Vec<u8>) -> Result<bool> {
+    let Some(models) = row.get::<Unknown>("models")? else { return Ok(false) };
+    let mut array = false;
+    check_status!(unsafe { sys::napi_is_array(models.value().env, models.raw(), &mut array) })?;
+    if !array { return Ok(false); }
+    let models = unsafe { models.cast::<Object>() }?;
+    let count = array_length(models)?;
+    let mut scope = None;
+    for index in 0..count {
+        if count > BATCH && index % BATCH == 0 {
+            drop(scope.take());
+            scope = Some(KeyScope::open(models.value().env)?);
+        }
+        let item = object_value(models.get_element::<Unknown>(index)?)?;
+        if let Some(item) = item {
+            types.extend([1, string_field(&item, "id")? as u8, string_field(&item, "label")? as u8]);
+        } else {
+            types.extend([0, 0, 0]);
+        }
+    }
+    drop(scope);
+    Ok(array)
+}
+
+#[napi]
+pub fn saved_model_rows(keys: Vec<Unknown<'_>>, values: Vec<Unknown<'_>>, accounts: Vec<Unknown<'_>>) -> Result<Vec<i32>> {
+    let keys = keys.into_iter().map(field_string).collect::<Result<Vec<_>>>()?;
+    let accounts = accounts.into_iter().map(field_string).collect::<Result<Vec<_>>>()?;
+    let mut actions = kernel::saved_model_plan(&keys, &accounts);
+    let mut types = Vec::new();
+    for (action, value) in actions.iter_mut().zip(values) {
+        if *action < 0 { continue; }
+        let row = object_value(value)?;
+        types.clear();
+        let (array, version) = match &row {
+            Some(row) => (model_types(row, &mut types)?, string_field(row, "version")?),
+            None => (false, false),
+        };
+        *action = kernel::saved_model_row(row.is_some(), array, &types, version);
+    }
+    Ok(actions.into_iter().map(|action| action as i32).collect())
+}
+
+#[napi]
+pub fn forgotten_model_keys(keys: Vec<Unknown<'_>>, account: Unknown<'_>) -> Result<Vec<u32>> {
+    let keys = keys.into_iter().map(field_string).collect::<Result<Vec<_>>>()?;
+    Ok(kernel::forgotten_model_keys(&keys, &field_string(account)?).into_iter().map(|i| i as u32).collect())
+}
+
 #[napi(object)]
 pub struct AccountLines {
     pub names: Vec<String>,

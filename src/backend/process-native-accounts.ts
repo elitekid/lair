@@ -43,6 +43,9 @@ export interface AccountsNative {
   ): number[];
   accountUseCounts(bytes: Uint8Array, rows: number, codes: number): number;
   sameModels(a: string, b: string, previous: number, count: number): boolean;
+  /** In row order, remove, ignore, keep models, or keep models and version. */
+  savedModelRows(keys: string[], values: unknown[], accounts: readonly string[]): (-1 | 0 | 1 | 2)[];
+  forgottenModelKeys(keys: string[], account: string): number[];
 }
 
 /** Export names used to verify module composition. */
@@ -53,5 +56,5 @@ export const ACCOUNTS_NATIVE: readonly (keyof AccountsNative)[] = [
   'updateRelease', 'startAccountFlagsBatch',
   'listedModelIndex',
   'listedModelIndices',
-  'accountUseCounts', 'sameModels',
+  'accountUseCounts', 'sameModels', 'savedModelRows', 'forgottenModelKeys',
 ];

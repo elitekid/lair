@@ -34,16 +34,6 @@ fn skill_root(path: str, mode: i64, inout issue: Failure) -> String ! fs, alloc 
   return move root;
 }
 
-pub fn skill_roots(paths: Vec<String>) -> Vec<String> ! fs, alloc {
-  let mut issue: Failure = no_failure();
-  let mut out: Vec<String> = vec_new::<String>();
-  for i in 0..len(paths) invariant len(out) == i {
-    let root: String = skill_root(vec_get::<String>(paths,i),0,inout issue);
-    out = vec_push::<String>(move out,move root);
-  }
-  return move out;
-}
-
 // Keep the whole last scalar across the UTF-8 boundary if it straddles unit 200.
 // The JS wrapper takes the leading surrogate for the key and drops it for display.
 fn skill_title(text: str) -> String ! alloc {
@@ -234,6 +224,8 @@ fn skill_hash(root: str, tree: SkillTree, directories: SkillTree, inout issue: F
   return hex_text(digest);
 }
 
+const STAGE_LINK: i64 = 61;
+
 fn skill_links(path: str, below: str, platform: i64, existing: bool, code: i64) -> Failure ! fs, alloc {
   let win: bool = platform == 2;
   let p: ref [u8] = str_bytes(path);
@@ -265,6 +257,8 @@ fn skill_links(path: str, below: str, platform: i64, existing: bool, code: i64) 
     let piece: String = lossy(subview(buf,0,end));
     let Some(info) = lstat(piece,inout err) else {
       if existing && err == 1 { return no_failure(); }
+      // The final pre-rename check used hasLinkPiece, which encodes errors with fail_code.
+      if code == STAGE_LINK { return Failure { code: 62, os: fail_code(err), name: string_new(), path: move piece }; }
       return failure(9,err,piece);
     };
     if info.kind == 3 { return refused(code); }
@@ -344,8 +338,8 @@ pub fn skill_commit(env: SkillEnv, items: Vec<SkillSlot>) -> SkillReply ! fs, al
   return move out;
 }
 
-fn copy_error(from: str, to: str, err: i64) -> Failure ! fs, alloc {
-  // Neither path can contain NUL. Preserve both operands of Node's copyfile error.
+fn skill_pair_error(code: i64, from: str, to: str, err: i64) -> Failure ! fs, alloc {
+  // Neither path can contain NUL. Preserve both operands of Node's copyfile and rename errors.
   let first: ref [u8] = str_bytes(from);
   let mut paths: [u8] = owned(first);
   let tail: ref [u8] = str_bytes(to);
@@ -354,7 +348,7 @@ fn copy_error(from: str, to: str, err: i64) -> Failure ! fs, alloc {
     arr_append(inout paths,tail,0,len(tail));
   }
   let pair: String = lossy(paths);
-  return failure(13,err,pair);
+  return failure(code,err,pair);
 }
 
 fn skill_copy_file(env: SkillEnv, source: str, target: str, boundary: str, item: SkillEntry, publishing: bool) -> Failure ! fs, alloc {
@@ -379,7 +373,7 @@ fn skill_copy_file(env: SkillEnv, source: str, target: str, boundary: str, item:
   if err != 0 {
     // Two names of the source are one name on the staging volume, so the copy would lose a file.
     if err == 4 && !publishing { return refused(32); }
-    return copy_error(from,to,err);
+    return skill_pair_error(13,from,to,err);
   }
   chmod(to,item.mode,inout err);
   if err != 0 { return failure(11,err,to); }
@@ -482,6 +476,98 @@ fn planned_slot(root: str, folder: str, hash: str, account: str, codex: bool, gl
   let parent: String = join(is_windows(),base,"skills");
   return SkillSlot { dest: join(is_windows(),parent,folder), boundary: string_from(root), hash: string_from(hash),
     dev: -1.0, ino: -1.0, account: string_from(account), codex: codex };
+}
+
+// Directory moves need plain rename, not the replacing file operation used for captures.
+trusted rust fn skill_rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::rename";
+
+pub struct StagedSkill { slot: SkillSlot, expected: String }
+pub struct SkillStageReply { issue: Failure, staged: Vec<StagedSkill>, preserved: bool }
+
+// Resolve every home before moving anything. Missing homes are omitted, not counted as preserved.
+fn removal_slots(global: bool, items: Vec<SkillSlot>) -> Vec<SkillSlot> ! fs, alloc {
+  let mut slots: Vec<SkillSlot> = vec_new::<SkillSlot>();
+  let mut ignored: Failure = no_failure();
+  for i in 0..len(items) invariant len(slots) <= i {
+    let item: ref SkillSlot = vec_get::<SkillSlot>(items,i);
+    let mut root: String = string_from(item.boundary);
+    if global {
+      root = skill_root(item.boundary,0,inout ignored);
+      if len(root) == 0 { continue; }
+    }
+    let slot: SkillSlot = SkillSlot { dest: string_from(item.dest), boundary: move root, hash: string_from(item.hash),
+      dev: item.dev, ino: item.ino, account: string_from(item.account), codex: item.codex };
+    slots = vec_push::<SkillSlot>(move slots,move slot);
+  }
+  return move slots;
+}
+
+pub fn skill_restore(staged: Vec<StagedSkill>) -> Failure ! fs, alloc {
+  for i in 0..len(staged) {
+    let item: ref StagedSkill = vec_get::<StagedSkill>(staged,i);
+    let mut err: i64 = 0;
+    if let Some(found) = lstat(item.expected,inout err) { return failure(59,0,item.slot.dest); }
+    err = 0;
+    skill_rename(item.slot.dest,item.expected,inout err);
+    if err != 0 { return skill_pair_error(5,item.slot.dest,item.expected,err); }
+  }
+  return no_failure();
+}
+
+fn stage_skill(env: SkillEnv, slot: SkillSlot, global: bool, uuid: str, inout issue: Failure) -> String ! fs, alloc {
+  let mut parent: String = string_from(slot.boundary);
+  if global && slot.codex { parent = join(is_windows(),slot.boundary,".agents"); }
+  if len(uuid) != 36 { issue = refused(60); return string_new(); }
+  let name: String = string_push_str(string_from(".lair-skill-unlink-"),uuid);
+  let staged: String = join(is_windows(),parent,name);
+  let mut err: i64 = 0;
+  let Some(before) = lstat(slot.dest,inout err) else { issue = failure(9,err,slot.dest); return string_new(); };
+  if !skill_owned(before,slot) { return string_new(); }
+  let links: Failure = skill_links(slot.dest,slot.boundary,env.platform,false,STAGE_LINK);
+  if links.code == STAGE_LINK { return string_new(); }
+  if links.code != 0 { issue = move links; return string_new(); }
+  skill_rename(slot.dest,staged,inout err);
+  if err != 0 { issue = skill_pair_error(5,slot.dest,staged,err); return string_new(); }
+  // Only a confirmed identity joins the batch. A failed lstat leaves this move in place.
+  let Some(moved) = lstat(staged,inout err) else { issue = failure(9,err,staged); return string_new(); };
+  if !skill_owned(moved,slot) {
+    skill_rename(staged,slot.dest,inout err);
+    if err != 0 { issue = skill_pair_error(5,staged,slot.dest,err); }
+    else { issue = refused(58); }
+    return string_new();
+  }
+  return move staged;
+}
+
+pub fn skill_stage(env: SkillEnv, global: bool, folder: str, items: Vec<SkillSlot>, uuids: Vec<String>) -> SkillStageReply ! fs, alloc {
+  let plan: Vec<SkillSlot> = removal_slots(global,items);
+  let mut issue: Failure = no_failure();
+  let mut staged: Vec<StagedSkill> = vec_new::<StagedSkill>();
+  let mut preserved: bool = false;
+  let mut used: i64 = 0;
+  for i in 0..len(plan) invariant len(staged) <= i && 0 <= used && used <= i {
+    let slot: ref SkillSlot = vec_get::<SkillSlot>(plan,i);
+    let expected: SkillSlot = planned_slot(slot.boundary,folder,slot.hash,slot.account,slot.codex,global);
+    let mut tree: SkillTree = skill_tree();
+    let state: i64 = verify_skill(env,slot,expected.dest,false,inout tree,inout issue);
+    if issue.code != 0 { break; }
+    if state != 0 { preserved = true; continue; }
+    // Only verified targets consume a UUID, even if the second identity or link check skips the move.
+    if used >= len(uuids) { issue = refused(60); break; }
+    let path: String = stage_skill(env,slot,global,vec_get::<String>(uuids,used),inout issue);
+    used = used+1;
+    if issue.code != 0 { break; }
+    if len(path) == 0 { preserved = true; continue; }
+    let moved: SkillSlot = SkillSlot { dest: move path, boundary: string_from(slot.boundary), hash: string_from(slot.hash),
+      dev: slot.dev, ino: slot.ino, account: string_from(slot.account), codex: slot.codex };
+    let item: StagedSkill = StagedSkill { slot: move moved, expected: string_from(expected.dest) };
+    staged = vec_push::<StagedSkill>(move staged,move item);
+  }
+  if issue.code != 0 {
+    let rollback: Failure = skill_restore(staged);
+    if rollback.code != 0 { issue = move rollback; }
+  }
+  return SkillStageReply { issue: move issue, staged: move staged, preserved: preserved };
 }
 
 fn install_skill(env: SkillEnv, source: str, tree: SkillTree, parent: str, account: bool, take slot: SkillSlot, inout slots: Vec<SkillSlot>) -> Failure ! fs, alloc {

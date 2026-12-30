@@ -1,4 +1,8 @@
 export interface DiagnosticsNative {
+  readLogTail(folder: string, names: readonly string[], count: number): {
+    files: { name: string; bytes: number }[]; lines: string[];
+    call: string; path: string; os: number; name: string;
+  };
   redactFailure(
     text: string, home: string, storedLog: boolean, secrets: number, emails: number, paths: number,
   ): { text: string; secrets: number; emails: number; paths: number };
@@ -10,5 +14,5 @@ export interface DiagnosticsNative {
 }
 
 export const DIAGNOSTICS_NATIVE: readonly (keyof DiagnosticsNative)[] = [
-  'redactFailure', 'recordFailure', 'diagnosticSections', 'diagnosticBatch',
+  'readLogTail', 'redactFailure', 'recordFailure', 'diagnosticSections', 'diagnosticBatch',
 ];

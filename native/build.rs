@@ -419,7 +419,7 @@ fn engine_setup(
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest; mod ct; mod wire;\n");
     source.push_str(&tailscale_tables());
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
-        "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
+        "log_tail.pruv", "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
@@ -456,7 +456,7 @@ fn engine_setup(
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
-            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
+            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find", "read_log_tail"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
         .arg(output.with_file_name("setup.rs"))
         .status()
@@ -722,7 +722,7 @@ fn generate(module: &str) {
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.
-            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "RuleView", "--napi-state", "WrState", "--napi-state", "WrRun", "--napi-state", "WuRules"])
+            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "RuleView", "--napi-state", "WrState", "--napi-state", "WmApply", "--napi-state", "WrRun", "--napi-state", "WuRules"])
             // Git and gh children (github.pruv, candidate.pruv) and shell commands (commands.pruv, connector.pruv, script.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "gl_history", "place_need", "check_write_base", "merge_three", "observe_command", "precheck_command", "connector_start", "connector_next", "script_start", "script_end", "mcp_start", "mcp_end"].iter().flat_map(|name| ["--napi-parallel", name]))
             .args(["gs_read", "gs_author", "gs_set_author", "gs_account", "gs_check", "gs_install", "gs_link", "gs_ssh_key"].iter().flat_map(|name| ["--napi-parallel", name]))
@@ -780,6 +780,9 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../uv-errors.pruv");
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(taken);
+        // The final link check before a skill move reports the same errors as path_state.
+        sources.push(shared.lines().find(|line| line.starts_with("const PIECE: ")).unwrap().to_owned());
+        sources.push(pruv_function(&shared, "fail_code"));
         // Approval pins must use the same single-line memory text as the migration splitter.
         println!("cargo:rerun-if-changed=../checkpoints/archive_text.pruv");
         println!("cargo:rerun-if-changed=../checkpoints/memory_split.pruv");

@@ -10,6 +10,8 @@ export interface SkillAsk { kind: number; name: string; folders: string[] }
 /** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rules.pruv, browser-files.pruv). */
 export interface FileFailure { code: number; os: number; name: string; path: string }
 export interface SkillSlot { dest: string; boundary: string; hash: string; dev: number; ino: number; account: string; codex: boolean }
+export interface StagedSkill { slot: SkillSlot; expected: string }
+interface SkillStageReply { issue: FileFailure; staged: StagedSkill[]; preserved: boolean }
 interface SkillEnv { locale: string; platform: number }
 interface SkillReply { issue: FileFailure; slots: SkillSlot[]; folder: string; title: string; state: number }
 interface SkillRequest {
@@ -42,10 +44,10 @@ interface AgentFiles {
   mcpScanFiles(scan: McpScanState, stop: Stop, ask: McpScanAsk): Promise<McpFileRow[]>;
   mcpScanCodex(scan: McpScanState, stop: Stop, output: string): Promise<number>;
   skillRegister(env: SkillEnv, ask: SkillRequest): Promise<SkillReply>;
-  skillVerify(env: SkillEnv, slot: SkillSlot, expected: string, strict: boolean): Promise<SkillReply>;
+  skillStage(env: SkillEnv, global: boolean, folder: string, items: SkillSlot[], uuids: string[]): Promise<SkillStageReply>;
+  skillRestore(staged: StagedSkill[]): Promise<FileFailure>;
   skillCommit(env: SkillEnv, items: SkillSlot[]): Promise<SkillReply>;
   skillRollback(env: SkillEnv, items: SkillSlot[]): Promise<FileFailure>;
-  skillRoots(paths: string[]): Promise<string[]>;
   skillAccountCopy(env: SkillEnv, home: string, folder: string, staging: string, candidates: SkillSlot[]): Promise<SkillReply>;
   skillRemove(env: SkillEnv, slot: SkillSlot): Promise<FileFailure>;
   skillNames(stop: Stop, targets: Array<{ destPath: string; root: string; folderName: string }>, platform: number): Promise<string[]>;
@@ -77,7 +79,7 @@ interface AgentText {
 
 type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
-  'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
+  'PruvCancel', 'skillRegister', 'skillStage', 'skillRestore', 'skillCommit', 'skillRollback',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
   'uploadCopy', 'uploadDiscard', 'recordHtml', 'mcpScanFiles', 'mcpScanCodex',
 ];
@@ -95,10 +97,12 @@ export function agentTools(): AgentTools {
 
 export function checkFileError(issue: FileFailure, dest?: string): void {
   if (!issue.code) return;
+  // The last link check before staging carries the path_state error kind in os.
+  if (issue.code === 62) throw writeIoError(issue.os, 'lstat', issue.path, true);
   const syscall = ['', 'open', 'read', 'write', 'close', 'rename', 'mkdir', 'rmdir', 'realpath', 'lstat', 'scandir', 'chmod', 'mkdtemp', 'copyfile'][issue.code];
   const [path, target] = issue.path.split('\0');
   const error = writeIoError({ os: issue.os, errorName: issue.name }, syscall, path);
-  if (issue.code === 13) dest = target;
+  if (issue.code === 13 || (issue.code === 5 && target !== undefined)) dest = target;
   if ((issue.code === 5 || issue.code === 13) && dest) {
     error.message += ` -> '${dest}'`;
     Object.assign(error, { dest });

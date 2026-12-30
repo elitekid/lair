@@ -66,6 +66,15 @@ export interface NativeMemoryRow {
   tools: Array<{ tool: string; count: number; ready: number; inUse: number }>; pending: number; inUse: number;
   windsurf: boolean; problems: number; truncated: boolean; dropped: number;
 }
+export interface NativeMemoryApplyItem {
+  key: string; found: boolean; hasText: boolean; text: string; project: boolean; owner: string; confirm: boolean; sensitive: boolean;
+}
+export interface NativeMemoryAction {
+  op: number; at: number; seq: number; code: string; results: Array<{ key: string; result: string; code: string; memory: string }>;
+  wrote: boolean; ran: boolean; inserted: number;
+}
+export interface NativeMemoryApply { readonly __wmApply: unique symbol }
+
 export interface NativeRuleRun { readonly __wrRun: unique symbol }
 export interface NativeRuleRef { key: string; display: string; tool: string; lost: boolean }
 export interface NativeRuleAction {
@@ -137,6 +146,8 @@ interface Native {
   wmScopes(ask: NativeMemoryCandidateAsk): NativeMemoryRow['scopes'];
   wmPaste(app: string, text: string, pasteLimit: number, ask: NativeMemoryCandidateAsk): NativeMemoryRow;
   wmPasteItems(salt: string, app: string, text: string, pasteLimit: number, limit: number): Array<{ key: string; text: string; section: string; noise: boolean }>;
+  wmApplyNew(items: NativeMemoryApplyItem[], projects: string[], shortLimit: number): NativeMemoryApply;
+  wmApplyNext(state: NativeMemoryApply, status: number, value: string): NativeMemoryAction;
   wuRulesStart(items: NativeUndoItem[], judgeOnly: boolean): NativeUndoRules;
   wuRulesNext(state: NativeUndoRules, status: number, revision: number, hash: string, matches: boolean): NativeUndoAction;
   wuRulesVerdicts(state: NativeUndoRules): Array<{ seq: number; code: string }>;
