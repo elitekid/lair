@@ -385,7 +385,17 @@ pub fn attach_copy(flag: Stop, q: AttachAsk) -> AttachReply ! fs, alloc {
   let mut out: AttachReply = c_reply();
   let mut p: CopyPlace = c_place(q);
   let scope: CancelScope = enter_cancel(flag);
-  let code: i64 = c_store(flag,q,inout p,inout out);
+  let mut code: i64 = c_store(flag,q,inout p,inout out);
+  // SMB servers can move the modification time of a file just after it was written, which reads as a change.
+  // Make one fresh pass with the same checks. If the first pass read the content, the second must read the same bytes.
+  if code == 15 {
+    let first: String = string_from(out.sha);
+    c_undo(q,p);
+    p = c_place(q);
+    out = c_reply();
+    code = c_store(flag,q,inout p,inout out);
+    if code == 0 && len(first) > 0 && !string_eq(out.sha,first) { code = 15; }
+  }
   leave_cancel(move scope);
   if code != 0 { c_undo(q,p); }
   out.code = code;
