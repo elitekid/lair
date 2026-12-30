@@ -1,0 +1,410 @@
+// What a request budget changes in one conversation: queued items and the budget
+// references of requests and delegations. The budget state machine stays with the
+// desktop, which supplies its answers as facts. One input describes one conversation.
+pub struct WbItem {
+  id: String, state: String, delivery: bool, ids: Vec<String>, content: bool, ai: bool, sender: String,
+  budget: bool, owner: String, budget_id: String, key: String, halted: bool, order: Vec<String>
+}
+// A delegation that names a budget. 'index' is its position among all delegations.
+// The lender facts are read only for a conversation back from the trash.
+pub struct WbRow {
+  index: i64, id: String, turn: String, budget: String, from: bool, from_owner: String, from_budget: String,
+  ended: bool, running: bool, lender: bool, current: String, follows: String, how: String, order: Vec<String>
+}
+pub struct WbTurn { index: i64, id: String, status: String, owner: String, budget_id: String }
+// 'owner' and 'budget_id' name the budget the command is about. 'reference' is the
+// JSON of the reference to assign and 'text' the JSON string of a continuation.
+// 'reason' and 'i18n' are the JSON of the held reason this command may give.
+pub struct WbInput {
+  kind: String, session: String, parent: String, owner: String, budget_id: String, reference: String,
+  blocked: Vec<String>, unread: bool, reason: String, i18n: String,
+  text: String, id: String, at: String, head_order: Vec<String>,
+  queue: Vec<WbItem>, rows: Vec<WbRow>, turns: Vec<WbTurn>
+}
+// Edits address original queue positions. A replaced queue keeps the 'from'
+// positions; additions follow. 'ended' and 'moved' are delegation positions,
+// 'turns' request positions that take the reference. 'dropped' are delegation ids the
+// user's end covers and 'notify' the queued entries it held. 'active' and
+// 'running' are the runs whose clocks follow work moved to another budget.
+pub struct WbChanges {
+  changed: bool, edits: Vec<WdEdit>, replaced: bool, from: Vec<i64>, additions: Vec<String>,
+  ended: Vec<i64>, moved: Vec<i64>, turns: Vec<i64>, dropped: Vec<String>, notify: Vec<String>,
+  moving: bool, active: Vec<i64>, running: Vec<i64>
+}
+pub struct WbResult { saved: Sw_Result, changes: WbChanges }
+
+// The reason a limit halt gave. Only items holding it offer a decision.
+fn wb_limit(key: str) -> bool
+  ensures result ==> string_eq(key,"budget.attention.note")
+  ensures string_eq(key,"budget.attention.note") ==> result
+{ return string_eq(key,"budget.attention.note"); }
+
+// Held under a budget that a later decision on it may release, drop or move.
+// Not so once the item stopped offering it.
+fn wb_held_by(held: bool, budget: bool, same: bool, gone: bool) -> bool
+  ensures result ==> held && budget && same && !gone
+  ensures held && budget && same && !gone ==> result
+{ return held && budget && same && !gone; }
+
+fn wb_holds(item: WbItem, budget_id: str) -> bool {
+  return wb_held_by(string_eq(item.state,"held"),item.budget,string_eq(item.budget_id,budget_id),
+    string_eq(item.key,"budget.held.lenderGone"));
+}
+
+// A halt records its budget on pending items that have none, and on a parent's
+// instructions when the halted budget is this conversation's own. Items the halted
+// budget blocks right now take it in any state.
+fn wb_claims(blocked: bool, pending: bool, budget: bool, parent_sent: bool, own: bool) -> bool
+  ensures result ==> blocked || (pending && (!budget || (parent_sent && own)))
+  ensures blocked || (pending && (!budget || (parent_sent && own))) ==> result
+{ return blocked || (pending && (!budget || (parent_sent && own))); }
+
+// A new human message moves what other conversations queued on the halted budget.
+fn wb_carries(other: bool, held_by: bool, pending: bool, budget: bool, same: bool) -> bool
+  ensures result ==> other && (held_by || (pending && budget && same))
+  ensures other && (held_by || (pending && budget && same)) ==> result
+{ return other && (held_by || (pending && budget && same)); }
+
+// Nothing recorded in a conversation before the budget opened can point at it.
+fn wb_reachable(unread: bool, since: bool) -> bool
+  ensures result ==> !unread || since
+  ensures !unread || since ==> result
+{ return !unread || since; }
+
+pub fn wb_turns_possible(unread: bool, updated: str, opened: str) -> bool
+  ensures !unread ==> result
+{
+  return wb_reachable(unread,str_cmp(updated,opened) >= 0);
+}
+
+// An end that happened while a conversation was away. Without the budget, a new
+// message after a halt continued the request unless the user ended that successor.
+fn wb_missed(marked: bool, borrowed: bool, lender: bool, current: bool, user_end: bool, held: bool, followed: bool) -> bool
+  ensures result ==> !marked && borrowed && lender && ((current && user_end) || (!current && held && (!followed || user_end)))
+  ensures !marked && borrowed && lender && ((current && user_end) || (!current && held && (!followed || user_end))) ==> result
+{
+  if marked || !borrowed || !lender { return false; }
+  if current { return user_end; }
+  return held && (!followed || user_end);
+}
+
+fn wb_row_owner(row: WbRow, session: str) -> String ! alloc {
+  if wd_from_turn(row.from,row.from_budget,row.budget) { return string_from(row.from_owner); }
+  return string_from(session);
+}
+
+fn wb_owned(row: WbRow, session: str, owner: str) -> bool ! alloc {
+  let found: String = wb_row_owner(row,session);
+  let view: ref str = found;
+  return string_eq(view,owner);
+}
+
+fn wb_empty() -> WbChanges ! alloc {
+  return WbChanges { changed: false, edits: vec_new::<WdEdit>(), replaced: false, from: vec_new::<i64>(),
+    additions: vec_new::<String>(), ended: vec_new::<i64>(), moved: vec_new::<i64>(), turns: vec_new::<i64>(),
+    dropped: vec_new::<String>(), notify: vec_new::<String>(), moving: false, active: vec_new::<i64>(), running: vec_new::<i64>() };
+}
+
+fn wb_edit(inout out: WbChanges, index: i64, take fields: Vec<WdField>) -> () ! alloc {
+  if len(out.edits) < MAX_LEN { out.edits = vec_push::<WdEdit>(move out.edits,WdEdit { index: index, fields: move fields }); }
+}
+
+fn wb_note_gone(input: WbInput, index: i64, inout out: WbChanges) -> () ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"heldReason",input.reason);
+  wd_put(inout fields,"heldReasonI18n",input.i18n);
+  wb_edit(inout out,index,move fields);
+}
+
+fn wb_halt(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let own: bool = string_eq(input.owner,input.session);
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    let parent_sent: bool = !item.delivery && item.ai && len(input.parent) > 0 && string_eq(item.sender,input.parent);
+    if wb_claims(wr_one_of(input.blocked,item.id),string_eq(item.state,"pending"),item.budget,parent_sent,own) {
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      wd_put(inout fields,"budget",input.reference);
+      wb_edit(inout out,i,move fields);
+    }
+  }
+}
+
+fn wb_release(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    if wb_holds(item,input.budget_id) {
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      wf_release_fields(inout fields);
+      wb_edit(inout out,i,move fields);
+    }
+  }
+}
+
+fn wb_carry(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let other: bool = !string_eq(input.session,input.owner);
+  if !other { return; }
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    let held: bool = string_eq(item.state,"held");
+    if wb_carries(other,wb_holds(item,input.budget_id),string_eq(item.state,"pending"),item.budget,string_eq(item.budget_id,input.budget_id)) {
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      wd_put(inout fields,"budget",input.reference);
+      if held { wf_release_fields(inout fields); }
+      wb_edit(inout out,i,move fields);
+    }
+  }
+  for i in 0..len(input.turns) {
+    let turn: ref WbTurn = vec_get::<WbTurn>(input.turns,i);
+    if string_eq(turn.budget_id,input.budget_id) && string_eq(turn.owner,input.owner) { wr_int(inout out.turns,turn.index); }
+  }
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    if string_eq(row.budget,input.budget_id) && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,row.index); }
+  }
+}
+
+fn wb_continue(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let mut entry: String = string_from("{");
+  let id: String = wq_quote(input.id);
+  wd_pair(inout entry,"id",id);
+  wd_pair(inout entry,"text",input.text);
+  let at: String = wq_quote(input.at);
+  wd_pair(inout entry,"createdAt",at);
+  wd_pair(inout entry,"state","\"pending\"");
+  wd_pair(inout entry,"budget",input.reference);
+  wr_push(inout out.additions,sn_add(move entry,"}"));
+}
+
+// The end of a budget by the user. Its held items are removed. Results other
+// conversations still wait to run are held, and stay for the user to decide.
+fn wb_drop(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let other: bool = !string_eq(input.session,input.owner);
+  let mut ids: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    if string_eq(row.budget,input.budget_id) && wb_owned(row,input.session,input.owner) {
+      wd_add_set(inout ids,row.id);
+      wr_push(inout out.dropped,string_from(row.id));
+      if other { wr_int(inout out.ended,row.index); }
+    }
+  }
+  let mut held: bool = false;
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    if wb_holds(item,input.budget_id) { held = true; }
+  }
+  let mut from: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    let mut listed: bool = false;
+    for j in 0..len(item.ids) {
+      if set_contains::<String>(ids,vec_get::<String>(item.ids,j)) { listed = true; break; }
+    }
+    // By delegation, as a returned steer comes back without a budget of its own.
+    let waiting: bool = !string_eq(item.state,"held") && !item.content && item.delivery && listed;
+    if waiting {
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      wd_put(inout fields,"state","\"held\"");
+      wd_put(inout fields,"heldReason",input.reason);
+      wd_put(inout fields,"heldReasonI18n",input.i18n);
+      wd_put(inout fields,"waitingFor","");
+      wb_edit(inout out,i,move fields);
+      wr_push(inout out.notify,string_from(item.id));
+    }
+    if waiting || !wb_holds(item,input.budget_id) { wr_int(inout from,i); }
+  }
+  if held {
+    out.replaced = true;
+    out.from = move from;
+  }
+}
+
+fn wb_restore(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let mut held: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    if string_eq(item.state,"held") {
+      for j in 0..len(item.ids) { wd_add_set(inout held,vec_get::<String>(item.ids,j)); }
+    }
+  }
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    let current: bool = string_eq(row.current,row.budget);
+    let user_end: bool = string_eq(row.how,"user-end");
+    if wb_missed(row.ended,len(row.budget) > 0 && !wb_owned(row,input.session,input.session),row.lender,current,user_end,
+      set_contains::<String>(held,row.id),string_eq(row.follows,row.budget)) {
+      wr_int(inout out.ended,row.index);
+    }
+  }
+}
+
+// Items a lender still here no longer offers to decide. They stay held for the
+// user to resume or cancel.
+fn wb_stale(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    if item.budget && !string_eq(item.owner,input.session) && string_eq(item.state,"held") && wb_limit(item.key) && !item.halted {
+      wb_note_gone(input,i,inout out);
+    }
+  }
+}
+
+// The lender 'owner' is removed. Work still under way moves to this
+// conversation's budget, so it is counted, halted and ended here.
+fn wb_leave(input: WbInput, inout out: WbChanges) -> () ! alloc {
+  let mut items: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(input.queue) {
+    let item: ref WbItem = vec_get::<WbItem>(input.queue,i);
+    if !item.budget || !string_eq(item.owner,input.owner) { continue; }
+    if !string_eq(item.state,"held") { wr_int(inout items,i); }
+    else if wb_limit(item.key) { wb_note_gone(input,i,inout out); }
+  }
+  let mut turn_ids: HashSet<String> = set_new::<String>();
+  for i in 0..len(input.turns) {
+    let turn: ref WbTurn = vec_get::<WbTurn>(input.turns,i);
+    if !input.unread && wd_live(turn.status) && string_eq(turn.owner,input.owner) {
+      wr_int(inout out.running,turn.index);
+      wd_add_set(inout turn_ids,turn.id);
+    }
+  }
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    if row.running && wb_owned(row,input.session,input.owner) {
+      wr_int(inout out.active,row.index);
+      wd_add_set(inout turn_ids,row.turn);
+    }
+  }
+  out.moving = len(out.running) > 0 || len(items) > 0 || len(out.active) > 0;
+  if !out.moving { return; }
+  for i in 0..len(items) {
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"budget",input.reference);
+    wb_edit(inout out,vec_get::<i64>(items,i),move fields);
+  }
+  // What the user ended stays on the removed budget, so its late results are still held.
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    if !row.ended && wb_owned(row,input.session,input.owner) { wr_int(inout out.moved,row.index); }
+  }
+  // Write candidates are charged to the delegating request, so a finished one moves with its running delegation.
+  for i in 0..len(input.turns) {
+    let turn: ref WbTurn = vec_get::<WbTurn>(input.turns,i);
+    if set_contains::<String>(turn_ids,turn.id) && string_eq(turn.owner,input.owner) { wr_int(inout out.turns,turn.index); }
+  }
+}
+
+fn wb_changed(edits: i64, replaced: bool, additions: i64, ended: i64, moved: i64, turns: i64, moving: bool) -> bool
+  ensures result ==> edits > 0 || replaced || additions > 0 || ended > 0 || moved > 0 || turns > 0 || moving
+  ensures edits > 0 || replaced || additions > 0 || ended > 0 || moved > 0 || turns > 0 || moving ==> result
+{ return edits > 0 || replaced || additions > 0 || ended > 0 || moved > 0 || turns > 0 || moving; }
+
+pub fn wb_act(input: WbInput) -> WbChanges ! alloc
+  ensures result.changed ==> len(result.edits) > 0 || result.replaced || len(result.additions) > 0 || len(result.ended) > 0 || len(result.moved) > 0 || len(result.turns) > 0 || result.moving
+  ensures len(result.edits) > 0 || result.replaced || len(result.additions) > 0 || len(result.ended) > 0 || len(result.moved) > 0 || len(result.turns) > 0 || result.moving ==> result.changed
+{
+  let mut out: WbChanges = wb_empty();
+  if string_eq(input.kind,"halt") { wb_halt(input,inout out); }
+  else if string_eq(input.kind,"release") { wb_release(input,inout out); }
+  else if string_eq(input.kind,"carry") { wb_carry(input,inout out); }
+  else if string_eq(input.kind,"continue") { wb_continue(input,inout out); }
+  else if string_eq(input.kind,"drop") { wb_drop(input,inout out); }
+  else if string_eq(input.kind,"restore") { wb_restore(input,inout out); }
+  else if string_eq(input.kind,"stale") { wb_stale(input,inout out); }
+  else if string_eq(input.kind,"leave") { wb_leave(input,inout out); }
+  out.changed = wb_changed(len(out.edits),out.replaced,len(out.additions),len(out.ended),len(out.moved),len(out.turns),out.moving);
+  return move out;
+}
+
+fn wb_head(raw: str, input: WbInput, changes: WbChanges) -> String ! alloc {
+  if len(changes.edits) == 0 && !changes.replaced && len(changes.additions) == 0 { return string_from(raw); }
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  let mut body: String = string_from("[");
+  let count: i64 = if changes.replaced { len(changes.from) } else { len(entries) };
+  for n in 0..count {
+    let mut at: i64 = n;
+    if changes.replaced {
+      if n >= len(changes.from) { break; }
+      at = vec_get::<i64>(changes.from,n);
+    }
+    if at < 0 || at >= len(entries) || at >= len(input.queue) { continue; }
+    let source: ref str = vec_get::<String>(entries,at);
+    if len(body) > 1 { wr_add(inout body,","); }
+    let mut edited: bool = false;
+    for j in 0..len(changes.edits) {
+      let edit: ref WdEdit = vec_get::<WdEdit>(changes.edits,j);
+      if edit.index == at {
+        let item: ref WbItem = vec_get::<WbItem>(input.queue,at);
+        let updated: String = wd_merge(source,wd_ranges(source),item.order,edit.fields);
+        wr_add(inout body,updated);
+        edited = true;
+        break;
+      }
+    }
+    if !edited { wr_add(inout body,source); }
+  }
+  for i in 0..len(changes.additions) {
+    if len(body) > 1 { wr_add(inout body,","); }
+    wr_add(inout body,vec_get::<String>(changes.additions,i));
+  }
+  // A queue emptied by removing items loses its property.
+  let mut value: String = string_new();
+  if len(body) > 1 { value = sn_add(move body,"]"); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"queue",value);
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
+fn wb_records(inout cold: Vec<String>, input: WbInput, changes: WbChanges) -> () ! alloc {
+  for i in 0..len(input.rows) {
+    let row: ref WbRow = vec_get::<WbRow>(input.rows,i);
+    let ended: bool = wr_has_int(changes.ended,row.index);
+    let moved: bool = wr_has_int(changes.moved,row.index);
+    if !ended && !moved { continue; }
+    if row.index < 0 || row.index >= len(cold) { continue; }
+    let slot: i64 = 5+2*row.index;
+    if slot >= len(cold) { continue; }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if ended { wd_put(inout fields,"budgetEnded","true"); }
+    if moved {
+      // The reference is {"sessionId":…,"budgetId":…}. A delegation keeps the id alone.
+      let id: ref str = wq_field(input.reference,"budgetId");
+      wd_put(inout fields,"budgetId",id);
+    }
+    let raw: ref str = vec_get::<String>(cold,slot);
+    let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);
+    let prior: String = replace(inout cold[slot],move next);
+  }
+}
+
+fn wb_patch_turns(inout texts: Vec<String>, changes: WbChanges, reference: str) -> () ! alloc {
+  for i in 0..len(changes.turns) {
+    let at: i64 = vec_get::<i64>(changes.turns,i);
+    if at < 0 || at >= len(texts) { continue; }
+    let patched: String = wq_set(vec_get::<String>(texts,at),"budget",reference);
+    let prior: String = replace(inout texts[at],move patched);
+  }
+}
+
+// The rows are the conversation as it is. Every attempt, also the one after
+// filling deferred replies, patches them the same way.
+pub fn sw_budget(inout s: SessionDb, input: WbInput, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WbResult ! fs, alloc {
+  let changes: WbChanges = wb_act(input);
+  let mut saved: Sw_Result = sw_empty();
+  if changes.changed {
+    let mut heads: Vec<String> = move head;
+    let mut rows: Vec<String> = move cold;
+    if len(heads) != 3 || len(rows) < 4 {
+      saved.code = 2; saved.value = 25; saved.message = sq_error_text(25);
+    } else {
+      let updated: String = wb_head(vec_get::<String>(heads,1),input,changes);
+      let prior: String = replace(inout heads[1],move updated);
+      wb_records(inout rows,input,changes);
+      let mut turns: Vec<String> = move texts;
+      wb_patch_turns(inout turns,changes,input.reference);
+      saved = sw_write_session(inout s,heads,notice,rows,compact,ids,turns,plan);
+    }
+  }
+  return WbResult { saved: move saved, changes: move changes };
+}

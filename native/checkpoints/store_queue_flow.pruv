@@ -242,12 +242,17 @@ fn wf_fields(input: WfInput) -> Vec<WdField> ! alloc {
     if origin == 1 { wd_put(inout fields,"heldFor",input.origin); }
     if origin == 2 { wd_put(inout fields,"heldFor",input.turn_id); }
   } else if string_eq(input.kind,"release") {
-    wd_put(inout fields,"state","\"pending\"");
-    wd_put(inout fields,"heldReason","");
-    wd_put(inout fields,"heldReasonI18n","");
-    wd_put(inout fields,"heldFor","");
+    wf_release_fields(inout fields);
   }
   return move fields;
+}
+
+// Return a held item to pending. Budget decisions release with the same fields.
+fn wf_release_fields(inout fields: Vec<WdField>) -> () ! alloc {
+  wd_put(inout fields,"state","\"pending\"");
+  wd_put(inout fields,"heldReason","");
+  wd_put(inout fields,"heldReasonI18n","");
+  wd_put(inout fields,"heldFor","");
 }
 
 fn wf_keep(kind: str) -> bool

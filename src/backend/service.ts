@@ -1513,6 +1513,7 @@ export class SessionService {
     this.budget = new BudgetWiring({
       session: id => this.sessions.get(id), sessions: () => this.sessions.values(),
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
+      commit: (session, input, publish) => { try { this.store.commitBudget(session, input, publish); } catch (error) { this.delegationSaveFailed(error, false); } },
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
       holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),

@@ -258,10 +258,10 @@ export class DeliveryBatches {
     for (const id of ids) this.resumed.add(id);
   }
 
-  /** The user ended the request of these results, which is later than any resume of them. Entries the end held
-   * are reported like other held ones: a waiting one has no run whose end would report to the parent. */
-  ended(session: Session, ids: ReadonlySet<string>, heldItems: string[]): void {
-    for (const id of ids) this.resumed.delete(id);
+  /** The user ended the request of these results, which is later than any resume of them, so their marks are dropped.
+   * Entries the end held are reported like other held ones: a waiting one has no run whose end would report to the parent. */
+  ended(session: Session, dropped: readonly string[], heldItems: readonly string[]): void {
+    this.resetResumed(dropped);
     for (const itemId of heldItems) this.announceHeld(session, itemId);
   }
 
@@ -296,7 +296,7 @@ export class DeliveryBatches {
     return settlementInput(session, { kind: 'ack', hold: correctionHold, steering: this.deps.steering(session) });
   }
 
-  resetResumed(ids: string[]): void {
+  resetResumed(ids: readonly string[]): void {
     for (const id of ids) this.resumed.delete(id);
   }
 

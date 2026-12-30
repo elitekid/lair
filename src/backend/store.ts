@@ -36,6 +36,7 @@ import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
+import { commitBudget } from './store-budget';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
 import { createPackReader, PackUnreadable, type PackReader } from './pack-reader';
 import { createTrashStore, type TrashStore } from './store-trash';
@@ -535,6 +536,10 @@ export class SessionStore {
 
   queueFlow(session: Session, command: import('./store-queue-flow').QueueFlow, report: (error: unknown) => void) {
     return saving.queueFlow(this.db, this.state, session, command, report);
+  }
+
+  commitBudget(session: Session, input: import('./store-budget').BudgetInput, publish: () => void): void {
+    return commitBudget(this.db, this.state, session, input, publish);
   }
 
   childReport(command: import('./store-child').ChildReport, report: (error: unknown) => void) {

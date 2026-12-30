@@ -52,7 +52,7 @@ export function applyQueueResult(session: Session, result: {
 }
 
 /** A clone of the queue, as the override for a session copy that will change its items. */
-export function queueCloneOf(session: Holder): Holder {
+function queueCloneOf(session: Holder): Holder {
   return { queue: structuredClone(session.queue) };
 }
 
@@ -66,29 +66,14 @@ export function publishQueueClone(target: Holder, source: Holder): void {
   target.queue = structuredClone(source.queue);
 }
 
-/** Remove the property if the queue is an empty array. */
-export function dropEmptyQueue(session: Holder): void {
-  if (session.queue && !session.queue.length) delete session.queue;
-}
-
 /** Remove the property if it holds no array. An empty array stays. */
 export function dropUnsetQueue(session: Holder): void {
   if (!session.queue) delete session.queue;
 }
 
-/** Append to a new array. */
-export function appendItem(session: Holder, item: QueuedRequest): void {
-  session.queue = [...(session.queue ?? []), item];
-}
-
 /** Append to the current array, creating it if absent. */
 export function pushItem(session: Holder, item: QueuedRequest): void {
   (session.queue ??= []).push(item);
-}
-
-/** Put items ahead of the current ones in a new array. */
-export function prependItems(session: Holder, items: QueuedRequest[]): void {
-  session.queue = [...items, ...(session.queue ?? [])];
 }
 
 /** Overwrite one position of the current array. */
@@ -100,28 +85,6 @@ export function setItemAt(session: Holder, index: number, item: QueuedRequest): 
 export function keepItemsAt(session: Holder, indexes: readonly number[]): void {
   if (indexes.length) session.queue = indexes.map(index => session.queue![index]!);
   else delete session.queue;
-}
-
-/** Remove these item objects. The queue becomes a new array, possibly empty. */
-export function removeEntries(session: Holder, entries: readonly QueuedRequest[]): void {
-  session.queue = (session.queue ?? []).filter(item => !entries.includes(item));
-}
-
-/** Remove items by ID. The queue becomes a new array, possibly empty. */
-export function removeIds(session: Holder, ids: ReadonlySet<string>): void {
-  session.queue = (session.queue ?? []).filter(item => !ids.has(item.id));
-}
-
-/**
- * Withhold these delegation results from delivery entries and remove entries left without any. Unchanged entries keep
- * their object. The queue becomes a new array, possibly empty.
- */
-export function pruneDeliveries(session: Holder, gone: ReadonlySet<string>): void {
-  session.queue = session.queue!.flatMap(item => {
-    if (!item.delivery) return [item];
-    const left = item.delivery.filter(id => !gone.has(id));
-    return left.length ? [left.length === item.delivery.length ? item : { ...item, delivery: left }] : [];
-  });
 }
 
 /**
@@ -164,29 +127,10 @@ export function withAttachments(item: QueuedRequest, attachments: NonNullable<Qu
   return { ...item, attachments };
 }
 
-/** Hold a folder or budget wait. Without a localization key drop the earlier one. */
-export function holdItem(item: QueuedRequest, reason: string, reasonI18n: WireText | undefined): void {
-  item.state = 'held';
-  item.heldReason = reason;
-  if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n;
-}
-
-/** Return a held item to pending. */
-export function releaseItem(item: QueuedRequest): void {
-  item.state = 'pending';
-  clearHeldReason(item);
-  delete item.heldFor;
-}
-
 /** Change why a held item is held. */
 export function setHeldReason(item: QueuedRequest, reason: string, reasonI18n: WireText): void {
   item.heldReason = reason;
   item.heldReasonI18n = reasonI18n;
-}
-
-export function clearHeldReason(item: QueuedRequest): void {
-  delete item.heldReason;
-  delete item.heldReasonI18n;
 }
 
 /** Tie a held item to the failure chain whose successful continuation releases it. */
@@ -195,22 +139,9 @@ export function holdForOrigin(item: QueuedRequest, origin: string, reason: strin
   setHeldReason(item, reason, reasonI18n);
 }
 
-export function clearWaitingFor(item: QueuedRequest): void {
-  delete item.waitingFor;
-}
-
 /** Record that the awaited resource cannot be confirmed released. Items may share one waitingFor object. */
-export function setStuck(item: QueuedRequest, stuck: string): void {
+function setStuck(item: QueuedRequest, stuck: string): void {
   item.waitingFor!.stuck = stuck;
-}
-
-/** Attach a copy of the budget reference. */
-export function setBudget(item: QueuedRequest, ref: BudgetRef): void {
-  item.budget = { ...ref };
-}
-
-export function setDelivery(item: QueuedRequest, ids: string[]): void {
-  item.delivery = ids;
 }
 
 /** Holds edit existing entries. New deliveries replace the array and retain earlier objects. */

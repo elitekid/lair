@@ -147,11 +147,18 @@ fn wd_delivery_index(input: WdInput, target: i64, status: i64, patches: Vec<WdPa
   return index;
 }
 
+// The originating request's reference applies while it names the delegation's budget.
+// Otherwise the conversation holding the delegation owns that budget.
+pub fn wd_from_turn(found: bool, turn_budget: str, budget: str) -> bool
+  ensures result ==> found && string_eq(turn_budget,budget)
+  ensures found && string_eq(turn_budget,budget) ==> result
+{ return found && string_eq(turn_budget,budget); }
+
 fn wd_budget(input: WdInput, row: WdRow) -> String ! alloc {
   let i: i64 = wd_turn(input.turns,row.turn);
   if i >= 0 {
     let turn: ref WdTurn = vec_get::<WdTurn>(input.turns,i);
-    if string_eq(turn.budget_id,row.budget) {
+    if wd_from_turn(true,turn.budget_id,row.budget) {
       return string_from(turn.budget);
     }
   }
