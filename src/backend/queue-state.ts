@@ -129,15 +129,6 @@ export function pruneDeliveries(session: Holder, gone: ReadonlySet<string>): voi
   });
 }
 
-/** Set the remaining delivery IDs of the listed item objects, removing those left with none. Other entries stay as they are. */
-export function keepDeliveries(session: Holder, rests: ReadonlyMap<QueuedRequest, string[]>): void {
-  session.queue = (session.queue ?? []).flatMap(item => {
-    const rest = rests.get(item);
-    if (!rest) return [item];
-    return rest.length ? [{ ...item, delivery: rest }] : [];
-  });
-}
-
 /**
  * Take announced delegation IDs out of delivery entries. An entry left without IDs stays only if it carries text or
  * attachments, then without the delivery field. Always leaves an array.

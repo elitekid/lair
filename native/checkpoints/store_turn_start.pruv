@@ -1,0 +1,183 @@
+// Request bodies travel only as save rows. The draft text doubles as the
+// title candidate when chat reference expansion left the prompt unchanged.
+pub struct WtRow {
+  id: String, state: String, held_for: String, key: String, reason: String, results: Vec<WfDelivery>, order: Vec<String>
+}
+pub struct WtRef { host_id: String, request_id: String, at: String }
+pub struct WtReceipt { host_id: String, request_id: String, state: String, execution_id: String, rebind: bool }
+pub struct WtInput {
+  session: String, turn: String, now: String, count: i64, blocked: bool, temporary: bool, removed: bool, archived: bool,
+  revision: String, sent: String, continuing: bool, previous: String, expected: String, reservation: String, required: String,
+  recovery: bool, stale: String, origin: String, legacy: String, failed: String, failed_i18n: String,
+  select: bool, engine: String, model: String, account: String, effort: String,
+  branch: bool, first: String, carried: bool, refs: bool, relocated: bool, unsent: Vec<i64>, locations: Vec<WsOrder>,
+  custom: bool, transient: bool, scheduled: bool, candidate: String,
+  queued: bool, batch: Vec<String>, taken: Vec<String>, included: Vec<String>, deferred: Vec<String>, fresh: String,
+  pending: Vec<String>, files: Vec<String>, turns: Vec<WdTurn>, queue: Vec<WtRow>, receipts: Vec<WtRef>, head_order: Vec<String>
+}
+pub struct WtChanges {
+  append: bool, fields: Vec<WdField>, first: Vec<WdField>, relocations: Vec<WdEdit>, recovery_end: String,
+  from: Vec<i64>, edits: Vec<WdEdit>, additions: Vec<String>, filter_files: bool, pending: Vec<i64>,
+  title: String, receipts: Vec<WtReceipt>
+}
+pub struct WtResult { saved: Sw_Result, changes: WtChanges, conflict: bool }
+
+// Optional IDs are JSON strings. Absence differs from an empty ID.
+pub fn wt_conflict(input: WtInput) -> bool
+  ensures result ==> input.continuing && (!string_eq(input.previous,input.expected) || (len(input.required) > 0 && !string_eq(input.reservation,input.required)))
+  ensures input.continuing && (!string_eq(input.previous,input.expected) || (len(input.required) > 0 && !string_eq(input.reservation,input.required))) ==> result
+{
+  return input.continuing && (!string_eq(input.previous,input.expected) || (len(input.required) > 0 && !string_eq(input.reservation,input.required)));
+}
+
+pub fn wt_title(input: WtInput) -> bool
+  ensures result ==> input.count == 0 && !input.custom && !input.branch && !input.transient && !input.scheduled
+  ensures input.count == 0 && !input.custom && !input.branch && !input.transient && !input.scheduled ==> result
+{ return input.count == 0 && !input.custom && !input.branch && !input.transient && !input.scheduled; }
+
+fn wt_close_title(take body: String) -> String ! alloc
+  ensures len(result) > 0
+{
+  if len(body) >= MAX_LEN { return move body; }
+  return string_push_str(move body,"\"");
+}
+
+// Walk JSON.stringify bytes so lone UTF-16 surrogates survive. Delay a
+// whitespace run until the next character to exclude trailing whitespace.
+pub fn wt_cut(raw: str) -> String ! alloc
+  ensures len(result) > 0
+{
+  let b: ref [u8] = str_bytes(raw);
+  let mut out: String = string_from("\"");
+  let mut i: i64 = 1;
+  let mut units: i64 = 0;
+  let mut space: i64 = 0;
+  let mut cut: i64 = 1;
+  let mut gap: bool = false;
+  while i < len(b)-1
+    invariant 1 <= i && i <= len(b)+1 && 0 <= units && units <= 48
+    decreases len(b)-i
+  {
+    let c: i64 = b[i];
+    let mut width: i64 = 1;
+    if c == 92 { width = if b[i+1] == 117 { 6 } else { 2 }; }
+    else if c >= 240 { width = 4; }
+    else if c >= 224 { width = 3; }
+    else if c >= 192 { width = 2; }
+    if i+width >= len(b) { break; }
+    let part: ShText = sh_text(subview(b,i,i+width),2);
+    if part.blank { gap = units > 0; i = i+width; continue; }
+    if gap {
+      if units > 24 { space = len(out); }
+      units = units+1;
+    }
+    if units+part.units > 48 {
+      let end: i64 = if space > 0 { space } else { cut };
+      let prefix: String = sv_put_at(string_new(),out,0,end);
+      return wt_close_title(move prefix);
+    }
+    if gap { wr_add(inout out," "); gap = false; }
+    let high: bool = width == 6 && b[i+2] == 100 && (b[i+3] == 56 || b[i+3] == 57 || b[i+3] == 97 || b[i+3] == 98);
+    let before: i64 = len(out);
+    out = sv_put_at(move out,raw,i,i+width);
+    units = units+part.units;
+    cut = if units == 48 && high { before } else { len(out) };
+    i = i+width;
+  }
+  return wt_close_title(move out);
+}
+
+fn wt_remaining(rows: Vec<WfDelivery>, included: Vec<String>, flying: HashSet<String>) -> Vec<String> ! alloc {
+  let mut left: Vec<String> = vec_new::<String>();
+  for i in 0..len(rows) invariant len(left) <= i {
+    let row: ref WfDelivery = vec_get::<WfDelivery>(rows,i);
+    if wr_one_of(included,row.id) { continue; }
+    let pending: bool = wd_pending(string_eq(row.status,"running"),string_eq(row.status,"interrupted"),
+      row.restart,row.canceled,row.delivered,row.corrected,row.correction_sent);
+    if wf_available(row.child,row.received,row.dropped,row.delegation,pending,set_contains::<String>(flying,row.id)) {
+      left = vec_push::<String>(move left,string_from(row.id));
+    }
+  }
+  return move left;
+}
+
+fn wt_keep(queued: bool, member: bool, taken: bool, remaining: i64) -> bool
+  requires 0 <= remaining && remaining <= MAX_LEN
+  ensures result ==> (queued && !member) || (!queued && (!taken || remaining > 0))
+  ensures (queued && !member) || (!queued && (!taken || remaining > 0)) ==> result
+{
+  if queued { return !member; }
+  return !taken || remaining > 0;
+}
+
+// The queued path removes every occurrence of a selected ID. A direct
+// send may only drop a taken delivery row once it has no remaining IDs.
+fn wt_sources(input: WtInput, inout edits: Vec<WdEdit>) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(input.queue)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+  ensures input.queued ==> (forall k in 0..len(result): !wa_member(input.batch,input.queue[result[k]].id))
+  ensures forall j in 0..len(input.queue): !wa_member(input.batch,input.queue[j].id) && input.queued ==> (exists k in 0..len(result): result[k] == j)
+  ensures forall j in 0..len(input.queue): !wa_member(input.taken,input.queue[j].id) && !input.queued ==> (exists k in 0..len(result): result[k] == j)
+{
+  let flying: HashSet<String> = wd_flying_turns(input.turns);
+  let mut kept: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(input.queue)
+    invariant len(kept) <= i
+    invariant forall k in 0..len(kept): 0 <= kept[k] && kept[k] < i
+    invariant forall k in 1..len(kept): kept[k-1] < kept[k]
+    invariant input.queued ==> (forall k in 0..len(kept): !wa_member(input.batch,input.queue[kept[k]].id))
+    invariant forall j in 0..i: !wa_member(input.batch,input.queue[j].id) && input.queued ==> (exists k in 0..len(kept): kept[k] == j)
+    invariant forall j in 0..i: !wa_member(input.taken,input.queue[j].id) && !input.queued ==> (exists k in 0..len(kept): kept[k] == j)
+  {
+    let row: ref WtRow = vec_get::<WtRow>(input.queue,i);
+    let taken: bool = !input.queued && wa_member(input.taken,row.id);
+    let mut left: Vec<String> = vec_new::<String>();
+    if taken { left = wt_remaining(row.results,input.included,flying); }
+    if !wt_keep(input.queued,wa_member(input.batch,row.id),taken,len(left)) { continue; }
+    kept = vec_push::<i64>(move kept,i);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    if input.recovery && !input.continuing && wa_release(string_eq(row.state,"held"),string_eq(row.held_for,input.origin),row.key,string_eq(row.reason,input.legacy)) {
+      wd_put(inout fields,"heldReason",input.failed);
+      wd_put(inout fields,"heldReasonI18n",input.failed_i18n);
+    }
+    if taken {
+      let ids: String = wd_list(left,len(left),true);
+      wd_put(inout fields,"delivery",ids);
+    }
+    wd_edit(inout edits,i,fields);
+  }
+  return move kept;
+}
+
+fn wt_additions(input: WtInput) -> Vec<String> ! alloc
+  ensures input.queued && len(input.deferred) > 0 ==> len(result) == 1
+  ensures !input.queued || len(input.deferred) == 0 ==> len(result) == 0
+{
+  let mut additions: Vec<String> = vec_new::<String>();
+  if !input.queued || len(input.deferred) == 0 { return move additions; }
+  let id: String = wq_quote(input.fresh);
+  let at: String = wq_quote(input.now);
+  let ids: String = wd_list(input.deferred,len(input.deferred),true);
+  let mut item: String = string_from("{");
+  wd_pair(inout item,"id",id);
+  wd_pair(inout item,"text","\"\"");
+  wd_pair(inout item,"createdAt",at);
+  wd_pair(inout item,"state","\"pending\"");
+  wd_pair(inout item,"delivery",ids);
+  additions = vec_push::<String>(move additions,sn_add(move item,"}"));
+  return move additions;
+}
+
+fn wt_receipts(input: WtInput) -> Vec<WtReceipt> ! alloc
+  ensures len(result) == len(input.receipts)
+{
+  let mut receipts: Vec<WtReceipt> = vec_new::<WtReceipt>();
+  for i in 0..len(input.receipts) invariant len(receipts) == i {
+    let row: ref WtRef = vec_get::<WtRef>(input.receipts,i);
+    let rebind: bool = input.queued && wa_member(input.batch,row.request_id);
+    let receipt: WtReceipt = WtReceipt { host_id: string_from(row.host_id), request_id: string_from(row.request_id),
+      state: string_from("accepted"), execution_id: string_from(input.turn), rebind: rebind };
+    receipts = vec_push::<WtReceipt>(move receipts,move receipt);
+  }
+  return move receipts;
+}

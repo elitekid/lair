@@ -1,0 +1,246 @@
+pub pred fn wt_clean(c: WtChanges) -> bool {
+  return !c.append && len(c.fields) == 0 && len(c.first) == 0 && len(c.relocations) == 0 && len(c.recovery_end) == 0
+    && len(c.from) == 0 && len(c.edits) == 0 && len(c.additions) == 0 && !c.filter_files && len(c.pending) == 0
+    && len(c.title) == 0 && len(c.receipts) == 0;
+}
+
+fn wt_empty() -> WtChanges ! alloc
+  ensures wt_clean(result)
+{
+  return WtChanges { append: false, fields: vec_new::<WdField>(), first: vec_new::<WdField>(), relocations: vec_new::<WdEdit>(),
+    recovery_end: string_new(), from: vec_new::<i64>(), edits: vec_new::<WdEdit>(), additions: vec_new::<String>(),
+    filter_files: false, pending: vec_new::<i64>(), title: string_new(), receipts: vec_new::<WtReceipt>() };
+}
+
+pub pred fn wt_accepted(input: WtInput, c: WtChanges) -> bool {
+  return c.append && c.filter_files == !input.queued && len(c.receipts) == len(input.receipts)
+    && (len(c.title) > 0) == wt_title(input)
+    && (forall k in 0..len(c.from): 0 <= c.from[k] && c.from[k] < len(input.queue))
+    && (forall k in 1..len(c.from): c.from[k-1] < c.from[k])
+    && (input.queued ==> (forall k in 0..len(c.from): !wa_member(input.batch,input.queue[c.from[k]].id)))
+    && (forall j in 0..len(input.queue): input.queued && !wa_member(input.batch,input.queue[j].id) ==> (exists k in 0..len(c.from): c.from[k] == j))
+    && (forall j in 0..len(input.queue): !input.queued && !wa_member(input.taken,input.queue[j].id) ==> (exists k in 0..len(c.from): c.from[k] == j))
+    && (input.queued && len(input.deferred) > 0 ==> len(c.additions) == 1)
+    && (!input.queued || len(input.deferred) == 0 ==> len(c.additions) == 0)
+    && (input.queued ==> len(c.pending) == 0)
+    && (forall k in 0..len(c.pending): 0 <= c.pending[k] && c.pending[k] < len(input.pending) && !wa_member(input.files,input.pending[c.pending[k]]))
+    && (forall k in 1..len(c.pending): c.pending[k-1] < c.pending[k])
+    && (forall j in 0..len(input.pending): !input.queued && !wa_member(input.files,input.pending[j]) ==> (exists k in 0..len(c.pending): c.pending[k] == j));
+}
+
+// The replayed source a branch keeps only until its first request carries it. Empty values remove the field.
+pub fn wt_source_fields(carried: bool) -> Vec<WdField> ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if carried { wd_put(inout fields,"delivery",""); }
+  wd_put(inout fields,"requestSource","");
+  wd_put(inout fields,"merged","");
+  return move fields;
+}
+
+fn wt_plan(input: WtInput) -> WtChanges ! alloc
+  requires !wt_conflict(input) && !input.blocked
+  ensures wt_accepted(input,result)
+{
+  let mut out: WtChanges = wt_empty();
+  if input.recovery {
+    if !input.continuing { out.recovery_end = string_from("cancelled"); }
+    wd_put(inout out.fields,"recovery","");
+  }
+  if input.select {
+    wd_put(inout out.fields,"engine",input.engine);
+    wd_put(inout out.fields,"model",input.model);
+    wd_put(inout out.fields,"account",input.account);
+    let effort: String = if len(input.effort) > 0 { wq_quote(input.effort) } else { string_new() };
+    wd_put(inout out.fields,"effort",effort);
+  }
+  let turn: String = wq_quote(input.turn);
+  if input.branch && string_eq(input.first,turn) {
+    out.first = wt_source_fields(input.carried);
+    if input.refs { wd_put(inout out.first,"chatRefs",""); }
+  }
+  if input.relocated {
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"deliveredTurnId",turn);
+    for i in 0..len(input.unsent)
+      invariant len(out.title) == 0 && len(out.pending) == 0
+    {
+      wd_edit(inout out.relocations,vec_get::<i64>(input.unsent,i),fields);
+    }
+  }
+  let now: String = wq_quote(input.now);
+  wd_put(inout out.fields,"updatedAt",now);
+  let from: Vec<i64> = wt_sources(input,inout out.edits);
+  out.from = move from;
+  out.additions = wt_additions(input);
+  out.filter_files = !input.queued;
+  if !input.queued { out.pending = wa_pending(input.pending,input.files); }
+  if wt_title(input) {
+    let candidate: ref str = if len(input.candidate) > 0 { input.candidate } else { input.sent };
+    out.title = wt_cut(candidate);
+  }
+  out.receipts = wt_receipts(input);
+  out.append = true;
+  return move out;
+}
+
+// Patch nested objects in the original head. Only changed fields and the
+// stable source positions return to the owner, never the serialized head.
+fn wt_head(raw: str, input: WtInput, changes: WtChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_extend(inout fields,changes.fields);
+  if len(changes.first) > 0 {
+    let branch: ref str = wd_view(raw,ranges,"branch");
+    let first: ref str = wq_field(branch,"first");
+    let keys: Vec<String> = vec_new::<String>();
+    let updated: String = wd_merge(first,wd_ranges(first),keys,changes.first);
+    let next: String = wq_set(branch,"first",updated);
+    wd_put(inout fields,"branch",next);
+  }
+  if len(changes.relocations) > 0 {
+    let mut locations: Vec<String> = wq_elements(wd_view(raw,ranges,"relocations"));
+    for i in 0..len(changes.relocations) {
+      let edit: ref WdEdit = vec_get::<WdEdit>(changes.relocations,i);
+      let at: i64 = edit.index;
+      if at < 0 || at >= len(locations) || at >= len(input.locations) { return string_new(); }
+      let old_row: ref str = vec_get::<String>(locations,at);
+      let order: ref WsOrder = vec_get::<WsOrder>(input.locations,at);
+      let next: String = wd_merge(old_row,wd_ranges(old_row),order.keys,edit.fields);
+      let prior: String = replace(inout locations[at],move next);
+    }
+    let list: String = wd_list(locations,len(locations),false);
+    wd_put(inout fields,"relocations",list);
+  }
+  if changes.filter_files {
+    let files: Vec<String> = wq_elements(wd_view(raw,ranges,"pendingAttachments"));
+    if len(files) != len(input.pending) { return string_new(); }
+    let mut pending: String = string_from("[");
+    for i in 0..len(changes.pending) {
+      let at: i64 = vec_get::<i64>(changes.pending,i);
+      if at < 0 || at >= len(files) { return string_new(); }
+      if i > 0 { wr_add(inout pending,","); }
+      wr_add(inout pending,vec_get::<String>(files,at));
+    }
+    let value: String = sn_add(move pending,"]");
+    wd_put(inout fields,"pendingAttachments",value);
+  }
+  let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  if len(entries) != len(input.queue) { return string_new(); }
+  let mut body: String = string_from("[");
+  let mut edit: i64 = 0;
+  for i in 0..len(changes.from) invariant 0 <= edit && edit <= len(changes.edits) {
+    let at: i64 = vec_get::<i64>(changes.from,i);
+    if at < 0 || at >= len(entries) || at >= len(input.queue) { return string_new(); }
+    if i > 0 { wr_add(inout body,","); }
+    let row: ref str = vec_get::<String>(entries,at);
+    if edit < len(changes.edits) && vec_get::<WdEdit>(changes.edits,edit).index == at {
+      let patch: ref WdEdit = vec_get::<WdEdit>(changes.edits,edit);
+      let item: ref WtRow = vec_get::<WtRow>(input.queue,at);
+      let updated: String = wd_merge(row,wd_ranges(row),item.order,patch.fields);
+      wr_add(inout body,updated);
+      edit = edit+1;
+    } else { wr_add(inout body,row); }
+  }
+  for i in 0..len(changes.additions) {
+    if len(body) > 1 { wr_add(inout body,","); }
+    wr_add(inout body,vec_get::<String>(changes.additions,i));
+  }
+  let queue: String = wq_queue_value(move body,len(changes.from)+len(changes.additions));
+  wd_put(inout fields,"queue",queue);
+  if len(changes.title) > 0 { wd_put(inout fields,"title",changes.title); }
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+fn wt_write(inout s: SessionDb, input: WtInput, changes: WtChanges, head: Vec<String>, notice: Vec<String>,
+  cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  requires len(head) == 3 && len(cold) >= 4 && len(compact) >= 4
+  requires string_eq(head[0],input.session) && string_eq(cold[0],input.session) && string_eq(compact[0],input.session)
+  requires len(plan) >= 5 && plan[4] == len(plan) && 0 <= plan[0] && plan[0] < len(ids) && string_eq(ids[plan[0]],input.session)
+  requires 0 <= input.count && input.count < MAX_LEN
+  requires plan[1] == 2 && plan[2] == len(texts) && len(texts) == input.count+1
+  ensures result.code != 0 ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  if len(changes.receipts) != len(input.receipts) { return wa_invalid(); }
+  let mut receipts: Vec<String> = vec_new::<String>();
+  for i in 0..len(changes.receipts) {
+    if i >= len(input.receipts) || len(receipts) > MAX_LEN-7 { return wa_invalid(); }
+    let item: ref WtReceipt = vec_get::<WtReceipt>(changes.receipts,i);
+    let source: ref WtRef = vec_get::<WtRef>(input.receipts,i);
+    wr_push(inout receipts,string_from(item.host_id));
+    wr_push(inout receipts,string_from(item.request_id));
+    wr_push(inout receipts,string_from(input.session));
+    wr_push(inout receipts,string_from(item.state));
+    wr_push(inout receipts,string_from(source.at));
+    wr_push(inout receipts,string_from(item.execution_id));
+    if item.rebind { wr_push(inout receipts,string_from("1")); }
+    else { wr_push(inout receipts,string_from("0")); }
+  }
+  let mut draft: Vec<String> = vec_new::<String>();
+  wr_push(inout draft,string_from(input.session));
+  wr_push(inout draft,string_from(input.revision));
+  wr_push(inout draft,string_from(input.sent));
+  wr_push(inout draft,string_from(input.sent));
+  let mut write: Vec<String> = vec_new::<String>();
+  wr_push(inout write,string_from(input.session));
+  wr_push(inout write,string_from(input.revision));
+  wr_push(inout write,string_new());
+  return sw_accept(inout s,draft,head,notice,cold,compact,ids,texts,plan,receipts,write);
+}
+
+fn wt_persist(inout s: SessionDb, input: WtInput, changes: WtChanges, turn: String, take head: Vec<String>,
+  notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  requires changes.append
+  ensures result.code != 0 ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  let mut heads: Vec<String> = move head;
+  let mut turns: Vec<String> = move texts;
+  let mut group: Vec<i64> = vec_new::<i64>();
+  for k in 0..len(plan) {
+    if len(group) >= MAX_LEN { return wa_invalid(); }
+    group = vec_push::<i64>(move group,vec_get::<i64>(plan,k));
+  }
+  if len(heads) != 3 || len(group) < 5 || len(turns) >= MAX_LEN || input.count != len(turns) { return wa_invalid(); }
+  if vec_get::<i64>(group,1) != 2 || vec_get::<i64>(group,2) != len(turns) { return wa_invalid(); }
+  let id: String = wq_id(turn,"id");
+  if !string_eq(id,input.turn) { return wa_invalid(); }
+  let next: String = wt_head(vec_get::<String>(heads,1),input,changes);
+  if len(next) == 0 { return wa_invalid(); }
+  let prior: String = replace(inout heads[1],move next);
+  turns = vec_push::<String>(move turns,string_from(turn));
+  wq_patch_turn(inout turns,input.stale,changes.recovery_end);
+  let size: i64 = len(turns);
+  let previous: i64 = replace(inout group[2],size);
+  if !wa_session(input.session,heads,cold,compact) || !wq_same_session(heads,ids,group) { return wa_invalid(); }
+  if !wa_single_group(len(cold),sw_count_value(vec_get::<String>(cold,3))) { return wa_invalid(); }
+  if !wa_single_group(len(compact),sw_count_value(vec_get::<String>(compact,3))) { return wa_invalid(); }
+  if len(group) < 5 || vec_get::<i64>(group,1) != 2 || vec_get::<i64>(group,2) != len(turns) || len(turns) != input.count+1 { return wa_invalid(); }
+  return wt_write(inout s,input,changes,heads,notice,cold,compact,ids,turns,group);
+}
+
+// A later TS launch error still checks the reservation first, without rows.
+// sw_accept owns BEGIN, draft, session, receipts, draft clearing and rollback.
+pub fn sw_start_turn(inout s: SessionDb, input: WtInput, turn: String, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WtResult ! fs, alloc
+  ensures result.conflict == wt_conflict(input)
+  ensures result.conflict || input.blocked || result.saved.code != 0 ==> wt_clean(result.changes)
+  ensures !result.conflict && !input.blocked && result.saved.code == 0 ==> wt_accepted(input,result.changes)
+  ensures input.removed || input.archived ==> wt_clean(result.changes)
+  ensures !result.changes.append ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
+  let conflict: bool = wt_conflict(input);
+  if conflict || input.blocked {
+    return WtResult { saved: sw_empty(), changes: wt_empty(), conflict: conflict };
+  }
+  let mut saved: Sw_Result = sw_empty();
+  let ready: i64 = sw_accept_ready(inout s,input.removed,input.revision);
+  saved.code = ready;
+  if saved.code == 0 && input.archived { saved.code = 29; }
+  if saved.code != 0 {
+    return WtResult { saved: move saved, changes: wt_empty(), conflict: false };
+  }
+  let changes: WtChanges = wt_plan(input);
+  if !input.temporary {
+    saved = wt_persist(inout s,input,changes,turn,move head,notice,cold,compact,ids,move texts,plan);
+  }
+  if saved.code != 0 { return WtResult { saved: move saved, changes: wt_empty(), conflict: false }; }
+  return WtResult { saved: move saved, changes: move changes, conflict: false };
+}

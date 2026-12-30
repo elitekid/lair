@@ -3,6 +3,8 @@ import type { TurnStartSpec } from './turn-start-types';
 import type { BranchFirst, SentFrom, Session, Turn } from '../shared/contracts';
 import { REQUEST_TITLE_MAX, type RequestSource, type RequestSourceFields } from '../shared/request-source';
 import { redactProviderKeys } from './provider-accounts';
+import { storeNative } from './store-native';
+import { applySteerFields } from './store-steer';
 
 export function requestTitle(text: string): string {
   return redactProviderKeys(text.trim().split(/\r?\n/, 1)[0] ?? '').slice(0, REQUEST_TITLE_MAX).replace(/[\uD800-\uDBFF]$/, '');
@@ -43,9 +45,7 @@ export function queuedDeliveriesForStart(session: Pick<Session, 'queue'>, spec: 
 
 export function clearBranchSource(first: BranchFirst | undefined, carried: boolean): void {
   if (!first) return;
-  if (carried) delete first.delivery;
-  delete first.requestSource;
-  delete first.merged;
+  applySteerFields(first, storeNative<{ wtSourceFields(carried: boolean): { name: string; value: string }[] }>().wtSourceFields(carried));
 }
 
 export function applyTurnDelivery(session: Session, turn: Turn, spec: TurnStartSpec,

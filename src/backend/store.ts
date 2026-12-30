@@ -946,6 +946,10 @@ export class SessionStore {
     return notes.searchNotes(this.db, query, offset, limit, redact);
   }
 
+  acceptTurn(session: Session, command: import('./store-turn-start').TurnAdmission, blocked = false): void {
+    saving.acceptTurn(this.db, this.state, session, command, blocked);
+  }
+
   accept(session: Session, draftRevision?: number, sentText?: string, receipt?: ReceiptAccept | ReceiptAccept[], currentTurnId?: string): Draft {
     return saving.accept(this.db, this.state, session, draftRevision, sentText, receipt, currentTurnId);
   }

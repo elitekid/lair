@@ -168,17 +168,31 @@ fn wa_edits(input: WaInput, target: i64, cancel: bool) -> Vec<WdEdit> ! alloc {
   return move edits;
 }
 
+pub fn wa_member(ids: Vec<String>, id: str) -> bool
+  ensures result ==> (exists k in 0..len(ids): string_eq(ids[k],id))
+  ensures (exists k in 0..len(ids): string_eq(ids[k],id)) ==> result
+{
+  for i in 0..len(ids) invariant forall k in 0..i: !string_eq(ids[k],id) {
+    if string_eq(vec_get::<String>(ids,i),id) { return true; }
+  }
+  return false;
+}
+
 fn wa_pending(pending: Vec<String>, files: Vec<String>) -> Vec<i64> ! alloc
   ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(pending)
   ensures forall k in 1..len(result): result[k-1] < result[k]
+  ensures forall k in 0..len(result): !wa_member(files,pending[result[k]])
+  ensures forall j in 0..len(pending): !wa_member(files,pending[j]) ==> (exists k in 0..len(result): result[k] == j)
 {
   let mut kept: Vec<i64> = vec_new::<i64>();
   for i in 0..len(pending)
     invariant len(kept) <= i
     invariant forall k in 0..len(kept): 0 <= kept[k] && kept[k] < i
     invariant forall k in 1..len(kept): kept[k-1] < kept[k]
+    invariant forall k in 0..len(kept): !wa_member(files,pending[kept[k]])
+    invariant forall j in 0..i: !wa_member(files,pending[j]) ==> (exists k in 0..len(kept): kept[k] == j)
   {
-    if !wr_one_of(files,vec_get::<String>(pending,i)) { kept = vec_push::<i64>(move kept,i); }
+    if !wa_member(files,vec_get::<String>(pending,i)) { kept = vec_push::<i64>(move kept,i); }
   }
   return move kept;
 }

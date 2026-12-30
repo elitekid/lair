@@ -1,3 +1,4 @@
+import { publishTurnStart, turnStartInput, turnStartNative, type TurnAdmission, type TurnChanges } from './store-turn-start';
 import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
 import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
@@ -642,6 +643,52 @@ export function cancelSentTurn(db: SessionDb, ctx: SaveState, next: Session, rem
 function checkAcceptReady(ready: number): void {
   if (ready === 27) throw new WireError(wire('wireRecords.store.sendDraftRevisionInvalid'), '전송할 초안의 저장 버전을 확인할 수 없어.');
   if (ready === 28) throw new WireError(wire('wireRecords.store.requestSessionRemoved'), '삭제한 대화라 요청을 받지 않았어.');
+}
+
+/** The new turn is the final save row. Native admission adds it to the full
+ * group only after validating the reservation. Retries reuse its original text. */
+export function acceptTurn(db: SessionDb, ctx: SaveState, session: Session, command: TurnAdmission, blocked: boolean): void {
+  const { turn, spec } = command;
+  const temporary = ctx.isTemporary(session.id);
+  const input = turnStartInput(session, command, blocked, temporary);
+  input.revision = spec.draftRevision === undefined ? '' : countValue(spec.draftRevision);
+  input.removed = !temporary && ctx.removed.has(session.id);
+  input.archived = !temporary && ctx.packs.has(session.id);
+  const rows = new SaveRows();
+  let text = '';
+  if (!blocked && !temporary && !input.removed && !input.archived) {
+    turnInput(rows, session, FULL);
+    const flags = undefinedText(turn);
+    if (flags) {
+      rows.plan.push(rows.texts.length, -1, -1, flags);
+      rows.plan[4] = rows.plan.length;
+    }
+    text = storedText(turn);
+    planHead(rows, session);
+    for (const ref of input.receipts) ref.at = new Date().toISOString();
+    input.headOrder = Object.keys(session).filter(key => !['turns', 'delegations', 'compactions'].includes(key)).map(key => JSON.stringify(key));
+  }
+  const native = turnStartNative();
+  let changes: TurnChanges;
+  commitSessions(db, ctx, rows, () => {
+    const result = native.swStartTurn(db, input, text, ...rows.sessionValues());
+    // Preflight refusals never reached the transaction or its fingerprint caches.
+    if (result.conflict || result.saved.code === 27 || result.saved.code === 28 || result.saved.code === 29) rows.targets.clear();
+    if (result.conflict) throw new WireError(wire('wireWork.recovery.pendingChanged'), '이어 가기 예약이 바뀌어 시작하지 않았어.');
+    if (!blocked && temporary) ctx.refuseEndedTemporary(session.id);
+    if (result.saved.code === 29) throw archivedError();
+    checkAcceptReady(result.saved.code);
+    changes = result.changes;
+    return result.saved;
+  });
+  if (blocked) return;
+  if (temporary) {
+    for (const { hostId, requestId, state, executionId, rebind } of changes!.receipts) {
+      ctx.temporaryLedger.acceptReceipt({ hostId, requestId, state, executionId, ...(rebind ? { rebind: true as const } : {}) }, session.id);
+    }
+    ctx.temporaryLedger.clearDraftIfSent(session.id, spec.draftRevision, spec.text);
+  }
+  publishTurnStart(session, turn, changes!);
 }
 
 export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRevision?: number, sentText?: string, receipt?: ReceiptAccept | ReceiptAccept[], currentTurnId?: string): Draft {

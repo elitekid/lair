@@ -2,6 +2,7 @@
 import type { Turn, TurnStatus } from '../../shared/contracts';
 import { SESSION_TURNS_MAX } from '../../shared/turn-diff';
 import { redactProviderKeys } from '../provider-accounts';
+import { storeNative } from '../store-native';
 import { logText } from '../runtime-log';
 import { wire, wireLocal, wireOf, WireError, type WireText } from '../../shared/i18n/wire';
 
@@ -58,14 +59,9 @@ export function firstLine(text: string | undefined, maximum = 200): string {
   return plain.length > maximum ? `${plain.slice(0, maximum).replace(/[\uD800-\uDBFF]$/, '')}…` : plain;
 }
 
-/** Collapse whitespace and truncate new chat titles at word boundaries. If whitespace falls in the first half, cut at the character limit without splitting surrogate pairs. Omit ellipses. */
-export function cutTitle(text: string, max = 48): string {
-  const plain = text.replace(/\s+/g, ' ').trim();
-  if (plain.length <= max) return plain;
-  const space = plain.slice(0, max + 1).lastIndexOf(' ');
-  if (space > max / 2) return plain.slice(0, space).trimEnd();
-  const last = plain.charCodeAt(max - 1);
-  return plain.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max).trimEnd();
+/** Title for a new chat. The rule lives in store_turn_start.pruv, which also titles admitted requests. */
+export function cutTitle(text: string): string {
+  return JSON.parse(storeNative<{ wtCut(raw: string): string }>().wtCut(JSON.stringify(text))) as string;
 }
 
 /** Shared randomUUID format for conversation, project and request ID validation. */

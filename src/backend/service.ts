@@ -100,7 +100,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { applyQueueResult, dropEmptyQueue, keepDeliveries, publishQueueClone, pushItem, removeIds, replaceQueue, setStuck, withQueue } from './queue-state';
+import { applyQueueResult, publishQueueClone, replaceQueue, setStuck, withQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -171,11 +171,11 @@ import { writeKeyOrExplain } from './write-key';
 import { currentDelegation, DELIVERED_KEPT, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
-import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
+import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, composeDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, composeDelivery, queueDelivery, quietStart, readTurnPart, refuseQueueAction, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, runningSettingOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -234,7 +234,7 @@ import { decisionLimit, refreshDecisionLogin } from './process-decision-state';
 import { adoptRules } from './rule-rows';
 import { adoptUserConsent, createDecisionCommit, createSettingsCommit } from './settings-commit';
 import { dispatchAttachmentSource, findDispatchAttachment, receiptHasLegacyNullAttachmentSha } from './receipt-dispatch';
-import { MAX_FOLDER_ROOT_HISTORY, SessionStore, STORE_VERSION, storableActivity, storableChanges, recoverySettingsOf, type AppSettings, type FirstRunRecord, type KeptFiles, type ReceiptAccept, type StoredReceipt } from './store';
+import { MAX_FOLDER_ROOT_HISTORY, SessionStore, STORE_VERSION, storableActivity, storableChanges, recoverySettingsOf, type AppSettings, type FirstRunRecord, type KeptFiles, type StoredReceipt } from './store';
 import { checkFolderRoot, createRealFolder as createRealFolderUnder, delegationFolder, folderLock, pathWithinProject, sessionPathWithin, SnapshotPathChecks, type PathChecks, validateWorkspace, within } from './workspace';
 import { placeFolder as placeFolderOf, projectFolder as projectFolderOf, type PlaceDeps } from './folder-placement';
 import { firstRunOpen, firstRunRoute, markFirstRun } from './first-run-route';
@@ -4468,8 +4468,9 @@ export class SessionService {
       // quietStart computes parent notification suppression at launch. Check the originating turn for delegation results and omit the flag if human requests are mixed in.
       if (quietStart(session, spec) || childQuiet(session, spec, origin)) turn.noParentReport = true;
       // Include the destination on the first request after a workspace move. Repeat it if the previous request ended before delivery.
-      const unsent = (session.relocations ?? []).filter(item => !dispatchedTurn(session, item.deliveredTurnId));
-      if (unsent.length && !samePath(unsent[0].from, session.projectPath)) turn.relocated = { from: unsent[0].from, to: session.projectPath };
+      const relocations = session.relocations ?? [];
+      const unsent = relocations.flatMap((item, index) => dispatchedTurn(session, item.deliveredTurnId) ? [] : [index]);
+      if (unsent.length && !samePath(relocations[unsent[0]].from, session.projectPath)) turn.relocated = { from: relocations[unsent[0]].from, to: session.projectPath };
       const queuedDeliveries = queuedDeliveriesForStart(session, spec);
       const delivery = composeDelivery(this.deliveryDeps, session, [...(spec.fromQueue ?? []), ...queuedDeliveries].flatMap(item => item.delivery ?? []),
         { cutLong: canReadMoreOn(this.appActionsOn(), session, engineId, { threadId: session.engineThreads?.[this.turnSlot(turn)]?.threadId }) });
@@ -4491,72 +4492,43 @@ export class SessionService {
         turn.merged = userItems.map(item => ({ id: item.id, text: item.text, createdAt: item.createdAt, requestSource: item.requestSource,
           ...(item.attachments?.length ? { attachmentIds: item.attachments.map(file => file.id) } : {}) }));
       }
-      // Recheck continuation scheduling synchronously just before admission. Remove the schedule and accept the request in one save.
-      if (spec.recovery && (session.turns.at(-1)?.id !== spec.recovery.turnId || (spec.recovery.pendingId !== undefined && session.recovery?.id !== spec.recovery.pendingId))) {
-        throw new WireError(wire('wireWork.recovery.pendingChanged'), '이어 가기 예약이 바뀌어 시작하지 않았어.');
-      }
-      // Just before auto-continuation admission, synchronously recheck the latest request, open budget, working card, stop and continuation flags, and wait reasons including held queue resumption.
-      if (spec.autoContinue && spec.autoContinue.round > 0 && !autoContinueStillHolds(this.autoContinueDeps, session, spec.autoContinue.from, budgetRef)) throw new RecoveryBusyError(wire('wireWork.recovery.chatBusy'), '지금은 이 대화가 다른 일을 하고 있어 자동 이어가기를 미뤘어.');
-      // Preparation may exhaust the budget. Recheck synchronously at admission and hold without starting if stopped.
-      if (this.budget.budgets.isHalted(budgetRef)) { haltedBeforeSend = true; throw new Error('budget halted'); }
-      turn.budget = { ...budgetRef };
-      if (spec.settingsTopic) turn.settingsTopic = spec.settingsTopic;
-      // Apply the selected size at turn admission so earlier preparation failures never raise the cap. store.accept soon persists this session's own budget.
-      this.budget.raise(budgetRef, this.budget.startSize(spec), budgetRef.sessionId === session.id);
-      const accepted = this.store.copyForSave(session);
-      // Transfer open browser waits from the previous request when starting without human text (delegation results, automatic queue runs, etc.).
-      this.browserCowork.waits.moveOpen(accepted, turn);
-      accepted.turns.push(turn);
-      if (accepted.recovery) {
-        // Accepting a new request cancels the schedule unless it is a continuation, which consumes it.
-        // On cancellation replace the chain's hold reason with generic failure text.
-        if (spec.recovery) delete accepted.recovery; else cancelRecoveryIn(accepted);
-      }
-      if (spec.recovery?.select) {
-        accepted.engine = engineId; accepted.model = model;
-        if (target.account) accepted.account = target.account.id; else delete accepted.account;
-        if (keptEffort) accepted.effort = keptEffort; else delete accepted.effort;
-      }
-      // Clear the branch copy now that the request carries the delivery text.
-      if (branchFirst) clearBranchSource(accepted.branch?.first, carried);
-      if (branchFirst && turn.chatRefs && accepted.branch?.first) delete accepted.branch.first.chatRefs;
-      if (turn.relocated) {
-        for (const item of accepted.relocations ?? []) if (!dispatchedTurn(session, item.deliveredTurnId)) item.deliveredTurnId = turn.id;
-      }
-      if (spec.fromQueue) {
-        const ids = new Set(spec.fromQueue.map(item => item.id));
-        removeIds(accepted, ids);
-        if (delivery.deferred.length) {
-          pushItem(accepted, { id: randomUUID(), text: '', createdAt: turn.createdAt, state: 'pending', delivery: delivery.deferred });
+      const admission = {
+        spec, turn, receiptRefs, queuedDeliveries, delivery, carried, unsent,
+        candidate: session.turns.length ? '' : chatRefPlain(turn.prompt) || spec.attachments[0]?.name || wireText.in(this.newChatLanguage(), 'wireWork.title.fileCheck'),
+        legacy: RECOVERY_HOLD_REASON, failed: RECOVERY_FAILED_HOLD_REASON,
+      };
+      let accepted: Session;
+      let beforeAccept: Target;
+      let halted = false;
+      try {
+        // Just before auto-continuation admission, synchronously recheck the latest request, open budget, working card, stop and continuation flags, and wait reasons including held queue resumption.
+        if (spec.autoContinue && spec.autoContinue.round > 0 && !autoContinueStillHolds(this.autoContinueDeps, session, spec.autoContinue.from, budgetRef)) throw new RecoveryBusyError(wire('wireWork.recovery.chatBusy'), '지금은 이 대화가 다른 일을 하고 있어 자동 이어가기를 미뤘어.');
+        // Preparation may exhaust the budget. Recheck synchronously at admission and hold without starting if stopped.
+        if (this.budget.budgets.isHalted(budgetRef)) { halted = true; throw new Error('budget halted'); }
+        turn.budget = { ...budgetRef };
+        if (spec.settingsTopic) turn.settingsTopic = spec.settingsTopic;
+        // Apply the selected size at turn admission so earlier preparation failures never raise the cap. store.acceptTurn soon persists this session's own budget.
+        this.budget.raise(budgetRef, this.budget.startSize(spec), budgetRef.sessionId === session.id);
+        accepted = this.store.copyForSave(session);
+        // Transfer open browser waits from the previous request when starting without human text (delegation results, automatic queue runs, etc.).
+        this.browserCowork.waits.moveOpen(accepted, turn);
+        beforeAccept = pinned ? this.recoveryTargetOf(pinned.engine, pinned.account) : this.targetOf(session)!;
+        if ((spec.recovery?.to.credit && !recoveryCreditReady(spec.recovery.to, this.startAccount))
+          || !this.targetReady(beforeAccept) || beforeAccept.engine !== target.engine || beforeAccept.account?.id !== target.account?.id) {
+          throw this.targetBlockedError(beforeAccept);
         }
+        const acceptModelProblem = this.providerModelProblem(beforeAccept, model);
+        if (acceptModelProblem) throw new WireError(PROVIDER_MISSING_MODEL_PICK_WIRE, acceptModelProblem);
+        // Skip admission and execution if the temporary session began closing during preparation.
+        this.refuseEnding(session.id);
+      } catch (error) {
+        // A stale reservation takes precedence over later launch failures. No save on this path.
+        if (spec.recovery) this.store.acceptTurn(session, admission, true);
+        haltedBeforeSend = halted;
+        throw error;
       }
-      else {
-        // Consume composer attachments and remove queued delegation results in the same admission save. Leave omitted results queued.
-        accepted.pendingAttachments = (accepted.pendingAttachments ?? []).filter(file => !spec.attachments.some(attachment => attachment.id === file.id));
-        const taken = new Set(queuedDeliveries.map(item => item.id));
-        if (taken.size) {
-          keepDeliveries(accepted, new Map((accepted.queue ?? []).filter(item => taken.has(item.id))
-            .map(item => [item, item.delivery!.filter(id => !delivery.included.includes(id) && undelivered(session, id))])));
-        }
-      }
-      dropEmptyQueue(accepted);
-      accepted.updatedAt = turn.createdAt;
-      // Branches already have a title derived from the original. Preserve it on the first request even without copied requests.
-      if (accepted.turns.length === 1 && !accepted.customTitle && !accepted.branch && !accepted.temporary && !accepted.scheduled) accepted.title = cutTitle(chatRefPlain(turn.prompt) || spec.attachments[0]?.name || wireText.in(this.newChatLanguage(), 'wireWork.title.fileCheck'));
-      const beforeAccept = pinned ? this.recoveryTargetOf(pinned.engine, pinned.account) : this.targetOf(session)!;
-      if ((spec.recovery?.to.credit && !recoveryCreditReady(spec.recovery.to, this.startAccount))
-        || !this.targetReady(beforeAccept) || beforeAccept.engine !== target.engine || beforeAccept.account?.id !== target.account?.id) {
-        throw this.targetBlockedError(beforeAccept);
-      }
-      const acceptModelProblem = this.providerModelProblem(beforeAccept, model);
-      if (acceptModelProblem) throw new WireError(PROVIDER_MISSING_MODEL_PICK_WIRE, acceptModelProblem);
-      // Skip admission and execution if the temporary session began closing during preparation.
-      this.refuseEnding(session.id);
-      const receiptAccepts: ReceiptAccept[] = receiptRefs.map(ref => ({ hostId: ref.hostId, requestId: ref.requestId, state: 'accepted' as const, executionId: turn.id,
-        // Queued text returned undelivered from the prior turn because delivered follow-ups leave the queue. Rebind it to this run.
-        ...(spec.fromQueue?.some(item => item.id === ref.requestId) ? { rebind: true as const } : {}) }));
-      if (!appMade) this.budget.budgets.startHumanRequest(budgetRef, accepted, !spec.budget && !spec.fromQueue?.some(item => item.budget)); // Clear the auto-continuation flag and prior card from the accepted copy for a new request.
-      this.store.accept(accepted, spec.draftRevision, spec.text, receiptAccepts.length ? receiptAccepts : undefined);
+      if (!appMade) this.budget.budgets.startHumanRequest(budgetRef, accepted, !spec.budget && !spec.fromQueue?.some(item => item.budget));
+      this.store.acceptTurn(accepted, admission);
       if (spec.recovery) logTargetSwitch(accepted.id, spec.recovery.chain);
       else if (spec.execution && spec.startChoice) logTargetSwitch(accepted.id, spec.startChoice);
       this.clearRecoveryTimer(accepted.id);

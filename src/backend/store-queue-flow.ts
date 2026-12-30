@@ -25,13 +25,27 @@ function byId<T extends { id: string }>(rows: T[] | undefined, ids: Set<string>)
   return index;
 }
 
+export function deliveryRows(session: Session, ids: Set<string>) {
+  const children = byId(session.childResults, ids);
+  const delegations = byId(session.delegations, ids);
+  return (item: QueuedRequest) => ids.size ? (item.delivery ?? []).map(id => {
+    const child = children.get(id), row = delegations.get(id);
+    return {
+      id, child: !!child, received: !!child?.deliveredTurnId, dropped: !!child?.droppedAt, created: child?.createdAt ?? '',
+      delegation: !!row, status: row?.status ?? '', restart: row?.restartNotice === true, canceled: !!row?.deliveryCanceled,
+      delivered: !!row?.deliveredTurnId, corrected: row?.correctedAt !== undefined,
+      correctionSent: row?.correctionDeliveredTurnId !== undefined,
+      completed: row?.completedAt ?? '', hasCompleted: row?.completedAt != null,
+    };
+  }) : [];
+}
+
 export function flowInput(session: Session, queue: QueuedRequest[], command: QueueFlow) {
   const hold = command.kind === 'hold' ? command : undefined;
   const stopped = hold?.after?.stopRequestedAt ?? hold?.after?.completedAt;
   const drain = command.kind === 'drain';
   const ids = new Set(drain || stopped !== undefined ? queue.flatMap(item => item.delivery ?? []) : []);
-  const children = byId(session.childResults, ids);
-  const delegations = byId(session.delegations, ids);
+  const results = deliveryRows(session, ids);
   const turns = drain && ids.size && unreadFacts(session)?.open !== 0 ? session.turns : [];
   return {
     kind: command.kind, origin: JSON.stringify(command.kind === 'release' ? command.origin : hold?.after?.recovery?.origin) ?? '',
@@ -46,16 +60,7 @@ export function flowInput(session: Session, queue: QueuedRequest[], command: Que
       continuation: !!item.continuation, folder: !!item.folderWait, execution: !!item.execution, topic: !!item.settingsTopic,
       sender: senderRow(item.sentFrom), aiWritten: !!item.aiWritten, budget: !!item.budget,
       owner: item.budget?.sessionId ?? '', budgetId: item.budget?.budgetId ?? '', order: drain ? [] : order(item),
-      results: ids.size ? (item.delivery ?? []).map(id => {
-        const child = children.get(id), row = delegations.get(id);
-        return {
-          id, child: !!child, received: !!child?.deliveredTurnId, dropped: !!child?.droppedAt, created: child?.createdAt ?? '',
-          delegation: !!row, status: row?.status ?? '', restart: row?.restartNotice === true, canceled: !!row?.deliveryCanceled,
-          delivered: !!row?.deliveredTurnId, corrected: row?.correctedAt !== undefined,
-          correctionSent: row?.correctionDeliveredTurnId !== undefined,
-          completed: row?.completedAt ?? '', hasCompleted: row?.completedAt != null,
-        };
-      }) : [],
+      results: results(item),
     })),
   };
 }

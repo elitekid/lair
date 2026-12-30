@@ -1529,7 +1529,9 @@ pub fn sw_cancel_sent_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, 
   return move out;
 }
 
-pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>, accept_rows: Vec<String>, write_draft_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>, accept_rows: Vec<String>, write_draft_rows: Vec<String>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
+{
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let turns: SwTurns = sw_plan(s.written,ids,texts,plan,false,inout out);
@@ -1783,6 +1785,7 @@ pub fn sw_retract_ready(inout s: SessionDb, removed: bool, text: str, revision: 
 }
 
 pub fn sw_accept_ready(inout s: SessionDb, removed: bool, revision: str) -> i64 ! fs, alloc
+  ensures len(s.cold) == len(old(s.cold)) && len(s.written) == len(old(s.written)) && s.pending_notices == old(s.pending_notices)
   ensures result == 0 || result == 27 || result == 28
   ensures removed ==> result != 0
   ensures result == 28 ==> removed
