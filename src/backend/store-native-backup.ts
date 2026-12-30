@@ -12,8 +12,36 @@ export interface ArchiveStep { kind: number; error: string; read: number; total:
 interface ArchiveImport { readonly __archiveImport: unique symbol }
 interface ArchiveDelete { readonly __archiveDelete: unique symbol }
 
+interface BkLane { readonly __bkLane: unique symbol }
+interface BkIdentity { devHi: number; devLo: number; inoHi: number; inoLo: number }
+interface BkTask {
+  source: string; target: string; path: string; archive: string; outcomes: boolean;
+  previous: string; recorded: boolean; expected: string;
+}
+interface BkWalk {
+  data: string; root: string; names: string[]; archive: string; upgrade: boolean;
+  settled: string[]; previous: string; expected: { path: string; sha256: string }[];
+}
+interface BkReply extends StoreResult {
+  why: { call: string; at: string }; id: BkIdentity;
+  files: { path: string; size: number; sha256: string }[]; folders: string[]; later: string[]; recovered: string[]; tasks: BkTask[];
+}
+
 interface Native {
   PruvCancel: new () => Stop;
+  bkCopyFile(flag: Stop, source: string, target: string, stream: boolean): Promise<BkReply>;
+  bkCloneFile(flag: Stop, source: string, target: string): Promise<BkReply>;
+  bkMatchingFile(flag: Stop, root: string, path: string, expected: string): Promise<BkReply>;
+  bkWalk(flag: Stop, request: BkWalk): Promise<BkReply>;
+  bkLane(failure: Stop): Promise<BkLane>;
+  bkBatch(lane: BkLane, flag: Stop, tasks: BkTask[], dirs: string[]): Promise<BkReply>;
+  bkSyncDirectory(path: string): Promise<BkReply>;
+  bkCreateFolder(parent: string, base: string): Promise<BkReply>;
+  bkIdentity(folder: string): Promise<BkReply>;
+  bkRemoveAborted(folder: string, parent: string, original: BkIdentity): Promise<BkReply>;
+  bkReadManifest(path: string, limit: number): Promise<BkReply>;
+  bkStageManifest(folder: string, text: string): Promise<BkReply>;
+  bkPublishManifest(folder: string): Promise<BkReply>;
   sbVerifyFilesAsync(flag: Stop, args: string): Promise<StoreResult>;
   sbVerified(integrity: string, matches: boolean): boolean;
   sbArchiveNewer(version: number): boolean;
@@ -25,7 +53,6 @@ interface Native {
   sbCompactNeeded(db: SessionDb, before: number, threshold: number): StoreResult;
   sbCompact(db: SessionDb, path: string): StoreResult;
   sbSnapshotAsync(flag: Stop, src: string, dest: string): Promise<StoreResult>;
-  sbCloneAsync(src: string, dest: string): Promise<number>;
   sbBackupArchiveAsync(src: string, dest: string): Promise<StoreResult>;
   sbCheckArchiveAsync(path: string, readOnly: boolean): Promise<StoreResult>;
   sbInspectAsync(flag: Stop, path: string, backup: boolean, expected: string): Promise<StoreResult>;

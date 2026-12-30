@@ -72,3 +72,107 @@ pub fn resolve_full(path: &str) -> String {
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 }
+
+// Raw OS errors for operations that do not set the bridge's thread-local errno.
+fn bk_errno(error: std::io::Error) -> i64 {
+    error.raw_os_error().map_or(-1, i64::from)
+}
+
+pub fn bk_through() -> i64 {
+    #[cfg(target_os = "macos")]
+    { i64::from(libc::O_SYNC) }
+    #[cfg(not(target_os = "macos"))]
+    { 0 }
+}
+
+pub fn bk_create(path: &str, mode: i64, flags: i64, err: &mut i64) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode as u32).custom_flags(libc::O_NOFOLLOW | flags as i32);
+    }
+    #[cfg(windows)]
+    let _ = (mode, flags);
+    #[cfg(windows)]
+    let path = filesystem::namespaced(path);
+    *err = 0;
+    options.write(true).create_new(true).open(path).map_err(|e| *err = bk_errno(e)).ok()
+}
+
+pub fn bk_nofollow() -> i64 {
+    #[cfg(unix)]
+    { i64::from(libc::O_NOFOLLOW) }
+    #[cfg(windows)]
+    { 0 }
+}
+
+pub fn bk_open(path: &str, flags: i64, err: &mut i64) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(flags as i32);
+    }
+    // libuv opens with FILE_FLAG_BACKUP_SEMANTICS, so a folder opens and fails the regular file check.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _ = flags;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(windows)]
+    let path = filesystem::namespaced(path);
+    *err = 0;
+    options.read(true).open(path).map_err(|e| *err = bk_errno(e)).ok()
+}
+
+pub fn bk_write(file: &mut std::fs::File, bytes: &[u8], err: &mut i64) -> i64 {
+    use std::io::Write;
+    *err = 0;
+    file.write(bytes).map_or_else(|e| { *err = bk_errno(e); 0 }, |n| n as i64)
+}
+
+pub fn bk_sync(file: &std::fs::File) -> i64 {
+    let synced = file.sync_all();
+    // macOS volumes such as SMB refuse F_FULLFSYNC, the only flush Rust asks for. Settle for less in the order libuv does.
+    #[cfg(target_os = "macos")]
+    let synced = synced.or_else(|_| {
+        use std::os::fd::AsRawFd;
+        // SAFETY: F_BARRIERFSYNC takes no argument and the descriptor stays open for the call.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 { return Ok(()); }
+        rustix::fs::fsync(file).map_err(std::io::Error::from)
+    });
+    synced.map_or_else(bk_errno, |_| 0)
+}
+
+#[cfg(unix)]
+pub fn bk_chmod(file: &std::fs::File, mode: i64) -> i64 {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(mode as u32)).map_or_else(bk_errno, |_| 0)
+}
+
+#[cfg(windows)]
+pub fn bk_chmod(file: &std::fs::File, mode: i64) -> i64 {
+    file.metadata().and_then(|meta| {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(mode & 0o200 == 0);
+        file.set_permissions(permissions)
+    }).map_or_else(bk_errno, |_| 0)
+}
+
+#[cfg(unix)]
+pub fn bk_close(file: std::fs::File) -> i64 {
+    use std::os::fd::IntoRawFd;
+    // SAFETY: Transfer the owned descriptor exactly once, including on EINTR.
+    unsafe { rustix::io::try_close(file.into_raw_fd()) }.map_or_else(|e| i64::from(e.raw_os_error()), |_| 0)
+}
+
+#[cfg(windows)]
+pub fn bk_close(file: std::fs::File) -> i64 {
+    use std::os::windows::io::IntoRawHandle;
+    // SAFETY: Transfer sole ownership of the handle to CloseHandle.
+    if unsafe { windows_sys::Win32::Foundation::CloseHandle(file.into_raw_handle()) } == 0 {
+        bk_errno(std::io::Error::last_os_error())
+    } else { 0 }
+}

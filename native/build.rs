@@ -723,8 +723,11 @@ fn generate(module: &str) {
             .args(["--napi-state", "McpStdio", "--napi-sync", "mcp_send", "--napi-loop", "mcp_next", "--napi-loop", "mcp_leave"])
             // One login import from another browser (browser_import*.pruv).
             .args(["--napi-state", "BiJob", "--napi-sync", "bi_open", "--napi-sync", "bi_open_file"])
+            // Engine history cleanup (retention.pruv).
+            .args(["--napi-state", "RtJob"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
+            .args(["--napi-state", "BkLane"])
             // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.
             .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "RuleView", "--napi-state", "WrState", "--napi-state", "WmApply", "--napi-state", "WrRun", "--napi-state", "WuRules"])
             // Git and gh children (github.pruv, candidate.pruv) and shell commands (commands.pruv, connector.pruv, script.pruv) run side by side on their own lanes.

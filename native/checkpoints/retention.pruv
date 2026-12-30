@@ -1,0 +1,394 @@
+// Engine history. Each job keeps the first live snapshot and pauses only for a nonempty deletion batch.
+const RT_DAY_MS: f64 = 86400000.0;
+const RT_CLAUDE_KEEP_MS: f64 = 14.0 * RT_DAY_MS;
+const RT_CODEX_KEEP_MS: f64 = 30.0 * RT_DAY_MS;
+const RT_SLUG_MAX: i64 = 200;
+const RT_WALK_DEPTH: i64 = 4;
+
+pub struct RtItem { path: String, id: String, age: f64, bytes: f64, side: bool }
+pub struct RtJob {
+  claude: bool, platform: i64, now: f64, root: String, real: String,
+  accounts: Vec<String>, years: Vec<String>, months: Vec<String>, leaves: Vec<String>,
+  started: bool, allowed: HashSet<String>, live: HashSet<String>, reals: HashMap<String,String>,
+  dir: String, pending: Vec<RtItem>, count: f64, bytes: f64
+}
+pub struct RtStep { done: bool, count: f64, bytes: f64 }
+
+pub fn rt_new(directory: str, claude: bool, platform: i64, now: f64, bytes: f64) -> RtJob ! alloc {
+  return RtJob {
+    claude: claude, platform: platform, now: now, root: join(is_windows(),directory,"engine-homes"), real: string_new(),
+    accounts: vec_new::<String>(), years: vec_new::<String>(), months: vec_new::<String>(), leaves: vec_new::<String>(),
+    started: false, allowed: set_new::<String>(), live: set_new::<String>(), reals: map_new::<String,String>(),
+    dir: string_new(), pending: vec_new::<RtItem>(), count: 0.0, bytes: bytes
+  };
+}
+
+// Check the entry itself (including junctions) and the resolved path at a component boundary.
+fn rt_safe_dir(path: str, root: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  if info.kind != 2 { return false; }
+  let real: String = realpath(path,inout err);
+  return err == 0 && within_key(root,real,true,if is_windows() { 2 } else { 0 });
+}
+
+fn rt_date_part(name: str, width: i64) -> bool {
+  if len(name) != width { return false; }
+  for i in 0..len(name) { if !sh_digit(name[i]) { return false; } }
+  return true;
+}
+
+// Store paths in reverse so popping resumes in readdir order.
+fn rt_sub_dirs(dir: str, root: str, width: i64, flag: Stop) -> Vec<String> ! fs, alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut err: i64 = 0;
+  let entries: Vec<DirItem> = c_entries(dir,flag,inout err);
+  if err != 0 { return move out; }
+  for i in 0..len(entries) {
+    if cancelled(flag) { break; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    if entry.kind != 2 || (width != 0 && !rt_date_part(entry.name,width)) { continue; }
+    let path: String = join(is_windows(),dir,entry.name);
+    if rt_safe_dir(path,root) { wr_push(inout out,move path); }
+  }
+  vec_reverse::<String>(inout out);
+  return move out;
+}
+
+// Return names for validAccountId. Only walk names from the native listing.
+pub fn rt_accounts(inout s: RtJob, flag: Stop) -> Vec<String> ! fs, alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut err: i64 = 0;
+  let real: String = realpath(s.root,inout err);
+  if err != 0 || len(real) == 0 || !rt_safe_dir(s.root,real) { return move names; }
+  let homes: String = join(is_windows(),s.root,if s.claude { "claude" } else { "codex" });
+  if !rt_safe_dir(homes,real) { return move names; }
+  s.accounts = rt_sub_dirs(homes,real,0,flag);
+  s.real = move real;
+  for i in 0..len(s.accounts) {
+    wr_push(inout names,basename(is_windows(),vec_get::<String>(s.accounts,i)));
+  }
+  vec_reverse::<String>(inout names);
+  return move names;
+}
+
+// JS /[^a-zA-Z0-9]/g consumes one UTF-16 code unit, including each half of a surrogate pair.
+fn rt_claude_slug(path: str) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(path) {
+    let c: i64 = path[i];
+    if c >= 128 && c < 192 { continue; }
+    if c >= 240 { gj_byte(inout out,45); }
+    gj_byte(inout out,if sh_alnum(c) { c } else { 45 });
+  }
+  return lossy(out);
+}
+
+// Collapse the suffix only for long names. A 200-unit name must not match a longer one.
+fn rt_slug_key(name: str, platform: i64) -> String ! alloc {
+  let folded: String = ot_fold(name,platform);
+  if too_long(folded,RT_SLUG_MAX) {
+    // A matching prefix is entirely ASCII. Never shorten a split character to 199 units.
+    let prefix: ref str = path_view(folded,0,RT_SLUG_MAX);
+    if len(prefix) == RT_SLUG_MAX { return add_text(string_from(prefix),"-"); }
+  }
+  return move folded;
+}
+
+fn rt_claude_slug_kept(dir: str, platform: i64, live: HashSet<String>) -> bool ! alloc {
+  let name: String = basename(is_windows(),dir);
+  let key: String = rt_slug_key(name,platform);
+  return set_contains::<String>(live,key);
+}
+
+fn rt_ids(values: Vec<String>) -> HashSet<String> ! alloc {
+  let mut ids: HashSet<String> = set_new::<String>();
+  for i in 0..len(values) {
+    wd_add_set(inout ids,vec_get::<String>(values,i));
+  }
+  return move ids;
+}
+
+fn rt_protect(inout names: HashSet<String>, path: str, platform: i64) -> () ! alloc {
+  let slug: String = rt_claude_slug(path);
+  if len(names) < MAX_LEN { let added: bool = set_insert::<String>(inout names,rt_slug_key(slug,platform)); }
+}
+
+// The empty string caches a failed realpath as well.
+fn rt_live_slugs(inout s: RtJob, folders: Vec<String>, flag: Stop) -> HashSet<String> ! fs, alloc {
+  let mut names: HashSet<String> = set_new::<String>();
+  for i in 0..len(folders) {
+    if cancelled(flag) { break; }
+    let path: ref str = vec_get::<String>(folders,i);
+    rt_protect(inout names,path,s.platform);
+    if let Some(cached) = map_get::<String,String>(s.reals,path) {
+      if len(cached) > 0 { rt_protect(inout names,cached,s.platform); }
+      continue;
+    }
+    let mut err: i64 = 0;
+    let mut real: String = realpath(path,inout err);
+    if err != 0 { real = string_new(); }
+    if len(real) > 0 { rt_protect(inout names,real,s.platform); }
+    if len(s.reals) < MAX_LEN { s.reals = map_insert::<String,String>(move s.reals,string_from(path),move real); }
+  }
+  return move names;
+}
+
+// An empty id means that the name did not match. The caller also filters .jsonl case-sensitively.
+fn rt_rollout_id(name: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(name);
+  let at: i64 = len(b)-42;
+  if at < 10 || !ms_at_ci(b,len(b)-6,".jsonl") || !ms_at_ci(b,0,"rollout-") || b[at-1] != 45 || !c_uuid(b,at) {
+    return string_new();
+  }
+  for i in 8..at-1 { if b[i] == 10 || sc_terminator(b,i) { return string_new(); } }
+  let id: ref str = path_view(name,at,at+36);
+  return id.to_lowercase();
+}
+
+fn rt_codex_rollout_expired(id: str, age: f64, live: HashSet<String>, fresh: HashSet<String>) -> bool
+  ensures result ==> len(id) > 0 && age > RT_CODEX_KEEP_MS && !set_contains::<String>(live,id) && !set_contains::<String>(fresh,id)
+  ensures len(id) > 0 && age > RT_CODEX_KEEP_MS && !set_contains::<String>(live,id) && !set_contains::<String>(fresh,id) ==> result
+{
+  return len(id) > 0 && age > RT_CODEX_KEEP_MS && !set_contains::<String>(live,id) && !set_contains::<String>(fresh,id);
+}
+
+// The final gate applies to both transcripts and side directories.
+fn rt_claude_expired(age: f64, live: bool, fresh: bool) -> bool
+  ensures result ==> !live && !fresh && age > RT_CLAUDE_KEEP_MS
+  ensures !live && !fresh && age > RT_CLAUDE_KEEP_MS ==> result
+{
+  return !live && !fresh && age > RT_CLAUDE_KEEP_MS;
+}
+
+fn rt_transcript_expired(age: f64, recent_side: bool) -> bool
+  ensures result ==> age > RT_CLAUDE_KEEP_MS && !recent_side
+  ensures age > RT_CLAUDE_KEEP_MS && !recent_side ==> result
+{
+  return age > RT_CLAUDE_KEEP_MS && !recent_side;
+}
+
+fn rt_sidecar_expired(age: f64, present: bool, doomed: bool) -> bool
+  ensures result ==> age > RT_CLAUDE_KEEP_MS && (!present || doomed)
+  ensures age > RT_CLAUDE_KEEP_MS && (!present || doomed) ==> result
+{
+  return age > RT_CLAUDE_KEEP_MS && (!present || doomed);
+}
+
+struct RtSize { newest: f64, bytes: f64 }
+
+fn rt_newest_and_size(dir: str, depth: i64, flag: Stop) -> Option<RtSize> ! fs, alloc
+  requires 0 <= depth && depth < RT_WALK_DEPTH
+  decreases RT_WALK_DEPTH-depth
+{
+  let mut err: i64 = 0;
+  let Some(own) = lstat(dir,inout err) else { return None; };
+  if own.kind != 2 { return None; }
+  let entries: Vec<DirItem> = c_entries(dir,flag,inout err);
+  if err != 0 { return None; }
+  let mut newest: f64 = own.mtime_ms;
+  let mut bytes: f64 = 0.0;
+  for i in 0..len(entries) {
+    if cancelled(flag) { return None; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    let path: String = join(is_windows(),dir,entry.name);
+    let Some(info) = lstat(path,inout err) else { continue; };
+    newest = f64_max(newest,info.mtime_ms);
+    if info.kind == 1 { bytes = bytes+f64(info.size); }
+    else if info.kind == 2 {
+      if depth+1 >= RT_WALK_DEPTH { return Some(RtSize { newest: f64(ar_now()), bytes: bytes }); }
+      let Some(inner) = rt_newest_and_size(path,depth+1,flag) else {
+        return Some(RtSize { newest: f64(ar_now()), bytes: bytes });
+      };
+      newest = f64_max(newest,inner.newest);
+      bytes = bytes+inner.bytes;
+    }
+  }
+  return Some(RtSize { newest: newest, bytes: bytes });
+}
+
+struct RtSide { path: String, age: f64, bytes: f64 }
+
+// Keep the first insertion position and the last value for case variants of the same UUID.
+fn rt_claude_batch(inout s: RtJob, dir: str, entries: Vec<DirItem>, flag: Stop) -> () ! fs, alloc {
+  let mut sides: HashMap<String,RtSide> = map_new::<String,RtSide>();
+  let mut order: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    if cancelled(flag) { return; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    if entry.kind != 2 || !c_uuid_name(entry.name) { continue; }
+    let path: String = join(is_windows(),dir,entry.name);
+    let mut size: RtSize = RtSize { newest: s.now, bytes: 0.0 };
+    if let Some(found) = rt_newest_and_size(path,0,flag) { size = found; }
+    let name: ref str = entry.name;
+    let id: String = name.to_lowercase();
+    if !map_contains::<String,RtSide>(sides,id) { wr_push(inout order,string_from(id)); }
+    if len(sides) < MAX_LEN {
+      sides = map_insert::<String,RtSide>(move sides,move id,RtSide { path: move path, age: s.now-size.newest, bytes: size.bytes });
+    }
+  }
+
+  let mut present: HashSet<String> = set_new::<String>();
+  let mut doomed: HashSet<String> = set_new::<String>();
+  for i in 0..len(entries) {
+    if cancelled(flag) { return; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    let name: ref str = entry.name;
+    if entry.kind != 1 || len(name) != 42 || !c_uuid(str_bytes(name),0) || !ms_at_ci(str_bytes(name),36,".jsonl") { continue; }
+    let stem: ref str = path_view(name,0,36);
+    let id: String = stem.to_lowercase();
+    wd_add_set(inout present,id);
+    let path: String = join(is_windows(),dir,name);
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else { continue; };
+    let mut recent: bool = false;
+    if let Some(side) = map_get::<String,RtSide>(sides,id) { recent = side.age <= RT_CLAUDE_KEEP_MS; }
+    let age: f64 = s.now-info.mtime_ms;
+    if info.kind == 1 && rt_transcript_expired(age,recent) && len(s.pending) < MAX_LEN {
+      wd_add_set(inout doomed,id);
+      s.pending = vec_push::<RtItem>(move s.pending,RtItem { path: move path, id: move id, age: age, bytes: f64(info.size), side: false });
+    }
+  }
+  for i in 0..len(order) {
+    if cancelled(flag) { return; }
+    let id: ref str = vec_get::<String>(order,i);
+    if let Some(side) = map_get::<String,RtSide>(sides,id) {
+      if rt_sidecar_expired(side.age,set_contains::<String>(present,id),set_contains::<String>(doomed,id)) && len(s.pending) < MAX_LEN {
+        s.pending = vec_push::<RtItem>(move s.pending,RtItem {
+          path: string_from(side.path), id: string_from(id), age: side.age, bytes: side.bytes, side: true
+        });
+      }
+    }
+  }
+}
+
+fn rt_codex_batch(inout s: RtJob, dir: str, entries: Vec<DirItem>, flag: Stop) -> () ! fs, alloc {
+  for i in 0..len(entries) {
+    if cancelled(flag) { return; }
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    let name: ref str = entry.name;
+    if entry.kind != 1 || !name.ends_with(".jsonl") { continue; }
+    let path: String = join(is_windows(),dir,entry.name);
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else { continue; };
+    if info.kind != 1 { continue; }
+    let id: String = rt_rollout_id(entry.name);
+    let age: f64 = s.now-info.mtime_ms;
+    if rt_codex_rollout_expired(id,age,s.live,s.live) && len(s.pending) < MAX_LEN {
+      s.pending = vec_push::<RtItem>(move s.pending,RtItem { path: move path, id: move id, age: age, bytes: f64(info.size), side: false });
+    }
+  }
+}
+
+fn rt_empty_dirs(claude: bool, dir: str) -> () ! fs, alloc {
+  let mut err: i64 = 0;
+  let empty: bool = c_rmdir(dir,inout err);
+  if !claude {
+    let month: String = project_dirname(is_windows(),dir);
+    let year: String = project_dirname(is_windows(),month);
+    let empty_month: bool = c_rmdir(month,inout err);
+    let empty_year: bool = c_rmdir(year,inout err);
+  }
+}
+
+// Resume at the next slug or day. Folders without candidates never require a JS round trip.
+fn rt_leaves(inout s: RtJob, flag: Stop) -> bool ! fs, alloc {
+  for i in 0..len(s.leaves) {
+    if cancelled(flag) { return false; }
+    let Some(dir) = vec_pop::<String>(inout s.leaves) else { break; };
+    if s.claude && rt_claude_slug_kept(dir,s.platform,s.live) { continue; }
+    let mut err: i64 = 0;
+    let entries: Vec<DirItem> = c_entries(dir,flag,inout err);
+    if err != 0 { continue; }
+    if s.claude { rt_claude_batch(inout s,dir,entries,flag); }
+    else { rt_codex_batch(inout s,dir,entries,flag); }
+    if cancelled(flag) { return false; }
+    if len(s.pending) > 0 { s.dir = move dir; return true; }
+    rt_empty_dirs(s.claude,dir);
+  }
+  return false;
+}
+
+// Drain the already open month and year before taking the next name at each level.
+fn rt_prune_codex_rollouts(inout s: RtJob, flag: Stop) -> bool ! fs, alloc {
+  for y in 0..len(s.years)+1 {
+    for m in 0..len(s.months)+1 {
+      if rt_leaves(inout s,flag) { return true; }
+      if cancelled(flag) { return false; }
+      let Some(month) = vec_pop::<String>(inout s.months) else { break; };
+      s.leaves = rt_sub_dirs(month,s.real,2,flag);
+    }
+    let Some(year) = vec_pop::<String>(inout s.years) else { break; };
+    s.months = rt_sub_dirs(year,s.real,2,flag);
+  }
+  return false;
+}
+
+fn rt_scan(inout s: RtJob, flag: Stop) -> bool ! fs, alloc {
+  for a in 0..len(s.accounts)+1 {
+    if s.claude {
+      if rt_leaves(inout s,flag) { return true; }
+    } else if rt_prune_codex_rollouts(inout s,flag) { return true; }
+    if cancelled(flag) { return false; }
+    let Some(account) = vec_pop::<String>(inout s.accounts) else { break; };
+    let name: String = basename(is_windows(),account);
+    if !set_contains::<String>(s.allowed,name) { continue; }
+    let root: String = join(is_windows(),account,if s.claude { "projects" } else { "sessions" });
+    if !rt_safe_dir(root,s.real) { continue; }
+    if s.claude { s.leaves = rt_sub_dirs(root,s.real,0,flag); }
+    else { s.years = rt_sub_dirs(root,s.real,4,flag); }
+  }
+  return false;
+}
+
+fn rt_remove(item: RtItem) -> bool ! fs {
+  let mut err: i64 = 0;
+  if item.side { w_remove(item.path,true,inout err); }
+  else { w_unlink(item.path,inout err); }
+  // Like rm(force), count a candidate which disappeared after measurement.
+  return err == 0 || fail_code(err) == 3;
+}
+
+fn rt_delete(inout s: RtJob, flag: Stop, fresh: HashSet<String>) -> () ! fs, alloc {
+  let pending: Vec<RtItem> = replace(inout s.pending,vec_new::<RtItem>());
+  let live_slug: bool = s.claude && rt_claude_slug_kept(s.dir,s.platform,s.live);
+  let fresh_slug: bool = s.claude && rt_claude_slug_kept(s.dir,s.platform,fresh);
+  if live_slug || fresh_slug { return; }
+  let mut removed: bool = false;
+  for i in 0..len(pending) {
+    if cancelled(flag) { break; }
+    let item: ref RtItem = vec_get::<RtItem>(pending,i);
+    let mut bytes: f64 = item.bytes;
+    if s.claude {
+      if !rt_claude_expired(item.age,live_slug,fresh_slug) { continue; }
+    } else {
+      // As in the JS walk, check the file after collecting fresh IDs. It may have grown during the pause.
+      let mut err: i64 = 0;
+      let Some(info) = lstat(item.path,inout err) else { continue; };
+      if info.kind != 1 || !rt_codex_rollout_expired(item.id,s.now-info.mtime_ms,s.live,fresh) { continue; }
+      bytes = f64(info.size);
+    }
+    if !rt_remove(item) { continue; }
+    s.bytes = s.bytes+bytes;
+    removed = true;
+    if !s.claude { s.count = s.count+1.0; }
+  }
+  if s.claude && removed { s.count = s.count+1.0; }
+  if !cancelled(flag) { rt_empty_dirs(s.claude,s.dir); }
+}
+
+pub fn rt_step(inout s: RtJob, flag: Stop, accounts: Vec<String>, live: Vec<String>) -> RtStep ! fs, alloc {
+  let mut snapshot: HashSet<String> = set_new::<String>();
+  if s.claude { snapshot = rt_live_slugs(inout s,live,flag); }
+  else { snapshot = rt_ids(live); }
+  if !s.started {
+    s.started = true;
+    s.allowed = rt_ids(accounts);
+    s.live = move snapshot;
+  } else if !cancelled(flag) && len(s.pending) > 0 {
+    rt_delete(inout s,flag,snapshot);
+  }
+  let mut more: bool = false;
+  if !cancelled(flag) { more = rt_scan(inout s,flag); }
+  return RtStep { done: !more, count: s.count, bytes: s.bytes };
+}

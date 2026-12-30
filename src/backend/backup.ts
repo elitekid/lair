@@ -1,9 +1,7 @@
 // Back up a consistent copy of app data in a fresh folder and record verification results in the manifest.
 // Exclude original workspace files, engine credentials, window layout and caches.
-import { createHash } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { RecordsBackup } from '../shared/contracts';
 import { WireError, wire, wireKo, wireOf, type WireText } from '../shared/i18n/wire';
 import { archivePaths } from './migrate/archive-db';
@@ -14,16 +12,11 @@ import type { SessionStore } from './store';
 import type { TrashRow } from './store-trash';
 import { fileLocation } from './trash-files';
 import { within } from './workspace';
-import { copyOnDisk, cutName } from './path-compare';
+import { cutName } from './path-compare';
+import { writeIoError } from './checkpoint-native';
 
-const CHUNK = 256 * 1024;
-/**
- * On macOS Node syncs with F_FULLFSYNC, which empties the drive cache and costs about 4 ms per file. Write each copy through to the drive instead.
- * The folder sync after the files, and the manifest sync before it is published, then empty that cache once for all of them.
- */
-const WRITE_THROUGH = process.platform === 'darwin' ? constants.O_SYNC : 0;
 /** project-sources contains project material copies. Exclude the rebuildable documents store. */
-/** boards holds capture board card images. copyTree skips missing folders. */
+/** boards holds capture board card images. The native walk skips missing folders. */
 export const COPIED_FOLDERS = ['attachments', 'packs', 'outcomes', 'project-sources', 'boards'];
 const EXCLUDED_ITEMS = [
   { ko: '작업 폴더 원본 파일', text: wire('wireRecords.backup.excluded.workspaceFiles') },
@@ -39,24 +32,42 @@ const EXCLUDED = EXCLUDED_ITEMS.map(item => item.ko);
 const EXCLUDED_I18N = EXCLUDED_ITEMS.map(item => item.text);
 /** Manifest size limit shared by inspection and selection. */
 export const MANIFEST_LIMIT = 50 * 1024 * 1024;
-/**
- * Open the manifest without following links and read via the same handle. Return null for nonregular files, oversized content or non-object JSON.
- * Use lstat before opening to reject links and FIFOs even on Windows without O_NOFOLLOW. Open with O_NONBLOCK to avoid waiting,
- * then recheck file identity using dev and ino.
- */
+
+type BackupNative = ReturnType<typeof backupNative>;
+type FileReply = Awaited<ReturnType<BackupNative['bkWalk']>>;
+
+function fileResult(result: FileReply, job?: BackupJob): FileReply {
+  const { code, why: { call, at } } = result;
+  switch (code) {
+    case 0: return result;
+    case -1:
+      job?.checkpoint();
+      throw new WireError(wire('wireRecords.backup.aborted'));
+    case -2: throw new WireError(wire('wireRecords.backup.notRegular', { source: at }));
+    case -3: throw new WireError(wire('wireRecords.backup.writeStalled'));
+    case -4: throw new WireError(wire('wireRecords.backup.sizeChanged', { source: at }));
+    case -5: throw new WireError(wire('wireRecords.backup.notFolder', { path: at }));
+    case -6: throw new WireError(wire('wireRecords.backup.tooManyFolders'));
+    case -7: throw writeIoError({ os: 0, errorName: 'ELOOP' }, call, at);
+  }
+  const error = writeIoError(code, call, at);
+  if (call === 'rename') {
+    error.message += ` -> '${result.message}'`;
+    Object.assign(error, { dest: result.message });
+  }
+  throw error;
+}
+
+async function fileCall(job: BackupJob | undefined, run: (flag: InstanceType<BackupNative['PruvCancel']>) => Promise<FileReply>): Promise<FileReply> {
+  return fileResult(await cancellable([job?.signal], run) as FileReply, job);
+}
+
+/** Native code reads and bounds the same file it checked. JSON parsing stays on the host. */
 export async function readManifestObject(file: string): Promise<Record<string, unknown> | null> {
-  const before = await lstat(file);
-  // Apply the same text length limit as inspect. UTF-8 uses at most three bytes per code unit, so skip only files beyond that byte bound before reading.
-  if (!before.isFile() || before.size > MANIFEST_LIMIT * 3) return null;
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.size > MANIFEST_LIMIT * 3) return null;
-    const raw = await handle.readFile('utf8');
-    if (raw.length > MANIFEST_LIMIT) return null;
-    const manifest: unknown = JSON.parse(raw);
-    return typeof manifest === 'object' && manifest !== null && !Array.isArray(manifest) ? manifest as Record<string, unknown> : null;
-  } finally { await handle.close(); }
+  const result = fileResult(await backupNative().bkReadManifest(file, MANIFEST_LIMIT));
+  if (result.missing) return null;
+  const manifest: unknown = JSON.parse(result.message);
+  return typeof manifest === 'object' && manifest !== null && !Array.isArray(manifest) ? manifest as Record<string, unknown> : null;
 }
 
 /** size and sha256 are those of the file in the backup, even where the records differ. unchecked is only read from backups of earlier 0.45.0 builds, which listed the recorded hash without reading the file. */
@@ -69,37 +80,15 @@ export interface ExternalFile { path: string; sha256: string; bytes: number }
 const PACKED_FORMAT = 69;
 /** Files handled at once before an update, when nothing else uses the disk. Backups beside the running app copy one file at a time. */
 const UPGRADE_LANES = 8;
-/** On macOS a file from this size on is cloned when the backup made before an update is finished: APFS shares its blocks instead of writing them again. */
-const CLONE_BYTES = 1024 * 1024;
-
-/** Runs up to `limit` jobs at once. After a failure no new job starts. drain waits for every started job before it reports the first failure. */
-class Lanes {
-  private readonly running = new Set<Promise<void>>();
-  private failure: { error: unknown } | undefined;
-  constructor(private readonly limit: number) {}
-  async add(run: () => Promise<void>): Promise<void> {
-    while (this.running.size >= this.limit) await Promise.race(this.running);
-    if (this.failure) throw this.failure.error;
-    const task: Promise<void> = run().catch((error: unknown) => { this.failure ??= { error }; }).finally(() => { this.running.delete(task); });
-    this.running.add(task);
-  }
-  async drain(): Promise<void> {
-    await Promise.all(this.running);
-    if (this.failure) throw this.failure.error;
-  }
-}
 
 /** What a backup before an update leaves for finishUpgradeBackup: result files whose answers the database copy holds, and the verdict so far. */
 export interface Unfinished { outcomes: string[]; ok: boolean }
 
-/** Where the copies of one backup go: the copied files, and the folders to sync once those are written. */
 interface CopyRun {
-  root: string; files: CopiedFile[]; folders: string[]; lanes: Lanes; job?: BackupJob;
-  /** Before an update: link files instead of copying them, and list the result files in settled under later. */
-  upgrade?: { settled: Set<string>; later: string[] };
+  root: string; files: CopiedFile[]; folders: string[]; job?: BackupJob;
+  upgrade: boolean; later: string[]; recovered: string[];
 }
 
-type Reuse = { previous: string; expected: Map<string, string>; recovered: string[] };
 export const AUTO_NAME = /^lair-backup-\d{8}-\d{6}-auto(?:-\d+)?$/;
 
 /** A finished automatic backup. Its files are hashed before use, so one with missing files still serves. */
@@ -111,42 +100,10 @@ async function finishedAutoFolder(folder: string): Promise<boolean> {
   } catch { return false; }
 }
 
+/** The copy this backup already holds under a listed name, when its content is the listed one. */
 export async function matchingBackupFile(root: string, path: string, sha256: string, job?: BackupJob) {
-  const parts = path.split('/');
-  if (!/^(attachments|packs|project-sources)\//.test(path) || parts.some(part => !part || part.startsWith('.') || part.includes('\0') || (process.platform === 'win32' && /[\\:]/.test(part)))) return null;
-  let file = root;
-  for (const part of parts.slice(0, -1)) {
-    file = join(file, part);
-    if (!(await lstat(file)).isDirectory()) return null;
-  }
-  // A backup made on Windows may hold the copy without the trailing dots and spaces of the listed name.
-  file = copyOnDisk(join(file, parts[parts.length - 1]!));
-  const info = await lstat(file);
-  if (!info.isFile() || await realpath(file) !== file) return null;
-  const digest = await copyFile(file, undefined, job);
-  // Project sources that were never read have no recorded hash. Any copy may be the only one.
-  return digest.sha256 === sha256 || (!sha256 && path.startsWith('project-sources/')) ? { file, info, digest } : null;
-}
-
-async function reuseFile(reuse: Reuse, path: string, source: string, target: string, job?: BackupJob) {
-  const live = await copyFile(source, undefined, job);
-  const expected = reuse.expected.get(path) ?? live.sha256;
-  const recover = expected !== live.sha256;
-  const prior = await matchingBackupFile(reuse.previous, path, expected, job).catch(() => null);
-  job?.checkpoint();
-  if (!prior || (!recover && prior.digest.size !== live.size)) return;
-  const current = await lstat(source);
-  if (current.dev === prior.info.dev && current.ino === prior.info.ino) return;
-  if (recover) {
-    const result = await copyFile(prior.file, target, job);
-    if (result.sha256 === expected) reuse.recovered.push(path);
-    return result;
-  }
-  try { await link(prior.file, target); }
-  catch { return; }
-  const linked = await lstat(target);
-  if (linked.isFile() && linked.dev === prior.info.dev && linked.ino === prior.info.ino) return prior.digest;
-  await rm(target);
+  const [match] = (await fileCall(job, flag => backupNative().bkMatchingFile(flag, root, path, sha256))).files;
+  return match ? { file: match.path, digest: { size: match.size, sha256: match.sha256 } } : null;
 }
 
 /** failed indicates a copy or finalization error distinct from cancellation. unknown covers deadlines and sync errors after publication. */
@@ -242,105 +199,72 @@ function stamp(date: Date): string {
 }
 
 export async function syncDirectory(path: string): Promise<void> {
-  if (process.platform === 'win32') return;
-  const handle = await open(path, constants.O_RDONLY);
-  try { await handle.sync(); } finally { await handle.close(); }
+  fileResult(await backupNative().bkSyncDirectory(path));
 }
 
-/** Create a backup directory exclusively. Append a number on name collisions to avoid overwriting. */
 async function createFolder(parent: string, base: string): Promise<string> {
-  for (let attempt = 1; attempt <= 50; attempt++) {
-    const path = join(parent, attempt === 1 ? base : `${base}-${attempt}`);
-    try { await mkdir(path, { mode: 0o700 }); return path; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  }
-  throw new WireError(wire('wireRecords.backup.tooManyFolders'));
+  return fileResult(await backupNative().bkCreateFolder(parent, base)).message;
+}
+
+async function digestFile(source: string, target: string | undefined, job: BackupJob | undefined, stream: boolean) {
+  const result = await fileCall(job, flag => backupNative().bkCopyFile(flag, source, target ?? '', stream));
+  const { size, sha256 } = result.files[0]!;
+  return { size, sha256 };
 }
 
 /** Hash a regular file, optionally copying it to a new file. */
 export async function copyFile(source: string, target: string | undefined, job?: BackupJob): Promise<{ size: number; sha256: string }> {
-  const input = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const info = await input.stat();
-    if (!info.isFile()) throw new WireError(wire('wireRecords.backup.notRegular', { source }));
-    const output = target ? await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0) | WRITE_THROUGH, 0o600) : undefined;
-    const hash = createHash('sha256');
-    const buffer = Buffer.allocUnsafe(CHUNK);
-    let position = 0;
-    try {
-      while (true) {
-        job?.checkpoint();
-        const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
-        if (!bytesRead) break;
-        const bytes = buffer.subarray(0, bytesRead);
-        hash.update(bytes);
-        let offset = 0;
-        while (output && offset < bytes.length) {
-          const { bytesWritten } = await output.write(bytes, offset, bytes.length - offset, position + offset);
-          if (!bytesWritten) throw new WireError(wire('wireRecords.backup.writeStalled'));
-          offset += bytesWritten;
-        }
-        position += bytesRead;
-      }
-      if (!WRITE_THROUGH) await output?.sync();
-    } finally { await output?.close(); }
-    if (position !== info.size) throw new WireError(wire('wireRecords.backup.sizeChanged', { source }));
-    return { size: position, sha256: hash.digest('hex') };
-  } finally { await input.close(); }
+  return digestFile(source, target, job, false);
 }
 
-/** Clone a large file and hash the clone. On a disk that cannot clone, the native call copies the bytes. Returns undefined when the file has to be copied the usual way. */
 export async function cloneFile(source: string, target: string): Promise<{ size: number; sha256: string } | undefined> {
-  const info = await lstat(source);
-  if (!info.isFile() || info.size < CLONE_BYTES) return;
-  if (!await backupNative().sbCloneAsync(source, target)) {
-    const clone = await open(target, constants.O_RDONLY);
-    try { await clone.chmod(0o600); await clone.sync(); } finally { await clone.close(); }
-    const copied = await copyFile(target, undefined);
-    if (copied.size === info.size) return copied;
-  }
-  await rm(target, { force: true });
+  const [file] = (await fileCall(undefined, flag => backupNative().bkCloneFile(flag, source, target))).files;
+  if (file) return { size: file.size, sha256: file.sha256 };
 }
 
-/**
- * Give the file a second name in the backup. The app only ever replaces or removes these files, so the backup keeps this content.
- * Always hash the content now. Older versions refuse a backup in which any listed hash differs from its file, and they can restore from it before finishUpgradeBackup runs.
- * Returns undefined where the disk cannot link, and the file has to be copied.
- */
-async function linkFile(source: string, target: string, job?: BackupJob): Promise<Omit<CopiedFile, 'path'> | undefined> {
-  if (!(await lstat(source)).isFile()) return;
-  try { await link(source, target); } catch { return; }
-  return copyFile(target, undefined, job);
+/** The shared failure flag stops new files in other batches without cancelling a file in progress. */
+async function batches(run: CopyRun, tasks: FileReply['tasks'], dirs: string[]): Promise<number> {
+  const count = tasks.length || dirs.length;
+  if (!count) return 0;
+  const native = backupNative();
+  const limit = run.upgrade ? UPGRADE_LANES : 1;
+  const width = Math.max(1, Math.min(32, Math.floor(count / limit)));
+  const failed = new native.PruvCancel();
+  let failure: { error: unknown } | undefined;
+  let next = 0;
+  let missing = 0;
+  const lane = async () => {
+    try {
+      const state = await native.bkLane(failed);
+      while (!failure && next < count) {
+        const start = next;
+        next += width;
+        const group = tasks.slice(start, next);
+        const folders = dirs.slice(start, next);
+        const result = await fileCall(run.job, flag => native.bkBatch(state, flag, group, folders));
+        if (result.missing) return;
+        run.files.push(...result.files);
+        run.recovered.push(...result.recovered);
+        missing += result.value;
+      }
+    } catch (error) {
+      failure ??= { error };
+      failed.cancel();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, count) }, lane));
+  if (failure) throw failure.error;
+  return missing;
 }
 
-/** Copy a directory tree, skipping dot-prefixed temporary files and links. */
-async function copyTree(sourceRoot: string, targetRoot: string, run: CopyRun, reuse?: Reuse): Promise<void> {
-  const { root, files, job } = run;
-  const info = await lstat(sourceRoot).catch(() => null);
-  if (!info) return;
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new WireError(wire('wireRecords.backup.notFolder', { path: sourceRoot }));
-  await mkdir(targetRoot, { mode: 0o700 });
-  run.folders.push(targetRoot);
-  for (const entry of await readdir(sourceRoot, { withFileTypes: true })) {
-    job?.checkpoint();
-    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
-    const source = join(sourceRoot, entry.name);
-    const target = join(targetRoot, entry.name);
-    const outcomes = relative(root, targetRoot) === 'outcomes';
-    if (outcomes && entry.isFile() && run.upgrade?.settled.has(entry.name)) { run.upgrade.later.push(entry.name); continue; }
-    if (entry.isDirectory()) await copyTree(source, target, run, reuse);
-    else if (entry.isFile()) await run.lanes.add(async () => {
-      const path = relative(root, target).split(sep).join('/');
-      const reused = reuse && await reuseFile(reuse, path, source, target, job);
-      const copy = async () => (run.upgrade && !outcomes && await linkFile(source, target, job)) || copyFile(source, target, job);
-      const copied = reused ?? await copy().catch(error => {
-        // One removal already under way when the backup started can finish now. SQLite held that result before it was copied.
-        if (error?.code === 'ENOENT' && error.path === source && outcomes) return;
-        throw error;
-      });
-      if (copied) files.push({ path, ...copied });
-    });
-  }
+async function walk(run: CopyRun, data: string, archive: string, previous = '', expected: AbsentFile[] = [], settled: string[] = []): Promise<number> {
+  const request = { root: run.root, data, archive, names: COPIED_FOLDERS, upgrade: run.upgrade, previous, expected, settled };
+  const result = await fileCall(run.job, flag => backupNative().bkWalk(flag, request));
+  for (const path of result.folders) run.folders.push(path);
+  for (const name of result.later) run.later.push(name);
+  for (const path of result.recovered) run.recovered.push(path);
+  for (const file of result.files) run.files.push(file);
+  return result.value + await batches(run, result.tasks, []);
 }
 
 export async function startCopyCheck(path: string, job?: BackupJob, stop?: AbortSignal): Promise<CopyCheck> {
@@ -355,14 +279,6 @@ export async function startCopyCheck(path: string, job?: BackupJob, stop?: Abort
 
 export async function checkArchiveFile(path: string, readOnly: boolean): Promise<{ integrity: string; userVersion: number; valid: boolean; newer: boolean }> {
   return decoded(await backupNative().sbCheckArchiveAsync(path, readOnly));
-}
-
-/** Stream large files to measure size and SHA-256 without blocking the event loop for long. */
-async function hashStream(path: string): Promise<{ size: number; sha256: string }> {
-  const hash = createHash('sha256');
-  let size = 0;
-  for await (const chunk of createReadStream(path, { highWaterMark: CHUNK })) { hash.update(chunk as Buffer); size += (chunk as Buffer).length; }
-  return { size, sha256: hash.digest('hex') };
 }
 
 type ArchiveBackup = { valid?: boolean; entry?: { file: string; userVersion: number; integrity: string; size: number; sha256: string; files: number; missing: number }; excluded?: { ko: string; text: WireText } };
@@ -387,45 +303,10 @@ async function backupArchive(dataDirectory: string, run: CopyRun): Promise<Archi
   checked(await backupNative().sbBackupArchiveAsync(paths.db, target));
   job?.checkpoint();
   const verification = await checkArchiveFile(target, false);
-  const { size, sha256 } = await hashStream(target);
-  await run.lanes.drain();
+  const { size, sha256 } = await digestFile(target, undefined, job, true);
   const start = files.length;
-  const missing = await copyArchiveFiles(paths.files, join(folder, 'archive', 'files'), run);
+  const missing = await walk(run, dataDirectory, paths.files);
   return { valid: verification.valid, entry: { file: 'archive/archive.sqlite', userVersion: verification.userVersion, integrity: verification.integrity, size, sha256, files: files.length - start, missing } };
-}
-
-/** Copy files/<first two characters>/<sha>. Skip malformed names and content hash mismatches, counting only the latter. */
-async function copyArchiveFiles(sourceRoot: string, targetRoot: string, run: CopyRun): Promise<number> {
-  const { root, files, job } = run;
-  const info = await lstat(sourceRoot).catch(() => null);
-  if (!info) return 0;
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new WireError(wire('wireRecords.backup.notFolder', { path: sourceRoot }));
-  await mkdir(targetRoot, { mode: 0o700 });
-  run.folders.push(targetRoot);
-  let missing = 0;
-  for (const shard of await readdir(sourceRoot, { withFileTypes: true })) {
-    job?.checkpoint();
-    if (!shard.isDirectory() || !/^[0-9a-f]{2}$/.test(shard.name)) continue;
-    const targetShard = join(targetRoot, shard.name);
-    await mkdir(targetShard, { mode: 0o700 });
-    run.folders.push(targetShard);
-    for (const entry of await readdir(join(sourceRoot, shard.name), { withFileTypes: true })) {
-      job?.checkpoint();
-      if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name) || !entry.name.startsWith(shard.name)) continue;
-      const target = join(targetShard, entry.name);
-      await run.lanes.add(async () => {
-        // Skip files removed by concurrent archive deletion. Readers tolerate broken references.
-        const source = join(sourceRoot, shard.name, entry.name);
-        const copy = async () => (run.upgrade && await linkFile(source, target, job)) || copyFile(source, target, job);
-        const copied = await copy().catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
-        if (!copied) return;
-        if (copied.sha256 !== entry.name) { await rm(target, { force: true }); missing++; return; }
-        files.push({ path: relative(root, target).split(sep).join('/'), ...copied });
-      });
-    }
-  }
-  await run.lanes.drain();
-  return missing;
 }
 
 /** Files of packs outside the data folder. Attachments are kept once per folder. */
@@ -449,7 +330,7 @@ export async function createRecordsBackup(store: SessionStore, destination: stri
   // Record the folder immediately so the job can report its path even if subsequent queries fail.
   let folder = '';
   let parent = '';
-  let identity: { dev: number; ino: number } | undefined;
+  let identity: FileReply['id'] | undefined;
   try {
     const dataDirectory = await realpath(store.directory);
     if (typeof destination !== 'string' || !isAbsolute(destination) || destination.includes('\0')) throw new WireError(wire('wireRecords.backup.pickDestination'));
@@ -461,8 +342,7 @@ export async function createRecordsBackup(store: SessionStore, destination: stri
     folder = await createFolder(parent, `lair-backup-${stamp(new Date())}${suffix ? `-${suffix}` : ''}`);
     if (job) { job.folder = folder; try { job.onFolder?.(folder); } catch { /* Notification failure must not interrupt backup. */ } }
     // Capture the real path, dev and ino to verify folder identity immediately before deletion.
-    const made = await lstat(folder);
-    identity = { dev: made.dev, ino: made.ino };
+    identity = fileResult(await backupNative().bkIdentity(folder)).id;
     // The database copy can hold a running turn whose answer is only in its result file.
     const release = store.holdOutcomes();
     const result = await fillBackup(store, dataDirectory, parent, folder, upgrade, job, updateJob, previousAutoBackup).finally(release);
@@ -495,16 +375,14 @@ export async function createRecordsBackup(store: SessionStore, destination: stri
   }
 }
 
-async function removeAborted(job: BackupJob, folder: string, parent: string, identity: { dev: number; ino: number }): Promise<never> {
+async function removeAborted(job: BackupJob, folder: string, parent: string, identity: FileReply['id']): Promise<never> {
   job.cleanup = 'deleting';
   let outcome: BackupAbortedError;
   try {
-    const now = await lstat(folder);
-    const real = await realpath(folder);
-    if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== identity.dev || now.ino !== identity.ino || real !== folder || dirname(real) !== parent) {
+    const removed = fileResult(await backupNative().bkRemoveAborted(folder, parent, identity));
+    if (!removed.missing) {
       outcome = new BackupAbortedError(wire('wireRecords.backup.keptChanged', { folder }), folder, false);
     } else {
-      await rm(folder, { recursive: true, force: true });
       outcome = new BackupAbortedError(wire('wireRecords.backup.abortedDeleted'), folder, true);
     }
   } catch (error) {
@@ -519,12 +397,9 @@ async function removeAborted(job: BackupJob, folder: string, parent: string, ide
 
 /** Finish and sync a temporary manifest before renaming it into place. Restore checks only the final manifest's format and verification results for completion. */
 export async function publishManifest(folder: string, manifest: object, job?: BackupJob): Promise<void> {
-  const temp = join(folder, 'manifest.json.tmp');
-  const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-  try { await handle.writeFile(`${JSON.stringify(manifest, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
-  await syncDirectory(folder);
+  fileResult(await backupNative().bkStageManifest(folder, `${JSON.stringify(manifest, null, 2)}\n`));
   if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredNotPublished'));
-  await rename(temp, join(folder, 'manifest.json'));
+  fileResult(await backupNative().bkPublishManifest(folder));
   if (job) job.published = true;
   await syncDirectory(folder);
 }
@@ -552,7 +427,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   const recovered: string[] = [];
   const reuse = previous && dirname(previous) === parent && !within(previous, dataDirectory)
     && await finishedAutoFolder(previous)
-    ? { previous, expected: new Map(expected.map(file => [file.path, file.sha256])), recovered } : undefined;
+    ? previous : '';
   // Verify the database copy concurrently with file copying. Attach a rejection handler immediately to prevent unhandled rejections.
   const stopCheck = new AbortController();
   const check: Promise<CopyCheck> = source
@@ -561,21 +436,14 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   check.catch(() => undefined);
   const files: CopiedFile[] = [];
   const later: string[] = [];
-  const run: CopyRun = { root: folder, files, folders: [], lanes: new Lanes(upgrade ? UPGRADE_LANES : 1), job, ...(upgrade ? { upgrade: { settled: new Set(source?.settled), later } } : {}) };
+  const run: CopyRun = { root: folder, files, folders: [], job, upgrade, later, recovered };
   let archive: ArchiveBackup;
   try {
-    for (const name of COPIED_FOLDERS) {
-      await copyTree(join(dataDirectory, name), join(folder, name), run,
-        name === 'attachments' || name === 'packs' ? reuse : undefined);
-    }
+    await walk(run, dataDirectory, '', reuse, reuse ? expected : [], Array.from(source?.settled ?? []));
     archive = await backupArchive(dataDirectory, run);
-    await run.lanes.drain();
-    // Every file is written, so the folders can be synced in any order.
-    for (const path of run.folders) await run.lanes.add(() => syncDirectory(path));
-    await run.lanes.drain();
+    await batches(run, [], run.folders);
   } catch (error) {
-    // Wait for the copies under way and the verification connection to close before cleanup.
-    await run.lanes.drain().catch(() => undefined);
+    // The copy lanes have drained. Wait for the verification connection before cleanup.
     stopCheck.abort();
     await check.catch(() => undefined);
     throw error;
