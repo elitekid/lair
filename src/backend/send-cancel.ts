@@ -1,19 +1,19 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
 import { cancelDelivery } from './delegation-state';
-import type { Attachment, EngineId, EngineThread, QueuedRequest, Session, Steer, Turn } from '../shared/contracts';
+import type { Attachment, EngineId, EngineThread, Session, Steer, Turn } from '../shared/contracts';
 import type { SteerCut } from '../shared/session-run';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
 import type { LastCanceled } from '../shared/send-cancel-types';
 import { copiedTurn, threadSlot } from '../logic/records';
-import { personSent, sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
+import { sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
 import { logLine } from './app-log';
 import { addUsageRow, usageRowOf } from './delegation/usage';
 import { RUNNING, message } from './requests/common';
-import { stoppedHold } from './run-end';
 import { mergeIntoDraft, planWithdraw } from './run-stop';
 import { wireReason } from './wire-reason';
 import { copySession } from './turn-detail';
-import { dropEmptyQueue, dropUnsetQueue, prependItems, pruneDeliveries, removeIds, shareQueue } from './queue-state';
+import { dropUnsetQueue, shareQueue } from './queue-state';
+import { CANCEL_CUT, CANCEL_GONE, CANCEL_QUEUED, CANCEL_TURN, applyCancelQueue, cancelRequeued, judgeCancel } from './store-cancel';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
 export interface WithdrawDeps {
@@ -149,31 +149,6 @@ export function markSteerCancelled(turn: Turn, id: string): boolean {
   return true;
 }
 
-/** turn cancels the entire turn, queued returns unwritten instructions only to the composer, cut locates delivered instructions and unconfirmed covers writes without delivery markers. */
-export type SendCancelWay =
-  | { way: 'turn' }
-  | { way: 'queued'; text: string; attachments: Attachment[]; fromTurn: boolean }
-  | { way: 'cut'; steer: Steer; cut: SteerCut }
-  | { way: 'unconfirmed'; steer: Steer };
-
-/** Select the target's cancellation mode. Return undefined if the instruction cannot be found. */
-export function sendCancelWay(session: Session, turn: Turn, steerId: string | undefined, capabilityOf: RewindCapability): SendCancelWay | undefined {
-  if (steerId === undefined) return { way: 'turn' };
-  const steer = turn.steers?.find(item => item.id === steerId);
-  if (!steer) {
-    // If releaseSteers requeued unwritten instructions at completion, look for the matching ID in the queue.
-    const item = session.queue?.find(entry => entry.id === steerId && !entry.delivery);
-    return item ? { way: 'queued', text: item.text, attachments: item.attachments ?? [], fromTurn: false } : undefined;
-  }
-  if (steer.delivery) return undefined;
-  if (steer.status === 'sending') return { way: 'queued', text: steer.text, attachments: steer.attachments ?? [], fromTurn: true };
-  // Cancel the whole turn if a delivered instruction lacks a known cut point or cut.reply snapshot because it cannot be trimmed alone.
-  if (steer.status === 'delivered') return steer.cut?.reply !== undefined ? { way: 'cut', steer, cut: steer.cut } : { way: 'turn' };
-  const engine = (turn.execution?.engine ?? session.engine ?? 'codex') as EngineId;
-  if (capabilityOf(engine) === 'message' && !turn.engineEndId) return { way: 'turn' };
-  return { way: 'unconfirmed', steer };
-}
-
 /** First 80 characters of the first line for cancellation notices and file rollback titles. */
 function titleOf(text: string): string {
   const line = text.split('\n').map(item => item.trim()).find(Boolean) ?? '';
@@ -197,43 +172,40 @@ interface SendCancelPlan {
 
 /** Build a pure cancellation plan returning a clone next without mutating the chat. Return 'too-long' for excess text or attachments and 'gone' for missing targets. */
 function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, draftText: string, capabilityOf: RewindCapability, at: string): SendCancelPlan | 'too-long' | 'gone' {
-  const way = sendCancelWay(live, turn, target.steerId, capabilityOf);
-  if (!way) return 'gone';
+  // The way, the queue and the withheld delegations are decided natively.
+  const judged = judgeCancel(live, turn, target.steerId, capabilityOf);
+  if (judged.way === CANCEL_GONE) return 'gone';
   const pending = live.pendingAttachments ?? [];
   const previousId = live.lastCanceled?.id;
   const dropTurns = previousId ? [previousId] : [];
   const withPending = (next: Session, list: Attachment[]): void => { if (list.length !== pending.length) next.pendingAttachments = list; };
   const setLast = (next: Session, last: LastCanceled): void => { next.lastCanceled = last; };
-  const delegationsSince = (from: string | undefined): string[] => (live.delegations ?? [])
-    .filter(item => item.turnId === turn.id && (from === undefined || item.createdAt >= from)).map(item => item.id);
+  const canceledDelegations = judged.canceled;
 
-  if (way.way === 'queued') {
-    const merged = mergeIntoDraft([way.text], way.attachments, pending, draftText);
+  if (judged.way === CANCEL_QUEUED) {
+    const fromTurn = judged.steer >= 0;
+    const source = fromTurn ? turn.steers![judged.steer] : live.queue![judged.item];
+    const merged = mergeIntoDraft([source.text], source.attachments ?? [], pending, draftText);
     if (!merged) return 'too-long';
     const next = copySession(live);
-    if (way.fromTurn) {
+    if (fromTurn) {
       const copy = next.turns.find(item => item.id === turn.id);
       if (copy?.steers) { copy.steers = copy.steers.filter(item => item.id !== target.steerId); if (!copy.steers.length) delete copy.steers; }
     }
-    if (next.queue) { removeIds(next, new Set([target.steerId!])); dropEmptyQueue(next); }
+    applyCancelQueue(next, turn, judged);
     withPending(next, merged.pending);
-    setLast(next, { id: target.steerId!, at, title: titleOf(way.text), files: 0, steer: true });
-    return { next, text: merged.text, receiptIds: [target.steerId!], canceledDelegations: [], dropTurns };
+    setLast(next, { id: target.steerId!, at, title: titleOf(source.text), files: 0, steer: true });
+    return { next, text: merged.text, receiptIds: [target.steerId!], canceledDelegations, dropTurns };
   }
 
-  if (way.way === 'turn') {
-    const texts = (turn.steers ?? []).filter(item => !item.delivery);
-    const userSteers = texts.filter(item => personSent(item.sentFrom));
+  if (judged.way === CANCEL_TURN) {
+    const userSteers = judged.returned.map(index => turn.steers![index]);
     const plan = planWithdraw(live, turn, draftText, { prompts: userSteers.map(item => item.text), attachments: userSteers.flatMap(item => item.attachments ?? []) });
     if (!plan) return 'too-long';
     const { next, text } = plan;
     const rewind = planEngineRewind(live, turn, undefined, capabilityOf);
     if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
-    // Schedules and other chats did not cancel anything, so what they sent stays in the queue, paused like the rest of it.
-    const hold = stoppedHold();
-    const others = texts.filter(item => !personSent(item.sentFrom)).map(({ id, text, createdAt, attachments, sentFrom, requestSource, parentReport, execution }): QueuedRequest => ({ id, text, createdAt, state: 'held', heldReason: hold.text, heldReasonI18n: hold.i18n,
-      ...(attachments ? { attachments } : {}), ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(requestSource ? { requestSource } : {}), ...(parentReport ? { parentReport } : {}), ...(execution ? { execution } : {}) }));
-    if (others.length) prependItems(next, structuredClone(others));
+    applyCancelQueue(next, turn, judged);
     if (next.settingsProposals) {
       next.settingsProposals = next.settingsProposals.filter(item => item.turnId !== turn.id || item.items.some(entry => entry.state === 'applied'));
       if (!next.settingsProposals.length) delete next.settingsProposals;
@@ -252,27 +224,24 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
     const files = sent ? Math.max(turn.checkpoint?.changed !== 'no' ? turn.checkpoint?.files?.length ?? 0 : 0, turn.changes?.length ?? 0) : 0;
     setLast(next, { id: turn.id, at, title: titleOf([turn.prompt, ...userSteers.map(item => item.text)].find(item => item.trim()) ?? ''), files,
       ...(sent && turn.checkpoint ? { checkpoint: structuredClone(turn.checkpoint) } : {}), ...(rewind.freshThread ? { freshThread: true as const } : {}) });
-    const canceledDelegations = delegationsSince(undefined);
-    pruneDeliveryQueue(next, canceledDelegations);
     markDeliveryCanceled(next, canceledDelegations);
     return { next, text, removedTurnId: turn.id, receiptIds: [turn.id, ...userSteers.map(item => item.id)], canceledDelegations, dropTurns };
   }
 
   // Trim one instruction and retain the turn.
-  const { steer } = way;
+  const steer = turn.steers![judged.steer];
+  const cut = judged.way === CANCEL_CUT ? steer.cut! : undefined;
   const merged = mergeIntoDraft([steer.text], steer.attachments ?? [], pending, draftText);
   if (!merged) return 'too-long';
   const next = copySession(live);
   const copy = next.turns.find(item => item.id === turn.id)!;
   const steers = copy.steers ?? [];
   const position = steers.findIndex(item => item.id === steer.id);
-  const rewind = planEngineRewind(live, turn, way.way === 'cut' ? way.cut : 'unconfirmed', capabilityOf);
+  const rewind = planEngineRewind(live, turn, cut ?? 'unconfirmed', capabilityOf);
   if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
   if (rewind.engineEndId) copy.engineEndId = rewind.engineEndId;
   let files = 0;
-  let canceledDelegations: string[] = [];
-  if (way.way === 'cut') {
-    const { cut } = way;
+  if (cut) {
     // Remove subsequent instructions including delegation results because they lie beyond the model's retained context.
     copy.steers = steers.slice(0, Math.max(0, position));
     if (!copy.steers.length) delete copy.steers;
@@ -282,8 +251,7 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
     // Remove approvals and questions after the cut to prevent their reappearance in handoff question lines.
     if (copy.approvals) { copy.approvals = copy.approvals.filter(item => item.createdAt < cut.at); if (!copy.approvals.length) delete copy.approvals; }
     if (copy.asyncQuestions) { copy.asyncQuestions = copy.asyncQuestions.filter(item => item.at < cut.at); if (!copy.asyncQuestions.length) delete copy.asyncQuestions; }
-    canceledDelegations = delegationsSince(cut.at);
-    pruneDeliveryQueue(next, canceledDelegations);
+    applyCancelQueue(next, turn, judged);
     markDeliveryCanceled(next, canceledDelegations);
   } else {
     copy.steers = steers.filter(item => item.id !== steer.id);
@@ -297,14 +265,6 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
 /** Mark delegations whose results must be withheld on the plan clone so the transaction saves the delegation table too. */
 function markDeliveryCanceled(next: Session, canceled: readonly string[]): void {
   for (const item of next.delegations ?? []) if (canceled.includes(item.id)) cancelDelivery(item);
-}
-
-/** Remove queued delivery of withheld delegation results. For partial matches remove only matching IDs. */
-function pruneDeliveryQueue(next: Session, canceled: readonly string[]): void {
-  if (!next.queue || !canceled.length) return;
-  const gone = new Set(canceled);
-  pruneDeliveries(next, gone);
-  dropEmptyQueue(next);
 }
 
 /** Minimal service interface for sent message cancellation. */
@@ -328,8 +288,7 @@ export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing'
 function stillTarget(live: Session, target: SendCancelTarget): boolean {
   if (sameSendCancelTarget(sendCancelTarget(live), target)) return true;
   const last = live.turns.at(-1);
-  return target.steerId !== undefined && last?.id === target.turnId && !last?.steers?.some(item => item.id === target.steerId)
-    && Boolean(live.queue?.some(item => item.id === target.steerId && !item.delivery && personSent(item.sentFrom)));
+  return target.steerId !== undefined && last !== undefined && last.id === target.turnId && cancelRequeued(live, last, target.steerId);
 }
 
 /**

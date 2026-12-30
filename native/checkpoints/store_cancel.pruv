@@ -1,0 +1,202 @@
+// Queue rules of cancelling a sent message. Only ids and flags cross the boundary: the owner keeps the
+// queued items and steers, edits the turn and the draft, and saves everything in one transaction.
+pub struct WxRow { id: String, delivery: bool, person: bool, ids: Vec<String> }
+pub struct WxSteer {
+  id: String, status: String, snapshot: bool, cut_at: String, delivery: bool, person: bool,
+  attachments: bool, sender: bool, ai: bool, source: bool, report: bool, execution: bool
+}
+pub struct WxDelegation { id: String, turn: String, created: String }
+pub struct WxInput {
+  turn: String, wanted: String, picked: bool, message: bool, end: bool, reason: String, i18n: String,
+  present: bool, queue: Vec<WxRow>, steers: Vec<WxSteer>, delegations: Vec<WxDelegation>
+}
+// source is a position in the input queue, held a position in the plan's held items. Exactly one is used.
+pub struct WxSlot { source: i64, held: i64, pruned: bool, ids: Vec<String> }
+// An empty value copies the steer's own field. Any other value is a JSON fragment.
+pub struct WxHeld { steer: i64, fields: Vec<WdField> }
+// way: 0 gone, 1 whole turn, 2 unwritten instruction, 3 cut at a delivered instruction, 4 unconfirmed.
+pub struct WxPlan {
+  way: i64, steer: i64, item: i64, rebuild: bool, slots: Vec<WxSlot>, held: Vec<WxHeld>,
+  returned: Vec<i64>, canceled: Vec<String>
+}
+
+fn wx_way(picked: bool, found: bool, queued: bool, delivery: bool, sending: bool, delivered: bool,
+  snapshot: bool, message: bool, end: bool) -> i64
+  ensures 0 <= result && result <= 4
+  ensures !picked ==> result == 1
+  ensures (result == 0) == (picked && ((!found && !queued) || (found && delivery)))
+  ensures (result == 2) == (picked && ((!found && queued) || (found && !delivery && sending)))
+  ensures (result == 3) == (picked && found && !delivery && !sending && delivered && snapshot)
+  ensures (result == 4) == (picked && found && !delivery && !sending && !delivered && !(message && !end))
+{
+  if !picked { return 1; }
+  if !found {
+    if queued { return 2; }
+    return 0;
+  }
+  if delivery { return 0; }
+  if sending { return 2; }
+  // A delivered instruction without a known cut point cannot be trimmed alone.
+  if delivered {
+    if snapshot { return 3; }
+    return 1;
+  }
+  if message && !end { return 1; }
+  return 4;
+}
+
+// Whether the queue gets a new array.
+fn wx_rebuild(way: i64, present: bool, held: i64, canceled: i64) -> bool
+  ensures result == ((way == 2 && present) || (way == 1 && (held > 0 || (present && canceled > 0))) || (way == 3 && present && canceled > 0))
+{
+  return (way == 2 && present) || (way == 1 && (held > 0 || (present && canceled > 0))) || (way == 3 && present && canceled > 0);
+}
+
+fn wx_find_steer(steers: Vec<WxSteer>, id: str) -> i64
+  ensures -1 <= result && result < len(steers)
+{
+  for i in 0..len(steers) {
+    let row: ref WxSteer = vec_get::<WxSteer>(steers,i);
+    if string_eq(row.id,id) { return i; }
+  }
+  return -1;
+}
+
+// A requeued instruction is a queue entry of the same id that is not a delegation delivery.
+fn wx_find_waiting(queue: Vec<WxRow>, id: str) -> i64
+  ensures -1 <= result && result < len(queue)
+{
+  for i in 0..len(queue) {
+    let row: ref WxRow = vec_get::<WxRow>(queue,i);
+    if string_eq(row.id,id) && !row.delivery { return i; }
+  }
+  return -1;
+}
+
+// What a schedule or another chat sent goes back to the queue, paused like the rest of it.
+fn wx_held(steer: WxSteer, reason: str, i18n: str) -> Vec<WdField> ! alloc {
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"id","");
+  wd_put(inout fields,"text","");
+  wd_put(inout fields,"createdAt","");
+  wd_put(inout fields,"state","\"held\"");
+  wd_put(inout fields,"heldReason",reason);
+  wd_put(inout fields,"heldReasonI18n",i18n);
+  if steer.attachments { wd_put(inout fields,"attachments",""); }
+  if steer.sender { wd_put(inout fields,"sentFrom",""); }
+  if steer.ai { wd_put(inout fields,"aiWritten","true"); }
+  if steer.source { wd_put(inout fields,"requestSource",""); }
+  if steer.report { wd_put(inout fields,"parentReport",""); }
+  if steer.execution { wd_put(inout fields,"execution",""); }
+  return move fields;
+}
+
+// Held items go first. An unwritten instruction removes every entry of its id. Otherwise delivery entries
+// lose the canceled results and an entry left without any is removed.
+fn wx_slots(input: WxInput, way: i64, held: i64, canceled: Vec<String>) -> Vec<WxSlot> ! alloc
+  requires held >= 0
+  ensures forall k in 0..len(result): -1 <= result[k].source && result[k].source < len(input.queue) && -1 <= result[k].held && result[k].held < held
+{
+  let mut slots: Vec<WxSlot> = vec_new::<WxSlot>();
+  for h in 0..held
+    invariant forall k in 0..len(slots): -1 <= slots[k].source && slots[k].source < len(input.queue) && -1 <= slots[k].held && slots[k].held < held
+  {
+    if len(slots) < MAX_LEN {
+      slots = vec_push::<WxSlot>(move slots,WxSlot { source: -1, held: h, pruned: false, ids: vec_new::<String>() });
+    }
+  }
+  let mut gone: HashSet<String> = set_new::<String>();
+  for i in 0..len(canceled) { wd_add_set(inout gone,vec_get::<String>(canceled,i)); }
+  for i in 0..len(input.queue)
+    invariant forall k in 0..len(slots): -1 <= slots[k].source && slots[k].source < len(input.queue) && -1 <= slots[k].held && slots[k].held < held
+  {
+    let row: ref WxRow = vec_get::<WxRow>(input.queue,i);
+    if way == 2 && string_eq(row.id,input.wanted) { continue; }
+    let mut left: Vec<String> = vec_new::<String>();
+    let mut pruned: bool = false;
+    if way != 2 && row.delivery && len(canceled) > 0 {
+      for j in 0..len(row.ids) {
+        let id: ref str = vec_get::<String>(row.ids,j);
+        if !set_contains::<String>(gone,id) { wr_push(inout left,string_from(id)); }
+      }
+      if len(left) == 0 { continue; }
+      pruned = len(left) != len(row.ids);
+    }
+    if len(slots) < MAX_LEN {
+      slots = vec_push::<WxSlot>(move slots,WxSlot { source: i, held: -1, pruned: pruned, ids: move left });
+    }
+  }
+  return move slots;
+}
+
+pub fn wx_cancel_queue(input: WxInput) -> WxPlan ! alloc
+  ensures 0 <= result.way && result.way <= 4
+  ensures !input.picked ==> result.way == 1
+  ensures -1 <= result.steer && result.steer < len(input.steers)
+  ensures -1 <= result.item && result.item < len(input.queue)
+  ensures result.way == 0 || result.way == 4 ==> !result.rebuild
+  ensures !result.rebuild ==> len(result.slots) == 0
+  ensures forall k in 0..len(result.slots): -1 <= result.slots[k].source && result.slots[k].source < len(input.queue) && -1 <= result.slots[k].held && result.slots[k].held < len(result.held)
+{
+  let at: i64 = if input.picked { wx_find_steer(input.steers,input.wanted) } else { -1 };
+  let item: i64 = if input.picked && at < 0 { wx_find_waiting(input.queue,input.wanted) } else { -1 };
+  let mut delivery: bool = false;
+  let mut sending: bool = false;
+  let mut delivered: bool = false;
+  let mut snapshot: bool = false;
+  let mut since: String = string_new();
+  if at >= 0 {
+    let steer: ref WxSteer = vec_get::<WxSteer>(input.steers,at);
+    delivery = steer.delivery;
+    sending = string_eq(steer.status,"sending");
+    delivered = string_eq(steer.status,"delivered");
+    snapshot = steer.snapshot;
+    since = string_from(steer.cut_at);
+  }
+  let way: i64 = wx_way(input.picked,at >= 0,item >= 0,delivery,sending,delivered,snapshot,input.message,input.end);
+  let mut held: Vec<WxHeld> = vec_new::<WxHeld>();
+  let mut returned: Vec<i64> = vec_new::<i64>();
+  if way == 1 {
+    for i in 0..len(input.steers) {
+      let steer: ref WxSteer = vec_get::<WxSteer>(input.steers,i);
+      if steer.delivery { continue; }
+      if steer.person {
+        if len(returned) < MAX_LEN { returned = vec_push::<i64>(move returned,i); }
+      } else if len(held) < MAX_LEN {
+        let fields: Vec<WdField> = wx_held(steer,input.reason,input.i18n);
+        held = vec_push::<WxHeld>(move held,WxHeld { steer: i, fields: move fields });
+      }
+    }
+  }
+  // A whole turn withholds all of its delegations, a cut only those started at or after the cut.
+  let mut canceled: Vec<String> = vec_new::<String>();
+  if way == 1 || way == 3 {
+    // Every creation time is at or after the empty text.
+    if way != 3 { since = string_new(); }
+    let after: ref str = since;
+    for i in 0..len(input.delegations) {
+      let row: ref WxDelegation = vec_get::<WxDelegation>(input.delegations,i);
+      if !string_eq(row.turn,input.turn) { continue; }
+      let created: ref str = row.created;
+      if u16_cmp(str_bytes(created),str_bytes(after)) < 0 { continue; }
+      wr_push(inout canceled,string_from(row.id));
+    }
+  }
+  let rebuild: bool = wx_rebuild(way,input.present,len(held),len(canceled));
+  let slots: Vec<WxSlot> = if rebuild { wx_slots(input,way,len(held),canceled) } else { vec_new::<WxSlot>() };
+  return WxPlan { way: way, steer: at, item: item, rebuild: rebuild, slots: move slots, held: move held,
+    returned: move returned, canceled: move canceled };
+}
+
+// An instruction requeued at completion stays cancellable after it left the turn's steers.
+pub fn wx_requeued(wanted: str, steers: Vec<String>, queue: Vec<WxRow>) -> bool
+  ensures result ==> !wa_member(steers,wanted)
+  ensures result ==> (exists k in 0..len(queue): string_eq(queue[k].id,wanted) && !queue[k].delivery && queue[k].person)
+{
+  if wa_member(steers,wanted) { return false; }
+  for i in 0..len(queue) {
+    let row: ref WxRow = vec_get::<WxRow>(queue,i);
+    if string_eq(row.id,wanted) && !row.delivery && row.person { return true; }
+  }
+  return false;
+}
