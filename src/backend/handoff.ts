@@ -8,7 +8,8 @@ import { originLabel } from './engine-names';
 import { recordPath } from './path-compare';
 import { restartUserInput } from './restart-tool';
 import { clipNotice } from './clip-notice';
-import { withItem, withoutId } from './queue-state';
+import { placedQueue } from './queue-state';
+import { placeNextInstruction } from './store-queue-rules';
 import type { QueuedRequest } from '../shared/queued-request';
 import { withJosa } from '../shared/i18n/core';
 import { wire, wireOf, WireError } from '../shared/i18n/wire';
@@ -639,24 +640,12 @@ export function failedFields(text: string, error: unknown): Pick<Compaction, 'er
  */
 export function queueRestartNext(queue: QueuedRequest[], owner: Pick<Turn, 'sentFrom' | 'noParentReport' | 'execution' | 'restartAsk'> | undefined,
   id: string, text: string, continuation: string): QueuedRequest[] {
-  const rest = withoutId(queue, id);
-  let heldReason: string | undefined;
-  // Behind queued user text, AI instructions wait at the end without being paused.
-  let userFirst = rest.some(item => restartUserInput(item));
-  const kind = owner?.restartAsk?.kind;
-  if (userFirst && (kind === 'new_work' || kind === 'user_asked')) {
-    heldReason = '사용자 글이 먼저 와서 멈춰 두었어';
-    userFirst = false;
-  }
-  const item: QueuedRequest = { id, text, createdAt: new Date().toISOString(), state: heldReason ? 'held' : 'pending',
-    ...(heldReason ? { heldReason, heldReasonI18n: wire('wireWork.held.userFirst') } : {}), continuation,
-    // AI follow-up instructions inherit the turn's source.
-    ...(owner?.sentFrom ? { sentFrom: structuredClone(owner.sentFrom) } : {}),
-    ...(owner?.noParentReport ? { noParentReport: true as const } : {}),
-    // Follow-ups for a turn-specific execution target retain that target over the session default engine.
-    ...(owner?.execution?.requestScoped ? { execution: { engine: owner.execution.engine, model: owner.execution.model,
-      ...(owner.execution.account ? { account: owner.execution.account.id } : {}), ...(owner.execution.effort ? { effort: owner.execution.effort } : {}) } } : {}) };
-  return withItem(rest, item, Boolean(heldReason) || userFirst);
+  // Placement, the hold and what the item inherits from the turn are decided in store_queue_rules.pruv.
+  const { from, item } = placeNextInstruction({
+    queue: queue.map(entry => ({ id: entry.id, user: restartUserInput(entry) })), id, text, continuation, owner,
+    hold: { reason: '사용자 글이 먼저 와서 멈춰 두었어', i18n: wire('wireWork.held.userFirst') },
+  });
+  return placedQueue(queue, from, item);
 }
 
 /** Combine applicable long-session and result-only guidance in the prefix for turns receiving restart tools. Omit if neither applies. */

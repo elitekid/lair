@@ -1,0 +1,258 @@
+// A child conversation's result reaching its parent: whether there is one to
+// record, the parent's retained list and delivery queue, the child's report
+// mark, and the single transaction over both head rows. The queue entry itself
+// is built by wd_enqueue (store_delivery.pruv).
+pub struct WcRow { id: String, delivered_turn: String, dropped: bool }
+pub struct WcReport {
+  child: String, parent: String, status: String, turn: String, reported: String, at: String,
+  result: String, boot: bool, known_turns: Vec<String>, limit: i64
+}
+pub struct WcChanges { changed: bool, known: bool, keep: Vec<i64>, additions: Vec<String> }
+pub struct WcResult { saved: Sw_Result, changes: WcChanges }
+
+// The empty kind means there is nothing to report: an unfinished turn or one
+// that was already reported.
+pub fn wc_kind(status: str, turn: str, reported: str) -> String ! alloc
+  ensures string_eq(turn,reported) ==> len(result) == 0
+{
+  if string_eq(turn,reported) { return string_new(); }
+  if string_eq(status,"completed") { return string_from("done"); }
+  if string_eq(status,"failed") { return string_from("failed"); }
+  if string_eq(status,"interrupted") { return string_from("stopped"); }
+  if string_eq(status,"unknown") { return string_from("unknown"); }
+  return string_new();
+}
+
+// Has the parent already retained a result for this child turn?
+pub fn wc_known(turns: Vec<String>, turn: str) -> bool
+  ensures result ==> (exists k in 0..len(turns): string_eq(turns[k],turn))
+  ensures (exists k in 0..len(turns): string_eq(turns[k],turn)) ==> result
+{ return wa_member(turns,turn); }
+
+// Positions of the retained results. Undelivered ones always stay. Of the
+// delivered or canceled ones only the latest limit stay.
+pub fn wc_kept(children: Vec<WdChild>, limit: i64) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(children)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut finished: i64 = 0;
+  for i in 0..len(children) invariant 0 <= finished && finished <= i {
+    let row: ref WdChild = vec_get::<WdChild>(children,i);
+    if row.delivered || row.dropped { finished = finished+1; }
+  }
+  let mut over: i64 = 0;
+  if limit >= 0 && finished > limit { over = finished-limit; }
+  let mut cut: HashSet<String> = set_new::<String>();
+  for i in 0..len(children) {
+    if over <= 0 { break; }
+    let row: ref WdChild = vec_get::<WdChild>(children,i);
+    if row.delivered || row.dropped {
+      wd_add_set(inout cut,row.id);
+      over = over-1;
+    }
+  }
+  let mut kept: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(children)
+    invariant len(kept) <= i
+    invariant forall k in 0..len(kept): 0 <= kept[k] && kept[k] < i
+    invariant forall k in 1..len(kept): kept[k-1] < kept[k]
+  {
+    let row: ref WdChild = vec_get::<WdChild>(children,i);
+    if !set_contains::<String>(cut,row.id) { kept = vec_push::<i64>(move kept,i); }
+  }
+  return move kept;
+}
+
+// A result delivered by the keep turn counts as undelivered, because a failed
+// save rolls that delivery back.
+fn wc_delivered(turn: str, keep: str) -> bool
+  ensures result ==> len(turn) > 0 && !string_eq(turn,keep)
+  ensures len(turn) > 0 && !string_eq(turn,keep) ==> result
+{ return len(turn) > 0 && !string_eq(turn,keep); }
+
+pub fn wc_prune(rows: Vec<WcRow>, keep: str, limit: i64) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(rows)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut children: Vec<WdChild> = vec_new::<WdChild>();
+  for i in 0..len(rows) invariant len(children) == i {
+    let row: ref WcRow = vec_get::<WcRow>(rows,i);
+    let child: WdChild = WdChild { id: string_from(row.id), delivered: wc_delivered(row.delivered_turn,keep), dropped: row.dropped };
+    children = vec_push::<WdChild>(move children,move child);
+  }
+  return wc_kept(children,limit);
+}
+
+// Is there anything for startup to repair? Judged before the parent's turns or
+// rows are read.
+pub fn wc_recover_needed(children: Vec<WdChild>, limit: i64) -> bool ! alloc {
+  for i in 0..len(children) {
+    let row: ref WdChild = vec_get::<WdChild>(children,i);
+    if !row.delivered && !row.dropped { return true; }
+  }
+  let kept: Vec<i64> = wc_kept(children,limit);
+  return len(kept) != len(children);
+}
+
+fn wc_none() -> WcChanges ! alloc
+  ensures !result.changed && !result.known && len(result.keep) == 0 && len(result.additions) == 0
+{
+  return WcChanges { changed: false, known: false, keep: vec_new::<i64>(), additions: vec_new::<String>() };
+}
+
+// input.children already ends with the new result. Startup holds the entry
+// because delivery is uncertain.
+fn wc_report_plan(report: WcReport, input: WdInput) -> WcChanges ! alloc
+  ensures !result.changed ==> !result.known && len(result.keep) == 0 && len(result.additions) == 0
+  ensures result.known ==> result.changed && len(result.keep) == 0 && len(result.additions) == 0
+{
+  let mut out: WcChanges = wc_none();
+  let kind: String = wc_kind(report.status,report.turn,report.reported);
+  if len(kind) == 0 { return move out; }
+  out.changed = true;
+  if wc_known(report.known_turns,report.turn) {
+    out.known = true;
+    return move out;
+  }
+  let patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  let mut index: WdIndex = wd_index(input,-1,0,patches);
+  let mut queued: WdChanges = wd_empty();
+  let mut hold: WdHold = wd_no_hold();
+  if report.boot { hold = wd_hold(input.restored,""); }
+  wd_enqueue(input,input.requested,report.boot,hold,false,inout index,inout queued);
+  out.additions = wr_copy_strings(queued.additions);
+  out.keep = wc_kept(input.children,report.limit);
+  return move out;
+}
+
+// Results still undelivered and missing from the queue come back held. Ones the
+// last request was handing to the engine may already have been read.
+fn wc_requeue_plan(input: WdInput, limit: i64) -> WcChanges ! alloc {
+  let kept: Vec<i64> = wc_kept(input.children,limit);
+  let mut handing: HashSet<String> = set_new::<String>();
+  if len(input.turns) > 0 {
+    let last: ref WdTurn = vec_get::<WdTurn>(input.turns,len(input.turns)-1);
+    for j in 0..len(last.steers) {
+      let steer: ref WdSteer = vec_get::<WdSteer>(last.steers,j);
+      if string_eq(steer.status,"delivered") { continue; }
+      for k in 0..len(steer.ids) { wd_add_set(inout handing,vec_get::<String>(steer.ids,k)); }
+    }
+  }
+  let mut unsure: Vec<String> = vec_new::<String>();
+  let mut rest: Vec<String> = vec_new::<String>();
+  for i in 0..len(kept) {
+    let at: i64 = vec_get::<i64>(kept,i);
+    if at < 0 || at >= len(input.children) { continue; }
+    let child: ref WdChild = vec_get::<WdChild>(input.children,at);
+    if child.delivered || child.dropped { continue; }
+    if set_contains::<String>(handing,child.id) { wr_push(inout unsure,string_from(child.id)); }
+    else { wr_push(inout rest,string_from(child.id)); }
+  }
+  let patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  let mut index: WdIndex = wd_index(input,-1,0,patches);
+  let mut queued: WdChanges = wd_empty();
+  wd_enqueue(input,unsure,true,input.interrupted,false,inout index,inout queued);
+  wd_enqueue(input,rest,true,input.restored,false,inout index,inout queued);
+  let mut out: WcChanges = wc_none();
+  out.additions = wr_copy_strings(queued.additions);
+  out.changed = len(out.additions) > 0 || len(kept) != len(input.children);
+  out.keep = move kept;
+  return move out;
+}
+
+// The empty result means the stored head does not match the judged input. The
+// new result, when there is one, goes after the stored ones before pruning.
+fn wc_parent_head(raw: str, input: WdInput, changes: WcChanges, added: str) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut entries: Vec<String> = wq_elements(wd_view(raw,ranges,"childResults"));
+  if len(added) > 0 { wr_push(inout entries,string_from(added)); }
+  if len(entries) != len(input.children) { return string_new(); }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if len(added) > 0 || len(changes.keep) != len(entries) {
+    let mut kept: Vec<String> = vec_new::<String>();
+    for i in 0..len(changes.keep) {
+      let at: i64 = vec_get::<i64>(changes.keep,i);
+      if at < 0 || at >= len(entries) { return string_new(); }
+      wr_push(inout kept,string_from(vec_get::<String>(entries,at)));
+    }
+    let results: String = wd_list(kept,len(kept),false);
+    wd_put(inout fields,"childResults",results);
+  }
+  if len(changes.additions) > 0 {
+    let mut rows: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+    if len(rows) != len(input.queue) { return string_new(); }
+    for i in 0..len(changes.additions) { wr_push(inout rows,string_from(vec_get::<String>(changes.additions,i))); }
+    let queue: String = wd_list(rows,len(rows),false);
+    wd_put(inout fields,"queue",queue);
+  }
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+fn wc_child_head(raw: str, turn: str, at: str) -> String ! alloc {
+  let link: ref str = wq_field(raw,"parent");
+  let quoted: String = wq_quote(turn);
+  let mut next: String = wq_set(link,"reportedTurnId",quoted);
+  next = wq_set(next,"reportedAt",at);
+  return wq_set(raw,"parent",next);
+}
+
+// Head rows are (id, record, fresh) triples. A temporary or removed
+// conversation has none and is left alone.
+fn wc_report_heads(inout heads: Vec<String>, report: WcReport, input: WdInput, changes: WcChanges) -> bool ! alloc {
+  for i in 0..len(heads) {
+    if i % 3 != 0 { continue; }
+    if i >= len(heads) { break; }
+    let at: i64 = i+1;
+    if at >= len(heads) { return false; }
+    let mut next: String = string_new();
+    if string_eq(vec_get::<String>(heads,i),report.child) {
+      next = wc_child_head(vec_get::<String>(heads,at),report.turn,report.at);
+    } else if !changes.known && string_eq(vec_get::<String>(heads,i),report.parent) {
+      next = wc_parent_head(vec_get::<String>(heads,at),input,changes,report.result);
+    } else { continue; }
+    if len(next) == 0 || at >= len(heads) { return false; }
+    let prior: String = replace(inout heads[at],move next);
+  }
+  return true;
+}
+
+// sw_save_heads owns the transaction. The owner publishes only after it
+// commits, so a failed save drops the whole report.
+pub fn wc_report_save(inout s: SessionDb, report: WcReport, input: WdInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save && result.changes.changed
+{
+  let changes: WcChanges = wc_report_plan(report,input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && changes.changed {
+    let mut heads: Vec<String> = move head;
+    if !wc_report_heads(inout heads,report,input,changes) {
+      saved = wa_invalid();
+    } else {
+      let none: Vec<String> = vec_new::<String>();
+      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+    }
+  }
+  return WcResult { saved: move saved, changes: move changes };
+}
+
+pub fn wc_requeue_save(inout s: SessionDb, input: WdInput, limit: i64, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WcResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save && result.changes.changed
+{
+  let changes: WcChanges = wc_requeue_plan(input,limit);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && changes.changed {
+    let mut heads: Vec<String> = move head;
+    let mut next: String = string_new();
+    if len(heads) == 3 { next = wc_parent_head(vec_get::<String>(heads,1),input,changes,""); }
+    if len(next) == 0 || len(heads) != 3 {
+      saved = wa_invalid();
+    } else {
+      let prior: String = replace(inout heads[1],move next);
+      let none: Vec<String> = vec_new::<String>();
+      saved = sw_save_heads(inout s,heads,notice,cold,compact,ids,texts,plan,none,none,none);
+    }
+  }
+  return WcResult { saved: move saved, changes: move changes };
+}

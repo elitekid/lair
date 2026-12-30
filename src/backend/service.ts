@@ -100,7 +100,7 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { applyQueueResult, publishQueueClone, replaceQueue, setStuck, withQueue } from './queue-state';
+import { applyQueueResult, publishQueueClone, replaceQueue } from './queue-state';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -168,7 +168,8 @@ import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
 import { isNoFolderPath, noFolderCanonical, noFolderPath, prepareNoFolder, removeNoFolder, setupNoFolder } from './no-folder';
 import { writeKeyOrExplain } from './write-key';
-import { currentDelegation, DELIVERED_KEPT, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
+import { currentDelegation, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
+import { DELIVERED_KEPT } from './store-child';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
 import { RECOVERY_FAILED_HOLD_REASON, RECOVERY_HOLD_REASON, cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
@@ -592,6 +593,7 @@ export class SessionService {
     mainApplyReserved: session => this.mainApplies.applying.has(session.id) || (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled'),
     ...this.languages,
     saveHeads: (sessions, inside) => this.sessions.saveHeads(sessions, () => this.store.saveHeads(sessions, inside)),
+    childStore: () => this.store,
     childPane: this.paneSetRequests.childPane,
     reportError: (text, i18n) => this.reportError(text, i18n),
     drain: session => this.drain(session),
@@ -4280,8 +4282,7 @@ export class SessionService {
     // For batches containing child results, use the result chain limit even with a sender and the narrower of result and current origin approvals. Stop before launch if over limit.
     const start = deliveryStart(session, spec.fromQueue ?? [], spec.sentFrom, this.subSessionDeps, spec.originApproval);
     if (start.hold) {
-      this.saveHead(withQueue(session, start.hold));
-      replaceQueue(session, start.hold);
+      this.store.chainHold(session, start.hold, this.active.has(session.id) || this.preparing.has(session.id) || Boolean(this.storage.error));
       this.changed();
       return this.snapshot(session.id);
     }
@@ -5686,13 +5687,7 @@ export class SessionService {
     if (!stuck) return;
     let touched = false;
     for (const session of this.sessions.values()) {
-      const items = (session.queue ?? []).filter(item => item.state === 'waiting' && item.waitingFor && !item.waitingFor.prep && item.waitingFor.sessionId === holder.sessionId);
-      if (!items.length) continue;
-      const next = this.store.copyForSave(session);
-      for (const item of next.queue ?? []) if (item.state === 'waiting' && item.waitingFor && !item.waitingFor.prep && item.waitingFor.sessionId === holder.sessionId) setStuck(item, stuck);
-      try { this.store.save(next); } catch { continue; }
-      publishQueueClone(session, next);
-      touched = true;
+      try { if (this.store.markStuck(session, holder.sessionId, stuck)) touched = true; } catch { continue; }
     }
     if (touched) this.changed();
   }

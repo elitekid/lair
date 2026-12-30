@@ -51,11 +51,6 @@ export function applyQueueResult(session: Session, result: {
   }
 }
 
-/** A copy of the session carrying another queue. The original stays untouched. */
-export function withQueue<T extends Holder>(session: T, queue: QueuedRequest[]): T {
-  return { ...session, queue };
-}
-
 /** A clone of the queue, as the override for a session copy that will change its items. */
 export function queueCloneOf(session: Holder): Holder {
   return { queue: structuredClone(session.queue) };
@@ -130,33 +125,36 @@ export function pruneDeliveries(session: Holder, gone: ReadonlySet<string>): voi
 }
 
 /**
- * Take announced delegation IDs out of delivery entries. An entry left without IDs stays only if it carries text or
- * attachments, then without the delivery field. Always leaves an array.
+ * Apply judged delivery removals (store-queue-rules.ts). Shape 0 keeps the entry object, 1 narrows its IDs and 2 removes
+ * the delivery field. Unlisted entries go. Always leaves an array.
  */
-export function settleDeliveries(session: Holder, ids: ReadonlySet<string>): void {
-  const queue: QueuedRequest[] = [];
-  for (const queued of session.queue ?? []) {
-    if (!queued.delivery?.some(id => ids.has(id))) { queue.push(queued); continue; }
-    const rest = queued.delivery.filter(id => !ids.has(id));
-    if (rest.length) queue.push({ ...queued, delivery: rest });
-    else if (queued.text || queued.attachments?.length) { const { delivery: _gone, ...keep } = queued; queue.push(keep); }
-  }
-  session.queue = queue;
+export function applySettledQueue(session: Holder, rows: readonly { index: number; shape: number; ids: string[] }[]): void {
+  const prior = session.queue ?? [];
+  session.queue = rows.map(({ index, shape, ids }) => {
+    const item = prior[index]!;
+    if (shape === 0) return item;
+    if (shape === 1) return { ...item, delivery: ids };
+    const { delivery: _gone, ...keep } = item;
+    return keep;
+  });
 }
 
-/** A new queue without the item of this ID. */
-export function withoutId(queue: QueuedRequest[], id: string): QueuedRequest[] {
-  return queue.filter(item => item.id !== id);
+/** A new queue in the judged order. -1 stands for the new item. */
+export function placedQueue(queue: QueuedRequest[], from: readonly number[], item: QueuedRequest): QueuedRequest[] {
+  return from.map(index => index < 0 ? item : queue[index]!);
 }
 
-/** A new queue with the item added first or last. */
-export function withItem(queue: QueuedRequest[], item: QueuedRequest, last: boolean): QueuedRequest[] {
-  return last ? [...queue, item] : [item, ...queue];
+/** Replace the judged positions with held copies marked as stopped by the child result chain limit, in a new array. */
+export function applyChainHold(session: Holder, edits: readonly number[], reason: string, i18n: WireText): void {
+  const held = new Set(edits);
+  session.queue = (session.queue ?? []).map((item, index) => held.has(index) ? { ...item, state: 'held' as const, heldReason: reason, heldReasonI18n: i18n, chainHeld: true as const } : item);
 }
 
-/** A new queue with the items of these IDs replaced by held copies marked as stopped by the child result chain limit. */
-export function withChainHeld(queue: QueuedRequest[] | undefined, ids: ReadonlySet<string>, reason: string, i18n: WireText): QueuedRequest[] {
-  return (queue ?? []).map(item => ids.has(item.id) ? { ...item, state: 'held' as const, heldReason: reason, heldReasonI18n: i18n, chainHeld: true as const } : item);
+/** Publish the judged stuck reasons on a clone of the queue. */
+export function applyStuck(session: Holder, edits: readonly number[], stuck: string): void {
+  const next = queueCloneOf(session);
+  for (const index of edits) setStuck(next.queue![index]!, stuck);
+  shareQueue(session, next);
 }
 
 // ---- Queued items, changed in place ----

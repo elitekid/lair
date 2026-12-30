@@ -6,6 +6,7 @@ import type { AppRequest, ChildResult, Delegation, RequestReceiptView, ResultFil
 import type { DeliveryAttempt } from '../shared/delegation-types';
 import { wire, WireError } from '../shared/i18n/wire';
 import type { StoredReceipt } from './store';
+import { pruneChildResults } from './store-child';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
 import { fileKind } from '../shared/file-types';
@@ -158,19 +159,6 @@ export function stampDispatched(session: Session, turn: Turn, engine: string, ap
     if (threads) session.engineThreads = threads;
     else delete session.engineThreads;
   };
-}
-
-/** Delivered or canceled child results retained on the parent. Never remove undelivered results. */
-export const DELIVERED_KEPT = 50;
-
-/**
- * Retain only the latest DELIVERED_KEPT delivered or canceled child results. Preserve all undelivered results and those just delivered by keepTurnId
- * because rollback on save failure makes them undelivered again. Return the same array if nothing needs removal.
- */
-export function pruneChildResults(results: ChildResult[], keepTurnId?: string): ChildResult[] {
-  const finished = results.filter(item => (item.deliveredTurnId && item.deliveredTurnId !== keepTurnId) || item.droppedAt);
-  const cut = new Set(finished.slice(0, Math.max(0, finished.length - DELIVERED_KEPT)).map(item => item.id));
-  return cut.size ? results.filter(item => !cut.has(item.id)) : results;
 }
 
 /** Copy concurrent edit notices from the in-memory request before retrying a save. Return undefined if absent. */

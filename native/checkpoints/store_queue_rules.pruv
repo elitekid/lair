@@ -1,0 +1,262 @@
+// Queue rules outside admission, steering and the queue commands. Only the
+// fields a rule reads cross the boundary. Optional values are JSON.stringify
+// fragments, and the empty string means absent. The recovery release rule is
+// wa_release (store_admission.pruv).
+
+// ---- Recovery hold reasons ----
+
+pub struct WrHeld { state: String, held_for: String, key: String, reason: String, delivery: bool }
+
+// Chain-specific holds whose schedule is gone. They take the generic failure text.
+pub fn wr_held_releases(rows: Vec<WrHeld>, origin: str, legacy: str) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(rows)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows)
+    invariant len(out) <= i
+    invariant forall k in 0..len(out): 0 <= out[k] && out[k] < i
+    invariant forall k in 1..len(out): out[k-1] < out[k]
+  {
+    let row: ref WrHeld = vec_get::<WrHeld>(rows,i);
+    if wa_release(string_eq(row.state,"held"),string_eq(row.held_for,origin),row.key,string_eq(row.reason,legacy)) {
+      out = vec_push::<i64>(move out,i);
+    }
+  }
+  return move out;
+}
+
+fn wr_waits(delivery: bool, held: bool, owned: bool, key: str, legacy: bool) -> bool
+  ensures result ==> delivery && held && !owned && (string_eq(key,"wireWork.held.previousFailed") || (len(key) == 0 && legacy))
+  ensures delivery && held && !owned && (string_eq(key,"wireWork.held.previousFailed") || (len(key) == 0 && legacy)) ==> result
+{ return delivery && held && !owned && (string_eq(key,"wireWork.held.previousFailed") || (len(key) == 0 && legacy)); }
+
+// Delegation results held for the previous failure without a chain. A new
+// schedule takes them over.
+pub fn wr_held_waits(rows: Vec<WrHeld>, legacy: str) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(rows)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows)
+    invariant len(out) <= i
+    invariant forall k in 0..len(out): 0 <= out[k] && out[k] < i
+    invariant forall k in 1..len(out): out[k-1] < out[k]
+  {
+    let row: ref WrHeld = vec_get::<WrHeld>(rows,i);
+    if wr_waits(row.delivery,string_eq(row.state,"held"),len(row.held_for) > 0,row.key,string_eq(row.reason,legacy)) {
+      out = vec_push::<i64>(move out,i);
+    }
+  }
+  return move out;
+}
+
+// ---- The next instruction after a restart ----
+
+pub struct WrNextRow { id: String, user: bool }
+pub struct WrNext {
+  queue: Vec<WrNextRow>, id: String, kind: String, text: String, created: String, continuation: String,
+  sender: String, quiet: bool, pinned: bool, engine: String, model: String, account: String, effort: String,
+  reason: String, i18n: String
+}
+// -1 is the new item. Every other position refers to the original queue.
+pub struct WrPlaced { from: Vec<i64>, item: String }
+
+// New work and user-requested handoffs stop when a person wrote first.
+fn wr_user_held(user: bool, kind: str) -> bool
+  ensures result ==> user && (string_eq(kind,"new_work") || string_eq(kind,"user_asked"))
+  ensures user && (string_eq(kind,"new_work") || string_eq(kind,"user_asked")) ==> result
+{ return user && (string_eq(kind,"new_work") || string_eq(kind,"user_asked")); }
+
+// A held item and one behind queued user text go last. Otherwise it goes first.
+fn wr_goes_last(held: bool, user: bool) -> bool
+  ensures result ==> held || user
+  ensures held || user ==> result
+{ return held || user; }
+
+fn wr_next_item(input: WrNext, held: bool) -> String ! alloc {
+  let mut execution: String = string_new();
+  if input.pinned {
+    let mut run: String = string_from("{");
+    wd_pair(inout run,"engine",input.engine);
+    wd_pair(inout run,"model",input.model);
+    wd_pair(inout run,"account",input.account);
+    wd_pair(inout run,"effort",input.effort);
+    execution = sn_add(move run,"}");
+  }
+  let mut out: String = string_from("{");
+  let id: String = wq_quote(input.id);
+  wd_pair(inout out,"id",id);
+  wd_pair(inout out,"text",input.text);
+  wd_pair(inout out,"createdAt",input.created);
+  if held {
+    wd_pair(inout out,"state","\"held\"");
+    wd_pair(inout out,"heldReason",input.reason);
+    wd_pair(inout out,"heldReasonI18n",input.i18n);
+  } else { wd_pair(inout out,"state","\"pending\""); }
+  wd_pair(inout out,"continuation",input.continuation);
+  wd_pair(inout out,"sentFrom",input.sender);
+  if input.quiet { wd_pair(inout out,"noParentReport","true"); }
+  wd_pair(inout out,"execution",execution);
+  return sn_add(move out,"}");
+}
+
+// An older entry with the same id is replaced.
+pub fn wr_next_place(input: WrNext) -> WrPlaced ! alloc
+  ensures forall k in 0..len(result.from): -1 <= result.from[k] && result.from[k] < len(input.queue)
+{
+  let mut user: bool = false;
+  for i in 0..len(input.queue) {
+    let row: ref WrNextRow = vec_get::<WrNextRow>(input.queue,i);
+    if !string_eq(row.id,input.id) && row.user { user = true; }
+  }
+  let held: bool = wr_user_held(user,input.kind);
+  let last: bool = wr_goes_last(held,user && !held);
+  let mut from: Vec<i64> = vec_new::<i64>();
+  if !last { from = vec_push::<i64>(move from,-1); }
+  for i in 0..len(input.queue)
+    invariant forall k in 0..len(from): -1 <= from[k] && from[k] < len(input.queue)
+  {
+    let row: ref WrNextRow = vec_get::<WrNextRow>(input.queue,i);
+    if !string_eq(row.id,input.id) && len(from) < MAX_LEN { from = vec_push::<i64>(move from,i); }
+  }
+  if last && len(from) < MAX_LEN { from = vec_push::<i64>(move from,-1); }
+  return WrPlaced { from: move from, item: wr_next_item(input,held) };
+}
+
+// ---- Delegation results announced ahead of delivery ----
+
+pub struct WrLeft { ids: Vec<String>, text: bool, files: i64 }
+// shape 0 keeps the entry, 1 narrows its ids, 2 removes its delivery field.
+pub struct WrSettled { index: i64, shape: i64, ids: Vec<String> }
+
+fn wr_settle_shape(hit: bool, left: i64, content: bool) -> i64
+  requires 0 <= left
+  ensures !hit ==> result == 0
+  ensures hit && left > 0 ==> result == 1
+  ensures hit && left == 0 && content ==> result == 2
+  ensures hit && left == 0 && !content ==> result == 3
+{
+  if !hit { return 0; }
+  if left > 0 { return 1; }
+  if content { return 2; }
+  return 3;
+}
+
+fn wr_without(values: Vec<String>, gone: Vec<String>) -> Vec<String> ! alloc {
+  let mut left: Vec<String> = vec_new::<String>();
+  for i in 0..len(values) {
+    let value: ref str = vec_get::<String>(values,i);
+    if !wr_one_of(gone,value) { wr_push(inout left,string_from(value)); }
+  }
+  return move left;
+}
+
+// An entry left without ids stays only if it carries text or attachments.
+pub fn wr_settle(rows: Vec<WrLeft>, ids: Vec<String>) -> Vec<WrSettled> ! alloc
+  ensures len(result) <= len(rows)
+{
+  let mut out: Vec<WrSettled> = vec_new::<WrSettled>();
+  for i in 0..len(rows) invariant len(out) <= i {
+    let row: ref WrLeft = vec_get::<WrLeft>(rows,i);
+    let left: Vec<String> = wr_without(row.ids,ids);
+    let shape: i64 = wr_settle_shape(len(left) != len(row.ids),len(left),row.text || row.files > 0);
+    if shape == 3 { continue; }
+    let entry: WrSettled = WrSettled { index: i, shape: shape, ids: move left };
+    out = vec_push::<WrSettled>(move out,move entry);
+  }
+  return move out;
+}
+
+// ---- Holds saved with the head: the chain limit and stuck waits ----
+
+pub struct WrQItem { id: String, state: String, waiting: bool, prep: bool, holder: String, order: Vec<String>, wait_order: Vec<String> }
+pub struct WrQInput {
+  kind: String, queue: Vec<WrQItem>, ids: Vec<String>, holder: String, stuck: String,
+  reason: String, i18n: String, head_order: Vec<String>
+}
+pub struct WrQResult { saved: Sw_Result, edits: Vec<i64> }
+
+fn wr_stuck_waiter(state: bool, waiting: bool, prep: bool, same: bool) -> bool
+  ensures result ==> state && waiting && !prep && same
+  ensures state && waiting && !prep && same ==> result
+{ return state && waiting && !prep && same; }
+
+// The entries a command changes: the batch at the chain limit, or the waits on
+// a holder whose release cannot be confirmed.
+pub fn wr_hold_targets(input: WrQInput) -> Vec<i64> ! alloc
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(input.queue)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let chain: bool = string_eq(input.kind,"chain");
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(input.queue)
+    invariant len(out) <= i
+    invariant forall k in 0..len(out): 0 <= out[k] && out[k] < i
+    invariant forall k in 1..len(out): out[k-1] < out[k]
+  {
+    let row: ref WrQItem = vec_get::<WrQItem>(input.queue,i);
+    let hit: bool = if chain { wa_member(input.ids,row.id) }
+      else { wr_stuck_waiter(string_eq(row.state,"waiting"),row.waiting,row.prep,string_eq(row.holder,input.holder)) };
+    if hit { out = vec_push::<i64>(move out,i); }
+  }
+  return move out;
+}
+
+fn wr_patched(raw: str, input: WrQInput, item: WrQItem) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  if string_eq(input.kind,"chain") {
+    wd_put(inout fields,"state","\"held\"");
+    wd_put(inout fields,"heldReason",input.reason);
+    wd_put(inout fields,"heldReasonI18n",input.i18n);
+    wd_put(inout fields,"chainHeld","true");
+  } else {
+    let wait: ref str = wd_view(raw,ranges,"waitingFor");
+    let mut inner: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout inner,"stuck",input.stuck);
+    let next: String = wd_merge(wait,wd_ranges(wait),item.wait_order,inner);
+    wd_put(inout fields,"waitingFor",next);
+  }
+  return wd_merge(raw,ranges,item.order,fields);
+}
+
+fn wr_queue_head(raw: str, input: WrQInput, edits: Vec<i64>) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  if len(entries) != len(input.queue) { return string_new(); }
+  for i in 0..len(edits) {
+    let at: i64 = vec_get::<i64>(edits,i);
+    if at < 0 || at >= len(entries) || at >= len(input.queue) { return string_new(); }
+    let item: ref WrQItem = vec_get::<WrQItem>(input.queue,at);
+    let mut next: String = wr_patched(vec_get::<String>(entries,at),input,item);
+    if at >= len(entries) { return string_new(); }
+    let prior: String = replace(inout entries[at],move next);
+  }
+  let queue: String = wd_list(entries,len(entries),false);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"queue",queue);
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+// sw_write_session owns the transaction. The owner publishes only after it
+// commits, so a failed save drops the change.
+pub fn wr_queue_save(inout s: SessionDb, input: WrQInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WrQResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save
+{
+  let edits: Vec<i64> = wr_hold_targets(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save {
+    let mut heads: Vec<String> = move head;
+    let mut next: String = string_new();
+    if len(heads) == 3 { next = wr_queue_head(vec_get::<String>(heads,1),input,edits); }
+    if len(next) == 0 || len(heads) != 3 {
+      saved = wa_invalid();
+    } else {
+      let prior: String = replace(inout heads[1],move next);
+      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
+    }
+  }
+  return WrQResult { saved: move saved, edits: move edits };
+}

@@ -1,9 +1,11 @@
 import { publishTurnStart, turnStartInput, turnStartNative, type TurnAdmission, type TurnChanges } from './store-turn-start';
 import { steerNative, type SteerInput, type SteerChanges, type SteerSave } from './store-steer';
 import { admissionInput, admissionNative, publishAdmission, type Admission, type AdmissionChanges } from './store-admission';
-import { settlementNative, applySettlement, withBudgetTurns, type Settlement, type SettlementInput } from './store-settlement';
+import { settlementNative, applySettlement, withBudgetTurns, order, type Hold, type Settlement, type SettlementInput } from './store-settlement';
 import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store-queue-flow';
-import { applyQueueFlow } from './queue-state';
+import { applyChainHold, applyQueueFlow, applyStuck } from './queue-state';
+import { DELIVERED_KEPT, childNative, childRows, publishReport, publishRequeue, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
+import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
 import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
@@ -272,13 +274,18 @@ function planHead(rows: SaveRows, session: Session): void {
   writeHeadRow(rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
 }
 
-export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], inside?: () => void): void {
-  const rows = new SaveRows();
+/** Head rows of the conversations that are stored. Temporary and removed ones have none. */
+function planHeads(ctx: SaveState, rows: SaveRows, sessions: Session[]): void {
   for (const session of sessions) {
     if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) continue;
     if (!unreadFacts(session)) turnInput(rows, session, HEAD);
     planHead(rows, session);
   }
+}
+
+export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], inside?: () => void): void {
+  const rows = new SaveRows();
+  planHeads(ctx, rows, sessions);
   if (!rows.targets.size) return;
   commitSessions(db, ctx, rows, () => swNative().swSaveHeads(db, ...rows.sessionValues(), ...rows.linkedValues()), inside);
 }
@@ -428,6 +435,81 @@ export function queueFlow(db: SessionDb, ctx: SaveState, session: Session, comma
   }
   if (!published && changes!.changed) applyQueueFlow(session, changes!);
   return { changed: changes!.changed, batch: changes!.batch.map(index => queue[index]) };
+}
+
+/** Judge, change and save a child result and both heads in one call. A failed save is reported and publishes nothing.
+ * True means the parent gained a result. */
+export function childReport(db: SessionDb, ctx: SaveState, command: ChildReport, report: (error: unknown) => void): boolean {
+  const native = childNative();
+  const input = reportInput(command);
+  const rows = new SaveRows();
+  let changes: ChildChanges | undefined;
+  try {
+    planHeads(ctx, rows, command.result ? [command.child, command.parent] : [command.child]);
+    const save = rows.targets.size > 0;
+    commitSessions(db, ctx, rows, () => {
+      const result = native.wcReportSave(db, input.report, input.queue, save, ...rows.sessionValues());
+      changes = result.changes;
+      return result.saved;
+    });
+  } catch (error) { report(error); return false; }
+  publishReport(command, changes!);
+  return changes!.changed && !changes!.known;
+}
+
+/** Startup repair of one parent: prune its results and queue the lost ones held. A failed save is reported and publishes nothing. */
+export function childRequeue(db: SessionDb, ctx: SaveState, session: Session, holds: { restart: Hold; unconfirmed: Hold },
+  report: (error: unknown) => void): void {
+  const native = childNative();
+  if (!native.wcRecoverNeeded(childRows(session), DELIVERED_KEPT)) return;
+  const input = requeueInput(session, holds);
+  // Judge first: results that are all queued already must not serialize the conversation.
+  let changes = native.wcRequeueSave(db, input, DELIVERED_KEPT, false, ...new SaveRows().sessionValues()).changes;
+  if (!changes.changed) return;
+  const rows = new SaveRows();
+  try {
+    planHeads(ctx, rows, [session]);
+    const save = rows.targets.size > 0;
+    commitSessions(db, ctx, rows, () => {
+      const result = native.wcRequeueSave(db, input, DELIVERED_KEPT, save, ...rows.sessionValues());
+      changes = result.changes;
+      return result.saved;
+    });
+  } catch (error) { report(error); return; }
+  publishRequeue(session, changes);
+}
+
+/** A queue rule saved with its conversation. A failed save throws before the caller publishes anything. */
+function saveQueueRule(db: SessionDb, ctx: SaveState, session: Session, input: QueueRuleInput, withTurns: boolean): number[] {
+  const native = queueRulesNative();
+  const rows = new SaveRows();
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) {
+    return native.wrQueueSave(db, input, false, ...rows.sessionValues()).edits;
+  }
+  if (withTurns) writeSession(db, ctx, session, false, undefined, rows);
+  else planHeads(ctx, rows, [session]);
+  let edits: number[] = [];
+  commitSessions(db, ctx, rows, () => {
+    const result = native.wrQueueSave(db, input, true, ...rows.sessionValues());
+    edits = result.edits;
+    return result.saved;
+  });
+  return edits;
+}
+
+/** Hold the batch that reached the child result chain limit. */
+export function chainHold(db: SessionDb, ctx: SaveState, session: Session, hold: ChainHold, withTurns: boolean): void {
+  const edits = saveQueueRule(db, ctx, session, queueRuleInput(session, { kind: 'chain', ...hold }, order), withTurns);
+  applyChainHold(session, edits, hold.reason, hold.i18n);
+}
+
+/** Record why waits on this holder cannot end. False when no entry waits on it, and then nothing is written. */
+export function markStuck(db: SessionDb, ctx: SaveState, session: Session, holder: string, stuck: string): boolean {
+  if (!session.queue?.length) return false;
+  const input = queueRuleInput(session, { kind: 'stuck', holder, stuck }, order);
+  if (!queueRulesNative().wrHoldTargets(input).length) return false;
+  applyStuck(session, saveQueueRule(db, ctx, session, input, true), stuck);
+  return true;
 }
 
 /** Keep the original rows for detail expansion. The caller supplies publication

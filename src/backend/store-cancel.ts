@@ -4,7 +4,6 @@ import type { EngineId, QueuedRequest, Session, Turn } from '../shared/contracts
 import { personSent } from '../logic/send-cancel';
 import { replaceOrDeleteQueue } from './queue-state';
 import { stoppedHold } from './run-end';
-import type { RewindCapability } from './send-cancel';
 import { storeNative } from './store-native';
 
 export const CANCEL_GONE = 0, CANCEL_TURN = 1, CANCEL_QUEUED = 2, CANCEL_CUT = 3, CANCEL_UNCONFIRMED = 4;
@@ -43,7 +42,7 @@ function rows(session: Session): Row[] {
 }
 
 /** Choose the cancellation way and every queue and delegation consequence of it. */
-export function judgeCancel(session: Session, turn: Turn, steerId: string | undefined, capabilityOf: RewindCapability): CancelPlan {
+export function judgeCancel(session: Session, turn: Turn, steerId: string | undefined, capabilityOf: (engine: EngineId) => 'message' | 'turn' | undefined): CancelPlan {
   const hold = stoppedHold();
   const engine = (turn.execution?.engine ?? session.engine ?? 'codex') as EngineId;
   return native().wxCancelQueue({

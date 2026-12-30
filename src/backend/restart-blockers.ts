@@ -6,7 +6,7 @@ import { delegationUndelivered, steerLive } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
-import { settleDeliveries } from './queue-state';
+import { settleDeliveries } from './store-queue-rules';
 
 /** Prefix the next instruction with an unknown-outcome notice only for confirmed absent processes. Advise against rerunning the command and direct users to delegate again from the card. */
 const UNKNOWN_NOTICE_TEXT = {

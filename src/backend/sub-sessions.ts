@@ -1,6 +1,5 @@
 // Record and report subsession results, track their origins and recover them at startup.
 // Receive only the required functions through deps without the service object.
-import { publishDelegationClone } from './delegation-state';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { originPath } from './worktree-origin';
@@ -12,8 +11,9 @@ import { SUB_SESSION_LIMITS, SUB_SESSION_UNLIMITED, type CreateSessionParent, ty
 import { autoApproves } from './session-approval';
 import { narrowerApproval } from './app-actions';
 import { hasOpenWait } from './browser-wait';
-import { childPending, childResultOf, deliveryIndex, queueDelivery, undelivered } from './delivery-queue';
-import { pruneChildResults } from './run-record';
+import { childResultOf, deliveryIndex, undelivered } from './delivery-queue';
+import { childNative } from './store-child';
+import type { ChainHold } from './store-queue-rules';
 import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { parentUnavailable } from './inputs/common';
 import { samePath } from './path-compare';
@@ -21,14 +21,12 @@ import { resolved } from './broad-scope';
 import { policyProject } from './role-policy-resolve';
 import { copySession, sessionHead, unreadFacts } from './turn-facts';
 import { within } from './workspace';
-import { shareQueue, withChainHeld } from './queue-state';
-import type { AppSettings } from './store';
+import type { AppSettings, SessionStore } from './store';
 
 /** Result body character limit. Truncate the end and append a line on overflow. */
 const RESULT_LIMIT = 24_000;
 /** Number of changed file paths included in worktree session results. */
 const CHANGES_SHOWN = 50;
-const KIND_OF: Partial<Record<Turn['status'], ChildResultKind>> = { completed: 'done', failed: 'failed', interrupted: 'stopped', unknown: 'unknown' };
 
 /** Minimal service interface. */
 export interface SubSessionDeps {
@@ -53,6 +51,8 @@ export interface SubSessionDeps {
   engineLanguageOf: (session: Session) => InstructionLanguage;
   /** Save only session header rows in one transaction (store.saveHeads). A throw means nothing was written. */
   saveHeads: (sessions: Session[], inside?: () => void) => void;
+  /** Child results are judged, changed and saved natively. */
+  childStore: () => Pick<SessionStore, 'childReport' | 'childRequeue'>;
   childPane: import('./requests/pane-sets').PaneSetRequests['childPane'];
   reportError: (text: string, i18n: WireText) => void;
   drain: (session: Session) => void;
@@ -102,13 +102,6 @@ export function isIdle(session: Session, deps: IdleDeps): boolean {
 /** Clone only header fields and retain turn references since saveHeads writes only header rows. */
 function headCopy(session: Session): Session {
   return Object.assign(copySession(session), structuredClone(sessionHead(session)));
-}
-
-/** Replace results and queue with new arrays. Separately clone only delegations whose timestamps queueDelivery writes directly. */
-function deliveryCopy(session: Session): Session {
-  const next = copySession(session);
-  if (session.delegations?.length) publishDelegationClone(next, session);
-  return next;
 }
 
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
@@ -244,11 +237,6 @@ export function progressParentTurn(session: Session): string | undefined {
   }
 }
 
-/** Append a new result to the parent's retained list. */
-function withResult(existing: ChildResult[] | undefined, added: ChildResult): ChildResult[] {
-  return pruneChildResults(existing ? existing.concat(added) : [added]);
-}
-
 // Terminals may send several states together. Notify for each and reconcile layout once using the final state.
 export function syncTerminalMove(child: Session, before: string | null, after: string | undefined, final: boolean, deps: Pick<SubSessionDeps, 'childPane'>): after is string {
   if (!after || after === before) return false;
@@ -272,11 +260,14 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
   const link = live?.parent;
   if (!live || !link) return;
   const parentLive = deps.session(link.sessionId);
+  const native = childNative();
+  // Empty for an unfinished turn or one already reported.
+  const kindOf = (turn: { id: string; status: string }) => native.wcKind(turn.status, turn.id, link.reportedTurnId ?? '');
   const stored = unreadFacts(live);
-  if (stored && (!stored.last || !KIND_OF[stored.last.status] || stored.last.id === link.reportedTurnId)) return;
+  if (stored && (!stored.last || !kindOf(stored.last))) return;
   const last = live.turns.at(-1);
-  const kind = last && KIND_OF[last.status];
-  if (!parentLive || !last || !kind || last.id === link.reportedTurnId) return;
+  const kind = last && kindOf(last);
+  if (!parentLive || !last || !kind) return;
   if (!boot && !deps.isRunning(live.id)) syncChildPane(live, deps);
   // Skip results for scheduled turns with parent delivery disabled. Leave reportedTurnId unsaved since repeated calls reach the same decision.
   if (last.noParentReport) return;
@@ -285,10 +276,8 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
   if (live.temporary || parentLive.temporary || deps.deleting(live.id) || deps.deleting(parentLive.id) || deps.storageError()) return;
   if (deps.hasPendingResult(live.id) || deps.hasPendingResult(parentLive.id) || !isIdle(live, deps)) return;
   const at = new Date().toISOString();
-  const child = { ...live, parent: { ...link, reportedTurnId: last.id, reportedAt: at } };
-  const known = parentLive.childResults?.some(item => item.childTurnId === last.id) === true;
-  const parent = known ? parentLive : deliveryCopy(parentLive);
-  if (!known) {
+  let result: ChildResult | undefined;
+  if (!native.wcKnown(parentLive.childResults?.map(item => item.childTurnId) ?? [], last.id)) {
     const sent = last.sentFrom;
     const parentTurnId = progressParentTurn(live);
     // Unless started by an AI message or solely to receive delegation results, the turn was user-initiated in the child (direct message or scheduled run with parent delivery).
@@ -300,53 +289,34 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
     const asked = remote ? { device: (remote.deviceName?.trim() || remote.deviceId).replace(/[[\]\n]/g, ' ').slice(0, 120) }
       : (sent?.via !== 'ai' && Boolean(last.prompt.trim())) || (home && home.sentFrom?.via !== 'ai') ? 'user' as const
       : other ? { title: (deps.session(other.sessionId)?.title.trim() || other.sessionTitle || other.sessionId).replace(/[[\]\n]/g, ' ').slice(0, 120), id: other.sessionId } : undefined;
-    const result: ChildResult = { id: randomUUID(), childSessionId: live.id, childTurnId: last.id, childTitle: live.title.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), kind,
+    result = { id: randomUUID(), childSessionId: live.id, childTurnId: last.id, childTitle: live.title.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), kind,
       ...(parentTurnId ? { parentTurnId } : {}),
       text: resultText(live, link, last, kind, deps.textLanguageOf(parentLive), asked, deps), createdAt: at, approval: last.execution?.approval ?? 'ask',
       chain: sent?.via === 'ai' ? { chainId: sent.chainId, chainCount: sent.chainCount + 1, root: sent.root } : { chainId: last.id, chainCount: 1, root: sent ?? { via: 'local' } } };
-    parent.childResults = withResult(parent.childResults, result);
-    // Hold results at startup because delivery is uncertain. Never send them automatically.
-    if (boot) queueDelivery(parent, [result.id], 'held', '앱을 다시 시작해 멈춰 뒀어.', wire('wireWork.held.appRestarted'));
-    else queueDelivery(parent, [result.id], 'pending');
   }
-  try {
-    deps.saveHeads(known ? [child] : [child, parent]);
-  }
-  catch (error) { deps.reportError(`하위 대화 결과를 부모 대화에 기록하지 못했어. ${errorText(error)}`, wire('wireWork.notice.childReportNotSaved', { reason: errorText(error) })); return; }
-  // Only after saving succeeds, update just the changed fields on current in-memory objects in the same synchronous block.
-  live.parent = child.parent;
-  if (known) return;
-  parentLive.childResults = parent.childResults;
-  if (parent.queue) shareQueue(parentLive, parent);
-  deps.drain(parentLive);
+  // Both live conversations change only after the save. A result held at startup is never sent automatically.
+  const command = { child: live, parent: parentLive, turnId: last.id, status: last.status, at, result, boot, restart: restartHold() };
+  if (deps.childStore().childReport(command, error => reportNotSaved(deps, error))) deps.drain(parentLive);
+}
+
+/** A queue hold from its key and stored message. The pair form is what the i18n check reads. */
+const heldText = ([i18n, text]: readonly [WireText, string]) => ({ text, i18n });
+const restartHold = () => heldText([wire('wireWork.held.appRestarted'), '앱을 다시 시작해 멈춰 뒀어.']);
+const unconfirmedHold = () => heldText([wire('wireWork.held.deliveryUnconfirmed'), '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.']);
+
+function reportNotSaved(deps: SubSessionDeps, error: unknown): void {
+  deps.reportError(`하위 대화 결과를 부모 대화에 기록하지 못했어. ${errorText(error)}`, wire('wireWork.notice.childReportNotSaved', { reason: errorText(error) }));
 }
 
 /**
- * Startup recovery has two steps. Check each child for reports while holding queued items. For uncanceled, undelivered child results missing from the queue,
- * requeue held items with the same result IDs. Delivered results have deliveredTurnId, so skip scanning turns.
- * In the same pass prune delivered or canceled results to the limit (pruneChildResults in run-record.ts) and save only changed sessions.
+ * Startup recovery has two steps. Check each child for reports while holding queued items. Then one native call per parent
+ * (store_child.pruv) requeues lost undelivered results as held items, prunes finished ones and saves only a changed conversation.
  */
 export function recoverAtBoot(deps: SubSessionDeps): void {
   for (const session of deps.sessions()) if (session.parent) checkReport(session.id, deps, true);
   for (const session of deps.sessions()) {
     if (!session.childResults?.length || deps.hasPendingResult(session.id)) continue;
-    const results = pruneChildResults(session.childResults);
-    const candidates: string[] = [];
-    for (const item of results) if (childPending(item)) candidates.push(item.id);
-    if (!candidates.length && results.length === session.childResults.length) continue;
-    const next = deliveryCopy(session);
-    next.childResults = results;
-    // queueDelivery filters queued and in-flight IDs and adds items only for missing IDs.
-    // Results being handed to a request when the app exited may already have been read.
-    const handing = new Set(session.turns.at(-1)?.steers?.flatMap(steer => steer.status === 'delivered' ? [] : steer.delivery ?? []));
-    const unsure = candidates.filter(id => handing.has(id));
-    if (unsure.length) queueDelivery(next, unsure, 'held', '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', wire('wireWork.held.deliveryUnconfirmed'));
-    if (candidates.length > unsure.length) queueDelivery(next, candidates.filter(id => !handing.has(id)), 'held', '앱을 다시 시작해 멈춰 뒀어.', wire('wireWork.held.appRestarted'));
-    if (next.queue?.length === session.queue?.length && results.length === session.childResults.length) continue;
-    try { deps.saveHeads([next]); }
-    catch (error) { deps.reportError(`하위 대화 결과를 부모 대화에 기록하지 못했어. ${errorText(error)}`, wire('wireWork.notice.childReportNotSaved', { reason: errorText(error) })); continue; }
-    session.childResults = next.childResults;
-    if (next.queue) shareQueue(session, next);
+    deps.childStore().childRequeue(session, { restart: restartHold(), unconfirmed: unconfirmedHold() }, error => reportNotSaved(deps, error));
   }
 }
 
@@ -403,8 +373,8 @@ function delegationOwners(session: Session, ids: string[]): { owners: Turn[]; di
   return { owners, directs, unknown };
 }
 
-/** Before starting a turn, return a held queue at the chain limit or the sender and effective approval to record on the turn. */
-export type DeliveryStart = { hold: QueuedRequest[] } | { hold?: undefined; origin: SentFrom | undefined; approval: ApprovalMode };
+/** Before starting a turn, return the batch to hold at the chain limit or the sender and effective approval to record on the turn. */
+export type DeliveryStart = { hold: ChainHold } | { hold?: undefined; origin: SentFrom | undefined; approval: ApprovalMode };
 
 /**
  * Resolve origin and approval for queued batches. For child results check the chain limit regardless of sender availability.
@@ -447,7 +417,8 @@ export function deliveryStart(session: Session, queued: QueuedRequest[], given: 
   const approval = narrowerApproval(inheritedApproval, results.approval);
   if (!queued.some(item => item.chainHeld) && results.sentFrom.chainCount > deps.chainLimitOf(results.sentFrom.chainId)
     && !autoApproves(session, approval, deps.consented())) {
-    return { hold: holdForChainLimit(session.queue, queued, 'AI끼리 이어진 지시가 상한에 도달해 멈췄어. 이어서 실행하면 보내.', wire('wireWork.held.chainLimit')) };
+    const { text: reason, i18n } = heldText([wire('wireWork.held.chainLimit'), 'AI끼리 이어진 지시가 상한에 도달해 멈췄어. 이어서 실행하면 보내.']);
+    return { hold: { ids: queued.map(item => item.id), reason, i18n } };
   }
   return { origin, approval };
 }
@@ -744,9 +715,4 @@ export function childrenView(parentId: string, deps: Pick<SubSessionDeps, 'sessi
 export function childWait(child: Session, deps: SubSessionDeps): NonNullable<QueuedRequest['waitingFor']> {
   const parentId = child.parent!.sessionId;
   return { sessionId: parentId, title: deps.session(parentId)?.title.trim() || parentId, children: true };
-}
-
-/** Return the queue with items blocked by the chain limit marked held. The caller persists it. */
-function holdForChainLimit(queue: QueuedRequest[] | undefined, items: QueuedRequest[], reason: string, i18n: WireText): QueuedRequest[] {
-  return withChainHeld(queue, new Set(items.map(item => item.id)), reason, i18n);
 }

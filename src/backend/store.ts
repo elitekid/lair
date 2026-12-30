@@ -537,6 +537,22 @@ export class SessionStore {
     return saving.queueFlow(this.db, this.state, session, command, report);
   }
 
+  childReport(command: import('./store-child').ChildReport, report: (error: unknown) => void) {
+    return saving.childReport(this.db, this.state, command, report);
+  }
+
+  childRequeue(session: Session, holds: Parameters<typeof saving.childRequeue>[3], report: (error: unknown) => void) {
+    saving.childRequeue(this.db, this.state, session, holds, report);
+  }
+
+  chainHold(session: Session, hold: import('./store-queue-rules').ChainHold, withTurns: boolean) {
+    saving.chainHold(this.db, this.state, session, hold, withTurns);
+  }
+
+  markStuck(session: Session, holder: string, stuck: string) {
+    return saving.markStuck(this.db, this.state, session, holder, stuck);
+  }
+
   putDelegationTexts(sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {
     return saving.putDelegationTexts(this.db, this.state, sessionId, items);
   }
