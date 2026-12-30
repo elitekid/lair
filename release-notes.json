@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "improved",
+        "ko": "다른 대화 알림을 제목 줄 대신 읽던 대화의 입력창 바로 위에 띄웁니다. 대화 본문은 밀리지 않습니다.",
+        "en": "Alerts about other chats now float just above the composer instead of the title bar. The conversation does not move."
+      },
+      {
+        "kind": "improved",
         "ko": "음성 대화가 입력창 위 음성 줄로 바뀝니다. 다른 대화를 봐도 이어지고, 답을 읽는 중에 말을 걸면 멈추고 듣습니다. 보내기 전 대기 시간은 대화로 부탁해 바꿉니다.",
         "en": "Voice chat now has its own line above the input. It continues while you view other chats, and talking over a reply stops it. Ask in chat to change the wait before sending."
       },

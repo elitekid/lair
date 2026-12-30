@@ -2058,10 +2058,10 @@ body.lair-window-resizing #workspace { transition: none; }
 .pane-grid:not(.is-split):not(.is-solo) [data-pane-action="close"] { display: none; }
 .pane-grid:not(.is-split):not(.is-solo) .pane-title { color: var(--text-primary); }
 
-/* Conversation alert inside the title bar (pane-alert.ts). Out of flow, so neither the title bar nor the body moves. */
-.pane-bar:has(> .pane-alert), .set-peek-header:has(> .pane-alert) { position: relative; }
-.pane-alert { position: absolute; top: 4px; bottom: 4px; display: flex; z-index: 6; -webkit-app-region: no-drag; }
-.pane-alert-btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 10px;
+/* Conversation alert floating above the composer (pane-alert.ts). Out of flow, so neither the body nor the composer moves.
+   Below the composer popovers. Only the button takes clicks. */
+.pane-alert { position: absolute; display: flex; justify-content: center; z-index: 6; pointer-events: none; -webkit-app-region: no-drag; }
+.pane-alert-btn { min-width: 0; max-width: min(100%, 640px); height: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 12px; pointer-events: auto;
   font: inherit; font-size: var(--ux-fs-sm); color: var(--text-primary); background: var(--bg-secondary);
   border: 1px solid var(--border); border-radius: var(--ux-r-control); cursor: pointer;
   box-shadow: 0 calc(4px * var(--shadow-k-blur)) calc(12px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.8571)); }

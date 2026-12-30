@@ -98,6 +98,8 @@ function helpers() {
     },
     /** Finish a turn in another conversation and return its alert. */
     async alert(name) {
+      // An alert still up from an earlier step would be picked up instead of the new one.
+      document.querySelector('.pane-alert')?.remove();
       await send(name);
       return wait(() => { const button = document.querySelector('.pane-alert button'); return button?.textContent.includes(name) ? button : null; });
     },
@@ -108,11 +110,24 @@ function helpers() {
       [...document.querySelectorAll('.attention-row .attention-open')].find(row => row.textContent.includes(name)).click(); await sleep(900);
       return this.view();
     },
-    async placement(name) {
+    /** Where the alert sits relative to the composer, and whether it moved the conversation. */
+    async placement(name, draft = '') {
+      const prompt = document.getElementById('prompt-input');
+      const write = value => { prompt.value = value; prompt.dispatchEvent(new Event('input', { bubbles: true })); };
+      write(draft); await sleep(400);
+      const read = () => hosts().filter(host => host.getBoundingClientRect().width).map(host => {
+        const box = host.querySelector('.chat-container').getBoundingClientRect();
+        return [box.top, box.height];
+      });
       const alert = (await this.alert(name)).getBoundingClientRect();
-      const bar = document.querySelector('.pane-alert').parentElement.getBoundingClientRect();
-      return { inTitleBar: alert.top >= bar.top && alert.bottom <= bar.bottom && alert.left >= bar.left && alert.right <= bar.right,
-        clearOfBody: alert.bottom <= document.querySelector('.pane-grid .chat-container').getBoundingClientRect().top + 1 };
+      const shown = read();
+      const area = document.getElementById('input-area').getBoundingClientRect();
+      const column = document.querySelector('.pane-grid .pane-host.focused').getBoundingClientRect();
+      document.querySelector('.pane-alert').remove(); await sleep(100);
+      const moved = JSON.stringify(read()) !== JSON.stringify(shown);
+      write(''); await sleep(300);
+      return { aboveComposer: alert.bottom <= area.top && area.top - alert.bottom <= 12,
+        inColumn: alert.left >= column.left && alert.right <= column.right, moved };
     },
     id: name => ids[name],
     view() {
@@ -151,7 +166,10 @@ try {
   await sleep(800);
   await run('seedSecondSet()');
   const step = async (label, enlarged, action, wanted) => { await run(`prepare(${enlarged})`); expect(label, await run(action), wanted); };
-  await step('alert sits in the title bar, off the body', false, "placement('gamma')", { inTitleBar: true, clearOfBody: true });
+  const above = { aboveComposer: true, inColumn: true, moved: false };
+  await step('alert sits just above the composer', false, "placement('gamma')", above);
+  await step('alert stays above a multi-line input', false, "placement('gamma', 'one\\ntwo\\nthree\\nfour')", above);
+  await step('enlarged, alert sits just above the composer', true, "placement('gamma')", above);
   await step('enlarged, alert, other set', true, "openAlert('gamma')", { enlarged: true, title: 'gamma' });
   await step('enlarged, alert, same set', true, "openAlert('beta')", { enlarged: true, title: 'beta' });
   await step('enlarged, alert, no set', true, "openAlert('delta')", { enlarged: true, title: 'delta' });

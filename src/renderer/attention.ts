@@ -678,6 +678,6 @@ export function wireAttention(paneSolo: typeof setPaneSolo) {
     if (visibleSessionIds().has(event.sessionId)) return;
     const where = projectName(event.sessionId);
     const text = `${where ? `${where} · ` : ''}${isTemporarySession(event.sessionId) ? attentionText('attention.row.temporary') : shown.title || attentionText('attention.row.chat')} · ${shown.body}`;
-    if (!showPaneAlert(focusedPane(), text, 6000, () => goTo(event))) toast(text, 6000, () => goTo(event));
+    if (!showPaneAlert(text, 6000, () => goTo(event))) toast(text, 6000, () => goTo(event));
   });
 }
