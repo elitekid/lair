@@ -160,7 +160,7 @@ import { batchSessionChanges } from './requests/session-edits';
 import { moveSession, type SessionMoveDeps } from './session-moves';
 import { claudeSkillOverrides, codexSkillsOffArgs, setSkillsOff } from './skills-off';
 import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_TEXT, ENDING_WIRE, sessionRunOf, type SessionRunBlock } from './session-run';
-import { askWithFreshNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk, settleRestartNotices } from './restart-blockers';
+import { askWithFreshNotices, currentRestartNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk } from './restart-blockers';
 import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
 import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, type ContextBlocks } from './sent-context';
@@ -7711,7 +7711,7 @@ export class SessionService {
     if (!restart.next) return;
     // Confirm notices in the save queuing the new conversation's first request. Record the notified request ID and remove notices from pending delivery.
     const known = restart.askId ? this.restartNoticeIds.get(restart.askId) : undefined;
-    const noticed = known?.length && owner ? settleRestartNotices(session, known, owner.id) : [];
+    const noticed = known?.length && owner ? currentRestartNotices(session, known) : [];
     if (restart.askId) this.restartNoticeIds.delete(restart.askId);
     return { owner, id: restart.askId ?? randomUUID(), text: restart.next, continuation: record.id, noticed };
   }
@@ -8759,7 +8759,7 @@ export class SessionService {
       stopped.name = 'AbortError';
       throw stopped;
     }
-    const undo = stampDispatched(session, turn, this.turnSlot(turn), this.applyOnlyDelivery);
+    const dispatch = stampDispatched(session, turn, this.turnSlot(turn), this.applyOnlyDelivery);
     try {
       if (this.trustedHost) {
         const ids = [turn.id, ...(turn.merged?.map(part => part.id) ?? [])]
@@ -8767,10 +8767,10 @@ export class SessionService {
           .filter((id): id is string => typeof id === 'string');
         if (ids.length) this.store.markReceiptDispatched(this.trustedHost.hostId, ids, this.trustedHost.bootGeneration);
       }
-      this.store.save(session);
+      dispatch.save(this.store);
     }
     catch (error) {
-      undo();
+      dispatch.undo();
       this.storage.set(error);
       throw new WireError(wire('wireRequests.service.deliveryNotSaved', wireReason(error)), `전달 기록을 저장하지 못해 엔진에 보내지 않았어. ${message(error)}`);
     }

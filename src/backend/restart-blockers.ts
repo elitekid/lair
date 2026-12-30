@@ -1,8 +1,7 @@
 // Delegation blockers and notices for fresh starts, independent of the service object.
-import { recordDeliveryTurn } from './delegation-state';
 import type { Delegation, QueuedRequest, RestartAsk, Session } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
-import { delegationUndelivered, steerLive } from './delivery-queue';
+import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
@@ -52,12 +51,10 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   const auto = new Set<string>();
   const listed = new Set<string>();
   for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) { listed.add(id); if (autoQueued(queued)) auto.add(id); }
-  const inFlight = new Set<string>();
+  const inFlight = inFlightIds(session);
   const unconfirmed = new Set<string>();
   for (const turn of session.turns) for (const steer of turn.steers ?? []) {
-    if (!steer.delivery || steer.status === 'delivered') continue;
-    const live = steerLive(turn);
-    for (const id of steer.delivery) { unconfirmed.add(id); if (live) inFlight.add(id); }
+    if (steer.status !== 'delivered') for (const id of steer.delivery ?? []) unconfirmed.add(id);
   }
   // Use the delivery-queue.ts definition of delivery targets. Supply in-flight status as a set to avoid rescanning requests per ID.
   const undelivered = (item: Delegation): boolean => delegationUndelivered(item, inFlight.has(item.id));
@@ -164,12 +161,10 @@ export function saveRestartAsk(save: (session: Session) => void, session: Sessio
 }
 
 /**
- * Record the request ID on announced delegations and return their IDs, which saveRestart removes from delivery entries. Never resend or rerun.
+ * IDs of announced delegations that still have only a notice. saveRestart records the announcing request on them and removes their delivery entries. Never resend or rerun.
  * If results were restored after scheduling and are now parked or waiting, keep their queue entries and leave them undelivered.
  */
-export function settleRestartNotices(target: Session, noticed: string[], turnId: string): string[] {
+export function currentRestartNotices(target: Session, noticed: string[]): string[] {
   const current = new Set(restartBlockersOf(target).notices.map(item => item.id));
-  const ids = new Set(noticed.filter(id => current.has(id)));
-  for (const item of target.delegations ?? []) if (ids.has(item.id)) recordDeliveryTurn(item, turnId);
-  return [...ids];
+  return [...new Set(noticed.filter(id => current.has(id)))];
 }

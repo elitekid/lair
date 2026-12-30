@@ -5,7 +5,7 @@ import type { EngineId, Session, Turn } from '../shared/contracts';
 import { engineText, type EngineTextEntry } from '../shared/engine-text';
 import { AUTO_CONTINUE_MAX, type BudgetRef, type RequestBudget, type WorkCard } from '../shared/request-budget';
 import { hasOpenWait } from './browser-wait';
-import { delegationUndelivered, steerLive } from './delivery-queue';
+import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { originApprovalOf } from './recovery-turn';
 import type { TurnStartSpec } from './turn-start-types';
 
@@ -69,16 +69,6 @@ export function autoContinueStillHolds(deps: AutoContinueDeps, session: Session,
   if (!budget || budget.state !== 'open' || card?.state !== 'working' || card.by?.sessionId !== session.id) return false;
   if (budget.autoContinue?.sessionId !== session.id || budget.autoContinue.stopped || budget.autoContinue.lastFrom !== from) return false;
   return !waitingReason(deps, session, turn);
-}
-
-/** Collect unconfirmed delegation and child IDs in active request follow-ups in one scan, matching inFlightDelivery in delivery-queue.ts. */
-function inFlightIds(session: Session): Set<string> {
-  const ids = new Set<string>();
-  for (const turn of session.turns) {
-    if (!steerLive(turn)) continue;
-    for (const steer of turn.steers ?? []) if (steer.status !== 'delivered') for (const id of steer.delivery ?? []) ids.add(id);
-  }
-  return ids;
 }
 
 /** Check for other user or app work blocking this chat. Manually held queues never resume automatically and do not block. Shared with turn-segment.ts. */

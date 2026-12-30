@@ -1,4 +1,3 @@
-import { markDelivered } from './delegation-state';
 import { requestTitle } from './request-source';
 import type { RequestSource } from '../shared/request-source';
 import { changeDelivery, settlementInput } from './store-settlement';
@@ -14,7 +13,7 @@ import { followupChainLine, receivingRule, remainingLines, reportLines, stillRun
 import { codexAppToolsReach } from './codex-app-server';
 import { applyDeliveryBlock, writeDeliveryBlock } from './delegation-write';
 import { archivedTask, deliveryView, redactedCommandItem, viewDelegation, type DelegationTextTable } from './delegation-texts';
-import { deliveryPending, markChildDelivered } from './run-record';
+import { deliveryPending } from './run-record';
 import { turnUserText } from './handoff';
 import { identifier } from './requests/common';
 const DELIVERY_LIMIT = 80_000;
@@ -139,14 +138,6 @@ export function childResultOf(session: Session, id: string): ChildResult | undef
   return session.childResults?.find(entry => entry.id === id);
 }
 
-/** Mark delivery via markDelivered for delegations or deliveredTurnId and deliveredAt for child results. Return true if recorded as a correction. */
-export function markDeliveredAny(session: Session, id: string, turnId: string, at: string): boolean {
-  const child = childResultOf(session, id);
-  if (child) { markChildDelivered(child, turnId, at); return false; }
-  const item = session.delegations?.find(entry => entry.id === id);
-  return item ? markDelivered(item, turnId) : false;
-}
-
 /** Turn the refusal number of the native queue call (store_queue.pruv wq_refusal) into its error. */
 export function refuseQueueAction(refusal: number): void {
   switch (refusal) {
@@ -164,14 +155,7 @@ export function deliveryIndex(session: Session, delivered = false) {
   const delegations = new Map<string, Delegation>();
   for (const child of session.childResults ?? []) if (!children.has(child.id)) children.set(child.id, child);
   for (const item of session.delegations ?? []) if (!delegations.has(item.id)) delegations.set(item.id, item);
-  const inFlight = new Set<string>();
-  if (!delivered) for (const turn of session.turns) {
-    if (!steerLive(turn)) continue;
-    for (const steer of turn.steers ?? []) {
-      if (steer.status !== 'delivered') for (const id of steer.delivery ?? []) inFlight.add(id);
-    }
-  }
-  return { children, delegations, inFlight };
+  return { children, delegations, inFlight: delivered ? new Set<string>() : inFlightIds(session) };
 }
 
 export function childPending(child: ChildResult): boolean {
@@ -180,9 +164,9 @@ export function childPending(child: ChildResult): boolean {
 
 export function undelivered(session: Session, id: string, index?: ReturnType<typeof deliveryIndex>): boolean {
   const child = index ? index.children.get(id) : childResultOf(session, id);
-  if (child) return childPending(child) && !(index ? index.inFlight.has(id) : inFlightDelivery(session, id));
+  if (child) return childPending(child) && !(index?.inFlight ?? inFlightIds(session)).has(id);
   const item = index ? index.delegations.get(id) : session.delegations?.find(entry => entry.id === id);
-  return Boolean(item && delegationUndelivered(item, false) && !(index ? index.inFlight.has(id) : inFlightDelivery(session, id)));
+  return Boolean(item && delegationUndelivered(item, false) && !(index?.inFlight ?? inFlightIds(session)).has(id));
 }
 
 /** Is the result still eligible for delivery? The caller supplies inFlight, precomputed for restart checks. Deliver shutdown interruptions only once after relaunch when tagged restartNotice. */
@@ -196,8 +180,13 @@ export function steerLive(turn: Turn): boolean {
 }
 
 /** Delegations held in unconfirmed steering (sending, received by engine or unknown) on active turns do not count as undelivered. */
-export function inFlightDelivery(session: Session, id: string): boolean {
-  return session.turns.some(turn => steerLive(turn) && turn.steers?.some(steer => steer.delivery?.includes(id) && steer.status !== 'delivered'));
+export function inFlightIds(session: Session): Set<string> {
+  const ids = new Set<string>();
+  for (const turn of session.turns) {
+    if (!steerLive(turn)) continue;
+    for (const steer of turn.steers ?? []) if (steer.status !== 'delivered') for (const id of steer.delivery ?? []) ids.add(id);
+  }
+  return ids;
 }
 
 /**

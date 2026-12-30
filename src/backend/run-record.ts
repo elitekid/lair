@@ -1,12 +1,10 @@
 // Service-independent run records for duplicate detection, engine dispatch and result save retries.
-import { markDelivered, recordDeliveryAttempt, rollbackDelivery } from './delegation-state';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import type { AppRequest, ChildResult, Delegation, RequestReceiptView, ResultFile, Session, Turn } from '../shared/contracts';
-import type { DeliveryAttempt } from '../shared/delegation-types';
+import type { AppRequest, Delegation, RequestReceiptView, ResultFile, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
-import type { StoredReceipt } from './store';
-import { pruneChildResults } from './store-child';
+import type { SessionStore, StoredReceipt } from './store';
+import { saveDispatch } from './store-dispatch';
 import { identifier } from './requests/common';
 import { percentDecodedPath } from './files';
 import { fileKind } from '../shared/file-types';
@@ -25,12 +23,6 @@ export function noteCompacted(sent: { markCompacted(session: Session, slot: stri
   return Boolean(done);
 }
 
-/** Identify correction and apply-result-only redeliveries before recording delivery. */
-export function attemptExtra(item: Delegation, applyOnly?: ReadonlySet<string>): DeliveryAttempt['extra'] {
-  if (item.deliveredTurnId && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) return 'correction';
-  return applyOnly?.has(item.id) ? 'apply' : undefined;
-}
-
 /** Look up the conversation and delegation again after await to avoid stale objects. Return undefined if missing. */
 export function currentDelegation(sessions: ReadonlyMap<string, Session>, sessionId: string, delegationId: string): { session: Session; item: Delegation } | undefined {
   const session = sessions.get(sessionId);
@@ -43,14 +35,6 @@ export function deliveryPending(item: Delegation): boolean {
   // Never send results from delegations started by requests removed through message undo.
   if (item.deliveryCanceled) return false;
   return !item.deliveredTurnId || (item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined);
-}
-
-/** Record the child result's delivery request ID and time. If already recorded, do nothing and return false. */
-export function markChildDelivered(result: ChildResult, turnId: string, at: string): boolean {
-  if (result.deliveredTurnId) return false;
-  result.deliveredTurnId = turnId;
-  result.deliveredAt = at;
-  return true;
 }
 
 export function storedReceiptMatchesSend(receipt: StoredReceipt, text: string, attachmentIds: string[]): boolean {
@@ -121,43 +105,22 @@ export function judgeSendBeforeRun(session: Session, request: Extract<AppRequest
   return false;
 }
 
-/** Record dispatch, thread binding and included delegation deliveries just before sending to the engine. Return a rollback function for save failures. */
-export function stampDispatched(session: Session, turn: Turn, engine: string, applyOnly?: ReadonlySet<string>): () => void {
+/** Record dispatch and thread binding just before sending to the engine. save commits them with the included delivery records; undo restores dispatch and thread after a failed save. */
+export function stampDispatched(session: Session, turn: Turn, engine: string, applyOnly?: ReadonlySet<string>): { save(store: SessionStore): void; undo(): void } {
   const threads = session.engineThreads;
-  const at = new Date().toISOString();
   turn.dispatch = 'sent';
-  turn.dispatchedAt = at;
+  turn.dispatchedAt = new Date().toISOString();
   // This thread receives prior context, handoff and the current request.
   // For pending forks, wait for the new engine ID before advancing the last received request.
   session.engineThreads = { ...threads, [engine]: { ...threads?.[engine], ...(threads?.[engine]?.fork ? {} : { lastTurnId: turn.id }), lastEffort: turn.execution?.effort ?? null } };
-  // Commit included delegation deliveries in the same save as dispatch.
-  // When account recovery repeats previous delivery text, neither mark delivery nor consume corrections. Repeated requests use their own slot for chain delivery.
-  const carried = turn.recovery?.kind === 'account' && turn.recovery.deliverySlot === engine ? [] : turn.delivery?.delegationIds ?? [];
-  const delivered = (session.delegations ?? []).filter(item => carried.includes(item.id) && deliveryPending(item));
-  const correctionIds = new Set<string>();
-  // Save attempt history together and restore the exact prior history on rollback.
-  const priorAttempts = new Map<Delegation, Delegation['delivery']>();
-  for (const item of delivered) {
-    const extra = attemptExtra(item, applyOnly);
-    priorAttempts.set(item, item.delivery);
-    recordDeliveryAttempt(item, { via: 'turn', turnId: turn.id, at, state: 'accepted', ...(extra ? { extra } : {}) });
-    if (markDelivered(item, turn.id)) correctionIds.add(item.id);
-  }
-  // Commit child result delivery in the same save.
-  const children = (session.childResults ?? []).filter(item => carried.includes(item.id) && markChildDelivered(item, turn.id, turn.dispatchedAt!));
-  // Trim completed results to the limit at delivery too. Restore the untrimmed list on rollback.
-  const keptResults = session.childResults;
-  if (children.length && keptResults) session.childResults = pruneChildResults(keptResults, turn.id);
-  return () => {
-    turn.dispatch = 'pending';
-    delete turn.dispatchedAt;
-    for (const item of delivered) {
-      rollbackDelivery(item, correctionIds.has(item.id), priorAttempts.get(item));
-    }
-    if (keptResults) session.childResults = keptResults;
-    for (const item of children) { delete item.deliveredTurnId; delete item.deliveredAt; }
-    if (threads) session.engineThreads = threads;
-    else delete session.engineThreads;
+  return {
+    save: store => saveDispatch(store, session, turn, engine, applyOnly),
+    undo: () => {
+      turn.dispatch = 'pending';
+      delete turn.dispatchedAt;
+      if (threads) session.engineThreads = threads;
+      else delete session.engineThreads;
+    },
   };
 }
 

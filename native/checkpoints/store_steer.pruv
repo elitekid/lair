@@ -5,7 +5,10 @@ pub struct WsStep {
   id: String, seq: i64, item: bool, body: String, order: Vec<String>, delivery: bool, ids: Vec<String>,
   fresh: String, matches: bool, agy: bool, cancelled: bool, status: String, created: String
 }
-pub struct WsAttempt { index: i64, extra: String, pending: bool, prior: Vec<String>, order: Vec<String> }
+pub struct WsAttempt {
+  index: i64, delivered: bool, corrected: bool, sent: bool, apply_only: bool,
+  prior: Vec<String>, order: Vec<String>
+}
 pub struct WsOrder { keys: Vec<String> }
 pub struct WsInput {
   child_orders: Vec<WsOrder>,
@@ -13,7 +16,7 @@ pub struct WsInput {
   batch: Vec<WsBatch>, expected: Vec<WsPlan>, messages: Vec<WsMessage>, users: Vec<String>,
   status: String, index: i64, steer_order: Vec<String>, outcome: String, unsent: bool,
   active: bool, current: bool, adopt: String, quiet: bool, parent: bool, clears: bool, restart: String, cut: String,
-  delivery: bool, ids: Vec<String>, at: String, attempts: Vec<WsAttempt>, limit: i64, ack: Vec<WdInput>,
+  delivery: bool, ids: Vec<String>, at: String, attempts: Vec<WsAttempt>, ack: Vec<WdInput>,
   queue: Vec<WsQueued>, steps: Vec<WsStep>, claim: i64
 }
 pub struct WsSlot { source: i64, seq: i64, step: i64, fields: Vec<WdField>, delivery: bool, ids: Vec<String> }
@@ -190,30 +193,6 @@ fn ws_return(input: WsInput, release: bool, inout out: WsChanges) -> () ! alloc
   out.changed = len(out.drop_ids) > 0;
 }
 
-// The cap and correction/apply classification come from the shared run record.
-fn ws_attempt(row: WsAttempt, turn: str, at: str, state: str, limit: i64) -> String ! alloc {
-  let mut attempt: String = string_from("{\"via\":\"steer\"");
-  let id: String = wq_quote(turn);
-  let time: String = wq_quote(at);
-  let value: String = wq_quote(state);
-  wd_pair(inout attempt,"turnId",id);
-  wd_pair(inout attempt,"at",time);
-  wd_pair(inout attempt,"state",value);
-  if len(row.extra) > 0 {
-    let extra: String = wq_quote(row.extra);
-    wd_pair(inout attempt,"extra",extra);
-  }
-  let mut list: Vec<String> = vec_new::<String>();
-  let keep: i64 = maximum(1,minimum(limit,MAX_LEN));
-  let first: i64 = maximum(0,len(row.prior)+1-keep);
-  for i in first..len(row.prior) {
-    wr_push(inout list,string_from(vec_get::<String>(row.prior,i)));
-  }
-  wr_push(inout list,sn_add(move attempt,"}"));
-  let body: String = wd_list(list,len(list),false);
-  return sn_add(sn_add(string_from("{\"attempts\":"),body),"}");
-}
-
 // Only these places of the changes are passed, so the records cannot alter the verdicts.
 fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acked: WdChanges,
   inout children: Vec<WdEdit>, inout queue: Vec<WsSlot>, inout replace_queue: bool) -> () ! alloc
@@ -223,7 +202,7 @@ fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acke
   for i in 0..len(input.attempts) {
     let fact: ref WsAttempt = vec_get::<WsAttempt>(input.attempts,i);
     let mut fields: Vec<WdField> = vec_new::<WdField>();
-    let delivery: String = ws_attempt(fact,input.turn,input.at,state,input.limit);
+    let delivery: String = wl_history(fact,"steer",input.turn,input.at,state);
     wd_put(inout fields,"delivery",delivery);
     if len(input.ack) > 0 {
       let ack: ref WdInput = vec_get::<WdInput>(input.ack,0);
@@ -231,7 +210,7 @@ fn ws_records(input: WsInput, state: str, inout records: Vec<WdEdit>, inout acke
         let row: ref WdRow = vec_get::<WdRow>(ack.rows,fact.index);
         let mut patch: WdPatch = wd_patch(fact.index);
         patch.fields = move fields;
-        if fact.pending {
+        if wd_pending(false,false,false,false,fact.delivered,fact.corrected,fact.sent) {
           let id: String = wq_quote(input.turn);
           if row.delivered { wd_put(inout patch.fields,"correctionDeliveredTurnId",id); }
           else {

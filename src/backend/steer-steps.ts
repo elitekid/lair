@@ -3,11 +3,10 @@ import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/co
 import { sameSentFrom } from './sent-from';
 import { clearsOnSteer } from './delivery-queue';
 import { applySteerQueue, publishQueueClone } from './queue-state';
-import { applySteerFields, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
+import { applySteerFields, attemptRows, steerInput, steerTurnOrder, type SteerChanges, type SteerCommit, type SteerInput, type StepFacts } from './store-steer';
 import { order } from './store-settlement';
 import { cancelAskForSteer } from './restart-tool';
-import { applySteerAttempts } from './delegation-state';
-import { attemptExtra, deliveryPending } from './run-record';
+import { applyDeliveryEdits } from './delegation-state';
 import type { SteerOutcome } from './engine-contract';
 
 /** One engine steering step. User steps carry the queue item they came from so a refusal puts the same item back. Delivery steps and app notices omit it. */
@@ -83,17 +82,6 @@ export function restartFact(turn: Turn, steer: Steer): string {
   return probe.restartAsk?.state !== turn.restartAsk.state ? JSON.stringify(probe.restartAsk) : '';
 }
 
-export function attemptFacts(session: Session, input: SteerInput, applyOnly: ReadonlySet<string>): void {
-  if (!input.ids.length) return;
-  const ids = new Set(input.ids);
-  session.delegations?.forEach((item, index) => {
-    if (ids.has(item.id)) input.attempts.push({
-      index, extra: attemptExtra(item, applyOnly) ?? '', pending: deliveryPending(item),
-      prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),
-    });
-  });
-}
-
 export function queueFacts(session: Session, chain?: SteerChain) {
   return (session.queue ?? []).map(item => ({
     seq: chain?.restored.get(item.id) ?? -1, delivery: !!item.delivery, ids: item.delivery ?? [],
@@ -164,13 +152,13 @@ export function finishSteer(commit: SteerCommit, session: Session, turn: Turn, c
     // noteRefs may have appended activity after the old final property.
     input.turnOrder = steerTurnOrder(turn);
   } else if (mode === 'full') {
-    attemptFacts(session, input, applyOnly);
+    input.attempts = attemptRows(session, input.ids, applyOnly);
     if (outcome) returnFacts(input, session, turn, chain, [step, ...chain.steps]);
   }
   let behind: SteerStep[] = [];
   const { changes, error } = commit(session, input, mode, result => {
     applySteerFields(turn, result.early);
-    applySteerAttempts(session, result.records);
+    applyDeliveryEdits(session, result.records);
     if (result.retry) chain.retry = true;
     if (result.refused) chain.refused.add(result.refused);
     if (result.behind.length) {

@@ -1,0 +1,205 @@
+// Attempts to deliver delegation results to the main model and the marks of the
+// requests that carried them. A turn sent to the engine judges, changes and
+// saves in one call. Follow-ups (store_steer.pruv) take the same history.
+
+// Delivery attempts retained per delegation. The oldest go first on overflow.
+const WL_ATTEMPTS_KEPT: i64 = 20;
+
+// Which redelivery an attempt is: 1 a correction, 2 only an apply result, 0 neither.
+fn wl_extra(delivered: bool, corrected: bool, sent: bool, apply_only: bool) -> i64
+  ensures (result == 1) == (delivered && corrected && !sent)
+  ensures (result == 2) == (apply_only && !(delivered && corrected && !sent))
+  ensures (result == 0) == (!apply_only && !(delivered && corrected && !sent))
+{
+  if delivered && corrected && !sent { return 1; }
+  if apply_only { return 2; }
+  return 0;
+}
+
+// What a carrying request records: 1 the first delivery, 2 the correction, 0 nothing.
+fn wl_mark(delivered: bool, corrected: bool, sent: bool) -> i64
+  ensures (result == 1) == !delivered
+  ensures (result == 2) == (delivered && corrected && !sent)
+  ensures (result == 0) == (delivered && !(corrected && !sent))
+{
+  if !delivered { return 1; }
+  if corrected && !sent { return 2; }
+  return 0;
+}
+
+// Account recovery that repeats the previous delivery text in the same slot
+// carries nothing: no mark, and corrections stay due.
+fn wl_repeats(recovery: str, delivery_slot: str, slot: str) -> bool
+  ensures result ==> string_eq(recovery,"account") && string_eq(delivery_slot,slot)
+  ensures string_eq(recovery,"account") && string_eq(delivery_slot,slot) ==> result
+{ return string_eq(recovery,"account") && string_eq(delivery_slot,slot); }
+
+// The stored history with one more attempt.
+fn wl_history(row: WsAttempt, via: str, turn: str, at: str, state: str) -> String ! alloc {
+  let mut attempt: String = string_from("{");
+  let channel: String = wq_quote(via);
+  let id: String = wq_quote(turn);
+  let time: String = wq_quote(at);
+  let value: String = wq_quote(state);
+  wd_pair(inout attempt,"via",channel);
+  wd_pair(inout attempt,"turnId",id);
+  wd_pair(inout attempt,"at",time);
+  wd_pair(inout attempt,"state",value);
+  let extra: i64 = wl_extra(row.delivered,row.corrected,row.sent,row.apply_only);
+  if extra == 1 { wd_pair(inout attempt,"extra","\"correction\""); }
+  if extra == 2 { wd_pair(inout attempt,"extra","\"apply\""); }
+  let mut list: Vec<String> = vec_new::<String>();
+  let first: i64 = maximum(0,len(row.prior)+1-WL_ATTEMPTS_KEPT);
+  for i in first..len(row.prior) {
+    wr_push(inout list,string_from(vec_get::<String>(row.prior,i)));
+  }
+  wr_push(inout list,sn_add(move attempt,"}"));
+  let body: String = wd_list(list,len(list),false);
+  return sn_add(sn_add(string_from("{\"attempts\":"),body),"}");
+}
+
+// ---- A turn sent to the engine ----
+
+// 'rows' are the delegations named by 'carried'. 'children' are all child
+// results in order and 'keep' is how many finished ones stay.
+pub struct WlDispatch {
+  carried: Vec<String>, recovery: String, delivery_slot: String, slot: String,
+  turn: String, at: String, rows: Vec<WsAttempt>, children: Vec<WcRow>, child_orders: Vec<WsOrder>,
+  keep: i64, head_order: Vec<String>
+}
+// 'records' and 'children' edit original positions. 'kept' are the child results
+// that stay, read only when some were marked.
+pub struct WlChanges { records: Vec<WdEdit>, children: Vec<WdEdit>, kept: Vec<i64> }
+pub struct WlResult { saved: Sw_Result, changes: WlChanges }
+
+fn wl_records(input: WlDispatch, inout out: WlChanges) -> () ! alloc {
+  for i in 0..len(input.rows) {
+    let row: ref WsAttempt = vec_get::<WsAttempt>(input.rows,i);
+    if !wd_pending(false,false,false,false,row.delivered,row.corrected,row.sent) { continue; }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    let delivery: String = wl_history(row,"turn",input.turn,input.at,"accepted");
+    wd_put(inout fields,"delivery",delivery);
+    let id: String = wq_quote(input.turn);
+    let mark: i64 = wl_mark(row.delivered,row.corrected,row.sent);
+    if mark == 1 { wd_put(inout fields,"deliveredTurnId",id); }
+    if mark == 2 { wd_put(inout fields,"correctionDeliveredTurnId",id); }
+    wd_edit(inout out.records,row.index,fields);
+  }
+}
+
+fn wl_children(input: WlDispatch, inout out: WlChanges) -> () ! alloc {
+  for i in 0..len(input.children) {
+    let child: ref WcRow = vec_get::<WcRow>(input.children,i);
+    if !wr_one_of(input.carried,child.id) || len(child.delivered_turn) > 0 { continue; }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    let id: String = wq_quote(input.turn);
+    let at: String = wq_quote(input.at);
+    wd_put(inout fields,"deliveredTurnId",id);
+    wd_put(inout fields,"deliveredAt",at);
+    wd_edit(inout out.children,i,fields);
+  }
+  // Results this request marks count as undelivered here, so pruning keeps them.
+  if len(out.children) > 0 { out.kept = wc_prune(input.children,input.turn,input.keep); }
+}
+
+fn wl_dispatch(input: WlDispatch) -> WlChanges ! alloc
+  ensures string_eq(input.recovery,"account") && string_eq(input.delivery_slot,input.slot) ==> len(result.records) == 0 && len(result.children) == 0
+{
+  let mut out: WlChanges = WlChanges { records: vec_new::<WdEdit>(), children: vec_new::<WdEdit>(), kept: vec_new::<i64>() };
+  if wl_repeats(input.recovery,input.delivery_slot,input.slot) { return move out; }
+  wl_records(input,inout out);
+  wl_children(input,inout out);
+  return move out;
+}
+
+// Only the child results change in the head. The empty result means the stored
+// rows do not match the judged input.
+fn wl_head(raw: str, input: WlDispatch, changes: WlChanges) -> String ! alloc {
+  if len(changes.children) == 0 { return string_from(raw); }
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut children: Vec<String> = wq_elements(wd_view(raw,ranges,"childResults"));
+  if len(children) != len(input.children) { return string_new(); }
+  for i in 0..len(changes.children) {
+    let edit: ref WdEdit = vec_get::<WdEdit>(changes.children,i);
+    if edit.index < 0 || edit.index >= len(children) || edit.index >= len(input.child_orders) { return string_new(); }
+    let child: ref str = vec_get::<String>(children,edit.index);
+    let order: ref WsOrder = vec_get::<WsOrder>(input.child_orders,edit.index);
+    let next: String = wd_merge(child,wd_ranges(child),order.keys,edit.fields);
+    let at: i64 = edit.index;
+    let old_child: String = replace(inout children[at],move next);
+  }
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(changes.kept) {
+    let at: i64 = vec_get::<i64>(changes.kept,i);
+    if at < 0 || at >= len(children) { return string_new(); }
+    wr_push(inout kept,string_from(vec_get::<String>(children,at)));
+  }
+  let list: String = wd_list(kept,len(kept),false);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"childResults",list);
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
+fn wl_cold(inout cold: Vec<String>, input: WlDispatch, changes: WlChanges) -> bool ! alloc {
+  for i in 0..len(input.rows) {
+    let row: ref WsAttempt = vec_get::<WsAttempt>(input.rows,i);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_edits_at(changes.records,row.index,inout fields);
+    if len(fields) == 0 { continue; }
+    if row.index < 0 || row.index >= len(cold) { return false; }
+    let slot: i64 = 5+2*row.index;
+    if slot >= len(cold) { return false; }
+    let raw: ref str = vec_get::<String>(cold,slot);
+    let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);
+    let previous: String = replace(inout cold[slot],move next);
+  }
+  return true;
+}
+
+// sw_write_session owns the transaction. The owner publishes only after it
+// commits, so a failed save drops the marks.
+pub fn sw_dispatch(inout s: SessionDb, input: WlDispatch, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WlResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save
+{
+  let changes: WlChanges = wl_dispatch(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save {
+    let mut heads: Vec<String> = move head;
+    let mut records: Vec<String> = move cold;
+    let mut next: String = string_new();
+    if len(heads) == 3 { next = wl_head(vec_get::<String>(heads,1),input,changes); }
+    let patched: bool = wl_cold(inout records,input,changes);
+    if len(next) == 0 || len(heads) != 3 || !patched {
+      saved = wa_invalid();
+    } else {
+      let prior: String = replace(inout heads[1],move next);
+      saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan);
+    }
+  }
+  return WlResult { saved: move saved, changes: move changes };
+}
+
+// ---- A follow-up still unconfirmed at turn end ----
+
+pub struct WlUnconfirmed { records: Vec<WdEdit>, changes: WdChanges }
+
+// The writer already recorded an attempt for a write it marked unknown. 'input'
+// is the unconfirmed command of wd_act, which holds the results. Nothing is saved
+// here: the turn end keeps both.
+pub fn wl_unconfirmed(input: WdInput, rows: Vec<WsAttempt>, turn: str, at: str, status: str) -> WlUnconfirmed ! alloc
+  ensures string_eq(status,"unknown") ==> len(result.records) == 0
+{
+  let mut records: Vec<WdEdit> = vec_new::<WdEdit>();
+  if !string_eq(status,"unknown") {
+    for i in 0..len(rows) {
+      let row: ref WsAttempt = vec_get::<WsAttempt>(rows,i);
+      let mut fields: Vec<WdField> = vec_new::<WdField>();
+      let delivery: String = wl_history(row,"steer",turn,at,"unknown");
+      wd_put(inout fields,"delivery",delivery);
+      wd_edit(inout records,row.index,fields);
+    }
+  }
+  return WlUnconfirmed { records: move records, changes: wd_act(input) };
+}

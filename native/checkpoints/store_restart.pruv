@@ -1,14 +1,33 @@
 // The queue change of a finished restart and the save of its conversation in one
-// call: results announced in the first request leave their delivery entries,
-// then the next instruction is placed. wr_settle and wr_next_place hold those
-// rules (store_queue_rules.pruv). Every other change is already on the owner's
-// object and arrives in the serialized rows.
+// call: results announced in the first request are marked delivered by the
+// announcing request and leave their delivery entries, then the next instruction
+// is placed. wr_settle and wr_next_place hold the queue rules
+// (store_queue_rules.pruv). Every other change is already on the owner's object
+// and arrives in the serialized rows.
 
 // place describes the queue before settlement. bare holds the same entries as
-// they read once their delivery field is gone.
-pub struct WnInput { rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String> }
-pub struct WnChange { settled: Vec<WrSettled>, placed: WrPlaced }
+// they read once their delivery field is gone. records are the delegations in
+// order, empty when nothing is announced, and turn is the announcing request.
+pub struct WnRecord { id: String, order: Vec<String> }
+pub struct WnInput {
+  rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String>,
+  records: Vec<WnRecord>, turn: String
+}
+pub struct WnChange { settled: Vec<WrSettled>, placed: WrPlaced, marks: Vec<WdEdit> }
 pub struct WnResult { saved: Sw_Result, change: WnChange }
+
+fn wn_marks(input: WnInput) -> Vec<WdEdit> ! alloc {
+  let mut out: Vec<WdEdit> = vec_new::<WdEdit>();
+  let turn: String = wq_quote(input.turn);
+  for i in 0..len(input.records) {
+    let record: ref WnRecord = vec_get::<WnRecord>(input.records,i);
+    if !wr_one_of(input.noticed,record.id) { continue; }
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"deliveredTurnId",turn);
+    wd_edit(inout out,i,fields);
+  }
+  return move out;
+}
 
 // The placement is judged on the queue that settlement leaves.
 fn wn_after(input: WnInput, settled: Vec<WrSettled>) -> WrNext ! alloc {
@@ -39,7 +58,8 @@ pub fn wn_plan(input: WnInput) -> WnChange ! alloc {
   let settled: Vec<WrSettled> = wr_settle(input.rows,input.noticed);
   let after: WrNext = wn_after(input,settled);
   let placed: WrPlaced = wr_next_place(after);
-  return WnChange { settled: move settled, placed: move placed };
+  let marks: Vec<WdEdit> = wn_marks(input);
+  return WnChange { settled: move settled, placed: move placed, marks: move marks };
 }
 
 // Shape 1 narrows the delivery ids of a stored entry and shape 2 removes them.
@@ -84,9 +104,24 @@ fn wn_head(raw: str, input: WnInput, change: WnChange) -> String ! alloc {
   return wd_merge(raw,ranges,input.head_order,fields);
 }
 
+// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
+fn wn_cold(inout cold: Vec<String>, input: WnInput, marks: Vec<WdEdit>) -> bool ! alloc {
+  for i in 0..len(marks) {
+    let edit: ref WdEdit = vec_get::<WdEdit>(marks,i);
+    if edit.index < 0 || edit.index >= len(input.records) || edit.index >= len(cold) { return false; }
+    let slot: i64 = 5+2*edit.index;
+    if slot >= len(cold) { return false; }
+    let record: ref WnRecord = vec_get::<WnRecord>(input.records,edit.index);
+    let raw: ref str = vec_get::<String>(cold,slot);
+    let next: String = wd_merge(raw,wd_ranges(raw),record.order,edit.fields);
+    let previous: String = replace(inout cold[slot],move next);
+  }
+  return true;
+}
+
 // sw_write_session owns the transaction. The change is returned either way; the
 // owner keeps or drops the object it applies it to.
-pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WnResult ! fs, alloc
+pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WnResult ! fs, alloc
   ensures result.saved.code != 0 ==> save
 {
   let change: WnChange = wn_plan(input);
@@ -94,13 +129,15 @@ pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, take head: V
   saved.code = 0;
   if save {
     let mut heads: Vec<String> = move head;
+    let mut records: Vec<String> = move cold;
     let mut next: String = string_new();
     if len(heads) == 3 { next = wn_head(vec_get::<String>(heads,1),input,change); }
-    if len(next) == 0 || len(heads) != 3 {
+    let marked: bool = wn_cold(inout records,input,change.marks);
+    if len(next) == 0 || len(heads) != 3 || !marked {
       saved = wa_invalid();
     } else {
       let prior: String = replace(inout heads[1],move next);
-      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
+      saved = sw_write_session(inout s,heads,notice,records,compact,ids,texts,plan);
     }
   }
   return WnResult { saved: move saved, change: move change };

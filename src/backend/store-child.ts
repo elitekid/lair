@@ -7,20 +7,8 @@ import { storeNative, type SessionDb } from './store-native';
 import { settlementInput, type Hold, type SettlementInput } from './store-settlement';
 import { sessionHead } from './turn-facts';
 
-/** Delivered or canceled child results retained on the parent. Never remove undelivered results. */
+/** Delivered or canceled child results retained on the parent. store_child.pruv never removes undelivered ones. */
 export const DELIVERED_KEPT = 50;
-
-/**
- * Retain only the latest DELIVERED_KEPT delivered or canceled child results. Preserve all undelivered results and those just delivered by keepTurnId
- * because rollback on save failure makes them undelivered again. Return the same array if nothing needs removal.
- */
-export function pruneChildResults(results: ChildResult[], keepTurnId?: string): ChildResult[] {
-  if (results.length <= DELIVERED_KEPT) return results;
-  // The rule is shared with the child result calls in store_child.pruv.
-  const kept = storeNative<{ wcPrune(rows: { id: string; deliveredTurn: string; dropped: boolean }[], keep: string, limit: number): number[] }>()
-    .wcPrune(results.map(item => ({ id: item.id, deliveredTurn: item.deliveredTurnId ?? '', dropped: Boolean(item.droppedAt) })), keepTurnId ?? '', DELIVERED_KEPT);
-  return kept.length === results.length ? results : kept.map(index => results[index]!);
-}
 
 export interface ChildReport {
   child: Session;

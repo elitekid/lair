@@ -1,20 +1,18 @@
 import { applySettlement, changeDelivery, order, settlementInput, type Settlement, type SettlementCommand, type SettlementInput } from '../store-settlement';
-import { recordDeliveryAttempt } from '../delegation-state';
 import { randomUUID } from 'node:crypto';
 import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
-import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { correctionHold, restoredHold } from '../delegation-restore';
 import { clearsOnSteer, composeDelivery, type DeliveryDeps } from '../delivery-queue';
 import { applySteerQueue, dropUnsetQueue, publishQueueClone } from '../queue-state';
 import { message } from '../requests/common';
-import { attemptExtra } from '../run-record';
 import { queueHoldAfter } from '../run-end';
-import { attemptFacts, dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
+import { dropSteers, publishRestored, queueFacts, restartFact, returnFacts, steerOf, type SteerChain } from '../steer-steps';
 import { markSteerCut } from '../send-cancel';
-import { applySteerFields, pickedTarget, runningTarget, steerInput, steerItem, steerNative,
+import { applySteerFields, attemptRows, pickedTarget, runningTarget, steerInput, steerItem, steerNative,
   type SteerBatch, type SteerCommit, type SteerMessage, type SteerPlan } from '../store-steer';
+import { holdUnconfirmed } from '../store-dispatch';
 
 /** Service dependencies for steering queued items. Active identifies a running request. */
 export interface SteerBatchDeps<Active extends { controller: AbortController; canReadMore?: boolean }> {
@@ -114,15 +112,6 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   return 0;
 }
 
-/** Record attempts at finalization for writes still awaiting an engine answer. */
-export function recordSteerAttempts(sessions: readonly Session[], ids: readonly string[], turnId: string, at: string, state: DeliveryAttempt['state'], applyOnly?: ReadonlySet<string>): void {
-  for (const session of sessions) for (const item of session.delegations ?? []) {
-    if (!ids.includes(item.id)) continue;
-    const extra = attemptExtra(item, applyOnly);
-    recordDeliveryAttempt(item, { via: 'steer', turnId, at, state, ...(extra ? { extra } : {}) });
-  }
-}
-
 export interface SteeredDeps {
   commit: SteerCommit;
   applyOnly: ReadonlySet<string>;
@@ -148,7 +137,7 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
     input.restart = restartFact(turn, steer);
     if (input.delivery) {
       input.at = deps.startedAt(session.id, id) ?? new Date().toISOString();
-      attemptFacts(session, input, deps.applyOnly);
+      input.attempts = attemptRows(session, input.ids, deps.applyOnly);
       input.queue = queueFacts(session);
       input.childOrders = (session.childResults ?? []).map(child => ({ keys: order(child) }));
       input.ack = [deps.acknowledge(session)];
@@ -176,11 +165,10 @@ export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn:
 export function holdUnconfirmedSteers(session: Session, turn: Turn, startedAt: ReadonlyMap<string, string> | undefined, applyOnly?: ReadonlySet<string>): void {
   for (const steer of turn.steers ?? []) {
     if (!steer.delivery || steer.status === 'delivered') continue;
-    if (steer.status !== 'unknown') recordSteerAttempts([session], steer.delivery, turn.id, startedAt?.get(steer.id) ?? steer.createdAt, 'unknown', applyOnly);
-    changeDelivery(session, settlementInput(session, {
+    holdUnconfirmed(session, settlementInput(session, {
       kind: 'unconfirmed', ids: steer.delivery,
       hold: { text: /* i18n-keep: Legacy held reason. The UI uses i18n */ '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', i18n: wire('wireWork.held.deliveryUnconfirmed') },
-    }));
+    }), turn.id, startedAt?.get(steer.id) ?? steer.createdAt, steer.status, applyOnly);
   }
 }
 

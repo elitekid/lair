@@ -6,7 +6,7 @@
 // Other code may still hold earlier arrays or records. Property order matters for saved JSON and fingerprints.
 import type {
   Delegation, DelegationApplyOp, DelegationAttempt, DelegationHandoffEvent,
-  DelegationPriorUsage, DelegationRun, DelegationWrite, DeliveryAttempt, RunEnd,
+  DelegationPriorUsage, DelegationRun, DelegationWrite, RunEnd,
 } from '../shared/delegation-types';
 import type { EngineId } from '../shared/core-types';
 import type { WireText } from '../shared/i18n/wire';
@@ -59,28 +59,7 @@ export function markBudgetEnded(item: Delegation): void {
 
 // ---- Delivery and corrections ----
 
-/** Delivery attempts retained per delegation. Drop oldest first on overflow. */
-export const DELIVERY_ATTEMPTS_KEPT = 20;
-
-/** Append an attempt to deliver a delegation result to the main model in a new history array. deliveredTurnId remains authoritative. */
-export function recordDeliveryAttempt(item: Delegation, attempt: DeliveryAttempt): void {
-  item.delivery = { attempts: [...(item.delivery?.attempts ?? []), attempt].slice(-DELIVERY_ATTEMPTS_KEPT) };
-}
-
-/** Record the carrying request in deliveredTurnId on first delivery. For corrections set correctionDeliveredTurnId, preserve prior delivery and return true. */
-export function markDelivered(item: Delegation, turnId: string): boolean {
-  if (!item.deliveredTurnId) { item.deliveredTurnId = turnId; return false; }
-  if (item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined) { item.correctionDeliveredTurnId = turnId; return true; }
-  return false;
-}
-
-/** Restore the original history object on dispatch rollback. */
-export function rollbackDelivery(item: Delegation, correction: boolean, prior: Delegation['delivery']): void {
-  if (correction) delete item.correctionDeliveredTurnId; else delete item.deliveredTurnId;
-  if (prior) item.delivery = prior; else delete item.delivery;
-}
-
-/** Restart notices and restored reviews already identify the carrying turn. */
+/** Restored reviews already identify the carrying turn. */
 export function recordDeliveryTurn(item: Delegation, turnId: string): void {
   item.deliveredTurnId = turnId;
 }
@@ -460,7 +439,8 @@ function applyDelegationFields(target: object, fields: SettlementFields, origina
 
 type SettlementEdits = { index: number; fields: SettlementFields }[];
 
-export function applySteerAttempts(session: Holder, edits: SettlementEdits): void {
+/** Splice the delivery attempts and marks that a native call judged. */
+export function applyDeliveryEdits(session: Holder, edits: SettlementEdits): void {
   for (const edit of edits) applyDelegationFields(session.delegations![edit.index], edit.fields);
 }
 

@@ -1,9 +1,8 @@
 import { DEFERRED_DETAIL_KEY } from './turn-detail';
-import type { QueuedRequest, Session, Turn } from '../shared/contracts';
+import type { Delegation, QueuedRequest, Session, Turn } from '../shared/contracts';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 import { order, type Settlement, type SettlementInput } from './store-settlement';
-import { DELIVERY_ATTEMPTS_KEPT } from './delegation-state';
 
 type Field = { name: string; value: string };
 type Edit = { index: number; fields: Field[] };
@@ -41,14 +40,25 @@ export interface StepFacts {
   original: Partial<QueuedRequest>; id: string; seq: number; item: boolean; body: string; order: string[]; delivery: boolean; ids: string[];
   fresh: string; matches: boolean; agy: boolean; cancelled: boolean; status: string; created: string;
 }
+/** What an attempt and a mark are judged on (WsAttempt in store_steer.pruv), for the named delegations. */
+export function attemptRows(session: Session, ids: readonly string[], applyOnly?: ReadonlySet<string>) {
+  if (!ids.length) return [];
+  const wanted = new Set(ids);
+  return (session.delegations ?? []).flatMap((item: Delegation, index) => !wanted.has(item.id) ? [] : [{
+    index, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
+    sent: item.correctionDeliveredTurnId !== undefined, applyOnly: !!applyOnly?.has(item.id),
+    prior: (item.delivery?.attempts ?? []).map(attempt => JSON.stringify(attempt)), order: order(item),
+  }]);
+}
+export type AttemptRow = ReturnType<typeof attemptRows>[number];
 export interface SteerInput {
   kind: 'batch' | 'reply' | 'event' | 'release'; now: string; turn: string; position: number;
   turnOrder: string[]; headOrder: string[]; childOrders: { keys: string[] }[];
   batch: SteerBatch[]; expected: SteerPlan[]; messages: SteerMessage[]; users: string[];
   status: string; index: number; steerOrder: string[]; outcome: string; unsent: boolean;
   active: boolean; current: boolean; adopt: string; quiet: boolean; parent: boolean; clears: boolean; restart: string; cut: string;
-  delivery: boolean; ids: string[]; at: string; limit: number; ack: SettlementInput[];
-  attempts: { index: number; extra: string; pending: boolean; prior: string[]; order: string[] }[];
+  delivery: boolean; ids: string[]; at: string; ack: SettlementInput[];
+  attempts: AttemptRow[];
   queue: { seq: number; delivery: boolean; ids: string[] }[]; steps: StepFacts[]; claim: number;
 }
 export interface SteerChanges {
@@ -73,7 +83,7 @@ export function steerInput(kind: SteerInput['kind'], session: Session, turn: Tur
     headOrder: [], childOrders: [], batch: [], expected: [], messages: [], users: [],
     status: steer?.status ?? '', index, steerOrder: order(steer ?? {}), outcome: '', unsent: false,
     active: false, current: false, adopt: '', quiet: false, parent: false, clears: false, restart: '', cut: '',
-    delivery: !!steer?.delivery, ids: steer?.delivery ?? [], at: '', limit: DELIVERY_ATTEMPTS_KEPT, ack: [],
+    delivery: !!steer?.delivery, ids: steer?.delivery ?? [], at: '', ack: [],
     attempts: [], queue: [], steps: [], claim: 0,
   };
 }
