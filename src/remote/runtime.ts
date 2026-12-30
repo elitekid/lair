@@ -6,30 +6,27 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
-import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, link, lstat, mkdir, open as openFile, readdir, readFile, rename, rm, stat, utimes, writeFile, type FileHandle } from 'node:fs/promises';
 import { constants, createReadStream, existsSync, readFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { connect as netConnect, isIPv4, type Socket } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { cloudflareIdentity, tailscaleIdentity, type TunnelIdentity } from './identity';
-import { accessPasswordHash, sameAccessHash } from './access-password';
+import { createDoor, Refusal, type Effect } from './door';
 import { readTailscaleOwner } from './tailscale-cli';
-import { deviceView, emptyRegistry, hashKey, newDeviceKey, normalizeCode, randomCode, RegistryStore, sameHash, sha256, SPENT_MS,
-  type DeviceRecord, type Registry, type ReissueRecord, type ReplaceBrokenOutcome } from './registry';
+import { deviceView, registryLoad, registryWrite, sameHash, type DeviceRecord } from './registry';
 import { ReceiptStore, RESULT_STORE_LIMIT } from './receipt-store';
 import { deleteBoardPlay, deleteBoardPlayDevice, findBoardPlay, issueBoardPlay, touchBoardPlay } from './board-play';
 import { checkPortOwner, PortOwnerError } from './port-owner';
-import { listenFailed, reachableAddresses, reachableWebOrigins } from './reachable';
+import { listenFailed, reachableWebOrigins } from './reachable';
 import { buildSshLinkPairs } from './ssh-route';
 import { readPeerResources } from './resource-hardware';
 import type { SystemResourcesRequest } from '../shared/requests/system-resources';
 import { GUEST_FEATURE_START_PICK } from './shared';
-import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, groupPairCode, maskIdentity, REMOTE_MIN_VERSION, REMOTE_VERSION, GUEST_FEATURE_THEME_PACKAGE, RUNTIME_SERVER_UNSUPPORTED_FEATURES, WEB_CONTRACT, WEB_GRANT_MS,
-  resolveWebBindings, runtimeChannelBlocked, sshHttpMode, WEB_CANVAS_PING_PATH, webOriginIdOf, webOriginFingerprint, effectiveWebOrigins,
+import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, REMOTE_MIN_VERSION, REMOTE_VERSION, GUEST_FEATURE_THEME_PACKAGE, RUNTIME_SERVER_UNSUPPORTED_FEATURES, WEB_CONTRACT, WEB_GRANT_MS,
+  runtimeChannelBlocked, sshHttpMode, WEB_CANVAS_PING_PATH, effectiveWebOrigins,
   type DevicePermission, type DoorInbound, type DoorOutbound, type HostOp, type RegistryAuthContext, type RegistryDeviceLiveAuth, type RegistryEpochDeviceSnapshot, type RemoteSettings,
-  type RemoteStatus, type Tunnel, type WebBinding, webOpenUrl } from './shared';
-import { createWebAuth } from './web-auth';
+  type RemoteStatus, type Tunnel, webOpenUrl } from './shared';
 import { CANVAS_STYLE_SCAN, canvasStyleFor, canvasStyleOffset } from '../backend/canvas-scrollbar';
 import { THEME_PACKAGE, type ThemePackageInspectResult } from '../shared/theme-catalog';
 import { DESKTOP_CANVAS_SANDBOX } from '../shared/desktop-canvas';
@@ -38,7 +35,7 @@ import { TERMINAL_ID, type TerminalPortInbound } from '../shared/terminal-protoc
 import { CHROME_EVENT_CHANNELS } from '../shared/browser-chrome';
 import { SCREEN_CLIPBOARD_MAX, SCREEN_CLOSE, SCREEN_FRAME_KIND, SCREEN_HEADER, SCREEN_TEXT_MAX, type CaptureIn, type CaptureOut, type ScreenDoorIn, type ScreenDoorOut, type ScreenInput,
   type ScreenState, type ScreenWireIn, type ScreenWireOut } from './screen-protocol';
-import { ACTIONS as PHONE_ACTIONS, BASE_FEATURES, CONTRACT_ACCEPTS, DEFAULTS as PHONE_DEFAULTS, FEATURES as CONTRACT_FEATURES, HEADERS as PHONE_HEADERS } from './phone-contract';
+import { ACTIONS as PHONE_ACTIONS, CONTRACT_ACCEPTS, DEFAULTS as PHONE_DEFAULTS, HEADERS as PHONE_HEADERS } from './phone-contract';
 import { contractAccepted, createPhone, PHONE_FEATURES, PhoneJson, withoutMemoryExpiry } from './phone';
 import { webStaticAccess } from './web-static';
 import { deviceRefusal, type DeviceRefusal } from './refusal';
@@ -49,7 +46,7 @@ import { openThemeFile, themeFileTarget, themeVideoTarget } from '../host/theme-
 import { openThemeScene, sceneTables } from '../host/theme-scene-file';
 import { sceneCsp, themeStreamPlan, withSceneTail } from '../host/theme-stream';
 import { isThemeId } from '../logic/theme-values';
-import type { DoorActionName } from '../shared/remote-channels';
+import { DOOR_ACTIONS } from '../shared/remote-channels';
 import { SCREEN_AI_COMMANDS, type ScreenAiArg, type ScreenAiCommandId } from '../shared/screen-ai-commands';
 import { ATTACHMENTS_PER_REQUEST, PANES_MAX } from '../shared/session-run';
 import { PhoneEvents, type EventConn } from './phone-events';
@@ -106,18 +103,13 @@ let settings: RemoteSettings;
 let appPorts: number[] = [];
 /** SSH link fields supplied by main during init. Used only in SSH mode. */
 let sshLinkSource: { routes: Array<{ user: string; host: string; port: number }>; hostKey: string | null } | null = null;
-let store: RegistryStore | null = null;
-let blocked: RemoteStatus['blocked'] = null;
+let door: ReturnType<typeof createDoor>;
+let startFailure: RemoteStatus['blocked'] = null;
+// Desktop may still be collecting SSH link information when these updates arrive.
+const beforeInit: DoorInbound[] = [];
 let controlLocked = false;
 /** Main signals pending remote restart or restore. Block terminal input during preparation. */
 let transition = false;
-/**
- * After saving the access password, main sends its generation and verifier without plaintext.
- * Apply only increasing generations through the registry write queue after registrations already committing.
- */
-let access: { generation: number; hash: string | null } = { generation: 0, hash: null };
-/** Registry epoch independent of access.generation. Increment after successful reset to invalidate older connections. */
-let registryEpoch = 0;
 /** In-memory approvals-v2 support from phone handshakes. Ignore stale registry epochs or key hashes without changing storage format. */
 const phoneApprovalsV2 = new Map<string, { supported: boolean; recordScope: boolean; elicitation: boolean; browser: boolean; memoryExpiry: boolean; registryEpoch: number; keyHash: string }>();
 /** Gateway instance ID changes on restart to distinguish reused epoch zero. */
@@ -131,19 +123,9 @@ type RegistryCleanupTask =
   | { kind: 'phone'; run: () => Promise<void> }
   | { kind: 'host-cache'; cleanupId: string; epoch: number; devices: RegistryEpochDeviceSnapshot[] };
 
-interface RegistryResetState {
-  epochAtStart: number;
-  phase: 'saving' | 'cleaning' | 'failed-cleanup';
-  savingDone: boolean;
-  markerCleanupNeeded: boolean;
-  failedTasks: RegistryCleanupTask[];
-  cleanupDevices: RegistryEpochDeviceSnapshot[] | null;
-  op: Promise<void>;
-  resolve: () => void;
-  reject: (error: Error) => void;
-  cleanupPromise: Promise<void> | null;
-}
-let registryReset: RegistryResetState | null = null;
+// Only TS can retain sockets, cleanup closures and the pre-replacement host snapshot.
+const cleanupTasks = new Map<string, RegistryCleanupTask>();
+let cleanupDevices: RegistryEpochDeviceSnapshot[] = [];
 /** Wait for host display cleanup acknowledgement after screen-close, input release and screen-cleanup-done. */
 let screenCleanupWait: { session: number; resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout } | null = null;
 /** Track screen-cleanup-done and late ACKs during registry reset. Retries for the same session succeed immediately. Clear when reset finishes. */
@@ -154,25 +136,16 @@ const HOST_CLEANUP_MS = 30_000;
 /** Gateway identity for internal main-process reads of terminal lists and restore results only. */
 const DOOR_DEVICE: DeviceRecord = { id: '00000000-0000-4000-8000-000000000000', name: '원격 문', kind: 'phone', os: '', appVersion: '', keyHash: '',
   permission: 'view-only', registeredAt: '', identity: null, tunnel: null, via: 'code', revokedAt: null };
-/** Track password failures by CF-Connecting-IP or unknown in memory for up to 1,024 sources. Throttling limits load and retries. Security relies on 80 random bits. */
-const wrongs = new Map<string, { failures: number; interval: number; nextAt: number }>();
-/** Web and desktop share pairing failure counts. Use per-source buckets for trusted Cloudflare IPs and a shared bucket for Tailscale and custom proxies. */
-const WRONGS_MAX = 1024;
 const servers: Server[] = [];
 const listeningText: Record<Tunnel, WireText | null> = { tailscale: null, cloudflare: null };
 /** Last connection. Only newly accepted connections get acceptedAt. Treat unmarked legacy records as advisory. */
 let seen: Record<string, { lastSeenAt?: string; lastTunnel?: Tunnel; acceptedAt?: string }> = {};
 let seenTimer: NodeJS.Timeout | null = null;
-/** Memory-only local pairing code. Clear on remote screen lock, revoke-all or registry reset. */
-let pairing: { preferredAddress?: string; locator: string; code: string; expiresAt: number; attempts: number; used: boolean } | null = null;
-let pairingTimer: NodeJS.Timeout | null = null;
 
 const MAX_BODY = 64 * 1024;
 /** Body limit for /lair/call actions. Registration, handshake, upload start and dictation retain MAX_BODY. */
 const CALL_MAX_BODY = 8 * 1024 * 1024;
-const REISSUE_MS = 5 * 60_000;
 let webStaticRoot: WebStaticRoot | null = null;
-let webAuth: ReturnType<typeof createWebAuth> | null = null;
 let runtimeFeatureList: string[] | null = null;
 const verifiedWebRequests = new WeakMap<IncomingMessage, { deviceId: string; ctx: RegistryAuthContext; tunnel: Tunnel }>();
 interface WebCanvasGrant {
@@ -193,21 +166,11 @@ const webSceneGrants = new Map<string, { ctx: RegistryAuthContext; themeId: stri
 let themeScenes: ReturnType<typeof sceneTables> | undefined;
 interface WebMediaToken { deviceId: string; keyHash: string; registryEpoch: number; target: unknown; media: string; expiresAt: number }
 const webMediaTokens = new Map<string, WebMediaToken>();
-let authRevision = 0;
-let authAckRevision = 0;
-const authAckWaiters = new Map<number, { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
-const authAckPromises = new Map<number, Promise<void>>();
-const AUTH_ACK_MS = 30_000;
 
 // ---------------------------------------------------------------------------
 // Rejections
 // ---------------------------------------------------------------------------
 
-class Refusal extends Error {
-  constructor(readonly status: number, readonly code: string, message: string, readonly detail?: unknown, readonly i18n?: WireText) { super(message); }
-}
-
-const refuse = (status: number, code: string, message: string, detail?: unknown) => new Refusal(status, code, message, detail);
 /** Attach an i18n wire key while preserving the rejection message. */
 const refuseWire = (status: number, code: string, i18n: WireText, message: string, detail?: unknown) => new Refusal(status, code, message, detail, i18n);
 
@@ -242,26 +205,10 @@ function purgeWebGrants(deviceId?: string): void {
   for (const [id, item] of webMediaTokens) if (item.deviceId === deviceId) webMediaTokens.delete(id);
 }
 
-async function webHttpAuth(tunnel: Tunnel, request: IncomingMessage, opts?: { media?: boolean; fontMedia?: boolean; mutation?: boolean }): Promise<{ device: DeviceRecord; ctx: RegistryAuthContext; binding: WebBinding }> {
-  if (!webAuth) throw refuseWire(503, 'web-unavailable', wire('wireDoor.refuse.webUnavailable'), '브라우저 경로가 아직 준비되지 않았어.');
-  await ensureAuthAcked();
-  if (opts?.mutation) {
-    const auth = webAuth.verifyWebMutation(tunnel, request);
-    verifiedWebRequests.set(request, { deviceId: auth.device.id, ctx: auth.ctx, tunnel });
-    return auth;
-  }
-  if (opts?.media) webAuth.verifyWebMediaRead(tunnel, request, opts.fontMedia);
-  else webAuth.verifyWebApiRead(tunnel, request);
-  const auth = webAuth.authenticateCookie(tunnel, request, true);
-  verifiedWebRequests.set(request, { deviceId: auth.device.id, ctx: auth.ctx, tunnel });
-  return auth;
-}
-
-async function webUploadChunkAuth(tunnel: Tunnel, request: IncomingMessage, uploadId: string): Promise<{ device: DeviceRecord; ctx: RegistryAuthContext; binding: WebBinding }> {
-  if (!webAuth) throw refuseWire(503, 'web-unavailable', wire('wireDoor.refuse.webUnavailable'), '브라우저 경로가 아직 준비되지 않았어.');
-  await ensureAuthAcked();
-  const auth = webAuth.verifyWebMutation(tunnel, request);
-  webAuth.verifyUploadBinding(uploadId, auth.device, auth.ctx);
+async function webHttpAuth(tunnel: Tunnel, request: IncomingMessage, opts?: { media?: boolean; fontMedia?: boolean; mutation?: boolean; uploadId?: string }) {
+  const kind = opts?.uploadId !== undefined ? 7 : opts?.mutation ? 4 : opts?.media ? (opts.fontMedia ? 6 : 5) : 3;
+  const auth = await door.auth(kind, tunnel, request, opts?.uploadId);
+  if (auth.touch) touch(auth.device.id, tunnel);
   verifiedWebRequests.set(request, { deviceId: auth.device.id, ctx: auth.ctx, tunnel });
   return auth;
 }
@@ -279,12 +226,12 @@ function webFileTargetOf(url: URL, ctx: RegistryAuthContext): unknown {
   throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.fileTargetInvalid'), '파일 대상이 올바르지 않아.');
 }
 
-function issueWebCanvasGrant(device: DeviceRecord, ctx: RegistryAuthContext, binding: WebBinding, canvasId: string): { grantId: string; expiresAt: string } {
+function issueWebCanvasGrant(device: DeviceRecord, ctx: RegistryAuthContext, parentOrigin: string, canvasId: string): { grantId: string; expiresAt: string } {
   const grantId = randomBytes(24).toString('base64url');
   const issuedAt = Date.now();
   const expiresAt = issuedAt + WEB_GRANT_MS;
   webCanvasGrants.set(grantId, { grantId, deviceId: device.id, keyHash: ctx.keyHash, registryEpoch: ctx.registryEpoch, permission: device.permission,
-    canvasId, parentOrigin: binding.channelOrigin, expiresAt, issuedAt });
+    canvasId, parentOrigin, expiresAt, issuedAt });
   while (webCanvasGrants.size > 512) {
     const first = webCanvasGrants.keys().next().value;
     if (first === undefined) break;
@@ -396,30 +343,32 @@ function touch(deviceId: string, tunnel: Tunnel): void {
 // ---------------------------------------------------------------------------
 
 function status(): RemoteStatus {
-  const registry = store?.ready ? store.registry : null;
+  const view = door?.view();
+  const blocked = startFailure ?? view?.blocked ?? null;
+  const devices = door?.devices ?? [];
   return {
-    state: blocked ? 'blocked' : registry ? 'on' : 'starting',
+    state: blocked ? 'blocked' : view?.ready ? 'on' : 'starting',
     problem: blocked ? blocked.detail : null,
     settings,
-    devices: (registry?.devices ?? []).map(device => deviceView(device, seen[device.id])),
+    devices: devices.map(device => deviceView(device, seen[device.id])),
     listening: {
       tailscale: listeningText.tailscale ? wireKo(listeningText.tailscale) : null,
       cloudflare: listeningText.cloudflare ? wireKo(listeningText.cloudflare) : null,
     },
     listeningI18n: { ...listeningText },
-    requests: [...requests.values()].map(({ id, name, login }) => ({ id, name, login })),
-    pairing: pairingView(),
-    controlLocked,
+    requests: view?.requests ?? [],
+    pairing: view?.pairing ?? null,
+    controlLocked: view?.controlLocked ?? controlLocked,
     blocked,
     // Host main process fills permissions and unattended status via RemoteHost.setStatus.
     screen: { viewer: screenViewer?.device.name ?? null, screenPermission: 'unknown', inputPermission: false },
     host: { openAtLogin: false, loginMethod: 'none', launchedByAgent: false, preventSleep: settings.host?.preventSleep !== false, blocking: 'none', fileVault: 'unknown', autoLogin: 'unknown' },
-    lastAccess: lastAccess(registry),
+    lastAccess: lastAccess(devices),
     // Main supplies password file time and acknowledgement. Report only presence here and omit the verifier.
-    password: { set: access.hash !== null, setAt: null, applied: true },
+    password: { set: view?.passwordSet ?? false, setAt: null, applied: true },
     webOrigins: webOriginList(),
     connected: lastConnected = connectedCount(),
-    webCleanup: { settled: webCleanupState.settled, pending: webCleanupState.pending.map(item => ({ ...item })) },
+    webCleanup: view?.webCleanup ?? { settled: null, pending: [] },
   };
 }
 
@@ -433,10 +382,10 @@ function webOriginList(): string[] {
 // Web origin IDs, live connections and stale record cleanup
 // ---------------------------------------------------------------------------
 
-/** Compare the saved origin and ID against current settings for web connections only. */
+// A settings change can race the final WebSocket upgrade callback.
+let webLinks: Map<string, number> | undefined;
 function webLinkValid(origin: string | undefined, originId: number | undefined): boolean {
-  if (!origin || !originId) return false;
-  return webOriginIdOf(settings, origin, packaged) === originId;
+  return !webLinks || (!!origin && !!originId && webLinks.get(origin) === originId);
 }
 
 /**
@@ -462,65 +411,10 @@ function closeStaleWebLinks(): void {
   noteConnections();
 }
 
-/** Reason a web credential is stale, or null for live credentials. This selects cleanup targets only. Authentication enforces three conditions. */
-function deadWebCredentialReason(device: DeviceRecord): string | null {
-  if (!device.webCredential || device.revokedAt) return null;
-  if (!device.webOrigin || !device.webOriginId) return '출처·번호 기록이 없음';
-  const id = webOriginIdOf(settings, device.webOrigin, packaged);
-  if (id === null) return '출처가 지금 유효하지 않음';
-  if (id !== device.webOriginId) return '출처 번호가 달라짐';
-  return null;
-}
-
-let webCleanupState: { settled: string | null; pending: Array<{ deviceId: string; name: string; reason: string }> } = { settled: null, pending: [] };
-let webCleanupRunning: Promise<void> | null = null;
-let webCleanupAgain = false;
-
-/**
- * Remove stale web credentials via hostOp revoke at startup and immediately after settings changes.
- * Authentication remains independent. Report failures in pending and retry on settings changes, startup or repeated commands.
- */
-function cleanupDeadWebCredentials(): Promise<void> {
-  if (webCleanupRunning) { webCleanupAgain = true; return webCleanupRunning; }
-  webCleanupRunning = (async () => {
-    // Yield so finally runs after webCleanupRunning is assigned even if there are no targets to await.
-    await Promise.resolve();
-    try {
-      do {
-        webCleanupAgain = false;
-        const fingerprint = webOriginFingerprint(settings, packaged);
-        if (!store?.ready || registryReset) break;
-        // Collect targets behind queued registry writes to include late registrations being committed.
-        try { await store.run(() => ({ next: null, value: null })); } catch { /* Use current values if the registry is unreadable. */ }
-        if (!store?.ready || registryReset) break;
-        const pending: Array<{ deviceId: string; name: string; reason: string }> = [];
-        for (const device of [...store.registry.devices]) {
-          const reason = deadWebCredentialReason(device);
-          if (!reason) continue;
-          try {
-            await revokeByHost(device.id, 'web-stale');
-          } catch (error) {
-            const now = store.ready ? store.registry.devices.find(item => item.id === device.id) : undefined;
-            if (now && !now.revokedAt) {
-              pending.push({ deviceId: device.id, name: device.name, reason: `${reason} · 해제 실패: ${error instanceof Error ? error.message : String(error)}` });
-              log(`통하지 않는 웹 자격 정리 실패 · ${device.name} · ${error instanceof Error ? error.message : String(error)}`);
-            }
-          }
-        }
-        // Repeat if settings changed during cleanup to avoid attributing old results to new settings.
-        if (fingerprint !== webOriginFingerprint(settings, packaged)) { webCleanupAgain = true; continue; }
-        webCleanupState = { settled: fingerprint, pending };
-        pushStatus();
-      } while (webCleanupAgain);
-    } finally { webCleanupRunning = null; }
-  })();
-  return webCleanupRunning;
-}
-
 /** Latest marked, accepted connection among devices still registered. */
-function lastAccess(registry: Registry | null): RemoteStatus['lastAccess'] {
+function lastAccess(devices: readonly DeviceRecord[]): RemoteStatus['lastAccess'] {
   let best: RemoteStatus['lastAccess'] = null;
-  for (const device of registry?.devices ?? []) {
+  for (const device of devices) {
     const record = seen[device.id];
     if (device.revokedAt || !record?.acceptedAt) continue;
     if (!best || record.acceptedAt > best.at) best = { deviceId: device.id, name: device.name, kind: device.kind, at: record.acceptedAt, tunnel: record.lastTunnel ?? null };
@@ -530,7 +424,7 @@ function lastAccess(registry: Registry | null): RemoteStatus['lastAccess'] {
 
 let statusTimer: NodeJS.Timeout | null = null;
 function pushStatus(): void {
-  if (statusTimer) return;
+  if (doorClosing || statusTimer) return;
   statusTimer = setTimeout(() => { statusTimer = null; send({ kind: 'status', status: status() }); }, 50);
 }
 
@@ -554,10 +448,10 @@ function connectedCount(): number {
   const now = Date.now();
   const ids = new Set<string>();
   for (const client of appClients) {
-    if (client.regEpoch === registryEpoch && !client.stale && now - client.lastInAt <= CONNECTED_FRESH_MS) ids.add(client.device.id);
+    if (client.regEpoch === door.epoch && !client.stale && now - client.lastInAt <= CONNECTED_FRESH_MS) ids.add(client.device.id);
   }
   for (const client of terminalClients.values()) {
-    if (client.regEpoch === registryEpoch && !client.stale && !client.closing && now - client.lastInAt <= CONNECTED_FRESH_MS) ids.add(client.device.id);
+    if (client.regEpoch === door.epoch && !client.stale && !client.closing && now - client.lastInAt <= CONNECTED_FRESH_MS) ids.add(client.device.id);
   }
   for (const id of phoneEvents.connectedDeviceIds()) ids.add(id);
   for (const entry of previewTunnels) ids.add(entry.device.id);
@@ -582,49 +476,12 @@ function noteConnections(): void {
   }
 }
 
-function pairingLink(code: string): string {
-  // Include only enabled routes with open listeners. Clear the link if no usable address remains.
-  const addresses = reachableAddresses(settings, listenFailed(listeningText));
-  // UI and AI receive the same link. Prefer the selected address only if actually listening.
-  const preferred = pairing?.preferredAddress;
-  const index = preferred ? addresses.indexOf(preferred) : -1;
-  if (index > 0) addresses.unshift(...addresses.splice(index, 1));
-  // Append s=, k=, sp= and tp= in SSH mode. Locally generated links tolerate older clients ignoring unknown fields without a protocol bump.
-  // SSH-only links work without HTTPS because reachableAddresses excludes external addresses. Clients select SSH via s=.
-  const sshPairs = index < 0 && sshHttpMode(settings) && sshLinkSource
-    ? buildSshLinkPairs({ routes: sshLinkSource.routes, hostKey: sshLinkSource.hostKey, externalPort: settings.cloudflare.port, tailscalePort: settings.tailscale.port }) : [];
-  if (addresses.length === 0 && !sshPairs.some(pair => pair.startsWith('s='))) return '';
-  const query = [...addresses.map(address => `u=${encodeURIComponent(address)}`), `c=${code}`, `pc=${encodeURIComponent(settings.hostId)}`,
-    `n=${encodeURIComponent(settings.hostName)}`, ...sshPairs];
-  return `lair://pair?${query.join('&')}`;
-}
-
-/**
- * Hide used pairing codes and suppress codes during remote viewing. Expired or locked codes retain only the reason and an empty link.
- * Dim them and leave only regeneration available. Tell devices the code was discarded.
- */
-function pairingView(): RemoteStatus['pairing'] {
-  if (!pairing || pairing.used || controlLocked) return null;
-  const ended = pairing.expiresAt <= Date.now() ? 'expired' : pairing.attempts >= 5 ? 'locked' : null;
-  return { locator: ended ? undefined : pairing.locator, code: groupPairCode(pairing.code), expiresAt: new Date(pairing.expiresAt).toISOString(), link: ended ? '' : pairingLink(pairing.code), ended };
-}
-
-// ---------------------------------------------------------------------------
-// Authentication and input validation
-// ---------------------------------------------------------------------------
-
-function needRegistry(): Registry {
-  if (registryReset) {
-    throw refuseWire(503, 'registry-blocked', wire(registryReset.phase === 'failed-cleanup' ? 'wireDoor.refuse.registryCleanupFailed' : 'wireDoor.refuse.registryRebuilding'), registryReset.phase === 'failed-cleanup'
-      ? '등록부를 새로 만든 뒤 연결 정리가 끝나지 않았어. 연결한 컴퓨터 화면에서 등록부 새로 만들기를 다시 눌러 줘.'
-      : '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-  }
-  if (blocked || !store?.ready) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryUnreadable'), '연결한 컴퓨터가 등록부를 읽지 못했어. 연결한 컴퓨터 화면의 설정 "원격 연결"에서 등록부를 새로 만들어야 해.');
-  return store.registry;
-}
-
-function refuseIfRegistryReset(): void {
-  if (registryReset) needRegistry(); // Same rejection
+function doorConfig() {
+  const failed = listenFailed(listeningText);
+  const sshPairs = sshHttpMode(settings) && sshLinkSource ? buildSshLinkPairs({
+    ...sshLinkSource, externalPort: settings.cloudflare.port, tailscalePort: settings.tailscale.port,
+  }) : [];
+  return { settings, sshPairs, tsFailed: failed.tailscale, cfFailed: failed.cloudflare };
 }
 
 /** Internal read-only context for terminal lists and restore results. Use only with DOOR_DEVICE askMain. */
@@ -634,108 +491,13 @@ function isInternalReadContext(ctx: RegistryAuthContext): boolean {
   return ctx.registryEpoch === DOOR_INTERNAL_READ_CTX.registryEpoch && ctx.deviceId === DOOR_INTERNAL_READ_CTX.deviceId && ctx.keyHash === DOOR_INTERNAL_READ_CTX.keyHash;
 }
 
-function authContextFrom(device: DeviceRecord, epoch = registryEpoch): RegistryAuthContext {
+function authContextFrom(device: DeviceRecord, epoch = door.epoch): RegistryAuthContext {
   return { registryEpoch: epoch, deviceId: device.id, keyHash: device.keyHash, permission: device.permission };
 }
 
-function liveAuthPayload(devices?: DeviceRecord[]): RegistryDeviceLiveAuth[] {
-  const list = devices ?? store?.registry.devices ?? [];
-  // Include revoked devices so the main process can check phone and desktop revocations and downgrades immediately before saving.
-  return list.map(item => ({
-    deviceId: item.id, revision: authRevision, registryEpoch, keyHash: item.keyHash, permission: item.permission,
-    revokedAt: item.revokedAt, webCredential: item.webCredential ?? null,
-  }));
-}
-
-function finishAuthAck(revision: number): void {
-  if (revision > authAckRevision) authAckRevision = revision;
-  for (const [rev, entry] of [...authAckWaiters.entries()]) {
-    if (rev > revision) continue;
-    clearTimeout(entry.timer);
-    entry.resolve();
-    authAckWaiters.delete(rev);
-    authAckPromises.delete(rev);
-  }
-}
-
-function waitAuthAck(revision: number): Promise<void> {
-  if (authAckRevision >= revision) return Promise.resolve();
-  let pending = authAckPromises.get(revision);
-  if (!pending) {
-    pending = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const entry = authAckWaiters.get(revision);
-        if (!entry) return;
-        authAckWaiters.delete(revision);
-        authAckPromises.delete(revision);
-        entry.reject(new Error('auth-ack-timeout'));
-      }, AUTH_ACK_MS);
-      timer.unref();
-      authAckWaiters.set(revision, { resolve, reject, timer });
-    });
-    authAckPromises.set(revision, pending);
-  }
-  return pending;
-}
-
-async function ensureAuthAcked(): Promise<void> {
-  if (authRevision > authAckRevision) await waitAuthAck(authRevision);
-}
-
-async function publishDeviceAuth(devices?: DeviceRecord[]): Promise<void> {
-  if (!store?.ready) return;
-  authRevision++;
-  const revision = authRevision;
-  const payload = liveAuthPayload(devices);
-  send({ kind: 'device-auth', doorInstanceId, revision, devices: payload });
-  await waitAuthAck(revision);
-}
-
-async function waitAuthIdle(): Promise<void> {
-  if (authRevision > authAckRevision) await waitAuthAck(authRevision);
-}
-
-function assertLiveWebDevice(device: DeviceRecord, ctx: RegistryAuthContext): void {
-  refuseIfRegistryReset();
-  const registry = needRegistry();
-  if (ctx.registryEpoch !== registryEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryChanged'), '등록부가 바뀌었어. 잠시 뒤 다시 해 줘.');
-  const current = registry.devices.find(item => item.id === ctx.deviceId);
-  if (!current || current.revokedAt) throw refuseWire(401, 'device-revoked', wire('wireDoor.refuse.deviceRevoked'), '이 기기는 해제됐어.');
-  if (!sameHash(current.keyHash, ctx.keyHash)) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
+function assertLiveWebDevice(ctx: RegistryAuthContext): void {
+  const current = door.check(ctx);
   if (current.permission !== ctx.permission) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.devicePermissionChanged'), '기기 권한이 바뀌었어.');
-  if (current.webCredential) {
-    if (Date.parse(current.webCredential.expiresAt) <= Date.now()) throw refuseWire(401, 'device-expired', wire('wireDoor.refuse.browserCredentialExpired'), '브라우저 자격이 만료됐어.');
-  }
-}
-
-function initWebAuth(): void {
-  webAuth = createWebAuth({
-    refuse, refuseWire, needRegistry, refuseIfRegistryReset,
-    getRegistryEpoch: () => registryEpoch,
-    getDoorInstanceId: () => doorInstanceId,
-    getSettings: () => settings,
-    getStore: () => store,
-    getAppVersion: () => appVersion,
-    getAppBuild: () => appBuild,
-    getHostOs: () => hostOs,
-    getPackaged: () => packaged,
-    identify, confirmCodeAccount,
-    getAccess: () => access,
-    countWrong, getWrong: source => wrongs.get(source), deleteWrong: source => wrongs.delete(source),
-    getPairing: () => pairing,
-    setPairingUsed: () => { if (pairing) pairing.used = true; },
-    incrementPairingAttempts: () => { if (pairing) pairing.attempts++; return pairing?.attempts ?? 0; },
-    decide, pruneReissue, spend, disconnectDevice, pushStatus, notifyHost, touch,
-    publishAuth: publishDeviceAuth,
-    ensureAuthAcked,
-    readBody, reply,
-    webClients: () => new Set([...appClients].filter(item => item.kind === 'webtrusted')),
-    runtimeFeatures,
-  });
-}
-
-function appClientContext(client: AppClient): RegistryAuthContext {
-  return client.authCtx;
 }
 
 /** Check reset, epoch, registration, key, revocation and permissions against the current registry. Never reread epoch after await. */
@@ -744,16 +506,7 @@ function assertRegistryContext(ctx: RegistryAuthContext, options?: { allowIntern
     if (!options?.allowInternalRead) throw refuseWire(403, 'internal', wire('wireDoor.refuse.internalReadContext'), '내부 읽기를 허용하지 않아.');
     return DOOR_DEVICE;
   }
-  refuseIfRegistryReset();
-  const registry = needRegistry();
-  if (ctx.registryEpoch !== registryEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryChanged'), '등록부가 바뀌었어. 잠시 뒤 다시 해 줘.');
-  const device = registry.devices.find(item => item.id === ctx.deviceId);
-  if (!device || device.revokedAt) throw refuseWire(401, 'device-revoked', wire('wireDoor.refuse.deviceRevoked'), '이 기기는 해제됐어.');
-  if (!sameHash(device.keyHash, ctx.keyHash)) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
-  if (device.webCredential) {
-    if (Date.parse(device.webCredential.expiresAt) <= Date.now()) throw refuseWire(401, 'device-expired', wire('wireDoor.refuse.browserCredentialExpired'), '브라우저 자격이 만료됐어.');
-  }
-  return device;
+  return door.check(ctx);
 }
 
 /** Avoid appending JSON when registry cancellation aborts a stream after headers. */
@@ -797,8 +550,8 @@ function httpInflightFinished(response: ServerResponse): boolean {
 }
 
 function httpRegistryBlockedRefusal(): Refusal {
-  if (registryReset) {
-    return refuseWire(503, 'registry-blocked', wire(registryReset.phase === 'failed-cleanup' ? 'wireDoor.refuse.registryCleanupFailed' : 'wireDoor.refuse.registryRebuilding'), registryReset.phase === 'failed-cleanup'
+  if (door.phase) {
+    return refuseWire(503, 'registry-blocked', wire(door.phase === 3 ? 'wireDoor.refuse.registryCleanupFailed' : 'wireDoor.refuse.registryRebuilding'), door.phase === 3
       ? '등록부를 새로 만든 뒤 연결 정리가 끝나지 않았어. 연결한 컴퓨터 화면에서 등록부 새로 만들기를 다시 눌러 줘.'
       : '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
   }
@@ -808,19 +561,19 @@ function httpRegistryBlockedRefusal(): Refusal {
 /** Normalize stale HTTP contexts to registry-blocked or not-registered. Preserve confirmed device-revoked errors and leave shared assertRegistryContext unchanged. */
 function normalizeHttpRegistryRefusal(error: unknown, ctx: RegistryAuthContext): Refusal {
   if (error instanceof Refusal) {
-    if (error.code === 'registry-blocked' || error.code === 'not-registered') return error;
+    if (error.status === 500 || error.code === 'registry-blocked' || error.code === 'not-registered') return error;
     if (error.code === 'device-revoked') {
-      if (!registryReset && !blocked && store?.ready && ctx.registryEpoch === registryEpoch) {
-        const device = store.registry.devices.find(item => item.id === ctx.deviceId);
+      if (!door.phase && ctx.registryEpoch === door.epoch) {
+        const device = door.devices.find(item => item.id === ctx.deviceId);
         if (device?.revokedAt && sameHash(device.keyHash, ctx.keyHash)) return error;
       }
       return refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
     }
     if (error.code === 'no-key') return refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
-    if (registryReset || ctx.registryEpoch !== registryEpoch) return httpRegistryBlockedRefusal();
+    if (door.phase || ctx.registryEpoch !== door.epoch) return httpRegistryBlockedRefusal();
     return error;
   }
-  if (registryReset || registryContextStale(ctx)) return httpRegistryBlockedRefusal();
+  if (door.phase || registryContextStale(ctx)) return httpRegistryBlockedRefusal();
   return refuseWire(500, 'internal', wire('wireDoor.refuse.doorFailed'), '원격 문에서 처리하지 못했어.');
 }
 
@@ -871,7 +624,7 @@ function invalidateHttpInflightOnReset(): void {
 
 function abortStaleHttpInflight(): void {
   for (const entry of [...httpInflight]) {
-    if (entry.ctx.registryEpoch === registryEpoch && entry.generation === httpGeneration) continue;
+    if (entry.ctx.registryEpoch === door.epoch && entry.generation === httpGeneration) continue;
     abortHttpInflightEntry(entry);
   }
 }
@@ -908,7 +661,7 @@ function ensureHttpInflightActive(inflight: HttpInflightEntry): void {
 /** Staleness takes precedence over 404 and existing errors even on rejection. */
 function prioritizeHttpRegistryError(ctx: RegistryAuthContext, inflight: HttpInflightEntry, error: unknown): void {
   if (error instanceof HttpInflightAbort) throw error;
-  if (!registryReset && !registryContextStale(ctx)) return;
+  if (!door.phase && !registryContextStale(ctx)) return;
   try { guardRegistryHttp(ctx, inflight); }
   catch (guardError) {
     if (guardError instanceof HttpInflightAbort) throw guardError;
@@ -999,7 +752,7 @@ async function establishHostResetBarrier(barrierId: string, staleEpoch: number):
 /** Collect registry and HTTP-only device records just before replaceBroken. Reuse the list on retries. */
 function captureRegistryDeviceSnapshot(): RegistryEpochDeviceSnapshot[] {
   const ids = new Set<string>();
-  for (const deviceId of store?.knownDeviceIds() ?? []) ids.add(deviceId);
+  for (const device of door.devices) if (!device.revokedAt) ids.add(device.id);
   for (const deviceId of Object.keys(seen)) ids.add(deviceId);
   return [...ids].map(deviceId => ({ deviceId }));
 }
@@ -1078,24 +831,19 @@ interface AppClient { socket: WebSocket; device: DeviceRecord; authCtx: Registry
   hiddenAppApprovals?: Set<string>;
   }
 
-/** Temporary views require full access, a non-phone device and remote-temp support. */
+/** Check the live credential because connection-time copies miss rekeys and downgrades. */
 function tempVisibleClient(client: AppClient | undefined): boolean {
-  return Boolean(client?.remoteTemp) && tempVisibleRegistered(client!.authCtx.deviceId);
-}
-
-/** Require current full access, non-phone status and no revocation. Connection-time copies miss later downgrades. */
-function tempVisibleRegistered(deviceId: string): boolean {
+  if (!client?.remoteTemp) return false;
   try {
-    const device = needRegistry().devices.find(item => item.id === deviceId);
-    return Boolean(device) && !device!.revokedAt && device!.permission === 'full' && device!.kind !== 'phone';
+    const device = door.check(client.authCtx);
+    return device.permission === 'full' && device.kind !== 'phone';
   } catch { return false; }
 }
 
 /** For HTTP downloads, upload commits and thumbnails without a connection object, require an open app connection advertising remote-temp and current registry eligibility. Ignore device claims. */
 function tempVisibleDevice(deviceId: string): boolean {
   for (const client of appClients) {
-    if (client.authCtx.deviceId !== deviceId || client.stale || client.regEpoch !== registryEpoch || !client.remoteTemp) continue;
-    if (tempVisibleRegistered(deviceId)) return true;
+    if (client.authCtx.deviceId === deviceId && !client.stale && tempVisibleClient(client)) return true;
   }
   return false;
 }
@@ -1298,7 +1046,7 @@ function cancelAllGoneTimersExceptEpoch(epoch: number): void {
 let goneTokenSeq = 0;
 
 function scheduleDeviceGone(deviceId: string, epoch: number): void {
-  if (epoch !== registryEpoch) return;
+  if (epoch !== door.epoch) return;
   cancelGoneTimer(deviceId);
   const token = ++goneTokenSeq;
   const capturedInstance = doorInstanceId;
@@ -1342,7 +1090,7 @@ function scheduleSocketTerminate(socket: WebSocket): void {
 }
 
 function finishScreenCleanupWait(session: number): void {
-  if (registryReset) screenCleanupCompleted.add(session);
+  if (door.phase) screenCleanupCompleted.add(session);
   const wait = screenCleanupWait;
   if (!wait || wait.session !== session) return;
   clearTimeout(wait.timer);
@@ -1367,15 +1115,15 @@ function waitScreenHostCleanup(session: number, timeoutMs = 15000): Promise<void
   });
 }
 
-function invalidateStaleRegistryConnections(reset?: RegistryResetState): RegistryCleanupTask[] {
+function invalidateStaleRegistryConnections(): RegistryCleanupTask[] {
   const tasks: RegistryCleanupTask[] = [];
   for (const client of appClients) {
-    if (client.regEpoch === registryEpoch) continue;
+    if (client.regEpoch === door.epoch) continue;
     client.stale = true;
     tasks.push({ kind: 'app', client });
   }
   for (const [v, client] of terminalClients) {
-    if (client.regEpoch === registryEpoch) continue;
+    if (client.regEpoch === door.epoch) continue;
     client.stale = true;
     const capturedV = v;
     const capturedClient = client;
@@ -1385,7 +1133,7 @@ function invalidateStaleRegistryConnections(reset?: RegistryResetState): Registr
       kind: 'terminal',
       deviceId: capturedDeviceId,
       run: async () => {
-        if (capturedClient.regEpoch === registryEpoch || !capturedClient.stale) return;
+        if (capturedClient.regEpoch === door.epoch || !capturedClient.stale) return;
         terminalClients.delete(capturedV);
         noteConnections();
         terminalPort?.postMessage({ t: 'gone', v: capturedV });
@@ -1399,12 +1147,12 @@ function invalidateStaleRegistryConnections(reset?: RegistryResetState): Registr
     });
   }
   const viewer = screenViewer;
-  if (viewer && viewer.regEpoch !== registryEpoch) tasks.push({ kind: 'screen', session: viewer.session, deviceId: viewer.device.id, epoch: viewer.regEpoch });
+  if (viewer && viewer.regEpoch !== door.epoch) tasks.push({ kind: 'screen', session: viewer.session, deviceId: viewer.device.id, epoch: viewer.regEpoch });
   tasks.push(...phoneEvents.collectRegistryResetTasks(scheduleSocketTerminate));
-  const staleEpoch = registryEpoch > 0 ? registryEpoch - 1 : 0;
-  const devices = reset?.cleanupDevices ?? captureRegistryDeviceSnapshot();
+  const staleEpoch = door.epoch > 0 ? door.epoch - 1 : 0;
+  const devices = cleanupDevices;
   tasks.push({ kind: 'host-cache', cleanupId: randomUUID(), epoch: staleEpoch, devices });
-  cancelAllGoneTimersExceptEpoch(registryEpoch);
+  cancelAllGoneTimersExceptEpoch(door.epoch);
   rejectQueuedPendingApp();
   abortStaleHttpInflight();
   abortStaleUploadInflight();
@@ -1415,7 +1163,7 @@ async function runRegistryCleanupTask(task: RegistryCleanupTask): Promise<void> 
   switch (task.kind) {
     case 'app': {
       const client = task.client;
-      if (!client.stale || client.regEpoch === registryEpoch) return;
+      if (!client.stale || client.regEpoch === door.epoch) return;
       appClients.delete(client);
       noteConnections();
       for (const item of pendingApp.values()) if (item.client === client) { item.client = undefined; item.delivery = 'stale'; }
@@ -1431,7 +1179,7 @@ async function runRegistryCleanupTask(task: RegistryCleanupTask): Promise<void> 
     case 'screen': {
       if (screenCleanupCompleted.has(task.session)) return;
       const viewer = screenViewer;
-      if (viewer && viewer.session === task.session && viewer.regEpoch !== registryEpoch) {
+      if (viewer && viewer.session === task.session && viewer.regEpoch !== door.epoch) {
         const wait = waitScreenHostCleanup(viewer.session);
         closeScreenViewer(viewer, SCREEN_CLOSE.revoked, 'registry-reset');
         await wait;
@@ -1459,182 +1207,29 @@ async function runRegistryCleanupTask(task: RegistryCleanupTask): Promise<void> 
   }
 }
 
-async function cleanupRegistryEpochConnections(reset: RegistryResetState, retryOnly = false): Promise<void> {
-  const tasks = retryOnly ? [...reset.failedTasks] : invalidateStaleRegistryConnections(reset);
-  reset.failedTasks = [];
-  const results = await Promise.allSettled(tasks.map(task => runRegistryCleanupTask(task)));
-  for (let i = 0; i < results.length; i++) {
-    if (results[i].status === 'rejected') reset.failedTasks.push(tasks[i]);
+async function cleanupRegistryEpochConnections(ids: string[] | null): Promise<string[]> {
+  if (ids === null) {
+    cleanupTasks.clear();
+    for (const task of invalidateStaleRegistryConnections()) cleanupTasks.set(randomUUID(), task);
+    ids = [...cleanupTasks.keys()];
   }
-  if (reset.failedTasks.length) throw new WireError(wire('wireDoor.host.registryCleanupUnfinished'), '등록부 재생성 뒤 연결 정리가 끝나지 않았어.');
+  const results = await Promise.allSettled(ids.map(async id => {
+    await runRegistryCleanupTask(cleanupTasks.get(id)!);
+    cleanupTasks.delete(id);
+  }));
+  return ids.filter((_, i) => results[i].status === 'rejected');
 }
 
-function beginRegistryReset(): RegistryResetState {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const op = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
-  op.catch(() => undefined);
-  return { epochAtStart: registryEpoch, phase: 'saving', savingDone: false, markerCleanupNeeded: false, failedTasks: [], cleanupDevices: null, op, resolve, reject, cleanupPromise: null };
-}
-
-async function finishRegistryMarkerCleanup(reset: RegistryResetState): Promise<void> {
-  if (!reset.markerCleanupNeeded) return;
-  await store!.finishReplaceMarkerCleanup();
-  reset.markerCleanupNeeded = false;
-}
-
-async function retryRegistryResetCleanup(): Promise<void> {
-  const reset = registryReset!;
-  if (reset.cleanupPromise) { await reset.cleanupPromise; return; }
-  reset.phase = 'cleaning';
-  let resolveCleanup!: () => void;
-  let rejectCleanup!: (error: Error) => void;
-  const cleanupPromise = new Promise<void>((res, rej) => { resolveCleanup = res; rejectCleanup = rej; });
-  cleanupPromise.catch(() => undefined);
-  reset.cleanupPromise = cleanupPromise;
-  try {
-    await finishRegistryMarkerCleanup(reset);
-    await cleanupRegistryEpochConnections(reset, true);
-    if (!reset.markerCleanupNeeded) blocked = null;
-    reset.resolve();
-    registryReset = null;
-    screenCleanupCompleted.clear();
-    log('등록부 재생성 뒤 남은 연결 정리를 끝냈어.');
-    resolveCleanup();
-  } catch (error) {
-    reset.phase = 'failed-cleanup';
-    reset.cleanupPromise = null;
-    rejectCleanup(error instanceof Error ? error : new Error(String(error)));
-    throw error;
-  }
-}
-
-async function runRegistryReset(): Promise<void> {
-  if (registryReset?.phase === 'failed-cleanup') return retryRegistryResetCleanup();
-  if (registryReset) { await registryReset.op; return; }
-
-  registryReset = beginRegistryReset();
-  invalidateHttpInflightOnReset();
-  invalidateUploadInflightOnReset();
-  phone.clearPicks();
-  const reset = registryReset;
-  try {
-    let replaceOutcome: ReplaceBrokenOutcome = 'ok';
-    if (!reset.savingDone) {
-      const barrierId = randomUUID();
-      await establishHostResetBarrier(barrierId, reset.epochAtStart);
-      reset.cleanupDevices = captureRegistryDeviceSnapshot();
-      replaceOutcome = await store!.replaceBroken();
-      registryEpoch++;
-      phoneApprovalsV2.clear();
-      for (const id of openDictations.keys()) forgetDictation(id);
-      purgeWebGrants();
-      void pushes.forgetParticipation();
-      pushes.clearDeferred();
-      reset.savingDone = true;
-      reset.markerCleanupNeeded = replaceOutcome === 'committed-cleanup-needed';
-      if (pairingTimer) { clearTimeout(pairingTimer); pairingTimer = null; }
-      pairing = null;
-    }
-    reset.phase = 'cleaning';
-    await cleanupRegistryEpochConnections(reset);
-    await finishRegistryMarkerCleanup(reset);
-    if (!reset.markerCleanupNeeded) blocked = null;
-    reset.resolve();
-    registryReset = null;
-    screenCleanupCompleted.clear();
-    log(replaceOutcome === 'committed-cleanup-needed'
-      ? '새 등록부는 확정했지만 표식 정리가 남았어. 연결 정리는 끝냈어.'
-      : '읽지 못한 등록부를 옆에 두고 새 등록부로 시작했어.');
-  } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
-    if (reset.savingDone) {
-      reset.phase = 'failed-cleanup';
-      throw err;
-    }
-    reset.reject(err);
-    registryReset = null;
-    screenCleanupCompleted.clear();
-    throw err;
-  }
-}
-
-function deviceKeyFrom(request: IncomingMessage): string {
-  const value = request.headers['lair-device-key'];
-  const key = typeof value === 'string' ? value : '';
-  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw refuseWire(401, 'no-key', wire('wireDoor.refuse.deviceKeyInvalid'), '기기 열쇠가 없거나 모양이 틀려.');
-  return key;
-}
-
-function findDevice(registry: Registry, key: string): DeviceRecord {
-  const hash = hashKey(key);
-  const device = registry.devices.find(item => sameHash(item.keyHash, hash));
-  if (!device) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
-  if (device.revokedAt) throw refuseWire(401, 'device-revoked', wire('wireDoor.refuse.deviceRevoked'), '이 기기는 해제됐어.');
-  return device;
-}
-
-/** Route identity. Cloudflare reads only the source without checking assertions. */
-function identify(tunnel: Tunnel, request: IncomingMessage): TunnelIdentity {
-  // Trust CF-Connecting-IP only for missing via or cloudflare. Ignore it for proxy and ssh. SSH uses the Cloudflare slot and ignores Tailscale identity too.
-  const via = settings.cloudflare.via;
-  return tunnel === 'tailscale' ? tailscaleIdentity(request) : cloudflareIdentity(request, via === undefined || via === 'cloudflare');
-}
-
-/**
- * In SSH tunnel mode (47882), HTTP and upgrade requests must have loopback Host (localhost or 127.0.0.1 on any port).
- * Reject all other Hosts including rebound names on web and app routes. web-auth still verifies exact web Host and Origin.
- */
-function refuseSshHost(tunnel: Tunnel, request: IncomingMessage): void {
-  if (tunnel !== 'cloudflare' || !sshHttpMode(settings)) return;
-  const raw = request.headers.host;
-  const host = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (!/^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(host)) throw refuseWire(403, 'origin-mismatch', wire('wireDoor.web.hostMismatch'), '저장한 Host와 맞지 않아.');
-}
-
-/**
- * Both routes check device key, revocation and version without Cloudflare Access assertions.
- * When contract is set, phones must send their negotiated version in Lair-Contract. Desktop clients use a separate protocol version header.
- */
-/**
- * Skip recording when record is false. Handshakes and WebSockets record only after later version checks succeed.
- * Only version-checked phone HTTP requests count here. Desktop HTTP files, uploads and dictation lack versions.
- * Record desktop activity via version-checked WebSocket connections, messages and pings.
- */
-async function authenticate(tunnel: Tunnel, request: IncomingMessage, contract = false, record = true): Promise<{ device: DeviceRecord; registry: Registry; ctx: RegistryAuthContext }> {
-  refuseIfRegistryReset();
-  const registry = needRegistry();
-  const key = deviceKeyFrom(request);
-  const device = findDevice(registry, key);
-  if (device.webCredential) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.browserNoDeviceKey'), '브라우저 기기는 기기 열쇠로 인증할 수 없어.');
-  const ctx: RegistryAuthContext = { registryEpoch, deviceId: device.id, keyHash: hashKey(key), permission: device.permission };
-  if (contract && device.kind === 'phone') {
-    const value = Number(request.headers['lair-contract']);
-    if (!Number.isInteger(value) || value < CONTRACT_ACCEPTS.min || value > CONTRACT_ACCEPTS.max) {
-      throw refuseWire(426, 'version-mismatch', wire('wireDoor.refuse.phoneContractMismatch'), '폰 앱과 PC Lair의 약속 버전이 맞지 않아.', { pcAccepts: CONTRACT_ACCEPTS });
-    }
-  }
-  if (record && contract && device.kind === 'phone') touch(device.id, tunnel);
-  return { device, registry, ctx };
-}
-
-function oneLine(value: unknown, max: number, what: string): string {
-  if (typeof value !== 'string') throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.deviceNameMissing'), `${what}이(가) 없어.`);
-  const text = value.normalize('NFC').trim();
-  if (!text || text.length > max || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(text)) throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.deviceNameLine', { max }), `${what}은(는) 1~${max}자 한 줄로 써 줘.`);
-  return text;
+async function authenticate(tunnel: Tunnel, request: IncomingMessage, contract = false, record = true) {
+  const grant = await door.auth(contract ? 2 : 1, tunnel, request);
+  if (record && grant.touch) touch(grant.device.id, tunnel);
+  return grant;
 }
 
 function uuid(value: unknown, what = '요청 번호', subject: 'request' | 'session' | 'project' = 'request'): string {
   if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw refuseWire(400, 'invalid-args', wire(subject === 'request' ? 'wireDoor.refuse.requestIdInvalid' : subject === 'session' ? 'wireDoor.refuse.sessionIdInvalid' : 'wireDoor.refuse.projectIdInvalid'), `${what}가 올바르지 않아.`);
   return value.toLowerCase();
 }
-
-/**
- * Honor revocations, permission changes and key reissues while reading or awaiting the body.
- * Recheck the header key against the current registry because a device ID alone would allow superseded keys.
- */
-function currentDevice(request: IncomingMessage): DeviceRecord { return findDevice(needRegistry(), deviceKeyFrom(request)); }
 
 function canChange(device: DeviceRecord): void {
   if (device.permission !== 'full') throw refuseWire(403, 'view-only', wire('wireDoor.refuse.viewOnly'), '이 기기는 보기만 할 수 있어.');
@@ -1653,37 +1248,6 @@ interface ClientInfo {
   remote: { version: number; min: number } | null;
   /** Keep only known string features in phone handshakes. Treat non-arrays as empty. */
   features: string[];
-}
-
-const KNOWN_FEATURES = new Set<string>([...BASE_FEATURES, ...CONTRACT_FEATURES]);
-
-function clientInfo(body: Record<string, unknown>, named: boolean): ClientInfo {
-  const os = body.os as { name?: unknown; version?: unknown } | undefined;
-  const app = body.app as { version?: unknown; build?: unknown } | undefined;
-  const accepts = body.accepts as { min?: unknown; max?: unknown } | undefined;
-  const kind = body.kind === 'desktop' ? 'desktop' : 'phone';
-  if (body.kind === 'web') throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.webKindRefused'), 'kind=web는 거절해. /lair/web/register를 써.');
-  const remote = body.remote as { version?: unknown; min?: unknown } | undefined;
-  if (!os || typeof os.name !== 'string' || typeof os.version !== 'string' || !app || typeof app.version !== 'string'
-    || !accepts || !Number.isInteger(accepts.min) || !Number.isInteger(accepts.max)) throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.deviceInfoInvalid'), '기기 정보가 올바르지 않아.');
-  const info: ClientInfo = {
-    deviceName: named ? oneLine(body.deviceName, 80, '기기 이름') : '',
-    kind, os: { name: os.name.slice(0, 40).replace(/[\uD800-\uDBFF]$/, ''), version: os.version.slice(0, 80) }, app: { version: app.version.slice(0, 40), build: String(app.build ?? '').slice(0, 40) },
-    accepts: { min: Number(accepts.min), max: Number(accepts.max) },
-    remote: kind === 'desktop' && remote && Number.isInteger(remote.version) ? { version: Number(remote.version), min: Number.isInteger(remote.min) ? Number(remote.min) : Number(remote.version) } : null,
-    // Normalize the legacy phone name memory-expiry before allowlist filtering to match phoneFeatureOf header handling.
-    features: Array.isArray(body.features) ? body.features.map(item => kind === 'phone' && typeof item === 'string' && PHONE_MEMORY_EXPIRY_NAMES.includes(item) ? 'common-memory-expiry' : item)
-      .filter((item): item is string => typeof item === 'string' && KNOWN_FEATURES.has(item)) : [],
-  };
-  // Reject peers with no overlapping versions.
-  if (kind === 'desktop') {
-    if (!info.remote || info.remote.version < REMOTE_MIN_VERSION || info.remote.min > REMOTE_VERSION) {
-      throw refuseWire(426, 'version-mismatch', wire('wireDoor.refuse.appVersionMismatch'), '이 앱과 연결한 컴퓨터의 앱 버전이 맞지 않아.', { pcAccepts: CONTRACT_ACCEPTS, remote: { min: REMOTE_MIN_VERSION, max: REMOTE_VERSION }, appVersion });
-    }
-  } else if (info.accepts.max < CONTRACT_ACCEPTS.min || info.accepts.min > CONTRACT_ACCEPTS.max) {
-    throw refuseWire(426, 'version-mismatch', wire('wireDoor.refuse.phoneContractMismatch'), '폰 앱과 PC Lair의 약속 버전이 맞지 않아.', { pcAccepts: CONTRACT_ACCEPTS });
-  }
-  return info;
 }
 
 /**
@@ -1766,27 +1330,55 @@ function helloFor(device: DeviceRecord, info: ClientInfo | null, web = false) {
   };
 }
 
+type RequestKind = 'register' | 'hello' | 'bootstrap' | 'web-register' | 'session' | 'logout';
+type DoorReply =
+  | { http: { status: number; cookies?: string[]; body: Record<string, unknown> } }
+  | { app: { key: string; device: string | DeviceRecord; info: ClientInfo; epoch: number; hash: string; phone: boolean } };
 
-async function handleHello(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  refuseIfRegistryReset();
-  const { device, ctx } = await authenticate(tunnel, request, false, false);
-  const body = await readBody(request) as Record<string, unknown> | null;
-  // Build the handshake from current registry permissions because remote-screen eligibility may change during body reads.
-  const current = assertRegistryContext(ctx);
-  const info = clientInfo(body ?? {}, false);
-  touch(device.id, tunnel);
-  // Missing handshake features clear prior support to avoid stale values.
-  if (device.kind === 'phone') phoneApprovalsV2.set(device.id, { supported: info.features.includes('approvals-v2'), recordScope: info.features.includes('record-scope'),
-    elicitation: info.features.includes('elicitation-answer'), browser: info.features.includes('browser-approvals'), memoryExpiry: info.features.includes('common-memory-expiry'), registryEpoch: ctx.registryEpoch, keyHash: ctx.keyHash });
-  if (current.kind === 'phone' && current.permission === 'full' && runtimeFeatureSet().has('dictation')) {
-    void askMain(current, 'remote:speech', [{ kind: 'prepare', preheat: true }], ctx).catch(() => {});
+interface RequestInput { request: IncomingMessage; push?: unknown }
+const requestInputs = new Map<number, RequestInput>();
+
+async function handleDoorRequest(kind: RequestKind, tunnel: Tunnel, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const input: RequestInput = { request };
+  let call = 0;
+  const close = () => door.event({ t: 'closed', call });
+  let result: DoorReply;
+  try {
+    result = await door.call({ t: 'request', kind, tailscale: tunnel === 'tailscale', method: request.method, raw: request.rawHeaders.join('\n') }, '', id => {
+      call = id;
+      requestInputs.set(id, input);
+      response.once('close', close);
+    }) as DoorReply;
+  } finally {
+    response.off('close', close);
+    requestInputs.delete(call);
   }
-  // Refresh the phone notification address on each handshake.
-  reply(response, 200, await withPush({ hello: helloFor(current, info) }, body ?? {}, ctx, device.kind === 'phone').then(item => item.hello));
+  if ('http' in result) {
+    const { status, cookies, body } = result.http;
+    if (cookies?.length) response.setHeader('set-cookie', cookies);
+    if (kind === 'session') body.features = runtimeFeatures();
+    return reply(response, status, body);
+  }
+  const { device: record, info, epoch, hash, key, phone } = result.app;
+  const device = typeof record === 'string' ? door.devices.find(item => item.id === record) : record;
+  if (!device) throw refuseWire(500, 'internal', wire('wireDoor.refuse.doorFailed'), '원격 문에서 처리하지 못했어.');
+  const ctx = { registryEpoch: epoch, deviceId: device.id, keyHash: hash, permission: device.permission };
+  const hello = helloFor(device, info);
+  if (kind === 'hello') {
+    // Missing handshake features clear prior support to avoid stale values.
+    if (device.kind === 'phone') phoneApprovalsV2.set(device.id, { supported: info.features.includes('approvals-v2'), recordScope: info.features.includes('record-scope'),
+      elicitation: info.features.includes('elicitation-answer'), browser: info.features.includes('browser-approvals'), memoryExpiry: info.features.includes('common-memory-expiry'), registryEpoch: ctx.registryEpoch, keyHash: ctx.keyHash });
+    if (device.kind === 'phone' && device.permission === 'full' && runtimeFeatureSet().has('dictation')) {
+      void askMain(device, 'remote:speech', [{ kind: 'prepare', preheat: true }], ctx).catch(() => {});
+    }
+    const answer = await withPush({ hello }, input, ctx, phone);
+    return reply(response, 200, answer.hello);
+  }
+  reply(response, 200, await withPush({ deviceKey: key, hello }, input, ctx, phone));
 }
 
 /** Synchronize notification addresses at registration and handshake and fill handshake notification status. */
-async function withPush<T extends { hello: ReturnType<typeof helloFor> }>(result: T, body: Record<string, unknown>, ctx: RegistryAuthContext, phone = true): Promise<T> {
+async function withPush<T extends { hello: ReturnType<typeof helloFor> }>(result: T, body: RequestInput, ctx: RegistryAuthContext, phone = true): Promise<T> {
   if (!phone) return result;
   const deviceId = result.hello.device.deviceId;
   const push = body.push as { token?: unknown; includeTitle?: unknown; security?: unknown; prefs?: unknown; language?: unknown } | undefined;
@@ -1802,175 +1394,7 @@ async function withPush<T extends { hello: ReturnType<typeof helloFor> }>(result
   return result;
 }
 
-/** Registration paths. */
-type Branch = 'code' | 'password' | 'tailscale' | 'approved';
-
-/**
- * Reissue content verifier. The first value identifies the registration path.
- * Pairing codes have about 50 random bits and reissue ends at original expiry (5 minutes). Include the normalized code hash matching current records.
- * Exclude passwords and recheck the current password on reissue. Include the Tailscale login for owners.
- */
-function contentHash(branch: Branch, body: Record<string, unknown>, info: ClientInfo, who: TunnelIdentity): string {
-  if (branch === 'code') return sha256(JSON.stringify(['code', sha256(normalizeCode(String(body.code ?? ''))), info.deviceName, info.kind, info.os, info.app.version]));
-  if (branch === 'password') return sha256(JSON.stringify(['password', info.deviceName, info.kind, info.os, info.app.version]));
-  return sha256(JSON.stringify(['tailscale', info.deviceName, info.kind, info.os, info.app.version, who.login]));
-}
-
-function addDevice(registry: Registry, info: ClientInfo, who: TunnelIdentity, branch: Branch): { device: DeviceRecord; key: string } {
-  const key = newDeviceKey();
-  // Persist code or password for legacy compatibility. Mark owners with code plus admission.
-  const device: DeviceRecord = { id: randomUUID(), name: info.deviceName, kind: info.kind, os: `${info.os.name} ${info.os.version}`.trim(),
-    appVersion: info.app.version, keyHash: hashKey(key), permission: 'full', registeredAt: new Date().toISOString(),
-    identity: who.identity, tunnel: who.tunnel, via: branch === 'password' ? 'password' : 'code', ...(branch === 'tailscale' || branch === 'approved' ? { admission: branch } : {}), revokedAt: null };
-  registry.devices.push(device);
-  return { device, key };
-}
-
-/** One-line new device notification. */
-function registeredText(device: DeviceRecord, branch: Branch): string {
-  const what = `새 ${device.kind === 'desktop' ? '컴퓨터' : '폰'} "${device.name}" 기기를 연결했습니다`;
-  return branch === 'password' ? `${what}(접속 암호, 클라우드플레어).` : branch === 'tailscale' ? `${what}(같은 테일스케일 계정).` : `${what}.`;
-}
-
-/** Retain the latest 1,000 deleted reissue request IDs for one day. Phones retry only within 5 minutes, so later reuse cannot start registration. */
-function spend(registry: Registry, records: ReissueRecord[]): void {
-  const now = Date.now();
-  const kept = registry.spent.filter(item => Date.parse(item.until) > now && !records.some(record => record.requestId === item.requestId));
-  const until = new Date(now + SPENT_MS).toISOString();
-  registry.spent = [...kept, ...records.map(record => ({ requestId: record.requestId, until }))].slice(-1000);
-}
-
-/** Move expired reissues to used IDs only inside the write queue. Never mutate memory outside it. */
-function pruneReissue(registry: Registry): void {
-  const now = Date.now();
-  spend(registry, registry.reissue.filter(item => Date.parse(item.expiresAt) <= now));
-  registry.reissue = registry.reissue.filter(item => Date.parse(item.expiresAt) > now);
-}
-
-type Decision = { kind: 'new' } | { kind: 'reissue'; record: ReissueRecord } | { kind: 'refuse'; error: Refusal };
-
-/**
- * Use the same expiry-based, read-only registration decision before and inside the write queue.
- * In order, return code-used for expired or used IDs, request-conflict for mismatches, device-revoked for revoked devices, reissue for other records or register if absent.
- */
-function decide(registry: Registry, requestId: string, hash: string, now = Date.now()): Decision {
-  const record = registry.reissue.find(item => item.requestId === requestId);
-  const spent = registry.spent.some(item => item.requestId === requestId && Date.parse(item.until) > now);
-  if ((record && Date.parse(record.expiresAt) <= now) || (!record && spent)) {
-    return { kind: 'refuse', error: refuseWire(401, 'code-used', wire('wireDoor.refuse.codeWindowOrCleared'), '다시 받을 수 있는 5분이 지났거나 기록이 지워졌어. 연결한 컴퓨터에서 새 연결 코드를 받아 등록해 줘.') };
-  }
-  if (!record) return { kind: 'new' };
-  if (record.contentHash !== hash) return { kind: 'refuse', error: refuseWire(409, 'request-conflict', wire('wireDoor.refuse.requestConflict'), '같은 요청 번호에 다른 내용이 왔어.') };
-  const device = registry.devices.find(item => item.id === record.deviceId);
-  if (!device || device.revokedAt) return { kind: 'refuse', error: refuseWire(401, 'device-revoked', wire('wireDoor.refuse.deviceRevokedMeanwhile'), '그 사이 이 기기가 해제됐어.') };
-  return { kind: 'reissue', record };
-}
-
-/**
- * Reject recovery codes. A supplied pairing code selects code registration even if invalid, with no fallback.
- * Otherwise choose by incoming port, requiring a Cloudflare password or just the address for Tailscale owners.
- */
-async function handleRegister(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  refuseIfRegistryReset();
-  const startEpoch = registryEpoch;
-  const ensureRegisterEpoch = () => {
-    if (registryReset || registryEpoch !== startEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryRebuilding'), '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-  };
-  ensureRegisterEpoch();
-  const who = identify(tunnel, request);
-  const body = await readBody(request) as Record<string, unknown> | null;
-  ensureRegisterEpoch();
-  if (!body || typeof body !== 'object') throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.registerEmpty'), '등록 요청이 비어 있어.');
-  if (body.kind === 'web') throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.webKindRefused'), 'kind=web는 거절해. /lair/web/register를 써.');
-  const requestId = uuid(body.requestId);
-  if (typeof body.recoveryCode === 'string') throw refuseWire(401, 'recovery-invalid', wire('wireDoor.refuse.recoveryUnused'), '연결한 컴퓨터는 복구 코드를 쓰지 않아. 연결한 컴퓨터에서 새 연결 코드를 받아 등록해 줘.');
-  const info = clientInfo(body, true);
-  let result: { deviceKey: string; hello: ReturnType<typeof helloFor> };
-  if (typeof body.code === 'string' && body.code.trim()) {
-    // Decide first for pairing codes. The original code verifier proves reissues. Check the current code only for new registrations.
-    const hash = contentHash('code', body, info, who);
-    ensureRegisterEpoch();
-    const decision = decide(needRegistry(), requestId, hash);
-    if (decision.kind === 'refuse') throw decision.error;
-    result = decision.kind === 'reissue' ? await reissue(decision.record, info, startEpoch)
-      : await registerWithCode(body, info, who, requestId, hash, startEpoch, response);
-  } else if (tunnel === 'cloudflare') result = await registerWithPassword(body, info, who, requestId, startEpoch);
-  else result = await registerAsOwner(body, info, who, requestId, startEpoch, response);
-  const ctx: RegistryAuthContext = { registryEpoch, deviceId: result.hello.device.deviceId, keyHash: hashKey(result.deviceKey), permission: result.hello.device.permission };
-  reply(response, 200, await withPush(result, body, ctx, info.kind === 'phone'));
-}
-
-/** Delay 1 minute after 5 consecutive password failures, doubling per failure up to 10 minutes. Keep up to 1,024 records. */
-function countWrong(source: string, book = wrongs): void {
-  let limit = book.get(source);
-  if (!limit) {
-    if (book.size >= WRONGS_MAX) {
-      // Evict completed waits first, then the oldest records.
-      const now = Date.now();
-      const done = [...book].find(([, value]) => value.nextAt <= now)?.[0] ?? book.keys().next().value;
-      if (done !== undefined) book.delete(done);
-    }
-    limit = { failures: 0, interval: 0, nextAt: 0 };
-    book.set(source, limit);
-  }
-  limit.failures++;
-  if (limit.failures >= 5) {
-    limit.interval = limit.interval ? Math.min(limit.interval * 2, 600_000) : 60_000;
-    limit.nextAt = Date.now() + limit.interval;
-  }
-}
-
-/**
- * Verify the current password before deciding. Recheck its generation inside the write queue.
- * Check delays first without creating records. Create records only on failure.
- */
-async function registerWithPassword(body: Record<string, unknown>, info: ClientInfo, who: TunnelIdentity, requestId: string, startEpoch: number) {
-  const state = access;
-  if (!state.hash) throw refuseWire(403, 'password-paused', wire('wireDoor.refuse.passwordMissing'), '연결한 컴퓨터에 접속 암호가 없어. 연결한 컴퓨터 앞에서 설정 › 다른 기기에서 쓰기 › 시작하기 › 연결 방식 고르기의 ‘직접 설정’에서 만들어 줘.');
-  const source = who.source ?? 'unknown';
-  const limit = wrongs.get(source);
-  if (limit && Date.now() < limit.nextAt) {
-    const retryAfter = Math.max(1, Math.ceil((limit.nextAt - Date.now()) / 1000));
-    throw refuseWire(429, 'throttled', wire(retryAfter >= 60 ? 'wireDoor.refuse.passwordThrottledMinutes' : 'wireDoor.refuse.passwordThrottledSeconds', { n: retryAfter >= 60 ? Math.ceil(retryAfter / 60) : retryAfter }), `틀린 시도가 많아 잠시 막혔어. ${retryAfter >= 60 ? `${Math.ceil(retryAfter / 60)}분` : `${retryAfter}초`} 뒤 다시 해 줘.`, { retryAfter });
-  }
-  const given = typeof body.password === 'string' ? body.password : '';
-  if (!given || !sameAccessHash(accessPasswordHash(given), state.hash)) {
-    countWrong(source);
-    throw refuseWire(401, 'password-invalid', wire('wireDoor.refuse.passwordWrong'), '접속 암호가 맞지 않아.');
-  }
-  wrongs.delete(source);
-  const generation = state.generation;
-  return registerFor('password', info, who, requestId, contentHash('password', body, info, who), startEpoch, () => {
-    if (!access.hash) throw refuseWire(403, 'password-paused', wire('wireDoor.refuse.passwordRemoved'), '연결한 컴퓨터에서 접속 암호를 지웠어. 연결한 컴퓨터 앞에서 새로 만들어 줘.');
-    if (access.generation !== generation) throw refuseWire(401, 'password-invalid', wire('wireDoor.refuse.passwordChanged'), '접속 암호가 바뀌었어. 새 암호로 다시 해 줘.');
-  });
-}
-
-/**
- * Allow address-only registration when the Tailscale login matches the host computer's login.
- * Reject Funnel and missing logins before invoking the CLI. Read host login per request and deny if unknown.
- */
-const requests = new Map<string, { id: string; name: string; login: string; finish(allow: boolean): void }>();
 const reverseResults = new Map<string, (ok: boolean) => void>();
-
-function requestConsent(login: string, name: string, response: ServerResponse): Promise<boolean> {
-  if (controlLocked || requests.size >= 12 || response.destroyed) return Promise.resolve(false);
-  const id = randomUUID();
-  return new Promise(resolve => {
-    const close = () => finish(false);
-    const finish = (allow: boolean) => {
-      clearTimeout(timer);
-      response.off('close', close);
-      requests.delete(id);
-      pushStatus();
-      resolve(allow && !controlLocked && !response.destroyed);
-    };
-    const timer = setTimeout(close, 45000);
-    response.once('close', close);
-    requests.set(id, { id, login, name, finish });
-    pushStatus();
-  });
-}
 
 async function receiveInvite(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse) {
   const { device, ctx } = await authenticate(tunnel, request, false, false);
@@ -1995,254 +1419,23 @@ async function receiveInvite(tunnel: Tunnel, request: IncomingMessage, response:
   reply(response, 200, { ok });
 }
 
-async function registerAsOwner(body: Record<string, unknown>, info: ClientInfo, who: TunnelIdentity, requestId: string, startEpoch: number, response: ServerResponse) {
-  if (who.funnel || !who.login) throw refuseWire(403, 'owner-only', wire('wireDoor.refuse.tailscaleLoginMissing'), '테일스케일 로그인이 없는 요청이라 주소만으로는 등록할 수 없어.');
-  const owner = await readTailscaleOwner();
-  if (registryReset || registryEpoch !== startEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryRebuilding'), '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-  if ('unknown' in owner) {
-    log(`주인 갈래 거절 · 호스트 테일스케일 계정 모름(${owner.unknown})`);
-    throw refuseWire(403, 'owner-only', owner.unknownI18n ?? wire('wireDoor.refuse.tailscaleOwnerNoUser'), `연결한 컴퓨터의 테일스케일 계정을 확인하지 못했어(${owner.unknown}). 연결한 컴퓨터 앞에서 연결 링크를 받아 붙여 넣어 줘.`);
-  }
-  if (owner.login !== who.login && (info.kind !== 'desktop' || !await requestConsent(who.login, info.deviceName, response))) throw refuseWire(403, 'owner-only', wire('wireDoor.refuse.tailscaleAccountDiffers'), '다른 Tailscale 계정의 연결 요청이 거절되었거나 허용 시간이 지났습니다.');
-  return registerFor(owner.login === who.login ? 'tailscale' : 'approved', info, who, requestId, contentHash('tailscale', body, info, who), startEpoch, () => undefined);
-}
-
-/**
- * After password or owner authentication, decide once in the write queue. Reissue a new key with unchanged permissions and original expiry
- * or add a device for new registrations. Run guard first inside the queue to confirm the password generation is unchanged.
- */
-async function registerFor(branch: Exclude<Branch, 'code'>, info: ClientInfo, who: TunnelIdentity, requestId: string, hash: string, startEpoch: number, guard: () => void) {
-  refuseIfRegistryReset();
-  const done = await store!.run<{ device: DeviceRecord; key: string; fresh: boolean }>(registry => {
-    if (registryReset || registryEpoch !== startEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryRebuilding'), '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-    guard();
-    const decision = decide(registry, requestId, hash);
-    if (decision.kind === 'refuse') throw decision.error;
-    if (decision.kind === 'reissue') {
-      const device = registry.devices.find(entry => entry.id === decision.record.deviceId)!;
-      const key = newDeviceKey();
-      device.keyHash = hashKey(key);
-      pruneReissue(registry);
-      return { next: registry, value: { device: structuredClone(device), key, fresh: false } };
-    }
-    pruneReissue(registry);
-    const { device, key } = addDevice(registry, info, who, branch);
-    registry.reissue.push({ requestId, contentHash: hash, deviceId: device.id, expiresAt: new Date(Date.now() + REISSUE_MS).toISOString(), kind: 'code' });
-    return { next: registry, value: { device: structuredClone(device), key, fresh: true } };
-  });
-  // Update main-process credentials with new keys and devices before responding, matching registerWebDevice.
-  // Persistence succeeded. Close open connections even if main acknowledgement is delayed or fails.
-  try {
-    await publishDeviceAuth();
-  } finally {
-    if (!done.fresh) disconnectDevice(done.device.id, 'rekeyed');
-    pushStatus();
-  }
-  if (done.fresh) notifyHost(registeredText(done.device, branch));
-  return { deviceKey: done.key, hello: helloFor(done.device, info) };
-}
-
-/** A different verified Tailscale account requires receiver approval even with a valid pairing code. */
-async function confirmCodeAccount(who: TunnelIdentity, name: string, response: ServerResponse): Promise<void> {
-  if (!who.login) return;
-  const owner = await readTailscaleOwner();
-  if ('login' in owner && owner.login !== who.login && !await requestConsent(who.login, name, response)) {
-    throw refuseWire(403, 'owner-only', wire('wireDoor.refuse.tailscaleAccountDiffers'), '다른 Tailscale 계정의 연결 요청이 거절되었거나 허용 시간이 지났습니다.');
-  }
-}
-
-async function registerWithCode(body: Record<string, unknown>, info: ClientInfo, who: TunnelIdentity, requestId: string, hash: string, startEpoch: number, response: ServerResponse) {
-  refuseIfRegistryReset();
-  const code = normalizeCode(String(body.code ?? ''));
-  const current = pairing;
-  if (!current) throw refuseWire(401, 'code-invalid', wire('wireDoor.refuse.codeInvalidNew'), '연결 코드가 맞지 않아. 연결한 컴퓨터 화면에서 새 코드를 만들어 줘.');
-  // Check code usage inside the queue after checking for duplicate requests. An earlier duplicate may have marked the code used
-  // before committing, which would incorrectly reject a reissue here.
-  if (current.expiresAt <= Date.now()) throw refuseWire(401, 'code-expired', wire('wireDoor.refuse.codeExpired'), '연결 코드가 만료됐어. 연결한 컴퓨터 화면에서 새 코드를 만들어 줘.');
-  if (current.attempts >= 5) throw refuseWire(401, 'code-locked', wire('wireDoor.refuse.codeLocked'), '틀린 시도가 많아 코드를 버렸어. 연결한 컴퓨터 화면에서 새 코드를 만들어 줘.');
-  if (!sameHash(sha256(code), sha256(current.code))) {
-    current.attempts++;
-    pushStatus();
-    throw current.attempts >= 5 ? refuseWire(401, 'code-locked', wire('wireDoor.refuse.codeLocked'), '틀린 시도가 많아 코드를 버렸어. 연결한 컴퓨터 화면에서 새 코드를 만들어 줘.')
-      : refuseWire(401, 'code-invalid', wire('wireDoor.refuse.codeInvalidCheck'), '연결 코드가 맞지 않아. 연결한 컴퓨터 화면의 코드를 다시 확인해 줘.');
-  }
-  if (!current.used && who.login) await confirmCodeAccount(who, info.deviceName, response);
-  let claimed = false;
-  const done = await store!.run<{ again: ReissueRecord } | { device: DeviceRecord; key: string }>(registry => {
-    if (registryReset || registryEpoch !== startEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryRebuilding'), '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-    // Recheck in the queue. Reissue for a duplicate committed while waiting or reject revocations and conflicts.
-    const decision = decide(registry, requestId, hash);
-    if (decision.kind === 'refuse') throw decision.error;
-    if (decision.kind === 'reissue') return { next: null, value: { again: decision.record } };
-    // Before writing require a current, unused, unlocked code. A remote display lock discards the current code.
-    if (pairing !== current || current.used || current.expiresAt <= Date.now()) throw refuseWire(401, 'code-used', wire('wireDoor.refuse.codeUsedOrExpired'), '연결 코드를 이미 썼거나 만료됐어.');
-    if (current.attempts >= 5) throw refuseWire(401, 'code-locked', wire('wireDoor.refuse.codeLocked'), '틀린 시도가 많아 코드를 버렸어. 연결한 컴퓨터 화면에서 새 코드를 만들어 줘.');
-    pruneReissue(registry);
-    const { device, key } = addDevice(registry, info, who, 'code');
-    registry.reissue.push({ requestId, contentHash: hash, deviceId: device.id, expiresAt: new Date(Date.now() + REISSUE_MS).toISOString(), kind: 'code' });
-    // Mark used inside the queue to block later requests. Roll back failed writes without reviving discarded codes.
-    current.used = true;
-    claimed = true;
-    return { next: registry, value: { device, key } };
-  }).catch(error => { if (claimed) current.used = false; throw error; });
-  if ('again' in done) return reissue(done.again, info, startEpoch);
-  await publishDeviceAuth();
-  pushStatus();
-  notifyHost(registeredText(done.device, 'code'));
-  return { deviceKey: done.key, hello: helloFor(done.device, info) };
-}
-
-
-/** Recheck reissue in the same write queue and give the device a new key with unchanged permissions and original expiry. */
-async function reissue(record0: ReissueRecord, info: ClientInfo, startEpoch: number) {
-  refuseIfRegistryReset();
-  const outcome = await store!.run(current => {
-    if (registryReset || registryEpoch !== startEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryRebuilding'), '등록부를 새로 만드는 중이야. 잠시 뒤 다시 해 줘.');
-    const decision = decide(current, record0.requestId, record0.contentHash);
-    if (decision.kind === 'refuse') throw decision.error;
-    if (decision.kind === 'new' || decision.record.deviceId !== record0.deviceId) throw refuseWire(401, 'code-used', wire('wireDoor.refuse.codeWindowPassed'), '다시 받을 수 있는 5분이 지났어. 연결한 컴퓨터에서 새 연결 코드를 받아 등록해 줘.');
-    const device = current.devices.find(entry => entry.id === record0.deviceId)!;
-    const key = newDeviceKey();
-    device.keyHash = hashKey(key);
-    pruneReissue(current);
-    return { next: current, value: { device: structuredClone(device), key } };
-  });
-  try {
-    await publishDeviceAuth();
-  } finally {
-    disconnectDevice(outcome.device.id, 'rekeyed');
-    pushStatus();
-  }
-  return { deviceKey: outcome.key, hello: helloFor(outcome.device, info) };
-}
-
 // ---------------------------------------------------------------------------
 // Device operations shared by POST /lair/call and the app channel.
 // ---------------------------------------------------------------------------
 
 /** App sockets awaiting self-revocation replies. Other failed revocation checks must leave closure to the original request after replying. */
-const replyPendingClients = new WeakSet<AppClient>();
+const replyPendingClients = new WeakMap<AppClient, number>();
 
-/** Only app socket requests supply deferUntilReplied. Run deferred cleanup after sending the reply. */
-type DoorAction = (device: DeviceRecord, args: Record<string, unknown>, ctx: RegistryAuthContext, deferUntilReplied?: (task: () => void) => void) => Promise<unknown>;
+/** Gateway action check shared by app and /lair/call. */
+export function isDoorAction(action: string): boolean { return DOOR_ACTIONS.some(name => name === action); }
 
-/** Shared pre-write check for current caller registration and permissions. */
-function stillAllowed(current: Registry, deviceId: string, needFull: boolean): DeviceRecord {
-  const device = current.devices.find(item => item.id === deviceId);
-  if (!device || device.revokedAt) throw refuseWire(401, 'device-revoked', wire('wireDoor.refuse.deviceRevoked'), '이 기기는 해제됐어.');
-  if (needFull && device.permission !== 'full') throw refuseWire(403, 'view-only', wire('wireDoor.refuse.viewOnly'), '이 기기는 보기만 할 수 있어.');
-  return device;
-}
-
-/**
- * Recheck remote callers managing other devices inside the registry write callback after waiting for auth propagation or queued writes.
- * Reject intervening revocation, key or registry epoch changes and downgrades to view-only.
- */
-function stillCaller(current: Registry, ctx: RegistryAuthContext, needFull: boolean): DeviceRecord {
-  if (ctx.registryEpoch !== registryEpoch) throw refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryChanged'), '등록부가 바뀌었어. 잠시 뒤 다시 해 줘.');
-  const caller = stillAllowed(current, ctx.deviceId, needFull);
-  if (!sameHash(caller.keyHash, ctx.keyHash)) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.deviceUnknown'), '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.');
-  if (caller.webCredential && Date.parse(caller.webCredential.expiresAt) <= Date.now()) throw refuseWire(401, 'device-expired', wire('wireDoor.refuse.browserCredentialExpired'), '브라우저 자격이 만료됐어.');
-  return caller;
-}
-
-function confirmNeeded(args: Record<string, unknown>): void {
-  if (args.confirmed !== true) throw refuseWire(400, 'confirm-required', wire('wireDoor.refuse.confirmRequired'), '확인이 필요한 동작이야.');
-}
-
-/** Phone and desktop device actions. Connection password, recovery, emergency lock and security log actions return unknown-action. */
-const doorActions: Record<DoorActionName, DoorAction> = {
-  'device.list': async device => (store!.registry.devices.filter(item => !item.revokedAt).map(item => ({
-    ...deviceView(item, seen[item.id]), current: item.id === device.id }))),
-  /** Preserve self-rename semantics. Use device.rename-other exclusively for other devices. */
-  'device.rename': async (device, args, ctx) => {
-    const name = oneLine(args.name, 80, '기기 이름');
-    await store!.run(current => {
-      const target = stillCaller(current, ctx, false);
-      target.name = name;
-      return { next: current, value: null };
-    });
-    announceDevicesChanged();
-    pushStatus();
-    return null;
-  },
-  /** Full access only. A distinct rename action lets older hosts reject it without accidentally renaming the caller. */
-  'device.rename-other': async (device, args, ctx) => {
-    const name = oneLine(args.name, 80, '기기 이름');
-    const target = typeof args.deviceId === 'string' ? args.deviceId : '';
-    if (!target || target === device.id) throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.pickOtherDeviceRename'), '다른 기기를 골라 줘. 자기 이름은 기존 이름 바꾸기로 해.');
-    await store!.run(current => {
-      const caller = stillCaller(current, ctx, true);
-      const item = current.devices.find(entry => entry.id === target && !entry.revokedAt);
-      if (!item) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.');
-      item.name = name;
-      return { next: current, value: null };
-    });
-    announceDevicesChanged();
-    pushStatus();
-    return null;
-  },
-  /**
-   * Remote callers can only downgrade another device to view-only. Upgrades require the host window or local server administration command.
-   * Require full access and exclude self. Share only cleanup with hostOp because hostOp skips caller revalidation.
-   */
-  'device.lower-permission': async (device, args, ctx) => {
-    const target = typeof args.deviceId === 'string' ? args.deviceId : '';
-    if (!target || target === device.id) throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.pickOtherDevicePermission'), '다른 기기를 골라 줘. 자기 권한은 여기서 바꾸지 않아.');
-    await waitAuthIdle();
-    await store!.run(current => {
-      const caller = stillCaller(current, ctx, true);
-      const item = current.devices.find(entry => entry.id === target && !entry.revokedAt);
-      if (!item) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.');
-      item.permission = 'view-only';
-      return { next: current, value: item.name };
-    });
-    endBoardPlay(target);
-    closeDowngradedScreen(target, 'view-only');
-    try {
-      await publishDeviceAuth();
-    } finally {
-      afterPermissionChange(target, 'view-only');
-      pushStatus();
-    }
-    return null;
-  },
-  'device.revoke': async (device, args, ctx, deferUntilReplied) => {
-    confirmNeeded(args);
-    const target = typeof args.deviceId === 'string' ? args.deviceId : device.id;
-    const other = target !== device.id;
-    // Main verifies live web credentials, so apply the same before and after checks as host window revocations.
-    await waitAuthIdle();
-    await store!.run(current => {
-      const caller = stillCaller(current, ctx, other);
-      const item = current.devices.find(entry => entry.id === target && !entry.revokedAt);
-      if (!item) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.');
-      item.revokedAt = new Date().toISOString();
-      return { next: current, value: item.name };
-    });
-    phoneApprovalsV2.delete(target); // Clear negotiated state once revocation persists even if authentication propagation is delayed.
-    // Defer self-revocation socket closure until after sending the reply.
-    // Register this immediately after saving so concurrent requests cannot close the socket while authentication propagates.
-    const finish = () => { disconnectDevice(target, 'revoked'); pushStatus(); };
-    const deferred = !other && deferUntilReplied !== undefined;
-    if (deferred) deferUntilReplied(finish);
-    try {
-      await publishDeviceAuth();
-    } finally {
-      if (!deferred) finish();
-    }
-    return null;
-  },
-  'remote.disable': async (device, args) => {
-    confirmNeeded(args);
-    canChange(device);
-    // Notify the host before shutdown removes the notification channel.
-    notifyHost(`"${device.name}" 기기가 원격 연결을 껐습니다. 다시 켜려면 이 컴퓨터에서 직접 켜 주세요.`);
-    send({ kind: 'disable-requested', deviceId: device.id });
-    return null;
-  },
-  /** Build phone status bar data (remote-status) from allowlisted status() fields only. Exclude pairing codes, settings and device lists. */
-  'remote.status': async () => {
+async function runDoorAction(device: DeviceRecord, action: string, args: unknown, ctx: RegistryAuthContext = authContextFrom(device), deferUntilReplied?: (task: () => void) => void): Promise<unknown> {
+  if (!isDoorAction(action)) throw refuseWire(404, 'unknown-action', wire('wireDoor.refuse.unknownAction'), '연결한 컴퓨터가 모르는 동작이야.');
+  // These read-only projections include TS-only activity, listener and connection data.
+  if (action === 'device.list') return door.devices.filter(item => !item.revokedAt).map(item => ({
+    ...deviceView(item, seen[item.id]), current: item.id === device.id,
+  }));
+  if (action === 'remote.status') {
     const now = status();
     const on = now.state === 'on';
     return {
@@ -2256,16 +1449,13 @@ const doorActions: Record<DoorActionName, DoorAction> = {
       password: { set: now.password.set },
       pushEnabled: now.settings.push.enabled,
     };
-  },
-};
-
-/** Gateway action check shared by app and /lair/call. */
-export function isDoorAction(action: string): boolean { return Object.prototype.hasOwnProperty.call(doorActions, action); }
-
-async function runDoorAction(device: DeviceRecord, action: string, args: unknown, ctx: RegistryAuthContext = authContextFrom(device), deferUntilReplied?: (task: () => void) => void): Promise<unknown> {
-  const handler = isDoorAction(action) ? doorActions[action as DoorActionName] : undefined;
-  if (!handler) throw refuseWire(404, 'unknown-action', wire('wireDoor.refuse.unknownAction'), '연결한 컴퓨터가 모르는 동작이야.');
-  return handler(device, args && typeof args === 'object' ? args as Record<string, unknown> : {}, ctx, deferUntilReplied);
+  }
+  const defer = action === 'device.revoke' && !!deferUntilReplied;
+  await door.call({ t: 'action', name: action, args: args && typeof args === 'object' ? args : {},
+    epoch: ctx.registryEpoch, device: ctx.deviceId, hash: ctx.keyHash, defer }, '', call => {
+    if (defer) deferUntilReplied!(() => door.event({ t: 'replied', call }));
+  });
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2306,15 +1496,13 @@ function resultUnknownRefusal(): NonNullable<Receipt['result']> {
 
 /** Never replay results to missing, revoked or downgraded devices. */
 function resultHidden(deviceId: string): boolean {
-  try {
-    const device = needRegistry().devices.find(item => item.id === deviceId);
-    return !device || Boolean(device.revokedAt) || device.permission !== 'full';
-  } catch { return false; }
+  const device = door.devices.find(item => item.id === deviceId);
+  return !device || Boolean(device.revokedAt) || device.permission !== 'full';
 }
 
 async function once(deviceId: string, requestId: string, content: string, run: () => Promise<unknown>, keepOffDisk = false): Promise<Receipt['result']> {
   const map = ledger(deviceId);
-  const hash = sha256(content);
+  const hash = createHash('sha256').update(content).digest('hex');
   const known = map.get(requestId);
   if (known) {
     if (known.hash !== hash) return { ok: false, error: { code: 'request-conflict', message: '같은 요청 번호에 다른 내용이 왔어.', i18n: wire('wireDoor.refuse.requestConflict') } };
@@ -2438,7 +1626,8 @@ async function handleCall(tunnel: Tunnel, request: IncomingMessage, response: Se
   const body = await readBody(request, CALL_MAX_BODY) as { id?: unknown; action?: unknown; args?: unknown } | null;
   const id = uuid(body?.id);
   const action = typeof body?.action === 'string' ? body.action : '';
-  const device = currentDevice(request);
+  // A key reissued during the body read must receive the same refusal as an unknown key.
+  const { device, ctx: callerCtx } = await door.auth(1, tunnel, request);
   // Route phone contract actions through schema, permission, confirmation and request ID checks before dispatch. Handle extra gateway actions below.
   if (Object.prototype.hasOwnProperty.call(PHONE_ACTIONS, action) || !isDoorAction(action)) {
     const result = await phone.call(device, id, action, body?.args, contractHeader, phoneFeatureOf(caller.id, callerAuth, request, 'approvals-v2'), phoneFeatureOf(caller.id, callerAuth, request, 'record-scope'),
@@ -2461,7 +1650,6 @@ async function handleCall(tunnel: Tunnel, request: IncomingMessage, response: Se
   }
   if (!isDoorAction(action)) throw refuseWire(404, 'unknown-action', wire('wireDoor.refuse.unknownActionYet'), '연결한 컴퓨터가 아직 모르는 동작이야.');
   const readOnly = action === 'device.list' || action === 'security.list' || action === 'remote.status';
-  const callerCtx = authContextFrom(device);
   const result: Receipt['result'] = readOnly
     ? await runDoorAction(device, action, body?.args, callerCtx).then(value => ({ ok: true, value }), error => ({ ok: false, error: errorShape(error) }))
     : await once(device.id, id, JSON.stringify([action, body?.args ?? null]), () => runDoorAction(device, action, body?.args, callerCtx));
@@ -2500,7 +1688,7 @@ function broadcastApp(message: unknown, deviceId?: string, exceptDeviceId?: stri
   // Send original temporary session events to eligible clients and only supplied altArgs to others.
   const altText = tempOnly?.altArgs && message !== null && typeof message === 'object' ? JSON.stringify({ ...(message as object), args: tempOnly.altArgs }) : null;
   for (const client of appClients) {
-    if (client.stale || client.regEpoch !== registryEpoch) continue;
+    if (client.stale || client.regEpoch !== door.epoch) continue;
     if (deviceId && client.device.id !== deviceId) continue;
     if (exceptDeviceId && client.device.id === exceptDeviceId) continue;
     if (host?.channel === THEME_CHANGED_APP_EVENT && !client.authCtx.webTrusted && client.device.kind !== 'desktop') continue;
@@ -2528,7 +1716,7 @@ function deliverAppCommand(deviceId: string, connectionId: string, targetDoorIns
   if (targetDoorInstanceId !== doorInstanceId) return false;
   for (const client of appClients) {
     if (client.connectionId !== connectionId) continue;
-    if (client.authCtx.deviceId !== deviceId || client.stale || client.regEpoch !== registryEpoch || !client.appCommands) return false;
+    if (client.authCtx.deviceId !== deviceId || client.stale || client.regEpoch !== door.epoch || !client.appCommands) return false;
     if (!client.appCommandsV2 && usesScreenArgs(call, 2)) return false;
     if (!client.appCommandsV3 && usesScreenArgs(call, 3)) return false;
     if (!client.appCommandsV4 && usesScreenArgs(call, 4)) return false;
@@ -2558,7 +1746,7 @@ const CHROME_FRAME_BUFFER_MAX = 1024 * 1024;
  */
 function deliverChrome(message: Extract<DoorInbound, { kind: 'chrome-send' }>): void {
   const client = message.doorInstanceId === doorInstanceId ? webClientsById.get(message.connectionId) : undefined;
-  if (!client || client.stale || client.regEpoch !== registryEpoch || !appClients.has(client) || client.socket.readyState !== WebSocket.OPEN) {
+  if (!client || client.stale || client.regEpoch !== door.epoch || !appClients.has(client) || client.socket.readyState !== WebSocket.OPEN) {
     send({ kind: 'chrome-closed', connectionId: message.connectionId });
     return;
   }
@@ -2573,8 +1761,6 @@ function deliverChrome(message: Extract<DoorInbound, { kind: 'chrome-send' }>): 
 function disconnectDevice(deviceId: string, reason: 'revoked' | 'rekeyed' | 'permission'): void {
   cancelGoneTimer(deviceId);
   forgetDictation(deviceId);
-  // Clear web expiry timers for every revocation path including host, revoke-all, device and expiry.
-  if (reason === 'revoked') webAuth?.clearExpiry(deviceId);
   if (reason === 'revoked' || reason === 'rekeyed') {
     for (const entry of [...httpInflight]) {
       if (entry.ctx.deviceId !== deviceId) continue;
@@ -2595,7 +1781,7 @@ function disconnectDevice(deviceId: string, reason: 'revoked' | 'rekeyed' | 'per
   if (reason === 'revoked') void pushes.forget(deviceId);
   else if (reason === 'rekeyed') void pushes.forgetParticipation(deviceId);
   purgeWebGrants(deviceId);
-  sendDeviceGone(deviceId, registryEpoch);
+  sendDeviceGone(deviceId, door.epoch);
   if (reason === 'revoked') {
     // Refresh the host device list even when web logout or expiry skips a separate status update.
     announceDevicesChanged();
@@ -2689,7 +1875,7 @@ async function openPreviewTunnel(previewWss: WebSocketServer, tunnel: Tunnel, re
   try { upstream = await connectPreview(addresses, port); } catch (error) { throw refuseWire(502, 'tunnel-connect', wire((error as NodeJS.ErrnoException)?.code ? 'wireDoor.refuse.tunnelConnect' : 'wireDoor.refuse.tunnelTimeout', { name, port, reason: String((error as NodeJS.ErrnoException)?.code ?? (error as Error)?.message ?? error) }), `연결한 컴퓨터의 ${name}:${port} 에 연결하지 못했어(${(error as NodeJS.ErrnoException)?.code ?? (error as Error)?.message ?? error}).`); }
   // Recheck permissions and capacity after waiting.
   try {
-    canChange(currentDevice(request));
+    canChange((await door.auth(1, tunnel, request)).device);
     if ([...previewTunnels].filter(entry => entry.device.id === device.id).length >= PREVIEW_TUNNELS_PER_DEVICE) throw refuseWire(429, 'too-many-tunnels', wire('wireDoor.refuse.tooManyTunnels', { n: PREVIEW_TUNNELS_PER_DEVICE }), `이 기기의 동시 통로는 ${PREVIEW_TUNNELS_PER_DEVICE}개까지야.`);
   } catch (error) { upstream.destroy(); throw error; }
   previewOwners.set(request, owner);
@@ -2741,7 +1927,7 @@ function holdTerminal(id: unknown, opened: Promise<unknown>): void {
 }
 
 const sendTerminal = (client: TerminalClient, message: unknown) => {
-  if (client.stale || client.regEpoch !== registryEpoch || client.socket.readyState !== WebSocket.OPEN) return;
+  if (client.stale || client.regEpoch !== door.epoch || client.socket.readyState !== WebSocket.OPEN) return;
   client.socket.send(JSON.stringify(message));
 };
 
@@ -2754,7 +1940,7 @@ function setTerminalPort(next: DoorPort): void {
     const client = typeof message?.v === 'string' ? terminalClients.get(message.v) : undefined;
     // Other viewers use the phone event connection.
     if (!client) { if (message) phoneEvents.terminalOut(message as Parameters<typeof phoneEvents.terminalOut>[0]); return; }
-    if (client.stale || client.regEpoch !== registryEpoch || client.socket.readyState !== WebSocket.OPEN) return;
+    if (client.stale || client.regEpoch !== door.epoch || client.socket.readyState !== WebSocket.OPEN) return;
     if (client.socket.bufferedAmount > TERMINAL_BUFFER_MAX) { client.socket.terminate(); return; }
     const { v: _v, ...rest } = message as Record<string, unknown>;
     client.socket.send(JSON.stringify(rest));
@@ -2771,7 +1957,7 @@ function setTerminalPort(next: DoorPort): void {
 }
 
 function handleTerminalMessage(client: TerminalClient, raw: string, waited = false): void {
-  if (!terminalClients.has(client.v) || client.stale || client.closing || client.regEpoch !== registryEpoch) return;
+  if (!terminalClients.has(client.v) || client.stale || client.closing || client.regEpoch !== door.epoch) return;
   let message: Record<string, unknown>;
   try { message = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
   if (!message || typeof message !== 'object') return;
@@ -2794,7 +1980,7 @@ function handleTerminalMessage(client: TerminalClient, raw: string, waited = fal
   }
   if (t === 'in' || t === 'resize' || t === 'attach' || t === 'detach' || t === 'visible') {
     try {
-      if (client.authCtx) assertLiveWebDevice(client.device, client.authCtx);
+      if (client.authCtx) assertLiveWebDevice(client.authCtx);
       else assertRegistryContext(authContextFrom(client.device, client.regEpoch));
     } catch (error) {
       if (t === 'in') sendTerminal(client, { t: 'refused', id, code: error instanceof Refusal ? error.code : 'not-registered', message: error instanceof Refusal ? error.message : '기기 인증 정보가 바뀌었습니다.' });
@@ -2948,9 +2134,9 @@ const toCapture = (message: CaptureIn) => {
 };
 
 function screenOutputAllowed(viewer: ScreenViewer): boolean {
-  if (viewer.closing || viewer.regEpoch !== registryEpoch || viewer.socket.readyState !== WebSocket.OPEN) return false;
+  if (viewer.closing || viewer.regEpoch !== door.epoch || viewer.socket.readyState !== WebSocket.OPEN) return false;
   try {
-    if (viewer.authCtx) assertLiveWebDevice(viewer.device, viewer.authCtx);
+    if (viewer.authCtx) assertLiveWebDevice(viewer.authCtx);
     else assertRegistryContext(authContextFrom(viewer.device, viewer.regEpoch));
     return true;
   } catch { return false; }
@@ -3398,11 +2584,11 @@ function screenInput(value: unknown): ScreenInput | null {
 function handleScreenMessage(viewer: ScreenViewer, raw: string): void {
   let message: Record<string, unknown>;
   try { message = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
-  if (!message || typeof message !== 'object' || screenViewer !== viewer || viewer.closing || viewer.regEpoch !== registryEpoch) return;
+  if (!message || typeof message !== 'object' || screenViewer !== viewer || viewer.closing || viewer.regEpoch !== door.epoch) return;
   viewer.lastHeard = Date.now();
   if (message.t !== 'ping' && message.t !== 'ack' && message.t !== 'rtt') {
     try {
-      if (viewer.authCtx) assertLiveWebDevice(viewer.device, viewer.authCtx);
+      if (viewer.authCtx) assertLiveWebDevice(viewer.authCtx);
       else assertRegistryContext(authContextFrom(viewer.device, viewer.regEpoch));
     } catch { return; }
   }
@@ -3443,7 +2629,7 @@ function openScreenViewer(socket: WebSocket, device: DeviceRecord, authCtx?: Reg
     closeScreenViewer(previous, SCREEN_CLOSE.taken, 'taken');
   }
   const viewer: ScreenViewer = {
-    socket, device, authCtx, ...(web ? { webOrigin: web.origin, webOriginId: web.originId } : {}), session: ++screenSessions, gen: ++screenGens, epoch: 0, regEpoch: registryEpoch, phase: 'streaming', flushTimer: null,
+    socket, device, authCtx, ...(web ? { webOrigin: web.origin, webOriginId: web.originId } : {}), session: ++screenSessions, gen: ++screenGens, epoch: 0, regEpoch: door.epoch, phase: 'streaming', flushTimer: null,
     creditsOut: 0, inflightFrames: 0, inflightBytes: 0, configBytes: 0, waitingKey: true, keyPending: false, configMissing: false, sentAny: false,
     sent: [], ackMode: null, base: null, drawShare: 0, awaitDrawShare: false, probeNextAt: 0, probe: null,
     probeStarted: 0, probeOk: 0, probeCancelled: 0, probeLastRtt: null, target: SCREEN_FRAMES, targetAt: 0, drawnWindow: [], drawnRecent: [],
@@ -3545,19 +2731,22 @@ function askMain(device: DeviceRecord, channel: string, args: unknown[], ctx: Re
 }
 
 async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
-  if (client.stale || client.regEpoch !== registryEpoch || !appClients.has(client)) return;
+  if (client.stale || client.regEpoch !== door.epoch || !appClients.has(client)) return;
   let message: { t?: unknown; id?: unknown; channel?: unknown; args?: unknown; requestId?: unknown; ids?: unknown; since?: unknown };
   try { message = JSON.parse(raw); } catch { return; }
   if (message.t === 'ping') { client.socket.send(JSON.stringify({ t: 'pong' })); return; }
   const id = typeof message.id === 'string' ? message.id.slice(0, 80) : '';
   if (!id) return;
   const deferred: Array<() => void> = [];
-  const deferUntilReplied = (task: () => void) => { deferred.push(task); replyPendingClients.add(client); };
+  const deferUntilReplied = (task: () => void) => {
+    deferred.push(task);
+    replyPendingClients.set(client, (replyPendingClients.get(client) ?? 0) + 1);
+  };
   // Apply the phone withoutMemoryExpiry projection only to shared memory results for legacy clients. Skip unrelated replies and events.
   // Project before recording receipts in call below so original, lookup and retry results match.
   let oldMemoryCall = false;
   const answer = (sent: Receipt['result']) => {
-    if (client.stale || client.regEpoch !== registryEpoch || !appClients.has(client)) return;
+    if (client.stale || client.regEpoch !== door.epoch || !appClients.has(client)) return;
     if (client.socket.readyState !== WebSocket.OPEN) return;
     const text = forClient(client, JSON.stringify({ t: 'reply', id, ...(sent ?? { ok: false, error: { code: 'internal', message: '결과를 확인하지 못했어.', i18n: wire('wireDoor.refuse.resultUnconfirmed') } }) }));
     const parts = client.replyParts ? replyParts(id, text) : null;
@@ -3574,12 +2763,17 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
     sendWhenRoom();
   };
   try {
-    const registry = needRegistry();
-    // Recheck registration, revocation and permissions per request against the current registry without changing connection authCtx.
-    const device = registry.devices.find(item => item.id === client.authCtx.deviceId);
-    if (!device || device.revokedAt) { answer({ ok: false, error: { code: 'device-revoked', message: '이 기기는 해제됐어.', i18n: wire('wireDoor.refuse.deviceRevoked') } }); if (!replyPendingClients.has(client)) client.socket.close(4001, 'revoked'); return; }
-    if (!sameHash(device.keyHash, client.authCtx.keyHash)) { answer({ ok: false, error: { code: 'not-registered', message: '연결한 컴퓨터가 모르는 기기야. 다시 등록해 줘.', i18n: wire('wireDoor.refuse.deviceUnknown') } }); client.socket.close(4001, 'rekeyed'); return; }
     const ctx = client.authCtx;
+    let device: DeviceRecord;
+    try { device = door.check(ctx); }
+    catch (error) {
+      answer({ ok: false, error: errorShape(error) });
+      if (error instanceof Refusal) {
+        if (error.code === 'device-revoked' && !replyPendingClients.has(client)) client.socket.close(4001, 'revoked');
+        if (error.code === 'not-registered') client.socket.close(4001, 'rekeyed');
+      }
+      return;
+    }
     if (message.t === 'status') { answer({ ok: true, value: receiptStatus(device.id, message.ids, message.since) }); return; }
     if (message.t !== 'call' || typeof message.channel !== 'string') { answer({ ok: false, error: { code: 'invalid-args', message: '요청 모양이 틀려.', i18n: wire('wireDoor.refuse.requestShapeInvalid') } }); return; }
     const channel = message.channel;
@@ -3589,7 +2783,6 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
     if (oldMemoryCall && args[0] !== null && typeof args[0] === 'object') args[0] = { ...(args[0] as Record<string, unknown>), liveOnly: true };
     if (channel.startsWith('internal:')) { answer({ ok: false, error: { code: 'unknown-action', message: '연결한 컴퓨터가 모르는 창구야.', i18n: wire('wireDoor.refuse.unknownChannel') } }); return; }
     const tracked = typeof message.requestId === 'string';
-    assertRegistryContext(ctx);
     // Legacy desktop and web clients infer membership from paths and may disagree with the host. Restrict them to reads and prompt an update. Phones use another path.
     if (!client.sessionProject && channelGroup(channel, args) === 'change') {
       throw refuseWire(426, 'version-mismatch', wire('wireDoor.refuse.hostAppNewer'), '연결한 컴퓨터의 Lair 앱이 새 버전이야. 이 앱을 갱신해 줘. 갱신하기 전에는 보기만 할 수 있어.');
@@ -3658,10 +2851,7 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
       if (channel === 'lair:file-canvas' && client.kind === 'webtrusted' && client.webOrigin) {
         const value = await askMain(device, channel, args, ctx, client, tracked) as { canvasId?: unknown; entry?: unknown } | null;
         const canvasId = typeof value?.canvasId === 'string' && /^[0-9a-f-]{36}$/i.test(value.canvasId) ? value.canvasId.toLowerCase() : '';
-        if (canvasId) {
-          const binding = { tunnel: client.tunnel, channelOrigin: client.webOrigin, upstreamHost: new URL(client.webOrigin).host } satisfies WebBinding;
-          return { ...value, grant: issueWebCanvasGrant(device, ctx, binding, canvasId) };
-        }
+        if (canvasId) return { ...value, grant: issueWebCanvasGrant(device, ctx, client.webOrigin, canvasId) };
         return value;
       }
       if (channel === 'lair:file-thumbnail') {
@@ -3683,7 +2873,9 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
   } finally {
     // Run post-reply actions such as self-revocation disconnects even after error replies.
     if (deferred.length > 0) {
-      replyPendingClients.delete(client);
+      const left = (replyPendingClients.get(client) ?? 0) - deferred.length;
+      if (left > 0) replyPendingClients.set(client, left);
+      else replyPendingClients.delete(client);
       for (const task of deferred) task();
     }
   }
@@ -3775,16 +2967,15 @@ function askPcPresence(): Promise<{ windowInFront: boolean; locked: boolean; idl
 }
 
 const pushes = createPush({
-  log, dataDir: () => dataDir, hostId: () => settings.hostId, enabled: pushEnabled, registryEpoch: () => registryEpoch,
-  registryReset: () => Boolean(registryReset),
+  log, dataDir: () => dataDir, hostId: () => settings.hostId, enabled: pushEnabled, registryEpoch: () => door.epoch,
+  registryReset: () => Boolean(door.phase),
   assertRegistryContext: ctx => assertRegistryContext(ctx),
   deviceBinding: deviceId => {
-    // Alerts keep arriving while the registry is blocked, and reading it then throws.
-    const device = store?.ready ? store.registry.devices.find(item => item.id === deviceId) : undefined;
+    const device = door.devices.find(item => item.id === deviceId);
     if (!device) return null;
     return { keyHash: device.keyHash, revoked: Boolean(device.revokedAt) };
   },
-  phones: () => (store?.ready ? store.registry.devices : []).filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
+  phones: () => door.devices.filter(item => !item.revokedAt && item.kind === 'phone').map(item => item.id),
   activeDevices: () => phoneEvents.activeDevices(),
   pcState: () => askPcPresence(),
   pending: async (target, kind) => {
@@ -3804,10 +2995,10 @@ const pushes = createPush({
 const phoneEvents: PhoneEvents = new PhoneEvents({
   log,
   readText: readBackendText,
-  registryEpoch: () => registryEpoch,
+  registryEpoch: () => door.epoch,
   assertRegistryContext: ctx => assertRegistryContext(ctx),
   terminalPost: message => { if (!terminalPort) return false; terminalPort.postMessage(message); return true; },
-  deviceNow: deviceId => store?.registry.devices.find(item => item.id === deviceId) ?? null,
+  deviceNow: deviceId => door.devices.find(item => item.id === deviceId) ?? null,
   terminalList: async ctx => {
     assertRegistryContext(ctx, { allowInternalRead: isInternalReadContext(ctx) });
     const [list, status] = await Promise.all([
@@ -3880,13 +3071,13 @@ const phone = createPhone({
     enabled: pushEnabled,
   },
   seen: deviceId => { const item = seen[deviceId]; return item ? { lastSeenAt: item.lastSeenAt, lastTunnel: item.lastTunnel } : undefined; },
-  devices: () => store?.registry.devices ?? [],
+  devices: () => [...door.devices],
 });
 
 /** Open phone events. Expect pings every 25 s and disconnect after over 75 s of silence. */
 function openPhoneEvents(ws: WebSocket, device: DeviceRecord, tunnel: Tunnel, contract = 1, structured = false, recordScope = false, more: { elicitation: boolean; browser: boolean } = { elicitation: false, browser: false }): void {
   const conn: EventConn = phoneEvents.open(ws, device, authContextFrom(device), contract, structured, recordScope, more);
-  const openedEpoch = registryEpoch;
+  const openedEpoch = door.epoch;
   noteConnections();
   const watchdog = setInterval(() => { if (Date.now() - conn.lastPing > CONNECTED_FRESH_MS) ws.terminate(); }, 30_000);
   ws.on('message', data => { touch(device.id, tunnel); void phoneEvents.message(conn, data.toString()); });
@@ -4675,11 +3866,11 @@ function invalidateUploadInflightOnReset(): void {
 
 function abortStaleUploadInflight(): void {
   for (const entry of [...uploadChunkInflight]) {
-    if (entry.ctx.registryEpoch === registryEpoch && entry.generation === uploadGeneration) continue;
+    if (entry.ctx.registryEpoch === door.epoch && entry.generation === uploadGeneration) continue;
     abortUploadChunkInflight(entry);
   }
   for (const entry of [...uploadCommitInflight]) {
-    if (entry.ctx.registryEpoch === registryEpoch && entry.generation === uploadGeneration) continue;
+    if (entry.ctx.registryEpoch === door.epoch && entry.generation === uploadGeneration) continue;
     abortUploadCommitInflight(entry);
   }
 }
@@ -4922,7 +4113,7 @@ function uploadRegistryStale(error: unknown): boolean {
 /** Stale context takes precedence over 404, 409 and offset errors after awaits and rejections. */
 function prioritizeUploadRegistryError(ctx: RegistryAuthContext, error: unknown): void {
   if (error instanceof UploadInflightAbort) throw error;
-  if (!registryReset && !registryContextStale(ctx)) return;
+  if (!door.phase && !registryContextStale(ctx)) return;
   try { guardRegistryUpload(ctx); }
   catch (guardError) { throw normalizeHttpRegistryRefusal(guardError, ctx); }
 }
@@ -5420,7 +4611,7 @@ async function handleUploadStart(tunnel: Tunnel, request: IncomingMessage, respo
     }
     });
     guardRegistryUpload(ctx);
-    if (web && webAuth) webAuth.bindUploadMutation(meta.uploadId, device.id, ctx.keyHash, ctx.registryEpoch, Date.parse(meta.createdAt) + UPLOAD_MS);
+    if (web) door.event({ t: 'upload', id: meta.uploadId, device: device.id, hash: ctx.keyHash, epoch: ctx.registryEpoch, expires: Date.parse(meta.createdAt) + UPLOAD_MS });
     const payload = { uploadId: meta.uploadId, chunkSize: UPLOAD_CHUNK, expiresAt: new Date(Date.parse(meta.createdAt) + UPLOAD_MS).toISOString(), ...(reused ? { received: meta.size } : {}) };
     if (web) replyWeb(response, payload);
     else replyData(response, device, payload);
@@ -5431,7 +4622,7 @@ async function handleUploadStart(tunnel: Tunnel, request: IncomingMessage, respo
 
 /** PUT /lair/upload/<id>?offset=n resumes at the received position. Return received length on mismatch. */
 async function handleUploadChunk(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse, uploadId: string, url: URL, web = false): Promise<void> {
-  const { device, ctx } = web ? (await webUploadChunkAuth(tunnel, request, uploadId)) : await authenticate(tunnel, request, true);
+  const { device, ctx } = web ? (await webHttpAuth(tunnel, request, { uploadId })) : await authenticate(tunnel, request, true);
   guardRegistryUpload(ctx);
   canChange(device);
   const offset = Number(url.searchParams.get('offset'));
@@ -5640,7 +4831,7 @@ async function handleUploadCommit(tunnel: Tunnel, request: IncomingMessage, resp
       throw error;
     }
     if (web) {
-      webAuth?.clearUploadMutation(uploadId);
+      door.event({ t: 'upload-end', id: uploadId });
       replyWeb(response, result);
     } else replyData(response, device, result);
   } catch (error) {
@@ -5665,7 +4856,7 @@ async function handleUploadCancel(tunnel: Tunnel, request: IncomingMessage, resp
     if (error instanceof UploadInflightAbort) { finishUploadInflightAbort(response, ctx, error); return; }
     uploadExitError(ctx, error);
   }
-  if (web) webAuth?.clearUploadMutation(uploadId);
+  if (web) door.event({ t: 'upload-end', id: uploadId });
   if (response.writableEnded || response.destroyed) return;
   try {
     guardRegistryUpload(ctx);
@@ -5792,7 +4983,7 @@ async function handleTheme(tunnel: Tunnel, request: IncomingMessage, response: S
   let path = parts.slice(1).join('/');
   if (web && scene && parts.length > 1) {
     const grant = webSceneGrants.get(token);
-    if (!grant || grant.themeId !== themeId || grant.expiresAt <= Date.now() || webAuth?.contentOrigin(tunnel, request) !== grant.parentOrigin) throw themeFileNotFound();
+    if (!grant || grant.themeId !== themeId || grant.expiresAt <= Date.now() || (await door.auth(11, tunnel, request)).origin !== grant.parentOrigin) throw themeFileNotFound();
     ctx = grant.ctx;
     scope = `${grant.parentOrigin}/lair/web/theme/scene/${themeId}/${token}/`;
     path = scenePath.join('/');
@@ -5804,9 +4995,8 @@ async function handleTheme(tunnel: Tunnel, request: IncomingMessage, response: S
     if (webGrant && tables) {
       if (request.method !== 'GET' || !await tables(themeId).catch(() => null)) throw themeFileNotFound();
       assertRegistryContext(ctx);
-      const { binding } = webGrant;
       const key = randomBytes(24).toString('base64url');
-      webSceneGrants.set(key, { ctx, themeId, parentOrigin: binding.channelOrigin, expiresAt: Date.now() + WEB_CANVAS_GRANT_MAX_MS });
+      webSceneGrants.set(key, { ctx, themeId, parentOrigin: webGrant.origin, expiresAt: Date.now() + WEB_CANVAS_GRANT_MAX_MS });
       if (webSceneGrants.size > 512) {
         const oldest = webSceneGrants.keys().next().value;
         if (oldest !== undefined) webSceneGrants.delete(oldest);
@@ -5845,7 +5035,7 @@ async function handleTheme(tunnel: Tunnel, request: IncomingMessage, response: S
   try {
     guardRegistryHttp(ctx, inflight);
     // Permissions may change between remote:theme-read and opening the file. Compare current registry permissions with ctx just before responding and report missing on mismatch.
-    if ((kind === 'target' || scope) && needRegistry().devices.find(item => item.id === ctx.deviceId)?.permission !== ctx.permission) throw themeFileNotFound();
+    if ((kind === 'target' || scope) && door.check(ctx).permission !== ctx.permission) throw themeFileNotFound();
     const range = kind === 'video' || scene ? request.headers.range ?? null : null;
     const plan = themeStreamPlan(file.size, range, sceneFile?.entry);
     const isolation = scene ? {
@@ -5901,8 +5091,10 @@ const boardPlayContexts = new WeakSet<RegistryAuthContext>();
 async function handleBoardPlay(request: IncomingMessage, response: ServerResponse, token: string): Promise<void> {
   const item = findBoardPlay(token);
   if (!item) throw boardNotFound();
-  const device = needRegistry().devices.find(entry => entry.id === item.deviceId);
-  if (item.registryEpoch !== registryEpoch || !device || device.revokedAt || !sameHash(device.keyHash, item.keyHash) || device.permission !== item.permission) {
+  try {
+    if (door.check(item).permission !== item.permission) throw boardNotFound();
+  } catch (error) {
+    if (!(error instanceof Refusal) || (error.status >= 500 && error.i18n?.key !== 'wireDoor.refuse.registryChanged')) throw error;
     deleteBoardPlay(token);
     throw boardNotFound();
   }
@@ -5919,10 +5111,9 @@ async function handleWebDownload(tunnel: Tunnel, request: IncomingMessage, respo
 }
 
 async function handleWebGrantIssue(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const { device, ctx, binding } = await webHttpAuth(tunnel, request, { mutation: true });
+  const { device, ctx, origin } = await webHttpAuth(tunnel, request, { mutation: true });
   canChange(device);
   const body = await readBody(request) as { canvasId?: unknown } | null;
-  assertRegistryContext(ctx);
   canChange(assertRegistryContext(ctx));
   const canvasId = typeof body?.canvasId === 'string' && /^[0-9a-f-]{36}$/i.test(body.canvasId) ? body.canvasId.toLowerCase() : '';
   if (!canvasId) throw refuseWire(400, 'invalid-args', wire('wireDoor.refuse.canvasIdInvalid'), '캔버스 번호가 올바르지 않아.');
@@ -5931,18 +5122,22 @@ async function handleWebGrantIssue(tunnel: Tunnel, request: IncomingMessage, res
   } catch {
     throw refuseWire(404, 'not-found', wire('wireDoor.refuse.canvasNotFound'), '캔버스를 찾지 못했어.');
   }
-  replyWeb(response, issueWebCanvasGrant(device, ctx, binding, canvasId));
+  replyWeb(response, issueWebCanvasGrant(device, ctx, origin, canvasId));
 }
 
 async function handleWebGrantContent(tunnel: Tunnel, request: IncomingMessage, response: ServerResponse, grantId: string, pathname: string, canvas: { origin: string; parents: string[] } | null = null): Promise<void> {
   const grant = webCanvasGrants.get(grantId);
   if (!grant || grant.expiresAt <= Date.now()) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.isolatedReadExpired'), '격리 읽기 번호가 없거나 만료됐어.');
-  if (grant.registryEpoch !== registryEpoch) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.isolatedReadExpired'), '격리 읽기 번호가 없거나 만료됐어.');
+  if (grant.registryEpoch !== door.epoch) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.isolatedReadExpired'), '격리 읽기 번호가 없거나 만료됐어.');
   // Accept dedicated canvas requests only on the origin paired with the workspace that received the grant.
   if (canvas && !canvas.parents.includes(grant.parentOrigin)) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.isolatedReadExpired'), '격리 읽기 번호가 없거나 만료됐어.');
-  const registry = needRegistry();
-  const device = registry.devices.find(item => item.id === grant.deviceId);
-  if (!device || device.revokedAt || !sameHash(device.keyHash, grant.keyHash) || device.permission !== grant.permission) {
+  let device: DeviceRecord | undefined;
+  try {
+    device = door.check(grant);
+  } catch (error) {
+    if (!(error instanceof Refusal) || error.status >= 500 || error.code === 'device-expired') throw error;
+  }
+  if (!device || device.permission !== grant.permission) {
     webCanvasGrants.delete(grantId);
     throw refuseWire(404, 'not-found', wire('wireDoor.refuse.isolatedReadExpired'), '격리 읽기 번호가 없거나 만료됐어.');
   }
@@ -6188,12 +5383,8 @@ function cleanBy(at: number): void {
 // Host window actions from main to gateway
 // ---------------------------------------------------------------------------
 
-// Block these host actions during remote viewing. Generating and reading a pairing code remotely would let a device key holder register another device.
-// Changing permissions or resetting the registry remotely also fails to prove local presence.
-const LOCKED_OPS = new Set<HostOp['op']>(['answer-connection', 'set-permission', 'pairing-code', 'new-registry']);
-
 /**
- * Close downgraded desktop and phone viewers immediately after saving, before publishDeviceAuth can delay input and video shutdown by up to 30 s.
+ * Close downgraded desktop and phone viewers immediately after saving, before the auth ACK can delay input and video shutdown by up to 30 s.
  * Saved permissions block reconnection. Repeating closure during cleanup is harmless.
  */
 function closeDowngradedScreen(deviceId: string, permission: DevicePermission): void {
@@ -6222,119 +5413,106 @@ function endBoardPlay(deviceId: string): void {
   for (const entry of [...httpInflight]) if (entry.ctx.deviceId === deviceId && boardPlayContexts.has(entry.ctx)) abortHttpInflightEntry(entry);
 }
 
-/** Revoke one device from the host window or stale web credential cleanup. Commit the event in the same write. */
-async function revokeByHost(deviceId: string, reason: string): Promise<void> {
-  needRegistry();
-  await waitAuthIdle();
-  await store!.run(current => {
-    const device = current.devices.find(item => item.id === deviceId && !item.revokedAt);
-    if (!device) throw new WireError(wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.');
-    device.revokedAt = new Date().toISOString();
-    return { next: current, value: null };
-  });
-  phoneApprovalsV2.delete(deviceId);
+async function hostOp(request: HostOp, deviceId?: string): Promise<{ value?: unknown }> {
+  if (!door) throw new WireError(wire('wireDoor.host.doorNotReady'), '원격 문이 준비되지 않았어.');
   try {
-    await publishDeviceAuth();
+    const result = await door.call({ t: 'host', request, remote: Boolean(deviceId) }) as { host: null } | null;
+    return { value: result === null ? null : status() };
   } finally {
-    disconnectDevice(deviceId, 'revoked');
+    if (request.op === 'new-registry' && !door.phase) {
+      cleanupDevices = [];
+      cleanupTasks.clear();
+      screenCleanupCompleted.clear();
+    }
   }
 }
 
-async function hostOp(request: HostOp, deviceId?: string): Promise<{ value?: unknown }> {
-  // Remote control of the host window cannot establish physical presence.
-  if (controlLocked && LOCKED_OPS.has(request.op)) throw new WireError(wire('wireDoor.host.lockedWhileScreen'), '원격 화면을 보는 동안에는 바꿀 수 없어.');
-  switch (request.op) {
-    case 'status': return { value: status() };
-    case 'web-cleanup': {
-      await cleanupDeadWebCredentials();
-      return { value: status() };
+async function performDoorEffect(op: Effect, blob: Buffer): Promise<void> {
+  switch (op[0]) {
+    case 'load': {
+      const { registry, ...loaded } = await registryLoad(join(dataDir, 'remote'), door.signal);
+      door.event({ t: 'loaded', job: op[1], ...loaded }, registry);
+      return;
     }
-    case 'new-registry': {
-      if (!store) throw new WireError(wire('wireDoor.host.doorNotReady'), '원격 문이 준비되지 않았어.');
-      if (!blocked && registryReset?.phase !== 'failed-cleanup') throw new WireError(wire('wireDoor.host.registryReadFine'), '등록부는 문제없이 읽혔어.');
-      await runRegistryReset();
-      return { value: status() };
+    case 'write':
+    case 'replace':
+    case 'finish': {
+      if (op[0] === 'replace') cleanupDevices = captureRegistryDeviceSnapshot();
+      const written = await registryWrite(join(dataDir, 'remote'), op, blob, door.signal);
+      door.event({ t: 'written', job: op[1], ...written });
+      return;
+    }
+    case 'auth': {
+      const devices: RegistryDeviceLiveAuth[] = JSON.parse(blob.toString('utf8', op[2], op[2] + op[3]));
+      send({ kind: 'device-auth', doorInstanceId, revision: op[1], devices });
+      return;
+    }
+    case 'body': {
+      const call = op[1];
+      const input = requestInputs.get(call);
+      if (!input) return;
+      try {
+        const body = await readBody(input.request);
+        input.push = (body as { push?: unknown } | null)?.push;
+        door.event({ t: 'body', call }, JSON.stringify(body));
+      } catch (error) { door.bodyFailed(call, error); }
+      return;
+    }
+    case 'owner': {
+      const job = op[1];
+      try {
+        const owner = await readTailscaleOwner();
+        if ('login' in owner) door.event({ t: 'owner', job, login: owner.login });
+        else door.event({ t: 'owner', job, unknown: owner.unknown, i18n: owner.unknownI18n });
+      } catch {
+        const i18n = wire('wireDoor.refuse.tailscaleOwnerStatusUnread');
+        door.event({ t: 'owner', job, unknown: wireKo(i18n), i18n });
+      }
+      return;
+    }
+    case 'links':
+      webLinks = new Map(op[1]);
+      closeStaleWebLinks();
+      return;
+    case 'disconnect': return disconnectDevice(op[1], op[2]);
+    case 'downgrade':
+      endBoardPlay(op[1]);
+      closeDowngradedScreen(op[1], op[2]);
+      return;
+    case 'permission': return afterPermissionChange(op[1], op[2]);
+    case 'forget': phoneApprovalsV2.delete(op[1]); return;
+    case 'devices-changed': return announceDevicesChanged();
+    case 'status': return pushStatus();
+    case 'notify': return notifyHost(op[1]);
+    case 'log': return log(op[1]);
+    case 'touch': return touch(op[1], op[2]);
+    case 'send': return send(op[1]);
+    case 'reset-begin': {
+      const job = op[1];
+      try {
+        invalidateHttpInflightOnReset();
+        invalidateUploadInflightOnReset();
+        phone.clearPicks();
+        await establishHostResetBarrier(randomUUID(), op[2]);
+        door.event({ t: 'barrier', job, ok: true });
+      } catch (error) {
+        door.event({ t: 'barrier', job, ok: false, message: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+    case 'reset-commit':
+      phoneApprovalsV2.clear();
+      for (const id of openDictations.keys()) forgetDictation(id);
+      purgeWebGrants();
+      void pushes.forgetParticipation();
+      pushes.clearDeferred();
+      return;
+    case 'reset-clean': {
+      const failed = await cleanupRegistryEpochConnections(op[2]);
+      door.event({ t: 'cleaned', job: op[1], failed });
+      return;
     }
   }
-  needRegistry();
-  switch (request.op) {
-    case 'set-permission': {
-      const permission: DevicePermission = request.permission === 'view-only' ? 'view-only' : 'full';
-      await waitAuthIdle();
-      await store!.run(current => {
-        const device = current.devices.find(item => item.id === request.deviceId && !item.revokedAt);
-        if (!device) throw new WireError(wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.');
-        device.permission = permission;
-        return { next: current, value: device.name };
-      });
-      endBoardPlay(request.deviceId);
-      closeDowngradedScreen(request.deviceId, permission);
-      try {
-        await publishDeviceAuth();
-      } finally {
-        afterPermissionChange(request.deviceId, permission);
-      }
-      return { value: status() };
-    }
-    case 'rename': {
-      const name = oneLine(request.name, 80, '기기 이름');
-      await store!.run(current => { const device = current.devices.find(item => item.id === request.deviceId && !item.revokedAt);
-        if (!device) throw new WireError(wire('wireDoor.refuse.deviceNotFound'), '그 기기를 찾지 못했어.'); device.name = name;
-        return { next: current, value: null }; });
-      announceDevicesChanged();
-      return { value: status() };
-    }
-    case 'revoke': {
-      await revokeByHost(request.deviceId, 'window');
-      return { value: status() };
-    }
-    case 'revoke-all': {
-      await waitAuthIdle();
-      // Revoke all devices, discard the current code and retain reissue records as used IDs so retries yield code-used.
-      const revoked = await store!.run(current => {
-        const now = new Date().toISOString();
-        const targets = current.devices.filter(item => !item.revokedAt);
-        const expected = request.expected;
-        if (expected && targets.length !== expected.devices) {
-          throw new WireError(wire('wireWork.appAction.revokeAllChanged'));
-        }
-        for (const item of targets) item.revokedAt = now;
-        spend(current, current.reissue);
-        current.reissue = [];
-        return { next: current, value: targets.map(item => item.id) };
-      });
-      pairing = null;
-      try {
-        await publishDeviceAuth();
-      } finally {
-        for (const id of revoked) disconnectDevice(id, 'revoked');
-      }
-      log(`연결한 컴퓨터 앞에서 모든 기기를 해제했어(${revoked.length}대).`);
-      return { value: status() };
-    }
-    case 'answer-connection': {
-      const pending = !deviceId && requests.get(request.id);
-      if (!pending) return { value: null };
-      pending.finish(request.allow === true);
-      return { value: status() };
-    }
-    case 'pairing-code': {
-      const choice = !deviceId ? request.preferredAddress : undefined;
-      const preferredAddress = choice === undefined ? pairing?.preferredAddress
-        : choice && settings.addresses.includes(choice) ? choice : undefined;
-      if (choice !== undefined && pairing && !pairing.used && pairing.expiresAt > Date.now() && pairing.attempts < 5) {
-        pairing.preferredAddress = preferredAddress;
-        return { value: status() };
-      }
-      pairing = { preferredAddress, locator: String(randomInt(100000, 1000000)), code: randomCode(10), expiresAt: Date.now() + 10 * 60_000, attempts: 0, used: false };
-      // Notify again after 10 minutes to remove the code from the host display.
-      if (pairingTimer) clearTimeout(pairingTimer);
-      pairingTimer = setTimeout(() => { pairingTimer = null; pushStatus(); }, 10 * 60_000 + 500);
-      pairingTimer.unref();
-      return { value: status() };
-    }
-  }
-  throw new WireError(wire('wireDoor.refuse.unknownAction'), '연결한 컴퓨터가 모르는 동작이야.');
 }
 
 // ---------------------------------------------------------------------------
@@ -6348,18 +5526,18 @@ function route(tunnel: Tunnel) {
     cleanBy(Date.now() + 600_000);
     void (async () => {
       try {
-        refuseSshHost(tunnel, request);
         const path = url.pathname;
+        const { canvas: canvasHost, r } = door.front(tunnel, path, request);
+        if (r && r.code !== 'web-unavailable') throw r;
         // Dedicated canvas origins paired to workspace Hosts accept only granted canvas file reads. Return missing for everything else.
-        const canvasHost = webAuth?.canvasHostOf(tunnel, request) ?? null;
-        if (canvasHost && webAuth) {
+        if (canvasHost) {
           if (request.method !== 'GET' && request.method !== 'HEAD') throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
           // Probe without a grant ID using a gateway-specific value readable only by workspaces sharing this canvas origin.
           if (path === WEB_CANVAS_PING_PATH) {
             const origin = typeof request.headers.origin === 'string' ? request.headers.origin : null;
             response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', vary: 'Origin',
               ...(origin && canvasHost.parents.includes(origin) ? { 'access-control-allow-origin': origin } : {}) });
-            response.end(request.method === 'HEAD' ? undefined : webAuth.canvasProbe());
+            response.end(request.method === 'HEAD' ? undefined : canvasHost.probe);
             return;
           }
           const grantPath = webGrantPath(path);
@@ -6371,8 +5549,8 @@ function route(tunnel: Tunnel) {
           response.end();
           return;
         }
+        if (r) throw r;
         if (path.startsWith('/lair/web/') || path === '/lair/web') {
-          if (!webAuth) throw refuseWire(503, 'web-unavailable', wire('wireDoor.refuse.webUnavailable'), '브라우저 경로가 아직 준비되지 않았어.');
           const wsOnly = path === '/lair/web/app' || path === '/lair/web/terminal' || path === '/lair/web/screen';
           if (wsOnly) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
           const webGrant = webGrantPath(path);
@@ -6384,21 +5562,20 @@ function route(tunnel: Tunnel) {
             || path === '/lair/web/upload' || path === '/lair/web/dictation' || path === '/lair/web/file' || path === '/lair/web/thumb' || path === '/lair/web/grant'
             || Boolean(webUpload) || Boolean(webDownload) || Boolean(webGrant);
           if ((request.method === 'GET' || request.method === 'HEAD') && !webApi) {
-            const { binding: staticBinding } = webAuth.verifyWebPublicRead(tunnel, request);
+            const { canvas } = await door.auth(9, tunnel, request);
             const relKey = path === '/lair/web/' || path === '/lair/web' ? 'index.html' : path.replace(/^\/lair\/web\//, '');
             let session = false;
             if (webStaticAccess(relKey) === 'session') {
-              await ensureAuthAcked();
-              webAuth.authenticateCookie(tunnel, request, false);
+              await door.auth(10, tunnel, request);
               session = true;
             }
             const staticPath = path === '/lair/web/' || path === '/lair/web' ? '/lair/web/index.html' : path;
-            if (await serveWebStatic(webStaticRoot, request, response, staticPath, { session, canvasOrigin: webAuth.canvasOriginOf(staticBinding) })) return;
+            if (await serveWebStatic(webStaticRoot, request, response, staticPath, { session, canvasOrigin: canvas })) return;
           }
-          if (request.method === 'GET' && path === '/lair/web/bootstrap') return await webAuth.handleBootstrap(tunnel, request, response);
-          if (request.method === 'POST' && path === '/lair/web/register') return await webAuth.handleRegister(tunnel, request, response);
-          if (request.method === 'GET' && path === '/lair/web/session') { webAuth.verifyWebApiRead(tunnel, request); return await webAuth.handleSession(tunnel, request, response); }
-          if (request.method === 'POST' && path === '/lair/web/logout') return await webAuth.handleLogout(tunnel, request, response);
+          if (request.method === 'GET' && path === '/lair/web/bootstrap') return await handleDoorRequest('bootstrap', tunnel, request, response);
+          if (request.method === 'POST' && path === '/lair/web/register') return await handleDoorRequest('web-register', tunnel, request, response);
+          if (request.method === 'GET' && path === '/lair/web/session') return await handleDoorRequest('session', tunnel, request, response);
+          if (request.method === 'POST' && path === '/lair/web/logout') return await handleDoorRequest('logout', tunnel, request, response);
           if (request.method === 'POST' && path === '/lair/web/upload') return await handleUploadStart(tunnel, request, response, true);
           if (request.method === 'POST' && path === '/lair/web/dictation') return await handleDictation(tunnel, request, response, true);
           if (webUpload && !webUpload[2] && request.method === 'PUT') return await handleUploadChunk(tunnel, request, response, webUpload[1].toLowerCase(), url, true);
@@ -6416,16 +5593,13 @@ function route(tunnel: Tunnel) {
           }
           throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
         }
-        webAuth?.rejectLegacyBrowser(request);
         if (request.method === 'POST' && url.pathname === '/lair/reverse') return await receiveInvite(tunnel, request, response);
         if (request.method === 'GET' && tunnel === 'tailscale' && url.pathname === '/lair/nearby') {
-          const who = identify(tunnel, request);
-          if (!who.login || who.funnel || !store?.ready || blocked) return reply(response, 403, {});
-          const locator = pairingView()?.locator;
-          return reply(response, 200, { lair: true, locator: locator ? sha256(settings.hostId + locator) : undefined, hostId: settings.hostId, name: settings.hostName });
+          const { reply: nearby } = await door.auth(12, tunnel, request);
+          return reply(response, nearby.status, nearby.body);
         }
-        if (request.method === 'POST' && url.pathname === '/lair/register') return await handleRegister(tunnel, request, response);
-        if (request.method === 'POST' && url.pathname === '/lair/hello') return await handleHello(tunnel, request, response);
+        if (request.method === 'POST' && url.pathname === '/lair/register') return await handleDoorRequest('register', tunnel, request, response);
+        if (request.method === 'POST' && url.pathname === '/lair/hello') return await handleDoorRequest('hello', tunnel, request, response);
         if (request.method === 'POST' && url.pathname === '/lair/call') return await handleCall(tunnel, request, response);
         if (request.method === 'POST' && url.pathname === '/lair/upload') return await handleUploadStart(tunnel, request, response);
         if (request.method === 'POST' && url.pathname === '/lair/dictation') return await handleDictation(tunnel, request, response);
@@ -6480,18 +5654,13 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
       const url = new URL(request.url ?? '/', 'http://localhost');
       void (async () => {
         try {
-          refuseSshHost(tunnel, request);
+          const { canvas, r } = door.front(tunnel, url.pathname, request);
+          // Phone sockets allow Origin. Apply the legacy browser refusal only on desktop routes.
+          if (r && (r.code === 'origin-mismatch' || url.pathname.startsWith('/lair/web/'))) throw r;
           // Reject every socket on dedicated canvas origins reserved for granted file reads.
-          if (webAuth?.canvasHostOf(tunnel, request)) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
+          if (canvas) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
           if (url.pathname.startsWith('/lair/web/')) {
-            if (!webAuth) throw refuseWire(503, 'web-unavailable', wire('wireDoor.refuse.webUnavailable'), '브라우저 경로가 아직 준비되지 않았어.');
-            await ensureAuthAcked();
-            const { device, ctx } = webAuth.verifyWebUpgrade(tunnel, request);
-            const origin = request.headers.origin;
-            const webOrigin = typeof origin === 'string' && origin !== 'null' ? origin : '';
-            // Remember the origin ID on connection and close if settings change it.
-            const webOriginId = webOriginIdOf(settings, webOrigin, packaged) ?? 0;
-            if (!webOriginId || device.webOriginId !== webOriginId) throw refuseWire(401, 'not-registered', wire('wireDoor.refuse.browserOriginDiffers'), '이 브라우저 자격은 지금 주소로 등록한 것이 아니야. 다시 등록해 줘.');
+            const { device, ctx, origin: webOrigin, originId: webOriginId } = await door.auth(8, tunnel, request);
             if (url.pathname === '/lair/web/screen') {
               if (device.permission !== 'full') throw refuseWire(403, 'view-only', wire('wireDoor.refuse.viewOnly'), '이 기기는 보기만 할 수 있어.');
               if (!webScreenSupported()) throw refuseWire(403, 'unsupported', wire('wireDoor.refuse.unsupported'), '연결한 컴퓨터에서 지원하지 않는 기능이야.');
@@ -6510,7 +5679,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
                 ws.on('error', () => undefined);
                 touch(device.id, tunnel);
                 verifiedWebRequests.set(request, { deviceId: device.id, ctx, tunnel });
-                const client: TerminalClient = { socket: ws, device, v: randomUUID(), regEpoch: registryEpoch, lastInAt: Date.now(), authCtx: ctx, webOrigin, webOriginId };
+                const client: TerminalClient = { socket: ws, device, v: randomUUID(), regEpoch: door.epoch, lastInAt: Date.now(), authCtx: ctx, webOrigin, webOriginId };
                 terminalClients.set(client.v, client);
                 noteConnections();
                 ws.on('message', data => { client.lastInAt = Date.now(); touch(device.id, tunnel); handleTerminalMessage(client, data.toString()); });
@@ -6519,7 +5688,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
                   if (terminalClients.get(client.v) !== client) return;
                   terminalClients.delete(client.v);
                   noteConnections();
-                  if (client.regEpoch === registryEpoch) terminalPort?.postMessage({ t: 'gone', v: client.v });
+                  if (client.regEpoch === door.epoch) terminalPort?.postMessage({ t: 'gone', v: client.v });
                 });
                 closeStaleWebLinks();
               });
@@ -6530,7 +5699,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
               ws.on('error', () => undefined);
               touch(device.id, tunnel);
               verifiedWebRequests.set(request, { deviceId: device.id, ctx, tunnel });
-              const client: AppClient = { socket: ws, device, authCtx: ctx, tunnel, regEpoch: registryEpoch, lastInAt: Date.now(), kind: 'webtrusted', webOrigin, webOriginId, elicitation: announcesElicitation(request), approvalMode: announcesElicitation(request, GUEST_FEATURE_APPROVAL_MODE), sessionProject: announcesElicitation(request, GUEST_FEATURE_SESSION_PROJECT), chatFolder: announcesElicitation(request, GUEST_FEATURE_CHAT_FOLDER), engineUpdate: announcesElicitation(request, GUEST_FEATURE_ENGINE_UPDATE), memoryExpiry: announcesElicitation(request, GUEST_FEATURE_MEMORY_EXPIRY), remoteTemp: announcesElicitation(request, GUEST_FEATURE_REMOTE_TEMP), appActions: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS), appActionsV2: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS_V2), asyncQuestions: announcesElicitation(request, GUEST_FEATURE_ASYNC_QUESTIONS), delegationAccounts: announcesElicitation(request, GUEST_FEATURE_DELEGATION_ACCOUNTS), roleTargets: announcesElicitation(request, GUEST_FEATURE_ROLE_TARGETS), appCommands: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS), appCommandsV2: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V2), appCommandsV3: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V3), appCommandsV4: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V4), appCommandsV5: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V5), appCommandsV6: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V6), appCommandsV7: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V7), appCommandsV8: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V8), appCommandsV9: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V9),replyParts: announcesElicitation(request, GUEST_FEATURE_REPLY_PARTS), connectionId: randomUUID() };
+              const client: AppClient = { socket: ws, device, authCtx: ctx, tunnel, regEpoch: door.epoch, lastInAt: Date.now(), kind: 'webtrusted', webOrigin, webOriginId, elicitation: announcesElicitation(request), approvalMode: announcesElicitation(request, GUEST_FEATURE_APPROVAL_MODE), sessionProject: announcesElicitation(request, GUEST_FEATURE_SESSION_PROJECT), chatFolder: announcesElicitation(request, GUEST_FEATURE_CHAT_FOLDER), engineUpdate: announcesElicitation(request, GUEST_FEATURE_ENGINE_UPDATE), memoryExpiry: announcesElicitation(request, GUEST_FEATURE_MEMORY_EXPIRY), remoteTemp: announcesElicitation(request, GUEST_FEATURE_REMOTE_TEMP), appActions: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS), appActionsV2: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS_V2), asyncQuestions: announcesElicitation(request, GUEST_FEATURE_ASYNC_QUESTIONS), delegationAccounts: announcesElicitation(request, GUEST_FEATURE_DELEGATION_ACCOUNTS), roleTargets: announcesElicitation(request, GUEST_FEATURE_ROLE_TARGETS), appCommands: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS), appCommandsV2: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V2), appCommandsV3: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V3), appCommandsV4: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V4), appCommandsV5: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V5), appCommandsV6: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V6), appCommandsV7: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V7), appCommandsV8: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V8), appCommandsV9: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V9),replyParts: announcesElicitation(request, GUEST_FEATURE_REPLY_PARTS), connectionId: randomUUID() };
               appClients.add(client);
               webClientsById.set(client.connectionId, client);
               noteConnections();
@@ -6580,7 +5749,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
             return;
           }
           if (url.pathname !== '/lair/app' && url.pathname !== '/lair/terminal' && url.pathname !== '/lair/screen' && url.pathname !== '/lair/preview-tunnel') throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
-          webAuth?.rejectLegacyBrowser(request);
+          if (r) throw r;
           const { device, ctx: authCtx } = await authenticate(tunnel, request, false, false);
           // Reserve the version-header display route for desktop and web clients. Check phones before version validation to avoid mismatch notices. Phones must use PATHS.screen.
           if (url.pathname === '/lair/screen' && device.kind !== 'desktop') throw refuseWire(404, 'not-found', wire('wireDoor.refuse.routeNotFound'), '없는 경로야.');
@@ -6605,7 +5774,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
           if (url.pathname === '/lair/terminal') {
             terminalWss.handleUpgrade(request, socket, head, ws => {
               touch(device.id, tunnel);
-              const client: TerminalClient = { socket: ws, device, v: randomUUID(), regEpoch: registryEpoch, lastInAt: Date.now() };
+              const client: TerminalClient = { socket: ws, device, v: randomUUID(), regEpoch: door.epoch, lastInAt: Date.now() };
               terminalClients.set(client.v, client);
               noteConnections();
               ws.on('message', data => { client.lastInAt = Date.now(); touch(device.id, tunnel); handleTerminalMessage(client, data.toString()); });
@@ -6613,14 +5782,14 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
                 if (terminalClients.get(client.v) !== client) return;
                 terminalClients.delete(client.v);
                 noteConnections();
-                if (client.regEpoch === registryEpoch) terminalPort?.postMessage({ t: 'gone', v: client.v });
+                if (client.regEpoch === door.epoch) terminalPort?.postMessage({ t: 'gone', v: client.v });
               });
             });
             return;
           }
           wss.handleUpgrade(request, socket, head, ws => {
             touch(device.id, tunnel);
-            const client: AppClient = { socket: ws, device, authCtx, tunnel, regEpoch: registryEpoch, lastInAt: Date.now(), kind: 'app', elicitation: announcesElicitation(request), approvalMode: announcesElicitation(request, GUEST_FEATURE_APPROVAL_MODE), sessionProject: announcesElicitation(request, GUEST_FEATURE_SESSION_PROJECT), chatFolder: announcesElicitation(request, GUEST_FEATURE_CHAT_FOLDER), engineUpdate: announcesElicitation(request, GUEST_FEATURE_ENGINE_UPDATE), memoryExpiry: announcesElicitation(request, GUEST_FEATURE_MEMORY_EXPIRY), remoteTemp: announcesElicitation(request, GUEST_FEATURE_REMOTE_TEMP), appActions: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS), appActionsV2: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS_V2), asyncQuestions: announcesElicitation(request, GUEST_FEATURE_ASYNC_QUESTIONS), delegationAccounts: announcesElicitation(request, GUEST_FEATURE_DELEGATION_ACCOUNTS), roleTargets: announcesElicitation(request, GUEST_FEATURE_ROLE_TARGETS), appCommands: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS), appCommandsV2: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V2), appCommandsV3: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V3), appCommandsV4: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V4), appCommandsV5: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V5), appCommandsV6: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V6), appCommandsV7: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V7), appCommandsV8: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V8), appCommandsV9: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V9),replyParts: announcesElicitation(request, GUEST_FEATURE_REPLY_PARTS), connectionId: randomUUID() };
+            const client: AppClient = { socket: ws, device, authCtx, tunnel, regEpoch: door.epoch, lastInAt: Date.now(), kind: 'app', elicitation: announcesElicitation(request), approvalMode: announcesElicitation(request, GUEST_FEATURE_APPROVAL_MODE), sessionProject: announcesElicitation(request, GUEST_FEATURE_SESSION_PROJECT), chatFolder: announcesElicitation(request, GUEST_FEATURE_CHAT_FOLDER), engineUpdate: announcesElicitation(request, GUEST_FEATURE_ENGINE_UPDATE), memoryExpiry: announcesElicitation(request, GUEST_FEATURE_MEMORY_EXPIRY), remoteTemp: announcesElicitation(request, GUEST_FEATURE_REMOTE_TEMP), appActions: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS), appActionsV2: announcesElicitation(request, GUEST_FEATURE_APP_ACTIONS_V2), asyncQuestions: announcesElicitation(request, GUEST_FEATURE_ASYNC_QUESTIONS), delegationAccounts: announcesElicitation(request, GUEST_FEATURE_DELEGATION_ACCOUNTS), roleTargets: announcesElicitation(request, GUEST_FEATURE_ROLE_TARGETS), appCommands: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS), appCommandsV2: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V2), appCommandsV3: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V3), appCommandsV4: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V4), appCommandsV5: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V5), appCommandsV6: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V6), appCommandsV7: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V7), appCommandsV8: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V8), appCommandsV9: announcesElicitation(request, GUEST_FEATURE_APP_COMMANDS_V9),replyParts: announcesElicitation(request, GUEST_FEATURE_REPLY_PARTS), connectionId: randomUUID() };
             appClients.add(client);
             // Desktop clients can view host Chrome tabs. Route Chrome events only to this connection by ID.
             webClientsById.set(client.connectionId, client);
@@ -6634,7 +5803,7 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
               webClientsById.delete(client.connectionId);
               send({ kind: 'chrome-closed', connectionId: client.connectionId });
               send({ kind: 'app-connection-closed', connectionId: client.connectionId });
-              if (client.regEpoch !== registryEpoch) return;
+              if (client.regEpoch !== door.epoch) return;
               if (![...appClients].some(item => item.device.id === client.device.id)) {
                 scheduleDeviceGone(client.device.id, client.regEpoch);
               }
@@ -6663,7 +5832,11 @@ function listen(tunnel: Tunnel, portNumber: number): Promise<void> {
         : wire('wireDoor.status.portFailed', { port: portNumber, reason: error instanceof Error ? error.message : String(error) });
       resolve();
     });
-    server.listen(portNumber, '127.0.0.1', () => { listeningText[tunnel] = null; servers.push(server); resolve(); });
+    server.listen(portNumber, '127.0.0.1', () => {
+      if (doorClosing) server.close();
+      else { listeningText[tunnel] = null; servers.push(server); }
+      resolve();
+    });
   });
 }
 
@@ -6681,49 +5854,40 @@ async function start(message: Extract<DoorInbound, { kind: 'init' }>): Promise<v
   settings = message.settings;
   sshLinkSource = message.ssh ?? null;
   appPorts = Array.isArray(message.appPorts) ? message.appPorts.filter(port => Number.isInteger(port)) : [];
-  store = new RegistryStore(dataDir);
+  startFailure = null;
+  door = createDoor({ instance: doorInstanceId, config: {
+    ...doorConfig(), appVersion, appBuild, hostOs, packaged, password: message.password,
+  } }, { perform: performDoorEffect });
+  for (const update of beforeInit.splice(0)) onDoorInbound(update);
   receiptDisk?.close();
   receiptDisk = ReceiptStore.open(dataDir, log);
   // Main owns policy and provider settings. Missing init values imply default policy and no providers.
   await loadSeen();
   // Open listeners even for unreadable registries. Reject requests until a local reset restores service immediately.
-  const loaded = await store.load().catch((error): Awaited<ReturnType<RegistryStore['load']>> =>
-    ({ kind: 'blocked', detail: wire('wireDoor.status.registryUnreadable', { reason: error instanceof Error ? error.message : String(error) }) }));
-  if (loaded.kind === 'fresh') await store.adopt(emptyRegistry());
-  else if (loaded.kind === 'blocked') {
-    blocked = { reason: 'unreadable', detail: wireKo(loaded.detail), detailI18n: loaded.detail };
-    log(`원격 문을 켰지만 등록부를 읽지 못해 요청을 거절해 · ${wireKo(loaded.detail)}${loaded.cause ? ` (${loaded.cause})` : ''}`);
-  } else if (loaded.migrated) log(`옛 등록부(서명 1버전)를 새 모양으로 옮겼어 · 기기 ${loaded.registry.devices.length}대`);
+  await door.call({ t: 'start' });
+  if (doorClosing) return;
   if (settings.tailscale.enabled) await listen('tailscale', settings.tailscale.port);
+  if (doorClosing) return;
   if (settings.cloudflare.enabled) await listen('cloudflare', settings.cloudflare.port);
+  if (doorClosing) return;
   webStaticRoot = loadWebStaticRoot(join(dataDir, 'web')) ?? (fallbackWebRoot ? loadWebStaticRoot(fallbackWebRoot) : null);
-  initWebAuth();
+  door.event({ t: 'config', ...doorConfig() });
   void cleanTransfers();
   send({ kind: 'ready', status: status(), doorInstanceId });
-  // Avoid needRegistry throwing on blocked registries, skipping startup steps and overwriting the blocked status.
-  if (loaded.kind !== 'blocked') webAuth?.scheduleAllExpiries();
-  // Flush pending audit entries in one write. Clean audit files at startup and daily.
-  await publishDeviceAuth().catch(() => undefined);
-  void cleanupDeadWebCredentials();
-}
-
-
-/**
- * Compare and apply password generations inside the registry write queue after earlier registrations commit.
- * Acknowledge equal generations already loaded at startup and report the current generation for older requests.
- */
-async function applyPassword(generation: number, hash: string | null): Promise<void> {
-  const apply = () => {
-    if (generation > access.generation) { access = { generation, hash }; wrongs.clear(); }
-    return { next: null, value: null };
-  };
-  if (store) await store.run(apply).catch(() => { apply(); });
-  else apply();
-  send({ kind: 'password-applied', generation, current: access.generation });
+  door.event({ t: 'opened' });
 }
 
 function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
-  if (message.kind === 'ssh-link') { sshLinkSource = message.ssh; return; }
+  if (!door && !startFailure && (message.kind === 'password' || message.kind === 'control-lock' ||
+      message.kind === 'settings' || message.kind === 'ssh-link' || message.kind === 'host')) {
+    beforeInit.push(message);
+    return;
+  }
+  if (message.kind === 'ssh-link') {
+    sshLinkSource = message.ssh;
+    if (door) door.event({ t: 'config', ...doorConfig() });
+    return;
+  }
   if (message.kind === 'reverse-result') { reverseResults.get(message.id)?.(message.ok); return; }
   if (message.kind === 'terminal-port') {
     const next = ports?.[0];
@@ -6739,12 +5903,13 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
   if (message.kind === 'init') {
     // Restore input blocking before opening listeners if the gateway restarted during restart or restore preparation.
     transition = message.transition === true;
-    // Load the latest password at startup. Keep only the newer generation if concurrent updates arrive.
-    if (message.password && message.password.generation > access.generation) access = { generation: message.password.generation, hash: message.password.hash };
     void start(message).catch(error => {
-      log(`원격 문을 켜지 못했어 · ${error instanceof Error ? error.stack || error.message : String(error)}`);
-      const text = wire('wireDoor.status.doorStartFailed', { reason: error instanceof Error ? error.message : String(error) });
-      blocked = { reason: 'unreadable', detail: wireKo(text), detailI18n: text };
+      if (doorClosing) return;
+      // The core already logged and localized a fatal first registry write.
+      const reason = error instanceof Error ? error.message : String(error);
+      const text = error instanceof WireError ? error.i18n : wire('wireDoor.status.doorStartFailed', { reason });
+      if (!(error instanceof WireError)) log(`원격 문을 켜지 못했어 · ${reason}`);
+      startFailure = { reason: 'unreadable', detail: wireKo(text), detailI18n: text };
       send({ kind: 'ready', status: status(), doorInstanceId });
     });
     return;
@@ -6757,20 +5922,16 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
   }
   if (message.kind === 'control-lock') {
     controlLocked = message.locked;
-    // Discard the current code on lock regardless of usage to prevent remote reuse of copied pairing links.
-    if (message.locked) pairing = null;
-    pushStatus();
+    door?.event({ t: 'lock', on: message.locked });
     return;
   }
   if (message.kind === 'transition') { transition = message.on; return; }
-  if (message.kind === 'password') { void applyPassword(message.generation, message.hash); return; }
+  if (message.kind === 'password') { door?.event({ t: 'password', generation: message.generation, hash: message.hash }); return; }
   if (message.kind === 'settings') {
     const pushWasOn = pushEnabled();
     settings = message.settings;
     if (pushWasOn && !pushEnabled()) pushes.clearProgress(); // Clear progress tracking and timers immediately when all notifications are disabled.
-    // Close affected web connections on origin or ID changes and clean stale credential records.
-    closeStaleWebLinks();
-    void cleanupDeadWebCredentials();
+    door?.event({ t: 'config', ...doorConfig() });
     if (!settings.screen?.enabled && screenViewer) {
       sendScreenJson(screenViewer, { t: 'notice', message: '연결한 컴퓨터에서 원격 화면을 껐습니다.' });
       closeScreenViewer(screenViewer, SCREEN_CLOSE.ended, 'screen-off');
@@ -6817,7 +5978,7 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
     pending.execution = 'settled';
     pendingApp.delete(message.id);
     if (pending.timer) clearTimeout(pending.timer);
-    const staleEpoch = pending.ctx.registryEpoch !== registryEpoch;
+    const staleEpoch = pending.ctx.registryEpoch !== door.epoch;
     const keep = pending.preserveResult || wasHostAccepted;
     if (staleEpoch && !keep) {
       pending.reject(refuseWire(503, 'registry-blocked', wire('wireDoor.refuse.registryChanged'), '등록부가 바뀌었어. 잠시 뒤 다시 해 줘.'));
@@ -6867,18 +6028,21 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
     return;
   }
   if (message.kind === 'device-auth-ack') {
-    if (message.doorInstanceId !== doorInstanceId) return;
-    if (message.revision < authAckRevision) return;
-    finishAuthAck(message.revision);
+    door?.event({ t: 'ack', instance: message.doorInstanceId, revision: message.revision });
     return;
   }
   if (message.kind === 'shutdown') {
+    doorClosing = true;
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (seenPushTimer) { clearTimeout(seenPushTimer); seenPushTimer = null; }
     pushes.clearDeferred();
     changedPacer.dispose();
     globalChangedPacer.dispose();
-    webAuth?.shutdown();
+    door?.event({ t: 'shutdown' });
+    beforeInit.length = 0;
+    cleanupTasks.clear();
+    cleanupDevices = [];
     for (const id of openDictations.keys()) forgetDictation(id);
-    doorClosing = true;
     stopConnectedTimer();
     for (const client of appClients) client.socket.close(1001, 'shutdown');
     phoneEvents.closeAll(1001, 'shutdown');

@@ -895,11 +895,6 @@ export function normalizePairCode(text: string): string {
   return text.toUpperCase().replace(/[^0-9A-Z]/g, '');
 }
 
-/** Display host pairing codes in groups of five (ABCDE-FGHJK). */
-export function groupPairCode(code: string): string {
-  return code.match(/.{1,5}/g)?.join('-') ?? code;
-}
-
 export interface PairLink { addresses: string[]; code: string; hostId: string; hostName: string | null }
 
 /**
@@ -989,20 +984,6 @@ export const TAILSCALE_CANVAS_SERVE_PORT = 8448;
 
 /** Probe the canvas origin for this gateway separately to avoid sending grant IDs and filenames to other services. */
 export const WEB_CANVAS_PING_PATH = '/lair/web/canvas-ping';
-
-/**
- * A dedicated web HTML canvas origin must differ from the workspace origin to enable allow-same-origin.
- * Development swaps 127.0.0.1 and localhost on one port to separate cookies. Tailscale uses another HTTPS port on the same hostname.
- * Cloudflare and SSH lack separate origins. Return null to keep canvases isolated on opaque origins.
- */
-export function webCanvasOrigin(binding: Pick<WebBinding, 'tunnel' | 'channelOrigin' | 'development' | 'ssh'>): string | null {
-  if (binding.ssh) return null;
-  const url = new URL(binding.channelOrigin);
-  if (binding.development) return `http://${url.hostname === 'localhost' ? '127.0.0.1' : 'localhost'}${url.port ? `:${url.port}` : ''}`;
-  if (binding.tunnel !== 'tailscale') return null;
-  if ((url.port ? Number(url.port) : 443) === TAILSCALE_CANVAS_SERVE_PORT) return null;
-  return `https://${url.hostname}:${TAILSCALE_CANVAS_SERVE_PORT}`;
-}
 
 /** On failure include Korean problem text for terminal commands and a problemKey from src/shared/i18n/desktop-remote.ts for the UI. */
 type WebBindingsResult = { ok: true; bindings: WebBinding[] } | { ok: false; problem: string; problemKey: string };
