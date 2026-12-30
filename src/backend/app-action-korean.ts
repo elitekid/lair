@@ -234,7 +234,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     args: { model: '지정하면 해당 모델 상태를 requestedModel에도 담는다' },
   },
   'app.dictation-model-select': {
-    doc: '이 컴퓨터에서 쓸 받아쓰기 모델을 고른다. 모델은 따로 내려받는다.',
+    doc: '이 컴퓨터에서 쓸 받아쓰기 모델을 고른다. 받아 둔 모델만 고를 수 있으니 없으면 app.dictation-model-download 로 먼저 받는다.',
     args: { model: '받아쓰기 모델 ID' },
   },
   'app.dictation-model-test': {

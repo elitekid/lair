@@ -53,7 +53,7 @@ let selection: Selection | undefined;
 let testing: { model: Model; child: UtilityProcess } | undefined;
 let worker: UtilityProcess | null = null;
 // A recently deselected worker may still have the file mapped when deletion arrives.
-const workers = new Map<UtilityProcess, { model: Model; exited: Promise<void> }>();
+const workers = new Map<UtilityProcess, { model: Model; exited: Promise<void>; found: typeof seen }>();
 // Distinguish fully prepared models from workers that only prepared shaders.
 const modelReady = new WeakSet<UtilityProcess>();
 const pending = new Map<string, { child: UtilityProcess; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; onPartial?: (text: string) => void }>();
@@ -83,7 +83,8 @@ function assertCurrent(target: Selection): void {
  */
 function keepChoice(target: Selection): void {
   try {
-    if (!settings().model) saveSettings({ model: target.model.id });
+    // A saved model that is no longer installed is replaced, so its download cannot switch a running recording.
+    if (settings().model !== target.model.id) saveSettings({ model: target.model.id });
   } catch (error) { logLine('main', `음성 모델 선택 기록 실패: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
@@ -163,10 +164,8 @@ function startWorker(target: Selection): UtilityProcess {
   return worker ??= spawnWorker(target.model);
 }
 
-function spawnWorker(model: Model, test = false): UtilityProcess {
-  let usable = natives.filter(item => !skipped.has(item.path));
-  // A Whisper comparison skips the GPU check. Before that check, Vulkan may only find a CPU path that takes minutes.
-  if (test && model.engine === 'whisper' && !gpuChecked && usable.some(item => !item.vulkan)) usable = usable.filter(item => !item.vulkan);
+function spawnWorker(model: Model, test = false, without?: string): UtilityProcess {
+  const usable = natives.filter(item => !skipped.has(item.path) && item.path !== without);
   const child = utilityProcess.fork(join(__dirname, '../speech/index.cjs'), [], {
     // Disable NVIDIA cooperative matrix 2 shaders to reduce first compilation per executable from 19 seconds to 2.6 with unchanged dictation speed (0.08 seconds per chunk).
     env: {
@@ -177,8 +176,8 @@ function spawnWorker(model: Model, test = false): UtilityProcess {
     stdio: 'pipe', serviceName: 'Lair Speech',
   });
   const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-  workers.set(child, { model, exited });
   const found: typeof seen = { devices: [], noGpu: false };
+  workers.set(child, { model, exited, found });
   if (!test) seen = found;
   let rest = '';
   child.on('message', (message: { kind?: string; id?: string; value?: unknown; error?: string; text?: string }) => {
@@ -373,10 +372,14 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         await deleting.get(model);
         return status();
       }
-      case change.model:
-        saveSettings({ model: modelById(request.model).id });
+      case change.model: {
+        const model = modelById(request.model);
+        // A missing choice would take over in the middle of a recording once its download finishes.
+        if (!existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
+        saveSettings({ model: model.id });
         broadcast();
         return status();
+      }
       case change.tidy:
       case change.words:
       case speechAi.settings:
@@ -395,10 +398,18 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         if (closed || deleting.has(model) || !existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
         if (testing) throw new Error(t('desktopSystem.speech.testBusy'));
         // A comparison must not evict the dictation model or change Whisper's GPU fallback order.
-        const child = spawnWorker(model, true);
+        let child = spawnWorker(model, true);
         testing = { model, child };
         try {
-          await post(child, { kind: 'prepare' }, 60_000);
+          const loaded = await post(child, { kind: 'prepare' }, 60_000) as { native?: string } | undefined;
+          // A comparison skips the dictation GPU check. Without a GPU, Vulkan takes minutes on the CPU.
+          if (workers.get(child)?.found.noGpu && natives.some(item => item.vulkan && item.path === loaded?.native)) {
+            await release(child);
+            if (testing || deleting.has(model)) throw new Error(t('desktopSystem.speech.testBusy'));
+            child = spawnWorker(model, true, loaded!.native);
+            testing = { model, child };
+            await post(child, { kind: 'prepare' }, 60_000);
+          }
           const { text, ms } = await post(child, { kind: 'transcribe', pcm, language: state.language }, 60_000) as SpeechResult;
           return { text, ms };
         } finally {
@@ -468,6 +479,8 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     }
   };
   speechModelRequest = async request => {
+    // The AI reads the GPU and the recommendation from this reply, so it waits for the hardware sample.
+    await hardware;
     if (request.kind === speechAi.test) return handle(request);
     const result = await handle(request) as SpeechStatus;
     // A top-level error would mark the tool call itself as failed.

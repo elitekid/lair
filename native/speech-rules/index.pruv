@@ -38,12 +38,13 @@ fn sentence_end(s: str) -> bool {
     || s.ends_with("！") || s.ends_with("？");
 }
 
-fn token(inout s: Clean, spaces: str, word: str) -> () ! alloc
+fn token(inout s: Clean, spaces: str, word: str, rest: str) -> () ! alloc
   requires len(s.out) + len(spaces) + len(word) <= MAX_BYTES
   ensures len(s.out) <= old(len(s.out)) + len(spaces) + len(word)
 {
   let end: i64 = stem_end(word);
-  if end > 0 && filler(subview(word, 0, end)) {
+  // "음 소거" (mute) starts with the same syllable as a hesitation.
+  if end > 0 && filler(subview(word, 0, end)) && !(word == "음" && rest.starts_with(" 소거")) {
     s.gap = true;
     // A single period closes the previous phrase. Dots in an ellipsis are a pause.
     if s.line && !sentence_end(s.out) {
@@ -94,7 +95,7 @@ fn without_fillers(text: str) -> String ! alloc
   {
     if !c.is_whitespace() { continue; }
     if start < i {
-      token(inout s, subview(text, gap, start), subview(text, start, i));
+      token(inout s, subview(text, gap, start), subview(text, start, i), subview(text, i, len(text)));
       gap = i;
     }
     start = i + i64(c.len_utf8());
@@ -107,7 +108,7 @@ fn without_fillers(text: str) -> String ! alloc
     }
   }
   if start < len(text) {
-    token(inout s, subview(text, gap, start), subview(text, start, len(text)));
+    token(inout s, subview(text, gap, start), subview(text, start, len(text)), "");
   } else if !s.gap {
     s.out = string_push_str(move s.out, subview(text, gap, len(text)));
   }
