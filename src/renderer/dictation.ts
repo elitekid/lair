@@ -11,7 +11,7 @@ import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import type { SpeechRunnerChoice, SpeechStatus } from '../shared/contracts.js';
 import { confirmDialog, promptModal, toast } from './modals.js';
-import { app, carryNewText, drafts, focusedPane, paneSession, newChatText, rememberDraft, scheduleRender, setNewChatText, type Pane } from './state.js';
+import { app, carryNewText, drafts, focusedPane, paneSession, livePane, newChatText, rememberDraft, scheduleRender, setNewChatText, type Pane } from './state.js';
 import { setRowTarget } from './frame.js';
 import { runRowSave, settleRowSave } from './inline-save.js';
 import { dictationDeviceConstraint, loadDictationMicrophone, micDeniedText, renderDictationMicrophone, stopMicrophoneTest, wireDictationMicrophone } from './dictation-microphone.js';
@@ -95,8 +95,8 @@ const newBatch = (): Batch => ({ texts: [], partial: [], failed: '', dropped: fa
 
 /** Where composer dictation goes. The box stays untouched while recording. */
 interface ComposerTarget {
-  /** Conversation the recording started in (chatKey). */
-  chat: string;
+  /** Where text kept after a failed check shows (keptKey at start). */
+  kept: string;
   /** Append to that conversation's input after the user moved elsewhere. */
   save: (text: string) => void;
   release: () => void;
@@ -182,7 +182,7 @@ let voiceMicState: (() => 'off' | 'listening' | 'muted' | 'reading') | null = nu
 let voiceGateOpen = true;
 let current: Recording | null = null;
 let pointerDown = false;
-/** Text kept after a failed final check, by conversation, until the user inserts or discards it. */
+/** Text kept after a failed final check, by keptKey, until the user inserts or discards it. */
 const kept = new Map<string, string>();
 /** Last user edit during composer recording (performance.now). Exclude keyboard noise for KEY_NOISE_MS. */
 let keyAt = -Infinity;
@@ -297,7 +297,7 @@ function send(recording: Recording, start: number, end: number): void {
   recording.queued++;
   recording.queue = recording.queue.then(async () => {
     try {
-      if (current !== recording || batch.failed || batch.dropped) return;
+      if (current !== recording || batch.dropped) return;
       const previous = batch.texts.slice(0, index).filter(Boolean).join(' ').slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
       // Third argument replaces cumulative partial text for this chunk. Ignore late callbacks after cancellation, discard or completion.
       // Only composer dictation receives partials. Field dictation and voice chat pass no callback.
@@ -314,11 +314,12 @@ function send(recording: Recording, start: number, end: number): void {
       batch.texts[index] = clean(result.text, hints);
       scheduleRender();
     } catch (reason) {
+      // Keep the shown text of a failed chunk so heard speech does not vanish. Later chunks are still transcribed.
       batch.failed ||= messageOf(reason);
+      batch.texts[index] = batch.partial[index] ?? '';
     } finally {
       recording.queued--;
-      // Keep the shown text of a failed chunk, or of one skipped after a failure, so heard speech does not vanish.
-      if (batch.failed) batch.texts[index] ||= batch.partial[index] ?? '';
+      // Clear partials on completion or failure, retaining only final text.
       batch.partial[index] = null;
       showHeard(recording);
     }
@@ -332,8 +333,8 @@ function send(recording: Recording, start: number, end: number): void {
  */
 function sendPreview(recording: Recording): void {
   if (!recording.composer || current !== recording || recording.phase !== 'recording') return;
-  // Hide previews for failed or discarded batches since no more text will be finalized.
-  if (previewInFlight || recording.queued > 0 || recording.batch.failed || recording.batch.dropped) return;
+  // Hide previews for discarded batches since no more text will be finalized.
+  if (previewInFlight || recording.queued > 0 || recording.batch.dropped) return;
   const start = recording.chunkStart;
   const end = recording.length;
   // Require one second and sufficient speech. chunkSpeech counts speech frames in the open chunk, equivalent to speechIn(chunkStart, length).
@@ -366,10 +367,13 @@ function sendPreview(recording: Recording): void {
 
 // ---- Heard text above the composer ----
 
-/** Identity of the input the composer currently shows. */
+/** Identity of the input the composer currently shows. The multi-chat input is one box whatever is selected. */
 function chatKey(pane: Pane): string {
-  return app.multiPanes.size > 1 ? `multi:${app.multiGeneration}` : `${pane.terminal ? 'terminal' : 'chat'}:${pane.sessionId ?? pane.id}`;
+  return app.multiPanes.size > 1 ? 'multi' : `${pane.terminal ? 'terminal' : 'chat'}:${pane.sessionId ?? pane.id}`;
 }
+
+/** New chat input moves between panes, so text kept for it shows on any new chat. */
+const keptKey = (pane: Pane): string => app.multiPanes.size <= 1 && !pane.terminal && pane.showingNew ? 'new' : chatKey(pane);
 
 const joined = (before: string | undefined, text: string): string => before?.trim() ? `${before.replace(/\s+$/, '')} ${text}` : text;
 
@@ -382,13 +386,13 @@ function heard(recording: Recording): DictationPreview {
 
 function paintPreview(): void {
   if (current?.composer && current.phase !== 'starting' && current.open()) { paintDictationPreview(heard(current)); return; }
-  const chat = chatKey(focusedPane());
+  const chat = keptKey(focusedPane());
   const text = kept.get(chat);
   if (!text) { paintDictationPreview(null); return; }
   const discard = () => { kept.delete(chat); paintPreview(); };
   paintDictationPreview({ kind: 'kept', text, discard, insert: () => {
     const field = promptInput();
-    if (!inputOpen() || field.disabled) { toast(inputBlockReason(true)); return; }
+    if (!inputOpen() || field.disabled || field.readOnly) { toast(inputOpen() ? composerText('composer.block.inputUnavailable') : inputBlockReason(true)); return; }
     putInField(field, text, field.selectionStart, field.selectionEnd, 'composer.dict.tooLong');
     discard();
   } });
@@ -876,20 +880,19 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     const edited = () => { keyAt = performance.now(); };
     field.addEventListener('input', edited);
     composer = {
-      chat: chatKey(pane),
+      kept: keptKey(pane),
       save(text) {
+        const draft = sessionId ? drafts.get(sessionId) : undefined;
         if (multi) rememberDraft(joined(multiText(), text), pane, true);
-        else if (terminal) {
-          if (pane.terminal === terminal) rememberDraft(joined(terminal.draft, text), pane, false);
-        } else if (showingNew) {
-          if (pane.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
+        else if (terminal && livePane(pane) && pane.terminal === terminal) rememberDraft(joined(terminal.draft, text), pane, false);
+        else if (!terminal && showingNew) {
+          // A closed pane's draft already moved on, so add to the carried new chat text instead.
+          if (livePane(pane) && pane.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
           else carryNewText(pane, text);
-        } else if (sessionId) {
-          const draft = drafts.get(sessionId);
-          if (!draft) return;
+        } else if (!terminal && sessionId && draft) {
           drafts.edit(sessionId, joined(draft.text, text));
           drafts.flushScheduled(sessionId);
-        }
+        } else toClipboard(text, composerText('composer.dict.toClipboard'));
       },
       release: () => field.removeEventListener('input', edited),
     };
@@ -1051,7 +1054,7 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
   if (failed) toast(composerText('composer.dict.partialFailed', { reason: failed }));
   if (composer) {
     // Keep unconfirmed text above the composer for the user to decide.
-    if (failed) { kept.set(composer.chat, joined(kept.get(composer.chat), text)); return false; }
+    if (failed) { kept.set(composer.kept, joined(kept.get(composer.kept), text)); return false; }
     // The user moved to another conversation. Its input receives the text.
     if (!recording.open()) { composer.save(text); return false; }
   }
@@ -1214,7 +1217,7 @@ function statusText(status: SpeechStatus): string {
 /** Recording and transcription guidance shared by composer notifications and field notices. */
 function recordingNote(recording: Recording): string {
   if (recording.phase === 'starting') return composerText('composer.dict.opening');
-  // Omit transcripts here because they already appear in the field.
+  // Omit transcripts here because they already appear above the box.
   if (recording.phase === 'recording') return composerText('composer.dict.recording', { time: clock(performance.now() - recording.startedAt), key: 'Esc' });
   return composerText('composer.dict.transcribing');
 }
@@ -1397,6 +1400,8 @@ export function wireDictation(): void {
   // Handle Esc before other handlers to discard recording and transcript. Delegate voice chat recordings to the app Esc chain (voiceChatEscape).
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !current || current.voice) return;
+    // Esc in another conversation must not discard dictation that is finishing for the one left behind.
+    if (current.composer && !current.open()) return;
     event.preventDefault();
     event.stopPropagation();
     cancel();

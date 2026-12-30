@@ -61,7 +61,7 @@ function repeated(text: string): boolean {
 }
 
 /** Fillers and sentences Whisper invents for silence or noise, without spaces or punctuation. */
-const INVENTED = /^([아어음]+|u[hm]+|h+m+|감사합니다|시청해주셔서감사합니다|다음영상에서만나요|구독과좋아요부탁드립니다|thankyou|thank(you|s)forwatching)$/;
+const INVENTED = /^([아어음]+|u[hm]+|h+m+|감사합니다|시청해주셔서감사합니다|다음영상에서만나요|이시각세계였습니다|자막제공.*|구독과좋아요부탁드립니다|thankyou|thank(you|s)forwatching)$/;
 
 /** Whether every sentence of an utterance may be invented rather than heard. */
 function invented(text: string): boolean {
