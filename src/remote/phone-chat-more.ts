@@ -1,16 +1,14 @@
 // Phone approval adapter called by the phone.ts dispatch table.
 // Forward session.setApproval, commandAllows.list and remove, approval response fields (raiseToFull, scope, handoff) and handback request IDs to the PC.
 // The PC enforces full access eligibility, fixed modes, allowlist limits and scope. Propagate its errors for wire key conversion.
-// Also project stored PC activity, input (continuation, cancellation, multi-session sends, budgets) and session settings (speed, MCP) and forward requests.
+// Also forward input (continuation, cancellation, multi-session sends, budgets) and session settings (speed, MCP) requests.
 // Avoid circular imports from phone.ts and phone-shapes.ts. ChatMoreHost supplies only the required operations.
-import type { ChatRefRecord, NativeAgent, Session } from '../shared/contracts';
+import type { Session } from '../shared/contracts';
 import type { ApprovalMode } from '../shared/core-types';
-import type { BudgetSize, RequestBudget } from '../shared/request-budget';
-import type { LastCanceled } from '../shared/send-cancel-types';
+import type { BudgetSize } from '../shared/request-budget';
 import type { CommandAllowList } from '../shared/requests/command-allows';
 import type { McpServerSummary } from '../shared/mcp-types';
 import { sessionMcpLocked, sessionMcpServersOf } from '../logic/session-mcp-servers';
-import { budgetDisplayParts } from '../logic/budget-display';
 import type { MultiSendResult } from '../shared/requests/multi-send';
 
 type Json = Record<string, unknown>;
@@ -90,74 +88,6 @@ export function respondFields(args: { raiseToFull?: true; scope?: string; handof
 export function sendRequestId(waitId: string | undefined, more: PhoneMore, requestId: string): string {
   return more.browser && waitId ? waitId : requestId;
 }
-
-// ---------------------------------------------------------------------------
-// Project stored PC values and forward actions. The PC enforces rules and limits.
-// ---------------------------------------------------------------------------
-
-/** Codex subagents (Turn.nativeAgents, activity-more). Send only hasResult. Read the full result via record.delegation with native:<turnId>:<agentId>. */
-export function nativeAgentsOf(agents: NativeAgent[]): Json[] {
-  return agents.map(agent => {
-    const out: Json = { id: agent.id, state: agent.state, startedAt: agent.startedAt };
-    for (const key of ['parentThreadId', 'callId', 'path', 'task', 'requestedModel', 'requestedEffort', 'model', 'configuredModel', 'configuredEffort', 'error', 'completedAt'] as const) put(out, key, agent[key]);
-    // Preserve hasResult in view summaries and infer it from result in full records. Omit the result text.
-    const hasResult = agent.hasResult ?? (agent.result ? true : undefined);
-    if (hasResult !== undefined) out.hasResult = hasResult;
-    if (agent.resultTruncated) out.resultTruncated = true;
-    return out;
-  });
-}
-
-/**
- * App auto-approval (Turn.autoApprovals). Copy only id, kind, command, cwd, timestamp and summary from the original phone-shapes approvalBaseOf projection.
- * Include rowless only when true as determined by src/logic/approval-rows.ts (auto-approval-rowless).
- */
-export function autoApprovalOf(base: Json, rowless = false): Json {
-  const out: Json = { id: base.id, kind: base.kind, cwd: base.cwd, at: base.createdAt, summary: base.summary };
-  put(out, 'command', base.command);
-  if (rowless) out.rowless = true;
-  return out;
-}
-
-/** Other sessions referenced by the request (Turn.chatRefs), copied as stored on the PC. */
-export function chatRefsOf(refs: ChatRefRecord[]): Json[] {
-  return refs.map(ref => {
-    const out: Json = { id: ref.id, title: ref.title, readAt: ref.readAt };
-    put(out, 'excerpt', ref.excerpt);
-    put(out, 'chars', ref.chars);
-    if (ref.trimmed) out.trimmed = true;
-    put(out, 'missing', ref.missing);
-    return out;
-  });
-}
-
-
-/** Last canceled message (SessionView.lastCanceled, send-cancel). Omit checkpoint data. */
-export function lastCanceledOf(item: LastCanceled): Json {
-  const out: Json = { id: item.id, at: item.at, title: item.title, files: item.files };
-  if (item.freshThread) out.freshThread = true;
-  if (item.steer) out.steer = true;
-  return out;
-}
-
-/**
- * Request budget (SessionView.budget, budget). Omit closed budgets as the PC budget row does.
- * parts follows PC bar order (src/logic/budget-display.ts, budget-parts). Use long format when paused and compute running minutes at projection time (now).
- */
-export function budgetViewOf(budget: RequestBudget, now: number): Json | undefined {
-  if (budget.state === 'closed') return undefined;
-  const { limits, used } = budget;
-  const out: Json = { id: budget.id, openedAt: budget.openedAt, state: budget.state,
-    limits: { timeMinutes: limits.timeMinutes, delegations: limits.delegations, commands: limits.commands, reviews: limits.reviews, checks: limits.checks },
-    used: { activeMs: used.activeMs, delegations: used.delegations, commands: used.commands, reviews: used.reviews, checks: used.checks, tools: used.tools, failures: used.failures, retries: used.retries } };
-  if (budget.unlimited) out.unlimited = true;
-  put(out, 'activeSince', budget.activeSince);
-  if (budget.halt) out.halt = { reason: budget.halt.reason, at: budget.halt.at };
-  if (budget.autoContinue) out.autoContinue = { count: budget.autoContinue.count, ...(budget.autoContinue.stopped ? { stopped: true } : {}) };
-  out.parts = budgetDisplayParts(budget, budget.state === 'halted', now).parts.map(part => ({ kind: part.kind, used: part.used, ...(part.limit !== undefined ? { limit: part.limit } : {}) }));
-  return out;
-}
-
 
 /** Cancel a sent message or just the steer identified by steerId. The PC reports via session state (lastCanceled and turns). */
 export async function cancelSentSend(args: { sessionId: string; turnId: string; steerId?: string }, host: ChatMoreHost): Promise<undefined> {
