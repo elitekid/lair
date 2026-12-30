@@ -698,7 +698,7 @@ export class BudgetWiring {
    * halted and ended there. Held items stay as they are, and those a limit halt held stop offering the removed budget.
    */
   private leaveLender(session: Session, lenderId: string): void {
-    // Nothing queued or running here can refer to the removed chat.
+    // Only a filter that skips building the input: nothing queued or running here can refer to the removed chat. wb_act decides.
     if (!session.queue?.some(item => item.budget?.sessionId === lenderId) && !session.delegations?.some(item => item.status === 'running')
       && (unreadFacts(session) || !session.turns.some(turn => turn.budget?.sessionId === lenderId))) return;
     const command: BudgetCommand = { kind: 'leave', owner: lenderId, reason: LENDER_GONE_I18N };

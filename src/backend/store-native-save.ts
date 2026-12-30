@@ -119,7 +119,7 @@ const collecting = new WeakMap<SessionDb, SaveRows>();
 const CLONE_TURNS = 100;
 export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return collecting.get(db); }
 
-const NEED_FULL = 34, NEED_DETAILS = 35;
+export const NEED_FULL = 34, NEED_DETAILS = 35;
 
 export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
   // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.

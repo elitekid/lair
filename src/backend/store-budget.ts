@@ -8,7 +8,7 @@ import { delegationBudgetRef } from './budget-ref';
 import { markBudgetEnded, transferBudget } from './delegation-state';
 import { applyDeliveryChanges, replaceOrDeleteQueue } from './queue-state';
 import { SaveRows, commitSaveRows, type SaveResult } from './store-delegations';
-import { runSessionRows, writeSession, type SaveState } from './store-native-save';
+import { NEED_DETAILS, NEED_FULL, runSessionRows, writeSession, type SaveState } from './store-native-save';
 import { storeNative, type SessionDb } from './store-native';
 import { order } from './store-settlement';
 import { unreadFacts } from './turn-facts';
@@ -120,8 +120,6 @@ export function publishBudget(session: Session, changes: BudgetChanges, ref: Bud
   publishBudgetDelegations(session, changes, ref);
   for (const index of changes.turns) session.turns[index]!.budget = { ...ref! };
 }
-
-const NEED_FULL = 34, NEED_DETAILS = 35;
 
 /**
  * Save the conversation with the changes of this command. publish runs exactly once, also when saving fails:
