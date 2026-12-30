@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "new",
+        "ko": "설정의 '음성'에서 군말 정리를 켜고 끄고 내 단어장을 고칠 수 있습니다. 정리해 넣은 받아쓰기는 입력창 위에서 원문을 보고 되돌릴 수 있습니다.",
+        "en": "Settings > Voice now has filler removal and your word list. When dictation is tidied up, you can view and restore the original above the input."
+      },
+      {
         "kind": "fixed",
         "ko": "알림음 같은 소리를 말로 알아듣고 없는 문장을 받아쓰던 문제를 고쳤습니다.",
         "en": "Fixed dictation writing made-up sentences for notification sounds."

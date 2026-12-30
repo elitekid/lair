@@ -1,6 +1,9 @@
 export const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_MAX_SECONDS = 30;
 export const SPEECH_MAX_PCM_BYTES = SPEECH_SAMPLE_RATE * 2 * SPEECH_MAX_SECONDS;
+/** Word list limits. */
+export const SPEECH_MAX_WORDS = 200;
+export const SPEECH_WORD_LENGTH = 80;
 
 /** Dictation language. auto uses model detection. */
 export type SpeechLanguage = 'ko' | 'auto' | 'en';

@@ -9,7 +9,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import { readSummary } from '../backend/system-resources/sample';
 import { SPEECH_MODELS } from '../shared/speech-models';
-import type { SpeechLanguage, SpeechModelId, SpeechModelInfo, SpeechStatus, SpeechWord } from '../shared/speech-types';
+import { SPEECH_MAX_WORDS, SPEECH_WORD_LENGTH, type SpeechLanguage, type SpeechModelId, type SpeechModelInfo, type SpeechStatus, type SpeechWord } from '../shared/speech-types';
 import { t } from '../shared/i18n/desktop-system';
 import { uiLocale } from '../shared/i18n/core';
 import { chooseModel, hasGpu as gpuRule } from './speech-rules';
@@ -21,8 +21,6 @@ const hasTranscribe = process.platform === 'darwin' || (process.platform === 'wi
 const availableModels = SPEECH_MODELS.filter(item => hasTranscribe || item.engine === 'whisper');
 const LANGUAGES: SpeechLanguage[] = ['ko', 'auto', 'en'];
 const STALL_MS = 30_000;
-const MAX_WORDS = 200;
-const WORD_LENGTH = 80;
 const directory = () => join(app.getPath('userData'), 'models');
 export const modelPath = (model: Model) => join(directory(), model.file);
 const settingsPath = () => join(directory(), 'speech.json');
@@ -60,11 +58,11 @@ export function validLanguage(value: unknown): value is SpeechLanguage {
 }
 
 function validWord(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= WORD_LENGTH * 2 && [...value].length <= WORD_LENGTH && !!value.trim();
+  return typeof value === 'string' && value.length <= SPEECH_WORD_LENGTH * 2 && [...value].length <= SPEECH_WORD_LENGTH && !!value.trim();
 }
 
 function readWords(value: unknown): SpeechWord[] | undefined {
-  if (!Array.isArray(value) || value.length > MAX_WORDS) return;
+  if (!Array.isArray(value) || value.length > SPEECH_MAX_WORDS) return;
   const words: SpeechWord[] = [];
   for (const pair of value) {
     if (!validWord(pair?.heard) || !validWord(pair.written)) return;

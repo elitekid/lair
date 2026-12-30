@@ -23,10 +23,11 @@ import { inputBlockReason, inputOpen } from './view-only.js';
 import { HOLD_MS, dictationFieldEntry, dictationTargetOf, type DictationField, type FieldMicEntry } from './dictation-field.js';
 import { wireDictationAnywhere } from './dictation-anywhere.js';
 import { paintDictationPreview, type DictationPreview } from './dictation-preview.js';
+import { dropOriginalOffer, offerOriginal, originalNote } from './dictation-original.js';
 import { multiText } from './multi-send.js';
 import { paneStashed } from './pane-sets.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
-import { megabytes, renderSpeechModels, selectedModelId, wireSpeechModels } from './speech-settings.js';
+import { megabytes, renderSpeechCleanup, renderSpeechModels, selectedModelId, wireSpeechModels } from './speech-settings.js';
 import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
 
 const isWeb = () => window.lair?.appInfo?.version === 'web';
@@ -91,8 +92,8 @@ const PROMPT_KEY = 'prompt';
  * Transcript for one utterance (entire recording for ordinary dictation). Reserve slots per chunk and fill in order.
  * Replace partial[i] with each interim transcript for chunk i. Set null on completion or failure to reject late partials.
  */
-interface Batch { texts: string[]; partial: (string | null)[]; failed: string; dropped: boolean }
-const newBatch = (): Batch => ({ texts: [], partial: [], failed: '', dropped: false });
+interface Batch { texts: string[]; /** Final text per chunk before cleanup and the word list. */ raws: string[]; partial: (string | null)[]; failed: string; dropped: boolean }
+const newBatch = (): Batch => ({ texts: [], raws: [], partial: [], failed: '', dropped: false });
 
 /** Where composer dictation goes. The box stays untouched while recording. */
 interface ComposerTarget {
@@ -312,11 +313,12 @@ function send(recording: Recording, start: number, end: number): void {
       const result = await window.lair.speechTranscribe(audio, [hints, previous].filter(Boolean).join(' '), onPartial);
       // An empty final result (no speech, annotation or hint echo) drops the interim text.
       batch.texts[index] = clean(result.text, hints);
+      batch.raws[index] = clean(result.raw ?? result.text, hints);
       scheduleRender();
     } catch (reason) {
       // Keep the shown text of a failed chunk so heard speech does not vanish. Later chunks are still transcribed.
       batch.failed ||= messageOf(reason);
-      batch.texts[index] = batch.partial[index] ?? '';
+      batch.texts[index] = batch.raws[index] = batch.partial[index] ?? '';
     } finally {
       recording.queued--;
       // Clear partials on completion or failure, retaining only final text.
@@ -1060,7 +1062,8 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
     // The user moved to another conversation. Its input receives the text.
     if (!recording.open()) { composer.save(text); return false; }
   }
-  const inserted = insert(recording, text);
+  const original = batches.flatMap(batch => batch.raws).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const inserted = insert(recording, text, original);
   recording.voice?.(inserted ? { kind: 'text', text, complete: !failed } : { kind: 'empty' });
   return inserted && !failed;
 }
@@ -1083,7 +1086,7 @@ function toClipboard(text: string, notice: string): void {
 }
 
 /** Return true for field insertion and false for clipboard fallback. */
-function insert(recording: Recording, text: string): boolean {
+function insert(recording: Recording, text: string, original: string): boolean {
   const field = liveField(recording);
   // Use the clipboard without inserting if the field closed, the composer switched conversations or the field locked after startup.
   if (!field || fieldShut(recording)) {
@@ -1092,7 +1095,20 @@ function insert(recording: Recording, text: string): boolean {
   }
   const length = field.value.length;
   const [start, end] = field.value === recording.startText ? recording.selection : [field.selectionStart ?? length, field.selectionEnd ?? length];
-  return putInField(field, text, start, end, 'composer.dict.tooLong');
+  if (!putInField(field, text, start, end, 'composer.dict.tooLong')) return false;
+  if (recording.composer) {
+    offerOriginal(keptKey(focusedPane()), field, start, text, original);
+    scheduleRender();
+  }
+  return true;
+}
+
+/** Offer to swap the just inserted composer text for the words as heard. */
+function originalOffer(): DictationNote | null {
+  const field = promptInput();
+  if (!inputOpen() || field.disabled || field.readOnly) return null;
+  return originalNote(keptKey(focusedPane()), field.value, scheduleRender,
+    (start, end, original) => { putInField(field, original, start, end, 'composer.dict.tooLong'); });
 }
 
 /**
@@ -1152,12 +1168,16 @@ export function stopDictationForSettings(): void {
  * Return true without touching non-composer, voice chat or other pane or conversation recordings. Return false to block sending while finishing or if insertion failed.
  */
 export async function settleDictationForSend(): Promise<boolean> {
+  dropOriginalOffer();
   const recording = current;
   if (!recording || recording.voice || recording.isField || !recording.open()) return true;
   if (recording.phase === 'starting') { recording.stopRequested = true; return true; }
   if (recording.phase === 'finishing') { toast(composerText('composer.dict.waiting'), 3000); return false; }
   // Block sending after recognition failure, cancellation or field switches that prevented insertion to avoid sending stale or unrelated drafts.
-  return (await finish(recording)) && recording.open();
+  const finished = await finish(recording);
+  // The text inserted for this send gets no offer.
+  dropOriginalOffer();
+  return finished && recording.open();
 }
 
 function cancel(quiet = false): void {
@@ -1224,7 +1244,7 @@ function recordingNote(recording: Recording): string {
   return composerText('composer.dict.transcribing');
 }
 
-/** Composer notification row only during recording, transcription or model download. Voice chat supplies its own recording row. */
+/** Composer notification row during recording, transcription or model download, then the original-text offer. Voice chat supplies its own recording row. */
 export function dictationNote(): DictationNote | null {
   if (current && !current.isField && !current.voice && current.open()) {
     // Show one line while opening the microphone, then cancel, waveform, time and done while recording or transcribing.
@@ -1235,7 +1255,7 @@ export function dictationNote(): DictationNote | null {
       action: { label: shellText('shell.speechCancel'), run: () => { void cancelDownload(); } } };
   }
   if (speech?.state === 'verifying') return { text: composerText('composer.dict.noteVerifying') };
-  return voiceNote?.() ?? null;
+  return voiceNote?.() ?? originalOffer();
 }
 
 /** Render current microphone state for either composer (PROMPT_KEY) or field buttons. */
@@ -1319,6 +1339,7 @@ export function renderSpeechSettings(): void {
   if (!languageSaving && status) language.value = status.language;
   language.disabled = !status?.available || languageSaving || runnerSaving || locked;
   language.title = lockTitle;
+  renderSpeechCleanup(status, lockTitle);
   // Local dictation microphone row. Render only from the cached list.
   renderDictationMicrophone();
   renderAnywhereSettings();
