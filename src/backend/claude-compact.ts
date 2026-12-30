@@ -1,6 +1,6 @@
 import { spawnEngine } from './engine-children';
 import { randomUUID } from 'node:crypto';
-import { MODEL, SESSION_ID, claudeArgs } from './claude-cli';
+import { MODEL, SESSION_ID, claudeArgs, reportedCost } from './claude-cli';
 import type { CompactInput, CompactResult } from './engine-contract';
 import { engineLineReader } from './engine-events-native';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
@@ -167,9 +167,8 @@ export function compactClaude(input: CompactInput, binary: string, env: NodeJS.P
         // Match only our message. Observed results included IDs.
         const ids = [...(Array.isArray(message.user_message_uuids) ? message.user_message_uuids : []), message.user_message_uuid];
         if (!ids.includes(requestId)) return;
-        if (typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0) {
-          costTotal = Math.round(message.total_cost_usd * 1e6) / 1e6;
-        }
+        const reported = reportedCost(message.total_cost_usd, input.account);
+        if (reported !== undefined) costTotal = Math.round(reported * 1e6) / 1e6;
         if (!boundary && !failure) {
           const reason = typeof message.result === 'string' && message.result.trim() ? ` ${message.result.trim().slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '')}` : '';
           failure = new WireError(wire('wireEngine.compaction.noSignal', { reason }), `Claude가 줄였다는 신호 없이 끝났어.${reason}`);

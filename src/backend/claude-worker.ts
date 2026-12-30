@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
 import type { Usage, WorkerActivityKind } from '../shared/contracts';
 import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX, type Boundary, type WorkerMode } from '../shared/delegation-types';
-import { MODEL, claudeWebScopeVerdict } from './claude-cli';
+import { MODEL, claudeWebScopeVerdict, reportedCost } from './claude-cli';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
 import { engineEvents, engineLineReader } from './engine-events-native';
@@ -410,7 +410,7 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
             cachedInputTokens: typeof raw.cache_read_input_tokens === 'number' ? count(raw.cache_read_input_tokens) : null, outputTokens: count(raw.output_tokens),
             ...(typeof raw.cache_creation_input_tokens === 'number' ? { cacheWriteTokens: count(raw.cache_creation_input_tokens) } : {}) };
         }
-        if (typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0) cost = message.total_cost_usd;
+        cost = reportedCost(message.total_cost_usd, input.account) ?? cost;
         if (typeof message.num_turns === 'number' && Number.isSafeInteger(message.num_turns) && message.num_turns >= 0) modelCalls = message.num_turns;
         if (message.is_error === true || message.subtype !== 'success') failed = typeof message.result === 'string' && message.result ? message.result : String(message.subtype ?? '');
         else if (typeof message.result === 'string') {

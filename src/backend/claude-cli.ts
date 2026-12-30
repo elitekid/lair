@@ -95,6 +95,15 @@ export function claudeArgs(model: string, threadId: string | undefined, mcp: { i
     ...(threadId ? ['--resume', threadId, ...(mcp.rewindAt ? ['--resume-session-at', mcp.rewindAt] : []), ...(mcp.fork ? ['--fork-session'] : [])] : [])];
 }
 
+/**
+ * Cost the CLI reports. For a custom address or a local model it is the CLI's own list price guess,
+ * not what that server charges, so there is no cost to report.
+ */
+export function reportedCost(value: unknown, account: EngineInput['account']): number | undefined {
+  const kind = account?.provider?.config.kind;
+  return kind !== 'custom' && kind !== 'local' && typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 /** Return the rewind point's message ID if present. */
 function rewindMessageId(input: Pick<EngineInput, 'rewind'>): string | undefined {
   return input.rewind && 'messageId' in input.rewind ? input.rewind.messageId : undefined;
@@ -869,9 +878,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         if (!usageTotal || total >= usageTotal.inputTokens) usageTotal = { inputTokens: total, cachedInputTokens: sum.cacheRead, outputTokens: sum.output, cacheWriteTokens: sum.cacheCreation };
       }
       // Total cost covers the resumed conversation. Keep the largest (latest) cumulative value across results.
-      if (typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0) {
-        cost = Math.max(cost ?? 0, message.total_cost_usd);
-      }
+      const reported = reportedCost(message.total_cost_usd, input.account);
+      if (reported !== undefined) cost = Math.max(cost ?? 0, reported);
       if (typeof message.session_id === 'string' && SESSION_ID.test(message.session_id)) bindSession(message.session_id);
       // Match results by user message ID to exclude turns Claude queued itself, such as background completion notices from earlier requests.
       // Without IDs count only results after processing starts.

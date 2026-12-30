@@ -58,10 +58,10 @@ export function withoutUsageTotal(binding: EngineThread | undefined): EngineThre
   return rest;
 }
 
-export function recordCost(session: Session, turn: Turn, slot: string, threadId: string, total: number, before: EngineThread | undefined, usageTotal?: Usage): void {
+export function recordCost(session: Session, turn: Turn, slot: string, threadId: string, total: number | undefined, before: EngineThread | undefined, usageTotal?: Usage): void {
   const engine = slot;
   const base = !before?.threadId ? 0 : before.threadId === threadId ? before.costTotalUsd : undefined;
-  if (base !== undefined && total >= base) turn.costUsd = Math.round((total - base) * 1e6) / 1e6;
+  if (total !== undefined && base !== undefined && total >= base) turn.costUsd = Math.round((total - base) * 1e6) / 1e6;
   if (usageTotal) {
     const usageBase: Usage | undefined = !before?.threadId ? { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 } : before.threadId === threadId ? before.usageTotal : undefined;
     const cached = usageTotal.cachedInputTokens ?? 0;
@@ -73,5 +73,5 @@ export function recordCost(session: Session, turn: Turn, slot: string, threadId:
     }
   }
   const binding = session.engineThreads?.[engine];
-  if (binding?.threadId === threadId) session.engineThreads = { ...session.engineThreads, [engine]: { ...binding, costTotalUsd: total, ...(usageTotal ? { usageTotal } : {}) } };
+  if (binding?.threadId === threadId) session.engineThreads = { ...session.engineThreads, [engine]: { ...binding, ...(total !== undefined ? { costTotalUsd: total } : {}), ...(usageTotal ? { usageTotal } : {}) } };
 }

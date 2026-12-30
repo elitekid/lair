@@ -51,12 +51,6 @@ export function pickContextBlocks(engine: string, resumeThreadId: string | undef
   return { send, pending, resumeThreadId, skipped };
 }
 
-/** Return a new binding object with only sentContext removed. */
-export function withoutSentContext(binding: EngineThread | undefined): EngineThread {
-  const { sentContext: _stale, ...rest } = binding ?? {};
-  return rest;
-}
-
 interface PendingContext { pick: ContextPick; compacted: boolean }
 
 /** Keep pending fingerprints by turn.id in memory until completion writes them to the binding. Restart loses pending records so the next request resends the blocks. */

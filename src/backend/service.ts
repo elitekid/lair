@@ -162,7 +162,7 @@ import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_T
 import { askWithFreshNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk, settleRestartNotices } from './restart-blockers';
 import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
 import { nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
-import { SentContexts, withoutSentContext, type ContextBlocks } from './sent-context';
+import { SentContexts, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
 import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
 import { concurrentNoticeOf } from './concurrent-notice';
@@ -7449,7 +7449,7 @@ export class SessionService {
       const slot = threadSlot(record.engine, record.account);
       const binding = session.engineThreads?.[slot];
       if (binding?.threadId && binding.threadId === record.threadId) {
-        session.engineThreads = { ...session.engineThreads, [slot]: result.costTotalUsd !== undefined ? { ...withoutUsageTotal(binding), costTotalUsd: result.costTotalUsd } : withoutSentContext(binding) };
+        session.engineThreads = { ...session.engineThreads, [slot]: { ...withoutUsageTotal(binding), ...(result.costTotalUsd !== undefined ? { costTotalUsd: result.costTotalUsd } : {}) } };
       }
     } catch (error) {
       record.status = error instanceof Error && error.name === 'AbortError' ? 'interrupted' : 'failed';
@@ -8731,7 +8731,7 @@ export class SessionService {
       if (result.context) turn.context = result.context;
       if (result.threadId) bindEngineThread(session, turn, this.turnSlot(turn), result.threadId);
       if (result.threadId) this.sentContexts.recordCompleted(session, this.turnSlot(turn), turn.id, result.threadId); // Record block fingerprints on the binding for successful requests.
-      if (result.threadId && result.costTotalUsd !== undefined) recordEngineCost(session, turn, this.turnSlot(turn), result.threadId, result.costTotalUsd, before, result.usageTotal);
+      if (result.threadId && (result.costTotalUsd !== undefined || result.usageTotal)) recordEngineCost(session, turn, this.turnSlot(turn), result.threadId, result.costTotalUsd, before, result.usageTotal);
       turn.status = 'completed';
       setProgress(turn, '끝남', wire('wireWork.progress.ended'));
     } catch (error) {

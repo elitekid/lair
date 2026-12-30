@@ -1,6 +1,6 @@
 import { spawnEngine } from './engine-children';
 import { randomUUID } from 'node:crypto';
-import { MODEL, SESSION_ID, claudeArgs } from './claude-cli';
+import { MODEL, SESSION_ID, claudeArgs, reportedCost } from './claude-cli';
 import { channelSettings } from './claude-channels';
 import { ThreadLostError, type SummarizeInput, type SummarizeResult } from './engine-contract';
 import { engineLineReader } from './engine-events-native';
@@ -159,8 +159,8 @@ export function summarizeClaude(input: SummarizeInput, binary: string, env: Node
       const raw = object(message.usage);
       const usage: Usage | null = raw ? { inputTokens: count(raw.input_tokens) + count(raw.cache_creation_input_tokens) + count(raw.cache_read_input_tokens),
         cachedInputTokens: count(raw.cache_read_input_tokens), outputTokens: count(raw.output_tokens), cacheWriteTokens: count(raw.cache_creation_input_tokens) } : null;
-      const cost = typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0
-        ? Math.round(message.total_cost_usd * 1e6) / 1e6 : undefined;
+      const reported = reportedCost(message.total_cost_usd, input.account);
+      const cost = reported === undefined ? undefined : Math.round(reported * 1e6) / 1e6;
       const duration = count(message.duration_ms);
       const text = typeof message.result === 'string' ? message.result : '';
       if (message.subtype !== 'success' || message.is_error === true) {
