@@ -311,13 +311,16 @@ function send(recording: Recording, start: number, end: number): void {
         syncLive(recording);
       } : undefined;
       const result = await window.lair.speechTranscribe(audio, [hints, previous].filter(Boolean).join(' '), onPartial);
-      // If the final result is empty after interruption or filtering annotations, finalize visible partial text to avoid flicker.
+      // An empty final result (no speech, annotation or hint echo) drops the interim text.
       // Discard late results for chunks taken by the user during transcription (null partial).
-      if (batch.partial[index] !== null) batch.texts[index] = clean(result.text, hints) || batch.partial[index] || '';
+      if (batch.partial[index] !== null) batch.texts[index] = clean(result.text, hints);
       scheduleRender();
+    } catch (reason) {
+      batch.failed ||= messageOf(reason);
     } finally {
       recording.queued--;
-      // Clear partials on completion or failure, retaining only final text.
+      // Keep the shown text of a failed chunk, or of one skipped after a failure, so heard speech does not vanish.
+      if (batch.failed) batch.texts[index] ||= batch.partial[index] ?? '';
       batch.partial[index] = null;
       syncLive(recording);
     }

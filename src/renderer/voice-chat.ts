@@ -60,6 +60,17 @@ function repeated(text: string): boolean {
   return false;
 }
 
+/** Fillers and sentences Whisper invents for silence or noise, without spaces or punctuation. */
+const INVENTED = /^([아어음]+|u[hm]+|h+m+|감사합니다|시청해주셔서감사합니다|다음영상에서만나요|구독과좋아요부탁드립니다|thankyou|thank(you|s)forwatching)$/;
+
+/** Whether every sentence of an utterance may be invented rather than heard. */
+function invented(text: string): boolean {
+  return text.split(/(?<=[.?!。？！])\s*/).every(part => {
+    const key = part.replace(/[\s.,?!。？！-]/g, '').toLowerCase();
+    return !key || INVENTED.test(key);
+  });
+}
+
 let phase: Phase = 'off';
 let generation = 0;
 /** Increment the voice session ID only on exit. Reopening the microphone preserves pending send results. */
@@ -238,10 +249,11 @@ function heard(text: string, complete: boolean): void {
 }
 
 /** Message key for blocking automatic sends or null. */
-function autoBlock(text: string, complete: boolean): 'composer.voice.incomplete' | 'composer.voice.repeated' | 'composer.voice.cardHeld' | 'composer.voice.attachHeld' | null {
+function autoBlock(text: string, complete: boolean): 'composer.voice.incomplete' | 'composer.voice.repeated' | 'composer.voice.unsure' | 'composer.voice.cardHeld' | 'composer.voice.attachHeld' | null {
   if (!complete) return 'composer.voice.incomplete';
   // Mismatched dictation languages can invent repeated sentences, observed up to 13 repetitions. Keep them in the composer without sending.
   if (repeated(text)) return 'composer.voice.repeated';
+  if (invented(text)) return 'composer.voice.unsure';
   const pane = paneOfBound();
   const session = pane ? paneSession(pane) : null;
   if (session && voiceCardWaiting(session)) return 'composer.voice.cardHeld';

@@ -33,9 +33,10 @@ const IDLE_MS = 10 * 60_000;
 const FAST_WINDOW_SAMPLES = 14 * 16_000;
 
 // The build copies Silero VAD here from vendor/whisper. Filtering out silence prevents hallucinated speech.
-// Lower the defaults (0.5 and 250 ms) to catch short words. One CPU thread suffices. More added seconds of delay under load.
+// Short blips such as notification sounds pass 100 ms at a low threshold, and Whisper invents sentences for them.
+// Accept 250 ms of speech, or a shorter word only when the detector is surer. One CPU thread suffices. More added seconds of delay under load.
 const VAD_MODEL = 'ggml-silero-v6.2.0.bin';
-const VAD_OPTIONS = { threshold: 0.3, minSpeechDurationMs: 100 };
+const VAD_PASSES = [{ threshold: 0.3, minSpeechDurationMs: 250 }, { threshold: 0.4, minSpeechDurationMs: 100 }];
 
 let detector: Promise<VadContext> | undefined;
 let loaded: Promise<{ context: WhisperContext; fastWindow: boolean; path: string }> | null = null;
@@ -80,7 +81,10 @@ async function hasSpeech(pcm: ArrayBuffer): Promise<boolean> {
   const { path } = await context();
   try {
     detector ??= Promise.resolve(new (load(path) as NativeModule).WhisperVadContext({ filePath: join(__dirname, VAD_MODEL), useGpu: false, nThreads: 1 }));
-    return (await (await detector).detectSpeechData(pcm, VAD_OPTIONS)).length > 0;
+    // Retry a failed load on the next chunk instead of letting all noise through until the worker exits.
+    const vad = await detector.catch(error => { detector = undefined; throw error; });
+    for (const options of VAD_PASSES) if ((await vad.detectSpeechData(pcm, options)).length) return true;
+    return false;
   } catch (error) {
     console.error('speech detector unavailable:', error);
     return true;
