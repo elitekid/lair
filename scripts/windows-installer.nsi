@@ -653,7 +653,39 @@ FunctionEnd
 !endif
 !insertmacro Stopped "un."
 
-; Silent uninstall only. Ask the running app to quit without dialogs. If it declines or stays open, un.RequireStopped ends with nothing deleted.
+; Silent uninstall only. Pop the mode (check|stop) and set $0 to "0" when nothing but this install's browser extension hosts runs; "stop" ends them.
+Function un.BridgeHosts
+  Exch $1
+  Push $2
+  StrCpy $2 $INSTDIR
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LAIR_DIR", t r2)i'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LAIR_MODE", t r1)i'
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\bridge-hosts.ps1 "${BRIDGE_HOSTS_FILE}"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge-hosts.ps1"'
+  Pop $0
+  Pop $2
+  Pop $2
+  Pop $1
+FunctionEnd
+
+; Silent counterpart of un.RequireStopped. Extension hosts do not block; they are stopped just before deletion.
+Function un.RequireStoppedSilent
+  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" done
+  StrCmp $0 "10" 0 blocked
+  Push "check"
+  Call un.BridgeHosts
+  StrCmp $0 "0" done
+  blocked:
+  SetErrorLevel 2
+  Quit
+  done:
+FunctionEnd
+
+; Silent uninstall only. Ask the running app to quit without dialogs. If it declines or stays open, un.RequireStoppedSilent ends with nothing deleted.
 Function un.QuitRunningApp
   IfSilent 0 quitdone
   nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
@@ -667,9 +699,8 @@ Function un.QuitRunningApp
   StrCmp $0 "2" quitdone
   StrCpy $2 0
   waitloop:
-  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
-  Pop $0
-  Pop $1
+  Push "check"
+  Call un.BridgeHosts
   StrCmp $0 "10" 0 quitdone
   IntOp $2 $2 + 1
   IntCmp $2 15 quitdone 0 quitdone
@@ -1111,7 +1142,12 @@ FunctionEnd
 Section "Uninstall"
   SetDetailsPrint listonly
   Call un.QuitRunningApp
+  IfSilent quietstop
   Call un.RequireStopped
+  Goto stopchecked
+  quietstop:
+  Call un.RequireStoppedSilent
+  stopchecked:
   ; Check this installation's directory marker and link status before deleting anything.
   Push "uninstall"
   Call un.CheckDir
@@ -1129,6 +1165,15 @@ Section "Uninstall"
   StrCpy $3 "$DESKTOP\Lair.lnk"
   Call un.ShortcutOwned
   StrCpy $5 $2
+  ; Stop extension hosts right before removing their executable, as the update helper does before moving it.
+  ; Chrome reconnects after at least a second, when the executable is already gone.
+  IfSilent 0 hostsstopped
+  Push "stop"
+  Call un.BridgeHosts
+  StrCmp $0 "0" hostsstopped
+    SetErrorLevel 2
+    Quit
+  hostsstopped:
   ClearErrors
   RMDir /r "$INSTDIR\app"
   IfErrors failed

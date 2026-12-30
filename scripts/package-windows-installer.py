@@ -189,8 +189,25 @@ exit 0
 }catch{exit 24}"""
 
 
+# Silent uninstall only, with LAIR_DIR and LAIR_MODE (check|stop). Extension hosts are identified as in the update helper:
+# an executable under this install's app folder whose first argument is its host program. Codes are 0 only such hosts
+# (or nothing) remain, 10 another Lair process is running, 20 query or stop failure. "stop" ends those hosts only when 0.
+BRIDGE_HOSTS_PROBE = r"""$ErrorActionPreference='Stop'
+try{
+$a=$env:LAIR_DIR+'\app\'
+$s=[regex]::Escape($a+'resources\app\dist\desktop\browser-bridge-host.cjs')
+$r='^\s*(?:"[^"]*"|[^\s"]+)\s+(?:"'+$s+'"|'+$s+')(?:\s|$)'
+$all=@(Get-CimInstance Win32_Process -Filter "Name='Lair.exe' OR Name='LairPreview.exe'")
+$h=@($all|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($a,[StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine -match $r})
+if($all.Count -ne $h.Count){exit 10}
+if($env:LAIR_MODE -eq 'stop'){foreach($x in $h){$p=Get-Process -Id $x.ProcessId -ErrorAction SilentlyContinue
+if($p){Stop-Process -InputObject $p -Force -ErrorAction SilentlyContinue;if(-not $p.WaitForExit(3000)){exit 20}}}}
+exit 0
+}catch{exit 20}"""
+
+
 def write_nsis_inputs(output):
-    """Create windows-installer.nsi inputs (app.ico, logo-*.bmp, path-check.ps1 and an NSI copy) in output and return shared defines.
+    """Create windows-installer.nsi inputs (app.ico, logo-*.bmp, path-check.ps1, bridge-hosts.ps1 and an NSI copy) in output and return shared defines.
     Both installer EXE packaging (build) and update uninstaller creation (finalize-windows-update.py) use these inputs."""
     # Base64-encoded UTF-16 expands by about 2.67x. Limit the source to 330 characters to fit the NSIS limit of 1024.
     if len(PROCESS_PROBE) > 330:
@@ -204,10 +221,11 @@ def write_nsis_inputs(output):
         shutil.copyfile(Path(__file__).resolve().parent.parent / f"assets/logo/installer-{dpi}.bmp", output / f"logo-{dpi}.bmp")
     # Include a script file because a long EncodedCommand would exceed the 1024-character NSIS limit.
     (output / "path-check.ps1").write_text(DIR_PROBE + "\n", encoding="utf-8-sig")
+    (output / "bridge-hosts.ps1").write_text(BRIDGE_HOSTS_PROBE + "\n", encoding="utf-8-sig")
     template = Path(__file__).with_name("windows-installer.nsi").read_text(encoding="utf-8")
     (output / "windows-installer.nsi").write_text(template, encoding="utf-8-sig")
     return {
-        "ICON_FILE": "app.ico", "INSTALL_DIR_CHECK_FILE": "path-check.ps1",
+        "ICON_FILE": "app.ico", "INSTALL_DIR_CHECK_FILE": "path-check.ps1", "BRIDGE_HOSTS_FILE": "bridge-hosts.ps1",
         "PROCESS_CHECK": base64.b64encode(PROCESS_PROBE.encode("utf-16le")).decode("ascii"),
         "SHORTCUT_OWNED_CHECK": base64.b64encode(SHORTCUT_PROBE.encode("utf-16le")).decode("ascii"),
     }
