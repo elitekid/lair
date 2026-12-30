@@ -14,7 +14,7 @@ import { t as workText } from '../shared/i18n/work-panels';
 import { ENGINE_IDS, type Schedule, type ScheduleDoneReason, type ScheduleEventInfo, type ScheduleInput, type SchedulePrecheck, type ScheduleRepeat, type ScheduleRun, type ScheduleSkipReason, type ScheduleStop, type Session } from '../shared/contracts';
 import { ENGINE_TEXT, engineText, type EngineLanguage, type InstructionLanguage } from '../shared/engine-text';
 import { WireError, wire, wireLocal, wireOf, type WireText } from '../shared/i18n/wire';
-import { COMMAND_CONTROL, LOCAL_TIMEOUT_DEFAULT, LOCAL_TIMEOUT_MAX, PRECHECK_COMMAND_MAX, SCHEDULE_EVERY_MAX, SCHEDULE_PROMPT_MAX, SCHEDULE_MODEL_TIERS, type ScriptTrigger } from '../shared/schedules';
+import { LOCAL_TIMEOUT_DEFAULT, LOCAL_TIMEOUT_MAX, PRECHECK_COMMAND_MAX, SCHEDULE_EVERY_MAX, SCHEDULE_PROMPT_MAX, SCHEDULE_MODEL_TIERS } from '../shared/schedules';
 import { isAbsolute } from 'node:path';
 import { PATH_MAX } from './input-limits';
 
@@ -46,7 +46,6 @@ export const SCHEDULE_STOP_RUNS_MAX = 999;
 export const SCHEDULE_STOP_WHEN_MAX = 500;
 export const SCHEDULE_DONE_NOTE_MAX = 200;
 
-const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const ONCE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0-5]\d)$/;
 /** ISO time with zone (Z or ±hh:mm). */
 const ZONED = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
@@ -247,149 +246,137 @@ function describeScriptChat(chat: ScheduleInput['chat'], creating: boolean, titl
   return wire(chat && !creating ? 'wireWork.appActionCard.scheduleScriptChatNextNew' : 'wireWork.appActionCard.scheduleScriptChatNew');
 }
 
-/** Validate recurrence and return a fresh value without unknown fields. Reject past one-time occurrences. */
-export function checkRepeat(raw: unknown, now: number): ScheduleRepeat {
-  const value = raw as Record<string, unknown> | null;
-  if (!value || typeof value !== 'object') throw new WireError(wire('wireGithub.schedule.repeatShape'), '주기를 확인해 줘.');
-  const time = (): string => {
-    if (typeof value.time !== 'string' || !TIME.test(value.time)) throw new WireError(wire('wireGithub.schedule.timeShape'), '시각은 HH:MM 모양으로 적어 줘.');
-    return value.time;
-  };
-  if (value.kind === 'hourly') {
-    if (typeof value.minute !== 'number' || !Number.isInteger(value.minute) || value.minute < 0 || value.minute > 59) throw new WireError(wire('wireGithub.schedule.minuteRange'), '분은 0부터 59 사이로 골라 줘.');
-    return { kind: 'hourly', minute: value.minute };
+/** Facts the host supplies with a value: local and zoned times, URL form and folder form. */
+interface ScheduleAsk {
+  once: number; until: string; url: boolean; cwd: boolean; allowMissingModel: boolean; editing: boolean;
+  nameMax: number; promptMax: number; pathMax: number; commandMax: number; everyMax: number; urlMax: number; profileMax: number;
+  triggerIdMax: number; stopRunsMax: number; stopWhenMax: number; timeoutDefault: number; timeoutMax: number;
+  engines: readonly string[]; tiers: readonly string[];
+}
+interface ScheduleCheckNative { scheduleCheck(json: string, kind: number, ask: ScheduleAsk): { code: number; value: string } }
+const CHECK = { input: 0, repeat: 1, chat: 2, model: 3 } as const;
+
+const fieldShape = (field: string) => new WireError(wire('wireWork.schedule.fieldShape', { field }));
+const reason = (key: 'engineAnyShape' | 'engineAnyTask' | 'engineAnySameChat', code: string) =>
+  new WireError(scheduleStartReason(workText.in('ko', `workPanels.schedule.${key}`), workText.in('en', `workPanels.schedule.${key}`), code), undefined, code);
+const engineAnyAccountError = () => new WireError(wire('wireWork.schedule.engineAnyAccount'), undefined, 'schedule-engine-any-account');
+
+/** Errors of native/checkpoints/schedule_input.pruv by number. Submitted URLs stay out of them because they may contain credentials. */
+function inputError(code: number, raw: unknown): Error {
+  switch (code) {
+    case 1: return new WireError(wire('wireGithub.schedule.inputShape'), '예약 내용을 확인해 줘.');
+    case 2: return new WireError(wire('wireGithub.schedule.nameLength', { max: SCHEDULE_NAME_MAX }), `예약 이름은 1자부터 ${SCHEDULE_NAME_MAX}자까지 적어 줘.`);
+    case 3: return reason('engineAnyShape', 'schedule-engine-any-shape');
+    case 4: return reason('engineAnyTask', 'schedule-engine-any-task');
+    case 5: return fieldShape('startFallback');
+    case 6: return new WireError(wire('wireWork.schedule.scriptWithLocal'));
+    case 7: return fieldShape('script');
+    case 8: return new WireError(wire('wireWork.schedule.scriptUrl', { max: SCRIPT_URL_MAX }));
+    case 9: return new WireError(wire('wireWork.schedule.scriptProfile', { max: SCRIPT_PROFILE_MAX }));
+    case 10: return fieldShape('script.on');
+    case 11: return new WireError(wire('wireWork.schedule.triggerId', { field: 'script.on.sessionId', max: TRIGGER_ID_MAX }));
+    case 12: return new WireError(wire('wireWork.schedule.triggerId', { field: 'script.on.scheduleId', max: TRIGGER_ID_MAX }));
+    case 13: return new WireError(wire('wireWork.schedule.localCommandLength', { max: PRECHECK_COMMAND_MAX }));
+    case 14: return new WireError(wire('wireWork.schedule.localCommandOneLine'));
+    case 15: return new WireError(wire('wireWork.schedule.triggerCwd', { max: PATH_MAX }));
+    case 16: return new WireError(wire('wireWork.schedule.triggerSource'));
+    case 17: return new WireError(wire('wireWork.schedule.scriptChatNone'));
+    case 19: return new WireError(wire('wireGithub.schedule.chatShape'));
+    case 20: return new WireError(wire('wireGithub.schedule.notifyNeedsSameChat'));
+    case 21: return new WireError(wire('wireWork.schedule.localNoChat'));
+    case 22: return new WireError(wire('wireWork.schedule.aiEvery'));
+    case 23: return new WireError(wire('wireWork.schedule.localRepeatPair'));
+    case 24: return fieldShape('local');
+    case 25: return new WireError(wire('wireWork.schedule.localTimeout', { max: LOCAL_TIMEOUT_MAX }));
+    case 26: return new WireError(wire('wireWork.schedule.localUnsupported', { field: 'precheck' }));
+    case 27: return new WireError(wire('wireWork.schedule.localUnsupported', { field: 'stop' }));
+    case 28: return new WireError(wire('wireGithub.schedule.promptLength', { max: SCHEDULE_PROMPT_MAX }), `보낼 요청은 1자부터 ${SCHEDULE_PROMPT_MAX}자까지 적어 줘.`);
+    case 29: return new WireError(wire('wireGithub.schedule.engine'), '엔진을 확인해 줘.');
+    case 30: return new WireError(wire('wireGithub.schedule.projectPath'), '작업 폴더를 확인해 줘.');
+    case 31: return new WireError(wire('wireGithub.schedule.modelMissing', { engine: (raw as { engine: string }).engine }));
+    case 32: return new WireError(wire('wireGithub.schedule.model'), '모델을 확인해 줘.');
+    case 33: return fieldShape('account');
+    case 34: return engineAnyAccountError();
+    case 35: return new WireError(wire('wireGithub.schedule.precheckInvalid'), '사전 검사 설정을 확인해 줘.');
+    case 36: return new WireError(wire('wireGithub.schedule.precheckInvalid'));
+    case 37: return new WireError(wire('wireGithub.schedule.precheckRepeatOnly'));
+    case 38: return new WireError(wire('wireGithub.schedule.precheckCommandLength', { max: PRECHECK_COMMAND_MAX }), `사전 검사 명령은 1자부터 ${PRECHECK_COMMAND_MAX}자까지 한 줄로 적어 줘.`);
+    case 39: return new WireError(wire('wireGithub.schedule.precheckCommandOneLine'), '사전 검사 명령은 줄바꿈 없이 한 줄로 적어 줘.');
+    case 40: return new WireError(wire('wireGithub.schedule.repeatShape'), '주기를 확인해 줘.');
+    case 41: return new WireError(wire('wireGithub.schedule.timeShape'), '시각은 HH:MM 모양으로 적어 줘.');
+    case 42: return new WireError(wire('wireGithub.schedule.minuteRange'), '분은 0부터 59 사이로 골라 줘.');
+    case 43: return new WireError(wire('wireGithub.schedule.weekday'), '요일을 확인해 줘.');
+    case 44: return new WireError(wire('wireGithub.schedule.onceAt'), '한 번 실행할 날짜와 시각을 확인해 줘.');
+    case 45: return new WireError(wire('wireGithub.schedule.oncePast'), '이미 지난 시각이야. 앞으로 올 시각을 골라 줘.');
+    case 46: return new WireError(wire('wireWork.schedule.everySeconds', { max: SCHEDULE_EVERY_MAX }));
+    case 47: return new WireError(wire('wireGithub.schedule.githubEventRequired'), 'GitHub 이벤트를 골라 줘.');
+    case 48: return new WireError(wire('wireGithub.schedule.baseBranchPrOnly'), '기준 브랜치는 PR 이벤트에서만 쓸 수 있어.');
+    case 49: return new WireError(wire('wireGithub.schedule.baseBranchLength'), '기준 브랜치는 1자부터 100자까지 적어 줘.');
+    case 50: return new WireError(wire('wireGithub.schedule.labelsCount'), '라벨은 1개부터 10개까지 적어 줘.');
+    case 51: return new WireError(wire('wireGithub.schedule.labelLength'), '라벨 하나는 1자부터 50자까지 적어 줘.');
+    case 52: return new WireError(wire('wireGithub.schedule.labelsIssueOnly'), '라벨은 이슈 라벨 이벤트에서만 쓸 수 있어.');
+    case 53: return new WireError(wire('wireGithub.schedule.actorsCount'), '일으킨 사람은 20명까지 적을 수 있어.');
+    case 54: return new WireError(wire('wireGithub.schedule.actorLogin'), '일으킨 사람은 GitHub 로그인(영문자·숫자·하이픈)으로 적어 줘.');
+    case 55: return new WireError(wire('wireGithub.schedule.draftPrOpenedOnly'), '초안 PR 도 깨우는 설정은 PR 열림에서만 쓸 수 있어.');
+    case 56: return new WireError(wire('wireGithub.schedule.anyoneInvalid'), '누구나 설정을 확인해 줘.');
+    case 57: return new WireError(wire('wireWork.schedule.stopShape'));
+    case 58: return new WireError(wire('wireWork.schedule.stopRuns'));
+    case 59: return new WireError(wire('wireWork.schedule.stopUntil'));
+    case 60: return new WireError(wire('wireWork.schedule.stopWhen'));
+    case 61: return reason('engineAnySameChat', 'schedule-engine-any-same-chat');
+    // Local command tasks report these without a Korean sentence of their own.
+    case 72: return new WireError(wire('wireGithub.schedule.promptLength', { max: SCHEDULE_PROMPT_MAX }));
+    case 73: return new WireError(wire('wireGithub.schedule.engine'));
+    case 74: return new WireError(wire('wireGithub.schedule.model'));
+    case 75: return new WireError(wire('wireGithub.schedule.projectPath'));
+    default: return new Error(`Unknown schedule check ${code}`);
   }
-  if (value.kind === 'daily') return { kind: 'daily', time: time() };
-  if (value.kind === 'weekdays') return { kind: 'weekdays', time: time() };
-  if (value.kind === 'weekly') {
-    if (typeof value.day !== 'number' || !Number.isInteger(value.day) || value.day < 0 || value.day > 6) throw new WireError(wire('wireGithub.schedule.weekday'), '요일을 확인해 줘.');
-    return { kind: 'weekly', day: value.day, time: time() };
-  }
-  if (value.kind === 'once') {
-    if (typeof value.at !== 'string' || onceMs(value.at) === undefined) throw new WireError(wire('wireGithub.schedule.onceAt'), '한 번 실행할 날짜와 시각을 확인해 줘.');
-    if (onceMs(value.at)! <= now) throw new WireError(wire('wireGithub.schedule.oncePast'), '이미 지난 시각이야. 앞으로 올 시각을 골라 줘.');
-    return { kind: 'once', at: value.at };
-  }
-  if (value.kind === 'github') return checkGithubRepeat(value);
-  if (value.kind === 'every') {
-    if (typeof value.seconds !== 'number' || !Number.isInteger(value.seconds) || value.seconds < 1 || value.seconds > SCHEDULE_EVERY_MAX) throw new WireError(wire('wireWork.schedule.everySeconds', { max: SCHEDULE_EVERY_MAX }));
-    return { kind: 'every', seconds: value.seconds };
-  }
-  throw new WireError(wire('wireGithub.schedule.repeatShape'), '주기를 확인해 줘.');
 }
 
-const GITHUB_LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
-/** Validate event recurrence structure without checking times. Drop unknown fields. */
-function checkGithubRepeat(value: Record<string, unknown>): ScheduleRepeat {
-  const event = (['pr-opened', 'checks-failed', 'issue-labeled'] as const).find(item => item === value.event);
-  if (!event) throw new WireError(wire('wireGithub.schedule.githubEventRequired'), 'GitHub 이벤트를 골라 줘.');
-  const out: Extract<ScheduleRepeat, { kind: 'github' }> = { kind: 'github', event };
-  const branch = value.branch;
-  if (branch !== undefined && branch !== '') {
-    if (event === 'issue-labeled') throw new WireError(wire('wireGithub.schedule.baseBranchPrOnly'), '기준 브랜치는 PR 이벤트에서만 쓸 수 있어.');
-    if (typeof branch !== 'string' || branch.trim().length < 1 || branch.length > 100 || CONTROL.test(branch)) throw new WireError(wire('wireGithub.schedule.baseBranchLength'), '기준 브랜치는 1자부터 100자까지 적어 줘.');
-    out.branch = branch.trim();
-  }
-  const labels = value.labels;
-  if (event === 'issue-labeled') {
-    const names = Array.isArray(labels) ? labels : [];
-    if (!Array.isArray(labels) || names.length < 1 || names.length > 10) throw new WireError(wire('wireGithub.schedule.labelsCount'), '라벨은 1개부터 10개까지 적어 줘.');
-    const clean = names.map(item => typeof item === 'string' ? item.trim() : '');
-    if (clean.some(item => item.length < 1 || item.length > 50 || CONTROL.test(item))) throw new WireError(wire('wireGithub.schedule.labelLength'), '라벨 하나는 1자부터 50자까지 적어 줘.');
-    out.labels = [...new Set(clean)];
-  } else if (labels !== undefined && !(Array.isArray(labels) && labels.length === 0)) throw new WireError(wire('wireGithub.schedule.labelsIssueOnly'), '라벨은 이슈 라벨 이벤트에서만 쓸 수 있어.');
-  if (value.authors !== undefined) {
-    if (!Array.isArray(value.authors) || value.authors.length > 20) throw new WireError(wire('wireGithub.schedule.actorsCount'), '일으킨 사람은 20명까지 적을 수 있어.');
-    const names = value.authors.map(item => typeof item === 'string' ? item.trim() : '');
-    if (names.some(item => !GITHUB_LOGIN.test(item))) throw new WireError(wire('wireGithub.schedule.actorLogin'), '일으킨 사람은 GitHub 로그인(영문자·숫자·하이픈)으로 적어 줘.');
-    const unique = names.filter((item, index) => names.findIndex(other => other.toLowerCase() === item.toLowerCase()) === index);
-    if (unique.length) out.authors = unique;
-  }
-  if (value.drafts !== undefined && value.drafts !== false) {
-    if (value.drafts !== true || event !== 'pr-opened') throw new WireError(wire('wireGithub.schedule.draftPrOpenedOnly'), '초안 PR 도 깨우는 설정은 PR 열림에서만 쓸 수 있어.');
-    out.drafts = true;
-  }
-  if (value.anyone !== undefined && value.anyone !== false) {
-    if (value.anyone !== true) throw new WireError(wire('wireGithub.schedule.anyoneInvalid'), '누구나 설정을 확인해 줘.');
-    out.anyone = true;
-  }
-  return out;
+/**
+ * Check a raw value in native/checkpoints/schedule_input.pruv and return the accepted value with known fields only.
+ * A value that is absent after checking reads as undefined.
+ */
+function checkRaw<T>(kind: number, raw: unknown, now: number, allowMissingModel = false, editing = false, context = raw): T {
+  const value = record(raw);
+  const repeat = kind === CHECK.repeat ? value : record(value.repeat);
+  const at = repeat.kind === 'once' && typeof repeat.at === 'string' ? onceMs(repeat.at) : undefined;
+  const given = record(value.stop).until;
+  const until = typeof given !== 'string' ? undefined : ZONED.test(given) ? Date.parse(given) : onceMs(given);
+  const script = record(value.script);
+  const address = typeof script.url === 'string' ? script.url.trim() : '';
+  const url = address.length <= SCRIPT_URL_MAX ? URL.parse(address) : null;
+  const cwd = record(script.on).cwd;
+  // Non-finite numbers would turn into null, which reads as an omitted value.
+  const json = JSON.stringify(raw, (key, item: unknown) => typeof item === 'number' && !Number.isFinite(item) ? (key ? [] : false) : item) ?? 'null';
+  const result = (checkpoints() as unknown as ScheduleCheckNative).scheduleCheck(json, kind, {
+    once: at === undefined ? 0 : at <= now ? 1 : 2,
+    until: until !== undefined && Number.isFinite(until) ? new Date(until).toISOString() : '',
+    url: url?.protocol === 'http:' || url?.protocol === 'https:',
+    cwd: typeof cwd === 'string' && isAbsolute(cwd.trim()),
+    allowMissingModel, editing,
+    nameMax: SCHEDULE_NAME_MAX, promptMax: SCHEDULE_PROMPT_MAX, pathMax: PATH_MAX, commandMax: PRECHECK_COMMAND_MAX, everyMax: SCHEDULE_EVERY_MAX,
+    urlMax: SCRIPT_URL_MAX, profileMax: SCRIPT_PROFILE_MAX, triggerIdMax: TRIGGER_ID_MAX, stopRunsMax: SCHEDULE_STOP_RUNS_MAX,
+    stopWhenMax: SCHEDULE_STOP_WHEN_MAX, timeoutDefault: LOCAL_TIMEOUT_DEFAULT, timeoutMax: LOCAL_TIMEOUT_MAX,
+    engines: ENGINE_IDS, tiers: SCHEDULE_MODEL_TIERS,
+  });
+  if (result.code) throw inputError(result.code, context);
+  return (result.value ? JSON.parse(result.value) : undefined) as T;
+}
+
+/** Validate recurrence and return a fresh value without unknown fields. Reject past one-time occurrences. */
+export function checkRepeat(raw: unknown, now: number): ScheduleRepeat {
+  return checkRaw(CHECK.repeat, raw, now);
 }
 
 /**
  * Validate schedule input and return a new value with known fields only (name 1–80 characters, prompt 1–20,000, recurrence, engine, model and others).
- * The backend checks folder scope and account matching separately.
+ * A null or omitted chat or stop condition stays omitted. The backend checks folder scope and account matching separately.
  */
 export function checkScheduleInput(raw: unknown, now: number, allowMissingModel = false, editing = false): ScheduleInput {
-  const value = raw as Record<string, unknown> | null;
-  if (!value || typeof value !== 'object') throw new WireError(wire('wireGithub.schedule.inputShape'), '예약 내용을 확인해 줘.');
-  const name = typeof value.name === 'string' ? value.name.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim() : '';
-  if (name.length < 1 || name.length > SCHEDULE_NAME_MAX) throw new WireError(wire('wireGithub.schedule.nameLength', { max: SCHEDULE_NAME_MAX }), `예약 이름은 1자부터 ${SCHEDULE_NAME_MAX}자까지 적어 줘.`);
-  const any = value.engineAny as { tier?: unknown } | null | undefined;
-  const tier = SCHEDULE_MODEL_TIERS.find(tier => tier === any?.tier);
-  if (any != null && (!tier || typeof any !== 'object' || Array.isArray(any))) throw new WireError(scheduleStartReason(workText.in('ko', 'workPanels.schedule.engineAnyShape'),
-      workText.in('en', 'workPanels.schedule.engineAnyShape'), 'schedule-engine-any-shape'), undefined, 'schedule-engine-any-shape');
-  if (tier && (value.script !== undefined || value.local != null || (value.repeat as { kind?: unknown } | undefined)?.kind === 'every')) {
-    throw new WireError(scheduleStartReason(workText.in('ko', 'workPanels.schedule.engineAnyTask'),
-      workText.in('en', 'workPanels.schedule.engineAnyTask'), 'schedule-engine-any-task'), undefined, 'schedule-engine-any-task');
-  }
-  const startFallback = value.startFallback;
-  if (startFallback != null && typeof startFallback !== 'boolean') throw new WireError(wire('wireWork.schedule.fieldShape', { field: 'startFallback' }));
-  if (value.script !== undefined) {
-    const script = value.script as Record<string, unknown> | null;
-    if (value.local != null) throw new WireError(wire('wireWork.schedule.scriptWithLocal'));
-    if (!script || typeof script !== 'object' || Array.isArray(script)) throw new WireError(wire('wireWork.schedule.fieldShape', { field: 'script' }));
-    const url = typeof script.url === 'string' ? script.url.trim() : undefined;
-    const profile = typeof script.profile === 'string' ? script.profile.trim() : undefined;
-    // Omit submitted URLs from errors because they may contain credentials.
-    if (script.url !== undefined) {
-      const address = url && url.length <= SCRIPT_URL_MAX && !url.includes('\0') ? URL.parse(url) : null;
-      if (!address || (address.protocol !== 'http:' && address.protocol !== 'https:')) throw new WireError(wire('wireWork.schedule.scriptUrl', { max: SCRIPT_URL_MAX }));
-    }
-    if (script.profile !== undefined && (!profile || profile.length > SCRIPT_PROFILE_MAX || profile.includes('\0'))) throw new WireError(wire('wireWork.schedule.scriptProfile', { max: SCRIPT_PROFILE_MAX }));
-    const on = script.on === undefined || script.on === null ? undefined : checkScriptTrigger(script.on);
-    const { local: _local, ...input } = checkLocalInput({ ...value, local: { command: 'script' } }, name, now);
-    // Conversation receiving judge decisions. Reject an unlinked state because it disables the timer.
-    const chat = checkScheduleChat(value.chat);
-    if (chat?.kind === 'none') throw new WireError(wire('wireWork.schedule.scriptChatNone'));
-    const notify = checkNotifyParent(value.notifyParent, chat);
-    return { ...input, ...(startFallback !== undefined ? { startFallback } : {}), script: { ...(url ? { url } : {}), ...(profile ? { profile } : {}), ...(on ? { on } : {}) }, ...(chat ? { chat } : {}), ...(notify !== undefined ? { notifyParent: notify } : {}) };
-  }
-  if ((value.local !== undefined && value.local !== null) || (value.repeat as { kind?: unknown } | undefined)?.kind === 'every') {
-    const input = checkLocalInput(value, name, now);
-    // Reject conversation delivery for local commands explicitly because these tasks invoke no AI and cannot send results to conversations.
-    const chat = checkScheduleChat(value.chat);
-    if ((chat && chat.kind !== 'new') || value.notifyParent === true) throw new WireError(wire('wireWork.schedule.localNoChat'));
-    return input;
-  }
-  const prompt = typeof value.prompt === 'string' ? value.prompt : '';
-  if (!prompt.trim() || prompt.length > SCHEDULE_PROMPT_MAX) throw new WireError(wire('wireGithub.schedule.promptLength', { max: SCHEDULE_PROMPT_MAX }), `보낼 요청은 1자부터 ${SCHEDULE_PROMPT_MAX}자까지 적어 줘.`);
-  const engine = ENGINE_IDS.find(id => id === value.engine);
-  if (!engine) throw new WireError(wire('wireGithub.schedule.engine'), '엔진을 확인해 줘.');
-  const model = checkScheduleModel(value.model, engine, allowMissingModel || tier !== undefined);
-  if (typeof value.projectPath !== 'string' || !value.projectPath || value.projectPath.length > PATH_MAX) throw new WireError(wire('wireGithub.schedule.projectPath'), '작업 폴더를 확인해 줘.');
-  const text = (item: unknown, max: number): string | undefined => typeof item === 'string' && item && item.length <= max ? item : undefined;
-  const effort = text(value.effort, 40);
-  const account = value.account;
-  if (account !== undefined && (typeof account !== 'string' || account.length > 128)) throw new WireError(wire('wireWork.schedule.fieldShape', { field: 'account' }));
-  if (account !== undefined || !editing) checkScheduleEngineAccount(tier ? { tier } : undefined, account);
-  const projectId = text(value.projectId, 128);
-  const iso = value.isolation as { kind?: unknown } | undefined;
-  const repeat = checkRepeat(value.repeat, now);
-  const precheck = checkPrecheck(value.precheck, repeat);
-  // Distinguish omission from clearing. precheck: null or precheckClear: true clears the value. Omission preserves it on edit.
-  if (value.precheckClear !== undefined && value.precheckClear !== true) throw new WireError(wire('wireGithub.schedule.precheckInvalid'));
-  const precheckClear = !precheck && (value.precheck === null || value.precheckClear === true);
-  const stop = checkScheduleStop(value.stop);
-  const chat = checkScheduleChat(value.chat);
-  checkScheduleEngineChat(tier ? { tier } : undefined, chat);
-  const notify = checkNotifyParent(value.notifyParent, chat);
-  return { name, prompt, repeat, engine, model, ...(tier ? { engineAny: { tier } } : any === null ? { engineAny: null } : {}),
-    ...(startFallback !== undefined ? { startFallback } : {}), ...(effort ? { effort } : {}), ...(account !== undefined ? { account } : {}),
-    projectPath: value.projectPath, ...(projectId ? { projectId } : {}), ...(precheck ? { precheck } : precheckClear ? { precheckClear: true as const } : {}), ...(stop ? { stop } : {}), ...(chat ? { chat } : {}), ...(notify !== undefined ? { notifyParent: notify } : {}),
-    ...(iso?.kind === 'worktree' ? { isolation: { kind: 'worktree' as const } } : iso?.kind === 'copy' ? { isolation: { kind: 'copy' as const } } : {}) };
+  return checkRaw(CHECK.input, raw, now, allowMissingModel, editing);
 }
 
 type ScheduleSaveDefaults = Pick<ScheduleInput, 'account' | 'engineAny' | 'chat'>;
@@ -425,101 +412,21 @@ export function checkScheduleSaveInput(raw: unknown, editing: boolean, existing?
 }
 
 export function checkScheduleEngineAccount(engineAny: ScheduleInput['engineAny'], account: ScheduleInput['account']): void {
-  if (engineAny && account !== 'auto') throw new WireError(wire('wireWork.schedule.engineAnyAccount'), undefined, 'schedule-engine-any-account');
+  if (engineAny && account !== 'auto') throw engineAnyAccountError();
 }
 
 export function checkScheduleEngineChat(engineAny: ScheduleInput['engineAny'], chat: ScheduleInput['chat']): void {
-  if (engineAny && chat?.kind === 'same') throw new WireError(scheduleStartReason(workText.in('ko', 'workPanels.schedule.engineAnySameChat'),
-      workText.in('en', 'workPanels.schedule.engineAnySameChat'), 'schedule-engine-any-same-chat'), undefined, 'schedule-engine-any-same-chat');
+  if (engineAny && chat?.kind === 'same') throw reason('engineAnySameChat', 'schedule-engine-any-same-chat');
 }
 
 /** Preserve empty models on input. At save time fill a model from the same engine and revalidate. */
 export function checkScheduleModel(value: unknown, engine: ScheduleInput['engine'], allowMissing = false): string {
-  if (value === undefined || (typeof value === 'string' && !value.trim())) {
-    if (allowMissing) return '';
-    throw new WireError(wire('wireGithub.schedule.modelMissing', { engine }));
-  }
-  if (typeof value !== 'string' || value.length > 128) throw new WireError(wire('wireGithub.schedule.model'), '모델을 확인해 줘.');
-  return value;
-}
-
-/** Accept notifyParent only alongside chat kind same in the same request. Preserve the distinction between omitted and false. */
-function checkNotifyParent(notify: unknown, chat: ScheduleInput['chat']): boolean | undefined {
-  if (notify !== undefined && typeof notify !== 'boolean') throw new WireError(wire('wireGithub.schedule.chatShape'));
-  if (notify !== undefined && chat?.kind !== 'same') throw new WireError(wire('wireGithub.schedule.notifyNeedsSameChat'));
-  return notify;
-}
-
-/**
- * Validate script triggers and keep only source-specific fields. Delegation session ID is optional and task ID required (backend checks existence).
- * Require a nonempty connector command under local single-line rules and allow an optional absolute command directory. Reject capture filter fields.
- */
-function checkScriptTrigger(raw: unknown): ScriptTrigger {
-  const value = raw as Record<string, unknown> | null;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new WireError(wire('wireWork.schedule.fieldShape', { field: 'script.on' }));
-  const id = (item: unknown): item is string => typeof item === 'string' && item.length > 0 && item.length <= TRIGGER_ID_MAX && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(item);
-  const badId = (field: string) => new WireError(wire('wireWork.schedule.triggerId', { field, max: TRIGGER_ID_MAX }));
-  switch (value.source) {
-    case 'delegation': {
-      if (value.sessionId !== undefined && value.sessionId !== '' && !id(value.sessionId)) throw badId('script.on.sessionId');
-      return { source: 'delegation', ...(id(value.sessionId) ? { sessionId: value.sessionId } : {}) };
-    }
-    case 'task': {
-      if (!id(value.scheduleId)) throw badId('script.on.scheduleId');
-      return { source: 'task', scheduleId: value.scheduleId };
-    }
-    case 'webhook': return { source: 'webhook' };
-    case 'connector': {
-      const command = typeof value.command === 'string' ? value.command.trim() : '';
-      if (command.length < 1 || command.length > PRECHECK_COMMAND_MAX) throw new WireError(wire('wireWork.schedule.localCommandLength', { max: PRECHECK_COMMAND_MAX }));
-      if (COMMAND_CONTROL.test(command)) throw new WireError(wire('wireWork.schedule.localCommandOneLine'));
-      const cwd = typeof value.cwd === 'string' ? value.cwd.trim() : undefined;
-      if (value.cwd !== undefined && value.cwd !== '' && (!cwd || cwd.length > PATH_MAX || cwd.includes('\0') || !isAbsolute(cwd))) throw new WireError(wire('wireWork.schedule.triggerCwd', { max: PATH_MAX }));
-      return { source: 'connector', command, ...(cwd ? { cwd } : {}) };
-    }
-    default: throw new WireError(wire('wireWork.schedule.triggerSource'));
-  }
-}
-
-function checkLocalInput(value: Record<string, unknown>, name: string, now: number): ScheduleInput {
-  const raw = value.local as Record<string, unknown> | null | undefined;
-  if (raw == null) throw new WireError(wire('wireWork.schedule.aiEvery'));
-  const repeat = checkRepeat(value.repeat, now);
-  if (repeat.kind === 'github') throw new WireError(wire('wireWork.schedule.localRepeatPair'));
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw new WireError(wire('wireWork.schedule.fieldShape', { field: 'local' }));
-  const command = typeof raw.command === 'string' ? raw.command.trim() : '';
-  if (command.length < 1 || command.length > PRECHECK_COMMAND_MAX) throw new WireError(wire('wireWork.schedule.localCommandLength', { max: PRECHECK_COMMAND_MAX }));
-  if (COMMAND_CONTROL.test(command)) throw new WireError(wire('wireWork.schedule.localCommandOneLine'));
-  const timeoutSeconds = raw.timeoutSeconds ?? LOCAL_TIMEOUT_DEFAULT;
-  if (typeof timeoutSeconds !== 'number' || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > LOCAL_TIMEOUT_MAX) throw new WireError(wire('wireWork.schedule.localTimeout', { max: LOCAL_TIMEOUT_MAX }));
-  if (value.precheck !== undefined && value.precheck !== null) throw new WireError(wire('wireWork.schedule.localUnsupported', { field: 'precheck' }));
-  if (checkScheduleStop(value.stop)) throw new WireError(wire('wireWork.schedule.localUnsupported', { field: 'stop' }));
-  const prompt = typeof value.prompt === 'string' ? value.prompt : '';
-  if (prompt.length > SCHEDULE_PROMPT_MAX) throw new WireError(wire('wireGithub.schedule.promptLength', { max: SCHEDULE_PROMPT_MAX }));
-  const engine = ENGINE_IDS.find(id => id === value.engine);
-  if (value.engine !== undefined && !engine) throw new WireError(wire('wireGithub.schedule.engine'));
-  const model = value.model === undefined || value.model === '' ? undefined : value.model;
-  if (model !== undefined && (typeof model !== 'string' || model.length > 128)) throw new WireError(wire('wireGithub.schedule.model'));
-  if (typeof value.projectPath !== 'string' || !value.projectPath || value.projectPath.length > PATH_MAX) throw new WireError(wire('wireGithub.schedule.projectPath'));
-  const projectId = typeof value.projectId === 'string' && value.projectId && value.projectId.length <= 128 ? value.projectId : undefined;
-  // Effort and account for script AI judgment runs. Inherit stored values when omitted.
-  const effort = value.effort === null ? '' : typeof value.effort === 'string' && value.effort.length <= 40 ? value.effort.trim() : undefined;
-  const account = value.account === null ? '' : typeof value.account === 'string' && value.account.length <= 128 ? value.account.trim() : undefined;
-  return { name, prompt, repeat, local: { command, timeoutSeconds }, projectPath: value.projectPath, ...(projectId ? { projectId } : {}),
-    ...(engine ? { engine } : {}), ...(model !== undefined ? { model: model as string } : {}), ...(effort !== undefined ? { effort } : {}), ...(account !== undefined ? { account } : {}) } as ScheduleInput;
+  return checkRaw(CHECK.model, value === undefined ? '' : value, 0, allowMissing, false, { engine });
 }
 
 /** Validate execution chat. Absence returns undefined (new each time on creation, unchanged on edit). Allow new, same or none and string sessionId, treating empty strings as absent. Drop unknown fields. */
 export function checkScheduleChat(raw: unknown): ScheduleInput['chat'] {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw new WireError(wire('wireGithub.schedule.chatShape'));
-  const value = raw as Record<string, unknown>;
-  if (value.kind === 'new') return { kind: 'new' };
-  if (value.kind === 'none') return { kind: 'none' };
-  if (value.kind !== 'same') throw new WireError(wire('wireGithub.schedule.chatShape'));
-  if (value.sessionId === undefined || value.sessionId === null || value.sessionId === '') return { kind: 'same' };
-  if (typeof value.sessionId !== 'string' || value.sessionId.length > 128) throw new WireError(wire('wireGithub.schedule.chatShape'));
-  return { kind: 'same', sessionId: value.sessionId };
+  return checkRaw(CHECK.chat, raw, 0);
 }
 
 /**
@@ -527,32 +434,6 @@ export function checkScheduleChat(raw: unknown): ScheduleInput['chat'] {
  */
 export function sameChatUsable(session: Session | undefined): session is Session {
   return session !== undefined && !session.temporary && !session.terminal && !session.settingsAssistant;
-}
-
-/**
- * Validate optional stop conditions. Require integer maxRuns from 1 to 999 and normalize until to zoned ISO, interpreting unzoned YYYY-MM-DDTHH:MM locally.
- * Require 1–500 characters for when. Drop unknown fields and return undefined if all three are absent. Only saving new or changed values checks for future times.
- */
-export function checkScheduleStop(raw: unknown): ScheduleStop | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw new WireError(wire('wireWork.schedule.stopShape'));
-  const value = raw as Record<string, unknown>;
-  const out: ScheduleStop = {};
-  if (value.maxRuns !== undefined && value.maxRuns !== null) {
-    if (typeof value.maxRuns !== 'number' || !Number.isInteger(value.maxRuns) || value.maxRuns < 1 || value.maxRuns > SCHEDULE_STOP_RUNS_MAX) throw new WireError(wire('wireWork.schedule.stopRuns'));
-    out.maxRuns = value.maxRuns;
-  }
-  if (value.until !== undefined && value.until !== null) {
-    const at = typeof value.until !== 'string' ? undefined : ZONED.test(value.until) ? Date.parse(value.until) : onceMs(value.until);
-    if (at === undefined || !Number.isFinite(at)) throw new WireError(wire('wireWork.schedule.stopUntil'));
-    out.until = new Date(at).toISOString();
-  }
-  if (value.when !== undefined && value.when !== null) {
-    const when = typeof value.when === 'string' ? value.when.normalize('NFC').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim() : '';
-    if (when.length < 1 || when.length > SCHEDULE_STOP_WHEN_MAX) throw new WireError(wire('wireWork.schedule.stopWhen'));
-    out.when = when;
-  }
-  return Object.keys(out).length ? out : undefined;
 }
 
 /** Completion reason or undefined if unfinished. Infer 'once' for legacy records without doneReason only when repeat is once. */
@@ -594,21 +475,6 @@ function describeStop(stop: ScheduleStop | undefined): CardParts | undefined {
   if (stop.when !== undefined) parts.push(wire('wireWork.appActionCard.scheduleStopWhen', { text: clipValue(stop.when.replace(/\s+/g, ' '), 120) }));
   if (!parts.length) return undefined;
   return [wire('wireWork.appActionCard.scheduleStopHead'), ...parts.flatMap((part, index) => (index ? [' · ', part] : [part]))];
-}
-
-/**
- * Validate optional prechecks for time-based schedules only. Return undefined if absent. Require a single-line command of 1–2,000 characters without line breaks or controls except tabs.
- * Drop unknown fields.
- */
-export function checkPrecheck(raw: unknown, repeat: ScheduleRepeat): SchedulePrecheck | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  const value = raw as Record<string, unknown>;
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw new WireError(wire('wireGithub.schedule.precheckInvalid'), '사전 검사 설정을 확인해 줘.');
-  if (repeat.kind === 'github') throw new WireError(wire('wireGithub.schedule.precheckRepeatOnly'));
-  const command = typeof value.command === 'string' ? value.command.trim() : '';
-  if (command.length < 1 || command.length > PRECHECK_COMMAND_MAX) throw new WireError(wire('wireGithub.schedule.precheckCommandLength', { max: PRECHECK_COMMAND_MAX }), `사전 검사 명령은 1자부터 ${PRECHECK_COMMAND_MAX}자까지 한 줄로 적어 줘.`);
-  if (COMMAND_CONTROL.test(command)) throw new WireError(wire('wireGithub.schedule.precheckCommandOneLine'), '사전 검사 명령은 줄바꿈 없이 한 줄로 적어 줘.');
-  return { command, ...(value.attachOutput === true ? { attachOutput: true as const } : {}) };
 }
 
 /**

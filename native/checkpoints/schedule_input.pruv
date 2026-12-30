@@ -1,0 +1,749 @@
+// Schedule input checks of src/backend/schedules.ts. The caller passes the raw value as JSON with the host facts
+// (local and zoned times, URL and folder form) and gets an error number or the accepted value as JSON.
+// Error numbers are named in src/backend/schedule-input-native.ts. Lengths are JS UTF-16 units.
+pub struct SiAsk {
+  // 0 unreadable one-time repeat.at, 1 past, 2 future.
+  once: i64,
+  // ISO text of stop.until, empty when unreadable.
+  until: String,
+  // script.url parses as http(s). script.on.cwd is absolute.
+  url: bool, cwd: bool,
+  allow_missing_model: bool, editing: bool,
+  name_max: i64, prompt_max: i64, path_max: i64, command_max: i64, every_max: i64,
+  url_max: i64, profile_max: i64, trigger_id_max: i64, stop_runs_max: i64, stop_when_max: i64,
+  timeout_default: i64, timeout_max: i64,
+  engines: Vec<String>, tiers: Vec<String>
+}
+
+pub struct SiReply { code: i64, value: String }
+
+// kind 0 the whole input, 1 a repeat alone, 2 a chat link alone, 3 a model alone.
+pub fn schedule_check(json: str, kind: i64, ask: SiAsk) -> SiReply ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  let mut code: i64 = 0;
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(json));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { code = 1; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if kind == 1 { code = si_repeat(doc,0,ask,inout o); }
+      else if kind == 2 {
+        let chat: SiChat = si_chat(doc,0);
+        code = chat.code;
+        si_put_chat(inout o,doc,chat);
+      } else if kind == 3 {
+        code = si_model(doc,0,ask.allow_missing_model);
+        if code == 0 { si_put_model(inout o,doc,0); }
+      } else { code = si_input(doc,ask,inout o); }
+    }
+  }
+  if code != 0 { return SiReply { code: code, value: string_new() }; }
+  return SiReply { code: 0, value: lossy(o) };
+}
+
+// A member of an object, or -1. Arrays and other values have no members.
+fn si_get(doc: crate::json::JsonDocument, id: i64, key: str) -> i64
+  requires crate::json::doc_members(doc)
+  ensures result >= 0 ==> result < len(doc.tape)/6
+{
+  if id < 0 { return -1; }
+  let found: i64 = crate::access::field(doc,id,key);
+  if found < 0 || found >= len(doc.tape)/6 { return -1; }
+  return found;
+}
+
+// -1 missing, 0 null, 1 false, 2 true, 3 number, 4 string, 5 array, 6 object.
+fn si_kind(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 { return -1; }
+  return crate::access::kind(doc,id);
+}
+
+fn si_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 || id >= len(doc.tape)/6 { return string_new(); }
+  return gj_string(doc,id);
+}
+
+// The value as it stands in the source.
+fn si_raw(inout o: [u8], doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if id < 0 { gj(inout o,"null"); return; }
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status == 0 { gj_bytes(inout o,subview(doc.source,s.start,s.end)); }
+}
+
+fn si_member(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if id < 0 { return; }
+  gj(inout o,name);
+  si_raw(inout o,doc,id);
+}
+
+fn si_quoted(inout o: [u8], name: str, text: str) -> () ! alloc {
+  gj(inout o,name);
+  gj_quote(inout o,str_bytes(text));
+}
+
+// A safe integer from the source, or one below every accepted range.
+fn si_int(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  if si_kind(doc,id) != 3 { return -1; }
+  let n: crate::access::Number = crate::access::number(doc,id);
+  if n.status != 0 || !n.has_integer { return -1; }
+  return n.integer;
+}
+
+fn si_has(list: Vec<String>, value: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),value) { return true; } }
+  return false;
+}
+
+// Code point of a control character starting at i, or -1. Covers C0, DEL, C1 and the two line separators.
+fn si_control_at(b: [u8], i: i64) -> i64 {
+  if i < 0 || i >= len(b) { return -1; }
+  let c: i64 = b[i];
+  if c < 32 || c == 127 { return c; }
+  if c == 194 && i+1 < len(b) && b[i+1] >= 128 && b[i+1] <= 159 { return b[i+1]; }
+  if c == 226 && i+2 < len(b) && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return 8232; }
+  return -1;
+}
+
+// allow_a and allow_b are exempt code points, or -2. Commands exempt the tab only, as COMMAND_CONTROL in src/shared does.
+fn si_has_control(text: str, allow_a: i64, allow_b: i64) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) {
+    let c: i64 = si_control_at(b,i);
+    if c >= 0 && c != allow_a && c != allow_b { return true; }
+  }
+  return false;
+}
+
+// Replace each control character with a space, keeping the exempt ones.
+fn si_spaced(text: str, allow_a: i64, allow_b: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b)+2 decreases len(b)+2-i {
+    let c: i64 = si_control_at(b,i);
+    if c < 0 || c == allow_a || c == allow_b { gj_byte(inout out,b[i]); i = i+1; continue; }
+    gj_byte(inout out,32);
+    if c == 8232 { i = i+3; } else if c >= 128 { i = i+2; } else { i = i+1; }
+  }
+  return lossy(out);
+}
+
+fn si_trim(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let s: Span = trimmed(b,0,len(b));
+  return lossy(subview(b,s.start,s.end));
+}
+
+fn si_units(text: str) -> i64 { return u16_len(str_bytes(text)); }
+
+fn si_nul(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) { if b[i] == 0 { return true; } }
+  return false;
+}
+
+// A nonempty string of at most max units.
+fn si_text(doc: crate::json::JsonDocument, id: i64, max: i64) -> bool ! alloc {
+  if si_kind(doc,id) != 4 { return false; }
+  let value: String = si_string(doc,id);
+  return len(value) > 0 && si_units(value) <= max;
+}
+
+// Readers of a string member. Other kinds read as empty, so callers check the kind where it matters.
+fn si_read_units(doc: crate::json::JsonDocument, id: i64) -> i64 ! alloc {
+  let value: String = si_string(doc,id);
+  return si_units(value);
+}
+
+fn si_read_trim(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if si_kind(doc,id) != 4 { return string_new(); }
+  let value: String = si_string(doc,id);
+  return si_trim(value);
+}
+
+fn si_read_listed(doc: crate::json::JsonDocument, id: i64, list: Vec<String>) -> bool ! alloc {
+  if si_kind(doc,id) != 4 { return false; }
+  let value: String = si_string(doc,id);
+  return si_has(list,value);
+}
+
+fn si_empty_text(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  if si_kind(doc,id) != 4 { return false; }
+  let value: String = si_string(doc,id);
+  return len(value) == 0;
+}
+
+// NFC, controls replaced by spaces, trimmed.
+fn si_read_clean(doc: crate::json::JsonDocument, id: i64, allow_a: i64, allow_b: i64) -> String ! alloc {
+  if si_kind(doc,id) != 4 { return string_new(); }
+  let value: String = si_string(doc,id);
+  let composed: String = text_nfc(value);
+  let spaced: String = si_spaced(composed,allow_a,allow_b);
+  return si_trim(spaced);
+}
+
+fn si_two(b: [u8], i: i64, max: i64) -> bool {
+  if i < 0 || i >= len(b)-1 { return false; }
+  if b[i] < 48 || b[i] > 57 || b[i+1] < 48 || b[i+1] > 57 { return false; }
+  return (b[i]-48)*10+b[i+1]-48 <= max;
+}
+
+// HH:MM from 00:00 to 23:59.
+fn si_time(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  return len(b) == 5 && b[2] == 58 && si_two(b,0,23) && si_two(b,3,59);
+}
+
+fn si_read_time(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let value: String = si_string(doc,id);
+  return si_time(value);
+}
+
+fn si_login_char(c: i64) -> bool { return (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122) || c == 45; }
+
+// ^[A-Za-z0-9-]{1,39}(\[bot\])?$
+fn si_login(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = len(b);
+  if n >= 5 && b[n-5] == 91 && b[n-4] == 98 && b[n-3] == 111 && b[n-2] == 116 && b[n-1] == 93 { n = n-5; }
+  if n < 1 || n > 39 { return false; }
+  for i in 0..n { if !si_login_char(b[i]) { return false; } }
+  return true;
+}
+
+fn si_repeat(doc: crate::json::JsonDocument, id: i64, ask: SiAsk, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let shape: i64 = si_kind(doc,id);
+  if shape != 5 && shape != 6 { return 40; }
+  let kind_id: i64 = si_get(doc,id,"kind");
+  let kind: String = if si_kind(doc,kind_id) == 4 { si_string(doc,kind_id) } else { string_new() };
+  let time_id: i64 = si_get(doc,id,"time");
+  let time_ok: bool = si_kind(doc,time_id) == 4 && si_read_time(doc,time_id);
+  if kind == "hourly" {
+    let minute_id: i64 = si_get(doc,id,"minute");
+    let minute: i64 = si_int(doc,minute_id);
+    if minute < 0 || minute > 59 { return 42; }
+    gj(inout o,"{\"kind\":\"hourly\"");
+    si_member(inout o,",\"minute\":",doc,minute_id);
+    gj(inout o,"}");
+    return 0;
+  }
+  if kind == "daily" || kind == "weekdays" {
+    if !time_ok { return 41; }
+    si_quoted(inout o,"{\"kind\":",kind);
+    si_member(inout o,",\"time\":",doc,time_id);
+    gj(inout o,"}");
+    return 0;
+  }
+  if kind == "weekly" {
+    let day_id: i64 = si_get(doc,id,"day");
+    let day: i64 = si_int(doc,day_id);
+    if day < 0 || day > 6 { return 43; }
+    if !time_ok { return 41; }
+    gj(inout o,"{\"kind\":\"weekly\"");
+    si_member(inout o,",\"day\":",doc,day_id);
+    si_member(inout o,",\"time\":",doc,time_id);
+    gj(inout o,"}");
+    return 0;
+  }
+  if kind == "once" {
+    let at: i64 = si_get(doc,id,"at");
+    if si_kind(doc,at) != 4 || ask.once == 0 { return 44; }
+    if ask.once == 1 { return 45; }
+    gj(inout o,"{\"kind\":\"once\"");
+    si_member(inout o,",\"at\":",doc,at);
+    gj(inout o,"}");
+    return 0;
+  }
+  if kind == "github" { return si_github(doc,id,inout o); }
+  if kind == "every" {
+    let seconds_id: i64 = si_get(doc,id,"seconds");
+    let seconds: i64 = si_int(doc,seconds_id);
+    if seconds < 1 || seconds > ask.every_max { return 46; }
+    gj(inout o,"{\"kind\":\"every\"");
+    si_member(inout o,",\"seconds\":",doc,seconds_id);
+    gj(inout o,"}");
+    return 0;
+  }
+  return 40;
+}
+
+// Trimmed strings of an array. Other items read as empty.
+fn si_names(doc: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let end: i64 = gj_end(doc,id);
+  let mut item: i64 = gj_first(doc,id);
+  while item < end && len(out) < 64 invariant 0 <= item && end <= len(doc.tape)/6 && len(out) <= 64 decreases end-item {
+    let name: String = si_read_trim(doc,item);
+    out = vec_push::<String>(move out,move name);
+    item = gj_next(doc,item);
+  }
+  return move out;
+}
+
+// Logins are ASCII after the login check.
+fn si_lower(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    gj_byte(inout out,if 65 <= c && c <= 90 { c+32 } else { c });
+  }
+  return lossy(out);
+}
+
+// Append ,"name":[...] with the first of each value, comparing lowercase forms when fold is set.
+fn si_put_names(inout o: [u8], name: str, list: Vec<String>, fold: bool) -> () ! alloc
+{
+  let mut seen: Vec<String> = vec_new::<String>();
+  gj(inout o,name);
+  gj(inout o,"[");
+  let mut first: bool = true;
+  for i in 0..len(list) invariant len(seen) <= i {
+    let value: ref str = vec_get::<String>(list,i);
+    let key: String = if fold { si_lower(value) } else { string_from(value) };
+    if si_has(seen,key) { continue; }
+    seen = vec_push::<String>(move seen,move key);
+    if !first { gj(inout o,","); }
+    first = false;
+    gj_quote(inout o,str_bytes(value));
+  }
+  gj(inout o,"]");
+}
+
+fn si_github(doc: crate::json::JsonDocument, id: i64, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let event_id: i64 = si_get(doc,id,"event");
+  let event: String = if si_kind(doc,event_id) == 4 { si_string(doc,event_id) } else { string_new() };
+  if event != "pr-opened" && event != "checks-failed" && event != "issue-labeled" { return 47; }
+  let issue: bool = event == "issue-labeled";
+  si_quoted(inout o,"{\"kind\":\"github\",\"event\":",event);
+  let branch_id: i64 = si_get(doc,id,"branch");
+  let branch_kind: i64 = si_kind(doc,branch_id);
+  if branch_kind >= 0 && !si_empty_text(doc,branch_id) {
+    if issue { return 48; }
+    if branch_kind != 4 { return 49; }
+    let branch: String = si_string(doc,branch_id);
+    let cut: String = si_trim(branch);
+    if len(cut) < 1 || si_units(branch) > 100 || si_has_control(branch,-2,-2) { return 49; }
+    si_quoted(inout o,",\"branch\":",cut);
+  }
+  let labels_id: i64 = si_get(doc,id,"labels");
+  let labels_kind: i64 = si_kind(doc,labels_id);
+  if issue {
+    if labels_kind != 5 { return 50; }
+    let count: i64 = crate::access::array_length(doc,labels_id);
+    if count < 1 || count > 10 { return 50; }
+    let names: Vec<String> = si_names(doc,labels_id);
+    for i in 0..len(names) {
+      let name: ref str = vec_get::<String>(names,i);
+      if len(name) < 1 || si_units(name) > 50 || si_has_control(name,-2,-2) { return 51; }
+    }
+    si_put_names(inout o,",\"labels\":",names,false);
+  } else if labels_kind >= 0 && !(labels_kind == 5 && crate::access::array_length(doc,labels_id) == 0) {
+    return 52;
+  }
+  let authors_id: i64 = si_get(doc,id,"authors");
+  if si_kind(doc,authors_id) >= 0 {
+    if si_kind(doc,authors_id) != 5 { return 53; }
+    let count: i64 = crate::access::array_length(doc,authors_id);
+    if count < 0 || count > 20 { return 53; }
+    let names: Vec<String> = si_names(doc,authors_id);
+    for i in 0..len(names) { if !si_login(vec_get::<String>(names,i)) { return 54; } }
+    if len(names) > 0 { si_put_names(inout o,",\"authors\":",names,true); }
+  }
+  let drafts: i64 = si_kind(doc,si_get(doc,id,"drafts"));
+  if drafts >= 0 && drafts != 1 {
+    if drafts != 2 || event != "pr-opened" { return 55; }
+    gj(inout o,",\"drafts\":true");
+  }
+  let anyone: i64 = si_kind(doc,si_get(doc,id,"anyone"));
+  if anyone >= 0 && anyone != 1 {
+    if anyone != 2 { return 56; }
+    gj(inout o,",\"anyone\":true");
+  }
+  gj(inout o,"}");
+  return 0;
+}
+
+// A blank model is kept empty where the caller fills it at save time.
+fn si_model(doc: crate::json::JsonDocument, id: i64, allow_missing: bool) -> i64 ! alloc {
+  let kind: i64 = si_kind(doc,id);
+  let shown: String = si_read_trim(doc,id);
+  if kind == -1 || (kind == 4 && len(shown) == 0) {
+    if allow_missing { return 0; }
+    return 31;
+  }
+  if kind != 4 || si_read_units(doc,id) > 128 { return 32; }
+  return 0;
+}
+
+fn si_put_model(inout o: [u8], doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let shown: String = si_read_trim(doc,id);
+  if len(shown) == 0 { gj(inout o,"\"\""); } else { si_raw(inout o,doc,id); }
+}
+
+// kind 0 absent, 1 new, 2 none, 3 same. session is the kept conversation or -1.
+struct SiChat { code: i64, kind: i64, session: i64 }
+
+fn si_chat(doc: crate::json::JsonDocument, id: i64) -> SiChat ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let shape: i64 = si_kind(doc,id);
+  if shape == -1 || shape == 0 { return SiChat { code: 0, kind: 0, session: -1 }; }
+  if shape != 6 { return SiChat { code: 19, kind: 0, session: -1 }; }
+  let kind_id: i64 = si_get(doc,id,"kind");
+  let kind: String = if si_kind(doc,kind_id) == 4 { si_string(doc,kind_id) } else { string_new() };
+  if kind == "new" { return SiChat { code: 0, kind: 1, session: -1 }; }
+  if kind == "none" { return SiChat { code: 0, kind: 2, session: -1 }; }
+  if kind != "same" { return SiChat { code: 19, kind: 0, session: -1 }; }
+  let session: i64 = si_get(doc,id,"sessionId");
+  let session_kind: i64 = si_kind(doc,session);
+  if session_kind == -1 || session_kind == 0 { return SiChat { code: 0, kind: 3, session: -1 }; }
+  if session_kind != 4 { return SiChat { code: 19, kind: 0, session: -1 }; }
+  let value: String = si_string(doc,session);
+  if len(value) == 0 { return SiChat { code: 0, kind: 3, session: -1 }; }
+  if si_units(value) > 128 { return SiChat { code: 19, kind: 0, session: -1 }; }
+  return SiChat { code: 0, kind: 3, session: session };
+}
+
+fn si_put_chat(inout o: [u8], doc: crate::json::JsonDocument, chat: SiChat) -> () ! alloc {
+  if chat.kind == 1 { gj(inout o,"{\"kind\":\"new\"}"); }
+  else if chat.kind == 2 { gj(inout o,"{\"kind\":\"none\"}"); }
+  else if chat.kind == 3 {
+    gj(inout o,"{\"kind\":\"same\"");
+    si_member(inout o,",\"sessionId\":",doc,chat.session);
+    gj(inout o,"}");
+  }
+}
+
+fn si_notify(doc: crate::json::JsonDocument, id: i64, chat: SiChat) -> i64 {
+  let kind: i64 = si_kind(doc,id);
+  if kind == -1 { return 0; }
+  if kind != 1 && kind != 2 { return 19; }
+  if chat.kind != 3 { return 20; }
+  return 0;
+}
+
+fn si_stop(doc: crate::json::JsonDocument, id: i64, ask: SiAsk, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let shape: i64 = si_kind(doc,id);
+  if shape == -1 || shape == 0 { return 0; }
+  if shape != 6 { return 57; }
+  let mut body: [u8] = alloc(0,0);
+  let runs_id: i64 = si_get(doc,id,"maxRuns");
+  if si_kind(doc,runs_id) > 0 {
+    let runs: i64 = si_int(doc,runs_id);
+    if runs < 1 || runs > ask.stop_runs_max { return 58; }
+    si_member(inout body,",\"maxRuns\":",doc,runs_id);
+  }
+  if si_kind(doc,si_get(doc,id,"until")) > 0 {
+    if len(ask.until) == 0 { return 59; }
+    si_quoted(inout body,",\"until\":",ask.until);
+  }
+  let when_id: i64 = si_get(doc,id,"when");
+  if si_kind(doc,when_id) > 0 {
+    let when: String = si_read_clean(doc,when_id,9,10);
+    if len(when) < 1 || si_units(when) > ask.stop_when_max { return 60; }
+    si_quoted(inout body,",\"when\":",when);
+  }
+  if len(body) > 0 {
+    gj(inout o,"{");
+    gj_bytes(inout o,subview(body,1,len(body)));
+    gj(inout o,"}");
+  }
+  return 0;
+}
+
+fn si_trigger_id(doc: crate::json::JsonDocument, id: i64, max: i64) -> bool ! alloc {
+  if si_kind(doc,id) != 4 { return false; }
+  let value: String = si_string(doc,id);
+  return len(value) > 0 && si_units(value) <= max && !si_has_control(value,-2,-2);
+}
+
+fn si_trigger(doc: crate::json::JsonDocument, id: i64, ask: SiAsk, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if si_kind(doc,id) != 6 { return 10; }
+  let source_id: i64 = si_get(doc,id,"source");
+  let source: String = if si_kind(doc,source_id) == 4 { si_string(doc,source_id) } else { string_new() };
+  if source == "delegation" {
+    let session: i64 = si_get(doc,id,"sessionId");
+    let kind: i64 = si_kind(doc,session);
+    let good: bool = si_trigger_id(doc,session,ask.trigger_id_max);
+    if kind >= 0 && !si_empty_text(doc,session) && !good { return 11; }
+    gj(inout o,"{\"source\":\"delegation\"");
+    if good { si_member(inout o,",\"sessionId\":",doc,session); }
+    gj(inout o,"}");
+    return 0;
+  }
+  if source == "task" {
+    let task: i64 = si_get(doc,id,"scheduleId");
+    if !si_trigger_id(doc,task,ask.trigger_id_max) { return 12; }
+    gj(inout o,"{\"source\":\"task\"");
+    si_member(inout o,",\"scheduleId\":",doc,task);
+    gj(inout o,"}");
+    return 0;
+  }
+  if source == "webhook" { gj(inout o,"{\"source\":\"webhook\"}"); return 0; }
+  if source != "connector" { return 16; }
+  let command_id: i64 = si_get(doc,id,"command");
+  let command: String = si_read_trim(doc,command_id);
+  if len(command) < 1 || si_units(command) > ask.command_max { return 13; }
+  if si_has_control(command,9,-2) { return 14; }
+  let cwd_id: i64 = si_get(doc,id,"cwd");
+  let cwd_kind: i64 = si_kind(doc,cwd_id);
+  let cwd: String = si_read_trim(doc,cwd_id);
+  if cwd_kind >= 0 && !si_empty_text(doc,cwd_id)
+    && (len(cwd) == 0 || si_units(cwd) > ask.path_max || si_nul(cwd) || !ask.cwd) { return 15; }
+  si_quoted(inout o,"{\"source\":\"connector\",\"command\":",command);
+  if len(cwd) > 0 { si_quoted(inout o,",\"cwd\":",cwd); }
+  gj(inout o,"}");
+  return 0;
+}
+
+// The fields of a local command task after its name. script marks the fixed command of a script task,
+// whose local field is left out.
+fn si_local(doc: crate::json::JsonDocument, ask: SiAsk, script: bool, name: str, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let local: i64 = si_get(doc,0,"local");
+  let local_kind: i64 = si_kind(doc,local);
+  if !script && (local_kind == -1 || local_kind == 0) { return 22; }
+  let mut repeat: [u8] = alloc(0,0);
+  let repeat_id: i64 = si_get(doc,0,"repeat");
+  let failed: i64 = si_repeat(doc,repeat_id,ask,inout repeat);
+  if failed != 0 { return failed; }
+  let repeat_kind: String = si_string(doc,si_get(doc,repeat_id,"kind"));
+  if repeat_kind == "github" { return 23; }
+  let mut command: String = string_new();
+  let mut timeout: i64 = ask.timeout_default;
+  if !script {
+    if local_kind != 6 { return 24; }
+    let command_id: i64 = si_get(doc,local,"command");
+    command = si_read_trim(doc,command_id);
+    if len(command) < 1 || si_units(command) > ask.command_max { return 13; }
+    if si_has_control(command,9,-2) { return 14; }
+    let timeout_id: i64 = si_get(doc,local,"timeoutSeconds");
+    if si_kind(doc,timeout_id) > 0 { timeout = si_int(doc,timeout_id); }
+    if timeout < 1 || timeout > ask.timeout_max { return 25; }
+  }
+  if si_kind(doc,si_get(doc,0,"precheck")) > 0 { return 26; }
+  let mut stop: [u8] = alloc(0,0);
+  let stopped_by: i64 = si_stop(doc,si_get(doc,0,"stop"),ask,inout stop);
+  if stopped_by != 0 { return stopped_by; }
+  if len(stop) > 0 { return 27; }
+  let prompt_id: i64 = si_get(doc,0,"prompt");
+  let prompt_text: bool = si_kind(doc,prompt_id) == 4;
+  if prompt_text && si_read_units(doc,prompt_id) > ask.prompt_max { return 72; }
+  let engine_id: i64 = si_get(doc,0,"engine");
+  let engine_known: bool = si_read_listed(doc,engine_id,ask.engines);
+  if si_kind(doc,engine_id) >= 0 && !engine_known { return 73; }
+  let model_id: i64 = si_get(doc,0,"model");
+  let model_kind: i64 = si_kind(doc,model_id);
+  let has_model: bool = model_kind >= 0 && !si_empty_text(doc,model_id);
+  if has_model && (model_kind != 4 || si_read_units(doc,model_id) > 128) { return 74; }
+  let path_id: i64 = si_get(doc,0,"projectPath");
+  if !si_text(doc,path_id,ask.path_max) { return 75; }
+  si_quoted(inout o,"{\"name\":",name);
+  gj(inout o,",\"prompt\":");
+  if prompt_text { si_raw(inout o,doc,prompt_id); } else { gj(inout o,"\"\""); }
+  gj(inout o,",\"repeat\":");
+  gj_bytes(inout o,repeat);
+  if !script {
+    si_quoted(inout o,",\"local\":{\"command\":",command);
+    gj(inout o,",\"timeoutSeconds\":");
+    let seconds: String = string_push_int(string_new(),timeout);
+    gj(inout o,seconds);
+    gj(inout o,"}");
+  }
+  si_member(inout o,",\"projectPath\":",doc,path_id);
+  let project: i64 = si_get(doc,0,"projectId");
+  if si_text(doc,project,128) { si_member(inout o,",\"projectId\":",doc,project); }
+  if engine_known { si_member(inout o,",\"engine\":",doc,engine_id); }
+  if has_model { si_member(inout o,",\"model\":",doc,model_id); }
+  // Effort and account for script judgments. null clears, an omitted or unreadable value keeps the stored one.
+  si_cleared(inout o,",\"effort\":",doc,si_get(doc,0,"effort"),40);
+  si_cleared(inout o,",\"account\":",doc,si_get(doc,0,"account"),128);
+  return 0;
+}
+
+fn si_cleared(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64, max: i64) -> () ! alloc {
+  let kind: i64 = si_kind(doc,id);
+  if kind == 0 { gj(inout o,name); gj(inout o,"\"\""); }
+  else if kind == 4 {
+    let value: String = si_string(doc,id);
+    if si_units(value) <= max {
+      let cut: String = si_trim(value);
+      si_quoted(inout o,name,cut);
+    }
+  }
+}
+
+// null or a boolean. The caller has refused other kinds.
+fn si_fallback(inout o: [u8], doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  si_member(inout o,",\"startFallback\":",doc,id);
+}
+
+fn si_tail(inout o: [u8], doc: crate::json::JsonDocument, chat: SiChat) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if chat.kind != 0 { gj(inout o,",\"chat\":"); si_put_chat(inout o,doc,chat); }
+  si_member(inout o,",\"notifyParent\":",doc,si_get(doc,0,"notifyParent"));
+}
+
+fn si_precheck(doc: crate::json::JsonDocument, id: i64, github: bool, ask: SiAsk, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let shape: i64 = si_kind(doc,id);
+  if shape == -1 || shape == 0 { return 0; }
+  if shape != 6 { return 35; }
+  if github { return 37; }
+  let command_id: i64 = si_get(doc,id,"command");
+  let command: String = si_read_trim(doc,command_id);
+  if len(command) < 1 || si_units(command) > ask.command_max { return 38; }
+  if si_has_control(command,9,-2) { return 39; }
+  si_quoted(inout o,"{\"command\":",command);
+  if si_kind(doc,si_get(doc,id,"attachOutput")) == 2 { gj(inout o,",\"attachOutput\":true"); }
+  gj(inout o,"}");
+  return 0;
+}
+
+fn si_input(doc: crate::json::JsonDocument, ask: SiAsk, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let root: i64 = si_kind(doc,0);
+  if root != 5 && root != 6 { return 1; }
+  let name_id: i64 = si_get(doc,0,"name");
+  let name: String = si_read_clean(doc,name_id,-2,-2);
+  if len(name) < 1 || si_units(name) > ask.name_max { return 2; }
+  let any: i64 = si_get(doc,0,"engineAny");
+  let any_kind: i64 = si_kind(doc,any);
+  let tier_id: i64 = si_get(doc,any,"tier");
+  let tiered: bool = si_read_listed(doc,tier_id,ask.tiers);
+  if any_kind > 0 && (!tiered || any_kind != 6) { return 3; }
+  let script: i64 = si_get(doc,0,"script");
+  let script_kind: i64 = si_kind(doc,script);
+  let local_kind: i64 = si_kind(doc,si_get(doc,0,"local"));
+  let repeat_id: i64 = si_get(doc,0,"repeat");
+  let repeat_kind: String = si_string(doc,si_get(doc,repeat_id,"kind"));
+  let every: bool = repeat_kind == "every";
+  if tiered && (script_kind >= 0 || local_kind > 0 || every) { return 4; }
+  let fallback: i64 = si_get(doc,0,"startFallback");
+  let fallback_kind: i64 = si_kind(doc,fallback);
+  if fallback_kind > 0 && fallback_kind != 1 && fallback_kind != 2 { return 5; }
+  if script_kind >= 0 { return si_script_input(doc,ask,name,inout o); }
+  if local_kind > 0 || every {
+    let failed: i64 = si_local(doc,ask,false,name,inout o);
+    if failed != 0 { return failed; }
+    let chat: SiChat = si_chat(doc,si_get(doc,0,"chat"));
+    if chat.code != 0 { return chat.code; }
+    if chat.kind >= 2 || si_kind(doc,si_get(doc,0,"notifyParent")) == 2 { return 21; }
+    gj(inout o,"}");
+    return 0;
+  }
+  let prompt_id: i64 = si_get(doc,0,"prompt");
+  let prompt: String = if si_kind(doc,prompt_id) == 4 { si_string(doc,prompt_id) } else { string_new() };
+  let cut: String = si_trim(prompt);
+  if len(cut) == 0 || si_units(prompt) > ask.prompt_max { return 28; }
+  let engine_id: i64 = si_get(doc,0,"engine");
+  if !si_read_listed(doc,engine_id,ask.engines) { return 29; }
+  let model_id: i64 = si_get(doc,0,"model");
+  let model: i64 = si_model(doc,model_id,ask.allow_missing_model || tiered);
+  if model != 0 { return model; }
+  let path_id: i64 = si_get(doc,0,"projectPath");
+  if !si_text(doc,path_id,ask.path_max) { return 30; }
+  let effort: i64 = si_get(doc,0,"effort");
+  let account: i64 = si_get(doc,0,"account");
+  let account_kind: i64 = si_kind(doc,account);
+  if account_kind >= 0 && (account_kind != 4 || si_read_units(doc,account) > 128) { return 33; }
+  if (account_kind >= 0 || !ask.editing) && tiered && !(account_kind == 4 && si_string(doc,account) == "auto") { return 34; }
+  let mut repeat: [u8] = alloc(0,0);
+  let failed: i64 = si_repeat(doc,repeat_id,ask,inout repeat);
+  if failed != 0 { return failed; }
+  let mut precheck: [u8] = alloc(0,0);
+  let precheck_id: i64 = si_get(doc,0,"precheck");
+  let checked: i64 = si_precheck(doc,precheck_id,repeat_kind == "github",ask,inout precheck);
+  if checked != 0 { return checked; }
+  let clear: i64 = si_kind(doc,si_get(doc,0,"precheckClear"));
+  if clear >= 0 && clear != 2 { return 36; }
+  let mut stop: [u8] = alloc(0,0);
+  let stopped_by: i64 = si_stop(doc,si_get(doc,0,"stop"),ask,inout stop);
+  if stopped_by != 0 { return stopped_by; }
+  let chat: SiChat = si_chat(doc,si_get(doc,0,"chat"));
+  if chat.code != 0 { return chat.code; }
+  if tiered && chat.kind == 3 { return 61; }
+  let notified: i64 = si_notify(doc,si_get(doc,0,"notifyParent"),chat);
+  if notified != 0 { return notified; }
+  si_quoted(inout o,"{\"name\":",name);
+  si_member(inout o,",\"prompt\":",doc,prompt_id);
+  gj(inout o,",\"repeat\":");
+  gj_bytes(inout o,repeat);
+  si_member(inout o,",\"engine\":",doc,engine_id);
+  gj(inout o,",\"model\":");
+  si_put_model(inout o,doc,model_id);
+  if tiered {
+    si_member(inout o,",\"engineAny\":{\"tier\":",doc,tier_id);
+    gj(inout o,"}");
+  } else if any_kind == 0 { gj(inout o,",\"engineAny\":null"); }
+  si_fallback(inout o,doc,fallback);
+  if si_text(doc,effort,40) { si_member(inout o,",\"effort\":",doc,effort); }
+  si_member(inout o,",\"account\":",doc,account);
+  si_member(inout o,",\"projectPath\":",doc,path_id);
+  let project: i64 = si_get(doc,0,"projectId");
+  if si_text(doc,project,128) { si_member(inout o,",\"projectId\":",doc,project); }
+  if len(precheck) > 0 { gj(inout o,",\"precheck\":"); gj_bytes(inout o,precheck); }
+  else if si_kind(doc,precheck_id) == 0 || clear == 2 { gj(inout o,",\"precheckClear\":true"); }
+  if len(stop) > 0 { gj(inout o,",\"stop\":"); gj_bytes(inout o,stop); }
+  si_tail(inout o,doc,chat);
+  let isolation: i64 = si_get(doc,si_get(doc,0,"isolation"),"kind");
+  if si_kind(doc,isolation) == 4 {
+    let kind: String = si_string(doc,isolation);
+    if kind == "worktree" { gj(inout o,",\"isolation\":{\"kind\":\"worktree\"}"); }
+    else if kind == "copy" { gj(inout o,",\"isolation\":{\"kind\":\"copy\"}"); }
+  }
+  gj(inout o,"}");
+  return 0;
+}
+
+fn si_script_input(doc: crate::json::JsonDocument, ask: SiAsk, name: str, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let script: i64 = si_get(doc,0,"script");
+  if si_kind(doc,si_get(doc,0,"local")) > 0 { return 6; }
+  if si_kind(doc,script) != 6 { return 7; }
+  let url_id: i64 = si_get(doc,script,"url");
+  let url_kind: i64 = si_kind(doc,url_id);
+  let url: String = si_read_trim(doc,url_id);
+  if url_kind >= 0 && !(len(url) > 0 && si_units(url) <= ask.url_max && !si_nul(url) && ask.url) { return 8; }
+  let profile_id: i64 = si_get(doc,script,"profile");
+  let profile_kind: i64 = si_kind(doc,profile_id);
+  let profile: String = si_read_trim(doc,profile_id);
+  if profile_kind >= 0 && (len(profile) == 0 || si_units(profile) > ask.profile_max || si_nul(profile)) { return 9; }
+  let mut trigger: [u8] = alloc(0,0);
+  let on: i64 = si_get(doc,script,"on");
+  if si_kind(doc,on) > 0 {
+    let failed: i64 = si_trigger(doc,on,ask,inout trigger);
+    if failed != 0 { return failed; }
+  }
+  let failed: i64 = si_local(doc,ask,true,name,inout o);
+  if failed != 0 { return failed; }
+  let chat: SiChat = si_chat(doc,si_get(doc,0,"chat"));
+  if chat.code != 0 { return chat.code; }
+  if chat.kind == 2 { return 17; }
+  let notified: i64 = si_notify(doc,si_get(doc,0,"notifyParent"),chat);
+  if notified != 0 { return notified; }
+  si_fallback(inout o,doc,si_get(doc,0,"startFallback"));
+  let mut body: [u8] = alloc(0,0);
+  if len(url) > 0 { si_quoted(inout body,",\"url\":",url); }
+  if len(profile) > 0 { si_quoted(inout body,",\"profile\":",profile); }
+  if len(trigger) > 0 { gj(inout body,",\"on\":"); gj_bytes(inout body,trigger); }
+  gj(inout o,",\"script\":{");
+  if len(body) > 0 { gj_bytes(inout o,subview(body,1,len(body))); }
+  gj(inout o,"}");
+  si_tail(inout o,doc,chat);
+  gj(inout o,"}");
+  return 0;
+}

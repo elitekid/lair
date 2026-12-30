@@ -1,0 +1,685 @@
+// Interpretation of one output line of a task script (src/backend/automation/script-host.ts). script.pruv moves the
+// bytes. This file reads the line and checks the call arguments. The host runs the returned plan: tab operations,
+// effect records, URL and date parsing stay there. Lengths are JS UTF-16 units. Detail texts go back to the script.
+
+// Limits and lists of src/shared, passed by the host so they are defined once.
+pub struct ScRules {
+  selector_max: i64, selectors: i64, attrs: i64, attr_max: i64, per_selector: i64, offset_max: i64, coord: i64, index: i64,
+  label: i64, url_includes: i64, expression_max: i64, wait_ms: i64, headers: i64, header_name: i64, header_value: i64,
+  body_max: i64, title_includes: i64, includes: i64, accelerator: i64, needs_max: i64, need_name_max: i64,
+  need_label_max: i64, progress_note_max: i64,
+  results: Vec<String>, progress: Vec<String>, methods: Vec<String>, site_kinds: Vec<String>
+}
+
+// kind 0 ignored line, 1 call, 2 progress, 3 result, 4 result with an unknown value.
+pub struct ScMessage { kind: i64, value: String }
+
+pub fn script_message(line: str, url: str, dry_run: bool, rules: ScRules) -> ScMessage ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  let mut kind: i64 = 0;
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(line));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { kind = 0; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if si_kind(doc,0) == 6 {
+        let type_id: i64 = si_get(doc,0,"type");
+        let name: String = if si_kind(doc,type_id) == 4 { si_string(doc,type_id) } else { string_new() };
+        if name == "call" { kind = 1; sc_call(doc,url,dry_run,rules,inout o); }
+        else if name == "progress" { kind = sc_progress(doc,rules,inout o); }
+        else if name == "result" { kind = sc_result(doc,rules,inout o); }
+      }
+    }
+  }
+  return ScMessage { kind: kind, value: lossy(o) };
+}
+
+fn sc_progress(doc: crate::json::JsonDocument, rules: ScRules, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let state: i64 = si_get(doc,0,"state");
+  if !si_read_listed(doc,state,rules.progress) { return 0; }
+  gj(inout o,"{\"state\":");
+  si_raw(inout o,doc,state);
+  let position: i64 = si_get(doc,0,"position");
+  if si_kind(doc,position) == 3 { si_member(inout o,",\"position\":",doc,position); }
+  let note: i64 = si_get(doc,0,"note");
+  if si_text(doc,note,rules.progress_note_max) { si_member(inout o,",\"note\":",doc,note); }
+  gj(inout o,"}");
+  return 2;
+}
+
+fn sc_add(inout s: String, t: str) -> () ! alloc {
+  if len(s) < MAX_LEN && len(t) < MAX_LEN-len(s) { s = string_push_str(move s,t); }
+}
+
+// The start of text within max units, without splitting a character.
+fn sc_prefix(text: str, max: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = alloc(0,0);
+  let mut units: i64 = 0;
+  for i in 0..len(b) invariant 0 <= units && units <= 2*i {
+    let c: i64 = b[i];
+    if c < 128 || c >= 192 {
+      units = units+if c >= 240 { 2 } else { 1 };
+      if units > max { break; }
+    }
+    gj_byte(inout out,c);
+  }
+  return lossy(out);
+}
+
+// The end of text within max units, without splitting a character.
+fn sc_suffix(text: str, max: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut units: i64 = 0;
+  let mut start: i64 = len(b);
+  let mut i: i64 = len(b);
+  while i > 0 invariant 0 <= i && i <= len(b) && i <= start && start <= len(b) && 0 <= units && units <= 2*(len(b)-i) decreases i {
+    i = i-1;
+    let c: i64 = b[i];
+    if c < 128 || c >= 192 {
+      units = units+if c >= 240 { 2 } else { 1 };
+      if units > max { break; }
+      start = i;
+    }
+  }
+  return lossy(subview(b,start,len(b)));
+}
+
+// Raw items of a needs array that have a new, valid name.
+fn sc_needs(doc: crate::json::JsonDocument, id: i64, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if si_kind(doc,id) != 5 { return; }
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  let mut count: i64 = 0;
+  let end: i64 = gj_end(doc,id);
+  let mut item: i64 = gj_first(doc,id);
+  while item < end invariant 0 <= item && end <= len(doc.tape)/6 && 0 <= count && count <= item decreases end-item {
+    if count >= rules.needs_max { break; }
+    let name_id: i64 = si_get(doc,item,"name");
+    if si_text(doc,name_id,rules.need_name_max) {
+      let name: String = si_string(doc,name_id);
+      if !map_contains::<String,bool>(seen,name) && len(seen) < MAX_LEN {
+        gj(inout o,if count == 0 { ",\"needs\":[{\"name\":" } else { ",{\"name\":" });
+        si_raw(inout o,doc,name_id);
+        gj(inout o,",\"label\":");
+        let label_id: i64 = si_get(doc,item,"label");
+        if si_kind(doc,label_id) == 4 {
+          let label: String = si_string(doc,label_id);
+          let cut: String = sc_prefix(label,rules.need_label_max);
+          let view: ref str = cut;
+          gj_quote(inout o,str_bytes(view));
+        } else { si_raw(inout o,doc,name_id); }
+        gj(inout o,"}");
+        seen = map_insert::<String,bool>(move seen,move name,true);
+        count = count+1;
+      }
+    }
+    item = gj_next(doc,item);
+  }
+  if count > 0 { gj(inout o,"]"); }
+}
+
+fn sc_result(doc: crate::json::JsonDocument, rules: ScRules, inout o: [u8]) -> i64 ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let result: i64 = si_get(doc,0,"result");
+  if !si_read_listed(doc,result,rules.results) { return 4; }
+  gj(inout o,"{\"result\":");
+  si_raw(inout o,doc,result);
+  let note: i64 = si_get(doc,0,"note");
+  if si_kind(doc,note) == 4 { si_member(inout o,",\"note\":",doc,note); }
+  let value: String = si_string(doc,result);
+  if value == "human" { sc_needs(doc,si_get(doc,0,"needs"),rules,inout o); }
+  gj(inout o,"}");
+  return 3;
+}
+
+// A JSON number as the double that JSON.parse reads, so every written form keeps its meaning.
+fn sc_float(doc: crate::json::JsonDocument, id: i64) -> Option<f64> ! alloc {
+  if si_kind(doc,id) != 3 { return None; }
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 { return None; }
+  let text: String = lossy(subview(doc.source,s.start,s.end));
+  let view: ref str = text;
+  return str_parse_f64(view);
+}
+
+// The value of a safe integer from 0 through max, or -1.
+fn sc_whole(doc: crate::json::JsonDocument, id: i64, max: i64) -> i64 ! alloc {
+  let Some(number) = sc_float(doc,id) else { return -1; };
+  if !(number >= 0.0 && number <= 9007199254740991.0) { return -1; }
+  let value: i64 = i64(number);
+  if f64(value) != number || value > max { return -1; }
+  return value;
+}
+
+fn sc_number(value: i64) -> String ! alloc { return string_push_int(string_new(),value); }
+
+fn sc_int(inout o: [u8], value: i64) -> () ! alloc {
+  let text: String = sc_number(value);
+  gj(inout o,text);
+}
+
+// {"verb":"invalid","detail":"<head><number><tail>"}, without the number when it is -1.
+fn sc_invalid(inout o: [u8], step: bool, head: str, number: i64, tail: str) -> () ! alloc {
+  gj(inout o,",\"verb\":\"invalid\",\"detail\":\"");
+  gj(inout o,head);
+  if number >= 0 { sc_int(inout o,number); }
+  gj(inout o,tail);
+  gj(inout o,"\"");
+  if step { gj(inout o,",\"step\":true"); }
+}
+
+// Expected non-empty text field.
+fn sc_wanted(inout o: [u8], step: bool, field: str, max: i64) -> () ! alloc {
+  gj(inout o,",\"verb\":\"invalid\",\"detail\":\"");
+  gj(inout o,field);
+  gj(inout o,": non-empty string up to ");
+  sc_int(inout o,max);
+  gj(inout o," chars expected\"");
+  if step { gj(inout o,",\"step\":true"); }
+}
+
+fn sc_label(inout o: [u8], doc: crate::json::JsonDocument, args: i64, rules: ScRules) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let label: i64 = si_get(doc,args,"label");
+  if si_text(doc,label,rules.label) { si_member(inout o,",\"label\":",doc,label); }
+}
+
+// The first 200 units of a string member, as an effect or step detail.
+fn sc_shown(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let value: String = si_string(doc,id);
+  return sc_prefix(value,200);
+}
+
+// Raw strings of at most max units, up to count of them. Returns the joined decoded text for the step detail.
+fn sc_strings(doc: crate::json::JsonDocument, id: i64, max: i64, count: i64, inout o: [u8], inout joined: String) -> i64 ! alloc {
+  let mut taken: i64 = 0;
+  let end: i64 = gj_end(doc,id);
+  let mut item: i64 = gj_first(doc,id);
+  while item < end invariant 0 <= item && end <= len(doc.tape)/6 && 0 <= taken && taken <= item decreases end-item {
+    if taken >= count { break; }
+    if si_text(doc,item,max) {
+      if taken > 0 { gj(inout o,","); }
+      si_raw(inout o,doc,item);
+      let value: String = si_string(doc,item);
+      let held: i64 = si_units(joined);
+      if held < 200 {
+        if taken > 0 { sc_add(inout joined,", "); }
+        sc_add(inout joined,value);
+      }
+      taken = taken+1;
+    }
+    item = gj_next(doc,item);
+  }
+  return taken;
+}
+
+fn sc_read(doc: crate::json::JsonDocument, args: i64, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let offset_id: i64 = si_get(doc,args,"offset");
+  let limit_id: i64 = si_get(doc,args,"limit");
+  let offset: i64 = sc_whole(doc,offset_id,rules.offset_max);
+  let limit: i64 = sc_whole(doc,limit_id,rules.per_selector);
+  if si_kind(doc,offset_id) >= 0 && offset < 0 { sc_invalid(inout o,true,"read.offset: integer >= 0 expected",-1,""); return; }
+  if si_kind(doc,limit_id) >= 0 && limit < 0 { sc_invalid(inout o,true,"read.limit: integer 0..",rules.per_selector," expected"); return; }
+  let mut selectors: [u8] = alloc(0,0);
+  let mut attrs: [u8] = alloc(0,0);
+  let mut detail: String = string_new();
+  let mut names: String = string_new();
+  let selected: i64 = sc_strings(doc,si_get(doc,args,"selectors"),rules.selector_max,rules.selectors,inout selectors,inout detail);
+  let wanted: i64 = sc_strings(doc,si_get(doc,args,"attrs"),rules.attr_max,rules.attrs,inout attrs,inout names);
+  gj(inout o,",\"verb\":\"read\",\"call\":{\"op\":\"read\"");
+  if selected > 0 { gj(inout o,",\"selectors\":["); gj_bytes(inout o,selectors); gj(inout o,"]"); }
+  gj(inout o,if si_kind(doc,si_get(doc,args,"text")) == 1 { ",\"text\":false" } else { ",\"text\":true" });
+  if wanted > 0 { gj(inout o,",\"attrs\":["); gj_bytes(inout o,attrs); gj(inout o,"]"); }
+  if offset >= 0 { gj(inout o,",\"offset\":"); sc_int(inout o,offset); }
+  if limit >= 0 { gj(inout o,",\"limit\":"); sc_int(inout o,limit); }
+  gj(inout o,"}");
+  let cut: String = sc_prefix(detail,200);
+  si_quoted(inout o,",\"detail\":",cut);
+}
+
+fn sc_click(doc: crate::json::JsonDocument, args: i64, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let selector: i64 = si_get(doc,args,"selector");
+  let x_id: i64 = si_get(doc,args,"x");
+  let y_id: i64 = si_get(doc,args,"y");
+  if si_kind(doc,selector) == -1 && (si_kind(doc,x_id) >= 0 || si_kind(doc,y_id) >= 0) {
+    let x: i64 = sc_whole(doc,x_id,rules.coord);
+    let y: i64 = sc_whole(doc,y_id,rules.coord);
+    if x < 0 || y < 0 { sc_invalid(inout o,false,"click.x, click.y: integers 0..",rules.coord," expected (screenshot pixels)"); return; }
+    gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-click\",\"call\":{\"op\":\"click\",\"x\":");
+    sc_int(inout o,x);
+    gj(inout o,",\"y\":");
+    sc_int(inout o,y);
+    gj(inout o,"},\"target\":\"");
+    sc_int(inout o,x);
+    gj(inout o,",");
+    sc_int(inout o,y);
+    gj(inout o,"\",\"detail\":\"(");
+    sc_int(inout o,x);
+    gj(inout o,", ");
+    sc_int(inout o,y);
+    gj(inout o,")\"");
+    sc_label(inout o,doc,args,rules);
+    return;
+  }
+  let index_id: i64 = si_get(doc,args,"index");
+  let given: bool = si_kind(doc,index_id) >= 0;
+  let mut index: i64 = sc_whole(doc,index_id,rules.index);
+  let last: bool = sc_minus_one(doc,index_id);
+  if !si_text(doc,selector,rules.selector_max) { sc_wanted(inout o,false,"click.selector",rules.selector_max); return; }
+  if given && index < 0 && !last { sc_invalid(inout o,false,"click.index: integer >= -1 expected (max ",rules.index,")"); return; }
+  gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-click\",\"call\":{\"op\":\"click\"");
+  si_member(inout o,",\"selector\":",doc,selector);
+  if last { gj(inout o,",\"index\":-1"); }
+  else if given { gj(inout o,",\"index\":"); sc_int(inout o,index); }
+  gj(inout o,"}");
+  si_member(inout o,",\"target\":",doc,selector);
+  let mut detail: String = si_string(doc,selector);
+  if last || index > 0 {
+    sc_add(inout detail," [");
+    if last { sc_add(inout detail,"-1"); }
+    else {
+      let text: String = sc_number(index);
+      sc_add(inout detail,text);
+    }
+    sc_add(inout detail,"]");
+  }
+  let cut: String = sc_prefix(detail,200);
+  si_quoted(inout o,",\"detail\":",cut);
+  sc_label(inout o,doc,args,rules);
+}
+
+// Whether a number equals -1.
+fn sc_minus_one(doc: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let Some(number) = sc_float(doc,id) else { return false; };
+  return number == -1.0;
+}
+
+fn sc_wait(doc: crate::json::JsonDocument, args: i64, url: str, dry_run: bool, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let selector: i64 = si_get(doc,args,"selector");
+  let includes: i64 = si_get(doc,args,"urlIncludes");
+  let expression: i64 = si_get(doc,args,"expression");
+  let given: i64 = (if si_kind(doc,selector) >= 0 { 1 } else { 0 }) + (if si_kind(doc,includes) >= 0 { 1 } else { 0 })
+    + (if si_kind(doc,expression) >= 0 { 1 } else { 0 });
+  if given != 1 { sc_invalid(inout o,true,"wait: exactly one of selector, urlIncludes, expression expected",-1,""); return; }
+  let mut id: i64 = selector;
+  let mut max: i64 = rules.selector_max;
+  let mut field: i64 = 0;
+  if si_kind(doc,includes) >= 0 { id = includes; max = rules.url_includes; field = 1; }
+  if si_kind(doc,expression) >= 0 { id = expression; max = rules.expression_max; field = 2; }
+  if !si_text(doc,id,max) {
+    sc_wanted(inout o,true,if field == 0 { "wait.selector" } else if field == 1 { "wait.urlIncludes" } else { "wait.expression" },max);
+    return;
+  }
+  let timeout_id: i64 = si_get(doc,args,"timeoutMs");
+  let mut timeout: i64 = rules.wait_ms;
+  if si_kind(doc,timeout_id) >= 0 { timeout = sc_whole(doc,timeout_id,rules.wait_ms); }
+  if timeout <= 0 { sc_invalid(inout o,true,"wait.timeoutMs: integer 1..",rules.wait_ms," expected"); return; }
+  // Selectors and URLs are reads even in dry runs. Expressions can change the page.
+  let mutates: bool = field == 2 || (dry_run && len(url) == 0);
+  gj(inout o,if mutates { ",\"verb\":\"mutate\",\"action\":\"task-wait\",\"call\":{\"op\":\"wait\"" } else { ",\"verb\":\"pass\",\"call\":{\"op\":\"wait\"" });
+  si_member(inout o,if field == 0 { ",\"selector\":" } else if field == 1 { ",\"urlIncludes\":" } else { ",\"expression\":" },doc,id);
+  gj(inout o,",\"timeoutMs\":");
+  sc_int(inout o,timeout);
+  gj(inout o,"}");
+  let cut: String = sc_shown(doc,id);
+  si_quoted(inout o,",\"target\":",cut);
+  si_quoted(inout o,",\"detail\":",cut);
+}
+
+// Header objects within the limits: the last value of a repeated name counts.
+fn sc_headers_ok(doc: crate::json::JsonDocument, id: i64, rules: ScRules) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if si_kind(doc,id) != 6 { return false; }
+  let stop: i64 = crate::access::members_end(doc,id);
+  if stop < 0 { return false; }
+  let mut good: HashMap<String,bool> = map_new::<String,bool>();
+  let mut bad: i64 = 0;
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= id && id < j && j <= stop && stop <= len(doc.tape)/6 && stop == doc.tape[6*id+3] && doc.tape[6*id] == 6
+    invariant 0 <= bad && bad <= j
+    invariant crate::access::member_at(doc,id,j,stop)
+    decreases stop-j
+  {
+    let next: i64 = crate::access::member_next(doc,id,j,stop);
+    let name: String = sc_key(doc,j);
+    let value: i64 = j+1;
+    let ok: bool = len(name) > 0 && si_units(name) <= rules.header_name && si_kind(doc,value) == 4 && si_read_units(doc,value) <= rules.header_value;
+    if map_contains::<String,bool>(good,name) {
+      let before: Option<bool> = map_get::<String,bool>(good,name);
+      match before { Some(was) => { if !was && bad > 0 { bad = bad-1; } } None => {} }
+    }
+    if !ok { bad = bad+1; }
+    if len(good) < MAX_LEN { good = map_insert::<String,bool>(move good,move name,ok); }
+    j = next;
+  }
+  return bad == 0 && len(good) <= rules.headers;
+}
+
+fn sc_key(doc: crate::json::JsonDocument, j: i64) -> String ! alloc {
+  if j < 0 || j >= len(doc.tape)/6 { return string_new(); }
+  match json_text(doc,j) { Some(v) => { return move v; } None => { return string_new(); } }
+}
+
+// The host resolves the URL, so this reports the other fields and whether each one is acceptable.
+fn sc_fetch(doc: crate::json::JsonDocument, args: i64, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  gj(inout o,",\"verb\":\"fetch\"");
+  let url: i64 = si_get(doc,args,"url");
+  if si_text(doc,url,4000) { si_member(inout o,",\"url\":",doc,url); }
+  let method: i64 = si_get(doc,args,"method");
+  if si_kind(doc,method) == -1 { gj(inout o,",\"method\":\"GET\""); }
+  else if si_read_listed(doc,method,rules.methods) { si_member(inout o,",\"method\":",doc,method); }
+  let headers: i64 = si_get(doc,args,"headers");
+  if si_kind(doc,headers) >= 0 {
+    if sc_headers_ok(doc,headers,rules) { si_member(inout o,",\"headers\":",doc,headers); }
+    else { gj(inout o,",\"badHeaders\":true"); }
+  }
+  let body: i64 = si_get(doc,args,"body");
+  if si_kind(doc,body) >= 0 {
+    if si_kind(doc,body) == 4 && si_read_units(doc,body) <= rules.body_max { si_member(inout o,",\"body\":",doc,body); }
+    else { gj(inout o,",\"badBody\":true"); }
+  }
+}
+
+// windows, clipboard and hotkey.
+fn sc_native(doc: crate::json::JsonDocument, args: i64, op: str, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if op == "windows" {
+    // Report removed app conditions in older scripts as invalid to avoid silently broadening the search.
+    let app: bool = si_kind(doc,si_get(doc,args,"app")) >= 0;
+    let title: i64 = si_get(doc,args,"titleIncludes");
+    if app { sc_invalid(inout o,true,"windows.app: not supported, use titleIncludes",-1,""); return; }
+    if !si_text(doc,title,rules.title_includes) { sc_wanted(inout o,true,"windows.titleIncludes",rules.title_includes); return; }
+    gj(inout o,",\"verb\":\"native\",\"call\":{\"op\":\"windows\"");
+    si_member(inout o,",\"titleIncludes\":",doc,title);
+    gj(inout o,"}");
+    let cut: String = sc_shown(doc,title);
+    si_quoted(inout o,",\"detail\":",cut);
+  } else if op == "clipboard" {
+    let includes: i64 = si_get(doc,args,"includes");
+    // The TypeScript host read a.includes, which an array of arguments answers with its method: kept as a rejection.
+    let listed: bool = si_kind(doc,args) == 5;
+    if listed || (si_kind(doc,includes) >= 0 && !si_text(doc,includes,rules.includes)) { sc_wanted(inout o,true,"clipboard.includes",rules.includes); return; }
+    gj(inout o,",\"verb\":\"native\",\"call\":{\"op\":\"clipboard\"");
+    si_member(inout o,",\"includes\":",doc,includes);
+    gj(inout o,"},\"detail\":\"\"");
+  } else {
+    let key: i64 = si_get(doc,args,"accelerator");
+    if !si_text(doc,key,rules.accelerator) { sc_wanted(inout o,true,"hotkey.accelerator",rules.accelerator); return; }
+    gj(inout o,",\"verb\":\"native\",\"call\":{\"op\":\"hotkey\"");
+    si_member(inout o,",\"accelerator\":",doc,key);
+    gj(inout o,"}");
+    si_member(inout o,",\"detail\":",doc,key);
+  }
+}
+
+fn sc_call(doc: crate::json::JsonDocument, url: str, dry_run: bool, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let id: i64 = si_get(doc,0,"id");
+  let op_id: i64 = si_get(doc,0,"op");
+  let args: i64 = si_get(doc,0,"args");
+  let op: String = if si_kind(doc,op_id) == 4 { si_string(doc,op_id) } else { string_new() };
+  // A first member, so every later one can start with a comma even when id and op are missing.
+  gj(inout o,"{\"seen\":1");
+  si_member(inout o,",\"id\":",doc,id);
+  si_member(inout o,",\"op\":",doc,op_id);
+  if op == "cookies" { gj(inout o,",\"verb\":\"pass\",\"call\":{\"op\":\"cookies\"},\"detail\":\"\""); }
+  else if op == "clear-site-data" { sc_clear(doc,args,url,rules,inout o); }
+  else if op == "read" { sc_read(doc,args,rules,inout o); }
+  else if op == "screenshot" { gj(inout o,",\"verb\":\"screenshot\""); }
+  else if op == "click" { sc_click(doc,args,rules,inout o); }
+  else if op == "wait" { sc_wait(doc,args,url,dry_run,rules,inout o); }
+  else if op == "evaluate" {
+    let expression: i64 = si_get(doc,args,"expression");
+    if !si_text(doc,expression,rules.expression_max) { sc_wanted(inout o,true,"evaluate.expression",rules.expression_max); }
+    else {
+      gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-evaluate\",\"call\":{\"op\":\"evaluate\"");
+      si_member(inout o,",\"expression\":",doc,expression);
+      gj(inout o,"}");
+      let cut: String = sc_shown(doc,expression);
+      si_quoted(inout o,",\"target\":",cut);
+      si_quoted(inout o,",\"detail\":",cut);
+    }
+  }
+  else if op == "fetch" { sc_fetch(doc,args,rules,inout o); }
+  else if op == "fill" {
+    let selector: i64 = si_get(doc,args,"selector");
+    let value: i64 = si_get(doc,args,"value");
+    if !si_text(doc,selector,rules.selector_max) { sc_wanted(inout o,false,"fill.selector",rules.selector_max); }
+    else if si_kind(doc,value) != 4 || si_read_units(doc,value) > 10000 { sc_invalid(inout o,false,"fill.value: string up to 10000 chars expected",-1,""); }
+    else {
+      gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-fill\",\"call\":{\"op\":\"fill\"");
+      si_member(inout o,",\"selector\":",doc,selector);
+      si_member(inout o,",\"value\":",doc,value);
+      gj(inout o,"}");
+      si_member(inout o,",\"target\":",doc,selector);
+      let cut: String = sc_shown(doc,selector);
+      si_quoted(inout o,",\"detail\":",cut);
+      sc_label(inout o,doc,args,rules);
+    }
+  }
+  else if op == "press" {
+    let key: i64 = si_get(doc,args,"key");
+    if !si_text(doc,key,40) { sc_wanted(inout o,false,"press.key",40); }
+    else {
+      gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-press\",\"call\":{\"op\":\"press\"");
+      si_member(inout o,",\"key\":",doc,key);
+      gj(inout o,"}");
+      si_member(inout o,",\"target\":",doc,key);
+      si_member(inout o,",\"detail\":",doc,key);
+    }
+  }
+  else if op == "goto" {
+    gj(inout o,",\"verb\":\"goto\"");
+    let target: i64 = si_get(doc,args,"url");
+    if si_text(doc,target,4000) { si_member(inout o,",\"url\":",doc,target); }
+  }
+  else if op == "windows" || op == "clipboard" || op == "hotkey" { sc_native(doc,args,op,rules,inout o); }
+  else if op == "task-events" {
+    gj(inout o,",\"verb\":\"task-events\"");
+    let target: i64 = si_get(doc,args,"scheduleId");
+    if si_text(doc,target,200) { si_member(inout o,",\"target\":",doc,target); }
+    let since: i64 = si_get(doc,args,"since");
+    if si_text(doc,since,64) { si_member(inout o,",\"since\":",doc,since); }
+  }
+  else { gj(inout o,",\"verb\":\"unknown\""); }
+  gj(inout o,"}");
+}
+
+fn sc_clear(doc: crate::json::JsonDocument, args: i64, url: str, rules: ScRules, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let kinds: i64 = si_get(doc,args,"kinds");
+  let given: bool = si_kind(doc,kinds) >= 0;
+  let mut detail: String = string_new();
+  if given {
+    let mut good: bool = si_kind(doc,kinds) == 5;
+    let end: i64 = gj_end(doc,kinds);
+    let mut item: i64 = gj_first(doc,kinds);
+    let mut first: bool = true;
+    while good && item < end invariant 0 <= item && end <= len(doc.tape)/6 decreases end-item {
+      good = si_read_listed(doc,item,rules.site_kinds);
+      if good {
+        let name: String = si_string(doc,item);
+        if !first { sc_add(inout detail,", "); }
+        sc_add(inout detail,name);
+        first = false;
+      }
+      item = gj_next(doc,item);
+    }
+    if !good { sc_invalid(inout o,false,"clear-site-data.kinds: array of cookies, storage or cache expected",-1,""); return; }
+  } else { detail = string_from("all"); }
+  gj(inout o,",\"verb\":\"mutate\",\"action\":\"task-clear-site-data\",\"call\":{\"op\":\"clear-site-data\"");
+  si_member(inout o,",\"kinds\":",doc,kinds);
+  gj(inout o,"}");
+  si_quoted(inout o,",\"target\":",url);
+  si_quoted(inout o,",\"detail\":",detail);
+}
+
+// Why a script ended without a result, from the masked tail of its standard error.
+// The patterns are those of the former JavaScript, written out: a failed run has hundreds of lines, and compiling
+// a regular expression for each test of each line was measured at 10 ms.
+
+fn sc_digit(b: [u8], at: i64) -> bool { return at >= 0 && at < len(b) && b[at] >= 48 && b[at] <= 57; }
+
+// Where the run of digits ending before stop begins.
+fn sc_digits(b: [u8], stop: i64) -> i64
+  requires 0 <= stop && stop <= len(b)
+  ensures 0 <= result && result <= stop
+{
+  let mut at: i64 = stop;
+  while at > 0 invariant 0 <= at && at <= stop decreases at {
+    let c: i64 = b[at-1];
+    if c < 48 || c > 57 { break; }
+    at = at-1;
+  }
+  return at;
+}
+
+// A regular expression dot stops at a line terminator: \r, U+2028 or U+2029 here.
+fn sc_terminator(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  if b[at] == 13 { return true; }
+  return at < len(b)-2 && b[at] == 226 && b[at+1] == 128 && (b[at+2] == 168 || b[at+2] == 169);
+}
+
+// No line terminator from from to stop.
+fn sc_plain(b: [u8], from: i64, stop: i64) -> bool {
+  for i in 0..len(b) {
+    if i >= from && i < stop && sc_terminator(b,i) { return false; }
+  }
+  return true;
+}
+
+fn sc_at(b: [u8]) -> bool { return starts(b,0,len(b),"at") && space_size(b,2) > 0; }
+
+fn sc_carets(b: [u8]) -> bool {
+  for i in 0..len(b) { if b[i] != 94 { return false; } }
+  return len(b) > 0;
+}
+
+// ^at\s.*[^\s:]:\d+:\d+\)?$
+fn sc_frame(b: [u8]) -> bool {
+  if !sc_at(b) { return false; }
+  let mut e: i64 = len(b);
+  if e > 0 && b[e-1] == 41 { e = e-1; }
+  let column: i64 = sc_digits(b,e);
+  if column == e || column < 1 || b[column-1] != 58 { return false; }
+  let row: i64 = sc_digits(b,column-1);
+  if row == column-1 || row < 2 || b[row-1] != 58 { return false; }
+  // The character before that colon.
+  let mut p: i64 = row-2;
+  while p > 0 && b[p] >= 128 && b[p] < 192 invariant 0 <= p && p < len(b) decreases p { p = p-1; }
+  let body: i64 = 2+space_size(b,2);
+  return p >= body && b[p] != 58 && space_size(b,p) == 0 && sc_plain(b,body,p);
+}
+
+// ^File ".+", line \d+
+fn sc_python(b: [u8]) -> bool {
+  if !starts(b,0,len(b),"File \"") { return false; }
+  for j in 0..len(b) {
+    if j >= 7 && starts(b,j,len(b),"\", line ") && sc_digit(b,j+8) { return true; }
+    // The quoted path cannot cross a line terminator, so no later position can match.
+    if j >= 6 && sc_terminator(b,j) { return false; }
+  }
+  return false;
+}
+
+fn sc_extension(b: [u8], stop: i64) -> bool
+  requires 0 <= stop && stop <= len(b)
+{
+  return starts(b,stop-3,stop,".js") || starts(b,stop-3,stop,".ts") || starts(b,stop-4,stop,".cjs") || starts(b,stop-4,stop,".mjs")
+    || starts(b,stop-4,stop,".cts") || starts(b,stop-4,stop,".mts") || starts(b,stop-3,stop,".py") || starts(b,stop-3,stop,".sh")
+    || starts(b,stop-3,stop,".rb") || starts(b,stop-4,stop,".ps1");
+}
+
+// \.(?:[cm]?[jt]s|py|sh|rb|ps1):\d+(?::\d+)?$
+fn sc_path(b: [u8]) -> bool {
+  let last: i64 = sc_digits(b,len(b));
+  if last == len(b) || last < 1 || b[last-1] != 58 { return false; }
+  if sc_extension(b,last-1) { return true; }
+  let row: i64 = sc_digits(b,last-1);
+  if row == last-1 || row < 1 || b[row-1] != 58 { return false; }
+  return sc_extension(b,row-1);
+}
+
+fn sc_contains(b: [u8], word: str) -> bool {
+  for i in 0..len(b) { if starts(b,i,len(b),word) { return true; } }
+  return false;
+}
+
+// word is lowercase ASCII. Only ASCII letters fold, as with the i flag without the u flag.
+fn sc_says(b: [u8], word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  let n: i64 = len(w);
+  if n == 0 || n > len(b) { return false; }
+  for i in 0..len(b)-n+1 {
+    let mut same: bool = true;
+    for k in 0..n {
+      let c: i64 = b[i+k];
+      let low: i64 = if c >= 65 && c <= 90 { c+32 } else { c };
+      if low != w[k] { same = false; break; }
+    }
+    if same { return true; }
+  }
+  return false;
+}
+
+fn sc_complains(b: [u8]) -> bool {
+  return sc_says(b,"error") || sc_says(b,"not found") || sc_says(b,"cannot find") || sc_says(b,"no such file")
+    || sc_says(b,"denied") || sc_says(b,"enoent") || sc_says(b,"eacces") || sc_says(b,"exception");
+}
+
+// Node appends version and stack lines after errors. Prefer the last error-like line, else the last line, then
+// add the first location, skipping node: internals.
+pub fn script_reason(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut pick: String = string_new();
+  let mut plain_last: String = string_new();
+  let mut frame: String = string_new();
+  let mut file: String = string_new();
+  let mut other: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= start && start <= i {
+    if i < len(b) && b[i] != 10 { continue; }
+    let s: Span = trimmed(b,start,i);
+    start = i+1;
+    if s.start == s.end { continue; }
+    let line: ref [u8] = subview(b,s.start,s.end);
+    if (starts(line,0,len(line),"Node.js v") && sc_digit(line,9)) || sc_carets(line) { continue; }
+    if len(frame) == 0 && sc_frame(line) && !sc_contains(line,"node:") { frame = lossy(line); }
+    if sc_at(line) { continue; }
+    plain_last = lossy(line);
+    if sc_complains(line) { pick = lossy(line); }
+    // The last Python File "path", line N entry is the innermost frame.
+    if sc_python(line) { file = lossy(line); }
+    if len(other) == 0 && !starts(line,0,len(line),"node:") && sc_path(line) { other = lossy(line); }
+  }
+  if len(pick) == 0 { pick = string_from(plain_last); }
+  let mut place: String = string_from(frame);
+  if len(place) == 0 { place = string_from(file); }
+  if len(place) == 0 { place = string_from(other); }
+  let mut out: String = sc_prefix(pick,200);
+  if len(place) > 0 && !string_eq(place,pick) {
+    let tail: String = sc_suffix(place,199);
+    if len(out) > 0 { sc_add(inout out," "); }
+    sc_add(inout out,tail);
+  }
+  return move out;
+}

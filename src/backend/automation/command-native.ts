@@ -8,6 +8,14 @@ import { toolCall, withStop, type Stop, type ToolCall } from '../github-native';
 interface Observed { kind: number; code: number; hash: string; head: string }
 interface Prechecked { kind: number; code: number; out: string; tail: string; cut: boolean; omitted: number; limit: number; err: string }
 
+/** Limits and lists that native/checkpoints/script_calls.pruv checks script lines against. */
+export interface ScriptRules {
+  selectorMax: number; selectors: number; attrs: number; attrMax: number; perSelector: number; offsetMax: number; coord: number; index: number;
+  label: number; urlIncludes: number; expressionMax: number; waitMs: number; headers: number; headerName: number; headerValue: number;
+  bodyMax: number; titleIncludes: number; includes: number; accelerator: number; needsMax: number; needNameMax: number;
+  needLabelMax: number; progressNoteMax: number; results: string[]; progress: string[]; methods: string[]; siteKinds: string[];
+}
+
 /** Running command of one connector task, with the output read so far and the next restart delay. */
 export interface ConnectorState { readonly __connector: never }
 /** kind: 0 events, 1 the command ended, 2 stopped. rows holds a key and the event data as JSON for each event. */
@@ -36,6 +44,8 @@ interface CommandNative {
   scriptSend(state: ScriptState, send: Uint8Array): number;
   scriptNext(state: ScriptState, flag: Stop, mode: number, close: boolean): Promise<ScriptStep>;
   scriptEnd(state: ScriptState, ms: number): Promise<ScriptEnd>;
+  scriptMessage(line: string, url: string, dryRun: boolean, rules: ScriptRules): { kind: number; value: string };
+  scriptReason(text: string): string;
 }
 
 export const RAN = { ok: 0, empty: 1, exit: 2, signal: 3, timeout: 4, spawn: 5, aborted: 6 } as const;
@@ -66,6 +76,8 @@ export const connectorNative = {
 
 export const SCRIPT_STEP = { lines: 0, end: 1, woken: 2, held: 3, long: 4 } as const;
 export const SCRIPT_MODE = { read: 0, hold: 1, drop: 2 } as const;
+/** kind of a script output line: 0 ignored, 1 call, 2 progress, 3 result, 4 result with an unknown value. value is JSON. */
+export const SCRIPT_LINE = { ignored: 0, call: 1, progress: 2, result: 3, invalidResult: 4 } as const;
 
 export const scriptNative = {
   create: (): ScriptState => native().scriptNew(),
@@ -77,4 +89,8 @@ export const scriptNative = {
   next: (state: ScriptState, flag: Stop, mode: number, close: boolean): Promise<ScriptStep> => native().scriptNext(state, flag, mode, close),
   /** End the command. A live command gets ms to leave. */
   end: (state: ScriptState, ms: number): Promise<ScriptEnd> => native().scriptEnd(state, ms),
+  /** Read one output line and check its arguments. url is the task address, or empty. */
+  line: (line: string, url: string, dryRun: boolean, rules: ScriptRules): { kind: number; value: string } => native().scriptMessage(line, url, dryRun, rules),
+  /** The line that explains a failed run, from its masked standard error. Empty when there is none. */
+  reason: (stderr: string): string => native().scriptReason(stderr),
 };

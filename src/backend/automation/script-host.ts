@@ -6,14 +6,14 @@ import { SITE_DATA_KINDS } from '../../shared/browser-site-data';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TASK_FETCH_METHODS, TASK_FETCH_READS, TASK_NATIVE_LIMITS, TASK_READ_LIMITS, TASK_SELECTOR_MAX, TASK_TAB_EVENTS_MAX, type TaskOp, type TaskOpResult, type TaskTabEvent } from '../../shared/automation-ops';
+import { TASK_FETCH_METHODS, TASK_FETCH_READS, TASK_NATIVE_LIMITS, TASK_READ_LIMITS, TASK_SELECTOR_MAX, TASK_TAB_EVENTS_MAX, type TaskNativeOp, type TaskOp, type TaskOpResult, type TaskTabEvent } from '../../shared/automation-ops';
 import { TASK_EVENT_LIMITS, TASK_TRACE_STEPS, type DryRunStep, type ScriptResult, type TaskEventData, type TaskEventsView, type TaskNeed, type TaskProgress } from '../../shared/task-actions';
 import { redact } from '../diagnostics';
 import { redactProviderKeys } from '../provider-accounts';
 import { clippedTaskOutput } from '../schedules';
 import type { EffectActor } from '../store-automation';
 import type { Stop } from '../github-native';
-import { SCRIPT_MODE, SCRIPT_STEP, scriptNative, shellCall } from './command-native';
+import { SCRIPT_LINE, SCRIPT_MODE, SCRIPT_STEP, scriptNative, shellCall, type ScriptRules } from './command-native';
 import { LATE_TIMER_MS } from './local-command';
 import type { EffectIntent, TaskBrowser } from './action-types';
 
@@ -94,51 +94,39 @@ export function rearmScriptClocks(): void {
   for (const rearm of idleClocks) { try { rearm(); } catch { /* Isolate failures across runs */ } }
 }
 
-type Call = { id: unknown; op: unknown; args: unknown };
 type Reply = { ok: true; value: unknown } | { ok: false; error: string; detail?: string; value?: unknown };
-const text = (value: unknown, max = 2000): string | undefined => typeof value === 'string' && value.length > 0 && value.length <= max ? value : undefined;
-/** Argument validation error. detail contains the field name and expected format. */
+/** A call as native/checkpoints/script_calls.pruv checked it. id and op are the values the script sent. */
+type Call = { id?: unknown; op?: unknown } & (
+  | { verb: 'pass'; call: TaskOp; detail: string }
+  | { verb: 'mutate'; call: TaskOp; action: string; target: string; detail: string; label?: string }
+  | { verb: 'read'; call: TaskOp; detail: string }
+  | { verb: 'screenshot' }
+  | { verb: 'native'; call: TaskNativeOp; detail: string }
+  /** The URL is resolved here. method is absent when unknown, and badHeaders and badBody mark values over the limits. */
+  | { verb: 'fetch'; url?: string; method?: (typeof TASK_FETCH_METHODS)[number]; headers?: Record<string, string>; badHeaders?: true; body?: string; badBody?: true }
+  | { verb: 'goto'; url?: string }
+  | { verb: 'task-events'; target?: string; since?: string }
+  /** detail contains the field name and expected format. step records the rejected call. */
+  | { verb: 'invalid'; detail: string; step?: true }
+  | { verb: 'unknown' }
+);
+/** Argument validation error. */
 const invalid = (detail: string): Reply => ({ ok: false, error: 'invalid', detail });
-/** Expected text field format for detail. */
-const wanted = (field: string, max: number): string => `${field}: non-empty string up to ${max} chars expected`;
 /** Preserve value on desktop failures, including the match count for ambiguous. */
 const failure = (result: TaskOpResult): Reply => ({ ok: false, error: result.error ?? 'failed', ...(result.value ? { value: result.value } : {}) });
-/**
- * Diagnose exits without a result line. Node appends version and stack lines after errors.
- * Prefer the last error-like line, falling back to the last line excluding such trailers.
- * Append the first at path:line:column, Python File location or fallback path:line, skipping node: internals.
- */
-function stderrReason(text: string): string | undefined {
-  const all = text.split('\n').map(line => line.trim()).filter(line => line && !/^Node\.js v\d/.test(line) && !/^\^+$/.test(line));
-  const lines = all.filter(line => !/^at\s/.test(line));
-  const pick = [...lines].reverse().find(line => /error|not found|cannot find|no such file|denied|enoent|eacces|exception/i.test(line)) ?? lines.at(-1);
-  const place = all.find(line => /^at\s.*[^\s:]:\d+:\d+\)?$/.test(line) && !/node:/.test(line))
-    // The last Python File "path", line N entry is the innermost frame.
-    ?? [...lines].reverse().find(line => /^File ".+", line \d+/.test(line))
-    ?? lines.find(line => !line.startsWith('node:') && /\.(?:[cm]?[jt]s|py|sh|rb|ps1):\d+(?::\d+)?$/.test(line));
-  // Shorten both lines separately. Trim long paths from the front to preserve line and column.
-  const joined = [pick?.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), place === pick ? undefined : place?.slice(-199).replace(/^[\uDC00-\uDFFF]/, '')].filter(Boolean).join(' ');
-  return joined || undefined;
-}
+/** Start of a detail text, without splitting a surrogate pair. */
+const short = (value: string): string => value.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
 
-/** Integer from 0 through max. Return undefined if absent and null if invalid. */
-const whole = (value: unknown, max: number): number | undefined | null => value === undefined ? undefined
-  : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
-
-/** Keep valid needs fields up to the limit, taking only the first occurrence of each name. */
-function needsOf(raw: unknown): TaskNeed[] {
-  if (!Array.isArray(raw)) return [];
-  const out = new Map<string, TaskNeed>();
-  for (const item of raw) {
-    if (out.size >= TASK_EVENT_LIMITS.needsMax) break;
-    const entry = item && typeof item === 'object' ? item as Record<string, unknown> : {};
-    const name = text(entry.name, TASK_EVENT_LIMITS.needNameMax);
-    if (!name || out.has(name)) continue;
-    const label = typeof entry.label === 'string' ? entry.label.slice(0, TASK_EVENT_LIMITS.needLabelMax).replace(/[\uD800-\uDBFF]$/, '') : name;
-    out.set(name, { name, label });
-  }
-  return [...out.values()];
-}
+let rules: ScriptRules | undefined;
+const scriptRules = (): ScriptRules => rules ??= {
+  selectorMax: TASK_SELECTOR_MAX, selectors: TASK_READ_LIMITS.selectors, attrs: TASK_READ_LIMITS.attrs, attrMax: TASK_READ_LIMITS.attrMax,
+  perSelector: TASK_READ_LIMITS.perSelector, offsetMax: Number.MAX_SAFE_INTEGER, coord: TASK_READ_LIMITS.coord, index: TASK_READ_LIMITS.index,
+  label: TASK_READ_LIMITS.label, urlIncludes: TASK_READ_LIMITS.urlIncludes, expressionMax: TASK_READ_LIMITS.expressionMax, waitMs: TASK_READ_LIMITS.waitMs,
+  headers: TASK_READ_LIMITS.headers, headerName: TASK_READ_LIMITS.headerName, headerValue: TASK_READ_LIMITS.headerValue, bodyMax: TASK_READ_LIMITS.bodyMax,
+  titleIncludes: TASK_NATIVE_LIMITS.titleIncludes, includes: TASK_NATIVE_LIMITS.includes, accelerator: TASK_NATIVE_LIMITS.accelerator,
+  needsMax: TASK_EVENT_LIMITS.needsMax, needNameMax: TASK_EVENT_LIMITS.needNameMax, needLabelMax: TASK_EVENT_LIMITS.needLabelMax,
+  progressNoteMax: PROGRESS_NOTE_MAX, results: [...RESULTS], progress: [...PROGRESS], methods: [...TASK_FETCH_METHODS], siteKinds: [...SITE_DATA_KINDS],
+};
 
 export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<ScriptOutcome> {
   return new Promise(resolve => {
@@ -222,7 +210,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
       if (aborted) { finish({ result: 'retry', aborted: true }); return; }
       if (violation) { finish({ result: 'retry', note: violation, aborted: false, ...(violation === 'idle' ? { timedOut: true as const } : {}) }); return; }
       if (final) { finish({ result: final.result, ...(final.note ? { note: final.note } : {}), ...(final.needs?.length ? { needs: final.needs } : {}), aborted: false }); return; }
-      const tail = stderrReason(redact(redactProviderKeys(stderr.trim())).text);
+      const tail = scriptNative.reason(redact(redactProviderKeys(stderr.trim())).text);
       finish({ result: 'retry', note: tail ? `no-result: ${tail}` : 'no-result', aborted: false });
     };
     /** Wait for accepted calls to finish or cancel so event handling and retries cannot overlap clicks. */
@@ -298,33 +286,20 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
     };
 
     const handle = async (call: Call): Promise<Reply> => {
-      const a = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-      const op = call.op;
-      if (op === 'cookies') return passThrough({ op }, '');
-      if (op === 'clear-site-data') {
-        const kinds = a.kinds;
-        if (kinds !== undefined && (!Array.isArray(kinds) || !kinds.every(kind => SITE_DATA_KINDS.includes(kind)))) return invalid('clear-site-data.kinds: array of cookies, storage or cache expected');
-        return mutate({ op, ...(kinds !== undefined ? { kinds } : {}) }, 'task-clear-site-data', input.first.task.url ?? '', kinds?.join(', ') ?? 'all');
-      }
-      if (op === 'read') {
-        const L = TASK_READ_LIMITS;
-        const strings = (v: unknown, max: number, count: number) => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length > 0 && s.length <= max).slice(0, count) : undefined;
-        const selectors = strings(a.selectors, TASK_SELECTOR_MAX, L.selectors);
-        const attrs = strings(a.attrs, L.attrMax, L.attrs);
-        const offset = whole(a.offset, Number.MAX_SAFE_INTEGER);
-        const limit = whole(a.limit, L.perSelector);
-        if (offset === null || limit === null) {
-          step({ op: 'read', detail: '', sent: false, ok: false });
-          return invalid(offset === null ? 'read.offset: integer >= 0 expected' : `read.limit: integer 0..${L.perSelector} expected`);
-        }
-        const r = await tabOp(scheduleId, { op: 'read', ...(selectors?.length ? { selectors } : {}), text: a.text !== false,
-          ...(attrs?.length ? { attrs } : {}), ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) }, cancel.signal);
-        step({ op: 'read', detail: selectors?.join(', ').slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') ?? '', sent: false, ok: r.ok });
+      const rejected = (op: string, detail: string, raw = ''): Reply => { step({ op, detail: short(raw), sent: false, ok: false }); return invalid(detail); };
+      // A known verb means op is its name.
+      const op = call.op as string;
+      if (call.verb === 'invalid') return call.step ? rejected(op, call.detail) : invalid(call.detail);
+      if (call.verb === 'pass') return passThrough(call.call, call.detail);
+      if (call.verb === 'mutate') return mutate(call.call, call.action, call.target, call.detail, false, call.label);
+      if (call.verb === 'read') {
+        const r = await tabOp(scheduleId, call.call, cancel.signal);
+        step({ op: 'read', detail: call.detail, sent: false, ok: r.ok });
         if (!r.ok) return failure(r);
         if (r.value) evidence.read = { url: r.value.url, text: r.value.text?.slice(0, JUDGE_TEXT_MAX).replace(/[\uD800-\uDBFF]$/, '') };
         return { ok: true, value: r.value };
       }
-      if (op === 'screenshot') {
+      if (call.verb === 'screenshot') {
         const r = await tabOp(scheduleId, { op: 'screenshot' }, cancel.signal);
         if (!r.ok || !r.value?.png) { step({ op: 'screenshot', detail: '', sent: false, ok: false }); return { ok: false, error: r.error ?? 'failed' }; }
         const path = await saveShot(deps.directory, scheduleId, r.value.png);
@@ -334,119 +309,56 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
         step({ op: 'screenshot', detail: '', sent: false, ok: true });
         return { ok: true, value: { url: r.value.url, path } };
       }
-      if (op === 'click' && a.selector === undefined && (a.x !== undefined || a.y !== undefined)) {
-        const x = whole(a.x, TASK_READ_LIMITS.coord), y = whole(a.y, TASK_READ_LIMITS.coord);
-        if (x === null || x === undefined || y === null || y === undefined) return invalid(`click.x, click.y: integers 0..${TASK_READ_LIMITS.coord} expected (screenshot pixels)`);
-        return mutate({ op: 'click', x, y }, 'task-click', `${x},${y}`, `(${x}, ${y})`, false, text(a.label, TASK_READ_LIMITS.label));
-      }
-      if (op === 'click') {
-        const selector = text(a.selector, TASK_SELECTOR_MAX);
-        const index = a.index === -1 ? -1 : whole(a.index, TASK_READ_LIMITS.index);
-        if (!selector) return invalid(wanted('click.selector', TASK_SELECTOR_MAX));
-        if (index === null) return invalid(`click.index: integer >= -1 expected (max ${TASK_READ_LIMITS.index})`);
-        return mutate({ op: 'click', selector, ...(index !== undefined ? { index } : {}) }, 'task-click', selector, (index ? `${selector} [${index}]` : selector).slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), false, text(a.label, TASK_READ_LIMITS.label));
-      }
-      if (op === 'wait') {
-        const L = TASK_READ_LIMITS;
-        const fields = [['selector', TASK_SELECTOR_MAX], ['urlIncludes', L.urlIncludes], ['expression', L.expressionMax]] as const;
-        const given = fields.filter(([field]) => a[field] !== undefined);
-        const only = given.length === 1 ? given[0] : undefined;
-        const field = only?.[0];
-        const max = only?.[1];
-        const condition = field ? text(a[field], max) : undefined;
-        const timeoutMs = a.timeoutMs === undefined ? L.waitMs : whole(a.timeoutMs, L.waitMs);
-        if (!field || !condition || !timeoutMs) {
-          step({ op, detail: '', sent: false, ok: false });
-          return invalid(!field ? 'wait: exactly one of selector, urlIncludes, expression expected'
-            : !condition ? wanted(`wait.${field}`, max!) : `wait.timeoutMs: integer 1..${L.waitMs} expected`);
-        }
-        const call: TaskOp = { op: 'wait', [field]: condition, timeoutMs };
-        const detail = condition.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-        // Selectors and URLs are reads even in dry runs. Expressions can mutate the page, so log effects like evaluate and skip them in dry runs.
-        if (field === 'expression' || (dryRun && !input.first.task.url)) return mutate(call, 'task-wait', detail, detail);
-        return passThrough(call, detail);
-      }
-      if (op === 'evaluate') {
-        const expression = text(a.expression, TASK_READ_LIMITS.expressionMax);
-        if (!expression) { step({ op, detail: '', sent: false, ok: false }); return invalid(wanted('evaluate.expression', TASK_READ_LIMITS.expressionMax)); }
-        const detail = expression.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-        return mutate({ op: 'evaluate', expression }, 'task-evaluate', detail, detail);
-      }
-      if (op === 'fetch') {
-        const L = TASK_READ_LIMITS;
-        const raw = text(a.url, 4000);
-        let url: URL | undefined;
-        try { url = raw ? new URL(raw, input.first.task.url ? new URL(input.first.task.url).origin : undefined) : undefined; } catch { url = undefined; }
-        const method = a.method === undefined ? 'GET' : (TASK_FETCH_METHODS as readonly unknown[]).includes(a.method) ? a.method as (typeof TASK_FETCH_METHODS)[number] : undefined;
-        const headers = a.headers === undefined ? undefined : a.headers && typeof a.headers === 'object' && !Array.isArray(a.headers)
-          && Object.keys(a.headers).length <= L.headers && Object.entries(a.headers).every(([k, v]) => k.length > 0 && k.length <= L.headerName && typeof v === 'string' && v.length <= L.headerValue)
-          ? a.headers as Record<string, string> : null;
-        const body = a.body === undefined ? undefined : typeof a.body === 'string' && a.body.length <= L.bodyMax ? a.body : null;
-        if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || !method || headers === null || body === null) {
-          step({ op, detail: raw?.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') ?? '', sent: false, ok: false });
-          return invalid(!url || (url.protocol !== 'http:' && url.protocol !== 'https:') ? 'fetch.url: http(s) URL up to 4000 chars expected'
+      if (call.verb === 'fetch') {
+        const url = resolved(call.url);
+        const { method, headers, body } = call;
+        if (!url || !method || call.badHeaders || call.badBody) {
+          const L = TASK_READ_LIMITS;
+          return rejected(op, !url ? 'fetch.url: http(s) URL up to 4000 chars expected'
             : !method ? `fetch.method: one of ${TASK_FETCH_METHODS.join(', ')} expected`
-              : headers === null ? `fetch.headers: object of up to ${L.headers} string values expected (name 1..${L.headerName} chars, value up to ${L.headerValue})`
-                : `fetch.body: string up to ${L.bodyMax} chars expected`);
+              : call.badHeaders ? `fetch.headers: object of up to ${L.headers} string values expected (name 1..${L.headerName} chars, value up to ${L.headerValue})`
+                : `fetch.body: string up to ${L.bodyMax} chars expected`, call.url);
         }
-        const call: TaskOp = { op: 'fetch', url: url.href, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) };
+        const request: TaskOp = { op: 'fetch', url: url.href, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) };
         const detail = `${method} ${url.pathname}`.slice(0, 200);
         // Send GET and HEAD even during dry runs as reads without effect logging.
-        if (TASK_FETCH_READS[method]) return dryRun && !input.first.task.url ? mutate(call, 'task-fetch', url.origin + url.pathname, detail) : passThrough(call, detail);
-        return mutate(call, 'task-fetch', url.origin + url.pathname, detail);
+        if (TASK_FETCH_READS[method]) return dryRun && !input.first.task.url ? mutate(request, 'task-fetch', url.origin + url.pathname, detail) : passThrough(request, detail);
+        return mutate(request, 'task-fetch', url.origin + url.pathname, detail);
       }
-      if (op === 'fill') {
-        const selector = text(a.selector, TASK_SELECTOR_MAX);
-        if (!selector) return invalid(wanted('fill.selector', TASK_SELECTOR_MAX));
-        if (typeof a.value !== 'string' || a.value.length > 10_000) return invalid('fill.value: string up to 10000 chars expected');
-        return mutate({ op: 'fill', selector, value: a.value }, 'task-fill', selector, selector.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), false, text(a.label, TASK_READ_LIMITS.label));
-      }
-      if (op === 'press') {
-        const key = text(a.key, 40);
-        if (!key) return invalid(wanted('press.key', 40));
-        return mutate({ op: 'press', key }, 'task-press', key, key);
-      }
-      if (op === 'goto') {
-        const raw = text(a.url, 4000);
-        let url: URL | undefined;
-        try {
-          const base = input.first.task.url ? new URL(input.first.task.url).origin : undefined;
-          url = raw ? new URL(raw, base) : undefined;
-        } catch { url = undefined; }
-        if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) { step({ op: 'goto', detail: raw?.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') ?? '', sent: false, ok: false }); return invalid('goto.url: http(s) URL up to 4000 chars expected'); }
+      if (call.verb === 'goto') {
+        const url = resolved(call.url);
+        if (!url) return rejected('goto', 'goto.url: http(s) URL up to 4000 chars expected', call.url);
         // Navigate during dry runs so subsequent steps can read the page.
         return mutate({ op: 'goto', url: url.href }, 'task-goto', url.origin + url.pathname, url.pathname.slice(0, 200), true);
       }
-      if (op === 'windows' || op === 'clipboard' || op === 'hotkey') {
-        const limits = TASK_NATIVE_LIMITS;
-        // Report removed app conditions in older scripts as invalid to avoid silently broadening the search.
-        const native: TaskOp | undefined = op === 'windows' ? (a.app === undefined && text(a.titleIncludes, limits.titleIncludes) ? { op, titleIncludes: a.titleIncludes as string } : undefined)
-          : op === 'clipboard' ? (a.includes === undefined || text(a.includes, limits.includes) ? { op, ...(a.includes !== undefined ? { includes: a.includes as string } : {}) } : undefined)
-            : text(a.accelerator, limits.accelerator) ? { op, accelerator: a.accelerator as string } : undefined;
-        if (!native) {
-          step({ op, detail: '', sent: false, ok: false });
-          return invalid(op === 'windows' ? (a.app !== undefined ? 'windows.app: not supported, use titleIncludes' : wanted('windows.titleIncludes', limits.titleIncludes))
-            : op === 'clipboard' ? wanted('clipboard.includes', limits.includes) : wanted('hotkey.accelerator', limits.accelerator));
-        }
-        const r = await tabOp(input.nativeScope ?? scheduleId, native, cancel.signal);
-        step({ op, detail: op === 'windows' ? (a.titleIncludes as string).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') : op === 'hotkey' ? (a.accelerator as string) : '', sent: false, ok: r.ok });
+      if (call.verb === 'native') {
+        const r = await tabOp(input.nativeScope ?? scheduleId, call.call, cancel.signal);
+        step({ op, detail: call.detail, sent: false, ok: r.ok });
         if (!r.ok) return { ok: false, error: r.error ?? 'failed' };
         const { url: _url, ...value } = r.value ?? { url: '' };
         return { ok: true, value };
       }
-      if (op === 'task-events') {
+      if (call.verb === 'task-events') {
         // Read another task's closed events and gaps even in dry runs. Scripts distinguish absence from missing coverage.
-        const target = text(a.scheduleId, 200);
-        const since = text(a.since, 64);
-        if (!target || !since || !Number.isFinite(Date.parse(since)) || !deps.taskEvents) {
-          step({ op: 'task-events', detail: '', sent: false, ok: false });
-          return invalid(!target ? wanted('task-events.scheduleId', 200) : !since || !Number.isFinite(Date.parse(since)) ? 'task-events.since: date-time string expected' : 'task-events: not available');
+        const { target, since } = call;
+        const at = since ? Date.parse(since) : NaN;
+        if (!target || !Number.isFinite(at) || !deps.taskEvents) {
+          return rejected('task-events', !target ? 'task-events.scheduleId: non-empty string up to 200 chars expected'
+            : !Number.isFinite(at) ? 'task-events.since: date-time string expected' : 'task-events: not available');
         }
-        const value = deps.taskEvents(target, new Date(Date.parse(since)).toISOString());
+        const value = deps.taskEvents(target, new Date(at).toISOString());
         step({ op: 'task-events', detail: target.slice(0, 8), sent: false, ok: value !== undefined });
         return value ? { ok: true, value } : { ok: false, error: 'not-found' };
       }
       return { ok: false, error: 'unknown-op' };
+    };
+    /** An http(s) address from the script, relative to the origin of the task address. */
+    const resolved = (raw: string | undefined): URL | undefined => {
+      if (!raw) return undefined;
+      try {
+        const url = new URL(raw, input.first.task.url ? new URL(input.first.task.url).origin : undefined);
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url : undefined;
+      } catch { return undefined; }
     };
 
     const onCall = (call: Call, chars: number): void => {
@@ -473,32 +385,23 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
 
     const onLine = (line: string): void => {
       if (!line.trim() || final || stopped) return;
-      let message: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== 'object') return;
-        message = parsed as Record<string, unknown>;
-      } catch { return; }
-      if (message.type === 'call') { onCall({ id: message.id, op: message.op, args: message.args }, line.length); return; }
-      if (message.type === 'progress') {
-        const state = PROGRESS.find(value => value === message.state);
-        if (!state) return;
+      const { kind, value } = scriptNative.line(line, input.first.task.url ?? '', dryRun, scriptRules());
+      if (kind === SCRIPT_LINE.call) { onCall(JSON.parse(value) as Call, line.length); return; }
+      if (kind === SCRIPT_LINE.progress) {
+        const { state, position, note } = JSON.parse(value) as TaskProgress;
         rearm();
         try {
-          input.progress({ state, at: new Date().toISOString(),
-            ...(typeof message.position === 'number' && Number.isFinite(message.position) ? { position: message.position } : {}),
-            ...(text(message.note, PROGRESS_NOTE_MAX) ? { note: message.note as string } : {}) });
+          input.progress({ state, at: new Date().toISOString(), ...(Number.isFinite(position) ? { position } : {}), ...(note ? { note } : {}) });
         } catch { /* Progress failures cannot block execution */ }
         return;
       }
-      if (message.type === 'result') {
-        const result = RESULTS.find(value => value === message.result);
-        if (!result) { violation = 'invalid-result'; terminate(); return; }
-        const note = typeof message.note === 'string' ? clippedTaskOutput(message.note) : undefined;
-        // Human results may include needs: [{name,label}]. Discard malformed fields and enforce the limit.
-        const needs = result === 'human' ? needsOf(message.needs) : [];
+      if (kind === SCRIPT_LINE.invalidResult) { violation = 'invalid-result'; terminate(); return; }
+      if (kind === SCRIPT_LINE.result) {
+        // Human results may include needs: [{name,label}], already limited and without malformed entries.
+        const message = JSON.parse(value) as { result: ScriptResult; note?: string; needs?: TaskNeed[] };
+        const note = message.note === undefined ? undefined : clippedTaskOutput(message.note);
         // Stop accepting lines. Reply to earlier calls before closing stdin.
-        final = { result, ...(note ? { note } : {}), ...(needs.length ? { needs } : {}) };
+        final = { result: message.result, ...(note ? { note } : {}), ...(message.needs ? { needs: message.needs } : {}) };
         clearTimeout(idleTimer);
         void chain.then(() => {
           if (settled) return;
