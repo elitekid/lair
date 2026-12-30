@@ -231,6 +231,10 @@ fn ts_arg(take list: ProcessArgs, text: str) -> ProcessArgs ! alloc
 // Stage 0 waits for completion or approval, 1 waits after TERM, 2 after KILL.
 // An end event can precede child exit. Keep the timed wait in that case.
 fn ts_watch(flag: TsCancel, file: str, args: Vec<String>) -> TsRun ! fs, proc, async, net, alloc {
+  if cancelled(flag) {
+    return TsRun { out: string_new(), err: string_new(), code: -1, timed_out: false,
+      approval: string_new(), failed: true, overflow: false };
+  }
   let mut argv: ProcessArgs = proc_args_new();
   for i in 0..len(args) {
     if proc_args_len(argv) < ES_MAX { argv = ts_arg(move argv,vec_get::<String>(args,i)); }
@@ -965,7 +969,8 @@ fn ts_backend(flag: TsCancel, d: crate::json::JsonDocument, options: TsOptions, 
     ps_number(inout s.address,port);
   }
   let serve: TsRun = ts_status(flag,file,options.socket,true);
-  if serve.timed_out || serve.code > 0 { return ts_read_error(move s,serve.err,"serve status"); }
+  // A canceled or unstarted query has no output; it must not read as an empty config.
+  if serve.failed { return ts_read_error(move s,serve.err,"serve status"); }
   let text: ref str = so_trimmed(serve.out);
   let json: ref str = if len(text) == 0 || text == "null" { "{}" } else { ts_object(text) };
   let parsed: crate::json::JsonParse = es_json(json);
@@ -1104,7 +1109,7 @@ fn ts_off(flag: TsCancel, options: TsOptions, view: i64, force: bool) -> TsState
   }
   let file: String = ts_binary();
   if len(file) == 0 { return ts_base(serve,"missing","missing"); }
-  let own: bool = mark.port != 0 && mark.port == serve;
+  let own: bool = ts_here(before.node,mark.node) && mark.port == serve;
   if own && mark.canvas > 0 && !ts_close_canvas(flag,options,mark) {
     let number: String = ps_num(mark.canvas);
     ts_detail(inout before,"error","offFailed",ts_prop("reason",number));
@@ -1311,7 +1316,7 @@ fn ts_patch_view(text: str, done: crate::json::JsonDocument, view: crate::json::
     let mut tailscale: String = string_new();
     if !ts_true(view,0,"tailscaleEnabled") { ps_raw(inout tailscale,"enabled","true"); }
     let requested: i64 = ts_port(done,0,"servePort");
-    let current: i64 = ts_integer(view,0,"servePort",443);
+    let current: i64 = ts_integer(view,0,"servePort",TS_DEFAULT_TAILSCALE_SERVE_PORT);
     if requested != 0 && requested != current { ps_raw_owned(inout tailscale,"servePort",ps_num(requested)); }
     if len(tailscale) > 0 { ps_raw_owned(inout patch,"tailscale",ps_obj(tailscale)); }
     let bindings: String = ts_bindings(view,previous,origin);
