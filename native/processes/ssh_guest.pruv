@@ -1,0 +1,827 @@
+// The SSH client of this app: its key and known_hosts, ssh arguments, the first password login and the
+// order of a connection attempt. TypeScript runs the tunnels, the password terminal and the registration
+// request and hands results back. User, host, port and public key rules stay in src/remote/ssh-route.ts;
+// values arrive here already judged by them. Joined into the setup unit; names carry the prefix sh_.
+
+// ---------------------------------------------------------------------------
+// Tools, key and known_hosts
+// ---------------------------------------------------------------------------
+
+fn sh_tool_file(path: str, windows: bool) -> bool ! fs, alloc {
+  if !lo_file(path) { return false; }
+  let mut err: i64 = 0;
+  if windows { return true; }
+  return rg_access(path,1,inout err);
+}
+
+// ssh, ssh-keygen or ssh-keyscan: the system copy first, then PATH (with PATHEXT on Windows). Empty if absent.
+pub fn sh_find_tool(name: str, windows: bool, system_root: str, path_env: str, extensions: str) -> String ! fs, alloc {
+  if windows {
+    let mut leaf: String = string_from("System32\\OpenSSH\\");
+    leaf = es_add(move leaf,name);
+    leaf = es_add(move leaf,".exe");
+    let system: String = join(true,system_root,leaf);
+    if sh_tool_file(system,true) { return move system; }
+    for dir in path_env.split(";") {
+      if len(dir) == 0 { continue; }
+      for ext in extensions.split(";") {
+        if len(ext) == 0 { continue; }
+        let mut file: String = string_from(name);
+        let lower: String = sh_lowered(ext);
+        file = es_add(move file,lower);
+        let found: String = join(true,dir,file);
+        if sh_tool_file(found,true) { return move found; }
+      }
+    }
+    return string_new();
+  }
+  let first: String = join(false,"/usr/bin",name);
+  if sh_tool_file(first,false) { return move first; }
+  for dir in path_env.split(":") {
+    if len(dir) == 0 { continue; }
+    let found: String = join(false,dir,name);
+    if sh_tool_file(found,false) { return move found; }
+  }
+  return string_new();
+}
+
+fn sh_lowered(text: str) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(text) invariant len(out) <= i {
+    let c: i64 = sh_lower(i64(text[i]));
+    if c >= 0 && c <= 255 { arr_push(inout out,c); }
+  }
+  return es_text(out);
+}
+
+// 'lair-' and the device name with every run of other characters as one underscore.
+fn sh_key_comment(name: str) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut gap: bool = false;
+  for i in 0..len(name) {
+    if len(out) >= 48 { break; }
+    let c: i64 = i64(name[i]);
+    if sk_id_char(c) {
+      arr_push(inout out,c);
+      gap = false;
+    } else if !gap {
+      arr_push(inout out,95);
+      gap = true;
+    }
+  }
+  let mut comment: String = string_from("lair-");
+  if len(out) == 0 { return es_add(move comment,"device"); }
+  let word: String = es_text(out);
+  return es_add(move comment,word);
+}
+
+fn sh_plain_file(path: str) -> bool ! fs, alloc { return lo_file(path); }
+
+fn sh_key_answer(ok: bool, word: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok",if ok { "true" } else { "false" });
+  if ok { ps_raw(inout fields,"created",word); } else { ps_prop(inout fields,"code",word); }
+  return ps_obj(fields);
+}
+
+// Create the app key with ssh-keygen -t ed25519 -N "" only if it is missing. The private key is never read.
+pub fn sh_app_key(folder: str, key: str, device_name: str, keygen: str) -> String ! proc, fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 && err != 4 { return sh_key_answer(false,"failed"); }
+  let mut ignored: i64 = 0;
+  chmod(folder,448,inout ignored);
+  let mut public: String = string_from(key);
+  public = es_add(move public,".pub");
+  if sh_plain_file(key) && sh_plain_file(public) {
+    chmod(key,384,inout ignored);
+    return sh_key_answer(true,"false");
+  }
+  if len(keygen) == 0 { return sh_key_answer(false,"missing"); }
+  // Report an incomplete pair and leave the remaining file until the user removes it.
+  if sh_plain_file(key) || sh_plain_file(public) { return sh_key_answer(false,"failed"); }
+  let mut args: Vec<String> = sh_args(["-t","ed25519","-N"]);
+  sh_arg(inout args,string_new());
+  sh_arg(inout args,string_from("-C"));
+  let comment: String = sh_key_comment(device_name);
+  sh_arg(inout args,move comment);
+  sh_arg(inout args,string_from("-f"));
+  sh_arg(inout args,string_from(key));
+  let ran: ShRan = sh_run(keygen,args,30000);
+  if ran.code != 0 { return sh_key_answer(false,"failed"); }
+  chmod(key,384,inout ignored);
+  return sh_key_answer(true,"true");
+}
+
+// The first ssh-ed25519 key ssh-keyscan printed, as 'ssh-ed25519 base64'. Empty on failure.
+pub fn sh_keyscan(tool: str, host: str, port: i64) -> String ! proc, fs, alloc {
+  let mut args: Vec<String> = sh_args(["-T","5","-t"]);
+  sh_arg(inout args,string_from("ed25519"));
+  sh_arg(inout args,string_from("-p"));
+  let number: String = ps_num(port);
+  sh_arg(inout args,move number);
+  sh_arg(inout args,string_from(host));
+  let ran: ShRan = sh_run(tool,args,15000);
+  if ran.code != 0 { return string_new(); }
+  return sh_scanned(ran.out);
+}
+
+pub fn sh_scanned(output: str) -> String ! alloc {
+  for raw in output.split("\n") {
+    let line: ref str = so_trimmed(raw);
+    if len(line) == 0 || line[0] == 35 { continue; }
+    let mut words: Vec<String> = sh_words(line);
+    if len(words) >= 3 {
+      let kind: ref str = vec_get::<String>(words,1);
+      if string_eq(kind,"ssh-ed25519") {
+        let mut key: String = string_from("ssh-ed25519 ");
+        key = es_add(move key,vec_get::<String>(words,2));
+        return move key;
+      }
+    }
+  }
+  return string_new();
+}
+
+// The words of a trimmed line, split at JS whitespace.
+fn sh_words(line: str) -> Vec<String> ! alloc {
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut a: i64 = 0;
+  while a < len(line)
+    invariant 0 <= a && a <= len(line)
+    decreases len(line)-a
+  {
+    let b: i64 = sh_word_end(line,a,len(line));
+    if b > a && len(words) < ES_MAX { words = vec_push::<String>(move words,string_from(es_span(line,a,b))); }
+    let next: i64 = sh_skip_space(line,b,len(line));
+    if next <= a { break; }
+    a = next;
+  }
+  return move words;
+}
+
+fn sh_pattern(host: str, port: i64) -> String ! alloc {
+  let mut out: String = string_new();
+  if port == 22 { return es_add(move out,host); }
+  out = es_add(move out,"[");
+  out = es_add(move out,host);
+  out = es_add(move out,"]:");
+  let number: String = ps_num(port);
+  return es_add(move out,number);
+}
+
+// Keep a known_hosts line that does not name the host; a line shared with plain aliases keeps those.
+fn sh_keep_line(line: str, pattern: str, inout out: String) -> () ! alloc {
+  let trimmed: ref str = so_trimmed(line);
+  if len(trimmed) == 0 { return; }
+  let words: Vec<String> = sh_words(trimmed);
+  if len(words) == 0 { return; }
+  let names: ref str = vec_get::<String>(words,0);
+  let mut named: bool = false;
+  let mut wild: bool = false;
+  let mut others: String = string_new();
+  let mut kept: i64 = 0;
+  for name in names.split(",") {
+    if string_eq(name,pattern) { named = true; continue; }
+    for i in 0..len(name) {
+      if name[i] == 42 || name[i] == 63 || name[i] == 33 { wild = true; }
+    }
+    if kept > 0 { others = es_add(move others,","); }
+    others = es_add(move others,name);
+    if kept < ES_MAX { kept = kept+1; }
+  }
+  if !named {
+    out = es_add(move out,line);
+    out = es_add(move out,"\n");
+    return;
+  }
+  if kept == 0 || wild { return; }
+  out = es_add(move out,others);
+  for i in 1..len(words) {
+    out = es_add(move out," ");
+    out = es_add(move out,vec_get::<String>(words,i));
+  }
+  out = es_add(move out,"\n");
+}
+
+fn sh_write(inout f: WriteFile, text: str, inout err: i64) -> () ! fs { write_all(inout f,str_bytes(text),inout err); }
+
+// Replace only this host's entry in the app's known_hosts. key is a validated 'type base64' line.
+// 'unreadable' when an existing file cannot be read, so other hosts' records are never replaced blindly.
+pub fn sh_known_add(folder: str, path: str, host: str, port: i64, key: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 && err != 4 { return string_from("failed"); }
+  let mut ignored: i64 = 0;
+  chmod(folder,448,inout ignored);
+  let mut class: i64 = 0;
+  let existing: String = sh_read_raw(path,inout class);
+  if class != 0 && class != 1 { return string_from("unreadable"); }
+  let pattern: String = sh_pattern(host,port);
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..(len(existing)+1)
+    invariant 0 <= start && start <= i
+  {
+    if i < len(existing) && existing[i] != 10 { continue; }
+    let mut end: i64 = i;
+    if end > start && end <= len(existing) && existing[end-1] == 13 && i < len(existing) { end = end-1; }
+    sh_keep_line(es_span(existing,start,end),pattern,inout out);
+    start = i+1;
+  }
+  out = es_add(move out,pattern);
+  out = es_add(move out," ");
+  out = es_add(move out,key);
+  out = es_add(move out,"\n");
+  let mut temp: String = string_from(path);
+  temp = es_add(move temp,".tmp");
+  let Some(opened) = sh_truncate(temp,384,inout err) else { return string_from("failed"); };
+  let mut f: WriteFile = move opened;
+  sh_write(inout f,out,inout err);
+  let mut ok: bool = err == 0;
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if !ok || closed != 0 { return string_from("failed"); }
+  chmod(temp,384,inout ignored);
+  sh_rename(temp,path,inout err);
+  if err != 0 { return string_from("failed"); }
+  return string_from("ok");
+}
+
+// Like sh_read but keeps a byte order mark, as reading the stored file did.
+fn sh_read_raw(path: str, inout class: i64) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 {
+    class = sh_class(es_failed(ES_OPEN,err,path));
+    return string_new();
+  }
+  let mut fail: EsFail = es_ok();
+  let data: [u8] = es_read(real,inout fail);
+  class = sh_class(fail);
+  if class != 0 { return string_new(); }
+  return es_text(data);
+}
+
+// Whether the app already trusts exactly this key for the host and port.
+pub fn sh_known_has(path: str, host: str, port: i64, kind: str, body: str) -> bool ! fs, alloc {
+  let mut class: i64 = 0;
+  let text: String = sh_read_raw(path,inout class);
+  if class != 0 { return false; }
+  let pattern: String = sh_pattern(host,port);
+  for raw in text.split("\n") {
+    let line: ref str = so_trimmed(raw);
+    let words: Vec<String> = sh_words(line);
+    if len(words) < 3 { continue; }
+    let word: ref str = vec_get::<String>(words,1);
+    let base: ref str = vec_get::<String>(words,2);
+    if !string_eq(word,kind) || !string_eq(base,body) { continue; }
+    let names: ref str = vec_get::<String>(words,0);
+    for name in names.split(",") {
+      if string_eq(name,pattern) { return true; }
+    }
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// ssh arguments
+// ---------------------------------------------------------------------------
+
+// A path inside a -o value in double quotes. Empty for characters ssh treats specially.
+fn sh_option_path(path: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let units: i64 = in_units(path);
+  if units < 1 || units > 1024 { return move out; }
+  for i in 0..len(path) {
+    let c: i64 = i64(path[i]);
+    if c == 34 || c == 37 || c == 0 || c == 13 || c == 10 { return move out; }
+  }
+  let mut drive: bool = false;
+  if len(path) >= 3 {
+    let c: i64 = sh_lower(i64(path[0]));
+    drive = c >= 97 && c <= 122 && path[1] == 58 && (path[2] == 92 || path[2] == 47);
+  }
+  let windows: bool = drive || (len(path) >= 2 && path[0] == 92 && path[1] == 92);
+  out = es_add(move out,"\"");
+  let mut start: i64 = 0;
+  for i in 0..len(path)
+    invariant 0 <= start && start <= i
+  {
+    if windows && path[i] == 92 {
+      out = es_add(move out,es_span(path,start,i));
+      out = es_add(move out,"/");
+      start = i+1;
+    }
+  }
+  out = es_add(move out,es_span(path,start,len(path)));
+  return es_add(move out,"\"");
+}
+
+fn sh_arg_fail(code: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok","false");
+  ps_prop(inout fields,"code",code);
+  return ps_obj(fields);
+}
+
+fn sh_item(inout list: String, text: str) -> () ! alloc {
+  if len(list) > 1 { list = es_add(move list,","); }
+  list = rg_quote(move list,text);
+}
+
+fn sh_option(inout list: String, name: str, value: str) -> () ! alloc {
+  sh_item(inout list,"-o");
+  let mut text: String = string_from(name);
+  text = es_add(move text,"=");
+  text = es_add(move text,value);
+  sh_item(inout list,text);
+}
+
+fn sh_yes(flag: bool) -> str ! alloc { if flag { return "yes"; } return "no"; }
+
+fn sh_tunnel_forbidden(remote_port: i64, tailscale_port: i64) -> bool
+  ensures result ==> remote_port == 47881 || remote_port == tailscale_port
+  ensures remote_port == 47881 || remote_port == tailscale_port ==> result
+{
+  return remote_port == 47881 || remote_port == tailscale_port;
+}
+
+// Arguments of the tunnel (command empty) or of the first-login remote command. target_ok says
+// TypeScript accepted user, host and port. tailscale_port is -1 when the link has none.
+pub fn sh_ssh_args(target_ok: bool, user: str, host: str, port: i64, identity: str, known_hosts: str,
+  batch: bool, password_auth: bool, local_port: i64, remote_port: i64, tailscale_port: i64, command: str) -> String ! alloc {
+  let tunnel: bool = len(command) == 0;
+  if tunnel {
+    if !sh_port_ok(local_port) || !sh_port_ok(remote_port) { return sh_arg_fail("invalid-input"); }
+    if sh_tunnel_forbidden(remote_port,tailscale_port) { return sh_arg_fail("forbidden-remote-port"); }
+  }
+  if !target_ok { return sh_arg_fail("invalid-input"); }
+  let identity_path: String = sh_option_path(identity);
+  let known_path: String = sh_option_path(known_hosts);
+  if len(identity_path) == 0 || len(known_path) == 0 { return sh_arg_fail("invalid-input"); }
+  let mut list: String = string_from("[");
+  sh_item(inout list,if tunnel { "-N" } else { "-T" });
+  sh_item(inout list,"-F");
+  sh_item(inout list,"none");
+  sh_option(inout list,"BatchMode",sh_yes(batch));
+  sh_option(inout list,"ExitOnForwardFailure","yes");
+  sh_option(inout list,"ServerAliveInterval","15");
+  sh_option(inout list,"ServerAliveCountMax","3");
+  sh_option(inout list,"IdentitiesOnly","yes");
+  sh_option(inout list,"IdentityFile",identity_path);
+  sh_option(inout list,"UserKnownHostsFile",known_path);
+  sh_option(inout list,"StrictHostKeyChecking","yes");
+  sh_option(inout list,"PasswordAuthentication",sh_yes(password_auth));
+  sh_option(inout list,"KbdInteractiveAuthentication","no");
+  sh_option(inout list,"NumberOfPasswordPrompts","1");
+  sh_option(inout list,"ConnectTimeout","10");
+  if tunnel {
+    sh_item(inout list,"-L");
+    let mut forward: String = string_from("127.0.0.1:");
+    let local: String = ps_num(local_port);
+    let remote: String = ps_num(remote_port);
+    forward = es_add(move forward,local);
+    forward = es_add(move forward,":127.0.0.1:");
+    forward = es_add(move forward,remote);
+    sh_item(inout list,forward);
+  }
+  sh_item(inout list,"-p");
+  let number: String = ps_num(port);
+  sh_item(inout list,number);
+  let mut target: String = string_from(user);
+  target = es_add(move target,"@");
+  target = es_add(move target,host);
+  sh_item(inout list,target);
+  if !tunnel { sh_item(inout list,command); }
+  list = es_add(move list,"]");
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok","true");
+  ps_raw(inout fields,"args",list);
+  return ps_obj(fields);
+}
+
+// ---------------------------------------------------------------------------
+// ssh failures and the password terminal
+// ---------------------------------------------------------------------------
+
+// Codes only, from stderr or terminal output.
+pub fn sh_classify(text: str) -> str ! alloc {
+  if sh_has(text,"host key verification failed") || sh_has(text,"remote host identification has changed") { return "hostkey"; }
+  if sh_has(text,"forwarding failed") || sh_has(text,"address already in use") || sh_has(text,"open failed")
+    || sh_has(text,"cannot listen to port") || sh_has(text,"could not request local forwarding") { return "forward"; }
+  if sh_has(text,"permission denied") || sh_has(text,"too many authentication failures") { return "auth"; }
+  if sh_has(text,"connection refused") { return "refused"; }
+  // The server was reached but negotiation failed: another network would not help.
+  if sh_has(text,"unable to negotiate") || sh_has(text,"no matching key exchange") || sh_has(text,"no matching host key type")
+    || sh_has(text,"no matching cipher") || sh_has(text,"no matching mac") || sh_has(text,"kex_exchange_identification")
+    || sh_has(text,"connection closed by") || sh_has(text,"connection reset by") { return "negotiate"; }
+  if sh_has(text,"timed out") || sh_has(text,"timeout") { return "timeout"; }
+  return "other";
+}
+
+// password: once a prompt is answered a second prompt is an auth failure. Output is kept only as its last
+// part with the password removed.
+pub struct ShPty { tail: String, prompt: String, sent: bool, refused: bool, ready: bool }
+
+pub fn sh_pty_new() -> ShPty ! alloc {
+  return ShPty { tail: string_new(), prompt: string_new(), sent: false, refused: false, ready: false };
+}
+
+fn sh_without_secret(chunk: str, password: str) -> String ! alloc {
+  let mut out: String = string_new();
+  if len(password) == 0 { return es_add(move out,chunk); }
+  for part in chunk.split(password) { out = es_add(move out,part); }
+  return move out;
+}
+
+// The last limit bytes, starting on a character boundary.
+fn sh_last(text: str, limit: i64) -> String ! alloc
+  requires 0 <= limit
+{
+  let mut start: i64 = 0;
+  if len(text) > limit { start = len(text)-limit; }
+  while start < len(text) && !is_char_boundary(text,start)
+    invariant 0 <= start && start <= len(text)
+    decreases len(text)-start
+  { start = start+1; }
+  return rg_copy(es_span(text,start,len(text)));
+}
+
+// /password:\s*(?=$|\x1b)|Password for/i
+fn sh_prompted(text: str) -> bool {
+  for i in 0..len(text) {
+    if es_matches(text,i,"password for",true) { return true; }
+    if es_matches(text,i,"password:",true) && i+9 <= len(text) {
+      let after: i64 = sh_skip_space(text,i+9,len(text));
+      if after >= len(text) || text[after] == 27 { return true; }
+    }
+  }
+  return false;
+}
+
+fn sh_contains(text: str, word: str) -> bool {
+  for i in 0..len(text) {
+    if es_matches(text,i,word,false) { return true; }
+  }
+  return false;
+}
+
+// Bits: 1 send the password, 2 kill the terminal, 4 the login marker appeared now.
+pub fn sh_pty_feed(inout s: ShPty, chunk: str, password: str) -> i64 ! alloc {
+  let mut bits: i64 = 0;
+  let text: String = sh_without_secret(chunk,password);
+  let mut tail: String = rg_copy(s.tail);
+  tail = es_add(move tail,text);
+  s.tail = sh_last(tail,2048);
+  let mut prompt: String = rg_copy(s.prompt);
+  prompt = es_add(move prompt,text);
+  s.prompt = sh_last(prompt,256);
+  if !s.ready && sh_contains(s.tail,"LAIR-READY-7f3a") {
+    s.ready = true;
+    bits = 4;
+  }
+  if !s.ready && sh_prompted(s.prompt) {
+    s.prompt = string_new();
+    if !s.sent {
+      s.sent = true;
+      bits = 1;
+    } else {
+      s.refused = true;
+      bits = 2;
+    }
+  }
+  return bits;
+}
+
+pub fn sh_pty_failure(s: ShPty) -> str ! alloc {
+  if s.refused { return "auth"; }
+  return sh_classify(s.tail);
+}
+
+// The result of running the key install command: exit -1 when the deadline passed first.
+pub fn sh_install_code(s: ShPty, timed_out: bool, exit: i64, closed: bool) -> str ! alloc {
+  if closed { return "cancelled"; }
+  if timed_out { return "timeout"; }
+  if s.refused { return "auth"; }
+  if exit == 0 && s.ready { return "done"; }
+  let code: str = sh_pty_failure(s);
+  if string_eq(code,"auth") || string_eq(code,"hostkey") || string_eq(code,"refused") || string_eq(code,"timeout") || string_eq(code,"forward") { return code; }
+  return "other";
+}
+
+pub fn sh_password_ok(password: str) -> bool {
+  if len(password) == 0 { return false; }
+  for i in 0..len(password) {
+    let c: i64 = i64(password[i]);
+    if c == 13 || c == 10 || c == 0 { return false; }
+  }
+  return true;
+}
+
+// One line that Lair's own parser accepts as a key line, without line breaks.
+pub fn sh_key_line_ok(line: str) -> bool ! alloc {
+  for i in 0..len(line) {
+    if line[i] == 10 || line[i] == 13 { return false; }
+  }
+  let units: [u16] = sh_units_of(line);
+  let rows: Vec<f64> = sk_parse_authorized_key_lines(units);
+  let mut ends: i64 = 0;
+  for i in 0..len(rows) invariant 0 <= ends && ends <= i {
+    if vec_get::<f64>(rows,i) < 0.0 { ends = ends+1; }
+  }
+  return ends == 1;
+}
+
+fn sh_base64(data: [u8]) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 0;
+  while i < len(data)
+    invariant 0 <= i
+    decreases len(data)-i
+  {
+    if len(out) > ES_MAX-4 { break; }
+    let a: i64 = i64(data[i]);
+    let b: i64 = if i+1 < len(data) { i64(data[i+1]) } else { 0 };
+    let c: i64 = if i+2 < len(data) { i64(data[i+2]) } else { 0 };
+    arr_push(inout out,sh_digit64(a/4));
+    arr_push(inout out,sh_digit64((a%4)*16+b/16));
+    arr_push(inout out,if i+1 < len(data) { sh_digit64((b%16)*4+c/64) } else { 61 });
+    arr_push(inout out,if i+2 < len(data) { sh_digit64(c%64) } else { 61 });
+    i = i+3;
+  }
+  return es_text(out);
+}
+
+fn sh_digit64(v: i64) -> i64
+  ensures 0 <= result && result <= 127
+{
+  if v >= 0 && v < 26 { return 65+v; }
+  if v >= 26 && v < 52 { return 97+v-26; }
+  if v >= 52 && v < 62 { return 48+v-52; }
+  if v == 62 { return 43; }
+  return 47;
+}
+
+// The fixed command that reads one key line on the host: sh on POSIX, encoded PowerShell on Windows.
+pub fn sh_remote_command(windows: bool) -> String ! alloc {
+  if !windows { return sh_script_posix_remote(); }
+  let script: String = sh_script_windows_remote();
+  let mut wide: [u8] = alloc(0,0);
+  for u in script.encode_utf16() {
+    let c: i64 = i64(u);
+    if len(wide) > ES_MAX-2 { break; }
+    arr_push(inout wide,c%256,c/256);
+  }
+  let mut command: String = string_from("powershell -NoProfile -NonInteractive -EncodedCommand ");
+  let encoded: String = sh_base64(wide);
+  return es_add(move command,encoded);
+}
+
+// ---------------------------------------------------------------------------
+// The order of a connection attempt
+// ---------------------------------------------------------------------------
+// TypeScript performs the effect named by the answer and reports it with the next step. Routes are
+// named by their index in the list TypeScript holds. Phases: 0 start, 1 find ssh, 2 find keyscan,
+// 3 scan, 4 trust, 5 write known_hosts, 6 app key, 7 key tunnel, 8 register over the key tunnel,
+// 9 password session, 10 register over it, 11 install the key, 12 close the session,
+// 13 verify tunnel, 14 finished.
+
+pub struct ShConnect {
+  phase: i64, count: i64, at: i64, position: i64, reached: i64, auth_route: i64,
+  plan: String, pair_code: String, expected: String, remote_port: i64, tailscale_port: i64,
+  link_key: bool, aborted: bool, password: bool, confirmed: bool, last: String, start_failed: bool
+}
+
+fn sh_is_code(s: str) -> bool {
+  if len(s) != 10 { return false; }
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90)) { return false; }
+  }
+  return true;
+}
+
+fn sh_is_uuid(s: str) -> bool {
+  if len(s) != 36 { return false; }
+  for i in 0..36 {
+    let c: i64 = sh_lower(i64(s[i]));
+    if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return false; } }
+    else if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false; }
+  }
+  return true;
+}
+
+// kind 1 link, 2 manual, 0 neither. Link values arrive parsed by the shared link reader: ports -1 when
+// absent, code already normalized, pair_url says the text starts with lair://pair?. plan holds the
+// refusal code, empty when the input is usable.
+pub fn sh_connect_new(aborted: bool, kind: i64, pair_url: bool, route_count: i64, has_host_key: bool,
+  external_port: i64, tailscale_port: i64, link_code: str, pc: str, params_code: str, default_port: i64,
+  has_password: bool) -> ShConnect ! alloc {
+  let mut plan: str = "";
+  let mut code: String = string_new();
+  let mut expected: String = string_new();
+  let mut remote: i64 = default_port;
+  let mut tailscale: i64 = -1;
+  let mut count: i64 = 1;
+  if kind == 1 {
+    count = route_count;
+    if !pair_url { plan = "invalid-input"; }
+    else if route_count <= 0 { plan = "no-route"; }
+    else if external_port < 0 { plan = "no-port"; }
+    else if sh_tunnel_forbidden(external_port,tailscale_port) { plan = "forbidden-remote-port"; }
+    else {
+      if len(link_code) > 0 { code = rg_copy(link_code); }
+      else { code = rg_copy(params_code); }
+      if !sh_is_code(code) { plan = "no-code"; }
+      if sh_is_uuid(pc) { expected = sh_lowered(pc); }
+      remote = external_port;
+      tailscale = tailscale_port;
+    }
+  } else if kind == 2 {
+    code = rg_copy(params_code);
+    if !sh_is_code(code) { plan = "no-code"; }
+  } else {
+    plan = "invalid-input";
+  }
+  return ShConnect { phase: 0, count: count, at: 0, position: 0, reached: -1, auth_route: -1,
+    plan: string_from(plan), pair_code: move code, expected: move expected, remote_port: remote, tailscale_port: tailscale,
+    link_key: kind == 1 && has_host_key, aborted: aborted, password: has_password, confirmed: false,
+    last: string_from("other"), start_failed: false };
+}
+
+fn sh_effect(name: str, route: i64, close: bool) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"do",name);
+  let number: String = ps_num(route);
+  ps_raw(inout fields,"route",number);
+  ps_raw(inout fields,"close",if close { "true" } else { "false" });
+  return ps_obj(fields);
+}
+
+// kind: failed, registered, need-password or confirm-hostkey. register: take code and message of the last
+// registration answer instead of code.
+fn sh_done(inout s: ShConnect, kind: str, code: str, register: bool, close: bool) -> String ! alloc {
+  s.phase = 14;
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"do","done");
+  ps_prop(inout fields,"kind",kind);
+  ps_prop(inout fields,"code",code);
+  ps_raw(inout fields,"register",if register { "true" } else { "false" });
+  ps_raw(inout fields,"close",if close { "true" } else { "false" });
+  return ps_obj(fields);
+}
+
+// The route at this position: the reached one first, then the others in order.
+fn sh_route_at(reached: i64, position: i64) -> i64
+  requires 0 <= position && position <= ES_MAX
+{
+  if reached < 0 { return position; }
+  if position == 0 { return reached; }
+  return if position <= reached { position-1 } else { position };
+}
+
+fn sh_next_route(inout s: ShConnect, code: str) -> String ! alloc {
+  s.last = rg_copy(code);
+  if s.position >= 0 && s.position < ES_MAX && s.position+1 < s.count && s.count <= ES_MAX {
+    s.position = s.position+1;
+    s.phase = 7;
+    return sh_effect("open",sh_route_at(s.reached,s.position),true);
+  }
+  if s.auth_route >= 0 { return sh_done(inout s,"need-password","",false,true); }
+  let last: String = rg_copy(s.last);
+  return sh_done(inout s,"failed",last,false,true);
+}
+
+// event names the finished effect; ok and code carry its answer. For "opened", code is the refusal of the
+// tunnel open, state the tunnel state and failure its failure code.
+pub fn sh_connect_step(inout s: ShConnect, event: str, ok: bool, code: str, state: str, failure: str) -> String ! alloc {
+  if s.phase == 0 {
+    if s.aborted { return sh_done(inout s,"failed","cancelled",false,false); }
+    if len(s.plan) > 0 {
+      let plan: String = rg_copy(s.plan);
+      return sh_done(inout s,"failed",plan,false,false);
+    }
+    s.phase = 1;
+    let mut fields: String = string_new();
+    ps_prop(inout fields,"do","findSsh");
+    let pair: String = rg_copy(s.pair_code);
+    ps_prop(inout fields,"code",pair);
+    let expected: String = rg_copy(s.expected);
+    ps_prop(inout fields,"expectedHostId",expected);
+    let remote: String = ps_num(s.remote_port);
+    ps_raw(inout fields,"remotePort",remote);
+    let tail: String = ps_num(s.tailscale_port);
+    ps_raw(inout fields,"tailscalePort",tail);
+    return ps_obj(fields);
+  }
+  if s.phase == 1 && string_eq(event,"ssh") {
+    if !ok { return sh_done(inout s,"failed","missing-ssh",false,false); }
+    if s.link_key {
+      s.phase = 5;
+      return sh_effect("trustLink",-1,false);
+    }
+    s.phase = 2;
+    return sh_effect("findKeyscan",-1,false);
+  }
+  if s.phase == 2 && string_eq(event,"keyscan") {
+    if !ok { return sh_done(inout s,"failed","missing-ssh",false,false); }
+    s.phase = 3;
+    s.at = 0;
+    return sh_effect("scan",0,false);
+  }
+  if s.phase == 3 && string_eq(event,"scanned") {
+    if ok {
+      s.reached = s.at;
+      s.phase = 4;
+      return sh_effect("trust",s.at,false);
+    }
+    if s.at >= 0 && s.at < ES_MAX && s.at+1 < s.count {
+      s.at = s.at+1;
+      return sh_effect("scan",s.at,false);
+    }
+    return sh_done(inout s,"failed","hostkey-scan",false,false);
+  }
+  // ok: the app already trusts the key, or the user confirmed its fingerprint.
+  if s.phase == 4 && string_eq(event,"trusted") {
+    if !ok { return sh_done(inout s,"confirm-hostkey","",false,false); }
+    s.phase = 5;
+    return sh_effect("trustScanned",s.at,false);
+  }
+  if s.phase == 5 && string_eq(event,"wrote") {
+    if !ok { return sh_done(inout s,"failed",if string_eq(code,"invalid") { "invalid-input" } else { "key-failed" },false,false); }
+    s.phase = 6;
+    return sh_effect("appKey",-1,false);
+  }
+  if s.phase == 6 && string_eq(event,"appKey") {
+    if !ok { return sh_done(inout s,"failed",if string_eq(code,"missing") { "missing-ssh" } else { "key-failed" },false,false); }
+    if s.count <= 0 { return sh_done(inout s,"failed","other",false,false); }
+    s.position = 0;
+    s.phase = 7;
+    return sh_effect("open",sh_route_at(s.reached,0),false);
+  }
+  if s.phase == 7 && string_eq(event,"thrown") && s.position >= 0 && s.position <= ES_MAX { return sh_next_route(inout s,"other"); }
+  if s.phase == 7 && string_eq(event,"opened") && s.position >= 0 && s.position <= ES_MAX {
+    if !ok { return sh_done(inout s,"failed",code,false,true); }
+    if string_eq(state,"ready") {
+      s.phase = 8;
+      return sh_effect("register",sh_route_at(s.reached,s.position),false);
+    }
+    let mut reason: String = rg_copy(failure);
+    if len(reason) == 0 { reason = string_from("other"); }
+    // A negotiation failure reached the server: report it and keep the same address.
+    if string_eq(reason,"negotiate") { return sh_done(inout s,"failed",reason,false,true); }
+    if string_eq(state,"failed") {
+      if string_eq(reason,"auth") {
+        s.auth_route = sh_route_at(s.reached,s.position);
+        if !s.password { return sh_done(inout s,"need-password","",false,true); }
+        s.phase = 9;
+        return sh_effect("firstLogin",s.auth_route,true);
+      }
+      if string_eq(reason,"hostkey") || string_eq(reason,"forward") { return sh_done(inout s,"failed",reason,false,true); }
+    }
+    return sh_next_route(inout s,reason);
+  }
+  if s.phase == 8 && string_eq(event,"thrown") && s.position >= 0 && s.position <= ES_MAX {
+    s.phase = 7;
+    return sh_next_route(inout s,"other");
+  }
+  if s.phase == 8 && string_eq(event,"registered") {
+    if !ok { return sh_done(inout s,"failed","",true,true); }
+    return sh_done(inout s,"registered","",false,true);
+  }
+  if s.phase == 9 && string_eq(event,"session") {
+    if !ok {
+      if string_eq(code,"invalid") { return sh_done(inout s,"failed","invalid-input",false,false); }
+      return sh_done(inout s,"failed",code,false,false);
+    }
+    s.phase = 10;
+    return sh_effect("registerSession",s.auth_route,false);
+  }
+  // Skip the key when registration fails, for example with a wrong code.
+  if s.phase == 10 && string_eq(event,"registered") {
+    if !ok { return sh_done(inout s,"failed","",true,false); }
+    s.phase = 11;
+    return sh_effect("install",s.auth_route,false);
+  }
+  if s.phase == 11 && string_eq(event,"installed") {
+    if !string_eq(code,"done") { return sh_done(inout s,"failed","key-install-failed",false,false); }
+    s.phase = 12;
+    return sh_effect("closeSession",-1,false);
+  }
+  // ok: not cancelled. Reopen with the key to verify it.
+  if s.phase == 12 && string_eq(event,"closed") {
+    if !ok { return sh_done(inout s,"failed","cancelled",false,false); }
+    s.phase = 13;
+    return sh_effect("verify",s.auth_route,false);
+  }
+  if s.phase == 13 && string_eq(event,"opened") {
+    if !ok { return sh_done(inout s,"failed",code,false,true); }
+    if !string_eq(state,"ready") {
+      if len(failure) == 0 { return sh_done(inout s,"failed","not-ready",false,true); }
+      return sh_done(inout s,"failed",failure,false,true);
+    }
+    return sh_done(inout s,"registered","",false,true);
+  }
+  return sh_done(inout s,"failed","other",false,false);
+}

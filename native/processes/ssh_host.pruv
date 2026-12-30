@@ -1,0 +1,945 @@
+// The SSH server of this computer: its status, the fixed scripts that enable it and the device keys in
+// authorized_keys. TypeScript runs the administrator prompt and opens the settings page; everything that
+// is read or judged is here. Joined into the setup unit; names carry the prefix sh_.
+trusted rust type ShCancel = "::pruv_fs::Cancel" drop ! fs;
+trusted rust fn sh_cancel(after: i64) -> ShCancel ! fs, alloc ensures true = "::pruv_fs::new_cancel";
+trusted rust fn sh_truncate(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_truncate_mode";
+trusted rust fn sh_rename(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+
+struct ShRan { out: String, code: i64, spawned: bool }
+
+// What Node's execFile gave: the exit code, -1 for a kill or a spawn failure, and stdout, a line break, stderr.
+fn sh_run(file: str, args: Vec<String>, ms: i64) -> ShRan ! fs, proc, alloc
+  requires 1 <= ms && ms <= 60000
+{
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) invariant len(argv) <= i {
+    vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i)));
+  }
+  let names: ProcessArgs = proc_args_new();
+  let values: ProcessArgs = proc_args_new();
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let flag: ShCancel = sh_cancel(-1);
+  let s: ExecStatus = proc_exec(file,argv,"",names,values,true,input,-1,
+    inout out,1048576,inout err,1048576,false,ms,2000,2000,flag);
+  let code: i64 = if s.spawned && s.exited && !s.timed_out && s.code >= 0 { s.code } else { -1 };
+  let mut text: String = es_text(out);
+  text = es_add(move text,"\n");
+  let errors: String = es_text(err);
+  text = es_add(move text,errors);
+  return ShRan { out: move text, code: code, spawned: s.spawned };
+}
+
+fn sh_arg(inout args: Vec<String>, take text: String) -> () ! alloc {
+  if len(args) < 1024 { args = vec_push::<String>(move args,move text); }
+}
+
+fn sh_args(items: [str; 3]) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  for i in 0..3 {
+    if len(items[i]) > 0 { let text: String = string_from(items[i]); sh_arg(inout args,move text); }
+  }
+  return move args;
+}
+
+// ---------------------------------------------------------------------------
+// Small text helpers
+// ---------------------------------------------------------------------------
+
+fn sh_lower(c: i64) -> i64 { if c >= 65 && c <= 90 { return c+32; } return c; }
+
+// Case-insensitive search for an ASCII pattern.
+fn sh_has(s: str, pattern: str) -> bool {
+  for i in 0..len(s) {
+    if es_matches(s,i,pattern,true) { return true; }
+  }
+  return false;
+}
+
+fn sh_eq_fold(s: str, lower: str) -> bool {
+  return len(s) == len(lower) && es_matches(s,0,lower,true);
+}
+
+// The end of the word that starts at a: the next JS whitespace or the end.
+fn sh_word_end(s: str, a: i64, end: i64) -> i64
+  requires 0 <= a && a <= end && end <= len(s)
+  ensures a <= result && result <= end
+{
+  for i in a..end {
+    if es_space(s,i) > 0 { return i; }
+  }
+  return end;
+}
+
+fn sh_skip_space(s: str, a: i64, end: i64) -> i64
+  ensures 0 <= a && a <= end && end <= len(s) ==> a <= result && result <= end
+{
+  if a < 0 || a > end || end > len(s) { return a; }
+  let mut i: i64 = a;
+  while i < end
+    invariant a <= i && i <= end
+    decreases end-i
+  {
+    let n: i64 = es_space(s,i);
+    if n == 0 || n > end-i { break; }
+    i = i+n;
+  }
+  return i;
+}
+
+// ---------------------------------------------------------------------------
+// OS status judgement
+// ---------------------------------------------------------------------------
+
+fn sh_launchctl(code: i64) -> str ! alloc {
+  if code == 0 { return "on"; }
+  if code == 113 { return "off"; }
+  return "unknown";
+}
+
+// systemctl is-active prints one line per unit: any active unit counts.
+fn sh_systemctl_active(output: str) -> str ! alloc {
+  let mut any: bool = false;
+  let mut inactive: bool = false;
+  for line in output.split("\n") {
+    let word: ref str = so_trimmed(line);
+    if len(word) == 0 { continue; }
+    any = true;
+    if string_eq(word,"active") { return "on"; }
+    if string_eq(word,"inactive") || string_eq(word,"failed") || string_eq(word,"activating") || string_eq(word,"deactivating") { inactive = true; }
+  }
+  if any && inactive { return "off"; }
+  return "unknown";
+}
+
+// The first installed unit in ssh.socket, ssh.service, sshd.service order, empty when none is listed.
+fn sh_units(output: str) -> str ! alloc {
+  let mut socket: bool = false;
+  let mut service: bool = false;
+  let mut server: bool = false;
+  for line in output.split("\n") {
+    let text: ref str = so_trimmed(line);
+    let name: ref str = es_span(text,0,sh_word_end(text,0,len(text)));
+    if string_eq(name,"ssh.socket") { socket = true; }
+    if string_eq(name,"ssh.service") { service = true; }
+    if string_eq(name,"sshd.service") { server = true; }
+  }
+  if socket { return "ssh.socket"; }
+  if service { return "ssh.service"; }
+  if server { return "sshd.service"; }
+  return "";
+}
+
+fn sh_status_word(d: crate::json::JsonDocument, id: i64) -> str ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let mut first: i64 = id;
+  if rg_kind(d,id) == 5 { first = crate::access::array_at(d,id,0); }
+  if rg_kind(d,first) != 6 { return "unknown"; }
+  let status: i64 = rg_field(d,first,"Status");
+  let kind: i64 = rg_kind(d,status);
+  if kind == 3 {
+    let n: crate::access::Number = crate::access::number(d,status);
+    if n.status == 0 && n.has_integer {
+      if n.integer == 4 { return "on"; }
+      if n.integer == 1 || n.integer == 7 { return "off"; }
+    }
+  } else if kind == 4 {
+    let word: String = rg_string(d,status);
+    if sh_eq_fold(word,"running") { return "on"; }
+    if sh_eq_fold(word,"stopped") || sh_eq_fold(word,"paused") { return "off"; }
+  }
+  return "unknown";
+}
+
+// Get-Service sshd | ConvertTo-Json output, which may be an error message.
+fn sh_windows_service(output: str) -> str ! alloc {
+  let text: ref str = so_trimmed(output);
+  if len(text) == 0 { return "unknown"; }
+  if sh_has(text,"cannot find any service") || sh_has(text,"noservicefoundforgivenname") || sh_has(text,"objectnotfound") { return "missing"; }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => { return sh_status_word(document,0); }
+    crate::json::JsonParse::Failed(failed) => { return "unknown"; }
+  }
+}
+
+// From the first '{' through the last '}' of the combined output, empty when there is none.
+fn sh_braced(output: str) -> ref str from(output) {
+  let mut start: i64 = -1;
+  let mut stop: i64 = -1;
+  for i in 0..len(output)
+    invariant -1 <= start && start < len(output) && -1 <= stop && stop < len(output)
+  {
+    if output[i] == 123 && start < 0 { start = i; }
+    if output[i] == 125 { stop = i; }
+  }
+  if start < 0 || stop < start { return es_span(output,0,0); }
+  return es_span(output,start,stop+1);
+}
+
+fn sh_windows_state(output: str) -> str ! alloc {
+  let braced: ref str = sh_braced(output);
+  let parsed: crate::json::JsonParse = es_json(braced);
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      if rg_kind(document,0) != 6 { return sh_windows_service(output); }
+      let service: i64 = rg_field(document,0,"service");
+      let failure: i64 = rg_field(document,0,"serviceError");
+      if service < 0 && failure < 0 { return sh_windows_service(output); }
+      if service >= 0 && rg_kind(document,service) != 0 {
+        let span: crate::access::Span = crate::access::raw_span(document,service);
+        if span.status != 0 { return "unknown"; }
+        return sh_windows_service(es_span(braced,span.start,span.end));
+      }
+      if rg_kind(document,failure) != 4 { return "unknown"; }
+      let message: String = rg_string(document,failure);
+      return sh_windows_service(message);
+    }
+    crate::json::JsonParse::Failed(failed) => { return sh_windows_service(output); }
+  }
+}
+
+// 0 public, 1 private, 2 domain, -1 anything else.
+fn sh_category(name: str) -> i64 {
+  if sh_eq_fold(name,"public") { return 0; }
+  if sh_eq_fold(name,"private") { return 1; }
+  if sh_eq_fold(name,"domainauthenticated") { return 2; }
+  return -1;
+}
+
+fn sh_kind_name(kind: i64) -> str ! alloc {
+  if kind == 0 { return "public"; }
+  if kind == 1 { return "private"; }
+  return "domain";
+}
+
+fn sh_member_is(d: crate::json::JsonDocument, id: i64, key: str, word: str) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  if rg_kind(d,id) != 6 { return false; }
+  let value: i64 = rg_field(d,id,key);
+  if rg_kind(d,value) != 4 { return false; }
+  let text: String = rg_string(d,value);
+  return string_eq(text,word);
+}
+
+// A member as a lowercase comparison target: empty when it is not a string.
+fn sh_member_fold(d: crate::json::JsonDocument, id: i64, key: str) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  if rg_kind(d,id) != 6 { return string_new(); }
+  let value: i64 = rg_field(d,id,key);
+  if rg_kind(d,value) != 4 { return string_new(); }
+  return rg_string(d,value);
+}
+
+// PowerShell emits a one-element array as a bare object. Index i of the list at id.
+fn sh_list_count(d: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 || rg_kind(d,id) == 0 { return 0; }
+  if rg_kind(d,id) != 5 { return 1; }
+  let n: i64 = crate::access::array_length(d,id);
+  if n < 0 || n > 4096 { return 0; }
+  return n;
+}
+
+fn sh_list_at(d: crate::json::JsonDocument, id: i64, i: i64) -> i64
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  if rg_kind(d,id) != 5 { return id; }
+  return crate::access::array_at(d,id,i);
+}
+
+// The connected network categories, as bits 1 public, 2 private, 4 domain, in the order first seen.
+fn sh_kinds(d: crate::json::JsonDocument, list: i64, internet_only: bool, inout order: Vec<i64>) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let count: i64 = sh_list_count(d,list);
+  for i in 0..count {
+    let item: i64 = sh_list_at(d,list,i);
+    if rg_kind(d,item) != 6 { continue; }
+    if internet_only && !(sh_member_is(d,item,"IPv4Connectivity","Internet") || sh_member_is(d,item,"IPv6Connectivity","Internet")) { continue; }
+    let category: String = sh_member_fold(d,item,"NetworkCategory");
+    let kind: i64 = sh_category(category);
+    if kind < 0 || len(order) >= 3 { continue; }
+    let mut seen: bool = false;
+    for k in 0..len(order) { if vec_get::<i64>(order,k) == kind { seen = true; } }
+    if !seen { order = vec_push::<i64>(move order,kind); }
+  }
+}
+
+fn sh_any_internet(d: crate::json::JsonDocument, list: i64) -> bool ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let count: i64 = sh_list_count(d,list);
+  for i in 0..count {
+    let item: i64 = sh_list_at(d,list,i);
+    if rg_kind(d,item) == 6 && (sh_member_is(d,item,"IPv4Connectivity","Internet") || sh_member_is(d,item,"IPv6Connectivity","Internet")) { return true; }
+  }
+  return false;
+}
+
+// Profile names of the allow rule: split at whitespace and commas, folded to lowercase.
+fn sh_rule_names(text: str, kind: str) -> bool {
+  let mut start: i64 = 0;
+  for i in 0..(len(text)+1)
+    invariant 0 <= start && start <= i
+  {
+    if i < len(text) && text[i] != 44 && es_space(text,i) == 0 { continue; }
+    let word: ref str = es_span(text,start,i);
+    start = i+1;
+    if sh_eq_fold(word,"any") || sh_eq_fold(word,kind) { return true; }
+  }
+  return false;
+}
+
+struct ShFirewall { verdict: i64, blocked: Vec<i64> }
+
+// verdict 0 unknown, 1 ok, 2 blocked.
+fn sh_judge(output: str) -> ShFirewall ! alloc {
+  let unknown: ShFirewall = ShFirewall { verdict: 0, blocked: vec_new::<i64>() };
+  let braced: ref str = sh_braced(output);
+  let parsed: crate::json::JsonParse = es_json(braced);
+  match parsed {
+    crate::json::JsonParse::Parsed(d) => {
+      if rg_kind(d,0) != 6 { return move unknown; }
+      let profiles: i64 = rg_field(d,0,"profiles");
+      let internet: bool = sh_any_internet(d,profiles);
+      let mut kinds: Vec<i64> = vec_new::<i64>();
+      sh_kinds(d,profiles,internet,inout kinds);
+      if len(kinds) == 0 { return move unknown; }
+      let rule: i64 = rg_field(d,0,"rule");
+      let enabled: String = sh_member_fold(d,rule,"Enabled");
+      let action: String = sh_member_fold(d,rule,"Action");
+      let on: bool = rg_kind(d,rule) == 6 && sh_eq_fold(enabled,"true") && sh_eq_fold(action,"allow");
+      let names: String = sh_member_fold(d,rule,"Profile");
+      let firewall: i64 = rg_field(d,0,"firewall");
+      let count: i64 = sh_list_count(d,firewall);
+      let mut blocked: Vec<i64> = vec_new::<i64>();
+      for k in 0..len(kinds) {
+        let kind: i64 = vec_get::<i64>(kinds,k);
+        let mut off: bool = false;
+        for i in 0..count {
+          let item: i64 = sh_list_at(d,firewall,i);
+          if rg_kind(d,item) != 6 { continue; }
+          let name: String = sh_member_fold(d,item,"Name");
+          if !sh_eq_fold(name,sh_kind_name(kind)) { continue; }
+          let state: i64 = rg_field(d,item,"Enabled");
+          let word: String = sh_member_fold(d,item,"Enabled");
+          off = rg_kind(d,state) == 1 || sh_eq_fold(word,"false");
+          break;
+        }
+        if off || (on && sh_rule_names(names,sh_kind_name(kind))) { continue; }
+        if len(blocked) < 3 { blocked = vec_push::<i64>(move blocked,kind); }
+      }
+      if len(blocked) == 0 { return ShFirewall { verdict: 1, blocked: move blocked }; }
+      // A failed rule query differs from a missing rule; neither that nor unreadable profiles prove blocking.
+      let unread: bool = rg_kind(d,firewall) != 5 && rg_kind(d,firewall) != 6;
+      if rg_kind(d,rg_field(d,0,"ruleError")) == 2 || unread { return move unknown; }
+      return ShFirewall { verdict: 2, blocked: move blocked };
+    }
+    crate::json::JsonParse::Failed(failed) => { return move unknown; }
+  }
+}
+
+fn sh_probe_json(state: str, judged: ShFirewall) -> String ! alloc {
+  let mut names: String = string_from("[");
+  for i in 0..len(judged.blocked) {
+    if i > 0 { names = es_add(move names,","); }
+    names = rg_quote(move names,sh_kind_name(vec_get::<i64>(judged.blocked,i)));
+  }
+  names = es_add(move names,"]");
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"state",state);
+  ps_prop(inout fields,"firewall",if judged.verdict == 1 { "ok" } else if judged.verdict == 2 { "blocked" } else { "unknown" });
+  ps_raw(inout fields,"blockedProfiles",names);
+  return ps_obj(fields);
+}
+
+// Read the OS SSH service (and, on Windows, its firewall) with unprivileged commands.
+// commands is the program folder of each system: the Windows folder, or empty.
+pub fn sh_probe(platform: str, system_root: str) -> String ! proc, fs, alloc {
+  let none: ShFirewall = ShFirewall { verdict: 0, blocked: vec_new::<i64>() };
+  if string_eq(platform,"win32") {
+    let shell: String = join(true,system_root,"System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let mut args: Vec<String> = sh_args(["-NoProfile","-NonInteractive","-Command"]);
+    let status: String = sh_script_status();
+    sh_arg(inout args,move status);
+    let ran: ShRan = sh_run(shell,args,15000);
+    let judged: ShFirewall = sh_judge(ran.out);
+    return sh_probe_json(sh_windows_state(ran.out),judged);
+  }
+  if string_eq(platform,"darwin") {
+    let ran: ShRan = sh_run("/bin/launchctl",sh_args(["print","system/com.openssh.sshd",""]),15000);
+    return sh_probe_json(sh_launchctl(ran.code),none);
+  }
+  if string_eq(platform,"linux") {
+    let listed: ShRan = sh_systemctl_list();
+    if !listed.spawned { return sh_probe_json("unknown",none); }
+    let ran: ShRan = sh_run("systemctl",sh_is_active_args(),15000);
+    let state: str = sh_systemctl_active(ran.out);
+    if !string_eq(state,"on") && len(sh_units(listed.out)) == 0 { return sh_probe_json("missing",none); }
+    return sh_probe_json(state,none);
+  }
+  return sh_probe_json("unknown",none);
+}
+
+fn sh_is_active_args() -> Vec<String> ! alloc {
+  let mut args: Vec<String> = sh_args(["is-active","ssh.socket","ssh"]);
+  sh_arg(inout args,string_from("sshd"));
+  return move args;
+}
+
+fn sh_systemctl_list() -> ShRan ! fs, proc, alloc {
+  let mut args: Vec<String> = sh_args(["list-unit-files","ssh.socket","ssh.service"]);
+  sh_arg(inout args,string_from("sshd.service"));
+  sh_arg(inout args,string_from("--no-legend"));
+  sh_arg(inout args,string_from("--no-pager"));
+  return sh_run("systemctl",args,15000);
+}
+
+// ---------------------------------------------------------------------------
+// Linux enabling
+// ---------------------------------------------------------------------------
+
+fn sh_manager_name(manager: i64) -> str ! alloc {
+  if manager == 0 { return "apt-get"; }
+  if manager == 1 { return "dnf"; }
+  if manager == 2 { return "zypper"; }
+  if manager == 3 { return "pacman"; }
+  return "none";
+}
+
+fn sh_manager_family(manager: i64, id: str) -> bool {
+  if manager == 0 { return sh_has(id,"debian") || sh_has(id,"ubuntu"); }
+  if manager == 1 { return sh_has(id,"fedora") || sh_has(id,"rhel") || sh_has(id,"centos") || sh_has(id,"rocky") || sh_has(id,"almalinux"); }
+  if manager == 2 { return sh_has(id,"suse") || sh_has(id,"opensuse") || sh_has(id,"sles"); }
+  return sh_has(id,"arch") || sh_has(id,"manjaro");
+}
+
+// Whether a word of ID or ID_LIKE in /etc/os-release belongs to the family of this manager.
+fn sh_os_family(text: str, manager: i64) -> bool {
+  for raw in text.split("\n") {
+    let line: ref str = so_trimmed(raw);
+    let mut at: i64 = 0;
+    if es_matches(line,0,"ID=",false) { at = 3; }
+    else if es_matches(line,0,"ID_LIKE=",false) { at = 8; }
+    if at == 0 || at > len(line) { continue; }
+    let mut a: i64 = at;
+    let mut b: i64 = len(line);
+    if a < b && (line[a] == 34 || line[a] == 39) { a = a+1; }
+    if a < b && (line[b-1] == 34 || line[b-1] == 39) { b = b-1; }
+    let mut start: i64 = a;
+    for i in a..(b+1)
+      invariant a <= start && start <= i
+    {
+      if i < b && es_space(line,i) == 0 { continue; }
+      let word: ref str = es_span(line,start,i);
+      start = i+1;
+      if len(word) > 0 && sh_manager_family(manager,word) { return true; }
+    }
+  }
+  return false;
+}
+
+// The first manager of the os-release family that is installed, else the first installed, else -1.
+fn sh_pick(os_text: str, installed: [bool; 4]) -> i64
+  ensures -1 <= result && result <= 3
+{
+  for m in 0..4 { if installed[m] && sh_os_family(os_text,m) { return m; } }
+  for m in 0..4 { if installed[m] { return m; } }
+  return -1;
+}
+
+fn sh_runnable(folder: str, name: str) -> bool ! fs, alloc {
+  let path: String = join(false,folder,name);
+  let mut err: i64 = 0;
+  return rg_access(path,1,inout err);
+}
+
+fn sh_any_dir(name: str) -> bool ! fs, alloc {
+  return sh_runnable("/usr/bin",name) || sh_runnable("/bin",name) || sh_runnable("/usr/sbin",name) || sh_runnable("/sbin",name);
+}
+
+fn sh_install_command(manager: i64) -> str ! alloc {
+  if manager == 0 { return "sudo apt-get install -y openssh-server"; }
+  if manager == 1 { return "sudo dnf install -y openssh-server"; }
+  if manager == 2 { return "sudo zypper --non-interactive install openssh"; }
+  return "sudo pacman -S --noconfirm openssh";
+}
+
+// The terminal command shown when the authorization prompt fails: install the server if missing, then enable the unit.
+fn sh_enable_command(manager: i64, installed: bool, unit: str) -> String ! alloc {
+  let cut: i64 = if len(unit) >= 8 && es_matches(unit,len(unit)-8,".service",false) { len(unit)-8 } else { len(unit) };
+  let name: ref str = es_span(unit,0,cut);
+  let mut safe: bool = len(name) >= 1 && len(name) <= 64;
+  for i in 0..len(name) {
+    let c: i64 = i64(name[i]);
+    if !(sk_alnum(c) || c == 46 || c == 95 || c == 64 || c == 45) { safe = false; }
+  }
+  let mut out: String = string_new();
+  if !safe { return move out; }
+  if !installed {
+    if manager < 0 { return move out; }
+    out = es_add(move out,sh_install_command(manager));
+    out = es_add(move out," && ");
+  }
+  out = es_add(move out,"sudo systemctl enable --now ");
+  out = es_add(move out,name);
+  return move out;
+}
+
+// {"code":"unavailable"}, or the elevation script with its two allowlisted arguments and the fallback command.
+pub fn sh_linux_plan() -> String ! proc, fs, alloc {
+  let mut unavailable: String = string_new();
+  ps_prop(inout unavailable,"code","unavailable");
+  let mut err: i64 = 0;
+  if !rg_access("/run/systemd/system",0,inout err) { return ps_obj(unavailable); }
+  let mut ignored: i64 = 0;
+  let real: String = realpath("/etc/os-release",inout ignored);
+  let mut os_text: String = string_new();
+  if ignored == 0 {
+    let mut fail: EsFail = es_ok();
+    let data: [u8] = es_read(real,inout fail);
+    if fail.code == 0 { os_text = es_text(data); }
+  }
+  let have: [bool; 4] = [sh_any_dir("apt-get"), sh_any_dir("dnf"), sh_any_dir("zypper"), sh_any_dir("pacman")];
+  let manager: i64 = sh_pick(os_text,have);
+  let installed: bool = sh_runnable("/usr/sbin","sshd") || sh_runnable("/usr/bin","sshd") || sh_runnable("/sbin","sshd");
+  if !installed && manager < 0 { return ps_obj(unavailable); }
+  let listed: ShRan = sh_systemctl_list();
+  let mut unit: str = sh_units(listed.out);
+  if len(unit) == 0 { unit = if manager == 0 { "ssh.service" } else { "sshd.service" }; }
+  let script: String = sh_script_linux();
+  let command: String = sh_enable_command(manager,installed,unit);
+  let mut fields: String = string_new();
+  ps_prop(inout fields,"script",script);
+  ps_prop(inout fields,"manager",sh_manager_name(manager));
+  ps_prop(inout fields,"unit",unit);
+  ps_prop(inout fields,"command",command);
+  return ps_obj(fields);
+}
+
+// ---------------------------------------------------------------------------
+// authorized_keys
+// ---------------------------------------------------------------------------
+
+// The administrators group line in sshd_config: ^\s*Match\s+Group\s+administrators\b, ignoring case.
+// The end of the word found at this position ignoring case, or -1.
+fn sh_expect(text: str, at: i64, word: str) -> i64
+  ensures result == -1 || (0 <= result && result <= len(text))
+{
+  if at < 0 || at > len(text) || len(word) > len(text)-at || !es_matches(text,at,word,true) { return -1; }
+  return at+len(word);
+}
+
+fn sh_match_admin(text: str, at: i64) -> bool {
+  if at < 0 || at > len(text) { return false; }
+  let mut i: i64 = sh_expect(text,sh_skip_space(text,at,len(text)),"match");
+  if i < 0 { return false; }
+  let mut j: i64 = sh_skip_space(text,i,len(text));
+  if j == i { return false; }
+  i = sh_expect(text,j,"group");
+  if i < 0 { return false; }
+  j = sh_skip_space(text,i,len(text));
+  if j == i { return false; }
+  i = sh_expect(text,j,"administrators");
+  if i < 0 { return false; }
+  if i >= len(text) { return true; }
+  let c: i64 = i64(text[i]);
+  return !(sk_alnum(c) || c == 95);
+}
+
+fn sh_config_admin(text: str) -> bool {
+  for i in 0..len(text) {
+    let start: bool = i == 0 || text[i-1] == 10 || text[i-1] == 13;
+    if start && sh_match_admin(text,i) { return true; }
+  }
+  return false;
+}
+
+// Node error classes of a read that followed links: 0 ok, 1 missing, 2 not permitted, 3 other.
+fn sh_class(failed: EsFail) -> i64 {
+  if failed.code == 0 { return 0; }
+  // POSIX failures carry the OS number and no name; Windows failures carry the Node code.
+  let posix: bool = !is_windows();
+  if string_eq(failed.name,"ENOENT") || (posix && failed.os == 2) { return 1; }
+  if string_eq(failed.name,"EACCES") || string_eq(failed.name,"EPERM") || (posix && (failed.os == 13 || failed.os == 1)) { return 2; }
+  return 3;
+}
+
+// The whole file as Node's readFile gave it, without a leading byte order mark. Links are followed.
+fn sh_read(path: str, inout class: i64) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 {
+    class = sh_class(es_failed(ES_OPEN,err,path));
+    return string_new();
+  }
+  let mut fail: EsFail = es_ok();
+  let data: [u8] = es_read(real,inout fail);
+  class = sh_class(fail);
+  if class != 0 { return string_new(); }
+  if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
+    let mut rest: [u8] = alloc(0,0);
+    arr_append(inout rest,data,3,len(data)-3);
+    return es_text(rest);
+  }
+  return es_text(data);
+}
+
+struct ShTarget { admin: bool, path: String }
+
+fn sh_target(platform: str, system_root: str, program_data: str, home: str) -> ShTarget ! proc, fs, alloc {
+  if string_eq(platform,"win32") {
+    let config: String = join(true,program_data,"ssh\\sshd_config");
+    let mut class: i64 = 0;
+    let text: String = sh_read(config,inout class);
+    if class == 0 && sh_config_admin(text) {
+      let whoami: String = join(true,system_root,"System32\\whoami.exe");
+      let mut args: Vec<String> = sh_args(["/groups","/fo","csv"]);
+      sh_arg(inout args,string_from("/nh"));
+      let ran: ShRan = sh_run(whoami,args,15000);
+      if ran.code == 0 && sh_contains(ran.out,"S-1-5-32-544") {
+        return ShTarget { admin: true, path: join(true,program_data,"ssh\\administrators_authorized_keys") };
+      }
+    }
+    return ShTarget { admin: false, path: join(true,home,".ssh\\authorized_keys") };
+  }
+  return ShTarget { admin: false, path: join(false,home,".ssh/authorized_keys") };
+}
+
+fn sh_failure(code: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok","false");
+  ps_prop(inout fields,"code",code);
+  return ps_obj(fields);
+}
+
+fn sh_removed(count: i64) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok","true");
+  let number: String = ps_num(count);
+  ps_raw(inout fields,"removed",number);
+  return ps_obj(fields);
+}
+
+// UTF-16 units back to UTF-8. Text that came from a String has no lone surrogates.
+fn sh_narrow(units: [u16], lo: i64, hi: i64, inout out: [u8]) -> () ! alloc
+  requires 0 <= lo && hi <= len(units)
+{
+  if lo >= hi { return; }
+  let mut i: i64 = lo;
+  while i < hi
+    invariant lo <= i && i <= hi+1 && hi <= len(units)
+    decreases hi+1-i
+  {
+    if i >= len(units) || len(out) > ES_MAX-4 { break; }
+    let mut c: i64 = i64(units[i]);
+    i = i+1;
+    if c >= 55296 && c <= 56319 && i < hi && i < len(units) && units[i] >= 56320 && units[i] <= 57343 {
+      c = 65536+(c-55296)*1024+(i64(units[i])-56320);
+      i = i+1;
+    }
+    if c >= 55296 && c <= 57343 { c = 65533; }
+    if c < 128 { arr_push(inout out,c); }
+    else if c < 2048 { arr_push(inout out,192+c/64,128+c%64); }
+    else if c < 65536 { arr_push(inout out,224+c/4096,128+(c/64)%64,128+c%64); }
+    else { arr_push(inout out,240+c/262144,128+(c/4096)%64,128+(c/64)%64,128+c%64); }
+  }
+}
+
+fn sh_units_of(text: str) -> [u16] ! alloc {
+  let mut units: [u16] = alloc(0,0);
+  for u in text.encode_utf16() { arr_push(inout units,i64(u)); }
+  return move units;
+}
+
+fn sh_text_of(units: [u16], lo: i64, hi: i64) -> String ! alloc
+  requires 0 <= lo && hi <= len(units)
+{
+  let mut bytes: [u8] = alloc(0,0);
+  sh_narrow(units,lo,hi,inout bytes);
+  return es_text(bytes);
+}
+
+// The Lair keys of an authorized_keys text as a JSON array.
+fn sh_keys_json(text: str) -> String ! alloc {
+  let units: [u16] = sh_units_of(text);
+  let rows: Vec<f64> = sk_parse_authorized_key_lines(units);
+  let n: i64 = len(units);
+  let mut out: String = string_from("[");
+  let mut i: i64 = 0;
+  let mut first: bool = true;
+  while i < len(rows)
+    invariant 0 <= i && i <= len(rows) && n == len(units)
+    decreases len(rows)-i
+  {
+    if len(rows)-i < 6 { break; }
+    let mut fields: String = string_new();
+    let key_a: i64 = sh_index(rows,i,n);
+    let key_b: i64 = sh_index(rows,i+1,n);
+    let body_a: i64 = sh_index(rows,i+2,n);
+    let body_b: i64 = sh_index(rows,i+3,n);
+    let id_a: i64 = sh_index(rows,i+4,n);
+    let id_b: i64 = sh_index(rows,i+5,n);
+    let at_row: i64 = i;
+    i = i+6;
+    let mut name: String = string_new();
+    while i < len(rows)
+      invariant 0 <= i && i <= len(rows) && n == len(units) && 0 <= at_row && at_row+6 <= i
+      decreases len(rows)-i
+    {
+      if len(rows)-i < 2 { break; }
+      if vec_get::<f64>(rows,i) < 0.0 { break; }
+      if len(name) > 0 { name = es_add(move name," "); }
+      let part: String = sh_text_of(units,sh_index(rows,i,n),sh_index(rows,i+1,n));
+      name = es_add(move name,part);
+      i = i+2;
+    }
+    // The row ends with -1.
+    i = if i < len(rows) { i+1 } else { i };
+    let id: String = sh_text_of(units,id_a,id_b);
+    let kind: String = sh_text_of(units,key_a,key_b);
+    let body: String = sh_text_of(units,body_a,body_b);
+    ps_prop(inout fields,"id",id);
+    ps_prop(inout fields,"name",name);
+    ps_prop(inout fields,"keyType",kind);
+    ps_prop(inout fields,"fingerprintInput",body);
+    let row: String = ps_obj(fields);
+    if !first { out = es_add(move out,","); }
+    first = false;
+    out = es_add(move out,row);
+  }
+  return es_add(move out,"]");
+}
+
+fn sh_index(rows: Vec<f64>, i: i64, n: i64) -> i64
+  requires 0 <= i && i < len(rows) && 0 <= n
+  ensures 0 <= result && result <= n
+{
+  let v: f64 = vec_get::<f64>(rows,i);
+  if !(v >= 0.0 && v <= 9007199254740992.0) { return 0; }
+  let at: i64 = i64(v);
+  if at < 0 || at > n { return 0; }
+  return at;
+}
+
+fn sh_keys_answer(text: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"ok","true");
+  let keys: String = sh_keys_json(text);
+  ps_raw(inout fields,"keys",keys);
+  return ps_obj(fields);
+}
+
+// The keys of a text TypeScript received from the elevated list script.
+pub fn sh_parse_keys(text: str) -> String ! alloc { return sh_keys_answer(text); }
+
+fn sh_exit_command(windows: bool) -> str ! alloc { if windows { return "cmd /c exit 0"; } return "exit 0"; }
+
+// One comment token of at most 64 characters: whitespace becomes underscores, controls are dropped.
+fn sh_device_name(name: str) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut chars: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(name)
+    invariant 0 <= i && 0 <= chars && chars <= 64
+    decreases len(name)-i
+  {
+    if chars >= 64 || len(out) > 1024 { break; }
+    let width: i64 = es_space(name,i);
+    if width > 0 && width <= len(name)-i {
+      arr_push(inout out,95);
+      chars = chars+1;
+      i = i+width;
+      continue;
+    }
+    let c: i64 = i64(name[i]);
+    if c < 32 || c == 127 { i = i+1; continue; }
+    let size: i64 = if c < 192 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 };
+    if size <= len(name)-i { arr_append(inout out,name,i,size); }
+    chars = chars+1;
+    i = i+size;
+  }
+  if len(out) == 0 { return string_from("device"); }
+  return es_text(out);
+}
+
+fn sh_device_id(id: str) -> bool {
+  if len(id) == 0 || len(id) > 128 { return false; }
+  for i in 0..len(id) { if !sk_id_char(i64(id[i])) { return false; } }
+  return true;
+}
+
+fn sh_port_ok(port: i64) -> bool
+  ensures result ==> 1 <= port && port <= 65535
+{
+  return port >= 1 && port <= 65535;
+}
+
+// The only key line Lair writes: a forced exit command and -L limited to the receiver's external port.
+// key is a validated 'type base64' line. Empty for a bad id, a bad port or the internal gateway port.
+pub fn sh_key_line(key: str, device_id: str, device_name: str, permit_port: i64, windows: bool) -> String ! alloc
+  ensures permit_port < 1 || permit_port > 65535 || permit_port == 47881 ==> len(result) == 0
+{
+  let mut line: String = string_new();
+  if len(key) == 0 || len(key) > 16384 || !sh_device_id(device_id) || !sh_port_ok(permit_port) || permit_port == 47881 { return move line; }
+  let port: String = ps_num(permit_port);
+  line = es_add(move line,"restrict,port-forwarding,permitopen=\"127.0.0.1:");
+  line = es_add(move line,port);
+  line = es_add(move line,"\",command=\"");
+  line = es_add(move line,sh_exit_command(windows));
+  line = es_add(move line,"\" ");
+  line = es_add(move line,key);
+  line = es_add(move line," lair-device:");
+  line = es_add(move line,device_id);
+  line = es_add(move line," ");
+  let name: String = sh_device_name(device_name);
+  line = es_add(move line,name);
+  return move line;
+}
+
+// The text without the lines of this device; removed counts them.
+fn sh_without(text: str, device_id: str, inout removed: i64) -> [u8] ! alloc {
+  let units: [u16] = sh_units_of(text);
+  let ranges: Vec<f64> = sk_remove_authorized_key_lines(units,device_id);
+  let n: i64 = len(units);
+  let mut out: [u8] = alloc(0,0);
+  let mut start: i64 = 0;
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(ranges)
+    invariant 0 <= i && i <= len(ranges) && n == len(units) && 0 <= start && start <= n && 0 <= count && count <= i
+    decreases len(ranges)-i
+  {
+    if len(ranges)-i < 2 { break; }
+    let a: i64 = sh_index(ranges,i,n);
+    let b: i64 = sh_index(ranges,i+1,n);
+    if start <= a { sh_narrow(units,start,a,inout out); }
+    start = b;
+    count = count+1;
+    i = i+2;
+  }
+  sh_narrow(units,start,n,inout out);
+  removed = count;
+  return move out;
+}
+
+// Replace the user file through a unique temporary file: 0700 folder, 0600 file, rename over the path.
+// Returns false on any failure, leaving the file as it was.
+fn sh_publish(path: str, body: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 || len(path) > ES_PATH || len(suffix) > 64 { return false; }
+  let mut temp: String = string_from(path);
+  temp = es_add(move temp,".lair-tmp-");
+  temp = es_add(move temp,suffix);
+  let Some(opened) = create_new_mode(temp,384,inout err) else { return false; };
+  let mut f: WriteFile = move opened;
+  write_all(inout f,body,inout err);
+  let mut ok: bool = err == 0;
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if closed != 0 { ok = false; }
+  if ok {
+    let mut ignored: i64 = 0;
+    chmod(temp,384,inout ignored);
+    sh_rename(temp,path,inout err);
+    if err == 0 { return true; }
+  }
+  let mut gone: i64 = 0;
+  unlink(temp,inout gone);
+  return false;
+}
+
+fn sh_folder(path: str, windows: bool) -> bool ! fs, alloc {
+  let folder: String = dirname(windows,path);
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 && err != 4 { return false; }
+  let mut ignored: i64 = 0;
+  chmod(folder,448,inout ignored);
+  return true;
+}
+
+// Edit the user file: drop this device's lines and, for an added line, append it. A missing file reads empty.
+fn sh_rewrite(path: str, windows: bool, device_id: str, line: str, inout removed: i64) -> bool ! fs, alloc {
+  if !sh_folder(path,windows) { return false; }
+  let mut class: i64 = 0;
+  let existing: String = sh_read(path,inout class);
+  if class != 0 && class != 1 { return false; }
+  let mut body: [u8] = sh_without(existing,device_id,inout removed);
+  if len(line) > 0 {
+    let mut end: i64 = len(body);
+    while end > 0
+      invariant 0 <= end && end <= len(body)
+      decreases end
+    {
+      if body[end-1] != 10 { break; }
+      end = end-1;
+    }
+    let mut next: [u8] = alloc(0,0);
+    arr_append(inout next,body,0,end);
+    if end > 0 && len(next) <= ES_MAX { arr_push(inout next,10); }
+    if len(next) <= ES_MAX-len(line)-1 {
+      arr_append(inout next,line,0,len(line));
+      arr_push(inout next,10);
+    }
+    body = move next;
+  } else if len(body) > 0 && body[len(body)-1] != 10 && len(body) <= ES_MAX {
+    arr_push(inout body,10);
+  }
+  return sh_publish(path,body);
+}
+
+fn sh_elevate(line: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"elevate","true");
+  ps_prop(inout fields,"line",line);
+  return ps_obj(fields);
+}
+
+// One entry for list, add and remove: its queue runs them one at a time, so changes keep each other.
+// add: key is a validated 'type base64' line. An administrators target asks TypeScript to elevate.
+pub fn sh_keys(op: str, platform: str, system_root: str, program_data: str, home: str,
+  key: str, device_id: str, device_name: str, permit_port: i64) -> String ! proc, fs, alloc {
+  let windows: bool = string_eq(platform,"win32");
+  let mut line: String = string_new();
+  if string_eq(op,"add") {
+    line = sh_key_line(key,device_id,device_name,permit_port,windows);
+    if len(line) == 0 { return sh_failure("invalid"); }
+  }
+  if string_eq(op,"remove") && !sh_device_id(device_id) { return sh_failure("invalid"); }
+  let target: ShTarget = sh_target(platform,system_root,program_data,home);
+  if string_eq(op,"list") {
+    let mut class: i64 = 0;
+    let text: String = sh_read(target.path,inout class);
+    if class == 0 { return sh_keys_answer(text); }
+    if class == 1 { return sh_keys_answer(""); }
+    if target.admin {
+      // An ACL restricted to SYSTEM and Administrators needs elevation to read.
+      if class == 2 { return sh_elevate(""); }
+      return sh_failure("failed");
+    }
+    return sh_failure(if class == 2 { "unreadable" } else { "failed" });
+  }
+  if target.admin { return sh_elevate(line); }
+  let mut removed: i64 = 0;
+  if !sh_rewrite(target.path,windows,device_id,line,inout removed) { return sh_failure("failed"); }
+  return sh_removed(if string_eq(op,"add") { 0 } else { removed });
+}
+
+// ---------------------------------------------------------------------------
+// Fixed scripts. TypeScript only hands them to the elevation prompt.
+// ---------------------------------------------------------------------------
+
+pub fn sh_script(name: str) -> String ! alloc {
+  if string_eq(name,"windows-enable") { return sh_script_enable(); }
+  if string_eq(name,"windows-allow") { return sh_script_allow(); }
+  if string_eq(name,"windows-admin") { return sh_script_admin(); }
+  if string_eq(name,"windows-client") { return sh_script_client(); }
+  return string_new();
+}

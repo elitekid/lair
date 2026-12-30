@@ -8,7 +8,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
 import { join } from 'node:path';
 import type { RemoteCloudflareCode } from '../../remote/shared';
-import { classifySshFailure, type SshFailureCode } from '../../remote/ssh-route';
+import type { SshFailureCode } from '../../remote/ssh-route';
+import { processes } from '../../backend/process-native';
 
 export type TunnelStateName = 'starting' | 'ready' | 'retrying' | 'failed' | 'closed';
 /** SSH failure or cloudflared spec.classify code, or manager reason 'spawn' for launch failure, 'not-ready' for readiness timeout or 'exited' for unexplained exit. */
@@ -255,7 +256,7 @@ export function createTunnelManager(options: TunnelManagerOptions): TunnelManage
   /** Run one child until exit and return the reason. A terminal result prevents restart, for example when SSH refuses forwarding during readiness checks. */
   const runOnce = async (entry: Entry, onReady: () => void): Promise<{ code: TunnelCode; stderr: string; terminal?: boolean }> => {
     const { spec } = entry;
-    const classify: (stderrTail: string) => TunnelCode | 'other' = spec.classify ?? classifySshFailure;
+    const classify: (stderrTail: string) => TunnelCode | 'other' = spec.classify ?? (text => processes().shClassify(text) as SshFailureCode);
     let tail = '';
     const secrets = Object.entries(spec.env ?? {}).filter(([key, value]) => SECRET_KEY.test(key) && value.length >= 6).map(([, value]) => value);
     const append = (chunk: Buffer | string): void => {

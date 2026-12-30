@@ -423,7 +423,8 @@ fn engine_setup(
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
-        "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv"] {
+        "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv",
+        "ssh_files.pruv", "ssh_scripts.pruv", "ssh_host.pruv", "ssh_guest.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
@@ -454,6 +455,8 @@ fn engine_setup(
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["--napi-sync", "session_markdown"])
+        .args(["--napi-state", "ShConnect", "--napi-state", "ShPty"])
+        .args(["sh_probe", "sh_linux_plan", "sh_keyscan"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
@@ -882,18 +885,6 @@ fn generate(module: &str) {
                 .unwrap_or_else(|err| panic!("run pruvc for {name}.pruv: {err}"));
             assert!(status.success(), "pruvc {name}.pruv: {status}");
         }
-
-        // Short answers cross as plain arrays, which cost less than typed array ownership.
-        println!("cargo:rerun-if-changed=remote.pruv");
-        let bridge = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/fs/src/lib.rs");
-        let status = pruvc()
-            .arg("--rust-extern")
-            .arg(format!("pruv_fs={}", bridge.display()))
-            .args(["remote.pruv", "--emit", "napi", "-o"])
-            .arg(output.with_file_name("remote.rs"))
-            .status()
-            .expect("run remote pruvc");
-        assert!(status.success(), "pruvc remote.pruv: {status}");
 
         for name in ["os", "limits", "rating", "usage", "models", "redact", "recovery"] {
             println!("cargo:rerun-if-changed={name}.pruv");

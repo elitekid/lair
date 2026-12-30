@@ -20,6 +20,10 @@ declare const pushState: unique symbol;
 export type PushState = { readonly [pushState]: true };
 declare const phoneState: unique symbol;
 export type PhoneStateHandle = { readonly [phoneState]: true };
+declare const sshPty: unique symbol;
+export type SshPtyHandle = { readonly [sshPty]: true };
+declare const sshConnect: unique symbol;
+export type SshConnectHandle = { readonly [sshConnect]: true };
 declare const doorState: unique symbol;
 export type DoorStateHandle = { readonly [doorState]: true };
 
@@ -47,18 +51,54 @@ export interface RemoteNative {
   phoneGeneration(state: PhoneStateHandle, sessionJson: string): number;
   /** UTF-8 body of the session.turns result; empty on failure. */
   phoneTurnsAt(state: PhoneStateHandle, turnsJson: string, openJson: string, sessionJson: string, structured: boolean, browser: boolean): Uint8Array;
-  /** UTF-16 ranges for key type, base64, id and each name token. -1 ends a row. */
-  parseAuthorizedKeyLines(text: string): number[];
-  /** One [start, end) UTF-16 range per removed line, including its separator. */
-  removeAuthorizedKeyLines(text: string, deviceId: string): number[];
   /** Reads one ssh config file. Host, user and port token, each ending in a line break.
    *  A linked file reads as empty: read it in Node and use sshConfigText. */
   sshConfigFile(path: string): Promise<string>;
   sshConfigText(text: string): string;
+  /** This computer's SSH server: the JSON of { state, firewall, blockedProfiles }. */
+  shProbe(platform: string, systemRoot: string): Promise<string>;
+  /** JSON of { code: 'unavailable' } or { script, manager, unit, command }. */
+  shLinuxPlan(): Promise<string>;
+  /** Fixed elevation scripts: windows-enable, windows-allow, windows-admin, windows-client. */
+  shScript(name: string): string;
+  /** list, add or remove device keys. Calls run one at a time. { elevate: true, line } asks for the administrator script. */
+  shKeys(op: string, platform: string, systemRoot: string, programData: string, home: string,
+    key: string, deviceId: string, deviceName: string, permitPort: number): Promise<string>;
+  shParseKeys(text: string): string;
+  shFindTool(name: string, windows: boolean, systemRoot: string, pathEnv: string, extensions: string): Promise<string>;
+  shAppKey(folder: string, key: string, deviceName: string, keygen: string): Promise<string>;
+  /** 'ssh-ed25519 base64' from ssh-keyscan, or empty. */
+  shKeyscan(tool: string, host: string, port: number): Promise<string>;
+  shScanned(output: string): string;
+  /** 'ok', 'failed' or 'unreadable'. */
+  shKnownAdd(folder: string, path: string, host: string, port: number, key: string): Promise<string>;
+  shKnownHas(path: string, host: string, port: number, type: string, base64: string): Promise<boolean>;
+  shKeyLine(key: string, deviceId: string, deviceName: string, permitPort: number, windows: boolean): string;
+  shKeyLineOk(line: string): boolean;
+  /** JSON of { ok: true, args } or { ok: false, code }. */
+  shSshArgs(targetOk: boolean, user: string, host: string, port: number, identity: string, knownHosts: string,
+    batchMode: boolean, passwordAuth: boolean, localPort: number, remotePort: number, tailscalePort: number, command: string): string;
+  shClassify(text: string): string;
+  readonly ShPty: Function;
+  shPtyNew(): SshPtyHandle;
+  /** Bits: 1 send the password, 2 kill the terminal, 4 the login marker appeared. */
+  shPtyFeed(state: SshPtyHandle, chunk: string, password: string): number;
+  shPtyFailure(state: SshPtyHandle): string;
+  shInstallCode(state: SshPtyHandle, timedOut: boolean, exit: number, closed: boolean): string;
+  shPasswordOk(password: string): boolean;
+  shRemoteCommand(windows: boolean): string;
+  readonly ShConnect: Function;
+  shConnectNew(aborted: boolean, kind: number, pairUrl: boolean, routeCount: number, hasHostKey: boolean, externalPort: number,
+    tailscalePort: number, linkCode: string, pc: string, paramsCode: string, defaultPort: number, hasPassword: boolean): SshConnectHandle;
+  /** JSON of the next effect; see native/processes/ssh_guest.pruv. */
+  shConnectStep(state: SshConnectHandle, event: string, ok: boolean, code: string, tunnelState: string, failure: string): string;
 }
 
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
-  'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
+  'sshConfigFile', 'sshConfigText',
+  'shProbe', 'shLinuxPlan', 'shScript', 'shKeys', 'shParseKeys', 'shFindTool', 'shAppKey', 'shKeyscan', 'shScanned', 'shKnownAdd', 'shKnownHas',
+  'shKeyLine', 'shKeyLineOk', 'shSshArgs', 'shClassify', 'ShPty', 'shPtyNew', 'shPtyFeed', 'shPtyFailure', 'shInstallCode', 'shPasswordOk',
+  'shRemoteCommand', 'ShConnect', 'shConnectNew', 'shConnectStep',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
   'DoorState', 'doorNew', 'doorStep', 'doorFront', 'doorAuth', 'doorCheck', 'doorRefusal', 'doorView',
   'PushState', 'pushNew', 'pushStep', 'phoneMeta',

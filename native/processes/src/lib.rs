@@ -18,11 +18,6 @@ mod tree {
 }
 
 #[allow(warnings)]
-mod remote {
-    include!(concat!(env!("OUT_DIR"), "/remote.rs"));
-}
-
-#[allow(warnings)]
 mod run {
     include!(concat!(env!("OUT_DIR"), "/run.rs"));
 }

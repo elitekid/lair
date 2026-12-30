@@ -1,0 +1,150 @@
+// Fixed scripts run on this computer or the SSH host. Values reach them only as data or arguments, never as text here.
+
+fn sh_script_enable() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$name = 'OpenSSH.Server~~~~0.0.1.0'\n");
+  out = es_add(move out,"$cap = Get-WindowsCapability -Online -Name $name\n");
+  out = es_add(move out,"if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $name | Out-Null }\n");
+  out = es_add(move out,"Start-Service sshd\n");
+  out = es_add(move out,"Set-Service -Name sshd -StartupType Automatic\n");
+  out = es_add(move out,"if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {\n");
+  out = es_add(move out,"  New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null\n");
+  out = es_add(move out,"}");
+  return move out;
+}
+
+fn sh_script_allow() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$conns = @(Get-NetConnectionProfile)\n");
+  out = es_add(move out,"$net = @($conns | Where-Object { $_.IPv4Connectivity.ToString() -eq 'Internet' -or $_.IPv6Connectivity.ToString() -eq 'Internet' })\n");
+  out = es_add(move out,"if ($net.Count -eq 0) { $net = $conns }\n");
+  out = es_add(move out,"$names = @($net | ForEach-Object { switch ($_.NetworkCategory.ToString()) { 'Public' { 'Public' } 'Private' { 'Private' } 'DomainAuthenticated' { 'Domain' } } } | Sort-Object -Unique)\n");
+  out = es_add(move out,"if ($names.Count -eq 0) { throw 'no-network' }\n");
+  out = es_add(move out,"$rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Select-Object -First 1\n");
+  out = es_add(move out,"if ($rule) {\n");
+  out = es_add(move out,"  $current = @($rule.Profile.ToString() -split '[,\\s]+' | Where-Object { $_ })\n");
+  out = es_add(move out,"  if ($current -contains 'Any') {\n");
+  out = es_add(move out,"    Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True\n");
+  out = es_add(move out,"  } else {\n");
+  out = es_add(move out,"    $merged = @($current + $names | Where-Object { $_ -and $_ -ne 'NotApplicable' } | Sort-Object -Unique)\n");
+  out = es_add(move out,"    Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Profile ($merged -join ',') -Enabled True\n");
+  out = es_add(move out,"  }\n");
+  out = es_add(move out,"} else {\n");
+  out = es_add(move out,"  New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -Profile ($names -join ',') | Out-Null\n");
+  out = es_add(move out,"}");
+  return move out;
+}
+
+fn sh_script_status() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$svc = $null; $svcErr = $null; try { $svc = Get-Service -Name sshd -ErrorAction Stop | Select-Object Name,Status } catch { $svcErr = [string]$_.FullyQualifiedErrorId + ' ' + $_.Exception.Message }; $profiles = $null; try { $profiles = @(Get-NetConnectionProfile -ErrorAction Stop | ForEach-Object { @{ NetworkCategory = $_.NetworkCategory.ToString(); IPv4Connectivity = $_.IPv4Connectivity.ToString(); IPv6Connectivity = $_.IPv6Connectivity.ToString() } }) } catch { $profiles = $null }; $rule = $null; $ruleErr = $false; try { $r = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction Stop | Select-Object -First 1; if ($r) { $rule = @{ Enabled = $r.Enabled.ToString(); Action = $r.Action.ToString(); Profile = $r.Profile.ToString() } } } catch { $rule = $null; $ruleErr = ($_.CategoryInfo.Category.ToString() -ne 'ObjectNotFound') }; $fw = $null; try { $fw = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { @{ Name = $_.Name.ToString(); Enabled = $_.Enabled.ToString() } }) } catch { $fw = $null }; @{ service = $svc; serviceError = $svcErr; profiles = $profiles; rule = $rule; ruleError = $ruleErr; firewall = $fw } | ConvertTo-Json -Compress -Depth 4");
+  return move out;
+}
+
+fn sh_script_linux() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"set -e\n");
+  out = es_add(move out,"if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ] && [ ! -x /usr/bin/sshd ]; then\n");
+  out = es_add(move out,"  case \"$1\" in\n");
+  out = es_add(move out,"    apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server ;;\n");
+  out = es_add(move out,"    dnf) dnf install -y openssh-server ;;\n");
+  out = es_add(move out,"    zypper) zypper --non-interactive install openssh ;;\n");
+  out = es_add(move out,"    pacman) pacman -S --noconfirm openssh ;;\n");
+  out = es_add(move out,"    *) exit 3 ;;\n");
+  out = es_add(move out,"  esac\n");
+  out = es_add(move out,"fi\n");
+  out = es_add(move out,"systemctl enable --now \"$2\"");
+  return move out;
+}
+
+fn sh_script_admin() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$path = Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'\n");
+  out = es_add(move out,"$dir = Split-Path -Parent $path\n");
+  out = es_add(move out,"$utf8 = New-Object System.Text.UTF8Encoding($false)\n");
+  out = es_add(move out,"$text = ''\n");
+  out = es_add(move out,"try {\n");
+  out = es_add(move out,"  $text = [System.IO.File]::ReadAllText($path, $utf8)\n");
+  out = es_add(move out,"} catch [System.IO.FileNotFoundException] {\n");
+  out = es_add(move out,"  $text = ''\n");
+  out = es_add(move out,"} catch [System.IO.DirectoryNotFoundException] {\n");
+  out = es_add(move out,"  $text = ''\n");
+  out = es_add(move out,"}\n");
+  out = es_add(move out,"if ($d.mode -eq 'list') { [System.IO.File]::WriteAllText($d.outFile, $text, $utf8); return }\n");
+  out = es_add(move out,"if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }\n");
+  out = es_add(move out,"function Test-LairKeyLine([string]$line, [string]$id) {\n");
+  out = es_add(move out,"  $text = $line.Trim()\n");
+  out = es_add(move out,"  if (-not $text -or $text.StartsWith('#')) { return $false }\n");
+  out = es_add(move out,"  $tokens = @([regex]::Matches($text, '(?:\\\\\"|\"(?:\\\\\"|[^\"])*(?:\"|$)|[^\\s\"])+') | ForEach-Object { $_.Value })\n");
+  out = es_add(move out,"  for ($i = 0; $i -lt $tokens.Count - 1; $i++) {\n");
+  out = es_add(move out,"    if (@('ssh-ed25519', 'ecdsa-sha2-nistp256', 'ssh-rsa') -ccontains $tokens[$i] -and $tokens[$i + 1] -match '^[A-Za-z0-9+/]+={0,2}$') {\n");
+  out = es_add(move out,"      return ($i + 2 -lt $tokens.Count) -and ($tokens[$i + 2] -ceq ('lair-device:' + $id))\n");
+  out = es_add(move out,"    }\n");
+  out = es_add(move out,"  }\n");
+  out = es_add(move out,"  return $false\n");
+  out = es_add(move out,"}\n");
+  out = es_add(move out,"$kept = New-Object System.Collections.Generic.List[string]\n");
+  out = es_add(move out,"foreach ($row in [regex]::Split($text, '\\r?\\n')) { if (-not (Test-LairKeyLine $row $d.id)) { $kept.Add($row) } }\n");
+  out = es_add(move out,"while ($kept.Count -gt 0 -and $kept[$kept.Count - 1] -eq '') { $kept.RemoveAt($kept.Count - 1) }\n");
+  out = es_add(move out,"if ($d.mode -eq 'add') { $kept.Add($d.line) }\n");
+  out = es_add(move out,"$body = ''\n");
+  out = es_add(move out,"$nl = [string][char]10\n");
+  out = es_add(move out,"if ($kept.Count -gt 0) { $body = [string]::Join($nl, $kept) + $nl }\n");
+  out = es_add(move out,"$tmp = $path + '.lair-tmp-' + [guid]::NewGuid().ToString('N')\n");
+  out = es_add(move out,"try {\n");
+  out = es_add(move out,"  [System.IO.File]::WriteAllText($tmp, $body, $utf8)\n");
+  out = es_add(move out,"  $aclNew = New-Object System.Security.AccessControl.FileSecurity\n");
+  out = es_add(move out,"  $aclNew.SetAccessRuleProtection($true, $false)\n");
+  out = es_add(move out,"  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) { $aclNew.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow'))) }\n");
+  out = es_add(move out,"  Set-Acl -LiteralPath $tmp -AclObject $aclNew\n");
+  out = es_add(move out,"  $aclNow = Get-Acl -LiteralPath $tmp\n");
+  out = es_add(move out,"  $aclSids = @($aclNow.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)\n");
+  out = es_add(move out,"  if (-not $aclNow.AreAccessRulesProtected -or $aclSids.Count -ne 2 -or ($aclSids -notcontains 'S-1-5-32-544') -or ($aclSids -notcontains 'S-1-5-18')) { throw 'acl' }\n");
+  out = es_add(move out,"  Move-Item -LiteralPath $tmp -Destination $path -Force\n");
+  out = es_add(move out,"} catch {\n");
+  out = es_add(move out,"  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n");
+  out = es_add(move out,"  throw\n");
+  out = es_add(move out,"}");
+  return move out;
+}
+
+fn sh_script_client() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$cap = Get-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0'\n");
+  out = es_add(move out,"if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0' | Out-Null }");
+  return move out;
+}
+
+fn sh_script_posix_remote() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"printf 'LAIR-READY-7f3a\\n'; umask 077; mkdir -p ~/.ssh && IFS= read -r line && printf '\\n%s\\n' \"$line\" >> ~/.ssh/authorized_keys");
+  return move out;
+}
+
+fn sh_script_windows_remote() -> String ! alloc {
+  let mut out: String = string_new();
+  out = es_add(move out,"$ErrorActionPreference = 'Stop'\n");
+  out = es_add(move out,"[Console]::Out.WriteLine('LAIR-READY-7f3a')\n");
+  out = es_add(move out,"$u = New-Object System.Text.UTF8Encoding($false)\n");
+  out = es_add(move out,"try { [Console]::InputEncoding = $u } catch { }\n");
+  out = es_add(move out,"$l = ([Console]::In.ReadLine()).Trim()\n");
+  out = es_add(move out,"if (-not $l) { exit 2 }\n");
+  out = es_add(move out,"$cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'\n");
+  out = es_add(move out,"$m = (Test-Path -LiteralPath $cfg) -and (@(Get-Content -LiteralPath $cfg | Where-Object { $_ -match '^\\s*Match\\s+Group\\s+administrators' }).Count -gt 0)\n");
+  out = es_add(move out,"$a = $m -and ((& whoami.exe /groups) -match 'S-1-5-32-544')\n");
+  out = es_add(move out,"if ($a) { $p = Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys' } else { $d = Join-Path $env:USERPROFILE '.ssh'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $p = Join-Path $d 'authorized_keys' }\n");
+  out = es_add(move out,"$nl = [string][char]10\n");
+  out = es_add(move out,"$lead = ''\n");
+  out = es_add(move out,"if (Test-Path -LiteralPath $p) { $b = [System.IO.File]::ReadAllBytes($p); if ($b.Length -gt 0 -and $b[$b.Length - 1] -ne 10) { $lead = $nl } }\n");
+  out = es_add(move out,"[System.IO.File]::AppendAllText($p, $lead + $l + $nl, $u)\n");
+  out = es_add(move out,"if ($a) {\n");
+  out = es_add(move out,"  $aclNew = New-Object System.Security.AccessControl.FileSecurity\n");
+  out = es_add(move out,"  $aclNew.SetAccessRuleProtection($true, $false)\n");
+  out = es_add(move out,"  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) { $aclNew.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow'))) }\n");
+  out = es_add(move out,"  Set-Acl -LiteralPath $p -AclObject $aclNew\n");
+  out = es_add(move out,"  $aclNow = Get-Acl -LiteralPath $p\n");
+  out = es_add(move out,"  $aclSids = @($aclNow.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)\n");
+  out = es_add(move out,"  if (-not $aclNow.AreAccessRulesProtected -or $aclSids.Count -ne 2 -or ($aclSids -notcontains 'S-1-5-32-544') -or ($aclSids -notcontains 'S-1-5-18')) { throw 'acl' }\n");
+  out = es_add(move out,"}");
+  return move out;
+}

@@ -3,11 +3,10 @@
  * Open a temporary -L tunnel and install the public key after registration. Keep the password local and out of logs, state, errors and return values.
  */
 import type { IPty } from 'node-pty';
-import {
-  buildSshCommandArgs, buildSshTunnelArgs, classifySshFailure, windowsAdminAclScript,
-  type SshConnectInput, type SshFailureCode, type SshPlatform,
-} from '../../remote/ssh-route';
-import { parseAuthorizedKeyLines } from './ssh-authorized-keys';
+import type { SshFailureCode, SshPlatform } from '../../remote/ssh-route';
+import { processes } from '../../backend/process-native';
+import type { SshPtyHandle } from '../../backend/process-native-remote';
+import { buildSshArgs, type SshConnectInput } from './ssh-keys';
 import { canConnectLocal } from './tunnels';
 
 export type FirstLoginCode = 'done' | SshFailureCode | 'cancelled' | 'invalid' | 'forbidden-remote-port' | 'unavailable';
@@ -43,88 +42,37 @@ export type OpenFirstLoginResult = { ok: true; session: FirstLoginSession } | { 
 const LIMIT_MS = 30_000;
 const POLL_MS = 250;
 const KILL_WAIT_MS = 3000;
-const MARKER = 'LAIR-READY-7f3a';
-// Windows ConPTY may include cursor movement and title escapes in the same chunk immediately after the password prompt.
-const PROMPT = /password:\s*(?=$|\x1b)|Password for/i;
-
-/** POSIX host prints a login marker before the client sends the line, then appends it to authorized_keys. */
-const POSIX_REMOTE = `printf '${MARKER}\\n'; umask 077; mkdir -p ~/.ssh && IFS= read -r line && printf '\\n%s\\n' "$line" >> ~/.ssh/authorized_keys`;
-
-/** Fixed Windows host PowerShell checks Match Group administrators and group membership remotely, appends to the selected file and sets ACLs by SID. */
-const WINDOWS_REMOTE_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  `[Console]::Out.WriteLine('${MARKER}')`,
-  '$u = New-Object System.Text.UTF8Encoding($false)',
-  'try { [Console]::InputEncoding = $u } catch { }',
-  '$l = ([Console]::In.ReadLine()).Trim()',
-  'if (-not $l) { exit 2 }',
-  "$cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'",
-  '$m = (Test-Path -LiteralPath $cfg) -and (@(Get-Content -LiteralPath $cfg | Where-Object { $_ -match \'^\\s*Match\\s+Group\\s+administrators\' }).Count -gt 0)',
-  "$a = $m -and ((& whoami.exe /groups) -match 'S-1-5-32-544')",
-  "if ($a) { $p = Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys' } else { $d = Join-Path $env:USERPROFILE '.ssh'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $p = Join-Path $d 'authorized_keys' }",
-  // Append only the new UTF-8 line without a BOM to preserve concurrent changes by other devices or the host app.
-  '$nl = [string][char]10',
-  '$lead = \'\'',
-  'if (Test-Path -LiteralPath $p) { $b = [System.IO.File]::ReadAllBytes($p); if ($b.Length -gt 0 -and $b[$b.Length - 1] -ne 10) { $lead = $nl } }',
-  '[System.IO.File]::AppendAllText($p, $lead + $l + $nl, $u)',
-  // For the administrator file, restrict and verify the ACL using only SYSTEM and Administrators SIDs. Throw on failure for a nonzero exit.
-  'if ($a) {',
-  ...windowsAdminAclScript('$p').map(line => `  ${line}`),
-  '}',
-].join('\n');
-
-function windowsRemoteCommand(): string {
-  const encoded = Buffer.from(WINDOWS_REMOTE_SCRIPT, 'utf16le').toString('base64');
-  return `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
-}
-
 interface PtyHandle {
   exit: Promise<number>;
   write(data: string): void;
   kill(): void;
   exited(): boolean;
-  authFailed(): boolean;
-  markerSeen(): boolean;
   failure(): SshFailureCode;
+  /** Code of a finished key install: a deadline passed (timedOut) or the command's exit code. */
+  installCode(timedOut: boolean, exit: number, closed: boolean): FirstLoginCode;
 }
 
-/** Launch ssh in a PTY. Enter the password once and fail with auth on a second prompt. Keep only the last 2 KB with the password redacted. */
+/** Launch ssh in a PTY. Enter the password once and fail with auth on a second prompt. The native state keeps only the last 2 KB with the password removed. */
 function startPty(params: { loadPty: FirstLoginInput['loadPty']; sshPath: string; args: string[]; password: string; onMarker?: () => void }): PtyHandle | null {
   let pty: IPty;
+  let state: SshPtyHandle;
   try {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (typeof value === 'string' && key !== 'SSH_ASKPASS' && key !== 'SSH_ASKPASS_REQUIRE') env[key] = value;
     }
+    state = processes().shPtyNew();
     pty = params.loadPty().spawn(params.sshPath, params.args, { name: 'xterm', cols: 160, rows: 30, env });
   } catch {
     return null;
   }
   const password = params.password;
-  let tail = '';
-  let prompt = '';
-  let passwordSent = false;
-  let authFailed = false;
-  let markerSeen = false;
   let exited = false;
   const data = pty.onData(chunk => {
-    const text = password ? chunk.split(password).join('') : chunk;
-    tail = (tail + text).slice(-2048).replace(/^[\uDC00-\uDFFF]/, '');
-    prompt = (prompt + text).slice(-256);
-    if (!markerSeen && tail.includes(MARKER)) {
-      markerSeen = true;
-      params.onMarker?.();
-    }
-    if (!markerSeen && PROMPT.test(prompt)) {
-      prompt = '';
-      if (!passwordSent) {
-        passwordSent = true;
-        pty.write(`${password}\r`);
-      } else {
-        authFailed = true;
-        try { pty.kill(); } catch { /* Already exited. */ }
-      }
-    }
+    const actions = processes().shPtyFeed(state, chunk, password);
+    if (actions & 4) params.onMarker?.();
+    if (actions & 1) pty.write(`${password}\r`);
+    if (actions & 2) { try { pty.kill(); } catch { /* Already exited. */ } }
   });
   const exit = new Promise<number>(resolve => {
     const done = pty.onExit(event => {
@@ -139,9 +87,8 @@ function startPty(params: { loadPty: FirstLoginInput['loadPty']; sshPath: string
     write: text => { if (!exited) pty.write(text); },
     kill: () => { if (!exited) { try { pty.kill(); } catch { /* Already exited. */ } } },
     exited: () => exited,
-    authFailed: () => authFailed,
-    markerSeen: () => markerSeen,
-    failure: () => (authFailed ? 'auth' : classifySshFailure(tail)),
+    failure: () => processes().shPtyFailure(state) as SshFailureCode,
+    installCode: (timedOut, exitCode, closed) => processes().shInstallCode(state, timedOut, exitCode, closed) as FirstLoginCode,
   };
 }
 
@@ -170,9 +117,9 @@ export async function openFirstLoginSession(input: FirstLoginInput): Promise<Ope
     user: input.user, host: input.host, port: input.port, identityFile: input.identityFile, knownHostsFile: input.knownHostsFile,
     batchMode: false, passwordAuth: true,
   };
-  const built = buildSshTunnelArgs({ ...connect, localPort: input.localPort, remotePort: input.remotePort, tailscalePort: input.tailscalePort });
+  const built = buildSshArgs(connect, { localPort: input.localPort, remotePort: input.remotePort, tailscalePort: input.tailscalePort });
   if (!built.ok) return { ok: false, code: built.code === 'invalid-input' ? 'invalid' : built.code };
-  if (typeof input.password !== 'string' || input.password.length === 0 || /[\r\n\0]/.test(input.password)) return { ok: false, code: 'invalid' };
+  if (typeof input.password !== 'string' || !processes().shPasswordOk(input.password)) return { ok: false, code: 'invalid' };
   const password = input.password;
   const limit = input.timeoutMs ?? LIMIT_MS;
 
@@ -216,8 +163,8 @@ export async function openFirstLoginSession(input: FirstLoginInput): Promise<Ope
     },
     async installKey(publicKeyLine, platform) {
       if (closed) return 'cancelled';
-      if (typeof publicKeyLine !== 'string' || /[\r\n]/.test(publicKeyLine) || parseAuthorizedKeyLines(publicKeyLine).length !== 1) return 'invalid';
-      const command = buildSshCommandArgs(connect, platform === 'win32' ? windowsRemoteCommand() : POSIX_REMOTE);
+      if (typeof publicKeyLine !== 'string' || !processes().shKeyLineOk(publicKeyLine)) return 'invalid';
+      const command = buildSshArgs(connect, { command: processes().shRemoteCommand(platform === 'win32') });
       if (!command.ok) return command.code === 'invalid-input' ? 'invalid' : command.code;
       // Send the line only after the login marker signals that the remote command can read stdin. Password input would discard earlier writes.
       // Windows consoles do not treat ^D as EOF. The server reads one line and handles separation from existing contents.
@@ -233,12 +180,9 @@ export async function openFirstLoginSession(input: FirstLoginInput): Promise<Ope
       const timedOut = new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), limit); });
       try {
         const outcome = await Promise.race([started.exit, timedOut]);
-        if (outcome === 'timeout') { started.kill(); return closed ? 'cancelled' : 'timeout'; }
-        if (closed) return 'cancelled';
-        if (started.authFailed()) return 'auth';
-        if (outcome === 0 && started.markerSeen()) return 'done';
-        const code = started.failure();
-        return code === 'auth' || code === 'hostkey' || code === 'refused' || code === 'timeout' || code === 'forward' ? code : 'other';
+        const late = outcome === 'timeout';
+        if (late) started.kill();
+        return started.installCode(late, late ? -1 : outcome, closed);
       } finally {
         if (timer) clearTimeout(timer);
         running.delete(started);
