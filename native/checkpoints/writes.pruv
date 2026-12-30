@@ -2,7 +2,7 @@ trusted rust type WDigest = "::pruv_crypto::crypto::Sha256";
 trusted rust fn w_begin() -> WDigest ensures true = "::pruv_crypto::crypto::sha256_begin";
 trusted rust fn w_update(inout h: WDigest, b: [u8]) -> () ensures true = "::pruv_crypto::crypto::sha256_update";
 trusted rust fn w_finish(take h: WDigest) -> [u8] ! alloc ensures len(result) == 32 = "::pruv_crypto::crypto::sha256_finish";
-trusted rust fn w_parent(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::filesystem::dirname";
+trusted deterministic rust fn w_parent(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::filesystem::dirname";
 trusted rust fn w_absolute(win: bool, path: str) -> bool ensures true = "::pruv_fs::filesystem::is_absolute";
 trusted rust fn w_unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::unlink";
 trusted rust fn w_sync(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::sync_dir";
@@ -340,6 +340,25 @@ pub fn clean_preview(flag: Stop, q: CleanRequest) -> CleanResult ! fs, alloc {
 
 pub struct RemoveCopyRequest { dir: String, expected_name: String, managed_folder: String, app_root: String, managed_dir: String, recorded: bool, platform: i64 }
 
+// Contract vocabulary only: dir is the copy we recorded. It has the recorded name, it is where it says (no link on the
+// way), and it sits directly under a copy folder of the copy folder's name.
+pred fn w_own_copy(win: bool, dir: str, expected: str, folder_name: str, managed: str, real: str, parent: str, platform: i64) -> bool {
+  return string_eq(basename(win,dir),expected) && string_eq(basename(win,managed),folder_name)
+    && one_form(real,dir,platform) && one_form(parent,managed,platform)
+    && one_form(w_parent(win,real),managed,platform);
+}
+
+fn w_copy_ours(win: bool, dir: str, expected: str, folder_name: str, managed: str, real: str, parent: str, platform: i64) -> bool ! alloc
+  ensures result ==> w_own_copy(win,dir,expected,folder_name,managed,real,parent,platform)
+  ensures w_own_copy(win,dir,expected,folder_name,managed,real,parent,platform) ==> result
+{
+  let name: String = basename(win,dir);
+  let kept: String = basename(win,managed);
+  let actual: String = w_parent(win,real);
+  return string_eq(name,expected) && string_eq(kept,folder_name) && compare_paths(real,dir,platform) == 0
+    && compare_paths(parent,managed,platform) == 0 && compare_paths(actual,managed,platform) == 0;
+}
+
 pub fn remove_copy(flag: Stop, q: RemoveCopyRequest) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   let win: bool = is_windows();
@@ -369,11 +388,10 @@ pub fn remove_copy(flag: Stop, q: RemoveCopyRequest) -> i64 ! fs, alloc {
   if err != 0 { return fail_code(err); }
   let parent: String = realpath(folder,inout err);
   if err != 0 { return fail_code(err); }
-  let name: String = basename(win,q.dir);
-  let actual: String = w_parent(win,real);
-  if !string_eq(name,q.expected_name) || compare_paths(real,q.dir,q.platform) != 0
-    || compare_paths(parent,managed,q.platform) != 0 || compare_paths(actual,managed,q.platform) != 0 { return 12; }
+  if !w_copy_ours(win,q.dir,q.expected_name,q.managed_folder,managed,real,parent,q.platform) { return 12; }
   if cancelled(flag) { return STOP; }
+  assert info.kind == 2 && (q.recorded ==> string_eq(managed,q.managed_dir))
+    && w_own_copy(win,q.dir,q.expected_name,q.managed_folder,managed,real,parent,q.platform);
   w_remove(q.dir,true,inout err);
   if err != 0 { return fail_code(err); }
   return 0;
@@ -393,20 +411,166 @@ pub struct WriteRequest {
 }
 pub struct WriteResult { code: i64, detail: String }
 
-// back controls backslash rejection. Batch writes reject them only on Windows as in the original TS, while delegation path checks (safeParts) reject them on every OS.
-fn w_valid(path: str, win: bool, back: bool) -> bool ! alloc {
-  if len(path) == 0 || too_long(path,4096) || w_absolute(win,path) { return false; }
-  let b: ref [u8] = str_bytes(path);
-  if len(b) >= MAX_LEN { return false; }
-  let mut at: i64 = 0;
-  for i in 0..len(b)+1 invariant 0 <= at && at <= len(b)+1 {
-    if i < len(b) {
-      if b[i] == 0 || (back && b[i] == 92) { return false; }
-      if b[i] != 47 { continue; }
+// Contract vocabulary only: the UTF-8 bytes of one code point HFS+ skips start at j.
+pred fn w_skipped_at(p: str, j: i64) -> bool {
+  return j+2 < len(p) && ((p[j] == 226 && p[j+1] == 128 && ((p[j+2] >= 140 && p[j+2] <= 143) || (p[j+2] >= 170 && p[j+2] <= 174)))
+    || (p[j] == 226 && p[j+1] == 129 && p[j+2] >= 170 && p[j+2] <= 175) || (p[j] == 239 && p[j+1] == 187 && p[j+2] == 191));
+}
+
+// HFS+ skips these code points in names, so ".g<U+200C>it" opens .git: U+200C-200F, U+202A-202E, U+206A-206F and
+// U+FEFF. Whether one of them starts at j.
+fn w_skips(p: str, j: i64) -> bool
+  requires 0 <= j && j <= len(p)
+  ensures result == w_skipped_at(p,j)
+{
+  if j+2 >= len(p) { return false; }
+  let a: i64 = p[j];
+  let b: i64 = p[j+1];
+  let c: i64 = p[j+2];
+  return (a == 226 && b == 128 && ((c >= 140 && c <= 143) || (c >= 170 && c <= 174)))
+    || (a == 226 && b == 129 && c >= 170 && c <= 175) || (a == 239 && b == 187 && c == 191);
+}
+
+// The first byte at or after i that is not part of a skipped code point. The two recursive clauses fix the answer:
+// only whole skipped code points are passed over, three bytes each.
+fn w_hfs_next(p: str, i: i64) -> i64
+  requires 0 <= i && i <= len(p)
+  ensures i <= result && result <= len(p)
+  ensures !w_skipped_at(p,i) ==> result == i
+  ensures w_skipped_at(p,i) ==> result == w_hfs_next(p,i+3)
+  ensures !w_skipped_at(p,result)
+  decreases len(p)-i
+{
+  if !w_skips(p,i) { return i; }
+  return w_hfs_next(p,i+3);
+}
+
+// Windows drops dots and spaces at the end of a name. The first byte at or after i that is neither.
+fn w_tail_next(p: str, i: i64) -> i64
+  requires 0 <= i && i <= len(p)
+  ensures i <= result && result <= len(p)
+  ensures forall k in i..result: p[k] == 46 || p[k] == 32
+  ensures result < len(p) ==> p[result] != 46 && p[result] != 32
+{
+  let mut j: i64 = i;
+  while j < len(p) && (p[j] == 46 || p[j] == 32)
+    invariant i <= j && j <= len(p)
+    invariant forall k in i..j: p[k] == 46 || p[k] == 32
+    decreases len(p)-j
+  { j = j+1; }
+  return j;
+}
+
+fn w_part_end(p: str, i: i64) -> bool
+  requires 0 <= i && i <= len(p)
+{
+  return i >= len(p) || p[i] == 47;
+}
+
+// Contract vocabulary only: what a part must spell to be read as .git. Each letter may be preceded or followed by
+// skipped code points (w_hfs_next passes exactly those), and on Windows dots and spaces (w_tail_next) may follow.
+pred fn w_git_end(p: str, after: i64, win: bool) -> bool {
+  return 0 <= after && after <= len(p) && ((!win && w_part_end(p,after)) || (win && w_part_end(p,w_tail_next(p,after))));
+}
+
+pred fn w_git_t(p: str, t: i64, win: bool) -> bool {
+  return 0 <= t && t < len(p) && (p[t] | 32) == 116 && w_git_end(p,w_hfs_next(p,t+1),win);
+}
+
+pred fn w_git_i(p: str, i: i64, win: bool) -> bool {
+  return 0 <= i && i < len(p) && (p[i] | 32) == 105 && w_git_t(p,w_hfs_next(p,i+1),win);
+}
+
+pred fn w_git_g(p: str, g: i64, win: bool) -> bool {
+  return 0 <= g && g < len(p) && (p[g] | 32) == 103 && w_git_i(p,w_hfs_next(p,g+1),win);
+}
+
+pred fn w_git_dot(p: str, d: i64, win: bool) -> bool {
+  return 0 <= d && d < len(p) && p[d] == 46 && w_git_g(p,w_hfs_next(p,d+1),win);
+}
+
+// Contract vocabulary only: the Windows short name of .git.
+pred fn w_git_short(p: str, a: i64, win: bool) -> bool {
+  return win && a+4 < len(p) && (p[a] | 32) == 103 && (p[a+1] | 32) == 105 && (p[a+2] | 32) == 116 && p[a+3] == 126
+    && p[a+4] == 49 && w_part_end(p,w_tail_next(p,a+5));
+}
+
+// Contract vocabulary only: the part that starts at a is empty, "." or "..".
+pred fn w_empty_or_dots(p: str, a: i64) -> bool {
+  return a == len(p) || p[a] == 47 || (p[a] == 46 && (a+1 == len(p) || p[a+1] == 47))
+    || (a+1 < len(p) && p[a] == 46 && p[a+1] == 46 && (a+2 == len(p) || p[a+2] == 47));
+}
+
+// Contract vocabulary only: a relative path that by its text stays below where it starts and outside .git. What a bad
+// part is, both ways, is the contract of w_bad_part.
+pred fn w_path_ok(path: str, win: bool, back: bool) -> bool {
+  return len(path) > 0
+    && (forall i in 0..len(path): path[i] != 0 && !((back || win) && path[i] == 92) && !(win && path[i] == 58))
+    && (forall a in 0..len(path)+1: (a == 0 || path[a-1] == 47) ==> !w_bad_part(path,a,win));
+}
+
+// Whether the part that starts at a is read as .git: in any letter case, with the code points HFS+ skips, and on
+// Windows with trailing dots and spaces or as the short name git~1 (git's core.protectHFS and core.protectNTFS).
+fn w_git_name(p: str, a: i64, win: bool) -> bool
+  requires 0 <= a && a <= len(p)
+  ensures result ==> w_git_dot(p,w_hfs_next(p,a),win) || w_git_short(p,a,win)
+  ensures w_git_dot(p,w_hfs_next(p,a),win) || w_git_short(p,a,win) ==> result
+{
+  let dot: i64 = w_hfs_next(p,a);
+  if dot < len(p) && p[dot] == 46 {
+    let g: i64 = w_hfs_next(p,dot+1);
+    if g < len(p) && (p[g] | 32) == 103 {
+      let i: i64 = w_hfs_next(p,g+1);
+      if i < len(p) && (p[i] | 32) == 105 {
+        let t: i64 = w_hfs_next(p,i+1);
+        if t < len(p) && (p[t] | 32) == 116 {
+          let after: i64 = w_hfs_next(p,t+1);
+          if w_part_end(p,if win { w_tail_next(p,after) } else { after }) { return true; }
+        }
+      }
     }
-    let part: ref str = path_view(path,at,i);
-    if len(part) == 0 || string_eq(part,".") || string_eq(part,"..") || string_eq(part.to_lowercase(),".git") { return false; }
-    at = i+1;
+  }
+  return win && a+4 < len(p) && (p[a] | 32) == 103 && (p[a+1] | 32) == 105 && (p[a+2] | 32) == 116 && p[a+3] == 126
+    && p[a+4] == 49 && w_part_end(p,w_tail_next(p,a+5));
+}
+
+// Whether the part that starts at a may not be changed through: empty, ".", ".." or a name read as .git.
+fn w_bad_part(p: str, a: i64, win: bool) -> bool
+  requires 0 <= a && a <= len(p)
+  ensures result ==> w_empty_or_dots(p,a) || w_git_dot(p,w_hfs_next(p,a),win) || w_git_short(p,a,win)
+  ensures w_empty_or_dots(p,a) || w_git_dot(p,w_hfs_next(p,a),win) || w_git_short(p,a,win) ==> result
+{
+  if w_part_end(p,a) { return true; }
+  if p[a] == 46 && w_part_end(p,a+1) { return true; }
+  if a+1 < len(p) && p[a] == 46 && p[a+1] == 46 && w_part_end(p,a+2) { return true; }
+  return w_git_name(p,a,win);
+}
+
+// NUL ends a name early. A backslash separates on Windows, and a colon there names a drive or a stream of a file
+// (".git::$INDEX_ALLOCATION" is .git itself).
+fn w_bad_byte(c: i64, win: bool, back: bool) -> bool
+  ensures result == (c == 0 || ((back || win) && c == 92) || (win && c == 58))
+{
+  return c == 0 || ((back || win) && c == 92) || (win && c == 58);
+}
+
+// back controls backslash rejection. Batch writes reject them only on Windows as in the original TS, while delegation path checks (safeParts) reject them on every OS.
+// A leading slash leaves an empty first part, and a Windows drive or share has a colon or a backslash.
+fn w_valid(path: str, win: bool, back: bool) -> bool
+  ensures result ==> w_path_ok(path,win,back) && within_units(path,4096)
+  // too_long is false for every path of at most 4096 units (its own contract).
+  ensures w_path_ok(path,win,back) && !too_long(path,4096) ==> result
+{
+  if len(path) == 0 || too_long(path,4096) { return false; }
+  for i in 0..len(path)
+    invariant forall k in 0..i: !w_bad_byte(path[k],win,back)
+  {
+    if w_bad_byte(path[i],win,back) { return false; }
+  }
+  for a in 0..len(path)+1
+    invariant forall k in 0..a: (k == 0 || path[k-1] == 47) ==> !w_bad_part(path,k,win)
+  {
+    if (a == 0 || path[a-1] == 47) && w_bad_part(path,a,win) { return false; }
   }
   return true;
 }
@@ -691,6 +855,7 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, i
   let win: bool = is_windows();
   if !inspect && (q.merge_limit != 0 || q.prefer_sha || q.preview) { return 31; }
   let rel: ref str = q.path;
+  let under: ref str = q.root;
   if !w_valid(rel,win,win) { return 34; }
   let abs: String = join(win,q.root,rel);
   let p: ref [u8] = str_bytes(rel);
@@ -710,6 +875,8 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, i
         if inspect || absent != 0 { return absent; }
       }
       err = 0;
+      assert w_path_ok(rel,win,win) && p[i] == 47 && len(prefix) == i && eq_range(prefix,0,rel,0,i)
+        && string_eq(parent,join(win,under,prefix));
       mkdir_mode(parent,false,511,inout err);
       if err != 0 { return fail_code(err); }
     }
@@ -720,6 +887,7 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, i
     if len(q.to_kind) == 0 {
       if !q.backed { return 32; }
       if cancelled(flag) { return STOP; }
+      assert w_path_ok(rel,win,win) && string_eq(abs,join(win,under,rel));
       w_unlink(abs,inout err);
       if err != 0 { return fail_code(err); }
       return 33;
@@ -770,6 +938,12 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, i
   tmp = string_push_str(move tmp,suffix);
   tmp = string_push_str(move tmp,".tmp");
   let temp: String = join(win,folder,tmp);
+  // Everything from here changes only the target, the temporary file beside it and that file's ".old" neighbour.
+  let full: ref str = abs;
+  let beside: ref str = folder;
+  let leaf: ref str = tmp;
+  assert w_path_ok(rel,win,win) && string_eq(abs,join(win,under,rel)) && string_eq(beside,w_parent(win,full))
+    && string_eq(temp,join(win,beside,leaf));
   let mut created: bool = false;
   let mut code: i64 = w_stage(q,data,temp,mode,was_folder,named,inout created);
   if code == 0 {

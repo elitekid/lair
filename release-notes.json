@@ -135,6 +135,11 @@
         "kind": "fixed",
         "ko": "SMB 같은 네트워크 폴더에 방금 저장한 파일을 바로 첨부하면 가끔 실패하던 문제를 고쳤습니다.",
         "en": "Fixed attaching a file just saved to a network folder such as an SMB share sometimes failing."
+      },
+      {
+        "kind": "fixed",
+        "ko": "파일 보호와 관련된 보안 문제를 고쳤습니다.",
+        "en": "Fixed a security issue in file protection."
       }
     ]
   },

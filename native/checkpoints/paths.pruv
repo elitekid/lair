@@ -330,12 +330,6 @@ pub fn safe_name(name: str) -> String ! alloc {
   return lossy(subview(prefixed,0,save_end(prefixed)));
 }
 
-// Contract vocabulary only: both paths have a form and it is the same one.
-pub pred fn one_form(a: str, b: str, platform: i64) -> bool {
-  return is_some(path_form(a,platform)) && is_some(path_form(b,platform))
-    && string_eq(some_val(path_form(a,platform)),some_val(path_form(b,platform)));
-}
-
 // Necessary conditions for allowing a save, not sufficient ones.
 pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc
   ensures result ==> absolute_path(path,platform)

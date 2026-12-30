@@ -980,7 +980,7 @@ trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], coun
 trusted rust fn pread(inout f: ReadFile, offset: i64, count: i64, inout err: i64) -> Option<[u8]> ! fs, alloc
   requires offset >= 0 && count >= 0
   ensures is_some(result) ==> len(some_val(result)) <= count = "::pruv_fs::pread";
-trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted deterministic rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
 // Deterministic so that contracts can ask which system this is.
 trusted deterministic rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
 
@@ -2720,10 +2720,12 @@ pub pred fn within_units(text: str, limit: i64) -> bool {
 fn u16_len(b: [u8]) -> i64
   ensures result < MAX_LEN
     ==> result == count(i in 0..len(b): b[i] < 128 || b[i] >= 192) + count(i in 0..len(b): b[i] >= 240)
+  ensures result <= 2*len(b)
 {
   let mut n: i64 = 0;
   for i in 0..len(b)
     invariant n == count(k in 0..i: b[k] < 128 || b[k] >= 192) + count(k in 0..i: b[k] >= 240)
+    invariant 0 <= n && n <= 2*i
   {
     let c: i64 = b[i];
     if n >= MAX_LEN { return n; }
@@ -2734,6 +2736,8 @@ fn u16_len(b: [u8]) -> i64
 
 fn too_long(p: str, limit: i64) -> bool
   ensures !result && limit < MAX_LEN ==> within_units(p,limit)
+  // A text of that many units is not too long; the byte bound only keeps the count in range.
+  ensures limit >= 0 && limit <= 1048576 && len(p) <= 4*limit && within_units(p,limit) ==> !result
 {
   return u16_len(str_bytes(p)) > limit;
 }
@@ -2858,7 +2862,7 @@ trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) ->
 // resolve() of a drive or UNC path that names itself in full. Such a path does not read the current folder, so equal
 // text gives equal answers and a contract may apply it. full_form keeps every other path away from it.
 trusted deterministic rust fn resolve_full(path: str) -> String ! alloc ensures true = "::pruv_fs::resolve_full";
-trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted deterministic rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
 trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
 
 // The caller distinguishes missing paths from permission errors using 3 ENOENT, 4 ENOTDIR, 5 EACCES, 6 EPERM, 7 unknown number, or 1000+errno.
@@ -2974,7 +2978,16 @@ pub fn windows_key(path: str) -> Option<String> ! alloc
   return Some::<String>(key.to_lowercase());
 }
 
+// Contract vocabulary only: both paths have a form and it is the same one.
+pub pred fn one_form(a: str, b: str, platform: i64) -> bool {
+  return is_some(path_form(a,platform)) && is_some(path_form(b,platform))
+    && string_eq(some_val(path_form(a,platform)),some_val(path_form(b,platform)));
+}
+
 fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc
+  // 0 is answered exactly when both have a form and it is the same one.
+  ensures result == 0 ==> one_form(a,b,platform)
+  ensures one_form(a,b,platform) ==> result == 0
   // Elsewhere than macOS and Windows equal text is the same place.
   ensures platform != 1 && platform != 2 && string_eq(a,b) ==> result == 0
   // On macOS two paths with one form are the same place.
@@ -3645,7 +3658,10 @@ fn close_change(inout f: Changes) -> () ! alloc {
 }
 
 // Split only at ASCII boundaries or around complete UTF-8 whitespace characters.
-fn path_view(text: str, start: i64, end: i64) -> ref str from(text) {
+fn path_view(text: str, start: i64, end: i64) -> ref str from(text)
+  ensures 0 <= start && start <= end && end <= len(text) && is_char_boundary(text,start) && is_char_boundary(text,end)
+    ==> len(result) == end-start && eq_range(result,0,text,start,end-start)
+{
   if start < 0 || end < start || end > len(text)
     || !is_char_boundary(text,start) || !is_char_boundary(text,end) { return subview(text,0,0); }
   return subview(text,start,end);
