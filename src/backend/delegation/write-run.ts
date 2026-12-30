@@ -1,15 +1,15 @@
 import {
-  appendDelegation, endPreparation, markLaunched, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
-  recordAttemptProcess, recordAttemptFailure, recordIgnoredFiles, recordLaunch, recordPreparedPlace, recordWriteBase, releasePlace,
+  appendDelegation, endPreparation, markReapFailure, markWorkerStarted, reassignAttempt, recordAttemptOutput,
+  recordAttemptFailure, recordIgnoredFiles, recordPreparedPlace, recordWriteBase, releasePlace,
   removeDelegationId, settleAttempt, stopPreparedPlace,
 } from '../delegation-state';
 import { startWriteRecord } from '../store-start';
+import { editRun, type RunCommand } from '../store-run';
 import { randomUUID } from 'node:crypto';
 import { WRITE_BLOCKED_MAX, WRITE_FILES_ERROR_MAX } from '../../shared/delegation-write-limits';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { ENGINE_LABELS, WRITE_ATTEMPTS_MAX, WRITE_IGNORED_NEW_MAX, type CheckpointRecord, type Delegation, type DelegateTargetInput, type DelegationAttempt, type DelegationStatus, type DelegationWrite, type EngineId, type Session, type Turn } from '../../shared/contracts';
-import type { DelegationRun } from '../../shared/delegation-types';
 import { wire, WireError, wireLocal, wireOf, type WireText } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
 import type { ResolvedPolicy, RoleId, RoleTarget, WorkerModeId } from '../../shared/role-policy';
@@ -22,7 +22,7 @@ import { targetAccountId, type ResolvedTarget } from '../role-policy-resolve';
 import { deadlineGuard, delegationMinutes, remainingMs, requestedInput, taskInputProblem, workerMinutes } from './tool';
 import { newRunId, parseContractInput, workerTask } from './contract';
 import { removeSettledAnswer, writeAnswer } from './answer-file';
-import { closeAttemptRun, endRunOnly, firstToolTracker, lastAttemptRun, runForLaunch } from './runs';
+import { firstToolTracker, lastAttemptRun } from './runs';
 import type { FollowupPlan } from './followup';
 import { effectiveCapabilities } from './capabilities';
 import { attemptAccount, attemptLive, collectChanges, createPlace, DIFF_TEXT_LIMIT, removePlace, resolveScope, writeResultParts, workerDirectory, type WriteScope } from '../delegation-write';
@@ -107,7 +107,7 @@ function leftoverOf(error: unknown): DelegationAttempt['place'] {
 /** Without a worker result, close only this candidate's latest open run with its final state. Preserve closed runs and other candidates. */
 function closeOpenAttemptRun(item: Delegation, attemptId: string, status: DelegationAttempt['status'], at: string): void {
   const run = lastAttemptRun(item.runs, attemptId);
-  if (run && !run.end && status !== 'preparing') endRunOnly(run, status, at);
+  if (run) editRun(item, { kind: 'facts', runId: run.id, status, at, openOnly: true });
 }
 
 /** Baseline refusal reason including text, excluded starting directory and instruction paths missing from the copy. */
@@ -146,6 +146,7 @@ export interface WriteRunDeps {
   noSteerTail: (turn: Turn | undefined, session: Session | undefined) => string;
   writeItem: (sessionId: string, delegationId: string) => { session: Session; item: Delegation; write: DelegationWrite } | undefined;
   saveSessionQuietly: (session: Session, id: string) => boolean;
+  saveRunQuietly: (session: Session, item: Delegation, command: RunCommand) => void;
   activity: Pick<DelegationActivityTracker, 'record' | 'markDropped' | 'take' | 'drop'>;
   markWorkerLimited: (engine: EngineId, accountId: string | undefined, error: unknown) => void;
   handoffTarget: (session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
@@ -456,19 +457,17 @@ export class WriteRunner {
     if (charged.refuse) { await this.captureAttempt(sessionId, id, attemptId, 'failed', charged.refuseText); return; }
     let outcome: { result?: WorkerResult; error?: unknown };
     const tracker = firstToolTracker();
-    // Resolve the run by ID each time because conversation cloning can invalidate retained objects.
+    // Keep only the run ID because conversation cloning can invalidate retained objects.
     let runId: string | undefined;
-    const runOf = (): DelegationRun | undefined => (runId ? current()?.item.runs?.find(entry => entry.id === runId) : undefined);
     try {
       markWorkerStarted(placed.attempt);
       // Empty starting directories disappear from snapshot copies. Launching there would report a missing executable.
       const startDir = workerDirectory(made.place, placed.write);
       await mkdir(startDir, { recursive: true });
       const launching = current();
-      if (launching?.item.runs?.some(entry => entry.attemptId === attemptId)) {
-        const launchRun = runForLaunch(launching.item.runs, { engine, model, effort, speed, ...(account ? { account } : {}) }, new Date().toISOString(), attemptId);
-        markLaunched(launchRun, new Date().toISOString());
-        runId = launchRun.id;
+      if (launching) {
+        editRun(launching.item, { kind: 'launch', attemptId, target: { engine, model, effort, speed, account }, mark: true });
+        runId = lastAttemptRun(launching.item.runs, attemptId)?.id;
       }
       const result = await runner({ directory: startDir, model, effort, ...(speed ? { speed } : {}), mode: 'write', capabilities: effectiveCapabilities(engine, 'write'), task: placed.item.task, signal: controller.signal,
         timeoutMs: Math.max(1000, left), instructionLanguage: this.deps.engineLanguageOf(this.deps.session(sessionId)), textLanguage: this.deps.textLanguageOf(this.deps.session(sessionId)), writeRoot: made.place.dir, ...(ready.ref ? { account: ready.ref } : {}),
@@ -477,12 +476,11 @@ export class WriteRunner {
         onActivity: tracker.wrap(item => this.deps.activity.record(sessionId, id, { ...item, id: `${first.attempt.index}:${item.id}` })), onActivityDropped: () => this.deps.activity.markDropped(sessionId, id), ...(languageLine ? { answerLanguageLine: languageLine } : {}),
         onPid: (pid, startedAt) => {
           const live = current();
-          if (!live) return;
-          recordAttemptProcess(live.attempt, pid, startedAt);
-          const launched = runOf();
-          if (launched) recordLaunch(launched, { pid, at: new Date().toISOString() });
-          this.deps.saveSessionQuietly(live.session, id);
-        } }).then(value => tracker.stamp(value), failure => { tracker.stampError(failure, runOf); throw failure; });
+          if (live) this.deps.saveRunQuietly(live.session, live.item, { kind: 'attempt', attemptId, runId, pid, pidStartedAt: startedAt });
+        } }).then(value => tracker.stamp(value), failure => {
+          tracker.stampError(failure, facts => { const live = current(); if (live) editRun(live.item, { kind: 'facts', runId, facts }); });
+          throw failure;
+        });
       outcome = { result };
     } catch (error) { outcome = { error }; }
     // During shutdown, only append received activities. recoverWriteDelegations terminates remaining workers and collects results on restart.
@@ -497,8 +495,7 @@ export class WriteRunner {
     // Store only the first 10,000 answer characters and include up to 6,000 in result text.
     recordAttemptOutput(done.attempt, partial, Boolean(outcome.result));
     // Resolve by run ID and record worker facts and outcome alongside candidate usage. Persist together below or during reassignment or captureAttempt.
-    const doneRun = runId ? done.item.runs?.find(entry => entry.id === runId) : undefined;
-    if (doneRun) closeAttemptRun(doneRun, { status, endedAt: new Date().toISOString(), worker: partial });
+    if (runId) editRun(done.item, { kind: 'facts', runId, facts: partial, status });
     // False cleanup status means surviving processes or verification failure. Flag the candidate and finalize the message in captureAttempt.
     reapFailed = reapVerdict(outcome.result, error, partial) === false;
     if (reapFailed) markReapFailure(done.attempt);

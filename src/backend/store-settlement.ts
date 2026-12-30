@@ -1,7 +1,7 @@
 // Project batch metadata independently of the save plan, which may omit packed turns.
 import { randomUUID } from 'node:crypto';
 import type { Delegation, DelegationAttempt, DelegationStatus, Session, Turn } from '../shared/contracts';
-import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION, type RunEnd } from '../shared/delegation-types';
+import { FIRST_ATTEMPT, REPORT_END, REPORT_LIMITS, REPORT_MARKER, REPORT_VERSION } from '../shared/delegation-types';
 import type { WireText } from '../shared/i18n/wire';
 import { platformCode } from './checkpoint-native';
 import type { SaveResult } from './store-delegations';
@@ -168,7 +168,6 @@ interface SettlementNative {
     compact: string[], ids: string[], texts: string[], plan: number[]): { saved: SaveResult; changes: Settlement };
   wdAct(input: SettlementInput): Settlement;
   wdAggregate(attempts: ReturnType<typeof candidates>, recovered: boolean): DelegationStatus;
-  wdRunEnd(status: DelegationStatus): RunEnd;
   wdEmptyDetail(details: { fields: Field[] }[], tool: string, usage: string, absent: boolean): string;
 }
 export const settlementNative = () => storeNative<SettlementNative>();

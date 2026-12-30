@@ -1,10 +1,11 @@
 import {
   appendDelegation, cancelReview, clearMainApply, discardPlaces, markApplied,
-  markLaunched, publishOperation, recordHandoff, recordLaunch,
-  recordMainApply, recordNoWriteApply, recordPriorUsage, recordWorkerProcess, releasePlace, releaseUnknown,
-  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply,
+  publishOperation,
+  recordMainApply, recordNoWriteApply, releasePlace,
+  replaceRecoveredOperation, scheduleAutoApply,
 } from './delegation-state';
 import { startTaskRecord } from './store-start';
+import { editRun, saveRun, type RunCommand } from './store-run';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
 import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireText } from '../shared/i18n/wire';
 
@@ -26,7 +27,7 @@ import { carryReport, workerTask } from './delegation/contract';
 import { prepareFollowup, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
 import { directArguments, directSameKey, retryDirectFields, retryTask } from './delegation/direct-request';
-import { autoMain, firstToolTracker, runForLaunch } from './delegation/runs';
+import { autoMain, firstToolTracker } from './delegation/runs';
 import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
@@ -1007,6 +1008,7 @@ export class SessionService {
       trackRun: (id, run) => { this.delegationRuns.set(id, run); }, dropRun: id => this.dropDelegationRun(id),
       noSteerTail: (turn, session) => this.noSteerTail(turn, session),
       writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveSessionQuietly: (session, id) => this.saveSessionQuietly(session, id),
+      saveRunQuietly: (session, item, command) => this.saveRunQuietly(session, item, command),
       activity: this.delegationActivity,
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
@@ -1913,7 +1915,7 @@ export class SessionService {
    * Write candidates switch independently. Change the delegation target only when update is true.
    */
   private handoffTarget(session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
-    mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note = ''): { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined {
+    mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note = '', left?: Partial<WorkerResult>): { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined {
     // Search at most the list length. Never reuse slots recorded in ctx.used.
     const listed = ctx.policy.roles[ctx.role].targets.length;
     const context = { ...this.policyContext(session, ctx.policy, true), candidates: undefined,
@@ -1927,9 +1929,9 @@ export class SessionService {
       if (account.error) continue;
       const label = (side: { engine: EngineId; model: string; account?: { name: string } }) => `${ENGINE_LABELS[side.engine]} ${side.model} · ${side.account?.name ?? '기본 계정'}`;
       const to = { engine: target.engine, model: target.model, ...(account.account ? { account: account.account } : {}) };
-      recordHandoff(item, () => ({ from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() }));
-      if (update) retargetDelegation(item, target, account.account);
-      this.saveSessionQuietly(session, item.id);
+      const event = { from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() };
+      const retarget = update ? { ...to, effort: target.effort, speed: target.speed, policySource: target.policySource } : undefined;
+      this.saveRunQuietly(session, item, { kind: 'handoff', event, retarget, prior: left && { ...from, left } });
       this.changed();
       return { engine: target.engine, model: target.model, ...(target.effort ? { effort: target.effort } : {}), ...(target.speed ? { speed: target.speed } : {}), ...(account.account ? { account: account.account } : {}), ...(account.ref ? { ref: account.ref } : {}) };
     }
@@ -2005,13 +2007,9 @@ export class SessionService {
       const reason = item?.engine ? workerLimitReason(item.engine, error) : undefined;
       if (!session || !item?.engine || !item.model || !reason || this.closing || signal.aborted || item.status !== 'running' || mode === 'check') throw error;
       const before = { engine: item.engine, model: item.model, ...(item.account ? { account: item.account } : {}) };
-      const next = this.handoffTarget(session, item, reason, before, mode, ctx, true);
-      if (!next) throw error;
       // Retain the previous run's account and reported usage separately across handoffs.
-      const partial = (error as { partial?: Partial<WorkerResult> } | undefined)?.partial;
-      recordPriorUsage(item, { ...before, ...(partial?.usage !== undefined ? { usage: partial.usage } : {}),
-        ...(partial?.models?.length ? { engineModels: partial.models } : {}), ...(partial?.costUsd !== undefined ? { costUsd: partial.costUsd } : {}) });
-      this.saveSessionQuietly(session, item.id);
+      const next = this.handoffTarget(session, item, reason, before, mode, ctx, true, '', (error as { partial?: Partial<WorkerResult> } | undefined)?.partial ?? {});
+      if (!next) throw error;
       // Rerunning the same record elsewhere after quota or overload counts as one delegation and one retry. End as stopped if denied.
       const over = this.budget.chargeItem(session, item, { delegations: 1, retries: 1, reviews: item.role === 'review' ? 1 : 0, checks: item.mode === 'check' ? 1 : 0 });
       if (over) throw Object.assign(new Error(over), { name: 'AbortError' });
@@ -2370,7 +2368,6 @@ export class SessionService {
     commandDefaultMinutes: COMMAND_DEFAULT_MINUTES,
     outputFolder: OUTPUT_FOLDER,
     storeDirectory: () => this.store.directory,
-    saveSession: (session, delegationId) => this.store.save(session, { delegationId }),
     writeSessionWith: (session, run) => this.store.writeSessionWith(session, run),
     storageSet: fault => this.storage.set(fault),
     delegationApproval: (sessionId, delegationId, request, idle) => this.delegationApproval(sessionId, delegationId, request, idle),
@@ -2580,17 +2577,19 @@ export class SessionService {
     const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef }): Promise<WorkerResult> => {
       // Handoff retries share the deadline. Time out when no time remains.
       const left = remainingMs(delegation);
-      // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
-      const run = runForLaunch((this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id) ?? delegation).runs!, { engine: to.engine, model: to.model, effort: to.effort, speed: to.speed, account: to.account }, new Date().toISOString());
-      if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       // A new engine after handoff must also enforce the session web scope for research.
       const webRefused = mode === 'research' ? webRefusalKind(to.engine, this.engines[to.engine].capabilities, session.web) : undefined;
+      // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
+      // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
+      const current = () => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id);
+      const item = current() ?? delegation;
+      editRun(item, { kind: 'launch', target: to, mark: left > 0 && !webRefused });
+      const run = item.runs!.at(-1)!;
+      if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       if (webRefused) return Promise.reject(new Error(engineText(ENGINE_TEXT.delegateResults, this.languages.textLanguageOf(session))[webRefused === 'acp' ? 'webSitesAcp' : 'webSites']));
       // Build capabilities once for both adapter arguments and instruction text. Track first tool event time locally to this launch.
       const capabilities = effectiveCapabilities(to.engine, mode);
       const tracker = firstToolTracker();
-      // Record the attempt first so an immediate onPid callback attaches the PID to this row.
-      markLaunched(run, new Date().toISOString());
       const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id, undefined, session.memoryOff))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract: run.contract, runId: run.id, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
         timeoutMs: Math.max(1000, left), ...this.languages.ofRun(session),...(to.ref ? { account: to.ref } : {}),
         // Only research receives session web policy (enabled if absent). Other modes omit the field so the engine worker disables web access.
@@ -2606,7 +2605,7 @@ export class SessionService {
           approval: direct?.approval ?? session.turns.find(item => item.id === turnId)?.execution?.approval ?? effectiveApproval(session, this.settings.newChat?.approval) } : {}),
         answerLanguageLine: this.languages.workerAnswerLine(callingTurn, session, task, earlierId) })
         // Record limits once per failure before deciding on handoff. Handoff retries also pass through launch.
-        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, () => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id)?.runs?.find(entry => entry.id === run.id)); throw error; });
+        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId: run.id, facts }); }); throw error; });
       return started;
     };
     // On quota or overload without results, move only this delegation to the next list target. Explicit and configured defaults have no fallback and fail unchanged.
@@ -2638,6 +2637,11 @@ export class SessionService {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
     catch (error) { this.delegationSaveFailed(error, false); return false; }
     return true;
+  }
+
+  private saveRunQuietly(session: Session, item: Delegation, command: RunCommand): void {
+    try { saveRun(this.store, session, item, command); }
+    catch (error) { this.delegationSaveFailed(error, false); }
   }
 
   /** Sentence appended to acceptance when the calling engine cannot receive mid-request instructions. */
@@ -2683,20 +2687,14 @@ export class SessionService {
   /** Save worker PID from onPid with launchedAt and launches PID, then add the start marker after lookup. Save or lookup failures must not block execution. */
   private async recordWorkerPid(sessionId: string, id: string, pid: number, runId?: string, launchedAtMs?: number): Promise<void> {
     try {
-      const find = (): Delegation | undefined => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === id);
-      const first = find();
-      if (!first || first.status !== 'running') return;
-      recordWorkerProcess(first, { pid });
-      const run = runId ? first.runs?.find(entry => entry.id === runId) : undefined;
-      if (run) recordLaunch(run, { pid, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
-      const session = this.sessions.get(sessionId);
-      if (session) try { this.store.save(session, { delegationId: id }); } catch { /* Persist on next save. */ }
+      const record = (values: { runId?: string | undefined; at?: string; startedAt?: string }): void => {
+        const session = this.sessions.get(sessionId);
+        const item = session?.delegations?.find(entry => entry.id === id);
+        if (session && item) try { saveRun(this.store, session, item, { kind: 'worker', pid, ...values }); } catch { /* Persist on next save. */ }
+      };
+      record({ runId, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
       const startedAt = await captureStartId(pid);
-      const item = find();
-      if (!item || item.status !== 'running' || item.worker?.pid !== pid || !startedAt) return;
-      recordWorkerProcess(item, { pid, startedAt });
-      const live = this.sessions.get(sessionId);
-      if (live) try { this.store.save(live, { delegationId: id }); } catch { /* Persist on next save. */ }
+      if (startedAt) record({ startedAt });
     } catch { /* Recording is optional. Continue execution. */ }
   }
 
@@ -2954,9 +2952,8 @@ export class SessionService {
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status !== 'unknown' || item.mode === 'write' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationConfirmUnknownOnly'), '결과 불명인 위임만 끝난 것을 확인할 수 있어.');
     if (!item.unknownReleasedAt) {
-      releaseUnknown(item, new Date().toISOString());
+      this.saveRunQuietly(session, item, { kind: 'release' });
       this.releaseUnknownHold(item.id);
-      this.saveSessionQuietly(session);
       this.changed();
     }
     return this.snapshot(sessionId);

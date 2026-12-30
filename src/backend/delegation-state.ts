@@ -5,12 +5,10 @@
 // Preserve whether arrays are replaced or changed in place, and whether a field is empty, undefined or absent.
 // Other code may still hold earlier arrays or records. Property order matters for saved JSON and fingerprints.
 import type {
-  Delegation, DelegationApplyOp, DelegationAttempt, DelegationHandoffEvent,
-  DelegationPriorUsage, DelegationRun, DelegationWrite, RunEnd,
+  Delegation, DelegationApplyOp, DelegationAttempt, DelegationRun, DelegationWrite,
 } from '../shared/delegation-types';
 import type { EngineId } from '../shared/core-types';
 import type { WireText } from '../shared/i18n/wire';
-import type { PolicyLayer } from '../shared/role-policy';
 
 type Holder = { delegations?: Delegation[] };
 type MainApply = NonNullable<Delegation['mainApply']>;
@@ -65,86 +63,14 @@ export function cancelDelivery(item: Delegation): void {
 
 // ---- Worker runs and results ----
 
-/** On quota or overload reassignment, replace engine, model, policy layer, effort, speed and account. Write candidates reassign independently. */
-export function retargetDelegation(item: Delegation, target: { engine: EngineId; model: string; policySource: PolicyLayer; effort?: string; speed?: string }, account: { id: string; name: string } | undefined): void {
-  item.engine = target.engine; item.model = target.model; item.policySource = target.policySource;
-  if (target.effort) item.effort = target.effort; else delete item.effort;
-  if (target.speed) item.speed = target.speed; else delete item.speed;
-  if (account) item.account = account; else delete item.account;
-}
-
-/** Record only the first worker invocation time. recordLaunch corrects it to process start. */
-export function markLaunched(run: DelegationRun, at: string): void {
-  if (!run.times.launchedAt) run.times.launchedAt = at;
-  run.launches.push({ at, reason: 'start' });
-}
-
-/** Record process start and pid from adapter onPid. Correct launchedAt and attach pid to the last attempt. */
-export function recordLaunch(run: DelegationRun, input: { pid: number; at: string }): void {
-  run.times.launchedAt = input.at;
-  const last = run.launches[run.launches.length - 1];
-  if (last) last.pid = input.pid;
-}
-
-type WorkerFacts = Pick<DelegationRun, 'usage' | 'subUsage' | 'usageScope' | 'costUsd' | 'boundary' | 'rulesLoaded' | 'modelCalls'> & { firstToolAt?: string };
 type WorkerOutput = Pick<Delegation, 'toolFailures' | 'usage' | 'costUsd' | 'leftover'> & { partialReply?: string; reply?: string; models?: string[] };
 
-/** rulesLoaded limits for count and characters per entry. */
-const RULES_LOADED_MAX = 100;
-const RULES_LOADED_CHARS = 4096;
-
-/** Record available worker values on the last run. */
-export function recordWorkerFacts(run: DelegationRun, worker: WorkerFacts): void {
-  if (worker.usage !== undefined) run.usage = worker.usage;
-  if (worker.subUsage !== undefined) run.subUsage = worker.subUsage;
-  if (worker.usageScope !== undefined) run.usageScope = worker.usageScope;
-  if (worker.costUsd !== undefined) run.costUsd = worker.costUsd;
-  if (worker.boundary !== undefined) run.boundary = worker.boundary;
-  if (worker.rulesLoaded !== undefined) run.rulesLoaded = worker.rulesLoaded.slice(0, RULES_LOADED_MAX).map(path => path.slice(0, RULES_LOADED_CHARS));
-  if (worker.modelCalls !== undefined) run.modelCalls = worker.modelCalls;
-  if (worker.firstToolAt !== undefined) run.times.firstToolAt = worker.firstToolAt;
-}
-
-export function appendRun(runs: DelegationRun[], run: DelegationRun): void {
-  runs.push(run);
-}
-
-export function recordRunEnd(run: DelegationRun, end: RunEnd, endedAt: string): void {
-  run.end = end;
-  run.times.endedAt = endedAt;
-}
-
-/** Copy the earlier entries before generating the new ID and timestamp. */
-export function recordHandoff(item: Delegation, event: () => DelegationHandoffEvent): void {
-  item.handoffs = [...(item.handoffs ?? []), event()];
-}
-
-export function recordPriorUsage(item: Delegation, usage: DelegationPriorUsage): void {
-  item.priorUsage = [...(item.priorUsage ?? []), usage];
-}
-
-export function recordWorkerProcess(item: Delegation, worker: NonNullable<Delegation['worker']>): void {
-  item.worker = worker;
-}
-
 // ---- Completion, command results and recovery ----
-
-export function recordSupervisor(item: Delegation, started: { pid: number; startedAt: string | null; supervisorPid: number }): void {
-  item.supervisor = { pid: started.pid, ...(started.startedAt ? { startedAt: started.startedAt } : {}), ...(started.supervisorPid > 0 ? { supervisorPid: started.supervisorPid } : {}) };
-}
-
-export function recordCommandStop(item: Delegation, reason: NonNullable<Delegation['stopReason']>): void {
-  item.stopReason = reason;
-}
 
 export function recordAttemptFailure(item: DelegationAttempt, error: string, i18n: () => WireText | undefined): void {
   item.error = error;
   const text = i18n();
   if (text) item.errorI18n = text; else delete item.errorI18n;
-}
-
-export function releaseUnknown(item: Delegation, at: string): void {
-  item.unknownReleasedAt = at;
 }
 
 // ---- Write candidates ----
@@ -175,11 +101,6 @@ export function stopPreparedPlace(attempt: DelegationAttempt, place: NonNullable
 
 export function markWorkerStarted(attempt: DelegationAttempt): void {
   attempt.workerStarted = true;
-}
-
-export function recordAttemptProcess(attempt: DelegationAttempt, pid: number, startedAt: number): void {
-  attempt.pid = pid;
-  attempt.pidStartedAt = startedAt;
 }
 
 export function recordAttemptOutput(attempt: DelegationAttempt, partial: WorkerOutput | undefined, completed: boolean): void {
@@ -476,4 +397,12 @@ export function applySettlementRows(session: Holder, changes: {
   for (const index of changes.waiting) rows[index].deliveryWait = true;
   for (const index of changes.leaving) delete rows[index].deliveryWait;
   for (const { row, run } of changes.stamps) rows[row].runs![run].times.queuedAt = at;
+}
+
+export type RunChanges = { patches: Parameters<typeof applySettlementRows>[1]['patches']; addition: string };
+
+/** Splice what store_run.pruv judged for one record, keeping its existing objects, then append a new run. */
+export function applyRunChanges(item: Delegation, changes: RunChanges): void {
+  applySettlementRows({ delegations: [item] }, { patches: changes.patches, target: -1, fields: [], run: [], times: [], waiting: [], leaving: [], stamps: [] }, '');
+  if (changes.addition) item.runs!.push(JSON.parse(changes.addition) as DelegationRun);
 }

@@ -1,6 +1,7 @@
 // Start command tool runs using only the required functions, without passing the service object.
-import { appendDelegation, recordCommandStop, recordSupervisor } from './delegation-state';
+import { appendDelegation } from './delegation-state';
 import type { SessionStore } from './store';
+import { saveRun } from './store-run';
 import { startCommandRecord } from './store-start';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
@@ -45,8 +46,7 @@ export interface CommandStartDeps {
   commandDefaultMinutes: number;
   outputFolder: string;
   storeDirectory(): string;
-  saveSession(session: Session, delegationId: string): void;
-  /** Saves a new record through the native call that assembles it (store-start.ts). */
+  /** Saves a new record (store-start.ts) and its run records (store-run.ts) through the native calls that build them. */
   writeSessionWith: SessionStore['writeSessionWith'];
   storageSet(fault: unknown): void;
   delegationApproval(sessionId: string, delegationId: string, request: EngineApproval, idle: boolean): Promise<ApprovalDecision>;
@@ -186,9 +186,9 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     onStarted: started => {
       const live = deps.sessions().get(sessionId);
       const item = live?.delegations?.find(candidate => candidate.id === id);
-      if (!live || !item || item.status !== 'running') return;
-      recordSupervisor(item, started);
-      try { deps.saveSession(live, id); } catch { /* Keep running if saving fails. */ }
+      if (!live || !item) return;
+      try { saveRun(deps, live, item, { kind: 'supervisor', pid: started.pid, startedAt: started.startedAt, supervisorPid: started.supervisorPid }); }
+      catch { /* Keep running if saving fails. */ }
     } });
   // Save the reason before sending stop so restoreCommandEnd can classify a result file's stop after a shutdown during cancellation.
   const sendStop = (entry: { run: CommandRun; reason?: 'timeout' | 'user' | 'closing' | 'delete' } | undefined, why: 'timeout' | 'user' | 'closing' | 'delete'): void => {
@@ -196,9 +196,9 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
     entry.reason ??= why;
     const live = deps.sessions().get(sessionId);
     const item = live?.delegations?.find(candidate => candidate.id === id);
-    if (live && item && item.status === 'running' && !item.stopReason) {
-      recordCommandStop(item, entry.reason);
-      try { deps.saveSession(live, id); } catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }
+    if (live && item) {
+      try { saveRun(deps, live, item, { kind: 'stop', reason: entry.reason }); }
+      catch { /* Never delay stopping on save failure. Restore as stopped if no reason was saved. */ }
     }
     entry.run.stop();
   };

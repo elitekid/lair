@@ -104,25 +104,30 @@ fn sw_start_object(fields: Vec<WdField>) -> String ! alloc {
   return sn_add(move out,"}");
 }
 
-fn sw_start_run(input: SwStartInput, id: str, kind: str, attempt: str, engine: str, model: str, effort: str, speed: str, account: str) -> String ! alloc {
-  let mut times: Vec<WdField> = vec_new::<WdField>();
-  wd_put(inout times,"assignedAt",input.assigned);
-  let clock: String = sw_start_object(times);
-  let turn: String = wq_quote(input.turn);
+// The property order of a run, also used by later launches (store_run.pruv). Every value is JSON.
+fn sw_run_record(id: str, kind: str, attempt: str, turn: str, contract: str, engine: str, model: str, effort: str, speed: str, account: str, times: str, launches: str) -> String ! alloc {
   let mut f: Vec<WdField> = vec_new::<WdField>();
   wd_put(inout f,"id",id);
   wd_put(inout f,"kind",kind);
   wd_put(inout f,"attemptId",attempt);
   wd_put(inout f,"turnId",turn);
-  wd_put(inout f,"contract",input.contract);
+  wd_put(inout f,"contract",contract);
   wd_put(inout f,"engine",engine);
   wd_put(inout f,"model",model);
   wd_put(inout f,"effort",effort);
   wd_put(inout f,"speed",speed);
   wd_put(inout f,"account",account);
-  wd_put(inout f,"times",clock);
-  wd_put(inout f,"launches","[]");
+  wd_put(inout f,"times",times);
+  wd_put(inout f,"launches",launches);
   return sw_start_object(f);
+}
+
+fn sw_start_run(input: SwStartInput, id: str, kind: str, attempt: str, engine: str, model: str, effort: str, speed: str, account: str) -> String ! alloc {
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout times,"assignedAt",input.assigned);
+  let clock: String = sw_start_object(times);
+  let turn: String = wq_quote(input.turn);
+  return sw_run_record(id,kind,attempt,turn,input.contract,engine,model,effort,speed,account,clock,"[]");
 }
 
 // One run per write candidate, otherwise the single first run.
