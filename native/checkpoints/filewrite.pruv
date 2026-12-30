@@ -16,7 +16,10 @@ pub struct FileWritten { code: i64, name: String, path: String, why: FileFault }
 
 fn f_fill(path: str, mode: i64, data: [u8], keep: i64, inout id: FileId, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let Some(made) = create_new_mode(path,mode,inout err) else { return c_fail(inout why,"open",path,err); };
+  let Some(made) = create_new_mode(path,mode,inout err) else {
+    if err == 4 { return F_EXISTS; }
+    return c_fail(inout why,"open",path,err);
+  };
   let mut to: WriteFile = move made;
   let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
   if info.kind != 1 || info.size != 0 { return C_NOT_FILE; }
@@ -56,7 +59,12 @@ fn f_replace(q: RuleWrite, parent: str, folder: FileId, inout id: FileId, inout 
     // Commit only a new name in the same directory. Never overwrite a concurrently created file.
     c_link(q.temp,q.path,inout err);
     if err == 4 { return F_EXISTS; }
-    if err != 0 { return c_fail(inout why,"link",q.temp,err); }
+    if err != 0 {
+      // Volumes without hard links (SMB, FAT) take an exclusive create, which refuses an existing name too.
+      let mut made: FileId = c_id();
+      code = f_fill(q.path,420,q.data,-1,inout made,inout why);
+      if code != 0 { c_own(q.path,made); return code; }
+    }
   } else {
     w_rename(q.temp,q.path,inout err);
     if err != 0 { return c_fail(inout why,"rename",q.temp,err); }

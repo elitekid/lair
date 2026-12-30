@@ -7,7 +7,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, link, lstat, mkdir, open as openFile, readdir, readFile, rename, rm, stat, utimes, writeFile, type FileHandle } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open as openFile, readdir, readFile, rename, rm, stat, utimes, writeFile, type FileHandle } from 'node:fs/promises';
 import { constants, createReadStream, existsSync, readFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { connect as netConnect, isIPv4, type Socket } from 'node:net';
@@ -28,6 +28,7 @@ import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, REMOTE_MIN_VERSION, RE
   type DevicePermission, type DoorInbound, type DoorOutbound, type HostOp, type RegistryAuthContext, type RegistryDeviceLiveAuth, type RegistryEpochDeviceSnapshot, type RemoteSettings,
   type RemoteStatus, type Tunnel, webOpenUrl } from './shared';
 import { CANVAS_STYLE_SCAN, canvasStyleFor, canvasStyleOffset } from '../backend/canvas-scrollbar';
+import { linkNew } from '../backend/link-new';
 import { THEME_PACKAGE, type ThemePackageInspectResult } from '../shared/theme-catalog';
 import { DESKTOP_CANVAS_SANDBOX } from '../shared/desktop-canvas';
 import { loadWebStaticRoot, serveWebStatic, type WebStaticRoot } from './web-static';
@@ -4789,7 +4790,7 @@ async function handleUploadCommit(tunnel: Tunnel, request: IncomingMessage, resp
       const named = join(folder, 'file', meta.name);
       await rm(join(folder, 'file'), { recursive: true, force: true });
       await mkdir(join(folder, 'file'), { mode: 0o700 });
-      await link(data, named);
+      await linkNew(data, named);
       try {
         ensureUploadCommitInflightActive(commitInflight);
         const current = assertRegistryContext(ctx);

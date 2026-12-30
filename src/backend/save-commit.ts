@@ -1,14 +1,15 @@
 // Centralize file commits to destinations selected in the save dialog.
 // Node only, without Electron imports. Backend files.ts and desktop file-output, main capture, remote-guest and guest-mode share this logic and pass only required values.
-// Fully write and sync a same-directory temp file first. For create, use link to add only a name. For replace, rename only over a regular file whose identity
+// Fully write and sync a same-directory temp file first. For create, only add a name (link-new.ts). For replace, rename only over a regular file whose identity
 // still matches selection immediately before commit. A race remains between final lstat and rename because conditional atomic replacement is unavailable.
 // Conflict detection offers no absolute guarantee. Inherit only mode & 0o777, excluding ACLs, ownership and extended attributes.
 import { randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { link, lstat, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { wire, WireError } from '../shared/i18n/wire';
 import type { SaveExpected, SaveTarget } from '../shared/save-target';
+import { linkNew } from './link-new';
 import { isPlainPath } from './path-compare';
 
 /** Classify errors by machine-readable code independently of message text. */
@@ -154,9 +155,10 @@ export async function commitPending(pending: PendingSave, size: number, target: 
   // Skip timestamps after close because NTFS may update mtime when closing a write handle. Check only identity, size, regular path and parent directory. Same-size edits after close remain undetectable.
   if (!left.isFile() || left.isSymbolicLink() || !sameFile(left, identity) || left.size !== written.size
     || !await isPlainPath(temporary) || !sameFile(await checkedFolder(folder), pending.parent)) throw verifyFailed();
+  let copied = false;
   if (target.mode === 'create') {
     // Add only a new name within the same directory. Never substitute an overwriting rename.
-    try { await link(temporary, destination); }
+    try { copied = await linkNew(temporary, destination); }
     catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? conflict() : mapped(error); }
   } else {
     await verifyReplace(destination, target.expected);
@@ -165,8 +167,13 @@ export async function commitPending(pending: PendingSave, size: number, target: 
     pending.renamed = true;
   }
   try {
+    // A copy is a new file that nothing has flushed yet.
+    if (copied) {
+      const made = await open(destination, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
+      try { await made.sync(); } finally { await made.close(); }
+    }
     const saved = await lstat(destination, { bigint: true });
-    if (!saved.isFile() || saved.isSymbolicLink() || !sameFile(saved, identity) || saved.size !== BigInt(size)) throw verifyFailed();
+    if (!saved.isFile() || saved.isSymbolicLink() || (!copied && !sameFile(saved, identity)) || saved.size !== BigInt(size)) throw verifyFailed();
     if (target.mode === 'create') await unlink(temporary);
     await syncDirectory(folder);
   } catch (error) { throw unconfirmed(destination, error); }

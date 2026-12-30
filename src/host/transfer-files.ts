@@ -1,5 +1,8 @@
-import { lstat, mkdir, link, realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { linkNew } from '../backend/link-new';
 
 /** A package ID must be a single UUID, never a path. */
 export function transferPackageId(value: unknown): string {
@@ -30,17 +33,25 @@ export async function transferFileSource(dataDirectory: string, packageId: unkno
   return { path, size: Number(info.size), modified: String(info.mtimeNs), file: `${info.dev}:${info.ino}`, media: 'application/octet-stream' };
 }
 
-/** Repeated confirmation succeeds only for the same inode. Never overwrite an existing package. */
+async function digest(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/** Repeated confirmation succeeds only for the same file, or the same bytes where the volume has no hard links. Never overwrite an existing package. */
 export async function commitTransferFile(dataDirectory: string, packageId: unknown, source: string, beforeCommit: () => void): Promise<void> {
   const id = transferPackageId(packageId);
   const info = await lstat(source);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('invalid-args');
   const destination = join(await transferFolder(dataDirectory, 'in'), id);
   beforeCommit();
-  try { await link(source, destination); }
+  try { await linkNew(source, destination); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     const existing = await lstat(destination);
-    if (!existing.isFile() || existing.ino !== info.ino || existing.dev !== info.dev) throw error;
+    if (!existing.isFile()) throw error;
+    // A copied package is another file than its source, so compare what is in it.
+    if ((existing.ino !== info.ino || existing.dev !== info.dev) && (existing.size !== info.size || await digest(destination) !== await digest(source))) throw error;
   }
 }

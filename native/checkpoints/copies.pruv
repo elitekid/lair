@@ -247,7 +247,26 @@ fn c_stage(q: AttachAsk, inout p: CopyPlace, inout code: i64, inout why: FileFau
   return Some(move made);
 }
 
-fn c_publish(q: AttachAsk, inout p: CopyPlace, take to: WriteFile, size: i64, inout why: FileFault) -> i64 ! fs, alloc {
+// Volumes without hard links (SMB, FAT) take an exclusive create, which refuses an existing name too.
+fn c_write_new(flag: Stop, p: CopyPlace, size: i64, inout id: FileId, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(found) = open_read(p.temp,inout err) else { return c_fail(inout why,"open",p.temp,err); };
+  let mut from: ReadFile = move found;
+  let Some(made) = create_new(p.dest,inout err) else { return c_fail(inout why,"open",p.dest,err); };
+  let mut to: WriteFile = move made;
+  let Some(info) = lstat(p.dest,inout err) else { return c_fail(inout why,"lstat",p.dest,err); };
+  id = c_of(info);
+  let mut sha: String = string_new();
+  let code: i64 = c_pump(flag,inout from,inout to,size,inout sha,inout why,p.temp,p.dest);
+  if code != 0 { return code; }
+  c_flush_at(inout to,p.dest,inout err);
+  if err != 0 { return c_fail(inout why,"fsync",p.dest,err); }
+  close_write(move to,inout err);
+  if err != 0 { return c_fail(inout why,"close",p.dest,err); }
+  return 0;
+}
+
+fn c_publish(flag: Stop, q: AttachAsk, inout p: CopyPlace, take to: WriteFile, size: i64, inout why: FileFault) -> i64 ! fs, alloc {
   let mut out: WriteFile = move to;
   let mut err: i64 = 0;
   c_flush_at(inout out,p.temp,inout err);
@@ -264,9 +283,20 @@ fn c_publish(q: AttachAsk, inout p: CopyPlace, take to: WriteFile, size: i64, in
   if code != 0 { return code; }
   // Create exclusively to avoid overwriting a file created concurrently under the same name.
   c_link(p.temp,p.dest,inout err);
-  if err != 0 { return c_fail(inout why,"link",p.temp,err); }
+  if err == 4 { return c_fail(inout why,"link",p.temp,err); }
+  let linked: bool = err == 0;
+  let mut id: FileId = c_id();
+  if !linked {
+    code = c_write_new(flag,p,size,inout id,inout why);
+    if code != 0 { c_own(p.dest,id); return code; }
+  }
+  err = 0;
   w_unlink(p.temp,inout err);
-  if err != 0 { return c_fail(inout why,"unlink",p.temp,err); }
+  if err != 0 {
+    if !linked { c_own(p.dest,id); }
+    return c_fail(inout why,"unlink",p.temp,err);
+  }
+  if !linked { p.file_id = id; }
   return c_settle(q,p,inout why);
 }
 
@@ -290,7 +320,7 @@ fn c_store(flag: Stop, q: AttachAsk, inout p: CopyPlace, inout out: AttachReply)
     if err != 0 { return c_fail(inout out.why,"write",p.temp,err); }
     out.size = len(q.data);
     out.sha = w_sha(q.data);
-    return c_publish(q,inout p,move to,len(q.data),inout out.why);
+    return c_publish(flag,q,inout p,move to,len(q.data),inout out.why);
   }
   // A source with a recorded hash is a stored copy, so the store itself must be in place first.
   if len(q.sha) > 0 {
@@ -318,7 +348,7 @@ fn c_store(flag: Stop, q: AttachAsk, inout p: CopyPlace, inout out: AttachReply)
   if !w_verify(q.source,q.platform,info,src.file) { return 15; }
   if len(q.sha) > 0 && !string_eq(out.sha,q.sha) { return C_CHANGED; }
   out.opened = true;
-  return c_publish(q,inout p,move to,info.size,inout out.why);
+  return c_publish(flag,q,inout p,move to,info.size,inout out.why);
 }
 
 fn c_reply() -> AttachReply ! alloc {

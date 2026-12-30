@@ -1,7 +1,7 @@
 import { THEME_PACKAGE } from '../../shared/theme-catalog';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync } from 'node:fs';
-import { link, lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { hostname } from 'node:os';
 import * as v from 'valibot';
@@ -10,6 +10,7 @@ import type { TransferManifest, TransferMcpServer, TransferPaneSet, TransferSess
 import { TRANSFER_PACKAGE_MAX_BYTES as MAX_BYTES, TRANSFER_PACKAGE_VERSION } from '../../shared/requests/transfer';
 import { BOARD_FILE_VARIANTS } from '../../shared/board-video';
 import type { SessionStore } from '../store';
+import { linkNew } from '../link-new';
 import { validateFolder, writeFolderBlobs, writeFolderPackage } from './folder';
 import { validateMcp } from './mcp';
 import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName, SKILL_ENTRIES_MAX } from './schema';
@@ -87,7 +88,7 @@ export async function sourceOf(root: string): Promise<TransferSource> {
     const temporary = join(transfer, 'computer-' + randomUUID() + '.part');
     try {
       await writeFile(temporary, JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
-      await link(temporary, identityPath);
+      await linkNew(temporary, identityPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       identity = await readIdentityFile<Identity>(identityPath);
