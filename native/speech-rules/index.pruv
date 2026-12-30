@@ -1,0 +1,325 @@
+pub struct Word { heard: String, written: String }
+
+const MAX_BYTES: i64 = 1099511627776;
+
+fn filler(s: str) -> bool ! alloc {
+  if s == "음" || s == "음음" || s == "으음" || s == "흠" || s == "엄" || s == "어" || s == "어어" || s == "에" {
+    return true;
+  }
+  if len(s) < 2 || len(s) > 3 { return false; }
+  let lower: String = s.to_lowercase();
+  return lower == "um" || lower == "umm" || lower == "uh" || lower == "uhm"
+    || lower == "er" || lower == "erm" || lower == "hmm" || lower == "mm";
+}
+
+// Only trailing punctuation can belong to a hesitation.
+fn stem_end(token: str) -> i64
+  ensures 0 <= result && result <= len(token) && is_char_boundary(token, result)
+{
+  let mut end: i64 = 0;
+  for (i, c) in token.char_indices()
+    invariant 0 <= end && end <= index(c) && is_char_boundary(token, end)
+  {
+    if c != ',' && c != '…' && c != '.' && c != '?' && c != '!' && c != '。' && c != '！' && c != '？' {
+      end = i + i64(c.len_utf8());
+    }
+  }
+  return end;
+}
+
+struct Clean { out: String, line: bool, kept: bool, gap: bool }
+
+fn sentence_end(s: str) -> bool {
+  return s.ends_with(".") || s.ends_with("。") || s.ends_with("!") || s.ends_with("?")
+    || s.ends_with("！") || s.ends_with("？");
+}
+
+fn token(inout s: Clean, spaces: str, word: str) -> () ! alloc
+  requires len(s.out) + len(spaces) + len(word) <= MAX_BYTES
+  ensures len(s.out) <= old(len(s.out)) + len(spaces) + len(word)
+{
+  let end: i64 = stem_end(word);
+  if end > 0 && filler(subview(word, 0, end)) {
+    s.gap = true;
+    // A single period closes the previous phrase. Dots in an ellipsis are a pause.
+    if s.line && !sentence_end(s.out) {
+      let suffix: ref str = subview(word, end, len(word));
+      if sentence_end(suffix) && !suffix.contains(',') && !suffix.contains('…') && !suffix.contains("..") {
+        let n: i64 = len(s.out);
+        if n > 0 && s.out.ends_with(",") && is_char_boundary(s.out, n-1) {
+          s.out = string_truncate(move s.out, n-1);
+        }
+        s.out = string_push_str(move s.out, suffix);
+      }
+    }
+    return;
+  }
+  let mut from: i64 = 0;
+  if s.gap {
+    if !s.line {
+      while from < len(word) && word[from] == 44
+        invariant 0 <= from && from <= len(word) && is_char_boundary(word, from)
+        decreases len(word)-from
+      {
+        from = from + 1;
+      }
+      if from == len(word) { return; }
+    }
+    if s.line && end > 0 && len(spaces) > 0 { s.out = string_push_str(move s.out, " "); }
+  } else {
+    s.out = string_push_str(move s.out, spaces);
+  }
+  s.out = string_push_str(move s.out, subview(word, from, len(word)));
+  s.gap = false;
+  s.line = true;
+  if end > 0 { s.kept = true; }
+}
+
+// Delay horizontal whitespace until the following token has been classified.
+fn without_fillers(text: str) -> String ! alloc
+  ensures len(result) <= len(text)
+  ensures len(text) > 0 ==> len(result) > 0
+{
+  let mut s: Clean = Clean { out: string_new(), line: false, kept: false, gap: false };
+  let mut gap: i64 = 0;
+  let mut start: i64 = 0;
+  for (i, c) in text.char_indices()
+    invariant 0 <= gap && gap <= start && start <= index(c)
+    invariant is_char_boundary(text, gap) && is_char_boundary(text, start)
+    invariant len(s.out) <= gap
+  {
+    if !c.is_whitespace() { continue; }
+    if start < i {
+      token(inout s, subview(text, gap, start), subview(text, start, i));
+      gap = i;
+    }
+    start = i + i64(c.len_utf8());
+    if c == '\n' || c == '\r' || c == '\u{2028}' || c == '\u{2029}' {
+      if !s.gap { s.out = string_push_str(move s.out, subview(text, gap, i)); }
+      s.out = string_push_str(move s.out, subview(text, i, start));
+      gap = start;
+      s.line = false;
+      s.gap = false;
+    }
+  }
+  if start < len(text) {
+    token(inout s, subview(text, gap, start), subview(text, start, len(text)));
+  } else if !s.gap {
+    s.out = string_push_str(move s.out, subview(text, gap, len(text)));
+  }
+  if !s.kept || len(s.out) == 0 { return string_from(text); }
+  return move s.out;
+}
+
+// Script=Latin letter ranges. Other scripts still count at a left boundary.
+fn latin(c: char) -> bool {
+  if c < '\u{80}' { return ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z'); }
+  if !c.is_letter() { return false; }
+  return c == 'ª' || c == 'º' || ('À' <= c && c <= '\u{2b8}') || ('\u{2e0}' <= c && c <= '\u{2e4}')
+    || ('\u{1d00}' <= c && c <= '\u{1d25}') || ('\u{1d2c}' <= c && c <= '\u{1d5c}')
+    || ('\u{1d62}' <= c && c <= '\u{1d65}') || ('\u{1d6b}' <= c && c <= '\u{1d77}')
+    || ('\u{1d79}' <= c && c <= '\u{1dbe}') || ('\u{1e00}' <= c && c <= '\u{1eff}')
+    || c == 'ⁱ' || c == 'ⁿ' || ('\u{2090}' <= c && c <= '\u{209c}')
+    || c == 'K' || c == 'Å' || c == 'Ⅎ' || c == 'ⅎ' || c == 'Ↄ' || c == 'ↄ'
+    || ('\u{2c60}' <= c && c <= '\u{2c7f}') || ('\u{a722}' <= c && c <= '\u{a787}')
+    || ('\u{a78b}' <= c && c <= '\u{a7dc}') || ('\u{a7f1}' <= c && c <= '\u{a7ff}')
+    || ('\u{ab30}' <= c && c <= '\u{ab5a}') || ('\u{ab5c}' <= c && c <= '\u{ab64}')
+    || ('\u{ab66}' <= c && c <= '\u{ab69}') || ('\u{fb00}' <= c && c <= '\u{fb06}')
+    || ('Ａ' <= c && c <= 'Ｚ') || ('ａ' <= c && c <= 'ｚ')
+    || ('\u{10780}' <= c && c <= '\u{107ba}') || ('\u{1df00}' <= c && c <= '\u{1df2a}');
+}
+
+fn folded(c: char) -> char {
+  if !latin(c) || c == 'İ' { return c; }
+  if c == 'ſ' { return 's'; }
+  for lower in c.to_lowercase() { return lower; }
+  return c;
+}
+
+fn first(text: str) -> char {
+  for c in text.chars() { return c; }
+  return '\0';
+}
+
+// Measure the match in source bytes, even when case conversion changes UTF-8 width.
+fn prefix(text: str, heard: str) -> i64
+  ensures 0 <= result && result <= len(text) && is_char_boundary(text, result)
+  ensures len(heard) == 0 ==> result == 0
+{
+  let mut pos: i64 = 0;
+  let mut bounded: bool = false;
+  for c in heard.chars()
+    invariant 0 <= pos && pos <= len(text) && is_char_boundary(text, pos)
+    invariant index(c) == 0 ==> pos == 0
+  {
+    if pos == len(text) { return 0; }
+    let actual: char = first(subview(text, pos, len(text)));
+    if actual != c && folded(actual) != folded(c) { return 0; }
+    pos = pos + i64(actual.len_utf8());
+    if pos > len(text) || !is_char_boundary(text, pos) { return 0; }
+    bounded = latin(c) || c.is_numeric();
+  }
+  if bounded && pos < len(text) {
+    let next: char = first(subview(text, pos, len(text)));
+    if latin(next) || next.is_numeric() { return 0; }
+  }
+  return pos;
+}
+
+fn replace_words(text: str, words: Vec<Word>) -> String ! alloc
+  ensures len(text) > 0 ==> len(result) > 0
+  ensures len(text) == 0 ==> len(result) == 0
+  ensures len(words) == 0 ==> string_eq(result, text)
+{
+  if len(words) == 0 || len(text) == 0 { return string_from(text); }
+  let mut out: String = string_new();
+  let mut through: i64 = 0;
+  let mut blocked: bool = false;
+  for (i, c) in text.char_indices()
+    invariant 0 <= through && through <= len(text)
+    invariant (index(c) > 0 || through > 0) ==> len(out) > 0
+  {
+    let eligible: bool = !blocked;
+    blocked = c.is_letter() || c.is_numeric();
+    if i < through { continue; }
+    let mut best: i64 = -1;
+    let mut size: i64 = 0;
+    if eligible {
+      for j in 0..len(words)
+        invariant 0 <= size && size <= len(text)-i
+        invariant size > 0 ==> 0 <= best && best < len(words) && len(words[best].written) > 0
+      {
+        let row: ref Word = vec_get::<Word>(words, j);
+        if len(row.heard) == 0 || len(row.written) == 0 { continue; }
+        let n: i64 = prefix(subview(text, i, len(text)), row.heard);
+        if n > size { size = n; best = j; }
+      }
+    }
+    if size > 0 {
+      let row: ref Word = vec_get::<Word>(words, best);
+      if len(out) + len(row.written) > MAX_BYTES { return string_from(text); }
+      out = string_push_str(move out, row.written);
+      through = i + size;
+    } else {
+      if len(out) > MAX_BYTES - 4 { return string_from(text); }
+      out = string_push_char(move out, c);
+    }
+  }
+  return move out;
+}
+
+pub fn tidy(text: str, remove_fillers: bool, words: Vec<Word>) -> String ! alloc
+  ensures !remove_fillers && len(words) == 0 ==> string_eq(result, text)
+  ensures len(text) > 0 ==> len(result) > 0
+  ensures len(text) == 0 ==> len(result) == 0
+{
+  if !remove_fillers { return replace_words(text, words); }
+  let cleaned: String = without_fillers(text);
+  if len(words) == 0 { return move cleaned; }
+  return replace_words(cleaned, words);
+}
+
+// What the app knows about this computer and the models already on it.
+pub struct ModelFacts { chosen: String, installed: Vec<String>, memory_bytes: i64, gpu: bool }
+
+const LARGE_MEMORY: i64 = 8589934592;
+
+fn has(list: Vec<String>, id: str) -> bool {
+  for j in 0..len(list) {
+    if string_eq(vec_get::<String>(list, j), id) { return true; }
+  }
+  return false;
+}
+
+// The default without asking any AI. A user's choice always wins, and an installed Whisper keeps
+// existing users on the model they already have. Experimental models are never chosen.
+pub fn choose_model(facts: ModelFacts) -> String ! alloc
+  ensures len(facts.chosen) > 0 ==> string_eq(result, facts.chosen)
+  ensures len(result) > 0
+{
+  if len(facts.chosen) > 0 { return string_from(facts.chosen); }
+  if has(facts.installed, "whisper-turbo") { return string_from("whisper-turbo"); }
+  let strong: bool = facts.gpu && facts.memory_bytes >= LARGE_MEMORY;
+  if strong && has(facts.installed, "cohere-2b") { return string_from("cohere-2b"); }
+  if has(facts.installed, "cohere-nano") { return string_from("cohere-nano"); }
+  if has(facts.installed, "cohere-2b") { return string_from("cohere-2b"); }
+  if strong { return string_from("whisper-turbo"); }
+  return string_from("cohere-nano");
+}
+
+// Short notification sounds pass speech detection and Whisper writes a broadcast phrase for them.
+// Such a phrase is dropped only when the detected sound is too short for anyone to have said it,
+// so a spoken "thank you" stays.
+const MS_PER_SYLLABLE: i64 = 120;
+
+// Letters and digits only, ASCII lowercased, so spacing and punctuation do not matter.
+fn bare(text: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let lower: String = text.to_lowercase();
+  for c in lower.chars() {
+    if (c.is_letter() || c.is_numeric()) && len(out) <= MAX_BYTES - 4 { out = string_push_char(move out, c); }
+  }
+  return move out;
+}
+
+// Hangul syllables, or vowel groups for Latin text.
+fn syllables(text: str) -> i64
+  ensures 0 <= result && result <= len(text)
+{
+  let mut count: i64 = 0;
+  let mut vowel: bool = false;
+  for c in text.chars()
+    invariant 0 <= count && count <= index(c)
+  {
+    let now: bool = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y';
+    if ('가' <= c && c <= '힣') || (now && !vowel) { count = count + 1; }
+    vowel = now;
+  }
+  return count;
+}
+
+// Bytes of the broadcast phrase at the start of the text, or zero.
+fn lead(text: str, phrase: str) -> i64
+  ensures 0 <= result && result <= len(text) && is_char_boundary(text, result)
+{
+  if text.starts_with(phrase) && len(phrase) <= len(text) && is_char_boundary(text, len(phrase)) { return len(phrase); }
+  return 0;
+}
+
+fn broadcast_phrase(text: str) -> i64
+  ensures 0 <= result && result <= len(text) && is_char_boundary(text, result)
+{
+  let mut size: i64 = lead(text, "시청해주셔서감사합니다");
+  if size == 0 { size = lead(text, "구독과좋아요부탁드립니다"); }
+  if size == 0 { size = lead(text, "다음영상에서만나요"); }
+  if size == 0 { size = lead(text, "이시각세계였습니다"); }
+  if size == 0 { size = lead(text, "감사합니다"); }
+  if size == 0 { size = lead(text, "thankyouforwatching"); }
+  if size == 0 { size = lead(text, "thanksforwatching"); }
+  if size == 0 { size = lead(text, "thankyou"); }
+  return size;
+}
+
+fn only_phrases(text: str) -> bool {
+  let mut pos: i64 = 0;
+  while pos < len(text)
+    invariant 0 <= pos && pos <= len(text) && is_char_boundary(text, pos)
+    decreases len(text)-pos
+  {
+    let size: i64 = broadcast_phrase(subview(text, pos, len(text)));
+    if size <= 0 || !is_char_boundary(text, pos+size) { return false; }
+    pos = pos + size;
+  }
+  return true;
+}
+
+pub fn invented(text: str, voiced_ms: i64) -> bool ! alloc
+  ensures voiced_ms <= 0 ==> !result
+{
+  if voiced_ms <= 0 || voiced_ms > 3600000 { return false; }
+  let all: String = bare(text);
+  let count: i64 = syllables(all);
+  if count == 0 || count > 3600000 || voiced_ms >= count * MS_PER_SYLLABLE { return false; }
+  if all.starts_with("자막제공") { return true; }
+  return only_phrases(all);
+}
