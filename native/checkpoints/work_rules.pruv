@@ -14,7 +14,9 @@ pub struct WrAsk {
   has: WrHas, claude_above: bool, linked: bool, claude_changed: bool, agents_shadowed: bool, codex_unread: bool, codex_above: i64,
   file_limit: i64, codex_limit: i64, item_limit: i64, scope_limit: i64, detail_limit: i64,
   file_names: Vec<String>, file_prefixes: Vec<String>, dir_fragments: Vec<String>, dir_prefixes: Vec<String>,
-  preview_key: String, has_preview: bool, want_body: bool, keep: bool
+  preview_key: String, has_preview: bool, want_body: bool, keep: bool,
+  // Registered key forms, masked before the card text is cut.
+  secrets: Vec<String>
 }
 
 // ---- Output
@@ -959,7 +961,9 @@ fn wr_make(s: WrState, ask: WrAsk, take given: WrSource, specs: Vec<WrSpec>, to_
   let mut kept: Vec<WrWrite> = vec_new::<WrWrite>();
   if !none { kept = move writes; }
   if none { has_common = false; common_after = string_new(); covered = vec_new::<String>(); }
-  let added: String = ms_clip(source.body,2000);
+  let body_text: ref str = source.body;
+  let shown_body: String = sn_redact(str_bytes(body_text),ask.secrets);
+  let added: String = ms_clip(shown_body,2000);
   let mut body: String = string_new();
   if ask.want_body { body = string_from(source.body); }
   return WrPlan {

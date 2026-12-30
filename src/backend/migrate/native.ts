@@ -28,7 +28,7 @@ export interface NativeRulePlanAsk {
   has: NativeRuleHas; claudeAbove: boolean; linked: boolean; claudeChanged: boolean; agentsShadowed: boolean; codexUnread: boolean; codexAbove: number;
   fileLimit: number; codexLimit: number; itemLimit: number; scopeLimit: number; detailLimit: number;
   fileNames: string[]; filePrefixes: string[]; dirFragments: string[]; dirPrefixes: string[];
-  previewKey: string; hasPreview: boolean; wantBody: boolean; keep: boolean;
+  previewKey: string; hasPreview: boolean; wantBody: boolean; keep: boolean; secrets: string[];
 }
 /** op: 0 unchanged, 1 append the body with a source comment, 2 append the line, 3 keep only the line and the managed block. */
 export interface NativeRuleWrite {

@@ -1259,9 +1259,9 @@ export class AppActionRunner {
       chain: JSON.stringify(from?.via === 'ai' ? from.chainId : turn.id),
       prefix: JSON.stringify([targetId, name]),
       inherited: from?.via === 'ai' ? from.chainCount : 0,
-      parent: from?.via === 'ai' && from.sessionTitle ? JSON.stringify(clip(from.sessionTitle, 60)) : '',
-      here: JSON.stringify(clip(session.title.trim() || session.id, 60)),
-      there: JSON.stringify(clip(target?.title.trim() || targetId, 60)),
+      parent: from?.via === 'ai' && from.sessionTitle ? JSON.stringify(clip(this.host.redact(from.sessionTitle), 60)) : '',
+      here: JSON.stringify(clip(this.host.redact(session.title.trim()) || session.id, 60)),
+      there: JSON.stringify(clip(this.host.redact(target?.title.trim() ?? '') || targetId, 60)),
       missing: !remote && !target, temporary: !!target?.temporary, own: session.id === targetId,
     };
   }
@@ -1426,24 +1426,27 @@ export class AppActionRunner {
       const hideInput = inputRedactor([{ name: entry.name, args }]);
       const redact = (text: string) => this.host.redact(hideInput ? hideInput(text) : text);
       const cardArgs = visibleArgs(entry.name, args, hideInput);
+      // The summaries below clip values, so they read a redacted copy. The comparison above them keeps real values for its pin.
+      const shownArgs = visibleArgs(entry.name, args, redact);
+      const titleOf = (id: string) => { const title = this.host.session(id)?.title; return title && redact(title); };
       const names = [...new Set([...targets.map(id => clip(redact(this.host.session(id)?.title.trim() || id), 200)), ...this.host.names(entry.name, cardArgs).map(item => clip(redact(item), 200))])].slice(0, 10);
       if (names.length) card.targets = names;
       const change = this.host.change(entry.name, cardArgs);
       if (change) {
         // Render fallback text for older clients and phones in the current language. Include fragments for relocalization if both fit. Leave changed values visible.
-        card.change = { from: clip(change.fromText, 2000), to: clip(change.toText, 2000) };
+        card.change = { from: clip(redact(change.fromText), 2000), to: clip(redact(change.toText), 2000) };
         if (change.fromText.length <= 2000 && change.toText.length <= 2000) { card.change.fromI18n = change.from; card.change.toI18n = change.to; }
         shownFrom = JSON.stringify(change.from);
       }
       // Show actual execution arguments, masking secret fields and omitting the app-generated request ID.
       // Prefer decision details from the comparison over a generic argument summary.
       // For chat creation keep location, engine, worktree and parent in the summary. Append name, tag and first message separately without duplication.
-      const prepared = change?.details ? judged : visibleCard(entry.name, args, cardArgs, judged);
-      const createLines: CardParts | undefined = !change?.details && judged.createLines ? JSON.parse(judged.createLines) : undefined;
-      const argsSummary = (skip: ReadonlySet<string>): CardParts | undefined => describeArgs(cardArgs, session.id, id => this.host.session(id)?.title, skip, prepared.roles);
+      const prepared = change?.details ? judged : visibleCard(entry.name, args, shownArgs, judged);
+      const createLines: CardParts | undefined = !change?.details && prepared.createLines ? JSON.parse(prepared.createLines) : undefined;
+      const argsSummary = (skip: ReadonlySet<string>): CardParts | undefined => describeArgs(shownArgs, session.id, titleOf, skip, prepared.roles);
       const createSummary = createLines ? argsSummary(new Set([...generated, 'title', 'tag', 'text'])) : undefined;
       // Flatten the creation summary and the three extra rows into one fragment list.
-      const detailParts = change?.details ? undefined : createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : actionDetails(entry.name, scheduleBefore ? { ...cardArgs, schedule: fillEditOmitted(cardArgs.schedule, scheduleBefore) } : cardArgs, id => this.host.session(id)?.title, session, prepared);
+      const detailParts = change?.details ? undefined : createLines ? (createSummary ? [...createLines, '\n', ...createSummary] : createLines) : actionDetails(entry.name, scheduleBefore ? { ...shownArgs, schedule: redactValue(fillEditOmitted(shownArgs.schedule, scheduleBefore), redact) } : shownArgs, titleOf, session, prepared);
       const described = change?.details || detailParts ? undefined : argsSummary(generated);
       // Start with screen previews and comparison text already rendered, then append action-specific fragments or generic arguments separated by newline fragments.
       const shownParts: CardParts = [];
@@ -1483,7 +1486,7 @@ export class AppActionRunner {
     };
     const invalid = (i18n: WireText, message = wireLocal(i18n, '', language === 'ko' ? 'ko' : 'en')) =>
       refuse('invalid', message, entry.name, {}, { effect, outcome: 'failed', detail: message, detailI18n: i18n });
-    const here = () => JSON.stringify(clip(session.title.trim() || session.id, 60));
+    const here = () => JSON.stringify(clip(this.host.redact(session.title.trim()) || session.id, 60));
     const summaryId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : session.id;
     let sentFrom: SentFrom = from ?? { via: 'local' };
     let auto = child;
@@ -1591,7 +1594,7 @@ export class AppActionRunner {
             }
             case 'originStamp': {
               if (!from) throw new Error('Missing app action origin');
-              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId,
+              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(this.host.redact(session.title), 120), chainId,
                 chainCount: batch.count, root: from.via === 'ai' ? from.root : from };
               break;
             }
@@ -2428,14 +2431,14 @@ export class AppActionRunner {
             case 'extend': {
               const accepted = await this.waitOrAbort(this.askExtend(session, turn, signal, chainId, batch, step.args, redact), signal);
               const closed = accepted && this.host.closed(session, turn, signal);
-              facts.here = JSON.stringify(clip(session.title.trim() || session.id, 60));
+              facts.here = JSON.stringify(clip(this.host.redact(session.title.trim()) || session.id, 60));
               const automatic = accepted && !closed && autoApproves(session, turn.execution?.approval, this.host.consented());
               batch = next({ origin: facts, answer: accepted ? 'accepted' : 'declined', closed, automatic });
               continue drive;
             }
             case 'stamp':
               if (!from) throw new Error('Missing app action origin');
-              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(session.title, 120), chainId,
+              sentFrom = { via: 'ai', sessionId: session.id, turnId: turn.id, sessionTitle: clip(this.host.redact(session.title), 120), chainId,
                 chainCount: batch.count, root: from.via === 'ai' ? from.root : from };
               break;
             case 'mark':

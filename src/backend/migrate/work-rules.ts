@@ -14,6 +14,7 @@ import type {
 import { COMMON_MEMORY_LIMITS, sensitiveReason } from '../../shared/common-memory';
 import type { CommonRulesView } from '../../shared/rules-types';
 import { COMMON_RULES_LIMIT } from '../common-rules';
+import { providerRedactionForms } from '../provider-accounts';
 import type { FileAccess } from '../files';
 import type { MigrateLedger } from '../store-migrate';
 import { migrateNative, platformCode, type NativeRulePlan, type NativeRulePlanAsk, type NativeRulePlanner, type NativeRuleRef, type NativeRuleWrite } from './native';
@@ -150,7 +151,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
         codexUnread: codexVerdict === 'none' || codexVerdict === 'unread', codexAbove: facts.codexAbove,
         fileLimit: RULE_FILE_LIMIT, codexLimit: COMMON_RULES_LIMIT, itemLimit: COMMON_MEMORY_LIMITS.item, scopeLimit: COMMON_MEMORY_LIMITS.scope,
         detailLimit: DETAIL_LIMIT, ...TOOL_RULE_NAMES,
-        previewKey: want.preview ?? '', hasPreview: want.preview !== undefined, wantBody: want.body === true, keep: want.keep === true,
+        previewKey: want.preview ?? '', hasPreview: want.preview !== undefined, wantBody: want.body === true, keep: want.keep === true, secrets: providerRedactionForms(),
       };
     const native = migrateNative();
     const state = native.wrNew();
