@@ -1,0 +1,644 @@
+// Cancelling a sent message, and withdrawing a request stopped before dispatch: judge, change and save
+// in one call. The owner supplies the target turn, the small head values and the facts of shared rules,
+// publishes the returned values only after a successful call and keeps the temporary ledger itself.
+pub struct WxRef { host_id: String, request_id: String }
+// One turn before the target, for the engine rewind point.
+pub struct WxPast { id: String, sent: bool, copied: bool, slot: String, end: String }
+// Object values are compact JSON.stringify output, empty when absent. Texts are raw.
+pub struct WxSend {
+  cancel: WxInput, withdraw: bool, judge_only: bool, current: bool,
+  session: String, now: String, temporary: bool, removed: bool, revision: String, draft: String, limit: i64,
+  turn: String, prompt: String, steer_texts: Vec<String>, queue_texts: Vec<String>, entries: Vec<String>,
+  pending: String, delivered: Vec<String>, proposals: String, usage: String, previous: String,
+  slot: String, threads: String, binding: String, capability: String, past: Vec<WxPast>,
+  host: String, refs: Vec<WxRef>
+}
+// refusal: 0 none, 1 gone, 2 the draft would be too long or hold too many attachments.
+// An empty value in head or turn removes the property.
+pub struct WxChanges {
+  refusal: i64, queue: WxPlan, removed: bool, head: Vec<WdField>, turn: Vec<WdField>, relocations: Vec<i64>,
+  refs: Vec<WxRef>, receipts: Vec<String>, dropped: Vec<String>, text: String
+}
+pub struct WxResult { saved: Sw_Result, changes: WxChanges }
+struct WxKept { value: String, files: i64 }
+struct WxRewind { touched: bool, threads: String, fresh: bool, end: String }
+
+pub fn wx_refusal(alive: bool, way: i64, long: bool, files: i64, limit: i64) -> i64
+  ensures result == 0 || result == 1 || result == 2
+  ensures (result == 1) == (!alive || way == 0)
+  ensures (result == 0) == (alive && way != 0 && !long && files <= limit)
+{
+  if !alive || way == 0 { return 1; }
+  if long || files > limit { return 2; }
+  return 0;
+}
+
+// 0 keep the engine binding, 1 clear it, 2 resume up to a message, 3 rewind to before a turn.
+pub fn wx_rewind_way(eligible: bool, way: i64, previous: bool, prior_end: bool, turn_end: bool, turn_id: bool,
+  cut_message: bool, rewinding: bool, by_message: bool, by_turn: bool) -> i64
+  ensures 0 <= result && result <= 3
+  ensures (result == 0) == !eligible
+  ensures result == 3 ==> previous && turn_id && by_turn
+{
+  if !eligible { return 0; }
+  if way == 1 {
+    if !previous { return 1; }
+    if by_message {
+      if prior_end { return 2; }
+      return 1;
+    }
+    if by_turn && turn_id { return 3; }
+    return 1;
+  }
+  // A position inside a turn is unreliable while a rewind is pending.
+  if rewinding { return 1; }
+  if by_message {
+    if way == 3 {
+      if cut_message { return 2; }
+      return 1;
+    }
+    if turn_end { return 2; }
+    return 1;
+  }
+  if by_turn && turn_id && previous { return 3; }
+  return 1;
+}
+
+fn wx_rewind(input: WxSend, way: i64, cut_message: str) -> WxRewind ! alloc {
+  let mut out: WxRewind = WxRewind { touched: false, threads: string_new(), fresh: false, end: string_new() };
+  let dispatch: ref str = wq_field(input.turn,"dispatch");
+  let bound_to: ref str = wq_field(input.binding,"threadId");
+  let eligible: bool = !input.temporary && string_eq(dispatch,"\"sent\"") && len(bound_to) > 2;
+  let mut prev: i64 = -1;
+  for i in 0..len(input.past) invariant -1 <= prev && prev < i {
+    let row: ref WxPast = vec_get::<WxPast>(input.past,i);
+    if !row.copied && row.sent && string_eq(row.slot,input.slot) { prev = i; }
+  }
+  let mut prior_end: bool = false;
+  if prev >= 0 && prev < len(input.past) {
+    let row: ref WxPast = vec_get::<WxPast>(input.past,prev);
+    prior_end = len(row.end) > 0;
+  }
+  let turn_end: ref str = wq_field(input.turn,"engineEndId");
+  let turn_id: ref str = wq_field(input.turn,"engineTurnId");
+  let pending: ref str = wq_field(input.binding,"rewind");
+  let kind: i64 = wx_rewind_way(eligible,way,prev >= 0,prior_end,len(turn_end) > 2,len(turn_id) > 2,len(cut_message) > 2,
+    len(pending) > 0,string_eq(input.capability,"message"),string_eq(input.capability,"turn"));
+  if kind == 0 { return move out; }
+  out.touched = true;
+  let mut next: String = string_new();
+  if kind == 1 {
+    out.fresh = len(input.past) > 0;
+  } else {
+    let mut mark: String = string_from("{");
+    if kind == 3 {
+      wd_pair(inout mark,"beforeTurnId",turn_id);
+    } else if way == 1 {
+      if prev >= 0 && prev < len(input.past) {
+        let row: ref WxPast = vec_get::<WxPast>(input.past,prev);
+        let id: String = wq_quote(row.end);
+        wd_pair(inout mark,"messageId",id);
+      }
+    } else if way == 3 {
+      wd_pair(inout mark,"messageId",cut_message);
+      out.end = string_from(cut_message);
+    } else {
+      wd_pair(inout mark,"messageId",turn_end);
+    }
+    let rewind: String = sn_add(move mark,"}");
+    // The removed request may have carried the app block.
+    next = wq_set(input.binding,"sentContext","");
+    next = wq_set(next,"rewind",rewind);
+    if (way == 1 || kind == 3) && prev >= 0 && prev < len(input.past) {
+      let row: ref WxPast = vec_get::<WxPast>(input.past,prev);
+      let id: String = wq_quote(row.id);
+      next = wq_set(next,"lastTurnId",id);
+    }
+  }
+  // Account slots are longer than the names wq_set can find, so merge by member.
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,input.slot,next);
+  let none: Vec<String> = vec_new::<String>();
+  let threads: String = wd_merge(input.threads,wd_ranges(input.threads),none,fields);
+  if !string_eq(threads,"{}") { out.threads = move threads; }
+  return move out;
+}
+
+// Returned texts are joined with blank lines before the draft and empty ones skipped. A withdrawn request
+// (bare) keeps its separator even when its own text is empty.
+fn wx_merge(texts: Vec<String>, draft: str, bare: bool) -> String ! alloc {
+  let mut body: String = string_new();
+  for i in 0..len(texts) {
+    let part: ref str = vec_get::<String>(texts,i);
+    if len(part) == 0 { continue; }
+    if len(body) > 0 { body = sn_add(move body,"\n\n"); }
+    body = sn_add(move body,part);
+  }
+  if len(draft) == 0 { return move body; }
+  if len(body) == 0 && !bare { return string_from(draft); }
+  body = sn_add(move body,"\n\n");
+  return sn_add(move body,draft);
+}
+
+// The first line with text, trimmed as JS trim does and cut to 80 UTF-16 units without half a pair.
+// Input and result are JSON strings.
+fn wx_title(raw: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(raw);
+  let mut out: String = string_from("\"");
+  let mut i: i64 = 1;
+  let mut units: i64 = 0;
+  let mut kept: i64 = 1;
+  let mut full: bool = false;
+  let mut high_from: i64 = -1;
+  let mut high_to: i64 = -1;
+  while i < len(b)-1
+    invariant 1 <= i && i <= len(b)+1 && 0 <= units && units <= 80
+    decreases len(b)-i
+  {
+    let c: i64 = b[i];
+    let mut width: i64 = 1;
+    if c == 92 { width = if b[i+1] == 117 { 6 } else { 2 }; }
+    else if c >= 240 { width = 4; }
+    else if c >= 224 { width = 3; }
+    else if c >= 192 { width = 2; }
+    if i+width >= len(b) { break; }
+    if width == 2 && c == 92 && b[i+1] == 110 {
+      if units > 0 { break; }
+      i = i+width;
+      continue;
+    }
+    let part: ShText = sh_text(subview(b,i,i+width),2);
+    if part.blank {
+      if units > 0 && !full {
+        if units+part.units <= 80 {
+          out = sv_put_at(move out,raw,i,i+width);
+          units = units+part.units;
+        } else { full = true; }
+      }
+      i = i+width;
+      continue;
+    }
+    if !full && units+part.units <= 80 {
+      let high: bool = width == 6 && b[i+2] == 100 && (b[i+3] == 56 || b[i+3] == 57 || b[i+3] == 97 || b[i+3] == 98);
+      let before: i64 = len(out);
+      out = sv_put_at(move out,raw,i,i+width);
+      units = units+part.units;
+      kept = len(out);
+      if high { high_from = before; high_to = kept; }
+      i = i+width;
+      continue;
+    }
+    // Text past the limit still keeps the blanks before it.
+    if units > 0 { kept = len(out); }
+    break;
+  }
+  let mut end: i64 = kept;
+  if high_from >= 0 && kept == high_to { end = high_from; }
+  let body: String = sv_put_at(string_new(),out,0,end);
+  return sn_add(move body,"\"");
+}
+
+// Keep the items recorded before the cut and count the file changes after it. An emptied list loses its property.
+fn wx_before(list: str, key: str, cut: str) -> WxKept ! alloc
+  ensures 0 <= result.files
+{
+  let entries: Vec<String> = wq_elements(list);
+  let mut body: String = string_from("[");
+  let mut files: i64 = 0;
+  for i in 0..len(entries) invariant 0 <= files && files <= i {
+    let entry: ref str = vec_get::<String>(entries,i);
+    let when: String = wq_id(entry,key);
+    let view: ref str = when;
+    if len(view) == 0 { continue; }
+    if u16_cmp(str_bytes(view),str_bytes(cut)) < 0 {
+      if len(body) > 1 { wr_add(inout body,","); }
+      wr_add(inout body,entry);
+    } else {
+      let kind: ref str = wq_field(entry,"kind");
+      if string_eq(kind,"\"file-change\"") { files = files+1; }
+    }
+  }
+  let mut value: String = string_new();
+  if len(body) > 1 { value = sn_add(move body,"]"); }
+  return WxKept { value: move value, files: files };
+}
+
+// Proposals of the removed turn go away unless something of them was applied.
+fn wx_proposals(raw: str, turn: str) -> String ! alloc {
+  let entries: Vec<String> = wq_elements(raw);
+  let mut body: String = string_from("[");
+  for i in 0..len(entries) {
+    let entry: ref str = vec_get::<String>(entries,i);
+    let owner: String = wq_id(entry,"turnId");
+    let mut keep: bool = !string_eq(owner,turn);
+    if !keep {
+      let parts: Vec<String> = wq_elements(wq_field(entry,"items"));
+      for j in 0..len(parts) {
+        let one: ref str = vec_get::<String>(parts,j);
+        let state: ref str = wq_field(one,"state");
+        if string_eq(state,"\"applied\"") { keep = true; }
+      }
+    }
+    if keep {
+      if len(body) > 1 { wr_add(inout body,","); }
+      wr_add(inout body,entry);
+    }
+  }
+  if len(body) <= 1 { return string_new(); }
+  return sn_add(move body,"]");
+}
+
+fn wx_last(id: str, at: str, title: str, files: i64, steer: bool, checkpoint: str, fresh: bool) -> String ! alloc {
+  let mut entry: String = string_from("{");
+  let name: String = wq_quote(id);
+  wd_pair(inout entry,"id",name);
+  let time: String = wq_quote(at);
+  wd_pair(inout entry,"at",time);
+  wd_pair(inout entry,"title",title);
+  let count: String = string_push_int(string_new(),files);
+  wd_pair(inout entry,"files",count);
+  if steer { wd_pair(inout entry,"steer","true"); }
+  wd_pair(inout entry,"checkpoint",checkpoint);
+  if fresh { wd_pair(inout entry,"freshThread","true"); }
+  return sn_add(move entry,"}");
+}
+
+fn wx_refused(take judged: WxPlan, refusal: i64) -> WxChanges ! alloc
+  ensures result.refusal == refusal
+{
+  return WxChanges { refusal: refusal, queue: move judged, removed: false, head: vec_new::<WdField>(),
+    turn: vec_new::<WdField>(), relocations: vec_new::<i64>(), refs: vec_new::<WxRef>(), receipts: vec_new::<String>(),
+    dropped: vec_new::<String>(), text: string_new() };
+}
+
+// A request that never reached the engine goes back whole, with nothing to judge.
+fn wx_whole() -> WxPlan ! alloc
+  ensures result.way == 1 && !result.rebuild && len(result.returned) == 0 && len(result.canceled) == 0
+{
+  return WxPlan { way: 1, steer: -1, item: -1, rebuild: false, slots: vec_new::<WxSlot>(), held: vec_new::<WxHeld>(),
+    returned: vec_new::<i64>(), canceled: vec_new::<String>() };
+}
+
+fn wx_plan(input: WxSend, take judged: WxPlan, alive: bool) -> WxChanges ! alloc
+  ensures result.refusal == 0 || result.refusal == 1 || result.refusal == 2
+{
+  let way: i64 = judged.way;
+  let at: i64 = judged.steer;
+  let item: i64 = judged.item;
+  let steers: Vec<String> = wq_elements(wq_field(input.turn,"steers"));
+  // texts go back to the draft. sources are the objects whose attachments go with them.
+  let mut texts: Vec<String> = vec_new::<String>();
+  let mut sources: Vec<String> = vec_new::<String>();
+  if way == 1 {
+    wr_push(inout texts,string_from(input.prompt));
+    wr_push(inout sources,string_from(input.turn));
+    for i in 0..len(judged.returned) {
+      let k: i64 = vec_get::<i64>(judged.returned,i);
+      if k < 0 || k >= len(steers) || k >= len(input.steer_texts) { continue; }
+      wr_push(inout texts,string_from(vec_get::<String>(input.steer_texts,k)));
+      wr_push(inout sources,string_from(vec_get::<String>(steers,k)));
+    }
+  } else if at >= 0 && at < len(steers) && at < len(input.steer_texts) {
+    wr_push(inout texts,string_from(vec_get::<String>(input.steer_texts,at)));
+    wr_push(inout sources,string_from(vec_get::<String>(steers,at)));
+  } else if item >= 0 && item < len(input.entries) && item < len(input.queue_texts) {
+    wr_push(inout texts,string_from(vec_get::<String>(input.queue_texts,item)));
+    wr_push(inout sources,string_from(vec_get::<String>(input.entries,item)));
+  }
+  let merged: String = wx_merge(texts,input.draft,input.withdraw);
+  let mut added: String = string_new();
+  let mut files: i64 = 0;
+  for i in 0..len(sources) invariant 0 <= files && files <= 2000000000 {
+    let source: ref str = vec_get::<String>(sources,i);
+    let list: ref str = wq_field(source,"attachments");
+    let found: Vec<String> = wq_elements(list);
+    if len(found) == 0 { continue; }
+    if files <= 1000000000 && len(found) <= 1000000000 { files = files+len(found); }
+    added = wq_restore(added,list);
+  }
+  let waiting: Vec<String> = wq_elements(input.pending);
+  let mut total: i64 = files;
+  if len(waiting) <= 1000000000 { total = files+len(waiting); }
+  let refusal: i64 = wx_refusal(alive,way,too_long(merged,50000),total,input.limit);
+  if refusal != 0 || input.judge_only { return wx_refused(move judged,refusal); }
+
+  let id: ref str = input.cancel.turn;
+  let mut head: Vec<WdField> = vec_new::<WdField>();
+  let mut turn: Vec<WdField> = vec_new::<WdField>();
+  let mut relocations: Vec<i64> = vec_new::<i64>();
+  let mut receipts: Vec<String> = vec_new::<String>();
+  let mut dropped: Vec<String> = vec_new::<String>();
+  if !input.withdraw && len(input.previous) > 0 { wr_push(inout dropped,string_from(input.previous)); }
+  if files > 0 {
+    let pending: String = wq_restore(input.pending,added);
+    wd_put(inout head,"pendingAttachments",pending);
+  }
+  // A found instruction has the requested id, so this names it on every single-instruction way.
+  let wanted: ref str = input.cancel.wanted;
+
+  if way == 1 {
+    for i in 0..len(input.delivered) {
+      if string_eq(vec_get::<String>(input.delivered,i),id) { wr_int(inout relocations,i); }
+    }
+    wr_push(inout receipts,string_from(id));
+    if input.withdraw {
+      wr_push(inout dropped,string_from(id));
+    } else {
+      let rewind: WxRewind = wx_rewind(input,way,"");
+      if rewind.touched { wd_put(inout head,"engineThreads",rewind.threads); }
+      if len(input.proposals) > 0 {
+        let proposals: String = wx_proposals(input.proposals,id);
+        wd_put(inout head,"settingsProposals",proposals);
+      }
+      if len(input.usage) > 0 { wd_put(inout head,"canceledUsage",input.usage); }
+      let dispatch: ref str = wq_field(input.turn,"dispatch");
+      let sent: bool = string_eq(dispatch,"\"sent\"");
+      // A checkpoint of an unsent request is dropped now. A sent one stays for file rollback.
+      if !sent { wr_push(inout dropped,string_from(id)); }
+      let mut title: String = wx_title(wq_field(input.turn,"prompt"));
+      for i in 0..len(judged.returned) {
+        let k: i64 = vec_get::<i64>(judged.returned,i);
+        if k >= 0 && k < len(input.cancel.steers) {
+          let row: ref WxSteer = vec_get::<WxSteer>(input.cancel.steers,k);
+          wr_push(inout receipts,string_from(row.id));
+        }
+        if k < 0 || k >= len(steers) || !string_eq(title,"\"\"") { continue; }
+        let steer: ref str = vec_get::<String>(steers,k);
+        title = wx_title(wq_field(steer,"text"));
+      }
+      let mut changed: i64 = 0;
+      let checkpoint: ref str = wq_field(input.turn,"checkpoint");
+      let record: ref str = if sent { checkpoint } else { subview(input.turn,0,0) };
+      if sent {
+        let state: ref str = wq_field(checkpoint,"changed");
+        if !string_eq(state,"\"no\"") {
+          let found: Vec<String> = wq_elements(wq_field(checkpoint,"files"));
+          changed = len(found);
+        }
+        let changes: Vec<String> = wq_elements(wq_field(input.turn,"changes"));
+        if len(changes) > changed { changed = len(changes); }
+      }
+      let last: String = wx_last(id,input.now,title,changed,false,record,rewind.fresh);
+      wd_put(inout head,"lastCanceled",last);
+    }
+  } else {
+    wr_push(inout receipts,string_from(wanted));
+    // Remove one instruction. A cut also removes everything the turn recorded after it.
+    let mut picked: String = string_new();
+    if len(sources) > 0 { picked = string_from(vec_get::<String>(sources,0)); }
+    let source: ref str = picked;
+    let title: String = wx_title(wq_field(source,"text"));
+    let mut fresh: bool = false;
+    let mut changed: i64 = 0;
+    if at >= 0 {
+      let mut body: String = string_from("[");
+      for i in 0..len(steers) {
+        if way == 3 && i >= at { break; }
+        let steer: ref str = vec_get::<String>(steers,i);
+        let own: String = wq_id(steer,"id");
+        if way != 3 && string_eq(own,wanted) { continue; }
+        if len(body) > 1 { wr_add(inout body,","); }
+        wr_add(inout body,steer);
+      }
+      let mut remaining: String = string_new();
+      if len(body) > 1 { remaining = sn_add(move body,"]"); }
+      wd_put(inout turn,"steers",remaining);
+    }
+    if way == 3 || way == 4 {
+      let cut: ref str = wq_field(source,"cut");
+      let message: ref str = wq_field(cut,"messageId");
+      let cut_message: ref str = if way == 3 { message } else { subview(source,0,0) };
+      let rewind: WxRewind = wx_rewind(input,way,cut_message);
+      if rewind.touched { wd_put(inout head,"engineThreads",rewind.threads); }
+      if len(rewind.end) > 0 { wd_put(inout turn,"engineEndId",rewind.end); }
+      fresh = rewind.fresh;
+      if way == 3 {
+        let reply: ref str = wq_field(cut,"reply");
+        if len(reply) > 0 { wd_put(inout turn,"reply",reply); }
+        let since: String = wq_id(cut,"at");
+        let activity: ref str = wq_field(input.turn,"activity");
+        if len(activity) > 0 {
+          let kept: WxKept = wx_before(activity,"startedAt",since);
+          changed = kept.files;
+          wd_put(inout turn,"activity",kept.value);
+        }
+        wd_put(inout turn,"report","");
+        wd_put(inout turn,"suggestions","");
+        wd_put(inout turn,"memoryCandidates","");
+        wd_put(inout turn,"evidence","");
+        wd_put(inout turn,"memoryAuto","");
+        // Later approvals and questions must not reappear in handoff lines.
+        let approvals: ref str = wq_field(input.turn,"approvals");
+        if len(approvals) > 0 {
+          let kept: WxKept = wx_before(approvals,"createdAt",since);
+          wd_put(inout turn,"approvals",kept.value);
+        }
+        let questions: ref str = wq_field(input.turn,"asyncQuestions");
+        if len(questions) > 0 {
+          let kept: WxKept = wx_before(questions,"at",since);
+          wd_put(inout turn,"asyncQuestions",kept.value);
+        }
+      }
+    }
+    let last: String = wx_last(wanted,input.now,title,changed,true,"",fresh);
+    wd_put(inout head,"lastCanceled",last);
+  }
+
+  let mut refs: Vec<WxRef> = vec_new::<WxRef>();
+  for i in 0..len(input.refs) {
+    let row: ref WxRef = vec_get::<WxRef>(input.refs,i);
+    if (input.withdraw || wr_one_of(receipts,row.request_id)) && len(refs) < MAX_LEN {
+      refs = vec_push::<WxRef>(move refs,WxRef { host_id: string_from(row.host_id), request_id: string_from(row.request_id) });
+    }
+  }
+  return WxChanges { refusal: 0, queue: move judged, removed: way == 1, head: move head, turn: move turn,
+    relocations: move relocations, refs: move refs, receipts: move receipts, dropped: move dropped, text: move merged };
+}
+
+// The queue as the head stores it, from the judged slots. Empty when nothing stays.
+fn wx_queue_json(input: WxSend, judged: WxPlan) -> String ! alloc {
+  let steers: Vec<String> = wq_elements(wq_field(input.turn,"steers"));
+  let none: Vec<String> = vec_new::<String>();
+  let mut body: String = string_from("[");
+  for i in 0..len(judged.slots) {
+    let slot: ref WxSlot = vec_get::<WxSlot>(judged.slots,i);
+    if len(body) > 1 { wr_add(inout body,","); }
+    if slot.held >= 0 && slot.held < len(judged.held) {
+      let held: ref WxHeld = vec_get::<WxHeld>(judged.held,slot.held);
+      if held.steer < 0 || held.steer >= len(steers) { continue; }
+      let steer: ref str = vec_get::<String>(steers,held.steer);
+      let mut entry: String = string_from("{");
+      for j in 0..len(held.fields) {
+        let field: ref WdField = vec_get::<WdField>(held.fields,j);
+        if len(field.value) > 0 { wd_pair(inout entry,field.name,field.value); }
+        else {
+          let own: ref str = wq_field(steer,field.name);
+          wd_pair(inout entry,field.name,own);
+        }
+      }
+      let done: String = sn_add(move entry,"}");
+      wr_add(inout body,done);
+    } else if slot.source >= 0 && slot.source < len(input.entries) {
+      let entry: ref str = vec_get::<String>(input.entries,slot.source);
+      if slot.pruned {
+        let ids: String = wd_list(slot.ids,len(slot.ids),true);
+        let mut fields: Vec<WdField> = vec_new::<WdField>();
+        wd_put(inout fields,"delivery",ids);
+        let updated: String = wd_merge(entry,wd_ranges(entry),none,fields);
+        wr_add(inout body,updated);
+      } else { wr_add(inout body,entry); }
+    }
+  }
+  if len(body) <= 1 { return string_new(); }
+  return sn_add(move body,"]");
+}
+
+fn wx_head(raw: str, input: WxSend, changes: WxChanges) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_extend(inout fields,changes.head);
+  if len(changes.relocations) > 0 {
+    let mut places: Vec<String> = wq_elements(wd_view(raw,ranges,"relocations"));
+    for i in 0..len(changes.relocations) {
+      let at: i64 = vec_get::<i64>(changes.relocations,i);
+      if at < 0 || at >= len(places) { continue; }
+      let next: String = wq_set(vec_get::<String>(places,at),"deliveredTurnId","");
+      let prior: String = replace(inout places[at],move next);
+    }
+    let list: String = wd_list(places,len(places),false);
+    wd_put(inout fields,"relocations",list);
+  }
+  if changes.queue.rebuild {
+    let queue: String = wx_queue_json(input,changes.queue);
+    wd_put(inout fields,"queue",queue);
+  }
+  let none: Vec<String> = vec_new::<String>();
+  return wd_merge(raw,ranges,none,fields);
+}
+
+// Delegation rows follow the head layout: the JSON of position i is at 5+2*i.
+fn wx_records(inout cold: Vec<String>, input: WxSend, canceled: Vec<String>) -> () ! alloc {
+  let none: Vec<String> = vec_new::<String>();
+  for i in 0..len(input.cancel.delegations) {
+    let row: ref WxDelegation = vec_get::<WxDelegation>(input.cancel.delegations,i);
+    if !wr_one_of(canceled,row.id) { continue; }
+    if i >= len(cold) { continue; }
+    let slot: i64 = 5+2*i;
+    if slot >= len(cold) { continue; }
+    let raw: ref str = vec_get::<String>(cold,slot);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"deliveryCanceled","true");
+    let next: String = wd_merge(raw,wd_ranges(raw),none,fields);
+    let prior: String = replace(inout cold[slot],move next);
+  }
+}
+
+// The rows are the conversation as it is, with the target as its last turn. Every attempt, also the one
+// after filling deferred details, patches them the same way. sw_cancel_sent_turn and sw_withdraw_turn own
+// the transaction: draft compare and write, session, receipts and tombstones.
+fn wx_persist(inout s: SessionDb, input: WxSend, changes: WxChanges, take head: Vec<String>, notice: Vec<String>,
+  take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+{
+  let mut heads: Vec<String> = move head;
+  let mut rows: Vec<String> = move cold;
+  let mut turns: Vec<String> = move texts;
+  if len(heads) != 3 || len(turns) == 0 || len(plan) < 5 { return wa_invalid(); }
+  if vec_get::<i64>(plan,1) != 2 || vec_get::<i64>(plan,2) != len(turns) { return wa_invalid(); }
+  let tail: i64 = len(turns)-1;
+  if tail < 0 || tail >= len(turns) { return wa_invalid(); }
+  let found: String = wq_id(vec_get::<String>(turns,tail),"id");
+  if !string_eq(found,input.cancel.turn) { return wa_invalid(); }
+  let next: String = wx_head(vec_get::<String>(heads,1),input,changes);
+  let prior: String = replace(inout heads[1],move next);
+  wx_records(inout rows,input,changes.queue.canceled);
+  let mut kept: Vec<String> = vec_new::<String>();
+  let mut group: Vec<i64> = vec_new::<i64>();
+  if changes.removed {
+    for i in 0..len(turns) {
+      if i != tail { wr_push(inout kept,string_from(vec_get::<String>(turns,i))); }
+    }
+    wr_int(inout group,vec_get::<i64>(plan,0));
+    wr_int(inout group,2);
+    wr_int(inout group,tail);
+    wr_int(inout group,vec_get::<i64>(plan,3));
+    wr_int(inout group,0);
+    // Marks are four values starting with the turn's text position. Those of the removed turn go with it.
+    for m in 5..len(plan) {
+      let first: i64 = m-(m-5)%4;
+      if first >= 0 && first < len(plan) && vec_get::<i64>(plan,first) == tail { continue; }
+      wr_int(inout group,vec_get::<i64>(plan,m));
+    }
+    if len(group) < 5 { return wa_invalid(); }
+    let size: i64 = len(group);
+    let previous: i64 = replace(inout group[4],size);
+  } else {
+    if len(changes.turn) > 0 {
+      let raw: ref str = vec_get::<String>(turns,tail);
+      let none: Vec<String> = vec_new::<String>();
+      let patched: String = wd_merge(raw,wd_ranges(raw),none,changes.turn);
+      let old_row: String = replace(inout turns[tail],move patched);
+    }
+    for i in 0..len(turns) { wr_push(inout kept,string_from(vec_get::<String>(turns,i))); }
+    for k in 0..len(plan) { wr_int(inout group,vec_get::<i64>(plan,k)); }
+  }
+  let mut draft: Vec<String> = vec_new::<String>();
+  wr_push(inout draft,string_from(input.session));
+  wr_push(inout draft,string_from(input.revision));
+  wr_push(inout draft,string_from(changes.text));
+  let mut updates: Vec<String> = vec_new::<String>();
+  for i in 0..len(changes.refs) {
+    let row: ref WxRef = vec_get::<WxRef>(changes.refs,i);
+    wr_push(inout updates,string_from(input.now));
+    wr_push(inout updates,string_from(row.host_id));
+    wr_push(inout updates,string_from(row.request_id));
+    wr_push(inout updates,string_from(input.session));
+  }
+  // Request ids without a ledger row are recorded as discarded in the same transaction.
+  let mut tombstones: Vec<String> = vec_new::<String>();
+  if len(input.host) > 0 {
+    for i in 0..len(changes.receipts) {
+      let id: ref str = vec_get::<String>(changes.receipts,i);
+      let owner: String = wq_quote(input.session);
+      let request: String = wq_quote(id);
+      let mut payload: String = string_from("{\"v\":1,\"kind\":\"send\"");
+      wd_pair(inout payload,"sessionId",owner);
+      wd_pair(inout payload,"requestId",request);
+      wd_pair(inout payload,"withdrawn","true");
+      wr_push(inout tombstones,string_from(input.host));
+      wr_push(inout tombstones,string_from(id));
+      wr_push(inout tombstones,string_from(input.session));
+      wr_push(inout tombstones,sn_add(move payload,"}"));
+      wr_push(inout tombstones,string_from(input.now));
+    }
+  }
+  if input.withdraw { return sw_withdraw_turn(inout s,draft,heads,notice,rows,compact,ids,kept,group,updates,tombstones); }
+  return sw_cancel_sent_turn(inout s,draft,heads,notice,rows,compact,ids,kept,group,updates,tombstones);
+}
+
+// Code 19 means the draft moved on or the conversation is gone: nothing is written and nothing may be published.
+pub fn sw_send_cancel(inout s: SessionDb, input: WxSend, save: bool, take head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, take texts: Vec<String>, plan: Vec<i64>) -> WxResult ! fs, alloc
+  ensures result.saved.code != 0 ==> !input.judge_only && result.changes.refusal == 0
+{
+  let judged: WxPlan = if input.withdraw { wx_whole() } else { wx_cancel_queue(input.cancel) };
+  // An instruction requeued at completion is still a target after it left the turn.
+  let mut alive: bool = input.current;
+  if !alive && input.cancel.picked {
+    let mut present: Vec<String> = vec_new::<String>();
+    for i in 0..len(input.cancel.steers) {
+      let row: ref WxSteer = vec_get::<WxSteer>(input.cancel.steers,i);
+      wr_push(inout present,string_from(row.id));
+    }
+    alive = wx_requeued(input.cancel.wanted,present,input.cancel.queue);
+  }
+  let changes: WxChanges = wx_plan(input,move judged,alive);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if !input.judge_only && changes.refusal == 0 {
+    let empty: Vec<String> = vec_new::<String>();
+    let ready: i64 = sw_retract_ready(inout s,input.removed,changes.text,input.revision,"",empty);
+    if ready == 0 { saved.code = 19; }
+    else if ready != 1 { saved = wa_invalid(); }
+    else if save { saved = wx_persist(inout s,input,changes,move head,notice,move cold,compact,ids,move texts,plan); }
+  }
+  return WxResult { saved: move saved, changes: move changes };
+}

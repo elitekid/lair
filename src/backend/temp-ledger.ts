@@ -112,7 +112,7 @@ export class TemporaryLedger {
     return changed;
   }
 
-  /** Temporary store.withdrawTurn path. Mark accepted or queued receipts discarded for requests withdrawn before reaching the engine. */
+  /** Temporary store.sendCancel path. Mark accepted or queued receipts discarded for requests withdrawn before reaching the engine. */
   withdrawReceipts(sessionId: string, refs: Array<{ hostId: string; requestId: string }>): void {
     const now = new Date().toISOString();
     for (const ref of refs) {

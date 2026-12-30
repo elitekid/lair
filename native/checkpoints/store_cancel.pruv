@@ -1,5 +1,5 @@
-// Queue rules of cancelling a sent message. Only ids and flags cross the boundary: the owner keeps the
-// queued items and steers, edits the turn and the draft, and saves everything in one transaction.
+// The way of cancelling a sent message and its queue rules, judged from ids and flags. store_cancel_save.pruv
+// makes the change and saves it in the same call.
 pub struct WxRow { id: String, delivery: bool, person: bool, ids: Vec<String> }
 pub struct WxSteer {
   id: String, status: String, snapshot: bool, cut_at: String, delivery: bool, person: bool,

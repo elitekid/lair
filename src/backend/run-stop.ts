@@ -1,10 +1,8 @@
-// Handle delegation approval cancellation, delegation stops, send preparation cancellation, approval expiry and pre-send withdrawal plans without a service object.
-import type { Attachment, Delegation, Session, Turn } from '../shared/contracts';
+// Handle delegation approval cancellation, delegation stops, send preparation cancellation and approval expiry without a service object.
+import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
-import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { orphanResult } from './delegation-restore';
 import type { ApprovalDecision } from './engine-contract';
-import { copySession } from './turn-detail';
 
 export type DelegationApprovalEntry = { sessionId: string; waiting: number; queue: Promise<unknown>; cancelled?: true;
   pending?: { id: string; command: string; cwd: string; reason: string; at: string; settle: (decision: ApprovalDecision) => void } };
@@ -77,44 +75,3 @@ export function expirePendingApprovals(turn: Turn, release: (id: string) => void
   }
 }
 
-/** Draft character limit shared by pre-send withdrawal and sent message cancellation. */
-export const DRAFT_TEXT_MAX = 50_000;
-
-/**
- * Join returned texts with blank lines before the existing draft. Append returned attachments after existing composer attachments.
- * Return undefined beyond 50,000 characters or ATTACHMENTS_PER_REQUEST. Skip empty texts.
- */
-export function mergeIntoDraft(prompts: readonly string[], attachments: readonly Attachment[], pending: readonly Attachment[], draftText: string): { text: string; pending: Attachment[] } | undefined {
-  const body = prompts.filter(item => item.length > 0).join('\n\n');
-  const length = body && draftText ? body.length + 2 + draftText.length : body.length + draftText.length;
-  if (length > DRAFT_TEXT_MAX || pending.length + attachments.length > ATTACHMENTS_PER_REQUEST) return undefined;
-  return { text: body && draftText ? `${body}\n\n${draftText}` : body || draftText, pending: [...structuredClone([...pending]), ...structuredClone([...attachments])] };
-}
-
-/**
- * Plan to restore text and attachments for requests stopped before sending. Return undefined beyond 50,000 draft characters or 16 attachments.
- * When more is provided for sent message cancellation, append follow-up text and attachments in order after the body. Otherwise preserve existing behavior.
- */
-export function planWithdraw(live: Session, turn: Turn, draftText: string, more?: { prompts: readonly string[]; attachments: readonly Attachment[] }): { next: Session; text: string; cleared: NonNullable<Session['relocations']> | undefined } | undefined {
-  if (more) {
-    const merged = mergeIntoDraft([turn.prompt, ...more.prompts], [...(turn.attachments ?? []), ...more.attachments], live.pendingAttachments ?? [], draftText);
-    if (!merged) return undefined;
-    const wide = copySession(live);
-    wide.turns = wide.turns.filter(item => item.id !== turn.id);
-    if (merged.pending.length !== (live.pendingAttachments ?? []).length) wide.pendingAttachments = merged.pending;
-    const cleared = wide.relocations?.filter(item => item.deliveredTurnId === turn.id);
-    for (const item of cleared ?? []) delete item.deliveredTurnId;
-    return { next: wide, text: merged.text, cleared };
-  }
-  const attachments = turn.attachments ?? [];
-  const pending = live.pendingAttachments ?? [];
-  const merged = draftText ? turn.prompt.length + 2 + draftText.length : turn.prompt.length;
-  if (merged > DRAFT_TEXT_MAX || pending.length + attachments.length > ATTACHMENTS_PER_REQUEST) return undefined;
-  const next = copySession(live);
-  next.turns = next.turns.filter(item => item.id !== turn.id);
-  if (attachments.length) next.pendingAttachments = [...pending, ...structuredClone(attachments)];
-  const text = draftText ? `${turn.prompt}\n\n${draftText}` : turn.prompt;
-  const cleared = next.relocations?.filter(item => item.deliveredTurnId === turn.id);
-  for (const item of cleared ?? []) delete item.deliveredTurnId;
-  return { next, text, cleared };
-}

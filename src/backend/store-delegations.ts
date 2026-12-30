@@ -44,8 +44,6 @@ export interface SaveNative {
   swSaveDraft(db: SessionDb, saveDraftRows: string[]): DraftResult;
   swQuickDraft(db: SessionDb, id: string, text: string, expected: number): number;
   swDraftError(db: SessionDb, code: number): DraftResult;
-  swWithdrawTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], withdrawRows: string[], tombstoneRows: string[]): SaveResult;
-  swCancelSentTurn(db: SessionDb, retractDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], cancelRows: string[], tombstoneRows: string[]): SaveResult;
   swAccept(db: SessionDb, acceptDraftRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[], acceptRows: string[], writeDraftRows: string[]): SaveResult;
   swPrepareReceipt(db: SessionDb, prepareDraftRows: string[], prepareRows: string[]): SaveResult;
   swMarkDispatched(db: SessionDb, dispatchRows: string[]): SaveResult;
@@ -61,7 +59,6 @@ export interface SaveNative {
   swTurnsAsStored(db: SessionDb, ids: string[], texts: string[], plan: number[]): SaveResult;
   swValidIds(db: SessionDb, ids: string[]): boolean;
   swValidGeneration(db: SessionDb, host: string, generation: string): boolean;
-  swRetractReady(db: SessionDb, removed: boolean, text: string, revision: string, target: string, ids: string[]): number;
   swAcceptReady(db: SessionDb, removed: boolean, revision: string): number;
   swMaskedTasks(db: SessionDb, tasks: string[]): SaveResult;
   swOutcomeFiles(db: SessionDb, files: string[]): SaveResult;

@@ -1,19 +1,14 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
 import { cancelDelivery } from './delegation-state';
-import type { Attachment, EngineId, EngineThread, Session, Steer, Turn } from '../shared/contracts';
-import type { SteerCut } from '../shared/session-run';
+import type { EngineId, Session, Steer, Turn } from '../shared/contracts';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
-import type { LastCanceled } from '../shared/send-cancel-types';
-import { copiedTurn, threadSlot } from '../logic/records';
 import { sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
 import { logLine } from './app-log';
+import { stoppedHold } from './run-end';
 import { addUsageRow, usageRowOf } from './delegation/usage';
 import { RUNNING, message } from './requests/common';
-import { mergeIntoDraft, planWithdraw } from './run-stop';
 import { wireReason } from './wire-reason';
-import { copySession } from './turn-detail';
-import { dropUnsetQueue, shareQueue } from './queue-state';
-import { CANCEL_CUT, CANCEL_GONE, CANCEL_QUEUED, CANCEL_TURN, applyCancelQueue, cancelRequeued, judgeCancel } from './store-cancel';
+import type { SendCancelCommand, SendCancelOutcome } from './store-cancel';
 
 /** Minimal dependencies for withdrawing a request stopped before dispatch. */
 export interface WithdrawDeps {
@@ -24,7 +19,8 @@ export interface WithdrawDeps {
   receiptRefs(sessionId: string, turnId: string): Array<{ hostId: string; requestId: string }>;
   receiptState(hostId: string, requestId: string): string | undefined;
   readDraft(sessionId: string): { text: string; revision: number };
-  withdrawTurn(next: Session, turnId: string, draftText: string, revision: number, refs: Array<{ hostId: string; requestId: string }>, discarded?: { hostId: string; requestIds: string[] }): boolean;
+  /** Judge, change and save in one call, updating the live chat only on success. */
+  sendCancel(session: Session, command: SendCancelCommand): SendCancelOutcome;
   trustedHost(): { hostId: string } | null;
   /** Request IDs blocked for this app lifetime even when the receipt ledger is unavailable. */
   withdrawnRequests: Map<string, Set<string>>;
@@ -50,25 +46,21 @@ export function withdrawStopped(deps: WithdrawDeps, session: Session, turn: Turn
       if (state === 'dispatching' || state === 'running' || state === 'completed') return;
     }
     const draft = deps.readDraft(live.id);
-    const plan = planWithdraw(live, turn, draft.text);
-    if (!plan) {
+    // Record request IDs without receipt rows as discarded in the same transaction.
+    const host = deps.trustedHost();
+    const result = deps.sendCancel(live, { withdraw: true, judgeOnly: false, current: true, draft, at: new Date().toISOString(),
+      hostId: host && !live.temporary ? host.hostId : '', refs });
+    if (result.refused === 'too-long') {
       deps.reportError('엔진에 보내기 전에 취소했지만 글이나 첨부가 너무 많아 요청을 남겨 뒀어.', wire('wireWork.stop.withdrawTooLong'));
       return;
     }
-    const { next, text, cleared } = plan;
-    // Record request IDs without receipt rows as discarded in the same transaction.
-    const host = deps.trustedHost();
-    const saved = deps.withdrawTurn(next, turn.id, text, draft.revision, refs, host && !live.temporary ? { hostId: host.hostId, requestIds: [turn.id] } : undefined);
-    if (!saved) return;
+    if (result.refused) return;
     // Also block IDs without ledger access (no host or temporary chat) and malformed IDs for this app lifetime. Clear on chat deletion.
     const gone = deps.withdrawnRequests.get(live.id) ?? new Set<string>();
     gone.add(turn.id);
     deps.withdrawnRequests.set(live.id, gone);
-    live.turns = next.turns;
-    if (turn.attachments?.length) live.pendingAttachments = next.pendingAttachments;
-    if (cleared?.length) live.relocations = next.relocations;
     // Under lock delete only this request's checkpoint records and Git refs. Keep the withdrawal on failure and defer leftovers to the next cleanup.
-    void deps.dropCheckpoint(live.id, turn.id).catch(() => undefined);
+    for (const id of result.dropTurns) void deps.dropCheckpoint(live.id, id).catch(() => undefined);
     deps.changed(live.id);
     deps.reportError('엔진에 보내기 전에 취소했어. 글을 입력창에 돌려놓았어.', wire('wireWork.stop.withdrawn'));
   } catch (error) {
@@ -80,56 +72,6 @@ export function withdrawStopped(deps: WithdrawDeps, session: Session, turn: Turn
 
 /** Engine adapter rewind support (capabilities.rewind). Absence means rewind is unavailable. */
 export type RewindCapability = (engine: EngineId) => 'message' | 'turn' | undefined;
-
-export interface EngineRewindPlan {
-  /** All engine chat bindings after cancellation. Preserve current values if unchanged. */
-  threads: Session['engineThreads'];
-  /** Clear the binding to start a fresh engine chat with prior history handed over on the next request. */
-  freshThread: boolean;
-  /** Claude's cut point when trimming only a follow-up instruction. Replace the turn endpoint (engineEndId) with this value. */
-  engineEndId?: string;
-}
-
-/**
- * Pure calculation of binding changes for cancellation. Modify only this turn's slot. K is the last earlier turn sent to the engine in that slot (dispatch sent).
- * No cut cancels the entire turn. 'unconfirmed' means written without a delivery marker. SteerCut locates a delivered instruction.
- * Do nothing for unbound or unsent turns. If trimming only an instruction while rewind is pending, clear the binding because the position is unreliable.
- */
-export function planEngineRewind(session: Session, turn: Turn, cut: SteerCut | 'unconfirmed' | undefined, capabilityOf: RewindCapability): EngineRewindPlan {
-  const unchanged: EngineRewindPlan = { threads: session.engineThreads, freshThread: false };
-  if (session.temporary || turn.dispatch !== 'sent') return unchanged;
-  const engine = (turn.execution?.engine ?? session.engine ?? 'codex') as EngineId;
-  const slot = threadSlot(engine, turn.execution?.account?.id);
-  const binding = session.engineThreads?.[slot];
-  if (!binding?.threadId) return unchanged;
-  const index = session.turns.findIndex(item => item.id === turn.id);
-  const earlier = index < 0 ? session.turns : session.turns.slice(0, index);
-  const previous = [...earlier].reverse().find(item => !copiedTurn(item) && item.dispatch === 'sent'
-    && threadSlot((item.execution?.engine ?? session.engine ?? 'codex') as EngineId, item.execution?.account?.id) === slot);
-  const clear = (): EngineRewindPlan => {
-    const { [slot]: _gone, ...rest } = session.engineThreads ?? {};
-    return { threads: Object.keys(rest).length ? rest : undefined, freshThread: earlier.length > 0 };
-  };
-  // Rewind may remove a request carrying the app block, so also clear the sentContext fingerprint.
-  const { sentContext: _sent, ...kept } = binding;
-  const set = (patch: Partial<EngineThread>): EngineRewindPlan => ({ threads: { ...session.engineThreads, [slot]: { ...kept, ...patch } }, freshThread: false });
-  const capability = capabilityOf(engine);
-  if (cut === undefined) {
-    if (!previous) return clear();
-    if (capability === 'message') return previous.engineEndId ? set({ rewind: { messageId: previous.engineEndId }, lastTurnId: previous.id }) : clear();
-    if (capability === 'turn') return turn.engineTurnId ? set({ rewind: { beforeTurnId: turn.engineTurnId }, lastTurnId: previous.id }) : clear();
-    return clear();
-  }
-  if (binding.rewind) return clear();
-  // For Codex engines rewind to before this turn. Keep it in the app for incremental handoff to the model on the next request.
-  const beforeTurn = (): EngineRewindPlan => (turn.engineTurnId && previous ? set({ rewind: { beforeTurnId: turn.engineTurnId }, lastTurnId: previous.id }) : clear());
-  if (cut === 'unconfirmed') {
-    if (capability === 'message') return turn.engineEndId ? set({ rewind: { messageId: turn.engineEndId } }) : clear();
-    return capability === 'turn' ? beforeTurn() : clear();
-  }
-  if (capability === 'message') return cut.messageId ? { ...set({ rewind: { messageId: cut.messageId } }), engineEndId: cut.messageId } : clear();
-  return capability === 'turn' ? beforeTurn() : clear();
-}
 
 /**
  * Record steer.cut when a follow-up enters the conversation. Claude records only replay messages with IDs. The result path without IDs has no known position.
@@ -149,126 +91,8 @@ export function markSteerCancelled(turn: Turn, id: string): boolean {
   return true;
 }
 
-/** First 80 characters of the first line for cancellation notices and file rollback titles. */
-function titleOf(text: string): string {
-  const line = text.split('\n').map(item => item.trim()).find(Boolean) ?? '';
-  return line.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
-}
-
-type CanceledRows = NonNullable<Session['canceledUsage']>;
-
-interface SendCancelPlan {
-  next: Session;
-  text: string;
-  /** Turn removed from the chat on whole-turn cancellation. Absent for instruction or composer-only cancellations. */
-  removedTurnId?: string;
-  /** Request IDs to mark discarded in the receipt ledger, creating tombstones for missing rows. */
-  receiptIds: string[];
-  /** Delegation IDs whose results must be marked for withholding from the model. */
-  canceledDelegations: string[];
-  /** Request IDs for checkpoint record and Git ref cleanup on success (previous lastCanceled and pre-dispatch turns). */
-  dropTurns: string[];
-}
-
-/** Build a pure cancellation plan returning a clone next without mutating the chat. Return 'too-long' for excess text or attachments and 'gone' for missing targets. */
-function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, draftText: string, capabilityOf: RewindCapability, at: string): SendCancelPlan | 'too-long' | 'gone' {
-  // The way, the queue and the withheld delegations are decided natively.
-  const judged = judgeCancel(live, turn, target.steerId, capabilityOf);
-  if (judged.way === CANCEL_GONE) return 'gone';
-  const pending = live.pendingAttachments ?? [];
-  const previousId = live.lastCanceled?.id;
-  const dropTurns = previousId ? [previousId] : [];
-  const withPending = (next: Session, list: Attachment[]): void => { if (list.length !== pending.length) next.pendingAttachments = list; };
-  const setLast = (next: Session, last: LastCanceled): void => { next.lastCanceled = last; };
-  const canceledDelegations = judged.canceled;
-
-  if (judged.way === CANCEL_QUEUED) {
-    const fromTurn = judged.steer >= 0;
-    const source = fromTurn ? turn.steers![judged.steer] : live.queue![judged.item];
-    const merged = mergeIntoDraft([source.text], source.attachments ?? [], pending, draftText);
-    if (!merged) return 'too-long';
-    const next = copySession(live);
-    if (fromTurn) {
-      const copy = next.turns.find(item => item.id === turn.id);
-      if (copy?.steers) { copy.steers = copy.steers.filter(item => item.id !== target.steerId); if (!copy.steers.length) delete copy.steers; }
-    }
-    applyCancelQueue(next, turn, judged);
-    withPending(next, merged.pending);
-    setLast(next, { id: target.steerId!, at, title: titleOf(source.text), files: 0, steer: true });
-    return { next, text: merged.text, receiptIds: [target.steerId!], canceledDelegations, dropTurns };
-  }
-
-  if (judged.way === CANCEL_TURN) {
-    const userSteers = judged.returned.map(index => turn.steers![index]);
-    const plan = planWithdraw(live, turn, draftText, { prompts: userSteers.map(item => item.text), attachments: userSteers.flatMap(item => item.attachments ?? []) });
-    if (!plan) return 'too-long';
-    const { next, text } = plan;
-    const rewind = planEngineRewind(live, turn, undefined, capabilityOf);
-    if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
-    applyCancelQueue(next, turn, judged);
-    if (next.settingsProposals) {
-      next.settingsProposals = next.settingsProposals.filter(item => item.turnId !== turn.id || item.items.some(entry => entry.state === 'applied'));
-      if (!next.settingsProposals.length) delete next.settingsProposals;
-    }
-    // Add removed turn usage to canceledUsage to preserve totals unless the turn was already excluded from totals.
-    const row = usageRowOf(turn);
-    if (row) {
-      const rows = new Map<EngineId, CanceledRows[number]>();
-      for (const saved of next.canceledUsage ?? []) rows.set(saved.engine, { ...saved });
-      addUsageRow(rows, row);
-      next.canceledUsage = [...rows.values()];
-    }
-    const sent = turn.dispatch === 'sent';
-    // Drop pre-dispatch checkpoints immediately via dropTurn and record zero files. Move sent turns to lastCanceled for rollback.
-    if (!sent) dropTurns.push(turn.id);
-    const files = sent ? Math.max(turn.checkpoint?.changed !== 'no' ? turn.checkpoint?.files?.length ?? 0 : 0, turn.changes?.length ?? 0) : 0;
-    setLast(next, { id: turn.id, at, title: titleOf([turn.prompt, ...userSteers.map(item => item.text)].find(item => item.trim()) ?? ''), files,
-      ...(sent && turn.checkpoint ? { checkpoint: structuredClone(turn.checkpoint) } : {}), ...(rewind.freshThread ? { freshThread: true as const } : {}) });
-    markDeliveryCanceled(next, canceledDelegations);
-    return { next, text, removedTurnId: turn.id, receiptIds: [turn.id, ...userSteers.map(item => item.id)], canceledDelegations, dropTurns };
-  }
-
-  // Trim one instruction and retain the turn.
-  const steer = turn.steers![judged.steer];
-  const cut = judged.way === CANCEL_CUT ? steer.cut! : undefined;
-  const merged = mergeIntoDraft([steer.text], steer.attachments ?? [], pending, draftText);
-  if (!merged) return 'too-long';
-  const next = copySession(live);
-  const copy = next.turns.find(item => item.id === turn.id)!;
-  const steers = copy.steers ?? [];
-  const position = steers.findIndex(item => item.id === steer.id);
-  const rewind = planEngineRewind(live, turn, cut ?? 'unconfirmed', capabilityOf);
-  if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
-  if (rewind.engineEndId) copy.engineEndId = rewind.engineEndId;
-  let files = 0;
-  if (cut) {
-    // Remove subsequent instructions including delegation results because they lie beyond the model's retained context.
-    copy.steers = steers.slice(0, Math.max(0, position));
-    if (!copy.steers.length) delete copy.steers;
-    copy.reply = cut.reply ?? copy.reply;
-    if (copy.activity) { files = copy.activity.filter(item => item.kind === 'file-change' && item.startedAt >= cut.at).length; copy.activity = copy.activity.filter(item => item.startedAt < cut.at); if (!copy.activity.length) delete copy.activity; }
-    delete copy.report; delete copy.suggestions; delete copy.memoryCandidates; delete copy.evidence; delete copy.memoryAuto;
-    // Remove approvals and questions after the cut to prevent their reappearance in handoff question lines.
-    if (copy.approvals) { copy.approvals = copy.approvals.filter(item => item.createdAt < cut.at); if (!copy.approvals.length) delete copy.approvals; }
-    if (copy.asyncQuestions) { copy.asyncQuestions = copy.asyncQuestions.filter(item => item.at < cut.at); if (!copy.asyncQuestions.length) delete copy.asyncQuestions; }
-    applyCancelQueue(next, turn, judged);
-    markDeliveryCanceled(next, canceledDelegations);
-  } else {
-    copy.steers = steers.filter(item => item.id !== steer.id);
-    if (!copy.steers.length) delete copy.steers;
-  }
-  withPending(next, merged.pending);
-  setLast(next, { id: steer.id, at, title: titleOf(steer.text), files, steer: true, ...(rewind.freshThread ? { freshThread: true as const } : {}) });
-  return { next, text: merged.text, receiptIds: [steer.id], canceledDelegations, dropTurns };
-}
-
-/** Mark delegations whose results must be withheld on the plan clone so the transaction saves the delegation table too. */
-function markDeliveryCanceled(next: Session, canceled: readonly string[]): void {
-  for (const item of next.delegations ?? []) if (canceled.includes(item.id)) cancelDelivery(item);
-}
-
 /** Minimal service interface for sent message cancellation. */
-export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing' | 'storageFailed' | 'hasPendingResult' | 'readDraft' | 'trustedHost' | 'withdrawnRequests' | 'dropCheckpoint' | 'changed' | 'reportError'> {
+export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing' | 'storageFailed' | 'hasPendingResult' | 'readDraft' | 'sendCancel' | 'trustedHost' | 'withdrawnRequests' | 'dropCheckpoint' | 'changed' | 'reportError'> {
   /** Active run or undefined. Record cancellation intent on the run as cancelSent. */
   active(sessionId: string): { turnId: string; compactionId?: string; cancelSent?: SendCancelTarget } | undefined;
   /** User stop via existing stop(sessionId, true). */
@@ -277,18 +101,32 @@ export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing'
   refsOf(sessionId: string, requestIds: string[]): Array<{ hostId: string; requestId: string }>;
   /** Populate raw activity and approval data for skeletal turns before partial edits. */
   fillDetails(session: Session, turns: Turn[]): void;
-  cancelSentTurn(next: Session, removedTurnId: string | undefined, draftText: string, revision: number, refs: Array<{ hostId: string; requestId: string }>,
-    tombstones?: { hostId: string; requestIds: string[] }): boolean;
   capabilityOf: RewindCapability;
   /** Stop one delegation. Ignore missing or finished delegations. */
   stopDelegation(sessionId: string, delegationId: string): void;
 }
 
-/** Check whether the requested target remains eligible. A matching requeued instruction still qualifies after leaving turn.steers. */
-function stillTarget(live: Session, target: SendCancelTarget): boolean {
-  if (sameSendCancelTarget(sendCancelTarget(live), target)) return true;
-  const last = live.turns.at(-1);
-  return target.steerId !== undefined && last !== undefined && last.id === target.turnId && cancelRequeued(live, last, target.steerId);
+/** Totals that keep the usage of the removed turn, unless it was already excluded from them. */
+function canceledUsageWith(live: Session, turn: Turn): Session['canceledUsage'] {
+  const row = usageRowOf(turn);
+  if (!row) return undefined;
+  const rows = new Map<EngineId, NonNullable<Session['canceledUsage']>[number]>();
+  for (const saved of live.canceledUsage ?? []) rows.set(saved.engine, { ...saved });
+  addUsageRow(rows, row);
+  return [...rows.values()];
+}
+
+/** The facts of one cancellation. judgeOnly asks only for a refusal. */
+function cancelCommand(deps: SendCancelDeps, live: Session, turn: Turn, target: SendCancelTarget, judgeOnly: boolean): SendCancelCommand {
+  const host = deps.trustedHost();
+  // Rows of every ID the cancellation may discard. The native call keeps those it does.
+  const ids = new Set([turn.id, ...(turn.steers ?? []).filter(item => !item.delivery).map(item => item.id), ...(target.steerId !== undefined ? [target.steerId] : [])]);
+  return {
+    withdraw: false, judgeOnly, ...(target.steerId !== undefined ? { steerId: target.steerId } : {}), hold: stoppedHold(),
+    current: sameSendCancelTarget(sendCancelTarget(live), target), capabilityOf: deps.capabilityOf,
+    draft: deps.readDraft(live.id), usage: canceledUsageWith(live, turn), at: new Date().toISOString(),
+    hostId: host && !live.temporary ? host.hostId : '', refs: judgeOnly ? [] : deps.refsOf(live.id, [...ids]),
+  };
 }
 
 /**
@@ -301,10 +139,10 @@ export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, t
   if (!live) throw new WireError(wire('wireRequests.comments.sessionNotFound'), '대화를 찾을 수 없어.');
   if (deps.storageFailed() || deps.hasPendingResult(live.id, target.turnId)) throw new WireError(wire('wireWork.sendCancel.savePending'), '저장이 끝나지 않아 지금은 취소할 수 없어.');
   const turn = live.turns.find(item => item.id === target.turnId);
-  if (!turn || live.turns.at(-1)?.id !== turn.id || !stillTarget(live, target)) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
-  const planned = planSentCancel(live, turn, target, deps.readDraft(live.id).text, deps.capabilityOf, new Date().toISOString());
-  if (planned === 'too-long') throw new WireError(wire('wireWork.sendCancel.tooLong'), '글이나 첨부가 입력창에 돌려놓기에 너무 많아 취소하지 않았어.');
-  if (planned === 'gone') throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
+  if (!turn || live.turns.at(-1)?.id !== turn.id) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
+  const judged = deps.sendCancel(live, cancelCommand(deps, live, turn, target, true));
+  if (judged.refused === 'too-long') throw new WireError(wire('wireWork.sendCancel.tooLong'), '글이나 첨부가 입력창에 돌려놓기에 너무 많아 취소하지 않았어.');
+  if (judged.refused) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
   const active = deps.active(live.id);
   if (active) {
     if (active.compactionId || active.turnId !== turn.id) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
@@ -316,8 +154,8 @@ export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, t
 }
 
 /**
- * Complete cancellation after run results are saved or when idle. In one synchronous section immediately before the transaction recheck target, storage errors,
- * pendingResults, draft and text/attachment limits. Use one store.cancelSentTurn transaction and update the live chat only on success.
+ * Complete cancellation after run results are saved or when idle. In one synchronous section recheck storage errors and pendingResults, then let one
+ * native call recheck target, draft and text/attachment limits, change and save. The live chat changes only when that call succeeds.
  * If final status is unknown, report without canceling because the engine may still run. On failure change nothing, notify and return false.
  */
 export function completeSendCancel(deps: SendCancelDeps, session: Session, turn: Turn, target: SendCancelTarget): boolean {
@@ -332,24 +170,19 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
   if (!last || last.id !== target.turnId || last.id !== turn.id) return refuse('wireWork.sendCancel.notTarget');
   if (last.status === 'unknown') return refuse('wireWork.stop.cancelUnknown');
   if (deps.storageFailed() || deps.hasPendingResult(live.id, last.id)) return refuse('wireWork.sendCancel.savePending');
-  if (RUNNING.has(last.status) || !stillTarget(live, target)) return refuse('wireWork.sendCancel.notTarget');
+  if (RUNNING.has(last.status)) return refuse('wireWork.sendCancel.notTarget');
   try {
     deps.fillDetails(live, [last]);
-    const draft = deps.readDraft(live.id);
-    const plan = planSentCancel(live, last, target, draft.text, deps.capabilityOf, new Date().toISOString());
-    if (plan === 'too-long') return refuse('wireWork.sendCancel.tooLong');
-    if (plan === 'gone') return refuse('wireWork.sendCancel.notTarget');
-    // Mark only specified receipt IDs discarded regardless of status. Tombstone missing rows. For temporary chats or absent hosts, block in memory for the app lifetime.
-    const refs = deps.refsOf(live.id, plan.receiptIds);
-    const host = deps.trustedHost();
-    const saved = deps.cancelSentTurn(plan.next, plan.removedTurnId, plan.text, draft.revision, refs, host && !live.temporary ? { hostId: host.hostId, requestIds: plan.receiptIds } : undefined);
-    if (!saved) return refuse('wireWork.sendCancel.draftChanged');
-    // Update the live chat only after transaction success.
+    // For temporary chats or absent hosts, discarded IDs are blocked in memory for the app lifetime.
+    const result = deps.sendCancel(live, cancelCommand(deps, live, last, target, false));
+    if (result.refused === 'too-long') return refuse('wireWork.sendCancel.tooLong');
+    if (result.refused === 'gone') return refuse('wireWork.sendCancel.notTarget');
+    if (result.refused) return refuse('wireWork.sendCancel.draftChanged');
     const gone = deps.withdrawnRequests.get(live.id) ?? new Set<string>();
-    for (const id of plan.receiptIds) gone.add(id);
+    for (const id of result.receiptIds) gone.add(id);
     deps.withdrawnRequests.set(live.id, gone);
-    adoptCancel(live, plan.next);
-    for (const id of plan.canceledDelegations) {
+    // Keep delegation objects held by runs and apply their flags here.
+    for (const id of result.canceledDelegations) {
       const item = live.delegations?.find(entry => entry.id === id);
       if (!item) continue;
       cancelDelivery(item);
@@ -360,7 +193,7 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
         // Finished delegations need no stop.
       }
     }
-    for (const id of new Set(plan.dropTurns)) void deps.dropCheckpoint(live.id, id).catch(() => undefined);
+    for (const id of new Set(result.dropTurns)) void deps.dropCheckpoint(live.id, id).catch(() => undefined);
     deps.changed(live.id);
     return true;
   } catch (error) {
@@ -388,14 +221,4 @@ export function afterSendCancel(deps: AfterSendCancelDeps, session: Session): vo
   deps.hold(live);
   if (!deps.closing()) deps.report(live.id);
   deps.closeBudget(live);
-}
-
-/** After commit copy changed fields from the plan clone to the live chat. Keep delegation objects held by runs and apply their flags separately. */
-function adoptCancel(live: Session, next: Session): void {
-  const target = live as unknown as Record<string, unknown>;
-  const source = next as unknown as Record<string, unknown>;
-  for (const key of ['turns', 'pendingAttachments', 'relocations', 'queue', 'engineThreads', 'canceledUsage', 'lastCanceled', 'settingsProposals']) {
-    if (key === 'queue') { shareQueue(live, next); dropUnsetQueue(live); }
-    else if (source[key] === undefined) delete target[key]; else target[key] = source[key];
-  }
 }

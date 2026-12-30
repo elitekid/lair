@@ -671,7 +671,7 @@ export class SessionService {
     receiptRefs: (sessionId, turnId) => this.finishReceiptRefs(sessionId, turnId),
     receiptState: (hostId, requestId) => this.store.readReceipt(hostId, requestId)?.state,
     readDraft: id => this.store.readDraft(id),
-    withdrawTurn: (next, turnId, text, revision, refs, discarded) => this.store.withdrawTurn(next, turnId, text, revision, refs, discarded),
+    sendCancel: (session, command) => this.store.sendCancel(session, command),
     trustedHost: () => this.trustedHost,
     withdrawnRequests: this.withdrawnRequests,
     dropCheckpoint: (sessionId, turnId) => this.checkpoints.dropTurn(sessionId, turnId),
@@ -681,7 +681,6 @@ export class SessionService {
     stop: sessionId => this.stop(sessionId, true),
     refsOf: (sessionId, ids) => this.receiptRefsForIds(sessionId, ids),
     fillDetails: (session, turns) => this.store.fillDetails(session, turns),
-    cancelSentTurn: (next, removed, text, revision, refs, tombstones) => this.store.cancelSentTurn(next, removed, text, revision, refs, tombstones),
     capabilityOf: engine => this.engines[engine].capabilities.rewind,
     stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
   };

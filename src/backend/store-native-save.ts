@@ -74,7 +74,7 @@ function check<T extends Pick<Result, 'code' | 'value' | 'message' | 'draft'>>(r
 const archivedError = () => new WireError(wire('wireWork.archive.readOnly'), undefined, 'archive-read-only');
 
 /** The rows of these turns are in a pack. Writing them here would leave two halves of one conversation. */
-function refuseArchived(ctx: SaveState, id: string): void { if (ctx.packs.has(id)) throw archivedError(); }
+export function refuseArchived(ctx: SaveState, id: string): void { if (ctx.packs.has(id)) throw archivedError(); }
 
 export function copyForSave(db: SessionDb, ctx: SaveState, session: Session): Session {
   // A pack that cannot be read shows no turns. A copy must not take that for an empty conversation.
@@ -121,7 +121,7 @@ export function pendingSaveRows(db: SessionDb): SaveRows | undefined { return co
 
 const NEED_FULL = 34, NEED_DETAILS = 35;
 
-function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
+export function commitSessions<T extends Result>(db: SessionDb, ctx: SaveState, rows: SaveRows, run: () => T, inside?: () => void): T {
   // An expansion or a missing detail can fail before any write. Only invalidate on callback or commit failure.
   return check(runSessionRows(db, ctx, rows, () => {
     try {
@@ -671,62 +671,6 @@ export function saveDraft(db: SessionDb, ctx: SaveState, sessionId: string, text
     sessionId, typeof text === 'string' && typeof expectedRevision === 'number' ? String(expectedRevision) : '', String(text), String(Number(ctx.removed.has(sessionId))),
   ]));
   return { text, revision: saved.value };
-}
-
-function retract(db: SessionDb, ctx: SaveState, session: Session, action: 'withdraw' | 'cancel', turnId: string | undefined, text: string, revision: number,
-  refs: Array<{ hostId: string; requestId: string }>, missing?: { hostId: string; requestIds: string[] }): boolean {
-  const now = new Date().toISOString();
-  const rows = new SaveRows();
-  writeSession(db, ctx, session, false, undefined, rows);
-  const updates = refs.flatMap(ref => [now, ref.hostId, ref.requestId, session.id]);
-  const tombstones: string[] = [];
-  if (missing) for (const requestId of missing.requestIds) {
-    const payload = JSON.stringify({ v: 1, kind: 'send', sessionId: session.id, requestId, withdrawn: true });
-    tombstones.push(idValue(missing.hostId), idValue(requestId), session.id, payload, now);
-  }
-  const native = swNative();
-  const run = action === 'withdraw' ? native.swWithdrawTurn : native.swCancelSentTurn;
-  if (commitSessions(db, ctx, rows, () => run(db, [session.id, String(revision), text], ...rows.sessionValues(), updates, tombstones)).code === 19) return false;
-  if (turnId !== undefined) {
-    try { unlinkSync(join(ctx.outcomeDirectory, `${session.id}-${turnId}.json`)); } catch { /* Leftover files are harmless. */ }
-  }
-  return true;
-}
-
-export function withdrawTurn(db: SessionDb, ctx: SaveState, session: Session, turnId: string, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
-  discarded?: { hostId: string; requestIds: string[] }): boolean {
-  if (!ctx.removed.has(session.id)) refuseArchived(ctx, session.id);
-  const ready = swNative().swRetractReady(db, ctx.removed.has(session.id), idValue(draftText),
-    typeof draftText === 'string' ? countValue(expectedRevision) : '', turnId ?? '', session.turns.map(turn => turn.id));
-  if (!ready) return false;
-  if (ready === 2) throw new Error(/* i18n-keep: Internal invariant failure log */ '거둘 글을 입력칸에 돌려놓을 수 없어.');
-  if (ready === 3) throw new Error(/* i18n-keep: Internal invariant failure log */ '거둘 요청이 대화에 남아 있어.');
-  if (ctx.isTemporary(session.id)) {
-    if (ctx.endedTemporaryIds.has(session.id)) return false;
-    if (ctx.temporaryLedger.readDraft(session.id).revision !== expectedRevision) return false;
-    ctx.temporaryLedger.saveDraft(session.id, draftText, expectedRevision);
-    ctx.temporaryLedger.withdrawReceipts(session.id, receipts);
-    return true;
-  }
-  return retract(db, ctx, session, 'withdraw', turnId, draftText, expectedRevision, receipts, discarded);
-}
-
-export function cancelSentTurn(db: SessionDb, ctx: SaveState, next: Session, removedTurnId: string | undefined, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
-  tombstones?: { hostId: string; requestIds: string[] }): boolean {
-  if (!ctx.removed.has(next.id)) refuseArchived(ctx, next.id);
-  const ready = swNative().swRetractReady(db, ctx.removed.has(next.id), idValue(draftText),
-    typeof draftText === 'string' ? countValue(expectedRevision) : '', removedTurnId ?? '', next.turns.map(turn => turn.id));
-  if (!ready) return false;
-  if (ready === 2) throw new Error(/* i18n-keep: Internal check failure log. UI text comes from the code. */ '취소한 글을 입력칸에 돌려놓을 수 없어.');
-  if (ready === 3) throw new Error(/* i18n-keep: Internal check failure log. UI text comes from the code. */ '취소할 요청이 대화에 남아 있어.');
-  if (ctx.isTemporary(next.id)) {
-    if (ctx.endedTemporaryIds.has(next.id)) return false;
-    if (ctx.temporaryLedger.readDraft(next.id).revision !== expectedRevision) return false;
-    ctx.temporaryLedger.saveDraft(next.id, draftText, expectedRevision);
-    ctx.temporaryLedger.withdrawReceipts(next.id, receipts);
-    return true;
-  }
-  return retract(db, ctx, next, 'cancel', removedTurnId, draftText, expectedRevision, receipts, tombstones);
 }
 
 function checkAcceptReady(ready: number): void {

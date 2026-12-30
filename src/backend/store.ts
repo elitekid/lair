@@ -36,6 +36,7 @@ import { contentRows, type ContentRows } from './store-native-index';
 import { inspectSource } from './record-digest';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
+import * as cancelling from './store-cancel';
 import { commitBudget } from './store-budget';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
 import { createPackReader, PackUnreadable, type PackReader } from './pack-reader';
@@ -849,14 +850,8 @@ export class SessionStore {
     return saving.saveDraft(this.db, this.state, sessionId, text, expectedRevision);
   }
 
-  withdrawTurn(session: Session, turnId: string, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
-    discarded?: { hostId: string; requestIds: string[] }): boolean {
-    return saving.withdrawTurn(this.db, this.state, session, turnId, draftText, expectedRevision, receipts, discarded);
-  }
-
-  cancelSentTurn(next: Session, removedTurnId: string | undefined, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
-    tombstones?: { hostId: string; requestIds: string[] }): boolean {
-    return saving.cancelSentTurn(this.db, this.state, next, removedTurnId, draftText, expectedRevision, receipts, tombstones);
+  sendCancel(session: Session, command: cancelling.SendCancelCommand): cancelling.SendCancelOutcome {
+    return cancelling.sendCancel(this.db, this.state, session, command);
   }
 
   listNotes(): NoteSummary[] {
