@@ -17,10 +17,7 @@ export function validAccountId(value: unknown): value is string { return typeof 
 
 /** Trim the name. Return null unless it has 1–40 characters and no line breaks or control characters. */
 export function accountName(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const name = value.trim();
-  if (!name || [...name].length > 40 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name)) return null;
-  return name;
+  return typeof value === 'string' ? processes().accountNameCheck(value, []) || null : null;
 }
 
 /**
@@ -30,11 +27,12 @@ export function accountName(value: unknown): string | null {
  */
 export function checkAccountName(engine: EngineId, raw: unknown, accounts: readonly EngineAccount[], engineLogins: Partial<Record<EngineId, EngineLoginSetting>> | undefined,
   except: { accountId?: string; engineLogin?: true } = {}): { name: string } | { error: string; errorI18n: WireText } {
-  const name = accountName(raw);
+  const taken = accounts.filter(account => account.engine === engine && account.id !== except.accountId).map(account => account.name);
+  const alias = !except.engineLogin && engineLogins?.[engine]?.name;
+  if (alias) taken.push(alias);
+  const name = typeof raw === 'string' ? processes().accountNameCheck(raw, taken) : '';
   if (!name) return { error: '계정 이름은 앞뒤 공백을 빼고 1~40자여야 하고 줄바꿈·제어 문자는 쓸 수 없습니다.', errorI18n: wire('wireEngine.account.nameShape') };
-  const key = name.toLowerCase();
-  if (accounts.some(account => account.engine === engine && account.id !== except.accountId && account.name.toLowerCase() === key)
-    || (!except.engineLogin && engineLogins?.[engine]?.name?.toLowerCase() === key)) return { error: '같은 엔진에 같은 이름의 계정이 있습니다.', errorI18n: wire('wireEngine.account.nameDuplicate') };
+  if (name === '\0') return { error: '같은 엔진에 같은 이름의 계정이 있습니다.', errorI18n: wire('wireEngine.account.nameDuplicate') };
   return { name };
 }
 

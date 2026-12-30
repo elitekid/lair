@@ -4,7 +4,8 @@
 import { type ChildProcess } from 'node:child_process';
 import { spawnEngine } from './engine-children';
 import { realpath } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { processes } from './process-native';
+import { loginTail } from './process-native-login';
 import type { AccountLoginSession, AccountRef } from './engine-contract';
 import { wire, WireError } from '../shared/i18n/wire';
 
@@ -12,8 +13,6 @@ const LOGIN_TIMEOUT = 10 * 60_000;
 const URL_TIMEOUT = 30_000;
 const COMMAND_TIMEOUT = 30_000;
 const MAX_OUTPUT = 16 * 1024;
-/** The main process reopens only login URLs matching this format. */
-export const CLAUDE_LOGIN_PAGE = /^https:\/\/(?:claude\.com|claude\.ai)\/[\w/.-]*oauth\/authorize\?[\w%&=.~+-]+$/;
 
 function aborted(): Error { return Object.assign(new Error('로그인을 취소했어.'), { name: 'AbortError', i18n: wire('wireEngine.account.loginCancelled') }); }
 
@@ -83,18 +82,14 @@ export async function stopClaudeLoginChildren(): Promise<void> {
 
 /** Require the account directory in CLAUDE_CONFIG_DIR before running commands to protect the host login. */
 function guard(env: NodeJS.ProcessEnv, account: AccountRef): void {
-  const home = account.home;
-  if (!env.CLAUDE_CONFIG_DIR || env.CLAUDE_CONFIG_DIR !== home || basename(home) !== account.id
-    || basename(dirname(home)) !== 'claude' || basename(dirname(dirname(home))) !== 'engine-homes') {
+  if (!processes().claudeHomeValid(env.CLAUDE_CONFIG_DIR ?? '', account.home, account.id)) {
     throw new WireError(wire('wireEngine.login.claudeGuard'), '계정 폴더를 확인하지 못해 Claude 계정 명령을 돌리지 않았어.');
   }
 }
 
 /** Append the CLI output tail to failures with URLs masked and routine browser, URL and code prompts removed. */
 function lastLines(text: string): string {
-  return text.replace(/https:\/\/\S+/g, '(주소)')
-    .replace(/Opening browser to sign in[.…]*|If the browser didn't open, visit:\s*\(주소\)|Paste code here if prompted\s*>/gi, '\n')
-    .trim().split('\n').map(line => line.trim()).filter(Boolean).slice(-3).join(' ').slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
+  return loginTail(processes(), 'claude', text);
 }
 
 /** Detect CLI failure after code submission. Invalid codes produce "Login failed: …" and exit code 1. */
@@ -122,11 +117,15 @@ function runCommand(binary: string, args: string[], env: NodeJS.ProcessEnv, acco
 /** Read login status and email via claude auth status --json in this account directory. Throw if unverifiable. */
 export async function claudeAccountStatus(binary: string, env: NodeJS.ProcessEnv, account: AccountRef): Promise<{ loggedIn: boolean; email?: string }> {
   const { stdout } = await runCommand(binary, ['auth', 'status', '--json'], env, account);
-  let value: { loggedIn?: unknown; email?: unknown; configDirectory?: unknown };
-  try { value = JSON.parse(stdout.trim()) as typeof value; } catch { throw new WireError(wire('wireEngine.login.claudeStatusFormat'), 'Claude Code 로그인 상태의 형식을 알 수 없어.'); }
-  if (typeof value.configDirectory === 'string' && value.configDirectory !== account.home
-    && value.configDirectory !== await realpath(account.home).catch(() => account.home)) throw new WireError(wire('wireEngine.login.claudeOtherConfig'), 'Claude Code가 다른 설정 폴더를 봤어.');
-  return { loggedIn: value.loggedIn === true, ...(typeof value.email === 'string' ? { email: value.email } : {}) };
+  const out = new Float64Array(3);
+  const fields = processes().claudeStatus(stdout, out);
+  if (out[0] === -1) throw new WireError(wire('wireEngine.login.claudeStatusFormat'), 'Claude Code 로그인 상태의 형식을 알 수 없어.');
+  if (out[0] === -2) throw new TypeError("Cannot read properties of null (reading 'configDirectory')");
+  const dir = out[1] < 0 ? undefined : fields.slice(0, out[1]);
+  if (dir !== undefined && dir !== account.home && dir !== await realpath(account.home).catch(() => account.home)) {
+    throw new WireError(wire('wireEngine.login.claudeOtherConfig'), 'Claude Code가 다른 설정 폴더를 봤어.');
+  }
+  return { loggedIn: out[0] === 1, ...(out[2] >= 0 ? { email: fields.slice(fields.length - out[2]) } : {}) };
 }
 
 /** Sign out only in this account directory and throw if the login remains active. */
@@ -211,7 +210,7 @@ export function startClaudeLogin(binary: string, env: NodeJS.ProcessEnv, account
       expiresAt,
       submit(code: string) {
         const value = code.trim();
-        if (!value || value.length > 2000 || /\s/.test(value)) return Promise.reject(new WireError(wire('wireEngine.login.claudeBadCodeShape'), '붙여 넣은 코드 모양이 틀려. 브라우저에 나온 코드를 그대로 넣어 줘.'));
+        if (!processes().loginCodeValid('claude', value)) return Promise.reject(new WireError(wire('wireEngine.login.claudeBadCodeShape'), '붙여 넣은 코드 모양이 틀려. 브라우저에 나온 코드를 그대로 넣어 줘.'));
         if (finished) return Promise.reject(new WireError(wire('wireEngine.login.claudeAlreadyDone'), '이 로그인은 이미 끝났어. 다시 로그인해 줘.'));
         if (submitted) return Promise.reject(new WireError(wire('wireEngine.login.claudeVerifying'), '코드를 확인하고 있어. 잠시 뒤 다시 봐 줘.'));
         return new Promise<void>((resolve, reject) => {
@@ -231,10 +230,10 @@ export function startClaudeLogin(binary: string, env: NodeJS.ProcessEnv, account
       if (finished) return;
       output = (output + chunk).slice(-MAX_OUTPUT).replace(/^[\uDC00-\uDFFF]/, '');
       if (!started) {
-        const found = /https:\/\/\S+/.exec(output.slice(output.indexOf('visit:') >= 0 ? output.indexOf('visit:') : 0));
-        if (found && CLAUDE_LOGIN_PAGE.test(found[0])) {
+        const found = processes().loginUrl('claude', output);
+        if (found) {
           started = true;
-          session.url = found[0];
+          session.url = found;
           resolveStart(session);
         }
       }

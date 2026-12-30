@@ -418,7 +418,7 @@ fn engine_setup(
     let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest; mod ct; mod wire;\n");
     source.push_str(&tailscale_tables());
-    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
+    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",

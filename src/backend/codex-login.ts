@@ -1,5 +1,7 @@
 // Device code sign-in and sign-out for additional Codex accounts.
 // Never start sign-in in the default account home (~/.codex). Keep codes out of logs and errors.
+import { processes } from './process-native';
+import { codexFrame, loginTail, rpcValues } from './process-native-login';
 import { lstat } from 'node:fs/promises';
 import type { AccountLoginSession, AccountRef } from './engine-contract';
 import { probeCodexAccount, type AccountProbe } from './codex-account';
@@ -24,18 +26,11 @@ type RecordValue = Record<string, unknown>;
 
 class RpcResponseError extends Error {}
 
-function object(value: unknown): RecordValue | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
-}
 function abortError(text: string): Error { return Object.assign(new Error(text), { name: 'AbortError' }); }
 function asError(value: unknown): Error { return value instanceof Error ? value : new Error(String(value)); }
 
-/** Strip the code and the URL's user_code. Keep only the first 300 characters for errors. */
-function scrub(text: string, code?: string): string {
-  let out = code ? text.split(code).join('***') : text;
-  return out.replace(/user_code=[A-Za-z0-9_-]+/gi, 'user_code=***').replace(/https:\/\/auth\.openai\.com\/\S+/gi, 'https://auth.openai.com/…');
-}
-function redact(text: string, code?: string): string { return scrub(text, code).slice(0, 300).replace(/[\uD800-\uDBFF]$/, ''); }
+function scrub(text: string, code = ''): string { return loginTail(processes(), 'stderr', text, code); }
+function redact(text: string, code = ''): string { return loginTail(processes(), 'codex', text, code); }
 
 function policyError(probe: AccountProbe): Error | undefined {
   if (codexManagedStoreBlocked(probe.managedStore)) return new WireError(wire('wireEngine.detail.codexManagedStore'), CODEX_MANAGED_STORE_MESSAGE);
@@ -69,7 +64,8 @@ interface Prepared {
 /** One app-server in the additional account directory. The owning runner cleans up the process tree. */
 class CodexServer {
   private readonly run: CodexOwnedRun;
-  private readonly waiting = new PendingCalls<string>();
+  private readonly waiting = new PendingCalls<string, string[]>();
+  private readonly requests: string[] = [];
   private readonly notifications = new Set<(method: string, params: RecordValue) => void>();
   private buffer = '';
   private received = 0;
@@ -107,13 +103,14 @@ class CodexServer {
   /** Report unexpected child exit or disconnection once to trigger sign-in finalization. */
   onTerminal(handler: (error?: Error) => void): void { this.terminalHandler = handler; }
 
-  request(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  request(method: string, params: unknown, timeoutMs: number): Promise<string[]> {
     return new Promise((resolve, reject) => {
       const id = `lair-codex:${this.waiting.next()}`;
       const timer = setTimeout(() => {
         this.waiting.forget(id);
         reject(new WireError(wire('wireEngine.codex.responseTimeout'), 'Codex 응답 시간이 초과됐어.'));
       }, timeoutMs);
+      this.requests.push(id, method);
       this.waiting.add(id, { resolve, reject, timer });
       try { this.write({ id, method, params }); }
       catch (error) { this.waiting.take(id); reject(asError(error)); }
@@ -184,27 +181,24 @@ class CodexServer {
   }
 
   private handle(line: string): void {
-    let message: RecordValue | undefined;
-    try { message = object(JSON.parse(line)); } catch { this.fail(new WireError(wire('wireEngine.codex.responseUnparsable'), 'Codex 응답을 해석할 수 없어.')); return; }
-    if (!message) return;
-    if (typeof message.method === 'string') {
-      const params = object(message.params) ?? {};
-      for (const handler of this.notifications) handler(message.method, params);
-      if (message.id !== undefined) {
-        try { this.write({ id: message.id, error: { code: -32601, message: 'Lair Codex 계정 로그인에서는 처리하지 않는 요청이야.' } }); }
+    const frame = codexFrame(processes(), line, this.requests, true);
+    const [type, id, status, detail] = frame;
+    if (type === 'bad') { this.fail(new WireError(wire('wireEngine.codex.responseUnparsable'), 'Codex 응답을 해석할 수 없어.')); return; }
+    if (type === 'notify') {
+      const [requestId, params = {}] = rpcValues(frame, 2);
+      for (const handler of this.notifications) handler(id, params as RecordValue);
+      if (requestId !== undefined) {
+        try { this.write({ id: requestId, error: { code: -32601, message: 'Lair Codex 계정 로그인에서는 처리하지 않는 요청이야.' } }); }
         catch { /* About to exit. */ }
       }
       return;
     }
-    const id = typeof message.id === 'string' ? message.id : undefined;
-    const entry = id ? this.waiting.take(id) : undefined;
-    if (!id || !entry) return;
-    if (message.error !== undefined) {
-      const detail = object(message.error)?.message;
-      entry.reject(typeof detail === 'string' && detail
-        ? new RpcResponseError(redact(detail))
-        : Object.assign(new RpcResponseError('Codex가 요청을 거절했어.'), { i18n: wire('wireEngine.codex.requestRejected') }));
-    } else entry.resolve(message.result);
+    if (type !== 'reply') return;
+    const entry = this.waiting.take(id);
+    if (!entry) return;
+    if (status === 'ok') entry.resolve(frame.slice(3));
+    else entry.reject(detail ? new RpcResponseError(detail)
+      : Object.assign(new RpcResponseError('Codex가 요청을 거절했어.'), { i18n: wire('wireEngine.codex.requestRejected') }));
   }
 }
 
@@ -291,8 +285,8 @@ async function verifyFresh(binary: string, prepared: Prepared, account: AccountR
   assertCodexAccountSpawnAllowed(account.id);
   const probe = await readProbe(binary, prepared, account, signal, '로그인 확인');
   if (!attemptCurrent(account.id, attempt)) return 'stale';
-  if (policyError(probe)) return 'blocked';
-  if (!loggedIn(probe) || probe.account?.kind !== 'chatgpt') return 'out';
+  const verdict = processes().codexLoginOutcome('probe', !!policyError(probe), probe.account?.kind === 'chatgpt', false, false, false);
+  if (verdict !== 'verify') return verdict;
   let fresh: boolean;
   try { fresh = await codexAuthFileFresh(prepared.home, startedAt); }
   catch (error) {
@@ -466,21 +460,23 @@ function deviceLogin(dataDir: string, binary: string, baseEnv: NodeJS.ProcessEnv
         rejectDone(cancelRequested && !expired ? abortError('Codex 로그인을 취소했어.') : err);
         return;
       }
-      if (!attemptCurrent(account.id, attempt) || state === 'stale') { rejectDone(abortError('Codex 로그인을 취소했어.')); return; }
-      if (state === 'fresh') { finishDone?.resolve(); return; }
-      if (state === 'blocked' || state === 'nofile') {
+      const outcome = processes().codexLoginOutcome(attemptCurrent(account.id, attempt) ? state : 'stale',
+        false, false, cancelRequested, expired, !!completed && !completed.success);
+      if (outcome === 'stale') { rejectDone(abortError('Codex 로그인을 취소했어.')); return; }
+      if (outcome === 'fresh') { finishDone?.resolve(); return; }
+      if (outcome === 'blocked' || outcome === 'nofile') {
         const cleanupErr = await cleanup(dataDir, binary, baseEnv, account, attempt);
         if (!attemptCurrent(account.id, attempt)) { rejectDone(abortError('Codex 로그인을 취소했어.')); return; }
         if (cleanupErr) { rejectDone(cleanupErr); return; }
-        rejectDone(state === 'blocked'
+        rejectDone(outcome === 'blocked'
           ? new WireError(wire('wireEngine.detail.codexManagedStore'), CODEX_MANAGED_STORE_MESSAGE)
           : new WireError(wire('wireEngine.detail.codexUnsupportedFile', { head: 'Codex', ...{ headEn: 'Codex' } }), CODEX_UNSUPPORTED_FILE_MESSAGE));
         return;
       }
-      if (cancelRequested && !expired) { rejectDone(abortError('Codex 로그인을 취소했어.')); return; }
-      if (expired) { rejectDone(new WireError(wire('wireEngine.login.codeExpired'), '코드를 확인하는 시간(10분)이 지났어. 다시 로그인해 줘.')); return; }
-      if (completed && !completed.success) {
-        const outside = completed.error?.trim();
+      if (outcome === 'cancel') { rejectDone(abortError('Codex 로그인을 취소했어.')); return; }
+      if (outcome === 'expired') { rejectDone(new WireError(wire('wireEngine.login.codeExpired'), '코드를 확인하는 시간(10분)이 지났어. 다시 로그인해 줘.')); return; }
+      if (outcome === 'failed') {
+        const outside = completed?.error?.trim();
         rejectDone(outside ? new Error(redact(outside, userCode)) : new WireError(wire('wireEngine.login.codexNotFinished'), 'Codex 로그인이 끝나지 않았어.'));
         return;
       }
@@ -538,20 +534,20 @@ function deviceLogin(dataDir: string, binary: string, baseEnv: NodeJS.ProcessEnv
 
     void (async () => {
       await handshake(server, ANNOUNCE_TIMEOUT);
-      const result = object(await server.request('account/login/start', { type: 'chatgptDeviceCode' }, ANNOUNCE_TIMEOUT));
-      if (!result || result.type !== 'chatgptDeviceCode' || typeof result.loginId !== 'string'
-        || typeof result.userCode !== 'string' || !result.userCode || typeof result.verificationUrl !== 'string' || !result.verificationUrl) {
+      const fields = await server.request('account/login/start', { type: 'chatgptDeviceCode' }, ANNOUNCE_TIMEOUT);
+      if (!fields.length) {
         throw new WireError(wire('wireEngine.login.codexNoCodeReply'), 'Codex가 로그인 코드 응답을 주지 않았어.');
       }
       if (finishing) return;
       clearTimeout(announceTimer);
-      loginId = result.loginId;
-      userCode = result.userCode;
+      const [id, code, url] = fields;
+      loginId = id;
+      userCode = code;
       announced = true;
       const expiresAt = new Date(Date.now() + LOGIN_WINDOW).toISOString();
       expiry = setTimeout(() => { expired = true; cancelRequested = true; void finish(new WireError(wire('wireEngine.login.codeExpired'), '코드를 확인하는 시간(10분)이 지났어. 다시 로그인해 줘.')); }, LOGIN_WINDOW);
       resolve({
-        url: result.verificationUrl, code: result.userCode, expiresAt, done, exited, cleanup: server.cleanup,
+        url, code, expiresAt, done, exited, cleanup: server.cleanup,
         cancel() { cancelRequested = true; void finish(abortError('Codex 로그인을 취소했어.')); },
       });
     })().catch(error => { clearTimeout(announceTimer); void finish(asError(error)); });

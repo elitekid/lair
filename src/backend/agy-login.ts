@@ -3,6 +3,7 @@
 // confirm Google OAuth is selected from the screen text, press Enter and accept only the expected Google OAuth URL format.
 // Locally, agy opens the default browser and listens on 127.0.0.1. Remote mode (SSH_*) prompts for a code from the browser.
 // Verify completion via `agy models` (check). Serialize checks triggered by output changes, code submission or the timer.
+import { processes } from './process-native';
 import type { AccountRef } from './engine-contract';
 import { AGY_SSH_MARKS, agyStoreEnvironment, findAgyBinary, fixedAgyLoginStore, prepareAgyHome, saveAgyLoginStore, type AgyLoginStore } from './agy-home';
 import { startHiddenPty, type HiddenPtyExit } from './hidden-pty';
@@ -13,8 +14,6 @@ import { isAgyLoginPage } from '../logic/agy-login-page';
 
 const COLS = 1000;
 const ROWS = 40;
-/** Maximum stripped text to retain. Discard the oldest text first. */
-const TEXT_LIMIT = 256 * 1024;
 /** If neither a method prompt nor URL appears within this interval after launch or Enter, check once and fail unless already signed in. */
 const STAGE_MS = 30_000;
 const EXPIRE_MS = 10 * 60_000;
@@ -29,9 +28,6 @@ const MIN_GAP_MS = 5_000;
 /** Recheck after output settles in case a URL was split at the line boundary. */
 const URL_SETTLE_MS = 250;
 const BOUNDARY = 4096;
-/** Maximum escape sequence fragment to carry across chunks. Remote URLs use OSC 8 links over 700 characters long. */
-const HOLD_MAX = 16 * 1024;
-const CODE_MAX = 2048;
 const EXIT_WAIT_MS = 8_000;
 
 /** EngineLoginView.failure distinguishes failures. 'no-url' and 'no-pty' offer terminal sign-in. */
@@ -77,38 +73,6 @@ export async function stopAgyLogins(): Promise<void> {
   for (const item of pending) item.cancel();
   await Promise.all(pending.map(item => item.exited));
 }
-
-// Terminal screen text
-
-/** Handle device, cursor, color and keyboard mode queries. Track overlap with the previous chunk to avoid duplicate replies. */
-const QUERY = /\u001b\[(?:>?0?c|6n|\?u)|\u001b\]1[01];\?(?:\u0007|\u001b\\)/g;
-const QUERY_OVERLAP = 16;
-
-function replyTo(query: string): string {
-  if (query.endsWith('6n')) return '\u001b[1;1R';
-  if (query.endsWith('?u')) return '\u001b[?0u';
-  if (query.startsWith('\u001b]')) return `\u001b]${query.slice(2, 4)};rgb:0000/0000/0000\u0007`;
-  return query.includes('>') ? '\u001b[>41;354;0c' : '\u001b[?62;22c';
-}
-
-/** Carry a trailing partial escape sequence into the next chunk. */
-const PARTIAL = /\u001b(?:\[[0-?]*[ -/]*|\][^\u0007\u001b]*\u001b?)?$/;
-const ANSI = /\u001b(?:\[[0-?]*[ -/]*([@-~])|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-
-/** Strip ANSI and translate vertical moves to newlines and rightward moves to spaces to keep separate screen text apart. */
-function clean(raw: string): string {
-  return raw.replace(ANSI, (_all, final?: string) => final === undefined ? '' : 'HfABEFd'.includes(final) ? '\n' : final === 'C' || final === 'G' ? ' ' : '')
-    .replace(/\r\n?/g, '\n').replace(CONTROL, '');
-}
-
-/** The first login option varies by version ('Google OAuth' in 1.2.x, 'Continue with Google' in 1.6). */
-const METHOD_SCREEN = /Select login method[\s\S]{0,300}?[>❯›]\s*1\.\s*(?:Google OAuth|Continue with Google)/i;
-const URL_AT = /(?<!\S)https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?[\w\-.~:/?#[\]@!$&()*+,;=%]+/g;
-/** Remote mode includes the URL as both visible text and an OSC 8 hyperlink target. */
-const LINK_TARGET = /\u001b\]8;[^;\u0007\u001b]*;(https:\/\/accounts\.google\.com\/[^\u0007\u001b\s]+)(?:\u0007|\u001b\\)/g;
-const CODE = /^[^\s\u0000-\u001f\u007f-\u009f]{1,2048}$/;
 
 /**
  * Start sign-in and wait for a URL, confirmation of an existing login or failure.
@@ -264,47 +228,40 @@ export async function startAgyLogin(options: { dataDir: string; account?: Accoun
       resolveStart(session);
     };
 
-    /** Scan only new text and its leading boundary. Defer candidates touching the end until output settles in case the URL is incomplete. */
-    const scanUrl = (region: string, settled: boolean) => {
-      if (urlFound || closed) return;
-      for (const match of region.matchAll(URL_AT)) {
-        if (!settled && (match.index ?? 0) + match[0].length >= region.length) continue;
-        if (isAgyLoginPage(match[0])) { found(match[0]); return; }
+    const info = new Float64Array(5);
+    const accept = (items: string[], start: number, end: number) => {
+      for (let i = start; i < end; i++) {
+        if (isAgyLoginPage(items[i])) { found(items[i]); break; }
       }
     };
-
+    const settledUrl = () => {
+      if (closed || urlFound) return;
+      const urls = processes().loginScreen('', '', text, true, false, info);
+      accept(urls, 0, urls.length);
+    };
     const onData = (chunk: string) => {
       if (closed) return;
-      let raw = rawPending + chunk;
-      rawPending = '';
-      const held = PARTIAL.exec(raw);
-      if (held && held[0].length > 0 && held[0].length <= HOLD_MAX) { rawPending = held[0]; raw = raw.slice(0, held.index); }
-      if (!raw) return;
-      // Answer terminal queries, skipping those already handled in the previous chunk's tail.
-      const scan = queryTail + raw;
-      for (const match of scan.matchAll(QUERY)) {
-        if ((match.index ?? 0) + match[0].length <= queryTail.length) continue;
-        pty.write(replyTo(match[0]));
-      }
-      queryTail = scan.slice(-QUERY_OVERLAP);
-      // Prefer hyperlink targets because visible URLs may wrap or run into preceding text.
-      if (!urlFound && raw.includes('\u001b]8;')) {
-        for (const match of raw.matchAll(LINK_TARGET)) if (isAgyLoginPage(match[1])) { found(match[1]); break; }
-      }
-      const add = clean(raw);
+      const input = rawPending + chunk;
+      info.fill(0);
+      const items = processes().loginScreen(input, queryTail, text.slice(-BOUNDARY), false, urlFound, info);
+      const [held, replies, links, method, scan] = info;
+      rawPending = input.slice(input.length - held);
+      if (!items.length) return;
+      for (let i = 0; i < replies; i++) pty.write(items[i]);
+      queryTail = (queryTail + input.slice(0, input.length - held)).slice(-16);
+      if (!urlFound) accept(items, replies, links);
+      const add = items[links];
       if (!add) return;
-      text += add;
-      if (text.length > TEXT_LIMIT) text = text.slice(-TEXT_LIMIT);
       if (urlFound) { armDebounce(); return; }
-      const region = text.slice(-(add.length + BOUNDARY));
-      if (!enterSent && region.includes('Select login method') && METHOD_SCREEN.test(region)) {
+      text = (text + add).slice(-2 * BOUNDARY);
+      if (!enterSent && method) {
         enterSent = true;
         pty.write('\r');
         armStage();
       }
-      if (region.includes('accounts.google.com')) {
-        scanUrl(region, false);
-        if (!urlFound) { unlater(urlTimer); urlTimer = later(URL_SETTLE_MS, () => scanUrl(text.slice(-2 * BOUNDARY), true)); }
+      if (scan) {
+        accept(items, links + 1, items.length);
+        if (!urlFound) { unlater(urlTimer); urlTimer = later(URL_SETTLE_MS, settledUrl); }
       }
     };
 
@@ -326,7 +283,7 @@ export async function startAgyLogin(options: { dataDir: string; account?: Accoun
     session.submit = async (raw: string) => {
       const code = typeof raw === 'string' ? raw.trim() : '';
       if (closed || !urlFound) throw aborted();
-      if (!CODE.test(code) || code.length > CODE_MAX) throw new WireError(wire('wireEngine.login.agyBadCode'));
+      if (!processes().loginCodeValid('agy', code)) throw new WireError(wire('wireEngine.login.agyBadCode'));
       pty.write(`${code}\r`);
       const until = Date.now() + SUBMIT_WINDOW_MS;
       while (Date.now() + SUBMIT_CHECK_MS < until) {

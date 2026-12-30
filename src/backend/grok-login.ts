@@ -8,19 +8,15 @@ import type { AccountRef, EngineLoginSession } from './engine-contract';
 import { wire, WireError } from '../shared/i18n/wire';
 import { prepareGrokHome } from './grok-home';
 import { processes } from './process-native';
+import { loginTail } from './process-native-login';
 import { systemTaskkillPath } from './windows-system';
 
-/** Login URL. The main process opens only full matches of the same pattern (src/desktop/main.ts). */
-// Require a newline after the URL to avoid accepting partial codes when output splits mid-code.
-const LOGIN_URL = /https:\/\/accounts\.x\.ai\/oauth2\/device\?user_code=([A-Z0-9]{4,10}(?:-[A-Z0-9]{4,10})?)(?=\s)/;
 /** Time allowed to confirm the code before the app ends login. */
 const LOGIN_WINDOW = 10 * 60_000;
 const ANNOUNCE_TIMEOUT = 30_000;
 const KILL_AFTER = 5_000;
 const LOGOUT_TIMEOUT = 20_000;
 const MAX_OUTPUT = 64 * 1024;
-// Strip color sequences (ESC [ … m) before parsing.
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 function abortError(text: string): Error { return Object.assign(new Error(text), { name: 'AbortError' }); }
 
@@ -31,7 +27,7 @@ function tailArg(output: string): string {
 }
 
 function tail(output: string): string {
-  return output.replace(ANSI, '').split('\n').map(line => line.trim()).filter(Boolean).slice(-3).join(' ').slice(0, 400).replace(/[\uD800-\uDBFF]$/, '');
+  return loginTail(processes(), 'grok', output);
 }
 
 interface TrackedLoginChild {
@@ -229,13 +225,13 @@ export async function startGrokLogin(dataDir: string, binary: string, signal?: A
     const read = (chunk: Buffer | string) => {
       output = (output + String(chunk)).slice(-MAX_OUTPUT).replace(/^[\uDC00-\uDFFF]/, '');
       if (announced) return;
-      const match = LOGIN_URL.exec(output.replace(ANSI, ''));
-      if (!match) return;
+      const [url, code] = processes().loginUrl('grok', output).split('\0');
+      if (!url) return;
       announced = true;
       clearTimeout(announceTimer);
       const expiresAt = new Date(Date.now() + LOGIN_WINDOW).toISOString();
       expiryTimer = setTimeout(() => { expired = true; stopGrokLoginChild(child); }, LOGIN_WINDOW);
-      resolve({ url: match[0], code: match[1], expiresAt, done, cancel });
+      resolve({ url, code, expiresAt, done, cancel });
     };
     child.stdout.on('data', read);
     child.stderr.on('data', read);

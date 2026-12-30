@@ -1,6 +1,7 @@
 import { spawnEngine } from './engine-children';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
-import { readFile } from 'node:fs/promises';
+import { processes } from './process-native';
+import { codexFrame, rpcValues } from './process-native-login';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AUTO_COMPACT_MIN_TOKENS, type EngineCredits, type EngineModel, type EngineResetCredits, type LimitWindow, type ModelCompactRange } from '../shared/contracts';
@@ -60,9 +61,6 @@ export interface CodexProbeOptions {
   timeoutMs?: number;
 }
 
-function object(value: unknown): RecordValue | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
-}
 function errorOf(value: unknown): Error { return value instanceof Error ? value : new Error(String(value)); }
 
 /** Explicit app server authentication denial (structured unauthorized or 401), distinct from other denials, timeouts and model lookup failures. */
@@ -70,72 +68,62 @@ export class CodexAuthRejected extends EngineFailure {
   constructor(message: string, i18n?: WireText) { super(message, 'auth', undefined, i18n); }
 }
 
-/** Detect explicit authentication denial from RPC codes and structured types only. Ignore message text. */
 /** Distinguish unknown method errors (-32600 or -32601) from authentication denial. */
 class CodexRequestRefused extends Error {}
 
-function authRejection(error: RecordValue | undefined): boolean {
-  const data = object(error?.data);
-  return [error?.code, data?.codexErrorInfo, data?.errorCode, data?.type, data?.status, data?.httpStatusCode]
-    .some(value => value === 401 || (typeof value === 'string' && /^(unauthorized|401)$/i.test(value)));
-}
 function abortError(): Error { return Object.assign(new Error('Codex 계정 확인을 멈췄어.'), { name: 'AbortError', i18n: wire('wireEngine.codex.accountCheckStopped') }); }
 
 function notFinishedError(): WireError { return new WireError(wire('wireEngine.codex.accountCheckNotFinished'), 'Codex 계정 확인이 끝나지 않았어.'); }
 
 function accountFormatError(): WireError { return new WireError(wire('wireEngine.codex.accountResponseFormat'), 'Codex 계정 응답 형식을 확인할 수 없어.'); }
 
-function readAccount(value: unknown): Pick<AccountProbe, 'account' | 'requiresOpenaiAuth'> {
-  const result = object(value);
-  if (!result || typeof result.requiresOpenaiAuth !== 'boolean') throw accountFormatError();
-  if (result.account === null || result.account === undefined) return { account: null, requiresOpenaiAuth: result.requiresOpenaiAuth };
-  const raw = object(result.account);
-  if (!raw) throw accountFormatError();
-  if (raw.type !== 'chatgpt') {
-    return { account: { kind: raw.type === 'apiKey' ? 'api-key' : raw.type === 'amazonBedrock' ? 'bedrock' : 'other' },
-      requiresOpenaiAuth: result.requiresOpenaiAuth };
-  }
-  const text = (key: string) => typeof raw[key] === 'string' && raw[key] ? { [key === 'planType' ? 'plan' : key]: (raw[key] as string).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') } : {};
-  return { account: { kind: 'chatgpt', ...text('email'), ...text('planType') }, requiresOpenaiAuth: result.requiresOpenaiAuth };
+function readAccount([required, kind, email, plan, hasEmail, hasPlan]: string[]): Pick<AccountProbe, 'account' | 'requiresOpenaiAuth'> {
+  if (required === undefined) throw accountFormatError();
+  const account = kind ? { kind: kind as NonNullable<AccountProbe['account']>['kind'], ...(hasEmail ? { email } : {}), ...(hasPlan ? { plan } : {}) } : null;
+  return { account, requiresOpenaiAuth: required === '1' };
 }
 
-/** Avoid inferring blocks from percentages. For legacy responses without general availability, require a limit-reached type. */
-function readLimits(value: unknown): NonNullable<AccountProbe['limits']> {
-  const result = object(value);
-  const snapshot = object(result?.rateLimits);
-  if (!result || !snapshot) throw new WireError(wire('wireEngine.codex.limitsResponseFormat'), 'Codex 사용 한도 응답 형식을 확인할 수 없어.');
-  const allowed = typeof result.ordinaryUsageAllowed === 'boolean' ? result.ordinaryUsageAllowed : null;
-  const limited = allowed === false || (allowed === null && typeof snapshot.rateLimitReachedType === 'string');
-  const ends = [snapshot.primary, snapshot.secondary].map(object).flatMap(window =>
-    window && typeof window.usedPercent === 'number' && window.usedPercent >= 100
-      && typeof window.resetsAt === 'number' && Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? [window.resetsAt] : []);
-  // Read usage credits and reset credits only. Ignore rateLimitUpsell.
-  const { windows, credits, resetCredits } = codexLimitUpdate(snapshot, result.rateLimitResetCredits);
-  return { limited, ...(limited && ends.length ? { resetsAt: new Date(Math.max(...ends) * 1000).toISOString() } : {}), windows,
+function readLimits(fields: string[]): NonNullable<AccountProbe['limits']> {
+  if (!fields.length) throw new WireError(wire('wireEngine.codex.limitsResponseFormat'), 'Codex 사용 한도 응답 형식을 확인할 수 없어.');
+  const end = Number(fields[0]);
+  const [snapshot, reset] = rpcValues(fields, 1);
+  const { windows, credits, resetCredits } = codexLimitUpdate(snapshot as RecordValue, reset);
+  return { limited: end >= 0, ...(end > 0 ? { resetsAt: new Date(end * 1000).toISOString() } : {}), windows,
     ...(credits ? { credits } : {}), ...(resetCredits ? { resetCredits } : {}) };
 }
 
-/**
- * Compaction ranges by model slug from the catalog Codex caches in its home, because model/list omits context windows.
- * Codex caps model_auto_compact_token_limit at 90% of the window and compacts there by default (codex-rs/protocol/src/openai_models.rs, auto_compact_token_limit).
- * A context window or limit in the user's Codex settings applies here too.
- */
-async function catalogRanges(home: string, config: RecordValue | undefined): Promise<Map<string, ModelCompactRange>> {
+async function catalogRanges(home: string, config: string[]): Promise<Map<string, ModelCompactRange>> {
   const ranges = new Map<string, ModelCompactRange>();
-  const count = (value: unknown): number | undefined => typeof value === 'number' && value > 0 ? value : undefined;
-  let catalog: RecordValue | undefined;
-  try { catalog = object(JSON.parse(await readFile(join(home, 'models_cache.json'), 'utf8'))); } catch { return ranges; }
-  for (const entry of Array.isArray(catalog?.models) ? catalog.models : []) {
-    const item = object(entry);
-    const largest = count(item?.max_context_window);
-    const configured = count(config?.model_context_window);
-    const window = configured ? Math.min(configured, largest ?? configured) : count(item?.context_window) ?? largest;
-    if (typeof item?.slug !== 'string' || !window) continue;
-    const max = Math.floor(window * 0.9);
-    const limit = count(config?.model_auto_compact_token_limit) ?? count(item.auto_compact_token_limit) ?? max;
-    if (max > AUTO_COMPACT_MIN_TOKENS) ranges.set(item.slug, { min: AUTO_COMPACT_MIN_TOKENS, max, default: Math.min(limit, max) });
+  const rows = await processes().codexModelRanges(join(home, 'models_cache.json'), Number(config[1]), Number(config[2]), AUTO_COMPACT_MIN_TOKENS);
+  for (let i = 0; i < rows.length; i += 3) {
+    ranges.set(rows[i], { min: AUTO_COMPACT_MIN_TOKENS, max: Number(rows[i + 1]), default: Number(rows[i + 2]) });
   }
   return ranges;
+}
+
+// Each model has four fields and two lists terminated by an empty ID.
+function unpackModels(rows: string[], ranges: Map<string, ModelCompactRange>): EngineModel[] {
+  const models: EngineModel[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const id = rows[i++], label = rows[i++], note = rows[i++], defaultEffort = rows[i++];
+    const model: EngineModel = { id, label };
+    if (note) model.note = note;
+    while (rows[i]) {
+      const value = rows[i++], description = rows[i++];
+      (model.efforts ??= []).push({ value, ...(description ? { description } : {}) });
+    }
+    i++;
+    if (model.efforts && defaultEffort) model.defaultEffort = defaultEffort;
+    while (rows[i]) {
+      const id = rows[i++], label = rows[i++], description = rows[i++];
+      (model.speeds ??= []).push({ id, label, ...(description ? { description } : {}) });
+    }
+    i++;
+    if (ranges.has(id)) model.compact = ranges.get(id)!;
+    models.push(model);
+  }
+  return models;
 }
 
 /**
@@ -153,7 +141,8 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
       cwd: options?.cwd ?? homedir(), env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
     if (!useOwned && options?.accountId && extraArgs.length) logCodexAccountProcess(options.purpose ?? '확인', options.accountId);
-    const waiting = new PendingCalls<string>();
+    const waiting = new PendingCalls<string, string[]>();
+    const requests: string[] = [];
     let buffer = '';
     let received = 0;
     let stderr = '';
@@ -255,38 +244,35 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
       child.stdin.write(`${JSON.stringify(value)}\n`);
     }
 
-    function request(method: string, params: unknown): Promise<unknown> {
+    function request(method: string, params: unknown): Promise<string[]> {
       return new Promise((done, failed) => {
         const id = `lair-probe:${waiting.next()}`;
+        requests.push(id, method);
         waiting.add(id, { resolve: done, reject: failed });
         try { writeRpc({ id, method, params }); } catch (error) { waiting.take(id); failed(errorOf(error)); }
       });
     }
 
     function handle(line: string): void {
-      let message: RecordValue | undefined;
-      try { message = object(JSON.parse(line)); } catch { stop(new WireError(wire('wireEngine.codex.responseUnparsable'), 'Codex 응답을 해석할 수 없어.')); return; }
-      if (!message) return;
-      if (typeof message.method === 'string') {
-        // Ignore notifications. Reply unsupported to server requests to prevent waiting.
-        if (message.id !== undefined) {
-          try { writeRpc({ id: message.id, error: { code: -32601, message: 'Lair 계정 확인에서는 처리하지 않는 요청이야.' } }); }
+      const frame = codexFrame(processes(), line, requests, false);
+      const [type, id, status, external] = frame;
+      if (type === 'bad') { stop(new WireError(wire('wireEngine.codex.responseUnparsable'), 'Codex 응답을 해석할 수 없어.')); return; }
+      if (type === 'notify') {
+        const [requestId] = rpcValues(frame, 2);
+        if (requestId !== undefined) {
+          try { writeRpc({ id: requestId, error: { code: -32601, message: 'Lair 계정 확인에서는 처리하지 않는 요청이야.' } }); }
           catch { /* Shutting down shortly. */ }
         }
         return;
       }
-      const id = typeof message.id === 'string' ? message.id : undefined;
-      const entry = id ? waiting.take(id) : undefined;
-      if (!id || !entry) return;
-      if (message.error !== undefined) {
-        const detail = object(message.error)?.message;
-        const external = typeof detail === 'string' && detail ? detail.slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-        const text = external ?? 'Codex가 요청을 거절했어.';
-        const i18n = external ? undefined : wire('wireEngine.codex.requestRejected');
-        const code = object(message.error)?.code;
-        if (code === -32600 || code === -32601) { entry.reject(new CodexRequestRefused(text)); return; }
-        entry.reject(authRejection(object(message.error)) ? new CodexAuthRejected(text, i18n) : i18n ? new WireError(i18n, text) : new Error(text));
-      } else entry.resolve(message.result);
+      if (type !== 'reply') return;
+      const entry = waiting.take(id);
+      if (!entry) return;
+      if (status === 'ok') { entry.resolve(frame.slice(3)); return; }
+      const text = external || 'Codex가 요청을 거절했어.';
+      const i18n = external ? undefined : wire('wireEngine.codex.requestRejected');
+      if (status === 'refused') { entry.reject(new CodexRequestRefused(text)); return; }
+      entry.reject(status === 'auth' ? new CodexAuthRejected(text, i18n) : i18n ? new WireError(i18n, text) : new Error(text));
     }
 
     const onAbort = () => stop(abortError());
@@ -359,7 +345,7 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
       if (options?.resetCreditKey) {
         let resetCredit: NonNullable<AccountProbe['resetCredit']>;
         try {
-          const outcome = object(await request('account/rateLimitResetCredit/consume', { idempotencyKey: options.resetCreditKey }))?.outcome;
+          const [outcome] = await request('account/rateLimitResetCredit/consume', { idempotencyKey: options.resetCreditKey });
           if (outcome !== 'reset' && outcome !== 'nothingToReset' && outcome !== 'noCredit' && outcome !== 'alreadyRedeemed') throw accountFormatError();
           resetCredit = outcome;
         } catch (error) {
@@ -387,7 +373,7 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
         limits = readLimits(await Promise.race([
           // Version 0.153.x rejects arguments here. Both 0.153.4 and 0.156.0 accept empty arguments.
           request('account/rateLimits/read', null),
-          new Promise((_, failed) => { limitTimer = setTimeout(() => failed(new Error('한도 확인 시간 초과')), LIMITS_TIMEOUT); }),
+          new Promise<never>((_, failed) => { limitTimer = setTimeout(() => failed(new Error('한도 확인 시간 초과')), LIMITS_TIMEOUT); }),
         ]));
       } catch (error) {
         if (error instanceof CodexAuthRejected) throw error;
@@ -397,62 +383,28 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
       let modelTimer: ReturnType<typeof setTimeout> | undefined;
       let configTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const listed = object(await Promise.race([request('model/list', {}),
-          new Promise((_, failed) => { modelTimer = setTimeout(() => failed(new Error('모델 목록 확인 시간 초과')), LIMITS_TIMEOUT); })]));
-        const data = Array.isArray(listed?.data) ? listed.data : [];
-        const read = await Promise.race([request('config/read', {}).catch(() => ({})),
-          new Promise(resolve => { configTimer = setTimeout(resolve, CONFIG_TIMEOUT); })]);
-        // On timeout leave the ranges out so the saved ones, which include the user's settings, are kept.
-        const ranges = read ? await catalogRanges(env.CODEX_HOME?.trim() || join(homedir(), '.codex'), object(object(read)?.config)) : new Map<string, ModelCompactRange>();
-        models = data.map(object).filter((item): item is RecordValue => Boolean(item) && item!.hidden !== true)
-          .map(item => {
-            const id = typeof item.model === 'string' ? item.model : typeof item.id === 'string' ? item.id : '';
-            const label = typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') : id;
-            const note = typeof item.description === 'string' && item.description.trim() ? item.description.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-            const efforts = (Array.isArray(item.supportedReasoningEfforts) ? item.supportedReasoningEfforts : []).flatMap(entry => {
-              const level = object(entry);
-              const value = typeof level?.reasoningEffort === 'string' ? level.reasoningEffort : '';
-              if (!value || value.length > 40) return [];
-              const description = typeof level?.description === 'string' && level.description.trim() ? level.description.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-              return [{ value, ...(description ? { description } : {}) }];
-            }).slice(0, 12);
-            const defaultEffort = typeof item.defaultReasoningEffort === 'string' && item.defaultReasoningEffort && item.defaultReasoningEffort.length <= 40
-              ? item.defaultReasoningEffort : undefined;
-            // Preserve engine names and descriptions for serviceTiers. Omit empty fields.
-            const speeds = (Array.isArray(item.serviceTiers) ? item.serviceTiers : []).flatMap(entry => {
-              const tier = object(entry);
-              const speedId = typeof tier?.id === 'string' ? tier.id : '';
-              if (!speedId || speedId.length > 40) return [];
-              const speedLabel = typeof tier?.name === 'string' && tier.name.trim() ? tier.name.trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') : speedId;
-              const description = typeof tier?.description === 'string' && tier.description.trim() ? tier.description.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') : undefined;
-              return [{ id: speedId, label: speedLabel, ...(description ? { description } : {}) }];
-            }).slice(0, 12);
-            return { id, label, ...(note ? { note } : {}), ...(efforts.length ? { efforts } : {}), ...(efforts.length && defaultEffort ? { defaultEffort } : {}),
-              ...(speeds.length ? { speeds } : {}), ...(ranges.has(id) ? { compact: ranges.get(id)! } : {}) };
-          })
-          .filter(model => model.id && model.id.length <= 120).slice(0, 40);
+        const listed = await Promise.race([request('model/list', {}),
+          new Promise<never>((_, failed) => { modelTimer = setTimeout(() => failed(new Error('모델 목록 확인 시간 초과')), LIMITS_TIMEOUT); })]);
+        const read = await Promise.race([request('config/read', {}).catch(() => ['?', '0', '0']),
+          new Promise<void>(resolve => { configTimer = setTimeout(resolve, CONFIG_TIMEOUT); })]);
+        // On timeout keep saved ranges.
+        const ranges = read?.length ? await catalogRanges(env.CODEX_HOME?.trim() || join(homedir(), '.codex'), read) : new Map<string, ModelCompactRange>();
+        models = unpackModels(listed, ranges);
       } catch { models = undefined; } finally { if (modelTimer) clearTimeout(modelTimer); if (configTimer) clearTimeout(configTimer); }
       let credentialsStore: AccountProbe['credentialsStore'];
       let managedStore: AccountProbe['managedStore'];
       let chatgptLoginAllowed: boolean | undefined;
       if (options?.readPolicy) {
-        const mode = (value: unknown): AccountProbe['credentialsStore'] =>
-          value === 'file' || value === 'keyring' || value === 'auto' || value === 'ephemeral' ? value : null;
+        const mode = (field: string): AccountProbe['credentialsStore'] =>
+          field === '?' || !field ? null : field as AccountProbe['credentialsStore'];
         try {
-          const read = object(await request('config/read', {}));
-          const config = object(read?.config);
-          credentialsStore = mode(config?.cli_auth_credentials_store ?? config?.cliAuthCredentialsStore);
+          const [store] = await request('config/read', {});
+          credentialsStore = mode(store);
         } catch { credentialsStore = undefined; }
         try {
-          // Managed storage and login requirements override -c. Assume file storage when requirements are absent.
-          const read = object(await request('configRequirements/read', null));
-          const requirements = object(read?.requirements);
-          const forced = requirements?.cliAuthCredentialsStore ?? requirements?.cli_auth_credentials_store;
-          if (forced !== undefined && forced !== null) {
-            managedStore = forced === 'file' || forced === 'keyring' || forced === 'auto' || forced === 'ephemeral' ? forced : null;
-          }
-          const allowed = requirements?.allowedLoginMethods ?? requirements?.allowed_login_methods;
-          if (Array.isArray(allowed)) chatgptLoginAllowed = allowed.includes('chatgpt');
+          const [store, allowed] = await request('configRequirements/read', null);
+          if (store) managedStore = mode(store);
+          if (allowed !== undefined) chatgptLoginAllowed = allowed === '1';
         } catch { /* Fall back to effective settings and credential files if requirements are unreadable. */ }
       }
       try { account = readAccount(await request('account/read', {})); } catch { /* Keep the initial account. The caller discards stale generations. */ }

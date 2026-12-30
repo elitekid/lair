@@ -1,0 +1,909 @@
+// Read engine login output and account replies.
+
+fn lg_clip(s: str, limit: i64, mapped: bool) -> String ! alloc {
+  if len(s) <= limit && !mapped { return string_from(s); }
+  let mut left: i64 = limit;
+  let mut end: i64 = len(s);
+  let mut high: i64 = -1;
+  for i in 0..len(s) {
+    let b: i64 = i64(s[i]);
+    if b >= 128 && b < 192 { continue; }
+    let width: i64 = if b >= 240 { 2 } else { 1 };
+    if left < width { end = i; break; }
+    high = -1;
+    if mapped && b == 238 {
+      let unit: i64 = in_scalar(s,i);
+      if unit >= 57344 && unit <= 58367 { high = i; }
+    }
+    left = left-width;
+  }
+  return string_from(es_span(s,0,if high >= 0 { high } else { end }));
+}
+
+pub fn login_code_valid(engine: str, code: str) -> bool {
+  let agy: bool = engine == "agy";
+  if len(code) == 0 || in_units(code) > (if agy { 2048 } else { 2000 }) { return false; }
+  for i in 0..len(code) {
+    if es_space(code,i) > 0 { return false; }
+    let b: i64 = i64(code[i]);
+    if agy && (b < 32 || b == 127 || (b == 194 && es_octet(code,i+1) < 160)) { return false; }
+  }
+  return true;
+}
+
+pub fn claude_home_valid(config: str, home: str, id: str) -> bool ! alloc {
+  if len(config) == 0 || config != home { return false; }
+  let win: bool = is_windows();
+  let parent: String = dirname(win,home);
+  let grand: String = dirname(win,parent);
+  return string_eq(basename(win,home),id) && string_eq(basename(win,parent),"claude") && string_eq(basename(win,grand),"engine-homes");
+}
+
+fn lg_field(d: crate::json::JsonDocument, id: i64, key: str) -> i64
+{
+  if id < 0 || id >= len(d.tape)/6 || d.tape[6*id] != 6 { return -1; }
+  let stop: i64 = ho_skip(d,id);
+  let mut j: i64 = id+1;
+  let mut found: i64 = -1;
+  while j < stop invariant 0 <= j && j <= len(d.tape)/6 decreases stop-j {
+    if j+1 >= len(d.tape)/6 { break; }
+    if crate::access::key_is(d,j,key) { found = j+1; }
+    j = ho_skip(d,j+1);
+  }
+  return found;
+}
+
+fn lg_get(d: crate::json::JsonDocument, id: i64, key: str) -> String ! alloc
+{ return so_value(d,lg_field(d,id,key)); }
+
+// Negative lengths distinguish absent strings from empty ones.
+pub fn claude_status(text: str, inout out: [f64]) -> String ! alloc {
+  if len(out) < 3 { return string_new(); }
+  let parsed: crate::json::JsonParse = lg_json(so_trimmed(text));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { out[0] = -1.0; return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::access::kind(d,0) == 0 { out[0] = -2.0; return string_new(); }
+      let dir: i64 = lg_field(d,0,"configDirectory");
+      let email: i64 = lg_field(d,0,"email");
+      let a: String = so_value(d,dir);
+      let b: String = so_value(d,email);
+      out[0] = if crate::access::boolean(d,lg_field(d,0,"loggedIn")) == 1 { 1.0 } else { 0.0 };
+      out[1] = if crate::access::kind(d,dir) == 4 { f64(in_units(a)) } else { -1.0 };
+      out[2] = if crate::access::kind(d,email) == 4 { f64(in_units(b)) } else { -1.0 };
+      return so_cat(a,b);
+    }
+  }
+}
+
+fn lg_word(c: i64) -> bool { return so_alpha(c) || es_digit(c) || c == 95 || c == 45; }
+
+fn lg_end(s: str, start: i64, word: bool) -> i64 {
+  if start < 0 || start > len(s) { return start; }
+  for i in start..len(s) {
+    if (word && !lg_word(i64(s[i]))) || (!word && es_space(s,i) > 0) { return i; }
+  }
+  return len(s);
+}
+
+fn lg_mask(s: str, needle: str, replacement: str, mode: i64) -> String ! alloc {
+  if len(needle) == 0 { return string_from(s); }
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    if i < start || !es_matches(s,i,needle,mode == 1 || mode == 2) { continue; }
+    let at: i64 = i+len(needle);
+    let end: i64 = if mode == 0 { at } else { lg_end(s,at,mode == 1) };
+    if mode != 0 && at == end { continue; }
+    ho_add(inout out,es_span(s,start,i));
+    ho_add(inout out,replacement);
+    start = end;
+  }
+  return es_add(move out,es_span(s,start,len(s)));
+}
+
+fn lg_scrub(s: str, code: str, clip: bool, mapped: bool) -> String ! alloc {
+  let a: String = lg_mask(s,code,"***",0);
+  let b: String = lg_mask(a,"user_code=","user_code=***",1);
+  let c: String = lg_mask(b,"https://auth.openai.com/","https://auth.openai.com/…",2);
+  if clip { return lg_clip(c,300,mapped); }
+  return move c;
+}
+
+fn lg_grok_plain(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    if i < start || s[i] != 27 || es_octet(s,i+1) != 91 { continue; }
+    if i+2 > len(s) { continue; }
+    for j in i+2..len(s) {
+      let b: i64 = i64(s[j]);
+      if b == 59 || es_digit(b) { continue; }
+      if so_alpha(b) { ho_add(inout out,es_span(s,start,i)); start = j+1; }
+      break;
+    }
+  }
+  return es_add(move out,es_span(s,start,len(s)));
+}
+
+// p+n inside s, or the end of s when it does not fit.
+fn lg_at(s: str, p: i64, n: i64) -> i64 ensures 0 <= result && result <= len(s) {
+  if p < 0 || n < 0 || p > len(s) || n > len(s)-p { return len(s); }
+  return p+n;
+}
+
+fn lg_prompt(s: str, i: i64) -> i64 {
+  let open: str = "opening browser to sign in";
+  let visit: str = "if the browser didn't open, visit:";
+  let paste: str = "paste code here if prompted";
+  if es_matches(s,i,open,true) {
+    let mut p: i64 = lg_at(s,i,len(open));
+    for j in 0..len(s) {
+      if es_octet(s,p) == 46 { p = lg_at(s,p,1); }
+      else if es_matches(s,p,"…",false) { p = lg_at(s,p,3); }
+      else { break; }
+    }
+    return p;
+  }
+  if es_matches(s,i,visit,true) {
+    let p: i64 = so_skip_spaces(s,lg_at(s,i,len(visit)));
+    if es_matches(s,p,"(주소)",false) { return lg_at(s,p,len("(주소)")); }
+  }
+  if es_matches(s,i,paste,true) {
+    let p: i64 = so_skip_spaces(s,lg_at(s,i,len(paste)));
+    if es_octet(s,p) == 62 { return lg_at(s,p,1); }
+  }
+  return i;
+}
+
+fn lg_claude_plain(text: str) -> String ! alloc {
+  let s: String = lg_mask(text,"https://","(주소)",3);
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    if i < start { continue; }
+    let end: i64 = lg_prompt(s,i);
+    if end <= i { continue; }
+    ho_add(inout out,es_span(s,start,i));
+    ho_add(inout out,"\n");
+    start = end;
+  }
+  return es_add(move out,es_span(s,start,len(s)));
+}
+
+pub fn login_tail(engine: str, text: str, code: str, mapped: bool) -> String ! alloc {
+  if engine == "codex" || engine == "stderr" { return lg_scrub(text,code,engine == "codex",mapped); }
+  let s: String = if engine == "grok" { lg_grok_plain(text) } else { lg_claude_plain(text) };
+  let mut end: i64 = len(s);
+  let mut out: String = string_new();
+  let mut count: i64 = 0;
+  for i in (0..len(s)+1).rev() invariant 0 <= count && count <= 3 {
+    if i > 0 && es_octet(s,i-1) != 10 { continue; }
+    let line: ref str = so_trimmed(es_span(s,i,end));
+    end = i-1;
+    if len(line) == 0 { continue; }
+    if count == 0 { out = string_from(line); }
+    else { out = so_wrap(line," ",out); }
+    count = count+1;
+    if count >= 3 { break; }
+  }
+  return lg_clip(out,if engine == "grok" { 400 } else { 300 },mapped);
+}
+
+fn lg_group(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return -1; }
+  for i in start..len(s) {
+    let c: i64 = i64(s[i]);
+    if i-start > 10 { return -1; }
+    if !es_digit(c) && (c < 65 || c > 90) { return if i-start >= 4 { i } else { -1 }; }
+  }
+  return -1;
+}
+
+fn lg_claude_url(s: str) -> bool {
+  let com: str = "https://claude.com/";
+  let ai: str = "https://claude.ai/";
+  let suffix: str = "oauth/authorize?";
+  let start: i64 = if es_matches(s,0,com,false) { len(com) } else { len(ai) };
+  if !es_matches(s,0,com,false) && !es_matches(s,0,ai,false) { return false; }
+  if start >= len(s) { return false; }
+  let mut query: i64 = -1;
+  for i in start..len(s) {
+    let c: i64 = i64(s[i]);
+    if query < 0 && es_matches(s,i,suffix,false) { query = i+len(suffix); }
+    if query >= 0 && i < query { continue; }
+    if lg_word(c) || c == 46 { continue; }
+    if query < 0 {
+      if c != 47 { return false; }
+    } else if c != 37 && c != 38 && c != 61 && c != 126 && c != 43 { return false; }
+  }
+  return query >= 0 && query < len(s);
+}
+
+pub fn login_url(engine: str, output: str) -> String ! alloc {
+  if engine == "claude" {
+    let visit: i64 = so_find(output,0,"visit:",false);
+    for i in 0..len(output) {
+      if i < visit || !es_matches(output,i,"https://",false) { continue; }
+      let end: i64 = lg_end(output,i+8,false);
+      if end > i+8 {
+        let url: ref str = es_span(output,i,end);
+        if lg_claude_url(url) { return string_from(url); }
+        break;
+      }
+    }
+    return string_new();
+  }
+  let s: String = lg_grok_plain(output);
+  let prefix: str = "https://accounts.x.ai/oauth2/device?user_code=";
+  for i in 0..len(s) {
+    if !es_matches(s,i,prefix,false) { continue; }
+    let start: i64 = i+len(prefix);
+    let mut end: i64 = lg_group(s,start);
+    if es_octet(s,end) == 45 { end = lg_group(s,end+1); }
+    if end > start && es_space(s,end) > 0 {
+      let mut url: String = string_from(es_span(s,i,end));
+      url = in_put(move url,0);
+      return es_add(move url,es_span(s,start,end));
+    }
+  }
+  return string_new();
+}
+
+// End of CSI parameters and intermediates.
+fn lg_csi(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return len(s); }
+  let mut args: bool = true;
+  for i in start..len(s) {
+    let b: i64 = i64(s[i]);
+    if args && b >= 48 && b <= 63 { continue; }
+    if b < 32 || b > 47 { return i; }
+    args = false;
+  }
+  return len(s);
+}
+
+fn lg_osc(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return len(s); }
+  for i in start..len(s) { if s[i] == 7 || s[i] == 27 { return i; } }
+  return len(s);
+}
+
+fn lg_hold(s: str) -> i64 {
+  for i in 0..len(s) {
+    if s[i] != 27 { continue; }
+    let b: i64 = es_octet(s,i+1);
+    let osc: i64 = if b == 93 { lg_osc(s,i+2) } else { 0 };
+    if b == -1 || (b == 91 && lg_csi(s,i+2) == len(s)) ||
+      (b == 93 && (osc == len(s) || (osc == len(s)-1 && es_octet(s,osc) == 27))) {
+      let size: i64 = in_units(es_span(s,i,len(s)));
+      return if size <= 16384 { i } else { len(s) };
+    }
+  }
+  return len(s);
+}
+
+fn lg_st(s: str, at: i64) -> bool { return es_octet(s,at) == 27 && es_octet(s,at+1) == 92; }
+
+fn lg_reply(inout out: Vec<String>, body: str) -> () ! alloc {
+  let esc: String = in_put(string_new(),27);
+  let answer: String = so_cat(esc,body);
+  so_add(inout out,answer);
+}
+
+fn lg_queries(s: str, overlap: i64, inout out: Vec<String>) -> () ! alloc {
+  for i in 0..len(s) {
+    if s[i] != 27 { continue; }
+    let start: i64 = i+1;
+    if es_matches(s,start,"[6n",false) && start+3 > overlap { lg_reply(inout out,"[1;1R"); }
+    if es_matches(s,start,"[?u",false) && start+3 > overlap { lg_reply(inout out,"[?0u"); }
+    if (es_matches(s,start,"[c",false) && start+2 > overlap) || (es_matches(s,start,"[0c",false) && start+3 > overlap) {
+      lg_reply(inout out,"[?62;22c");
+    }
+    if (es_matches(s,start,"[>c",false) && start+3 > overlap) || (es_matches(s,start,"[>0c",false) && start+4 > overlap) {
+      lg_reply(inout out,"[>41;354;0c");
+    }
+    if es_matches(s,start,"]10;?",false) || es_matches(s,start,"]11;?",false) {
+      if (es_octet(s,start+5) == 7 && start+6 > overlap) || (lg_st(s,start+5) && start+7 > overlap) {
+        let color: String = so_wrap("]",es_span(s,start+1,start+3),";rgb:0000/0000/0000");
+        let reply: String = in_put(move color,7);
+        lg_reply(inout out,reply);
+      }
+    }
+  }
+}
+
+fn lg_links(s: str, inout out: Vec<String>) -> () ! alloc {
+  let prefix: str = "https://accounts.google.com/";
+  for i in 0..len(s) {
+    if s[i] != 27 || !es_matches(s,i+1,"]8;",false) { continue; }
+    let at: i64 = lg_at(s,i,4);
+    let end: i64 = lg_osc(s,at);
+    if es_octet(s,end) != 7 && !lg_st(s,end) { continue; }
+    let sep: i64 = so_find(es_span(s,at,end),0,";",false);
+    if sep < 0 { continue; }
+    let start: i64 = lg_at(s,lg_at(s,at,sep),1);
+    if !es_matches(s,start,prefix,false) || lg_at(s,start,len(prefix)) >= end { continue; }
+    let url: ref str = es_span(s,start,end);
+    if lg_end(url,0,false) == len(url) { so_add(inout out,url); }
+  }
+}
+
+// Strip ANSI before folding CRLF and removing controls.
+fn lg_clean(s: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut next: i64 = 0;
+  let mut cr: bool = false;
+  for i in 0..len(s) {
+    if i < next { continue; }
+    let mut c: i64 = in_scalar(s,i);
+    next = i+in_bytes(c);
+    if c == 27 {
+      let b: i64 = es_octet(s,i+1);
+      if b == 91 {
+        let end: i64 = lg_csi(s,i+2);
+        let last: i64 = es_octet(s,end);
+        if last >= 64 && last <= 126 {
+          next = end+1;
+          if last == 72 || last == 102 || last == 65 || last == 66 || last == 69 || last == 70 || last == 100 { c = 10; }
+          else if last == 67 || last == 71 { c = 32; }
+          else { continue; }
+        }
+      } else if b == 93 {
+        let end: i64 = lg_osc(s,i+2);
+        if es_octet(s,end) == 7 { next = end+1; continue; }
+        if lg_st(s,end) { next = end+2; continue; }
+      } else if b >= 64 && b <= 95 { next = i+2; continue; }
+    }
+    if cr && c == 10 { cr = false; continue; }
+    cr = c == 13;
+    if cr { c = 10; }
+    if c == 9 || c == 10 || (c >= 32 && c != 127) { out = in_put(move out,c); }
+  }
+  return move out;
+}
+
+fn lg_method(s: str) -> bool {
+  if so_find(s,0,"Select login method",false) < 0 { return false; }
+  let mut left: i64 = -1;
+  for i in 0..len(s) {
+    if es_matches(s,i,"select login method",true) { left = 319; }
+    if left < 0 || !is_char_boundary(s,i) { continue; }
+    let c: i64 = in_scalar(s,i);
+    left = left-in_width(c);
+    if c != 62 && c != 10095 && c != 8250 { continue; }
+    let n: i64 = so_skip_spaces(s,lg_at(s,i,in_bytes(c)));
+    if !es_matches(s,n,"1.",false) { continue; }
+    let p: i64 = so_skip_spaces(s,lg_at(s,n,2));
+    if es_matches(s,p,"google oauth",true) || es_matches(s,p,"continue with google",true) { return true; }
+  }
+  return false;
+}
+
+fn lg_visible(s: str, settled: bool, inout out: Vec<String>) -> () ! alloc {
+  let prefix: str = "https://accounts.google.com/o/oauth2/auth?";
+  let mut boundary: bool = true;
+  for i in 0..len(s) {
+    if !is_char_boundary(s,i) { continue; }
+    let allowed: bool = boundary;
+    boundary = es_space(s,i) > 0;
+    if !allowed || !es_matches(s,i,prefix,false) { continue; }
+    let start: i64 = i+len(prefix);
+    if start >= len(s) { continue; }
+    let mut end: i64 = len(s);
+    for j in start..len(s) {
+      let c: i64 = i64(s[j]);
+      if lg_word(c) || (c >= 40 && c <= 47) || (c >= 35 && c <= 38) ||
+         c == 33 || c == 58 || c == 59 || c == 61 || c == 63 || c == 64 || c == 91 || c == 93 || c == 126 { continue; }
+      end = j;
+      break;
+    }
+    if end > start && (settled || end < len(s)) { so_add(inout out,es_span(s,i,end)); }
+  }
+}
+
+// Keep only the overlap needed by the next scan in JS. Each field may contain NUL.
+pub fn login_screen(input: str, tail: str, previous: str, settled: bool, found: bool, inout info: [f64]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if len(info) < 5 { return move out; }
+  if settled { lg_visible(previous,true,inout out); return move out; }
+  let cut: i64 = lg_hold(input);
+  let raw: ref str = es_span(input,0,cut);
+  info[0] = f64(in_units(es_span(input,cut,len(input))));
+  if len(raw) == 0 { return move out; }
+  let scan: String = so_cat(tail,raw);
+  lg_queries(scan,len(tail),inout out);
+  info[1] = f64(len(out));
+  if !found { lg_links(raw,inout out); }
+  info[2] = f64(len(out));
+  let add: String = lg_clean(raw);
+  so_add(inout out,add);
+  if found || len(add) == 0 { return move out; }
+  let all: String = so_cat(previous,add);
+  let region: ref str = lg_suffix(all,262144);
+  if lg_method(region) { info[3] = 1.0; }
+  if so_find(region,0,"accounts.google.com",false) >= 0 {
+    info[4] = 1.0;
+    lg_visible(region,false,inout out);
+  }
+  return move out;
+}
+
+fn lg_suffix(s: str, limit: i64) -> ref str from(s) {
+  if len(s) <= limit { return subview(s,0,len(s)); }
+  let mut left: i64 = limit;
+  for i in (0..len(s)).rev() {
+    let b: i64 = i64(s[i]);
+    if b >= 128 && b < 192 { continue; }
+    let w: i64 = if b >= 240 { 2 } else { 1 };
+    if left < w { return es_span(s,i+in_bytes(in_scalar(s,i)),len(s)); }
+    left = left-w;
+  }
+  return subview(s,0,len(s));
+}
+
+// RPC numbers use binary64, including fractions and exponents.
+fn lg_number(d: crate::json::JsonDocument, id: i64) -> f64 ! alloc {
+  if id < 0 || id >= len(d.tape)/6 || d.tape[6*id] != 3 { return 0.0; }
+  let raw: String = es_text(subview(d.source,d.tape[6*id+1],d.tape[6*id+2]));
+  return so_number(raw);
+}
+
+fn lg_num(d: crate::json::JsonDocument, id: i64, key: str) -> f64 ! alloc
+{ return lg_number(d,lg_field(d,id,key)); }
+
+fn lg_push(inout out: Vec<String>, take value: String) -> () ! alloc {
+  if len(out) < ES_MAX { out = vec_push::<String>(move out,move value); }
+}
+
+fn lg_decimal(inout out: Vec<String>, value: f64) -> () ! alloc {
+  if value > 1.7976931348623157e308 { so_add(inout out,"Infinity"); }
+  else { lg_push(inout out,string_push_f64(string_new(),value)); }
+}
+
+fn lg_range(d: crate::json::JsonDocument, i: i64, configured: f64, limit: f64, minimum: f64, inout out: Vec<String>) -> () ! alloc
+{
+  let slug: i64 = lg_field(d,i,"slug");
+  if crate::access::kind(d,slug) != 4 { return; }
+  let largest: f64 = lg_num(d,i,"max_context_window");
+  let mut window: f64 = lg_num(d,i,"context_window");
+  if configured > 0.0 {
+    window = if largest > 0.0 && largest < configured { largest } else { configured };
+  } else if window <= 0.0 { window = largest; }
+  let cap: f64 = f64_floor(window*0.9);
+  if cap <= minimum { return; }
+  let fallback: f64 = if limit > 0.0 { limit } else { lg_num(d,i,"auto_compact_token_limit") };
+  lg_push(inout out,so_value(d,slug));
+  lg_decimal(inout out,cap);
+  lg_decimal(inout out,if fallback > 0.0 && fallback < cap { fallback } else { cap });
+}
+
+pub fn codex_model_ranges(path: str, window: f64, limit: f64, minimum: f64) -> Vec<String> ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  let mut out: Vec<String> = vec_new::<String>();
+  if fail.code != 0 { return move out; }
+  let parsed: crate::json::JsonParse = lg_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let list: i64 = lg_field(d,0,"models");
+      if list < 0 || list >= len(d.tape)/6 || crate::access::kind(d,list) != 5 { return move out; }
+      let stop: i64 = ho_skip(d,list);
+      let mut i: i64 = list+1;
+      while i < stop invariant 0 <= i && i <= len(d.tape)/6 decreases stop-i {
+        lg_range(d,i,window,limit,minimum,inout out);
+        i = ho_skip(d,i);
+      }
+      return move out;
+    }
+  }
+}
+
+fn lg_denied(d: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  if crate::access::kind(d,id) == 3 { return lg_number(d,id) == 401.0; }
+  let s: String = so_value(d,id);
+  return string_eq(s,"401") || (len(s) == 12 && es_matches(s,0,"unauthorized",true));
+}
+
+fn lg_error(d: crate::json::JsonDocument, err: i64, login: bool, mapped: bool, inout out: Vec<String>) -> () ! alloc
+{
+  let key: i64 = lg_field(d,err,"code");
+  let code: f64 = lg_number(d,key);
+  let data: i64 = lg_field(d,err,"data");
+  if !login && (code == -32600.0 || code == -32601.0) { so_add(inout out,"refused"); }
+  else if !login && (lg_denied(d,key) || lg_denied(d,lg_field(d,data,"codexErrorInfo")) ||
+    lg_denied(d,lg_field(d,data,"errorCode")) || lg_denied(d,lg_field(d,data,"type")) ||
+    lg_denied(d,lg_field(d,data,"status")) || lg_denied(d,lg_field(d,data,"httpStatusCode"))) {
+    so_add(inout out,"auth");
+  } else { so_add(inout out,"error"); }
+  let detail: String = lg_get(d,err,"message");
+  if login { lg_push(inout out,lg_scrub(detail,"",true,mapped)); }
+  else { lg_push(inout out,lg_clip(detail,300,mapped)); }
+}
+
+fn lg_account(d: crate::json::JsonDocument, r: i64, mapped: bool, inout out: Vec<String>) -> () ! alloc
+{
+  let required: i64 = crate::access::boolean(d,lg_field(d,r,"requiresOpenaiAuth"));
+  let a: i64 = lg_field(d,r,"account");
+  let kind: i64 = crate::access::kind(d,a);
+  if required < 0 || (kind > 0 && kind != 6) { return; }
+  so_add(inout out,if required == 1 { "1" } else { "0" });
+  if kind <= 0 { return; }
+  let name: String = lg_get(d,a,"type");
+  if string_eq(name,"chatgpt") {
+    so_add(inout out,"chatgpt");
+    let email: String = lg_get(d,a,"email");
+    let plan: String = lg_get(d,a,"planType");
+    lg_push(inout out,lg_clip(email,200,mapped));
+    lg_push(inout out,lg_clip(plan,200,mapped));
+    so_add(inout out,if len(email) > 0 { "1" } else { "" });
+    so_add(inout out,if len(plan) > 0 { "1" } else { "" });
+  } else if string_eq(name,"apiKey") { so_add(inout out,"api-key"); }
+  else if string_eq(name,"amazonBedrock") { so_add(inout out,"bedrock"); }
+  else { so_add(inout out,"other"); }
+}
+
+// Pass through original subtrees as typed preorder records, without parsing JSON again.
+fn lg_tree(d: crate::json::JsonDocument, id: i64, inout out: Vec<String>) -> () ! alloc {
+  if id < 0 || id >= len(d.tape)/6 { so_add(inout out,"u"); return; }
+  let end: i64 = ho_skip(d,id);
+  for i in id..end {
+    let k: i64 = d.tape[6*i];
+    let a: i64 = d.tape[6*i+1];
+    let b: i64 = d.tape[6*i+2];
+    if k == 7 || k == 4 {
+      match crate::jstr::string_text_owned(d.source,a,b) {
+        crate::jstr::Text::Decoded(text) => { lg_push(inout out,so_cat("s",text)); }
+        crate::jstr::Text::InternalInvariant(code) => { so_add(inout out,"s"); }
+      }
+    } else if k == 5 || k == 6 {
+      let prefix: String = string_from(if k == 5 { "[" } else { "{" });
+      lg_push(inout out,string_push_int(move prefix,d.tape[6*i+5]));
+    } else { lg_push(inout out,es_text(subview(d.source,a,b))); }
+  }
+}
+
+fn lg_reset(d: crate::json::JsonDocument, i: i64) -> f64 ! alloc
+{
+  if lg_num(d,i,"usedPercent") < 100.0 { return 0.0; }
+  let t: f64 = lg_num(d,i,"resetsAt");
+  return if t > 0.0 && t <= 9007199254740991.0 && f64_floor(t) == t { t } else { 0.0 };
+}
+
+fn lg_limits(d: crate::json::JsonDocument, r: i64, inout out: Vec<String>) -> () ! alloc
+{
+  let snapshot: i64 = lg_field(d,r,"rateLimits");
+  if crate::access::kind(d,snapshot) != 6 { return; }
+  let allowed: i64 = crate::access::boolean(d,lg_field(d,r,"ordinaryUsageAllowed"));
+  let limited: bool = allowed == 0 || (allowed < 0 && crate::access::kind(d,lg_field(d,snapshot,"rateLimitReachedType")) == 4);
+  let a: f64 = lg_reset(d,lg_field(d,snapshot,"primary"));
+  let b: f64 = lg_reset(d,lg_field(d,snapshot,"secondary"));
+  lg_decimal(inout out,if !limited { -1.0 } else { if a > b { a } else { b } });
+  lg_tree(d,snapshot,inout out);
+  lg_tree(d,lg_field(d,r,"rateLimitResetCredits"),inout out);
+}
+
+fn lg_label(d: crate::json::JsonDocument, i: i64, key: str, fallback: str, limit: i64, mapped: bool) -> String ! alloc
+{
+  let raw: String = lg_get(d,i,key);
+  let s: ref str = so_trimmed(raw);
+  if len(s) == 0 { return string_from(fallback); }
+  return lg_clip(s,limit,mapped);
+}
+
+fn lg_options(d: crate::json::JsonDocument, list: i64, speed: bool, mapped: bool, inout out: Vec<String>) -> () ! alloc
+{
+  if list >= 0 && list < len(d.tape)/6 && crate::access::kind(d,list) == 5 {
+    let end: i64 = ho_skip(d,list);
+    let mut i: i64 = list+1;
+    let mut count: i64 = 0;
+    while i < end && count < 12
+      invariant 0 <= i && i <= len(d.tape)/6 && 0 <= count && count <= 12
+      decreases end-i
+    {
+      let id: String = lg_get(d,i,if speed { "id" } else { "reasoningEffort" });
+      if len(id) > 0 && in_units(id) <= 40 {
+        so_add(inout out,id);
+        if speed { lg_push(inout out,lg_label(d,i,"name",id,80,mapped)); }
+        lg_push(inout out,lg_label(d,i,"description","",200,mapped));
+        count = count+1;
+      }
+      i = ho_skip(d,i);
+    }
+  }
+  so_add(inout out,"");
+}
+
+fn lg_models(d: crate::json::JsonDocument, r: i64, mapped: bool, inout out: Vec<String>) -> () ! alloc
+{
+  let list: i64 = lg_field(d,r,"data");
+  if list < 0 || list >= len(d.tape)/6 || crate::access::kind(d,list) != 5 { return; }
+  let end: i64 = ho_skip(d,list);
+  let mut i: i64 = list+1;
+  let mut count: i64 = 0;
+  while i < end && count < 40
+    invariant 0 <= i && i <= len(d.tape)/6 && 0 <= count && count <= 40
+    decreases end-i
+  {
+    let model: i64 = lg_field(d,i,"model");
+    let id: String = if crate::access::kind(d,model) == 4 { so_value(d,model) } else { lg_get(d,i,"id") };
+    if len(id) > 0 && in_units(id) <= 120 && crate::access::boolean(d,lg_field(d,i,"hidden")) != 1 {
+      so_add(inout out,id);
+      lg_push(inout out,lg_label(d,i,"displayName",id,80,mapped));
+      lg_push(inout out,lg_label(d,i,"description","",200,mapped));
+      let effort: String = lg_get(d,i,"defaultReasoningEffort");
+      if in_units(effort) <= 40 { so_add(inout out,effort); } else { so_add(inout out,""); }
+      lg_options(d,lg_field(d,i,"supportedReasoningEfforts"),false,mapped,inout out);
+      lg_options(d,lg_field(d,i,"serviceTiers"),true,mapped,inout out);
+      count = count+1;
+    }
+    i = ho_skip(d,i);
+  }
+}
+
+fn lg_either(d: crate::json::JsonDocument, i: i64, a: str, b: str) -> i64
+{
+  let first: i64 = lg_field(d,i,a);
+  if crate::access::kind(d,first) > 0 { return first; }
+  return lg_field(d,i,b);
+}
+
+fn lg_policy(d: crate::json::JsonDocument, r: i64, managed: bool, inout out: Vec<String>) -> () ! alloc
+{
+  let i: i64 = lg_field(d,r,if managed { "requirements" } else { "config" });
+  let key: i64 = if managed { lg_either(d,i,"cliAuthCredentialsStore","cli_auth_credentials_store") }
+    else { lg_either(d,i,"cli_auth_credentials_store","cliAuthCredentialsStore") };
+  let mode: String = so_value(d,key);
+  if managed && crate::access::kind(d,key) <= 0 { so_add(inout out,""); }
+  else if string_eq(mode,"file") || string_eq(mode,"auto") || string_eq(mode,"keyring") || string_eq(mode,"ephemeral") {
+    so_add(inout out,mode);
+  } else { so_add(inout out,"?"); }
+  if !managed {
+    lg_decimal(inout out,lg_num(d,i,"model_context_window"));
+    lg_decimal(inout out,lg_num(d,i,"model_auto_compact_token_limit"));
+    return;
+  }
+  let list: i64 = lg_either(d,i,"allowedLoginMethods","allowed_login_methods");
+  if list < 0 || list >= len(d.tape)/6 || crate::access::kind(d,list) != 5 { return; }
+  let end: i64 = ho_skip(d,list);
+  let mut j: i64 = list+1;
+  while j < end invariant 0 <= j && j <= len(d.tape)/6 decreases end-j {
+    let method: String = so_value(d,j);
+    if string_eq(method,"chatgpt") { so_add(inout out,"1"); return; }
+    j = ho_skip(d,j);
+  }
+  so_add(inout out,"0");
+}
+
+fn lg_device(d: crate::json::JsonDocument, r: i64, inout out: Vec<String>) -> () ! alloc
+{
+  let kind: String = lg_get(d,r,"type");
+  let id: i64 = lg_field(d,r,"loginId");
+  if !string_eq(kind,"chatgptDeviceCode") || crate::access::kind(d,id) != 4 { return; }
+  let code: String = lg_get(d,r,"userCode");
+  let url: String = lg_get(d,r,"verificationUrl");
+  if len(code) == 0 || len(url) == 0 { return; }
+  lg_push(inout out,so_value(d,id));
+  so_add(inout out,code);
+  so_add(inout out,url);
+}
+
+fn lg_result(d: crate::json::JsonDocument, r: i64, method: str, login: bool, mapped: bool, inout out: Vec<String>) -> () ! alloc
+{
+  if method == "account/read" { lg_account(d,r,mapped,inout out); }
+  else if method == "account/rateLimits/read" { lg_limits(d,r,inout out); }
+  else if method == "model/list" { lg_models(d,r,mapped,inout out); }
+  else if method == "configRequirements/read" { lg_policy(d,r,true,inout out); }
+  else if method == "config/read" {
+    if crate::access::kind(d,r) <= 1 || (crate::access::kind(d,r) == 3 && lg_number(d,r) == 0.0)
+      || (crate::access::kind(d,r) == 4 && lg_empty(d,r)) { return; }
+    lg_policy(d,r,false,inout out);
+  }
+  else if method == "account/rateLimitResetCredit/consume" { lg_push(inout out,lg_get(d,r,"outcome")); }
+  else if login && method == "account/login/start" { lg_device(d,r,inout out); }
+}
+
+fn lg_empty(d: crate::json::JsonDocument, i: i64) -> bool ! alloc {
+  let value: String = so_value(d,i);
+  return len(value) == 0;
+}
+
+// Requests are alternating id and method strings. Late replies keep their own method.
+pub fn codex_frame(line: str, requests: Vec<String>, login: bool, mapped: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let parsed: crate::json::JsonParse = lg_json(line);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { so_add(inout out,"bad"); return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let method: i64 = lg_field(d,0,"method");
+      let id: i64 = lg_field(d,0,"id");
+      if crate::access::kind(d,method) == 4 {
+        so_add(inout out,"notify");
+        lg_push(inout out,so_value(d,method));
+        lg_tree(d,id,inout out);
+        let params: i64 = lg_field(d,0,"params");
+        if login && crate::access::kind(d,params) == 6 { lg_tree(d,params,inout out); }
+        return move out;
+      }
+      let key: String = so_value(d,id);
+      if len(key) == 0 { return move out; }
+      for j in 0..len(requests) {
+        if j%2 != 0 || j+1 >= len(requests) || !string_eq(vec_get::<String>(requests,j),key) { continue; }
+        so_add(inout out,"reply");
+        so_add(inout out,key);
+        let err: i64 = lg_field(d,0,"error");
+        if err >= 0 { lg_error(d,err,login,mapped,inout out); }
+        else {
+          so_add(inout out,"ok");
+          lg_result(d,lg_field(d,0,"result"),vec_get::<String>(requests,j+1),login,mapped,inout out);
+        }
+        break;
+      }
+      return move out;
+    }
+  }
+}
+
+// Preserve cancellation, cleanup and expiration precedence across both checks.
+pub fn codex_login_outcome(state: str, blocked: bool, chatgpt: bool, cancelled: bool, expired: bool, failed: bool) -> String ! alloc {
+  if state == "probe" {
+    if blocked { return string_from("blocked"); }
+    return string_from(if chatgpt { "verify" } else { "out" });
+  }
+  if state == "fresh" || state == "blocked" || state == "nofile" || state == "stale" { return string_from(state); }
+  if expired { return string_from("expired"); }
+  if cancelled { return string_from("cancel"); }
+  if failed { return string_from("failed"); }
+  return string_from("pending");
+}
+
+// Select the iterative reader before parsing if the shared parser's stack could overflow.
+fn lg_deep(s: str) -> bool {
+  if len(s) < 258 { return false; }
+  let mut level: i64 = 0;
+  let mut quoted: bool = false;
+  let mut escaped: bool = false;
+  for i in 0..len(s) invariant 0 <= level && level <= 128 {
+    let c: i64 = i64(s[i]);
+    if escaped { escaped = false; continue; }
+    if c == 34 { quoted = !quoted; continue; }
+    if quoted { escaped = c == 92; continue; }
+    if c == 123 || c == 91 {
+      if level == 128 { return true; }
+      level = level+1;
+    } else if (c == 125 || c == 93) && level > 0 { level = level-1; }
+  }
+  return false;
+}
+
+// Use the manifest scanner for atoms and the parent slot as the container stack.
+fn lg_record(b: [u8], inout p: LoManifestCursor, c: i64, key: bool) -> i64 ! alloc {
+  if c == 34 {
+    if !lo_manifest_string(b,inout p,false,key) { return -1; }
+    return if key { 7 } else { 4 };
+  }
+  if key { return -1; }
+  if c == 91 { return 5; }
+  if c == 123 { return 6; }
+  if !lo_manifest_atom(b,inout p,c) { return -1; }
+  if c == 110 { return 0; }
+  if c == 102 { return 1; }
+  if c == 116 { return 2; }
+  return 3;
+}
+
+fn lg_tape(b: [u8], inout tape: [i64]) -> bool ! alloc {
+  let mut p: LoManifestCursor = LoManifestCursor { at: 0, text: string_new() };
+  let mut parent: i64 = -1;
+  let mut state: i64 = LO_ROOT;
+  for step in 0..len(b) {
+    if p.at < 0 || p.at >= len(b) { break; }
+    let start: i64 = p.at;
+    let c: i64 = i64(b[start]);
+    p.at = start+1;
+    if c == 32 || c == 9 || c == 10 || c == 13 { continue; }
+    if state == LO_DONE { return false; }
+    if (c == 125 && (state == LO_OBJECT_START || state == LO_OBJECT_END))
+      || (c == 93 && (state == LO_ARRAY_START || state == LO_ARRAY_END)) {
+      if parent < 0 || parent >= len(tape)/6 { return false; }
+      tape[6*parent+2] = p.at;
+      tape[6*parent+3] = len(tape)/6;
+      parent = tape[6*parent+4];
+      if parent < 0 { state = LO_DONE; }
+      else if parent < len(tape)/6 { state = if tape[6*parent] == 5 { LO_ARRAY_END } else { LO_OBJECT_END }; }
+      else { return false; }
+      continue;
+    }
+    if state == LO_OBJECT_END || state == LO_ARRAY_END {
+      if c != 44 { return false; }
+      state = if state == LO_OBJECT_END { LO_KEY } else { LO_ELEMENT };
+      continue;
+    }
+    if state == LO_COLON {
+      if c != 58 { return false; }
+      state = LO_VALUE;
+      continue;
+    }
+    let key: bool = state == LO_OBJECT_START || state == LO_KEY;
+    let kind: i64 = lg_record(b,inout p,c,key);
+    if kind < 0 || len(tape) > crate::json::MAX_TAPE-6 { return false; }
+    let id: i64 = len(tape)/6;
+    if !key && parent >= 0 && parent < len(tape)/6 {
+      let count: i64 = tape[6*parent+5];
+      if count >= ES_MAX { return false; }
+      tape[6*parent+5] = count+1;
+    }
+    arr_push(inout tape,kind,start,p.at,id+1,parent,0);
+    if kind == 5 || kind == 6 {
+      parent = id;
+      state = if kind == 5 { LO_ARRAY_START } else { LO_OBJECT_START };
+    } else if key { state = LO_COLON; }
+    else if state == LO_ROOT { state = LO_DONE; }
+    else if state == LO_VALUE { state = LO_OBJECT_END; }
+    else { state = LO_ARRAY_END; }
+  }
+  return state == LO_DONE && p.at == len(b);
+}
+
+// Only local record facts are needed for checked sibling walks.
+fn lg_local(t: [i64], n: i64) -> bool
+  ensures result ==> (len(t) >= 6 && len(t)%6 == 0 && len(t) <= crate::json::MAX_TAPE)
+  ensures result ==> (forall j in 0..len(t)/6: (0 <= t[6*j] && t[6*j] <= 7))
+  ensures result ==> (forall j in 0..len(t)/6: (0 <= t[6*j+1] && t[6*j+1] < t[6*j+2] && t[6*j+2] <= n))
+  ensures result ==> (forall j in 0..len(t)/6: (j < t[6*j+3] && t[6*j+3] <= len(t)/6))
+  ensures result ==> (forall j in 0..len(t)/6: ((t[6*j] <= 4 || t[6*j] == 7) ==> t[6*j+3] == j+1))
+{
+  if len(t) < 6 || len(t)%6 != 0 || len(t) > crate::json::MAX_TAPE { return false; }
+  for i in 0..len(t)/6
+    invariant forall j in 0..i: (0 <= t[6*j] && t[6*j] <= 7)
+    invariant forall j in 0..i: (0 <= t[6*j+1] && t[6*j+1] < t[6*j+2] && t[6*j+2] <= n)
+    invariant forall j in 0..i: (j < t[6*j+3] && t[6*j+3] <= len(t)/6)
+    invariant forall j in 0..i: ((t[6*j] <= 4 || t[6*j] == 7) ==> t[6*j+3] == j+1)
+  {
+    let k: i64 = t[6*i];
+    let skip: i64 = t[6*i+3];
+    if k < 0 || k > 7 || t[6*i+1] < 0 || t[6*i+1] >= t[6*i+2] || t[6*i+2] > n { return false; }
+    if skip <= i || skip > len(t)/6 || ((k <= 4 || k == 7) && skip != i+1) { return false; }
+  }
+  return true;
+}
+
+fn lg_iter(b: [u8]) -> crate::json::JsonParse from(b) ! alloc
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_local(variant_field(result, crate::json::JsonParse::Parsed, document))
+{
+  let mut tape: [i64] = alloc(0,0);
+  if len(b) > crate::json::MAX_INPUT { return crate::json::parse_failed(0,1); }
+  let valid: bool = lg_tape(b,inout tape);
+  if !valid || !lg_local(tape,len(b)) {
+    return crate::json::parse_failed(0,5);
+  }
+  return crate::json::JsonParse::Parsed(crate::json::JsonDocument { source: b, tape: move tape });
+}
+
+fn lg_json(text: str) -> crate::json::JsonParse from(text) ! alloc
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_local(variant_field(result, crate::json::JsonParse::Parsed, document))
+{
+  if lg_deep(text) { return lg_iter(str_bytes(text)); }
+  return es_json(text);
+}
+
+pub fn account_name_check(raw: str, taken: Vec<String>) -> String ! alloc {
+  let name: ref str = so_trimmed(raw);
+  if len(name) == 0 || len(name) > 160 { return string_new(); }
+  let mut count: i64 = 0;
+  for ch in name.chars() invariant 0 <= count && count <= 40 {
+    let c: i64 = i64(ch);
+    if count >= 40 || c < 32 || (127 <= c && c <= 159) || c == 8232 || c == 8233 { return string_new(); }
+    count = count+1;
+  }
+  if len(taken) > 0 {
+    let key: String = name.to_lowercase();
+    for i in 0..len(taken) {
+      let other: ref str = vec_get::<String>(taken,i);
+      let lower: String = other.to_lowercase();
+      if lower == key { return string_from("\0"); }
+    }
+  }
+  return string_from(name);
+}

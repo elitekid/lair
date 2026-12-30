@@ -15,7 +15,7 @@ export const LOGIN_PAGES = new Map<string, LoginPage>([
   ['agy', { test: isAgyLoginPage }],
 ]);
 /**
- * Additional account login patterns follow CLAUDE_LOGIN_PAGE in claude-login.ts for Claude
+ * Additional account login patterns follow the Claude URL check in native/processes/login.pruv for Claude
  * and the primary account's x.ai device code URL for Grok.
  * Restrict Codex to https://auth.openai.com/.
  */
