@@ -1,0 +1,1339 @@
+// Tailscale Serve and read-only LocalAPI queries. Only the caller owns settings and serialization.
+pub trusted rust type TsCancel = "::pruv_fs::Cancel";
+trusted rust fn cancelled(flag: TsCancel) -> bool ! fs ensures true = "::pruv_fs::cancelled";
+
+pub fn ts_binary() -> String ! fs, alloc {
+  if is_windows() {
+    let path: str = "C:\\Program Files\\Tailscale\\tailscale.exe";
+    if rg_exists(path) { return string_from(path); }
+  } else if TS_MAC == 1 {
+    if rg_exists("/opt/homebrew/bin/tailscale") { return string_from("/opt/homebrew/bin/tailscale"); }
+    if rg_exists("/usr/local/bin/tailscale") { return string_from("/usr/local/bin/tailscale"); }
+    let app: str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+    if rg_exists(app) { return string_from(app); }
+  } else {
+    if rg_exists("/usr/bin/tailscale") { return string_from("/usr/bin/tailscale"); }
+    if rg_exists("/usr/sbin/tailscale") { return string_from("/usr/sbin/tailscale"); }
+    if rg_exists("/usr/local/bin/tailscale") { return string_from("/usr/local/bin/tailscale"); }
+  }
+  return string_new();
+}
+
+fn ts_reason(text: str) -> String ! alloc { return ps_cut(so_trimmed(text),200,true); }
+
+fn ts_bool(value: bool) -> str ! alloc { return if value { "true" } else { "false" }; }
+
+fn ts_prop(name: str, text: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_prop(inout fields,name,text);
+  return ps_obj(fields);
+}
+
+fn ts_decimal(text: str) -> i64 {
+  let mut n: i64 = 0;
+  for i in 0..len(text) invariant 0 <= n && n <= 65535 {
+    let c: i64 = text[i];
+    if c < 48 || c > 57 { return -1; }
+    n = n*10+c-48;
+    if n > 65535 { return -1; }
+  }
+  return n;
+}
+
+// R-7-9 requires an fs or proc declaration on every explicit --napi-sync
+// entry. The URL, up and patch decisions themselves perform no I/O.
+pub fn ts_approval_url(value: str) -> bool ! fs {
+  let mut start: i64 = 0;
+  let mut end: i64 = len(value);
+  for i in 0..len(value) {
+    if value[i] > 32 { break; }
+    start = i+1;
+  }
+  for i in (0..len(value)).rev() {
+    if value[i] > 32 { break; }
+    end = i;
+  }
+  let s: ref str = es_span(value,start,end);
+  if len(s) < 6 || !es_matches(s,0,"https:",true) { return false; }
+  for i in 6..len(s) { if s[i] > 127 { return false; } }
+  let mut host: i64 = 6;
+  let mut stop: i64 = len(s);
+  for i in 6..len(s) invariant 6 <= host && host <= i {
+    let c: i64 = s[i];
+    if c == 47 || c == 92 {
+      if host == i && es_octet(s,i-1) != 64 { host = i+1; continue; }
+      stop = i;
+      break;
+    }
+    if c == 63 || c == 35 { stop = i; break; }
+    if c == 64 { host = i+1; }
+  }
+  let authority: ref str = es_span(s,host,stop);
+  if !es_matches(authority,0,"login.tailscale.com",true) { return false; }
+  if len(authority) == 19 { return true; }
+  return es_octet(authority,19) == 58 && ts_decimal(es_span(authority,20,len(authority))) >= 0;
+}
+
+fn ts_url_end(s: str, at: i64, login: bool) -> i64
+  requires 0 <= at && at <= len(s)
+  ensures at <= result && result <= len(s)
+{
+  for i in at..len(s) {
+    let c: i64 = s[i];
+    if es_space(s,i) > 0 || (login && (c == 34 || c == 39 || c == 60 || c == 62)) { return i; }
+  }
+  return len(s);
+}
+
+pub fn ts_login_url(out: str, err: str) -> String ! fs, alloc {
+  let s: String = so_wrap(out,"\n",err);
+  let mut skip: i64 = 0;
+  for i in 0..len(s) {
+    if i < skip || i+8 >= len(s) || !es_matches(s,i,"https://",false) { continue; }
+    skip = ts_url_end(s,i+8,true);
+    let mut end: i64 = skip;
+    while end > i+8 invariant i+8 <= end && end <= len(s) decreases end {
+      let c: i64 = s[end-1];
+      if c != 46 && c != 44 && c != 59 && c != 41 { break; }
+      end = end-1;
+    }
+    let url: ref str = es_span(s,i,end);
+    if ts_approval_url(url) { return string_from(url); }
+  }
+  return string_new();
+}
+
+fn ts_needs_app(s: str) -> bool ! alloc {
+  for i in 0..len(s) {
+    if !es_matches(s,i,"requires",true) { continue; }
+    let mut p: i64 = i+8;
+    let mut found: bool = true;
+    let words: str = "mentioning all non-default flags";
+    for word in words.split(' ') {
+      if es_space(s,p) == 0 { found = false; break; }
+      p = so_skip_spaces(s,p);
+      if p < 0 || p > len(s)-len(word) || !es_matches(s,p,word,true) { found = false; break; }
+      p = p+len(word);
+    }
+    if found { return true; }
+  }
+  return false;
+}
+
+pub fn ts_up_output(out: str, err: str) -> String ! fs, alloc {
+  let text: String = so_wrap(err,"\n",out);
+  if ts_needs_app(text) { return string_from("{\"result\":\"needs-app\",\"detailKey\":\"desktopRemote.tsUp.needsApp\"}"); }
+  if so_find(text,0,"access denied",true) >= 0 || so_find(text,0,"permission denied",true) >= 0 {
+    let hint: str = if is_windows() { "null" } else { "\"sudo tailscale up\"" };
+    return so_wrap("{\"result\":\"denied\",\"hint\":",hint,",\"detailKey\":\"desktopRemote.tsUp.denied\"}");
+  }
+  return string_new();
+}
+
+fn ts_scrub(text: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(text) {
+    if i < start || es_fold(i64(text[i])) != 104 { continue; }
+    let width: i64 = if es_matches(text,i,"https://",true) { 8 } else if es_matches(text,i,"http://",true) { 7 } else { 0 };
+    if width == 0 || i+width >= len(text) || es_space(text,i+width) > 0 { continue; }
+    ps_put(inout out,es_span(text,start,i));
+    ps_put(inout out,"[url]");
+    start = ts_url_end(text,i+width,false);
+  }
+  ps_put(inout out,es_span(text,start,len(text)));
+  return ts_reason(out);
+}
+
+pub fn ts_up_result(state: str, timed_out: bool, out: str, err: str, code: str) -> String ! fs, alloc {
+  if state == "Running" { return string_from("{\"result\":\"running\"}"); }
+  if state == "NeedsMachineAuth" { return string_from("{\"result\":\"machine-auth\",\"detailKey\":\"desktopRemote.tsUp.machineAuth\"}"); }
+  if timed_out { return string_from("{\"result\":\"error\",\"detailKey\":\"desktopRemote.tsUp.timeout\"}"); }
+  let mut why: String = if len(err) > 0 { ts_scrub(err) } else { ts_scrub(out) };
+  if len(why) == 0 { why = so_cat("exit ",code); }
+  let args: String = ts_prop("reason",why);
+  return so_wrap("{\"result\":\"error\",\"detailKey\":\"desktopRemote.tsUp.failed\",\"detailArgs\":",args,"}");
+}
+
+struct TsRun { out: String, err: String, code: i64, timed_out: bool, approval: String, failed: bool, overflow: bool }
+
+fn ts_spawn_error(file: str) -> TsRun ! fs, alloc {
+  // The process API exposes a spawn category, not errno. Check the path again.
+  let mut err: i64 = 0;
+  let mut code: String = string_from("ENOENT");
+  if rg_exists(file) {
+    if !lo_file(file) { code = string_from("EACCES"); }
+    else if !is_windows() {
+      if !rg_access(file,1,inout err) { code = string_from("EACCES"); }
+    }
+  }
+  let prefix: String = so_wrap("spawn ",file," ");
+  return TsRun { out: string_new(), err: so_cat(prefix,code), code: -1, timed_out: false,
+    approval: string_new(), failed: true, overflow: false };
+}
+
+fn ts_args(socket: str, args: Vec<String>) -> Vec<String> ! alloc {
+  let mut list: Vec<String> = vec_new::<String>();
+  if len(socket) > 0 {
+    let option: String = so_cat("--socket=",socket);
+    so_add(inout list,option);
+  }
+  for i in 0..len(args) { so_add(inout list,vec_get::<String>(args,i)); }
+  return move list;
+}
+
+fn ts_command(file: str, args: Vec<String>) -> String ! alloc {
+  let mut cmd: String = string_from(file);
+  for i in 0..len(args) {
+    ps_put(inout cmd," ");
+    ps_put(inout cmd,vec_get::<String>(args,i));
+  }
+  return move cmd;
+}
+
+fn ts_exec(flag: TsCancel, file: str, args: Vec<String>, ms: i64, query: bool) -> TsRun ! fs, proc, alloc
+  requires 1 <= ms && ms <= 60000
+{
+  if len(file) == 0 { return ts_spawn_error(file); }
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) invariant len(argv) <= i {
+    vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i)));
+  }
+  let names: ProcessArgs = proc_args_push(proc_args_new(),"TAILSCALE_BE_CLI");
+  let values: ProcessArgs = proc_args_push(proc_args_new(),"1");
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let cap: i64 = if query { 4194304 } else { 16777216 };
+  let s: ExecStatus = proc_exec(file,argv,"",names,values,true,input,-1,
+    inout out,cap,inout err,1048576,false,ms,3000,3000,flag);
+  if !s.spawned { return ts_spawn_error(file); }
+  let code: i64 = if s.exited && s.code >= 0 { s.code } else { -1 };
+  return TsRun { out: es_text(out), err: es_text(err), code: code, timed_out: s.timed_out,
+    approval: string_new(), failed: code != 0 || s.error != 0 || s.timed_out || s.cancelled || s.overflow || s.err_total > 1048576,
+    overflow: s.overflow };
+}
+
+fn ts_chunk(inout buf: [u8], chunk: [u8]) -> bool ! alloc {
+  if len(buf) >= 1048576 || len(chunk) == 0 { return false; }
+  let left: i64 = 1048576-len(buf);
+  let n: i64 = if len(chunk) < left { len(chunk) } else { left };
+  arr_append(inout buf,chunk,0,n);
+  return true;
+}
+
+fn ts_arg(take list: ProcessArgs, text: str) -> ProcessArgs ! alloc
+  requires proc_args_len(list) < ES_MAX
+{
+  return proc_args_push(move list,text);
+}
+
+// Stage 0 waits for completion or approval, 1 waits after TERM, 2 after KILL.
+// An end event can precede child exit. Keep the timed wait in that case.
+fn ts_watch(flag: TsCancel, file: str, args: Vec<String>) -> TsRun ! fs, proc, async, net, alloc {
+  let mut argv: ProcessArgs = proc_args_new();
+  for i in 0..len(args) {
+    if proc_args_len(argv) < ES_MAX { argv = ts_arg(move argv,vec_get::<String>(args,i)); }
+  }
+  let names: ProcessArgs = proc_args_push(proc_args_new(),"TAILSCALE_BE_CLI");
+  let values: ProcessArgs = proc_args_push(proc_args_new(),"1");
+  let mut child: Process = proc_spawn_env(file,argv,"",names,values);
+  if !proc_ok(child) {
+    match proc_wait(move child) { Ok(code) => {} Err(error) => {} }
+    return ts_spawn_error(file);
+  }
+  let pid: i64 = proc_pid(child);
+  child = proc_close_stdin(move child);
+  let mut jobs: Loop = ev_new(1);
+  if !proc_ok(child) || !ev_ok(jobs) || ev_count(jobs) >= ev_cap(jobs) {
+    match proc_kill(move child) { Ok(code) => {} Err(error) => {} }
+    match ev_close(move jobs) { Ok(count) => {} Err(error) => {} }
+    return ts_spawn_error(file);
+  }
+  jobs = ev_add_process(move jobs,move child);
+  let at: i64 = ev_last(jobs);
+  let mut deadline: i64 = ev_now_ms(jobs)+60000;
+  let mut stage: i64 = 0;
+  let mut ended: bool = false;
+  let mut timeout: bool = false;
+  let mut exit_code: i64 = -1;
+  let mut url: String = string_new();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  for step in 0..ES_MAX {
+    if !ev_ok(jobs) || at < 0 || at >= ev_cap(jobs) || ev_kind(jobs,at) != 3 { break; }
+    // The environment sets the flag at teardown so that quitting never waits for the CLI.
+    if cancelled(flag) {
+      if pid > 0 { let sent: i64 = proc_signal_raw(pid,false,9); }
+      break;
+    }
+    jobs = ev_refresh(move jobs);
+    let now: i64 = ev_now_ms(jobs);
+    if !ev_ok(jobs) || deadline > now+60000 { break; }
+    if now >= deadline || (stage == 0 && len(url) > 0) {
+      if stage == 2 { break; }
+      if stage == 0 { timeout = now >= deadline; }
+      if pid > 0 {
+        let sent: i64 = proc_signal_raw(pid,false,if stage == 0 { 15 } else { 9 });
+      }
+      stage = if stage == 0 { 1 } else { 2 };
+      deadline = now+3000;
+      continue;
+    }
+    if ended {
+      if at < 0 || at >= ev_cap(jobs) || ev_kind(jobs,at) != 3 { break; }
+      jobs = ev_proc_wait_for(move jobs,at,if deadline-now < 100 { deadline-now } else { 100 });
+      if ev_ok(jobs) && at < ev_cap(jobs) && ev_kind(jobs,at) == 0 {
+        exit_code = ev_exit(jobs);
+        break;
+      }
+      continue;
+    }
+    let slice: i64 = if deadline-now < 100 { deadline } else { now+100 };
+    jobs = ev_wait_until(move jobs,slice);
+    if !ev_ok(jobs) { break; }
+    if ev_event_kind(jobs) == 0 { continue; }
+    if ev_event_kind(jobs) == 3 { ended = true; continue; }
+    if ev_event_kind(jobs) != 1 { break; }
+    for stream in 1..3 {
+      if !ev_ok(jobs) || at < 0 || at >= ev_cap(jobs) || ev_kind(jobs,at) != 3 { break; }
+      jobs = ev_proc_read(move jobs,at,stream,65536);
+      let chunk: [u8] = ev_bytes(jobs);
+      let mut changed: bool = false;
+      if stream == 1 { changed = ts_chunk(inout out,chunk); }
+      else { changed = ts_chunk(inout err,chunk); }
+      if changed && len(url) == 0 {
+        let stdout: String = es_text(out);
+        let stderr: String = es_text(err);
+        url = ts_login_url(stdout,stderr);
+        if len(url) > 0 && stage == 0 { break; }
+      }
+    }
+  }
+  match ev_close(move jobs) { Ok(count) => {} Err(error) => {} }
+  return TsRun { out: es_text(out), err: es_text(err), code: exit_code, timed_out: timeout,
+    approval: move url, failed: timeout || exit_code != 0, overflow: false };
+}
+
+fn ts_status_args(serve: bool) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  if serve { so_add(inout args,"serve"); }
+  so_add(inout args,"status");
+  so_add(inout args,"--json");
+  return move args;
+}
+
+fn ts_status(flag: TsCancel, file: str, socket: str, serve: bool) -> TsRun ! fs, proc, alloc {
+  let args: Vec<String> = ts_status_args(serve);
+  let full: Vec<String> = ts_args(socket,args);
+  return ts_exec(flag,file,full,8000,false);
+}
+
+// Select exactly the span passed to JSON.parse, including any intervening junk.
+fn ts_object(text: str) -> ref str from(text) {
+  let start: i64 = so_find(text,0,"{",false);
+  if start >= 0 {
+    for i in (0..len(text)).rev() {
+      if text[i] == 125 { return es_span(text,start,i+1); }
+    }
+  }
+  return es_span(text,0,0);
+}
+
+// Walk direct children on the tape. A repeated decoded key replaces its value.
+fn ts_field(d: crate::json::JsonDocument, id: i64, key: str) -> i64 ! alloc {
+  if rg_kind(d,id) == 5 {
+    let index: i64 = lo_bin_order(key);
+    let stop: i64 = phone_end(d,id,5);
+    if index < 0 || index >= 4294967295 || stop == 0 { return -1; }
+    let mut item: i64 = id+1;
+    for pos in 0..index {
+      if item < 0 || item >= stop { return -1; }
+      item = phone_next(d,item);
+    }
+    return if item < stop { item } else { -1 };
+  }
+  let end: i64 = phone_end(d,id,6);
+  if end == 0 { return -1; }
+  let mut value: i64 = -1;
+  let mut j: i64 = id+1;
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases end-j
+  {
+    if j+1 >= len(d.tape)/6 { break; }
+    let name: String = ps_key(d,j);
+    if string_eq(name,key) { value = j+1; }
+    j = phone_next(d,j+1);
+  }
+  return value;
+}
+
+fn ts_string(d: crate::json::JsonDocument, id: i64, key: str) -> String ! alloc {
+  return rg_string(d,ts_field(d,id,key));
+}
+
+fn ts_true(d: crate::json::JsonDocument, id: i64, key: str) -> bool ! alloc {
+  return rg_kind(d,ts_field(d,id,key)) == 2;
+}
+
+fn ts_truth(d: crate::json::JsonDocument, id: i64) -> bool {
+  if rg_kind(d,id) == 3 { return pv_number(d,id) != 0.0; }
+  return phone_truth(d,id);
+}
+
+fn ts_port(d: crate::json::JsonDocument, id: i64, key: str) -> i64 ! alloc {
+  let n: f64 = pv_number(d,ts_field(d,id,key));
+  if n >= 1.0 && n <= 65535.0 && f64_floor(n) == n { return i64(n); }
+  return 0;
+}
+
+// Existing settings use nullish defaults. Only a request or marker is validated.
+const TS_UNSET: i64 = -9007199254740992;
+fn ts_integer(d: crate::json::JsonDocument, id: i64, key: str, fallback: i64) -> i64 ! alloc {
+  let item: i64 = ts_field(d,id,key);
+  if rg_kind(d,item) != 3 { return fallback; }
+  let n: f64 = pv_number(d,item);
+  if n >= -9007199254740991.0 && n <= 9007199254740991.0 && f64_floor(n) == n { return i64(n); }
+  return fallback;
+}
+
+fn ts_keys(d: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  let end: i64 = phone_end(d,id,6);
+  if end == 0 { return move keys; }
+  let mut j: i64 = id+1;
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases end-j
+  {
+    if j+1 >= len(d.tape)/6 { break; }
+    if len(keys) < ES_MAX { keys = vec_push::<String>(move keys,ps_key(d,j)); }
+    j = phone_next(d,j+1);
+  }
+  return move keys;
+}
+
+// Object.values enumerates array indices first and preserves the insertion
+// position of other names, even when assigned more than once.
+fn ts_values(d: crate::json::JsonDocument, id: i64) -> [i64] ! alloc {
+  let mut ids: [i64] = alloc(0,0);
+  let array: bool = rg_kind(d,id) == 5;
+  let end: i64 = phone_end(d,id,if array { 5 } else { 6 });
+  if end == 0 { return move ids; }
+  let mut latest: HashMap<String,i64> = map_new::<String,i64>();
+  let mut order: Vec<String> = vec_new::<String>();
+  let mut indices: [i64] = alloc(0,0);
+  let mut j: i64 = id+1;
+  while j < end
+    invariant 0 <= j && j <= len(d.tape)/6
+    decreases end-j
+  {
+    if array {
+      arr_push(inout ids,j);
+      j = phone_next(d,j);
+    } else {
+      if j+1 >= len(d.tape)/6 { break; }
+      let key: String = ps_key(d,j);
+      if !map_contains::<String,i64>(latest,key) {
+        let index: i64 = lo_bin_order(key);
+        if index >= 0 && index < 4294967295 { arr_push(inout indices,index); }
+        else { so_add(inout order,key); }
+      }
+      if len(latest) < ES_MAX { latest = map_insert::<String,i64>(move latest,move key,j+1); }
+      j = phone_next(d,j+1);
+    }
+  }
+  arr_sort(inout indices);
+  for i in 0..len(indices) {
+    let key: String = ps_num(indices[i]);
+    if let Some(node) = map_get::<String,i64>(latest,key) { arr_push(inout ids,node); }
+  }
+  for i in 0..len(order) {
+    if let Some(node) = map_get::<String,i64>(latest,vec_get::<String>(order,i)) { arr_push(inout ids,node); }
+  }
+  return move ids;
+}
+
+pub fn ts_read(flag: TsCancel, socket: str, args: Vec<String>) -> String ! fs, proc, alloc {
+  let file: String = ts_binary();
+  let full: Vec<String> = ts_args(socket,args);
+  let run: TsRun = ts_exec(flag,file,full,8000,true);
+  if run.failed {
+    let mut message: String = string_from(run.err);
+    if len(message) == 0 {
+      if run.overflow { message = string_from("stdout maxBuffer length exceeded"); }
+      else {
+        let cmd: String = ts_command(file,full);
+        message = so_cat("Command failed: ",cmd);
+      }
+    }
+    let reason: String = ts_reason(message);
+    return ts_prop("error",reason);
+  }
+  if so_find(run.out,0,"{",false) < 0 {
+    if len(so_trimmed(run.out)) == 0 { return ts_prop("json","{}"); }
+    return ts_prop("key","wireDoor.tailscale.notJson");
+  }
+  let json: ref str = ts_object(run.out);
+  let parsed: crate::json::JsonParse = es_json(json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ts_prop("key","wireDoor.tailscale.parseFailed"); }
+    crate::json::JsonParse::Parsed(d) => { return ts_prop("json",json); }
+  }
+}
+
+// Rust Display uses fixed notation even outside JS's [1e-6,1e21) range.
+fn ts_number_key(n: f64) -> String ! alloc {
+  if n == 0.0 { return string_from("0"); }
+  if !f64_is_finite(n) { return string_from(if n < 0.0 { "-Infinity" } else { "Infinity" }); }
+  let plain: String = string_push_f64(string_new(),n);
+  let start: i64 = if n < 0.0 { 1 } else { 0 };
+  let digits: ref str = es_span(plain,start,len(plain));
+  let tiny: bool = digits.starts_with("0.000000");
+  if !tiny && len(so_before(digits,46)) <= 21 { return string_from(plain); }
+  let mut first: i64 = 0;
+  let mut end: i64 = len(digits);
+  if tiny {
+    for i in 2..len(digits) { if digits[i] != 48 { first = i; break; } }
+  }
+  for i in (0..len(digits)).rev() {
+    if digits[i] != 48 { break; }
+    end = i;
+  }
+  if first < 0 || first >= end || end > len(digits) { return string_from(plain); }
+  let mut key: String = string_from(es_span(plain,0,start));
+  ps_put(inout key,es_span(digits,first,first+1));
+  if end > first+1 { ps_put(inout key,"."); ps_put(inout key,es_span(digits,first+1,end)); }
+  ps_put(inout key,if tiny { "e-" } else { "e+" });
+  ps_number(inout key,if tiny { first-1 } else { len(digits)-1 });
+  return move key;
+}
+
+fn ts_login(d: crate::json::JsonDocument, uid: i64) -> i64 ! alloc {
+  let kind: i64 = rg_kind(d,uid);
+  let mut key: String = string_new();
+  if kind == 4 { key = rg_string(d,uid); }
+  else if kind == 3 { key = ts_number_key(pv_number(d,uid)); }
+  else if kind == 2 { key = string_from("true"); }
+  else { return -1; }
+  let users: i64 = ts_field(d,0,"User");
+  return ts_field(d,ts_field(d,users,key),"LoginName");
+}
+
+fn ts_peer_name(dns: str) -> String ! alloc {
+  let end: i64 = if dns.ends_with(".") { len(dns)-1 } else { len(dns) };
+  if end < 10 || !es_matches(dns,end-7,".ts.net",true) { return string_new(); }
+  let mut dot: bool = false;
+  for i in 0..end-7 {
+    let c: i64 = es_octet(dns,i);
+    if c == 46 {
+      if !dot && (i == 0 || i+1 >= end-7) { return string_new(); }
+      dot = true;
+    } else if c != 45 && !so_alpha(c) && !es_digit(c) { return string_new(); }
+  }
+  if !dot { return string_new(); }
+  return string_from(es_span(dns,0,end));
+}
+
+fn ts_peer_tags(d: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  if rg_kind(d,id) == 4 { return phone_truth(d,id); }
+  if rg_kind(d,id) == 5 { return ps_length(d,id) > 0; }
+  return ts_truth(d,ts_field(d,id,"length"));
+}
+
+fn ts_same_user(d: crate::json::JsonDocument, a: i64, b: i64) -> bool ! alloc {
+  let kind: i64 = rg_kind(d,a);
+  if kind != rg_kind(d,b) { return false; }
+  if kind == 3 { return pv_number(d,a) == pv_number(d,b); }
+  if kind == 4 {
+    let left: String = rg_string(d,a);
+    return phone_is(d,b,left);
+  }
+  return kind == 2;
+}
+
+fn ts_candidates(d: crate::json::JsonDocument, uid: i64, tagged: bool) -> String ! alloc {
+  let known: bool = ts_truth(d,uid) && !tagged && ts_truth(d,ts_login(d,uid));
+  let peers: [i64] = ts_values(d,ts_field(d,0,"Peer"));
+  let mut rows: String = string_new();
+  for i in 0..len(peers) {
+    let peer: i64 = peers[i];
+    if !ts_truth(d,ts_field(d,peer,"Online")) { continue; }
+    let dns: String = ts_string(d,peer,"DNSName");
+    let name: String = ts_peer_name(dns);
+    if len(name) == 0 { continue; }
+    let same: bool = known && !ts_peer_tags(d,ts_field(d,peer,"Tags")) && ts_same_user(d,uid,ts_field(d,peer,"UserID"));
+    let address: String = so_cat("https://",name);
+    let mut row: String = string_new();
+    ps_prop(inout row,"name",name);
+    ps_prop(inout row,"address",address);
+    ps_raw(inout row,"sameOwner",ts_bool(same));
+    ps_sep(inout rows);
+    ps_append(inout rows,ps_obj(row));
+  }
+  return so_wrap("[",rows,"]");
+}
+
+fn ts_query_failure(peers: bool, code: str) -> String ! alloc {
+  if peers { return string_from("[]"); }
+  return ts_prop("code",code);
+}
+
+fn ts_query(flag: TsCancel, socket: str, peers: bool) -> String ! fs, proc, alloc {
+  let file: String = ts_binary();
+  if len(file) == 0 { return ts_query_failure(peers,"missing"); }
+  let args: Vec<String> = ts_status_args(false);
+  let full: Vec<String> = ts_args(socket,args);
+  let run: TsRun = ts_exec(flag,file,full,8000,true);
+  if run.failed { return ts_query_failure(peers,"unread"); }
+  if len(so_trimmed(run.out)) == 0 { return ts_query_failure(peers,"notRunning"); }
+  let json: ref str = ts_object(run.out);
+  let parsed: crate::json::JsonParse = es_json(json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ts_query_failure(peers,"unread"); }
+    crate::json::JsonParse::Parsed(d) => {
+      if !phone_is(d,ts_field(d,0,"BackendState"),"Running") { return ts_query_failure(peers,"notRunning"); }
+      let me: i64 = ts_field(d,0,"Self");
+      let uid: i64 = ts_field(d,me,"UserID");
+      let tagged: bool = ps_length(d,ts_field(d,me,"Tags")) > 0;
+      if peers { return ts_candidates(d,uid,tagged); }
+      if tagged { return ts_query_failure(false,"tagged"); }
+      if rg_kind(d,uid) == 3 || rg_kind(d,uid) == 4 {
+        let login: String = rg_string(d,ts_login(d,uid));
+        let lower: String = so_trimmed(login).to_lowercase();
+        if len(lower) > 0 { return ts_prop("login",lower); }
+      }
+      return ts_query_failure(false,"noUser");
+    }
+  }
+}
+
+pub fn ts_owner(flag: TsCancel, socket: str) -> String ! fs, proc, alloc { return ts_query(flag,socket,false); }
+pub fn ts_peers(flag: TsCancel, socket: str) -> String ! fs, proc, alloc { return ts_query(flag,socket,true); }
+
+// Node IDs and marker targets keep their JSON.stringify spelling, including
+// escaped lone UTF-16 units. An empty quoted field here means absent.
+struct TsMark { node: String, port: i64, target: String, quoted: String, canvas: i64 }
+
+fn ts_empty_mark() -> TsMark ! alloc {
+  return TsMark { node: string_new(), port: 0, target: string_new(), quoted: string_new(), canvas: 0 };
+}
+
+fn ts_id(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if rg_kind(d,id) != 4 || !phone_truth(d,id) { return string_new(); }
+  return ho_string(d,id);
+}
+
+fn ts_marker(path: str) -> TsMark ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 || (es_octet(text,0) == 239 && es_octet(text,1) == 187 && es_octet(text,2) == 191) { return ts_empty_mark(); }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ts_empty_mark(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let node: String = ts_id(d,ts_field(d,0,"nodeId"));
+      let port: i64 = ts_port(d,0,"servePort");
+      let target: i64 = ts_field(d,0,"target");
+      let quoted: String = ts_id(d,target);
+      if len(node) == 0 || port == 0 || !phone_is(d,ts_field(d,0,"path"),"/") || len(quoted) == 0 {
+        return ts_empty_mark();
+      }
+      return TsMark { node: move node, port: port, target: rg_string(d,target), quoted: move quoted, canvas: ts_port(d,0,"canvasPort") };
+    }
+  }
+}
+
+fn ts_marker_text(mark: TsMark, pretty: bool) -> String ! alloc {
+  if mark.port == 0 { return string_new(); }
+  let mut fields: HoFields = ho_fields(true);
+  let port: String = ps_num(mark.port);
+  ho_set(inout fields,"\"nodeId\"",mark.node);
+  ho_set(inout fields,"\"servePort\"",port);
+  ho_set(inout fields,"\"path\"","\"/\"");
+  ho_set(inout fields,"\"target\"",mark.quoted);
+  if mark.canvas > 0 {
+    let canvas: String = ps_num(mark.canvas);
+    ho_set(inout fields,"\"canvasPort\"",canvas);
+  }
+  return ho_encode(fields,if pretty { 0 } else { -1 });
+}
+
+pub fn ts_mark(marker_path: str) -> String ! fs, alloc {
+  let mark: TsMark = ts_marker(marker_path);
+  return ts_marker_text(mark,false);
+}
+
+fn ts_replace(path: str, text: str) -> EsFail ! fs, alloc { return es_replace(path,str_bytes(text),384); }
+
+fn ts_write(path: str, mark: TsMark) -> bool ! fs, alloc {
+  let text: String = ts_marker_text(mark,true);
+  let fail: EsFail = ts_replace(path,text);
+  return fail.code == 0;
+}
+
+fn ts_remove(path: str) -> () ! fs {
+  let mut err: i64 = 0;
+  unlink(path,inout err);
+}
+
+fn ts_can_off(phase: str, owned: bool, force: bool) -> bool
+  ensures result ==> string_eq(phase,"on") && (owned || force)
+  ensures (string_eq(phase,"on") && (owned || force)) ==> result
+{
+  return string_eq(phase,"on") && (owned || force);
+}
+
+fn ts_here(node: str, recorded: str) -> bool
+  ensures result ==> len(node) > 0 && string_eq(node,recorded)
+  ensures (len(node) > 0 && string_eq(node,recorded)) ==> result
+{
+  return len(node) > 0 && string_eq(node,recorded);
+}
+
+fn ts_can_open_canvas(phase: str, vacant: bool) -> bool
+  ensures result ==> string_eq(phase,"ready") && vacant
+  ensures (string_eq(phase,"ready") && vacant) ==> result
+{
+  return string_eq(phase,"ready") && vacant;
+}
+
+fn ts_target(port: i64) -> String ! alloc {
+  let number: String = ps_num(port);
+  return so_cat("http://127.0.0.1:",number);
+}
+
+fn ts_same_target(value: str, port: i64) -> bool ! alloc {
+  let lower: String = so_trimmed(value).to_lowercase();
+  let plain: ref str = so_unslashed(lower);
+  let target: String = ts_target(port);
+  let pos: i64 = so_find(plain,0,"//localhost",false);
+  if pos < 0 || pos > len(plain)-11 { return string_eq(plain,target); }
+  let norm: String = so_wrap(es_span(plain,0,pos),"//127.0.0.1",es_span(plain,pos+11,len(plain)));
+  return string_eq(norm,target);
+}
+
+fn ts_serve_args(port: i64, serve: i64, on: bool) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  let number: String = ps_num(serve);
+  let https: String = so_cat("--https=",number);
+  so_add(inout args,"serve");
+  if on { so_add(inout args,"--bg"); }
+  so_add(inout args,https);
+  if on {
+    let target: String = ts_target(port);
+    so_add(inout args,target);
+  } else {
+    so_add(inout args,"--set-path=/");
+    so_add(inout args,"off");
+  }
+  return move args;
+}
+
+struct TsOptions { port: i64, path: String, socket: String, settings: i64 }
+struct TsState {
+  phase: String, serve: i64, address: String, proxy: String, approval: String, hint: String,
+  allowed: i64, suggested: i64, owned: bool, has_owned: bool, key: String, args: String,
+  node: String, vacant: bool
+}
+
+fn ts_base(serve: i64, phase: str, key: str) -> TsState ! alloc {
+  return TsState { phase: string_from(phase), serve: serve, address: string_new(), proxy: string_new(),
+    approval: string_new(), hint: string_new(), allowed: -1, suggested: 0, owned: false, has_owned: false,
+    key: string_from(key), args: string_from("{}"), node: string_new(), vacant: false };
+}
+
+fn ts_optional(inout out: String, key: str, value: str) -> () ! alloc {
+  if len(value) == 0 { ps_raw(inout out,key,"null"); }
+  else { ps_prop(inout out,key,value); }
+}
+
+fn ts_render(port: i64, state: TsState) -> String ! alloc {
+  let on: Vec<String> = ts_serve_args(port,state.serve,true);
+  let off: Vec<String> = ts_serve_args(port,state.serve,false);
+  let command: String = ts_command("tailscale",on);
+  let undo: String = ts_command("tailscale",off);
+  let mut out: String = string_new();
+  ps_prop(inout out,"phase",state.phase);
+  ps_raw_owned(inout out,"servePort",ps_num(state.serve));
+  ts_optional(inout out,"address",state.address);
+  ps_prop(inout out,"command",command);
+  ps_prop(inout out,"offCommand",undo);
+  ts_optional(inout out,"existingProxy",state.proxy);
+  ts_optional(inout out,"approvalUrl",state.approval);
+  ts_optional(inout out,"hint",state.hint);
+  ps_raw(inout out,"detail","null");
+  if state.allowed >= 0 { ps_raw(inout out,"httpsAllowed",ts_bool(state.allowed == 1)); }
+  if state.suggested > 0 { ps_raw_owned(inout out,"suggestedPort",ps_num(state.suggested)); }
+  if state.has_owned { ps_raw(inout out,"owned",ts_bool(state.owned)); }
+  if len(state.key) > 0 {
+    let key: String = so_cat("desktopRemote.tsServe.",state.key);
+    ps_prop(inout out,"detailKey",key);
+    ps_raw(inout out,"detailArgs",state.args);
+  }
+  return ps_obj(out);
+}
+
+fn ts_port_args(port: i64) -> String ! alloc {
+  let number: String = ps_num(port);
+  return so_wrap("{\"port\":",number,"}");
+}
+
+fn ts_detail(inout state: TsState, phase: str, key: str, take args: String) -> () ! alloc {
+  state.phase = string_from(phase);
+  state.key = string_from(key);
+  state.args = move args;
+}
+
+fn ts_read_error(take before: TsState, err: str, fallback: str) -> TsState ! alloc {
+  let mut state: TsState = move before;
+  let mut why: String = ts_reason(err);
+  if len(why) == 0 { why = string_from(fallback); }
+  ts_detail(inout state,"error","readFailed",ts_prop("reason",why));
+  return move state;
+}
+
+fn ts_indices(d: crate::json::JsonDocument, id: i64) -> i64 ! alloc {
+  if rg_kind(d,id) == 4 { return rg_width(d,id); }
+  return ps_length(d,id);
+}
+
+fn ts_tcp(d: crate::json::JsonDocument, item: i64, port: i64, key: str) -> i64 ! alloc {
+  let tcp: i64 = ts_field(d,item,"TCP");
+  if rg_kind(d,tcp) == 4 && port >= 0 && port < rg_width(d,tcp) { return tcp; }
+  return ts_field(d,tcp,key);
+}
+
+fn ts_uses(d: crate::json::JsonDocument, item: i64, port: i64, key: str) -> bool ! alloc {
+  if ts_truth(d,ts_tcp(d,item,port,key)) { return true; }
+  let suffix: String = so_cat(":",key);
+  let keys: Vec<String> = ts_keys(d,ts_field(d,item,"Web"));
+  for i in 0..len(keys) {
+    let name: ref str = vec_get::<String>(keys,i);
+    if name.ends_with(suffix) { return true; }
+  }
+  return false;
+}
+
+// Number(key), restricted to the positive integer ports we need to compare.
+fn ts_key_number(name: str, suffix: bool) -> i64 {
+  let mut start: i64 = 0;
+  if suffix {
+    for i in (0..len(name)).rev() {
+      if name[i] == 58 { start = i+1; break; }
+    }
+  }
+  let s: ref str = so_trimmed(es_span(name,start,len(name)));
+  if len(s) >= 3 && s[0] == 48 {
+    let code: i64 = es_fold(i64(s[1]));
+    let base: i64 = if code == 120 { 16 } else if code == 98 { 2 } else if code == 111 { 8 } else { 0 };
+    if base > 0 {
+      let mut n: i64 = 0;
+      for i in 2..len(s) invariant 0 <= n && n <= 65535 {
+        let c: i64 = es_fold(i64(s[i]));
+        let digit: i64 = if c >= 48 && c <= 57 { c-48 } else if c >= 97 && c <= 102 { c-87 } else { -1 };
+        if digit < 0 || digit >= base { return 0; }
+        n = n*base+digit;
+        if n > 65535 { return 0; }
+      }
+      return n;
+    }
+  }
+  let number: f64 = so_number(s);
+  if number >= 1.0 && number <= 65535.0 && f64_floor(number) == number { return i64(number); }
+  return 0;
+}
+
+fn ts_used(d: crate::json::JsonDocument, item: i64, port: i64) -> bool ! alloc {
+  for part in 0..3 {
+    let name: str = if part == 0 { "TCP" } else if part == 1 { "Web" } else { "AllowFunnel" };
+    let obj: i64 = ts_field(d,item,name);
+    if port < ts_indices(d,obj) { return true; }
+    let keys: Vec<String> = ts_keys(d,obj);
+    for i in 0..len(keys) {
+      if ts_key_number(vec_get::<String>(keys,i),part != 0) == port { return true; }
+    }
+  }
+  return false;
+}
+
+fn ts_suggest(d: crate::json::JsonDocument, sessions: [i64], current: i64) -> i64 ! alloc {
+  for i in 0..TS_COUNT {
+    let candidate: i64 = ts_suggestion(i);
+    if candidate == current || ts_used(d,0,candidate) { continue; }
+    let mut used: bool = false;
+    for j in 0..len(sessions) {
+      if ts_used(d,sessions[j],candidate) { used = true; break; }
+    }
+    if !used { return candidate; }
+  }
+  return 0;
+}
+
+fn ts_conflict(take state: TsState, d: crate::json::JsonDocument, sessions: [i64], proxy: str, key: str) -> TsState ! alloc {
+  let mut s: TsState = move state;
+  s.phase = string_from("conflict");
+  s.key = string_from(key);
+  s.proxy = string_from(proxy);
+  s.suggested = ts_suggest(d,sessions,s.serve);
+  let mut fields: String = string_new();
+  if key == "conflict" { ps_prop(inout fields,"existing",proxy); }
+  ps_raw_owned(inout fields,"port",ps_num(s.serve));
+  s.args = ps_obj(fields);
+  return move s;
+}
+
+fn ts_config(d: crate::json::JsonDocument, options: TsOptions, take state: TsState, dns: str, mark: TsMark) -> TsState ! fs, alloc {
+  let mut s: TsState = move state;
+  let port: i64 = s.serve;
+  let key: String = ps_num(port);
+  let host: String = so_wrap(dns,":",key);
+  let sessions: [i64] = ts_values(d,ts_field(d,0,"Foreground"));
+  for i in 0..len(sessions) {
+    if ts_uses(d,sessions[i],port,key) { return ts_conflict(move s,d,sessions,"foreground","foregroundConflict"); }
+  }
+  if ts_true(d,ts_field(d,0,"AllowFunnel"),host) { return ts_conflict(move s,d,sessions,"funnel","funnelConflict"); }
+  let tcp: i64 = ts_tcp(d,0,port,key);
+  let forward: i64 = ts_field(d,tcp,"TCPForward");
+  if ts_truth(d,tcp) && (!ts_true(d,tcp,"HTTPS") || ts_truth(d,forward)) {
+    let mut existing: String = string_from("TCP");
+    if rg_kind(d,forward) == 4 {
+      let text: String = rg_string(d,forward);
+      existing = so_cat("TCP ",text);
+    }
+    return ts_conflict(move s,d,sessions,existing,"tcpConflict");
+  }
+  let web: i64 = ts_field(d,ts_field(d,0,"Web"),host);
+  let handlers: i64 = ts_field(d,web,"Handlers");
+  let handler: i64 = ts_field(d,handlers,"/");
+  let here: bool = ts_here(s.node,mark.node) && mark.port == port;
+  if ts_truth(d,handler) {
+    let mut proxy: String = ts_string(d,handler,"Proxy");
+    if len(proxy) > 0 && ts_same_target(proxy,options.port) {
+      s.phase = string_from("on");
+      s.has_owned = true;
+      s.owned = here && ts_same_target(mark.target,options.port);
+      return move s;
+    }
+    if len(proxy) == 0 { proxy = ts_string(d,handler,"Path"); }
+    if len(proxy) == 0 { proxy = string_from(if rg_kind(d,ts_field(d,handler,"Text")) == 4 { "text" } else { "/" }); }
+    return ts_conflict(move s,d,sessions,proxy,"conflict");
+  }
+  // A ready port invalidates stale ownership even on a read-only inspection.
+  if here { ts_remove(options.path); }
+  s.phase = string_from("ready");
+  let end: i64 = phone_end(d,handlers,6);
+  s.vacant = !ts_truth(d,tcp) && ts_indices(d,handlers) == 0 && (end == 0 || end-1 == handlers);
+  return move s;
+}
+
+fn ts_dns(text: str) -> String ! alloc {
+  let s: ref str = so_trimmed(text);
+  let mut end: i64 = len(s);
+  for i in (0..len(s)).rev() {
+    if s[i] != 46 { break; }
+    end = i;
+  }
+  return string_from(es_span(s,0,end));
+}
+
+fn ts_backend(flag: TsCancel, d: crate::json::JsonDocument, options: TsOptions, view: i64, provisional: i64, file: str) -> TsState ! fs, proc, alloc {
+  let me: i64 = ts_field(d,0,"Self");
+  let node: String = ts_id(d,ts_field(d,me,"ID"));
+  let mark: TsMark = ts_marker(options.path);
+  let port: i64 = if view == TS_UNSET && ts_here(node,mark.node) { mark.port } else { provisional };
+  let mut s: TsState = ts_base(port,"error","");
+  s.node = move node;
+  let backend: i64 = ts_field(d,0,"BackendState");
+  if phone_is(d,backend,"NeedsLogin") { ts_detail(inout s,"needs-login","needsLogin",string_from("{}")); return move s; }
+  if phone_is(d,backend,"NeedsMachineAuth") { ts_detail(inout s,"needs-machine-auth","needsMachineAuth",string_from("{}")); return move s; }
+  if phone_is(d,backend,"Stopped") { ts_detail(inout s,"stopped","stopped",string_from("{}")); return move s; }
+  if !phone_is(d,backend,"Running") {
+    let name: String = if rg_kind(d,backend) == 4 { rg_string(d,backend) } else { string_from("unknown") };
+    ts_detail(inout s,"error","notReady",ts_prop("state",name));
+    return move s;
+  }
+  let caps: i64 = ts_field(d,me,"CapMap");
+  s.allowed = if ts_field(d,caps,"https") >= 0 { 1 } else { 0 };
+  let raw: String = ts_string(d,me,"DNSName");
+  let dns: String = ts_dns(raw);
+  if len(dns) == 0 { s.key = string_from("noDns"); return move s; }
+  s.address = so_cat("https://",dns);
+  if port != TS_DEFAULT_TAILSCALE_SERVE_PORT {
+    ps_put(inout s.address,":");
+    ps_number(inout s.address,port);
+  }
+  let serve: TsRun = ts_status(flag,file,options.socket,true);
+  if serve.timed_out || serve.code > 0 { return ts_read_error(move s,serve.err,"serve status"); }
+  let text: ref str = so_trimmed(serve.out);
+  let json: ref str = if len(text) == 0 || text == "null" { "{}" } else { ts_object(text) };
+  let parsed: crate::json::JsonParse = es_json(json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ts_read_error(move s,"","serve status"); }
+    crate::json::JsonParse::Parsed(config) => { return ts_config(config,options,move s,dns,mark); }
+  }
+}
+
+fn ts_inspect(flag: TsCancel, options: TsOptions, view: i64) -> TsState ! fs, proc, alloc {
+  let provisional: i64 = if view == TS_UNSET { options.settings } else { view };
+  let file: String = ts_binary();
+  if len(file) == 0 { return ts_base(provisional,"missing","missing"); }
+  let status: TsRun = ts_status(flag,file,options.socket,false);
+  let json: ref str = ts_object(status.out);
+  let parsed: crate::json::JsonParse = es_json(json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ts_read_error(ts_base(provisional,"error",""),status.err,"status"); }
+    crate::json::JsonParse::Parsed(d) => { return ts_backend(flag,d,options,view,provisional,file); }
+  }
+}
+
+fn ts_options(d: crate::json::JsonDocument, settings: i64) -> TsOptions ! alloc {
+  return TsOptions { port: ts_integer(d,0,"port",0), path: ts_string(d,0,"markerPath"), socket: ts_string(d,0,"socket"), settings: settings };
+}
+
+pub fn ts_state(flag: TsCancel, input: str) -> String ! fs, proc, alloc {
+  let parsed: crate::json::JsonParse = es_json(input);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("{}"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let options: TsOptions = ts_options(d,ts_integer(d,0,"settingsServePort",TS_DEFAULT_TAILSCALE_SERVE_PORT));
+      let state: TsState = ts_inspect(flag,options,ts_integer(d,0,"viewPort",TS_UNSET));
+      return ts_render(options.port,state);
+    }
+  }
+}
+
+fn ts_open_canvas(flag: TsCancel, options: TsOptions, serve: i64, node: str) -> () ! fs, proc, alloc {
+  let canvas: i64 = TS_TAILSCALE_CANVAS_SERVE_PORT;
+  let file: String = ts_binary();
+  let mut mark: TsMark = ts_marker(options.path);
+  if serve == canvas || len(file) == 0 || mark.port != serve || !ts_here(node,mark.node) { return; }
+  let before: TsState = ts_inspect(flag,options,canvas);
+  if !ts_can_open_canvas(before.phase,before.vacant) { return; }
+  let args: Vec<String> = ts_serve_args(options.port,canvas,true);
+  let full: Vec<String> = ts_args(options.socket,args);
+  let run: TsRun = ts_exec(flag,file,full,60000,false);
+  let after: TsState = ts_inspect(flag,options,canvas);
+  if after.phase == "on" {
+    mark.canvas = canvas;
+    let written: bool = ts_write(options.path,mark);
+  }
+}
+
+fn ts_stop(flag: TsCancel, file: str, options: TsOptions, serve: i64) -> TsRun ! fs, proc, alloc {
+  let args: Vec<String> = ts_serve_args(options.port,serve,false);
+  let full: Vec<String> = ts_args(options.socket,args);
+  return ts_exec(flag,file,full,20000,false);
+}
+
+fn ts_close_canvas(flag: TsCancel, options: TsOptions, mark: TsMark) -> bool ! fs, proc, alloc {
+  let file: String = ts_binary();
+  if mark.canvas == 0 { return true; }
+  if len(file) == 0 { return false; }
+  let before: TsState = ts_inspect(flag,options,mark.canvas);
+  if before.phase != "on" { return before.phase == "ready" || before.phase == "conflict"; }
+  if !ts_can_off(before.phase,ts_here(before.node,mark.node),false) { return true; }
+  let run: TsRun = ts_stop(flag,file,options,mark.canvas);
+  let after: TsState = ts_inspect(flag,options,mark.canvas);
+  return after.phase == "ready";
+}
+
+fn ts_denied(run: TsRun) -> bool ! alloc {
+  let text: String = so_wrap(run.err,"\n",run.out);
+  return so_find(text,0,"access denied",true) >= 0 || so_find(text,0,"serve config denied",true) >= 0;
+}
+
+fn ts_deny(inout s: TsState) -> () ! alloc {
+  if !is_windows() { s.hint = string_from("sudo tailscale set --operator=$USER"); }
+  ts_detail(inout s,"denied","denied",string_from("{}"));
+}
+
+fn ts_failure(run: TsRun) -> String ! alloc {
+  let mut reason: String = if len(run.err) > 0 { ts_reason(run.err) } else { ts_reason(run.out) };
+  if len(reason) == 0 {
+    if run.timed_out { reason = string_from("timeout"); }
+    else if run.code < 0 { reason = string_from("exit null"); }
+    else { reason = string_push_int(string_from("exit "),run.code); }
+  }
+  return ts_prop("reason",reason);
+}
+
+fn ts_on(flag: TsCancel, options: TsOptions, view: i64) -> TsState ! fs, proc, async, net, alloc {
+  let mut before: TsState = ts_inspect(flag,options,view);
+  let serve: i64 = before.serve;
+  if before.phase == "on" && before.owned && len(before.node) > 0 {
+    ts_open_canvas(flag,options,serve,before.node);
+    return move before;
+  }
+  if before.phase != "ready" { return move before; }
+  let file: String = ts_binary();
+  if len(file) == 0 { return ts_base(serve,"missing","missing"); }
+  let args: Vec<String> = ts_serve_args(options.port,serve,true);
+  let full: Vec<String> = ts_args(options.socket,args);
+  let run: TsRun = ts_watch(flag,file,full);
+  if len(run.approval) > 0 {
+    before.approval = string_from(run.approval);
+    ts_detail(inout before,"needs-approval","approval",string_from("{}"));
+    return move before;
+  }
+  if ts_denied(run) { ts_deny(inout before); return move before; }
+  let mut after: TsState = ts_inspect(flag,options,serve);
+  if after.phase == "on" {
+    after.owned = false;
+    if len(after.node) == 0 { return move after; }
+    let target: String = ts_target(options.port);
+    let quoted: String = rg_quote(string_new(),target);
+    let mark: TsMark = TsMark { node: string_from(after.node), port: serve, target: move target, quoted: move quoted, canvas: 0 };
+    after.owned = ts_write(options.path,mark);
+    if after.owned { ts_open_canvas(flag,options,serve,after.node); }
+    return move after;
+  }
+  ts_detail(inout after,"error","failed",ts_failure(run));
+  return move after;
+}
+
+fn ts_off(flag: TsCancel, options: TsOptions, view: i64, force: bool) -> TsState ! fs, proc, alloc {
+  let mut before: TsState = ts_inspect(flag,options,view);
+  if before.phase != "on" { return move before; }
+  let mark: TsMark = ts_marker(options.path);
+  let serve: i64 = before.serve;
+  if !ts_can_off(before.phase,before.owned,force) {
+    ts_detail(inout before,"on","notOwned",ts_port_args(serve));
+    return move before;
+  }
+  let file: String = ts_binary();
+  if len(file) == 0 { return ts_base(serve,"missing","missing"); }
+  let own: bool = mark.port != 0 && mark.port == serve;
+  if own && mark.canvas > 0 && !ts_close_canvas(flag,options,mark) {
+    let number: String = ps_num(mark.canvas);
+    ts_detail(inout before,"error","offFailed",ts_prop("reason",number));
+    return move before;
+  }
+  let run: TsRun = ts_stop(flag,file,options,serve);
+  let mut after: TsState = ts_inspect(flag,options,serve);
+  if after.phase == "ready" {
+    if own { ts_remove(options.path); }
+    return move after;
+  }
+  if ts_denied(run) { ts_deny(inout after); }
+  else { ts_detail(inout after,"error","offFailed",ts_failure(run)); }
+  return move after;
+}
+
+fn ts_origin(address: str) -> String ! alloc {
+  let text: ref str = so_trimmed(address);
+  if !es_matches(text,0,"https://",true) { return string_new(); }
+  let end: i64 = if text.ends_with("/") { len(text)-1 } else { len(text) };
+  let lower: String = es_span(text,8,end).to_lowercase();
+  let host: ref str = so_before(lower,58);
+  if len(host) > 253 || so_find(host,0,".",false) < 0 { return string_new(); }
+  let mut numeric: bool = true;
+  for label in host.split('.') {
+    if len(label) == 0 || len(label) > 63 || label.starts_with("-") || label.ends_with("-") { return string_new(); }
+    numeric = true;
+    for i in 0..len(label) {
+      let c: i64 = label[i];
+      if es_digit(c) { continue; }
+      if !so_alpha(c) && c != 45 { return string_new(); }
+      numeric = false;
+    }
+  }
+  if numeric { return string_new(); }
+  let mut origin: String = so_cat("https://",host);
+  if len(host) < len(lower) {
+    let digits: ref str = es_span(lower,len(host)+1,len(lower));
+    if len(digits) == 0 || len(digits) > 5 { return string_new(); }
+    let port: i64 = ts_decimal(digits);
+    if port < 1 { return string_new(); }
+    if port != 443 { ps_put(inout origin,":"); ps_number(inout origin,port); }
+  }
+  return move origin;
+}
+
+fn ts_change_result(port: i64, state: TsState, after: str, origin: str, previous: str, requested: i64, limit: i64) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw_owned(inout fields,"state",ts_render(port,state));
+  ps_prop(inout fields,"after",after);
+  if len(origin) > 0 { ps_prop(inout fields,"origin",origin); }
+  if len(previous) > 0 { ps_prop(inout fields,"oldOrigin",previous); }
+  if requested != 0 { ps_raw_owned(inout fields,"servePort",ps_num(requested)); }
+  ps_raw_owned(inout fields,"maxAddresses",ps_num(limit));
+  return ps_obj(fields);
+}
+
+fn ts_once(flag: TsCancel, d: crate::json::JsonDocument) -> String ! fs, proc, async, net, alloc {
+  let requested: i64 = ts_port(d,0,"servePort");
+  if ts_field(d,0,"servePort") >= 0 && requested == 0 {
+    return string_from("{\"errorKey\":\"desktopRemote.tsServe.invalidPort\",\"errorArgs\":{}}");
+  }
+  let view: i64 = ts_field(d,0,"view");
+  let options: TsOptions = ts_options(d,ts_integer(d,view,"servePort",TS_DEFAULT_TAILSCALE_SERVE_PORT));
+  let selected: i64 = if requested == 0 { TS_UNSET } else { requested };
+  let port: i64 = options.port;
+  let limit: i64 = ts_integer(d,0,"maxAddresses",0);
+  if !ts_true(d,0,"on") {
+    let off: TsState = ts_off(flag,options,selected,ts_true(d,0,"force"));
+    let origin: String = ts_origin(off.address);
+    return ts_change_result(port,off,"off",origin,"",requested,limit);
+  }
+  if requested == TS_TAILSCALE_CANVAS_SERVE_PORT {
+    let args: String = ts_port_args(requested);
+    return so_wrap("{\"errorKey\":\"desktopRemote.tsServe.canvasPortReserved\",\"errorArgs\":",args,"}");
+  }
+  let mut moving: i64 = 0;
+  let mut previous: String = string_new();
+  if requested != 0 {
+    let mark: TsMark = ts_marker(options.path);
+    if mark.port != 0 && mark.port != requested {
+      let old: TsState = ts_inspect(flag,options,mark.port);
+      if old.phase == "on" && old.owned {
+        moving = mark.port;
+        previous = ts_origin(old.address);
+      } else if old.phase != "ready" && old.phase != "on" && old.phase != "conflict" {
+        return ts_change_result(port,old,"none","","",requested,limit);
+      }
+    }
+  }
+  let mut peek: TsState = ts_inspect(flag,options,selected);
+  if moving != 0 && peek.phase != "ready" { return ts_change_result(port,peek,"none","","",requested,limit); }
+  let next: String = ts_origin(peek.address);
+  let addresses: Vec<String> = ps_strings(d,ts_field(d,view,"addresses"));
+  let replacing: bool = len(previous) > 0 && ps_contains(addresses,previous);
+  if peek.phase == "ready" && len(next) > 0 && !ps_contains(addresses,next) && !replacing && len(addresses) >= limit {
+    ts_detail(inout peek,"error","addressesFull",string_from("{}"));
+    return ts_change_result(port,peek,"none","","",requested,limit);
+  }
+  if moving != 0 {
+    let mut closed: TsState = ts_off(flag,options,moving,false);
+    if closed.phase != "ready" {
+      if closed.phase == "error" { ts_detail(inout closed,"error","closeOldFailed",ts_port_args(moving)); }
+      return ts_change_result(port,closed,"none","","",requested,limit);
+    }
+  }
+  let served: TsState = ts_on(flag,options,selected);
+  if moving != 0 && served.phase != "on" {
+    let back: TsState = ts_on(flag,options,moving);
+    if back.phase != "on" && len(previous) > 0 { return ts_change_result(port,served,"back","",previous,requested,limit); }
+    return ts_change_result(port,served,"none","","",requested,limit);
+  }
+  let origin: String = ts_origin(served.address);
+  if served.phase != "on" || len(origin) == 0 { return ts_change_result(port,served,"none","","",requested,limit); }
+  return ts_change_result(port,served,"on",origin,previous,requested,limit);
+}
+
+pub fn ts_change(flag: TsCancel, input: str) -> String ! fs, proc, async, net, alloc {
+  let parsed: crate::json::JsonParse = es_json(input);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("{\"errorKey\":\"desktopRemote.tsServe.invalidPort\",\"errorArgs\":{}}"); }
+    crate::json::JsonParse::Parsed(d) => { return ts_once(flag,d); }
+  }
+}
+
+fn ts_addresses(list: Vec<String>, previous: str, origin: str) -> String ! alloc {
+  let mut fields: String = string_new();
+  let mut seen: Vec<String> = vec_new::<String>();
+  let replacing: bool = len(previous) > 0 && len(origin) > 0;
+  for i in 0..len(list) {
+    let address: ref str = vec_get::<String>(list,i);
+    let matched: bool = len(previous) > 0 && string_eq(address,previous);
+    if matched && len(origin) == 0 { continue; }
+    let item: ref str = if matched { origin } else { address };
+    if replacing {
+      if ps_contains(seen,item) { continue; }
+      so_add(inout seen,item);
+    }
+    ps_sep(inout fields);
+    ps_quote(inout fields,item);
+  }
+  if len(previous) == 0 && len(origin) > 0 {
+    ps_sep(inout fields);
+    ps_quote(inout fields,origin);
+  }
+  return so_wrap("[",fields,"]");
+}
+
+// Keep original indices so the caller can preserve all other binding fields.
+fn ts_bindings(d: crate::json::JsonDocument, previous: str, origin: str) -> String ! alloc {
+  if len(previous) == 0 { return string_new(); }
+  let items: [i64] = ts_values(d,ts_field(d,0,"bindings"));
+  let mut found: bool = false;
+  let mut seen: Vec<String> = vec_new::<String>();
+  let mut fields: String = string_new();
+  for i in 0..len(items) {
+    let item: i64 = items[i];
+    let mut moved: bool = false;
+    if phone_is(d,ts_field(d,item,"tunnel"),"tailscale") {
+      let channel: i64 = ts_field(d,item,"channelOrigin");
+      moved = phone_is(d,channel,previous);
+      if moved { found = true; }
+      let key: String = if moved { rg_quote(string_new(),origin) }
+        else if rg_kind(d,channel) == 4 { ho_string(d,channel) } else { string_new() };
+      if ps_contains(seen,key) { continue; }
+      so_add(inout seen,key);
+    }
+    ps_sep(inout fields);
+    ps_put(inout fields,"[");
+    ps_number(inout fields,i);
+    ps_put(inout fields,if moved { ",true]" } else { ",false]" });
+  }
+  if !found { return string_new(); }
+  return so_wrap("[",fields,"]");
+}
+
+fn ts_patch_view(text: str, done: crate::json::JsonDocument, view: crate::json::JsonDocument) -> String ! alloc {
+  let state: i64 = ts_field(done,0,"state");
+  let mut raw: String = rg_raw(string_new(),text,done,state);
+  let after: String = ts_string(done,0,"after");
+  let origin: String = ts_string(done,0,"origin");
+  let previous: String = ts_string(done,0,"oldOrigin");
+  let list: Vec<String> = ps_strings(view,ts_field(view,0,"addresses"));
+  let mut patch: String = string_new();
+  if after == "off" || after == "back" {
+    let remove: ref str = if after == "back" { previous } else { origin };
+    let ready: bool = phone_is(done,ts_field(done,state,"phase"),"ready");
+    if (after == "back" || ready) && len(remove) > 0 && ps_contains(list,remove) {
+      ps_raw_owned(inout patch,"addresses",ts_addresses(list,remove,""));
+    }
+  } else if after == "on" && len(origin) > 0 {
+    if len(previous) > 0 && ps_contains(list,previous) {
+      ps_raw_owned(inout patch,"addresses",ts_addresses(list,previous,origin));
+    } else if !ps_contains(list,origin) {
+      if len(list) >= ts_integer(done,0,"maxAddresses",0) {
+        // Successful serveOn states have no detailKey. Preserve the original
+        // state bytes and append only the detail used when the list filled.
+        let prefix: String = string_from(es_span(raw,0,len(raw)-1));
+        raw = so_cat(prefix,",\"detailKey\":\"desktopRemote.tsServe.addressesFullOpen\",\"detailArgs\":{}}");
+      } else {
+        ps_raw_owned(inout patch,"addresses",ts_addresses(list,"",origin));
+      }
+    }
+    let mut tailscale: String = string_new();
+    if !ts_true(view,0,"tailscaleEnabled") { ps_raw(inout tailscale,"enabled","true"); }
+    let requested: i64 = ts_port(done,0,"servePort");
+    let current: i64 = ts_integer(view,0,"servePort",443);
+    if requested != 0 && requested != current { ps_raw_owned(inout tailscale,"servePort",ps_num(requested)); }
+    if len(tailscale) > 0 { ps_raw_owned(inout patch,"tailscale",ps_obj(tailscale)); }
+    let bindings: String = ts_bindings(view,previous,origin);
+    if len(bindings) > 0 { ps_raw(inout patch,"bindings",bindings); }
+  }
+  let mut fields: String = string_new();
+  ps_raw(inout fields,"state",raw);
+  if len(patch) == 0 { ps_raw(inout fields,"patch","null"); }
+  else { ps_raw_owned(inout fields,"patch",ps_obj(patch)); }
+  return ps_obj(fields);
+}
+
+pub fn ts_patch(result: str, view: str) -> String ! fs, alloc {
+  let parsed: crate::json::JsonParse = es_json(result);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("{\"state\":null,\"patch\":null}"); }
+    crate::json::JsonParse::Parsed(change) => {
+      let fresh: crate::json::JsonParse = es_json(view);
+      match fresh {
+        crate::json::JsonParse::Failed(error) => { return string_from("{\"state\":null,\"patch\":null}"); }
+        crate::json::JsonParse::Parsed(settings) => { return ts_patch_view(result,change,settings); }
+      }
+    }
+  }
+}

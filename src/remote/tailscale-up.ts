@@ -12,11 +12,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { processes } from '../backend/process-native';
 import { launchWindowsUnattached } from '../backend/windows-system';
 import { t } from '../shared/i18n/desktop-remote';
 import type { RemoteHostResult } from './shared';
 import { readTailscaleJson, tailscaleBinary } from './tailscale-cli';
-import { isApprovalUrl } from './tailscale-serve';
+import { nativeText } from './tailscale-serve';
 
 export type TailscaleUpResult = NonNullable<RemoteHostResult['tailscaleUp']>;
 
@@ -59,16 +60,16 @@ export async function closeTailscaleUp(): Promise<void> {
   if (entry) await stopChild(entry);
 }
 
-/** One user-facing reason with all URLs redacted, including login URLs. */
-function reason(text: string): string {
-  return text.replace(/https?:\/\/\S+/gi, '[url]').trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+interface UpOutcome { result: TailscaleUpResult['result']; hint?: string | null; detailKey?: string; detailArgs?: Record<string, string> }
+
+function outcome(text: string): TailscaleUpResult {
+  const { detailKey, detailArgs, ...rest } = JSON.parse(text) as UpOutcome;
+  return detailKey ? { ...rest, detail: nativeText(detailKey, detailArgs) } : rest;
 }
 
-function deniedHint(): string | null { return process.platform === 'win32' ? null : 'sudo tailscale up'; }
-
-async function backendState(file: string): Promise<string | null> {
+async function backendState(): Promise<string | null> {
   try {
-    const status = await readTailscaleJson(file, ['status', '--json']);
+    const status = await readTailscaleJson(['status', '--json']);
     return typeof status.BackendState === 'string' ? status.BackendState : null;
   } catch { return null; }
 }
@@ -103,7 +104,7 @@ function runUp(file: string, limitMs: number): { done: Promise<UpRun>; entry: Ru
       const text = chunk.toString('utf8');
       if (target === 'out') { if (out.length < OUTPUT_LIMIT) out += text; } else if (err.length < OUTPUT_LIMIT) err += text;
       if (loginUrl) return;
-      const found = (out + '\n' + err).match(/https:\/\/[^\s"'<>]+/g)?.map(url => url.replace(/[.,;)]+$/, '')).find(isApprovalUrl);
+      const found = processes().tsLoginUrl(out, err);
       if (found) {
         loginUrl = found;
         if (process.platform === 'win32') {
@@ -150,7 +151,7 @@ async function work(): Promise<TailscaleUpResult> {
   const file = tailscaleBinary();
   if (!file) return { result: 'missing', detail: t('desktopRemote.tsUp.missing') };
   const isWindows = process.platform === 'win32';
-  const state0 = await backendState(file);
+  const state0 = await backendState();
   // Skip if already running.
   if (state0 === 'Running') return { result: 'running' };
   const launched = isWindows ? await launchTrayApp(file) : false;
@@ -167,21 +168,14 @@ async function work(): Promise<TailscaleUpResult> {
   if (launched && !ran.loginUrl && ran.timedOut && !closing) {
     // The new tray app cancelled the first login. Stop if already connected, otherwise retry exactly once.
     if (running) await stopChild(running);
-    if ((await backendState(file)) === 'Running') return { result: 'running' };
+    if ((await backendState()) === 'Running') return { result: 'running' };
     if (closing) return { result: 'error', detail: t('desktopRemote.tsUp.failed', { reason: 'closing' }) };
     ran = await attempt(UP_LIMIT_MS);
   }
   if (ran.loginUrl) return { result: 'login', loginUrl: ran.loginUrl };
-  const text = `${ran.err}\n${ran.out}`;
-  if (/requires\s+mentioning\s+all\s+non-default\s+flags/i.test(text)) return { result: 'needs-app', detail: t('desktopRemote.tsUp.needsApp') };
-  if (/Access denied|permission denied|profiles access denied|checkprefs access denied/i.test(text)) {
-    return { result: 'denied', hint: deniedHint(), detail: t('desktopRemote.tsUp.denied') };
-  }
-  const state = await backendState(file);
-  if (state === 'Running') return { result: 'running' };
-  if (state === 'NeedsMachineAuth') return { result: 'machine-auth', detail: t('desktopRemote.tsUp.machineAuth') };
-  if (ran.timedOut) return { result: 'error', detail: t('desktopRemote.tsUp.timeout') };
-  return { result: 'error', detail: t('desktopRemote.tsUp.failed', { reason: reason(ran.err || ran.out) || `exit ${ran.code}` }) };
+  const failed = processes().tsUpOutput(ran.out, ran.err);
+  if (failed) return outcome(failed);
+  return outcome(processes().tsUpResult(await backendState() ?? '', ran.timedOut, ran.out, ran.err, String(ran.code)));
 }
 
 /** Enable and start login. Concurrent calls share one in-flight promise. */

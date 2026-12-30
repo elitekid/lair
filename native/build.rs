@@ -364,6 +364,45 @@ mod phone_approval_tables {
     }
 }
 
+fn tailscale_tables() -> String {
+    fn initializer<'a>(source: &'a str, name: &str) -> &'a str {
+        let prefix = format!("export const {name} = ");
+        source.lines().find_map(|line| line.trim().strip_prefix(prefix.as_str()))
+            .and_then(|s| s.strip_suffix(';')).map(str::trim)
+            .unwrap_or_else(|| panic!("cannot read {name} initializer"))
+    }
+    fn port(text: &str) -> u16 {
+        let s = text.trim();
+        assert!(s.bytes().all(|c| c.is_ascii_digit()), "invalid Tailscale port {s:?}");
+        s.parse::<u16>().ok().filter(|p| *p != 0)
+            .unwrap_or_else(|| panic!("invalid Tailscale port {s:?}"))
+    }
+    let read = |name: &str| {
+        let path = format!("../../src/remote/{name}.ts");
+        println!("cargo:rerun-if-changed={path}");
+        std::fs::read_to_string(path).unwrap()
+    };
+    let guide = read("route-guide");
+    let shared = read("shared");
+    let default = port(initializer(&guide, "DEFAULT_TAILSCALE_SERVE_PORT"));
+    let canvas = port(initializer(&shared, "TAILSCALE_CANVAS_SERVE_PORT"));
+    let ports: Vec<_> = initializer(&guide, "SUGGEST_PORTS")
+        .strip_prefix('[').and_then(|s| s.strip_suffix(']')).expect("SUGGEST_PORTS array")
+        .split(',').map(port).collect();
+    let mac = u8::from(env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos");
+    let mut out = format!("const TS_DEFAULT_TAILSCALE_SERVE_PORT: i64 = {default};\n\
+        const TS_TAILSCALE_CANVAS_SERVE_PORT: i64 = {canvas};\n\
+        const TS_MAC: i64 = {mac};\nconst TS_COUNT: i64 = {};\n\
+        const TS_SUGGEST_PORTS: [i64; TS_COUNT] = {ports:?};\n\
+        fn ts_suggestion(i: i64) -> i64 {{\n", ports.len());
+    // Pruv constant tables require constant indices.
+    for i in 0..ports.len() {
+        out.push_str(&format!("  if i == {i} {{ return TS_SUGGEST_PORTS[{i}]; }}\n"));
+    }
+    out.push_str("  return 0;\n}\n");
+    out
+}
+
 // Join the engine setup sources into one module so installs, sources and homes call each other directly.
 fn engine_setup(
     output: &std::path::Path,
@@ -376,7 +415,8 @@ fn engine_setup(
     std::fs::create_dir_all(&out).unwrap();
     let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest"], "setup");
     let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest;\n");
-    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv",
+    source.push_str(&tailscale_tables());
+    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv"] {
@@ -404,6 +444,8 @@ fn engine_setup(
         .arg(manifest)
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
+        .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
+        .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
             "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")

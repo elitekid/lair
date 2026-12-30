@@ -15,6 +15,7 @@ import { PROC_NATIVE, type ProcNative } from './process-native-proc';
 import { REMOTE_NATIVE, type RemoteNative } from './process-native-remote';
 import { SOURCES_NATIVE, type SourcesNative } from './process-native-sources';
 import { SYSTEM_NATIVE, systemReaders, type SystemNative } from './process-native-system';
+import { TAILSCALE_NATIVE, type TailscaleNative } from './process-native-tailscale';
 
 export interface ProviderMask {
   properties(values: string[]): string[];
@@ -52,7 +53,7 @@ export interface Processes {
 }
 
 interface NativeProcesses extends Processes, TerminalNative, SandboxNative, SystemNative, Omit<DiagnosticsNative, 'recordFailure' | 'diagnosticBatch'>, AccountsNative, Omit<LimitsNative, 'limitInspectWindowsInto'>, ProcNative,
-  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative {}
+  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative, RemoteNative, TailscaleNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
 let loaded: ProcessApi | undefined;
@@ -82,7 +83,7 @@ export function processes(): ProcessApi {
       'startAccountFlags', 'ProviderMask', 'PropertyNames', 'ProviderWalk', 'providerFailureTable', 'providerLiterals',
       ...SANDBOX_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE, ...TERMINAL_NATIVE, ...REMOTE_NATIVE,
-      ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
+      ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE, ...TAILSCALE_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length
       && entries.every(name => Object.hasOwn(api, name) && typeof api[name] === 'function')) {

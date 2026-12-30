@@ -46,16 +46,15 @@ async function routeCheck(settings: RemoteSettings): Promise<RemoteCheck['route'
   const targets = settings.addresses.filter(address => { try { return new URL(address).hostname.toLowerCase().endsWith('.ts.net'); } catch { return false; } });
   if (!targets.length) return { result: 'none', detail: t('desktopRemote.check.noTailscaleAddress'), items: [] };
   const unknown = (detail: string): RemoteCheck['route'] => ({ result: 'unknown', detail, items: targets.map(address => ({ address, result: 'unknown', detail })) });
-  const file = tailscaleBinary();
-  if (!file) return unknown(t('desktopRemote.check.noTailscale'));
+  if (!tailscaleBinary()) return unknown(t('desktopRemote.check.noTailscale'));
   let self = '';
   try {
-    const status = await readJson(file, ['status', '--self', '--json']) as { Self?: { DNSName?: unknown } };
+    const status = await readJson(['status', '--self', '--json']) as { Self?: { DNSName?: unknown } };
     self = String(status.Self?.DNSName ?? '').replace(/\.$/, '').toLowerCase();
   } catch (error) { return unknown(t('desktopRemote.check.statusFailed', { reason: error instanceof Error ? error.message : String(error) })); }
   if (!self) return unknown(t('desktopRemote.check.noSelfName'));
   let serve: ServeConfig;
-  try { serve = await readJson(file, ['serve', 'status', '--json']) as ServeConfig; }
+  try { serve = await readJson(['serve', 'status', '--json']) as ServeConfig; }
   catch (error) { return unknown(t('desktopRemote.check.serveFailed', { reason: error instanceof Error ? error.message : String(error) })); }
   const items = targets.map(address => routeItem(address, self, serve, settings.tailscale.port));
   const matched = items.filter(item => item.result === 'match');
