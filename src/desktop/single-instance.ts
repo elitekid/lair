@@ -305,7 +305,9 @@ export function claimInstance(deps: InstanceDeps): void {
   // Forward only well-formed normalized links. The receiver validates them again.
   const parsedLink = launch.link === null ? null : parseLairLink(launch.link, ENGINE_IDS);
   const lairLink = parsedLink?.ok ? parsedLink.normalized : null;
-  const sent = { ...sender, dataDirectory: folder, lairQuit: quitRequested, lairBackupTo: backupArgument ?? null, ...(quitId ? { quitId } : {}), ...(lairLink ? { lairLink } : {}) };
+  // The silent uninstaller adds this flag: quit without dialogs, or stay open.
+  const noPrompt = quitRequested && process.argv.includes('--lair-quit-no-prompt');
+  const sent = { ...sender, dataDirectory: folder, lairQuit: quitRequested, ...(noPrompt ? { lairQuitNoPrompt: true } : {}), lairBackupTo: backupArgument ?? null, ...(quitId ? { quitId } : {}), ...(lairLink ? { lairLink } : {}) };
   if (!app.requestSingleInstanceLock(sent)) {
     if (quitRequested && backupArgument === undefined && quitId) waitForQuit(app, dataDirectory, quitId);
     // Link and CLI launches exit without taking over or shutting down another version.
@@ -331,6 +333,7 @@ interface InstanceSender {
 interface SecondInstanceData extends InstanceSender {
   dataDirectory?: unknown;
   lairQuit?: unknown;
+  lairQuitNoPrompt?: unknown;
   lairBackupTo?: unknown;
   lairLink?: unknown;
   quitId?: unknown;
@@ -418,7 +421,9 @@ export function registerSecondInstance(deps: SecondInstanceDeps): void {
       const id = data.quitId;
       const pending = quitInFlight();
       writeQuitOutcome(dataDirectory, id, 'received');
-      void requestQuit(undefined, 'second-instance').then(outcome => {
+      // Without prompts the quit follows the takeover path, which answers cancelled wherever it would have asked.
+      const unprompted = data.lairQuitNoPrompt === true ? () => true : undefined;
+      void requestQuit(unprompted, 'second-instance').then(outcome => {
         if (outcome === 'cancelled') writeQuitOutcome(dataDirectory, id, 'cancelled');
         else if (outcome === 'busy' && pending) {
           // An earlier confirmation is still open. Choosing to keep working writes cancelled for the same ID. Quit ends the process.

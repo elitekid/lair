@@ -653,6 +653,31 @@ FunctionEnd
 !endif
 !insertmacro Stopped "un."
 
+; Silent uninstall only. Ask the running app to quit without dialogs. If it declines or stays open, un.RequireStopped ends with nothing deleted.
+Function un.QuitRunningApp
+  IfSilent 0 quitdone
+  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
+  Pop $0
+  Pop $1
+  StrCmp $0 "10" 0 quitdone
+  nsExec::ExecToStack /TIMEOUT=330000 '"$INSTDIR\app\Lair.exe" --lair-quit --lair-quit-no-prompt'
+  Pop $0
+  Pop $1
+  ; Exit code 2 means the app stayed open on purpose.
+  StrCmp $0 "2" quitdone
+  StrCpy $2 0
+  waitloop:
+  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
+  Pop $0
+  Pop $1
+  StrCmp $0 "10" 0 quitdone
+  IntOp $2 $2 + 1
+  IntCmp $2 15 quitdone 0 quitdone
+  Sleep 1000
+  Goto waitloop
+  quitdone:
+FunctionEnd
+
 !ifndef LAIR_UNINSTALLER_ONLY
 ; Installer only. Request a graceful exit and wait briefly. If the app stays open, RequireStopped prompts for a retry without forcing shutdown.
 Function StopRunningApp
@@ -1085,6 +1110,7 @@ FunctionEnd
 
 Section "Uninstall"
   SetDetailsPrint listonly
+  Call un.QuitRunningApp
   Call un.RequireStopped
   ; Check this installation's directory marker and link status before deleting anything.
   Push "uninstall"

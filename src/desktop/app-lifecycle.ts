@@ -460,7 +460,7 @@ export function createAppLifecycle(deps: AppLifecycleDeps) {
     return answer.response === 0;
   }
 
-  /** Automatic handoff skips dialogs. Keep the current instance on slow checks or if confirmation is required. */
+  /** Automatic handoff and unprompted quit skip dialogs. Keep the current instance on slow checks or if confirmation is required. */
   function takeoverBlocked(): boolean {
     return !!deps.backendFailure() || deps.backupBusy() || deps.fileOutputBusy() || deps.guestSaving() || deps.guestBoardBusy();
   }
@@ -483,7 +483,7 @@ export function createAppLifecycle(deps: AppLifecycleDeps) {
     }
   }
 
-  /** 'cancelled' means user cancellation and also covers required confirmation during automatic handoff. */
+  /** 'cancelled' means user cancellation and also covers required confirmation during automatic handoff or unprompted quit. */
   async function requestQuit(takeoverReady?: () => boolean, source = 'other'): Promise<'quit' | 'cancelled' | 'busy'> {
     // Log the quit trigger (window close, tray, menu, another instance or signal).
     if (!quitting && !closed) deps.log(`종료 요청 · ${source}`);

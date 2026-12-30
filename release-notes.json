@@ -12,6 +12,11 @@
         "en": "On Windows, package managers can now uninstall Lair without prompts."
       },
       {
+        "kind": "fixed",
+        "ko": "Windows에서 조용한 제거(winget 등)가 켜져 있는 Lair를 정상 종료한 뒤 지웁니다. 끄기 전에 확인이 필요하면(작업 중 등) 아무것도 지우지 않습니다.",
+        "en": "On Windows, a quiet uninstall (winget and others) now closes a running Lair before removing it. If closing would need your confirmation, such as during work, nothing is removed."
+      },
+      {
         "kind": "improved",
         "ko": "다른 대화 알림을 제목 줄 대신 읽던 대화의 입력창 바로 위에 띄웁니다. 대화 본문은 밀리지 않습니다.",
         "en": "Alerts about other chats now float just above the composer instead of the title bar. The conversation does not move."
