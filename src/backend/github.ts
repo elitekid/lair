@@ -112,7 +112,7 @@ type GhJson<T> = { ok: true; value: T } | GhFailure & { fail: number; repo?: str
 
 const GH_KINDS: GhKind[] = ['other', 'old', 'rate-limit', 'logged-out', 'no-access'];
 
-function said({ kind, reason, at }: GhReply): { kind: GhKind; reason: string; reasonI18n?: WireText } {
+export function said({ kind, reason, at }: GhReply): { kind: GhKind; reason: string; reasonI18n?: WireText } {
   if (GH_KINDS[kind] === 'rate-limit') {
     return { kind: 'rate-limit', reason: `GitHub 호출 한도에 걸렸어.${at ? ` ${at} 뒤에 다시 해 볼 수 있어.` : ' 잠시 뒤에 다시 해 줘.'}`,
       reasonI18n: at ? wire('wireGithub.gh.rateLimitAt', { at }) : wire('wireGithub.gh.rateLimit') };
@@ -130,17 +130,24 @@ let ghPausedUntil = 0;
 export function githubPausedUntil(): number { return ghPausedUntil; }
 export function pauseGithub(until: number): void { if (until > ghPausedUntil) ghPausedUntil = until; }
 
+/** Event reads validate their input before reporting a missing executable. */
+export async function ghReadRaw(ask: Partial<GhAsk> & { op: number }, cwd?: string, signal?: AbortSignal): Promise<GhReply | undefined> {
+  const gh = await findGh();
+  if (!gh && ask.op !== GH_READ.poll && ask.op !== GH_READ.permission) return { fail: GH_FAIL.start, kind: 0, reason: '', at: '', repo: '', text: '' };
+  const read = await slot(async () => signal?.aborted ? undefined : ghReadNative(gh ?? '', cwd ?? homedir(), ghEnvironment(), { ms: GH_TIME_MS, ...ask }, signal));
+  if (gh && read?.fail === GH_FAIL.start) located = null;
+  return read;
+}
+
 /** Run one gh read of native/checkpoints/github.pruv. unreadable is the message for JSON of another shape. */
 async function ghRead<T>(ask: Partial<GhAsk> & { op: number }, unreadable: { reason: string; reasonI18n?: WireText }, cwd?: string, signal?: AbortSignal): Promise<GhJson<T>> {
   const failed = (fail: number, reason: string, reasonI18n?: WireText): GhJson<T> => ({ ok: false, fail, kind: 'other', reason, ...withI18n(reasonI18n) });
   const missing: GhJson<T> = { ok: false, fail: GH_FAIL.start, kind: 'missing', reason: 'gh 를 찾을 수 없어.', reasonI18n: wire('wireGithub.gh.notFound') };
-  const gh = await findGh();
-  if (!gh) return missing;
-  const read = await slot(async () => signal?.aborted ? undefined : ghReadNative(gh, cwd ?? homedir(), ghEnvironment(), { ms: GH_TIME_MS, ...ask }, signal));
+  const read = await ghReadRaw(ask, cwd, signal);
   if (!read) return failed(GH_FAIL.said, 'gh 가 실패했어.', wire('wireGithub.gh.failed'));
   switch (read.fail) {
     case GH_FAIL.none: return { ok: true, value: JSON.parse(read.text) as T };
-    case GH_FAIL.start: located = null; return missing;
+    case GH_FAIL.start: return missing;
     case GH_FAIL.late: return failed(read.fail, `gh 가 ${GH_TIME_MS / 1000}초 안에 끝나지 않았어.`, wire('wireGithub.gh.timeout', { seconds: GH_TIME_MS / 1000 }));
     case GH_FAIL.full: return failed(read.fail, `gh 출력이 한도(${GH_OUTPUT_LIMIT / 1024 / 1024} MB)를 넘어 다 읽지 못했어.`, wire('wireGithub.gh.outputLimitMb', { mb: GH_OUTPUT_LIMIT / 1024 / 1024 }));
     case GH_FAIL.json: return failed(read.fail, `gh 출력을 읽지 못했어: ${read.reason || '(빈 출력)'}`, unreadableWire(read.reason));

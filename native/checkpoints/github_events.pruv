@@ -1,0 +1,810 @@
+// Scheduled GitHub reads. Only this unit interprets the poll payload.
+const GO_POLL: i64 = 8;
+const GO_PERMISSION: i64 = 9;
+const GF_INVALID_REPO: i64 = 9;
+
+const GE_CREATED: i64 = 30;
+const GE_UPDATED: i64 = 50;
+const GE_ISSUES: i64 = 30;
+const GE_LABELS: i64 = 10;
+const GE_PENDING_MAX: i64 = 20;
+const GE_SEEN_MAX: i64 = 2000;
+const GE_OLD_MS: i64 = 7 * 86400000;
+const GE_FORGET_MS: i64 = 90 * 86400000;
+
+struct GeNeeds { opened: bool, updated: bool, labels: bool }
+
+// Each comma-separated entry is the event name followed by 1 for drafts or 0 otherwise.
+fn ge_needs(codes: str) -> GeNeeds {
+  let b: ref [u8] = str_bytes(codes);
+  return GeNeeds { opened: gh_has(b,"pr-opened"), updated: gh_has(b,"pr-opened0") || gh_has(b,"checks-failed"),
+    labels: gh_has(b,"issue-labeled") };
+}
+
+fn ge_query(needs: GeNeeds) -> String ! alloc {
+  let fields: str = "){nodes{number title url isDraft createdAt updatedAt author{login} baseRefName headRefName headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}}}";
+  let mut q: [u8] = alloc(0,0);
+  gj(inout q,"query=query($owner:String!,$name:String!){rateLimit{cost remaining resetAt} repository(owner:$owner,name:$name){");
+  if needs.opened {
+    gj(inout q,"opened:pullRequests(states:OPEN,first:");
+    gj_number(inout q,GE_CREATED);
+    gj(inout q,",orderBy:{field:CREATED_AT,direction:DESC}");
+    gj(inout q,fields);
+  }
+  if needs.updated {
+    if needs.opened { gj(inout q," "); }
+    gj(inout q,"updated:pullRequests(states:OPEN,first:");
+    gj_number(inout q,GE_UPDATED);
+    gj(inout q,",orderBy:{field:UPDATED_AT,direction:DESC}");
+    gj(inout q,fields);
+  }
+  if needs.labels {
+    if needs.opened || needs.updated { gj(inout q," "); }
+    gj(inout q,"issues(first:");
+    gj_number(inout q,GE_ISSUES);
+    gj(inout q,",orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title url updatedAt timelineItems(last:");
+    gj_number(inout q,GE_LABELS);
+    gj(inout q,",itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{id createdAt label{name} actor{login}}}}}}");
+  }
+  gj(inout q,"}}");
+  return lossy(q);
+}
+
+fn ge_login_char(c: i64) -> bool {
+  return sh_digit(c) || (65 <= c && c <= 90) || (97 <= c && c <= 122) || c == 45;
+}
+
+fn ge_part(b: [u8], host: bool) -> bool {
+  if len(b) == 0 || len(b) > 253 || (!host && len(b) > 100) { return false; }
+  for i in 0..len(b) {
+    if !ge_login_char(b[i]) && b[i] != 46 && (host || b[i] != 95) { return false; }
+  }
+  return true;
+}
+
+fn ge_nodes(d: crate::json::JsonDocument, parent: i64, field: str) -> [i64] ! alloc
+  requires crate::json::doc_members(d)
+{
+  return cm_ids(d,gj_get(d,gj_get(d,parent,field),"nodes"));
+}
+
+fn ge_prs(inout o: [u8], d: crate::json::JsonDocument, repo: i64, field: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let ids: [i64] = ge_nodes(d,repo,field);
+  let mut comma: bool = false;
+  gj(inout o,"[");
+  for i in 0..len(ids) {
+    let pr: i64 = ids[i];
+    let number: i64 = gj_get(d,pr,"number");
+    if crate::access::kind(d,number) != 3 { continue; }
+    let n: f64 = sp_number(d,number);
+    if !f64_is_finite(n) || f64_floor(n) != n { continue; }
+    let commits: [i64] = ge_nodes(d,pr,"commits");
+    let commit: i64 = if len(commits) > 0 { gj_get(d,commits[0],"commit") } else { -1 };
+    if comma { gj(inout o,","); }
+    comma = true;
+    gj(inout o,"{\"number\":");
+    let num: String = su_number(n);
+    gj(inout o,num);
+    gj_field(inout o,",\"title\":",d,gj_get(d,pr,"title"));
+    gj_field(inout o,",\"url\":",d,gj_get(d,pr,"url"));
+    gj_true(inout o,",\"isDraft\":",d,gj_get(d,pr,"isDraft"));
+    gj_field(inout o,",\"createdAt\":",d,gj_get(d,pr,"createdAt"));
+    gj_field(inout o,",\"updatedAt\":",d,gj_get(d,pr,"updatedAt"));
+    gj_some(inout o,",\"actor\":",d,gj_get(d,gj_get(d,pr,"author"),"login"));
+    gj_field(inout o,",\"baseRefName\":",d,gj_get(d,pr,"baseRefName"));
+    gj_field(inout o,",\"headRefName\":",d,gj_get(d,pr,"headRefName"));
+    gj_field(inout o,",\"headOid\":",d,gj_get(d,pr,"headRefOid"));
+    gj_some(inout o,",\"rollup\":",d,gj_get(d,gj_get(d,commit,"statusCheckRollup"),"state"));
+    gj_some(inout o,",\"rollupOid\":",d,gj_get(d,commit,"oid"));
+    gj(inout o,"}");
+  }
+  gj(inout o,"]");
+}
+
+// Count object nodes before dropping events with missing IDs or label names.
+fn ge_labels(inout o: [u8], d: crate::json::JsonDocument, repo: i64) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let issues: [i64] = ge_nodes(d,repo,"issues");
+  let mut count: i64 = 0;
+  let mut last: i64 = -1;
+  let mut full: [u8] = alloc(0,0);
+  let mut comma: bool = false;
+  gj(inout o,"\"labels\":[");
+  for i in 0..len(issues) invariant 0 <= count && count <= i {
+    let issue: i64 = issues[i];
+    if crate::access::kind(d,issue) != 6 { continue; }
+    count = count+1;
+    last = gj_get(d,issue,"updatedAt");
+    let number: i64 = gj_get(d,issue,"number");
+    if crate::access::kind(d,number) != 3 { continue; }
+    let nodes: [i64] = ge_nodes(d,issue,"timelineItems");
+    let mut total: i64 = 0;
+    let mut oldest: i64 = -1;
+    for j in 0..len(nodes) invariant 0 <= total && total <= j {
+      let node: i64 = nodes[j];
+      if crate::access::kind(d,node) != 6 { continue; }
+      let created: i64 = gj_get(d,node,"createdAt");
+      if total == 0 { oldest = created; }
+      total = total+1;
+      let id: i64 = gj_get(d,node,"id");
+      let label: i64 = gj_get(d,gj_get(d,node,"label"),"name");
+      if !gj_full(d,id) || !gj_full(d,label) { continue; }
+      if comma { gj(inout o,","); }
+      comma = true;
+      gj_field(inout o,"{\"id\":",d,id);
+      gj_field(inout o,",\"createdAt\":",d,created);
+      gj_field(inout o,",\"label\":",d,label);
+      gj_some(inout o,",\"actor\":",d,gj_get(d,gj_get(d,node,"actor"),"login"));
+      gj(inout o,",\"number\":");
+      gj_bytes(inout o,sh_raw(d.source,d.tape,number));
+      gj_field(inout o,",\"title\":",d,gj_get(d,issue,"title"));
+      gj_field(inout o,",\"url\":",d,gj_get(d,issue,"url"));
+      gj(inout o,"}");
+    }
+    if total >= GE_LABELS && gj_full(d,oldest) {
+      if len(full) > 0 { gj(inout full,","); }
+      gj_text(inout full,d,oldest);
+    }
+  }
+  gj(inout o,"],\"issueCount\":");
+  gj_number(inout o,count);
+  gj_some(inout o,",\"issueLastUpdated\":",d,last);
+  gj(inout o,",\"labelWindowFullAt\":[");
+  gj_bytes(inout o,full);
+  gj(inout o,"]");
+}
+
+fn gh_poll(flag: Stop, call: ToolCall, ask: GhAsk) -> GhReply ! proc, alloc {
+  let repo: ref str = ask.host;
+  let b: ref [u8] = str_bytes(repo);
+  let h: i64 = find_byte(b,47,0,len(b));
+  if h <= 0 || h >= len(b) { return gh_reply(GF_INVALID_REPO); }
+  let p: i64 = find_byte(b,47,h+1,len(b));
+  if p <= h+1 || p >= len(b) { return gh_reply(GF_INVALID_REPO); }
+  let host: ref [u8] = subview(b,0,h);
+  let owner: ref [u8] = subview(b,h+1,p);
+  let name: ref [u8] = subview(b,p+1,len(b));
+  if !ge_part(host,true) || !ge_part(owner,false) || !ge_part(name,false) { return gh_reply(GF_INVALID_REPO); }
+  if len(call.program) == 0 { return gh_reply(GF_START); }
+  let needs: GeNeeds = ge_needs(ask.branch);
+  let mut args: Vec<String> = gh_add(gh_args("api graphql --hostname"),lossy(host));
+  args = gh_add(move args,string_from("-f"));
+  args = gh_add(move args,ge_query(needs));
+  args = gh_add(move args,string_from("-f"));
+  args = gh_add(move args,gh_pair("owner=",owner));
+  args = gh_add(move args,string_from("-f"));
+  args = gh_add(move args,gh_pair("name=",name));
+  let mut out: GhReply = gh_reply(0);
+  let mut ran: GhRan = GhRan { spawned: false, code: 0, late: false, full: false, out: no_bytes(), err: no_bytes() };
+  if !gh_json(flag,call,args,ask.ms,inout ran,inout out) {
+    if out.fail == GF_SAID && out.kind == 0 {
+      let text: [u8] = gh_both(ran);
+      if gh_has(text,"http 403") || gh_has(text,"forbidden") || gh_has(text,"resource not accessible") { out.kind = 4; }
+    }
+    return move out;
+  }
+  match crate::parse::parse_json(ran.out) {
+    crate::json::JsonParse::Failed(error) => { return gh_reply(GF_JSON); }
+    crate::json::JsonParse::Parsed(d) => {
+      let root: i64 = gj_get(d,gj_get(d,0,"data"),"repository");
+      if crate::access::kind(d,root) != 6 { return gh_reply(GF_JSON); }
+      let mut o: [u8] = alloc(0,0);
+      gj(inout o,"{");
+      if needs.opened { gj(inout o,"\"opened\":"); ge_prs(inout o,d,root,"opened"); }
+      if needs.updated {
+        if needs.opened { gj(inout o,","); }
+        gj(inout o,"\"updated\":");
+        ge_prs(inout o,d,root,"updated");
+      }
+      if needs.labels {
+        if needs.opened || needs.updated { gj(inout o,","); }
+        ge_labels(inout o,d,root);
+      }
+      gj(inout o,"}");
+      out.text = lossy(o);
+      return move out;
+    }
+  }
+}
+
+// The only characters requiring percent encoding in a valid login are the bot brackets.
+fn ge_login(login: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(login);
+  let bot: bool = len(b) >= 5 && gh_same(subview(b,len(b)-5,len(b)),str_bytes("[bot]"));
+  let n: i64 = if bot { len(b)-5 } else { len(b) };
+  if n < 1 || n > 39 || n > len(b) { return string_new(); }
+  for i in 0..n { if !ge_login_char(b[i]) { return string_new(); } }
+  if bot { return add_text(lossy(subview(b,0,n)),"%5Bbot%5D"); }
+  return string_from(login);
+}
+
+fn gh_permission(flag: Stop, call: ToolCall, ask: GhAsk) -> GhReply ! proc, alloc {
+  let mut out: GhReply = gh_reply(0);
+  let encoded: String = ge_login(ask.search);
+  if len(encoded) == 0 { out.text = string_from("deny"); return move out; }
+  out.text = string_from("retry");
+  if ask.number == 1 { return move out; }
+  if len(call.program) == 0 { out.fail = GF_START; return move out; }
+  let path: String = gh_repo("repos",ask.head);
+  let collaborators: String = add_text(move path,"/collaborators");
+  let user: String = gh_repo(collaborators,encoded);
+  let mut args: Vec<String> = gh_add(gh_args("api --hostname"),string_from(ask.host));
+  args = gh_add(move args,add_text(move user,"/permission"));
+  let mut ran: GhRan = GhRan { spawned: false, code: 0, late: false, full: false, out: no_bytes(), err: no_bytes() };
+  if !gh_json(flag,call,args,ask.ms,inout ran,inout out) {
+    if out.fail == GF_SAID && out.kind != 2 {
+      let text: [u8] = gh_both(ran);
+      if gh_has(text,"http 403") || gh_has(text,"http 404") || gh_has(text,"not found") || gh_has(text,"forbidden") {
+        out.text = string_from("deny");
+      }
+    }
+    return move out;
+  }
+  match crate::parse::parse_json(ran.out) {
+    crate::json::JsonParse::Failed(error) => { return move out; }
+    crate::json::JsonParse::Parsed(d) => {
+      let value: i64 = gj_get(d,0,"permission");
+      if gj_is(d,value,"write") || gj_is(d,value,"maintain") || gj_is(d,value,"admin") { out.text = string_from("allow"); }
+      else { out.text = string_from("deny"); }
+      return move out;
+    }
+  }
+}
+
+// GitHub timestamps and saved ISO instants. NaN falls through to the next
+// sort key and never satisfies a cutoff. Date-only strings start at UTC midnight.
+fn ge_clock(b: [u8]) -> f64 {
+  let bad: f64 = 0.0/0.0;
+  if len(b) == 0 { return 0.0; }
+  if len(b) < 6 || (b[0] != 84 && b[0] != 116 && b[0] != 32) || b[3] != 58 { return bad; }
+  let h: i64 = sh_two(b,1);
+  let m: i64 = sh_two(b,4);
+  if h < 0 || h > 24 || m < 0 || m > 59 { return bad; }
+  let mut s: i64 = 0;
+  let mut ms: i64 = 0;
+  let mut p: i64 = 6;
+  if len(b) > 6 && b[6] == 58 {
+    s = sh_two(b,7);
+    if s < 0 || s > 59 { return bad; }
+    p = 9;
+    if len(b) > 9 && b[9] == 46 {
+      ms = m_millis(b,10);
+      if ms < 0 || ms > 999 { return bad; }
+      p = 10;
+      while p < len(b) invariant 10 <= p && p <= len(b) decreases len(b)-p {
+        if !sh_digit(b[p]) { break; }
+        p = p+1;
+      }
+    }
+  }
+  if h == 24 && (m != 0 || s != 0 || ms != 0) { return bad; }
+  let zone: i64 = m_offset(b,p);
+  if zone <= -86400 || zone >= 86400 { return bad; }
+  return f64((3600*h+60*m+s-zone)*1000+ms);
+}
+
+fn ge_iso(b: [u8]) -> f64 {
+  let bad: f64 = 0.0/0.0;
+  if len(b) < 4 { return bad; }
+  let mut year: i64 = read_digits(b,0,4);
+  let mut p: i64 = 4;
+  if b[0] == 43 || b[0] == 45 {
+    if len(b) < 7 { return bad; }
+    let hi: i64 = sh_two(b,1);
+    let lo: i64 = read_digits(b,3,4);
+    if hi < 0 || lo < 0 { return bad; }
+    year = hi*10000+lo;
+    if b[0] == 45 {
+      if year == 0 { return bad; }
+      year = 0-year;
+    }
+    p = 7;
+  } else if year < 0 { return bad; }
+  if year < -271821 || year > 275760 { return bad; }
+  let mut month: i64 = 1;
+  let mut day: i64 = 1;
+  if p < len(b) && b[p] == 45 {
+    month = sh_two(b,p+1);
+    p = p+3;
+    if p < len(b) && b[p] == 45 {
+      day = sh_two(b,p+1);
+      p = p+3;
+    }
+  }
+  if month < 1 || month > 12 || day < 1 || day > 31 || p > len(b) { return bad; }
+  // March-based Gregorian years, shifted by 1000 complete cycles for positive division.
+  // Days up to 31 roll into the following month as in Date.parse.
+  let y: i64 = year+400000-(if month <= 2 { 1 } else { 0 });
+  let m: i64 = if month <= 2 { month+9 } else { month-3 };
+  let days: i64 = 365*y+y/4-y/100+y/400+(153*m+2)/5+day-719469-146097000;
+  let at: f64 = f64(days)*86400000.0+ge_clock(subview(b,p,len(b)));
+  if at < -8640000000000000.0 || at > 8640000000000000.0 { return bad; }
+  return at;
+}
+
+fn ge_time(d: crate::json::JsonDocument, id: i64) -> f64 ! alloc {
+  let text: String = gj_string(d,id);
+  let view: ref str = text;
+  return ge_iso(str_bytes(view));
+}
+
+fn ge_pair_item(d: crate::json::JsonDocument, pair: i64, second: bool) -> i64 {
+  let first: i64 = gj_first(d,pair);
+  let end: i64 = gj_end(d,pair);
+  if first >= end { return -1; }
+  if !second { return first; }
+  let next: i64 = gj_next(d,first);
+  return if next < end { next } else { -1 };
+}
+
+// How many of the oldest entries leave so that a list of `total` fits `cap`.
+fn ge_over(total: i64, cap: i64) -> i64
+  requires total >= 0 && cap >= 0
+  ensures result >= 0
+  ensures total-result <= cap
+  ensures result > 0 ==> total-result == cap
+{
+  return if total > cap { total-cap } else { 0 };
+}
+
+fn ge_index(inout o: [u8], i: i64) -> () ! alloc {
+  if len(o) > 0 { gj(inout o,","); }
+  gj_number(inout o,i);
+}
+
+// Returns only what changes (indices into `seen` and `keys`), so a long list
+// is never serialized back to the caller.
+fn ge_merge(d: crate::json::JsonDocument) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  let current: [i64] = cm_ids(d,gj_get(d,0,"seen"));
+  let keys: [i64] = cm_ids(d,gj_get(d,0,"keys"));
+  let now: f64 = sp_number(d,gj_get(d,0,"now"));
+  let mut have: HashSet<String> = set_new::<String>();
+  let mut drop: [u8] = alloc(0,0);
+  let mut add: [u8] = alloc(0,0);
+  let mut total: i64 = 0;
+  for i in 0..len(current) invariant 0 <= total && total <= MAX_LEN {
+    let pair: i64 = current[i];
+    let key: String = gj_string(d,ge_pair_item(d,pair,false));
+    wd_add_set(inout have,key);
+    let at: f64 = ge_time(d,ge_pair_item(d,pair,true));
+    if now-at > f64(GE_FORGET_MS) || total >= MAX_LEN { ge_index(inout drop,i); continue; }
+    total = total+1;
+  }
+  for i in 0..len(keys) invariant 0 <= total && total <= MAX_LEN {
+    let key: String = gj_string(d,keys[i]);
+    if len(have) >= MAX_LEN || total >= MAX_LEN { break; }
+    if set_insert::<String>(inout have,move key) {
+      ge_index(inout add,i);
+      total = total+1;
+    }
+  }
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"drop\":[");
+  gj_bytes(inout o,drop);
+  gj(inout o,"],\"add\":[");
+  gj_bytes(inout o,add);
+  gj(inout o,"],\"overflow\":");
+  gj_number(inout o,ge_over(total,GE_SEEN_MAX));
+  gj(inout o,"}");
+  return lossy(o);
+}
+
+pub fn gh_merge_seen(input: str) -> String ! alloc {
+  match crate::parse::parse_json(str_bytes(input)) {
+    crate::json::JsonParse::Parsed(d) => { return ge_merge(d); }
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+  }
+}
+
+// Matching. Keep the original JSON next to its sort keys so an unchanged
+// pending or latest entry survives the scheduler's JSON.stringify comparison.
+struct GeEvent { key: String, actor: String, at: f64, number: f64, raw: String, known: bool, timed: bool }
+struct GeRule {
+  repo: String, kind: String, branch: String, drafts: bool, authors: Vec<String>, labels: Vec<String>,
+  unrestricted: bool, armed: f64, primed: bool, now: f64, iso: String, locale: String, verdicts: i64
+}
+
+fn ge_lower(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  let value: String = gj_string(d,id);
+  return text_lower(value);
+}
+
+fn ge_filter(d: crate::json::JsonDocument, id: i64) -> Vec<String> ! alloc {
+  let ids: [i64] = cm_ids(d,id);
+  let mut values: Vec<String> = vec_new::<String>();
+  for i in 0..len(ids) { cw_push(inout values,ge_lower(d,ids[i])); }
+  return move values;
+}
+
+fn ge_rule(d: crate::json::JsonDocument, state: i64) -> GeRule ! alloc
+  requires crate::json::doc_members(d)
+{
+  let repeat: i64 = gj_get(d,0,"repeat");
+  let authors: Vec<String> = ge_filter(d,gj_get(d,repeat,"authors"));
+  let unrestricted: bool = len(authors) > 0 || crate::access::kind(d,gj_get(d,repeat,"anyone")) == 2;
+  let armed: f64 = ge_time(d,gj_get(d,state,"armedAt"));
+  return GeRule {
+    repo: gj_string(d,gj_get(d,0,"repo")), kind: gj_string(d,gj_get(d,repeat,"event")),
+    branch: gj_string(d,gj_get(d,repeat,"branch")), drafts: crate::access::kind(d,gj_get(d,repeat,"drafts")) == 2,
+    authors: move authors, labels: ge_filter(d,gj_get(d,repeat,"labels")), unrestricted: unrestricted,
+    armed: if f64_is_nan(armed) { 0.0 } else { armed }, primed: crate::access::kind(d,gj_get(d,state,"primed")) == 2,
+    now: sp_number(d,gj_get(d,0,"now")), iso: gj_string(d,gj_get(d,0,"nowIso")),
+    locale: gj_string(d,gj_get(d,0,"locale")), verdicts: gj_get(d,0,"verdicts")
+  };
+}
+
+fn ge_quote(inout o: [u8], value: str) -> () ! alloc { gj_quote(inout o,str_bytes(value)); }
+
+fn ge_string_item(inout o: [u8], value: str) -> () ! alloc {
+  if len(o) > 0 { gj(inout o,","); }
+  ge_quote(inout o,value);
+}
+
+fn ge_push(inout events: Vec<GeEvent>, take info: GeEvent) -> () ! alloc {
+  if len(events) < MAX_LEN { events = vec_push::<GeEvent>(move events,move info); }
+}
+
+fn ge_saved(d: crate::json::JsonDocument, state: i64, inout known: HashSet<String>, inout events: Vec<GeEvent>) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let seen: [i64] = cm_ids(d,gj_get(d,state,"seen"));
+  for i in 0..len(seen) {
+    let key: String = gj_string(d,ge_pair_item(d,seen[i],false));
+    wd_add_set(inout known,key);
+  }
+  let pending: [i64] = cm_ids(d,gj_get(d,state,"pending"));
+  for i in 0..len(pending) {
+    let id: i64 = pending[i];
+    let key: String = gj_string(d,gj_get(d,id,"key"));
+    wd_add_set(inout known,key);
+    let saved: GeEvent = GeEvent { key: move key, actor: string_new(), at: ge_time(d,gj_get(d,id,"at")),
+      number: sp_number(d,gj_get(d,id,"number")), raw: cm_raw(d,id), known: true, timed: false };
+    ge_push(inout events,move saved);
+  }
+}
+
+fn ge_number(d: crate::json::JsonDocument, id: i64) -> f64
+  requires crate::json::doc_members(d)
+{ return sp_number(d,gj_get(d,id,"number")); }
+
+// Stable number order puts the last value for each PR at the end of its run.
+// The updated connection follows the created connection and therefore wins.
+fn ge_pr_order(p: crate::json::JsonDocument) -> [i64] ! alloc
+  requires crate::json::doc_members(p)
+{
+  let mut ids: [i64] = cm_ids(p,gj_get(p,0,"opened"));
+  let updated: [i64] = cm_ids(p,gj_get(p,0,"updated"));
+  if len(ids) <= MAX_LEN-len(updated) { arr_append(inout ids,updated,0,len(updated)); }
+  let count: i64 = len(ids);
+  for i in 0..count invariant len(ids) == count {
+    let id: i64 = ids[i];
+    let n: f64 = ge_number(p,id);
+    let mut j: i64 = i;
+    while j > 0 invariant 0 <= j && j <= i && len(ids) == count decreases j {
+      let prev: i64 = ids[j-1];
+      if ge_number(p,prev) <= n { break; }
+      ids[j] = prev;
+      j = j-1;
+    }
+    ids[j] = id;
+  }
+  return move ids;
+}
+
+fn ge_info(p: crate::json::JsonDocument, id: i64, rule: GeRule, key: str, ready: bool) -> String ! alloc
+  requires crate::json::doc_members(p)
+{
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"kind\":");
+  ge_quote(inout o,rule.kind);
+  gj(inout o,",\"repo\":");
+  ge_quote(inout o,rule.repo);
+  gj(inout o,",\"key\":");
+  ge_quote(inout o,key);
+  gj(inout o,",\"number\":");
+  let number: i64 = gj_get(p,id,"number");
+  gj_bytes(inout o,sh_raw(p.source,p.tape,number));
+  gj_field(inout o,",\"title\":",p,gj_get(p,id,"title"));
+  gj_field(inout o,",\"url\":",p,gj_get(p,id,"url"));
+  gj_some(inout o,",\"actor\":",p,gj_get(p,id,"actor"));
+  gj(inout o,",\"at\":");
+  if ready || string_eq(rule.kind,"checks-failed") { ge_quote(inout o,rule.iso); }
+  else { gj_text(inout o,p,gj_get(p,id,"createdAt")); }
+  if string_eq(rule.kind,"issue-labeled") {
+    gj_field(inout o,",\"label\":",p,gj_get(p,id,"label"));
+  } else {
+    gj_field(inout o,",\"baseBranch\":",p,gj_get(p,id,"baseRefName"));
+    gj_field(inout o,",\"headBranch\":",p,gj_get(p,id,"headRefName"));
+    gj_some(inout o,",\"headOid\":",p,gj_get(p,id,"headOid"));
+    if ready { gj(inout o,",\"ready\":true"); }
+  }
+  gj(inout o,"}");
+  return lossy(o);
+}
+
+fn ge_key(prefix: str, repo: str, number: f64) -> String ! alloc {
+  let num: String = su_number(number);
+  let start: String = add_text(string_from(prefix),repo);
+  return add_text(add_text(move start,"#"),num);
+}
+
+fn ge_collect(p: crate::json::JsonDocument, rule: GeRule, known: HashSet<String>, inout events: Vec<GeEvent>, inout seen: [u8]) -> () ! alloc
+  requires crate::json::doc_members(p)
+{
+  let labels: bool = string_eq(rule.kind,"issue-labeled");
+  let checks: bool = string_eq(rule.kind,"checks-failed");
+  let ids: [i64] = if labels { cm_ids(p,gj_get(p,0,"labels")) } else { ge_pr_order(p) };
+  for i in 0..len(ids) {
+    let id: i64 = ids[i];
+    let number: f64 = ge_number(p,id);
+    if labels {
+      let label: String = ge_lower(p,gj_get(p,id,"label"));
+      if !cw_has(rule.labels,label) { continue; }
+    } else {
+      if i+1 < len(ids) && ge_number(p,ids[i+1]) == number { continue; }
+      if len(rule.branch) > 0 && !gj_is(p,gj_get(p,id,"baseRefName"),rule.branch) { continue; }
+    }
+    let actor: String = gj_string(p,gj_get(p,id,"actor"));
+    if len(rule.authors) > 0 {
+      let login: String = text_lower(actor);
+      if !cw_has(rule.authors,login) { continue; }
+    }
+    let draft: bool = crate::access::kind(p,gj_get(p,id,"isDraft")) == 2;
+    let mut key: String = string_new();
+    let mut ready: bool = false;
+    let mut at: f64 = rule.now;
+    if checks {
+      if draft { continue; }
+      let rollup: i64 = gj_get(p,id,"rollup");
+      if !gj_is(p,rollup,"FAILURE") && !gj_is(p,rollup,"ERROR") { continue; }
+      let head: String = gj_string(p,gj_get(p,id,"headOid"));
+      if len(head) == 0 || !gj_is(p,gj_get(p,id,"rollupOid"),head) { continue; }
+      key = add_text(add_text(ge_key("checks:",rule.repo,number),"@"),head);
+      if !rule.primed && !set_contains::<String>(known,key) { ge_string_item(inout seen,key); continue; }
+    } else {
+      at = ge_time(p,gj_get(p,id,"createdAt"));
+      if labels {
+        let node: String = gj_string(p,gj_get(p,id,"id"));
+        key = add_text(string_from("label:"),node);
+        if !set_contains::<String>(known,key) && !(at > rule.armed) { continue; }
+      } else {
+        let marker: String = ge_key("draft:",rule.repo,number);
+        if draft && !rule.drafts {
+          if !set_contains::<String>(known,marker) { ge_string_item(inout seen,marker); }
+          continue;
+        }
+        key = ge_key("pr:",rule.repo,number);
+        if !set_contains::<String>(known,key) {
+          if !rule.drafts && set_contains::<String>(known,marker) {
+            // A ready transition during a pause must not wake the resumed schedule.
+            if !rule.primed && at <= rule.armed { ge_string_item(inout seen,key); continue; }
+            ready = true;
+            at = rule.now;
+          } else if !(at > rule.armed) {
+            if !rule.primed { ge_string_item(inout seen,key); }
+            continue;
+          }
+        }
+      }
+    }
+    let old: bool = set_contains::<String>(known,key);
+    let raw: String = ge_info(p,id,rule,key,ready);
+    let info: GeEvent = GeEvent { key: move key, actor: move actor, at: at, number: number,
+      raw: move raw, known: old, timed: !checks && !ready };
+    ge_push(inout events,move info);
+  }
+}
+
+fn ge_before(events: Vec<GeEvent>, left: i64, right: i64, locale: str) -> bool {
+  if left < 0 || right < 0 || left >= len(events) || right >= len(events) { return false; }
+  let a: ref GeEvent = vec_get::<GeEvent>(events,left);
+  let b: ref GeEvent = vec_get::<GeEvent>(events,right);
+  if a.at < b.at { return true; }
+  if a.at > b.at { return false; }
+  if a.number < b.number { return true; }
+  if a.number > b.number { return false; }
+  return path_order(locale,a.key,b.key,false,false) < 0;
+}
+
+// Sort indices stably. Equal candidates prefer the earlier input even in descending order.
+fn ge_sort(events: Vec<GeEvent>, inout ids: [i64], locale: str, descending: bool) -> () {
+  let count: i64 = len(ids);
+  for i in 0..count invariant len(ids) == count {
+    let id: i64 = ids[i];
+    let mut j: i64 = i;
+    while j > 0 invariant 0 <= j && j <= i && len(ids) == count decreases j {
+      let prev: i64 = ids[j-1];
+      let before: bool = if descending { ge_before(events,prev,id,locale) } else { ge_before(events,id,prev,locale) };
+      if !before { break; }
+      ids[j] = prev;
+      j = j-1;
+    }
+    ids[j] = id;
+  }
+}
+
+const GE_ALLOW: i64 = 1;
+const GE_DENY: i64 = 2;
+const GE_RETRY: i64 = 3;
+
+// Only an author confirmed to have write access starts a run, unless the
+// schedule names its authors or allows anyone.
+fn ge_decide(unrestricted: bool, named: bool, allowed: bool, denied: bool) -> i64
+  ensures (result == GE_ALLOW) == (unrestricted || (named && allowed))
+  ensures (result == GE_DENY) == (!unrestricted && (!named || (!allowed && denied)))
+{
+  if unrestricted { return GE_ALLOW; }
+  if !named { return GE_DENY; }
+  if allowed { return GE_ALLOW; }
+  if denied { return GE_DENY; }
+  return GE_RETRY;
+}
+
+// Request each spelling once in discovery order. The lookup itself is case-insensitive.
+fn ge_verdict(d: crate::json::JsonDocument, rule: GeRule, actor: str, request: bool, inout need: Vec<String>) -> i64 ! alloc
+  requires crate::json::doc_members(d)
+{
+  if rule.unrestricted { return ge_decide(true,false,false,false); }
+  let lower: String = text_lower(actor);
+  let verdict: i64 = gj_get(d,rule.verdicts,lower);
+  let out: i64 = ge_decide(false,len(actor) > 0,gj_is(d,verdict,"allow"),gj_is(d,verdict,"deny"));
+  if out == GE_RETRY && verdict < 0 && request && !cw_has(need,actor) { cw_push(inout need,string_from(actor)); }
+  return out;
+}
+
+fn ge_skip(inout skipped: [u8], reason: str, event: GeEvent) -> () ! alloc {
+  if len(skipped) > 0 { gj(inout skipped,","); }
+  gj(inout skipped,"{\"skip\":");
+  ge_quote(inout skipped,reason);
+  gj(inout skipped,",\"event\":");
+  gj(inout skipped,event.raw);
+  gj(inout skipped,"}");
+}
+
+fn ge_window(p: crate::json::JsonDocument, field: str, limit: i64, time: str, since: f64) -> bool ! alloc
+  requires crate::json::doc_members(p)
+{
+  let ids: [i64] = cm_ids(p,gj_get(p,0,field));
+  if len(ids) == 0 || len(ids) < limit { return false; }
+  return ge_time(p,gj_get(p,ids[len(ids)-1],time)) > since;
+}
+
+fn ge_partial(p: crate::json::JsonDocument, since: f64) -> bool ! alloc
+  requires crate::json::doc_members(p)
+{
+  if ge_window(p,"opened",GE_CREATED,"createdAt",since) || ge_window(p,"updated",GE_UPDATED,"updatedAt",since) { return true; }
+  if gj_int(p,gj_get(p,0,"issueCount")) >= GE_ISSUES && ge_time(p,gj_get(p,0,"issueLastUpdated")) > since { return true; }
+  let full: [i64] = cm_ids(p,gj_get(p,0,"labelWindowFullAt"));
+  for i in 0..len(full) { if ge_time(p,full[i]) > since { return true; } }
+  return false;
+}
+
+// Seen events were not checked above. Only ask for a missing permission on the top candidate.
+fn ge_latest(d: crate::json::JsonDocument, state: i64, rule: GeRule, events: Vec<GeEvent>, candidates: [i64], inout need: Vec<String>) -> String ! alloc
+  requires crate::json::doc_members(d)
+{
+  let latest: i64 = gj_get(d,state,"latest");
+  for i in 0..len(candidates) {
+    let id: i64 = candidates[i];
+    if id < 0 || id >= len(events) { continue; }
+    let event: ref GeEvent = vec_get::<GeEvent>(events,id);
+    let verdict: i64 = ge_verdict(d,rule,event.actor,i == 0,inout need);
+    if verdict != GE_ALLOW { continue; }
+    if !gj_is(d,gj_get(d,latest,"key"),event.key) { return string_from(event.raw); }
+    break;
+  }
+  if crate::access::kind(d,latest) == 6 { return cm_raw(d,latest); }
+  return string_new();
+}
+
+fn ge_pending(events: Vec<GeEvent>, pending: [i64], inout seen: [u8], inout skipped: [u8], inout o: [u8]) -> () ! alloc {
+  let drop: i64 = ge_over(len(pending),GE_PENDING_MAX);
+  if drop > 0 {
+    if len(skipped) > 0 { gj(inout skipped,","); }
+    gj(inout skipped,"{\"skip\":\"too-many\",\"count\":");
+    gj_number(inout skipped,drop);
+    gj(inout skipped,"}");
+  }
+  gj(inout o,"{\"pending\":[");
+  for i in 0..len(pending) {
+    let id: i64 = pending[i];
+    if id < 0 || id >= len(events) { continue; }
+    let event: ref GeEvent = vec_get::<GeEvent>(events,id);
+    if i < drop { ge_string_item(inout seen,event.key); continue; }
+    if i > drop { gj(inout o,","); }
+    gj(inout o,event.raw);
+  }
+  gj(inout o,"]");
+}
+
+fn ge_match(d: crate::json::JsonDocument, p: crate::json::JsonDocument) -> String ! alloc
+  requires crate::json::doc_members(d)
+  requires crate::json::doc_members(p)
+{
+  let state: i64 = gj_get(d,0,"state");
+  let rule: GeRule = ge_rule(d,state);
+  let mut known: HashSet<String> = set_new::<String>();
+  let mut events: Vec<GeEvent> = vec_new::<GeEvent>();
+  let mut seen: [u8] = alloc(0,0);
+  let mut skipped: [u8] = alloc(0,0);
+  let mut need: Vec<String> = vec_new::<String>();
+  ge_saved(d,state,inout known,inout events);
+  let saved: i64 = len(events);
+  ge_collect(p,rule,known,inout events,inout seen);
+
+  // Finish priming before age skips, then resolve permissions before eviction.
+  let mut pending: [i64] = alloc(0,0);
+  let mut candidates: [i64] = alloc(0,0);
+  let mut aged: [i64] = alloc(0,0);
+  for i in 0..len(events) {
+    if i < saved { arr_push(inout pending,i); continue; }
+    let event: ref GeEvent = vec_get::<GeEvent>(events,i);
+    if event.known { arr_push(inout candidates,i); continue; }
+    if event.timed && rule.now-event.at > f64(GE_FORGET_MS) { continue; }
+    if event.timed && rule.now-event.at > f64(GE_OLD_MS) {
+      ge_skip(inout skipped,"too-old",event);
+      ge_string_item(inout seen,event.key);
+      continue;
+    }
+    arr_push(inout aged,i);
+  }
+  let mut add: [i64] = alloc(0,0);
+  for i in 0..len(aged) {
+    let id: i64 = aged[i];
+    if id < 0 || id >= len(events) { continue; }
+    let event: ref GeEvent = vec_get::<GeEvent>(events,id);
+    let verdict: i64 = ge_verdict(d,rule,event.actor,true,inout need);
+    if verdict == GE_ALLOW { arr_push(inout add,id); }
+    else if verdict == GE_DENY {
+      ge_skip(inout skipped,"no-permission",event);
+      ge_string_item(inout seen,event.key);
+    }
+  }
+  ge_sort(events,inout add,rule.locale,false);
+  for i in 0..len(add) {
+    arr_push(inout pending,add[i]);
+    arr_push(inout candidates,add[i]);
+  }
+  ge_sort(events,inout pending,rule.locale,false);
+  let mut o: [u8] = alloc(0,0);
+  ge_pending(events,pending,inout seen,inout skipped,inout o);
+  ge_sort(events,inout candidates,rule.locale,true);
+  let latest: String = ge_latest(d,state,rule,events,candidates,inout need);
+  let since: i64 = gj_get(d,0,"since");
+  let partial: bool = crate::access::kind(d,since) == 3 && ge_partial(p,sp_number(d,since));
+  if partial && crate::access::kind(d,gj_get(d,state,"partial")) != 2 {
+    if len(skipped) > 0 { gj(inout skipped,","); }
+    gj(inout skipped,"{\"skip\":\"partial\"}");
+  }
+  gj(inout o,",\"seen\":[");
+  gj_bytes(inout o,seen);
+  gj(inout o,"],\"skipped\":[");
+  gj_bytes(inout o,skipped);
+  gj(inout o,"],\"partial\":");
+  if partial { gj(inout o,"true"); } else { gj(inout o,"false"); }
+  if len(latest) > 0 { gj(inout o,",\"latest\":"); gj(inout o,latest); }
+  gj(inout o,",\"needPermission\":[");
+  for i in 0..len(need) {
+    if i > 0 { gj(inout o,","); }
+    ge_quote(inout o,vec_get::<String>(need,i));
+  }
+  gj(inout o,"]}");
+  return lossy(o);
+}
+
+pub fn gh_match(input: str, poll: str) -> String ! alloc {
+  match crate::parse::parse_json(str_bytes(input)) {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(d) => {
+      match crate::parse::parse_json(str_bytes(poll)) {
+        crate::json::JsonParse::Failed(problem) => { return string_new(); }
+        crate::json::JsonParse::Parsed(p) => { return ge_match(d,p); }
+      }
+    }
+  }
+}

@@ -1259,6 +1259,8 @@ fn gh_more(take args: Vec<String>, words: str) -> Vec<String> ! alloc {
 
 // One GitHub read: run gh, tell failures apart and return only the fields the app keeps, as JSON.
 pub fn gh_read(flag: Stop, call: ToolCall, ask: GhAsk) -> GhReply ! proc, alloc {
+  if ask.op == GO_POLL { return gh_poll(flag,call,ask); }
+  if ask.op == GO_PERMISSION { return gh_permission(flag,call,ask); }
   if ask.op == GO_AUTH { return gh_auth(flag,call,ask.ms); }
   if ask.op == GO_REPO { return gh_resolve(flag,call,ask); }
   let mut out: GhReply = gh_reply(0);

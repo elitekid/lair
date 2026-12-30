@@ -35,7 +35,7 @@ import { createEffectGate, prepareEffect } from '../automation/effect-gate';
 import { createLocalRunner, type LocalTask } from '../automation/runner';
 import { LOCAL_TIMEOUT_DEFAULT, SCHEDULE_DONE_NOTE_MAX, SCHEDULE_MAX, checkRepeat, fillEditOmitted, checkScheduleInput, checkScheduleSaveInput, checkScheduleEngineChat, checkScheduleModel, pickScheduleStart, type ScheduleStartOptions, eventPromptText, nextOccurrence, pickRun, precheckPromptText, sameChatUsable, sameRepeat, sameTrigger, scheduleDoneReason, scheduleStopContext, runsReached, trimRuns, untilPassed } from '../schedules';
 import { runPrecheck } from '../schedule-precheck';
-import { POLL_BACKOFF_MS, POLL_EVERY_MS, cachedPermission, matchEvents, mergeNeeds, mergeSeen, needsOf, permission, pollRepo, repoParts, writesAllowed, type PermissionVerdict } from '../github-events';
+import { POLL_BACKOFF_MS, POLL_EVERY_MS, matchEvents, mergeSeen, permission, pollRepo, type PermissionVerdict } from '../github-events';
 import { githubPausedUntil, githubStatus, pauseGithub, rateLimitPause } from '../github';
 import { restoreNoFolder } from '../no-folder';
 import { withinPath } from '../path-compare';
@@ -1364,7 +1364,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const due = [...schedules.values()].filter(item => item.repeat.kind === 'github' && item.github && !item.done && !chatNone(item) && (!item.paused || item.github.pending.length > 0)
       && (githubSlots.get(item.github.repo ?? `sched:${item.id}`)?.nextAt ?? 0) <= now);
     if (!due.length) return;
-    const groups = new Map<string, Array<{ id: string; gen: number; repo: string }>>();
+    const groups = new Map<string, Array<{ id: string; gen: number; repo: string; host: string; baseRepo: string }>>();
     for (const item of due) {
       if (signal.aborted || deps.closing()) return;
       const held = { id: item.id, gen: item.github!.gen, repo: item.github!.repo };
@@ -1405,22 +1405,21 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       }
       if (schedules.get(item.id)?.github?.repo === repo) githubRepoChecked.set(item.id, { repo, at: Date.now() });
       const list = groups.get(repo) ?? [];
-      list.push({ id: item.id, gen, repo });
+      list.push({ id: item.id, gen, repo, host: status.host, baseRepo: status.baseRepo });
       groups.set(repo, list);
     }
     let dirty = false;
     for (const [repo, members] of groups) {
       if (signal.aborted || deps.closing()) return;
-      const parts = repoParts(repo);
-      if (!parts) continue;
-      const slot = githubSlot(repo);
-      if (slot.nextAt > Date.now()) continue;
+      if ((githubSlots.get(repo)?.nextAt ?? 0) > Date.now()) continue;
       if (githubPausedUntil() > Date.now()) return;
       const live = members.map(member => schedules.get(member.id)).filter((item): item is Schedule => item?.repeat.kind === 'github' && !item.paused && !item.done && !chatNone(item));
       if (!live.length) continue;
-      const needs = mergeNeeds(live.map(item => needsOf(item.repeat as Extract<Schedule['repeat'], { kind: 'github' }>)));
-      const polled = await pollRepo(parts.host, parts.owner, parts.name, needs, signal);
+      const repeats = live.map(item => item.repeat as Extract<Schedule['repeat'], { kind: 'github' }>);
+      const polled = await pollRepo(repo, repeats, signal);
       if (signal.aborted || deps.closing()) return;
+      if (!polled) continue;
+      const slot = githubSlot(repo);
       const at = Date.now();
       if (!polled.ok) {
         const code: ScheduleGithubError | undefined = polled.kind === 'missing' ? 'gh-missing' : polled.kind === 'old' ? 'gh-old' : polled.kind === 'logged-out' ? 'logged-out' : polled.kind === 'no-access' ? 'no-access' : undefined;
@@ -1436,31 +1435,25 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       slot.nextAt = at + POLL_EVERY_MS;
       const since = githubLastOk.get(repo);
       githubLastOk.set(repo, at);
-      const granted = new Map<string, PermissionVerdict | undefined>();
-      const verdictOf = (login: string): PermissionVerdict | undefined => {
-        if (granted.has(login)) return granted.get(login);
-        const cached = cachedPermission(parts.host, `${parts.owner}/${parts.name}`, login);
-        return cached ? (cached.kind === 'ok' ? (writesAllowed(cached.permission) ? 'allow' : 'deny') : cached.kind === 'denied' ? 'deny' : 'retry') : undefined;
-      };
+      const granted = new Map<string, PermissionVerdict>();
       for (const member of members) {
         const current = schedules.get(member.id);
         const state = current?.github;
         if (!current || !state || current.paused || current.done || chatNone(current) || current.repeat.kind !== 'github' || state.gen !== member.gen || state.repo !== repo) continue;
         const repeat = current.repeat;
-        const out = matchEvents({ repeat, repo, state, poll: polled.result, now: at, ...(since !== undefined ? { since } : {}), verdict: verdictOf });
+        const out = matchEvents({ repeat, repo, state, poll: polled.poll, now: at, ...(since !== undefined ? { since } : {}), granted });
         // Check permissions once per person only for new candidates. A gen comparison discards results if the schedule changes meanwhile.
         for (const login of out.needPermission) {
           if (signal.aborted || deps.closing()) return;
           // During rate-limit pauses defer the call and reconsider the event at the next poll.
           if (githubPausedUntil() > Date.now()) { granted.set(login, 'retry'); continue; }
-          const result = await permission(parts.host, `${parts.owner}/${parts.name}`, login, signal);
-          granted.set(login, result.kind === 'ok' ? (writesAllowed(result.permission) ? 'allow' : 'deny') : result.kind === 'denied' ? 'deny' : 'retry');
+          granted.set(login, await permission(member, login, signal));
         }
         githubCheckedAt.set(member.id, new Date(at).toISOString());
         const stamp = new Date(at).toISOString();
         const applied = githubCommit({ id: member.id, gen: member.gen, repo }, (_current, held) => {
           // Reevaluate against the current row after awaiting permissions so changes cannot restore stale pending events.
-          const out = matchEvents({ repeat, repo, state: held, poll: polled.result, now: at, ...(since !== undefined ? { since } : {}), verdict: verdictOf });
+          const out = matchEvents({ repeat, repo, state: held, poll: polled.poll, now: at, ...(since !== undefined ? { since } : {}), granted });
           const merged = mergeSeen(held.seen, out.seen, at);
           if (merged.overflow) logLine('backend', `예약 ${member.id} 의 처리 기억이 상한을 넘어 오래된 ${merged.overflow}개를 지웠어.`);
           const { latest: _l, partial: _p, errorCode: _e, error: _er, errorI18n: _ei, ...rest } = held;
