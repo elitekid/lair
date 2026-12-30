@@ -399,6 +399,12 @@ const bridge: LairBridge = {
   speechCancelDownload: model => invoke('lair:speech', { kind: speechChange.cancel, model }),
   speechSetRunner: choice => invoke('lair:speech', { kind: 'set-runner', choice }),
   speechDelete: model => invoke('lair:speech', { kind: speechChange.delete, model }),
+  live: ((request: unknown) => invoke('lair:live', request)) as LairBridge['live'],
+  onLive(listener) {
+    const handler = (_event: unknown, message: Parameters<typeof listener>[0]) => listener(message);
+    listenEvent('lair:live-event', handler);
+    return () => unlistenEvent('lair:live-event', handler);
+  },
   providerKey: {
     status: () => invoke('lair:provider-key-status'),
     set: (accountId, key) => invoke('lair:provider-key-set', accountId, key),

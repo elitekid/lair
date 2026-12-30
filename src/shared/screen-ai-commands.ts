@@ -86,7 +86,8 @@ export const SCREEN_AI_COMMANDS = {
   } },
   'read-aloud-settings': { ai: 'setting', args: { voice: { type: 'string', max: 500 }, rate: { type: 'number' } } },
   // Voice chat on this device or browser. Require at least one argument. Only the user can start voice chat.
-  'voice-chat-settings': { ai: 'setting', args: { bargeIn: { type: 'boolean' }, sendDelay: { type: 'number' } } },
+  // mode only switches the paid realtime voice off. Turning it on is the user's choice.
+  'voice-chat-settings': { ai: 'setting', args: { bargeIn: { type: 'boolean' }, sendDelay: { type: 'number' }, mode: { type: 'string', max: 8, values: ['basic'] } } },
   'dictation-language': { ai: 'setting', args: { value: { type: 'string', required: true, max: 8 } } },
   // Store the dictation microphone device ID or 'default' (system) only on this device or browser. Sound tests and permission requests require user interaction.
   'dictation-microphone': { ai: 'setting', windowVisibility: 'background', args: { value: { type: 'string', required: true, max: 500 } } },

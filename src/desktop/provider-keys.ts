@@ -37,7 +37,8 @@ export function cleanProviderKey(value: unknown): string {
 
 export class ProviderKeyStore {
   private readonly path: string;
-  constructor(dataDirectory: string) { this.path = join(dataDirectory, FILE); }
+  /** Other key sets (realtime voice) keep their own file and IDs, so account pruning never touches them. */
+  constructor(dataDirectory: string, file = FILE, private readonly valid: (id: unknown) => id is string = validAccountId) { this.path = join(dataDirectory, file); }
 
   /**
    * Throws when the file exists but cannot be read, so no caller writes a partial list over it.
@@ -49,7 +50,7 @@ export class ProviderKeyStore {
     if (raw?.version !== 1 || !raw.keys || typeof raw.keys !== 'object' || Array.isArray(raw.keys)) throw new StoredFileUnreadableError(this.path);
     const keys: Record<string, string> = {};
     for (const [id, sealed] of Object.entries(raw.keys as Record<string, unknown>)) {
-      if (validAccountId(id) && typeof sealed === 'string') keys[id] = sealed;
+      if (this.valid(id) && typeof sealed === 'string') keys[id] = sealed;
     }
     // Saving would drop an entry that was not read.
     if (Object.keys(keys).length !== Object.keys(raw.keys).length) {
@@ -85,7 +86,7 @@ export class ProviderKeyStore {
   }
 
   set(accountId: unknown, key: unknown): void {
-    if (!validAccountId(accountId)) throw new Error(t('desktopSystem.keys.badAccount'));
+    if (!this.valid(accountId)) throw new Error(t('desktopSystem.keys.badAccount'));
     const clean = cleanProviderKey(key);
     const status = providerKeyStatus();
     if (!status.available) throw new Error(status.reason ?? keyUnavailableReason());
@@ -96,7 +97,7 @@ export class ProviderKeyStore {
 
   /** Return true on deletion or false for a missing ID. */
   clear(accountId: unknown): boolean {
-    if (!validAccountId(accountId)) throw new Error(t('desktopSystem.keys.badAccount'));
+    if (!this.valid(accountId)) throw new Error(t('desktopSystem.keys.badAccount'));
     const keys = this.readSealed();
     if (!(accountId in keys)) return false;
     delete keys[accountId];

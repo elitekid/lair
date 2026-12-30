@@ -917,6 +917,30 @@
           </div>
           <p id="read-state" class="cv-note"></p>
           </section>
+          <section class="cv-section" id="live-section" aria-labelledby="cv-h-speech-live" hidden>
+          <div class="cv-section-head"><h3 id="cv-h-speech-live" data-i18n="shell.live.section"></h3></div>
+          <div class="sp-card cv-card">
+            <div class="sp-row" id="live-mode-row">
+              <div class="sp-label"><span class="cv-name" data-i18n="shell.live.mode"></span><span class="cv-desc" data-i18n="shell.live.modeDesc"></span></div>
+              <div class="cv-side">
+                <label class="sr-only" for="live-mode" data-i18n="shell.live.mode"></label>
+                <select id="live-mode" class="lair-input lair-auto-compact">
+                  <option value="basic" data-i18n="shell.live.basic"></option>
+                  <option value="live" data-i18n="shell.live.live"></option>
+                </select>
+              </div>
+            </div>
+            <div class="sp-row" id="live-key-row">
+              <div class="sp-label"><span class="cv-name" data-i18n="shell.live.live"></span><span class="cv-desc" data-i18n="shell.live.costDesc"></span><span id="live-state" class="sp-desc cv-state-note" role="status"></span></div>
+              <div class="cv-side">
+                <label class="sr-only" for="live-provider" data-i18n="shell.live.provider"></label>
+                <select id="live-provider" class="lair-input lair-auto-compact"></select>
+                <button id="live-key" class="btn btn-ghost lair-engine-recheck" type="button"></button>
+                <button id="live-key-clear" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.live.keyClear" hidden></button>
+              </div>
+            </div>
+          </div>
+          </section>
           <details class="sv-more sv-advanced" id="adv-speech">
             <summary><span data-i18n="shell.adv.summary"></span><span class="cv-chev" aria-hidden="true"></span></summary>
             <div class="sv-more-body">

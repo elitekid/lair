@@ -1,6 +1,11 @@
 {
   "next": {
     "items": [
+    {
+      "kind": "new",
+      "ko": "내 API 키(OpenAI·Gemini·xAI)를 등록하면 음성 대화를 실시간 음성으로 바꿔 쓸 수 있습니다. 요금은 키로 청구되며 직접 켜기 전에는 꺼져 있습니다.",
+      "en": "Add your own OpenAI, Gemini or xAI key to use realtime voice in voice chat. It is billed to your key and stays off until you turn it on."
+    },
       {
         "kind": "fixed",
         "ko": "Windows에서 설치 관리 도구가 Lair를 확인창 없이 제거할 수 있습니다.",

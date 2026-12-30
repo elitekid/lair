@@ -32,6 +32,7 @@ import { dictationBusy, fieldDictationState, wireDictation } from './dictation.j
 import { wireDateRollover } from './date-rollover.js';
 import { readAloudEscape, readingState, syncReadAloud, wireReadAloud } from './read-aloud.js';
 import { syncVoiceChat, voiceChatActive, voiceChatEscape, wireVoiceChat } from './voice-chat.js';
+import { wireLiveSettings } from './voice-live-settings.js';
 import { hydrateIcons } from './icon-render.js';
 import { renderMarkdown, wireCodeCopy } from './markdown.js';
 import { setArchiveMarkdown } from './migrate-archive.js';
@@ -437,6 +438,7 @@ function start() {
   // Redraw date separators when the date changes while running.
   const removeDateRollover = wireDateRollover(scheduleRender);
   wireVoiceChat();
+  wireLiveSettings(scheduleRender);
   wirePanels();
   wireFileLibrary();
   onTrashRestored(onSessionDeleted);

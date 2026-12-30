@@ -22,6 +22,7 @@ import { anywhereSettings, setAnywhereSettings } from './dictation-anywhere.js';
 import { chooseDictationMicrophone, dictationMicrophoneSnapshot } from './dictation-microphone.js';
 import { readAloudSnapshot, readingState, readTurn, saveReadAloudSettings } from './read-aloud.js';
 import { saveVoiceChatSettings, VOICE_SEND_DELAYS, voiceChatSettings } from './voice-chat.js';
+import { liveChosen, saveLive } from './voice-live-settings.js';
 import { enterWorkspace } from './projects.js';
 import { refreshVisibleTrees } from './files-panel.js';
 import { progressViews } from './work-delegation-line.js';
@@ -532,11 +533,14 @@ const readAloudSettings: Handler = async args => {
 const voiceChatSettingsSet: Handler = async args => {
   const bargeIn = typeof args.bargeIn === 'boolean' ? args.bargeIn : undefined;
   const sendDelay = num(args, 'sendDelay');
-  if (bargeIn === undefined && sendDelay === undefined) return fail('failed', st('appActions.screen.noChange'));
+  const mode = str(args, 'mode');
+  if (bargeIn === undefined && sendDelay === undefined && !mode) return fail('failed', st('appActions.screen.noChange'));
+  if (mode && mode !== 'basic') return invalid('mode', ['basic']);
   if (sendDelay !== undefined && !VOICE_SEND_DELAYS.includes(sendDelay)) return invalid('sendDelay', VOICE_SEND_DELAYS.map(String));
   const saved = saveVoiceChatSettings({ ...(bargeIn !== undefined ? { bargeIn } : {}), ...(sendDelay !== undefined ? { sendDelay } : {}) });
   if (!saved) return fail('failed', st('appActions.screen.notSaved'));
-  return done({ ...voiceChatSettings() });
+  if (mode && !await saveLive({ kind: 'set', mode: 'basic' })) return fail('failed', st('appActions.screen.notSaved'));
+  return done({ ...voiceChatSettings(), mode: liveChosen() ? 'live' : 'basic' });
 };
 
 const dictationLanguage: Handler = async args => {

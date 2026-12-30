@@ -832,6 +832,9 @@ export function createWebBridge(session: WebBridgeSession, onLogout: () => Promi
     speechDownload: model => systemBridge.speechChange({ kind: speechChange.download, model }),
     speechCancelDownload: model => systemBridge.speechChange({ kind: speechChange.cancel, model }),
     speechSetRunner: choice => systemBridge.speechSetRunner(choice),
+    // Realtime voice needs the computer's own window.
+    live: (() => reject('providerKey')) as LairBridge['live'],
+    onLive: () => () => {},
     speechDelete: model => systemBridge.speechChange({ kind: speechChange.delete, model }),
     providerKey: {
       status: () => Promise.resolve({ available: false, reason: t('web.unsupported.providerKey') }),

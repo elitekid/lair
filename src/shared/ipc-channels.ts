@@ -311,6 +311,7 @@ export const IPC_CHANNELS = {
   'lair:stage-files': INVOKE_WINDOW,
   'lair:browser-attach-image': INVOKE_WINDOW,
   'lair:speech': INVOKE_WINDOW,
+  'lair:live': INVOKE_WINDOW,
   'lair:file-thumbnail': INVOKE_WINDOW,
   'lair:file-info': INVOKE_WINDOW,
   'lair:file-canvas': INVOKE_WINDOW,
@@ -384,6 +385,7 @@ export const IPC_EVENTS = {
   'lair:speech-status': { via: 'send' },
   // Partial dictation { id, text } with cumulative text goes only to the renderer that requested lair:speech transcribe with partial: true.
   'lair:speech-partial': { via: 'send' },
+  'lair:live-event': { via: 'send' },
   'lair:remote-status': { via: 'send' },
   'lair:file-changed': { via: 'send' },
   'lair:workspace-changed': { via: 'send' },

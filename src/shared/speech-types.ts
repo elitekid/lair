@@ -1,3 +1,5 @@
+import type { LiveBridge } from './live-voice-types';
+
 export const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_MAX_SECONDS = 30;
 export const SPEECH_MAX_PCM_BYTES = SPEECH_SAMPLE_RATE * 2 * SPEECH_MAX_SECONDS;
@@ -72,7 +74,7 @@ export interface SpeechStatus {
 }
 export type SpeechRunnerChoice = 'auto' | 'this' | 'host';
 
-export interface SpeechBridge {
+export interface SpeechBridge extends LiveBridge {
   /** Dictation. Start downloads here and report progress through onSpeechStatus. */
   speechStatus(): Promise<SpeechStatus>;
   speechSetModel(model: SpeechModelId): Promise<SpeechStatus>;

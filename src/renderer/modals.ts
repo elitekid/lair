@@ -249,6 +249,8 @@ export interface PromptOptions { title: string; value?: string; placeholder?: st
   field?: (input: HTMLInputElement | HTMLTextAreaElement) => () => string;
   /** Use multiline input when true. Enter inserts a newline and Cmd/Ctrl+Enter saves in queue editing. */
   multiline?: boolean;
+  /** Hide the typed value, for keys. */
+  secret?: boolean;
   /** Allow saving an empty string when true. Cancellation remains null. Use for fields such as color names where clearing restores defaults. */
   allowEmpty?: boolean }
 
@@ -264,7 +266,7 @@ export function promptModal(options: PromptOptions): Promise<string | null> {
     const title = node('div', 'rename-modal-title', options.title);
     const multiline = Boolean(options.multiline);
     const input: HTMLInputElement | HTMLTextAreaElement = multiline ? node('textarea', 'rename-modal-input') : node('input', 'rename-modal-input');
-    if (input instanceof HTMLInputElement) { input.type = 'text'; input.autocomplete = 'off'; }
+    if (input instanceof HTMLInputElement) { input.type = options.secret ? 'password' : 'text'; input.autocomplete = 'off'; }
     else input.rows = 5;
     input.value = options.value || ''; input.placeholder = options.placeholder || '';
     input.maxLength = options.maxLength || 80;

@@ -1,4 +1,5 @@
 // Main process support for speech dictation.
+import { registerLiveVoice } from './live-voice';
 import { app, clipboard, systemPreferences, utilityProcess, type UtilityProcess } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -494,6 +495,8 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     const id = request.model === undefined ? undefined : modelById(request.model).id;
     return { ...statusResult, ...await hardwareStatus(), ...(id ? { requestedModel: result.models.find(item => item.id === id) } : {}) };
   };
+  // Realtime voice stays on the local computer's windows.
+  const closeLive = options.listen !== false ? registerLiveVoice(options.handle) : undefined;
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {
       if (request?.kind === speechAi.test || request?.kind === speechAi.settings) throw new Error(t('desktopSystem.speech.badRequest'));
@@ -509,6 +512,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
   return {
     close() {
       closed = true;
+      closeLive?.();
       speechModelRequest = null;
       clearTimeout(startup);
       closeDownloads();

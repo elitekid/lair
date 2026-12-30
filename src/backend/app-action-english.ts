@@ -467,7 +467,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   'screen.project-search': 'Opens the project search.',
   'screen.project-sources': 'Opens the project sources.',
   'screen.read-aloud-settings': 'Saves the read-aloud settings (voice, rate).',
-  'screen.voice-chat-settings': 'Saves the voice chat settings on this device or browser (bargeIn: speaking stops a reply being read aloud; sendDelay: seconds before heard speech is sent, 0, 3, 5 or 10; at least one). It never starts voice chat.',
+  'screen.voice-chat-settings': 'Saves the voice chat settings on this device or browser (bargeIn: speaking stops a reply being read aloud; sendDelay: seconds before heard speech is sent, 0, 3, 5 or 10; mode: basic switches the paid realtime voice off, only the user can switch it on; at least one). It never starts voice chat.',
   'screen.remote-diagnostics': 'Opens the diagnostics of the connected computer.',
   'screen.restore-pane-sizes': 'Undoes a pane size change.',
   'screen.temporary-chat': 'Opens a temporary chat, which is not saved to history, as a preview without changing the panes of the current set. Sends nothing.',

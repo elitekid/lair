@@ -919,6 +919,7 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .lair-voice-away { flex: 1 0 100%; color: var(--text-secondary); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lair-voice-state { font-weight: 600; }
 .lair-voice-hint { color: var(--text-secondary); font-size: 0.8rem; overflow-wrap: anywhere; }
+.lair-voice-bar.is-paid .lair-voice-hint { color: var(--warn); }
 .lair-voice-wave { flex: none; display: flex; align-items: center; gap: 2px; width: 22px; height: 20px; }
 .lair-voice-wave > i { width: 3px; height: 30%; border-radius: 2px; background: var(--text-tertiary); }
 .lair-voice-bar.is-live .lair-voice-wave > i { height: 100%; background: var(--brand); }

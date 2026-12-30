@@ -2,10 +2,13 @@
 // there for a countdown and is sent to that conversation, also while another one is on screen. Replies are read aloud.
 // Speech during playback pauses it and takes over unless it is the played sentence picked up by the microphone.
 // Track phase (listening, countdown, sending or reading) separately from request monitoring via bound.requestId.
+// With realtime voice chosen (voice-live.ts) the model listens and speaks: a task it hands over goes through the same
+// countdown, and finished replies are told to the model instead of being read by the computer.
 // Filter asynchronous results by generation. Never interfere with AI runs.
 // dictation.ts detects speech and transcribes utterances using voice-gate.ts rules. voice-bar.ts draws the line.
 import type { Session, Turn } from '../shared/contracts.js';
 import { t as composerText } from '../shared/i18n/composer.js';
+import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import { sendFromVoice, sendVoiceDirect, sessionRunning, voiceCardWaiting, voiceChatBlock, voiceChatTarget, voicePromptState } from './composer.js';
 import {
@@ -21,6 +24,8 @@ import { multiActive } from './multi-send.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { paintVoiceBar, wireVoiceBar, type VoiceBarAction, type VoiceBarView } from './voice-bar.js';
 import { voiceEcho } from './voice-gate.js';
+import { liveChosen, liveStatus, refreshLive, saveLive } from './voice-live-settings.js';
+import { openLiveLink, type LiveLink } from './voice-live.js';
 
 type Phase = 'off' | 'listening' | 'holding' | 'sending' | 'reading';
 type HoldReason = 'composer.voice.incomplete' | 'composer.voice.repeated' | 'composer.voice.unsure' | 'composer.voice.cardHeld' | 'composer.voice.attachHeld' | 'composer.voice.notSent' | 'composer.voice.unconfirmed';
@@ -41,6 +46,16 @@ interface Bound {
 interface Pending { text: string; reason: HoldReason | null; /** Kept after an unconfirmed send of this exact text. */ requestId?: string }
 
 const NOT_FOUND_MS = 10_000;
+/** Characters of a finished reply handed to the realtime model to summarize aloud. */
+const NOTE_REPLY = 6000;
+// Messages to the realtime model, not shown to the user.
+const TASK_HELD = 'The task is shown on screen. It is sent after a short countdown unless the user cancels it or has to confirm it there. The result arrives later as a message.';
+const TASK_CANCELLED = 'The user cancelled that task. It was not sent.';
+const TASK_MOVED = 'The user moved that task into the input box to edit it. It was not sent.';
+const TASK_DONE = 'The task finished. Tell the user the outcome in one or two short sentences. The reply follows:';
+const TASK_ASKS = 'The task needs the user\'s approval or answer on screen. Say so briefly. You cannot approve it.';
+const TASK_FAILED = 'The task did not finish normally. Say so briefly and point the user to the screen.';
+
 /** After this many echoes in one reply, stop listening until it ends so it does not keep pausing. */
 const ECHO_LIMIT = 2;
 /** Least gap between reads of a conversation that is not on screen. */
@@ -114,6 +129,10 @@ let echoes = 0;
 let overheard = '';
 /** Queue speech heard during sending or behind an unconfirmed send. */
 const deferred: Array<{ text: string; complete: boolean; card: boolean }> = [];
+/** The paid realtime connection of this voice chat, or null for basic voice chat. */
+let live: LiveLink | null = null;
+/** Repaints the elapsed time of the realtime connection. */
+let liveTick = 0;
 /** The bound conversation as last read while no pane shows it. */
 let away: Session | null = null;
 let awayFor: string | null = null;
@@ -217,7 +236,55 @@ function toggleVoiceChat(): void {
     if (scope === 'pane-sets' || scope === 'schedules' || (sessionId && sessionId !== bound?.sessionId) || boundPane()) return;
     refreshAway();
   });
+  if (liveChosen()) startLive();
   openMic();
+}
+
+function stopLive(): void {
+  window.clearInterval(liveTick);
+  liveTick = 0;
+  live?.close();
+  live = null;
+}
+
+function startLive(): void {
+  const epoch = chatEpoch;
+  const current = () => epoch === chatEpoch && phase !== 'off';
+  const title = boundSession()?.title ?? '';
+  live = openLiveLink(liveStatus()!.provider, uiLocale(), title, {
+    task: (callId, text) => {
+      if (!current()) return;
+      live?.result(callId, TASK_HELD);
+      heard(text, true);
+    },
+    changed: () => { if (current()) paint(); },
+    closed: reason => {
+      if (!current()) return;
+      // Never fall back to another way of listening without the user asking.
+      toast(liveClosedText(reason), 8000);
+      endVoiceChat();
+      void refreshLive();
+    },
+  });
+  liveTick = window.setInterval(paint, 1000);
+}
+
+/** Codes and close numbers become a sentence. Other reasons are the company's own words. */
+function liveClosedText(reason: string): string {
+  if (reason === 'idle') return composerText('composer.voice.liveIdle');
+  if (reason === 'timeout' || /^\d+$/.test(reason)) return composerText('composer.voice.liveUnreachable');
+  // The choice changed here or in another window, or another window took the connection.
+  if (reason === 'off' || reason === 'moved' || reason.includes('live-voice-off')) return composerText('composer.voice.liveClosed', { reason: '' }).trim();
+  return composerText('composer.voice.liveClosed', { reason });
+}
+
+/** The user chose to stop paying: save basic voice chat and keep listening with it. */
+function toBasic(): void {
+  void saveLive({ kind: 'set', mode: 'basic' });
+  stopLive();
+  openMic();
+  // A task that was counting down goes on counting.
+  if (pending && !pending.reason) startHold();
 }
 
 /** Whether voice chat is active determines whether hidden windows should continue receiving chat state. */
@@ -265,6 +332,7 @@ export function endVoiceChat(): void {
   awayAt = 0;
   stopChanges?.();
   stopChanges = null;
+  stopLive();
   deferred.length = 0;
   pending = null;
   muted = false;
@@ -313,7 +381,8 @@ export function voiceChatEscape(): boolean {
 function openMic(): void {
   if (!bound) return;
   if (phase !== 'sending') phase = 'listening';
-  if (muted || voiceListenState() !== null) { paint(); scheduleRender(); return; }
+  live?.setMuted(muted);
+  if (live || muted || voiceListenState() !== null) { paint(); scheduleRender(); return; }
   const mine = ++generation;
   paint();
   scheduleRender();
@@ -492,6 +561,7 @@ async function sendNow(): Promise<void> {
 }
 
 function discard(): void {
+  if (pending) live?.note(TASK_CANCELLED);
   stopHold();
   pending = null;
   phase = 'listening';
@@ -505,6 +575,8 @@ function toInput(): void {
   if (!pending || !here()) return;
   // Speech queued behind it moves along, in the order it was said.
   const text = [pending.text, ...deferred.splice(0).map(item => item.text)].join(' ');
+  pending = null;
+  live?.note(TASK_MOVED);
   discard();
   insertVoiceText(text);
 }
@@ -517,6 +589,8 @@ function mute(): void {
   stopHold();
   muted = true;
   cardHeard = false;
+  live?.setMuted(true);
+  live?.stopSpeaking();
   cancelVoiceListening();
   resumeInterrupted();
   if (phase === 'holding') phase = 'listening';
@@ -567,11 +641,13 @@ function speak(start: (mine: number) => 'started' | 'empty' | 'recording' | 'una
 }
 
 function startReading(session: Session, turn: Turn): void {
+  if (live) { live.note(`${TASK_DONE}\n${turn.reply.slice(0, NOTE_REPLY)}`); paint(); return; }
   speak(mine => readReply(session, turn, { onEnd: end => afterReading(mine, end) }));
 }
 
 /** Read notices without body text in the last reply's language or the UI language if no reply exists. */
 function notice(session: Session, kind: 'askNotice' | 'failNotice'): void {
+  if (live) { live.note(kind === 'askNotice' ? TASK_ASKS : TASK_FAILED); return; }
   const last = session.turns.filter(item => item.reply.trim()).at(-1)?.reply ?? '';
   speak(mine => readNotice(session.id, speechText(speechLangForNotice(last))[kind], { onEnd: end => afterReading(mine, end) }));
 }
@@ -624,7 +700,7 @@ function advanceWatch(): void {
 
 /** Do not detect speech while the bound conversation's input holds typed text, or after repeated echoes. */
 function syncGate(): void {
-  if (phase === 'off') return;
+  if (phase === 'off' || live) return;
   setVoiceGateOpen(echoes < ECHO_LIMIT && !(here() && voicePromptState().text));
 }
 
@@ -648,6 +724,18 @@ function view(): VoiceBarView | null {
   else if (session && voiceCardWaiting(session)) { state = composerText('composer.voice.cardWait'); hint = composerText('composer.voice.cardHint'); }
   else if (present && voicePromptState().text) { state = composerText('composer.voice.paused'); hint = composerText('composer.voice.typing'); }
   else if (sessionRunning(session)) { state = composerText('composer.voice.working'); hint = composerText('composer.voice.workingHint'); }
+  // The paid connection always says that it is one and for how long.
+  if (live) {
+    if (!muted && !pending && phase !== 'sending') {
+      const doing = !live.ready() ? composerText('composer.voice.liveConnecting')
+        : live.speaking() ? composerText('composer.voice.reading') : state;
+      state = composerText('composer.voice.liveState', { state: doing });
+    }
+    const seconds = Math.floor((Date.now() - live.startedAt) / 1000);
+    const cost = composerText('composer.voice.liveCost', { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` });
+    // A held task keeps the reason it was held.
+    hint = pending?.reason ? `${hint} · ${cost}` : cost;
+  }
   const actions: VoiceBarAction[] = [];
   if (phase === 'holding') {
     actions.push({ label: composerText('composer.voice.cancelHold'), run: discard }, { label: composerText('composer.voice.sendNow'), primary: true, run: () => { void sendNow(); } });
@@ -656,13 +744,16 @@ function view(): VoiceBarView | null {
     if (present) actions.push({ label: composerText('composer.voice.toInput'), run: toInput });
     actions.push({ label: composerText('composer.voice.discard'), run: discard });
   }
+  if (live) actions.push({ label: composerText('composer.voice.toBasic'), run: toBasic });
   const title = present ? '' : app.snapshot?.sessions.find(item => item.id === bound!.sessionId)?.title ?? '';
   return {
     state, hint, actions, muted, text: pending?.text ?? '',
-    live: !muted && (heardState === 'speaking' || phase === 'reading'),
+    live: !muted && (heardState === 'speaking' || phase === 'reading' || Boolean(live?.speaking())),
+    paid: Boolean(live),
     away: title ? composerText('composer.voice.away', { title }) : '',
     toggleMute: () => { if (muted) unmute(); else mute(); },
-    ...(phase === 'reading' ? { stopReading: () => { interrupting = false; stopReading('user'); } } : {}),
+    ...(phase === 'reading' ? { stopReading: () => { interrupting = false; stopReading('user'); } }
+      : live?.speaking() ? { stopReading: () => live?.stopSpeaking() } : {}),
     end: endVoiceChat,
   };
 }

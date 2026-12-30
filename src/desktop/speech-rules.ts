@@ -10,6 +10,8 @@ interface SpeechRules {
   chooseModel(facts: ModelFacts): string;
   invented(text: string, voicedMs: number): boolean;
   decodeWave(bytes: Buffer): Buffer<ArrayBuffer>;
+  liveEvent(provider: string, kind: string): number;
+  liveReply(state: number, input: number): number;
 }
 
 let loaded: SpeechRules | undefined;
@@ -19,7 +21,8 @@ function rules(): SpeechRules {
     const file = join(__dirname, '../documents/native', `speech-rules-${process.platform}-${process.arch}.node`);
     const api: SpeechRules = require(file);
     if (typeof api.tidy !== 'function' || typeof api.chooseModel !== 'function' || typeof api.invented !== 'function'
-      || typeof api.hasGpu !== 'function' || typeof api.hasAvx2 !== 'function' || typeof api.decodeWave !== 'function') {
+      || typeof api.hasGpu !== 'function' || typeof api.hasAvx2 !== 'function' || typeof api.decodeWave !== 'function'
+      || typeof api.liveEvent !== 'function' || typeof api.liveReply !== 'function') {
       throw new Error(`Invalid speech-rules native module: ${file}`);
     }
     loaded = api;
@@ -32,6 +35,9 @@ export const hasGpu = (unifiedGpu: boolean, vramBytes: number): boolean => rules
 export const hasAvx2 = (cpuinfo: string): boolean => rules().hasAvx2(cpuinfo);
 export const chooseModel = (facts: ModelFacts): SpeechModelId => rules().chooseModel(facts) as SpeechModelId;
 export const invented = (text: string, voicedMs: number): boolean => rules().invented(text, voicedMs);
+
+export const liveEvent = (provider: string, kind: string): number => rules().liveEvent(provider, kind);
+export const liveReply = (state: number, input: number): number => rules().liveReply(state, input);
 
 export function decodeWave(bytes: Buffer): ArrayBuffer {
   const { buffer, byteOffset, byteLength } = rules().decodeWave(bytes);

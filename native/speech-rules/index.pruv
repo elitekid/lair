@@ -495,3 +495,42 @@ pub fn decode_wave(b: [u8]) -> [u8] ! alloc
   if rate == 0 || size == 0 { return alloc(0,0); }
   return resample(subview(b,offset,offset+size),channels,rate);
 }
+
+// Realtime voice over an OpenAI compatible socket (OpenAI, xAI). A server event type becomes one of: 0 nothing,
+// 1 send the session setup, 2 ready, 3 audio, 4 the user started speaking, 5 a finished task call,
+// 6 a reply started, 7 a reply ended, 8 an error. xAI takes the setup after it has made the conversation.
+pub fn live_event(provider: str, kind: str) -> i64
+  ensures 0 <= result && result <= 8
+{
+  if kind == "session.created" && provider != "xai" { return 1; }
+  if kind == "conversation.created" && provider == "xai" { return 1; }
+  if kind == "session.updated" { return 2; }
+  if kind == "response.output_audio.delta" { return 3; }
+  if kind == "input_audio_buffer.speech_started" { return 4; }
+  if kind == "response.function_call_arguments.done" { return 5; }
+  if kind == "response.created" { return 6; }
+  if kind == "response.done" { return 7; }
+  if kind == "error" { return 8; }
+  return 0;
+}
+
+// Such a server refuses a reply request while one is running, so it waits for the end of that one.
+// state: 0 idle, 1 a reply is running, 2 running and another is owed. input: 0 a reply is wanted, 1 one started,
+// 2 one ended. The result is the new state, plus 4 when the request must be sent now.
+pub fn live_reply(state: i64, input: i64) -> i64
+  ensures 0 <= result && result <= 6
+  ensures input == 0 && (state == 1 || state == 2) ==> result == 2
+  ensures input == 0 && state != 1 && state != 2 ==> result == 5
+  ensures input == 2 && state == 2 ==> result == 5
+{
+  if input == 0 {
+    if state == 1 || state == 2 { return 2; }
+    return 5;
+  }
+  if input == 1 {
+    if state == 2 { return 2; }
+    return 1;
+  }
+  if state == 2 { return 5; }
+  return 0;
+}

@@ -10,6 +10,8 @@ export interface VoiceBarView {
   /** Animate the wave while sound is being heard or played. */
   live: boolean;
   muted: boolean;
+  /** A realtime connection billed to the user's key is open. */
+  paid: boolean;
   /** Title of the bound conversation while another one is shown. */
   away: string;
   /** Heard text waiting to be sent. */
@@ -90,6 +92,7 @@ export function paintVoiceBar(next: VoiceBarView | null): void {
   if (box.nextElementSibling !== wrapper) wrapper.before(box);
   box.setAttribute('aria-label', composerText('composer.voice.name'));
   box.classList.toggle('is-live', next.live);
+  box.classList.toggle('is-paid', next.paid);
   setText('away', next.away);
   setText('state', next.state);
   setText('hint', next.hint);
