@@ -55,6 +55,11 @@
         "kind": "fixed",
         "ko": "받아쓰기가 말이 없다고 판정한 임시 글은 남기지 않고, 짧은 알림음이 글로 들어가는 일을 줄였습니다. 음성 대화는 잘못 들은 듯한 말을 자동으로 보내지 않습니다.",
         "en": "Dictation no longer keeps interim text when the final result finds no speech, and short notification sounds turn into text less often. Voice chat holds likely misheard phrases instead of sending them."
+      },
+      {
+        "kind": "improved",
+        "ko": "받아쓰는 동안 입력창은 그대로 두고 위에 미리보기를 보여 주며, 끝나면 확인한 글을 한 번만 넣습니다. 마지막 확인이 실패하면 들은 글을 넣거나 버릴 수 있습니다.",
+        "en": "While you dictate, the input stays as it is and a preview appears above it. The checked text is inserted once at the end. If the final check fails, you can insert or discard what was heard."
       }
     ]
   },

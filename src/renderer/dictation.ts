@@ -1,6 +1,7 @@
 // Voice dictation follows the placement and gestures of the original Lair microphone button
 // and splits recordings at pauses for on-device transcription while the user speaks.
-// On stop, transcribe only remaining chunks and insert at the caret. Never send.
+// Composer dictation shows heard text above the box (dictation-preview.ts) and leaves the box alone.
+// On stop, transcribe only remaining chunks and insert the result once at the caret. Never send.
 // Voice chat recordings (Recording.voice) listen continuously. Create no chunks before speech begins
 // in voice-gate.ts. Transcribe each completed utterance, notify voice and keep listening on the same recording.
 import { t as commonText } from '../shared/i18n/common.js';
@@ -10,7 +11,7 @@ import { uiLocale } from '../shared/i18n/core.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import type { SpeechRunnerChoice, SpeechStatus } from '../shared/contracts.js';
 import { confirmDialog, promptModal, toast } from './modals.js';
-import { app, carryNewText, drafts, focusedPane, paneSession, rememberDraft, scheduleRender, setNewChatText, type Pane } from './state.js';
+import { app, carryNewText, drafts, focusedPane, paneSession, newChatText, rememberDraft, scheduleRender, setNewChatText, type Pane } from './state.js';
 import { setRowTarget } from './frame.js';
 import { runRowSave, settleRowSave } from './inline-save.js';
 import { dictationDeviceConstraint, loadDictationMicrophone, micDeniedText, renderDictationMicrophone, stopMicrophoneTest, wireDictationMicrophone } from './dictation-microphone.js';
@@ -22,6 +23,8 @@ import { asyncReplyDisplay } from '../shared/async-reply.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { HOLD_MS, dictationFieldEntry, dictationTargetOf, type DictationField, type FieldMicEntry } from './dictation-field.js';
 import { wireDictationAnywhere } from './dictation-anywhere.js';
+import { paintDictationPreview, type DictationPreview } from './dictation-preview.js';
+import { multiText } from './multi-send.js';
 import { renderAnywhereSettings, wireAnywhereSettings } from './dictation-anywhere-settings.js';
 import { feedVoiceGate, medianLevel, newVoiceGate, resetVoiceGate, VOICED_ZCR_MAX, VOICED_ZCR_MIN, zeroCrossRate, type VoiceGate } from './voice-gate.js';
 
@@ -90,17 +93,13 @@ const PROMPT_KEY = 'prompt';
 interface Batch { texts: string[]; partial: (string | null)[]; failed: string; dropped: boolean }
 const newBatch = (): Batch => ({ texts: [], partial: [], failed: '', dropped: false });
 
-/**
- * Live composer baseline. before and after surround the insertion point, initially the caret
- * and reset to the new caret after user edits. value holds the last verified full field text. A change without input
- * or leaving the conversation or field sets broken to prevent further overwrites.
- * seen[i] holds text actually shown for chunk i. On edits, give visible chunks to the user and clear them to prevent reinsertion.
- * Also use this to avoid reinserting visible text when finishing while broken. taken records any such handoff.
- * composing tracks IME composition, including Korean. Do not write during composition.
- */
-interface LiveInsert {
-  baseline?: string;
-  before: string; after: string; value: string; broken: boolean; left?: boolean; taken?: boolean; composing?: boolean; seen: string[]; save: (text: string) => void; release: () => void;
+/** Where composer dictation goes. The box stays untouched while recording. */
+interface ComposerTarget {
+  /** Conversation the recording started in (chatKey). */
+  chat: string;
+  /** Append to that conversation's input after the user moved elsewhere. */
+  save: (text: string) => void;
+  release: () => void;
 }
 
 const WAVE_BARS = 400; // Keep enough bar history for the widest row. Fit the displayed count to its width.
@@ -143,8 +142,8 @@ interface Recording {
   startedAt: number;
   /** Stop time to freeze elapsed time while finishing. Zero while recording. */
   endedAt: number;
-  /** Composer only, baseline for live transcription */
-  live?: LiveInsert;
+  /** Composer dictation only */
+  composer?: ComposerTarget;
   /** Composer only, preview of the open chunk (chunkStart to length). On close, transfer to its partial text and clear. */
   preview: string;
   /** Earliest next preview time (performance.now). */
@@ -183,6 +182,8 @@ let voiceMicState: (() => 'off' | 'listening' | 'muted' | 'reading') | null = nu
 let voiceGateOpen = true;
 let current: Recording | null = null;
 let pointerDown = false;
+/** Text kept after a failed final check, by conversation, until the user inserts or discards it. */
+const kept = new Map<string, string>();
 /** Last user edit during composer recording (performance.now). Exclude keyboard noise for KEY_NOISE_MS. */
 let keyAt = -Infinity;
 /** Track one pending preview app-wide since transcription can outlive cancellation and restart. */
@@ -283,8 +284,8 @@ function send(recording: Recording, start: number, end: number): void {
   recording.preview = '';
   // Skip chunks with less than 0.3 seconds of speech to prevent hallucinations from silence.
   if (speechFrames < MIN_SPEECH_FRAMES) {
-    // Remove any preview of a discarded chunk still in the field.
-    if (previewText) syncLive(recording);
+    // Remove any preview of a discarded chunk.
+    if (previewText) showHeard(recording);
     return;
   }
   const audio = pcm(recording.samples.subarray(start, end));
@@ -296,24 +297,21 @@ function send(recording: Recording, start: number, end: number): void {
   recording.queued++;
   recording.queue = recording.queue.then(async () => {
     try {
-      // A null partial before starting means the user took the visible text. Skip transcription.
-      if (current !== recording || batch.failed || batch.dropped || batch.partial[index] === null) return;
-      // Noise can resurrect deleted text through hints. User-owned chunks are empty and excluded. Omit prior text when broken.
-      const previous = recording.live?.broken ? '' : batch.texts.slice(0, index).filter(Boolean).join(' ').slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
+      if (current !== recording || batch.failed || batch.dropped) return;
+      const previous = batch.texts.slice(0, index).filter(Boolean).join(' ').slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
       // Third argument replaces cumulative partial text for this chunk. Ignore late callbacks after cancellation, discard or completion.
-      // Only live composer recording (recording.live) receives partials. Field dictation and voice chat pass no callback.
-      const onPartial = recording.live ? (partial: string) => {
+      // Only composer dictation receives partials. Field dictation and voice chat pass no callback.
+      const onPartial = recording.composer ? (partial: string) => {
         if (current !== recording || batch.dropped || batch.failed || batch.partial[index] === null) return;
         const text = clean(partial, hints);
         // The engine sends cumulative segments. Keep a longer inherited preview when the first result is its prefix to prevent flicker.
         if (batch.partial[index]?.startsWith(text)) return;
         batch.partial[index] = text;
-        syncLive(recording);
+        showHeard(recording);
       } : undefined;
       const result = await window.lair.speechTranscribe(audio, [hints, previous].filter(Boolean).join(' '), onPartial);
       // An empty final result (no speech, annotation or hint echo) drops the interim text.
-      // Discard late results for chunks taken by the user during transcription (null partial).
-      if (batch.partial[index] !== null) batch.texts[index] = clean(result.text, hints);
+      batch.texts[index] = clean(result.text, hints);
       scheduleRender();
     } catch (reason) {
       batch.failed ||= messageOf(reason);
@@ -322,7 +320,7 @@ function send(recording: Recording, start: number, end: number): void {
       // Keep the shown text of a failed chunk, or of one skipped after a failure, so heard speech does not vanish.
       if (batch.failed) batch.texts[index] ||= batch.partial[index] ?? '';
       batch.partial[index] = null;
-      syncLive(recording);
+      showHeard(recording);
     }
   }).catch(reason => { batch.failed ||= messageOf(reason); });
 }
@@ -333,8 +331,7 @@ function send(recording: Recording, start: number, end: number): void {
  * Compare only numbers until actually sending, then convert audio.
  */
 function sendPreview(recording: Recording): void {
-  const live = recording.live;
-  if (!live || live.broken || recording.voice || recording.isField || current !== recording || recording.phase !== 'recording') return;
+  if (!recording.composer || current !== recording || recording.phase !== 'recording') return;
   // Hide previews for failed or discarded batches since no more text will be finalized.
   if (previewInFlight || recording.queued > 0 || recording.batch.failed || recording.batch.dropped) return;
   const start = recording.chunkStart;
@@ -345,21 +342,19 @@ function sendPreview(recording: Recording): void {
   if (recording.lastSpeech * FRAME <= recording.previewMark) return;
   const batch = recording.batch;
   const hints = recording.hints;
-  // No final chunks are pending, so preceding text is final. User-owned chunks are empty and broken already returned above.
+  // No final chunks are pending, so preceding text is final.
   const previous = batch.texts.filter(Boolean).join(' ').slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
   const sentAt = performance.now();
   previewInFlight = true;
   recording.previewMark = end;
   void window.lair.speechTranscribe(pcm(recording.samples.subarray(start, end)), [hints, previous].filter(Boolean).join(' ')).then(result => {
-    // Discard late results after chunk closure, user takeover of a preview (changed chunk start or batch), recording end or broken state.
-    // Also discard if the user took preceding hint text in the meantime, since deleted text could recur.
-    if (current !== recording || recording.phase !== 'recording' || recording.batch !== batch || recording.chunkStart !== start || recording.live?.broken
-      || batch.texts.filter(Boolean).join(' ').slice(-80).replace(/^[\uDC00-\uDFFF]/, '') !== previous) return;
+    // Discard late results after chunk closure or recording end.
+    if (current !== recording || recording.phase !== 'recording' || recording.batch !== batch || recording.chunkStart !== start) return;
     // Keep the visible preview on empty results, including annotations and echoed hints, to prevent flicker.
     const text = clean(result.text, hints);
     if (!text || text === recording.preview) return;
     recording.preview = text;
-    syncLive(recording);
+    showHeard(recording);
   }, () => {
     // Ignore preview failures without setting batch.failed. Final transcription retries the same audio.
   }).finally(() => {
@@ -369,55 +364,39 @@ function sendPreview(recording: Recording): void {
   });
 }
 
-// ---- Live field updates ----
+// ---- Heard text above the composer ----
 
-/** Combine final text with partials for pending chunks and append the open preview. */
-function liveText(recording: Recording): string {
-  const batch = recording.batch;
-  return [...batch.texts.map((text, index) => text || batch.partial[index] || ''), recording.preview]
-    .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+/** Identity of the input the composer currently shows. */
+function chatKey(pane: Pane): string {
+  return app.multiPanes.size > 1 ? `multi:${app.multiGeneration}` : `${pane.terminal ? 'terminal' : 'chat'}:${pane.sessionId ?? pane.id}`;
 }
 
-/**
- * Rebuild the field as prefix plus transcript plus suffix. Empty text restores the initial or user-edited baseline.
- * 'ok' means the field matches. 'broken' skips silent value changes or conversation or field switches. 'over' skips length overflow or composition.
- * Partial updates change only value and selection without input events. Final insert triggers draft saving and full rendering once.
- * Thus every input during recording is a user edit that resets the baseline via edited in start. broken stays set.
- */
-function liveShow(recording: Recording, text: string): 'ok' | 'broken' | 'over' {
-  const live = recording.live;
-  const field = liveField(recording);
-  if (!live || live.broken) return 'broken';
-  if (!field || fieldShut(recording)) { live.broken = true; live.left = true; return 'broken'; }
-  // Changing value interrupts composition. Retry after composition via composed in start.
-  if (live.composing) return 'over';
-  if (field.value !== live.value) { live.broken = true; return 'broken'; }
-  // fieldShut latches broken when open() returns false, so the first check also guards against leaving and returning.
-  const gapBefore = text && live.before && !/\s$/.test(live.before) ? ' ' : '';
-  const gapAfter = text && live.after && !/^\s/.test(live.after) ? ' ' : '';
-  const next = text ? live.before + gapBefore + text + gapAfter + live.after : recording.startText;
-  if (next === field.value) return 'ok';
-  if (text && field.maxLength >= 0 && next.length > field.maxLength) return 'over';
-  const [from, to] = text ? [live.before.length + gapBefore.length + text.length + gapAfter.length, 0] : recording.selection;
-  live.value = next;
-  field.value = next;
-  field.setSelectionRange(from, text ? from : to);
-  // Run only the existing composer auto-resize once. Without input there is no draft save or full render.
-  dictationFit?.();
-  // With no suffix, scroll to show the transcript end.
-  if (text && !live.after) field.scrollTop = field.scrollHeight;
-  return 'ok';
+const joined = (before: string | undefined, text: string): string => before?.trim() ? `${before.replace(/\s+$/, '')} ${text}` : text;
+
+/** Confirmed chunks first, then pending partials and the open preview. */
+function heard(recording: Recording): DictationPreview {
+  const { texts, partial } = recording.batch;
+  return { kind: 'live', finishing: recording.phase === 'finishing', solid: texts.filter(Boolean).join(' '),
+    faint: [...partial, recording.preview].filter(Boolean).join(' ') };
 }
 
-/** Called on partial and final results. Do nothing outside active composer dictation. */
-function syncLive(recording: Recording): void {
-  if (current !== recording || !recording.live || recording.voice) return;
-  // Remember leaving and returning while awaiting results when broken, since the departure timer stops at finish.
-  if (recording.live.broken) { if (!recording.open()) recording.live.left = true; return; }
-  const { batch, live } = recording;
-  // Track the open preview as visible text at its future index (batch.texts.length). On close, send seeds the same partial slot,
-  // keeping indices aligned and preventing duplicate insertion on finish even after editing a preview alone.
-  if (liveShow(recording, liveText(recording)) === 'ok') live.seen = [...batch.texts.map((text, index) => text || batch.partial[index] || ''), recording.preview];
+function paintPreview(): void {
+  if (current?.composer && current.phase !== 'starting' && current.open()) { paintDictationPreview(heard(current)); return; }
+  const chat = chatKey(focusedPane());
+  const text = kept.get(chat);
+  if (!text) { paintDictationPreview(null); return; }
+  const discard = () => { kept.delete(chat); paintPreview(); };
+  paintDictationPreview({ kind: 'kept', text, discard, insert: () => {
+    const field = promptInput();
+    if (!inputOpen() || field.disabled) { toast(inputBlockReason(true)); return; }
+    putInField(field, text, field.selectionStart, field.selectionEnd, 'composer.dict.tooLong');
+    discard();
+  } });
+}
+
+/** Called on partial and final results. */
+function showHeard(recording: Recording): void {
+  if (current === recording && recording.composer) paintPreview();
 }
 
 // ---- Waveform and recording bar ----
@@ -618,7 +597,7 @@ function ingest(recording: Recording, block: Float32Array): void {
   recording.samples.set(block.subarray(0, room), recording.length);
   recording.length += room;
   // Exclude keyboard noise from speech counts and pause detection so deletion noise alone never triggers transcription.
-  const typing = Boolean(recording.live) && performance.now() - keyAt < KEY_NOISE_MS;
+  const typing = Boolean(recording.composer) && performance.now() - keyAt < KEY_NOISE_MS;
   while ((recording.energy.length + 1) * FRAME <= recording.length) {
     const start = recording.energy.length * FRAME;
     const samples = recording.samples;
@@ -700,7 +679,7 @@ function ingest(recording: Recording, block: Float32Array): void {
   if (recording.length >= MAX_SAMPLES) void finish(recording, composerText('composer.dict.stopMax'));
   else if (!pointerDown && recording.energy.length - recording.lastSpeech >= SILENCE_STOP_FRAMES) void finish(recording, composerText('composer.dict.stopSilence'));
   // Check composer preview timing per audio block without a timer. sendPreview skips while finishing.
-  if (recording.live && !previewInFlight && performance.now() >= recording.previewAt) sendPreview(recording);
+  if (recording.composer && !previewInFlight && performance.now() >= recording.previewAt) sendPreview(recording);
 }
 
 function stopCapture(recording: Recording): void {
@@ -718,43 +697,6 @@ function stopCapture(recording: Recording): void {
 /** Lightweight recording clock update registered at startup by composer.ts to avoid circular imports. */
 let dictationTick: (() => void) | null = null;
 export function setDictationTick(fn: () => void): void { dictationTick = fn; }
-
-/** Composer height adjustment registered at startup by composer.ts to avoid circular imports. Resize partial text without input events. */
-let dictationFit: (() => void) | null = null;
-export function setDictationFit(fn: () => void): void { dictationFit = fn; }
-
-/**
- * Protect live composer text only while the field matches the dictation baseline, broken is false and the conversation pane is unchanged.
- * Prevent syncComposer from restoring drafts over partials on conversation state updates.
- * On departure, stop recording before changing the field and leave only visible partials in the original conversation.
- */
-export function dictationKeepsBox(boxValue: string, raw: () => string, setRaw: (text: string) => void): boolean {
-  const recording = current;
-  const live = recording?.live;
-  if (!recording || !live) return false;
-  if (!recording.open()) {
-    current = null;
-    stopCapture(recording);
-    live.release();
-    if (boxValue === live.value && live.seen.some(Boolean)) live.save(raw());
-    scheduleRender();
-    return false;
-  }
-  if (live.broken || boxValue !== live.value) return false;
-  // Continue dictation after a draft changed on another device. Base subsequent board insertion and recording completion on that draft.
-  const id = focusedPane().sessionId;
-  const draft = live.baseline !== undefined && id ? drafts.get(id) : null;
-  if (draft && live.baseline !== draft.text && !live.composing) {
-    live.baseline = draft.text;
-    setRaw(draft.text);
-    recording.startText = recording.field.value;
-    recording.selection = [recording.startText.length, recording.startText.length];
-    live.before = live.value = recording.startText;
-    live.after = '';
-    liveShow(recording, live.seen.filter(Boolean).join(' '));
-  }
-  return recording.phase !== 'starting';
-}
 
 /** Expose the recording phase to prevent overlap with read-aloud and voice chat. */
 export function dictationPhase(): 'starting' | 'recording' | 'finishing' | null { return current?.phase ?? null; }
@@ -915,9 +857,12 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     open = begun;
   } else if (entry) {
     open = () => liveField(recording) !== null;
-  } else {
+  } else if (voice) {
     // Insert only if the composer pane, session and multi-conversation generation still match those at startup.
     open = sameChat;
+  } else {
+    const chat = chatKey(pane);
+    open = () => chatKey(focusedPane()) === chat;
   }
   // Focus the field before reading the caret and selection.
   if (entry) field.focus({ preventScroll: true });
@@ -925,75 +870,28 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
   else if (!voice && document.activeElement === field) { field.blur(); field.focus({ preventScroll: true }); }
   const length = field.value.length;
   const selection: [number, number] = [field.selectionStart ?? length, field.selectionEnd ?? length];
-  // Show live text only in the composer between the surrounding caret text, replacing any selection.
-  // Partials emit no input events. Treat every input during recording as a user edit and reset the baseline to the edited text and caret.
-  let live: LiveInsert | undefined;
+  let composer: ComposerTarget | undefined;
   if (!voice && !entry) {
     // Mark keyboard noise only for composer edits. Preserve speech detection for keys like Shift, field recordings and voice chat.
-    const edited = () => {
-      keyAt = performance.now();
-      if (!live || live.broken || field.value === live.value) return;
-      // Ignore edits to other conversations or fields when setting the baseline.
-      if (!recording.open()) { live.broken = true; live.left = true; return; }
-      // Visible text now belongs to the user. Clear those chunks and reject late results via null partials. Place unseen chunks and audio at the new position.
-      const { batch } = recording;
-      batch.texts.forEach((_, index) => {
-        if (!live!.seen[index]) return;
-        batch.texts[index] = '';
-        batch.partial[index] = null;
-      });
-      // If the open preview was visible, discard audio so far. The changed chunk start invalidates pending previews too.
-      if (live.seen[batch.texts.length]) {
-        recording.preview = '';
-        recording.chunkStart = recording.energy.length * FRAME;
-        recording.chunkSpeech = 0;
-      }
-      if (live.seen.some(Boolean)) live.taken = true;
-      const caret = field.selectionEnd ?? field.value.length;
-      Object.assign(live, { before: field.value.slice(0, caret), after: field.value.slice(caret), value: field.value, seen: [] });
-      recording.startText = field.value;
-      if (live.baseline !== undefined && sessionId) live.baseline = drafts.get(sessionId)?.text;
-      recording.selection = [caret, caret];
-    };
-    // edited resets the baseline on each composition input. Delay deferred writes one tick so the next syllable can start composing.
-    const composing = () => { if (live) live.composing = true; };
-    let settle = 0;
-    const composed = () => {
-      if (live) live.composing = false;
-      window.clearTimeout(settle);
-      settle = window.setTimeout(() => syncLive(recording));
-    };
+    const edited = () => { keyAt = performance.now(); };
     field.addEventListener('input', edited);
-    field.addEventListener('compositionstart', composing);
-    field.addEventListener('compositionend', composed);
-    live = {
-      baseline: sessionId && !multi && !terminal && !showingNew ? drafts.get(sessionId)?.text ?? '' : undefined,
-      before: field.value.slice(0, selection[0]), after: field.value.slice(selection[1]), value: field.value, broken: false, seen: [],
+    composer = {
+      chat: chatKey(pane),
       save(text) {
-        if (multi) rememberDraft(text, pane, true);
+        if (multi) rememberDraft(joined(multiText(), text), pane, true);
         else if (terminal) {
-          if (pane.terminal === terminal) rememberDraft(text, pane, false);
+          if (pane.terminal === terminal) rememberDraft(joined(terminal.draft, text), pane, false);
         } else if (showingNew) {
-          if (pane.showingNew) setNewChatText(text, pane);
+          if (pane.showingNew) setNewChatText(joined(newChatText(pane), text), pane);
           else carryNewText(pane, text);
         } else if (sessionId) {
           const draft = drafts.get(sessionId);
           if (!draft) return;
-          // Preserve draft changes from the board or another device and append only local dictation.
-          if (draft.text !== this.baseline && draft.text !== text) {
-            const shown = this.seen.filter(Boolean).join(' ').trim();
-            text = draft.text ? draft.text + '\n\n' + shown : shown;
-          }
-          drafts.edit(sessionId, text);
+          drafts.edit(sessionId, joined(draft.text, text));
           drafts.flushScheduled(sessionId);
         }
       },
-      release: () => {
-        field.removeEventListener('input', edited);
-        field.removeEventListener('compositionstart', composing);
-        field.removeEventListener('compositionend', composed);
-        window.clearTimeout(settle);
-      },
+      release: () => field.removeEventListener('input', edited),
     };
   }
   const recording: Recording = {
@@ -1001,7 +899,7 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     speaking: false, gate: newVoiceGate(), utterFrom: 0, batch: newBatch(), pending: [], awaitQuiet: false, queued: 0, lastFrameAt: 0,
     phase: 'starting', key: entry?.options.key ?? PROMPT_KEY, field, open, isField: Boolean(entry), startText: field.value,
     selection, startedAt: 0, endedAt: 0, stopRequested: false,
-    ...(live ? { live } : {}),
+    ...(composer ? { composer } : {}),
     preview: '', previewAt: 0, previewMark: 0,
     wave: Array<number>(WAVE_BARS).fill(0), waveAt: 0, waveMax: 0,
     samples: new Float32Array(MAX_SAMPLES), length: 0, energy: [], speech: [], floor: FLOOR_START,
@@ -1023,7 +921,7 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
         : reason instanceof DOMException && (reason.name === 'NotFoundError' || reason.name === 'DevicesNotFoundError')
         ? composerText('composer.dict.micNone')
         : composerText('composer.dict.micOpenFailed', { reason: messageOf(reason) });
-    recording.live?.release();
+    recording.composer?.release();
     if (current === recording) { current = null; scheduleRender(); toast(message); recording.voice?.({ kind: 'error', message }); }
     return true;
   }
@@ -1041,7 +939,7 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     if (current !== recording) return;
     current = null;
     stopCapture(recording);
-    recording.live?.release();
+    recording.composer?.release();
     scheduleRender();
     toast(composerText('composer.dict.loadFailed', { reason: messageOf(reason) }));
     recording.voice?.({ kind: 'error', message: messageOf(reason) });
@@ -1058,7 +956,7 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
         recording.lastFrameAt = performance.now();
         const block = event.inputBuffer.getChannelData(0);
         ingest(recording, block);
-        if (recording.live && current === recording) trackWave(recording, block);
+        if (recording.composer && current === recording) trackWave(recording, block);
       }
     };
     source.connect(processor);
@@ -1076,9 +974,9 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
         return;
       }
       if (!recording.isField) {
-        // Latch broken on any closure to prevent further insertion even after returning from another conversation or field.
-        if (recording.live && !recording.open()) { recording.live.broken = true; recording.live.left = true; }
-        (dictationTick ?? scheduleRender)();
+        // Leaving the conversation ends the recording. finish() saves the text to that conversation.
+        if (recording.open()) (dictationTick ?? scheduleRender)();
+        else void finish(recording);
         return;
       }
       // Release the microphone when the field closes. Both finish and cancel stop tracks via stopCapture.
@@ -1093,7 +991,7 @@ async function start(voice?: VoiceHandler, entry?: FieldMicEntry, onSpeech?: (al
     if (recording.stopRequested) void finish(recording);
   } catch (reason) {
     stopCapture(recording);
-    recording.live?.release();
+    recording.composer?.release();
     if (current === recording) {
       current = null;
       scheduleRender();
@@ -1121,8 +1019,7 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
   scheduleRender();
   if (!notice && !recording.voice && performance.now() - recording.startedAt < MIN_PRESS_MS) {
     current = null;
-    liveShow(recording, '');
-    recording.live?.release();
+    recording.composer?.release();
     scheduleRender();
     return true;
   }
@@ -1132,74 +1029,19 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
   // Transcribe only confirmed voice chat speech. Discard unconfirmed noise.
   if (!recording.voice || recording.speaking) send(recording, recording.chunkStart, recording.length);
   await recording.queue;
-  if (current !== recording) { recording.live?.release(); return false; }
+  const composer = recording.composer;
+  // Detach the keyboard noise monitor first because insert below emits input events.
+  composer?.release();
+  if (current !== recording) return false;
   current = null;
-  // Detach the user edit monitor first because insert below emits input events.
-  const edited = recording.live?.broken ?? false;
-  recording.live?.release();
   scheduleRender();
   const text = batches.flatMap(batch => batch.texts).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
   const failed = batches.find(batch => batch.failed)?.failed ?? '';
-  // Composer transcripts are already visible. Restore the initial or edited baseline if there is no text.
-  // Otherwise silently restore before + after with the caret at the insertion point, then insert once via putInField
-  // to produce one undo step (Cmd+Z), input event and draft save as with typing.
-  const live = recording.live;
-  if (live && !recording.voice) {
-    if (!text) liveShow(recording, '');
-    else {
-      if (failed) toast(composerText('composer.dict.partialFailed', { reason: failed }));
-      const field = liveField(recording);
-      if (!field || fieldShut(recording) || live.left) {
-        // Leave switched or revisited conversations and fields untouched and use the clipboard.
-        toClipboard(text, composerText('composer.dict.toClipboard'));
-        return false;
-      }
-      if (edited || field.value !== live.value) {
-        // The field diverged without input (edited in start handles input events). Preserve both field text and transcript.
-        // Replace intact temporary text with final text. Otherwise insert only the unseen remainder below.
-        const shown = !live.seen.some(Boolean) ? '' : live.value.slice(live.before.length, live.value.length - live.after.length);
-        // For duplicate text, treat the match nearest the original insertion point (live.before.length) as temporary.
-        let at = -1;
-        // Fewer matches mean the temporary copy was deleted. Exclude identical text already in the draft.
-        const kept = shown && field.value.split(shown).length >= live.value.split(shown).length;
-        for (let i = kept ? field.value.indexOf(shown) : -1; i >= 0; i = field.value.indexOf(shown, i + 1)) {
-          if (at < 0 || Math.abs(i - live.before.length) < Math.abs(at - live.before.length)) at = i;
-        }
-        if (at >= 0) {
-          field.value = field.value.slice(0, at) + field.value.slice(at + shown.length);
-          putInField(field, text, at, at, 'composer.dict.tooLong');
-        } else {
-          // If temporary text changed or was deleted, insert only later speech to avoid restoring deletions or duplicating retained text.
-          // Skip the visible length since the chunk's final text continues its partial.
-          const rest = batches.flatMap(batch => batch.texts).map((part, index) => part.slice(live.seen[index]?.length ?? 0).trim())
-            .filter(Boolean).join(' ').replace(/\s+/g, ' ');
-          // After visible text, insert continued speech at the dictated range end before the original suffix, away from mid-sentence deletions.
-          // If never visible or the suffix changed, use the caret. Preserve selections by inserting after them, falling back to the end.
-          const point = shown && field.value.endsWith(live.after) ? field.value.length - live.after.length : field.selectionEnd ?? field.value.length;
-          if (rest) putInField(field, rest, point, point, 'composer.dict.tooLong');
-        }
-        return !failed;
-      }
-      const gapBefore = live.before && !/\s$/.test(live.before) ? ' ' : '';
-      const gapAfter = live.after && !/^\s/.test(live.after) ? ' ' : '';
-      if (field.maxLength >= 0 && live.before.length + gapBefore.length + text.length + gapAfter.length + live.after.length > field.maxLength) {
-        liveShow(recording, '');
-        toClipboard(text, composerText('composer.dict.tooLong'));
-        return false;
-      }
-      // Restore the original selected range and replace it in one operation so one Cmd+Z restores the original.
-      field.value = recording.startText;
-      live.value = field.value;
-      const put = putInField(field, text, recording.selection[0], recording.selection[1], 'composer.dict.tooLong');
-      return put && !failed;
-    }
-  }
   if (!text) {
     if (failed) toast(composerText('composer.dict.failed', { reason: failed }));
     // Show no message for silent voice chat recordings that were merely listening.
-    // User edits taking visible text count as speech even without new speech.
     // With no speech frames, offer Change microphone linking to the dictation microphone row in settings.
-    else if (recording.voice || recording.live?.taken) { /* Finish silently. */ }
+    else if (recording.voice) { /* Finish silently. */ }
     else if (recording.voiceSpeech === 0) toast(noSpeechText(recording), 8000, undefined,
       { label: composerText('composer.dict.micChange'), run: () => revealSetting({ page: 'speech', row: 'speech-microphone-row' }) });
     else toast(noSpeechText(recording));
@@ -1207,6 +1049,12 @@ async function finish(recording: Recording, notice = ''): Promise<boolean> {
     return !failed;
   }
   if (failed) toast(composerText('composer.dict.partialFailed', { reason: failed }));
+  if (composer) {
+    // Keep unconfirmed text above the composer for the user to decide.
+    if (failed) { kept.set(composer.chat, joined(kept.get(composer.chat), text)); return false; }
+    // The user moved to another conversation. Its input receives the text.
+    if (!recording.open()) { composer.save(text); return false; }
+  }
   const inserted = insert(recording, text);
   recording.voice?.(inserted ? { kind: 'text', text, complete: !failed } : { kind: 'empty' });
   return inserted && !failed;
@@ -1312,10 +1160,7 @@ function cancel(quiet = false): void {
   if (!recording) return;
   current = null;
   stopCapture(recording);
-  // Restore the initial or user-edited baseline over visible dictation. Leave broken fields untouched.
-  // No input event is emitted, so composer conversation reference markers retain their original state.
-  if (recording.live && !recording.voice) liveShow(recording, '');
-  recording.live?.release();
+  recording.composer?.release();
   scheduleRender();
   if (!quiet) toast(composerText('composer.dict.cancelled'));
   recording.voice?.({ kind: 'cancelled' });
@@ -1376,7 +1221,7 @@ function recordingNote(recording: Recording): string {
 
 /** Composer notification row only during recording, transcription or model download. Voice chat supplies its own recording row. */
 export function dictationNote(): DictationNote | null {
-  if (current && !current.isField && !current.voice) {
+  if (current && !current.isField && !current.voice && current.open()) {
     // Show one line while opening the microphone, then cancel, waveform, time and done while recording or transcribing.
     return current.phase === 'starting' ? { text: recordingNote(current) } : { text: recordingNote(current), recorder: recorderOf(current) };
   }
@@ -1413,6 +1258,7 @@ function paintMic(button: HTMLButtonElement, key: string): void {
 let fieldSignature = '';
 
 export function renderDictation(): void {
+  paintPreview();
   paintMic(el<HTMLButtonElement>('mic-btn'), PROMPT_KEY);
   // Frequent path. Notify the field module only on changes. Update only the active floating microphone and pill.
   const signature = `${speech?.available}|${current?.key}|${current?.phase}|${inputOpen()}`;

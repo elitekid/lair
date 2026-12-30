@@ -888,6 +888,13 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
   -webkit-mask-image: linear-gradient(to right, transparent, #000 45%); mask-image: linear-gradient(to right, transparent, #000 45%); }
 .lair-dict-wave > span { flex: none; width: 3px; height: 12%; border-radius: 2px; background: var(--text-primary); }
 .lair-dict-time { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+/* Heard text above the composer input. Faint words may still change. */
+.lair-dict-preview { box-sizing: border-box; margin: 0 0 6px; padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--ux-r-float);
+  background: var(--bg-secondary); color: var(--text-primary); font-size: 0.85rem; line-height: 1.5; }
+.lair-dict-preview-title { color: var(--text-secondary); font-size: 0.8rem; }
+.lair-dict-preview-text { max-height: 4.5em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lair-dict-preview-faint, .lair-dict-preview[data-kind="kept"] .lair-dict-preview-text { color: var(--text-secondary); }
+.lair-dict-preview-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 /* Keep bars static for reduced motion. dictation.ts also stops updating them. */
 @media (prefers-reduced-motion: reduce) { .lair-dict-wave > span { height: 40% !important; } }
 /* Read-aloud captions share composer notice placement and styling. Ellipsize the current sentence after two lines. */

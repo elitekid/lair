@@ -4,7 +4,7 @@
 import { ENGINE_LABELS, type HandoffPlan, type Session, type Snapshot } from '../shared/contracts.js';
 import { isInstallingRejection, isLegacySendCancelled } from './backend-text.js';
 import { screenCodeOf } from '../shared/i18n/wire.js';
-import { buildRecorderBar, dictationKeepsBox, dictationNote, paintRecorderBar, releaseRecorderWave, renderDictation, setDictationFit, settleDictationForSend, setDictationTick, type RecorderNote } from './dictation.js';
+import { buildRecorderBar, dictationNote, paintRecorderBar, releaseRecorderWave, renderDictation, settleDictationForSend, setDictationTick, type RecorderNote } from './dictation.js';
 import { asyncQuestionWaiting } from './async-question.js';
 import { answerQuestionFromComposer, composerQuestionTarget } from './question-composer.js';
 import { DRAFT_MAX, draftTooLongMessage } from './drafts.js';
@@ -271,9 +271,8 @@ export function syncComposer() {
   if (!prompt) return;
   // Check the selected pane for multi-chat mode. If active, populate multiText and return.
   normalizeMultiPanes();
-  const dictating = dictationKeepsBox(prompt.value, promptRaw, setPromptRaw);
   if (multiActive()) {
-    if (!dictating && (field?.isPlain || promptRaw() !== multiText())) { setPromptRaw(multiText()); autoResize(); historyIndex = -1; }
+    if (field?.isPlain || promptRaw() !== multiText()) { setPromptRaw(multiText()); autoResize(); historyIndex = -1; }
     scheduleRender();
     return;
   }
@@ -284,8 +283,7 @@ export function syncComposer() {
   refreshStaleDraft(pane, session);
   const text = pane?.terminal ? pane.terminal.draft : session ? drafts.get(session.id)?.text ?? '' : pane?.showingNew ? newChatText(pane) : '';
   // Compare literal terminal values without expanding references and raw text in chat panes.
-  // Do not overwrite interim dictation with a draft lacking it. In the same pane skip only while the interim value is unchanged.
-  const same = dictating || (pane?.terminal ? prompt.value === text && Boolean(field?.isPlain) : !field?.isPlain && promptRaw() === text);
+  const same = pane?.terminal ? prompt.value === text && Boolean(field?.isPlain) : !field?.isPlain && promptRaw() === text;
   if (!same) {
     if (pane?.terminal && field) field.setValue(text); else setPromptRaw(text);
     autoResize(); historyIndex = -1;
@@ -1960,9 +1958,6 @@ export function reviewTarget(projectFolder: string): ReviewTarget {
 export async function fillComposer(sessionId: string, text: string): Promise<boolean> {
   // Exit multi-chat mode and restore this draft before editing it directly. Preserve multiText.
   if (focusedPane().sessionId === sessionId && clearMultiPanes()) syncComposer();
-  if (focusedPane().sessionId === sessionId && dictationKeepsBox(prompt.value, promptRaw, setPromptRaw)) {
-    return appendToComposer(text, reviewTarget(''));
-  }
   for (let tries = 0; tries < 20; tries++) {
     const draft = drafts.get(sessionId);
     if (draft) {
@@ -2219,7 +2214,6 @@ export function unwireComposer() { removeUploadChange(); }
 
 export function wireComposer() {
   setDictationTick(refreshComposerNote);
-  setDictationFit(autoResize);
   setSettingsTopicSend(sendStartTopic);
   setCancelDraftSync(id => { void recheckDraft(id); });
   prompt = el<HTMLTextAreaElement>('prompt-input');
