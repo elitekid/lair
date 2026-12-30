@@ -212,6 +212,18 @@ export function selectedLocalModel(link: { config: { models: string[] } } | unde
   return recentChoices.get(model);
 }
 
+/**
+ * A custom address reports no reasoning efforts, so offer every level its CLI passes through to the server.
+ * Grok has no effort selection in Lair. Nothing is sent unless one is picked.
+ */
+const CUSTOM_EFFORTS: Partial<Record<EngineId, readonly string[]>> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+};
+export function customEfforts(engine: EngineId, config: ProviderConfig): { value: string }[] | undefined {
+  return config.kind === 'custom' ? CUSTOM_EFFORTS[engine]?.map(value => ({ value })) : undefined;
+}
+
 /** Selectable IDs use Grok IDs or literal names for other engines. Return an empty array for api-key because the engine supplies its list. */
 export function providerModelIds(engine: EngineId, config: ProviderConfig): string[] {
   if (config.kind === 'api-key') return [];

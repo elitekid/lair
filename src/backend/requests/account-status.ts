@@ -3,7 +3,7 @@ import { refreshDecisionAccount } from '../process-decision-state';
 // Access service state only through narrow callbacks in deps. Avoid importing the service or runtime.
 import { ENGINE_LABELS, type EngineInfo, type EngineAccount, type EngineAccountView, type EngineModel, type EngineId, type EngineLoginView, type Snapshot, type Turn } from '../../shared/contracts';
 import { codexAccountCleanupBlocked, codexAccountCleanupBlockedWire, codexAccountCleanupFailed, codexAccountProcessesStopping, recheckCodexAccountCleanup } from '../codex-home';
-import { hasProviderKey, PROVIDER_SERVER_MESSAGE, PROVIDER_SERVER_WIRE, providerKeysReady, PROVIDER_KEY_WAIT_MESSAGE, PROVIDER_KEY_WAIT_RESTART_WIRE, onProviderKeys, providerLinkOf, PROVIDER_NEEDS_KEY_MESSAGE, PROVIDER_NEEDS_KEY_WIRE, PROVIDER_NEEDS_MODEL_MESSAGE, PROVIDER_NEEDS_MODEL_WIRE, grokModelId, providerKindText, providerKindWire } from '../provider-accounts';
+import { hasProviderKey, PROVIDER_SERVER_MESSAGE, PROVIDER_SERVER_WIRE, providerKeysReady, PROVIDER_KEY_WAIT_MESSAGE, PROVIDER_KEY_WAIT_RESTART_WIRE, onProviderKeys, providerLinkOf, PROVIDER_NEEDS_KEY_MESSAGE, PROVIDER_NEEDS_KEY_WIRE, PROVIDER_NEEDS_MODEL_MESSAGE, PROVIDER_NEEDS_MODEL_WIRE, grokModelId, providerKindText, providerKindWire, customEfforts } from '../provider-accounts';
 import { engineGeneration, engineLocked, installingError } from '../engine-children';
 import { ensureAccountHome } from '../accounts';
 import { message } from './common';
@@ -321,7 +321,8 @@ export function createAccountStatus(deps: AccountStatusDeps) {
       if (!config.models.length) return { ...found, available: false, state: 'login-required', detail: PROVIDER_NEEDS_MODEL_MESSAGE, detailI18n: PROVIDER_NEEDS_MODEL_WIRE, models: [] };
       // Populate pre-send warnings per local model for small or unknown context windows.
       const contexts = config.kind === 'local' && config.baseUrl ? await Promise.all(config.models.map(name => readCachedContext(config.baseUrl!, name, signal))) : undefined;
-      const models: EngineModel[] = config.models.map((name, at) => ({ id: account.engine === 'grok' ? grokModelId(name) : name, label: name,
+      const efforts = customEfforts(account.engine, config);
+      const models: EngineModel[] = config.models.map((name, at) => ({ id: account.engine === 'grok' ? grokModelId(name) : name, label: name, ...(efforts ? { efforts } : {}),
         ...(contexts ? { local: { providerId: account.id, ...(contexts[at] !== undefined ? { context: contexts[at] } : {}), warn: contextWarnOf(contexts[at], account.engine) } } : {}) }));
       return { ...found, available: true, state: 'ready', detail: providerKindText(config), detailI18n: providerKindWire(config), models };
     }

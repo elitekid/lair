@@ -3063,7 +3063,7 @@ export class SessionService {
   private effortToSend(session: Session, engine: EngineId, slot: string): string | null {
     const entry = this.modelEntry(engine, session.model, session.account);
     const kept = supportedEffort(entry, session.effort);
-    if (kept || engine !== 'codex') return kept;
+    if (kept || engine !== 'codex' || this.accountById(session.account ?? '')?.provider?.kind === 'custom') return kept; // A custom address has no default to send back; a new process drops the old value.
     if (entry?.defaultEffort) return entry.defaultEffort;
     const last = session.engineThreads?.[slot];
     if (last?.threadId && last.lastEffort) throw new WireError(wire('wireRequests.service.effortDefaultUnknown'), '모델 기본 effort를 확인하지 못해 엔진 기본으로 되돌릴 수 없어. effort를 직접 골라 줘.');
