@@ -212,14 +212,20 @@ async function ensureAgyKeychainOnce(home: string): Promise<string | undefined> 
   } catch (error) { return `키체인 준비 실패: ${error instanceof Error ? error.message : String(error)}`; } // agy falls back to files.
 }
 
-export interface AgyRules { allow?: string[]; deny?: string[] }
+export interface AgyRules {
+  allow?: string[];
+  deny?: string[];
+  /** '' selects agy's request-review agent mode. agy otherwise starts in Auto, which creates files outside the workspace without asking. */
+  agentMode?: '';
+}
 
 /**
  * Replace .gemini/antigravity-cli/settings.json under this HOME even for empty rules to clear the previous run's permissions.
- * extra supplies additional fields. This function controls toolPermission and permissions.
+ * extra supplies additional fields. This function controls toolPermission, agentMode and permissions.
  */
 export async function writeAgyRules(home: string, rules: AgyRules, extra?: object): Promise<void> {
-  await configure(home, 'rules', JSON.stringify(rules), JSON.stringify({ ...extra }));
+  const { agentMode, ...permissions } = rules;
+  await configure(home, 'rules', JSON.stringify(permissions), JSON.stringify({ ...extra, ...(agentMode === undefined ? {} : { agentMode }) }));
 }
 
 export async function writeAgyHooks(home: string): Promise<boolean> {
@@ -395,17 +401,19 @@ export function rulesFor(kind: AgyRuleKind, paths: { approvalHook?: boolean; mcp
   // Allow only servers registered by this run (mcp(<server>/*)). In -p mode agy automatically rejects other servers.
   const gateway = (paths.mcp ?? []).map(name => `mcp(${name}/*)`);
   const mainDeny = [...(paths.approvalHook ? [] : ['command(*)']), 'execute_url(*)', ...(gateway.length ? [] : ['mcp(*)']), ...(paths.web ? [] : ['read_url(*)'])];
+  // Request-review mode also asks before reading outside the workspace, which -p refuses. Only writes are limited here, so keep reads and pages open.
+  const reads = ['read_file(*)', ...(paths.web ? ['read_url(*)'] : [])];
   switch (kind) {
     // Research uses --mode plan, so -p rejects even reads pending review. Allow reads only in the workspace.
     case 'research': return { allow: [...(paths.root ? [`read_file(${paths.root})`] : []), ...(allowCommand ? ['command(*)'] : [])], deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'generate': return { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] };
-    case 'write': return { allow: [`write_file(${needRoot()})`, ...(allowCommand ? ['command(*)'] : [])], deny: [...denyGitWrites(needRoot()), ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
+    case 'write': return { agentMode: '', allow: [`write_file(${needRoot()})`, ...reads, ...(allowCommand ? ['command(*)'] : [])], deny: [...denyGitWrites(needRoot()), ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'check': return { ...(allowCommand ? { allow: ['command(*)'] } : {}), deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'main-workspace': {
       const roots = [needRoot(), ...(paths.extra ?? [])];
-      return { allow: [...gateway, ...(paths.approvalHook ? [] : roots.map(root => `write_file(${root})`))], deny: [...roots.flatMap(denyGitWrites), ...mainDeny] };
+      return { agentMode: '', allow: [...gateway, ...reads, ...(paths.approvalHook ? [] : roots.map(root => `write_file(${root})`))], deny: [...roots.flatMap(denyGitWrites), ...mainDeny] };
     }
-    case 'main-ask': return { ...(gateway.length ? { allow: gateway } : {}), deny: paths.approvalHook ? mainDeny : ['write_file(*)', ...mainDeny] };
+    case 'main-ask': return { agentMode: '', allow: [...gateway, ...reads], deny: paths.approvalHook ? mainDeny : ['write_file(*)', ...mainDeny] };
     case 'main-full': return { allow: ['write_file(*)', 'command(*)', 'execute_url(*)', ...(paths.web ? ['read_url(*)'] : []), ...gateway], deny: [...(gateway.length ? [] : ['mcp(*)']), ...(paths.web ? [] : ['read_url(*)'])] };
   }
 }

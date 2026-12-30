@@ -1,11 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineApproval, EngineInput, SteerRequest, SteerOutcome } from './engine-contract';
 import { wire, wireLocal } from '../shared/i18n/wire';
 
-const fileTools = ['write_to_file', 'replace_file_content', 'multi_replace_file_content'];
+// agy 1.6.5 writes with write_file and edit_file (target in Path). Earlier versions use the other names (target in TargetFile).
+const fileTools = ['write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
 export const agyToolMatcher = `^(run_command|${fileTools.join('|')})$`;
 
 type Fields = Record<string, unknown>;
@@ -19,6 +20,10 @@ function decode(value: unknown): unknown {
   return value;
 }
 function string(value: unknown): string { return typeof value === 'string' ? value : ''; }
+function inside(folder: string, path: string): boolean {
+  const rest = relative(folder, path);
+  return rest !== '' && rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
+}
 
 function approval(input: Fields, project: string, signal: AbortSignal): EngineApproval | undefined {
   const call = fields(input.toolCall);
@@ -32,15 +37,20 @@ function approval(input: Fields, project: string, signal: AbortSignal): EngineAp
     if (!command.trim() || command.length > 65536) return;
     return { kind: 'command', command, itemId, signal, cwd: resolve(project, string(args.Cwd)) };
   }
-  const target = string(args.TargetFile);
+  // Read only the argument the tool writes to, so an extra one cannot name a different path for approval.
+  const target = string(tool === 'write_file' || tool === 'edit_file' ? args.Path : args.TargetFile);
   if (!fileTools.includes(tool) || !target.trim() || target.includes('\0') || target.split(/[\\/]/).includes('..')) return;
   const path = resolve(project, target);
-  const change = tool === 'write_to_file' ? args.CodeContent : tool === 'multi_replace_file_content'
-    ? args.ReplacementChunks : { StartLine: args.StartLine, EndLine: args.EndLine, TargetContent: args.TargetContent, ReplacementContent: args.ReplacementContent };
+  const change = tool === 'write_to_file' ? args.CodeContent : tool === 'write_file' ? args.Content : tool === 'multi_replace_file_content'
+    ? args.ReplacementChunks : tool === 'edit_file' ? args.Edits ?? { Target: args.Target, Replacement: args.Replacement }
+      : { StartLine: args.StartLine, EndLine: args.EndLine, TargetContent: args.TargetContent, ReplacementContent: args.ReplacementContent };
   const body = typeof change === 'string' ? change : JSON.stringify(change);
   if (body === undefined) return;
   const summary = body.length > 60000 ? body.slice(0, 60000).replace(/[\uD800-\uDBFF]$/, '') + '…' : body;
-  return { kind: 'file-change', itemId, signal, cwd: project, details: `${tool} ${path}\n${summary}`, targets: { tool, paths: [path] } };
+  // agy also takes forms such as a file:// URI, which resolve() reads as a name inside the project.
+  // Only a plain absolute path can be judged by its place. Anything else is shown as written and asked.
+  const plain = isAbsolute(target);
+  return { kind: 'file-change', itemId, signal, cwd: project, details: `${tool} ${plain ? path : target}\n${summary}`, ...(plain ? { targets: { tool, paths: [path] } } : {}) };
 }
 
 async function readRequest(req: IncomingMessage): Promise<Fields> {
@@ -112,6 +122,12 @@ export async function startAgyHooks(home: string, input: HookInput) {
       }
       const request = body.event === 'PreToolUse' && approval(eventInput, input.projectPath, controller.signal);
       if (!request || !input.onApproval) { res.writeHead(400).end(); return; }
+      // agy keeps its plans and reports in a folder of its own per conversation. Writing there does not touch the user's files.
+      const artifacts = string(eventInput.artifactDirectoryPath);
+      if (artifacts && request.targets && request.targets.paths.every(path => inside(artifacts, path))) {
+        res.end(JSON.stringify({ decision: 'auto_approve' }));
+        return;
+      }
       pending.add(controller);
       const decision = await input.onApproval(request);
       if (!controller.signal.aborted) res.end(JSON.stringify(decision === 'accept'

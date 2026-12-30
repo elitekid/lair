@@ -145,6 +145,11 @@
         "kind": "fixed",
         "ko": "AI 파일 도구의 승인과 관련된 보안 문제를 고쳤습니다.",
         "en": "Fixed a security issue in approvals for AI file tools."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 파일 쓰기와 관련된 보안 문제를 고쳤습니다. 승인을 묻는 설정에서는 파일 쓰기를 다시 묻습니다.",
+        "en": "Fixed a security issue with Antigravity file writes. Approval settings that ask now ask for file writes again."
       }
     ]
   },
