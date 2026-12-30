@@ -1,0 +1,45 @@
+// Step 0 exports the native boundary. The TS registry remains authoritative.
+// Until loading and event dispatch move here the state stays closed.
+pub fn door_new(instance: str, now: i64, config_json: str) -> DoorState ! alloc {
+  return DoorState {
+    instance: rg_copy(instance), open: false, ready: false,
+    blocked: db_refuse(DR_REGISTRY_UNREADABLE), is_blocked: false,
+    config: dd_empty(), reg: dg_empty(), epoch: 0, phase: 0, revision: 0, acked: 0,
+    generation: 0, access: pe_empty(), has_access: false, locked: false,
+    pair: DrPair {
+      serial: 0, code: string_new(), locator: string_new(), preferred: string_new(),
+      expires: 0, attempts: 0, used: false
+    },
+    has_pair: false, serial: 0, wrongs: vec_new::<DrWrong>(), preps: vec_new::<DrPrep>(),
+    csrf: vec_new::<DrBound>(), uploads: vec_new::<DrBound>(), consents: vec_new::<DrConsent>(),
+    jobs: vec_new::<DrJob>(), queue: vec_new::<i64>(), writing: 0, settled: string_new(),
+    stale: vec_new::<DrStale>(), cleanup: 0, failed_tasks: vec_new::<String>(), marker: false
+  };
+}
+
+pub fn door_refusal(code: i64) -> String ! alloc {
+  let r: DrRefusal = db_refuse(code);
+  return db_refusal_json(r);
+}
+
+pub fn door_step(inout state: DoorState, event_json: str, payload: str) -> [u8] ! fs, alloc {
+  let mut o: DrOut = DrOut { ops: pe_text("["), blob: pe_empty() };
+  match es_json(event_json) {
+    crate::json::JsonParse::Parsed(ev) => {
+      // Complete unsupported calls without echoing event data or secrets.
+      if rg_kind(ev,rg_field(ev,0,"call")) == 3 {
+        let call: i64 = pe_int(ev,"call");
+        let value: String = db_rejected(DR_DOOR_FAILED);
+        db_done(inout o,call,false,value);
+      }
+    }
+    crate::json::JsonParse::Failed(err) => {}
+  }
+  arr_push(inout o.ops,93);
+  let mut frame: [u8] = pe_empty();
+  pe_num(inout frame,len(o.ops));
+  arr_push(inout frame,10);
+  pe_add(inout frame,o.ops);
+  pe_add(inout frame,o.blob);
+  return move frame;
+}

@@ -1,0 +1,4 @@
+// Only public state belongs in a view. Never serialize DoorState itself.
+pub fn door_view(state: DoorState, now: i64) -> String ! alloc {
+  return rg_copy("{\"open\":false,\"ready\":false,\"pairing\":null,\"devices\":[]}");
+}

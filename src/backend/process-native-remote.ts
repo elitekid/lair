@@ -20,12 +20,23 @@ declare const pushState: unique symbol;
 export type PushState = { readonly [pushState]: true };
 declare const phoneState: unique symbol;
 export type PhoneStateHandle = { readonly [phoneState]: true };
+declare const doorState: unique symbol;
+export type DoorStateHandle = { readonly [doorState]: true };
 
 export interface RemoteNative {
   registryLoad(folder: string, nowMs: number, until: string): Promise<RegistryResult>;
   registryWrite(folder: string, body: string, makeFolder: boolean): Promise<RegistryResult>;
   registryReplace(folder: string, stamp: string, at: string): Promise<RegistryResult>;
   registryFinish(folder: string): Promise<RegistryResult>;
+  readonly DoorState: Function;
+  doorNew(instance: string, now: number, configJson: string): DoorStateHandle;
+  /** Decimal byte count, newline, UTF-8 effect array and trailing blob. */
+  doorStep(state: DoorStateHandle, eventJson: string, payload: string): Uint8Array;
+  doorFront(state: DoorStateHandle, tailscale: boolean, path: string, raw: string): string;
+  doorAuth(state: DoorStateHandle, now: number, kind: number, tailscale: boolean, target: string, after: number, raw: string): string;
+  doorCheck(state: DoorStateHandle, now: number, epoch: number, device: string, hash: string): number;
+  doorRefusal(code: number): string;
+  doorView(state: DoorStateHandle, now: number): string;
   readonly PushState: Function;
   pushNew(dataDir: string, textsJson: string): PushState;
   pushStep(state: PushState, inputJson: string): string;
@@ -49,6 +60,7 @@ export interface RemoteNative {
 export const REMOTE_NATIVE: readonly (keyof RemoteNative)[] = [
   'parseAuthorizedKeyLines', 'removeAuthorizedKeyLines', 'sshConfigFile', 'sshConfigText',
   'registryLoad', 'registryWrite', 'registryReplace', 'registryFinish',
+  'DoorState', 'doorNew', 'doorStep', 'doorFront', 'doorAuth', 'doorCheck', 'doorRefusal', 'doorView',
   'PushState', 'pushNew', 'pushStep', 'phoneMeta',
   'PhoneState', 'phoneNew', 'phoneStep', 'phoneGeneration', 'phoneTurnsAt',
 ];

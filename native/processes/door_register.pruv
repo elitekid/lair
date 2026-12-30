@@ -1,0 +1,4 @@
+// The same allowlist as KNOWN_FEATURES in runtime.ts.
+fn dr_known_feature(name: str) -> bool {
+  return dt_base_features(name) || dt_features(name);
+}

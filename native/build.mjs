@@ -87,9 +87,13 @@ export async function buildNative(out, modules, cross) {
       throw new Error(`engineimport 0.5.0 소스 지문이 달라: ${digest}`);
     }
   }
-  // checkpoints compiles these two Pruv packages into its own unit (login import hashes and ciphers).
-  if (compiler && names.includes('checkpoints')) {
-    for (const [name, expected] of Object.entries(cryptoDigests)) {
+  // Both units compile digest. The door uses ct and wire, login import uses cipher.
+  if (compiler && (names.includes('checkpoints') || names.includes('processes'))) {
+    const packages = new Set(['digest']);
+    if (names.includes('checkpoints')) packages.add('cipher');
+    if (names.includes('processes')) packages.add('ct').add('wire');
+    for (const name of packages) {
+      const expected = cryptoDigests[name];
       const root = join(compiler.root, 'pkgs', name);
       const digest = sourceDigest(root, readdirSync(root).filter(file => file.endsWith('.pruv') || file === 'pruv.json'));
       if (digest !== expected) throw new Error(`${name} 소스 지문이 달라: ${digest}`);
@@ -338,7 +342,12 @@ const bridgeDigests = {
   checkpoints: '07fd0612086786fea5d0c16829dedc9beb1a0ba0de40db0632170f9d59f66416',
   ocr: 'e421ada0dd98e8c8637c06cfdbc337eed1d4f0ce4d4fad1aac7818216d9545fa',
 };
-const cryptoDigests = { digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba', cipher: '5feb3547a095ed7db48260c21af1f844c3bb9170baa4e066da903e20788611c8' };
+const cryptoDigests = {
+  digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba',
+  cipher: '5feb3547a095ed7db48260c21af1f844c3bb9170baa4e066da903e20788611c8',
+  ct: '83a4b76d1e539615e9014e0261cd9a9b704bf84cb396d56db119aba403c4763e',
+  wire: '994dd2f38a59411d7a6cb2537c3d4f4693980b6d2258824a8d6a4930b0acfef1',
+};
 
 // Point Cargo path dependencies (native/<module>/pruv/...) at the pinned Pruv sources. Windows junctions require no administrator privileges.
 function linkPruv(root, link) {

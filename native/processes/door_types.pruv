@@ -1,0 +1,62 @@
+pub struct DrCred { present: bool, public: bool, expires: i64, expires_text: String }
+pub struct DrDevice {
+  id: String, name: String, phone: bool, os: String, version: String, hash: [u8],
+  hash_text: String, full: bool, registered: String, identity: String, has_identity: bool,
+  tunnel: String, via: String, admission: String, revoked: String, revoked_at: i64, cred: DrCred,
+  origin: String, origin_id: i64
+}
+pub struct DrReissue {
+  request: String, content: String, device: String, expires: i64, expires_text: String
+}
+pub struct DrSpent { request: String, until: i64, until_text: String }
+// The registry field "spent" is a Pruv keyword.
+pub struct DrRegistry {
+  version: i64, devices: Vec<DrDevice>, reissue: Vec<DrReissue>, spent_ids: Vec<DrSpent>
+}
+pub struct DrBinding {
+  tailscale: bool, origin: String, host: String, dev: bool, ssh: bool, origin_id: i64,
+  canvas: String
+}
+pub struct DrCanvas { tailscale: bool, host: String, origin: String, parents: Vec<String> }
+pub struct DrConfig {
+  host_id: String, host_name: String, version: String, build: String, os: String, packaged: bool,
+  ssh_mode: bool, via: String, addresses: Vec<String>, ts_on: bool, cf_on: bool, ts_failed: bool,
+  cf_failed: bool, ssh_pairs: Vec<String>, bindings: Vec<DrBinding>, canvases: Vec<DrCanvas>,
+  probe: String, fingerprint: String
+}
+pub struct DrPair {
+  serial: i64, code: String, locator: String, preferred: String, expires: i64, attempts: i64,
+  used: bool
+}
+pub struct DrWrong { source: String, failures: i64, interval: i64, next: i64 }
+pub struct DrPrep { token: String, csrf: String, origin: String, host_id: String, expires: i64 }
+pub struct DrBound { token: String, device: String, hash: [u8], epoch: i64, expires: i64 }
+pub struct DrConsent { id: String, name: String, login: String, job: i64 }
+pub struct DrStale { device: String, name: String, reason: String }
+pub struct DrRefusal {
+  status: i64, code: String, message: String, key: String, args: String, detail: String
+}
+pub struct DrWho {
+  tailscale: bool, identity: String, login: String, funnel: bool, source: String
+}
+pub struct DrInfo {
+  name: String, phone: bool, os_name: String, os_version: String, version: String, json: String
+}
+pub struct DrJob {
+  id: i64, kind: i64, phase: i64, call: i64, epoch: i64, revision: i64, who: DrWho, info: DrInfo,
+  request: String, content: String, branch: i64, public: bool, origin: String, origin_id: i64,
+  prep: String, pair: i64, code_hash: [u8], generation: i64, claimed: bool, fresh: bool,
+  intent: i64, closed: bool, deferred: bool, device: String, target: String, name: String,
+  caller_hash: [u8], secret: String, body: String, has_next: bool, next: DrRegistry, bad: bool,
+  refusal: DrRefusal
+}
+// phase: 0 idle, 1 saving, 2 cleaning, 3 cleanup failed.
+pub struct DoorState {
+  instance: String, open: bool, ready: bool, blocked: DrRefusal, is_blocked: bool,
+  config: DrConfig, reg: DrRegistry, epoch: i64, phase: i64, revision: i64, acked: i64,
+  generation: i64, access: [u8], has_access: bool, locked: bool, pair: DrPair, has_pair: bool,
+  serial: i64, wrongs: Vec<DrWrong>, preps: Vec<DrPrep>, csrf: Vec<DrBound>, uploads: Vec<DrBound>,
+  consents: Vec<DrConsent>, jobs: Vec<DrJob>, queue: Vec<i64>, writing: i64, settled: String,
+  stale: Vec<DrStale>, cleanup: i64, failed_tasks: Vec<String>, marker: bool
+}
+pub struct DrOut { ops: [u8], blob: [u8] }

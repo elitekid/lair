@@ -1,0 +1,112 @@
+// The host fills bytes only. Keep encoding and comparison in the pinned packages.
+trusted rust fn db_random(inout out: [u8]) -> bool ! fs ensures true = "::pruv_host::random_bytes";
+
+fn db_hash(prefix: str, text: str) -> [u8] ! alloc
+  ensures len(result) == 32
+{
+  if len(prefix) == 0 { return copy(crate::digest::sha256_digest(str_bytes(text))); }
+  let mut hash: crate::digest::Sha256 = crate::digest::sha256_new();
+  crate::digest::sha256_update(inout hash,str_bytes(prefix));
+  crate::digest::sha256_update(inout hash,str_bytes(text));
+  return copy(crate::digest::sha256_finish(hash));
+}
+
+fn db_same(a: [u8], b: [u8]) -> bool
+  ensures result ==> len(a) == 32 && len(b) == 32
+  ensures result ==> (forall k in 0..32: a[k] == b[k])
+  ensures (len(a) == 32 && len(b) == 32 && (forall k in 0..32: a[k] == b[k])) ==> result
+{
+  if len(a) != 32 || len(b) != 32 { return false; }
+  return crate::ct::bytes_equal_ct(a,b);
+}
+
+fn db_token(size: i64, inout ok: bool) -> String ! fs, alloc {
+  if size <= 0 || size > 1073741824 { ok = false; return string_new(); }
+  let mut random: [u8] = alloc(size,0);
+  ok = db_random(inout random);
+  if !ok { return string_new(); }
+  let encoded: [u8] = crate::wire::encode_url(random);
+  return string_from_utf8_lossy(encoded);
+}
+
+fn db_lossy(bytes: [u8]) -> String ! alloc { return string_from_utf8_lossy(bytes); }
+
+fn db_uuid(inout ok: bool) -> String ! fs, alloc {
+  let mut random: [u8; 16] = [0; 16];
+  ok = db_random(inout random);
+  if !ok { return string_new(); }
+  let text: [u8; 36] = crate::wire::uuid_v4_text(random);
+  return db_lossy(text);
+}
+
+fn db_code(count: i64, inout ok: bool) -> String ! fs, alloc {
+  let alphabet: String = dt_code_alphabet();
+  if count <= 0 || count > ES_MAX || len(alphabet) != 32 { ok = false; return string_new(); }
+  let mut random: [u8] = alloc(count,0);
+  ok = db_random(inout random);
+  if !ok { return string_new(); }
+  let mut code: String = string_new();
+  for i in 0..len(random) {
+    let at: i64 = i64(random[i]) % 32;
+    code = in_put(move code,i64(alphabet[at]));
+  }
+  return move code;
+}
+
+// db_refuse and the DR_ row ids are generated together by door_tables.rs.
+fn db_row(status: i64, code: str, key: str, message: str) -> DrRefusal ! alloc {
+  return DrRefusal {
+    status: status, code: rg_copy(code), message: rg_copy(message), key: rg_copy(key),
+    args: string_new(), detail: string_new()
+  };
+}
+
+fn db_number_row(status: i64, code: str, key: str, prefix: str, suffix: str, arg: str, n: i64) -> DrRefusal ! alloc {
+  let digits: String = ps_num(n);
+  let message: String = so_wrap(prefix,digits,suffix);
+  let mut r: DrRefusal = db_row(status,code,key,message);
+  let mut args: String = string_new();
+  ps_raw(inout args,arg,digits);
+  r.args = ps_obj(args);
+  return move r;
+}
+
+fn db_refusal_json(r: DrRefusal) -> String ! alloc {
+  let mut fields: String = string_new();
+  ps_raw_owned(inout fields,"status",ps_num(r.status));
+  ps_prop(inout fields,"code",r.code);
+  ps_prop(inout fields,"message",r.message);
+  let mut i18n: String = string_new();
+  ps_prop(inout i18n,"key",r.key);
+  if len(r.args) > 0 { ps_raw(inout i18n,"args",r.args); }
+  ps_raw_owned(inout fields,"i18n",ps_obj(i18n));
+  if len(r.detail) > 0 { ps_raw(inout fields,"detail",r.detail); }
+  return ps_obj(fields);
+}
+
+fn db_rejected(row: i64) -> String ! alloc {
+  let r: DrRefusal = db_refuse(row);
+  let body: String = db_refusal_json(r);
+  return so_wrap("{\"r\":",body,"}");
+}
+
+fn db_op(inout o: DrOut, body: str) -> () ! alloc {
+  if len(o.ops) > 1 { arr_push(inout o.ops,44); }
+  arr_push(inout o.ops,91);
+  phone_write(inout o.ops,body);
+  arr_push(inout o.ops,93);
+}
+
+fn db_blob(inout o: DrOut, bytes: [u8]) -> i64 ! alloc {
+  let offset: i64 = len(o.blob);
+  pe_add(inout o.blob,bytes);
+  return offset;
+}
+
+fn db_done(inout o: DrOut, call: i64, ok: bool, value: str) -> () ! alloc {
+  let mut body: String = rg_copy("\"done\",");
+  ps_number(inout body,call);
+  ps_put(inout body,if ok { ",true," } else { ",false," });
+  ps_put(inout body,value);
+  db_op(inout o,body);
+}

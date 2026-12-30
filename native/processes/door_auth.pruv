@@ -1,0 +1,12 @@
+// Fail closed until the native registry and request checks are installed.
+pub fn door_front(state: DoorState, tailscale: bool, path: str, raw: str) -> String ! alloc {
+  return db_rejected(DR_WEB_UNAVAILABLE);
+}
+
+pub fn door_auth(inout state: DoorState, now: i64, kind: i64, tailscale: bool, target: str, after: i64, raw: str) -> String ! alloc {
+  return db_rejected(DR_REGISTRY_UNREADABLE);
+}
+
+pub fn door_check(state: DoorState, now: i64, epoch: i64, device: str, hash: str) -> i64 {
+  return DR_REGISTRY_UNREADABLE;
+}

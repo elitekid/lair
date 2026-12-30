@@ -131,7 +131,7 @@ fn json_manifest(out: &std::path::Path, root: &std::path::Path, names: &[&str], 
         // `select` is an engine import module that depends on the shared JSON package.
         let lib = match *name {
             "select" => "pkgs/engineimport/lib",
-            "digest" => "pkgs",
+            "digest" | "ct" | "wire" => "pkgs",
             _ => "pkgs/json/lib",
         };
         let source = root.join(lib).join(name);
@@ -171,6 +171,8 @@ fn pruv_function(source: &str, name: &str) -> String {
 mod phone_reply_tables;
 #[path = "phone_view_tables.rs"]
 mod phone_view_tables;
+#[path = "door_tables.rs"]
+mod door_tables;
 
 // Read literal data only. An unsupported initializer must stop the build, never
 // silently remove an approval option, a localization or a tool row.
@@ -193,7 +195,7 @@ mod phone_approval_tables {
         rest.split_once(tail).expect(head).0.trim()
     }
 
-    fn literal(s: &str) -> (String, &str) {
+    pub(super) fn literal(s: &str) -> (String, &str) {
         let mut chars = s.trim_start().chars();
         let quote = chars.next().expect("missing string");
         assert!(matches!(quote, '\'' | '"'), "expected quoted literal: {s}");
@@ -413,13 +415,15 @@ fn engine_setup(
     let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
     let out = output.with_file_name("setup");
     std::fs::create_dir_all(&out).unwrap();
-    let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest"], "setup");
-    let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest;\n");
+    let manifest = json_manifest(&out, &root, &["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"], "setup");
+    let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access; mod digest; mod ct; mod wire;\n");
     source.push_str(&tailscale_tables());
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
         "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
-        "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv"] {
+        "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",
+        "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
+        "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv"] {
         println!("cargo:rerun-if-changed={name}");
         // The shared error name table stays internal here.
         source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
@@ -432,10 +436,14 @@ fn engine_setup(
     source.push('\n');
     println!("cargo:rerun-if-changed=../phone_view_tables.rs");
     source.push_str(&phone_view_tables::phone_view_tables().expect("phone view tables"));
+    source.push('\n');
+    println!("cargo:rerun-if-changed=../door_tables.rs");
+    source.push_str(&door_tables::generate());
     let input = out.join("setup.pruv");
     std::fs::write(&input, source).unwrap();
     let mut command = pruvc();
-    for (name, path) in [("lair_processes", lib), ("pruv_fs", fs), ("pruv_str", strings)] {
+    for (name, path) in [("lair_processes", lib), ("pruv_fs", fs), ("pruv_str", strings),
+        ("pruv_crypto", lib), ("pruv_host", lib)] {
         command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
     }
     let status = command
@@ -444,6 +452,7 @@ fn engine_setup(
         .arg(manifest)
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
+        .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",

@@ -1,0 +1,6 @@
+fn dg_empty() -> DrRegistry ! alloc {
+  return DrRegistry {
+    version: 2, devices: vec_new::<DrDevice>(), reissue: vec_new::<DrReissue>(),
+    spent_ids: vec_new::<DrSpent>()
+  };
+}

@@ -33,6 +33,8 @@ mod os {
 }
 
 extern crate self as lair_processes;
+extern crate self as pruv_crypto;
+extern crate self as pruv_host;
 extern crate self as pruv_fs;
 extern crate self as path_host;
 extern crate self as pruv_str;
@@ -42,6 +44,17 @@ mod path {
 }
 pub use filesystem::*;
 pub use strings::{utf8_error_at, utf8_to_string};
+
+// Only the ct comparison and OS randomness adapters are needed by the door.
+pub fn bytes_equal_ct(a: &[u8], b: &[u8]) -> bool {
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
+}
+
+pub fn random_bytes(out: &mut [u8]) -> bool {
+    getrandom::fill(out).is_ok()
+}
+
 #[cfg(unix)]
 pub use filesystem::cancel_wake_fd;
 #[cfg(windows)]

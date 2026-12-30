@@ -1,0 +1,9 @@
+fn dd_empty() -> DrConfig ! alloc {
+  return DrConfig {
+    host_id: string_new(), host_name: string_new(), version: string_new(), build: string_new(),
+    os: string_new(), packaged: false, ssh_mode: false, via: string_new(), addresses: vec_new::<String>(),
+    ts_on: false, cf_on: false, ts_failed: false, cf_failed: false, ssh_pairs: vec_new::<String>(),
+    bindings: vec_new::<DrBinding>(), canvases: vec_new::<DrCanvas>(), probe: string_new(),
+    fingerprint: string_new()
+  };
+}
