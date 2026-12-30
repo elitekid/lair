@@ -3,6 +3,8 @@
 LAIR_WIN_ARCH picks the architecture: x64 (default) or arm64.
 On macOS, run npm run build followed by node scripts/build-windows-natives.mjs (add "arm64" for ARM64) to prepare Windows modules.
 vision.node is exclusive to macOS.
+Modules built with MSVC get the Visual C++ runtime DLLs beside them from Visual Studio's VC\\Redist\\MSVC\\<version> folder.
+On Windows it is found with vswhere. Elsewhere set LAIR_VC_REDIST_DIR to a copy of that folder.
 """
 
 import base64
@@ -176,6 +178,8 @@ TRANSCRIBE_TARGETS = {
     "win32-x64": "@transcribe-cpp/win32-x64-cpu-vulkan",
 }
 SPEECH_LICENSE = re.compile(r"(?:licen[cs]e|notice|copyright|third.party)[^/]*$|(?:^|/)licen[cs]es/", re.I)
+# DLLs of the Visual C++ runtime. Windows does not include them.
+VC_RUNTIME = re.compile(r"(?:concrt|msvcp|vccorlib|vcomp|vcruntime)\d+(?:_\w+)?\.dll")
 # Include the voice activity detection model only in packages with the speech module.
 SPEECH_VAD = "ggml-silero-v6.2.0.bin"
 CHUNK = 1024 * 1024
@@ -1064,6 +1068,82 @@ def pe_arch(path):
     return arch
 
 
+def pe_imports(path):
+    """Return the lowercase DLL names a PE file imports, including delay-loaded ones."""
+    data = path.read_bytes()
+    u16 = lambda at: int.from_bytes(data[at:at + 2], "little")
+    u32 = lambda at: int.from_bytes(data[at:at + 4], "little")
+    header = u32(0x3C)
+    if data[:2] != b"MZ" or data[header:header + 4] != b"PE\0\0":
+        return set()
+    optional = header + 24
+    directories = optional + (112 if u16(optional) == 0x20B else 96)
+    first = optional + u16(header + 20)
+    sections = [(u32(at + 12), max(u32(at + 8), u32(at + 16)), u32(at + 20))
+                for at in range(first, first + 40 * u16(header + 6), 40)]
+
+    def offset(address):
+        for start, size, raw in sections:
+            if start <= address < start + size:
+                return raw + address - start
+        fail(f"PE 가져오기 표를 읽지 못했어: {path}")
+
+    names = set()
+    # (directory index, entry size, name field) of the import table and the delay-load table.
+    for index, size, field in ((1, 20, 12), (13, 32, 4)):
+        address = u32(directories + 8 * index)
+        if not address:
+            continue
+        at = offset(address)
+        while u32(at + field):
+            start = offset(u32(at + field))
+            names.add(data[start:data.index(0, start)].decode("ascii").lower())
+            at += size
+    return names
+
+
+def vc_redist_folder():
+    """Return Visual Studio's VC\\Redist\\MSVC\\<version> folder on the packaging machine, or None."""
+    configured = os.environ.get("LAIR_VC_REDIST_DIR")
+    if configured:
+        return Path(configured)
+    if sys.platform != "win32":
+        return None
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not vswhere.is_file():
+        return None
+    found = subprocess.run([str(vswhere), "-products", "*", "-latest", "-property", "installationPath"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    versions = [path for path in Path(found, "VC/Redist/MSVC").glob("*") if re.fullmatch(r"\d+(\.\d+)+", path.name)]
+    return max(versions, key=lambda path: tuple(map(int, path.name.split("."))), default=None) if found else None
+
+
+def install_vc_runtime(app, arch, app_hashes):
+    """Put the Visual C++ runtime DLLs each native module imports beside it, because a clean Windows does not have them.
+    They come from the packaging machine's Visual Studio, never from the repository."""
+    pending = [path for path in app.rglob("*") if path.suffix.lower() in (".node", ".dll", ".exe") and path.is_file()]
+    redist = vc_redist_folder()
+    added = []
+    while pending:
+        module = pending.pop()
+        for name in sorted(pe_imports(module)):
+            target = module.parent / name
+            if not VC_RUNTIME.fullmatch(name) or target.exists():
+                continue
+            found = sorted(redist.glob(f"{arch}/Microsoft.VC*/{name}")) if redist else []
+            if not found:
+                fail(f"{module.name}에 필요한 Visual C++ 런타임 {name}({arch})을 찾지 못했어. "
+                     "Visual Studio의 VC 재배포 파일을 설치하거나 LAIR_VC_REDIST_DIR에 "
+                     "VC\\Redist\\MSVC\\<판> 폴더(맥에서는 그 사본)를 지정해 줘.")
+            shutil.copyfile(found[-1], target)
+            if pe_arch(target) != arch:
+                fail(f"Visual C++ 런타임의 CPU가 달라: {found[-1]}")
+            app_hashes[target.relative_to(app).as_posix()] = digest(target)
+            added.append(target.relative_to(app).as_posix())
+            pending.append(target)
+    return added
+
+
 def package_hashes(bundle):
     """Cover the final Windows executable, DLLs, app files and guide bytes, excluding the manifest itself."""
     check_natives(bundle / "resources/app", f"win32-{pe_arch(bundle / EXECUTABLE_NAME)}")
@@ -1217,6 +1297,7 @@ def main():
     app_hashes["package.json"] = digest(app / "package.json")
     install_source_notices(app, app_hashes)
     speech_notices, speech_sizes = install_transcribe(app, platform, app_hashes, built_hashes)
+    vc_runtime = install_vc_runtime(app, arch, app_hashes)
     notices = (*THIRD_PARTY_NOTICE_ENTRIES, *speech_notices)
     notice_hashes = {path: app_hashes[path] for path in third_party_notice_paths(notices) if path in app_hashes}
     missing_notices = [path for path in third_party_notice_paths(notices) if path not in notice_hashes]
@@ -1275,6 +1356,9 @@ def main():
         )
         speech_ko += "- Cohere·KoASR 모델은 transcribe.cpp(MIT)로 받아씁니다. 이 부품과 고지는 resources\\app\\dist\\speech\\node_modules 에 있습니다.\n"
         speech_en += "- Cohere and KoASR models run on transcribe.cpp (MIT). The component and its notices are in resources\\app\\dist\\speech\\node_modules.\n"
+        if vc_runtime:
+            speech_ko += "- transcribe.cpp 가 쓰는 Microsoft Visual C++ 런타임 DLL 을 그 옆에 함께 담았습니다.\n"
+            speech_en += "- The Microsoft Visual C++ runtime DLLs that transcribe.cpp loads are shipped beside it.\n"
         size_ko, size_en = "모델에 따라 약 528MB~2.35GB", "about 528MB to 2.35GB depending on the model"
     readme = (
         f"Lair Windows {cpu} 휴대용판\n\n"
