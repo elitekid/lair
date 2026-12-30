@@ -134,11 +134,11 @@ export function turnSource(db: SessionDb, packs: PackReader, sessionId: string, 
 /** The turn SQLite holds in full, or undefined when it is absent or can still take an archived result. */
 export function finishedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
   const turn = storedTurn(db, sessionId, turnId);
-  return turn && !OUTCOME_OPEN.has(turn.status) ? turn : undefined;
+  return turn && turnFinished(turn.status) ? turn : undefined;
 }
 
-/** Request states that slOutcome can replace with an archived result. */
-const OUTCOME_OPEN: ReadonlySet<Turn['status']> = new Set(['running', 'waiting-approval', 'stopping', 'unknown']);
+/** Whether a stored turn holds its result (store_turn_end.pruv). slOutcome can still replace an open one with an archived result. */
+const turnFinished = (status: Turn['status']): boolean => storeNative<{ weFinished(status: string): boolean }>().weFinished(status);
 
 /** Concatenate four fields per row (conversation, order, request ID and body). */
 type Missing = string[];
@@ -486,7 +486,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
     if (unreadFacts(session)) continue;
     const seen = new Set<string>();
     for (const turn of session.turns) {
-      if (!seen.has(turn.id) && OUTCOME_OPEN.has(turn.status)) open.add(`${session.id}-${turn.id}.json`);
+      if (!seen.has(turn.id) && !turnFinished(turn.status)) open.add(`${session.id}-${turn.id}.json`);
       seen.add(turn.id);
     }
   }

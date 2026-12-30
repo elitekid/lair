@@ -466,6 +466,10 @@ export class SessionStore {
     return saving.save(this.db, this.state, session, inside);
   }
 
+  writeSessionWith(session: Session, run: Parameters<typeof saving.writeSessionWith>[3]): void {
+    saving.writeSessionWith(this.db, this.state, session, run);
+  }
+
   fillDetails(session: Session, turns: readonly Turn[] = session.turns): void {
     return loading.fillDetails(this.db, this.state, session, turns);
   }

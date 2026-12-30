@@ -100,7 +100,8 @@ import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
 import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
-import { applyQueueResult, publishQueueClone, replaceQueue } from './queue-state';
+import { applyQueueResult, publishQueueClone } from './queue-state';
+import { saveRestart, type RestartNext } from './store-restart';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -190,7 +191,7 @@ import { postponeRecovery, RecoveryBusyError, RECOVERY_BUSY_MS, RECOVERY_REBOOT_
 import { COMMAND_DEFAULT_MINUTES, OUTPUT_FOLDER, SETUP_MINUTES, SETUP_TAIL_LINES, UNKNOWN_RECHECK_MS } from './delegation/limits';
 import { RECOVERY_UNDECIDED_MS, recoveryShouldWait, settleScheduleSend } from './schedule-limit-gate';
 import { ACTIVITY_LIMIT, EngineFailure, TURN_ONLY_ENGINE_EVENTS, ThreadLostError, WorkerTimeoutError, type AppTool, type WorkerResult, type ApprovalDecision, type CodingEngine, type ElicitationDecision, type EngineApproval, type EngineElicitation, type AccountRef, type EngineEvent, type EngineWebEvent, type EngineQuestion, type EngineResult, type QuestionDecision, type SteerOutcome, type SteerRequest, type SummarizeResult } from './engine-contract';
-import { buildHandoff, cleanSummary, dropImported, emptySummaryError, failedFields, HandoffTooLargeError, restartSummaryRoutes, immediateRestartRecord, importedSourceOf, queueRestartNext, restartDocumentsFit, restartPointOf, stoppedSummaryError, summaryInput, summaryPrompt, summaryScope, summarySourceOf, withImportedSkipped } from './handoff';
+import { buildHandoff, cleanSummary, dropImported, emptySummaryError, failedFields, HandoffTooLargeError, restartSummaryRoutes, immediateRestartRecord, importedSourceOf, restartDocumentsFit, restartPointOf, stoppedSummaryError, summaryInput, summaryPrompt, summaryScope, summarySourceOf, withImportedSkipped } from './handoff';
 import { summaryPlanOf, type SummaryPlanDeps } from './summary-plan';
 import { recoveryCreditReady, recoveryStep, planAccountContinue, readLimitsCapped, recoveryResetAt, type RecoveryLimitDeps } from './recovery-account';
 import { fromScheduleRun } from './schedule-credit-stop';
@@ -7587,11 +7588,6 @@ export class SessionService {
     return this.snapshot(next.id);
   }
 
-  /** Restart clears all engine conversation bindings so the next request starts a fresh conversation. */
-  private applyRestart(session: Session): void {
-    delete session.engineThreads;
-  }
-
   /**
    * Restart from the answer action bar immediately without calling a model if a summary covers the last request.
    * Otherwise generate a summary and restart only on completion. Never restart on failure or stop.
@@ -7670,9 +7666,9 @@ export class SessionService {
       const next = this.store.copyForSave(session);
       next.compactions = [...(next.compactions ?? []), record].slice(-50);
       // Clear engine bindings, complete the record and suggestion, and queue next instructions in one save.
-      this.completeRestart(next, record);
+      const queued = this.completeRestart(next, record);
       next.updatedAt = now;
-      this.store.save(next);
+      saveRestart(this.store, next, queued);
       this.sessions.set(next.id, next);
       this.changed();
       // Send queued next instructions now. For automatic starts the caller does this after releasing the slot.
@@ -7704,21 +7700,21 @@ export class SessionService {
 
   /**
    * Shared restart commit for immediate summary reuse and new summary creation (runSummary).
-   * Clear bindings, complete the suggestion, and queue next instructions together. The caller already marked the summary complete and saves all changes once.
-   * Append next instructions after any queued user text.
+   * Clear bindings and complete the suggestion. The caller already marked the summary complete.
+   * Return the next instruction, which saveRestart queues and saves together with all these changes.
    */
-  private completeRestart(session: Session, record: Compaction): void {
-    this.applyRestart(session);
+  private completeRestart(session: Session, record: Compaction): RestartNext | undefined {
+    delete session.engineThreads; // The next request starts a fresh engine conversation.
     const restart = record.restart;
     if (!restart) return;
     const owner = restart.askId ? session.turns.find(turn => turn.restartAsk?.id === restart.askId) : undefined;
     if (owner?.restartAsk) { owner.restartAsk.state = 'done'; delete owner.restartAsk.stateReason; }
     if (!restart.next) return;
     // Confirm notices in the save queuing the new conversation's first request. Record the notified request ID and remove notices from pending delivery.
-    const noticed = restart.askId ? this.restartNoticeIds.get(restart.askId) : undefined;
-    if (noticed?.length && owner) settleRestartNotices(session, noticed, owner.id);
+    const known = restart.askId ? this.restartNoticeIds.get(restart.askId) : undefined;
+    const noticed = known?.length && owner ? settleRestartNotices(session, known, owner.id) : [];
     if (restart.askId) this.restartNoticeIds.delete(restart.askId);
-    replaceQueue(session, queueRestartNext(session.queue ?? [], owner, restart.askId ?? randomUUID(), restart.next, record.id));
+    return { owner, id: restart.askId ?? randomUUID(), text: restart.next, continuation: record.id, noticed };
   }
 
   /** Update and save suggestion state. Keep changes in memory even on failure to prevent restarting twice from one suggestion. */
@@ -7795,9 +7791,9 @@ export class SessionService {
       source: 'record' as const, status: 'failed' as const, createdAt: now, completedAt: now, error: reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''),
       restart: { documents: ask.documents, askId: ask.id, auto: true as const, ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.next ? { next: ask.next } : {}) } }].slice(-50);
     // Queue failure notice and AI-provided next in the current session in one save, preserving bindings. Batch closure without next has nothing to queue.
-    if (ask.next) replaceQueue(next, queueRestartNext(next.queue ?? [], turn, ask.id, `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, failedId));
+    const queued = ask.next ? { owner: turn, id: ask.id, text: `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(reason)}\n\n${ask.next}`, continuation: failedId } : undefined;
     next.updatedAt = now;
-    try { this.store.save(next); }
+    try { saveRestart(this.store, next, queued); }
     catch (error) { this.storage.set(error); this.reportError(`새로 시작하지 못한 기록을 저장하지 못했습니다. ${message(error)}`); return; }
     session.compactions = structuredClone(next.compactions);
     publishQueueClone(session, next);
@@ -7954,6 +7950,7 @@ export class SessionService {
     const started = Date.now();
     const userMcp = this.settings.claudeUserMcp === true;
     const webOf = session.web ? { web: structuredClone(session.web) } : {};
+    let queued: RestartNext | undefined;
     try {
       let result: SummarizeResult;
       try {
@@ -8003,7 +8000,7 @@ export class SessionService {
       }
       // Restart here for restart summaries. Measure fork costs using bindings before clearing them.
       // Commit cleared bindings, completed record and suggestion, and queued next instructions in one save below.
-      if (record.restart) this.completeRestart(session, record);
+      if (record.restart) queued = this.completeRestart(session, record);
     } catch (error) {
       record.status = (error instanceof Error && error.name === 'AbortError') || controller.signal.aborted ? 'interrupted' : 'failed';
       if (record.status === 'failed') Object.assign(record, failedFields(message(error), error));
@@ -8017,13 +8014,13 @@ export class SessionService {
       if (owner) { owner.state = record.status === 'interrupted' ? 'interrupted' : 'failed'; if (record.error) owner.stateReason = record.error.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, ''); else delete owner.stateReason; }
       // On automatic restart summary failure, queue the notice and next in the current session for the save below. Exclude stops and manual runs.
       if (record.status === 'failed' && record.restart?.auto && record.restart.next) {
-        replaceQueue(session, queueRestartNext(session.queue ?? [], ownerTurn, record.restart.askId ?? randomUUID(), `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(record.error ?? '')}\n\n${record.restart.next}`, record.id));
+        queued = { owner: ownerTurn, id: record.restart.askId ?? randomUUID(), text: `${engineText(ENGINE_TEXT.restartResults, this.languages.textLanguageOf(session)).failedContinue(record.error ?? '')}\n\n${record.restart.next}`, continuation: record.id };
       }
     }
     this.budget.compactionEnded(session, record.id);
     record.completedAt = new Date().toISOString();
     session.updatedAt = record.completedAt;
-    try { this.store.save(session); }
+    try { saveRestart(this.store, session, queued); }
     catch (error) {
       this.storage.set(error);
       this.reportError(`넘길 요약 결과를 저장하지 못했습니다. ${message(error)}`);

@@ -1,0 +1,258 @@
+// The end of a turn: judge the result, keep the original answer in its own file and commit it, in one call.
+// Retrying a result save never runs the AI again. It stores the original answer, usage and run id as they were,
+// and never overwrites a different result that is already stored.
+const WE_KEEP: i64 = 0;
+const WE_ORIGIN: i64 = 1;
+const WE_RUN: i64 = 2;
+const WE_OTHER: i64 = 3;
+const WE_FORMAT: i64 = 4;
+const WE_IO: i64 = 5;
+const WE_DB: i64 = 6;
+
+// matched is 0 for another run, 1 for the original request and 2 for the same run with other content.
+// retained describes the result file that is already there, kept the finished turn that SQLite already holds.
+pub struct WeFacts {
+  matched: i64, same_run: bool,
+  retained: bool, retained_reply: bool, retained_usage: bool, retained_same: bool,
+  kept: bool, kept_reply: bool, kept_usage: bool, kept_result: bool
+}
+
+pub pred fn we_of_run(f: WeFacts) -> bool {
+  return f.matched == 1 && f.same_run;
+}
+
+// Whatever is already stored holds this same result. A matching file says nothing about the stored turn,
+// so there the stored answer and usage still decide.
+pub pred fn we_nothing_other(f: WeFacts) -> bool {
+  return (!f.retained || (f.retained_reply && f.retained_usage && f.retained_same))
+    && (!f.kept || (f.kept_reply && f.kept_usage && (f.retained || f.kept_result)));
+}
+
+pub fn we_judge(f: WeFacts) -> i64
+  ensures result == WE_KEEP || result == WE_ORIGIN || result == WE_RUN || result == WE_OTHER
+  ensures result == WE_KEEP ==> we_of_run(f) && we_nothing_other(f)
+  ensures we_of_run(f) && we_nothing_other(f) ==> result == WE_KEEP
+  ensures result == WE_ORIGIN ==> f.matched == 2
+  ensures f.matched == 2 ==> result == WE_ORIGIN
+  // A stored answer or usage is never replaced by a different one.
+  ensures result == WE_KEEP && f.retained ==> f.retained_reply && f.retained_usage
+  ensures result == WE_KEEP && f.kept ==> f.kept_reply && f.kept_usage
+{
+  if f.matched == 2 { return WE_ORIGIN; }
+  if f.matched != 1 || !f.same_run { return WE_RUN; }
+  if f.retained && !(f.retained_reply && f.retained_usage && f.retained_same) { return WE_OTHER; }
+  if f.kept && !(f.kept_reply && f.kept_usage && (f.retained || f.kept_result)) { return WE_OTHER; }
+  return WE_KEEP;
+}
+
+// A refused result leaves no file, and a retained original is never written again.
+pub fn we_writes(verdict: i64, retained: bool) -> bool
+  ensures result ==> verdict == WE_KEEP && !retained
+  ensures verdict == WE_KEEP && !retained ==> result
+{
+  return verdict == WE_KEEP && !retained;
+}
+
+// Whether a stored turn holds its result. An open one can still take the retained file.
+pub fn we_finished(status: str) -> bool
+  ensures result ==> !string_eq(status,"running") && !string_eq(status,"waiting-approval") && !string_eq(status,"stopping") && !string_eq(status,"unknown")
+  ensures !string_eq(status,"running") && !string_eq(status,"waiting-approval") && !string_eq(status,"stopping") && !string_eq(status,"unknown") ==> result
+{
+  return !string_eq(status,"running") && !string_eq(status,"waiting-approval") && !string_eq(status,"stopping") && !string_eq(status,"unknown");
+}
+
+// original is the request in memory and outcome the result to retain. ready is false when the caller could not
+// build the rows: the file is still kept and nothing is committed.
+pub struct WeInput {
+  session: String, turn: String, original: String, outcome: String,
+  folder: String, path: String, temp: String, temporary: bool, ready: bool
+}
+
+// text is the record that failed the format check. code and why describe a failed file call.
+pub struct WeResult { verdict: i64, text: String, code: i64, why: FileFault, saved: Sw_Result }
+
+struct WeText { ok: bool, text: String }
+struct WeFile { code: i64, missing: bool, text: String }
+
+fn we_record(inout book: RuleBook, value: str) -> WeText ! alloc {
+  let mut record: ShapeRule = w_read_record(inout book,"wOutcome",value);
+  if record.code == 0 { return WeText { ok: true, text: string_from(value) }; }
+  let ok: bool = record.code == 1;
+  let text: String = move record.text;
+  record.text = string_new();
+  return WeText { ok: ok, text: move text };
+}
+
+fn we_unread(code: i64) -> WeFile ! alloc {
+  return WeFile { code: code, missing: false, text: string_new() };
+}
+
+fn we_read(path: str, inout why: FileFault) -> WeFile ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = open_read(path,inout err) else {
+    let bad: i64 = c_fail(inout why,"open",path,err);
+    if bad == 3 { return WeFile { code: 0, missing: true, text: string_new() }; }
+    return we_unread(bad);
+  };
+  let mut f: ReadFile = move opened;
+  let Some(info) = stat(f,inout err) else {
+    let bad: i64 = c_fail(inout why,"fstat",path,err);
+    return we_unread(bad);
+  };
+  let size: i64 = info.size;
+  if size < 0 || size > MAX_LEN {
+    why.call = string_from("read");
+    why.at = string_from(path);
+    return we_unread(7);
+  }
+  let Some(data) = pread(inout f,0,size,inout err) else {
+    let bad: i64 = c_fail(inout why,"read",path,err);
+    return we_unread(bad);
+  };
+  if len(data) != size {
+    why.call = string_from("read");
+    why.at = string_from(path);
+    return we_unread(7);
+  }
+  return WeFile { code: 0, missing: false, text: string_from_utf8_lossy(data) };
+}
+
+// A private new file, flushed and closed before it takes the result name. A failed one stays as evidence.
+fn we_put(temp: str, path: str, data: [u8], inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(temp,384,inout err) else {
+    let bad: i64 = c_fail(inout why,"open",temp,err);
+    return bad;
+  };
+  let mut to: WriteFile = move made;
+  write_all(inout to,data,inout err);
+  if err != 0 { return c_fail(inout why,"write",temp,err); }
+  c_flush(inout to,inout err);
+  if err != 0 { return c_fail(inout why,"fsync",temp,err); }
+  close_write(move to,inout err);
+  if err != 0 { return c_fail(inout why,"close",temp,err); }
+  w_rename(temp,path,inout err);
+  if err != 0 { return c_fail(inout why,"rename",temp,err); }
+  return 0;
+}
+
+// Cells: answer, usage, the fields that identify one received result, and the whole turn. Later saves can add notices to a turn.
+fn we_parts(db: SqConn, record: str) -> Sl_Rows ! fs, alloc {
+  return sl_read(db,"SELECT coalesce(?1->'$.turn.reply','null'),coalesce(?1->'$.turn.usage','null'),(SELECT json_group_object(n.value,json(?1->'$.turn'->n.value)) FROM json_each('[\"attemptId\",\"engineTurnId\",\"status\",\"completedAt\",\"reply\",\"usage\"]') n WHERE ?1->'$.turn'->n.value IS NOT NULL),coalesce(?1->'$.turn','null')",4,1,record,"",-1,0);
+}
+
+// The turn as SQLite holds it, detail fields over the record. Cells: status, answer, usage and result fields.
+fn we_stored(db: SqConn, session: str, turn: str) -> Sl_Rows ! fs, alloc {
+  return sl_read(db,"SELECT coalesce(x->>'status',r->>'status',''),coalesce(x->'reply',r->'reply','null'),coalesce(x->'usage',r->'usage','null'),(SELECT json_group_object(n.value,json(coalesce(x->n.value,r->n.value))) FROM json_each('[\"attemptId\",\"engineTurnId\",\"status\",\"completedAt\",\"reply\",\"usage\"]') n WHERE coalesce(x->n.value,r->n.value) IS NOT NULL) FROM (SELECT t.record r,d.record x FROM turns t JOIN turn_details d ON d.session_id=t.session_id AND d.position=t.position AND d.id=t.id WHERE t.session_id=?1 AND t.id=?2 LIMIT 1)",4,2,session,turn,-1,0);
+}
+
+fn we_pair(a: str, b: str) -> Vec<String> ! alloc {
+  let mut pair: Vec<String> = vec_new::<String>();
+  pair = vec_push::<String>(move pair,string_from(a));
+  pair = vec_push::<String>(move pair,string_from(b));
+  return move pair;
+}
+
+fn we_same(db: SqConn, a: str, b: str, inout err: i64) -> bool ! fs, alloc {
+  let mut probe: Sw_Result = sw_empty();
+  let pair: Vec<String> = we_pair(a,b);
+  let code: i64 = sw_same_json(db,pair,inout probe);
+  if code != 0 { err = code; return false; }
+  return probe.value == 1;
+}
+
+fn we_lost(inout out: WeResult, rows: Sl_Rows) -> () ! alloc {
+  out.verdict = WE_DB;
+  out.saved.code = 2;
+  out.saved.value = rows.value;
+  out.saved.message = string_from(rows.message);
+}
+
+// Everything before the commit. On WE_KEEP with a stored conversation the result file and its folder are durable.
+fn we_retain(inout s: SessionDb, input: WeInput) -> WeResult ! fs, alloc {
+  let mut out: WeResult = WeResult { verdict: WE_KEEP, text: string_new(), code: 0, why: c_fault(), saved: sw_empty() };
+  let Some(db) = inout s.db else {
+    out.verdict = WE_DB;
+    out.saved.code = 2;
+    out.saved.value = 21;
+    out.saved.message = sq_error_text(21);
+    return move out;
+  };
+  let next: WeText = we_record(inout s.book,input.outcome);
+  if !next.ok { out.verdict = WE_FORMAT; out.text = string_from(input.outcome); return move out; }
+  let next_text: ref str = next.text;
+  let fresh: Sl_Rows = we_parts(db,next_text);
+  if fresh.code != 0 || len(fresh.cells) != 4 { we_lost(inout out,fresh); return move out; }
+  let mut facts: WeFacts = WeFacts { matched: 0, same_run: false, retained: false, retained_reply: false,
+    retained_usage: false, retained_same: false, kept: false, kept_reply: false, kept_usage: false, kept_result: false };
+  let mut probe: Sw_Result = sw_empty();
+  let pair: Vec<String> = we_pair(input.original,vec_get::<String>(fresh.cells,3));
+  let mut err: i64 = sw_match_json(db,pair,inout probe);
+  if err == 0 {
+    facts.matched = probe.value;
+    if probe.value == 1 {
+      let same: bool = we_same(db,input.original,vec_get::<String>(fresh.cells,3),inout err);
+      facts.same_run = same;
+    }
+  }
+  if err != 0 { sw_end(db,err,false,0,inout out.saved); out.verdict = WE_DB; return move out; }
+  // A result of another run is refused before any file is read. A temporary conversation keeps nothing on disk.
+  let first: i64 = we_judge(facts);
+  if first != WE_KEEP || input.temporary { out.verdict = first; return move out; }
+  let file: WeFile = we_read(input.path,inout out.why);
+  if file.code != 0 { out.verdict = WE_IO; out.code = file.code; return move out; }
+  if !file.missing {
+    let file_text: ref str = file.text;
+    let held: WeText = we_record(inout s.book,file_text);
+    if !held.ok { out.verdict = WE_FORMAT; out.text = string_from(file_text); return move out; }
+    let held_text: ref str = held.text;
+    let parts: Sl_Rows = we_parts(db,held_text);
+    if parts.code != 0 || len(parts.cells) != 4 { we_lost(inout out,parts); return move out; }
+    facts.retained = true;
+    let retained_reply: bool = we_same(db,vec_get::<String>(parts.cells,0),vec_get::<String>(fresh.cells,0),inout err);
+    facts.retained_reply = retained_reply;
+    let retained_usage: bool = we_same(db,vec_get::<String>(parts.cells,1),vec_get::<String>(fresh.cells,1),inout err);
+    facts.retained_usage = retained_usage;
+    let retained_same: bool = we_same(db,held_text,next_text,inout err);
+    facts.retained_same = retained_same;
+  }
+  // The file is removed once SQLite holds the result, so a repeated save is also compared with the stored turn.
+  let stored: Sl_Rows = we_stored(db,input.session,input.turn);
+  if stored.code != 0 { we_lost(inout out,stored); return move out; }
+  if len(stored.cells) == 4 {
+    if we_finished(vec_get::<String>(stored.cells,0)) {
+      facts.kept = true;
+      let kept_reply: bool = we_same(db,vec_get::<String>(stored.cells,1),vec_get::<String>(fresh.cells,0),inout err);
+      facts.kept_reply = kept_reply;
+      let kept_usage: bool = we_same(db,vec_get::<String>(stored.cells,2),vec_get::<String>(fresh.cells,1),inout err);
+      facts.kept_usage = kept_usage;
+      if !facts.retained {
+        let kept_result: bool = we_same(db,vec_get::<String>(stored.cells,3),vec_get::<String>(fresh.cells,2),inout err);
+        facts.kept_result = kept_result;
+      }
+    }
+  }
+  if err != 0 { sw_end(db,err,false,0,inout out.saved); out.verdict = WE_DB; return move out; }
+  out.verdict = we_judge(facts);
+  if out.verdict != WE_KEEP { return move out; }
+  if we_writes(out.verdict,facts.retained) {
+    let put: i64 = we_put(input.temp,input.path,str_bytes(next_text),inout out.why);
+    out.code = put;
+    if out.code != 0 { out.verdict = WE_IO; return move out; }
+  }
+  // Sync the folder before SQLite changes, also when an earlier try retained the file.
+  let synced: i64 = c_sync_dir(input.folder,inout out.why);
+  out.code = synced;
+  if out.code != 0 { out.verdict = WE_IO; }
+  return move out;
+}
+
+// A save that asks for more rows (saved.code) is called again. It judges again and finds its own file.
+pub fn we_turn_end(inout s: SessionDb, input: WeInput, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WeResult ! fs, alloc {
+  let mut out: WeResult = we_retain(inout s,input);
+  if out.verdict == WE_KEEP && !input.temporary && input.ready {
+    let saved: Sw_Result = sw_finish(inout s,complete_rows,head_rows,notice_rows,cold_del_rows,cold_compact_rows,ids,texts,plan);
+    out.saved = move saved;
+  }
+  return move out;
+}

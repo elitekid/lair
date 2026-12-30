@@ -6,7 +6,6 @@ import { delegationUndelivered, steerLive } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
 import { copySession } from './turn-detail';
-import { settleDeliveries } from './store-queue-rules';
 
 /** Prefix the next instruction with an unknown-outcome notice only for confirmed absent processes. Advise against rerunning the command and direct users to delegate again from the card. */
 const UNKNOWN_NOTICE_TEXT = {
@@ -165,13 +164,12 @@ export function saveRestartAsk(save: (session: Session) => void, session: Sessio
 }
 
 /**
- * Record the request ID on announced delegations and remove them from delivery entries, deleting empty entries. Never resend or rerun. The caller saves.
+ * Record the request ID on announced delegations and return their IDs, which saveRestart removes from delivery entries. Never resend or rerun.
  * If results were restored after scheduling and are now parked or waiting, keep their queue entries and leave them undelivered.
  */
-export function settleRestartNotices(target: Session, noticed: string[], turnId: string): void {
+export function settleRestartNotices(target: Session, noticed: string[], turnId: string): string[] {
   const current = new Set(restartBlockersOf(target).notices.map(item => item.id));
   const ids = new Set(noticed.filter(id => current.has(id)));
-  if (!ids.size) return;
   for (const item of target.delegations ?? []) if (ids.has(item.id)) recordDeliveryTurn(item, turnId);
-  settleDeliveries(target, ids);
+  return [...ids];
 }

@@ -1,0 +1,107 @@
+// The queue change of a finished restart and the save of its conversation in one
+// call: results announced in the first request leave their delivery entries,
+// then the next instruction is placed. wr_settle and wr_next_place hold those
+// rules (store_queue_rules.pruv). Every other change is already on the owner's
+// object and arrives in the serialized rows.
+
+// place describes the queue before settlement. bare holds the same entries as
+// they read once their delivery field is gone.
+pub struct WnInput { rows: Vec<WrLeft>, noticed: Vec<String>, place: WrNext, bare: Vec<WrNextRow>, head_order: Vec<String> }
+pub struct WnChange { settled: Vec<WrSettled>, placed: WrPlaced }
+pub struct WnResult { saved: Sw_Result, change: WnChange }
+
+// The placement is judged on the queue that settlement leaves.
+fn wn_after(input: WnInput, settled: Vec<WrSettled>) -> WrNext ! alloc {
+  let facts: ref WrNext = input.place;
+  let mut rows: Vec<WrNextRow> = vec_new::<WrNextRow>();
+  for i in 0..len(settled) {
+    let row: ref WrSettled = vec_get::<WrSettled>(settled,i);
+    let at: i64 = row.index;
+    if at < 0 || at >= len(facts.queue) || at >= len(input.bare) { continue; }
+    let entry: ref WrNextRow = vec_get::<WrNextRow>(facts.queue,at);
+    let mut user: bool = entry.user;
+    if row.shape == 2 {
+      let plain: ref WrNextRow = vec_get::<WrNextRow>(input.bare,at);
+      user = plain.user;
+    }
+    if len(rows) < MAX_LEN { rows = vec_push::<WrNextRow>(move rows,WrNextRow { id: string_from(entry.id), user: user }); }
+  }
+  return WrNext {
+    queue: move rows, id: string_from(facts.id), kind: string_from(facts.kind), text: string_from(facts.text),
+    created: string_from(facts.created), continuation: string_from(facts.continuation), sender: string_from(facts.sender),
+    quiet: facts.quiet, pinned: facts.pinned, engine: string_from(facts.engine), model: string_from(facts.model),
+    account: string_from(facts.account), effort: string_from(facts.effort), reason: string_from(facts.reason),
+    i18n: string_from(facts.i18n)
+  };
+}
+
+pub fn wn_plan(input: WnInput) -> WnChange ! alloc {
+  let settled: Vec<WrSettled> = wr_settle(input.rows,input.noticed);
+  let after: WrNext = wn_after(input,settled);
+  let placed: WrPlaced = wr_next_place(after);
+  return WnChange { settled: move settled, placed: move placed };
+}
+
+// Shape 1 narrows the delivery ids of a stored entry and shape 2 removes them.
+fn wn_entries(entries: Vec<String>, settled: Vec<WrSettled>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(settled) {
+    let row: ref WrSettled = vec_get::<WrSettled>(settled,i);
+    let at: i64 = row.index;
+    if at < 0 || at >= len(entries) { return vec_new::<String>(); }
+    let raw: ref str = vec_get::<String>(entries,at);
+    if row.shape == 0 {
+      wr_push(inout out,string_from(raw));
+      continue;
+    }
+    let mut ids: String = string_new();
+    if row.shape == 1 { ids = wd_list(row.ids,len(row.ids),true); }
+    wr_push(inout out,wq_set(raw,"delivery",ids));
+  }
+  return move out;
+}
+
+// The empty result means the stored head does not match the judged input.
+fn wn_head(raw: str, input: WnInput, change: WnChange) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let entries: Vec<String> = wq_elements(wd_view(raw,ranges,"queue"));
+  if len(entries) != len(input.rows) { return string_new(); }
+  let kept: Vec<String> = wn_entries(entries,change.settled);
+  if len(kept) != len(change.settled) { return string_new(); }
+  let mut rows: Vec<String> = vec_new::<String>();
+  for i in 0..len(change.placed.from) {
+    let at: i64 = vec_get::<i64>(change.placed.from,i);
+    if at == -1 {
+      wr_push(inout rows,string_from(change.placed.item));
+      continue;
+    }
+    if at < 0 || at >= len(kept) { return string_new(); }
+    wr_push(inout rows,string_from(vec_get::<String>(kept,at)));
+  }
+  let queue: String = wd_list(rows,len(rows),false);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"queue",queue);
+  return wd_merge(raw,ranges,input.head_order,fields);
+}
+
+// sw_write_session owns the transaction. The change is returned either way; the
+// owner keeps or drops the object it applies it to.
+pub fn wn_next_save(inout s: SessionDb, input: WnInput, save: bool, take head: Vec<String>, notice: Vec<String>, cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> WnResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save
+{
+  let change: WnChange = wn_plan(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save {
+    let mut heads: Vec<String> = move head;
+    let mut next: String = string_new();
+    if len(heads) == 3 { next = wn_head(vec_get::<String>(heads,1),input,change); }
+    if len(next) == 0 || len(heads) != 3 {
+      saved = wa_invalid();
+    } else {
+      let prior: String = replace(inout heads[1],move next);
+      saved = sw_write_session(inout s,heads,notice,cold,compact,ids,texts,plan);
+    }
+  }
+  return WnResult { saved: move saved, change: move change };
+}

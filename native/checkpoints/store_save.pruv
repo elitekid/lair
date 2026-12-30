@@ -1694,7 +1694,8 @@ pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_ro
   return move out;
 }
 
-pub fn sw_finish(inout s: SessionDb, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
+// The commit of we_turn_end, which judges the result and retains its file first.
+fn sw_finish(inout s: SessionDb,complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let turns: SwTurns = sw_plan(s.written,ids,texts,plan,false,inout out);
@@ -1813,26 +1814,20 @@ pub fn sw_outcome_files(inout s: SessionDb, files: Vec<String>) -> Sw_Result ! f
   return move out;
 }
 
-// Whether a result may be written where one is already kept for the same request. The caller passes the answer and
-// usage of both as canonical text. rest_same is its own comparison of the other fields it holds on to: the whole
-// retained file, the result fields of a stored turn, or true for a stored turn when a retained file already decided.
-pub fn sw_keeps_result(stored_reply: str, reply: str, stored_usage: str, usage: str, rest_same: bool) -> bool
-  // A stored answer or usage is never replaced by a different one.
-  ensures result ==> string_eq(stored_reply,reply) && string_eq(stored_usage,usage) && rest_same
-  ensures string_eq(stored_reply,reply) && string_eq(stored_usage,usage) && rest_same ==> result
-{
-  return rest_same && string_eq(stored_reply,reply) && string_eq(stored_usage,usage);
+// Ignore JSON object key order while distinguishing array positions and value types.
+// Most serialized values match, so compare JSON trees only when the source strings differ. out.value is 1 when they match.
+fn sw_same_json(db: SqConn, values: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if len(values) != 2 { out.code = 25; return 0; }
+  if string_eq(vec_get::<String>(values,0),vec_get::<String>(values,1)) { out.value = 1; return 0; }
+  let err: i64 = sw_run(db,values,0,2,"WITH nodes AS (SELECT fullkey,type,atom,1 side FROM json_tree(?1) UNION ALL SELECT fullkey,type,atom,-1 FROM json_tree(?2)) SELECT NULL,NOT EXISTS(SELECT 1 FROM nodes GROUP BY fullkey,type,atom HAVING sum(side)<>0)",true,inout out);
+  out.value = out.decision;
+  return err;
 }
 
-// Ignore JSON object key order while distinguishing array positions and value types.
-// Most serialized values match, so compare JSON trees only when the source strings differ.
 pub fn sw_same_outcome(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  if len(values) != 2 { out.code = 25; return move out; }
-  if string_eq(vec_get::<String>(values,0),vec_get::<String>(values,1)) { out.value = 1; return move out; }
-  let err: i64 = sw_run(db,values,0,2,"WITH nodes AS (SELECT fullkey,type,atom,1 side FROM json_tree(?1) UNION ALL SELECT fullkey,type,atom,-1 FROM json_tree(?2)) SELECT NULL,NOT EXISTS(SELECT 1 FROM nodes GROUP BY fullkey,type,atom HAVING sum(side)<>0)",true,inout out);
-  out.value = out.decision;
+  let err: i64 = sw_same_json(db,values,inout out);
   sw_end(db,err,false,0,inout out);
   return move out;
 }
@@ -1878,11 +1873,9 @@ pub fn sw_dispatch_targets(inout s: SessionDb, ids: Vec<String>, temporary: Vec<
   return move out;
 }
 
-pub fn sw_match_turn(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+// values are the request in memory and the result turn. out.value is 0 for another run, 1 for the same request and 2 for other content.
+fn sw_match_json(db: SqConn, values: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
   let err: i64 = sw_run(db,values,0,2,"WITH docs AS (SELECT json_array(json(coalesce(?1->'attachments','[]')),json(coalesce(?1->'execution','null'))) a,json_array(json(coalesce(?2->'attachments','[]')),json(CASE WHEN json_type(?1,'$.execution')='object' THEN coalesce(?2->'execution','null') ELSE 'null' END)) b),nodes AS (SELECT fullkey,type,atom,1 side FROM docs,json_tree(a) UNION ALL SELECT fullkey,type,atom,-1 FROM docs,json_tree(b)) SELECT NULL,CASE WHEN ?1='null' OR ?1->>'attemptId' IS NOT ?2->>'attemptId' THEN 0 WHEN ?1->>'prompt' IS NOT ?2->>'prompt' OR ?1->>'createdAt' IS NOT ?2->>'createdAt' OR (nullif(?1->>'engineTurnId','') IS NOT NULL AND ?1->>'engineTurnId' IS NOT ?2->>'engineTurnId') OR EXISTS(SELECT 1 FROM nodes GROUP BY fullkey,type,atom HAVING sum(side)<>0) THEN 2 ELSE 1 END",true,inout out);
   out.value = out.decision;
-  sw_end(db,err,false,0,inout out);
-  return move out;
+  return err;
 }

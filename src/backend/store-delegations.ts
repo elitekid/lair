@@ -55,7 +55,6 @@ export interface SaveNative {
   swRecoverReceipts(db: SessionDb, recoverRows: string[]): SaveResult;
   swAcceptReceipt(db: SessionDb, acceptRows: string[]): SaveResult;
   swRemove(db: SessionDb, clearArchiveRows: string[], archiveRows: string[], keptRows: string[], removedImportRows: string[]): SaveResult;
-  swFinish(db: SessionDb, completeRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], ids: string[], texts: string[], plan: number[]): SaveResult;
   swFirstPosition(db: SessionDb, ids: string[], wanted: string): SaveResult;
   swMergePrepared(db: SessionDb, receipts: string[]): SaveResult;
   swPrintsCover(db: SessionDb, id: string, count: number): boolean;
@@ -66,9 +65,7 @@ export interface SaveNative {
   swAcceptReady(db: SessionDb, removed: boolean, revision: string): number;
   swMaskedTasks(db: SessionDb, tasks: string[]): SaveResult;
   swOutcomeFiles(db: SessionDb, files: string[]): SaveResult;
-  swMatchTurn(db: SessionDb, values: string[]): SaveResult;
   swSameOutcome(db: SessionDb, values: string[]): SaveResult;
-  swKeepsResult(storedReply: string, reply: string, storedUsage: string, usage: string, restSame: boolean): boolean;
   swDispatchTargets(db: SessionDb, ids: string[], temporary: string[]): SaveResult;
 }
 

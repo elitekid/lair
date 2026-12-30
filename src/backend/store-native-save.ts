@@ -6,16 +6,15 @@ import { flowInput, flowNative, type FlowChanges, type QueueFlow } from './store
 import { applyChainHold, applyQueueFlow, applyStuck } from './queue-state';
 import { DELIVERED_KEPT, childNative, childRows, publishReport, publishRequeue, reportInput, requeueInput, type ChildChanges, type ChildReport } from './store-child';
 import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput } from './store-queue-rules';
-import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
+import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
+import { refuseTurnEnd, turnEndInput, turnEndNative } from './store-turn-end';
 import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
-import { type Session, type Turn, type EngineId, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
+import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
 import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles } from './store-types';
-import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { threadSlot } from '../logic/records';
 import { WireError, wire } from '../shared/i18n/wire';
 import { ENGINE_TEXT, engineText } from '../shared/engine-text';
 import { redactProviderKeysDeep } from './provider-accounts';
@@ -27,7 +26,6 @@ import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import type { QueuedRequest } from '../shared/queued-request';
 import type { CompactionItem } from './store-compactions';
 
-interface Outcome { sessionId: string; turn: Turn; threadId?: string; costTotalUsd?: number }
 function idValue(value: unknown): string { return typeof value === 'string' ? value : ''; }
 function countValue(value: unknown): string { return typeof value === 'number' ? String(value) : '?'; }
 export interface SaveState {
@@ -249,6 +247,15 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
   } else turnInput(rows, session, fresh ? FRESH : FULL);
   writeHeadRow(rows, session.id, sessionHead(session), fresh, session.delegations ?? [], session.compactions ?? []);
   if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
+}
+
+/** Save the whole conversation through a native call that also changes its head. Temporary and removed ones are judged only. */
+export function writeSessionWith(db: SessionDb, ctx: SaveState, session: Session,
+  run: (db: SessionDb, save: boolean, ...rows: ReturnType<SaveRows['sessionValues']>) => Result): void {
+  const rows = new SaveRows();
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) { check(run(db, false, ...rows.sessionValues())); return; }
+  writeSession(db, ctx, session, false, undefined, rows);
+  commitSessions(db, ctx, rows, () => run(db, true, ...rows.sessionValues()));
 }
 
 export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
@@ -895,77 +902,42 @@ function sameOutcome(db: SessionDb, a: unknown, b: unknown): boolean {
   return check(swNative().swSameOutcome(db, [JSON.stringify(a ?? null), JSON.stringify(b ?? null)])).value === 1;
 }
 
-/** Whether next may be written over the result kept in stored. restSame is the caller's comparison of the other fields. */
-function keepsResult(stored: Turn, next: Turn, restSame: boolean): boolean {
-  const reply = (turn: Turn) => JSON.stringify(turn.reply ?? null);
-  // Usage is a flat record. Sorted keys ignore their order, as sameOutcome does.
-  const usage = (turn: Turn) => JSON.stringify(turn.usage ?? null, turn.usage ? Object.keys(turn.usage).sort() : undefined);
-  return swNative().swKeepsResult(reply(stored), reply(next), usage(stored), usage(next), restSame);
-}
-
 /** Whether an archived result file holds exactly this stored turn. */
 export function outcomeMatches(db: SessionDb, raw: string, sessionId: string, turn: Turn): boolean {
   const outcome = archivedOutcome(db, raw);
   return outcome.sessionId === sessionId && sameOutcome(db, outcome.turn, turn);
 }
 
-/** Fields that identify one received result. Later saves can add notices to the same turn. */
-function resultOf(turn: Turn) {
-  return { attemptId: turn.attemptId, engineTurnId: turn.engineTurnId, status: turn.status, completedAt: turn.completedAt, reply: turn.reply, usage: turn.usage };
-}
-
+/** One native call judges the result, retains it on disk and commits it with its receipts. A thrown error leaves the
+ * result with the caller, who tries again. A retained file stays when the commit fails. */
 export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
   const temporarySession = ctx.isTemporary(session.id);
   if (temporarySession) ctx.refuseEndedTemporary(session.id);
   else if (ctx.removed.has(session.id)) return;
   else refuseArchived(ctx, session.id); // Before the result file is written. The caller keeps the result and tries again.
-  const binding = session.engineThreads?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
-  const outcome = archivedOutcome(db, JSON.stringify({ sessionId: session.id, turn, threadId: binding?.threadId,
-    costTotalUsd: binding?.threadId ? binding.costTotalUsd : undefined }));
-  const original = session.turns[firstPosition(db, ctx, session.turns, outcome.turn.id)];
-  const fields = (item: Turn | undefined) => item && ({
-    attemptId: item.attemptId, prompt: item.prompt, createdAt: item.createdAt, engineTurnId: item.engineTurnId,
-    execution: item.execution, attachments: item.attachments,
-  });
-  const match = check(swNative().swMatchTurn(db, [JSON.stringify(fields(original) ?? null), JSON.stringify(fields(outcome.turn))])).value;
-  if (match === 2) throw new WireError(wire('wireRecords.store.archivedResultMismatch'), '보관한 결과와 원래 요청의 내용이 달라. 기존 기록을 보존하고 반영을 멈췄어.');
-  const target = match === 1 ? original : undefined;
-  if (!sameOutcome(db, target, outcome.turn)) {
-    throw new WireError(wire('wireRecords.store.resultRunMismatch'), '확정할 결과가 현재 대화의 실행과 일치하지 않아.');
-  }
+  const receipts = !receipt ? [] : Array.isArray(receipt) ? receipt : [receipt];
+  const native = turnEndNative();
+  const input = turnEndInput(session, turn, ctx.outcomeDirectory, temporarySession);
   if (temporarySession) {
-    if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) {
-      ctx.temporaryLedger.completeReceipt(item.hostId, item.requestId, turn.id);
-    }
+    refuseTurnEnd(db, native.weTurnEnd(db, input, [], ...new SaveRows().sessionValues()));
+    for (const item of receipts) ctx.temporaryLedger.completeReceipt(item.hostId, item.requestId, turn.id);
     return;
   }
-  const path = join(ctx.outcomeDirectory, `${session.id}-${turn.id}.json`);
-  let existing: Outcome | undefined;
-  try { existing = archivedOutcome(db, readFileSync(path, 'utf8')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn. A file can still
-  // be there, and then only the stored answer and usage decide: a matching file says nothing about them.
-  const kept = finishedTurn(db, session.id, turn.id);
-  if ((existing && !keepsResult(existing.turn, outcome.turn, sameOutcome(db, existing, outcome)))
-    || (kept && !keepsResult(kept, outcome.turn, !!existing || sameOutcome(db, resultOf(kept), resultOf(outcome.turn))))) {
-    throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
-  }
-  if (!existing) {
-    // Retain failed temporary files as evidence. Use a different name for the next retry.
-    const temporary = `${path}.${randomUUID()}.pending`;
-    const fd = openSync(temporary, 'wx', 0o600);
-    try {
-      writeFileSync(fd, JSON.stringify(outcome), 'utf8');
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    renameSync(temporary, path);
-  }
-  // Sync the directory before updating SQLite even when retrying a previously retained result.
-  ctx.syncOutcomeDirectory();
-  // After retaining the result, commit session and receipt completion in one transaction.
   const rows = new SaveRows();
-  if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) completeReceiptInTx(db, rows, item.hostId, item.requestId, turn.id);
-  writeSession(db, ctx, session, false, undefined, rows);
-  commitSessions(db, ctx, rows, () => swNative().swFinish(db, rows.complete, ...rows.sessionValues()));
-  ctx.outcomeSettled(path);
+  let unplanned: { error: unknown } | undefined;
+  try {
+    for (const item of receipts) completeReceiptInTx(db, rows, item.hostId, item.requestId, turn.id);
+    writeSession(db, ctx, session, false, undefined, rows);
+  } catch (error) { unplanned = { error }; }
+  // Rows that could not be built still leave the original result on disk before the error reaches the caller.
+  input.ready = !unplanned;
+  const values = unplanned ? new SaveRows() : rows;
+  commitSessions(db, ctx, values, () => {
+    const result = native.weTurnEnd(db, input, values.complete, ...values.sessionValues());
+    if (result.verdict) values.targets.clear(); // The database was not written.
+    refuseTurnEnd(db, result);
+    return result.saved;
+  });
+  if (unplanned) throw unplanned.error;
+  ctx.outcomeSettled(input.path);
 }

@@ -6,11 +6,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Compaction, type EngineId, type Handoff, type RestartDocument, type Session, type Turn } from '../shared/contracts';
 import { originLabel } from './engine-names';
 import { recordPath } from './path-compare';
-import { restartUserInput } from './restart-tool';
 import { clipNotice } from './clip-notice';
-import { placedQueue } from './queue-state';
-import { placeNextInstruction } from './store-queue-rules';
-import type { QueuedRequest } from '../shared/queued-request';
 import { withJosa } from '../shared/i18n/core';
 import { wire, wireOf, WireError } from '../shared/i18n/wire';
 import { summarizesThread, threadSlot } from '../logic/records';
@@ -632,20 +628,6 @@ export function failedFields(text: string, error: unknown): Pick<Compaction, 'er
   if (!i18n) return fields;
   const args = i18n.args && Object.fromEntries(Object.entries(i18n.args).map(([name, value]) => [name, typeof value === 'string' ? redactProviderKeys(value).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') : value]));
   return { ...fields, errorI18n: args ? { key: i18n.key, args } : { key: i18n.key } };
-}
-
-/**
- * Return a new queue with the AI's next instruction after successful restart or failed automatic restart. Remove old entries with the same ID.
- * Append behind queued user messages. Hold new work and user-requested handoffs when user messages precede them.
- */
-export function queueRestartNext(queue: QueuedRequest[], owner: Pick<Turn, 'sentFrom' | 'noParentReport' | 'execution' | 'restartAsk'> | undefined,
-  id: string, text: string, continuation: string): QueuedRequest[] {
-  // Placement, the hold and what the item inherits from the turn are decided in store_queue_rules.pruv.
-  const { from, item } = placeNextInstruction({
-    queue: queue.map(entry => ({ id: entry.id, user: restartUserInput(entry) })), id, text, continuation, owner,
-    hold: { reason: '사용자 글이 먼저 와서 멈춰 두었어', i18n: wire('wireWork.held.userFirst') },
-  });
-  return placedQueue(queue, from, item);
 }
 
 /** Combine applicable long-session and result-only guidance in the prefix for turns receiving restart tools. Omit if neither applies. */

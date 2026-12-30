@@ -1,7 +1,6 @@
 // Values for the queue rule calls (store_queue_rules.pruv). Pruv decides; queue-state applies the answers.
 import type { QueuedRequest, Session, Turn } from '../shared/contracts';
 import type { WireText } from '../shared/i18n/wire';
-import { applySettledQueue } from './queue-state';
 import type { SaveResult, SaveRows } from './store-delegations';
 import { storeNative, type SessionDb } from './store-native';
 
@@ -36,24 +35,23 @@ export interface NextInstruction {
   hold: { reason: string; i18n: WireText };
 }
 
-export function placeNextInstruction(next: NextInstruction): { from: number[]; item: QueuedRequest } {
+/** What wr_next_place reads to place the next instruction. */
+export function nextValues(next: NextInstruction) {
   const { owner } = next;
   const execution = owner?.execution;
-  const placed = queueRulesNative().wrNextPlace({
+  return {
     queue: next.queue, id: next.id, kind: owner?.restartAsk?.kind ?? '', text: json(next.text),
     created: json(new Date().toISOString()), continuation: json(next.continuation),
     sender: owner?.sentFrom ? json(owner.sentFrom) : '', quiet: !!owner?.noParentReport, pinned: !!execution?.requestScoped,
     engine: json(execution?.engine), model: json(execution?.model),
     account: execution?.account ? json(execution.account.id) : '', effort: execution?.effort ? json(execution.effort) : '',
     reason: json(next.hold.reason), i18n: json(next.hold.i18n),
-  });
-  return { from: placed.from, item: JSON.parse(placed.item) as QueuedRequest };
+  };
 }
 
-/** Take announced delegation IDs out of delivery entries. Always leaves an array. */
-export function settleDeliveries(session: Session, ids: ReadonlySet<string>): void {
-  const rows = (session.queue ?? []).map(item => ({ ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0 }));
-  applySettledQueue(session, queueRulesNative().wrSettle(rows, [...ids]));
+/** What wr_settle reads to take announced delegation IDs out of delivery entries. */
+export function settleRows(queue: QueuedRequest[]) {
+  return queue.map(item => ({ ids: item.delivery ?? [], text: !!item.text, files: item.attachments?.length ?? 0 }));
 }
 
 /** order is store-settlement's key order helper, passed in so that handoff and run-end do not import settlement. */
@@ -76,8 +74,6 @@ export type QueueRuleInput = ReturnType<typeof queueRuleInput>;
 interface QueueRulesNative {
   wrHeldReleases(rows: ReturnType<typeof heldRows>, origin: string, legacy: string): number[];
   wrHeldWaits(rows: ReturnType<typeof heldRows>, legacy: string): number[];
-  wrNextPlace(input: Record<string, unknown>): { from: number[]; item: string };
-  wrSettle(rows: Array<{ ids: string[]; text: boolean; files: number }>, ids: string[]): SettledEntry[];
   wrHoldTargets(input: QueueRuleInput): number[];
   wrQueueSave(db: SessionDb, input: QueueRuleInput, save: boolean,
     ...rows: ReturnType<SaveRows['sessionValues']>): { saved: SaveResult; edits: number[] };
