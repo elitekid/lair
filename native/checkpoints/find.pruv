@@ -1,0 +1,234 @@
+// A worker supplies only the path and the filters. root is its fixed, canonical boundary and base the canonical
+// folder inside it where the worker runs, which relative paths and name filters start from.
+pub struct FileFindAsk {
+  root: String, base: String, path: String, name: String, recursive: bool, search: bool, pattern: String, regex: bool, sensitive: bool,
+  platform: i64, locale: String, limit: i64, visits: i64, time_ms: i64, file_bytes: i64
+}
+// One kind per listed path, or (line, UTF-16 length) per matching path with text packed in data.
+pub struct FileFindReply {
+  status: String, truncated: bool, skipped: bool, paths: Vec<String>, values: Vec<f64>, data: [u16]
+}
+
+fn find_parent_part(path: str, win: bool) -> bool {
+  for i in 0..len(path) {
+    if path[i] == 46 && i+1 < len(path) && path[i+1] == 46 && (i == 0 || path_sep(path[i-1],win))
+      && (i+2 == len(path) || path_sep(path[i+2],win)) { return true; }
+  }
+  return false;
+}
+
+fn find_skip(name: str) -> bool {
+  return string_eq(name,".git") || string_eq(name,"node_modules") || string_eq(name,"__pycache__")
+    || string_eq(name,"venv") || string_eq(name,".venv");
+}
+
+// Retry only the most recent star: at the next UTF-8 character, or for '**/' at the next folder so it also
+// matches no folder at all. Bound retries for long repeated prefixes.
+// 1 matches, 0 misses and -1 exhausts the work budget.
+fn find_glob(glob: str, text: str) -> i64 {
+  if len(glob) == 0 { return 1; }
+  let mut g: i64 = 0;
+  let mut i: i64 = 0;
+  let mut star: i64 = -1;
+  let mut retry: i64 = 0;
+  let mut folders: bool = false;
+  for step in 0..minimum(TF_BUDGET,64*(len(glob)+len(text)+1))
+    invariant 0 <= g && g <= len(glob) && -1 <= star && star <= len(glob) && 0 <= i && 0 <= retry
+  {
+    if g < len(glob) && glob[g] == 42 {
+      folders = g+2 < len(glob) && glob[g+1] == 42 && glob[g+2] == 47 && (g == 0 || glob[g-1] == 47);
+      g = if folders { g+3 } else { g+1 };
+      star = g;
+      retry = i;
+      if g == len(glob) && !folders { return 1; }
+    } else if i >= len(text) {
+      return if g == len(glob) { 1 } else { 0 };
+    } else if g < len(glob) && glob[g] == 63 && text[i] != 47 {
+      i = i+ms_width(text[i]);
+      g = g+1;
+    } else if g < len(glob) && glob[g] == text[i] {
+      i = i+1;
+      g = g+1;
+    } else {
+      if star < 0 || retry >= len(text) { return 0; }
+      if folders {
+        let mut next: i64 = retry;
+        while next < len(text) && text[next] != 47
+          invariant 0 <= next && next <= len(text)
+          decreases len(text)-next { next = next+1; }
+        if next >= len(text) { return 0; }
+        retry = next+1;
+      } else {
+        retry = retry+ms_width(text[retry]);
+      }
+      i = retry;
+      g = star;
+    }
+  }
+  return -1;
+}
+
+fn find_same(a: str, b: str, platform: i64) -> bool ! alloc {
+  let order: i64 = compare_paths(a,b,platform);
+  return order == 0 || (platform == 2 && order == 1);
+}
+
+// Both directories and file parents must still resolve to the directory we reached.
+fn find_directory(root: str, path: str, platform: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  return err == 0 && within_path(root,real,true,platform) && find_same(real,path,platform);
+}
+
+fn find_text(flag: Stop, q: FileFindAsk, path: str, query: [u16], inout out: FileFindReply) -> i64 ! fs, alloc {
+  let parent: String = project_dirname(q.platform == 2,path);
+  if !find_directory(q.root,parent,q.platform) { return 1; }
+  if q.limit <= len(out.paths) || q.limit >= MAX_LEN { return 4; }
+  let ask: TextFindAsk = TextFindAsk { path: string_from(path), mode: 3, regex: q.regex, sensitive: q.sensitive,
+    literal: string_from(q.pattern), room: q.limit-len(out.paths), output: 0, longest: 0, limit: q.file_bytes,
+    version: string_new(), locale: string_from(q.locale) };
+  let empty: [u16] = alloc(0,0);
+  let marks: [f64] = alloc(0,0.0);
+  let hits: TextFindResult = text_find(flag,ask,query,empty,empty,marks);
+  if hits.code != 0 { return hits.code; }
+  for i in 0..len(hits.values)/4 {
+    if len(out.paths) >= q.limit || len(out.values) > MAX_LEN-2 || 4*i+3 >= len(hits.values) { return 4; }
+    out.paths = vec_push::<String>(move out.paths,string_from(path));
+    out.values = vec_push::<f64>(move out.values,vec_get::<f64>(hits.values,4*i));
+    out.values = vec_push::<f64>(move out.values,vec_get::<f64>(hits.values,4*i+3));
+  }
+  tf_emit(inout out.data,hits.data,0,len(hits.data));
+  return 0;
+}
+
+// In depth-first order the next parent is always a prefix of the previous path.
+// Keep only its byte length and the child name on the stack, even in deep trees.
+struct FindPending { parent: i64, name: String }
+
+fn find_walk(flag: Stop, q: FileFindAsk, inout out: FileFindReply) -> str ! fs, alloc {
+  let started: i64 = monotonic_ns()/1000000;
+  let win: bool = q.platform == 2;
+  if q.limit <= 0 || q.limit >= MAX_LEN || q.visits <= 0 || q.visits >= MAX_LEN || q.time_ms <= 0 || q.time_ms > 86400000 {
+    out.truncated = true;
+    return "ok";
+  }
+  if find_parent_part(q.path,win) || !target_clean(q.path) { return "outside"; }
+  let mut err: i64 = 0;
+  let root: String = realpath(q.root,inout err);
+  if err != 0 { return "missing"; }
+  if !find_same(root,q.root,q.platform) { return "outside"; }
+  let base: String = realpath(q.base,inout err);
+  if err != 0 { return "missing"; }
+  if !within_path(root,base,true,q.platform) { return "outside"; }
+  let mut given: String = string_from(q.path);
+  if len(q.path) == 0 { given = string_from(base); }
+  else if !target_absolute(q.path,q.platform) {
+    let Some(joined) = child_path(base,win,q.path) else { return "outside"; };
+    given = move joined;
+  }
+  // A path spelled outside the root is refused before any file system call, so it cannot probe other places.
+  let folded: bool = q.platform != 0;
+  let outer: String = if folded { root.to_lowercase() } else { string_from(root) };
+  let inner: String = if folded { given.to_lowercase() } else { string_from(given) };
+  if !within_path(outer,inner,true,q.platform) { return "outside"; }
+  // lstat every part below the root, including links with trailing separators, before anything follows them.
+  let mut links: HashMap<String, bool> = map_new::<String, bool>();
+  let state: i64 = path_pieces(given,root,q.platform,inout links);
+  if state == 1 { return "outside"; }
+  if state != 0 { return "missing"; }
+  let mut path: String = realpath(given,inout err);
+  if err != 0 { return "missing"; }
+  if !within_path(root,path,true,q.platform) { return "outside"; }
+  let query: [u16] = wb_units(q.pattern);
+  if q.search && len(query) == 0 { return "pattern"; }
+  if q.search && q.regex {
+    let code: i64 = text_pattern(flag,query,false,q.sensitive);
+    if code == 2 || code == 4 { out.truncated = true; return "ok"; }
+    if code != 0 && code != 1 { return "pattern"; }
+  }
+  let glob: ref str = q.name;
+  let by_path: bool = glob.contains("/");
+  let origin: ref str = if within_path(base,path,true,q.platform) { base } else { root };
+  let descend: bool = q.search || q.recursive;
+  let mut stack: Vec<FindPending> = vec_new::<FindPending>();
+  let mut left: i64 = q.visits;
+  for step in 0..q.visits+1 {
+    if cancelled(flag) || monotonic_ns()/1000000-started >= q.time_ms { out.truncated = true; break; }
+    if step > 0 {
+      let Some(next) = vec_pop::<FindPending>(inout stack) else { break; };
+      if next.parent <= 0 || next.parent > len(path) { out.truncated = true; break; }
+      let Some(child) = child_path(path_view(path,0,next.parent),win,next.name) else { out.truncated = true; break; };
+      path = move child;
+    }
+    err = 0;
+    let Some(info) = lstat(path,inout err) else {
+      if step == 0 { return "missing"; }
+      out.skipped = true;
+      continue;
+    };
+    let dir: bool = info.kind == 2;
+    let name: String = basename(win,path);
+    if step > 0 && dir && descend && find_skip(name) { out.skipped = true; continue; }
+    if info.kind == 3 && step == 0 { return "outside"; }
+    if !dir && info.kind != 1 && (q.search || info.kind != 3) { out.skipped = true; continue; }
+    if !dir || (step > 0 && !q.search) {
+      let subject: String = if by_path { ot_relative(origin,path,win) } else { basename(win,path) };
+      let matched: i64 = find_glob(glob,subject);
+      if matched < 0 { out.truncated = true; break; }
+      if matched == 1 {
+        if q.search {
+          let code: i64 = find_text(flag,q,path,query,inout out);
+          if code == 4 { out.truncated = true; break; }
+          if code == 3 || code == 5 { return "pattern"; }
+          if code == 2 { out.truncated = true; }
+          else if code != 0 { out.skipped = true; }
+        } else {
+          if len(out.paths) >= MAX_LEN || len(out.values) >= MAX_LEN { out.truncated = true; break; }
+          out.paths = vec_push::<String>(move out.paths,string_from(path));
+          out.values = vec_push::<f64>(move out.values,f64(info.kind));
+        }
+        if len(out.paths) >= q.limit {
+          out.truncated = out.truncated || q.search || len(stack) > 0 || (dir && descend);
+          break;
+        }
+      }
+    }
+    if !dir || (step > 0 && !descend) { continue; }
+    if left <= 0 { out.truncated = true; continue; }
+    if !find_directory(root,path,q.platform) {
+      if step == 0 { return "outside"; }
+      out.skipped = true;
+      continue;
+    }
+    let elapsed: i64 = monotonic_ns()/1000000-started;
+    if elapsed >= q.time_ms { out.truncated = true; break; }
+    let mut limited: i64 = 0;
+    let mut items: Vec<DirItem> = readdir_bounded(path,left,q.time_ms-elapsed,flag,inout limited,inout err);
+    if cancelled(flag) || limited == 2 { out.truncated = true; break; }
+    if err != 0 {
+      if step == 0 { return "missing"; }
+      out.skipped = true;
+      continue;
+    }
+    if limited != 0 { out.truncated = true; }
+    if len(items) > left { out.truncated = true; break; }
+    left = left-len(items);
+    vec_sort_unstable_by::<DirItem>(inout items,item_order);
+    for i in 0..len(items) {
+      if cancelled(flag) || len(stack) >= MAX_LEN { out.truncated = true; return "ok"; }
+      let leaf: ref str = vec_get::<DirItem>(items,len(items)-1-i).name;
+      stack = vec_push::<FindPending>(move stack,FindPending { parent: len(path), name: string_from(leaf) });
+    }
+  }
+  return "ok";
+}
+
+pub fn find_files(flag: Stop, q: FileFindAsk) -> FileFindReply ! fs, alloc {
+  let data: [u16] = alloc(0,0);
+  let mut out: FileFindReply = FileFindReply { status: string_new(), truncated: false, skipped: false,
+    paths: vec_new::<String>(), values: vec_new::<f64>(), data: move data };
+  if cancelled(flag) { out.truncated = true; out.status = string_from("ok"); return move out; }
+  let status: str = find_walk(flag,q,inout out);
+  out.status = string_from(status);
+  return move out;
+}

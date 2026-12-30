@@ -240,7 +240,8 @@ export type AppRulesDelivery = 'system' | 'thread-start' | 'prefix' | 'resume-in
  * The adapter skips approval prompts for app tools.
  */
 export interface AppTool {
-  name: typeof mcpToolNames[number] | Extract<NamedAppTool, 'propose_settings' | `browser_${string}`>;
+  name: typeof mcpToolNames[number] | Extract<NamedAppTool, 'propose_settings' | `browser_${string}`>
+    | 'list_files' | 'search_files'; // Worker-only tools, excluded from APP_MCP_TOOL_NAMES.
   description: string;
   inputSchema: Record<string, unknown>;
   /** MCP tool annotations. Mark tools that leave the environment unchanged with readOnlyHint. */

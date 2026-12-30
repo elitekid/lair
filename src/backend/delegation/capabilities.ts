@@ -47,14 +47,14 @@ export function effectiveCapabilities(engine: EngineId, mode: WorkerModeId): Wor
       if (mode === 'write') return caps('copy', 'none', 'copy', 'none');
       return caps('none', 'none', 'none', 'none');
     case 'agy':
-      // agy-home.ts denies write_file, command and mcp for research with --mode plan in agy-worker.ts. Allow read_url only with web enabled.
+      // agy-home.ts denies write_file and command for research with --mode plan in agy-worker.ts. Allow read_url only with web enabled.
       // Generation denies even read_file. Writing allows write_file only under the copy root and denies command. Verification allows command and denies write_file.
       // agy-worker.ts requires full conversation approval for verification. Use approval as the closest match despite the lack of per-command prompts.
       // Research, writing and verification omit read_file from deny lists. Scope restrictions remain unverified.
-      // agy 1.2.7 retired list_dir, grep_search and find_by_name, so search needs a command. Only verification can run one.
-      if (mode === 'research') return { ...caps('scope', 'none', 'none', 'policy'), search: false };
+      // Research and writing use a per-run read-only MCP server for file listing and search.
+      if (mode === 'research') return caps('scope', 'none', 'none', 'policy');
       if (mode === 'check') return caps('scope', 'approval', 'none', 'none');
-      if (mode === 'write') return { ...caps('copy', 'none', 'copy', 'none'), search: false };
+      if (mode === 'write') return caps('copy', 'none', 'copy', 'none');
       return caps('none', 'none', 'none', 'none');
     case 'opencode':
     case 'kiro':
@@ -77,7 +77,7 @@ export function abilityLine(input: { label: string; modes: WorkerModeId[]; caps:
   const text = engineText(DELEGATION_TEXT.ability, language);
   const { caps: have } = input;
   const names: string[] = [];
-  if (have.files === 'scope') names.push(have.search === false ? text.filesScopeKnown : text.filesScope);
+  if (have.files === 'scope') names.push(text.filesScope);
   if (have.files === 'copy') names.push(text.filesCopy);
   if (have.shell === 'read-only') names.push(text.shellReadOnly);
   if (have.shell === 'approval') names.push(text.shellApproval);
@@ -86,7 +86,6 @@ export function abilityLine(input: { label: string; modes: WorkerModeId[]; caps:
   if (have.web === 'policy') names.push(text.web);
 
   const lacks: string[] = [];
-  if (have.search === false) lacks.push(text.noSearch);
   if (have.shell === 'none') lacks.push(text.noShell);
   if (have.write === 'none') lacks.push(text.noWrite);
   if (have.web === 'none') lacks.push(text.noWeb);

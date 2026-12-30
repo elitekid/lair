@@ -9,7 +9,9 @@ import type { Boundary } from '../shared/delegation-types';
 import type { WorkerModeId } from '../shared/role-policy';
 import { workerPrompt } from './claude-worker';
 import { LOCATE_RUN_BUDGET_MS } from './engine-locate';
-import { agyRulePath, findAgyBinaryForRun, prepareAgyHome, rulesFor, type AgyRules } from './agy-home';
+import { agyMcpKey, agyRulePath, findAgyBinaryForRun, prepareAgyHome, removeAgyMcp, rulesFor, type AgyRules } from './agy-home';
+import { agyFileTools } from './agy-file-tools';
+import { startAppMcpHttp, type AppMcpHttp } from './app-mcp-http';
 import { wire, WireError } from '../shared/i18n/wire';
 import { AGY_STDERR_KEEP, agyActivityKind, deniedNote, launchAgy } from './agy-stream';
 import type { AgyDenied, AgyResult, AgyStepUsage, AgyUsage } from './engine-rpc-native';
@@ -91,24 +93,34 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
   let temporary: string | undefined;
   let rules: AgyRules;
   const modeArgs: string[] = [];
+  const serverName = input.mode === 'research' || input.mode === 'write' ? `lair_files_${agyMcpKey()}` : undefined;
+  const mcpNames = serverName ? [serverName] : [];
+  let filesRoot: string | undefined;
+  let door: AppMcpHttp | undefined;
   try {
     if (input.mode === 'research') {
       // Inherit chat web policy. Block reads if off or missing. Recheck the delegation's rejection of unenforceable site restrictions.
       if (input.web?.off !== true && input.web?.sites?.length) throw new WireError(wire('wireExtra.agy.webSitesUnsupported'), '이 엔진은 웹 검색의 사이트 범위를 지원하지 않습니다. 사이트 범위를 비우거나 다른 엔진을 고르세요.');
       // If a path contains unsupported rule characters such as *, continue research without an explicit read grant.
-      rules = rulesFor('research', { root: await agyRulePath(cwd).catch(() => undefined), web: Boolean(input.web) && input.web!.off !== true, caps: input.capabilities });
+      const root = await agyRulePath(cwd).catch(() => undefined);
+      filesRoot = root ?? await realpath(cwd);
+      rules = rulesFor('research', { root, mcp: mcpNames, web: Boolean(input.web) && input.web!.off !== true, caps: input.capabilities });
       modeArgs.push('--mode', 'plan');
     } else if (input.mode === 'generate') {
       temporary = await mkdtemp(join(tmpdir(), 'lair-agy-gen-'));
       cwd = await realpath(temporary);
       rules = rulesFor('generate');
     } else if (input.mode === 'write') {
-      rules = rulesFor('write', { root: await agyRulePath(input.writeRoot!), caps: input.capabilities });
+      filesRoot = await agyRulePath(input.writeRoot!);
+      rules = rulesFor('write', { root: filesRoot, mcp: mcpNames, caps: input.capabilities });
     } else {
       // Checks allow commands and deny write tools without --dangerously-skip-permissions.
       rules = rulesFor('check', { caps: input.capabilities });
     }
-    const argsFor = (prompt: string) => [`-p=${prompt}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
+    if (serverName && filesRoot) door = await startAppMcpHttp(agyFileTools(filesRoot, await realpath(cwd), input.instructionLanguage), { serverName });
+    const mcp = door && serverName ? [{ name: serverName, url: door.url, authorization: door.authorization }] : undefined;
+    const fileHint = serverName ? `\n\n${engineText(ENGINE_TEXT.agyFiles, input.instructionLanguage).instruction(serverName)}` : '';
+    const argsFor = (prompt: string) => [`-p=${prompt}${fileHint}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
       ...modeArgs];
     let args = argsFor(workerPrompt(input));
 
@@ -165,7 +177,7 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
         let run;
         try {
           run = await launchAgy({
-            binary, args, cwd, env: prepared.env, home: prepared.home, rules, signal: controller.signal,
+            binary, args, cwd, env: prepared.env, home: prepared.home, rules, mcp, signal: controller.signal,
             onSpawn: (pid, at) => input.onPid?.(pid, at),
             onEvent: event => {
               if (event.kind === 'init') { conversationModel = event.model ?? conversationModel; conversationId = event.conversationId ?? conversationId; }
@@ -177,6 +189,12 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
                 noteStepUsage(event.stepUsage);
                 if (input.onActivity && !announced.has(event.id) && announced.size < 5000) {
                   announced.add(event.id);
+                  // The agy event parser strips the per-run suffix from server.tool.
+                  if (mcp && event.name === 'call_mcp_tool' && (event.target === 'lair_files.list_files' || event.target === 'lair_files.search_files')) {
+                    const tool = event.target.slice('lair_files.'.length);
+                    input.onActivity({ id: event.id, title: tool, kind: tool === 'list_files' ? 'list' : 'search', tool });
+                    return;
+                  }
                   input.onActivity({ id: event.id, title: `${event.name}${event.target ? ` ${event.target}` : ''}`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), kind: agyActivityKind(event.name), tool: event.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/, '') });
                 }
               }
@@ -224,6 +242,8 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
       input.signal.removeEventListener('abort', onAbort);
     }
   } finally {
+    door?.stop();
+    if (door) await removeAgyMcp(prepared.home, mcpNames).catch(() => undefined);
     if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => undefined);
   }
 }

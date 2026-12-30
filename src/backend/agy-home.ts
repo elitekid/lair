@@ -405,9 +405,9 @@ export function rulesFor(kind: AgyRuleKind, paths: { approvalHook?: boolean; mcp
   const reads = ['read_file(*)', ...(paths.web ? ['read_url(*)'] : [])];
   switch (kind) {
     // Research uses --mode plan, so -p rejects even reads pending review. Allow reads only in the workspace.
-    case 'research': return { allow: [...(paths.root ? [`read_file(${paths.root})`] : []), ...(allowCommand ? ['command(*)'] : [])], deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
+    case 'research': return { allow: [...(paths.root ? [`read_file(${paths.root})`] : []), ...(allowCommand ? ['command(*)'] : []), ...gateway], deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', ...(gateway.length ? [] : ['mcp(*)'])] };
     case 'generate': return { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] };
-    case 'write': return { agentMode: '', allow: [`write_file(${needRoot()})`, ...reads, ...(allowCommand ? ['command(*)'] : [])], deny: [...denyGitWrites(needRoot()), ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
+    case 'write': return { agentMode: '', allow: [`write_file(${needRoot()})`, ...reads, ...(allowCommand ? ['command(*)'] : []), ...gateway], deny: [...denyGitWrites(needRoot()), ...denyCommand, ...denyReadUrl, 'execute_url(*)', ...(gateway.length ? [] : ['mcp(*)'])] };
     case 'check': return { ...(allowCommand ? { allow: ['command(*)'] } : {}), deny: ['write_file(*)', ...denyCommand, ...denyReadUrl, 'execute_url(*)', 'mcp(*)'] };
     case 'main-workspace': {
       const roots = [needRoot(), ...(paths.extra ?? [])];

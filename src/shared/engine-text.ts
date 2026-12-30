@@ -1238,10 +1238,37 @@ Rules
     en: { head: 'Original previous request:', cut: '(only the first 8,000 characters are included)' },
   } satisfies Partial<Record<EngineLanguage, { head: string; cut: string }>>,
 
+  agyFiles: { ko: {
+    instruction: (server: string) => `파일을 찾거나 목록을 볼 때는 ${server} 서버의 list_files, 내용을 검색할 때는 search_files를 사용한다.`,
+    list: '파일과 폴더의 절대 경로를 나열합니다. 하위 폴더까지 찾으려면 recursive를 켜십시오. 재귀 탐색은 .git, node_modules, __pycache__, venv, .venv를 건너뜁니다. 그 안은 path로 지정해 봅니다.',
+    search: '텍스트 파일을 재귀적으로 검색해 절대 경로, 줄 번호, 줄 앞부분을 반환합니다. 기본값은 대소문자를 구분하지 않는 일반 문자열 검색입니다. .git, node_modules, __pycache__, venv, .venv는 path로 지정할 때만 검색합니다.',
+    path: '작업 폴더 안의 상대 경로나 절대 경로입니다. 생략하면 작업 폴더에서 시작합니다.',
+    name: '이름 필터입니다. *는 임의의 문자열, ?는 한 글자입니다. /가 있으면 작업 폴더 기준 경로와 비교하며 *는 /도 포함합니다. {a,b}는 지원하지 않습니다.',
+    outside: '작업 폴더 밖이나 링크를 거치는 경로는 사용할 수 없습니다.',
+    missing: '경로를 찾거나 읽을 수 없습니다.',
+    pattern: '검색어 또는 정규식을 확인하십시오.',
+    empty: '일치하는 항목이 없습니다.',
+    skipped: '일부 폴더나 파일을 건너뛰었습니다(제외 폴더, 텍스트가 아니거나 1MiB를 넘는 파일, 읽을 수 없는 항목).',
+    truncated: '한도에 도달해 결과가 일부만 표시됩니다.',
+    link: '링크',
+  }, en: {
+    instruction: (server: string) => `Use list_files on the ${server} server to find and list files and search_files to search their contents.`,
+    list: 'List absolute file and folder paths. Set recursive to include subfolders. Recursive walks skip .git, node_modules, __pycache__, venv and .venv; pass one as path to look inside.',
+    search: 'Search text files recursively. Returns absolute paths, line numbers and line prefixes. Defaults to case-insensitive literal search. .git, node_modules, __pycache__, venv and .venv are searched only when given as path.',
+    path: 'Relative or absolute path inside the working folder. Defaults to the working folder.',
+    name: 'Name filter. * matches any string and ? one character. With /, match the path relative to the working folder, allowing * to cross /. {a,b} is not supported.',
+    outside: 'Paths outside the working folder or through links are not allowed.',
+    missing: 'Path not found or unreadable.',
+    pattern: 'Check the search pattern or regular expression.',
+    empty: 'No matching entries.',
+    skipped: 'Some folders or files were skipped (excluded folders, non-text or over 1 MiB, or unreadable).',
+    truncated: 'A limit was reached. Results are incomplete.',
+    link: 'link',
+  } },
+
   /** Delegation worker text (src/backend/claude-worker.ts workerPrompt). Workers need a separate answer language line because they receive no app instructions. */
   worker: { ko: {
     researchHow: '작업 폴더의 파일을 읽고 찾는 도구만 쓸 수 있다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
-    researchReadHow: '작업 폴더의 파일을 경로로 읽을 수만 있다. 파일 찾기·내용 검색·폴더 목록 도구는 없다. 대화의 웹 정책이 허용하면 웹 검색·페이지 열기 도구도 쓸 수 있다(주어지지 않았으면 웹 없이 답한다). 파일을 고칠 수 없다.',
     /** Sent to an agy worker whose turn agy ended by refusing a tool. */
     afterDenial: '도구 호출 하나가 이 실행에 없는 권한이라 거부되어 차례가 끝났다. 그 호출이나 같은 권한이 필요한 다른 호출은 하지 않는다. 허용된 것만으로 맡은 일을 마치고, 처음 지시한 형식의 마지막 답 전체를 쓴다.',
     generateHow: '도구 없이 글로만 답한다.',
@@ -1256,7 +1283,6 @@ Rules
       + `${languageLine}[맡긴 일]\n${task}`,
   }, en: {
     researchHow: "You may use only tools that read and search files in the working folder. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
-    researchReadHow: "You can only read files in the working folder by path. You have no tool that finds files, searches contents or lists folders. If the conversation's web policy allows it, you may also use web search and page opening tools (if they are not provided, answer without the web). You cannot change files.",
     afterDenial: 'A tool call was refused because this run does not have that permission, and that ended your turn. Do not make that call, or another one needing the same permission. Finish the job with what you are allowed to do and write the whole final answer in the format first asked for.',
     generateHow: 'Answer in text only, without tools.',
     /** Web note appended to other how texts (Codex research etc.). Added only for research workers with the web on. Stated as a fact, not a condition (see the ko note). */

@@ -204,7 +204,7 @@ let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
   'biNext', 'biOpen', 'biOpenFile', 'browserSources', 'checkWriteBase',
-  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
+  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'findFiles', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'registerBridgeHost', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
@@ -993,6 +993,42 @@ export function textPatternNative(query: string, global: boolean, sensitive: boo
 
 /** Match the backend locale previously used by toLocaleLowerCase() for search, including tr, az and lt rules for i. */
 const defaultLocale = new Intl.DateTimeFormat().resolvedOptions().locale;
+
+interface FileFindOptions {
+  root: string; base: string; path: string; name: string; recursive: boolean; search: boolean; pattern: string; regex: boolean; sensitive: boolean;
+}
+interface Native {
+  findFiles(flag: Stop, ask: FileFindOptions & {
+    platform: number; locale: string; limit: number; visits: number; timeMs: number; fileBytes: number;
+  }): Promise<{
+    status: 'ok' | 'outside' | 'missing' | 'pattern'; truncated: boolean; skipped: boolean;
+    paths: string[]; values: Float64Array; data: Uint16Array;
+  }>;
+}
+
+// Each call holds one libuv pool thread (four by default) for up to its time budget, and every worker shares the pool.
+// Run two at a time so the rest of the backend keeps the others.
+const FILE_FINDS = 2;
+let fileFinds = 0;
+const fileFindWaits: Array<() => void> = [];
+
+export async function findFilesNative(options: FileFindOptions, signal: AbortSignal) {
+  const api = checkpoints();
+  const timeMs = 8_000;
+  while (fileFinds >= FILE_FINDS) await new Promise<void>(wake => fileFindWaits.push(wake));
+  fileFinds++;
+  try {
+    // The time budget starts when the search does, not while it waits.
+    const { data, ...out } = await limited(api, signal, Date.now() + timeMs, flag => api.findFiles(flag, {
+      ...options, platform: platformCode(process.platform), locale: defaultLocale, limit: options.search ? 200 : 500,
+      visits: 50_000, timeMs, fileBytes: 1_048_576,
+    }));
+    return { ...out, text: unitBytes(data).toString('utf16le') };
+  } finally {
+    fileFinds--;
+    fileFindWaits.shift()?.();
+  }
+}
 
 type FindOptions = Pick<TextFindAsk,'mode' | 'path' | 'regex' | 'sensitive' | 'limit'> &
   Partial<Pick<TextFindAsk, 'room' | 'output' | 'longest'>>;
