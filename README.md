@@ -93,7 +93,7 @@ npm run test:app-flow
 
 Platforms: macOS, Windows and Linux. Builds you make yourself are unsigned and are not official Lair builds.
 
-Voice input uses a native speech recognition module (whisper.cpp). Prebuilt macOS arm64, macOS x64 and Windows x64 binaries are in `vendor/whisper`; to rebuild them, see `scripts/build-whisper-mac.sh` or `scripts/build-whisper-windows.ps1`.
+Voice input uses a native speech recognition module (whisper.cpp). Prebuilt macOS arm64, macOS x64, Windows x64 and Linux x64 binaries are in `vendor/whisper`; to rebuild them, see `scripts/build-whisper-mac.sh`, `scripts/build-whisper-windows.ps1` or `scripts/build-whisper-linux.sh`.
 
 ## Contributing and security
 

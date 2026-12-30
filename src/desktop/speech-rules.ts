@@ -6,6 +6,7 @@ interface ModelFacts { chosen: string; installed: readonly string[]; memoryBytes
 interface SpeechRules {
   tidy(text: string, removeFillers: boolean, words: readonly SpeechWord[]): string;
   hasGpu(unifiedGpu: boolean, vramBytes: number): boolean;
+  hasAvx2(cpuinfo: string): boolean;
   chooseModel(facts: ModelFacts): string;
   invented(text: string, voicedMs: number): boolean;
   decodeWave(bytes: Buffer): Buffer<ArrayBuffer>;
@@ -18,7 +19,7 @@ function rules(): SpeechRules {
     const file = join(__dirname, '../documents/native', `speech-rules-${process.platform}-${process.arch}.node`);
     const api: SpeechRules = require(file);
     if (typeof api.tidy !== 'function' || typeof api.chooseModel !== 'function' || typeof api.invented !== 'function'
-      || typeof api.hasGpu !== 'function' || typeof api.decodeWave !== 'function') {
+      || typeof api.hasGpu !== 'function' || typeof api.hasAvx2 !== 'function' || typeof api.decodeWave !== 'function') {
       throw new Error(`Invalid speech-rules native module: ${file}`);
     }
     loaded = api;
@@ -28,6 +29,7 @@ function rules(): SpeechRules {
 
 export const tidy = (text: string, removeFillers: boolean, words: readonly SpeechWord[]): string => rules().tidy(text, removeFillers, words);
 export const hasGpu = (unifiedGpu: boolean, vramBytes: number): boolean => rules().hasGpu(unifiedGpu, vramBytes);
+export const hasAvx2 = (cpuinfo: string): boolean => rules().hasAvx2(cpuinfo);
 export const chooseModel = (facts: ModelFacts): SpeechModelId => rules().chooseModel(facts) as SpeechModelId;
 export const invented = (text: string, voicedMs: number): boolean => rules().invented(text, voicedMs);
 

@@ -47,16 +47,16 @@ async function packageNotice(pkg, outfile, { licenseFile, spdx }) {
   await writeFile(outfile, `${pkg}@${manifest.version}\n\n${body}\n`);
 }
 
-// For on-device dictation, Macs use the compute-window patch in vendor/whisper. Windows x64 uses the npm Vulkan build
-// and a patched AVX2 CPU build from vendor/whisper. Other platforms copy only the host's stock npm binaries.
+// For on-device dictation, Macs use the compute-window patch in vendor/whisper. Windows and Linux x64 use the npm Vulkan
+// build and a patched AVX2 CPU build from vendor/whisper. Other platforms copy only the host's stock npm binaries.
 // desktop/speech.ts tries Vulkan first and falls back to CPU if loading fails or no GPU is available.
 // The app reads the load order from dist/speech/native.json at runtime. Packaging Windows on Mac regenerates this list.
 const platform = `${process.platform}-${process.arch}`;
 const npmNative = suffix => ({ from: `node_modules/@fugood/node-whisper-${platform}${suffix}`, name: `${platform}${suffix}`, fastWindow: false, vulkan: suffix === '-vulkan' });
 const macNative = name => ({ from: `vendor/whisper/${name}`, name, fastWindow: true, vulkan: false });
 const nativeSources = process.platform === 'darwin' ? [macNative(platform)]
-  // The stock Windows CPU build on npm disables all AVX support and takes nearly a minute per chunk.
-  : platform === 'win32-x64' ? [npmNative('-vulkan'), { from: 'vendor/whisper/win32-x64', name: platform, fastWindow: true, vulkan: false }]
+  // The stock x64 CPU builds on npm have no AVX: nearly a minute per chunk on Windows, minutes on Linux.
+  : platform === 'win32-x64' || platform === 'linux-x64' ? [npmNative('-vulkan'), { from: `vendor/whisper/${platform}`, name: platform, fastWindow: true, vulkan: false }]
   : [npmNative('-vulkan'), npmNative('')];
 // Fail if files defining remote behavior change without a REMOTE_VERSION bump.
 // Use --accept-remote-fingerprint for changes that preserve behavior. A version bump records both version and fingerprint.

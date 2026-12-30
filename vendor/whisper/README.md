@@ -11,8 +11,10 @@
   - SHA-256 ecc12f9599ac25301caa499b4569c78ad915b63b9ba230d0f7c6b3b4866fe32c
 - win32-x64/index.node: 위 패치를 넣어 scripts/build-whisper-windows.ps1로 PC에서 빌드한 Windows x64 CPU판. Visual Studio 2022(MSVC 19.44, Windows SDK 10.0.26100)로 AVX2·FMA·F16C·BMI2를 켜고 OpenMP를 껐다. npm 원본 Windows 부품은 교차 빌드용 도구 모음 파일로 빌드돼 이 명령 확장이 모두 꺼져 있다. AVX2가 없는 CPU에서는 돌지 않는다.
   - SHA-256 a90417cc0fb21c6cdf56f2d490c3ceb6aedd4559c1cb948a3b8c2990f0466ec8
+- linux-x64/index.node: 위 패치를 넣어 scripts/build-whisper-linux.sh 로 Rocky Linux 9 컨테이너에서 빌드한 Linux x64 CPU판(GCC 11.5). AVX2·FMA·F16C·BMI2 를 켜고 OpenMP 를 껐다. GLIBC 2.34·GLIBCXX 3.4.29 를 요구한다. npm 원본 Linux x64 부품은 프로세서 이름이 ggml 에 맞지 않아 SIMD 없이 빌드돼 있다. AVX2 가 없는 CPU 에서는 돌지 않아 앱이 그 컴퓨터에서는 싣지 않는다.
+  - SHA-256 370ed6a7abf2077ea6bbaa4018c98a92bdddfc1af86abe432caf4989ec6e96bd
 - ggml-silero-v6.2.0.bin: 말소리 판별(Silero VAD) 모델. https://huggingface.co/ggml-org/whisper-vad 에서 받았다. MIT(LICENSE-silero-vad, https://github.com/snakers4/silero-vad).
   - SHA-256 2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
-- Windows Vulkan판은 npm 원본(@fugood/node-whisper-win32-x64-vulkan 1.1.3, 계산 창 30초)을 포장 스크립트가 받아 싣는다.
+- Windows·Linux x64 Vulkan판은 npm 원본(@fugood/node-whisper-<플랫폼>-vulkan 1.1.3, 계산 창 30초)을 포장 스크립트가 받아 싣는다.
 - Windows ARM64 포장은 자체 빌드 없이 npm 원본(@fugood/node-whisper-win32-arm64-vulkan, @fugood/node-whisper-win32-arm64 1.1.3, 계산 창 30초)을 받아 Vulkan, CPU 순으로 싣는다.
-- 다른 플랫폼은 npm의 원본 부품(@fugood/node-whisper-<플랫폼>)을 node_modules에 설치해 두면 빌드가 싣는다(계산 창 30초). package.json 의존성에는 넣지 않는다.
+- 개발 빌드(scripts/build.mjs)는 npm 원본 부품(@fugood/node-whisper-<플랫폼>)이 node_modules에 있으면 싣는다(계산 창 30초). package.json 의존성에는 넣지 않는다.

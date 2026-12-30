@@ -236,6 +236,13 @@ pub fn has_gpu(unified_gpu: bool, vram_bytes: i64) -> bool
   return unified_gpu || vram_bytes >= MIN_VRAM;
 }
 
+// The vendored Linux x64 Whisper CPU build ends the process with an illegal instruction without AVX2.
+// cpuinfo is the text of /proc/cpuinfo.
+pub fn has_avx2(cpuinfo: str) -> bool
+{
+  return cpuinfo.contains("avx2");
+}
+
 fn has(list: Vec<String>, id: str) -> bool
   ensures result == (exists k in 0..len(list): string_eq(list[k], id))
 {

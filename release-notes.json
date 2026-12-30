@@ -28,8 +28,8 @@
       },
       {
         "kind": "new",
-        "ko": "Linux에서도 받아쓰기를 씁니다. Mac·Windows x64·Linux에서 Whisper, Cohere Nano·2B, 실험용 KoASR 모델을 고릅니다. Linux의 Whisper는 Vulkan GPU가 필요합니다.",
-        "en": "Dictation now works on Linux. On Mac, Windows x64 and Linux, choose Whisper, Cohere Nano or 2B, or experimental KoASR. On Linux, Whisper needs a Vulkan GPU."
+        "ko": "Linux에서도 받아쓰기를 씁니다. Mac·Windows x64·Linux에서 Whisper, Cohere Nano·2B, 실험용 KoASR 모델을 고릅니다. Linux의 Whisper는 GPU가 없으면 느리고 AVX2 CPU가 필요합니다.",
+        "en": "Dictation now works on Linux. On Mac, Windows x64 and Linux, choose Whisper, Cohere Nano or 2B, or experimental KoASR. On Linux without a Vulkan GPU, Whisper is slow and needs AVX2."
       },
       {
         "kind": "improved",

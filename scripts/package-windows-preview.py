@@ -153,8 +153,9 @@ TESSERACT_REQUIRED = (
 FONT_DIST = "dist/renderer/fonts"
 FONT_VENDOR = "vendor/fonts"
 # For on-device speech recognition, fetch the pinned whisper.node npm packages and verify their official integrity values.
-# x64 ships only the Vulkan index.node (30 s window) plus the vendored CPU build with the window patch and AVX2 (scripts/build-whisper-windows.ps1).
-# The npm x64 CPU build disables all AVX and takes nearly a minute per chunk. Prefer Vulkan and fall back to CPU on load failure or without a usable GPU.
+# Windows and Linux x64 ship only the Vulkan index.node (30 s window) plus the vendored CPU build with the window patch and AVX2
+# (scripts/build-whisper-windows.ps1 and build-whisper-linux.sh). The npm x64 CPU builds have no AVX and take minutes per chunk.
+# Prefer Vulkan and fall back to CPU on load failure or without a usable GPU.
 # ARM64 has no vendored build, so it ships the stock npm Vulkan and CPU builds (30 s window) in load order.
 WHISPER_NODE = "1.1.3"
 SPEECH_NATIVES = {
@@ -171,8 +172,6 @@ SPEECH_NATIVES = {
     "linux-x64": (
         ("linux-x64-vulkan", "node-whisper-linux-x64-vulkan",
          "sha512-06z1nUcSEXmvRgiKWDVuUHmKMZFiyCXrqTBJix/NdRLWybewzFNjm98LxPQbeDm2ZKbiYUE2XEuSj0fs/j4gAw=="),
-        ("linux-x64", "node-whisper-linux-x64",
-         "sha512-hm//o20nioHQ+7s/idIvnYStz+QdN3n9/psbNJdUf7PciV2orpf6OuWwfDBcme22IwgDOSrCYsWDdO0/08pf5w=="),
     ),
     "linux-arm64": (
         ("linux-arm64-vulkan", "node-whisper-linux-arm64-vulkan",
@@ -181,7 +180,8 @@ SPEECH_NATIVES = {
          "sha512-Rxfaa/QMFjCEghaSdimRBURXoJhpfvODwDZHNAaIHkukSwwZcdEhMm4I/L2A6fdrQilvpBBTuJIPZSWNIJ+dbQ=="),
     ),
 }
-SPEECH_CPU = "vendor/whisper/win32-x64/index.node"
+# Vendored CPU builds under vendor/whisper/<platform> and the script that builds each.
+SPEECH_CPU = {"win32-x64": "scripts/build-whisper-windows.ps1", "linux-x64": "scripts/build-whisper-linux.sh"}
 SPEECH_NOTICES = ("LICENSE-whisper.node", "LICENSE-whisper.cpp", "LICENSE-silero-vad")
 SPEECH_MODULES = "dist/speech/node_modules"
 TRANSCRIBE_TARGETS = {
@@ -1032,12 +1032,13 @@ def speech_natives(cache, platform):
                         "source": {"package": f"@fugood/{package}", "version": WHISPER_NODE, "tarball_url": url,
                                    "integrity": integrity, "tarball_sha256": digest(archive),
                                    "index_node_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}})
-    if platform != "win32-x64":
+    if platform not in SPEECH_CPU:
         return natives
-    regular(ROOT / SPEECH_CPU)
-    data = (ROOT / SPEECH_CPU).read_bytes()
-    natives.append({"name": "win32-x64", "data": data, "fastWindow": True, "vulkan": False,
-                    "source": {"file": SPEECH_CPU, "built_by": "scripts/build-whisper-windows.ps1",
+    file = f"vendor/whisper/{platform}/index.node"
+    regular(ROOT / file)
+    data = (ROOT / file).read_bytes()
+    natives.append({"name": platform, "data": data, "fastWindow": True, "vulkan": False,
+                    "source": {"file": file, "built_by": SPEECH_CPU[platform],
                                "base": f"@fugood/whisper.node {WHISPER_NODE}", "patch": "vendor/whisper/whisper-node-audio-ctx.patch",
                                "index_node_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}})
     return natives

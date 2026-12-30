@@ -10,15 +10,17 @@ import type { IpcRegister } from './ipc-register';
 import { cancelDownload, closeDownloads, detectHardware, hardwareStatus, hasGpu, modelById, modelPath, modelStatus, removeModel,
   saveCleanup, saveSettings, settings, startDownload, validLanguage, type Model } from './speech-models';
 import { readSpeechWave } from './speech-wave';
-import { invented, tidy } from './speech-rules';
+import { hasAvx2, invented, tidy } from './speech-rules';
 
 // scripts/build.mjs or scripts/package-windows-preview.py writes speech/native.json. Try loading components in listed order.
+// On Linux x64 without AVX2 only the Vulkan build remains, so no model can load the CPU build that would crash.
 const natives = (() => {
   try {
     const listed = JSON.parse(readFileSync(join(__dirname, '../speech/native.json'), 'utf8')) as { file?: unknown; fastWindow?: unknown; vulkan?: unknown }[];
+    const noAvx2 = process.platform === 'linux' && process.arch === 'x64' && !hasAvx2(readFileSync('/proc/cpuinfo', 'utf8'));
     return listed.filter(item => typeof item.file === 'string' && typeof item.fastWindow === 'boolean')
       .map(item => ({ path: join(__dirname, '../speech', item.file as string), fastWindow: item.fastWindow as boolean, vulkan: item.vulkan === true }))
-      .filter(item => existsSync(item.path));
+      .filter(item => existsSync(item.path) && (item.vulkan || !noAvx2));
   } catch { return []; }
 })();
 // After unexpected worker exits such as Vulkan driver crashes, first undo GPU prioritization for this run, then skip the leading component. Always retain the last one.
