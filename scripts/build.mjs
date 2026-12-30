@@ -1,7 +1,7 @@
 import { build, transform } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { chmod, cp, mkdir, copyFile, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { buildNative } from '../native/build.mjs';
 import { buildComputerUse } from '../native/computer-use/build.mjs';
@@ -196,6 +196,34 @@ await writeFile('dist/speech/native.json', JSON.stringify(speechNative));
 if (process.platform === 'darwin') {
   const other = platform === 'darwin-arm64' ? 'darwin-x64' : 'darwin-arm64';
   if (existsSync(`vendor/whisper/${other}/index.node`)) await cp(`vendor/whisper/${other}`, `dist/speech/native/${other}`, { recursive: true });
+}
+
+// Preserve package exports and the relative paths used by the ESM loader and Koffi.
+// Cross-packagers replace the two optional native packages for the target CPU.
+const speechModules = 'dist/speech/node_modules';
+await rm(speechModules, { recursive: true, force: true });
+const { packages } = JSON.parse(await readFile('package-lock.json', 'utf8'));
+const speechEngine = Object.keys(packages['node_modules/transcribe-cpp'].optionalDependencies)
+  .find(name => name.startsWith(`@transcribe-cpp/${platform}-`));
+const speechFfi = `@koromix/koffi-${platform}`;
+if (speechEngine && (process.platform !== 'linux' ||
+    [speechEngine, speechFfi].every(name => existsSync(`node_modules/${name}/package.json`)))) {
+  for (const name of ['transcribe-cpp', 'koffi', speechEngine, speechFfi]) {
+    const source = `node_modules/${name}`;
+    const manifest = JSON.parse(await readFile(`${source}/package.json`, 'utf8'));
+    if (manifest.name !== name || manifest.version !== packages[source].version) throw new Error(`${name} 설치 판이 package-lock.json과 달라.`);
+    for (const file of await readdir(source, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const path = relative(source, join(file.parentPath, file.name));
+      if (/(^|[/\\])(?:node_modules|tests?|examples?|docs?|[^/\\]+\.dSYM)[/\\]/i.test(path)) continue;
+      const notice = /licen[cs]e|notice|third.party|copyright/i.test(file.name) || /(^|[/\\])licen[cs]es[/\\]/i.test(path);
+      const native = name.startsWith('@') && /\.(?:node|dylib|dll|metallib|so(?:\.\d+)*)$/i.test(file.name);
+      if (!notice && !native && !/\.(?:[cm]?js|json)$/i.test(file.name)) continue;
+      const target = join(speechModules, name, path);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(join(source, path), target);
+    }
+  }
 }
 
 // Keep node-pty external. Copy only host runtime files into node_modules beside the helper process,

@@ -37,6 +37,7 @@ DIST_PACKAGED_ELSEWHERE = (
     "dist/speech/LICENSE-",
     "dist/speech/ggml-silero",
     "dist/speech/native",
+    "dist/speech/node_modules/",
     "dist/terminal/node_modules/node-pty/prebuilds/",
 )
 DIST = (
@@ -168,6 +169,13 @@ SPEECH_NATIVES = {
 }
 SPEECH_CPU = "vendor/whisper/win32-x64/index.node"
 SPEECH_NOTICES = ("LICENSE-whisper.node", "LICENSE-whisper.cpp", "LICENSE-silero-vad")
+SPEECH_MODULES = "dist/speech/node_modules"
+TRANSCRIBE_TARGETS = {
+    "darwin-arm64": "@transcribe-cpp/darwin-arm64-metal",
+    "darwin-x64": "@transcribe-cpp/darwin-x64-cpu",
+    "win32-x64": "@transcribe-cpp/win32-x64-cpu-vulkan",
+}
+SPEECH_LICENSE = re.compile(r"(?:licen[cs]e|notice|copyright|third.party)[^/]*$|(?:^|/)licen[cs]es/", re.I)
 # Include the voice activity detection model only in packages with the speech module.
 SPEECH_VAD = "ggml-silero-v6.2.0.bin"
 CHUNK = 1024 * 1024
@@ -636,7 +644,7 @@ def target_modules(modules, platform):
     return [module for module in modules if system in platforms.get(module, (system,))]
 
 
-def check_natives(app, platform):
+def check_document_natives(app, platform):
     """List required native module paths (REQUIRED_NATIVES) for each target. Reject missing or empty files."""
     targets = ("darwin-arm64", "darwin-x64") if platform.startswith("darwin-") else (platform,)
     required = target_modules(REQUIRED_NATIVES, platform)
@@ -651,6 +659,38 @@ def check_natives(app, platform):
         regular(path)
         if not path.stat().st_size:
             fail(f"필수 네이티브 부품이 비어 있어: {path}{hint}")
+    return files
+
+
+def transcribe_packages(platform):
+    js = (".js", ".mjs", ".cjs")
+    return {
+        "transcribe-cpp": js,
+        "koffi": js,
+        TRANSCRIBE_TARGETS[platform]: (".dll",) if platform == "win32-x64" else (".dylib",),
+        f"@koromix/koffi-{platform}": (".node",),
+    }
+
+
+def check_natives(app, platform):
+    """Check the final payload, including cross-packaged speech files, before ZIP, DMG or NSIS packaging."""
+    files = check_document_natives(app, platform)
+    root = app / SPEECH_MODULES
+    if platform not in TRANSCRIBE_TARGETS:
+        if root.exists():
+            fail(f"{platform} 꾸러미에 지원하지 않는 음성 부품이 있어: {root}")
+        return files
+    for name, suffixes in transcribe_packages(platform).items():
+        folder = root / name
+        regular(folder / "package.json")
+        paths = sorted(path for path in folder.rglob("*") if path.is_file())
+        if not any(path.suffix.lower() in suffixes and path.stat().st_size for path in paths):
+            fail(f"{platform} 음성 부품에 실행 파일이 없어: {folder}")
+        for path in paths:
+            regular(path)
+            if platform == "win32-x64" and path.suffix.lower() in (".node", ".dll") and pe_arch(path) != "x64":
+                fail(f"Windows x64 음성 부품이 아니야: {path}")
+            files[platform].append(path.relative_to(app).as_posix())
     return files
 
 
@@ -690,7 +730,7 @@ def documents_files(platform=None):
         for module in target_modules(REQUIRED_NATIVES, platform):
             if module not in modules:
                 fail(f"{platform} 네이티브 빌드 목록에 필수 부품 {module}가 없어.")
-        targets = check_natives(ROOT, platform).keys()
+        targets = check_document_natives(ROOT, platform).keys()
         keep = {f"{prefix}{module}-{target}.node" for module in target_modules(modules, platform) for target in targets}
         missing = sorted(keep.difference(found))
         if missing:
@@ -837,20 +877,108 @@ def runtime_archive(version, cache, arch):
                      "checksums_sha256": digest(sums)}
 
 
+def verified_speech_archive(cache, url, integrity):
+    archive = cache / url.rsplit("/", 1)[1]
+    cached_download(url, archive)
+    regular(archive)
+    value = hashlib.sha512()
+    with archive.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(CHUNK), b""):
+            value.update(chunk)
+    if "sha512-" + base64.b64encode(value.digest()).decode() != integrity:
+        fail(f"npm 공식 무결성 값과 음성 부품 꾸러미가 달라 사용을 중단했어: {archive}\n캐시를 자동으로 덮어쓰지 않았어.")
+    return archive
+
+
+def install_speech_archive(folder, name, locked, platform):
+    """Read only runtime files from a lockfile-pinned optional package, preserving the npm layout."""
+    cache = ROOT / "artifacts/cache/transcribe"
+    cache.mkdir(parents=True, exist_ok=True)
+    if cache.resolve() != cache.absolute():
+        fail("음성 부품 캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
+    url = locked["resolved"]
+    if url != f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{locked['version']}.tgz":
+        fail(f"npm 공식 음성 부품 주소가 아니야: {url}")
+    archive = verified_speech_archive(cache, url, locked["integrity"])
+    suffixes = (".js", ".mjs", ".cjs", ".json", ".node") + ((".dll",) if platform == "win32-x64" else (".dylib", ".metallib"))
+    unpacked = 0
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle:
+            if member.isdir():
+                continue
+            parts = member.name.split("/")
+            if not member.isfile() or parts[0] != "package" or len(parts) < 2 or not safe_path_parts(parts):
+                fail(f"npm 음성 부품 꾸러미에 안전하지 않은 파일이 있어: {member.name!r}")
+            unpacked += member.size
+            if any(part in ("node_modules", "test", "tests", "docs", "examples") or part.endswith(".dSYM") for part in parts):
+                continue
+            if not member.name.lower().endswith(suffixes) and not SPEECH_LICENSE.search(member.name):
+                continue
+            target = folder.joinpath(*parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.extractfile(member) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output, CHUNK)
+    return unpacked
+
+
+def install_transcribe(app, platform, app_hashes, built_hashes):
+    """Use the built JS packages on both systems. npm only installs the build host's optional binaries."""
+    if platform not in TRANSCRIBE_TARGETS:
+        return [], {}
+    packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    notices = []
+    sizes = {}
+    for name in transcribe_packages(platform):
+        locked = packages[f"node_modules/{name}"]
+        relative = f"{SPEECH_MODULES}/{name}"
+        built = ROOT / relative
+        folder = app / relative
+        if name.startswith("@") and (platform == "win32-x64" or not built.exists()):
+            unpacked = install_speech_archive(folder, name, locked, platform)
+        else:
+            original = ROOT / "node_modules" / name
+            unpacked = sum(path.stat().st_size for path in original.rglob("*") if path.is_file())
+            for source in sorted(built.rglob("*")):
+                if not source.is_file():
+                    continue
+                path = source.relative_to(ROOT).as_posix()
+                built_hashes[path] = digest(source)
+                if built_hashes[path] != digest(original / source.relative_to(built)):
+                    fail(f"{path}가 설치된 npm 부품과 달라. 다시 빌드해 줘.")
+                target = app / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+        regular(folder / "package.json")
+        manifest = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        if manifest["name"] != name or manifest["version"] != locked["version"]:
+            fail(f"{name} 음성 부품의 설치 판이 package-lock.json과 달라.")
+        shipped = 0
+        for target in sorted(folder.rglob("*")):
+            if not target.is_file():
+                continue
+            path = target.relative_to(app).as_posix()
+            app_hashes[path] = digest(target)
+            if path in built_hashes and app_hashes[path] != built_hashes[path]:
+                fail(f"포장 도중 음성 부품이 바뀌었어: {path}")
+            shipped += target.stat().st_size
+            if SPEECH_LICENSE.search(target.relative_to(folder).as_posix()):
+                if not target.stat().st_size:
+                    fail(f"음성 부품의 고지가 비어 있어: {path}")
+                label = "Koffi (MIT)" if "koffi" in name else "transcribe.cpp (MIT), ggml (MIT), miniz (MIT)"
+                notices.append((path, "speech", label))
+        sizes[name] = {"unpacked_bytes": unpacked, "shipped_bytes": shipped}
+    for name in ("transcribe-cpp", "koffi"):
+        if not any(name in path and re.search("licen[cs]e", path, re.I) for path, _, _ in notices):
+            fail(f"{name}의 라이선스 원문이 없어.")
+    return notices, sizes
+
+
 def speech_natives(cache, arch):
     """Verify the official npm downloads and return index.node bytes and provenance in load order, including the vendored CPU build on x64."""
     natives = []
     for name, package, integrity in SPEECH_NATIVES[arch]:
         url = f"https://registry.npmjs.org/@fugood/{package}/-/{package}-{WHISPER_NODE}.tgz"
-        archive = cache / f"{package}-{WHISPER_NODE}.tgz"
-        cached_download(url, archive)
-        regular(archive)
-        value = hashlib.sha512()
-        with archive.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(CHUNK), b""):
-                value.update(chunk)
-        if "sha512-" + base64.b64encode(value.digest()).decode() != integrity:
-            fail(f"npm 공식 무결성 값과 음성 부품 꾸러미가 달라 사용을 중단했어: {archive}\n캐시를 자동으로 덮어쓰지 않았어.")
+        archive = verified_speech_archive(cache, url, integrity)
         with tarfile.open(archive, "r:gz") as bundle:
             member = bundle.getmember("package/index.node")
             if not member.isreg():
@@ -871,6 +999,13 @@ def speech_natives(cache, arch):
     return natives
 
 
+def safe_path_parts(parts):
+    return not any(not part or part in (".", "..") or re.search(r'[\\<>:"|?*\x00-\x1f]', part)
+                   or part.endswith((".", " "))
+                   or re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)
+                   for part in parts)
+
+
 def safe_members(archive):
     members = archive.infolist()
     seen = set()
@@ -878,10 +1013,7 @@ def safe_members(archive):
         name = entry.filename
         parts = name.rstrip("/").split("/")
         if (not name or entry.orig_filename != name or "\\" in name or "\0" in name or PurePosixPath(name).is_absolute()
-                or any(not part or part in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', part)
-                       or part.endswith((".", " "))
-                       or re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)
-                       for part in parts)):
+                or not safe_path_parts(parts)):
             fail(f"런타임 ZIP에 안전하지 않은 경로가 있어: {name!r}")
         key = "/".join(parts).casefold()
         if key in seen:
@@ -1084,11 +1216,13 @@ def main():
         fail("앱 라이선스 파일을 복사하는 도중 내용이 바뀌었어.")
     app_hashes["package.json"] = digest(app / "package.json")
     install_source_notices(app, app_hashes)
-    notice_hashes = {path: app_hashes[path] for path in third_party_notice_paths() if path in app_hashes}
-    missing_notices = [path for path in third_party_notice_paths() if path not in notice_hashes]
+    speech_notices, speech_sizes = install_transcribe(app, platform, app_hashes, built_hashes)
+    notices = (*THIRD_PARTY_NOTICE_ENTRIES, *speech_notices)
+    notice_hashes = {path: app_hashes[path] for path in third_party_notice_paths(notices) if path in app_hashes}
+    missing_notices = [path for path in third_party_notice_paths(notices) if path not in notice_hashes]
     if missing_notices:
         fail("꾸러미에 실을 제삼자 고지가 빠졌어:\n" + "\n".join(f"- {path}" for path in missing_notices))
-    app_hashes["THIRD-PARTY-NOTICES.txt"] = write_third_party_notices_index(app)
+    app_hashes["THIRD-PARTY-NOTICES.txt"] = write_third_party_notices_index(app, notices)
     # Bundle the shortcut icon script used by the installer and in-app updater alongside an icon named by content hash.
     # Shortcuts pointing to this copy get a new path whenever the icon changes, forcing Windows to refresh its cached image.
     shell = app / "shell"
@@ -1210,6 +1344,7 @@ def main():
                 "application": minimal, "runtime": runtime, "documentation_url": DOCUMENTATION,
                 "licensing": licensing_manifest(notice_hashes),
                 "speech_natives": [native["source"] for native in speech],
+                "transcribe_packages": speech_sizes,
                 "app_sha256": app_hashes, "package_sha256": package_hashes(bundle),
                 "cli_shell_sha256": cli_shell_hashes, "readme_sha256": digest(bundle / "README.txt"),
                 "source_sha256": source_hashes,

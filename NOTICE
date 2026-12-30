@@ -12,6 +12,9 @@ Third-party notices
   skill catalog text bundled with the app, and license texts referred to below.
 - The vendor/ directory holds fonts, icons and speech components with their own
   license files next to them.
+- macOS and Windows x64 builds include transcribe.cpp (MIT), ggml (MIT),
+  miniz (MIT) and Koffi (MIT) for on-device speech recognition. Their license
+  files are in dist/speech/node_modules alongside the npm packages.
 - Packaged builds include THIRD-PARTY-NOTICES.txt, which lists the license file
   shipped with each bundled component.
 

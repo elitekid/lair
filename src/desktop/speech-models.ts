@@ -16,6 +16,9 @@ import { chooseModel } from './speech-rules';
 import { sha256File } from './update/download';
 
 export type Model = typeof SPEECH_MODELS[number];
+const hasTranscribe = process.platform === 'darwin' || (process.platform === 'win32' && process.arch === 'x64')
+  || (process.platform === 'linux' && !app.isPackaged);
+const availableModels = SPEECH_MODELS.filter(item => hasTranscribe || item.engine === 'whisper');
 const LANGUAGES: SpeechLanguage[] = ['ko', 'auto', 'en'];
 const STALL_MS = 30_000;
 const MAX_WORDS = 200;
@@ -25,7 +28,7 @@ export const modelPath = (model: Model) => join(directory(), model.file);
 const settingsPath = () => join(directory(), 'speech.json');
 
 export function modelById(id: unknown): Model {
-  const model = SPEECH_MODELS.find(item => item.id === id);
+  const model = availableModels.find(item => item.id === id);
   if (!model) throw new Error(t('desktopSystem.speech.badRequest'));
   return model;
 }
@@ -105,11 +108,11 @@ const partSize = (model: Model) => statSync(`${modelPath(model)}.part`, { throwI
 
 export function modelStatus(unavailable: string): SpeechStatus {
   const saved = settings();
-  const installed = SPEECH_MODELS.filter(item => existsSync(modelPath(item))).map(item => item.id);
-  const chosen = SPEECH_MODELS.find(item => item.id === saved.model)?.id ?? '';
-  const model = chooseModel({ chosen, installed, ...hardware });
-  const recommended = chooseModel({ chosen: '', installed: [], ...hardware });
-  const models = SPEECH_MODELS.map((item): SpeechModelInfo => {
+  const installed = availableModels.filter(item => existsSync(modelPath(item))).map(item => item.id);
+  const chosen = availableModels.find(item => item.id === saved.model)?.id ?? '';
+  const model = hasTranscribe ? chooseModel({ chosen, installed, ...hardware }) : 'whisper-turbo';
+  const recommended = hasTranscribe ? chooseModel({ chosen: '', installed: [], ...hardware }) : 'whisper-turbo';
+  const models = availableModels.map((item): SpeechModelInfo => {
     const { id, name, bytes } = item;
     const download = downloads.get(id);
     const ready = installed.includes(id);

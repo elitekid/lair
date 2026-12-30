@@ -117,7 +117,7 @@ def bundle_executable(bundle):
     return (bundle / "Contents" / "MacOS" / info["CFBundleExecutable"]).resolve()
 
 
-def sign_app(app_path):
+def sign_app(app_path, speech_binaries):
     """Sign and verify the package. Use ad hoc signing without an identity or sign inside out with Developer ID, hardened runtime and timestamps."""
     vision = app_path / "Contents" / "Resources" / "app" / common.VISION_NATIVE
     if not is_macho(vision):
@@ -128,7 +128,7 @@ def sign_app(app_path):
             common.fail(f"컴퓨터 조작 부품이 Mach-O 파일이 아니야: {item}")
     if not SIGN_IDENTITY:
         # Sign modules under Resources explicitly too. Developer ID builds include them in loose below.
-        run("/usr/bin/codesign", "--force", "--sign", "-", str(vision), *map(str, computer))
+        run("/usr/bin/codesign", "--force", "--sign", "-", str(vision), *map(str, computer), *map(str, speech_binaries))
         run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_path))
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_path))
         signature = run("/usr/bin/codesign", "-dv", str(app_path))
@@ -393,7 +393,9 @@ def main():
         common.fail("앱 라이선스 파일을 복사하는 도중 내용이 바뀌었어.")
     app_hashes["package.json"] = common.digest(app / "package.json")
     common.install_source_notices(app, app_hashes)
+    speech_notices, speech_sizes = common.install_transcribe(app, f"darwin-{ARCH}", app_hashes, built_hashes)
     notices = [entry for entry in common.THIRD_PARTY_NOTICE_ENTRIES if not common.is_tesseract_file(entry[0])]
+    notices.extend(speech_notices)
     notice_paths = common.third_party_notice_paths(notices)
     notice_hashes = {path: app_hashes[path] for path in notice_paths if path in app_hashes}
     missing_notices = [path for path in notice_paths if path not in notice_hashes]
@@ -453,11 +455,18 @@ def main():
         helper.rename(frameworks / f"{renamed}.app")
     # Sign and verify the modified bundle (ad hoc or Developer ID). With a notarization profile, notarize and staple the ticket.
     cpu = ARCH_LABELS[ARCH][1]
+    speech_binaries = [app / name for name in app_hashes if name.startswith(common.SPEECH_MODULES + "/")
+                       and name.lower().endswith((".node", ".dylib"))]
+    for binary in speech_binaries:
+        if not is_macho(binary) or run("/usr/bin/lipo", "-archs", str(binary)).split() != [cpu]:
+            common.fail(f"{ARCH} 전용 음성 부품이 아니야: {binary}")
     for binary in (app_path / "Contents" / "MacOS" / APP_NAME, app / SPEECH_NATIVE, app / f"dist/screen/native/darwin-{ARCH}/robotjs.node",
                    app / f"{common.PTY_DIST}/prebuilds/darwin-{ARCH}/pty.node", *(app / name for name in COMPUTER_FILES)):
         if cpu not in run("/usr/bin/lipo", "-archs", str(binary)).split():
             common.fail(f"{ARCH} 앱에 맞지 않는 실행 파일이야: {binary}")
-    signing = sign_app(app_path)
+    signing = sign_app(app_path, speech_binaries)
+    for binary in speech_binaries:
+        run("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", str(binary))
     run("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", str(app / common.VISION_NATIVE))
     if signing["kind"] == "developer-id" and NOTARY_PROFILE:
         signing["notary_id"] = notarize(app_path, run_directory)
@@ -496,6 +505,7 @@ def main():
                                                    "signature": signing["summary"], "signing": signing},
                 "runtime": runtime, "documentation_url": common.DOCUMENTATION,
                 "licensing": common.licensing_manifest(notice_hashes),
+                "transcribe_packages": speech_sizes,
                 "app_sha256": app_hashes, "cli_shell_sha256": cli_shell_hashes, "signed_changed": signed_changed, "readme_sha256": common.digest(bundle / "README.txt"),
                 "source_sha256": source_hashes,
                 "build_freshness": "번들은 입력 수정 시각 비교, HTML/CSS는 바이트 해시 비교. 재현 빌드 검증은 아님.",
