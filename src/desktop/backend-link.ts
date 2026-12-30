@@ -141,9 +141,10 @@ export function createBackendLink(deps: BackendLinkDependencies) {
         }
         reject(new BackendTimeoutError(t('desktop.backend.slow'), CHANGE_KINDS.has(kind ?? '') ? 'timeout' : undefined));
       // Skill description translation makes multiple engine calls (5 minutes per chunk) before one reply. Allow a long wait with progress and cancellation in the UI.
+      // Cancelling a finished turn replies after its closing steps (apply to main, checkpoint).
       // Response and chat summaries wait for engine completion (5 minutes per call). agy takes about 20 seconds, so 15 seconds would report saved summaries as timed out.
       }, closing ? BACKEND_CLOSE_RESPONSE_LIMIT_MS : kind === 'import-lair' || kind === 'backup-records' ? 3_600_000 : kind === 'skill-translate-run' ? 1_800_000 : kind === 'inspect-lair-import' ? 300000
-        : ['import-files', 'import-image', 'stage-files', 'multi-send', 'preview-file', 'file-info', 'export-file', 'send', 'repeat-turn', 'reply-summary-run', 'conversation-summary-run'].includes(kind ?? '') ? 300000
+        : ['import-files', 'import-image', 'stage-files', 'multi-send', 'preview-file', 'file-info', 'export-file', 'send', 'send-cancel', 'repeat-turn', 'reply-summary-run', 'conversation-summary-run'].includes(kind ?? '') ? 300000
           : kind === 'check-engine' || kind === 'engine-path' || kind === 'engine-install' || kind === 'engine-update' || kind === 'engine-update-cancel' || kind === 'first-run' || kind === 'compact' || kind === 'secret-store' || kind === 'mcp-login-finish' || kind === 'account-login' ? 60000 : 15000);
       pending.set(id, { resolve, reject, timer, closing, onFinished });
       try {

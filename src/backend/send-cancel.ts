@@ -92,9 +92,9 @@ export function markSteerCancelled(turn: Turn, id: string): boolean {
 }
 
 /** Minimal service interface for sent message cancellation. */
-export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing' | 'storageFailed' | 'hasPendingResult' | 'readDraft' | 'sendCancel' | 'trustedHost' | 'withdrawnRequests' | 'dropCheckpoint' | 'changed' | 'reportError'> {
-  /** Active run or undefined. Record cancellation intent on the run as cancelSent. */
-  active(sessionId: string): { turnId: string; compactionId?: string; cancelSent?: SendCancelTarget } | undefined;
+export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'storageFailed' | 'hasPendingResult' | 'readDraft' | 'sendCancel' | 'trustedHost' | 'withdrawnRequests' | 'dropCheckpoint' | 'changed' | 'reportError'> {
+  /** Active run or undefined. Record cancellation intent on the run as cancelSent. done settles after the run has applied it. */
+  active(sessionId: string): { turnId: string; compactionId?: string; cancelSent?: SendCancelTarget; done: Promise<void> } | undefined;
   /** User stop via existing stop(sessionId, true). */
   stop(sessionId: string): void;
   /** Receipt row keys for requested IDs, omitting missing IDs. */
@@ -132,9 +132,10 @@ function cancelCommand(deps: SendCancelDeps, live: Session, turn: Turn, target: 
 /**
  * Validate target, storage errors, pendingResults and text/attachment limits. Reject with a coded WireError without changes on validation failure.
  * For active runs set active.cancelSent and invoke existing stop handling. Completion calls completeSendCancel after saving results. Otherwise finish immediately.
- * Return true on completion or handoff to the run. Return false if completion failed and completeSendCancel already reported why.
+ * Return true on completion or handoff to a running turn. Return false if completion failed and completeSendCancel already reported why.
+ * A finished turn still in its closing steps returns a promise, so the reply comes after the cancellation instead of before it.
  */
-export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, target: SendCancelTarget): boolean {
+export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, target: SendCancelTarget): boolean | Promise<boolean> {
   const live = deps.session(session.id);
   if (!live) throw new WireError(wire('wireRequests.comments.sessionNotFound'), '대화를 찾을 수 없어.');
   if (deps.storageFailed() || deps.hasPendingResult(live.id, target.turnId)) throw new WireError(wire('wireWork.sendCancel.savePending'), '저장이 끝나지 않아 지금은 취소할 수 없어.');
@@ -148,7 +149,8 @@ export function cancelSent(deps: SendCancelDeps, session: Pick<Session, 'id'>, t
     if (active.compactionId || active.turnId !== turn.id) throw new WireError(wire('wireWork.sendCancel.notTarget'), '지금은 이 글을 취소할 수 없어.');
     active.cancelSent = { turnId: target.turnId, ...(target.steerId !== undefined ? { steerId: target.steerId } : {}) };
     deps.stop(live.id);
-    return true;
+    // A running turn shows that it is stopping. A finished one would look as if nothing happened.
+    return RUNNING.has(turn.status) || active.done.then(() => true);
   }
   return completeSendCancel(deps, live, turn, target);
 }
@@ -165,7 +167,7 @@ export function completeSendCancel(deps: SendCancelDeps, session: Session, turn:
     return false;
   };
   const live = deps.session(session.id);
-  if (!live || deps.closing()) return false;
+  if (!live) return false;
   const last = live.turns.at(-1);
   if (!last || last.id !== target.turnId || last.id !== turn.id) return refuse('wireWork.sendCancel.notTarget');
   if (last.status === 'unknown') return refuse('wireWork.stop.cancelUnknown');

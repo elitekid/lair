@@ -110,6 +110,11 @@
         "kind": "improved",
         "ko": "받아쓰는 동안 입력창은 그대로 두고 위에 미리보기를 보여 주며, 끝나면 확인한 글을 한 번만 넣습니다. 마지막 확인이 실패하면 들은 글을 넣거나 버릴 수 있습니다.",
         "en": "While you dictate, the input stays as it is and a preview appears above it. The checked text is inserted once at the end. If the final check fails, you can insert or discard what was heard."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답이 끝난 직후에 '보낸 글 취소'를 누르면 아무 일도 안 일어난 것처럼 보이고, 바로 앱을 끄면 취소가 사라지던 문제를 고쳤습니다.",
+        "en": "Fixed Cancel on a sent message seeming to do nothing just after a reply ended, and being lost if the app quit right then."
       }
     ]
   },

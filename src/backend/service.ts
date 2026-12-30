@@ -4041,7 +4041,7 @@ export class SessionService {
       return this.snapshot(request.sessionId);
     }
     if (request.kind === 'send-cancel') {
-      cancelSent(this.withdrawDeps, { id: request.sessionId }, { turnId: request.turnId, ...(request.steerId ? { steerId: request.steerId } : {}) });
+      await cancelSent(this.withdrawDeps, { id: request.sessionId }, { turnId: request.turnId, ...(request.steerId ? { steerId: request.steerId } : {}) });
       return this.snapshot(request.sessionId);
     }
     if (request.kind === 'retry-save') return this.retrySave();
