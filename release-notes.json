@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "fixed",
+        "ko": "Windows에서 설치 관리 도구가 Lair를 확인창 없이 제거할 수 있습니다.",
+        "en": "On Windows, package managers can now uninstall Lair without prompts."
+      },
+      {
         "kind": "improved",
         "ko": "다른 대화 알림을 제목 줄 대신 읽던 대화의 입력창 바로 위에 띄웁니다. 대화 본문은 밀리지 않습니다.",
         "en": "Alerts about other chats now float just above the composer instead of the title bar. The conversation does not move."
