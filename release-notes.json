@@ -40,6 +40,11 @@
         "kind": "fixed",
         "ko": "사용자 지정 주소 연결에서 Claude 가 정가로 어림한 비용을 실제 비용처럼 보이던 것을 고쳤습니다. 이 연결의 비용은 표시하지 않고 토큰 사용량은 그대로 보입니다. 이미 저장된 금액은 남습니다.",
         "en": "Custom address connections no longer show Claude's list price estimate as if it were your cost. No cost is shown for them and token usage is unchanged. Amounts already saved stay."
+      },
+      {
+        "kind": "fixed",
+        "ko": "'키 필요'를 끈 사용자 지정 주소 연결에서 Claude 대화가 'Not logged in'으로 실패하던 것을 고쳤습니다.",
+        "en": "Claude chats on a custom address connection without a key no longer fail with 'Not logged in'."
       }
     ]
   },

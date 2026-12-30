@@ -692,8 +692,10 @@ pub fn provider_launch(engine: str, kind: str, f: [String], request: bool, has_k
     if local {
       pair(inout out,"ANTHROPIC_AUTH_TOKEN","ollama");
       pair(inout out,"ANTHROPIC_API_KEY","");
-    } else if len(key) > 0 {
-      pair(inout out,if f[4] == "x-api-key" { "ANTHROPIC_API_KEY" } else { "ANTHROPIC_AUTH_TOKEN" },key);
+    } else {
+      // Claude Code refuses to send without a credential, even to a server that asks for none.
+      let token: ref str = if len(key) > 0 { key } else { "lair-no-key" };
+      pair(inout out,if f[4] == "x-api-key" { "ANTHROPIC_API_KEY" } else { "ANTHROPIC_AUTH_TOKEN" },token);
     }
     if len(f[2]) > 0 {
       pair(inout out,"ANTHROPIC_DEFAULT_HAIKU_MODEL",f[2]);
