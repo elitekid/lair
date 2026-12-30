@@ -21,7 +21,7 @@ export interface DoorView {
   pairing: RemoteStatus['pairing'];
   requests?: RemoteStatus['requests'];
   controlLocked?: boolean;
-  passwordSet?: boolean;
+  password?: { set: boolean };
   webCleanup?: RemoteStatus['webCleanup'];
 }
 
@@ -44,7 +44,7 @@ type Credential = Origin & { i: string; h: string; e: number; p: DevicePermissio
 // mutation (4), media (5), font media (6), chunk (7), upgrade (8) and cookie (10).
 // Public read (9), content origin (11) and nearby (12) have separate result shapes.
 type AuthKind = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10;
-type Failure = { r: Rejection } | { hostError: { message: string; i18n?: WireText } };
+type Failure = { r: Rejection; cookies?: string[] } | { hostError: { message: string; i18n?: WireText } };
 
 export type Effect =
   | ['load' | 'owner' | 'body', number]
@@ -110,7 +110,7 @@ export function createDoor(init: { instance: string; config: unknown }, host: Do
         const waiter = pending.get(op[1]);
         if (!waiter) return;
         if (op[2]) waiter.resolve(op[3]);
-        else if ('r' in op[3]) waiter.reject(refusal(op[3].r));
+        else if ('r' in op[3]) waiter.reject(Object.assign(refusal(op[3].r), { cookies: op[3].cookies }));
         else {
           const { message, i18n } = op[3].hostError;
           waiter.reject(i18n ? new WireError(i18n, message) : new Error(message));
@@ -198,10 +198,13 @@ export function createDoor(init: { instance: string; config: unknown }, host: Do
     let after = 0;
     for (;;) {
       if (stopped) throw internal();
-      let result: Credential | Origin | Nearby | { wait: number } | { r: Rejection };
+      let result: Credential | Origin | Nearby | { wait: number } | { r: Rejection; seen?: string };
       try { result = JSON.parse(native.doorAuth(state, Date.now(), kind, tunnel === 'tailscale', target, after, raw)); }
       catch { stop('door_auth'); throw internal(); }
-      if ('r' in result) throw refusal(result.r);
+      if ('r' in result) {
+        if (result.seen) host.perform(['touch', result.seen, tunnel], Buffer.alloc(0))?.catch(() => {});
+        throw refusal(result.r);
+      }
       if ('wait' in result) {
         after = result.wait;
         await call({ t: 'ack-wait', revision: after });

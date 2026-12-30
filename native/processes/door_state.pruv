@@ -295,10 +295,12 @@ fn ds_failed(inout s: DoorState, inout o: DrOut, take job: DrJob) -> () ! alloc 
 
 fn ds_finish(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now: i64) -> () ! alloc {
   let call: i64 = j.call;
+  // A logout answers for itself, with the cookie removal on both outcomes.
+  let answered: bool = j.kind == DR_LOGOUT;
   if j.kind >= 1 && j.kind < 20 { dr_finish(inout s,inout o,move j,acked,now); }
   else if j.kind >= 20 && j.kind < 40 { dm_finish(inout s,inout o,move j,acked,now); }
   // The finally effects still run on timeout. Never roll back a durable save.
-  if !acked { ds_error(inout o,call,DR_DOOR_FAILED); }
+  if !acked && !answered { ds_error(inout o,call,DR_DOOR_FAILED); }
 }
 
 fn ds_saved(inout s: DoorState, inout o: DrOut, take job: DrJob, now: i64) -> () ! alloc {

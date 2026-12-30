@@ -38,39 +38,6 @@ fn dm_lock_blocks(locked: bool, op: str) -> bool
     || string_eq(op,"pairing-code") || string_eq(op,"new-registry"));
 }
 
-// The TS runner must overlay lastSeenAt and lastTunnel from its local seen map.
-// Do not use dg_record here: even the key hash is private to the mirror.
-fn dm_devices(r: DrRegistry, caller: str) -> String ! alloc {
-  let empty_origin: String = dg_tag("\"\"");
-  let mut rows: String = string_new();
-  for i in 0..len(r.devices) {
-    let d: ref DrDevice = vec_get::<DrDevice>(r.devices,i);
-    if len(caller) > 0 && len(d.revoked) > 0 { continue; }
-    let mut f: String = string_new();
-    ps_prop(inout f,"deviceId",d.id);
-    dg_prop(inout f,"name",d.name);
-    ps_prop(inout f,"kind",if d.phone { "phone" } else { "desktop" });
-    dg_prop(inout f,"os",d.os);
-    dg_prop(inout f,"appVersion",d.version);
-    ps_prop(inout f,"permission",if d.full { "full" } else { "view-only" });
-    ps_prop(inout f,"registeredAt",d.registered);
-    ps_raw(inout f,"lastSeenAt","null");
-    dg_nullable(inout f,"lastTunnel",d.tunnel);
-    if d.has_identity { dg_prop(inout f,"identity",d.identity); }
-    else { ps_raw(inout f,"identity","null"); }
-    ps_prop(inout f,"via",d.via);
-    if len(d.admission) > 0 { ps_prop(inout f,"admission",d.admission); }
-    dg_nullable(inout f,"revokedAt",d.revoked);
-    if d.cred.present { ps_raw_owned(inout f,"webCredential",dg_credential(d.cred)); }
-    if len(d.origin) > 0 && !ps_eq(d.origin,empty_origin) { dg_prop(inout f,"webOrigin",d.origin); }
-    if d.origin_id > 0 { ps_raw_owned(inout f,"webOriginId",ps_num(d.origin_id)); }
-    if len(caller) > 0 { ps_raw(inout f,"current",if ps_eq(caller,d.id) { "true" } else { "false" }); }
-    ps_sep(inout rows);
-    ps_append(inout rows,ps_obj(f));
-  }
-  return so_wrap("[",rows,"]");
-}
-
 fn dm_count(r: DrRegistry) -> i64 {
   let mut n: i64 = 0;
   for i in 0..len(r.devices) invariant 0 <= n && n <= i {
@@ -117,39 +84,19 @@ fn dm_wire(r: DrRefusal) -> String ! alloc {
   return ps_obj(f);
 }
 
-// remote.status has a strict allowlist. Runtime supplies listening, connected,
-// lastAccess, screenViewer, webUrls and pushEnabled from the live TS objects.
-fn dm_status(s: DoorState, local: bool) -> String ! alloc {
-  let mut f: String = string_new();
-  if s.is_blocked {
-    ps_prop(inout f,"state","blocked");
-    ps_prop(inout f,"problem",s.blocked.message);
-    if local {
-      let mut b: String = string_new();
-      ps_prop(inout b,"reason","unreadable");
-      ps_prop(inout b,"detail",s.blocked.message);
-      if len(s.blocked.key) > 0 { ps_raw_owned(inout b,"detailI18n",dm_wire(s.blocked)); }
-      ps_raw_owned(inout f,"blocked",ps_obj(b));
-    } else if len(s.blocked.key) > 0 { ps_raw_owned(inout f,"problemI18n",dm_wire(s.blocked)); }
-  } else {
-    ps_prop(inout f,"state",if s.ready { "on" } else { "starting" });
-    ps_raw(inout f,"problem","null");
-    if local { ps_raw(inout f,"blocked","null"); }
-  }
-  let mut password: String = string_new();
-  ps_raw(inout password,"set",if s.has_access { "true" } else { "false" });
-  if local {
-    ps_raw(inout password,"setAt","null");
-    ps_raw(inout password,"applied","true");
-    ps_raw_owned(inout f,"devices",dm_devices(s.reg,""));
-  } else { ps_raw_owned(inout f,"devices",ps_num(dm_count(s.reg))); }
-  ps_raw_owned(inout f,"password",ps_obj(password));
-  return move f;
-}
-
-// Only the host view may include the pairing code, locator and link.
 pub fn door_view(state: DoorState, now: i64) -> String ! alloc {
-  let mut f: String = dm_status(state,true);
+  // Devices reach the runner through the mirror effect, so status reads do not rebuild them here.
+  let mut f: String = string_new();
+  if state.is_blocked {
+    let mut b: String = string_new();
+    ps_prop(inout b,"reason","unreadable");
+    ps_prop(inout b,"detail",state.blocked.message);
+    if len(state.blocked.key) > 0 { ps_raw_owned(inout b,"detailI18n",dm_wire(state.blocked)); }
+    ps_raw_owned(inout f,"blocked",ps_obj(b));
+  } else { ps_raw(inout f,"blocked","null"); }
+  let mut password: String = string_new();
+  ps_raw(inout password,"set",if state.has_access { "true" } else { "false" });
+  ps_raw_owned(inout f,"password",ps_obj(password));
   ps_raw(inout f,"open",if state.open { "true" } else { "false" });
   ps_raw(inout f,"ready",if state.ready { "true" } else { "false" });
   ps_raw(inout f,"controlLocked",if state.locked { "true" } else { "false" });
@@ -255,7 +202,7 @@ fn dm_action(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, n
   let call: i64 = pe_int(d,"call");
   let action: String = ps_field(d,0,"name");
   let args: i64 = rg_field(d,0,"args");
-  if !ps_in(action,"device.list device.rename device.rename-other device.lower-permission device.revoke remote.disable remote.status") {
+  if !ps_in(action,"device.rename device.rename-other device.lower-permission device.revoke remote.disable") {
     let mut error: DrRefusal = db_refuse(DR_UNKNOWN_ACTION);
     error.status = 404;
     error.code = rg_copy("unknown-action");
@@ -274,21 +221,12 @@ fn dm_action(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, n
   j.device = ps_field(d,0,"device");
   let hash: String = ps_field(d,0,"hash");
   j.caller_hash = ds_hash(hash);
-  if disable || ps_in(action,"device.list remote.status") {
+  if disable {
     let row: i64 = dm_caller(s,j,now,disable);
     if row != 0 { ds_error(inout o,call,row); return; }
-    if disable {
-      let at: i64 = dg_find(s.reg,j.device);
-      if at < 0 || at >= len(s.reg.devices) { ds_error(inout o,call,DR_DEVICE_REVOKED); return; }
-      dm_disable(inout o,call,vec_get::<DrDevice>(s.reg.devices,at));
-    } else if ps_eq(action,"device.list") {
-      let devices: String = dm_devices(s.reg,j.device);
-      db_done(inout o,call,true,devices);
-    } else {
-      let fields: String = dm_status(s,false);
-      let status: String = ps_obj(fields);
-      db_done(inout o,call,true,status);
-    }
+    let at: i64 = dg_find(s.reg,j.device);
+    if at < 0 || at >= len(s.reg.devices) { ds_error(inout o,call,DR_DEVICE_REVOKED); return; }
+    dm_disable(inout o,call,vec_get::<DrDevice>(s.reg.devices,at));
     return;
   }
   let target: i64 = rg_field(d,args,"deviceId");
@@ -356,41 +294,6 @@ fn dm_pair(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, cho
   dm_host_done(inout o,call);
 }
 
-// dr_event has first refusal on host events. For a parked consent the
-// registration job retains its original epoch, branch and pairing guard.
-fn dm_answer(inout s: DoorState, inout o: DrOut, call: i64, id: str, allow: bool, remote: bool) -> () ! alloc {
-  if !remote {
-    let size: i64 = len(s.consents);
-    for i in 0..size {
-      if i >= len(s.consents) { break; }
-      if !ps_eq(vec_get::<DrConsent>(s.consents,i).id,id) { continue; }
-      let c: DrConsent = vec_remove::<DrConsent>(inout s.consents,i);
-      let timer: String = so_cat("consent:",c.id);
-      let clear: String = rg_quote(string_from("\"clear\","),timer);
-      db_op(inout o,clear);
-      db_op(inout o,"\"status\"");
-      let at: i64 = ds_index(s,c.job);
-      if at >= 0 && at < len(s.jobs) {
-        let kind: i64 = vec_get::<DrJob>(s.jobs,at).kind;
-        if kind >= 1 && kind < 20 && vec_get::<DrJob>(s.jobs,at).phase >= 0 {
-          let mut j: DrJob = vec_remove::<DrJob>(inout s.jobs,at);
-          if allow && !s.locked && !j.closed {
-            if j.branch == DG_TAILSCALE { j.branch = DG_APPROVED; }
-            ds_submit(inout s,inout o,move j,false);
-          } else {
-            j.refusal = db_refuse(DR_TAILSCALE_ACCOUNT_DIFFERS);
-            ds_failed(inout s,inout o,move j);
-          }
-        }
-      }
-      dm_host_done(inout o,call);
-      return;
-    }
-  }
-  // No pending request: the host returns null instead of a status snapshot.
-  db_done(inout o,call,true,"null");
-}
-
 fn dm_host(inout s: DoorState, inout o: DrOut, text: str, d: crate::json::JsonDocument, now: i64) -> () ! fs, alloc
   requires crate::json::doc_members(d) && crate::json::doc_counts(d)
 {
@@ -407,11 +310,6 @@ fn dm_host(inout s: DoorState, inout o: DrOut, text: str, d: crate::json::JsonDo
   if ps_eq(op,"pairing-code") {
     let choice: i64 = if remote { -1 } else { rg_field(d,req,"preferredAddress") };
     dm_pair(inout s,inout o,d,choice,call,now);
-    return;
-  }
-  if ps_eq(op,"answer-connection") {
-    let id: String = ps_field(d,req,"id");
-    dm_answer(inout s,inout o,call,id,ps_true(d,req,"allow"),remote);
     return;
   }
   let mut j: DrJob = ds_job(inout s,DM_HOST_REVOKE,call);

@@ -77,6 +77,8 @@ fn da_csrf_take(inout entries: Vec<DrBound>, at: i64, token: str) -> bool
   ensures result == (0 <= at && at < len(old(entries)) && len(token) > 0 && string_eq(old(entries)[at].token,token))
   ensures result == (len(entries)+1 == len(old(entries)))
   ensures !result ==> len(entries) == len(old(entries))
+  ensures result ==> (forall i in 0..at: string_eq(entries[i].token,old(entries)[i].token))
+  ensures result ==> (forall i in at..len(entries): string_eq(entries[i].token,old(entries)[i+1].token))
 {
   if at < 0 || at >= len(entries) || len(token) == 0 { return false; }
   if !string_eq(vec_get::<DrBound>(entries,at).token,token) { return false; }
@@ -442,6 +444,15 @@ fn da_grant(inout f: String, d: DrDevice, epoch: i64, web: bool) -> () ! alloc {
   ps_raw(inout f,"web",if web { "true" } else { "false" });
 }
 
+// The cookie was accepted before the one-time token failed, so the access is still recorded.
+fn da_seen_rejected(d: DrDevice) -> String ! alloc {
+  let r: DrRefusal = db_refuse(DR_CSRF_INVALID);
+  let body: String = db_refusal_json(r);
+  let id: String = rg_quote(string_new(),d.id);
+  let tail: String = so_wrap(",\"seen\":",id,"}");
+  return so_wrap("{\"r\":",body,tail);
+}
+
 fn da_web_result(s: DoorState, now: i64, kind: i64, target: str, at: i64, binding: i64) -> String ! alloc {
   if binding < 0 || binding >= len(s.config.bindings) { return db_rejected(DR_HOST_MISMATCH); }
   let b: ref DrBinding = vec_get::<DrBinding>(s.config.bindings,binding);
@@ -454,7 +465,7 @@ fn da_web_result(s: DoorState, now: i64, kind: i64, target: str, at: i64, bindin
   if at < 0 || at >= len(s.reg.devices) { return db_rejected(DR_BROWSER_CREDENTIAL_MISSING); }
   let d: ref DrDevice = vec_get::<DrDevice>(s.reg.devices,at);
   // A bad upload binding still spends the one-time token.
-  if kind == 7 && da_bound(s.uploads,target,d,s.epoch,now) < 0 { return db_rejected(DR_CSRF_INVALID); }
+  if kind == 7 && da_bound(s.uploads,target,d,s.epoch,now) < 0 { return da_seen_rejected(d); }
   da_grant(inout f,d,s.epoch,true);
   ps_prop(inout f,"origin",b.origin);
   ps_raw_owned(inout f,"originId",ps_num(d.origin_id));
@@ -492,6 +503,9 @@ pub fn door_auth(inout state: DoorState, now: i64, kind: i64, tailscale: bool, t
   }
   let mut binding: i64 = -1;
   let failure: i64 = da_web(inout state,now,kind,tailscale,raw,inout at,inout binding);
+  if failure == DR_CSRF_INVALID && at >= 0 && at < len(state.reg.devices) {
+    return da_seen_rejected(vec_get::<DrDevice>(state.reg.devices,at));
+  }
   if failure != 0 { return db_rejected(failure); }
   return da_web_result(state,now,kind,target,at,binding);
 }

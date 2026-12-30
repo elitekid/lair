@@ -365,7 +365,7 @@ function status(): RemoteStatus {
     host: { openAtLogin: false, loginMethod: 'none', launchedByAgent: false, preventSleep: settings.host?.preventSleep !== false, blocking: 'none', fileVault: 'unknown', autoLogin: 'unknown' },
     lastAccess: lastAccess(devices),
     // Main supplies password file time and acknowledgement. Report only presence here and omit the verifier.
-    password: { set: view?.passwordSet ?? false, setAt: null, applied: true },
+    password: { set: view?.password?.set ?? false, setAt: null, applied: true },
     webOrigins: webOriginList(),
     connected: lastConnected = connectedCount(),
     webCleanup: view?.webCleanup ?? { settled: null, pending: [] },
@@ -1349,6 +1349,11 @@ async function handleDoorRequest(kind: RequestKind, tunnel: Tunnel, request: Inc
       requestInputs.set(id, input);
       response.once('close', close);
     }) as DoorReply;
+  } catch (error) {
+    // A failed logout still removes the revoked browser cookie.
+    const cookies = (error as { cookies?: string[] }).cookies;
+    if (cookies?.length) response.setHeader('set-cookie', cookies);
+    throw error;
   } finally {
     response.off('close', close);
     requestInputs.delete(call);
@@ -5417,6 +5422,8 @@ async function hostOp(request: HostOp, deviceId?: string): Promise<{ value?: unk
   if (!door) throw new WireError(wire('wireDoor.host.doorNotReady'), '원격 문이 준비되지 않았어.');
   try {
     const result = await door.call({ t: 'host', request, remote: Boolean(deviceId) }) as { host: null } | null;
+    // A rebuilt registry also clears the failure recorded when the first write failed.
+    if (request.op === 'new-registry') startFailure = null;
     return { value: result === null ? null : status() };
   } finally {
     if (request.op === 'new-registry' && !door.phase) {

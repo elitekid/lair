@@ -575,9 +575,10 @@ fn dr_host(inout s: DoorState, inout o: DrOut, d: crate::json::JsonDocument, cal
   if !phone_truth(d,rg_field(d,0,"remote")) {
     answered = dr_answer(inout s,inout o,id,allowed);
   }
+  // An expired or unknown request resolves to null so the host can say it was cancelled.
   if answered {
     db_done(inout o,call,true,"{\"host\":null,\"status\":true}");
-  } else { db_done(inout o,call,true,"{\"host\":null}"); }
+  } else { db_done(inout o,call,true,"null"); }
   return true;
 }
 
@@ -1249,10 +1250,17 @@ fn dr_finish(inout s: DoorState, inout o: DrOut, take j: DrJob, acked: bool, now
     return;
   }
   if j.kind == DR_LOGOUT {
-    if acked {
-      let clear: String = db_set_cookie(j.name,"",j.deferred,0);
-      let cookies: String = rg_quote(string_new(),clear);
-      dr_http(inout o,j.call,cookies,"{\"ok\":true}");
+    // The device is already revoked on disk, so the browser drops its cookie even when publication times out.
+    let clear: String = db_set_cookie(j.name,"",j.deferred,0);
+    let cookies: String = rg_quote(string_new(),clear);
+    if acked { dr_http(inout o,j.call,cookies,"{\"ok\":true}"); }
+    else {
+      let r: DrRefusal = db_refuse(DR_DOOR_FAILED);
+      let body: String = db_refusal_json(r);
+      let failed: String = so_wrap("{\"r\":",body,",\"cookies\":[");
+      let tail: String = so_wrap(cookies,"]}","");
+      let value: String = so_cat(failed,tail);
+      db_done(inout o,j.call,false,value);
     }
     return;
   }
