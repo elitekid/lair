@@ -41,9 +41,9 @@ OLD_INSTALL_DIR = "/opt/lair-preview"
 CLI_COMMAND = "lair"
 CLI_SHELL_PATH = f"{INSTALL_DIR}/resources/bin/{CLI_COMMAND}"
 DESKTOP_FILE = json.loads((ROOT / "src/shared/app-identity.json").read_text(encoding="utf-8"))["appId"] + ".desktop"  # The Wayland shortcuts portal requires a match with desktopName in src/desktop/main.ts.
-DEPENDS = "libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, xdg-utils"
+DEPENDS = "libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, libgomp1, xdg-utils"
 MAINTAINER = "Lair <noreply@example.invalid>"
-SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppImage). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 없음, "
+SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppImage). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 포함, "
          ".tar.gz 는 앱 안 갱신(설치 폴더의 부모에 쓸 수 있을 때, chrome-sandbox 가 root 4755 면 Electron 판이 같은 새 판만), "
          "AppImage 는 앱 안 갱신(AppImage 파일 교체), "
          ".deb·.rpm 은 새 판 알림과 받기 링크만(패키지 관리자로 다시 설치), "
@@ -52,7 +52,7 @@ SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppIma
 INSTALL_KIND = "resources/install-kind"
 # Capabilities are sonames so the same .rpm resolves on Fedora, RHEL and openSUSE, whose package names differ.
 RPM_REQUIRES = ("libgtk-3.so.0()(64bit)", "libnss3.so()(64bit)", "libasound.so.2()(64bit)", "libgbm.so.1()(64bit)",
-                "libXss.so.1()(64bit)", "libXtst.so.6()(64bit)", "libnotify.so.4()(64bit)", "/usr/bin/xdg-open")
+                "libXss.so.1()(64bit)", "libXtst.so.6()(64bit)", "libnotify.so.4()(64bit)", "libgomp.so.1()(64bit)", "/usr/bin/xdg-open")
 # bsdtar reads .rpm files. It is the system tar on macOS.
 BSDTAR = "/usr/bin/tar" if sys.platform == "darwin" else "bsdtar"
 # Official static type2 AppImage runtime, pinned by SHA-256.
@@ -299,8 +299,8 @@ def control_text(package_version, arch, installed_kib, maintainer=MAINTAINER, de
             + f"Description: {description or 'Desktop app for AI coding agents'}\n"
             " Lair runs AI coding engines installed on this computer:\n"
             + engine_description_lines()
-            + " The app shows new versions with a download link. Voice input is not\n"
-            " available, and remote input works only in X11 sessions.\n")
+            + " The app shows new versions with a download link, and remote input works\n"
+            " only in X11 sessions.\n")
 
 
 def readme_text(version, electron, runtime, arch, top):
@@ -311,7 +311,7 @@ def readme_text(version, electron, runtime, arch, top):
         "지원 범위\n"
         f"- Linux {arch} (glibc). x64 .tar.gz 를 Ubuntu 24.04(GNOME, X11)에서 실행해 확인했습니다. AppImage(Ubuntu 24.04)와 .rpm(Rocky Linux 9·Fedora 43 컨테이너)은 가상 화면에서 실행해 확인했습니다. 그 밖의 설치 형식·CPU·배포판의 데스크톱 화면은 확인하지 않았습니다. 지원 운영체제 범위(앱 실행 환경 {electron} 기준): {platforms}\n"
         f"- 엔진: 아래 중 하나 이상을 이 컴퓨터에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n"
-        "- 음성 입력은 없습니다(Linux 용 음성 인식 부품이 없습니다).\n"
+        "- 음성 입력은 이 컴퓨터 안에서 처리합니다(모델은 설정의 음성 칸에서 받습니다). Vulkan 을 쓸 수 있는 GPU 가 없으면 Whisper 모델은 너무 느려 Cohere 모델을 쓰세요. Whisper 모델과 말소리 판별에는 libstdc++ 3.4.30(GCC 12) 이상이 필요합니다.\n"
         "- 갱신: .tar.gz 와 AppImage 는 앱 안에서 새 판을 받아 바꿔 끼우고, .deb 와 .rpm 은 앱이 새 판을 알리고 받기 링크를 보여 줍니다(아래 설치·갱신 절).\n"
         "- 원격 입력(원격 화면 조작)은 X11 세션에서만 됩니다. Wayland 는 확인하지 않아서 Wayland 에서는 보기만 됩니다.\n\n"
         "무결성 확인\n"
@@ -368,7 +368,7 @@ def readme_text(version, electron, runtime, arch, top):
         "Supported\n"
         f"- Linux {arch} (glibc). The x64 .tar.gz was run and checked on Ubuntu 24.04 (GNOME, X11). The AppImage (Ubuntu 24.04) and the .rpm (Rocky Linux 9 and Fedora 43 containers) were run on a virtual display. Other install formats, CPUs and distribution desktops have not been checked. Supported OS range (app runtime {electron}): {platforms}\n"
         f"- Engines: install and sign in to at least one of these on this computer: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n"
-        "- Voice input is not available (there is no speech recognition component for Linux).\n"
+        "- Voice input runs on this computer (download a model in the voice section of Settings). Without a GPU that supports Vulkan, Whisper models are too slow, so use a Cohere model. Whisper models and speech detection need libstdc++ 3.4.30 (GCC 12) or later.\n"
         "- Updates: the .tar.gz and AppImage builds download and swap in new versions inside the app; the .deb and .rpm builds show new versions with a download link (see the install and update sections below).\n"
         "- Remote input (controlling the remote screen) works only in X11 sessions. Wayland has not been checked, so Wayland sessions are view-only.\n\n"
         "Verify the download\n"
@@ -607,8 +607,8 @@ def rpm_spec_text(payload, items, package_version, maintainer, description, home
         + "Recommends: bubblewrap\n\n"
         "%description\nLair runs AI coding engines installed on this computer:\n"
         + escape("".join(line[1:] for line in engine_description_lines().splitlines(keepends=True)))
-        + "The app shows new versions with a download link. Voice input is not\n"
-        "available, and remote input works only in X11 sessions.\n\n"
+        + "The app shows new versions with a download link, and remote input works\n"
+        "only in X11 sessions.\n\n"
         f'%install\nmkdir -p "%{{buildroot}}"\ncp -a {rpm_path(str(payload) + "/.")} "%{{buildroot}}/"\n\n'
         f"%post\n{refresh}\n%postun\n{refresh}\n"
         "%files\n" + "\n".join(files) + "\n"
@@ -834,13 +834,10 @@ def stage_app(arch, archive, run_directory, version, tag, settings, source_hashe
     app_hashes[relative_path] = common.digest(target)
     if app_hashes[relative_path] != common.digest(source):
         common.fail(f"원격 화면 부품을 복사하는 도중 내용이 바뀌었어: {relative_path}")
-    # Linux lacks a speech module, so the app disables only speech. Include the MIT notice referenced by the third-party index.
-    for notice in common.SPEECH_NOTICES:
-        (app / "dist/speech").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / "vendor/whisper" / notice, app / "dist/speech" / notice)
-        app_hashes[f"dist/speech/{notice}"] = common.digest(app / "dist/speech" / notice)
-        if app_hashes[f"dist/speech/{notice}"] != common.digest(ROOT / "vendor/whisper" / notice):
-            common.fail(f"음성 부품 고지를 복사하는 도중 내용이 바뀌었어: {notice}")
+    # On-device speech: the stock whisper.node builds (Vulkan first, then CPU). transcribe.cpp follows the source notices below.
+    speech_cache = ROOT / "artifacts" / "cache" / f"whisper-node-{common.WHISPER_NODE}"
+    speech_cache.mkdir(parents=True, exist_ok=True)
+    common.install_speech(app, common.speech_natives(speech_cache, f"linux-{arch}"), app_hashes)
     # The CLI wrapper (resources/bin/lair) sits outside the app directory. Record its hash in cli_shell_sha256 separately from app_sha256.
     common.install_cli_shell(stage / "resources", CLI_COMMAND, app_hashes)
     minimal = {"name": "lair-next", "productName": "Lair", "version": version,
@@ -856,16 +853,18 @@ def stage_app(arch, archive, run_directory, version, tag, settings, source_hashe
         common.fail("앱 라이선스 파일을 복사하는 도중 내용이 바뀌었어.")
     app_hashes["package.json"] = common.digest(app / "package.json")
     common.install_source_notices(app, app_hashes)
-    notice_hashes = {path: app_hashes[path] for path in common.third_party_notice_paths() if path in app_hashes}
-    missing = [path for path in common.third_party_notice_paths() if path not in notice_hashes]
+    speech_notices, _sizes = common.install_transcribe(app, f"linux-{arch}", app_hashes, built_hashes)
+    notices = (*common.THIRD_PARTY_NOTICE_ENTRIES, *speech_notices)
+    notice_hashes = {path: app_hashes[path] for path in common.third_party_notice_paths(notices) if path in app_hashes}
+    missing = [path for path in common.third_party_notice_paths(notices) if path not in notice_hashes]
     if missing:
         common.fail("꾸러미에 실을 제삼자 고지가 빠졌어:\n" + "\n".join(f"- {path}" for path in missing))
-    app_hashes["THIRD-PARTY-NOTICES.txt"] = common.write_third_party_notices_index(app)
+    app_hashes["THIRD-PARTY-NOTICES.txt"] = common.write_third_party_notices_index(app, notices)
     common.write_new(app / "build.json", common.json_text(common.build_info_value(tag, settings)))
     app_hashes["build.json"] = common.digest(app / "build.json")
     # Check each ELF file's architecture.
     check_elf(renamed, arch, f"{arch} {PACKAGE}", rows)
-    for relative_path in sorted(path for path in app_hashes if path.endswith(("/pty.node", "/robotjs.node", "-linux-x64.node", "-linux-arm64.node"))):
+    for relative_path in sorted(path for path in app_hashes if path.endswith(("/pty.node", "/robotjs.node", "/index.node", "-linux-x64.node", "-linux-arm64.node"))):
         check_elf(app / relative_path, arch, f"{arch} {relative_path.rsplit('/', 1)[-1]}", rows)
     return stage_root, stage, app_hashes, notice_hashes, minimal
 

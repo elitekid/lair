@@ -295,6 +295,8 @@ function callWorker(target: Selection, request: Record<string, unknown>, timeout
 export function microphoneAccess(): Promise<boolean> {
   // Development runs using Chromium fake devices never open a real microphone.
   if (app.commandLine.hasSwitch('use-fake-device-for-media-stream')) return Promise.resolve(true);
+  // Linux has no per-app microphone permission, and Electron has no getMediaAccessStatus there.
+  if (process.platform === 'linux') return Promise.resolve(true);
   const access = systemPreferences.getMediaAccessStatus('microphone');
   if (access === 'granted') return Promise.resolve(true);
   if (process.platform === 'darwin' && access === 'not-determined') return systemPreferences.askForMediaAccess('microphone');

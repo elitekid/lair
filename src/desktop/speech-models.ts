@@ -16,8 +16,8 @@ import { chooseModel, hasGpu as gpuRule } from './speech-rules';
 import { sha256File } from './update/download';
 
 export type Model = typeof SPEECH_MODELS[number];
-const hasTranscribe = process.platform === 'darwin' || (process.platform === 'win32' && process.arch === 'x64')
-  || (process.platform === 'linux' && !app.isPackaged);
+// Windows ARM64 has no transcribe.cpp build.
+const hasTranscribe = process.platform !== 'win32' || process.arch === 'x64';
 const availableModels = SPEECH_MODELS.filter(item => hasTranscribe || item.engine === 'whisper');
 const LANGUAGES: SpeechLanguage[] = ['ko', 'auto', 'en'];
 const STALL_MS = 30_000;

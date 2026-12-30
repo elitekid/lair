@@ -158,15 +158,27 @@ FONT_VENDOR = "vendor/fonts"
 # ARM64 has no vendored build, so it ships the stock npm Vulkan and CPU builds (30 s window) in load order.
 WHISPER_NODE = "1.1.3"
 SPEECH_NATIVES = {
-    "x64": (
+    "win32-x64": (
         ("win32-x64-vulkan", "node-whisper-win32-x64-vulkan",
          "sha512-zOJGQ/k81MK9uc7+srkr+AAqixT7rt+iyPOtLZoLa+K3WyodWbQ+Nx2688yA1LrKG/xr22O9ZAq9drkuuRrtWw=="),
     ),
-    "arm64": (
+    "win32-arm64": (
         ("win32-arm64-vulkan", "node-whisper-win32-arm64-vulkan",
          "sha512-YTycFde4YZCF18PFsuVzRoRn14Vnqbwie1COXrLG2EBgHORgOyhoNdr3Y+5BhORHrjCsvckrG81iF1Uz1Mey+g=="),
         ("win32-arm64", "node-whisper-win32-arm64",
          "sha512-UdorqfFk9okPq8d7pQQnsRpspWeTjKTcF349wYM7/R2mM8qHLohRc8H2V4XDYkbuHxsXsAALlN0qr/j+/buNOg=="),
+    ),
+    "linux-x64": (
+        ("linux-x64-vulkan", "node-whisper-linux-x64-vulkan",
+         "sha512-06z1nUcSEXmvRgiKWDVuUHmKMZFiyCXrqTBJix/NdRLWybewzFNjm98LxPQbeDm2ZKbiYUE2XEuSj0fs/j4gAw=="),
+        ("linux-x64", "node-whisper-linux-x64",
+         "sha512-hm//o20nioHQ+7s/idIvnYStz+QdN3n9/psbNJdUf7PciV2orpf6OuWwfDBcme22IwgDOSrCYsWDdO0/08pf5w=="),
+    ),
+    "linux-arm64": (
+        ("linux-arm64-vulkan", "node-whisper-linux-arm64-vulkan",
+         "sha512-oyzhRi42v9tGlTE8foQShfZZSxXhLFhHCPPWH4+0OPMcKfNCuhBWXcDiZmUEqoc+7/WAFZiQzQUTbNqKp80vzA=="),
+        ("linux-arm64", "node-whisper-linux-arm64",
+         "sha512-Rxfaa/QMFjCEghaSdimRBURXoJhpfvODwDZHNAaIHkukSwwZcdEhMm4I/L2A6fdrQilvpBBTuJIPZSWNIJ+dbQ=="),
     ),
 }
 SPEECH_CPU = "vendor/whisper/win32-x64/index.node"
@@ -176,7 +188,10 @@ TRANSCRIBE_TARGETS = {
     "darwin-arm64": "@transcribe-cpp/darwin-arm64-metal",
     "darwin-x64": "@transcribe-cpp/darwin-x64-cpu",
     "win32-x64": "@transcribe-cpp/win32-x64-cpu-vulkan",
+    "linux-x64": "@transcribe-cpp/linux-x64-cpu-vulkan",
+    "linux-arm64": "@transcribe-cpp/linux-arm64-cpu-vulkan",
 }
+TRANSCRIBE_LIBRARIES = {"darwin": (".dylib",), "win32": (".dll",), "linux": (".so",)}
 SPEECH_LICENSE = re.compile(r"(?:licen[cs]e|notice|copyright|third.party)[^/]*$|(?:^|/)licen[cs]es/", re.I)
 # DLLs of the Visual C++ runtime. Windows does not include them.
 VC_RUNTIME = re.compile(r"(?:concrt|msvcp|vccorlib|vcomp|vcruntime)\d+(?:_\w+)?\.dll")
@@ -671,7 +686,7 @@ def transcribe_packages(platform):
     return {
         "transcribe-cpp": js,
         "koffi": js,
-        TRANSCRIBE_TARGETS[platform]: (".dll",) if platform == "win32-x64" else (".dylib",),
+        TRANSCRIBE_TARGETS[platform]: TRANSCRIBE_LIBRARIES[platform.split("-")[0]],
         f"@koromix/koffi-{platform}": (".node",),
     }
 
@@ -904,7 +919,7 @@ def install_speech_archive(folder, name, locked, platform):
     if url != f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{locked['version']}.tgz":
         fail(f"npm 공식 음성 부품 주소가 아니야: {url}")
     archive = verified_speech_archive(cache, url, locked["integrity"])
-    suffixes = (".js", ".mjs", ".cjs", ".json", ".node") + ((".dll",) if platform == "win32-x64" else (".dylib", ".metallib"))
+    suffixes = (".js", ".mjs", ".cjs", ".json", ".node", ".metallib", *TRANSCRIBE_LIBRARIES[platform.split("-")[0]])
     unpacked = 0
     with tarfile.open(archive, "r:gz") as bundle:
         for member in bundle:
@@ -977,10 +992,35 @@ def install_transcribe(app, platform, app_hashes, built_hashes):
     return notices, sizes
 
 
-def speech_natives(cache, arch):
+def install_speech(app, speech, app_hashes):
+    """Bundle speech modules and MIT notices and write the runtime module list to dist/speech/native.json."""
+    listed = []
+    for native in speech:
+        relative_path = f"dist/speech/native/{native['name']}/index.node"
+        target = app / relative_path
+        target.parent.mkdir(parents=True, exist_ok=False)
+        with target.open("xb") as output:
+            output.write(native["data"])
+        app_hashes[relative_path] = digest(target)
+        if app_hashes[relative_path] != native["source"]["index_node_sha256"]:
+            fail("음성 부품을 쓰는 도중 내용이 바뀌었어. 이 결과는 사용하지 말고 다시 포장해 줘.")
+        listed.append({"file": f"native/{native['name']}/index.node", "fastWindow": native["fastWindow"], "vulkan": native["vulkan"]})
+    shutil.copyfile(ROOT / "vendor/whisper" / SPEECH_VAD, app / "dist/speech" / SPEECH_VAD)
+    app_hashes[f"dist/speech/{SPEECH_VAD}"] = digest(app / "dist/speech" / SPEECH_VAD)
+    if app_hashes[f"dist/speech/{SPEECH_VAD}"] != digest(ROOT / "vendor/whisper" / SPEECH_VAD):
+        fail("말소리 판별 모델을 복사하는 도중 내용이 바뀌었어.")
+    write_new(app / "dist/speech/native.json", json.dumps(listed) + "\n")
+    app_hashes["dist/speech/native.json"] = digest(app / "dist/speech/native.json")
+    for notice in SPEECH_NOTICES:
+        shutil.copyfile(ROOT / "vendor/whisper" / notice, app / "dist/speech" / notice)
+        app_hashes[f"dist/speech/{notice}"] = digest(app / "dist/speech" / notice)
+        if app_hashes[f"dist/speech/{notice}"] != digest(ROOT / "vendor/whisper" / notice):
+            fail(f"음성 부품 고지를 복사하는 도중 내용이 바뀌었어: {notice}")
+
+def speech_natives(cache, platform):
     """Verify the official npm downloads and return index.node bytes and provenance in load order, including the vendored CPU build on x64."""
     natives = []
-    for name, package, integrity in SPEECH_NATIVES[arch]:
+    for name, package, integrity in SPEECH_NATIVES[platform]:
         url = f"https://registry.npmjs.org/@fugood/{package}/-/{package}-{WHISPER_NODE}.tgz"
         archive = verified_speech_archive(cache, url, integrity)
         with tarfile.open(archive, "r:gz") as bundle:
@@ -992,7 +1032,7 @@ def speech_natives(cache, arch):
                         "source": {"package": f"@fugood/{package}", "version": WHISPER_NODE, "tarball_url": url,
                                    "integrity": integrity, "tarball_sha256": digest(archive),
                                    "index_node_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}})
-    if arch != "x64":
+    if platform != "win32-x64":
         return natives
     regular(ROOT / SPEECH_CPU)
     data = (ROOT / SPEECH_CPU).read_bytes()
@@ -1200,7 +1240,7 @@ def main():
     speech_cache.mkdir(parents=True, exist_ok=True)
     if speech_cache.resolve() != speech_cache.absolute():
         fail("음성 부품 캐시 폴더가 심볼릭 링크를 경유하므로 중단했어.")
-    speech = speech_natives(speech_cache, arch)
+    speech = speech_natives(speech_cache, f"win32-{arch}")
     tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:10]
     name = f"Lair-{version}-{platform}-{tag}"
     run_directory = artifacts / name
@@ -1260,29 +1300,7 @@ def main():
     app_hashes[relative_path] = digest(target)
     if app_hashes[relative_path] != digest(source):
         fail(f"원격 화면 부품을 복사하는 도중 내용이 바뀌었어: {relative_path}")
-    # Bundle speech modules and MIT notices and write the Windows runtime module list to dist/speech/native.json.
-    listed = []
-    for native in speech:
-        relative_path = f"dist/speech/native/{native['name']}/index.node"
-        target = app / relative_path
-        target.parent.mkdir(parents=True, exist_ok=False)
-        with target.open("xb") as output:
-            output.write(native["data"])
-        app_hashes[relative_path] = digest(target)
-        if app_hashes[relative_path] != native["source"]["index_node_sha256"]:
-            fail("음성 부품을 쓰는 도중 내용이 바뀌었어. 이 결과는 사용하지 말고 다시 포장해 줘.")
-        listed.append({"file": f"native/{native['name']}/index.node", "fastWindow": native["fastWindow"], "vulkan": native["vulkan"]})
-    shutil.copyfile(ROOT / "vendor/whisper" / SPEECH_VAD, app / "dist/speech" / SPEECH_VAD)
-    app_hashes[f"dist/speech/{SPEECH_VAD}"] = digest(app / "dist/speech" / SPEECH_VAD)
-    if app_hashes[f"dist/speech/{SPEECH_VAD}"] != digest(ROOT / "vendor/whisper" / SPEECH_VAD):
-        fail("말소리 판별 모델을 복사하는 도중 내용이 바뀌었어.")
-    write_new(app / "dist/speech/native.json", json.dumps(listed) + "\n")
-    app_hashes["dist/speech/native.json"] = digest(app / "dist/speech/native.json")
-    for notice in SPEECH_NOTICES:
-        shutil.copyfile(ROOT / "vendor/whisper" / notice, app / "dist/speech" / notice)
-        app_hashes[f"dist/speech/{notice}"] = digest(app / "dist/speech" / notice)
-        if app_hashes[f"dist/speech/{notice}"] != digest(ROOT / "vendor/whisper" / notice):
-            fail(f"음성 부품 고지를 복사하는 도중 내용이 바뀌었어: {notice}")
+    install_speech(app, speech, app_hashes)
     minimal = {"name": "lair-next", "productName": "Lair", "version": version,
                "license": "Apache-2.0", "private": True, "main": "dist/desktop/main.cjs"}
     write_new(app / "package.json", json_text(minimal))
