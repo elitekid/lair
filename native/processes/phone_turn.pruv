@@ -1,6 +1,7 @@
 // Only the first nonempty line of asyncReplyDisplay reaches a phone summary.
-// Validate every row, but decode only the first question. The remote gateway
-// runs in its own process/worker with the default Korean UI language.
+// Validate every row, but decode only the first question for that summary.
+// A nonempty template requests all the answer lines for a session export.
+// The remote gateway uses the default Korean UI language.
 fn phone_turn_tag(s: [u16], at: i64, tag: str) -> bool {
   if at < 0 || at > len(s)-len(tag) { return false; }
   for i in 0..len(tag) {
@@ -9,7 +10,7 @@ fn phone_turn_tag(s: [u16], at: i64, tag: str) -> bool {
   return true;
 }
 
-fn phone_turn_question(d: crate::json::JsonDocument) -> [u16] ! alloc
+fn phone_turn_question(d: crate::json::JsonDocument, template: str) -> [u16] ! alloc
   requires crate::json::doc_members(d)
 {
   let mut line: [u16] = alloc(0,0);
@@ -22,12 +23,19 @@ fn phone_turn_question(d: crate::json::JsonDocument) -> [u16] ! alloc
   {
     let row: [i64; 13] = crate::access::fields(d,j,["question","answer","questionItemId","","","","","","","","","",""]);
     if rg_kind(d,row[0]) != 4 || rg_kind(d,row[1]) != 4 || (row[2] >= 0 && rg_kind(d,row[2]) != 4) {
+      arr_truncate(inout line,0);
       return move line;
+    }
+    if len(template) > 0 {
+      if len(line) > 0 { arr_push(inout line,10,10); }
+      let title: [u16] = phone_units(d,row[0]);
+      let answer: [u16] = phone_units(d,row[1]);
+      se_format(inout line,template,"{title}",title,"{answer}",answer,"",answer);
     }
     if first < 0 { first = row[0]; }
     j = phone_next(d,j);
   }
-  if first >= 0 {
+  if first >= 0 && len(template) == 0 {
     phone_literal(inout line,"질문: ");
     let question: [u16] = phone_units(d,first);
     phone_append(inout line,question,0,len(question));
@@ -63,7 +71,7 @@ fn phone_turn_inner_json(s: [u16], start: i64, end: i64) -> [u8] ! alloc
   return move bytes;
 }
 
-fn phone_turn_block(s: [u16], start: i64, end: i64, open_len: i64, close: str) -> [u16] ! alloc
+fn phone_turn_block(s: [u16], start: i64, end: i64, open_len: i64, close: str, template: str) -> [u16] ! alloc
   requires 0 <= start && start <= end && end <= len(s) && 0 <= open_len
 {
   let empty: [u16] = alloc(0,0);
@@ -88,7 +96,7 @@ fn phone_turn_block(s: [u16], start: i64, end: i64, open_len: i64, close: str) -
   let bytes: [u8] = phone_turn_inner_json(s,a,b);
   match crate::parse::parse_json(bytes) {
     crate::json::JsonParse::Failed(error) => { return move empty; }
-    crate::json::JsonParse::Parsed(d) => { return phone_turn_question(d); }
+    crate::json::JsonParse::Parsed(d) => { return phone_turn_question(d,template); }
   }
 }
 
@@ -109,7 +117,7 @@ fn phone_turn_first(s: [u16], limit: i64) -> [u16] ! alloc {
     // parser trims leading whitespace, and only if the first unit is <= 32.
     let whole: bool = a == 0 || s[0] <= 32;
     if whole {
-      let line: [u16] = phone_turn_block(s,a,len(s),len(open),close);
+      let line: [u16] = phone_turn_block(s,a,len(s),len(open),close,"");
       if len(line) > 0 { return phone_first(line,limit); }
     }
     if paragraph == a {
@@ -122,7 +130,7 @@ fn phone_turn_first(s: [u16], limit: i64) -> [u16] ! alloc {
         b = b+1;
       }
       if b < len(s) || !whole {
-        let part: [u16] = phone_turn_block(s,a,b,len(open),close);
+        let part: [u16] = phone_turn_block(s,a,b,len(open),close,"");
         if len(part) > 0 { return phone_first(part,limit); }
       }
     }

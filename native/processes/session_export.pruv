@@ -1,0 +1,744 @@
+// Conversation Markdown. Keep JS strings in UTF-16 through slicing and formatting.
+// Only the projected fields are present on the JSON tape.
+type SeLabels = HashMap<String,String>;
+
+fn se_label(labels: SeLabels, key: str) -> String ! alloc {
+  if let Some(value) = map_get::<String,String>(labels,key) { return string_from(value); }
+  return string_from(key);
+}
+
+fn se_named(labels: SeLabels, prefix: str, name: str) -> String ! alloc {
+  let key: String = so_cat(prefix,name);
+  if let Some(value) = map_get::<String,String>(labels,key) { return string_from(value); }
+  return string_from(name);
+}
+
+fn se_units(text: str) -> [u16] ! alloc {
+  let mut out: [u16] = alloc(0,0);
+  phone_literal(inout out,text);
+  return move out;
+}
+
+// A temporary String is not a str argument, so it passes through an owned parameter.
+fn se_put(inout out: [u16], take text: String) -> () ! alloc {
+  phone_literal(inout out,text);
+}
+
+fn se_wide(take text: String) -> [u16] ! alloc {
+  return se_units(text);
+}
+
+fn se_field(d: crate::json::JsonDocument, id: i64, key: str) -> [u16] ! alloc
+  requires crate::json::doc_members(d)
+{
+  return phone_units(d,rg_field(d,id,key));
+}
+
+fn se_rows(d: crate::json::JsonDocument, id: i64, key: str) -> [i64] ! alloc
+  requires crate::json::doc_members(d)
+{
+  return ts_values(d,rg_field(d,id,key));
+}
+
+// Substitute once, without interpreting braces in user data.
+fn se_format(inout out: [u16], template: str, x: str, a: [u16], y: str, b: [u16], z: str, c: [u16]) -> () ! alloc {
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(template)
+    invariant 0 <= start && start <= i && i <= len(template)
+    decreases len(template)-i
+  {
+    if template[i] != 123 { i = i+1; continue; }
+    let mut end: i64 = i+1;
+    while end < len(template) && template[end] != 125 && template[end] != 123
+      invariant i < end && end <= len(template)
+      decreases len(template)-end
+    { end = end+1; }
+    if end == len(template) || template[end] != 125 { i = end; continue; }
+    let token: ref str = es_span(template,i,end+1);
+    phone_literal(inout out,es_span(template,start,i));
+    if string_eq(token,x) { phone_ap_add(inout out,a); }
+    else if string_eq(token,y) { phone_ap_add(inout out,b); }
+    else if string_eq(token,z) { phone_ap_add(inout out,c); }
+    else { phone_literal(inout out,token); }
+    i = end+1;
+    start = i;
+  }
+  phone_literal(inout out,es_span(template,start,len(template)));
+}
+
+fn se_one(inout out: [u16], labels: SeLabels, key: str, x: str, a: [u16]) -> () ! alloc {
+  let template: String = se_label(labels,key);
+  se_format(inout out,template,x,a,"",a,"",a);
+}
+
+fn se_two(inout out: [u16], labels: SeLabels, key: str, x: str, a: [u16], y: str, b: [u16]) -> () ! alloc {
+  let template: String = se_label(labels,key);
+  se_format(inout out,template,x,a,y,b,"",b);
+}
+
+fn se_heading(inout out: [u16], labels: SeLabels, key: str) -> () ! alloc {
+  se_put(inout out,se_label(labels,key));
+  arr_push(inout out,10);
+}
+
+fn se_number(n: i64, grouped: bool) -> [u16] ! alloc {
+  let digits: String = ps_num(n);
+  let mut out: [u16] = alloc(0,0);
+  for i in 0..len(digits) {
+    if grouped && i > 0 && digits[i-1] != 45 && (len(digits)-i)%3 == 0 { arr_push(inout out,44); }
+    arr_push(inout out,digits[i]);
+  }
+  return move out;
+}
+
+// The host passes the local calendar minute as epoch milliseconds.
+fn se_clock(local: i64) -> [u16] ! alloc {
+  let mut bytes: [u8] = alloc(0,0);
+  if -8640000086400000 <= local && local <= 8640000086400000 { pe_calendar(inout bytes,local,true); }
+  let mut out: [u16] = alloc(0,0);
+  for i in 0..len(bytes) { arr_push(inout out,bytes[i]); }
+  return move out;
+}
+
+fn se_time(d: crate::json::JsonDocument, id: i64) -> [u16] ! alloc {
+  if rg_kind(d,id) != 3 { return se_units(""); }
+  let local: crate::access::Number = crate::access::number(d,id);
+  return se_clock(local.integer);
+}
+
+// The ellipsis is outside the budget. Filenames instead keep the exact slice.
+fn se_first(s: [u16], limit: i64, ellipsis: bool) -> [u16] ! alloc {
+  let a: i64 = phone_reply_skip(s,0);
+  let end: i64 = phone_reply_lf(s,a);
+  let mut b: i64 = end;
+  while b > a && phone_space(s[b-1])
+    invariant a <= b && b <= end
+    decreases b-a
+  { b = b-1; }
+  let cut: bool = limit >= 0 && limit < b-a;
+  if cut {
+    b = a+limit;
+    if ellipsis && b > a && s[b-1] >= 55296 && s[b-1] <= 56319 { b = b-1; }
+  }
+  let mut out: [u16] = alloc(0,0);
+  phone_append(inout out,s,a,b);
+  if cut && ellipsis { arr_push(inout out,8230); }
+  return move out;
+}
+
+fn se_code(inout out: [u16], value: [u16]) -> () ! alloc {
+  let wide: bool = phone_reply_contains(value,"`");
+  if wide { arr_push(inout out,96,96,32); } else { arr_push(inout out,96); }
+  for i in 0..len(value) {
+    if value[i] == 10 { arr_push(inout out,32); } else { arr_push(inout out,value[i]); }
+  }
+  if wide { arr_push(inout out,32,96,96); } else { arr_push(inout out,96); }
+}
+
+// Count fence starts independently of the delimiter parser. Either marker
+// toggles the flag, and either unclosed kind gets a closing backtick fence.
+fn se_block(inout out: [u16], text: [u16]) -> () ! alloc {
+  let end: i64 = phone_reply_end(text,0);
+  if end == 0 { return; }
+  let mut leading: bool = true;
+  let mut odd: bool = false;
+  for i in 0..end {
+    let c: i64 = text[i];
+    if c == 10 { leading = true; }
+    else if leading && !phone_space(c) {
+      if (c == 96 || c == 126) && i+2 < end && text[i+1] == c && text[i+2] == c { odd = !odd; }
+      leading = false;
+    }
+  }
+  phone_append(inout out,text,0,end);
+  if odd { arr_push(inout out,10,96,96,96); }
+  arr_push(inout out,10,10);
+}
+
+// Try a whole message first, since pretty-printed JSON can span paragraphs.
+// In a merged message an opening tag must start the paragraph exactly.
+fn se_display(take text: [u16], labels: SeLabels) -> [u16] ! alloc {
+  let open: str = "<send_user_message_question_reply>";
+  let close: str = "</send_user_message_question_reply>";
+  if !phone_reply_contains(text,open) { return move text; }
+  let template: String = se_label(labels,"answerLine");
+  let a: i64 = phone_reply_skip(text,0);
+  if (a == 0 || (len(text) > 0 && text[0] <= 32)) && phone_turn_tag(text,a,open) {
+    let whole: [u16] = phone_turn_block(text,a,len(text),len(open),close,template);
+    if len(whole) > 0 { return move whole; }
+  }
+  let mut out: [u16] = alloc(0,0);
+  let mut start: i64 = 0;
+  let mut kept: i64 = 0;
+  while start < len(text)
+    invariant 0 <= kept && kept <= start && start <= len(text)+2
+    decreases len(text)-start
+  {
+    let mut end: i64 = start;
+    while end < len(text)
+      invariant start <= end && end <= len(text)
+      decreases len(text)-end
+    {
+      if text[end] == 10 && end+1 < len(text) && text[end+1] == 10 { break; }
+      end = end+1;
+    }
+    if phone_turn_tag(text,start,open) {
+      let part: [u16] = phone_turn_block(text,start,end,len(open),close,template);
+      if len(part) > 0 {
+        phone_append(inout out,text,kept,start);
+        phone_ap_add(inout out,part);
+        kept = end;
+      }
+    }
+    start = end+2;
+  }
+  if kept == 0 { return move text; }
+  phone_append(inout out,text,kept,len(text));
+  return move out;
+}
+
+// Stored paths can come from a different OS. Split on both separators before
+// joining against the local data directory. Empty components count in slice(-4).
+struct SeFiles {
+  home: String, has_home: bool, chats: HashMap<String,bool>, copies: HashMap<String,String>
+}
+
+fn se_slash(c: i64) -> bool { return c == 47 || c == 92; }
+
+fn se_tail(path: str) -> i64
+  ensures result == -1 || (0 <= result && result+11 <= len(path))
+{
+  let mut a: i64 = len(path);
+  let mut count: i64 = 0;
+  while a > 0
+    invariant 0 <= a && a <= len(path) && 0 <= count && count <= 3
+    decreases a
+  {
+    if se_slash(path[a-1]) {
+      if count == 3 { break; }
+      count = count+1;
+    }
+    a = a-1;
+  }
+  if a+11 > len(path) || !es_matches(path,a,"attachments",false) { return -1; }
+  if a+11 < len(path) && !se_slash(path[a+11]) { return -1; }
+  return a;
+}
+
+fn se_known(files: SeFiles, path: str) -> bool {
+  let a: i64 = se_tail(path);
+  if a < 0 || a+11 >= len(path) { return false; }
+  let mut b: i64 = a+12;
+  while b < len(path) && !se_slash(path[b])
+    invariant a+12 <= b && b <= len(path)
+    decreases len(path)-b
+  { b = b+1; }
+  let chat: ref str = es_span(path,a+12,b);
+  return map_contains::<String,bool>(files.chats,chat);
+}
+
+fn se_kept(files: SeFiles, path: str) -> String ! alloc {
+  let a: i64 = se_tail(path);
+  if !files.has_home || a < 0 { return string_from(path); }
+  let mut tail: String = string_from("attachments");
+  let mut start: i64 = a+12;
+  while start < len(path)
+    invariant 0 <= start && start <= len(path)+1
+    decreases len(path)-start
+  {
+    let mut end: i64 = start;
+    while end < len(path) && !se_slash(path[end])
+      invariant start <= end && end <= len(path)
+      decreases len(path)-end
+    { end = end+1; }
+    if start < end {
+      ps_put(inout tail,"/");
+      ps_put(inout tail,es_span(path,start,end));
+    }
+    start = end+1;
+  }
+  return rg_join(files.home,tail);
+}
+
+fn se_record(files: SeFiles, path: str) -> String ! fs, alloc {
+  let kept: String = se_kept(files,path);
+  if !is_windows() { return move kept; }
+  let mut end: i64 = len(kept);
+  while end > 0 && (kept[end-1] == 46 || kept[end-1] == 32)
+    invariant 0 <= end && end <= len(kept)
+    decreases end
+  { end = end-1; }
+  if end == len(kept) || rg_exists(kept) { return move kept; }
+  return string_from(es_span(kept,0,end));
+}
+
+fn se_collect(inout files: SeFiles, d: crate::json::JsonDocument, id: i64) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"attachments");
+  for i in 0..len(rows) {
+    if !phone_is(d,rg_field(d,rows[i],"mode"),"copy") { continue; }
+    let token: i64 = rg_field(d,rows[i],"path");
+    let path: String = rg_string(d,token);
+    let now: String = se_record(files,path);
+    // Keep distinct UTF-16 map keys even when the filesystem sees U+FFFD.
+    let original: String = dg_field(d,token,false);
+    if len(files.copies) < ES_MAX {
+      files.copies = map_insert::<String,String>(move files.copies,move original,string_from(now));
+    }
+    if !string_eq(path,now) && len(files.copies) < ES_MAX {
+      let key: String = dg_new_text(now);
+      files.copies = map_insert::<String,String>(move files.copies,move key,move now);
+    }
+  }
+}
+
+fn se_files(d: crate::json::JsonDocument, turns: [i64]) -> SeFiles ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let home: i64 = rg_field(d,0,"home");
+  let mut files: SeFiles = SeFiles { home: rg_string(d,home), has_home: rg_kind(d,home) == 4,
+    chats: map_new::<String,bool>(), copies: map_new::<String,String>() };
+  let chats: [i64] = se_rows(d,0,"chats");
+  for i in 0..len(chats) {
+    let chat: String = rg_string(d,chats[i]);
+    if len(files.chats) < ES_MAX { files.chats = map_insert::<String,bool>(move files.chats,move chat,true); }
+  }
+  for i in 0..len(turns) {
+    se_collect(inout files,d,turns[i]);
+    let steers: [i64] = se_rows(d,turns[i],"steers");
+    for j in 0..len(steers) { se_collect(inout files,d,steers[j]); }
+  }
+  return files;
+}
+
+fn se_attachments(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, files: SeFiles) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"attachments");
+  if len(rows) == 0 { return; }
+  se_heading(inout out,labels,"exportDoc.attachments");
+  for i in 0..len(rows) {
+    let stored: bool = phone_is(d,rg_field(d,rows[i],"mode"),"copy");
+    let token: i64 = rg_field(d,rows[i],"path");
+    let original: String = dg_field(d,token,false);
+    let mut path: String = string_new();
+    if let Some(mapped) = map_get::<String,String>(files.copies,original) { path = string_from(mapped); }
+    else { path = rg_string(d,token); }
+    let show: bool = !stored || rg_exists(path);
+    phone_literal(inout out,"- ");
+    phone_ap_add(inout out,se_field(d,rows[i],"name"));
+    if show {
+      phone_literal(inout out," (");
+      se_code(inout out,se_units(path));
+    }
+    if stored { se_put(inout out,se_label(labels,"exportDoc.attachmentCopy")); }
+    if show { arr_push(inout out,41); }
+    arr_push(inout out,10);
+  }
+  arr_push(inout out,10);
+}
+
+// A backup that exists wins over a guessed relocation. The inside bit comes
+// from folder_batch, using the original path only when no copy or chat matched.
+fn se_results(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, files: SeFiles, changed: HashMap<String,i64>) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"results");
+  let mut started: bool = false;
+  for i in 0..len(rows) {
+    let token: i64 = rg_field(d,rows[i],"path");
+    if pe_has(changed,pe_span(d,token)) { continue; }
+    let original: String = dg_field(d,token,false);
+    let mut path: String = rg_string(d,token);
+    let mut stored: bool = true;
+    if let Some(mapped) = map_get::<String,String>(files.copies,original) {
+      path = string_from(mapped);
+    } else if se_known(files,path) {
+      if !rg_exists(path) { path = se_record(files,path); }
+    } else { stored = phone_truth(d,rg_field(d,rows[i],"inside")); }
+    if stored && !rg_exists(path) { continue; }
+    if !started { se_heading(inout out,labels,"exportDoc.results"); started = true; }
+    phone_literal(inout out,"- ");
+    se_code(inout out,se_units(path));
+    if phone_is(d,rg_field(d,rows[i],"source"),"changed") {
+      se_put(inout out,se_label(labels,"exportDoc.resultChanged"));
+    }
+    arr_push(inout out,10);
+  }
+  if started { arr_push(inout out,10); }
+}
+
+fn se_steers(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"steers");
+  if len(rows) == 0 { return; }
+  se_heading(inout out,labels,"exportDoc.steers");
+  for i in 0..len(rows) {
+    let text: [u16] = se_field(d,rows[i],"text");
+    let display: [u16] = se_display(move text,labels);
+    phone_literal(inout out,"- ");
+    phone_ap_add(inout out,se_time(d,rg_field(d,rows[i],"created")));
+    phone_literal(inout out," · ");
+    phone_ap_add(inout out,se_first(display,2000,true));
+    arr_push(inout out,10);
+  }
+  arr_push(inout out,10);
+}
+
+fn se_question(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, status: str) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let question: [u16] = se_first(se_field(d,id,"question"),300,true);
+  let answer: i64 = rg_field(d,id,"answer");
+  let mut value: [u16] = phone_units(d,answer);
+  if rg_kind(d,answer) != 4 {
+    let mut key: str = "exportDoc.answer.ended";
+    if string_eq(status,"pending") { key = "exportDoc.answer.pending"; }
+    else if string_eq(status,"declined") { key = "exportDoc.answer.declined"; }
+    se_put(inout value,se_label(labels,key));
+  }
+  let line: [u16] = se_first(value,500,true);
+  se_two(inout out,labels,"exportDoc.question","{question}",question,"{answer}",line);
+  arr_push(inout out,10);
+}
+
+fn se_approvals(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"approvals");
+  let mut started: bool = false;
+  for i in 0..len(rows) {
+    let kind: i64 = rg_field(d,rows[i],"kind");
+    let status: String = rg_string(d,rg_field(d,rows[i],"status"));
+    if phone_is(d,kind,"question") {
+      let questions: [i64] = se_rows(d,rows[i],"questions");
+      for j in 0..len(questions) {
+        if !started { se_heading(inout out,labels,"exportDoc.approvals"); started = true; }
+        se_question(inout out,d,questions[j],labels,status);
+      }
+    } else {
+      if !started { se_heading(inout out,labels,"exportDoc.approvals"); started = true; }
+      phone_literal(inout out,"- ");
+      if phone_is(d,kind,"command") { se_put(inout out,se_label(labels,"exportDoc.approvalKind.command")); }
+      else { se_put(inout out,se_label(labels,"exportDoc.approvalKind.change")); }
+      arr_push(inout out,32);
+      se_put(inout out,se_named(labels,"exportDoc.approval.",status));
+      let command: [u16] = se_field(d,rows[i],"command");
+      if len(command) > 0 {
+        phone_literal(inout out,": ");
+        se_code(inout out,se_first(command,300,true));
+      }
+      arr_push(inout out,10);
+    }
+  }
+  if started { arr_push(inout out,10); }
+}
+
+fn se_status(labels: SeLabels, status: str) -> String ! alloc {
+  if string_eq(status,"waiting-approval") { return se_label(labels,"exportDoc.turn.waitingApproval"); }
+  return se_named(labels,"exportDoc.turn.",status);
+}
+
+fn se_reply(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let status: String = rg_string(d,rg_field(d,id,"status"));
+  let title: [u16] = se_wide(se_status(labels,status));
+  se_one(inout out,labels,"exportDoc.reply","{status}",title);
+  let completed: i64 = rg_field(d,id,"completed");
+  if completed >= 0 {
+    phone_literal(inout out," · ");
+    phone_ap_add(inout out,se_time(d,completed));
+  }
+  arr_push(inout out,10,10);
+  let raw: [u16] = se_field(d,id,"reply");
+  if pv_running(d,id) {
+    let visible: [u16] = phone_reply_visible(raw,true);
+    se_block(inout out,visible);
+  } else if phone_reply_contains(raw,"<<<") {
+    let body: [u16] = phone_reply_blocks(raw,false,false);
+    se_block(inout out,body);
+  } else { se_block(inout out,raw); }
+  let error: [u16] = se_field(d,id,"error");
+  if len(error) > 0 {
+    let mut key: str = "exportDoc.reason.failed";
+    if string_eq(status,"interrupted") { key = "exportDoc.reason.interrupted"; }
+    else if string_eq(status,"unknown") { key = "exportDoc.reason.unknown"; }
+    phone_literal(inout out,"> ");
+    se_put(inout out,se_label(labels,key));
+    phone_literal(inout out,": ");
+    phone_ap_add(inout out,se_first(error,1000,true));
+    arr_push(inout out,10,10);
+  }
+}
+
+fn se_report(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let keys: [str; 2] = ["verified","remaining"];
+  let mut started: bool = false;
+  for i in 0..2 {
+    let rows: [i64] = se_rows(d,id,keys[i]);
+    if len(rows) == 0 { continue; }
+    if !started { se_heading(inout out,labels,"exportDoc.report"); started = true; }
+    let name: String = se_label(labels,keys[i]);
+    for j in 0..len(rows) {
+      phone_literal(inout out,"- ");
+      phone_literal(inout out,name);
+      phone_literal(inout out,": ");
+      phone_ap_add(inout out,se_first(phone_units(d,rows[j]),1000,true));
+      arr_push(inout out,10);
+    }
+  }
+  if started { arr_push(inout out,10); }
+}
+
+fn se_changes(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, files: SeFiles) -> () ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"changes");
+  let mut changed: HashMap<String,i64> = pe_map();
+  if len(rows) > 0 {
+    se_heading(inout out,labels,"exportDoc.changes");
+    for i in 0..len(rows) {
+      let path: i64 = rg_field(d,rows[i],"path");
+      // JSON.stringify gives equal JS paths identical tokens, even with lone surrogates.
+      pe_set(inout changed,pe_span(d,path),1);
+      let kind: String = rg_string(d,rg_field(d,rows[i],"kind"));
+      phone_literal(inout out,"- ");
+      se_code(inout out,phone_units(d,path));
+      phone_literal(inout out," · ");
+      se_put(inout out,se_named(labels,"exportDoc.change.",kind));
+      phone_literal(inout out," (+");
+      phone_ap_text(inout out,d,rg_field(d,rows[i],"added"));
+      phone_literal(inout out," −");
+      phone_ap_text(inout out,d,rg_field(d,rows[i],"removed"));
+      arr_push(inout out,41,10);
+    }
+    let dropped: i64 = rg_field(d,id,"dropped");
+    if phone_truth(d,dropped) {
+      let mut count: [u16] = alloc(0,0);
+      phone_ap_text(inout count,d,dropped);
+      se_one(inout out,labels,"exportDoc.changesMore","{count}",count);
+      arr_push(inout out,10);
+    }
+    arr_push(inout out,10);
+  }
+  se_results(inout out,d,id,labels,files,changed);
+}
+
+fn se_delegations(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, engines: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,id,"delegations");
+  if len(rows) == 0 { return; }
+  se_heading(inout out,labels,"exportDoc.delegations");
+  for i in 0..len(rows) {
+    let engine: String = rg_string(d,rg_field(d,rows[i],"engine"));
+    let model: i64 = rg_field(d,rows[i],"model");
+    let mode: String = rg_string(d,rg_field(d,rows[i],"mode"));
+    let status: String = rg_string(d,rg_field(d,rows[i],"status"));
+    phone_literal(inout out,"- ");
+    se_put(inout out,se_label(engines,engine));
+    arr_push(inout out,32);
+    // The original template interpolates even an absent command model.
+    if model < 0 { phone_literal(inout out,"undefined"); }
+    else { phone_ap_text(inout out,d,model); }
+    phone_literal(inout out," · ");
+    se_put(inout out,se_named(labels,"mode.",mode));
+    phone_literal(inout out," · ");
+    se_put(inout out,se_named(labels,"exportDoc.delegationStatus.",status));
+    phone_literal(inout out,": ");
+    phone_ap_add(inout out,se_first(se_field(d,rows[i],"task"),300,true));
+    arr_push(inout out,10);
+  }
+  arr_push(inout out,10);
+}
+
+fn se_history(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels, engines: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let handoff: i64 = rg_field(d,id,"handoff");
+  if phone_truth(d,handoff) {
+    let origins: [i64] = se_rows(d,handoff,"from");
+    let mut names: [u16] = alloc(0,0);
+    for i in 0..len(origins) {
+      if i > 0 { phone_literal(inout names,"·"); }
+      let origin: String = rg_string(d,origins[i]);
+      se_put(inout names,se_label(engines,origin));
+    }
+    let chars: [u16] = se_number(ps_int(d,handoff,"chars"),true);
+    se_two(inout out,labels,"exportDoc.handoff","{engines}",names,"{chars}",chars);
+    arr_push(inout out,10,10);
+  }
+  if rg_kind(d,rg_field(d,id,"delivery")) == 3 {
+    let count: [u16] = se_number(ps_int(d,id,"delivery"),false);
+    se_one(inout out,labels,"exportDoc.delivery","{count}",count);
+    arr_push(inout out,10,10);
+  }
+}
+
+fn se_usage(inout out: [u16], d: crate::json::JsonDocument, id: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  let usage: i64 = rg_field(d,id,"usage");
+  if phone_truth(d,usage) {
+    let input: [u16] = se_number(ps_int(d,usage,"input"),true);
+    let output: [u16] = se_number(ps_int(d,usage,"output"),true);
+    se_two(inout out,labels,"exportDoc.usage","{input}",input,"{output}",output);
+    arr_push(inout out,10,10);
+  }
+  let rows: [i64] = se_rows(d,id,"compactions");
+  for i in 0..len(rows) {
+    let time: [u16] = se_time(d,rg_field(d,rows[i],"created"));
+    let automatic: bool = phone_is(d,rg_field(d,rows[i],"trigger"),"auto");
+    let key: str = if automatic { "exportDoc.trigger.auto" } else { "exportDoc.trigger.manual" };
+    let trigger: [u16] = se_wide(se_label(labels,key));
+    let state: String = ps_field(d,rows[i],"status");
+    let status: [u16] = se_wide(se_status(labels,state));
+    let template: String = se_label(labels,"exportDoc.compaction");
+    se_format(inout out,template,"{time}",time,"{trigger}",trigger,"{status}",status);
+    arr_push(inout out,10,10);
+  }
+}
+
+fn se_turn(inout out: [u16], d: crate::json::JsonDocument, id: i64, n: i64, labels: SeLabels, engines: SeLabels, files: SeFiles) -> () ! fs, alloc
+  requires crate::json::doc_members(d) && crate::json::doc_counts(d)
+{
+  phone_literal(inout out,"---\n\n");
+  let index: [u16] = se_number(n,false);
+  let created: [u16] = se_time(d,rg_field(d,id,"created"));
+  se_two(inout out,labels,"exportDoc.request","{n}",index,"{time}",created);
+  let id_of_engine: String = ps_field(d,id,"engine");
+  let engine: String = se_label(engines,id_of_engine);
+  if len(engine) > 0 {
+    phone_literal(inout out," · ");
+    phone_literal(inout out,engine);
+    let model: [u16] = se_field(d,id,"model");
+    if len(model) > 0 { arr_push(inout out,32); phone_ap_add(inout out,model); }
+  }
+  arr_push(inout out,10,10);
+  se_history(inout out,d,id,labels,engines);
+  let prompt: [u16] = se_field(d,id,"prompt");
+  if phone_reply_skip(prompt,0) < len(prompt) {
+    let display: [u16] = se_display(move prompt,labels);
+    se_block(inout out,display);
+  }
+  se_attachments(inout out,d,id,labels,files);
+  se_steers(inout out,d,id,labels);
+  se_approvals(inout out,d,id,labels);
+  se_reply(inout out,d,id,labels);
+  se_report(inout out,d,id,labels);
+  se_changes(inout out,d,id,labels,files);
+  se_delegations(inout out,d,id,labels,engines);
+  se_usage(inout out,d,id,labels);
+}
+
+fn se_header(inout out: [u16], d: crate::json::JsonDocument, count: i64, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let title: [u16] = se_first(se_field(d,0,"title"),300,true);
+  phone_literal(inout out,"# ");
+  if len(title) == 0 { se_put(inout out,se_label(labels,"exportDoc.untitled")); }
+  else { phone_ap_add(inout out,title); }
+  arr_push(inout out,10,10);
+  if pe_true(d,"noFolder") {
+    phone_literal(inout out,"- ");
+    se_put(inout out,se_label(labels,"noFolder"));
+  } else {
+    let mut path: [u16] = alloc(0,0);
+    se_code(inout path,se_field(d,0,"projectPath"));
+    se_one(inout out,labels,"exportDoc.head.folder","{path}",path);
+  }
+  arr_push(inout out,10);
+  let created: [u16] = se_time(d,rg_field(d,0,"created"));
+  let updated: [u16] = se_time(d,rg_field(d,0,"updated"));
+  let total: [u16] = se_number(count,true);
+  let template: String = se_label(labels,"exportDoc.head.times");
+  se_format(inout out,template,"{created}",created,"{updated}",updated,"{count}",total);
+  arr_push(inout out,10);
+  let now: [u16] = se_time(d,rg_field(d,0,"now"));
+  se_one(inout out,labels,"exportDoc.head.exported","{time}",now);
+  arr_push(inout out,10);
+  se_heading(inout out,labels,"exportDoc.head.included");
+  let mut pending: [u16] = alloc(0,0);
+  let queued: i64 = pe_int(d,"pending");
+  if queued > 0 {
+    let quantity: [u16] = se_number(queued,false);
+    se_one(inout pending,labels,"exportDoc.head.pending","{count}",quantity);
+  }
+  se_one(inout out,labels,"exportDoc.head.excluded","{pending}",pending);
+  arr_push(inout out,10,10);
+}
+
+fn se_memories(inout out: [u16], d: crate::json::JsonDocument, labels: SeLabels) -> () ! alloc
+  requires crate::json::doc_members(d)
+{
+  let rows: [i64] = se_rows(d,0,"memories");
+  if len(rows) == 0 { return; }
+  phone_literal(inout out,"---\n\n");
+  se_heading(inout out,labels,"exportDoc.memories");
+  arr_push(inout out,10);
+  for i in 0..len(rows) {
+    phone_literal(inout out,"- ");
+    phone_ap_add(inout out,se_first(phone_units(d,rows[i]),1000,true));
+    arr_push(inout out,10);
+  }
+}
+
+// Pack the final JS string as UTF-16LE. Collapse LF runs across the entire
+// document (including code blocks), trim the end and leave one terminal LF.
+fn se_pack(text: [u16], markdown: bool) -> [u8] ! alloc {
+  let end: i64 = if markdown { phone_reply_end(text,0) } else { len(text) };
+  let mut out: [u8] = alloc(0,0);
+  if end <= (ES_MAX-2)/2 { arr_reserve(inout out,2*end+2); }
+  for i in 0..end {
+    let c: i64 = text[i];
+    if markdown && c == 10 && i >= 2 && text[i-1] == 10 && text[i-2] == 10 { continue; }
+    arr_push(inout out,c%256,c/256);
+  }
+  if markdown { arr_push(inout out,10,0); }
+  return move out;
+}
+
+pub fn session_markdown(projection: str, labels: HashMap<String,String>, engines: HashMap<String,String>) -> [u8] ! fs, alloc {
+  match es_json(projection) {
+    crate::json::JsonParse::Failed(error) => { return pe_empty(); }
+    crate::json::JsonParse::Parsed(d) => {
+      let turns: [i64] = se_rows(d,0,"turns");
+      let files: SeFiles = se_files(d,turns);
+      let mut out: [u16] = alloc(0,0);
+      se_header(inout out,d,len(turns),labels);
+      for i in 0..len(turns) { se_turn(inout out,d,turns[i],i+1,labels,engines,files); }
+      se_memories(inout out,d,labels);
+      return se_pack(out,true);
+    }
+  }
+}
+
+pub fn session_export_name(title: [u16], now: i64, fallback: str) -> [u8] ! alloc {
+  let mut line: [u16] = se_first(title,40,false);
+  let size: i64 = len(line);
+  for i in 0..size
+    invariant len(line) == size
+  {
+    let c: i64 = line[i];
+    if c < 32 || c == 127 || c == 92 || c == 47 || c == 58 || c == 42 || c == 63
+      || c == 34 || c == 60 || c == 62 || c == 124 { line[i] = 95; }
+  }
+  let start: i64 = phone_reply_run(line,0,46);
+  let a: i64 = phone_reply_skip(line,start);
+  let b: i64 = phone_reply_end(line,a);
+  let mut out: [u16] = alloc(0,0);
+  if a == b { phone_literal(inout out,fallback); }
+  else { phone_append(inout out,line,a,b); }
+  arr_push(inout out,45);
+  let stamp: [u16] = se_clock(now);
+  if len(stamp) >= 10 { phone_append(inout out,stamp,0,10); }
+  else { phone_ap_add(inout out,stamp); }
+  phone_literal(inout out,".md");
+  return se_pack(out,false);
+}

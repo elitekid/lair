@@ -603,6 +603,12 @@ fn pe_pad(inout out: [u8], n: i64, width: i64) -> () ! alloc {
 }
 fn pe_iso(inout out: [u8], now: i64) -> () ! alloc {
   if now < -8640000000000000 || now > 8640000000000000 { return; }
+  pe_calendar(inout out,now,false);
+}
+// A local date can be a day beyond the UTC Date range.
+fn pe_calendar(inout out: [u8], now: i64, short: bool) -> () ! alloc
+  requires -8640000086400000 <= now && now <= 8640000086400000
+{
   let ms: i64 = (now%86400000+86400000)%86400000;
   let z: i64 = (now-ms)/86400000+719468;
   let era: i64 = if z >= 0 { z/146097 } else { (z-146096)/146097 };
@@ -614,13 +620,16 @@ fn pe_iso(inout out: [u8], now: i64) -> () ! alloc {
   let dom: i64 = doy-(153*m+2)/5+1;
   let month: i64 = if m < 10 { m+3 } else { m-9 };
   let year: i64 = y+400*era+if month <= 2 { 1 } else { 0 };
-  if year < 0 { arr_push(inout out,45); pe_pad(inout out,-year,6); }
+  if short { pe_pad(inout out,year,0); }
+  else if year < 0 { arr_push(inout out,45); pe_pad(inout out,-year,6); }
   else if year > 9999 { arr_push(inout out,43); pe_pad(inout out,year,6); }
   else { pe_pad(inout out,year,4); }
   arr_push(inout out,45); pe_pad(inout out,month,2);
   arr_push(inout out,45); pe_pad(inout out,dom,2);
-  arr_push(inout out,84); pe_pad(inout out,ms/3600000,2);
+  if short { arr_push(inout out,32); } else { arr_push(inout out,84); }
+  pe_pad(inout out,ms/3600000,2);
   arr_push(inout out,58); pe_pad(inout out,(ms/60000)%60,2);
+  if short { return; }
   arr_push(inout out,58); pe_pad(inout out,(ms/1000)%60,2);
   arr_push(inout out,46); pe_pad(inout out,ms%1000,3);
   arr_push(inout out,90);

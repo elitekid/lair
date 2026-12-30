@@ -420,7 +420,7 @@ fn engine_setup(
     source.push_str(&tailscale_tables());
     for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "login.pruv", "jobs.pruv", "group.pruv", "sandbox.pruv", "registry.pruv", "push.pruv", "tailscale.pruv",
         "log_tail.pruv", "phone_json.pruv", "phone_text.pruv", "phone_meta.pruv",
-        "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv",
+        "phone_reply.pruv", "phone_approval.pruv", "phone_turn.pruv", "session_export.pruv",
         "phone_view.pruv", "phone_state.pruv", "phone_watch.pruv",
         "door_types.pruv", "door_base.pruv", "door_address.pruv", "door_registry.pruv",
         "door_auth.pruv", "door_state.pruv", "door_register.pruv", "door_manage.pruv"] {
@@ -453,6 +453,7 @@ fn engine_setup(
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
         .args(["--napi-state", "PushState", "--napi-state", "PhoneState", "--napi-sync", "push_new", "--napi-sync", "push_step"])
         .args(["--napi-state", "DoorState", "--napi-sync", "door_step"])
+        .args(["--napi-sync", "session_markdown"])
         .args(["ts_binary", "ts_patch", "ts_mark", "ts_approval_url", "ts_login_url", "ts_up_output", "ts_up_result"].iter().flat_map(|name| ["--napi-sync", name]))
         .args(["ts_state", "ts_change", "ts_read", "ts_owner", "ts_peers"].iter().flat_map(|name| ["--napi-parallel", name]))
         .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",

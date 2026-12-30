@@ -126,4 +126,5 @@ const en = defineEn(ko, {
 });
 
 export const exportText = makeText(ko, en);
+export const exportTemplates = { ko, en };
 export type ExportTextKey = keyof typeof ko;

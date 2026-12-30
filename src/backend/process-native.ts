@@ -25,6 +25,8 @@ export interface ProviderMask {
 }
 
 export interface Processes {
+  sessionMarkdown(projection: string, labels: Record<string, string>, engines: Record<string, string>): Uint8Array;
+  sessionExportName(title: string, now: number, fallback: string): Uint8Array;
   ProviderMask: new (forms: readonly string[], mark: string) => ProviderMask;
   PropertyNames: new () => { name(key: string): string };
   ProviderWalk: new () => { enter(json: boolean, depth: number): number };
@@ -78,6 +80,7 @@ export function processes(): ProcessApi {
     const api: NativeProcesses = require(file);
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
+      'sessionMarkdown', 'sessionExportName',
       'recoveryCarried', 'recoveryDelivery', 'recoveryEligible', 'recoveryEffort', 'recoveryTargets',
       'diagnosticRows', 'startRules', 'refreshDue', 'tierOrder',
       'limitMergeInto', 'providerUrl', 'providerConfig', 'providerKeys', 'providerLaunch', 'responsePolicy',
