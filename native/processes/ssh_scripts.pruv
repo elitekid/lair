@@ -1,5 +1,22 @@
 // Fixed scripts run on this computer or the SSH host. Values reach them only as data or arguments, never as text here.
 
+// The administrators key file is limited to SYSTEM and Administrators, then verified.
+fn sh_script_acl(take script: String, file: str) -> String ! alloc {
+  let mut out: String = move script;
+  out = es_add(move out,"  $aclNew = New-Object System.Security.AccessControl.FileSecurity\n");
+  out = es_add(move out,"  $aclNew.SetAccessRuleProtection($true, $false)\n");
+  out = es_add(move out,"  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) { $aclNew.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow'))) }\n");
+  out = es_add(move out,"  Set-Acl -LiteralPath ");
+  out = es_add(move out,file);
+  out = es_add(move out," -AclObject $aclNew\n");
+  out = es_add(move out,"  $aclNow = Get-Acl -LiteralPath ");
+  out = es_add(move out,file);
+  out = es_add(move out,"\n");
+  out = es_add(move out,"  $aclSids = @($aclNow.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)\n");
+  out = es_add(move out,"  if (-not $aclNow.AreAccessRulesProtected -or $aclSids.Count -ne 2 -or ($aclSids -notcontains 'S-1-5-32-544') -or ($aclSids -notcontains 'S-1-5-18')) { throw 'acl' }\n");
+  return move out;
+}
+
 fn sh_script_enable() -> String ! alloc {
   let mut out: String = string_new();
   out = es_add(move out,"$name = 'OpenSSH.Server~~~~0.0.1.0'\n");
@@ -93,13 +110,7 @@ fn sh_script_admin() -> String ! alloc {
   out = es_add(move out,"$tmp = $path + '.lair-tmp-' + [guid]::NewGuid().ToString('N')\n");
   out = es_add(move out,"try {\n");
   out = es_add(move out,"  [System.IO.File]::WriteAllText($tmp, $body, $utf8)\n");
-  out = es_add(move out,"  $aclNew = New-Object System.Security.AccessControl.FileSecurity\n");
-  out = es_add(move out,"  $aclNew.SetAccessRuleProtection($true, $false)\n");
-  out = es_add(move out,"  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) { $aclNew.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow'))) }\n");
-  out = es_add(move out,"  Set-Acl -LiteralPath $tmp -AclObject $aclNew\n");
-  out = es_add(move out,"  $aclNow = Get-Acl -LiteralPath $tmp\n");
-  out = es_add(move out,"  $aclSids = @($aclNow.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)\n");
-  out = es_add(move out,"  if (-not $aclNow.AreAccessRulesProtected -or $aclSids.Count -ne 2 -or ($aclSids -notcontains 'S-1-5-32-544') -or ($aclSids -notcontains 'S-1-5-18')) { throw 'acl' }\n");
+  out = sh_script_acl(move out,"$tmp");
   out = es_add(move out,"  Move-Item -LiteralPath $tmp -Destination $path -Force\n");
   out = es_add(move out,"} catch {\n");
   out = es_add(move out,"  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n");
@@ -138,13 +149,7 @@ fn sh_script_windows_remote() -> String ! alloc {
   out = es_add(move out,"if (Test-Path -LiteralPath $p) { $b = [System.IO.File]::ReadAllBytes($p); if ($b.Length -gt 0 -and $b[$b.Length - 1] -ne 10) { $lead = $nl } }\n");
   out = es_add(move out,"[System.IO.File]::AppendAllText($p, $lead + $l + $nl, $u)\n");
   out = es_add(move out,"if ($a) {\n");
-  out = es_add(move out,"  $aclNew = New-Object System.Security.AccessControl.FileSecurity\n");
-  out = es_add(move out,"  $aclNew.SetAccessRuleProtection($true, $false)\n");
-  out = es_add(move out,"  foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) { $aclNew.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow'))) }\n");
-  out = es_add(move out,"  Set-Acl -LiteralPath $p -AclObject $aclNew\n");
-  out = es_add(move out,"  $aclNow = Get-Acl -LiteralPath $p\n");
-  out = es_add(move out,"  $aclSids = @($aclNow.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)\n");
-  out = es_add(move out,"  if (-not $aclNow.AreAccessRulesProtected -or $aclSids.Count -ne 2 -or ($aclSids -notcontains 'S-1-5-32-544') -or ($aclSids -notcontains 'S-1-5-18')) { throw 'acl' }\n");
+  out = sh_script_acl(move out,"$p");
   out = es_add(move out,"}");
   return move out;
 }

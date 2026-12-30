@@ -1,15 +1,13 @@
 // The SSH server of this computer: its status, the fixed scripts that enable it and the device keys in
 // authorized_keys. TypeScript runs the administrator prompt and opens the settings page; everything that
 // is read or judged is here. Joined into the setup unit; names carry the prefix sh_.
-trusted rust type ShCancel = "::pruv_fs::Cancel" drop ! fs;
-trusted rust fn sh_cancel(after: i64) -> ShCancel ! fs, alloc ensures true = "::pruv_fs::new_cancel";
 trusted rust fn sh_truncate(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_truncate_mode";
 trusted rust fn sh_rename(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
 
 struct ShRan { out: String, code: i64, spawned: bool }
 
 // What Node's execFile gave: the exit code, -1 for a kill or a spawn failure, and stdout, a line break, stderr.
-fn sh_run(file: str, args: Vec<String>, ms: i64) -> ShRan ! fs, proc, alloc
+fn sh_run(flag: TsCancel, file: str, args: Vec<String>, ms: i64) -> ShRan ! fs, proc, alloc
   requires 1 <= ms && ms <= 60000
 {
   let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
@@ -21,7 +19,6 @@ fn sh_run(file: str, args: Vec<String>, ms: i64) -> ShRan ! fs, proc, alloc
   let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
   let mut out: [u8] = alloc(0,0);
   let mut err: [u8] = alloc(0,0);
-  let flag: ShCancel = sh_cancel(-1);
   let s: ExecStatus = proc_exec(file,argv,"",names,values,true,input,-1,
     inout out,1048576,inout err,1048576,false,ms,2000,2000,flag);
   let code: i64 = if s.spawned && s.exited && !s.timed_out && s.code >= 0 { s.code } else { -1 };
@@ -360,25 +357,25 @@ fn sh_probe_json(state: str, judged: ShFirewall) -> String ! alloc {
 
 // Read the OS SSH service (and, on Windows, its firewall) with unprivileged commands.
 // commands is the program folder of each system: the Windows folder, or empty.
-pub fn sh_probe(platform: str, system_root: str) -> String ! proc, fs, alloc {
+pub fn sh_probe(flag: TsCancel, platform: str, system_root: str) -> String ! proc, fs, alloc {
   let none: ShFirewall = ShFirewall { verdict: 0, blocked: vec_new::<i64>() };
   if string_eq(platform,"win32") {
     let shell: String = join(true,system_root,"System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     let mut args: Vec<String> = sh_args(["-NoProfile","-NonInteractive","-Command"]);
     let status: String = sh_script_status();
     sh_arg(inout args,move status);
-    let ran: ShRan = sh_run(shell,args,15000);
+    let ran: ShRan = sh_run(flag,shell,args,15000);
     let judged: ShFirewall = sh_judge(ran.out);
     return sh_probe_json(sh_windows_state(ran.out),judged);
   }
   if string_eq(platform,"darwin") {
-    let ran: ShRan = sh_run("/bin/launchctl",sh_args(["print","system/com.openssh.sshd",""]),15000);
+    let ran: ShRan = sh_run(flag,"/bin/launchctl",sh_args(["print","system/com.openssh.sshd",""]),15000);
     return sh_probe_json(sh_launchctl(ran.code),none);
   }
   if string_eq(platform,"linux") {
-    let listed: ShRan = sh_systemctl_list();
+    let listed: ShRan = sh_systemctl_list(flag);
     if !listed.spawned { return sh_probe_json("unknown",none); }
-    let ran: ShRan = sh_run("systemctl",sh_is_active_args(),15000);
+    let ran: ShRan = sh_run(flag,"systemctl",sh_is_active_args(),15000);
     let state: str = sh_systemctl_active(ran.out);
     if !string_eq(state,"on") && len(sh_units(listed.out)) == 0 { return sh_probe_json("missing",none); }
     return sh_probe_json(state,none);
@@ -392,12 +389,12 @@ fn sh_is_active_args() -> Vec<String> ! alloc {
   return move args;
 }
 
-fn sh_systemctl_list() -> ShRan ! fs, proc, alloc {
+fn sh_systemctl_list(flag: TsCancel) -> ShRan ! fs, proc, alloc {
   let mut args: Vec<String> = sh_args(["list-unit-files","ssh.socket","ssh.service"]);
   sh_arg(inout args,string_from("sshd.service"));
   sh_arg(inout args,string_from("--no-legend"));
   sh_arg(inout args,string_from("--no-pager"));
-  return sh_run("systemctl",args,15000);
+  return sh_run(flag,"systemctl",args,15000);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +489,7 @@ fn sh_enable_command(manager: i64, installed: bool, unit: str) -> String ! alloc
 }
 
 // {"code":"unavailable"}, or the elevation script with its two allowlisted arguments and the fallback command.
-pub fn sh_linux_plan() -> String ! proc, fs, alloc {
+pub fn sh_linux_plan(flag: TsCancel) -> String ! proc, fs, alloc {
   let mut unavailable: String = string_new();
   ps_prop(inout unavailable,"code","unavailable");
   let mut err: i64 = 0;
@@ -509,7 +506,7 @@ pub fn sh_linux_plan() -> String ! proc, fs, alloc {
   let manager: i64 = sh_pick(os_text,have);
   let installed: bool = sh_runnable("/usr/sbin","sshd") || sh_runnable("/usr/bin","sshd") || sh_runnable("/sbin","sshd");
   if !installed && manager < 0 { return ps_obj(unavailable); }
-  let listed: ShRan = sh_systemctl_list();
+  let listed: ShRan = sh_systemctl_list(flag);
   let mut unit: str = sh_units(listed.out);
   if len(unit) == 0 { unit = if manager == 0 { "ssh.service" } else { "sshd.service" }; }
   let script: String = sh_script_linux();
@@ -570,17 +567,25 @@ fn sh_class(failed: EsFail) -> i64 {
   return 3;
 }
 
-// The whole file as Node's readFile gave it, without a leading byte order mark. Links are followed.
-fn sh_read(path: str, inout class: i64) -> String ! fs, alloc {
+// The bytes of a file, following links. Where the path cannot be resolved for another reason than a
+// missing file (some Windows volumes), it is opened as written.
+fn sh_bytes(path: str, inout class: i64) -> [u8] ! fs, alloc {
   let mut err: i64 = 0;
-  let real: String = realpath(path,inout err);
+  let mut real: String = realpath(path,inout err);
   if err != 0 {
     class = sh_class(es_failed(ES_OPEN,err,path));
-    return string_new();
+    if class == 1 { return alloc(0,0); }
+    real = string_from(path);
   }
   let mut fail: EsFail = es_ok();
   let data: [u8] = es_read(real,inout fail);
   class = sh_class(fail);
+  return move data;
+}
+
+// The whole file as Node's readFile gave it, without a leading byte order mark.
+fn sh_read(path: str, inout class: i64) -> String ! fs, alloc {
+  let data: [u8] = sh_bytes(path,inout class);
   if class != 0 { return string_new(); }
   if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
     let mut rest: [u8] = alloc(0,0);
@@ -592,7 +597,7 @@ fn sh_read(path: str, inout class: i64) -> String ! fs, alloc {
 
 struct ShTarget { admin: bool, path: String }
 
-fn sh_target(platform: str, system_root: str, program_data: str, home: str) -> ShTarget ! proc, fs, alloc {
+fn sh_target(flag: TsCancel, platform: str, system_root: str, program_data: str, home: str) -> ShTarget ! proc, fs, alloc {
   if string_eq(platform,"win32") {
     let config: String = join(true,program_data,"ssh\\sshd_config");
     let mut class: i64 = 0;
@@ -601,7 +606,7 @@ fn sh_target(platform: str, system_root: str, program_data: str, home: str) -> S
       let whoami: String = join(true,system_root,"System32\\whoami.exe");
       let mut args: Vec<String> = sh_args(["/groups","/fo","csv"]);
       sh_arg(inout args,string_from("/nh"));
-      let ran: ShRan = sh_run(whoami,args,15000);
+      let ran: ShRan = sh_run(flag,whoami,args,15000);
       if ran.code == 0 && sh_contains(ran.out,"S-1-5-32-544") {
         return ShTarget { admin: true, path: join(true,program_data,"ssh\\administrators_authorized_keys") };
       }
@@ -859,7 +864,7 @@ fn sh_folder(path: str, windows: bool) -> bool ! fs, alloc {
   let folder: String = dirname(windows,path);
   let mut err: i64 = 0;
   mkdir_mode(folder,true,448,inout err);
-  if err != 0 && err != 4 { return false; }
+  if err != 0 { return false; }
   let mut ignored: i64 = 0;
   chmod(folder,448,inout ignored);
   return true;
@@ -904,7 +909,7 @@ fn sh_elevate(line: str) -> String ! alloc {
 
 // One entry for list, add and remove: its queue runs them one at a time, so changes keep each other.
 // add: key is a validated 'type base64' line. An administrators target asks TypeScript to elevate.
-pub fn sh_keys(op: str, platform: str, system_root: str, program_data: str, home: str,
+pub fn sh_keys(flag: TsCancel, op: str, platform: str, system_root: str, program_data: str, home: str,
   key: str, device_id: str, device_name: str, permit_port: i64) -> String ! proc, fs, alloc {
   let windows: bool = string_eq(platform,"win32");
   let mut line: String = string_new();
@@ -913,7 +918,9 @@ pub fn sh_keys(op: str, platform: str, system_root: str, program_data: str, home
     if len(line) == 0 { return sh_failure("invalid"); }
   }
   if string_eq(op,"remove") && !sh_device_id(device_id) { return sh_failure("invalid"); }
-  let target: ShTarget = sh_target(platform,system_root,program_data,home);
+  let target: ShTarget = sh_target(flag,platform,system_root,program_data,home);
+  // A whoami killed at teardown must not send an administrator's key to the user file.
+  if cancelled(flag) { return sh_failure("failed"); }
   if string_eq(op,"list") {
     let mut class: i64 = 0;
     let text: String = sh_read(target.path,inout class);

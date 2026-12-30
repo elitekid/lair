@@ -85,7 +85,7 @@ export function createSshServer(deps: SshServerDeps): SshServer {
     deps.elevate({ ...(timeoutMs ? { timeoutMs } : {}), windows: { script: processes().shScript(name), ...(data ? { data } : {}) } });
 
   const enableLinux = async (): Promise<SshEnableResult> => {
-    const plan = JSON.parse(await processes().shLinuxPlan()) as { code: 'unavailable' } | { code?: undefined; script: string; manager: string; unit: string; command: string };
+    const plan = JSON.parse(await processes().shLinuxPlan(new (processes().PruvCancel)())) as { code: 'unavailable' } | { code?: undefined; script: string; manager: string; unit: string; command: string };
     if (plan.code) return { code: plan.code, exitCode: null };
     const result = await deps.elevate({ linux: { script: plan.script, args: [plan.manager, plan.unit] } });
     // If pkexec is unavailable, fails or is cancelled, include a terminal command for the UI's copy button.
@@ -95,7 +95,7 @@ export function createSshServer(deps: SshServerDeps): SshServer {
 
   const keyFile = async (op: 'list' | 'add' | 'remove', input: { key?: string; deviceId?: string; deviceName?: string; permitPort?: number }): Promise<KeyFileAnswer> => {
     const home = platform === 'win32' ? env.USERPROFILE ?? homedir() : homedir();
-    return JSON.parse(await processes().shKeys(op, platform, systemRoot, programData, home,
+    return JSON.parse(await processes().shKeys(new (processes().PruvCancel)(), op, platform, systemRoot, programData, home,
       input.key ?? '', input.deviceId ?? '', input.deviceName ?? '', input.permitPort ?? -1)) as KeyFileAnswer;
   };
 
@@ -109,7 +109,7 @@ export function createSshServer(deps: SshServerDeps): SshServer {
     async status() {
       const [listening, os] = await Promise.all([
         canConnectLocal(22, 1000),
-        processes().shProbe(platform, systemRoot).then(text => JSON.parse(text) as OsStatus)
+        processes().shProbe(new (processes().PruvCancel)(), platform, systemRoot).then(text => JSON.parse(text) as OsStatus)
           .catch((): OsStatus => ({ state: 'unknown', firewall: 'unknown', blockedProfiles: [] })),
       ]);
       // Check only Windows firewalls. macOS allows built-in Remote Login by default and Linux firewalls typically default to disabled or allow SSH.
@@ -162,7 +162,7 @@ export function createSshServer(deps: SshServerDeps): SshServer {
         if (platform !== 'win32') return null;
         const tool = await findSshTool('ssh-keyscan', { platform, env });
         if (!tool.found) return null;
-        return parseSshPublicKey(await processes().shKeyscan(tool.path, '127.0.0.1', 22))?.line ?? null;
+        return parseSshPublicKey(await processes().shKeyscan(new (processes().PruvCancel)(), tool.path, '127.0.0.1', 22))?.line ?? null;
       }
     },
 

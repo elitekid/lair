@@ -85,10 +85,11 @@ fn sh_key_answer(ok: bool, word: str) -> String ! alloc {
 }
 
 // Create the app key with ssh-keygen -t ed25519 -N "" only if it is missing. The private key is never read.
-pub fn sh_app_key(folder: str, key: str, device_name: str, keygen: str) -> String ! proc, fs, alloc {
+pub fn sh_app_key(flag: TsCancel, folder: str, key: str, device_name: str, keygen: str,
+  windows: bool, system_root: str, path_env: str, extensions: str) -> String ! proc, fs, alloc {
   let mut err: i64 = 0;
   mkdir_mode(folder,true,448,inout err);
-  if err != 0 && err != 4 { return sh_key_answer(false,"failed"); }
+  if err != 0 { return sh_key_answer(false,"failed"); }
   let mut ignored: i64 = 0;
   chmod(folder,448,inout ignored);
   let mut public: String = string_from(key);
@@ -97,7 +98,9 @@ pub fn sh_app_key(folder: str, key: str, device_name: str, keygen: str) -> Strin
     chmod(key,384,inout ignored);
     return sh_key_answer(true,"false");
   }
-  if len(keygen) == 0 { return sh_key_answer(false,"missing"); }
+  let mut tool: String = string_from(keygen);
+  if len(tool) == 0 { tool = sh_find_tool("ssh-keygen",windows,system_root,path_env,extensions); }
+  if len(tool) == 0 { return sh_key_answer(false,"missing"); }
   // Report an incomplete pair and leave the remaining file until the user removes it.
   if sh_plain_file(key) || sh_plain_file(public) { return sh_key_answer(false,"failed"); }
   let mut args: Vec<String> = sh_args(["-t","ed25519","-N"]);
@@ -107,21 +110,21 @@ pub fn sh_app_key(folder: str, key: str, device_name: str, keygen: str) -> Strin
   sh_arg(inout args,move comment);
   sh_arg(inout args,string_from("-f"));
   sh_arg(inout args,string_from(key));
-  let ran: ShRan = sh_run(keygen,args,30000);
+  let ran: ShRan = sh_run(flag,tool,args,30000);
   if ran.code != 0 { return sh_key_answer(false,"failed"); }
   chmod(key,384,inout ignored);
   return sh_key_answer(true,"true");
 }
 
 // The first ssh-ed25519 key ssh-keyscan printed, as 'ssh-ed25519 base64'. Empty on failure.
-pub fn sh_keyscan(tool: str, host: str, port: i64) -> String ! proc, fs, alloc {
+pub fn sh_keyscan(flag: TsCancel, tool: str, host: str, port: i64) -> String ! proc, fs, alloc {
   let mut args: Vec<String> = sh_args(["-T","5","-t"]);
   sh_arg(inout args,string_from("ed25519"));
   sh_arg(inout args,string_from("-p"));
   let number: String = ps_num(port);
   sh_arg(inout args,move number);
   sh_arg(inout args,string_from(host));
-  let ran: ShRan = sh_run(tool,args,15000);
+  let ran: ShRan = sh_run(flag,tool,args,15000);
   if ran.code != 0 { return string_new(); }
   return sh_scanned(ran.out);
 }
@@ -211,7 +214,7 @@ fn sh_write(inout f: WriteFile, text: str, inout err: i64) -> () ! fs { write_al
 pub fn sh_known_add(folder: str, path: str, host: str, port: i64, key: str) -> String ! fs, alloc {
   let mut err: i64 = 0;
   mkdir_mode(folder,true,448,inout err);
-  if err != 0 && err != 4 { return string_from("failed"); }
+  if err != 0 { return string_from("failed"); }
   let mut ignored: i64 = 0;
   chmod(folder,448,inout ignored);
   let mut class: i64 = 0;
@@ -250,15 +253,7 @@ pub fn sh_known_add(folder: str, path: str, host: str, port: i64, key: str) -> S
 
 // Like sh_read but keeps a byte order mark, as reading the stored file did.
 fn sh_read_raw(path: str, inout class: i64) -> String ! fs, alloc {
-  let mut err: i64 = 0;
-  let real: String = realpath(path,inout err);
-  if err != 0 {
-    class = sh_class(es_failed(ES_OPEN,err,path));
-    return string_new();
-  }
-  let mut fail: EsFail = es_ok();
-  let data: [u8] = es_read(real,inout fail);
-  class = sh_class(fail);
+  let data: [u8] = sh_bytes(path,inout class);
   if class != 0 { return string_new(); }
   return es_text(data);
 }
@@ -435,16 +430,24 @@ fn sh_without_secret(chunk: str, password: str) -> String ! alloc {
   return move out;
 }
 
-// The last limit bytes, starting on a character boundary.
+// The longest ending of at most limit UTF-16 units that starts on a character boundary.
 fn sh_last(text: str, limit: i64) -> String ! alloc
   requires 0 <= limit
 {
-  let mut start: i64 = 0;
-  if len(text) > limit { start = len(text)-limit; }
-  while start < len(text) && !is_char_boundary(text,start)
-    invariant 0 <= start && start <= len(text)
-    decreases len(text)-start
-  { start = start+1; }
+  let mut start: i64 = len(text);
+  let mut units: i64 = 0;
+  let mut i: i64 = len(text);
+  while i > 0
+    invariant 0 <= i && i <= len(text) && i <= start && start <= len(text) && 0 <= units && units <= limit
+    decreases i
+  {
+    i = i-1;
+    if !is_char_boundary(text,i) { continue; }
+    let width: i64 = if i64(text[i]) >= 240 { 2 } else { 1 };
+    if width > limit-units { break; }
+    units = units+width;
+    start = i;
+  }
   return rg_copy(es_span(text,start,len(text)));
 }
 

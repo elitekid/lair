@@ -15,12 +15,16 @@ export type SshToolLookup = { found: true; path: string } | { found: false; code
 
 export interface SshToolEnv { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv }
 
-/** Look for ssh and ssh-keygen in /usr/bin on macOS and Linux or System32\OpenSSH on Windows, then PATH (PATHEXT on Windows). Return { code: 'missing' } if absent. */
-export async function findSshTool(name: SshToolName, options: SshToolEnv = {}): Promise<SshToolLookup> {
+/** Where to look for a tool: system folder on Windows, then PATH (PATHEXT on Windows). */
+function toolSearch(options: SshToolEnv): [windows: boolean, systemRoot: string, path: string, extensions: string] {
   const windows = (options.platform ?? process.platform) === 'win32';
   const env = options.env ?? process.env;
-  const path = await processes().shFindTool(name, windows, env.SystemRoot ?? 'C:\\Windows',
-    (windows ? env.PATH ?? env.Path : env.PATH) ?? '', env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD');
+  return [windows, env.SystemRoot ?? 'C:\\Windows', (windows ? env.PATH ?? env.Path : env.PATH) ?? '', env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD'];
+}
+
+/** Look for ssh and ssh-keygen in /usr/bin on macOS and Linux or System32\OpenSSH on Windows, then PATH (PATHEXT on Windows). Return { code: 'missing' } if absent. */
+export async function findSshTool(name: SshToolName, options: SshToolEnv = {}): Promise<SshToolLookup> {
+  const path = await processes().shFindTool(name, ...toolSearch(options));
   return path ? { found: true, path } : { found: false, code: 'missing' };
 }
 
@@ -34,12 +38,9 @@ export type EnsureKeyResult = { ok: true; created: boolean; keyPath: string } | 
 export async function ensureAppKey(options: { dataDirectory: string; deviceName: string; sshKeygenPath?: string; tool?: SshToolEnv }): Promise<EnsureKeyResult> {
   const keyPath = appKeyPath(options.dataDirectory);
   try {
-    let keygen = options.sshKeygenPath;
-    if (!keygen) {
-      const found = await findSshTool('ssh-keygen', options.tool);
-      keygen = found.found ? found.path : '';
-    }
-    const made = JSON.parse(await processes().shAppKey(sshDirectory(options.dataDirectory), keyPath, options.deviceName, keygen)) as { ok: boolean; created?: boolean; code?: 'missing' | 'failed' };
+    const native = processes();
+    const made = JSON.parse(await native.shAppKey(new native.PruvCancel(), sshDirectory(options.dataDirectory), keyPath, options.deviceName,
+      options.sshKeygenPath ?? '', ...toolSearch(options.tool ?? {}))) as { ok: boolean; created?: boolean; code?: 'missing' | 'failed' };
     return made.ok ? { ok: true, created: made.created === true, keyPath } : { ok: false, code: made.code ?? 'failed' };
   } catch {
     return { ok: false, code: 'failed' };

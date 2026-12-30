@@ -231,7 +231,7 @@ export async function connectOverSsh(deps: SshConnectDeps, params: RemoteSshConn
         }
         case 'scan': {
           const route = input.routes[effect.route];
-          scanned = parseSshPublicKey(await native.shKeyscan(keyscan, route.host, route.port));
+          scanned = parseSshPublicKey(await native.shKeyscan(new native.PruvCancel(), keyscan, route.host, route.port));
           effect = step('scanned', scanned !== null);
           break;
         }

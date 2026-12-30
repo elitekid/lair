@@ -1,6 +1,7 @@
 /**
  * Shared SSH values for the screens and the backend: link fields and the user, host, port and public key rules.
- * Everything else about SSH lives in native/processes/ssh_*.pruv. No processes, file I/O or node: modules.
+ * Processes, files, output judgements and the connection order are in native/processes/ssh_*.pruv; this
+ * module has no processes, file I/O or node: modules.
  */
 
 export type SshPlatform = 'posix' | 'win32';

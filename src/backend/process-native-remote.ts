@@ -55,20 +55,22 @@ export interface RemoteNative {
    *  A linked file reads as empty: read it in Node and use sshConfigText. */
   sshConfigFile(path: string): Promise<string>;
   sshConfigText(text: string): string;
-  /** This computer's SSH server: the JSON of { state, firewall, blockedProfiles }. */
-  shProbe(platform: string, systemRoot: string): Promise<string>;
+  /** This computer's SSH server: the JSON of { state, firewall, blockedProfiles }. A flag (PruvCancel) on the calls
+   *  that start a process lets the addon stop the process when the app quits. */
+  shProbe(flag: object, platform: string, systemRoot: string): Promise<string>;
   /** JSON of { code: 'unavailable' } or { script, manager, unit, command }. */
-  shLinuxPlan(): Promise<string>;
+  shLinuxPlan(flag: object): Promise<string>;
   /** Fixed elevation scripts: windows-enable, windows-allow, windows-admin, windows-client. */
   shScript(name: string): string;
   /** list, add or remove device keys. Calls run one at a time. { elevate: true, line } asks for the administrator script. */
-  shKeys(op: string, platform: string, systemRoot: string, programData: string, home: string,
+  shKeys(flag: object, op: string, platform: string, systemRoot: string, programData: string, home: string,
     key: string, deviceId: string, deviceName: string, permitPort: number): Promise<string>;
   shParseKeys(text: string): string;
   shFindTool(name: string, windows: boolean, systemRoot: string, pathEnv: string, extensions: string): Promise<string>;
-  shAppKey(folder: string, key: string, deviceName: string, keygen: string): Promise<string>;
+  shAppKey(flag: object, folder: string, key: string, deviceName: string, keygen: string,
+    windows: boolean, systemRoot: string, pathEnv: string, extensions: string): Promise<string>;
   /** 'ssh-ed25519 base64' from ssh-keyscan, or empty. */
-  shKeyscan(tool: string, host: string, port: number): Promise<string>;
+  shKeyscan(flag: object, tool: string, host: string, port: number): Promise<string>;
   shScanned(output: string): string;
   /** 'ok', 'failed' or 'unreadable'. */
   shKnownAdd(folder: string, path: string, host: string, port: number, key: string): Promise<string>;
