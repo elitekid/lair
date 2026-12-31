@@ -15,7 +15,7 @@ import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
 import { appRulesText } from './app-rules-delivery';
 import { agyMcpKey, agyRulePath, agyStoreEnvironment, findAgyBinary, findAgyBinaryForRun, fixedAgyLoginStore, prepareAgyHome, readAgyLoginStore, removeAgyMcp, rulesFor, type AgyLoginStore, type AgyRuleKind } from './agy-home';
 import { agyToolActivity, deniedNote, launchAgy } from './agy-stream';
-import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, agyFailed, agyUsage, runAgyWorker } from './agy-worker';
+import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, agyFailed, agyStepsUsage, agyUsage, runAgyWorker } from './agy-worker';
 import { wire, wireKo, wireOf, WireError } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { engineChoice, locateView } from './engine-choice';
@@ -260,8 +260,8 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const tools = auxiliary || input.ephemeral || !input.appTools?.length ? undefined : input.appTools;
     // Relay user MCP servers. As with Claude, skip temporary and auxiliary runs.
     const relays = auxiliary || input.ephemeral || !input.mcpRelays?.length ? undefined : input.mcpRelays;
-    // Scope entries and permissions to this run's names because runs sharing HOME share mcp_config.json and its schema folders.
-    const mcpKey = agyMcpKey();
+    // Scope entries and permissions to this chat's names because runs sharing HOME share mcp_config.json and its schema folders.
+    const mcpKey = agyMcpKey(input.attachmentFolder);
     const appServer = `${APP_MCP_SERVER}_${mcpKey}`;
     const mcpNames = [...(tools ? [appServer] : []), ...(relays ?? []).map(relay => `lair_${relay.slug}_${mcpKey}`)];
     const web = !auxiliary && input.web?.off !== true;
@@ -269,6 +269,8 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
       ? { root: await agyRulePath(await realpath(input.projectPath)), extra: await Promise.all(folders.map(folder => agyRulePath(folder))) } : {};
     const rules = rulesFor(kind, { mcp: mcpNames, web, ...paths });
     let checkpoint: AgyUsage | undefined;
+    /** Latest usage per step ID of this run. */
+    const stepUsages = new Map<string, AgyUsage>();
     let hooks: Awaited<ReturnType<typeof startAgyHooks>>;
     // Without hooks, use the old deny rules and report blocked commands and writes in progress updates.
     const hooksMissing = () => {
@@ -306,10 +308,6 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     // Add image directories only to read paths and explicitly deny workspace writes there.
     const dirs = new Set(folders);
     const images = attachments.filter(file => takesImage('agy', file.name));
-    for (const file of images) {
-      const path = relative(input.projectPath, file.path);
-      if (isAbsolute(path) || path.startsWith('..' + sep)) dirs.add(dirname(file.path));
-    }
     // Files attached while the run works land in this conversation's folder, which must be open from the start.
     const sent = auxiliary ? undefined : input.attachmentFolder;
     if (sent && await mkdir(sent, { recursive: true, mode: 0o700 }).then(() => true, () => false)) dirs.add(sent);
@@ -317,6 +315,8 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     function opened(file: Attachment): boolean {
       return [input.projectPath, ...dirs].some(folder => { const rest = relative(folder, file.path); return !isAbsolute(rest) && rest !== '..' && !rest.startsWith('..' + sep); });
     }
+    // agy lists the folders in its system prompt, so add one only for an image outside the folders already open.
+    for (const file of images) if (!opened(file)) dirs.add(dirname(file.path));
     if (kind === 'main-workspace') {
       // Deny takes precedence, so exclude image directories inside or containing a writable directory.
       const roots = await Promise.all([input.projectPath, ...folders].map(folder => agyRulePath(folder)));
@@ -364,6 +364,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
       binary, args, cwd: input.projectPath, env: { ...prepared.env, ...(input.extraEnv ?? {}), ...(input.autoCompactTokens ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(input.autoCompactTokens) } : {}) }, home: prepared.home, rules, signal: input.signal,
       onEvent: event => {
         try {
+          if ('stepUsage' in event && event.stepUsage) stepUsages.set(event.stepUsage.id, event.stepUsage.usage);
           if (event.kind === 'usage' && event.checkpoint) checkpoint = event.checkpoint;
           else if (event.kind === 'init') {
             model = event.model ?? model;
@@ -424,6 +425,8 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const body = (result.response || reply).trim();
     const final = note ? `${body}${body ? '\n\n' : ''}${note}` : body;
     if (final !== reply) input.onEvent({ kind: 'reply', text: final });
-    return { reply: final, ...(auxiliary === 'compact' ? { compactUsage: checkpoint ?? result.usage } : {}), ...(conversationId ? { threadId: conversationId } : {}), usage: agyUsage(result), ...(model ? { models: [model] } : {}) };
+    // The result of a resumed conversation also counts its earlier requests, so a resumed run adds up its own steps.
+    const usage = input.threadId ? agyStepsUsage(stepUsages) : agyUsage(result);
+    return { reply: final, ...(auxiliary === 'compact' ? { compactUsage: checkpoint } : {}), ...(conversationId ? { threadId: conversationId } : {}), usage, ...(model ? { models: [model] } : {}) };
   }
 }

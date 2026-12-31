@@ -70,6 +70,16 @@
         "kind": "fixed",
         "ko": "X 인증 파일이 없는 Linux에서 컴퓨터 조작이 시작되지 않던 문제를 고쳤습니다.",
         "en": "Fixed computer use not starting on Linux when there is no X authority file."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 대화를 이어 물을 때나 그림을 붙일 때 캐시 없이 전체 대화를 다시 읽던 것을 고쳤습니다. 앱을 다시 켠 뒤 첫 요청은 여전히 처음부터 읽습니다.",
+        "en": "Antigravity follow-ups, including ones with images, no longer re-read the whole chat without the cache. The first request after restarting Lair still does."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 사용량이 실제보다 많이 기록되던 것을 고쳤습니다. 이전 요청분을 다시 더하지 않고, 생각 토큰을 두 번 세지 않습니다. 입력에는 다른 엔진처럼 캐시 읽기가 포함됩니다. 이미 저장된 기록은 바뀌지 않습니다.",
+        "en": "Antigravity usage is no longer recorded too high: earlier requests and thinking tokens are not counted twice. Input now includes cache reads. Saved records are unchanged."
       }
     ]
   },
