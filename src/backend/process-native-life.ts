@@ -26,7 +26,6 @@ export interface LifeLaunch {
 export interface LifeNative {
   lifeClassifyLaunch(argv: string[], linkFlag: string, dataFlag: string, startFlag: string): LifeLaunch;
   lifeWithLaunchFlags(args: string[], flags: string[], linkFlag: string): string[];
-  lifeWithoutValueFlag(args: string[], flag: string): string[];
   lifeWithoutStandaloneFlag(args: string[], flag: string, dataFlag: string): string[];
   lifeHasStandaloneFlag(args: string[], flag: string, dataFlag: string): boolean;
   lifeLinkRegistrationWanted(windows: boolean, packaged: boolean, purpose: string, hasData: boolean, envSet: boolean): boolean;
@@ -34,16 +33,11 @@ export interface LifeNative {
     action: string; path: string; tighten: number; mode: number; call: string; os: number; name: string; faultPath: string;
   };
   lifeCanonicalPath(path: string): string;
-  lifeNewerBuild(candidate: string, current: string): boolean;
-  lifeProcessAlive(pid: number): boolean;
   lifeWriteInstanceRecord(dataDirectory: string, executable: string, build: string, packaged: boolean, pid: number, startedAt: string): boolean;
-  lifeReadInstanceRecord(dataDirectory: string): { found: boolean; execPath: string; build: string; hasPackaged: boolean; packaged: boolean; waitsForReady: boolean };
   lifeRemoveInstanceRecord(dataDirectory: string, pid: number): boolean;
-  lifeIsQuitId(value: string): boolean;
   lifeCleanQuitRequests(dataDirectory: string, now: number): boolean;
   lifeWriteQuitOutcome(dataDirectory: string, quitId: string, outcome: string, pid: number, now: number, stamp: string): LifeFault & { done: boolean };
   lifeReadInstancePid(dataDirectory: string): number;
-  lifeTakeoverOutcome(dataDirectory: string, id: string): string | null;
   lifeQuitStart(dataDirectory: string, quitId: string): number;
   lifeQuitTick(dataDirectory: string, quitId: string, pid: number, startedAt: number, graceStart: number, delivered: boolean, now: number): { action: string; graceStart: number; delivered: boolean };
   lifeClaimPlan(argv: string[], quit: boolean, hasBackup: boolean, purpose: string): { conflict: boolean; noPrompt: boolean; refused: string };
@@ -77,10 +71,10 @@ export interface LifeNative {
 }
 
 export const LIFE_NATIVE: (keyof LifeNative)[] = [
-  'lifeClassifyLaunch', 'lifeWithLaunchFlags', 'lifeWithoutValueFlag', 'lifeWithoutStandaloneFlag', 'lifeHasStandaloneFlag',
-  'lifeLinkRegistrationWanted', 'lifeDataDirectory', 'lifeCanonicalPath', 'lifeNewerBuild', 'lifeProcessAlive',
-  'lifeWriteInstanceRecord', 'lifeReadInstanceRecord', 'lifeRemoveInstanceRecord', 'lifeIsQuitId', 'lifeCleanQuitRequests',
-  'lifeWriteQuitOutcome', 'lifeReadInstancePid', 'lifeTakeoverOutcome', 'lifeQuitStart', 'lifeQuitTick', 'lifeClaimPlan',
+  'lifeClassifyLaunch', 'lifeWithLaunchFlags', 'lifeWithoutStandaloneFlag', 'lifeHasStandaloneFlag',
+  'lifeLinkRegistrationWanted', 'lifeDataDirectory', 'lifeCanonicalPath',
+  'lifeWriteInstanceRecord', 'lifeRemoveInstanceRecord', 'lifeCleanQuitRequests',
+  'lifeWriteQuitOutcome', 'lifeReadInstancePid', 'lifeQuitStart', 'lifeQuitTick', 'lifeClaimPlan',
   'lifeTakeoverStart', 'lifeTakeoverExpired', 'lifeTakeoverTick', 'lifeTakeoverStillReady', 'lifeSecondInstance',
   'lifePrivatePathFault', 'lifeJudgeAclReport', 'lifeTrialStart', 'lifeTrialHelperWanted', 'lifeHelperCanRollBack',
   'lifeTrimUnits', 'lifeHealthGate', 'lifeResultKey', 'lifeAnnounceStep', 'lifeAnnounceReason',

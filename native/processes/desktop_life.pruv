@@ -456,10 +456,6 @@ pub fn life_with_launch_flags(args: Vec<String>, flags: Vec<String>, link_flag: 
   return dl_with_flags(args,flags,link_flag);
 }
 
-pub fn life_without_value_flag(args: Vec<String>, flag: str) -> Vec<String> ! alloc {
-  return dl_without_value(args,flag);
-}
-
 // '--work-root' and the data directory flag consume a value, which may look like a flag.
 pub fn life_without_standalone_flag(args: Vec<String>, flag: str, data_flag: str) -> Vec<String> ! alloc {
   let mut kept: Vec<String> = vec_new::<String>();
@@ -625,10 +621,6 @@ fn dl_newer(candidate: str, current: str) -> bool {
   return false;
 }
 
-pub fn life_newer_build(candidate: str, current: str) -> bool { return dl_newer(candidate,current); }
-
-pub fn life_process_alive(pid: f64) -> bool ! proc { return dl_alive(pid); }
-
 fn dl_instance_path(data_directory: str) -> String ! alloc { return dl_join(data_directory,"instance.json"); }
 
 pub fn life_write_instance_record(data_directory: str, executable: str, build: str, packaged: bool, pid: i64,
@@ -687,10 +679,6 @@ fn dl_record(data_directory: str) -> DlRecord ! fs, proc, alloc {
   }
 }
 
-pub fn life_read_instance_record(data_directory: str) -> DlRecord ! fs, proc, alloc {
-  return dl_record(data_directory);
-}
-
 // A successor may already have replaced the record, so only the own one is removed.
 pub fn life_remove_instance_record(data_directory: str, pid: i64) -> bool ! fs, alloc {
   let path: String = dl_instance_path(data_directory);
@@ -722,8 +710,6 @@ fn dl_quit_id(s: str) -> bool {
   }
   return true;
 }
-
-pub fn life_is_quit_id(value: str) -> bool { return dl_quit_id(value); }
 
 fn dl_result_path(data_directory: str, quit_id: str) -> String ! alloc {
   let folder: String = dl_join(data_directory,"quit-requests");
@@ -842,14 +828,6 @@ fn dl_seen(path: str) -> DlSeen ! fs, alloc {
       return DlSeen { has_text: dl_kind(doc,id) == 4, text: move value, truthy: truthy };
     }
   }
-}
-
-pub fn life_takeover_outcome(data_directory: str, id: str) -> Option<String> ! fs, alloc {
-  if !dl_quit_id(id) { return None::<String>; }
-  let path: String = dl_result_path(data_directory,id);
-  let seen: DlSeen = dl_seen(path);
-  if !seen.has_text { return None::<String>; }
-  return Some::<String>(string_from(seen.text));
 }
 
 // The pid to wait for, or 0 after removing the result file when there is nothing to wait for.

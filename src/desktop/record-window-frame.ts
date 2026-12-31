@@ -211,7 +211,11 @@ export function openWindowFrame(sourceId: string, log: (m: string) => void): () 
   const handleLine = (toDip: (rect: Rectangle) => Rectangle) => (line: string): void => {
     const state = native().capWatcherLine(line);
     if (state.code === 0) { giveUp(); return; }
-    if (state.code === 3) throw new Error('unreadable window state line');
+    if (state.code === 3) {
+      // Parsed again only so the log says why the line was refused.
+      void (JSON.parse(line) as { x?: unknown }).x;
+      throw new Error('unreadable window state line');
+    }
     if (state.code === 1) { update(null); return; }
     update(toDip({ x: state.x, y: state.y, width: state.w, height: state.h }));
   };
@@ -241,7 +245,7 @@ export function openWindowFrame(sourceId: string, log: (m: string) => void): () 
       const fields = new Float64Array(4).fill(NaN);
       // Convert X11 pixels to DIP using the primary display scale because Electron uses one scale on Linux. screenToDipRect is Windows-only.
       const toDip = (rect: Float64Array): Rectangle => {
-        const out = native().capPixelsToDip(rect, screen.getPrimaryDisplay().scaleFactor);
+        const out = native().capPixelsToDip(rect, screen.getPrimaryDisplay().scaleFactor || 1);
         return { x: out[0]!, y: out[1]!, width: out[2]!, height: out[3]! };
       };
       // Without xev read once and keep a fixed border. The parser ignores xev output lines.

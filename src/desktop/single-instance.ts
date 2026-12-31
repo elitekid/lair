@@ -54,11 +54,6 @@ export function withLaunchFlags(args: string[], ...flags: string[]): string[] {
   return life().lifeWithLaunchFlags(args, flags, CLI_LINK_FLAG);
 }
 
-/** Remove a flag and its value in either spaced or equals form so update restarts add the data directory only once. */
-export function withoutValueFlag(args: string[], flag: string): string[] {
-  return life().lifeWithoutValueFlag(args, flag);
-}
-
 export const launch = classifyLaunch(process.argv);
 export const quitRequested = launch.quit;
 // --backup-records-to=path creates a backup in that directory without prompting. An existing instance handles it for update scripts.

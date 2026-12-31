@@ -479,8 +479,8 @@ fn desktop_units(
     let modules = ["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"];
     // Calls that touch files or processes stay synchronous like the TypeScript they replace.
     for (name, sync) in [
-        ("desktop_life", &["data_directory", "canonical_path", "process_alive", "write_instance_record", "read_instance_record",
-            "remove_instance_record", "clean_quit_requests", "write_quit_outcome", "read_instance_pid", "takeover_outcome", "quit_start",
+        ("desktop_life", &["data_directory", "canonical_path", "write_instance_record",
+            "remove_instance_record", "clean_quit_requests", "write_quit_outcome", "read_instance_pid", "quit_start",
             "quit_tick", "takeover_start", "takeover_tick", "takeover_still_ready", "second_instance", "private_path_fault",
             "restore_previous", "path_exists", "first_existing"].map(|name| format!("life_{name}"))[..]),
         ("desktop_door", &["mkdir", "protect", "remove", "remove_stale", "write_record", "remove_own"].map(|name| format!("door_cli_{name}"))[..]),

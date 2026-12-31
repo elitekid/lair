@@ -9,8 +9,6 @@ export type QuitOutcome = 'received' | 'cancelled' | 'busy';
 
 const POLL_MS = 500;
 
-export const isQuitId = (value: unknown): value is string => typeof value === 'string' && life().lifeIsQuitId(value);
-
 /** The running app writes cancelled or busy to a temporary file and renames it. Log failures once. */
 export function writeQuitOutcome(dataDirectory: string, quitId: string, outcome: QuitOutcome): boolean {
   const written = life().lifeWriteQuitOutcome(dataDirectory, quitId, outcome, process.pid, Date.now(), new Date().toISOString());
@@ -29,11 +27,6 @@ export function cleanStaleQuitRequests(dataDirectory: string): void {
   try {
     life().lifeCleanQuitRequests(dataDirectory, Date.now());
   } catch { /* Nothing to do without the directory. */ }
-}
-
-/** The takeover side checks readiness acceptance and cancellation in the same quit result file. */
-export function takeoverOutcome(dataDirectory: string, id: string): string | null {
-  return life().lifeTakeoverOutcome(dataDirectory, id);
 }
 
 /**
