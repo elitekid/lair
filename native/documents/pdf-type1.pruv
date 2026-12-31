@@ -1,0 +1,2089 @@
+// Embedded font programs: the encoding a program itself carries, read for the
+// codes that neither a ToUnicode map nor the PDF /Encoding names. Written from
+// the Adobe Type 1 Font Format, the CFF specification (Technical Note 5176) and
+// the OpenType cmap table. The glyph tables at the end are generated from
+// pdfjs-dist (see NOTICE).
+
+fn pdf_program_u16(data: [u8], at: i64) -> i64
+  ensures -1 <= result && result <= 65535
+{
+  if at < 0 || at > len(data)-2 { return -1; }
+  let hi: i64 = data[at];
+  let lo: i64 = data[at+1];
+  return hi*256+lo;
+}
+
+fn pdf_program_u32(data: [u8], at: i64) -> i64
+  ensures -1 <= result && result <= 4294967295
+{
+  if at < 0 || at > len(data)-4 { return -1; }
+  let hi: i64 = pdf_program_u16(data,at);
+  let lo: i64 = pdf_program_u16(data,at+2);
+  if hi < 0 || lo < 0 { return -1; }
+  return hi*65536+lo;
+}
+
+// Adobe's private-use code points say nothing to a reader of the text. pdf.js
+// knows the public character of the symbol pieces among them; the rest name
+// none.
+fn pdf_public_glyph(cp: i64) -> i64 {
+  if cp < 57344 || cp > 63743 { return cp; }
+  return match cp {
+    63166 => 567, 63193 => 169, 63194 => 174, 63195 => 8482, 63718 => 9168, 63719 => 9135, 63720 => 174, 63721 => 169,
+    63722 => 8482, 63723 => 9115, 63724 => 9116, 63725 => 9117, 63726 => 9121, 63727 => 9122, 63728 => 9123,
+    63729 => 9127, 63730 => 9128, 63731 => 9129, 63732 => 9130, 63733 => 9134, 63734 => 9118, 63735 => 9119, 63736 => 9120,
+    63737 => 9124, 63738 => 9125, 63739 => 9126, 63740 => 9131, 63741 => 9132, 63742 => 9133, _ => -1
+  };
+}
+
+// A glyph name of a font program as a code point, 0 when it names none. The
+// part after the first dot names a variant. No listed name is longer than 39
+// bytes, so a long string is not read to its end for every glyph.
+fn pdf_program_glyph(name: [u8]) -> i64
+  ensures 0 <= result && result < 2097152
+{
+  let mut n: i64 = 0;
+  while n < len(name) && n < 40 && name[n] != 46
+    invariant 0 <= n && n <= len(name) && n <= 40
+    decreases len(name)-n
+  {
+    n = n+1;
+  }
+  if n == 0 || n == 40 { return 0; }
+  let cp: i64 = pdf_public_glyph(pdf_named_glyph(subview(name,0,n)));
+  return if cp > 0 && cp < PDF_NUMBERED { cp } else { 0 };
+}
+
+fn pdf_program_standard(inout table: [i64]) -> ()
+  requires len(table) == 256
+  ensures len(table) == 256
+{
+  for c in 0..256
+    invariant len(table) == 256
+  {
+    let cp: i64 = pdf_base_char(c,0);
+    if cp > 0 { table[c] = cp; }
+  }
+}
+
+fn pdf_program_token(data: [u8], at: i64) -> i64
+  requires 0 <= at && at < len(data)
+  ensures at < result && result <= len(data)
+{
+  let mut p: i64 = at+1;
+  while p < len(data) && !pdf_dict_boundary(data,p)
+    invariant at < p && p <= len(data)
+    decreases len(data)-p
+  {
+    p = p+1;
+  }
+  return p;
+}
+
+// The /Encoding of a Type 1 program's clear text: StandardEncoding, or the
+// "dup code /name put" entries of an array.
+fn pdf_type1_codes(data: [u8], inout table: [i64]) -> () ! alloc
+  requires len(table) == 256
+  ensures len(table) == 256
+{
+  let mut p: i64 = 0;
+  let mut found: bool = false;
+  let mut buf: [u8] = alloc(32,0);
+  let mut hex: bool = false;
+  while p < len(data)
+    invariant 0 <= p && p <= len(data)
+    invariant len(table) == 256
+    decreases len(data)-p
+  {
+    if stopped() { return; }
+    let pos: i64 = pdf_dict_skip(data,p);
+    if pos < p || pos >= len(data) { return; }
+    if pdf_dict_word(data,pos,"eexec") { return; }
+    let mut next: i64 = pdf_program_token(data,pos);
+    if !found {
+      if pdf_dict_name(data,pos,next,"Encoding") {
+        found = true;
+        let arg: i64 = pdf_dict_skip(data,next);
+        if pdf_dict_word(data,arg,"StandardEncoding") {
+          pdf_program_standard(inout table);
+          return;
+        }
+      }
+    } else if pdf_dict_word(data,pos,"def") || pdf_dict_word(data,pos,"readonly") {
+      return;
+    } else if pdf_dict_word(data,pos,"dup") {
+      let n: PdfXrefNumber = pdf_dict_uint(data,pdf_dict_skip(data,next));
+      let at: i64 = pdf_dict_skip(data,n.next);
+      if n.value >= 0 && n.value < 256 && at > pos && at < len(data) && data[at] == 47 {
+        let glyph: PdfXrefNumber = pdf_difference_name(data,at,inout buf,inout hex);
+        let cp: i64 = pdf_public_glyph(glyph.value);
+        if cp > 0 && cp < PDF_NUMBERED { table[n.value] = cp; }
+        if glyph.next > pos && glyph.next <= len(data) { next = glyph.next; }
+      }
+    }
+    p = next;
+  }
+}
+
+struct PdfCffIndex { count: i64, size: i64, offsets: i64, base: i64, end: i64 }
+
+struct PdfCffTop { encoding: i64, charset: i64, charstrings: i64, cid: bool }
+
+fn pdf_cff_offset(data: [u8], at: i64, size: i64) -> i64
+  ensures -1 <= result && result <= 4294967295
+{
+  if size < 1 || size > 4 || at < 0 || at > len(data)-size { return -1; }
+  if size == 1 { return data[at]; }
+  if size == 2 { return pdf_program_u16(data,at); }
+  if size == 4 { return pdf_program_u32(data,at); }
+  let hi: i64 = pdf_program_u16(data,at);
+  if hi < 0 { return -1; }
+  let lo: i64 = data[at+2];
+  return hi*256+lo;
+}
+
+// The INDEX structure at a position; end is -1 when there is none.
+fn pdf_cff_index(data: [u8], at: i64) -> PdfCffIndex {
+  let bad: PdfCffIndex = PdfCffIndex { count: 0, size: 1, offsets: 0, base: 0, end: -1 };
+  if at < 0 || at > len(data)-2 { return bad; }
+  let count: i64 = pdf_program_u16(data,at);
+  if count < 0 { return bad; }
+  if count == 0 { return PdfCffIndex { count: 0, size: 1, offsets: at+2, base: at+2, end: at+2 }; }
+  if at > len(data)-3 { return bad; }
+  let size: i64 = data[at+2];
+  if size < 1 || size > 4 { return bad; }
+  let offsets: i64 = at+3;
+  let whole: i64 = (count+1)*size;
+  let base: i64 = offsets+whole-1;
+  if base < 0 || base > len(data) { return bad; }
+  let last: i64 = pdf_cff_offset(data,offsets+whole-size,size);
+  if last < 1 || last > len(data)-base { return bad; }
+  return PdfCffIndex { count: count, size: size, offsets: offsets, base: base, end: base+last };
+}
+
+// Start (value) and end (next) of one INDEX object, or -1.
+fn pdf_cff_span(data: [u8], x: PdfCffIndex, i: i64) -> PdfXrefNumber {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if i < 0 || i >= x.count || x.count > 65535 || x.size < 1 || x.size > 4 { return bad; }
+  if x.base < 0 || x.base > len(data) || x.offsets < 0 || x.offsets > len(data) { return bad; }
+  let a: i64 = pdf_cff_offset(data,x.offsets+i*x.size,x.size);
+  let z: i64 = pdf_cff_offset(data,x.offsets+i*x.size+x.size,x.size);
+  if a < 1 || z < a || z > len(data)-x.base { return bad; }
+  return PdfXrefNumber { value: x.base+a, next: x.base+z };
+}
+
+fn pdf_cff_top(data: [u8], start: i64, end: i64) -> PdfCffTop {
+  let mut top: PdfCffTop = PdfCffTop { encoding: 0, charset: 0, charstrings: -1, cid: false };
+  if start < 0 || start > end || end > len(data) { return top; }
+  let mut p: i64 = start;
+  let mut last: i64 = 0;
+  while p < end
+    invariant start <= p && p <= len(data)+8
+    decreases len(data)+8-p
+  {
+    let c: i64 = data[p];
+    let mut width: i64 = 1;
+    if c >= 32 && c <= 246 {
+      last = c-139;
+    } else if c >= 247 && c <= 254 {
+      width = 2;
+      if p+1 < len(data) {
+        let w: i64 = data[p+1];
+        last = if c <= 250 { (c-247)*256+w+108 } else { 0-(c-251)*256-w-108 };
+      }
+    } else if c == 28 {
+      width = 3;
+      last = pdf_program_u16(data,p+1);
+    } else if c == 29 {
+      width = 5;
+      last = pdf_program_u32(data,p+1);
+    } else if c == 30 {
+      // A real number ends with a 15 nibble.
+      let mut q: i64 = p+1;
+      while q < end && data[q]/16 != 15 && data[q]%16 != 15
+        invariant p < q && q <= end
+        decreases end-q
+      {
+        q = q+1;
+      }
+      width = if q < end { q-p+1 } else { 1 };
+      if q >= end { return top; }
+    } else if c == 12 {
+      width = 2;
+      if p+1 < len(data) && data[p+1] == 30 { top.cid = true; }
+    } else if c == 15 {
+      top.charset = last;
+    } else if c == 16 {
+      top.encoding = last;
+    } else if c == 17 {
+      top.charstrings = last;
+    }
+    if width > len(data)-p { return top; }
+    p = p+width;
+  }
+  return top;
+}
+
+fn pdf_cff_glyph(data: [u8], strings: PdfCffIndex, sid: i64) -> i64
+  ensures 0 <= result && result < 2097152
+{
+  if sid < 0 { return 0; }
+  if sid < 391 {
+    let cp: i64 = pdf_public_glyph(pdf_cff_standard(sid));
+    return if cp > 0 && cp < PDF_NUMBERED { cp } else { 0 };
+  }
+  let span: PdfXrefNumber = pdf_cff_span(data,strings,sid-391);
+  if span.value < 0 || span.next < span.value || span.next > len(data) { return 0; }
+  return pdf_program_glyph(subview(data,span.value,span.next));
+}
+
+// The SID of each of the first glyphs, as far as a 256 code encoding reaches.
+fn pdf_cff_charset(data: [u8], at: i64, glyphs: i64, inout sids: [i64]) -> ()
+  requires len(sids) == 512 && 0 <= glyphs && glyphs <= 512
+  ensures len(sids) == 512
+{
+  if at == 0 {
+    // ISOAdobe numbers its glyphs by SID.
+    for g in 0..glyphs
+      invariant len(sids) == 512
+    {
+      if g <= 228 { sids[g] = g; }
+    }
+    return;
+  }
+  // 1 and 2 are the Expert charsets.
+  if at < 3 || at >= len(data) { return; }
+  let format: i64 = data[at];
+  if format == 0 {
+    for g in 1..glyphs
+      invariant len(sids) == 512
+    {
+      sids[g] = pdf_program_u16(data,at+2*g-1);
+    }
+    return;
+  }
+  if format != 1 && format != 2 { return; }
+  let width: i64 = if format == 1 { 3 } else { 4 };
+  let mut g: i64 = 1;
+  let mut p: i64 = at+1;
+  while g < glyphs && p <= len(data)-width
+    invariant 1 <= g && g <= 512
+    invariant 0 <= p && p <= len(data)
+    invariant len(sids) == 512
+    decreases len(data)-p
+  {
+    let first: i64 = pdf_program_u16(data,p);
+    let mut left: i64 = data[p+2];
+    if format == 2 { left = pdf_program_u16(data,p+2); }
+    if first < 0 || left < 0 { return; }
+    let mut k: i64 = 0;
+    while k <= left && g < glyphs
+      invariant 0 <= k && k <= left+1
+      invariant 1 <= g && g <= 512
+      invariant len(sids) == 512
+      decreases left+1-k
+    {
+      sids[g] = first+k;
+      g = g+1;
+      k = k+1;
+    }
+    p = p+width;
+  }
+}
+
+// The encoding of a CFF font: Standard, or its own format 0 or 1 table with
+// supplements, glyphs named through the charset.
+fn pdf_cff_codes(data: [u8], inout table: [i64]) -> () ! alloc
+  requires len(table) == 256
+  ensures len(table) == 256
+{
+  if len(data) < 4 || data[0] != 1 { return; }
+  let header: i64 = data[2];
+  let names: PdfCffIndex = pdf_cff_index(data,header);
+  if names.end < 0 { return; }
+  let tops: PdfCffIndex = pdf_cff_index(data,names.end);
+  if tops.end < 0 { return; }
+  let strings: PdfCffIndex = pdf_cff_index(data,tops.end);
+  let span: PdfXrefNumber = pdf_cff_span(data,tops,0);
+  if span.value < 0 { return; }
+  let top: PdfCffTop = pdf_cff_top(data,span.value,span.next);
+  if top.cid { return; }
+  if top.encoding == 0 {
+    pdf_program_standard(inout table);
+    return;
+  }
+  // 1 is the Expert encoding.
+  let at: i64 = top.encoding;
+  if at < 2 || at > len(data)-2 { return; }
+  let chars: PdfCffIndex = pdf_cff_index(data,top.charstrings);
+  if chars.end < 0 || chars.count < 0 { return; }
+  let glyphs: i64 = if chars.count > 512 { 512 } else { chars.count };
+  let mut sids: [i64] = alloc(512,-1);
+  pdf_cff_charset(data,top.charset,glyphs,inout sids);
+  let format: i64 = data[at]%128;
+  let supplement: bool = data[at] >= 128;
+  let count: i64 = data[at+1];
+  let mut p: i64 = at+2;
+  if format == 0 {
+    for i in 0..count
+      invariant len(table) == 256
+      invariant len(sids) == 512
+    {
+      if p+i >= len(data) { break; }
+      let code: i64 = data[p+i];
+      if i < 511 {
+        let cp: i64 = pdf_cff_glyph(data,strings,sids[i+1]);
+        if cp > 0 { table[code] = cp; }
+      }
+    }
+    p = p+count;
+  } else if format == 1 {
+    let mut gid: i64 = 1;
+    for r in 0..count
+      invariant len(table) == 256
+      invariant len(sids) == 512
+      invariant 1 <= gid && gid <= 512
+      invariant at < p && p <= len(data)
+    {
+      if p > len(data)-2 { break; }
+      let first: i64 = data[p];
+      let left: i64 = data[p+1];
+      for k in 0..left+1
+        invariant len(table) == 256
+        invariant len(sids) == 512
+        invariant 1 <= gid && gid <= 512
+      {
+        if first+k < 256 && gid < 512 {
+          let cp: i64 = pdf_cff_glyph(data,strings,sids[gid]);
+          if cp > 0 { table[first+k] = cp; }
+        }
+        if gid < 512 { gid = gid+1; }
+      }
+      p = p+2;
+    }
+  } else {
+    return;
+  }
+  if !supplement || p < 0 || p >= len(data) { return; }
+  let extra: i64 = data[p];
+  for i in 0..extra
+    invariant len(table) == 256
+  {
+    let q: i64 = p+1+3*i;
+    if q < 0 || q > len(data)-3 { break; }
+    let code: i64 = data[q];
+    let cp: i64 = pdf_cff_glyph(data,strings,pdf_program_u16(data,q+1));
+    if cp > 0 { table[code] = cp; }
+  }
+}
+
+// Offset of a table in an sfnt font, or -1.
+fn pdf_sfnt_table(data: [u8], tag: str) -> i64
+  ensures result == -1 || (0 <= result && result < len(data))
+{
+  let count: i64 = pdf_program_u16(data,4);
+  for i in 0..count {
+    let record: i64 = 12+16*i;
+    if record > len(data)-16 { return -1; }
+    if pdf_xref_word(data,record,tag) {
+      let offset: i64 = pdf_program_u32(data,record+8);
+      if offset < 0 || offset >= len(data) { return -1; }
+      return offset;
+    }
+  }
+  return -1;
+}
+
+// The glyph segment i of a format 4 cmap subtable gives a code, 0 for none.
+fn pdf_cmap_segment(data: [u8], sub: i64, i: i64, code: i64) -> i64
+  requires 0 <= sub && sub < len(data)
+  requires 0 <= i && i < 32768 && 0 <= code && code <= 65535
+  ensures 0 <= result && result <= 65535
+{
+  let twice: i64 = pdf_program_u16(data,sub+6);
+  if twice < 2 { return 0; }
+  let start: i64 = pdf_program_u16(data,sub+16+twice+2*i);
+  let delta: i64 = pdf_program_u16(data,sub+16+2*twice+2*i);
+  let at: i64 = sub+16+3*twice+2*i;
+  let offset: i64 = pdf_program_u16(data,at);
+  if start < 0 || delta < 0 || offset < 0 || code < start { return 0; }
+  if offset == 0 { return (code+delta)%65536; }
+  let glyph: i64 = pdf_program_u16(data,at+offset+2*(code-start));
+  if glyph <= 0 { return 0; }
+  return (glyph+delta)%65536;
+}
+
+// The glyph a format 0, 4 or 6 cmap subtable gives a code, 0 for none.
+fn pdf_cmap_glyph(data: [u8], sub: i64, code: i64) -> i64
+  requires 0 <= sub && sub < len(data) && 0 <= code && code <= 65535
+  ensures 0 <= result && result <= 65535
+{
+  let format: i64 = pdf_program_u16(data,sub);
+  if format == 0 {
+    if code > 255 || sub+6+code >= len(data) { return 0; }
+    return data[sub+6+code];
+  }
+  if format == 6 {
+    let first: i64 = pdf_program_u16(data,sub+6);
+    let count: i64 = pdf_program_u16(data,sub+8);
+    if first < 0 || count < 0 || code < first || code-first >= count { return 0; }
+    let glyph: i64 = pdf_program_u16(data,sub+10+2*(code-first));
+    return if glyph > 0 { glyph } else { 0 };
+  }
+  if format != 4 { return 0; }
+  let twice: i64 = pdf_program_u16(data,sub+6);
+  if twice < 2 { return 0; }
+  let segments: i64 = twice/2;
+  let mut lo: i64 = 0;
+  let mut hi: i64 = segments;
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= segments
+    decreases hi-lo
+  {
+    let mid: i64 = (lo+hi)/2;
+    if pdf_program_u16(data,sub+14+2*mid) < code { lo = mid+1; } else { hi = mid; }
+  }
+  if lo >= segments { return 0; }
+  return pdf_cmap_segment(data,sub,lo,code);
+}
+
+// The lowest code point a format 4 Unicode subtable maps to each glyph.
+fn pdf_cmap_reverse(data: [u8], sub: i64, inout reverse: [i64]) -> ()
+  requires 0 <= sub && sub < len(data) && len(reverse) == 65536
+  ensures len(reverse) == 65536
+{
+  if pdf_program_u16(data,sub) != 4 { return; }
+  let twice: i64 = pdf_program_u16(data,sub+6);
+  if twice < 2 { return; }
+  let segments: i64 = twice/2;
+  let mut seen: i64 = 0;
+  for i in 0..segments
+    invariant len(reverse) == 65536
+    invariant 0 <= seen && seen <= 65536
+  {
+    if stopped() { return; }
+    let end: i64 = pdf_program_u16(data,sub+14+2*i);
+    let start: i64 = pdf_program_u16(data,sub+16+twice+2*i);
+    if start < 0 || end < start { continue; }
+    for u in start..end+1
+      invariant len(reverse) == 65536
+      invariant 0 <= seen && seen <= 65536
+    {
+      if seen >= 65536 { return; }
+      seen = seen+1;
+      let glyph: i64 = pdf_cmap_segment(data,sub,i,u);
+      // Controls and private use say nothing about the character.
+      let usable: bool = u >= 32 && (u < 127 || u > 159) && (u < 57344 || u > 63743);
+      if usable && glyph > 0 && reverse[glyph] == 0 { reverse[glyph] = u; }
+    }
+  }
+}
+
+// A symbolic TrueType font: a code reaches its glyph through the (3,0) or
+// (1,0) subtable, and the glyph's character is the one the (3,1) subtable
+// maps to it.
+fn pdf_truetype_codes(data: [u8], inout table: [i64]) -> () ! alloc
+  requires len(table) == 256
+  ensures len(table) == 256
+{
+  let cmap: i64 = pdf_sfnt_table(data,"cmap");
+  if cmap < 0 { return; }
+  let count: i64 = pdf_program_u16(data,cmap+2);
+  let mut symbol: i64 = -1;
+  let mut mac: i64 = -1;
+  let mut unicode: i64 = -1;
+  for i in 0..count
+    invariant -1 <= symbol && symbol < len(data)
+    invariant -1 <= mac && mac < len(data)
+    invariant -1 <= unicode && unicode < len(data)
+  {
+    let record: i64 = cmap+4+8*i;
+    if record > len(data)-8 { break; }
+    let platform: i64 = pdf_program_u16(data,record);
+    let kind: i64 = pdf_program_u16(data,record+2);
+    let offset: i64 = pdf_program_u32(data,record+4);
+    if offset < 0 || offset >= len(data)-cmap { continue; }
+    if platform == 3 && kind == 0 { symbol = cmap+offset; }
+    else if platform == 1 && kind == 0 { mac = cmap+offset; }
+    else if platform == 3 && kind == 1 { unicode = cmap+offset; }
+  }
+  if unicode < 0 || (symbol < 0 && mac < 0) { return; }
+  let mut reverse: [i64] = alloc(65536,0);
+  pdf_cmap_reverse(data,unicode,inout reverse);
+  for c in 0..256
+    invariant len(table) == 256
+    invariant len(reverse) == 65536
+  {
+    let mut glyph: i64 = 0;
+    if symbol >= 0 {
+      glyph = pdf_cmap_glyph(data,symbol,61440+c);
+      if glyph == 0 { glyph = pdf_cmap_glyph(data,symbol,c); }
+    }
+    if glyph == 0 && mac >= 0 { glyph = pdf_cmap_glyph(data,mac,c); }
+    if glyph > 0 {
+      let cp: i64 = reverse[glyph];
+      if cp > 0 { table[c] = cp; }
+    }
+  }
+}
+
+fn pdf_program_codes(data: [u8], truetype: bool, inout table: [i64]) -> () ! alloc
+  requires len(table) == 256
+  ensures len(table) == 256
+{
+  if len(data) < 4 { return; }
+  let sfnt: bool = (data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) ||
+                   pdf_xref_word(data,0,"true") || pdf_xref_word(data,0,"OTTO");
+  if truetype {
+    if sfnt { pdf_truetype_codes(data,inout table); }
+  } else if sfnt {
+    let at: i64 = pdf_sfnt_table(data,"CFF ");
+    if at >= 0 { pdf_cff_codes(subview(data,at,len(data)),inout table); }
+  } else if data[0] == 1 && data[1] == 0 {
+    pdf_cff_codes(data,inout table);
+  } else {
+    pdf_type1_codes(data,inout table);
+  }
+}
+
+// The embedded program a font descriptor names, kept in the descriptor field
+// of a node used for nothing else.
+fn pdf_font_file(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") { return key+2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let pos: i64 = pdf_dict_skip(b,end);
+    if end <= key || pos < end || pos >= len(b) { return -1; }
+    let mut next: i64 = -1;
+    let mut file: i64 = -1;
+    if pdf_dict_name(b,key,end,"FontFile") || pdf_dict_name(b,key,end,"FontFile2") ||
+       pdf_dict_name(b,key,end,"FontFile3") {
+      let r: PdfXrefNumber = pdf_reference(b,pos);
+      file = r.value;
+      next = r.next;
+    }
+    if file >= 65536 { node.descriptor = file; }
+    else { next = pdf_dict_unknown(b,pos,pdf_dict_uint(b,pos)); }
+    if next <= pos || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// What the embedded programs of one document may decode to. It is apart from
+// the content budget, so fonts cannot leave a page unreadable.
+const PDF_PROGRAM_BYTES: i64 = 67108864;
+
+// Charge what a search for the end of a program read.
+fn pdf_program_spent(n: i64, inout left: i64) -> ()
+  requires 0 <= left && left <= PDF_PROGRAM_BYTES
+  ensures 0 <= left && left <= PDF_PROGRAM_BYTES
+{
+  if n > 0 { left = if n < left { left-n } else { 0 }; }
+}
+
+// How many bytes of the file a program takes, -1 without its end. Finding the
+// end of a broken one reads the rest of the file, once for each font, so a
+// failed search is charged.
+fn pdf_program_size(b: [u8], field: i64, d: PdfDictionary, dir: PdfDirectory, inout left: i64) -> i64
+  requires 0 <= left && left <= PDF_PROGRAM_BYTES
+  ensures 0 <= left && left <= PDF_PROGRAM_BYTES
+{
+  let size: i64 = pdf_text_size(b,dir,d);
+  if d.data < 0 || d.data > len(b) || size < 0 || size > len(b)-d.data {
+    if field >= 0 && field < len(b) { pdf_program_spent(len(b)-field,inout left); }
+    return -1;
+  }
+  return size;
+}
+
+// The 256 code points of a font file object, 0 where it names none. A program
+// past 16 MB, or past what is left for programs, is left unread.
+fn pdf_program_table(b: [u8], file: i64, truetype: bool, inout left: i64,
+                     inout dir: PdfDirectory) -> [i64] ! alloc
+  requires 0 <= left && left <= PDF_PROGRAM_BYTES
+  ensures len(result) == 256 && 0 <= left && left <= PDF_PROGRAM_BYTES
+{
+  let mut table: [i64] = alloc(256,0);
+  if left <= 0 { return move table; }
+  let Some(row) = pdf_lookup(b,dir,file) else { return move table; };
+  if row.slot != 0 { return move table; }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else {
+    if row.field >= 0 && row.field < len(b) { pdf_program_spent(len(b)-row.field,inout left); }
+    return move table;
+  };
+  if (d.kind != 3 && d.kind != 4) || pdf_ref_number(d.id,d.generation) != file {
+    if row.field >= 0 && row.field < len(b) { pdf_program_spent(len(b)-row.field,inout left); }
+    return move table;
+  }
+  let n: i64 = pdf_program_size(b,row.field,d,dir,inout left);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return move table; }
+  // The cmap walk costs the same however small the font is.
+  if truetype { left = if left > 65536 { left-65536 } else { 0 }; }
+  let cap: i64 = if left > 16777216 { 16777216 } else { left };
+  if cap <= 0 { return move table; }
+  let data: ref [u8] = subview(b,p,p+n);
+  if d.filter == 0 {
+    // Its end may have been searched for.
+    if n > cap { pdf_program_spent(n,inout left); return move table; }
+    left = left-n;
+    pdf_program_codes(data,truetype,inout table);
+    return move table;
+  }
+  let mut spare: i64 = cap;
+  let Some(decoded) = pdf_stream_content(b,d,data,cap,inout spare) else {
+    // Charge the most a failed decode can have produced. Only a single Flate
+    // step is bounded by its input.
+    let charge: i64 = if d.filter != 1 || n > cap/1032 { cap } else { n*1032 };
+    left = left-charge;
+    return move table;
+  };
+  // The steps of a chain before the last one took theirs from spare.
+  let used: i64 = if spare >= 0 && spare <= cap { cap-spare } else { cap };
+  let before: i64 = left;
+  left = left-used;
+  let size: i64 = len(decoded.bytes);
+  left = if size < left { left-size } else { 0 };
+  // The input was read however little came out of it.
+  if n > before-left { left = if n < before { before-n } else { 0 }; }
+  pdf_program_codes(decoded.bytes,truetype,inout table);
+  return move table;
+}
+
+// Give the codes the PDF leaves open (no difference of their own) what the
+// embedded program says. Tables are read once per font file and kept with the
+// maps, under keys of fonts.unicode below -2; key -2 holds the bytes the
+// programs have taken so far.
+fn pdf_program_encoding(b: [u8], descriptor: i64, truetype: bool, inout differences: [i64],
+                        inout dir: PdfDirectory, inout fonts: PdfFonts) -> () ! alloc {
+  // A descriptor written inside its font is not read.
+  if descriptor < 65536 { return; }
+  let mut probe: PdfNode = pdf_empty_node();
+  let read: bool = pdf_encoding_object(b,descriptor,15,inout probe,inout dir);
+  let file: i64 = probe.descriptor;
+  if !read || file < 65536 || file >= 549755813888 { return; }
+  let id: i64 = if truetype { -3-2*file } else { -2-2*file };
+  let mut index: i64 = -1;
+  match map_get::<i64,i64>(fonts.unicode,id) {
+    Some(found) => { index = found; }
+    None => {
+      if len(fonts.unicode) >= PDF_XREF_OBJECTS || len(fonts.maps) >= PDF_XREF_OBJECTS { return; }
+      let mut map: PdfCMap = pdf_cmap_empty();
+      let mut taken: i64 = 0;
+      match map_get::<i64,i64>(fonts.unicode,-2) {
+        Some(found) => { taken = found; }
+        None => {}
+      }
+      let mut left: i64 = if taken >= 0 && taken <= PDF_PROGRAM_BYTES { PDF_PROGRAM_BYTES-taken } else { 0 };
+      let table: [i64] = pdf_program_table(b,file,truetype,inout left,inout dir);
+      if stopped() { return; }
+      fonts.unicode = map_insert::<i64,i64>(move fonts.unicode,-2,PDF_PROGRAM_BYTES-left);
+      let mut named: bool = false;
+      for c in 0..256 {
+        if table[c] > 0 { named = true; }
+      }
+      // A program that names nothing keeps no values.
+      if named {
+        let mut values: Vec<i64> = vec_new::<i64>();
+        for c in 0..256
+          invariant len(values) == c
+        {
+          values = vec_push::<i64>(move values,table[c]);
+        }
+        map.values = move values;
+      }
+      index = len(fonts.maps);
+      fonts.maps = vec_push::<PdfCMap>(move fonts.maps,move map);
+      fonts.unicode = map_insert::<i64,i64>(move fonts.unicode,id,index);
+    }
+  }
+  if index < 0 || index >= len(fonts.maps) { return; }
+  let map: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,index);
+  if len(map.values) != 256 { return; }
+  if len(differences) == 0 { differences = alloc(256,0); }
+  if len(differences) != 256 { return; }
+  for c in 0..256
+    invariant len(differences) == 256
+  {
+    let cp: i64 = vec_get::<i64>(map.values,c);
+    if differences[c] == 0 && cp > 0 { differences[c] = cp; }
+  }
+}
+
+// Glyph names beyond the ones in pdf-encoding.pruv, TeX math among them.
+fn pdf_more_glyph(name: [u8]) -> i64 {
+  if len(name) == 2 { return pdf_more_glyph_2(name); }
+  if len(name) == 3 { return pdf_more_glyph_3(name); }
+  if len(name) == 4 { return pdf_more_glyph_4(name); }
+  if len(name) == 5 { return pdf_more_glyph_5(name); }
+  if len(name) == 6 { return pdf_more_glyph_6(name); }
+  if len(name) == 7 { return pdf_more_glyph_7(name); }
+  if len(name) == 8 { return pdf_more_glyph_8(name); }
+  if len(name) == 9 { return pdf_more_glyph_9(name); }
+  if len(name) == 10 { return pdf_more_glyph_10(name); }
+  if len(name) == 11 { return pdf_more_glyph_11(name); }
+  if len(name) == 12 { return pdf_more_glyph_12(name); }
+  if len(name) == 13 { return pdf_more_glyph_13(name); }
+  if len(name) == 14 { return pdf_more_glyph_14(name); }
+  if len(name) == 15 { return pdf_more_glyph_15(name); }
+  if len(name) == 16 { return pdf_more_glyph_16(name); }
+  if len(name) == 17 { return pdf_more_glyph_17(name); }
+  if len(name) == 18 { return pdf_more_glyph_18(name); }
+  if len(name) == 19 { return pdf_more_glyph_19(name); }
+  if len(name) == 20 { return pdf_more_glyph_20(name); }
+  if len(name) == 21 { return pdf_more_glyph_21(name); }
+  if len(name) == 22 { return pdf_more_glyph_22(name); }
+  if len(name) == 23 { return pdf_more_glyph_23(name); }
+  if len(name) == 24 { return pdf_more_glyph_24(name); }
+  if len(name) == 25 { return pdf_more_glyph_25(name); }
+  if len(name) == 26 { return pdf_more_glyph_26(name); }
+  if len(name) == 27 { return pdf_more_glyph_27(name); }
+  if len(name) == 28 { return pdf_more_glyph_28(name); }
+  if len(name) == 30 { return pdf_more_glyph_30(name); }
+  if len(name) == 31 { return pdf_more_glyph_31(name); }
+  if len(name) == 39 { return pdf_more_glyph_39(name); }
+  return -1;
+}
+
+fn pdf_more_glyph_2(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"DZ") { return 497; }
+  if pdf_xref_word(name,0,"Dz") { return 498; }
+  if pdf_xref_word(name,0,"LJ") { return 455; }
+  if pdf_xref_word(name,0,"Lj") { return 456; }
+  if pdf_xref_word(name,0,"NJ") { return 458; }
+  if pdf_xref_word(name,0,"Nj") { return 459; }
+  if pdf_xref_word(name,0,"Oi") { return 418; }
+  if pdf_xref_word(name,0,"dz") { return 499; }
+  if pdf_xref_word(name,0,"hv") { return 405; }
+  if pdf_xref_word(name,0,"lj") { return 457; }
+  if pdf_xref_word(name,0,"nj") { return 460; }
+  if pdf_xref_word(name,0,"oi") { return 419; }
+  if pdf_xref_word(name,0,"yr") { return 422; }
+  return -1;
+}
+
+fn pdf_more_glyph_3(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Esh") { return 425; }
+  if pdf_xref_word(name,0,"Ezh") { return 439; }
+  if pdf_xref_word(name,0,"Ohm") { return 8486; }
+  if pdf_xref_word(name,0,"arc") { return 8978; }
+  if pdf_xref_word(name,0,"f_f") { return 64256; }
+  if pdf_xref_word(name,0,"f_i") { return 64257; }
+  if pdf_xref_word(name,0,"f_l") { return 64258; }
+  if pdf_xref_word(name,0,"mu1") { return 181; }
+  if pdf_xref_word(name,0,"sun") { return 9788; }
+  if pdf_xref_word(name,0,"won") { return 8361; }
+  return -1;
+}
+
+fn pdf_more_glyph_4(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Cdot") { return 266; }
+  if pdf_xref_word(name,0,"Edot") { return 278; }
+  if pdf_xref_word(name,0,"Gdot") { return 288; }
+  if pdf_xref_word(name,0,"Idot") { return 304; }
+  if pdf_xref_word(name,0,"Zdot") { return 379; }
+  if pdf_xref_word(name,0,"cdot") { return 267; }
+  if pdf_xref_word(name,0,"club") { return 9827; }
+  if pdf_xref_word(name,0,"dong") { return 8363; }
+  if pdf_xref_word(name,0,"edot") { return 279; }
+  if pdf_xref_word(name,0,"gdot") { return 289; }
+  if pdf_xref_word(name,0,"lbar") { return 410; }
+  if pdf_xref_word(name,0,"lira") { return 8356; }
+  if pdf_xref_word(name,0,"male") { return 9794; }
+  if pdf_xref_word(name,0,"mars") { return 9794; }
+  if pdf_xref_word(name,0,"phi1") { return 981; }
+  if pdf_xref_word(name,0,"wynn") { return 447; }
+  if pdf_xref_word(name,0,"zdot") { return 380; }
+  return -1;
+}
+
+fn pdf_more_glyph_5(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Bhook") { return 385; }
+  if pdf_xref_word(name,0,"Chook") { return 391; }
+  if pdf_xref_word(name,0,"Dhook") { return 394; }
+  if pdf_xref_word(name,0,"Eopen") { return 400; }
+  if pdf_xref_word(name,0,"Fhook") { return 401; }
+  if pdf_xref_word(name,0,"Ghook") { return 403; }
+  if pdf_xref_word(name,0,"Khook") { return 408; }
+  if pdf_xref_word(name,0,"Ohorn") { return 416; }
+  if pdf_xref_word(name,0,"Oopen") { return 390; }
+  if pdf_xref_word(name,0,"Phook") { return 420; }
+  if pdf_xref_word(name,0,"Schwa") { return 399; }
+  if pdf_xref_word(name,0,"Thook") { return 428; }
+  if pdf_xref_word(name,0,"Uhorn") { return 431; }
+  if pdf_xref_word(name,0,"Vhook") { return 434; }
+  if pdf_xref_word(name,0,"Yhook") { return 435; }
+  if pdf_xref_word(name,0,"aleph") { return 8501; }
+  if pdf_xref_word(name,0,"angle") { return 8736; }
+  if pdf_xref_word(name,0,"blank") { return 9251; }
+  if pdf_xref_word(name,0,"block") { return 9608; }
+  if pdf_xref_word(name,0,"chook") { return 392; }
+  if pdf_xref_word(name,0,"clear") { return 8999; }
+  if pdf_xref_word(name,0,"earth") { return 9793; }
+  if pdf_xref_word(name,0,"f_f_i") { return 64259; }
+  if pdf_xref_word(name,0,"f_f_l") { return 64260; }
+  if pdf_xref_word(name,0,"franc") { return 8355; }
+  if pdf_xref_word(name,0,"heart") { return 9829; }
+  if pdf_xref_word(name,0,"house") { return 8962; }
+  if pdf_xref_word(name,0,"khook") { return 409; }
+  if pdf_xref_word(name,0,"nabla") { return 8711; }
+  if pdf_xref_word(name,0,"ohorn") { return 417; }
+  if pdf_xref_word(name,0,"phook") { return 421; }
+  if pdf_xref_word(name,0,"prime") { return 8242; }
+  if pdf_xref_word(name,0,"ratio") { return 8758; }
+  if pdf_xref_word(name,0,"shade") { return 9618; }
+  if pdf_xref_word(name,0,"slong") { return 383; }
+  if pdf_xref_word(name,0,"spade") { return 9824; }
+  if pdf_xref_word(name,0,"thook") { return 429; }
+  if pdf_xref_word(name,0,"tonos") { return 900; }
+  if pdf_xref_word(name,0,"uhorn") { return 432; }
+  if pdf_xref_word(name,0,"union") { return 8746; }
+  if pdf_xref_word(name,0,"venus") { return 9792; }
+  if pdf_xref_word(name,0,"wring") { return 7832; }
+  if pdf_xref_word(name,0,"yhook") { return 436; }
+  if pdf_xref_word(name,0,"yring") { return 7833; }
+  return -1;
+}
+
+fn pdf_more_glyph_6(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Acaron") { return 461; }
+  if pdf_xref_word(name,0,"Dslash") { return 272; }
+  if pdf_xref_word(name,0,"Etilde") { return 7868; }
+  if pdf_xref_word(name,0,"Gacute") { return 500; }
+  if pdf_xref_word(name,0,"Gcaron") { return 486; }
+  if pdf_xref_word(name,0,"H18533") { return 9679; }
+  if pdf_xref_word(name,0,"H18543") { return 9642; }
+  if pdf_xref_word(name,0,"H18551") { return 9643; }
+  if pdf_xref_word(name,0,"H22073") { return 9633; }
+  if pdf_xref_word(name,0,"Icaron") { return 463; }
+  if pdf_xref_word(name,0,"Kacute") { return 7728; }
+  if pdf_xref_word(name,0,"Kcaron") { return 488; }
+  if pdf_xref_word(name,0,"Macute") { return 7742; }
+  if pdf_xref_word(name,0,"Ocaron") { return 465; }
+  if pdf_xref_word(name,0,"Pacute") { return 7764; }
+  if pdf_xref_word(name,0,"Ucaron") { return 467; }
+  if pdf_xref_word(name,0,"Vtilde") { return 7804; }
+  if pdf_xref_word(name,0,"Wacute") { return 7810; }
+  if pdf_xref_word(name,0,"Wgrave") { return 7808; }
+  if pdf_xref_word(name,0,"Ygrave") { return 7922; }
+  if pdf_xref_word(name,0,"Ytilde") { return 7928; }
+  if pdf_xref_word(name,0,"acaron") { return 462; }
+  if pdf_xref_word(name,0,"bardbl") { return 8214; }
+  if pdf_xref_word(name,0,"careof") { return 8453; }
+  if pdf_xref_word(name,0,"etilde") { return 7869; }
+  if pdf_xref_word(name,0,"female") { return 9792; }
+  if pdf_xref_word(name,0,"forall") { return 8704; }
+  if pdf_xref_word(name,0,"gacute") { return 501; }
+  if pdf_xref_word(name,0,"gcaron") { return 487; }
+  if pdf_xref_word(name,0,"icaron") { return 464; }
+  if pdf_xref_word(name,0,"jcaron") { return 496; }
+  if pdf_xref_word(name,0,"kacute") { return 7729; }
+  if pdf_xref_word(name,0,"kcaron") { return 489; }
+  if pdf_xref_word(name,0,"macute") { return 7743; }
+  if pdf_xref_word(name,0,"minute") { return 8242; }
+  if pdf_xref_word(name,0,"numero") { return 8470; }
+  if pdf_xref_word(name,0,"ocaron") { return 466; }
+  if pdf_xref_word(name,0,"omega1") { return 982; }
+  if pdf_xref_word(name,0,"option") { return 8997; }
+  if pdf_xref_word(name,0,"pacute") { return 7765; }
+  if pdf_xref_word(name,0,"pageup") { return 8670; }
+  if pdf_xref_word(name,0,"peseta") { return 8359; }
+  if pdf_xref_word(name,0,"second") { return 8243; }
+  if pdf_xref_word(name,0,"sheqel") { return 8362; }
+  if pdf_xref_word(name,0,"subset") { return 8834; }
+  if pdf_xref_word(name,0,"theta1") { return 977; }
+  if pdf_xref_word(name,0,"ucaron") { return 468; }
+  if pdf_xref_word(name,0,"vtilde") { return 7805; }
+  if pdf_xref_word(name,0,"wacute") { return 7811; }
+  if pdf_xref_word(name,0,"wgrave") { return 7809; }
+  if pdf_xref_word(name,0,"ygrave") { return 7923; }
+  if pdf_xref_word(name,0,"ytilde") { return 7929; }
+  return -1;
+}
+
+fn pdf_more_glyph_7(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"AEacute") { return 508; }
+  if pdf_xref_word(name,0,"Btopbar") { return 386; }
+  if pdf_xref_word(name,0,"DZcaron") { return 452; }
+  if pdf_xref_word(name,0,"Dtopbar") { return 395; }
+  if pdf_xref_word(name,0,"Dzcaron") { return 453; }
+  if pdf_xref_word(name,0,"Gmacron") { return 7712; }
+  if pdf_xref_word(name,0,"Gstroke") { return 484; }
+  if pdf_xref_word(name,0,"Istroke") { return 407; }
+  if pdf_xref_word(name,0,"Mturned") { return 412; }
+  if pdf_xref_word(name,0,"Oogonek") { return 490; }
+  if pdf_xref_word(name,0,"Tonesix") { return 388; }
+  if pdf_xref_word(name,0,"Tonetwo") { return 423; }
+  if pdf_xref_word(name,0,"Zstroke") { return 437; }
+  if pdf_xref_word(name,0,"aeacute") { return 509; }
+  if pdf_xref_word(name,0,"afii299") { return 8206; }
+  if pdf_xref_word(name,0,"afii300") { return 8207; }
+  if pdf_xref_word(name,0,"afii301") { return 8205; }
+  if pdf_xref_word(name,0,"arrowup") { return 8593; }
+  if pdf_xref_word(name,0,"because") { return 8757; }
+  if pdf_xref_word(name,0,"braceex") { return 63732; }
+  if pdf_xref_word(name,0,"bstroke") { return 384; }
+  if pdf_xref_word(name,0,"btopbar") { return 387; }
+  if pdf_xref_word(name,0,"compass") { return 9788; }
+  if pdf_xref_word(name,0,"control") { return 8963; }
+  if pdf_xref_word(name,0,"curlyor") { return 8910; }
+  if pdf_xref_word(name,0,"diamond") { return 9830; }
+  if pdf_xref_word(name,0,"divides") { return 8739; }
+  if pdf_xref_word(name,0,"dkshade") { return 9619; }
+  if pdf_xref_word(name,0,"dmacron") { return 273; }
+  if pdf_xref_word(name,0,"dnblock") { return 9604; }
+  if pdf_xref_word(name,0,"dotmath") { return 8901; }
+  if pdf_xref_word(name,0,"dtopbar") { return 396; }
+  if pdf_xref_word(name,0,"dzcaron") { return 454; }
+  if pdf_xref_word(name,0,"element") { return 8712; }
+  if pdf_xref_word(name,0,"enspace") { return 8194; }
+  if pdf_xref_word(name,0,"eturned") { return 477; }
+  if pdf_xref_word(name,0,"ezhtail") { return 442; }
+  if pdf_xref_word(name,0,"fisheye") { return 9673; }
+  if pdf_xref_word(name,0,"gmacron") { return 7713; }
+  if pdf_xref_word(name,0,"gstroke") { return 485; }
+  if pdf_xref_word(name,0,"lfblock") { return 9612; }
+  if pdf_xref_word(name,0,"lozenge") { return 9674; }
+  if pdf_xref_word(name,0,"lsquare") { return 8467; }
+  if pdf_xref_word(name,0,"ltshade") { return 9617; }
+  if pdf_xref_word(name,0,"notless") { return 8814; }
+  if pdf_xref_word(name,0,"oogonek") { return 491; }
+  if pdf_xref_word(name,0,"rtblock") { return 9616; }
+  if pdf_xref_word(name,0,"similar") { return 8764; }
+  if pdf_xref_word(name,0,"tonesix") { return 389; }
+  if pdf_xref_word(name,0,"tonetwo") { return 424; }
+  if pdf_xref_word(name,0,"triagdn") { return 9660; }
+  if pdf_xref_word(name,0,"triaglf") { return 9668; }
+  if pdf_xref_word(name,0,"triagrt") { return 9658; }
+  if pdf_xref_word(name,0,"triagup") { return 9650; }
+  if pdf_xref_word(name,0,"upblock") { return 9600; }
+  if pdf_xref_word(name,0,"yinyang") { return 9775; }
+  if pdf_xref_word(name,0,"zstroke") { return 438; }
+  return -1;
+}
+
+fn pdf_more_glyph_8(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"AEmacron") { return 482; }
+  if pdf_xref_word(name,0,"Dafrican") { return 393; }
+  if pdf_xref_word(name,0,"Dcedilla") { return 7696; }
+  if pdf_xref_word(name,0,"Etatonos") { return 905; }
+  if pdf_xref_word(name,0,"Ezhcaron") { return 494; }
+  if pdf_xref_word(name,0,"Gcedilla") { return 290; }
+  if pdf_xref_word(name,0,"Hcedilla") { return 7720; }
+  if pdf_xref_word(name,0,"Ifraktur") { return 8465; }
+  if pdf_xref_word(name,0,"Kcedilla") { return 310; }
+  if pdf_xref_word(name,0,"Lcedilla") { return 315; }
+  if pdf_xref_word(name,0,"Ncedilla") { return 325; }
+  if pdf_xref_word(name,0,"Oneroman") { return 8544; }
+  if pdf_xref_word(name,0,"Rcedilla") { return 342; }
+  if pdf_xref_word(name,0,"Rfraktur") { return 8476; }
+  if pdf_xref_word(name,0,"SF010000") { return 9484; }
+  if pdf_xref_word(name,0,"SF020000") { return 9492; }
+  if pdf_xref_word(name,0,"SF030000") { return 9488; }
+  if pdf_xref_word(name,0,"SF040000") { return 9496; }
+  if pdf_xref_word(name,0,"SF050000") { return 9532; }
+  if pdf_xref_word(name,0,"SF060000") { return 9516; }
+  if pdf_xref_word(name,0,"SF070000") { return 9524; }
+  if pdf_xref_word(name,0,"SF080000") { return 9500; }
+  if pdf_xref_word(name,0,"SF090000") { return 9508; }
+  if pdf_xref_word(name,0,"SF100000") { return 9472; }
+  if pdf_xref_word(name,0,"SF110000") { return 9474; }
+  if pdf_xref_word(name,0,"SF190000") { return 9569; }
+  if pdf_xref_word(name,0,"SF200000") { return 9570; }
+  if pdf_xref_word(name,0,"SF210000") { return 9558; }
+  if pdf_xref_word(name,0,"SF220000") { return 9557; }
+  if pdf_xref_word(name,0,"SF230000") { return 9571; }
+  if pdf_xref_word(name,0,"SF240000") { return 9553; }
+  if pdf_xref_word(name,0,"SF250000") { return 9559; }
+  if pdf_xref_word(name,0,"SF260000") { return 9565; }
+  if pdf_xref_word(name,0,"SF270000") { return 9564; }
+  if pdf_xref_word(name,0,"SF280000") { return 9563; }
+  if pdf_xref_word(name,0,"SF360000") { return 9566; }
+  if pdf_xref_word(name,0,"SF370000") { return 9567; }
+  if pdf_xref_word(name,0,"SF380000") { return 9562; }
+  if pdf_xref_word(name,0,"SF390000") { return 9556; }
+  if pdf_xref_word(name,0,"SF400000") { return 9577; }
+  if pdf_xref_word(name,0,"SF410000") { return 9574; }
+  if pdf_xref_word(name,0,"SF420000") { return 9568; }
+  if pdf_xref_word(name,0,"SF430000") { return 9552; }
+  if pdf_xref_word(name,0,"SF440000") { return 9580; }
+  if pdf_xref_word(name,0,"SF450000") { return 9575; }
+  if pdf_xref_word(name,0,"SF460000") { return 9576; }
+  if pdf_xref_word(name,0,"SF470000") { return 9572; }
+  if pdf_xref_word(name,0,"SF480000") { return 9573; }
+  if pdf_xref_word(name,0,"SF490000") { return 9561; }
+  if pdf_xref_word(name,0,"SF500000") { return 9560; }
+  if pdf_xref_word(name,0,"SF510000") { return 9554; }
+  if pdf_xref_word(name,0,"SF520000") { return 9555; }
+  if pdf_xref_word(name,0,"SF530000") { return 9579; }
+  if pdf_xref_word(name,0,"SF540000") { return 9578; }
+  if pdf_xref_word(name,0,"Sixroman") { return 8549; }
+  if pdf_xref_word(name,0,"Tcedilla") { return 354; }
+  if pdf_xref_word(name,0,"Tenroman") { return 8553; }
+  if pdf_xref_word(name,0,"Tonefive") { return 444; }
+  if pdf_xref_word(name,0,"Tworoman") { return 8545; }
+  if pdf_xref_word(name,0,"Upsilon1") { return 978; }
+  if pdf_xref_word(name,0,"aemacron") { return 483; }
+  if pdf_xref_word(name,0,"allequal") { return 8780; }
+  if pdf_xref_word(name,0,"angstrom") { return 8491; }
+  if pdf_xref_word(name,0,"asterism") { return 8258; }
+  if pdf_xref_word(name,0,"bullseye") { return 9678; }
+  if pdf_xref_word(name,0,"capslock") { return 8682; }
+  if pdf_xref_word(name,0,"circleot") { return 8857; }
+  if pdf_xref_word(name,0,"cruzeiro") { return 8354; }
+  if pdf_xref_word(name,0,"curlyand") { return 8911; }
+  if pdf_xref_word(name,0,"dcedilla") { return 7697; }
+  if pdf_xref_word(name,0,"dotlessj") { return 63166; }
+  if pdf_xref_word(name,0,"emptyset") { return 8709; }
+  if pdf_xref_word(name,0,"etatonos") { return 942; }
+  if pdf_xref_word(name,0,"ezhcaron") { return 495; }
+  if pdf_xref_word(name,0,"gcedilla") { return 291; }
+  if pdf_xref_word(name,0,"gradient") { return 8711; }
+  if pdf_xref_word(name,0,"hcedilla") { return 7721; }
+  if pdf_xref_word(name,0,"kcedilla") { return 311; }
+  if pdf_xref_word(name,0,"lcedilla") { return 316; }
+  if pdf_xref_word(name,0,"muchless") { return 8810; }
+  if pdf_xref_word(name,0,"ncedilla") { return 326; }
+  if pdf_xref_word(name,0,"oneroman") { return 8560; }
+  if pdf_xref_word(name,0,"onethird") { return 8531; }
+  if pdf_xref_word(name,0,"overline") { return 8254; }
+  if pdf_xref_word(name,0,"pagedown") { return 8671; }
+  if pdf_xref_word(name,0,"parallel") { return 8741; }
+  if pdf_xref_word(name,0,"precedes") { return 8826; }
+  if pdf_xref_word(name,0,"rcedilla") { return 343; }
+  if pdf_xref_word(name,0,"sixroman") { return 8565; }
+  if pdf_xref_word(name,0,"slashBig") { return 47; }
+  if pdf_xref_word(name,0,"slashbig") { return 47; }
+  if pdf_xref_word(name,0,"succeeds") { return 8827; }
+  if pdf_xref_word(name,0,"suchthat") { return 8715; }
+  if pdf_xref_word(name,0,"superset") { return 8835; }
+  if pdf_xref_word(name,0,"tackdown") { return 8868; }
+  if pdf_xref_word(name,0,"tackleft") { return 8867; }
+  if pdf_xref_word(name,0,"tcedilla") { return 355; }
+  if pdf_xref_word(name,0,"tenroman") { return 8569; }
+  if pdf_xref_word(name,0,"tonefive") { return 445; }
+  if pdf_xref_word(name,0,"tworoman") { return 8561; }
+  if pdf_xref_word(name,0,"yotgreek") { return 1011; }
+  return -1;
+}
+
+fn pdf_more_glyph_9(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Adblgrave") { return 512; }
+  if pdf_xref_word(name,0,"Adotbelow") { return 7840; }
+  if pdf_xref_word(name,0,"Bdotbelow") { return 7684; }
+  if pdf_xref_word(name,0,"Ddotbelow") { return 7692; }
+  if pdf_xref_word(name,0,"Deicoptic") { return 1006; }
+  if pdf_xref_word(name,0,"Edblgrave") { return 516; }
+  if pdf_xref_word(name,0,"Edotbelow") { return 7864; }
+  if pdf_xref_word(name,0,"Ereversed") { return 398; }
+  if pdf_xref_word(name,0,"Feicoptic") { return 996; }
+  if pdf_xref_word(name,0,"Fiveroman") { return 8548; }
+  if pdf_xref_word(name,0,"Fourroman") { return 8547; }
+  if pdf_xref_word(name,0,"Hdieresis") { return 7718; }
+  if pdf_xref_word(name,0,"Hdotbelow") { return 7716; }
+  if pdf_xref_word(name,0,"Idblgrave") { return 520; }
+  if pdf_xref_word(name,0,"Idotbelow") { return 7882; }
+  if pdf_xref_word(name,0,"Iotatonos") { return 906; }
+  if pdf_xref_word(name,0,"Kdotbelow") { return 7730; }
+  if pdf_xref_word(name,0,"Ldotbelow") { return 7734; }
+  if pdf_xref_word(name,0,"Mdotbelow") { return 7746; }
+  if pdf_xref_word(name,0,"Ndotbelow") { return 7750; }
+  if pdf_xref_word(name,0,"Nhookleft") { return 413; }
+  if pdf_xref_word(name,0,"Nineroman") { return 8552; }
+  if pdf_xref_word(name,0,"Odblacute") { return 336; }
+  if pdf_xref_word(name,0,"Odblgrave") { return 524; }
+  if pdf_xref_word(name,0,"Odotbelow") { return 7884; }
+  if pdf_xref_word(name,0,"Rdblgrave") { return 528; }
+  if pdf_xref_word(name,0,"Rdotbelow") { return 7770; }
+  if pdf_xref_word(name,0,"Sdotbelow") { return 7778; }
+  if pdf_xref_word(name,0,"Tdotbelow") { return 7788; }
+  if pdf_xref_word(name,0,"Udblacute") { return 368; }
+  if pdf_xref_word(name,0,"Udblgrave") { return 532; }
+  if pdf_xref_word(name,0,"Udotbelow") { return 7908; }
+  if pdf_xref_word(name,0,"Vdotbelow") { return 7806; }
+  if pdf_xref_word(name,0,"Wdieresis") { return 7812; }
+  if pdf_xref_word(name,0,"Wdotbelow") { return 7816; }
+  if pdf_xref_word(name,0,"Xdieresis") { return 7820; }
+  if pdf_xref_word(name,0,"Ydotbelow") { return 7924; }
+  if pdf_xref_word(name,0,"Zdotbelow") { return 7826; }
+  if pdf_xref_word(name,0,"adblgrave") { return 513; }
+  if pdf_xref_word(name,0,"adotbelow") { return 7841; }
+  if pdf_xref_word(name,0,"afii00208") { return 8213; }
+  if pdf_xref_word(name,0,"afii08941") { return 8356; }
+  if pdf_xref_word(name,0,"afii10017") { return 1040; }
+  if pdf_xref_word(name,0,"afii10018") { return 1041; }
+  if pdf_xref_word(name,0,"afii10019") { return 1042; }
+  if pdf_xref_word(name,0,"afii10020") { return 1043; }
+  if pdf_xref_word(name,0,"afii10021") { return 1044; }
+  if pdf_xref_word(name,0,"afii10022") { return 1045; }
+  if pdf_xref_word(name,0,"afii10023") { return 1025; }
+  if pdf_xref_word(name,0,"afii10024") { return 1046; }
+  if pdf_xref_word(name,0,"afii10025") { return 1047; }
+  if pdf_xref_word(name,0,"afii10026") { return 1048; }
+  if pdf_xref_word(name,0,"afii10027") { return 1049; }
+  if pdf_xref_word(name,0,"afii10028") { return 1050; }
+  if pdf_xref_word(name,0,"afii10029") { return 1051; }
+  if pdf_xref_word(name,0,"afii10030") { return 1052; }
+  if pdf_xref_word(name,0,"afii10031") { return 1053; }
+  if pdf_xref_word(name,0,"afii10032") { return 1054; }
+  if pdf_xref_word(name,0,"afii10033") { return 1055; }
+  if pdf_xref_word(name,0,"afii10034") { return 1056; }
+  if pdf_xref_word(name,0,"afii10035") { return 1057; }
+  if pdf_xref_word(name,0,"afii10036") { return 1058; }
+  if pdf_xref_word(name,0,"afii10037") { return 1059; }
+  if pdf_xref_word(name,0,"afii10038") { return 1060; }
+  if pdf_xref_word(name,0,"afii10039") { return 1061; }
+  if pdf_xref_word(name,0,"afii10040") { return 1062; }
+  if pdf_xref_word(name,0,"afii10041") { return 1063; }
+  if pdf_xref_word(name,0,"afii10042") { return 1064; }
+  if pdf_xref_word(name,0,"afii10043") { return 1065; }
+  if pdf_xref_word(name,0,"afii10044") { return 1066; }
+  if pdf_xref_word(name,0,"afii10045") { return 1067; }
+  if pdf_xref_word(name,0,"afii10046") { return 1068; }
+  if pdf_xref_word(name,0,"afii10047") { return 1069; }
+  if pdf_xref_word(name,0,"afii10048") { return 1070; }
+  if pdf_xref_word(name,0,"afii10049") { return 1071; }
+  if pdf_xref_word(name,0,"afii10050") { return 1168; }
+  if pdf_xref_word(name,0,"afii10051") { return 1026; }
+  if pdf_xref_word(name,0,"afii10052") { return 1027; }
+  if pdf_xref_word(name,0,"afii10053") { return 1028; }
+  if pdf_xref_word(name,0,"afii10054") { return 1029; }
+  if pdf_xref_word(name,0,"afii10055") { return 1030; }
+  if pdf_xref_word(name,0,"afii10056") { return 1031; }
+  if pdf_xref_word(name,0,"afii10057") { return 1032; }
+  if pdf_xref_word(name,0,"afii10058") { return 1033; }
+  if pdf_xref_word(name,0,"afii10059") { return 1034; }
+  if pdf_xref_word(name,0,"afii10060") { return 1035; }
+  if pdf_xref_word(name,0,"afii10061") { return 1036; }
+  if pdf_xref_word(name,0,"afii10062") { return 1038; }
+  if pdf_xref_word(name,0,"afii10065") { return 1072; }
+  if pdf_xref_word(name,0,"afii10066") { return 1073; }
+  if pdf_xref_word(name,0,"afii10067") { return 1074; }
+  if pdf_xref_word(name,0,"afii10068") { return 1075; }
+  if pdf_xref_word(name,0,"afii10069") { return 1076; }
+  if pdf_xref_word(name,0,"afii10070") { return 1077; }
+  if pdf_xref_word(name,0,"afii10071") { return 1105; }
+  if pdf_xref_word(name,0,"afii10072") { return 1078; }
+  if pdf_xref_word(name,0,"afii10073") { return 1079; }
+  if pdf_xref_word(name,0,"afii10074") { return 1080; }
+  if pdf_xref_word(name,0,"afii10075") { return 1081; }
+  if pdf_xref_word(name,0,"afii10076") { return 1082; }
+  if pdf_xref_word(name,0,"afii10077") { return 1083; }
+  if pdf_xref_word(name,0,"afii10078") { return 1084; }
+  if pdf_xref_word(name,0,"afii10079") { return 1085; }
+  if pdf_xref_word(name,0,"afii10080") { return 1086; }
+  if pdf_xref_word(name,0,"afii10081") { return 1087; }
+  if pdf_xref_word(name,0,"afii10082") { return 1088; }
+  if pdf_xref_word(name,0,"afii10083") { return 1089; }
+  if pdf_xref_word(name,0,"afii10084") { return 1090; }
+  if pdf_xref_word(name,0,"afii10085") { return 1091; }
+  if pdf_xref_word(name,0,"afii10086") { return 1092; }
+  if pdf_xref_word(name,0,"afii10087") { return 1093; }
+  if pdf_xref_word(name,0,"afii10088") { return 1094; }
+  if pdf_xref_word(name,0,"afii10089") { return 1095; }
+  if pdf_xref_word(name,0,"afii10090") { return 1096; }
+  if pdf_xref_word(name,0,"afii10091") { return 1097; }
+  if pdf_xref_word(name,0,"afii10092") { return 1098; }
+  if pdf_xref_word(name,0,"afii10093") { return 1099; }
+  if pdf_xref_word(name,0,"afii10094") { return 1100; }
+  if pdf_xref_word(name,0,"afii10095") { return 1101; }
+  if pdf_xref_word(name,0,"afii10096") { return 1102; }
+  if pdf_xref_word(name,0,"afii10097") { return 1103; }
+  if pdf_xref_word(name,0,"afii10098") { return 1169; }
+  if pdf_xref_word(name,0,"afii10099") { return 1106; }
+  if pdf_xref_word(name,0,"afii10100") { return 1107; }
+  if pdf_xref_word(name,0,"afii10101") { return 1108; }
+  if pdf_xref_word(name,0,"afii10102") { return 1109; }
+  if pdf_xref_word(name,0,"afii10103") { return 1110; }
+  if pdf_xref_word(name,0,"afii10104") { return 1111; }
+  if pdf_xref_word(name,0,"afii10105") { return 1112; }
+  if pdf_xref_word(name,0,"afii10106") { return 1113; }
+  if pdf_xref_word(name,0,"afii10107") { return 1114; }
+  if pdf_xref_word(name,0,"afii10108") { return 1115; }
+  if pdf_xref_word(name,0,"afii10109") { return 1116; }
+  if pdf_xref_word(name,0,"afii10110") { return 1118; }
+  if pdf_xref_word(name,0,"afii10145") { return 1039; }
+  if pdf_xref_word(name,0,"afii10146") { return 1122; }
+  if pdf_xref_word(name,0,"afii10147") { return 1138; }
+  if pdf_xref_word(name,0,"afii10148") { return 1140; }
+  if pdf_xref_word(name,0,"afii10193") { return 1119; }
+  if pdf_xref_word(name,0,"afii10194") { return 1123; }
+  if pdf_xref_word(name,0,"afii10195") { return 1139; }
+  if pdf_xref_word(name,0,"afii10196") { return 1141; }
+  if pdf_xref_word(name,0,"afii10846") { return 1241; }
+  if pdf_xref_word(name,0,"afii57636") { return 8362; }
+  if pdf_xref_word(name,0,"afii61248") { return 8453; }
+  if pdf_xref_word(name,0,"afii61289") { return 8467; }
+  if pdf_xref_word(name,0,"afii61352") { return 8470; }
+  if pdf_xref_word(name,0,"afii61573") { return 8236; }
+  if pdf_xref_word(name,0,"afii61574") { return 8237; }
+  if pdf_xref_word(name,0,"afii61575") { return 8238; }
+  if pdf_xref_word(name,0,"afii61664") { return 8204; }
+  if pdf_xref_word(name,0,"angleleft") { return 9001; }
+  if pdf_xref_word(name,0,"anoteleia") { return 903; }
+  if pdf_xref_word(name,0,"arrowboth") { return 8596; }
+  if pdf_xref_word(name,0,"arrowdown") { return 8595; }
+  if pdf_xref_word(name,0,"arrowleft") { return 8592; }
+  if pdf_xref_word(name,0,"arrowupdn") { return 8597; }
+  if pdf_xref_word(name,0,"bdotbelow") { return 7685; }
+  if pdf_xref_word(name,0,"blackstar") { return 9733; }
+  if pdf_xref_word(name,0,"checkmark") { return 10003; }
+  if pdf_xref_word(name,0,"colonsign") { return 8353; }
+  if pdf_xref_word(name,0,"congruent") { return 8773; }
+  if pdf_xref_word(name,0,"ddotbelow") { return 7693; }
+  if pdf_xref_word(name,0,"deicoptic") { return 1007; }
+  if pdf_xref_word(name,0,"edblgrave") { return 517; }
+  if pdf_xref_word(name,0,"edotbelow") { return 7865; }
+  if pdf_xref_word(name,0,"estimated") { return 8494; }
+  if pdf_xref_word(name,0,"exclamdbl") { return 8252; }
+  if pdf_xref_word(name,0,"feicoptic") { return 997; }
+  if pdf_xref_word(name,0,"filledbox") { return 9632; }
+  if pdf_xref_word(name,0,"fiveroman") { return 8564; }
+  if pdf_xref_word(name,0,"fourroman") { return 8563; }
+  if pdf_xref_word(name,0,"hdieresis") { return 7719; }
+  if pdf_xref_word(name,0,"hdotbelow") { return 7717; }
+  if pdf_xref_word(name,0,"hyphentwo") { return 8208; }
+  if pdf_xref_word(name,0,"idblgrave") { return 521; }
+  if pdf_xref_word(name,0,"idotbelow") { return 7883; }
+  if pdf_xref_word(name,0,"increment") { return 8710; }
+  if pdf_xref_word(name,0,"invbullet") { return 9688; }
+  if pdf_xref_word(name,0,"iotatonos") { return 943; }
+  if pdf_xref_word(name,0,"kdotbelow") { return 7731; }
+  if pdf_xref_word(name,0,"ldotbelow") { return 7735; }
+  if pdf_xref_word(name,0,"logicalor") { return 8744; }
+  if pdf_xref_word(name,0,"mdotbelow") { return 7747; }
+  if pdf_xref_word(name,0,"minusplus") { return 8723; }
+  if pdf_xref_word(name,0,"ndotbelow") { return 7751; }
+  if pdf_xref_word(name,0,"nineroman") { return 8568; }
+  if pdf_xref_word(name,0,"notsubset") { return 8836; }
+  if pdf_xref_word(name,0,"nsuperior") { return 8319; }
+  if pdf_xref_word(name,0,"odblacute") { return 337; }
+  if pdf_xref_word(name,0,"odblgrave") { return 525; }
+  if pdf_xref_word(name,0,"odotbelow") { return 7885; }
+  if pdf_xref_word(name,0,"oneeighth") { return 8539; }
+  if pdf_xref_word(name,0,"overscore") { return 175; }
+  if pdf_xref_word(name,0,"propellor") { return 8984; }
+  if pdf_xref_word(name,0,"radicalbt") { return 8730; }
+  if pdf_xref_word(name,0,"radicalex") { return 63717; }
+  if pdf_xref_word(name,0,"radicaltp") { return 8730; }
+  if pdf_xref_word(name,0,"rdblgrave") { return 529; }
+  if pdf_xref_word(name,0,"rdotbelow") { return 7771; }
+  if pdf_xref_word(name,0,"sdotbelow") { return 7779; }
+  if pdf_xref_word(name,0,"shadedark") { return 9619; }
+  if pdf_xref_word(name,0,"slashBigg") { return 47; }
+  if pdf_xref_word(name,0,"slashbigg") { return 47; }
+  if pdf_xref_word(name,0,"smileface") { return 9786; }
+  if pdf_xref_word(name,0,"tdieresis") { return 7831; }
+  if pdf_xref_word(name,0,"tdotbelow") { return 7789; }
+  if pdf_xref_word(name,0,"telephone") { return 8481; }
+  if pdf_xref_word(name,0,"therefore") { return 8756; }
+  if pdf_xref_word(name,0,"twostroke") { return 443; }
+  if pdf_xref_word(name,0,"twothirds") { return 8532; }
+  if pdf_xref_word(name,0,"udblacute") { return 369; }
+  if pdf_xref_word(name,0,"udblgrave") { return 533; }
+  if pdf_xref_word(name,0,"udotbelow") { return 7909; }
+  if pdf_xref_word(name,0,"uniontext") { return 8899; }
+  if pdf_xref_word(name,0,"universal") { return 8704; }
+  if pdf_xref_word(name,0,"vdotbelow") { return 7807; }
+  if pdf_xref_word(name,0,"wdieresis") { return 7813; }
+  if pdf_xref_word(name,0,"wdotbelow") { return 7817; }
+  if pdf_xref_word(name,0,"whitestar") { return 9734; }
+  if pdf_xref_word(name,0,"xdieresis") { return 7821; }
+  if pdf_xref_word(name,0,"ydotbelow") { return 7925; }
+  if pdf_xref_word(name,0,"zdotbelow") { return 7827; }
+  return -1;
+}
+
+fn pdf_more_glyph_10(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Adotmacron") { return 480; }
+  if pdf_xref_word(name,0,"Ahookabove") { return 7842; }
+  if pdf_xref_word(name,0,"Alphatonos") { return 902; }
+  if pdf_xref_word(name,0,"Aringacute") { return 506; }
+  if pdf_xref_word(name,0,"Aringbelow") { return 7680; }
+  if pdf_xref_word(name,0,"Bdotaccent") { return 7682; }
+  if pdf_xref_word(name,0,"Blinebelow") { return 7686; }
+  if pdf_xref_word(name,0,"Ddotaccent") { return 7690; }
+  if pdf_xref_word(name,0,"Dlinebelow") { return 7694; }
+  if pdf_xref_word(name,0,"Ehookabove") { return 7866; }
+  if pdf_xref_word(name,0,"Eightroman") { return 8551; }
+  if pdf_xref_word(name,0,"Fdotaccent") { return 7710; }
+  if pdf_xref_word(name,0,"Hdotaccent") { return 7714; }
+  if pdf_xref_word(name,0,"Horicoptic") { return 1000; }
+  if pdf_xref_word(name,0,"Ihookabove") { return 7880; }
+  if pdf_xref_word(name,0,"Kheicoptic") { return 998; }
+  if pdf_xref_word(name,0,"Klinebelow") { return 7732; }
+  if pdf_xref_word(name,0,"Koppagreek") { return 990; }
+  if pdf_xref_word(name,0,"Ldotaccent") { return 319; }
+  if pdf_xref_word(name,0,"Llinebelow") { return 7738; }
+  if pdf_xref_word(name,0,"Mdotaccent") { return 7744; }
+  if pdf_xref_word(name,0,"Ndotaccent") { return 7748; }
+  if pdf_xref_word(name,0,"Nlinebelow") { return 7752; }
+  if pdf_xref_word(name,0,"Ohookabove") { return 7886; }
+  if pdf_xref_word(name,0,"Ohornacute") { return 7898; }
+  if pdf_xref_word(name,0,"Ohorngrave") { return 7900; }
+  if pdf_xref_word(name,0,"Ohorntilde") { return 7904; }
+  if pdf_xref_word(name,0,"Omegatonos") { return 911; }
+  if pdf_xref_word(name,0,"Pdotaccent") { return 7766; }
+  if pdf_xref_word(name,0,"Rdotaccent") { return 7768; }
+  if pdf_xref_word(name,0,"Rlinebelow") { return 7774; }
+  if pdf_xref_word(name,0,"Sampigreek") { return 992; }
+  if pdf_xref_word(name,0,"Sdotaccent") { return 7776; }
+  if pdf_xref_word(name,0,"Sevenroman") { return 8550; }
+  if pdf_xref_word(name,0,"Sheicoptic") { return 994; }
+  if pdf_xref_word(name,0,"Tdotaccent") { return 7786; }
+  if pdf_xref_word(name,0,"Threeroman") { return 8546; }
+  if pdf_xref_word(name,0,"Tlinebelow") { return 7790; }
+  if pdf_xref_word(name,0,"Uhookabove") { return 7910; }
+  if pdf_xref_word(name,0,"Uhornacute") { return 7912; }
+  if pdf_xref_word(name,0,"Uhorngrave") { return 7914; }
+  if pdf_xref_word(name,0,"Uhorntilde") { return 7918; }
+  if pdf_xref_word(name,0,"Wdotaccent") { return 7814; }
+  if pdf_xref_word(name,0,"Xdotaccent") { return 7818; }
+  if pdf_xref_word(name,0,"Ydotaccent") { return 7822; }
+  if pdf_xref_word(name,0,"Yhookabove") { return 7926; }
+  if pdf_xref_word(name,0,"Zlinebelow") { return 7828; }
+  if pdf_xref_word(name,0,"adotmacron") { return 481; }
+  if pdf_xref_word(name,0,"ahookabove") { return 7843; }
+  if pdf_xref_word(name,0,"alphatonos") { return 940; }
+  if pdf_xref_word(name,0,"angleright") { return 9002; }
+  if pdf_xref_word(name,0,"approaches") { return 8784; }
+  if pdf_xref_word(name,0,"aringacute") { return 507; }
+  if pdf_xref_word(name,0,"aringbelow") { return 7681; }
+  if pdf_xref_word(name,0,"arrowdblup") { return 8657; }
+  if pdf_xref_word(name,0,"arrowright") { return 8594; }
+  if pdf_xref_word(name,0,"bdotaccent") { return 7683; }
+  if pdf_xref_word(name,0,"blinebelow") { return 7687; }
+  if pdf_xref_word(name,0,"centigrade") { return 8451; }
+  if pdf_xref_word(name,0,"circleplus") { return 8853; }
+  if pdf_xref_word(name,0,"controlDEL") { return 127; }
+  if pdf_xref_word(name,0,"dbllowline") { return 8215; }
+  if pdf_xref_word(name,0,"ddotaccent") { return 7691; }
+  if pdf_xref_word(name,0,"deleteleft") { return 9003; }
+  if pdf_xref_word(name,0,"dlinebelow") { return 7695; }
+  if pdf_xref_word(name,0,"ehookabove") { return 7867; }
+  if pdf_xref_word(name,0,"eightroman") { return 8567; }
+  if pdf_xref_word(name,0,"fahrenheit") { return 8457; }
+  if pdf_xref_word(name,0,"fdotaccent") { return 7711; }
+  if pdf_xref_word(name,0,"figuredash") { return 8210; }
+  if pdf_xref_word(name,0,"filledrect") { return 9644; }
+  if pdf_xref_word(name,0,"hdotaccent") { return 7715; }
+  if pdf_xref_word(name,0,"hlinebelow") { return 7830; }
+  if pdf_xref_word(name,0,"horicoptic") { return 1001; }
+  if pdf_xref_word(name,0,"hotsprings") { return 9832; }
+  if pdf_xref_word(name,0,"ihookabove") { return 7881; }
+  if pdf_xref_word(name,0,"integralbt") { return 8993; }
+  if pdf_xref_word(name,0,"integralex") { return 63733; }
+  if pdf_xref_word(name,0,"integraltp") { return 8992; }
+  if pdf_xref_word(name,0,"kheicoptic") { return 999; }
+  if pdf_xref_word(name,0,"klinebelow") { return 7733; }
+  if pdf_xref_word(name,0,"ldotaccent") { return 320; }
+  if pdf_xref_word(name,0,"llinebelow") { return 7739; }
+  if pdf_xref_word(name,0,"logicaland") { return 8743; }
+  if pdf_xref_word(name,0,"mdotaccent") { return 7745; }
+  if pdf_xref_word(name,0,"ndotaccent") { return 7749; }
+  if pdf_xref_word(name,0,"nlinebelow") { return 7753; }
+  if pdf_xref_word(name,0,"notelement") { return 8713; }
+  if pdf_xref_word(name,0,"notgreater") { return 8815; }
+  if pdf_xref_word(name,0,"ohookabove") { return 7887; }
+  if pdf_xref_word(name,0,"ohornacute") { return 7899; }
+  if pdf_xref_word(name,0,"ohorngrave") { return 7901; }
+  if pdf_xref_word(name,0,"ohorntilde") { return 7905; }
+  if pdf_xref_word(name,0,"omegatonos") { return 974; }
+  if pdf_xref_word(name,0,"openbullet") { return 9702; }
+  if pdf_xref_word(name,0,"orthogonal") { return 8735; }
+  if pdf_xref_word(name,0,"pdotaccent") { return 7767; }
+  if pdf_xref_word(name,0,"projective") { return 8965; }
+  if pdf_xref_word(name,0,"proportion") { return 8759; }
+  if pdf_xref_word(name,0,"radicalBig") { return 8730; }
+  if pdf_xref_word(name,0,"radicalbig") { return 8730; }
+  if pdf_xref_word(name,0,"rdotaccent") { return 7769; }
+  if pdf_xref_word(name,0,"rightangle") { return 8735; }
+  if pdf_xref_word(name,0,"rlinebelow") { return 7775; }
+  if pdf_xref_word(name,0,"sdotaccent") { return 7777; }
+  if pdf_xref_word(name,0,"sevenroman") { return 8566; }
+  if pdf_xref_word(name,0,"shadelight") { return 9617; }
+  if pdf_xref_word(name,0,"sheicoptic") { return 995; }
+  if pdf_xref_word(name,0,"sigmafinal") { return 962; }
+  if pdf_xref_word(name,0,"tdotaccent") { return 7787; }
+  if pdf_xref_word(name,0,"threeroman") { return 8562; }
+  if pdf_xref_word(name,0,"tlinebelow") { return 7791; }
+  if pdf_xref_word(name,0,"uhookabove") { return 7911; }
+  if pdf_xref_word(name,0,"uhornacute") { return 7913; }
+  if pdf_xref_word(name,0,"uhorngrave") { return 7915; }
+  if pdf_xref_word(name,0,"uhorntilde") { return 7919; }
+  if pdf_xref_word(name,0,"wdotaccent") { return 7815; }
+  if pdf_xref_word(name,0,"xdotaccent") { return 7819; }
+  if pdf_xref_word(name,0,"ydotaccent") { return 7823; }
+  if pdf_xref_word(name,0,"yhookabove") { return 7927; }
+  if pdf_xref_word(name,0,"zlinebelow") { return 7829; }
+  return -1;
+}
+
+fn pdf_more_glyph_11(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Abreveacute") { return 7854; }
+  if pdf_xref_word(name,0,"Abrevegrave") { return 7856; }
+  if pdf_xref_word(name,0,"Abrevetilde") { return 7860; }
+  if pdf_xref_word(name,0,"Elevenroman") { return 8554; }
+  if pdf_xref_word(name,0,"Etildebelow") { return 7706; }
+  if pdf_xref_word(name,0,"Ezhreversed") { return 440; }
+  if pdf_xref_word(name,0,"Hbrevebelow") { return 7722; }
+  if pdf_xref_word(name,0,"Iotaafrican") { return 406; }
+  if pdf_xref_word(name,0,"Itildebelow") { return 7724; }
+  if pdf_xref_word(name,0,"Oslashacute") { return 510; }
+  if pdf_xref_word(name,0,"Otildeacute") { return 7756; }
+  if pdf_xref_word(name,0,"Shimacoptic") { return 1004; }
+  if pdf_xref_word(name,0,"Stigmagreek") { return 986; }
+  if pdf_xref_word(name,0,"Twelveroman") { return 8555; }
+  if pdf_xref_word(name,0,"Utildeacute") { return 7800; }
+  if pdf_xref_word(name,0,"Utildebelow") { return 7796; }
+  if pdf_xref_word(name,0,"Zcircumflex") { return 7824; }
+  if pdf_xref_word(name,0,"abreveacute") { return 7855; }
+  if pdf_xref_word(name,0,"abrevegrave") { return 7857; }
+  if pdf_xref_word(name,0,"abrevetilde") { return 7861; }
+  if pdf_xref_word(name,0,"arrowdashup") { return 8673; }
+  if pdf_xref_word(name,0,"arrowupleft") { return 8598; }
+  if pdf_xref_word(name,0,"arrowvertex") { return 63718; }
+  if pdf_xref_word(name,0,"blacksquare") { return 9632; }
+  if pdf_xref_word(name,0,"braceleftbt") { return 63731; }
+  if pdf_xref_word(name,0,"bracelefttp") { return 63729; }
+  if pdf_xref_word(name,0,"clickdental") { return 448; }
+  if pdf_xref_word(name,0,"dblintegral") { return 8748; }
+  if pdf_xref_word(name,0,"deleteright") { return 8998; }
+  if pdf_xref_word(name,0,"deltaturned") { return 397; }
+  if pdf_xref_word(name,0,"elevenroman") { return 8570; }
+  if pdf_xref_word(name,0,"equivalence") { return 8801; }
+  if pdf_xref_word(name,0,"etildebelow") { return 7707; }
+  if pdf_xref_word(name,0,"existential") { return 8707; }
+  if pdf_xref_word(name,0,"ezhreversed") { return 441; }
+  if pdf_xref_word(name,0,"fiveeighths") { return 8541; }
+  if pdf_xref_word(name,0,"hbrevebelow") { return 7723; }
+  if pdf_xref_word(name,0,"integraltop") { return 8992; }
+  if pdf_xref_word(name,0,"itildebelow") { return 7725; }
+  if pdf_xref_word(name,0,"muchgreater") { return 8811; }
+  if pdf_xref_word(name,0,"musicalnote") { return 9834; }
+  if pdf_xref_word(name,0,"notcontains") { return 8716; }
+  if pdf_xref_word(name,0,"notparallel") { return 8742; }
+  if pdf_xref_word(name,0,"notprecedes") { return 8832; }
+  if pdf_xref_word(name,0,"notsucceeds") { return 8833; }
+  if pdf_xref_word(name,0,"notsuperset") { return 8837; }
+  if pdf_xref_word(name,0,"oneinferior") { return 8321; }
+  if pdf_xref_word(name,0,"oslashacute") { return 511; }
+  if pdf_xref_word(name,0,"otildeacute") { return 7757; }
+  if pdf_xref_word(name,0,"parenleftbt") { return 63725; }
+  if pdf_xref_word(name,0,"parenleftex") { return 63724; }
+  if pdf_xref_word(name,0,"parenlefttp") { return 63723; }
+  if pdf_xref_word(name,0,"producttext") { return 8719; }
+  if pdf_xref_word(name,0,"quarternote") { return 9833; }
+  if pdf_xref_word(name,0,"quoterightn") { return 329; }
+  if pdf_xref_word(name,0,"radicalBigg") { return 8730; }
+  if pdf_xref_word(name,0,"radicalbigg") { return 8730; }
+  if pdf_xref_word(name,0,"shademedium") { return 9618; }
+  if pdf_xref_word(name,0,"shimacoptic") { return 1005; }
+  if pdf_xref_word(name,0,"sixinferior") { return 8326; }
+  if pdf_xref_word(name,0,"sixsuperior") { return 8310; }
+  if pdf_xref_word(name,0,"thereexists") { return 8707; }
+  if pdf_xref_word(name,0,"twelveroman") { return 8571; }
+  if pdf_xref_word(name,0,"twoinferior") { return 8322; }
+  if pdf_xref_word(name,0,"unionsqtext") { return 8852; }
+  if pdf_xref_word(name,0,"utildeacute") { return 7801; }
+  if pdf_xref_word(name,0,"utildebelow") { return 7797; }
+  if pdf_xref_word(name,0,"verticalbar") { return 124; }
+  if pdf_xref_word(name,0,"weierstrass") { return 8472; }
+  if pdf_xref_word(name,0,"whitebullet") { return 9702; }
+  if pdf_xref_word(name,0,"whitesquare") { return 9633; }
+  if pdf_xref_word(name,0,"zcircumflex") { return 7825; }
+  return -1;
+}
+
+fn pdf_more_glyph_12(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Digammagreek") { return 988; }
+  if pdf_xref_word(name,0,"Emacronacute") { return 7702; }
+  if pdf_xref_word(name,0,"Emacrongrave") { return 7700; }
+  if pdf_xref_word(name,0,"Epsilontonos") { return 904; }
+  if pdf_xref_word(name,0,"Gammaafrican") { return 404; }
+  if pdf_xref_word(name,0,"Gangiacoptic") { return 1002; }
+  if pdf_xref_word(name,0,"Iotadieresis") { return 938; }
+  if pdf_xref_word(name,0,"Omacronacute") { return 7762; }
+  if pdf_xref_word(name,0,"Omacrongrave") { return 7760; }
+  if pdf_xref_word(name,0,"Omicrontonos") { return 908; }
+  if pdf_xref_word(name,0,"Ostrokeacute") { return 510; }
+  if pdf_xref_word(name,0,"Scommaaccent") { return 536; }
+  if pdf_xref_word(name,0,"Upsilontonos") { return 910; }
+  if pdf_xref_word(name,0,"arrowdblboth") { return 8660; }
+  if pdf_xref_word(name,0,"arrowdbldown") { return 8659; }
+  if pdf_xref_word(name,0,"arrowdblleft") { return 8656; }
+  if pdf_xref_word(name,0,"arrowhorizex") { return 63719; }
+  if pdf_xref_word(name,0,"arrowleftdbl") { return 8656; }
+  if pdf_xref_word(name,0,"arrowtableft") { return 8676; }
+  if pdf_xref_word(name,0,"arrowupdnbse") { return 8616; }
+  if pdf_xref_word(name,0,"arrowupright") { return 8599; }
+  if pdf_xref_word(name,0,"arrowupwhite") { return 8679; }
+  if pdf_xref_word(name,0,"asteriskmath") { return 8727; }
+  if pdf_xref_word(name,0,"backslashBig") { return 8726; }
+  if pdf_xref_word(name,0,"backslashbig") { return 8726; }
+  if pdf_xref_word(name,0,"blackdiamond") { return 9670; }
+  if pdf_xref_word(name,0,"braceleftBig") { return 123; }
+  if pdf_xref_word(name,0,"braceleftbig") { return 123; }
+  if pdf_xref_word(name,0,"braceleftmid") { return 63730; }
+  if pdf_xref_word(name,0,"bracerightbt") { return 63742; }
+  if pdf_xref_word(name,0,"bracerighttp") { return 63740; }
+  if pdf_xref_word(name,0,"circlecopyrt") { return 169; }
+  if pdf_xref_word(name,0,"clicklateral") { return 449; }
+  if pdf_xref_word(name,0,"dblarrowleft") { return 8660; }
+  if pdf_xref_word(name,0,"emacronacute") { return 7703; }
+  if pdf_xref_word(name,0,"emacrongrave") { return 7701; }
+  if pdf_xref_word(name,0,"epsilontonos") { return 941; }
+  if pdf_xref_word(name,0,"fiveinferior") { return 8325; }
+  if pdf_xref_word(name,0,"fivesuperior") { return 8309; }
+  if pdf_xref_word(name,0,"floorleftBig") { return 8970; }
+  if pdf_xref_word(name,0,"floorleftbig") { return 8970; }
+  if pdf_xref_word(name,0,"fourinferior") { return 8324; }
+  if pdf_xref_word(name,0,"foursuperior") { return 8308; }
+  if pdf_xref_word(name,0,"gangiacoptic") { return 1003; }
+  if pdf_xref_word(name,0,"integraltext") { return 8747; }
+  if pdf_xref_word(name,0,"intersection") { return 8745; }
+  if pdf_xref_word(name,0,"invsmileface") { return 9787; }
+  if pdf_xref_word(name,0,"iotadieresis") { return 970; }
+  if pdf_xref_word(name,0,"lambdastroke") { return 411; }
+  if pdf_xref_word(name,0,"nineinferior") { return 8329; }
+  if pdf_xref_word(name,0,"ninesuperior") { return 8313; }
+  if pdf_xref_word(name,0,"notelementof") { return 8713; }
+  if pdf_xref_word(name,0,"notidentical") { return 8802; }
+  if pdf_xref_word(name,0,"omacronacute") { return 7763; }
+  if pdf_xref_word(name,0,"omacrongrave") { return 7761; }
+  if pdf_xref_word(name,0,"omicrontonos") { return 972; }
+  if pdf_xref_word(name,0,"ostrokeacute") { return 511; }
+  if pdf_xref_word(name,0,"parenleftBig") { return 40; }
+  if pdf_xref_word(name,0,"parenleftbig") { return 40; }
+  if pdf_xref_word(name,0,"parenrightbt") { return 63736; }
+  if pdf_xref_word(name,0,"parenrightex") { return 63735; }
+  if pdf_xref_word(name,0,"parenrighttp") { return 63734; }
+  if pdf_xref_word(name,0,"plussuperior") { return 8314; }
+  if pdf_xref_word(name,0,"prescription") { return 8478; }
+  if pdf_xref_word(name,0,"propersubset") { return 8834; }
+  if pdf_xref_word(name,0,"proportional") { return 8733; }
+  if pdf_xref_word(name,0,"reflexsubset") { return 8838; }
+  if pdf_xref_word(name,0,"registersans") { return 63720; }
+  if pdf_xref_word(name,0,"scommaaccent") { return 537; }
+  if pdf_xref_word(name,0,"seveneighths") { return 8542; }
+  if pdf_xref_word(name,0,"threeeighths") { return 8540; }
+  if pdf_xref_word(name,0,"tpalatalhook") { return 427; }
+  if pdf_xref_word(name,0,"twodotleader") { return 8229; }
+  if pdf_xref_word(name,0,"uniondisplay") { return 8899; }
+  if pdf_xref_word(name,0,"upsilontonos") { return 973; }
+  if pdf_xref_word(name,0,"whitediamond") { return 9671; }
+  if pdf_xref_word(name,0,"zeroinferior") { return 8320; }
+  if pdf_xref_word(name,0,"zerosuperior") { return 8304; }
+  return -1;
+}
+
+fn pdf_more_glyph_13(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Ccedillaacute") { return 7688; }
+  if pdf_xref_word(name,0,"Ecedillabreve") { return 7708; }
+  if pdf_xref_word(name,0,"Ohorndotbelow") { return 7906; }
+  if pdf_xref_word(name,0,"Oogonekmacron") { return 492; }
+  if pdf_xref_word(name,0,"Uhorndotbelow") { return 7920; }
+  if pdf_xref_word(name,0,"arrowdashdown") { return 8675; }
+  if pdf_xref_word(name,0,"arrowdashleft") { return 8672; }
+  if pdf_xref_word(name,0,"arrowdblright") { return 8658; }
+  if pdf_xref_word(name,0,"arrowdownleft") { return 8601; }
+  if pdf_xref_word(name,0,"arrowhookleft") { return 8618; }
+  if pdf_xref_word(name,0,"arrowtabright") { return 8677; }
+  if pdf_xref_word(name,0,"backslashBigg") { return 8726; }
+  if pdf_xref_word(name,0,"backslashbigg") { return 8726; }
+  if pdf_xref_word(name,0,"braceleftBigg") { return 123; }
+  if pdf_xref_word(name,0,"braceleftbigg") { return 123; }
+  if pdf_xref_word(name,0,"bracerightBig") { return 125; }
+  if pdf_xref_word(name,0,"bracerightbig") { return 125; }
+  if pdf_xref_word(name,0,"bracerightmid") { return 63741; }
+  if pdf_xref_word(name,0,"bracketleftbt") { return 63728; }
+  if pdf_xref_word(name,0,"bracketleftex") { return 63727; }
+  if pdf_xref_word(name,0,"bracketlefttp") { return 63726; }
+  if pdf_xref_word(name,0,"bulletinverse") { return 9688; }
+  if pdf_xref_word(name,0,"ccedillaacute") { return 7689; }
+  if pdf_xref_word(name,0,"circledottext") { return 8857; }
+  if pdf_xref_word(name,0,"clickalveolar") { return 450; }
+  if pdf_xref_word(name,0,"clubsuitblack") { return 9827; }
+  if pdf_xref_word(name,0,"clubsuitwhite") { return 9831; }
+  if pdf_xref_word(name,0,"colonmonetary") { return 8353; }
+  if pdf_xref_word(name,0,"coproducttext") { return 8720; }
+  if pdf_xref_word(name,0,"copyrightsans") { return 63721; }
+  if pdf_xref_word(name,0,"dblarrowright") { return 8658; }
+  if pdf_xref_word(name,0,"dieresistonos") { return 901; }
+  if pdf_xref_word(name,0,"divisionslash") { return 8725; }
+  if pdf_xref_word(name,0,"ecedillabreve") { return 7709; }
+  if pdf_xref_word(name,0,"eightinferior") { return 8328; }
+  if pdf_xref_word(name,0,"eightsuperior") { return 8312; }
+  if pdf_xref_word(name,0,"equalsuperior") { return 8316; }
+  if pdf_xref_word(name,0,"floorleftBigg") { return 8970; }
+  if pdf_xref_word(name,0,"floorleftbigg") { return 8970; }
+  if pdf_xref_word(name,0,"floorrightBig") { return 8971; }
+  if pdf_xref_word(name,0,"floorrightbig") { return 8971; }
+  if pdf_xref_word(name,0,"greaterorless") { return 8823; }
+  if pdf_xref_word(name,0,"horizontalbar") { return 8213; }
+  if pdf_xref_word(name,0,"lessorgreater") { return 8822; }
+  if pdf_xref_word(name,0,"lessoverequal") { return 8806; }
+  if pdf_xref_word(name,0,"logicalortext") { return 8744; }
+  if pdf_xref_word(name,0,"musicflatsign") { return 9837; }
+  if pdf_xref_word(name,0,"newsheqelsign") { return 8362; }
+  if pdf_xref_word(name,0,"nlegrightlong") { return 414; }
+  if pdf_xref_word(name,0,"ohorndotbelow") { return 7907; }
+  if pdf_xref_word(name,0,"oogonekmacron") { return 493; }
+  if pdf_xref_word(name,0,"parenleftBigg") { return 40; }
+  if pdf_xref_word(name,0,"parenleftbigg") { return 40; }
+  if pdf_xref_word(name,0,"parenrightBig") { return 41; }
+  if pdf_xref_word(name,0,"parenrightbig") { return 41; }
+  if pdf_xref_word(name,0,"perpendicular") { return 8869; }
+  if pdf_xref_word(name,0,"pisymbolgreek") { return 982; }
+  if pdf_xref_word(name,0,"planckover2pi") { return 8463; }
+  if pdf_xref_word(name,0,"primereversed") { return 8245; }
+  if pdf_xref_word(name,0,"questiongreek") { return 894; }
+  if pdf_xref_word(name,0,"radicalvertex") { return 8730; }
+  if pdf_xref_word(name,0,"referencemark") { return 8251; }
+  if pdf_xref_word(name,0,"reversedtilde") { return 8765; }
+  if pdf_xref_word(name,0,"revlogicalnot") { return 8976; }
+  if pdf_xref_word(name,0,"righttriangle") { return 8895; }
+  if pdf_xref_word(name,0,"seveninferior") { return 8327; }
+  if pdf_xref_word(name,0,"sevensuperior") { return 8311; }
+  if pdf_xref_word(name,0,"subsetorequal") { return 8838; }
+  if pdf_xref_word(name,0,"summationtext") { return 8721; }
+  if pdf_xref_word(name,0,"threeinferior") { return 8323; }
+  if pdf_xref_word(name,0,"tildeoperator") { return 8764; }
+  if pdf_xref_word(name,0,"trademarksans") { return 63722; }
+  if pdf_xref_word(name,0,"uhorndotbelow") { return 7921; }
+  if pdf_xref_word(name,0,"underscoredbl") { return 8215; }
+  if pdf_xref_word(name,0,"vextenddouble") { return 8741; }
+  if pdf_xref_word(name,0,"vextendsingle") { return 8739; }
+  if pdf_xref_word(name,0,"ypogegrammeni") { return 890; }
+  return -1;
+}
+
+fn pdf_more_glyph_14(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Abrevedotbelow") { return 7862; }
+  if pdf_xref_word(name,0,"Ainvertedbreve") { return 514; }
+  if pdf_xref_word(name,0,"Einvertedbreve") { return 518; }
+  if pdf_xref_word(name,0,"Idieresisacute") { return 7726; }
+  if pdf_xref_word(name,0,"Iinvertedbreve") { return 522; }
+  if pdf_xref_word(name,0,"Ocenteredtilde") { return 415; }
+  if pdf_xref_word(name,0,"Ohornhookabove") { return 7902; }
+  if pdf_xref_word(name,0,"Oinvertedbreve") { return 526; }
+  if pdf_xref_word(name,0,"Otildedieresis") { return 7758; }
+  if pdf_xref_word(name,0,"Rinvertedbreve") { return 530; }
+  if pdf_xref_word(name,0,"Tretroflexhook") { return 430; }
+  if pdf_xref_word(name,0,"Udieresisacute") { return 471; }
+  if pdf_xref_word(name,0,"Udieresisbelow") { return 7794; }
+  if pdf_xref_word(name,0,"Udieresiscaron") { return 473; }
+  if pdf_xref_word(name,0,"Udieresisgrave") { return 475; }
+  if pdf_xref_word(name,0,"Uhornhookabove") { return 7916; }
+  if pdf_xref_word(name,0,"Uinvertedbreve") { return 534; }
+  if pdf_xref_word(name,0,"Upsilonafrican") { return 433; }
+  if pdf_xref_word(name,0,"abrevedotbelow") { return 7863; }
+  if pdf_xref_word(name,0,"ainvertedbreve") { return 515; }
+  if pdf_xref_word(name,0,"angbracketleft") { return 12296; }
+  if pdf_xref_word(name,0,"arighthalfring") { return 7834; }
+  if pdf_xref_word(name,0,"arrowdashright") { return 8674; }
+  if pdf_xref_word(name,0,"arrowdownright") { return 8600; }
+  if pdf_xref_word(name,0,"arrowdownwhite") { return 8681; }
+  if pdf_xref_word(name,0,"arrowhookright") { return 8617; }
+  if pdf_xref_word(name,0,"arrowleftwhite") { return 8678; }
+  if pdf_xref_word(name,0,"arrownortheast") { return 8599; }
+  if pdf_xref_word(name,0,"arrownorthwest") { return 8598; }
+  if pdf_xref_word(name,0,"arrowsoutheast") { return 8600; }
+  if pdf_xref_word(name,0,"arrowsouthwest") { return 8601; }
+  if pdf_xref_word(name,0,"blackrectangle") { return 9644; }
+  if pdf_xref_word(name,0,"bracerightBigg") { return 125; }
+  if pdf_xref_word(name,0,"bracerightbigg") { return 125; }
+  if pdf_xref_word(name,0,"bracketleftBig") { return 91; }
+  if pdf_xref_word(name,0,"bracketleftbig") { return 91; }
+  if pdf_xref_word(name,0,"bracketrightbt") { return 63739; }
+  if pdf_xref_word(name,0,"bracketrightex") { return 63738; }
+  if pdf_xref_word(name,0,"bracketrighttp") { return 63737; }
+  if pdf_xref_word(name,0,"bulletoperator") { return 8729; }
+  if pdf_xref_word(name,0,"carriagereturn") { return 8629; }
+  if pdf_xref_word(name,0,"ceilingleftBig") { return 8968; }
+  if pdf_xref_word(name,0,"ceilingleftbig") { return 8968; }
+  if pdf_xref_word(name,0,"circlemultiply") { return 8855; }
+  if pdf_xref_word(name,0,"circleplustext") { return 8853; }
+  if pdf_xref_word(name,0,"clickretroflex") { return 451; }
+  if pdf_xref_word(name,0,"dblverticalbar") { return 8214; }
+  if pdf_xref_word(name,0,"dialytikatonos") { return 901; }
+  if pdf_xref_word(name,0,"einvertedbreve") { return 519; }
+  if pdf_xref_word(name,0,"floorrightBigg") { return 8971; }
+  if pdf_xref_word(name,0,"floorrightbigg") { return 8971; }
+  if pdf_xref_word(name,0,"heartsuitblack") { return 9829; }
+  if pdf_xref_word(name,0,"heartsuitwhite") { return 9825; }
+  if pdf_xref_word(name,0,"idieresisacute") { return 7727; }
+  if pdf_xref_word(name,0,"iinvertedbreve") { return 523; }
+  if pdf_xref_word(name,0,"integralbottom") { return 8993; }
+  if pdf_xref_word(name,0,"logicalandtext") { return 8743; }
+  if pdf_xref_word(name,0,"musicalnotedbl") { return 9835; }
+  if pdf_xref_word(name,0,"musicsharpsign") { return 9839; }
+  if pdf_xref_word(name,0,"ohornhookabove") { return 7903; }
+  if pdf_xref_word(name,0,"oinvertedbreve") { return 527; }
+  if pdf_xref_word(name,0,"onedotenleader") { return 8228; }
+  if pdf_xref_word(name,0,"otildedieresis") { return 7759; }
+  if pdf_xref_word(name,0,"parenrightBigg") { return 41; }
+  if pdf_xref_word(name,0,"parenrightbigg") { return 41; }
+  if pdf_xref_word(name,0,"phisymbolgreek") { return 981; }
+  if pdf_xref_word(name,0,"planckover2pi1") { return 8463; }
+  if pdf_xref_word(name,0,"productdisplay") { return 8719; }
+  if pdf_xref_word(name,0,"propersuperset") { return 8835; }
+  if pdf_xref_word(name,0,"reflexsuperset") { return 8839; }
+  if pdf_xref_word(name,0,"rhosymbolgreek") { return 1009; }
+  if pdf_xref_word(name,0,"rinvertedbreve") { return 531; }
+  if pdf_xref_word(name,0,"slongdotaccent") { return 7835; }
+  if pdf_xref_word(name,0,"spadesuitblack") { return 9824; }
+  if pdf_xref_word(name,0,"spadesuitwhite") { return 9828; }
+  if pdf_xref_word(name,0,"subsetnotequal") { return 8842; }
+  if pdf_xref_word(name,0,"telephoneblack") { return 9742; }
+  if pdf_xref_word(name,0,"twodotenleader") { return 8229; }
+  if pdf_xref_word(name,0,"udieresisacute") { return 472; }
+  if pdf_xref_word(name,0,"udieresisbelow") { return 7795; }
+  if pdf_xref_word(name,0,"udieresiscaron") { return 474; }
+  if pdf_xref_word(name,0,"udieresisgrave") { return 476; }
+  if pdf_xref_word(name,0,"uhornhookabove") { return 7917; }
+  if pdf_xref_word(name,0,"uinvertedbreve") { return 535; }
+  if pdf_xref_word(name,0,"unionmultitext") { return 8846; }
+  if pdf_xref_word(name,0,"unionsqdisplay") { return 8852; }
+  if pdf_xref_word(name,0,"whitetelephone") { return 9743; }
+  if pdf_xref_word(name,0,"zerowidthspace") { return 8203; }
+  return -1;
+}
+
+fn pdf_more_glyph_15(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Abrevehookabove") { return 7858; }
+  if pdf_xref_word(name,0,"Adieresismacron") { return 478; }
+  if pdf_xref_word(name,0,"Ldotbelowmacron") { return 7736; }
+  if pdf_xref_word(name,0,"Rdotbelowmacron") { return 7772; }
+  if pdf_xref_word(name,0,"Sacutedotaccent") { return 7780; }
+  if pdf_xref_word(name,0,"Scarondotaccent") { return 7782; }
+  if pdf_xref_word(name,0,"Udieresismacron") { return 469; }
+  if pdf_xref_word(name,0,"Umacrondieresis") { return 7802; }
+  if pdf_xref_word(name,0,"Upsilondieresis") { return 939; }
+  if pdf_xref_word(name,0,"abrevehookabove") { return 7859; }
+  if pdf_xref_word(name,0,"adieresismacron") { return 479; }
+  if pdf_xref_word(name,0,"angbracketright") { return 12297; }
+  if pdf_xref_word(name,0,"arrowrightheavy") { return 10142; }
+  if pdf_xref_word(name,0,"arrowrightwhite") { return 8680; }
+  if pdf_xref_word(name,0,"arrowupdownbase") { return 8616; }
+  if pdf_xref_word(name,0,"betasymbolgreek") { return 976; }
+  if pdf_xref_word(name,0,"bracketleftBigg") { return 91; }
+  if pdf_xref_word(name,0,"bracketleftbigg") { return 91; }
+  if pdf_xref_word(name,0,"bracketrightBig") { return 93; }
+  if pdf_xref_word(name,0,"bracketrightbig") { return 93; }
+  if pdf_xref_word(name,0,"ceilingleftBigg") { return 8968; }
+  if pdf_xref_word(name,0,"ceilingleftbigg") { return 8968; }
+  if pdf_xref_word(name,0,"ceilingrightBig") { return 8969; }
+  if pdf_xref_word(name,0,"ceilingrightbig") { return 8969; }
+  if pdf_xref_word(name,0,"contourintegral") { return 8750; }
+  if pdf_xref_word(name,0,"eshreversedloop") { return 426; }
+  if pdf_xref_word(name,0,"integraldisplay") { return 8747; }
+  if pdf_xref_word(name,0,"ldotbelowmacron") { return 7737; }
+  if pdf_xref_word(name,0,"notlessnorequal") { return 8816; }
+  if pdf_xref_word(name,0,"rdotbelowmacron") { return 7773; }
+  if pdf_xref_word(name,0,"sacutedotaccent") { return 7781; }
+  if pdf_xref_word(name,0,"scarondotaccent") { return 7783; }
+  if pdf_xref_word(name,0,"supersetorequal") { return 8839; }
+  if pdf_xref_word(name,0,"udieresismacron") { return 470; }
+  if pdf_xref_word(name,0,"umacrondieresis") { return 7803; }
+  if pdf_xref_word(name,0,"upsilondieresis") { return 971; }
+  return -1;
+}
+
+fn pdf_more_glyph_16(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Acircumflexacute") { return 7844; }
+  if pdf_xref_word(name,0,"Acircumflexgrave") { return 7846; }
+  if pdf_xref_word(name,0,"Acircumflextilde") { return 7850; }
+  if pdf_xref_word(name,0,"Dcircumflexbelow") { return 7698; }
+  if pdf_xref_word(name,0,"Ecircumflexacute") { return 7870; }
+  if pdf_xref_word(name,0,"Ecircumflexbelow") { return 7704; }
+  if pdf_xref_word(name,0,"Ecircumflexgrave") { return 7872; }
+  if pdf_xref_word(name,0,"Ecircumflextilde") { return 7876; }
+  if pdf_xref_word(name,0,"Lcircumflexbelow") { return 7740; }
+  if pdf_xref_word(name,0,"Ncircumflexbelow") { return 7754; }
+  if pdf_xref_word(name,0,"Ocircumflexacute") { return 7888; }
+  if pdf_xref_word(name,0,"Ocircumflexgrave") { return 7890; }
+  if pdf_xref_word(name,0,"Ocircumflextilde") { return 7894; }
+  if pdf_xref_word(name,0,"Tcircumflexbelow") { return 7792; }
+  if pdf_xref_word(name,0,"Ucircumflexbelow") { return 7798; }
+  if pdf_xref_word(name,0,"acircumflexacute") { return 7845; }
+  if pdf_xref_word(name,0,"acircumflexgrave") { return 7847; }
+  if pdf_xref_word(name,0,"acircumflextilde") { return 7851; }
+  if pdf_xref_word(name,0,"anglebracketleft") { return 12296; }
+  if pdf_xref_word(name,0,"arrowleftbothalf") { return 8637; }
+  if pdf_xref_word(name,0,"arrowlefttophalf") { return 8636; }
+  if pdf_xref_word(name,0,"blacksmallsquare") { return 9642; }
+  if pdf_xref_word(name,0,"blacksmilingface") { return 9787; }
+  if pdf_xref_word(name,0,"bracketrightBigg") { return 93; }
+  if pdf_xref_word(name,0,"bracketrightbigg") { return 93; }
+  if pdf_xref_word(name,0,"ceilingrightBigg") { return 8969; }
+  if pdf_xref_word(name,0,"ceilingrightbigg") { return 8969; }
+  if pdf_xref_word(name,0,"circledotdisplay") { return 8857; }
+  if pdf_xref_word(name,0,"contintegraltext") { return 8750; }
+  if pdf_xref_word(name,0,"coproductdisplay") { return 8720; }
+  if pdf_xref_word(name,0,"dcircumflexbelow") { return 7699; }
+  if pdf_xref_word(name,0,"diamondsuitwhite") { return 9826; }
+  if pdf_xref_word(name,0,"ecircumflexacute") { return 7871; }
+  if pdf_xref_word(name,0,"ecircumflexbelow") { return 7705; }
+  if pdf_xref_word(name,0,"ecircumflexgrave") { return 7873; }
+  if pdf_xref_word(name,0,"ecircumflextilde") { return 7877; }
+  if pdf_xref_word(name,0,"eighthnotebeamed") { return 9835; }
+  if pdf_xref_word(name,0,"ellipsisvertical") { return 8942; }
+  if pdf_xref_word(name,0,"greateroverequal") { return 8807; }
+  if pdf_xref_word(name,0,"intersectiontext") { return 8898; }
+  if pdf_xref_word(name,0,"kappasymbolgreek") { return 1008; }
+  if pdf_xref_word(name,0,"lcircumflexbelow") { return 7741; }
+  if pdf_xref_word(name,0,"lessorequivalent") { return 8818; }
+  if pdf_xref_word(name,0,"logicalordisplay") { return 8744; }
+  if pdf_xref_word(name,0,"ncircumflexbelow") { return 7755; }
+  if pdf_xref_word(name,0,"numeralsigngreek") { return 884; }
+  if pdf_xref_word(name,0,"ocircumflexacute") { return 7889; }
+  if pdf_xref_word(name,0,"ocircumflexgrave") { return 7891; }
+  if pdf_xref_word(name,0,"ocircumflextilde") { return 7895; }
+  if pdf_xref_word(name,0,"summationdisplay") { return 8721; }
+  if pdf_xref_word(name,0,"supersetnotequal") { return 8843; }
+  if pdf_xref_word(name,0,"tcircumflexbelow") { return 7793; }
+  if pdf_xref_word(name,0,"thetasymbolgreek") { return 977; }
+  if pdf_xref_word(name,0,"ucircumflexbelow") { return 7799; }
+  if pdf_xref_word(name,0,"whitesmallsquare") { return 9643; }
+  if pdf_xref_word(name,0,"whitesmilingface") { return 9786; }
+  return -1;
+}
+
+fn pdf_more_glyph_17(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Upsilonhooksymbol") { return 978; }
+  if pdf_xref_word(name,0,"angbracketleftBig") { return 9001; }
+  if pdf_xref_word(name,0,"angbracketleftbig") { return 9001; }
+  if pdf_xref_word(name,0,"anglebracketright") { return 12297; }
+  if pdf_xref_word(name,0,"arrowrightbothalf") { return 8641; }
+  if pdf_xref_word(name,0,"arrowrighttophalf") { return 8640; }
+  if pdf_xref_word(name,0,"arrowupleftofdown") { return 8645; }
+  if pdf_xref_word(name,0,"circleplusdisplay") { return 8853; }
+  if pdf_xref_word(name,0,"harpoonleftbarbup") { return 8636; }
+  if pdf_xref_word(name,0,"iotadieresistonos") { return 912; }
+  if pdf_xref_word(name,0,"logicalanddisplay") { return 8743; }
+  if pdf_xref_word(name,0,"notgreaternorless") { return 8825; }
+  if pdf_xref_word(name,0,"parenleftinferior") { return 8333; }
+  if pdf_xref_word(name,0,"parenleftsuperior") { return 8317; }
+  if pdf_xref_word(name,0,"quoteleftreversed") { return 8219; }
+  if pdf_xref_word(name,0,"unionmultidisplay") { return 8846; }
+  return -1;
+}
+
+fn pdf_more_glyph_18(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Sdotbelowdotaccent") { return 7784; }
+  if pdf_xref_word(name,0,"angbracketleftBigg") { return 9001; }
+  if pdf_xref_word(name,0,"angbracketleftbigg") { return 9001; }
+  if pdf_xref_word(name,0,"angbracketrightBig") { return 9002; }
+  if pdf_xref_word(name,0,"angbracketrightbig") { return 9002; }
+  if pdf_xref_word(name,0,"approxequalorimage") { return 8786; }
+  if pdf_xref_word(name,0,"approximatelyequal") { return 8773; }
+  if pdf_xref_word(name,0,"arrowleftdblstroke") { return 8653; }
+  if pdf_xref_word(name,0,"arrowleftoverright") { return 8646; }
+  if pdf_xref_word(name,0,"arrowrightoverleft") { return 8644; }
+  if pdf_xref_word(name,0,"circlemultiplytext") { return 8855; }
+  if pdf_xref_word(name,0,"geometricallyequal") { return 8785; }
+  if pdf_xref_word(name,0,"greaterequalorless") { return 8923; }
+  if pdf_xref_word(name,0,"harpoonrightbarbup") { return 8640; }
+  if pdf_xref_word(name,0,"lessequalorgreater") { return 8922; }
+  if pdf_xref_word(name,0,"logicalnotreversed") { return 8976; }
+  if pdf_xref_word(name,0,"notgreaternorequal") { return 8817; }
+  if pdf_xref_word(name,0,"parenrightinferior") { return 8334; }
+  if pdf_xref_word(name,0,"parenrightsuperior") { return 8318; }
+  if pdf_xref_word(name,0,"sdotbelowdotaccent") { return 7785; }
+  if pdf_xref_word(name,0,"squareverticalfill") { return 9637; }
+  if pdf_xref_word(name,0,"whitecircleinverse") { return 9689; }
+  if pdf_xref_word(name,0,"zerowidthnonjoiner") { return 8204; }
+  return -1;
+}
+
+fn pdf_more_glyph_19(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Acircumflexdotbelow") { return 7852; }
+  if pdf_xref_word(name,0,"Ecircumflexdotbelow") { return 7878; }
+  if pdf_xref_word(name,0,"Ocircumflexdotbelow") { return 7896; }
+  if pdf_xref_word(name,0,"acircumflexdotbelow") { return 7853; }
+  if pdf_xref_word(name,0,"angbracketrightBigg") { return 9002; }
+  if pdf_xref_word(name,0,"angbracketrightbigg") { return 9002; }
+  if pdf_xref_word(name,0,"arrowrightdblstroke") { return 8655; }
+  if pdf_xref_word(name,0,"asymptoticallyequal") { return 8771; }
+  if pdf_xref_word(name,0,"contintegraldisplay") { return 8750; }
+  if pdf_xref_word(name,0,"ecircumflexdotbelow") { return 7879; }
+  if pdf_xref_word(name,0,"greaterorequivalent") { return 8819; }
+  if pdf_xref_word(name,0,"intersectiondisplay") { return 8898; }
+  if pdf_xref_word(name,0,"ocircumflexdotbelow") { return 7897; }
+  return -1;
+}
+
+fn pdf_more_glyph_20(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Acircumflexhookabove") { return 7848; }
+  if pdf_xref_word(name,0,"Ecircumflexhookabove") { return 7874; }
+  if pdf_xref_word(name,0,"Ocircumflexhookabove") { return 7892; }
+  if pdf_xref_word(name,0,"acircumflexhookabove") { return 7849; }
+  if pdf_xref_word(name,0,"beamedsixteenthnotes") { return 9836; }
+  if pdf_xref_word(name,0,"ecircumflexhookabove") { return 7875; }
+  if pdf_xref_word(name,0,"ocircumflexhookabove") { return 7893; }
+  if pdf_xref_word(name,0,"pointingindexupwhite") { return 9757; }
+  if pdf_xref_word(name,0,"squarehorizontalfill") { return 9636; }
+  if pdf_xref_word(name,0,"upsilondieresistonos") { return 944; }
+  return -1;
+}
+
+fn pdf_more_glyph_21(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"circlemultiplydisplay") { return 8855; }
+  if pdf_xref_word(name,0,"glottalinvertedstroke") { return 446; }
+  if pdf_xref_word(name,0,"numeralsignlowergreek") { return 885; }
+  return -1;
+}
+
+fn pdf_more_glyph_22(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blacklowerlefttriangle") { return 9699; }
+  if pdf_xref_word(name,0,"blackupperlefttriangle") { return 9700; }
+  if pdf_xref_word(name,0,"pointingindexdownwhite") { return 9759; }
+  if pdf_xref_word(name,0,"pointingindexleftwhite") { return 9756; }
+  if pdf_xref_word(name,0,"sigmalunatesymbolgreek") { return 1010; }
+  return -1;
+}
+
+fn pdf_more_glyph_23(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blacklowerrighttriangle") { return 9698; }
+  if pdf_xref_word(name,0,"blackupperrighttriangle") { return 9701; }
+  if pdf_xref_word(name,0,"blackuppointingtriangle") { return 9650; }
+  if pdf_xref_word(name,0,"circlewithlefthalfblack") { return 9680; }
+  if pdf_xref_word(name,0,"pointingindexrightwhite") { return 9758; }
+  if pdf_xref_word(name,0,"whiteuppointingtriangle") { return 9651; }
+  return -1;
+}
+
+fn pdf_more_glyph_24(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blackleftpointingpointer") { return 9668; }
+  if pdf_xref_word(name,0,"circlewithrighthalfblack") { return 9681; }
+  return -1;
+}
+
+fn pdf_more_glyph_25(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blackdownpointingtriangle") { return 9660; }
+  if pdf_xref_word(name,0,"blackleftpointingtriangle") { return 9664; }
+  if pdf_xref_word(name,0,"blackrightpointingpointer") { return 9658; }
+  if pdf_xref_word(name,0,"imageorapproximatelyequal") { return 8787; }
+  if pdf_xref_word(name,0,"onecircleinversesansserif") { return 10122; }
+  if pdf_xref_word(name,0,"sixcircleinversesansserif") { return 10127; }
+  if pdf_xref_word(name,0,"squarewhitewithsmallblack") { return 9635; }
+  if pdf_xref_word(name,0,"twocircleinversesansserif") { return 10123; }
+  if pdf_xref_word(name,0,"whitedownpointingtriangle") { return 9661; }
+  if pdf_xref_word(name,0,"whiteleftpointingtriangle") { return 9665; }
+  return -1;
+}
+
+fn pdf_more_glyph_26(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blackrightpointingtriangle") { return 9654; }
+  if pdf_xref_word(name,0,"fivecircleinversesansserif") { return 10126; }
+  if pdf_xref_word(name,0,"fourcircleinversesansserif") { return 10125; }
+  if pdf_xref_word(name,0,"ninecircleinversesansserif") { return 10130; }
+  if pdf_xref_word(name,0,"whiterightpointingtriangle") { return 9655; }
+  return -1;
+}
+
+fn pdf_more_glyph_27(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Upsilonacutehooksymbolgreek") { return 979; }
+  if pdf_xref_word(name,0,"eightcircleinversesansserif") { return 10129; }
+  if pdf_xref_word(name,0,"sevencircleinversesansserif") { return 10128; }
+  if pdf_xref_word(name,0,"threecircleinversesansserif") { return 10124; }
+  return -1;
+}
+
+fn pdf_more_glyph_28(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"blackuppointingsmalltriangle") { return 9652; }
+  if pdf_xref_word(name,0,"squarediagonalcrosshatchfill") { return 9641; }
+  if pdf_xref_word(name,0,"whiteuppointingsmalltriangle") { return 9653; }
+  return -1;
+}
+
+fn pdf_more_glyph_30(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"Upsilondieresishooksymbolgreek") { return 980; }
+  if pdf_xref_word(name,0,"squareorthogonalcrosshatchfill") { return 9638; }
+  if pdf_xref_word(name,0,"whitedownpointingsmalltriangle") { return 9663; }
+  if pdf_xref_word(name,0,"whiteleftpointingsmalltriangle") { return 9667; }
+  return -1;
+}
+
+fn pdf_more_glyph_31(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"squareupperlefttolowerrightfill") { return 9639; }
+  if pdf_xref_word(name,0,"squareupperrighttolowerleftfill") { return 9640; }
+  if pdf_xref_word(name,0,"whiterightpointingsmalltriangle") { return 9657; }
+  return -1;
+}
+
+fn pdf_more_glyph_39(name: [u8]) -> i64 {
+  if pdf_xref_word(name,0,"whitediamondcontainingblacksmalldiamond") { return 9672; }
+  return -1;
+}
+
+// The code point of each CFF standard string that names a glyph.
+fn pdf_cff_standard(sid: i64) -> i64 {
+  return match sid {
+    0 => 0, 1 => 32, 2 => 33, 3 => 34, 4 => 35, 5 => 36, 6 => 37, 7 => 38,
+    8 => 8217, 9 => 40, 10 => 41, 11 => 42, 12 => 43, 13 => 44, 14 => 45, 15 => 46,
+    16 => 47, 17 => 48, 18 => 49, 19 => 50, 20 => 51, 21 => 52, 22 => 53, 23 => 54,
+    24 => 55, 25 => 56, 26 => 57, 27 => 58, 28 => 59, 29 => 60, 30 => 61, 31 => 62,
+    32 => 63, 33 => 64, 34 => 65, 35 => 66, 36 => 67, 37 => 68, 38 => 69, 39 => 70,
+    40 => 71, 41 => 72, 42 => 73, 43 => 74, 44 => 75, 45 => 76, 46 => 77, 47 => 78,
+    48 => 79, 49 => 80, 50 => 81, 51 => 82, 52 => 83, 53 => 84, 54 => 85, 55 => 86,
+    56 => 87, 57 => 88, 58 => 89, 59 => 90, 60 => 91, 61 => 92, 62 => 93, 63 => 94,
+    64 => 95, 65 => 8216, 66 => 97, 67 => 98, 68 => 99, 69 => 100, 70 => 101, 71 => 102,
+    72 => 103, 73 => 104, 74 => 105, 75 => 106, 76 => 107, 77 => 108, 78 => 109, 79 => 110,
+    80 => 111, 81 => 112, 82 => 113, 83 => 114, 84 => 115, 85 => 116, 86 => 117, 87 => 118,
+    88 => 119, 89 => 120, 90 => 121, 91 => 122, 92 => 123, 93 => 124, 94 => 125, 95 => 126,
+    96 => 161, 97 => 162, 98 => 163, 99 => 8260, 100 => 165, 101 => 402, 102 => 167, 103 => 164,
+    104 => 39, 105 => 8220, 106 => 171, 107 => 8249, 108 => 8250, 109 => 64257, 110 => 64258, 111 => 8211,
+    112 => 8224, 113 => 8225, 114 => 183, 115 => 182, 116 => 8226, 117 => 8218, 118 => 8222, 119 => 8221,
+    120 => 187, 121 => 8230, 122 => 8240, 123 => 191, 124 => 96, 125 => 180, 126 => 710, 127 => 732,
+    128 => 175, 129 => 728, 130 => 729, 131 => 168, 132 => 730, 133 => 184, 134 => 733, 135 => 731,
+    136 => 711, 137 => 8212, 138 => 198, 139 => 170, 140 => 321, 141 => 216, 142 => 338, 143 => 186,
+    144 => 230, 145 => 305, 146 => 322, 147 => 248, 148 => 339, 149 => 223, 150 => 185, 151 => 172,
+    152 => 181, 153 => 8482, 154 => 208, 155 => 189, 156 => 177, 157 => 222, 158 => 188, 159 => 247,
+    160 => 166, 161 => 176, 162 => 254, 163 => 190, 164 => 178, 165 => 174, 166 => 8722, 167 => 240,
+    168 => 215, 169 => 179, 170 => 169, 171 => 193, 172 => 194, 173 => 196, 174 => 192, 175 => 197,
+    176 => 195, 177 => 199, 178 => 201, 179 => 202, 180 => 203, 181 => 200, 182 => 205, 183 => 206,
+    184 => 207, 185 => 204, 186 => 209, 187 => 211, 188 => 212, 189 => 214, 190 => 210, 191 => 213,
+    192 => 352, 193 => 218, 194 => 219, 195 => 220, 196 => 217, 197 => 221, 198 => 376, 199 => 381,
+    200 => 225, 201 => 226, 202 => 228, 203 => 224, 204 => 229, 205 => 227, 206 => 231, 207 => 233,
+    208 => 234, 209 => 235, 210 => 232, 211 => 237, 212 => 238, 213 => 239, 214 => 236, 215 => 241,
+    216 => 243, 217 => 244, 218 => 246, 219 => 242, 220 => 245, 221 => 353, 222 => 250, 223 => 251,
+    224 => 252, 225 => 249, 226 => 253, 227 => 255, 228 => 382, 229 => 63265, 230 => 63224, 231 => 63268,
+    232 => 63204, 233 => 63270, 234 => 63412, 235 => 8317, 236 => 8318, 237 => 8229, 238 => 8228, 239 => 63280,
+    240 => 63281, 241 => 63282, 242 => 63283, 243 => 63284, 244 => 63285, 245 => 63286, 246 => 63287, 247 => 63288,
+    248 => 63289, 249 => 63202, 250 => 63198, 251 => 63208, 252 => 63295, 253 => 63209, 254 => 63210, 255 => 63200,
+    256 => 63211, 257 => 63212, 258 => 63213, 259 => 63214, 260 => 63215, 261 => 8319, 262 => 63216, 263 => 63217,
+    264 => 63218, 265 => 63219, 266 => 64256, 267 => 64259, 268 => 64260, 269 => 8333, 270 => 8334, 271 => 63222,
+    272 => 63206, 273 => 63328, 274 => 63329, 275 => 63330, 276 => 63331, 277 => 63332, 278 => 63333, 279 => 63334,
+    280 => 63335, 281 => 63336, 282 => 63337, 283 => 63338, 284 => 63339, 285 => 63340, 286 => 63341, 287 => 63342,
+    288 => 63343, 289 => 63344, 290 => 63345, 291 => 63346, 292 => 63347, 293 => 63348, 294 => 63349, 295 => 63350,
+    296 => 63351, 297 => 63352, 298 => 63353, 299 => 63354, 300 => 8353, 301 => 63196, 302 => 63197, 303 => 63230,
+    304 => 63393, 305 => 63394, 306 => 63225, 307 => 63229, 308 => 63231, 309 => 63400, 310 => 63220, 311 => 63221,
+    312 => 63223, 313 => 63407, 314 => 8210, 315 => 63205, 316 => 63227, 317 => 63228, 318 => 63416, 319 => 63423,
+    320 => 8539, 321 => 8540, 322 => 8541, 323 => 8542, 324 => 8531, 325 => 8532, 326 => 8304, 327 => 8308,
+    328 => 8309, 329 => 8310, 330 => 8311, 331 => 8312, 332 => 8313, 333 => 8320, 334 => 8321, 335 => 8322,
+    336 => 8323, 337 => 8324, 338 => 8325, 339 => 8326, 340 => 8327, 341 => 8328, 342 => 8329, 343 => 63199,
+    344 => 63203, 345 => 63207, 346 => 63201, 347 => 63456, 348 => 63457, 349 => 63458, 350 => 63459, 351 => 63460,
+    352 => 63461, 353 => 63462, 354 => 63463, 355 => 63464, 356 => 63465, 357 => 63466, 358 => 63467, 359 => 63468,
+    360 => 63469, 361 => 63470, 362 => 63471, 363 => 63472, 364 => 63473, 365 => 63474, 366 => 63475, 367 => 63476,
+    368 => 63477, 369 => 63478, 370 => 63226, 371 => 63480, 372 => 63481, 373 => 63482, 374 => 63483, 375 => 63484,
+    376 => 63485, 377 => 63486, 378 => 63487,
+    _ => 0
+  };
+}

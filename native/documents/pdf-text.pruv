@@ -5,6 +5,8 @@ const PDF_TEXT_WINDOW: i64 = 10000002;
 
 // Keep PDF numbers in millionths and pen positions in billionths of a point.
 // Thus a width in thousandths of an em times the size is a pen displacement.
+// Decimals past the sixth are dropped: producers write box sides such as
+// 1533.0200195.
 fn pdf_txt_number(b: [u8], at: i64) -> PdfXrefNumber {
   let bad: PdfXrefNumber = PdfXrefNumber { value: 0, next: -1 };
   if at < 0 || at >= len(b) { return bad; }
@@ -27,7 +29,6 @@ fn pdf_txt_number(b: [u8], at: i64) -> PdfXrefNumber {
       digit = true;
       if point {
         scale = scale/10;
-        if scale == 0 && c != 48 { return bad; }
         value = value+(c-48)*scale;
       } else {
         value = value*10+(c-48)*1000000;
@@ -318,8 +319,9 @@ fn pdf_txt_advance_scale(inout s: PdfTxtPage) -> () {
   s.item.adv = s.scale;
 }
 
-fn pdf_txt_ensure(inout s: PdfTxtPage) -> () {
+fn pdf_txt_ensure(inout s: PdfTxtPage) -> () ! alloc {
   if s.item.init { return; }
+  pdf_bidi_mark(len(s.text),inout s.marks);
   s.item.width_t = 0;
   s.item.total_s = 0;
   let size: i64 = s.style.size;
@@ -480,10 +482,12 @@ fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, 
     if !pdf_txt_put(32,inout s) { return false; }
   }
   pdf_txt_actual_mark(pdf_txt_space(g.cp),inout s);
+  let from: i64 = len(s.text);
   if !pdf_txt_put_norm(g.cp,inout s) { return false; }
   for i in 1..g.count {
     if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s) { return false; }
   }
+  pdf_bidi_glyph(from,inout s.text);
   if spacing != 0 { s.x = pdf_txt_sum(s.x,spacing,1000000000000000000); }
   return true;
 }
@@ -818,7 +822,9 @@ struct PdfTxtPage {
   // replacement, and where the first glyph of the span wrote (-1 nowhere).
   actual_depth: i64, actual: Vec<i64>, actual_mark: i64, actual_chars: i64,
   // What the glyphs of the span wrote: a space first, a space last, other text.
-  actual_lead: bool, actual_trail: bool, actual_ink: bool
+  actual_lead: bool, actual_trail: bool, actual_ink: bool,
+  // Where the text items start, for right-to-left reordering (pdf_bidi_page).
+  marks: Vec<i64>
 }
 
 // Td is relative to the text line matrix, never to the end of a string.
@@ -1585,6 +1591,7 @@ fn pdf_txt_actual_close(inout s: PdfTxtPage) -> bool ! alloc {
   if !is_char_boundary(s.text,mark) { return false; }
   s.text = string_truncate(move s.text,mark);
   s.chars = s.actual_chars;
+  pdf_bidi_actual(mark,inout s.marks);
   let text: Vec<i64> = replace(inout s.actual,vec_new::<i64>());
   // A space beside other text in the span stays one, unless the replacement
   // brings its own. A span of only such glyphs is replaced as a whole.
@@ -1605,6 +1612,7 @@ fn pdf_txt_actual_close(inout s: PdfTxtPage) -> bool ! alloc {
   if trail {
     if !pdf_txt_put(32,inout s) { return false; }
   }
+  pdf_bidi_done(mark,len(s.text),inout s.marks);
   return true;
 }
 
@@ -1731,7 +1739,7 @@ fn pdf_txt_page(layout: PdfLayout, budget: i64) -> PdfTxtPage ! alloc {
     tx: 0, ty: 0, plain: true, saved: vec_new::<PdfTxtSaved>(),
     truncated: false, chars: 0, text: string_new(),
     actual_depth: 0, actual: vec_new::<i64>(), actual_mark: -1, actual_chars: 0,
-    actual_lead: false, actual_trail: false, actual_ink: false
+    actual_lead: false, actual_trail: false, actual_ink: false, marks: vec_new::<i64>()
   };
 }
 
@@ -1827,7 +1835,9 @@ fn pdf_content_plain(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
     p = 0;
   }
   if !complete || stopped() { return None; }
-  let text: String = replace(inout s.text,string_new());
+  let drawn: String = replace(inout s.text,string_new());
+  let marks: Vec<i64> = replace(inout s.marks,vec_new::<i64>());
+  let text: String = pdf_bidi_page(move drawn,marks);
   let out: PdfText = PdfText {
     left: s.left, bottom: s.bottom, right: s.right, top: s.top,
     truncated: s.truncated, name: layout.name, width: layout.width, height: layout.height,
@@ -2251,6 +2261,7 @@ fn pdf_free_flush(inout t: PdfFreeItem) -> () {
 
 fn pdf_free_ensure(vertical: bool, m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
   if s.item.init { return; }
+  pdf_bidi_mark(len(s.out.text),inout s.out.marks);
   let at: PdfAffine = pdf_free_current(m,inout s);
   s.item.width = if vertical { pdf_free_hypot(at.a,at.b) } else { 0.0 };
   s.item.total = 0.0;
@@ -2468,10 +2479,12 @@ fn pdf_free_emit(adobe: [u8], g: PdfTxtGlyph, cmap: PdfCMap, inout s: PdfFreePag
     if !pdf_txt_put(32,inout s.out) { return false; }
   }
   pdf_txt_actual_mark(pdf_txt_space(g.cp),inout s.out);
+  let from: i64 = len(s.out.text);
   if !pdf_txt_put_norm(g.cp,inout s.out) { return false; }
   for i in 1..g.count {
     if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s.out) { return false; }
   }
+  pdf_bidi_glyph(from,inout s.out.text);
   return true;
 }
 
@@ -4014,13 +4027,15 @@ fn pdf_free_empty_key(call: i64, drawing: i64) -> i64 {
   return call*PDF_XREF_OBJECTS+drawing;
 }
 
-fn pdf_free_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
-                    b: [u8], inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+// start is the matrix in force: the unit for a page, else that of an
+// appearance. spend bounds the bytes of the forms run.
+fn pdf_free_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64, start: PdfAffine,
+                    inout spend: i64, b: [u8], inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
   if layout.name < 0 || len(data) > PDF_CONTENT_MAX || stopped() { return None; }
   let texts: [u8] = alloc(0,0);
   let mut s: PdfFreePage = PdfFreePage {
     gs: PdfFree {
-      ctm: pdf_free_unit(), tm: pdf_free_unit(), lm: pdf_free_unit(),
+      ctm: pdf_affine(start), tm: pdf_free_unit(), lm: pdf_free_unit(),
       size: 0.0, hscale: 1.0, letter: 0.0, word: 0.0, leading: 0.0, rise: 0.0, face: -1, named: false, font_name: -1, typed: false, notes: pdf_free_notes()
     },
     item: pdf_free_item(), saved: vec_new::<PdfFree>(), depth: 0,
@@ -4109,8 +4124,9 @@ fn pdf_free_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
       Some(_seen) => { continue; }
       None => {}
     }
-    if d.length < 0 || d.length > work || len(stack) >= 64 { return None; }
+    if d.length < 0 || d.length > work || d.length > spend || len(stack) >= 64 { return None; }
     work = work-d.length;
+    spend = spend-d.length;
     let frame: PdfFreeFrame = PdfFreeFrame {
       chars: s.out.chars, images: len(images), caller: call,
       depth: s.depth, saved: len(s.saved), gs: pdf_free_copy(s.gs), item: pdf_free_item_copy(s.item),
@@ -4132,7 +4148,9 @@ fn pdf_free_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
     p = 0;
   }
   if !complete || stopped() { return None; }
-  let text: String = replace(inout s.out.text,string_new());
+  let drawn: String = replace(inout s.out.text,string_new());
+  let marks: Vec<i64> = replace(inout s.out.marks,vec_new::<i64>());
+  let text: String = pdf_bidi_page(move drawn,marks);
   let out: PdfText = PdfText {
     left: s.out.left, bottom: s.out.bottom, right: s.out.right, top: s.out.top,
     truncated: s.out.truncated, name: layout.name, width: layout.width, height: layout.height,
@@ -4149,11 +4167,12 @@ fn pdf_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
     None => {}
   }
   if stopped() || len(data) > PDF_CONTENT_MAX { return None; }
+  let mut spend: i64 = PDF_CONTENT_MAX;
   match pdf_inline_clean(data,false,inout dir) {
-    Some(clean) => { return pdf_free_content(adobe,clean,layout,budget,b,inout fonts,inout dir); }
+    Some(clean) => { return pdf_free_content(adobe,clean,layout,budget,pdf_free_unit(),inout spend,b,inout fonts,inout dir); }
     None => {}
   }
-  return pdf_free_content(adobe,data,layout,budget,b,inout fonts,inout dir);
+  return pdf_free_content(adobe,data,layout,budget,pdf_free_unit(),inout spend,b,inout fonts,inout dir);
 }
 
 // Generated by gen-txt-tables.mjs from pdf.js 6.3.289 and Node 17.0 Unicode data.

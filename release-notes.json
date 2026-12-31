@@ -10,6 +10,16 @@
         "kind": "fixed",
         "ko": "손상된 Word·Excel 파일을 내용이 빠진 채 읽지 않고 손상됐다고 알려 줍니다.",
         "en": "Damaged Word and Excel files are now reported as damaged instead of being read with content missing."
+      },
+      {
+        "kind": "improved",
+        "ko": "일부 영어 논문과 특이하게 만들어졌거나 손상된 PDF, 아랍어·히브리어 PDF 를 더 빠짐없이 바른 순서로 읽습니다.",
+        "en": "Some English papers, unusual or damaged PDF files and Arabic or Hebrew PDF text are read more completely and in a better order."
+      },
+      {
+        "kind": "improved",
+        "ko": "PDF 양식에 채운 값과 화면에 보이는 주석 글도 AI 에게 함께 전달합니다. 숨긴 주석과 팝업 메모는 보내지 않습니다.",
+        "en": "Values filled into PDF forms and visible annotation text are now sent to the AI as well. Hidden annotations and pop-up notes are not sent."
       }
     ]
   },

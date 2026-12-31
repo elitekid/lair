@@ -285,7 +285,7 @@ fn pdf_dict_unknown(b: [u8], at: i64, n: PdfXrefNumber) -> i64 {
   }
   // Any other token is one value, whether or not it means anything.
   if pdf_xref_word(b,at,">>") { return at+2; }
-  if c == 62 || c == 93 || c == 123 || c == 125 { return at+1; }
+  if c == 41 || c == 62 || c == 93 || c == 123 || c == 125 { return at+1; }
   let mut p: i64 = at;
   while p < len(b) && !pdf_dict_boundary(b,p)
     invariant at <= p && p <= len(b)

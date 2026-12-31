@@ -572,7 +572,7 @@ pub fn read_pdf(
     with_cancel(cancelled, || {
         let read = kernel::pdf_document(
             include_bytes!("../adobe-cmaps.bin"),
-            &bytes, limit.into(), budget.into(), pages.into(), minimum.into(),
+            &bytes, limit.into(), budget.into(), pages.into(), minimum.into(), true,
         );
         let pdf = match (read.kind, read.pages) {
             (0, _) => return Ok(None),

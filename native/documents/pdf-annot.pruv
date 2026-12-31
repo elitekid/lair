@@ -1,0 +1,413 @@
+// Text of the appearance streams of a page's annotations and form fields, read
+// after the page content, placed as PDF 32000 12.5.5 says.
+
+// Take n from what appearances may read, all of it when n does not fit.
+fn pdf_mark_spend(n: i64, inout dir: PdfDirectory) -> bool {
+  let left: i64 = dir.mark_work;
+  let more: bool = left >= 256 && n >= 0 && n <= left-256;
+  dir.mark_work = if more { left-n-256 } else { 0 };
+  return more;
+}
+
+// Where a value starts and ends, and whether a stream follows it.
+struct PdfMarkSpan { start: i64, stop: i64, stream: bool }
+
+// The value of the object at `field`. What is scanned is paid from mark_work,
+// the rest of the file when the scan fails, so that many references to one
+// broken object end.
+fn pdf_mark_span(b: [u8], key: i64, field: i64, inout dir: PdfDirectory) -> Option<PdfMarkSpan> {
+  if field < 0 || field >= len(b) || dir.mark_work < 256 || stopped() { return None; }
+  let id: PdfXrefNumber = pdf_dict_uint(b,field);
+  let at: i64 = pdf_dict_skip(b,id.next);
+  let mut body: i64 = -1;
+  match pdf_dict_pair(b,id.value,at,"obj") {
+    Some(h) => { if pdf_ref_number(h.id,h.generation) == key { body = pdf_dict_skip(b,h.next); } }
+    None => {}
+  }
+  if body < 0 {
+    let generation: PdfXrefNumber = pdf_dict_uint(b,at);
+    let word: i64 = pdf_dict_skip(b,generation.next);
+    let end: i64 = if word >= field && word <= len(b) { word } else if at >= field && at <= len(b) { at } else { field };
+    let _header: bool = pdf_mark_spend(end-field,inout dir);
+    return None;
+  }
+  let mut stop: i64 = -1;
+  if body >= 0 && body < len(b) { stop = pdf_dict_unknown(b,body,pdf_dict_uint(b,body)); }
+  let good: bool = stop > body && stop <= len(b);
+  let after: i64 = if good { pdf_dict_skip(b,stop) } else { -1 };
+  let end: i64 = if after >= field && after <= len(b) { after } else { len(b) };
+  let paid: bool = pdf_mark_spend(end-field,inout dir);
+  if !paid || !good { return None; }
+  return Some::<PdfMarkSpan>(PdfMarkSpan { start: body, stop: stop, stream: pdf_dict_word(b,after,"stream") });
+}
+
+// A member of an object stream, as bytes of its own.
+fn pdf_mark_member(b: [u8], row: PdfXrefEntry, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  let pos: i64 = pdf_cache_object(b,row.field,inout dir);
+  let mut base: i64 = -1;
+  let mut begin: i64 = -1;
+  let mut end: i64 = -1;
+  if pos >= 0 && pos < len(dir.objects) {
+    let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
+    let slot: i64 = pdf_member_index(obj.table.entries,i64(row.slot)-1,row.id);
+    if slot >= 0 {
+      let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
+      base = obj.base;
+      begin = r.begin;
+      end = r.end;
+    }
+  }
+  if begin < 0 || end <= begin { return None; }
+  let paid: bool = pdf_mark_spend(end-begin,inout dir);
+  if !paid { return None; }
+  let mut bytes: [u8] = alloc(0,0);
+  if base >= 0 {
+    if base > len(b) || end > len(b)-base { return None; }
+    arr_append(inout bytes,b,base+begin,end-begin);
+  } else {
+    if pos < 0 || pos >= len(dir.objects) { return None; }
+    let held: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
+    if end > len(held.payload.bytes) { return None; }
+    arr_append(inout bytes,held.payload.bytes,begin,end-begin);
+  }
+  return Some::<[u8]>(move bytes);
+}
+
+// An annotation or a dictionary it names, as bytes of its own. Its size is
+// spent from mark_work, so that many references to it end.
+fn pdf_mark_object(b: [u8], key: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  if key <= 0 || dir.mark_work < 256 || stopped() { return None; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return None; };
+  if row.slot != 0 { return pdf_mark_member(b,row,inout dir); }
+  let Some(span) = pdf_mark_span(b,key,row.field,inout dir) else { return None; };
+  if span.start < 0 || span.stop < span.start || span.stop > len(b) { return None; }
+  let mut bytes: [u8] = alloc(0,0);
+  arr_append(inout bytes,b,span.start,span.stop-span.start);
+  return Some::<[u8]>(move bytes);
+}
+
+// Where the value of one key of the dictionary at `at` starts, -1 without it.
+// The key is `want`, a name with its slash, or `name` when `want` is empty.
+fn pdf_mark_value(v: [u8], at: i64, name: str, want: [u8]) -> i64 {
+  if at < 0 || at > len(v)-2 || !pdf_xref_word(v,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(v)
+    invariant at < p && p <= len(v)
+    decreases len(v)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(v,p);
+    if key < p || key >= len(v) || v[key] != 47 { return -1; }
+    let end: i64 = pdf_dict_name_end(v,key);
+    if end <= key || end > len(v) { return -1; }
+    let value: i64 = pdf_dict_skip(v,end);
+    if value < end || value >= len(v) { return -1; }
+    let mut same: bool = false;
+    if len(want) == 0 {
+      same = pdf_dict_name(v,key,end,name);
+    } else if len(want) == end-key {
+      same = true;
+      for i in 0..len(want) {
+        if v[key+i] != want[i] { same = false; break; }
+      }
+    }
+    if same { return value; }
+    let next: i64 = pdf_dict_unknown(v,value,pdf_dict_uint(v,value));
+    if next <= value || next > len(v) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// The stream /AS selects in a dictionary of appearance states, or -1.
+fn pdf_mark_state(v: [u8], at: i64, state: [u8]) -> i64 {
+  if len(state) == 0 { return -1; }
+  let value: i64 = pdf_mark_value(v,at,"",state);
+  return if value < 0 { -1 } else { pdf_reference(v,value).value };
+}
+
+// The reference of the /N appearance in an /AP dictionary, or -1.
+fn pdf_mark_normal(b: [u8], v: [u8], at: i64, state: [u8], inout dir: PdfDirectory) -> i64 ! alloc {
+  let none: [u8] = alloc(0,0);
+  let n: i64 = pdf_mark_value(v,at,"N",none);
+  if n < 0 || n >= len(v) { return -1; }
+  if n <= len(v)-2 && pdf_xref_word(v,n,"<<") { return pdf_mark_state(v,n,state); }
+  let key: i64 = pdf_reference(v,n).value;
+  if key <= 0 { return -1; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return -1; };
+  if row.slot == 0 {
+    let Some(span) = pdf_mark_span(b,key,row.field,inout dir) else { return -1; };
+    if span.stream { return key; }
+    if span.start < 0 || span.stop < span.start || span.stop > len(b) { return -1; }
+    return pdf_mark_state(subview(b,span.start,span.stop),0,state);
+  }
+  let Some(states) = pdf_mark_member(b,row,inout dir) else { return -1; };
+  return pdf_mark_state(states,pdf_dict_skip(states,0),state);
+}
+
+// The normal appearance of one annotation and where it is shown.
+struct PdfMark { normal: i64, rect: PdfCrop }
+
+// Flags with Hidden (2) or NoView (32), or the name of a popup.
+fn pdf_mark_hides(v: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(v) { return false; }
+  if v[at] == 47 { return pdf_dict_name(v,at,pdf_dict_name_end(v,at),"Popup"); }
+  let n: PdfXrefNumber = pdf_dict_uint(v,at);
+  return n.next > at && n.value >= 0 && ((n.value/2)%2 == 1 || (n.value/32)%2 == 1);
+}
+
+// The same for an /F or /Subtype value, which may be an object of its own.
+fn pdf_mark_hidden(b: [u8], v: [u8], at: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if at < 0 || at >= len(v) { return false; }
+  let key: i64 = pdf_reference(v,at).value;
+  if key <= 0 { return pdf_mark_hides(v,at); }
+  let Some(held) = pdf_mark_object(b,key,inout dir) else { return false; };
+  return pdf_mark_hides(held,pdf_dict_skip(held,0));
+}
+
+// None for an annotation that shows nothing.
+fn pdf_mark_read(b: [u8], key: i64, inout dir: PdfDirectory) -> Option<PdfMark> ! alloc {
+  let Some(v) = pdf_mark_object(b,key,inout dir) else { return None; };
+  let start: i64 = pdf_dict_skip(v,0);
+  let none: [u8] = alloc(0,0);
+  let ap: i64 = pdf_mark_value(v,start,"AP",none);
+  if ap < 0 || ap >= len(v) { return None; }
+  // Hidden and NoView annotations are not shown, nor is a popup.
+  let flags: i64 = pdf_mark_value(v,start,"F",none);
+  if pdf_mark_hidden(b,v,flags,inout dir) { return None; }
+  let subtype: i64 = pdf_mark_value(v,start,"Subtype",none);
+  if pdf_mark_hidden(b,v,subtype,inout dir) { return None; }
+  let place: i64 = pdf_mark_value(v,start,"Rect",none);
+  if place < 0 || place >= len(v) { return None; }
+  let mut rect: PdfCrop = pdf_no_crop();
+  let _after: i64 = pdf_box(v,place,inout rect);
+  pdf_resolve_box(b,inout dir,inout rect);
+  if !pdf_usable(rect) { return None; }
+  let mut state: [u8] = alloc(0,0);
+  let chosen: i64 = pdf_mark_value(v,start,"AS",none);
+  if chosen >= 0 && chosen < len(v) && v[chosen] == 47 {
+    let end: i64 = pdf_dict_name_end(v,chosen);
+    if end > chosen && end <= len(v) { arr_append(inout state,v,chosen,end-chosen); }
+  }
+  let mut normal: i64 = -1;
+  if ap <= len(v)-2 && pdf_xref_word(v,ap,"<<") {
+    normal = pdf_mark_normal(b,v,ap,state,inout dir);
+  } else {
+    let Some(held) = pdf_mark_object(b,pdf_reference(v,ap).value,inout dir) else { return None; };
+    normal = pdf_mark_normal(b,held,pdf_dict_skip(held,0),state,inout dir);
+  }
+  if normal <= 0 { return None; }
+  return Some::<PdfMark>(PdfMark { normal: normal, rect: move rect });
+}
+
+// The matrix that carries the box of a form, after its own /Matrix, onto the
+// rectangle of its annotation.
+fn pdf_mark_place(frame: PdfCrop, m: PdfAffine, rect: PdfCrop) -> PdfAffine {
+  let x0: f64 = f64(frame.left)/1000000000.0;
+  let y0: f64 = f64(frame.bottom)/1000000000.0;
+  let x1: f64 = f64(frame.right)/1000000000.0;
+  let y1: f64 = f64(frame.top)/1000000000.0;
+  let xs: [f64; 4] = [m.a*x0+m.c*y0+m.e, m.a*x1+m.c*y0+m.e, m.a*x0+m.c*y1+m.e, m.a*x1+m.c*y1+m.e];
+  let ys: [f64; 4] = [m.b*x0+m.d*y0+m.f, m.b*x1+m.d*y0+m.f, m.b*x0+m.d*y1+m.f, m.b*x1+m.d*y1+m.f];
+  let mut left: f64 = xs[0];
+  let mut right: f64 = xs[0];
+  let mut bottom: f64 = ys[0];
+  let mut top: f64 = ys[0];
+  for i in 1..4 {
+    if xs[i] < left { left = xs[i]; }
+    if xs[i] > right { right = xs[i]; }
+    if ys[i] < bottom { bottom = ys[i]; }
+    if ys[i] > top { top = ys[i]; }
+  }
+  let width: f64 = f64(rect.right)/1000000000.0-f64(rect.left)/1000000000.0;
+  let height: f64 = f64(rect.top)/1000000000.0-f64(rect.bottom)/1000000000.0;
+  let sx: f64 = if right > left { width/(right-left) } else { 1.0 };
+  let sy: f64 = if top > bottom { height/(top-bottom) } else { 1.0 };
+  return PdfAffine { a: sx, b: 0.0, c: 0.0, d: sy,
+    e: f64(rect.left)/1000000000.0-sx*left, f: f64(rect.bottom)/1000000000.0-sy*bottom };
+}
+
+// How many bytes of the file the data of a stream takes, at most the rest.
+fn pdf_mark_size(b: [u8], dir: PdfDirectory, head: PdfDictionary) -> i64
+  requires 0 <= head.data && head.data <= len(b)
+  ensures 0 <= result && result <= len(b)-head.data
+{
+  let rest: i64 = len(b)-head.data;
+  let size: i64 = pdf_text_size(b,dir,head);
+  return if size >= 0 && size <= rest { size } else { rest };
+}
+
+// The dictionary of an appearance stream. What reading it scans is paid: a
+// wrong /Length is made up for by searching for endstream, at every use.
+fn pdf_mark_head(b: [u8], field: i64, inout dir: PdfDirectory) -> Option<PdfDictionary> ! alloc {
+  if field < 0 || field >= len(b) || dir.mark_work < 256 { return None; }
+  let Some(found) = pdf_text_stream(b,field,inout dir) else {
+    let _all: bool = pdf_mark_spend(len(b)-field,inout dir);
+    return None;
+  };
+  let mut head: PdfDictionary = move found;
+  if head.data < field || head.data > len(b) { return None; }
+  let before: i64 = head.data-field;
+  let size: i64 = pdf_mark_size(b,dir,head);
+  assert before+size <= len(b)-field;
+  let paid: bool = pdf_mark_spend(before+size,inout dir);
+  if !paid { return None; }
+  return Some::<PdfDictionary>(move head);
+}
+
+// The text of one appearance, drawn over the page `layout` describes.
+fn pdf_mark_text(adobe: [u8], b: [u8], mark: PdfMark, take layout: PdfLayout, budget: i64,
+                 inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+  let Some(row) = pdf_lookup(b,dir,mark.normal) else { return None; };
+  if row.slot != 0 { return None; }
+  let Some(found) = pdf_mark_head(b,row.field,inout dir) else { return None; };
+  let mut head: PdfDictionary = move found;
+  if head.data < 0 || head.data > len(b) { return None; }
+  let size: i64 = pdf_mark_size(b,dir,head);
+  if head.bbox < 0 || head.bbox >= len(b) { return None; }
+  let mut frame: PdfCrop = pdf_no_crop();
+  let _after: i64 = pdf_box(b,head.bbox,inout frame);
+  pdf_resolve_box(b,inout dir,inout frame);
+  if !pdf_usable(frame) { return None; }
+  let mut known: bool = false;
+  match map_get::<i64,i64>(dir.draw_index,mark.normal) {
+    Some(_found) => { known = true; }
+    None => {}
+  }
+  let i: i64 = pdf_drawing(adobe,b,mark.normal,inout fonts,inout dir);
+  if i == -1 {
+    // What a decode past the limit wrote is not counted: it halves what is left.
+    dir.mark_work = dir.mark_work/2;
+    return None;
+  }
+  if i < 0 || i >= len(dir.drawings) {
+    // No form, or a damaged one, which is decoded only once.
+    if !known && size <= 1099511627776 {
+      let _tried: bool = pdf_mark_spend(64*size,inout dir);
+    }
+    return None;
+  }
+  let form: ref PdfDrawing = vec_get::<PdfDrawing>(dir.drawings,i);
+  if form.image { return None; }
+  let matrix: PdfAffine = pdf_affine(form.matrix);
+  let group: i64 = if form.resources >= 0 { form.resources } else { layout.name };
+  let mut data: [u8] = alloc(0,0);
+  if form.base >= 0 {
+    if form.length < 0 || form.base > len(b) || form.length > len(b)-form.base { return None; }
+    arr_append(inout data,b,form.base,form.length);
+  } else {
+    arr_append(inout data,form.payload.bytes,0,len(form.payload.bytes));
+  }
+  // Each use of an appearance counts, however often one is named.
+  let drawn: bool = pdf_mark_spend(len(data),inout dir);
+  if !drawn { return None; }
+  let mut spend: i64 = dir.mark_work;
+  let start: PdfAffine = pdf_free_mul(pdf_mark_place(frame,matrix,mark.rect),matrix);
+  let mut page: PdfLayout = move layout;
+  page.name = group;
+  match pdf_free_content(adobe,data,page,budget,start,inout spend,b,inout fonts,inout dir) {
+    Some(read) => {
+      dir.mark_work = spend;
+      return Some::<PdfText>(move read);
+    }
+    None => {
+      dir.mark_work = spend/2;
+      return None;
+    }
+  }
+}
+
+// `more` after `text`, on a new line when both hold some.
+fn pdf_annot_add(take text: String, more: str) -> String ! alloc {
+  if len(more) == 0 || len(text) >= 1099511627776 || len(more) >= 1099511627775-len(text) { return move text; }
+  let mut out: String = move text;
+  if len(out) > 0 { out = string_push_str(move out,"\n"); }
+  out = string_push_str(move out,more);
+  return move out;
+}
+
+// A new entry of `texts`: that at `pos` with `extra` after its text, or `pos`
+// itself when there is no room. Pages may share one content entry, so each
+// copy of its pictures is paid.
+fn pdf_annot_join(pos: i64, extra: str, chars: i64, truncated: bool, inout texts: Vec<PdfText>,
+                  inout dir: PdfDirectory) -> i64 ! alloc {
+  if pos < 0 || pos >= len(texts) || len(texts) >= PDF_XREF_OBJECTS { return pos; }
+  if chars < 0 || chars > PDF_TEXT_WINDOW { return pos; }
+  let base: ref PdfText = vec_get::<PdfText>(texts,pos);
+  if len(base.images) > PDF_XREF_OBJECTS || base.chars < 0 || base.chars > PDF_TEXT_WINDOW { return pos; }
+  let paid: bool = pdf_mark_spend(8*len(base.images),inout dir);
+  if !paid { return pos; }
+  let mut images: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(base.images)
+    invariant len(images) == i
+  {
+    images = vec_push::<i64>(move images,vec_get::<i64>(base.images,i));
+  }
+  let joined: String = pdf_annot_add(pdf_annot_add(string_new(),base.text),extra);
+  let sum: i64 = base.chars+chars;
+  let out: PdfText = PdfText {
+    left: base.left, bottom: base.bottom, right: base.right, top: base.top,
+    truncated: truncated, name: base.name, width: base.width, height: base.height,
+    chars: if sum > PDF_TEXT_WINDOW { PDF_TEXT_WINDOW } else { sum }, images: move images, text: move joined
+  };
+  texts = vec_push::<PdfText>(move texts,move out);
+  return len(texts)-1;
+}
+
+// The page text at `pos` with that of its annotations after it, as a new entry
+// of `texts`. Returns `pos` when they add nothing. What appearances decode is
+// spent from mark_work and leaves the page content its own allowance.
+fn pdf_annot_page(adobe: [u8], b: [u8], refs: Vec<i64>, whole: i64, view: PdfCrop, pos: i64,
+                  inout texts: Vec<PdfText>, inout fonts: PdfFonts, inout dir: PdfDirectory) -> i64 ! alloc {
+  let held: i64 = dir.remaining;
+  let out: i64 = pdf_annot_read(adobe,b,refs,whole,view,pos,inout texts,inout fonts,inout dir);
+  let left: i64 = dir.remaining;
+  if held >= 0 && left >= 0 && left < held {
+    let _paid: bool = pdf_mark_spend(held-left,inout dir);
+  }
+  dir.remaining = held;
+  return out;
+}
+
+fn pdf_annot_read(adobe: [u8], b: [u8], refs: Vec<i64>, whole: i64, view: PdfCrop, pos: i64,
+                  inout texts: Vec<PdfText>, inout fonts: PdfFonts, inout dir: PdfDirectory) -> i64 ! alloc {
+  if pos < 0 || pos >= len(texts) || (whole <= 0 && len(refs) == 0) { return pos; }
+  let mut listed: Vec<i64> = vec_new::<i64>();
+  if whole > 0 {
+    let Some(array) = pdf_mark_object(b,whole,inout dir) else { return pos; };
+    let at: i64 = pdf_dict_skip(array,0);
+    if pdf_kids(array,at,inout listed) < 0 { return pos; }
+  }
+  let total: i64 = if whole > 0 { len(listed) } else { len(refs) };
+  let page: ref PdfText = vec_get::<PdfText>(texts,pos);
+  if page.truncated || page.chars < 0 || page.chars >= PDF_TEXT_WINDOW { return pos; }
+  let name: i64 = page.name;
+  let width: i64 = page.width;
+  let height: i64 = page.height;
+  let used: i64 = page.chars;
+  let mut extra: String = string_new();
+  let mut chars: i64 = 0;
+  let mut truncated: bool = false;
+  for i in 0..total
+    invariant 0 <= chars && chars <= PDF_TEXT_WINDOW
+  {
+    if stopped() || truncated || used+chars >= PDF_TEXT_WINDOW-1 { break; }
+    let mut key: i64 = -1;
+    if whole > 0 {
+      if i < len(listed) { key = vec_get::<i64>(listed,i); }
+    } else if i < len(refs) {
+      key = vec_get::<i64>(refs,i);
+    }
+    let Some(mark) = pdf_mark_read(b,key,inout dir) else { continue; };
+    let layout: PdfLayout = PdfLayout { name: name, width: width, height: height, crop: pdf_crop_copy(view) };
+    let room: i64 = PDF_TEXT_WINDOW-used-chars-1;
+    let Some(text) = pdf_mark_text(adobe,b,mark,move layout,room,inout fonts,inout dir) else { continue; };
+    truncated = text.truncated;
+    if len(text.text) == 0 { continue; }
+    if text.chars < 0 || text.chars > room || chars+text.chars >= PDF_TEXT_WINDOW { truncated = true; continue; }
+    extra = pdf_annot_add(move extra,text.text);
+    chars = chars+text.chars+1;
+  }
+  if len(extra) == 0 && !truncated { return pos; }
+  return pdf_annot_join(pos,extra,chars,truncated,inout texts,inout dir);
+}
