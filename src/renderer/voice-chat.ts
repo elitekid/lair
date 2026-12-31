@@ -18,7 +18,7 @@ import {
 } from './dictation.js';
 import { registerContextMenu } from './context-menu.js';
 import { toast } from './modals.js';
-import { extendReply, onReadAloudChange, pauseReading, readAloudAvailable, readingReply, readNotice, readReply, readingSpoken, readingState, replySentences, resumeReading, stopReading, type ReadEnd } from './read-aloud.js';
+import { extendReply, onReadAloudChange, pauseReading, readAloudAvailable, readingReply, readNotice, readReply, readingSpoken, readingState, replySentences, resumeReading, stopReading, warmReader, type ReadEnd } from './read-aloud.js';
 import { speechLangForNotice, speechText } from './speech-text.js';
 import { app, carryNewText, drafts, focusedPane, newChatText, paneSession, scheduleRender, sessionExists, sessionPanes, setNewChatText, type Pane } from './state.js';
 import { multiActive } from './multi-send.js';
@@ -242,6 +242,7 @@ function toggleVoiceChat(): void {
     refreshAway();
   });
   if (liveChosen()) startLive();
+  else warmReader();
   openMic();
 }
 

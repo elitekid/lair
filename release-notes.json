@@ -3,6 +3,11 @@
     "items": [
         {
           "kind": "new",
+          "ko": "읽어주기에 '더 좋은 목소리'(Qwen 1.7B, 약 2.3GB)를 내려받아 쓸 수 있습니다. 애플 실리콘 맥이나 그래픽 메모리가 넉넉한 PC에만 보이며, 글은 이 컴퓨터 밖으로 나가지 않습니다.",
+          "en": "Reading aloud has a downloadable better voice (Qwen 1.7B, about 2.3GB) on Apple silicon Macs and PCs with enough graphics memory. Your text does not leave the computer."
+        },
+        {
+          "kind": "new",
           "ko": "음성 설정의 '직접 연결'에서 OpenAI 방식 음성 서버 주소를 넣으면 그 서버의 모델로 받아쓰고 답을 읽습니다. 다른 컴퓨터 주소면 음성이나 글이 그곳으로 나간다고 알려 줍니다.",
           "en": "Voice settings can now connect your own OpenAI-style speech server for dictation and reading aloud. Lair warns you when the address is another computer, where your voice or text is sent."
         },

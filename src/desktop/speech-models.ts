@@ -16,13 +16,15 @@ import { chooseModel, hasGpu as gpuRule } from './speech-rules';
 import { sha256File } from './update/download';
 
 export type Model = typeof SPEECH_MODELS[number];
+/** A pinned file kept in the models directory. */
+export interface PinnedFile { id: string; file: string; url: string; bytes: number; sha256: string }
 // Windows ARM64 has no transcribe.cpp build.
 const hasTranscribe = process.platform !== 'win32' || process.arch === 'x64';
 const availableModels = SPEECH_MODELS.filter(item => hasTranscribe || item.engine === 'whisper');
 const LANGUAGES: SpeechLanguage[] = ['ko', 'auto', 'en'];
 const STALL_MS = 30_000;
 const directory = () => join(app.getPath('userData'), 'models');
-export const modelPath = (model: Model) => join(directory(), model.file);
+export const modelPath = (model: Pick<PinnedFile, 'file'>) => join(directory(), model.file);
 const settingsPath = () => join(directory(), 'speech.json');
 
 export function modelById(id: unknown): Model {
@@ -31,7 +33,7 @@ export function modelById(id: unknown): Model {
   return model;
 }
 
-interface Settings { language?: SpeechLanguage; shaders?: string; model?: SpeechModelId; tidy?: boolean; words?: SpeechWord[]; server?: object }
+interface Settings { language?: SpeechLanguage; shaders?: string; model?: SpeechModelId; tidy?: boolean; words?: SpeechWord[]; server?: object; reader?: 'os' | 'best' }
 type Stored = Partial<Record<keyof Settings, unknown>>;
 let keepSettings = false;
 
@@ -87,6 +89,7 @@ export function saveCleanup(tidy: unknown, words: unknown): void {
 
 const hardware = { memoryBytes: totalmem(), unifiedGpu: process.platform === 'darwin' && process.arch === 'arm64', vramBytes: 0 };
 export const hasGpu = () => gpuRule(hardware.unifiedGpu, hardware.vramBytes);
+export const graphics = () => ({ unified: hardware.unifiedGpu, vramBytes: hardware.vramBytes });
 let sampling: Promise<void> | undefined;
 export function detectHardware(): Promise<void> {
   return sampling ??= hardware.unifiedGpu ? Promise.resolve() : readSummary(app.getPath('userData'), true).then(summary => {
@@ -102,9 +105,9 @@ export async function hardwareStatus() {
 }
 
 interface Download { controller: AbortController; received: number; verifying: boolean; done: Promise<void> }
-const downloads = new Map<SpeechModelId, Download>();
-const errors = new Map<SpeechModelId, string>();
-const partSize = (model: Model) => statSync(`${modelPath(model)}.part`, { throwIfNoEntry: false })?.size ?? 0;
+const downloads = new Map<string, Download>();
+const errors = new Map<string, string>();
+const partSize = (model: PinnedFile) => statSync(`${modelPath(model)}.part`, { throwIfNoEntry: false })?.size ?? 0;
 
 export function modelStatus(unavailable: string): SpeechStatus {
   const saved = settings();
@@ -133,16 +136,29 @@ export function modelStatus(unavailable: string): SpeechStatus {
   };
 }
 
-export function startDownload(model: Model, broadcast: () => void): void {
-  if (downloads.has(model.id) || existsSync(modelPath(model))) return;
+/** Where one pinned file stands, for models listed outside the dictation status. */
+export function fileState(item: PinnedFile): { state: SpeechStatus['state']; received: number; error?: string } {
+  const download = downloads.get(item.id);
+  const ready = existsSync(modelPath(item));
+  const error = errors.get(item.id);
+  return { state: download ? (download.verifying ? 'verifying' : 'downloading') : ready ? 'ready' : 'missing',
+    received: download?.received ?? (ready ? item.bytes : partSize(item)), ...(error ? { error } : {}) };
+}
+
+export const failFile = (item: PinnedFile, message: string): void => { errors.set(item.id, message); };
+
+export function startDownload(model: PinnedFile, broadcast: () => void): Promise<void> {
+  const running = downloads.get(model.id);
+  if (running || existsSync(modelPath(model))) return running?.done ?? Promise.resolve();
   mkdirSync(directory(), { recursive: true, mode: 0o700 });
   const current: Download = { controller: new AbortController(), received: partSize(model), verifying: false, done: Promise.resolve() };
   downloads.set(model.id, current);
   errors.delete(model.id);
   current.done = runDownload(model, current, broadcast);
+  return current.done;
 }
 
-export async function cancelDownload(model: Model): Promise<void> {
+export async function cancelDownload(model: PinnedFile): Promise<void> {
   const current = downloads.get(model.id);
   current?.controller.abort();
   await current?.done;
@@ -152,14 +168,14 @@ export function closeDownloads(): void {
   for (const current of downloads.values()) current.controller.abort();
 }
 
-export function removeModel(model: Model): void {
+export function removeModel(model: PinnedFile): void {
   rmSync(modelPath(model), { force: true });
   rmSync(`${modelPath(model)}.part`, { force: true });
   errors.delete(model.id);
 }
 
 /** Resume interrupted downloads and rename to the model filename only after verifying size and SHA-256. */
-async function runDownload(model: Model, current: Download, broadcast: () => void): Promise<void> {
+async function runDownload(model: PinnedFile, current: Download, broadcast: () => void): Promise<void> {
   const { controller } = current;
   const part = `${modelPath(model)}.part`;
   let offset = current.received;

@@ -235,6 +235,8 @@ function finish(run: Run, end: ReadEnd, notice?: string): void {
   run.finished = true;
   clearTimers(run);
   release(run);
+  // Sentences made ahead would only delay what comes next.
+  if (run.clips && end !== 'done') void window.lair.voice!.sayStop().catch(() => {});
   run.utt++;
   if (current === run) current = null;
   if (end !== 'done') { try { synth()?.cancel(); } catch { /* Already stopped. */ } }
@@ -436,6 +438,11 @@ export function readTurn(target: ReadTarget & { turnId: string }): 'started' | '
   if (!sentences.length) return 'empty';
   begin(target, sentences, false);
   return 'started';
+}
+
+/** Load a downloaded voice ahead of the first reply. */
+export function warmReader(): void {
+  if (readerNow() === 'best') void window.lair.voice!.warm().catch(() => {});
 }
 
 // Voice chat reads its conversation whether or not a pane shows it, and may keep its own recording open meanwhile.

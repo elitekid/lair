@@ -11,7 +11,8 @@ import type { IpcRegister } from './ipc-register';
 import { cancelDownload, closeDownloads, detectHardware, hardwareStatus, hasGpu, modelById, modelPath, modelStatus, removeModel,
   saveCleanup, saveSettings, settings, startDownload, validLanguage, type Model } from './speech-models';
 import { readSpeechWave } from './speech-wave';
-import { registerVoice, serverInUse, serverTranscribe, stopServer } from './voice-server';
+import { registerVoice } from './voice';
+import { serverInUse, serverTranscribe, stopServer } from './voice-server';
 import { hasAvx2, invented, tidy } from './speech-rules';
 
 // scripts/build.mjs or scripts/package-windows-preview.py writes speech/native.json. Try loading components in listed order.
@@ -513,7 +514,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
   };
   // Realtime voice always runs on this computer. Tasks it hands over go through the window, to whichever computer it views.
   const closeLive = options.listen !== false ? registerLiveVoice(options.handle) : undefined;
-  if (options.listen !== false) registerVoice(options.handle, broadcast);
+  const closeVoice = options.listen !== false ? registerVoice(options.handle, broadcast) : undefined;
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {
       if (request?.kind === speechAi.test || request?.kind === speechAi.settings) throw new Error(t('desktopSystem.speech.badRequest'));
@@ -530,6 +531,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     close() {
       closed = true;
       closeLive?.();
+      closeVoice?.();
       speechModelRequest = null;
       clearTimeout(startup);
       closeDownloads();

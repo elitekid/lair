@@ -433,8 +433,11 @@ const bridge: LairBridge = {
     status: () => invoke('lair:voice', { kind: 'status' }),
     check: (target, server) => invoke('lair:voice', { kind: 'check', target, server }),
     use: (target, server) => invoke('lair:voice', { kind: 'use', target, server }),
-    readOs: () => invoke('lair:voice', { kind: 'read-os' }),
+    read: reader => invoke('lair:voice', { kind: 'read', reader }),
+    best: action => invoke('lair:voice', { kind: action }),
+    warm: () => invoke('lair:voice', { kind: 'warm' }),
     say: text => invoke('lair:voice', { kind: 'say', text }),
+    sayStop: () => invoke('lair:voice', { kind: 'say-stop' }),
   },
   onSpeechStatus(listener) {
     const handler = (_event: unknown, status: SpeechStatus) => { if (status && typeof status.state === 'string') listener(status); };

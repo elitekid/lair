@@ -273,6 +273,7 @@ const ko = defineKo({
   'desktopSystem.voiceServer.unreachable': (p: { detail: string }) => `음성 서버에 연결하지 못했습니다(${p.detail}).`,
   'desktopSystem.voiceServer.http': (p: { status: number; detail: string }) => `음성 서버가 요청을 거절했습니다(HTTP ${p.status}). ${p.detail}`,
   'desktopSystem.voiceServer.badReply': '음성 서버의 응답이 OpenAI 방식이 아닙니다.',
+  'desktopSystem.voiceBest.failed': (p: { detail: string }) => `목소리를 만들지 못했습니다(${p.detail}).`,
   // Secret and key storage (mcp-secrets.ts, provider-keys.ts)
   'desktopSystem.keys.unavailable': '이 컴퓨터는 운영체제 보안 저장소를 쓸 수 없어 키를 보관하지 않습니다.',
   'desktopSystem.keys.badFormat': '키 형식이 맞지 않습니다.',
@@ -571,6 +572,7 @@ const en = defineEn(ko, {
   'desktopSystem.voiceServer.unreachable': (p: { detail: string }) => `Could not reach the speech server (${p.detail}).`,
   'desktopSystem.voiceServer.http': (p: { status: number; detail: string }) => `The speech server refused with ${p.status}. ${p.detail}`,
   'desktopSystem.voiceServer.badReply': 'The speech server did not answer in the OpenAI format.',
+  'desktopSystem.voiceBest.failed': (p: { detail: string }) => `Could not make the speech (${p.detail}).`,
   'desktopSystem.keys.unavailable': 'This computer cannot use the operating system secure storage, so keys are not stored.',
   'desktopSystem.keys.badFormat': 'The key format is not valid.',
   'desktopSystem.keys.empty': 'Enter a key.',

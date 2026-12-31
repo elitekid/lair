@@ -4,7 +4,7 @@
 /** What a speech server is used for: dictation or reading replies aloud. */
 export type VoiceTarget = 'stt' | 'tts';
 /** Which voice reads replies. */
-export type ReaderKind = 'os' | 'server';
+export type ReaderKind = 'os' | 'best' | 'server';
 
 /** Longest sentence sent for speech. Reading splits replies into shorter ones. */
 export const VOICE_SAY_MAX = 600;
@@ -26,7 +26,17 @@ export interface VoiceServerState {
   inUse: boolean;
 }
 
+/** The downloadable reading voice, on computers that can run it. */
+export interface VoiceBest {
+  state: 'missing' | 'downloading' | 'verifying' | 'ready';
+  bytes: number;
+  received: number;
+  error?: string;
+}
+
 export interface VoiceState {
+  /** Absent hides the row. */
+  best?: VoiceBest;
   stt: VoiceServerState;
   tts: VoiceServerState;
   reader: ReaderKind;
@@ -35,8 +45,9 @@ export interface VoiceState {
 export type VoiceRequest =
   | { kind: 'status' }
   | { kind: 'check' | 'use'; target: VoiceTarget; server: VoiceServerDraft }
-  /** Read with the computer voice again. The server address stays saved. */
-  | { kind: 'read-os' }
+  /** Read with the computer voice or the downloaded one. A server address stays saved. */
+  | { kind: 'read'; reader: 'os' | 'best' }
+  | { kind: 'download' | 'cancel' | 'delete' | 'warm' | 'say-stop' }
   | { kind: 'say'; text: string };
 
 export type VoiceCheck = { ok: true } | { ok: false; error: string };
@@ -45,7 +56,13 @@ export interface VoiceBridge {
   status(): Promise<VoiceState>;
   check(target: VoiceTarget, server: VoiceServerDraft): Promise<VoiceCheck>;
   use(target: VoiceTarget, server: VoiceServerDraft): Promise<VoiceState>;
-  readOs(): Promise<VoiceState>;
+  read(reader: 'os' | 'best'): Promise<VoiceState>;
+  /** Get, stop getting or remove the downloadable voice. */
+  best(action: 'download' | 'cancel' | 'delete'): Promise<VoiceState>;
+  /** Load the downloaded voice before the first sentence needs it. */
+  warm(): Promise<void>;
   /** Speech for one sentence as an audio file. */
   say(text: string): Promise<ArrayBuffer>;
+  /** Drop sentences this window asked for and no longer wants. */
+  sayStop(): Promise<void>;
 }

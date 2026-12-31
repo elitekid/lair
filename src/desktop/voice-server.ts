@@ -3,10 +3,10 @@
 import { app } from 'electron';
 import { t } from '../shared/i18n/desktop-system';
 import { SPEECH_SAMPLE_RATE, type SpeechLanguage } from '../shared/speech-types';
-import { VOICE_SAY_MAX, type VoiceCheck, type VoiceRequest, type VoiceServerDraft, type VoiceServerState, type VoiceState, type VoiceTarget } from '../shared/voice-types';
-import type { IpcRegister } from './ipc-register';
+import type { VoiceCheck, VoiceServerDraft, VoiceServerState, VoiceTarget } from '../shared/voice-types';
 import { ProviderKeyStore } from './provider-keys';
 import { saveSettings, settings } from './speech-models';
+import { wave } from './voice-wave';
 
 const MAX_FIELD = 200;
 const MAX_URL = 2000;
@@ -16,7 +16,7 @@ const TIMEOUT = { stt: 60_000, tts: 60_000 };
 interface Saved { url: string; model: string; voice: string; inUse: boolean }
 interface Server { url: string; model: string; voice: string; key: string | undefined }
 
-const isTarget = (id: unknown): id is VoiceTarget => id === 'stt' || id === 'tts';
+export const isTarget = (id: unknown): id is VoiceTarget => id === 'stt' || id === 'tts';
 let keyStore: ProviderKeyStore | undefined;
 const keys = () => keyStore ??= new ProviderKeyStore(app.getPath('userData'), 'speech-server-keys.json', isTarget);
 
@@ -103,19 +103,9 @@ async function post(server: Server, path: string, body: FormData | string, timeo
   return read(response, MAX_REPLY);
 }
 
-function wave(pcm: ArrayBuffer): Uint8Array<ArrayBuffer> {
-  const out = Buffer.alloc(44 + pcm.byteLength);
-  out.write('RIFF', 0); out.writeUInt32LE(36 + pcm.byteLength, 4); out.write('WAVEfmt ', 8);
-  out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22);
-  out.writeUInt32LE(SPEECH_SAMPLE_RATE, 24); out.writeUInt32LE(SPEECH_SAMPLE_RATE * 2, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34);
-  out.write('data', 36); out.writeUInt32LE(pcm.byteLength, 40);
-  Buffer.from(pcm).copy(out, 44);
-  return out;
-}
-
 async function transcribeWith(server: Server, pcm: ArrayBuffer, language: SpeechLanguage, prompt: string): Promise<string> {
   const form = new FormData();
-  form.set('file', new Blob([wave(pcm)], { type: 'audio/wav' }), 'speech.wav');
+  form.set('file', new Blob([wave(pcm, SPEECH_SAMPLE_RATE)], { type: 'audio/wav' }), 'speech.wav');
   if (server.model) form.set('model', server.model);
   if (language !== 'auto') form.set('language', language);
   if (prompt) form.set('prompt', prompt);
@@ -142,7 +132,7 @@ export const serverTranscribe = (pcm: ArrayBuffer, language: SpeechLanguage, pro
   transcribeWith(current('stt'), pcm, language, prompt);
 
 /** Send the smallest real request, so a wrong address, key, model or voice name shows now and not mid-conversation. */
-async function check(target: VoiceTarget, draft: VoiceServerDraft): Promise<VoiceCheck> {
+export async function checkServer(target: VoiceTarget, draft: VoiceServerDraft): Promise<VoiceCheck> {
   try {
     const server = drafted(target, draft);
     if (target === 'stt') await transcribeWith(server, new ArrayBuffer(SPEECH_SAMPLE_RATE), 'auto', '');
@@ -151,7 +141,7 @@ async function check(target: VoiceTarget, draft: VoiceServerDraft): Promise<Voic
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
-function use(target: VoiceTarget, draft: VoiceServerDraft): void {
+export function useServer(target: VoiceTarget, draft: VoiceServerDraft): void {
   const { url, model, voice } = drafted(target, draft);
   const key = text(draft.key, 4096);
   if (key) keys().set(target, key);
@@ -159,37 +149,9 @@ function use(target: VoiceTarget, draft: VoiceServerDraft): void {
   save(target, { url, model, voice, inUse: true });
 }
 
-function state(): VoiceState {
-  const stored = keys().plain();
-  const of = (target: VoiceTarget): VoiceServerState => {
-    const value = saved(target);
-    return { ...value, hasKey: target in stored };
-  };
-  const tts = of('tts');
-  return { stt: of('stt'), tts, reader: tts.inUse ? 'server' : 'os' };
+export function serverState(target: VoiceTarget, stored: Record<string, string>): VoiceServerState {
+  return { ...saved(target), hasKey: target in stored };
 }
 
-/** Changes are published with the dictation status, which every window already follows. */
-export function registerVoice(handle: IpcRegister['handle'], changed: () => void): void {
-  handle('lair:voice', async (_event, request: VoiceRequest) => {
-    switch (request?.kind) {
-      case 'status': return state();
-      case 'check':
-        if (!isTarget(request.target)) break;
-        return check(request.target, request.server);
-      case 'use':
-        if (!isTarget(request.target)) break;
-        use(request.target, request.server);
-        changed();
-        return state();
-      case 'read-os':
-        stopServer('tts');
-        changed();
-        return state();
-      case 'say':
-        if (typeof request.text !== 'string' || !request.text.trim() || request.text.length > VOICE_SAY_MAX || !serverInUse('tts')) break;
-        return speakWith(current('tts'), request.text);
-    }
-    throw new Error(t('desktopSystem.speech.badRequest'));
-  });
-}
+export const storedKeys = (): Record<string, string> => keys().plain();
+export const serverSay = (input: string): Promise<ArrayBuffer> => speakWith(current('tts'), input);

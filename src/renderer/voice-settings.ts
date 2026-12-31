@@ -2,8 +2,10 @@
 // Web windows have no voice channel, so they draw nothing and read with the browser voice.
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
+import { t as shellText } from '../shared/i18n/shell.js';
 import type { ReaderKind, VoiceServerDraft, VoiceState, VoiceTarget } from '../shared/voice-types.js';
-import { toast } from './modals.js';
+import { confirmDialog, toast } from './modals.js';
+import { megabytes } from './speech-settings.js';
 import { messageOf } from './util.js';
 
 let voice: VoiceState | null = null;
@@ -28,8 +30,19 @@ async function refresh(): Promise<void> {
 }
 
 interface Row { element: HTMLElement; label: HTMLElement; name: HTMLElement; side: HTMLElement }
+const BEST_ACTIONS = ['download', 'cancel', 'use', 'delete'] as const;
+interface Best {
+  element: HTMLElement;
+  tag: HTMLElement;
+  fit: HTMLElement;
+  about: HTMLElement;
+  note: HTMLElement;
+  percent: HTMLElement;
+  buttons: Record<typeof BEST_ACTIONS[number], HTMLButtonElement>;
+}
 interface Card {
   computer?: { use: HTMLButtonElement; tag: HTMLElement };
+  best?: Best;
   customTag: HTMLElement;
   toggle: HTMLButtonElement;
   fields: HTMLElement;
@@ -120,18 +133,75 @@ async function use(target: VoiceTarget, card: Card): Promise<void> {
   } catch (reason) { toast(messageOf(reason)); }
 }
 
+const run = (made: Promise<VoiceState>) => { void made.then(apply, reason => toast(messageOf(reason))); };
+
+async function removeVoice(): Promise<void> {
+  const size = megabytes(voice!.best!.bytes);
+  const ok = await confirmDialog({ title: composerText('composer.voice.deleteTitle'), body: composerText('composer.voice.deleteBody', { size }),
+    confirmLabel: commonText('common.delete'), danger: true });
+  if (ok) run(window.lair.voice!.best('delete'));
+}
+
+function buildBest(holder: HTMLElement): Best {
+  const made = row(composerText('composer.voice.best'), '', 'speech-model-row');
+  const state = tag();
+  const fit = element('span', 'speech-model-tag');
+  made.name.append(state, fit);
+  const about = element('span', 'cv-desc');
+  const note = element('span', 'cv-desc');
+  made.label.append(about, note);
+  const percent = element('span', 'speech-model-percent');
+  made.side.append(percent);
+  const act = {
+    download: () => run(window.lair.voice!.best('download')), cancel: () => run(window.lair.voice!.best('cancel')),
+    use: () => run(window.lair.voice!.read('best')), delete: () => { void removeVoice(); },
+  };
+  const buttons = Object.fromEntries(BEST_ACTIONS.map(action => {
+    const control = button('', act[action]);
+    control.dataset.part = action;
+    made.side.append(control);
+    return [action, control];
+  })) as Best['buttons'];
+  holder.append(made.element);
+  return { element: made.element, tag: state, fit, about, note, percent, buttons };
+}
+
+function paintBest(view: Best): void {
+  const best = voice!.best;
+  view.element.hidden = !best;
+  if (!best) return;
+  const selected = voice!.reader === 'best';
+  const percent = best.bytes > 0 ? Math.floor(best.received / best.bytes * 100) : 0;
+  const paused = best.state === 'missing' && best.received > 0;
+  setText(view.tag, selected ? inUse() : '');
+  setText(view.fit, ` ${composerText('composer.dict.modelRecommended')}`);
+  setText(view.about, composerText('composer.voice.bestDesc', { size: megabytes(best.bytes) }));
+  const progress = best.state === 'verifying' ? composerText('composer.dict.stateVerifying') : paused ? composerText('composer.dict.statePaused', { percent }) : '';
+  setText(view.note, best.error ? composerText('composer.dict.stateLastError', { state: progress, error: best.error }).trim() : progress);
+  view.note.classList.toggle('is-bad', Boolean(best.error));
+  setText(view.percent, best.state === 'downloading' ? `${percent}%` : '');
+  view.percent.hidden = best.state !== 'downloading';
+  setText(view.buttons.download, shellText(paused ? 'shell.speechResume' : 'shell.speechDownload'));
+  setText(view.buttons.cancel, commonText('common.cancel'));
+  setText(view.buttons.use, composerText('composer.dict.modelUse'));
+  setText(view.buttons.delete, composerText('composer.dict.modelRemove'));
+  view.buttons.download.hidden = best.state !== 'missing';
+  view.buttons.cancel.hidden = best.state !== 'downloading';
+  view.buttons.use.hidden = best.state !== 'ready' || selected;
+  view.buttons.delete.hidden = best.state !== 'ready' && !paused;
+}
+
 function build(target: VoiceTarget, holder: HTMLElement): Card {
   const reading = target === 'tts';
   let computer: Card['computer'];
   if (reading) {
     const made = row(composerText('composer.voice.computer'), composerText('composer.voice.computerDesc'), 'speech-model-row');
-    computer = { tag: tag(), use: button(composerText('composer.dict.modelUse'), () => {
-      void window.lair.voice!.readOs().then(apply, reason => toast(messageOf(reason)));
-    }) };
+    computer = { tag: tag(), use: button(composerText('composer.dict.modelUse'), () => run(window.lair.voice!.read('os'))) };
     made.name.append(computer.tag);
     made.side.append(computer.use);
     holder.append(made.element);
   }
+  const best = reading ? buildBest(holder) : undefined;
   const custom = row(composerText('composer.voice.custom'), composerText('composer.voice.customDesc'), 'speech-model-row');
   const customTag = tag();
   custom.name.append(customTag);
@@ -172,7 +242,7 @@ function build(target: VoiceTarget, holder: HTMLElement): Card {
   connection.side.append(checkButton, useButton);
   fields.append(connection.element);
   holder.append(custom.element, fields);
-  const card: Card = { computer, customTag, toggle, fields, url: address.input, model, name, key, warn, state,
+  const card: Card = { computer, best, customTag, toggle, fields, url: address.input, model, name, key, warn, state,
     check: checkButton, use: useButton, open: false, dirty: false, checked: '', checking: false };
   return card;
 }
@@ -185,6 +255,7 @@ function paint(target: VoiceTarget, card: Card): void {
     setText(card.computer.tag, voice!.reader === 'os' ? inUse() : '');
     card.computer.use.hidden = voice!.reader === 'os';
   }
+  if (card.best) paintBest(card.best);
   setText(card.customTag, saved.inUse ? inUse() : '');
   setText(card.toggle, card.open ? commonText('common.close') : composerText('composer.voice.setUp'));
   card.toggle.setAttribute('aria-expanded', String(card.open));
