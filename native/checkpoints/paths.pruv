@@ -175,7 +175,8 @@ pub fn move_target(a: MoveTarget) -> i64 ! fs, alloc {
   for i in 0..len(a.others) {
     if compare_paths(vec_get::<String>(a.others,i),a.canonical,p) == 0 { return 3; }
   }
-  if within_path(a.original,a.canonical,true,p) || within_path(a.canonical,a.original,true,p) { return 4; }
+  // Another system's old folder cannot nest with one here. Reading it as a relative path would put it under the current folder.
+  if stored_platform(p,a.original) == p && (within_path(a.original,a.canonical,true,p) || within_path(a.canonical,a.original,true,p)) { return 4; }
   return 0;
 }
 

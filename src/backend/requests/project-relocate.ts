@@ -9,8 +9,6 @@
 //   Blockers: adminHeld(path), precheckRunning(path), creatingPrWithin(path), githubReadingWithin(path), sourceReading(projectId)
 //   Git: runGit(cwd, args) accepts gitRun from git-changes.ts directly.
 //   Confirmation: commit(plan) records the move durably, locks and rechecks, repairs, archives, transacts in the DB and switches in-memory state.
-import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import { WireError, wire } from '../../shared/i18n/wire';
 import type { AppRequestResult, Project, SentFrom, Snapshot } from '../../shared/contracts';
 import type { WireText } from '../../shared/i18n/wire';
@@ -97,9 +95,7 @@ export function createProjectRelocateRequests(deps: ProjectRelocateDeps) {
       if (!roots.some(item => samePath(item, root))) roots.push(root);
     }
     const known = dirs.map(map);
-    const { found, unknown } = await unmanagedWorktrees(roots, known, deps.runGit);
-    // A project copied from another system still lists that system's worktrees. Offer only the ones that are here.
-    const unmanaged = isAbsolute(scope.from) ? found : found.filter(item => existsSync(item.path));
+    const { found: unmanaged, unknown } = await unmanagedWorktrees(roots, known, deps.runGit);
     const gitTops = [newTop, oldTop].filter((top): top is string => top !== undefined);
     const { blocks, deferred, exempt } = blocksOf(scope, gitTops, 'relocate', caller);
     const body = { projectId: project.id, from: scope.from, to, oldExists: scope.oldExists, counts: scope.counts, sessionIds: scope.sessionIds, unmanagedWorktrees: unmanaged, unmanagedUnknown: unknown, blocks, ...(deferred ? { deferred: true as const } : {}) };

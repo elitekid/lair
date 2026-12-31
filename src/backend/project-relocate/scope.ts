@@ -1,8 +1,8 @@
 // Validate relocation destinations, compute impact, identify blockers and generate plan IDs.
 // Accept readers and values only. Compare paths exclusively via withinPath and samePath. Avoid string prefix tests.
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import type { Project, Session, SessionFolder, WorktreeRecord } from '../../shared/contracts';
 import { WireError, wire } from '../../shared/i18n/wire';
 import type { RelocateBlock, RelocateBlockCode, RelocateCounts, RelocatePlan } from '../../shared/requests/project-relocate';
@@ -208,7 +208,7 @@ export function relocateBlocks(deps: RelocateBlockDeps & Pick<RelocateScopeDeps,
   for (const folder of prCreating) add('pr-create', [], folder);
   for (const folder of prFolders) if (deps.githubReadingWithin(folder)) add('github-read', [], folder);
   if (deps.sourceReading(scope.projectId)) add('source-read');
-  if (kind === 'relocate' && scope.oldExists && liveWorktrees.some(record => record.kind === 'worktree')) add('old-alive-worktrees', [], scope.from);
+  if (kind === 'relocate' && scope.oldExists && liveWorktrees.some(record => record.kind === 'worktree' && isAbsolute(record.dir))) add('old-alive-worktrees', [], scope.from);
   return [...found].map(([code, entry]) => ({ code, ...(entry.sessionIds.size ? { sessionIds: [...entry.sessionIds].sort() } : {}), ...(entry.path !== undefined ? { path: entry.path } : {}) }));
 }
 
@@ -232,6 +232,8 @@ export async function unmanagedWorktrees(roots: readonly string[], known: readon
       if (!line.startsWith('worktree ')) continue;
       const path = line.slice(9);
       if (first) { first = false; continue; }
+      // Git shows another system's worktree, as in a repository copied from Windows, as a drive folder under this one.
+      if (/\/[A-Za-z]:\//.test(path) && !existsSync(path)) continue;
       paths.push(path);
     }
     const existing = [root, ...known, ...found.map(item => item.path)];

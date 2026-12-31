@@ -220,8 +220,9 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
         return repo;
       };
       const addDir = (repo: { worktreeDirs: string[] }, dir: string): void => { if (!repo.worktreeDirs.some(item => samePath(item, dir))) repo.worktreeDirs.push(dir); };
-      // A move from another system's folder leaves worktrees that did not arrive. Git fails the whole repair on a missing path.
-      const arrived = (dir: string): boolean => isAbsolute(from) || present(dir);
+      // Git fails the whole repair on a missing path. Another system's worktrees stay in the records after the move, so judge each
+      // folder. A move from such a project also leaves worktrees that did not arrive.
+      const arrived = (dir: string): boolean => isAbsolute(dir) && (isAbsolute(from) || present(dir));
       for (const record of records) if (record.stage !== 'removed' && record.kind === 'worktree' && arrived(map(record.dir))) addDir(repoOf(map(record.sourceRoot)), map(record.dir));
       let repairRan = false;
       try {
