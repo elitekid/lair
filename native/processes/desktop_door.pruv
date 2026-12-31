@@ -1,0 +1,1109 @@
+// Main-process side of the lair command door and the command and link handler installation.
+// TypeScript (src/desktop/lair-command-door.ts, cli-install.ts) owns sockets, timers, Electron calls and external tools.
+// native/build.rs prepends the module lines and appends ../uv-errors.pruv. Door exports start with door_cli_, installer exports with cli_.
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+// kind: 1 file, 2 folder, 3 symbolic link, others special. mode holds the raw Unix mode.
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn resolve(win: bool, a: str, b: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn chmod(path: str, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::chmod";
+trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::unlink";
+// Node's rename: on Windows it does not wait for the move to reach the disk.
+trusted rust fn rename_nosync(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn create_truncate_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_truncate_mode";
+trusted rust fn write_all(inout f: WriteFile, data: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn dirname(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+trusted rust fn owned_by_user(path: str) -> bool ! fs ensures true = "::lair_processes::setup_host::owned_by_user";
+trusted rust fn read_link(path: str) -> String ! fs, alloc ensures true = "::lair_processes::resource_io::link";
+trusted rust fn make_link(target: str, path: str) -> i64 ! fs ensures true = "::lair_processes::desktop_door_host::symlink";
+trusted rust fn stat_errno(path: str) -> i64 ! fs ensures true = "::lair_processes::desktop_door_host::stat_errno";
+
+fn dd_write(inout f: WriteFile, text: str, inout err: i64) -> () ! fs { write_all(inout f,str_bytes(text),inout err); }
+
+const DD_MAX: i64 = 1099511627776;
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+fn dd_add(inout out: String, text: str) -> () ! alloc {
+  if len(out) <= DD_MAX-len(text) { out = string_push_str(move out,text); }
+}
+
+fn dd_cat(a: str, b: str) -> String ! alloc {
+  let mut out: String = string_new();
+  dd_add(inout out,a);
+  dd_add(inout out,b);
+  return move out;
+}
+
+fn dd_span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn dd_octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn dd_matches(s: str, at: i64, pattern: str) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    if dd_octet(s,at+j) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+fn dd_ends(s: str, suffix: str) -> bool { return dd_matches(s,len(s)-len(suffix),suffix); }
+
+// Width of the JS whitespace character at this byte, 0 when it is something else.
+fn dd_width(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = dd_octet(s,at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = dd_octet(s,at+1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = dd_octet(s,at+2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+// The same set as a UTF-16 unit.
+fn dd_space(u: i64) -> bool {
+  return (9 <= u && u <= 13) || u == 32 || u == 160 || u == 5760 || (8192 <= u && u <= 8202)
+    || u == 8232 || u == 8233 || u == 8239 || u == 8287 || u == 12288 || u == 65279;
+}
+
+// String.prototype.trim.
+fn dd_trim(s: str) -> ref str from(s) {
+  let mut start: i64 = 0;
+  while start < len(s)
+    invariant 0 <= start && start <= len(s)
+    decreases len(s)-start
+  {
+    let width: i64 = dd_width(s,start);
+    if width < 1 || width > len(s)-start { break; }
+    start = start+width;
+  }
+  let mut end: i64 = len(s);
+  for i in 0..len(s) invariant 0 <= end && end <= len(s) {
+    if end <= start || end <= 0 || end > len(s) { break; }
+    if end >= 1 && dd_width(s,end-1) == 1 { end = end-1; }
+    else if end >= 2 && dd_width(s,end-2) == 2 { end = end-2; }
+    else if end >= 3 && dd_width(s,end-3) == 3 { end = end-3; }
+    else { break; }
+  }
+  return dd_span(s,start,end);
+}
+
+// ---------------------------------------------------------------------------
+// Parsed JSON
+// ---------------------------------------------------------------------------
+
+fn dd_skip(doc: crate::json::JsonDocument, id: i64) -> i64
+  requires 0 <= id && id < len(doc.tape)/6
+  ensures id < result && result <= len(doc.tape)/6
+{ return doc.tape[6*id+3]; }
+
+// 0 null, 1 false, 2 true, 3 number, 4 string, 5 array, 6 object, -1 absent.
+fn dd_kind(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 || id >= len(doc.tape)/6 { return -1; }
+  return doc.tape[6*id];
+}
+
+fn dd_units(doc: crate::json::JsonDocument, id: i64) -> [u16] ! alloc {
+  if id < 0 || id >= len(doc.tape)/6 { let none: [u16] = alloc(0,0); return move none; }
+  let units: [u16] = crate::jstr::string_units(doc.source,doc.tape[6*id+1],doc.tape[6*id+2]);
+  return move units;
+}
+
+fn dd_is(units: [u16], text: str) -> bool {
+  if len(units) != len(text) { return false; }
+  for i in 0..len(text) {
+    if i >= len(units) { return false; }
+    if i64(units[i]) != i64(text[i]) { return false; }
+  }
+  return true;
+}
+
+// The value of the last member with this name, as JSON.parse keeps it.
+fn dd_member(doc: crate::json::JsonDocument, id: i64, name: str) -> i64 ! alloc {
+  if id < 0 || id >= len(doc.tape)/6 { return -1; }
+  if dd_kind(doc,id) != 6 { return -1; }
+  let stop: i64 = dd_skip(doc,id);
+  let mut j: i64 = id+1;
+  let mut found: i64 = -1;
+  while j < stop
+    invariant 0 <= j && j <= len(doc.tape)/6
+    decreases stop-j
+  {
+    if j+1 >= len(doc.tape)/6 { break; }
+    let key: [u16] = dd_units(doc,j);
+    if dd_is(key,name) { found = j+1; }
+    j = dd_skip(doc,j+1);
+  }
+  return found;
+}
+
+// The source token of a value.
+fn dd_raw(text: str, doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 { return string_new(); }
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if span.status != 0 { return string_new(); }
+  return string_from(dd_span(text,span.start,span.end));
+}
+
+// The decoded value of a string, empty for anything else.
+fn dd_value(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if dd_kind(doc,id) != 4 { return string_new(); }
+  match crate::access::string_text_owned(doc,id) {
+    crate::jstr::Text::Decoded(text) => { return string_from(text); }
+    crate::jstr::Text::InternalInvariant(code) => { return string_new(); }
+  }
+}
+
+fn dd_field_of(text: str, key: str) -> String ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(text));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let id: i64 = dd_member(doc,0,key);
+      return dd_value(doc,id);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Request line
+// ---------------------------------------------------------------------------
+
+// Protocol constants and limits owned by src/shared. folder, engine and model are UTF-16 length limits.
+pub struct DoorCliRules {
+  protocol: i64, ops: Vec<String>, engines: Vec<String>, folder: i64, engine: i64, model: i64,
+  listed: i64, most: i64, alphabet: String, shortest: i64, longest: i64
+}
+
+// action: "drop" closes the socket, "reply" answers with code, "run" dispatches op.
+// valid false means bad-request. folder, text, model and session are JSON string tokens, empty when absent.
+pub struct DoorCliRequest {
+  action: String, code: String, op: String, wait: bool, valid: bool, limit: i64,
+  folder: String, text: String, engine: String, model: String, session: String, link: bool
+}
+
+fn dd_request(action: str, code: str) -> DoorCliRequest ! alloc {
+  return DoorCliRequest { action: string_from(action), code: string_from(code), op: string_new(), wait: false, valid: true,
+    limit: 0, folder: string_new(), text: string_new(), engine: string_new(), model: string_new(),
+    session: string_new(), link: false };
+}
+
+fn dd_hash(text: str) -> [u8] ! alloc
+  ensures len(result) == 32
+{
+  return copy(crate::digest::sha256_digest(str_bytes(text)));
+}
+
+// Compare equal-length digests in constant time.
+fn dd_same_token(given: str, token: str) -> bool ! alloc {
+  let a: [u8] = dd_hash(given);
+  let b: [u8] = dd_hash(token);
+  if len(a) != 32 || len(b) != 32 { return false; }
+  return crate::ct::bytes_equal_ct(a,b);
+}
+
+// Index of the listed word these units spell, -1 when none does.
+fn dd_index(units: [u16], list: Vec<String>) -> i64 ! alloc {
+  for i in 0..len(list) {
+    if dd_is(units,vec_get::<String>(list,i)) { return i; }
+  }
+  return -1;
+}
+
+// Optional text. null, absent and empty mean none; other types and oversized text are invalid.
+fn dd_optional(text: str, doc: crate::json::JsonDocument, id: i64, max: i64, inout valid: bool) -> String ! alloc {
+  let kind: i64 = dd_kind(doc,id);
+  if kind == -1 || kind == 0 { return string_new(); }
+  if kind != 4 { valid = false; return string_new(); }
+  let units: [u16] = dd_units(doc,id);
+  if len(units) > max { valid = false; return string_new(); }
+  if len(units) == 0 { return string_new(); }
+  return dd_raw(text,doc,id);
+}
+
+fn dd_session_id(units: [u16], alphabet: str, low: i64, high: i64) -> bool {
+  if len(units) < low || len(units) > high { return false; }
+  for i in 0..len(units) {
+    let b: i64 = i64(units[i]);
+    if b < 0 || b >= len(alphabet) { return false; }
+    if alphabet[b] != 49 { return false; }
+  }
+  return true;
+}
+
+fn dd_is_link(units: [u16]) -> bool {
+  let prefix: str = "lair://";
+  if len(units) < len(prefix) { return false; }
+  for i in 0..len(prefix) {
+    if i >= len(units) { return false; }
+    if i64(units[i]) != i64(prefix[i]) { return false; }
+  }
+  return true;
+}
+
+fn dd_limit(text: str, doc: crate::json::JsonDocument, id: i64, rules: DoorCliRules, inout valid: bool) -> i64 ! alloc {
+  if id < 0 { return rules.listed; }
+  if dd_kind(doc,id) != 3 { valid = false; return 0; }
+  let raw: String = dd_raw(text,doc,id);
+  let Some(n) = str_parse_f64(dd_span(raw,0,len(raw))) else { valid = false; return 0; };
+  if !f64_is_finite(n) { valid = false; return 0; }
+  if n >= 9007199254740992.0 || n <= -9007199254740992.0 { valid = false; return 0; }
+  let whole: i64 = i64(n);
+  if f64(whole) != n || whole < 1 || whole > rules.most { valid = false; return 0; }
+  return whole;
+}
+
+fn dd_protocol(text: str, doc: crate::json::JsonDocument, id: i64, wanted: i64) -> bool ! alloc {
+  if dd_kind(doc,id) != 3 { return false; }
+  let raw: String = dd_raw(text,doc,id);
+  let Some(n) = str_parse_f64(dd_span(raw,0,len(raw))) else { return false; };
+  if wanted < 0 || wanted > 1000000 { return false; }
+  return n == f64(wanted);
+}
+
+// Arguments of one op. All refusals are bad-request without side effects, so their order is not observable.
+fn dd_arguments(text: str, doc: crate::json::JsonDocument, args: i64, rules: DoorCliRules, inout r: DoorCliRequest) -> () ! alloc {
+  let mut valid: bool = true;
+  let send: bool = string_eq(r.op,"send");
+  let fresh: bool = string_eq(r.op,"new");
+  if send || fresh {
+    let wait_at: i64 = dd_member(doc,args,"wait");
+    r.wait = dd_kind(doc,wait_at) == 2;
+    let text_at: i64 = dd_member(doc,args,"text");
+    if dd_kind(doc,text_at) == 4 { r.text = dd_raw(text,doc,text_at); }
+  }
+  if fresh || string_eq(r.op,"open") {
+    let folder_at: i64 = dd_member(doc,args,"folder");
+    let got_folder: String = dd_optional(text,doc,folder_at,rules.folder,inout valid);
+    r.folder = move got_folder;
+  }
+  if fresh {
+    let engine_at: i64 = dd_member(doc,args,"engine");
+    let engine: String = dd_optional(text,doc,engine_at,rules.engine,inout valid);
+    if len(engine) > 0 {
+      let units: [u16] = dd_units(doc,engine_at);
+      let at: i64 = dd_index(units,rules.engines);
+      if at >= 0 && at < len(rules.engines) { r.engine = string_from(vec_get::<String>(rules.engines,at)); }
+      else { valid = false; }
+    }
+    let model_at: i64 = dd_member(doc,args,"model");
+    let got_model: String = dd_optional(text,doc,model_at,rules.model,inout valid);
+    r.model = move got_model;
+  }
+  if send {
+    let session_at: i64 = dd_member(doc,args,"session");
+    if dd_kind(doc,session_at) != 4 { valid = false; }
+    else {
+      let units: [u16] = dd_units(doc,session_at);
+      r.link = dd_is_link(units);
+      if !r.link && !dd_session_id(units,rules.alphabet,rules.shortest,rules.longest) { valid = false; }
+      r.session = dd_raw(text,doc,session_at);
+    }
+  }
+  if string_eq(r.op,"list") {
+    let limit_at: i64 = dd_member(doc,args,"limit");
+    let got_limit: i64 = dd_limit(text,doc,limit_at,rules,inout valid);
+    r.limit = got_limit;
+  }
+  r.valid = valid;
+}
+
+// Token, protocol, shutdown and op are checked in this order.
+fn dd_judge(text: str, doc: crate::json::JsonDocument, token: str, rules: DoorCliRules, closing: bool) -> DoorCliRequest ! alloc {
+  let token_at: i64 = dd_member(doc,0,"token");
+  if dd_kind(doc,token_at) != 4 { return dd_request("reply","unauthorized"); }
+  let given: String = dd_value(doc,token_at);
+  if !dd_same_token(given,token) { return dd_request("reply","unauthorized"); }
+  let protocol_at: i64 = dd_member(doc,0,"protocol");
+  if !dd_protocol(text,doc,protocol_at,rules.protocol) { return dd_request("reply","protocol"); }
+  if closing { return dd_request("reply","closing"); }
+  let op_at: i64 = dd_member(doc,0,"op");
+  if dd_kind(doc,op_at) != 4 { return dd_request("reply","unknown-op"); }
+  let op_units: [u16] = dd_units(doc,op_at);
+  let op: i64 = dd_index(op_units,rules.ops);
+  if op < 0 || op >= len(rules.ops) { return dd_request("reply","unknown-op"); }
+  let mut r: DoorCliRequest = dd_request("run","");
+  r.op = string_from(vec_get::<String>(rules.ops,op));
+  let args: i64 = dd_member(doc,0,"args");
+  dd_arguments(text,doc,args,rules,inout r);
+  return move r;
+}
+
+pub fn door_cli_request(line: str, token: str, rules: DoorCliRules, closing: bool) -> DoorCliRequest ! alloc {
+  // JSON.parse refuses a leading byte order mark.
+  if dd_octet(line,0) == 239 && dd_octet(line,1) == 187 && dd_octet(line,2) == 191 { return dd_request("drop",""); }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(line));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return dd_request("drop",""); }
+    crate::json::JsonParse::Parsed(doc) => { return dd_judge(line,doc,token,rules,closing); }
+  }
+}
+
+// Prompt text after unsafe characters were removed: not blank and within the UTF-16 limit.
+pub fn door_cli_text_ok(text: [u16], limit: i64) -> bool {
+  if len(text) > limit { return false; }
+  for i in 0..len(text) {
+    if !dd_space(i64(text[i])) { return true; }
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Renderer refusal
+// ---------------------------------------------------------------------------
+
+pub struct DoorCliRefusal { valid: bool, code: String, message: String }
+
+// A reason code of 1 to 32 lower case letters and hyphens. no-session is the CLI's not-found.
+pub fn door_cli_refusal(reason: str) -> DoorCliRefusal ! alloc {
+  let mut valid: bool = len(reason) >= 1 && len(reason) <= 32;
+  for i in 0..len(reason) {
+    let c: i64 = reason[i];
+    if c != 45 && (c < 97 || c > 122) { valid = false; }
+  }
+  if string_eq(reason,"no-session") {
+    return DoorCliRefusal { valid: valid, code: string_from("not-found"), message: string_new() };
+  }
+  return DoorCliRefusal { valid: valid, code: string_from("refused"), message: string_from(reason) };
+}
+
+// ---------------------------------------------------------------------------
+// status and list results
+// ---------------------------------------------------------------------------
+
+fn dd_escape(inout out: String, c: i64) -> () ! alloc {
+  if c == 34 { dd_add(inout out,"\\\""); }
+  else if c == 92 { dd_add(inout out,"\\\\"); }
+  else if c == 8 { dd_add(inout out,"\\b"); }
+  else if c == 9 { dd_add(inout out,"\\t"); }
+  else if c == 10 { dd_add(inout out,"\\n"); }
+  else if c == 12 { dd_add(inout out,"\\f"); }
+  else if c == 13 { dd_add(inout out,"\\r"); }
+  else if c >= 0 && c <= 65535 && len(out) <= DD_MAX-18 {
+    let hex: str = "0123456789abcdef";
+    out = string_push_str(move out,"\\u");
+    out = string_push_char(move out,hex[c/4096]);
+    out = string_push_char(move out,hex[(c/256)%16]);
+    out = string_push_char(move out,hex[(c/16)%16]);
+    out = string_push_char(move out,hex[c%16]);
+  }
+}
+
+// JSON.stringify of the first count units.
+fn dd_quote(inout out: String, units: [u16], count: i64) -> () ! alloc {
+  dd_add(inout out,"\"");
+  let mut skip: bool = false;
+  for i in 0..count {
+    if i < 0 || i >= len(units) { break; }
+    if skip { skip = false; continue; }
+    let mut c: i64 = i64(units[i]);
+    if c >= 55296 && c <= 56319 && i+1 < count && i+1 < len(units) {
+      let low: i64 = i64(units[i+1]);
+      if low >= 56320 && low <= 57343 {
+        c = 65536+(c-55296)*1024+(low-56320);
+        skip = true;
+      }
+    }
+    if c < 32 || c == 34 || c == 92 || (c >= 55296 && c <= 57343) { dd_escape(inout out,c); }
+    else if c <= 1114111 && len(out) <= DD_MAX-4 { out = string_push_char(move out,c); }
+  }
+  dd_add(inout out,"\"");
+}
+
+// Row text keeps at most 500 units and never ends in a high surrogate.
+fn dd_cut(units: [u16]) -> i64
+  ensures 0 <= result && result <= len(units) && result <= 500
+{
+  let mut n: i64 = if len(units) > 500 { 500 } else { len(units) };
+  if n > 0 && n <= len(units) {
+    let last: i64 = i64(units[n-1]);
+    if last >= 55296 && last <= 56319 { n = n-1; }
+  }
+  return n;
+}
+
+// The input is JSON.stringify output, so an uncut token is already the wire form.
+fn dd_column(inout out: String, text: str, doc: crate::json::JsonDocument, row: i64, name: str) -> () ! alloc {
+  dd_add(inout out,",\"");
+  dd_add(inout out,name);
+  dd_add(inout out,"\":");
+  let id: i64 = dd_member(doc,row,name);
+  if dd_kind(doc,id) != 4 { dd_add(inout out,"\"\""); return; }
+  let units: [u16] = dd_units(doc,id);
+  let count: i64 = dd_cut(units);
+  if count == len(units) {
+    let raw: String = dd_raw(text,doc,id);
+    dd_add(inout out,raw);
+  } else {
+    dd_quote(inout out,units,count);
+  }
+}
+
+// One session row, empty for a row without an id.
+fn dd_row(text: str, doc: crate::json::JsonDocument, row: i64) -> String ! alloc {
+  if dd_kind(doc,row) != 6 { return string_new(); }
+  let id: i64 = dd_member(doc,row,"id");
+  if dd_kind(doc,id) != 4 { return string_new(); }
+  let units: [u16] = dd_units(doc,id);
+  if len(units) == 0 { return string_new(); }
+  let mut out: String = string_from("{\"id\":");
+  let raw: String = dd_raw(text,doc,id);
+  dd_add(inout out,raw);
+  dd_column(inout out,text,doc,row,"title");
+  dd_column(inout out,text,doc,row,"folder");
+  dd_column(inout out,text,doc,row,"engine");
+  dd_column(inout out,text,doc,row,"model");
+  dd_column(inout out,text,doc,row,"status");
+  dd_add(inout out,",\"updatedAt\":");
+  let at: i64 = dd_member(doc,row,"updatedAt");
+  let kind: i64 = dd_kind(doc,at);
+  if kind == 4 {
+    let value: String = dd_raw(text,doc,at);
+    dd_add(inout out,value);
+  } else if kind == 3 {
+    let value: String = dd_raw(text,doc,at);
+    dd_add(inout out,"\"");
+    dd_add(inout out,value);
+    dd_add(inout out,"\"");
+  } else {
+    dd_add(inout out,"\"\"");
+  }
+  dd_add(inout out,"}");
+  return move out;
+}
+
+// Rows of an array, at most limit of them. A negative limit keeps all. Anything else is an empty array.
+fn dd_rows(inout out: String, text: str, doc: crate::json::JsonDocument, id: i64, limit: i64) -> () ! alloc {
+  dd_add(inout out,"[");
+  if id >= 0 && id < len(doc.tape)/6 && dd_kind(doc,id) == 5 {
+    let stop: i64 = dd_skip(doc,id);
+    let mut j: i64 = id+1;
+    let mut kept: i64 = 0;
+    while j < stop
+      invariant 0 <= j && j <= len(doc.tape)/6
+      invariant 0 <= kept && kept <= j
+      decreases stop-j
+    {
+      if j >= len(doc.tape)/6 { break; }
+      if limit >= 0 && kept >= limit { break; }
+      let row: String = dd_row(text,doc,j);
+      if len(row) > 0 {
+        if kept > 0 { dd_add(inout out,","); }
+        dd_add(inout out,row);
+        kept = kept+1;
+      }
+      j = dd_skip(doc,j);
+    }
+  }
+  dd_add(inout out,"]");
+}
+
+fn dd_count(inout out: String, text: str, doc: crate::json::JsonDocument, counts: i64, name: str) -> () ! alloc {
+  dd_add(inout out,"\"");
+  dd_add(inout out,name);
+  dd_add(inout out,"\":");
+  let id: i64 = dd_member(doc,counts,name);
+  if dd_kind(doc,id) == 3 {
+    let value: String = dd_raw(text,doc,id);
+    dd_add(inout out,value);
+  } else {
+    dd_add(inout out,"0");
+  }
+}
+
+fn dd_overview(op: str, text: str, doc: crate::json::JsonDocument, limit: i64) -> String ! alloc {
+  if string_eq(op,"status") {
+    let counts: i64 = dd_member(doc,0,"counts");
+    let mut out: String = string_from("{\"counts\":{");
+    dd_count(inout out,text,doc,counts,"running");
+    dd_add(inout out,",");
+    dd_count(inout out,text,doc,counts,"queued");
+    dd_add(inout out,",");
+    dd_count(inout out,text,doc,counts,"asking");
+    dd_add(inout out,",");
+    dd_count(inout out,text,doc,counts,"approvals");
+    dd_add(inout out,",");
+    dd_count(inout out,text,doc,counts,"delegating");
+    dd_add(inout out,"},\"sessions\":");
+    let busy: i64 = dd_member(doc,0,"busySessions");
+    dd_rows(inout out,text,doc,busy,-1);
+    dd_add(inout out,"}");
+    return move out;
+  }
+  let mut out: String = string_from("{\"sessions\":");
+  let sessions: i64 = dd_member(doc,0,"sessions");
+  dd_rows(inout out,text,doc,sessions,if limit < 0 { 0 } else { limit });
+  dd_add(inout out,"}");
+  return move out;
+}
+
+// Result object of status or list from the backend overview, as JSON. Empty when the overview cannot be parsed.
+pub fn door_cli_overview(op: str, overview: str, limit: i64) -> String ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(overview));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => { return dd_overview(op,overview,doc,limit); }
+  }
+}
+
+// Drop sessions from the tail until the reply line fits. result.sessions ends the line in list and status replies.
+fn dd_fit(line: str, doc: crate::json::JsonDocument, maximum: i64) -> String ! alloc {
+  let ok: i64 = dd_member(doc,0,"ok");
+  if dd_kind(doc,ok) != 2 { return string_from(line); }
+  let result_at: i64 = dd_member(doc,0,"result");
+  let list: i64 = dd_member(doc,result_at,"sessions");
+  if list < 0 || list >= len(doc.tape)/6 { return string_from(line); }
+  if dd_kind(doc,list) != 5 { return string_from(line); }
+  let mut sizes: Vec<i64> = vec_new::<i64>();
+  let stop: i64 = dd_skip(doc,list);
+  let mut j: i64 = list+1;
+  while j < stop
+    invariant 0 <= j && j <= len(doc.tape)/6
+    decreases stop-j
+  {
+    if j >= len(doc.tape)/6 { break; }
+    let row: String = dd_raw(line,doc,j);
+    if len(sizes) < DD_MAX { sizes = vec_push::<i64>(move sizes,len(row)); }
+    j = dd_skip(doc,j);
+  }
+  if len(line) < 4 { return string_from(line); }
+  let tail: i64 = len(line)-4;
+  let mut end: i64 = tail;
+  let mut bytes: i64 = len(line);
+  for step in 0..len(sizes) {
+    let i: i64 = len(sizes)-1-step;
+    if i < 0 || i >= len(sizes) { break; }
+    if bytes <= maximum { break; }
+    let size: i64 = vec_get::<i64>(sizes,i);
+    if size < 0 || size > DD_MAX { break; }
+    let comma: i64 = if i > 0 { 1 } else { 0 };
+    let dropped_bytes: i64 = size+comma;
+    if dropped_bytes > bytes || dropped_bytes > end { break; }
+    bytes = bytes-dropped_bytes;
+    end = end-dropped_bytes;
+  }
+  let mut out: String = string_from(dd_span(line,0,end));
+  dd_add(inout out,dd_span(line,tail,len(line)));
+  return move out;
+}
+
+pub fn door_cli_fit(line: str, maximum: i64) -> String ! alloc {
+  if len(line) <= maximum { return string_from(line); }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(line));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from(line); }
+    crate::json::JsonParse::Parsed(doc) => { return dd_fit(line,doc,maximum); }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Door files
+// ---------------------------------------------------------------------------
+
+// Unix socket path limit in UTF-8 bytes, reserving the trailing NUL and one spare byte in sun_path.
+pub fn door_cli_socket_fits(path: str, platform: str) -> bool {
+  let limit: i64 = if string_eq(platform,"darwin") { 103 } else { 107 };
+  return len(path) <= limit;
+}
+
+// candidate is the usable $XDG_RUNTIME_DIR or empty, fallback the private folder under /tmp.
+pub struct DoorCliRuntime { candidate: String, fallback: String }
+
+pub fn door_cli_runtime(env: str, uid: i64) -> DoorCliRuntime ! alloc {
+  let number: String = string_push_int(string_new(),uid);
+  let fallback: String = dd_cat("/tmp/lair-",number);
+  let candidate: String = if dd_octet(env,0) == 47 { string_from(env) } else { string_new() };
+  return DoorCliRuntime { candidate: move candidate, fallback: move fallback };
+}
+
+// call is empty on success. name is the Node code on Windows or for failures without an OS number.
+pub struct DoorCliFail { call: String, os: i64, name: String }
+
+fn dd_ok() -> DoorCliFail ! alloc {
+  return DoorCliFail { call: string_new(), os: 0, name: string_new() };
+}
+
+// Call right after the failed file call so the OS error number is still its own.
+fn dd_failed(call: str, err: i64) -> DoorCliFail ! fs, alloc {
+  let os: i64 = last_os_error();
+  return DoorCliFail { call: string_from(call), os: os, name: os_error_name(is_windows(),os,err) };
+}
+
+pub fn door_cli_mkdir(path: str) -> DoorCliFail ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(path,false,448,inout err);
+  if err != 0 && err != 4 { return dd_failed("mkdir",err); }
+  return dd_ok();
+}
+
+pub fn door_cli_protect(path: str) -> DoorCliFail ! fs, alloc {
+  let mut err: i64 = 0;
+  chmod(path,384,inout err);
+  if err != 0 { return dd_failed("chmod",err); }
+  return dd_ok();
+}
+
+pub fn door_cli_remove(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  unlink(path,inout err);
+  return err == 0;
+}
+
+// Read a whole file, following links.
+fn dd_read(path: str, inout ok: bool) -> String ! fs, alloc {
+  ok = false;
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { return string_new(); }
+  let Some(opened) = open_read(real,inout err) else { return string_new(); };
+  let mut f: ReadFile = move opened;
+  let mut data: [u8] = alloc(0,0);
+  let mut chunk: [u8] = alloc(16384,0);
+  let mut good: bool = true;
+  while len(data) <= DD_MAX-16384
+    invariant len(chunk) == 16384 && len(data) <= DD_MAX
+    decreases DD_MAX-len(data)
+  {
+    let n: i64 = pread_into(inout f,len(data),inout chunk,16384,inout err);
+    if err != 0 { good = false; break; }
+    if n == 0 { break; }
+    arr_append(inout data,chunk,0,n);
+  }
+  close(move f);
+  if !good { return string_new(); }
+  ok = true;
+  return string_from_utf8_lossy(data);
+}
+
+// The socket a stale record names, removed only when it is a socket of this user.
+fn dd_drop_socket(record: str) -> () ! fs, alloc {
+  if is_windows() { return; }
+  let mut ok: bool = false;
+  let text: String = dd_read(record,inout ok);
+  if !ok { return; }
+  let address: String = dd_field_of(text,"address");
+  if dd_octet(address,0) != 47 { return; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(address,inout err) else { return; };
+  if info.kind == 4 && (info.mode/4096)%16 == 12 && owned_by_user(address) { unlink(address,inout err); }
+}
+
+// Holding the lock means any previous record and its socket are stale.
+pub fn door_cli_remove_stale(record: str) -> bool ! fs, alloc {
+  dd_drop_socket(record);
+  return door_cli_remove(record);
+}
+
+// Rename a new 0600 file into place so the CLI never reads a partial record.
+pub fn door_cli_write_record(record: str, body: str) -> DoorCliFail ! fs, alloc {
+  let temp: String = dd_cat(record,".tmp");
+  let mut err: i64 = 0;
+  unlink(temp,inout err);
+  let Some(opened) = create_new_mode(temp,384,inout err) else { return dd_failed("open",err); };
+  let mut f: WriteFile = move opened;
+  write_all(inout f,str_bytes(body),inout err);
+  let mut out: DoorCliFail = dd_ok();
+  if err != 0 { out = dd_failed("write",err); }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if closed != 0 { out = dd_failed("close",closed); }
+  if len(out.call) > 0 { return move out; }
+  rename_nosync(temp,record,inout err);
+  if err != 0 { return dd_failed("rename",err); }
+  return move out;
+}
+
+// Remove only a matching nonce to preserve a newer instance's record.
+pub fn door_cli_remove_own(record: str, nonce: str) -> bool ! fs, alloc {
+  let mut ok: bool = false;
+  let text: String = dd_read(record,inout ok);
+  if !ok { return false; }
+  let current: String = dd_field_of(text,"nonce");
+  if len(current) == 0 || !string_eq(current,nonce) { return false; }
+  return door_cli_remove(record);
+}
+
+// Real path of an existing folder, empty otherwise.
+pub fn door_cli_real_folder(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { return string_new(); }
+  let Some(info) = lstat(real,inout err) else { return string_new(); };
+  if info.kind != 2 { return string_new(); }
+  return move real;
+}
+
+// ---------------------------------------------------------------------------
+// Command installation
+// ---------------------------------------------------------------------------
+
+fn dd_supported(platform: str) -> bool {
+  return string_eq(platform,"darwin") || string_eq(platform,"linux") || string_eq(platform,"win32");
+}
+
+fn dd_dev(packaged: bool, argument: bool, env: str) -> bool {
+  return !packaged || argument || len(env) > 0;
+}
+
+// Which installer handles a request: "unsupported", "dev", "windows" or "unix".
+pub fn cli_route(platform: str, image: bool, packaged: bool, argument: bool, env: str) -> String ! alloc {
+  if !dd_supported(platform) || image { return string_from("unsupported"); }
+  if dd_dev(packaged,argument,env) { return string_from("dev"); }
+  if string_eq(platform,"win32") { return string_from("windows"); }
+  return string_from("unix");
+}
+
+// Whether the link handler may be changed, and why not.
+pub struct CliGate { allowed: bool, reason: String }
+
+pub fn cli_gate(platform: str, packaged: bool, argument: bool, env: str) -> CliGate ! alloc {
+  let supported: bool = dd_supported(platform);
+  if !supported { return CliGate { allowed: false, reason: string_from("unsupported") }; }
+  if dd_dev(packaged,argument,env) { return CliGate { allowed: false, reason: string_from("dev-run") }; }
+  return CliGate { allowed: true, reason: string_new() };
+}
+
+// listed is onPath: -1 omitted, 0 false, 1 true. reason is omitted when empty.
+pub struct CliPlace { state: String, path: String, listed: i64, reason: String }
+
+fn dd_place(state: str, path: str, listed: i64, reason: str) -> CliPlace ! alloc {
+  return CliPlace { state: string_from(state), path: string_from(path), listed: listed, reason: string_from(reason) };
+}
+
+// Whether the link points directly to this launcher, by text or by real path.
+fn dd_points_at_shell(link: str, shell: str) -> bool ! fs, alloc {
+  let raw: String = read_link(link);
+  if len(raw) == 0 { return false; }
+  let folder: String = dirname(false,link);
+  let mut err: i64 = 0;
+  let target: String = resolve(false,folder,raw,inout err);
+  if err != 0 { return false; }
+  if string_eq(target,shell) { return true; }
+  let a: String = realpath(target,inout err);
+  if err != 0 { return false; }
+  let b: String = realpath(shell,inout err);
+  if err != 0 { return false; }
+  return string_eq(a,b);
+}
+
+// 1 ours, 2 missing, 3 other.
+fn dd_link_kind(link: str, shell: str) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(link,inout err) else {
+    if err == 1 { return 2; }
+    return 3;
+  };
+  if info.kind != 3 { return 3; }
+  if dd_points_at_shell(link,shell) { return 1; }
+  return 3;
+}
+
+fn dd_on_path(link: str, search: str, cwd: str) -> bool ! fs, alloc {
+  let wanted: String = dirname(false,link);
+  let list: ref str = dd_span(search,0,len(search));
+  for entry in list.split(':') {
+    if len(entry) == 0 { continue; }
+    let mut err: i64 = 0;
+    let full: String = resolve(false,cwd,entry,inout err);
+    if err == 0 && string_eq(full,wanted) { return true; }
+  }
+  return false;
+}
+
+fn dd_listed_flag(link: str, search: str, cwd: str) -> i64 ! fs, alloc {
+  if dd_on_path(link,search,cwd) { return 1; }
+  return 0;
+}
+
+fn dd_status(link: str, shell: str, packaged: str, platform: str, search: str, cwd: str) -> CliPlace ! fs, alloc {
+  let kind: i64 = dd_link_kind(link,shell);
+  if kind == 1 {
+    let listed: i64 = dd_listed_flag(link,search,cwd);
+    return dd_place("installed",link,listed,"");
+  }
+  if string_eq(platform,"linux") {
+    if dd_link_kind(packaged,shell) == 1 { return dd_place("package",packaged,1,""); }
+  }
+  if kind == 3 { return dd_place("other",link,-1,"other-owner"); }
+  let listed: i64 = dd_listed_flag(link,search,cwd);
+  return dd_place("missing",link,listed,"");
+}
+
+// True when the link could not be made for a reason other than an existing entry.
+fn dd_link_failed(link: str, shell: str) -> bool ! fs, alloc {
+  if stat_errno(shell) != 0 { return true; }
+  let folder: String = dirname(false,link);
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,511,inout err);
+  if err != 0 { return err != 4; }
+  let made: i64 = make_link(shell,link);
+  return made != 0 && made != 4;
+}
+
+// action: "status", "install" or "uninstall" of the ~/.local/bin link on macOS and Linux.
+pub fn cli_unix(action: str, link: str, shell: str, packaged: str, platform: str, search: str, cwd: str) -> CliPlace ! fs, alloc {
+  let before: CliPlace = dd_status(link,shell,packaged,platform,search,cwd);
+  if string_eq(action,"install") {
+    if !string_eq(before.state,"missing") { return move before; }
+    let failed: bool = dd_link_failed(link,shell);
+    let mut after: CliPlace = dd_status(link,shell,packaged,platform,search,cwd);
+    if failed { after.reason = string_from("failed"); }
+    return move after;
+  }
+  if string_eq(action,"uninstall") {
+    // Remove only links to our launcher.
+    if !string_eq(before.state,"installed") { return move before; }
+    let mut err: i64 = 0;
+    unlink(link,inout err);
+    let failed: bool = err != 0;
+    let mut after: CliPlace = dd_status(link,shell,packaged,platform,search,cwd);
+    if failed { after.reason = string_from("failed"); }
+    return move after;
+  }
+  return move before;
+}
+
+// Status from the PATH script output. change: "" for a query, "changed" or "failed" after a change.
+pub fn cli_windows(directory: str, ok: bool, output: str, change: str) -> CliPlace ! alloc {
+  if !ok { return dd_place("missing",directory,-1,"failed"); }
+  let trimmed: ref str = dd_trim(output);
+  let present: bool = dd_ends(trimmed,"present");
+  let reason: str = if string_eq(change,"failed") { "failed" }
+    else if string_eq(change,"changed") { "new-terminal" }
+    else { "" };
+  return dd_place(if present { "installed" } else { "missing" },directory,if present { 1 } else { 0 },reason);
+}
+
+pub fn cli_file_exists(path: str) -> bool ! fs {
+  return stat_errno(path) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Linux .desktop lookup and link handler files
+// ---------------------------------------------------------------------------
+
+fn dd_data_home(data: str, home: str) -> String ! alloc {
+  if dd_octet(data,0) == 47 { return string_from(data); }
+  return join(false,home,".local/share");
+}
+
+// A single safe filename, so tool output cannot redirect reads elsewhere.
+fn dd_desktop_name(name: str) -> bool {
+  if len(name) <= 8 || !dd_ends(name,".desktop") { return false; }
+  for i in 0..len(name) {
+    let c: i64 = name[i];
+    if c == 47 || c == 92 || c == 0 || dd_width(name,i) > 0 { return false; }
+  }
+  return true;
+}
+
+// First Exec token, through the closing quote if quoted or up to the first space.
+fn dd_first_token(value: str) -> String ! alloc {
+  let text: ref str = dd_trim(value);
+  if dd_octet(text,0) == 34 {
+    for i in 1..len(text) {
+      if text[i] == 34 { return string_from(dd_span(text,1,i)); }
+    }
+    return string_new();
+  }
+  for i in 0..len(text) {
+    if dd_width(text,i) > 0 { return string_from(dd_span(text,0,i)); }
+  }
+  return string_from(text);
+}
+
+// True once the [Desktop Entry] Exec row is found.
+fn dd_exec_row(row: str, inout inside: bool, inout token: String) -> bool ! alloc {
+  if dd_octet(row,0) == 91 {
+    let head: ref str = dd_trim(row);
+    inside = string_eq(head,"[Desktop Entry]");
+    return false;
+  }
+  if !inside || !dd_matches(row,0,"Exec=") { return false; }
+  token = dd_first_token(dd_span(row,5,len(row)));
+  return true;
+}
+
+fn dd_parse_exec(text: str) -> String ! alloc {
+  let mut inside: bool = false;
+  let mut token: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(text) {
+    if text[i] != 10 { continue; }
+    let end: i64 = if dd_octet(text,i-1) == 13 { i-1 } else { i };
+    if dd_exec_row(dd_span(text,start,end),inout inside,inout token) { return move token; }
+    if i < len(text) { start = i+1; }
+  }
+  let last: bool = dd_exec_row(dd_span(text,start,len(text)),inout inside,inout token);
+  return move token;
+}
+
+// found is true when the file could be read, which ends the search.
+fn dd_try_desktop(base: str, name: str, inout found: bool) -> String ! fs, alloc {
+  let folder: String = join(false,base,"applications");
+  let file: String = join(false,folder,name);
+  let mut ok: bool = false;
+  let text: String = dd_read(file,inout ok);
+  if !ok { return string_new(); }
+  found = true;
+  return dd_parse_exec(text);
+}
+
+fn dd_data_dirs(dirs: str) -> String ! alloc {
+  if len(dirs) == 0 { return string_from("/usr/local/share:/usr/share"); }
+  return string_from(dirs);
+}
+
+// Exec token of the first matching .desktop file, user folder first. Empty when there is none.
+fn dd_desktop_exec(name: str, data: str, dirs: str, home: str) -> String ! fs, alloc {
+  if !dd_desktop_name(name) { return string_new(); }
+  let user: String = dd_data_home(data,home);
+  let mut found: bool = false;
+  let first: String = dd_try_desktop(user,name,inout found);
+  if found { return move first; }
+  let all: String = dd_data_dirs(dirs);
+  let list: ref str = dd_span(all,0,len(all));
+  for base in list.split(':') {
+    if dd_octet(base,0) != 47 { continue; }
+    let token: String = dd_try_desktop(base,name,inout found);
+    if found { return move token; }
+  }
+  return string_new();
+}
+
+fn dd_points_at_app(value: str, exec: str) -> bool ! fs, alloc {
+  if len(value) == 0 { return false; }
+  let mut err: i64 = 0;
+  let a: String = realpath(value,inout err);
+  if err != 0 { return false; }
+  let b: String = realpath(exec,inout err);
+  if err != 0 { return false; }
+  return string_eq(a,b);
+}
+
+// mine: desktop is our file name and it runs this executable. name drops the .desktop suffix.
+pub struct CliHandler { mine: bool, name: String }
+
+pub fn cli_handler_probe(desktop: str, expected: str, data: str, dirs: str, home: str, exec: str) -> CliHandler ! fs, alloc {
+  let mut mine: bool = false;
+  if string_eq(desktop,expected) {
+    let value: String = dd_desktop_exec(desktop,data,dirs,home);
+    mine = dd_points_at_app(value,exec);
+  }
+  let end: i64 = if dd_ends(desktop,".desktop") { len(desktop)-8 } else { len(desktop) };
+  return CliHandler { mine: mine, name: string_from(dd_span(desktop,0,end)) };
+}
+
+fn dd_contains(path: str, needle: str) -> bool ! fs, alloc {
+  let mut ok: bool = false;
+  let text: String = dd_read(path,inout ok);
+  if !ok { return false; }
+  if len(needle) == 0 { return true; }
+  for i in 0..len(text) {
+    if dd_matches(text,i,needle) { return true; }
+  }
+  return false;
+}
+
+// Whether the system .desktop belongs to this deb or rpm installation.
+pub fn cli_package_installed(file: str, exec: str) -> bool ! fs, alloc {
+  return dd_contains(file,exec);
+}
+
+// The other executable a .desktop still names after migration to a system package, empty when nothing to check.
+pub fn cli_drop_plan(file: str, name: str, data: str, dirs: str, home: str, exec: str) -> String ! fs, alloc {
+  if !dd_contains(file,exec) { return string_new(); }
+  let value: String = dd_desktop_exec(name,data,dirs,home);
+  if dd_octet(value,0) != 47 || string_eq(value,exec) { return string_new(); }
+  return move value;
+}
+
+// Remove the user file only when the old executable is missing. Returns its folder after removal, otherwise empty.
+pub fn cli_drop_handler(stale: str, token: str, name: str, data: str, home: str) -> String ! fs, alloc {
+  let code: i64 = stat_errno(stale);
+  // ENOENT and ENOTDIR. Permission and I/O failures may hide another installation.
+  if code != 2 && code != 20 { return string_new(); }
+  let user: String = dd_data_home(data,home);
+  let folder: String = join(false,user,"applications");
+  let file: String = join(false,folder,name);
+  let row: String = dd_cat("Exec=",token);
+  if !dd_contains(file,row) { return string_new(); }
+  let mut err: i64 = 0;
+  unlink(file,inout err);
+  if err != 0 { return string_new(); }
+  return move folder;
+}
+
+// Name and icon match the package entry in scripts/package-linux-preview.py.
+fn dd_entry(token: str, args: Vec<String>, mime: str) -> String ! alloc {
+  let mut out: String = string_from("[Desktop Entry]\nType=Application\nName=Lair\nExec=");
+  dd_add(inout out,token);
+  dd_add(inout out," ");
+  for i in 0..len(args) {
+    if i > 0 { dd_add(inout out," "); }
+    dd_add(inout out,vec_get::<String>(args,i));
+  }
+  dd_add(inout out," %u\nIcon=lair\nTerminal=false\nCategories=Development;Utility;\nMimeType=");
+  dd_add(inout out,mime);
+  dd_add(inout out,";\n");
+  return move out;
+}
+
+// Write the user handler file. Returns its folder, empty on failure.
+pub fn cli_write_handler(data: str, home: str, name: str, token: str, args: Vec<String>, mime: str, pid: i64) -> String ! fs, alloc {
+  let user: String = dd_data_home(data,home);
+  let folder: String = join(false,user,"applications");
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,511,inout err);
+  if err != 0 { return string_new(); }
+  let file: String = join(false,folder,name);
+  let number: String = string_push_int(string_new(),pid);
+  let mut temp: String = dd_cat(file,".tmp-");
+  dd_add(inout temp,number);
+  let entry: String = dd_entry(token,args,mime);
+  let Some(opened) = create_truncate_mode(temp,420,inout err) else { return string_new(); };
+  let mut f: WriteFile = move opened;
+  dd_write(inout f,entry,inout err);
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if err != 0 || closed != 0 { return string_new(); }
+  chmod(temp,420,inout err);
+  if err != 0 { return string_new(); }
+  rename_nosync(temp,file,inout err);
+  if err != 0 {
+    let mut gone: i64 = 0;
+    unlink(temp,inout gone);
+    return string_new();
+  }
+  return move folder;
+}

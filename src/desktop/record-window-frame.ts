@@ -1,8 +1,7 @@
 import { BrowserWindow, screen, type Rectangle } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { processes } from '../backend/process-native';
+import type { CaptureNative } from '../backend/process-native-capture';
 
 // Overlay a matching transparent window with a 3px inset red border to identify the recorded window.
 // Track Lair windows via BrowserWindow events and external changes via one OS-specific child (macOS JXA, Windows PowerShell, X11 xwininfo+xev).
@@ -11,10 +10,9 @@ import { delimiter, join } from 'node:path';
 
 const FRAME_PAGE = '<!doctype html><meta charset="utf-8"><style>html{box-sizing:border-box;height:100%;border:3px solid #ff3b30;background:transparent;overflow:hidden}body{margin:0;background:transparent}</style>';
 const POLL_SECONDS = 0.25;
+const native = (): CaptureNative => processes() as unknown as CaptureNative;
 
-/** Single-line child window state in DIP on macOS and physical pixels on Windows and X11. */
-interface Reported { x: number; y: number; w: number; h: number; on: boolean }
-
+// Each macOS and Windows watcher line is one window state, in DIP on macOS and physical pixels on Windows.
 // Wait with NSThread because the standard additions delay command fails in osascript with -1708.
 const MAC_SCRIPT = `ObjC.import('CoreGraphics');
 ObjC.import('Foundation');
@@ -71,15 +69,6 @@ while ($true) {
 // On X11 read xwininfo once and refresh on xev move, resize, show or hide events. Stop when the window disappears.
 const X11_EVENTS = `xwininfo -id "$1" || exit 0; xev -id "$1" -event structure | while read -r l; do case "$l" in ConfigureNotify*|MapNotify*|UnmapNotify*) xwininfo -id "$1" || exit 0;; DestroyNotify*) exit 0;; esac; done`;
 
-/** Find an executable asynchronously on PATH. */
-async function onPath(name: string): Promise<boolean> {
-  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
-    if (!directory) continue;
-    try { await access(join(directory, name), constants.X_OK); return true; } catch { /* Try the next candidate. */ }
-  }
-  return false;
-}
-
 const sameRect = (a: Rectangle | null, b: Rectangle | null): boolean =>
   !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
@@ -135,19 +124,15 @@ export function openWindowFrame(sourceId: string, log: (m: string) => void): () 
   /** Apply window bounds in DIP. Hide for null, offscreen or empty bounds. */
   const update = (rect: Rectangle | null): void => {
     if (closed) return;
-    const next = rect && rect.width > 0 && rect.height > 0
-      ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
-      : null;
-    const visible = next && screen.getAllDisplays().some(d => {
-      const b = d.bounds;
-      return next.x < b.x + b.width && next.x + next.width > b.x && next.y < b.y + b.height && next.y + next.height > b.y;
-    });
-    if (!next || !visible) {
+    const shown = rect && native().capFrameRect([rect.x, rect.y, rect.width, rect.height],
+      screen.getAllDisplays().flatMap(({ bounds: b }) => [b.x, b.y, b.width, b.height]));
+    if (!shown || !shown.length) {
       want = null;
       const win = alive();
       if (win && win.isVisible()) win.hide();
       return;
     }
+    const next = { x: shown[0]!, y: shown[1]!, width: shown[2]!, height: shown[3]! };
     if (sameRect(want, next)) return;
     want = next;
     if (!frame) { create(next); return; }
@@ -224,20 +209,22 @@ export function openWindowFrame(sourceId: string, log: (m: string) => void): () 
 
   /** Apply one JSON line or gone. toDip converts received bounds to DIP. */
   const handleLine = (toDip: (rect: Rectangle) => Rectangle) => (line: string): void => {
-    if (line === 'gone') { giveUp(); return; }
-    const data = JSON.parse(line) as Reported;
-    if (![data.x, data.y, data.w, data.h].every(Number.isFinite) || !data.on) { update(null); return; }
-    update(toDip({ x: data.x, y: data.y, width: data.w, height: data.h }));
+    const state = native().capWatcherLine(line);
+    if (state.code === 0) { giveUp(); return; }
+    if (state.code === 3) throw new Error('unreadable window state line');
+    if (state.code === 1) { update(null); return; }
+    update(toDip({ x: state.x, y: state.y, width: state.w, height: state.h }));
   };
 
-  const idPart = sourceId.split(':')[1] ?? '';
+  /** Digits of a window source ID, empty when it is not one. */
+  const idPart = native().capWindowId(sourceId);
   const lair = BrowserWindow.getAllWindows().find(w => {
     try { return !w.isDestroyed() && w.getMediaSourceId() === sourceId; } catch { return false; }
   });
 
   if (lair) {
     watchLair(lair);
-  } else if (!/^\d+$/.test(idPart)) {
+  } else if (!idPart) {
     log('record window frame skipped · unknown window id');
   } else if (process.platform === 'darwin') {
     watchChild('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_SCRIPT, idPart], handleLine(rect => rect));
@@ -247,32 +234,24 @@ export function openWindowFrame(sourceId: string, log: (m: string) => void): () 
     watchChild('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], handleLine(rect => screen.screenToDipRect(null, rect)));
   } else if (process.platform === 'linux' && !process.env.WAYLAND_DISPLAY && process.env.DISPLAY) {
     // Skip launch if closed during asynchronous PATH lookup.
-    void Promise.all([onPath('xwininfo'), onPath('xev')]).then(([found, hasXev]) => {
+    void native().capPathTools(process.env.PATH ?? '').then(({ info: found, events: hasXev }) => {
       if (closed) return;
       if (!found) { log('record window frame skipped · xwininfo not found'); return; }
-      const fields: Record<string, number> = {};
-      let mapped = false;
+      // x, y, width and height collected across xwininfo lines.
+      const fields = new Float64Array(4).fill(NaN);
       // Convert X11 pixels to DIP using the primary display scale because Electron uses one scale on Linux. screenToDipRect is Windows-only.
-      const toDip = (rect: Rectangle): Rectangle => {
-        const scale = screen.getPrimaryDisplay().scaleFactor || 1;
-        return { x: rect.x / scale, y: rect.y / scale, width: rect.width / scale, height: rect.height / scale };
+      const toDip = (rect: Float64Array): Rectangle => {
+        const out = native().capPixelsToDip(rect, screen.getPrimaryDisplay().scaleFactor);
+        return { x: out[0]!, y: out[1]!, width: out[2]!, height: out[3]! };
       };
       // Without xev read once and keep a fixed border. The parser ignores xev output lines.
       const args = hasXev ? ['sh', ['-c', X11_EVENTS, 'sh', idPart]] as const : ['xwininfo', ['-id', idPart]] as const;
       if (!hasXev) log('record window frame · xev not found, border stays at first position');
       watchChild(args[0], [...args[1]], line => {
-        const number = (label: string): void => {
-          const match = line.match(new RegExp(`^${label}:\\s*(-?\\d+)`));
-          if (match) fields[label] = Number(match[1]);
-        };
-        number('Absolute upper-left X'); number('Absolute upper-left Y'); number('Width'); number('Height');
-        const map = line.match(/^Map State:\s*(\S+)/);
-        if (!map) return;
         // Map State is the last relevant line in each xwininfo result.
-        mapped = map[1] === 'IsViewable';
-        const rect = { x: fields['Absolute upper-left X'], y: fields['Absolute upper-left Y'], width: fields.Width, height: fields.Height };
-        if (!mapped || !Object.values(rect).every(Number.isFinite)) { update(null); return; }
-        update(toDip(rect));
+        const state = native().capXwinLine(line, fields);
+        if (state === 1) update(null);
+        else if (state === 2) update(toDip(fields));
       }, !hasXev);
     }).catch(error => log(`record window frame failed · ${(error as Error)?.message ?? error}`));
   } else {

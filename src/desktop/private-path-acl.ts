@@ -2,8 +2,12 @@
 // - On Unix privatePathFault checks type, mode bits and owner UID.
 // - Windows uses locale-independent SIDs. PowerShell reports directory and file ACLs as SID lines for the pure judgeAclReport function.
 //   Pass paths only through environment variables to avoid script interpolation.
-import { constants, lstatSync } from 'node:fs';
+// Both checks are decided in native/processes/desktop_life.pruv.
+import { processes } from '../backend/process-native';
+import { lifeError, type LifeNative } from '../backend/process-native-life';
 import { runPowerShell } from './cli-install';
+
+const life = (): LifeNative => processes() as unknown as LifeNative;
 
 /** lstat reports symlinks as a distinct type, so they fail every kind check. */
 export type PrivatePathKind = 'data' | 'folder' | 'socket' | 'record';
@@ -14,25 +18,15 @@ export type PrivatePathFault = 'kind' | 'mode' | 'owner';
  * Require current ownership, folder directory 0700, socket 0600, regular record file 0600 and data directory without group or other write bits (0o022).
  */
 export function privatePathFault(path: string, kind: PrivatePathKind): PrivatePathFault | null {
-  const info = lstatSync(path);
-  const kindMatches = kind === 'socket' ? (info.mode & constants.S_IFMT) === constants.S_IFSOCK && !info.isSymbolicLink()
-    : kind === 'record' ? info.isFile() : info.isDirectory();
-  if (!kindMatches) return 'kind';
-  const modeMatches = kind === 'data' ? (info.mode & 0o022) === 0
-    : (info.mode & 0o777) === (kind === 'folder' ? 0o700 : 0o600);
-  if (!modeMatches) return 'mode';
-  const uid = process.getuid?.();
-  if (uid !== undefined && info.uid !== uid) return 'owner';
-  return null;
+  const checked = life().lifePrivatePathFault(path, kind);
+  if (checked.call) throw lifeError(checked);
+  return checked.fault === '' ? null : checked.fault as PrivatePathFault;
 }
 
 // ---- Windows: ACL ----
 
-const SID_PATTERN = /^S-1-\d+(?:-\d+)+$/;
 const SID_SYSTEM = 'S-1-5-18';
 const SID_ADMINISTRATORS = 'S-1-5-32-544';
-/** Allow CREATOR OWNER only on inherit-only entries replaced with the creator on child creation. */
-const SID_CREATOR_OWNER = 'S-1-3-0';
 /**
  * FileSystemRights modification bits for other Allow principals include write 0x2, append/create subdirectory 0x4, write extended attributes 0x10, delete child 0x40,
  * write attributes 0x100, delete 0x10000, change permissions (WDAC) 0x40000, ownership (WO) 0x80000, GenericAll 0x10000000 and GenericWrite 0x40000000.
@@ -93,34 +87,7 @@ const LOCK_SCRIPT = [
  * Ignore Deny entries because they grant nothing. Report reparse for reparse points. Malformed lines, unresolved Allow SIDs or empty output yield unknown unless unsafe.
  */
 export function judgeAclReport(output: string, mask: number): AclVerdict {
-  let user = '';
-  let owner = '';
-  let ended = false;
-  let reparse = false;
-  let unsafe = false;
-  let unknown = false;
-  let entries = 0;
-  for (const row of output.split(/\r?\n/)) {
-    const [kind, sid = '', type = '', rights = '', inheritOnly = ''] = row.trim().split(' ');
-    if (kind === 'REPARSE') reparse = true;
-    else if (kind === 'USER') user = SID_PATTERN.test(sid) ? sid : '';
-    else if (kind === 'OWNER') owner = sid;
-    else if (kind === 'END') ended = true;
-    else if (kind === 'ACE') {
-      entries += 1;
-      if (type !== 'Allow') continue;
-      const value = Number.parseInt(rights, 10);
-      if (!SID_PATTERN.test(sid) || Number.isNaN(value)) { unknown = true; continue; }
-      if ((value & mask) === 0) continue;
-      if (sid === user || sid === SID_SYSTEM || sid === SID_ADMINISTRATORS || (sid === SID_CREATOR_OWNER && inheritOnly === '1')) continue;
-      unsafe = true;
-    }
-  }
-  if (reparse) return 'reparse';
-  if (!user || !ended || entries === 0) return 'unknown';
-  if (!SID_PATTERN.test(owner)) unknown = true;
-  else if (owner !== user && owner !== SID_ADMINISTRATORS) unsafe = true;
-  return unsafe ? 'unsafe' : unknown ? 'unknown' : 'ok';
+  return life().lifeJudgeAclReport(output, mask >>> 0) as AclVerdict;
 }
 
 /** Read one file or directory ACL via PowerShell. lock applies LOCK_SCRIPT first. rejectLink also rejects symlinks and junctions. Return failed on read errors. */

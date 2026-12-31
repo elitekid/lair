@@ -4,17 +4,19 @@
 // Once the UI is ready, drain queued lair:// links from single-instance.ts using the same prefill event.
 import { startChromeDoor, type ChromeDoor } from './browser/chrome/door';
 import { uploadCopies } from './browser/upload-copies';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
+import { getSystemErrorName } from 'node:util';
 import { isPlainPath } from '../backend/path-compare';
+import { processes } from '../backend/process-native';
+import type { DoorCliFail, DoorCliNative, DoorCliRequest, DoorCliRules } from '../backend/process-native-door';
 import { parseLairLink, stripUnsafeText } from '../logic/lair-link';
 import {
   CLI_DOOR_PROTOCOL, CLI_DOOR_RECORD_PATH, CLI_LINE_MAX_BYTES, CLI_LIST_DEFAULT_LIMIT, CLI_LIST_MAX_LIMIT, CLI_OPS, CLI_PREPARE_ACK_MS, CLI_QUICK_LIMIT_MS,
-  CLI_SESSION_ID_PATTERN, CLI_TEXT_MAX_CHARS, CLI_WAIT_LIMIT_MS, type CliDoorRecord, type CliFailureCode, type CliOp, type CliResponse, type CliSessionLine,
+  CLI_SESSION_ID_PATTERN, CLI_TEXT_MAX_CHARS, CLI_WAIT_LIMIT_MS, type CliDoorRecord, type CliFailureCode, type CliOp, type CliResponse,
 } from '../shared/cli-door';
 import type { BrowserPrefill, BrowserPrefillResult, CliDoorReason, CliDoorStatus, McpAddLink, PrefillNew } from '../shared/cli-bridge';
 import { ENGINE_IDS } from '../shared/contracts';
@@ -34,12 +36,34 @@ const MAX_CONNECTIONS = 4;
 const FIRST_LINE_MS = 5_000;
 /** Maximum prefills queued before renderer readiness. */
 const PREFILL_LIMIT = 16;
-/** Unix socket path limit in UTF-8 bytes. Reserve the trailing NUL and one spare byte in sun_path (104 on macOS, 108 on Linux). */
-const SOCKET_PATH_LIMIT = process.platform === 'darwin' ? 103 : 107;
 const TEXT_FIELD_LIMIT = 4096;
 const OVERVIEW_LIMIT = CLI_LIST_MAX_LIMIT;
 /** Disconnect after this shutdown deadline for flushing pending command replies. */
 const SHUTDOWN_FLUSH_MS = 500;
+/** Session row fields that pass through stripUnsafeText before native code cuts them. */
+const SESSION_TEXT_FIELDS: ReadonlySet<string> = new Set(['title', 'folder', 'engine', 'model', 'status']);
+
+const native = (): DoorCliNative => processes() as unknown as DoorCliNative;
+
+/** The protocol constants in the form the native request check reads. */
+function requestRules(): DoorCliRules {
+  const [, shortest, longest] = /\{(\d+),(\d+)\}\$$/.exec(CLI_SESSION_ID_PATTERN.source)!;
+  const alphabet = Array.from({ length: 128 }, (_, code) => (CLI_SESSION_ID_PATTERN.test(String.fromCharCode(code).repeat(Number(shortest))) ? '1' : '0')).join('');
+  return {
+    protocol: CLI_DOOR_PROTOCOL, ops: [...CLI_OPS], engines: [...ENGINE_IDS], folder: TEXT_FIELD_LIMIT, engine: 64, model: 200,
+    listed: CLI_LIST_DEFAULT_LIMIT, most: CLI_LIST_MAX_LIMIT, alphabet, shortest: Number(shortest), longest: Number(longest),
+  };
+}
+
+/** Decode a JSON string token from the native request. Empty means absent. */
+const decoded = (token: string): string => (token ? JSON.parse(token) as string : '');
+
+/** Throw a failed native file call with its Node error code. */
+function throwFailed(fail: DoorCliFail, path: string): void {
+  if (!fail.call) return;
+  const code = fail.name || getSystemErrorName(-fail.os);
+  throw Object.assign(new Error(`${code}: ${fail.call} '${path}'`), { code });
+}
 
 /** Store the CliDoorReason code for Settings and use the code for decisions independently of display text. */
 class DoorDeclined extends Error {
@@ -89,17 +113,17 @@ function assertSocketFile(path: string): void {
   if (fault) throw new DoorDeclined('socket-path', fault);
 }
 
+/** An existing directory is accepted. */
 function mkdirPrivate(dir: string): void {
-  try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  throwFailed(native().doorCliMkdir(dir), dir);
 }
 
 /** Use a validated absolute $XDG_RUNTIME_DIR on Linux or create and check /tmp/lair-<uid> with mode 0700. */
 function linuxRuntimeDirectory(): string {
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  if (runtime && isAbsolute(runtime)) {
-    try { assertPrivateDirectory(runtime); return runtime; } catch { /* Try the next candidate. */ }
+  const { candidate, fallback } = native().doorCliRuntime(process.env.XDG_RUNTIME_DIR ?? '', process.getuid?.() ?? 0);
+  if (candidate) {
+    try { assertPrivateDirectory(candidate); return candidate; } catch { /* Try the next candidate. */ }
   }
-  const fallback = `/tmp/lair-${process.getuid?.() ?? 0}`;
   mkdirPrivate(fallback);
   assertPrivateDirectory(fallback);
   return fallback;
@@ -108,41 +132,22 @@ function linuxRuntimeDirectory(): string {
 /** Prefer the private directory if the socket path fits. Otherwise use the same name in user temp and recheck length. */
 function chooseSocketPath(privateDir: string, name: string): string {
   const inside = join(privateDir, name);
-  if (Buffer.byteLength(inside, 'utf8') <= SOCKET_PATH_LIMIT) return inside;
+  if (native().doorCliSocketFits(inside, process.platform)) return inside;
   const base = process.platform === 'darwin' ? tmpdir() : linuxRuntimeDirectory();
   assertPrivateDirectory(base);
   const outside = join(base, name);
-  if (Buffer.byteLength(outside, 'utf8') > SOCKET_PATH_LIMIT) throw new DoorDeclined('socket-path', 'too-long');
+  if (!native().doorCliSocketFits(outside, process.platform)) throw new DoorDeclined('socket-path', 'too-long');
   return outside;
-}
-
-/** Holding the lock means any previous record and its socket are stale. Clear them before writing. */
-function removeStaleDoor(recordPath: string): void {
-  try {
-    const old = JSON.parse(readFileSync(recordPath, 'utf8')) as { address?: unknown };
-    if (process.platform !== 'win32' && typeof old.address === 'string' && isAbsolute(old.address)) {
-      const info = lstatSync(old.address);
-      if (info.isSocket() && info.uid === process.getuid?.()) unlinkSync(old.address);
-    }
-  } catch { /* Missing or invalid record or socket. */ }
-  try { unlinkSync(recordPath); } catch { /* Already absent. */ }
 }
 
 /** Only after listen completes, rename a temporary 0600 file into place to prevent partial reads by the CLI. */
 function writeDoorRecord(recordPath: string, record: CliDoorRecord): void {
-  const temporary = `${recordPath}.tmp`;
-  try { unlinkSync(temporary); } catch { /* Already absent. */ }
-  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-  try { writeSync(descriptor, JSON.stringify(record)); } finally { closeSync(descriptor); }
-  renameSync(temporary, recordPath);
+  throwFailed(native().doorCliWriteRecord(recordPath, JSON.stringify(record)), recordPath);
 }
 
-/** Remove only a matching nonce to preserve any newer instance's record. */
+/** Remove only a matching nonce to preserve any newer instance's record. Never throws. */
 function removeOwnRecord(recordPath: string, nonce: string): void {
-  try {
-    const current = JSON.parse(readFileSync(recordPath, 'utf8')) as { nonce?: unknown };
-    if (current.nonce === nonce) unlinkSync(recordPath);
-  } catch { /* Missing or invalid. */ }
+  try { native().doorCliRemoveOwn(recordPath, nonce); } catch { /* Native module unavailable. */ }
 }
 
 // Windows data directory ACL
@@ -162,37 +167,34 @@ async function assertAclSafe(path: string, rejectLink: boolean, mask: number, de
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {});
 
-/** Optional text defaults to undefined. Reject nonstrings and oversized values with bad-request. */
-function optionalText(value: unknown, max: number): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || value.length > max) throw new Refusal('bad-request');
-  return value === '' ? undefined : value;
+/** A checked plain ID, or the ID of a lair://session link. */
+function sessionIdOf(request: DoorCliRequest): string {
+  const value = decoded(request.session);
+  if (!request.link) return value;
+  const parsed = parseLairLink(value, ENGINE_IDS);
+  if (parsed.ok && parsed.action.kind === 'open-session') return parsed.action.sessionId;
+  throw new Refusal('bad-request');
 }
 
-function sessionIdOf(value: unknown): string {
-  if (typeof value !== 'string') throw new Refusal('bad-request');
-  if (value.startsWith('lair://')) {
-    const parsed = parseLairLink(value, ENGINE_IDS);
-    if (parsed.ok && parsed.action.kind === 'open-session') return parsed.action.sessionId;
-    throw new Refusal('bad-request');
-  }
-  if (!CLI_SESSION_ID_PATTERN.test(value)) throw new Refusal('bad-request');
-  return value;
+/** Prompt text without unsafe characters. Reject blank and oversized text. */
+function promptText(request: DoorCliRequest): string {
+  const text = stripUnsafeText(decoded(request.text));
+  if (!native().doorCliTextOk(text, CLI_TEXT_MAX_CHARS)) throw new Refusal('bad-request');
+  return text;
 }
 
-function lineOf(value: unknown): CliSessionLine | null {
-  const row = asRecord(value);
-  const text = (field: unknown): string => (typeof field === 'string' ? stripUnsafeText(field).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') : '');
-  const updated = row.updatedAt;
-  if (typeof row.id !== 'string' || !row.id) return null;
-  return { id: row.id, title: text(row.title), folder: text(row.folder), engine: text(row.engine), model: text(row.model), status: text(row.status),
-    updatedAt: typeof updated === 'string' ? updated : typeof updated === 'number' ? String(updated) : '' };
+/** status or list result built by native code from the backend overview. */
+function overviewResult(op: 'status' | 'list', overview: unknown, limit: number): unknown {
+  const json = JSON.stringify(overview, (key, value: unknown) => (SESSION_TEXT_FIELDS.has(key) && typeof value === 'string' ? stripUnsafeText(value) : value)) ?? 'null';
+  const result = native().doorCliOverview(op, json, limit);
+  if (!result) throw new Error('cli-overview reply could not be read');
+  return JSON.parse(result);
 }
 
 export function createLairCommandDoor(deps: LairCommandDoorDeps) {
   const { log } = deps;
   const token = randomBytes(32).toString('hex');
-  const tokenDigest = createHash('sha256').update(token).digest();
+  const rules = requestRules();
   const nonce = randomBytes(16).toString('hex');
 
   interface Connection {
@@ -341,8 +343,8 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
     if (!folder) return { folderState: 'none' };
     try {
       if (!isAbsolute(folder) || !await isPlainPath(folder)) return { folderState: 'missing' };
-      const real = await realpath(folder);
-      if (!(await stat(real)).isDirectory() || !await deps.folderAllowed(real)) return { folderState: 'missing' };
+      const real = await native().doorCliRealFolder(folder);
+      if (!real || !await deps.folderAllowed(real)) return { folderState: 'missing' };
       return { folder: real, folderState: 'ok' };
     } catch { return { folderState: 'missing' }; }
   }
@@ -453,23 +455,7 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
 
   /** Trim the oldest sessions from the tail to keep each reply line within 64 KB. */
   function encode(response: CliResponse): string {
-    let line = `${JSON.stringify(response)}\n`;
-    let bytes = response.ok ? Buffer.byteLength(line) : 0;
-    if (response.ok && bytes > CLI_LINE_MAX_BYTES) {
-      const result = response.result as { sessions?: CliSessionLine[] };
-      if (Array.isArray(result.sessions)) {
-        // List and status replies both end with sessions arrays. The last remaining row lacks a leading comma.
-        let end = line.length - 4; // ]}} and newline
-        for (let i = result.sessions.length - 1; i >= 0 && bytes > CLI_LINE_MAX_BYTES; i--) {
-          const row = JSON.stringify(result.sessions[i]);
-          const comma = i > 0 ? 1 : 0;
-          bytes -= Buffer.byteLength(row) + comma;
-          end -= row.length + comma;
-        }
-        line = line.slice(0, end) + line.slice(-4);
-      }
-    }
-    return line;
+    return native().doorCliFit(`${JSON.stringify(response)}\n`, CLI_LINE_MAX_BYTES);
   }
 
   function clearTimers(connection: Connection): void {
@@ -506,46 +492,30 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
     return 'wait';
   }
 
-  const OPS: { [Op in CliOp]: (rawArgs: Record<string, unknown>, connection: Connection) => Promise<CliResponse | 'wait'> } = {
-    open: async (args, connection) => {
-      const folder = optionalText(args.folder, TEXT_FIELD_LIMIT);
+  // Arguments arrive already checked by the native request parser.
+  const OPS: { [Op in CliOp]: (request: DoorCliRequest, connection: Connection) => Promise<CliResponse | 'wait'> } = {
+    open: async (request, connection) => {
       bringFront();
-      if (folder === undefined) return success({ prepared: false });
-      return prepare(connection, await folderPart(folder), success({ prepared: true }));
+      if (!request.folder) return success({ prepared: false });
+      return prepare(connection, await folderPart(decoded(request.folder)), success({ prepared: true }));
     },
-    new: async (args, connection) => {
-      const text = stripUnsafeText(typeof args.text === 'string' ? args.text : '');
-      if (!text.trim() || text.length > CLI_TEXT_MAX_CHARS) throw new Refusal('bad-request');
-      const engine = optionalText(args.engine, 64);
-      if (engine !== undefined && !(ENGINE_IDS as readonly string[]).includes(engine)) throw new Refusal('bad-request');
-      const model = optionalText(args.model, 200);
-      const folder = await folderPart(optionalText(args.folder, TEXT_FIELD_LIMIT));
+    new: async (request, connection) => {
+      const text = promptText(request);
+      const { engine } = request;
+      const model = decoded(request.model);
+      const folder = await folderPart(decoded(request.folder));
       bringFront();
-      return prepare(connection, { ...folder, prompt: text, ...(engine ? { engine } : {}), ...(model ? { model: stripUnsafeText(model) } : {}) }, args.wait === true ? null : success({ status: 'prepared' }));
+      return prepare(connection, { ...folder, prompt: text, ...(engine ? { engine } : {}), ...(model ? { model: stripUnsafeText(model) } : {}) }, request.wait ? null : success({ status: 'prepared' }));
     },
-    send: async (args, connection) => {
-      const sessionId = sessionIdOf(args.session);
-      const text = stripUnsafeText(typeof args.text === 'string' ? args.text : '');
-      if (!text.trim() || text.length > CLI_TEXT_MAX_CHARS) throw new Refusal('bad-request');
+    send: async (request, connection) => {
+      const sessionId = sessionIdOf(request);
+      const text = promptText(request);
       bringFront();
-      return prepare(connection, { sessionId, folderState: 'none', prompt: text }, args.wait === true ? null : success({ status: 'prepared' }));
+      return prepare(connection, { sessionId, folderState: 'none', prompt: text }, request.wait ? null : success({ status: 'prepared' }));
     },
-    status: async () => {
-      const overview = asRecord(await overviewOf(OVERVIEW_LIMIT));
-      const counts = asRecord(overview.counts);
-      const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-      // The backend selects busySessions before applying limit. Do not filter them against sessions again.
-      const busy = (Array.isArray(overview.busySessions) ? overview.busySessions : []).map(lineOf).filter((line): line is CliSessionLine => line !== null);
-      return success({ counts: { running: number(counts.running), queued: number(counts.queued), asking: number(counts.asking),
-        approvals: number(counts.approvals), delegating: number(counts.delegating) }, sessions: busy });
-    },
-    list: async args => {
-      const limit = args.limit === undefined ? CLI_LIST_DEFAULT_LIMIT : args.limit;
-      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > CLI_LIST_MAX_LIMIT) throw new Refusal('bad-request');
-      const overview = asRecord(await overviewOf(limit));
-      const sessions = (Array.isArray(overview.sessions) ? overview.sessions : []).map(lineOf).filter((line): line is CliSessionLine => line !== null);
-      return success({ sessions: sessions.slice(0, limit) });
-    },
+    // The backend selects busySessions before applying limit. Do not filter them against sessions again.
+    status: async () => success(overviewResult('status', await overviewOf(OVERVIEW_LIMIT), 0)),
+    list: async request => success(overviewResult('list', await overviewOf(request.limit), request.limit)),
   };
 
   /** Read cli-overview summary fields from the backend in order of most recent edit. */
@@ -558,21 +528,17 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
   }
 
   async function handleRequest(connection: Connection, line: string): Promise<void> {
-    let request: Record<string, unknown>;
-    try { request = asRecord(JSON.parse(line)); } catch { connection.socket.destroy(); return; }
-    // Compare equal-length token hashes in constant time and reveal no details on mismatch.
-    const given = typeof request.token === 'string' ? createHash('sha256').update(request.token).digest() : null;
-    if (!given || !timingSafeEqual(given, tokenDigest)) { reply(connection, { ok: false, code: 'unauthorized' }); return; }
-    if (request.protocol !== CLI_DOOR_PROTOCOL) { reply(connection, { ok: false, code: 'protocol' }); return; }
-    if (disposed || deps.quitting()) { reply(connection, { ok: false, code: 'closing' }); return; }
-    const op = (CLI_OPS as readonly unknown[]).includes(request.op) ? request.op as CliOp : null;
-    if (!op) { reply(connection, { ok: false, code: 'unknown-op' }); return; }
-    const args = asRecord(request.args);
+    let request: DoorCliRequest;
+    // Native code parses the line, compares the token in constant time and checks protocol, shutdown, op and arguments in order.
+    try { request = native().doorCliRequest(line, token, rules, disposed || deps.quitting()); } catch { connection.socket.destroy(); return; }
+    if (request.action === 'drop') { connection.socket.destroy(); return; }
+    if (request.action === 'reply') { reply(connection, { ok: false, code: request.code as CliFailureCode }); return; }
+    const op = request.op as CliOp;
     // Use one timeout per connection. Allow 10 minutes for user sends, clearing expired tickets, and 30 seconds otherwise.
-    const waiting = (op === 'new' || op === 'send') && args.wait === true;
-    connection.timer = setTimeout(() => reply(connection, { ok: false, code: 'timeout' }), waiting ? CLI_WAIT_LIMIT_MS : CLI_QUICK_LIMIT_MS);
+    connection.timer = setTimeout(() => reply(connection, { ok: false, code: 'timeout' }), request.wait ? CLI_WAIT_LIMIT_MS : CLI_QUICK_LIMIT_MS);
     try {
-      const outcome = await OPS[op](args, connection);
+      if (!request.valid) throw new Refusal('bad-request');
+      const outcome = await OPS[op](request, connection);
       if (outcome !== 'wait') reply(connection, outcome);
       else if (connection.settled) dropQueuedTicketOf(connection);
     } catch (error) {
@@ -647,11 +613,11 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
       await assertAclSafe(real, false, ACL_MODIFY_MASK, 'data-directory');
       await assertAclSafe(privateDir, true, ACL_MODIFY_MASK, 'private-directory');
       await assertAclSafe(privateDir, true, ACL_UNSAFE_MASK, 'private-directory', true);
-      removeStaleDoor(recordPath);
+      native().doorCliRemoveStale(recordPath);
       socketPath = `\\\\.\\pipe\\lair-${randomBytes(16).toString('hex')}`;
     } else {
       assertPrivateDirectory(privateDir);
-      removeStaleDoor(recordPath);
+      native().doorCliRemoveStale(recordPath);
       socketPath = chooseSocketPath(privateDir, `c-${randomBytes(4).toString('hex')}.sock`);
     }
     if (disposed) return;
@@ -659,7 +625,7 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
     if (disposed) { closeServer(); return; }
     if (process.platform !== 'win32') {
       // Set socket mode 0600 and recheck the final path. The 0700 directory protects it from creation.
-      chmodSync(socketPath, 0o600);
+      throwFailed(native().doorCliProtect(socketPath), socketPath);
       assertSocketFile(socketPath);
     }
     try {
@@ -678,7 +644,7 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
     const closing = server;
     server = null;
     try { closing?.close(); } catch { /* Already closed. */ }
-    if (process.platform !== 'win32' && socketPath) { try { unlinkSync(socketPath); } catch { /* Already absent. */ } }
+    if (process.platform !== 'win32' && socketPath) { try { native().doorCliRemove(socketPath); } catch { /* Native module unavailable. */ } }
   }
 
   /** Open after backend readiness. On failure store the reason code and log it while keeping the app usable. */
@@ -785,10 +751,13 @@ export function createLairCommandDoor(deps: LairCommandDoorDeps) {
           ? { ...ack, result: { ...ack.result, held: true } } as CliResponse
           : ack);
       }
-    } else if (typeof done.refused === 'string' && /^[a-z-]{1,32}$/.test(done.refused)) {
-      // The renderer refused preparation. Put the reason in message and use code 'refused' for decisions.
-      // Map the renderer's no-session to the CLI's not-found.
-      reply(connection, done.refused === 'no-session' ? { ok: false, code: 'not-found' } : { ok: false, code: 'refused', message: done.refused });
+      return;
+    }
+    // The renderer refused preparation. Native code checks the reason and maps it to a code; the message carries the reason.
+    const refusal = typeof done.refused === 'string' ? native().doorCliRefusal(done.refused) : null;
+    if (refusal?.valid) {
+      const code = refusal.code as CliFailureCode;
+      reply(connection, refusal.message ? { ok: false, code, message: refusal.message } : { ok: false, code });
     } else if (done.cancelled === true) reply(connection, { ok: false, code: 'cancelled' });
     else if (!connection.ackResult && typeof done.sessionId === 'string' && typeof done.turnId === 'string' && done.sessionId.length <= 200 && done.turnId.length <= 200) {
       reply(connection, success({ status: 'sent', sessionId: done.sessionId, turnId: done.turnId }));

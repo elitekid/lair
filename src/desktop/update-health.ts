@@ -1,6 +1,6 @@
 import { configureDeferredUpdate, type DeferredRestartContext } from './deferred-restart';
 import { app, shell } from 'electron';
-import { existsSync, realpathSync, renameSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { t } from '../shared/i18n/desktop';
@@ -21,7 +21,7 @@ import { currentReleaseNotes } from './update/current-notes';
 import { helperScriptPath, resumeHelper, startHelper } from './update/apply';
 import { ACTIVE_STAGES, clearHealth, markResultShown, readJob, readMoveSteps, readResult, readResume, swapMarkMatches, writeFail, writeHealth, writeJob, writeResult, writeResume } from './update/workdir';
 import { decideResume } from './update/resume';
-import type { AppBuildInfo, JobStage, UpdateJob } from './update/types';
+import type { AppBuildInfo, UpdateJob } from './update/types';
 import { claimStateAsync, helperState, helperStateOf, ownStartMs, type HelperState } from './update/owner';
 import { refreshUninstaller, refreshWindowsIcons } from './update/windows';
 import { otherLairRunning } from './update/other-running';
@@ -36,12 +36,16 @@ import type { LinuxRelaunch } from './linux-relaunch';
 import type { RemoteHost } from './remote-host';
 import type { ScreenHost } from './screen-host';
 import type { registerTerminal } from './terminal';
-import { withLaunchFlags, withoutValueFlag } from './single-instance';
+import { processes } from '../backend/process-native';
+import { lifeError, type LifeNative } from '../backend/process-native-life';
+import { CLI_LINK_FLAG } from '../shared/cli-door';
 import type { Send } from './targets/send';
 import { screenContentsOf } from './targets/screen-page';
 
-/** Possible update trial stages for this build. swapped covers manual launch before the helper records launched. */
-const TRIAL_STAGES: readonly JobStage[] = ['swapped', 'launched'];
+/** The decisions of this module are in native/processes/desktop_life.pruv. */
+const life = (): LifeNative => processes() as unknown as LifeNative;
+/** Job and result files are unvalidated JSON, so only real strings reach the native decisions. */
+const word = (value: unknown): string => typeof value === 'string' ? value : '';
 
 type AppLifecycle = ReturnType<typeof createAppLifecycle>;
 type MainWindow = ReturnType<typeof createMainWindow>;
@@ -115,19 +119,17 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const latest = readJob(watch.workDir);
     let state: HelperState | null = null;
     // Resumed monitoring also accepts helper-started and waiting-exit before the script records swapped or launched.
-    const acceptedStages = watch.resumed ? ACTIVE_STAGES : TRIAL_STAGES;
-    if (latest && latest.jobId === watch.job.jobId && acceptedStages.includes(latest.stage)) state = helperState(watch.workDir, latest);
-    const helperAlive = state === 'running' || state === 'unverified';
-    if (!helperAlive) {
+    if (latest && life().lifeTrialHelperWanted(Boolean(watch.resumed), latest.jobId === watch.job.jobId, word(latest.stage), ACTIVE_STAGES)) state = helperState(watch.workDir, latest);
+    if (!life().lifeHelperCanRollBack(state ?? '')) {
       logLine('main', `앱 갱신 · 되돌릴 도우미가 확인되지 않아 시험 실패 표시 없이 일반 기동 실패로 둬 · 작업 ${latest?.stage ?? '기록 없음'} · 도우미 ${state ?? '확인 안 함'}`);
       return;
     }
-    try { writeFail(watch.workDir, { jobId: watch.job.jobId, build: deps.appBuild, reason: reason.slice(0, 500).replace(/[\uD800-\uDBFF]$/, ''), at: new Date().toISOString() }); }
+    try { writeFail(watch.workDir, { jobId: watch.job.jobId, build: deps.appBuild, reason: life().lifeTrimUnits(reason, 500), at: new Date().toISOString() }); }
     catch (error) { logLine('main', `갱신 실패 표시를 쓰지 못했어 · ${error instanceof Error ? error.message : String(error)}`); return; }
     watch.failWritten = true;
     clearTimeout(watch.observeTimer);
     clearInterval(watch.observePoll);
-    logLine('main', `앱 갱신 · 시험 기동 실패를 적고 스스로 끝내 · ${reason.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')}`);
+    logLine('main', `앱 갱신 · 시험 기동 실패를 적고 스스로 끝내 · ${life().lifeTrimUnits(reason, 200)}`);
     deps.setQuitting(true);
     deps.markClosedNormally();
     void (async () => {
@@ -166,8 +168,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
   /** Write the health file once the backend, first window paint and any previously enabled remote listener are ready. */
   function checkHealth(): void {
     const watch = healthWatch;
-    if (!watch || watch.healthWritten || watch.failWritten || !watch.backendReady || !watch.painted) return;
-    if (watch.job.remoteWasOn && deps.remoteHost()?.status.state !== 'on') return;
+    if (!watch || !life().lifeHealthGate(watch.healthWritten, watch.failWritten, watch.backendReady, watch.painted,
+      Boolean(watch.job.remoteWasOn), deps.remoteHost()?.status.state === 'on')) return;
     try {
       // Windows and Linux helpers also require matching start values (from /proc via owner.ts on Linux).
       const start = process.platform === 'win32' || process.platform === 'linux' ? ownStartMs() : null;
@@ -202,23 +204,23 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const workDir = updates?.resultDir();
     const result = workDir ? readResult(workDir) : null;
     if (!workDir || !result) return;
-    const announceKey = `${result.jobId}|${result.outcome}|${result.at}`;
+    const announceKey = resultKey(result);
     // Announce only results accepted for this build. The manager filters stale results after reinstallation.
     const last = updates?.status().lastResult;
     // Until the manager accepts a new result, mark the current one evaluated to avoid repeated reads during download.
     if (!last) return;
-    const lastKey = `${last.jobId}|${last.outcome}|${last.at}`;
-    if (lastKey !== announceKey) { judgedUpdateKey = lastKey; return; }
-    if (result.shown) { judgedUpdateKey = announceKey; return; }
-    // Deduplicate overlapping retries and manager notifications.
-    if (announceKey === announcedUpdateKey) { judgedUpdateKey = announceKey; return; }
+    const lastKey = resultKey(last);
+    // Shown results are skipped, and overlapping retries and manager notifications are deduplicated.
+    const step = life().lifeAnnounceStep(announceKey, lastKey, Boolean(result.shown), announcedUpdateKey);
+    if (step === 'stale') { judgedUpdateKey = lastKey; return; }
+    if (step === 'done') { judgedUpdateKey = announceKey; return; }
     const owner = deps.window();
     if (!owner || owner.isDestroyed()) { if (attempt < 20) setTimeout(() => announceUpdateResult(attempt + 1), 500); return; }
     announcedUpdateKey = announceKey;
     judgedUpdateKey = announceKey;
     // Localize the helper's why code in the current UI language. Fall back to reason for absent or unknown codes.
     // Strip trailing periods from legacy reasons because the notification adds its own. Localized clauses already omit them.
-    const reason = (updateWhyText(result.why, spText as unknown as WhyText) ?? result.reason ?? '').trim().replace(/\.+$/, '');
+    const reason = life().lifeAnnounceReason(updateWhyText(result.why, spText as unknown as WhyText) ?? result.reason ?? '');
     const text = result.outcome === 'rolled-back' ? t('desktop.update.resultRolledBack', { build: result.fromBuild, reason })
       : result.outcome === 'held' ? t('desktop.update.resultHeld', { reason })
         : t('desktop.update.resultUnverified', { build: result.toBuild, reason });
@@ -354,7 +356,7 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
   let lastUpdateSent = '';
   function sendUpdateToBackend(status: UpdateStatus, force = false): void {
     // Include new build details (build, summary and full text length) even within a phase. Omit progress.
-    const key = `${status.phase}|${status.lastCheckedAt ?? ''}|${status.lastResult?.jobId ?? ''}:${status.lastResult?.outcome ?? ''}|${status.startupUpdate ?? ''}|${status.waiting ?? ''}|${status.autoCheck}|${status.canApply}|${status.lastError ?? ''}|${status.available?.version ?? ''}:${status.available?.release ?? ''}|${status.available?.changes?.version ?? ''}:${status.available?.notes.length ?? ''}`;
+    const key = life().lifeUpdateStatusKey(JSON.stringify(status));
     if (!force && key === lastUpdateSent) return;
     const running = deps.backend();
     if (!backendReadySeen || !running || deps.backendFailure() || deps.backendClosing()) return;
@@ -382,13 +384,13 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
         sendUpdateToBackend(status);
         // Announce helper results written after startup as soon as observation produces them.
         // Skip synchronous reads for evaluated result keys during download notifications as frequent as every 250 ms.
-        if (status.lastResult && `${status.lastResult.jobId}|${status.lastResult.outcome}|${status.lastResult.at}` !== judgedUpdateKey) announceUpdateResult();
+        if (status.lastResult && resultKey(status.lastResult) !== judgedUpdateKey) announceUpdateResult();
       },
       log: line => logLine('main', `앱 갱신 · ${line}`) });
     // Wait for health conditions on trial launches.
     const workDir = updates.workDir();
     const job = workDir ? readJob(workDir) : null;
-    if (workDir && job && TRIAL_STAGES.includes(job.stage) && job.toBuild === deps.appBuild) {
+    if (workDir && job && life().lifeTrialStart(word(job.stage), word(job.toBuild), deps.appBuild)) {
       healthWatch = newHealthWatch(job, workDir);
       logLine('main', `앱 갱신 · 갱신 시험 기동 · ${job.fromBuild} → ${job.toBuild}`);
     }
@@ -447,23 +449,18 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     const ready = manager.readyJob();
     const workDir = manager.workDir();
     if (!ready || !workDir) throw new Error(t('desktop.update.noVerified'));
-    const linux = ready.platform.startsWith('linux-') && DESKTOP_ASSET_KEYS.includes(ready.platform);
-    const windows = ready.platform === 'win32-x64' || ready.platform === 'win32-arm64';
-    if (!ready.platform.startsWith('darwin-') && !windows && !linux) throw new Error(t('desktop.update.osUnsupported'));
+    const system = life().lifeUpdatePlatform(ready.platform, DESKTOP_ASSET_KEYS);
+    if (system === 'unsupported') throw new Error(t('desktop.update.osUnsupported'));
     const busy = await otherLairRunning(ready.installPath);
     if (busy) throw new Error(busy);
     const dataDir = realpathSync(deps.dataDirectory);
     // Forward the resolved data directory only for argument or environment overrides. An explicit default path changes the login item label.
     const explicitData = deps.dataArgument !== undefined || Boolean(process.env.LAIR_NEXT_DATA_DIR);
-    const base = withoutValueFlag(process.argv.slice(1), '--data-dir').filter(value => !value.startsWith('--lair-relaunch-id=') && !value.startsWith('--lair-update-feed='));
-    const args = withLaunchFlags(base,
-      ...(explicitData ? [`--data-dir=${dataDir}`] : []),
-      ...(deps.updateFeedArgument ? [`--lair-update-feed=${deps.updateFeedArgument}`] : []));
+    const args = life().lifeUpdateLaunchArgs(process.argv.slice(1), explicitData, dataDir, deps.updateFeedArgument ?? '', CLI_LINK_FLAG);
     const viaAgent = process.env[LAUNCH_AGENT_ENV] === '1' && deps.hostKeeper() !== undefined && typeof process.getuid === 'function';
+    const kind = life().lifeLaunchKind(system, viaAgent) as UpdateJob['launch']['kind'];
     const job: UpdateJob = { ...ready, dataDir, remoteWasOn: deps.remoteHost()?.status.state === 'on',
-      launch: windows ? { kind: 'start-process', args }
-        : linux ? { kind: 'exec', args }
-        : viaAgent ? { kind: 'kickstart', target: `gui/${process.getuid!()}/${deps.hostKeeper()!.agentLabel}`, args } : { kind: 'open', args },
+      launch: kind === 'kickstart' ? { kind, target: `gui/${process.getuid!()}/${deps.hostKeeper()!.agentLabel}`, args } : { kind, args },
       waitExitSeconds: 120, healthTimeoutSeconds: 600, observeSeconds: 60,
       logPath: join(workDir, 'logs', `helper-${ready.jobId}.log`) };
     return { manager, ready, job, workDir };
@@ -475,8 +472,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     if (savedPath) return savedPath;
     const workDir = manager.workDir();
     const job = manager.readyJob();
-    return [job?.stagingDir, job ? dirname(job.zipPath) : undefined, workDir ? join(workDir, 'download') : undefined, workDir ?? undefined]
-      .find((folder): folder is string => Boolean(folder) && existsSync(folder!));
+    const folder = life().lifeFirstExisting([word(job?.stagingDir), job ? dirname(job.zipPath) : '', workDir ? join(workDir, 'download') : '', workDir ?? '']);
+    return folder || undefined;
   }
 
   /** On backend readiness, record it, send current update state and satisfy any health watch's backend condition. */
@@ -509,12 +506,13 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
   function trialSettled(signal: AbortSignal): Promise<void> | null {
     const watch = healthWatch;
     if (!watch || watch.failWritten || signal.aborted) return null;
-    const left = watch.healthWritten ? null : watch.startedAt + (watch.job.healthTimeoutSeconds + watch.job.observeSeconds + 10) * 1000 - Date.now();
-    if (left !== null && left <= 0) return null;
+    const left = life().lifeTrialTimeLeft(watch.healthWritten, watch.startedAt, Number(watch.job.healthTimeoutSeconds), Number(watch.job.observeSeconds), Date.now());
+    if (left === 0) return null;
     return new Promise(resolve => {
       const done = (): void => { clearTimeout(timer); settledWaiters.delete(done); signal.removeEventListener('abort', drop); resolve(); };
       const drop = (): void => { clearTimeout(timer); settledWaiters.delete(done); };
-      const timer = left === null ? undefined : setTimeout(done, left);
+      // A negative value means there is no deadline.
+      const timer = left < 0 ? undefined : setTimeout(done, left);
       settledWaiters.add(done);
       signal.addEventListener('abort', drop, { once: true });
     });
@@ -536,13 +534,13 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
       const workDir = updates?.workDir();
       const job = workDir ? readJob(workDir) : null;
       let helper: HelperState | null = null;
-      // Allow the new build in TRIAL_STAGES because the helper may be about to record launched or may already have launched it.
-      if (job && ['helper-started', 'waiting-exit', 'swapped'].includes(job.stage) && !(TRIAL_STAGES.includes(job.stage) && job.toBuild === deps.appBuild)) {
+      // Allow a trial launch of the new build because the helper may be about to record launched or may already have launched it.
+      if (job && life().lifeStartupApplying(word(job.stage), word(job.toBuild), deps.appBuild)) {
         const at = Date.parse(job.stamps[job.stage] ?? job.createdAt);
         // Block only for a potentially live helper (held marker, starting or legacy PID). Otherwise log and continue.
         helper = helperState(workDir as string, job);
         const helperAlive = helper !== 'gone';
-        if (helperAlive && Number.isFinite(at) && Date.now() - at < 15 * 60_000) {
+        if (life().lifeStartupBlocks(helper, at, Date.now())) {
           logLine('main', `앱 갱신 · 도우미가 적용 중이라(${job.stage}) 이번 기동을 끝내 · ${job.jobId}`);
           await deps.startupMessageBox({ type: 'info', message: t('desktop.update.applying'), buttons: [t('desktop.dialog.ok')], noLink: true }).catch(() => undefined);
           deps.flushUiZoom();
@@ -557,8 +555,10 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
     return true;
   }
 
-  /** Check results even for terminal stages because the helper may have stopped before writing one. */
-  const SETTLED_STAGES: readonly JobStage[] = ['healthy', 'held', 'rolled-back'];
+  /** The key that tells update results apart. */
+  function resultKey(result: { jobId: string; outcome: string; at: string }): string {
+    return life().lifeResultKey(String(result.jobId), String(result.outcome), String(result.at));
+  }
 
   /**
    * Use resume.ts to choose startup behavior from a stopped helper's records. Act only on confirmed 'gone' status.
@@ -566,7 +566,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
    */
   async function resumeAtStartup(workDir: string, job: UpdateJob, knownHelper: HelperState | null): Promise<boolean> {
     const active = ACTIVE_STAGES.includes(job.stage);
-    if (!active && !SETTLED_STAGES.includes(job.stage)) return true;
+    // Settled stages are checked too because the helper may have stopped before writing a result.
+    if (!life().lifeResumeRelevant(active, word(job.stage))) return true;
     const result = readResult(workDir);
     const decision = decideResume({ job, resultForJob: result?.jobId === job.jobId, appBuild: deps.appBuild,
       moveSteps: active ? readMoveSteps(workDir, job.jobId) : new Set<string>(), failMark: active && existsSync(join(workDir, `fail-${job.jobId}.json`)),
@@ -582,9 +583,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
       // For interruption before swap, write the helper's hold records and open the old build. announceUpdateResult reports the outcome.
       const at = new Date().toISOString();
       // Restore any previous build moved to .old before interruption, as in helper hold, to prevent deletion on the next swap.
-      const stale = `${job.previousPath}.old`;
-      try { if (existsSync(stale) && !existsSync(job.previousPath)) renameSync(stale, job.previousPath); }
-      catch (error) { logLine('main', `앱 갱신 · 옛 이전 버전을 제자리로 돌리지 못했어 · ${tag} · ${error instanceof Error ? error.message : String(error)}`); }
+      const restored = life().lifeRestorePrevious(word(job.previousPath));
+      if (restored.call) logLine('main', `앱 갱신 · 옛 이전 버전을 제자리로 돌리지 못했어 · ${tag} · ${lifeError(restored).message}`);
       try {
         writeJob(workDir, { ...job, stage: 'held', stamps: { ...job.stamps, held: at } });
         writeResult(workDir, { jobId: job.jobId, outcome: 'held', why: { code: 'heldCut' }, fromBuild: job.fromBuild, toBuild: job.toBuild, at,
@@ -617,8 +617,8 @@ export function createUpdateHealth(deps: UpdateHealthDeps) {
       return true;
     }
     // Limit handoff to twice per job. Skip file-moving recovery without the original script.
-    if ((readResume(workDir, job.jobId)?.count ?? 0) >= 2) { logLine('main', `앱 갱신 · 이미 두 번 넘겨 이번에는 기록만 남기고 열어 · ${tag}`); return true; }
-    if (!existsSync(helperScriptPath(job, workDir))) { logLine('main', `앱 갱신 · 그 작업의 도우미 스크립트가 없어 기록만 남기고 열어 · ${tag}`); return true; }
+    if (life().lifeHandoffExhausted(readResume(workDir, job.jobId)?.count ?? 0)) { logLine('main', `앱 갱신 · 이미 두 번 넘겨 이번에는 기록만 남기고 열어 · ${tag}`); return true; }
+    if (!life().lifePathExists(helperScriptPath(job, workDir))) { logLine('main', `앱 갱신 · 그 작업의 도우미 스크립트가 없어 기록만 남기고 열어 · ${tag}`); return true; }
     logLine('main', `앱 갱신 · 도우미에게 맡기려 앱을 닫아 · ${tag}`);
     // Launch only after dialog acknowledgment to preserve the 30-second app exit timeout for rollback.
     await deps.startupMessageBox({ type: 'info', message: t('desktop.update.resuming'), buttons: [t('desktop.dialog.ok')], noLink: true }).catch(() => undefined);

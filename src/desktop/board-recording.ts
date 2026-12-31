@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { processes } from '../backend/process-native';
+import type { CaptureNative } from '../backend/process-native-capture';
 import type { BoardCard, BoardRecordResult, BoardScreenCaptureKind, BoardScreenCaptureResult, ScreenCapturePermission } from '../shared/board-types';
 import { BOARD_CLIP_BUNDLE_MAX_BYTES, type BoardClipHeader } from '../shared/board-video';
 import { uiLanguage } from '../shared/i18n/core';
@@ -21,8 +23,6 @@ const BAR_WIDTH = 300;
 const BAR_HEIGHT = 44;
 /** Bar height on save failure (message and button rows). */
 const BAR_FAILED_HEIGHT = 84;
-const BAR_GAP = 10;
-const BAR_MARGIN = 24;
 /** Startup timeout for permissions and first frame, longer than the bar's first-frame wait. */
 const START_TIMEOUT_MS = 20_000;
 /** Bundle timeout after requesting stop. */
@@ -101,80 +101,33 @@ interface Bar {
 }
 
 /** Menu bar and tray red dot (#ff3b30), 32×32 BGRA at scale 2 without antialiasing or macOS template rendering. */
+const native = (): CaptureNative => processes() as unknown as CaptureNative;
+const rectRow = (rect: Rectangle): number[] => [rect.x, rect.y, rect.width, rect.height];
+const regionRow = (region: RecordRegion): number[] => [region.x, region.y, region.w, region.h];
+
 function recordDotImage(): NativeImage {
   const size = 32;
-  const buffer = Buffer.alloc(size * size * 4);
-  const radius = size / 2 - 3;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x + 0.5 - size / 2;
-      const dy = y + 0.5 - size / 2;
-      if (dx * dx + dy * dy > radius * radius) continue;
-      const at = (y * size + x) * 4;
-      buffer[at] = 0x30; buffer[at + 1] = 0x3b; buffer[at + 2] = 0xff; buffer[at + 3] = 0xff;
-    }
-  }
-  return nativeImage.createFromBitmap(buffer, { width: size, height: size, scaleFactor: 2 });
+  return nativeImage.createFromBitmap(Buffer.from(native().capRecordDot(size)), { width: size, height: size, scaleFactor: 2 });
 }
-
-const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
 
 /** Place the bar below the region, then above, then bottom center if space is tight. For windows or screens use bottom center on the cursor display. */
 function barPosition(target: RecordTarget, region: RecordRegion | null): { x: number; y: number } {
-  const bottomCenter = (area: Rectangle): { x: number; y: number } =>
-    ({ x: Math.round(area.x + (area.width - BAR_WIDTH) / 2), y: Math.round(area.y + area.height - BAR_HEIGHT - BAR_MARGIN) });
-  if (!region) return bottomCenter(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
-  const bounds = target.bounds;
-  const area = screen.getDisplayMatching(bounds).workArea;
-  const left = bounds.x + region.x * bounds.width;
-  const top = bounds.y + region.y * bounds.height;
-  const x = Math.round(clamp(left + (region.w * bounds.width) / 2 - BAR_WIDTH / 2, area.x, area.x + area.width - BAR_WIDTH));
-  const below = Math.round(top + region.h * bounds.height + BAR_GAP);
-  if (below + BAR_HEIGHT <= area.y + area.height) return { x, y: below };
-  const above = Math.round(top - BAR_GAP - BAR_HEIGHT);
-  if (above >= area.y) return { x, y: above };
-  return bottomCenter(area);
+  const display = region ? screen.getDisplayMatching(target.bounds) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const out = native().capBarPosition(rectRow(target.bounds), region ? regionRow(region) : [], rectRow(display.workArea), BAR_WIDTH, BAR_HEIGHT);
+  return { x: out[0]!, y: out[1]! };
 }
 
 /** Show a click-through red border 3px outside the region and return its closer. The cropped recording excludes it. */
 function openRegionFrame(target: RecordTarget, region: RecordRegion, log: (message: string) => void): () => void {
-  const band = 3;
-  const bounds = target.bounds;
-  const left = Math.round(bounds.x + region.x * bounds.width);
-  const top = Math.round(bounds.y + region.y * bounds.height);
-  const width = Math.max(1, Math.round(region.w * bounds.width));
-  const height = Math.max(1, Math.round(region.h * bounds.height));
-  // Expand by 3px on each side, clip to bounds and omit edges without space.
-  const x0 = Math.max(bounds.x, left - band);
-  const y0 = Math.max(bounds.y, top - band);
-  const x1 = Math.min(bounds.x + bounds.width, left + width + band);
-  const y1 = Math.min(bounds.y + bounds.height, top + height + band);
-  if (x1 <= x0 || y1 <= y0) return () => undefined;
-  const hasLeft = left - band >= bounds.x;
-  const hasTop = top - band >= bounds.y;
-  const hasRight = left + width + band <= bounds.x + bounds.width;
-  const hasBottom = top + height + band <= bounds.y + bounds.height;
-  const rl = left - x0;
-  const rt = top - y0;
-  // Pulse opacity every 2.8 seconds like the AI browser border in app.css, without blur or resizing.
-  const line = (css: string): string => `<div class="r" style="position:absolute;background:#ff3b30;${css}"></div>`;
-  const parts: string[] = [];
-  const spanTop = hasTop ? rt - band : 0;
-  const spanHeight = (hasBottom ? rt + height + band : y1 - y0) - spanTop;
-  const spanLeft = hasLeft ? rl - band : 0;
-  const spanWidth = (hasRight ? rl + width + band : x1 - x0) - spanLeft;
-  if (hasTop) parts.push(line(`left:${spanLeft}px;top:${rt - band}px;width:${spanWidth}px;height:2px`));
-  if (hasBottom) parts.push(line(`left:${spanLeft}px;top:${rt + height + 1}px;width:${spanWidth}px;height:2px`));
-  if (hasLeft) parts.push(line(`left:${rl - band}px;top:${spanTop}px;width:2px;height:${spanHeight}px`));
-  if (hasRight) parts.push(line(`left:${rl + width + 1}px;top:${spanTop}px;width:2px;height:${spanHeight}px`));
-  const page = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}.r{animation:lair-rec-breathe 2.8s ease-in-out infinite}@keyframes lair-rec-breathe{0%,100%{opacity:.55}50%{opacity:1}}@media (prefers-reduced-motion:reduce){.r{animation:none;opacity:1}}</style>${parts.join('')}`;
+  const { show, x, y, width, height, page } = native().capRegionFrame(rectRow(target.bounds), regionRow(region));
+  if (!show) return () => undefined;
   let frame: BrowserWindow | null = null;
   let reveal: NodeJS.Timeout | null = null;
   try {
     frame = new BrowserWindow({
       show: false, frame: false, transparent: true, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false,
       fullscreenable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true, roundedCorners: false,
-      x: x0, y: y0, width: x1 - x0, height: y1 - y0,
+      x, y, width, height,
       ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
       webPreferences: { sandbox: true, contextIsolation: true, javascript: false, spellcheck: false },
     });
@@ -302,7 +255,7 @@ export function createBoardRecording(options: BoardRecordingOptions): BoardRecor
     };
     // Save progress on display configuration changes. Work area changes alone do not affect coordinates.
     const changed = (_event: unknown, _display: unknown, metrics?: string[]): void => {
-      if (Array.isArray(metrics) && metrics.length > 0 && metrics.every(item => item === 'workArea')) return;
+      if (native().capWorkAreaOnly(Array.isArray(metrics) ? metrics.map(String) : [])) return;
       stopSend();
     };
     const stops = [
@@ -377,7 +330,7 @@ export function createBoardRecording(options: BoardRecordingOptions): BoardRecor
         if (closeFrame) { closeFrame(); closeFrame = null; }
         const bounds = window.getBounds();
         const area = screen.getDisplayMatching(bounds).workArea;
-        window.setBounds({ x: bounds.x, y: clamp(bounds.y, area.y, Math.max(area.y, area.y + area.height - BAR_FAILED_HEIGHT)), width: BAR_WIDTH, height: BAR_FAILED_HEIGHT });
+        window.setBounds({ x: bounds.x, y: native().capFailedBarY(bounds.y, area.y, area.height, BAR_FAILED_HEIGHT), width: BAR_WIDTH, height: BAR_FAILED_HEIGHT });
         contents.send('lair:overlay-start', { type: 'save-failed' });
       }),
       close: () => {

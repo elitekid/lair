@@ -1,9 +1,10 @@
 import { app, BrowserWindow, desktopCapturer, globalShortcut, Notification, screen, session, shell, systemPreferences, type Display, type DesktopCapturerSource, type IpcMainEvent, type Rectangle } from 'electron';
-import { existsSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { processes } from '../backend/process-native';
+import type { CaptureNative } from '../backend/process-native-capture';
 import { readStoredJson, StoredFileUnreadableError } from '../backend/stored-file';
 import {
   BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_PIXELS, BOARD_IMAGE_MAX_SIDE, BOARD_MAX_CARDS, BOARD_THUMB_MAX_BYTES,
@@ -30,28 +31,19 @@ export const PARTITION = 'lair-capture';
 /** Suppress rapid repeat shortcut notices before the picker opens. Resume notices for stalled source queries or window loading. */
 const PICKER_QUIET_MS = 3_000;
 const FRAME_TIMEOUT_MS = 10_000;
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+const native = (): CaptureNative => processes() as unknown as CaptureNative;
 
 /** Detect Linux Wayland, where the OS picker supplies a single PipeWire source. */
 export function isWayland(): boolean {
-  return process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY));
+  return native().capIsWayland(process.platform, process.env.XDG_SESSION_TYPE ?? '', process.env.WAYLAND_DISPLAY ?? '');
 }
 
 // ---- Shortcut validation ----
 
-const MODIFIERS = new Set(['command', 'cmd', 'control', 'ctrl', 'commandorcontrol', 'cmdorctrl', 'alt', 'option', 'altgr', 'shift', 'super', 'meta']);
-const NAMED_KEY = /^(f([1-9]|1\d|2[0-4])|space|tab|capslock|numlock|scrolllock|backspace|delete|insert|return|enter|up|down|left|right|home|end|pageup|pagedown|escape|esc|plus|num[0-9]|numdec|numadd|numsub|nummult|numdiv|volumeup|volumedown|volumemute|medianexttrack|mediaprevioustrack|mediastop|mediaplaypause|printscreen)$/i;
-const SINGLE_KEY = /^[A-Za-z0-9`~!@#$%^&*()_=[\]{};:'",.<>/?\\|-]$/;
-
 /** Accept Electron accelerators with at least one modifier and exactly one key. */
 export function validAccelerator(text: unknown): text is string {
-  if (typeof text !== 'string' || text.length === 0 || text.length > 64) return false;
-  const parts = text.split('+');
-  if (parts.length < 2 || parts.some(part => part.length === 0)) return false;
-  const key = parts[parts.length - 1]!;
-  const modifiers = parts.slice(0, -1).map(part => part.toLowerCase());
-  if (modifiers.some(part => !MODIFIERS.has(part)) || new Set(modifiers).size !== modifiers.length) return false;
-  return SINGLE_KEY.test(key) || NAMED_KEY.test(key);
+  return typeof text === 'string' && native().capAcceleratorValid(text);
 }
 
 /** Match app.setDesktopName in main.ts. The Wayland shortcut portal silently rejects registration without this installed .desktop file. */
@@ -59,46 +51,38 @@ export const DESKTOP_FILE = `${identity.appId}.desktop`;
 
 /** Check XDG application directories once during Wayland registration. Development and .tar.gz installs may lack the .desktop file. */
 function desktopFileInstalled(): boolean {
-  const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local/share');
-  const dirs = [dataHome, ...(process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')].filter(Boolean);
-  return dirs.some(dir => existsSync(join(dir, 'applications', DESKTOP_FILE)));
+  return native().capDesktopFileInstalled(process.env.XDG_DATA_HOME ?? '', homedir(), process.env.XDG_DATA_DIRS ?? '', DESKTOP_FILE);
 }
 
 type KeyName = 'capture' | 'record';
-const defaultAccelerator = (name: KeyName): string => CAPTURE_DEFAULT_KEYS[name].replace('CmdOrCtrl', process.platform === 'darwin' ? 'Command' : 'Control');
+const defaultAccelerator = (name: KeyName): string => native().capDefaultAccelerator(CAPTURE_DEFAULT_KEYS[name], process.platform === 'darwin');
 
 // ---- Result validation ----
 
 interface Shot { original: Uint8Array; thumb: Uint8Array | null; pxW: number; pxH: number }
 
 const isBytes = (value: unknown): value is Uint8Array => value instanceof Uint8Array;
+const numberOf = (value: unknown): number => typeof value === 'number' ? value : NaN;
 
 /** Validate picker output. Return null for malformed or oversized results. */
 function parseShot(value: unknown): Shot | null {
   if (!value || typeof value !== 'object') return null;
   const { original, thumb, pxW, pxH } = value as Record<string, unknown>;
-  if (!isBytes(original) || original.length < 8 || original.length > BOARD_IMAGE_MAX_BYTES) return null;
-  if (!PNG_SIGNATURE.every((byte, index) => original[index] === byte)) return null;
-  if (typeof pxW !== 'number' || typeof pxH !== 'number' || !Number.isInteger(pxW) || !Number.isInteger(pxH)) return null;
-  if (pxW < 1 || pxH < 1 || pxW > BOARD_IMAGE_MAX_SIDE || pxH > BOARD_IMAGE_MAX_SIDE || pxW * pxH > BOARD_IMAGE_MAX_PIXELS) return null;
-  let small: Uint8Array | null = null;
-  if (isBytes(thumb)) {
-    const riff = thumb.length > 12 && thumb[0] === 0x52 && thumb[1] === 0x49 && thumb[2] === 0x46 && thumb[3] === 0x46
-      && thumb[8] === 0x57 && thumb[9] === 0x45 && thumb[10] === 0x42 && thumb[11] === 0x50;
-    // Discard invalid thumbnails and add just the card. The board regenerates thumbnails from originals.
-    if (riff && thumb.length <= BOARD_THUMB_MAX_BYTES) small = thumb;
-  }
-  return { original, thumb: small, pxW, pxH };
+  if (!isBytes(original)) return null;
+  const small = isBytes(thumb) ? thumb : null;
+  const checked = native().capShotCheck(original, small ?? new Uint8Array(0), numberOf(pxW), numberOf(pxH),
+    BOARD_IMAGE_MAX_BYTES, BOARD_IMAGE_MAX_SIDE, BOARD_IMAGE_MAX_PIXELS, BOARD_THUMB_MAX_BYTES);
+  if (checked < 0) return null;
+  // Discard invalid thumbnails and add just the card. The board regenerates thumbnails from originals.
+  return { original, thumb: checked === 1 ? small : null, pxW: pxW as number, pxH: pxH as number };
 }
 
 /** Validate recording regions from the picker. Require positive dimensions within 0 to 1 or return null. */
 function parseRegion(value: unknown): RecordRegion | null {
   if (!value || typeof value !== 'object') return null;
   const { frameW, frameH, x, y, w, h } = value as Record<string, unknown>;
-  if (typeof frameW !== 'number' || typeof frameH !== 'number' || !(frameW > 0) || !(frameH > 0)) return null;
-  if (typeof x !== 'number' || typeof y !== 'number' || typeof w !== 'number' || typeof h !== 'number') return null;
-  if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || !(w > 0) || !(h > 0) || x + w > 1.0001 || y + h > 1.0001) return null;
-  return { x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) };
+  const region = native().capRecordRegion([frameW, frameH, x, y, w, h].map(numberOf));
+  return region.length === 4 ? { x: region[0]!, y: region[1]!, w: region[2]!, h: region[3]! } : null;
 }
 
 const recordTarget = (item: { sourceId: string; bounds: Rectangle; width: number; height: number }): RecordTarget =>
@@ -110,16 +94,14 @@ export interface Pair { source: DesktopCapturerSource; display: Display }
 
 /** Match displays by display_id, then by order, or use the sole available source. */
 export function pairDisplays(sources: DesktopCapturerSource[], displays: Display[]): Pair[] {
-  const cursorDisplay = (): Display => screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  if (sources.length === 1) {
-    const only = sources[0]!;
-    const display = displays.find(item => String(item.id) === only.display_id) ?? (displays.length === 1 ? displays[0]! : cursorDisplay());
-    return [{ source: only, display }];
+  const rows = native().capPair(sources.map(source => source.display_id), displays.map(item => String(item.id)));
+  const pairs: Pair[] = [];
+  for (let at = 0; at + 1 < rows.length; at += 2) {
+    const index = rows[at + 1]!;
+    const display = index < 0 ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : displays[index]!;
+    pairs.push({ source: sources[rows[at]!]!, display });
   }
-  return sources.flatMap((source, index) => {
-    const display = displays.find(item => String(item.id) === source.display_id) ?? displays[index];
-    return display ? [{ source, display }] : [];
-  });
+  return pairs;
 }
 
 interface Target {
@@ -136,15 +118,25 @@ type Outcome = { kind: 'done'; value: unknown; index: number } | { kind: 'cancel
 /** Recording source with screen DIP bounds and original pixel width and height (0 if unknown on Wayland). */
 export interface RecordTarget { sourceId: string; bounds: Rectangle; width: number; height: number }
 
-// Forced scale f can report bounds dimensions as actual DIPs divided by f (614×345 instead of 1536×864 at 3840×2160 and f=2.5).
-// Preserve the origin for window conversion. Multiply dimensions only if closer to work area size, allowing future Electron fixes.
-export const displayBounds = (display: Display): Rectangle => {
+/** Nine numbers per display for the native layout: bounds, work area and scale factor. */
+export const displayRow = (display: Display): number[] => {
   const b = display.bounds;
   const w = display.workArea;
-  const f = display.scaleFactor;
-  if (process.platform !== 'win32' || Math.abs(b.width * f - w.width) >= Math.abs(b.width - w.width)) return b;
-  return { x: b.x, y: b.y, width: Math.max(Math.ceil((b.width + 1) * f), w.width), height: Math.max(Math.ceil((b.height + 1) * f), w.height) };
+  return [b.x, b.y, b.width, b.height, w.x, w.y, w.width, w.height, display.scaleFactor];
 };
+
+/** DIP bounds and original pixel size of a display. */
+export function measureDisplay(display: Display): { bounds: Rectangle; width: number; height: number } {
+  const b = display.bounds;
+  // For one display: its order entry, then x, y, width, height, adjusted and pixel size.
+  const out = native().capLayout(process.platform === 'win32', displayRow(display));
+  const bounds = out[5] ? { x: b.x, y: b.y, width: out[3]!, height: out[4]! } : b;
+  return { bounds, width: out[6]!, height: out[7]! };
+}
+
+// Forced scale f can report bounds dimensions as actual DIPs divided by f (614×345 instead of 1536×864 at 3840×2160 and f=2.5).
+// Preserve the origin for window conversion. Multiply dimensions only if closer to work area size, allowing future Electron fixes.
+export const displayBounds = (display: Display): Rectangle => measureDisplay(display).bounds;
 /** Selected region normalized to 0–1. */
 export interface RecordRegion { x: number; y: number; w: number; h: number }
 /** Source selection. A null region uses the entire window or display without region selection. */
@@ -193,24 +185,6 @@ export interface CaptureOverlayOptions {
 
 /** In-app capture and recording shortcuts blocked by other global registrations. Check the two global shortcuts separately via problem. */
 const PROBED_COMMANDS = ['board-capture-area', 'board-capture-window', 'board-capture-display', 'board-record-area', 'board-record-window', 'board-record-display'] as const;
-
-/** Map modifier aliases to human-readable platform names. */
-const MODIFIER_NAME: Record<string, string> = {
-  cmdorctrl: process.platform === 'darwin' ? 'Cmd' : 'Ctrl', commandorcontrol: process.platform === 'darwin' ? 'Cmd' : 'Ctrl',
-  command: 'Cmd', cmd: 'Cmd', control: 'Ctrl', ctrl: 'Ctrl', option: 'Alt', alt: 'Alt', altgr: 'AltGr', shift: 'Shift', super: 'Super', meta: 'Super',
-};
-const MODIFIER_ORDER = ['Ctrl', 'Cmd', 'Alt', 'AltGr', 'Shift', 'Super'];
-
-/** Format notification shortcuts with platform modifier names in fixed order (Ctrl+Shift+2). */
-const keyLabel = (key: string): string => {
-  const parts = key.split('+');
-  const last = parts.pop() ?? '';
-  const mods = [...new Set(parts.map(part => MODIFIER_NAME[part.toLowerCase()] ?? part))].sort((a, b) => MODIFIER_ORDER.indexOf(a) - MODIFIER_ORDER.indexOf(b));
-  return [...mods, last.length === 1 ? last.toUpperCase() : last].join('+');
-};
-
-/** Normalize accelerators for comparison across modifier order, aliases and case. */
-const acceleratorKey = (key: string): string => keyLabel(key).toLowerCase();
 
 export interface CaptureOverlay {
   /** Capture preset targets directly without planning or selection, cropping regions as specified. Manual calls omit preset. */
@@ -310,11 +284,9 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
     const snapshot = (display: Display): NonNullable<Target['display']> => ({
       id: display.id, bounds: { ...display.bounds }, scaleFactor: display.scaleFactor,
     });
-    const pixels = (display: Display): { width: number; height: number } => {
-      const bounds = displayBounds(display);
-      return { width: Math.round(bounds.width * display.scaleFactor), height: Math.round(bounds.height * display.scaleFactor) };
-    };
-    if (isWayland()) {
+    const route = native().capPlanRoute(isWayland(), kind, record, process.platform === 'win32', displays.length);
+    const mode = route.select ? 'select' : 'grab';
+    if (route.route === 1) {
       // Draw the single OS-selected source in one window on the cursor display. Its dimensions are unknown.
       let picked: DesktopCapturerSource[];
       try { picked = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 0, height: 0 } }); }
@@ -326,9 +298,9 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
       const source = picked[0];
       if (!source) return { result: { status: 'cancelled' } };
       // The portal cannot reopen a selected source for recording. Record the entire source without still-frame region selection.
-      return { mode: kind === 'area' && !record ? 'select' : 'grab', targets: [{ sourceId: source.id, display: snapshot(cursor), bounds: cursor.bounds, width: 0, height: 0, cursor: true }] };
+      return { mode, targets: [{ sourceId: source.id, display: snapshot(cursor), bounds: cursor.bounds, width: 0, height: 0, cursor: true }] };
     }
-    if (kind === 'window') {
+    if (route.route === 2) {
       if (!sourceId) throw new Error(t('capture.error.noSource'));
       // Reuse recently listed windows. Querying window sources blocks the main process for about 0.25 s on Windows.
       // If the window closed meanwhile, screen acquisition fails in the picker.
@@ -336,31 +308,30 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
         const windows = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
         if (!windows.some(item => item.id === sourceId)) throw new Error(t('capture.error.windowGone'));
       }
-      return { mode: 'grab', targets: [{ sourceId, bounds: cursor.bounds, width: 0, height: 0, cursor: true }] };
+      return { mode, targets: [{ sourceId, bounds: cursor.bounds, width: 0, height: 0, cursor: true }] };
     }
-    if (process.platform === 'win32' && displays.length === 1) {
+    if (route.route === 3) {
       // On Windows display queries block the main process for 0.4–0.75 s (capture itself takes about 35 ms).
       // Use the full desktop directly for one display. Query multiple displays to match sources.
       const only = displays[0]!;
-      return { mode: kind === 'display' ? 'grab' : 'select', targets: [{ sourceId: 'screen:-1:0', display: snapshot(only), bounds: displayBounds(only), ...pixels(only), cursor: true }] };
+      return { mode, targets: [{ sourceId: 'screen:-1:0', display: snapshot(only), ...measureDisplay(only), cursor: true }] };
     }
     const sources = await screenSources();
     const pairs = pairDisplays(sources, displays);
     if (!pairs.length) return { result: { status: 'blocked', reason: 'unsupported' } };
-    const toTarget = (pair: Pair): Target => ({ sourceId: pair.source.id, display: snapshot(pair.display), bounds: displayBounds(pair.display), ...pixels(pair.display), cursor: pair.display.id === cursor.id });
+    const under = native().capCursorFlags(pairs.map(pair => pair.display.id), cursor.id);
+    const toTarget = (pair: Pair, index: number): Target => ({ sourceId: pair.source.id, display: snapshot(pair.display), ...measureDisplay(pair.display), cursor: under[index] === 1 });
     if (kind === 'display') {
-      const own = pairs.find(pair => pair.display.id === cursor.id) ?? pairs[0]!;
-      return { mode: 'grab', targets: [{ ...toTarget(own), cursor: true }] };
+      const own = pairs.findIndex((_pair, index) => under[index] === 1);
+      return { mode, targets: [toTarget(pairs[own]!, own)] };
     }
-    const targets = pairs.map(toTarget);
-    if (!targets.some(item => item.cursor)) targets[0]!.cursor = true;
-    return { mode: 'select', targets };
+    return { mode, targets: pairs.map(toTarget) };
   };
 
   /** In record mode return only source and region (RecordPick). Otherwise capture a still. */
   const run = async (boardId: string, kind: BoardScreenCaptureKind, sourceId: string | undefined, record = false, preset?: CapturePreset, sink?: CaptureSink): Promise<BoardScreenCaptureResult | RecordPick> => {
     const status = permissionForCapture();
-    if (status === 'denied' || status === 'restricted') return { status: 'blocked', reason: 'permission' };
+    if (native().capPermissionRefused(status)) return { status: 'blocked', reason: 'permission' };
     const recheck = status === 'not-determined';
 
     const windows: BrowserWindow[] = [];
@@ -455,13 +426,9 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
         const removed = (): void => { cancel('display-removed'); };
         const changed = (_event: unknown, display: Display, raw: unknown): void => {
           const metrics = Array.isArray(raw) ? raw.map(String) : [];
-          if (metrics.length > 0 && metrics.every(item => item === 'workArea')) return;
           const before = planned.targets.find(item => item.display?.id === display.id)?.display;
-          if (!before) return;
-          const bounds = display.bounds;
-          if (before.scaleFactor === display.scaleFactor
-            && before.bounds.x === bounds.x && before.bounds.y === bounds.y
-            && before.bounds.width === bounds.width && before.bounds.height === bounds.height) return;
+          const shape = ({ scaleFactor, bounds }: { scaleFactor: number; bounds: Rectangle }): number[] => [scaleFactor, bounds.x, bounds.y, bounds.width, bounds.height];
+          if (!native().capDisplayChanged(metrics, before ? shape(before) : [], shape(display))) return;
           cancel(`display-metrics-changed metrics=${metrics.join(',')}`);
         };
         const stops = [
@@ -666,24 +633,22 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
     if (loaded) return;
     loaded = true;
     type Saved = { enabled?: unknown; accelerator?: unknown };
-    const read = (name: KeyName, entry: Saved | null | undefined): boolean => {
-      if (!entry || typeof entry.enabled !== 'boolean' || !validAccelerator(entry.accelerator)) return false;
-      slots[name].config = { enabled: entry.enabled, accelerator: entry.accelerator };
-      slots[name].saved = entry.accelerator;
-      return true;
+    const flag = (entry: Saved | null | undefined): boolean => typeof entry?.enabled === 'boolean';
+    const text = (entry: Saved | null | undefined): string => typeof entry?.accelerator === 'string' ? entry.accelerator : '';
+    const apply = (name: KeyName, entry: Saved): void => {
+      slots[name].config = { enabled: entry.enabled as boolean, accelerator: entry.accelerator as string };
+      slots[name].saved = entry.accelerator as string;
     };
     try {
       // Legacy files omit record. Use the default recording key.
       const saved = readStoredJson(configPath) as Saved & { version?: unknown; record?: Saved | null; notified?: unknown } | null | undefined;
       if (saved === undefined) return;
-      let complete = false;
-      if (saved?.version === 1) {
-        const capture = read('capture', saved);
-        const record = saved.record === undefined || saved.record === null || read('record', saved.record);
-        complete = capture && record;
-        if (Array.isArray(saved.notified)) notified = new Set(saved.notified.filter(key => typeof key === 'string'));
-      }
-      if (!complete) {
+      const record = saved?.record;
+      const found = native().capSavedKeys(numberOf(saved?.version), flag(saved), text(saved), record === undefined || record === null, flag(record), text(record));
+      if (found & 1) apply('capture', saved!);
+      if (found & 2) apply('record', record!);
+      if (found & 8 && Array.isArray(saved!.notified)) notified = new Set(saved!.notified.filter(key => typeof key === 'string'));
+      if (!(found & 4)) {
         new StoredFileUnreadableError(configPath);
         keepFile = true;
       }
@@ -700,16 +665,21 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
   /** Last checked key set. Avoid registering and releasing working keys repeatedly. */
   let probedFor: string | null = null;
 
-  /** Attribute in-use to a duplicate capture or recording key only if the other slot registered it. If neither succeeded, another app holds it. */
-  const sameAsOther = (name: KeyName): boolean => {
-    const other = slots[name === 'capture' ? 'record' : 'capture'].registered;
-    return other !== null && acceleratorKey(other) === acceleratorKey(slots[name].config.accelerator);
+  const mac = process.platform === 'darwin';
+
+  /**
+   * Slots held by another app. Attribute in-use to a duplicate capture or recording key only if the other slot registered it.
+   * If neither succeeded, another app holds it.
+   */
+  const heldOutside = (): KeyName[] => {
+    const { capture, record } = slots;
+    const held = native().capHeldOutside(capture.problem === 'in-use', capture.config.accelerator, capture.registered ?? '',
+      record.problem === 'in-use', record.config.accelerator, record.registered ?? '', mac);
+    return KEY_NAMES.filter((_name, index) => held & (1 << index));
   };
 
   /** Global shortcuts unavailable because another app registered them first. */
-  const globalTaken = (): string[] => KEY_NAMES
-    .filter(name => slots[name].problem === 'in-use' && !sameAsOther(name))
-    .map(name => slots[name].config.accelerator);
+  const globalTaken = (): string[] => heldOutside().map(name => slots[name].config.accelerator);
 
   /**
    * Briefly register and release in-app capture and recording keys globally. Failure indicates another app intercepts them before Lair.
@@ -719,25 +689,24 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
   const probe = (force = false): void => {
     const keys = options.appKeys?.();
     if (!keys || isWayland()) { taken = []; probedFor = null; return; }
-    const enabledOwn = KEY_NAMES.filter(name => slots[name].config.enabled).map(name => acceleratorKey(slots[name].config.accelerator));
+    const enabledOwn = native().capAcceleratorKeys(KEY_NAMES.filter(name => slots[name].config.enabled).map(name => slots[name].config.accelerator), mac);
     const signature = JSON.stringify([enabledOwn, PROBED_COMMANDS.map(id => keys[id] ?? [])]);
     const retryOnly = !force && signature === probedFor;
     if (retryOnly && !taken.length) return;
     probedFor = signature;
-    const own = new Set(enabledOwn);
     const found = new Set<string>();
     const groups = retryOnly ? [taken] : PROBED_COMMANDS.map(id => keys[id] ?? []);
-    for (const group of groups) {
-      for (const key of group) {
-        const accelerator = key.replace(/^CommandOrControl(?=\+)/i, 'CmdOrCtrl');
-        if (key.includes(' ') || !validAccelerator(accelerator) || own.has(acceleratorKey(accelerator)) || found.has(key)) continue;
-        let free = false;
-        try {
-          free = globalShortcut.register(accelerator, () => undefined);
-          if (free) globalShortcut.unregister(accelerator);
-        } catch { free = true; /* Skip unsupported platform accelerators. */ }
-        if (!free) found.add(key);
-      }
+    const candidates = native().capProbeCandidates(groups.flat(), enabledOwn, mac);
+    for (let at = 0; at + 1 < candidates.length; at += 2) {
+      const key = candidates[at]!;
+      const accelerator = candidates[at + 1]!;
+      if (found.has(key)) continue;
+      let free = false;
+      try {
+        free = globalShortcut.register(accelerator, () => undefined);
+        if (free) globalShortcut.unregister(accelerator);
+      } catch { free = true; /* Skip unsupported platform accelerators. */ }
+      if (!free) found.add(key);
     }
     taken = [...found];
   };
@@ -760,8 +729,8 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
   let writing = Promise.resolve();
   const persist = (): Promise<void> => {
     const temporary = `${configPath}.${process.pid}.tmp`;
-    const entry = (name: KeyName): { enabled: boolean; accelerator: string } => ({ enabled: slots[name].config.enabled, accelerator: slots[name].saved });
-    const data = JSON.stringify({ version: 1, ...entry('capture'), record: entry('record'), notified: [...notified] });
+    const { capture, record } = slots;
+    const data = native().capConfigJson(capture.config.enabled, capture.saved, record.config.enabled, record.saved, [...notified]);
     const next = writing.then(async () => {
       // Refuse inside the chain so automatic saves only log and user saves receive the error.
       if (keepFile) throw new StoredFileUnreadableError(configPath);
@@ -869,12 +838,12 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
     slot.problem = null;
     load();
     const current = slot.config;
-    if (!current.enabled) return;
-    if (!validAccelerator(current.accelerator)) slot.problem = 'invalid';
+    const checked = native().capRegisterCheck(current.enabled, current.accelerator, slots[name === 'capture' ? 'record' : 'capture'].registered ?? '');
+    if (checked === 0) return;
+    if (checked === 1) slot.problem = 'invalid';
     else if (isWayland() && !desktopFileInstalled()) slot.problem = 'unavailable';
     else {
-      const other = slots[name === 'capture' ? 'record' : 'capture'].registered;
-      if (other !== null && other.toLowerCase() === current.accelerator.toLowerCase()) slot.problem = 'in-use';
+      if (checked === 2) slot.problem = 'in-use';
       else {
         let ok = false;
         try {
@@ -894,7 +863,6 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
 
   // Silently retry global shortcut registration every 30 s while another program such as a Chrome extension holds the key.
   // Reclaim released keys automatically. Recheck only blocked in-app keys for resolution.
-  const heldOutside = (): KeyName[] => KEY_NAMES.filter(name => slots[name].problem === 'in-use' && !sameAsOther(name));
   const retryHeld = (): void => {
     if (!heldOutside().length && !taken.length) { clearRetry(); return; }
     if (retryTimer !== null) return;
@@ -909,24 +877,17 @@ export function createCaptureOverlay(options: CaptureOverlayOptions): CaptureOve
 
   // Ignore order and alias differences. Remove resolved conflicts so recurrence triggers a new notice.
   const updateNotice = (savingSettings = false): void => {
-    const outside = globalTaken();
-    const held = new Map([...outside, ...taken].map(key => [acceleratorKey(key), key]));
-    const added = [...held.keys()].filter(key => !notified.has(key));
-    if (!added.length && held.size === notified.size) return;
-    if (added.length && notificationsSupported()) {
-      const keys = added.map(key => keyLabel(held.get(key)!)).join(', ');
-      const outsideKeys = new Set(outside.map(acceleratorKey));
+    const notice = native().capNotice(globalTaken(), taken, [...notified], mac);
+    if (!notice.changed) return;
+    if (notice.added && notificationsSupported()) {
+      const { keys, openGeneral } = notice;
       options.log(`capture shortcut taken: ${keys.replace(/[\r\n]/g, ' ')}`);
-      const openGeneral = added.some(key => outsideKeys.has(key));
-      const body = openGeneral && added.some(key => !outsideKeys.has(key))
-        ? t('capture.notify.mixedShortcutTakenBody', {
-          outside: added.filter(key => outsideKeys.has(key)).map(key => keyLabel(held.get(key)!)).join(', '),
-          inside: added.filter(key => !outsideKeys.has(key)).map(key => keyLabel(held.get(key)!)).join(', '),
-        })
+      const body = notice.mixed
+        ? t('capture.notify.mixedShortcutTakenBody', { outside: notice.outside, inside: notice.inside })
         : t(openGeneral ? 'capture.notify.shortcutTakenBody' : 'capture.notify.appShortcutTakenBody', { keys });
       notify(t('capture.notify.shortcutTakenTitle'), body, () => options.showCaptureShortcuts(openGeneral));
     }
-    notified = new Set(held.keys());
+    notified = new Set(notice.held);
     if (!savingSettings) void persist();
   };
 

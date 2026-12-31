@@ -1,0 +1,1420 @@
+// App instance, quit and update startup decisions and files of the desktop main process.
+// TypeScript keeps the Electron calls, dialogs, timers and log lines. Exports carry the life_ prefix,
+// internal names the dl_ prefix. native/uv-errors.pruv is appended to this unit.
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+trusted rust struct Entry { name: String, kind: i64 } = "::pruv_fs::Entry";
+// err after a file call: 0 success, 1 missing, 3 loop, 4 exists, others see last_os_error.
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn readdir(path: str, inout err: i64) -> Vec<Entry> ! fs, alloc ensures true = "::pruv_fs::readdir";
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn chmod(path: str, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::chmod";
+trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::unlink";
+trusted rust fn dl_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+trusted rust fn dl_replace(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+// Plain rename: the source may be a folder.
+trusted rust fn dl_rename(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename";
+trusted rust fn dl_truncate(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_truncate_mode";
+trusted rust fn write_all(inout f: WriteFile, data: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+// Whole file, following links. os is 0 on success, else the OS error number (-1 without one).
+trusted rust fn dl_read_text(path: str, inout os: i64) -> String ! fs, alloc ensures true = "::lair_processes::desktop_life_host::read_text";
+// st_mode with type bits and owner of one lstat snapshot; uid is -1 on Windows. Returns the OS error number or 0.
+trusted rust fn dl_lstat(path: str, inout mode: i64, inout uid: i64) -> i64 ! fs ensures true = "::lair_processes::desktop_life_host::lstat_owned";
+// Modification time of the entry a path reaches; folder is 1 for a directory.
+trusted rust fn dl_follow_stat(path: str, inout folder: i64, inout os: i64) -> f64 ! fs ensures true = "::lair_processes::desktop_life_host::follow_stat";
+// -1 on Windows.
+trusted rust fn dl_current_uid() -> i64 ensures true = "::lair_processes::desktop_life_host::current_uid";
+
+const DL_MAX: i64 = 1099511627776;
+const DL_WORD: i64 = 4294967296;
+const DL_READY_WAIT_MS: f64 = 5000.0;
+const DL_TAKEOVER_LIMIT_MS: f64 = 60000.0;
+const DL_QUIT_TIMEOUT_MS: f64 = 300000.0;
+const DL_QUIT_STALE_MS: f64 = 600000.0;
+const DL_RECORD_GRACE_MS: f64 = 10000.0;
+const DL_DELIVERY_MS: f64 = 15000.0;
+const DL_APPLY_WINDOW_MS: f64 = 900000.0;
+const DL_SAFE_INTEGER: f64 = 9007199254740991.0;
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+fn dl_put(inout out: String, text: str) -> () ! alloc {
+  if len(out) <= DL_MAX-len(text) { out = string_push_str(move out,text); }
+}
+
+fn dl_cat(a: str, b: str) -> String ! alloc {
+  let mut out: String = string_from(a);
+  dl_put(inout out,b);
+  return move out;
+}
+
+fn dl_push(inout out: Vec<String>, text: str) -> () ! alloc {
+  if len(out) < DL_MAX {
+    let item: String = string_from(text);
+    out = vec_push::<String>(move out,move item);
+  }
+}
+
+fn dl_span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn dl_octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn dl_matches(s: str, at: i64, pattern: str) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    if dl_octet(s,at+j) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+// Width of the JS whitespace character at this byte, 0 when it is something else.
+fn dl_space(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = dl_octet(s,at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = dl_octet(s,at+1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = dl_octet(s,at+2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+fn dl_start(s: str) -> i64
+  ensures 0 <= result && result <= len(s)
+{
+  let mut at: i64 = 0;
+  while at < len(s)
+    invariant 0 <= at && at <= len(s)
+    decreases len(s)-at
+  {
+    let width: i64 = dl_space(s,at);
+    if width < 1 || width > len(s)-at { break; }
+    at = at+width;
+  }
+  return at;
+}
+
+// JS String.prototype.trim.
+fn dl_trim(s: str) -> ref str from(s) {
+  let start: i64 = dl_start(s);
+  let mut end: i64 = len(s);
+  for i in 0..len(s) invariant 0 <= end && end <= len(s) {
+    if end <= start { break; }
+    if end >= 1 && dl_space(s,end-1) == 1 { end = end-1; }
+    else if end >= 2 && dl_space(s,end-2) == 2 { end = end-2; }
+    else if end >= 3 && dl_space(s,end-3) == 3 { end = end-3; }
+    else { break; }
+  }
+  return dl_span(s,start,end);
+}
+
+fn dl_escape(inout out: String, c: i64) -> () ! alloc {
+  if c == 34 { dl_put(inout out,"\\\""); }
+  else if c == 92 { dl_put(inout out,"\\\\"); }
+  else if c == 8 { dl_put(inout out,"\\b"); }
+  else if c == 9 { dl_put(inout out,"\\t"); }
+  else if c == 10 { dl_put(inout out,"\\n"); }
+  else if c == 12 { dl_put(inout out,"\\f"); }
+  else if c == 13 { dl_put(inout out,"\\r"); }
+  else if c >= 0 && c < 32 && len(out) <= DL_MAX-16 {
+    let hex: str = "0123456789abcdef";
+    out = string_push_str(move out,"\\u00");
+    out = string_push_char(move out,hex[c/16]);
+    out = string_push_char(move out,hex[c%16]);
+  }
+}
+
+// The text JSON.stringify writes for a string.
+fn dl_quote(inout out: String, s: str) -> () ! alloc {
+  dl_put(inout out,"\"");
+  let mut start: i64 = 0;
+  for i in 0..len(s) {
+    let c: i64 = dl_octet(s,i);
+    if c < 32 || c == 34 || c == 92 {
+      dl_put(inout out,dl_span(s,start,i));
+      dl_escape(inout out,c);
+      start = i+1;
+    }
+  }
+  dl_put(inout out,dl_span(s,start,len(s)));
+  dl_put(inout out,"\"");
+}
+
+fn dl_put_int(inout out: String, n: i64) -> () ! alloc {
+  let digits: String = string_push_int(string_new(),n);
+  dl_put(inout out,digits);
+}
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+
+fn dl_json(text: str) -> crate::json::JsonParse from(text) ! alloc
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_local(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_members(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_counts(variant_field(result, crate::json::JsonParse::Parsed, document))
+{
+  return crate::parse::parse_json(str_bytes(text));
+}
+
+// 0 null, 1 false, 2 true, 3 number, 4 string, 5 array, 6 object, -1 absent.
+fn dl_kind(d: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 { return -1; }
+  return crate::access::kind(d,id);
+}
+
+fn dl_skip(doc: crate::json::JsonDocument, id: i64) -> i64
+  requires 0 <= id && id < len(doc.tape)/6
+  ensures id < result && result <= len(doc.tape)/6
+{ return doc.tape[6*id+3]; }
+
+// A member of an object, the last one for a repeated key as JSON.parse keeps it.
+fn dl_field(d: crate::json::JsonDocument, id: i64, key: str) -> i64
+{
+  if id < 0 || id >= len(d.tape)/6 || d.tape[6*id] != 6 { return -1; }
+  let stop: i64 = dl_skip(d,id);
+  let mut j: i64 = id+1;
+  let mut found: i64 = -1;
+  while j < stop invariant 0 <= j && j <= len(d.tape)/6 decreases stop-j {
+    if j+1 >= len(d.tape)/6 { break; }
+    if crate::access::key_is(d,j,key) { found = j+1; }
+    j = dl_skip(d,j+1);
+  }
+  return found;
+}
+
+// The decoded value of a string, empty for anything else.
+fn dl_string(d: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if dl_kind(d,id) != 4 { return string_new(); }
+  match crate::access::string_text_owned(d,id) {
+    crate::jstr::Text::Decoded(text) => { return string_from(text); }
+    crate::jstr::Text::InternalInvariant(code) => { return string_new(); }
+  }
+}
+
+fn dl_is(d: crate::json::JsonDocument, id: i64, expected: str) -> bool ! alloc {
+  if dl_kind(d,id) != 4 { return false; }
+  let text: String = dl_string(d,id);
+  return string_eq(text,expected);
+}
+
+// NaN for anything but a number.
+fn dl_number(text: str, d: crate::json::JsonDocument, id: i64) -> f64 {
+  if dl_kind(d,id) != 3 { return 0.0 / 0.0; }
+  let span: crate::access::Span = crate::access::raw_span(d,id);
+  if span.status != 0 { return 0.0 / 0.0; }
+  let Some(value) = str_parse_f64(dl_span(text,span.start,span.end)) else { return 0.0 / 0.0; };
+  return value;
+}
+
+fn dl_truthy(text: str, d: crate::json::JsonDocument, id: i64) -> bool ! alloc {
+  let kind: i64 = dl_kind(d,id);
+  if kind == 2 || kind == 5 || kind == 6 { return true; }
+  if kind == 3 {
+    let n: f64 = dl_number(text,d,id);
+    return n > 0.0 || n < 0.0;
+  }
+  if kind == 4 {
+    let value: String = dl_string(d,id);
+    return len(value) > 0;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Numbers, processes and files
+// ---------------------------------------------------------------------------
+
+fn dl_integer(x: f64) -> bool {
+  return f64_is_finite(x) && f64_floor(x) == x;
+}
+
+// process.kill(pid, 0): 0 sent, 1 absent, 2 denied, 3 anything else, including a pid Node refuses.
+fn dl_signal(pid: f64) -> i64 ! proc {
+  if !f64_is_finite(pid) || pid < 1.0 || pid > 2147483647.0 { return 3; }
+  if f64(i64(pid)) != pid { return 3; }
+  return proc_signal_raw(i64(pid),false,0);
+}
+
+fn dl_alive(pid: f64) -> bool ! proc {
+  let status: i64 = dl_signal(pid);
+  return status == 0 || status == 2;
+}
+
+fn dl_canonical(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err == 0 { return move real; }
+  return string_from(path);
+}
+
+fn dl_exists(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  return dl_access(path,0,inout err);
+}
+
+fn dl_join(a: str, b: str) -> String ! alloc { return join(is_windows(),a,b); }
+
+// Whether a read or stat error number is Node's ENOENT.
+fn dl_missing(os: i64) -> bool ! alloc {
+  if !is_windows() { return os == 2; }
+  let name: String = os_error_name(true,os,2);
+  return string_eq(name,"ENOENT");
+}
+
+// A failed file call. TypeScript builds Node's error from call, os or name, path and dest.
+// call stays empty when nothing failed.
+pub struct DlFault { done: bool, call: String, os: i64, name: String, path: String, dest: String }
+
+fn dl_done(done: bool) -> DlFault ! alloc {
+  return DlFault { done: done, call: string_new(), os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+fn dl_fault(call: str, os: i64, err: i64, path: str, dest: str) -> DlFault ! alloc {
+  return DlFault { done: false, call: string_from(call), os: os, name: os_error_name(is_windows(),os,err), path: string_from(path), dest: string_from(dest) };
+}
+
+// Node's writeFileSync(path, text, { mode: 0o600 }).
+fn dl_write(path: str, text: str) -> DlFault ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = dl_truncate(path,384,inout err) else {
+    let os: i64 = last_os_error();
+    return dl_fault("open",os,err,path,"");
+  };
+  let mut f: WriteFile = move opened;
+  write_all(inout f,str_bytes(text),inout err);
+  let mut out: DlFault = dl_done(true);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    out = dl_fault("write",os,err,"","");
+  }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if out.done && closed != 0 {
+    let os: i64 = last_os_error();
+    out = dl_fault("close",os,closed,"","");
+  }
+  return move out;
+}
+
+// ---------------------------------------------------------------------------
+// Launch arguments
+// ---------------------------------------------------------------------------
+
+fn dl_index(items: Vec<String>, first: i64, stop: i64, wanted: str) -> i64
+  ensures -1 <= result && result < len(items)
+{
+  for i in 0..len(items) {
+    if i < first || i >= stop { continue; }
+    if string_eq(vec_get::<String>(items,i),wanted) { return i; }
+  }
+  return -1;
+}
+
+fn dl_prefix_index(items: Vec<String>, stop: i64, prefix: str) -> i64
+  ensures -1 <= result && result < len(items)
+{
+  for i in 0..len(items) {
+    if i >= stop { continue; }
+    let value: ref str = vec_get::<String>(items,i);
+    if dl_matches(value,0,prefix) { return i; }
+  }
+  return -1;
+}
+
+fn dl_after(value: str, prefix: str) -> String ! alloc {
+  return string_from(dl_span(value,len(prefix),len(value)));
+}
+
+// Both '--data-dir=path' and '--data-dir path'. A missing value or another flag gives ''.
+fn dl_data_argument(argv: Vec<String>, stop: i64, flag: str, inout present: bool) -> String ! alloc {
+  let prefix: String = dl_cat(flag,"=");
+  let joined: i64 = dl_prefix_index(argv,stop,prefix);
+  if joined >= 0 {
+    present = true;
+    return dl_after(vec_get::<String>(argv,joined),prefix);
+  }
+  let at: i64 = dl_index(argv,0,stop,flag);
+  if at < 0 { present = false; return string_new(); }
+  present = true;
+  if at < len(argv)-1 && at+1 < stop {
+    let next: ref str = vec_get::<String>(argv,at+1);
+    if !dl_matches(next,0,"--") { return string_from(next); }
+  }
+  return string_new();
+}
+
+pub struct DlLaunch {
+  purpose: String, has_link: bool, link: String, quit: bool, has_backup: bool, backup: String,
+  has_data: bool, data: String, has_root: bool, root: String
+}
+
+pub fn life_classify_launch(argv: Vec<String>, link_flag: str, data_flag: str, start_flag: str) -> DlLaunch ! alloc {
+  let mut out: DlLaunch = DlLaunch { purpose: string_from("normal"), has_link: false, link: string_new(), quit: false,
+    has_backup: false, backup: string_new(), has_data: false, data: string_new(), has_root: false, root: string_new() };
+  let count: i64 = len(argv);
+  let marker: i64 = dl_index(argv,0,count,link_flag);
+  if marker >= 0 {
+    let separator: i64 = dl_index(argv,marker+1,count,"--");
+    if separator >= 0 && separator < len(argv)-1 {
+      let link: ref str = vec_get::<String>(argv,separator+1);
+      if len(dl_trim(link)) > 0 {
+        out.has_link = true;
+        out.link = string_from(link);
+        out.purpose = string_from("link");
+      }
+    }
+    if !out.has_link {
+      let mut present: bool = false;
+      let data: String = dl_data_argument(argv,marker,data_flag,inout present);
+      out.has_data = present;
+      out.data = move data;
+    }
+    return move out;
+  }
+  out.quit = dl_index(argv,0,count,"--lair-quit") >= 0;
+  let backup_prefix: str = "--backup-records-to=";
+  let backup: i64 = dl_prefix_index(argv,count,backup_prefix);
+  if backup >= 0 {
+    out.has_backup = true;
+    out.backup = dl_after(vec_get::<String>(argv,backup),backup_prefix);
+  }
+  let mut present: bool = false;
+  let data: String = dl_data_argument(argv,count,data_flag,inout present);
+  out.has_data = present;
+  out.data = move data;
+  let root_prefix: str = "--work-root=";
+  let joined: i64 = dl_prefix_index(argv,count,root_prefix);
+  if joined >= 0 {
+    out.has_root = true;
+    out.root = dl_after(vec_get::<String>(argv,joined),root_prefix);
+  } else {
+    let at: i64 = dl_index(argv,0,count,"--work-root");
+    if at >= 0 && at < len(argv)-1 {
+      out.has_root = true;
+      out.root = string_from(vec_get::<String>(argv,at+1));
+    }
+  }
+  if out.quit { out.purpose = string_from("quit"); }
+  else if out.has_backup { out.purpose = string_from("backup"); }
+  else if dl_index(argv,0,count,start_flag) >= 0 { out.purpose = string_from("cli-start"); }
+  return move out;
+}
+
+fn dl_with_flags(args: Vec<String>, flags: Vec<String>, link_flag: str) -> Vec<String> ! alloc {
+  let marker: i64 = dl_index(args,0,len(args),link_flag);
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(args) {
+    if i == marker {
+      for j in 0..len(flags) { dl_push(inout out,vec_get::<String>(flags,j)); }
+    }
+    dl_push(inout out,vec_get::<String>(args,i));
+  }
+  if marker < 0 {
+    for j in 0..len(flags) { dl_push(inout out,vec_get::<String>(flags,j)); }
+  }
+  return move out;
+}
+
+fn dl_without_value(args: Vec<String>, flag: str) -> Vec<String> ! alloc {
+  let mut kept: Vec<String> = vec_new::<String>();
+  let prefix: String = dl_cat(flag,"=");
+  let mut skip: bool = false;
+  for i in 0..len(args) {
+    if skip { skip = false; continue; }
+    let value: ref str = vec_get::<String>(args,i);
+    if dl_matches(value,0,prefix) { continue; }
+    if string_eq(value,flag) {
+      if i < len(args)-1 {
+        let next: ref str = vec_get::<String>(args,i+1);
+        if !dl_matches(next,0,"--") { skip = true; }
+      }
+      continue;
+    }
+    dl_push(inout kept,value);
+  }
+  return move kept;
+}
+
+pub fn life_with_launch_flags(args: Vec<String>, flags: Vec<String>, link_flag: str) -> Vec<String> ! alloc {
+  return dl_with_flags(args,flags,link_flag);
+}
+
+pub fn life_without_value_flag(args: Vec<String>, flag: str) -> Vec<String> ! alloc {
+  return dl_without_value(args,flag);
+}
+
+// '--work-root' and the data directory flag consume a value, which may look like a flag.
+pub fn life_without_standalone_flag(args: Vec<String>, flag: str, data_flag: str) -> Vec<String> ! alloc {
+  let mut kept: Vec<String> = vec_new::<String>();
+  let mut slot: bool = false;
+  for i in 0..len(args) {
+    let value: ref str = vec_get::<String>(args,i);
+    if slot { slot = false; dl_push(inout kept,value); continue; }
+    if string_eq(value,"--work-root") || string_eq(value,data_flag) { slot = true; dl_push(inout kept,value); continue; }
+    if !string_eq(value,flag) { dl_push(inout kept,value); }
+  }
+  return move kept;
+}
+
+pub fn life_has_standalone_flag(args: Vec<String>, flag: str, data_flag: str) -> bool ! alloc {
+  let mut slot: bool = false;
+  for i in 0..len(args) {
+    if slot { slot = false; continue; }
+    let value: ref str = vec_get::<String>(args,i);
+    if string_eq(value,"--work-root") || string_eq(value,data_flag) { slot = true; }
+    else if string_eq(value,flag) { return true; }
+  }
+  return false;
+}
+
+pub fn life_link_registration_wanted(windows: bool, packaged: bool, purpose: str, has_data: bool, env_set: bool) -> bool {
+  return windows && packaged && !string_eq(purpose,"link") && !has_data && !env_set;
+}
+
+// ---------------------------------------------------------------------------
+// Data directory
+// ---------------------------------------------------------------------------
+
+// action: unusable (report and exit), failed (stat error), given, env, legacy, fresh.
+// tighten: 0 untouched, 1 changed to 0700 from mode, 2 failed with the fault fields.
+pub struct DlDataDir {
+  action: String, path: String, tighten: i64, mode: i64,
+  call: String, os: i64, name: String, fault_path: String
+}
+
+fn dl_choice(action: str, path: str) -> DlDataDir ! alloc {
+  return DlDataDir { action: string_from(action), path: string_from(path), tighten: 0, mode: 0,
+    call: string_new(), os: 0, name: string_new(), fault_path: string_new() };
+}
+
+// Only a real folder of the current user is changed. Windows has no POSIX mode.
+fn dl_tighten(inout out: DlDataDir, folder: str) -> () ! fs, alloc {
+  if is_windows() || !dl_exists(folder) { return; }
+  let mut mode: i64 = 0;
+  let mut uid: i64 = -1;
+  let os: i64 = dl_lstat(folder,inout mode,inout uid);
+  if os != 0 {
+    out.tighten = 2;
+    out.call = string_from("lstat");
+    out.os = os;
+    out.name = os_error_name(is_windows(),os,2);
+    out.fault_path = string_from(folder);
+    return;
+  }
+  if (mode/4096)%16 != 4 || uid != dl_current_uid() { return; }
+  if mode%64 == 0 { return; }
+  let mut err: i64 = 0;
+  chmod(folder,448,inout err);
+  if err != 0 {
+    let last: i64 = last_os_error();
+    out.tighten = 2;
+    out.call = string_from("chmod");
+    out.os = last;
+    out.name = os_error_name(is_windows(),last,err);
+    out.fault_path = string_from(folder);
+    return;
+  }
+  out.tighten = 1;
+  out.mode = mode%512;
+}
+
+pub fn life_data_directory(has_given: bool, given: str, purpose: str, from_env: str, app_data: str,
+  legacy_name: str, database: str, default_name: str) -> DlDataDir ! fs, alloc {
+  if has_given {
+    if len(given) == 0 { return dl_choice("unusable",""); }
+    if dl_exists(given) {
+      let mut folder: i64 = 0;
+      let mut os: i64 = 0;
+      let modified: f64 = dl_follow_stat(given,inout folder,inout os);
+      if os != 0 {
+        let mut failed: DlDataDir = dl_choice("failed","");
+        failed.call = string_from("stat");
+        failed.os = os;
+        failed.name = os_error_name(is_windows(),os,2);
+        failed.fault_path = string_from(given);
+        return move failed;
+      }
+      if folder != 1 { return dl_choice("unusable",""); }
+    } else if !(string_eq(purpose,"normal") || string_eq(purpose,"cli-start")) {
+      return dl_choice("unusable","");
+    }
+    return dl_choice("given",given);
+  }
+  if len(from_env) > 0 { return dl_choice("env",from_env); }
+  let legacy: String = dl_join(app_data,legacy_name);
+  let data: String = dl_join(legacy,database);
+  if dl_exists(data) { return dl_choice("legacy",legacy); }
+  let fresh: String = dl_join(app_data,default_name);
+  let mut out: DlDataDir = dl_choice("fresh",fresh);
+  dl_tighten(inout out,fresh);
+  return move out;
+}
+
+pub fn life_canonical_path(path: str) -> String ! fs, alloc { return dl_canonical(path); }
+
+// ---------------------------------------------------------------------------
+// Instance record
+// ---------------------------------------------------------------------------
+
+// Days of each month, 0 for a month that does not exist.
+fn dl_month_days(year: i64, month: i64) -> i64 {
+  if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 { return 31; }
+  if month == 4 || month == 6 || month == 9 || month == 11 { return 30; }
+  if month != 2 || year < 0 { return 0; }
+  if year%4 == 0 && (year%100 != 0 || year%400 == 0) { return 29; }
+  return 28;
+}
+
+fn dl_digits(s: str, at: i64, count: i64) -> i64
+  ensures -1 <= result && result <= 9999
+{
+  if at < 0 || count < 0 || count > 4 || at > len(s)-count { return -1; }
+  let mut value: i64 = 0;
+  for i in 0..count
+    invariant -1 <= value && value <= 9999
+  {
+    let c: i64 = dl_octet(s,at+i);
+    if c < 48 || c > 57 || value < 0 || value > 999 { return -1; }
+    value = value*10+(c-48);
+  }
+  return value;
+}
+
+// YYYYMMDDTHHMMSSZ-<10 lowercase hex> naming a real UTC time.
+fn dl_build_valid(s: str) -> bool {
+  if len(s) != 27 { return false; }
+  if dl_octet(s,8) != 84 || dl_octet(s,15) != 90 || dl_octet(s,16) != 45 { return false; }
+  for i in 17..27 {
+    let c: i64 = dl_octet(s,i);
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false; }
+  }
+  let year: i64 = dl_digits(s,0,4);
+  let month: i64 = dl_digits(s,4,2);
+  let day: i64 = dl_digits(s,6,2);
+  let hour: i64 = dl_digits(s,9,2);
+  let minute: i64 = dl_digits(s,11,2);
+  let second: i64 = dl_digits(s,13,2);
+  if year < 0 || month < 0 || day < 1 || day > dl_month_days(year,month) { return false; }
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59;
+}
+
+fn dl_newer(candidate: str, current: str) -> bool {
+  if !dl_build_valid(candidate) || !dl_build_valid(current) { return false; }
+  for i in 0..15 {
+    let a: i64 = dl_octet(candidate,i);
+    let b: i64 = dl_octet(current,i);
+    if a != b { return a > b; }
+  }
+  return false;
+}
+
+pub fn life_newer_build(candidate: str, current: str) -> bool { return dl_newer(candidate,current); }
+
+pub fn life_process_alive(pid: f64) -> bool ! proc { return dl_alive(pid); }
+
+fn dl_instance_path(data_directory: str) -> String ! alloc { return dl_join(data_directory,"instance.json"); }
+
+pub fn life_write_instance_record(data_directory: str, executable: str, build: str, packaged: bool, pid: i64,
+  started_at: str) -> bool ! fs, alloc {
+  let path: String = dl_instance_path(data_directory);
+  let real: String = dl_canonical(executable);
+  let mut text: String = string_from("{\"version\":1,\"execPath\":");
+  dl_quote(inout text,real);
+  dl_put(inout text,",\"build\":");
+  dl_quote(inout text,build);
+  dl_put(inout text,",\"packaged\":");
+  dl_put(inout text,if packaged { "true" } else { "false" });
+  dl_put(inout text,",\"pid\":");
+  dl_put_int(inout text,pid);
+  dl_put(inout text,",\"startedAt\":");
+  dl_quote(inout text,started_at);
+  dl_put(inout text,",\"waitsForReady\":true}");
+  let written: DlFault = dl_write(path,text);
+  return written.done;
+}
+
+pub struct DlRecord { found: bool, exec_path: String, build: String, has_packaged: bool, packaged: bool, waits_for_ready: bool }
+
+fn dl_no_record() -> DlRecord ! alloc {
+  return DlRecord { found: false, exec_path: string_new(), build: string_new(), has_packaged: false, packaged: false, waits_for_ready: false };
+}
+
+// A record is valid only while its process runs.
+fn dl_record(data_directory: str) -> DlRecord ! fs, proc, alloc {
+  let path: String = dl_instance_path(data_directory);
+  let mut os: i64 = 0;
+  let text: String = dl_read_text(path,inout os);
+  if os != 0 { return dl_no_record(); }
+  let parsed: crate::json::JsonParse = dl_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return dl_no_record(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let pid: f64 = dl_number(text,doc,dl_field(doc,0,"pid"));
+      if !dl_alive(pid) { return dl_no_record(); }
+      let version: f64 = dl_number(text,doc,dl_field(doc,0,"version"));
+      if version != 1.0 { return dl_no_record(); }
+      let executable: String = dl_string(doc,dl_field(doc,0,"execPath"));
+      if len(executable) == 0 { return dl_no_record(); }
+      let mut out: DlRecord = dl_no_record();
+      out.found = true;
+      out.exec_path = move executable;
+      let build: i64 = dl_field(doc,0,"build");
+      if dl_kind(doc,build) == 4 { out.build = dl_string(doc,build); }
+      else { out.build = string_from("unknown"); }
+      let packaged: i64 = dl_kind(doc,dl_field(doc,0,"packaged"));
+      out.has_packaged = packaged == 1 || packaged == 2;
+      out.packaged = packaged == 2;
+      out.waits_for_ready = dl_kind(doc,dl_field(doc,0,"waitsForReady")) == 2;
+      return move out;
+    }
+  }
+}
+
+pub fn life_read_instance_record(data_directory: str) -> DlRecord ! fs, proc, alloc {
+  return dl_record(data_directory);
+}
+
+// A successor may already have replaced the record, so only the own one is removed.
+pub fn life_remove_instance_record(data_directory: str, pid: i64) -> bool ! fs, alloc {
+  let path: String = dl_instance_path(data_directory);
+  let mut os: i64 = 0;
+  let text: String = dl_read_text(path,inout os);
+  if os != 0 { return false; }
+  let parsed: crate::json::JsonParse = dl_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return false; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let saved: f64 = dl_number(text,doc,dl_field(doc,0,"pid"));
+      if saved != f64(pid) { return false; }
+      let mut err: i64 = 0;
+      unlink(path,inout err);
+      return err == 0;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Quit requests
+// ---------------------------------------------------------------------------
+
+fn dl_quit_id(s: str) -> bool {
+  if len(s) != 36 { return false; }
+  for i in 0..36 {
+    let c: i64 = dl_octet(s,i);
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) || c == 45) { return false; }
+  }
+  return true;
+}
+
+pub fn life_is_quit_id(value: str) -> bool { return dl_quit_id(value); }
+
+fn dl_result_path(data_directory: str, quit_id: str) -> String ! alloc {
+  let folder: String = dl_join(data_directory,"quit-requests");
+  let name: String = dl_cat(quit_id,".json");
+  return dl_join(folder,name);
+}
+
+fn dl_clean(data_directory: str, now: f64) -> () ! fs, alloc {
+  let folder: String = dl_join(data_directory,"quit-requests");
+  let limit: f64 = now - DL_QUIT_STALE_MS;
+  let mut err: i64 = 0;
+  let entries: Vec<Entry> = readdir(folder,inout err);
+  if err != 0 { return; }
+  for i in 0..len(entries) {
+    let entry: ref Entry = vec_get::<Entry>(entries,i);
+    if !(dl_matches(entry.name,len(entry.name)-5,".json") || dl_matches(entry.name,len(entry.name)-4,".tmp")) { continue; }
+    let file: String = dl_join(folder,entry.name);
+    let mut directory: i64 = 0;
+    let mut os: i64 = 0;
+    let modified: f64 = dl_follow_stat(file,inout directory,inout os);
+    if os == 0 && modified < limit {
+      let mut gone: i64 = 0;
+      unlink(file,inout gone);
+    }
+  }
+}
+
+pub fn life_clean_quit_requests(data_directory: str, now: f64) -> bool ! fs, alloc {
+  dl_clean(data_directory,now);
+  return true;
+}
+
+// Write a temporary file and rename it. done is false with an empty call for an invalid id.
+pub fn life_write_quit_outcome(data_directory: str, quit_id: str, outcome: str, pid: i64, now: f64, stamp: str) -> DlFault ! fs, alloc {
+  if !dl_quit_id(quit_id) { return dl_done(false); }
+  dl_clean(data_directory,now);
+  let target: String = dl_result_path(data_directory,quit_id);
+  let mut temp: String = dl_cat(target,".");
+  dl_put_int(inout temp,pid);
+  dl_put(inout temp,".tmp");
+  let folder: String = dl_join(data_directory,"quit-requests");
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,511,inout err);
+  let mut out: DlFault = dl_done(true);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    out = dl_fault("mkdir",os,err,folder,"");
+  } else {
+    let mut text: String = string_from("{\"outcome\":");
+    dl_quote(inout text,outcome);
+    dl_put(inout text,",\"at\":");
+    dl_quote(inout text,stamp);
+    dl_put(inout text,"}");
+    out = dl_write(temp,text);
+  }
+  if out.done {
+    dl_replace(temp,target,inout err);
+    if err != 0 {
+      let os: i64 = last_os_error();
+      out = dl_fault("rename",os,err,temp,target);
+    }
+  }
+  if !out.done {
+    let mut gone: i64 = 0;
+    unlink(temp,inout gone);
+  }
+  return move out;
+}
+
+// -1 missing record, 0 unreadable, else the recorded pid.
+fn dl_record_pid(data_directory: str) -> f64 ! fs, alloc {
+  let path: String = dl_instance_path(data_directory);
+  let mut os: i64 = 0;
+  let text: String = dl_read_text(path,inout os);
+  if os != 0 {
+    if dl_missing(os) { return -1.0; }
+    return 0.0;
+  }
+  let parsed: crate::json::JsonParse = dl_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 0.0; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let pid: f64 = dl_number(text,doc,dl_field(doc,0,"pid"));
+      if dl_integer(pid) && pid > 0.0 { return pid; }
+      return 0.0;
+    }
+  }
+}
+
+// The recorded pid, or 0 when the record or its process is gone.
+fn dl_instance_pid(data_directory: str) -> f64 ! fs, proc, alloc {
+  let pid: f64 = dl_record_pid(data_directory);
+  if !(pid > 0.0) { return 0.0; }
+  if dl_signal(pid) == 1 { return 0.0; }
+  return pid;
+}
+
+pub fn life_read_instance_pid(data_directory: str) -> f64 ! fs, proc, alloc {
+  return dl_instance_pid(data_directory);
+}
+
+// The outcome member of a result file: its text when it is a string, and its JS truthiness.
+struct DlSeen { has_text: bool, text: String, truthy: bool }
+
+fn dl_seen(path: str) -> DlSeen ! fs, alloc {
+  let mut os: i64 = 0;
+  let text: String = dl_read_text(path,inout os);
+  if os != 0 { return DlSeen { has_text: false, text: string_new(), truthy: false }; }
+  let parsed: crate::json::JsonParse = dl_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return DlSeen { has_text: false, text: string_new(), truthy: false }; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let id: i64 = dl_field(doc,0,"outcome");
+      let truthy: bool = dl_truthy(text,doc,id);
+      let value: String = dl_string(doc,id);
+      return DlSeen { has_text: dl_kind(doc,id) == 4, text: move value, truthy: truthy };
+    }
+  }
+}
+
+pub fn life_takeover_outcome(data_directory: str, id: str) -> Option<String> ! fs, alloc {
+  if !dl_quit_id(id) { return None::<String>; }
+  let path: String = dl_result_path(data_directory,id);
+  let seen: DlSeen = dl_seen(path);
+  if !seen.has_text { return None::<String>; }
+  return Some::<String>(string_from(seen.text));
+}
+
+// The pid to wait for, or 0 after removing the result file when there is nothing to wait for.
+pub fn life_quit_start(data_directory: str, quit_id: str) -> f64 ! fs, proc, alloc {
+  let pid: f64 = dl_instance_pid(data_directory);
+  if !(pid > 0.0) {
+    let path: String = dl_result_path(data_directory,quit_id);
+    let mut err: i64 = 0;
+    unlink(path,inout err);
+  }
+  return pid;
+}
+
+// action: wait, cancelled, gone, changed, undelivered, timeout. grace_start is negative while unset.
+pub struct DlTick { action: String, grace_start: f64, delivered: bool }
+
+// One poll of the quit wait. The result file is removed before every final action.
+pub fn life_quit_tick(data_directory: str, quit_id: str, pid: f64, started_at: f64, grace_start: f64,
+  delivered: bool, now: f64) -> DlTick ! fs, proc, alloc {
+  let path: String = dl_result_path(data_directory,quit_id);
+  let record: f64 = dl_record_pid(data_directory);
+  let mut grace: f64 = grace_start;
+  if record == pid { grace = -1.0; }
+  else if record != 0.0 && grace < 0.0 { grace = now; }
+  let seen: DlSeen = dl_seen(path);
+  let cancelled: bool = seen.has_text && string_eq(seen.text,"cancelled");
+  let mut got: bool = delivered;
+  if seen.has_text && (string_eq(seen.text,"received") || string_eq(seen.text,"busy") || cancelled) { got = true; }
+  let expired: bool = grace >= 0.0 && now - grace >= DL_RECORD_GRACE_MS;
+  let mut action: String = string_from("wait");
+  if cancelled { action = string_from("cancelled"); }
+  else if dl_signal(pid) == 1 { action = string_from("gone"); }
+  else if expired {
+    // Reread just before the grace expires: still missing or another pid.
+    let again: f64 = dl_record_pid(data_directory);
+    if again < 0.0 || (again > 0.0 && again != pid) { action = string_from("changed"); }
+    else { grace = -1.0; }
+  }
+  else if !got && now - started_at >= DL_DELIVERY_MS { action = string_from("undelivered"); }
+  else if now >= started_at + DL_QUIT_TIMEOUT_MS { action = string_from("timeout"); }
+  if !string_eq(action,"wait") {
+    let mut err: i64 = 0;
+    unlink(path,inout err);
+  }
+  return DlTick { action: move action, grace_start: grace, delivered: got };
+}
+
+// ---------------------------------------------------------------------------
+// Instance takeover and requests of other instances
+// ---------------------------------------------------------------------------
+
+// conflict: --lair-quit with a backup request. refused: what to do when the lock is held elsewhere.
+pub struct DlClaim { conflict: bool, no_prompt: bool, refused: String }
+
+pub fn life_claim_plan(argv: Vec<String>, quit: bool, has_backup: bool, purpose: str) -> DlClaim ! alloc {
+  let mut refused: str = "takeover";
+  if quit && !has_backup { refused = "wait"; }
+  else if quit || has_backup || string_eq(purpose,"link") || string_eq(purpose,"cli-start") { refused = "quit"; }
+  let no_prompt: bool = quit && dl_index(argv,0,len(argv),"--lair-quit-no-prompt") >= 0;
+  return DlClaim { conflict: quit && has_backup, no_prompt: no_prompt, refused: string_from(refused) };
+}
+
+// action: dev-conflict, quit or takeover.
+pub struct DlTakeover { action: String, exec_path: String }
+
+pub fn life_takeover_start(data_directory: str, app_build: str, packaged: bool) -> DlTakeover ! fs, proc, alloc {
+  let previous: DlRecord = dl_record(data_directory);
+  // A development run never asks an installed or unknown instance to quit.
+  if !packaged && !(previous.found && previous.has_packaged && !previous.packaged) {
+    return DlTakeover { action: string_from("dev-conflict"), exec_path: string_new() };
+  }
+  if !previous.found || !previous.waits_for_ready || !dl_newer(app_build,previous.build) {
+    return DlTakeover { action: string_from("quit"), exec_path: string_new() };
+  }
+  return DlTakeover { action: string_from("takeover"), exec_path: string_from(previous.exec_path) };
+}
+
+pub fn life_takeover_expired(started_at: f64, now: f64) -> bool {
+  return !(now < started_at + DL_TAKEOVER_LIMIT_MS);
+}
+
+// stop (deadline passed), exit (cancelled or never accepted) or try (request the lock).
+pub fn life_takeover_tick(data_directory: str, id: str, requested: bool, started_at: f64, now: f64) -> String ! fs, alloc {
+  if !(now < started_at + DL_TAKEOVER_LIMIT_MS) { return string_from("stop"); }
+  let mut cancelled: bool = false;
+  let mut answered: bool = false;
+  if requested && dl_quit_id(id) {
+    let path: String = dl_result_path(data_directory,id);
+    let seen: DlSeen = dl_seen(path);
+    cancelled = seen.has_text && string_eq(seen.text,"cancelled");
+    answered = seen.truthy;
+  }
+  if cancelled || (!answered && now >= started_at + DL_READY_WAIT_MS) { return string_from("exit"); }
+  return string_from("try");
+}
+
+fn dl_still_ready(pid: f64, started_at: f64, now: f64) -> bool ! proc {
+  if !(now < started_at + DL_TAKEOVER_LIMIT_MS) { return false; }
+  return dl_alive(pid);
+}
+
+pub fn life_takeover_still_ready(pid: f64, started_at: f64, now: f64) -> bool ! proc {
+  return dl_still_ready(pid,started_at,now);
+}
+
+// action: ignore, mismatch, ready, ready-expired, reject, wait, link, quit-tracked, quit, backup, argv-link, window.
+// delay is the ready wait left for 'wait'; unprompted belongs to 'quit-tracked'.
+pub struct DlSecond { action: String, delay: f64, unprompted: bool }
+
+fn dl_second(action: str) -> DlSecond ! alloc {
+  return DlSecond { action: string_from(action), delay: 0.0, unprompted: false };
+}
+
+// data_json is JSON.stringify of the sender's additional data. The pending fields describe the takeover
+// this instance already waits for under the same id.
+pub fn life_second_instance(data_json: str, folder: str, app_build: str, has_explicit: bool, explicit: str,
+  resolved: str, plan_quit: bool, plan_link: bool, has_pending: bool, pending_pid: f64, pending_started: f64,
+  pending_build: str, pending_exec: str, now: f64) -> DlSecond ! fs, proc, alloc {
+  let parsed: crate::json::JsonParse = dl_json(data_json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return dl_second("ignore"); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let takeover: i64 = dl_field(doc,0,"takeover");
+      let asked: bool = dl_truthy(data_json,doc,takeover);
+      let id_field: i64 = dl_field(doc,takeover,"id");
+      let mut valid_id: bool = false;
+      if dl_kind(doc,id_field) == 4 {
+        let id: String = dl_string(doc,id_field);
+        valid_id = dl_quit_id(id);
+      }
+      let ready: i64 = dl_kind(doc,dl_field(doc,takeover,"ready"));
+      // A prepare signal alone creates no new wait.
+      if ready == 2 && (!valid_id || !has_pending) { return dl_second("ignore"); }
+      // The sender's resolved directory wins; arguments are read only for older senders without it.
+      let directory: i64 = dl_field(doc,0,"dataDirectory");
+      let same: bool = dl_is(doc,directory,folder);
+      if directory >= 0 {
+        if !same { return dl_second("mismatch"); }
+      } else if has_explicit {
+        if len(explicit) == 0 { return dl_second("mismatch"); }
+        let real: String = dl_canonical(resolved);
+        if !string_eq(real,folder) { return dl_second("mismatch"); }
+      }
+      if asked {
+        if !valid_id { return dl_second("ignore"); }
+        let pid: f64 = dl_number(data_json,doc,dl_field(doc,takeover,"pid"));
+        let started: f64 = dl_number(data_json,doc,dl_field(doc,takeover,"startedAt"));
+        let build: i64 = dl_field(doc,takeover,"build");
+        let executable: i64 = dl_field(doc,takeover,"execPath");
+        let packaged: bool = dl_kind(doc,dl_field(doc,takeover,"packaged")) == 2;
+        if ready == 2 {
+          if !(pid == pending_pid && started == pending_started && dl_is(doc,build,pending_build)
+            && dl_is(doc,executable,pending_exec) && same && packaged) { return dl_second("ignore"); }
+          if now >= pending_started + DL_READY_WAIT_MS { return dl_second("ready-expired"); }
+          if !dl_still_ready(pending_pid,pending_started,now) { return dl_second("ready-expired"); }
+          return dl_second("ready");
+        }
+        // Repeated requests without a prepare signal cannot trigger an exit.
+        if ready != 1 || has_pending { return dl_second("ignore"); }
+        if !same || !packaged || dl_kind(doc,build) != 4 { return dl_second("reject"); }
+        let candidate: String = dl_string(doc,build);
+        if !dl_newer(candidate,app_build) || dl_kind(doc,executable) != 4 { return dl_second("reject"); }
+        let path: String = dl_string(doc,executable);
+        if len(path) == 0 || !dl_alive(pid) { return dl_second("reject"); }
+        if !(dl_integer(started) && started <= DL_SAFE_INTEGER && started >= -9007199254740991.0) { return dl_second("reject"); }
+        if started > now || now >= started + DL_READY_WAIT_MS { return dl_second("reject"); }
+        let mut wait: DlSecond = dl_second("wait");
+        wait.delay = started + DL_READY_WAIT_MS - now;
+        return move wait;
+      }
+      if dl_kind(doc,dl_field(doc,0,"lairLink")) == 4 { return dl_second("link"); }
+      let quit: bool = dl_kind(doc,dl_field(doc,0,"lairQuit")) == 2;
+      let quit_field: i64 = dl_field(doc,0,"quitId");
+      let mut tracked: bool = false;
+      if quit && dl_kind(doc,quit_field) == 4 {
+        let quit_id: String = dl_string(doc,quit_field);
+        tracked = dl_quit_id(quit_id);
+      }
+      if tracked {
+        let mut out: DlSecond = dl_second("quit-tracked");
+        out.unprompted = dl_kind(doc,dl_field(doc,0,"lairQuitNoPrompt")) == 2;
+        return move out;
+      }
+      if quit || plan_quit { return dl_second("quit"); }
+      if dl_kind(doc,dl_field(doc,0,"lairBackupTo")) == 4 { return dl_second("backup"); }
+      if plan_link { return dl_second("argv-link"); }
+      return dl_second("window");
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Private paths and Windows ACL reports
+// ---------------------------------------------------------------------------
+
+// fault is empty, kind, mode or owner. A failed lstat fills call.
+pub struct DlPrivate { fault: String, call: String, os: i64, name: String, path: String, dest: String }
+
+fn dl_private(fault: str) -> DlPrivate ! alloc {
+  return DlPrivate { fault: string_from(fault), call: string_new(), os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+pub fn life_private_path_fault(path: str, wanted: str) -> DlPrivate ! fs, alloc {
+  let mut mode: i64 = 0;
+  let mut uid: i64 = -1;
+  let os: i64 = dl_lstat(path,inout mode,inout uid);
+  if os != 0 {
+    let mut failed: DlPrivate = dl_private("");
+    failed.call = string_from("lstat");
+    failed.os = os;
+    failed.name = os_error_name(is_windows(),os,2);
+    failed.path = string_from(path);
+    return move failed;
+  }
+  // File type of st_mode: 4 directory, 8 regular file, 12 socket. A symbolic link is none of them.
+  let format: i64 = (mode/4096)%16;
+  let expected: i64 = if string_eq(wanted,"socket") { 12 } else if string_eq(wanted,"record") { 8 } else { 4 };
+  if format != expected { return dl_private("kind"); }
+  if string_eq(wanted,"data") {
+    // No group or other write bit.
+    if (mode/2)%2 != 0 || (mode/16)%2 != 0 { return dl_private("mode"); }
+  } else {
+    let exact: i64 = if string_eq(wanted,"folder") { 448 } else { 384 };
+    if mode%512 != exact { return dl_private("mode"); }
+  }
+  let user: i64 = dl_current_uid();
+  if user >= 0 && uid != user { return dl_private("owner"); }
+  return dl_private("");
+}
+
+// S-1-<digits>(-<digits>)+
+fn dl_sid(s: str) -> bool {
+  if !dl_matches(s,0,"S-1-") { return false; }
+  let mut digit: bool = false;
+  let mut grouped: bool = false;
+  for i in 4..len(s) {
+    let c: i64 = dl_octet(s,i);
+    if c >= 48 && c <= 57 { digit = true; }
+    else if c == 45 && digit { grouped = true; digit = false; }
+    else { return false; }
+  }
+  return digit && grouped;
+}
+
+// Number.parseInt(s, 10) reduced to unsigned 32 bits, -1 for NaN.
+fn dl_int32(s: str) -> i64 {
+  let mut first: i64 = dl_start(s);
+  let mut negative: bool = false;
+  if first < len(s) {
+    let sign: i64 = dl_octet(s,first);
+    if sign == 43 || sign == 45 { negative = sign == 45; first = first+1; }
+  }
+  let mut n: i64 = 0;
+  let mut seen: bool = false;
+  for i in 0..len(s)
+    invariant 0 <= n && n < DL_WORD
+  {
+    if i < first { continue; }
+    let c: i64 = dl_octet(s,i);
+    if c < 48 || c > 57 { break; }
+    n = (n*10+(c-48))%DL_WORD;
+    seen = true;
+  }
+  if !seen { return -1; }
+  if negative && n > 0 { return DL_WORD-n; }
+  return n;
+}
+
+// Whether two unsigned 32 bit masks share a bit.
+fn dl_overlap(a: i64, b: i64) -> bool {
+  let mut x: i64 = a;
+  let mut y: i64 = b;
+  for k in 0..32 {
+    if x%2 == 1 && y%2 == 1 { return true; }
+    x = x/2;
+    y = y/2;
+  }
+  return false;
+}
+
+// The n-th field of a row split at single spaces, empty when it has none.
+fn dl_column(s: str, n: i64) -> ref str from(s) {
+  let mut start: i64 = 0;
+  let mut seen: i64 = 0;
+  for i in 0..len(s) {
+    if dl_octet(s,i) == 32 {
+      if seen == n { return dl_span(s,start,i); }
+      if seen < DL_MAX { seen = seen+1; }
+      start = i+1;
+    }
+  }
+  if seen == n { return dl_span(s,start,len(s)); }
+  return dl_span(s,0,0);
+}
+
+struct DlAcl { user: String, owner: String, ended: bool, reparse: bool, open: bool, unsure: bool, entries: bool }
+
+fn dl_acl_line(inout a: DlAcl, line: str, mask: i64) -> () ! alloc {
+  let row: ref str = dl_trim(line);
+  let label: ref str = dl_column(row,0);
+  let sid: ref str = dl_column(row,1);
+  if string_eq(label,"REPARSE") { a.reparse = true; }
+  else if string_eq(label,"USER") {
+    if dl_sid(sid) { a.user = string_from(sid); }
+    else { a.user = string_new(); }
+  }
+  else if string_eq(label,"OWNER") { a.owner = string_from(sid); }
+  else if string_eq(label,"END") { a.ended = true; }
+  else if string_eq(label,"ACE") {
+    a.entries = true;
+    let access: ref str = dl_column(row,2);
+    if !string_eq(access,"Allow") { return; }
+    let value: i64 = dl_int32(dl_column(row,3));
+    if !dl_sid(sid) || value < 0 { a.unsure = true; return; }
+    if !dl_overlap(value,mask) { return; }
+    let only: ref str = dl_column(row,4);
+    if string_eq(sid,a.user) || string_eq(sid,"S-1-5-18") || string_eq(sid,"S-1-5-32-544")
+      || (string_eq(sid,"S-1-3-0") && string_eq(only,"1")) { return; }
+    a.open = true;
+  }
+}
+
+// mask is the unsigned 32 bit form of the rights that make an entry unsafe.
+pub fn life_judge_acl_report(output: str, mask: i64) -> String ! alloc {
+  let mut a: DlAcl = DlAcl { user: string_new(), owner: string_new(), ended: false, reparse: false, open: false, unsure: false, entries: false };
+  let mut start: i64 = 0;
+  for i in 0..len(output) {
+    if dl_octet(output,i) != 10 { continue; }
+    dl_acl_line(inout a,dl_span(output,start,i),mask);
+    start = i+1;
+  }
+  dl_acl_line(inout a,dl_span(output,start,len(output)),mask);
+  if a.reparse { return string_from("reparse"); }
+  if len(a.user) == 0 || !a.ended || !a.entries { return string_from("unknown"); }
+  if !dl_sid(a.owner) { a.unsure = true; }
+  else if !string_eq(a.owner,a.user) && !string_eq(a.owner,"S-1-5-32-544") { a.open = true; }
+  if a.open { return string_from("unsafe"); }
+  if a.unsure { return string_from("unknown"); }
+  return string_from("ok");
+}
+
+// ---------------------------------------------------------------------------
+// Update startup
+// ---------------------------------------------------------------------------
+
+// Stages a trial launch of this build can be in.
+fn dl_trial_stage(stage: str) -> bool {
+  return string_eq(stage,"swapped") || string_eq(stage,"launched");
+}
+
+pub fn life_trial_start(stage: str, to_build: str, app_build: str) -> bool {
+  return dl_trial_stage(stage) && string_eq(to_build,app_build);
+}
+
+// Whether the rollback helper of the latest record is worth checking before failing a trial.
+pub fn life_trial_helper_wanted(resumed: bool, same_job: bool, stage: str, active: Vec<String>) -> bool {
+  if !same_job { return false; }
+  if !resumed { return dl_trial_stage(stage); }
+  return dl_index(active,0,len(active),stage) >= 0;
+}
+
+pub fn life_helper_can_roll_back(state: str) -> bool {
+  return string_eq(state,"running") || string_eq(state,"unverified");
+}
+
+// The longest prefix within limit UTF-16 units that does not split a character.
+pub fn life_trim_units(text: str, limit: i64) -> String ! alloc {
+  if limit < 0 { return string_new(); }
+  let mut units: i64 = 0;
+  for i in 0..len(text) invariant 0 <= units && units <= limit {
+    let c: i64 = dl_octet(text,i);
+    if c >= 128 && c < 192 { continue; }
+    let width: i64 = if c >= 240 { 2 } else { 1 };
+    if width > limit-units { return string_from(dl_span(text,0,i)); }
+    units = units+width;
+  }
+  return string_from(text);
+}
+
+pub fn life_health_gate(written: bool, failed: bool, backend_ready: bool, painted: bool, remote_was_on: bool, remote_on: bool) -> bool {
+  if written || failed || !backend_ready || !painted { return false; }
+  return !remote_was_on || remote_on;
+}
+
+pub fn life_result_key(job_id: str, outcome: str, stamp: str) -> String ! alloc {
+  let mut out: String = dl_cat(job_id,"|");
+  dl_put(inout out,outcome);
+  dl_put(inout out,"|");
+  dl_put(inout out,stamp);
+  return move out;
+}
+
+// stale (the manager has not accepted this result), done (shown or already announced) or announce.
+pub fn life_announce_step(key: str, last_key: str, shown: bool, announced: str) -> String ! alloc {
+  if !string_eq(last_key,key) { return string_from("stale"); }
+  if shown || string_eq(key,announced) { return string_from("done"); }
+  return string_from("announce");
+}
+
+// trim() and drop trailing periods; the notification adds its own.
+pub fn life_announce_reason(reason: str) -> String ! alloc {
+  let value: ref str = dl_trim(reason);
+  let mut end: i64 = len(value);
+  for i in 0..len(value) invariant 0 <= end && end <= len(value) {
+    if end < 1 || dl_octet(value,end-1) != 46 { break; }
+    end = end-1;
+  }
+  return string_from(dl_span(value,0,end));
+}
+
+// A string as it is, a boolean or number as its JSON token, nothing for null or absent.
+fn dl_value(inout out: String, text: str, d: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let kind: i64 = dl_kind(d,id);
+  if kind == 4 {
+    let value: String = dl_string(d,id);
+    dl_put(inout out,value);
+  } else if kind >= 1 && kind <= 3 {
+    let span: crate::access::Span = crate::access::raw_span(d,id);
+    if span.status == 0 { dl_put(inout out,dl_span(text,span.start,span.end)); }
+  }
+}
+
+// String.length: UTF-16 units of a text.
+fn dl_units(s: str) -> i64 {
+  let mut units: i64 = 0;
+  for i in 0..len(s) {
+    let c: i64 = dl_octet(s,i);
+    if c >= 128 && c < 192 { continue; }
+    let width: i64 = if c >= 240 { 2 } else { 1 };
+    if units < DL_MAX { units = units+width; }
+  }
+  return units;
+}
+
+// What of an update status the backend needs to hear about. Progress is left out.
+pub fn life_update_status_key(status_json: str) -> String ! alloc {
+  let parsed: crate::json::JsonParse = dl_json(status_json);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from(status_json); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let mut out: String = string_new();
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"phase"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"lastCheckedAt"));
+      dl_put(inout out,"|");
+      let last: i64 = dl_field(doc,0,"lastResult");
+      dl_value(inout out,status_json,doc,dl_field(doc,last,"jobId"));
+      dl_put(inout out,":");
+      dl_value(inout out,status_json,doc,dl_field(doc,last,"outcome"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"startupUpdate"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"waiting"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"autoCheck"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"canApply"));
+      dl_put(inout out,"|");
+      dl_value(inout out,status_json,doc,dl_field(doc,0,"lastError"));
+      dl_put(inout out,"|");
+      let available: i64 = dl_field(doc,0,"available");
+      dl_value(inout out,status_json,doc,dl_field(doc,available,"version"));
+      dl_put(inout out,":");
+      dl_value(inout out,status_json,doc,dl_field(doc,available,"release"));
+      dl_put(inout out,"|");
+      let changes: i64 = dl_field(doc,available,"changes");
+      dl_value(inout out,status_json,doc,dl_field(doc,changes,"version"));
+      dl_put(inout out,":");
+      let notes: i64 = dl_field(doc,available,"notes");
+      if dl_kind(doc,notes) == 4 {
+        let value: String = dl_string(doc,notes);
+        dl_put_int(inout out,dl_units(value));
+      }
+      return move out;
+    }
+  }
+}
+
+// Stages in which a launch may have to yield to the helper. A trial launch of this build does not.
+pub fn life_startup_applying(stage: str, to_build: str, app_build: str) -> bool {
+  if !(string_eq(stage,"helper-started") || string_eq(stage,"waiting-exit") || string_eq(stage,"swapped")) { return false; }
+  return !(dl_trial_stage(stage) && string_eq(to_build,app_build));
+}
+
+// Block only for a potentially live helper within 15 minutes of the stage. stamp is NaN when unreadable.
+pub fn life_startup_blocks(helper: str, stamp: f64, now: f64) -> bool {
+  if string_eq(helper,"gone") || !f64_is_finite(stamp) { return false; }
+  return now - stamp < DL_APPLY_WINDOW_MS;
+}
+
+// Whether startup recovery looks at this stage: a helper stage or a settled one.
+pub fn life_resume_relevant(active: bool, stage: str) -> bool {
+  return active || string_eq(stage,"healthy") || string_eq(stage,"held") || string_eq(stage,"rolled-back");
+}
+
+// Move a previous build left at <path>.old back, so the next swap does not delete it.
+pub fn life_restore_previous(previous: str) -> DlFault ! fs, alloc {
+  if len(previous) == 0 { return dl_done(true); }
+  let stale: String = dl_cat(previous,".old");
+  if !dl_exists(stale) || dl_exists(previous) { return dl_done(true); }
+  let mut err: i64 = 0;
+  dl_rename(stale,previous,inout err);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    return dl_fault("rename",os,err,stale,previous);
+  }
+  return dl_done(true);
+}
+
+// At most two hand-offs per job.
+pub fn life_handoff_exhausted(count: f64) -> bool {
+  return count >= 2.0;
+}
+
+pub fn life_path_exists(path: str) -> bool ! fs { return dl_exists(path); }
+
+// The first non-empty path that exists, or ''.
+pub fn life_first_existing(paths: Vec<String>) -> String ! fs, alloc {
+  for i in 0..len(paths) {
+    let path: ref str = vec_get::<String>(paths,i);
+    if len(path) > 0 && dl_exists(path) { return string_from(path); }
+  }
+  return string_new();
+}
+
+// Milliseconds left before an unconfirmed trial settles: -1 without a deadline, 0 when it has passed.
+pub fn life_trial_time_left(written: bool, started_at: f64, health_seconds: f64, observe_seconds: f64, now: f64) -> f64 {
+  if written { return -1.0; }
+  let left: f64 = started_at + (health_seconds + observe_seconds + 10.0) * 1000.0 - now;
+  if left <= 0.0 { return 0.0; }
+  return left;
+}
+
+// windows, linux, darwin or unsupported.
+pub fn life_update_platform(platform: str, asset_keys: Vec<String>) -> String ! alloc {
+  if string_eq(platform,"win32-x64") || string_eq(platform,"win32-arm64") { return string_from("windows"); }
+  if dl_matches(platform,0,"linux-") && dl_index(asset_keys,0,len(asset_keys),platform) >= 0 { return string_from("linux"); }
+  if dl_matches(platform,0,"darwin-") { return string_from("darwin"); }
+  return string_from("unsupported");
+}
+
+// The arguments of the updated app: one data directory and update feed, ahead of a link marker.
+pub fn life_update_launch_args(argv: Vec<String>, explicit: bool, data_directory: str, feed: str, link_flag: str) -> Vec<String> ! alloc {
+  let base: Vec<String> = dl_without_value(argv,"--data-dir");
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(base) {
+    let value: ref str = vec_get::<String>(base,i);
+    if dl_matches(value,0,"--lair-relaunch-id=") || dl_matches(value,0,"--lair-update-feed=") { continue; }
+    dl_push(inout kept,value);
+  }
+  let mut flags: Vec<String> = vec_new::<String>();
+  if explicit {
+    let flag: String = dl_cat("--data-dir=",data_directory);
+    dl_push(inout flags,flag);
+  }
+  if len(feed) > 0 {
+    let flag: String = dl_cat("--lair-update-feed=",feed);
+    dl_push(inout flags,flag);
+  }
+  return dl_with_flags(kept,flags,link_flag);
+}
+
+pub fn life_launch_kind(system: str, via_agent: bool) -> String ! alloc {
+  if string_eq(system,"windows") { return string_from("start-process"); }
+  if string_eq(system,"linux") { return string_from("exec"); }
+  if via_agent { return string_from("kickstart"); }
+  return string_from("open");
+}
