@@ -466,7 +466,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   'screen.project-scripts': 'Opens the project scripts.',
   'screen.project-search': 'Opens the project search.',
   'screen.project-sources': 'Opens the project sources.',
-  'screen.read-aloud-settings': 'Saves the read-aloud settings (voice, rate).',
+  'screen.read-aloud-settings': 'Saves the read-aloud settings of this device (voice: the computer voice; rate; speaker and style: the downloaded better voice only).',
   'screen.read-aloud-control': 'Controls read-aloud in this window (action: pause, resume, stop, or sample to hear the chosen voice; stop also ends the sample). Start a reply with screen.read-aloud-start.',
   'screen.read-voice-use': 'Chooses the voice that reads replies on the computer showing this window (reader: os for the computer voice, best for the downloaded better voice). For a speech server use screen.speech-server-use. State: screen.voice-state.',
   'screen.read-voice-download': 'Starts or resumes downloading the better reading voice (several GB; only on computers that can run it). Check best in screen.voice-state, then screen.read-voice-use.',
