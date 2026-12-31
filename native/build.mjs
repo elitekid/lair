@@ -81,7 +81,7 @@ export async function buildNative(out, modules, cross) {
   if (requireProcesses && !compiler) {
     throw new Error('processes 빌드에 필요한 Pruv 소스를 찾지 못했어. PRUV_ROOT를 확인해 줘.');
   }
-  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes'))) {
+  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes') || names.includes('browser'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
     if (digest !== 'e67d12c72e1fcfafca4b1aa0bfa1424ecf78f2eee150b11510b850db81c7df08') {
       throw new Error(`engineimport 0.5.0 소스 지문이 달라: ${digest}`);
@@ -113,7 +113,7 @@ export async function buildNative(out, modules, cross) {
     if (module === 'ocr' && !cross && process.platform === 'darwin') continue;
     const wanted = cross ? targets.filter(([name]) => name !== 'linux-arm64' || arm64Modules.includes(module)) : targets;
     if (!wanted.length) continue;
-    if (module === 'assets' || module === 'checkpoints' || module === 'ocr' || module === 'agent-tools') {
+    if (module === 'assets' || module === 'checkpoints' || module === 'ocr' || module === 'agent-tools' || module === 'browser') {
       checkBridges(compiler.root, module);
     }
     if (module === 'documents' && !existsSync(join(compiler.root, 'pkgs/documents/root.pruv'))) {
@@ -129,8 +129,8 @@ export async function buildNative(out, modules, cross) {
     const lib = module.replaceAll('-', '_') + '_pruv';
     const file = { darwin: `lib${lib}.dylib`, linux: `lib${lib}.so`, win32: `${lib}.dll` }[windows ? 'win32' : cross ? 'linux' : process.platform];
     const cwd = join('native', module);
-    // Cargo path links for OCR, checkpoints and agent-tools must be removed on success or failure because packaging rejects leftover links.
-    const link = (module === 'ocr' || module === 'checkpoints' || module === 'agent-tools') && join(cwd, 'pruv');
+    // Cargo path links for OCR, checkpoints, agent-tools and browser must be removed on success or failure because packaging rejects leftover links.
+    const link = (module === 'ocr' || module === 'checkpoints' || module === 'agent-tools' || module === 'browser') && join(cwd, 'pruv');
     const sources = module !== 'bm25' && proofSources(module);
     const prove = run => sources ? proveOnce(compiler.proofCache, module, sources, run) : run();
     const build = (args, env) => prove(() => {
@@ -333,6 +333,8 @@ const bridgeFiles = {
 };
 bridgeFiles['agent-tools'] = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
   'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs', 'collate/Cargo.toml', 'collate/src/lib.rs'];
+bridgeFiles.browser = ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
+  'fs/src/bounded.rs', 'text/Cargo.toml', 'text/src/lib.rs'];
 bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr/build.rs', 'ocr/checkpoints.cmake', 'ocr/image.cpp', 'ocr/monitor.h', 'ocr/pruv_qsort.h', 'ocr/qsort.c',
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/json/adapter/Cargo.toml'];
@@ -340,6 +342,7 @@ const bridgeDigests = {
   'agent-tools': 'e8454e579855401c9e50ddd1ea055383e85f469589b3f96325f186f5cbfff010',
   assets: '41cf58199b660f335b1d44791b1d8416e6a9c0252e2d78458da72febcb87fc9a',
   checkpoints: '07fd0612086786fea5d0c16829dedc9beb1a0ba0de40db0632170f9d59f66416',
+  browser: '5e1326b9bad891660be50c1d04bc6c23387e348727ec1f8be8067b299aa7fe65',
   ocr: 'e421ada0dd98e8c8637c06cfdbc337eed1d4f0ce4d4fad1aac7818216d9545fa',
 };
 const cryptoDigests = {

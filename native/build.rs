@@ -813,6 +813,51 @@ fn generate(module: &str) {
                 command.args(["--napi-sync", name]);
             }
         }
+    } else if module == "browser" {
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let mut mods = String::new();
+        for (name, local, path) in [
+            ("pruv_crypto", "crypto", root.join("bridge/crypto/src/lib.rs")),
+            ("pruv_fs", "filesystem", root.join("bridge/fs/src/lib.rs")),
+            ("pruv_str", "strings", root.join("pkgs/json/adapter/src/lib.rs")),
+            ("pruv_text", "unicode", root.join("bridge/text/src/lib.rs")),
+        ] {
+            println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
+            mods.push_str(&format!("#[allow(dead_code, unused_imports)] #[path = {path:?}] mod {local};\n"));
+            command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+        }
+        let out = output.parent().unwrap();
+        std::fs::write(out.join("bridges.rs"), mods).unwrap();
+        let manifest = json_manifest(out, &root, &["json", "jstr", "lex", "parse", "access"], module);
+        let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
+        names.sort();
+        // As in checkpoints, watch the files and their digest instead of "." with its pruv link.
+        println!("cargo:rerun-if-env-changed=LAIR_PRUV_SOURCES");
+        for name in &names {
+            println!("cargo:rerun-if-changed={name}");
+        }
+        println!("cargo:rerun-if-changed=../uv-errors.pruv");
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
+        sources.extend(names.iter().map(|n| std::fs::read_to_string(n).unwrap()));
+        let input = out.join("browser.pruv");
+        std::fs::write(&input, sources.join("\n")).unwrap();
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string"]);
+        // Types of native state objects are declared with a `// state Name` line.
+        for source in &sources {
+            let lines: Vec<_> = source.lines().collect();
+            for pair in lines.windows(2) {
+                if let Some(name) = pair[0].trim().strip_prefix("// state ") {
+                    command.args(["--napi-state", name]);
+                }
+                if pair[0].trim() == "// sync" {
+                    let name = pair[1].strip_prefix("pub fn ").expect("// sync must precede a pub fn").split('(').next().unwrap();
+                    command.args(["--napi-sync", name]);
+                }
+            }
+        }
     } else if module == "codex_events" || module == "engine_events" {
         // Engine event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
