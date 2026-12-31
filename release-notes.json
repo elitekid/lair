@@ -52,6 +52,11 @@
         "en": "Work an AI hands directly to another chat now counts against the calling request's budget, not the receiving chat's. A command an AI retries also follows that chat's approval mode."
       },
       {
+        "kind": "fixed",
+        "ko": "한 폴더에서 여러 대화를 동시에 돌릴 때 느리고 CPU 를 많이 쓰던 것을 고쳤습니다. 되돌리기 스냅숏을 함께 뜨고, Lair 자신의 데이터 폴더는 담지 않습니다.",
+        "en": "Fixed slowness and high CPU use when many chats run in one folder at once. They now share rewind snapshot scans, and Lair no longer records its own data folder."
+      },
+      {
         "kind": "improved",
         "ko": "터미널 화면을 새 엔진으로 처리해, 출력이 많을 때 더 빠르고 다른 창·폰에서 다시 열 때 화면이 더 빨리 뜨며 메모리를 덜 씁니다.",
         "en": "Terminals use a new screen engine: heavy output is handled faster, reopening a terminal in another window or on the phone draws sooner, and they use less memory."
