@@ -15,6 +15,16 @@
         "kind": "fixed",
         "ko": "Windows 에서 다른 도구가 남긴 폴더 권한 때문에 lair 명령과 Chrome 확장 연결이 열리지 않던 문제를 고쳤습니다. Lair 데이터 폴더의 상속 권한을 상위 폴더 기준으로 다시 맞춥니다.",
         "en": "Fixed the lair command and Chrome extension connection staying closed on Windows when another tool left folder permissions behind. Lair now refreshes its data folder's inherited permissions."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows 에서 만든 백업의 복원본이 macOS·Linux 에서 '대화 기록 형식을 확인할 수 없습니다'로 열리지 않던 문제를 고쳤습니다.",
+        "en": "Fixed backups made on Windows failing to open on macOS or Linux with a conversation history format error."
+      },
+      {
+        "kind": "fixed",
+        "ko": "설정 화면이 열려 있을 때 세트의 대화 미리보기가 닫히면 창이 멈출 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed the window sometimes stopping when a chat preview in a set closed while Settings was open."
       }
     ]
   },
