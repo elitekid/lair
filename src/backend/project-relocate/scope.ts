@@ -232,8 +232,9 @@ export async function unmanagedWorktrees(roots: readonly string[], known: readon
       if (!line.startsWith('worktree ')) continue;
       const path = line.slice(9);
       if (first) { first = false; continue; }
-      // Git shows another system's worktree, as in a repository copied from Windows, as a drive folder under this one.
-      if (/\/[A-Za-z]:\//.test(path) && !existsSync(path)) continue;
+      // Another system's worktree, as in a repository copied from Windows, is not here to repair. Git before 2.48 prints its
+      // Windows path as is, and later versions print it as a drive folder under this repository.
+      if ((!isAbsolute(path) || /\/[A-Za-z]:\//.test(path)) && !existsSync(path)) continue;
       paths.push(path);
     }
     const existing = [root, ...known, ...found.map(item => item.path)];
