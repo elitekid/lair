@@ -9,8 +9,16 @@ import { megabytes } from './speech-settings.js';
 import { messageOf } from './util.js';
 
 let voice: VoiceState | null = null;
+let noComputerVoice = '';
 const listeners = new Set<() => void>();
 const cards = new Map<VoiceTarget, Card>();
+
+/** Why the computer voice cannot read right now, or ''. The reading code knows which voices there are. */
+export function setComputerVoiceNote(note: string): void {
+  if (note === noComputerVoice) return;
+  noComputerVoice = note;
+  renderVoiceSettings();
+}
 
 export const readerNow = (): ReaderKind => window.lair?.voice ? voice?.reader ?? 'os' : 'os';
 
@@ -41,7 +49,7 @@ interface Best {
   buttons: Record<typeof BEST_ACTIONS[number], HTMLButtonElement>;
 }
 interface Card {
-  computer?: { use: HTMLButtonElement; tag: HTMLElement };
+  computer?: { use: HTMLButtonElement; tag: HTMLElement; about: HTMLElement };
   best?: Best;
   customTag: HTMLElement;
   toggle: HTMLButtonElement;
@@ -196,7 +204,8 @@ function build(target: VoiceTarget, holder: HTMLElement): Card {
   let computer: Card['computer'];
   if (reading) {
     const made = row(composerText('composer.voice.computer'), composerText('composer.voice.computerDesc'), 'speech-model-row');
-    computer = { tag: tag(), use: button(composerText('composer.dict.modelUse'), () => run(window.lair.voice!.read('os'))) };
+    computer = { tag: tag(), use: button(composerText('composer.dict.modelUse'), () => run(window.lair.voice!.read('os'))),
+      about: made.label.querySelector<HTMLElement>('.cv-desc')! };
     made.name.append(computer.tag);
     made.side.append(computer.use);
     holder.append(made.element);
@@ -252,8 +261,9 @@ const setText = (target: HTMLElement, text: string) => { if (target.textContent 
 function paint(target: VoiceTarget, card: Card): void {
   const saved = voice![target];
   if (card.computer) {
-    setText(card.computer.tag, voice!.reader === 'os' ? inUse() : '');
-    card.computer.use.hidden = voice!.reader === 'os';
+    setText(card.computer.tag, voice!.reader === 'os' && !noComputerVoice ? inUse() : '');
+    setText(card.computer.about, noComputerVoice || composerText('composer.voice.computerDesc'));
+    card.computer.use.hidden = voice!.reader === 'os' || Boolean(noComputerVoice);
   }
   if (card.best) paintBest(card.best);
   setText(card.customTag, saved.inUse ? inUse() : '');

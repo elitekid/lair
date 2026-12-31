@@ -13,7 +13,7 @@ import { KO_VOICE_PROBE, speechLangOfText, speechText } from './speech-text.js';
 import { sessionPanes, paneSession, type Pane } from './state.js';
 import type { Session, Turn } from '../shared/contracts.js';
 import { messageOf, node } from './util.js';
-import { onVoiceChange, readerNow, renderVoiceSettings, wireVoiceSettings } from './voice-settings.js';
+import { onVoiceChange, readerNow, renderVoiceSettings, setComputerVoiceNote, wireVoiceSettings } from './voice-settings.js';
 import { uiLocale } from '../shared/i18n/core.js';
 
 export type ReadEnd = 'done' | 'failed' | 'stopped-user' | 'stopped-dictation' | 'stopped-other';
@@ -61,12 +61,28 @@ let voiceSignature = '';
 
 const synth = (): SpeechSynthesis | null => (typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null);
 const isWeb = () => window.lair?.appInfo?.version === 'web';
+/** Speech on Linux goes through speech-dispatcher. Android browsers also say Linux but do not. */
+const LINUX = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent);
 
 // Voices and settings
 
+let linuxVoices: SpeechSynthesisVoice[] = [];
 /** Use only local voices because remote speech can cut out during long readings. */
 function localVoices(): SpeechSynthesisVoice[] {
-  try { return synth()?.getVoices().filter(item => item.localService) ?? []; } catch { return []; }
+  if (linuxVoices.length) return linuxVoices;
+  try {
+    const list = synth()?.getVoices().filter(item => item.localService) ?? [];
+    if (!LINUX) return list;
+    // speech-dispatcher lists every espeak variant ("English+Adam"), over 13,000 entries: too many to choose from,
+    // and too many to fetch again for every reply button. Keep the list until voiceschanged.
+    linuxVoices = list.filter(item => !item.name.includes('+'));
+    return linuxVoices;
+  } catch { return []; }
+}
+/** Compare the whole language code: Konkani is `kok`, which also starts with "ko". */
+function speaks(voice: SpeechSynthesisVoice, code: 'ko' | 'en'): boolean {
+  const lang = voice.lang.toLowerCase().replace('_', '-');
+  return lang === code || lang.startsWith(`${code}-`);
 }
 
 export function readAloudAvailable(): boolean { return readerNow() !== 'os' || localVoices().length > 0; }
@@ -107,8 +123,8 @@ function pickVoice(sentence: string, setting = loadSettings().voice): SpeechSynt
     if (chosen) return chosen;
   }
   // Automatic selection prefers the default then voices excluding macOS novelty voices like Albert and Bubbles.
-  const byLang = (prefix: string) => {
-    const list = locals.filter(item => item.lang.toLowerCase().replace('_', '-').startsWith(prefix));
+  const byLang = (code: 'ko' | 'en') => {
+    const list = locals.filter(item => speaks(item, code));
     return list.find(item => item.default) ?? list.find(item => !NOVELTY.has(item.name)) ?? list[0];
   };
   const fallback = locals.find(item => item.default) ?? locals.find(item => !NOVELTY.has(item.name)) ?? locals[0];
@@ -382,16 +398,22 @@ export function pauseReading(): void {
   run.phase = 'paused';
   clearTimers(run);
   if (run.clips) { run.player?.pause(); emit(); return; }
+  // On Linux a single pause() keeps every later utterance from starting until the app restarts.
+  if (LINUX) { cancelForPause(run); emit(); return; }
   const utt = run.utt;
   try { synth()?.pause(); } catch { /* The check below handles this. */ }
   emit();
   window.setTimeout(() => {
     if (current !== run || run.utt !== utt || run.phase !== 'paused' || run.ended || synth()?.paused) return;
-    // If the OS ignored pause, cancel and restart this sentence on resume.
-    run.utt++;
-    run.restart = true;
-    try { synth()?.cancel(); } catch { /* Already stopped. */ }
+    cancelForPause(run); // The OS ignored pause.
   }, PAUSE_CHECK_MS);
+}
+
+/** Pause by cancelling; resuming starts this sentence again. */
+function cancelForPause(run: Run): void {
+  run.utt++;
+  run.restart = true;
+  try { synth()?.cancel(); } catch { /* Already stopped. */ }
 }
 
 export function resumeReading(): void {
@@ -566,7 +588,8 @@ function paintBar(): void {
 function sampleRunning(): boolean { return Boolean(current && !current.target); }
 
 function sampleText(): string {
-  const korean = readerNow() === 'os' ? pickVoice(KO_VOICE_PROBE)?.lang.toLowerCase().startsWith('ko') : uiLocale().startsWith('ko');
+  const voice = readerNow() === 'os' ? pickVoice(KO_VOICE_PROBE) : undefined;
+  const korean = readerNow() === 'os' ? Boolean(voice && speaks(voice, 'ko')) : uiLocale().startsWith('ko');
   return speechText(korean ? 'ko' : 'en').sample;
 }
 
@@ -584,7 +607,7 @@ function toggleSample(): void {
 }
 
 function byName(list: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
-  const rank = (voice: SpeechSynthesisVoice) => { const lang = voice.lang.toLowerCase(); return lang.startsWith('ko') ? 0 : lang.startsWith('en') ? 1 : 2; };
+  const rank = (voice: SpeechSynthesisVoice) => speaks(voice, 'ko') ? 0 : speaks(voice, 'en') ? 1 : 2;
   return [...list].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
@@ -618,11 +641,15 @@ export function renderReadSettings(): void {
   voiceSelect.value = missing ? 'auto' : settings.voice;
   rateSelect.value = String(settings.rate);
   sample.textContent = sampleRunning() ? shellText('shell.readSampleStop') : shellText('shell.readSampleRow.spLabel');
+  let none = '';
+  if (!locals.length) {
+    none = composerText(settled ? 'composer.read.noVoice' : 'composer.read.checkingVoice');
+    if (settled && /Linux/i.test(navigator.userAgent)) none += ` ${composerText('composer.read.linuxNote')}`;
+  }
+  setComputerVoiceNote(none);
   let text = composerText('composer.read.settingsDesc');
-  if (!available) {
-    text = composerText(settled ? 'composer.read.noVoice' : 'composer.read.checkingVoice');
-    if (settled && /Linux/i.test(navigator.userAgent)) text += ` ${composerText('composer.read.linuxNote')}`;
-  } else if (missing) text += ` ${composerText('composer.read.missingVoice')}`;
+  if (!available) text = none;
+  else if (missing) text += ` ${composerText('composer.read.missingVoice')}`;
   state.textContent = text;
 }
 
@@ -641,7 +668,7 @@ export function wireReadAloud(): void {
   window.addEventListener('pagehide', () => { try { synth()?.cancel(); } catch { /* Window closing. */ } });
   if (engine) {
     // Voices may start empty. Show unavailable after two seconds but recover on voiceschanged.
-    engine.addEventListener('voiceschanged', () => emit());
+    engine.addEventListener('voiceschanged', () => { linuxVoices = []; emit(); });
     engine.getVoices();
   }
   window.setTimeout(() => { settled = true; emit(); }, VOICE_WAIT_MS);

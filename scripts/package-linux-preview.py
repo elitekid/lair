@@ -42,6 +42,7 @@ CLI_COMMAND = "lair"
 CLI_SHELL_PATH = f"{INSTALL_DIR}/resources/bin/{CLI_COMMAND}"
 DESKTOP_FILE = json.loads((ROOT / "src/shared/app-identity.json").read_text(encoding="utf-8"))["appId"] + ".desktop"  # The Wayland shortcuts portal requires a match with desktopName in src/desktop/main.ts.
 DEPENDS = "libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, libgomp1, xdg-utils"
+DEB_RECOMMENDS = "bubblewrap, speech-dispatcher"
 MAINTAINER = "Lair <noreply@example.invalid>"
 SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppImage). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 포함, "
          ".tar.gz 는 앱 안 갱신(설치 폴더의 부모에 쓸 수 있을 때, chrome-sandbox 가 root 4755 면 Electron 판이 같은 새 판만), "
@@ -293,7 +294,7 @@ def engine_description_lines():
 
 def control_text(package_version, arch, installed_kib, maintainer=MAINTAINER, description=None, homepage=None):
     return (f"Package: {PACKAGE}\nVersion: {package_version}\nArchitecture: {ARCHES[arch]['deb']}\nMaintainer: {maintainer}\n"
-            f"Installed-Size: {installed_kib}\nDepends: {DEPENDS}\nRecommends: bubblewrap\n"
+            f"Installed-Size: {installed_kib}\nDepends: {DEPENDS}\nRecommends: {DEB_RECOMMENDS}\n"
             f"Replaces: {OLD_PACKAGE}\nConflicts: {OLD_PACKAGE}\nProvides: {OLD_PACKAGE}\nSection: utils\nPriority: optional\n"
             + (f"Homepage: {homepage}\n" if homepage else "")
             + f"Description: {description or 'Desktop app for AI coding agents'}\n"
@@ -485,7 +486,7 @@ def verify_deb(path, arch, package_version, staged_files, rows, natives):
     control = control_tar.extractfile("./control").read().decode("utf-8")
     fields = dict(re.findall(r"^([A-Za-z-]+): (.*)$", control, re.M))
     for key, expected in (("Package", PACKAGE), ("Version", package_version), ("Architecture", ARCHES[arch]["deb"]),
-                          ("Depends", DEPENDS), ("Recommends", "bubblewrap"), ("Priority", "optional"),
+                          ("Depends", DEPENDS), ("Recommends", DEB_RECOMMENDS), ("Priority", "optional"),
                           ("Replaces", OLD_PACKAGE), ("Conflicts", OLD_PACKAGE), ("Provides", OLD_PACKAGE)):
         if fields.get(key) != expected:
             problems.append(f"control {key} 이 기대와 달라: {fields.get(key)!r}")
