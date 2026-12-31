@@ -1215,6 +1215,333 @@ pub fn stream_range(header: String, size: i64) -> Vec<i64> {
 }
 
 #[napi]
+pub fn preview_image_path(path: String, windows: bool) -> bool {
+    p::preview_image_path(&path, windows)
+}
+
+#[napi]
+pub fn preview_image_size(regular: bool, size: i64, maximum: i64) -> bool {
+    p::preview_image_size(regular, size, maximum)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewImage {
+    pub ok: bool,
+    pub width: i64,
+    pub height: i64,
+}
+
+#[napi]
+pub fn preview_image_png(data: Uint8ArraySlice<'_>, maximum: i64) -> PreviewImage {
+    let raw = p::preview_image_png(&data, maximum);
+    PreviewImage { ok: raw.ok, width: raw.width, height: raw.height }
+}
+
+#[napi]
+pub fn preview_card_id(text: String) -> bool {
+    p::preview_card_id(&text)
+}
+
+#[napi]
+pub fn preview_container(head: Uint8ArraySlice<'_>, media: String) -> String {
+    p::preview_container(&head, &media)
+}
+
+#[napi]
+pub fn preview_unchanged(regular: bool, size: f64, wanted: f64, mtime: String, modified: String) -> bool {
+    p::preview_unchanged(regular, size, wanted, &mtime, &modified)
+}
+
+#[napi]
+pub fn preview_media_source(media: String, path: String, size: f64, modified: String, windows: bool) -> String {
+    p::preview_media_source(&media, &path, size, &modified, windows)
+}
+
+#[napi]
+pub fn preview_audio_readable(media: String, size: f64) -> bool {
+    p::preview_audio_readable(&media, size)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewHead {
+    pub status: i64,
+    pub first: i64,
+    pub last: i64,
+    pub body: bool,
+    pub headers: Vec<String>,
+}
+
+fn preview_head(raw: p::PreviewHead) -> PreviewHead {
+    PreviewHead { status: raw.status, first: raw.first, last: raw.last, body: raw.body, headers: raw.headers }
+}
+
+#[napi]
+pub fn preview_media_head(range: String, size: i64, mime: String) -> PreviewHead {
+    preview_head(p::preview_media_head(&range, size, &mime))
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewCanvasPath {
+    pub ok: bool,
+    pub parts: Vec<String>,
+    pub mime: String,
+}
+
+#[napi]
+pub fn preview_canvas_parts(pathname: String, windows: bool) -> PreviewCanvasPath {
+    let raw = p::preview_canvas_parts(&pathname, windows);
+    PreviewCanvasPath { ok: raw.ok, parts: raw.parts, mime: raw.mime }
+}
+
+#[napi]
+pub fn preview_canvas_headers(internet: bool, scheme: String, sandbox: String) -> Vec<String> {
+    p::preview_canvas_headers(internet, &scheme, &sandbox)
+}
+
+#[napi]
+pub fn preview_same_file(regular: bool, present: bool, opened: String, current: String) -> bool {
+    p::preview_same_file(regular, present, &opened, &current)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewSpan {
+    pub status: i64,
+    pub first: i64,
+    pub last: i64,
+    pub scan: i64,
+}
+
+#[napi]
+pub fn preview_canvas_span(range: String, size: i64, scan_limit: i64) -> PreviewSpan {
+    let raw = p::preview_canvas_span(&range, size, scan_limit);
+    PreviewSpan { status: raw.status, first: raw.first, last: raw.last, scan: raw.scan }
+}
+
+#[napi]
+pub fn preview_canvas_head(mime: String, size: i64, status: i64, first: i64, last: i64, style: i64) -> Vec<String> {
+    p::preview_canvas_head(&mime, size, status, first, last, style)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewRelay {
+    pub status: i64,
+    pub relay: bool,
+    pub styled: bool,
+    pub headers: Vec<String>,
+}
+
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn preview_guest_head(
+    status: i64, mime: String, method_head: bool, has_range: bool, range: String,
+    has_length: bool, length: String, style_type: bool,
+) -> PreviewRelay {
+    let raw = p::preview_guest_head(status, &mime, method_head, has_range, &range, has_length, &length, style_type);
+    PreviewRelay { status: raw.status, relay: raw.relay, styled: raw.styled, headers: raw.headers }
+}
+
+#[napi]
+pub fn preview_styled_length(total: f64, style: i64) -> String {
+    p::preview_styled_length(total, style)
+}
+
+#[napi]
+pub fn preview_canvas_source(path: String, windows: bool) -> bool {
+    p::preview_canvas_source(&path, windows)
+}
+
+#[napi]
+pub fn preview_guest_canvas(id: String, entry: String, windows: bool) -> bool {
+    p::preview_guest_canvas(&id, &entry, windows)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewBoardPath {
+    pub ok: bool,
+    pub id: String,
+    pub version: i64,
+    pub variant: String,
+}
+
+#[napi]
+pub fn preview_board_path(host: String, pathname: String, version_max: i64, variants: Vec<String>) -> PreviewBoardPath {
+    let raw = p::preview_board_path(&host, &pathname, version_max, &variants);
+    PreviewBoardPath { ok: raw.ok, id: raw.id, version: raw.version, variant: raw.variant }
+}
+
+#[napi]
+pub fn preview_board_head(
+    stream: bool, size: i64, mtime_ms: f64, mime: String, range: String, has_if_range: bool, if_range: String,
+) -> PreviewHead {
+    preview_head(p::preview_board_head(stream, size, mtime_ms, &mime, &range, has_if_range, &if_range))
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewBytes {
+    pub ok: bool,
+    pub data: napi::bindgen_prelude::Buffer,
+}
+
+#[napi]
+pub fn preview_thumb(value: String, maximum: i64) -> PreviewBytes {
+    let raw = p::preview_thumb(&value, maximum);
+    PreviewBytes { ok: raw.ok, data: raw.data.into() }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewEncoded {
+    pub ok: bool,
+    pub width: i64,
+    pub height: i64,
+    pub short_side: i64,
+    pub square: bool,
+}
+
+#[napi]
+pub fn preview_encoded_size(data: Uint8ArraySlice<'_>) -> PreviewEncoded {
+    let raw = p::preview_encoded_size(&data);
+    PreviewEncoded { ok: raw.ok, width: raw.width, height: raw.height, short_side: raw.short_side, square: raw.square }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewSourceImage {
+    pub ok: bool,
+    pub mime: String,
+    pub original: bool,
+}
+
+#[napi]
+pub fn preview_source_image(data: Uint8ArraySlice<'_>, reply: bool) -> PreviewSourceImage {
+    let raw = p::preview_source_image(&data, reply);
+    PreviewSourceImage { ok: raw.ok, mime: raw.mime, original: raw.original }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewSource {
+    pub kind: i64,
+    pub key: String,
+}
+
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn preview_thumbnail_source(
+    media: String, path: String, size: f64, modified: String, windows: bool, no_bytes: bool, reply: bool,
+    svg_candidate: bool,
+) -> PreviewSource {
+    let raw = p::preview_thumbnail_source(&media, &path, size, &modified, windows, no_bytes, reply, svg_candidate);
+    PreviewSource { kind: raw.kind, key: raw.key }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewRoute {
+    pub kind: i64,
+    pub encode_first: bool,
+    pub reject_transparent: bool,
+}
+
+#[napi]
+pub fn preview_thumbnail_route(
+    media: String, platform: String, forced: String, svg_candidate: bool, has_bytes: bool, has_os: bool,
+) -> PreviewRoute {
+    let raw = p::preview_thumbnail_route(&media, &platform, &forced, svg_candidate, has_bytes, has_os);
+    PreviewRoute { kind: raw.kind, encode_first: raw.encode_first, reject_transparent: raw.reject_transparent }
+}
+
+#[napi]
+pub fn preview_thumbnail_fallback(media: String, platform: String, has_os: bool, data: Uint8ArraySlice<'_>) -> bool {
+    p::preview_thumbnail_fallback(&media, &platform, has_os, &data)
+}
+
+#[napi]
+pub fn preview_same_source(
+    path: String, size: f64, modified: String, next_path: String, next_size: f64, next_modified: String,
+) -> bool {
+    p::preview_same_source(&path, size, &modified, &next_path, next_size, &next_modified)
+}
+
+#[napi]
+pub fn preview_cover(remote: bool, length: i64) -> i64 {
+    p::preview_cover(remote, length)
+}
+
+#[napi]
+pub fn preview_cacheable(length: i64) -> bool {
+    p::preview_cacheable(length)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewBox {
+    pub ok: bool,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[napi]
+pub fn preview_svg_box(width: f64, height: f64, reply: bool) -> PreviewBox {
+    let raw = p::preview_svg_box(width, height, reply);
+    PreviewBox { ok: raw.ok, width: raw.width, height: raw.height }
+}
+
+#[napi]
+pub fn preview_view_box(width: f64, height: f64, side: f64, pixels: f64) -> PreviewBox {
+    let raw = p::preview_view_box(width, height, side, pixels);
+    PreviewBox { ok: raw.ok, width: raw.width, height: raw.height }
+}
+
+#[napi]
+pub fn preview_view_fits(bytes: i64) -> bool {
+    p::preview_view_fits(bytes)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewFit {
+    pub code: i64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[napi]
+pub fn preview_fit(width: f64, height: f64, mode: i64) -> PreviewFit {
+    let raw = p::preview_fit(width, height, mode);
+    PreviewFit { code: raw.code, width: raw.width, height: raw.height }
+}
+
+#[napi]
+pub fn preview_retry_box(width: i64, height: i64, initial: i64) -> i64 {
+    p::preview_retry_box(width, height, initial)
+}
+
+#[napi]
+pub fn preview_transparent(pixels: Uint8ArraySlice<'_>) -> bool {
+    p::preview_transparent(&pixels)
+}
+
+#[napi]
+pub fn preview_painted(bitmap: Uint8ArraySlice<'_>) -> bool {
+    p::preview_painted(&bitmap)
+}
+
+#[napi]
+pub fn preview_page_painted(pixels: Uint8ArraySlice<'_>, width: i64, height: i64) -> bool {
+    p::preview_page_painted(&pixels, width, height)
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PreviewCrop {
+    pub ok: bool,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[napi]
+pub fn preview_backdrop(pixels: Uint8ArraySlice<'_>, width: i64, height: i64, scale: f64) -> PreviewCrop {
+    let raw = p::preview_backdrop(&pixels, width, height, scale);
+    PreviewCrop { ok: raw.ok, x: raw.x, y: raw.y, width: raw.width, height: raw.height }
+}
+
+#[napi]
 pub fn theme_target(id: String, global: bool, name: String, extensions: Vec<String>) -> bool {
     p::theme_target(&id, global, &name, &extensions)
 }

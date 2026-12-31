@@ -26,9 +26,20 @@ fn part_at(text: str, at: i64, part: str) -> bool {
 }
 
 trusted rust struct Info {
-  kind: i64, size: i64, mtime_ms: f64,
+  kind: i64, size: i64, mtime_ms: f64, mtime_ns: i64,
   dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
 } = "::pruv_fs::Info";
+
+// The whole audio file the renderer may read for its waveform.
+const PV_AUDIO_DATA_LIMIT: i64 = 67108864;
+
+fn pv_bytes_at(b: [u8], at: i64, part: str) -> bool {
+  if at < 0 || at > len(b) || len(part) > len(b)-at { return false; }
+  for i in 0..len(part) {
+    if b[at+i] != part[i] { return false; }
+  }
+  return true;
+}
 trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
 
 pub trusted rust type Stop = "::pruv_fs::Cancel";

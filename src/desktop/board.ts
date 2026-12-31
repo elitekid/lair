@@ -13,7 +13,8 @@ import { uiLanguage } from '../shared/i18n/core';
 import { BOARD_CHANNELS, BOARD_THUMB_CHANNELS } from '../shared/requests/boards';
 import { BOARD_FILE_VARIANTS, type BoardFileVariant } from '../shared/board-video';
 import type { IpcChannel } from '../shared/ipc-channels';
-import { CARD_ID, registerBoardCapture, VERSION_MAX, type BoardCaptureShortcut, type CaptureRoute } from './board-capture-ipc';
+import { headerRecord, requireAssets } from './assets-native';
+import { registerBoardCapture, VERSION_MAX, type BoardCaptureShortcut, type CaptureRoute } from './board-capture-ipc';
 import { readBoardImageFile } from './board-image-file';
 import { createGuestBoardCapture } from './guest-board-capture';
 import type { IpcRegister } from './ipc-register';
@@ -59,12 +60,8 @@ type BoardFileTarget = { id: string; version: number; variant: BoardFileVariant 
 
 /** Validate card ID, version and BOARD_FILE_VARIANTS membership. Return null for malformed input. */
 function parts(url: URL): BoardFileTarget | null {
-  if (url.hostname !== 'c') return null;
-  const [, id, version, variant, extra] = url.pathname.split('/');
-  if (extra !== undefined || !id || !CARD_ID.test(id) || !version || !/^\d{1,7}$/.test(version)) return null;
-  const number = Number(version);
-  if (number < 1 || number > VERSION_MAX || !variant || !Object.hasOwn(BOARD_FILE_VARIANTS, variant)) return null;
-  return { id, version: number, variant: variant as BoardFileVariant };
+  const found = requireAssets().previewBoardPath(url.hostname, url.pathname, VERSION_MAX, Object.keys(BOARD_FILE_VARIANTS));
+  return found.ok ? { id: found.id, version: found.version, variant: found.variant as BoardFileVariant } : null;
 }
 
 async function serveLocal(root: string, target: BoardFileTarget, request: Request): Promise<Response> {
@@ -85,39 +82,18 @@ async function serveLocal(root: string, target: BoardFileTarget, request: Reques
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return notFound();
-    if (streamed(target.variant)) {
-      // Handle video Range and If-Range like remote streamFile in src/remote/runtime.ts.
-      const size = stat.size;
-      const tag = `"${size}-${Math.trunc(stat.mtimeMs)}"`;
-      const header = request.headers.get('range')?.trim() ?? '';
-      const match = header ? /^bytes=(\d*)-(\d*)$/.exec(header) : null;
-      const ifRange = request.headers.get('if-range');
-      // Send the full file on If-Range mismatch. Ignore malformed Range.
-      const ranged = Boolean(match) && (ifRange === null || ifRange === tag);
-      let start = 0;
-      let end = size - 1;
-      if (ranged && match) {
-        if (match[1] === '') start = Math.max(0, size - Number(match[2] || 0));
-        else { start = Number(match[1]); if (match[2] !== '') end = Math.min(Number(match[2]), size - 1); }
-        if ((match[1] === '' && !Number(match[2] || 0)) || !(start <= end) || start >= size) {
-          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
-        }
-      }
-      const headers: Record<string, string> = { 'Content-Type': file.type, 'Content-Length': String(size ? end - start + 1 : 0), 'Accept-Ranges': 'bytes',
-        'Cache-Control': 'max-age=31536000, immutable', ETag: tag, 'Access-Control-Allow-Origin': '*' };
-      if (ranged) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-      if (!size) return new Response(null, { status: 200, headers });
-      const part = Readable.toWeb(handle.createReadStream({ start, end })) as WebReadableStream<Uint8Array>;
-      streaming = true;
-      return new Response(part as unknown as ReadableStream<Uint8Array>, { status: ranged ? 206 : 200, headers });
-    }
+    // Video variants honor Range and If-Range like remote streamFile in src/remote/runtime.ts.
+    // Allow * because only the default app session exposes this scheme, browser tabs use another partition and card UUIDs are unpredictable.
+    const stream = streamed(target.variant);
+    const ifRange = request.headers.get('if-range');
+    const answer = requireAssets().previewBoardHead(stream, stat.size, stat.mtimeMs, file.type,
+      request.headers.get('range') ?? '', ifRange !== null, ifRange ?? '');
+    const init = { status: answer.status, headers: headerRecord(answer.headers) };
+    if (!answer.body) return new Response(null, init);
     // Renderer cancellation closes the stream and its file.
-    const body = Readable.toWeb(handle.createReadStream()) as WebReadableStream<Uint8Array>;
+    const body = Readable.toWeb(handle.createReadStream(stream ? { start: answer.first, end: answer.last } : {})) as WebReadableStream<Uint8Array>;
     streaming = true;
-    return new Response(body as unknown as ReadableStream<Uint8Array>, { status: 200, headers: {
-      // Allow * because only the default app session exposes this scheme, browser tabs use another partition and card UUIDs are unpredictable.
-      'Content-Type': file.type, 'Content-Length': String(stat.size), 'Cache-Control': 'max-age=31536000, immutable',
-      'Access-Control-Allow-Origin': '*' } });
+    return new Response(body as unknown as ReadableStream<Uint8Array>, init);
   } catch { return notFound(); }
   finally { if (!streaming) await handle.close().catch(() => undefined); }
 }
@@ -244,15 +220,11 @@ const REQUESTS: Record<string, (args: unknown[]) => unknown> = {
 /** Remote channels exclude local image insertion, capture, region selection and drag. Remote images use uploads and thumbnails arrive as base64. */
 export const BOARD_REMOTE_CHANNELS: readonly string[] = Object.keys({ ...BOARD_CHANNELS, ...BOARD_THUMB_CHANNELS });
 
-/** Base64 length for BOARD_THUMB_MAX_BYTES at four characters per three bytes, rounded up. */
-const THUMB_BASE64_MAX = Math.ceil(BOARD_THUMB_MAX_BYTES / 3) * 4;
-
-/** Decode remote thumbnails. Return null on invalid length, size or strict re-encoding mismatch. */
+/** Decode remote thumbnails. Return null on invalid length, size or a non-canonical base64 spelling. */
 function thumbFromBase64(value: unknown): Uint8Array | null {
-  if (typeof value !== 'string' || !value.length || value.length > THUMB_BASE64_MAX) return null;
-  const bytes = Buffer.from(value, 'base64');
-  if (!bytes.byteLength || bytes.byteLength > BOARD_THUMB_MAX_BYTES || bytes.toString('base64') !== value) return null;
-  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (typeof value !== 'string') return null;
+  const { ok, data } = requireAssets().previewThumb(value, BOARD_THUMB_MAX_BYTES);
+  return ok ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
 }
 
 /** Requests using language for default or duplicate names. */

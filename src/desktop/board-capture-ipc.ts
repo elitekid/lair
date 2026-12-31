@@ -4,6 +4,7 @@ import { BOARD_MAX_CARDS, type BoardCard, type BoardScreenCaptureKind } from '..
 import type { BoardDragItem } from '../shared/board-types';
 import type { CaptureShortcutState } from '../shared/keybindings';
 import { isId } from '../logic/board-changes';
+import { requireAssets } from './assets-native';
 import { t } from '../shared/i18n/desktop';
 import { createBoardRecording } from './board-recording';
 import type { ShownArea } from './browser/shown-area';
@@ -16,7 +17,6 @@ import type { PageContext } from './targets/window-registry';
 // Register board capture, recording, global shortcut and drag-out IPC. These app-targeted channels share one handler
 // across local and connected windows (guest-board-capture.ts). Always capture the local screen.
 // Pin routeOf at request start for saves, board lists and drag paths, using the local backend or the requesting page's host connection.
-export const CARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const VERSION_MAX = 1_000_000;
 /** Create the small PNG drag icon once on first use. */
 const DRAG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -31,7 +31,7 @@ export function dragItemsOf(items: unknown): BoardDragItem[] | null {
   for (const item of items as Array<{ cardId?: unknown; version?: unknown } | null>) {
     const cardId = item?.cardId;
     const version = item?.version;
-    if (typeof cardId !== 'string' || !CARD_ID.test(cardId) || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1 || version > VERSION_MAX) continue;
+    if (typeof cardId !== 'string' || !requireAssets().previewCardId(cardId) || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1 || version > VERSION_MAX) continue;
     valid.push({ cardId, version });
   }
   return valid;
