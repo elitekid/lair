@@ -160,7 +160,10 @@ function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, 
     }
     endPeek(pane);
     if (switching) return;
-    const slide = drawer.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform');
+    // Ask the document, not the drawer. The drawer's own query forces style under content that Settings hides or has
+    // just shown again, which can stop the window on a Chromium style check.
+    const slide = document.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform'
+      && (a.effect as KeyframeEffect).target === drawer);
     if (slide) void slide.finished.then(() => layer.remove(), () => layer.remove());
     else layer.remove();
   }

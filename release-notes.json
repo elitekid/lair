@@ -17,6 +17,16 @@
         "en": "Fixed the lair command and Chrome extension connection staying closed on Windows when another tool left folder permissions behind. Lair now refreshes its data folder's inherited permissions."
       },
       {
+        "kind": "fixed",
+        "ko": "Windows 에서 만든 백업의 복원본이 macOS·Linux 에서 '대화 기록 형식을 확인할 수 없습니다'로 열리지 않던 문제를 고쳤습니다.",
+        "en": "Fixed backups made on Windows failing to open on macOS or Linux with a conversation history format error."
+      },
+      {
+        "kind": "fixed",
+        "ko": "설정 화면이 열려 있을 때 세트의 대화 미리보기가 닫히면 창이 멈출 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed the window sometimes stopping when a chat preview in a set closed while Settings was open."
+      },
+      {
         "kind": "improved",
         "ko": "'더 좋은 목소리'가 기본으로 친구와 이야기하듯 읽고, 음성 설정에서 말투와 목소리를 고를 수 있습니다. 39GB·v0.48.0·$0.10 같은 숫자·단위·버전도 바르게 읽습니다.",
         "en": "The better reading voice now sounds like chatting with a friend, and Voice settings let you pick its style and voice. Numbers like 39GB, v0.48.0 and $0.10 are read correctly."

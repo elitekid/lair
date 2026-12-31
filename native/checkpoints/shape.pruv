@@ -357,13 +357,16 @@ fn sh_when(b: [u8]) -> bool {
   let om: i64 = sh_two(b,p+4);
   return p+6 == n && b[p+3] == 58 && oh >= 0 && oh <= 23 && om >= 0 && om <= 59;
 }
-fn sh_absolute(b: [u8]) -> bool {
+fn sh_windows_absolute(b: [u8]) -> bool {
   if len(b) < 1 { return false; }
-  if b[0] == 47 { return true; }
-  if !is_windows() { return false; }
   if b[0] == 92 { return true; }
   if len(b) < 3 || b[1] != 58 { return false; }
   return ((b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122)) && (b[2] == 92 || b[2] == 47);
+}
+fn sh_absolute(b: [u8]) -> bool {
+  if len(b) < 1 { return false; }
+  if b[0] == 47 { return true; }
+  return is_windows() && sh_windows_absolute(b);
 }
 
 // Nonempty text without leading or trailing whitespace.
@@ -515,7 +518,8 @@ fn sh_basic(code: i64, ds: [u8], dt: [i64], d: i64) -> bool ! alloc {
   if code == 14 { return sh_word(b,"._:/[]-",1,128,true); }
   if code == 15 { return len(b) > 0; }
   if code == 22 { let t: ShText = sh_text(b,0); return !t.blank; }
-  if code == 19 { return sh_absolute(b); }
+  // A stored path keeps the form of the OS that wrote it, so records restored from a Windows backup open anywhere.
+  if code == 19 { return sh_absolute(b) || sh_windows_absolute(b); }
   return false;
 }
 
