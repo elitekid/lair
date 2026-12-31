@@ -34,6 +34,16 @@ const bundles = await Promise.all([
     sourcemap: false,
   }),
   build({
+    entryPoints: ['src/computer-use/browser-script-worker.ts'],
+    outfile: 'dist/server/browser-script-worker.cjs',
+    bundle: true,
+    metafile: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    sourcemap: false,
+  }),
+  build({
     entryPoints: ['src/server/remote-worker.ts'],
     outfile: 'dist/server/remote-worker.cjs',
     bundle: true,

@@ -74,6 +74,16 @@ export class Stream {
     if (end && this.pending.trim()) this.run();
   }
 
+  /** Run a complete program as one script: a syntax error runs nothing and no line is dropped. Returns the error. */
+  program(source: string): string | undefined {
+    try {
+      new Script(source, { filename: 'program' }).runInContext(this.context);
+    } catch (error) {
+      const line = /\bprogram:(\d+)/.exec(String((error as Error | undefined)?.stack))?.[1];
+      return `ERROR ${String(error)}${line ? ` in line ${line}` : ''}`;
+    }
+  }
+
   private line(source: string) {
     if (!this.pending && source.startsWith('see();')) source = 'see();';
     const t = source.trim();

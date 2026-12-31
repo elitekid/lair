@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "new",
+        "ko": "AI가 Lair 브라우저에서 화면에 보이는 글로 버튼과 입력 칸을 찾고, 중간 결과에 따라 여러 페이지의 작업을 한 번에 반복할 수 있습니다.",
+        "en": "AI can find buttons and fields by visible text in the Lair browser and repeat actions across pages based on what it reads along the way."
+      },
+      {
         "kind": "fixed",
         "ko": "실시간 음성 안내에 현재 채팅 제목도 선택한 음성 회사로 보낸다는 내용을 넣었습니다.",
         "en": "The live voice notice now says that the current chat title is also sent to the selected voice company."

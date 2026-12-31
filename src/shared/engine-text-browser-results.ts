@@ -786,6 +786,23 @@ export const BROWSER_RESULT_TEXT = {
     ko: (seconds: number, gone: boolean) => `시간 안에 안 맞음 · ${seconds}초 안에 ${gone ? '요소가 사라지지 않았습니다' : '요소가 보이지 않았습니다'}. 성공으로 보지 마세요.`,
     en: (seconds: number, gone: boolean) => `Not matched in time · within ${seconds} seconds the element ${gone ? 'did not disappear' : 'did not become visible'}. Do not treat this as success.`,
   },
+  scriptDone: {
+    ko: (n: number) => `프로그램을 마쳤습니다. 브라우저 동작 ${n}회.`,
+    en: (n: number) => `Program finished after ${n} browser call${n === 1 ? '' : 's'}.`,
+  },
+  scriptStop: {
+    ko: (n: number, tool: string, reason: string) => `프로그램이 멈췄습니다. 동작 ${n} (${tool}) · ${reason}`,
+    en: (n: number, tool: string, reason: string) => `Program stopped at action ${n} (${tool}) · ${reason}`,
+  },
+  scriptCurrent: {
+    ko: (tab: string, line: string) => `현재 탭 ${tab}${line ? ` · 마지막 결과 ${line}` : ''}`,
+    en: (tab: string, line: string) => `Current tab ${tab}${line ? ` · Last result ${line}` : ''}`,
+  },
+  scriptIdle: { ko: (s: number) => `브라우저 호출 없이 ${s}초를 넘겼습니다.`, en: (s: number) => `Exceeded ${s} seconds without a browser call.` },
+  scriptLimit: { ko: (n: number) => `브라우저 동작 한도 ${n}회에 도달했습니다.`, en: (n: number) => `Reached the limit of ${n} browser actions.` },
+  scriptCancelled: { ko: '요청이 취소됐습니다.', en: 'Request cancelled.' },
+  scriptFailed: { ko: '프로그램 실행에 실패했습니다.', en: 'Program execution failed.' },
+  scriptUnconfirmed: { ko: '동작이 거절됐거나 결과를 확인하지 못했습니다.', en: 'The action was refused or its result is unconfirmed.' },
   // browser_run batch results. The runner builds each step line from its number, tool name and first result line.
   runDone: {
     ko: (total: number) => `browser_run: ${total}단계를 모두 실행했습니다.`,
@@ -862,6 +879,14 @@ export const BROWSER_RESULT_TEXT = {
   chromeTargetOrigin: {
     ko: (origin: string) => `대상 주소 ${origin}의 승인이 필요합니다. browser_navigate로 대상 주소를 열어 승인을 받으세요.`,
     en: (origin: string) => `The destination ${origin} needs approval. Open the destination with browser_navigate to request it.`,
+  },
+  chromeTextTarget: {
+    ko: 'Chrome 확장 탭은 text 클릭과 label 입력을 지원하지 않습니다. browser_read의 ref를 쓰세요.',
+    en: 'Chrome extension tabs do not support clicking by text or filling by label. Use a ref from browser_read.',
+  },
+  targetCount: {
+    ko: (count: number) => `최상위 문서에서 ${count}개가 일치합니다. 정확한 이름과 nth(1부터) 또는 browser_read의 ref를 쓰세요.`,
+    en: (count: number) => `Found ${count} ${count === 1 ? 'match' : 'matches'} in the top document. Use the exact name with nth (starting at 1) or a ref from browser_read.`,
   },
   chromeUnsupported: {
     ko: (what: string) => `사용자 브라우저 탭에서는 ${what} 을(를) 쓸 수 없습니다. ref·좌표로 하거나 Lair 브라우저 탭을 쓰세요.`,

@@ -14,9 +14,10 @@ import { redactSecretText, secretCaptureState, secretCaptureNodes, secretRevisio
 
 /** Assign refs to these roles even without names so fill and upload can target unlabeled file and selection controls. */
 /** Use one row for date, time, datetime-local, month and week inputs. Skip inner year, month and day spinbuttons. */
-const DATE_ROLES = new Set(['Date', 'DateTime', 'InputTime']);
-const INTERACTIVE_ROLES = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'searchbox',
-  'slider', 'spinbutton', 'switch', 'option', 'listbox', 'treeitem', 'PopUpButton', 'DisclosureTriangle', 'ListBoxOption', ...DATE_ROLES]);
+export const DATE_ROLES = new Set(['Date', 'DateTime', 'InputTime']);
+export const FORM_ROLES = new Set(['textbox', 'checkbox', 'radio', 'combobox', 'searchbox', 'slider', 'spinbutton', 'switch', 'listbox', 'PopUpButton', ...DATE_ROLES]);
+export const INTERACTIVE_ROLES = new Set([...FORM_ROLES, 'button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab',
+  'option', 'treeitem', 'DisclosureTriangle', 'ListBoxOption']);
 const SKIPPED_ROLES = new Set(['generic', 'none', 'InlineTextBox', 'LineBreak', 'RootWebArea']);
 // Check DOM attributes for input roles because AX properties may omit HTML autocomplete purposes.
 const TEXT_INPUT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton', 'combobox']);

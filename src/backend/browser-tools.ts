@@ -66,6 +66,7 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
     ref: str(t(T.refRead)), selector: str(t(T.selectorOne)),
     x: num(COORD_HELP, { minimum: 0, maximum: 20000 }), y: num(COORD_HELP, { minimum: 0, maximum: 20000 }) } });
   const TAB = str(t(T.tabId));
+  const nth = { type: 'integer', minimum: 1, description: t(T.targetNth) };
   const specs: BrowserToolSpec[] = [
   { name: 'browser_list', op: 'list', inputSchema: schema([], { candidates: { type: 'boolean', description: t(T.listCandidates) } }),
     description: `${t(T.listDesc)} ${FLOW} ${t(T.accessGuide)}` },
@@ -82,6 +83,7 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
     description: `${t(T.readDesc)} ${t(T.readModes)}` },
   { name: 'browser_click', op: 'click', inputSchema: schema(['tabId'], {
     tabId: TAB, ref: str(t(T.refRead)), selector: str(t(T.selectorNoRef)),
+    text: str(t(T.clickText)), nth,
     x: num(COORD_HELP, { minimum: 0, maximum: 20000 }), y: num(COORD_HELP, { minimum: 0, maximum: 20000 }),
     button: str(t(T.clickButton), { enum: ['left', 'right'] }), double: { type: 'boolean', description: t(T.clickDouble) } }),
     description: `${t(T.clickDesc)} ${HUMAN}` },
@@ -106,8 +108,8 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
     pages: num(t(T.scrollPages), { minimum: 0.1, maximum: 10 }) }),
     description: t(T.scrollDesc) },
   { name: 'browser_fill', op: 'fill', inputSchema: schema(['tabId', 'fields'], {
-    tabId: TAB, fields: { type: 'array', minItems: 1, maxItems: 20, description: t(T.fillFields), items: schema(['ref'], {
-      ref: str(t(T.refRead)), value: str(t(T.fillValue)),
+    tabId: TAB, fields: { type: 'array', minItems: 1, maxItems: 20, description: t(T.fillFields), items: schema([], {
+      ref: str(t(T.refRead)), label: str(t(T.fillLabel)), nth, value: str(t(T.fillValue)),
       values: { type: 'array', items: { type: 'string' }, description: t(T.fillValues) } }) } }),
     description: `${t(T.fillDesc)} ${HUMAN}` },
   { name: 'browser_upload', op: 'upload', inputSchema: schema(['tabId', 'ref', 'paths'], {
@@ -155,11 +157,12 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
     section: { type: 'integer', description: t(T.fillProfileSection), minimum: 1, maximum: BROWSER_FILL_LIMITS.fields } }),
     description: t(T.fillProfileDesc) },
   // Batch args vary by tool. Accept arbitrary objects here and let the executor validate with parseBrowserArgs.
-  { name: 'browser_run', op: 'run', since: 2, inputSchema: schema(['steps'], {
+  { name: 'browser_run', op: 'run', since: 2, inputSchema: schema([], {
+    code: str(t(T.runCode), { minLength: 1 }),
     steps: { type: 'array', minItems: 1, maxItems: BROWSER_RUN_STEP_LIMIT, description: t(T.runSteps), items: schema(['tool'], {
       tool: str(t(T.runTool)), args: { type: 'object', description: t(T.runArgs), additionalProperties: true } }) },
     tabId: str(t(T.runTabId)) }),
-    description: t(T.runDesc) },
+    description: `${t(T.runProgram)} ${t(T.runDesc)}` },
   ];
   return specs.map(spec => ALWAYS_LOADED.has(spec.name) ? spec : { ...spec, deferLoading: true });
 }
@@ -245,7 +248,7 @@ export function browserInputForDisplay(name: string, input: Record<string, unkno
   let dropped = 0;
   for (const [key, value] of Object.entries(input)) {
     if (!allowed.has(key)) { dropped++; continue; }
-    if (spec.op === 'evaluate' && key === 'expression') out[key] = typeof value === 'string' ? (language === 'en' ? `script, ${chars(value.length)}` : `스크립트 ${value.length}자`) : OMITTED;
+    if ((spec.op === 'evaluate' && key === 'expression') || (spec.op === 'run' && key === 'code')) out[key] = typeof value === 'string' ? (language === 'en' ? `script, ${chars(value.length)}` : `스크립트 ${value.length}자`) : OMITTED;
     else if (spec.op === 'drag' && (key === 'from' || key === 'to')) {
       const item = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
       const entry: Record<string, unknown> = {};
@@ -261,6 +264,8 @@ export function browserInputForDisplay(name: string, input: Record<string, unkno
         const item = field !== null && typeof field === 'object' && !Array.isArray(field) ? field as Record<string, unknown> : {};
         const entry: Record<string, unknown> = {};
         if ('ref' in item) entry.ref = typeof item.ref === 'string' && item.ref.length <= 200 ? item.ref : OMITTED;
+        if ('label' in item) entry.label = plain(item.label);
+        if (typeof item.nth === 'number') entry.nth = item.nth;
         if ('value' in item) entry.value = length(item.value);
         if ('values' in item) entry.values = values(item.values);
         return entry;
@@ -298,10 +303,23 @@ function pointOf(args: Record<string, unknown>, language: EngineLanguage): { x: 
   return { x, y };
 }
 
-/** Validate model arguments and build an action or return a reason for rejection to the model. */
 /** Central length limits for browser_type text and html. */
 const TYPE_TEXT_MAX = 20_000;
 
+function namedTarget(args: Record<string, unknown>, key: 'text' | 'label', language: EngineLanguage) {
+  const name = text(args, key, 2000, args[key] !== undefined, language);
+  if (name instanceof Error) return name;
+  if (name !== undefined && !name.trim()) return new Error(engineText(BROWSER_TOOL_TEXT.errNeeded, language)(key));
+  const nth = args.nth;
+  if (nth !== undefined && (!name || typeof nth !== 'number' || !Number.isSafeInteger(nth) || nth < 1)) {
+    return new Error(engineText(BROWSER_TOOL_TEXT.errNth, language)(key));
+  }
+  if (name === undefined) return undefined;
+  const target = key === 'text' ? { text: name } : { label: name };
+  return nth === undefined ? target : { ...target, nth };
+}
+
+/** Validate model arguments and build an action or return a reason for rejection to the model. */
 export function parseBrowserArgs(op: BrowserAction['op'], args: Record<string, unknown>, language: EngineLanguage): { action: BrowserAction } | { error: string } {
   const E = BROWSER_TOOL_TEXT;
   const say = <V>(entry: EngineTextEntry<V>): V => engineText(entry, language);
@@ -385,16 +403,18 @@ export function parseBrowserArgs(op: BrowserAction['op'], args: Record<string, u
     return { action: { op, tabId: id, ...(url !== undefined ? { url: url as string } : { action: action as 'back' | 'forward' | 'reload' | 'reload-hard' }) } };
   }
   if (op === 'click') {
-    const ref = get('ref', 200);
-    const selector = get('selector', 2000);
+    const ref = get('ref', 200, args.ref !== undefined);
+    const selector = get('selector', 2000, args.selector !== undefined);
+    const target = namedTarget(args, 'text', language);
+    if (target instanceof Error) return { error: target.message };
     const bad = first(ref, selector);
     if (bad) return { error: bad.message };
     const point = pointOf(args, language);
     if (point instanceof Error) return { error: point.message };
-    if ([ref, selector, point].filter(item => item !== undefined).length !== 1) return { error: say(E.errOneOfRefSelectorXy) };
+    if ([ref, selector, point, target].filter(item => item !== undefined).length !== 1) return { error: say(E.errOneOfRefSelectorXy) };
     if (args.button !== undefined && args.button !== 'left' && args.button !== 'right') return { error: say(E.errButtonEnum) };
     if (args.double !== undefined && typeof args.double !== 'boolean') return { error: say(E.errBoolean)('double') };
-    return { action: { op, tabId: id, ...(ref !== undefined ? { ref: ref as string } : selector !== undefined ? { selector: selector as string } : point!),
+    return { action: { op, tabId: id, ...(ref !== undefined ? { ref: ref as string } : selector !== undefined ? { selector: selector as string } : target ?? point!),
       ...(args.button === 'right' ? { button: 'right' as const } : {}), ...(args.double === true ? { double: true } : {}) } };
   }
   if (op === 'evaluate') {
@@ -444,17 +464,21 @@ export function parseBrowserArgs(op: BrowserAction['op'], args: Record<string, u
     for (const [index, raw] of list.entries()) {
       const entry = raw as Record<string, unknown> | null;
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { error: say(E.errFieldEntry)(index) };
-      const ref = text(entry, 'ref', 200, true, language);
+      const ref = text(entry, 'ref', 200, entry.ref !== undefined, language);
       if (ref instanceof Error) return { error: `fields[${index}] ${ref.message}` };
+      const label = namedTarget(entry, 'label', language);
+      if (label instanceof Error) return { error: `fields[${index}] ${label.message}` };
+      if ((ref === undefined) === (label === undefined)) return { error: say(E.errFieldTarget)(index) };
+      const target = label ?? { ref };
       const { value, values } = entry;
       if ((value === undefined) === (values === undefined)) return { error: say(E.errFieldValueOrValues)(index) };
       if (value !== undefined) {
         if (typeof value !== 'string') return { error: say(E.errFieldValueString)(index) };
         if (value.length > 20_000) return { error: say(E.errFieldValueLong)(index) };
-        fields.push({ ref: ref!, value });
+        fields.push({ ...target, value });
       } else {
         if (!Array.isArray(values) || values.length > 100 || values.some(item => typeof item !== 'string' || item.length > 20_000)) return { error: say(E.errFieldValuesList)(index) };
-        fields.push({ ref: ref!, values: values as string[] });
+        fields.push({ ...target, values: values as string[] });
       }
     }
     return { action: { op, tabId: id, fields } };

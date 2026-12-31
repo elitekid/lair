@@ -137,8 +137,9 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     const shot = await within(work, STEP_IMAGE_MS, () => ctx.controller.signal.aborted || tab.closed || tab.info.dialog !== undefined);
     return shot?.value ?? undefined;
   }
+  // A lost approval, often because a person stepped in, is never something a program may retry.
   const riskStale = (call: BrowserCall, tab: T, ctx: C): BrowserResult =>
-    pageResult(call, tab, ctx, 'stale', engineText(RT.riskStale, ctx.language));
+    ({ ...pageResult(call, tab, ctx, 'stale', engineText(RT.riskStale, ctx.language)), retryable: false });
 
   /**
    * Hand CAPTCHAs to a human in every approval mode. Check the target document and iframe element before approval and origin checks.

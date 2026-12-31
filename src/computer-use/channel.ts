@@ -16,7 +16,9 @@ export interface Device extends Bridge {
 }
 
 // One request can be in flight. The reply is queued before waking the caller.
-export function connect({ port, flags, platform }: Connection): Device {
+export function connect(connection: Connection): Device;
+export function connect(connection: Pick<Connection, 'port' | 'flags'>): Record<string, (...args: unknown[]) => unknown>;
+export function connect({ port, flags, platform }: Omit<Connection, 'platform'> & { platform?: Connection['platform'] }): Device | Record<string, (...args: unknown[]) => unknown> {
   return new Proxy({ platform } as Device, {
     get(target, method) {
       if (method === 'platform') return target.platform;

@@ -35,6 +35,8 @@ import { createVaultProfileMethods } from './browser/vault-profile-methods';
 import type { BrowserImportInput, BrowserImportPicked, BrowserImportResult, BrowserImportSources } from '../shared/browser-import';
 import type { Baseline } from './browser/read-diff';
 import { createTreeReader } from './browser/read-tree';
+import { frameRefsOf, needsTextTarget, withTextTargets } from './browser/text-target';
+import { KIND_SCRIPT, READ_SCRIPT, SELECT_SCRIPT, SET_SCRIPT } from './browser/fill-scripts';
 import { createAgentDownloads } from './browser/agent-downloads';
 import { createAgentEvents } from './browser/agent-events';
 import { createAgentAttempts, type Attempt } from './browser/agent-attempts';
@@ -2643,15 +2645,6 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     const origin = typeof got?.origin === 'string' && /^https?:\/\/[^/]+$/i.test(got.origin) ? got.origin.toLowerCase() : null;
     return { origin, url: typeof got?.href === 'string' ? got.href : '' };
   }
-  /** Refs targeted by the action for frame checks. */
-  const frameRefsOf = (action: BrowserAction): Array<string | undefined> => {
-    switch (action.op) {
-      case 'click': case 'hover': case 'scroll': case 'type': case 'upload': case 'wait': return [action.ref];
-      case 'fill': return Array.isArray(action.fields) ? action.fields.map(field => field?.ref) : [];
-      case 'drag': return [action.from?.ref, action.to?.ref];
-      default: return [];
-    }
-  };
   /**
    * Immediately before acting on framed refs, verify the frame document and check its actual origin against navigation rules.
    * Deny unreadable or opaque origins. Return the blocking result or null.
@@ -3276,45 +3269,6 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   // ---- fill ----
 
-  const KIND_SCRIPT = `function () {
-    if (!this.isConnected) return { kind: 'gone' };
-    const tag = this.tagName;
-    const locked = Boolean(this.disabled || this.readOnly);
-    if (tag === 'INPUT') {
-      const type = (this.type || 'text').toLowerCase();
-      return { kind: type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio' : type === 'file' ? 'file' : 'text', type, locked, multiple: Boolean(this.multiple), checked: Boolean(this.checked) };
-    }
-    if (tag === 'TEXTAREA') return { kind: 'text', type: 'textarea', locked };
-    if (tag === 'SELECT') return { kind: 'select', multiple: Boolean(this.multiple), locked };
-    if (this.isContentEditable) return { kind: 'editable', locked: false };
-    return { kind: 'other' };
-  }`;
-  const READ_SCRIPT = `function () {
-    if (this.tagName === 'SELECT') return { selected: Array.from(this.selectedOptions).map(o => o.value) };
-    if (this.tagName === 'INPUT' && (this.type === 'checkbox' || this.type === 'radio')) return { checked: this.checked };
-    if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') return { value: this.value };
-    return { value: this.textContent || '' };
-  }`;
-  const SET_SCRIPT = `function (value) {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(this, value);
-    this.dispatchEvent(new Event('input', { bubbles: true }));
-    this.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true };
-  }`;
-  const SELECT_SCRIPT = `function (wanted) {
-    const options = Array.from(this.options);
-    const picks = [];
-    for (const item of wanted) {
-      const option = options.find(o => !o.disabled && o.value === item) || options.find(o => !o.disabled && o.text.trim() === String(item).trim());
-      if (!option) return { ok: false, why: 'missing' };
-      picks.push(option);
-    }
-    if (!this.multiple && picks.length !== 1) return { ok: false, why: 'many' };
-    for (const option of options) option.selected = picks.includes(option);
-    this.dispatchEvent(new Event('input', { bubbles: true }));
-    this.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, selected: picks.map(o => o.value) };
-  }`;
   const sameText = (a: string, b: string): boolean => a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');
   const squash = (value: string): string => value.replace(/\s+/g, ' ').trim();
 
@@ -4500,7 +4454,21 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
           if (action.op === 'cookies' || action.op === 'clear-site-data') return execute(call, tab, async ctx =>
             result(call, 'done', await siteDataForAgent(action, tab.view.webContents, ctx), { tabId: tab.info.id }));
           if (action.op === 'fill-profile') { const fill = action; return execute(call, tab, ctx => autofill.fillProfileForAgent(call, tab, ctx, fill)); }
-          return execute(call, tab, async ctx => await captchaGate(call, tab, ctx, frameRefsOf(action)) ?? chooser.around(call, tab, ctx, () => perform(call, tab, ctx)));
+          return execute(call, tab, async ctx => {
+            const dispatch = async (resolved: BrowserCall) => await captchaGate(resolved, tab, ctx, frameRefsOf(resolved.action))
+              ?? chooser.around(resolved, tab, ctx, () => perform(resolved, tab, ctx));
+            if (!needsTextTarget(action)) return dispatch(call);
+            // Let perform return the pending dialog or human turn without inspecting the document.
+            if (tab.info.dialog || tab.userTurn || tab.picking) return perform(call, tab, ctx);
+            return withTextTargets(call, tab, async () => {
+              const tree = await withAccessibility(tab, () => cdp(tab, ctx, 'Accessibility.getFullAXTree'));
+              ctx.check();
+              return tree.nodes ?? [];
+            }, (outcome, reason) => {
+              if (action.op === 'click' && action.grant !== undefined) riskTokens.drop(action.grant);
+              return pageResult(call, tab, ctx, outcome, reason);
+            }, dispatch);
+          });
         };
         const out = await run();
         return revived ? { ...out, text: text8k(`${out.text}${engineText(RT.tabRevived, call.language)}`) } : out;

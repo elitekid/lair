@@ -57,6 +57,7 @@ DIST = (
     # Chrome extension Native Messaging host (src/desktop/browser/chrome/host.ts), also packaged for Mac and Linux.
     "dist/desktop/browser-bridge-host.cjs",
     "dist/backend/index.cjs",
+    "dist/backend/browser-script-worker.cjs",
     "dist/backend/request-text.cjs",
     # Watcher for additional Codex accounts and Windows helper.
     "dist/backend/codex-account-watcher.cjs",

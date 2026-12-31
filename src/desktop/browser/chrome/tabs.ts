@@ -797,7 +797,7 @@ async function riskApproval(call: BrowserCall, tab: TabInfo, id: string, ask: Ch
   const base = { kind: 'browser-result' as const, callId: call.callId, tabId: id };
   const stale = (): BrowserResult => {
     if (action.grant !== undefined) tokens.drop(action.grant);
-    return { ...base, outcome: 'stale', text: engineText(RT.riskStale, call.language) };
+    return { ...base, outcome: 'stale', retryable: false, text: engineText(RT.riskStale, call.language) };
   };
   if (isLocalUrl(tab.url) || (action.op === 'type' && !action.submit) || (action.op === 'press' && !pressing)) {
     if (action.grant === undefined) return null;
@@ -1013,6 +1013,9 @@ async function runChromeTab(call: BrowserCall, id: string, signal: AbortSignal, 
       const asked = isWebUrl(tab.url) ? destination(call, tab.url) : null;
       return asked && typeof asked !== 'string' ? { ...asked, tabId: id } : { ...base, outcome: 'refused', text: engineText(RT.outsideAddress, lang) };
     }
+    if ((action.op === 'click' && action.text !== undefined) || (action.op === 'fill' && action.fields.some(field => field.label !== undefined))) {
+      return { ...base, outcome: 'refused', text: engineText(RT.chromeTextTarget, lang) };
+    }
     // Refs belong to the last reader. Reject invalidated or superseded refs before an internal read can renumber them.
     // Extension waits and older extensions lack document checks, so enforce this here.
     // Treat refs without read history after reconnect or forgetting a tab as stale too. Discard approval tokens for stale refs.
@@ -1071,7 +1074,7 @@ async function runChromeTab(call: BrowserCall, id: string, signal: AbortSignal, 
             risks: risks.join(','), target: dialogSignature(type, message),
           };
           if (action.grant !== undefined) {
-            if (!tokens.take(action.grant, expected)) return { ...base, outcome: 'stale', text: engineText(RT.riskStale, lang) };
+            if (!tokens.take(action.grant, expected)) return { ...base, outcome: 'stale', retryable: false, text: engineText(RT.riskStale, lang) };
           } else if (risks.length && !grantsCover(origin, risks, call.actionGrants, call.riskModes)) {
             const risk = buildRisk({ risks, op: action.op, token: tokens.issue(expected), origin, url: redactAgentUrl(tab.url), facts: null, dialog: redactAgentText(message) });
             return { ...base, outcome: 'needs-approval', risk, text: engineText(RT.riskNeedsApproval, lang)(risks.join(', ')) };
