@@ -4683,17 +4683,14 @@ export class SessionService {
     return { ...found, ...(attempt ? { attempt } : {}) };
   }
 
-  /** Apply changes to a copy and save before updating memory. On save failure throw and leave memory untouched. */
+  /** Retention releases candidate copies. The change runs on a draft and only the copies it released are saved. */
   private mutateWrite(sessionId: string, delegationId: string, change: (write: DelegationWrite, item: Delegation) => void): void {
-    const found = this.writeItem(sessionId, delegationId);
-    if (!found) throw new WireError(wire('wireRequests.service.delegationWriteNotFound'), '쓰기 위임을 찾을 수 없어.');
-    const next = this.store.copyForSave(found.session);
-    const nextItem = next.delegations!.find(entry => entry.id === delegationId)!;
-    change(nextItem.write!, nextItem);
-    this.store.save(next);
-    change(found.write, found.item);
-    this.mainApplies.note(found.session);
-    this.changed();
+    const { item } = this.writeTarget(sessionId, delegationId);
+    const draft = structuredClone(item);
+    change(draft.write!, draft);
+    const released = draft.write!.attempts.filter((attempt, index) => !attempt.place && item.write!.attempts[index]!.place);
+    const removed = released[0]?.placeRemoved;
+    if (removed) this.writePlan(sessionId, delegationId, { kind: 'expire', ids: released.map(attempt => attempt.id), when: removed.at, reason: removed.reason });
   }
 
   /** Read base and candidate result snapshots. Explain if deleted. */

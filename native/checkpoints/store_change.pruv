@@ -83,17 +83,42 @@ fn sa_change_release(attempts: Vec<String>, keep: str, discarding: bool, at: str
     let placed: bool = len(wd_view(entry,fields,"place")) > 0;
     let kept: bool = len(keep) > 0 && string_eq(wd_view(entry,fields,"id"),keep);
     let reap_failed: bool = !discarding && string_eq(wd_view(entry,fields,"reapFailed"),"true");
-    if sa_releasable(placed,kept,reap_failed) {
-      let mut removed: String = string_from("{");
-      wd_pair(inout removed,"at",at);
-      wd_pair(inout removed,"reason",reason);
-      let value: String = sn_add(move removed,"}");
-      let mut edit: Vec<WdField> = vec_new::<WdField>();
-      wd_put(inout edit,"placeRemoved",value);
-      wd_put(inout edit,"place","");
-      wd_edit(inout patch.candidates,i,edit);
+    if sa_releasable(placed,kept,reap_failed) { sa_change_removed(i,at,reason,inout patch); }
+  }
+}
+
+// The candidate at 'i' loses its copy and records when and why.
+fn sa_change_removed(i: i64, at: str, reason: str, inout patch: WdPatch) -> () ! alloc {
+  let mut removed: String = string_from("{");
+  wd_pair(inout removed,"at",at);
+  wd_pair(inout removed,"reason",reason);
+  let value: String = sn_add(move removed,"}");
+  let mut edit: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout edit,"placeRemoved",value);
+  wd_put(inout edit,"place","");
+  wd_edit(inout patch.candidates,i,edit);
+}
+
+// Retention removed the copies of the listed candidates ('ids' is an array of ids). It judged them
+// against their files, so every listed one that still has a copy releases it.
+fn sa_change_expire(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let listed: String = wd_get(input.data,"ids");
+  let wanted: Vec<String> = wq_elements(listed);
+  let at: String = wd_get(input.data,"when");
+  let reason: String = wd_get(input.data,"reason");
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  for t in 0..len(wanted) {
+    let i: i64 = sa_mainapply_entry(attempts,"id",vec_get::<String>(wanted,t));
+    if i >= 0 && i < len(attempts) {
+      let entry: ref str = vec_get::<String>(attempts,i);
+      let fields: Vec<SwMember> = wd_ranges(entry);
+      if len(wd_view(entry,fields,"place")) > 0 { sa_change_removed(i,at,reason,inout patch); }
     }
   }
+  sa_mainapply_say(inout verdict,"released");
 }
 
 // A manual apply ends a waiting schedule and recorded conflicts.

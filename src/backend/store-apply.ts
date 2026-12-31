@@ -17,6 +17,8 @@ export type ApplyCommand =
   /** An apply or undo operation. 'recover' only replaces a recorded one. */
   | { kind: 'publish' | 'recover'; op: DelegationApplyOp }
   | { kind: 'discard' }
+  /** Retention removed these candidates' copies. */
+  | { kind: 'expire'; ids: string[]; when: string; reason: string }
   /** 'keep' is the candidate whose copy stays for its conflicts. */
   | { kind: 'applied'; attemptId: string; opId: string; by?: 'main' | 'user' | undefined; keep?: string | undefined }
   /** An apply with nothing to write. 'detail' is present for a verification by the main AI. */
@@ -30,7 +32,7 @@ export interface ApplyVerdict {
     | 'existing' | 'alreadyScheduled' | 'userApplied' | 'userDiscarded' | 'userUndone' | 'stillRunning' | 'scheduled'
     | 'noSchedule' | 'running' | 'canceled' | 'cleared' | 'kept' | 'finished'
     | 'alreadyApplied' | 'alreadyDiscarded' | 'runningApply' | 'reapFailed' | 'blocked' | 'opsFull' | 'noFileList' | 'noChangedFiles'
-    | 'published' | 'runningDiscard' | 'writingDiscard' | 'removedKept' | 'discarded' | 'applied';
+    | 'published' | 'runningDiscard' | 'writingDiscard' | 'removedKept' | 'discarded' | 'applied' | 'released';
   attempt: number;
   attemptId: string;
   /** The recorded apply state for 'existing', or the candidate status for 'notCompleted'. */

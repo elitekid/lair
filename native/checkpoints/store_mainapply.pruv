@@ -282,6 +282,8 @@ fn sa_mainapply_edit(input: SaInput, inout verdict: SaVerdict) -> SrChanges ! al
     sa_change_applied(input,record,inout verdict,inout patch,inout write);
   } else if string_eq(input.kind,"noWrite") {
     sa_change_no_write(input,record,inout verdict,inout patch,inout write);
+  } else if string_eq(input.kind,"expire") {
+    sa_change_expire(input,record,inout verdict,inout patch);
   } else if string_eq(input.kind,"cancel") {
     sa_mainapply_cancel(input,record,inout verdict,inout patch);
   } else if string_eq(input.kind,"clear") {
