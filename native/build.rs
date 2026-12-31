@@ -479,6 +479,55 @@ fn engine_setup(
     assert!(status.success(), "setup pruvc: {status}");
 }
 
+/// Desktop main-process decisions. Each unit is its own N-API module on the processes addon.
+fn desktop_units(
+    output: &std::path::Path,
+    lib: &std::path::Path,
+    fs: &std::path::Path,
+    strings: &std::path::Path,
+) {
+    let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+    let modules = ["json", "jstr", "lex", "parse", "access", "digest", "ct", "wire"];
+    // Calls that touch files or processes stay synchronous like the TypeScript they replace.
+    for (name, sync) in [
+        ("desktop_life", &["data_directory", "canonical_path", "write_instance_record",
+            "remove_instance_record", "clean_quit_requests", "write_quit_outcome", "read_instance_pid", "quit_start",
+            "quit_tick", "takeover_start", "takeover_tick", "takeover_still_ready", "second_instance", "private_path_fault",
+            "restore_previous", "path_exists", "first_existing"].map(|name| format!("life_{name}"))[..]),
+        ("desktop_door", &["mkdir", "protect", "remove", "remove_stale", "write_record", "remove_own"].map(|name| format!("door_cli_{name}"))[..]),
+        ("desktop_capture", &["desktop_file_installed"].map(|name| format!("cap_{name}"))[..]),
+    ] {
+        let out = output.with_file_name(name);
+        std::fs::create_dir_all(&out).unwrap();
+        let manifest = json_manifest(&out, &root, &modules, name);
+        let file = format!("{name}.pruv");
+        println!("cargo:rerun-if-changed={file}");
+        println!("cargo:rerun-if-changed=../uv-errors.pruv");
+        let mut source: String = modules.iter().map(|m| format!("mod {m};\n")).collect();
+        source.push_str(&std::fs::read_to_string("../uv-errors.pruv").unwrap().replace("pub fn os_error_name", "fn os_error_name"));
+        source.push('\n');
+        source.push_str(&std::fs::read_to_string(&file).unwrap());
+        let input = out.join(format!("{name}.pruv"));
+        std::fs::write(&input, source).unwrap();
+        let mut command = pruvc();
+        for (name, path) in [("lair_processes", lib), ("pruv_fs", fs), ("pruv_str", strings),
+            ("pruv_crypto", lib), ("pruv_host", lib)] {
+            command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+        }
+        let status = command
+            .arg(input)
+            .arg("--manifest")
+            .arg(manifest)
+            .args(["--emit", "napi"])
+            .args(sync.iter().flat_map(|export| ["--napi-sync", export]))
+            .arg("-o")
+            .arg(output.with_file_name(format!("{name}.rs")))
+            .status()
+            .unwrap_or_else(|err| panic!("run pruvc for {name}.pruv: {err}"));
+        assert!(status.success(), "pruvc {name}.pruv: {status}");
+    }
+}
+
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
@@ -938,6 +987,7 @@ fn generate(module: &str) {
         .unwrap();
         command.arg("--rust-extern").arg(format!("pruv_fs={}", fs.display()));
         engine_setup(&output, &lib, &fs, &strings);
+        desktop_units(&output, &lib, &fs, &strings);
     }
     let status = command
         .arg("-o")

@@ -1,3 +1,5 @@
+import { processes } from '../backend/process-native';
+import type { CaptureNative } from '../backend/process-native-capture';
 import { clipChars, offsetOf, pageOf } from '../backend/requests/ai-result';
 import { BOARD_CLIP_MAX_MS, BOARD_CLIP_MIN_MS } from '../shared/board-video';
 import type { BoardCard, BoardScreenCaptureKind, BoardSummary, BoardWindowList, ScreenCapturePermission } from '../shared/contracts';
@@ -38,15 +40,18 @@ const BLOCKED: Record<'permission' | 'busy' | 'unsupported' | 'limit', WireText>
   limit: wire('wireRemote.app.captureLimit'),
 };
 
+const native = (): CaptureNative => processes() as unknown as CaptureNative;
+
 /** Recording summary target: kind, source ID and global DIP bounds of the region, display or window. */
 function recordingTarget(status: RecordingStatus): unknown {
   const { bounds } = status.target;
   const region = status.region;
+  const area = region && native().capRecordArea([bounds.x, bounds.y, bounds.width, bounds.height, region.x, region.y, region.w, region.h]);
   return {
     kind: status.kind,
     sourceId: status.target.sourceId,
     bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-    ...(region ? { area: { x: Math.round(bounds.x + region.x * bounds.width), y: Math.round(bounds.y + region.y * bounds.height), width: Math.round(region.w * bounds.width), height: Math.round(region.h * bounds.height) } } : {}),
+    ...(area ? { area: { x: area[0]!, y: area[1]!, width: area[2]!, height: area[3]! } } : {}),
   };
 }
 
@@ -54,7 +59,7 @@ export function createCaptureAiActions(deps: CaptureAiDependencies): CaptureAiAc
   /** Read only. Refuse denied or restricted starts without requesting sources to trigger a prompt. */
   const assertPermission = (): void => {
     const status: ScreenCapturePermission = deps.overlay.permissionState();
-    if (status === 'denied' || status === 'restricted') throw new WireError(BLOCKED.permission);
+    if (native().capPermissionRefused(status)) throw new WireError(BLOCKED.permission);
   };
 
   const boardOf = async (value: unknown): Promise<string> => {
@@ -139,11 +144,9 @@ export function createCaptureAiActions(deps: CaptureAiDependencies): CaptureAiAc
 
   const recordCancel = () => {
     // Cancel active recording or discard pending retries to release the lock. Reject cancellation during saving.
-    if (!mine()) throw new WireError(wire('wireRemote.app.captureNothingToCancel'));
-    if (!deps.recording.active()) {
-      if (!deps.recording.saving()) throw new WireError(wire('wireRemote.app.captureNothingToCancel'));
-      if (!deps.recording.retryWaiting()) throw new WireError(wire('wireRemote.app.captureSavingNoCancel'));
-    }
+    const refused = native().capCancelCheck(mine(), deps.recording.active(), deps.recording.saving(), deps.recording.retryWaiting());
+    if (refused === 1) throw new WireError(wire('wireRemote.app.captureNothingToCancel'));
+    if (refused === 2) throw new WireError(wire('wireRemote.app.captureSavingNoCancel'));
     deps.recording.cancel();
     return { cancelled: true };
   };

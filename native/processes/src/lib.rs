@@ -63,6 +63,21 @@ pub mod setup_host;
 pub mod locates_host;
 pub mod jobs_host;
 
+#[allow(warnings)]
+mod desktop_life {
+    include!(concat!(env!("OUT_DIR"), "/desktop_life.rs"));
+}
+#[allow(warnings)]
+mod desktop_door {
+    include!(concat!(env!("OUT_DIR"), "/desktop_door.rs"));
+}
+#[allow(warnings)]
+mod desktop_capture {
+    include!(concat!(env!("OUT_DIR"), "/desktop_capture.rs"));
+}
+pub mod desktop_life_host;
+pub mod desktop_door_host;
+
 mod resource_io;
 mod limits;
 mod rating;

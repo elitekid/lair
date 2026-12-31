@@ -1,0 +1,1161 @@
+// Capture targets, region selection and recording control for the desktop shell: geometry, accelerators,
+// untrusted argument checks, saved shortcuts, window watcher lines and executable lookup.
+// Compiled as its own napi unit; the build prepends the JSON module declarations.
+// Rectangles cross as flat number arrays. Rounding and min/max follow JavaScript.
+trusted rust fn dk_join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn dk_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+const DK_MAX: i64 = 1099511627776;
+
+// ---- Text ----
+
+fn dk_add(take out: String, text: str) -> String ! alloc {
+  if len(out) > DK_MAX-len(text) { return move out; }
+  return string_push_str(move out,text);
+}
+
+fn dk_put(inout out: String, text: str) -> () ! alloc { out = dk_add(move out,text); }
+
+fn dk_push(inout items: Vec<String>, text: str) -> () ! alloc {
+  if len(items) < DK_MAX { items = vec_push::<String>(move items,string_from(text)); }
+}
+
+fn dk_octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn dk_fold(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c + 32; }
+  return c;
+}
+
+fn dk_digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+
+fn dk_matches(s: str, at: i64, pattern: str, insensitive: bool) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    let c: i64 = dk_octet(s, at + j);
+    if (if insensitive { dk_fold(c) } else { c }) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+fn dk_span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+// Width of the JS whitespace character at this byte, 0 when it is something else.
+fn dk_space(s: str, at: i64) -> i64
+  ensures 0 <= result && result <= 3
+{
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = dk_octet(s, at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = dk_octet(s, at + 1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = dk_octet(s, at + 2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+fn dk_space_end(s: str, at: i64) -> i64
+  requires 0 <= at && at <= len(s)
+  ensures at <= result && result <= len(s)
+{
+  let mut p: i64 = at;
+  while p < len(s)
+    invariant at <= p && p <= len(s)
+    decreases len(s)-p
+  {
+    let w: i64 = dk_space(s,p);
+    if w <= 0 || w > len(s)-p { break; }
+    p = p+w;
+  }
+  return p;
+}
+
+fn dk_in(value: str, list: str) -> bool ! alloc {
+  for part in list.split(' ') {
+    if string_eq(value,part) { return true; }
+  }
+  return false;
+}
+
+fn dk_has(items: Vec<String>, text: str) -> bool {
+  for i in 0..len(items) {
+    if string_eq(vec_get::<String>(items,i),text) { return true; }
+  }
+  return false;
+}
+
+fn dk_split(s: str, delim: i64) -> Vec<String> ! alloc {
+  let mut parts: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  for i in 0..len(s) invariant 0 <= at && at <= i {
+    let c: i64 = s[i];
+    if c == delim {
+      dk_push(inout parts,dk_span(s,at,i));
+      at = i+1;
+    }
+  }
+  dk_push(inout parts,dk_span(s,at,len(s)));
+  return move parts;
+}
+
+// ---- Numbers (Math.min and Math.max keep NaN and order the two zeros) ----
+
+fn dk_max(a: f64, b: f64) -> f64 {
+  if f64_is_nan(a) { return a; }
+  if f64_is_nan(b) { return b; }
+  if a > b { return a; }
+  if b > a { return b; }
+  if a == 0.0 { return a + b; }
+  return a;
+}
+
+fn dk_min(a: f64, b: f64) -> f64 {
+  if f64_is_nan(a) { return a; }
+  if f64_is_nan(b) { return b; }
+  if a < b { return a; }
+  if b < a { return b; }
+  if a == 0.0 { return -((-a) + (-b)); }
+  return a;
+}
+
+fn dk_clamp(value: f64, low: f64, high: f64) -> f64 { return dk_min(high,dk_max(low,value)); }
+
+// Math.round: halves go toward positive infinity, unlike f64_round on negative values.
+fn dk_round(v: f64) -> f64 {
+  let r: f64 = f64_round(v);
+  if v < 0.0 && v - r == 0.5 { return r + 1.0; }
+  return r;
+}
+
+fn dk_at(a: [f64], i: i64) -> f64 {
+  if i < 0 || i >= len(a) { return 0.0; }
+  return a[i];
+}
+
+// Writes inside the preallocated output only.
+fn dk_set(inout out: [f64], at: i64, value: f64) -> () {
+  if at >= 0 && at < len(out) { out[at] = value; }
+}
+
+fn dk_set4(inout out: [f64], at: i64, a: f64, b: f64, c: f64, d: f64) -> () {
+  if at < 0 || at > len(out) { return; }
+  dk_set(inout out,at,a);
+  dk_set(inout out,at+1,b);
+  dk_set(inout out,at+2,c);
+  dk_set(inout out,at+3,d);
+}
+
+fn dk_flag(value: bool) -> f64 {
+  if value { return 1.0; }
+  return 0.0;
+}
+
+// ---- Platform and permission ----
+
+pub fn cap_is_wayland(platform: str, session: str, wayland_display: str) -> bool {
+  return string_eq(platform,"linux") && (string_eq(session,"wayland") || len(wayland_display) > 0);
+}
+
+pub fn cap_permission_refused(status: str) -> bool {
+  return string_eq(status,"denied") || string_eq(status,"restricted");
+}
+
+// ---- Accelerators ----
+
+fn dk_named_key(key: str) -> bool ! alloc {
+  for i in 0..len(key) { if key[i] > 127 { return false; } }
+  let lower: String = key.to_lowercase();
+  if dk_in(lower,"space tab capslock numlock scrolllock backspace delete insert return enter up down left right home end pageup pagedown escape esc plus") { return true; }
+  if dk_in(lower,"numdec numadd numsub nummult numdiv volumeup volumedown volumemute medianexttrack mediaprevioustrack mediastop mediaplaypause printscreen") { return true; }
+  if len(lower) == 4 && dk_matches(lower,0,"num",false) { return dk_digit(dk_octet(lower,3)); }
+  if dk_octet(lower,0) != 102 { return false; }
+  let a: i64 = dk_octet(lower,1);
+  if len(lower) == 2 { return a >= 49 && a <= 57; }
+  if len(lower) != 3 { return false; }
+  let b: i64 = dk_octet(lower,2);
+  return (a == 49 && dk_digit(b)) || (a == 50 && b >= 48 && b <= 52);
+}
+
+// At least one modifier, no repeated modifier and exactly one key.
+fn dk_valid(text: str) -> bool ! alloc {
+  if len(text) == 0 || len(text) > 64 { return false; }
+  let parts: Vec<String> = dk_split(text,43);
+  if len(parts) < 2 { return false; }
+  for i in 0..len(parts) { if len(vec_get::<String>(parts,i)) == 0 { return false; } }
+  let last: i64 = len(parts)-1;
+  let mut seen: Vec<String> = vec_new::<String>();
+  for i in 0..last {
+    let part: ref str = vec_get::<String>(parts,i);
+    let lower: String = part.to_lowercase();
+    if !dk_in(lower,"command cmd control ctrl commandorcontrol cmdorctrl alt option altgr shift super meta") || dk_has(seen,lower) { return false; }
+    dk_push(inout seen,lower);
+  }
+  let key: ref str = vec_get::<String>(parts,last);
+  if len(key) == 1 {
+    let c: i64 = dk_octet(key,0);
+    if c >= 33 && c <= 126 && c != 43 { return true; }
+  }
+  return dk_named_key(key);
+}
+
+pub fn cap_accelerator_valid(text: str) -> bool ! alloc { return dk_valid(text); }
+
+fn dk_modifier(part: str, mac: bool) -> String ! alloc {
+  let lower: String = part.to_lowercase();
+  if dk_in(lower,"cmdorctrl commandorcontrol") {
+    if mac { return string_from("Cmd"); }
+    return string_from("Ctrl");
+  }
+  if dk_in(lower,"command cmd") { return string_from("Cmd"); }
+  if dk_in(lower,"control ctrl") { return string_from("Ctrl"); }
+  if dk_in(lower,"option alt") { return string_from("Alt"); }
+  if dk_in(lower,"altgr") { return string_from("AltGr"); }
+  if dk_in(lower,"shift") { return string_from("Shift"); }
+  if dk_in(lower,"super meta") { return string_from("Super"); }
+  return string_from(part);
+}
+
+// Position in the fixed display order. Unknown names sort first, as indexOf does.
+fn dk_order(name: str) -> i64 {
+  if string_eq(name,"Ctrl") { return 0; }
+  if string_eq(name,"Cmd") { return 1; }
+  if string_eq(name,"Alt") { return 2; }
+  if string_eq(name,"AltGr") { return 3; }
+  if string_eq(name,"Shift") { return 4; }
+  if string_eq(name,"Super") { return 5; }
+  return -1;
+}
+
+// Whether the text is one UTF-16 unit long.
+fn dk_single_unit(text: str) -> bool {
+  let mut units: i64 = 0;
+  for c in text.chars() invariant 0 <= units && units <= 4 {
+    if units > 2 { break; }
+    units = units + (if i64(c) > 65535 { 2 } else { 1 });
+  }
+  return units == 1;
+}
+
+// Platform modifier names in fixed order, then the key (Ctrl+Shift+2).
+fn dk_label(key: str, mac: bool) -> String ! alloc {
+  let parts: Vec<String> = dk_split(key,43);
+  if len(parts) == 0 { return string_new(); }
+  let last: i64 = len(parts)-1;
+  let mut mods: Vec<String> = vec_new::<String>();
+  for i in 0..last {
+    let part: ref str = vec_get::<String>(parts,i);
+    let name: String = dk_modifier(part,mac);
+    if !dk_has(mods,name) { dk_push(inout mods,name); }
+  }
+  let mut out: String = string_new();
+  for rank in 0..7 {
+    for i in 0..len(mods) {
+      let name: ref str = vec_get::<String>(mods,i);
+      if dk_order(name) == rank-1 {
+        dk_put(inout out,name);
+        dk_put(inout out,"+");
+      }
+    }
+  }
+  let tail: ref str = vec_get::<String>(parts,last);
+  if dk_single_unit(tail) {
+    let upper: String = tail.to_uppercase();
+    dk_put(inout out,upper);
+  } else {
+    dk_put(inout out,tail);
+  }
+  return move out;
+}
+
+// Comparison form across modifier order, aliases and case.
+fn dk_key(key: str, mac: bool) -> String ! alloc {
+  let label: String = dk_label(key,mac);
+  return label.to_lowercase();
+}
+
+pub fn cap_accelerator_keys(keys: Vec<String>, mac: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    let normal: String = dk_key(key,mac);
+    dk_push(inout out,normal);
+  }
+  return move out;
+}
+
+// Replace the first CmdOrCtrl with the platform modifier.
+pub fn cap_default_accelerator(text: str, mac: bool) -> String ! alloc {
+  for i in 0..len(text) {
+    if dk_matches(text,i,"CmdOrCtrl",false) {
+      let mut out: String = string_new();
+      dk_put(inout out,dk_span(text,0,i));
+      dk_put(inout out,if mac { "Command" } else { "Control" });
+      if i <= len(text)-9 { dk_put(inout out,dk_span(text,i+9,len(text))); }
+      return move out;
+    }
+  }
+  return string_from(text);
+}
+
+// Flat pairs of the original key and the accelerator to try registering. own holds comparison forms.
+pub fn cap_probe_candidates(keys: Vec<String>, own: Vec<String>, mac: bool) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    let mut spaced: bool = false;
+    for j in 0..len(key) { if key[j] == 32 { spaced = true; break; } }
+    if spaced { continue; }
+    let mut accelerator: String = string_new();
+    if len(key) > 16 && dk_matches(key,0,"commandorcontrol",true) && dk_octet(key,16) == 43 {
+      dk_put(inout accelerator,"CmdOrCtrl");
+      dk_put(inout accelerator,dk_span(key,16,len(key)));
+    } else {
+      dk_put(inout accelerator,key);
+    }
+    if !dk_valid(accelerator) { continue; }
+    let normal: String = dk_key(accelerator,mac);
+    if dk_has(own,normal) { continue; }
+    dk_push(inout out,key);
+    dk_push(inout out,accelerator);
+  }
+  return move out;
+}
+
+// Bit 1 capture, bit 2 record: held by another app, not by our other slot. An empty registered text means none.
+pub fn cap_held_outside(capture_held: bool, capture_key: str, capture_registered: str,
+  record_held: bool, record_key: str, record_registered: str, mac: bool) -> i64 ! alloc
+{
+  let mut mask: i64 = 0;
+  if capture_held {
+    let mut same: bool = false;
+    if len(record_registered) > 0 {
+      let a: String = dk_key(record_registered,mac);
+      let b: String = dk_key(capture_key,mac);
+      same = string_eq(a,b);
+    }
+    if !same { mask = 1; }
+  }
+  if record_held {
+    let mut same: bool = false;
+    if len(capture_registered) > 0 {
+      let a: String = dk_key(capture_registered,mac);
+      let b: String = dk_key(record_key,mac);
+      same = string_eq(a,b);
+    }
+    if !same { mask = if mask == 1 { 3 } else { 2 }; }
+  }
+  return mask;
+}
+
+// 0 disabled, 1 invalid, 2 the other slot already registered it, 3 try to register.
+pub fn cap_register_check(enabled: bool, accelerator: str, other: str) -> i64 ! alloc {
+  if !enabled { return 0; }
+  if !dk_valid(accelerator) { return 1; }
+  if len(other) > 0 {
+    let a: String = other.to_lowercase();
+    let b: String = accelerator.to_lowercase();
+    if string_eq(a,b) { return 2; }
+  }
+  return 3;
+}
+
+// held is the new set of notified comparison forms. keys, outside and inside are labels of the added ones.
+pub struct CapNotice {
+  changed: bool, added: bool, held: Vec<String>, keys: String, outside: String, inside: String,
+  open_general: bool, mixed: bool
+}
+
+fn dk_list(inout out: String, item: str) -> () ! alloc {
+  if len(out) > 0 { dk_put(inout out,", "); }
+  dk_put(inout out,item);
+}
+
+pub fn cap_notice(outside: Vec<String>, taken: Vec<String>, notified: Vec<String>, mac: bool) -> CapNotice ! alloc {
+  let mut originals: Vec<String> = vec_new::<String>();
+  let mut held: Vec<String> = vec_new::<String>();
+  let mut general: Vec<String> = vec_new::<String>();
+  for i in 0..len(outside) {
+    let key: ref str = vec_get::<String>(outside,i);
+    let normal: String = dk_key(key,mac);
+    dk_push(inout originals,key);
+    dk_push(inout general,normal);
+    if !dk_has(held,normal) { dk_push(inout held,normal); }
+  }
+  for i in 0..len(taken) {
+    let key: ref str = vec_get::<String>(taken,i);
+    let normal: String = dk_key(key,mac);
+    dk_push(inout originals,key);
+    if !dk_has(held,normal) { dk_push(inout held,normal); }
+  }
+  let mut keys: String = string_new();
+  let mut out_list: String = string_new();
+  let mut in_list: String = string_new();
+  let mut added: bool = false;
+  let mut open_general: bool = false;
+  let mut inner: bool = false;
+  for i in 0..len(held) {
+    let normal: ref str = vec_get::<String>(held,i);
+    if dk_has(notified,normal) { continue; }
+    added = true;
+    // The last original key with this comparison form names it.
+    let mut source: String = string_new();
+    for j in 0..len(originals) {
+      let key: ref str = vec_get::<String>(originals,j);
+      let other: String = dk_key(key,mac);
+      if string_eq(other,normal) { source = string_from(key); }
+    }
+    let label: String = dk_label(source,mac);
+    dk_list(inout keys,label);
+    if dk_has(general,normal) {
+      open_general = true;
+      dk_list(inout out_list,label);
+    } else {
+      inner = true;
+      dk_list(inout in_list,label);
+    }
+  }
+  let changed: bool = added || len(held) != len(notified);
+  return CapNotice { changed: changed, added: added, held: move held, keys: move keys, outside: move out_list,
+    inside: move in_list, open_general: open_general, mixed: open_general && inner };
+}
+
+// ---- Saved shortcuts ----
+
+fn dk_saved_entry(flag: bool, accelerator: str) -> bool ! alloc { return flag && dk_valid(accelerator); }
+
+// Bit 1 apply capture, bit 2 apply record, bit 4 the file was read in full, bit 8 the version is known.
+pub fn cap_saved_keys(version: f64, capture_flag: bool, capture_key: str,
+  record_absent: bool, record_flag: bool, record_key: str) -> i64 ! alloc
+{
+  if version != 1.0 { return 0; }
+  let capture: bool = dk_saved_entry(capture_flag,capture_key);
+  let mut record: bool = false;
+  if !record_absent { record = dk_saved_entry(record_flag,record_key); }
+  let mut mask: i64 = 8;
+  if capture { mask = mask+1; }
+  if record { mask = mask+2; }
+  if capture && (record_absent || record) { mask = mask+4; }
+  return mask;
+}
+
+// A string as JSON.stringify writes it.
+fn dk_quote(inout out: String, text: str) -> () ! alloc {
+  let mut bytes: [u8] = alloc(0,0);
+  arr_push(inout bytes,34);
+  for i in 0..len(text) {
+    let c: i64 = text[i];
+    if c == 34 { arr_push(inout bytes,92,34); }
+    else if c == 92 { arr_push(inout bytes,92,92); }
+    else if c == 8 { arr_push(inout bytes,92,98); }
+    else if c == 9 { arr_push(inout bytes,92,116); }
+    else if c == 10 { arr_push(inout bytes,92,110); }
+    else if c == 12 { arr_push(inout bytes,92,102); }
+    else if c == 13 { arr_push(inout bytes,92,114); }
+    else if c >= 0 && c < 32 {
+      arr_push(inout bytes,92,117,48,48);
+      if c < 16 { arr_push(inout bytes,48); } else { arr_push(inout bytes,49); }
+      let low: i64 = c % 16;
+      if low >= 0 && low < 10 { arr_push(inout bytes,48+low); }
+      else if low >= 10 && low < 16 { arr_push(inout bytes,87+low); }
+    }
+    else { arr_push(inout bytes,text[i]); }
+  }
+  arr_push(inout bytes,34);
+  let quoted: String = string_from_utf8_lossy(bytes);
+  dk_put(inout out,quoted);
+}
+
+fn dk_entry(inout out: String, enabled: bool, accelerator: str) -> () ! alloc {
+  dk_put(inout out,"\"enabled\":");
+  dk_put(inout out,if enabled { "true" } else { "false" });
+  dk_put(inout out,",\"accelerator\":");
+  dk_quote(inout out,accelerator);
+}
+
+// Byte for byte the text of JSON.stringify for the shortcut file.
+pub fn cap_config_json(enabled: bool, accelerator: str, record_enabled: bool, record_accelerator: str,
+  notified: Vec<String>) -> String ! alloc
+{
+  let mut out: String = string_from("{\"version\":1,");
+  dk_entry(inout out,enabled,accelerator);
+  dk_put(inout out,",\"record\":{");
+  dk_entry(inout out,record_enabled,record_accelerator);
+  dk_put(inout out,"},\"notified\":[");
+  for i in 0..len(notified) {
+    if i > 0 { dk_put(inout out,","); }
+    let key: ref str = vec_get::<String>(notified,i);
+    dk_quote(inout out,key);
+  }
+  dk_put(inout out,"]}");
+  return move out;
+}
+
+// ---- Files ----
+
+fn dk_desktop_in(folder: str, file: str) -> bool ! fs, alloc {
+  let applications: String = dk_join(false,folder,"applications");
+  let path: String = dk_join(false,applications,file);
+  let mut err: i64 = 0;
+  return dk_access(path,0,inout err);
+}
+
+// XDG application folders. Empty texts stand for unset variables. Needs --napi-sync.
+pub fn cap_desktop_file_installed(data_home: str, home: str, data_dirs: str, file: str) -> bool ! fs, alloc {
+  let mut first: String = string_from(data_home);
+  if len(data_home) == 0 { first = dk_join(false,home,".local/share"); }
+  if len(first) > 0 && dk_desktop_in(first,file) { return true; }
+  let mut listed: String = string_from(data_dirs);
+  if len(data_dirs) == 0 { listed = string_from("/usr/local/share:/usr/share"); }
+  let folders: Vec<String> = dk_split(listed,58);
+  for i in 0..len(folders) {
+    let folder: ref str = vec_get::<String>(folders,i);
+    if len(folder) > 0 && dk_desktop_in(folder,file) { return true; }
+  }
+  return false;
+}
+
+fn dk_on_path(folders: Vec<String>, name: str) -> bool ! fs, alloc {
+  for i in 0..len(folders) {
+    let folder: ref str = vec_get::<String>(folders,i);
+    if len(folder) == 0 { continue; }
+    let path: String = dk_join(false,folder,name);
+    let mut err: i64 = 0;
+    if dk_access(path,1,inout err) { return true; }
+  }
+  return false;
+}
+
+pub struct CapTools { info: bool, events: bool }
+
+// X11 tools on PATH. Returns a Promise (default worker mode).
+pub fn cap_path_tools(path_env: str) -> CapTools ! fs, alloc {
+  let folders: Vec<String> = dk_split(path_env,58);
+  let info: bool = dk_on_path(folders,"xwininfo");
+  let events: bool = dk_on_path(folders,"xev");
+  return CapTools { info: info, events: events };
+}
+
+// ---- Picker results ----
+
+fn dk_png(data: [u8]) -> bool {
+  if len(data) < 8 { return false; }
+  return data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71
+    && data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10;
+}
+
+fn dk_side(n: f64, most: f64) -> bool {
+  return f64_is_finite(n) && f64_floor(n) == n && n >= 1.0 && n <= most;
+}
+
+// -1 rejected, 0 accepted without the thumbnail, 1 accepted with it. The buffers are borrowed.
+pub fn cap_shot_check(original: [u8], thumb: [u8], width: f64, height: f64,
+  max_bytes: i64, max_side: i64, max_pixels: i64, max_thumb: i64) -> i64
+{
+  if len(original) > max_bytes || !dk_png(original) { return -1; }
+  let most: f64 = f64(max_side);
+  if !dk_side(width,most) || !dk_side(height,most) || width * height > f64(max_pixels) { return -1; }
+  if len(thumb) <= 12 || len(thumb) > max_thumb { return 0; }
+  let riff: bool = thumb[0] == 82 && thumb[1] == 73 && thumb[2] == 70 && thumb[3] == 70
+    && thumb[8] == 87 && thumb[9] == 69 && thumb[10] == 66 && thumb[11] == 80;
+  return if riff { 1 } else { 0 };
+}
+
+// values: frameW, frameH, x, y, w, h with NaN for anything but a number. Returns x, y, w, h or nothing.
+pub fn cap_record_region(values: [f64]) -> [f64] ! alloc {
+  if len(values) < 6 { return alloc(0,0.0); }
+  let frame_w: f64 = values[0];
+  let frame_h: f64 = values[1];
+  let x: f64 = values[2];
+  let y: f64 = values[3];
+  let w: f64 = values[4];
+  let h: f64 = values[5];
+  if !(frame_w > 0.0) || !(frame_h > 0.0) { return alloc(0,0.0); }
+  if !f64_is_finite(x) || !f64_is_finite(y) || !f64_is_finite(w) || !f64_is_finite(h) { return alloc(0,0.0); }
+  if x < 0.0 || y < 0.0 || !(w > 0.0) || !(h > 0.0) || x + w > 1.0001 || y + h > 1.0001 { return alloc(0,0.0); }
+  let mut out: [f64] = alloc(4,0.0);
+  dk_set4(inout out,0,x,y,dk_min(w,1.0-x),dk_min(h,1.0-y));
+  return move out;
+}
+
+// ---- Displays ----
+
+// Appends one display: x, y, width, height, adjusted (0 or 1), pixel width, pixel height,
+// then present, x, y, width, height of the top, bottom, left and right reserved strips.
+fn dk_block(rows: [f64], at: i64, win: bool, base: i64, inout out: [f64]) -> ()
+  requires 0 <= at && at <= len(rows)
+{
+  let bx: f64 = dk_at(rows,at);
+  let base_y: f64 = dk_at(rows,at+1);
+  let mut bw: f64 = dk_at(rows,at+2);
+  let mut bh: f64 = dk_at(rows,at+3);
+  let wx: f64 = dk_at(rows,at+4);
+  let wy: f64 = dk_at(rows,at+5);
+  let ww: f64 = dk_at(rows,at+6);
+  let wh: f64 = dk_at(rows,at+7);
+  let scale: f64 = dk_at(rows,at+8);
+  // A forced scale factor can report bounds as the real size divided by it.
+  let keep: bool = !win || f64_abs(bw * scale - ww) >= f64_abs(bw - ww);
+  if !keep {
+    bw = dk_max(f64_ceil((bw + 1.0) * scale),ww);
+    bh = dk_max(f64_ceil((bh + 1.0) * scale),wh);
+  }
+  if base < 0 || base > len(out) { return; }
+  dk_set4(inout out,base,bx,base_y,bw,bh);
+  dk_set(inout out,base+4,dk_flag(!keep));
+  dk_set(inout out,base+5,dk_round(bw * scale));
+  dk_set(inout out,base+6,dk_round(bh * scale));
+  let top: f64 = wy - base_y;
+  let bottom: f64 = base_y + bh - (wy + wh);
+  let left: f64 = wx - bx;
+  let right: f64 = bx + bw - (wx + ww);
+  dk_set(inout out,base+7,dk_flag(top > 0.0));
+  dk_set4(inout out,base+8,bx,base_y,bw,top);
+  dk_set(inout out,base+12,dk_flag(bottom > 0.0));
+  dk_set4(inout out,base+13,bx,wy+wh,bw,bottom);
+  dk_set(inout out,base+17,dk_flag(left > 0.0));
+  dk_set4(inout out,base+18,bx,wy,left,wh);
+  dk_set(inout out,base+22,dk_flag(right > 0.0));
+  dk_set4(inout out,base+23,wx+ww,wy,right,wh);
+}
+
+// rows: 9 numbers per display (bounds, work area, scale factor). Returns the display indices from left
+// to right, then top to bottom, followed by one block of 27 numbers per display in input order.
+pub fn cap_layout(win: bool, rows: [f64]) -> [f64] ! alloc {
+  let n: i64 = len(rows)/9;
+  if n > 4096 { return alloc(0,0.0); }
+  let mut out: [f64] = alloc(n*28,0.0);
+  for place in 0..n {
+    for i in 0..n {
+      let at: i64 = i*9;
+      let x: f64 = dk_at(rows,at);
+      let y: f64 = dk_at(rows,at+1);
+      let mut rank: i64 = 0;
+      for j in 0..n invariant 0 <= rank && rank <= j {
+        let other: i64 = j*9;
+        let ox: f64 = dk_at(rows,other);
+        let oy: f64 = dk_at(rows,other+1);
+        if ox < x || (ox == x && (oy < y || (oy == y && j < i))) { rank = rank+1; }
+      }
+      if rank == place { dk_set(inout out,place,f64(i)); }
+    }
+  }
+  for i in 0..n {
+    dk_block(rows,i*9,win,n+i*27,inout out);
+  }
+  return move out;
+}
+
+// rows: 8 numbers per page (its area, then its display bounds). Returns present, x, y, width, height per page.
+pub fn cap_clip(least: f64, rows: [f64]) -> [f64] ! alloc {
+  let n: i64 = len(rows)/8;
+  if n > 4096 { return alloc(0,0.0); }
+  let mut out: [f64] = alloc(n*5,0.0);
+  for i in 0..n {
+    let at: i64 = i*8;
+    let ax: f64 = dk_at(rows,at);
+    let ay: f64 = dk_at(rows,at+1);
+    let aw: f64 = dk_at(rows,at+2);
+    let ah: f64 = dk_at(rows,at+3);
+    let bx: f64 = dk_at(rows,at+4);
+    let base_y: f64 = dk_at(rows,at+5);
+    let bw: f64 = dk_at(rows,at+6);
+    let bh: f64 = dk_at(rows,at+7);
+    let x: f64 = dk_max(ax,bx);
+    let y: f64 = dk_max(ay,base_y);
+    let width: f64 = dk_min(ax + aw,bx + bw) - x;
+    let height: f64 = dk_min(ay + ah,base_y + bh) - y;
+    dk_set(inout out,i*5,dk_flag(!(width < least || height < least)));
+    dk_set4(inout out,i*5+1,x,y,width,height);
+  }
+  return move out;
+}
+
+// values: display bounds, then the requested rectangle. Returns code, x, y, w, h.
+// Code 0 accepted, 1 too small, 2 outside the display.
+pub fn cap_area_region(least: f64, values: [f64]) -> [f64] ! alloc {
+  let bx: f64 = dk_at(values,0);
+  let base_y: f64 = dk_at(values,1);
+  let bw: f64 = dk_at(values,2);
+  let bh: f64 = dk_at(values,3);
+  let rx: f64 = dk_at(values,4);
+  let ry: f64 = dk_at(values,5);
+  let rw: f64 = dk_at(values,6);
+  let rh: f64 = dk_at(values,7);
+  if rw < least || rh < least {
+    return alloc(1,1.0);
+  }
+  if rx < bx - 0.5 || ry < base_y - 0.5 || rx + rw > bx + bw + 0.5 || ry + rh > base_y + bh + 0.5 {
+    return alloc(1,2.0);
+  }
+  let x: f64 = dk_min(1.0,dk_max(0.0,(rx - bx) / bw));
+  let y: f64 = dk_min(1.0,dk_max(0.0,(ry - base_y) / bh));
+  let mut out: [f64] = alloc(5,0.0);
+  dk_set4(inout out,1,x,y,dk_min(rw / bw,1.0 - x),dk_min(rh / bh,1.0 - y));
+  return move out;
+}
+
+// Flat pairs of source index and display index by display ID, then by order. Display -1 means the cursor display.
+pub fn cap_pair(source_ids: Vec<String>, display_ids: Vec<String>) -> [f64] ! alloc {
+  let n: i64 = len(source_ids);
+  if n > 4096 { return alloc(0,0.0); }
+  let only: bool = n == 1;
+  let mut chosen: [i64] = alloc(n,-2);
+  let mut pairs: i64 = 0;
+  for i in 0..n invariant 0 <= pairs && pairs <= i {
+    let id: ref str = vec_get::<String>(source_ids,i);
+    let mut found: i64 = -1;
+    for j in 0..len(display_ids) {
+      if string_eq(vec_get::<String>(display_ids,j),id) {
+        found = j;
+        break;
+      }
+    }
+    if found < 0 {
+      if only {
+        if len(display_ids) == 1 { found = 0; }
+      } else {
+        if i >= len(display_ids) { continue; }
+        found = i;
+      }
+    }
+    if i < len(chosen) { chosen[i] = found; }
+    pairs = pairs+1;
+  }
+  let mut out: [f64] = alloc(pairs*2,0.0);
+  let mut at: i64 = 0;
+  for i in 0..len(chosen) invariant 0 <= at && at <= 2*i {
+    if chosen[i] != -2 {
+      dk_set(inout out,at,f64(i));
+      dk_set(inout out,at+1,f64(chosen[i]));
+      at = at+2;
+    }
+  }
+  return move out;
+}
+
+// ---- Source planning ----
+
+// route: 1 system picker (Wayland), 2 window, 3 whole desktop (one display on Windows), 4 query screen sources.
+// select: the picker asks for a region.
+pub struct CapRoute { route: i64, select: bool }
+
+pub fn cap_plan_route(wayland: bool, kind: str, record: bool, win: bool, displays: i64) -> CapRoute {
+  if wayland { return CapRoute { route: 1, select: string_eq(kind,"area") && !record }; }
+  if string_eq(kind,"window") { return CapRoute { route: 2, select: false }; }
+  let route: i64 = if win && displays == 1 { 3 } else { 4 };
+  return CapRoute { route: route, select: !string_eq(kind,"display") };
+}
+
+// 1 for each paired display under the cursor. Without one the first pair takes its place.
+pub fn cap_cursor_flags(ids: [f64], cursor: f64) -> [f64] ! alloc {
+  let mut found: bool = false;
+  for i in 0..len(ids) { if ids[i] == cursor { found = true; break; } }
+  let mut out: [f64] = alloc(len(ids),0.0);
+  for i in 0..len(ids) {
+    dk_set(inout out,i,dk_flag(ids[i] == cursor || (!found && i == 0)));
+  }
+  return move out;
+}
+
+// A change that only touches work areas leaves coordinates as they are.
+fn dk_work_only(metrics: Vec<String>) -> bool {
+  if len(metrics) == 0 { return false; }
+  for i in 0..len(metrics) {
+    if !string_eq(vec_get::<String>(metrics,i),"workArea") { return false; }
+  }
+  return true;
+}
+
+pub fn cap_work_area_only(metrics: Vec<String>) -> bool { return dk_work_only(metrics); }
+
+// before and after: scale factor, x, y, width, height. An empty before means the display is not in use.
+pub fn cap_display_changed(metrics: Vec<String>, before: [f64], after: [f64]) -> bool {
+  if dk_work_only(metrics) || len(before) < 5 { return false; }
+  for i in 0..5 {
+    if !(dk_at(before,i) == dk_at(after,i)) { return true; }
+  }
+  return false;
+}
+
+// ---- Capture target arguments ----
+
+// Lengths are UTF-16 units, -1 for another type and -2 for undefined or null.
+// rect_state: -2 absent, 1 a plain object, 0 anything else. strip is empty unless it is a string.
+pub struct CapTargetArgs {
+  is_object: bool, keys: Vec<String>, kind: String, display_length: i64, window_length: i64,
+  rect_state: i64, rect_keys: Vec<String>, strip_absent: bool, strip: String
+}
+
+fn dk_only(keys: Vec<String>, allowed: str) -> bool ! alloc {
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !dk_in(key,allowed) { return false; }
+  }
+  return true;
+}
+
+fn dk_id(length: i64) -> bool { return length > 0 && length <= 512; }
+
+// -1 wrong shape, -2 not exactly one of rect and strip, 1 window, 2 display, 3 area strip, 4 area rect.
+pub fn cap_target_check(q: CapTargetArgs, values: [f64]) -> i64 ! alloc {
+  if !q.is_object { return -1; }
+  if string_eq(q.kind,"window") {
+    if !dk_only(q.keys,"kind windowId") || !dk_id(q.window_length) { return -1; }
+    return 1;
+  }
+  let display: bool = string_eq(q.kind,"display");
+  if !display && !string_eq(q.kind,"area") { return -1; }
+  if q.display_length != -2 && !dk_id(q.display_length) { return -1; }
+  if display {
+    if !dk_only(q.keys,"kind displayId") { return -1; }
+    return 2;
+  }
+  if !dk_only(q.keys,"kind displayId rect strip") { return -1; }
+  let no_rect: bool = q.rect_state == -2;
+  if no_rect == q.strip_absent { return -2; }
+  if !q.strip_absent {
+    if !dk_in(q.strip,"top bottom left right") { return -1; }
+    return 3;
+  }
+  if q.rect_state != 1 || !dk_only(q.rect_keys,"x y width height") || len(values) != 4 { return -1; }
+  for i in 0..len(values) { if !f64_is_finite(values[i]) { return -1; } }
+  return 4;
+}
+
+// ---- Recording ----
+
+// 0 cancel, 1 nothing to cancel, 2 a save in progress cannot be cancelled.
+pub fn cap_cancel_check(mine: bool, active: bool, saving: bool, retry_waiting: bool) -> i64 {
+  if !mine { return 1; }
+  if !active {
+    if !saving { return 1; }
+    if !retry_waiting { return 2; }
+  }
+  return 0;
+}
+
+// values: target bounds, then the region. Returns the region as whole DIP x, y, width, height.
+pub fn cap_record_area(values: [f64]) -> [f64] ! alloc {
+  let bx: f64 = dk_at(values,0);
+  let base_y: f64 = dk_at(values,1);
+  let bw: f64 = dk_at(values,2);
+  let bh: f64 = dk_at(values,3);
+  let mut out: [f64] = alloc(4,0.0);
+  dk_set4(inout out,0,dk_round(bx + dk_at(values,4) * bw),dk_round(base_y + dk_at(values,5) * bh),
+    dk_round(dk_at(values,6) * bw),dk_round(dk_at(values,7) * bh));
+  return move out;
+}
+
+// Below the region, then above it, then bottom center. An empty region means bottom center of area.
+pub fn cap_bar_position(bounds: [f64], region: [f64], area: [f64], width: f64, height: f64) -> [f64] ! alloc {
+  let ax: f64 = dk_at(area,0);
+  let ay: f64 = dk_at(area,1);
+  let aw: f64 = dk_at(area,2);
+  let ah: f64 = dk_at(area,3);
+  let center_x: f64 = dk_round(ax + (aw - width) / 2.0);
+  let center_y: f64 = dk_round(ay + ah - height - 24.0);
+  let mut out: [f64] = alloc(2,0.0);
+  if len(region) < 4 {
+    dk_set(inout out,0,center_x);
+    dk_set(inout out,1,center_y);
+    return move out;
+  }
+  let bx: f64 = dk_at(bounds,0);
+  let base_y: f64 = dk_at(bounds,1);
+  let bw: f64 = dk_at(bounds,2);
+  let bh: f64 = dk_at(bounds,3);
+  let left: f64 = bx + dk_at(region,0) * bw;
+  let top: f64 = base_y + dk_at(region,1) * bh;
+  let x: f64 = dk_round(dk_clamp(left + (dk_at(region,2) * bw) / 2.0 - width / 2.0,ax,ax + aw - width));
+  let below: f64 = dk_round(top + dk_at(region,3) * bh + 10.0);
+  if below + height <= ay + ah {
+    dk_set(inout out,0,x);
+    dk_set(inout out,1,below);
+    return move out;
+  }
+  let above: f64 = dk_round(top - 10.0 - height);
+  if above >= ay {
+    dk_set(inout out,0,x);
+    dk_set(inout out,1,above);
+    return move out;
+  }
+  dk_set(inout out,0,center_x);
+  dk_set(inout out,1,center_y);
+  return move out;
+}
+
+// Keeps the taller failure bar inside the work area.
+pub fn cap_failed_bar_y(y: f64, area_y: f64, area_height: f64, height: f64) -> f64 {
+  return dk_clamp(y,area_y,dk_max(area_y,area_y + area_height - height));
+}
+
+// The 32x32 style record dot as BGRA, red (#ff3b30) without antialiasing.
+pub fn cap_record_dot(size: i64) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  if size < 1 || size > 256 { return move out; }
+  let half: f64 = f64(size) / 2.0;
+  let radius: f64 = half - 3.0;
+  for y in 0..size {
+    for x in 0..size {
+      let dx: f64 = f64(x) + 0.5 - half;
+      let dy: f64 = f64(y) + 0.5 - half;
+      if dx * dx + dy * dy > radius * radius { arr_push(inout out,0,0,0,0); }
+      else { arr_push(inout out,48,59,255,255); }
+    }
+  }
+  return move out;
+}
+
+// Number text as a template literal writes it for the values used here.
+fn dk_num(value: f64) -> String ! alloc {
+  let shown: f64 = if value == 0.0 { 0.0 } else { value };
+  let mut out: String = string_new();
+  out = string_push_f64(move out,shown);
+  return move out;
+}
+
+fn dk_css(inout out: String, name: str, value: f64) -> () ! alloc {
+  let text: String = dk_num(value);
+  dk_put(inout out,name);
+  dk_put(inout out,text);
+  dk_put(inout out,"px;");
+}
+
+fn dk_line_open(inout out: String) -> () ! alloc {
+  dk_put(inout out,"<div class=\"r\" style=\"position:absolute;background:#ff3b30;");
+}
+
+// A horizontal 2px line.
+fn dk_across(inout out: String, left: f64, top: f64, width: f64) -> () ! alloc {
+  dk_line_open(inout out);
+  dk_css(inout out,"left:",left);
+  dk_css(inout out,"top:",top);
+  dk_css(inout out,"width:",width);
+  dk_put(inout out,"height:2px\"></div>");
+}
+
+// A vertical 2px line.
+fn dk_down(inout out: String, left: f64, top: f64, height: f64) -> () ! alloc {
+  dk_line_open(inout out);
+  dk_css(inout out,"left:",left);
+  dk_css(inout out,"top:",top);
+  dk_put(inout out,"width:2px;height:");
+  let text: String = dk_num(height);
+  dk_put(inout out,text);
+  dk_put(inout out,"px\"></div>");
+}
+
+pub struct CapFrame { show: bool, x: f64, y: f64, width: f64, height: f64, page: String }
+
+// Red border 3px outside the region, clipped to the bounds. Edges without space are omitted.
+pub fn cap_region_frame(bounds: [f64], region: [f64]) -> CapFrame ! alloc {
+  let bx: f64 = dk_at(bounds,0);
+  let base_y: f64 = dk_at(bounds,1);
+  let bw: f64 = dk_at(bounds,2);
+  let bh: f64 = dk_at(bounds,3);
+  let left: f64 = dk_round(bx + dk_at(region,0) * bw);
+  let top: f64 = dk_round(base_y + dk_at(region,1) * bh);
+  let width: f64 = dk_max(1.0,dk_round(dk_at(region,2) * bw));
+  let height: f64 = dk_max(1.0,dk_round(dk_at(region,3) * bh));
+  let x0: f64 = dk_max(bx,left - 3.0);
+  let y0: f64 = dk_max(base_y,top - 3.0);
+  let x1: f64 = dk_min(bx + bw,left + width + 3.0);
+  let y1: f64 = dk_min(base_y + bh,top + height + 3.0);
+  if x1 <= x0 || y1 <= y0 {
+    return CapFrame { show: false, x: 0.0, y: 0.0, width: 0.0, height: 0.0, page: string_new() };
+  }
+  let has_left: bool = left - 3.0 >= bx;
+  let has_top: bool = top - 3.0 >= base_y;
+  let has_right: bool = left + width + 3.0 <= bx + bw;
+  let has_bottom: bool = top + height + 3.0 <= base_y + bh;
+  let rl: f64 = left - x0;
+  let rt: f64 = top - y0;
+  let span_top: f64 = if has_top { rt - 3.0 } else { 0.0 };
+  let span_height: f64 = (if has_bottom { rt + height + 3.0 } else { y1 - y0 }) - span_top;
+  let span_left: f64 = if has_left { rl - 3.0 } else { 0.0 };
+  let span_width: f64 = (if has_right { rl + width + 3.0 } else { x1 - x0 }) - span_left;
+  // Pulse opacity every 2.8 seconds like the AI browser border in app.css, without blur or resizing.
+  let mut page: String = string_from("<!doctype html><meta charset=\"utf-8\"><style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}.r{animation:lair-rec-breathe 2.8s ease-in-out infinite}@keyframes lair-rec-breathe{0%,100%{opacity:.55}50%{opacity:1}}@media (prefers-reduced-motion:reduce){.r{animation:none;opacity:1}}</style>");
+  if has_top { dk_across(inout page,span_left,rt - 3.0,span_width); }
+  if has_bottom { dk_across(inout page,span_left,rt + height + 1.0,span_width); }
+  if has_left { dk_down(inout page,rl - 3.0,span_top,span_height); }
+  if has_right { dk_down(inout page,rl + width + 1.0,span_top,span_height); }
+  return CapFrame { show: true, x: x0, y: y0, width: x1 - x0, height: y1 - y0, page: move page };
+}
+
+// ---- Window watcher ----
+
+// The second ':' field of a media source ID when it is all digits, otherwise empty.
+pub fn cap_window_id(source_id: str) -> String ! alloc {
+  let parts: Vec<String> = dk_split(source_id,58);
+  if len(parts) < 2 { return string_new(); }
+  let id: ref str = vec_get::<String>(parts,1);
+  for i in 0..len(id) { if !dk_digit(i64(id[i])) { return string_new(); } }
+  return string_from(id);
+}
+
+fn dk_json(text: str) -> crate::json::JsonParse from(text) ! alloc
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_local(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_members(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_counts(variant_field(result, crate::json::JsonParse::Parsed, document))
+{
+  return crate::parse::parse_json(str_bytes(text));
+}
+
+fn dk_skip(doc: crate::json::JsonDocument, id: i64) -> i64
+  requires 0 <= id && id < len(doc.tape)/6
+  ensures id < result && result <= len(doc.tape)/6
+{ return doc.tape[6*id+3]; }
+
+// Value of the last member with this name, as JSON.parse keeps it. -1 when absent.
+fn dk_field(d: crate::json::JsonDocument, id: i64, key: str) -> i64
+{
+  if id < 0 || id >= len(d.tape)/6 || d.tape[6*id] != 6 { return -1; }
+  let stop: i64 = dk_skip(d,id);
+  let mut j: i64 = id+1;
+  let mut found: i64 = -1;
+  while j < stop invariant 0 <= j && j <= len(d.tape)/6 decreases stop-j {
+    if j+1 >= len(d.tape)/6 { break; }
+    if crate::access::key_is(d,j,key) { found = j+1; }
+    j = dk_skip(d,j+1);
+  }
+  return found;
+}
+
+fn dk_kind(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  if id < 0 { return -1; }
+  return crate::access::kind(doc,id);
+}
+
+// NaN for anything but a number.
+fn dk_number(text: str, doc: crate::json::JsonDocument, id: i64) -> f64 {
+  if dk_kind(doc,id) != 3 { return 0.0 / 0.0; }
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if span.status != 0 { return 0.0 / 0.0; }
+  let Some(value) = str_parse_f64(dk_span(text,span.start,span.end)) else { return 0.0 / 0.0; };
+  return value;
+}
+
+fn dk_truthy(text: str, doc: crate::json::JsonDocument, id: i64) -> bool {
+  let kind: i64 = dk_kind(doc,id);
+  if kind == 2 || kind == 5 || kind == 6 { return true; }
+  if kind == 3 {
+    let n: f64 = dk_number(text,doc,id);
+    return !f64_is_nan(n) && n != 0.0;
+  }
+  if kind == 4 {
+    let span: crate::access::Span = crate::access::raw_span(doc,id);
+    return span.status == 0 && len(dk_span(text,span.start,span.end)) > 2;
+  }
+  return false;
+}
+
+// code: 0 the window is gone, 1 hide the border, 2 show at x, y, w, h, 3 unreadable line.
+pub struct CapLine { code: i64, x: f64, y: f64, w: f64, h: f64 }
+
+fn dk_line(code: i64) -> CapLine { return CapLine { code: code, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
+
+// One trimmed line from the macOS or Windows watcher.
+pub fn cap_watcher_line(line: str) -> CapLine ! alloc {
+  if string_eq(line,"gone") { return dk_line(0); }
+  match dk_json(line) {
+    crate::json::JsonParse::Failed(err) => { return dk_line(3); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if dk_kind(doc,0) == 0 { return dk_line(3); }
+      let x: f64 = dk_number(line,doc,dk_field(doc,0,"x"));
+      let y: f64 = dk_number(line,doc,dk_field(doc,0,"y"));
+      let w: f64 = dk_number(line,doc,dk_field(doc,0,"w"));
+      let h: f64 = dk_number(line,doc,dk_field(doc,0,"h"));
+      if !f64_is_finite(x) || !f64_is_finite(y) || !f64_is_finite(w) || !f64_is_finite(h) { return dk_line(1); }
+      if !dk_truthy(line,doc,dk_field(doc,0,"on")) { return dk_line(1); }
+      return CapLine { code: 2, x: x, y: y, w: w, h: h };
+    }
+  }
+}
+
+// The signed integer after the label, NaN when the line is something else.
+fn dk_labelled(line: str, label: str) -> f64 {
+  if len(label) > len(line) || !dk_matches(line,0,label,false) { return 0.0 / 0.0; }
+  let start: i64 = dk_space_end(line,len(label));
+  let mut at: i64 = start;
+  if at < len(line) && dk_octet(line,at) == 45 { at = at+1; }
+  let digits: i64 = at;
+  while at < len(line) && dk_digit(dk_octet(line,at))
+    invariant digits <= at && at <= len(line)
+    decreases len(line)-at
+  { at = at+1; }
+  if at == digits { return 0.0 / 0.0; }
+  let Some(value) = str_parse_f64(dk_span(line,start,at)) else { return 0.0 / 0.0; };
+  return value;
+}
+
+// One xwininfo line. fields keeps x, y, width, height between lines and starts as NaN.
+// 0 nothing to apply, 1 hide the border, 2 show it at fields.
+pub fn cap_xwin_line(line: str, inout fields: [f64]) -> i64 {
+  if len(fields) < 4 { return 0; }
+  let x: f64 = dk_labelled(line,"Absolute upper-left X:");
+  if !f64_is_nan(x) { fields[0] = x; }
+  let y: f64 = dk_labelled(line,"Absolute upper-left Y:");
+  if len(fields) >= 4 && !f64_is_nan(y) { fields[1] = y; }
+  let w: f64 = dk_labelled(line,"Width:");
+  if len(fields) >= 4 && !f64_is_nan(w) { fields[2] = w; }
+  let h: f64 = dk_labelled(line,"Height:");
+  if len(fields) >= 4 && !f64_is_nan(h) { fields[3] = h; }
+  let label: str = "Map State:";
+  if len(label) > len(line) || !dk_matches(line,0,label,false) { return 0; }
+  let start: i64 = dk_space_end(line,len(label));
+  let mut end: i64 = start;
+  while end < len(line) && dk_space(line,end) == 0
+    invariant start <= end && end <= len(line)
+    decreases len(line)-end
+  { end = end+1; }
+  if end == start { return 0; }
+  if dk_span(line,start,end) != "IsViewable" { return 1; }
+  for i in 0..4 {
+    if !f64_is_finite(dk_at(fields,i)) { return 1; }
+  }
+  return 2;
+}
+
+// X11 pixels to DIP with the primary display scale. A missing scale counts as 1.
+pub fn cap_pixels_to_dip(rect: [f64], scale: f64) -> [f64] ! alloc {
+  let divisor: f64 = if scale == 0.0 || f64_is_nan(scale) { 1.0 } else { scale };
+  let mut out: [f64] = alloc(4,0.0);
+  dk_set4(inout out,0,dk_at(rect,0) / divisor,dk_at(rect,1) / divisor,dk_at(rect,2) / divisor,dk_at(rect,3) / divisor);
+  return move out;
+}
+
+// Whole-number window border bounds, or nothing to hide it: empty input, empty size or on no display.
+// displays: x, y, width, height per display.
+pub fn cap_frame_rect(rect: [f64], displays: [f64]) -> [f64] ! alloc {
+  if len(rect) < 4 { return alloc(0,0.0); }
+  if !(rect[2] > 0.0 && rect[3] > 0.0) { return alloc(0,0.0); }
+  let x: f64 = dk_round(rect[0]);
+  let y: f64 = dk_round(rect[1]);
+  let width: f64 = dk_round(rect[2]);
+  let height: f64 = dk_round(rect[3]);
+  for i in 0..len(displays)/4 {
+    let at: i64 = i*4;
+    let bx: f64 = dk_at(displays,at);
+    let base_y: f64 = dk_at(displays,at+1);
+    let bw: f64 = dk_at(displays,at+2);
+    let bh: f64 = dk_at(displays,at+3);
+    if x < bx + bw && x + width > bx && y < base_y + bh && y + height > base_y {
+      let mut out: [f64] = alloc(4,0.0);
+      dk_set4(inout out,0,x,y,width,height);
+      return move out;
+    }
+  }
+  return alloc(0,0.0);
+}

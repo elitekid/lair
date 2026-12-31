@@ -1,9 +1,11 @@
 import { desktopCapturer, screen, type Display, type Rectangle } from 'electron';
+import { processes } from '../backend/process-native';
+import type { CaptureNative } from '../backend/process-native-capture';
 import { CAPTURE_MIN_SELECTION } from '../shared/board-video';
 import type { BoardScreenCaptureKind } from '../shared/board-types';
 import { wire, wireLocal, WireError } from '../shared/i18n/wire';
 import type { CaptureAiTarget } from '../shared/requests/app-setting-actions';
-import { displayBounds, isWayland, pairDisplays, type CapturePreset, type RecordRegion, type RecordTarget } from './capture-overlay';
+import { displayBounds, displayRow, isWayland, measureDisplay, pairDisplays, type CapturePreset, type RecordRegion, type RecordTarget } from './capture-overlay';
 
 // Convert AI app.board-capture-screen and app.board-record targets to CapturePreset for existing capture and recording paths.
 // Skip the picker. Share display listing and reserved strip calculations with app.capture-state. Run only in the host main process.
@@ -29,54 +31,68 @@ export interface CaptureDisplayInfo {
 /** Resolved kind, source ID and preset for capture or recording. Wayland uses the system picker without a preset. */
 export interface ResolvedCaptureTarget { kind: BoardScreenCaptureKind; sourceId: string | undefined; preset: CapturePreset | undefined }
 
+const native = (): CaptureNative => processes() as unknown as CaptureNative;
 const rectOf = (value: Rectangle): CaptureRect => ({ x: value.x, y: value.y, width: value.width, height: value.height });
-/** Boundary tolerance for fractional DIP coordinates. */
-const EPSILON = 0.5;
+/** Strip order in the native layout. */
+const EDGES: readonly StripEdge[] = ['top', 'bottom', 'left', 'right'];
+
+/** Display order, DIP bounds and reserved strips from one native layout call. */
+function layOut(displays: readonly Display[]): { order: number[]; laid: Array<{ bounds: CaptureRect; reserved: ReservedStrip[] }> } {
+  const out = native().capLayout(process.platform === 'win32', displays.flatMap(displayRow));
+  const count = displays.length;
+  const rect = (at: number): CaptureRect => ({ x: out[at]!, y: out[at + 1]!, width: out[at + 2]!, height: out[at + 3]! });
+  const order = displays.map((_item, place) => out[place]!);
+  // A block of 27 numbers per display: bounds first, four strips of five (present and rectangle) from offset 7.
+  const laid = displays.map((_item, index) => {
+    const at = count + index * 27;
+    const reserved = EDGES.flatMap((edge, side) => {
+      const strip = at + 7 + side * 5;
+      return out[strip] ? [{ edge, rect: rect(strip + 1) }] : [];
+    });
+    return { bounds: rect(at), reserved };
+  });
+  return { order, laid };
+}
 
 /** Top and bottom strips span display width. Side strips span only work area height to avoid overlap. */
 export function reservedStrips(display: Display): ReservedStrip[] {
-  const bounds = displayBounds(display);
-  const work = display.workArea;
-  const strips: ReservedStrip[] = [];
-  const top = work.y - bounds.y;
-  const bottom = bounds.y + bounds.height - (work.y + work.height);
-  const left = work.x - bounds.x;
-  const right = bounds.x + bounds.width - (work.x + work.width);
-  if (top > 0) strips.push({ edge: 'top', rect: { x: bounds.x, y: bounds.y, width: bounds.width, height: top } });
-  if (bottom > 0) strips.push({ edge: 'bottom', rect: { x: bounds.x, y: work.y + work.height, width: bounds.width, height: bottom } });
-  if (left > 0) strips.push({ edge: 'left', rect: { x: bounds.x, y: work.y, width: left, height: work.height } });
-  if (right > 0) strips.push({ edge: 'right', rect: { x: work.x + work.width, y: work.y, width: right, height: work.height } });
-  return strips;
+  return layOut([display]).laid[0]!.reserved;
 }
 
 /** Local displays from left to right, then top to bottom for matching x. */
 export function listCaptureDisplays(): CaptureDisplayInfo[] {
   const primary = screen.getPrimaryDisplay().id;
-  const sorted = [...screen.getAllDisplays()].sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
-  return sorted.map((item, position) => ({
-    index: position + 1,
-    id: String(item.id),
-    label: item.label || wireLocal(wire('wireRemote.screen.displayLabel', { n: position + 1 }), `Display ${position + 1}`),
-    primary: item.id === primary,
-    bounds: rectOf(displayBounds(item)),
-    workArea: rectOf(item.workArea),
-    scaleFactor: item.scaleFactor,
-    reserved: reservedStrips(item),
-  }));
+  const displays = screen.getAllDisplays();
+  const { order, laid } = layOut(displays);
+  return order.map((index, position) => {
+    const item = displays[index]!;
+    return {
+      index: position + 1,
+      id: String(item.id),
+      label: item.label || wireLocal(wire('wireRemote.screen.displayLabel', { n: position + 1 }), `Display ${position + 1}`),
+      primary: item.id === primary,
+      bounds: laid[index]!.bounds,
+      workArea: rectOf(item.workArea),
+      scaleFactor: item.scaleFactor,
+      reserved: laid[index]!.reserved,
+    };
+  });
 }
 
 /** Ready-made area targets for visible preview pages, clipped to their display. Wayland has no area targets. */
 export function previewTargets(areas: ReadonlyArray<{ url: string; bounds: Rectangle }>): Array<{ url: string; target: CaptureAiTarget }> {
   if (isWayland()) return [];
-  return areas.flatMap(({ url, bounds }) => {
+  const matched = areas.map(({ url, bounds }) => {
     const display = screen.getDisplayMatching(bounds);
     const whole = displayBounds(display);
-    const x = Math.max(bounds.x, whole.x);
-    const y = Math.max(bounds.y, whole.y);
-    const width = Math.min(bounds.x + bounds.width, whole.x + whole.width) - x;
-    const height = Math.min(bounds.y + bounds.height, whole.y + whole.height) - y;
-    if (width < CAPTURE_MIN_SELECTION || height < CAPTURE_MIN_SELECTION) return [];
-    return [{ url, target: { kind: 'area' as const, displayId: String(display.id), rect: { x, y, width, height } } }];
+    return { url, displayId: String(display.id), row: [bounds.x, bounds.y, bounds.width, bounds.height, whole.x, whole.y, whole.width, whole.height] };
+  });
+  const clipped = native().capClip(CAPTURE_MIN_SELECTION, matched.flatMap(item => item.row));
+  return matched.flatMap(({ url, displayId }, index) => {
+    const at = index * 5;
+    if (!clipped[at]) return [];
+    const rect = { x: clipped[at + 1]!, y: clipped[at + 2]!, width: clipped[at + 3]!, height: clipped[at + 4]! };
+    return [{ url, target: { kind: 'area' as const, displayId, rect } }];
   });
 }
 
@@ -84,39 +100,30 @@ export function previewTargets(areas: ReadonlyArray<{ url: string; bounds: Recta
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const absent = (value: unknown): boolean => value === undefined || value === null;
-const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
-const onlyKeys = (value: Record<string, unknown>, allowed: readonly string[]): boolean => Object.keys(value).every(key => allowed.includes(key));
-const EDGES: readonly StripEdge[] = ['top', 'bottom', 'left', 'right'];
-const ID_MAX = 512;
+/** UTF-16 length of a string, -2 for undefined or null and -1 for anything else. */
+const lengthOf = (value: unknown): number => typeof value === 'string' ? value.length : absent(value) ? -2 : -1;
+const numberOf = (value: unknown): number => typeof value === 'number' ? value : NaN;
 
 /** Validate and return target or report captureTargetShape. */
 export function parseCaptureTarget(raw: unknown): CaptureAiTarget {
-  const bad = (): WireError => new WireError(wire('wireRemote.app.captureTargetShape'));
-  if (!isObject(raw)) throw bad();
-  const { displayId, windowId } = raw;
-  if (raw.kind === 'window') {
-    if (!onlyKeys(raw, ['kind', 'windowId']) || !text(windowId, ID_MAX)) throw bad();
-    return { kind: 'window', windowId };
-  }
-  if (raw.kind !== 'display' && raw.kind !== 'area') throw bad();
-  if (!absent(displayId) && !text(displayId, ID_MAX)) throw bad();
-  const shownDisplay = text(displayId, ID_MAX) ? { displayId } : {};
-  if (raw.kind === 'display') {
-    if (!onlyKeys(raw, ['kind', 'displayId'])) throw bad();
-    return { kind: 'display', ...shownDisplay };
-  }
-  if (!onlyKeys(raw, ['kind', 'displayId', 'rect', 'strip'])) throw bad();
-  const { rect, strip } = raw;
+  const value: Record<string, unknown> = isObject(raw) ? raw : {};
+  const { kind, displayId, windowId, rect, strip } = value;
+  const box: Record<string, unknown> = isObject(rect) ? rect : {};
+  const { x, y, width, height } = box;
+  const code = native().capTargetCheck({
+    isObject: isObject(raw), keys: Object.keys(value), kind: typeof kind === 'string' ? kind : '',
+    displayLength: lengthOf(displayId), windowLength: lengthOf(windowId),
+    rectState: absent(rect) ? -2 : isObject(rect) ? 1 : 0, rectKeys: Object.keys(box),
+    stripAbsent: absent(strip), strip: typeof strip === 'string' ? strip : '',
+  }, [x, y, width, height].map(numberOf));
   // Require exactly one of rect and strip.
-  if (absent(rect) === absent(strip)) throw new WireError(wire('wireRemote.app.captureAreaChoice'));
-  if (!absent(strip)) {
-    if (!EDGES.includes(strip as StripEdge)) throw bad();
-    return { kind: 'area', ...shownDisplay, strip: strip as StripEdge };
-  }
-  if (!isObject(rect) || !onlyKeys(rect, ['x', 'y', 'width', 'height'])) throw bad();
-  const { x, y, width, height } = rect;
-  if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number' || ![x, y, width, height].every(Number.isFinite)) throw bad();
-  return { kind: 'area', ...shownDisplay, rect: { x, y, width, height } };
+  if (code === -2) throw new WireError(wire('wireRemote.app.captureAreaChoice'));
+  if (code === 1) return { kind: 'window', windowId: windowId as string };
+  const shownDisplay = typeof displayId === 'string' ? { displayId } : {};
+  if (code === 2) return { kind: 'display', ...shownDisplay };
+  if (code === 3) return { kind: 'area', ...shownDisplay, strip: strip as StripEdge };
+  if (code === 4) return { kind: 'area', ...shownDisplay, rect: { x: x as number, y: y as number, width: width as number, height: height as number } };
+  throw new WireError(wire('wireRemote.app.captureTargetShape'));
 }
 
 // ---- Source lookup ----
@@ -131,26 +138,21 @@ function displayOf(displayId: string | undefined): Display {
 /** On single-display Windows systems use the full desktop source directly as in capture-overlay to avoid blocking the main process. */
 async function displaySourceId(display: Display): Promise<string> {
   const displays = screen.getAllDisplays();
-  if (process.platform === 'win32' && displays.length === 1) return 'screen:-1:0';
+  if (native().capPlanRoute(false, 'display', false, process.platform === 'win32', displays.length).route === 3) return 'screen:-1:0';
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
   const pair = pairDisplays(sources, displays).find(item => item.display.id === display.id);
   if (!pair) throw new WireError(wire('wireRemote.app.captureUnsupported'));
   return pair.source.id;
 }
 
-const recordTargetOf = (display: Display, sourceId: string): RecordTarget => {
-  const bounds = displayBounds(display);
-  return { sourceId, bounds, width: Math.round(bounds.width * display.scaleFactor), height: Math.round(bounds.height * display.scaleFactor) };
-};
+const recordTargetOf = (display: Display, sourceId: string): RecordTarget => ({ sourceId, ...measureDisplay(display) });
 
 /** Normalize a global DIP rectangle to 0–1 relative to display bounds. Reject undersized or out-of-bounds regions. */
 function areaRegion(bounds: Rectangle, rect: CaptureRect): RecordRegion {
-  if (rect.width < CAPTURE_MIN_SELECTION || rect.height < CAPTURE_MIN_SELECTION) throw new WireError(wire('wireRemote.app.captureRectSmall', { min: CAPTURE_MIN_SELECTION }));
-  if (rect.x < bounds.x - EPSILON || rect.y < bounds.y - EPSILON
-    || rect.x + rect.width > bounds.x + bounds.width + EPSILON || rect.y + rect.height > bounds.y + bounds.height + EPSILON) throw new WireError(wire('wireRemote.app.captureRectOutside'));
-  const x = Math.min(1, Math.max(0, (rect.x - bounds.x) / bounds.width));
-  const y = Math.min(1, Math.max(0, (rect.y - bounds.y) / bounds.height));
-  return { x, y, w: Math.min(rect.width / bounds.width, 1 - x), h: Math.min(rect.height / bounds.height, 1 - y) };
+  const out = native().capAreaRegion(CAPTURE_MIN_SELECTION, [bounds.x, bounds.y, bounds.width, bounds.height, rect.x, rect.y, rect.width, rect.height]);
+  if (out[0] === 1) throw new WireError(wire('wireRemote.app.captureRectSmall', { min: CAPTURE_MIN_SELECTION }));
+  if (out[0] === 2) throw new WireError(wire('wireRemote.app.captureRectOutside'));
+  return { x: out[1]!, y: out[2]!, w: out[3]!, h: out[4]! };
 }
 
 /**
