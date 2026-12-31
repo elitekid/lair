@@ -1,6 +1,11 @@
 {
   "next": {
     "items": [
+        {
+          "kind": "new",
+          "ko": "음성 설정의 '직접 연결'에서 OpenAI 방식 음성 서버 주소를 넣으면 그 서버의 모델로 받아쓰고 답을 읽습니다. 다른 컴퓨터 주소면 음성이나 글이 그곳으로 나간다고 알려 줍니다.",
+          "en": "Voice settings can now connect your own OpenAI-style speech server for dictation and reading aloud. Lair warns you when the address is another computer, where your voice or text is sent."
+        },
       {
         "kind": "improved",
         "ko": "음성 대화에서 답이 다 끝나기 전에 문장이 나오는 대로 읽고, 답은 말하듯 짧게 합니다. 음성 줄 높이가 상태에 따라 바뀌지 않아 대화가 밀리지 않습니다.",

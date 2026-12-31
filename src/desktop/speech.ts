@@ -11,6 +11,7 @@ import type { IpcRegister } from './ipc-register';
 import { cancelDownload, closeDownloads, detectHardware, hardwareStatus, hasGpu, modelById, modelPath, modelStatus, removeModel,
   saveCleanup, saveSettings, settings, startDownload, validLanguage, type Model } from './speech-models';
 import { readSpeechWave } from './speech-wave';
+import { registerVoice, serverInUse, serverTranscribe, stopServer } from './voice-server';
 import { hasAvx2, invented, tidy } from './speech-rules';
 
 // scripts/build.mjs or scripts/package-windows-preview.py writes speech/native.json. Try loading components in listed order.
@@ -67,7 +68,10 @@ function status(): SpeechStatus {
     resetSelection();
     selection = { model: modelById(state.model) };
   }
-  return state;
+  if (!serverInUse('stt')) return state;
+  // The user's server needs no local model or speech component, and no listed model is the one in use.
+  const { unavailable: _unavailable, error: _error, ...rest } = state;
+  return { ...rest, available: true, state: 'ready', models: state.models.map(item => ({ ...item, selected: false })) };
 }
 
 function resetSelection(): void {
@@ -384,6 +388,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         // A missing choice would take over in the middle of a recording once its download finishes.
         if (!existsSync(modelPath(model))) throw new Error(t('desktopSystem.speech.needModel'));
         saveSettings({ model: model.id });
+        stopServer('stt');
         broadcast();
         return status();
       }
@@ -424,6 +429,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
         }
       }
       case 'prepare':
+        if (serverInUse('stt')) return undefined;
         if (request.preheat === true && (checking || (worker && modelReady.has(worker)) || unavailableKind || state.state !== 'ready')) return undefined;
         if (request.source && !request.preheat) prepared.set(request.source, target);
         if (deleting.has(target.model) || state.state !== 'ready') throw new Error(t('desktopSystem.speech.needModel'));
@@ -446,6 +452,14 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
           : ArrayBuffer.isView(request.pcm) ? request.pcm.buffer.slice(request.pcm.byteOffset, request.pcm.byteOffset + request.pcm.byteLength) : null;
         if (!pcm || pcm.byteLength % 2 || pcm.byteLength > SPEECH_MAX_PCM_BYTES) throw new Error(t('desktopSystem.speech.badChunk'));
         if (typeof request.prompt !== 'string' || request.prompt.length > 2000) throw new Error(t('desktopSystem.speech.badHint'));
+        if (serverInUse('stt')) {
+          // A preview would send the open phrase again and again, so only finished phrases leave for the server.
+          if (request.preview === true) return { text: '', ms: 0 };
+          const started = Date.now();
+          const heard = await serverTranscribe(pcm as ArrayBuffer, state.language, request.prompt);
+          const text = clean(heard, state);
+          return { text, ...(text === heard ? {} : { raw: heard }), ms: Date.now() - started };
+        }
         const queue = request.preview === true ? previews : finals;
         const onPartial = typeof request.onPartial === 'function' ? request.onPartial as (text: string) => void : undefined;
         const run = async () => {
@@ -499,6 +513,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
   };
   // Realtime voice always runs on this computer. Tasks it hands over go through the window, to whichever computer it views.
   const closeLive = options.listen !== false ? registerLiveVoice(options.handle) : undefined;
+  if (options.listen !== false) registerVoice(options.handle, broadcast);
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {
       if (request?.kind === speechAi.test || request?.kind === speechAi.settings) throw new Error(t('desktopSystem.speech.badRequest'));

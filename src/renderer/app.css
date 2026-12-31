@@ -1466,6 +1466,11 @@ button.fl-crumb:focus-visible { outline: 2px solid var(--ux-focus-ring); outline
 #speech-card .speech-word-row > input.lair-input { box-sizing: border-box; flex: 1 1 0; width: 0; min-width: 0; }
 .speech-word-arrow { flex: none; color: var(--text-tertiary); }
 .speech-word-remove { flex: none; }
+/* Speech server fields under the Voice settings rows. */
+.voice-server-fields[hidden] { display: none; }
+.voice-field { box-sizing: border-box; width: min(320px, 100%); }
+.voice-check-state { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.voice-check-state.is-bad, .cv-desc.is-bad { color: var(--danger); }
 .lair-engine-install-block { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; }
 .lair-engine-install { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; }
 .lair-engine-install-block .btn,

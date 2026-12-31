@@ -1,5 +1,6 @@
 // Read replies aloud.
-// Use local OS voices via Web Speech API only. Read one reply at a time with one utterance per sentence.
+// Read one reply at a time, one sentence after another: local OS voices through the Web Speech API, or audio
+// made by the reading voice chosen in settings.
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { t as shellText } from '../shared/i18n/shell.js';
@@ -11,7 +12,9 @@ import { toast } from './modals.js';
 import { KO_VOICE_PROBE, speechLangOfText, speechText } from './speech-text.js';
 import { sessionPanes, paneSession, type Pane } from './state.js';
 import type { Session, Turn } from '../shared/contracts.js';
-import { node } from './util.js';
+import { messageOf, node } from './util.js';
+import { onVoiceChange, readerNow, renderVoiceSettings, wireVoiceSettings } from './voice-settings.js';
+import { uiLocale } from '../shared/i18n/core.js';
 
 export type ReadEnd = 'done' | 'failed' | 'stopped-user' | 'stopped-dictation' | 'stopped-other';
 export interface ReadTarget { paneId: string; sessionId: string; turnId?: string }
@@ -45,6 +48,9 @@ interface Run {
   watch: number;
   gapSince: number;
   finished: boolean;
+  /** Set when sentences are made into audio instead of being spoken by the OS. */
+  clips: Map<number, Promise<ArrayBuffer>> | null;
+  player: HTMLAudioElement | null;
 }
 
 let current: Run | null = null;
@@ -63,7 +69,7 @@ function localVoices(): SpeechSynthesisVoice[] {
   try { return synth()?.getVoices().filter(item => item.localService) ?? []; } catch { return []; }
 }
 
-export function readAloudAvailable(): boolean { return localVoices().length > 0; }
+export function readAloudAvailable(): boolean { return readerNow() !== 'os' || localVoices().length > 0; }
 
 export function onReadAloudChange(listener: () => void): () => void {
   listeners.add(listener);
@@ -228,6 +234,7 @@ function finish(run: Run, end: ReadEnd, notice?: string): void {
   if (run.finished) return;
   run.finished = true;
   clearTimers(run);
+  release(run);
   run.utt++;
   if (current === run) current = null;
   if (end !== 'done') { try { synth()?.cancel(); } catch { /* Already stopped. */ } }
@@ -257,7 +264,62 @@ function arm(run: Run, utt: number): void {
   }, WATCH_MS);
 }
 
+function advance(run: Run): void {
+  if (run.index + 1 < run.sentences.length) { run.index++; emit(); speak(run); } else finish(run, 'done');
+}
+
+function release(run: Run): void {
+  const player = run.player;
+  if (!player) return;
+  run.player = null;
+  player.onplaying = player.onended = player.onerror = null;
+  player.pause();
+  URL.revokeObjectURL(player.src);
+}
+
+function clip(run: Run, index: number): Promise<ArrayBuffer> | undefined {
+  const text = run.sentences[index];
+  if (!run.clips || text === undefined) return;
+  let made = run.clips.get(index);
+  if (!made) {
+    made = window.lair.voice!.say(text);
+    made.catch(() => {}); // Reported when this sentence's turn comes.
+    run.clips.set(index, made);
+  }
+  return made;
+}
+
+function playClip(run: Run): void {
+  const utt = ++run.utt;
+  run.started = run.ended = run.restart = false;
+  release(run);
+  const made = clip(run, run.index);
+  if (!made) { fail(run); return; }
+  const stale = () => current !== run || run.utt !== utt;
+  const failed = (reason: unknown) => { if (!stale()) fail(run, composerText('composer.read.failed', { error: messageOf(reason) })); };
+  made.then(bytes => {
+    if (stale()) return;
+    const player = new Audio(URL.createObjectURL(new Blob([bytes])));
+    player.defaultPlaybackRate = player.playbackRate = loadSettings().rate;
+    run.player = player;
+    player.onplaying = () => {
+      if (stale() || run.started) return;
+      run.started = true;
+      void clip(run, run.index + 1); // Make the next sentence while this one plays.
+      emit();
+    };
+    player.onended = () => {
+      if (stale()) return;
+      if (run.phase === 'paused') { run.ended = true; return; }
+      advance(run);
+    };
+    player.onerror = () => failed(player.error?.message || 'audio');
+    if (run.phase === 'speaking') player.play().catch(failed);
+  }, failed);
+}
+
 function speak(run: Run): void {
+  if (run.clips) { playClip(run); return; }
   const text = run.sentences[run.index];
   const engine = synth();
   if (!engine || text === undefined) { fail(run); return; }
@@ -283,7 +345,7 @@ function speak(run: Run): void {
     clearTimers(run);
     // Hold ends received during pause until resume.
     if (run.phase === 'paused') { run.ended = true; return; }
-    if (run.index + 1 < run.sentences.length) { run.index++; emit(); speak(run); } else finish(run, 'done');
+    advance(run);
   };
   utterance.onerror = event => {
     // The advanced utterance number already filters interrupted and canceled events from our cancel calls.
@@ -301,7 +363,7 @@ function speak(run: Run): void {
 function begin(target: ReadTarget | null, sentences: string[], voice: boolean, onEnd?: (end: ReadEnd) => void): void {
   stopReading('other');
   const run: Run = { target, sentences, index: 0, phase: 'speaking', voice, onEnd, utt: 0, started: false, ended: false, restart: false, utterance: null,
-    startTimer: 0, watch: 0, gapSince: 0, finished: false };
+    startTimer: 0, watch: 0, gapSince: 0, finished: false, clips: readerNow() === 'os' ? null : new Map(), player: null };
   current = run;
   emit();
   speak(run);
@@ -312,6 +374,7 @@ export function pauseReading(): void {
   if (!run || run.phase !== 'speaking') return;
   run.phase = 'paused';
   clearTimers(run);
+  if (run.clips) { run.player?.pause(); emit(); return; }
   const utt = run.utt;
   try { synth()?.pause(); } catch { /* The check below handles this. */ }
   emit();
@@ -328,10 +391,9 @@ export function resumeReading(): void {
   const run = current;
   if (!run || run.phase !== 'paused') return;
   run.phase = 'speaking';
-  if (run.ended) {
-    if (run.index + 1 < run.sentences.length) { run.index++; emit(); speak(run); } else finish(run, 'done');
-    return;
-  }
+  if (run.ended) { advance(run); return; }
+  // Audio that is still being made starts by itself once the phase says so.
+  if (run.clips) { run.player?.play().catch(() => fail(run)); emit(); return; }
   if (run.restart) { emit(); speak(run); return; }
   const utt = run.utt;
   try { synth()?.resume(); } catch { /* The check below handles this. */ }
@@ -489,7 +551,8 @@ function paintBar(): void {
 function sampleRunning(): boolean { return Boolean(current && !current.target); }
 
 function sampleText(): string {
-  return speechText(pickVoice(KO_VOICE_PROBE)?.lang.toLowerCase().startsWith('ko') ? 'ko' : 'en').sample;
+  const korean = readerNow() === 'os' ? pickVoice(KO_VOICE_PROBE)?.lang.toLowerCase().startsWith('ko') : uiLocale().startsWith('ko');
+  return speechText(korean ? 'ko' : 'en').sample;
 }
 
 function readSample(): void {
@@ -515,10 +578,13 @@ export function renderReadSettings(): void {
   const dictation = document.getElementById('speech-card');
   if (dictation) dictation.hidden = noDictation;
   const locals = localVoices();
-  const available = locals.length > 0;
+  renderVoiceSettings();
+  const own = readerNow() !== 'os';
+  const available = own || locals.length > 0;
   for (const id of ['read-voice-row', 'read-rate-row', 'read-sample-row']) {
     const row = document.getElementById(id);
-    if (row) row.hidden = !available;
+    // The voice list belongs to the computer voice.
+    if (row) row.hidden = !available || (id === 'read-voice-row' && own);
   }
   const settings = loadSettings();
   const missing = settings.voice !== 'auto' && !locals.some(item => item.voiceURI === settings.voice);
@@ -558,5 +624,8 @@ export function wireReadAloud(): void {
     engine.getVoices();
   }
   window.setTimeout(() => { settled = true; emit(); }, VOICE_WAIT_MS);
+  const unsubscribe = onVoiceChange(emit);
+  window.addEventListener('pagehide', unsubscribe, { once: true });
+  wireVoiceSettings();
   renderReadSettings();
 }

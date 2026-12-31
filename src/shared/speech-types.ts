@@ -1,4 +1,5 @@
 import type { LiveBridge } from './live-voice-types';
+import type { VoiceBridge } from './voice-types';
 
 export const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_MAX_SECONDS = 30;
@@ -93,4 +94,6 @@ export interface SpeechBridge extends LiveBridge {
   /** Copy the transcript to the clipboard if the chat changed during recording. */
   speechCopy(text: string): Promise<void>;
   onSpeechStatus(listener: (status: SpeechStatus) => void): () => void;
+  /** Speech server and reading voice of this computer. Absent in web windows. */
+  voice?: VoiceBridge;
 }

@@ -31,7 +31,7 @@ export function modelById(id: unknown): Model {
   return model;
 }
 
-interface Settings { language?: SpeechLanguage; shaders?: string; model?: SpeechModelId; tidy?: boolean; words?: SpeechWord[] }
+interface Settings { language?: SpeechLanguage; shaders?: string; model?: SpeechModelId; tidy?: boolean; words?: SpeechWord[]; server?: object }
 type Stored = Partial<Record<keyof Settings, unknown>>;
 let keepSettings = false;
 

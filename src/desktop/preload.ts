@@ -429,6 +429,13 @@ const bridge: LairBridge = {
     return invoke('lair:speech', { kind: 'transcribe', pcm, prompt, id, partial: true }).finally(release);
   },
   speechCopy: text => invoke('lair:speech', { kind: 'copy', text }),
+  voice: {
+    status: () => invoke('lair:voice', { kind: 'status' }),
+    check: (target, server) => invoke('lair:voice', { kind: 'check', target, server }),
+    use: (target, server) => invoke('lair:voice', { kind: 'use', target, server }),
+    readOs: () => invoke('lair:voice', { kind: 'read-os' }),
+    say: text => invoke('lair:voice', { kind: 'say', text }),
+  },
   onSpeechStatus(listener) {
     const handler = (_event: unknown, status: SpeechStatus) => { if (status && typeof status.state === 'string') listener(status); };
     listenEvent('lair:speech-status', handler);
