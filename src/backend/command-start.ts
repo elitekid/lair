@@ -19,6 +19,7 @@ import { writeTargetKey } from './folder-status';
 import type { WriteHold } from './folder-wait';
 import { redactProviderKeys } from './provider-accounts';
 import { firstLine, message } from './requests/common';
+import { approvalWithSender } from './sender-approval';
 import { shellDelegationTarget } from './shell-delegation-check';
 import { delegationFolder, within } from './workspace';
 
@@ -120,10 +121,12 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   // Use the shared check with the approval mode pinned to this turn. Full access only logs automatic approval before proceeding. Commands have no file target.
   // Bind interactive approval to this call's cancellation signal so the card expires when Claude cancels the call or the turn ends.
   let decision: ApprovalDecision;
+  let autoRetry = false;
   try {
     // A retry has no turn for an approval card. Allow full access through, otherwise ask on the delegation card before restarting.
-    const auto = turn.execution?.approval === 'full';
-    decision = retry ? (auto ? 'accept' : typeof retry === 'string'
+    // A retry an AI asked for takes the narrower of that request's mode and the original one.
+    autoRetry = approvalWithSender(turn.execution?.approval ?? 'ask', from, (id, turnId) => deps.sessions().get(id)?.turns.find(item => item.id === turnId)?.execution?.approval) === 'full';
+    decision = retry ? (autoRetry ? 'accept' : typeof retry === 'string'
       ? await deps.delegationApproval(sessionId, retry, { kind: 'command', command, cwd: directory, ...(description ? { reason: description } : {}), signal }, true) : 'decline')
       : await deps.requestApproval(first, turn, { kind: 'command', command, cwd: directory, ...(description ? { reason: description } : {}), signal });
   } catch (error) { return refuse(R.approvalFailed(message(error))); }
@@ -161,7 +164,7 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   if (commandHolder) return refuse(R.folderBusy(deps.waitingForOf(commandHolder).title));
   // Charge once after launch is confirmed. A command counts as one delegation and one build or command. A retry also counts as a retry.
   // A retry that goes through the approval card is the person's decision, and the AI no longer waits, so its segment neither counts nor refuses it.
-  const charged = deps.chargeBudget(session, turnId, Boolean(retry), { delegations: 1, commands: 1, ...(retry ? { retries: 1 } : {}) }, turn.execution?.approval === 'full' ? from : undefined);
+  const charged = deps.chargeBudget(session, turnId, Boolean(retry), { delegations: 1, commands: 1, ...(retry ? { retries: 1 } : {}) }, autoRetry ? from : undefined);
   if (charged.refuse) {
     deps.releaseWrite(id);
     if (retry && charged.refuseI18n) throw new WireError(charged.refuseI18n);

@@ -5,6 +5,7 @@ import type { ScreenCommandAi } from './app-action-wire';
 import type { SpeechRunnerChoice } from './contracts';
 import { PANE_SET_NAME_MAX } from './pane-sets-policy';
 import { THEME_LIMITS, THEME_SCENE_LAYERS } from './theme-catalog';
+import type { BEST_SPEAKERS, READ_STYLES } from './voice-types';
 import type { SessionFileSource } from './workspace-files-types';
 
 /** since tracks argument versions 2–9, including pane arrangement (4), feature views (5), set keys and pane selection (6), terminal session and folder state (7), window video (8), auto-arrange and quick view (9). Require the corresponding app-commands-v2 through v9 capability because older windows silently ignore unknown arguments and may act differently. */
@@ -84,7 +85,12 @@ export const SCREEN_AI_COMMANDS = {
   'terminal-settings': { ai: 'setting', args: {
     shell: { type: 'string', max: 200 }, theme: { type: 'string', max: 40 }, fontSize: { type: 'number' },
   } },
-  'read-aloud-settings': { ai: 'setting', args: { voice: { type: 'string', max: 500 }, rate: { type: 'number' } } },
+  // speaker and style apply to the downloadable voice. The catalog generator requires literal arrays; they are checked against the shared lists.
+  'read-aloud-settings': { ai: 'setting', args: {
+    voice: { type: 'string', max: 500 }, rate: { type: 'number' },
+    speaker: { type: 'string', max: 8, values: ['sohee', 'vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna'] } satisfies ScreenAiArg & { values: typeof BEST_SPEAKERS },
+    style: { type: 'string', max: 6, values: ['friend', 'bright', 'calm', 'clear'] } satisfies ScreenAiArg & { values: typeof READ_STYLES },
+  } },
   // Voice chat on this device or browser. Require at least one argument.
   // mode only switches the paid realtime voice off. live-voice-use switches it on behind a confirmation card.
   'voice-chat-settings': { ai: 'setting', args: { bargeIn: { type: 'boolean' }, sendDelay: { type: 'number' }, mode: { type: 'string', max: 8, values: ['basic'] } } },

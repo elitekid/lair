@@ -1,6 +1,6 @@
 {
   "version": 74,
-  "fingerprint": "bbecc53247e07100",
+  "fingerprint": "39bba77ec0ae6053",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/first-run.ts",

@@ -147,7 +147,7 @@ export function settlementInput(session: Session, command: SettlementCommand, ba
       id: item.id, turn: item.turnId, status: item.status, mode: item.mode, order: order(item),
       completed: Date.parse(item.completedAt ?? '') || 0, canceled: !!item.deliveryCanceled, waiting: item.deliveryWait === true,
       restart: item.restartNotice === true, delivered: !!item.deliveredTurnId, corrected: item.correctedAt !== undefined,
-      correctionSent: item.correctionDeliveredTurnId !== undefined, budget: item.budgetId ?? '',
+      correctionSent: item.correctionDeliveredTurnId !== undefined, budget: item.budgetId ?? '', budgetOwner: item.budgetOwner ?? '',
       hold: holdValue(item.budgetId ? budget?.(session, item, false, turnOf?.get(item.turnId) ?? null) : undefined),
       applied: holdValue(
         (command.kind === 'applied' && item.id === command.id) || (command.kind === 'ended' && batch?.applyOnly?.has(item.id))

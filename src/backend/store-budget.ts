@@ -88,7 +88,7 @@ export function budgetInput(session: Session, command: BudgetCommand) {
       const ref = command.lender ? delegationBudgetRef(session, item, turn) : undefined;
       const lender = ref ? command.lender!(ref.sessionId) : undefined;
       return {
-        index, id: item.id, turn: item.turnId, budget: item.budgetId ?? '',
+        index, id: item.id, turn: item.turnId, budget: item.budgetId ?? '', owner: item.budgetOwner ?? '',
         from: !!turn?.budget, fromOwner: turn?.budget?.sessionId ?? '', fromBudget: turn?.budget?.budgetId ?? '',
         ended: !!item.budgetEnded, running: item.status === 'running',
         lender: !!lender, current: lender?.budget?.id ?? '', follows: lender?.budget?.follows ?? '', how: lender?.budget?.ended?.how ?? '',
@@ -112,7 +112,7 @@ export function publishBudgetQueue(session: Session, changes: BudgetChanges): vo
 
 export function publishBudgetDelegations(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
   for (const index of changes.ended) markBudgetEnded(session.delegations![index]!);
-  for (const index of changes.moved) transferBudget(session.delegations![index]!, ref!.budgetId);
+  for (const index of changes.moved) transferBudget(session.delegations![index]!, ref!, session.id);
 }
 
 export function publishBudget(session: Session, changes: BudgetChanges, ref: BudgetRef | undefined): void {
