@@ -8,6 +8,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "음성 설정의 '직접 연결'로 OpenAI 받아쓰기를 쓸 때 2027-02-26에 끝나는 모델 이름(whisper-1, gpt-4o-transcribe 계열)을 적어 두었으면 gpt-transcribe로 받아씁니다. 설정은 그대로 두면 됩니다.",
+        "en": "Dictation with your own server set to OpenAI now uses gpt-transcribe for model names that end February 26, 2027 (whisper-1 and gpt-4o-transcribe). Keep your settings."
+      },
+      {
+        "kind": "fixed",
         "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
         "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
       },

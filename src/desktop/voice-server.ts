@@ -5,8 +5,8 @@ import { app } from 'electron';
 import WebSocket from 'ws';
 import { t } from '../shared/i18n/desktop-system';
 import { SPEECH_SAMPLE_RATE, type SpeechLanguage } from '../shared/speech-types';
-import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE, OPENAI_RETIRED_SPEECH_MODEL, OPENAI_SPEECH_ONLY_VOICES,
-  type VoiceCheck, type VoiceServerDraft, type VoiceServerState, type VoiceTarget } from '../shared/voice-types';
+import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE, OPENAI_RETIRED_SPEECH_MODEL, OPENAI_RETIRED_TRANSCRIBE_MODEL,
+  OPENAI_SPEECH_ONLY_VOICES, OPENAI_TRANSCRIBE_MODEL, type VoiceCheck, type VoiceServerDraft, type VoiceServerState, type VoiceTarget } from '../shared/voice-types';
 import { ProviderKeyStore } from './provider-keys';
 import { saveSettings, settings } from './speech-models';
 import { wave } from './voice-wave';
@@ -120,8 +120,11 @@ function refusal(server: Server, raw: string): string {
 async function transcribeWith(server: Server, pcm: ArrayBuffer, language: SpeechLanguage, prompt: string): Promise<string> {
   const form = new FormData();
   form.set('file', new Blob([wave(pcm, SPEECH_SAMPLE_RATE)], { type: 'audio/wav' }), 'speech.wav');
-  if (server.model) form.set('model', server.model);
-  if (language !== 'auto') form.set('language', language);
+  // OpenAI ends its older transcription models, and the successor takes a list of languages instead of one.
+  const openai = OPENAI_API_HOST.test(new URL(server.url).hostname);
+  const model = openai && OPENAI_RETIRED_TRANSCRIBE_MODEL.test(server.model) ? OPENAI_TRANSCRIBE_MODEL : server.model;
+  if (model) form.set('model', model);
+  if (language !== 'auto') form.set(openai && model === OPENAI_TRANSCRIBE_MODEL ? 'languages[]' : 'language', language);
   if (prompt) form.set('prompt', prompt);
   form.set('response_format', 'json');
   const raw = await post(server, '/audio/transcriptions', form, TIMEOUT.stt);
