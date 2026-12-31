@@ -108,8 +108,10 @@ export function registerMedia(deps: MediaDependencies): void {
     catch { return null; }
     if (!source?.media || typeof source.path !== 'string' || typeof source.size !== 'number' || typeof source.modified !== 'string') return null;
     const { path, size, modified } = source;
-    const key = requireAssets().previewMediaSource(source.media, path, size, modified, process.platform === 'win32');
-    if (!key) return null;
+    const facts = requireAssets().previewMediaSource(source.media, path, size, modified, process.platform === 'win32');
+    if (!facts) return null;
+    // Native strings replace unpaired surrogates, so the original path keeps two such files apart.
+    const key = `${path}\n${facts}`;
     let token = tokens.get(key);
     const entry = token ? entries.get(token) : undefined;
     if (!token || !entry) {

@@ -166,9 +166,11 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
     const assets = requireAssets();
     // Separate large reply body images (display) from card-sized previews such as progress entries.
     const reply = typeof target === 'object' && target !== null && 'replyImage' in target && (target as { display?: unknown }).display === true;
-    const { kind, key } = assets.previewThumbnailSource(source.media, source.path, source.size, source.modified, WINDOWS,
+    const { kind, key: facts } = assets.previewThumbnailSource(source.media, source.path, source.size, source.modified, WINDOWS,
       source.noBytes === true, reply, source.svgCandidate === true);
     if (!kind) return null;
+    // Native strings replace unpaired surrogates, so the original path keeps two such files apart.
+    const key = `${source.path}\n${facts}`;
     // Keep local artwork intact. Fit large remote covers to the grid before sending them over the app socket.
     if (kind === 1) {
       const audio = source;
