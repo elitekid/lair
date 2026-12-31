@@ -1,3 +1,4 @@
+import { utf8Table } from './charset';
 import { reader, interrupt, readTable, CELL_CUT, type Workbook } from './native';
 import { createHash } from 'node:crypto';
 import { open, readFile, stat } from 'node:fs/promises';
@@ -81,7 +82,7 @@ async function parsedSheets(path: string, name: string, wanted: string, area: { 
   const kind = kindOf(name);
   if (kind !== 'xlsx' && kind !== 'csv') throw Object.assign(new Error('표 파일이 아니야'), { i18n: { key: 'wireWork.documents.preview.notSheet' satisfies WireKey } });
   const bytes = await readFile(path);
-  const table = await readTable(bytes, kind === 'xlsx', csvName(name), /\.tsv$/i.test(name), DOC_LIMITS, detail => unreadableTable(bytes, DOC_LIMITS.zipBytes, detail), area);
+  const table = await readTable(kind === 'csv' ? utf8Table(bytes).bytes : bytes, kind === 'xlsx', csvName(name), /\.tsv$/i.test(name), DOC_LIMITS, detail => unreadableTable(bytes, DOC_LIMITS.zipBytes, detail), area);
   if (!table) unreadableTable(bytes, DOC_LIMITS.zipBytes);
   if (ended()) throw Object.assign(new Error('이 임시 대화가 끝나서 읽지 않아'), { i18n: { key: 'wireWork.documents.preview.temporaryEnded' satisfies WireKey } });
   const sourceVersion = createHash('sha256').update(bytes).digest('hex');

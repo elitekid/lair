@@ -7,6 +7,7 @@ import { defineKo, defineEn, makeText } from './core';
 export const ko = defineKo({
   // Extraction notes (notes)
   'wireDocs.note.cp949': 'UTF-8이 아니라서 CP949로 읽었습니다',
+  'wireDocs.note.encoding': 'UTF-8이 아닌 파일이라 {encoding} 인코딩으로 읽었습니다',
   'wireDocs.note.utf16': 'UTF-16 파일이라 줄 번호로 원문을 열면 위치가 어긋날 수 있습니다',
   'wireDocs.note.imageBlurry': '글자가 흐려 잘못 읽었을 수 있습니다(신뢰도 {confidence})',
   'wireDocs.note.pdfBlurry': '{pages}쪽은 글자가 흐려 잘못 읽었을 수 있습니다(신뢰도 {below} 미만)',
@@ -36,6 +37,7 @@ export const ko = defineKo({
   'wireDocs.missing.sheetCharLimit': '시트 {sheet}: {row}행부터는 글자 수 한도를 넘어 읽지 않았습니다',
   // Reasons (reason)
   'wireDocs.reason.overLimit': '한도를 넘은 부분이 있습니다',
+  'wireDocs.reason.encodingUnsure': '{encoding} 인코딩으로 읽었지만 글자가 깨졌을 수 있습니다. UTF-8로 저장해 다시 첨부해 주세요',
   'wireDocs.reason.imageNoText': '그림에서 글을 찾지 못했습니다',
   'wireDocs.reason.unreadablePages': '읽지 못한 쪽이 있습니다',
   'wireDocs.reason.noReadableText': '읽을 수 있는 글이 없습니다',
@@ -103,6 +105,7 @@ export const ko = defineKo({
 
 export const en = defineEn(ko, {
   'wireDocs.note.cp949': 'The file is not UTF-8, so it was read as CP949',
+  'wireDocs.note.encoding': 'The file is not UTF-8, so it was read as {encoding}',
   'wireDocs.note.utf16': 'The text is UTF-16, so opening the original by line position may be off',
   'wireDocs.note.imageBlurry': 'The text was read blurry (confidence {confidence})',
   'wireDocs.note.pdfBlurry': 'Page(s) {pages}: the text was read blurry (confidence under {below})',
@@ -130,6 +133,7 @@ export const en = defineEn(ko, {
   'wireDocs.missing.sheetCellLimit': 'Sheet {sheet}: from row {row} on was not read because the cell limit was exceeded',
   'wireDocs.missing.sheetCharLimit': 'Sheet {sheet}: from row {row} on was not read because the character limit was exceeded',
   'wireDocs.reason.overLimit': 'Some parts exceed a limit',
+  'wireDocs.reason.encodingUnsure': 'Read as {encoding}, but the text may be garbled. Save the file as UTF-8 and attach it again',
   'wireDocs.reason.imageNoText': 'No text was found in the image',
   'wireDocs.reason.unreadablePages': 'Some pages could not be read',
   'wireDocs.reason.noReadableText': 'There is no readable text',

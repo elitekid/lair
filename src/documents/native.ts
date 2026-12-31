@@ -23,7 +23,6 @@ export interface Workbook {
   archive?: PackedArchive;
   name: string;
   window: { r: number; c: number; text: string; cut: boolean }[];
-  cp949: boolean;
   sizes: { name: string; rows: number; cols: number }[];
   stopped: number;
   row: number;
@@ -64,6 +63,9 @@ interface DocumentReader {
     decode: (orientation: number, w: number, h: number) => { width: number; height: number; data?: Buffer; encoded?: Buffer },
     encode: (image: { w: number; h: number; data: Buffer }) => Buffer): Buffer | null;
   looksBinary(data: Buffer): boolean;
+  csvSample(bytes: Buffer): Buffer;
+  csvKorean(bytes: Buffer, strict: boolean): Buffer;
+  csvCharset(ko: string, sjis: string, eucjp: string, gbk: string, big5: string, latin: string): number;
   readOcr(text: string, score: number, below: number, flag: Buffer, limit?: number, budget?: number):
     { text: string; confidence: number; blurry: boolean; packed?: PackedArchive; empty: boolean };
   imagePixels(w: number, h: number, kind: number, data: Buffer, limit: number, flag: Buffer): { w: number; h: number; data: Buffer } | null;

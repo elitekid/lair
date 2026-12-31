@@ -40,6 +40,7 @@ fn main() {
     println!("cargo:rerun-if-changed=sheet-book.pruv");
     println!("cargo:rerun-if-changed=sheet-csv.pruv");
     println!("cargo:rerun-if-changed=word-html.pruv");
+    println!("cargo:rerun-if-changed=csv-charset.pruv");
     for file in fs::read_dir(&pkg).unwrap() {
         let e = file.unwrap();
         if e.file_type().unwrap().is_file() {
@@ -48,6 +49,9 @@ fn main() {
     }
     fs::copy(pkg.join("zipfmt/records.pruv"), source.join("zipfmt/records.pruv")).unwrap();
     fs::copy("../bm25/index.pruv", source.join("bm25.pruv")).unwrap();
+    let checksum = packages.join("flate/checksum.pruv");
+    println!("cargo:rerun-if-changed={}", checksum.display());
+    fs::copy(&checksum, source.join("checksum.pruv")).unwrap();
     // The separate native/ocr addon that loads Tesseract builds the OCR entry point (mod ocr).
     let package = fs::read_to_string(pkg.join("root.pruv")).unwrap().replace("\r\n", "\n").replacen("mod ocr;\n", "", 1);
     let entry = fs::read_to_string("index.pruv").unwrap();
@@ -82,9 +86,10 @@ fn main() {
     let book = fs::read_to_string("sheet-book.pruv").unwrap();
     let csv = fs::read_to_string("sheet-csv.pruv").unwrap();
     let word_html = fs::read_to_string("word-html.pruv").unwrap();
+    let charset = fs::read_to_string("csv-charset.pruv").unwrap();
     fs::write(
         source.join("root.pruv"),
-        format!("mod bm25;\n{package}\n{entry}\n{dictionary}\n{flate}\n{images}\n{dct}\n{fax}\n{jbig2}\n{jpx}\n{encoding}\n{cmap}\n{fonts}\n{text}\n{reader}\n{standard}\n{recovery}\n{word}\n{archive}\n{extract}\n{office}\n{book}\n{csv}\n{word_html}"),
+        format!("mod bm25;\nmod checksum;\n{package}\n{entry}\n{dictionary}\n{flate}\n{images}\n{dct}\n{fax}\n{jbig2}\n{jpx}\n{encoding}\n{cmap}\n{fonts}\n{text}\n{reader}\n{standard}\n{recovery}\n{word}\n{archive}\n{extract}\n{office}\n{book}\n{csv}\n{word_html}\n{charset}"),
     )
     .unwrap();
     fs::copy(&adapter, out.join("poll.rs")).unwrap();

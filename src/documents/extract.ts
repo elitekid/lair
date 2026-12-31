@@ -2,6 +2,7 @@ import { interrupt, reader, readTable, readWord, extractNative, extractionCancel
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { evict, readMeta, touch, writeArchive, type StoredStatus } from './archive';
+import { utf8Table, type Utf8Table } from './charset';
 import { JobTimeout, Unreadable, addMissing, addNote, docText, groupedNumber, setPartialReason, tickOcr, type Draft, type ExtractContext } from './context';
 import type { WireText } from '../shared/i18n/wire';
 import { wordDraft } from './docx';
@@ -116,8 +117,9 @@ async function run(kind: DocKind, bytes: Buffer, request: ExtractRequest, ctx: E
     const { zipBytes } = ctx.limits;
     const name = csvName(request.name);
     let table;
+    const source = kind === 'csv' ? utf8Table(bytes) : { bytes };
     try {
-      table = extractNative(() => readTable(bytes, kind === 'xlsx', name, kind === 'csv' && /\.tsv$/i.test(request.name),
+      table = extractNative(() => readTable(source.bytes, kind === 'xlsx', name, kind === 'csv' && /\.tsv$/i.test(request.name),
         ctx.limits, detail => unreadableTable(bytes, zipBytes, detail), undefined, ctx.deadline));
     } catch (error) { if (error !== extractionCancelled) ctx.check(); throw error; }
     ctx.check();
@@ -125,9 +127,11 @@ async function run(kind: DocKind, bytes: Buffer, request: ExtractRequest, ctx: E
     const book = table;
     const draft: Draft = {
       packed: book.archive, chunks: [], locKind: 'cells', missing: [], sheets: book.sizes,
-      notes: book.cp949 ? ['UTF-8 이 아니라서 CP949 로 읽었어'] : [],
-      ...(book.cp949 ? { notesI18n: [docText('wireDocs.note.cp949')] } : {}),
+      notes: [],
     };
+    const { charset } = source as Utf8Table;
+    if (charset === 'CP949') addNote(draft, 'UTF-8 이 아니라서 CP949 로 읽었어', docText('wireDocs.note.cp949'));
+    else if (charset) addNote(draft, `UTF-8 이 아니라서 ${charset} 인코딩으로 읽었어`, docText('wireDocs.note.encoding', { encoding: charset }));
     if (book.stopped) {
       const { row, byCells } = book;
       const sheet = book.sizes[book.stopped - 1].name;
@@ -137,6 +141,10 @@ async function run(kind: DocKind, bytes: Buffer, request: ExtractRequest, ctx: E
         addMissing(draft, `시트 ${rest.name} 은 한도를 넘어 읽지 않았어`, docText('wireDocs.missing.sheetSkipped', { sheet: rest.name }));
       }
       setPartialReason(draft, '한도를 넘은 부분이 있어', docText('wireDocs.reason.overLimit'));
+    }
+    if (charset && (source as Utf8Table).unsure) {
+      setPartialReason(draft, `${charset} 인코딩으로 읽었지만 글자가 깨졌을 수 있어. UTF-8 로 저장해 다시 첨부해 줘`,
+        docText('wireDocs.reason.encodingUnsure', { encoding: charset }));
     }
     return draft;
   }
@@ -197,8 +205,10 @@ export async function runExtract(request: ExtractRequest, report: Report, catchU
   status.kind = kind;
   const sourceVersion = sha256(bytes);
   // CSV results depend on delimiter detection (.tsv) and sheet name (filename). Reprocess images when downscaling rules change.
+  // Office and CSV results cached before the damage and encoding checks are read again.
   let variant = '';
-  if (kind === 'csv') variant = `${/\.tsv$/i.test(request.name) ? 'tsv' : 'csv'}|${csvName(request.name)}`;
+  if (kind === 'csv') variant = `${/\.tsv$/i.test(request.name) ? 'tsv' : 'csv'}|${csvName(request.name)}|charset1`;
+  else if (kind === 'docx' || kind === 'xlsx') variant = 'checked1';
   else if (kind === 'image') variant = `long${IMAGE_LONG_SIDE}`;
   const version = extractVersionOf(sourceVersion, kind, variant);
   const ref = { version, ...(request.temp ? { root: request.root } : {}) };
