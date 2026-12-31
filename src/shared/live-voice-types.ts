@@ -11,7 +11,7 @@ export type LiveProvider = typeof LIVE_PROVIDERS[number]['id'];
 export const LIVE_IDLE_MS = 180_000;
 
 export interface LiveSettings {
-  /** 'live' uses the realtime model for voice chat. The user chooses it; nothing switches to it. */
+  /** 'live' uses the realtime model for voice chat. Chosen by the user, or by the AI behind a confirmation card. */
   mode: 'basic' | 'live';
   provider: LiveProvider;
 }

@@ -567,6 +567,10 @@ export class SessionStore {
     return saving.putDelegationTexts(this.db, this.state, sessionId, items);
   }
 
+  moveDelegationTexts(sessionId: string, delegationIds: string[], input: Parameters<typeof saving.moveDelegationTexts>[4]) {
+    return saving.moveDelegationTexts(this.db, this.state, sessionId, delegationIds, input);
+  }
+
   readDelegationText(sessionId: string, delegationId: string): DelegationTextRecord | undefined {
     const source = this.coldDb(sessionId, 'delegation_texts');
     return source && loading.readDelegationText(source, sessionId, delegationId);

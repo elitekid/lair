@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -158,6 +159,7 @@ FONT_VENDOR = "vendor/fonts"
 # (scripts/build-whisper-windows.ps1 and build-whisper-linux.sh). The npm x64 CPU builds have no AVX and take minutes per chunk.
 # Prefer Vulkan and fall back to CPU on load failure or without a usable GPU.
 # ARM64 has no vendored build, so it ships the stock npm Vulkan and CPU builds (30 s window) in load order.
+# The Linux npm builds get the older libstdc++ version name (relabel_libstdcxx).
 WHISPER_NODE = "1.1.3"
 SPEECH_NATIVES = {
     "win32-x64": (
@@ -1018,6 +1020,49 @@ def install_speech(app, speech, app_hashes):
         if app_hashes[f"dist/speech/{notice}"] != digest(ROOT / "vendor/whisper" / notice):
             fail(f"음성 부품 고지를 복사하는 도중 내용이 바뀌었어: {notice}")
 
+
+def relabel_libstdcxx(data):
+    """Let a Linux whisper.node from npm load with the libstdc++ of RHEL and Rocky 9 (GLIBCXX 3.4.29).
+
+    GCC 12 only asks for 3.4.30 for std::condition_variable::wait. libstdc++ still exports the earlier
+    version of the same function (3.4.11), so rename the required version in the ELF64 tables."""
+    def elf_hash(name):
+        value = 0
+        for byte in name:
+            value = (value << 4) + byte
+            value = (value ^ ((value & 0xf0000000) >> 24)) & 0x0fffffff
+        return value
+
+    old, new = b"GLIBCXX_3.4.30", b"GLIBCXX_3.4.11"
+    table, = struct.unpack_from("<Q", data, 40)
+    size, count = struct.unpack_from("<HH", data, 58)
+    sections = [struct.unpack_from("<IIQQQQII", data, table + index * size) for index in range(count)]
+    kinds = {section[1]: section for section in sections}
+    needs, symbols, versions = kinds[0x6ffffffe], kinds[11], kinds[0x6fffffff]  # verneed, dynsym, versym
+    strings = sections[needs[6]][4]
+    patched, found = bytearray(data), []
+    entry = needs[4]
+    for _ in range(needs[7]):
+        _, aux_count, _, aux, next_entry = struct.unpack_from("<HHIII", data, entry)
+        record = entry + aux
+        for _ in range(aux_count):
+            _, _, version, name, next_record = struct.unpack_from("<IHHII", data, record)
+            if data[strings + name:strings + name + len(old) + 1] == old + b"\0":
+                struct.pack_into("<I", patched, record, elf_hash(new))
+                patched[strings + name:strings + name + len(new)] = new
+                found.append(version)
+            record += next_record
+        entry += next_entry
+    imported = set()
+    for index in range(symbols[5] // 24):
+        if struct.unpack_from("<H", data, versions[4] + index * 2)[0] & 0x7fff in found:
+            name = sections[symbols[6]][4] + struct.unpack_from("<I", data, symbols[4] + index * 24)[0]
+            imported.add(data[name:data.index(b"\0", name)])
+    if imported != {b"_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE"}:
+        fail(f"음성 부품이 libstdc++ 3.4.30 에서 가져오는 함수가 예상과 달라: {sorted(imported)}")
+    return bytes(patched)
+
+
 def speech_natives(cache, platform):
     """Verify the official npm downloads and return index.node bytes and provenance in load order, including the vendored CPU build on x64."""
     natives = []
@@ -1029,6 +1074,8 @@ def speech_natives(cache, platform):
             if not member.isreg():
                 fail(f"음성 부품 꾸러미의 index.node가 일반 파일이 아니야: {archive}")
             data = bundle.extractfile(member).read()
+        if platform.startswith("linux-"):
+            data = relabel_libstdcxx(data)
         natives.append({"name": name, "data": data, "fastWindow": False, "vulkan": name.endswith("-vulkan"),
                         "source": {"package": f"@fugood/{package}", "version": WHISPER_NODE, "tarball_url": url,
                                    "integrity": integrity, "tarball_sha256": digest(archive),

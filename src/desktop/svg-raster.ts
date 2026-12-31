@@ -1,4 +1,5 @@
 import { BrowserWindow, nativeImage, session, type NativeImage } from 'electron';
+import { requireAssets } from './assets-native';
 
 // Rasterize reply SVGs in a separate hidden rendering window.
 // Isolate SVG parsing from the chat renderer and enforce a timeout. The GPU process and system memory remain shared
@@ -28,25 +29,6 @@ function processGone(pid: number): boolean {
   if (!pid) return false;
   try { process.kill(pid, 0); return false; }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-}
-
-/** Round to the nearest even size with a minimum of 2 because odd window dimensions can cause timeouts. */
-export function rasterSide(value: number): number {
-  return Math.max(2, Math.round(value / 2) * 2);
-}
-
-/**
- * Different pixel values indicate rendering. Treat a uniform frame as blank only when fully transparent or opaque white (Linux).
- * Broken SVG backgrounds leave this blank frame. A completely white SVG may therefore retain its text description.
- */
-function painted(bitmap: Buffer): boolean {
-  if (bitmap.length < 8) return false;
-  const r = bitmap[0], g = bitmap[1], b = bitmap[2], a = bitmap[3];
-  if (a !== 0 && !(r === 255 && g === 255 && b === 255 && a === 255)) return true;
-  if (bitmap[4] !== r || bitmap[5] !== g || bitmap[6] !== b || bitmap[7] !== a) return true;
-  // Equal ranges offset by one pixel imply all pixels match.
-  const end = bitmap.length - bitmap.length % 4;
-  return end > 8 && bitmap.compare(bitmap, 4, end, 0, end - 4) !== 0;
 }
 
 /** Failed img elements show a broken image icon and border even with alt="". A failed CSS background draws nothing. */
@@ -182,7 +164,9 @@ export function createSvgRaster(deps: { mainPid(): number | undefined; isQuittin
         const size = image.getSize();
         if (size.width !== box.width || size.height !== box.height) { contents.invalidate(); return; }
         const bitmap = image.toBitmap();
-        if (painted(bitmap)) { settle(nativeImage.createFromBitmap(bitmap, size)); return; }
+        // A uniform frame counts as blank only when fully transparent or opaque white (Linux). Broken SVG backgrounds leave
+        // this blank frame, so a completely white SVG may retain its text description.
+        if (requireAssets().previewPainted(bitmap)) { settle(nativeImage.createFromBitmap(bitmap, size)); return; }
         // Blank frames may reflect slow decoding. Schedule one short retry at a time until BLANK_LIMIT has elapsed since readiness.
         if (Date.now() - readyAt >= BLANK_LIMIT) { settle(null); return; }
         if (gap) return;

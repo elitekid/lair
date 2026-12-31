@@ -1,6 +1,7 @@
 // Delegation blockers and notices for fresh starts, independent of the service object.
 import type { Delegation, QueuedRequest, RestartAsk, Session } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
+import { askedByPerson } from '../logic/delegation-sender';
 import { delegationUndelivered, inFlightIds } from './delivery-queue';
 import { firstLine } from './requests/common';
 import { deliveryPending } from './run-record';
@@ -59,8 +60,9 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   // Use the delivery-queue.ts definition of delivery targets. Supply in-flight status as a set to avoid rescanning requests per ID.
   const undelivered = (item: Delegation): boolean => delegationUndelivered(item, inFlight.has(item.id));
   for (const item of session.delegations ?? []) {
-    // Manual delegations bypass the main model and never block. Hold their results until the user resumes delivery.
-    if (item.origin === 'direct') continue;
+    // A person's direct delegations bypass the main model and never block. Hold their results until the user resumes delivery.
+    // One an AI handed off through app actions is its own work and blocks like a delegate call.
+    if (askedByPerson(item)) continue;
     if (item.status === 'running') { running.push(item); continue; }
     // Unknown command outcome blocks like an unconfirmed write lock if the shell is live or unverifiable. Even after delivery a process may remain, so deliveredTurnId cannot release it.
     // Confirmed absence (gone) permits restart. Keep any outstanding notice in notices. Previously all undelivered unknowns blocked as waiting.
@@ -100,7 +102,7 @@ export function restartBlockersOf(session: Session): RestartBlockers {
   const settled = new Set([...notices, ...parked].map(item => item.id));
   for (const queued of session.queue ?? []) for (const id of queued.delivery ?? []) {
     const entry = session.delegations?.find(item => item.id === id);
-    if (!entry || entry.origin === 'direct' || settled.has(id) || writeSettled(entry) || !undelivered(entry)) continue;
+    if (!entry || askedByPerson(entry) || settled.has(id) || writeSettled(entry) || !undelivered(entry)) continue;
     if (entry.mode === 'write' || autoQueued(queued)) waiting.set(id, entry);
   }
   return { running, waiting: [...waiting.values()], notices, parked };

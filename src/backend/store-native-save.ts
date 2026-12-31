@@ -9,10 +9,11 @@ import { queueRuleInput, queueRulesNative, type ChainHold, type QueueRuleInput }
 import { archivedOutcome, deferReplies, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import { refuseTurnEnd, turnEndInput, turnEndNative } from './store-turn-end';
 import type { PackReader } from './pack-reader';
-import { sqliteError, type SessionDb } from './store-native';
+import { sqliteError, storeNative, type SessionDb } from './store-native';
+import type { RunChanges } from './delegation-state';
 import { type Session, type Turn, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
-import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles } from './store-types';
+import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles, ArchiveInput } from './store-types';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { WireError, wire } from '../shared/i18n/wire';
@@ -609,6 +610,20 @@ export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: str
   refuseArchived(ctx, sessionId);
   if (!swNative().swValidIds(db, [idValue(sessionId), ...items.map(item => idValue(item.delegationId))])) throw new Error('delegation_texts: invalid id'); // Internal invariant. Callers supply only recorded IDs. This message is internal.
   check(swNative().swPutDelegationTexts(db, [sessionId, JSON.stringify(items)]));
+}
+
+interface ArchiveNative {
+  swArchiveDelegations(db: SessionDb, input: ArchiveInput & { session: string }): { saved: Result; patches: RunChanges['patches'] };
+}
+
+/** Judge, merge and write a chat's completed delegation texts in one call (store_archive.pruv). On failure throw without writing. */
+export function moveDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, delegationIds: string[], input: ArchiveInput): RunChanges['patches'] {
+  if (ctx.isTemporary(sessionId)) throw new ctx.TemporaryWriteError();
+  refuseArchived(ctx, sessionId);
+  if (!swNative().swValidIds(db, [idValue(sessionId), ...delegationIds.map(idValue)])) throw new Error('delegation_texts: invalid id'); // Internal invariant, as above.
+  const result = storeNative<ArchiveNative>().swArchiveDelegations(db, { session: sessionId, ...input });
+  check(result.saved);
+  return result.patches;
 }
 
 export function removeDelegationTexts(db: SessionDb, sessionId: string): void {

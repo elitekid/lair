@@ -208,6 +208,8 @@ export interface ProjectSourceRecord {
   charCount?: number;
 }
 
+/** What store_archive.pruv judges: serialized records and facts. 'running', 'turns' and 'at' are JSON.stringify output. */
+export interface ArchiveInput { items: string[]; running: string[]; turns: string[]; at: string; preview: number }
 export interface DelegationTextRecord { result?: string; partialResult?: string; activity?: DelegationActivity[]; attempts?: Record<string, { reply?: string; partialReply?: string }> }
 export interface FavoriteRow {
   id: string;

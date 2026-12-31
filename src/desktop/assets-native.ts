@@ -107,6 +107,28 @@ export async function withVerifier<T>(path: string, signal: AbortSignal | undefi
   return result;
 }
 
+/** Turn the flat name and value pairs of a native response decision into headers. */
+export function headerRecord(pairs: readonly string[]): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (let index = 0; index + 1 < pairs.length; index += 2) headers[pairs[index]] = pairs[index + 1];
+  return headers;
+}
+
+/** Flags of native preview reads still running. Process exit waits for them, so quit cleanup cancels them first. */
+const reading = new Set<StopFlag>();
+let readsStopped = false;
+export function stopPreviewReads(): void {
+  readsStopped = true;
+  for (const flag of reading) flag.cancel();
+}
+export async function whileReading<T>(start: (flag: StopFlag) => Promise<T>): Promise<T> {
+  const flag = new (requireAssets().PruvCancel)();
+  // Exit can be delayed after cleanup, so a read still queued then starts already cancelled.
+  if (readsStopped) flag.cancel();
+  reading.add(flag);
+  try { return await start(flag); } finally { reading.delete(flag); }
+}
+
 export function assetDigest(bytes: Uint8Array): string {
   return requireAssets().digestBytes(bytes);
 }

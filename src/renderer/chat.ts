@@ -14,12 +14,13 @@ import { SESSION_TURNS_MAX, type SessionTurnsWithRecords } from '../shared/turn-
 import { createThumbCache, fileThumbnailRemembered, showThumb } from './thumbs.js';
 import { fileKind } from '../shared/file-types.js';
 import { copiedTurn, summarizesThread, threadSlot } from '../logic/records.js';
+import { askedByPerson, delegationTurnId } from '../logic/delegation-sender.js';
 import { sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel.js';
 import { syncCancelNotice } from './send-cancel.js';
 import { engineIdOf } from './engine-label.js';
 import { displayText, foldsAsProgress, narrationOn, splitProgress, turnDisplay, type TurnDisplay } from '../logic/narration.js';
 import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, viewedImageSlot, workFilesOpen } from './activity.js';
-import { ensureDelegationTicker, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
+import { ensureDelegationTicker, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, looseDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { settingsProposalCards,settingsProposalKey, settingsProposalsOf } from './settings-proposal.js';
 import { settingsStartBlock } from './settings-assistant-start.js';
@@ -82,7 +83,7 @@ import { accountKeyOf, recoveryBubbleText, recoveryKey, recoveryOriginalLabel, t
 import { setResultMarkdown } from './delegation-result.js';
 import { importCardKey, importCardRow } from './import-card.js';
 import { t as migrateText } from '../shared/i18n/migrate.js';
-import { turnWorkCard, workCardDetail } from './budget-bar.js';
+import { bindBudgetBar, turnWorkCard, workCardDetail } from './budget-bar.js';
 import { holdForReveal, pushReveal, seedReveal } from './reply-reveal.js';
 
 // Inject the answer Markdown cache for delegation results to avoid a circular import from delegation-result.ts to markdown.ts.
@@ -1875,8 +1876,9 @@ function mergeAnchorRecords(session: Session, records: NonNullable<Pane['anchorR
   for (const item of session.delegations ?? []) stateDelegations.set(item.id, item);
   const delegationsByTurn = new Map<string, Delegation[]>();
   const place = (item: Delegation) => {
-    const list = delegationsByTurn.get(item.turnId);
-    if (list) list.push(item); else delegationsByTurn.set(item.turnId, [item]);
+    const turnId = delegationTurnId(session.id, item);
+    const list = delegationsByTurn.get(turnId);
+    if (list) list.push(item); else delegationsByTurn.set(turnId, [item]);
   };
   const placed = new Set<string>();
   for (const item of records.delegations) { place(stateDelegations.get(item.id) ?? item); placed.add(item.id); }
@@ -2031,6 +2033,9 @@ function reconcile(parent: HTMLElement, desired: HTMLElement[]): boolean {
 export function ensureTurnShown(pane: Pane, turnId: string): boolean {
   const session = paneSession(pane);
   if (!session) return false;
+  // A delegation an AI asked for through app actions shows inside the calling request.
+  const direct = session.delegations?.find(item => item.origin === 'direct' && item.turnId === turnId);
+  if (direct) turnId = delegationTurnId(session.id, direct);
   // Text handed to a running request shows inside that request.
   turnId = session.turns.find(turn => turn.steers?.some(steer => steer.id === turnId))?.id ?? turnId;
   const ids = turnIdsOf(pane, session);
@@ -2106,6 +2111,7 @@ export function jumpToTurnMessage(pane: Pane, turnId: string, msgId: string) {
 
 /** Account opener from the last render of each pane, reused when parked requests return between renders. */
 const accountOpeners = new WeakMap<object, Parameters<typeof startChoiceRow>[1]>();
+bindBudgetBar(ensureTurnShown);
 bindTurnPark({
   menuTarget: contextMenuTarget,
   rebuild(target) {
@@ -2282,6 +2288,26 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   // Compute the cancellation target once per render and pass it to each request to avoid repeated session scans.
   const cancelTarget = sendCancelTarget(session);
   accountOpeners.set(pane, openAccounts);
+  // Direct delegations with no request here sit where they were handed off, above later requests. Older than the shown range stays hidden with it.
+  const loose = looseDelegationsOf(session, hasTurn);
+  const floor = folded && !hidden && restart?.restart?.newWork ? restart.createdAt : hidden || folded ? shown[0]?.createdAt ?? '' : '';
+  const ceiling = after ? session.turns.find(turn => turn.id === ids[anchored + anchor!.length])?.createdAt ?? shown.at(-1)!.createdAt : '';
+  const inline = loose.settled.filter(item => item.createdAt >= floor && (!ceiling || item.createdAt < ceiling));
+  const directRows = (items: Delegation[]) => {
+    for (let from = 0, end = 1; end <= items.length; end++) {
+      if (end < items.length && askedByPerson(items[end]) === askedByPerson(items[from])) continue;
+      const run = items.slice(from, end);
+      row(`delegations:direct:${run[0].id}`, JSON.stringify([shared, delegationKey(session, run)]), () => directDelegationCards(session, run)[0]);
+      from = end;
+    }
+  };
+  let placed = 0;
+  const placeDirect = (before?: string) => {
+    let end = placed;
+    while (end < inline.length && (!before || inline[end].createdAt < before)) end++;
+    directRows(inline.slice(placed, end));
+    placed = end;
+  };
   // Skip requests parked far from the viewport (turn-park.ts). The latest window and active requests always stay. History parks only once extended.
   const latestFrom = anchor && shown.length > TURN_WINDOW ? shown.length : shown.length - TURN_WINDOW;
   const { parked, revived } = parkedTurns(pane, shown.map((turn, index) => ({ id: turn.id, fixed: index >= latestFrom || active(turn.status) })), changedSession);
@@ -2289,6 +2315,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
     const day = dateKey(turn.createdAt);
     const divider = day !== lastDate;
     lastDate = day;
+    placeDirect(turn.createdAt);
     // If a new user request bypasses a blocked session account, show the alternative account above it using the session start component.
     if (turn.startChoice) row(`start-choice:${turn.id}`, JSON.stringify([turn.startChoice, uiLocale()]), () => startChoiceRow(turn.startChoice!, openAccounts, 'request'));
     const spacer = parked.get(turn.id);
@@ -2313,14 +2340,14 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
     for (const item of restores.get(turn.id) ?? []) row(`restore:${item.id}`, JSON.stringify([item, restoreBusy(session.id), app.backendUnavailable, app.restarting]), () => restoreRow(session, item));
   }
   pane.turnNodes = kept;
+  placeDirect();
   // Omit session-end rows such as unmatched compactions while viewing history.
   if (!anchor) {
     for (const item of trailing) row(`compaction:${item.id}`, JSON.stringify([shared, item]), () => compactionRow(session, item, pane));
     for (const item of trailingMoves) row(`relocation:${item.id}`, JSON.stringify(item), () => relocationRow(item));
     for (const item of trailingRestores) row(`restore:${item.id}`, JSON.stringify([item, restoreBusy(session.id), app.backendUnavailable, app.restarting]), () => restoreRow(session, item));
-    // Group direct user delegations without matching requests at session end using the same approval, stop, results and retry cards.
-    const direct = directDelegationsOf(session);
-    if (direct.length) row('delegations:direct', JSON.stringify([shared, delegationKey(session, direct)]), () => directDelegationCards(session, direct)[0]);
+    // Direct delegations still waiting on the user stay at the end so they are not buried.
+    directRows(loose.pinned);
     // Show pending requests only in the queue below.
     if (nextView) row(`settings-next:${session.id}`, JSON.stringify([shared, nextNow]), () => settingsNextBlock(pane, session, nextView));
     // Show continuation only while the last request is imported. A new request clears cardNow. Key by last request, target, summary state and plan time. Read folder data only when rebuilding.

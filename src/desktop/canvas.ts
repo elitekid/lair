@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { PassThrough, Readable, pipeline } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { IncomingMessage } from 'node:http';
@@ -14,7 +14,7 @@ import { sensitivePath } from '../backend/sensitive-paths';
 import { CANVAS_STYLE_SCAN, canvasStyleFor, canvasStyleOffset } from '../backend/canvas-scrollbar';
 import type { IpcRegister } from './ipc-register';
 import type { GuestConnection } from './remote-guest';
-import { byteRange } from './media';
+import { headerRecord, requireAssets } from './assets-native';
 
 // The HTML canvas viewer runs HTML files in a frame isolated from the app.
 // Give the renderer a random ID URL. The main process serves only web resources under the file's directory.
@@ -26,18 +26,6 @@ export const CANVAS_SCHEME: CustomScheme = {
 };
 /** Maximum tracked IDs. Evict least recently used first. */
 const TOKEN_LIMIT = 32;
-/** Allowed web resource extensions and MIME types. Return 404 for everything else. */
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
-  '.tsv': 'text/tab-separated-values; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
-  '.ico': 'image/x-icon', '.bmp': 'image/bmp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
-  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
-  '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
-};
-
 interface CanvasDependencies {
   handle: IpcRegister['handle'];
   callBackend(request: unknown): Promise<unknown>;
@@ -67,43 +55,26 @@ function tokenOf(address: string): string | null {
   try { return new URL(address).hostname || null; } catch { return null; }
 }
 
-/**
- * Attach CSP to every response. Offline allow only this scheme, data and blob. Online add https and wss. Permit inline scripts, styles and eval.
- * Restrict form targets and base URLs to this scheme. Apply sandbox isolation even to nested frames loading sibling HTML.
- * allow-same-origin enables nested iframe access and storage for HTML.
- * Every opening gets a unique origin separate from the app (file:) and other canvases. Never share the app origin.
- */
-function policy(internet: boolean): string {
-  const sources = `${SCHEME}: data: blob:${internet ? ' https: wss:' : ''}`;
-  return [`default-src ${sources} 'unsafe-inline' 'unsafe-eval'`, "object-src 'none'", `form-action ${SCHEME}:`, `base-uri ${SCHEME}:`,
-    `sandbox ${DESKTOP_CANVAS_SANDBOX}`].join('; ');
-}
-
 const within = (root: string, path: string): boolean => withinPath(root, path, false);
 
 function reply(status: number, headers: Record<string, string>): Response {
   return new Response(null, { status, headers });
 }
 
+/**
+ * Headers of every response, decided in native/assets/preview.pruv. CSP also sandboxes nested frames loading sibling HTML.
+ * allow-same-origin enables nested iframe access and storage for HTML.
+ * Every opening gets a unique origin separate from the app (file:) and other canvases. Never share the app origin.
+ * Offline the connection allowlist (enabled by default in Chromium 152) is restricted to self. Nested about, srcdoc and blob frames inherit it.
+ */
 function baseHeaders(entry: CanvasEntry): Record<string, string> {
-  const base: Record<string, string> = {
-    'Cache-Control': 'no-store', 'Content-Security-Policy': policy(entry.internet), 'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer', 'Access-Control-Allow-Origin': '*',
-  };
-  // Offline, restrict the connection allowlist to self (enabled by default in Chromium 152). This covers WebRTC (TURN/STUN) and DNS prefetch beyond CSP.
-  // Nested about, srcdoc and blob frames inherit the restriction.
-  if (!entry.internet) base['Connection-Allowlist'] = '(response-origin)';
-  return base;
+  return headerRecord(requireAssets().previewCanvasHeaders(entry.internet, SCHEME, DESKTOP_CANVAS_SANDBOX));
 }
 
 /** Parse path segments and type without file access. Return null for empty, dot, parent, hidden or separator-containing names and unsupported extensions. */
 function requestParts(pathname: string): { parts: string[]; type: string } | null {
-  let parts: string[];
-  try { parts = pathname.split('/').slice(1).map(part => decodeURIComponent(part)); }
-  catch { return null; }
-  if (!parts.length || parts.some(part => !part || part.startsWith('.') || /[\\/\0]/.test(part) || (process.platform === 'win32' && part.includes(':')))) return null;
-  const type = TYPES[extname(parts.at(-1)!).toLowerCase()];
-  return type ? { parts, type } : null;
+  const request = requireAssets().previewCanvasParts(pathname, process.platform === 'win32');
+  return request.ok ? { parts: request.parts, type: request.mime } : null;
 }
 
 /** Resolve a file under the ID directory. Return null for escapes or symbolic links. */
@@ -182,22 +153,24 @@ async function serve(entry: CanvasEntry, url: URL, method: string, range: string
   catch { return reply(404, base); }
   let streaming = false;
   try {
+    const assets = requireAssets();
     const opened = await handle.stat({ bigint: true });
     const current = await stat(path, { bigint: true }).catch(() => null);
-    if (!opened.isFile() || !current || current.dev !== opened.dev || current.ino !== opened.ino
+    if (!assets.previewSameFile(opened.isFile(), !!current, `${opened.dev}:${opened.ino}`, current ? `${current.dev}:${current.ino}` : '')
       || !await isPlainPath(path)) return reply(404, base);
     const size = Number(opened.size);
-    const headers: Record<string, string> = { ...base, 'Content-Type': type, 'Accept-Ranges': 'bytes' };
-    const span = size > 0 ? byteRange(range, size) : { start: 0, end: -1, partial: false };
-    if (!span) return reply(416, { ...headers, 'Content-Range': `bytes */${size}` });
-    const status = span.partial ? 206 : 200;
-    let style = !span.partial && size > 0 ? canvasStyleFor(type) : null;
+    const span = assets.previewCanvasSpan(range ?? '', size, CANVAS_STYLE_SCAN);
+    const status = span.status;
+    const answer = (added: number): Record<string, string> =>
+      ({ ...base, ...headerRecord(assets.previewCanvasHead(type, size, status, span.first, span.last, added)) });
+    if (status === 416) return reply(status, answer(0));
+    let style = span.scan ? canvasStyleFor(type) : null;
     let head: Buffer = Buffer.alloc(0);
     let offset = 0;
     if (style) {
       // At EOF (offset == size), send just the prefix and style to match the actual byte length.
       // Read the prefix to locate the insertion point. Skip insertion on short reads or missing matches.
-      const want = Math.min(size, CANVAS_STYLE_SCAN);
+      const want = span.scan;
       head = Buffer.alloc(want);
       let got = 0;
       while (got < want) {
@@ -209,8 +182,7 @@ async function serve(entry: CanvasEntry, url: URL, method: string, range: string
       if (found === null) style = null;
       else offset = found;
     }
-    headers['Content-Length'] = String(span.end - span.start + 1 + (style?.length ?? 0));
-    if (span.partial) headers['Content-Range'] = `bytes ${span.start}-${span.end}/${size}`;
+    const headers = answer(style?.length ?? 0);
     if (method === 'HEAD' || size === 0) return reply(status, headers);
     let source: Readable;
     if (style) {
@@ -219,13 +191,13 @@ async function serve(entry: CanvasEntry, url: URL, method: string, range: string
       out.write(style);
       if (offset < size) {
         // Destroying the outer out stream makes pipeline destroy the file stream immediately.
-        const file = handle.createReadStream({ start: offset, end: span.end });
+        const file = handle.createReadStream({ start: offset, end: span.last });
         streaming = true;
         pipeline(file, out, () => undefined);
       } else out.end();
       source = out;
     } else {
-      source = handle.createReadStream({ start: span.start, end: span.end });
+      source = handle.createReadStream({ start: span.first, end: span.last });
       streaming = true;
     }
     const body = Readable.toWeb(source) as WebReadableStream<Uint8Array>;
@@ -253,7 +225,7 @@ export function registerCanvas(deps: CanvasDependencies): void {
     try { source = await deps.callBackend({ kind: 'thumbnail-source', target }) as ThumbnailSource | null; }
     catch { return null; }
     const path = source?.path;
-    if (typeof path !== 'string' || !isAbsolute(path) || !/\.html?$/i.test(path)) return null;
+    if (typeof path !== 'string' || !requireAssets().previewCanvasSource(path, process.platform === 'win32')) return null;
     // Allocate a new ID with internet disabled on every open.
     const token = randomUUID();
     touch(token, { root: dirname(path), internet: false });
@@ -302,19 +274,17 @@ export function createGuestCanvasHandler(deps: GuestCanvasFetch): (request: Requ
     if (!parts) return reply(404, base);
     try {
       const upstream = await deps.fetch(entry.remote, url.pathname, request.headers.get('range'));
-      const status = upstream.statusCode ?? 502;
+      const assets = requireAssets();
       const range = upstream.headers['content-range'];
-      if (status !== 200 && status !== 206) {
-        upstream.resume();
-        return reply(status === 416 ? 416 : 404, status === 416 && typeof range === 'string' ? { ...base, 'Content-Range': range } : base);
-      }
-      const headers: Record<string, string> = { ...base, 'Content-Type': parts.type, 'Accept-Ranges': 'bytes' };
-      const style = status === 200 && typeof range !== 'string' && request.method === 'GET' ? canvasStyleFor(parts.type) : null;
       const length = upstream.headers['content-length'];
-      // Omit length for modifiable HTML because HEAD cannot predict the corresponding GET length.
-      const unknownLength = request.method === 'HEAD' && status === 200 && typeof range !== 'string' && canvasStyleFor(parts.type) !== null;
-      if (typeof length === 'string' && !unknownLength) headers['Content-Length'] = length;
-      if (typeof range === 'string') headers['Content-Range'] = range;
+      const styleType = canvasStyleFor(parts.type);
+      const answer = assets.previewGuestHead(upstream.statusCode ?? 502, parts.type, request.method === 'HEAD',
+        typeof range === 'string', typeof range === 'string' ? range : '',
+        typeof length === 'string', typeof length === 'string' ? length : '', styleType !== null);
+      const status = answer.status;
+      const headers: Record<string, string> = { ...base, ...headerRecord(answer.headers) };
+      if (!answer.relay) { upstream.resume(); return reply(status, headers); }
+      const style = answer.styled ? styleType : null;
       if (request.method === 'HEAD') { upstream.resume(); return reply(status, headers); }
       if (!style) return new Response(Readable.toWeb(upstream) as unknown as ReadableStream<Uint8Array>, { status, headers });
       // Buffer the prefix to locate the insertion point.
@@ -328,8 +298,8 @@ export function createGuestCanvasHandler(deps: GuestCanvasFetch): (request: Requ
         if (offset > 0) out.write(lead.subarray(0, offset));
         out.write(style);
         if (lead.length > offset) out.write(lead.subarray(offset));
-        const total = Number(length);
-        if (typeof length === 'string' && Number.isSafeInteger(total)) headers['Content-Length'] = String(total + style.length);
+        const styled = typeof length === 'string' ? assets.previewStyledLength(Number(length), style.length) : '';
+        if (styled) headers['Content-Length'] = styled;
       } else if (lead.length) out.write(lead);
       if (ended) out.end();
       else pipeline(upstream, out, () => undefined);
@@ -347,7 +317,8 @@ export function registerGuestCanvas(deps: GuestCanvasDependencies): void {
     const made = await deps.open(connection, target).catch(() => null);
     const canvasId = made?.canvasId;
     const entry = made?.entry;
-    if (typeof canvasId !== 'string' || !/^[0-9a-f-]{36}$/.test(canvasId) || typeof entry !== 'string' || basename(entry) !== entry || !/\.html?$/i.test(entry)) return null;
+    if (typeof canvasId !== 'string' || typeof entry !== 'string'
+      || !requireAssets().previewGuestCanvas(canvasId, entry, process.platform === 'win32')) return null;
     // Allocate a new ID with internet disabled on every open.
     const token = randomUUID();
     touch(token, { root: '', internet: false, remote: canvasId });

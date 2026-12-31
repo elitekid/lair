@@ -1,6 +1,6 @@
 // Applies scheduled by the main AI, the user or the automatic setting for write delegation candidates.
 // Only conversations that hold a schedule are visited when a folder is released, so the cost does not grow with the number of conversations.
-import { clearMainApply, finishMainApply } from './delegation-state';
+import type { ApplyCommand, ApplyVerdict } from './store-apply';
 import type { AppRequest, DelegationApplyPreview, DelegationChangeResult, Session } from '../shared/contracts';
 import type { Delegation, DelegationWrite } from '../shared/delegation-types';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
@@ -27,7 +27,7 @@ export interface MainAppliesDeps {
   applyOnlyDelivery: Set<string>;
   runningFolders(): Map<string, string>;
   folderBusy(root: string, running: Map<string, string>, ownSession: string): boolean;
-  mutateWrite(sessionId: string, id: string, change: (write: DelegationWrite, item: Delegation) => void): void;
+  writePlan(sessionId: string, id: string, command: ApplyCommand): ApplyVerdict;
   writeItem(sessionId: string, id: string): { item: Delegation; write: DelegationWrite } | undefined;
   delegationView(request: Extract<AppRequest, { kind: 'delegation-view' }>): Promise<DelegationApplyPreview>;
   delegationChange(request: Extract<AppRequest, { kind: 'delegation-change' }>): Promise<DelegationChangeResult>;
@@ -85,8 +85,8 @@ export function createMainApplies(deps: MainAppliesDeps) {
   /** If the request ends unsuccessfully, withdraw unapplied main schedules for possible rescheduling. Keep user and automatic schedules regardless of outcome. */
   function cancel(session: Session): void {
     for (const item of session.delegations ?? []) {
-      if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled' || item.mainApply.by === 'user' || item.mainApply.by === 'auto') continue;
-      try { deps.mutateWrite(session.id, item.id, (_write, target) => clearMainApply(target)); } catch { /* Persist on next save. */ }
+      if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled') continue;
+      try { deps.writePlan(session.id, item.id, { kind: 'clear' }); } catch { /* Persist on next save. */ }
     }
   }
 
@@ -173,7 +173,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
     if (!current) return;
     const wasDelivered = Boolean(current.item.deliveredTurnId);
     try {
-      deps.mutateWrite(sessionId, id, (_write, item) => finishMainApply(item, plan, state, conflicts, detail));
+      deps.writePlan(sessionId, id, { kind: 'finish', attempt: plan.attempt, by: plan.by, state, conflicts, detail });
     } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했습니다. ${message(error)}`); return; }
     const session = deps.session(sessionId);
     if (!session) return;

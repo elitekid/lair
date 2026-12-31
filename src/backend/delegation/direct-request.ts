@@ -5,22 +5,6 @@ import { roleDefaultMode } from '../../logic/role-policy-core';
 import type { DelegateTargetInput, Delegation, WorkerMode } from '../../shared/delegation-types';
 import { wire, WireError } from '../../shared/i18n/wire';
 import type { RoleId } from '../../shared/role-policy';
-import type { ResolvedTarget } from '../role-policy-resolve';
-
-/**
- * Record resolved account, role, selection layer, effort and skip reasons, resolution evidence and source (direct record or raw tool input).
- * startDelegation and startWrite populate the same fields consistently across modes.
- */
-export function selectionFields(selected: ResolvedTarget, account: { id: string; name: string } | undefined, role: RoleId | undefined, direct: NonNullable<Delegation['direct']> | undefined,
-  requested: Delegation['requested']): Pick<Delegation, 'account' | 'role' | 'policySource' | 'effort' | 'speed' | 'fallback' | 'fallbackI18n' | 'startChoice' | 'resolved' | 'origin' | 'direct' | 'requested'> {
-  return { ...(account ? { account } : {}),
-    ...(role ? { role } : {}),
-    ...(selected.resolved.by !== 'target' ? { policySource: selected.policySource ?? 'app' } : {}),
-    ...(selected.startChoice ? { startChoice: selected.startChoice } : {}),
-    ...(selected.effort ? { effort: selected.effort } : {}), ...(selected.speed ? { speed: selected.speed } : {}), ...(selected.fallback ? { fallback: selected.fallback, ...(selected.fallbackI18n ? { fallbackI18n: selected.fallbackI18n } : {}) } : {}),
-    resolved: selected.resolved,
-    ...(direct ? { origin: 'direct' as const, direct } : { requested }) };
-}
 
 /**
  * For direct retries, preserve original instructions, role, mode, folder, timeout and any explicit target.

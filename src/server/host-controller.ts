@@ -139,7 +139,7 @@ export interface HostController {
   /** Copy of the currently saved remote settings. */
   getSettings(): RemoteSettings;
   /** Save addresses and Cloudflare channel type and notify the gateway. Report persistence and live application separately. */
-  changeAddresses(next: { addresses: string[]; cloudflare: RemoteSettings['cloudflare'] }, onSaved?: () => void): Promise<{ saved: true; applied: boolean; needsRestart: boolean }>;
+  changeAddresses(next: { addresses: string[]; cloudflare: RemoteSettings['cloudflare']; dropBindings: string[] }, onSaved?: () => void): Promise<{ saved: true; applied: boolean; needsRestart: boolean }>;
   /** Create a backup through the existing storage layer and reject on failure. */
   backupRecords(destination: string, onFolder?: (folder: string) => void): Promise<{ path: string; ok: boolean; integrity: string; matchesSource: boolean }>;
   /** Forget an unverified terminal helper at the user's risk only if its ID still matches. Leave the process untouched. */
@@ -1018,7 +1018,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     changeAddresses: async (next, onSaved) => {
       // Adopt the new settings only once saved, so a refused save can be retried.
       const changed = { ...settings, addresses: next.addresses, cloudflare: next.cloudflare };
-      saveRemoteSettings(directory, changed);
+      saveRemoteSettings(directory, changed, next.dropBindings);
       settings = changed;
       // Report persistence before waiting for application so later timeout replies include saved:true.
       onSaved?.();

@@ -1,0 +1,87 @@
+// Delegation records of a session package import: which records are taken, how their ids and
+// links are rewritten, and which rows stay when imported turns are removed. No database, no save.
+// Every id is JSON.stringify output, so raw JSON values are compared and written.
+
+// 'picked' are positions in 'records' of the input. A picked record with an unknown turn has no output.
+pub struct SdImport { picked: Vec<i64>, records: Vec<String> }
+
+fn sd_find(list: Vec<String>, value: str) -> i64
+  ensures -1 <= result && result < len(list)
+{
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),value) { return i; } }
+  return -1;
+}
+
+// Rewrite a link to its new id. A link outside 'sources' is removed.
+fn sd_link(inout fields: Vec<WdField>, name: str, value: str, sources: Vec<String>, targets: Vec<String>) -> () ! alloc {
+  let at: i64 = sd_find(sources,value);
+  if at >= 0 && at < len(targets) {
+    let next: ref str = vec_get::<String>(targets,at);
+    wd_put(inout fields,name,next);
+  } else {
+    wd_put(inout fields,name,"");
+  }
+}
+
+// 'records' are all delegations of the source session and 'new_ids' their local ids. 'added',
+// 'referenced' and 'present' narrow the choice only when appending.
+pub fn sd_import_records(records: Vec<String>, new_ids: Vec<String>, turn_from: Vec<String>, turn_to: Vec<String>,
+  append: bool, added: Vec<String>, referenced: Vec<String>, present: Vec<String>) -> SdImport ! alloc
+  ensures len(result.records) <= len(result.picked)
+{
+  let mut ids: Vec<String> = vec_new::<String>();
+  for i in 0..len(records) {
+    let record: ref str = vec_get::<String>(records,i);
+    let ranges: Vec<SwMember> = wd_ranges(record);
+    wr_push(inout ids,string_from(wd_view(record,ranges,"id")));
+  }
+  let order: Vec<String> = vec_new::<String>();
+  let mut picked: Vec<i64> = vec_new::<i64>();
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(records)
+    invariant len(picked) <= i
+    invariant len(out) <= len(picked)
+  {
+    if i >= len(new_ids) { break; }
+    let record: ref str = vec_get::<String>(records,i);
+    let ranges: Vec<SwMember> = wd_ranges(record);
+    let turn: ref str = wd_view(record,ranges,"turnId");
+    let new_id: ref str = vec_get::<String>(new_ids,i);
+    if append {
+      let wanted: bool = wr_one_of(added,turn) || wr_one_of(referenced,wd_view(record,ranges,"id"));
+      if !wanted || wr_one_of(present,new_id) { continue; }
+    }
+    picked = vec_push::<i64>(move picked,i);
+    let at: i64 = sd_find(turn_from,turn);
+    if at < 0 || at >= len(turn_to) { continue; }
+    let next_turn: ref str = vec_get::<String>(turn_to,at);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"id",new_id);
+    wd_put(inout fields,"turnId",next_turn);
+    sd_link(inout fields,"deliveredTurnId",wd_view(record,ranges,"deliveredTurnId"),turn_from,turn_to);
+    sd_link(inout fields,"correctionDeliveredTurnId",wd_view(record,ranges,"correctionDeliveredTurnId"),turn_from,turn_to);
+    sd_link(inout fields,"retryOf",wd_view(record,ranges,"retryOf"),ids,new_ids);
+    sd_link(inout fields,"followupOf",wd_view(record,ranges,"followupOf"),ids,new_ids);
+    let next: String = wd_merge(record,ranges,order,fields);
+    out = vec_push::<String>(move out,move next);
+  }
+  return SdImport { picked: move picked, records: move out };
+}
+
+// Positions of the keys that are not dropped, in order.
+pub fn sd_kept_rows(keys: Vec<String>, drop: Vec<String>) -> Vec<i64> ! alloc
+  ensures len(result) <= len(keys)
+  ensures forall k in 0..len(result): 0 <= result[k] && result[k] < len(keys)
+  ensures forall k in 1..len(result): result[k-1] < result[k]
+{
+  let mut kept: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keys)
+    invariant len(kept) <= i
+    invariant forall k in 0..len(kept): 0 <= kept[k] && kept[k] < i
+    invariant forall k in 1..len(kept): kept[k-1] < kept[k]
+  {
+    let key: ref str = vec_get::<String>(keys,i);
+    if !wr_one_of(drop,key) { kept = vec_push::<i64>(move kept,i); }
+  }
+  return move kept;
+}

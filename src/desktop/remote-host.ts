@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, WEB_CANVAS_GRANT_CHANNEL, channelOrigin, normalizeStoredWebBindings, numberWebOrigins, resolveWebBindings, sshHttpMode, webBindingsForMode, type DoorInbound, type DoorOutbound, type HostOp,
+import { processes } from '../backend/process-native';
+import { DEFAULT_CLOUDFLARE_PORT, DEFAULT_TAILSCALE_PORT, MAX_ADDRESSES, WEB_CANVAS_GRANT_CHANNEL, channelOrigin, effectiveWebOrigins, normalizeStoredWebBindings, resolveWebBindings, sshHttpMode, webBindingsForMode, type DoorInbound, type DoorOutbound, type HostOp,
   type HostEnvironment, type RegistryAuthContext, type RegistryDeviceLiveAuth, type RemoteHostAction, type RemoteHostResult, type RemoteSettings, type RemoteStatus, type ScreenHostInfo, TAILSCALE_CANVAS_SERVE_PORT } from '../remote/shared';
 import type { ScreenDoorIn, ScreenDoorOut } from '../remote/screen-protocol';
 import type { ChromeRemoteSink } from './browser/chrome/remote';
@@ -99,8 +100,6 @@ interface Options {
   sshLinkInfo?(): Promise<{ routes: Array<{ user: string; host: string; port: number }>; hostKey: string | null } | null>;
 }
 
-/** Shared route address count limit for loading and saving. */
-const MAX_ADDRESSES = 8;
 /** Accept HTTP provider and test addresses only in unpackaged builds. */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -288,7 +287,8 @@ export class RemoteHost {
           ...(raw.web.originSeq !== undefined ? { originSeq: raw.web.originSeq } : {}), ...(raw.web.originIds ? { originIds: raw.web.originIds } : {}) } } : {}),
       };
       // Preserve IDs and counters during normalization. Assign IDs only to valid unnumbered origins and persist them across restarts.
-      const numbered = numberWebOrigins(read, app.isPackaged);
+      const numbered = JSON.parse(processes().serverNumber(JSON.stringify(read), app.isPackaged, '{}')) as RemoteSettings;
+      effectiveWebOrigins(numbered, app.isPackaged); // Throws on an address the URL parser refuses.
       if (JSON.stringify(numbered.web?.originIds ?? null) !== JSON.stringify(raw.web?.originIds ?? null) || numbered.web?.originSeq !== raw.web?.originSeq) {
         try { writeJson(this.settingsPath(), numbered); } catch (error) {
           // If new IDs cannot be saved, return unnumbered origins to prevent web registration with IDs and counters that could diverge on restart.
@@ -687,7 +687,8 @@ export class RemoteHost {
   private saveSettings(candidate: RemoteSettings): void {
     this.assertReadable(this.settingsPath());
     const saved = readStoredJson(this.settingsPath()) as Partial<RemoteSettings> | undefined;
-    const numbered = numberWebOrigins(candidate, app.isPackaged, saved?.web);
+    const numbered = JSON.parse(processes().serverNumber(JSON.stringify(candidate), app.isPackaged, JSON.stringify(saved?.web ?? {}))) as RemoteSettings;
+    effectiveWebOrigins(numbered, app.isPackaged); // Throws on an address the URL parser refuses.
     try { writeJson(this.settingsPath(), numbered); }
     catch (error) {
       this.options.log(`원격 설정을 저장하지 못했어 · ${error instanceof Error ? error.message : String(error)}`);

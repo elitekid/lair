@@ -44,7 +44,7 @@ const OWN: readonly string[] = [
   'remember', 'allowFor', 'handoff', 'raiseToFull', 'content', 'limits', 'serverId', 'changeMarks', 'tokenUsage', 'emptyPaneOpen', 'topic', 'files', 'passphrase',
   'deviceName', 'current', 'next', 'open', 'urlOffset', 'forward', 'collapsed', 'who', 'ids', 'range', 'large', 'index', 'permission', 'hold',
   'height', 'reset', 'button', 'tabKey', 'direction', 'caseSensitive', 'regexp', 'wholeWord', 'bufferRev', 'editorId', 'steps', 'viewerId', 'leader',
-  'hidden', 'tab', 'tabKeys', 'line', 'pane', 'setKey', 'paneKey', 'axis', 'voice', 'rate', 'voiceQuery', 'style', 'strength', 'folderKey', 'width', 'resetWidth',
+  'hidden', 'tab', 'tabKeys', 'line', 'pane', 'setKey', 'paneKey', 'axis', 'voice', 'rate', 'reader', 'voiceQuery', 'style', 'strength', 'folderKey', 'width', 'resetWidth',
   'expanded', 'cellId', 'sourcePane', 'targetPane', 'shell', 'terminalSessionId', 'press', 'enter', 'lines', 'theme', 'fontSize', 'itemKey',
   'file', 'states', 'activity', 'groupIds', 'oldText', 'newText', 'layout', 'sideBySide', 'context',
 ];

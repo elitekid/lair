@@ -329,6 +329,8 @@ export function withoutSessionProject(channel: string, args: unknown[], features
 }
 /** Define the phone contract version only in phone-contract.ts. Avoid re-exporting it here to keep phone schemas out of web and UI bundles. */
 
+/** Shared route address count limit for loading and saving. */
+export const MAX_ADDRESSES = 8;
 export const DEFAULT_TAILSCALE_PORT = 47881;
 export const DEFAULT_CLOUDFLARE_PORT = 47882;
 
@@ -512,7 +514,7 @@ export interface RemoteSettings {
   /** Optional browser origin to upstream Host bindings. Default to mapping addresses to channelOrigin. */
   web?: {
     bindings?: WebBinding[];
-    /** Monotonic web origin counter. Never reuse assigned IDs in numberWebOrigins. */
+    /** Monotonic web origin counter. Never reuse assigned IDs. */
     originSeq?: number;
     /** Current web origin IDs. Drop entries when origins leave the valid set. */
     originIds?: Record<string, number>;
@@ -608,7 +610,7 @@ export interface RemoteStatus {
   webOrigins?: string[];
   /** Distinct devices with open connections. Absent when the gateway is off. */
   connected?: number;
-  /** Stale web credential cleanup status. settled holds the processed webOriginFingerprint and pending lists devices still awaiting cleanup. */
+  /** Stale web credential cleanup status. settled holds the processed origin fingerprint and pending lists devices still awaiting cleanup. */
   webCleanup?: { settled: string | null; pending: Array<{ deviceId: string; name: string; reason: string }> };
 }
 
@@ -942,6 +944,15 @@ export function channelOrigin(text: string): string | null {
 export const isChannelOrigin = (text: string): boolean => channelOrigin(text) !== null;
 
 /**
+ * The native address checks match the channelOrigin pattern only. The URL parser also refuses broken punycode and
+ * numeric endings such as "a.0x1", which would later throw while the gateway runs. Throws TypeError("Invalid URL").
+ * Stays in TypeScript until Pruv can validate IDNA.
+ */
+export function assertUrlOrigins(origins: Iterable<string>): void {
+  for (const origin of origins) new URL(origin);
+}
+
+/**
  * SSH tunnels accept only http://localhost[:port] or http://127.0.0.1[:port] with an optional trailing slash. Reject userinfo, paths, queries, fragments, other names, other IPs and [::1].
  * Normalize like channelOrigin with lowercase, no trailing slash and default port 80 omitted.
  */
@@ -1063,48 +1074,6 @@ type WebOriginSettings = Pick<RemoteSettings, 'addresses' | 'tailscale' | 'cloud
 export function effectiveWebOrigins(settings: WebOriginSettings, packaged = false): string[] {
   const resolved = resolveWebBindings(settings.web?.bindings, settings.addresses, settings.tailscale.port, settings.cloudflare.port, packaged, sshHttpMode(settings));
   return resolved.ok ? [...new Set(resolved.bindings.map(item => item.channelOrigin))] : [];
-}
-
-function validOriginIds(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-  for (const [origin, id] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) out[origin] = id;
-  }
-  return out;
-}
-
-/**
- * Preserve IDs for valid web origins and allocate IDs from the cumulative counter for new ones.
- * Drop obsolete entries without resetting the counter even when empty. Return a new settings object.
- * extraIds supplies IDs and a counter from a saved copy for origins missing IDs in current settings.
- */
-export function numberWebOrigins<T extends WebOriginSettings>(settings: T, packaged = false, extra?: { originSeq?: unknown; originIds?: unknown }): T {
-  const origins = effectiveWebOrigins(settings, packaged);
-  const own = validOriginIds(settings.web?.originIds);
-  const other = validOriginIds(extra?.originIds);
-  const known = { ...other, ...own };
-  const seqOf = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
-  let seq = Math.max(seqOf(settings.web?.originSeq), seqOf(extra?.originSeq), ...Object.values(own), ...Object.values(other));
-  const ids: Record<string, number> = {};
-  for (const origin of origins) ids[origin] = known[origin] ?? ++seq;
-  const { web: _web, ...rest } = settings;
-  const bindings = settings.web?.bindings;
-  const web = { ...(bindings?.length ? { bindings } : {}), ...(seq > 0 ? { originSeq: seq, originIds: ids } : {}) };
-  return (Object.keys(web).length ? { ...rest, web } : rest) as T;
-}
-
-/** Return the current origin ID or null for invalid or unnumbered origins to deny authentication. */
-export function webOriginIdOf(settings: WebOriginSettings, origin: string, packaged = false): number | null {
-  if (!effectiveWebOrigins(settings, packaged).includes(origin)) return null;
-  const id = validOriginIds(settings.web?.originIds)[origin];
-  return id ?? null;
-}
-
-/** Fingerprint origins and IDs only to compare completed cleanup settings with current settings. */
-export function webOriginFingerprint(settings: WebOriginSettings, packaged = false): string {
-  const ids = validOriginIds(settings.web?.originIds);
-  return JSON.stringify(effectiveWebOrigins(settings, packaged).map(origin => [origin, ids[origin] ?? 0]).sort());
 }
 
 /** @deprecated Use resolveWebBindings or normalizeStoredWebBindings. */

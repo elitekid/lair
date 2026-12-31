@@ -216,7 +216,7 @@
 /* Speech settings */
 .sv-page[data-page="speech"] .cv-section:has(> #speech-card[hidden]) { display: none; }
 /* Hide the empty card when all three reading rows are hidden. */
-.sv-page[data-page="speech"] #read-card:not(:has(> .sp-row:not([hidden]))) { display: none; }
+.sv-page[data-page="speech"] #read-card:not(:has(.sp-row:not([hidden]))) { display: none; }
 /* Read-aloud section description (#read-state runtime text). */
 .sv-page[data-page="speech"] .cv-section-desc { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
 .sv-page[data-page="speech"] .cv-section-desc:empty { display: none; }
@@ -243,9 +243,9 @@
 /* At 600px or less left-align full-width selector containers and unstretched button groups.
    Use row IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and the shared 600px rule. */
 @media (max-width: 600px) {
-  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-rate-row) > .lair-setup-side { align-self: stretch; margin-left: 0; max-width: 100%; }
+  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-speaker-row, #read-style-row, #read-rate-row) > .lair-setup-side { align-self: stretch; margin-left: 0; max-width: 100%; }
   .sv-page[data-page="speech"] #speech-microphone-row .speech-mic-test { justify-content: flex-start; }
-  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-rate-row) > .lair-setup-side > select { flex: 1 1 auto; box-sizing: border-box; width: 100%; max-width: 100%; }
+  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-speaker-row, #read-style-row, #read-rate-row) > .lair-setup-side > select { flex: 1 1 auto; box-sizing: border-box; width: 100%; max-width: 100%; }
   .sv-page[data-page="speech"] .cv-card > :is(#row-speech-model, #read-sample-row) > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; }
 }
 

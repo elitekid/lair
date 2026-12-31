@@ -8,6 +8,7 @@ import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/eng
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import { DELIVERY_RESULT_FULL, DELIVERY_RESULT_HEAD, deliveryBlock as batchBlock, deliveryHead, deliverySteerTail } from '../shared/delivery-text';
+import { delegationTurnId } from '../logic/delegation-sender';
 import { isAcpEngine } from '../logic/engines';
 import { followupChainLine, receivingRule, remainingLines, reportLines, stillRunningLines } from './delegation/contract';
 import { codexAppToolsReach } from './codex-app-server';
@@ -124,6 +125,9 @@ export function childQuiet(session: Pick<Session, 'parent' | 'id' | 'turns' | 'd
   if (reportsToParent(session, origin, queued.length > 0 && queued.every(item => Boolean(item.delivery?.length)))) return false;
   return !(queued.length > 0 && queued.every(item => Boolean(item.delivery?.length) && item.delivery!.every(id => {
     const delegation = session.delegations?.find(entry => entry.id === id);
+    // Work another chat's AI handed in here is reported like its messages are, so a report held while it ran still reaches the parent.
+    const from = delegation?.direct?.sentFrom;
+    if (from?.via === 'ai' && from.sessionId !== session.id) return reportsToParent(session, from);
     return Boolean(delegation && session.turns.some(turn => turn.id === delegation.turnId && !turn.noParentReport));
   })));
 }
@@ -275,8 +279,9 @@ function childBlock(T: typeof SERVICE_ENGINE_TEXT.childResult.ko, result: ChildR
 
 /** Set cutLong only when the receiving turn actually has the continued reading tool. Default to full results. */
 export function deliveryBlock(deps: DeliveryDeps, session: Session, head: Delegation, language: InstructionLanguage, cutLong?: boolean): string {
+  const owner = delegationTurnId(session.id, head);
+  const turnNumber = session.turns.findIndex(turn => turn.id === owner) + 1;
   if (head.mode === 'write') {
-    const turnNumber = session.turns.findIndex(turn => turn.id === head.turnId) + 1;
     const base = () => { const view = deliveryView(viewDelegation(deps.textTable(), session.id, head), language); return writeDeliveryBlock(view.item, view.item.task, view.result, turnNumber, language); };
     // Include completed main-scheduled apply results. If candidate results already arrived, send only the apply result and read full instructions without loading archived results.
     if (head.mainApply && head.mainApply.state !== 'scheduled') {
@@ -290,7 +295,7 @@ export function deliveryBlock(deps: DeliveryDeps, session: Session, head: Delega
   const item = view.item;
   // One line of engine-reported tool totals. Read details via read-delegation part activity.
   const activityLine = item.activitySummary && item.activitySummary.total > 0 ? engineText(ENGINE_TEXT.delivery, language).activityLine(item.activitySummary) : undefined;
-  const block = batchBlock(item, item.task, view.result, session.turns.findIndex(turn => turn.id === item.turnId) + 1, language, activityLine, cutLong ?? false,
+  const block = batchBlock(item, item.task, view.result, turnNumber, language, activityLine, cutLong ?? false,
     item.mode === 'command' ? undefined : reportLines(item, language));
   // Prefix a correction to the earlier unknown-result notice when redelivering a recovered result.
   return item.deliveredTurnId && item.correctedAt !== undefined && item.correctionDeliveredTurnId === undefined

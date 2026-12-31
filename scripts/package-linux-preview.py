@@ -42,6 +42,7 @@ CLI_COMMAND = "lair"
 CLI_SHELL_PATH = f"{INSTALL_DIR}/resources/bin/{CLI_COMMAND}"
 DESKTOP_FILE = json.loads((ROOT / "src/shared/app-identity.json").read_text(encoding="utf-8"))["appId"] + ".desktop"  # The Wayland shortcuts portal requires a match with desktopName in src/desktop/main.ts.
 DEPENDS = "libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxtst6, libnotify4, libgomp1, xdg-utils"
+RECOMMENDS = "bubblewrap, speech-dispatcher"  # .deb and .rpm
 MAINTAINER = "Lair <noreply@example.invalid>"
 SCOPE = ("Linux 개발판 수동 포장(.deb·.tar.gz, 선택하면 .rpm·AppImage). 실제 Linux 실행·서명은 포함하지 않음. 음성 입력 포함, "
          ".tar.gz 는 앱 안 갱신(설치 폴더의 부모에 쓸 수 있을 때, chrome-sandbox 가 root 4755 면 Electron 판이 같은 새 판만), "
@@ -293,7 +294,7 @@ def engine_description_lines():
 
 def control_text(package_version, arch, installed_kib, maintainer=MAINTAINER, description=None, homepage=None):
     return (f"Package: {PACKAGE}\nVersion: {package_version}\nArchitecture: {ARCHES[arch]['deb']}\nMaintainer: {maintainer}\n"
-            f"Installed-Size: {installed_kib}\nDepends: {DEPENDS}\nRecommends: bubblewrap\n"
+            f"Installed-Size: {installed_kib}\nDepends: {DEPENDS}\nRecommends: {RECOMMENDS}\n"
             f"Replaces: {OLD_PACKAGE}\nConflicts: {OLD_PACKAGE}\nProvides: {OLD_PACKAGE}\nSection: utils\nPriority: optional\n"
             + (f"Homepage: {homepage}\n" if homepage else "")
             + f"Description: {description or 'Desktop app for AI coding agents'}\n"
@@ -311,7 +312,7 @@ def readme_text(version, electron, runtime, arch, top):
         "지원 범위\n"
         f"- Linux {arch} (glibc). x64 .tar.gz 를 Ubuntu 24.04(GNOME, X11)에서 실행해 확인했습니다. AppImage(Ubuntu 24.04)와 .rpm(Rocky Linux 9·Fedora 43 컨테이너)은 가상 화면에서 실행해 확인했습니다. 그 밖의 설치 형식·CPU·배포판의 데스크톱 화면은 확인하지 않았습니다. 지원 운영체제 범위(앱 실행 환경 {electron} 기준): {platforms}\n"
         f"- 엔진: 아래 중 하나 이상을 이 컴퓨터에 설치하고 로그인해 두세요: {engines}. 지원하는 엔진 판은 앱의 첫 화면과 설정의 엔진 칸이 확인해 알려 줍니다. 앱은 엔진 로그인 정보를 담지 않습니다.\n"
-        "- 음성 입력은 이 컴퓨터 안에서 처리합니다(모델은 설정의 음성 칸에서 받습니다). Vulkan 을 쓸 수 있는 GPU 가 없으면 x64 의 Whisper 모델은 CPU 로 받아써 느리고(AVX2 를 지원하는 CPU 필요) arm64 에서는 너무 느리니 Cohere 모델을 쓰세요. Whisper 의 GPU 사용과 arm64 의 Whisper·말소리 판별에는 libstdc++ 3.4.30(GCC 12) 이상이 필요합니다.\n"
+        "- 음성 입력은 이 컴퓨터 안에서 처리합니다(모델은 설정의 음성 칸에서 받습니다). Vulkan 을 쓸 수 있는 GPU 가 없으면 x64 의 Whisper 모델은 CPU 로 받아써 느리고(AVX2 를 지원하는 CPU 필요) arm64 에서는 너무 느리니 Cohere 모델을 쓰세요. Whisper 모델과 말소리 판별에는 glibc 2.34·libstdc++ 3.4.29 이상(RHEL 9 급)이 필요합니다.\n"
         "- 갱신: .tar.gz 와 AppImage 는 앱 안에서 새 판을 받아 바꿔 끼우고, .deb 와 .rpm 은 앱이 새 판을 알리고 받기 링크를 보여 줍니다(아래 설치·갱신 절).\n"
         "- 원격 입력(원격 화면 조작)은 X11 세션에서만 됩니다. Wayland 는 확인하지 않아서 Wayland 에서는 보기만 됩니다.\n\n"
         "무결성 확인\n"
@@ -368,7 +369,7 @@ def readme_text(version, electron, runtime, arch, top):
         "Supported\n"
         f"- Linux {arch} (glibc). The x64 .tar.gz was run and checked on Ubuntu 24.04 (GNOME, X11). The AppImage (Ubuntu 24.04) and the .rpm (Rocky Linux 9 and Fedora 43 containers) were run on a virtual display. Other install formats, CPUs and distribution desktops have not been checked. Supported OS range (app runtime {electron}): {platforms}\n"
         f"- Engines: install and sign in to at least one of these on this computer: {engines}. The first-run screen and the engine section in Settings check the supported engine versions. The app does not include engine sign-in data.\n"
-        "- Voice input runs on this computer (download a model in the voice section of Settings). Without a GPU that supports Vulkan, Whisper models run slowly on the CPU on x64 (the CPU needs AVX2) and are too slow on arm64, so use a Cohere model. GPU use by Whisper, and Whisper and speech detection on arm64, need libstdc++ 3.4.30 (GCC 12) or later.\n"
+        "- Voice input runs on this computer (download a model in the voice section of Settings). Without a GPU that supports Vulkan, Whisper models run slowly on the CPU on x64 (the CPU needs AVX2) and are too slow on arm64, so use a Cohere model. Whisper models and speech detection need glibc 2.34 and libstdc++ 3.4.29 or later (as on RHEL 9).\n"
         "- Updates: the .tar.gz and AppImage builds download and swap in new versions inside the app; the .deb and .rpm builds show new versions with a download link (see the install and update sections below).\n"
         "- Remote input (controlling the remote screen) works only in X11 sessions. Wayland has not been checked, so Wayland sessions are view-only.\n\n"
         "Verify the download\n"
@@ -485,7 +486,7 @@ def verify_deb(path, arch, package_version, staged_files, rows, natives):
     control = control_tar.extractfile("./control").read().decode("utf-8")
     fields = dict(re.findall(r"^([A-Za-z-]+): (.*)$", control, re.M))
     for key, expected in (("Package", PACKAGE), ("Version", package_version), ("Architecture", ARCHES[arch]["deb"]),
-                          ("Depends", DEPENDS), ("Recommends", "bubblewrap"), ("Priority", "optional"),
+                          ("Depends", DEPENDS), ("Recommends", RECOMMENDS), ("Priority", "optional"),
                           ("Replaces", OLD_PACKAGE), ("Conflicts", OLD_PACKAGE), ("Provides", OLD_PACKAGE)):
         if fields.get(key) != expected:
             problems.append(f"control {key} 이 기대와 달라: {fields.get(key)!r}")
@@ -604,7 +605,7 @@ def rpm_spec_text(payload, items, package_version, maintainer, description, home
         + (f"Packager: {escape(maintainer)}\n" if maintainer else "")
         + "AutoReqProv: no\n"
         + "".join(f"Requires: {capability}\n" for capability in RPM_REQUIRES)
-        + "Recommends: bubblewrap\n\n"
+        + f"Recommends: {RECOMMENDS}\n\n"
         "%description\nLair runs AI coding engines installed on this computer:\n"
         + escape("".join(line[1:] for line in engine_description_lines().splitlines(keepends=True)))
         + "The app shows new versions with a download link, and remote input works\n"

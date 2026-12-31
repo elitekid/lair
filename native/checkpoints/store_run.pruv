@@ -1,0 +1,411 @@
+// The writes a live run makes to its delegation record: judged here, and saved in
+// the same call by sw_run_edit. Settlement and recovery write runs elsewhere.
+// 'data' values are JSON.stringify output. The empty view means absence.
+
+// 'kind' picks the write. 'id', 'attempt_id' and 'run_id' are raw, empty when unused.
+// 'record' is the serialized delegation. 'at' and 'now' are quoted times.
+pub struct SrInput {
+  kind: String, id: String, record: String, attempt_id: String, run_id: String, at: String, now: String, data: Vec<WdField>
+}
+// One patch at index 0 when anything changes. 'addition' is a new run for the end of the list.
+// 'write' edits the delegation's write object.
+pub struct SrChanges { patches: Vec<WdPatch>, addition: String, write: Vec<WdField> }
+pub struct SrResult { saved: Sw_Result, changes: SrChanges }
+
+// ---- Decisions ----
+
+// A reported worker or supervisor changes only a running record. A start marker must also belong to the recorded process.
+fn sr_process_allowed(running: bool, marked: bool, same_pid: bool) -> bool
+  ensures result ==> running && (!marked || same_pid)
+  ensures running && (!marked || same_pid) ==> result
+  ensures !running ==> !result
+{ return running && (!marked || same_pid); }
+
+// Only a running record without a reason takes a stop reason.
+fn sr_stop_allowed(running: bool, stopped: bool) -> bool
+  ensures result ==> running && !stopped
+  ensures running && !stopped ==> result
+  ensures !running ==> !result
+{ return running && !stopped; }
+
+// A launch closes the previous run only when that run started and is still open.
+fn sr_closes_previous(launched: bool, ended: bool) -> bool
+  ensures result ==> launched && !ended
+  ensures launched && !ended ==> result
+  ensures ended ==> !result
+{ return launched && !ended; }
+
+// Facts meant to close an open run leave ended and preparing ones alone.
+fn sr_facts_allowed(open_only: bool, ended: bool, preparing: bool) -> bool
+  ensures result ==> !open_only || (!ended && !preparing)
+  ensures !open_only || (!ended && !preparing) ==> result
+{ return !open_only || (!ended && !preparing); }
+
+// ---- Lookup ----
+
+// Index of an entry whose member 'name' is the raw 'id', searched from the end.
+fn sr_find(entries: Vec<String>, name: str, id: str) -> i64 ! alloc
+  ensures -1 <= result && result < len(entries)
+{
+  let quoted: String = wq_quote(id);
+  let wanted: ref str = quoted;
+  for i in 0..len(entries) {
+    let at: i64 = len(entries)-1-i;
+    let entry: ref str = vec_get::<String>(entries,at);
+    let ranges: Vec<SwMember> = wd_ranges(entry);
+    let value: ref str = wd_view(entry,ranges,name);
+    if string_eq(value,wanted) { return at; }
+  }
+  return -1;
+}
+
+fn sr_set(inout fields: Vec<WdField>, data: Vec<WdField>, name: str) -> () ! alloc {
+  let value: String = wd_get(data,name);
+  wd_put(inout fields,name,value);
+}
+
+// ---- Launch ----
+
+fn sr_start_entry(at: str) -> String ! alloc {
+  let mut entry: String = string_from("{");
+  wd_pair(inout entry,"at",at);
+  wd_pair(inout entry,"reason","\"start\"");
+  return sn_add(move entry,"}");
+}
+
+// The first invocation of a run that already exists.
+fn sr_mark(input: SrInput, runs: Vec<String>, at: i64, inout patch: WdPatch) -> () ! alloc {
+  if at < 0 || at >= len(runs) { return; }
+  let run: ref str = vec_get::<String>(runs,at);
+  let ranges: Vec<SwMember> = wd_ranges(run);
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout times,"launchedAt",input.at);
+  wd_edit(inout patch.clocks,at,times);
+  let mut launches: Vec<String> = wq_elements(wd_view(run,ranges,"launches"));
+  wr_push(inout launches,sr_start_entry(input.at));
+  let list: String = wd_list(launches,len(launches),false);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"launches",list);
+  wd_edit(inout patch.runs,at,fields);
+}
+
+// Reuse the target run before its first invocation. Otherwise close it and return a
+// reassign run with the same contract.
+fn sr_launch(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> String ! alloc {
+  let mut at: i64 = len(runs)-1;
+  if len(input.attempt_id) > 0 { at = sr_find(runs,"attemptId",input.attempt_id); }
+  if at < 0 || at >= len(runs) { return string_new(); }
+  let run: ref str = vec_get::<String>(runs,at);
+  let ranges: Vec<SwMember> = wd_ranges(run);
+  let clock: ref str = wd_view(run,ranges,"times");
+  let parts: Vec<SwMember> = wd_ranges(clock);
+  let launched: bool = len(wd_view(clock,parts,"launchedAt")) > 0;
+  let marked: bool = wd_true(input.data,"mark");
+  if !launched {
+    if marked { sr_mark(input,runs,at,inout patch); }
+    return string_new();
+  }
+  if sr_closes_previous(launched,len(wd_view(run,ranges,"end")) > 0) {
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    let mut ended: Vec<WdField> = vec_new::<WdField>();
+    wd_put(inout fields,"end","\"failed\"");
+    wd_put(inout ended,"endedAt",input.now);
+    wd_edit(inout patch.runs,at,fields);
+    wd_edit(inout patch.clocks,at,ended);
+  }
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout times,"assignedAt",input.now);
+  let mut launches: Vec<String> = vec_new::<String>();
+  if marked {
+    wd_put(inout times,"launchedAt",input.at);
+    wr_push(inout launches,sr_start_entry(input.at));
+  }
+  let started: String = sw_start_object(times);
+  let list: String = wd_list(launches,len(launches),false);
+  let mut attempt: String = string_new();
+  if len(input.attempt_id) > 0 { attempt = wq_quote(input.attempt_id); }
+  let id: String = wd_get(input.data,"newId");
+  let turn: ref str = wd_view(run,ranges,"turnId");
+  let contract: ref str = wd_view(run,ranges,"contract");
+  let engine: String = wd_get(input.data,"engine");
+  let model: String = wd_get(input.data,"model");
+  let effort: String = wd_get(input.data,"effort");
+  let speed: String = wd_get(input.data,"speed");
+  let account: String = wd_get(input.data,"account");
+  return sw_run_record(id,"\"reassign\"",attempt,turn,contract,engine,model,effort,speed,account,started,list);
+}
+
+// ---- Worker processes ----
+
+// The worker reported its process: correct the launch time and put the pid on the last launch.
+fn sr_launched(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> () ! alloc {
+  if len(input.run_id) == 0 { return; }
+  let at: i64 = sr_find(runs,"id",input.run_id);
+  if at < 0 || at >= len(runs) { return; }
+  let run: ref str = vec_get::<String>(runs,at);
+  let ranges: Vec<SwMember> = wd_ranges(run);
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout times,"launchedAt",input.at);
+  wd_edit(inout patch.clocks,at,times);
+  let mut launches: Vec<String> = wq_elements(wd_view(run,ranges,"launches"));
+  if len(launches) == 0 { return; }
+  let last: i64 = len(launches)-1;
+  let entry: ref str = vec_get::<String>(launches,last);
+  let mut pid: Vec<WdField> = vec_new::<WdField>();
+  sr_set(inout pid,input.data,"pid");
+  let order: Vec<String> = vec_new::<String>();
+  let next: String = wd_merge(entry,wd_ranges(entry),order,pid);
+  let previous: String = replace(inout launches[last],move next);
+  let list: String = wd_list(launches,len(launches),false);
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout fields,"launches",list);
+  wd_edit(inout patch.runs,at,fields);
+}
+
+fn sr_worker(input: SrInput, record: str, running: bool, runs: Vec<String>, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let worker: ref str = wd_view(record,ranges,"worker");
+  let parts: Vec<SwMember> = wd_ranges(worker);
+  let recorded: ref str = wd_view(worker,parts,"pid");
+  let pid: String = wd_get(input.data,"pid");
+  let wanted: ref str = pid;
+  let marker: String = wd_get(input.data,"startedAt");
+  if !sr_process_allowed(running,len(marker) > 0,string_eq(recorded,wanted)) { return; }
+  let mut value: String = string_from("{");
+  wd_pair(inout value,"pid",pid);
+  wd_pair(inout value,"startedAt",marker);
+  let made: String = sn_add(move value,"}");
+  wd_put(inout patch.fields,"worker",made);
+  sr_launched(input,runs,inout patch);
+}
+
+fn sr_candidate(input: SrInput, record: str, runs: Vec<String>, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let parts: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,parts,"attempts"));
+  let at: i64 = sr_find(attempts,"id",input.attempt_id);
+  if at < 0 { return; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  sr_set(inout fields,input.data,"pid");
+  sr_set(inout fields,input.data,"pidStartedAt");
+  wd_edit(inout patch.candidates,at,fields);
+  sr_launched(input,runs,inout patch);
+}
+
+fn sr_supervisor(input: SrInput, running: bool, inout patch: WdPatch) -> () ! alloc {
+  if !sr_process_allowed(running,false,false) { return; }
+  let pid: String = wd_get(input.data,"pid");
+  let marker: String = wd_get(input.data,"startedAt");
+  let parent: String = wd_get(input.data,"supervisorPid");
+  let digits: ref str = parent;
+  let mut positive: bool = false;
+  if let Some(n) = str_parse_i64(digits) { positive = n > 0; }
+  let mut value: String = string_from("{");
+  wd_pair(inout value,"pid",pid);
+  if wd_has(marker) { wd_pair(inout value,"startedAt",marker); }
+  if positive { wd_pair(inout value,"supervisorPid",parent); }
+  let made: String = sn_add(move value,"}");
+  wd_put(inout patch.fields,"supervisor",made);
+}
+
+// ---- Handoff ----
+
+// The event joins the history. 'update' also retargets the delegation, and the
+// 'prior' values keep the usage of the run being left.
+fn sr_handoff(input: SrInput, record: str, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let mut events: Vec<String> = wq_elements(wd_view(record,ranges,"handoffs"));
+  wr_push(inout events,wd_get(input.data,"event"));
+  let history: String = wd_list(events,len(events),false);
+  wd_put(inout patch.fields,"handoffs",history);
+  if wd_true(input.data,"update") {
+    sr_set(inout patch.fields,input.data,"engine");
+    sr_set(inout patch.fields,input.data,"model");
+    sr_set(inout patch.fields,input.data,"policySource");
+    sr_set(inout patch.fields,input.data,"effort");
+    sr_set(inout patch.fields,input.data,"speed");
+    sr_set(inout patch.fields,input.data,"account");
+  }
+  let engine: String = wd_get(input.data,"priorEngine");
+  if len(engine) == 0 { return; }
+  let model: String = wd_get(input.data,"priorModel");
+  let account: String = wd_get(input.data,"priorAccount");
+  let usage: String = wd_get(input.data,"priorUsage");
+  let models: String = wd_get(input.data,"priorModels");
+  let dollars: String = wd_get(input.data,"priorCost");
+  let entry: String = sr_prior(engine,model,account,usage,models,dollars);
+  let mut used: Vec<String> = wq_elements(wd_view(record,ranges,"priorUsage"));
+  wr_push(inout used,move entry);
+  let list: String = wd_list(used,len(used),false);
+  wd_put(inout patch.fields,"priorUsage",list);
+}
+
+// The usage kept for an account and model being left.
+fn sr_prior(engine: str, model: str, account: str, usage: str, models: str, dollars: str) -> String ! alloc {
+  let mut entry: String = string_from("{");
+  wd_pair(inout entry,"engine",engine);
+  wd_pair(inout entry,"model",model);
+  wd_pair(inout entry,"account",account);
+  wd_pair(inout entry,"usage",usage);
+  if len(models) > 2 { wd_pair(inout entry,"engineModels",models); }
+  wd_pair(inout entry,"costUsd",dollars);
+  return sn_add(move entry,"}");
+}
+
+// ---- Worker facts and the end of a run ----
+
+fn sr_facts(input: SrInput, runs: Vec<String>, inout patch: WdPatch) -> () ! alloc {
+  let at: i64 = sr_find(runs,"id",input.run_id);
+  if at < 0 || at >= len(runs) { return; }
+  let run: ref str = vec_get::<String>(runs,at);
+  let ranges: Vec<SwMember> = wd_ranges(run);
+  let status: String = wd_get(input.data,"status");
+  let state: ref str = status;
+  if !sr_facts_allowed(wd_true(input.data,"openOnly"),len(wd_view(run,ranges,"end")) > 0,string_eq(state,"\"preparing\"")) { return; }
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  let mut times: Vec<WdField> = vec_new::<WdField>();
+  wd_run_facts(input.data,inout fields,inout times);
+  if len(status) > 0 {
+    let name: ref str = wd_inner(state);
+    let end: String = wd_run_end(name);
+    let encoded: String = wq_quote(end);
+    wd_put(inout fields,"end",encoded);
+    wd_put(inout times,"endedAt",input.at);
+  }
+  wd_edit(inout patch.runs,at,fields);
+  wd_edit(inout patch.clocks,at,times);
+}
+
+// ---- One write ----
+
+pub fn wr_edit(input: SrInput) -> SrChanges ! alloc {
+  let mut patch: WdPatch = wd_patch(0);
+  let mut addition: String = string_new();
+  let mut write: Vec<WdField> = vec_new::<WdField>();
+  let record: ref str = input.record;
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let running: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"");
+  let runs: Vec<String> = wq_elements(wd_view(record,ranges,"runs"));
+  if string_eq(input.kind,"launch") {
+    addition = sr_launch(input,runs,inout patch);
+  } else if string_eq(input.kind,"worker") {
+    sr_worker(input,record,running,runs,inout patch);
+  } else if string_eq(input.kind,"attempt") {
+    sr_candidate(input,record,runs,inout patch);
+  } else if string_eq(input.kind,"supervisor") {
+    sr_supervisor(input,running,inout patch);
+  } else if string_eq(input.kind,"stop") {
+    if sr_stop_allowed(running,len(wd_view(record,ranges,"stopReason")) > 0) {
+      let reason: String = wd_get(input.data,"reason");
+      wd_put(inout patch.fields,"stopReason",reason);
+    }
+  } else if string_eq(input.kind,"handoff") {
+    sr_handoff(input,record,inout patch);
+  } else if string_eq(input.kind,"release") {
+    wd_put(inout patch.fields,"unknownReleasedAt",input.at);
+  } else if string_eq(input.kind,"facts") {
+    sr_facts(input,runs,inout patch);
+  } else {
+    // base, placed, started, end, finished, reassign and capture (store_candidate.pruv).
+    sc_edit(input,record,runs,inout patch,inout write);
+  }
+  let changed: bool = len(addition) > 0 || len(write) > 0 || len(patch.fields) > 0 || len(patch.runs) > 0 || len(patch.clocks) > 0 || len(patch.candidates) > 0;
+  let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  if changed && len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
+  return SrChanges { patches: move patches, addition: move addition, write: move write };
+}
+
+// ---- Save ----
+
+// An array with the edits of each position spliced in. 'clocks' edit the nested times.
+fn sr_entries(raw: str, edits: Vec<WdEdit>, clocks: Vec<WdEdit>) -> Vec<String> ! alloc {
+  let entries: Vec<String> = wq_elements(raw);
+  let mut out: Vec<String> = vec_new::<String>();
+  let order: Vec<String> = vec_new::<String>();
+  for i in 0..len(entries) {
+    let source: ref str = vec_get::<String>(entries,i);
+    let mut fields: Vec<WdField> = vec_new::<WdField>();
+    let mut times: Vec<WdField> = vec_new::<WdField>();
+    wd_edits_at(edits,i,inout fields);
+    wd_edits_at(clocks,i,inout times);
+    let ranges: Vec<SwMember> = wd_ranges(source);
+    if len(times) > 0 {
+      let clock: ref str = wd_view(source,ranges,"times");
+      let next: String = wd_merge(clock,wd_ranges(clock),order,times);
+      wd_put(inout fields,"times",next);
+    }
+    wr_push(inout out,wd_merge(source,ranges,order,fields));
+  }
+  return move out;
+}
+
+fn sr_record(raw: str, changes: SrChanges) -> String ! alloc {
+  if len(changes.patches) == 0 { return string_from(raw); }
+  let p: ref WdPatch = vec_get::<WdPatch>(changes.patches,0);
+  let ranges: Vec<SwMember> = wd_ranges(raw);
+  let order: Vec<String> = vec_new::<String>();
+  let mut fields: Vec<WdField> = vec_new::<WdField>();
+  wd_extend(inout fields,p.fields);
+  if len(p.runs) > 0 || len(p.clocks) > 0 || len(changes.addition) > 0 {
+    let mut runs: Vec<String> = sr_entries(wd_view(raw,ranges,"runs"),p.runs,p.clocks);
+    if len(changes.addition) > 0 { wr_push(inout runs,string_from(changes.addition)); }
+    let list: String = wd_list(runs,len(runs),false);
+    wd_put(inout fields,"runs",list);
+  }
+  if len(p.plan) > 0 {
+    let plan: ref str = wd_view(raw,ranges,"mainApply");
+    if len(plan) > 0 {
+      let next: String = wd_merge(plan,wd_ranges(plan),order,p.plan);
+      wd_put(inout fields,"mainApply",next);
+    }
+  }
+  if len(p.candidates) > 0 || len(changes.write) > 0 {
+    let write: ref str = wd_view(raw,ranges,"write");
+    let parts: Vec<SwMember> = wd_ranges(write);
+    let mut updates: Vec<WdField> = vec_new::<WdField>();
+    wd_extend(inout updates,changes.write);
+    if len(p.candidates) > 0 {
+      let none: Vec<WdEdit> = vec_new::<WdEdit>();
+      let attempts: Vec<String> = sr_entries(wd_view(write,parts,"attempts"),p.candidates,none);
+      let list: String = wd_list(attempts,len(attempts),false);
+      wd_put(inout updates,"attempts",list);
+    }
+    let next: String = wd_merge(write,parts,order,updates);
+    wd_put(inout fields,"write",next);
+  }
+  return wd_merge(raw,ranges,order,fields);
+}
+
+// The cold rows of one conversation: the id of delegation i is at 4+2*i, its JSON next.
+fn sr_cold(inout cold: Vec<String>, id: str, index: i64, changes: SrChanges) -> bool ! alloc {
+  if index < 0 || index >= len(cold) { return false; }
+  let key: i64 = 4+2*index;
+  if key >= len(cold)-1 { return false; }
+  if !string_eq(vec_get::<String>(cold,key),id) { return false; }
+  let slot: i64 = key+1;
+  let raw: ref str = vec_get::<String>(cold,slot);
+  let next: String = sr_record(raw,changes);
+  let previous: String = replace(inout cold[slot],move next);
+  return true;
+}
+
+// sw_write_session owns the transaction. Nothing is written when nothing changes,
+// or for temporary and removed conversations. The promise covers only the latter.
+pub fn sw_run_edit(inout s: SessionDb, input: SrInput, index: i64, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SrResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save
+{
+  let changes: SrChanges = wr_edit(input);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && len(changes.patches) > 0 {
+    let mut rows: Vec<String> = move cold;
+    let patched: bool = sr_cold(inout rows,input.id,index,changes);
+    if len(head) != 3 || !patched {
+      saved = wa_invalid();
+    } else {
+      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
+    }
+  }
+  return SrResult { saved: move saved, changes: move changes };
+}

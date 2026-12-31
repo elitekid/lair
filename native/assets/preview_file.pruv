@@ -1,0 +1,452 @@
+// File work for the pictures and media the screen shows. One worker call opens a
+// file without following a final link, checks it and reads it.
+
+const PF_ART_LIMIT: i64 = 8388608;
+const PF_TAG_LIMIT: i64 = 16777216;
+const PF_READ_LIMIT: i64 = 67108864;
+const PF_FILE_MAX: i64 = 9007199254740992;
+
+// Read until length or end of file. None for a read failure or a stop.
+fn pf_read(r: Stop, inout f: ReadFile, position: i64, length: i64) -> Option<[u8]> ! fs, alloc {
+  if position < 0 || position > PF_FILE_MAX || length < 0 || length > PF_READ_LIMIT { return None; }
+  let mut chunk: [u8] = alloc(length,0);
+  let mut data: [u8] = alloc(0,0);
+  let mut err: i64 = 0;
+  while len(data) < length
+    invariant len(data) <= length
+    decreases length-len(data)
+  {
+    if cancelled(r) { return None; }
+    let left: i64 = length-len(data);
+    if left > len(chunk) { return None; }
+    let n: i64 = pread_into(inout f,position+len(data),inout chunk,left,inout err);
+    if err != 0 { return None; }
+    if n == 0 { break; }
+    if len(data) == 0 && n == length { return Some(move chunk); }
+    arr_append(inout data,chunk,0,n);
+  }
+  return Some(move data);
+}
+
+// The same spelling as JS String(bigint).
+fn pv_decimal_is(text: str, value: i64) -> bool ! alloc {
+  let expected: String = string_push_int(string_new(),value);
+  return string_eq(expected,text);
+}
+
+// A regular file with the size and modification time the backend verified.
+fn pf_same(info: Info, size: f64, modified: str) -> bool ! alloc {
+  return info.kind == 1 && f64(info.size) == size && pv_decimal_is(modified,info.mtime_ns);
+}
+
+fn pf_unchanged(inout f: ReadFile, size: f64, modified: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = stat(f,inout err) else { return false; };
+  return pf_same(info,size,modified);
+}
+
+// ---- Embedded artwork: MP3 ID3, MP4 covr and FLAC picture blocks ----
+
+// The first usable front cover and the first usable other picture.
+struct PfPick { front: [u8], other: [u8] }
+
+// 0 none, 1 JPEG, 2 PNG.
+fn pf_kind(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b)-8 { return 0; }
+  if b[at] == 255 && b[at+1] == 216 && b[at+2] == 255 { return 1; }
+  if load_be(b,at,4) == 2303741511 && load_be(b,at+4,4) == 218765834 { return 2; }
+  return 0;
+}
+
+// Keep JPEG or PNG pictures up to 8 MiB. Headers are checked without decoding.
+fn pf_offer(inout pick: PfPick, front: bool, data: [u8], a: i64, b: i64) -> () ! alloc {
+  if a < 0 || b < a || b > len(data) { return; }
+  let n: i64 = b-a;
+  if n < 8 || n > PF_ART_LIMIT || pf_kind(data,a) == 0 { return; }
+  if front && len(pick.front) != 0 { return; }
+  if !front && len(pick.other) != 0 { return; }
+  let mut kept: [u8] = alloc(n,0);
+  for i in 0..n
+    invariant len(kept) == n && 0 <= a && a <= len(data)-n
+  {
+    kept[i] = data[a+i];
+  }
+  if front { pick.front = move kept; }
+  else { pick.other = move kept; }
+}
+
+fn pf_b64_char(v: i64) -> i64
+  ensures 43 <= result && result <= 122
+{
+  if v >= 0 && v < 26 { return 65+v; }
+  if v >= 26 && v < 52 { return 71+v; }
+  if v >= 52 && v < 62 { return v-4; }
+  if v == 62 { return 43; }
+  return 47;
+}
+
+fn pf_url(data: [u8]) -> String ! alloc {
+  let n: i64 = len(data);
+  if n < 8 || n > PF_ART_LIMIT { return string_new(); }
+  let mut out: String = if pf_kind(data,0) == 2 { string_from("data:image/png;base64,") }
+    else { string_from("data:image/jpeg;base64,") };
+  let mut i: i64 = 0;
+  while i < n
+    invariant 0 <= i && i <= n+2 && n <= PF_ART_LIMIT && len(out) <= 32+16*i
+    decreases n+2-i
+  {
+    let left: i64 = n-i;
+    let a: i64 = data[i];
+    let b: i64 = if left > 1 { i64(data[i+1]) } else { 0 };
+    let c: i64 = if left > 2 { i64(data[i+2]) } else { 0 };
+    out = string_push_char(move out,pf_b64_char(a/4));
+    out = string_push_char(move out,pf_b64_char((a%4)*16+b/16));
+    let third: i64 = if left > 1 { pf_b64_char((b%16)*4+c/64) } else { 61 };
+    let fourth: i64 = if left > 2 { pf_b64_char(c%64) } else { 61 };
+    out = string_push_char(move out,third);
+    out = string_push_char(move out,fourth);
+    i = i+3;
+  }
+  return move out;
+}
+
+// The front cover wins over the first other picture. Empty when there is none.
+fn pf_best(pick: PfPick) -> String ! alloc {
+  if len(pick.front) != 0 { return pf_url(pick.front); }
+  if len(pick.other) != 0 { return pf_url(pick.other); }
+  return string_new();
+}
+
+// A missing byte counts as zero.
+fn pf_byte(b: [u8], at: i64) -> i64
+  ensures 0 <= result && result <= 255
+{
+  if at < 0 || at >= len(b) { return 0; }
+  let value: i64 = b[at];
+  return value;
+}
+
+fn pf_syncsafe(b: [u8], at: i64) -> i64
+  requires 0 <= at && at <= PF_FILE_MAX
+  ensures 0 <= result && result <= 268435455
+{
+  return (pf_byte(b,at)%128)*2097152 + (pf_byte(b,at+1)%128)*16384
+    + (pf_byte(b,at+2)%128)*128 + (pf_byte(b,at+3)%128);
+}
+
+// Reverse ID3 unsynchronization (00 inserted after FF).
+fn pf_resync(b: [u8], a: i64, z: i64) -> [u8] ! alloc
+  requires 0 <= a && a <= z && z <= len(b)
+{
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = a;
+  while i < z
+    invariant a <= i && i <= z && len(out) <= i-a
+    decreases z-i
+  {
+    arr_push(inout out,b[i]);
+    if b[i] == 255 && i+1 < z && b[i+1] == 0 { i = i+2; }
+    else { i = i+1; }
+  }
+  return move out;
+}
+
+fn pf_zero(b: [u8], start: i64) -> i64
+  ensures -1 <= result && result < len(b)
+{
+  if start < 0 || start >= len(b) { return -1; }
+  for i in start..len(b) {
+    if b[i] == 0 { return i; }
+  }
+  return -1;
+}
+
+struct PfFrame { start: i64, kind: i64 }
+
+// APIC (PIC in 2.2) body: encoding, format, picture type, description and image.
+fn pf_picture(frame: [u8], version: i64) -> PfFrame {
+  let n: i64 = len(frame);
+  if n <= 4 { return PfFrame { start: -1, kind: 0 }; }
+  let mut at: i64 = 4;
+  if version != 2 {
+    let end: i64 = pf_zero(frame,1);
+    if end < 0 { return PfFrame { start: -1, kind: 0 }; }
+    at = end+1;
+  }
+  let kind: i64 = pf_byte(frame,at);
+  at = at+1;
+  let encoding: i64 = frame[0];
+  if encoding == 1 || encoding == 2 {
+    // UTF-16 descriptions end with an aligned 00 00 pair.
+    while at+1 < n && (frame[at] != 0 || frame[at+1] != 0)
+      invariant 0 <= at && at <= n+2
+      decreases n+2-at
+    {
+      at = at+2;
+    }
+    at = at+2;
+  } else {
+    let end: i64 = pf_zero(frame,at);
+    if end < 0 { return PfFrame { start: -1, kind: 0 }; }
+    at = end+1;
+  }
+  if at < n { return PfFrame { start: at, kind: kind }; }
+  return PfFrame { start: -1, kind: 0 };
+}
+
+fn pf_take(inout pick: PfPick, frame: [u8], version: i64) -> () ! alloc {
+  let found: PfFrame = pf_picture(frame,version);
+  if found.start >= 0 { pf_offer(inout pick,found.kind == 3,frame,found.start,len(frame)); }
+}
+
+fn pf_skip(start: i64, end: i64, count: i64) -> i64
+  requires 0 <= start && start <= end && 0 <= count && count <= 4
+  ensures start <= result && result <= end
+{
+  if end-start < count { return end; }
+  return start+count;
+}
+
+// Compressed and encrypted frames are skipped.
+fn pf_frame(inout pick: PfPick, body: [u8], start: i64, end: i64, version: i64, format: i64, flags: i64) -> () ! alloc {
+  if start < 0 || end < start || end > len(body) { return; }
+  let mut at: i64 = start;
+  let mut undo: bool = false;
+  if version == 4 {
+    if (format & 12) != 0 { return; }
+    if (format & 64) != 0 { at = pf_skip(start,end,1); }
+    if (format & 1) != 0 {
+      if at < start || at > end { return; }
+      at = pf_skip(at,end,4);
+    }
+    undo = (format & 2) != 0 || (flags & 128) != 0;
+  } else if version == 3 {
+    if (format & 192) != 0 { return; }
+    if (format & 32) != 0 { at = pf_skip(start,end,1); }
+  }
+  if at < 0 || at > end { return; }
+  if undo {
+    let frame: [u8] = pf_resync(body,at,end);
+    pf_take(inout pick,frame,version);
+    return;
+  }
+  let frame: ref [u8] = subview(body,at,end);
+  pf_take(inout pick,frame,version);
+}
+
+// Frame IDs are A to Z and 0 to 9. Padding ends the frames.
+fn pf_frame_id(b: [u8], at: i64, width: i64) -> bool {
+  if at < 0 || width <= 0 || width > 4 || at > len(b)-width { return false; }
+  for i in 0..width {
+    let c: i64 = b[at+i];
+    if !digit(c) && (c < 65 || c > 90) { return false; }
+  }
+  return true;
+}
+
+// False when the extended header size lies past the tag: the whole read fails.
+fn pf_frames(inout pick: PfPick, body: [u8], version: i64, flags: i64) -> bool ! alloc {
+  let n: i64 = len(body);
+  if n > PF_TAG_LIMIT { return true; }
+  let mut at: i64 = 0;
+  if (flags & 64) != 0 && version > 2 {
+    if version == 4 { at = pf_syncsafe(body,0); }
+    else {
+      if n < 4 { return false; }
+      at = load_be(body,0,4)+4;
+    }
+  }
+  let v2: bool = version == 2;
+  let head: i64 = if v2 { 6 } else { 10 };
+  let width: i64 = if v2 { 3 } else { 4 };
+  while at <= n-head
+    invariant 0 <= at && at <= 4294967299 && 6 <= head && head <= 10
+    decreases 4294967299-at
+  {
+    if at > n-6 || (!v2 && at > n-10) { break; }
+    if !pf_frame_id(body,at,width) { break; }
+    let size: i64 = if v2 { load_be(body,at+3,3) }
+      else if version == 4 { pf_syncsafe(body,at+4) }
+      else { load_be(body,at+4,4) };
+    let format: i64 = if v2 { 0 } else { i64(body[at+9]) };
+    let wanted: bool = if v2 { pv_bytes_at(body,at,"PIC") } else { pv_bytes_at(body,at,"APIC") };
+    let start: i64 = at+head;
+    if start > n || size > n-start { break; }
+    at = start+size;
+    if wanted { pf_frame(inout pick,body,start,start+size,version,format,flags); }
+  }
+  return true;
+}
+
+// Pictures of an ID3v2 tag including its 10-byte header.
+fn pf_id3(inout pick: PfPick, tag: [u8]) -> bool ! alloc {
+  let n: i64 = len(tag);
+  if n < 10 { return true; }
+  let version: i64 = tag[3];
+  let flags: i64 = tag[5];
+  if (flags & 128) != 0 && version < 4 {
+    let body: [u8] = pf_resync(tag,10,n);
+    return pf_frames(inout pick,body,version,flags);
+  }
+  let body: ref [u8] = subview(tag,10,n);
+  return pf_frames(inout pick,body,version,flags);
+}
+
+struct PfBox { failed: bool, found: bool, start: i64, end: i64 }
+
+fn pf_no_box(failed: bool) -> PfBox {
+  return PfBox { failed: failed, found: false, start: 0, end: 0 };
+}
+
+// Body range of the first box with this name. A box larger than the range ends the search.
+fn pf_box(r: Stop, inout f: ReadFile, start: i64, end: i64, name: str) -> PfBox ! fs, alloc {
+  if start < 0 || start > end || end > PF_FILE_MAX { return pf_no_box(false); }
+  let mut at: i64 = start;
+  while at <= end-8
+    invariant 0 <= at && at <= end && end <= PF_FILE_MAX
+    decreases end-at
+  {
+    let Some(head) = pf_read(r,inout f,at,16) else { return pf_no_box(true); };
+    if len(head) < 8 { return pf_no_box(false); }
+    let mut size: i64 = load_be(head,0,4);
+    let mut header: i64 = 8;
+    if size == 1 {
+      if len(head) < 16 { return pf_no_box(false); }
+      let high: i64 = load_be(head,8,4);
+      if high > 2147483647 { return pf_no_box(false); }
+      size = high*4294967296 + load_be(head,12,4);
+      header = 16;
+    } else if size == 0 { size = end-at; }
+    if size < header || size > end-at { return pf_no_box(false); }
+    if pv_bytes_at(head,4,name) { return PfBox { failed: false, found: true, start: at+header, end: at+size }; }
+    at = at+size;
+  }
+  return pf_no_box(false);
+}
+
+// data boxes under moov/udta/meta/ilst/covr or the equivalent under moov/meta.
+// False for a read failure.
+fn pf_mp4(r: Stop, inout f: ReadFile, size: i64, inout pick: PfPick) -> bool ! fs, alloc {
+  let moov: PfBox = pf_box(r,inout f,0,size,"moov");
+  if moov.failed { return false; }
+  if !moov.found { return true; }
+  let udta: PfBox = pf_box(r,inout f,moov.start,moov.end,"udta");
+  if udta.failed { return false; }
+  let mut meta: PfBox = pf_no_box(false);
+  if udta.found { meta = pf_box(r,inout f,udta.start,udta.end,"meta"); }
+  if meta.failed { return false; }
+  if !meta.found { meta = pf_box(r,inout f,moov.start,moov.end,"meta"); }
+  if meta.failed { return false; }
+  if !meta.found || meta.start < 0 || meta.start > PF_FILE_MAX { return true; }
+  // ISO meta starts with four version and flag bytes. QuickTime starts directly with hdlr.
+  let Some(peek) = pf_read(r,inout f,meta.start,8) else { return false; };
+  let skip: i64 = if pv_bytes_at(peek,4,"hdlr") { 0 } else { 4 };
+  let ilst: PfBox = pf_box(r,inout f,meta.start+skip,meta.end,"ilst");
+  if ilst.failed { return false; }
+  if !ilst.found { return true; }
+  let covr: PfBox = pf_box(r,inout f,ilst.start,ilst.end,"covr");
+  if covr.failed { return false; }
+  if !covr.found || covr.start < 0 || covr.end < covr.start || covr.end > PF_FILE_MAX
+      || covr.end-covr.start > PF_TAG_LIMIT { return true; }
+  let Some(items) = pf_read(r,inout f,covr.start,covr.end-covr.start) else { return false; };
+  let n: i64 = len(items);
+  if n > PF_TAG_LIMIT { return true; }
+  // A data box is size, 'data', 4-byte type, 4-byte locale and image.
+  let mut at: i64 = 0;
+  while at <= n-16
+    invariant 0 <= at && at <= n
+    decreases n-at
+  {
+    let length: i64 = load_be(items,at,4);
+    if length < 16 || length > n-at { break; }
+    if pv_bytes_at(items,at+4,"data") { pf_offer(inout pick,true,items,at+16,at+length); }
+    at = at+length;
+  }
+  return true;
+}
+
+// Picture type, MIME, description, width, height, depth, color count and image.
+fn pf_flac_block(inout pick: PfPick, block: [u8]) -> () ! alloc {
+  let n: i64 = len(block);
+  if n < 8 || n > PF_TAG_LIMIT { return; }
+  let mut offset: i64 = 4;
+  if offset <= n-4 { offset = offset+4+load_be(block,offset,4); }
+  if offset <= n-4 { offset = offset+4+load_be(block,offset,4)+16; }
+  if offset >= 0 && offset <= n-4 {
+    let bytes: i64 = load_be(block,offset,4);
+    if bytes <= n-4-offset {
+      pf_offer(inout pick,load_be(block,0,4) == 3,block,offset+4,offset+4+bytes);
+    }
+  }
+}
+
+// Picture blocks (6) among the metadata blocks after fLaC. False for a read failure.
+fn pf_flac(r: Stop, inout f: ReadFile, start: i64, size: i64, inout pick: PfPick) -> bool ! fs, alloc {
+  if start < 0 || start > PF_FILE_MAX || size < 0 || size > PF_FILE_MAX { return true; }
+  let mut at: i64 = start+4;
+  let mut last: bool = false;
+  while !last && at <= size-4
+    invariant 0 <= at && at <= 9007199288295424 && 0 <= size && size <= PF_FILE_MAX
+    decreases 9007199288295424-at
+  {
+    let Some(head) = pf_read(r,inout f,at,4) else { return false; };
+    if len(head) < 4 { break; }
+    let flag: i64 = head[0];
+    last = flag >= 128;
+    let length: i64 = load_be(head,1,3);
+    if flag%128 == 6 && length <= PF_TAG_LIMIT {
+      let Some(block) = pf_read(r,inout f,at+4,length) else { return false; };
+      pf_flac_block(inout pick,block);
+    }
+    at = at+4+length;
+  }
+  return true;
+}
+
+fn pf_art(r: Stop, inout f: ReadFile, size: f64, modified: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = stat(f,inout err) else { return string_new(); };
+  if !pf_same(info,size,modified) { return string_new(); }
+  let Some(head) = pf_read(r,inout f,0,10) else { return string_new(); };
+  let front: [u8] = alloc(0,0);
+  let other: [u8] = alloc(0,0);
+  let mut pick: PfPick = PfPick { front: move front, other: move other };
+  let mut url: String = string_new();
+  let mut after: i64 = 0;
+  if len(head) == 10 && pv_bytes_at(head,0,"ID3") && head[3] >= 2 && head[3] <= 4 {
+    // The tag size excludes the 10-byte header and the optional ID3v2.4 footer.
+    let length: i64 = 10+pf_syncsafe(head,6);
+    if length <= PF_TAG_LIMIT {
+      let Some(tag) = pf_read(r,inout f,0,length) else { return string_new(); };
+      if !pf_id3(inout pick,tag) { return string_new(); }
+      url = pf_best(pick);
+    }
+    let flags: i64 = head[5];
+    let footer: i64 = if head[3] == 4 && (flags & 16) != 0 { 10 } else { 0 };
+    after = length+footer;
+  }
+  if len(url) == 0 {
+    // Some FLAC files start with an ID3 tag.
+    let Some(magic) = pf_read(r,inout f,after,4) else { return string_new(); };
+    if pv_bytes_at(magic,0,"fLaC") {
+      if !pf_flac(r,inout f,after,info.size,inout pick) { return string_new(); }
+      url = pf_best(pick);
+    } else if after == 0 && pv_bytes_at(head,4,"ftyp") {
+      if !pf_mp4(r,inout f,info.size,inout pick) { return string_new(); }
+      url = pf_best(pick);
+    }
+  }
+  if len(url) == 0 { return string_new(); }
+  let same: bool = pf_unchanged(inout f,size,modified);
+  if !same { return string_new(); }
+  return move url;
+}
+
+// A cover data URL for backend-verified audio. Empty when missing or unreadable.
+pub fn audio_art(r: Stop, path: str, size: f64, modified: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(f) = open_read(path,inout err) else { return string_new(); };
+  let url: String = pf_art(r,inout f,size,modified);
+  close(move f);
+  return move url;
+}

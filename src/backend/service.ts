@@ -1,9 +1,7 @@
-import {
-  appendDelegation, cancelReview, clearMainApply, discardPlaces, markApplied,
-  markLaunched, publishOperation, recordHandoff, recordLaunch,
-  recordMainApply, recordNoWriteApply, recordPriorUsage, recordWorkerProcess, releasePlace, releaseUnknown,
-  replaceRecoveredOperation, retargetDelegation, scheduleAutoApply, undoDelegationStart,
-} from './delegation-state';
+import { appendDelegation } from './delegation-state';
+import { savePlan, saveUndoExpiry, type ApplyCommand, type ApplyVerdict } from './store-apply';
+import { startTaskRecord } from './store-start';
+import { editRun, saveRun, type RunCommand } from './store-run';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
 import { wire, wireKo, wireLocal, WireError, wireOf, t as wireText, type WireText } from '../shared/i18n/wire';
 
@@ -22,10 +20,10 @@ import { delegationSteerTextHandlers, type DelegationSteerTextKind } from './req
 import { delegationInput, applySchema, delegateDescription, delegateSchema, delegationMinutes, remainingMs, requestedInput, taskInputProblem } from './delegation/tool';
 import { DELEGATION_TEXT } from './delegation/texts';
 import { carryReport, workerTask } from './delegation/contract';
-import { followupFields, prepareFollowup, retryLineage, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
+import { prepareFollowup, retryReapRefusal, retryUnknownRefusal } from './delegation/followup';
 import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegation/write-run';
-import { directArguments, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
-import { autoMain, firstToolTracker, openRun, runForLaunch } from './delegation/runs';
+import { directArguments, directSameKey, retryDirectFields, retryTask } from './delegation/direct-request';
+import { autoMain, firstToolTracker } from './delegation/runs';
 import { commandEnd, workerEnd } from './delegation/settlement';
 import { effectiveCapabilities } from './delegation/capabilities';
 import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, releaseSteers, sameTarget, steerQueued, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
@@ -44,7 +42,7 @@ import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
 import { createTurnRelease } from './turn-release';
 import { hasTurn, copySession, hasOpenTurn, turnsMissing, unreadFacts } from './turn-facts';
-import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
+import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, applyRefusal, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
 import { createBrowserExchange, type BrowserWait } from './browser-exchange';
@@ -708,7 +706,7 @@ export class SessionService {
     preparing: id => this.preparing.has(id), active: id => this.active.has(id), restarting: id => this.restarting.has(id), turnEnding: this.turnEnding,
     preparingSkipped: this.preparingSkipped, applyOnlyDelivery: this.applyOnlyDelivery, runningFolders: () => this.runningFolders(),
     folderBusy: (root, running, own) => Boolean(this.branchBlocked(root, running, undefined, undefined, own)),
-    mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
+    writePlan: (sessionId, id, command) => this.writePlan(sessionId, id, command), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
     delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
     textLanguageOf: this.languages.textLanguageOf, batches: this.deliveryBatches,
     steerQueued: session => this.steerQueued(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
@@ -1005,13 +1003,13 @@ export class SessionService {
       store: this.store, checkpoints: this.checkpoints, storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text), changed: () => this.changed(),
       trackRun: (id, run) => { this.delegationRuns.set(id, run); }, dropRun: id => this.dropDelegationRun(id),
       noSteerTail: (turn, session) => this.noSteerTail(turn, session),
-      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveSessionQuietly: (session, id) => this.saveSessionQuietly(session, id),
+      writeItem: (sessionId, delegationId) => this.writeItem(sessionId, delegationId), saveRunQuietly: (session, item, command) => this.saveRunQuietly(session, item, command),
       activity: this.delegationActivity,
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
       finish: (session, command) => this.deliveryBatches.finish(session, command),
       drain: session => this.drain(session),
-      chargeForWrite: (sessionId, turnId, human, what) => this.budget.chargeForWrite(sessionId, turnId, human, what),
+      chargeForWrite: (sessionId, turnId, human, what, from) => this.budget.chargeForWrite(sessionId, turnId, human, what, from),
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
     });
     this.tempArea = new TempArea(store.directory, randomUUID());
@@ -1912,7 +1910,7 @@ export class SessionService {
    * Write candidates switch independently. Change the delegation target only when update is true.
    */
   private handoffTarget(session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
-    mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note = ''): { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined {
+    mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note = '', left?: Partial<WorkerResult>): { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined {
     // Search at most the list length. Never reuse slots recorded in ctx.used.
     const listed = ctx.policy.roles[ctx.role].targets.length;
     const context = { ...this.policyContext(session, ctx.policy, true), candidates: undefined,
@@ -1926,9 +1924,9 @@ export class SessionService {
       if (account.error) continue;
       const label = (side: { engine: EngineId; model: string; account?: { name: string } }) => `${ENGINE_LABELS[side.engine]} ${side.model} · ${side.account?.name ?? '기본 계정'}`;
       const to = { engine: target.engine, model: target.model, ...(account.account ? { account: account.account } : {}) };
-      recordHandoff(item, () => ({ from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() }));
-      if (update) retargetDelegation(item, target, account.account);
-      this.saveSessionQuietly(session, item.id);
+      const event = { from: label(from), to: label(to), reason: `${note}${HANDOFF_REASONS[reason]}`, cause: reason, id: randomUUID().slice(0, 8), at: new Date().toISOString() };
+      const retarget = update ? { ...to, effort: target.effort, speed: target.speed, policySource: target.policySource } : undefined;
+      this.saveRunQuietly(session, item, { kind: 'handoff', event, retarget, prior: left && { ...from, left } });
       this.changed();
       return { engine: target.engine, model: target.model, ...(target.effort ? { effort: target.effort } : {}), ...(target.speed ? { speed: target.speed } : {}), ...(account.account ? { account: account.account } : {}), ...(account.ref ? { ref: account.ref } : {}) };
     }
@@ -2004,13 +2002,9 @@ export class SessionService {
       const reason = item?.engine ? workerLimitReason(item.engine, error) : undefined;
       if (!session || !item?.engine || !item.model || !reason || this.closing || signal.aborted || item.status !== 'running' || mode === 'check') throw error;
       const before = { engine: item.engine, model: item.model, ...(item.account ? { account: item.account } : {}) };
-      const next = this.handoffTarget(session, item, reason, before, mode, ctx, true);
-      if (!next) throw error;
       // Retain the previous run's account and reported usage separately across handoffs.
-      const partial = (error as { partial?: Partial<WorkerResult> } | undefined)?.partial;
-      recordPriorUsage(item, { ...before, ...(partial?.usage !== undefined ? { usage: partial.usage } : {}),
-        ...(partial?.models?.length ? { engineModels: partial.models } : {}), ...(partial?.costUsd !== undefined ? { costUsd: partial.costUsd } : {}) });
-      this.saveSessionQuietly(session, item.id);
+      const next = this.handoffTarget(session, item, reason, before, mode, ctx, true, '', (error as { partial?: Partial<WorkerResult> } | undefined)?.partial ?? {});
+      if (!next) throw error;
       // Rerunning the same record elsewhere after quota or overload counts as one delegation and one retry. End as stopped if denied.
       const over = this.budget.chargeItem(session, item, { delegations: 1, retries: 1, reviews: item.role === 'review' ? 1 : 0, checks: item.mode === 'check' ? 1 : 0 });
       if (over) throw Object.assign(new Error(over), { name: 'AbortError' });
@@ -2369,7 +2363,7 @@ export class SessionService {
     commandDefaultMinutes: COMMAND_DEFAULT_MINUTES,
     outputFolder: OUTPUT_FOLDER,
     storeDirectory: () => this.store.directory,
-    saveSession: (session, delegationId) => this.store.save(session, { delegationId }),
+    writeSessionWith: (session, run) => this.store.writeSessionWith(session, run),
     storageSet: fault => this.storage.set(fault),
     delegationApproval: (sessionId, delegationId, request, idle) => this.delegationApproval(sessionId, delegationId, request, idle),
     requestApproval: (...args) => this.approvalRoute.requestApproval(...args),
@@ -2455,7 +2449,7 @@ export class SessionService {
    * For main model delegation calls, validate arguments, record the job, launch the worker in the background, and immediately return its ID.
    * Return rejection reasons to the model and let the request continue.
    */
-  private async startDelegation(sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, policy: ResolvedPolicy, policyInvalid: boolean, retry: boolean | string = false, direct?: DirectInfo, earlierId?: string): Promise<{ text: string; isError?: boolean }> {
+  private async startDelegation(sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, policy: ResolvedPolicy, policyInvalid: boolean, retry: boolean | string = false, direct?: DirectInfo, earlierId?: string, retriedBy?: SentFrom): Promise<{ text: string; isError?: boolean }> {
     const refuse = (text: string) => ({ text, isError: true });
     // The model reads tool acceptance and rejection messages. Users read direct delegation and retry messages.
     const heard = (Boolean(direct) || Boolean(retry) ? this.languages.textLanguageOf : this.languages.engineLanguageOf)(this.sessions.get(sessionId));
@@ -2480,7 +2474,7 @@ export class SessionService {
     if ('error' in parsed) return refuse(parsed.error);
     const { role, contract, requestedMode } = parsed;
     args = parsed.args;
-    if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry);
+    if (args.mode === 'command') return startCommandRequest(this.commandStartDeps, sessionId, turnId, args, signal, retry, retriedBy);
     if (policyInvalid) return refuse(engineText(SERVICE_ENGINE_TEXT.policyUnreadable, heard));
     // Omit the enablement map to skip checks for inherited targets because continuation reuses an earlier selection.
     const parsedTarget = parseDelegateTarget(args.target, heard, followup ? undefined : engineEnabledMap(this.settings.engineEnabled));
@@ -2550,49 +2544,47 @@ export class SessionService {
     const workerAccount = this.workerAccount(sessionId, turnId, setting.engine, targetAccountId({ engine: setting.engine, model: setting.model, account: selected.account }, this.delegationMain(session), policy.rules.delegationAccounts), !given.fromSchedule && (human || !this.fromSchedule(sessionId, turnId)));
     if (workerAccount.error) return refuse(human ? wireLocal(workerAccount.errorI18n, workerAccount.error, heard) : workerAccount.error);
     const recordRole = role ?? selected.listRole;
-    const delegation: Delegation = { id: randomUUID(), turnId, engine: setting.engine, model: setting.model, mode, directory, task, timeoutMinutes: minutes,
-      deadlineAt: new Date(startedAt + minutes * 60_000).toISOString(),
-      ...selectionFields(selected, workerAccount.account, recordRole, direct, direct ? undefined : requestedInput(args, given)),
-      ...(followup ? followupFields(followup.prev) : {}), ...retryLineage(session.delegations ?? [], earlierId),
-      status: 'running', createdAt: new Date().toISOString(),
-      runs: [openRun({ kind: followup ? 'followup' : 'initial', turnId, contract, engine: setting.engine, model: setting.model, effort: selected.effort, speed: selected.speed, account: workerAccount.account, assignedAt: new Date(startedAt).toISOString() })] };
+    const id = randomUUID();
     // Release claims only after confirming worker completion (finishDelegation). Do not start if another session holds an overlapping management claim.
     if (checkKey !== undefined) {
-      const checkHolder = this.reserveWrite(delegation.id, 'command', sessionId, checkKey);
+      const checkHolder = this.reserveWrite(id, 'command', sessionId, checkKey);
       if (checkHolder) return refuse(R.folderBusy(this.waitingForOf(checkHolder).title));
     }
     // Charge once immediately before worker launch. Count one delegation and also an audit or verification where applicable.
-    const charged = this.budget.charge(session, turnId, human, { delegations: 1, reviews: recordRole === 'review' ? 1 : 0, checks: mode === 'check' ? 1 : 0 });
+    const charged = this.budget.charge(session, turnId, human, { delegations: 1, reviews: recordRole === 'review' ? 1 : 0, checks: mode === 'check' ? 1 : 0 }, direct?.sentFrom);
     if (charged.refuse) {
-      this.releaseWrite(delegation.id);
+      this.releaseWrite(id);
       if (direct && charged.refuseI18n) throw new WireError(charged.refuseI18n); // Throw localized errors for direct delegations. Reserve model text for AI delegations.
       return refuse(human ? charged.refuseText! : charged.refuse);
     }
-    if (charged.ref) delegation.budgetId = charged.ref.budgetId;
-    appendDelegation(session, delegation);
-    try { this.store.save(session, { delegationId: delegation.id }); }
-    catch (error) {
-      undoDelegationStart(session, delegation);
-      this.releaseWrite(delegation.id);
+    let delegation: Delegation;
+    try {
+      delegation = startTaskRecord(this.store, session, { id, turnId, mode, directory, task, minutes, startedAt, contract, setting, selected, account: workerAccount.account,
+        role: recordRole, direct, requested: direct ? undefined : requestedInput(args, given), followup: followup?.prev, earlierId, budget: charged.ref });
+    } catch (error) {
+      this.releaseWrite(id);
       this.storage.set(error);
       return refuse(R.saveFailed(message(error)));
     }
+    appendDelegation(session, delegation);
     const controller = new AbortController();
     // Workers lack app instructions. Embed the same response language line using the delegating request's effective language.
     const launch = (to: { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef }): Promise<WorkerResult> => {
       // Handoff retries share the deadline. Time out when no time remains.
       const left = remainingMs(delegation);
-      // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
-      const run = runForLaunch((this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id) ?? delegation).runs!, { engine: to.engine, model: to.model, effort: to.effort, speed: to.speed, account: to.account }, new Date().toISOString());
-      if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       // A new engine after handoff must also enforce the session web scope for research.
       const webRefused = mode === 'research' ? webRefusalKind(to.engine, this.engines[to.engine].capabilities, session.web) : undefined;
+      // From the second launch after handoff, add a reassign run and pass its ID in the worker contract template.
+      // An allowed launch is marked first so an immediate onPid callback attaches the PID to this row.
+      const current = () => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id);
+      const item = current() ?? delegation;
+      editRun(item, { kind: 'launch', target: to, mark: left > 0 && !webRefused });
+      const run = item.runs!.at(-1)!;
+      if (left <= 0) return Promise.reject(new WorkerTimeoutError(minutes));
       if (webRefused) return Promise.reject(new Error(engineText(ENGINE_TEXT.delegateResults, this.languages.textLanguageOf(session))[webRefused === 'acp' ? 'webSitesAcp' : 'webSites']));
       // Build capabilities once for both adapter arguments and instruction text. Track first tool event time locally to this launch.
       const capabilities = effectiveCapabilities(to.engine, mode);
       const tracker = firstToolTracker();
-      // Record the attempt first so an immediate onPid callback attaches the PID to this row.
-      markLaunched(run, new Date().toISOString());
       const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id, undefined, session.memoryOff))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract: run.contract, runId: run.id, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
         timeoutMs: Math.max(1000, left), ...this.languages.ofRun(session),...(to.ref ? { account: to.ref } : {}),
         // Only research receives session web policy (enabled if absent). Other modes omit the field so the engine worker disables web access.
@@ -2608,7 +2600,7 @@ export class SessionService {
           approval: direct?.approval ?? session.turns.find(item => item.id === turnId)?.execution?.approval ?? effectiveApproval(session, this.settings.newChat?.approval) } : {}),
         answerLanguageLine: this.languages.workerAnswerLine(callingTurn, session, task, earlierId) })
         // Record limits once per failure before deciding on handoff. Handoff retries also pass through launch.
-        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, () => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === delegation.id)?.runs?.find(entry => entry.id === run.id)); throw error; });
+        .then(result => tracker.stamp(result), error => { this.markWorkerLimited(to.engine, to.ref?.id, error); tracker.stampError(error, facts => { const live = current(); if (live) editRun(live, { kind: 'facts', runId: run.id, facts }); }); throw error; });
       return started;
     };
     // On quota or overload without results, move only this delegation to the next list target. Explicit and configured defaults have no fallback and fail unchanged.
@@ -2638,6 +2630,12 @@ export class SessionService {
 
   private saveSessionQuietly(session: Session, delegationId?: string): boolean {
     try { this.store.save(session, delegationId ? { delegationId } : undefined); }
+    catch (error) { this.delegationSaveFailed(error, false); return false; }
+    return true;
+  }
+
+  private saveRunQuietly(session: Session, item: Delegation, command: RunCommand): boolean {
+    try { saveRun(this.store, session, item, command); }
     catch (error) { this.delegationSaveFailed(error, false); return false; }
     return true;
   }
@@ -2685,20 +2683,14 @@ export class SessionService {
   /** Save worker PID from onPid with launchedAt and launches PID, then add the start marker after lookup. Save or lookup failures must not block execution. */
   private async recordWorkerPid(sessionId: string, id: string, pid: number, runId?: string, launchedAtMs?: number): Promise<void> {
     try {
-      const find = (): Delegation | undefined => this.sessions.get(sessionId)?.delegations?.find(entry => entry.id === id);
-      const first = find();
-      if (!first || first.status !== 'running') return;
-      recordWorkerProcess(first, { pid });
-      const run = runId ? first.runs?.find(entry => entry.id === runId) : undefined;
-      if (run) recordLaunch(run, { pid, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
-      const session = this.sessions.get(sessionId);
-      if (session) try { this.store.save(session, { delegationId: id }); } catch { /* Persist on next save. */ }
+      const record = (values: { runId?: string | undefined; at?: string; startedAt?: string }): void => {
+        const session = this.sessions.get(sessionId);
+        const item = session?.delegations?.find(entry => entry.id === id);
+        if (session && item) try { saveRun(this.store, session, item, { kind: 'worker', pid, ...values }); } catch { /* Persist on next save. */ }
+      };
+      record({ runId, at: new Date(launchedAtMs ?? Date.now()).toISOString() });
       const startedAt = await captureStartId(pid);
-      const item = find();
-      if (!item || item.status !== 'running' || item.worker?.pid !== pid || !startedAt) return;
-      recordWorkerProcess(item, { pid, startedAt });
-      const live = this.sessions.get(sessionId);
-      if (live) try { this.store.save(live, { delegationId: id }); } catch { /* Persist on next save. */ }
+      if (startedAt) record({ startedAt });
     } catch { /* Recording is optional. Continue execution. */ }
   }
 
@@ -2838,56 +2830,45 @@ export class SessionService {
     if (!session || !turn || this.closing || this.store.isTemporary(sessionId)) return refuse(R.appChanged);
     if (this.maintenance) return refuse(engineText(SERVICE_ENGINE_TEXT.toolMaintenance, this.languages.engineLanguageOf(this.sessions.get(sessionId))));
     const key = typeof args.id === 'string' ? args.id.trim().toLowerCase() : '';
-    if (!/^[0-9a-f-]{8,36}$/.test(key)) return refuse(A.idInvalid);
-    const number = args.attempt;
-    if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return refuse(A.attemptInvalid);
+    const number = typeof args.attempt === 'number' && Number.isInteger(args.attempt) ? args.attempt : 0;
     const matches = (session.delegations ?? []).filter(item => item.mode === 'write' && item.write && item.id.startsWith(key));
-    if (!matches.length) return refuse(A.notFound(key));
-    if (matches.length > 1) return refuse(A.ambiguous(key, matches.map(item => item.id.slice(0, 12))));
-    const item = matches[0];
-    const write = item.write!;
-    if (args.merged === true) {
-      const plan = item.mainApply;
-      if (!plan?.conflicts || plan.attempt !== number || this.writeLocks.has(item.id) || write.outcome?.kind === 'discarded' || write.ops?.some(op => op.kind === 'undo')) return refuse(A.mergeInvalid);
-      if (plan.state !== 'conflict' && !(plan.state === 'partial' && write.outcome?.kind === 'applied')) return refuse(A.mergeInvalid);
-      try {
-        this.mutateWrite(sessionId, item.id, (_write, target) => {
-          recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'done', detail: A.mergedDone });
-        });
-      } catch (error) { return refuse(A.saveFailed(message(error))); }
-      return { text: A.mergedDone };
+    const item = matches.length === 1 ? matches[0] : undefined;
+    let verdict: ApplyVerdict;
+    try {
+      verdict = savePlan(this.store, session, item, { kind: 'request', key, attempt: Math.max(0, Math.min(number, Number.MAX_SAFE_INTEGER)), matches: matches.length,
+        merged: args.merged === true, locked: Boolean(item && this.writeLocks.has(item.id)), detail: A.mergedDone });
+    } catch (error) { return refuse(A.saveFailed(message(error))); }
+    if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
+    // store_mainapply.pruv judged the order. Codes past 'ambiguous' come with exactly one matching delegation.
+    switch (verdict.code) {
+      case 'idInvalid': return refuse(A.idInvalid);
+      case 'attemptInvalid': return refuse(A.attemptInvalid);
+      case 'notFound': return refuse(A.notFound(key));
+      case 'ambiguous': return refuse(A.ambiguous(key, matches.map(entry => entry.id.slice(0, 12))));
+      case 'mergeInvalid': return refuse(A.mergeInvalid);
+      case 'merged': return { text: A.mergedDone };
+      case 'attemptMissing': return refuse(A.attemptMissing(number, item!.write!.attempts.length));
+      case 'notCompleted': return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[verdict.state as Delegation['status']]));
+      // Only verify legacy done applies lacking an outcome (nothing to write). delegationChange runs verifyOnly under the same lock, claim, and validation.
+      case 'verify':
+        try {
+          const verified = await this.delegationChange({ kind: 'delegation-change', action: 'apply', sessionId, delegationId: item!.id, attemptId: verdict.attemptId, version: '' }, 'main', { verifyOnly: true });
+          return verified.outcome === 'applied' ? { text: verified.message } : refuse(verified.message);
+        } catch (error) { return refuse(message(error)); }
+      case 'existing': return { text: A.existing(verdict.attempt, A.state[verdict.state as NonNullable<Delegation['mainApply']>['state']]) };
+      case 'alreadyScheduled': {
+        // Include the reason for pending waits. An apply already running under the delegation lock or in this session is not waiting.
+        const waiting = !this.writeLocks.has(item!.id) && !this.mainApplies.applying.has(session.id) && !this.mainApplies.ready(session).some(ready => ready.id === item!.id);
+        return { text: waiting ? `${A.alreadyScheduled(verdict.attempt)} ${A.waitingOther}` : A.alreadyScheduled(verdict.attempt) };
+      }
+      case 'userApplied': return { text: A.userApplied(verdict.attempt) };
+      case 'userDiscarded': return { text: A.userDiscarded };
+      case 'userUndone': return { text: A.userUndone };
+      case 'stillRunning': return refuse(A.stillRunning);
+      // Run immediately even mid-request.
+      case 'scheduled': this.mainApplies.settle(session); return { text: A.scheduled };
+      default: return refuse(A.saveFailed(verdict.code));
     }
-    // Return existing scheduled or applied state to prevent duplicates. Report manual card application or discard.
-    // Only verify legacy done applies lacking an outcome (nothing to write). Skip scheduling and applying. delegationChange runs verifyOnly under the same lock, claim, and validation.
-    // Record a no-write outcome if already applied, otherwise change nothing. Reschedule conflict, stale, failed, and partial below as usual.
-    if (item.mainApply?.state === 'done' && !write.outcome && !item.applyReview) {
-      const target = write.attempts.find(candidate => candidate.index === number);
-      if (!target) return refuse(A.attemptMissing(number, write.attempts.length));
-      if (target.status !== 'completed') return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[target.status === 'preparing' ? 'running' : target.status]));
-      try {
-        const verified = await this.delegationChange({ kind: 'delegation-change', action: 'apply', sessionId, delegationId: item.id, attemptId: target.id, version: '' }, 'main', { verifyOnly: true });
-        return verified.outcome === 'applied' ? { text: verified.message } : refuse(verified.message);
-      } catch (error) { return refuse(message(error)); }
-    }
-    if (item.mainApply && (item.mainApply.state === 'scheduled' || item.mainApply.state === 'done' || write.outcome)) {
-      if (item.mainApply.state !== 'scheduled') return { text: A.existing(item.mainApply.attempt, A.state[item.mainApply.state]) };
-      // Include the reason for pending waits.
-      // An apply already running under the delegation lock or in this session is not waiting.
-      const waiting = !this.writeLocks.has(item.id) && !this.mainApplies.applying.has(session.id) && !this.mainApplies.ready(session).some(ready => ready.id === item.id);
-      return { text: waiting ? `${A.alreadyScheduled(item.mainApply.attempt)} ${A.waitingOther}` : A.alreadyScheduled(item.mainApply.attempt) };
-    }
-    if (write.outcome?.kind === 'applied') return { text: A.userApplied(write.attempts.find(attempt => attempt.id === (write.outcome as { attemptId: string }).attemptId)?.index ?? number) };
-    if (write.outcome?.kind === 'discarded') return { text: A.userDiscarded };
-    if ((write.ops ?? []).some(op => op.kind === 'undo' && op.stage === 'done')) return { text: A.userUndone };
-    if (item.status === 'running' || write.attempts.some(attemptLive)) return refuse(A.stillRunning);
-    const attempt = write.attempts.find(candidate => candidate.index === number);
-    if (!attempt) return refuse(A.attemptMissing(number, write.attempts.length));
-    if (attempt.status !== 'completed') return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[attempt.status === 'preparing' ? 'running' : attempt.status]));
-    try { this.mutateWrite(sessionId, item.id, (_write, target) => recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'scheduled' })); }
-    catch (error) { return refuse(A.saveFailed(message(error))); }
-    // Run immediately even mid-request.
-    this.mainApplies.settle(session);
-    return { text: A.scheduled };
   }
 
   /**
@@ -2929,7 +2910,7 @@ export class SessionService {
       let wake: () => void = () => undefined;
       const waiting = new Promise<'waiting'>(resolve => { wake = () => resolve('waiting'); });
       this.approvalWatch.set(delegationId, wake);
-      const start = this.startDelegation(sessionId, item.turnId, args, new AbortController().signal, policy, setting.policyInvalid, delegationId)
+      const start = this.startDelegation(sessionId, item.turnId, args, new AbortController().signal, policy, setting.policyInvalid, delegationId, undefined, undefined, sentFrom)
         .finally(() => { if (this.approvalWatch.get(delegationId) === wake) this.approvalWatch.delete(delegationId); });
       const first = await Promise.race([start, waiting]);
       if (first === 'waiting') {
@@ -2956,9 +2937,8 @@ export class SessionService {
     if (!session || !item) throw new WireError(wire('wireRequests.service.delegationNotFound'), '위임을 찾지 못했어.');
     if (item.status !== 'unknown' || item.mode === 'write' || this.delegationRuns.has(item.id)) throw new WireError(wire('wireRequests.service.delegationConfirmUnknownOnly'), '결과 불명인 위임만 끝난 것을 확인할 수 있어.');
     if (!item.unknownReleasedAt) {
-      releaseUnknown(item, new Date().toISOString());
+      this.saveRunQuietly(session, item, { kind: 'release' });
       this.releaseUnknownHold(item.id);
-      this.saveSessionQuietly(session);
       this.changed();
     }
     return this.snapshot(sessionId);
@@ -3011,7 +2991,7 @@ export class SessionService {
     return readDelegationBody(this.sessions, this.textTable, this.languages.textLanguageOf, sessionId, delegationId, detail ? this.delegationViewLookups : undefined);
   }
 
-  private readonly textTable: DelegationTextTable = { /* Delegation text table outside headers, passed to delegation-texts.ts */ put: (id, items) => this.store.putDelegationTexts(id, items), read: (id, delegationId) => this.store.readDelegationText(id, delegationId), readTask: (id, delegationId) => this.store.readDelegationTask(id, delegationId) };
+  private readonly textTable: DelegationTextTable = { /* Delegation text table outside headers, passed to delegation-texts.ts */ archive: (id, ids, input) => this.store.moveDelegationTexts(id, ids, input), read: (id, delegationId) => this.store.readDelegationText(id, delegationId), readTask: (id, delegationId) => this.store.readDelegationTask(id, delegationId) };
 
   /** Move a session's completed delegation text to the table. Return true on changes. The caller saves the header. */
   private archiveDelegationTexts(session: Session, runningTurnIds = runningTurnIdSet(this.active.values())): boolean {
@@ -4689,7 +4669,7 @@ export class SessionService {
       const changed = await reconcileInterrupted({ vault: this.checkpoints, root: write.root, baseId: write.baseCheckpoint ?? '',
         afterOf: attemptId => write.attempts.find(candidate => candidate.id === attemptId)?.afterCheckpoint }, copy, entry.wasWriting, sources);
       if (!changed) continue;
-      try { this.mutateWrite(sessionId, delegationId, target => replaceRecoveredOperation(target, entry.id, copy)); }
+      try { this.writePlan(sessionId, delegationId, { kind: 'recover', op: copy }); }
       catch (error) { this.reportError(`중단된 적용 작업의 파일 확인을 저장하지 못했습니다. ${message(error)}`); }
     }
   }
@@ -4703,17 +4683,14 @@ export class SessionService {
     return { ...found, ...(attempt ? { attempt } : {}) };
   }
 
-  /** Apply changes to a copy and save before updating memory. On save failure throw and leave memory untouched. */
+  /** Retention releases candidate copies. The change runs on a draft and only the copies it released are saved. */
   private mutateWrite(sessionId: string, delegationId: string, change: (write: DelegationWrite, item: Delegation) => void): void {
-    const found = this.writeItem(sessionId, delegationId);
-    if (!found) throw new WireError(wire('wireRequests.service.delegationWriteNotFound'), '쓰기 위임을 찾을 수 없어.');
-    const next = this.store.copyForSave(found.session);
-    const nextItem = next.delegations!.find(entry => entry.id === delegationId)!;
-    change(nextItem.write!, nextItem);
-    this.store.save(next);
-    change(found.write, found.item);
-    this.mainApplies.note(found.session);
-    this.changed();
+    const { item } = this.writeTarget(sessionId, delegationId);
+    const draft = structuredClone(item);
+    change(draft.write!, draft);
+    const released = draft.write!.attempts.filter((attempt, index) => !attempt.place && item.write!.attempts[index]!.place);
+    const removed = released[0]?.placeRemoved;
+    if (removed) this.writePlan(sessionId, delegationId, { kind: 'expire', ids: released.map(attempt => attempt.id), when: removed.at, reason: removed.reason });
   }
 
   /** Read base and candidate result snapshots. Explain if deleted. */
@@ -4742,7 +4719,7 @@ export class SessionService {
     const skip = request.skipConflicts === true;
     const refused = (refusal: ChangeRefusal): DelegationApplyPreview => ({ error: refusal.message, version: '', items: [], write: 0, remove: 0, same: 0, conflicts: 0, blocked: refusal.message, ...(refusal.messageI18n ? { blockedI18n: refusal.messageI18n } : {}) });
     if (this.writeLocks.has(item.id)) return refused(CHANGE_REFUSED.busy);
-    const fixed = applyProblem(item, write, attempt!);
+    const fixed = applyProblem(item, attempt!);
     if (fixed) return refused(fixed);
     const records = await this.writeRecords(write, attempt!);
     if ('message' in records) return refused(records);
@@ -4768,70 +4745,55 @@ export class SessionService {
     return result;
   }
 
-  /**
-   * Clear schedules and conflict waits only for the manually applied or discarded delegation. Others in this session may be applying automatically.
-   */
-  private clearUserSchedule(sessionId: string, delegationId: string): void {
-    const plan = this.writeItem(sessionId, delegationId)?.item.mainApply;
-    if (plan?.state !== 'scheduled' && !plan?.conflicts) return;
-    try { this.mutateWrite(sessionId, delegationId, (_write, target) => clearMainApply(target)); } catch { /* Persist on next save. */ }
+  /** Judge and save one schedule, outcome or operation write. On save failure throw and leave memory untouched. */
+  private writePlan(sessionId: string, delegationId: string, command: ApplyCommand): ApplyVerdict {
+    const { session, item } = this.writeTarget(sessionId, delegationId);
+    const verdict = savePlan(this.store, session, item, command);
+    if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
+    return verdict;
   }
 
   private async delegationChangeLocked(request: Extract<AppRequest, { kind: 'delegation-change' }>, by?: 'main', options?: { merge?: boolean; verifyOnly?: boolean }): Promise<DelegationChangeResult> {
     const { session, item, write, attempt } = this.writeTarget(request.sessionId, request.delegationId, request.action === 'apply' || request.action === 'schedule-apply' ? request.attemptId : undefined);
     const at = () => new Date().toISOString();
-    // keepAttemptId preserves the copy needed for the main session to resolve skipped conflicts. Keep reapFailed copies too until discard-all.
-    const dropPlaces = async (reason: string, keepAttemptId?: string): Promise<void> => {
-      const places = write.attempts.flatMap(candidate => candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed ? [candidate.place] : []);
-      this.mutateWrite(session.id, item.id, target => {
-        for (const candidate of target.attempts) if (candidate.place && candidate.id !== keepAttemptId && !candidate.reapFailed) releasePlace(candidate, at(), reason);
-      });
+    // Remove the copies a write released. The record is already saved, so leftovers are cleaned at next startup.
+    const removePlaces = async (places: ApplyVerdict['places']): Promise<void> => {
       for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
     };
     if (request.action === 'discard') {
-      const keptOnly = write.outcome?.kind === 'applied' && write.attempts.some(candidate => candidate.place);
-      if (write.outcome && !keptOnly) {
-        return { outcome: 'blocked', ...(write.outcome.kind === 'applied' ? CHANGE_REFUSED.alreadyApplied : CHANGE_REFUSED.alreadyDiscarded) };
+      let verdict: ApplyVerdict;
+      try { verdict = this.writePlan(session.id, item.id, { kind: 'discard' }); }
+      catch (error) {
+        // After an apply only the retained candidate copies were to go.
+        return write.outcome
+          ? { outcome: 'failed', message: `사본을 지운 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.copyRemoveRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }
+          : { outcome: 'failed', message: `버린 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.discardRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) };
       }
-      if (item.status === 'running' || write.attempts.some(attemptLive)) return { outcome: 'blocked', message: '아직 도는 후보가 있습니다. 끝나거나 중지한 뒤 버리세요.', messageI18n: wire('wireWork.change.runningDiscard') };
-      if ((write.ops ?? []).some(op => op.stage === 'preparing' || op.stage === 'writing')) return { outcome: 'blocked', message: '적용 작업이 아직 쓰는 중입니다. 끝난 뒤 버리세요.', messageI18n: wire('wireWork.change.writingDiscard') };
-      if (keptOnly) {
-        // Preserve the apply outcome and remove only retained candidate copies.
-        try {
-          const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-          this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, true));
-          for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
-        } catch (error) { return { outcome: 'failed', message: `사본을 지운 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.copyRemoveRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
-        return { outcome: 'discarded', message: '남은 후보 사본을 지웠습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.keptCopiesRemoved') };
-      }
-      try {
-        const places = write.attempts.flatMap(candidate => candidate.place ? [candidate.place] : []);
-        this.mutateWrite(session.id, item.id, (target, record) => discardPlaces(target, record, at, false));
-        for (const place of places) await removePlace(this.store.directory, place, write.root).catch(() => undefined);
-      } catch (error) { return { outcome: 'failed', message: `버린 기록을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.discardRecordFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
-      this.clearUserSchedule(session.id, item.id);
+      if (verdict.code === 'alreadyApplied' || verdict.code === 'alreadyDiscarded') return { outcome: 'blocked', ...CHANGE_REFUSED[verdict.code] };
+      if (verdict.code === 'runningDiscard') return { outcome: 'blocked', message: '아직 도는 후보가 있습니다. 끝나거나 중지한 뒤 버리세요.', messageI18n: wire('wireWork.change.runningDiscard') };
+      if (verdict.code === 'writingDiscard') return { outcome: 'blocked', message: '적용 작업이 아직 쓰는 중입니다. 끝난 뒤 버리세요.', messageI18n: wire('wireWork.change.writingDiscard') };
+      await removePlaces(verdict.places);
+      if (verdict.code === 'removedKept') return { outcome: 'discarded', message: '남은 후보 사본을 지웠습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.keptCopiesRemoved') };
       return { outcome: 'discarded', message: '모든 후보 사본을 버렸습니다. 원래 폴더는 그대로입니다.', messageI18n: wire('wireWork.change.allDiscarded') };
     }
     if (request.action === 'schedule-apply') {
       // Record consent even if blocked now. After the session finishes, the existing main apply path rechecks conflicts before applying.
       // Cannot change a running scheduled apply. Otherwise replace any schedule, including the main session's, with the user's selected candidate.
       if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중입니다. 끝난 뒤 다시 확인하세요.', messageI18n: wire('wireWork.change.scheduleRunning') };
-      const fixed = applyProblem(item, write, attempt!);
-      if (fixed) return { outcome: 'blocked', ...fixed };
-      if (attempt!.status !== 'completed') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
-      try {
-        this.mutateWrite(session.id, item.id, (_write, target) => scheduleAutoApply(target, attempt!.index, at));
-      }
+      let verdict: ApplyVerdict;
+      try { verdict = this.writePlan(session.id, item.id, { kind: 'user', attempt: attempt!.index, maxOps: WRITE_OPS_MAX }); }
       catch (error) { return { outcome: 'failed', message: `적용 예약을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.scheduleSaveFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
+      if (verdict.code === 'notCompleted') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
+      if (verdict.code !== 'scheduled') return { outcome: 'blocked', ...applyRefusal(verdict.code, attempt!) };
       return { outcome: 'scheduled', message: `후보 ${attempt!.index} 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.`, messageI18n: wire('wireWork.change.scheduled', { index: attempt!.index }) };
     }
     if (request.action === 'cancel-schedule') {
-      const plan = item.mainApply;
-      if (plan?.state !== 'scheduled' || !aiCallScope.active()) return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
-      if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
+      let verdict: ApplyVerdict;
       try {
-        this.mutateWrite(session.id, item.id, (_write, target) => cancelReview(target));
+        verdict = this.writePlan(session.id, item.id, { kind: 'cancel', ai: aiCallScope.active(), applying: this.mainApplies.applying.has(session.id) });
       } catch (error) { return { outcome: 'failed', message: `예약 취소를 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.cancelSaveFailed', { detail: message(error) }) }; }
+      if (verdict.code === 'noSchedule') return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
+      if (verdict.code === 'running') return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
       return { outcome: 'nothing', message: '적용 예약을 취소했습니다.', messageI18n: wire('wireWork.change.scheduleCancelled') };
     }
     const claim = this.claimRestoreScope(write.root, by === 'main' ? session.id : undefined, request.action === 'apply' ? 'apply' : 'undo');
@@ -4853,7 +4815,7 @@ export class SessionService {
       const mid = midTurnId();
       const deps = (turnId: string) => ({
         vault: this.checkpoints, root: write.root,
-        persist: (op: DelegationApplyOp) => this.mutateWrite(session.id, item.id, target => publishOperation(target, op)),
+        persist: (op: DelegationApplyOp) => { this.writePlan(session.id, item.id, { kind: 'publish', op }); },
         // Mark pre-apply state external and post-apply state as an app operation (op) so versions attribute the change to this app, matching file-restore.ts.
         // Attribute mid-request main pre-apply snapshots to the request so rewind includes earlier request edits.
         snapshot: (phase: 'before' | 'after', opId: string) => {
@@ -4866,21 +4828,20 @@ export class SessionService {
       });
       if (request.action === 'apply') {
         const skip = request.skipConflicts === true;
-        const fixed = applyProblem(item, write, attempt!);
+        const fixed = applyProblem(item, attempt!);
         if (fixed) return { outcome: 'blocked', ...fixed };
         const records = await this.writeRecords(write, attempt!);
         if ('message' in records) return { outcome: 'blocked', ...records };
         const judged = await judgeAttempt({ vault: this.checkpoints, root: write.root, base: records.base, after: records.after, attempt: attempt!, skipConflicts: skip });
-        // Persist a no-write outcome and its operation (done without checkpoints) in one mutateWrite so neither can stand alone.
+        // Persist a no-write outcome and its operation (done without checkpoints) in one write so neither can stand alone.
         // Run under writeLocks and the management claim with the same applyProblem validation as normal application.
         const recordNoWrite = async (files: DelegationApplyOp['files'], doneMessage: string, mainDetail?: string): Promise<DelegationChangeResult> => {
           const doneAt = at();
           const op: DelegationApplyOp = { id: randomUUID(), kind: 'apply', attemptId: attempt!.id, ...(by ? { by } : {}), ...(skip ? { skipConflicts: true } : {}), stage: 'done', files, startedAt: doneAt, completedAt: doneAt };
-          try {
-            this.mutateWrite(session.id, item.id, (target, delegation) => recordNoWriteApply(target, delegation, op, attempt!, doneAt, by, mainDetail));
-          } catch (error) { return { outcome: 'failed', message: `결과 기록을 저장하지 못했습니다. 파일은 쓰지 않았습니다. ${message(error)}` }; }
-          try { await dropPlaces('applied'); } catch { /* Record finalized. Clean leftover copies at next startup. */ }
-          if (!by) this.clearUserSchedule(session.id, item.id);
+          let verdict: ApplyVerdict;
+          try { verdict = this.writePlan(session.id, item.id, { kind: 'noWrite', op, attempt: attempt!.index, by, detail: mainDetail }); }
+          catch (error) { return { outcome: 'failed', message: `결과 기록을 저장하지 못했습니다. 파일은 쓰지 않았습니다. ${message(error)}` }; }
+          await removePlaces(verdict.places);
           return { outcome: 'applied', op, message: doneMessage };
         };
         if (options?.verifyOnly) {
@@ -4921,13 +4882,13 @@ export class SessionService {
             message: `${ran.op.error ?? '일부만 적용했습니다.'} ${summary} 사본은 그대로 두었습니다.`.trim(),
             messageI18n: ran.op.error ? wire('wireWork.change.applyStoppedDetail', { detail: ran.op.error, ...{ detailEn: wireLocal(ran.op.errorI18n, ran.op.error, 'en') }, ...counts }) : wire('wireWork.change.applyStopped', counts) };
         }
-        try { this.mutateWrite(session.id, item.id, target => markApplied(target, attempt!.id, op.id, at(), by)); }
-        catch (error) { return { outcome: 'failed', op: ran.op, message: `파일은 적용했지만 결과 기록을 저장하지 못했습니다. ${summary} 사본은 그대로 두었습니다. ${message(error)}`,
-          messageI18n: wire('wireWork.change.appliedRecordFailed', { written, deleted, skipped, detail: message(error) }) }; }
         // If main or automatic application skipped conflicts, retain the applied candidate's copy and delete the others.
         const conflictLeft = Boolean(by) && skip && ran.op.files.some(file => file.result === 'skipped' && file.skip === 'conflict');
-        try { await dropPlaces('applied', conflictLeft ? attempt!.id : undefined); } catch { /* Record finalized. Clean leftover copies at next startup. */ }
-        if (!by) this.clearUserSchedule(session.id, item.id);
+        let verdict: ApplyVerdict;
+        try { verdict = this.writePlan(session.id, item.id, { kind: 'applied', attemptId: attempt!.id, opId: op.id, by, keep: conflictLeft ? attempt!.id : undefined }); }
+        catch (error) { return { outcome: 'failed', op: ran.op, message: `파일은 적용했지만 결과 기록을 저장하지 못했습니다. ${summary} 사본은 그대로 두었습니다. ${message(error)}`,
+          messageI18n: wire('wireWork.change.appliedRecordFailed', { written, deleted, skipped, detail: message(error) }) }; }
+        await removePlaces(verdict.places);
         return { outcome: 'applied', op: ran.op, message: `후보 ${attempt!.index}를 원래 폴더에 적용했습니다. ${summary}`,
           messageI18n: wire('wireWork.change.applied', { index: attempt!.index, written, deleted, skipped }) };
       }
@@ -5002,7 +4963,7 @@ export class SessionService {
 
   /** Clean expired checkpoints and those from deleted sessions in the background. Requests at the storage limit wait for completion. */
   private pruneCheckpoints(): Promise<void> {
-    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), session => this.store.save(session), () => this.changed()).then(() => this.checkpoints.prune(this.trash.protectedIds())).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
+    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), (session, ids, at) => saveUndoExpiry(this.store, session, ids, at), () => this.changed()).then(() => this.checkpoints.prune(this.trash.protectedIds())).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
   }
 
   /** Finish attachment verification and wake any folder waits skipped during preparation. */
