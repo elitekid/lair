@@ -30,6 +30,11 @@
         "kind": "improved",
         "ko": "음성 대화 버튼 아이콘을 스피커에서 파형 모양으로 바꿨습니다.",
         "en": "The voice chat button now shows a waveform icon instead of a speaker."
+      },
+      {
+        "kind": "improved",
+        "ko": "예약은 끝나지 않은 것 기준으로 100개까지 둘 수 있습니다(전에는 끝난 것 포함 50개). 끝난 예약은 최근 30개만 남기고 오래된 것부터 지우며, 예약이 만든 대화는 남습니다.",
+        "en": "You can now have 100 schedules that have not ended (before: 50 including ended ones). Only the 30 most recently ended schedules are kept; older ones are removed, and the chats they made stay."
       }
     ]
   },
