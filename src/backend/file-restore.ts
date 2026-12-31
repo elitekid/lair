@@ -6,14 +6,15 @@
 // Planning, protection, execution, logging, undo and restart recovery are identical.
 import { safeParts } from './delegation-paths';
 import { fileKind, snapshotBatchNative, snapshotWriteNative, writeIoError, type StepResult } from './checkpoint-native';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { restoreConcurrent, restorePlan, type ApplyFacts, type PlanPeers, type RestoreFacts } from './restore-plan-native';
 import { lstat, readlink, realpath, stat, symlink, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CheckpointExcludeReason, type CheckpointRecord, type RestoreFileResult, type RestoreKind, type RestoreMark, type RestoreOp, type RestorePlan, type RestorePlanItem, type RestoreProtectReason, type ProjectTrashApproval, type RestoreRunResult, type RestoreStage, type Session, type Turn } from '../shared/contracts';
 import { copiedTurn } from '../logic/records';
 import { wire, wireKo, WireError, wireOf, type WireText } from '../shared/i18n/wire';
 import { asyncReplyDisplay } from '../shared/async-reply';
-import { snapshotReadError, type BlobRequest, type CheckpointStoreLike, type CheckpointVault, type FileStamps, type SnapshotFile, type VaultRecord } from './checkpoints';
+import { snapshotReadError, type BlobRequest, type CheckpointStoreLike, type CheckpointVault, type FileStamps, type SnapshotFile, type TreeEntry, type VaultRecord } from './checkpoints';
 import { aiCallScope } from './app-actions';
 import { KeptRestore } from './kept-restore';
 import { within } from './workspace';
@@ -101,7 +102,6 @@ export function firstLine(turn: Turn | undefined): string {
   return line.length > 80 ? `${line.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '')}…` : line;
 }
 
-const REASON_ORDER: RestoreProtectReason[] = ['other-session', 'shared', 'later', 'mixed', 'unconfirmed', 'outside', 'changed', 'overlap', 'broken', 'branch-excluded', 'unknown'];
 const REASON_NOTES: Record<RestoreProtectReason, string> = {
   outside: '그 뒤 사용자나 다른 도구가 바꿨어',
   'other-session': '다른 대화의 요청이 바꿨어',
@@ -118,29 +118,27 @@ const REASON_NOTES: Record<RestoreProtectReason, string> = {
 /** Skip apply planning above this target path limit. */
 const APPLY_PATHS = 3000;
 
-type FindSession = (id: string) => Session | undefined;
-
-/** Checkpoint field on the owning turn tracks concurrency even if saving peer details after the snapshot failed. */
-function ownerSlot(record: CheckpointRecord, find: FindSession) {
-  return find(record.sessionId)?.turns.find(turn => turn.id === record.turnId)?.checkpoint;
+/** Index each owning session's turn slots once per plan. */
+function peerReader(find: (id: string) => Session | undefined) {
+  const slots = new Map<string, Map<string, Turn['checkpoint']>>();
+  return ({ sessionId, turnId, peers, peersOverflow, interleaved }: CheckpointRecord): PlanPeers => {
+    let turns = slots.get(sessionId);
+    if (!turns) {
+      turns = new Map();
+      for (const turn of find(sessionId)?.turns ?? []) if (!turns.has(turn.id)) turns.set(turn.id, turn.checkpoint);
+      slots.set(sessionId, turns);
+    }
+    const slot = turns.get(turnId);
+    return { peers, peersOverflow, interleaved, concurrent: slot?.concurrent?.map(item => item.sessionId), concurrentOverflow: slot?.concurrentOverflow };
+  };
 }
 
-/** Union of concurrent peer session IDs from the record and its owning turn. */
-function peerIds(record: CheckpointRecord, find: FindSession): string[] {
-  const slot = ownerSlot(record, find);
-  return [...new Set([...(record.peers ?? []), ...(slot?.concurrent ?? []).map(item => item.sessionId)])];
+function manifest({ id, excluded, excludedTruncated }: CheckpointRecord) {
+  return { id, excluded: excluded.map(item => item.path), excludedTruncated };
 }
 
-/** Treat possible concurrent changes as shared if either record or owner reports concurrency, including overflow. Return the first peer ID or an empty string if unavailable. */
-function sharedPeer(record: CheckpointRecord, find: FindSession): string | undefined {
-  const ids = peerIds(record, find);
-  if (ids.length) return ids[0];
-  return record.peersOverflow || ownerSlot(record, find)?.concurrentOverflow || record.interleaved ? '' : undefined;
-}
-
-/** If another session created this record while running alongside the session being assessed, its changes may include ours. Treat it as shared regardless of ownership. */
-function sharedWithMe(record: CheckpointRecord, mine: readonly string[], find: FindSession): boolean {
-  return !mine.includes(record.sessionId) && peerIds(record, find).some(peer => mine.includes(peer));
+function matchFacts(path: string, result: StepResult) {
+  return { path, kind: Boolean(result.kind), before: Boolean(result.before), matches: result.code === 30 };
 }
 
 /** Single-line protection reason. Include the session title for other-session and shared. */
@@ -159,12 +157,11 @@ function reasonWire(reason: RestoreProtectReason, title: string | undefined, unt
   return wire(`wireWork.restore.protect.${reason}`);
 }
 
-/** Protected item's note and wire message. Combine multiple reasons in REASON_ORDER. */
-function protectNote(reasons: Map<RestoreProtectReason, string | undefined>, untitled: Set<RestoreProtectReason>): { note: string; noteI18n: WireText } {
-  const list = REASON_ORDER.filter(reason => reasons.has(reason));
-  const note = list.map(reason => reasonNote(reason, reasons.get(reason))).join(' · ');
-  if (list.length === 1) return { note, noteI18n: reasonWire(list[0], reasons.get(list[0]), untitled.has(list[0])) };
-  const parts = list.map(reason => wireReason(new WireError(reasonWire(reason, reasons.get(reason), untitled.has(reason)), reasonNote(reason, reasons.get(reason)))));
+/** Keep the native reason order in both languages. */
+function protectNote(list: Array<{ reason: RestoreProtectReason; title?: string; untitled: boolean }>): { note: string; noteI18n: WireText } {
+  const note = list.map(({ reason, title }) => reasonNote(reason, title)).join(' · ');
+  if (list.length === 1) return { note, noteI18n: reasonWire(list[0].reason, list[0].title, list[0].untitled) };
+  const parts = list.map(({ reason, title, untitled }) => wireReason(new WireError(reasonWire(reason, title, untitled), reasonNote(reason, title))));
   const args = { reason: parts.map(part => part.reason).join(' · '), reasonEn: parts.map(part => part.reasonEn).join(' · ') };
   return { note, noteI18n: wire('wireWork.command.errorCombined', args) };
 }
@@ -325,8 +322,6 @@ export class RestoreService {
 
   constructor(private readonly deps: RestoreDeps) {}
 
-  private readonly find: FindSession = id => this.deps.session(id);
-
   // ---- Target selection ----
 
   private async resolve(sessionId: string, turnId: string | undefined, opId: string | undefined, applyTurnId?: string): Promise<Resolved | Refused> {
@@ -441,7 +436,8 @@ export class RestoreService {
     const unsureWire = wire('wireWork.restore.applyUnsure');
     if (originAfter.changesOverflow || originAfter.broken) return refuse(unsure, unsureWire);
     let originChanges = originAfter.changes;
-    if (sharedPeer(originAfter, this.find) !== undefined) {
+    const peers = peerReader(id => this.deps.session(id));
+    if (restoreConcurrent(peers(originAfter))) {
       // For intervening or concurrent work compare the original turn's before and after states directly instead of using the chain predecessor.
       const beforeId = originTurn.checkpoint?.before;
       const originBefore = beforeId ? store.readCheckpoint(beforeId) : undefined;
@@ -487,7 +483,7 @@ export class RestoreService {
       if (target.kept) return await target.kept.plan();
       const judged = await this.deps.vault.probeSnapshot({ key: target.key, dir: target.dir, ...(target.session.worktreeId ? { worktreeId: target.session.worktreeId } : {}),
         sessionId: target.session.id, turnId: target.turnId ?? target.op!.id, stage: 'op', opId: `${JUDGE}${randomUUID()}`, opPhase: 'before', owner: 'outside' },
-      record => this.judgeAny(target, record));
+      record => this.judge(target, record));
       if (!judged.ok) {
         const why = judged.reasonI18n ? wireReason(new WireError(judged.reasonI18n, judged.reason)) : { reason: judged.reason, reasonEn: judged.reason };
         return empty(`지금 상태를 기록하지 못해 계획을 세우지 못했어. ${judged.reason}`, target.title,
@@ -505,304 +501,117 @@ export class RestoreService {
       sessionId: target.session.id, turnId, stage: 'op', opId, opPhase: phase, owner: 'outside', stamps });
   }
 
-  /**
-   * Read each path's object ID, type and disk presence from the assessment snapshot. Include these in the plan hash so further edits after overwrite selection
-   * invalidate the plan at execution. The pre-operation snapshot uses the same calculation, so writeOne rechecks against a snapshot matching the planned state immediately before writing.
-   */
-  private async nowStates(judge: CheckpointRecord, items: RestorePlanItem[]): Promise<Map<string, string>> {
-    const tree = await this.deps.vault.listTree(judge.id);
-    const states = new Map<string, string>();
-    const present = await presentPaths(this.deps.vault, judge.key, items.map(item => item.path).filter(path => safeParts(path)));
-    for (const item of items) {
-      const entry = tree.get(item.path);
-      states.set(item.path, `${entry?.oid ?? '-'}:${entry?.kind ?? '-'}:${present.has(item.path) ? 1 : 0}`);
-    }
-    return states;
-  }
-
-  private judgeAny(target: SnapshotTarget, judge: CheckpointRecord): Promise<RestorePlan> {
-    return target.kind === 'apply' ? this.judgeApply(target, judge) : this.judge(target, judge);
-  }
-
-  /** Assess paths using judge as the current state snapshot. */
+  /** Read the chain and the current disk state before the single planning call. */
   private async judge(target: SnapshotTarget, judge: CheckpointRecord, omitted?: string[], current?: FileStamps): Promise<RestorePlan> {
     const { store, vault } = this.deps;
-    const { session, op } = target;
-    const chain = store.checkpointsSince(target.target.id).filter(item => item.id !== judge.id);
-    const body = chain;
-    // The first record must follow the target and each later record must follow its predecessor. Treat all paths as unverified on a broken chain or change list overflow.
-    let unknownAll = judge.broken === true || (judge.prev === undefined && body.length > 0);
-    let previous = target.target.id;
-    for (const item of body) {
-      // A gap leaves all paths unverified even with an empty change list or identical contents across the gap.
-      // This includes gaps on pre-operation or legacy assessment records (owner outside, op). Even if execution consumes the marker, the chain record preserves protection. Planning only peeks.
-      if (item.prev !== previous || item.changesOverflow || item.broken) unknownAll = true;
-      previous = item.id;
-    }
-    if (judge.changesOverflow || (body.length ? judge.prev !== body[body.length - 1].id : judge.prev !== target.target.id)) unknownAll = true;
+    const { session, op, apply, key } = target;
+    const peers = peerReader(id => this.deps.session(id));
+    const ops = new Map<string, string | undefined>();
+    const chain = store.checkpointsSince(target.target.id).filter(item => item.id !== judge.id).map(record => {
+      const { id, prev, changesOverflow, broken, owner, opId, sessionId, turnId, stage, mixed, unconfirmed, changes } = record;
+      if (owner === 'op' && opId && !ops.has(opId)) ops.set(opId, store.readRestoreOp(opId)?.sessionId);
+      return { id, prev, changesOverflow, broken, owner, opId, sessionId, turnId, stage, mixed, unconfirmed, changes: changes.map(change => `${change.status.charAt(0)}${change.path}`), ...peers(record) };
+    });
+    const overlaps = store.checkpointsOfOtherKeysSince(key, target.target.at)
+      .filter(item => within(key, item.key) || within(item.key, key))
+      .map(item => ({ key: item.key, changesOverflow: item.changesOverflow, broken: item.broken, paths: item.changes.map(change => change.path) }));
 
-    const rewindTurns = new Set<string>();
-    if (target.kind === 'rewind') {
-      const at = session.turns.findIndex(item => item.id === target.turnId);
-      // For a removed canceled turn (session.lastCanceled), consider only its checkpoint records.
-      if (at < 0 && target.turnId !== undefined && session.lastCanceled?.id === target.turnId) rewindTurns.add(target.turnId);
-      else for (const item of session.turns.slice(Math.max(0, at))) rewindTurns.add(item.id);
-    }
-    const changers = new Map<string, CheckpointRecord[]>();
-    for (const item of body) for (const change of item.changes) changers.set(change.path, [...changers.get(change.path) ?? [], item]);
-    const judgeChanged = new Set(judge.changes.map(item => item.path));
-    const change0 = (record: CheckpointRecord, path: string) => record.changes.find(change => change.path === path)?.status[0];
-
-    let candidates = await vault.diffSnapshots(target.target, judge, omitted, current);
-    let written: Set<string> | undefined;
-    if (op) {
-      written = new Set(op.results.filter(item => item.outcome !== 'skipped').map(item => item.path));
-      candidates = candidates.filter(item => written!.has(item.path));
-    }
-    // Assess deletions with unknown trash outcomes separately below using current file state because the diff cannot establish whether a move occurred.
-    const unknownTrash = op ? op.results.filter(item => item.outcome === 'unknown' && item.action === 'trash').map(item => item.path) : [];
-    // Include missing deletion targets as ordinary deleted-file candidates so they undergo identical checks for change ownership, outside-turn edits and overlapping scopes.
-    // Leave an existing file alone only if it matches its pre-deletion contents (never moved). The rest are protected below.
-    const unknownPresent: string[] = [];
-    if (unknownTrash.length) {
-      const skip = new Set(unknownTrash);
-      candidates = candidates.filter(item => !skip.has(item.path));
-      const paths = unknownTrash.filter(path => safeParts(path));
-      const found = await vault.steps('match', target.key, paths.map(path => ({ path, before: target.target.id })));
-      for (const [index, path] of paths.entries()) {
-        const { code, kind, before } = found[index];
-        if (kind) { if (before && code !== 30) unknownPresent.push(path); }
-        else if (before) candidates.push({ path, status: 'D' });
+    let facts: RestoreFacts | ApplyFacts;
+    let paths: string[];
+    let check: string[];
+    if (target.kind === 'apply') {
+      facts = await this.applyFacts(target, peers);
+      paths = facts.usable.map(item => item.path);
+      check = paths;
+    } else {
+      // An undo plans only what it wrote, so nothing else is read from disk or the snapshots.
+      const written = op && new Set(op.results.filter(item => item.outcome !== 'skipped').map(item => item.path));
+      const changed = await vault.diffSnapshots(target.target, judge, omitted, current);
+      const candidates = written ? changed.filter(item => written.has(item.path)) : changed;
+      const unknownTrash = op?.results.filter(item => item.outcome === 'unknown' && item.action === 'trash').map(item => item.path) ?? [];
+      const safe = unknownTrash.filter(path => safeParts(path));
+      const found = unknownTrash.length ? await vault.steps('match', key, safe.map(path => ({ path, before: target.target.id }))) : [];
+      paths = [...new Set([...candidates.map(item => item.path), ...unknownTrash])];
+      const deleted = new Set(candidates.filter(item => item.status[0] === 'D').map(item => item.path));
+      check = paths.filter(path => deleted.has(path) || safeParts(path));
+      const intended: string[] = [];
+      if (op && !op.after && op.target) {
+        const matches = await vault.steps('match', key, paths.map(path => ({ path, before: op.target })));
+        for (const [index, path] of paths.entries()) if (matches[index].code === 30) intended.push(path);
       }
+      facts = {
+        kind: target.kind, turns: target.kind === 'rewind' ? session.turns.map(turn => turn.id) : [],
+        turnId: target.turnId, lastCanceled: session.lastCanceled?.id,
+        op: op && { id: op.id, late: op.late, noAfter: !op.after },
+        candidates, unknownTrash, unknownMatches: safe.map((path, i) => matchFacts(path, found[i])), intended,
+      };
     }
-    const noAfter = Boolean(op && !op.after);
-    // Sessions using fallback titles. Avoid mixing Korean default titles into translated text.
+
+    // Apply match failures precede errors reading the hash inputs.
+    let stateError: { error: unknown } | undefined;
+    let tree = new Map<string, TreeEntry>();
+    let present = new Set<string>();
+    try {
+      tree = await vault.listTree(judge.id, undefined, false, undefined, paths);
+      present = await presentPaths(vault, key, check);
+    } catch (error) {
+      if (!apply) throw error;
+      stateError = { error };
+    }
+    const result = restorePlan({
+      ...facts, key, sessionId: session.id, target: manifest(target.target), chain, overlaps, ops: Object.fromEntries(ops),
+      judge: { prev: judge.prev, broken: judge.broken, changesOverflow: judge.changesOverflow, paths: judge.changes.map(item => item.path) },
+      present: [...present], tree: paths.flatMap(path => {
+        const entry = tree.get(path);
+        return entry ? [{ path, oid: entry.oid, kind: entry.kind }] : [];
+      }),
+    });
+    if (result.fail) throw snapshotReadError(result.fail);
+    if (stateError) throw stateError.error;
+
     const untitledIds = new Set<string>();
     const titleOf = (sessionId: string) => {
       const title = this.deps.session(sessionId)?.title.trim();
       if (!title) untitledIds.add(sessionId);
       return title || '제목 없는 대화';
     };
-    // Identify temporary sessions by ID so regular sessions with identical titles stay visible. The mobile app substitutes a temporary session label for the name.
-    const isTemp = (sessionId: string | undefined) => sessionId !== undefined && this.deps.session(sessionId)?.temporary === true;
-    const others = new Map<string, string>();
-    for (const item of body) if (item.owner !== 'outside' && item.sessionId !== session.id) others.set(item.sessionId, titleOf(item.sessionId));
-
-    // Records in other hidden repositories with overlapping keys (ancestors or descendants of non-Git folders).
-    const overlapPaths = new Set<string>();
-    let overlapAll = false;
-    for (const item of store.checkpointsOfOtherKeysSince(target.key, target.target.at)) {
-      if (!within(target.key, item.key) && !within(item.key, target.key)) continue;
-      if (item.changesOverflow || item.broken) overlapAll = true;
-      for (const change of item.changes) overlapPaths.add(join(item.key, ...change.path.split('/')));
-    }
-
-    const present = await presentPaths(vault, target.key, candidates.filter(item => item.status[0] === 'D').map(item => item.path));
-    // Without a post-operation snapshot, compare the disk with the contents the interrupted operation meant to leave.
-    const intended = new Set<string>();
-    if (noAfter && op!.target) {
-      const found = await vault.steps('match', target.key, candidates.map(({ path }) => ({ path, before: op!.target })));
-      for (const [index, { path }] of candidates.entries()) if (found[index].code === 30) intended.add(path);
-    }
-
-    const items: RestorePlanItem[] = [];
-    for (const candidate of candidates) {
-      const path = candidate.path;
-      const abs = join(target.key, ...path.split('/'));
-      const status = candidate.status[0];
-      // Never delete or write excluded paths. A target missing from the current snapshot but present on disk is now excluded.
-      let action: 'write' | 'trash';
-      if (status === 'D') {
-        if (present.has(path)) continue;
-        action = 'write';
-      } else if (status === 'A') {
-        if (excludedAt(target.target, path)) continue;
-        action = 'trash';
-      } else action = 'write';
-      const reasons = new Map<RestoreProtectReason, string | undefined>();
-      const tempReasons = new Set<RestoreProtectReason>();
-      const untitledReasons = new Set<RestoreProtectReason>();
-      const add = (reason: RestoreProtectReason, sessionTitle?: string) => { if (!reasons.has(reason)) reasons.set(reason, sessionTitle); };
-      // Add reasons naming other sessions by session ID to preserve temporary status too.
-      const addFrom = (reason: RestoreProtectReason, sessionId: string | undefined) => {
-        if (reasons.has(reason)) return;
-        reasons.set(reason, sessionId === undefined ? undefined : titleOf(sessionId));
-        if (sessionId !== undefined && untitledIds.has(sessionId)) untitledReasons.add(reason);
-        if (isTemp(sessionId)) tempReasons.add(reason);
-      };
-      if (status === 'A' && target.target.excludedTruncated) add('unknown');
-      if (unknownAll) add('broken');
-      if (overlapAll || overlapPaths.has(abs)) add('overlap');
-      const explained = changers.get(path) ?? [];
-      if (!explained.length && !noAfter) add('unknown');
-      for (const item of explained) {
-        // If the creating session ran alongside this one, classify only as shared regardless of ownership (outside-turn or another session's turn).
-        if (sharedWithMe(item, [session.id], this.find)) { addFrom('shared', item.sessionId); continue; }
-        // For late deletion confirmation, attribute only that deleted path in the corresponding outside-turn snapshot to this operation. Other paths remain outside-turn changes.
-        if (item.owner === 'outside') { if (op?.late && item.id === op.late.snapshot && op.late.paths.includes(path) && change0(item, path) === 'D') continue; add('outside'); continue; }
-        if (item.owner === 'op') {
-          const made = item.opId ? store.readRestoreOp(item.opId) : undefined;
-          const mine = op ? item.opId === op.id : made?.sessionId === session.id;
-          if (!mine) { if (made && made.sessionId !== session.id) addFrom('other-session', made.sessionId); else add('outside'); }
-          continue;
-        }
-        if (item.sessionId !== session.id) { addFrom('other-session', item.sessionId); continue; }
-        // Keep paths protected on concurrent history or intervening records even if this turn owns the changes and the engine reported them.
-        const peer = sharedPeer(item, this.find);
-        if (peer !== undefined) addFrom('shared', peer || undefined);
-        if (op || !rewindTurns.has(item.turnId)) { add('outside'); continue; }
-        if (item.mixed) add('mixed');
-        if (item.unconfirmed) add('unconfirmed');
-        if (item.broken) add('broken');
-      }
-      // Current contents must match the last record. If the operation being undone was interrupted without a post-operation snapshot, compare with its intended contents.
-      if (noAfter) {
-        if (!intended.has(path)) add('changed');
-      } else if (judgeChanged.has(path)) add('changed');
-      if (!reasons.size) { items.push({ path, group: action === 'trash' ? 'trash' : 'restore' }); continue; }
-      const primary = REASON_ORDER.find(reason => reasons.has(reason))!;
-      const sessionTitle = reasons.get(primary === 'shared' ? 'shared' : 'other-session');
-      items.push({ path, group: 'protect', wouldDo: action, reason: primary, ...(sessionTitle ? { sessionTitle } : {}), ...(tempReasons.size ? { temporary: true as const } : {}),
-        ...protectNote(reasons, untitledReasons) });
-    }
-    for (const path of unknownPresent) {
-      items.push({ path, group: 'protect', wouldDo: 'write', reason: 'changed', note: REASON_NOTES.changed, noteI18n: wire('wireWork.restore.protect.changed') });
-    }
-    items.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const states = await this.nowStates(judge, items);
-    // Use the last record excluding the target and assessment or pre-operation snapshots (op containing only outside-turn changes) as the reference ID for both planning and execution.
-    const base = [...body].reverse().find(item => !(item.stage === 'op' && item.owner === 'outside'));
-    const hash = createHash('sha256').update(JSON.stringify([target.kind, target.target.id, base?.id ?? null, items.map(item => [item.path, item.group, item.wouldDo ?? null, states.get(item.path) ?? null])])).digest('hex');
-    return { ok: true, sessionId: session.id, kind: target.kind, ...(target.turnId ? { turnId: target.turnId } : {}), ...(op ? { opId: op.id } : {}),
-      title: target.title, hash, items, otherSessions: [...others].map(([sessionId, title]) => ({ sessionId, title, ...(this.deps.session(sessionId)?.temporary ? { temporary: true as const } : {}) })) };
+    const isTemp = (sessionId: string) => this.deps.session(sessionId)?.temporary === true;
+    const otherSessions = result.others.map(sessionId => ({ sessionId, title: titleOf(sessionId), ...(isTemp(sessionId) ? { temporary: true as const } : {}) }));
+    const wants = new Map<string, string | null>();
+    const items = result.items.map(({ reasons, want, ...item }): RestorePlanItem => {
+      if (want) wants.set(item.path, want === 'trash' ? null : want === 'branch' ? apply!.branchAfter.id : target.target.id);
+      if (!reasons.length) return item;
+      const list = reasons.map(([reason, id]) => ({
+        reason, title: id === null ? undefined : titleOf(id), untitled: id !== null && untitledIds.has(id),
+      }));
+      const { reason, title } = list[0];
+      return { ...item, reason, ...(title ? { sessionTitle: title } : {}),
+        ...(reasons.some(([, id]) => id !== null && isTemp(id)) ? { temporary: true as const } : {}), ...protectNote(list) };
+    });
+    if (apply) target.wants = wants;
+    return { ok: true, sessionId: session.id, kind: target.kind, ...(apply || target.turnId ? { turnId: target.turnId } : {}), ...(op ? { opId: op.id } : {}),
+      title: target.title, hash: result.hash, items, otherSessions,
+      ...(apply?.worktreeId ? { worktreeId: apply.worktreeId } : {}), ...(apply?.prepMixed ? { prepMixed: true as const } : {}) };
   }
 
-  /**
-   * Apply to the union of original turn changes (post-turn change list) and branch changes from baseline through this reply, fixed at its post-reply checkpoint.
-   * Use post-reply contents for branch changes (absence for deletions) and pre-turn contents for original-only changes. Leave all other paths untouched.
-   * Skip matches. Protect paths changed since the original turn except by that turn itself (confirmed and unmixed) or prior applies from the same branch.
-   * Use later for subsequent turns and restores, standard restore reasons for outside-turn, other-session, mixed or missing history, and changed for current contents differing from the last record.
-   */
-  private async judgeApply(target: SnapshotTarget, judge: CheckpointRecord): Promise<RestorePlan> {
-    const { store, vault } = this.deps;
-    const branch = target.session;
-    const origin = target.origin!;
+  private async applyFacts(target: SnapshotTarget, peers: ReturnType<typeof peerReader>): Promise<ApplyFacts> {
+    const { vault } = this.deps;
     const apply = target.apply!;
-    const chain = store.checkpointsSince(target.target.id).filter(item => item.id !== judge.id);
-    let unknownAll = judge.broken === true || (judge.prev === undefined && chain.length > 0);
-    let previous = target.target.id;
-    for (const item of chain) {
-      // As in judge, a gap protects all paths regardless of the change list.
-      if (item.prev !== previous || item.changesOverflow || item.broken) unknownAll = true;
-      previous = item.id;
-    }
-    if (judge.changesOverflow || (chain.length ? judge.prev !== chain[chain.length - 1].id : judge.prev !== target.target.id)) unknownAll = true;
-    const changers = new Map<string, CheckpointRecord[]>();
-    for (const item of chain) for (const change of item.changes) changers.set(change.path, [...changers.get(change.path) ?? [], item]);
-    const judgeChanged = new Set(judge.changes.map(item => item.path));
-    // Sessions using fallback titles. Avoid mixing Korean default titles into translated text.
-    const untitledIds = new Set<string>();
-    const titleOf = (sessionId: string) => {
-      const title = this.deps.session(sessionId)?.title.trim();
-      if (!title) untitledIds.add(sessionId);
-      return title || '제목 없는 대화';
-    };
-    // Identify temporary sessions by ID so regular sessions with identical titles stay visible. The mobile app substitutes a temporary session label for the name.
-    const isTemp = (sessionId: string | undefined) => sessionId !== undefined && this.deps.session(sessionId)?.temporary === true;
-    const others = new Map<string, string>();
-    for (const item of chain) if (item.owner !== 'outside' && item.sessionId !== origin.id && item.sessionId !== branch.id) others.set(item.sessionId, titleOf(item.sessionId));
-
-    const overlapPaths = new Set<string>();
-    let overlapAll = false;
-    for (const item of store.checkpointsOfOtherKeysSince(target.key, target.target.at)) {
-      if (!within(target.key, item.key) && !within(item.key, target.key)) continue;
-      if (item.changesOverflow || item.broken) overlapAll = true;
-      for (const change of item.changes) overlapPaths.add(join(item.key, ...change.path.split('/')));
-    }
-
-    const branchChanges = new Map((await vault.diffSnapshots(apply.diffBase, apply.branchAfter)).map(item => [item.path, item.status[0]] as const));
-    const paths = [...new Set([...apply.originChanges.map(item => item.path), ...branchChanges.keys()])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const originPaths = apply.originChanges.map(item => item.path);
+    const branchChanges = await vault.diffSnapshots(apply.diffBase, apply.branchAfter);
+    const branch = new Map(branchChanges.map(item => [item.path, item.status[0]] as const));
+    const paths = [...new Set([...originPaths, ...branch.keys()])].sort();
     if (paths.length > APPLY_PATHS) throw new WireError(wire('wireWork.restore.applyPathLimit', { count: paths.length.toLocaleString('en-US'), limit: APPLY_PATHS.toLocaleString('en-US') }), `적용할 경로가 ${paths.length.toLocaleString('en-US')}개라 한도(${APPLY_PATHS.toLocaleString('en-US')}개)를 넘었어.`);
 
-    const wants = new Map<string, string | null>();
-    const originPaths = new Set(apply.originChanges.map(item => item.path));
-    const items: RestorePlanItem[] = [];
-    // Never delete or write paths excluded from the original pre-turn snapshot.
     const usable = paths.filter(path => !excludedAt(target.target, path) && safeParts(path));
-    // Deleted in the branch: compare with absence. Changed there: with the branch file. Otherwise with the original before the turn.
     const found = await vault.steps('match', target.key, usable.map(path => ({ path,
-      before: !branchChanges.has(path) ? target.target.id : branchChanges.get(path) === 'D' ? undefined : apply.branchAfter.id })));
-    for (const [index, path] of usable.entries()) {
-      const abs = join(target.key, ...path.split('/'));
-      const fromBranch = branchChanges.has(path);
-      const status = branchChanges.get(path);
-      const now = found[index];
-      // Check the manifest for actual branch deletions. Exclusions (size, failed checks, special files) or a truncated exclusion list make deletion uncertain. Never propose deleting the original in that case.
-      if (fromBranch && status === 'D' && (excludedAt(apply.branchAfter, path) || apply.branchAfter.excludedTruncated)) {
-        if (!now.kind) continue;
-        items.push({ path, group: 'protect', reason: 'branch-excluded', note: REASON_NOTES['branch-excluded'], noteI18n: wire('wireWork.restore.protect.branchExcluded'), source: 'branch', branchStatus: 'D' });
-        continue;
-      }
-      if (now.fail) throw snapshotReadError(now.fail);
-      if (fromBranch && status !== 'D' && !now.before) continue;
-      if (now.code === 30) continue;
-      const action: 'write' | 'trash' = now.before ? 'write' : 'trash';
-      wants.set(path, now.before ? fromBranch ? apply.branchAfter.id : target.target.id : null);
-      const reasons = new Map<RestoreProtectReason, string | undefined>();
-      const tempReasons = new Set<RestoreProtectReason>();
-      const untitledReasons = new Set<RestoreProtectReason>();
-      const add = (reason: RestoreProtectReason, sessionTitle?: string) => { if (!reasons.has(reason)) reasons.set(reason, sessionTitle); };
-      // Add reasons naming other sessions by session ID to preserve temporary status too.
-      const addFrom = (reason: RestoreProtectReason, sessionId: string | undefined) => {
-        if (reasons.has(reason)) return;
-        reasons.set(reason, sessionId === undefined ? undefined : titleOf(sessionId));
-        if (sessionId !== undefined && untitledIds.has(sessionId)) untitledReasons.add(reason);
-        if (isTemp(sessionId)) tempReasons.add(reason);
-      };
-      if (unknownAll) add('broken');
-      if (overlapAll || overlapPaths.has(abs)) add('overlap');
-      for (const item of changers.get(path) ?? []) {
-        if (sharedWithMe(item, [origin.id, branch.id], this.find)) { addFrom('shared', item.sessionId); continue; }
-        if (item.owner === 'outside') { add('outside'); continue; }
-        if (item.owner === 'op') {
-          const made = item.opId ? store.readRestoreOp(item.opId) : undefined;
-          if (!made) { add('outside'); continue; }
-          if (made.sessionId === branch.id) continue;
-          if (made.sessionId === origin.id) add('later'); else addFrom('other-session', made.sessionId);
-          continue;
-        }
-        if (item.sessionId !== origin.id) { addFrom('other-session', item.sessionId); continue; }
-        if (item.turnId !== apply.originTurn.id) { add('later'); continue; }
-        const peer = sharedPeer(item, this.find);
-        if (peer !== undefined) addFrom('shared', peer || undefined);
-        if (item.mixed) add('mixed');
-        if (item.unconfirmed) add('unconfirmed');
-        if (item.broken) add('broken');
-      }
-      // If the original post-turn, branch post-reply or baseline record indicates concurrency, protect the corresponding paths for the same reason.
-      const originPeer = originPaths.has(path) ? sharedPeer(apply.originAfter, this.find) : undefined;
-      const branchPeer = fromBranch ? (sharedPeer(apply.branchAfter, this.find) ?? sharedPeer(apply.diffBase, this.find)) : undefined;
-      const sharedWith = originPeer ?? branchPeer;
-      if (sharedWith !== undefined) {
-        const list = originPeer !== undefined ? peerIds(apply.originAfter, this.find) : (sharedPeer(apply.branchAfter, this.find) !== undefined ? peerIds(apply.branchAfter, this.find) : peerIds(apply.diffBase, this.find));
-        addFrom('shared', list?.length ? list[0] : undefined);
-      }
-      if (judgeChanged.has(path)) add('changed');
-      const source: 'branch' | 'origin' = fromBranch ? 'branch' : 'origin';
-      const extra = { source, ...(status ? { branchStatus: status } : {}) };
-      if (!reasons.size) { items.push({ path, group: action === 'trash' ? 'trash' : 'restore', ...extra }); continue; }
-      const primary = REASON_ORDER.find(reason => reasons.has(reason))!;
-      const sessionTitle = reasons.get(primary === 'shared' ? 'shared' : 'other-session');
-      items.push({ path, group: 'protect', wouldDo: action, reason: primary, ...(sessionTitle ? { sessionTitle } : {}), ...(tempReasons.size ? { temporary: true as const } : {}), ...extra,
-        ...protectNote(reasons, untitledReasons) });
-    }
-    target.wants = wants;
-    items.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const states = await this.nowStates(judge, items);
-    const base = [...chain].reverse().find(item => !(item.stage === 'op' && item.owner === 'outside'));
-    const hash = createHash('sha256').update(JSON.stringify([target.kind, target.target.id, apply.branchAfter.id, base?.id ?? null, apply.diffBase.id, items.map(item => [item.path, item.group, item.wouldDo ?? null, item.source ?? null, states.get(item.path) ?? null])])).digest('hex');
-    return { ok: true, sessionId: branch.id, kind: 'apply', turnId: target.turnId!, title: target.title, hash, items, otherSessions: [...others].map(([sessionId, title]) => ({ sessionId, title, ...(this.deps.session(sessionId)?.temporary ? { temporary: true as const } : {}) })),
-      ...(apply.worktreeId ? { worktreeId: apply.worktreeId } : {}), ...(apply.prepMixed ? { prepMixed: true as const } : {}) };
+      before: !branch.has(path) ? target.target.id : branch.get(path) === 'D' ? undefined : apply.branchAfter.id })));
+    return {
+      kind: 'apply', originId: target.origin!.id, originTurnId: apply.originTurn.id, originPaths, branchChanges,
+      originAfter: peers(apply.originAfter), branchAfter: { ...manifest(apply.branchAfter), ...peers(apply.branchAfter) },
+      diffBase: { id: apply.diffBase.id, ...peers(apply.diffBase) },
+      usable: usable.map((path, i) => ({ ...matchFacts(path, found[i]), fail: found[i].fail })),
+    };
   }
 
   // ---- Execution ----
@@ -856,7 +665,7 @@ export class RestoreService {
         before = snapshot.record;
         op.before = before.id;
         store.saveRestoreOp(op);
-        plan = omitted ? await this.judge(target, before, omitted, current) : await this.judgeAny(target, before);
+        plan = await this.judge(target, before, omitted, current);
       }
       if (!plan.ok) return this.fail(op, plan.reason ?? '계획을 다시 세우지 못했어.', plan.reasonI18n);
       if (plan.hash !== input.planHash) return this.fail(op, '그사이 바뀌었어. 다시 열어 줘.');

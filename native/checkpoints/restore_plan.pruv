@@ -1,0 +1,498 @@
+// Restore planning. String IDs in reasons and hash inputs are JSON node indices.
+pub struct RpReply { code: i64, value: String }
+
+fn rp_ids(d: crate::json::JsonDocument, obj: i64, key: str) -> [i64] ! alloc {
+  return cm_ids(d,cm_field(d,obj,key));
+}
+
+fn rp_set(d: crate::json::JsonDocument, obj: i64, key: str) -> HashSet<String> ! alloc {
+  let ids: [i64] = rp_ids(d,obj,key);
+  let mut out: HashSet<String> = set_new::<String>();
+  for i in 0..len(ids) {
+    let id: String = gj_string(d,ids[i]);
+    wd_add_set(inout out,id);
+  }
+  return move out;
+}
+
+fn rp_excluded(paths: HashSet<String>, path: str) -> bool {
+  if set_contains::<String>(paths,path) { return true; }
+  for i in 0..len(path) {
+    if path[i] == 47 && set_contains::<String>(paths,path_view(path,0,i+1)) { return true; }
+  }
+  return false;
+}
+
+// -2 means no evidence of concurrency, -1 means shared without a named peer.
+struct RpPeers { first: i64, mine: bool }
+
+fn rp_peers(d: crate::json::JsonDocument, obj: i64, session: str, origin: str, apply: bool) -> RpPeers ! alloc {
+  let mut first: i64 = -2;
+  let mut mine: bool = false;
+  for pass in 0..2 {
+    let ids: [i64] = rp_ids(d,obj,if pass == 0 { "peers" } else { "concurrent" });
+    for i in 0..len(ids) {
+      if first == -2 { first = ids[i]; }
+      if gj_is(d,ids[i],session) || (apply && gj_is(d,ids[i],origin)) { mine = true; }
+    }
+  }
+  if first == -2 && (cm_true(d,obj,"peersOverflow") || cm_true(d,obj,"concurrentOverflow") || cm_true(d,obj,"interleaved")) {
+    first = -1;
+  }
+  return RpPeers { first: first, mine: mine };
+}
+
+pub fn rp_concurrent(json: str) -> bool ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(json));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return true; }
+    crate::json::JsonParse::Parsed(d) => {
+      let peers: RpPeers = rp_peers(d,0,"","",false);
+      return peers.first != -2;
+    }
+  }
+}
+
+fn rp_rewind(d: crate::json::JsonDocument) -> HashSet<String> ! alloc {
+  let turns: [i64] = rp_ids(d,0,"turns");
+  let target: String = cm_str(d,0,"turnId");
+  let mut at: i64 = -1;
+  for i in 0..len(turns) {
+    if gj_is(d,turns[i],target) { at = i; break; }
+  }
+  let mut out: HashSet<String> = set_new::<String>();
+  if at < 0 && cm_field(d,0,"turnId") >= 0 && gj_is(d,cm_field(d,0,"lastCanceled"),target) {
+    wd_add_set(inout out,target);
+  } else {
+    for i in 0..len(turns) {
+      if i >= at {
+        let turn: String = gj_string(d,turns[i]);
+        wd_add_set(inout out,turn);
+      }
+    }
+  }
+  return move out;
+}
+
+fn rp_starts(text: str, first: i64) -> bool {
+  let bytes: ref [u8] = str_bytes(text);
+  return len(bytes) > 0 && bytes[0] == first;
+}
+
+struct RpHistory { other: i64, shared: i64, later: bool, mixed: bool, unconfirmed: bool, outside: bool }
+
+fn rp_empty() -> RpHistory {
+  return RpHistory { other: -1, shared: -2, later: false, mixed: false, unconfirmed: false, outside: false };
+}
+
+fn rp_merge(a: RpHistory, b: RpHistory) -> RpHistory {
+  return RpHistory { other: if a.other >= 0 { a.other } else { b.other },
+    shared: if a.shared != -2 { a.shared } else { b.shared }, later: a.later || b.later,
+    mixed: a.mixed || b.mixed, unconfirmed: a.unconfirmed || b.unconfirmed, outside: a.outside || b.outside };
+}
+
+fn rp_owner(d: crate::json::JsonDocument, record: i64, session: str, origin: str, apply: bool,
+            turns: HashSet<String>, ops: HashMap<String,i64>) -> RpHistory ! alloc {
+  let mut h: RpHistory = rp_empty();
+  let owner: String = cm_str(d,record,"owner");
+  let sid: i64 = cm_field(d,record,"sessionId");
+  let peer: RpPeers = rp_peers(d,record,session,origin,apply);
+  if !gj_is(d,sid,session) && !(apply && gj_is(d,sid,origin)) && peer.mine {
+    h.shared = sid;
+    return move h;
+  }
+  if owner == "outside" { h.outside = true; return move h; }
+  let op: i64 = cm_field(d,0,"op");
+  if owner == "op" {
+    let id: String = cm_str(d,record,"opId");
+    let mut made: i64 = -1;
+    if let Some(found) = map_get::<String,i64>(ops,id) { made = found; }
+    if apply {
+      if made < 0 { h.outside = true; }
+      else if !gj_is(d,made,session) {
+        if gj_is(d,made,origin) { h.later = true; } else { h.other = made; }
+      }
+    } else {
+      let mine: bool = if op >= 0 { gj_is(d,cm_field(d,op,"id"),id) } else { gj_is(d,made,session) };
+      if !mine {
+        if made >= 0 && !gj_is(d,made,session) { h.other = made; } else { h.outside = true; }
+      }
+    }
+    return move h;
+  }
+  if !gj_is(d,sid,origin) { h.other = sid; return move h; }
+  let turn: String = cm_str(d,record,"turnId");
+  if apply && !gj_is(d,cm_field(d,0,"originTurnId"),turn) { h.later = true; return move h; }
+  h.shared = peer.first;
+  if h.shared >= 0 && !gj_full(d,h.shared) { h.shared = -1; }
+  if !apply && (op >= 0 || !set_contains::<String>(turns,turn)) { h.outside = true; return move h; }
+  h.mixed = cm_true(d,record,"mixed");
+  h.unconfirmed = cm_true(d,record,"unconfirmed");
+  return move h;
+}
+
+struct RpChain {
+  broken: bool, base: i64, others: [u8], history: HashMap<String,RpHistory>,
+  overlap_all: bool, overlaps: HashSet<String>
+}
+
+fn rp_gap(prior: bool, broken: bool, overflow: bool, follows: bool) -> bool
+  ensures result == (prior || broken || overflow || !follows)
+{
+  return prior || broken || overflow || !follows;
+}
+
+// Fold changers in chain order, preserving the first session for each reason.
+fn rp_chain(d: crate::json::JsonDocument, apply: bool) -> RpChain ! alloc {
+  let session: String = cm_str(d,0,"sessionId");
+  let origin: String = if apply { cm_str(d,0,"originId") } else { string_from(session) };
+  let turns: HashSet<String> = rp_rewind(d);
+  let late: i64 = cm_field(d,cm_field(d,0,"op"),"late");
+  let confirmed: HashSet<String> = rp_set(d,late,"paths");
+  let entries: Vec<MsMember> = ms_members(d,cm_field(d,0,"ops"));
+  let mut ops: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(entries) {
+    let entry: ref MsMember = vec_get::<MsMember>(entries,i);
+    if len(ops) < MAX_LEN { ops = map_insert::<String,i64>(move ops,string_from(entry.key),entry.value); }
+  }
+  let mut history: HashMap<String,RpHistory> = map_new::<String,RpHistory>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut others: [u8] = alloc(0,0);
+  let mut base: i64 = -1;
+  let mut broken: bool = false;
+  let mut previous: String = cm_str(d,cm_field(d,0,"target"),"id");
+  let records: [i64] = rp_ids(d,0,"chain");
+  for i in 0..len(records) {
+    let r: i64 = records[i];
+    broken = rp_gap(broken,cm_true(d,r,"broken"),cm_true(d,r,"changesOverflow"),gj_is(d,cm_field(d,r,"prev"),previous));
+    previous = cm_str(d,r,"id");
+    let outside: bool = gj_tag(d,cm_field(d,r,"owner"),"outside");
+    if !outside || !gj_tag(d,cm_field(d,r,"stage"),"op") { base = cm_field(d,r,"id"); }
+    let sid: String = cm_str(d,r,"sessionId");
+    if !outside && !string_eq(sid,session) && !string_eq(sid,origin) && !set_contains::<String>(seen,sid) {
+      wd_add_set(inout seen,sid);
+      if len(others) > 0 { gj(inout others,","); }
+      si_raw(inout others,d,cm_field(d,r,"sessionId"));
+    }
+    let h: RpHistory = rp_owner(d,r,session,origin,apply,turns,ops);
+    let is_late: bool = outside && h.outside && gj_is(d,cm_field(d,late,"snapshot"),previous);
+    let mut processed: HashSet<String> = set_new::<String>();
+    let changes: [i64] = rp_ids(d,r,"changes");
+    for j in 0..len(changes) {
+      // The status letter, then the path.
+      let raw: String = gj_string(d,changes[j]);
+      if len(raw) == 0 { continue; }
+      let path: String = string_from(path_view(raw,1,len(raw)));
+      let mut next: RpHistory = rp_empty();
+      let mut exempt: bool = false;
+      if is_late {
+        if set_contains::<String>(processed,path) { continue; }
+        wd_add_set(inout processed,path);
+        exempt = rp_starts(raw,68) && set_contains::<String>(confirmed,path);
+      }
+      if let Some(prior) = map_get::<String,RpHistory>(history,path) { next = rp_merge(prior,next); }
+      if !exempt { next = rp_merge(next,h); }
+      if len(history) < MAX_LEN { history = map_insert::<String,RpHistory>(move history,move path,move next); }
+    }
+  }
+  let judge: i64 = cm_field(d,0,"judge");
+  broken = rp_gap(broken,cm_true(d,judge,"broken"),cm_true(d,judge,"changesOverflow"),gj_is(d,cm_field(d,judge,"prev"),previous));
+  let mut all: bool = false;
+  let mut overlaps: HashSet<String> = set_new::<String>();
+  let scopes: [i64] = rp_ids(d,0,"overlaps");
+  for i in 0..len(scopes) {
+    let key: String = cm_str(d,scopes[i],"key");
+    if cm_true(d,scopes[i],"changesOverflow") || cm_true(d,scopes[i],"broken") { all = true; }
+    let paths: [i64] = rp_ids(d,scopes[i],"paths");
+    for j in 0..len(paths) {
+      let rel: String = gj_string(d,paths[j]);
+      let abs: String = join(is_windows(),key,rel);
+      wd_add_set(inout overlaps,abs);
+    }
+  }
+  return RpChain { broken: broken, base: base, others: move others, history: move history,
+    overlap_all: all, overlaps: move overlaps };
+}
+
+// Keep the raw path node for JSON.stringify-compatible hashing.
+struct RpPath { path: String, node: i64, status: String, branch: bool, now: i64, uncertain: bool }
+
+fn rp_index(d: crate::json::JsonDocument, key: str) -> HashMap<String,i64> ! alloc {
+  let ids: [i64] = rp_ids(d,0,key);
+  let mut out: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(ids) {
+    if len(out) < MAX_LEN { out = map_insert::<String,i64>(move out,cm_str(d,ids[i],"path"),ids[i]); }
+  }
+  return move out;
+}
+
+fn rp_paths(d: crate::json::JsonDocument, apply: bool) -> Vec<RpPath> ! alloc {
+  let unknown: HashSet<String> = rp_set(d,0,"unknownTrash");
+  let changes: HashMap<String,i64> = rp_index(d,"branchChanges");
+  let mut out: Vec<RpPath> = vec_new::<RpPath>();
+  for pass in 0..2 {
+    if apply && pass == 1 { break; }
+    let field: str = if apply { "usable" } else if pass == 0 { "candidates" } else { "unknownMatches" };
+    let ids: [i64] = rp_ids(d,0,field);
+    for i in 0..len(ids) {
+      let id: i64 = ids[i];
+      let node: i64 = cm_field(d,id,"path");
+      let path: String = gj_string(d,node);
+      let mut branch: bool = false;
+      let mut uncertain: bool = false;
+      let mut status: String = string_new();
+      if apply {
+        if let Some(change) = map_get::<String,i64>(changes,path) {
+          branch = true;
+          let raw: String = cm_str(d,change,"status");
+          status = string_from(path_view(raw,0,1));
+        }
+      } else if pass == 0 {
+        if set_contains::<String>(unknown,path) { continue; }
+        status = cm_str(d,id,"status");
+      } else {
+        if !cm_true(d,id,"before") { continue; }
+        if cm_true(d,id,"kind") {
+          if cm_true(d,id,"matches") { continue; }
+          uncertain = true;
+        } else { status = string_from("D"); }
+      }
+      if len(out) < MAX_LEN {
+        out = vec_push::<RpPath>(move out,RpPath { path: move path, node: node, status: move status,
+          branch: branch, now: id, uncertain: uncertain });
+      }
+    }
+  }
+  vec_sort_by::<RpPath>(inout out,|a: RpPath, b: RpPath| -> i64 { return ot_cmp16(a.path,b.path); });
+  return move out;
+}
+
+struct RpReasons {
+  other: i64, shared: i64, later: bool, mixed: bool, unconfirmed: bool, outside: bool,
+  changed: bool, overlap: bool, broken: bool, branch_excluded: bool, unknown: bool
+}
+
+// Ordinary paths use the last recorded contents, or the intended result of an interrupted operation.
+fn rp_reasons(h: RpHistory, chain: RpChain, abs: str, path: str, changed: HashSet<String>,
+              no_after: bool, intended: HashSet<String>, unknown: bool) -> RpReasons
+  ensures result.broken == chain.broken
+  ensures result.overlap == (chain.overlap_all || set_contains::<String>(chain.overlaps,abs))
+  ensures result.changed == ((!no_after && set_contains::<String>(changed,path)) || (no_after && !set_contains::<String>(intended,path)))
+  ensures result.other == h.other && result.shared == h.shared && result.later == h.later
+  ensures result.mixed == h.mixed && result.unconfirmed == h.unconfirmed && result.outside == h.outside
+  ensures result.unknown == unknown && !result.branch_excluded
+{
+  return RpReasons { other: h.other, shared: h.shared, later: h.later, mixed: h.mixed,
+    unconfirmed: h.unconfirmed, outside: h.outside,
+    changed: if no_after { !set_contains::<String>(intended,path) } else { set_contains::<String>(changed,path) },
+    overlap: chain.overlap_all || set_contains::<String>(chain.overlaps,abs),
+    broken: chain.broken, branch_excluded: false, unknown: unknown };
+}
+
+// These two outcomes bypass history in the original planner.
+fn rp_special(excluded: bool) -> RpReasons
+  ensures result.branch_excluded == excluded && result.changed == !excluded
+  ensures !result.broken && !result.overlap && !result.unknown
+  ensures result.other < 0 && result.shared == -2 && !result.later && !result.mixed && !result.unconfirmed && !result.outside
+{
+  return RpReasons { other: -1, shared: -2, later: false, mixed: false, unconfirmed: false,
+    outside: false, changed: !excluded, overlap: false, broken: false, branch_excluded: excluded, unknown: false };
+}
+
+fn rp_group(r: RpReasons, trash: bool) -> String ! alloc
+  ensures string_eq(result,"protect") == (r.other >= 0 || r.shared != -2 || r.later || r.mixed || r.unconfirmed
+    || r.outside || r.changed || r.overlap || r.broken || r.branch_excluded || r.unknown)
+{
+  if r.other >= 0 || r.shared != -2 || r.later || r.mixed || r.unconfirmed || r.outside
+    || r.changed || r.overlap || r.broken || r.branch_excluded || r.unknown { return string_from("protect"); }
+  if trash { return string_from("trash"); }
+  return string_from("restore");
+}
+
+fn rp_reason(inout out: [u8], d: crate::json::JsonDocument, reason: str, sid: i64) -> () ! alloc {
+  if len(out) > 0 { gj(inout out,","); }
+  si_quoted(inout out,"[",reason);
+  gj(inout out,",");
+  si_raw(inout out,d,sid);
+  gj(inout out,"]");
+}
+
+// The first emitted reason supplies the primary reason and session title.
+fn rp_order(inout out: [u8], d: crate::json::JsonDocument, r: RpReasons) -> () ! alloc {
+  let mut list: [u8] = alloc(0,0);
+  if r.other >= 0 { rp_reason(inout list,d,"other-session",r.other); }
+  if r.shared != -2 { rp_reason(inout list,d,"shared",r.shared); }
+  if r.later { rp_reason(inout list,d,"later",-1); }
+  if r.mixed { rp_reason(inout list,d,"mixed",-1); }
+  if r.unconfirmed { rp_reason(inout list,d,"unconfirmed",-1); }
+  if r.outside { rp_reason(inout list,d,"outside",-1); }
+  if r.changed { rp_reason(inout list,d,"changed",-1); }
+  if r.overlap { rp_reason(inout list,d,"overlap",-1); }
+  if r.broken { rp_reason(inout list,d,"broken",-1); }
+  if r.branch_excluded { rp_reason(inout list,d,"branch-excluded",-1); }
+  if r.unknown { rp_reason(inout list,d,"unknown",-1); }
+  gj(inout out,",\"reasons\":[");
+  gj_bytes(inout out,list);
+  gj(inout out,"]");
+}
+
+fn rp_hash_start(inout data: [u8], d: crate::json::JsonDocument, apply: bool, base: i64) -> () ! alloc {
+  gj(inout data,"[");
+  si_raw(inout data,d,cm_field(d,0,"kind"));
+  gj(inout data,",");
+  si_raw(inout data,d,cm_field(d,cm_field(d,0,"target"),"id"));
+  if apply {
+    gj(inout data,",");
+    si_raw(inout data,d,cm_field(d,cm_field(d,0,"branchAfter"),"id"));
+  }
+  gj(inout data,",");
+  si_raw(inout data,d,base);
+  if apply {
+    gj(inout data,",");
+    si_raw(inout data,d,cm_field(d,cm_field(d,0,"diffBase"),"id"));
+  }
+  gj(inout data,",[");
+}
+
+fn rp_state(d: crate::json::JsonDocument, tree: HashMap<String,i64>, path: str, present: bool) -> String ! alloc {
+  let mut node: i64 = -1;
+  if let Some(found) = map_get::<String,i64>(tree,path) { node = found; }
+  let mut state: String = if cm_field(d,node,"oid") < 0 { string_from("-") } else { cm_str(d,node,"oid") };
+  wr_add(inout state,":");
+  if cm_field(d,node,"kind") < 0 { wr_add(inout state,"-"); }
+  else {
+    let kind: String = cm_str(d,node,"kind");
+    wr_add(inout state,kind);
+  }
+  wr_add(inout state,if present { ":1" } else { ":0" });
+  return move state;
+}
+
+fn rp_item(inout out: [u8], inout data: [u8], d: crate::json::JsonDocument, p: RpPath, r: RpReasons,
+           apply: bool, trash: bool, state: str) -> () ! alloc {
+  let group: String = rp_group(r,trash);
+  let action: str = if trash { "trash" } else { "write" };
+  let source: str = if p.branch { "branch" } else { "origin" };
+  let would: bool = group == "protect" && !r.branch_excluded;
+  if len(out) > 0 { gj(inout out,","); gj(inout data,","); }
+  gj(inout out,"{\"path\":");
+  si_raw(inout out,d,p.node);
+  si_quoted(inout out,",\"group\":",group);
+  if would { si_quoted(inout out,",\"wouldDo\":",action); }
+  if apply {
+    si_quoted(inout out,",\"source\":",source);
+    if len(p.status) > 0 { si_quoted(inout out,",\"branchStatus\":",p.status); }
+    if !r.branch_excluded {
+      let want: str = if trash { "trash" } else if p.branch { "branch" } else { "target" };
+      si_quoted(inout out,",\"want\":",want);
+    }
+  }
+  rp_order(inout out,d,r);
+  gj(inout out,"}");
+
+  // Use the caller's JSON.stringify spelling, including short escapes for C0 controls.
+  gj(inout data,"[");
+  si_raw(inout data,d,p.node);
+  si_quoted(inout data,",",group);
+  if would { si_quoted(inout data,",",action); } else { gj(inout data,",null"); }
+  if apply { si_quoted(inout data,",",source); }
+  si_quoted(inout data,",",state);
+  gj(inout data,"]");
+}
+
+fn rp_bad() -> RpReply ! alloc {
+  return RpReply { code: 1, value: string_new() };
+}
+
+fn rp_plan(d: crate::json::JsonDocument) -> RpReply ! alloc
+  requires crate::json::doc_members(d)
+{
+  let kind: String = si_string(d,si_get(d,0,"kind"));
+  let apply: bool = kind == "apply";
+  if !apply && kind != "rewind" && kind != "undo" { return rp_bad(); }
+  let chain: RpChain = rp_chain(d,apply);
+  let paths: Vec<RpPath> = rp_paths(d,apply);
+  let key: String = cm_str(d,0,"key");
+  let present: HashSet<String> = rp_set(d,0,"present");
+  let tree: HashMap<String,i64> = rp_index(d,"tree");
+  let changed: HashSet<String> = rp_set(d,cm_field(d,0,"judge"),"paths");
+  let no_after: bool = cm_true(d,cm_field(d,0,"op"),"noAfter");
+  let intended: HashSet<String> = rp_set(d,0,"intended");
+  let manifest: i64 = cm_field(d,0,if apply { "branchAfter" } else { "target" });
+  let excluded: HashSet<String> = rp_set(d,manifest,"excluded");
+  let truncated: bool = cm_true(d,manifest,"excludedTruncated");
+  let origin: HashSet<String> = rp_set(d,0,"originPaths");
+  let after: RpPeers = rp_peers(d,cm_field(d,0,"originAfter"),"","",false);
+  let branch: RpPeers = rp_peers(d,cm_field(d,0,"branchAfter"),"","",false);
+  let baseline: RpPeers = rp_peers(d,cm_field(d,0,"diffBase"),"","",false);
+
+  let mut items: [u8] = alloc(0,0);
+  let mut data: [u8] = alloc(0,0);
+  rp_hash_start(inout data,d,apply,chain.base);
+  for i in 0..len(paths) {
+    let p: ref RpPath = vec_get::<RpPath>(paths,i);
+    let exists_now: bool = set_contains::<String>(present,p.path);
+    let deleted: bool = rp_starts(p.status,68);
+    let mut trash: bool = false;
+    let mut branch_excluded: bool = false;
+    if apply {
+      branch_excluded = p.branch && deleted && (truncated || rp_excluded(excluded,p.path));
+      if branch_excluded {
+        if !cm_true(d,p.now,"kind") { continue; }
+      } else {
+        let failure: i64 = cm_field(d,p.now,"fail");
+        let fail: i64 = if failure >= 0 { si_int(d,failure) } else { 0 };
+        if fail != 0 {
+          let mut error: [u8] = alloc(0,0);
+          gj(inout error,"{\"items\":[],\"others\":[],\"hash\":\"\",\"fail\":");
+          gj_number(inout error,fail);
+          gj(inout error,"}");
+          return RpReply { code: 0, value: lossy(error) };
+        }
+        trash = !cm_true(d,p.now,"before");
+        if (p.branch && !deleted && trash) || cm_true(d,p.now,"matches") { continue; }
+      }
+    } else {
+      trash = rp_starts(p.status,65);
+      if (deleted && exists_now) || (trash && rp_excluded(excluded,p.path)) { continue; }
+    }
+    let state: String = rp_state(d,tree,p.path,exists_now);
+    if p.uncertain || branch_excluded {
+      rp_item(inout items,inout data,d,p,rp_special(branch_excluded),apply,false,state);
+      continue;
+    }
+    let mut h: RpHistory = rp_empty();
+    let mut explained: bool = false;
+    if let Some(found) = map_get::<String,RpHistory>(chain.history,p.path) {
+      h = rp_merge(found,h);
+      explained = true;
+    }
+    if apply && h.shared == -2 {
+      if set_contains::<String>(origin,p.path) && after.first != -2 { h.shared = after.first; }
+      else if p.branch { h.shared = if branch.first != -2 { branch.first } else { baseline.first }; }
+    }
+    let abs: String = join(is_windows(),key,p.path);
+    let unknown: bool = !apply && ((trash && truncated) || (!explained && !no_after));
+    let reasons: RpReasons = rp_reasons(h,chain,abs,p.path,changed,no_after,intended,unknown);
+    rp_item(inout items,inout data,d,p,reasons,apply,trash,state);
+  }
+  gj(inout data,"]]");
+  let hash: String = w_sha(data);
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"{\"items\":[");
+  gj_bytes(inout out,items);
+  gj(inout out,"],\"others\":[");
+  gj_bytes(inout out,chain.others);
+  si_quoted(inout out,"],\"hash\":",hash);
+  gj(inout out,",\"fail\":0}");
+  return RpReply { code: 0, value: lossy(out) };
+}
+
+// Exported as restorePlan.
+pub fn restore_plan(json: str) -> RpReply ! alloc {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(str_bytes(json));
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return rp_bad(); }
+    crate::json::JsonParse::Parsed(d) => { return rp_plan(d); }
+  }
+}
