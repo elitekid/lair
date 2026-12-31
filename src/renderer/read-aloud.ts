@@ -648,7 +648,8 @@ export function renderReadSettings(): void {
   }
   setComputerVoiceNote(none);
   let text = composerText('composer.read.settingsDesc');
-  if (!available) text = none;
+  // Where the computer voice row is drawn it already says so.
+  if (!available) text = window.lair.voice ? '' : none;
   else if (missing) text += ` ${composerText('composer.read.missingVoice')}`;
   state.textContent = text;
 }
