@@ -1,10 +1,56 @@
 import { addAbortListener } from 'node:events';
+import { t } from '../shared/i18n/desktop-system';
+import { network, type NetworkSettings } from '../host/network';
 import type { PathReader } from '../logic/icon-pack';
-import { requireAssets, type StopFlag, type Verifier } from '../host/assets-native';
+import { requireAssets, type StopFlag, type UpdateReply, type Verifier } from '../host/assets-native';
 export { requireAssets, type FeedFacts } from '../host/assets-native';
 
-// Full, unsatisfiable range and partial responses in Pruv receive and Transfer order.
+// Full, unsatisfiable range and partial responses in Pruv receive order.
 export const responseCodes = [200, 416, 206];
+
+// Wait for native close even on cancellation. A download may be resumed immediately afterwards.
+export async function updateRequest(
+  signal: AbortSignal | undefined,
+  kind: 'feed' | 'asset',
+  run: (stop: StopFlag, net: NetworkSettings) => Promise<UpdateReply>,
+): Promise<UpdateReply> {
+  signal?.throwIfAborted();
+  const stop = new (requireAssets().PruvCancel)();
+  const subscription = signal && addAbortListener(signal, () => stop.cancel());
+  try {
+    const reply = await run(stop, network());
+    signal?.throwIfAborted();
+    const { code, status, url } = reply;
+    const feed = kind === 'feed';
+    switch (code) {
+      case 0: return reply;
+      case 1: throw new Error(t('desktopSystem.update.downloadStopped'));
+      case 2: throw new Error(t(feed ? 'desktopSystem.update.feedTimeout' : 'desktopSystem.update.stalled'));
+      case 3: case 18: case 19: {
+        const message = t(code === 18 ? 'desktopSystem.update.certificate' : code === 19 ? 'desktopSystem.update.proxy'
+          : feed ? 'desktopSystem.update.feedUnreachable' : 'desktopSystem.update.connectionLost');
+        throw feed ? new TypeError(message) : new Error(message);
+      }
+      case 4: throw new Error(t('desktopSystem.update.urlNotAllowed', { url }));
+      case 5: throw new Error(t('desktopSystem.update.redirectNoLocation', { status }));
+      case 6: throw new Error(t('desktopSystem.update.redirectTooMany'));
+      case 7: {
+        const message = t('desktopSystem.update.redirectBad');
+        throw feed ? new TypeError(message) : new Error(message);
+      }
+      case 8: throw new Error(t(feed ? 'desktopSystem.update.feedHttp' : 'desktopSystem.update.assetHttp', { status }));
+      case 9: throw new Error(t(feed ? 'desktopSystem.update.feedTooBig' : 'desktopSystem.update.receivedTooBig'));
+      case 10: throw new Error(t('desktopSystem.update.feedEmpty'));
+      case 11: throw new Error(t('desktopSystem.update.partMismatch'));
+      case 12: throw new Error(t('desktopSystem.update.rangeMismatch'));
+      case 13: throw new Error(t('desktopSystem.update.lengthMismatch'));
+      case 14: case 15: case 16: case 17: if (!feed) return reply;
+    }
+    throw new Error(t('desktopSystem.update.connectionLost'));
+  } finally {
+    subscription?.[Symbol.dispose]();
+  }
+}
 
 // Within one import, share only identical paths across original, normalized and pre-save stages.
 export function iconPathReader(reuse = true): PathReader {

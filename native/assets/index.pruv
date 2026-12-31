@@ -348,28 +348,6 @@ pub fn matches_list(r: Stop, items: [ZipKey], text: str) -> bool ! fs, alloc {
   return true;
 }
 
-// Node owns the transport and HTTP header decoding. Decide range recovery
-// once per response, outside the stream's chunk loop.
-pub fn receive(status: i64, partial: bool, matches: bool, restarted: bool, codes: [i64]) -> i64 {
-  if len(codes) != 3 { return 3; }
-  if status == codes[0] {
-    if partial { return 1; }
-    return 0;
-  }
-  if status == codes[1] { return 2; }
-  if status != codes[2] { return 3; }
-  if matches { return 0; }
-  if restarted || !partial { return 4; }
-  return 5;
-}
-
-// The transport keeps the last accepted position. A rejected chunk is never written.
-pub fn progress(received: f64, bytes: f64, total: f64, exact: bool) -> f64 {
-  let next: f64 = received+bytes;
-  if next > total || (exact && next != total) { return -1.0; }
-  return next;
-}
-
 // The host passes the original text after the optional XML declaration.
 // Unsupported syntax goes back to the full reader for detailed diagnostics.
 fn xml_space(c: i64) -> bool { return c == 32 || (c >= 9 && c <= 13); }

@@ -1,0 +1,271 @@
+// Shared URL parsing and environment proxy selection for MCP OAuth and app updates.
+trusted rust struct OaSpans {
+  href: String, scheme_end: i64, user_start: i64, user_end: i64,
+  host_start: i64, host_end: i64, path_start: i64, path_end: i64, query_end: i64
+} = "::pruv_text::UrlSpans";
+trusted rust fn url_parse(text: str) -> Option<OaSpans> ! alloc
+  ensures is_some(result) ==> 0 < some_val(result).scheme_end
+    && some_val(result).scheme_end < some_val(result).user_start
+    && some_val(result).user_start <= some_val(result).user_end
+    && some_val(result).user_end <= some_val(result).host_start
+    && some_val(result).host_start <= some_val(result).host_end
+    && some_val(result).host_end <= some_val(result).path_start
+    && some_val(result).path_start <= some_val(result).path_end
+    && some_val(result).path_end <= some_val(result).query_end
+    && some_val(result).query_end <= len(some_val(result).href)
+  = "::pruv_text::url_parse";
+// The stop flag of pkgs/tls is the same Rust type as the Stop of the other entries, under its own Pruv name.
+trusted rust fn oa_cancelled(flag: crate::tls::Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
+
+// str_bytes for a String place as well.
+fn oa_bytes(text: str) -> ref [u8] from(text) { return str_bytes(text); }
+
+fn oa_text(b: [u8]) -> String ! alloc { return string_from_utf8_lossy(b); }
+
+fn oa_add(inout o: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = oa_bytes(text);
+  if len(o) <= 16777216 && len(b) <= 16777216 { arr_append(inout o, b, 0, len(b)); }
+}
+
+fn oa_put(inout o: [u8], c: i64) -> () ! alloc
+  requires 0 <= c && c <= 255
+{
+  if len(o) <= 16777216 { arr_push(inout o, c); }
+}
+
+fn oa_is(a: [u8], want: str) -> bool {
+  let b: ref [u8] = oa_bytes(want);
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) {
+    if a[i] != b[i] { return false; }
+  }
+  return true;
+}
+
+fn oa_lower(c: i64) -> i64 { return if c >= 65 && c <= 90 { c + 32 } else { c }; }
+
+struct OaUrl { ok: bool, href: String, scheme: String, user: bool, host: String, authority: String, port: i64, path: String, search: String, head_end: i64, path_end: i64, query_end: i64 }
+
+fn oa_no_url() -> OaUrl ! alloc {
+  return OaUrl { ok: false, href: string_new(), scheme: string_new(), user: false, host: string_new(), authority: string_new(),
+    port: 0, path: string_new(), search: string_new(), head_end: 0, path_end: 0, query_end: 0 };
+}
+
+fn oa_url(text: str) -> OaUrl ! alloc {
+  match url_parse(text) {
+    None => { return oa_no_url(); }
+    Some(s) => {
+      let all: ref [u8] = oa_bytes(s.href);
+      if s.query_end > len(all) || s.host_end > len(all) { return oa_no_url(); }
+      let scheme: String = oa_text(subview(all, 0, s.scheme_end));
+      let mut port: i64 = if oa_is(oa_bytes(scheme), "https") { 443 } else { 80 };
+      if s.host_end < s.path_start && all[s.host_end] == 58 {
+        port = 0;
+        for i in s.host_end + 1..s.path_start
+          invariant 0 <= port && port <= 65535
+        {
+          let d: i64 = all[i];
+          if d < 48 || d > 57 { break; }
+          let next: i64 = port * 10 + d - 48;
+          if next > 65535 { break; }
+          port = next;
+        }
+      }
+      // URL.search is empty for a lone question mark.
+      let mut search: String = string_new();
+      if s.query_end - s.path_end > 1 { search = oa_text(subview(all, s.path_end, s.query_end)); }
+      let host: String = oa_text(subview(all, s.host_start, s.host_end));
+      let authority: String = oa_text(subview(all, s.host_start, s.path_start));
+      let path: String = oa_text(subview(all, s.path_start, s.path_end));
+      let user: bool = s.user_end < s.host_start;
+      let href: String = oa_text(all);
+      return OaUrl { ok: true, href: move href, scheme: move scheme, user: user, host: move host, authority: move authority,
+        port: port, path: move path, search: move search, head_end: s.path_start, path_end: s.path_end, query_end: s.query_end };
+    }
+  }
+}
+
+// The extra CA certificates and, when the app was started to use them, the proxy settings of the environment.
+pub struct OaNet { ca: String, http_proxy: String, https_proxy: String, no_proxy: String }
+
+struct OaProxy { ok: bool, kind: crate::fetch::ProxyKind, host: String, port: i64, auth: String, user: String, password: String }
+
+fn oa_bare(host: str) -> String ! alloc {
+  let b: ref [u8] = oa_bytes(host);
+  if len(b) >= 2 && b[0] == 91 && b[len(b) - 1] == 93 { return oa_text(subview(b, 1, len(b) - 1)); }
+  return oa_text(b);
+}
+
+fn oa_number(b: [u8]) -> i64 {
+  let mut n: i64 = 0;
+  for i in 0..len(b)
+    invariant 0 <= n && n <= 65535
+  {
+    let d: i64 = b[i];
+    if d < 48 || d > 57 { return -1; }
+    let next: i64 = n * 10 + d - 48;
+    if next > 65535 { return -1; }
+    n = next;
+  }
+  return if len(b) == 0 { -1 } else { n };
+}
+
+// Whether one NO_PROXY entry covers the host and port: "host", ".host", "*.host", each with an optional :port. An IPv6
+// host keeps its brackets and port 0 means any port, as in Node.
+fn oa_covers(entry: [u8], host: [u8], port: i64) -> bool {
+  let mut end: i64 = len(entry);
+  let mut colon: i64 = end;
+  while colon > 0 && entry[colon - 1] >= 48 && entry[colon - 1] <= 57
+    invariant 0 <= colon && colon <= len(entry)
+    decreases colon
+  {
+    colon = colon - 1;
+  }
+  if colon >= 2 && colon < end && entry[colon - 1] == 58 {
+    let wanted: i64 = oa_number(subview(entry, colon, end));
+    if wanted != 0 && wanted != port { return false; }
+    end = colon - 1;
+  }
+  let mut start: i64 = 0;
+  if end >= 2 && entry[0] == 42 && entry[1] == 46 { start = 2; } else if end >= 1 && entry[0] == 46 { start = 1; }
+  let size: i64 = end - start;
+  if size <= 0 || size > len(host) { return false; }
+  let from: i64 = len(host) - size;
+  for i in 0..size {
+    if oa_lower(entry[start + i]) != oa_lower(host[from + i]) { return false; }
+  }
+  return from == 0 || host[from - 1] == 46;
+}
+
+// "*" turns the proxy off only when it is the whole value.
+fn oa_bypass(list: [u8], host: [u8], port: i64) -> bool {
+  if oa_is(list, "*") { return true; }
+  let mut start: i64 = 0;
+  for i in 0..len(list) + 1
+    invariant 0 <= start && start <= i
+  {
+    let cut: bool = i == len(list) || list[i] == 44 || list[i] == 32 || (list[i] >= 9 && list[i] <= 13);
+    if cut {
+      let entry: ref [u8] = subview(list, start, i);
+      if len(entry) > 0 && oa_covers(entry, host, port) { return true; }
+      start = if i < len(list) { i + 1 } else { i };
+    }
+  }
+  return false;
+}
+
+fn oa_hex(c: i64) -> i64
+  ensures -1 <= result && result <= 15
+{
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  return -1;
+}
+
+fn oa_unescape(b: [u8], plus: bool) -> [u8] ! alloc {
+  let mut out: [u8] = no_bytes();
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i && i <= len(b)
+    decreases len(b) - i
+  {
+    let c: i64 = b[i];
+    if c == 37 && i + 2 < len(b) && oa_hex(b[i + 1]) >= 0 && oa_hex(b[i + 2]) >= 0 {
+      oa_put(inout out, oa_hex(b[i + 1]) * 16 + oa_hex(b[i + 2]));
+      i = i + 3;
+      continue;
+    }
+    if plus && c == 43 { oa_put(inout out, 32); } else { oa_put(inout out, c); }
+    i = i + 1;
+  }
+  return move out;
+}
+
+fn oa_base64(b: [u8], url_safe: bool) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i
+    decreases len(b) - i
+  {
+    let left: i64 = len(b) - i;
+    let x: i64 = b[i];
+    let y: i64 = if left > 1 { b[i + 1] } else { 0 };
+    let z: i64 = if left > 2 { b[i + 2] } else { 0 };
+    let all: i64 = x * 65536 + y * 256 + z;
+    let chars: i64 = if left > 2 { 4 } else { left + 1 };
+    for k in 0..chars {
+      let v: i64 = if k == 0 { all / 262144 } else if k == 1 { all / 4096 % 64 } else if k == 2 { all / 64 % 64 } else { all % 64 };
+      let c: i64 = if v >= 0 && v < 26 { 65 + v } else if v >= 26 && v < 52 { 71 + v } else if v >= 52 && v < 62 { v - 4 }
+        else if v == 62 { if url_safe { 45 } else { 43 } } else { if url_safe { 95 } else { 47 } };
+      oa_put(inout out, c);
+    }
+    if !url_safe {
+      for k in chars..4 { oa_put(inout out, 61); }
+    }
+    i = i + 3;
+  }
+  return oa_text(out);
+}
+
+// No proxy (ok, an empty host) or an unusable address (not ok).
+fn oa_no_proxy(ok: bool) -> OaProxy ! alloc {
+  return OaProxy { ok: ok, kind: crate::fetch::ProxyKind::Http, host: string_new(), port: 0, auth: string_new(),
+    user: string_new(), password: string_new() };
+}
+
+// The proxy for this request, as NODE_USE_ENV_PROXY picks it: by scheme (https without its own takes the http one),
+// unless NO_PROXY covers the host. http:, https:, socks5: and socks: addresses work, as with Node.
+// An unusable proxy address fails the request.
+fn oa_proxy(net: OaNet, u: OaUrl) -> OaProxy ! alloc {
+  let chosen: ref str = if oa_is(oa_bytes(u.scheme), "https") && len(net.https_proxy) > 0 { net.https_proxy } else { net.http_proxy };
+  if len(chosen) == 0 || oa_bypass(oa_bytes(net.no_proxy), oa_bytes(u.host), u.port) { return oa_no_proxy(true); }
+  match url_parse(chosen) {
+    None => { return oa_no_proxy(false); }
+    Some(s) => {
+      let all: ref [u8] = oa_bytes(s.href);
+      if s.query_end > len(all) { return oa_no_proxy(false); }
+      let scheme: ref [u8] = subview(all, 0, s.scheme_end);
+      let mut out: OaProxy = oa_no_proxy(true);
+      let mut socks: bool = false;
+      if oa_is(scheme, "http") { out.port = 80; }
+      else if oa_is(scheme, "https") { out.kind = crate::fetch::ProxyKind::Https; out.port = 443; }
+      else if oa_is(scheme, "socks5") || oa_is(scheme, "socks") {
+        out.kind = crate::fetch::ProxyKind::Socks5;
+        out.port = 1080;
+        socks = true;
+      }
+      else { return oa_no_proxy(false); }
+      if s.host_end < s.path_start && all[s.host_end] == 58 { out.port = oa_number(subview(all, s.host_end + 1, s.path_start)); }
+      let written: String = oa_text(subview(all, s.host_start, s.host_end));
+      out.host = oa_bare(written);
+      if s.user_end < s.host_start && s.user_start < s.user_end {
+        let mut pair: [u8] = oa_unescape(subview(all, s.user_start, s.user_end), false);
+        let mut secret: [u8] = no_bytes();
+        if s.user_end + 1 <= s.host_start - 1 && all[s.user_end] == 58 {
+          secret = oa_unescape(subview(all, s.user_end + 1, s.host_start - 1), false);
+        }
+        if socks {
+          // SOCKS5 takes a name and a password or neither.
+          if len(pair) > 0 && len(secret) > 0 { out.user = oa_text(pair); out.password = oa_text(secret); }
+        } else {
+          oa_put(inout pair, 58);
+          if len(pair) <= 65536 && len(secret) <= 65536 { arr_append(inout pair, secret, 0, len(secret)); }
+          let mut value: [u8] = no_bytes();
+          oa_add(inout value, "Basic ");
+          let coded: String = oa_base64(pair, false);
+          oa_add(inout value, coded);
+          out.auth = oa_text(value);
+        }
+      }
+      out.ok = out.port > 0 && len(out.host) > 0;
+      return move out;
+    }
+  }
+}
+
+fn oa_header(inout list: Vec<crate::fetch::Header>, name: str, value: str) -> () ! alloc {
+  if len(list) >= 16 { return; }
+  list = vec_push::<crate::fetch::Header>(move list, crate::fetch::Header { name: string_from(name), value: string_from(value) });
+}

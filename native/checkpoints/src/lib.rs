@@ -19,6 +19,11 @@ pub use filesystem::{
     basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
     chmod, rename_replace_nosync, same_file, set_mtime, symlink, temp_suffix, write_at,
 };
+// The sockets of pkgs/fetch connect under the stop flag (net_connect_for), which it tells apart by cancel_id.
+pub use filesystem::{cancel_id, connect_start};
+// Its name lookup thread keeps the addon mapped on Windows.
+#[cfg(windows)]
+pub use filesystem::pin_code;
 // proc_exec (github.pruv) waits on these when a call is canceled.
 #[cfg(unix)]
 pub use filesystem::cancel_wake_fd;
@@ -37,8 +42,8 @@ pub fn browser_open(path: &str, err: &mut i64) -> Option<std::fs::File> {
 }
 #[cfg(windows)]
 pub use filesystem::open_read as browser_open;
-pub use unicode::{lowercase, nfc, nfc_same, nfkd, url_parts};
-pub use host::{LocalZone, crc32_update, inflate_raw, local_zone, offset_minutes, release_zone,ZDeflate, zlib_deflate, zlib_deflate_begin, zlib_deflate_end, zlib_deflate_reset, ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
+pub use unicode::{UrlSpans, lowercase, nfc, nfc_same, nfkd, url_parse, url_parts};
+pub use host::{LocalZone, crc32_update, inflate_raw, local_zone, offset_minutes, release_zone,ZDeflate, zlib_deflate, zlib_deflate_begin, zlib_deflate_end, zlib_deflate_reset, ZInflate, monotonic_ns, now_ns, random_bytes, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
 // std::fs::copy is CopyFileExW on Windows, the call behind fs.copyFile. It replaces an existing name, so the caller looks first.
 // The paths take the same \\?\ form as the other file calls; without it Win32 drops a dot that ends a folder name.
 pub fn copy_system(src: &str, dst: &str, err: &mut i64) {

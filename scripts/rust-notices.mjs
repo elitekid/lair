@@ -38,6 +38,9 @@ export async function writeRustNotices(outfile, modules) {
     }
   }
   const rust = [];
+  // Crates published from one repository may ship the license file in only one of them (alloc-stdlib, alloc-no-stdlib).
+  const shared = new Map();
+  const missing = [];
   for (const [crate, dir] of [...crates].sort()) {
     const manifest = await readFile(`${dir}/Cargo.toml`, 'utf8');
     const license = /^license = "(.+)"/m.exec(manifest)?.[1];
@@ -47,15 +50,22 @@ export async function writeRustNotices(outfile, modules) {
       .map(file => file.name).sort();
     if (licenseFile && !files.includes(licenseFile)) files.push(licenseFile);
     let body = (await Promise.all(files.map(name => readFile(`${dir}/${name}`, 'utf8')))).join('\n').trim();
+    const repository = /^repository = "(.+)"/m.exec(manifest)?.[1];
+    const family = repository && `${repository} ${license}`;
+    if (body && family) shared.set(family, body);
     if (!body && license === 'Unicode-3.0') body = 'See LICENSES/lair-NOTICE (Unicode License V3).';
     if (!body && license?.includes('Apache-2.0')) body = 'See LICENSES/LICENSE-Apache-2.0.txt.';
     if (!body && license?.includes('MIT')) {
       // Use the repository URL for attribution when a crate such as napi-derive-backend lacks both license files and authors.
-      const holder = /^authors = \[([^\]]+)\]/m.exec(manifest)?.[1].trim() || /^repository = "(.+)"/m.exec(manifest)?.[1];
+      const holder = /^authors = \[([^\]]+)\]/m.exec(manifest)?.[1].trim() || repository;
       if (holder) body = `Copyright (c) ${holder}\n\n${MIT_TERMS}`;
     }
-    if (!body) throw new Error(`${crate}의 라이선스 전문을 찾지 못했어.`);
+    if (!body) missing.push({ crate, family, at: rust.length });
     rust.push(`${crate}${license ? ` (${license})` : ''}\n\n${body}\n`);
+  }
+  for (const { crate, family, at } of missing) {
+    if (!shared.has(family)) throw new Error(`${crate}의 라이선스 전문을 찾지 못했어.`);
+    rust[at] += `${shared.get(family)}\n`;
   }
   await writeFile(outfile, rust.join('\n----------------------------------------\n\n'));
 }

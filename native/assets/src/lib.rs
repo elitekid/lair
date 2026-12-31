@@ -8,6 +8,16 @@ use std::sync::Arc;
 extern crate self as pruv_crypto;
 extern crate self as pruv_fs;
 extern crate self as pruv_str;
+extern crate self as pruv_host;
+extern crate self as pruv_text;
+mod network;
+pub use network::{monotonic_ns, resolve_location};
+pub use unicode::{UrlSpans, url_parse};
+pub use filesystem::{cancel_id, connect_start};
+#[cfg(unix)]
+pub use filesystem::cancel_wake_fd;
+#[cfg(windows)]
+pub use filesystem::{cancel_wake_handle, pin_code};
 include!(concat!(env!("OUT_DIR"), "/bridges.rs"));
 // Generated path code in bridge/fs calls path_host::path at the crate root.
 extern crate self as path_host;
@@ -347,11 +357,6 @@ impl ThemePlan {
         }
         Some(theme_entry(std::mem::take(path), m))
     }
-}
-
-#[napi]
-pub fn receive(status: u32, partial: bool, matches: bool, restarted: bool, codes: Vec<i64>) -> u32 {
-    p::receive(status.into(), partial, matches, restarted, &codes) as u32
 }
 
 #[napi]
@@ -736,54 +741,6 @@ pub fn feed_plan(
 }
 
 #[napi]
-pub struct Transfer {
-    state: p::TransferState,
-    codes: Vec<i64>,
-}
-
-#[napi]
-impl Transfer {
-    #[napi(constructor)]
-    pub fn new(total: f64, offset: f64, codes: Vec<i64>) -> Self {
-        Self {
-            state: p::start_transfer(total, offset),
-            codes,
-        }
-    }
-
-    #[napi]
-    pub fn position(&self) -> f64 {
-        self.state.position
-    }
-
-    #[napi]
-    pub fn space(&self, free: f64, copies: f64) -> bool {
-        p::transfer_space(self.state, free, copies)
-    }
-
-    #[napi]
-    pub fn response(&mut self, status: u32, start: f64, total: f64) -> u32 {
-        self.state = p::transfer_response(self.state, status.into(), start, total, &self.codes);
-        self.state.action as u32
-    }
-
-    #[napi]
-    pub fn length(&self, length: f64) -> bool {
-        p::progress(self.state.position, length, self.state.total, true) >= 0.0
-    }
-
-    #[napi]
-    pub fn complete(&self, size: f64) -> bool {
-        p::progress(0.0, size, self.state.total, true) >= 0.0
-    }
-
-    #[napi]
-    pub fn done(&self, size: f64, digest: String, expected: String) -> bool {
-        p::transfer_done(self.state, size, &digest, &expected)
-    }
-}
-
-#[napi]
 pub fn has_suffix(path: String, suffix: String) -> bool {
     p::has_suffix(&path, &suffix)
 }
@@ -794,21 +751,6 @@ pub fn stale_parts(names: Vec<String>, keep: String, suffix: String) -> Vec<u32>
         .into_iter()
         .map(|i| i as u32)
         .collect()
-}
-
-#[napi]
-pub fn url_allowed(protocol: String, host: String, credentials: bool) -> bool {
-    p::url_allowed(&protocol, &host, credentials)
-}
-
-#[napi]
-pub fn redirect(status: u32, location: bool, hop: u32, limit: u32) -> u32 {
-    p::redirect(status.into(), location, hop.into(), limit.into()) as u32
-}
-
-#[napi]
-pub fn transfer_failure(stalled: bool, aborted: bool, disconnected: bool) -> u32 {
-    p::transfer_failure(stalled, aborted, disconnected) as u32
 }
 
 #[napi]

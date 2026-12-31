@@ -147,45 +147,6 @@ pub fn feed_plan(format: bool, channel: bool, release: f64, fields: bool,
   return FeedPlan { code: 0, index: 0, changes: notes_fit(notes,kinds,count,width) };
 }
 
-// One state per response. Node enforces the byte budget inside the pipeline.
-pub struct TransferState { total: f64, position: f64, restarted: bool, action: i64 }
-
-pub fn start_transfer(total: f64, offset: f64) -> TransferState {
-  if offset > total {
-    return TransferState { total: total, position: 0.0, restarted: false, action: 1 };
-  }
-  return TransferState { total: total, position: offset, restarted: false, action: 0 };
-}
-
-pub fn transfer_space(state: TransferState, free: f64, copies: f64) -> bool {
-  return free >= (state.total-state.position)*copies;
-}
-
-pub fn transfer_response(state: TransferState, status: i64, start: f64, total: f64,
-                         codes: [i64]) -> TransferState {
-  let matched: bool = start == state.position && total == state.total;
-  let action: i64 = receive(status,state.position > 0.0,matched,state.restarted,codes);
-  if action == 1 || action == 5 {
-    return TransferState { total: state.total, position: 0.0, restarted: action == 5, action: action };
-  }
-  return TransferState { total: state.total, position: state.position, restarted: state.restarted, action: action };
-}
-
-pub fn transfer_failure(stalled: bool, aborted: bool, disconnected: bool) -> i64 {
-  if stalled { return 1; }
-  if !aborted && disconnected { return 2; }
-  return 0;
-}
-
-// Only compares. The caller computes the digest and applies the answer.
-pub fn transfer_done(state: TransferState, size: f64, digest: str, expected: str) -> bool
-  // A download whose hash differs from the announced one is never complete.
-  ensures result ==> string_eq(digest,expected) && size == state.total
-  ensures size == state.total && string_eq(digest,expected) ==> result
-{
-  return size == state.total && string_eq(digest,expected);
-}
-
 pub fn has_suffix(path: str, suffix: str) -> bool {
   if len(suffix) > len(path) { return false; }
   return part_at(path,len(path)-len(suffix),suffix);
@@ -201,35 +162,6 @@ pub fn stale_parts(names: [String], keep: str, suffix: str) -> Vec<i64> ! alloc 
     }
   }
   return move result_ids;
-}
-
-// Update addresses use HTTPS, or HTTP only to this computer, never with credentials.
-// The host's WHATWG parser supplies the scheme and the normalized host name.
-// Contract vocabulary only: the two host names treated as this computer. Every other host, "[::1]" included, is outside.
-pub pred fn this_computer(host: str) -> bool {
-  return string_eq(host,"127.0.0.1") || string_eq(host,"localhost");
-}
-
-pub fn url_allowed(protocol: str, host: str, credentials: bool) -> bool
-  // No login in an update address.
-  ensures result ==> !credentials
-  // Outside this computer only HTTPS, and no third scheme anywhere.
-  ensures result && !this_computer(host) ==> string_eq(protocol,"https:")
-  ensures result ==> string_eq(protocol,"https:") || string_eq(protocol,"http:")
-  // Nothing else is turned away.
-  ensures !credentials && (string_eq(protocol,"https:") || (string_eq(protocol,"http:") && this_computer(host))) ==> result
-{
-  if credentials { return false; }
-  if string_eq(protocol,"https:") { return true; }
-  return string_eq(protocol,"http:") && (string_eq(host,"127.0.0.1") || string_eq(host,"localhost"));
-}
-
-// 0 body, 1 follow, 2 missing location, 3 too many.
-pub fn redirect(status: i64, location: bool, hop: i64, limit: i64) -> i64 {
-  if status < 300 || status >= 400 { return 0; }
-  if !location { return 2; }
-  if hop >= limit { return 3; }
-  return 1;
 }
 
 // The host decodes JSON and looks up own properties in the public key store.

@@ -1,3 +1,4 @@
+import type { NetworkSettings } from './network';
 import { join } from 'node:path';
 import { t } from '../shared/i18n/desktop-system';
 import type { PathReader } from '../logic/icon-pack';
@@ -15,6 +16,15 @@ export interface ArchiveIndex {
 
 export interface StopFlag {
   cancel(): void;
+}
+
+export interface UpdateReply {
+  code: number;
+  status: number;
+  error: number;
+  os: number;
+  url: string;
+  body: Uint8Array;
 }
 
 export interface Verifier {
@@ -145,8 +155,12 @@ interface Assets extends ThemeZipReader, Verifier, Preview {
   noticeBytes(left: Uint8Array, right: Uint8Array): boolean;
   fontNote(known: boolean, user: boolean, source: boolean, valid: boolean, pinned: boolean, legacy: boolean): number;
   noticeValid(policy: number, text: boolean, hash: string, pin: string): boolean;
-  downloadStart(existing: number, position: number, target: number): { offset: number; remove: boolean; receive: boolean; cached: boolean };
-  writeQueue(platform: string, offset: number): { append: boolean; capacity: number; batch: number; delay: number };
+  downloadStart(existing: number, target: number): { offset: number; remove: boolean; receive: boolean; cached: boolean };
+  downloadSpace(total: number, offset: number, free: number, copies: number): boolean;
+  downloadComplete(size: number, total: number): boolean;
+  transferDone(total: number, size: number, digest: string, expected: string): boolean;
+  updateDownload(stop: StopFlag, net: NetworkSettings, url: string, path: string, offset: number, total: number, stallMs: number, codes: number[]): Promise<UpdateReply>;
+  updateFeed(stop: StopFlag, net: NetworkSettings, url: string): Promise<UpdateReply>;
   sandboxResult(cancel: boolean, installed: boolean, staged: boolean, current: string, fresh: string): number;
   linkMatch(size: number, target: number, hashed: boolean, digest: string, expected: string): number;
   linkConflict(code: string, copying: boolean): number;
@@ -166,14 +180,6 @@ interface Assets extends ThemeZipReader, Verifier, Preview {
   TarReader: new (entries: number, bytes: number, longLimit: number) => {
     batch(data: Buffer, eof: boolean): Promise<TarStep[]>;
     cancel(): void;
-  };
-  Transfer: new (total: number, offset: number, codes: number[]) => {
-    position(): number;
-    space(free: number, copies: number): boolean;
-    response(status: number, start: number, total: number): number;
-    length(bytes: number): boolean;
-    complete(size: number): boolean;
-    done(size: number, digest: string, expected: string): boolean;
   };
   pairEvent(phase: string, event: string, success: boolean): number;
   processStart(ticks: number, boot: number): number;
@@ -213,11 +219,6 @@ interface Assets extends ThemeZipReader, Verifier, Preview {
   pairConnection(phase: string, permission: boolean, target: string, installed: string, hello: boolean): number;
   pairFailed(job: string, previous: string, outcome: string): boolean;
   pairPending(phase: string, host: string, requested: string): boolean;
-  transferFailure(stalled: boolean, aborted: boolean, disconnected: boolean): number;
-  downloadRange(header: string): { start: number; total: number };
-  downloadLength(headers: string[], offset: number, total: number): boolean;
-  downloadReceived(received: number, bytes: number, total: number): number;
-  downloadDisconnected(message: string): boolean;
   feedEnvelope(format: number, key: boolean, payload: boolean, signature: boolean, known: boolean): number;
   noteIndex(notes: { version: string }[], version: string): number;
   locateBundle(staging: string, platform: string, executable: string): { code: number; folder: string; app: string };
@@ -231,7 +232,6 @@ interface Assets extends ThemeZipReader, Verifier, Preview {
   };
   hasSuffix(path: string, suffix: string): boolean;
   staleParts(names: string[], keep: string, suffix: string): number[];
-  redirect(status: number, location: boolean, hop: number, limit: number): number;
   macIdentity(state: {
     signed: boolean; team: string; installedTeam: string; bundle: string; installedBundle: string;
     executable: string; current: string; target: string; feedBundle: string;
@@ -282,7 +282,7 @@ function nativeAssets(): Assets | null {
       && typeof api.usagePlan === 'function' && typeof api.noticeCompare === 'function'
       && typeof api.noticeBytes === 'function' && typeof api.fontNote === 'function'
       && typeof api.noticeValid === 'function' && typeof api.downloadStart === 'function'
-      && typeof api.writeQueue === 'function' && typeof api.sandboxResult === 'function'
+      && typeof api.downloadSpace === 'function' && typeof api.sandboxResult === 'function'
       && typeof api.linkMatch === 'function' && typeof api.linkConflict === 'function'
       && typeof api.linkCandidate === 'function' && typeof api.linkExtension === 'function'
       && typeof api.linkLock === 'function' && typeof api.downloadOutcome === 'function'
@@ -297,7 +297,7 @@ function nativeAssets(): Assets | null {
       && typeof api.assetStart === 'function'
       && typeof api.stagePlan === 'function' && typeof api.sceneRequest === 'function'
       && typeof api.historyNumbers === 'function' && typeof api.historyFit === 'function'
-      && typeof api.Transfer === 'function' && typeof api.staleParts === 'function'
+      && typeof api.downloadComplete === 'function' && typeof api.staleParts === 'function'
       && typeof api.pairEvent === 'function' && typeof api.processStart === 'function'
       && typeof api.sameStart === 'function' && typeof api.claimResult === 'function'
       && typeof api.helperProbe === 'function' && typeof api.lockProbe === 'function'
@@ -313,13 +313,12 @@ function nativeAssets(): Assets | null {
       && typeof api.otherProcesses === 'function' && typeof api.procCandidates === 'function' && typeof api.otherLinux === 'function'
       && typeof api.pairBusy === 'function' && typeof api.pairStart === 'function'
       && typeof api.pairConnection === 'function' && typeof api.pairFailed === 'function' && typeof api.pairPending === 'function'
-      && typeof api.transferFailure === 'function' && typeof api.feedEnvelope === 'function'
-      && typeof api.downloadRange === 'function' && typeof api.downloadLength === 'function'
-      && typeof api.downloadReceived === 'function' && typeof api.downloadDisconnected === 'function'
+      && typeof api.transferDone === 'function' && typeof api.feedEnvelope === 'function'
+      && typeof api.updateDownload === 'function' && typeof api.updateFeed === 'function'
       && typeof api.noteIndex === 'function' && typeof api.locateBundle === 'function' && typeof api.urlAllowed === 'function' && typeof api.signingFields === 'function'
       && typeof api.stagedPlatform === 'function' && typeof api.executableMode === 'function'
       && typeof api.carrySandbox === 'function' && typeof api.sameIdentity === 'function'
-      && typeof api.hasSuffix === 'function' && typeof api.redirect === 'function'
+      && typeof api.hasSuffix === 'function'
       && typeof api.feedPlan === 'function'
       && typeof api.macIdentity === 'function'
       && typeof api.buildFlags === 'function' && typeof api.updateResume === 'function'

@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "improved",
+        "ko": "MCP 서버 로그인과 로그인 갱신은 주체 대체 이름(SAN)이 없는 옛 사설 인증서를 더는 받지 않습니다.",
+        "en": "MCP server sign-in and token renewal no longer accept old private certificates without a subject alternative name."
+      }
+    ]
   },
   "versions": [
     {
