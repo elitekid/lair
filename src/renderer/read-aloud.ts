@@ -276,8 +276,12 @@ function arm(run: Run, utt: number): void {
     return;
   }
   run.gapSince = 0;
+  // On Linux a dead speech-dispatcher sends no end event and `speaking` stays true, so bound the sentence by its length too.
+  // espeak needs up to about 0.4 s per character (digits, scripts it spells out); allow half as much again.
+  const deadline = LINUX ? Date.now() + (10_000 + (run.sentences[run.index]?.length ?? 0) * 600) / loadSettings().rate : Infinity;
   run.watch = window.setInterval(() => {
     if (current !== run || run.utt !== utt || run.phase !== 'speaking') return;
+    if (Date.now() > deadline) { fail(run); return; }
     if (synth()?.speaking) { run.gapSince = 0; return; }
     run.gapSince ||= Date.now();
     if (Date.now() - run.gapSince > SPEAKING_GAP_MS) fail(run);
