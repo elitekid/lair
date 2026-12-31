@@ -1030,7 +1030,7 @@ export function executionBlock(): string {
   if (!snapshot) return workMiscText('workMisc.state.block.connecting');
   if (app.workspaceSaving || app.restarting) return workMiscText('workMisc.state.block.workspaceSaving');
   if (snapshot.workspace.restartRequired) return workMiscText('workMisc.state.block.restartRequired');
-  if (snapshot.workspace.problem) return snapshot.workspace.problem;
+  if (snapshot.workspace.problem) return wireLocal(snapshot.workspace.problemI18n, snapshot.workspace.problem);
   if (!snapshot.workspace.path) return workMiscText('workMisc.state.block.noWorkspace');
   if (snapshot.storage.error || snapshot.storage.pendingResults) return workMiscText('workMisc.state.block.pendingResults');
   return '';
