@@ -466,6 +466,13 @@ export class BudgetWiring {
     return ref ? { ...ref } : undefined;
   }
 
+  /** The calling request's budget while it can still count. A caller that stopped meanwhile may have left it closed. */
+  private openCallerBudget(caller: SentFrom | undefined, recipient: Session): BudgetRef | undefined {
+    const ref = this.callerBudget(caller, recipient);
+    const budget = ref && this.budgets.current(ref);
+    return budget && budget.state !== 'closed' ? ref : undefined;
+  }
+
   /**
    * For scheduled runs, reject halted, user-ended or missing replaced budgets as halted, ended or replaced respectively.
    * Reopen an idle-closed budget or use the open one and charge one delegation (ref). The owner differs from the new scheduled chat,
@@ -517,6 +524,11 @@ export class BudgetWiring {
     // Check the last turn's external budget owner too because compaction may have kept that interval open.
     const ref = session.turns.at(-1)?.budget;
     if (ref && ref.sessionId !== session.id) this.closeIfQuiet(ref);
+    // A result another chat pays for can leave this queue, canceled or held, without a turn on that budget.
+    for (const id of new Set(session.delegations?.map(item => item.budgetOwner))) {
+      const owner = id ? this.host.session(id) : undefined;
+      if (owner) this.closeAndKeep(owner);
+    }
   }
 
   // ---- Delegation ----
@@ -554,7 +566,7 @@ export class BudgetWiring {
   private chargeBudget(session: Session, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom, item?: Delegation): ChargeOutcome {
     // A record's reference follows its budget when that is replaced or its chat is removed. The calling request's does not.
     const ref = human
-      ? (item && from?.via === 'ai' ? delegationBudgetRef(session, item) : this.callerBudget(from, session)) ?? this.budgets.attach(session, 'direct')
+      ? (item && from?.via === 'ai' ? delegationBudgetRef(session, item) : this.openCallerBudget(from, session)) ?? this.budgets.attach(session, 'direct')
       : session.turns.find(turn => turn.id === turnId)?.budget;
     if (!ref) return {};
     return this.chargeRef(session, ref, what);
@@ -578,6 +590,9 @@ export class BudgetWiring {
   private chargeRef(session: Session, ref: BudgetRef, what: ChargeWhat): ChargeOutcome {
     const result = this.budgets.charge(ref, what);
     const budget = this.budgets.current(ref);
+    // Another chat's budget is not written by this chat's saves.
+    const owner = result.ok && ref.sessionId !== session.id ? this.host.session(ref.sessionId) : undefined;
+    if (owner) try { this.host.saveHead(owner); } catch { /* Persist on the next save. */ }
     if (result.ok || !budget) return { ref };
     // Send refuse to the model and refuseText to people. Use refuseI18n for direct human delegation and retry errors.
     const engine = this.host.engineLanguageOf(session), text = this.host.textLanguageOf(session);
