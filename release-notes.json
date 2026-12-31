@@ -2,6 +2,11 @@
   "next": {
     "items": [
       {
+        "kind": "improved",
+        "ko": "다른 컴퓨터에 연결한 창에서도 실시간 음성을 쓸 수 있습니다. 마이크·스피커·API 키는 지금 앞에 있는 컴퓨터 것을 쓰고, 맡긴 일은 연결한 컴퓨터의 대화로 갑니다.",
+        "en": "Realtime voice now works in windows connected to another computer. It uses the microphone, speaker and API key of the computer in front of you, and tasks go to the chat on the connected computer."
+      },
+      {
         "kind": "fixed",
         "ko": "중국어(GBK·Big5)·일본어(Shift_JIS·EUC-JP)·서유럽(Windows-1252)으로 저장한 CSV를 깨지지 않게 읽습니다. 확장 완성형 한글(똠·뷁 등)도 바르게 읽고, 인코딩이 확실하지 않으면 알려 줍니다.",
         "en": "Chinese (GBK, Big5), Japanese (Shift_JIS, EUC-JP) and Western European (Windows-1252) CSV files and extended Korean syllables are now read correctly. Lair says so when the encoding is uncertain."

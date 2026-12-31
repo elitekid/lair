@@ -17,7 +17,7 @@ export interface LiveSettings {
 }
 
 export interface LiveStatus extends LiveSettings {
-  /** False in remote and web windows, or without secure key storage. */
+  /** False without secure key storage. Web windows never get a status. */
   available: boolean;
   reason?: string;
   /** Providers with a saved key. Key values never leave the main process. */
