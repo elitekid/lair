@@ -1,8 +1,7 @@
 #!/bin/sh
 # Rebuild the Linux x64 whisper.cpp Node CPU addon (@fugood/whisper.node 1.1.3) with the compute window patch
 # and AVX2, then replace vendor/whisper/linux-x64/index.node.
-# Run it in a Rocky Linux 9 container. The addon then needs glibc 2.34 and libstdc++ 3.4.29, no newer than the npm
-# builds (3.4.30):
+# Run it in a Rocky Linux 9 container. The addon then needs glibc 2.34 and libstdc++ 3.4.29, as on RHEL 9:
 #   docker run --rm -v "$PWD":/lair rockylinux:9 sh /lair/scripts/build-whisper-linux.sh
 # The npm CPU build has no SIMD at all (over nine minutes for 4 s of speech on two cores). Enable AVX2, FMA,
 # F16C and BMI2 as in scripts/build-whisper-windows.ps1. This addon crashes without AVX2, so the app leaves it
