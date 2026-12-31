@@ -64,7 +64,7 @@ interface DocumentReader {
     encode: (image: { w: number; h: number; data: Buffer }) => Buffer): Buffer | null;
   looksBinary(data: Buffer): boolean;
   csvSample(bytes: Buffer): Buffer;
-  csvKorean(bytes: Buffer, strict: boolean): Buffer;
+  csvKorean(bytes: Buffer): Buffer;
   csvCharset(ko: string, sjis: string, eucjp: string, gbk: string, big5: string, latin: string): number;
   readOcr(text: string, score: number, below: number, flag: Buffer, limit?: number, budget?: number):
     { text: string; confidence: number; blurry: boolean; packed?: PackedArchive; empty: boolean };

@@ -391,8 +391,11 @@ fn office_xml(x: [u8]) -> bool ! alloc {
   let mut p: i64 = 0;
   if len(x) >= 3 && load_be(x,0,3) == 15711167 { p = 3; }
   let mut tick: i64 = 0;
+  // The next `<`, kept so that a text run with many references is searched for it once.
+  let mut markup: i64 = 0;
   while p < len(x)
     invariant 0 <= p && p <= len(x)
+    invariant 0 <= markup && markup <= len(x)
     invariant 0 <= roots && roots <= 1
     decreases len(x)-p
   {
@@ -410,7 +413,8 @@ fn office_xml(x: [u8]) -> bool ! alloc {
         p = p+1;
       } else {
         // Skip the text run up to the next markup or reference.
-        let mark: i64 = find_byte(x,38,p,find_byte(x,60,p,len(x)));
+        if markup <= p { markup = find_byte(x,60,p,len(x)); }
+        let mark: i64 = find_byte(x,38,p,markup);
         p = if mark > p { mark } else { p+1 };
       }
     } else if after == 33 || after == 63 {

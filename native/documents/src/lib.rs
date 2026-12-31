@@ -123,9 +123,9 @@ pub fn csv_sample(bytes: BufferSlice<'_>) -> Buffer {
 }
 
 #[napi]
-pub fn csv_korean(bytes: BufferSlice<'_>, strict: bool) -> Buffer {
+pub fn csv_korean(bytes: BufferSlice<'_>) -> Buffer {
     let ks = include_bytes!(concat!(env!("OUT_DIR"), "/documents/ks.bin"));
-    kernel::csv_korean(&bytes, ks, strict).into()
+    kernel::csv_korean(&bytes, ks).into()
 }
 
 #[napi]
