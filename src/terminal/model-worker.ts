@@ -60,7 +60,11 @@ port.on('message', (message: ModelInbound) => {
   const entry = models.get(message.id);
   if (message.t === 'data') {
     if (entry) {
-      try { write(message.id, entry.screen, message.d); } catch (error) { send({ t: 'log', text: `화면 모형이 출력을 읽지 못했어 · ${error instanceof Error ? error.message : String(error)}` }); }
+      try { write(message.id, entry.screen, message.d); } catch (error) {
+        // A failed native screen throws on every later call, which would end the worker: drop only this terminal's model.
+        models.delete(message.id);
+        send({ t: 'log', text: `화면 모형이 출력을 읽지 못했어 · ${error instanceof Error ? error.message : String(error)}` });
+      }
       entry.parsed = message.seq;
     }
     send({ t: 'parsed', id: message.id, seq: message.seq, n: message.d.length });
