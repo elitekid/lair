@@ -216,7 +216,7 @@
 /* Speech settings */
 .sv-page[data-page="speech"] .cv-section:has(> #speech-card[hidden]) { display: none; }
 /* Hide the empty card when all three reading rows are hidden. */
-.sv-page[data-page="speech"] #read-card:not(:has(> .sp-row:not([hidden]))) { display: none; }
+.sv-page[data-page="speech"] #read-card:not(:has(.sp-row:not([hidden]))) { display: none; }
 /* Read-aloud section description (#read-state runtime text). */
 .sv-page[data-page="speech"] .cv-section-desc { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
 .sv-page[data-page="speech"] .cv-section-desc:empty { display: none; }
