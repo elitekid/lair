@@ -1712,6 +1712,13 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'request.set-sub-session-running': {
     doc: '설정 "동시에 도는 하위 대화" 수(같은 부모 기준). limit 은 1 이상의 정수이거나 제한 없음 "unlimited".',
   },
+  'screen.read-aloud-settings': {
+    doc: '이 기기의 읽어주기 설정(컴퓨터 목소리, 속도, 더 좋은 목소리의 화자·말투)을 저장한다.',
+    args: {
+      speaker: '더 좋은 읽는 목소리의 화자. sohee(여성·한국어), vivian·serena(여성·중국어), uncle_fu·dylan·eric(남성·중국어), ryan·aiden(남성·영어), ono_anna(여성·일본어)',
+      style: '더 좋은 읽는 목소리의 말투. friend 는 친구처럼, bright 는 밝게, calm 은 차분하게, clear 는 또박또박',
+    },
+  },
   'screen.speech-server-check': {
     doc: '주소에 시험 소리·글을 한 번 보내 연결만 확인하고 저장하지 않는다. 저장한 API 키는 입력했던 서버에만 보내며, 키는 사용자가 설정에서 직접 넣는다.',
     args: {

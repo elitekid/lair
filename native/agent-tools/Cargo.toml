@@ -18,7 +18,7 @@ getrandom = "=0.4.4"
 unicode-normalization = "=0.1.25"
 # JS number formatting used by bridge/text.
 ryu-js = "=1.0.4"
-url = "=2.5.9"
+url = { path = "pruv/bridge/text/vendor/url", version = "=2.5.9" }
 # File order of skill copies must match JS localeCompare. native/build.mjs links native/agent-tools/pruv to PRUV_ROOT.
 pruv_collate = { path = "pruv/bridge/collate" }
 napi = { version = "=3.17.0", default-features = false, features = ["napi10"] }

@@ -436,7 +436,7 @@ const bridge: LairBridge = {
     read: reader => invoke('lair:voice', { kind: 'read', reader }),
     best: action => invoke('lair:voice', { kind: action }),
     warm: () => invoke('lair:voice', { kind: 'warm' }),
-    say: text => invoke('lair:voice', { kind: 'say', text }),
+    say: (text, options) => invoke('lair:voice', { kind: 'say', text, ...options }),
     sayStop: () => invoke('lair:voice', { kind: 'say-stop' }),
   },
   onSpeechStatus(listener) {

@@ -96,7 +96,7 @@ const pageTarget = (page: SettingsPage): Target => HOST_PAGES.has(page) ? 'host'
 type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' | 'sidebarMode' | 'suggest' | 'answerLanguage' | 'tokenUsage' | 'changeMarks' | 'emptyPaneOpen' | 'replySummaryModel' | 'codex' | 'claude' | 'grok' | 'userMcp' | 'codexUserMcp' | 'mcpList' | 'skills' | 'moreEngines'
   | 'accountsCodex' | 'accountsClaude' | 'accountsGrok' | 'accountsAgy'
   | 'autoCompact' | 'subSessionRunning' | 'requestBudget' | 'recoveryResume' | 'recoveryLimit' | 'recoveryOverload' | 'recoveryOrder' | 'delegation' | 'delegationScripts' | 'workspace' | 'outputFolder' | 'commonRules' | 'appInstructions'
-  | 'terminalShell' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readRate'
+  | 'terminalShell' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readSpeaker' | 'readStyle' | 'readRate'
   | 'remoteDoor' | 'remoteCheck' | 'remoteOutside' | 'remotePair' | 'remoteDevices' | 'remoteAddress' | 'remoteName' | 'remotePassword' | 'remoteTailscale' | 'remoteCloudflare' | 'remoteScreen'
   | 'remoteLogin' | 'remoteSleep' | 'remoteRestart' | 'remoteHosts' | 'remoteConnectCard' | 'remoteConnected' | 'remoteHostsDevice'
   | 'remoteConnectCardDevice' | 'remoteReturn' | 'notifyOs' | 'notifyHost' | 'phonePush' | 'backup' | 'autoBackup' | 'archive' | 'trash' | 'restore' | 'import' | 'restoreLeftovers' | 'diagnostics' | 'about' | 'update'
@@ -228,6 +228,8 @@ const INDEX: IndexItem[] = [
   { page: 'speech', row: 'speech-language-row', k: 'speechLanguage' },
   { page: 'speech', row: 'row-speech-model', k: 'speechModel' },
   { page: 'speech', row: 'read-voice-row', k: 'readVoice' },
+  { page: 'speech', row: 'read-speaker-row', k: 'readSpeaker' },
+  { page: 'speech', row: 'read-style-row', k: 'readStyle' },
   { page: 'speech', row: 'read-rate-row', k: 'readRate' },
   // Index remote subpages and rows without runtime addresses or names.
   { page: 'remote', row: 'row-remote-door', mode: 'local', k: 'remoteDoor' },
@@ -934,7 +936,7 @@ export function setSettingsHostName(name: string): void {
 let results: IndexItem[] = [];
 
 /** Exclude potentially hidden rows from search to avoid missing-item notices. Older connected computers have no trash, automatic backups or archive. */
-const MAYBE_HIDDEN_ROWS = new Set(['row-computer-use', 'row-close-behavior', 'row-capture-shortcut', 'row-capture-record-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep', 'row-theme-video']);
+const MAYBE_HIDDEN_ROWS = new Set(['row-computer-use', 'row-close-behavior', 'row-capture-shortcut', 'row-capture-record-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-archive-after', 'row-trash-keep', 'row-theme-video', 'read-speaker-row', 'read-style-row']);
 /** Check hidden attributes from the row through ancestors immediately under .sv-page. Ignore page-level hiding above. */
 function rowHidden(row: string | undefined): boolean {
   if (!row || !MAYBE_HIDDEN_ROWS.has(row)) return false;
@@ -953,7 +955,7 @@ function searchable(): IndexItem[] {
     .filter(item => !webClient() || hostSupports('dictation') || item.page !== 'speech' || !DICTATION_ROWS.has(item.row ?? ''))
     .filter(item => item.row !== 'row-output-folder' || hostSupports(GUEST_FEATURE_OUTPUT_FOLDER))
     .filter(item => (item.row !== 'row-output-root' && item.row !== 'row-worktree-root') || hostSupports(GUEST_FEATURE_SAVE_LOCATIONS))
-    .filter(item => !webClient() || item.row !== 'row-device-logs')
+    .filter(item => !webClient() || (item.row !== 'row-device-logs' && item.row !== 'read-speaker-row' && item.row !== 'read-style-row'))
     .filter(item => item.row !== 'row-notify-host' || !document.getElementById('row-notify-host')?.hidden)
     .filter(item => item.page !== 'git' || gitAvailable())
     .filter(item => item.page !== 'browser' || !remote || hostLibraryAvailable())
