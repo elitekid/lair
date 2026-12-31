@@ -8,7 +8,7 @@ pub struct WbItem {
 // A delegation that names a budget. 'index' is its position among all delegations.
 // The lender facts are read only for a conversation back from the trash.
 pub struct WbRow {
-  index: i64, id: String, turn: String, budget: String, from: bool, from_owner: String, from_budget: String,
+  index: i64, id: String, turn: String, budget: String, owner: String, from: bool, from_owner: String, from_budget: String,
   ended: bool, running: bool, lender: bool, current: String, follows: String, how: String, order: Vec<String>
 }
 pub struct WbTurn { index: i64, id: String, status: String, owner: String, budget_id: String }
@@ -90,6 +90,7 @@ fn wb_missed(marked: bool, borrowed: bool, lender: bool, current: bool, user_end
 
 fn wb_row_owner(row: WbRow, session: str) -> String ! alloc {
   if wd_from_turn(row.from,row.from_budget,row.budget) { return string_from(row.from_owner); }
+  if len(row.owner) > 0 { return string_from(row.owner); }
   return string_from(session);
 }
 
@@ -368,9 +369,13 @@ fn wb_records(inout cold: Vec<String>, input: WbInput, changes: WbChanges) -> ()
     let mut fields: Vec<WdField> = vec_new::<WdField>();
     if ended { wd_put(inout fields,"budgetEnded","true"); }
     if moved {
-      // The reference is {"sessionId":…,"budgetId":…}. A delegation keeps the id alone.
+      // The reference is {"sessionId":…,"budgetId":…}. A delegation names the conversation only when it is another one.
       let id: ref str = wq_field(input.reference,"budgetId");
       wd_put(inout fields,"budgetId",id);
+      let lender: ref str = wq_field(input.reference,"sessionId");
+      let own: String = wq_quote(input.session);
+      let other: String = if string_eq(lender,own) { string_new() } else { string_from(lender) };
+      wd_put(inout fields,"budgetOwner",other);
     }
     let raw: ref str = vec_get::<String>(cold,slot);
     let next: String = wd_merge(raw,wd_ranges(raw),row.order,fields);

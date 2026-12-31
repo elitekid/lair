@@ -10,6 +10,11 @@
         "kind": "fixed",
         "ko": "Windows 에서 다른 도구가 남긴 폴더 권한 때문에 lair 명령과 Chrome 확장 연결이 열리지 않던 문제를 고쳤습니다. Lair 데이터 폴더의 상속 권한을 상위 폴더 기준으로 다시 맞춥니다.",
         "en": "Fixed the lair command and Chrome extension connection staying closed on Windows when another tool left folder permissions behind. Lair now refreshes its data folder's inherited permissions."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI 가 다른 대화에 직접 맡긴 일이 받는 대화가 아니라 부른 요청의 예산에서 빠집니다. AI 가 명령을 다시 맡길 때는 부른 대화의 승인 방식도 따릅니다.",
+        "en": "Work an AI hands directly to another chat now counts against the calling request's budget, not the receiving chat's. A command an AI retries also follows that chat's approval mode."
       }
     ]
   },

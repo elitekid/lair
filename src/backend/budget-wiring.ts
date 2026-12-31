@@ -19,6 +19,13 @@ export { budgetUnitOf } from './request-budget';
 import type { AppRequestHandlers } from './requests/types';
 import { budgetInput, budgetNative, publishBudget, publishBudgetDelegations, publishBudgetQueue, type BudgetCommand, type BudgetInput } from './store-budget';
 
+/** What a write delegation's runner calls on the budget. It is created before the budget, so take it lazily. */
+export const writeBudget = (budget: () => BudgetWiring) => ({
+  chargeForWrite: (...args: Parameters<BudgetWiring['chargeForWrite']>) => budget().chargeForWrite(...args),
+  delegationStarted: (sessionId: string, id: string) => budget().delegationStarted(sessionId, id),
+  delegationDone: (sessionId: string, id: string) => budget().delegationDone(sessionId, id),
+});
+
 /** Service functions required for budget integration. */
 export interface BudgetHost {
   session(id: string): Session | undefined;
@@ -522,27 +529,33 @@ export class BudgetWiring {
   }
 
   /**
-   * Charge immediately before worker startup. Direct human delegations use the open budget ('direct'). AI delegations use the turn's budget.
+   * Charge immediately before worker startup. Direct human delegations use the open budget ('direct'). AI delegations use the turn's budget,
+   * and work an AI hands off through app actions uses the calling request's, or the record's once there is one (item: a write candidate).
    * Allow legacy turns without budgets. On rejection, refuse holds the message and charge has already triggered the halt.
    */
-  charge(session: Session, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom): ChargeOutcome {
+  charge(session: Session, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom, item?: Delegation): ChargeOutcome {
     // Even with unlimited budgets, reject new AI delegations and command delegations at the segment limit without charging or stopping running workers.
     // Work an AI hands off or retries through app actions counts in the calling request's segment, whichever budget pays.
     const segment = from?.via === 'ai' ? from.turnId : human ? undefined : turnId;
     const counted = segment !== undefined && Boolean(what.delegations);
     // A write handed off through app actions counts per candidate later, so refuse it at acceptance, where the caller still hears.
-    if (segment !== undefined && (counted || from?.via === 'ai') && this.segments.over(segment)) {
+    // A candidate of a write another chat's AI handed off was accepted already, and the refusal would reach this chat instead of that caller.
+    const accepted = item !== undefined && from?.via === 'ai' && from.sessionId !== session.id;
+    if (segment !== undefined && !accepted && (counted || from?.via === 'ai') && this.segments.over(segment)) {
       this.segments.refused(segment);
       return { refuse: segmentRefusal(this.host.engineLanguageOf(session)), refuseText: segmentRefusal(this.host.textLanguageOf(session)), refuseCode: SEGMENT_END_CODE };
     }
-    const outcome = this.chargeBudget(session, turnId, human, what);
+    const outcome = this.chargeBudget(session, turnId, human, what, from, item);
     if (counted && !outcome.refuse) this.segments.counted(segment);
     return outcome;
   }
 
   /** Charge only the budget, excluding segment counts. Also used by cross-chat app actions. */
-  private chargeBudget(session: Session, turnId: string, human: boolean, what: ChargeWhat): ChargeOutcome {
-    const ref = human ? this.budgets.attach(session, 'direct') : session.turns.find(turn => turn.id === turnId)?.budget;
+  private chargeBudget(session: Session, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom, item?: Delegation): ChargeOutcome {
+    // A record's reference follows its budget when that is replaced or its chat is removed. The calling request's does not.
+    const ref = human
+      ? (item && from?.via === 'ai' ? delegationBudgetRef(session, item) : this.callerBudget(from, session)) ?? this.budgets.attach(session, 'direct')
+      : session.turns.find(turn => turn.id === turnId)?.budget;
     if (!ref) return {};
     return this.chargeRef(session, ref, what);
   }
@@ -575,9 +588,9 @@ export class BudgetWiring {
    * Before each candidate starts in write-run.ts, charge {delegations:1, ...} and return any rejection message.
    * Write delegations incur no charge at startDelegation.
    */
-  readonly chargeForWrite = (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom): ChargeOutcome => {
+  readonly chargeForWrite = (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom, item?: Delegation): ChargeOutcome => {
     const session = this.host.session(sessionId);
-    return session ? this.charge(session, turnId, human, what, from) : {};
+    return session ? this.charge(session, turnId, human, what, from, item) : {};
   };
 
   delegationStarted(sessionId: string, delegationId: string): void {
