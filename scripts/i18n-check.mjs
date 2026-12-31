@@ -412,6 +412,8 @@ const SENTENCE_PAIRS = {
 const JUDGE = {
   'src/renderer/backend-text.ts': { compare: true, tables: ['HELD_REASON_EN', 'RECOVERY_REJECT_EN', 'FILE_NOTE_EN', 'FILE_NOTE_KO'] },
   'src/renderer/speech-text.ts': { compare: false, tables: ['TEXT.ko', 'KO_VOICE_PROBE'] },
+  // Korean number words said by the downloadable voice; compared against the counters written after a number.
+  'src/desktop/voice-spoken.ts': { compare: true, tables: ['KO'] },
   // ENGINE_TEXT_FILES also checks ko/en model text for delegated worker instructions, delivery reports and rule blocks.
   'src/backend/delegation/texts.ts': { compare: false, tables: ['DELEGATION_TEXT'] },
   // One-line app action descriptions paired as D(ko, en).
