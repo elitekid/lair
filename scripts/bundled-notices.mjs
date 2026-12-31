@@ -16,7 +16,7 @@ async function packageText(folder) {
   const files = (await readdir(folder)).filter(name => /^(licen[cs]e|copying|notice)([-.].*)?$/i.test(name)).sort();
   let body = (await Promise.all(files.map(async name => (await readFile(`${folder}/${name}`, 'utf8')).trim()))).filter(Boolean).join('\n\n');
   if (!body && manifest.name.startsWith('@xterm/')) {
-    // headless and serialize lack license files. Use the full @xterm/xterm license from the same xterm.js repository.
+    // Some xterm.js add-ons lack license files. Use the full @xterm/xterm license from the same repository.
     body = (await readFile(`${folder}/../xterm/LICENSE`, 'utf8')).trim();
   } else if (!body) {
     // For packages declaring MIT only in package.json (isarray and worker-f), include the author and full MIT text.

@@ -515,12 +515,13 @@ await mkdir('dist/renderer/icons/ui', { recursive: true });
 await rm('dist/renderer/fonts', { recursive: true, force: true });
 for (const font of ['d2coding', 'jetbrains-mono'])
   await cp(`vendor/fonts/${font}`, `dist/renderer/fonts/${font}`, { recursive: true, filter: path => !path.endsWith('SOURCE.md') });
-// Include full MIT licenses for xterm.js, headless and add-ons in renderer and terminal bundles because copyright notices differ.
+// Include full MIT licenses for xterm.js and add-ons in renderer and terminal bundles because copyright notices differ.
+// The terminal screen model (native/vt) follows xterm.js too and is covered by the same license.
 {
   const { dependencies, devDependencies } = JSON.parse(await readFile('package.json', 'utf8'));
   const names = Object.keys({ ...dependencies, ...devDependencies }).filter(name => name.startsWith('@xterm/')).sort();
   const texts = await Promise.all(names.map(async name => `${name}\n\n${(await readFile(`node_modules/${name}/LICENSE`, 'utf8')
-    // Use the same repository's full xterm license for headless and serialize, which lack license files.
+    // Use the same repository's full xterm license for add-ons that lack license files.
     .catch(() => readFile('node_modules/@xterm/xterm/LICENSE', 'utf8'))).trim()}\n`));
   await writeFile('dist/renderer/LICENSE-xterm.txt', texts.join('\n----------------------------------------\n\n'));
 }

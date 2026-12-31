@@ -35,6 +35,11 @@
         "kind": "fixed",
         "ko": "AI 가 다른 대화에 직접 맡긴 일이 받는 대화가 아니라 부른 요청의 예산에서 빠집니다. AI 가 명령을 다시 맡길 때는 부른 대화의 승인 방식도 따릅니다.",
         "en": "Work an AI hands directly to another chat now counts against the calling request's budget, not the receiving chat's. A command an AI retries also follows that chat's approval mode."
+      },
+      {
+        "kind": "improved",
+        "ko": "터미널 화면을 새 엔진으로 처리해, 출력이 많을 때 더 빠르고 다른 창·폰에서 다시 열 때 화면이 더 빨리 뜨며 메모리를 덜 씁니다.",
+        "en": "Terminals use a new screen engine: heavy output is handled faster, reopening a terminal in another window or on the phone draws sooner, and they use less memory."
       }
     ]
   },

@@ -849,6 +849,23 @@ fn generate(module: &str) {
         let sources = ["index.pruv", "resources.pruv"].map(|name| std::fs::read_to_string(name).unwrap());
         std::fs::write(&input, sources.join("\n")).unwrap();
         command.arg(input);
+    } else if module == "vt" {
+        // The screen model is the pinned Pruv package, mounted under the name the root imports.
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let pkg = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/vt");
+        println!("cargo:rerun-if-changed={}", pkg.display());
+        let out = output.parent().unwrap();
+        std::fs::create_dir_all(out.join("vt")).unwrap();
+        for entry in std::fs::read_dir(&pkg).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "pruv" || ext == "json") {
+                std::fs::copy(&path, out.join("vt").join(path.file_name().unwrap())).unwrap();
+            }
+        }
+        std::fs::write(out.join("pruv.json"), r#"{"name":"vt_model","version":"0.1.0","root":"vt_model.pruv","dependencies":{"vt":{"path":"vt","version":"0.1"}}}"#).unwrap();
+        std::fs::copy("index.pruv", out.join("vt_model.pruv")).unwrap();
+        command.arg(out.join("vt_model.pruv")).arg("--manifest").arg(out.join("pruv.json"));
+        command.args(["--napi-state", "Screen"]);
     } else {
         command.arg("index.pruv");
     }

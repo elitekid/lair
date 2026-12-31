@@ -404,7 +404,7 @@ pub fn sp_verify_layout(root: str, platform: str) -> SpVerdict ! fs, alloc {
     let rel: String = sp_text("app/dist/server/",name);
     sp_require(root,rel,false,inout out);
   }
-  let modules: str = "processes checkpoints codex-events agent-tools engine-events documents";
+  let modules: str = "processes checkpoints codex-events agent-tools engine-events documents vt";
   for name in modules.split(" ") { sp_module(root,name,platform,inout out); }
   sp_require(root,"app/dist/web/manifest.json",false,inout out);
   sp_require(root,"app/dist/web/index.html",false,inout out);
