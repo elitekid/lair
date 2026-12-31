@@ -102,7 +102,7 @@ interface Preview {
   previewCover(remote: boolean, length: number): number;
   previewCacheable(length: number): boolean;
   previewSvgBox(width: number, height: number, reply: boolean): PreviewBox;
-  previewViewBox(width: number, height: number, side: number, pixels: number, root: number): PreviewBox;
+  previewViewBox(width: number, height: number, side: number, pixels: number): PreviewBox;
   previewViewFits(bytes: number): boolean;
   previewFit(width: number, height: number, mode: number): { code: number; width: number; height: number };
   previewRetryBox(width: number, height: number, initial: number): number;

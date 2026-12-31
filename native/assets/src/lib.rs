@@ -1483,8 +1483,8 @@ pub fn preview_svg_box(width: f64, height: f64, reply: bool) -> PreviewBox {
 }
 
 #[napi]
-pub fn preview_view_box(width: f64, height: f64, side: f64, pixels: f64, root: f64) -> PreviewBox {
-    let raw = p::preview_view_box(width, height, side, pixels, root);
+pub fn preview_view_box(width: f64, height: f64, side: f64, pixels: f64) -> PreviewBox {
+    let raw = p::preview_view_box(width, height, side, pixels);
     PreviewBox { ok: raw.ok, width: raw.width, height: raw.height }
 }
 

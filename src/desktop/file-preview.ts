@@ -21,8 +21,7 @@ interface FilePreviewDependencies {
 
 /** Preserve aspect ratio within longest edge side and total pixel limit VIEW_PIXELS. */
 function viewBox(width: number, height: number, side: number): { ok: boolean; width: number; height: number } {
-  // The square root stays here: the Pruv sources in this repository have no operation for it.
-  return requireAssets().previewViewBox(width, height, side, VIEW_PIXELS, Math.sqrt(VIEW_PIXELS / (width * height)));
+  return requireAssets().previewViewBox(width, height, side, VIEW_PIXELS);
 }
 
 /**
