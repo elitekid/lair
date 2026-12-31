@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "실시간 음성 안내에 현재 채팅 제목도 선택한 음성 회사로 보낸다는 내용을 넣었습니다.",
+        "en": "The live voice notice now says that the current chat title is also sent to the selected voice company."
+      }
+    ]
   },
   "versions": [
     {
