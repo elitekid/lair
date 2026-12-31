@@ -1,19 +1,20 @@
 // Move large completed delegation texts out of the header into delegation_texts and read them back.
 // Access tables only through supplied functions without a service object or SessionStore.
-import { archiveTexts } from './delegation-state';
+import { applyArchiveChanges, type RunChanges } from './delegation-state';
 import type { Delegation, DelegationActivity, Session } from '../shared/contracts';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
 import { wire, WireError } from '../shared/i18n/wire';
 import { writeApplyWaiting } from './delegation-write';
 import { delegationPathAbsolute } from './reply-paths';
-import { deliveryPending } from './run-record';
 import { redactProviderKeys, redactProviderKeysDeep } from './provider-accounts';
 import { identifier } from './requests/common';
 import type { DelegationTextRecord } from './store';
+import type { ArchiveInput } from './store-types';
 
-/** Storage operations (SessionStore.putDelegationTexts and readDelegationText). Writes may throw. */
+/** Storage operations (SessionStore.moveDelegationTexts and readDelegationText). Writes may throw. */
 export interface DelegationTextTable {
-  put(sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void;
+  /** Judge and save in one call, then return the memory changes. Throws without writing anything. */
+  archive(sessionId: string, delegationIds: string[], input: ArchiveInput): RunChanges['patches'];
   read(sessionId: string, delegationId: string): DelegationTextRecord | undefined;
   /** Full archived instructions from delegation_tasks, or undefined if the row is missing. */
   readTask(sessionId: string, delegationId: string): string | undefined;
@@ -44,59 +45,28 @@ export function keepDelegationIds(sessions: Iterable<Session>): Map<string, Set<
   return new Map([...sessions].map(session => [session.id, new Set((session.delegations ?? []).map(item => item.id))] as const));
 }
 
-/** Texts eligible to move, or undefined if none. Ignore empty strings. */
-function movableTexts(item: Delegation): DelegationTextRecord | undefined {
-  const out: DelegationTextRecord = {};
-  if (item.result) out.result = item.result;
-  if (item.partialResult) out.partialResult = item.partialResult;
-  if (item.activity?.length) out.activity = item.activity;
-  for (const attempt of item.write?.attempts ?? []) {
-    if (!attempt.reply && !attempt.partialReply) continue;
-    (out.attempts ??= {})[attempt.id] = { ...(attempt.reply ? { reply: attempt.reply } : {}), ...(attempt.partialReply ? { partialReply: attempt.partialReply } : {}) };
-  }
-  return out.result || out.partialResult || out.activity || out.attempts ? out : undefined;
-}
-
-/** Can this delegation's texts be moved? */
-function movable(item: Delegation, context: ArchiveContext): boolean {
-  if (item.status === 'running' || item.status === 'unknown' || deliveryPending(item) || item.mainApply?.state === 'scheduled') return false;
-  if (context.runningDelegationIds.has(item.id)) return false;
-  for (const turnId of [item.deliveredTurnId, item.correctionDeliveredTurnId]) if (turnId && context.runningTurnIds.has(turnId)) return false;
-  return true;
+/** Skip records with nothing to move, so turn ends do not serialize them. store_archive.pruv decides what moves. */
+function mayMove(item: Delegation): boolean {
+  return Boolean(item.result || item.partialResult || item.activity?.length || item.write?.attempts?.some(attempt => attempt.reply || attempt.partialReply)
+    || (!item.archived?.task && item.task.length > TASK_PREVIEW_CHARS));
 }
 
 /**
- * Insert a session's completed texts in one batch. Only after success remove them from memory and set markers. If insertion throws, change nothing and return false.
+ * Move a session's completed texts in one batch. Only after they are saved remove them from memory and set markers. If saving throws, change nothing and return false.
  * The caller saves the header. Return true if anything changed.
  */
 export function archiveDelegations(session: Session, context: ArchiveContext): boolean {
   if (context.temporary || context.storageError || !session.delegations?.length) return false;
-  const picked: Array<{ item: Delegation; texts?: DelegationTextRecord; task?: string }> = [];
-  for (const item of session.delegations) {
-    if (!movable(item, context)) continue;
-    const texts = movableTexts(item);
-    // An archived task already holds a preview. Never store that preview again.
-    const task = !item.archived?.task && item.task.length > TASK_PREVIEW_CHARS ? item.task : undefined;
-    if (texts || task !== undefined) picked.push({ item, ...(texts ? { texts } : {}), ...(task !== undefined ? { task } : {}) });
-  }
-  if (!picked.length) return false;
+  const items = session.delegations.filter(mayMove);
+  if (!items.length) return false;
+  const quoted = (ids: ReadonlySet<string>) => [...ids].map(id => JSON.stringify(id));
+  let patches: RunChanges['patches'];
   try {
-    // Merge new text into archived values before overwriting so INSERT OR REPLACE preserves existing text.
-    // When moving only instructions, skip both reads and writes to delegation_texts.
-    context.table.put(session.id, picked.map(({ item, texts, task }) => {
-      if (!texts) return { delegationId: item.id, ...(task !== undefined ? { task } : {}) };
-      const before = item.archived ? context.table.read(session.id, item.id) : undefined;
-      if (!before) return { delegationId: item.id, record: texts, ...(task !== undefined ? { task } : {}) };
-      // Merge each candidate field by field to preserve its other fields.
-      const attempts = { ...before.attempts };
-      for (const [id, saved] of Object.entries(texts.attempts ?? {})) attempts[id] = { ...attempts[id], ...saved };
-      return { delegationId: item.id, record: { ...before, ...texts, ...(Object.keys(attempts).length ? { attempts } : {}) }, ...(task !== undefined ? { task } : {}) };
-    }));
+    patches = context.table.archive(session.id, items.map(item => item.id), { items: items.map(item => JSON.stringify(item)),
+      running: quoted(context.runningDelegationIds), turns: quoted(context.runningTurnIds), at: JSON.stringify(context.now), preview: TASK_PREVIEW_CHARS });
   } catch { return false; }
-  for (const { item, texts, task } of picked) {
-    archiveTexts(item, texts, task, context.now, TASK_PREVIEW_CHARS);
-  }
-  return true;
+  applyArchiveChanges(items, patches);
+  return patches.length > 0;
 }
 
 /** View copy with restored texts and a missing archive flag. Return inline header texts unchanged. */

@@ -1,0 +1,245 @@
+// Moving completed delegation texts out of the header into delegation_texts and delegation_tasks:
+// one call judges the records, merges the archived row, writes the rows in one savepoint and
+// returns the memory changes. Field values are JSON.stringify output. The empty view means absence.
+
+// 'session' is raw. 'items' are serialized records that may have something to move. 'running'
+// (delegation ids), 'turns' (turn ids) and 'at' are quoted. 'preview' is the header preview length.
+pub struct SarInput { session: String, items: Vec<String>, running: Vec<String>, turns: Vec<String>, at: String, preview: i64 }
+// The index of each patch is a position in 'items'. There are none when nothing moved or saving failed.
+pub struct SarResult { saved: Sw_Result, patches: Vec<WdPatch> }
+// What one record moves. 'id' and 'task' are quoted, an empty task stays. 'merge' reads the archived row first.
+struct SarPick { id: String, texts: Vec<WdField>, task: String, merge: bool }
+
+// ---- Decisions ----
+
+// The first result, or a correction after an unknown outcome, has not reached the parent yet.
+// Canceled deliveries are never sent.
+fn sar_pending(canceled: bool, delivered: bool, corrected: bool, correction_sent: bool) -> bool
+  ensures result ==> !canceled && (!delivered || (corrected && !correction_sent))
+  ensures !canceled && (!delivered || (corrected && !correction_sent)) ==> result
+{ return !canceled && (!delivered || (corrected && !correction_sent)); }
+
+// Texts move only when nothing still needs them in the header. 'carried' means a running turn delivers them.
+fn sar_movable(unsettled: bool, pending: bool, scheduled: bool, running: bool, carried: bool) -> bool
+  ensures result ==> !unsettled && !pending && !scheduled && !running && !carried
+  ensures !unsettled && !pending && !scheduled && !running && !carried ==> result
+{ return !unsettled && !pending && !scheduled && !running && !carried; }
+
+fn sar_judge(record: str, ranges: Vec<SwMember>, running: Vec<String>, turns: Vec<String>) -> bool ! alloc {
+  let status: ref str = wd_view(record,ranges,"status");
+  let unsettled: bool = string_eq(status,"\"running\"") || string_eq(status,"\"unknown\"");
+  let delivered: ref str = wd_view(record,ranges,"deliveredTurnId");
+  let correction: ref str = wd_view(record,ranges,"correctionDeliveredTurnId");
+  let pending: bool = sar_pending(string_eq(wd_view(record,ranges,"deliveryCanceled"),"true"),wd_has(delivered),
+    len(wd_view(record,ranges,"correctedAt")) > 0,len(correction) > 0);
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
+  let active: bool = wr_one_of(running,wd_view(record,ranges,"id"));
+  let carried: bool = (wd_has(delivered) && wr_one_of(turns,delivered)) || (wd_has(correction) && wr_one_of(turns,correction));
+  return sar_movable(unsettled,pending,scheduled,active,carried);
+}
+
+// ---- Texts ----
+
+fn sar_filled(list: str) -> bool {
+  let b: ref [u8] = str_bytes(list);
+  return len(b) > 2 && b[0] == 91;
+}
+
+fn sar_object(fields: Vec<WdField>) -> String ! alloc {
+  let mut out: String = string_from("{");
+  for i in 0..len(fields) {
+    let f: ref WdField = vec_get::<WdField>(fields,i);
+    wd_pair(inout out,f.name,f.value);
+  }
+  return sn_add(move out,"}");
+}
+
+// The reply fields of one attempt or saved entry. Empty strings stay.
+fn sar_replies(entry: str, ranges: Vec<SwMember>) -> Vec<WdField> ! alloc {
+  let mut replies: Vec<WdField> = vec_new::<WdField>();
+  let reply: ref str = wd_view(entry,ranges,"reply");
+  let partial: ref str = wd_view(entry,ranges,"partialReply");
+  if wd_has(reply) { wd_put(inout replies,"reply",reply); }
+  if wd_has(partial) { wd_put(inout replies,"partialReply",partial); }
+  return move replies;
+}
+
+// The texts to move, in the stored key order.
+fn sar_texts(record: str, ranges: Vec<SwMember>, attempts: Vec<String>) -> Vec<WdField> ! alloc {
+  let mut texts: Vec<WdField> = vec_new::<WdField>();
+  let answer: ref str = wd_view(record,ranges,"result");
+  let partial: ref str = wd_view(record,ranges,"partialResult");
+  let activity: ref str = wd_view(record,ranges,"activity");
+  if wd_has(answer) { wd_put(inout texts,"result",answer); }
+  if wd_has(partial) { wd_put(inout texts,"partialResult",partial); }
+  if sar_filled(activity) { wd_put(inout texts,"activity",activity); }
+  let mut saved: Vec<WdField> = vec_new::<WdField>();
+  for i in 0..len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,i);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    let replies: Vec<WdField> = sar_replies(entry,fields);
+    if len(replies) == 0 { continue; }
+    let value: String = sar_object(replies);
+    let id: ref str = wd_view(entry,fields,"id");
+    wd_put(inout saved,wd_inner(id),value);
+  }
+  if len(saved) > 0 {
+    let all: String = sar_object(saved);
+    wd_put(inout texts,"attempts",all);
+  }
+  return move texts;
+}
+
+// A member by its quoted key. wd_view matches names up to 32 bytes and attempt ids are longer.
+fn sar_member(raw: str, ranges: Vec<SwMember>, key: str) -> ref str from(raw) {
+  for i in 0..len(ranges) {
+    let m: SwMember = vec_get::<SwMember>(ranges,i);
+    if string_eq(path_view(raw,m.key,m.colon),key) { return path_view(raw,m.value,m.end); }
+  }
+  return subview(raw,0,0);
+}
+
+// The new texts over the archived row, as object spread does it, with attempts merged per id and field.
+fn sar_merged(before: str, texts: Vec<WdField>) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(before);
+  let kept: ref str = wd_view(before,ranges,"attempts");
+  let kept_ranges: Vec<SwMember> = wd_ranges(kept);
+  let moved: String = wd_get(texts,"attempts");
+  let fresh: ref str = moved;
+  let parts: Vec<SwMember> = wd_ranges(fresh);
+  let order: Vec<String> = vec_new::<String>();
+  let mut edits: Vec<WdField> = vec_new::<WdField>();
+  for i in 0..len(parts) {
+    let m: SwMember = vec_get::<SwMember>(parts,i);
+    let key: ref str = path_view(fresh,m.key,m.colon);
+    let value: ref str = path_view(fresh,m.value,m.end);
+    let prior: ref str = sar_member(kept,kept_ranges,key);
+    let mut next: String = string_from(value);
+    if len(prior) > 0 {
+      let fields: Vec<SwMember> = wd_ranges(value);
+      let replies: Vec<WdField> = sar_replies(value,fields);
+      next = wd_merge(prior,wd_ranges(prior),order,replies);
+    }
+    wd_put(inout edits,wd_inner(key),next);
+  }
+  let mut changed: Vec<WdField> = vec_new::<WdField>();
+  wd_extend(inout changed,texts);
+  let attempts: String = wd_merge(kept,kept_ranges,order,edits);
+  if len(attempts) > 2 { wd_put(inout changed,"attempts",attempts); }
+  return wd_merge(before,ranges,order,changed);
+}
+
+// ---- Memory changes ----
+
+// 'short' is the quoted preview of a moved task, empty when the task stays.
+fn sar_patch(index: i64, record: str, ranges: Vec<SwMember>, attempts: Vec<String>, texts: Vec<WdField>, short: str, at: str) -> WdPatch ! alloc {
+  let mut patch: WdPatch = wd_patch(index);
+  let before: ref str = wd_view(record,ranges,"archived");
+  let marks: Vec<SwMember> = wd_ranges(before);
+  let mut mark: String = string_from("{");
+  wd_pair(inout mark,"at",at);
+  if wd_lookup(texts,"result") >= 0 || string_eq(wd_view(before,marks,"result"),"true") { wd_pair(inout mark,"result","true"); }
+  if wd_lookup(texts,"partialResult") >= 0 || string_eq(wd_view(before,marks,"partialResult"),"true") { wd_pair(inout mark,"partialResult","true"); }
+  if wd_lookup(texts,"activity") >= 0 || string_eq(wd_view(before,marks,"activity"),"true") { wd_pair(inout mark,"activity","true"); }
+  if len(short) > 0 || string_eq(wd_view(before,marks,"task"),"true") { wd_pair(inout mark,"task","true"); }
+  let flags: String = sn_add(move mark,"}");
+  wd_put(inout patch.fields,"archived",flags);
+  if len(short) > 0 { wd_put(inout patch.fields,"task",short); }
+  wr_push(inout patch.drop_keys,string_from("result"));
+  wr_push(inout patch.drop_keys,string_from("partialResult"));
+  wr_push(inout patch.drop_keys,string_from("activity"));
+  // Every attempt loses its replies, empty ones too.
+  let mut gone: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout gone,"reply","");
+  wd_put(inout gone,"partialReply","");
+  for i in 0..len(attempts) { wd_edit(inout patch.candidates,i,gone); }
+  return move patch;
+}
+
+// ---- One write ----
+
+// Every row is read and written in one savepoint.
+fn sar_write(inout s: SessionDb, session: str, picks: Vec<SarPick>, inout out: Sw_Result) -> () ! fs, alloc {
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  let mut entries: Vec<String> = vec_new::<String>();
+  if started {
+    for i in 0..len(picks) {
+      let pick: ref SarPick = vec_get::<SarPick>(picks,i);
+      let id: ref str = pick.id;
+      let mut text: String = string_new();
+      if len(pick.texts) > 0 {
+        text = sar_object(pick.texts);
+        if pick.merge {
+          let rows: Sl_Rows = sl_delegation_row(inout s.book,db,session,wd_inner(id));
+          if rows.code != 0 {
+            err = rows.value;
+            if err == 0 { err = 1; }
+            break;
+          }
+          if len(rows.cells) > 0 { text = sar_merged(vec_get::<String>(rows.cells,0),pick.texts); }
+        }
+      }
+      let mut entry: String = string_from("{");
+      wd_pair(inout entry,"delegationId",id);
+      wd_pair(inout entry,"record",text);
+      wd_pair(inout entry,"task",pick.task);
+      wr_push(inout entries,sn_add(move entry,"}"));
+    }
+  }
+  if err == 0 {
+    let mut args: Vec<String> = vec_new::<String>();
+    wr_push(inout args,string_from(session));
+    wr_push(inout args,wd_list(entries,len(entries),false));
+    err = sw_do_text(db,args,0,inout out);
+    if err == 0 && out.code == 0 { err = sw_do_task(db,args,0,inout out); }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+}
+
+// The caller has checked that the conversation can be written and changes memory afterwards.
+pub fn sw_archive_delegations(inout s: SessionDb, input: SarInput) -> SarResult ! fs, alloc
+  ensures result.saved.code != 0 ==> len(result.patches) == 0
+{
+  let mut out: Sw_Result = sw_empty();
+  let mut picks: Vec<SarPick> = vec_new::<SarPick>();
+  let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  let at: ref str = input.at;
+  for i in 0..len(input.items) {
+    let record: ref str = vec_get::<String>(input.items,i);
+    let ranges: Vec<SwMember> = wd_ranges(record);
+    if !sar_judge(record,ranges,input.running,input.turns) { continue; }
+    let write: ref str = wd_view(record,ranges,"write");
+    let members: Vec<SwMember> = wd_ranges(write);
+    let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+    let texts: Vec<WdField> = sar_texts(record,ranges,attempts);
+    let before: ref str = wd_view(record,ranges,"archived");
+    let marks: Vec<SwMember> = wd_ranges(before);
+    // An archived task already holds a preview. Never store that preview again.
+    let task: ref str = wd_view(record,ranges,"task");
+    let size: ShText = sh_text(str_bytes(wd_inner(task)),input.preview);
+    let long: bool = size.units > input.preview && !string_eq(wd_view(before,marks,"task"),"true");
+    if len(texts) == 0 && !long { continue; }
+    let mut full: String = string_new();
+    let mut short: String = string_new();
+    if long {
+      full = string_from(task);
+      // The leading units without a split surrogate at the end.
+      short = wd_slice(task,input.preview,false);
+    }
+    let patch: WdPatch = sar_patch(i,record,ranges,attempts,texts,short,at);
+    let pick: SarPick = SarPick { id: string_from(wd_view(record,ranges,"id")), texts: move texts, task: move full, merge: wd_has(before) };
+    if len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
+    if len(picks) < MAX_LEN { picks = vec_push::<SarPick>(move picks,move pick); }
+  }
+  if len(picks) > 0 {
+    let session: ref str = input.session;
+    sar_write(inout s,session,picks,inout out);
+  }
+  if out.code != 0 { patches = vec_new::<WdPatch>(); }
+  return SarResult { saved: move out, patches: move patches };
+}

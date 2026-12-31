@@ -2991,7 +2991,7 @@ export class SessionService {
     return readDelegationBody(this.sessions, this.textTable, this.languages.textLanguageOf, sessionId, delegationId, detail ? this.delegationViewLookups : undefined);
   }
 
-  private readonly textTable: DelegationTextTable = { /* Delegation text table outside headers, passed to delegation-texts.ts */ put: (id, items) => this.store.putDelegationTexts(id, items), read: (id, delegationId) => this.store.readDelegationText(id, delegationId), readTask: (id, delegationId) => this.store.readDelegationTask(id, delegationId) };
+  private readonly textTable: DelegationTextTable = { /* Delegation text table outside headers, passed to delegation-texts.ts */ archive: (id, ids, input) => this.store.moveDelegationTexts(id, ids, input), read: (id, delegationId) => this.store.readDelegationText(id, delegationId), readTask: (id, delegationId) => this.store.readDelegationTask(id, delegationId) };
 
   /** Move a session's completed delegation text to the table. Return true on changes. The caller saves the header. */
   private archiveDelegationTexts(session: Session, runningTurnIds = runningTurnIdSet(this.active.values())): boolean {

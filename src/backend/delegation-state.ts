@@ -163,17 +163,6 @@ export function mapDelegationPath(owner: Record<string, unknown>, key: 'root' | 
   return true;
 }
 
-export function archiveTexts(item: Delegation, texts: Pick<Delegation, 'result' | 'partialResult' | 'activity'> | undefined,
-  task: string | undefined, at: string, previewChars: number): void {
-  item.archived = { at, ...(texts?.result || item.archived?.result ? { result: true as const } : {}), ...(texts?.partialResult || item.archived?.partialResult ? { partialResult: true as const } : {}),
-    ...(texts?.activity || item.archived?.activity ? { activity: true as const } : {}), ...(task !== undefined || item.archived?.task ? { task: true as const } : {}) };
-  if (task !== undefined) item.task = task.slice(0, previewChars).replace(/[\uD800-\uDBFF]$/, '');
-  delete item.result;
-  delete item.partialResult;
-  delete item.activity;
-  for (const attempt of item.write?.attempts ?? []) { delete attempt.reply; delete attempt.partialReply; }
-}
-
 export function hideResult(item: Delegation): void {
   if (item.result !== undefined || item.archived?.result) item.hasResult = true;
   delete item.result;
@@ -259,6 +248,11 @@ export function applySettlementRows(session: Holder, changes: {
 }
 
 export type RunChanges = { patches: Parameters<typeof applySettlementRows>[1]['patches']; addition: string; write: SettlementFields };
+
+/** Splice what store_archive.pruv moved. 'items' are the records it was given, in the same order. */
+export function applyArchiveChanges(items: Delegation[], patches: RunChanges['patches']): void {
+  applySettlementRows({ delegations: items }, { patches, target: -1, fields: [], run: [], times: [], waiting: [], leaving: [], stamps: [] }, '');
+}
 
 /** Splice what store_run.pruv judged for one record, keeping its existing objects, then append a new run. */
 export function applyRunChanges(item: Delegation, changes: RunChanges): void {
