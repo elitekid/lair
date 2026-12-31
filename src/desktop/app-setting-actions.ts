@@ -267,7 +267,8 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
         case 'dictation-model-download': return dictation({ kind: speechChange.download, model: request.model });
         case 'dictation-model-delete': return dictation({ kind: speechChange.delete, model: request.model });
         case 'dictation-model-cancel': return dictation({ kind: speechChange.cancel, model: request.model });
-        case 'dictation-model-select': return dictation({ kind: speechChange.model, model: request.model });
+        case 'dictation-model-select': return dictation({ kind: speechChange.model, model: request.model,
+          ...(origin.kind === 'remote' ? { source: `device:${origin.deviceId}` } : {}) });
         case 'dictation-model-test': return dictation({ kind: speechAi.test, model: request.model, file: request.file });
         case 'dictation-settings': return dictation({ kind: speechAi.settings, tidy: request.tidy, words: request.words });
         // Local SSH status, activation and device keys (remote-routes/ssh-ipc.ts). Omit links, codes, passwords and key material. Restrict device keys to the current external listening port.

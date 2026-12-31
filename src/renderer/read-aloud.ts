@@ -291,6 +291,11 @@ function clip(run: Run, index: number): Promise<ArrayBuffer> | undefined {
   return made;
 }
 
+/** Pausing while audio is just starting rejects play() although nothing failed. */
+function play(player: HTMLAudioElement | null, failed: (reason: unknown) => void): void {
+  player?.play().catch((reason: unknown) => { if ((reason as { name?: string }).name !== 'AbortError') failed(reason); });
+}
+
 function playClip(run: Run): void {
   const utt = ++run.utt;
   run.started = run.ended = run.restart = false;
@@ -316,7 +321,7 @@ function playClip(run: Run): void {
       advance(run);
     };
     player.onerror = () => failed(player.error?.message || 'audio');
-    if (run.phase === 'speaking') player.play().catch(failed);
+    if (run.phase === 'speaking') play(player, failed);
   }, failed);
 }
 
@@ -395,7 +400,7 @@ export function resumeReading(): void {
   run.phase = 'speaking';
   if (run.ended) { advance(run); return; }
   // Audio that is still being made starts by itself once the phase says so.
-  if (run.clips) { run.player?.play().catch(() => fail(run)); emit(); return; }
+  if (run.clips) { play(run.player, () => fail(run)); emit(); return; }
   if (run.restart) { emit(); speak(run); return; }
   const utt = run.utt;
   try { synth()?.resume(); } catch { /* The check below handles this. */ }
@@ -466,7 +471,10 @@ export function readReply(sessionId: string, turnId: string, sentences: string[]
 export const readingReply = (turnId: string): boolean => Boolean(current?.voice && current.target?.turnId === turnId);
 
 export function extendReply(turnId: string, sentences: string[]): void {
-  if (readingReply(turnId)) current!.sentences.push(...sentences);
+  if (!readingReply(turnId)) return;
+  current!.sentences.push(...sentences);
+  // The sentence playing may have had no successor to make ahead until now.
+  if (current!.started) void clip(current!, current!.index + 1);
 }
 
 export function readNotice(sessionId: string, text: string, opts: VoiceOptions = {}): 'started' | 'recording' | 'unavailable' {

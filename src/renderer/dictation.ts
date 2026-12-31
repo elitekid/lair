@@ -350,7 +350,7 @@ function sendPreview(recording: Recording): void {
   const sentAt = performance.now();
   previewInFlight = true;
   recording.previewMark = end;
-  void window.lair.speechTranscribe(pcm(recording.samples.subarray(start, end)), [hints, previous].filter(Boolean).join(' ')).then(result => {
+  void window.lair.speechTranscribe(pcm(recording.samples.subarray(start, end)), [hints, previous].filter(Boolean).join(' '), undefined, true).then(result => {
     // Discard late results after chunk closure or recording end.
     if (current !== recording || recording.phase !== 'recording' || recording.batch !== batch || recording.chunkStart !== start) return;
     // Keep the visible preview on empty results, including annotations and echoed hints, to prevent flicker.

@@ -50,7 +50,8 @@ function fits(): boolean {
   return graphics().vramBytes >= MIN_VRAM;
 }
 
-export const bestReady = (): boolean => fits() && existsSync(binary()) && existsSync(modelPath(MODEL));
+let removing = false;
+export const bestReady = (): boolean => !removing && fits() && existsSync(binary()) && existsSync(modelPath(MODEL));
 
 /** Undefined hides the row: this computer cannot run the voice fast enough. */
 export function bestState(): VoiceBest | undefined {
@@ -123,11 +124,15 @@ export async function cancelBest(): Promise<void> {
 }
 
 export async function removeBest(): Promise<void> {
-  await cancelBest();
-  await closeBest();
-  removeModel(MODEL);
-  if (zip()) removeModel(zip()!);
-  rmSync(folder(), { recursive: true, force: true });
+  // No window may start the worker again while its files are going.
+  removing = true;
+  try {
+    await cancelBest();
+    await closeBest();
+    removeModel(MODEL);
+    if (zip()) removeModel(zip()!);
+    rmSync(folder(), { recursive: true, force: true });
+  } finally { removing = false; }
 }
 
 // ---- Worker ----
@@ -137,6 +142,10 @@ interface Worker { child: ChildProcessWithoutNullStreams; ready: Promise<void>; 
 let worker: Worker | null = null;
 let starting: Promise<Worker> | null = null;
 let sequence = 0;
+/** An idle worker that was told to leave and may still hold the model file. */
+let retiring: Promise<void> = Promise.resolve();
+/** How often each window has stopped, so a sentence that waited for the model to load is dropped too. */
+const stops = new Map<number, number>();
 
 /** auto takes the first graphics device, which can be the built-in one next to a much faster card. */
 async function device(): Promise<string> {
@@ -155,7 +164,10 @@ function failAll(target: Worker, message: string): void {
 
 async function startWorker(): Promise<Worker> {
   const name = await device();
-  const child = spawn(binary(), ['worker', modelPath(MODEL), '--device', name], { cwd: folder(), windowsHide: true, stdio: 'pipe' });
+  // A path relative to the program's folder keeps non-ASCII user folder names out of its arguments.
+  const child = spawn(binary(), ['worker', join('..', MODEL.file), '--device', name], { cwd: folder(), windowsHide: true, stdio: 'pipe' });
+  const quit = () => { child.kill(); };
+  app.once('will-quit', quit);
   const errors = logStream('speech');
   let ready!: () => void;
   let failed!: (error: Error) => void;
@@ -182,6 +194,7 @@ async function startWorker(): Promise<Worker> {
   const end = (detail: string) => {
     clearTimeout(loading);
     clearTimeout(made.idle);
+    app.removeListener('will-quit', quit);
     errors.end();
     if (worker === made) worker = null;
     const message = t('desktopSystem.voiceBest.failed', { detail });
@@ -204,7 +217,12 @@ async function ensureWorker(): Promise<Worker> {
   }
   const current = worker;
   clearTimeout(current.idle);
-  current.idle = setTimeout(() => { if (!current.pending.size) current.child.stdin.end(); }, IDLE_MS);
+  current.idle = setTimeout(() => {
+    if (current.pending.size) return;
+    if (worker === current) worker = null;
+    retiring = current.exited;
+    current.child.stdin.end();
+  }, IDLE_MS);
   await current.ready;
   return current;
 }
@@ -215,7 +233,9 @@ export function warmBest(): void {
 }
 
 export async function sayBest(text: string, owner: number): Promise<ArrayBuffer> {
+  const asked = stops.get(owner);
   const current = await ensureWorker();
+  if (stops.get(owner) !== asked) throw new Error(t('desktopSystem.voiceBest.failed', { detail: 'cancelled' }));
   const id = String(++sequence);
   const language = /[가-힣]/.test(text) ? 'ko' : /[A-Za-z]/.test(text) ? 'en' : 'auto';
   return new Promise((resolve, reject) => {
@@ -227,6 +247,7 @@ export async function sayBest(text: string, owner: number): Promise<ArrayBuffer>
 
 /** Drop sentences one window no longer wants, so the next reply does not wait behind them. */
 export function stopBest(owner: number): void {
+  stops.set(owner, (stops.get(owner) ?? 0) + 1);
   if (!worker) return;
   for (const [id, request] of worker.pending) {
     if (request.owner === owner) worker.child.stdin.write(`${JSON.stringify({ type: 'cancel', id })}\n`);
@@ -235,7 +256,7 @@ export function stopBest(owner: number): void {
 
 export async function closeBest(): Promise<void> {
   const current = worker ?? await starting?.catch(() => null);
-  if (!current) return;
+  if (!current) return retiring;
   worker = null;
   current.child.kill();
   // On Windows the model file stays locked until the process has gone.

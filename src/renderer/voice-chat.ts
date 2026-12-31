@@ -697,7 +697,8 @@ function unread(session: Session, turn: Turn): string[] {
     const start = at;
     at += parts[index].length;
     if (at <= shared) return [];
-    if (start < shared) return [after(sentence, shared - start)];
+    // Cut only when everything read still leads the reply. A rewritten reply can share a first letter by chance.
+    if (start < shared && shared === read.spoken.length) return [after(sentence, shared - start)];
     // A folded progress note shifts what follows. A long sentence already read stays read.
     return parts[index].length >= 8 && read.spoken.includes(parts[index]) ? [] : [sentence];
   }).filter(Boolean);

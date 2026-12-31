@@ -89,8 +89,8 @@ export interface SpeechBridge extends LiveBridge {
   speechSetLanguage(language: SpeechLanguage): Promise<SpeechStatus>;
   /** Preload the model when recording starts. */
   speechPrepare(): Promise<void>;
-  /** Transcribe one chunk of 16 kHz mono 16-bit PCM. */
-  speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void): Promise<SpeechResult>;
+  /** Transcribe one chunk of 16 kHz mono 16-bit PCM. preview marks a phrase that is still being spoken. */
+  speechTranscribe(pcm: ArrayBuffer, prompt: string, onPartial?: (text: string) => void, preview?: boolean): Promise<SpeechResult>;
   /** Copy the transcript to the clipboard if the chat changed during recording. */
   speechCopy(text: string): Promise<void>;
   onSpeechStatus(listener: (status: SpeechStatus) => void): () => void;

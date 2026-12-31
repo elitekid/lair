@@ -417,9 +417,9 @@ const bridge: LairBridge = {
   },
   speechSetLanguage: language => invoke('lair:speech', { kind: 'set-language', language }),
   speechPrepare: () => invoke('lair:speech', { kind: 'prepare' }),
-  speechTranscribe(pcm, prompt, onPartial) {
+  speechTranscribe(pcm, prompt, onPartial, preview) {
     // Omit id and partial for requests without a callback.
-    if (typeof onPartial !== 'function') return invoke('lair:speech', { kind: 'transcribe', pcm, prompt });
+    if (typeof onPartial !== 'function') return invoke('lair:speech', { kind: 'transcribe', pcm, prompt, ...(preview ? { preview } : {}) });
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const handler = (_event: unknown, message: { id?: unknown; text?: unknown }) => {
       if (message?.id === id && typeof message.text === 'string') onPartial(message.text);
