@@ -127,7 +127,9 @@ function pickVoice(sentence: string, setting = loadSettings().voice): SpeechSynt
     const list = locals.filter(item => speaks(item, code));
     return list.find(item => item.default) ?? list.find(item => !NOVELTY.has(item.name)) ?? list[0];
   };
-  const fallback = locals.find(item => item.default) ?? locals.find(item => !NOVELTY.has(item.name)) ?? locals[0];
+  // Chromium on Linux marks the alphabetically first voice (Afrikaans) as the default, so follow the app's language there.
+  const own = LINUX ? byLang(uiLocale().startsWith('ko') ? 'ko' : 'en') : undefined;
+  const fallback = own ?? locals.find(item => item.default) ?? locals.find(item => !NOVELTY.has(item.name)) ?? locals[0];
   // Use the OS default for sentences without Latin letters containing only numbers or symbols to avoid novelty voices such as Albert reading "2".
   if (HANGUL.test(sentence)) return byLang('ko') ?? fallback;
   if (!/[A-Za-z]/.test(sentence)) return fallback;

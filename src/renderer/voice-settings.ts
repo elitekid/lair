@@ -263,7 +263,7 @@ function paint(target: VoiceTarget, card: Card): void {
   if (card.computer) {
     setText(card.computer.tag, voice!.reader === 'os' && !noComputerVoice ? inUse() : '');
     setText(card.computer.about, noComputerVoice || composerText('composer.voice.computerDesc'));
-    card.computer.use.hidden = voice!.reader === 'os' || Boolean(noComputerVoice);
+    card.computer.use.hidden = voice!.reader === 'os';
   }
   if (card.best) paintBest(card.best);
   setText(card.customTag, saved.inUse ? inUse() : '');
