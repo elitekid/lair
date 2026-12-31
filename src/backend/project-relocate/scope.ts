@@ -1,8 +1,8 @@
 // Validate relocation destinations, compute impact, identify blockers and generate plan IDs.
 // Accept readers and values only. Compare paths exclusively via withinPath and samePath. Avoid string prefix tests.
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import type { Project, Session, SessionFolder, WorktreeRecord } from '../../shared/contracts';
 import { WireError, wire } from '../../shared/i18n/wire';
 import type { RelocateBlock, RelocateBlockCode, RelocateCounts, RelocatePlan } from '../../shared/requests/project-relocate';
@@ -208,7 +208,7 @@ export function relocateBlocks(deps: RelocateBlockDeps & Pick<RelocateScopeDeps,
   for (const folder of prCreating) add('pr-create', [], folder);
   for (const folder of prFolders) if (deps.githubReadingWithin(folder)) add('github-read', [], folder);
   if (deps.sourceReading(scope.projectId)) add('source-read');
-  if (kind === 'relocate' && scope.oldExists && liveWorktrees.some(record => record.kind === 'worktree')) add('old-alive-worktrees', [], scope.from);
+  if (kind === 'relocate' && scope.oldExists && liveWorktrees.some(record => record.kind === 'worktree' && isAbsolute(record.dir))) add('old-alive-worktrees', [], scope.from);
   return [...found].map(([code, entry]) => ({ code, ...(entry.sessionIds.size ? { sessionIds: [...entry.sessionIds].sort() } : {}), ...(entry.path !== undefined ? { path: entry.path } : {}) }));
 }
 
@@ -232,6 +232,9 @@ export async function unmanagedWorktrees(roots: readonly string[], known: readon
       if (!line.startsWith('worktree ')) continue;
       const path = line.slice(9);
       if (first) { first = false; continue; }
+      // Another system's worktree, as in a repository copied from Windows, is not here to repair. Git before 2.48 prints its
+      // Windows path as is, and later versions print it as a drive folder under this repository.
+      if ((!isAbsolute(path) || /\/[A-Za-z]:\//.test(path)) && !existsSync(path)) continue;
       paths.push(path);
     }
     const existing = [root, ...known, ...found.map(item => item.path)];
@@ -260,16 +263,16 @@ export function checkRelocateInside(deps: Pick<RelocateScopeDeps, 'sessions' | '
   const inner: string[] = [];
   for (const id of scope.sessionIds) inner.push(deps.sessions.get(id)?.projectPath ?? '');
   for (const source of deps.sources(project.id)) if (source.mode === 'reference') inner.push(source.path);
-  const inside = folderBatchNative([scope.from], inner);
   const stored = (project.folders ?? []).map(folder => folder.path);
   map.prepare(collect => {
-    inner.forEach((path, i) => { if (inside[i]) collect(path); });
+    inner.forEach(path => { if (path) collect(path); });
     stored.forEach(collect);
   });
-  for (const [i, projectPath] of inner.entries()) {
-    if (!projectPath || !inside[i]) continue;
+  for (const projectPath of inner) {
+    if (!projectPath) continue;
     const mapped = map(projectPath);
-    if (seen.has(mapped)) continue;
+    // Unchanged means outside the old folder.
+    if (mapped === projectPath || seen.has(mapped)) continue;
     seen.add(mapped);
     let real: string;
     try { real = canonicalPath(mapped); } catch { continue; }

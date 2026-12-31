@@ -418,6 +418,7 @@ fn sh_code(b: [u8]) -> i64 ensures -1 <= result && result < 1000 {
   }
   if n == 4 {
     if sh_is(b,"bool") { return 3; }
+    if sh_is(b,"here") { return 33; }
     if sh_is(b,"true") { return 4; }
     if sh_is(b,"uuid") { return 9; }
     if sh_is(b,"text") { return 15; }
@@ -520,6 +521,8 @@ fn sh_basic(code: i64, ds: [u8], dt: [i64], d: i64) -> bool ! alloc {
   if code == 22 { let t: ShText = sh_text(b,0); return !t.blank; }
   // A stored path keeps the form of the OS that wrote it, so records restored from a Windows backup open anywhere.
   if code == 19 { return sh_absolute(b) || sh_windows_absolute(b); }
+  // New folders are made under the save folder settings, so another system's value is dropped and the default applies.
+  if code == 33 { return sh_absolute(b); }
   return false;
 }
 
