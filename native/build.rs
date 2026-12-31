@@ -564,7 +564,7 @@ fn generate(module: &str) {
         let input = out.join("assets.pruv");
         std::fs::write(&input, [
             "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv"),
-            &read("cli_door.pruv")
+            &read("cli_door.pruv"), &read("preview_file.pruv")
         ].join("\n")).unwrap();
         let configure = |cmd: &mut Command| {
             for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
@@ -580,7 +580,7 @@ fn generate(module: &str) {
         assert!(status.success(), "verifier pruvc: {status}");
 
         let core = out.join("core.pruv");
-        std::fs::write(&core, [shared, read("index.pruv"), read("theme.pruv"), read("update.pruv")].join("\n")).unwrap();
+        std::fs::write(&core, [shared, read("index.pruv"), read("theme.pruv"), read("update.pruv"), read("preview.pruv")].join("\n")).unwrap();
         configure(&mut command);
         command.arg(core);
     } else if module == "ocr" {

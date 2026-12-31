@@ -107,6 +107,13 @@ export async function withVerifier<T>(path: string, signal: AbortSignal | undefi
   return result;
 }
 
+/** Turn the flat name and value pairs of a native response decision into headers. */
+export function headerRecord(pairs: readonly string[]): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (let index = 0; index + 1 < pairs.length; index += 2) headers[pairs[index]] = pairs[index + 1];
+  return headers;
+}
+
 export function assetDigest(bytes: Uint8Array): string {
   return requireAssets().digestBytes(bytes);
 }

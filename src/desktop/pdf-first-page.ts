@@ -1,5 +1,6 @@
 import { BrowserWindow, type NativeImage } from 'electron';
 import { pathToFileURL } from 'node:url';
+import { requireAssets } from './assets-native';
 
 // Linux lacks nativeImage.createThumbnailFromPath. Open Chromium's built-in PDF viewer in a hidden window
 // and use capturePage after the first page renders.
@@ -25,43 +26,15 @@ function painted(image: NativeImage): boolean {
   if (image.isEmpty()) return false;
   const small = image.resize({ width: 40, height: 50 });
   const { width, height } = small.getSize();
-  const pixels = small.toBitmap();
-  if (width * height === 0 || pixels.length < width * height * 4) return false;
-  let different = 0;
-  for (let index = 4; index < width * height * 4; index += 4) {
-    if (Math.abs(pixels[index] - pixels[0]) > 24 || Math.abs(pixels[index + 1] - pixels[1]) > 24 || Math.abs(pixels[index + 2] - pixels[2]) > 24) different += 1;
-  }
-  return different >= width * height * 0.03;
+  return requireAssets().previewPagePainted(small.toBitmap(), width, height);
 }
 
-/**
- * Crop the viewer background using the first corner pixel's color. Scan a few rows and columns inward
- * to the first non-background pixels for precise full-resolution bounds without traversing the entire image.
- */
+/** Crop the viewer background using the first corner pixel's color. Full-resolution bounds come from a few rows and columns. */
 function trimBackdrop(image: NativeImage): NativeImage {
   const scale = image.getScaleFactors()[0] || 1;
   const { width, height } = image.getSize(scale);
-  const pixels = image.toBitmap({ scaleFactor: scale });
-  if (width < 16 || height < 16 || pixels.length < width * height * 4) return image;
-  const isPage = (x: number, y: number): boolean => {
-    const offset = (y * width + x) * 4;
-    return Math.abs(pixels[offset] - pixels[0]) > 24 || Math.abs(pixels[offset + 1] - pixels[1]) > 24 || Math.abs(pixels[offset + 2] - pixels[2]) > 24;
-  };
-  const rows = [Math.floor(height / 4), Math.floor(height / 2), Math.floor(height * 3 / 4)];
-  const cols = [Math.floor(width / 4), Math.floor(width / 2), Math.floor(width * 3 / 4)];
-  let left = width, right = -1, top = height, bottom = -1;
-  for (const y of rows) {
-    for (let x = 0; x < width; x += 1) if (isPage(x, y)) { left = Math.min(left, x); break; }
-    for (let x = width - 1; x >= 0; x -= 1) if (isPage(x, y)) { right = Math.max(right, x); break; }
-  }
-  for (const x of cols) {
-    for (let y = 0; y < height; y += 1) if (isPage(x, y)) { top = Math.min(top, y); break; }
-    for (let y = height - 1; y >= 0; y -= 1) if (isPage(x, y)) { bottom = Math.max(bottom, y); break; }
-  }
-  if (right < left || bottom < top || (left === 0 && top === 0 && right === width - 1 && bottom === height - 1)) return image;
-  const x0 = Math.floor(left / scale), y0 = Math.floor(top / scale);
-  const x1 = Math.ceil((right + 1) / scale), y1 = Math.ceil((bottom + 1) / scale);
-  return image.crop({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+  const crop = requireAssets().previewBackdrop(image.toBitmap({ scaleFactor: scale }), width, height, scale);
+  return crop.ok ? image.crop({ x: crop.x, y: crop.y, width: crop.width, height: crop.height }) : image;
 }
 
 function sleep(ms: number): Promise<void> {
