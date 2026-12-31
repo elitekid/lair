@@ -1,5 +1,5 @@
 // Realtime voice rows on the Voice settings page, and the status voice chat reads before it starts.
-// Hidden in web and remote windows: the key and the connection belong to the local computer.
+// Hidden in web windows. In a window viewing a connected computer the choice, key and connection are this device's.
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as shellText } from '../shared/i18n/shell.js';
 import { LIVE_PROVIDERS, type LiveProvider, type LiveRequest, type LiveStatus } from '../shared/live-voice-types.js';
@@ -69,7 +69,13 @@ export function wireLiveSettings(onChange: () => void): void {
   });
   el('live-key').addEventListener('click', () => { void enterKey(); });
   el('live-key-clear').addEventListener('click', () => { void removeKey(); });
-  if (window.lair.appInfo.version === 'web' || window.lair.remote.mode === 'remote') return;
+  if (window.lair.appInfo.version === 'web') return;
+  if (window.lair.remote.mode === 'remote') {
+    // Basic voice chat may transcribe on the connected computer here.
+    const desc = el('live-mode-row').querySelector<HTMLElement>('.cv-desc')!;
+    desc.dataset.i18n = 'shell.live.modeDescRemote';
+    desc.textContent = shellText('shell.live.modeDescRemote');
+  }
   void refreshLive();
   // Another window may have changed the choice. Focus arrives before the click that starts voice chat here.
   window.addEventListener('focus', () => { void refreshLive(); });

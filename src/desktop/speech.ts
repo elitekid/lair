@@ -497,7 +497,7 @@ export function registerSpeech(options: { handle: IpcRegister['handle']; publish
     const id = request.model === undefined ? undefined : modelById(request.model).id;
     return { ...statusResult, ...await hardwareStatus(), ...(id ? { requestedModel: result.models.find(item => item.id === id) } : {}) };
   };
-  // Realtime voice stays on the local computer's windows.
+  // Realtime voice always runs on this computer. Tasks it hands over go through the window, to whichever computer it views.
   const closeLive = options.listen !== false ? registerLiveVoice(options.handle) : undefined;
   if (options.listen !== false) {
     options.handle('lair:speech', async (event, request: SpeechRequest | null) => {

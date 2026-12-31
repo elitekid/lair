@@ -12,7 +12,7 @@ export type IpcKind = 'invoke' | 'send' | 'sync';
 export type IpcSender = 'window' | 'window-sender' | 'caller' | 'none';
 // Window target policies
 // both selects the handler by window target, local or connected computer.
-// app covers device-wide behavior regardless of target, including theme, zoom, shortcuts, UI language, close settings, updates, window lifecycle, preview browser and capture.
+// app covers device-wide behavior regardless of target, including theme, zoom, shortcuts, UI language, close settings, updates, window lifecycle, preview browser, capture and realtime voice.
 // local-only rejects connected computer windows, matching NOT_YET in src/desktop/guest-mode.ts.
 export type IpcTarget = 'both' | 'app' | 'local-only';
 
@@ -311,7 +311,7 @@ export const IPC_CHANNELS = {
   'lair:stage-files': INVOKE_WINDOW,
   'lair:browser-attach-image': INVOKE_WINDOW,
   'lair:speech': INVOKE_WINDOW,
-  'lair:live': INVOKE_WINDOW,
+  'lair:live': INVOKE_APP,
   'lair:file-thumbnail': INVOKE_WINDOW,
   'lair:file-info': INVOKE_WINDOW,
   'lair:file-canvas': INVOKE_WINDOW,
