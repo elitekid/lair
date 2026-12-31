@@ -5,6 +5,11 @@
         "kind": "fixed",
         "ko": "실시간 음성 안내에 현재 채팅 제목도 선택한 음성 회사로 보낸다는 내용을 넣었습니다.",
         "en": "The live voice notice now says that the current chat title is also sent to the selected voice company."
+      },
+      {
+        "kind": "fixed",
+        "ko": "색이 같아 경계가 안 보이던 곳에 선을 넣었습니다. 잠깐보기 입력창, 오른쪽 패널 제목 줄, 선택한 탭·행, 밝은 테마의 대화 칸 제목 등입니다.",
+        "en": "Added edges where matching colors hid boundaries: the peek composer, side panel headers, selected tabs and rows, chat pane headers on light themes, and more."
       }
     ]
   },

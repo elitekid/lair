@@ -19,7 +19,7 @@ body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; 
 :root { --web-logo-left: 56px; --web-logo-line: 48px; }
 .web-header { position: fixed; top: 0; left: 0; right: 0; height: 48px; z-index: 1; }
 /* Back the logo only while registration or session panels are visible so scrolling text cannot show through. */
-.web-shell:has(> .web-card:not([hidden])) .web-header { background: var(--bg); }
+.web-shell:has(> .web-card:not([hidden])) .web-header { background: var(--bg); border-bottom: 1px solid var(--border); }
 .web-shell .web-header .logo {
   position: absolute; top: 0; left: var(--web-logo-left);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased;
@@ -27,7 +27,11 @@ body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; 
 }
 .logo .ai { color: var(--brand); }
 @media (max-width: 960px) { :root { --web-logo-left: 40px; } }
-@media (max-width: 375px) { .web-shell .web-header .logo { display: none; } }
+/* Without the logo the backed header is an empty strip, so it needs no edge. */
+@media (max-width: 375px) {
+  .web-shell .web-header .logo { display: none; }
+  .web-shell:has(> .web-card:not([hidden])) .web-header { border-bottom: 0; }
+}
 .web-status { margin-bottom: 20px; }
 .web-sub { color: var(--muted); margin: 0; }
 /* Match the connecting bar and label to the workspace boot veil's styling and spacing (renderer/app.css .boot-veil). */
