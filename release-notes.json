@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "좁은 브라우저 패널에서 보관함의 '끝난 항목 지우기'·닫기 버튼이 탭과 겹치던 것을 고쳤습니다. 자리가 모자라면 탭이 다음 줄로 넘어갑니다.",
+        "en": "Fixed the library's Clear finished and close buttons overlapping the tabs in a narrow browser panel. Tabs now wrap to the next line when space runs out."
+      },
+      {
+        "kind": "fixed",
         "ko": "RHEL·Rocky Linux 9 의 arm64 에서 Whisper 받아쓰기와 말소리 판별이 안 뜨고, x64 에서 Whisper 가 GPU 를 못 쓰던 것을 고쳤습니다.",
         "en": "On RHEL and Rocky Linux 9, Whisper dictation and speech detection now load on arm64, and Whisper can use the GPU on x64."
       },
