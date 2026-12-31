@@ -339,7 +339,7 @@ export class RestoreService {
       const locked = wireOf(error);
       if (!locked) return refuse(`작업 폴더의 실제 경로를 확인하지 못했어. ${detail}`, wire('wireWork.restore.keyFailed', { detail }));
       // Undoing an apply locks on the original chat, not on the one the notice appears in.
-      return keyOwner === session ? refuse(detail, locked) : refuseWire(wire('wireWork.restore.originLocked'));
+      return keyOwner !== session && locked.key.startsWith('wireWork.lock.folder.') ? refuseWire(wire('wireWork.restore.originLocked')) : refuse(detail, locked);
     }
     if (opId !== undefined) {
       const op = store.readRestoreOp(opId);
