@@ -2092,6 +2092,8 @@ body.lair-window-resizing #workspace { transition: none; }
     width: auto; min-width: 0; max-width: none;
   }
   #workspace > #file-panel.rsplit-focus > .resize-handle { display: none; }
+  /* An expanded panel ends right above the composer, which has the same color. */
+  #workspace > :is(#browser-panel, #file-panel).rsplit-focus { border-bottom: 1px solid var(--border); }
   /* Inset expanded panels by theme vertical gaps too to avoid covering the raised composer's top resize handle. */
   html[data-ui-style="main"]:is([data-theme-window-image], .theme-scene-back) #app #workspace > :is(#browser-panel, #file-panel).rsplit-focus { top: var(--ui-gap); bottom: calc(var(--input-area-h, 0px) + var(--ui-gap)); }
 }
@@ -6984,7 +6986,10 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
   border-radius: var(--ui-pane-radius); box-shadow: var(--ui-lift);
 }
 #app .set-peek > .pane-host { border-radius: 0; background: transparent; }
-#app #workspace .set-peek > #input-area { margin: var(--ui-gap) 0 0; }
+/* The drawer composer spans the drawer. #main outranks the main-window composer margins, which would inset one side. */
+#app #workspace #main .set-peek > #input-area { margin: var(--ui-gap) 0 0; border-radius: 0 0 var(--ui-pane-radius) var(--ui-pane-radius); }
+/* The preview drawer and its composer share one color. The focus edge replaces this line. */
+#app #workspace .set-peek > #input-area:not(:has(#prompt-input:focus)) { box-shadow: inset 0 1px 0 var(--area-peek-border, var(--border)); }
 .set-peek-grip {
   position: absolute; top: 0; bottom: 0; right: 0; width: 6px; z-index: 2;
   cursor: col-resize; touch-action: none;
@@ -7109,3 +7114,18 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 /* Match the show-more count action to .session-active-more in the sidebar activity area. */
 .fl-fav-more { display: flex; align-items: center; width: 100%; height: 24px; margin: 2px 0 0; padding: 0 8px; box-sizing: border-box; border: 0; border-radius: var(--ux-r-row); background: none; color: var(--text-tertiary); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
 .fl-fav-more:hover { background: var(--bg-hover); color: var(--text-secondary); }
+
+/* Surfaces whose fill matches or nearly matches what is behind them draw their own edge (light themes use one
+   color for paper, secondary and tertiary fills). Theme variables only, so theme packs keep the edges visible. */
+:is(.np-tab.active, .bd-tab.active, .sidebar-history-seg-btn.on, .pk-row.is-open:not(:where(#ai-memory .pk-row)), .lair-branch-item.current, .lair-rules-file:not(.pk-row), .sp-ap-usercode,
+  .browser-tab:not(.is-pinned) :is(.browser-tab-shared, .browser-tab-handoff), .lair-wt-output, .changes-commit-output, .rc-command-full,
+  .lair-approval-command pre, .lair-approval-details pre, .history-row.is-graph.is-selected, .pane-sets-item.is-selected, .cmd-palette .cmd-item.active) {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.pane-sets-mini .pane-sets-pane { background: var(--border); }
+.fl-folder-search:not(:focus), [data-theme="dark"] .fl-search:not(:focus) { border-color: var(--border); }
+.md-table-big-head { border-bottom: 1px solid var(--border); }
+.toast { border: 1px solid var(--border); }
+
+/* Edge-to-edge fields: the shared focus radius and halo bend the neighboring divider into the top of a box. The caret shows focus. */
+.np-editor textarea.np-text:focus-visible, .cmd-palette input.cmd-input:focus-visible, .quick-open input.quick-open-input:focus-visible { border-radius: 0; box-shadow: none; outline: 0; }

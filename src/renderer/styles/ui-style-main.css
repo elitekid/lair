@@ -200,6 +200,11 @@ html[data-ui-style="main"],
 [data-ui-style="main"] .pane-bar,
 [data-ui-style="main"] .pane-grid.is-split .pane-host.focused .pane-bar,
 [data-ui-style="main"] .pane-grid.is-solo .pane-host.focused .pane-bar { height: var(--second-row-height); padding: 0 8px 0 16px; border-bottom: 0; background: transparent; }
+/* On light themes the tinted pane header is almost the frame color, so it draws its own top and side edges.
+   Color-tagged and terminal panes already differ from the frame. */
+[data-ui-style="main"][data-theme="light"] .pane-grid :where(.pane-host:not([data-conv-color], .is-terminal)) .pane-bar {
+  border-radius: var(--ui-pane-radius) var(--ui-pane-radius) 0 0; box-shadow: inset 0 1px 0 var(--border), inset 1px 0 0 var(--border), inset -1px 0 0 var(--border);
+}
 [data-ui-style="main"] .pane-engine-badge { gap: 5px; padding: 0; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: normal; }
 [data-ui-style="main"] .pane-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 [data-ui-style="main"] .pane-action-btn { width: 28px; height: 28px; }
@@ -300,6 +305,10 @@ html[data-ui-style="main"],
 [data-ui-style="main"] .right-split-panel .rsplit-header,
 [data-ui-style="main"] .file-panel-header,
 [data-ui-style="main"] .settings-panel-header { height: var(--second-row-height); border-bottom: 0; background: transparent; }
+/* The header and the body share the paper color, so side panels, the notification popover and a detached window draw the line between them. */
+[data-ui-style="main"] .right-split-panel :is(.rsplit-header, .file-panel-header, .settings-panel-header),
+[data-ui-style="main"] .attention-popover > .settings-panel-header,
+[data-ui-style="main"] .browser-window-header.file-panel-header { border-bottom: 1px solid var(--area-panelhead-border, var(--border)); }
 
 /* Right panel tabs (.rp-tab) use 28px height, 4px corners and 12px text. Hovered and selected tabs use a subtle surface over paper. Selected weight is 600. */
 [data-ui-style="main"] .right-split-panel .file-tab { height: 28px; padding: 0 10px; font-size: var(--ux-fs-sm); }

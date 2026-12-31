@@ -820,7 +820,7 @@ export function wireVoiceChat(): void {
     selector: '#mic-btn',
     build: () => voiceChatOffered() ? [[{
       label: shellText('shell.voiceBtn.aria'),
-      icon: 'speaker-high',
+      icon: 'waveform',
       disabled: startBlock() || undefined,
       hint: shellText('shell.voiceBtn.title'),
       run: toggleVoiceChat,

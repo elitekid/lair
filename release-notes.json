@@ -10,6 +10,26 @@
         "kind": "fixed",
         "ko": "손상된 Word·Excel 파일을 내용이 빠진 채 읽지 않고 손상됐다고 알려 줍니다.",
         "en": "Damaged Word and Excel files are now reported as damaged instead of being read with content missing."
+      },
+      {
+        "kind": "fixed",
+        "ko": "색이 같아 경계가 안 보이던 곳에 선을 넣었습니다. 잠깐보기 입력창, 오른쪽 패널 제목 줄, 선택한 탭·행, 밝은 테마의 대화 칸 제목 등입니다.",
+        "en": "Added edges where matching colors hid boundaries: the peek composer, side panel headers, selected tabs and rows, chat pane headers on light themes, and more."
+      },
+      {
+        "kind": "fixed",
+        "ko": "잠깐보기 입력창의 왼쪽과 오른쪽 여백이 다르던 것을 맞췄습니다.",
+        "en": "Fixed uneven left and right margins around the peek composer."
+      },
+      {
+        "kind": "fixed",
+        "ko": "메모장, 명령 검색, 파일 빠른 열기에서 입력할 때 옆 구분선이 둥글게 꺾여 보이던 것을 곧은 선으로 고쳤습니다.",
+        "en": "The divider next to the notepad, command search and quick file open fields now stays straight while you type."
+      },
+      {
+        "kind": "improved",
+        "ko": "음성 대화 버튼 아이콘을 스피커에서 파형 모양으로 바꿨습니다.",
+        "en": "The voice chat button now shows a waveform icon instead of a speaker."
       }
     ]
   },
