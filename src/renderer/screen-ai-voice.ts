@@ -198,7 +198,7 @@ const liveVoiceUse = confirmed('live-use', async args => {
   if (isFailure(got)) return got;
   const provider = providerName(got.provider);
   if (on) return t('appActions.screen.liveUseSummary', { provider });
-  return liveStatus()!.mode === 'live' ? t('appActions.screen.liveSwitchSummary', { provider }) : t('appActions.screen.liveProviderSummary', { provider });
+  return liveStatus()!.mode === 'live' && got.has ? t('appActions.screen.liveSwitchSummary', { provider }) : t('appActions.screen.liveProviderSummary', { provider });
 }, async args => {
   const on = args.on !== false;
   const got = await liveTarget(args, on);
