@@ -15,13 +15,17 @@ const KO = {
   } as Record<string, string>,
   currencies: { '$': '달러', '₩': '원', '€': '유로', '¥': '엔' } as Record<string, string>,
   /** Counters that take 한, 두, 세. */
-  native: '개 명 시간 시 번째 살 마리 곳 군데 가지 줄 칸 잔 병 채 벌 달'.split(' '),
+  native: '개 명 시간 시 번째 살 마리 곳 군데 가지 종류 건 배 글자 자리 사람 칸 잔 병 채 벌 달'.split(' '),
+  /** What can follow such a counter without making it another word, as 개발 does. */
+  particles: '가간고과까나는다당도동든들라랑로를마만며면밖부뿐서씩야였에여예와요으은을의이인일입전정중짜째쯤하한후뒤',
   /** Counted or numbered depending on the sentence, so left as written. */
-  ambiguous: '번 대 장 권'.split(' '),
+  ambiguous: '번 대 장 권 줄'.split(' '),
   /** Words that start like a counter but are not counted with it, such as 2개국 and 2시즌. */
-  compounds: '개월 개국 개년 시즌 시리즈'.split(' '),
+  compounds: '개월 개국 개년 시즌 시리즈 달러'.split(' '),
   /** Other words a number can stand before. */
   others: '년 월 일 분 초 주 층 호 차'.split(' '),
+  /** Written with a leading zero in dates and times, and said without it. */
+  clock: '월 일 시 분 초'.split(' '),
   ones: ['', '한', '두', '세', '네', '다섯', '여섯', '일곱', '여덟', '아홉'],
   alone: ['', '하나', '둘', '셋', '넷'],
   tens: ['', '열', '스물', '서른', '마흔', '쉰', '예순', '일흔', '여든', '아흔'],
@@ -93,7 +97,8 @@ const protectedForm = String.raw`\d+(?:-\d+){2,}|\d+(?:\.\d+)*(?::\d+)+|\d+(?:\/
 const suffix = [...Object.keys(KO.units), ...KO.compounds, ...KO.native, ...KO.ambiguous, ...KO.others].join('|');
 const token = new RegExp(
   String.raw`([-−]?)(${KO.version}[ \t]*[vV]?|[vV$₩€¥])?(?:(${protectedForm})|(${number})` +
-  String.raw`(?:([ \t]*(?:${suffix}))?[ \t]*[~～–-][ \t]*(${number}))?` +
+  // A spaced dash separates two things; only a tilde or an attached dash makes a range.
+  String.raw`(?:([ \t]*(?:${suffix}))?(?:[ \t]*[~～][ \t]*|[–-])(${number}))?` +
   String.raw`([ \t]*(?:${suffix})(?![a-zA-Z_]))?)`, 'g',
 );
 
@@ -112,11 +117,9 @@ export function spokenKorean(text: string): string {
     // Korean dates and times can run together, as in 6월6일 or 12시30분.
     const adjacent = unit && !KO.units[unit] && /\d/.test(after);
     if (/\w/.test(before) || (!adjacent && /\w/.test(after)) || /^-[a-zA-Z_]/.test(text.slice(end, end + 2))) return raw;
-    if (special) {
-      const date = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(special);
-      if (!date || sign || prefix) return raw;
-      return integer(date[1]) + KO.year + ' ' + month(String(+date[2])) + ' ' + integer(String(+date[3])) + KO.day;
-    }
+    const date = /^(\d{4})([-.])(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])$/.exec(special ?? first);
+    if (date && !sign && !prefix && !last && !unit) return integer(date[1]) + KO.year + ' ' + month(String(+date[3])) + ' ' + integer(String(+date[4])) + KO.day;
+    if (special) return raw;
 
     const left: string = first.replace(/,/g, '');
     const right: string = last?.replace(/,/g, '') ?? '';
@@ -124,8 +127,18 @@ export function spokenKorean(text: string): string {
     // A hyphen between bare numbers is as likely a section or score as a range.
     if (right && !firstUnit && !unit && /\d[ \t]*-/.test(raw)) return raw;
     if (KO.ambiguous.includes(unit)) return raw;
+    const hangul = /[가-힣]/.test(after);
+    // A counter is taken only when attached to its number and not starting another word: 11 시작, 3 개발.
+    if (KO.native.includes(unit) && (tail !== unit || (hangul && !KO.particles.includes(after)))) return raw;
+    // A short number before a word not listed here is left to the model, as in 3등.
+    if (!unit && !sign && !prefix && !right && hangul && /^\d\d?$/.test(left)) return raw;
+    // 2025.12월 is a year and a month, V8 is a name, and 버전 2개 counts versions.
+    if ((unit === '월' && (left.includes('.') || right.includes('.'))) || (prefix === 'V' && !left.includes('.'))) return raw;
+    if (prefix?.startsWith(KO.version) && unit) return raw;
     const minus = !sign ? '' : before && !/[\s([{=:,]/.test(before) ? sign : KO.minus;
     const currency = KO.currencies[prefix];
+    // $100만 is a hundred 만, not 100 dollars 만.
+    if (currency && /^[ \t]?[천만억조]/.test(text.slice(end, end + 2))) return raw;
     const version = prefix && !currency;
     function read(value: string, ending = '', standalone = false): string {
       const parts = value.split('.');
@@ -133,8 +146,11 @@ export function spokenKorean(text: string): string {
       if (version || parts.length > 2) return parts.map(integer).join(KO.point) + keep;
       if (currency) return money(value, prefix) + keep;
       const counter = ending.trim();
+      if (KO.clock.includes(counter) && /^0\d$/.test(value)) value = String(Number(value));
       if (counter === '월') return month(value);
-      const spoken = KO.native.includes(counter) ? count(value, counter, standalone) : decimal(value);
+      // Hours past noon are said as 이십 시, not 스무 시.
+      const native = KO.native.includes(counter) && !(counter === '시' && Number(value) > 12);
+      const spoken = native ? count(value, counter, standalone) : decimal(value);
       if (standalone || !counter) return spoken;
       // A calendar year runs together; 2년 stays apart so it does not sound like a slur.
       if (counter === '일' || (counter === '년' && Number(value) >= 1000)) return spoken + counter;
@@ -155,7 +171,7 @@ const english: Record<string, string> = {
 export function spokenEnglish(text: string): string {
   return text
     .replace(/\b([Vv]ersion )?v(\d+(?:\.\d+)+)/g, (_, named: string | undefined, version: string) => `${named ?? 'version '}${version}`)
-    .replace(/\$0\.(\d\d)(?!\d)/g, (_, cents: string) => `${Number(cents)} ${cents === '01' ? 'cent' : 'cents'}`)
+    .replace(/(?<![A-Za-z])\$0\.(\d\d)(?![\dA-Za-z]| ?(?:thousand|million|billion|trillion)\b)/g, (_, cents: string) => `${Number(cents)} ${cents === '01' ? 'cent' : 'cents'}`)
     .replace(/(?<![\w.,])(\d+(?:[.,]\d+)*) ?(KB|MB|GB|TB|ms|MHz|GHz)(?![A-Za-z])/g,
       (_, value: string, unit: string) => `${value} ${value === '1' ? english[unit]!.replace(/s$/, '') : english[unit]}`);
 }
