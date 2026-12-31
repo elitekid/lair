@@ -18,7 +18,7 @@ getrandom = "=0.4.4"
 unicode-normalization = "=0.1.25"
 # JS number formatting used by bridge/text.
 ryu-js = "=1.0.4"
-url = "=2.5.9"
+url = { path = "pruv/bridge/text/vendor/url", version = "=2.5.9" }
 napi = { version = "=3.17.0", default-features = false, features = ["napi10"] }
 napi-derive = "=3.8.0"
 

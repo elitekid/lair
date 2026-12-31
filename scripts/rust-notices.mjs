@@ -32,6 +32,10 @@ export async function writeRustNotices(outfile, modules) {
       found = true;
     }
     if (!found && binaries.some(name => name.startsWith(module + '-') && name.endsWith('.node'))) throw new Error(`${module}의 Cargo 의존 파일에서 라이선스 원본 경로를 찾지 못했어.`);
+    // Pruv's patched url and idna crates are path dependencies: no registry source, and the build link to them is gone by now.
+    for (const [, name, version] of found ? lock.matchAll(/^name = "(url|idna)"\r?\nversion = "(.+)"\r?\n(?!source)/gm) : []) {
+      crates.set(`${name}-${version}`, `${process.env.PRUV_ROOT || `${cwd}/pruv-pin`}/bridge/text/vendor/${name}`);
+    }
   }
   const rust = [];
   for (const [crate, dir] of [...crates].sort()) {
