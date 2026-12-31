@@ -1,0 +1,312 @@
+// The writes to a write delegation's main apply schedule (mainApply): judged here and saved in
+// the same call by sw_apply_edit. 'data' values are JSON.stringify output. The empty view means absence.
+
+// 'kind' picks the write. 'id' is raw. 'record' is the serialized delegation, empty when there is none. 'at' is a quoted time.
+pub struct SaInput { kind: String, id: String, record: String, at: String, data: Vec<WdField> }
+// 'code' is the verdict. 'attempt_id' and 'state' are raw.
+pub struct SaResult { saved: Sw_Result, code: String, attempt: i64, attempt_id: String, state: String, changes: SrChanges }
+struct SaVerdict { code: String, attempt: i64, attempt_id: String, state: String }
+
+// ---- Decisions ----
+
+// A merge is reported done only for the conflicts of this attempt, while nothing else took them over.
+fn sa_merge_allowed(conflicted: bool, same_attempt: bool, locked: bool, discarded: bool, undone: bool, conflict: bool, partial: bool, applied: bool) -> bool
+  ensures result ==> conflicted && same_attempt && !locked && !discarded && !undone && (conflict || (partial && applied))
+  ensures conflicted && same_attempt && !locked && !discarded && !undone && (conflict || (partial && applied)) ==> result
+{ return conflicted && same_attempt && !locked && !discarded && !undone && (conflict || (partial && applied)); }
+
+// The AI tool schedules only a completed candidate of a settled delegation, never after an outcome or a finished undo.
+fn sa_schedulable(live: bool, outcome: bool, undone: bool, completed: bool) -> bool
+  ensures result ==> !live && !outcome && !undone && completed
+  ensures !live && !outcome && !undone && completed ==> result
+{ return !live && !outcome && !undone && completed; }
+
+// A request that ends unsuccessfully withdraws only the main AI's own waiting schedule.
+fn sa_withdrawn(scheduled: bool, by_user: bool, by_auto: bool) -> bool
+  ensures result ==> scheduled && !by_user && !by_auto
+  ensures scheduled && !by_user && !by_auto ==> result
+{ return scheduled && !by_user && !by_auto; }
+
+// ---- Lookup ----
+
+// First entry whose member 'name' is the JSON 'value'.
+fn sa_mainapply_entry(entries: Vec<String>, name: str, value: str) -> i64 ! alloc
+  ensures -1 <= result && result < len(entries)
+{
+  for i in 0..len(entries) {
+    let entry: ref str = vec_get::<String>(entries,i);
+    let ranges: Vec<SwMember> = wd_ranges(entry);
+    if string_eq(wd_view(entry,ranges,name),value) { return i; }
+  }
+  return -1;
+}
+
+// Whether an undo operation is recorded. 'finished_only' counts completed ones.
+fn sa_mainapply_undone(ops: Vec<String>, finished_only: bool) -> bool ! alloc {
+  for i in 0..len(ops) {
+    let op: ref str = vec_get::<String>(ops,i);
+    let ranges: Vec<SwMember> = wd_ranges(op);
+    let undo: bool = string_eq(wd_view(op,ranges,"kind"),"\"undo\"");
+    let finished: bool = string_eq(wd_view(op,ranges,"stage"),"\"done\"");
+    if undo && (!finished_only || finished) { return true; }
+  }
+  return false;
+}
+
+fn sa_mainapply_live(attempts: Vec<String>) -> bool ! alloc {
+  for i in 0..len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,i);
+    let ranges: Vec<SwMember> = wd_ranges(entry);
+    let status: ref str = wd_view(entry,ranges,"status");
+    if string_eq(status,"\"preparing\"") || string_eq(status,"\"running\"") { return true; }
+  }
+  return false;
+}
+
+// The raw status to report. A preparing candidate reads as running.
+fn sa_mainapply_status(status: str) -> String ! alloc {
+  let name: ref str = wd_inner(status);
+  if string_eq(name,"preparing") { return string_from("running"); }
+  return string_from(name);
+}
+
+// An 8 to 36 character prefix of a delegation id.
+fn sa_mainapply_key(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  if len(b) < 8 || len(b) > 36 { return false; }
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c == 45) { return false; }
+  }
+  return true;
+}
+
+// A new mainApply object. Empty members are left out.
+fn sa_mainapply_value(attempt: str, at: str, state: str, conflicts: str, detail: str, origin: str) -> String ! alloc {
+  let mut value: String = string_from("{");
+  wd_pair(inout value,"attempt",attempt);
+  wd_pair(inout value,"at",at);
+  wd_pair(inout value,"state",state);
+  wd_pair(inout value,"conflicts",conflicts);
+  wd_pair(inout value,"detail",detail);
+  wd_pair(inout value,"by",origin);
+  return sn_add(move value,"}");
+}
+
+fn sa_mainapply_say(inout verdict: SaVerdict, code: str) -> () ! alloc {
+  verdict.code = string_from(code);
+}
+
+// ---- Writes ----
+
+// The AI tool: report a merge, return what is already recorded, or schedule.
+fn sa_mainapply_request(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let key: String = wd_get(input.data,"key");
+  let quoted: ref str = key;
+  if !sa_mainapply_key(wd_inner(quoted)) { sa_mainapply_say(inout verdict,"idInvalid"); return; }
+  let attempt: String = wd_get(input.data,"attempt");
+  let digits: ref str = attempt;
+  let number: i64 = sa_number(digits);
+  if number < 1 { sa_mainapply_say(inout verdict,"attemptInvalid"); return; }
+  verdict.attempt = number;
+  let found: String = wd_get(input.data,"matches");
+  let counted: ref str = found;
+  let count: i64 = sa_number(counted);
+  if count == 0 { sa_mainapply_say(inout verdict,"notFound"); return; }
+  if count > 1 { sa_mainapply_say(inout verdict,"ambiguous"); return; }
+
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let planned: ref str = wd_view(plan,parts,"state");
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let outcome: ref str = wd_view(write,members,"outcome");
+  let marks: Vec<SwMember> = wd_ranges(outcome);
+  let ending: ref str = wd_view(outcome,marks,"kind");
+  let applied: bool = string_eq(ending,"\"applied\"");
+  let discarded: bool = string_eq(ending,"\"discarded\"");
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  let ops: Vec<String> = wq_elements(wd_view(write,members,"ops"));
+
+  if wd_true(input.data,"merged") {
+    let conflicts: ref str = wd_view(plan,parts,"conflicts");
+    let conflicted: bool = len(conflicts) > 0 && !string_eq(conflicts,"0");
+    let same: bool = string_eq(wd_view(plan,parts,"attempt"),digits);
+    if !sa_merge_allowed(conflicted,same,wd_true(input.data,"locked"),discarded,sa_mainapply_undone(ops,false),
+      string_eq(planned,"\"conflict\""),string_eq(planned,"\"partial\""),applied) {
+      sa_mainapply_say(inout verdict,"mergeInvalid");
+      return;
+    }
+    let detail: String = wd_get(input.data,"detail");
+    let merged: String = sa_mainapply_value(digits,input.at,"\"done\"","",detail,"");
+    wd_put(inout patch.fields,"mainApply",merged);
+    sa_mainapply_say(inout verdict,"merged");
+    return;
+  }
+
+  let at: i64 = sa_mainapply_entry(attempts,"index",digits);
+  let mut status: String = string_new();
+  let mut target: String = string_new();
+  if at >= 0 && at < len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,at);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    status = string_from(wd_view(entry,fields,"status"));
+    target = string_from(wd_view(entry,fields,"id"));
+  }
+  let current: ref str = status;
+  let completed: bool = string_eq(current,"\"completed\"");
+  let scheduled: bool = string_eq(planned,"\"scheduled\"");
+  let finished: bool = string_eq(planned,"\"done\"");
+
+  // A done apply without an outcome had nothing to write. The caller only verifies it.
+  if finished && len(outcome) == 0 && len(wd_view(record,ranges,"applyReview")) == 0 {
+    if at < 0 { sa_mainapply_say(inout verdict,"attemptMissing"); return; }
+    if !completed {
+      sa_mainapply_say(inout verdict,"notCompleted");
+      verdict.state = sa_mainapply_status(current);
+      return;
+    }
+    let raw: ref str = target;
+    verdict.attempt_id = string_from(wd_inner(raw));
+    sa_mainapply_say(inout verdict,"verify");
+    return;
+  }
+  if len(plan) > 0 && (scheduled || finished || len(outcome) > 0) {
+    verdict.attempt = sa_number(wd_view(plan,parts,"attempt"));
+    if scheduled { sa_mainapply_say(inout verdict,"alreadyScheduled"); return; }
+    verdict.state = string_from(wd_inner(planned));
+    sa_mainapply_say(inout verdict,"existing");
+    return;
+  }
+
+  let undone: bool = sa_mainapply_undone(ops,true);
+  let live: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"") || sa_mainapply_live(attempts);
+  if !sa_schedulable(live,applied || discarded,undone,completed) {
+    if applied {
+      let chosen: i64 = sa_mainapply_entry(attempts,"id",wd_view(outcome,marks,"attemptId"));
+      if chosen >= 0 && chosen < len(attempts) {
+        let entry: ref str = vec_get::<String>(attempts,chosen);
+        let fields: Vec<SwMember> = wd_ranges(entry);
+        verdict.attempt = sa_number(wd_view(entry,fields,"index"));
+      }
+      sa_mainapply_say(inout verdict,"userApplied");
+    } else if discarded {
+      sa_mainapply_say(inout verdict,"userDiscarded");
+    } else if undone {
+      sa_mainapply_say(inout verdict,"userUndone");
+    } else if live {
+      sa_mainapply_say(inout verdict,"stillRunning");
+    } else if at < 0 {
+      sa_mainapply_say(inout verdict,"attemptMissing");
+    } else {
+      sa_mainapply_say(inout verdict,"notCompleted");
+      verdict.state = sa_mainapply_status(current);
+    }
+    return;
+  }
+  let value: String = sa_mainapply_value(digits,input.at,"\"scheduled\"","","","");
+  wd_put(inout patch.fields,"mainApply",value);
+  sa_mainapply_say(inout verdict,"scheduled");
+}
+
+// The card's schedule replaces any other one. The caller has checked the candidate.
+fn sa_mainapply_user(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let attempt: String = wd_get(input.data,"attempt");
+  let value: String = sa_mainapply_value(attempt,input.at,"\"scheduled\"","","","\"auto\"");
+  wd_put(inout patch.fields,"applyReview","\"main\"");
+  wd_put(inout patch.fields,"mainApply",value);
+  sa_mainapply_say(inout verdict,"scheduled");
+}
+
+fn sa_mainapply_cancel(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
+  if !scheduled || !wd_true(input.data,"ai") { sa_mainapply_say(inout verdict,"noSchedule"); return; }
+  if wd_true(input.data,"applying") { sa_mainapply_say(inout verdict,"running"); return; }
+  wd_put(inout patch.fields,"mainApply","");
+  wd_put(inout patch.fields,"applyReview","\"canceled\"");
+  sa_mainapply_say(inout verdict,"canceled");
+}
+
+// At the end of an unsuccessful request, or after a manual apply or discard of this delegation.
+fn sa_mainapply_clear(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
+  let conflicts: ref str = wd_view(plan,parts,"conflicts");
+  let origin: ref str = wd_view(plan,parts,"by");
+  let mut removed: bool = scheduled || (len(conflicts) > 0 && !string_eq(conflicts,"0"));
+  if wd_true(input.data,"requestEnd") {
+    removed = sa_withdrawn(scheduled,string_eq(origin,"\"user\""),string_eq(origin,"\"auto\""));
+  }
+  if !removed { sa_mainapply_say(inout verdict,"kept"); return; }
+  wd_put(inout patch.fields,"mainApply","");
+  sa_mainapply_say(inout verdict,"cleared");
+}
+
+// The result of a scheduled apply. It is delivered again, so the delivery mark goes.
+fn sa_mainapply_finish(input: SaInput, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let attempt: String = wd_get(input.data,"attempt");
+  let origin: String = wd_get(input.data,"by");
+  let state: String = wd_get(input.data,"state");
+  let conflicts: String = wd_get(input.data,"conflicts");
+  let counted: ref str = conflicts;
+  let mut kept: String = string_new();
+  if !string_eq(counted,"0") { kept = string_from(counted); }
+  let detail: String = wd_get(input.data,"detail");
+  // At most 4,000 units, without a split surrogate at the end.
+  let clipped: String = wd_slice(detail,4000,false);
+  let value: String = sa_mainapply_value(attempt,input.at,state,kept,clipped,origin);
+  wd_put(inout patch.fields,"mainApply",value);
+  wd_put(inout patch.fields,"deliveredTurnId","");
+  sa_mainapply_say(inout verdict,"finished");
+}
+
+// ---- One write ----
+
+fn sa_mainapply_edit(input: SaInput, inout verdict: SaVerdict) -> SrChanges ! alloc {
+  let mut patch: WdPatch = wd_patch(0);
+  let record: ref str = input.record;
+  if string_eq(input.kind,"request") {
+    sa_mainapply_request(input,record,inout verdict,inout patch);
+  } else if string_eq(input.kind,"user") {
+    sa_mainapply_user(input,inout verdict,inout patch);
+  } else if string_eq(input.kind,"cancel") {
+    sa_mainapply_cancel(input,record,inout verdict,inout patch);
+  } else if string_eq(input.kind,"clear") {
+    sa_mainapply_clear(input,record,inout verdict,inout patch);
+  } else if string_eq(input.kind,"finish") {
+    sa_mainapply_finish(input,inout verdict,inout patch);
+  }
+  let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  if len(patch.fields) > 0 && len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
+  return SrChanges { patches: move patches, addition: string_new(), write: vec_new::<WdField>() };
+}
+
+// sw_write_session owns the transaction. Nothing is written when nothing changes,
+// or for temporary and removed conversations. The promise covers only the latter.
+pub fn sw_apply_edit(inout s: SessionDb, input: SaInput, index: i64, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> SaResult ! fs, alloc
+  ensures result.saved.code != 0 ==> save
+{
+  let mut verdict: SaVerdict = SaVerdict { code: string_new(), attempt: 0, attempt_id: string_new(), state: string_new() };
+  let changes: SrChanges = sa_mainapply_edit(input,inout verdict);
+  let mut saved: Sw_Result = sw_empty();
+  saved.code = 0;
+  if save && len(changes.patches) > 0 {
+    let mut rows: Vec<String> = move cold;
+    let patched: bool = sr_cold(inout rows,input.id,index,changes);
+    if len(head) != 3 || !patched {
+      saved = wa_invalid();
+    } else {
+      saved = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
+    }
+  }
+  let code: ref str = verdict.code;
+  let target: ref str = verdict.attempt_id;
+  let state: ref str = verdict.state;
+  return SaResult { saved: move saved, code: string_from(code), attempt: verdict.attempt, attempt_id: string_from(target), state: string_from(state), changes: move changes };
+}

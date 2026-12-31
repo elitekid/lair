@@ -1,9 +1,8 @@
 import {
-  appendDelegation, cancelReview, clearMainApply, discardPlaces, markApplied,
-  publishOperation,
-  recordMainApply, recordNoWriteApply, releasePlace,
-  replaceRecoveredOperation, scheduleAutoApply,
+  appendDelegation, discardPlaces, markApplied, publishOperation,
+  recordNoWriteApply, releasePlace, replaceRecoveredOperation,
 } from './delegation-state';
+import { savePlan, type ApplyCommand, type ApplyVerdict } from './store-apply';
 import { startTaskRecord } from './store-start';
 import { editRun, saveRun, type RunCommand } from './store-run';
 import { createTransferRequests, sweepTransferPackages, transferExtras, transferPaneSetNames, type TransferKind } from './transfer/requests';
@@ -710,7 +709,7 @@ export class SessionService {
     preparing: id => this.preparing.has(id), active: id => this.active.has(id), restarting: id => this.restarting.has(id), turnEnding: this.turnEnding,
     preparingSkipped: this.preparingSkipped, applyOnlyDelivery: this.applyOnlyDelivery, runningFolders: () => this.runningFolders(),
     folderBusy: (root, running, own) => Boolean(this.branchBlocked(root, running, undefined, undefined, own)),
-    mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
+    writePlan: (sessionId, id, command) => this.writePlan(sessionId, id, command), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
     delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
     textLanguageOf: this.languages.textLanguageOf, batches: this.deliveryBatches,
     steerQueued: session => this.steerQueued(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
@@ -2834,56 +2833,45 @@ export class SessionService {
     if (!session || !turn || this.closing || this.store.isTemporary(sessionId)) return refuse(R.appChanged);
     if (this.maintenance) return refuse(engineText(SERVICE_ENGINE_TEXT.toolMaintenance, this.languages.engineLanguageOf(this.sessions.get(sessionId))));
     const key = typeof args.id === 'string' ? args.id.trim().toLowerCase() : '';
-    if (!/^[0-9a-f-]{8,36}$/.test(key)) return refuse(A.idInvalid);
-    const number = args.attempt;
-    if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return refuse(A.attemptInvalid);
+    const number = typeof args.attempt === 'number' && Number.isInteger(args.attempt) ? args.attempt : 0;
     const matches = (session.delegations ?? []).filter(item => item.mode === 'write' && item.write && item.id.startsWith(key));
-    if (!matches.length) return refuse(A.notFound(key));
-    if (matches.length > 1) return refuse(A.ambiguous(key, matches.map(item => item.id.slice(0, 12))));
-    const item = matches[0];
-    const write = item.write!;
-    if (args.merged === true) {
-      const plan = item.mainApply;
-      if (!plan?.conflicts || plan.attempt !== number || this.writeLocks.has(item.id) || write.outcome?.kind === 'discarded' || write.ops?.some(op => op.kind === 'undo')) return refuse(A.mergeInvalid);
-      if (plan.state !== 'conflict' && !(plan.state === 'partial' && write.outcome?.kind === 'applied')) return refuse(A.mergeInvalid);
-      try {
-        this.mutateWrite(sessionId, item.id, (_write, target) => {
-          recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'done', detail: A.mergedDone });
-        });
-      } catch (error) { return refuse(A.saveFailed(message(error))); }
-      return { text: A.mergedDone };
+    const item = matches.length === 1 ? matches[0] : undefined;
+    let verdict: ApplyVerdict;
+    try {
+      verdict = savePlan(this.store, session, item, { kind: 'request', key, attempt: Math.max(0, Math.min(number, Number.MAX_SAFE_INTEGER)), matches: matches.length,
+        merged: args.merged === true, locked: Boolean(item && this.writeLocks.has(item.id)), detail: A.mergedDone });
+    } catch (error) { return refuse(A.saveFailed(message(error))); }
+    if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
+    // store_mainapply.pruv judged the order. Codes past 'ambiguous' come with exactly one matching delegation.
+    switch (verdict.code) {
+      case 'idInvalid': return refuse(A.idInvalid);
+      case 'attemptInvalid': return refuse(A.attemptInvalid);
+      case 'notFound': return refuse(A.notFound(key));
+      case 'ambiguous': return refuse(A.ambiguous(key, matches.map(entry => entry.id.slice(0, 12))));
+      case 'mergeInvalid': return refuse(A.mergeInvalid);
+      case 'merged': return { text: A.mergedDone };
+      case 'attemptMissing': return refuse(A.attemptMissing(number, item!.write!.attempts.length));
+      case 'notCompleted': return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[verdict.state as Delegation['status']]));
+      // Only verify legacy done applies lacking an outcome (nothing to write). delegationChange runs verifyOnly under the same lock, claim, and validation.
+      case 'verify':
+        try {
+          const verified = await this.delegationChange({ kind: 'delegation-change', action: 'apply', sessionId, delegationId: item!.id, attemptId: verdict.attemptId, version: '' }, 'main', { verifyOnly: true });
+          return verified.outcome === 'applied' ? { text: verified.message } : refuse(verified.message);
+        } catch (error) { return refuse(message(error)); }
+      case 'existing': return { text: A.existing(verdict.attempt, A.state[verdict.state as NonNullable<Delegation['mainApply']>['state']]) };
+      case 'alreadyScheduled': {
+        // Include the reason for pending waits. An apply already running under the delegation lock or in this session is not waiting.
+        const waiting = !this.writeLocks.has(item!.id) && !this.mainApplies.applying.has(session.id) && !this.mainApplies.ready(session).some(ready => ready.id === item!.id);
+        return { text: waiting ? `${A.alreadyScheduled(verdict.attempt)} ${A.waitingOther}` : A.alreadyScheduled(verdict.attempt) };
+      }
+      case 'userApplied': return { text: A.userApplied(verdict.attempt) };
+      case 'userDiscarded': return { text: A.userDiscarded };
+      case 'userUndone': return { text: A.userUndone };
+      case 'stillRunning': return refuse(A.stillRunning);
+      // Run immediately even mid-request.
+      case 'scheduled': this.mainApplies.settle(session); return { text: A.scheduled };
+      default: return refuse(A.saveFailed(verdict.code));
     }
-    // Return existing scheduled or applied state to prevent duplicates. Report manual card application or discard.
-    // Only verify legacy done applies lacking an outcome (nothing to write). Skip scheduling and applying. delegationChange runs verifyOnly under the same lock, claim, and validation.
-    // Record a no-write outcome if already applied, otherwise change nothing. Reschedule conflict, stale, failed, and partial below as usual.
-    if (item.mainApply?.state === 'done' && !write.outcome && !item.applyReview) {
-      const target = write.attempts.find(candidate => candidate.index === number);
-      if (!target) return refuse(A.attemptMissing(number, write.attempts.length));
-      if (target.status !== 'completed') return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[target.status === 'preparing' ? 'running' : target.status]));
-      try {
-        const verified = await this.delegationChange({ kind: 'delegation-change', action: 'apply', sessionId, delegationId: item.id, attemptId: target.id, version: '' }, 'main', { verifyOnly: true });
-        return verified.outcome === 'applied' ? { text: verified.message } : refuse(verified.message);
-      } catch (error) { return refuse(message(error)); }
-    }
-    if (item.mainApply && (item.mainApply.state === 'scheduled' || item.mainApply.state === 'done' || write.outcome)) {
-      if (item.mainApply.state !== 'scheduled') return { text: A.existing(item.mainApply.attempt, A.state[item.mainApply.state]) };
-      // Include the reason for pending waits.
-      // An apply already running under the delegation lock or in this session is not waiting.
-      const waiting = !this.writeLocks.has(item.id) && !this.mainApplies.applying.has(session.id) && !this.mainApplies.ready(session).some(ready => ready.id === item.id);
-      return { text: waiting ? `${A.alreadyScheduled(item.mainApply.attempt)} ${A.waitingOther}` : A.alreadyScheduled(item.mainApply.attempt) };
-    }
-    if (write.outcome?.kind === 'applied') return { text: A.userApplied(write.attempts.find(attempt => attempt.id === (write.outcome as { attemptId: string }).attemptId)?.index ?? number) };
-    if (write.outcome?.kind === 'discarded') return { text: A.userDiscarded };
-    if ((write.ops ?? []).some(op => op.kind === 'undo' && op.stage === 'done')) return { text: A.userUndone };
-    if (item.status === 'running' || write.attempts.some(attemptLive)) return refuse(A.stillRunning);
-    const attempt = write.attempts.find(candidate => candidate.index === number);
-    if (!attempt) return refuse(A.attemptMissing(number, write.attempts.length));
-    if (attempt.status !== 'completed') return refuse(A.nothingToApply(delegationStatusLabels(this.languages.engineLanguageOf(session))[attempt.status === 'preparing' ? 'running' : attempt.status]));
-    try { this.mutateWrite(sessionId, item.id, (_write, target) => recordMainApply(target, { attempt: number, at: new Date().toISOString(), state: 'scheduled' })); }
-    catch (error) { return refuse(A.saveFailed(message(error))); }
-    // Run immediately even mid-request.
-    this.mainApplies.settle(session);
-    return { text: A.scheduled };
   }
 
   /**
@@ -4767,9 +4755,16 @@ export class SessionService {
    * Clear schedules and conflict waits only for the manually applied or discarded delegation. Others in this session may be applying automatically.
    */
   private clearUserSchedule(sessionId: string, delegationId: string): void {
-    const plan = this.writeItem(sessionId, delegationId)?.item.mainApply;
-    if (plan?.state !== 'scheduled' && !plan?.conflicts) return;
-    try { this.mutateWrite(sessionId, delegationId, (_write, target) => clearMainApply(target)); } catch { /* Persist on next save. */ }
+    if (!this.writeItem(sessionId, delegationId)?.item.mainApply) return;
+    try { this.writePlan(sessionId, delegationId, { kind: 'clear', requestEnd: false }); } catch { /* Persist on next save. */ }
+  }
+
+  /** Judge and save one schedule write. On save failure throw and leave memory untouched. */
+  private writePlan(sessionId: string, delegationId: string, command: ApplyCommand): ApplyVerdict {
+    const { session, item } = this.writeTarget(sessionId, delegationId);
+    const verdict = savePlan(this.store, session, item, command);
+    if (verdict.wrote) { this.mainApplies.note(session); this.changed(); }
+    return verdict;
   }
 
   private async delegationChangeLocked(request: Extract<AppRequest, { kind: 'delegation-change' }>, by?: 'main', options?: { merge?: boolean; verifyOnly?: boolean }): Promise<DelegationChangeResult> {
@@ -4814,19 +4809,17 @@ export class SessionService {
       const fixed = applyProblem(item, write, attempt!);
       if (fixed) return { outcome: 'blocked', ...fixed };
       if (attempt!.status !== 'completed') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
-      try {
-        this.mutateWrite(session.id, item.id, (_write, target) => scheduleAutoApply(target, attempt!.index, at));
-      }
+      try { this.writePlan(session.id, item.id, { kind: 'user', attempt: attempt!.index }); }
       catch (error) { return { outcome: 'failed', message: `적용 예약을 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.scheduleSaveFailed', { detail: message(error), ...{ detailEn: wireReason(error).reasonEn } }) }; }
       return { outcome: 'scheduled', message: `후보 ${attempt!.index} 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.`, messageI18n: wire('wireWork.change.scheduled', { index: attempt!.index }) };
     }
     if (request.action === 'cancel-schedule') {
-      const plan = item.mainApply;
-      if (plan?.state !== 'scheduled' || !aiCallScope.active()) return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
-      if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
+      let verdict: ApplyVerdict;
       try {
-        this.mutateWrite(session.id, item.id, (_write, target) => cancelReview(target));
+        verdict = this.writePlan(session.id, item.id, { kind: 'cancel', ai: aiCallScope.active(), applying: this.mainApplies.applying.has(session.id) });
       } catch (error) { return { outcome: 'failed', message: `예약 취소를 저장하지 못했습니다. ${message(error)}`, messageI18n: wire('wireWork.change.cancelSaveFailed', { detail: message(error) }) }; }
+      if (verdict.code === 'noSchedule') return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
+      if (verdict.code === 'running') return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
       return { outcome: 'nothing', message: '적용 예약을 취소했습니다.', messageI18n: wire('wireWork.change.scheduleCancelled') };
     }
     const claim = this.claimRestoreScope(write.root, by === 'main' ? session.id : undefined, request.action === 'apply' ? 'apply' : 'undo');

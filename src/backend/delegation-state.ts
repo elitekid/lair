@@ -142,31 +142,8 @@ export function recordOperationError(op: DelegationApplyOp, error: string): void
 
 // ---- Main application and review ----
 
-export function recordMainApply(item: Delegation, plan: MainApply): void {
-  item.mainApply = plan;
-}
-
-export function clearMainApply(item: Delegation): void {
-  delete item.mainApply;
-}
-
 export function recordConflicts(plan: MainApply, count: number): void {
   plan.conflicts = count;
-}
-
-export function scheduleAutoApply(item: Delegation, attempt: number, at: () => string): void {
-  item.applyReview = 'main';
-  item.mainApply = { attempt, at: at(), state: 'scheduled', by: 'auto' };
-}
-
-export function cancelReview(item: Delegation): void {
-  delete item.mainApply;
-  item.applyReview = 'canceled';
-}
-
-export function finishMainApply(item: Delegation, plan: MainApply, state: MainApply['state'], conflicts: number, detail: string): void {
-  item.mainApply = { attempt: plan.attempt, at: new Date().toISOString(), state, ...(conflicts ? { conflicts } : {}), detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(plan.by ? { by: plan.by } : {}) };
-  delete item.deliveredTurnId;
 }
 
 export function discardPlaces(target: DelegationWrite, record: Delegation, at: () => string, keepOutcome: boolean): void {
