@@ -28,7 +28,10 @@ export const SCHEDULE_TICK_GAP_MS = 3 * 60_000;
 /** Windows for catching up and listing occurrences. */
 export const SCHEDULE_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const SCHEDULE_RUN_LIMIT = 30;
-export const SCHEDULE_MAX = 50;
+/** Limit on schedules that have not ended. Completed ones do not count. */
+export const SCHEDULE_MAX = 100;
+/** Completed schedules kept. Older ones are removed; their chats stay. */
+export const SCHEDULE_ENDED_KEEP = 30;
 export const SCHEDULE_NAME_MAX = 80;
 /** Length limits for script target URLs, profile names and trigger session and task IDs. */
 const SCRIPT_URL_MAX = 4000;

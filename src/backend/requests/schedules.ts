@@ -33,7 +33,7 @@ import { UNDECIDED_MAX_POLLS, UNDECIDED_POLL_MS } from '../schedule-limit-gate';
 import type { ScheduleInput, ScheduleLocalLog, ScriptTrigger } from '../../shared/schedules';
 import { createEffectGate, prepareEffect } from '../automation/effect-gate';
 import { createLocalRunner, type LocalTask } from '../automation/runner';
-import { LOCAL_TIMEOUT_DEFAULT, SCHEDULE_DONE_NOTE_MAX, SCHEDULE_MAX, checkRepeat, fillEditOmitted, checkScheduleInput, checkScheduleSaveInput, checkScheduleEngineChat, checkScheduleModel, pickScheduleStart, type ScheduleStartOptions, eventPromptText, nextOccurrence, pickRun, precheckPromptText, sameChatUsable, sameRepeat, sameTrigger, scheduleDoneReason, scheduleStopContext, runsReached, trimRuns, untilPassed } from '../schedules';
+import { LOCAL_TIMEOUT_DEFAULT, SCHEDULE_DONE_NOTE_MAX, SCHEDULE_ENDED_KEEP, SCHEDULE_MAX, checkRepeat, fillEditOmitted, checkScheduleInput, checkScheduleSaveInput, checkScheduleEngineChat, checkScheduleModel, pickScheduleStart, type ScheduleStartOptions, eventPromptText, nextOccurrence, pickRun, precheckPromptText, sameChatUsable, sameRepeat, sameTrigger, scheduleDoneReason, scheduleStopContext, runsReached, trimRuns, untilPassed } from '../schedules';
 import { runPrecheck } from '../schedule-precheck';
 import { POLL_BACKOFF_MS, POLL_EVERY_MS, matchEvents, mergeSeen, permission, pollRepo, type PermissionVerdict } from '../github-events';
 import { githubPausedUntil, githubStatus, pauseGithub, rateLimitPause } from '../github';
@@ -578,6 +578,71 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     return true;
   }
 
+  /** A run is queued (held included), or its chat still works or waits to continue. Limit stops and credit checks need the schedule. */
+  function runPending(item: Pick<Schedule, 'runs'>): boolean {
+    return item.runs.some(run => {
+      const session = run.sessionId ? deps.session(run.sessionId) : undefined;
+      return session !== undefined && (sessionOccupied(session) || Boolean(session.queue?.some(entry => entry.id === run.turnId)));
+    });
+  }
+
+  /** Only schedules that have not ended take one of the SCHEDULE_MAX places. */
+  function isFull(): boolean {
+    let open = 0;
+    for (const item of schedules.values()) if (!item.done) open += 1;
+    return open >= SCHEDULE_MAX;
+  }
+
+  /** Reject a new or reopened schedule when every place is taken. */
+  function assertRoom(): void {
+    if (isFull()) throw new WireError(wire('wireGithub.schedule.limit', { max: SCHEDULE_MAX }), `끝나지 않은 예약은 ${SCHEDULE_MAX}개까지 둘 수 있어. 안 쓰는 예약을 지워 줘.`);
+  }
+
+  /** A completed schedule can still owe work, for example a one-time schedule records done before its only run. */
+  function owesWork(item: StoredSchedule): boolean {
+    if (item.deferred || item.localDispatch || scheduleStarting.has(item.id) || runPending(item) || judgeWaiting.has(item.id)) return true;
+    if (item.local || item.script) {
+      if (runner.state(item.id)?.running) return true;
+    }
+    return Boolean(item.script) && (taskActions.runner.busy(item.id) || deps.store.actions.openEvent(item.id) !== undefined);
+  }
+
+  /** Delete the schedule with its timers, records and task folder. Chats it created stay. */
+  function removeSchedule(id: string): void {
+    deps.store.removeSchedule(id);
+    schedules.delete(id);
+    judgeWaiting.delete(id);
+    judgeLimited.delete(id);
+    githubCheckedAt.delete(id);
+    githubRepoChecked.delete(id);
+    runner.remove(id);
+    // Remove the wakeup index entry and stop the linked command.
+    taskActions.sync(id);
+    // Delete the task folder after scripts and pending UI saves finish.
+    const acting = taskActions.runner.acting(id);
+    taskActions.runner.remove(id);
+    void Promise.resolve(acting).finally(() =>
+      rm(join(deps.store.directory, 'automation', id), { recursive: true, force: true, maxRetries: 3 })
+    ).catch(() => undefined);
+    try { deps.store.actions.removeSchedule(id); }
+    catch (error) { const text = wire('wireWork.schedule.localRecordFailed', wireReason(error)); deps.reportError(wireKo(text), text); }
+  }
+
+  /** Keep the SCHEDULE_ENDED_KEEP most recently completed schedules. Older ones that owe work or that another task waits for also stay. */
+  function pruneEnded(): void {
+    const done = [...schedules.values()].filter(item => item.done);
+    if (done.length <= SCHEDULE_ENDED_KEEP) return;
+    const awaited = new Set([...schedules.values()].map(item => item.script?.on?.source === 'task' ? item.script.on.scheduleId : undefined));
+    // Older one-shot records have no doneAt, so their last run stands in for it.
+    const endedAt = (item: StoredSchedule): string => item.doneAt ?? item.runs[0]?.at ?? item.updatedAt;
+    // Check for owed work only past the kept ones: it reads storage and this runs every tick.
+    const old = done.filter(item => !awaited.has(item.id))
+      .sort((a, b) => endedAt(b).localeCompare(endedAt(a)) || a.id.localeCompare(b.id))
+      .slice(SCHEDULE_ENDED_KEEP).filter(item => !owesWork(item));
+    for (const item of old) removeSchedule(item.id);
+    if (old.length) deps.changed();
+  }
+
   /** Reconcile 'starting' records at startup without resending. */
   function recoverSchedules(): void {
     for (const item of [...schedules.values()]) {
@@ -710,6 +775,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         }
         catch (error) { deps.reportError(`"${item.name}" 예약을 처리하지 못했습니다. ${message(error)}`); }
       }
+      try { pruneEnded(); }
+      catch (error) { const text = wire('wireWork.notice.scheduleCleanFailed', wireReason(error)); deps.reportError(wireKo(text), text); }
     }
     if (!deps.maintenance() && !githubRound) {
       const round = githubPollRound(now).catch(error => deps.reportError(`GitHub 이벤트 조회를 처리하지 못했습니다. ${message(error)}`)).finally(() => { if (githubRound === round) githubRound = undefined; });
@@ -819,10 +886,11 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const base = deletedTarget ? unlinkedSchedule(item) : item;
     const { nextAt: _old, ...rest } = base;
     // For same-session mode without an ID, write chat only after launchSchedule creates the session. Earlier failures would otherwise look like deleted targets on the next run.
+    const stamp = new Date().toISOString();
     const timing = deletedTarget ? (base.nextAt ? { nextAt: base.nextAt } : {})
-      : move === 'keep' ? (item.nextAt ? { nextAt: item.nextAt } : {}) : 'done' in move ? { done: true as const } : { nextAt: move.nextAt };
+      : move === 'keep' ? (item.nextAt ? { nextAt: item.nextAt } : {}) : 'done' in move ? { done: true as const, doneAt: stamp } : { nextAt: move.nextAt };
     const next: Schedule = { ...rest, ...timing,
-      runs: trimRuns([...fresh.reverse(), ...item.runs]), updatedAt: new Date().toISOString(), ...(started?.start && !blockedStart ? { lastSessionId: started.sessionId } : {}), ...(github ? { github } : {}) };
+      runs: trimRuns([...fresh.reverse(), ...item.runs]), updatedAt: stamp, ...(started?.start && !blockedStart ? { lastSessionId: started.sessionId } : {}), ...(github ? { github } : {}) };
     if (started) scheduleStarting.add(item.id);
     if (started && deletedTarget) unlinkedRuns.add(started.id);
     else if (started && (retry || deps.session(started.sessionId!))) resumeRuns.add(started.id);
@@ -1027,6 +1095,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         const next = { ...item, deferred, deferredBudget: callerBudget, deferredRetry: { run: withoutChecking(run), precheck },
           runs: trimRuns([...lines, ...item.runs.filter(line => line.id !== run.id)]) };
         // Keep a deferred one-shot run until actual turn acceptance even if the timer consumed it.
+        // Not held to SCHEDULE_MAX, which would drop a due run. The count can pass it until the run starts.
         if (trigger !== 'manual' && scheduleDoneReason(next) === 'once') delete next.done;
         saveSchedule(next);
         deps.changed();
@@ -1474,6 +1543,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     // Each run has a fresh budget. Omit request budget references and clear legacy references on save.
     const put = (next: StoredSchedule, settings?: TaskActionSettings): void => {
       const { budget: _kept, localDispatch, ...bare } = next;
+      if (existing?.done && !next.done) assertRoom();
       if ((next.local || next.script) && existing?.deferred?.trigger === 'manual') throw new WireError(wire('wireGithub.schedule.previousRunning'));
       if (existing?.deferred && existing.deferred.trigger !== 'manual' && (existing.repeat.kind === 'github'
         ? !sameTrigger(existing.repeat, next.repeat) || existing.projectPath !== next.projectPath
@@ -1518,7 +1588,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     if (input.repeat.kind !== 'github' && (!existing || clockBack || !sameRepeat(existing.repeat, input.repeat))) checkRepeat(input.repeat, now);
     // Require future end times only when adding or changing them. Allow unrelated edits.
     if (input.stop?.until !== undefined && input.stop.until !== existing?.stop?.until && Date.parse(input.stop.until) <= now) throw new WireError(wire('wireWork.schedule.stopUntilPast'));
-    if (!existing && schedules.size >= SCHEDULE_MAX) throw new WireError(wire('wireGithub.schedule.limit', { max: SCHEDULE_MAX }), `예약은 ${SCHEDULE_MAX}개까지 만들 수 있어. 안 쓰는 예약을 지워 줘.`);
+    if (!existing) assertRoom();
     const path = deps.checkedProject(input.projectPath);
     if (input.projectId !== undefined && !deps.project(input.projectId)) throw new WireError(wire('wireGithub.schedule.projectMissing'), '예약의 프로젝트를 찾을 수 없어. 등록이 해제됐는지 확인해 줘.');
     if (request.command !== undefined && !input.script) throw new WireError(wire('wireWork.schedule.commandNeedsScript'));
@@ -1549,6 +1619,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       if (input.account && input.account !== 'auto' && deps.accountById(input.account)?.provider?.kind === 'local') assertLocalModelsPublic();
       if (input.script && existing?.script && (existing.script.url !== input.script?.url || existing.script.profile !== input.script?.profile || existing.projectPath !== path
         || JSON.stringify(existing.script.on ?? null) !== JSON.stringify(input.script.on ?? null))) {
+        // Check the limit first so a rejected save does not stop the current run.
+        if (existing.done && !next.done) assertRoom();
         taskActions.runner.engine.stop(existing.id);
       }
       put(next, settings);
@@ -1636,7 +1708,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
    */
   function importTask(id: string, definition: ScheduleInput): void {
     if (schedules.has(id)) throw new WireError(wire('wireWork.schedule.importIdTaken'));
-    if (schedules.size >= SCHEDULE_MAX) throw new WireError(wire('wireGithub.schedule.limit', { max: SCHEDULE_MAX }));
+    assertRoom();
     const raw = definition as unknown as Record<string, unknown>;
     const script = raw.script as Record<string, unknown> | undefined;
     const on = script?.on as Record<string, unknown> | undefined;
@@ -1807,21 +1879,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         await deps.deleteSession.forSchedule(item.id);
         if (!schedules.has(item.id)) return deps.snapshot();
       }
-      deps.store.removeSchedule(item.id);
-      schedules.delete(item.id);
-      judgeWaiting.delete(item.id);
-      judgeLimited.delete(item.id);
-      runner.remove(item.id);
-      // Remove the wakeup index entry and stop the linked command.
-      taskActions.sync(item.id);
-      // Delete the task folder after scripts and pending UI saves finish.
-      const acting = taskActions.runner.acting(item.id);
-      taskActions.runner.remove(item.id);
-      void Promise.resolve(acting).finally(() =>
-        rm(join(deps.store.directory, 'automation', item.id), { recursive: true, force: true, maxRetries: 3 })
-      ).catch(() => undefined);
-      try { deps.store.actions.removeSchedule(item.id); }
-      catch (error) { const text = wire('wireWork.schedule.localRecordFailed', wireReason(error)); deps.reportError(wireKo(text), text); }
+      removeSchedule(item.id);
     } else if (request.action === 'seen') {
       if ((item.seenFailSeq ?? 0) < (item.failSeq ?? 0)) saveSchedule({ ...item, seenFailSeq: item.failSeq ?? 0 });
     } else if (request.action === 'pause') {
@@ -1840,6 +1898,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       // Keep only consumed one-shot tasks complete. Resume condition-based completions even for one-shot schedules.
       const consumed = item.repeat.kind === 'once' && scheduleDoneReason(item) === 'once';
       if (item.paused || (item.done && !consumed)) {
+        if (item.done && !consumed) assertRoom();
         // Triggered tasks bypass the timer.
         const woken = Boolean(item.script?.on);
         const first = consumed || woken ? undefined : nextOccurrence(item.repeat, Date.parse(stamp));
@@ -1860,6 +1919,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       const reason = scheduleDoneReason(item);
       const revive = reason !== undefined && reason !== 'once';
       if (revive && untilPassed(item, Date.now())) throw new WireError(wire('wireWork.schedule.resumeUntilPassed'));
+      if (revive) assertRoom();
       const { done: _d, doneReason: _dr, doneAt: _da, doneNote: _dn, doneRun: _du, startedRuns: _sr, ...revived } = item;
       const base: StoredSchedule = revive ? { ...revived, paused: true, stopGen: (item.stopGen ?? 0) + 1 } : item;
       if (base.paused && base.github) {
@@ -1942,7 +2002,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
   }
 
   /**
-   * Find the scheduled run by turnId to build the stop condition prefix. Scan up to 50 schedules × 30 records once per engine invocation.
+   * Find the scheduled run by turnId to build the stop condition prefix. Scan every schedule's run records once per engine invocation.
    * Require a matching session. scheduleStopContext validates the stop generation (stopGen).
    */
   function scheduleStopText(session: Pick<Session, 'id'>, turn: { id: string }, language: EngineLanguage): string | undefined {
@@ -2041,7 +2101,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
      * If a run leaving a folder wait would spend credits at the limit, mark failed and undo the start count. True tells the caller to dequeue it.
      * Use the actual engine and account selected on wake. Include manual triggers because AI and user runs are indistinguishable here.
      * Leave records awaiting acceptance reconciliation alone until started.
-     * If this run completed the schedule at the count limit, reopen it and recalculate timed nextAt. Decrement once for this case and unfinished schedules.
+     * If this run completed the schedule at the count limit, reopen it (unless SCHEDULE_MAX is reached) and recalculate timed nextAt. Decrement once for this case and unfinished schedules.
      * Other runs such as manual runs on completed schedules were never counted. Preserve GitHub gen.
      */
     stopQueuedForLimit(turnId: string, engine: EngineId, account?: string): boolean {
@@ -2051,7 +2111,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         if (run.phase !== 'started' || limitSpends(run.start?.engine ?? engine, run.start ? run.start.account : account) !== 'spends') return false;
         stopRunForLimit(item.id, run.id, wire('wireWork.schedule.limitStopped'));
         const latest = schedules.get(item.id);
-        if (latest?.done && latest.doneReason === 'count' && latest.doneAt !== undefined && Date.parse(latest.doneAt) >= Date.parse(run.at)) {
+        if (latest?.done && latest.doneReason === 'count' && latest.doneAt !== undefined && Date.parse(latest.doneAt) >= Date.parse(run.at) && !isFull()) {
           const { done: _d, doneReason: _dr, doneAt: _da, nextAt: _n, ...open } = latest;
           const first = nextOccurrence(latest.repeat, Date.now());
           saveSchedule({ ...open, startedRuns: Math.max(0, (latest.startedRuns ?? 0) - 1), ...(first !== undefined ? { nextAt: new Date(first).toISOString() } : {}), updatedAt: new Date().toISOString() });
