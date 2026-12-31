@@ -11,3 +11,4 @@ artifacts/
 native/ocr/pruv
 native/checkpoints/pruv
 native/agent-tools/pruv
+native/browser/pruv

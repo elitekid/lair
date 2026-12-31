@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { DownloadItem } from 'electron';
-import { readStoredJson, StoredFileUnreadableError } from '../../backend/stored-file';
-import { PREVIEW_DOWNLOAD_STATES, type PreviewDownloadAction, type PreviewDownloadControlResult, type PreviewDownloadEntry, type PreviewDownloadsChange, type PreviewDownloadState } from '../../shared/preview-tab';
+import { StoredFileUnreadableError } from '../../backend/stored-file';
+import { PREVIEW_DOWNLOAD_STATES, type PreviewDownloadAction, type PreviewDownloadControlResult, type PreviewDownloadEntry, type PreviewDownloadsChange } from '../../shared/preview-tab';
+import { browserNative, fileError } from './library-native';
 
 /**
  * Manual download history.
@@ -12,12 +12,7 @@ import { PREVIEW_DOWNLOAD_STATES, type PreviewDownloadAction, type PreviewDownlo
  * Resolve paths only from this module's table using IDs from the UI. Save the small list in one synchronous atomic write.
  */
 
-const VERSION = 1;
 const SAVE_MS = 250;
-const SCOPE_LIMIT = 100;
-const TOTAL_LIMIT = 2000;
-/** Omit longer URLs entirely because truncation could point to another page. */
-const URL_LIMIT = 8192;
 
 export interface DownloadListDeps {
   filePath: string;
@@ -44,302 +39,157 @@ export interface DownloadList {
   dispose(): void;
 }
 
-interface ScopeRecord { projectKey: string; entries: PreviewDownloadEntry[] }
 interface LiveRecord {
-  scope: string; entry: PreviewDownloadEntry; item: DownloadItem; lastSentAt: number;
+  scope: string; id: string; item: DownloadItem;
   onState?: (entry: PreviewDownloadEntry) => void;
-  /** Detach only handlers registered by this module. */
-  updated?: () => void;
-  done?: (event: unknown, state: string) => void;
+  updated(): void;
+  done(event: unknown, state: string): void;
 }
 
-const isState = (value: unknown): value is PreviewDownloadState => typeof value === 'string' && (PREVIEW_DOWNLOAD_STATES as readonly string[]).includes(value);
-const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-
-/** URL origin or empty text for unreadable or opaque origins. */
-function originOf(url: string): string {
-  try {
-    const origin = new URL(url).origin;
-    return origin === 'null' ? '' : origin;
-  } catch { return ''; }
+interface DownloadEvent { key: string; entry: string; changed: boolean }
+interface Drop { projectKey: string; removed: string[] }
+interface Control {
+  reason: Extract<PreviewDownloadControlResult, { ok: false }>['reason'] | '';
+  command: PreviewDownloadAction | ''; path: string; drops: Drop[];
 }
 
-/** Restore saved active, paused or interrupted entries as interrupted since they cannot survive a restart. */
-function readEntry(value: unknown): PreviewDownloadEntry | null {
-  const row = value as Partial<PreviewDownloadEntry> | null;
-  if (!row || typeof row.id !== 'string' || typeof row.name !== 'string' || !isState(row.state) || !isCount(row.received) || !isCount(row.startedAt)) return null;
-  const unfinished = row.state === 'progress' || row.state === 'paused' || row.state === 'interrupted';
-  const entry: PreviewDownloadEntry = {
-    id: row.id, name: row.name, origin: typeof row.origin === 'string' ? row.origin : '',
-    state: unfinished ? 'interrupted' : row.state, live: false, canResume: false, received: row.received, startedAt: row.startedAt,
-  };
-  if (typeof row.url === 'string' && row.url.length <= URL_LIMIT) entry.url = row.url;
-  if (typeof row.path === 'string') entry.path = row.path;
-  if (isCount(row.total)) entry.total = row.total;
-  if (isCount(row.endedAt)) entry.endedAt = row.endedAt;
-  if (typeof row.sessionId === 'string') entry.sessionId = row.sessionId;
-  if (typeof row.tabId === 'string') entry.tabId = row.tabId;
-  return entry;
+interface DownloadEntries {
+  dlOpen(path: string, states: readonly string[], interval: number): object;
+  dlStatus(table: object): number;
+  dlFlush(table: object, dir: string, path: string): string;
+  dlList(table: object, scope: string, check: boolean): { entries: string; checks: number[] };
+  dlFile(table: object, scope: string, id: string): { path: string; name: string } | null;
+  dlBegin(table: object, scope: string, key: string, id: string, name: string, path: string, url: string,
+    tab: string, session: string, total: number, now: number): DownloadEvent;
+  dlRefresh(table: object, scope: string, id: string, done: boolean, state: string, paused: boolean,
+    resume: boolean, received: number, total: number, now: number): DownloadEvent;
+  dlLimit(table: object, scope: string): Drop[];
+  dlControl(table: object, scope: string, id: string, action: PreviewDownloadAction, tracked: boolean, resume: boolean): Control;
 }
 
 export function createDownloadList(deps: DownloadListDeps): DownloadList {
   const now = deps.now ?? Date.now;
-  const scopes = new Map<string, ScopeRecord>();
   const live = new Map<string, LiveRecord>();
-  let loaded = false;
+  const native = () => browserNative<DownloadEntries>();
+  let table: object | undefined;
   let disposed = false;
-  let dirty = false;
-  let lastWriteError = '';
   let timer: NodeJS.Timeout | null = null;
-  /** The existing file is unreadable or damaged. Keep changes in memory and never replace it. */
-  let broken = false;
 
-  /** Read synchronously once on first use. Start empty for missing files. Unreadable or damaged files also block writes. */
-  function load(): void {
-    if (loaded) return;
-    loaded = true;
-    try {
-      const stored = readStoredJson(deps.filePath);
-      if (stored === undefined) return;
-      const raw = stored as { version?: unknown; scopes?: unknown } | null;
-      if (raw?.version !== VERSION || !raw.scopes || typeof raw.scopes !== 'object' || Array.isArray(raw.scopes)) {
-        broken = true;
-      } else {
-        for (const [scope, value] of Object.entries(raw.scopes as Record<string, { projectKey?: unknown; entries?: unknown } | null>)) {
-          if (!value || typeof value.projectKey !== 'string' || !Array.isArray(value.entries)) { broken = true; continue; }
-          const entries = value.entries.map(readEntry).filter((entry): entry is PreviewDownloadEntry => entry !== null);
-          if (entries.length !== value.entries.length) broken = true;
-          if (entries.length) scopes.set(scope, { projectKey: value.projectKey, entries });
-        }
-      }
-      if (broken) deps.log(new StoredFileUnreadableError(deps.filePath).message);
-    } catch (error) {
-      broken = true;
-      deps.log(`내려받기 목록을 읽지 못해 원본을 지키려고 저장하지 않아 · ${(error as Error)?.message ?? error}`);
+  function load(): object {
+    if (table) return table;
+    table = native().dlOpen(deps.filePath, PREVIEW_DOWNLOAD_STATES, deps.progressMs);
+    const status = native().dlStatus(table);
+    if (status) {
+      const { message } = new StoredFileUnreadableError(deps.filePath);
+      deps.log(status === 1 ? `내려받기 목록을 읽지 못해 원본을 지키려고 저장하지 않아 · ${message}` : message);
     }
+    return table;
   }
 
-  /** Write once 250 ms after the last change. */
+  function flush(): void {
+    if (!table) return;
+    const error = native().dlFlush(table, dirname(deps.filePath), deps.filePath);
+    if (error) deps.log(`내려받기 목록을 쓰지 못했어 · ${fileError(error)}`);
+  }
+
   function scheduleSave(): void {
-    dirty = true;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; flush(); }, SAVE_MS);
     timer.unref();
   }
-  function flush(): void {
-    if (!dirty || broken) return;
-    try {
-      const data: Record<string, ScopeRecord> = {};
-      for (const [scope, record] of scopes) data[scope] = { projectKey: record.projectKey, entries: record.entries };
-      mkdirSync(dirname(deps.filePath), { recursive: true, mode: 0o700 });
-      const temporary = `${deps.filePath}.${process.pid}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: VERSION, scopes: data }), { mode: 0o600 });
-      renameSync(temporary, deps.filePath);
-      dirty = false;
-      lastWriteError = '';
-    } catch (error) {
-      // Keep dirty on failure to retry on change or disposal. Log each repeated error only once.
-      const message = String((error as Error)?.message ?? error);
-      if (message !== lastWriteError) deps.log(`내려받기 목록을 쓰지 못했어 · ${message}`);
-      lastWriteError = message;
-    }
-  }
 
-  function notifyEntry(scope: string, entry: PreviewDownloadEntry): void {
-    const record = scopes.get(scope);
-    if (!record) return;
-    deps.send({ projectKey: record.projectKey, entry: { ...entry } });
-  }
-  function notifyRemoved(projectKey: string, removed: string[]): void {
-    if (removed.length) deps.send({ projectKey, removed });
-  }
-
-  /** Remove deleted entries from the table and notify. The caller already excluded live items. */
-  function drop(scope: string, ids: ReadonlySet<string>): string[] {
-    const record = scopes.get(scope);
-    if (!record || !ids.size) return [];
-    const removed = record.entries.filter(entry => ids.has(entry.id)).map(entry => entry.id);
-    if (!removed.length) return [];
-    record.entries = record.entries.filter(entry => !ids.has(entry.id));
-    if (!record.entries.length) scopes.delete(scope);
-    scheduleSave();
-    notifyRemoved(record.projectKey, removed);
-    return removed;
-  }
-
-  /** Above 100 per scope or 2,000 total, evict oldest non-live entries first. Never evict live items. */
-  function enforceLimits(scope: string): void {
-    const record = scopes.get(scope);
-    if (record && record.entries.length > SCOPE_LIMIT) {
-      const excess = record.entries.length - SCOPE_LIMIT;
-      const victims = record.entries.filter(entry => !entry.live).slice(0, excess);
-      drop(scope, new Set(victims.map(entry => entry.id)));
-    }
-    let total = 0;
-    for (const each of scopes.values()) total += each.entries.length;
-    if (total <= TOTAL_LIMIT) return;
-    const candidates: Array<{ scope: string; entry: PreviewDownloadEntry }> = [];
-    for (const [key, each] of scopes) for (const entry of each.entries) if (!entry.live) candidates.push({ scope: key, entry });
-    candidates.sort((a, b) => a.entry.startedAt - b.entry.startedAt);
-    const byScope = new Map<string, Set<string>>();
-    for (const candidate of candidates.slice(0, total - TOTAL_LIMIT)) {
-      const ids = byScope.get(candidate.scope) ?? new Set<string>();
-      byScope.set(candidate.scope, ids);
-      ids.add(candidate.entry.id);
-    }
-    for (const [key, ids] of byScope) drop(key, ids);
-  }
-
-  const totalOf = (item: DownloadItem): number | undefined => item.getTotalBytes() > 0 ? item.getTotalBytes() : undefined;
-
-  /** Copy item state on updated events and immediately after actions. Notify state changes immediately and throttle byte-only updates. */
-  function refresh(record: LiveRecord): void {
-    const { entry, item } = record;
-    const state: PreviewDownloadState = item.getState() === 'interrupted' ? 'interrupted' : item.isPaused() ? 'paused' : 'progress';
-    const canResume = item.canResume();
-    const changed = entry.state !== state || entry.canResume !== canResume;
-    const received = item.getReceivedBytes();
-    const moved = entry.received !== received;
-    entry.state = state;
-    entry.canResume = canResume;
-    entry.received = received;
-    const total = totalOf(item);
-    if (total === undefined) delete entry.total; else entry.total = total;
-    const at = now();
-    if (changed) {
+  function removed(drops: Drop[]): void {
+    for (const drop of drops) {
       scheduleSave();
-      record.lastSentAt = at;
-      notifyEntry(record.scope, entry);
-      record.onState?.({ ...entry });
-    } else if (moved && at - record.lastSentAt >= deps.progressMs) {
-      record.lastSentAt = at;
-      notifyEntry(record.scope, entry);
+      deps.send(drop);
     }
   }
 
-  /** Remove only handlers installed here. */
+  function notify(event: DownloadEvent, record?: LiveRecord): void {
+    if (!event.entry) return;
+    if (event.changed) scheduleSave();
+    const entry = JSON.parse(event.entry) as PreviewDownloadEntry;
+    deps.send({ projectKey: event.key, entry: { ...entry } });
+    if (event.changed) record?.onState?.(entry);
+  }
+
+  function refresh(record: LiveRecord, finished?: string): void {
+    const { scope, id, item } = record;
+    const done = finished !== undefined;
+    const state = finished ?? item.getState();
+    notify(native().dlRefresh(load(), scope, id, done, state, !done && item.isPaused(), !done && item.canResume(),
+      item.getReceivedBytes(), item.getTotalBytes(), now()), record);
+    if (done) removed(native().dlLimit(load(), scope));
+  }
+
   function detach(record: LiveRecord): void {
-    if (record.updated) record.item.removeListener('updated', record.updated);
-    if (record.done) record.item.removeListener('done', record.done);
-    record.updated = undefined;
-    record.done = undefined;
-  }
-
-  function finish(record: LiveRecord, state: string): void {
-    const { entry, item } = record;
-    detach(record);
-    live.delete(entry.id);
-    entry.state = state === 'completed' ? 'done' : state === 'cancelled' ? 'cancelled' : 'failed';
-    entry.live = false;
-    entry.canResume = false;
-    entry.endedAt = now();
-    // Preserve progress because item may report zero bytes after cancellation or failure.
-    entry.received = state === 'completed' ? item.getReceivedBytes() : Math.max(entry.received, item.getReceivedBytes());
-    const total = totalOf(item);
-    if (total === undefined) delete entry.total; else entry.total = total;
-    scheduleSave();
-    notifyEntry(record.scope, entry);
-    record.onState?.({ ...entry });
-    enforceLimits(record.scope);
-  }
-
-  function find(scope: string, id: string): PreviewDownloadEntry | undefined {
-    return scopes.get(scope)?.entries.find(entry => entry.id === id);
+    record.item.removeListener('updated', record.updated);
+    record.item.removeListener('done', record.done);
   }
 
   return {
     begin(scope, projectKey, item, info, onState) {
       if (disposed) return;
-      load();
-      const url = info.url.length <= URL_LIMIT ? info.url : undefined;
-      const entry: PreviewDownloadEntry = {
-        id: randomUUID(), name: info.name, origin: originOf(info.url), path: info.path, state: 'progress', live: true, canResume: false,
-        received: 0, startedAt: now(), tabId: info.tabId,
+      const state = load();
+      const id = randomUUID();
+      const event = native().dlBegin(state, scope, projectKey, id, info.name, info.path, info.url,
+        info.tabId, info.sessionId ?? '', item.getTotalBytes(), now());
+      const record: LiveRecord = {
+        scope, id, item, onState,
+        updated() { if (!disposed && live.has(id)) refresh(record); },
+        done(_event, finalState) {
+          if (disposed || !live.delete(id)) return;
+          detach(record);
+          refresh(record, finalState);
+        },
       };
-      if (url !== undefined) entry.url = url;
-      const total = totalOf(item);
-      if (total !== undefined) entry.total = total;
-      if (info.sessionId) entry.sessionId = info.sessionId;
-      const record = scopes.get(scope) ?? { projectKey, entries: [] };
-      scopes.set(scope, record);
-      record.entries.push(entry);
-      const tracked: LiveRecord = { scope, entry, item, lastSentAt: entry.startedAt, onState };
-      live.set(entry.id, tracked);
-      scheduleSave();
-      notifyEntry(scope, entry);
-      enforceLimits(scope);
-      tracked.updated = () => { if (!disposed && live.has(entry.id)) refresh(tracked); };
-      tracked.done = (_event, state) => { if (!disposed && live.has(entry.id)) finish(tracked, state); };
-      item.on('updated', tracked.updated);
-      item.once('done', tracked.done);
+      live.set(id, record);
+      notify(event);
+      removed(native().dlLimit(state, scope));
+      if (!live.has(id)) return;
+      item.on('updated', record.updated);
+      item.once('done', record.done);
     },
 
     async list(scope, check) {
       if (disposed) return [];
-      load();
-      const entries = [...(scopes.get(scope)?.entries ?? [])].reverse();
-      return Promise.all(entries.map(async entry => {
-        if (!check || entry.state !== 'done' || !entry.path) return { ...entry };
-        try {
-          await access(entry.path);
-          return { ...entry };
-        } catch { return { ...entry, missing: true as const }; }
+      const result = native().dlList(load(), scope, check);
+      const entries = JSON.parse(result.entries) as PreviewDownloadEntry[];
+      await Promise.all(result.checks.map(async index => {
+        const entry = entries[index];
+        try { await access(entry.path!); }
+        catch { entry.missing = true; }
       }));
+      return entries;
     },
 
     async control(scope, id, action) {
       if (disposed) return { ok: false, reason: 'gone' };
-      load();
-      // Removals cannot be saved over a damaged file, so refuse them.
-      if (broken && (action === 'remove' || action === 'clear-finished')) return { ok: false, reason: 'not-allowed' };
-      if (action === 'clear-finished') {
-        const ids = new Set((scopes.get(scope)?.entries ?? []).filter(entry => !entry.live).map(entry => entry.id));
-        drop(scope, ids);
-        return { ok: true };
-      }
-      const entry = find(scope, id);
-      if (!entry) return { ok: false, reason: 'gone' };
-      const record = live.get(entry.id);
-      if (action === 'remove') {
-        if (entry.live) return { ok: false, reason: 'busy' };
-        drop(scope, new Set([entry.id]));
-        return { ok: true };
-      }
-      if (action === 'show') {
-        if (entry.state !== 'done' || !entry.path) return { ok: false, reason: 'not-allowed' };
-        try { await access(entry.path); } catch { return { ok: false, reason: 'missing' }; }
-        if (disposed) return { ok: false, reason: 'gone' };
-        deps.showItem(entry.path);
-        return { ok: true };
-      }
-      if (!record || !entry.live) return { ok: false, reason: 'not-allowed' };
+      const state = load();
+      const record = live.get(id);
+      let result: Control;
       try {
-        if (action === 'pause') {
-          if (entry.state !== 'progress') return { ok: false, reason: 'not-allowed' };
-          record.item.pause();
-        } else if (action === 'resume') {
-          if ((entry.state !== 'paused' && entry.state !== 'interrupted') || !record.item.canResume()) return { ok: false, reason: 'not-allowed' };
-          record.item.resume();
-        } else {
-          // The done event records the final state after cancellation.
-          record.item.cancel();
-          return { ok: true };
-        }
+        const resume = action === 'resume' && !!record && record.scope === scope && record.item.canResume();
+        result = native().dlControl(state, scope, id, action, !!record, resume);
+        if (result.reason) return { ok: false, reason: result.reason };
+        if (result.command === 'pause') record!.item.pause();
+        if (result.command === 'resume') record!.item.resume();
+        if (result.command === 'cancel') record!.item.cancel();
       } catch (error) {
         deps.log(`내려받기 동작을 하지 못했어 · ${action} · ${(error as Error)?.message ?? error}`);
         return { ok: false, reason: 'not-allowed' };
       }
-      refresh(record);
+      removed(result.drops);
+      if (result.command === 'show') {
+        try { await access(result.path); } catch { return { ok: false, reason: 'missing' }; }
+        if (disposed) return { ok: false, reason: 'gone' };
+        deps.showItem(result.path);
+      }
+      if ((result.command === 'pause' || result.command === 'resume') && live.has(id)) refresh(record!);
       return { ok: true };
     },
 
-    file(scope, id) {
-      if (disposed) return null;
-      load();
-      const entry = find(scope, id);
-      if (!entry || entry.state !== 'done' || !entry.path) return null;
-      return { path: entry.path, name: entry.name };
-    },
+    file: (scope, id) => disposed ? null : native().dlFile(load(), scope, id),
 
     dispose() {
       if (disposed) return;
