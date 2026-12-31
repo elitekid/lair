@@ -6,7 +6,7 @@ import { startCommandRecord } from './store-start';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { COMMAND_CONSENT_VERSION, type Delegation, type QueuedRequest, type Session, type Turn } from '../shared/contracts';
+import { COMMAND_CONSENT_VERSION, type Delegation, type QueuedRequest, type SentFrom, type Session, type Turn } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { WireError } from '../shared/i18n/wire';
@@ -70,7 +70,7 @@ export interface CommandStartDeps {
  * Check arguments, consent, paths and limits, then obtain permission under the approval policy.
  * Recheck after approval and run the command in the background under a supervisor. Reserve a slot only after approval.
  */
-export async function startCommandRequest(deps: CommandStartDeps, sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, retry: boolean | string = false): Promise<{ text: string; isError?: boolean }> {
+export async function startCommandRequest(deps: CommandStartDeps, sessionId: string, turnId: string, args: Record<string, unknown>, signal: AbortSignal, retry: boolean | string = false, from?: SentFrom): Promise<{ text: string; isError?: boolean }> {
   const refuse = (text: string) => ({ text, isError: true });
   // Retry refusals go to the user and tool call refusals go to the model.
   const languageOfReader = retry ? deps.textLanguageOf : deps.engineLanguageOf;
@@ -160,7 +160,8 @@ export async function startCommandRequest(deps: CommandStartDeps, sessionId: str
   const commandHolder = deps.reserveWrite(id, 'command', sessionId, commandKey);
   if (commandHolder) return refuse(R.folderBusy(deps.waitingForOf(commandHolder).title));
   // Charge once after launch is confirmed. A command counts as one delegation and one build or command. A retry also counts as a retry.
-  const charged = deps.chargeBudget(session, turnId, Boolean(retry), { delegations: 1, commands: 1, ...(retry ? { retries: 1 } : {}) });
+  // A retry that goes through the approval card is the person's decision, and the AI no longer waits, so its segment neither counts nor refuses it.
+  const charged = deps.chargeBudget(session, turnId, Boolean(retry), { delegations: 1, commands: 1, ...(retry ? { retries: 1 } : {}) }, turn.execution?.approval === 'full' ? from : undefined);
   if (charged.refuse) {
     deps.releaseWrite(id);
     if (retry && charged.refuseI18n) throw new WireError(charged.refuseI18n);

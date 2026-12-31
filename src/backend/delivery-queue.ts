@@ -125,6 +125,9 @@ export function childQuiet(session: Pick<Session, 'parent' | 'id' | 'turns' | 'd
   if (reportsToParent(session, origin, queued.length > 0 && queued.every(item => Boolean(item.delivery?.length)))) return false;
   return !(queued.length > 0 && queued.every(item => Boolean(item.delivery?.length) && item.delivery!.every(id => {
     const delegation = session.delegations?.find(entry => entry.id === id);
+    // Work another chat's AI handed in here is reported like its messages are, so a report held while it ran still reaches the parent.
+    const from = delegation?.direct?.sentFrom;
+    if (from?.via === 'ai' && from.sessionId !== session.id) return reportsToParent(session, from);
     return Boolean(delegation && session.turns.some(turn => turn.id === delegation.turnId && !turn.noParentReport));
   })));
 }
