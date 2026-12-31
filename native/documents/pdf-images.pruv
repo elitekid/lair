@@ -1328,10 +1328,10 @@ fn pdf_image_object(b: [u8], row: PdfXrefEntry, inout dir: PdfDirectory, dict: b
   let pos: i64 = pdf_cache_object(b,row.field,inout dir);
   if pos < 0 || pos >= len(dir.objects) { return None; }
   let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
-  let slot: i64 = i64(row.slot)-1;
-  if slot < 0 || slot >= len(obj.table.entries) { return None; }
+  let slot: i64 = pdf_member_index(obj.table.entries,i64(row.slot)-1,row.id);
+  if slot < 0 { return None; }
   let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
-  if r.id != row.id || r.begin < 0 || r.end <= r.begin { return None; }
+  if r.begin < 0 || r.end <= r.begin { return None; }
   if obj.base >= 0 {
     if obj.base > len(b) || r.end > len(b)-obj.base { return None; }
     if !dict { return pdf_space_copy(subview(b,obj.base+r.begin,obj.base+r.end)); }

@@ -1,0 +1,437 @@
+// Reading order of Arabic and Hebrew text. A page draws its glyphs left to
+// right, so right-to-left text arrives in visual order. Each text item is put
+// back in reading order with the implicit rules of the Unicode Bidirectional
+// Algorithm (UAX #9: W1-W7, N1, N2, I1, I2, L2, L4), without explicit
+// embeddings. A mark is twice the byte offset where an item starts, plus one
+// when its text is already in reading order (an ActualText replacement).
+
+fn pdf_bidi_mark(off: i64, inout marks: Vec<i64>) -> () ! alloc {
+  if off < 0 || off > 1099511627776 { return; }
+  let n: i64 = len(marks);
+  if n >= 1099511627775 || (n > 0 && vec_get::<i64>(marks,n-1)/2 >= off) { return; }
+  marks = vec_push::<i64>(move marks,off*2);
+}
+
+// The text from off on is about to be replaced by one in reading order.
+fn pdf_bidi_actual(off: i64, inout marks: Vec<i64>) -> () ! alloc {
+  if off < 0 || off > 1099511627776 { return; }
+  while len(marks) > 0 && vec_get::<i64>(marks,len(marks)-1)/2 >= off
+    decreases len(marks)
+  {
+    let shorter: i64 = len(marks)-1;
+    vec_truncate::<i64>(inout marks,shorter);
+  }
+  if len(marks) >= 1099511627775 { return; }
+  marks = vec_push::<i64>(move marks,off*2+1);
+}
+
+// The replacement that starts at off ends at end; what follows is in visual
+// order again.
+fn pdf_bidi_done(off: i64, end: i64, inout marks: Vec<i64>) -> () ! alloc {
+  if off < 0 || off > 1099511627776 { return; }
+  if end > off {
+    pdf_bidi_mark(end,inout marks);
+  } else if len(marks) > 0 {
+    let shorter: i64 = len(marks)-1;
+    vec_truncate::<i64>(inout marks,shorter);
+    pdf_bidi_mark(off,inout marks);
+  }
+}
+
+// Classes: 0 L, 1 R, 2 AL, 3 EN, 4 ES, 5 ET, 6 AN, 7 CS, 8 NSM, 9 neutral.
+fn pdf_bidi_class(c: i64) -> i64
+  ensures 0 <= result && result <= 9
+{
+  if c < 128 {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return 0; }
+    if c >= 48 && c <= 57 { return 3; }
+    if c == 43 || c == 45 { return 4; }
+    if c >= 35 && c <= 37 { return 5; }
+    if c == 44 || c == 46 || c == 47 || c == 58 { return 7; }
+    return 9;
+  }
+  if c < 768 {
+    if c == 160 { return 7; }
+    if (c >= 162 && c <= 165) || c == 176 || c == 177 { return 5; }
+    if c == 178 || c == 179 || c == 185 { return 3; }
+    if c == 170 || c == 181 || c == 186 { return 0; }
+    return if c < 192 || c == 215 || c == 247 { 9 } else { 0 };
+  }
+  if c < 880 { return 8; }
+  if c < 1425 { return 0; }
+  if c < 1536 {
+    if c <= 1469 || c == 1471 || c == 1473 || c == 1474 || c == 1476 || c == 1477 || c == 1479 { return 8; }
+    return 1;
+  }
+  if c < 1792 {
+    if c <= 1541 || (c >= 1632 && c <= 1641) || c == 1643 || c == 1644 || c == 1757 { return 6; }
+    if c == 1545 || c == 1546 || c == 1642 { return 5; }
+    if c == 1548 { return 7; }
+    if (c >= 1552 && c <= 1562) || (c >= 1611 && c <= 1631) || c == 1648 || (c >= 1750 && c <= 1756) ||
+       (c >= 1759 && c <= 1764) || c == 1767 || c == 1768 || (c >= 1770 && c <= 1773) { return 8; }
+    if c >= 1776 && c <= 1785 { return 3; }
+    if c == 1542 || c == 1543 || c == 1550 || c == 1551 || c == 1758 || c == 1769 { return 9; }
+    return 2;
+  }
+  if c < 2304 {
+    if (c >= 1984 && c < 2144) { return 1; }
+    if c >= 2259 { return if c == 2274 { 6 } else { 8 }; }
+    return 2;
+  }
+  if c < 8192 { return 0; }
+  if c < 8304 {
+    if c == 8206 { return 0; }
+    if c == 8207 { return 1; }
+    if c >= 8240 && c <= 8244 { return 5; }
+    if c == 8260 { return 7; }
+    return 9;
+  }
+  if c >= 8352 && c < 8400 { return 5; }
+  if (c >= 8592 && c < 11264) || (c >= 12288 && c < 12320) { return 9; }
+  if c < 64285 { return 0; }
+  if c < 64336 { return if c == 64286 { 8 } else if c == 64297 { 4 } else { 1 }; }
+  if c < 65024 { return if c == 64830 || c == 64831 { 9 } else { 2 }; }
+  if c >= 65136 && c < 65279 { return 2; }
+  return 0;
+}
+
+// The other side of a bracket, shown right to left.
+fn pdf_bidi_mirror(c: i64) -> i64 {
+  if c == 40 { return 41; }
+  if c == 41 { return 40; }
+  if c == 60 { return 62; }
+  if c == 62 { return 60; }
+  if c == 91 { return 93; }
+  if c == 93 { return 91; }
+  if c == 123 { return 125; }
+  if c == 125 { return 123; }
+  if c == 171 { return 187; }
+  if c == 187 { return 171; }
+  return c;
+}
+
+fn pdf_bidi_flip(inout cps: [i64], from: i64, to: i64) -> ()
+  requires 0 <= from && from <= to && to <= len(cps)
+  ensures len(cps) == len(old(cps))
+{
+  let mut i: i64 = from;
+  let mut j: i64 = to-1;
+  while i < j
+    invariant from <= i && j <= to-1
+    invariant len(cps) == len(old(cps))
+    decreases j-i
+  {
+    let held: i64 = cps[i];
+    cps[i] = cps[j];
+    cps[j] = held;
+    i = i+1;
+    j = j-1;
+  }
+}
+
+// Reorder cps[a..e], one item without its outer spaces.
+fn pdf_bidi_reorder(inout cps: [i64], a: i64, e: i64) -> () ! alloc
+  requires 0 <= a && a <= e && e <= len(cps)
+  ensures len(cps) == len(old(cps))
+{
+  let n: i64 = e-a;
+  // The class of each character, and its level after the rules.
+  let mut kind: [i64] = alloc(n,0);
+  let mut right: i64 = 0;
+  let mut left: i64 = 0;
+  for i in 0..n
+    invariant len(kind) == n && len(cps) == len(old(cps))
+    invariant 0 <= right && right <= i && 0 <= left && left <= i
+  {
+    let k: i64 = pdf_bidi_class(cps[a+i]);
+    kind[i] = k;
+    if k == 1 || k == 2 { right = right+1; }
+    if k == 0 { left = left+1; }
+  }
+  if right == 0 || n > 1099511627776 { return; }
+  // The direction of the item: right to left from three in ten letters.
+  // Digits, spaces and punctuation have none.
+  let base: i64 = if right*10 >= (right+left)*3 { 1 } else { 0 };
+  // W1 to W3.
+  let mut prev: i64 = base;
+  let mut strong: i64 = base;
+  for i in 0..n
+    invariant len(kind) == n
+  {
+    let mut k: i64 = kind[i];
+    if k == 8 { k = prev; }
+    prev = k;
+    if k == 0 || k == 1 || k == 2 { strong = k; }
+    if k == 3 && strong == 2 { k = 6; }
+    if k == 2 { k = 1; }
+    kind[i] = k;
+  }
+  // W4.
+  for i in 1..n-1
+    invariant len(kind) == n
+  {
+    let before: i64 = kind[i-1];
+    let after: i64 = kind[i+1];
+    if kind[i] == 4 && before == 3 && after == 3 { kind[i] = 3; }
+    if kind[i] == 7 && before == after && (before == 3 || before == 6) { kind[i] = before; }
+  }
+  // W5: terminators beside European numbers.
+  for i in 1..n
+    invariant len(kind) == n
+  {
+    if kind[i] == 5 && kind[i-1] == 3 { kind[i] = 3; }
+  }
+  let mut back: i64 = n-2;
+  while back >= 0
+    invariant len(kind) == n && back <= n-2
+    decreases back+1
+  {
+    if kind[back] == 5 && kind[back+1] == 3 { kind[back] = 3; }
+    back = back-1;
+  }
+  // W6 and W7.
+  let mut last: i64 = base;
+  for i in 0..n
+    invariant len(kind) == n
+  {
+    let k: i64 = kind[i];
+    if k == 4 || k == 5 || k == 7 || k == 8 { kind[i] = 9; }
+    if k == 0 || k == 1 { last = k; }
+    if k == 3 && last == 0 { kind[i] = 0; }
+  }
+  // N1 and N2: neutrals between two sides of one direction take it.
+  let mut p: i64 = 0;
+  while p < n
+    invariant len(kind) == n && 0 <= p && p <= n
+    decreases n-p
+  {
+    if kind[p] != 9 {
+      p = p+1;
+    } else {
+      let mut q: i64 = p+1;
+      while q < n && kind[q] == 9
+        invariant len(kind) == n && p < q && q <= n
+        decreases n-q
+      {
+        q = q+1;
+      }
+      let before: i64 = if p == 0 { base } else if kind[p-1] == 0 { 0 } else { 1 };
+      let after: i64 = if q == n { base } else if kind[q] == 0 { 0 } else { 1 };
+      let side: i64 = if before == after { before } else { base };
+      for i in p..q
+        invariant len(kind) == n
+      {
+        kind[i] = side;
+      }
+      p = q;
+    }
+  }
+  // I1, I2 and L4.
+  for i in 0..n
+    invariant len(kind) == n && len(cps) == len(old(cps))
+  {
+    let k: i64 = kind[i];
+    let level: i64 = if k == 1 { 1 } else if k == 0 { base*2 } else { 2 };
+    kind[i] = level;
+    if level == 1 { cps[a+i] = pdf_bidi_mirror(cps[a+i]); }
+  }
+  // L2: the higher level first. Reversing inside a run of level 1 and above
+  // leaves that run's bounds, so the levels need not move.
+  for pass in 0..2
+    invariant len(kind) == n && len(cps) == len(old(cps))
+  {
+    let low: i64 = 2-pass;
+    let mut s: i64 = 0;
+    while s < n
+      invariant len(kind) == n && len(cps) == len(old(cps)) && 0 <= s && s <= n
+      decreases n-s
+    {
+      if kind[s] < low {
+        s = s+1;
+      } else {
+        let mut t: i64 = s+1;
+        while t < n && kind[t] >= low
+          invariant len(kind) == n && s < t && t <= n
+          decreases n-t
+        {
+          t = t+1;
+        }
+        pdf_bidi_flip(inout cps,a+s,a+t);
+        s = t;
+      }
+    }
+  }
+}
+
+// The code point that starts at byte p and how many bytes it takes.
+struct PdfBidiChar { cp: i64, wide: i64 }
+
+fn pdf_bidi_at(b: [u8], p: i64) -> PdfBidiChar
+  requires 0 <= p && p < len(b)
+  ensures 1 <= result.wide && result.wide <= len(b)-p
+{
+  let n: i64 = len(b);
+  let c: i64 = b[p];
+  if c >= 240 && p < n-3 {
+    return PdfBidiChar { cp: (c%8)*262144+(b[p+1]%64)*4096+(b[p+2]%64)*64+b[p+3]%64, wide: 4 };
+  }
+  if c >= 224 && c < 240 && p < n-2 {
+    return PdfBidiChar { cp: (c%16)*4096+(b[p+1]%64)*64+b[p+2]%64, wide: 3 };
+  }
+  if c >= 192 && c < 224 && p < n-1 {
+    return PdfBidiChar { cp: (c%32)*64+b[p+1]%64, wide: 2 };
+  }
+  return PdfBidiChar { cp: c, wide: 1 };
+}
+
+// The code points from byte `from` on; none unless they are two or more with a
+// right-to-left one among them.
+fn pdf_bidi_tail(text: str, from: i64) -> Vec<i64> ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: Vec<i64> = vec_new::<i64>();
+  // Most text has no such letter: look before collecting anything.
+  let mut right: bool = false;
+  let mut q: i64 = from;
+  while q >= 0 && q < len(b) && !right
+    invariant q <= len(b) || q == from
+    decreases len(b)-q
+  {
+    let c: PdfBidiChar = pdf_bidi_at(b,q);
+    let k: i64 = pdf_bidi_class(c.cp);
+    right = k == 1 || k == 2;
+    q = q+c.wide;
+  }
+  if !right { return move out; }
+  let mut p: i64 = from;
+  while p >= 0 && p < len(b)
+    invariant p <= len(b) || p == from
+    decreases len(b)-p
+  {
+    let c: PdfBidiChar = pdf_bidi_at(b,p);
+    if len(out) < 1099511627776 { out = vec_push::<i64>(move out,c.cp); }
+    p = p+c.wide;
+  }
+  if len(out) < 2 { return vec_new::<i64>(); }
+  return move out;
+}
+
+// A glyph may stand for several characters (a ligature, a letter with its
+// point), which arrive in reading order. Turn those of a right-to-left glyph,
+// from byte `from` on, to visual order, so that reversing their item restores
+// them.
+fn pdf_bidi_glyph(from: i64, inout text: String) -> () ! alloc {
+  // Two such characters take four bytes at least.
+  if from < 0 || from > len(text)-4 || !is_char_boundary(text,from) { return; }
+  let cps: Vec<i64> = pdf_bidi_tail(text,from);
+  if len(cps) == 0 { return; }
+  text = string_truncate(move text,from);
+  let mut i: i64 = len(cps)-1;
+  while i >= 0
+    invariant -1 <= i && i < len(cps)
+    decreases i+1
+  {
+    let c: i64 = vec_get::<i64>(cps,i);
+    if c >= 0 && c <= 1114111 && (c < 55296 || c > 57343) && len(text) < 1099511627000 {
+      text = string_push_char(move text,c);
+    }
+    i = i-1;
+  }
+}
+
+// Append one item. Spaces at its ends stay where they are.
+fn pdf_bidi_item(inout cps: [i64], count: i64, keep: bool, inout out: String) -> () ! alloc
+  requires 0 <= count && count <= len(cps)
+  ensures len(cps) == len(old(cps))
+{
+  let mut a: i64 = 0;
+  while a < count && cps[a] == 32
+    invariant 0 <= a && a <= count
+    decreases count-a
+  {
+    a = a+1;
+  }
+  let mut e: i64 = count;
+  while e > a && cps[e-1] == 32
+    invariant a <= e && e <= count
+    decreases e-a
+  {
+    e = e-1;
+  }
+  if !keep { pdf_bidi_reorder(inout cps,a,e); }
+  for i in 0..count
+    invariant len(cps) == len(old(cps))
+  {
+    let c: i64 = cps[i];
+    if c >= 0 && c <= 1114111 && (c < 55296 || c > 57343) && len(out) < 1099511627000 {
+      out = string_push_char(move out,c);
+    }
+  }
+}
+
+// Whether UTF-8 text may hold a right-to-left character.
+fn pdf_bidi_has(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  let n: i64 = len(b);
+  for i in 0..n {
+    let c: i64 = b[i];
+    if c >= 214 && c <= 223 { return true; }
+    if i < n-1 {
+      if c == 224 && b[i+1] >= 160 && b[i+1] <= 163 { return true; }
+      if c == 239 && b[i+1] >= 172 && b[i+1] <= 187 { return true; }
+    }
+  }
+  return false;
+}
+
+// Put the items of a page's text in reading order. An item ends where the
+// next one starts and at a line break.
+fn pdf_bidi_page(take text: String, marks: Vec<i64>) -> String ! alloc {
+  if !pdf_bidi_has(text) { return move text; }
+  return pdf_bidi_items(text,marks);
+}
+
+fn pdf_bidi_items(text: str, marks: Vec<i64>) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let n: i64 = len(b);
+  let mut out: String = string_new();
+  let mut cps: [i64] = alloc(n,0);
+  let mut count: i64 = 0;
+  let mut keep: bool = false;
+  let mut next: i64 = 0;
+  let mut p: i64 = 0;
+  while p < n
+    invariant 0 <= p && p <= n && 0 <= count && count <= p && len(cps) == n
+    invariant 0 <= next && next <= len(marks)
+    decreases n-p
+  {
+    let mut cut: bool = false;
+    let mut kept: bool = keep;
+    while next < len(marks) && vec_get::<i64>(marks,next)/2 <= p
+      invariant 0 <= next && next <= len(marks)
+      decreases len(marks)-next
+    {
+      let mark: i64 = vec_get::<i64>(marks,next);
+      if mark/2 == p {
+        cut = true;
+        kept = mark%2 == 1;
+      }
+      next = next+1;
+    }
+    let ch: PdfBidiChar = pdf_bidi_at(b,p);
+    let cp: i64 = ch.cp;
+    if cut || cp == 10 {
+      pdf_bidi_item(inout cps,count,keep,inout out);
+      count = 0;
+    }
+    keep = kept;
+    if cp == 10 {
+      if len(out) < 1099511627000 { out = string_push_char(move out,10); }
+    } else {
+      cps[count] = cp;
+      count = count+1;
+    }
+    p = p+ch.wide;
+  }
+  pdf_bidi_item(inout cps,count,keep,inout out);
+  return move out;
+}

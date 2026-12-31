@@ -33,6 +33,9 @@ fn main() {
     println!("cargo:rerun-if-changed=pdf-reader.pruv");
     println!("cargo:rerun-if-changed=pdf-standard.pruv");
     println!("cargo:rerun-if-changed=pdf-recovery.pruv");
+    println!("cargo:rerun-if-changed=pdf-annot.pruv");
+    println!("cargo:rerun-if-changed=pdf-bidi.pruv");
+    println!("cargo:rerun-if-changed=pdf-type1.pruv");
     println!("cargo:rerun-if-changed=word-runs.pruv");
     println!("cargo:rerun-if-changed=archive-policy.pruv");
     println!("cargo:rerun-if-changed=extract-policy.pruv");
@@ -79,6 +82,9 @@ fn main() {
     let reader = fs::read_to_string("pdf-reader.pruv").unwrap();
     let standard = fs::read_to_string("pdf-standard.pruv").unwrap();
     let recovery = fs::read_to_string("pdf-recovery.pruv").unwrap();
+    let annot = fs::read_to_string("pdf-annot.pruv").unwrap();
+    let bidi = fs::read_to_string("pdf-bidi.pruv").unwrap();
+    let type1 = fs::read_to_string("pdf-type1.pruv").unwrap();
     let word = fs::read_to_string("word-runs.pruv").unwrap();
     let archive = fs::read_to_string("archive-policy.pruv").unwrap();
     let extract = fs::read_to_string("extract-policy.pruv").unwrap();
@@ -89,7 +95,7 @@ fn main() {
     let charset = fs::read_to_string("csv-charset.pruv").unwrap();
     fs::write(
         source.join("root.pruv"),
-        format!("mod bm25;\nmod checksum;\n{package}\n{entry}\n{dictionary}\n{flate}\n{images}\n{dct}\n{fax}\n{jbig2}\n{jpx}\n{encoding}\n{cmap}\n{fonts}\n{text}\n{reader}\n{standard}\n{recovery}\n{word}\n{archive}\n{extract}\n{office}\n{book}\n{csv}\n{word_html}\n{charset}"),
+        format!("mod bm25;\nmod checksum;\n{package}\n{entry}\n{dictionary}\n{flate}\n{images}\n{dct}\n{fax}\n{jbig2}\n{jpx}\n{encoding}\n{cmap}\n{fonts}\n{text}\n{reader}\n{standard}\n{recovery}\n{annot}\n{bidi}\n{type1}\n{word}\n{archive}\n{extract}\n{office}\n{book}\n{csv}\n{word_html}\n{charset}"),
     )
     .unwrap();
     fs::copy(&adapter, out.join("poll.rs")).unwrap();

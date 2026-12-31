@@ -249,8 +249,8 @@ fn pdf_flate_header(data: [u8]) -> bool {
 
 // Like pdf.js, ignore the checksum and anything after the final block. Data
 // that run out between blocks end the stream. end is where the final block
-// stopped, 0 when it is missing, -1 after an error inside a block, with what
-// the blocks before it hold, and -2 past the limit or when stopped.
+// stopped, 0 when it is missing, -1 after an error inside a block, with every
+// byte decoded before the error, and -2 past the limit or when stopped.
 fn pdf_flate_end(data: [u8], limit: i64, inout end: i64) -> Option<PdfInflated> ! alloc {
   end = 0;
   if limit < 0 || stopped() || !pdf_flate_header(data) { return None; }
@@ -264,8 +264,6 @@ fn pdf_flate_end(data: [u8], limit: i64, inout end: i64) -> Option<PdfInflated> 
   let mut dist: [i64] = alloc(512+2*32,0);
   let mut cached: bool = false;
   let mut broken: bool = false;
-  // How much the finished blocks wrote.
-  let mut whole: i64 = 0;
   while bit < size
     invariant 16 <= bit && bit <= size
     decreases size-bit
@@ -344,7 +342,6 @@ fn pdf_flate_end(data: [u8], limit: i64, inout end: i64) -> Option<PdfInflated> 
       if !ended { broken = true; break; }
     }
     if bit <= start || bit > size { broken = true; break; }
-    whole = len(out);
     if header%2 == 1 {
       end = (bit+7)/8;
       break;
@@ -353,8 +350,8 @@ fn pdf_flate_end(data: [u8], limit: i64, inout end: i64) -> Option<PdfInflated> 
   if stopped() { end = -2; return None; }
   if broken {
     end = -1;
-    if whole > 0 && whole < len(out) { arr_truncate(inout out,whole); }
-    if whole <= 0 { return None; }
+    // A cut or damaged block still gives the text written before the damage.
+    if len(out) == 0 { return None; }
   }
   return Some::<PdfInflated>(PdfInflated { bytes: move out });
 }

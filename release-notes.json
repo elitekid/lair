@@ -45,6 +45,16 @@
         "kind": "fixed",
         "ko": "컴퓨터 조작에서 앱에 열린 창이 없으면 까만 화면 대신 창이 없다고 AI에게 알립니다.",
         "en": "When an app being operated has no open window, the AI is now told so instead of being given a black picture."
+      },
+      {
+        "kind": "improved",
+        "ko": "일부 영어 논문과 특이하게 만들어졌거나 손상된 PDF, 아랍어·히브리어 PDF 를 더 빠짐없이 바른 순서로 읽습니다.",
+        "en": "Some English papers, unusual or damaged PDF files and Arabic or Hebrew PDF text are read more completely and in a better order."
+      },
+      {
+        "kind": "improved",
+        "ko": "PDF 양식에 채운 값과 화면에 보이는 주석 글도 AI 에게 함께 전달합니다. 숨긴 주석과 팝업 메모는 보내지 않습니다.",
+        "en": "Values filled into PDF forms and visible annotation text are now sent to the AI as well. Hidden annotations and pop-up notes are not sent."
       }
     ]
   },

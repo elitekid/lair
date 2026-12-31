@@ -735,6 +735,8 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
     if own > 0 { face.encoding = 6; }
   }
   if !pdf_resolve_encoding(b,inout face,inout dir) { return pdf_error_font(inout fonts); }
+  // Resolving the metrics drops the descriptor's reference.
+  let program: i64 = face.descriptor;
   if !pdf_resolve_metrics(b,inout face,inout dir) { return None; }
   // Many faces may keep the same glyphs.
   if face.late {
@@ -814,7 +816,17 @@ fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: 
   let has_encoding: bool = face.subtype != 2 && pdf_has_encoding(face);
   let embedded: bool = face.descriptor >= 0 && face.embedded;
   let missing_file: bool = face.subtype == 1 && !embedded && (face.family_bare < 1 || face.family_bare > 4);
-  let differences: [i64] = replace(inout face.differences,alloc(0,0));
+  // Without a ToUnicode map, an embedded program's own encoding names the codes
+  // the PDF leaves open: a Type 1 or CFF font without a named base, a symbolic
+  // TrueType font without any encoding.
+  let type1: bool = face.subtype == 1 || face.subtype == 6;
+  let symbol: bool = face.subtype == 4 && face.flags >= 0 && (face.flags & 4) != 0 &&
+                     !pdf_differences_set(face.differences);
+  let mut differences: [i64] = replace(inout face.differences,alloc(0,0));
+  if index == 0 && embedded && (type1 || symbol) && (face.encoding == -1 || face.encoding == 0) {
+    pdf_program_encoding(b,program,symbol,inout differences,inout dir,inout fonts);
+    if stopped() { return None; }
+  }
   let decode: i64 = if base < 0 && face.encoding == -1 { 0 } else { base };
   let mut font: PdfFont = PdfFont {
     bytes: bytes, encoding: face.encoding, base: decode, family: family,

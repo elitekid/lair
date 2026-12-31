@@ -37,6 +37,11 @@ fn pdf_glyph_unicode(name: [u8], start: i64) -> i64 {
 // The lookup compares whole names. Dispatch by length before comparing
 // the bytes so /Aacute, /A and /AE cannot shadow one another.
 fn pdf_named_glyph(name: [u8]) -> i64 {
+  let cp: i64 = pdf_listed_glyph(name);
+  return if cp >= 0 { cp } else { pdf_public_glyph(pdf_more_glyph(name)) };
+}
+
+fn pdf_listed_glyph(name: [u8]) -> i64 {
   if len(name) == 0 { return -1; }
   let first: i64 = name[0];
   if len(name) == 1 {
@@ -683,7 +688,8 @@ fn pdf_number_long(b: [u8], at: i64) -> bool {
 
 // mode 0 is /Encoding, 1 /Differences, 2 /W, 3 /Widths, 4 /CIDSystemInfo
 // and 5 /FontDescriptor. 11 asks for a dictionary, 12 for a /ToUnicode name
-// 13 adds a number or a name to node.changes and 14 reads a /BaseEncoding.
+// 13 adds a number or a name to node.changes, 14 reads a /BaseEncoding and 15
+// the font file a descriptor names.
 fn pdf_encoding_body(b: [u8], at: i64, plain: bool, mode: i64, inout node: PdfNode) -> bool ! alloc {
   let pos: i64 = pdf_dict_skip(b,at);
   if pos < 0 || pos >= len(b) { return false; }
@@ -733,6 +739,8 @@ fn pdf_encoding_body(b: [u8], at: i64, plain: bool, mode: i64, inout node: PdfNo
     }
   } else if mode == 10 {
     next = pdf_type3_procs(b,pos,inout node.procs);
+  } else if mode == 15 {
+    next = pdf_font_file(b,pos,inout node);
   } else if b[pos] == 47 {
     next = pdf_dict_name_end(b,pos);
     node.encoding = pdf_encoding_name(b,pos,next);
@@ -745,7 +753,8 @@ fn pdf_encoding_body(b: [u8], at: i64, plain: bool, mode: i64, inout node: PdfNo
   }
   if next <= pos || next > len(b) { return false; }
   let end: i64 = pdf_dict_skip(b,next);
-  if plain { return pdf_dict_word(b,end,"endobj"); }
+  // A stream named as /Encoding is read by its dictionary, as in pdf.js.
+  if plain { return pdf_dict_word(b,end,"endobj") || (mode == 0 && pdf_dict_word(b,end,"stream")); }
   return end == len(b);
 }
 
@@ -760,10 +769,10 @@ fn pdf_encoding_object(b: [u8], key: i64, mode: i64, inout node: PdfNode, inout 
   let pos: i64 = pdf_cache_object(b,row.field,inout dir);
   if pos < 0 || pos >= len(dir.objects) { return false; }
   let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
-  let slot: i64 = i64(row.slot)-1;
-  if slot < 0 || slot >= len(obj.table.entries) { return false; }
+  let slot: i64 = pdf_member_index(obj.table.entries,i64(row.slot)-1,row.id);
+  if slot < 0 { return false; }
   let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
-  if r.id != row.id || r.begin < 0 || r.end <= r.begin { return false; }
+  if r.begin < 0 || r.end <= r.begin { return false; }
   if obj.base >= 0 {
     if obj.base > len(b) || r.end > len(b)-obj.base { return false; }
     return pdf_encoding_body(subview(b,obj.base+r.begin,obj.base+r.end),0,false,mode,inout node);

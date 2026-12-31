@@ -15,7 +15,7 @@ export const EXTRACTOR_REVISION = 2;
 // Existing non-PDF keys include the original component table. Only PDFs use the new key.
 const extractorTag = (pdf: boolean) => [
   `rev${EXTRACTOR_REVISION}`,
-  pdf ? 'pruv-pdf6' : 'pdfjs6.3.289',
+  pdf ? 'pruv-pdf7' : 'pdfjs6.3.289',
   ...(process.platform === 'darwin' ? ['vision-accurate-v1'] : [PARTS.ocr, PARTS.langData]),
   'pruv-office1',
   `chunk${DOC_LIMITS.chunkChars}`, `scan${DOC_LIMITS.ocrPages}`,
