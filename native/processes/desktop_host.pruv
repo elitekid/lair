@@ -299,7 +299,8 @@ pub fn host_settings_read(path: str, host: str, machine: str, fallback: str, pac
     crate::json::JsonParse::Failed(err) => { return move out; }
     crate::json::JsonParse::Parsed(empty) => {
       let mut skipped: Vec<String> = vec_new::<String>();
-      out.base = hs_normalize(empty,host,name,packaged,inout skipped);
+      let normalized: String = hs_normalize(empty,host,name,packaged,inout skipped);
+      out.base = move normalized;
     }
   }
   let mut error: String = string_new();
@@ -373,7 +374,7 @@ fn hs_fields(d: crate::json::JsonDocument, current: i64, next: i64) -> HoFields 
   if outside == 1 || (outside != 2 && rg_kind(d,ts_field(d,current,"outsideFiles")) == 1) {
     ho_set(inout fields,"\"outsideFiles\"","false");
   }
-  return move fields;
+  return fields;
 }
 
 fn hs_candidate(d: crate::json::JsonDocument, packaged: bool, locked_serve: i64, inout out: HsCandidate) -> () ! alloc {

@@ -999,19 +999,6 @@ export const WEB_CANVAS_PING_PATH = '/lair/web/canvas-ping';
 /** On failure include Korean problem text for terminal commands and a problemKey from src/shared/i18n/desktop-remote.ts for the UI. */
 type WebBindingsResult = { ok: true; bindings: WebBinding[] } | { ok: false; problem: string; problemKey: string };
 
-/**
- * Filter incompatible web origins on save and load so mode changes preserve other origins.
- * Outside SSH mode remove ssh bindings. In SSH mode remove unmarked Cloudflare HTTPS bindings. Skip validation here.
- */
-export function webBindingsForMode(raw: readonly unknown[], sshHttp: boolean): unknown[] {
-  return raw.filter(item => {
-    if (!item || typeof item !== 'object') return true;
-    const ssh = (item as WebBinding).ssh === true;
-    if (!sshHttp) return !ssh;
-    return ssh || (item as WebBinding).tunnel !== 'cloudflare';
-  });
-}
-
 function normalizeWebBindingList(mapped: unknown[], packaged = false, sshHttp = false): WebBindingsResult {
   if (!mapped.length) return { ok: true, bindings: [] };
   const out: WebBinding[] = [];
@@ -1045,12 +1032,6 @@ function normalizeWebBindingList(mapped: unknown[], packaged = false, sshHttp = 
   return { ok: true, bindings: out.slice(0, 16) };
 }
 
-/** Validate only user-saved web bindings. Never persist automatic address mappings. */
-export function normalizeStoredWebBindings(raw: unknown, packaged = false, sshHttp = false): WebBindingsResult {
-  if (!Array.isArray(raw) || !raw.length) return { ok: true, bindings: [] };
-  return normalizeWebBindingList(raw, packaged, sshHttp);
-}
-
 /**
  * Resolve runtime bindings from stored values or derive them from addresses without saving.
  * sshHttp comes from sshHttpMode(settings). Reject ssh bindings when false and exclude Cloudflare HTTPS addresses from automatic mapping when true.
@@ -1076,7 +1057,7 @@ export function effectiveWebOrigins(settings: WebOriginSettings, packaged = fals
   return resolved.ok ? [...new Set(resolved.bindings.map(item => item.channelOrigin))] : [];
 }
 
-/** @deprecated Use resolveWebBindings or normalizeStoredWebBindings. */
+/** @deprecated Use resolveWebBindings. */
 export function normalizeWebBindings(raw: unknown, addresses: string[], tailscalePort: number, cloudflarePort: number, packaged = false): WebBindingsResult {
   return resolveWebBindings(raw, addresses, tailscalePort, cloudflarePort, packaged);
 }
