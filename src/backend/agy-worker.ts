@@ -59,7 +59,8 @@ function workerBoundary(mode: WorkerModeId, web: boolean): Boundary {
 
 function toUsage(usage: AgyUsage | undefined): Usage | null {
   // agy's output_tokens already includes thinking_tokens (total_tokens is input plus output).
-  return usage ? { inputTokens: usage.inputTokens, cachedInputTokens: usage.cacheReadTokens, outputTokens: usage.outputTokens } : null;
+  // agy's input_tokens leaves cache reads out, while the app's input includes them.
+  return usage ? { inputTokens: usage.inputTokens + usage.cacheReadTokens, cachedInputTokens: usage.cacheReadTokens, outputTokens: usage.outputTokens } : null;
 }
 
 export function agyUsage(result: AgyResult | undefined): Usage | null {

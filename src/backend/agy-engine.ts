@@ -308,10 +308,6 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     // Add image directories only to read paths and explicitly deny workspace writes there.
     const dirs = new Set(folders);
     const images = attachments.filter(file => takesImage('agy', file.name));
-    for (const file of images) {
-      const path = relative(input.projectPath, file.path);
-      if (isAbsolute(path) || path.startsWith('..' + sep)) dirs.add(dirname(file.path));
-    }
     // Files attached while the run works land in this conversation's folder, which must be open from the start.
     const sent = auxiliary ? undefined : input.attachmentFolder;
     if (sent && await mkdir(sent, { recursive: true, mode: 0o700 }).then(() => true, () => false)) dirs.add(sent);
@@ -319,6 +315,8 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     function opened(file: Attachment): boolean {
       return [input.projectPath, ...dirs].some(folder => { const rest = relative(folder, file.path); return !isAbsolute(rest) && rest !== '..' && !rest.startsWith('..' + sep); });
     }
+    // agy lists the folders in its system prompt, so add one only for an image outside the folders already open.
+    for (const file of images) if (!opened(file)) dirs.add(dirname(file.path));
     if (kind === 'main-workspace') {
       // Deny takes precedence, so exclude image directories inside or containing a writable directory.
       const roots = await Promise.all([input.projectPath, ...folders].map(folder => agyRulePath(folder)));
