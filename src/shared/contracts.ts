@@ -1051,15 +1051,8 @@ export interface SessionSummary extends SessionUnreadOutcome, ConversationSummar
   fromLair?: true;
 }
 
-export interface WorkspaceState {
-  path: string | null;
-  suggestedPath: string;
-  pendingPath: string | null;
-  restartRequired: boolean;
-  problem?: string;
-  /** The app working directory lies inside the installation and may be deleted during upgrades. */
-  insideApp?: boolean;
-}
+import type { WorkspaceState } from './workspace-types';
+export type { WorkspaceState };
 
 /** Codex readiness determined without calling a model. */
 export type EngineState = 'checking' | 'ready' | 'missing' | 'unsupported-version' | 'login-required' | 'usage-limit' | 'unknown';

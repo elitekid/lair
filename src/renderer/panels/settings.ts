@@ -2,6 +2,7 @@
 import { renderAcpEngines } from '../acp-engines-view.js';
 import { delegationCompanies } from '../delegation-companies.js';
 import { openSettingsAssistant } from '../quick-setup.js';
+import { wireLocal } from '../../shared/i18n/wire.js';
 import { t as quickText } from '../../shared/i18n/quick-setup.js';
 import { renderRolePolicy } from '../role-policy-view.js';
 import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, COMMAND_CONSENT_VERSION, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
@@ -250,7 +251,7 @@ export function renderSettings() {
     el('workspace-current').textContent = workspace?.path ? spText('settingsPanels.workspace.current', { path: workspace.path }) : spText('settingsPanels.workspace.none');
     el('workspace-current').hidden = !workspace?.restartRequired;
     el('workspace-inside-app').hidden = !workspace?.insideApp;
-    const status = workspace?.problem || (workspace?.restartRequired
+    const status = (workspace?.problem && wireLocal(workspace.problemI18n, workspace.problem)) || (workspace?.restartRequired
       ? spText('settingsPanels.workspace.pending', { path: workspace.pendingPath || '' })
       : workspace?.path ? '' : spText('settingsPanels.workspace.confirmToUse'));
     el('workspace-status').textContent = status;

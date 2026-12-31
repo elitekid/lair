@@ -136,7 +136,9 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
     const turns: Turn[] = before.map(turn => copiedTurnOf(turn, source.id, ids, turn.attachments?.map(() => owned.get(`${index++}`)), now, attachmentIds));
     const compactions = source.compactions?.length
       ? copiedCompactions(source.compactions, ids, new Set(turns.map(turn => turn.id))) : [];
-    const base = source.title.replace(/ · (?:갈래|분기)$/, '');
+    const base = source.title.replace(/ · (?:갈래|분기|Branch)$/, '');
+    // The title suffix follows the screen language, not the language the source chat started in.
+    const suffix = wireLocal(wire('wireExtra.branch.titleSuffix'), '분기', deps.textLanguageOf(undefined));
     const pending = fillAttachments ? mine.map((file, offset) => owned.get(`${index + offset}`) ?? file) : [];
     // Send only copies owned by the new chat on the first request. Report unreadable copies as missing inputs.
     const firstAttachments: Attachment[] = [];
@@ -157,7 +159,7 @@ export async function createBranchRequest(deps: BranchCreateDeps, request: Extra
       ...(request.startOp ? { startOp: request.startOp } : {}), requestId: request.requestId, ...(first ? { first } : {}),
       ...(missing.length ? { missing: missing.slice(0, 20) } : {}),
       ...(compare && repro ? { compare: start ? { where: 'worktree' as const, origin: start.before.id, head: start.oid } : { where: 'folder' as const } } : {}), createdAt: now };
-    const session: Session = { id, title: source.settingsAssistant ? source.title : `${base} · 분기`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), projectPath, ...(engine ? { engine } : {}), model,
+    const session: Session = { id, title: source.settingsAssistant ? source.title : `${base} · ${suffix}`.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), projectPath, ...(engine ? { engine } : {}), model,
       // Inherit only the assistant role and target. Leave suggestion cards behind.
       ...(source.settingsAssistant ? { settingsAssistant: { ...source.settingsAssistant }, customTitle: true }
         : {}),

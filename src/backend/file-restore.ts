@@ -335,7 +335,9 @@ export class RestoreService {
     let key: string;
     try { key = await this.deps.currentKey(keyOwner); } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      return refuse(`작업 폴더의 실제 경로를 확인하지 못했어. ${detail}`, wire('wireWork.restore.keyFailed', { detail }));
+      // A locked conversation folder already carries its reason and the next step.
+      const locked = wireOf(error);
+      return locked ? refuse(detail, locked) : refuse(`작업 폴더의 실제 경로를 확인하지 못했어. ${detail}`, wire('wireWork.restore.keyFailed', { detail }));
     }
     if (opId !== undefined) {
       const op = store.readRestoreOp(opId);
