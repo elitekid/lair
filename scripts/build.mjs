@@ -338,6 +338,7 @@ await Promise.all([
   // The app runs the lair CLI as a Node bundle with ELECTRON_RUN_AS_NODE=1, so it must avoid importing electron.
   // The computer use runner of Windows and Linux, run by the app executable as Node.
   shrunk({ entryPoints: ['src/computer-use/runner.ts'], outfile: 'dist/computer-use/runner.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
+  shrunk({ entryPoints: ['src/computer-use/browser-script-worker.ts'], outfile: 'dist/backend/browser-script-worker.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
   shrunk({ entryPoints: ['src/cli/lair.ts'], outfile: 'dist/cli/lair.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),
   // qr-read.ts launches the two-factor QR reader worker from the directory containing main.cjs.
   shrunk({ entryPoints: ['src/desktop/browser/qr-worker.ts'], outfile: 'dist/desktop/qr-worker.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22' }),

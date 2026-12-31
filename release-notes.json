@@ -35,6 +35,16 @@
         "kind": "improved",
         "ko": "예약은 끝나지 않은 것 기준으로 100개까지 둘 수 있습니다(전에는 끝난 것 포함 50개). 끝난 예약은 최근 30개만 남기고 오래된 것부터 지우며, 예약이 만든 대화는 남습니다.",
         "en": "You can now have 100 schedules that have not ended (before: 50 including ended ones). Only the 30 most recently ended schedules are kept; older ones are removed, and the chats they made stay."
+      },
+      {
+        "kind": "new",
+        "ko": "AI가 Lair 브라우저에서 화면에 보이는 글로 버튼과 입력 칸을 찾고, 중간 결과에 따라 여러 페이지의 작업을 한 번에 반복할 수 있습니다.",
+        "en": "AI can find buttons and fields by visible text in the Lair browser and repeat actions across pages based on what it reads along the way."
+      },
+      {
+        "kind": "fixed",
+        "ko": "컴퓨터 조작에서 앱에 열린 창이 없으면 까만 화면 대신 창이 없다고 AI에게 알립니다.",
+        "en": "When an app being operated has no open window, the AI is now told so instead of being given a black picture."
       }
     ]
   },

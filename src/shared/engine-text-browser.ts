@@ -43,8 +43,8 @@ export const BROWSER_TOOL_TEXT = {
   siteDataKindsInvalid: { ko: 'kinds는 cookies·storage·cache의 배열이어야 합니다.', en: 'kinds must be an array of cookies, storage or cache.' },
   // Fragments shared by multiple tools.
   flow: {
-    ko: /* i18n-keep: AI browser workflow description paired with English */ '쓰는 순서: browser_list 로 열린 탭을 보거나 browser_open 으로 열고 → browser_read 로 화면 요소와 ref 를 받고 → browser_click·browser_type·browser_press 로 조작하고 → browser_screenshot 이나 browser_console 로 결과를 확인한다. 이 미리보기 브라우저가 사용자가 Lair 앱 브라우저 패널에서 보는 "Lair 브라우저"이다. 사용자가 Lair 브라우저나 미리보기 브라우저를 말하면 이 browser_ 도구를 쓴다. Computer Use 같은 다른 브라우저·화면 조작 도구는 사용자 컴퓨터의 다른 브라우저를 움직여 Lair 에서 보이지 않는다. 결과에 \'패널에 보임\'이나 \'별도 창에 보임\'이 있을 때만 사용자 화면에 보인다고 말하고, \'안 보임\'이면 탭을 열었다고만 말한다. 웹·폰으로 연결한 사용자 화면은 확인할 수 없다. 패널의 \'고르기\' 단추는 사용자가 페이지 요소를 골라 지시하는 기능이다. 대화를 고르는 단추가 아니다. 바깥 사이트의 로그인 화면이면 browser_logins 로 저장된 로그인이 있는지 보고 있으면 browser_fill_login 으로 채운다(사람이 앱 동작 실행에 동의하지 않았으면 확인 카드를 거쳐 앱이 채우고, 도구 결과에 금고의 비밀번호·코드 원문은 없다). 채운 뒤에는 같은 탭에서 읽기·클릭·키 입력을 이어 간다. 저장된 로그인이 없으면 사용자가 준 값을 직접 입력해도 되고, 사용자 도움이 필요하면 browser_handoff 를 쓴다. 필요한 browser_ 도구를 바로 부를 수 없고 도구 찾기가 있으면 이름으로 찾아 불러온 뒤 쓴다. 중간 결과를 보고 판단할 필요가 없는 연속 동작(예: browser_click → browser_wait → browser_read)은 browser_run 한 번으로 묶는다.',
-    en: '',
+    ko: /* i18n-keep: AI browser workflow description paired with English */ '쓰는 순서: browser_list 로 열린 탭을 보거나 browser_open 으로 열고 → browser_read 로 화면 요소와 ref 를 받고 → browser_click·browser_type·browser_press 로 조작하고 → browser_screenshot 이나 browser_console 로 결과를 확인한다. 이 미리보기 브라우저가 사용자가 Lair 앱 브라우저 패널에서 보는 "Lair 브라우저"이다. 사용자가 Lair 브라우저나 미리보기 브라우저를 말하면 이 browser_ 도구를 쓴다. Computer Use 같은 다른 브라우저·화면 조작 도구는 사용자 컴퓨터의 다른 브라우저를 움직여 Lair 에서 보이지 않는다. 결과에 \'패널에 보임\'이나 \'별도 창에 보임\'이 있을 때만 사용자 화면에 보인다고 말하고, \'안 보임\'이면 탭을 열었다고만 말한다. 웹·폰으로 연결한 사용자 화면은 확인할 수 없다. 패널의 \'고르기\' 단추는 사용자가 페이지 요소를 골라 지시하는 기능이다. 대화를 고르는 단추가 아니다. 바깥 사이트의 로그인 화면이면 browser_logins 로 저장된 로그인이 있는지 보고 있으면 browser_fill_login 으로 채운다(사람이 앱 동작 실행에 동의하지 않았으면 확인 카드를 거쳐 앱이 채우고, 도구 결과에 금고의 비밀번호·코드 원문은 없다). 채운 뒤에는 같은 탭에서 읽기·클릭·키 입력을 이어 간다. 저장된 로그인이 없으면 사용자가 준 값을 직접 입력해도 되고, 사용자 도움이 필요하면 browser_handoff 를 쓴다. 필요한 browser_ 도구를 바로 부를 수 없고 도구 찾기가 있으면 이름으로 찾아 불러온 뒤 쓴다. 중간 결과를 보고 판단할 필요가 없는 연속 동작(예: browser_click → browser_wait → browser_read)은 browser_run 한 번으로 묶는다. 반복되거나 화면 내용에 따라 달라지는 일은 browser_run의 code 프로그램 하나로 한다.',
+    en: 'For work that repeats or depends on what the page shows, use one browser_run program (code).',
   },
   origins: {
     ko: '로컬 개발 주소(localhost 등)는 바로 열리고, 작업 폴더·결과 폴더 안 파일(file:// 주소나 절대 경로)도 바로 열린다(그 밖은 막힘). 바깥 주소는 사용자 승인이 필요하다.',
@@ -82,7 +82,7 @@ export const BROWSER_TOOL_TEXT = {
   },
 
   // Tool descriptions. The caller adds workflow, origin and human interaction fragments.
-  listDesc: { ko: '미리보기 브라우저에서 쓸 수 있는 탭과 대기 중인 권한 요청·막힌 이동의 번호를 보여 준다.', en: 'List the Lair preview-browser tabs (the browser panel the user watches), pending permission requests and blocked navigations. Flow: browser_list or browser_open, browser_read for refs, browser_click/type/press, then browser_screenshot or browser_console; batch steps with browser_run. Load other browser_ tools by name with tool search. Say the user can see a page only when the result says it is shown. Before logins, handoffs or other-browser questions, read find_app_action { query: "guide.browser" }.' },
+  listDesc: { ko: '미리보기 브라우저에서 쓸 수 있는 탭과 대기 중인 권한 요청·막힌 이동의 번호를 보여 준다.', en: 'List the Lair preview-browser tabs (the browser panel the user watches), pending permission requests and blocked navigations. Flow: browser_list or browser_open, browser_read for refs, browser_click/type/press, then browser_screenshot or browser_console. Load other browser_ tools by name with tool search. Say the user can see a page only when the result says it is shown. Before logins, handoffs or other-browser questions, read find_app_action { query: "guide.browser" }.' },
   openDesc: { ko: '미리보기 브라우저에 새 탭으로 주소를 연다. browserId 로 연결된 브라우저를 고른다(browser_list 참조). 이후 조작 순서는 browser_list 설명을 따른다.', en: 'Open an address in a new preview-browser tab. localhost addresses and files in the working or results folder open at once; external addresses need user approval. browserId picks a connected browser (see browser_list).' },
   openUrl: { ko: '열 주소. 예: http://localhost:3000', en: 'Address to open. Example: http://localhost:3000' },
   openTarget: { ko: "'chrome' 이면 사용자의 브라우저(Chrome·Edge·Brave 등, 확장 Lair Browser Bridge 연결)에 연다. 그 브라우저의 로그인·쿠키가 필요할 때만 쓴다. 탭 번호는 chrome:<브라우저>:<번호> 이고 다른 browser_* 도구가 그대로 받는다. 없으면 Lair 브라우저.", en: "'chrome' opens it in the user's browser (Chrome, Edge, Brave, etc.) through the Lair Browser Bridge extension. Use it only when that browser's sign-ins or cookies are needed. The tab id is chrome:<browser>:<number> and other browser_* tools accept it. Omit for the Lair browser." },
@@ -113,11 +113,14 @@ export const BROWSER_TOOL_TEXT = {
   },
   readWhole: { ko: 'markdown 에서만. 참이면 본문 영역을 추정하지 않고 페이지 전체를 읽는다.', en: 'markdown only. If true, read the whole page instead of guessing the main content area.' },
   clickDesc: {
-    ko: '탭의 요소를 누른다. ref 나 selector 중 하나를 준다(ref 가 낫다). 접근성 요소가 없는 캔버스 같은 곳은 마지막 browser_screenshot 그림의 픽셀 좌표 x·y 로 누른다(그림을 볼 수 있을 때만). 확인 창이 뜨면 browser_dialog 로 답한다.',
-    en: 'Click an element in the tab. Give ref or selector (ref is better). For places without accessible elements, such as a canvas, click by pixel coordinates x and y of the last browser_screenshot image (only when you can see images). If a dialog appears, answer it with browser_dialog.',
+    ko: '탭의 요소를 누른다. 보이는 글(text), ref, selector 중 하나를 준다. 접근성 요소가 없는 캔버스 같은 곳은 마지막 browser_screenshot 그림의 픽셀 좌표 x·y 로 누른다(그림을 볼 수 있을 때만). 확인 창이 뜨면 browser_dialog 로 답한다.',
+    en: 'Click an element in the tab. Give visible text, a ref or a selector. For places without accessible elements, such as a canvas, click by pixel coordinates x and y of the last browser_screenshot image (only when you can see images). If a dialog appears, answer it with browser_dialog.',
   },
   clickButton: { ko: '누르는 버튼. 기본 left.', en: 'Mouse button to press. Default left.' },
   clickDouble: { ko: '참이면 두 번 클릭한다.', en: 'If true, double-click.' },
+  clickText: { ko: 'Lair 최상위 문서에서 누를 글. 조작 가능한 요소를 우선한다.', en: 'Text to click in the top Lair document. Interactive elements take priority.' },
+  fillLabel: { ko: 'Lair 최상위 문서에서 입력 칸의 접근성 이름.', en: 'Accessible name of a field in the top Lair document.' },
+  targetNth: { ko: '같은 이름 중 몇 번째인지 1부터 센다. text 또는 label에만 쓴다.', en: 'One-based position among exact matches, for text or label only.' },
   typeDesc: {
     ko: '입력 칸에 글을 넣는다. ref 를 주면 그 칸 내용을 바꾸고, 없으면 지금 초점 칸의 커서 자리에 넣는다(리치 에디터 본문은 browser_click 으로 누른 뒤 ref 없이). 편집기가 줄바꿈을 받지 못하면 한 줄씩 넣고 browser_press Enter.',
     en: 'Type text into an input field. With a ref it replaces that field\'s content; without one it inserts at the cursor of the currently focused field (for a rich editor body, press it with browser_click first, then omit ref). If the editor does not accept line breaks, type one line at a time and use browser_press Enter.',
@@ -148,7 +151,7 @@ export const BROWSER_TOOL_TEXT = {
   scrollRef: { ko: '보이게 할 요소 ref. direction 을 같이 주면 그 요소 위에서 굴린다.', en: 'Ref of the element to bring into view. With direction, scroll over that element.' },
   scrollDirection: { ko: '굴릴 방향.', en: 'Direction to scroll.' },
   scrollPages: { ko: '화면 몇 쪽만큼(0.1~10, 기본 1).', en: 'How many screens (0.1 to 10, default 1).' },
-  fillDesc: { ko: '여러 입력 칸을 한 번에 채운다. 칸마다 value 나 values 중 하나를 준다. 제출은 하지 않는다.', en: 'Fill several input fields at once. For each field give one of value and values. This does not submit.' },
+  fillDesc: { ko: '보이는 이름(label)이나 ref로 여러 입력 칸을 한 번에 채운다. 칸마다 value 나 values 중 하나를 준다. 제출은 하지 않는다.', en: 'Fill several fields by visible label or ref. For each field give one of value and values. This does not submit.' },
   fillFields: { ko: '채울 칸들(1~20개).', en: 'Fields to fill (1 to 20).' },
   fillValue: { ko: '넣을 값. 체크 칸은 true·false, select 는 option 의 값이나 보이는 글.', en: 'Value to enter. true or false for a checkbox; for a select, an option value or its visible text.' },
   fillValues: { ko: '여러 개 고르는 select 의 값들.', en: 'Values for a multi-select.' },
@@ -227,13 +230,18 @@ export const BROWSER_TOOL_TEXT = {
   screenshotBoardId: { ko: '주면 찍은 화면을 이 보드의 그림 카드로 넣고 카드 번호를 알려 준다(그림은 주지 않는다).', en: 'If given, add the captured screen to this board as an image card and return the card id (no image is returned).' },
   listCandidates: { ko: '참이면 이 프로젝트의 미리보기 주소 후보(터미널이 알아낸 주소·최근 주소)도 덧붙인다.', en: 'Also list this project\'s preview address candidates.' },
   runDesc: {
-    ko: '여러 browser_ 동작을 차례로 한 호출에 실행한다. 중간 결과를 보고 판단할 필요가 없는 연속 동작(예: 누르기 → browser_wait 로 결과 요소 기다리기 → browser_read)에 쓴다. 단계마다 tool 과 그 도구 인자 그대로의 args 를 준다. 각 단계는 그 도구를 따로 부를 때와 같은 검사를 거친다. 바깥 주소나 위험 동작이라 승인이 필요한 단계에서는 사용자 답을 기다렸다가 이어 간다. 단계가 실패하거나(거절·오래된 참조·확인 창·시간 안에 안 맞음·사람 차례 포함) 결과를 확인하지 못하면 거기서 멈추고 남은 단계는 실행하지 않는다. 결과는 단계마다 한 줄 요약과 마지막으로 실행된 단계의 본문 전체만 온다(그림도 그 단계 것만). 앞 단계 본문이 필요하면 따로 부른다. browser_handoff·browser_fill_login·browser_fill_profile·browser_evaluate 와 browser_run 은 넣을 수 없다.',
-    en: 'Run several browser_ actions in order in one call. Use it for consecutive actions whose intermediate results you do not need to judge (e.g. click, then wait for the result element with browser_wait, then browser_read). Give each step a tool and args exactly as that tool takes them. Each step goes through the same checks as calling that tool on its own. A step that needs approval (external address or risky action) waits for the user\'s answer and then continues. If a step fails (including refused, stale reference, dialog, not matched in time and human turn) or its result cannot be confirmed, the run stops there and the remaining steps are not run. The result has a one-line summary per step and the full body of the last step that ran only (images too, from that step only). Call a tool separately if you need an earlier step\'s body. browser_handoff, browser_fill_login, browser_fill_profile, browser_evaluate and browser_run cannot be steps.',
+    ko: 'steps로 여러 browser_ 동작을 차례로 한 호출에 실행한다. 중간 결과를 보고 판단할 필요가 없는 연속 동작(예: 누르기 → browser_wait 로 결과 요소 기다리기 → browser_read)에 쓴다. 단계마다 tool 과 그 도구 인자 그대로의 args 를 준다. 각 단계는 그 도구를 따로 부를 때와 같은 검사를 거친다. 바깥 주소나 위험 동작이라 승인이 필요한 단계에서는 사용자 답을 기다렸다가 이어 간다. 단계가 실패하거나(거절·오래된 참조·확인 창·시간 안에 안 맞음·사람 차례 포함) 결과를 확인하지 못하면 거기서 멈추고 남은 단계는 실행하지 않는다. 결과는 단계마다 한 줄 요약과 마지막으로 실행된 단계의 본문 전체만 온다(그림도 그 단계 것만). 앞 단계 본문이 필요하면 따로 부른다. browser_handoff·browser_fill_login·browser_fill_profile·browser_evaluate 와 browser_run 은 넣을 수 없다.',
+    en: 'Use steps to run several browser_ actions in order in one call. Use it for consecutive actions whose intermediate results you do not need to judge (e.g. click, then wait for the result element with browser_wait, then browser_read). Give each step a tool and args exactly as that tool takes them. Each step goes through the same checks as calling that tool on its own. A step that needs approval (external address or risky action) waits for the user\'s answer and then continues. If a step fails (including refused, stale reference, dialog, not matched in time and human turn) or its result cannot be confirmed, the run stops there and the remaining steps are not run. The result has a one-line summary per step and the full body of the last step that ran only (images too, from that step only). Call a tool separately if you need an earlier step\'s body. browser_handoff, browser_fill_login, browser_fill_profile, browser_evaluate and browser_run cannot be steps.',
+  },
+  runCode: { ko: 'steps 대신 실행할 JavaScript 프로그램.', en: 'JavaScript program to run instead of steps.' },
+  runProgram: {
+    ko: '같은 일이 여러 번 반복되거나(여러 쪽·여러 줄) 다음 동작이 화면 내용에 달려 있으면, steps를 여러 번 부르지 말고 code 프로그램 하나로 끝낸다(화면 형태를 모르면 browser_read 한 번 뒤). 동기 JavaScript로 await 없이 open(url), goto(url), tab(id), read(mode?), click(text|{ref}|{selector}, {nth,double,button}?), fill(label|{ref}, value), fill({label:value}), type(text, {submit}?), press(key), wait(text, seconds?), gone(text, seconds?), say(value)를 쓴다. 첫 code 응답에 자세한 설명이 온다.',
+    en: 'When work repeats (several pages or rows) or the next action depends on what the page shows, do all of it in ONE call with code instead of calling steps again and again (after one browser_read if you do not know the page yet). Synchronous JS without await supports open(url), goto(url), tab(id), read(mode?), click(text|{ref}|{selector}, {nth,double,button}?), fill(label|{ref}, value), fill({label:value}), type(text, {submit}?), press(key), wait(text, seconds?), gone(text, seconds?), say(value). The first code reply explains more.',
   },
   runSteps: { ko: '실행할 단계(1~12개). 앞에서부터 차례로.', en: 'Steps to run (1 to 12), in order from the first.' },
   runTool: { ko: '단계 도구 이름. 예: browser_click', en: 'Tool name for the step. Example: browser_click' },
   runArgs: { ko: '그 도구의 인자 그대로. tabId 를 빼면 바로 앞 단계 결과의 탭, 그것도 없으면 묶음 tabId 를 쓴다.', en: 'That tool\'s arguments as-is. Without tabId, the tab from the previous step\'s result is used, or else the batch tabId.' },
-  runTabId: { ko: '단계에 tabId 가 없고 앞 단계 결과에도 탭이 없을 때 쓸 탭 번호.', en: 'Tab id to use when a step has no tabId and the previous step\'s result has no tab.' },
+  runTabId: { ko: '프로그램의 현재 탭 번호. 단계와 앞 단계 결과에 탭 번호가 없을 때도 쓴다.', en: 'Current tab for code. Also used when a step has no tabId and the previous step\'s result has no tab.' },
 
   // Argument validation errors returned directly to the engine by the runtime.
   errNeeded: { ko: (key: string) => `${key} 가 필요합니다.`, en: (key: string) => `${key} is required.` },
@@ -244,7 +252,7 @@ export const BROWSER_TOOL_TEXT = {
   errWaitRange: { ko: 'wait 는 0 이상 15 이하의 숫자여야 합니다.', en: 'wait must be a number from 0 to 15.' },
   errUrlOrAction: { ko: 'url 과 action 중 하나만 주세요.', en: 'Give only one of url and action.' },
   errActionEnum: { ko: 'action 은 back, forward, reload, reload-hard 중 하나여야 합니다.', en: 'action must be one of back, forward, reload, reload-hard.' },
-  errOneOfRefSelectorXy: { ko: 'ref, selector, x·y 중 하나만 주세요.', en: 'Give only one of ref, selector, or x and y.' },
+  errOneOfRefSelectorXy: { ko: 'text, ref, selector, x·y 중 하나만 주세요.', en: 'Give exactly one of text, ref, selector, or x and y.' },
   errButtonEnum: { ko: 'button 은 left 나 right 여야 합니다.', en: 'button must be left or right.' },
   errHtmlNeedsPaste: { ko: 'html 은 paste: true 일 때만 쓸 수 있습니다.', en: 'html can only be used with paste: true.' },
   errTarget: { ko: "target 은 'lair' 나 'chrome' 이어야 합니다.", en: "target must be 'lair' or 'chrome'." },
@@ -258,6 +266,8 @@ export const BROWSER_TOOL_TEXT = {
   errRefOrDirection: { ko: 'ref 나 direction 중 하나는 주세요.', en: 'Give at least one of ref and direction.' },
   errPagesRange: { ko: 'pages 는 0.1 이상 10 이하의 숫자여야 합니다.', en: 'pages must be a number from 0.1 to 10.' },
   errFieldsList: { ko: 'fields 는 1~20개의 칸 목록이어야 합니다.', en: 'fields must be a list of 1 to 20 fields.' },
+  errNth: { ko: (key: string) => `nth는 ${key}와 함께 1 이상의 정수로 주세요.`, en: (key: string) => `Use nth only with ${key} and give an integer starting at 1.` },
+  errFieldTarget: { ko: (i: number) => `fields[${i}]에 label과 ref 중 하나만 주세요.`, en: (i: number) => `Give exactly one of label and ref in fields[${i}].` },
   errFieldEntry: { ko: (index: number) => `fields[${index}] 는 칸 하나여야 합니다.`, en: (index: number) => `fields[${index}] must be a single field.` },
   errFieldValueOrValues: { ko: (index: number) => `fields[${index}] 는 value 나 values 중 하나만 주세요.`, en: (index: number) => `Give only one of value and values in fields[${index}].` },
   errFieldValueString: { ko: (index: number) => `fields[${index}].value 는 글이어야 합니다.`, en: (index: number) => `fields[${index}].value must be a string.` },
@@ -274,6 +284,9 @@ export const BROWSER_TOOL_TEXT = {
   errWaitOne: { ko: 'text, selector, ref 중 하나만 주세요.', en: 'Give only one of text, selector and ref.' },
   errRunSteps: { ko: (max: number) => `steps 는 1~${max}개의 단계 목록이어야 합니다.`, en: (max: number) => `steps must be a list of 1 to ${max} steps.` },
   errRunTabId: { ko: 'tabId 는 200자 이하의 글이어야 합니다.', en: 'tabId must be a string of 200 characters or fewer.' },
+  errRunChoice: { ko: 'steps와 code 중 하나만 주세요.', en: 'Give exactly one of steps and code.' },
+  errRunCode: { ko: 'code에 비어 있지 않은 JavaScript 프로그램을 주세요.', en: 'Give a nonempty JavaScript program in code.' },
+  errScriptArgs: { ko: (name: string) => `${name}() 인자를 확인하세요.`, en: (name: string) => `Check the arguments to ${name}().` },
   errRunStepShape: { ko: (n: number) => `${n}단계는 { tool, args } 객체여야 합니다. 아무 단계도 실행하지 않았습니다.`, en: (n: number) => `Step ${n} must be a { tool, args } object. No step was run.` },
   errRunToolBlocked: { ko: (n: number, tool: string) => `${n}단계의 ${tool} 는 browser_run 에 넣을 수 없습니다. 따로 부르세요. 아무 단계도 실행하지 않았습니다.`, en: (n: number, tool: string) => `Step ${n}: ${tool} cannot be used in browser_run; call it separately. No step was run.` },
   errRunToolUnknown: { ko: (n: number, tool: string) => `${n}단계의 tool "${tool}" 은 쓸 수 있는 browser_ 도구가 아닙니다. 아무 단계도 실행하지 않았습니다.`, en: (n: number, tool: string) => `Step ${n}: tool "${tool}" is not an available browser_ tool. No step was run.` },

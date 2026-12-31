@@ -1,10 +1,12 @@
-// Run a batch of AI browser actions with browser_run.
-// Each step uses all single-call checks for request lifetime, research mode, human control, external origins, risk approval and retry, and tab ownership.
+// Run a batch or program with browser_run.
+// Each action uses all single-call checks for request lifetime, research mode, human control, external origins, risk approval and retry, and tab ownership.
 // Lock tabs per step to avoid self-deadlock. Add no waits, timers or watchers between steps.
 import { engineText, type EngineLanguage } from '../shared/engine-text';
 import { BROWSER_TOOL_TEXT } from '../shared/engine-text-browser';
 import { BROWSER_RESULT_TEXT } from '../shared/engine-text-browser-results';
-import type { BrowserAction, BrowserOutcome, PageAccess } from '../shared/preview-agent';
+import type { BrowserOutcome } from '../shared/preview-agent';
+import { runBrowserScript, STOP_ACCESS, type BrowserRunDeps } from './browser-script';
+import { browserScriptGuide } from './browser-script-guide';
 import type { AppTool } from './engine-contract';
 import type { BrowserCallReply } from './browser-call-result';
 import { BROWSER_RUN_STEP_LIMIT, browserToolShortName, browserTools, parseBrowserArgs, type BrowserToolSpec } from './browser-tools';
@@ -13,18 +15,12 @@ import { BROWSER_RUN_STEP_LIMIT, browserToolShortName, browserTools, parseBrowse
 const BLOCKED: ReadonlySet<string> = new Set(['browser_run', 'browser_handoff', 'browser_fill_login', 'browser_fill_profile', 'browser_evaluate']);
 /** Outcomes that allow continuation. Stop on dialogs, blocks, stale refs, cancellation, timeout, human control, approval requirements, denial or missing structured results. */
 const CONTINUE: ReadonlySet<BrowserOutcome> = new Set(['done', 'navigated']);
-/** Stop subsequent steps for blocks, human verification, login and rate limits. Continue on unknown. */
-const STOP_ACCESS: ReadonlySet<PageAccess> = new Set(['blocked', 'challenge', 'login', 'rate_limited']);
 /** First result line length in each step summary. */
 const LINE_MAX = 200;
 /** Validation-only placeholder for a tab ID supplied by the previous step. */
 const TAB_PLACEHOLDER = 'pending-tab';
 
-export interface BrowserRunDeps {
-  language: EngineLanguage;
-  /** Use the full single-call path per step, waiting for a human response if approval opens. */
-  call(tool: string, action: BrowserAction, signal: AbortSignal): Promise<BrowserCallReply>;
-}
+export type { BrowserRunDeps } from './browser-script';
 
 interface RunStep { tool: string; op: BrowserToolSpec['op']; args: Record<string, unknown>; takesTab: boolean }
 
@@ -38,11 +34,16 @@ export async function runBrowserSteps(deps: BrowserRunDeps, input: Record<string
   const E = BROWSER_TOOL_TEXT;
   const R = BROWSER_RESULT_TEXT;
   const language = deps.language;
-  const refuse = (text: string) => ({ text, isError: true });
+  const refuse = (text: string) => ({ text: input.code === undefined ? text : text + (deps.takeGuide?.() ?? ''), isError: true });
   const list = input.steps;
-  if (!Array.isArray(list) || list.length < 1 || list.length > BROWSER_RUN_STEP_LIMIT) return refuse(engineText(E.errRunSteps, language)(BROWSER_RUN_STEP_LIMIT));
+  if ((list === undefined) === (input.code === undefined)) return refuse(engineText(E.errRunChoice, language));
   const batchTab = typeof input.tabId === 'string' ? input.tabId : undefined;
   if (input.tabId !== undefined && (!batchTab || batchTab.length > 200)) return refuse(engineText(E.errRunTabId, language));
+  if (input.code !== undefined) {
+    if (typeof input.code !== 'string' || !input.code.trim()) return refuse(engineText(E.errRunCode, language));
+    return runBrowserScript(deps, input.code, batchTab, signal);
+  }
+  if (!Array.isArray(list) || list.length < 1 || list.length > BROWSER_RUN_STEP_LIMIT) return refuse(engineText(E.errRunSteps, language)(BROWSER_RUN_STEP_LIMIT));
   const specs = new Map<string, BrowserToolSpec>(browserTools(language).map(spec => [spec.name, spec]));
   const steps: RunStep[] = [];
   for (const [index, raw] of list.entries()) {
@@ -108,10 +109,16 @@ export async function runBrowserSteps(deps: BrowserRunDeps, input: Record<string
 
 /** Connect preview browser tools to the single-call path. */
 export function createBrowserAppTools(language: EngineLanguage, legacy: boolean, call: BrowserRunDeps['call']): AppTool[] {
+  let guide = browserScriptGuide;
+  const takeGuide = () => {
+    const remaining = guide;
+    guide = '';
+    return remaining;
+  };
   return browserTools(language).filter(spec => !legacy || !spec.since).map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.inputSchema, deferLoading: spec.deferLoading,
     call: async (args: Record<string, unknown>, signal: AbortSignal) => {
       // browser_run uses the complete single-call path below for every step.
-      if (spec.op === 'run') return runBrowserSteps({ language, call: (tool, action, step) => call(tool, action, step) }, args, signal);
+      if (spec.op === 'run') return runBrowserSteps({ language, call, takeGuide }, args, signal);
       const parsed = parseBrowserArgs(spec.op, args, language);
       if ('error' in parsed) return { text: parsed.error, isError: true };
       // Strip internal state from the model result.

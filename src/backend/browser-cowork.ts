@@ -285,6 +285,8 @@ export function createBrowserCowork(deps: BrowserCoworkDeps) {
     if (again !== 'ended' && again !== 'timeout') {
       if (again.outcome === 'needs-approval') return { refuse: engineText(SERVICE_ENGINE_TEXT.browserActionAgain, language) };
       if (notice) again.text = `${again.text}\n${notice}`;
+      // An approved action that then failed, for whatever reason, ends a browser_run program.
+      again.retryable = false;
     }
     return { result: again };
   }

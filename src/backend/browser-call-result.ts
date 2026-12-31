@@ -15,7 +15,7 @@ import { message } from './requests/common';
  * Structured single-call outcome for the internal browser_run executor, separate from model text.
  * Available only after a desktop result. Early rejection, request termination, unconfirmed results and human control leave the outcome unknown.
  */
-export interface BrowserCallState { outcome: BrowserOutcome; tabId?: string; acted?: boolean; events?: string[]; pageAccess?: PageAccess }
+export interface BrowserCallState { outcome: BrowserOutcome; tabId?: string; acted?: boolean; events?: string[]; pageAccess?: PageAccess; retryable?: boolean }
 
 /** Single-call reply. browserAppTools in service.ts strips internal state before returning an app tool result. */
 export interface BrowserCallReply { text: string; isError?: boolean; images?: Array<{ data: string; mimeType: string }>; state?: BrowserCallState }
@@ -100,6 +100,7 @@ export async function finishBrowserCall(deps: BrowserCallResultDeps, session: Se
     || result.outcome === 'cancelled' || result.outcome === 'needs-origin' || result.outcome === 'needs-approval';
   // Only browser_run sees structured state. Keep the model result shape (text, isError, images).
   const state: BrowserCallState = { outcome: result.outcome, ...(result.tabId ? { tabId: result.tabId } : {}), ...(result.acted ? { acted: true } : {}),
-    ...(result.events?.length ? { events: result.events } : {}), ...(result.pageAccess ? { pageAccess: result.pageAccess } : {}) };
+    ...(result.events?.length ? { events: result.events } : {}), ...(result.pageAccess ? { pageAccess: result.pageAccess } : {}),
+    ...(result.retryable ?? result.outcome === 'stale' ? { retryable: true } : {}) };
   return { text, ...(failed ? { isError: true } : {}), ...(images ? { images } : {}), state };
 }

@@ -17,9 +17,9 @@ export type BrowserAction =
    * Restrict tree reads to one subtree by ref or selector. A selector uses the first match in the top document.
    */
   | { op: 'read'; tabId: string; mode?: BrowserReadMode; offset?: number; whole?: boolean; ref?: string; selector?: string }
-  /** Specify exactly one of ref, selector or x/y in pixels of this conversation's latest screenshot of this tab. */
+  /** Specify exactly one of ref, selector, text (optional one-based nth) or x/y in pixels of this conversation's latest screenshot of this tab. */
   /** Only the backend adds a one-use grant after risk approval. Never derive it from tool arguments. Also applies to type, press and dialog. */
-  | { op: 'click'; tabId: string; ref?: string; selector?: string; x?: number; y?: number; button?: 'left' | 'right'; double?: boolean; grant?: string }
+  | { op: 'click'; tabId: string; ref?: string; selector?: string; text?: string; nth?: number; x?: number; y?: number; button?: 'left' | 'right'; double?: boolean; grant?: string }
   | { op: 'type'; tabId: string; ref?: string; text: string; html?: string; submit?: boolean; paste?: boolean; grant?: string }
   | { op: 'press'; tabId: string; key: string; grant?: string }
   | { op: 'dialog'; tabId: string; accept: boolean; text?: string; grant?: string }
@@ -76,8 +76,8 @@ export type BrowserReadMode = (typeof BROWSER_READ_MODES)[number];
 /** Drag endpoint specified by exactly one of ref, selector or x/y in screenshot pixels. */
 export interface BrowserPoint { ref?: string; selector?: string; x?: number; y?: number }
 
-/** One form field. Only multi-select controls use values. */
-export interface BrowserFillField { ref: string; value?: string; values?: string[] }
+/** Give either a ref or a label with optional one-based nth. Only multi-select controls use values. */
+export interface BrowserFillField { ref?: string; label?: string; nth?: number; value?: string; values?: string[] }
 
 /** Read operations requiring no external change log. */
 export const READ_ONLY_OPS: ReadonlySet<BrowserAction['op']> = new Set(['list', 'read', 'screenshot', 'console',
@@ -210,6 +210,8 @@ export interface BrowserResult {
   page?: { url: string; title: string; newErrors: number };
   /** Navigations blocked during this call. */
   blocked?: number;
+  /** Whether a browser_run program may catch this failure and go on. Unset means only for stale results. */
+  retryable?: boolean;
   /** Count dispatched clicks, typing, keys, navigation and dialog responses as interactions on the result card. */
   acted?: boolean;
   /** handoff-end reason. closed means tab closure, unshared means sharing stopped or changed, and ended means end arrived. */
