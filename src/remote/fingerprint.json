@@ -1,12 +1,13 @@
 {
   "version": 74,
-  "fingerprint": "c7751914b2d52dfc",
+  "fingerprint": "ea5140511291cfe5",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/first-run.ts",
     "src/shared/evidence-types.ts",
     "src/shared/app-action-wire.ts",
     "src/shared/delegation-types.ts",
+    "src/shared/workspace-types.ts",
     "src/desktop/preload.ts",
     "src/remote/shared.ts",
     "src/desktop/guest-mode.ts",

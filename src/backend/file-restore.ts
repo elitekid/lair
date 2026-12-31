@@ -337,7 +337,9 @@ export class RestoreService {
       const detail = error instanceof Error ? error.message : String(error);
       // A locked conversation folder already carries its reason and the next step.
       const locked = wireOf(error);
-      return locked ? refuse(detail, locked) : refuse(`작업 폴더의 실제 경로를 확인하지 못했어. ${detail}`, wire('wireWork.restore.keyFailed', { detail }));
+      if (!locked) return refuse(`작업 폴더의 실제 경로를 확인하지 못했어. ${detail}`, wire('wireWork.restore.keyFailed', { detail }));
+      // Undoing an apply locks on the original chat, not on the one the notice appears in.
+      return keyOwner === session ? refuse(detail, locked) : refuseWire(wire('wireWork.restore.originLocked'));
     }
     if (opId !== undefined) {
       const op = store.readRestoreOp(opId);
@@ -403,6 +405,8 @@ export class RestoreService {
     const originTurn = origin.turns.find(item => item.id === link.atTurnId);
     if (!originTurn) return refuse('원래 요청을 찾지 못해 적용할 수 없어.', wire('wireWork.restore.applyOriginTurnMissing'));
     const resolved = await this.resolve(origin.id, originTurn.id, undefined);
+    // A folder lock notice speaks about "this chat", which here is the original one.
+    if (!resolved.ok && resolved.reasonI18n?.key.startsWith('wireWork.lock.folder.')) return refuseWire(wire('wireWork.restore.originLocked'));
     // Forward any inner refusal key directly without nesting keys or changing the message.
     if (!resolved.ok) return refuse(`원래 요청 앞 상태를 쓸 수 없어. ${resolved.reason}`, resolved.reasonI18n ?? wire('wireWork.restore.applyOriginUnusable', { detail: resolved.reason }));
     if (resolved.value.kept) return refuse('이 요청 앞의 체크포인트가 없어.', wire('wireWork.restore.noBefore'));
