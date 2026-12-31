@@ -771,7 +771,7 @@ export const CHANGE_REFUSED = {
   opsFull: { message: '적용 시도가 너무 많습니다. 모두 버리거나 원래 폴더를 정리한 뒤 다시 하세요.', messageI18n: wire('wireWork.change.opsFull') },
   busy: { message: '이 위임의 다른 작업이 진행 중입니다.', messageI18n: wire('wireWork.change.busy') },
   noSnapshotRecord: { message: '후보의 스냅숏 기록이 없습니다.', messageI18n: wire('wireWork.change.noSnapshotRecord') },
-  snapshotPruned: { message: '보존 한도가 지나 스냅숏이 지워졌습니다.', messageI18n: wire('wireWork.change.snapshotPruned') },
+  snapshotFilesMissing: { message: '스냅숏 파일이 이 컴퓨터에 없거나 읽을 수 없습니다.', messageI18n: wire('wireWork.change.snapshotFilesMissing') },
   alreadyApplied: { message: '이미 한 후보를 적용했습니다.', messageI18n: wire('wireWork.change.alreadyApplied') },
   alreadyDiscarded: { message: '이미 모두 버렸습니다.', messageI18n: wire('wireWork.change.alreadyDiscarded') },
   runningApply: { message: '아직 도는 후보가 있습니다. 끝난 뒤 적용하세요.', messageI18n: wire('wireWork.change.runningApply') },

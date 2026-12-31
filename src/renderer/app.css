@@ -871,9 +871,9 @@ a.md-path[data-path-state="ok"] .md-path-dir { position: absolute; width: 1px; h
 .lair-composer-note > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .lair-composer-note > button { flex: none; }
-/* The original dictation text is shown whole, scrolling when long, with its buttons below on narrow screens. */
+/* Dictation originals and lock reasons are shown whole, scrolling only past 40vh, with buttons below on narrow screens. */
 .lair-composer-note.is-full { flex-wrap: wrap; }
-.lair-composer-note.is-full > span { flex-basis: 12rem; display: block; -webkit-line-clamp: unset; line-clamp: unset; max-height: 6em; overflow-y: auto; }
+.lair-composer-note.is-full > span { flex-basis: 12rem; display: block; -webkit-line-clamp: unset; line-clamp: unset; max-height: 40vh; overflow-y: auto; }
 /* Dictation row contains cancel, waveform, time, optional execution location and done. Use 4px button corners without pills and orange only for done. */
 .lair-composer-note.is-recorder { gap: 10px; white-space: nowrap; max-width: 520px; } /* Cap row width to limit waveform stretch in wide panes. */
 .lair-composer-note.is-recorder > span { flex: 0 1 auto; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-line-clamp: unset; line-clamp: unset; }

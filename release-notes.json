@@ -80,6 +80,26 @@
         "kind": "improved",
         "ko": "터미널 화면을 새 엔진으로 처리해, 출력이 많을 때 더 빠르고 다른 창·폰에서 다시 열 때 화면이 더 빨리 뜨며 메모리를 덜 씁니다.",
         "en": "Terminals use a new screen engine: heavy output is handled faster, reopening a terminal in another window or on the phone draws sooner, and they use less memory."
+      },
+      {
+        "kind": "fixed",
+        "ko": "다른 운영체제의 폴더 때문에 잠긴 대화에서 되감기를 누르면 영어 오류 원문 대신 이유와 '다른 폴더로 옮기기' 안내가 화면 언어로 나옵니다.",
+        "en": "Rewinding in a chat locked by another system's folder now explains why and tells you to move it, instead of showing a raw file system error."
+      },
+      {
+        "kind": "fixed",
+        "ko": "입력창 위 잠금 안내가 두 줄에서 잘리지 않고 다음 할 일까지 보입니다.",
+        "en": "Lock notices above the input box are no longer cut off after two lines, so the next step stays visible."
+      },
+      {
+        "kind": "fixed",
+        "ko": "영어 화면에서 분기한 대화 제목에 한국어 '분기'가 붙던 것과, 앱 작업 폴더 문제 안내가 한국어로 나오던 것을 고쳤습니다.",
+        "en": "Fixed Korean text on the English screen: the suffix on branched chat titles and the app work folder problem notice."
+      },
+      {
+        "kind": "fixed",
+        "ko": "위임 되돌리기와 비교 화면도 체크포인트 파일이 이 컴퓨터에 없을 때 보존 한도 탓으로 알리지 않습니다.",
+        "en": "Undoing delegated changes and comparing answers no longer blame the retention limit when checkpoint files aren't on this computer."
       }
     ]
   },

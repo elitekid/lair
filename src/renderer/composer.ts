@@ -1295,14 +1295,14 @@ function composerNote(pane: Pane, session: Session | null): ComposerNote | null 
   if (pane.showingNew) return webHint ?? (newChatText(pane).length > DRAFT_MAX ? { text: draftTooLongMessage(newChatText(pane).length) } : null);
   if (!session) return null;
   const block = sessionBlock(pane);
-  // Offer relocation when this chat's working folder blocks input.
+  // Offer relocation when this chat's working folder blocks input. Show lock reasons whole: the next step comes last.
   if (block) {
-    if (!(pane.relocatable && !executionBlock() && lockedFolder(pane, block))) return { text: block };
+    if (!(pane.relocatable && !executionBlock() && lockedFolder(pane, block))) return { text: block, full: true };
     // Worktree chats can resume directly in the original folder even after worktree cleanup.
     const recorded = session.worktreeId ? worktreeOf(session.worktreeId)?.sourceRoot : undefined;
     // A folder recorded by another system, as in a Windows backup opened on macOS, cannot be chosen here.
     const source = recorded?.startsWith('/') === app.snapshot?.workspace.path?.startsWith('/') ? recorded : undefined;
-    return { text: block, action: { label: app.relocating ? composerText('composer.note.moving') : composerText('composer.note.move'), run: () => { void relocateSessionFolder(session.id); } },
+    return { text: block, full: true, action: { label: app.relocating ? composerText('composer.note.moving') : composerText('composer.note.move'), run: () => { void relocateSessionFolder(session.id); } },
       ...(source ? { second: { label: composerText('composer.note.moveBack'), title: composerText('composer.note.moveBackTitle', { source }), run: () => { void relocateSessionFolder(session.id, { sourceRoot: source }); } } } : {}) };
   }
   // Prune missing pending snapshots from paused checks. Hide the notice if none remain.

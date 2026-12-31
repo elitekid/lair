@@ -1618,7 +1618,7 @@ export class SessionService {
       store, vault: this.checkpoints,
       session: id => this.sessions.get(id),
       saveHead: session => store.saveHead(session, false),
-      currentKey: session => writeTargetKey(session.projectPath),
+      currentKey: session => writeTargetKey(session.projectPath).catch(error => { throw this.lockFault(session) ?? error; }),
       gitHead: dir => gitHeadState(dir),
       claim: (key, apply) => this.claimRestoreScope(key, undefined, apply ? 'apply' : 'undo'),
       changed: () => this.changed(),
@@ -3192,7 +3192,7 @@ export class SessionService {
     const { info, label } = this.newChatTarget(this.newChatDefault().engine);
     if (!info.available) return full ? { text: `${label} 준비가 끝나야 해. ${info.detail}`, i18n: wire('wireRequests.service.firstRunEngineNotReady', { label, detail: wireLocal(info.detailI18n, info.detail, 'ko'), ...{ detailEn: info.detailI18n ? wireLocal(info.detailI18n, info.detail, 'en') : info.detail } }) } : false;
     if (this.workspace.restartRequired) return full ? { text: '새 작업 폴더를 저장했어. 앱을 다시 시작해 적용한 뒤 마쳐 줘.', i18n: wire('wireRequests.service.firstRunRestartRequired') } : false;
-    const problem = this.workspaceProblem();
+    const { problem } = this.workspaceProblem();
     if (problem) return full ? { text: problem, i18n: wire('wireRequests.service.firstRunWorkspaceProblem', (() => { try { sessionPathWithin(this.workspace.path!, this.workspace.path!); } catch (error) { return wireReason(error); } return { reason: problem, reasonEn: problem }; })()) } : false;
     if (!this.trusted()) return full ? { text: '작업 폴더를 신뢰해야 해.', i18n: wire('wireRequests.service.firstRunTrustRequired') } : false;
     if (this.storage.error) return full ? { text: '기록 저장이 막혀 있어. 저장 문제를 먼저 해결해 줘.', i18n: wire('wireRequests.service.firstRunStorageBlocked') } : false;
@@ -4699,7 +4699,7 @@ export class SessionService {
     const start = attempt.startCheckpoint ? this.store.readCheckpoint(attempt.startCheckpoint) : undefined;
     const after = attempt.afterCheckpoint ? this.store.readCheckpoint(attempt.afterCheckpoint) : undefined;
     if (!base || !start || !after) return CHANGE_REFUSED.noSnapshotRecord;
-    for (const record of [base, start, after]) if (!await this.checkpoints.hasCommit(record)) return CHANGE_REFUSED.snapshotPruned;
+    for (const record of [base, start, after]) if (!await this.checkpoints.hasCommit(record)) return CHANGE_REFUSED.snapshotFilesMissing;
     return { base, start, after };
   }
 
@@ -4901,7 +4901,7 @@ export class SessionService {
       for (const id of needed) {
         const record = id ? this.store.readCheckpoint(id) : undefined;
         if (!record) return { outcome: 'blocked', message: '되돌리는 데 필요한 스냅숏 기록이 없습니다.', messageI18n: wire('wireWork.change.noUndoSnapshot') };
-        if (!await this.checkpoints.hasCommit(record)) return { outcome: 'blocked', message: '보존 한도가 지나 스냅숏이 지워져 되돌릴 수 없습니다.', messageI18n: wire('wireWork.change.undoSnapshotPruned') };
+        if (!await this.checkpoints.hasCommit(record)) return { outcome: 'blocked', message: '스냅숏 파일이 이 컴퓨터에 없거나 읽을 수 없어 되돌릴 수 없습니다.', messageI18n: wire('wireWork.change.undoSnapshotFilesMissing') };
       }
       const plan = await undoPlan(this.checkpoints, sources, write.baseCheckpoint, attemptId => write.attempts.find(candidate => candidate.id === attemptId)?.afterCheckpoint);
       if (!plan.steps.length) return { outcome: 'nothing', message: '되돌릴 파일이 없습니다.', messageI18n: wire('wireWork.change.noUndoFiles') };
@@ -5030,7 +5030,7 @@ export class SessionService {
     if (!op.git.head) return '되돌릴 때 Git 저장소에 커밋이 없었습니다.';
     const after = op.after ? this.store.readCheckpoint(op.after) : undefined;
     if (!after) return '되돌린 뒤의 파일 상태(스냅숏)를 남기지 못했습니다.';
-    if (!await this.checkpoints.hasCommit(after)) return '보존 한도가 지나 되돌린 뒤의 파일 상태가 지워졌습니다.';
+    if (!await this.checkpoints.hasCommit(after)) return '되돌린 뒤의 파일 상태가 이 컴퓨터에 없거나 읽을 수 없습니다.';
     if (!await hasGitCommit(top, op.git.head)) return '되돌릴 때의 Git 커밋이 이 저장소에 없습니다.';
     return { oid: op.git.head, checkpointId: after.id, rel: op.git.rel };
   }
@@ -5095,7 +5095,7 @@ export class SessionService {
    */
   private async makeStartState(record: WorktreeRecord, from: NonNullable<Session['isolation']>['from'] & object, session: Session, turnId: string): Promise<{ baseline: string; note: StartNote }> {
     const origin = this.store.readCheckpoint(from.checkpointId);
-    if (!origin || !await this.checkpoints.hasCommit(origin)) throw new WireError(wire('wireRequests.service.checkpointBeforeGone'), '원래 요청 앞 체크포인트가 지워졌어.');
+    if (!origin || !await this.checkpoints.hasCommit(origin)) throw new WireError(wire('wireRequests.service.checkpointBeforeGone'), '원래 요청 앞 체크포인트가 지워졌거나 파일이 이 컴퓨터에 없어.');
     const made = await reproduceStartState(record.dir, origin, this.checkpoints);
     if (made.skipped.length) throw new WireError(wire('wireRequests.service.restoreSkipped', { count: made.skipped.length, list: made.skipped.slice(0, 3).map(item => `${item.path}: ${item.reason}`).join(' · '), ...{ listEn: made.skipped.slice(0, 3).map(item => `${item.path}: ${item.reasonI18n ? wireLocal(item.reasonI18n, item.reason, 'en') : item.reason}`).join(' · ') } }), `파일 ${made.skipped.length}개를 같게 만들지 못했어(${made.skipped.slice(0, 3).map(item => `${item.path}: ${item.reason}`).join(' · ')}).`);
     const key = await writeTargetKey(record.dir);
@@ -5298,7 +5298,7 @@ export class SessionService {
     const picked = compareDiffBase(session, id => this.store.readCheckpoint(id));
     const diffBase = picked.record;
     if (!diffBase) throw new WireError(wire('wireRequests.service.compareBaseGone'), '비교 기준 체크포인트가 지워졌어.');
-    if (!await this.checkpoints.hasCommit(diffBase)) throw new WireError(wire('wireRequests.service.compareBaseExpired'), '보존 한도가 지나 비교 기준 체크포인트가 지워졌어.');
+    if (!await this.checkpoints.hasCommit(diffBase)) throw new WireError(wire('wireRequests.service.compareBaseFilesMissing'), '비교 기준 체크포인트의 파일이 이 컴퓨터에 없거나 읽을 수 없어.');
     if (afterId !== undefined) {
       const after = this.checkpoints.readRecord(afterId);
       if (!after || after.key !== diffBase.key || !await this.checkpoints.hasCommit(after)) throw new WireError(wire('wireRequests.service.compareAfterMissing'), '비교할 뒤 스냅숏을 찾을 수 없어. 목록을 다시 열어 줘.');
@@ -5310,7 +5310,7 @@ export class SessionService {
       if (!turnPicked) throw new WireError(wire('wireRequests.service.compareTurnMissing'), '비교할 답을 이 분기 대화에서 찾지 못했어.');
       const pickedAfter = turnPicked.status === 'completed' && turnPicked.checkpoint?.after ? this.store.readCheckpoint(turnPicked.checkpoint.after) : undefined;
       if (!pickedAfter) throw new WireError(wire('wireRequests.service.comparePickedAfterMissing'), '그 답 뒤의 체크포인트가 없어 그 답 기준으로 비교하지 못했어.');
-      if (pickedAfter.key !== diffBase.key || !await this.checkpoints.hasCommit(pickedAfter)) throw new WireError(wire('wireRequests.service.comparePickedAfterUnusable'), '그 답 뒤의 체크포인트를 쓸 수 없어(다른 폴더이거나 보존 한도가 지났어).');
+      if (pickedAfter.key !== diffBase.key || !await this.checkpoints.hasCommit(pickedAfter)) throw new WireError(wire('wireRequests.service.comparePickedAfterUnusable'), '그 답 뒤의 체크포인트를 쓸 수 없어(다른 폴더이거나 파일이 이 컴퓨터에 없어).');
       return { session, diffBase, after: pickedAfter, live: false, prepMixed: picked.prepMixed, turnId: turnPicked.id };
     }
     const last = [...session.turns].reverse().find(turn => !copiedTurn(turn));
@@ -8822,16 +8822,16 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     return this.snapshot(session.id);
   }
 
-  private workspaceProblem(): string | undefined {
-    if (!this.workspace.path) return undefined;
+  private workspaceProblem(): Pick<WorkspaceState, 'problem' | 'problemI18n'> {
+    if (!this.workspace.path) return {};
     const key = `workspace\u0000${this.workspace.path}`;
     const known = this.viewChecks?.get(key);
-    if (known) return 'value' in known ? (known.value || undefined) : undefined;
-    let problem: string | undefined;
-    try { sessionPathWithin(this.workspace.path, this.workspace.path, undefined, undefined, this.viewChecks?.workspacePaths); }
-    catch (error) { problem = message(error); }
-    this.viewChecks?.set(key, { value: problem ?? '' });
-    return problem;
+    let failed: unknown = known && 'error' in known ? known.error : undefined;
+    try { if (!known) sessionPathWithin(this.workspace.path, this.workspace.path, undefined, undefined, this.viewChecks?.workspacePaths); }
+    catch (error) { failed = error; }
+    this.viewChecks?.set(key, { error: failed });
+    const problemI18n = wireOf(failed);
+    return failed === undefined ? {} : { problem: message(failed), ...(problemI18n ? { problemI18n } : {}) };
   }
 
   /** Whether a workspace problem locks this session and permits relocation. */
@@ -9324,7 +9324,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private workspaceState(): WorkspaceState {
     const shown = this.workspace.pendingPath ?? this.workspace.path;
     const insideApp = Boolean(this.installDirectory && shown && within(this.installDirectory, shown));
-    return { ...this.workspace, problem: this.workspaceProblem(), ...(insideApp ? { insideApp: true } : {}) };
+    return { ...this.workspace, ...this.workspaceProblem(), ...(insideApp ? { insideApp: true } : {}) };
   }
 
   /**

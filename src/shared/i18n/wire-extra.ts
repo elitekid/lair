@@ -39,6 +39,7 @@ export const ko = defineKo({
   'wireExtra.session.attachPick': '첨부할 파일 선택을 확인해 주세요. 한 요청에 {limit}개까지 첨부할 수 있습니다.',
   'wireExtra.session.attachWorkspacePick': '첨부할 작업 폴더 파일을 확인해 주세요. 한 요청에 {limit}개까지 첨부할 수 있습니다.',
   // Fork instructions header and inputs that could not be included again (src/backend/engine-input.ts and service.ts)
+  'wireExtra.branch.titleSuffix': '분기',
   'wireExtra.branch.extraHead': '추가 지시:',
   'wireExtra.branch.steerUnconfirmed': '엔진이 받았는지 확인하지 못한 추가 지시 {count}개',
   'wireExtra.branch.steerDelegation': '실행 중에 도착한 위임 결과 {count}건',
@@ -183,6 +184,7 @@ export const en = defineEn(ko, {
   'wireExtra.session.attachLimit': 'You can attach up to {limit} per request.',
   'wireExtra.session.attachPick': 'Check the files you chose to attach. You can attach up to {limit} per request.',
   'wireExtra.session.attachWorkspacePick': 'Check the work folder files you chose to attach. You can attach up to {limit} per request.',
+  'wireExtra.branch.titleSuffix': 'Branch',
   'wireExtra.branch.extraHead': 'Additional instructions:',
   'wireExtra.branch.steerUnconfirmed': '{count} additional instruction(s) the engine may not have received',
   'wireExtra.branch.steerDelegation': '{count} delegation result(s) that arrived while it was running',
