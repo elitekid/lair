@@ -7,7 +7,7 @@ pub struct WdRun { id: String, end: String, attempt: String, queued: bool, order
 pub struct WdRow {
   id: String, turn: String, status: String, mode: String, order: Vec<String>, completed: i64,
   canceled: bool, waiting: bool, restart: bool, delivered: bool, corrected: bool, correction_sent: bool,
-  budget: String, hold: WdHold, applied: WdHold, apply_only: bool, runs: Vec<WdRun>
+  budget: String, budget_owner: String, hold: WdHold, applied: WdHold, apply_only: bool, runs: Vec<WdRun>
 }
 pub struct WdSteer { status: String, ids: Vec<String> }
 pub struct WdTurn {

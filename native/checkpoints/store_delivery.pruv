@@ -163,7 +163,7 @@ fn wd_budget(input: WdInput, row: WdRow) -> String ! alloc {
     }
   }
   let mut out: String = string_from("{");
-  let tmp5: String = wq_quote(input.session);
+  let tmp5: String = if len(row.budget_owner) > 0 { wq_quote(row.budget_owner) } else { wq_quote(input.session) };
   wd_pair(inout out,"sessionId",tmp5);
   let tmp6: String = wq_quote(row.budget);
   wd_pair(inout out,"budgetId",tmp6);

@@ -146,17 +146,6 @@ pub fn bk_sync(file: &std::fs::File) -> i64 {
     synced.map_or_else(bk_errno, |_| 0)
 }
 
-/// Retries a refused flush by path with the order above. Only macOS refuses, so elsewhere the failure stands.
-#[cfg(target_os = "macos")]
-pub fn path_fsync(path: &str) -> bool {
-    std::fs::File::open(path).is_ok_and(|file| bk_sync(&file) == 0)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn path_fsync(_: &str) -> bool {
-    false
-}
-
 #[cfg(unix)]
 pub fn bk_chmod(file: &std::fs::File, mode: i64) -> i64 {
     use std::os::unix::fs::PermissionsExt;

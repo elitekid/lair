@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.5.0, documents 0.2.1, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = '36e2beb1fb0f2142fa4fc8b8cde2738e0a5c7b7d';
+const PRUV_PIN = '58b5a6a1de75961210a337444300488da37a9c5c';
 // cross accepts a list of Linux targets or one Windows target (win32-x64 or win32-arm64) alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.find(name => name.startsWith('win32-'));
@@ -337,10 +337,10 @@ bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/json/adapter/Cargo.toml'];
 const bridgeDigests = {
-  'agent-tools': 'e8454e579855401c9e50ddd1ea055383e85f469589b3f96325f186f5cbfff010',
-  assets: '41cf58199b660f335b1d44791b1d8416e6a9c0252e2d78458da72febcb87fc9a',
-  checkpoints: '07fd0612086786fea5d0c16829dedc9beb1a0ba0de40db0632170f9d59f66416',
-  ocr: 'e421ada0dd98e8c8637c06cfdbc337eed1d4f0ce4d4fad1aac7818216d9545fa',
+  'agent-tools': 'e1e5a07a60d7a345881789c6774fb0ab53e8f81ff5dfbec49da73f7ade546b6f',
+  assets: 'e5e8a088835ac7b1553520694d10318b0a0ec589f2657661ea8841bfceb55fd9',
+  checkpoints: '1ae2294df33d167b3ddb2ee632ff3d2d967618af75a1af02d9ed236f7fe932de',
+  ocr: '64b19c86dcd9acf16d95b16de791a2eefd824dc0b783c1d57fec2aa85d099974',
 };
 const cryptoDigests = {
   digest: 'af3dedc8c9a32a8a7a06ca8e3190bd9ed06ff43da4f0c46ed2485f4dc2affeba',
@@ -411,7 +411,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== '9911a9e64fcda35a148ab20adcb9ee2378584581fb42db07c36cbeefb00a9cd8') {
+  if (digest !== 'e62c7a0b0908a972d82671a4ce92b4a85d6252dd2611347dd2b1be07d1fe6064') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);

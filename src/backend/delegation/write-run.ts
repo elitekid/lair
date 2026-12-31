@@ -136,10 +136,12 @@ export interface WriteRunDeps {
     mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note?: string) => { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined;
   finish: DeliveryBatches['finish'];
   drain: (session: Session) => void;
+  /** Report this sub-conversation to its parent if it is idle now. */
+  report: (sessionId: string) => void;
   /** Identify scheduled requests via fromScheduleRun in schedule-credit-stop.ts to prevent automatic post-quota credit use. */
   fromSchedule: (sessionId: string, turnId: string) => boolean;
   /** Charge before each candidate launch. Return refuse for models and refuseText for users on rejection, or an empty object without a budget. */
-  chargeForWrite: (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom) => { ref?: BudgetRef; refuse?: string; refuseText?: string; refuseI18n?: WireText };
+  chargeForWrite: (sessionId: string, turnId: string, human: boolean, what: ChargeWhat, from?: SentFrom, item?: Delegation) => { ref?: BudgetRef; refuse?: string; refuseText?: string; refuseI18n?: WireText };
   /** Delegation runtime now counts toward the budget. */
   delegationStarted: (sessionId: string, delegationId: string) => void;
   /** After completion and queueing, count failures and evaluate budget closure. */
@@ -320,6 +322,8 @@ export class WriteRunner {
       keepDelegations(first.session, keptRows((first.session.delegations ?? []).map(item => item.id), new Set([id])));
       try { this.deps.store.save(first.session); } catch (error) { this.deps.storageFailed(error); }
       this.deps.changed();
+      // No result follows, so a parent report held while this was running has to be judged now.
+      this.deps.report(sessionId);
       baselineDone(problem);
     };
     let base: CheckpointRecord;
@@ -427,7 +431,7 @@ export class WriteRunner {
     const ready = this.deps.workerAccount(sessionId, placed.item.turnId, engine, account?.id, !rerun && useCredits);
     if (ready.error) { await this.captureAttempt(sessionId, id, attemptId, 'failed', ready.error, false, true, ready.errorI18n); return; }
     // Charge one delegation per candidate start and one additional retry for quota or overload reassignment. On refusal, fail with the reason before launch.
-    const charged = this.deps.chargeForWrite(sessionId, placed.item.turnId, human, { delegations: 1, ...(rerun ? { retries: 1 } : {}) }, placed.item.direct?.sentFrom);
+    const charged = this.deps.chargeForWrite(sessionId, placed.item.turnId, human, { delegations: 1, ...(rerun ? { retries: 1 } : {}) }, placed.item.direct?.sentFrom, placed.item);
     if (charged.refuse) { await this.captureAttempt(sessionId, id, attemptId, 'failed', charged.refuseText); return; }
     let outcome: { result?: WorkerResult; error?: unknown };
     const tracker = firstToolTracker();
