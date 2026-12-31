@@ -6,7 +6,7 @@ import { processes } from './process-native';
 import { homeError, prepareFolders } from './engine-homes';
 import type { AgyAction } from './process-native-homes';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -237,8 +237,14 @@ export async function writeAgyHooks(home: string): Promise<boolean> {
 
 export interface AgyMcpEntry { name: string; url: string; authorization: string }
 
-/** MCP name suffix for one run (app backend PID plus randomness), as in lair_<app|slug>_<suffix>. */
-export function agyMcpKey(): string { return `${process.pid}_${randomBytes(4).toString('hex')}`; }
+/**
+ * MCP name suffix (app backend PID plus 8 hex digits), as in lair_<app|slug>_<suffix>. agy puts the server name in its system
+ * prompt, so a chat passes a text unique to it and keeps one suffix: a new name makes agy read the whole chat again without
+ * the cache. A chat runs one request at a time. Without chat the suffix is random.
+ */
+export function agyMcpKey(chat?: string): string {
+  return `${process.pid}_${chat ? createHash('sha256').update(chat).digest('hex').slice(0, 8) : randomBytes(4).toString('hex')}`;
+}
 const mcpEdits = new Map<string, Promise<void>>();
 
 // Read and edit only after the previous operation on this HOME settles.

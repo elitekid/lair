@@ -58,12 +58,22 @@ function workerBoundary(mode: WorkerModeId, web: boolean): Boundary {
 }
 
 function toUsage(usage: AgyUsage | undefined): Usage | null {
-  // Include thinking tokens in billed output since the app tracks only three usage fields.
-  return usage ? { inputTokens: usage.inputTokens, cachedInputTokens: usage.cacheReadTokens, outputTokens: usage.outputTokens + usage.thinkingTokens } : null;
+  // agy's output_tokens already includes thinking_tokens (total_tokens is input plus output).
+  return usage ? { inputTokens: usage.inputTokens, cachedInputTokens: usage.cacheReadTokens, outputTokens: usage.outputTokens } : null;
 }
 
 export function agyUsage(result: AgyResult | undefined): Usage | null {
   return toUsage(result?.usage);
+}
+
+/** Total of the latest usage per step ID, or null without any. */
+export function agyStepsUsage(steps: ReadonlyMap<string, AgyUsage>): Usage | null {
+  if (!steps.size) return null;
+  const sum: AgyUsage = { inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0 };
+  for (const step of steps.values()) {
+    sum.inputTokens += step.inputTokens; sum.outputTokens += step.outputTokens; sum.thinkingTokens += step.thinkingTokens; sum.cacheReadTokens += step.cacheReadTokens;
+  }
+  return toUsage(sum);
 }
 
 /** Success values are unspecified. Detect failure only from error or failure-like status text. */
@@ -148,15 +158,7 @@ export async function runAgyWorker(input: WorkerInput, dataDir: string): Promise
     const boundary = workerBoundary(input.mode, input.capabilities.web === 'policy' && Boolean(input.web) && input.web!.off !== true);
     const noteStepUsage = (step: AgyStepUsage | undefined) => { if (step && (stepUsages.has(step.id) || stepUsages.size < MAX_STEP_USAGE)) stepUsages.set(step.id, step.usage); };
     /** Prefer final result usage, then step totals, then null if neither arrived. */
-    const usageSoFar = (result?: AgyResult): Usage | null => {
-      if (result?.usage) return agyUsage(result);
-      if (!stepUsages.size) return null;
-      const sum: AgyUsage = { inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0 };
-      for (const step of stepUsages.values()) {
-        sum.inputTokens += step.inputTokens; sum.outputTokens += step.outputTokens; sum.thinkingTokens += step.thinkingTokens; sum.cacheReadTokens += step.cacheReadTokens;
-      }
-      return toUsage(sum);
-    };
+    const usageSoFar = (result?: AgyResult): Usage | null => result?.usage ? agyUsage(result) : agyStepsUsage(stepUsages);
     /** On failure, cancellation or timeout, include usage, boundaries and up to WORKER_PARTIAL_REPLY_MAX characters of partial text. Prefer final response over accumulated text_delta. This text is incomplete. */
     const partialOf = (result?: AgyResult): WorkerPartial => {
       const received = result?.response?.trim() ? result.response : reply.trim() ? reply : earlierReply;

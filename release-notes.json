@@ -55,6 +55,16 @@
         "kind": "improved",
         "ko": "PDF 양식에 채운 값과 화면에 보이는 주석 글도 AI 에게 함께 전달합니다. 숨긴 주석과 팝업 메모는 보내지 않습니다.",
         "en": "Values filled into PDF forms and visible annotation text are now sent to the AI as well. Hidden annotations and pop-up notes are not sent."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 대화를 이어 물을 때마다 캐시 없이 전체 대화를 다시 읽던 것을 고쳤습니다. 앱을 다시 켠 뒤 첫 요청은 여전히 처음부터 읽습니다.",
+        "en": "Follow-up requests in an Antigravity chat no longer re-read the whole chat without the cache. The first request after restarting Lair still reads it in full."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 사용량이 실제보다 많이 기록되던 것을 고쳤습니다. 이전 요청분을 다시 더하지 않고, 생각 토큰을 두 번 세지 않습니다. 이미 저장된 기록은 바뀌지 않습니다.",
+        "en": "Antigravity usage is no longer recorded too high: earlier requests are not added again and thinking tokens are not counted twice. Records already saved are unchanged."
       }
     ]
   },
