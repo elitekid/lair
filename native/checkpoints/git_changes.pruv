@@ -1,0 +1,2511 @@
+// The changes view and Git actions of git-changes.ts. One call owns its Git children, reads their output and
+// decides the result. TypeScript keeps discovery, caches, the instruction-editor writer and every message.
+const GC_TEXT: i64 = 2097152;
+const GC_CAP: i64 = 8388608;
+const GC_STATUS: i64 = 4194304;
+const GC_LIST: i64 = 500;
+const GC_MARKS: i64 = 5000;
+const GC_COUNT: i64 = 262144;
+const GC_COUNT_FILES: i64 = 200;
+
+// The repository is the one the caller read or cached. version_keys and version_values pair up.
+pub struct GcAsk {
+  op: String, top: String, folder_rel: String, branch: String, head: bool, head_oid: String,
+  path: String, old_path: String, group: String, light: bool, linux: bool, matched: bool,
+  text: String, version: String, has_version: bool,
+  paths: Vec<String>, version_keys: Vec<String>, version_values: Vec<String>, locale: String,
+  remote: String, target: String, oid: String, urls: Vec<String>, expect_head: String, expect_upstream: String
+}
+
+// original and current are the two sides of a viewable diff. Everything else is in json.
+pub struct GcReply { json: String, original: String, current: String }
+
+// fail holds the first error as a JSON reply. Every later step checks it.
+struct GcJob { call: ToolCall, fail: String }
+struct GcRan { code: i64, late: bool, full: bool, out: [u8], err: [u8] }
+struct GcRepo { found: bool, top: String, head: bool, head_oid: String, branch: String, folder_rel: String }
+struct GcStat { binary: bool, added: i64, removed: i64 }
+// kind: 0 added, 1 deleted, 2 modified, 3 conflict.
+struct GcEntry {
+  path: String, old: String, staged: bool, kind: i64, mark: i64, untracked: bool, sub: bool,
+  stamp: String, counted: bool, binary: bool, added: i64, removed: i64
+}
+struct GcChanges { entries: Vec<GcEntry>, branch: String, upstream: String, ahead: i64, behind: i64, counted: bool }
+// state: 0 missing, 1 link, 2 not a regular file, 3 over the text limit, 4 read, 5 failed.
+struct GcWork { state: i64, data: [u8], code: i64, call: String }
+struct GcText { ok: bool, from: i64, eol: i64 }
+struct GcIndex { mode: String, sha: String, stage: i64 }
+
+// Text helpers
+
+// Case-sensitive containment.
+fn gc_find(b: [u8], word: str) -> bool {
+  for i in 0..len(b) { if starts(b,i,len(b),word) { return true; } }
+  return false;
+}
+
+// Whether any of the '|' separated lowercase words occurs in any ASCII case.
+fn gc_any(b: [u8], words: str) -> bool ! alloc {
+  let w: ref [u8] = str_bytes(words);
+  let mut at: i64 = 0;
+  while at < len(w) invariant 0 <= at decreases len(w)-at {
+    let mut end: i64 = at;
+    while end < len(w) invariant at <= end && end <= len(w) decreases len(w)-end {
+      if w[end] == 124 { break; }
+      end = end+1;
+    }
+    let word: String = lossy(subview(w,at,end));
+    if gh_has(b,word) { return true; }
+    at = end+1;
+  }
+  return false;
+}
+
+fn gc_wordchar(c: i64) -> bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+// An HTTP 401 or 403 standing alone.
+fn gc_status_code(b: [u8]) -> bool {
+  if len(b) < 3 { return false; }
+  for i in 0..len(b)-2 {
+    if b[i] != 52 || b[i+1] != 48 || (b[i+2] != 49 && b[i+2] != 51) { continue; }
+    if i > 0 && gc_wordchar(b[i-1]) { continue; }
+    if i+3 < len(b) && gc_wordchar(b[i+3]) { continue; }
+    return true;
+  }
+  return false;
+}
+
+// Start of the last max UTF-16 units, without splitting a character.
+fn gc_tail(b: [u8], max: i64) -> i64 requires 0 <= max ensures 0 <= result && result <= len(b) {
+  let mut at: i64 = len(b);
+  let mut units: i64 = 0;
+  let mut kept: i64 = len(b);
+  while at > 0 invariant 0 <= at && at <= kept && kept <= len(b) && 0 <= units decreases at {
+    at = at-1;
+    let c: i64 = b[at];
+    if c >= 128 && c < 192 { continue; }
+    let size: i64 = if c >= 240 { 2 } else { 1 };
+    if units > max-size { break; }
+    units = units+size;
+    kept = at;
+  }
+  return kept;
+}
+
+fn gc_units(s: str) -> i64 ensures 0 <= result && result <= 4398046511104 {
+  let b: ref [u8] = str_bytes(s);
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= 2*i {
+    let c: i64 = b[i];
+    if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; }
+  }
+  return n;
+}
+
+// JS slice(units) on a path.
+fn gc_drop(path: str, units: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(path);
+  let mut at: i64 = 0;
+  let mut n: i64 = 0;
+  while at < len(b) && n < units invariant 0 <= at && at <= len(b) && 0 <= n && n <= 2*at decreases len(b)-at {
+    let c: i64 = b[at];
+    let w: i64 = if c >= 240 { 4 } else if c >= 224 { 3 } else if c >= 192 { 2 } else { 1 };
+    n = n+(if w == 4 { 2 } else { 1 });
+    at = minimum(len(b),at+w);
+  }
+  return lossy(subview(b,at,len(b)));
+}
+
+fn gc_text(b: [u8]) -> String ! alloc { return lossy(gh_trim(b)); }
+
+// Lines of one output, trimmed, without the empty ones.
+fn gc_lines(b: [u8]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)-at {
+    let line: ref [u8] = gh_trim(gl_next(b,inout at,10));
+    if len(line) > 0 { let text: String = lossy(line); out = gl_push(move out,text); }
+  }
+  return move out;
+}
+
+// Fields between NUL bytes, as JS split('\0') including the last empty one.
+fn gc_records(b: [u8]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at <= len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)+1-at {
+    let record: String = lossy(gl_next(b,inout at,0));
+    out = gl_push(move out,record);
+  }
+  return move out;
+}
+
+fn gc_at(list: Vec<String>, i: i64) -> String ! alloc {
+  if i < 0 || i >= len(list) { return string_new(); }
+  return string_from(vec_get::<String>(list,i));
+}
+
+// Start of the n-th space separated field.
+fn gc_field(b: [u8], n: i64) -> i64 ensures 0 <= result && result <= len(b) {
+  let mut at: i64 = 0;
+  let mut seen: i64 = 0;
+  while at < len(b) && seen < n invariant 0 <= at && at <= len(b) && 0 <= seen && seen <= at decreases len(b)-at {
+    if b[at] == 32 { seen = seen+1; }
+    at = at+1;
+  }
+  return at;
+}
+
+fn gc_field_text(b: [u8], n: i64, rest: bool) -> String ! alloc {
+  let start: i64 = gc_field(b,n);
+  if rest { return lossy(subview(b,start,len(b))); }
+  let end: i64 = find_byte(b,32,start,len(b));
+  return lossy(subview(b,start,end));
+}
+
+fn gc_digits(b: [u8], start: i64, end: i64) -> bool {
+  if start < 0 || end > len(b) || start >= end { return false; }
+  for i in start..end { if b[i] < 48 || b[i] > 57 { return false; } }
+  return true;
+}
+
+fn gc_oid(b: [u8]) -> bool { return gl_oid(b); }
+
+fn gc_hex32(digest: [u8]) -> String ! alloc
+{
+  let alphabet: ref [u8] = str_bytes("0123456789abcdef");
+  let mut out: [u8] = alloc(64,0);
+  for i in 0..32 invariant len(out) == 64 {
+    if i < len(digest) {
+      let c: i64 = digest[i];
+      out[2*i] = alphabet[c/16];
+      out[2*i+1] = alphabet[c%16];
+    }
+  }
+  return lossy(out);
+}
+
+// The content version of the instruction editor.
+fn gc_sha(data: [u8]) -> String ! alloc {
+  let mut h: BiSha = bi_sha_begin();
+  bi_sha_update(inout h,data);
+  let mut digest: [u8] = alloc(32,0);
+  bi_sha_finish(move h,inout digest);
+  return gc_hex32(digest);
+}
+
+// UTF-8 text only. Like Git, a NUL in the first 8000 bytes means binary. eol: 0 lf, 1 crlf, 2 mixed, 3 none.
+fn gc_decode(data: [u8]) -> GcText {
+  let head: i64 = minimum(len(data),8000);
+  for i in 0..head { if data[i] == 0 { return GcText { ok: false, from: 0, eol: 3 }; } }
+  if !utf8_valid(data) { return GcText { ok: false, from: 0, eol: 3 }; }
+  let from: i64 = if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3 } else { 0 };
+  let mut crlf: bool = false;
+  let mut lf: bool = false;
+  let mut cr: bool = false;
+  for i in from..len(data) {
+    if data[i] == 10 {
+      if i > from && data[i-1] == 13 { crlf = true; } else { lf = true; }
+    } else if data[i] == 13 && (i+1 >= len(data) || data[i+1] != 10) { cr = true; }
+  }
+  let eol: i64 = if cr || (crlf && lf) { 2 } else if crlf { 1 } else if lf { 0 } else { 3 };
+  return GcText { ok: true, from: from, eol: eol };
+}
+
+fn gc_line_count(data: [u8], from: i64) -> i64
+  requires 0 <= from && from <= len(data)
+{
+  if from == len(data) { return 0; }
+  let mut breaks: i64 = 0;
+  for i in from..len(data) invariant 0 <= breaks && breaks <= i-from {
+    if data[i] == 10 || (data[i] == 13 && (i+1 >= len(data) || data[i+1] != 10)) { breaks = breaks+1; }
+  }
+  let last: i64 = data[len(data)-1];
+  return breaks+1-(if last == 10 || last == 13 { 1 } else { 0 });
+}
+
+// Restore the BOM and CRLF of the previous content to LF text from the editor.
+fn gc_encode(before: [u8], eol: i64, text: str) -> [u8] ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = alloc(0,0);
+  if len(before) >= 3 && before[0] == 239 && before[1] == 187 && before[2] == 191 { arr_append(inout out,before,0,3); }
+  if eol != 1 { gj_bytes(inout out,b); return move out; }
+  for i in 0..len(b) {
+    if b[i] == 10 && (i == 0 || b[i-1] != 13) { gj(inout out,"\r"); }
+    gj_byte(inout out,b[i]);
+  }
+  return move out;
+}
+
+// Strip URL user info (scheme://user[:secret]@host to scheme://host). scp syntax stays.
+fn gc_scheme(b: [u8], colon: i64, floor: i64) -> bool requires 0 <= colon {
+  let mut at: i64 = colon;
+  let mut found: bool = false;
+  while at > floor && at > 0 && at <= len(b) invariant 0 <= at && at <= colon decreases at {
+    let c: i64 = b[at-1];
+    let letter: bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if !letter && !(c >= 48 && c <= 57) && c != 43 && c != 46 && c != 45 { break; }
+    at = at-1;
+    if letter && (at == 0 || !gc_wordchar(b[at-1])) { found = true; }
+  }
+  return found;
+}
+
+fn gc_strip_user(b: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut copied: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) && 0 <= copied && copied <= len(b) && len(out) <= copied decreases len(b)-i {
+    if !starts(b,i,len(b),"://") || i < copied || !gc_scheme(b,i,copied) { i = i+1; continue; }
+    let start: i64 = minimum(len(b),i+3);
+    let mut end: i64 = start;
+    let mut last: i64 = -1;
+    while end < len(b) invariant start <= end && end <= len(b) && -1 <= last && last < end decreases len(b)-end {
+      if b[end] == 47 || gh_blank(b,end) > 0 { break; }
+      if b[end] == 64 { last = end; }
+      end = end+1;
+    }
+    if last < start { i = i+1; continue; }
+    if copied <= start { arr_append(inout out,b,copied,start-copied); }
+    copied = minimum(len(b),last+1);
+    i = maximum(i+1,copied);
+  }
+  arr_append(inout out,b,copied,len(b)-copied);
+  return move out;
+}
+
+// The last 2,000 characters of Git output with user info removed.
+fn gc_output(err: [u8]) -> String ! alloc {
+  let clean: [u8] = gc_strip_user(gh_trim(err));
+  let start: i64 = gc_tail(clean,2000);
+  return lossy(subview(clean,start,len(clean)));
+}
+
+// Failure kinds. TypeScript owns the sentences.
+
+// 0 timeout, 1 rejected, 2 authentication, 3 network, 4 other.
+pub fn gc_push_kind(err: str, late: bool) -> i64 ! alloc {
+  let b: ref [u8] = str_bytes(err);
+  if late { return 0; }
+  if gc_any(b,"[rejected]|non-fast-forward|fetch first|updates were rejected") { return 1; }
+  if gc_any(b,"permission denied|authentication failed|could not read username|could not read password|terminal prompts disabled|host key verification failed|publickey|403|401") { return 2; }
+  if gc_any(b,"could not resolve host|unable to access|connection refused|connection timed out|network is unreachable|could not read from remote repository") { return 3; }
+  return 4;
+}
+
+// 0 timeout, 1 no identity, 2 signing, 3 unmerged, 4 index lock, 5 other.
+fn gc_commit_kind(err: [u8], late: bool) -> i64 ! alloc {
+  if late { return 0; }
+  if gc_any(err,"please tell me who you are|author identity unknown|empty ident") { return 1; }
+  if gc_any(err,"gpg failed|failed to sign|error: cannot run gpg") { return 2; }
+  if gc_any(err,"unmerged files|committing is not possible") { return 3; }
+  if gc_find(err,"index.lock") { return 4; }
+  return 5;
+}
+
+fn gc_remote_code(err: [u8], late: bool) -> String ! alloc {
+  if late { return string_from("timeout"); }
+  if gc_any(err,"host key verification failed|remote host identification has changed") { return string_from("host-key"); }
+  if gc_any(err,"permission denied|authentication failed|could not read username|could not read password|terminal prompts disabled|publickey") || gc_status_code(err) { return string_from("auth"); }
+  if gc_any(err,"[rejected]|non-fast-forward|fetch first|updates were rejected") { return string_from("rejected-non-ff"); }
+  if gc_any(err,"could not resolve host|unable to access|connection refused|connection timed out|connection reset|network is unreachable|could not read from remote repository|does not appear to be a git repository|unable to connect") { return string_from("network"); }
+  return string_from("other");
+}
+
+// Running Git
+
+fn gc_ok(job: GcJob) -> bool { return len(job.fail) == 0; }
+
+fn gc_fail(inout job: GcJob, key: str, n: i64, detail: str) -> () ! alloc {
+  if len(job.fail) > 0 { return; }
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"{\"error\":"); gl_message(inout o,key,n,detail); gj(inout o,"}");
+  job.fail = lossy(o);
+}
+
+// The first line Git printed, or the exit code, under the operation that failed.
+fn gc_problem(inout job: GcJob, key: str, ran: GcRan) -> () ! alloc {
+  let text: ref [u8] = gh_trim(ran.err);
+  if gc_find(text,"index.lock") { gc_fail(inout job,"indexLock",0,""); return; }
+  if gc_any(text,"dubious ownership") { gc_fail(inout job,"dubiousOwner",0,""); return; }
+  let mut at: i64 = 0;
+  while at < len(text) invariant 0 <= at && at <= len(text)+1 decreases len(text)-at {
+    let line: ref [u8] = gl_next(text,inout at,10);
+    if len(gh_trim(line)) == 0 { continue; }
+    let whole: String = lossy(line);
+    let text_view: ref str = whole;
+    let view: ref [u8] = str_bytes(text_view);
+    let stop: i64 = gh_cut(view,300);
+    let cut: String = lossy(subview(view,0,stop));
+    gc_fail(inout job,key,ran.code,cut);
+    return;
+  }
+  gc_fail(inout job,key,ran.code,"");
+}
+
+// The child environment. literal false lets check-ignore run.
+fn gc_env(call: ToolCall, values: bool, literal: bool) -> ProcessArgs ! proc, alloc {
+  let mut out: ProcessArgs = proc_args_new();
+  for i in 0..len(call.names) {
+    if i >= len(call.values) || proc_args_len(out) >= 65536 { break; }
+    if !values { out = gh_arg(move out,vec_get::<String>(call.names,i)); }
+    else if !literal && string_eq(vec_get::<String>(call.names,i),"GIT_LITERAL_PATHSPECS") { out = gh_arg(move out,"0"); }
+    else { out = gh_arg(move out,vec_get::<String>(call.values,i)); }
+  }
+  return move out;
+}
+
+// One child in job.call.folder. tail 0 keeps the start of stderr, otherwise its last tail units.
+fn gc_child(flag: Stop, call: ToolCall, args: Vec<String>, input: [u8], literal: bool, ms: i64, cap: i64, tail: i64, inout spawned: bool) -> GcRan ! proc, alloc
+  requires 1 <= ms && ms <= 120000 && 0 <= cap && cap <= GC_CAP && 0 <= tail && tail <= 6000
+{
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let names: ProcessArgs = gc_env(call,false,literal);
+  let values: ProcessArgs = gc_env(call,true,literal);
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) < 4096 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); }
+  }
+  let mut stdin: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  if len(input) > 0 { vec_push::<ref [u8]>(inout stdin,subview(input,0,len(input))); }
+  let program: ref str = call.program;
+  let folder: ref str = call.folder;
+  let keep: i64 = if tail > 0 { tail*3+4 } else { 65536 };
+  let s: ExecStatus = proc_exec(program,argv,folder,names,values,false,stdin,-1,
+    inout out,cap,inout err,keep,tail > 0,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
+  spawned = s.spawned;
+  if tail > 0 {
+    let start: i64 = gc_tail(err,tail);
+    let mut last: [u8] = alloc(0,0);
+    arr_append(inout last,err,start,len(err)-start);
+    return GcRan { code: if s.exited { s.code } else { -1 }, late: s.timed_out, full: s.overflow, out: move out, err: move last };
+  }
+  return GcRan { code: if s.exited { s.code } else { -1 }, late: s.timed_out, full: s.overflow, out: move out, err: move err };
+}
+
+fn gc_git(flag: Stop, inout job: GcJob, args: Vec<String>, input: [u8], literal: bool, ms: i64, cap: i64, tail: i64) -> GcRan ! proc, alloc
+  requires 1 <= ms && ms <= 120000 && 0 <= cap && cap <= GC_CAP && 0 <= tail && tail <= 6000
+{
+  if !gc_ok(job) {
+    let out: [u8] = alloc(0,0);
+    let err: [u8] = alloc(0,0);
+    return GcRan { code: -1, late: false, full: false, out: move out, err: move err };
+  }
+  let mut spawned: bool = false;
+  let ran: GcRan = gc_child(flag,job.call,args,input,literal,ms,cap,tail,inout spawned);
+  if !spawned {
+    let program: String = string_from(job.call.program);
+    gc_fail(inout job,"spawn",0,program);
+  }
+  return move ran;
+}
+
+// The usual 30 second, 8 MiB call.
+fn gc_run_args(flag: Stop, inout job: GcJob, args: Vec<String>) -> GcRan ! proc, alloc {
+  let none: [u8] = alloc(0,0);
+  return gc_git(flag,inout job,args,none,true,30000,GC_CAP,0);
+}
+
+fn gc_words(flag: Stop, inout job: GcJob, words: str) -> GcRan ! proc, alloc {
+  return gc_run_args(flag,inout job,gl_args(words));
+}
+
+fn gc_one(flag: Stop, inout job: GcJob, words: str, last: str) -> GcRan ! proc, alloc {
+  return gc_run_args(flag,inout job,gl_push(gl_args(words),last));
+}
+
+fn gc_in(inout job: GcJob, folder: str) -> () ! alloc { job.call.folder = string_from(folder); }
+
+fn gc_copy_call(call: ToolCall) -> ToolCall ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let mut values: Vec<String> = vec_new::<String>();
+  for i in 0..len(call.names) { names = gl_push(move names,vec_get::<String>(call.names,i)); }
+  for i in 0..len(call.values) { values = gl_push(move values,vec_get::<String>(call.values,i)); }
+  return ToolCall { program: string_from(call.program), folder: string_from(call.folder), names: move names, values: move values };
+}
+
+// Side by side calls, reusing the history runner. Each entry is the whole argument list of one child.
+fn gc_specs_run(flag: Stop, inout job: GcJob, specs: Vec<GlSpec>) -> Vec<GlReady> ! proc, alloc
+  requires 2 <= len(specs) && len(specs) <= 8
+{
+  let ready: Vec<GlReady> = gl_batch(flag,job.call,specs);
+  for i in 0..len(ready) {
+    if !vec_get::<GlReady>(ready,i).ran.spawned {
+      let program: String = string_from(job.call.program);
+      gc_fail(inout job,"spawn",0,program);
+    }
+  }
+  return move ready;
+}
+
+// Paths
+
+fn gc_abs(win: bool, top: str, path: str) -> String ! alloc { return join(win,top,path); }
+
+// path.relative escapes the base: it starts with ".." or is another drive.
+fn gc_outside(win: bool, rel: str) -> bool {
+  return wr_starts(rel,"..") || w_absolute(win,rel);
+}
+
+fn gc_clean_parts(path: str) -> bool {
+  let b: ref [u8] = str_bytes(path);
+  let mut from: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= from && from <= i {
+    if i < len(b) && b[i] != 47 { continue; }
+    let size: i64 = i-from;
+    if size == 0 { return false; }
+    if size == 1 && from < len(b) && b[from] == 46 { return false; }
+    if size == 2 && from+1 < len(b) && b[from] == 46 && b[from+1] == 46 { return false; }
+    from = i+1;
+  }
+  return true;
+}
+
+fn gc_slashless(path: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(path);
+  if len(b) > 0 && b[len(b)-1] == 47 { return lossy(subview(b,0,len(b)-1)); }
+  return string_from(path);
+}
+
+fn gc_has_byte(path: str, c: i64) -> bool {
+  let b: ref [u8] = str_bytes(path);
+  for i in 0..len(b) { if b[i] == c { return true; } }
+  return false;
+}
+
+fn gc_under(path: str, folder: str) -> bool ! alloc {
+  if string_eq(path,folder) { return true; }
+  let prefix: String = sp_text(folder,"/");
+  return wr_starts(path,prefix);
+}
+
+// A repository relative list path inside the opened folder. Sets found (trimmed) and abs.
+// Promise: the text of an accepted path never names .git and never climbs out with '..'. Links on disk are checked by the callers.
+fn gc_target(inout job: GcJob, folder: str, top: str, folder_rel: str, path: str, inout abs: String, inout found: String) -> bool ! fs, alloc
+  ensures result ==> w_path_ok(found,is_windows(),true)
+{
+  let win: bool = is_windows();
+  let trimmed: String = gc_slashless(path);
+  let valid: bool = w_valid(trimmed,win,true);
+  if len(trimmed) == 0 || gc_units(trimmed) > 4096 || gc_has_byte(trimmed,0) || gc_has_byte(trimmed,92)
+    || !gc_clean_parts(trimmed) || !valid {
+    gc_fail(inout job,"pathInvalid",0,"");
+    return false;
+  }
+  if len(folder_rel) > 0 && !gc_under(trimmed,folder_rel) { gc_fail(inout job,"pathOutside",0,""); return false; }
+  abs = gc_abs(win,top,trimmed);
+  let inside: String = ot_relative(folder,abs,win);
+  if len(inside) == 0 || gc_outside(win,inside) { gc_fail(inout job,"pathOutside",0,""); return false; }
+  found = move trimmed;
+  return true;
+}
+
+// lstat failures other than a missing path, and read failures, carry the fail_code and the system call.
+fn gc_work(path: str) -> GcWork ! fs, alloc {
+  let mut data: [u8] = alloc(0,0);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    let state: i64 = if code == 3 || code == 4 { 0 } else { 5 };
+    return GcWork { state: state, data: move data, code: code, call: string_from("lstat") };
+  };
+  if info.kind == 3 { return GcWork { state: 1, data: move data, code: 0, call: string_new() }; }
+  if info.kind != 1 { return GcWork { state: 2, data: move data, code: 0, call: string_new() }; }
+  if info.size > GC_TEXT { return GcWork { state: 3, data: move data, code: 0, call: string_new() }; }
+  let Some(f) = open_read(path,inout err) else {
+    let code: i64 = fail_code(err);
+    return GcWork { state: 5, data: move data, code: code, call: string_from("open") };
+  };
+  let mut chunk: [u8] = alloc(65536,0);
+  for step in 0..1024 invariant len(chunk) == 65536 {
+    let got: i64 = pread_into(inout f,len(data),inout chunk,65536,inout err);
+    if err != 0 {
+      let code: i64 = fail_code(err);
+      return GcWork { state: 5, data: move data, code: code, call: string_from("read") };
+    }
+    if got <= 0 || got > 65536 || len(data) > 67108864 { break; }
+    arr_append(inout data,chunk,0,got);
+  }
+  return GcWork { state: 4, data: move data, code: 0, call: string_new() };
+}
+
+fn gc_read_file(inout job: GcJob, path: str) -> GcWork ! fs, alloc {
+  let work: GcWork = gc_work(path);
+  if work.state == 5 {
+    let what: String = ssv_join(work.call,"\n",path);
+    gc_fail(inout job,"fs",work.code,what);
+  }
+  return move work;
+}
+
+// Version of the working file, empty when its bytes are not read.
+fn gc_version(work: GcWork) -> String ! alloc {
+  if work.state != 4 { return string_new(); }
+  return gc_sha(work.data);
+}
+
+fn gc_exists(path: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  return true;
+}
+
+// Repository
+
+fn gc_no_repo() -> GcRepo ! alloc {
+  return GcRepo { found: false, top: string_new(), head: false, head_oid: string_new(), branch: string_new(), folder_rel: string_new() };
+}
+
+fn gc_place(inout job: GcJob, top: str, folder: str, head: bool, take oid: String, take branch: String) -> GcRepo ! fs, alloc {
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let real: String = realpath(top,inout err);
+  if err != 0 {
+    let what: String = sp_text("realpath\n",top);
+    let code: i64 = fail_code(err);
+    gc_fail(inout job,"fs",code,what);
+    return gc_no_repo();
+  }
+  let rel: String = ot_relative(real,folder,win);
+  if gc_outside(win,rel) { return gc_no_repo(); }
+  return GcRepo { found: true, top: move real, head: head, head_oid: move oid, branch: move branch, folder_rel: move rel };
+}
+
+// For a repository with commits one call reads the root, the HEAD id and its symbolic name ('HEAD' if detached).
+fn gc_repo(flag: Stop, inout job: GcJob) -> GcRepo ! proc, fs, alloc {
+  let folder: String = string_from(job.call.folder);
+  let quick: GcRan = gc_words(flag,inout job,"rev-parse --show-toplevel --is-inside-work-tree HEAD --symbolic-full-name HEAD");
+  if !gc_ok(job) { return gc_no_repo(); }
+  if quick.code == 0 {
+    let mut at: i64 = 0;
+    let top: ref [u8] = gl_next(quick.out,inout at,10);
+    let inside: ref [u8] = gl_next(quick.out,inout at,10);
+    let oid: ref [u8] = gl_next(quick.out,inout at,10);
+    let symbol: ref [u8] = gl_next(quick.out,inout at,10);
+    if at == len(quick.out) && len(top) > 0 && gl_equal(inside,"true") && gc_oid(oid)
+      && (gl_equal(symbol,"HEAD") || starts(symbol,0,len(symbol),"refs/heads/")) {
+      let path: String = lossy(top);
+      let id: String = lossy(oid);
+      let name: String = if len(symbol) > 11 { lossy(subview(symbol,11,len(symbol))) } else { string_new() };
+      return gc_place(inout job,path,folder,true,move id,move name);
+    }
+  }
+  let inside: GcRan = gc_words(flag,inout job,"rev-parse --show-toplevel --is-inside-work-tree");
+  if !gc_ok(job) { return gc_no_repo(); }
+  if inside.code != 0 {
+    if !gc_any(inside.err,"not a git repository") { gc_problem(inout job,"problem:repo",inside); }
+    return gc_no_repo();
+  }
+  let text: ref [u8] = gh_trim(inside.out);
+  let mut at: i64 = 0;
+  let top: String = lossy(gl_next(text,inout at,10));
+  let flagged: ref [u8] = gl_next(text,inout at,10);
+  if !gl_equal(flagged,"true") || len(top) == 0 { return gc_no_repo(); }
+  let found: GcRepo = gc_place(inout job,top,folder,false,string_new(),string_new());
+  if !found.found { return move found; }
+  gc_in(inout job,found.top);
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  gl_spec(inout specs,gl_args("rev-parse -q --verify HEAD"),30000,GC_CAP);
+  gl_spec(inout specs,gl_args("symbolic-ref -q --short HEAD"),30000,GC_CAP);
+  if len(specs) != 2 { return gc_no_repo(); }
+  let ready: Vec<GlReady> = gc_specs_run(flag,inout job,specs);
+  if !gc_ok(job) || len(ready) != 2 { return gc_no_repo(); }
+  let head: ref GlReady = vec_get::<GlReady>(ready,0);
+  let symbol: ref GlReady = vec_get::<GlReady>(ready,1);
+  let name: String = if symbol.ran.code == 0 { gc_text(symbol.ran.out) } else { string_new() };
+  let oid: String = if head.ran.code == 0 { gc_text(head.ran.out) } else { string_new() };
+  return GcRepo { found: true, top: string_from(found.top), head: head.ran.code == 0, head_oid: move oid, branch: move name, folder_rel: string_from(found.folder_rel) };
+}
+
+fn gc_repo_json(inout o: [u8], repo: GcRepo) -> () ! alloc {
+  gj(inout o,"{\"repo\":");
+  if !repo.found { gj(inout o,"null}"); return; }
+  gj(inout o,"{\"top\":"); gl_q(inout o,repo.top);
+  gj(inout o,",\"head\":"); gl_bool(inout o,repo.head);
+  if len(repo.head_oid) > 0 { gl_prop(inout o,"headOid",repo.head_oid); }
+  if len(repo.branch) > 0 { gl_prop(inout o,"branch",repo.branch); }
+  gl_prop(inout o,"folderRel",repo.folder_rel);
+  gj(inout o,"}}");
+}
+
+// Status and counts
+
+fn gc_kind_of(c: i64) -> i64 { return if c == 65 { 0 } else if c == 68 { 1 } else { 2 }; }
+fn gc_mark_of(kind: i64) -> i64 { return if kind == 3 { 33 } else if kind == 0 { 65 } else if kind == 1 { 68 } else { 77 }; }
+
+fn gc_entry(take path: String, staged: bool, kind: i64) -> GcEntry ! alloc {
+  return GcEntry { path: move path, old: string_new(), staged: staged, kind: kind, mark: gc_mark_of(kind), untracked: false,
+    sub: false, stamp: string_new(), counted: false, binary: false, added: 0, removed: 0 };
+}
+
+fn gc_note(inout changes: GcChanges, take entry: GcEntry) -> () ! alloc {
+  if len(changes.entries) >= MAX_LEN { return; }
+  changes.entries = vec_push::<GcEntry>(move changes.entries,move entry);
+}
+
+// git status --porcelain=v2 --branch -z.
+fn gc_status_entries(raw: [u8]) -> GcChanges ! alloc {
+  let mut changes: GcChanges = GcChanges { entries: vec_new::<GcEntry>(), branch: string_new(), upstream: string_new(), ahead: 0, behind: 0, counted: false };
+  let mut at: i64 = 0;
+  while at < len(raw) invariant 0 <= at && at <= len(raw)+1 decreases len(raw)-at {
+    let r: ref [u8] = gl_next(raw,inout at,0);
+    if len(r) < 2 || r[1] != 32 { continue; }
+    let kind: i64 = r[0];
+    if kind == 35 {
+      if starts(r,0,len(r),"# branch.head ") && len(r) > 14 {
+        let head: ref [u8] = subview(r,14,len(r));
+        if !gl_equal(head,"(detached)") { let name: String = lossy(head); changes.branch = move name; }
+      }
+      if starts(r,0,len(r),"# branch.upstream ") && len(r) > 18 { let name: String = lossy(subview(r,18,len(r))); changes.upstream = move name; }
+      if starts(r,0,len(r),"# branch.ab +") {
+        let gap: i64 = gc_field(r,3);
+        if gap > 14 && gap < len(r) && r[gap] == 45 && gc_digits(r,13,gap-1) && gc_digits(r,gap+1,len(r)) {
+          changes.counted = true;
+          changes.ahead = gl_num(subview(r,13,gap-1),0);
+          changes.behind = gl_num(subview(r,gap+1,len(r)),0);
+        }
+      }
+    } else if kind == 63 {
+      let path: String = lossy(subview(r,2,len(r)));
+      let mut entry: GcEntry = gc_entry(move path,false,0);
+      entry.untracked = true;
+      entry.mark = 85;
+      gc_note(inout changes,move entry);
+    } else if kind == 49 && len(r) > 3 {
+      // 1 XY sub mH mI mW hH hI path. Spaces in the path stay.
+      let x: i64 = r[2];
+      let y: i64 = r[3];
+      let sub_at: i64 = gc_field(r,2);
+      let sub: bool = sub_at < len(r) && r[sub_at] == 83;
+      if x != 46 {
+        let path: String = gc_field_text(r,8,true);
+        let mut entry: GcEntry = gc_entry(move path,true,gc_kind_of(x));
+        let stamp: String = gc_field_text(r,7,false);
+        entry.stamp = move stamp;
+        entry.sub = sub;
+        gc_note(inout changes,move entry);
+      }
+      if y != 46 {
+        let path: String = gc_field_text(r,8,true);
+        let mut entry: GcEntry = gc_entry(move path,false,gc_kind_of(y));
+        entry.sub = sub;
+        gc_note(inout changes,move entry);
+      }
+    } else if kind == 50 && len(r) > 3 {
+      // 2 XY sub mH mI mW hH hI X<score> newPath, then the old path in the next record.
+      let x: i64 = r[2];
+      let y: i64 = r[3];
+      let sub_at: i64 = gc_field(r,2);
+      let sub: bool = sub_at < len(r) && r[sub_at] == 83;
+      let score: i64 = gc_field(r,8);
+      let mut old: String = string_new();
+      if at <= len(raw) { let field: ref [u8] = gl_next(raw,inout at,0); old = lossy(field); }
+      let renamed: bool = score < len(r) && r[score] == 82 && len(old) > 0;
+      if x != 46 {
+        let path: String = gc_field_text(r,9,true);
+        let mut entry: GcEntry = gc_entry(move path,true,if x == 67 { 0 } else { gc_kind_of(x) });
+        if renamed { entry.old = string_from(old); }
+        if renamed && x == 82 { entry.mark = 82; }
+        let stamp: String = gc_field_text(r,7,false);
+        entry.stamp = move stamp;
+        entry.sub = sub;
+        gc_note(inout changes,move entry);
+      }
+      if y != 46 {
+        let path: String = gc_field_text(r,9,true);
+        let mut entry: GcEntry = gc_entry(move path,false,gc_kind_of(y));
+        if renamed && y == 82 { entry.mark = 82; }
+        entry.sub = sub;
+        gc_note(inout changes,move entry);
+      }
+    } else if kind == 117 {
+      let path: String = gc_field_text(r,10,true);
+      let entry: GcEntry = gc_entry(move path,false,3);
+      gc_note(inout changes,move entry);
+    }
+  }
+  return move changes;
+}
+
+// git diff --numstat -z, applied to one group. Renames carry the old and new path in the next two records.
+fn gc_numstat(inout changes: GcChanges, out: [u8], staged: bool) -> () ! alloc {
+  let records: Vec<String> = gc_records(out);
+  let mut stats: Vec<GcStat> = vec_new::<GcStat>();
+  let mut names: HashMap<String,i64> = map_new::<String,i64>();
+  let mut i: i64 = 0;
+  while i < len(records) invariant 0 <= i decreases len(records)-i {
+    let record: ref str = vec_get::<String>(records,i);
+    let b: ref [u8] = str_bytes(record);
+    i = i+1;
+    let first: i64 = find_byte(b,9,0,len(b));
+    if first >= len(b) { continue; }
+    let second: i64 = find_byte(b,9,first+1,len(b));
+    if second >= len(b) { continue; }
+    let dash: bool = first == 1 && b[0] == 45;
+    if !dash && !gc_digits(b,0,first) { continue; }
+    if !(second == first+2 && b[first+1] == 45) && !gc_digits(b,first+1,second) { continue; }
+    let mut path: String = lossy(subview(b,second+1,len(b)));
+    if len(path) == 0 {
+      let moved: String = gc_at(records,i+1);
+      path = move moved;
+      i = minimum(len(records),i+2);
+    }
+    if len(path) == 0 || len(stats) >= MAX_LEN-1 || len(names) >= MAX_LEN-1 { continue; }
+    names = map_insert::<String,i64>(move names,move path,len(stats));
+    let stat: GcStat = GcStat { binary: dash, added: if dash { 0 } else { gl_num(subview(b,0,first),0) },
+      removed: if dash { 0 } else { gl_num(subview(b,first+1,second),0) } };
+    stats = vec_push::<GcStat>(move stats,move stat);
+  }
+  for j in 0..len(changes.entries) {
+    if let Some(entry) = vec_at_mut::<GcEntry>(inout changes.entries,j) {
+      if entry.staged == staged && !entry.untracked && entry.kind != 3 {
+        if let Some(found) = map_get::<String,i64>(names,entry.path) {
+          if found >= 0 && found < len(stats) {
+            let stat: ref GcStat = vec_get::<GcStat>(stats,found);
+            entry.counted = !stat.binary;
+            entry.binary = stat.binary;
+            entry.added = stat.added;
+            entry.removed = stat.removed;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Indices of one group in the system language order of their paths. Ties keep the status order.
+fn gc_sorted(entries: Vec<GcEntry>, staged: bool, locale: str) -> Vec<i64> ! alloc {
+  let mut names: [u8] = alloc(0,0);
+  let mut picks: Vec<i64> = vec_new::<i64>();
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(entries) {
+    let entry: ref GcEntry = vec_get::<GcEntry>(entries,i);
+    if entry.staged != staged || len(picks) >= MAX_LEN-1 || len(order) >= MAX_LEN-1 { continue; }
+    order = vec_push::<i64>(move order,len(picks));
+    picks = vec_push::<i64>(move picks,i);
+    gj(inout names,entry.path);
+    gj(inout names,"\0");
+  }
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if len(picks) == 0 { return move out; }
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let workers: i64 = if len(picks) >= KEY_SPLIT { KEY_WORKERS } else { 1 };
+  let Some(text) = str_from_utf8_view(names) else { return move picks; };
+  let keys: [u8] = path_keys(locale,text,false,false,workers,inout ends);
+  if len(ends) != len(picks) { return move picks; }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 { return key_order(keys,ends,a,b); });
+  for j in 0..len(order) {
+    let at: i64 = vec_get::<i64>(order,j);
+    if at >= 0 && at < len(picks) && len(out) < MAX_LEN-1 { out = vec_push::<i64>(move out,vec_get::<i64>(picks,at)); }
+  }
+  return move out;
+}
+
+// What one listed row still needs from its working file.
+struct GcLook { at: i64, path: String, count: bool, stamp: bool }
+struct GcSeen { counted: bool, binary: bool, added: i64, stamp: String }
+
+// Line count of a small untracked file.
+fn gc_count(path: str, inout seen: GcSeen) -> () ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return; };
+  if info.kind != 1 || info.size > GC_COUNT { return; }
+  let work: GcWork = gc_work(path);
+  if work.state != 4 || len(work.data) > GC_COUNT { return; }
+  let text: GcText = gc_decode(work.data);
+  if !text.ok { seen.binary = true; return; }
+  let from: i64 = minimum(len(work.data),maximum(0,text.from));
+  seen.counted = true;
+  seen.added = gc_line_count(work.data,from);
+}
+
+// Working file version of an unstaged row, to notice external edits with unchanged line counts.
+fn gc_stamp(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return string_from("missing"); };
+  let at: f64 = f64_round(info.mtime_ms);
+  let ms: i64 = if at >= -8640000000000000.0 && at <= 8640000000000000.0 { i64(at) } else { 0 };
+  // A link's size is the byte length of its target, as Node reports it.
+  let mut size: i64 = info.size;
+  if info.kind == 3 { let target: String = w_target(path,inout err); size = len(target); }
+  let text: String = add_text(string_push_int(string_new(),ms),":");
+  if len(text) >= 64 { return move text; }
+  return string_push_int(move text,size);
+}
+
+fn gc_look(looks: Vec<GcLook>, i: i64) -> GcSeen ! fs, alloc
+  requires 0 <= i && i < len(looks)
+{
+  let look: ref GcLook = vec_get::<GcLook>(looks,i);
+  let mut seen: GcSeen = GcSeen { counted: false, binary: false, added: 0, stamp: string_new() };
+  if look.count { gc_count(look.path,inout seen); }
+  if look.stamp { let stamp: String = gc_stamp(look.path); seen.stamp = move stamp; }
+  return move seen;
+}
+
+fn gc_is_dir(path: str) -> bool {
+  let b: ref [u8] = str_bytes(path);
+  return len(b) > 0 && b[len(b)-1] == 47;
+}
+
+fn gc_rel(path: str, folder_rel: str) -> String ! alloc {
+  if len(folder_rel) == 0 { return string_from(path); }
+  return gc_drop(path,gc_units(folder_rel)+1);
+}
+
+fn gc_entry_json(inout o: [u8], entry: GcEntry, folder_rel: str) -> () ! alloc {
+  gj(inout o,"{\"path\":"); gl_q(inout o,entry.path);
+  let rel: String = gc_rel(entry.path,folder_rel);
+  gl_prop(inout o,"rel",rel);
+  gl_prop(inout o,"group",if entry.staged { "staged" } else { "unstaged" });
+  gl_prop(inout o,"kind",if entry.kind == 0 { "added" } else if entry.kind == 1 { "deleted" } else if entry.kind == 2 { "modified" } else { "conflict" });
+  gl_prop(inout o,"mark",if entry.mark == 33 { "!" } else if entry.mark == 65 { "A" } else if entry.mark == 68 { "D" } else if entry.mark == 82 { "R" } else if entry.mark == 85 { "U" } else { "M" });
+  if entry.untracked { gj(inout o,",\"untracked\":true"); }
+  if len(entry.old) > 0 {
+    gl_prop(inout o,"oldPath",entry.old);
+    let old: String = gc_rel(entry.old,folder_rel);
+    gl_prop(inout o,"oldRel",old);
+  }
+  if entry.binary { gj(inout o,",\"binary\":true"); }
+  if entry.counted { gl_number(inout o,"added",entry.added); gl_number(inout o,"removed",entry.removed); }
+  if entry.sub { gj(inout o,",\"submodule\":true"); }
+  if len(entry.stamp) > 0 { gl_prop(inout o,"stamp",entry.stamp); }
+  gj(inout o,"}");
+}
+
+// git status, by folder when the untracked files overflow.
+fn gc_status(flag: Stop, inout job: GcJob, folder_rel: str) -> [u8] ! proc, alloc {
+  let spec: ref str = if len(folder_rel) > 0 { folder_rel } else { "." };
+  let none: [u8] = alloc(0,0);
+  let all: Vec<String> = gl_push(gl_args("status --porcelain=v2 --branch -z --untracked-files=all --renames --"),spec);
+  let mut status: GcRan = gc_git(flag,inout job,all,none,true,30000,GC_STATUS,0);
+  if status.full {
+    let normal: Vec<String> = gl_push(gl_args("status --porcelain=v2 --branch -z --untracked-files=normal --renames --"),spec);
+    let again: GcRan = gc_git(flag,inout job,normal,none,true,30000,GC_STATUS,0);
+    status = move again;
+  }
+  if status.full { gc_fail(inout job,"listOverflow",0,""); }
+  else if status.code != 0 { gc_problem(inout job,"problem:list",status); }
+  let mut out: [u8] = alloc(0,0);
+  gj_bytes(inout out,status.out);
+  return move out;
+}
+
+fn gc_list_json(inout o: [u8], git: str) -> () ! alloc {
+  gj(inout o,"{\"list\":{\"git\":"); gl_q(inout o,git); gj(inout o,",\"entries\":[],\"dropped\":0}}");
+}
+
+// Git has no comparison baseline for folders ignored by the parent repository.
+fn gc_folder_ignored(flag: Stop, inout job: GcJob, folder_rel: str) -> bool ! proc, alloc {
+  if len(folder_rel) == 0 { return false; }
+  let none: [u8] = alloc(0,0);
+  let args: Vec<String> = gl_push(gl_args("check-ignore -q --"),folder_rel);
+  let ran: GcRan = gc_git(flag,inout job,args,none,false,30000,GC_CAP,0);
+  return ran.code == 0;
+}
+
+// The tree marks: changed rows without counts or versions.
+fn gc_keyed(take set: HashMap<String,bool>, take key: String) -> HashMap<String,bool> ! alloc {
+  if len(set) >= MAX_LEN-1 { return move set; }
+  return map_insert::<String,bool>(move set,move key,true);
+}
+
+fn gc_marks(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  gc_in(inout job,q.top);
+  if gc_folder_ignored(flag,inout job,q.folder_rel) { gc_list_json(inout o,"ignored"); return; }
+  let raw: [u8] = gc_status(flag,inout job,q.folder_rel);
+  if !gc_ok(job) { return; }
+  let changes: GcChanges = gc_status_entries(raw);
+  if string_eq(q.op,"glance") {
+    let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+    let mut count: i64 = 0;
+    for i in 0..len(changes.entries) invariant 0 <= count && count <= i {
+      let path: String = string_from(vec_get::<GcEntry>(changes.entries,i).path);
+      if !map_contains::<String,bool>(seen,path) { seen = gc_keyed(move seen,move path); count = count+1; }
+    }
+    gj(inout o,"{\"glance\":{\"changed\":"); let n: String = gh_int(count); gj(inout o,n);
+    if len(changes.branch) > 0 { gl_prop(inout o,"branch",changes.branch); }
+    gj(inout o,"}}");
+    return;
+  }
+  gj(inout o,"{\"list\":{\"git\":\"ok\",\"entries\":[");
+  let shown: i64 = minimum(len(changes.entries),GC_MARKS);
+  for i in 0..shown {
+    if i > 0 { gj(inout o,","); }
+    gc_entry_json(inout o,vec_get::<GcEntry>(changes.entries,i),q.folder_rel);
+  }
+  gj(inout o,"],\"dropped\":"); let dropped: String = gh_int(len(changes.entries)-shown); gj(inout o,dropped);
+  gj(inout o,"}}");
+}
+
+fn gc_list(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, fs, alloc {
+  let win: bool = is_windows();
+  gc_in(inout job,q.top);
+  if gc_folder_ignored(flag,inout job,q.folder_rel) { gc_list_json(inout o,"ignored"); return; }
+  let raw: [u8] = gc_status(flag,inout job,q.folder_rel);
+  if !gc_ok(job) { return; }
+  let spec: ref str = if len(q.folder_rel) > 0 { q.folder_rel } else { "." };
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  gl_spec(inout specs,gl_push(gl_args("diff --numstat -z -M --"),spec),30000,GC_CAP);
+  gl_spec(inout specs,gl_push(gl_args("diff --cached --numstat -z -M --"),spec),30000,GC_CAP);
+  gl_spec(inout specs,gl_args("remote"),30000,GC_CAP);
+  if len(specs) != 3 { return; }
+  let ready: Vec<GlReady> = gc_specs_run(flag,inout job,specs);
+  if !gc_ok(job) || len(ready) != 3 { return; }
+  let mut changes: GcChanges = gc_status_entries(raw);
+  gc_numstat(inout changes,vec_get::<GlReady>(ready,0).ran.out,false);
+  gc_numstat(inout changes,vec_get::<GlReady>(ready,1).ran.out,true);
+  let mut remotes: Vec<String> = vec_new::<String>();
+  if vec_get::<GlReady>(ready,2).ran.code == 0 {
+    let names: Vec<String> = gc_lines(vec_get::<GlReady>(ready,2).ran.out);
+    remotes = move names;
+  }
+  let mut order: Vec<i64> = gc_sorted(changes.entries,false,q.locale);
+  let staged: Vec<i64> = gc_sorted(changes.entries,true,q.locale);
+  for i in 0..len(staged) {
+    if len(order) < MAX_LEN-1 { order = vec_push::<i64>(move order,vec_get::<i64>(staged,i)); }
+  }
+  let shown: i64 = minimum(len(order),GC_LIST);
+  let mut looks: Vec<GcLook> = vec_new::<GcLook>();
+  let mut counted: i64 = 0;
+  for i in 0..shown invariant 0 <= counted && counted <= i && len(looks) <= i {
+    let at: i64 = vec_get::<i64>(order,i);
+    if at < 0 || at >= len(changes.entries) { continue; }
+    let entry: ref GcEntry = vec_get::<GcEntry>(changes.entries,at);
+    let count: bool = entry.untracked && !gc_is_dir(entry.path) && counted < GC_COUNT_FILES;
+    let stamp: bool = !entry.staged && entry.kind != 3 && !gc_is_dir(entry.path);
+    if count { counted = counted+1; }
+    if count || stamp {
+      let path: String = gc_abs(win,q.top,entry.path);
+      looks = vec_push::<GcLook>(move looks,GcLook { at: at, path: move path, count: count, stamp: stamp });
+    }
+  }
+  let n: i64 = len(looks);
+  if n > 0 && n <= GC_LIST {
+    let mut seen: Vec<GcSeen> = vec_new::<GcSeen>();
+    for i in 0..n invariant len(seen) == i {
+      seen = vec_push::<GcSeen>(move seen,GcSeen { counted: false, binary: false, added: 0, stamp: string_new() });
+    }
+    let workers: i64 = minimum(n,8);
+    par for i in 0..n workers workers { seen[i] = gc_look(looks,i); }
+    for i in 0..n {
+      if i >= len(seen) || i >= len(looks) { break; }
+      let found: ref GcSeen = vec_get::<GcSeen>(seen,i);
+      let look: ref GcLook = vec_get::<GcLook>(looks,i);
+      if let Some(entry) = vec_at_mut::<GcEntry>(inout changes.entries,look.at) {
+        if found.binary { entry.binary = true; }
+        if found.counted { entry.counted = true; entry.added = found.added; entry.removed = 0; }
+        if look.stamp { entry.stamp = string_from(found.stamp); }
+      }
+    }
+  }
+  gj(inout o,"{\"list\":{\"git\":\"ok\"");
+  if len(changes.branch) > 0 { gl_prop(inout o,"branch",changes.branch); }
+  if len(changes.upstream) > 0 { gl_prop(inout o,"upstream",changes.upstream); }
+  if changes.counted { gl_number(inout o,"ahead",changes.ahead); gl_number(inout o,"behind",changes.behind); }
+  gj(inout o,",\"remotes\":"); gl_strings(inout o,remotes);
+  gj(inout o,",\"entries\":[");
+  for i in 0..shown {
+    let at: i64 = vec_get::<i64>(order,i);
+    if at < 0 || at >= len(changes.entries) { continue; }
+    if i > 0 { gj(inout o,","); }
+    gc_entry_json(inout o,vec_get::<GcEntry>(changes.entries,at),q.folder_rel);
+  }
+  gj(inout o,"],\"dropped\":"); let dropped: String = gh_int(len(order)-shown); gj(inout o,dropped);
+  gj(inout o,"}}");
+}
+
+// Index, HEAD and content
+
+fn gc_index(flag: Stop, inout job: GcJob, path: str) -> Vec<GcIndex> ! proc, alloc {
+  let ran: GcRan = gc_one(flag,inout job,"ls-files -s -z --",path);
+  let mut out: Vec<GcIndex> = vec_new::<GcIndex>();
+  if ran.code != 0 { gc_problem(inout job,"problem:index",ran); return move out; }
+  let mut at: i64 = 0;
+  while at < len(ran.out) invariant 0 <= at && at <= len(ran.out)+1 decreases len(ran.out)-at {
+    let r: ref [u8] = gl_next(ran.out,inout at,0);
+    let space: i64 = find_byte(r,32,0,len(r));
+    if space != 6 || !gc_digits(r,0,6) || space >= len(r) { continue; }
+    let second: i64 = find_byte(r,32,space+1,len(r));
+    if second >= len(r)-2 || !gc_oid(subview(r,space+1,second)) || r[second+2] != 9 || !gc_digits(r,second+1,second+2) { continue; }
+    let name: String = lossy(subview(r,second+3,len(r)));
+    if !string_eq(name,path) || len(out) >= MAX_LEN-1 { continue; }
+    let stage: i64 = r[second+1];
+    let entry: GcIndex = GcIndex { mode: lossy(subview(r,0,6)), sha: lossy(subview(r,space+1,second)), stage: stage-48 };
+    out = vec_push::<GcIndex>(move out,move entry);
+  }
+  return move out;
+}
+
+fn gc_conflicted(entries: Vec<GcIndex>) -> bool {
+  for i in 0..len(entries) { if vec_get::<GcIndex>(entries,i).stage != 0 { return true; } }
+  return false;
+}
+
+fn gc_stage0(entries: Vec<GcIndex>) -> i64 ensures result == -1 || (0 <= result && result < len(entries)) {
+  for i in 0..len(entries) { if vec_get::<GcIndex>(entries,i).stage == 0 { return i; } }
+  return -1;
+}
+
+// The HEAD tree entry, with an empty sha when there is none.
+fn gc_head_entry(flag: Stop, inout job: GcJob, has_head: bool, path: str) -> GcIndex ! proc, alloc {
+  if !has_head { return GcIndex { mode: string_new(), sha: string_new(), stage: 0 }; }
+  let ran: GcRan = gc_one(flag,inout job,"ls-tree -z HEAD --",path);
+  if ran.code != 0 { gc_problem(inout job,"problem:head",ran); return GcIndex { mode: string_new(), sha: string_new(), stage: 0 }; }
+  let mut at: i64 = 0;
+  while at < len(ran.out) invariant 0 <= at && at <= len(ran.out)+1 decreases len(ran.out)-at {
+    let r: ref [u8] = gl_next(ran.out,inout at,0);
+    let space: i64 = find_byte(r,32,0,len(r));
+    if space != 6 || !gc_digits(r,0,6) || space >= len(r) { continue; }
+    let second: i64 = find_byte(r,32,space+1,len(r));
+    if second >= len(r) { continue; }
+    let tab: i64 = find_byte(r,9,second+1,len(r));
+    if tab >= len(r) || !gc_oid(subview(r,second+1,tab)) { continue; }
+    let name: String = lossy(subview(r,tab+1,len(r)));
+    if !string_eq(name,path) { continue; }
+    return GcIndex { mode: lossy(subview(r,0,6)), sha: lossy(subview(r,second+1,tab)), stage: 0 };
+  }
+  return GcIndex { mode: string_new(), sha: string_new(), stage: 0 };
+}
+
+// Attribute flags: 1 hunk writes blocked (filters, ident, working-tree encoding), 2 diff disabled.
+fn gc_attributes(out: [u8], code: i64) -> i64 ! alloc {
+  if code != 0 { return 0; }
+  let parts: Vec<String> = gc_records(out);
+  let mut values: HashMap<String,String> = map_new::<String,String>();
+  let mut i: i64 = 0;
+  while i < len(parts)-2 invariant 0 <= i decreases len(parts)-i {
+    let name: String = gc_at(parts,i+1);
+    let value: String = gc_at(parts,i+2);
+    if len(values) < MAX_LEN-1 { values = map_insert::<String,String>(move values,move name,move value); }
+    i = i+3;
+  }
+  let mut flags: i64 = 0;
+  let filter: bool = gc_attr_set(values,"filter");
+  let ident: bool = gc_attr_set(values,"ident");
+  let encoding: bool = gc_attr_set(values,"working-tree-encoding");
+  if filter || ident || encoding { flags = 1; }
+  let key: String = string_from("diff");
+  if let Some(diff) = map_get::<String,String>(values,key) {
+    if string_eq(diff,"unset") { flags = flags+2; }
+  }
+  return flags;
+}
+
+fn gc_attr_set(values: HashMap<String,String>, name: str) -> bool ! alloc {
+  let key: String = string_from(name);
+  let Some(value) = map_get::<String,String>(values,key) else { return false; };
+  return len(value) > 0 && !string_eq(value,"unspecified") && !string_eq(value,"unset");
+}
+
+fn gc_attr_args(path: str) -> Vec<String> ! alloc {
+  return gl_push(gl_args("check-attr -z filter ident working-tree-encoding diff --"),path);
+}
+
+// Content of a blob up to the text limit. ok is false over the limit.
+fn gc_blob(flag: Stop, inout job: GcJob, sha: str, inout ok: bool) -> [u8] ! proc, alloc {
+  let none: [u8] = alloc(0,0);
+  let args: Vec<String> = gl_push(gl_args("cat-file blob"),sha);
+  let ran: GcRan = gc_git(flag,inout job,args,none,true,30000,GC_TEXT,0);
+  let mut out: [u8] = alloc(0,0);
+  if ran.full { ok = false; return move out; }
+  if ran.code != 0 { gc_problem(inout job,"problem:content",ran); }
+  ok = true;
+  gj_bytes(inout out,ran.out);
+  return move out;
+}
+
+fn gc_view(inout o: [u8], q: GcAsk, path: str, abs: str, kind: str, index: str, version: str) -> () ! alloc {
+  gj(inout o,"{\"view\":{\"path\":"); gl_q(inout o,path);
+  gl_prop(inout o,"abs",abs); gl_prop(inout o,"group",q.group); gl_prop(inout o,"kind",kind);
+  gl_prop(inout o,"indexVersion",index); gl_prop(inout o,"fileVersion",version);
+}
+
+fn gc_view_end(inout o: [u8], reason: str, viewable: bool, chunkable: bool) -> () ! alloc {
+  gj(inout o,",\"viewable\":"); gl_bool(inout o,viewable);
+  gj(inout o,",\"chunkable\":"); gl_bool(inout o,chunkable);
+  gj(inout o,"}");
+  if len(reason) > 0 { gl_prop(inout o,"reason",reason); }
+  gj(inout o,"}");
+}
+
+// The two sides of one file diff. old_path is the staged rename source the caller looked up.
+fn gc_diff(flag: Stop, inout job: GcJob, q: GcAsk, path: str, abs: str, inout o: [u8], inout original: String, inout current: String) -> () ! proc, fs, alloc {
+  let unstaged: bool = string_eq(q.group,"unstaged");
+  if string_eq(q.op,"versions") {
+    let entries: Vec<GcIndex> = gc_index(flag,inout job,path);
+    let conflict: bool = gc_conflicted(entries);
+    let at: i64 = gc_stage0(entries);
+    let index: String = if at >= 0 { string_from(vec_get::<GcIndex>(entries,at).sha) } else { string_new() };
+    let mut version: String = string_new();
+    if unstaged {
+      let work: GcWork = gc_read_file(inout job,abs);
+      let sha: String = gc_version(work);
+      version = move sha;
+    }
+    if !gc_ok(job) { return; }
+    gc_view(inout o,q,path,abs,if conflict { "conflict" } else { "modified" },index,version);
+    gc_view_end(inout o,"",false,false);
+    return;
+  }
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  gl_spec(inout specs,gl_push(gl_args("ls-files -s -z --"),path),30000,GC_CAP);
+  gl_spec(inout specs,gc_attr_args(path),30000,GC_CAP);
+  if len(specs) != 2 { return; }
+  let mut ready: Vec<GlReady> = gc_specs_run(flag,inout job,specs);
+  if !gc_ok(job) || len(ready) != 2 { return; }
+  let attrs: i64 = gc_attributes(vec_get::<GlReady>(ready,1).ran.out,vec_get::<GlReady>(ready,1).ran.code);
+  let entries: Vec<GcIndex> = gc_index_rows(inout job,vec_get::<GlReady>(ready,0).ran,path);
+  if !gc_ok(job) { return; }
+  let conflict: bool = gc_conflicted(entries);
+  let at: i64 = gc_stage0(entries);
+  let has0: bool = at >= 0;
+  let sha0: String = if at >= 0 { string_from(vec_get::<GcIndex>(entries,at).sha) } else { string_new() };
+  let mode0: String = if at >= 0 { string_from(vec_get::<GcIndex>(entries,at).mode) } else { string_new() };
+  let mut work_state: i64 = 0;
+  let mut work_data: [u8] = alloc(0,0);
+  let mut version: String = string_new();
+  if unstaged {
+    let work: GcWork = gc_read_file(inout job,abs);
+    work_state = work.state;
+    let sha: String = gc_version(work);
+    version = move sha;
+    gj_bytes(inout work_data,work.data);
+  }
+  if !gc_ok(job) { return; }
+  let mut head_sha: String = string_new();
+  let mut head_mode: String = string_new();
+  if !unstaged {
+    let base: ref str = if len(q.old_path) > 0 { q.old_path } else { path };
+    let head: GcIndex = gc_head_entry(flag,inout job,q.head,base);
+    head_sha = string_from(head.sha);
+    head_mode = string_from(head.mode);
+  }
+  if !gc_ok(job) { return; }
+  let present: bool = unstaged && work_state != 0;
+  let kind: ref str = if conflict { "conflict" }
+    else if unstaged { if !has0 { "added" } else if !present { "deleted" } else { "modified" } }
+    else { if len(head_sha) == 0 { "added" } else if !has0 { "deleted" } else { "modified" } };
+  gc_view(inout o,q,path,abs,kind,sha0,version);
+  if !unstaged && len(q.old_path) > 0 { gl_prop(inout o,"oldPath",q.old_path); }
+  if conflict { gc_view_end(inout o,"conflict",false,false); return; }
+  if string_eq(mode0,"160000") || string_eq(head_mode,"160000") { gc_view_end(inout o,"subrepo",false,false); return; }
+  if string_eq(mode0,"120000") || string_eq(head_mode,"120000") || (unstaged && work_state == 1) { gc_view_end(inout o,"symlink",false,false); return; }
+  if unstaged && work_state == 2 { gc_view_end(inout o,"notRegular",false,false); return; }
+  if attrs%2 == 1 { gc_view_end(inout o,"filtered",false,false); return; }
+  // The index against the working file when unstaged, the last commit against the index when staged.
+  let mut before_ok: bool = true;
+  let mut after_ok: bool = true;
+  let mut before: [u8] = alloc(0,0);
+  let mut after: [u8] = alloc(0,0);
+  if unstaged {
+    if has0 { let got: [u8] = gc_blob(flag,inout job,sha0,inout before_ok); before = move got; }
+    if work_state == 3 { after_ok = false; }
+    after = move work_data;
+  } else {
+    if len(head_sha) > 0 { let got: [u8] = gc_blob(flag,inout job,head_sha,inout before_ok); before = move got; }
+    if has0 { let got: [u8] = gc_blob(flag,inout job,sha0,inout after_ok); after = move got; }
+  }
+  if !gc_ok(job) { return; }
+  if !before_ok || !after_ok { gc_view_end(inout o,"tooLarge",false,false); return; }
+  let left: GcText = gc_decode(before);
+  let right: GcText = gc_decode(after);
+  if attrs >= 2 || !left.ok || !right.ok { gc_view_end(inout o,"notText",false,false); return; }
+  let first: String = lossy(subview(before,minimum(len(before),maximum(0,left.from)),len(before)));
+  let second: String = lossy(subview(after,minimum(len(after),maximum(0,right.from)),len(after)));
+  original = move first;
+  current = move second;
+  if !unstaged && len(q.old_path) > 0 { gc_view_end(inout o,"renamed",true,false); return; }
+  if string_eq(kind,"added") { gc_view_end(inout o,if unstaged { "addedUnstaged" } else { "addedStaged" },true,false); return; }
+  if string_eq(kind,"deleted") { gc_view_end(inout o,if unstaged { "deletedUnstaged" } else { "deletedStaged" },true,false); return; }
+  if left.eol == 2 || right.eol == 2 { gc_view_end(inout o,"mixedEol",true,false); return; }
+  if !has0 || (!string_eq(mode0,"100644") && !string_eq(mode0,"100755")) { gc_view_end(inout o,"notChunkable",true,false); return; }
+  gc_view_end(inout o,"",true,true);
+}
+
+// Index rows out of an already finished `ls-files -s -z`.
+fn gc_index_rows(inout job: GcJob, ran: GlRan, path: str) -> Vec<GcIndex> ! alloc {
+  let mut out: Vec<GcIndex> = vec_new::<GcIndex>();
+  if ran.code != 0 {
+    let mut err: [u8] = alloc(0,0);
+    let none: [u8] = alloc(0,0);
+    gj_bytes(inout err,ran.err);
+    let failed: GcRan = GcRan { code: ran.code, late: ran.late, full: ran.full, out: move none, err: move err };
+    gc_problem(inout job,"problem:index",failed);
+    return move out;
+  }
+  gc_parse_index(inout out,ran.out,path);
+  return move out;
+}
+
+fn gc_parse_index(inout out: Vec<GcIndex>, data: [u8], path: str) -> () ! alloc {
+  let mut at: i64 = 0;
+  while at < len(data) invariant 0 <= at && at <= len(data)+1 decreases len(data)-at {
+    let r: ref [u8] = gl_next(data,inout at,0);
+    let space: i64 = find_byte(r,32,0,len(r));
+    if space != 6 || !gc_digits(r,0,6) || space >= len(r) { continue; }
+    let second: i64 = find_byte(r,32,space+1,len(r));
+    if second >= len(r)-2 || !gc_oid(subview(r,space+1,second)) || r[second+2] != 9 || !gc_digits(r,second+1,second+2) { continue; }
+    let name: String = lossy(subview(r,second+3,len(r)));
+    if !string_eq(name,path) || len(out) >= MAX_LEN-1 { continue; }
+    let stage: i64 = r[second+1];
+    let entry: GcIndex = GcIndex { mode: lossy(subview(r,0,6)), sha: lossy(subview(r,space+1,second)), stage: stage-48 };
+    out = vec_push::<GcIndex>(move out,move entry);
+  }
+}
+
+// Staged rename pairs as new, old, new, old. Empty when the read fails.
+fn gc_renames(flag: Stop, inout job: GcJob, folder_rel: str) -> Vec<String> ! proc, alloc {
+  let spec: ref str = if len(folder_rel) > 0 { folder_rel } else { "." };
+  let ran: GcRan = gc_one(flag,inout job,"diff --cached --name-status -z -M --",spec);
+  let mut pairs: Vec<String> = vec_new::<String>();
+  if ran.code != 0 { return move pairs; }
+  let records: Vec<String> = gc_records(ran.out);
+  let mut i: i64 = 0;
+  while i < len(records) invariant 0 <= i decreases len(records)-i {
+    let status: ref str = vec_get::<String>(records,i);
+    let b: ref [u8] = str_bytes(status);
+    let tagged: bool = len(b) > 0 && (b[0] == 82 || b[0] == 67) && (len(b) == 1 || gc_digits(b,1,len(b)));
+    if tagged && b[0] == 82 && i+2 < len(records) {
+      let old: String = gc_at(records,i+1);
+      let new: String = gc_at(records,i+2);
+      pairs = gl_push(move pairs,new);
+      pairs = gl_push(move pairs,old);
+    }
+    i = i+(if tagged { 3 } else { 2 });
+  }
+  return move pairs;
+}
+
+fn gc_old_name(pairs: Vec<String>, path: str) -> String ! alloc {
+  let mut i: i64 = 0;
+  while i < len(pairs)-1 invariant 0 <= i decreases len(pairs)-i {
+    if string_eq(vec_get::<String>(pairs,i),path) { return gc_at(pairs,i+1); }
+    i = i+2;
+  }
+  return string_new();
+}
+
+// Never write through links leading outside the opened folder.
+fn gc_parent(inout job: GcJob, folder: str, abs: str) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let dir: String = project_dirname(win,abs);
+  let mut err: i64 = 0;
+  let parent: String = realpath(dir,inout err);
+  if err != 0 { gc_fail(inout job,"writeOutside",0,""); return; }
+  let inside: String = ot_relative(folder,parent,win);
+  if gc_outside(win,inside) { gc_fail(inout job,"writeOutside",0,""); }
+}
+
+// Hunk staging only while the index blob matches the version read.
+fn gc_write_index(flag: Stop, inout job: GcJob, q: GcAsk, path: str, inout o: [u8]) -> () ! proc, alloc {
+  let entries: Vec<GcIndex> = gc_index(flag,inout job,path);
+  if !gc_ok(job) { return; }
+  let at: i64 = gc_stage0(entries);
+  if at < 0 || len(entries) != 1 { gc_fail(inout job,"hunkIndexMissing",0,""); return; }
+  let mode: String = string_from(vec_get::<GcIndex>(entries,at).mode);
+  let sha: String = string_from(vec_get::<GcIndex>(entries,at).sha);
+  if !string_eq(mode,"100644") && !string_eq(mode,"100755") { gc_fail(inout job,"hunkKind",0,""); return; }
+  let attrs: GcRan = gc_run_args(flag,inout job,gc_attr_args(path));
+  if !gc_ok(job) { return; }
+  if gc_attributes(attrs.out,attrs.code)%2 == 1 { gc_fail(inout job,"hunkFilter",0,""); return; }
+  if !string_eq(sha,q.version) { gj(inout o,"{\"saved\":{\"conflict\":true}}"); return; }
+  let mut ok: bool = true;
+  let before: [u8] = gc_blob(flag,inout job,sha,inout ok);
+  if !gc_ok(job) { return; }
+  let text: GcText = gc_decode(before);
+  if !ok || !text.ok { gc_fail(inout job,"hunkNotText",0,""); return; }
+  let bytes: [u8] = gc_encode(before,text.eol,q.text);
+  if len(bytes) > GC_TEXT { gc_fail(inout job,"hunkTooLarge",0,""); return; }
+  let hashed: GcRan = gc_git(flag,inout job,gl_args("hash-object -w --no-filters --stdin"),bytes,true,30000,GC_CAP,0);
+  if !gc_ok(job) { return; }
+  let written: ref [u8] = gh_trim(hashed.out);
+  if hashed.code != 0 || !gc_oid(written) { gc_problem(inout job,"problem:hash",hashed); return; }
+  let id: String = lossy(written);
+  if !string_eq(id,sha) {
+    let cache: String = ssv_join(mode,",",id);
+    let value: String = ssv_join(cache,",",path);
+    let updated: GcRan = gc_one(flag,inout job,"update-index --cacheinfo",value);
+    if !gc_ok(job) { return; }
+    if updated.code != 0 { gc_problem(inout job,"problem:restage",updated); return; }
+  }
+  gj(inout o,"{\"saved\":{\"conflict\":false"); gl_prop(inout o,"indexVersion",id); gj(inout o,"}}");
+}
+
+fn gc_done(inout o: [u8]) -> () ! alloc { gj(inout o,"{\"done\":true}"); }
+
+fn gc_stage_file(flag: Stop, inout job: GcJob, q: GcAsk, path: str, abs: str, inout o: [u8]) -> () ! proc, fs, alloc {
+  let entries: Vec<GcIndex> = gc_index(flag,inout job,path);
+  if !gc_ok(job) { return; }
+  if gc_conflicted(entries) { gc_fail(inout job,"stageConflict",0,""); return; }
+  // With a reviewed version stage only the matching working file.
+  if q.has_version {
+    let work: GcWork = gc_read_file(inout job,abs);
+    if !gc_ok(job) { return; }
+    let version: String = gc_version(work);
+    if !string_eq(version,q.version) { gc_fail(inout job,"stageStale",0,""); return; }
+  }
+  let mut old: String = string_new();
+  if q.head {
+    let pairs: Vec<String> = gc_renames(flag,inout job,q.folder_rel);
+    let found: String = gc_old_name(pairs,path);
+    old = move found;
+  }
+  if !gc_ok(job) { return; }
+  let mut args: Vec<String> = gl_push(gl_args("add -A --"),path);
+  // The old deletion goes along only if it is still indexed and gone from the working tree.
+  if len(old) > 0 {
+    let indexed: Vec<GcIndex> = gc_index(flag,inout job,old);
+    if !gc_ok(job) { return; }
+    if len(indexed) > 0 {
+      let place: String = gc_abs(is_windows(),q.top,old);
+      if !gc_exists(place) { args = gl_push(move args,old); }
+    }
+  }
+  let ran: GcRan = gc_run_args(flag,inout job,args);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 { gc_problem(inout job,"problem:stage",ran); return; }
+  gc_done(inout o);
+}
+
+fn gc_unstage_file(flag: Stop, inout job: GcJob, q: GcAsk, path: str, inout o: [u8]) -> () ! proc, alloc {
+  let mut old: String = string_new();
+  if q.head {
+    let pairs: Vec<String> = gc_renames(flag,inout job,q.folder_rel);
+    let found: String = gc_old_name(pairs,path);
+    old = move found;
+  }
+  if !gc_ok(job) { return; }
+  let mut args: Vec<String> = if q.head { gl_push(gl_args("reset -q HEAD --"),path) } else { gl_push(gl_args("rm --cached -q -r --"),path) };
+  if q.head && len(old) > 0 { args = gl_push(move args,old); }
+  let ran: GcRan = gc_run_args(flag,inout job,args);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 { gc_problem(inout job,"problem:unstage",ran); return; }
+  gc_done(inout o);
+}
+
+// Tracked files return from the index. A new untracked file goes to the trash in the main process.
+fn gc_revert(flag: Stop, inout job: GcJob, folder: str, path: str, abs: str, inout o: [u8]) -> () ! proc, fs, alloc {
+  let entries: Vec<GcIndex> = gc_index(flag,inout job,path);
+  if !gc_ok(job) { return; }
+  if gc_conflicted(entries) { gc_fail(inout job,"revertConflict",0,""); return; }
+  if len(entries) == 0 {
+    let tracked: GcRan = gc_one(flag,inout job,"ls-files -z --",path);
+    if !gc_ok(job) { return; }
+    if len(tracked.out) > 0 { gc_fail(inout job,"revertTrackedInside",0,""); return; }
+    gc_parent(inout job,folder,abs);
+    if !gc_ok(job) { return; }
+    gj(inout o,"{\"trash\":"); gl_q(inout o,abs); gj(inout o,"}");
+    return;
+  }
+  let ran: GcRan = gc_one(flag,inout job,"checkout -q --",path);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 { gc_problem(inout job,"problem:revert",ran); return; }
+  gc_done(inout o);
+}
+
+// Up to 100 paths and about 20,000 characters per call, within the Windows command line limit.
+fn gc_batch_end(paths: Vec<String>, from: i64) -> i64
+  requires 0 <= from && from < len(paths)
+  ensures from < result && result <= len(paths)
+{
+  let mut end: i64 = from+1;
+  let mut weight: i64 = maximum(0,minimum(100000,gc_units(vec_get::<String>(paths,from))))+1;
+  while end < len(paths) && end-from < 100 invariant from < end && end <= len(paths) && 0 <= weight && weight <= 200000 decreases len(paths)-end {
+    let next: i64 = maximum(0,minimum(100000,gc_units(vec_get::<String>(paths,end))))+1;
+    if weight+next > 20000 { break; }
+    weight = weight+next;
+    end = end+1;
+  }
+  return end;
+}
+
+fn gc_batch_args(words: str, paths: Vec<String>, from: i64, to: i64) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = gl_args(words);
+  for i in from..to {
+    if i >= 0 && i < len(paths) { args = gl_push(move args,vec_get::<String>(paths,i)); }
+  }
+  return move args;
+}
+
+struct GcVer { state: i64, code: i64, call: String, version: String }
+
+fn gc_version_at(places: Vec<String>, i: i64) -> GcVer ! fs, alloc
+  requires 0 <= i && i < len(places)
+{
+  let work: GcWork = gc_work(vec_get::<String>(places,i));
+  let version: String = gc_version(work);
+  return GcVer { state: work.state, code: work.code, call: string_from(work.call), version: move version };
+}
+
+fn gc_unreadable(inout job: GcJob, item: GcVer, place: str) -> () ! alloc {
+  let what: String = ssv_join(item.call,"\n",place);
+  gc_fail(inout job,"fs",item.code,what);
+}
+
+// Current versions of the listed working files, a bounded number read at a time. State 5 marks an unreadable one.
+fn gc_versions(places: Vec<String>) -> Vec<GcVer> ! fs, alloc {
+  let n: i64 = len(places);
+  let mut found: Vec<GcVer> = vec_new::<GcVer>();
+  for i in 0..n invariant len(found) == i {
+    found = vec_push::<GcVer>(move found,GcVer { state: 0, code: 0, call: string_new(), version: string_new() });
+  }
+  if n == 0 { return move found; }
+  let workers: i64 = minimum(n,8);
+  par for i in 0..n workers workers { found[i] = gc_version_at(places,i); }
+  return move found;
+}
+
+// Stage this turn's files. Skip only the ones that changed since review.
+fn gc_version_map(keys: Vec<String>, values: Vec<String>) -> HashMap<String,String> ! alloc {
+  let mut versions: HashMap<String,String> = map_new::<String,String>();
+  for i in 0..len(keys) {
+    if i < len(values) && len(versions) < MAX_LEN-1 {
+      let key: String = string_from(vec_get::<String>(keys,i));
+      let value: String = string_from(vec_get::<String>(values,i));
+      versions = map_insert::<String,String>(move versions,move key,move value);
+    }
+  }
+  return move versions;
+}
+
+// One command per path batch, up to eight children at a time. Results keep the batch order.
+fn gc_batched(flag: Stop, inout job: GcJob, words: str, paths: Vec<String>) -> Vec<GcRan> ! proc, alloc {
+  let mut out: Vec<GcRan> = vec_new::<GcRan>();
+  let mut from: i64 = 0;
+  while from < len(paths) invariant 0 <= from && from <= len(paths) decreases len(paths)-from {
+    let start: i64 = from;
+    let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+    while from < len(paths) && len(specs) < 8
+      invariant start <= from && from <= len(paths) && len(specs) <= 8 && (len(specs) == 0 || start < from)
+      decreases len(paths)-from
+    {
+      let to: i64 = gc_batch_end(paths,from);
+      let args: Vec<String> = gc_batch_args(words,paths,from,to);
+      specs = vec_push::<GlSpec>(move specs,GlSpec { args: move args, ms: 30000, cap: GC_CAP, data: string_new() });
+      from = to;
+    }
+    if !gc_ok(job) || len(out) >= MAX_LEN-16 { break; }
+    if len(specs) == 1 {
+      let spec: GlSpec = vec_remove::<GlSpec>(inout specs,0);
+      let ran: GcRan = gc_run_args(flag,inout job,spec.args);
+      out = vec_push::<GcRan>(move out,move ran);
+    } else if len(specs) >= 2 && len(specs) <= 8 {
+      let ready: Vec<GlReady> = gc_specs_run(flag,inout job,specs);
+      for i in 0..len(ready) {
+        if len(out) >= MAX_LEN-1 { break; }
+        let item: ref GlReady = vec_get::<GlReady>(ready,i);
+        let mut text: [u8] = alloc(0,0);
+        gj_bytes(inout text,item.ran.out);
+        let mut err: [u8] = alloc(0,0);
+        gj_bytes(inout err,item.ran.err);
+        out = vec_push::<GcRan>(move out,GcRan { code: item.ran.code, late: item.ran.late, full: item.ran.full, out: move text, err: move err });
+      }
+    }
+  }
+  return move out;
+}
+
+// Rename sources of the files being added that are still indexed and no longer on disk.
+fn gc_gone_olds(flag: Stop, inout job: GcJob, q: GcAsk, current: Vec<String>, added: HashMap<String,bool>) -> Vec<String> ! proc, fs, alloc {
+  let win: bool = is_windows();
+  let mut gone: Vec<String> = vec_new::<String>();
+  let pairs: Vec<String> = gc_renames(flag,inout job,q.folder_rel);
+  let mut olds: Vec<String> = vec_new::<String>();
+  let mut wanted: HashMap<String,bool> = map_new::<String,bool>();
+  let mut sources: HashMap<String,String> = map_new::<String,String>();
+  let mut at_pair: i64 = 0;
+  while at_pair < len(pairs)-1 invariant 0 <= at_pair decreases len(pairs)-at_pair {
+    let key: String = string_from(vec_get::<String>(pairs,at_pair));
+    if !map_contains::<String,String>(sources,key) && len(sources) < MAX_LEN-1 {
+      let value: String = gc_at(pairs,at_pair+1);
+      sources = map_insert::<String,String>(move sources,move key,move value);
+    }
+    at_pair = at_pair+2;
+  }
+  for i in 0..len(current) {
+    let mut old: String = string_new();
+    let added_path: ref str = vec_get::<String>(current,i);
+    if let Some(source) = map_get::<String,String>(sources,added_path) { old = string_from(source); }
+    if len(old) == 0 || map_contains::<String,bool>(wanted,old) || map_contains::<String,bool>(added,old) { continue; }
+    wanted = gc_keyed(move wanted,string_from(old));
+    olds = gl_push(move olds,old);
+  }
+  let mut indexed: HashMap<String,bool> = map_new::<String,bool>();
+  let listed: Vec<GcRan> = gc_batched(flag,inout job,"ls-files -z --",olds);
+  if !gc_ok(job) { return move gone; }
+  for b in 0..len(listed) {
+    let ran: ref GcRan = vec_get::<GcRan>(listed,b);
+    if ran.code != 0 { gc_problem(inout job,"problem:index",ran); return move gone; }
+    let names: Vec<String> = gc_records(ran.out);
+    for i in 0..len(names) {
+      let name: String = string_from(vec_get::<String>(names,i));
+      if len(name) > 0 { indexed = gc_keyed(move indexed,move name); }
+    }
+  }
+  for i in 0..len(olds) {
+    let old: ref str = vec_get::<String>(olds,i);
+    if !map_contains::<String,bool>(indexed,old) { continue; }
+    let place: String = gc_abs(win,q.top,old);
+    if !gc_exists(place) { gone = gl_push(move gone,old); }
+  }
+  return move gone;
+}
+
+fn gc_stage_files(flag: Stop, inout job: GcJob, q: GcAsk, folder: str, inout o: [u8]) -> () ! proc, fs, alloc {
+  let win: bool = is_windows();
+  let mut given: Vec<String> = vec_new::<String>();
+  let mut paths: Vec<String> = vec_new::<String>();
+  let mut places: Vec<String> = vec_new::<String>();
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(q.paths) {
+    let mut abs: String = string_new();
+    let mut path: String = string_new();
+    if !gc_target(inout job,folder,q.top,q.folder_rel,vec_get::<String>(q.paths,i),inout abs,inout path) { return; }
+    if map_contains::<String,bool>(seen,path) { continue; }
+    seen = gc_keyed(move seen,string_from(path));
+    given = gl_push(move given,vec_get::<String>(q.paths,i));
+    paths = gl_push(move paths,path);
+    places = gl_push(move places,abs);
+  }
+  let mut conflicted: bool = false;
+  let unmerged: Vec<GcRan> = gc_batched(flag,inout job,"ls-files -u -z --",paths);
+  if !gc_ok(job) { return; }
+  for b in 0..len(unmerged) {
+    let ran: ref GcRan = vec_get::<GcRan>(unmerged,b);
+    if ran.code != 0 { gc_problem(inout job,"problem:index",ran); return; }
+    if len(ran.out) > 0 { conflicted = true; }
+  }
+  if conflicted { gc_fail(inout job,"stageConflict",0,""); return; }
+  let versions: HashMap<String,String> = gc_version_map(q.version_keys,q.version_values);
+  let mut stale: Vec<String> = vec_new::<String>();
+  let mut staged: Vec<String> = vec_new::<String>();
+  let mut current: Vec<String> = vec_new::<String>();
+  let mut wanted_at: Vec<i64> = vec_new::<i64>();
+  let mut reviewed: Vec<String> = vec_new::<String>();
+  let mut expected: Vec<String> = vec_new::<String>();
+  for i in 0..len(paths) {
+    if i >= len(given) || i >= len(places) { break; }
+    let mut key: String = string_from(vec_get::<String>(given,i));
+    if !map_contains::<String,String>(versions,key) { let other: String = string_from(vec_get::<String>(paths,i)); key = move other; }
+    if let Some(version) = map_get::<String,String>(versions,key) {
+      if len(wanted_at) < MAX_LEN-1 && len(reviewed) < MAX_LEN-1 && len(expected) < MAX_LEN-1 {
+        wanted_at = vec_push::<i64>(move wanted_at,i);
+        reviewed = gl_push(move reviewed,vec_get::<String>(places,i));
+        expected = gl_push(move expected,version);
+      }
+    }
+  }
+  let now: Vec<GcVer> = gc_versions(reviewed);
+  for i in 0..len(now) {
+    if i >= len(reviewed) { break; }
+    let item: ref GcVer = vec_get::<GcVer>(now,i);
+    if item.state == 5 { gc_unreadable(inout job,item,vec_get::<String>(reviewed,i)); return; }
+  }
+  let mut next: i64 = 0;
+  for i in 0..len(paths) invariant 0 <= next && next <= i {
+    if i >= len(given) || i >= len(places) { break; }
+    let mut same: bool = true;
+    if next < len(wanted_at) && vec_get::<i64>(wanted_at,next) == i {
+      if next < len(now) && next < len(expected) { same = string_eq(vec_get::<GcVer>(now,next).version,vec_get::<String>(expected,next)); }
+      next = next+1;
+    }
+    if same {
+      current = gl_push(move current,vec_get::<String>(paths,i));
+      staged = gl_push(move staged,vec_get::<String>(given,i));
+    } else {
+      stale = gl_push(move stale,vec_get::<String>(given,i));
+    }
+  }
+  if len(current) > 0 {
+    let mut adding: Vec<String> = vec_new::<String>();
+    let mut added: HashMap<String,bool> = map_new::<String,bool>();
+    for i in 0..len(current) {
+      adding = gl_push(move adding,vec_get::<String>(current,i));
+      added = gc_keyed(move added,string_from(vec_get::<String>(current,i)));
+    }
+    // As for one file, a rename destination takes its old deletion only when indexed and gone from disk.
+    if q.head {
+      let olds: Vec<String> = gc_gone_olds(flag,inout job,q,current,added);
+      for i in 0..len(olds) { adding = gl_push(move adding,vec_get::<String>(olds,i)); }
+    }
+    if !gc_ok(job) { return; }
+    let mut at: i64 = 0;
+    while at < len(adding) invariant 0 <= at && at <= len(adding) decreases len(adding)-at {
+      let to: i64 = gc_batch_end(adding,at);
+      let none: [u8] = alloc(0,0);
+      let ran: GcRan = gc_git(flag,inout job,gc_batch_args("add -A --",adding,at,to),none,true,60000,GC_CAP,0);
+      if !gc_ok(job) { return; }
+      if ran.code != 0 { gc_problem(inout job,"problem:stage",ran); return; }
+      at = to;
+    }
+  }
+  gj(inout o,"{\"stagedFiles\":{\"staged\":"); gl_strings(inout o,staged);
+  gj(inout o,",\"stale\":"); gl_strings(inout o,stale);
+  gj(inout o,"}}");
+}
+
+fn gc_stage_all(flag: Stop, inout job: GcJob, q: GcAsk, folder: str, inout o: [u8]) -> () ! proc, fs, alloc {
+  let stage: bool = string_eq(q.op,"stage-all");
+  let spec: ref str = if len(q.folder_rel) > 0 { q.folder_rel } else { "." };
+  if stage {
+    let conflicts: GcRan = gc_one(flag,inout job,"diff --name-only -z --diff-filter=U --",spec);
+    if !gc_ok(job) { return; }
+    if len(conflicts.out) > 0 { gc_fail(inout job,"stageAllConflict",0,""); return; }
+    // Reviewed files are staged only at the reviewed version. If any changed, stage nothing.
+    let mut places: Vec<String> = vec_new::<String>();
+    for i in 0..len(q.version_keys) {
+      if i >= len(q.version_values) { break; }
+      let mut abs: String = string_new();
+      let mut path: String = string_new();
+      if !gc_target(inout job,folder,q.top,q.folder_rel,vec_get::<String>(q.version_keys,i),inout abs,inout path) { break; }
+      places = gl_push(move places,abs);
+    }
+    // The first listed file with a problem decides, so a refused path waits for the reviews before it.
+    let refused: String = string_from(job.fail);
+    job.fail = string_new();
+    let now: Vec<GcVer> = gc_versions(places);
+    for i in 0..len(now) {
+      if i >= len(places) || i >= len(q.version_values) || i >= len(q.version_keys) { break; }
+      let item: ref GcVer = vec_get::<GcVer>(now,i);
+      if item.state == 5 { gc_unreadable(inout job,item,vec_get::<String>(places,i)); return; }
+      if !string_eq(item.version,vec_get::<String>(q.version_values,i)) {
+        gc_fail(inout job,"stageAllStale",0,vec_get::<String>(q.version_keys,i));
+        return;
+      }
+    }
+    if len(refused) > 0 { job.fail = move refused; return; }
+  }
+  let words: ref str = if stage { "add -A --" } else if q.head { "reset -q HEAD --" } else { "rm --cached -q -r --ignore-unmatch --" };
+  let none: [u8] = alloc(0,0);
+  let ran: GcRan = gc_git(flag,inout job,gl_push(gl_args(words),spec),none,true,60000,GC_CAP,0);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 { gc_problem(inout job,if stage { "problem:stageAll" } else { "problem:unstageAll" },ran); return; }
+  gc_done(inout o);
+}
+
+// Commit and remotes
+
+fn gc_commit(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  let staged: GcRan = gc_words(flag,inout job,"diff --cached --name-only -z --no-renames");
+  if !gc_ok(job) { return; }
+  if staged.code != 0 { gc_problem(inout job,"problem:staged",staged); return; }
+  let records: Vec<String> = gc_records(staged.out);
+  let mut count: i64 = 0;
+  let mut outside: i64 = 0;
+  let mut first: Vec<String> = vec_new::<String>();
+  for i in 0..len(records) invariant 0 <= count && count <= i && 0 <= outside && outside <= i {
+    let path: ref str = vec_get::<String>(records,i);
+    if len(path) == 0 { continue; }
+    count = count+1;
+    if len(q.folder_rel) == 0 || gc_under(path,q.folder_rel) { continue; }
+    outside = outside+1;
+    if len(first) < 5 { first = gl_push(move first,path); }
+  }
+  if count == 0 { gj(inout o,"{\"nothing\":true}"); return; }
+  if outside > 0 {
+    gj(inout o,"{\"outside\":"); let n: String = gh_int(outside); gj(inout o,n);
+    gj(inout o,",\"first\":"); gl_strings(inout o,first); gj(inout o,"}");
+    return;
+  }
+  let typed: ref str = q.text;
+  let message: ref [u8] = str_bytes(typed);
+  let ran: GcRan = gc_git(flag,inout job,gl_args("commit -q -F -"),message,true,120000,GC_CAP,6000);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 {
+    let output: ref [u8] = gh_trim(ran.err);
+    gj(inout o,"{\"failed\":"); let kind: String = gh_int(gc_commit_kind(output,ran.late)); gj(inout o,kind);
+    let text: String = lossy(output);
+    gl_prop(inout o,"output",text); gj(inout o,"}");
+    return;
+  }
+  let log: GcRan = gc_words(flag,inout job,"log -1 --format=%h%x00%s");
+  if !gc_ok(job) { return; }
+  let line: ref [u8] = gh_trim(log.out);
+  let mut at: i64 = 0;
+  let hash: String = lossy(gl_next(line,inout at,0));
+  let mut summary: String = string_new();
+  if at <= len(line) { let field: ref [u8] = gl_next(line,inout at,0); summary = lossy(field); }
+  gj(inout o,"{\"hash\":"); gl_q(inout o,hash); gl_prop(inout o,"summary",summary); gj(inout o,"}");
+}
+
+fn gc_env_set(call: ToolCall, name: str) -> bool {
+  for i in 0..len(call.names) {
+    if i < len(call.values) && string_eq(vec_get::<String>(call.names,i),name) { return len(vec_get::<String>(call.values,i)) > 0; }
+  }
+  return false;
+}
+
+// Unless the user set an SSH command, fail instead of prompting for a password or host confirmation.
+fn gc_remote_env(flag: Stop, inout job: GcJob) -> () ! proc, alloc {
+  if gc_env_set(job.call,"GIT_SSH_COMMAND") || gc_env_set(job.call,"GIT_SSH") { return; }
+  let ran: GcRan = gc_words(flag,inout job,"config --get core.sshCommand");
+  if ran.code == 0 || !gc_ok(job) { return; }
+  if len(job.call.names) >= MAX_LEN-1 || len(job.call.values) != len(job.call.names) { return; }
+  let mut found: bool = false;
+  let count: i64 = len(job.call.names);
+  for i in 0..count invariant count == len(job.call.names) && len(job.call.values) == count {
+    if string_eq(vec_get::<String>(job.call.names,i),"GIT_SSH_COMMAND") {
+      job.call.values[i] = string_from("ssh -o BatchMode=yes");
+      found = true;
+    }
+  }
+  if found || len(job.call.names) >= MAX_LEN-1 || len(job.call.values) >= MAX_LEN-1 { return; }
+  job.call.names = vec_push::<String>(move job.call.names,string_from("GIT_SSH_COMMAND"));
+  job.call.values = vec_push::<String>(move job.call.values,string_from("ssh -o BatchMode=yes"));
+}
+
+fn gc_push(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  if len(q.branch) == 0 { gj(inout o,"{\"detached\":true}"); return; }
+  let upstream: GcRan = gc_words(flag,inout job,"rev-parse --abbrev-ref --symbolic-full-name @{upstream}");
+  if !gc_ok(job) { return; }
+  let mut args: Vec<String> = gl_args("push");
+  let mut remote: String = string_new();
+  let mut set: bool = false;
+  let tracked: String = gc_text(upstream.out);
+  if upstream.code == 0 && len(tracked) > 0 {
+    let key: String = ssv_join("branch.",q.branch,".remote");
+    let configured: GcRan = gc_one(flag,inout job,"config --get",key);
+    if !gc_ok(job) { return; }
+    let name: String = gc_text(configured.out);
+    if len(name) > 0 { remote = move name; }
+    else {
+      let upstream_text: ref str = tracked;
+      let b: ref [u8] = str_bytes(upstream_text);
+      let slash: i64 = find_byte(b,47,0,len(b));
+      let first: String = lossy(subview(b,0,slash));
+      remote = move first;
+    }
+  } else {
+    let listed: GcRan = gc_words(flag,inout job,"remote");
+    if !gc_ok(job) { return; }
+    let remotes: Vec<String> = gc_lines(listed.out);
+    if len(remotes) == 0 { gj(inout o,"{\"noRemote\":true}"); return; }
+    if len(remotes) == 1 { let only: String = string_from(vec_get::<String>(remotes,0)); remote = move only; }
+    else if gl_has(remotes,"origin") { remote = string_from("origin"); }
+    else { gj(inout o,"{\"ambiguous\":"); gl_strings(inout o,remotes); gj(inout o,"}"); return; }
+    args = gl_push(gl_push(gl_args("push -u"),remote),"HEAD");
+    set = true;
+  }
+  gc_remote_env(flag,inout job);
+  let none: [u8] = alloc(0,0);
+  let ran: GcRan = gc_git(flag,inout job,args,none,true,90000,GC_CAP,6000);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 {
+    let output: ref [u8] = gh_trim(ran.err);
+    let text: String = lossy(output);
+    gj(inout o,"{\"failed\":"); let kind: String = gh_int(gc_push_kind(text,ran.late)); gj(inout o,kind);
+    gl_prop(inout o,"output",text);
+    let command: String = if set { ssv_join("git push -u ",remote," HEAD") } else { string_from("git push") };
+    gl_prop(inout o,"command",command); gj(inout o,"}");
+    return;
+  }
+  gj(inout o,"{\"remote\":"); gl_q(inout o,remote);
+  gj(inout o,",\"upstreamSet\":"); gl_bool(inout o,set); gj(inout o,"}");
+}
+
+fn gc_known() -> GlKnown ! alloc {
+  return GlKnown { tried: false, refs: false, rows: vec_new::<String>(), lower: vec_new::<String>(),
+    upstream: string_new(), upstream_track: string_new(), push: string_new(), push_track: string_new(),
+    configured: false, config: vec_new::<String>(), listed: false, remotes: vec_new::<String>(),
+    has_up: false, up_ref: string_new(), up_remote: string_new(), full: string_new(), up_oid: string_new(), up_exists: false,
+    has_push: false, remote: string_new(), target: string_new(), source: string_new(), push_oid: string_new(), push_exists: false };
+}
+
+// Tracking and push targets as the history view resolves them.
+fn gc_targets(flag: Stop, inout job: GcJob, branch: str, up: bool, push: bool, inout k: GlKnown) -> () ! proc, alloc {
+  if !gc_ok(job) { return; }
+  let call: ToolCall = gc_copy_call(job.call);
+  let mut reader: GlJob = GlJob { call: move call, failed: false, ready: vec_new::<GlReady>() };
+  gl_targets(flag,inout reader,branch,up,push,false,"",inout k);
+  if reader.failed { gc_fail(inout job,"missing",0,""); }
+}
+
+// The common Git directory shared by worktrees, as a key for app fetch results.
+fn gc_common_key(raw: str, top: str, linux: bool) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  let abs: String = if w_absolute(win,raw) { string_from(raw) } else { join(win,top,raw) };
+  let mut err: i64 = 0;
+  let real: String = realpath(abs,inout err);
+  let path: String = if err == 0 { move real } else { move abs };
+  if linux { return move path; }
+  return text_lower(path);
+}
+
+fn gc_fetch_result(inout o: [u8], key: str, code: str, output: str, done: Vec<String>) -> () ! alloc {
+  gj(inout o,"{\"key\":"); gl_q(inout o,key);
+  gl_prop(inout o,"code",code); gl_prop(inout o,"output",output);
+  gj(inout o,",\"remotes\":"); gl_strings(inout o,done); gj(inout o,"}");
+}
+
+fn gc_failure(inout o: [u8], code: str, output: str) -> () ! alloc {
+  gj(inout o,"{\"gitFailure\":"); gl_q(inout o,code); gl_prop(inout o,"output",output); gj(inout o,"}");
+}
+
+// Fetch the upstream and push remotes, or the sole remote. Never prune.
+fn gc_fetch(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, fs, alloc {
+  let mut targets: Vec<String> = vec_new::<String>();
+  if len(q.branch) > 0 {
+    let mut up: GlKnown = gc_known();
+    gc_targets(flag,inout job,q.branch,true,false,inout up);
+    if len(up.up_remote) > 0 && !string_eq(up.up_remote,".") { targets = gl_push(move targets,up.up_remote); }
+    let mut push: GlKnown = gc_known();
+    gc_targets(flag,inout job,q.branch,false,true,inout push);
+    if len(push.remote) > 0 && !gl_has(targets,push.remote) { targets = gl_push(move targets,push.remote); }
+  }
+  if !gc_ok(job) { return; }
+  if len(targets) == 0 {
+    let listed: GcRan = gc_words(flag,inout job,"remote");
+    let names: Vec<String> = gc_lines(listed.out);
+    if len(names) == 1 { targets = gl_push(move targets,vec_get::<String>(names,0)); }
+  }
+  let mut usable: Vec<String> = vec_new::<String>();
+  for i in 0..len(targets) {
+    if !wr_starts(vec_get::<String>(targets,i),"-") { usable = gl_push(move usable,vec_get::<String>(targets,i)); }
+  }
+  if !gc_ok(job) { return; }
+  if len(usable) == 0 { gc_failure(inout o,"no-upstream",""); return; }
+  let common: GcRan = gc_words(flag,inout job,"rev-parse --git-common-dir");
+  if !gc_ok(job) { return; }
+  let raw: String = gc_text(common.out);
+  let key: String = gc_common_key(raw,q.top,q.linux);
+  gc_remote_env(flag,inout job);
+  let mut done: Vec<String> = vec_new::<String>();
+  for i in 0..len(usable) {
+    let none: [u8] = alloc(0,0);
+    let args: Vec<String> = gl_push(gl_args("fetch --no-prune --no-prune-tags"),vec_get::<String>(usable,i));
+    let ran: GcRan = gc_git(flag,inout job,args,none,true,90000,GC_CAP,6000);
+    if !gc_ok(job) { return; }
+    if ran.code != 0 {
+      let code: String = gc_remote_code(ran.err,ran.late);
+      let output: String = gc_output(ran.err);
+      gc_fetch_result(inout o,key,code,output,done);
+      return;
+    }
+    done = gl_push(move done,vec_get::<String>(usable,i));
+  }
+  gc_fetch_result(inout o,key,"","",done);
+}
+
+// Fast-forward only to the confirmed upstream. --no-overwrite-ignore keeps ignored files such as .env.
+fn gc_pull(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  if len(q.branch) == 0 || !q.head { gc_failure(inout o,"detached",""); return; }
+  let mut up: GlKnown = gc_known();
+  gc_targets(flag,inout job,q.branch,true,false,inout up);
+  if !gc_ok(job) { return; }
+  if len(up.up_remote) == 0 || len(up.up_oid) == 0 { gc_failure(inout o,"no-upstream",""); return; }
+  let status: GcRan = gc_words(flag,inout job,"status --porcelain=v2 -z --untracked-files=no");
+  if !gc_ok(job) { return; }
+  if status.code != 0 { gc_problem(inout job,"problem:status",status); return; }
+  let merging: GcRan = gc_words(flag,inout job,"rev-parse -q --verify MERGE_HEAD");
+  if !gc_ok(job) { return; }
+  let mut unmerged: bool = false;
+  let mut dirty: bool = false;
+  let mut at: i64 = 0;
+  while at < len(status.out) invariant 0 <= at && at <= len(status.out)+1 decreases len(status.out)-at {
+    let line: ref [u8] = gl_next(status.out,inout at,0);
+    if len(line) < 2 || line[1] != 32 { continue; }
+    if line[0] == 117 { unmerged = true; }
+    if line[0] == 49 || line[0] == 50 { dirty = true; }
+  }
+  if merging.code == 0 || unmerged { gc_failure(inout o,"conflict",""); return; }
+  if dirty { gc_failure(inout o,"dirty",""); return; }
+  let now: GcRan = gc_words(flag,inout job,"rev-parse --verify -q HEAD");
+  if !gc_ok(job) { return; }
+  let head: String = gc_text(now.out);
+  if !string_eq(head,q.expect_head) || !string_eq(up.up_oid,q.expect_upstream) { gc_failure(inout o,"target-changed",""); return; }
+  let range: String = ssv_join(head,"..",up.up_oid);
+  let incoming: GcRan = gc_run_args(flag,inout job,gl_push(gl_push(gl_args("rev-list --count"),range),"--"));
+  if !gc_ok(job) { return; }
+  let digits: ref [u8] = gh_trim(incoming.out);
+  let count: i64 = if len(digits) == 0 { 0 } else { gl_num(digits,-1) };
+  if incoming.code != 0 || count < 0 { gc_problem(inout job,"problem:incoming",incoming); return; }
+  let from: String = string_from(up.up_ref);
+  if count == 0 {
+    gj(inout o,"{\"from\":"); gl_q(inout o,from); gj(inout o,",\"count\":0"); gl_prop(inout o,"head",head); gj(inout o,"}");
+    return;
+  }
+  // Fast-forward requires HEAD to be an ancestor of the upstream (0 yes, 1 no).
+  let related: GcRan = gc_run_args(flag,inout job,gl_push(gl_push(gl_args("merge-base --is-ancestor"),head),up.up_oid));
+  if !gc_ok(job) { return; }
+  if related.code == 1 { gc_failure(inout o,"diverged",""); return; }
+  if related.code != 0 { gc_problem(inout job,"problem:ancestor",related); return; }
+  let none: [u8] = alloc(0,0);
+  // Promise: only what was shown for confirmation is taken in.
+  assert string_eq(head,q.expect_head) && string_eq(up.up_oid,q.expect_upstream);
+  let args: Vec<String> = gl_push(gl_args("merge --ff-only --no-overwrite-ignore"),up.up_oid);
+  let ran: GcRan = gc_git(flag,inout job,args,none,true,120000,GC_CAP,6000);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 {
+    let code: ref str = if gc_any(ran.err,"untracked working tree files would be overwritten") { "overwrite-untracked" }
+      else if gc_any(ran.err,"local changes to the following files would be overwritten") { "dirty" }
+      else if gc_any(ran.err,"not possible to fast-forward|diverging") { "diverged" }
+      else if gc_any(ran.err,"unmerged|conflict") { "conflict" }
+      else { "other" };
+    let output: String = gc_output(ran.err);
+    gc_failure(inout o,code,output);
+    return;
+  }
+  let after: GcRan = gc_words(flag,inout job,"rev-parse --verify -q HEAD");
+  if !gc_ok(job) { return; }
+  let mut landed: String = gc_text(after.out);
+  if len(landed) == 0 { let oid: String = string_from(up.up_oid); landed = move oid; }
+  gj(inout o,"{\"from\":"); gl_q(inout o,from);
+  gj(inout o,",\"count\":"); let n: String = gh_int(count); gj(inout o,n);
+  gl_prop(inout o,"head",landed); gj(inout o,"}");
+}
+
+fn gc_url_args(remote: str, push: bool) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = gl_args("remote get-url");
+  if push { args = gl_push(move args,"--push"); }
+  return gl_push(gl_push(move args,"--all"),remote);
+}
+
+// Effective URLs after insteadOf and multiple pushurl entries, without user info.
+fn gc_urls(out: [u8], code: i64) -> Vec<String> ! alloc {
+  let mut urls: Vec<String> = vec_new::<String>();
+  if code != 0 { return move urls; }
+  let lines: Vec<String> = gc_lines(out);
+  for i in 0..len(lines) {
+    let clean: [u8] = gc_strip_user(str_bytes(vec_get::<String>(lines,i)));
+    let url: String = lossy(clean);
+    urls = gl_push(move urls,url);
+  }
+  return move urls;
+}
+
+fn gc_read_urls(flag: Stop, inout job: GcJob, remote: str) -> Vec<String> ! proc, alloc {
+  let ran: GcRan = gc_run_args(flag,inout job,gc_url_args(remote,true));
+  return gc_urls(ran.out,ran.code);
+}
+
+// Push only to the confirmed target while HEAD and the destination URLs are as shown. Never force.
+fn gc_push_target(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  if len(q.branch) == 0 || !q.head { gc_failure(inout o,"detached",""); return; }
+  let listed: GcRan = gc_words(flag,inout job,"remote");
+  if !gc_ok(job) { return; }
+  let names: Vec<String> = gc_lines(listed.out);
+  if wr_starts(q.remote,"-") || !gl_has(names,q.remote) { gc_failure(inout o,"target-changed",""); return; }
+  let named: GcRan = gc_one(flag,inout job,"check-ref-format --branch",q.target);
+  if !gc_ok(job) { return; }
+  let checked: String = gc_text(named.out);
+  if named.code != 0 || !string_eq(checked,q.target) { gc_failure(inout o,"other",""); return; }
+  let now: GcRan = gc_words(flag,inout job,"rev-parse --verify -q HEAD");
+  if !gc_ok(job) { return; }
+  let head: String = gc_text(now.out);
+  if !string_eq(head,q.oid) { gc_failure(inout o,"target-changed",""); return; }
+  let urls: Vec<String> = gc_read_urls(flag,inout job,q.remote);
+  if !gc_ok(job) { return; }
+  let mut same: bool = len(urls) == len(q.urls);
+  if same {
+    for i in 0..len(urls) {
+      if i >= len(q.urls) { break; }
+      let clean: [u8] = gc_strip_user(str_bytes(vec_get::<String>(q.urls,i)));
+      let shown: String = lossy(clean);
+      if !string_eq(vec_get::<String>(urls,i),shown) { same = false; }
+    }
+  }
+  if !same { gc_failure(inout o,"target-changed",""); return; }
+  let mut up: GlKnown = gc_known();
+  gc_targets(flag,inout job,q.branch,true,false,inout up);
+  let had: bool = len(up.up_remote) > 0;
+  gc_remote_env(flag,inout job);
+  let none: [u8] = alloc(0,0);
+  // Promise: the pushed commit is the confirmed one.
+  assert string_eq(head,q.oid);
+  let spec: String = ssv_join(q.oid,":refs/heads/",q.target);
+  let args: Vec<String> = gl_push(gl_push(gl_args("push"),q.remote),spec);
+  let ran: GcRan = gc_git(flag,inout job,args,none,true,90000,GC_CAP,6000);
+  if !gc_ok(job) { return; }
+  if ran.code != 0 {
+    let code: String = gc_remote_code(ran.err,ran.late);
+    let output: String = gc_output(ran.err);
+    gc_failure(inout o,code,output);
+    return;
+  }
+  let mut set: bool = false;
+  if !had {
+    let name: String = ssv_join(q.remote,"/",q.target);
+    let value: String = sp_text("--set-upstream-to=",name);
+    let done: GcRan = gc_one(flag,inout job,"branch",value);
+    set = done.code == 0;
+  }
+  if !gc_ok(job) { return; }
+  gj(inout o,"{\"upstreamSet\":"); gl_bool(inout o,set); gj(inout o,"}");
+}
+
+// A remote-tracking branch of the remote view.
+struct GcRemoteRef { name: String, remote: String, oid: String }
+
+fn gc_remote_ref(inout list: Vec<GcRemoteRef>, ref_name: str, oid: str, names: Vec<String>) -> () ! alloc {
+  let name: String = if wr_starts(ref_name,"refs/remotes/") { string_from(gl_strip(ref_name,"refs/remotes/")) } else { string_from(ref_name) };
+  let short: ref str = name;
+  let b: ref [u8] = str_bytes(short);
+  // The longest remote that prefixes the name, else the part before the first slash.
+  let mut size: i64 = -1;
+  let mut found: i64 = -1;
+  for i in 0..len(names) invariant -1 <= found && found < i {
+    let item: ref str = vec_get::<String>(names,i);
+    let w: i64 = len(item);
+    if w > size && w < len(b) && b[w] == 47 && wr_starts(name,item) { size = w; found = i; }
+  }
+  let mut remote: String = string_new();
+  if found >= 0 && found < len(names) { let got: String = string_from(vec_get::<String>(names,found)); remote = move got; }
+  else {
+    let slash: i64 = find_byte(b,47,0,len(b));
+    if slash < len(b) { let got: String = lossy(subview(b,0,slash)); remote = move got; }
+  }
+  if len(list) >= MAX_LEN-1 { return; }
+  list = vec_push::<GcRemoteRef>(move list,GcRemoteRef { name: move name, remote: move remote, oid: string_from(oid) });
+}
+
+fn gc_name_order(list: Vec<GcRemoteRef>, a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 || a >= len(list) || b >= len(list) { return 0; }
+  let left: ref str = vec_get::<GcRemoteRef>(list,a).name;
+  let right: ref str = vec_get::<GcRemoteRef>(list,b).name;
+  return u16_cmp(str_bytes(left),str_bytes(right));
+}
+
+// Remote URLs, upstream, push target and ahead/behind from stored remote refs, without fetching.
+fn gc_remote_rows(flag: Stop, inout job: GcJob, k: GlKnown) -> Vec<GcRemoteRef> ! proc, alloc {
+  // Keep all remote-tracking names even when they share a commit. Only symbolic refs (origin/HEAD) go.
+  let mut refs: Vec<GcRemoteRef> = vec_new::<GcRemoteRef>();
+  if k.refs {
+    let mut i: i64 = 0;
+    while i < len(k.rows)-3 invariant 0 <= i decreases len(k.rows)-i {
+      if len(vec_get::<String>(k.rows,i+3)) == 0 {
+        gc_remote_ref(inout refs,vec_get::<String>(k.rows,i),vec_get::<String>(k.rows,i+1),k.remotes);
+      }
+      i = i+4;
+    }
+  } else {
+    let listed: GcRan = gc_words(flag,inout job,"for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/remotes");
+    if !gc_ok(job) { return move refs; }
+    let mut at: i64 = 0;
+    while at < len(listed.out) invariant 0 <= at && at <= len(listed.out)+1 decreases len(listed.out)-at {
+      let row: ref [u8] = gl_next(listed.out,inout at,10);
+      let mut cut: i64 = 0;
+      let name: ref [u8] = gl_next(row,inout cut,0);
+      let oid: ref [u8] = gl_next(row,inout cut,0);
+      let symbol: ref [u8] = gl_next(row,inout cut,0);
+      if len(name) == 0 || len(oid) == 0 || len(symbol) > 0 { continue; }
+      let text: String = lossy(name);
+      let id: String = lossy(oid);
+      gc_remote_ref(inout refs,text,id,k.remotes);
+    }
+  }
+  return move refs;
+}
+
+// Four remotes at a time, both URL lists side by side. Keeps the URLs of the push remote.
+fn gc_remote_list(flag: Stop, inout job: GcJob, inout reader: GlJob, k: GlKnown, light: bool, take counting: Vec<GlSpec>, inout push_urls: Vec<String>, inout push_found: bool, inout o: [u8]) -> () ! proc, alloc {
+  let count: i64 = len(k.remotes);
+  let mut from: i64 = 0;
+  let mut ready: Vec<GlReady> = vec_new::<GlReady>();
+  let mut pending: Vec<GlSpec> = move counting;
+  while from < count invariant 0 <= from && from <= count && count == len(k.remotes) decreases count-from {
+    // The first batch keeps a slot free for the count.
+    let extra: bool = from == 0 && len(pending) == 1;
+    let to: i64 = minimum(count,from+(if extra { 3 } else { 4 }));
+    if !light {
+      let mut batch: Vec<GlSpec> = vec_new::<GlSpec>();
+      for i in from..to {
+        gl_spec(inout batch,gc_url_args(vec_get::<String>(k.remotes,i),false),30000,GC_CAP);
+        gl_spec(inout batch,gc_url_args(vec_get::<String>(k.remotes,i),true),30000,GC_CAP);
+      }
+      if extra {
+        let spec: GlSpec = vec_remove::<GlSpec>(inout pending,0);
+        if len(batch) < 8 { batch = vec_push::<GlSpec>(move batch,move spec); }
+      }
+      if len(batch) >= 2 && len(batch) <= 8 {
+        let mut got: Vec<GlReady> = gc_specs_run(flag,inout job,batch);
+        if extra && len(got) == 2*(to-from)+1 && len(got) > 0 && len(reader.ready) < MAX_LEN-1 {
+          let last: i64 = len(got)-1;
+          let counted: GlReady = vec_remove::<GlReady>(inout got,last);
+          reader.ready = vec_push::<GlReady>(move reader.ready,move counted);
+        }
+        ready = move got;
+      }
+      if !gc_ok(job) { return; }
+    }
+    for i in from..to {
+      let name: ref str = vec_get::<String>(k.remotes,i);
+      if i > 0 { gj(inout o,","); }
+      gj(inout o,"{\"name\":"); gl_q(inout o,name);
+      let slot: i64 = 2*(i-from);
+      let mut fetched: Vec<String> = vec_new::<String>();
+      let mut pushed: Vec<String> = vec_new::<String>();
+      if !light && slot >= 0 && slot+1 < len(ready) {
+        let first: Vec<String> = gc_urls(vec_get::<GlReady>(ready,slot).ran.out,vec_get::<GlReady>(ready,slot).ran.code);
+        let second: Vec<String> = gc_urls(vec_get::<GlReady>(ready,slot+1).ran.out,vec_get::<GlReady>(ready,slot+1).ran.code);
+        fetched = move first;
+        pushed = move second;
+      }
+      gj(inout o,",\"fetchUrls\":"); gl_strings(inout o,fetched);
+      gj(inout o,",\"pushUrls\":"); gl_strings(inout o,pushed);
+      gj(inout o,"}");
+      if !push_found && string_eq(name,k.remote) {
+        push_found = true;
+        push_urls = move pushed;
+      }
+    }
+    from = to;
+  }
+}
+
+fn gc_remote_branches(inout o: [u8], refs: Vec<GcRemoteRef>) -> () ! alloc {
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(refs) { if len(order) < MAX_LEN-1 { order = vec_push::<i64>(move order,i); } }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 { return gc_name_order(refs,a,b); });
+  gj(inout o,",\"remoteBranches\":[");
+  for j in 0..minimum(len(order),2000) {
+    let at: i64 = vec_get::<i64>(order,j);
+    if at < 0 || at >= len(refs) { continue; }
+    let item: ref GcRemoteRef = vec_get::<GcRemoteRef>(refs,at);
+    if j > 0 { gj(inout o,","); }
+    gj(inout o,"{\"name\":"); gl_q(inout o,item.name);
+    gl_prop(inout o,"remote",item.remote); gl_prop(inout o,"oid",item.oid);
+    gj(inout o,"}");
+  }
+  gj(inout o,"]");
+}
+
+// Without an app fetch record the FETCH_HEAD time stands in.
+fn gc_fetched_at(inout o: [u8], top: str, fetch_head: str) -> () ! fs, alloc {
+  if len(fetch_head) == 0 { return; }
+  let win: bool = is_windows();
+  let place: String = if w_absolute(win,fetch_head) { string_from(fetch_head) } else { join(win,top,fetch_head) };
+  let mut err: i64 = 0;
+  let real: String = realpath(place,inout err);
+  if err != 0 { return; }
+  if let Some(info) = lstat(real,inout err) {
+    if info.kind == 1 {
+      let at: f64 = f64_round(info.mtime_ms);
+      if at >= -8640000000000000.0 && at <= 8640000000000000.0 { gl_number(inout o,"fetchedAt",i64(at)); }
+    }
+  }
+}
+
+fn gc_remote(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, fs, alloc {
+  if !gc_ok(job) { return; }
+  let branch: ref str = if q.head { q.branch } else { "" };
+  let call: ToolCall = gc_copy_call(job.call);
+  let mut reader: GlJob = GlJob { call: move call, failed: false, ready: vec_new::<GlReady>() };
+  let mut k: GlKnown = gc_known();
+  let mut specs: Vec<GlSpec> = vec_new::<GlSpec>();
+  gl_spec(inout specs,gl_remote_args(),30000,GC_CAP);
+  if len(branch) > 0 { gl_spec(inout specs,gl_config_args(),10000,GL_OUT); }
+  gl_spec(inout specs,gl_refs_args(branch),30000,GC_CAP);
+  if !q.light { gl_spec(inout specs,gl_args("rev-parse --git-common-dir --git-path FETCH_HEAD"),30000,GC_CAP); }
+  gl_prefetch(flag,inout reader,specs);
+  gl_remotes(flag,inout reader,inout k);
+  if len(branch) > 0 { gl_config(flag,inout reader,inout k); }
+  k.configured = true;
+  gl_refs(flag,inout reader,branch,inout k);
+  let mut key: String = string_new();
+  let mut fetch_head: String = string_new();
+  if !q.light {
+    let common: GlRan = gl_run(flag,inout reader,gl_args("rev-parse --git-common-dir --git-path FETCH_HEAD"),30000,GC_CAP,"");
+    let mut at: i64 = 0;
+    let raw: String = gc_text(gl_next(common.out,inout at,10));
+    let mut head: String = string_new();
+    if at <= len(common.out) { let field: ref [u8] = gl_next(common.out,inout at,10); head = gc_text(field); }
+    let real: String = gc_common_key(raw,q.top,q.linux);
+    key = move real;
+    fetch_head = move head;
+  }
+  if reader.failed { gc_fail(inout job,"missing",0,""); return; }
+  let refs: Vec<GcRemoteRef> = gc_remote_rows(flag,inout job,k);
+  if !gc_ok(job) { return; }
+  gj(inout o,"{\"git\":"); gl_q(inout o,if q.head { "ok" } else { "empty" });
+  if len(q.branch) > 0 { gl_prop(inout o,"branch",q.branch); }
+  gj(inout o,",\"remotes\":[");
+  let mut push_urls: Vec<String> = vec_new::<String>();
+  let mut push_found: bool = false;
+  if len(branch) > 0 {
+    reader.failed = false;
+    gl_targets(flag,inout reader,branch,true,true,false,"",inout k);
+  }
+  // A count the refs cannot answer starts together with the first URL reads.
+  let mut counting: Vec<GlSpec> = vec_new::<GlSpec>();
+  if len(branch) > 0 && !q.light && k.refs && len(k.remote) > 0 {
+    let base: String = gl_base(k);
+    if !(k.push_exists && string_eq(k.push,base) && !string_eq(k.push_track,"gone")) {
+      gl_spec(inout counting,gl_range_args(true,"HEAD",base),10000,4096);
+    }
+  }
+  gc_remote_list(flag,inout job,inout reader,k,q.light,move counting,inout push_urls,inout push_found,inout o);
+  if !gc_ok(job) { return; }
+  gj(inout o,"]");
+  if len(refs) > 0 { gc_remote_branches(inout o,refs); }
+  if q.head && len(q.head_oid) > 0 { gl_prop(inout o,"head",q.head_oid); }
+  if len(branch) > 0 {
+    if len(k.up_remote) > 0 { gj(inout o,",\"upstream\":"); gl_up_json(inout o,k,false); }
+    // Reuse the URLs when the push remote was read above.
+    if !push_found && len(k.remote) > 0 && !q.light {
+      let urls: Vec<String> = gc_read_urls(flag,inout job,k.remote);
+      push_urls = move urls;
+      if !gc_ok(job) { return; }
+    }
+    gj(inout o,",\"push\":{\"remote\":"); gl_q(inout o,k.remote);
+    gl_prop(inout o,"branch",k.target);
+    gj(inout o,",\"urls\":"); gl_strings(inout o,push_urls);
+    gl_prop(inout o,"source",k.source);
+    gj(inout o,",\"exists\":"); gl_bool(inout o,k.push_exists);
+    gj(inout o,"}");
+    gl_counts(flag,inout reader,k,true,k.refs,inout o);
+    if reader.failed { gc_fail(inout job,"missing",0,""); return; }
+  }
+  if !q.light {
+    gc_fetched_at(inout o,q.top,fetch_head);
+    gl_prop(inout o,"key",key);
+  }
+  gj(inout o,"}");
+}
+
+fn gc_counts_of(track: [u8], word: str) -> i64 ! alloc {
+  let text: String = lossy(track);
+  return gl_track(text,word);
+}
+
+// Header badge counts with the meaning of the remote view, from one for-each-ref when possible.
+fn gc_branch_name(name: [u8]) -> String ! alloc {
+  if len(name) >= 11 && starts(name,0,len(name),"refs/heads/") { return lossy(subview(name,11,len(name))); }
+  return lossy(name);
+}
+
+fn gc_badge(flag: Stop, inout job: GcJob, inout o: [u8]) -> () ! proc, alloc {
+  let ran: GcRan = gc_words(flag,inout job,"for-each-ref --points-at=HEAD --format=%(HEAD)%00%(refname)%00%(upstream)%00%(upstream:track,nobracket)%00%(push)%00%(push:track,nobracket) refs/heads");
+  if !gc_ok(job) { return; }
+  if ran.code != 0 {
+    if ran.code == 128 && gc_any(ran.err,"not a git repository") { gj(inout o,"{\"git\":\"none\"}"); return; }
+    if ran.code == 129 {
+      // Without commits HEAD cannot resolve. Otherwise this Git lacks --points-at.
+      if gc_any(ran.err,"malformed object name|unknown revision|ambiguous argument") { gj(inout o,"{\"git\":\"empty\"}"); return; }
+      gj(inout o,"{\"fallback\":true}");
+      return;
+    }
+    gc_problem(inout job,"problem:badge",ran);
+    return;
+  }
+  let mut at: i64 = 0;
+  while at < len(ran.out) invariant 0 <= at && at <= len(ran.out)+1 decreases len(ran.out)-at {
+    let row: ref [u8] = gl_next(ran.out,inout at,10);
+    let mut cut: i64 = 0;
+    let mark: ref [u8] = gl_next(row,inout cut,0);
+    if !gl_equal(mark,"*") { continue; }
+    let name: ref [u8] = gl_next(row,inout cut,0);
+    let upstream: ref [u8] = gl_next(row,inout cut,0);
+    let track: ref [u8] = gl_next(row,inout cut,0);
+    let push: ref [u8] = gl_next(row,inout cut,0);
+    let push_track: ref [u8] = gl_next(row,inout cut,0);
+    gj(inout o,"{\"git\":\"ok\"");
+    if len(upstream) > 0 && !gl_equal(track,"gone") {
+      gl_number(inout o,"ahead",gc_counts_of(track,"ahead "));
+      gl_number(inout o,"behind",gc_counts_of(track,"behind "));
+    }
+    if starts(push,0,len(push),"refs/remotes/") && !gl_equal(push_track,"gone") {
+      gl_number(inout o,"unpushed",gc_counts_of(push_track,"ahead "));
+    } else {
+      let branch: String = gc_branch_name(name);
+      let supplied: String = if len(push) > 0 && !gl_equal(push_track,"gone") { lossy(push) } else { string_new() };
+      let call: ToolCall = gc_copy_call(job.call);
+      let mut reader: GlJob = GlJob { call: move call, failed: false, ready: vec_new::<GlReady>() };
+      let mut k: GlKnown = gc_known();
+      gl_targets(flag,inout reader,branch,false,true,true,supplied,inout k);
+      if len(k.remote) > 0 {
+        let base: String = gl_base(k);
+        let n: i64 = gl_count(flag,inout reader,"HEAD",base);
+        if n >= 0 { gl_number(inout o,"unpushed",n); }
+      }
+      if reader.failed { gc_fail(inout job,"missing",0,""); return; }
+    }
+    gj(inout o,"}");
+    return;
+  }
+  // Detached HEAD has no current branch row.
+  gj(inout o,"{\"git\":\"ok\"}");
+}
+
+// Git directories of a folder, for the ref watcher.
+fn gc_layout(flag: Stop, inout job: GcJob, inout o: [u8]) -> () ! proc, alloc {
+  let ran: GcRan = gc_words(flag,inout job,"rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir");
+  if !gc_ok(job) { return; }
+  let win: bool = is_windows();
+  let text: ref [u8] = gh_trim(ran.out);
+  let mut at: i64 = 0;
+  let top: String = gc_text(gl_next(text,inout at,10));
+  let mut dir: String = string_new();
+  if at <= len(text) { let field: ref [u8] = gl_next(text,inout at,10); dir = gc_text(field); }
+  let mut common: String = string_new();
+  if at <= len(text) { let field: ref [u8] = gl_next(text,inout at,10); common = gc_text(field); }
+  if ran.code != 0 || !w_absolute(win,top) || !w_absolute(win,dir) || !w_absolute(win,common) { gj(inout o,"{}"); return; }
+  gj(inout o,"{\"top\":"); gl_q(inout o,top); gl_prop(inout o,"gitDir",dir); gl_prop(inout o,"commonDir",common); gj(inout o,"}");
+}
+
+// Check up to 200 visible paths relative to the opened folder. External paths and links count as not ignored.
+fn gc_check_ignored(flag: Stop, inout job: GcJob, q: GcAsk, folder: str, inout o: [u8]) -> () ! proc, fs, alloc {
+  let win: bool = is_windows();
+  let mut given: Vec<String> = vec_new::<String>();
+  let mut wanted: Vec<String> = vec_new::<String>();
+  let mut input: [u8] = alloc(0,0);
+  for i in 0..len(q.paths) {
+    let item: ref str = vec_get::<String>(q.paths,i);
+    let trimmed: String = gc_slashless(item);
+    if len(trimmed) == 0 || gc_has_byte(trimmed,92) || !gc_clean_parts(trimmed) { continue; }
+    let cleaned: ref str = trimmed;
+    let b: ref [u8] = str_bytes(cleaned);
+    let end: i64 = find_byte(b,47,0,len(b));
+    if end == 4 && gh_word(b,0,".git") { continue; }
+    // Skip paths whose ancestor links could point outside the opened folder.
+    let mut linked: bool = false;
+    let mut at: i64 = 0;
+    while at < len(b) invariant 0 <= at && at <= len(b)+1 decreases len(b)-at {
+      let stop: i64 = find_byte(b,47,at,len(b));
+      let prefix: String = lossy(subview(b,0,stop));
+      let place: String = gc_abs(win,folder,prefix);
+      let mut err: i64 = 0;
+      let Some(info) = lstat(place,inout err) else { break; };
+      if info.kind == 3 { linked = true; break; }
+      at = stop+1;
+    }
+    if linked { continue; }
+    let path: String = if len(q.folder_rel) > 0 { ssv_join(q.folder_rel,"/",trimmed) } else { string_from(trimmed) };
+    gj(inout input,path); gj(inout input,"\0");
+    wanted = gl_push(move wanted,path);
+    given = gl_push(move given,item);
+  }
+  let mut hits: Vec<String> = vec_new::<String>();
+  if len(wanted) > 0 {
+    gc_in(inout job,q.top);
+    let ran: GcRan = gc_git(flag,inout job,gl_args("check-ignore --stdin -z"),input,false,30000,GC_CAP,0);
+    if !gc_ok(job) { return; }
+    // Exit 1 means none ignored, 128 an error.
+    if ran.code != 0 && ran.code != 1 { gc_problem(inout job,"problem:ignore",ran); return; }
+    let records: Vec<String> = gc_records(ran.out);
+    let mut hit: HashMap<String,bool> = map_new::<String,bool>();
+    for i in 0..len(records) {
+      let name: String = string_from(vec_get::<String>(records,i));
+      if len(name) > 0 { hit = gc_keyed(move hit,move name); }
+    }
+    for i in 0..len(wanted) {
+      if i >= len(given) { continue; }
+      let key: ref str = vec_get::<String>(wanted,i);
+      if map_contains::<String,bool>(hit,key) { hits = gl_push(move hits,vec_get::<String>(given,i)); }
+    }
+  }
+  gj(inout o,"{\"ignored\":"); gl_strings(inout o,hits); gj(inout o,"}");
+}
+
+// Rule check for several paths of one repository at once. null when inconclusive.
+fn gc_ignored_batch(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  let mut input: [u8] = alloc(0,0);
+  let mut known: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(q.paths) {
+    let path: ref str = vec_get::<String>(q.paths,i);
+    gj(inout input,path); gj(inout input,"\0");
+    known = gc_keyed(move known,string_from(path));
+  }
+  let ran: GcRan = gc_git(flag,inout job,gl_args("check-ignore --no-index -z --stdin"),input,false,8000,GC_CAP,0);
+  if !gc_ok(job) { return; }
+  let inconclusive: ref str = "{\"matches\":null}";
+  if ran.late || ran.full { gj(inout o,inconclusive); return; }
+  if ran.code == 1 && len(ran.out) == 0 { gj(inout o,"{\"matches\":[]}"); return; }
+  if ran.code != 0 || len(ran.out) == 0 || ran.out[len(ran.out)-1] != 0 { gj(inout o,inconclusive); return; }
+  let mut matches: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(ran.out) invariant 0 <= at && at <= len(ran.out)+1 decreases len(ran.out)-at {
+    let name: String = lossy(gl_next(ran.out,inout at,0));
+    if !map_contains::<String,bool>(known,name) { gj(inout o,inconclusive); return; }
+    matches = gl_push(move matches,name);
+  }
+  gj(inout o,"{\"matches\":"); gl_strings(inout o,matches); gj(inout o,"}");
+}
+
+// state: 0 not ignored, 1 ignored with no tracked files, 2 undecided. matched skips the rule check the batch already did.
+fn gc_ignored_one(flag: Stop, inout job: GcJob, q: GcAsk, inout o: [u8]) -> () ! proc, alloc {
+  let none: [u8] = alloc(0,0);
+  if !q.matched {
+    let rule: GcRan = gc_git(flag,inout job,gl_push(gl_args("check-ignore -q --no-index --"),q.path),none,false,8000,GC_CAP,0);
+    if !gc_ok(job) || rule.late { gj(inout o,"{\"state\":2}"); return; }
+    if rule.code == 1 { gj(inout o,"{\"state\":0}"); return; }
+    if rule.code != 0 { gj(inout o,"{\"state\":2}"); return; }
+  }
+  let tracked: GcRan = gc_git(flag,inout job,gl_push(gl_args("ls-files --cached -z --"),q.path),none,true,8000,4096,0);
+  if gc_ok(job) && tracked.full && !tracked.late { gj(inout o,"{\"state\":0}"); return; }
+  if !gc_ok(job) || tracked.late || tracked.code != 0 { gj(inout o,"{\"state\":2}"); return; }
+  gj(inout o,if len(tracked.out) == 0 { "{\"state\":1}" } else { "{\"state\":0}" });
+}
+
+fn gc_needs_path(op: str) -> bool {
+  return string_eq(op,"target") || string_eq(op,"read") || string_eq(op,"versions") || string_eq(op,"write-index")
+    || string_eq(op,"write-check") || string_eq(op,"stage-file") || string_eq(op,"unstage-file") || string_eq(op,"revert-file");
+}
+
+fn gc_dispatch(flag: Stop, inout job: GcJob, q: GcAsk, folder: str, inout o: [u8], inout original: String, inout current: String) -> () ! proc, fs, alloc {
+  let op: ref str = q.op;
+  let mut abs: String = string_new();
+  let mut path: String = string_new();
+  if gc_needs_path(op) {
+    if !gc_target(inout job,folder,q.top,q.folder_rel,q.path,inout abs,inout path) { return; }
+    gc_in(inout job,q.top);
+  }
+  if string_eq(op,"repo") { let repo: GcRepo = gc_repo(flag,inout job); gc_repo_json(inout o,repo); return; }
+  if string_eq(op,"list") { gc_list(flag,inout job,q,inout o); return; }
+  if string_eq(op,"marks") || string_eq(op,"glance") { gc_marks(flag,inout job,q,inout o); return; }
+  if string_eq(op,"check-ignored") { gc_check_ignored(flag,inout job,q,folder,inout o); return; }
+  if string_eq(op,"ignored-batch") { gc_ignored_batch(flag,inout job,q,inout o); return; }
+  if string_eq(op,"ignored-one") { gc_ignored_one(flag,inout job,q,inout o); return; }
+  if string_eq(op,"badge") { gc_badge(flag,inout job,inout o); return; }
+  if string_eq(op,"layout") { gc_layout(flag,inout job,inout o); return; }
+  if string_eq(op,"target") { gj(inout o,"{\"abs\":"); gl_q(inout o,abs); gj(inout o,"}"); return; }
+  if string_eq(op,"read") || string_eq(op,"versions") { gc_diff(flag,inout job,q,path,abs,inout o,inout original,inout current); return; }
+  if string_eq(op,"write-index") { gc_write_index(flag,inout job,q,path,inout o); return; }
+  if string_eq(op,"write-check") {
+    gc_parent(inout job,folder,abs);
+    if !gc_ok(job) { return; }
+    let mut err: i64 = 0;
+    let Some(info) = lstat(abs,inout err) else { gc_fail(inout job,"writeNotFile",0,""); return; };
+    if info.kind != 1 { gc_fail(inout job,"writeNotFile",0,""); return; }
+    gj(inout o,"{\"abs\":"); gl_q(inout o,abs); gj(inout o,"}");
+    return;
+  }
+  if string_eq(op,"stage-file") { gc_stage_file(flag,inout job,q,path,abs,inout o); return; }
+  if string_eq(op,"unstage-file") { gc_unstage_file(flag,inout job,q,path,inout o); return; }
+  if string_eq(op,"revert-file") {
+    gc_revert(flag,inout job,folder,path,abs,inout o);
+    return;
+  }
+  gc_in(inout job,q.top);
+  if string_eq(op,"renames") {
+    let pairs: Vec<String> = gc_renames(flag,inout job,q.folder_rel);
+    gj(inout o,"{\"pairs\":"); gl_strings(inout o,pairs); gj(inout o,"}");
+    return;
+  }
+  if string_eq(op,"stage-files") { gc_stage_files(flag,inout job,q,folder,inout o); return; }
+  if string_eq(op,"stage-all") || string_eq(op,"unstage-all") { gc_stage_all(flag,inout job,q,folder,inout o); return; }
+  if string_eq(op,"commit") { gc_commit(flag,inout job,q,inout o); return; }
+  if string_eq(op,"push") { gc_push(flag,inout job,q,inout o); return; }
+  if string_eq(op,"push-target") { gc_push_target(flag,inout job,q,inout o); return; }
+  if string_eq(op,"fetch") { gc_fetch(flag,inout job,q,inout o); return; }
+  if string_eq(op,"pull") { gc_pull(flag,inout job,q,inout o); return; }
+  if string_eq(op,"remote") { gc_remote(flag,inout job,q,inout o); return; }
+}
+
+// call.folder is the opened folder; operations move to the repository root as they need.
+pub fn gc_run(flag: Stop, take call: ToolCall, q: GcAsk) -> GcReply ! proc, fs, alloc {
+  let folder: String = string_from(call.folder);
+  let mut job: GcJob = GcJob { call: move call, fail: string_new() };
+  let mut o: [u8] = alloc(0,0);
+  let mut original: String = string_new();
+  let mut current: String = string_new();
+  gc_dispatch(flag,inout job,q,folder,inout o,inout original,inout current);
+  if !gc_ok(job) {
+    let failed: String = string_from(job.fail);
+    return GcReply { json: move failed, original: string_new(), current: string_new() };
+  }
+  return GcReply { json: lossy(o), original: move original, current: move current };
+}
