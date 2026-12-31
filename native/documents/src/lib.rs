@@ -129,8 +129,10 @@ pub fn csv_korean(bytes: BufferSlice<'_>) -> Buffer {
 }
 
 #[napi]
-pub fn csv_charset(ko: String, sjis: String, eucjp: String, gbk: String, big5: String, latin: String) -> u32 {
-    kernel::csv_charset(&ko, &sjis, &eucjp, &gbk, &big5, &latin) as u32
+#[allow(clippy::too_many_arguments)]
+pub fn csv_charset(ko: String, sjis: String, eucjp: String, gbk: String, big5: String, latin: String,
+    jis_common: String, gb_common: String, big5_common: String, tiny: bool) -> u32 {
+    kernel::csv_charset(&ko, &sjis, &eucjp, &gbk, &big5, &latin, &jis_common, &gb_common, &big5_common, tiny) as u32
 }
 
 #[napi]

@@ -65,7 +65,8 @@ interface DocumentReader {
   looksBinary(data: Buffer): boolean;
   csvSample(bytes: Buffer): Buffer;
   csvKorean(bytes: Buffer): Buffer;
-  csvCharset(ko: string, sjis: string, eucjp: string, gbk: string, big5: string, latin: string): number;
+  csvCharset(ko: string, sjis: string, eucjp: string, gbk: string, big5: string, latin: string,
+    jisCommon: string, gbCommon: string, big5Common: string, tiny: boolean): number;
   readOcr(text: string, score: number, below: number, flag: Buffer, limit?: number, budget?: number):
     { text: string; confidence: number; blurry: boolean; packed?: PackedArchive; empty: boolean };
   imagePixels(w: number, h: number, kind: number, data: Buffer, limit: number, flag: Buffer): { w: number; h: number; data: Buffer } | null;
