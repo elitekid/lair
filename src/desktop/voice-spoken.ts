@@ -130,6 +130,8 @@ export function spokenKorean(text: string): string {
     const hangul = /[가-힣]/.test(after);
     // A counter is taken only when attached to its number and not starting another word: 11 시작, 3 개발.
     if (KO.native.includes(unit) && (tail !== unit || (hangul && !KO.particles.includes(after)))) return raw;
+    // The same for a spaced 월 or 일: 10 일부, 10 월간.
+    if ((unit === '월' || unit === '일') && tail !== unit && hangul) return raw;
     // A short number before a word not listed here is left to the model, as in 3등.
     if (!unit && !sign && !prefix && !right && hangul && /^\d\d?$/.test(left)) return raw;
     // 2025.12월 is a year and a month, V8 is a name, and 버전 2개 counts versions.
@@ -137,8 +139,8 @@ export function spokenKorean(text: string): string {
     if (prefix?.startsWith(KO.version) && unit) return raw;
     const minus = !sign ? '' : before && !/[\s([{=:,]/.test(before) ? sign : KO.minus;
     const currency = KO.currencies[prefix];
-    // $100만 is a hundred 만, not 100 dollars 만.
-    if (currency && /^[ \t]?[천만억조]/.test(text.slice(end, end + 2))) return raw;
+    // $100만 is a hundred 만, not 100 dollars 만; $1.5 billion is not 1.5 dollars.
+    if (currency && /^[ \t]*(?:[십백천만억조]|(?:thousand|million|billion|trillion)\b)/i.test(text.slice(end, end + 12))) return raw;
     const version = prefix && !currency;
     function read(value: string, ending = '', standalone = false): string {
       const parts = value.split('.');
