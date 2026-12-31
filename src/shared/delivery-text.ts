@@ -15,10 +15,12 @@ export function deliverySteerTail(language: InstructionLanguage): string { retur
 
 export function delegationStatusLabels(language: InstructionLanguage): Record<Delegation['status'], string> { return engineText(ENGINE_TEXT.delivery, language).status; }
 
-/** Delegating request label. Direct delegations have no matching turn, so identify the human source and include direct.requestId. */
+/** Delegating request label. A person's direct delegation has no matching turn, so name the human source and include direct.requestId. */
 export function deliveryTurnLabel(item: Delegation, turnNumber: number, language: InstructionLanguage): string {
   const T = engineText(ENGINE_TEXT.delivery, language);
-  if (item.origin === 'direct' && item.direct) return T.turnDirect(item.direct.requestId);
+  // An AI can hand work off through the same path. Label that one by its request like any other delegation.
+  const from = item.direct?.sentFrom;
+  if (item.origin === 'direct' && item.direct && from?.via !== 'ai' && !(from?.via === 'remote' && from.ai)) return T.turnDirect(item.direct.requestId);
   return turnNumber > 0 ? T.turnNth(turnNumber) : T.turnUnknown;
 }
 

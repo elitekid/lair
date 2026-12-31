@@ -5,6 +5,7 @@ import { t as policyText } from '../shared/i18n/policy.js';
 // to connect delegations to their requests.
 import { DELEGATION_LONG_SECONDS, type NativeAgent, type AppRequest, type Delegation, type DelegationApplyOp, type DelegationAttempt, type DelegationChangeResult, type EngineId, type QueuedRequest, type Session, type Steer, type Turn } from '../shared/contracts.js';
 import { engineDisplayName } from './engine-label.js';
+import { askedByPerson, delegationTurnId } from '../logic/delegation-sender.js';
 import { delegationLongSeconds, delegationWarnAt } from '../logic/delegation-time.js';
 import { undoSources } from '../logic/write-undo.js';
 import { engineBrand, engineMarkColor } from './brand.js';
@@ -324,9 +325,10 @@ function commandPanel(item: Delegation, head: string, task: string, result: stri
 
 /** Show full instructions and results in file preview. Read on opening since UI state omits full text. */
 export function openDelegation(session: Session, item: Delegation, opener: HTMLElement) {
-  const turn = session.turns.find(entry => entry.id === item.turnId);
+  const turnId = delegationTurnId(session.id, item);
+  const turn = session.turns.find(entry => entry.id === turnId);
   const head = resultText('result.deleg.panel.head', { target: target(item), mode: modeLabel(item.mode) });
-  void showTextPanel(resultText(item.hasResult ? 'result.deleg.panel.titleResult' : 'result.deleg.panel.titleTask'), { sessionId: session.id, turnId: item.turnId, jumpKind: 'result',
+  void showTextPanel(resultText(item.hasResult ? 'result.deleg.panel.titleResult' : 'result.deleg.panel.titleTask'), { sessionId: session.id, turnId, jumpKind: 'result',
     sourceLabel: head, prompt: turn?.prompt }, opener, resultText('result.deleg.panel.loading'), async () => {
     const { task, result, missing, activity } = await window.lair.readDelegation(session.id, item.id);
     if (item.mode === 'command') {
@@ -651,7 +653,7 @@ function delegationCard(session: Session, item: Delegation, auto: ReadonlySet<st
   const fallback = item.fallback ? policyText('policy.fallback', { reason: wireLocal(item.fallbackI18n, item.fallback) }) : undefined;
   const choice = item.startChoice ? choiceText(item.startChoice, 'delegation') : undefined;
   if (fallback || choice) card.append(node('p', 'ld-delivery', [fallback, choice].filter(Boolean).join(' · ')));
-  if (item.origin === 'direct') {
+  if (askedByPerson(item)) {
     const direct = node('p', 'ld-delivery dd-by-human', resultText('result.deleg.card.byHuman'));
     const first = firstLine(item.direct?.task ?? '');
     if (first && first !== taskLine) direct.append(` · ${resultText('result.deleg.card.directTask', { task: first })}`);
@@ -759,7 +761,7 @@ function bindDelegationOpen(group: HTMLElement, session: Session, items: Delegat
 
 /** Return this turn's delegations and their list for card keys. */
 export function delegationsOf(session: Session, turn: Turn): Delegation[] {
-  return (session.delegations ?? []).filter(item => item.turnId === turn.id);
+  return (session.delegations ?? []).filter(item => delegationTurnId(session.id, item) === turn.id);
 }
 
 /** One turn's delegation cards, shown inside the work row. */
@@ -773,20 +775,34 @@ export function delegationCards(session: Session, items: Delegation[], progress:
   return [group];
 }
 
-/** User-created delegations (origin 'direct') lack matching turns. Collect them oldest first at conversation end. */
-export function directDelegationsOf(session: Session): Delegation[] {
-  return (session.delegations ?? []).filter(item => item.origin === 'direct');
+/** Waiting on the user: stop, approve, confirm the end or apply. */
+function needsUser(item: Delegation): boolean {
+  return item.status === 'running' || Boolean(item.pendingApproval || item.applyWaiting)
+    || (item.status === 'unknown' && item.mode !== 'write' && !item.unknownReleasedAt && item.unknownProcess !== 'gone');
 }
 
-/** Direct delegation groups reuse turn cards for approval, stop and results. */
+/**
+ * Direct delegations with no request in this chat to sit in, oldest first.
+ * settled ones belong where they were handed off. pinned ones still need the user and stay at the conversation end.
+ */
+export function looseDelegationsOf(session: Session, hasTurn: (id: string) => boolean): { settled: Delegation[]; pinned: Delegation[] } {
+  const settled: Delegation[] = [], pinned: Delegation[] = [];
+  for (const item of session.delegations ?? []) {
+    if (item.origin === 'direct' && !hasTurn(delegationTurnId(session.id, item))) (needsUser(item) ? pinned : settled).push(item);
+  }
+  return { settled, pinned };
+}
+
+/** Direct delegation groups reuse turn cards for approval, stop and results. Callers group by who asked: only a person's group is titled. */
 export function directDelegationCards(session: Session, items: Delegation[]): HTMLElement[] {
   if (!items.length) return [];
   const group = node('div', 'lair-delegations dd-direct-group');
   bindDelegationOpen(group, session, items);
-  group.dataset.msgId = 'delegations:direct';
+  group.dataset.msgId = `delegations:direct:${items[0].id}`;
   group.dataset.ts = items[0].createdAt;
   const auto = autoReadIds(session.delegations ?? items);
-  group.append(node('p', 'dd-direct-title', resultText('result.deleg.card.directGroup')), ...items.map(item => delegationCard(session, item, auto)));
+  if (askedByPerson(items[0])) group.append(node('p', 'dd-direct-title', resultText('result.deleg.card.directGroup')));
+  group.append(...items.map(item => delegationCard(session, item, auto)));
   return [group];
 }
 
@@ -1085,8 +1101,9 @@ function wireSummary(line: HTMLElement, pane: Pane): void {
 /** Bring back the request holding this card if it was parked far from the viewport. */
 export function reviveDelegation(pane: Pane, delegationId: string): void {
   const own = (item: Delegation) => item.id === delegationId;
-  const item = paneSession(pane)?.delegations?.find(own) ?? pane.anchorRecords?.delegations.find(own);
-  if (item) reviveTurns(pane, [item.turnId]);
+  const session = paneSession(pane);
+  const item = session?.delegations?.find(own) ?? pane.anchorRecords?.delegations.find(own);
+  if (session && item) reviveTurns(pane, [delegationTurnId(session.id, item)]);
 }
 
 /** Navigate to a rendered card and briefly highlight it. Return false immediately if missing. */
@@ -1153,10 +1170,13 @@ function summaryRow(pane: Pane, session: Session, item: Delegation): HTMLElement
   jump.dataset.dsFocus = `jump:${item.id}`;
   jump.setAttribute('aria-label', panesText('panes.deleg.jumpAria', { task: taskText }));
   jump.addEventListener('click', () => {
+    // Go to the request bubble, or to the card itself for offscreen requests.
+    const turnId = delegationTurnId(session.id, item);
+    const inRequest = session.turns.some(entry => entry.id === turnId) || pane.olderTurnIds.includes(turnId);
+    // A direct card with no request here may be folded away with older requests. Fall back to the panel then.
+    if (item.origin === 'direct' && !inRequest) { if (showDelegation(pane, session, item, jump) === 'card') closeSummary(true); return; }
     closeSummary(true);
-    // Go to the request bubble or the inline delegation card for offscreen requests and direct delegations.
-    const turn = session.turns.find(entry => entry.id === item.turnId);
-    jumpToTurnMessage(pane, item.turnId, turn ? turn.id : `delegation:${item.id}`);
+    jumpToTurnMessage(pane, turnId, inRequest ? turnId : `delegation:${item.id}`);
   });
   actions.append(jump);
   row.append(task, meta, badge, actions);
