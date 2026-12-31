@@ -4,6 +4,7 @@
 // Track phase (listening, countdown, sending or reading) separately from request monitoring via bound.requestId.
 // With realtime voice chosen (voice-live.ts) the model listens and speaks: a task it hands over goes through the same
 // countdown, and finished replies are told to the model instead of being read by the computer.
+// A reply is read sentence by sentence while it is still arriving.
 // Filter asynchronous results by generation. Never interfere with AI runs.
 // dictation.ts detects speech and transcribes utterances using voice-gate.ts rules. voice-bar.ts draws the line.
 import type { Session, Turn } from '../shared/contracts.js';
@@ -17,7 +18,7 @@ import {
 } from './dictation.js';
 import { registerContextMenu } from './context-menu.js';
 import { toast } from './modals.js';
-import { onReadAloudChange, pauseReading, readAloudAvailable, readNotice, readReply, readingSpoken, readingState, resumeReading, stopReading, type ReadEnd } from './read-aloud.js';
+import { extendReply, onReadAloudChange, pauseReading, readAloudAvailable, readingReply, readNotice, readReply, readingSpoken, readingState, replySentences, resumeReading, stopReading, type ReadEnd } from './read-aloud.js';
 import { speechLangForNotice, speechText } from './speech-text.js';
 import { app, carryNewText, drafts, focusedPane, newChatText, paneSession, scheduleRender, sessionExists, sessionPanes, setNewChatText, type Pane } from './state.js';
 import { multiActive } from './multi-send.js';
@@ -40,6 +41,10 @@ interface Bound {
   watch?: string;
   since: number;
   noticed: Set<string>;
+  /** The reply being read as it arrives: how often each sentence was handed to the voice, and the text last split. */
+  read?: { turnId: string; counts: Map<string, number>; seen: string };
+  /** Turn whose reading the user stopped. */
+  silenced?: string;
 }
 
 /** Heard speech not sent yet. A reason holds it until the user decides. */
@@ -529,7 +534,7 @@ async function sendNow(): Promise<void> {
   let sent: { sessionId: string; requestId: string } | null = null;
   if (session) {
     const requestId = item.requestId ?? crypto.randomUUID();
-    const result = await sendVoiceDirect(session, item.text, requestId);
+    const result = await sendVoiceDirect(session, item.text, requestId, !live);
     // Voice chat ended meanwhile. Text that did not go out stays with its conversation.
     if (mine !== chatEpoch || !bound) { if (result === 'unsent') keepInDraft(session.id, item.text); return; }
     if (result === 'sent') sent = { sessionId: session.id, requestId };
@@ -539,7 +544,7 @@ async function sendNow(): Promise<void> {
   } else {
     const target = voiceChatTarget();
     if (target && insertVoiceText(item.text)) {
-      const outcome = await sendFromVoice({ ...target, text: voicePromptState().text }, () => mine === chatEpoch && Boolean(bound));
+      const outcome = await sendFromVoice({ ...target, text: voicePromptState().text, ...(live ? {} : { spoken: true as const }) }, () => mine === chatEpoch && Boolean(bound));
       if (mine !== chatEpoch || !bound) return;
       // Text that did not go out stays in the input box.
       if (outcome?.accepted) sent = outcome;
@@ -550,6 +555,7 @@ async function sendNow(): Promise<void> {
     bound.sessionId = sent.sessionId;
     bound.requestId = sent.requestId;
     delete bound.watch;
+    delete bound.silenced;
     bound.since = Date.now();
     bound.noticed = new Set();
     if (!boundPane()) refreshAway();
@@ -624,25 +630,57 @@ function afterReading(mine: number, end: ReadEnd): void {
   echoes = 0;
   interrupting = false;
   if (end === 'stopped-other') { endVoiceChat(); return; }
+  if (end !== 'done' && bound?.read) bound.silenced = bound.read.turnId;
   // Resume listening after done, failed, stopped-user or stopped-dictation unless muted.
   openMic();
   if (pending && !pending.reason && phase === 'listening') startHold();
 }
 
 /** Play through the bound conversation's voice. Close the microphone unless speech may interrupt. */
-function speak(start: (mine: number) => 'started' | 'empty' | 'recording' | 'unavailable'): void {
+function speak(start: (mine: number) => 'started' | 'recording' | 'unavailable'): void {
   const mine = generation;
   if (!voiceChatSettings().bargeIn) cancelVoiceListening();
   echoes = 0;
   const state = start(mine);
   if (state === 'started') { phase = 'reading'; paint(); scheduleRender(); return; }
-  if (state === 'empty') toast(composerText('composer.read.empty'), 4000);
   openMic();
 }
 
-function startReading(session: Session, turn: Turn): void {
-  if (live) { live.note(`${TASK_DONE}\n${turn.reply.slice(0, NOTE_REPLY)}`); paint(); return; }
-  speak(mine => readReply(session, turn, { onEnd: end => afterReading(mine, end) }));
+/** Whether no more text will be added to the reply's last message. */
+function replyClosed(turn: Turn): boolean {
+  if (turn.status !== 'running') return true;
+  const reply = turn.reply.trim();
+  // A tool call follows: the message is complete although the request goes on.
+  return /\n\s*$/.test(turn.reply) || Boolean(turn.activity?.some(item => item.kind === 'note' && (item.detail || item.title).trim() === reply));
+}
+
+/** Sentences of the reply not handed to the voice yet. Text that moved or was replaced is not read twice. */
+function unread(session: Session, turn: Turn): string[] {
+  if (!bound) return [];
+  if (bound.read?.turnId !== turn.id) bound.read = { turnId: turn.id, counts: new Map(), seen: '' };
+  const read = bound.read;
+  const closed = replyClosed(turn);
+  // Every render passes here, so split the text only when it changed.
+  const seen = `${closed}:${turn.activity?.length ?? 0}:${turn.reply}`;
+  if (read.seen === seen) return [];
+  read.seen = seen;
+  const counts = new Map<string, number>();
+  return replySentences(session, turn, closed).filter(sentence => {
+    const count = (counts.get(sentence) ?? 0) + 1;
+    counts.set(sentence, count);
+    if (count <= (read.counts.get(sentence) ?? 0)) return false;
+    read.counts.set(sentence, count);
+    return true;
+  });
+}
+
+/** Read what arrived. True when a reading started. */
+function startReading(session: Session, turn: Turn): boolean {
+  if (bound?.silenced === turn.id) return false;
+  const sentences = unread(session, turn);
+  if (!sentences.length) return false;
+  speak(mine => readReply(session.id, turn.id, sentences, { onEnd: end => afterReading(mine, end) }));
+  return true;
 }
 
 /** Read notices without body text in the last reply's language or the UI language if no reply exists. */
@@ -658,12 +696,12 @@ function finishWatch(): void {
   window.clearTimeout(missingTimer);
   delete bound.requestId;
   delete bound.watch;
+  delete bound.read;
 }
 
-/** Find the last sent request and respond to its state only when audio handling is idle. */
-function advanceWatch(): void {
-  const session = boundSession();
-  if (!bound || !session || !bound.requestId) return;
+/** The turn carrying the last sent request. */
+function watchedTurn(session: Session): Turn | undefined {
+  if (!bound?.requestId) return undefined;
   const rid = bound.requestId;
   const owns = (item: Turn) => item.id === rid || item.merged?.some(part => part.id === rid) || item.steers?.some(steer => steer.id === rid);
   // Rejected follow-up instructions returning to the queue leave the tracked request. Clear monitoring and search again.
@@ -671,8 +709,24 @@ function advanceWatch(): void {
     const watched = session.turns.find(item => item.id === bound!.watch);
     if (!watched || !owns(watched)) delete bound.watch;
   }
-  const turn = (bound.watch ? session.turns.find(item => item.id === bound!.watch) : undefined)
+  return (bound.watch ? session.turns.find(item => item.id === bound!.watch) : undefined)
     ?? session.turns.find(owns);
+}
+
+/** Hand sentences that arrived during playback to the running reading so it goes on without a gap. */
+function feedReading(): void {
+  const session = boundSession();
+  const turn = session ? watchedTurn(session) : undefined;
+  if (!session || !turn || bound?.silenced === turn.id || !readingReply(turn.id)) return;
+  extendReply(turn.id, unread(session, turn));
+}
+
+/** Find the last sent request and respond to its state only when audio handling is idle. */
+function advanceWatch(): void {
+  const session = boundSession();
+  if (!bound || !session || !bound.requestId) return;
+  const rid = bound.requestId;
+  const turn = watchedTurn(session);
   if (!turn) {
     if (session.queue?.some(item => item.id === rid)) return;
     // If an accepted request is missing from both queue and requests, wait briefly. If still missing read a notice and stop monitoring.
@@ -685,8 +739,16 @@ function advanceWatch(): void {
   bound.watch = turn.id;
   // When tracking follow-up instructions with unknown delivery, never read a normal reply regardless of request status.
   if (turn.id !== rid && turn.steers?.some(steer => steer.id === rid && steer.status === 'unknown')) { finishWatch(); notice(session, 'failNotice'); return; }
-  if (turn.status === 'completed') { finishWatch(); startReading(session, turn); return; }
   if (turn.status === 'failed' || turn.status === 'interrupted' || turn.status === 'unknown') { finishWatch(); notice(session, 'failNotice'); return; }
+  if (turn.status === 'completed') {
+    // What is left is read first. The watch ends on the pass that finds nothing more.
+    if (live) { finishWatch(); live.note(`${TASK_DONE}\n${turn.reply.slice(0, NOTE_REPLY)}`); paint(); return; }
+    if (startReading(session, turn)) return;
+    if (bound.silenced !== turn.id && !bound.read?.counts.size) toast(composerText('composer.read.empty'), 4000);
+    finishWatch();
+    return;
+  }
+  if (!live && startReading(session, turn)) return;
   const waiting = (turn.approvals ?? []).filter(approval => approval.status === 'pending').map(approval => approval.id);
   if (turn.status === 'waiting-approval' && !waiting.length) waiting.push(`${turn.id}:waiting`);
   const fresh = waiting.find(id => !bound!.noticed.has(id));
@@ -792,7 +854,7 @@ export function syncVoiceChat(): void {
   if (phase === 'listening' && bound.requestId) {
     const state = voiceListenState();
     if (state === null || state === 'idle') advanceWatch();
-  }
+  } else if (phase === 'reading' && !interrupting) feedReading();
   paint();
 }
 

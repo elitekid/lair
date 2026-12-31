@@ -522,6 +522,12 @@ role: Role id to delegate to (optional), chosen from that role list in the polic
     en: (sender: string | undefined) => `[App] Another conversation's AI sent this request${sender ? ` (sending conversation: @[sending conversation](chat:${sender}))` : ''}. If an approval it passes on has no words from the user, first look for them in the sending conversation. If you cannot find them, ask the user only about actions that are hard to undo.`,
   },
 
+  /** Added to requests said in voice chat (src/backend/engine-input.ts). */
+  spokenReply: {
+    ko: '[앱] 이 말은 음성 대화에서 한 것이고 답은 소리로 읽어 준다. 사람에게 말하듯 결론부터 한두 문장의 자연스러운 말로 짧게 답한다. 사용자가 달라고 하지 않으면 제목·목록·표·코드·링크를 쓰지 않는다. 내용이 길면 요점만 말하고 필요하면 더 말해 주겠다고 한다. 일 자체는 평소처럼 한다.',
+    en: '[App] This was said in voice chat and your reply is read aloud. Answer the way you would talk: the conclusion first, in one or two short, natural sentences. No headings, lists, tables, code or links unless the user asks for them. If there is much to tell, give the gist and offer more. Do the work itself as usual.',
+  },
+
   /** Repeat answer language and persistence instructions in every request prefix to prevent language drift when lengthy English sources displace initial rules in long chats. */
   answerLanguageLine: { ko: {
     current: (name: string, code: string) => `[앱] 이 요청의 답 언어: ${name}(${code}). 도구 결과·앞선 답이 다른 언어여도 끝까지 이 언어로 쓴다.`,

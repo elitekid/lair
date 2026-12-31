@@ -15,6 +15,8 @@ export interface RequestSourceFields {
   requestSource?: {
     message?: RequestSource;
     result?: RequestSource[];
+    /** Said in voice chat, so the reply is read aloud. */
+    spoken?: true;
   };
 }
 

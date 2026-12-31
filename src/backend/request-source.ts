@@ -11,9 +11,9 @@ export function requestTitle(text: string): string {
 }
 
 export function incomingRequestSource(session: Pick<Session, 'parent'>, from: SentFrom | undefined,
-  text: string, title?: string, scheduled?: RequestSource): RequestSourceFields {
+  text: string, title?: string, scheduled?: RequestSource, spoken?: true): RequestSourceFields {
   if (scheduled) return { requestSource: { message: scheduled } };
-  if (from?.via !== 'ai' && !(from?.via === 'remote' && from.ai)) return {};
+  if (from?.via !== 'ai' && !(from?.via === 'remote' && from.ai)) return spoken ? { requestSource: { spoken } } : {};
   const summary = requestTitle(title ?? '') || requestTitle(text.trim().split(/(?<=[.!?])\s|(?<=[。！？])/, 1)[0] ?? '');
   if (from?.via === 'ai') return { requestSource: { message: {
     kind: session.parent?.sessionId === from.sessionId ? 'parent' : 'session',

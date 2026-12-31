@@ -452,7 +452,7 @@ export function composerOpen(session: Session | null): boolean {
 }
 
 /** One attempt per send. Clear the cancellation marker and attempt on success, failure or cancellation. */
-async function send(stillValid?: (sessionId: string) => boolean): Promise<SendOutcome | null> {
+async function send(stillValid?: (sessionId: string) => boolean, spoken?: true): Promise<SendOutcome | null> {
   // Stop dictation, insert captured text and send once. If already finalizing, require another press after completion.
   if (!await settleDictationForSend()) return null;
   if (multiActive()) { await sendMulti(); return null; }
@@ -468,7 +468,7 @@ async function send(stillValid?: (sessionId: string) => boolean): Promise<SendOu
   }
   const attempt: SendAttempt = { keys: [], issued: false };
   try {
-    const outcome = await sendAttempt(stillValid, attempt);
+    const outcome = await sendAttempt(stillValid, attempt, spoken);
     if (outcome?.accepted) {
       watcher.accepted?.(outcome);
       // Theme send event without text. theme-motion.ts listens only during playback.
@@ -483,7 +483,7 @@ async function send(stillValid?: (sessionId: string) => boolean): Promise<SendOu
   }
 }
 
-async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefined, attempt: SendAttempt): Promise<SendOutcome | null> {
+async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefined, attempt: SendAttempt, spoken?: true): Promise<SendOutcome | null> {
   const pane = focusedPane();
   if (!inputOpen()) { toast(inputBlockReason(true), 4000); return null; }
   // Insert terminal input and press Enter. Korean IME composition has already finished so only committed text reaches the terminal.
@@ -598,7 +598,8 @@ async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefi
       // Always bind size to request ID, even for one batch. Reuse on retry.
       budgetSize: fresh ? firstBudgetSize : budgetChoiceOf(session.id),
       // Resending without missing extra folders binds that exclusion to the request ID across retries.
-      ...(app.omitMissingFolders.has(session.id) ? { omitMissingFolders: true as const } : {}) };
+      ...(app.omitMissingFolders.has(session.id) ? { omitMissingFolders: true as const } : {}),
+      ...(spoken ? { spoken } : {}) };
     setPending(session.id, request);
     // Reset the new pane's choice to default once PendingSend holds the size. Even lost responses leave no pane override and retries use PendingSend.
     if (fresh && firstBudgetKey) setBudgetChoice(firstBudgetKey, defaultBudgetSize());
@@ -614,6 +615,7 @@ async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefi
       attachmentIds: request.attachmentIds, draftRevision: request.draftRevision,
       ...(request.budgetSize ? { budgetSize: request.budgetSize } : {}),
       ...(request.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
+      ...(request.spoken ? { spoken: request.spoken } : {}),
       ...(base ? { known: snapshotKnownOf(base, undefined) } : {}) });
     reply = restoreSnapshot(value, base, undefined) ?? undefined;
     if (!app.backendUnavailable && value.session?.id === session.id && value.draft) drafts.receive(session.id, value.draft);
@@ -652,7 +654,7 @@ async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefi
   return outcome;
 }
 
-export interface VoiceSendExpected { paneId: string; sessionId: string | null; text: string; attachments: number }
+export interface VoiceSendExpected { paneId: string; sessionId: string | null; text: string; attachments: number; spoken?: true }
 
 /** Focused voice target or null outside chat panes. Caller supplies text. */
 export function voiceChatTarget(): Omit<VoiceSendExpected, 'text'> | null {
@@ -695,7 +697,7 @@ export async function sendFromVoice(expected: VoiceSendExpected, active: () => b
     // Compare displayed forms because the draft is raw and expected.text was visible text.
     return chatRefPlain(drafts.get(sessionId)?.text ?? '').trim() === expected.text;
   };
-  return send(stillValid);
+  return send(stillValid, expected.spoken);
 }
 
 /** Voice comparison reads trimmed display text and lock state. Read only on each character. */
@@ -707,12 +709,12 @@ export function voicePromptState(): { text: string; disabled: boolean } {
  * Send speech to a conversation the input box does not show. Its draft and attachments stay untouched.
  * Pass the same requestId to retry an unconfirmed send so it cannot run twice.
  */
-export async function sendVoiceDirect(session: Session, text: string, requestId: string): Promise<'sent' | 'unsent' | 'unconfirmed'> {
+export async function sendVoiceDirect(session: Session, text: string, requestId: string, spoken: boolean): Promise<'sent' | 'unsent' | 'unconfirmed'> {
   if (app.sending.has(session.id) || app.pending.has(session.id) || !inputOpen()) return 'unsent';
   if (!await ensureApprovalConsent(session)) return 'unsent';
   setSending(session.id, true); scheduleRender();
   try {
-    await window.lair.request({ kind: 'send', sessionId: session.id, requestId, text, attachmentIds: [], budgetSize: budgetChoiceOf(session.id) });
+    await window.lair.request({ kind: 'send', sessionId: session.id, requestId, text, attachmentIds: [], budgetSize: budgetChoiceOf(session.id), ...(spoken ? { spoken: true as const } : {}) });
     document.dispatchEvent(new CustomEvent('lair:send-accepted'));
     return 'sent';
   } catch (reason) {

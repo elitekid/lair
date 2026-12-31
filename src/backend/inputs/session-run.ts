@@ -38,6 +38,7 @@ const sendSchema = v.object({
   attachmentIds: attachmentIdsSchema,
   budgetSize: v.optional(v.picklist(BUDGET_SIZES)),
   omitMissingFolders: v.optional(v.literal(true)),
+  spoken: v.optional(v.literal(true)),
 });
 // prepare-send and request-receipt check their own fields after sessionId and requestId via sessionRequestSchema.
 const prepareSendSchema = v.object({ draftRevision: draftRevisionSchema, attachmentIds: attachmentIdsSchema });

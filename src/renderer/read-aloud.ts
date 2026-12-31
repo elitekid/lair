@@ -379,13 +379,24 @@ export function readTurn(target: ReadTarget & { turnId: string }): 'started' | '
 const voiceBlocked = () => dictationPhase() !== null && voiceListenState() === null;
 type VoiceOptions = { onEnd?: (end: ReadEnd) => void };
 
-export function readReply(session: Session, turn: Turn, opts: VoiceOptions = {}): 'started' | 'empty' | 'recording' | 'unavailable' {
+/** Sentences of a reply for voice chat. While text is still arriving the last one may be half written, so it waits. */
+export function replySentences(session: Session, turn: Turn, complete: boolean): string[] {
+  const all = sentencesOf(blocksOf(replyTextForReading(session, turn)));
+  return complete ? all : all.slice(0, -1);
+}
+
+export function readReply(sessionId: string, turnId: string, sentences: string[], opts: VoiceOptions = {}): 'started' | 'recording' | 'unavailable' {
   if (voiceBlocked()) return 'recording';
   if (!readAloudAvailable()) return 'unavailable';
-  const sentences = sentencesOf(blocksOf(replyTextForReading(session, turn)));
-  if (!sentences.length) return 'empty';
-  begin({ paneId: '', sessionId: session.id, turnId: turn.id }, sentences, true, opts.onEnd);
+  begin({ paneId: '', sessionId, turnId }, [...sentences], true, opts.onEnd);
   return 'started';
+}
+
+/** Whether voice chat is reading this reply, so sentences that arrive meanwhile can join it. */
+export const readingReply = (turnId: string): boolean => Boolean(current?.voice && current.target?.turnId === turnId);
+
+export function extendReply(turnId: string, sentences: string[]): void {
+  if (readingReply(turnId)) current!.sentences.push(...sentences);
 }
 
 export function readNotice(sessionId: string, text: string, opts: VoiceOptions = {}): 'started' | 'recording' | 'unavailable' {

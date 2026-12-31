@@ -207,7 +207,9 @@ export interface Pane extends PaneDisplay {
 /** budgetSize selected at send time. Include even a single unit. Missing size means unknown and opens with the default. Bind to the request ID and reuse on retry. */
 export interface PendingSend { requestId: string; text: string; draftRevision: number; attachmentIds: string[]; budgetSize?: BudgetSize;
   /** Omit missing additional folders when sending. Reuse the same value for retries. */
-  omitMissingFolders?: true }
+  omitMissingFolders?: true;
+  /** Said in voice chat. */
+  spoken?: true }
 
 /** Send definitively rejected for missing additional folders. Show message and an option to omit them above the input while text stays unchanged. */
 export interface FolderHold { sessionId: string; message: string; text: string }
