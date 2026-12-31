@@ -64,7 +64,8 @@ async function addManifest(manifest, key, absPath, access) {
 // Document why each desktop element ID is intentionally omitted from the web UI.
 // remote-btn toggles the local gateway. Web clients cannot change host settings. The renderer skips the missing button and its remote-dot and remote-count children.
 // row-speech-server and row-read-server hold the own-speech-server settings, which keep a key on the computer. The web bridge has no voice channel, so the renderer leaves them empty.
-const WEB_OMITTED_IDS = ['remote-btn', 'remote-dot', 'remote-count', 'row-speech-server', 'row-read-server'];
+// read-speaker(-row) and read-style(-row) are choices of the downloadable voice, which web clients cannot use without a voice channel.
+const WEB_OMITTED_IDS = ['remote-btn', 'remote-dot', 'remote-count', 'row-speech-server', 'row-read-server', 'read-speaker-row', 'read-speaker', 'read-style-row', 'read-style'];
 
 function htmlIds(html) {
   return new Set([...html.matchAll(/(?<=\s)id=(?:"([^"]*)"|'([^']*)')/g)].map(match => match[1] ?? match[2]));

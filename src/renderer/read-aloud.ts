@@ -12,6 +12,7 @@ import { toast } from './modals.js';
 import { KO_VOICE_PROBE, speechLangOfText, speechText } from './speech-text.js';
 import { sessionPanes, paneSession, type Pane } from './state.js';
 import type { Session, Turn } from '../shared/contracts.js';
+import { BEST_SPEAKERS, READ_STYLES, type BestSpeaker, type ReadStyle } from '../shared/voice-types.js';
 import { messageOf, node } from './util.js';
 import { onVoiceChange, readerNow, renderVoiceSettings, setComputerVoiceNote, wireVoiceSettings } from './voice-settings.js';
 import { uiLocale } from '../shared/i18n/core.js';
@@ -92,12 +93,14 @@ export function onReadAloudChange(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-interface ReadSettings { voice: string; rate: number }
+/** speaker and style belong to the downloadable voice. */
+interface ReadSettings { voice: string; rate: number; speaker: BestSpeaker; style: ReadStyle }
 function loadSettings(): ReadSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<ReadSettings>;
-    return { voice: typeof raw.voice === 'string' && raw.voice ? raw.voice : 'auto', rate: RATES.includes(Number(raw.rate)) ? Number(raw.rate) : 1 };
-  } catch { return { voice: 'auto', rate: 1 }; }
+    return { voice: typeof raw.voice === 'string' && raw.voice ? raw.voice : 'auto', rate: RATES.includes(Number(raw.rate)) ? Number(raw.rate) : 1,
+      speaker: BEST_SPEAKERS.find(item => item === raw.speaker) ?? BEST_SPEAKERS[0], style: READ_STYLES.find(item => item === raw.style) ?? READ_STYLES[0] };
+  } catch { return { voice: 'auto', rate: 1, speaker: BEST_SPEAKERS[0], style: READ_STYLES[0] }; }
 }
 /** True if saved. UI ignores this since playback works even with blocked storage. */
 function saveSettings(value: ReadSettings): boolean {
@@ -105,15 +108,21 @@ function saveSettings(value: ReadSettings): boolean {
 }
 
 /** Current saved values, allowed rates and local voices for AI UI commands in screen-ai-commands.ts. */
-export function readAloudSnapshot(): { voice: string; rate: number; rates: readonly number[]; voices: { uri: string; name: string; lang: string }[] } {
-  return { ...loadSettings(), rates: RATES, voices: localVoices().map(item => ({ uri: item.voiceURI, name: item.name, lang: item.lang })) };
+export function readAloudSnapshot(): ReadSettings & { rates: readonly number[]; speakers: readonly BestSpeaker[]; styles: readonly ReadStyle[]; voices: { uri: string; name: string; lang: string }[] } {
+  return { ...loadSettings(), rates: RATES, speakers: BEST_SPEAKERS, styles: READ_STYLES,
+    voices: localVoices().map(item => ({ uri: item.voiceURI, name: item.name, lang: item.lang })) };
 }
 
 /** Save caller-validated speech settings. Return true on success and redraw the settings card if open. */
 export function saveReadAloudSettings(patch: Partial<ReadSettings>): boolean {
-  const saved = saveSettings({ ...loadSettings(), ...patch });
-  if (saved) renderReadSettings();
-  return saved;
+  const before = loadSettings();
+  const saved = saveSettings({ ...before, ...patch });
+  if (!saved) return false;
+  renderReadSettings();
+  // A sample that is playing starts again, so the new speaker or style is heard.
+  const after = loadSettings();
+  if (sampleRunning() && readerNow() === 'best' && (after.speaker !== before.speaker || after.style !== before.style)) readSample();
+  return true;
 }
 
 function pickVoice(sentence: string, setting = loadSettings().voice): SpeechSynthesisVoice | undefined {
@@ -306,7 +315,8 @@ function clip(run: Run, index: number): Promise<ArrayBuffer> | undefined {
   if (!run.clips || text === undefined) return;
   let made = run.clips.get(index);
   if (!made) {
-    made = window.lair.voice!.say(text);
+    const { speaker, style } = loadSettings();
+    made = window.lair.voice!.say(text, { speaker, style });
     made.catch(() => {}); // Reported when this sentence's turn comes.
     run.clips.set(index, made);
   }
@@ -623,6 +633,9 @@ export function renderReadSettings(): void {
   const rateSelect = document.getElementById('read-rate') as HTMLSelectElement | null;
   const sample = document.getElementById('read-sample') as HTMLButtonElement | null;
   if (!state || !voiceSelect || !rateSelect || !sample) return;
+  // Absent on the web page, which has no voice channel.
+  const speakerSelect = document.getElementById('read-speaker') as HTMLSelectElement | null;
+  const styleSelect = document.getElementById('read-style') as HTMLSelectElement | null;
   // Web forwards dictation to the host. Show only read-aloud settings when the host lacks advertised dictation support.
   const noDictation = isWeb() && !hostSupports('dictation');
   const dictation = document.getElementById('speech-card');
@@ -636,7 +649,17 @@ export function renderReadSettings(): void {
     // The voice list belongs to the computer voice.
     if (row) row.hidden = !available || (id === 'read-voice-row' && own);
   }
+  // Only the downloadable voice takes a speaker and a style.
+  for (const id of ['read-speaker-row', 'read-style-row']) {
+    const row = document.getElementById(id);
+    if (row) row.hidden = readerNow() !== 'best';
+  }
   const settings = loadSettings();
+  // A UI language change reloads the window, so these are filled once.
+  if (speakerSelect && !speakerSelect.options.length) speakerSelect.replaceChildren(...BEST_SPEAKERS.map(id => new Option(shellText(`shell.readSpeaker.${id}`), id)));
+  if (styleSelect && !styleSelect.options.length) styleSelect.replaceChildren(...READ_STYLES.map(id => new Option(shellText(`shell.readStyle.${id}`), id)));
+  if (speakerSelect) speakerSelect.value = settings.speaker;
+  if (styleSelect) styleSelect.value = settings.style;
   const missing = settings.voice !== 'auto' && !locals.some(item => item.voiceURI === settings.voice);
   const signature = locals.map(item => item.voiceURI).join('\u0000');
   if (signature !== voiceSignature) {
@@ -669,6 +692,14 @@ export function wireReadAloud(): void {
   document.getElementById('read-rate')?.addEventListener('change', event => {
     const rate = Number((event.target as HTMLSelectElement).value);
     saveSettings({ ...loadSettings(), rate: RATES.includes(rate) ? rate : 1 });
+  });
+  document.getElementById('read-speaker')?.addEventListener('change', event => {
+    const speaker = BEST_SPEAKERS.find(item => item === (event.target as HTMLSelectElement).value);
+    if (speaker) saveReadAloudSettings({ speaker });
+  });
+  document.getElementById('read-style')?.addEventListener('change', event => {
+    const style = READ_STYLES.find(item => item === (event.target as HTMLSelectElement).value);
+    if (style) saveReadAloudSettings({ style });
   });
   document.getElementById('read-sample')?.addEventListener('click', toggleSample);
   // Stop only on actual departure. Cancelled or blocked web navigation can fire beforeunload while playback should continue.
