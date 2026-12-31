@@ -5,6 +5,11 @@
         "kind": "fixed",
         "ko": "실시간 음성 안내에 현재 채팅 제목도 선택한 음성 회사로 보낸다는 내용을 넣었습니다.",
         "en": "The live voice notice now says that the current chat title is also sent to the selected voice company."
+      },
+      {
+        "kind": "fixed",
+        "ko": "컴퓨터 조작에서 앱에 열린 창이 없으면 까만 화면 대신 창이 없다고 AI에게 알립니다.",
+        "en": "When an app being operated has no open window, the AI is now told so instead of being given a black picture."
       }
     ]
   },
