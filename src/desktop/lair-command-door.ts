@@ -9,10 +9,10 @@ import { realpathSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { getSystemErrorName } from 'node:util';
 import { isPlainPath } from '../backend/path-compare';
 import { processes } from '../backend/process-native';
 import type { DoorCliFail, DoorCliNative, DoorCliRequest, DoorCliRules } from '../backend/process-native-door';
+import { lifeError } from '../backend/process-native-life';
 import { parseLairLink, stripUnsafeText } from '../logic/lair-link';
 import {
   CLI_DOOR_PROTOCOL, CLI_DOOR_RECORD_PATH, CLI_LINE_MAX_BYTES, CLI_LIST_DEFAULT_LIMIT, CLI_LIST_MAX_LIMIT, CLI_OPS, CLI_PREPARE_ACK_MS, CLI_QUICK_LIMIT_MS,
@@ -58,11 +58,10 @@ function requestRules(): DoorCliRules {
 /** Decode a JSON string token from the native request. Empty means absent. */
 const decoded = (token: string): string => (token ? JSON.parse(token) as string : '');
 
-/** Throw a failed native file call with its Node error code. */
-function throwFailed(fail: DoorCliFail, path: string): void {
+/** Throw a failed native file call as the error Node raises for it. Node names no path for write and close. */
+function throwFailed(fail: DoorCliFail, path: string, dest?: string): void {
   if (!fail.call) return;
-  const code = fail.name || getSystemErrorName(-fail.os);
-  throw Object.assign(new Error(`${code}: ${fail.call} '${path}'`), { code });
+  throw lifeError({ ...fail, path: fail.call === 'write' || fail.call === 'close' ? '' : path, dest });
 }
 
 /** Store the CliDoorReason code for Settings and use the code for decisions independently of display text. */
@@ -142,7 +141,8 @@ function chooseSocketPath(privateDir: string, name: string): string {
 
 /** Only after listen completes, rename a temporary 0600 file into place to prevent partial reads by the CLI. */
 function writeDoorRecord(recordPath: string, record: CliDoorRecord): void {
-  throwFailed(native().doorCliWriteRecord(recordPath, JSON.stringify(record)), recordPath);
+  const written = native().doorCliWriteRecord(recordPath, JSON.stringify(record));
+  throwFailed(written, `${recordPath}.tmp`, written.call === 'rename' ? recordPath : undefined);
 }
 
 /** Remove only a matching nonce to preserve any newer instance's record. Never throws. */
