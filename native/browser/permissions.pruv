@@ -1,0 +1,436 @@
+// One persistent decision table per data directory. Row order is insertion order.
+pub struct SpRow { partition: String, origin: String, kind: String, value: String }
+pub struct SpListed { origin: String, kind: String, value: String }
+// state SpStore
+pub struct SpStore { file: String, dir: String, status: i64, rows: Vec<SpRow> }
+pub struct SpWrite { removed: bool, failed: bool, error: String }
+
+fn sp_index(rows: Vec<SpRow>, partition: str, origin: str, kind: str) -> i64 {
+  for i in 0..len(rows) {
+    let r: ref SpRow = vec_get::<SpRow>(rows,i);
+    if r.partition == partition && r.origin == origin && r.kind == kind { return i; }
+  }
+  return -1;
+}
+
+fn sp_put(inout rows: Vec<SpRow>, partition: str, origin: str, kind: str, value: str) -> bool ! alloc {
+  let at: i64 = sp_index(rows,partition,origin,kind);
+  if let Some(row) = vec_at_mut::<SpRow>(inout rows,at) {
+    row.value = string_from(value);
+    return false;
+  }
+  if len(rows) < LB_MAX {
+    rows = vec_push::<SpRow>(move rows,SpRow { partition: string_from(partition), origin: string_from(origin),
+      kind: string_from(kind), value: string_from(value) });
+  }
+  return true;
+}
+
+fn sp_load(file: str, kinds: Vec<String>, inout rows: Vec<SpRow>) -> i64 ! fs, alloc {
+  let input: LbText = lb_read(file);
+  if input.status == 1 { return 0; }
+  if input.status != 0 { return 1; }
+  let bytes: [u8] = bm_bytes(input.text);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 1; }
+    crate::json::JsonParse::Parsed(d) => {
+      let entries: i64 = bm_field(d,0,"entries");
+      if !bm_version(d,"version") || bm_kind(d,entries) != 5 { return 2; }
+      let ids: Vec<i64> = bm_elements(d,entries);
+      let mut status: i64 = 0;
+      for i in 0..len(ids) {
+        let r: i64 = vec_get::<i64>(ids,i);
+        let p: i64 = bm_field(d,r,"partition");
+        let o: i64 = bm_field(d,r,"origin");
+        let kind: String = bm_text(d,r,"kind");
+        let value: String = bm_text(d,r,"value");
+        if bm_kind(d,p) != 4 || bm_kind(d,o) != 4 || !bm_list_has(kinds,kind) || (value != "allow" && value != "block") {
+          status = 2;
+          continue;
+        }
+        let partition: String = bm_string(d,p);
+        let origin: String = bm_string(d,o);
+        if !sp_put(inout rows,partition,origin,kind,value) { status = 2; }
+      }
+      return status;
+    }
+  }
+}
+
+// sync
+pub fn sp_open(dir: str, kinds: Vec<String>) -> SpStore ! fs, alloc {
+  let file: String = bm_join(is_windows(),dir,"browser-permissions.json");
+  let mut rows: Vec<SpRow> = vec_new::<SpRow>();
+  let status: i64 = sp_load(file,kinds,inout rows);
+  return SpStore { file: move file, dir: string_from(dir), status: status, rows: move rows };
+}
+
+pub fn sp_status(s: SpStore) -> i64 { return s.status; }
+pub fn sp_path(s: SpStore) -> String ! alloc { return string_from(s.file); }
+
+pub fn sp_get(s: SpStore, partition: str, origin: str, kind: str) -> String ! alloc {
+  let i: i64 = sp_index(s.rows,partition,origin,kind);
+  if i < 0 || i >= len(s.rows) { return string_new(); }
+  return string_from(vec_get::<SpRow>(s.rows,i).value);
+}
+
+pub fn sp_list(s: SpStore, partition: str) -> Vec<SpListed> ! alloc {
+  let mut out: Vec<SpListed> = vec_new::<SpListed>();
+  for i in 0..len(s.rows) {
+    let r: ref SpRow = vec_get::<SpRow>(s.rows,i);
+    if r.partition == partition && len(out) < LB_MAX {
+      out = vec_push::<SpListed>(move out,SpListed { origin: string_from(r.origin), kind: string_from(r.kind), value: string_from(r.value) });
+    }
+  }
+  return move out;
+}
+
+fn sp_save(s: SpStore) -> SpWrite ! fs, alloc {
+  if s.status != 0 { return SpWrite { removed: false, failed: true, error: string_new() }; }
+  let mut out: [u8] = alloc(0,0);
+  bm_put(inout out,"{\"version\":1,\"entries\":[");
+  for i in 0..len(s.rows) {
+    let r: ref SpRow = vec_get::<SpRow>(s.rows,i);
+    if i > 0 { bm_byte(inout out,44); }
+    bm_put(inout out,"{\"partition\":");
+    bm_quote(inout out,r.partition);
+    bm_put(inout out,",\"origin\":");
+    bm_quote(inout out,r.origin);
+    bm_put(inout out,",\"kind\":");
+    bm_quote(inout out,r.kind);
+    bm_put(inout out,",\"value\":");
+    bm_quote(inout out,r.value);
+    bm_byte(inout out,125);
+  }
+  bm_put(inout out,"]}");
+  let error: String = lb_write(s.dir,s.file,out);
+  return SpWrite { removed: false, failed: len(error) > 0, error: move error };
+}
+
+// sync
+pub fn sp_set(inout s: SpStore, partition: str, origin: str, kind: str, value: str) -> SpWrite ! fs, alloc {
+  let added: bool = sp_put(inout s.rows,partition,origin,kind,value);
+  return sp_save(s);
+}
+
+// sync
+pub fn sp_remove(inout s: SpStore, partition: str, origin: str, kind: str) -> SpWrite ! fs, alloc {
+  let at: i64 = sp_index(s.rows,partition,origin,kind);
+  if at < 0 || at >= len(s.rows) { return SpWrite { removed: false, failed: false, error: string_new() }; }
+  let old: SpRow = vec_remove::<SpRow>(inout s.rows,at);
+  let mut reply: SpWrite = sp_save(s);
+  if reply.failed {
+    if len(s.rows) < LB_MAX { s.rows = vec_push::<SpRow>(move s.rows,move old); }
+  } else { reply.removed = true; }
+  return move reply;
+}
+
+// sync
+pub fn sp_clear(inout s: SpStore, partition: str) -> SpWrite ! fs, alloc {
+  let count: i64 = len(s.rows);
+  for j in 0..count {
+    let i: i64 = count-1-j;
+    if i >= 0 && i < len(s.rows) && vec_get::<SpRow>(s.rows,i).partition == partition {
+      let removed: SpRow = vec_remove::<SpRow>(inout s.rows,i);
+    }
+  }
+  if count == len(s.rows) { return SpWrite { removed: false, failed: false, error: string_new() }; }
+  return sp_save(s);
+}
+
+// One broker per browser. Waiters keep their arrival order, including across prompt changes.
+pub struct SpRequest { tab_id: String, doc: f64, partition: String, origin: String, kinds: Vec<String> }
+pub struct SpWait { id: String, epoch: i64, request: SpRequest }
+pub struct SpActive { id: String, epoch: i64, request: SpRequest }
+pub struct SpGrant { tab: String, doc: f64, partition: String, origin: String, kind: String, epoch: i64 }
+pub struct SpGen { partition: String, epoch: i64 }
+// state SpBroker
+pub struct SpBroker { generations: Vec<SpGen>, grants: Vec<SpGrant>, waiting: Vec<SpWait>, prompts: Vec<SpActive> }
+pub struct SpCall { id: String, granted: bool }
+pub struct SpBatch { stale: bool, settle: bool, changed: bool, calls: Vec<SpCall>, writes: Vec<SpRow> }
+pub struct SpPrompt { id: String, origin: String, kinds: Vec<String> }
+struct SpDecision { allowed: bool, ask: Vec<String> }
+
+pub fn sp_broker() -> SpBroker ! alloc {
+  return SpBroker { generations: vec_new::<SpGen>(), grants: vec_new::<SpGrant>(), waiting: vec_new::<SpWait>(), prompts: vec_new::<SpActive>() };
+}
+
+fn sp_batch() -> SpBatch ! alloc {
+  return SpBatch { stale: false, settle: false, changed: false, calls: vec_new::<SpCall>(), writes: vec_new::<SpRow>() };
+}
+
+fn sp_call(inout batch: SpBatch, id: str, granted: bool) -> () ! alloc {
+  if len(batch.calls) < LB_MAX {
+    batch.calls = vec_push::<SpCall>(move batch.calls,SpCall { id: string_from(id), granted: granted });
+  }
+}
+
+fn sp_generation(generations: Vec<SpGen>, partition: str) -> i64 {
+  for i in 0..len(generations) {
+    let g: ref SpGen = vec_get::<SpGen>(generations,i);
+    if g.partition == partition { return g.epoch; }
+  }
+  return 0;
+}
+
+fn sp_once(grants: Vec<SpGrant>, r: SpRequest, kind: str, epoch: i64) -> bool {
+  for i in 0..len(grants) {
+    let g: ref SpGrant = vec_get::<SpGrant>(grants,i);
+    if g.epoch == epoch && g.tab == r.tab_id && g.doc == r.doc && g.partition == r.partition && g.origin == r.origin && g.kind == kind {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn sp_decide(r: SpRequest, epoch: i64, grants: Vec<SpGrant>, saved: Vec<SpRow>) -> SpDecision ! alloc {
+  let mut ask: Vec<String> = vec_new::<String>();
+  for i in 0..len(r.kinds) {
+    let at: i64 = sp_index(saved,r.partition,r.origin,vec_get::<String>(r.kinds,i));
+    if at >= 0 && at < len(saved) {
+      let row: ref SpRow = vec_get::<SpRow>(saved,at);
+      if row.value == "block" { return SpDecision { allowed: false, ask: vec_new::<String>() }; }
+      if row.value == "allow" { continue; }
+    }
+    if !sp_once(grants,r,vec_get::<String>(r.kinds,i),epoch) {
+      bm_push(inout ask,string_from(vec_get::<String>(r.kinds,i)));
+    }
+  }
+  return SpDecision { allowed: len(ask) == 0, ask: move ask };
+}
+
+pub fn sp_allowed(s: SpBroker, r: SpRequest, saved: Vec<SpRow>) -> bool ! alloc {
+  let decision: SpDecision = sp_decide(r,sp_generation(s.generations,r.partition),s.grants,saved);
+  return decision.allowed;
+}
+
+// Ask the injected store only about the keys currently in the tab's queue.
+pub fn sp_queries(s: SpBroker, tab: str) -> Vec<SpRow> ! alloc {
+  let mut keys: Vec<SpRow> = vec_new::<SpRow>();
+  for i in 0..len(s.waiting) {
+    let w: ref SpWait = vec_get::<SpWait>(s.waiting,i);
+    if w.request.tab_id != tab { continue; }
+    for j in 0..len(w.request.kinds) {
+      let added: bool = sp_put(inout keys,w.request.partition,w.request.origin,vec_get::<String>(w.request.kinds,j),"");
+    }
+  }
+  return move keys;
+}
+
+pub fn sp_request(inout s: SpBroker, take r: SpRequest, id: str, saved: Vec<SpRow>) -> SpBatch ! alloc {
+  let mut batch: SpBatch = sp_batch();
+  let epoch: i64 = sp_generation(s.generations,r.partition);
+  let decision: SpDecision = sp_decide(r,epoch,s.grants,saved);
+  if len(decision.ask) == 0 {
+    sp_call(inout batch,id,decision.allowed);
+    return move batch;
+  }
+  let mut count: i64 = 0;
+  for i in 0..len(s.waiting) invariant 0 <= count && count <= i {
+    if vec_get::<SpWait>(s.waiting,i).request.tab_id == r.tab_id { count = count+1; }
+  }
+  if count >= 20 || len(s.waiting) >= LB_MAX { sp_call(inout batch,id,false); return move batch; }
+  s.waiting = vec_push::<SpWait>(move s.waiting,SpWait { id: string_from(id), epoch: epoch, request: move r });
+  batch.settle = true;
+  return move batch;
+}
+
+fn sp_active(prompts: Vec<SpActive>, tab: str) -> i64 {
+  for i in 0..len(prompts) {
+    if vec_get::<SpActive>(prompts,i).request.tab_id == tab { return i; }
+  }
+  return -1;
+}
+
+pub fn sp_prompt(s: SpBroker, tab: str) -> Option<SpPrompt> ! alloc {
+  let at: i64 = sp_active(s.prompts,tab);
+  if at < 0 || at >= len(s.prompts) { return None; }
+  let p: ref SpActive = vec_get::<SpActive>(s.prompts,at);
+  if len(p.id) == 0 { return None; }
+  return Some(SpPrompt { id: string_from(p.id), origin: string_from(p.request.origin), kinds: bm_copy(p.request.kinds) });
+}
+
+// Prompt identity depends on the ordered subset still undecided, not on waiter IDs.
+fn sp_matches(p: SpActive, r: SpRequest, kinds: Vec<String>) -> bool {
+  if len(p.id) == 0 || p.request.partition != r.partition || p.request.origin != r.origin || len(kinds) != len(p.request.kinds) { return false; }
+  for i in 0..len(kinds) {
+    if !string_eq(vec_get::<String>(kinds,i),vec_get::<String>(p.request.kinds,i)) { return false; }
+  }
+  return true;
+}
+
+fn sp_remove_waiters(inout waiting: Vec<SpWait>, indices: Vec<i64>) -> () ! alloc {
+  for j in 0..len(indices) {
+    let i: i64 = vec_get::<i64>(indices,len(indices)-1-j);
+    if i >= 0 && i < len(waiting) { let gone: SpWait = vec_remove::<SpWait>(inout waiting,i); }
+  }
+}
+
+fn sp_select(inout prompts: Vec<SpActive>, at: i64, id: str, head: SpWait, take kinds: Vec<String>) -> () ! alloc {
+  let next: SpActive = SpActive { id: string_from(id), epoch: head.epoch, request: SpRequest {
+    tab_id: string_from(head.request.tab_id), doc: head.request.doc, partition: string_from(head.request.partition),
+    origin: string_from(head.request.origin), kinds: move kinds } };
+  if at >= 0 && at < len(prompts) {
+    prompts[at] = move next;
+  } else if len(prompts) < LB_MAX {
+    prompts = vec_push::<SpActive>(move prompts,move next);
+  }
+}
+
+pub fn sp_settle(inout s: SpBroker, tab: str, id: str, saved: Vec<SpRow>) -> SpBatch ! alloc {
+  let mut batch: SpBatch = sp_batch();
+  let at: i64 = sp_active(s.prompts,tab);
+  let mut resolved: Vec<i64> = vec_new::<i64>();
+  let mut head: i64 = -1;
+  let mut kinds: Vec<String> = vec_new::<String>();
+  let mut keep: bool = false;
+  for i in 0..len(s.waiting) {
+    let w: ref SpWait = vec_get::<SpWait>(s.waiting,i);
+    if w.request.tab_id != tab { continue; }
+    if w.epoch != sp_generation(s.generations,w.request.partition) {
+      sp_call(inout batch,w.id,false);
+      bm_int(inout resolved,i);
+      continue;
+    }
+    let decision: SpDecision = sp_decide(w.request,w.epoch,s.grants,saved);
+    if len(decision.ask) == 0 {
+      sp_call(inout batch,w.id,decision.allowed);
+      bm_int(inout resolved,i);
+      continue;
+    }
+    if at >= 0 && at < len(s.prompts) && sp_matches(vec_get::<SpActive>(s.prompts,at),w.request,decision.ask) { keep = true; }
+    if head < 0 { head = i; kinds = bm_copy(decision.ask); }
+  }
+  if !keep {
+    if head >= 0 && head < len(s.waiting) {
+      sp_select(inout s.prompts,at,id,vec_get::<SpWait>(s.waiting,head),move kinds);
+      batch.changed = true;
+    } else if at >= 0 && at < len(s.prompts) {
+      let gone: SpActive = vec_remove::<SpActive>(inout s.prompts,at);
+      batch.changed = len(gone.id) > 0;
+    }
+  }
+  sp_remove_waiters(inout s.waiting,resolved);
+  return move batch;
+}
+
+fn sp_grant(inout grants: Vec<SpGrant>, r: SpRequest, kind: str, epoch: i64) -> () ! alloc {
+  if len(grants) < LB_MAX && !sp_once(grants,r,kind,epoch) {
+    grants = vec_push::<SpGrant>(move grants,SpGrant { tab: string_from(r.tab_id), doc: r.doc,
+      partition: string_from(r.partition), origin: string_from(r.origin), kind: string_from(kind), epoch: epoch });
+  }
+}
+
+fn sp_grant_prompt(inout grants: Vec<SpGrant>, p: SpActive) -> () ! alloc {
+  for j in 0..len(p.request.kinds) {
+    sp_grant(inout grants,p.request,vec_get::<String>(p.request.kinds,j),p.epoch);
+  }
+}
+
+// Dismiss callbacks run before settlement. Persistent writes also precede the fresh lookup.
+pub fn sp_answer(inout s: SpBroker, tab: str, id: str, answer: str, saved: Vec<SpRow>) -> SpBatch ! alloc {
+  let mut batch: SpBatch = sp_batch();
+  let at: i64 = sp_active(s.prompts,tab);
+  if at < 0 || at >= len(s.prompts) { batch.stale = true; return move batch; }
+  let p: ref SpActive = vec_get::<SpActive>(s.prompts,at);
+  if len(p.id) == 0 || p.id != id || p.epoch != sp_generation(s.generations,p.request.partition) {
+    batch.stale = true;
+    return move batch;
+  }
+  if answer == "allow" || answer == "block" {
+    for j in 0..len(p.request.kinds) {
+      let added: bool = sp_put(inout batch.writes,p.request.partition,p.request.origin,vec_get::<String>(p.request.kinds,j),answer);
+    }
+  } else if answer == "once" {
+    sp_grant_prompt(inout s.grants,vec_get::<SpActive>(s.prompts,at));
+  } else {
+    let mut refused: Vec<i64> = vec_new::<i64>();
+    for i in 0..len(s.waiting) {
+      let w: ref SpWait = vec_get::<SpWait>(s.waiting,i);
+      if w.request.tab_id != tab { continue; }
+      let decision: SpDecision = sp_decide(w.request,w.epoch,s.grants,saved);
+      if len(decision.ask) > 0 && sp_matches(p,w.request,decision.ask) {
+        sp_call(inout batch,w.id,false);
+        bm_int(inout refused,i);
+      }
+    }
+    sp_remove_waiters(inout s.waiting,refused);
+  }
+  batch.settle = true;
+  return move batch;
+}
+
+fn sp_advance(inout generations: Vec<SpGen>, partition: str) -> () ! alloc {
+  for i in 0..len(generations) {
+    if let Some(g) = vec_at_mut::<SpGen>(inout generations,i) {
+      if g.partition == partition {
+        if g.epoch < 9223372036854775807 { g.epoch = g.epoch+1; }
+        return;
+      }
+    }
+  }
+  if len(generations) < LB_MAX {
+    generations = vec_push::<SpGen>(move generations,SpGen { partition: string_from(partition), epoch: 1 });
+  }
+}
+
+fn sp_revoke(inout grants: Vec<SpGrant>, mode: str, tab: str, partition: str, origin: str, kind: str) -> () ! alloc {
+  let count: i64 = len(grants);
+  for j in 0..count {
+    let i: i64 = count-1-j;
+    if i < 0 || i >= len(grants) { continue; }
+    let g: ref SpGrant = vec_get::<SpGrant>(grants,i);
+    if (mode == "tab" && g.tab == tab) || (mode == "partition" && g.partition == partition)
+      || (mode == "key" && g.partition == partition && g.origin == origin && g.kind == kind) {
+      let removed: SpGrant = vec_remove::<SpGrant>(inout grants,i);
+    }
+  }
+}
+
+pub fn sp_forget(inout s: SpBroker, partition: str, origin: str, kind: str) -> () ! alloc {
+  sp_revoke(inout s.grants,"key","",partition,origin,kind);
+}
+
+pub fn sp_invalidate(inout s: SpBroker, partition: str) -> Vec<String> ! alloc {
+  sp_advance(inout s.generations,partition);
+  sp_revoke(inout s.grants,"partition","",partition,"","");
+  let mut tabs: Vec<String> = vec_new::<String>();
+  // Prompt slots retain tab queue insertion order even when the head changes.
+  for i in 0..len(s.prompts) {
+    let p: ref SpActive = vec_get::<SpActive>(s.prompts,i);
+    for j in 0..len(s.waiting) {
+      let w: ref SpWait = vec_get::<SpWait>(s.waiting,j);
+      if w.request.tab_id == p.request.tab_id && w.request.partition == partition {
+        bm_push(inout tabs,string_from(p.request.tab_id));
+        break;
+      }
+    }
+  }
+  return move tabs;
+}
+
+// A full reset drops the tab. Partition invalidation denies only its own waiters and settles the rest.
+pub fn sp_reset(inout s: SpBroker, tab: str, all: bool, partition: str) -> SpBatch ! alloc {
+  let mut batch: SpBatch = sp_batch();
+  if all { sp_revoke(inout s.grants,"tab",tab,"","",""); }
+  let mut refused: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(s.waiting) {
+    let w: ref SpWait = vec_get::<SpWait>(s.waiting,i);
+    if w.request.tab_id == tab && (all || w.request.partition == partition) {
+      sp_call(inout batch,w.id,false);
+      bm_int(inout refused,i);
+    }
+  }
+  sp_remove_waiters(inout s.waiting,refused);
+  let at: i64 = sp_active(s.prompts,tab);
+  if all && at >= 0 && at < len(s.prompts) {
+    let gone: SpActive = vec_remove::<SpActive>(inout s.prompts,at);
+    batch.changed = len(gone.id) > 0;
+  } else if let Some(slot) = vec_at_mut::<SpActive>(inout s.prompts,at) {
+    // Hide the old prompt immediately, retaining the tab's queue position until settlement.
+    if slot.request.partition == partition { slot.id = string_new(); }
+  }
+  if !all && len(batch.calls) > 0 { batch.settle = true; batch.changed = true; }
+  return move batch;
+}

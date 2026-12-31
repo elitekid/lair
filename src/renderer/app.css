@@ -6296,7 +6296,7 @@ textarea.dict-mic-room { padding-inline-end: calc(var(--dict-room-base, 0px) + 3
 .browser-library-act:disabled { opacity: 0.45; cursor: default; }
 .browser-library-btn.is-live { background: var(--bg-hover); color: var(--text-primary); }
 /* Library history and bookmark tabs, star button, editing popover and unified address suggestions. */
-.browser-library-tabs { display: flex; flex: 1 1 auto; align-items: center; gap: 2px; min-width: 0; }
+.browser-library-tabs { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
 .browser-library-tab { flex: none; padding: 3px 10px; border: 0; border-radius: var(--ux-r-control); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--ux-fs-md); white-space: nowrap; cursor: pointer; }
 .browser-library-tab:hover { background: var(--bg-hover); }
 .browser-library-tab.is-selected { background: var(--bg-hover); color: var(--text-primary); font-weight: 600; }

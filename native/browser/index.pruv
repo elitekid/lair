@@ -1,0 +1,139 @@
+// The stores of the preview browser library: history, bookmarks, downloads, saved tabs and site permissions.
+// This file holds host declarations and helpers shared by the other files. native/build.rs joins all *.pruv files of
+// this folder after uv-errors.pruv. `// sync` marks file entries called on the JS thread.
+
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn read_next(inout f: ReadFile, inout buf: [u8], inout err: i64) -> i64 ! fs
+  ensures 0 <= result && result <= len(buf) = "::pruv_fs::read_next";
+trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn create_append_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_append_mode";
+trusted rust fn write_all(inout f: WriteFile, bytes: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace_nosync";
+trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::unlink";
+trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+trusted rust type Sha256 = "::pruv_crypto::Sha256";
+trusted rust fn sha256_begin() -> Sha256 ensures true = "::pruv_crypto::sha256_begin";
+trusted rust fn sha256_update(inout h: Sha256, chunk: [u8]) -> () ensures true = "::pruv_crypto::sha256_update";
+trusted rust fn sha256_finish(take h: Sha256) -> [u8] ! alloc
+  ensures len(result) == 32 = "::pruv_crypto::sha256_finish";
+
+const LB_MAX: i64 = 1099511627776;
+
+// One whole saved file. status: 0 read, 1 missing, 2 unreadable (permission, lock, not UTF-8 and so on).
+// error is the JS error name, or empty on POSIX where the host names the errno in os.
+pub struct LbText { status: i64, text: String, os: i64, error: String }
+
+fn lb_failed(err: i64) -> LbText ! fs, alloc {
+  let os: i64 = last_os_error();
+  return LbText { status: 2, text: string_new(), os: os, error: os_error_name(is_windows(), os, err) };
+}
+
+// Only ENOENT means there is no file yet. Windows also folds an unreachable network path (53, 67) into
+// "not found", and taking that for a new store would later replace the saved file.
+fn lb_missing(err: i64) -> bool ! fs, alloc {
+  if err != 1 { return false; }
+  if !is_windows() { return true; }
+  let name: String = os_error_name(true, last_os_error(), err);
+  return name == "ENOENT";
+}
+
+// Symbolic links are followed like readFileSync: the link itself is resolved before the no-follow open.
+fn lb_read(path: str) -> LbText ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path, inout err);
+  if lb_missing(err) { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
+  if err != 0 { return lb_failed(err); }
+  let opened: Option<ReadFile> = open_read(real, inout err);
+  let Some(file) = opened else {
+    if lb_missing(err) { return LbText { status: 1, text: string_new(), os: 0, error: string_new() }; }
+    return lb_failed(err);
+  };
+  let mut f: ReadFile = move file;
+  let mut bytes: [u8] = alloc(0, 0);
+  let mut chunk: [u8] = alloc(65536, 0);
+  let mut more: bool = true;
+  while more
+    invariant len(chunk) == 65536
+    decreases (if more { 1 } else { 0 }) + LB_MAX - len(bytes) {
+    let n: i64 = read_next(inout f, inout chunk, inout err);
+    if err != 0 { return lb_failed(err); }
+    if n == 0 || len(bytes) + n >= LB_MAX { more = false; }
+    else { arr_append(inout bytes, chunk, 0, n); }
+  }
+  // JS decodes bad bytes as U+FFFD; the parsers then reject what they cannot read.
+  return LbText { status: 0, text: string_from_utf8_lossy(bytes), os: 0, error: string_new() };
+}
+
+// Write through a temporary file and rename, with the parent folder created as 0700 and the file as 0600.
+// The result is empty on success, otherwise the JS error name (or "errno N" on POSIX).
+fn lb_write(dir: str, path: str, bytes: [u8]) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(dir, true, 448, inout err);
+  if err != 0 { return lb_error_text(err); }
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 { return lb_error_text(err); }
+  if len(path) > 65536 || len(suffix) > 64 { return string_from("ENAMETOOLONG"); }
+  let mut temporary: String = string_from(path);
+  temporary = string_push_str(move temporary, ".");
+  temporary = string_push_str(move temporary, suffix);
+  temporary = string_push_str(move temporary, ".tmp");
+  let created: Option<WriteFile> = create_new_mode(temporary, 384, inout err);
+  let Some(out) = created else { return lb_error_text(err); };
+  let mut file: WriteFile = move out;
+  write_all(inout file, bytes, inout err);
+  if err == 0 { close_write(move file, inout err); }
+  if err == 0 { rename(temporary, path, inout err); }
+  if err != 0 {
+    let message: String = lb_error_text(err);
+    let mut ignored: i64 = 0;
+    unlink(temporary, inout ignored);
+    return move message;
+  }
+  return string_new();
+}
+
+// Add to the end of the file like appendFileSync: a new file is 0600 and a final link is followed.
+// The result is empty on success, otherwise as in lb_write.
+fn lb_append(dir: str, path: str, bytes: [u8]) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(dir, true, 448, inout err);
+  if err != 0 { return lb_error_text(err); }
+  let opened: Option<WriteFile> = create_append_mode(path, 384, inout err);
+  let Some(out) = opened else { return lb_error_text(err); };
+  let mut file: WriteFile = move out;
+  write_all(inout file, bytes, inout err);
+  if err == 0 { close_write(move file, inout err); }
+  if err != 0 { return lb_error_text(err); }
+  return string_new();
+}
+
+fn lb_error_text(err: i64) -> String ! fs, alloc {
+  let os: i64 = last_os_error();
+  let name: String = os_error_name(is_windows(), os, err);
+  if len(name) > 0 { return move name; }
+  let mut text: String = string_from("errno ");
+  text = string_push_int(move text, os);
+  return move text;
+}
+
+// First 32 hexadecimal digits of SHA-256(scope): the file name of a history or bookmark scope.
+pub fn lb_scope_name(scope: str) -> String ! alloc {
+  let mut hash: Sha256 = sha256_begin();
+  sha256_update(inout hash, str_bytes(scope));
+  let id: [u8] = sha256_finish(move hash);
+  let mut out: [u8] = alloc(0, 0);
+  for i in 0..16 {
+    let hi: i64 = id[i] >> 4;
+    let lo: i64 = id[i] & 15;
+    arr_push(inout out, if hi < 10 { 48 + hi } else { 87 + hi });
+    arr_push(inout out, if lo < 10 { 48 + lo } else { 87 + lo });
+  }
+  return string_from_utf8_lossy(out);
+}
