@@ -3,7 +3,8 @@
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { t as shellText } from '../shared/i18n/shell.js';
-import type { ReaderKind, VoiceServerDraft, VoiceState, VoiceTarget } from '../shared/voice-types.js';
+import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_RETIRED_SPEECH_MODEL,
+  type ReaderKind, type VoiceServerDraft, type VoiceState, type VoiceTarget } from '../shared/voice-types.js';
 import { confirmDialog, toast } from './modals.js';
 import { megabytes } from './speech-settings.js';
 import { messageOf } from './util.js';
@@ -51,6 +52,8 @@ interface Card {
   name?: HTMLInputElement;
   key: HTMLInputElement;
   warn: HTMLElement;
+  /** Which model really reads, when OpenAI has ended the one named. Reading only. */
+  replaced?: HTMLElement;
   state: HTMLElement;
   check: HTMLButtonElement;
   use: HTMLButtonElement;
@@ -95,6 +98,10 @@ function elsewhere(url: string): boolean {
   let host = '';
   try { host = new URL(url).hostname; } catch { return false; }
   return Boolean(host) && host !== 'localhost' && !host.endsWith('.localhost') && !/^127\./.test(host) && host !== '[::1]';
+}
+
+function replacedByRealtime(url: string, model: string): boolean {
+  try { return OPENAI_API_HOST.test(new URL(url).hostname) && (!model || OPENAI_RETIRED_SPEECH_MODEL.test(model)); } catch { return false; }
 }
 
 const draftOf = (card: Card): VoiceServerDraft => ({ url: card.url.value.trim(), model: card.model.value.trim(),
@@ -230,7 +237,10 @@ function build(target: VoiceTarget, holder: HTMLElement): Card {
   const address = field(composerText('composer.voice.address'), composerText('composer.voice.addressDesc'), 'http://localhost:8000/v1');
   const warn = element('span', 'cv-desc is-bad', composerText(reading ? 'composer.voice.textLeaves' : 'composer.voice.audioLeaves'));
   address.label.append(warn);
-  const model = field(composerText('composer.voice.model'), '', composerText('composer.voice.example', { name: reading ? 'kokoro' : 'whisper-1' })).input;
+  const modelField = field(composerText('composer.voice.model'), '', composerText('composer.voice.example', { name: reading ? 'kokoro' : 'whisper-1' }));
+  const model = modelField.input;
+  const replaced = reading ? element('span', 'cv-desc', composerText('composer.voice.realtimeRead', { model: OPENAI_REALTIME_SPEECH_MODEL })) : undefined;
+  if (replaced) modelField.label.append(replaced);
   const name = reading ? field(composerText('composer.voice.voiceName'), composerText('composer.voice.optionalDesc'), composerText('composer.voice.keyEmpty')).input : undefined;
   const key = field(composerText('composer.voice.key'), composerText('composer.voice.optionalDesc'), '', 'password').input;
   const connection = row(composerText('composer.voice.connection'));
@@ -242,7 +252,7 @@ function build(target: VoiceTarget, holder: HTMLElement): Card {
   connection.side.append(checkButton, useButton);
   fields.append(connection.element);
   holder.append(custom.element, fields);
-  const card: Card = { computer, best, customTag, toggle, fields, url: address.input, model, name, key, warn, state,
+  const card: Card = { computer, best, customTag, toggle, fields, url: address.input, model, name, key, warn, replaced, state,
     check: checkButton, use: useButton, open: false, dirty: false, checked: '', checking: false };
   return card;
 }
@@ -267,6 +277,7 @@ function paint(target: VoiceTarget, card: Card): void {
   }
   card.key.placeholder = composerText(saved.hasKey ? 'composer.voice.keySaved' : 'composer.voice.keyEmpty');
   card.warn.hidden = !elsewhere(card.url.value.trim());
+  if (card.replaced) card.replaced.hidden = !replacedByRealtime(card.url.value.trim(), card.model.value.trim());
   card.check.disabled = card.checking || !card.url.value.trim();
   setText(card.check, composerText(card.checking ? 'composer.voice.checking' : 'composer.voice.check'));
   card.use.disabled = !card.checked || card.checked !== JSON.stringify(draftOf(card));

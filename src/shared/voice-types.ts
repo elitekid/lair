@@ -9,6 +9,14 @@ export type ReaderKind = 'os' | 'best' | 'server';
 /** Longest sentence sent for speech. Reading splits replies into shorter ones. */
 export const VOICE_SAY_MAX = 600;
 
+/** OpenAI ends these speech models on 2027-01-06. Its replacement speaks only over the Realtime API. */
+export const OPENAI_API_HOST = /(^|\.)api\.openai\.com$/;
+export const OPENAI_RETIRED_SPEECH_MODEL = /^(tts-1|gpt-4o-mini-tts)(-|$)/;
+export const OPENAI_REALTIME_SPEECH_MODEL = 'gpt-realtime-2.1-mini';
+/** Voices of the retired models that Realtime does not have, and the one Lair uses instead. */
+export const OPENAI_SPEECH_ONLY_VOICES: readonly string[] = ['fable', 'onyx', 'nova'];
+export const OPENAI_REALTIME_VOICE = 'marin';
+
 export interface VoiceServerDraft {
   url: string;
   model: string;
