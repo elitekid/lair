@@ -5,8 +5,8 @@ import { app } from 'electron';
 import WebSocket from 'ws';
 import { t } from '../shared/i18n/desktop-system';
 import { SPEECH_SAMPLE_RATE, type SpeechLanguage } from '../shared/speech-types';
-import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE, OPENAI_RETIRED_SPEECH_MODEL, OPENAI_SPEECH_ONLY_VOICES,
-  type VoiceCheck, type VoiceServerDraft, type VoiceServerState, type VoiceTarget } from '../shared/voice-types';
+import { OPENAI_API_HOST, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE, OPENAI_RETIRED_SPEECH_MODEL, OPENAI_RETIRED_TRANSCRIBE_MODEL,
+  OPENAI_SPEECH_ONLY_VOICES, OPENAI_TRANSCRIBE_MODEL, type VoiceCheck, type VoiceServerDraft, type VoiceServerState, type VoiceTarget } from '../shared/voice-types';
 import { ProviderKeyStore } from './provider-keys';
 import { saveSettings, settings } from './speech-models';
 import { wave } from './voice-wave';
@@ -120,8 +120,11 @@ function refusal(server: Server, raw: string): string {
 async function transcribeWith(server: Server, pcm: ArrayBuffer, language: SpeechLanguage, prompt: string): Promise<string> {
   const form = new FormData();
   form.set('file', new Blob([wave(pcm, SPEECH_SAMPLE_RATE)], { type: 'audio/wav' }), 'speech.wav');
-  if (server.model) form.set('model', server.model);
-  if (language !== 'auto') form.set('language', language);
+  // OpenAI ends its older transcription models, and the successor takes a list of languages instead of one.
+  const openai = OPENAI_API_HOST.test(new URL(server.url).hostname);
+  const model = openai && OPENAI_RETIRED_TRANSCRIBE_MODEL.test(server.model) ? OPENAI_TRANSCRIBE_MODEL : server.model;
+  if (model) form.set('model', model);
+  if (language !== 'auto') form.set(openai && model === OPENAI_TRANSCRIBE_MODEL ? 'languages[]' : 'language', language);
   if (prompt) form.set('prompt', prompt);
   form.set('response_format', 'json');
   const raw = await post(server, '/audio/transcriptions', form, TIMEOUT.stt);
@@ -142,14 +145,25 @@ function realtimeModel({ url, model }: Server): string | undefined {
   return !model || OPENAI_RETIRED_SPEECH_MODEL.test(model) ? OPENAI_REALTIME_SPEECH_MODEL : undefined;
 }
 
+/** The reading model is conversational and rarely answers a command-like sentence instead of reading it. Its own transcript
+ * of such an answer lacks most letter pairs of the text, while a faithful reading keeps nearly all of them. */
+function misread(input: string, said: string): boolean {
+  const letters = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const wanted = letters(input), heard = letters(said);
+  let missing = 0;
+  for (let at = 0; at + 1 < wanted.length; at++) if (!heard.includes(wanted.slice(at, at + 2))) missing++;
+  return heard !== '' && missing > Math.max(0, wanted.length - 1) / 2;
+}
+
 /** One connection per sentence, answered outside any conversation so earlier sentences are neither heard nor billed again. */
-function speakRealtime(server: Server, model: string, input: string): Promise<ArrayBuffer> {
+function speakRealtime(server: Server, model: string, input: string): Promise<{ audio: ArrayBuffer; said: string }> {
   return new Promise((resolve, reject) => {
     const voice = !server.voice || OPENAI_SPEECH_ONLY_VOICES.includes(server.voice) ? OPENAI_REALTIME_VOICE : server.voice;
     const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}/realtime?model=${encodeURIComponent(model)}`,
       { headers: server.key ? { Authorization: `Bearer ${server.key}` } : {}, maxPayload: MAX_REPLY });
     const chunks: Buffer[] = [];
     let size = 0;
+    let said = '';
     const settle = () => { clearTimeout(timer); socket.terminate(); };
     // Settle the promise first: closing the socket raises its own events.
     const fail = (message: string) => { reject(new Error(message)); settle(); };
@@ -163,20 +177,22 @@ function speakRealtime(server: Server, model: string, input: string): Promise<Ar
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input }] }],
     } })));
     socket.on('message', data => {
-      let event: { type?: string; delta?: string; error?: unknown; response?: { status?: string; status_details?: { error?: { message?: string } } } };
+      let event: { type?: string; delta?: string; transcript?: string; error?: unknown; response?: { status?: string; status_details?: { error?: { message?: string } } } };
       try { event = JSON.parse(String(data)) as typeof event; } catch { return; }
       if (event.type === 'response.output_audio.delta') {
         const chunk = Buffer.from(event.delta ?? '', 'base64');
         size += chunk.length;
         if (size > MAX_REPLY) fail(t('desktopSystem.voiceServer.badReply'));
         else chunks.push(chunk);
+      } else if (event.type === 'response.output_audio_transcript.done') {
+        said += event.transcript ?? '';
       } else if (event.type === 'error') {
         fail(t('desktopSystem.voiceServer.refused', { detail: refusal(server, JSON.stringify(event)) }));
       } else if (event.type === 'response.done') {
         const { status, status_details: details } = event.response ?? {};
         if (status !== 'completed') fail(t('desktopSystem.voiceServer.refused', { detail: refusal(server, details?.error?.message ?? String(status)) }));
         else if (!size) fail(t('desktopSystem.voiceServer.badReply'));
-        else { resolve(wave(new Uint8Array(Buffer.concat(chunks)).buffer, REALTIME_RATE).buffer); settle(); }
+        else { resolve({ audio: wave(new Uint8Array(Buffer.concat(chunks)).buffer, REALTIME_RATE).buffer, said }); settle(); }
       }
     });
     // A refused key or permission answers the handshake with a status instead of opening.
@@ -194,7 +210,11 @@ function speakRealtime(server: Server, model: string, input: string): Promise<Ar
 
 async function speakWith(server: Server, input: string): Promise<ArrayBuffer> {
   const realtime = realtimeModel(server);
-  if (realtime) return speakRealtime(server, realtime, input);
+  if (realtime) {
+    const first = await speakRealtime(server, realtime, input);
+    // Ask once more and take that reading as it comes. A failed second try keeps the first, so the reading goes on.
+    return misread(input, first.said) ? (await speakRealtime(server, realtime, input).catch(() => first)).audio : first.audio;
+  }
   const audio = await post(server, '/audio/speech', JSON.stringify({ ...(server.model ? { model: server.model } : {}), input,
     ...(server.voice ? { voice: server.voice } : {}), response_format: 'wav' }), TIMEOUT.tts);
   if (!isAudio(audio)) throw new Error(t('desktopSystem.voiceServer.badReply'));

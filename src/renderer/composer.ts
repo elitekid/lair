@@ -1299,7 +1299,9 @@ function composerNote(pane: Pane, session: Session | null): ComposerNote | null 
   if (block) {
     if (!(pane.relocatable && !executionBlock() && lockedFolder(pane, block))) return { text: block };
     // Worktree chats can resume directly in the original folder even after worktree cleanup.
-    const source = session.worktreeId ? worktreeOf(session.worktreeId)?.sourceRoot : undefined;
+    const recorded = session.worktreeId ? worktreeOf(session.worktreeId)?.sourceRoot : undefined;
+    // A folder recorded by another system, as in a Windows backup opened on macOS, cannot be chosen here.
+    const source = recorded?.startsWith('/') === app.snapshot?.workspace.path?.startsWith('/') ? recorded : undefined;
     return { text: block, action: { label: app.relocating ? composerText('composer.note.moving') : composerText('composer.note.move'), run: () => { void relocateSessionFolder(session.id); } },
       ...(source ? { second: { label: composerText('composer.note.moveBack'), title: composerText('composer.note.moveBackTitle', { source }), run: () => { void relocateSessionFolder(session.id, { sourceRoot: source }); } } } : {}) };
   }

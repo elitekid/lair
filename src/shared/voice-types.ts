@@ -13,6 +13,8 @@ export const VOICE_SAY_MAX = 600;
 export const OPENAI_API_HOST = /(^|\.)api\.openai\.com$/;
 export const OPENAI_RETIRED_SPEECH_MODEL = /^(tts-1|gpt-4o-mini-tts)(-|$)/;
 export const OPENAI_REALTIME_SPEECH_MODEL = 'gpt-realtime-2.1-mini';
+export const OPENAI_RETIRED_TRANSCRIBE_MODEL = /^(whisper-1|gpt-4o(-mini)?-transcribe)(-|$)/;
+export const OPENAI_TRANSCRIBE_MODEL = 'gpt-transcribe';
 /** Voices of the retired models that Realtime does not have, and the one Lair uses instead. */
 export const OPENAI_SPEECH_ONLY_VOICES: readonly string[] = ['fable', 'onyx', 'nova'];
 export const OPENAI_REALTIME_VOICE = 'marin';
