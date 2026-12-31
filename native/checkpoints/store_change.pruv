@@ -1,0 +1,336 @@
+// The apply, discard and undo-record writes of write delegations: judged here, and saved by
+// sw_apply_edit (store_mainapply.pruv) or sw_expire_undo. 'data' values are JSON.stringify output.
+// The empty view means absence.
+
+// ---- Decisions ----
+
+// A copy is released unless it is kept for conflicts or its processes may still be using it.
+fn sa_releasable(placed: bool, kept: bool, reap_failed: bool) -> bool
+  ensures result ==> placed && !kept && !reap_failed
+  ensures placed && !kept && !reap_failed ==> result
+{ return placed && !kept && !reap_failed; }
+
+// After an outcome only the copies left by an apply can go, and nothing goes while anything runs or writes.
+fn sa_discardable(outcome: bool, applied: bool, placed: bool, live: bool, writing: bool) -> bool
+  ensures result ==> (!outcome || (applied && placed)) && !live && !writing
+  ensures (!outcome || (applied && placed)) && !live && !writing ==> result
+{ return (!outcome || (applied && placed)) && !live && !writing; }
+
+// Conflicts and concurrent runs in the original folder are judged elsewhere.
+fn sa_apply_allowed(outcome: bool, live: bool, reap_failed: bool, blocked: bool, full: bool, listed: bool, empty: bool) -> bool
+  ensures result ==> !outcome && !live && !reap_failed && !blocked && !full && listed && !empty
+  ensures !outcome && !live && !reap_failed && !blocked && !full && listed && !empty ==> result
+{ return !outcome && !live && !reap_failed && !blocked && !full && listed && !empty; }
+
+// ---- Lookup ----
+
+// The first static reason the candidate with index 'number' cannot be applied, empty when it can.
+// The names are the keys of CHANGE_REFUSED and 'blocked' (delegation-write.ts).
+fn sa_change_problem(record: str, number: str, max_ops: i64) -> String ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let outcome: ref str = wd_view(write,members,"outcome");
+  let marks: Vec<SwMember> = wd_ranges(outcome);
+  let ending: ref str = wd_view(outcome,marks,"kind");
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  let ops: Vec<String> = wq_elements(wd_view(write,members,"ops"));
+  let at: i64 = sa_mainapply_entry(attempts,"index",number);
+  let mut reap_failed: bool = false;
+  let mut blocked: bool = false;
+  let mut listed: bool = false;
+  let mut empty: bool = false;
+  if at >= 0 && at < len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,at);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    reap_failed = string_eq(wd_view(entry,fields,"reapFailed"),"true");
+    // A JSON string longer than its two quotes is a non-empty one.
+    blocked = len(wd_view(entry,fields,"blocked")) > 2;
+    let files: ref str = wd_view(entry,fields,"files");
+    listed = len(files) > 0 && len(wd_view(entry,fields,"filesError")) <= 2;
+    empty = string_eq(files,"[]");
+  }
+  let ended: bool = len(outcome) > 0;
+  let live: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"") || sa_mainapply_live(attempts);
+  let full: bool = len(ops) >= max_ops;
+  if sa_apply_allowed(ended,live,reap_failed,blocked,full,listed,empty) { return string_new(); }
+  if ended {
+    if string_eq(ending,"\"applied\"") { return string_from("alreadyApplied"); }
+    return string_from("alreadyDiscarded");
+  }
+  if live { return string_from("runningApply"); }
+  if reap_failed { return string_from("reapFailed"); }
+  if blocked { return string_from("blocked"); }
+  if full { return string_from("opsFull"); }
+  if !listed { return string_from("noFileList"); }
+  return string_from("noChangedFiles");
+}
+
+pub fn sw_apply_problem(record: String, attempt: String, max_ops: i64) -> String ! alloc {
+  let text: ref str = record;
+  let number: ref str = attempt;
+  return sa_change_problem(text,number,max_ops);
+}
+
+// ---- Record edits ----
+
+// Release the placed copies, except the candidate 'keep' (a quoted id, empty for none). Discarding
+// also releases copies whose processes may remain.
+fn sa_change_release(attempts: Vec<String>, keep: str, discarding: bool, at: str, reason: str, inout patch: WdPatch) -> () ! alloc {
+  for i in 0..len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,i);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    let placed: bool = len(wd_view(entry,fields,"place")) > 0;
+    let kept: bool = len(keep) > 0 && string_eq(wd_view(entry,fields,"id"),keep);
+    let reap_failed: bool = !discarding && string_eq(wd_view(entry,fields,"reapFailed"),"true");
+    if sa_releasable(placed,kept,reap_failed) { sa_change_removed(i,at,reason,inout patch); }
+  }
+}
+
+// The candidate at 'i' loses its copy and records when and why.
+fn sa_change_removed(i: i64, at: str, reason: str, inout patch: WdPatch) -> () ! alloc {
+  let mut removed: String = string_from("{");
+  wd_pair(inout removed,"at",at);
+  wd_pair(inout removed,"reason",reason);
+  let value: String = sn_add(move removed,"}");
+  let mut edit: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout edit,"placeRemoved",value);
+  wd_put(inout edit,"place","");
+  wd_edit(inout patch.candidates,i,edit);
+}
+
+// Retention removed the copies of the listed candidates ('ids' is an array of ids). It judged them
+// against their files, so every listed one that still has a copy releases it.
+fn sa_change_expire(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let listed: String = wd_get(input.data,"ids");
+  let wanted: Vec<String> = wq_elements(listed);
+  let at: String = wd_get(input.data,"when");
+  let reason: String = wd_get(input.data,"reason");
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  for t in 0..len(wanted) {
+    let i: i64 = sa_mainapply_entry(attempts,"id",vec_get::<String>(wanted,t));
+    if i >= 0 && i < len(attempts) {
+      let entry: ref str = vec_get::<String>(attempts,i);
+      let fields: Vec<SwMember> = wd_ranges(entry);
+      if len(wd_view(entry,fields,"place")) > 0 { sa_change_removed(i,at,reason,inout patch); }
+    }
+  }
+  sa_mainapply_say(inout verdict,"released");
+}
+
+// A manual apply ends a waiting schedule and recorded conflicts.
+fn sa_change_unschedule(record: str, inout patch: WdPatch) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let conflicts: ref str = wd_view(plan,parts,"conflicts");
+  let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
+  if scheduled || (len(conflicts) > 0 && !string_eq(conflicts,"0")) {
+    wd_put(inout patch.fields,"mainApply","");
+  }
+}
+
+fn sa_change_applied_outcome(attempt: str, op: str, at: str, origin: str) -> String ! alloc {
+  let mut value: String = string_from("{");
+  wd_pair(inout value,"kind","\"applied\"");
+  wd_pair(inout value,"attemptId",attempt);
+  wd_pair(inout value,"opId",op);
+  wd_pair(inout value,"at",at);
+  wd_pair(inout value,"by",origin);
+  return sn_add(move value,"}");
+}
+
+// ---- Writes ----
+
+// The card's schedule, only for a completed candidate that can be applied.
+fn sa_change_user(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch) -> () ! alloc {
+  let attempt: String = wd_get(input.data,"attempt");
+  let digits: ref str = attempt;
+  let limit: String = wd_get(input.data,"maxOps");
+  let counted: ref str = limit;
+  let problem: String = sa_change_problem(record,digits,sa_number(counted));
+  let code: ref str = problem;
+  if len(code) > 0 { sa_mainapply_say(inout verdict,code); return; }
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  let at: i64 = sa_mainapply_entry(attempts,"index",digits);
+  let mut completed: bool = false;
+  if at >= 0 && at < len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,at);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    completed = string_eq(wd_view(entry,fields,"status"),"\"completed\"");
+  }
+  if !completed { sa_mainapply_say(inout verdict,"notCompleted"); return; }
+  sa_mainapply_user(input,inout verdict,inout patch);
+}
+
+// One apply or undo operation replaces the recorded one with its id. Recovery never adds one.
+fn sa_change_operation(input: SaInput, record: str, replace_only: bool, inout verdict: SaVerdict, inout changed: Vec<WdField>) -> () ! alloc {
+  let op: String = wd_get(input.data,"op");
+  let made: ref str = op;
+  let parts: Vec<SwMember> = wd_ranges(made);
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let mut ops: Vec<String> = wq_elements(wd_view(write,members,"ops"));
+  let at: i64 = sa_mainapply_entry(ops,"id",wd_view(made,parts,"id"));
+  if at >= 0 && at < len(ops) {
+    let next: String = string_from(made);
+    let previous: String = replace(inout ops[at],move next);
+  } else if replace_only {
+    sa_mainapply_say(inout verdict,"kept");
+    return;
+  } else {
+    wr_push(inout ops,string_from(made));
+  }
+  let list: String = wd_list(ops,len(ops),false);
+  wd_put(inout changed,"ops",list);
+  sa_mainapply_say(inout verdict,"published");
+}
+
+// Discard every candidate copy. After an apply only the copies go and the outcome stays.
+fn sa_change_discard(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch, inout changed: Vec<WdField>) -> () ! alloc {
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let outcome: ref str = wd_view(write,members,"outcome");
+  let marks: Vec<SwMember> = wd_ranges(outcome);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  let ops: Vec<String> = wq_elements(wd_view(write,members,"ops"));
+  let ended: bool = len(outcome) > 0;
+  let applied: bool = string_eq(wd_view(outcome,marks,"kind"),"\"applied\"");
+  let mut placed: bool = false;
+  for i in 0..len(attempts) {
+    let entry: ref str = vec_get::<String>(attempts,i);
+    let fields: Vec<SwMember> = wd_ranges(entry);
+    if len(wd_view(entry,fields,"place")) > 0 { placed = true; }
+  }
+  let live: bool = string_eq(wd_view(record,ranges,"status"),"\"running\"") || sa_mainapply_live(attempts);
+  let mut writing: bool = false;
+  for i in 0..len(ops) {
+    let op: ref str = vec_get::<String>(ops,i);
+    let fields: Vec<SwMember> = wd_ranges(op);
+    let phase: ref str = wd_view(op,fields,"stage");
+    if string_eq(phase,"\"preparing\"") || string_eq(phase,"\"writing\"") { writing = true; }
+  }
+  if !sa_discardable(ended,applied,placed,live,writing) {
+    if ended && !(applied && placed) {
+      if applied { sa_mainapply_say(inout verdict,"alreadyApplied"); }
+      else { sa_mainapply_say(inout verdict,"alreadyDiscarded"); }
+    } else if live {
+      sa_mainapply_say(inout verdict,"runningDiscard");
+    } else {
+      sa_mainapply_say(inout verdict,"writingDiscard");
+    }
+    return;
+  }
+  let kept_only: bool = applied && placed;
+  sa_change_release(attempts,"",true,input.at,"\"discarded\"",inout patch);
+  if !kept_only {
+    let mut value: String = string_from("{");
+    wd_pair(inout value,"kind","\"discarded\"");
+    wd_pair(inout value,"at",input.at);
+    let made: String = sn_add(move value,"}");
+    wd_put(inout changed,"outcome",made);
+  }
+  let plan: ref str = wd_view(record,ranges,"mainApply");
+  let parts: Vec<SwMember> = wd_ranges(plan);
+  let scheduled: bool = string_eq(wd_view(plan,parts,"state"),"\"scheduled\"");
+  if !kept_only && scheduled {
+    wd_put(inout patch.fields,"mainApply","");
+  } else if len(wd_view(plan,parts,"conflicts")) > 0 {
+    wd_put(inout patch.plan,"conflicts","");
+  }
+  if kept_only { sa_mainapply_say(inout verdict,"removedKept"); }
+  else { sa_mainapply_say(inout verdict,"discarded"); }
+}
+
+// The outcome of an apply that wrote files. 'keep' is the candidate whose copy stays for its conflicts.
+fn sa_change_applied(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch, inout changed: Vec<WdField>) -> () ! alloc {
+  let attempt: String = wd_get(input.data,"attemptId");
+  let op: String = wd_get(input.data,"opId");
+  let origin: String = wd_get(input.data,"by");
+  let keep: String = wd_get(input.data,"keep");
+  let wanted: ref str = keep;
+  let outcome: String = sa_change_applied_outcome(attempt,op,input.at,origin);
+  wd_put(inout changed,"outcome",outcome);
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  sa_change_release(attempts,wanted,false,input.at,"\"applied\"",inout patch);
+  if len(origin) == 0 { sa_change_unschedule(record,inout patch); }
+  sa_mainapply_say(inout verdict,"applied");
+}
+
+// An apply that had nothing to write: the operation, its outcome and the releases share one time,
+// the operation's completion. 'detail' is present for a verification by the main AI.
+fn sa_change_no_write(input: SaInput, record: str, inout verdict: SaVerdict, inout patch: WdPatch, inout changed: Vec<WdField>) -> () ! alloc {
+  let op: String = wd_get(input.data,"op");
+  let made: ref str = op;
+  let parts: Vec<SwMember> = wd_ranges(made);
+  let ended_at: ref str = wd_view(made,parts,"completedAt");
+  let origin: String = wd_get(input.data,"by");
+  let ranges: Vec<SwMember> = wd_ranges(record);
+  let write: ref str = wd_view(record,ranges,"write");
+  let members: Vec<SwMember> = wd_ranges(write);
+  let attempts: Vec<String> = wq_elements(wd_view(write,members,"attempts"));
+  let mut ops: Vec<String> = wq_elements(wd_view(write,members,"ops"));
+  wr_push(inout ops,string_from(made));
+  let list: String = wd_list(ops,len(ops),false);
+  wd_put(inout changed,"ops",list);
+  let outcome: String = sa_change_applied_outcome(wd_view(made,parts,"attemptId"),wd_view(made,parts,"id"),ended_at,origin);
+  wd_put(inout changed,"outcome",outcome);
+  sa_change_release(attempts,"",false,ended_at,"\"applied\"",inout patch);
+  let detail: String = wd_get(input.data,"detail");
+  if len(detail) > 0 {
+    let plan: ref str = wd_view(record,ranges,"mainApply");
+    let marks: Vec<SwMember> = wd_ranges(plan);
+    let previous: ref str = wd_view(plan,marks,"by");
+    let mut prior: String = string_new();
+    if len(previous) > 2 { prior = string_from(previous); }
+    let number: String = wd_get(input.data,"attempt");
+    // At most 4,000 units, without a split surrogate at the end.
+    let clipped: String = wd_slice(detail,4000,false);
+    let value: String = sa_mainapply_value(number,ended_at,"\"done\"","",clipped,prior);
+    wd_put(inout patch.fields,"mainApply",value);
+  } else if len(origin) == 0 {
+    sa_change_unschedule(record,inout patch);
+  }
+  sa_mainapply_say(inout verdict,"applied");
+}
+
+// ---- Undo expiry ----
+
+// One write that ends undo for each listed delegation of the conversation. 'targets' are raw ids and
+// 'at' is a quoted time. Nothing is written for temporary and removed conversations, or without a match.
+pub fn sw_expire_undo(inout s: SessionDb, targets: Vec<String>, at: String, save: bool, head: Vec<String>, notice: Vec<String>, take cold: Vec<String>, compact: Vec<String>, ids: Vec<String>, texts: Vec<String>, plan: Vec<i64>) -> Sw_Result ! fs, alloc
+  ensures result.code != 0 ==> save
+{
+  let mut out: Sw_Result = sw_empty();
+  out.code = 0;
+  if !save { return move out; }
+  let mut write: Vec<WdField> = vec_new::<WdField>();
+  wd_put(inout write,"undoExpiredAt",at);
+  let mut patches: Vec<WdPatch> = vec_new::<WdPatch>();
+  let patch: WdPatch = wd_patch(0);
+  if len(patches) < MAX_LEN { patches = vec_push::<WdPatch>(move patches,move patch); }
+  let changes: SrChanges = SrChanges { patches: move patches, addition: string_new(), write: move write };
+  let mut rows: Vec<String> = move cold;
+  let mut matched: bool = false;
+  for t in 0..len(targets) {
+    let id: ref str = vec_get::<String>(targets,t);
+    for i in 0..len(rows) {
+      if sr_cold(inout rows,id,i,changes) { matched = true; break; }
+    }
+  }
+  if !matched { return move out; }
+  if len(head) != 3 { return wa_invalid(); }
+  out = sw_write_session(inout s,head,notice,rows,compact,ids,texts,plan);
+  return move out;
+}
