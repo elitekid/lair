@@ -5,6 +5,11 @@
         "kind": "improved",
         "ko": "음성 대화에서 답이 다 끝나기 전에 문장이 나오는 대로 읽고, 답은 말하듯 짧게 합니다. 음성 줄 높이가 상태에 따라 바뀌지 않아 대화가 밀리지 않습니다.",
         "en": "Voice chat now reads replies sentence by sentence as they arrive and keeps them short and conversational. The voice line keeps one height, so the conversation no longer jumps."
+        },
+        {
+          "kind": "improved",
+        "ko": "다른 컴퓨터에 연결한 창에서도 실시간 음성을 쓸 수 있습니다. 마이크·스피커·API 키는 지금 앞에 있는 컴퓨터 것을 쓰고, 맡긴 일은 연결한 컴퓨터의 대화로 갑니다.",
+        "en": "Realtime voice now works in windows connected to another computer. It uses the microphone, speaker and API key of the computer in front of you, and tasks go to the chat on the connected computer."
       },
       {
         "kind": "fixed",
@@ -60,6 +65,16 @@
         "kind": "improved",
         "ko": "PDF 양식에 채운 값과 화면에 보이는 주석 글도 AI 에게 함께 전달합니다. 숨긴 주석과 팝업 메모는 보내지 않습니다.",
         "en": "Values filled into PDF forms and visible annotation text are now sent to the AI as well. Hidden annotations and pop-up notes are not sent."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows 컴퓨터 조작의 open()이 VS Code 같은 Electron 앱을 띄우거나 다시 열지 못하던 문제를 고쳤습니다.",
+        "en": "Fixed computer use on Windows failing to start or reopen Electron apps such as VS Code with open()."
+      },
+      {
+        "kind": "fixed",
+        "ko": "X 인증 파일이 없는 Linux에서 컴퓨터 조작이 시작되지 않던 문제를 고쳤습니다.",
+        "en": "Fixed computer use not starting on Linux when there is no X authority file."
       }
     ]
   },

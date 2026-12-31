@@ -1,5 +1,6 @@
 // Realtime voice on the user's own API key: saved choice, sealed keys and the window channel.
-// The key stays in the main process. Remote and web windows have no channel.
+// The key stays in the main process of the computer showing the window, also for windows viewing a connected computer.
+// Web windows have no channel.
 import { app, type WebContents } from 'electron';
 import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

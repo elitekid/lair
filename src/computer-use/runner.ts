@@ -54,6 +54,9 @@ function worker(connection: Connection) {
 }
 
 function main() {
+  // The app runs this file with its own executable as Node. Apps that open() starts must not inherit that:
+  // an Electron app would run as Node and quit.
+  delete process.env.ELECTRON_RUN_AS_NODE;
   const owner = new Owner(createBridge);
   const emit: Emit = event => process.stdout.write(JSON.stringify(event) + '\n');
   let thread: Worker | undefined;
